@@ -5,12 +5,30 @@
 mod tests {
     use fs_biomech::digit::*;
 
+    const INDEX: [f64; DIM] = [
+        0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167, 0.009, 0.,
+        0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
+    ];
+
     fn index(tone: f64, left: bool) -> Digit {
-        let card = [
-            0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167, 0.009,
-            0., 0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
-        ];
-        Digit::new(&card, [0.5, -0.82, -1.41, -1.21, tone, 0.], false, left).unwrap()
+        Digit::new(&INDEX, [0.5, -0.82, -1.41, -1.21, tone, 0.], false, left).unwrap()
+    }
+
+    #[test]
+    fn g1_handle_load_is_invariant_under_a_quarter_turn() {
+        let finger =
+            |yaw| Digit::new(&INDEX, [0.5, -0.82, -1.41, yaw, 1.2, 0.55], false, true).unwrap();
+        let a = finger(0.);
+        let b = finger(std::f64::consts::FRAC_PI_2);
+        let (mut q, mut r) = ([0.; DOF], [0.; DOF]);
+        for _ in 0..2400 {
+            a.advance_spatial(1. / 48000., &mut q, [0.4, 0., 1.]);
+            b.advance(1. / 48000., &mut r, [0.4, 1.]);
+        }
+        assert!(a.axial_offset(&q) > 1e-5);
+        assert!((a.axial_offset(&q) - b.offset(&r)[1]).abs() < 1e-14);
+        assert!((a.offset(&q)[1] + b.axial_offset(&r)).abs() < 1e-14);
+        assert!(q.iter().zip(r).all(|(x, y)| (x - y).abs() < 1e-12));
     }
 
     #[test]
@@ -61,6 +79,20 @@ mod tests {
             }
             assert!(d.offset(&state)[0].abs() < x * 1e-3);
         }
+    }
+
+    #[test]
+    fn g0_oblique_slip_uses_one_friction_limit() {
+        let d = index(1., false);
+        let mut q = [0.; DOF];
+        let [n, x, y] = d.pad_spatial(1. / 48000., &mut q, 0.001, -0.003, 0.004);
+        assert!((x + 0.60 * 0.69 * n).abs() < 1e-12);
+        assert!((y - 0.80 * 0.69 * n).abs() < 1e-12);
+        assert_eq!(q[7], x / d.shear());
+        assert_eq!(
+            d.pad_spatial(1. / 48000., &mut q, -0.001, 0., y / d.shear()),
+            [0.; 3]
+        );
     }
 
     #[test]

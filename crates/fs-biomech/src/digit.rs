@@ -19,6 +19,7 @@ const TENDON: [f64; 4] = [14000., 11500., 10500., 9500.];
 pub struct Digit {
     inverse: [Vec3; 3],
     tip: [Vec3; 2],
+    axial: Vec3,
     paths: [Vec3; 4],
     angles: Vec3,
     pad_depth: f64,
@@ -179,19 +180,22 @@ impl Digit {
         let (sl, cl) = vertical[0].atan2(horizontal[0]).sin_cos();
         let (sy, cy) = yaw.sin_cos();
         let (sr, cr) = roll.sin_cos();
-        let along = [sl, sy * cl];
-        let bend = [cl * cr, cy * sr - sy * sl * cr];
-        let mut tip = [[0.; 3]; 2];
+        // Order the directions z, y, x to keep the two existing
+        // transverse axes. Positive x is reach at zero azimuth.
+        let along = [sl, sy * cl, cy * cl];
+        let bend = [cl * cr, cy * sr - sy * sl * cr, -sy * sr - cy * sl * cr];
+        let mut tip = [[0.; 3]; 3];
         for i in 0..3 {
             let radial = vertical[i] * cl - horizontal[i] * sl;
             let normal = horizontal[i] * cl + vertical[i] * sl;
-            for j in 0..2 {
+            for j in 0..3 {
                 tip[j][i] = along[j] * radial - bend[j] * normal;
             }
         }
         let palm = if left && !thumb { 1.2 } else { 0. };
         Some(Self {
-            tip,
+            tip: [tip[0], tip[1]],
+            axial: tip[2],
             inverse: adj.map(|v| v.map(|x| x / det)),
             paths: [deep, shallow, extensor, intrinsic],
             angles: [palm - a, a - b, b - c],
@@ -208,9 +212,22 @@ impl Digit {
         self.tip.map(|arm| dot(arm, [state[0], state[1], state[2]]))
     }
 
+    /// Deflection in metres along the remaining axis. Positive x is
+    /// the direction of horizontal reach at zero azimuth.
+    pub fn axial_offset(&self, state: &[f64]) -> f64 {
+        dot(self.axial, [state[0], state[1], state[2]])
+    }
+
     /// Force is that exerted ON the distal link. Returns flexor tensions
     /// (deep and superficial) and the magnitude of ligament torque.
     pub fn advance(&self, dt: f64, state: &mut [f64], force: [f64; 2]) -> Vec3 {
+        self.advance_spatial(dt, state, [force[0], force[1], 0.])
+    }
+
+    /// Same chain with a full distal force in [z, y, x] order, in N.
+    /// The third Jacobian row carries both slip along a rail, cord or
+    /// handle and the corresponding friction moment on every joint.
+    pub fn advance_spatial(&self, dt: f64, state: &mut [f64], force: Vec3) -> Vec3 {
         let q = [state[0], state[1], state[2]];
         let u = [state[3], state[4], state[5]];
         let mut torque = [0.; 3];
@@ -227,7 +244,10 @@ impl Digit {
             let limit = |a: f64| 3.5 * ((a - max).max(0.).powi(2) - (min - a).max(0.).powi(2));
             let ligament = k * q[i] + limit(self.angles[i] + q[i]) - limit(self.angles[i]);
             resistance += ligament * ligament;
-            torque[i] = force[0] * self.tip[0][i] + force[1] * self.tip[1][i] - ligament - b * u[i];
+            torque[i] =
+                force[0] * self.tip[0][i] + force[1] * self.tip[1][i] + force[2] * self.axial[i]
+                    - ligament
+                    - b * u[i];
         }
         let mut tension = [0.; 4];
         for (k, r) in self.paths.iter().enumerate() {
@@ -252,6 +272,22 @@ impl Digit {
     /// pulp. The delayed strain is a Maxwell branch in parallel with
     /// the nonlinear elastic skeleton. A detached pad cannot pull.
     pub fn pad(&self, dt: f64, state: &mut [f64], depth: f64, slip: f64) -> [f64; 2] {
+        let [f, t, _] = self.pad_spatial(dt, state, depth, slip, 0.);
+        [f, t]
+    }
+
+    /// As for `pad`, with a second tangent. The contacting surface
+    /// supplies the total trial stretch in metres in that direction.
+    /// Stick stores the returned third force divided by shear stiffness.
+    /// Both tangents draw on a single circular Coulomb limit.
+    pub fn pad_spatial(
+        &self,
+        dt: f64,
+        state: &mut [f64],
+        depth: f64,
+        slip: f64,
+        cross: f64,
+    ) -> Vec3 {
         let x = depth.max(0.);
         let strain = x / self.pad_depth;
         let k = self.stiffness();
@@ -260,8 +296,18 @@ impl Digit {
         state[6] += dt / (0.009 + dt) * (x - state[6]);
         let maximum = self.friction * normal;
         let shear = 0.65 * k;
-        let f = (shear * (state[7] + slip)).clamp(-maximum, maximum);
+        let mut f = shear * (state[7] + slip);
+        let mut g = shear * cross;
+        if g == 0. {
+            f = f.clamp(-maximum, maximum);
+        } else {
+            let magnitude = f.hypot(g);
+            if magnitude > maximum {
+                f *= maximum / magnitude;
+                g *= maximum / magnitude;
+            }
+        }
         state[7] = f / shear;
-        [normal, f]
+        [normal, f, g]
     }
 }
