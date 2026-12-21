@@ -116,6 +116,22 @@ export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa
         bar[j+1]!.start+=5;
       }
       if(b===50)bar[1]!.end-=69;
+      // Two short Gs frame a catch on the returns. The intervening
+      // weak D in the room dies away instead of taking a fresh attack.
+      if(b===9||b===33||b===41){
+        const g=bar[0]!;
+        const answer=at+(b===33?102:97);
+        notes.splice(notes.indexOf(g)+1,0,{...g,beat:2,start:answer});
+        g.end=at+(b===41?27:33);
+      }
+      // The first high reply rises a further step above B. The same
+      // open fingering as the low passing C sharp needs much more air.
+      if(b===18){
+        const g=bar[0]!;
+        notes.splice(notes.indexOf(g)+1,0,{...g,beat:2,start:at+107,
+          name:"C♯7",mask:passing.mask,pressure:1370});
+        g.end=at+107;
+      }
     }
     // A second flick up from F sharp, only on the return.
     if(b===52){
@@ -227,7 +243,8 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
     const {start:s,end:e,bar:b,beat:j,mask:m}=n;
     const dur=e-s,prev=notes[i-1],next=notes[i+1];
     const repeated=prev?.name===n.name && s===prev.end;
-    const octave=n.name.endsWith("6")&&n.name!=="C♯6";
+    const highCut=n.name==="C♯7";
+    const octave=highCut||(n.name.endsWith("6")&&n.name!=="C♯6");
     const down=j===0||j===3;
     const peak=n.name==="B6";
     const long=dur>120;
@@ -282,6 +299,17 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
       n.gesture="cut";
     }
     grace(n,masks);
+    if(next?.name==="C♯7"){
+      flick(s+44,s+55,8,true);
+      n.gesture="cut";
+    }
+    if(highCut){
+      // Lift the ring, middle, then index in succession. A single
+      // three-finger lift can leave the column in its lower mode.
+      masks.fill(15,s-7,s-3);
+      masks.fill(31,s-3,s);
+      masks.fill(m,s,s+2);
+    }
     if(first&&peak){
       // Rebuild pressure behind the tongue. Leave the A fingering
       // under the attack and lift into B 16 ms after release. A bare
@@ -291,6 +319,14 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
       // Let the mandible come back up before pressing against the blade.
       if(articulated)throat.fill(0,s-19,s-3);
       masks.fill(15,s-18,s+6);
+    }
+    if(articulated&&peak&&j!==2.625){
+      // Leave the first entrance plain. On the return the index rises
+      // with the middle finger, then lands first. Cut both repeated Bs
+      // from above, after the middle finger has struck through A.
+      if(b===51)masks.fill(63,s-1,s+16);
+      if(b===26)masks.fill(63,s+2,s+9);
+      if(repeated)masks.fill(63,s+4,s+(b===27?19:17));
     }
     // Keep the air up at the approach to B. Lean into G, let the
     // unaccented answers fall away, then press into the next downbeat.
@@ -309,12 +345,17 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
       const settle=upper?1-(long?.155:.09)*Math.min(1,u*1.6):1;
       target[k]=n.pressure*support*strength*(drive+wave)*tail*settle*lean(n,u);
       if(b===0)target[k]=target[k]!*(i===0?1.28:1.15);
-      if(b>0 && upper && !long && j!==0 && !peak)
+      // Keep supporting the all-open crest and the repeated E through
+      // the two-finger cut. Otherwise the column can fall an octave.
+      const sustain=highCut||(articulated&&repeated&&n.name==="E6"&&j===4);
+      if(b>0 && upper && !long && j!==0 && !peak && !sustain)
         target[k]=target[k]!*(1-.125*Math.sin(Math.PI*u));
       // On an upward fourth, several pads must land while the register
       // changes. Support the beginning of E even if the end has a turn.
       if(articulated&&prev?.name==="B5"&&n.name==="E6")
         target[k]=target[k]!*(1+.145*Math.exp(-3*u));
+      if(next?.name==="C♯7"&&e-k<=20)
+        target[k]=next.pressure*(1+.1*(1-(e-k)/20));
       // Slur the first three notes of the high descent. Separate the
       // answering three with one tongue stroke, then run through the
       // bar line. A lift into the second E is entirely in the fingers.
@@ -336,9 +377,19 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
         if(j===3&&n.name==="A6"&&long&&u>.58&&u<.66)throat[k]=5;
       }
     }
-    // Shorten the first B with the tongue while keeping support behind
-    // the strike. The two replies are not held for the same duration.
-    if(peak&&next?.name===n.name)throat.fill(4,e-(b===26?14:13),e);
+    if(peak&&next?.name===n.name){
+      // Let the tongue go before the index lifts. Keeping a little
+      // space under the blade leaves room to deepen this in the lab.
+      if(articulated)throat.fill(2,e-(b===26?23:21),e-5);
+      else throat.fill(4,e-(b===26?14:13),e);
+    }
+    if(highCut||(articulated&&peak&&j===0&&(b===19||b===51))){
+      // End the crest with the tongue and set the pads down under cover.
+      // Release into A before the following slurred descent.
+      throat.fill(0,e-(highCut?16:b===19?21:23),e-5);
+      throat.fill(110,e-5,e);
+      masks.fill(15,e-(highCut?10:6),e);
+    }
     if(e<(next?.start??end)){
       masks.fill(m,e,next?.start??end);
       throat.fill(0,e,next?.start??end);
@@ -355,7 +406,12 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
         const to=next.start-(firstCall?34:b===0?5:next.name==="B6"?13:2);
         // A slow intake between the calls, then shorter catches. The
         // quick breaths reach full effort before the jaw finishes opening.
-        const suction=firstCall?1180:b===0?1350:3000;
+        // Just sip after low F sharp when the next G or A offers a
+        // longer draw soon after. Spend less on the short
+        // A answers. Save the strongest efforts for the long runs.
+        const sip=b===8||b===16||b===32||b===40||b===48;
+        const suction=firstCall?1180:b===0||sip?1350:b===12||b===44?1800:
+          b===9||b===41?2300:3000;
         for(let k=from;k<to;k++){
           const u=(k-from+.5)/(to-from);
           const attack=b===0?5:next.name==="B6"?5:4;

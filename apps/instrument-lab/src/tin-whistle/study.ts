@@ -477,6 +477,7 @@ btn("rest").onclick=()=>{
   if(!rest)return;
   show("whistle");jump(rest.at/375);
   const entry=rest.entry==="A5"?"Listen for three As on one breath.":
+    rest.entry==="G6"?"Hear the catch between the two high Gs.":
     rest.entry==="G5"?"Hear the quick intake before returning to G.":"Watch the pressure rise just before the high B.";
   hint("Bar "+rest.bar+" · "+rest.ms+" ms rest. "+entry);
 };

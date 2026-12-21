@@ -209,7 +209,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     put("hear-a",bar?"▶ A · Strike":"▶ A · Gentle");
     put("hear-b",bar?"▶ B · Edited":"▶ B · Firm");
     put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
-    put("try-next",bar?"A narrows the passage for "+(bar===26?"37.3":"34.7")+" ms and starts to release 2.7 ms early. In Mouth, compare the target with the gap under load. Try a short stroke at full closure.":
+    put("try-next",bar?"A narrows the passage for "+(bar===26?"48.0":"42.7")+" ms and starts to release 16 ms early. In Mouth, compare the target with the gap under load. Try a short stroke at full closure.":
       "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
     put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");
     const gesture={bar,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};

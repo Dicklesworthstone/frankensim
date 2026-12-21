@@ -102,6 +102,9 @@ try{
   }
   await page.goto(url,{waitUntil:"domcontentloaded",timeout:90000});
   await ready("concert");
+  console.log(engine,browser.version(),"ready ms, resource bytes",await page.evaluate(()=>[
+    Math.round(performance.now()),performance.getEntriesByType("resource").reduce((n,r)=>n+r.encodedBodySize,0)
+  ]));
   await shot("call");
   const density=await page.locator("#stage canvas").evaluate(c=>c.width/c.clientWidth);
   assert.ok(density>=1.99,"Spatial samples at the default viewport");
@@ -112,6 +115,11 @@ try{
   assert.ok(transfers.length<=seconds+2,"No eager archive or duplicate checkpoint transfers");
   await click("play");
   const at=async()=>Number(await page.locator("body").getAttribute("data-frame"));
+  const waitAt=frame=>page.waitForFunction(j=>+document.body.dataset.frame===j,frame);
+  const seekTo=frame=>page.evaluate(j=>{
+    const s=document.getElementById("seek");s.value=String(j);
+    s.dispatchEvent(new Event("input"));s.dispatchEvent(new Event("change"));
+  },frame);
   const before=await at();
   async function switchTo(id,gold){
     await click("material");await ready(id);
@@ -182,8 +190,20 @@ try{
     assert.ok(values.every(v=>v.length&&!/undefined|NaN|Infinity/.test(v)));
     if(region==="mouth")assert.match(await page.innerText("#context"),/touching/);
     if(region==="chest")assert.match(await page.innerText("#context"),/^In /);
-    if(region==="pad")assert.match(await page.innerText("#context"),/touching/);
+    if(["grip","joints","pad"].includes(region)){
+      assert.match(await page.innerText("#context"),/touching/);
+      assert.ok(parseFloat(values[4].replace(/^</,""))>0,"Contact displayed as zero");
+    }
   }
+  // Suction precedes appreciable corner flow between the opening calls.
+  // The jump should take us to peak inflow, not peak effort.
+  await page.locator('button[data-region="seal"]').click();
+  await seekTo(5800);await waitAt(5800);
+  assert.equal(await page.innerText("#context"),"Tongue clear");
+  assert.equal(await page.locator("#physiology output").last().textContent(),"<1 mL/s");
+  await click("body-moment");await waitAt(6689);
+  assert.equal(await page.innerText("#context"),"Drawing breath");
+  assert.ok(parseFloat(await page.locator("#physiology output").last().textContent())>100);
   console.log("PASS eight body views and event seeks");
   for(const l of ["edge","work","column","space","spectrum"]){
     await lens(l);await shot(l);
@@ -224,7 +244,7 @@ try{
       // Independently measured in the uninterrupted gold-concert solve.
       // One crossing is the last sample of a packet, the other the first.
       for(const [second,before,hit,after] of [
-        [13,623979,623999,624017],[9,431985,432000,432014]
+        [32,1535966,1535999,1536018],[14,671970,672000,672016]
       ]){
         await page.evaluate(t=>{
           const s=document.getElementById("seek");s.value=String(t*6000-1);
@@ -272,16 +292,12 @@ try{
   await click("crawl");await page.waitForTimeout(500);await click("crawl");
   assert.ok((await at())>f);
   await click("call");
-  for(const [bar,ms] of [[8,85],[12,93],[16,85],[19,221],[24,85],[26,192],[32,93],
-    [40,93],[44,91],[48,93],[51,184],[56,93],[58,176],[8,85]]){
+  for(const [bar,ms] of [[8,85],[9,171],[12,93],[16,85],[19,221],[24,85],[26,192],[32,93],
+    [33,184],[40,93],[41,187],[44,91],[48,93],[51,184],[56,93],[58,176],[8,85]]){
     await click("rest");
     assert.match(await page.innerText("#hint"),new RegExp("Bar "+bar+" · "+ms+" ms"));
+    if([9,33,41].includes(bar))assert.match(await page.innerText("#hint"),/two high Gs/);
   }
-  const waitAt=frame=>page.waitForFunction(j=>+document.body.dataset.frame===j,frame);
-  const seekTo=frame=>page.evaluate(j=>{
-    const s=document.getElementById("seek");s.value=String(j);
-    s.dispatchEvent(new Event("input"));s.dispatchEvent(new Event("change"));
-  },frame);
   for(const [bar,start,end] of [[12,4255,4286],[44,14514,14550]]){
     await page.selectOption("#bar",String(bar));
     await waitAt(start*16);
@@ -301,7 +317,29 @@ try{
   await switchTo("concert",false);
   assert.equal(await page.locator("#loop").getAttribute("aria-pressed"),"true");
   assert.equal(await page.locator("#play").getAttribute("aria-label"),"Pause");
-  await page.waitForTimeout(1400);await click("play");
+  // Count completed 3D copies, including after a material change. The
+  // score and the labels can keep moving over a frozen instrument.
+  await lens("player");
+  await page.locator("button[data-region=player]").click();
+  await page.waitForSelector("#stage canvas[data-region=player]",{timeout:8000}).catch(async e=>{
+    console.log("Player stall",await page.evaluate(()=>[Object.assign({},document.body.dataset),
+      Object.assign({},document.querySelector("#stage canvas").dataset),document.getElementById("status").textContent]));
+    await page.screenshot({path:prefix+"-stall.png",fullPage:true});
+    throw e;
+  });
+  const motion=await page.locator("#stage canvas").evaluate(async canvas=>{
+    const frames=new Set(),start=performance.now();
+    const observer=new MutationObserver(()=>frames.add(document.body.dataset.frame));
+    observer.observe(canvas,{attributes:true,attributeFilter:["data-camera"]});
+    await new Promise(resolve=>setTimeout(resolve,1400));
+    observer.disconnect();
+    return {distinct:frames.size,ms:Math.round(performance.now()-start)};
+  });
+  console.log("Player frames",motion);
+  assert.ok(motion.distinct>1,"The player froze during a looping high phrase");
+  await click("play");
+  await page.waitForSelector('#stage canvas[data-region=player][data-coverage="8"]');
+  await lens("spectrum");
   assert.equal(await page.locator("#bar").inputValue(),"19");
   await page.selectOption("#listener","-1");
   await click("play");await page.waitForTimeout(300);await click("play");
@@ -460,7 +498,7 @@ try{
     assert.equal(Number(await lab.getAttribute("data-sample")),j);
     assert.match(await page.innerText("#at-sample"),/48 kHz/);
     if(bar){
-      for(const [i,delay] of (bar===26?[8,20,40,82]:[4,16,37,81]).entries()){
+      for(const [i,delay] of (bar===26?[8,19,40,78]:[4,16,37,76]).entries()){
         await page.locator("#arrival-buttons button").nth(i).click();
         assert.equal(Number(await lab.getAttribute("data-sample")),j-20*128+delay);
         const delta=Number((await page.innerText("#arrival-info")).match(/is (\S+) Pa/)?.[1]);
@@ -480,7 +518,7 @@ try{
         if(bar){
           assert.match(await page.innerText("#field-key"),/gap 0\.00 mm²/);
           await click("inspect-a");
-          assert.match(await page.innerText("#field-key"),/gap 61\.1[45] mm²/);
+          assert.ok((await page.innerText("#field-key")).includes(bar===26?"gap 109.82 mm²":"gap 109.84 mm²"));
           await click("inspect-b");
         }
       }
@@ -492,13 +530,13 @@ try{
     "f6afd0bf4ba7f4356afd32b2042f89307ce2cc73217c71eb0cb70c11dafff666"]);
   await page.locator("#drive").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/converge/);
-  await compare(26,["71bf1630c0c6ed85118f014561c6eb2dd01c3fad9a8276a036e9900f154a9554",
-    "a513d32cc9f824aca9723d412a62daf67234096e4caa66434b2b855275f127c9"]);
+  await compare(26,["cf36730f2f3cd5484a8279e3103d0e93d7ef50036f9d9cac105ad2b6c7e0a1aa",
+    "0c43642af773f0f1fa32c25bc011c64b9fa519139b317efcb7be20eff7b13ab0"]);
   await page.locator("#depth").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/Every microphone sample matches/);
   assert.equal(await page.isVisible("#arrivals"),false);
-  await compare(58,["864ef36e7796fe3f2ba083bdea7d529d90fffcbea9a499c66cb4245ea67e36a7",
-    "396b30d8f7234fa6da7e1682cbcc26d2d03e76c8e62b8776cfd212b6d2a9a8fe"]);
+  await compare(58,["36b87695b4f9c00c9855580372eafb70663d37bff91ed8a5ba6ae99840cd8834",
+    "69d3806617c2c739fa7f5c14360cd1607d7321d9fde257590efbdd2c5cd4fc0d"]);
   await click("leave-lab");assert.equal(await at(),resting);
   assert.equal(await canvas.evaluate(c=>c===document.querySelector(".bench #stage canvas")),true);
   await click("breathe");await page.locator("#hold").press("End");

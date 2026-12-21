@@ -1,7 +1,7 @@
 import {type Recording} from "./studyArchive.ts";
 import {paper,gold,mint,milk,muted,clamp} from "./observatory.ts";
 import type {Note} from "./jig.ts";
-const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10};
+const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10,"C♯7":11};
 // 40 ms separates the short lifts between notes from the longer
 // breaks a listener can visit with Next breath.
 const breathTicks=15;
@@ -71,7 +71,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
       }
       const active=n===note&&t*375<n.end;
       const color=active?gold:n.gesture==="slur"?"#749696":mint;
-      const y=p.h-7-(height[n.name]??0)*(p.h-14)/10;
+      const y=p.h-7-(height[n.name]??0)*(p.h-14)/height["C♯7"]!;
       p.c.shadowBlur=active?8:0;p.c.shadowColor=gold;
       p.line(left+2,y,Math.max(left+2,right-3),y,color,active?4:3);
       p.c.shadowBlur=0;

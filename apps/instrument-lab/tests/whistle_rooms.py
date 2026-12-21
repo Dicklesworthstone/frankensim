@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 from radiation_surface import FS, digest, incident, inputs, observe
 
-NOTES = dict(zip(("F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6"),
-                 (78,79,81,83,85,86,88,90,91,93,95),strict=True))
+NOTES = dict(zip(("F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6","C♯7"),
+                 (78,79,81,83,85,86,88,90,91,93,95,97),strict=True))
 
 
 def require(ok, explanation):
@@ -78,6 +78,22 @@ def check_turns(key, pressure, notes):
         for at in (first+5*128, (first+last)//2, last-3*128):
             hz = harmonic(pressure[at-384:at+384])
             require(1820 < hz < 2220, f"{key} bar {n['bar']} turn at {at/FS:.4f}s fell to {hz:.1f} Hz")
+    # A cut that opens the top hole too soon can spend 60 ms near
+    # 1.2 kHz before a perfectly good B centre. Allow the pickup on A.
+    entries = [n for n in notes if n["name"] == "B6" and n["gesture"] in ("breath", "strike")]
+    require([n["bar"] for n in entries] == [19,26,27,51,58,59], "Missing upper entrance")
+    for n in entries:
+        for step in range(6,37,5):
+            at = (n["start"]+step)*128
+            hz = harmonic(pressure[at-384:at+384])
+            require(1650 < hz < 2500, f"{key} bar {n['bar']} attack at {at/FS:.4f}s reached {hz:.1f} Hz")
+    # The upper all-open note can start high and lose the mode halfway.
+    crest, = (n for n in notes if n["name"] == "C♯7")
+    require(crest["bar"] == 18 and crest["mask"] == 63, "Missing all-open crest")
+    for step in range(6,37,6):
+        at = (crest["start"]+step)*128
+        hz = harmonic(pressure[at-384:at+384])
+        require(2150 < hz < 2450, f"{key} crest at {at/FS:.4f}s reached {hz:.1f} Hz")
 
 
 def check(solves, library):
@@ -187,7 +203,7 @@ def check(solves, library):
     for side in ("left","right","near"):
         for prefix in ("","gold-"):
             d = errors[prefix+"concert",side]
-            require(len(d)==366 and max(abs(d))<45, "Check every pitch and octave")
+            require(len(d)==370 and max(abs(d))<45, "Check every pitch and octave")
             require(max(abs(errors[prefix+"clare",side]))<45, "D tuning")
             require(abs(np.median(errors[prefix+"clare",side]-d)) < 15, "Expected a semitone")
             require(-55 < np.median(errors[prefix+"cool",side]-d) < -25, "Cooling perturbation")

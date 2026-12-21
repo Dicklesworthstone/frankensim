@@ -118,6 +118,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   let view:View="whistle",roll=0,yaw=0,zoom=1,pose=0;
   let width=0,height=0,density=0;
   let busy=false,dirty=false,refine=0,failed=false;
+  let pendingPose:(()=>void)|undefined;
   let renderer:Cinema|T.WebGLRenderer;
   const canvas=document.createElement("canvas");
   const screen=canvas.getContext("2d",{alpha:true})!;
@@ -349,7 +350,13 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   function enqueue(){
     if(queued||busy)return;
     queued=true;
-    requestAnimationFrame(()=>{queued=false;void draw();});
+    requestAnimationFrame(()=>{
+      const latest=pendingPose;
+      pendingPose=undefined;
+      try{latest?.();}
+      finally{queued=false;}
+      void draw();
+    });
   }
   // Cinematic relights its GI probes over hundreds of frames on this
   // mesh. While they update, the native idle tracker can stay at zero.
@@ -378,9 +385,11 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     canvas.style.visibility="";
   }
   async function draw() {
-    if(busy || (!dirty && refine<=0)) return;
+    // A resize or a queued refinement may outlive its view. The next
+    // show() will schedule a frame once the new probes are available.
+    if(busy || !snapshot || (!dirty && refine<=0)) return;
     busy=true;
-    const generation=changed;
+    const generation=changed,buffer=target;
     const i=stillSamples-refine;
     dirty=false;
     try {
@@ -401,14 +410,18 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
         }
       }
       else renderer.render(scene,camera);
-      if(!dirty&&generation===changed&&target.width&&target.height)present(i);
+      // A moving player can have a new pose queued by the time every
+      // GPU submission finishes. Show the completed frame and draw the
+      // next pose on the next callback. Only stills accumulate projections,
+      // and a change of view, model or renderer invalidates either kind.
+      if((i<0||!dirty)&&generation===changed&&buffer===target&&target.width&&target.height)present(i);
     } catch(e) {
       console.error("Whistle display failed",e);
       recover("WebGPU frame failed");
     } finally {
       camera.updateProjectionMatrix();
       busy=false;
-      if(dirty || (refine>0 && --refine>0))enqueue();
+      if(dirty || pendingPose || (refine>0 && --refine>0))enqueue();
     }
   }
   function request() {
@@ -441,6 +454,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   host.ondblclick=()=>adjust(0);
   function invalidate(){
     changed++;
+    pendingPose=undefined;
     canvas.style.visibility="hidden";
     canvas.dataset.coverage="0";
     ink.clearRect(0,0,width,height);
@@ -461,6 +475,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     if(!(scale>0)||next.length!==master.length||!master.every((v,i)=>
       Math.abs(next[i]!-v*(i<8||i===23?1:scale))<1e-7))
       throw Error("The selected whistle needs its own drawing");
+    if(geometry[8]!==next[8])invalidate();
     geometry=next;
     solid.scale.setScalar(scale);
     snapshot=undefined;request();
@@ -469,10 +484,18 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     finish=gold;
     invalidate();
     material(gold);request();
-  },show(next:View,row:Float32Array,showWidth=false,history?:History,body?:Gesture) {
+  },show};
+  function show(next:View,row:Float32Array,showWidth=false,history?:History,body?:Gesture) {
     const switched=next!==view||gesture?.region!==body?.region||gesture?.hole!==body?.hole;
     const same=!switched&&!!snapshot;
-    if(switched) { view=next; adjust(0); }
+    // Do not rewrite the anatomy buffers under an in-flight draw. Keep
+    // the last requested sample, including a pause or a single step.
+    if(busy&&same&&body){
+      pendingPose=()=>show(next,row,showWidth,history,body);
+      return;
+    }
+    pendingPose=undefined;
+    if(switched) { invalidate(); view=next; adjust(0); }
     gesture=body;
     let moved=false;
     if(body){
@@ -497,5 +520,5 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     relief.update(next==="column"?history:undefined);
     display(body?(body.region==="mouth"||body.region==="player"?"edge":"whistle"):view,row,solid.scale.x,showWidth);
     request();
-  }};
+  }
 }

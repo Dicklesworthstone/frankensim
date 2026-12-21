@@ -41,7 +41,9 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     const row=packet.subarray(1024,1190),pose=packet.subarray(1190);
     const hz=pitch(packet.subarray(0,1024),432);
     const label=selected()?.key.dataset.note;
-    const effort=pose[95]!>1?"In "+(pose[96]!/1000).toFixed(1)+" L/s":Math.round(row[0]!)+" Pa";
+    const incoming=pose[96]!;
+    const effort=incoming>1?"In "+(incoming<100?Math.round(incoming)+" mL/s":(incoming/1000).toFixed(1)+" L/s")
+      :Math.round(row[0]!)+" Pa";
     reading.textContent=(label?label+"  ·  ":"")+effort+"  ·  "+row[2]!.toFixed(1)+" m/s"+
       (rig?"  ·  "+((pose[128]!+pose[129]!)/1000).toFixed(2)+" L":"");
     get("live-pitch").textContent=hz?Math.round(hz)+" Hz":"— Hz";

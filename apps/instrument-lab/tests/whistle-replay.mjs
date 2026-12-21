@@ -56,7 +56,14 @@ for(const [key,b] of Object.entries(records)){
     // G3 · read the achieved apertures independently of the six command
     // bits. A rapid ornament must still leave room for the written note.
     const apertures=original("frames");
-    assert.equal(b.notes.length,366);
+    assert.equal(b.notes.length,370);
+    const draws=b.events[0];
+    assert.equal(draws.length,18,"Two preparatory breaths and sixteen catches");
+    for(const bar of [9,33,41]){
+      const [first,answer]=b.notes.filter(n=>n.bar===bar);
+      assert.deepEqual([first.name,answer.name],["G6","G6"]);
+      assert.ok(draws.some(j=>j>=16*first.end&&j<16*answer.start),key+" draw in bar "+bar);
+    }
     for(const note of b.notes){
       let hit=false;
       for(let k=note.start;k<note.end&&!hit;k++){
@@ -108,7 +115,10 @@ for(const [key,b] of Object.entries(records)){
         assert.equal(a.detail[index-166],c.detail[index-166]);
         assert.notEqual(a.detail[index],c.detail[index]);
       }
-      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),bar===26?[8,20,40,82]:[4,16,37,81]);
+      if(b.body==="concert"){
+        const times=bar===26?[8,19,40,78]:key==="concert"?[4,16,37,76]:[4,15,36,78];
+        assert.deepEqual(marks.map(m=>m.elapsed),times);
+      }
       const mid=(a.release-3)*16*poseWidth;
       assert.ok(a.motion[mid+83]>0&&a.motion[mid+86]===0);
       assert.ok(c.motion[mid+83]===0&&c.motion[mid+86]>0);
@@ -118,12 +128,12 @@ for(const [key,b] of Object.entries(records)){
         assert.equal(c.inputs[i*2+1],i>=at&&i<a.release?1:a.inputs[i*2+1]);
         for(let h=152;h<158;h++)assert.equal(c.rows[i*16*166+h],a.rows[i*16*166+h]);
       }
-      // Both attacks pass through the A fingering. At 10.7 ms the
-      // period should still be short, even with the longer closure.
+      // The extended closure suppresses the A lead-in. At 10.7 ms
+      // the local period already differs, then both settle on upper B.
       const early={
-        concert:[[1898,1904],[1899,1909]],
-        clare:[[1792,1807],[1792,1801]],
-        cool:[[1855,1861],[1861,1866]],
+        concert:[[1994,2243],[1993,2254]],
+        clare:[[1888,2134],[1896,2155]],
+        cool:[[1954,2235],[1950,2208]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];

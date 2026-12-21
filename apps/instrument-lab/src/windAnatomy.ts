@@ -9,6 +9,12 @@ import adult from "../../../data/anatomy/human/airway.json" with {type:"json"};
 export type Region="grip"|"joints"|"pad"|"mouth"|"seal"|"chest"|"player"|"balance";
 export type Gesture={rig:number[][];pose:Float32Array;region:Region;hole:number;labels:boolean};
 export const digitAt=[1,2,3,5,6,7];
+// Preserve the sign of first contact in the readout. Rounding a small
+// positive reaction to zero contradicts the event the visitor just sought.
+export function contactForce(load:number){
+  if(load>0&&load<.001)return "<0.001 N";
+  return load.toFixed(load>0&&load<.1?3:2)+" N";
+}
 const {PI,sin,cos,sqrt,pow,abs,exp}=Math;
 const V=T.Vector3,clamp=T.MathUtils.clamp;
 type XYZ=[number,number,number];
@@ -46,7 +52,9 @@ class Part {
     this.add(g.translate(0,0,z-depth-edge),colour);
   }
   oval(x:number,y:number,z:number,a:number,b:number,c:number,colour:number,angle=0){
-    this.add(new T.SphereGeometry(1,22,14).scale(a,b,c).rotateZ(angle).translate(x,y,z),colour);
+    // Submillimetre papillae occupy only a few pixels, even in Mouth.
+    const fine=Math.max(a,b,c)<.5;
+    this.add(new T.SphereGeometry(1,fine?10:22,fine?7:14).scale(a,b,c).rotateZ(angle).translate(x,y,z),colour);
   }
   spindle(a:T.Vector3,b:T.Vector3,r:number,s:number,colour:number){
     const m=a.clone().lerp(b,.5),axis=b.clone().sub(a);
@@ -75,8 +83,9 @@ function grid(rows:number,cols:number,closed=true){
   }
   g.setIndex(index);
   g.setAttribute("position",xyz);g.setAttribute("color",rgb);
-  function finish(){
-    xyz.needsUpdate=rgb.needsUpdate=true;
+  function finish(repaint=false){
+    xyz.needsUpdate=true;
+    if(repaint)rgb.needsUpdate=true;
     g.computeVertexNormals();g.computeBoundingSphere();
   }
   return {g,xyz,rgb,finish};
@@ -178,7 +187,12 @@ function lips(root:T.Group,up:number,radius:number,inlet:number,roof:number){
   root.add(m);
   const light=new T.Color(flesh),dark=new T.Color(0xac4142),rim=new T.Color(0xe67665),tone=new T.Color();
   const body=radius+1.5;
+  // The two dissections use different transverse samples. Within either
+  // view, only height changes with compression and corner opening.
+  let cut:boolean|undefined;
+  const base=new Float64Array(xyz.count),pad=new Float64Array(xyz.count);
   return (half:boolean,depth:number,opening:number)=>{
+    const rebuild=cut!==half;
     for(let j=0;j<=n;j++){
       const v=half?j/n-1:2*j/n-1;
       const z=v*25,h=abs(z),end=sqrt(Math.max(.0001,1-v*v));
@@ -186,22 +200,26 @@ function lips(root:T.Group,up:number,radius:number,inlet:number,roof:number){
       const bound=sqrt(Math.max(0,radius*radius-z*z));
       const tip=3.8-12*v*v;
       const swell=1+.11*bell((h-4)/3)-.05*bell(h/1.8);
+      const flatten=depth*T.MathUtils.smoothstep(bound,0,2);
       for(let k=0;k<steps;k++){
-        const angle=2*PI*k/steps,c=cos(angle),s=sin(angle),i=j*steps+k;
-        const x=tip+body*.94*c*end;
-        const line=radius+up*(up>0?.09385:-.3705)*(Math.max(0,x)-inlet);
-        const wall=edge+Math.min(line,bound);
-        const size=(up>0?6.55*swell:7.22)*end;
-        const flatten=depth*T.MathUtils.smoothstep(bound,0,2);
-        const y=wall+Math.max(0,size*(1+s)-flatten);
-        xyz.setXYZ(i,x,up*y,z);
-        const crease=.96+.04*cos(z*3.1+.4*c)*cos(z*1.53);
-        tone.copy(dark).lerp(rim,.5+.5*c).lerp(light,T.MathUtils.smoothstep(s,-.1,.86));
-        tone.multiplyScalar((1-.35*T.MathUtils.smoothstep(-s,.55,1))*crease);
-        rgb.setXYZ(i,tone.r,tone.g,tone.b);
+        const i=j*steps+k;
+        if(rebuild){
+          const angle=2*PI*k/steps,c=cos(angle),s=sin(angle);
+          const x=tip+body*.94*c*end;
+          const line=radius+up*(up>0?.09385:-.3705)*(Math.max(0,x)-inlet);
+          base[i]=Math.min(line,bound);
+          pad[i]=(up>0?6.55*swell:7.22)*end*(1+s);
+          xyz.setXYZ(i,x,0,z);
+          const crease=.96+.04*cos(z*3.1+.4*c)*cos(z*1.53);
+          tone.copy(dark).lerp(rim,.5+.5*c).lerp(light,T.MathUtils.smoothstep(s,-.1,.86));
+          tone.multiplyScalar((1-.35*T.MathUtils.smoothstep(-s,.55,1))*crease);
+          rgb.setXYZ(i,tone.r,tone.g,tone.b);
+        }
+        xyz.setY(i,up*(edge+base[i]!+Math.max(0,pad[i]!-flatten)));
       }
     }
-    finish();
+    cut=half;
+    finish(rebuild);
   };
 }
 
@@ -244,7 +262,7 @@ function cheeks(root:T.Group,radius:number,roof:number){
           rgb.setXYZ(i,tone.r,tone.g,tone.b);
         }
       }
-      finish();
+      finish(true);
     };
   });
   return {skin,pose:(opening:number,drop:number)=>surfaces.forEach(f=>f(opening,drop))};
@@ -324,7 +342,7 @@ function oralSection(g:Float32Array){
   const lowerLip=lips(root,-1,radius,1000*g[18]!,roof);
   let outer:ReturnType<typeof cheeks>|undefined;
   let head:T.Mesh|undefined;
-  let key="";
+  let key="",lastGap=NaN,lastDrop=NaN,lastOpening=NaN;
   function pose(p:Float32Array,region:Region){
     const half=region!=="seal";
     const next=[region,p[83],p[84],p[87],p[81],p[89]].join(",");
@@ -336,12 +354,19 @@ function oralSection(g:Float32Array){
     upper.visible=jaw.visible=half;
     if(region==="player")head??=headSection(root);
     if(head)head.visible=region==="player";
-    if(!half){
+    if(!half&&(!outer||opening!==lastOpening||drop!==lastDrop)){
       outer??=cheeks(root,radius,roof);
       outer.pose(opening,drop);
     }
     if(outer)outer.skin.visible=!half;
-    blade(p[83]!/(1000*adult.tongue_width_m),drop);
+    const gap=p[83]!/(1000*adult.tongue_width_m);
+    // Coalesce sub-micron relaxation on the mesh alone. Always resolve a
+    // change of contact, even when the visible separation is microscopic.
+    if(!Number.isFinite(lastGap)||(gap===0)!==(lastGap===0)||abs(gap-lastGap)>.0001||abs(drop-lastDrop)>.0001){
+      blade(gap,drop);
+      lastGap=gap;lastDrop=drop;
+    }
+    lastOpening=half?NaN:opening;
     upperLip(half,p[89]!,opening);
     lowerLip(half,p[81]!,opening);
     return true;
@@ -640,7 +665,7 @@ export function anatomy(g:Float32Array,rig:number[][]){
       case "pad":return [new V(x,12,0),54,38,.08,hole<=3?1.16:-1.16,-.13] as const;
       case "joints":return [new V(middle,7,0),265,230,.72,.43,-.25] as const;
       case "balance":return [new V(middle,-6,0),283,239,-1.08,.26,.08] as const;
-      case "grip":return [new V(middle,1,0),242,211,.78,-.23,-.19] as const;
+      case "grip":return [new V(middle,1,0),258,226,.97,-.53,-.19] as const;
     }
   }
   return {root,pose,framing,head,base,grip};
@@ -679,7 +704,7 @@ export function anatomyLabels(ink:CanvasRenderingContext2D,p:Project,w:number,h:
     mark(face(-43,19),"Hard palate",0,false,gold);
     if(!small)mark(face(-75,13),"Soft palate",.27,false,pink);
     mark(face(-54,-7),"Tongue",.63,false,pink);
-    mark(face(-18.8,11-gap),gap<.025?"Contact":gap.toFixed(1)+" mm gap",.26,true);
+    mark(face(-18.8,11-gap),b[86]!>0?"Contact":gap>0&&gap<.1?"<0.1 mm gap":gap.toFixed(1)+" mm gap",.26,true);
     mark(face(-9,8,-4),"Incisors",0,true,gold);
     mark(face(5,3.1),"Lip seal",.48,true,pink);
     mark(face(-11,-28-1000*adult.mandible_lever_m*sin(b[84]!)),"Mandible",.91,true,gold);
@@ -687,7 +712,7 @@ export function anatomyLabels(ink:CanvasRenderingContext2D,p:Project,w:number,h:
     mark(face(5,9,1),"Upper lip",.09,false,pink);
     mark(face(3,-10,1),"Lower lip",.94,false,pink);
     mark(face(2,-.34*b[87]!/(2000*adult.corner_width_m),15),
-      b[87]!>1?Math.round(b[87]!)+" mm² open":"Corners shut",.65,false);
+      b[87]!<=0?"Corners shut":(b[87]!<1?"<1":Math.round(b[87]!))+" mm² open",.65,false);
     if(!small)mark(face(2,0,0),"Beak",.23,true,gold);
   }else if(region==="chest"){
     mark(body(0,-62,0),"Trachea",0,false);
@@ -714,9 +739,12 @@ export function anatomyLabels(ink:CanvasRenderingContext2D,p:Project,w:number,h:
       mark(tip.clone().add(new V(0,-7.6+b[8*i+1]!,0)),(100*b[8*i+2]!).toFixed(0)+"% seated",.76,true);
     }else{
       mark(digit(1),"Left index",.09);
-      mark(digit(9),"Right thumb",.95,true,gold);
+      // From the upper side only the left thumb clears the projected
+      // fingers. Both supporting pads are visible from Balance.
+      const right=hole>3;
+      mark(digit(0),"Left thumb",.49,false,gold);
       mark(digit(7),"Right ring",.09,true);
-      mark(tip,b[8*i+3]!.toFixed(2)+" N",.86,false,pink);
+      mark(tip,contactForce(b[8*i+3]!),.86,right,pink);
     }
   }
   ink.restore();
