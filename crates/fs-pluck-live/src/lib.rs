@@ -60,6 +60,32 @@ struct Wire {
     active: bool,
     age: usize,
     force: f64,
+    end: Option<Support>,
+}
+
+// Elastic modal coordinates move relative to the straight chord.
+// The support carries the residual point force and chord stiffness.
+#[derive(Default)]
+struct Support {
+    station: f64,
+    residual: f64,
+    stiffness: f64,
+    position: [f64; 2],
+    before: [f64; 2],
+}
+
+impl Support {
+    fn shift(&mut self, modes: &mut [TransverseMode], next: [f64; 2]) {
+        let old = std::mem::replace(&mut self.position, next);
+        self.before = transverse::rebase(modes, [next[0] - old[0], next[1] - old[1]]);
+    }
+
+    fn reaction(&self, after: [f64; 2], force: [f64; 2]) -> [f64; 2] {
+        std::array::from_fn(|i| {
+            0.5 * (self.before[i] + after[i]) + self.residual * force[i]
+                - self.stiffness * self.position[i]
+        })
+    }
 }
 
 impl Wire {
@@ -132,6 +158,7 @@ impl Wire {
             active: false,
             age: 0,
             force: 0.,
+            end: None,
         })
     }
 
@@ -217,7 +244,12 @@ impl Wire {
     fn contact(&mut self, h: f64, shut: f64, out: &mut [f64; 2]) -> [f64; 2] {
         let mut force = [0.; 2];
         if self.loaded && h > self.clearance {
-            let pos = transverse::displacement(&self.modes);
+            let mut pos = transverse::displacement(&self.modes);
+            if let Some(end) = &self.end {
+                for (p, h) in pos.iter_mut().zip(end.position) {
+                    *p += end.station * h;
+                }
+            }
             // A restrike outside the small-slope contact domain bypasses
             // the string, just as a leaf that has already passed does.
             if let Some(c) = self.leaf.try_touch(h - self.clearance, pos) {
@@ -228,7 +260,11 @@ impl Wire {
             }
         }
         self.force = force[0];
-        transverse::advance(&mut self.modes, force, shut, out)
+        let pull = transverse::advance(&mut self.modes, force, shut, out);
+        match &self.end {
+            Some(end) if self.held => end.reaction(pull, force),
+            _ => pull,
+        }
     }
 
     fn retire(&mut self) {
@@ -236,6 +272,9 @@ impl Wire {
         if !self.held && self.travel == 0. && self.age % 256 == 0 && self.energy() < 1e-14 {
             self.active = false;
             transverse::clear(&mut self.modes);
+            if let Some(end) = &mut self.end {
+                end.position = [0.; 2];
+            }
         }
     }
 }
@@ -247,20 +286,79 @@ struct PlateMode {
 }
 
 impl PlateMode {
+    fn read(row: &[f32]) -> Option<Self> {
+        let w = f64::from(row[0]);
+        let motion = Axis::try_new(w, f64::from(row[1]), 0., &[0.; 6])?;
+        Some(Self {
+            motion,
+            w,
+            mic: std::array::from_fn(|i| f64::from(row[2 + i])),
+        })
+    }
+
     fn step(&mut self, force: f64, p: &mut [f64; 2]) {
+        self.move_by(force / self.w, 0., p);
+    }
+
+    fn move_by(&mut self, bias: f64, impulse: f64, p: &mut [f64; 2]) {
         let a = &mut self.motion;
-        let bias = force / self.w;
         let v = a.v;
         let step = EnergyStep {
             a: a.a,
             b: a.b,
             d: a.d,
         };
-        [a.u, a.v] = step.advance(a.u, v, bias);
+        [a.u, a.v] = step.advance(a.u, v + impulse, bias);
         let acceleration = (a.v - v) * RATE;
         let quadrature = -0.5 * self.w * (a.v + v);
         p[0] += self.mic[0] * acceleration + self.mic[1] * quadrature;
         p[1] += self.mic[2] * acceleration + self.mic[3] * quadrature;
+    }
+}
+
+// At each sample read the same board position at every active port.
+// The transpose returns their total impulse before the free plate step.
+struct Coupling<'a> {
+    modes: &'a mut [PlateMode],
+    feet: &'a [[[f64; LOW]; 2]],
+}
+
+impl Coupling<'_> {
+    fn read(&self, wires: &mut [Wire], active: &[usize]) {
+        let q: [f64; LOW] = std::array::from_fn(|j| self.modes[j].motion.u / self.modes[j].w);
+        for &k in active {
+            for i in [2 * k, 2 * k + 1] {
+                let span = &mut wires[i];
+                if !span.held {
+                    continue;
+                }
+                if let Some(end) = &mut span.end {
+                    let pos = self.feet[i]
+                        .each_ref()
+                        .map(|row| row.iter().zip(&q).map(|(s, x)| s * x).sum());
+                    end.shift(&mut span.modes, pos);
+                }
+            }
+        }
+    }
+
+    fn advance(&mut self, keys: &[action::Action], active: &[usize], t: usize, out: &mut [f64; 2]) {
+        let mut load = [0.; LOW];
+        for &k in active {
+            for (i, block) in keys[k].pulls.iter().enumerate() {
+                let foot = &self.feet[2 * k + i];
+                let [n, r] = block[t];
+                if n == 0. && r == 0. {
+                    continue;
+                }
+                for j in 0..LOW {
+                    load[j] += n * foot[0][j] + r * foot[1][j];
+                }
+            }
+        }
+        for (mode, f) in self.modes.iter_mut().zip(load) {
+            mode.move_by(0., f / RATE, out);
+        }
     }
 }
 
@@ -275,6 +373,7 @@ struct Bank {
     geometry: Vec<f64>,
     hand: Vec<f64>,
     manual: Option<action::Manual>,
+    mobile: bool,
     ports: Vec<f32>,
     output: Vec<f32>,
 }
@@ -289,10 +388,11 @@ impl Bank {
             loads: vec![[0.; LOW]; BLOCK],
             feet: vec![[[0.; LOW]; 2]; WIRES],
             geometry: vec![0.; WIRES * WIDTH],
-            hand: vec![0.; action::TABLE + action::POSE],
+            hand: vec![0.; action::TABLE + action::POSE + 2],
             manual: None,
+            mobile: false,
             ports: vec![0.; LOW * (6 + 2 * WIRES) + WIRES * HARMONICS * 12],
-            output: vec![0.; BLOCK * 2 + WIRES * 3 + WIRES / 2 * action::PROBES],
+            output: vec![0.; action::SUPPORT + 4],
         }
     }
     fn attach(&mut self, count: usize) -> bool {
@@ -305,6 +405,43 @@ impl Bank {
         self.manual = Some(manual);
         true
     }
+    // Only for mass-normalised ports whose local mobility excludes the
+    // explicitly advanced modes. Older tables already include that load.
+    fn connect(&mut self, count: usize, stop_len: usize) -> bool {
+        let Some(stations) = self.ports.get(count..count.saturating_add(stop_len)) else {
+            return false;
+        };
+        let Some(stop) = action::Stop::read(stations) else {
+            return false;
+        };
+        if !self.attach(count) {
+            return false;
+        }
+        self.manual.as_mut().unwrap().stop = stop;
+        for (w, row) in self.wires.iter_mut().zip(self.geometry.chunks_exact(WIDTH)) {
+            let span = PinnedSpan {
+                length_m: row[0],
+                line_mass_kg_m: row[1],
+                rigidity_n_m2: row[2],
+                preload_n: row[3],
+            };
+            let station = row[4] / span.length_m;
+            let mut residual = station;
+            for i in 1..=w.modes.len() {
+                let mode = span.mode(i).expect("mode admitted at attach");
+                residual -= mode.support_lifts()[1] * mode.shape(row[4]);
+            }
+            w.end = Some(Support {
+                station,
+                residual,
+                stiffness: span.preload_n / span.length_m,
+                ..Support::default()
+            });
+        }
+        self.room = description::chamber();
+        self.mobile = true;
+        true
+    }
     fn prepare(&mut self, count: usize) -> bool {
         const FIXED: usize = LOW * (6 + 2 * WIRES);
         if !(FIXED..=self.ports.len()).contains(&count)
@@ -315,15 +452,10 @@ impl Bank {
         // A failed hot reload must leave the currently ringing bank intact.
         let mut board = Vec::with_capacity(LOW);
         for row in self.ports[..LOW * 6].chunks_exact(6) {
-            let w = f64::from(row[0]);
-            let Some(motion) = Axis::try_new(w, f64::from(row[1]), 0., &[0.; 6]) else {
+            let Some(mode) = PlateMode::read(row) else {
                 return false;
             };
-            board.push(PlateMode {
-                motion,
-                w,
-                mic: std::array::from_fn(|j| f64::from(row[j + 2])),
-            });
+            board.push(mode);
         }
         let mut data = &self.ports[FIXED..count];
         let mut wires = Vec::with_capacity(WIRES);
@@ -339,6 +471,10 @@ impl Bank {
         self.board = board;
         self.wires = wires;
         self.manual = None;
+        if self.mobile {
+            self.room = description::room();
+            self.mobile = false;
+        }
         self.output.fill(0.);
         self.room.clear();
         self.remaining = 0;
@@ -402,10 +538,7 @@ impl Bank {
         // A zero-length split has no last sample. In particular, do not
         // enter ring() and clear the force of a still-loaded quill.
         if frames == 0 {
-            let busy = self
-                .manual
-                .as_ref()
-                .is_some_and(|m| m.keys.iter().any(action::Action::busy));
+            let busy = self.manual.as_ref().is_some_and(action::Manual::busy);
             return self.wires.iter().filter(|w| w.active).count()
                 + usize::from(self.remaining > 0 || busy);
         }
@@ -414,23 +547,35 @@ impl Bank {
         let data = &mut self.output;
         let loads = &mut self.loads[..frames];
         loads.fill([0.; LOW]);
+        if let Some(manual) = &mut self.manual {
+            manual.operate(
+                &mut self.wires,
+                &mut pressure[..frames],
+                &mut data[action::SUPPORT..],
+                self.mobile.then_some(Coupling {
+                    modes: &mut self.board,
+                    feet: &self.feet,
+                }),
+            );
+        }
         for (k, pair) in self.wires.chunks_mut(2).enumerate() {
-            let action = self.manual.as_mut().map(|m| &mut m.keys[k]);
-            let mut pulls = [[[0.; 2]; BLOCK]; 2];
-            let driven = action.as_ref().is_some_and(|a| a.busy());
+            let action = self.manual.as_ref().map(|m| &m.keys[k]);
+            let driven = action.is_some_and(|a| a.driven);
             if let Some(a) = action {
                 let start = BLOCK * 2 + WIRES * 3 + k * action::PROBES;
-                if driven {
-                    a.render(pair, &mut pressure[..frames], &mut pulls);
-                }
                 data[start..start + action::PROBES].copy_from_slice(&a.probes);
             }
             for (j, w) in pair.iter_mut().enumerate() {
                 let i = k * 2 + j;
-                if w.active || driven {
+                if self.mobile {
+                    active += usize::from(w.active);
+                } else if w.active || driven {
                     let foot = &self.feet[i];
-                    let pull = &mut pulls[j];
-                    if !driven {
+                    let mut cam = [[0.; 2]; BLOCK];
+                    let pull = if let Some(a) = action {
+                        &a.pulls[j]
+                    } else {
+                        let pull = &mut cam;
                         if w.free_block(frames) {
                             w.ring::<false>(&mut pressure[..frames], &mut pull[..frames]);
                         } else if !w.held && !w.loaded && w.travel == 0. && w.age >= STROKE {
@@ -462,7 +607,8 @@ impl Bank {
                                 }
                             }
                         }
-                    }
+                        &cam
+                    };
                     // Reuse each modal coefficient for two adjacent frames.
                     let (pairs, rest) = loads.as_chunks_mut::<2>();
                     for ([a, b], forces) in pairs.iter_mut().zip(pull.as_chunks::<2>().0) {
@@ -487,9 +633,11 @@ impl Bank {
                 data[BLOCK * 2 + 2 * WIRES + i] = w.force as f32;
             }
         }
-        for (i, pair) in pressure[..frames].iter_mut().enumerate() {
-            for (m, &force) in self.board.iter_mut().zip(&loads[i]) {
-                m.step(force, pair);
+        if !self.mobile {
+            for (i, pair) in pressure[..frames].iter_mut().enumerate() {
+                for (m, &force) in self.board.iter_mut().zip(&loads[i]) {
+                    m.step(force, pair);
+                }
             }
         }
         assert!(self.room.receive(&mut pressure[..frames]));
@@ -499,6 +647,7 @@ impl Bank {
             data[BLOCK + i] = (pair[1] / 3.) as f32;
         }
         if active != 0
+            || self.manual.as_ref().is_some_and(|m| m.stop.moving())
             || self
                 .board
                 .iter()
@@ -508,7 +657,10 @@ impl Bank {
         } else {
             self.remaining = self.remaining.saturating_sub(frames);
         }
-        active + usize::from(self.remaining > 0)
+        active
+            + usize::from(
+                self.remaining > 0 || self.manual.as_ref().is_some_and(action::Manual::busy),
+            )
     }
 }
 
@@ -530,6 +682,18 @@ mod abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn pluck_attach(count: usize) -> bool {
         BANK.with_borrow_mut(|b| b.attach(count))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_connect(count: usize, stop_len: usize) -> bool {
+        BANK.with_borrow_mut(|b| b.connect(count, stop_len))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_arm(upper: f64, forearm: f64, mass: f64) -> bool {
+        BANK.with_borrow_mut(|b| {
+            b.manual
+                .as_mut()
+                .is_some_and(|m| m.support(upper, forearm, mass))
+        })
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn pluck_gesture(
@@ -626,7 +790,8 @@ mod tests {
         for row in bank.hand[action::CARDS + 1..action::TABLE].chunks_exact_mut(5) {
             row.copy_from_slice(&[0.116, 0.000195, 0.0025, 0.0008, 0.004]);
         }
-        bank.hand[action::TABLE..].copy_from_slice(&[1., 0.105, 0.18, -0.76, -1.39, 1.55, 1.6, 0.]);
+        bank.hand[action::TABLE..][..action::POSE]
+            .copy_from_slice(&[1., 0.105, 0.18, -0.76, -1.39, 1.55, 1.6, 0.]);
         for row in bank.geometry.chunks_exact_mut(WIDTH) {
             row.copy_from_slice(&CONSTRUCTION);
         }
@@ -638,6 +803,144 @@ mod tests {
         let n = LOW * (6 + 2 * WIRES) + WIRES * 12 * pluck().modes.len();
         assert!(bank.attach(n));
         bank
+    }
+
+    #[test]
+    fn g3_common_stop_speaks_only_when_a_follower_loads_it() {
+        let mut bank = operated();
+        let n = LOW * (6 + 2 * WIRES) + WIRES * 12 * pluck().modes.len();
+        let len = 6 + WIRES;
+        // Silence the body receiver. A single beam mode above the
+        // followers can be heard directly at the left receiver.
+        bank.ports[2] = 0.;
+        bank.ports[n..n + 3].copy_from_slice(&[800., 15., 0.002]);
+        assert!(!bank.connect(n, len - 1));
+        for projection in [0., 1.] {
+            bank.ports[n + 6..n + 8].fill(projection);
+            assert!(bank.connect(n, len));
+            bank.key(36, 1., 3);
+            let mut peak = 0_f32;
+            for _ in 0..40 {
+                bank.render(BLOCK);
+                for x in &bank.output[..BLOCK] {
+                    assert!(x.is_finite());
+                    peak = peak.max(x.abs());
+                }
+            }
+            assert_eq!(bank.manual.as_ref().unwrap().stop.moving(), projection > 0.);
+            assert_eq!(peak > 0., projection > 0.);
+        }
+    }
+
+    #[test]
+    fn g3_raised_unstruck_span_answers_only_through_the_shared_support() {
+        let play = |transfer: f32, block| {
+            let mut bank = operated();
+            let n = LOW * (6 + 2 * WIRES) + WIRES * 12 * bank.wires[0].modes.len();
+            // Two tensile spans clamped to the same flexible bracket.
+            // Remove the second projection to break the mechanical path.
+            bank.ports[6 * LOW + 2 * LOW] = transfer;
+            assert!(bank.connect(n, 0));
+            bank.key(36, 0.7, 1);
+            let mut trace = Vec::new();
+            let mut peak = 0_f64;
+            for duration in [6533_usize, 17411] {
+                let mut left = duration;
+                while left > 0 {
+                    let m = left.min(block);
+                    bank.render(m);
+                    trace.extend_from_slice(&bank.output[..m]);
+                    left -= m;
+                    assert_eq!(bank.wires[1].force, 0.);
+                    peak = peak.max(bank.wires[1].energy());
+                }
+                bank.key(36, 0., 1);
+            }
+            assert!(!bank.wires.iter().any(|w| w.held));
+            assert!(trace.iter().all(|v| v.is_finite()));
+            (trace, peak)
+        };
+        let (linked, energy) = play(1., BLOCK);
+        assert!(energy > 1e-14);
+        let (apart, energy) = play(0., BLOCK);
+        assert_eq!(energy, 0.);
+        assert_ne!(linked, apart);
+        for n in [1, 37, 83] {
+            let (split, _) = play(1., n);
+            assert_eq!(linked.iter().zip(split).position(|(&a, b)| a != b), None);
+        }
+    }
+
+    #[test]
+    fn g3_reaction_crosses_digits_only_on_the_same_arm() {
+        let chord = |second: Option<f64>| {
+            let mut bank = operated();
+            let manual = bank.manual.as_mut().unwrap();
+            assert!(!manual.support(0.30, 0.28, f64::NAN));
+            assert!(manual.support(0.30, 0.28, 0.45));
+            bank.hand[action::TABLE + action::POSE..].copy_from_slice(&[0.27, 0.30]);
+            bank.key(36, 0.7, 3);
+            if let Some(id) = second {
+                bank.hand[action::TABLE] = id;
+                bank.key(37, 0.7, 3);
+            }
+            let mut peak = 0_f32;
+            for _ in 0..40 {
+                bank.render(64);
+                let load = bank.output[action::SUPPORT + 1];
+                let digit = BLOCK * 2 + WIRES * 3 + 7;
+                let sum = bank.output[digit] + bank.output[digit + action::PROBES];
+                assert!((load + bank.output[action::SUPPORT + 3] - sum).abs() < 1e-5);
+                peak = peak.max(-bank.output[action::SUPPORT]);
+            }
+            (peak, bank.wires[0].energy())
+        };
+        let one = chord(None);
+        assert!(one.0 > 0. && one.1 > 0.);
+        assert_eq!(one, chord(Some(6.)));
+        let two = chord(Some(2.));
+        assert!(two.0 > one.0 && two.1 > 0. && two.1 != one.1);
+    }
+
+    #[test]
+    fn g5_wrist_and_sounding_chord_at_arbitrary_block_boundaries() {
+        let play = |block: usize| {
+            let mut bank = operated();
+            assert!(bank.manual.as_mut().unwrap().support(0.30, 0.28, 0.45));
+            let mut samples = Vec::new();
+            for (key, v, duration) in [
+                (36, 0.45, 1573),
+                (39, 0.8, 1909),
+                (36, 0., 3251),
+                (39, 0., 9421),
+            ] {
+                bank.hand[action::TABLE] = if key == 36 { 1. } else { 2. };
+                bank.hand[action::TABLE + action::POSE..].copy_from_slice(&[0.27, 0.30]);
+                bank.key(key, v, 3);
+                let mut left = duration;
+                while left > 0 {
+                    let n = left.min(block);
+                    bank.render(n);
+                    samples.extend_from_slice(&bank.output[..n]);
+                    left -= n;
+                }
+                samples.extend_from_slice(&bank.output[action::SUPPORT..]);
+            }
+            assert!(
+                !bank
+                    .manual
+                    .as_ref()
+                    .unwrap()
+                    .keys
+                    .iter()
+                    .any(action::Action::busy)
+            );
+            samples
+        };
+        let full = play(BLOCK);
+        for n in [1, 37, 83] {
+            assert_eq!(play(n), full);
+        }
     }
 
     #[test]
