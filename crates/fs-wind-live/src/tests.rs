@@ -812,6 +812,11 @@ fn g5_observing_the_reed_preserves_the_frame_and_all_sources() {
     };
     let (mut a, mut b) = (start(), start());
     let mut moved = false;
+    let expected = if cfg!(feature = "five-substeps") {
+        5
+    } else {
+        6
+    };
     for _ in 0..4800 {
         let mut steps = 0;
         let mut last = (0., 0.);
@@ -823,7 +828,7 @@ fn g5_observing_the_reed_preserves_the_frame_and_all_sources() {
                 moved |= r.velocity.abs() > 0.001;
             })
             .unwrap();
-        assert_eq!(steps, 6);
+        assert_eq!(steps, expected);
         assert_eq!(last, (u.reed.gap, u.inlet));
         assert_eq!((u.power, u.microphone), (v.power, v.microphone));
         let (mut x, mut y) = ([0.; 24], [0.; 24]);

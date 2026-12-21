@@ -132,7 +132,8 @@ lateral motion, room reflections or the microphone polar response.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
 - The default Wasm build exports 17 `wind_*` functions for one voice per
   instance through `src/wasm.rs`. The fine-grid build exports `oboe_init`,
-  `oboe_block` and `oboe_stereo` through `src/axial_packet.rs`. Both use the room
+  `oboe_block`, `oboe_begin`, `oboe_span`, `oboe_touch`, `oboe_breath` and
+  `oboe_stereo` through `src/axial_packet.rs`. Both use the room
   observer in `src/audition.rs`.
 - After `wind_player`, `wind_inhale(frames)` requests a breath of 25 ms to
   2 s. It returns false for an overlap, invalid duration or mouth-to-receiver
@@ -184,16 +185,44 @@ reed (`profile::CONSERVATOIRE`, untapered lumped reed setting) at 304 cells,
 288 kHz and six substeps per 48 kHz frame. The coarser grid is refused for
 this body. The first open-vent resonance missed its target by 58 Hz on it.
 
-The live oboe uses the soaked cane, side losses and separated jet. The
-player supplies open-pad bits, breath in Pa, unloaded opening in m, lip
-support, tongue force in N and an optional shaded key. Pressure and opening
-are interpolated across 128 frames. Key and lip travel remain rate limited.
-The SIMD build advances adjacent cells together without reducing the pole
-count or changing the summation order. Only the axial receiver is needed.
-The first 128 floats of each packet give that microphone at 20 Pa full
-scale, followed by 119 final-frame readings for the scene. The room is
-computed once outside the audio callback. Device throughput, musical
-intonation and freedom from audio dropouts are not guaranteed.
+The live oboe uses `five-substeps`, which includes `fine-grid`. This
+selects 240 kHz on Wasm and in native unit tests. The 304 cells and all
+loss poles stay in the solve. The SIMD build advances adjacent cells
+together in the same summation order. Native recording binaries keep
+288 kHz. The two clocks need separate sample controls.
+
+For the soaked cane, side losses and separated jet, the player supplies
+open-pad bits, breath in Pa, working opening in m, lip support, tongue
+force in N and an optional shaded key. `oboe_begin` starts a new ramp
+from the current state. `oboe_span(start, end)` writes exactly that range
+of the packet, excluding end. Splitting an interval without changing
+the controls must preserve the samples and final probes (G5). A new
+gesture can replace the remaining drive between any two frames.
+`oboe_block` is the 128-frame case.
+
+Before the first drive, `oboe_touch` enables nine finger contacts. Drive
+strength in [0, 1] changes flexor recruitment. Press, tendon and pulp
+advance at 4 kHz. Button travel closes six finger plates and two low
+keys and opens the register vent. The other fourteen vents retain the
+rate limit. The card uses flute timing as a proxy. It does not establish
+an individual player's finger geometry or all the key linkages.
+
+`oboe_breath(0)` seats two compliant lips against the blades. The jaw
+supports the lower lip. The mean blade deflection loads both lips and
+their reaction sets the opening. The reed card retains fast tissue loading.
+Tongue contact acts on the moving tips. Jet and swept flow debit a finite
+thoracic supply that limits pressure. At rest `oboe_breath(frames)`
+accounts for up to four seconds of inspiration skipped by a sleeping
+host. The lip support split and corner area are estimates.
+
+Each packet starts with 128 axial microphone samples at 20 Pa full scale.
+After those come 119 acoustic probes, nine groups of five mechanical
+probes (tip and key travel in m, contact and tendon force in N, passive
+torque in N m), then 16 oral and thoracic readings. Read the optional
+groups only with their corresponding model enabled. Probes describe
+the last frame written. The room is computed once outside the audio
+callback. Device throughput, intonation and freedom from dropouts depend
+on the playing gesture and host.
 
 The relative opening of the two blades is one coordinate. The effective
 mass and stiffness on the card already include both blades. The same area
@@ -322,7 +351,7 @@ directory, substituting `webkit` and `buffered` for the other combinations.
 
 ```sh
 RUSTFLAGS="-C target-feature=+simd128 -C debug-assertions=off -C overflow-checks=off" \
-  CARGO_BUILD_JOBS=1 cargo build --lib --features fine-grid --target wasm32-unknown-unknown
+  CARGO_BUILD_JOBS=1 cargo build --lib --features five-substeps --target wasm32-unknown-unknown
 BINARYEN_CORES=1 wasm-opt --all-features -O3 --strip-debug --strip-producers \
   "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/fs_wind_live.wasm" \
   -o ../../apps/instrument-lab/src/oboeLive.wasm

@@ -10,9 +10,17 @@ pub extern "C" fn stereo() -> *const f32 {
     audition::wind_stereo()
 }
 
+const DIGITS: usize = 9;
+const AIRWAY: usize = 119 + 5 * DIGITS;
+
 struct Player {
     voice: Voice,
-    packet: [f32; BLOCK + 119],
+    // Acoustic row, then nine advances, strokes, reactions, tendon loads
+    // and passive torques. The first 119 entries retain their layout.
+    packet: [f32; BLOCK + AIRWAY + respiratory::SENSORS],
+    keys: Option<keybank::KeyBank<DIGITS>>,
+    pump: Option<respiratory::Boundary>,
+    strength: f64,
     ramp: Option<(Drive, u32)>,
 }
 thread_local! {
@@ -34,7 +42,7 @@ pub extern "C" fn init() -> *const f32 {
     }) else {
         return std::ptr::null();
     };
-    let mut packet = [0.; BLOCK + 119];
+    let mut packet = [0.; BLOCK + AIRWAY + respiratory::SENSORS];
     let p = &voice.geometry;
     packet[..7].copy_from_slice(&[
         SAMPLE_RATE as f32,
@@ -58,6 +66,9 @@ pub extern "C" fn init() -> *const f32 {
         slot.insert(Player {
             voice,
             packet,
+            keys: None,
+            pump: None,
+            strength: 0.5,
             ramp: None,
         })
         .packet
@@ -83,6 +94,57 @@ pub extern "C" fn block(
     span(0, BLOCK)
 }
 
+/// Enable a pre-fingered grip before the first drive. Thereafter this
+/// control only changes recruitment on the next command. A legacy host
+/// that never requests the grip keeps its original sound and probe row.
+#[unsafe(export_name = "oboe_touch")]
+pub extern "C" fn touch(strength: f64) -> bool {
+    if !(0.0..=1.).contains(&strength) {
+        return false;
+    }
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(player) = slot else { return false };
+        if player.keys.is_none() {
+            if player.ramp.is_some() {
+                return false;
+            }
+            let card = include!("../../../data/instruments/descriptions/oboe/touch.rs");
+            player.keys = Some(keybank::KeyBank::new(&player.voice, card));
+        }
+        player.strength = strength;
+        true
+    })
+}
+
+/// Seat the oral contacts before playing. Between phrases the host may
+/// report the silent time skipped while the audio callback was asleep.
+#[unsafe(export_name = "oboe_breath")]
+pub extern "C" fn breath(quiet_frames: u32) -> bool {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(p) = slot else { return false };
+        if let Some(pump) = &mut p.pump {
+            // The final acoustic substep is at its midpoint. A completed
+            // zero drive leaves a diminishing f64 remainder even after a
+            // long rest. Require both a finished release to zero and a
+            // silent pressure on the same scale as the host probes.
+            if p.voice.pressure as f32 != 0.
+                || p.ramp
+                    .is_none_or(|(d, i)| i < d.period || d.pressure[1] != 0.)
+            {
+                return false;
+            }
+            pump.inhale(quiet_frames);
+            return true;
+        }
+        if p.ramp.is_some() || quiet_frames != 0 || p.keys.is_none() {
+            return false;
+        }
+        let card = include!("../../../data/instruments/descriptions/oboe/embouchure.rs");
+        p.pump = respiratory::Boundary::new(&p.voice, card);
+        p.pump.is_some()
+    })
+}
+
 /// Start a fresh interval at the *current* air and lip state. A command
 /// can interrupt an unfinished ramp but cannot change any earlier sample.
 #[unsafe(export_name = "oboe_begin")]
@@ -105,11 +167,24 @@ pub extern "C" fn begin(
     }
     PLAYER
         .with_borrow_mut(|slot| {
-            let Player { voice: v, ramp, .. } = slot.as_mut()?;
+            let Player {
+                voice: v,
+                ramp,
+                keys,
+                pump,
+                strength,
+                ..
+            } = slot.as_mut()?;
             v.gesture(pads, pascals, opening, tongue).ok()?;
             v.lip_support(support).ok()?;
             if hole < 23 {
                 v.shade(hole, lift).ok()?
+            }
+            if let Some(bank) = keys {
+                bank.command(pads, v.shade, *strength);
+            }
+            if let Some(boundary) = pump {
+                boundary.command(tongue);
             }
             let drive = Drive {
                 period: frames as u32,
@@ -135,15 +210,27 @@ pub extern "C" fn span(start: usize, end: usize) -> *const f32 {
                 voice: v,
                 packet,
                 ramp,
+                keys,
+                pump,
+                ..
             } = slot.as_mut()?;
             let (drive, phase) = ramp.as_mut()?;
-            if *phase + (end - start) as u32 > drive.period {
+            if v.failed || *phase + (end - start) as u32 > drive.period {
                 return None;
             }
             for i in start..end {
-                let s = v
-                    .integrate::<false>(Some((*drive, *phase)), |_, _, _| {})
-                    .ok()?;
+                let line = Some((*drive, *phase));
+                let s = if let Some(bank) = keys {
+                    bank.advance(v);
+                    if let Some(boundary) = pump {
+                        boundary.sample(v, *drive, *phase)
+                    } else {
+                        v.propagate::<false>(line, |_, _, _| {})
+                    }
+                } else {
+                    v.integrate::<false>(line, |_, _, _| {})
+                }
+                .ok()?;
                 *phase += 1;
                 packet[i] = (s.microphone / 20.) as f32;
                 if i + 1 == end {
@@ -159,7 +246,13 @@ pub extern "C" fn span(start: usize, end: usize) -> *const f32 {
                         row[51 + j] = v.pressure((j * CELLS + 31) / 63) as f32
                     }
                     let [h, w, a, ..] = v.section(s.reed.gap);
-                    row[115..].copy_from_slice(&[h, w, a, s.breath].map(|x| x as f32));
+                    row[115..119].copy_from_slice(&[h, w, a, s.breath].map(|x| x as f32));
+                    if let Some(bank) = keys {
+                        bank.observe(&mut row[119..AIRWAY]);
+                    }
+                    if let Some(boundary) = pump {
+                        boundary.observe(v, &mut row[AIRWAY..]);
+                    }
                 }
             }
             Some(packet.as_ptr())

@@ -12,7 +12,10 @@ layer = "L3"
 [workspace]
 
 [features]
-fine-grid = []
+fine-grid = ["dep:fs-control"]
+# Alternative 240 kHz clock for an interactive solver. Keep all
+# 304 cells and the same eight wall histories per storage element.
+five-substeps = ["fine-grid"]
 direct-contact = ["fine-grid"]
 
 [[example]]
@@ -25,6 +28,7 @@ required-features = ["fine-grid"]
 
 [dependencies]
 fs-biomech = { path = "../fs-biomech" }
+fs-control = { path = "../fs-control", optional = true }
 fs-math = { path = "../fs-math" }
 
 [lib]

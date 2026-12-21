@@ -15,13 +15,23 @@ mod blade;
 mod field;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod instance;
-#[cfg(any(all(target_arch = "wasm32", not(feature = "fine-grid")), feature = "direct-contact", test))]
+#[cfg(any(target_arch = "wasm32", feature = "fine-grid", test))]
 mod intake;
 mod jet;
+#[cfg(all(
+    feature = "fine-grid",
+    any(test, all(target_arch = "wasm32", not(feature = "direct-contact")))
+))]
+mod keybank;
 mod mutual;
 pub mod profile;
 mod receiver;
 mod reed;
+#[cfg(all(
+    feature = "fine-grid",
+    any(test, all(target_arch = "wasm32", not(feature = "direct-contact")))
+))]
+mod respiratory;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod wasm;
 // Share the audition observer without linking the native instrument engine.
@@ -39,11 +49,19 @@ use reed::Reed;
 
 pub const SAMPLE_RATE: usize = 48_000;
 pub const BLOCK: usize = 128;
-// Keep the spatial Courant number, observation bandwidth and delay
-// capacity unchanged when resolving narrow passages on either target.
+// Ordinarily refine space and time together. The optional browser clock
+// spends the remaining Courant margin on the same fine mesh. Exercise it
+// in native unit tests too. Keep the native 288 kHz recording format fixed.
 const RESOLUTION: usize = if cfg!(feature = "fine-grid") { 2 } else { 1 };
 pub const CELLS: usize = 152 * RESOLUTION;
-const STEPS: usize = 3 * RESOLUTION;
+const STEPS: usize = if cfg!(all(
+    feature = "five-substeps",
+    any(target_arch = "wasm32", test)
+)) {
+    5
+} else {
+    3 * RESOLUTION
+};
 const DT: f64 = 1.0 / (SAMPLE_RATE * STEPS) as f64;
 
 /// A measured control interval, independent of the audio packet size.
@@ -510,7 +528,7 @@ impl Voice {
     }
 
     // The live oboe listens on axis. Avoid updating unused microphones
-    // at 288 kHz. These are passive receivers, outside the pressure solve.
+    // at every substep. These are passive receivers outside the pressure solve.
     fn integrate<const EXTRA_MICS: bool>(
         &mut self,
         line: Option<(Drive, u32)>,
@@ -519,7 +537,16 @@ impl Voice {
         if self.failed {
             return Err(Refusal::NonConvergent);
         }
+        self.slew_pads(0);
+        self.propagate::<EXTRA_MICS>(line, observe)
+    }
+
+    // Only move the keys that have no explicit contact model.
+    fn slew_pads(&mut self, driven: u32) {
         for (i, phase) in self.travel.iter_mut().enumerate() {
+            if driven & (1 << i) != 0 {
+                continue;
+            }
             let target = match self.shade {
                 Some((j, u)) if i == j => u,
                 _ => ((self.pads >> i) & 1) as f64,
@@ -533,7 +560,6 @@ impl Voice {
             let u = *phase;
             self.lifts[i] = (u * u * (3.0 - 2.0 * u)).clamp(0.0, 1.0);
         }
-        self.propagate::<EXTRA_MICS>(line, observe)
     }
 
     // The articulated player supplies clearances directly. Both kinds
