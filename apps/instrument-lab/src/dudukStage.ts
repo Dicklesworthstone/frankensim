@@ -1,5 +1,6 @@
 import * as T from 'three'
 import {hands,restingTip} from './dudukHands'
+import {chest} from './windAnatomy'
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 export type Geometry = [number,number,number,number,number][]
@@ -297,6 +298,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   const sections=new Map<1|-1,T.Mesh>()
   let key:ReturnType<typeof extension>|undefined
   let player:ReturnType<typeof hands>|undefined
+  let thorax:ReturnType<typeof chest>|undefined
   let grip:number[][],geometry:Geometry
   let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0
   let drag:number|undefined,cutRoll=0,face:1|-1=1
@@ -404,6 +406,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     yaw=next==='tip'?1.48:next==='foot'?-.41:next==='holes'?-.26:.43
     if(next==='both'||next==='left'||next==='right'){roll=next==='left'?.32:-.32;yaw=.12}
     if(next==='lever'){roll=2.57;yaw=-.29}
+    if(next==='chest'){roll=.06;yaw=-1.41}
     if(next==='digit'){
       digit=index
       const front=grip[digit]![5]!>0
@@ -427,7 +430,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     else{
       if(wasCut)cutRoll=T.MathUtils.clamp(cutRoll+(dy-e.clientY)*.012,-1,1)
       else roll+=(dy-e.clientY)*.012
-      yaw=T.MathUtils.clamp(yaw+(dx-e.clientX)*.008,-1.5,1.5)
+      yaw+=(dx-e.clientX)*.008
+      if(focus!=='chest')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
     }
     dx=e.clientX;dy=e.clientY;dirty=true
   }
@@ -452,6 +456,18 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   // Fit the two ends and rims in camera space. A fixed camera distance
   // would clip the nearer end of a long tube on a wide screen.
   const fit=(cut:boolean)=>{
+    if(focus==='chest'){
+      pivot.rotation.set(roll,yaw,slope,'XYZ')
+      pivot.updateMatrixWorld(true)
+      camera.fov=32;camera.zoom=zoom
+      // Keep the lung bases in view at vital capacity, including on
+      // a phone with the title above the rib cage.
+      camera.position.set(pan,0,Math.max(w<550?1010:884,735/camera.aspect))
+      camera.setViewOffset(w,h,0,-Math.min(16,h*.055),w,h)
+      camera.updateMatrixWorld()
+      return
+    }
+    camera.zoom=1
     const gripView=['both','left','right'].includes(focus)
     const pad=focus==='digit'?restingTip(grip[digit]!):undefined
     const [center,span]=pad?[pad.x,68]:focus==='both'?[length*.58,length*.69]:
@@ -510,6 +526,18 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       player=hands(grip,geometry);instrument.add(player.group)
     }
     let motion=false
+    const lungs=focus==='chest'
+    if(lungs&&!thorax){
+      thorax=chest()
+      thorax.root.rotation.set(0,0,0);thorax.root.position.set(20,163,0)
+      pivot.add(thorax.root)
+    }
+    instrument.visible=!lungs
+    if(thorax){
+      const p=probe.player
+      thorax.root.visible=lungs&&!!p
+      if(lungs&&p)motion=thorax.poseMl(1000*p[134]!,1000*p[135]!,p[136]!)
+    }
     if(player){
       if(player.group.visible!==show)dirty=true
       player.group.visible=show
@@ -519,7 +547,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const close=focus==='tip'||view==='reed'
     const resize=canvas.clientWidth!==w||canvas.clientHeight!==h
     const pose=dirty||resize||wasCut!==cut
-    if(!pose&&!motion&&Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift)return
+    if(!pose&&!motion&&(lungs||Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift))return
     dirty=false;wasCut=cut;lastGap=gap;lastLift=lift
     if(resize){
       w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight)
@@ -547,7 +575,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }else{engine.render(scene,camera);canvas.dataset.ready='1'}
   }
   function project(x:number,y=0,z=0){
-    const p=new V(x,y,z).applyMatrix4(instrument.matrixWorld).project(camera)
+    const root=focus==='chest'&&thorax?thorax.root:instrument
+    const p=new V(x,y,z).applyMatrix4(root.matrixWorld).project(camera)
     return {x:(1+p.x)*w/2,y:(1-p.y)*h/2,front:p.z<=1&&p.z>=-1}
   }
   function fingertip(i:number){
@@ -556,6 +585,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   }
   return {build,draw,project,fingertip,reset,turn(cut:boolean){
       if(cut)face=face===1?-1:1
+      else if(focus==='chest')yaw+=Math.PI
       else roll+=Math.PI
       dirty=true
     },

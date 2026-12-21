@@ -539,12 +539,12 @@ function chest(){
     rgb.setXYZ(i,d.r,d.g,d.b);
   }
   const rest=xyz.array.slice();
-  let lastLeft=NaN,lastRight=NaN;
-  function pose(p:Float32Array){
-    const delta=p[133]!;
+  let lastLeft=NaN,lastRight=NaN,lastDescent=NaN;
+  // Air above residual in mL, central tendon descent from rest in mm.
+  function poseMl(leftMl:number,rightMl:number,delta:number){
     // The two compartments redistribute even at constant total volume.
-    if(abs(lastLeft-p[128]!)<.25&&abs(lastRight-p[129]!)<.25)return false;
-    lastLeft=p[128]!;lastRight=p[129]!;
+    if(abs(lastLeft-leftMl)<.25&&abs(lastRight-rightMl)<.25&&abs(lastDescent-delta)<.01)return false;
+    lastLeft=leftMl;lastRight=rightMl;lastDescent=delta;
     const l=left(lastLeft,delta),r=right(lastRight,delta);
     const stroke=(1-adult.diaphragm_fraction)*(lastLeft+lastRight-adult.resting_m3*1e6)
       *1e-3/adult.diaphragm_area_m2;
@@ -560,7 +560,7 @@ function chest(){
     finish();
     return true;
   }
-  return {root,pose};
+  return {root,poseMl,pose:(p:Float32Array)=>poseMl(p[128]!,p[129]!,p[133]!)};
 }
 
 // The tube and wrist frames are held fixed. Solve the elbow circle once

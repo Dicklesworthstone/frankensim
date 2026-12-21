@@ -232,5 +232,7 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   #mouth .traceLabel{font-size:10px}
   #mouth .traceLabel b{font-size:10px}
   #mouth .readings b{font-size:10px}
+  .rail:has(#respiration:not([hidden])){row-gap:7px}
+  #respiration:not([hidden])~#inhale{order:1;flex:1 0 100%;justify-content:space-between;gap:3px}
   #inhale :is(button,select){font-size:11px;padding:5px 6px}
 }

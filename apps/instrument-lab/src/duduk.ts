@@ -18,6 +18,7 @@ const fail=(error:unknown)=>{
 const play=btn('play'),cue=select('cue'),material=select('material'),seat=select('seat'),seek=input('seek')
 const clock=el('clock'),frame=select('frame'),audio=new Audio()
 const hand=select('hand'),finger=select('finger')
+const respiration=select('respiration')
 const idle:Probe={row:new Float32Array(96),tip:new Float32Array([300,0,0,0,0,0])}
 const shell=document.querySelector<HTMLElement>('.shell')!
 const empty:Float32Array=new Float32Array(windowSize),idleScope=new Spectrum()
@@ -86,6 +87,9 @@ function updatePlay(){
   play.textContent=playing?'Ⅱ':'▶'
   play.setAttribute('aria-label',playing?'Pause':'Play')
 }
+function resetView(){
+  scene?.reset(view==='hands'?hand.value:view==='breathing'?respiration.value:frame.value,finger.selectedIndex)
+}
 function start(){
   if(!ready||live)return
   setSlow(false)
@@ -108,15 +112,22 @@ function changeView(next:string){
   el('peak').hidden=!history
   el('projection').hidden=next!=='modes'
   el('ink').classList.toggle('inspectTime',next==='modes'||history&&!live)
-  const drawing=!scene||['air','power','modes','spectrum','breathing'].includes(next)
   const manual=next==='hands',breathing=next==='breathing'
+  const lungs=breathing&&!!scene&&respiration.value==='chest'
+  const drawing=!scene||['air','power','modes','spectrum'].includes(next)||breathing&&!lungs
+  respiration.hidden=!breathing||!scene
+  if(lungs){
+    el('lens').textContent='Inside a breath'
+    el('hint').textContent='Drag to rotate · air above residual volume'
+  }
+  el('space').setAttribute('aria-label',lungs?'Rotatable lungs, ribs and diaphragm':'Rotatable three dimensional duduk')
   if(manual&&!scene)el('hint').textContent='Choose a finger to see its pad and contact around the rim.'
   for(const id of ['hand','expose'])el(id).hidden=!manual||!scene
   el('anatomy').hidden=!manual
   el('standard').hidden=manual||breathing
   el('mouth').hidden=!breathing
   el('inhale').hidden=!breathing||!!live
-  for(const id of ['frame','river'])el(id).hidden=manual||drawing
+  for(const id of ['frame','river'])el(id).hidden=manual||drawing||breathing
   el('labels').closest('label')!.hidden=drawing
   for(const id of ['back','reset'])el(id).hidden=drawing
   if(((divisor===8||divisor===32)&&!breathing)||(divisor===16&&!manual))setSlow(false)
@@ -125,7 +136,7 @@ function changeView(next:string){
   for(const id of ['frame','back','reset','flow','labels'])el<HTMLButtonElement>(id).disabled=drawing
   if(scene&&!drawing){
     frame.value=next==='reed'?'tip':'whole'
-    scene.reset(manual?hand.value:frame.value,finger.selectedIndex)
+    resetView()
   }
 }
 async function manifest(id:string){
@@ -160,7 +171,7 @@ async function switchTo(resume=false){
     model=id;take=data;pages=new Pages('./'+id+'/',take);waitPage=-1
     scene?.build(take.geometry,id==='gold',take.grip)
     nameFingers(take)
-    el('caption').textContent=presets[id]+' · 20 Dec 2026'
+    el('caption').textContent=presets[id]+' · 21 Dec 2026'
     btn('contact').disabled=btn('before').disabled=!take.contacts.length
     btn('release').disabled=!take.releases.length
     changeView(view)
@@ -333,7 +344,7 @@ function setLive(on:boolean){
       scene?.build(take.geometry,model==='gold',take.grip)
       nameFingers(take)
     }
-    el('caption').textContent=presets[model]+' · 20 Dec 2026'
+    el('caption').textContent=presets[model]+' · 21 Dec 2026'
     if(!ready)void switchTo()
   }
   showTouches()
@@ -384,7 +395,7 @@ function animate(ms:number){
   }
   if(shell.ariaBusy==='true')shell.ariaBusy='false'
   if(!el('renderStatus').hidden)scene?.draw(p,view,input('xray').checked)
-  if(view==='breathing')breathPanel(p,live?low:take)
+  if(view==='breathing')breathPanel(p,live?low:take,el('renderStatus').hidden?undefined:scene,input('labels').checked)
   else{
     if(view==='hands')handPanel(p,live?low:take)
     else panel(p,inlet.subarray(-768),gaps)
@@ -444,7 +455,15 @@ async function main(){
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))b.onclick=()=>setLive(b.dataset.mode==='live')
   material.onchange=seat.onchange=()=>{void switchTo(!audio.paused).catch(fail)}
   frame.onchange=()=>scene?.reset(frame.value)
-  btn('reset').onclick=()=>scene?.reset(view==='hands'?hand.value:frame.value,finger.selectedIndex)
+  btn('reset').onclick=resetView
+  respiration.onchange=()=>{
+    if(respiration.value==='chest'&&!live){
+      select('breathEvent').value='refill'
+      btn('squeeze').textContent='Watch ⅛×'
+      if(divisor===32)setSlow(false)
+    }
+    changeView('breathing')
+  }
   hand.onchange=()=>{
     if(hand.value==='lever')finger.selectedIndex=9
     if(hand.value==='left'&&finger.selectedIndex>=5)finger.selectedIndex=2

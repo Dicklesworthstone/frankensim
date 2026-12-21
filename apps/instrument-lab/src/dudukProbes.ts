@@ -210,13 +210,38 @@ export function panel(probe:Probe,history:Float32Array,gaps:Float32Array){
 }
 
 type Studio=Awaited<ReturnType<typeof stage>>
-export function breathPanel(probe:Probe,take:Take){
+function lungLabels(c:C,w:number,h:number,top:number,p:Float32Array,scene:NonNullable<Studio>){
+  const left=scene.project(10,-156,-69),right=scene.project(10,-156,69)
+  const mark=(at:typeof left,text:string,f:number,end:boolean,color=mint)=>{
+    if(!at.front||at.x<0||at.x>w||at.y<0||at.y>h)return
+    const width=c.measureText(text).width+12,x=end?w-width-9:9
+    const y=top+17+(h-top-(w<550?46:56))*f
+    line(c,end?x:x+width,y,at.x,at.y,color+'b0')
+    dot(c,at.x,at.y,2.5,color)
+    c.fillStyle='#0e181beb';c.beginPath();c.roundRect(x,y-10,width,20,4);c.fill()
+    c.fillStyle=color;c.fillText(text,x+6,y)
+  }
+  if(w>550){
+    mark(scene.project(7,-57,0),'Trachea',.04,false)
+    mark(scene.project(17,-130,-34),'Bronchi',.17,true)
+  }
+  mark(left,'Left '+p[134]!.toFixed(2)+' L',.51,left.x>right.x)
+  mark(right,'Right '+p[135]!.toFixed(2)+' L',.38,left.x<=right.x)
+  const mm=p[136]!
+  mark(scene.project(38,-258-.86*mm,50),'Diaphragm '+Math.abs(mm).toFixed(1)+' mm '+(mm>=0?'below':'above')+' rest',.97,w<550,gold)
+}
+export function breathPanel(probe:Probe,take:Take,scene:Studio,labels:boolean){
   const p=probe.player
   const [c,w,h]=pen('ink')
   const [s,u,v]=pen('seal')
-  if(!p)return
+  if(!p){
+    c.fillStyle=gold;c.textAlign='center';c.fillText('Play a note to start breathing',w/2,h/2)
+    return
+  }
   const title=el('headline')
-  breathView(c,w,h,title.offsetTop+title.offsetHeight,probe,take.vocal)
+  const top=title.offsetTop+title.offsetHeight
+  if(!scene)breathView(c,w,h,top,probe,take.vocal)
+  else if(labels)lungLabels(c,w,h,top,p,scene)
   lipSection(s,u,v,probe)
   el('upper').textContent=p[90]!.toFixed(2)
   el('lower').textContent=p[82]!.toFixed(2)
@@ -229,14 +254,15 @@ export function breathPanel(probe:Probe,take:Take){
   el('opening').textContent=probe.tip[0]!.toFixed(0)+' µm'
   const load=p[91]!,clearance=p[128]!
   el('tipState').textContent=load>0?'Tongue force':'Tongue gap'
-  el('tipValue').textContent=load>0?(1000*load).toFixed(1)+' mN':clearance.toFixed(2)+' mm'
+  el('tipValue').textContent=load>0?(load<.0001?'<0.1':(1000*load).toFixed(1))+' mN':
+    (clearance>0&&clearance<.01?'<0.01':clearance.toFixed(2))+' mm'
   el('lungVolume').textContent=(p[134]!+p[135]!).toFixed(2)+' L'
   el('airway').textContent=p[139]!>p[138]!+1?'Low on air. The lungs can supply '+Math.round(p[138]!)+' of the requested '+Math.round(p[139]!)+' Pa.':
     load>0?'The tip bears on the reed while pressure builds. Watch the opening as it lets go.':
     p[133]!>0?'The tongue is moving toward the blade. No force passes across the gap.':
     p[129]!>.4?'The tongue pulls clear. Air passes between the blades.':
     p[94]!>.9999?'The back of the tongue seals the mouth. The cheeks take over the air supply.':
-    p[96]!>0?'The player takes a breath between phrases.':p[94]!>0?'The tongue narrows the passage to the mouth.':
+    Math.round(p[96]!)>0?'The player takes a breath between phrases.':p[94]!>0?'The tongue narrows the passage to the mouth.':
     probe.row[0]!>0?'Breath crosses the glottis and passes between the blades.':'At rest. The two blades part as lip pressure eases.'
 }
 export const views:Record<string,[string,string]>={
