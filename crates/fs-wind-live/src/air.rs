@@ -5,6 +5,7 @@ use crate::bell::Bell;
 use crate::mutual::Exterior;
 use crate::profile::{Gas, HOLES, Hole, Profile};
 use crate::reed::quadratic;
+use fs_biomech::airway::BuccalReservoir;
 use std::f64::consts::{PI, TAU};
 mod cheeks;
 // Same disk law as the branched duct. Here the full lift is known,
@@ -500,7 +501,7 @@ impl Branch {
 /// Acoustic deviation from the player's regulated blowing pressure. Same
 /// pressure/flow convention as the bore, with the reed at the opposite end.
 pub(crate) struct Tract {
-    pocket: Option<cheeks::Pocket>,
+    pocket: Option<BuccalReservoir>,
     half_density: f64,
     bulk: f64,
     outlet_gain: f64,
@@ -747,19 +748,36 @@ impl Tract {
         })
     }
 
+    fn cell_pressure(&self, i: usize) -> f64 {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
+        if let Some(p) = self.pairs.as_ref().and_then(|bank| bank.p.get(i)) {
+            return *p;
+        }
+        self.cells[i].y
+    }
+
+    fn path_flow(&self, i: usize) -> f64 {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
+        if let Some(bank) = &self.pairs && i < bank.p.len() {
+            return bank.q[i];
+        }
+        self.paths[i].y
+    }
+
     pub fn prepare(&mut self, dt: f64) -> (f64, f64) {
         let mut upstream = self.lung_pressure;
         // Posterior constriction in the 40-section open MRI profile.
-        let seal=self.pocket.as_ref().map_or(cheeks::Seal::OPEN,|c|
-            c.seal(self.glottis_edge+14,self.areas[14]*1e-4,self.half_density));
+        let seal = self.pocket.as_ref().map_or(cheeks::Seal::OPEN, |c| {
+            cheeks::Seal::new(self.glottis_edge + 14, self.areas[14] * 1e-4, self.half_density, c.closure)
+        });
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         let start = if let Some(bank) = &mut self.pairs {
             // Only the MRI load has a compliant lung and zero fitted
             // series resistance. Its glottis lies before the scalar tail.
-            let n = bank.flow(&mut self.paths, &self.cells, upstream, self.glottis_edge,
+            bank.flow(&self.paths, upstream, self.glottis_edge,
                 self.glottis, &mut self.glottis_flow,seal);
-            upstream = self.cells[n - 1].y;
-            n
+            upstream = bank.p[bank.p.len() - 1];
+            bank.p.len()
         } else {0};
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid")))]
         let start = 0;
@@ -779,19 +797,21 @@ impl Tract {
                     self.dc_flow += dt / 0.02 * (mean - self.dc_flow);
                 }
             }
-            if j==seal.index{delta=seal.change(q,delta);}
+            if j == seal.index {
+                delta = seal.change(q.y, q.gain, delta);
+            }
             q.advance(delta);
             upstream = p.y;
         }
         if self.lung_gain > 0. {
             self.dc_flow -= self.feed_gain * self.lung_pressure;
-            let net = self.dc_flow - self.paths[0].y;
+            let net = self.dc_flow - self.path_flow(0);
             self.lung_pressure +=
                 (self.lung_gain * net - self.vent * self.lung_pressure) / (1. + 0.5 * self.vent);
         }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(bank) = &mut self.pairs {
-            bank.pressure(&mut self.cells, &self.paths, dt);
+            bank.pressure(self.paths[start].y, dt);
         }
         for (j, (p, skin)) in self.cells.iter_mut().zip(&mut self.skins).enumerate().skip(start) {
             skin.speed +=
@@ -872,8 +892,8 @@ impl Airway<'_> {
         self.tract.into_iter().flat_map(|m| {
             m.areas
                 .iter()
-                .zip(&m.cells[m.glottis_edge..])
-                .map(|(&cm2, p)| (cm2 * 1e-4, p.y))
+                .enumerate()
+                .map(move |(i, &cm2)| (cm2 * 1e-4, m.cell_pressure(m.glottis_edge + i)))
         })
     }
 
@@ -881,7 +901,7 @@ impl Airway<'_> {
     pub fn lower(&self) -> impl Iterator<Item = f64> + '_ {
         self.tract
             .into_iter()
-            .flat_map(|m| m.cells[..m.glottis_edge].iter().map(|p| p.y))
+            .flat_map(|m| (0..m.glottis_edge).map(move |i| m.cell_pressure(i)))
     }
 }
 
@@ -907,9 +927,14 @@ impl Airways {
     }
 
     #[cfg(feature="fine-grid")]
-    pub fn cheek_state(&self)->[f64;6]{
-        self.models[Voicing::Open as usize].as_ref().and_then(|m|m.pocket.as_ref()
-            .map(|c|c.probe(m.paths[m.glottis_edge+14].y))).unwrap_or_default()
+    pub fn cheek_state(&self) -> [f64; 6] {
+        self.models[Voicing::Open as usize]
+            .as_ref()
+            .and_then(|m| {
+                let c = m.pocket.as_ref()?;
+                Some(cheeks::probe(c, m.path_flow(m.glottis_edge + 14)))
+            })
+            .unwrap_or_default()
     }
 
     pub fn new<const SWITCHABLE: bool>(
@@ -1021,9 +1046,12 @@ mod lanes {
     use std::rc::Rc;
 
     // Adjacent path fluxes and then adjacent pressures can be advanced
-    // together. Keep the original values in Storage for the airway probes.
-    // The final cell couples to both blades and stays on the scalar path.
+    // together. Store their values contiguously, as in Column. The scalar
+    // tail includes the outlet which couples to both blades. The last
+    // element of q holds the first scalar flow for the pressure sweep.
     pub(super) struct AirwayPairs {
+        pub(super) p: Vec<f64>,
+        pub(super) q: Vec<f64>,
         flux: Vec<Pair>,
         pressure: Vec<Pair>,
         walls: Vec<Wall>,
@@ -1034,7 +1062,7 @@ mod lanes {
     }
     impl AirwayPairs {
         pub(super) fn pack(q: &[Storage], p: &[Storage], skins: &[Skin], dt: f64) -> Self {
-            let n = p.len()-1;
+            let n = (p.len() - 1) / 2 * 2;
             let walls = skins[..n].chunks_exact(2).map(|s| Wall {
                 area:f64x2(s[0].area,s[1].area),
                 dt_m:f64x2(dt/s[0].mass,dt/s[1].mass),
@@ -1042,10 +1070,15 @@ mod lanes {
                 spring:f64x2(s[0].spring,s[1].spring),
                 position:f64x2_splat(0.),speed:f64x2_splat(0.),
             }).collect();
-            Self {flux:Pair::pack(&q[..n]),pressure:Pair::pack(&p[..n]),walls}
+            Self {
+                p: vec![0.; n], q: vec![0.; n + 1],
+                flux: Pair::pack(&q[..n]), pressure: Pair::pack(&p[..n]), walls,
+            }
         }
 
         pub(super) fn rest(&mut self) {
+            self.p.fill(0.);
+            self.q.fill(0.);
             for p in self.flux.iter_mut().chain(&mut self.pressure) {
                 p.memory.fill(f64x2_splat(0.));
             }
@@ -1055,42 +1088,42 @@ mod lanes {
             }
         }
 
-        pub(super) fn flow(&mut self, paths:&mut [Storage], cells:&[Storage],
-            mut upstream:f64, index:usize, glottis:f64, sample:&mut f64,seal:super::cheeks::Seal) -> usize {
-            for (j,((pair,q),p)) in self.flux.iter_mut().zip(paths.chunks_exact_mut(2))
-                .zip(cells.chunks_exact(2)).enumerate() {
-                let y=f64x2(q[0].y,q[1].y);
-                let d=f64x2(upstream-p[0].y,p[0].y-p[1].y);
+        pub(super) fn flow(&mut self, paths:&[Storage],
+            mut upstream:f64, index:usize, glottis:f64, sample:&mut f64,seal:super::cheeks::Seal) {
+            for (j,((pair,q),p)) in self.flux.iter_mut().zip(self.q.as_chunks_mut::<2>().0)
+                .zip(self.p.as_chunks::<2>().0).enumerate() {
+                let y=f64x2(q[0],q[1]);
+                let d=f64x2(upstream-p[0],p[0]-p[1]);
                 let mut delta=f64x2_add(f64x2_mul(pair.gain,d),pair.loss(y));
                 if j==index/2 {
                     let k=index%2;
                     let x=if k==0{f64x2_extract_lane::<0>(delta)}else{f64x2_extract_lane::<1>(delta)};
-                    *sample=quadratic(q[k].y+0.5*x,1.,0.5*q[k].gain*glottis);
-                    let drop=2.*(*sample-q[k].y);
+                    *sample=quadratic(q[k]+0.5*x,1.,0.5*paths[index].gain*glottis);
+                    let drop=2.*(*sample-q[k]);
                     delta=if k==0{f64x2_replace_lane::<0>(delta,drop)}else{f64x2_replace_lane::<1>(delta,drop)};
                 }
                 if j==seal.index/2 {
                     let k=seal.index%2;
                     let x=if k==0{f64x2_extract_lane::<0>(delta)}else{f64x2_extract_lane::<1>(delta)};
-                    let change=seal.change(&q[k],x);
+                    let change=seal.change(q[k],paths[seal.index].gain,x);
                     delta=if k==0{f64x2_replace_lane::<0>(delta,change)}else{f64x2_replace_lane::<1>(delta,change)};
                 }
                 pair.advance(q,y,delta);
-                upstream=p[1].y;
+                upstream=p[1];
             }
-            self.flux.len()*2
         }
 
-        pub(super) fn pressure(&mut self,cells:&mut [Storage],paths:&[Storage],dt:f64) {
+        pub(super) fn pressure(&mut self, downstream:f64, dt:f64) {
+            self.q[self.p.len()] = downstream;
             for (((pair,w),p),q) in self.pressure.iter_mut().zip(&mut self.walls)
-                .zip(cells.chunks_exact_mut(2)).zip(paths.windows(3).step_by(2)) {
-                let y=f64x2(p[0].y,p[1].y);
+                .zip(self.p.as_chunks_mut::<2>().0).zip(self.q.windows(3).step_by(2)) {
+                let y=f64x2(p[0],p[1]);
                 let load=f64x2_sub(f64x2_sub(y,f64x2_mul(w.spring,w.position)),f64x2_mul(w.resistance,w.speed));
                 w.speed=f64x2_add(w.speed,f64x2_mul(w.dt_m,load));
                 w.position=f64x2_add(w.position,f64x2_mul(f64x2_splat(dt),w.speed));
-                let net=f64x2_sub(f64x2(q[0].y,q[1].y),f64x2_mul(w.area,w.speed));
+                let net=f64x2_sub(f64x2(q[0],q[1]),f64x2_mul(w.area,w.speed));
                 let free=f64x2_add(pair.loss(y),f64x2_mul(pair.gain,net));
-                let delta=f64x2_sub(free,f64x2_mul(pair.gain,f64x2(q[1].y,q[2].y)));
+                let delta=f64x2_sub(free,f64x2_mul(pair.gain,f64x2(q[1],q[2])));
                 pair.advance(p,y,delta);
             }
         }
@@ -1129,10 +1162,10 @@ mod lanes {
             f64x2_add(y,dy)
         }
         #[inline(always)]
-        fn advance(&mut self, values:&mut [Storage],y:v128,dy:v128) {
+        fn advance(&mut self, values:&mut [f64;2],y:v128,dy:v128) {
             let next=self.integrate(y,dy);
-            values[0].y=f64x2_extract_lane::<0>(next);
-            values[1].y=f64x2_extract_lane::<1>(next);
+            values[0]=f64x2_extract_lane::<0>(next);
+            values[1]=f64x2_extract_lane::<1>(next);
         }
         pub(super) fn pack(cells: &[Storage]) -> Vec<Self> {
             let mut spectra=BTreeMap::new();

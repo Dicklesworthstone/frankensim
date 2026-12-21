@@ -90,6 +90,14 @@ study assumes a central seal and inspiration at the corners. It neglects
 nasal flow, lung recruitment, fatigue, local strain fields and acoustic
 propagation in the tissues. Fixed scalar order. No clinical inference.
 
+`airway::BuccalReservoir` models the two cheeks as one loaded wall.
+At each step (48 kHz or finer), supply the steady effort and acoustic
+pressure in Pa, signed glottal flow in m³/s and three controls in [0, 1].
+The caller solves the posterior constriction and adds the returned
+mid-step volume to its air space. G1 checks wall displacement and the
+nasal refill balance. Nostril flow is prescribed during a complete seal
+or at rest. `data/anatomy/human/buccal.rs` gives the assumed dimensions.
+
 `respiration::OpenBreath` joins these two clocks for a respiratory
 trainer, a spirometer with a mouth seal, or a flow resistance in a
 breathing mask. At each millisecond supply a pressure in Pa (positive

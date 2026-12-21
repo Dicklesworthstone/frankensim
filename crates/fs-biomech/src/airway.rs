@@ -233,9 +233,105 @@ impl OralSeal {
     }
 }
 
+/// Estimated wall and muscle properties for the two cheeks together.
+pub mod buccal {
+    include!("../../../data/anatomy/human/buccal.rs");
+}
+
+/// Air stored behind the lips during a posterior tongue seal. Start at
+/// rest with `default()`. Positive displacement expands the oral cavity.
+/// The caller solves the pressure and the flow across the constriction.
+#[derive(Default)]
+pub struct BuccalReservoir {
+    pub position: f64,  // m
+    pub speed: f64,     // m/s
+    pub reference: f64, // static pressure effort, Pa
+    pub inflation: f64, // voluntary release of the brace, 0 to 1
+    pub closure: f64,   // posterior seal, 0 to 1
+    pub nostrils: f64,  // nasal effort, 0 to 1
+    pub intake: f64,    // m³/s
+    pub used: f64,      // m³ still to replenish
+    pub muscle: f64,    // N, inward
+}
+
+impl BuccalReservoir {
+    /// Apply a nonnegative pressure effort in Pa and three intentions
+    /// (inflate, close, inhale) in [0, 1]. Both clocks use seconds.
+    pub fn activate(&mut self, pressure: f64, controls: [f64; 3], dt: f64) {
+        use buccal::*;
+        let [inflate, close, sniff] = controls;
+        self.reference = pressure;
+        self.inflation += (inflate - self.inflation) * (dt / RELAXATION);
+        self.closure += (close - self.closure).clamp(-SEAL_RATE * dt, SEAL_RATE * dt);
+        self.nostrils += (sniff - self.nostrils).clamp(-NOSTRIL_RATE * dt, NOSTRIL_RATE * dt);
+    }
+
+    /// Supply the acoustic pressure relative to the effort (Pa) and the
+    /// signed flow leaving the glottis (m³/s). Return wall flow into the
+    /// cheeks (m³/s) and mid-step volume (m³) for the gas compliance.
+    pub fn step(&mut self, p: f64, glottal: f64, dt: f64) -> (f64, f64) {
+        use buccal::*;
+        let preload = self.reference * AREA;
+        // The buccinators can draw the wall in but cannot push it out.
+        // A weak breath may fail to charge the reservoir.
+        let brace = (1. - self.inflation) * BRACE * preload
+            + self.inflation * (preload - STIFFNESS * CHARGE).max(0.);
+        let elastic = STIFFNESS * self.position;
+        let squeeze = (preload - elastic + SQUEEZE).max(0.);
+        self.muscle = brace + (squeeze - brace) * self.closure;
+        let damping = DAMPING[0] + DAMPING[1] * self.inflation * (1. - self.closure)
+            - DAMPING[2] * self.closure;
+        let drive = preload + AREA * p - elastic - self.muscle;
+        self.speed += dt * (drive - damping * self.speed) / MASS;
+        let dx = (dt * self.speed).clamp(-self.position, STROKE - self.position);
+        self.position += dx;
+        self.speed = dx / dt;
+
+        // The nasal path opens during a complete seal or at rest.
+        let inspiration = if self.closure >= 1. {
+            self.nostrils
+        } else if self.reference == 0. {
+            0.5
+        } else {
+            0.
+        };
+        self.intake = (INSPIRATION * inspiration).min(self.used / dt);
+        self.used = (self.used + dt * (glottal - self.intake)).max(0.);
+        (AREA * self.speed, AREA * (self.position - 0.5 * dx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_buccal_volume_and_nasal_refill_balance() {
+        let dt = 1. / 48_000.;
+        let mut wall = BuccalReservoir::default();
+        let mut displaced = 0.;
+        let mut deficit = 0.;
+        for (close, flow) in [(0., 50e-6), (1., 0.)] {
+            for _ in 0..24_000 {
+                wall.activate(2200., [1., close, 1.], dt);
+                let (into, mid) = wall.step(0., flow, dt);
+                assert!((mid - (displaced + 0.5 * dt * into)).abs() < 1e-15);
+                displaced += dt * into;
+                deficit += dt * (flow - wall.intake);
+                if wall.closure < 1. {
+                    assert_eq!(wall.intake, 0.);
+                }
+                assert!(wall.muscle >= 0.);
+            }
+            assert!((wall.position * buccal::AREA - displaced).abs() < 1e-15);
+            assert!((wall.used - deficit).abs() < 1e-15);
+            if close == 0. {
+                assert!(wall.position > 0.9 * buccal::CHARGE);
+            }
+        }
+        assert!(wall.position < 0.5 * buccal::CHARGE);
+        assert!(deficit.abs() < 1e-15);
+    }
 
     #[test]
     fn g1_two_compartments_relax_at_constant_total_volume() {
