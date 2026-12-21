@@ -552,9 +552,10 @@ impl Live {
         self.try_render(out, 1.0)
     }
 
-    // Preparation runs this same clock on an unpublished candidate. Return
-    // contact refusal to the constructor so it can discard that candidate.
-    fn try_render(&mut self, out: &mut [f32], gain: f64) -> Result<(), crate::ContactSolveError> {
+    /// Render pressure times the receiver sensitivity, propagating mechanical
+    /// refusals to the caller. A failed block may have advanced partway.
+    /// Discard its samples and the failed state, or restore a known checkpoint.
+    pub fn try_render(&mut self, out: &mut [f32], gain: f64) -> Result<(), crate::ContactSolveError> {
         if out.is_empty() { return Ok(()); }
         if self.asleep {
             out.fill(0.0);
@@ -896,6 +897,22 @@ mod tests {
         assert_eq!(a, b, "refusing late preparation must not erase a pending strike");
         assert!(a.iter().any(|sample| *sample != 0.0));
         assert!(live.prepare_hihat_pedal(0.0).is_err(), "rendering a strike does not permit preparation again");
+    }
+
+    #[test]
+    fn g0_render_refusal_reaches_the_receiver_and_preserves_a_clean_copy() {
+        let mut live = Live::new("hihat", 7.0).unwrap();
+        live.set_hihat_pedal(80.0, 0.005).unwrap();
+        let mut clean = live.clone();
+        live.ins.friction_solver_controls.max_newton_iterations = 0;
+        let mut output = [0.0; 2048];
+        let failure = live.try_render(&mut output, 0.005).unwrap_err();
+        assert!(failure.to_string().contains("joint contact"), "{failure}");
+        let step = live.ins.step_index;
+        assert_eq!(live.read_pressure(&mut output).unwrap_err(), failure);
+        assert_eq!(live.ins.step_index, step);
+        clean.try_render(&mut output, 0.005).unwrap();
+        assert!(output.iter().all(|p| p.is_finite()));
     }
 
     #[test]

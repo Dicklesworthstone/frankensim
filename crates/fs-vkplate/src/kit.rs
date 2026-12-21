@@ -1273,29 +1273,20 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
         [0.5*angular_k,0.0,0.5*angular_k],[0.0;3])?);
     // rim contact between the shells: matching nodes in the outer 20 % of the radius, with the
     // interface's 2-lobe rim waviness (the presets' ~0.15 mm rests the pedal on high spots)
-    let mut pairs = 0;
-    for k in 0..ins.bodies[ti].n {
-        let p = ins.bodies[ti].xy[k];
-        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+    let pairs = ins.attach_face_contacts(bi, ti, |[x, y]| {
+        let r = (x * x + y * y).sqrt();
         if r < from * ts.radius {
-            continue;
+            return None;
         }
-        if let Some(kb) = ins.bodies[bi].node_at(p[0], p[1]) {
-            let cos2 = if r > 0.0 { (p[0] * p[0] - p[1] * p[1]) / (r * r) } else { 1.0 };
-            let (tb, tt) = (bow_thickness(&bs, r), bow_thickness(&ts, r));
-            let top_z = ins.bodies[ti].origin[2] + ins.bodies[ti].rest_z[k];
-            let bottom_z = ins.bodies[bi].origin[2] + ins.bodies[bi].rest_z[kb];
-            let local_gap = top_z - bottom_z - 0.5 * (tt + tb) + iface.hat_rim_waviness_m * (1.0 - cos2);
-            ins.contacts.push(Contact::new(vec![(bi, kb, 1.0)], vec![(ti, k, 1.0)], local_gap, rim));
-            if friction > 0.0 {
-                // the faces the contact presses together rub as the shells bend (see Friction)
-                let (tb, tt) = (bow_thickness(&bs, r), bow_thickness(&ts, r));
-                let fr = Friction::between(&ins.bodies, ins.contacts.len() - 1, bi, kb, tb, ti, k, tt, friction);
-                ins.frictions.push(fr);
-            }
-            pairs += 1;
-        }
-    }
+        let cos2 = if r > 0.0 { (x * x - y * y) / (r * r) } else { 1.0 };
+        Some(FacePatch {
+            lower_thickness_m: bow_thickness(&bs, r),
+            upper_thickness_m: bow_thickness(&ts, r),
+            clearance_offset_m: iface.hat_rim_waviness_m * (1.0 - cos2),
+            normal: rim,
+            friction,
+        })
+    })?.len();
     // the pedal pulls the hanging top shell ~1 cm down onto the bottom; let the suspension settle
     let settle = if pedal_n != 0.0 { 0.5 } else { 0.0 };
     if pedal_n != 0.0 {

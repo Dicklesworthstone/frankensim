@@ -21,6 +21,15 @@ remains a separate surface law.
 
 ## Public types and semantics
 
+- `Instrument::attach_face_contacts` connects matching nodes of two
+  unstepped sheets with the same grid pitch, in-plane origin and +z
+  displacement convention. Each selected point specifies two thicknesses,
+  signed relief, a normal force law per node pair and dry friction. The
+  separation of the mid-surfaces minus both half-thicknesses plus relief
+  sets the unloaded gap. The same thicknesses set the lever arms for slip.
+  The G3 diaphragm-stop test checks equal and opposite impulses and loss of
+  contact after increasing clearance. The method makes no interpolation
+  claim for offset grids or finite sliding.
 - `live::Live::from_assembly` binds an unstepped structure with one receiver to a surface index, a free point probe, an inactive or newly declared power contact and an optional signed force at an independent node. The solver clock must be an integer multiple of 48 kHz up to 32×. It admits up to 8.5 s of preload and a stability ratio below 0.95. `schedule_force` starts from the current signed force. Nonpositive or nonfinite strike speeds leave the state unchanged. The G3 inspection-cover case checks reversed actuation pressure, arbitrary body ordering, quiescence and an independently launched probe.
 - The Bessel basis in `fs-math/src/special/disk_modes.rs` is shared by the plate loading and both BEM table producers. Its finite-order Miller recurrence is scoped to the tabulated disk modes. The circular waveguide test checks two cutoff roots and angular parity.
 - `live::Live::launch_probe` accepts a normal traction patch by node and weight. The weights are nonnegative and sum to one. They serve as both a displacement trace and its work-conjugate force map. The interactive `strike` wrapper applies its own pointer bounds before using this same connection.
