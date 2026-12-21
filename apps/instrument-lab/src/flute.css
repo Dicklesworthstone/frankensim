@@ -187,7 +187,16 @@ aside{border-left:1px solid var(--line);display:flex;flex-direction:column}
 .micro{flex:1;gap:4px;min-width:225px}
 .micro button{padding:7px 8px}
 .micro input{accent-color:var(--mint);flex:1;min-width:10px;width:80px}
-#ms{min-width:66px;text-align:right;color:var(--mint)}
+#ms,#gesture-ms{min-width:66px;text-align:right;color:var(--mint)}
+#gesture{max-width:330px;min-width:min(160px,100%);font-variant-numeric:tabular-nums}
+#release{min-width:74px;padding-inline:8px;color:var(--mint)}
+.lab:has(#gesture:not([hidden])){gap:7px}
+.lab:has(#gesture:not([hidden])) #hand-view button{padding-inline:7px}
+#gesture input{cursor:ew-resize}
+@media(max-width:375px){
+ #hand-view{gap:1px}
+ #hand-view button{padding:7px 5px}
+}
 .hint,#medium,#mic-title{color:var(--fog);font-size:12px}
 .hint{margin-left:auto}
 p,nav button{line-height:1.6;color:#bfd0d8}

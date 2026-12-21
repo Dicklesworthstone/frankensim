@@ -46,11 +46,22 @@ solutions. The browser plays the original lossless tracks at unity.
    Switch metals at the frozen instant. An open vent transfers no pressure
    to its cover in this model. The foot stays open throughout.
 5. Choose **Two voices, one player** and play the opening. In **Player**,
-   follow the first arc over A–G♯–A–C–A–E. Watch the pressure as the
+   follow the first arc over A–G♯–A. Watch the pressure as the
    fingers change notes, then listen for the low A. Choose **Hear repeat**.
-   This time the tongue brushes the stream on C. Try the turn yourself
+   The first C gets a brush, the returning C a full stop. Try the turn yourself
    in [the playable flute](https://frankensim.org/flute/play/). In **High**,
    tap **G T G** close together in **Legato**, then try **Tongued**.
+
+For a close look, go back to **Flute**. Choose **Mouth**, then
+**Next stroke**. At contact the reservoir behind the tongue can stay
+pressurised while the air at the lips runs out. Choose **Release** to
+find the first millisecond when the jet flows again. Compare the two
+pressures and choose **Hear stroke** to listen without losing your place.
+**Lips** follows the sheet to the blowing edge. **Lungs** changes the
+same controls to **Next breath** and **Hear breath**. Follow the change
+in diaphragm height and the two air volumes through the intake. Switch
+back to **Lips**. The player draws air through the open corners of the
+mouth while keeping the central slit narrow.
 
 ## Playing from a controller
 
@@ -69,12 +80,13 @@ the sound leaving the instrument.
 | Input | Movement of the player |
 | --- | --- |
 | Note on, 62–86 (D4–D6) | Choose the fingering and lip targets. The last press wins, including touch and typing. Return to the most recent held finger on release. Repeat the same note to tongue it. |
-| Velocity, CC 2/34 breath | Velocity asks for 86–110% support. A breath controller takes over that range and tapers the pressure to zero in the lowest eighth of its travel. |
+| Velocity, CC 2/34 breath | Velocity asks for 86–110% support. A breath controller takes over that range and tapers the pressure to zero in the lowest eighth of its travel. Below 65% of full strike speed the tongue progressively lightens, even under breath control. |
 | Channel or key pressure, CC 11/43 expression, CC 67 soft | Pressure adds up to eight percentage points to support. Expression can take off 16 points and the soft pedal 12. Keep the resulting support between 86% and 110% before the breath taper. Pressure in pascals scales with the square of the speed request. |
 | CC 1/33 modulation | Depth of the player’s pulse in pressure, lip reach and jet aim. |
-| Pitch bend, RPN 0 | Shorten the lip-to-edge distance for upward travel, lengthen it for downward travel. Ease in after the attack. Limit the change to 6.5% using tanh of half the bend in semitones. The resulting bend can be just a few cents. |
+| Pitch bend, RPN 0 | Shorten the lip-to-edge distance for upward travel, lengthen it for downward travel. Use tanh of half the bend in semitones. The limits are 4.3% below B♭4 and 6.5% above that boundary, including B♭4. The resulting bend can be just a few cents. |
 | CC 74, MPE slide | Shift the aim by up to 14% of slot height to change how much of the jet falls on each side of the edge. |
-| Note off, CC 64 sustain, CC 66 sostenuto | A fast release closes the tongue in 24 ms, a slow one in 44 ms. Half-pedal travel progressively slows that gesture. From 64 upwards sustain holds the fingering. Sostenuto catches just the keys held as the pedal goes down. |
+| CC 68 legato | In Auto let a gap up to 60 ms and an interval up to a fifth share the breath. Tongued overrides the pedal. Repetitions still take a new consonant. |
+| Note off, CC 64 sustain, CC 66 sostenuto | A fast release asks for a 24 ms withdrawal, a slow one 44 ms. The blade approaches the ridge in the first 55% of that time. Half-pedal travel progressively slows the gesture. From 64 upwards sustain holds the fingering. Sostenuto catches just the keys held as the pedal goes down. |
 | CC 120, 123, 121 | The first two clear the channel’s keys, even under the pedal. The third releases the pedals and returns controls to rest. |
 
 CC pairs use 14 bits when the fine value arrives. RPN 6 configures the
@@ -91,14 +103,34 @@ same lip reach and aim ranges. The percentages refer to the current
 lip-to-edge distance and slot height. These adjustments add to the
 controller requests within the same limits. The air control multiplies
 the requested jet speed from zero to one before the pressure solve.
-Release sets the local tongue gesture from 24 to 44 ms.
+Release sets the local withdrawal from 24 to 44 ms. Compare pressing the
+same key twice with and without **Soft tongue · da**. This changes the
+movement of the tongue even on a typing keyboard.
+
+At each 1 ms knot, a repeated key allows 17–20 ms to interrupt the
+oscillation. Blade activation falls from 1 (0.978 for the lightest
+brush) to 0.63 over 8–13 ms. A wide jump still requires a firm seal.
+The player eases in support over 58–181 ms after preparation, applying
+1.68 times the fractional change below neutral. The pressure request
+scales with the square of this factor. The slot widens a little more
+at forte. The bend takes effect from 112 to 207 ms, with accompanying
+jet-speed excursions up to 1.9% below B♭4, 5.6% below D5 and 9% higher
+up. These are playing choices. The actual gap, pressure and pitch
+depend on the player's state, previous notes and acoustic feedback.
 
 In the Flute or Keys view, **Hands** and **Anatomy** follow that same
 mechanism. The recital replays the ten lever histories at 1 kHz and
 checks the resulting 21 control channels against the take before
 attaching the trace. The two metals and both air states use the same
 player. The fixed-fingering study has no moving hand. The keyboard
-reads the lever state directly from the running Wasm player.
+reads the lever state directly from the running Wasm player. The same
+clock carries the pressure, gap, tongue contact, jaw angle, breathing
+flows, lung volumes, diaphragm excursion and lip compression. A
+section through the median plane shows half of the mouth. Colours
+and surface contours are illustrations. The sheet is drawn inclined
+33° to the plate, an orientation estimate informed by the mechanical
+D5 configuration in [Yoshikawa, Sakamoto and Bamberger, §2](https://dael.euracoustics.org/confs/acoustics2008/data/fa2005-budapest/paper/424-0.pdf#page=1).
+The solve supplies the path length, opening, offset and motion along it.
 
 ## From a material card to the air column
 
@@ -207,7 +239,7 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   the last A with a turn away from the edge. The player crosses between
   descending zeroes of the long pressure gesture during the fermata.
   In the two cadences the F♯ air setting continues while vents 9 and 12
-  open and close six and four times respectively. These are additional
+  open and close five and three times respectively. These are additional
   key movements within a written note. No pad percussion is added.
 - The recital and keyboard share `tools/player/touch.rs`. In the recital
   `tools/key_touch.rs` runs once on the continuous gesture before the
@@ -215,6 +247,16 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   quick climbs from the bass to E5, with further anticipation by phrase.
   Individual press commands lag by 0–4 ms and releases by 4–9 ms. Live
   input skips this scheduling and runs the same mechanical steps in Wasm.
+- A B♭ need not cost a new left thumb roll every time. The linked cup
+  can also close under the left middle or right index finger. The
+  recital searches the two thumb positions between required rolls.
+  Minimise travel first and holding time second. Keeping the roll saves
+  two strokes if the intervening fingerings keep the main thumb down
+  and that cup shut. An open cup or a lifted thumb breaks the run.
+  Compare [Herszbaum on the three B♭ fingerings](https://www.herszbaum.com/index.php/blog/131-the-3-b-flat-fingerings).
+  Live gestures have no lookahead. The player has no independent
+  right-hand B♭ lever and makes no claim to solve every alternate
+  fingering.
 - Each finger flexes around a curved resting pose. The three phalanges
   contribute inertia and leverage about the knuckle and two finger joints.
   Their angles move in a fixed ratio. The index lengths and flexor and

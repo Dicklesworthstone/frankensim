@@ -94,6 +94,9 @@
         <div id="hand-view" role="group" aria-label="Show the player" hidden>
           <button aria-pressed="false" title="Follow the fingers as they press and release the keys">Hands</button>
           <button aria-pressed="false" title="Look inside the hand at joints, tendons and soft pads">Anatomy</button>
+          <button aria-pressed="false" title="See the tongue against the ridge behind the teeth">Mouth</button>
+          <button aria-pressed="false" title="Follow the air between the lips and the blowing edge">Lips</button>
+          <button aria-pressed="false" title="Watch the diaphragm and the air left in each lung">Lungs</button>
         </div>
         <button id="section" hidden>Cut through bore</button>
         <button id="solo" hidden>All openings</button>
@@ -101,10 +104,16 @@
         <button id="strongest" hidden>Find peak flexure</button>
         <button id="repeat" hidden>Hear the repeat</button>
         <button id="inhale" hidden>Next breath</button>
+        <button id="stroke" hidden>Next stroke</button>
+        <button id="release" hidden>Release</button>
+        <label class="micro" id="gesture" hidden>
+          <input type="range" id="gesture-step" min="-90" max="90" value="0" aria-label="Step through the gesture in milliseconds">
+          <output for="gesture-step" id="gesture-ms"></output>
+        </label>
         <button id="split-next" hidden>Next split</button>
         <button id="hear-note" hidden>Hear note</button>
         <button id="refine" title="Finish lighting probes and refine this paused view" hidden>Refine still</button>
-        <div class="micro" hidden><button id="back" aria-label="Previous probe">−1</button><input type="range" aria-label="Step through 24 milliseconds" id="instant" min="0" max="1151" value="576"><button id="forward" aria-label="Next probe">+1</button><output id="ms"></output></div>
+        <div class="micro" id="probes" hidden><button id="back" aria-label="Previous probe">−1</button><input type="range" aria-label="Step through 24 milliseconds" id="instant" min="0" max="1151" value="576"><button id="forward" aria-label="Next probe">+1</button><output id="ms"></output></div>
         <span class="hint" id="hint">Drag to rotate · Click a key</span>
       </div>
       <p id="caption"></p>
@@ -179,6 +188,7 @@
   <p>Play follows the musical clock. The staff shows the score, including both endings. The pitch in the experiment comes from measured mouth flow. Select a note to pause, choose Attack or Mid-note and step through a 24 ms capture. Slow motion advances the picture in silence. Each step is one audio sample. In Jet, the four steps within that sample reveal a crossing of the edge. Hear note plays the passage at its original speed.</p>
   <p>Live traces span 8.33 ms. The first two are point samples at 9.6 kHz, so very high harmonics can alias. The close-ups use 48 kHz and 33 bore stations sampled from a 128-cell solution. Jet shows all thirteen stations at 192 kHz. The other probes retain the enclosing 48 kHz sample. In the recital, fingertip pressure and return springs move the keys. The two-note experiment holds one fingering fixed. The metalwork, leather, hinge angles and room décor illustrate the mechanism.</p>
   <p>In Flute or Keys, choose Hands and then Anatomy. Watch the tendon pull and the soft pad compress. Step through an attack to see the finger let go as the spring returns. The hand uses the same forces and travel as the <a href="https://frankensim.org/flute/play/">live keyboard</a>. Each finger has one driven bend. The drawing reconstructs its joints from that reach and an assumed adult grip. The right thumb is a fixed support.</p>
+  <p>In Mouth or Lips, choose Next stroke to stop at the peak force of the tongue on the ridge behind the teeth. Release finds the first millisecond of renewed flow at the lips. Contact takes you back. Compare two strokes and listen for how long the tongue holds back the air. In Lungs, Next breath finds the peak inward flow. Switch to Lips to see how far the corners open around the narrow central slot. Hear breath and Hear stroke return to the instant you selected.</p>
   <h3>What you hear</h3>
   <p>One continuous offline performance for each air column and metal. The same gestures drive humid air at 26.15 °C and dry air at 5 °C. The exterior stays at 20 °C. Four cardioid microphones point at the embouchure from 1.524 m away in a model gallery. The stereo pair sits 16 cm apart at 28° and 34° towards the foot. Choose Direct for the same pair with only the direct paths through air. The other two positions are mono. Use L or R to choose which ear to plot. All tracks share one pressure scale. Radiation maps just the 18 flute openings in free space.</p>
   <p>The estimated Pearl PF-661 bore has 16 vents, including a simplified single G♯ branch. The player starts with measured lip dimensions. The score and Pahud’s timing guide the gestures. The simulation supplies every sound, including the intake through a separate open airway. The noise model adapts speech measurements to the flute edge and the throat. The airway shape, lip motion and room are estimates. Pad impacts are absent.</p>

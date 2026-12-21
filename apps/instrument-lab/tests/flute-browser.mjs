@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { silenceSpeakers } from './silent-speakers.mjs';
 
-const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||'playwright');
-const browser=await chromium.launch({executablePath:process.env.CHROME,
+const {chromium,webkit}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||'playwright');
+const browser=process.env.FLUTE_BROWSER==='webkit'?await webkit.launch():await chromium.launch({executablePath:process.env.CHROME,
   args:['--mute-audio','--renderer-process-limit=1','--enable-unsafe-webgpu','--use-angle=metal']});
 try{
   const page=await browser.newPage({viewport:{width:1440,height:970},
@@ -40,9 +40,12 @@ try{
   });
   for(const width of [1440,390]){
     await page.setViewportSize({width,height:900});
+    const switches=[];
     for(const i of [4,5,8,6,7,9,1,2,3,0]){
       const view=views.nth(i);
+      const start=performance.now();
       await view.click();
+      switches.push(Math.round(performance.now()-start));
       assert.equal(await view.getAttribute('aria-pressed'),'true');
       if(i===4&&width===390)await page.click('#section');
       const before=await position(),initial=await picture();
@@ -68,7 +71,8 @@ try{
       assert.deepEqual(await page.evaluate(()=>[track.context.state,...calls]),['running','start']);
       assert.deepEqual(captures,[]);
     }
-    console.log(width,'all ten views advanced on one source at',await position());
+    console.log(width,await page.textContent('#renderer'),'all ten views advanced on one source at',await position(),
+      'clicks (ms)',switches.join(', '));
   }
   // Loading hands, looking under the skin and hiding them leave
   // the same running audio source and never open the microscope.
@@ -97,6 +101,37 @@ try{
   await page.click('#play');
   assert.equal(await views.nth(8).getAttribute('aria-pressed'),'true');
   assert.deepEqual(await page.evaluate(()=>calls),['start','stop','disconnect','start']);
+  await views.first().click();
+  await page.getByRole('button',{name:'Mouth',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>calls),['start','stop','disconnect','start']);
+  await page.click('#stroke');
+  const peak=await position();
+  assert.equal(await page.textContent('#air-pressure'),'0');
+  await page.click('#release');
+  const open=await position();
+  assert.ok(open>peak&&Number(await page.textContent('#jet-speed'))>0);
+  await page.getByRole('button',{name:'Lips',exact:true}).click();
+  const ruler=page.locator('#gesture-step');
+  const delay=Math.round(1000*(open-peak));
+  for(let repeat=0;repeat<2;repeat++){
+    await page.click('#hear-note');
+    await page.waitForSelector('#play[aria-label=Play]');
+    assert.equal(await position(),open);
+    assert.equal(Number(await ruler.inputValue()),delay);
+  }
+  await page.click('#release');
+  assert.equal(await position(),peak);
+  await ruler.press('ArrowLeft');
+  assert.ok(await position()<peak);
+  await page.click('#stroke');
+  assert.ok(await position()>peak);
+  await page.getByRole('button',{name:'Lungs',exact:true}).click();
+  await page.click('#stroke');
+  const breath=await position();
+  await page.click('#hear-note');
+  await page.waitForSelector('#play[aria-label=Play]');
+  assert.equal(await position(),breath);
+  assert.equal(await page.isVisible('#release'),false);
   assert.equal(await page.textContent('#scene-error'),'');
   assert.deepEqual(errors,[]);
 }finally{await browser.close();}

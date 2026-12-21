@@ -124,12 +124,19 @@ export async function unpackHands(bytes:ArrayBuffer,samples:number){
   for(let i=width;i<codes.length;i++)codes[i]=codes[i]!+codes[i-width]!;
   // One peak per uninterrupted touch under pressure or inward breath.
   // Index what the body did, including a brush that reached the palate.
+  const releases=new Map<number,number>();
   function peaks(column:number){
     const times:number[]=[];
     let high=0;
     for(let base=0;base<codes.length;base+=width){
       const value=column===54&&codes[base+50]!<=0?0:codes[base+column]!;
-      if(!value)high=0;
+      if(!value){
+        // A release must actually restart the jet. Keep the first
+        // flowing knot after contact, independent of the score clock.
+        if(high&&column===54&&codes[base+51]!>0&&codes[base+57]!>0)
+          releases.set(times[times.length-1]!,base/width);
+        high=0;
+      }
       else if(value>high){
         if(!high)times.push(0);
         times[times.length-1]=base/width;
@@ -148,7 +155,7 @@ export async function unpackHands(bytes:ArrayBuffer,samples:number){
     }
     return values;
   }
-  return Object.assign(read,{closures:peaks(54),intakes:peaks(56)});
+  return Object.assign(read,{closures:peaks(54),releases,intakes:peaks(56)});
 }
 
 export const raySamples=84;

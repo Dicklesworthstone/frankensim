@@ -84,11 +84,33 @@ test('G0/G3. Finger travel agrees with the played cups through the recital and a
   const bytes=new Uint8Array(readFileSync(path)).buffer;
   await verify(bytes,take.binding.hand,path);
   const pose=await unpackHands(bytes,meta.samples);
+  assert.equal(pose.intakes.length,29);
+  assert.ok(pose.closures.length>300);
+  for(const ms of pose.closures){
+    const s=pose(ms*48);
+    assert.ok(s[50]>0&&s[54]>0);
+    assert.equal(s[62],0);
+    assert.equal(s[51],0);
+    assert.equal(s[57],0);
+    const release=pose.releases.get(ms);
+    assert.ok(release>ms&&release<=ms+90);
+    for(let t=ms;t<release;t++)assert.equal(pose(t*48)[57],0);
+    const open=pose(release*48);
+    assert.ok(!open[54]&&open[51]>0&&open[57]>0&&open[62]>0);
+  }
+  for(const ms of pose.intakes){
+    const s=pose(ms*48);
+    assert.ok(s[50]<0&&s[55]>0&&s[56]>0&&s[62]>0&&s[63]>0);
+    assert.equal(s[57],0);
+    assert.ok(pose((ms+25)*48)[58]>pose((ms-25)*48)[58]);
+  }
   const model=fluteModel(meta),fit=buttonGrip(placement);
   const initial=pose(0),rest=fit(model.contacts(initial));
   let free=0,pressed=0;
   for(let i=meta.frames-1;i>=0;i--){
     const f=frame(i/120),state=pose(i*400);
+    assert.ok(Math.abs(state[58]-state[60]-state[61])<1.6e-6);
+    assert.ok(state[52]>0&&state[66]>0&&state[67]>0);
     for(const [axis,k] of [[0,2],[1,3],[2,5],[3,6],[5,9],[6,10],[7,11],[8,12]]){
       const stroke=state[5*axis+1],open=f.keys[k];
       // 1 µm stroke coding, 16-bit cover coding, 3 mm full throw.
@@ -143,9 +165,12 @@ test('G0. Jet has one surface at the plate rim, cut wall and converging air trac
   // Stop just behind the centreline, in front of the translucent jet.
   model.update({...f,eta:[-.00007,.00007]},2,true);
   model.body.updateMatrixWorld(true);
-  const s=.07,start=f.reach*1000-4.937;
-  const y=top-f.offset-.000037*((1-s)*start**2+s*4.937**2);
-  assert.equal(hits([.001,y,start*.001-s*f.reach],[-1,0,0],.00096),1);
+  const slope=33*Math.PI/180,distance=.93*f.reach;
+  const y=top-.000037*4.937**2+distance*Math.sin(slope)-f.offset*Math.cos(slope);
+  const z=-.004937+distance*Math.cos(slope)+f.offset*Math.sin(slope);
+  assert.equal(hits([.001,y,z],[-1,0,0],.00096),1);
+  assert.ok(model.flight(f,1,f.offset).distanceTo(model.edge)<1e-10);
+  assert.ok(Math.abs(model.flight(f).distanceTo(model.flight(f,1))-1000*f.reach)<1e-10);
 });
 
 test('G5. An Allemande exposure belongs to one performance and room',{skip:!folder},async()=>{
@@ -153,9 +178,9 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   const a=loadTrace(warm.data,'warm',warm.binding);
   const b=loadTrace(cold.data,'cold',cold.binding);
   compatible(a.meta,b.meta);
-  assert.equal(a.meta.jetLaw,'transport');
+  assert.equal(a.meta.jetLaw,'shear');
   assert.equal(a.meta.articulation.length,a.meta.notes.length);
-  assert.equal(a.meta.articulation.slice(2,5),'---');
+  assert.equal(a.meta.articulation.slice(2,5),'--d');
   assert.throws(()=>compatible(a.meta,{...b.meta,articulation:undefined}),/Unpaired/);
   for(let i=0;i<a.meta.notes.length;i++){
     if(a.meta.articulation[i]!=='-')continue;

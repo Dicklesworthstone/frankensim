@@ -427,7 +427,12 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
           tag(project(0,model.edge.y,model.edge.z),p[51]!>0?
             'Jet  '+frame.speed.toFixed(1)+' m/s':'Blowing edge',true,false,mint);
         }
-        if(area!=='lungs')reading(air,h-67,colour);
+        if(area!=='lungs'){
+          // The central slit stays narrow during a deep breath. The
+          // intake flows around it through the two open corners.
+          if(p[56]!>0)reading('Corners  '+Math.round(p[63]!*1e6)+' mm²',h-98,blue);
+          reading(air,h-67,colour);
+        }
         return;
       }
       if(hands){

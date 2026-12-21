@@ -55,7 +55,10 @@ async function start(){
   let focus=0,airflow=true;
   let posture:Awaited<ReturnType<typeof handTrace>>|undefined;
   let loadingHands=false;
-  const handError='Hand motion unavailable. Select a hand view to retry.';
+  const handError='Player motion unavailable. Select a player view to retry.';
+  const gesture=el<HTMLInputElement>('gesture-step');
+  const release=button('release');
+  let centreMs=NaN,returnTo:number|undefined;
   const grip=handView(async()=>{
     if(el('scene-error').textContent===handError)el('scene-error').textContent='';
     refresh();
@@ -155,6 +158,7 @@ async function start(){
     cursor=time();
     if(source){source.onended=null;source.stop();source.disconnect();source=undefined;}
     until=0;
+    returnTo=undefined;
     slow=false;
     cancelAnimationFrame(tick);
   }
@@ -225,11 +229,10 @@ async function start(){
     press(button('slow'),slow);
     button('slow').textContent=slow?'Freeze':'Slow motion';
     group('zoom',zoom);group('views',view);
-    document.querySelector<HTMLElement>('.micro')!.hidden=!lens;
+    el('probes').hidden=!lens;
     button('split-next').hidden=!jetMode();
     button('split-next').disabled=!lens?.crossings.length;
     button('split-next').textContent=lens?.crossings.length?'Next split':'No split';
-    button('hear-note').hidden=!lens||take.meta.study;
     instant.max=String(count*(jetMode()?4:1)-1);
     el('zoom').hidden=button('slow').hidden=view===7||view===9;
     button('repeat').hidden=button('inhale').hidden=view!==9;
@@ -250,6 +253,20 @@ async function start(){
     el('physics').hidden=scene3d;
     grip.show(view<2&&!take.meta.study&&!concert&&hasHands());
     const showing=grip.active&&!!posture;
+    const area=showing?grip.region:undefined;
+    const lungs=area==='lungs';
+    button('stroke').hidden=!area;
+    button('stroke').textContent=lungs?'Next breath':'Next stroke';
+    release.hidden=!area||lungs||!!lens;
+    button('hear-note').hidden=(!lens&&!area)||take.meta.study;
+    button('hear-note').textContent=area?(lungs?'Hear breath':'Hear stroke'):'Hear note';
+    el('gesture').hidden=!area||!!lens;
+    if(area){
+      const span=lungs?650:90;
+      gesture.min=String(-span);gesture.max=String(span);
+      if(!lens)el('zoom').hidden=button('slow').hidden=true;
+      el('hint').hidden=true;
+    }
     el('feedback').hidden=view!==0||focus!==0||showing;
     el('angles3d').hidden=view!==0||showing;
     el('air').hidden=showing||view!==0&&view!==1;
@@ -269,7 +286,11 @@ async function start(){
       '1 nm is one billionth of a metre',
       '', '',
     ][view]!;
-    el('caption').textContent=showing?(grip.cut?
+    el('caption').textContent=area==='mouth'?
+      'Next stroke stops at peak tongue force. Choose Release to catch the first flow at the lips. Slide back a millisecond and compare the two pressures.':
+      area==='lips'?'Next stroke finds the tongue seal. Choose Release to see the jet restart, then slide forward to follow it across the lip plate.':
+      lungs?'Next breath finds the strongest inward flow. Slide back to the last note and follow the diaphragm down as the two lungs fill.':
+      showing?(grip.cut?
       'The red flexor brightens under tension. The light bands guide it around the joints. Tap a fingertip to follow its load as the key moves.':
       'Tap a fingertip to read its force. The pad flattens against the key before the spring gives way. Use Slow motion to catch the finger pulling away.'): [
       !airflow?'Orbit the flute or select a close-up. Turn on Airflow to trace the pressure inside and see which openings carry the sound.':
@@ -330,7 +351,25 @@ async function start(){
     el('clock').textContent=clock(s);
     instant.value=String(probeIndex());
     el('ms').textContent=jetMode()?(id/192).toFixed(3)+' ms':(step/48).toFixed(2)+' ms';
-    const hands=grip.active&&posture?{state:posture(lens?lens.startMs*48+step:f.index*400),cut:grip.cut}:undefined;
+    const region=grip.region;
+    const sampleAt=lens?lens.startMs*48+step:region?Math.round(s*rate):f.index*400;
+    const hands=grip.active&&posture?{state:posture(sampleAt),cut:grip.cut,region}:undefined;
+    if(region&&hands&&!lens){
+      // The body is recorded every millisecond. Between exposures keep
+      // the slot and the jet inlet on that clock, even at a silent seal.
+      const p=hands.state;
+      f={...f,pressure:p[51]!,speed:Math.sqrt(2*p[51]!/m.gas[0]!),height:p[52]!,
+        reach:p[66]!,span:p[67]!,offset:p[68]!};
+      // The transport follows the sound during a short audition. Keep
+      // the millisecond ruler pinned to the selected gesture throughout.
+      const ms=Math.round(1000*(returnTo??s));
+      if((source&&returnTo===undefined)||!Number.isFinite(centreMs)||Math.abs(ms-centreMs)>Number(gesture.max))centreMs=ms;
+      gesture.value=String(ms-centreMs);
+      el('gesture-ms').textContent=signed(ms-centreMs,0)+' ms';
+      const opening=posture!.releases.get(centreMs);
+      release.disabled=opening===undefined||!!source;
+      release.textContent=opening!==undefined&&ms>=opening?'Contact':'Release';
+    }
     if(automatic&&view===0&&!concert&&!hands){
       const peak=Math.max(...f.flow.slice(2).map(Math.abs));
       if(peak>1e-6)vent=f.flow.slice(2).findIndex(v=>Math.abs(v)===peak);
@@ -405,6 +444,10 @@ async function start(){
     context??=new AudioContext({sampleRate:48000});
     if(context.state!=='running')void context.resume().catch(err);
   }
+  function finished(stop:number){
+    const end=returnTo??(stop?stop-1/rate:sound.duration);
+    pause();cursor=end;
+  }
   function run(stop=0,replace=false){
     ready();
     if(!replace)frame?.dispatchEvent(new Event('studio-play'));
@@ -417,7 +460,7 @@ async function start(){
       old.onended=()=>old.disconnect();
       old.stop(when);
       if(cursor>=(stop||sound.duration)){
-        source=undefined;until=0;
+        source=undefined;finished(stop);
         return;
       }
     }
@@ -433,7 +476,7 @@ async function start(){
       if(cursor>=loopB)cursor=loopA;
     }
     node.connect(context!.destination);
-    node.onended=()=>{if(source===node){pause();cursor=stop?stop-1/48000:sound.duration;refresh();}};
+    node.onended=()=>{if(source===node){finished(stop);refresh();}};
     source=node;
     anchor=when-cursor;
     until=stop;
@@ -444,8 +487,9 @@ async function start(){
     if(lens)cursor=playhead();
     lens=undefined;zoom=0;slow=false;
   }
-  function go(s:number,hear:boolean,stop=0){
+  function go(s:number,hear:boolean,stop=0,centre=NaN,back?:number){
     epoch++;pause();live();pristine=false;
+    centreMs=centre;returnTo=back;
     cursor=Math.max(0,Math.min(s,sound.duration));
     if(hear)run(stop);
     refresh();
@@ -574,6 +618,21 @@ async function start(){
     else{slow=!slow;refresh();}
   };
   instant.oninput=()=>{setProbe(instant.valueAsNumber);slow=false;refresh();};
+  gesture.oninput=()=>go((centreMs+gesture.valueAsNumber)/1000,false,0,centreMs);
+  release.onclick=()=>{
+    const opening=posture?.releases.get(centreMs);
+    if(opening===undefined)return;
+    go((Math.round(playhead()*1000)>=opening?centreMs:opening)/1000,false,0,centreMs);
+  };
+  button('stroke').onclick=()=>{
+    if(!posture)return;
+    const times=grip.region==='lungs'?posture.intakes:posture.closures;
+    if(!times.length)return;
+    const here=(returnTo??playhead())*1000;
+    const after=times.includes(centreMs)&&!lens?Math.max(here,centreMs):here;
+    const next=times.find(t=>t>after+.5)??times[0]!;
+    go(next/1000,false,0,next);
+  };
   button('split-next').onclick=()=>{
     if(!jetMode()||!lens?.crossings.length)return;
     slow=false;
@@ -581,8 +640,15 @@ async function start(){
     refresh();
   };
   button('hear-note').onclick=()=>{
-    const [a,b]=events[locate(playhead())]!;
     looping=false;
+    if(grip.region&&posture){
+      const here=returnTo??playhead(),lungs=grip.region==='lungs';
+      const ms=lens||!Number.isFinite(centreMs)?Math.round(here*1000):centreMs;
+      const centre=ms/1000;
+      go(centre-(lungs?.75:.14),true,Math.min(sound.duration,centre+(lungs?.82:.36)),ms,here);
+      return;
+    }
+    const [a,b]=events[locate(playhead())]!;
     go(Math.max(0,a/1000-.06),true,b/1000+.12);
   };
   button('solo').onclick=()=>{solo=solo<0?0:solo===0?vent+2:-1;refresh();};
