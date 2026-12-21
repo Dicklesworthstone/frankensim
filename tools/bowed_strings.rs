@@ -1373,7 +1373,10 @@ impl Grasp {
             let card = row(&mut file)?;
             let middle = row(&mut file)?;
             let [across, down, arm] = row(&mut file)?;
-            let system = finger_contact::Finger::from_card(card, Some(middle), false)
+            // Match the live grasp and FGR2. Only the exact zero pair
+            // places the bearing on the tip instead of the middle link.
+            let site = (middle != [0., 0.]).then_some(middle);
+            let system = finger_contact::Finger::from_card(card, site, false)
                 .and_then(|finger| finger.mechanics(across, down))
                 .ok_or_else(|| io::Error::other("unreachable grip"))?;
             digits.push((system, arm));
@@ -2019,6 +2022,30 @@ mod tests {
         assert!(grip_trials(&rows[..rows.len() - 1], &controls).is_err());
         controls[0].1[2][3] = 0.;
         assert!(grip_trials(rows.as_slice(), &controls).is_err());
+    }
+
+    #[test]
+    fn g0_grasp_reads_mid_link_contacts_and_a_little_fingertip_together() {
+        let read = |tip: [f64; 2]| {
+            let mut data = EFFORT.to_vec();
+            for (digit, site) in [
+                [13.5, 7.565, 55.56, 12.40, 45.],
+                [14.124, 7.832, 58.34, 12.23, 16.],
+                [14.664, 7.12, 54.49, 12.35, -6.],
+                [tip[0], tip[1], 51., 20., -33.],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let hand = finger_contact::HAND_MM[digit];
+                data.extend(hand[..9].iter().chain(&site).map(|x| x * 0.001));
+            }
+            let bytes: Vec<_> = data.into_iter().flat_map(f64::to_le_bytes).collect();
+            Grasp::read(bytes.as_slice(), &[])
+        };
+        read([0., 0.]).unwrap();
+        assert!(read([0., 7.]).is_err());
+        assert!(read([11., 0.]).is_err());
     }
 
     #[test]
