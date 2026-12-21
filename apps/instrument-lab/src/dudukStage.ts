@@ -192,7 +192,7 @@ function blade(side:number,material:T.Material){
     base.push(x,v,side*z);uv.push(t,.5+y*.46)
     const shade=skin?.22:(.54+.46*Math.sqrt(Math.max(0,bow)))*(1-.21*f)
     tint.push(shade,shade,shade)
-    weight.push((1-T.MathUtils.smoothstep(x,0,41))*(1-T.MathUtils.smoothstep(Math.abs(v),9,13.4)))
+    weight.push((1-T.MathUtils.smoothstep(x,0,41))*(1-T.MathUtils.smoothstep(Math.abs(v),9,9.6)))
     edge.push(.075*(1-2*Math.min(1,Math.abs(v)/9)))
     const k=skin*per+j*(nx+1)+i,l=k+nx+1
     if(i<nx&&j<ny){
@@ -401,7 +401,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   let digit=6
   function reset(next=focus,index=digit){
     focus=next;roll=next==='tip'?Math.PI/2:next==='foot'?-2.54:next==='holes'?-.22:-.77
-    yaw=next==='tip'?1.33:next==='foot'?-.41:next==='holes'?-.26:.43
+    yaw=next==='tip'?1.48:next==='foot'?-.41:next==='holes'?-.26:.43
     if(next==='both'||next==='left'||next==='right'){roll=next==='left'?.32:-.32;yaw=.12}
     if(next==='lever'){roll=2.57;yaw=-.29}
     if(next==='digit'){
@@ -457,14 +457,14 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const [center,span]=pad?[pad.x,68]:focus==='both'?[length*.58,length*.69]:
       focus==='left'?[grip[2]![0]!*1000-4,151]:focus==='right'?[grip[6]![0]!*1000+11,176]:
       focus==='lever'?[length>450?389:365,115]:
-      focus==='tip'?[14,38]:focus==='holes'?[length*.59,length*.57]:
+      focus==='tip'?[2,12]:focus==='holes'?[length*.59,length*.57]:
       focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
     instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,pad?-pad.z:0)
     // Leave room above the rear vent for its lift marker, including
     // the extra line of caption on the narrowest screens.
     const compact=focus==='whole'&&h<335
     const rise=compact?(w<340?.45:.56):.62
-    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(rise*h/w)):focus==='tip'?-.083:gripView?.34:.135)
+    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(rise*h/w)):focus==='tip'?-.025:gripView?.34:.135)
     pivot.rotation.set(cut?cutRoll+(face<0?Math.PI:0):roll,yaw,tilt,'ZYX')
     pivot.updateMatrixWorld(true)
     const reach=pad?23:focus==='tip'?11:focus==='foot'?19:focus==='lever'?30:14
@@ -473,7 +473,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     for(const side of [-1,1])for(let i=0;i<16;i++){
       const u=i*Math.PI/8
       const slim=focus==='tip'
-      points.push(new V(side*span/2,(slim?15:reach)*Math.sin(u),(slim?6:reach)*Math.cos(u)).applyQuaternion(pivot.quaternion))
+      points.push(new V(side*span/2,(slim?15:reach)*Math.sin(u),(slim?4.5:reach)*Math.cos(u)).applyQuaternion(pivot.quaternion))
     }
     if(gripView)for(const i of [0,5]){
       if(focus==='left'&&i||focus==='right'&&!i)continue

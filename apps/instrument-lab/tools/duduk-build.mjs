@@ -17,7 +17,8 @@ for(const [i,id] of ["low","a","gold"].entries()){
   const path=join(sets[i],"index.json")
   const take=JSON.parse(readFileSync(path))
   if(take.instrument!==id||take.scoreHash!==score||take.seconds!==424||take.pages.length!==212||
-    take.score.length!==31||take.playerWidth!==128||take.fingerContacts?.length!==10)
+    take.score.length!==31||take.playerWidth!==140||take.fingerContacts?.length!==10||
+    !take.tongueContacts?.length)
     throw Error("Stale score or incomplete export "+id)
   bundles[id]=hash(path)
 }
@@ -33,7 +34,7 @@ for(const [i,id] of ["low","a","gold"].entries()){
   mkdirSync(dest)
   const m=JSON.parse(readFileSync(join(sets[i],"index.json")))
   for(const [filename,sha] of [["index.json",bundles[id]],...m.pages.map((digest,j)=>[j+".bin",digest]),
-    ...["centre","reed","foot","direct"].map(s=>[s+".flac",m.audio[s]])]){
+    ...["centre","reed","foot","direct","audience"].map(s=>[s+".flac",m.audio[s]])]){
     const source=join(sets[i],filename)
     if(hash(source)!==sha)throw Error("Mismatched "+id+"/"+filename)
     copy(source,join(dest,filename))

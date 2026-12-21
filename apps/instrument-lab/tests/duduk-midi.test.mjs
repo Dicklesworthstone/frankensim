@@ -106,6 +106,14 @@ test('An auxiliary controller can catch notes, let go gradually, and unplug',()=
   }
 })
 
+test('A partly lifted pad changes the attack without changing the sustained air',()=>{
+  const open=windGesture([960,0,269,1,.51],.5,0)
+  const shaded=windGesture([960,0,269,.315,.51],.5,0)
+  assert.equal(shaded.pressure,open.pressure)
+  assert.ok(shaded.push>0&&shaded.push<open.push)
+  assert.equal(windGesture([960,0,269,.315,.51],.69,0).push,0)
+})
+
 test('Controller pairs act on the breath, lips, tongue and partly raised pad',()=>{
   const p=player(), a=p.port('keys'), b=p.port('breath')
   const pose=[960,.018,225,.301,.5], goal=()=>windGesture(pose,.5,0,p.expression())

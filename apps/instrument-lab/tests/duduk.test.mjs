@@ -1,6 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import worker from "../cloudflare/duduk.mjs";
 import { orderAt, pressureBands, pressureBars, projectColumn, strongestBand, timeOffset, windowSize } from "../src/dudukSpectrum.ts";
+
+test("G3 · duduk links preserve the query and only redirect documents", () => {
+  const query = "?gold&from=note%2B1&from=breath";
+  const request = path => new Request("https://frankensim.org" + path + query);
+  const old = "/instrument-tests/duduk";
+  for (const path of ["/duduk", old, old + "/", old + "/index.html"]) {
+    const response = worker.fetch(request(path), {});
+    assert.equal(response.status, 307);
+    assert.equal(response.headers.get("location"), request("/duduk/").url);
+  }
+  const route = name => ({ fetch: req => [name, req.url] });
+  const env = { SITE: route("site"), EXPLORER: route("explorer"), ASSETS: route("studio") };
+  for (const [path, target] of [["/duduk/", "studio"], ["/duduk/low/10.bin", "studio"],
+    [old + "/file", "explorer"], [old + "-study", "explorer"], ["/duduks", "site"]]) {
+    const req = request(path);
+    assert.deepEqual(worker.fetch(req, env), [target, req.url]);
+  }
+});
 
 test("G3 · each short-window bar agrees with direct summation between history frames", () => {
   const samples = Float32Array.from({ length: windowSize }, (_, i) =>

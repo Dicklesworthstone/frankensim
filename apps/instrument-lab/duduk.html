@@ -7,14 +7,21 @@
 <title>Duduk · Only I Will Remain — FrankenSim</title>
 <meta name="description" content="Explore a double reed in slow motion. Follow the solo from breath to bore to room, or play the physical model yourself.">
 <link rel="canonical" href="https://frankensim.org/duduk/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="FrankenSim">
 <meta property="og:url" content="https://frankensim.org/duduk/">
 <meta property="og:title" content="Duduk · Only I Will Remain — FrankenSim">
 <meta property="og:description" content="Listen to the Armenian double reed, follow a circular breath in slow motion, or play the simulated instrument.">
 <meta property="og:image" content="https://frankensim.org/duduk/duduk.jpg">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="An apricot-wood duduk and its broad cane reed above the score of Only I Will Remain">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Duduk · Only I Will Remain — FrankenSim">
+<meta name="twitter:description" content="Listen to the Armenian double reed, follow a circular breath in slow motion, or play the simulated instrument.">
+<meta name="twitter:image" content="https://frankensim.org/duduk/duduk.jpg">
+<meta name="twitter:image:alt" content="An apricot-wood duduk and its broad cane reed above the score of Only I Will Remain">
 </head>
 <body>
 <main>
@@ -45,7 +52,7 @@
 <select id="order" aria-label="Quarter-wave order"></select>
 <select id="rangePa" aria-label="Pressure range"><option value="2500">±2500 Pa</option><option value="500">±500 Pa</option><option value="100">±100 Pa</option><option value="10">±10 Pa</option></select>
 <span id="coefficient"></span></div>
-<div id="inhale" hidden><button id="nextInhale">Next inhale ↗</button><button id="squeeze">Watch ⅛×</button><button id="refillSound">Listen</button></div>
+<div id="inhale" hidden><select id="breathEvent" aria-label="Breath event"><option value="stroke">Tongue</option><option value="refill">Inhale</option></select><button id="nextInhale">Next ↗</button><button id="squeeze">Watch 1/32×</button><button id="refillSound">Listen</button></div>
 <select id="frame" aria-label="Frame the instrument"><option value="whole">Full length</option><option value="tip">Reed tip</option><option value="collar">Bridle</option><option value="holes">Finger holes</option><option value="foot">Foot</option></select>
 <select hidden id="hand" aria-label="Frame the player"><option value="both">Both hands</option><option value="digit">Close-up</option><option value="left">Left hand</option><option value="right">Right hand</option><option value="lever">Low vent</option></select>
 <button id="reset">Reset</button><button id="back">Turn over</button>
@@ -91,6 +98,8 @@
 <div class="traceLabel"><span>Past tongue</span><b id="palate">—</b></div>
 <div class="traceLabel"><span>Through nose</span><b id="nostrils">—</b></div>
 <div class="traceLabel"><span>Reed opening</span><b id="opening">—</b></div>
+<div class="traceLabel"><span id="tipState">Tongue gap</span><b id="tipValue">—</b></div>
+<div class="traceLabel"><span>Air left</span><b id="lungVolume">—</b></div>
 <div id="airway"></div>
 </aside>
 </div>
@@ -100,7 +109,7 @@
 <div id="clock">0:00 <span>/ 7:04</span></div>
 <select id="cue" aria-label="Go to a phrase"></select><button id="loop" title="Loop the selected breath">Loop</button>
 <div class="inspect"><button id="slow">1/400×</button><button id="minus" aria-label="Previous sample">−</button><button id="plus" aria-label="Next sample">+</button></div>
-<select id="seat" aria-label="Listening position"><option value="centre">Centre seat</option><option value="reed">Reed side</option><option value="foot">Foot side</option><option value="direct">Direct · no room</option></select>
+<select id="seat" aria-label="Listening position"><option value="centre">Centre seat</option><option value="reed">Reed side</option><option value="foot">Foot side</option><option value="audience">Audience · 6 m</option><option value="direct">Direct · no room</option></select>
 </div>
 <div id="score"><canvas id="roll"></canvas><input id="seek" type="range" min="0" max="20351999" value="0" aria-label="Performance time"></div>
 <div class="tiny"><span id="sample">48,000 samples / s</span><span id="note">Solo part · 31 phrases</span><button class="text" id="return">Jump to the return · 5:26 →</button></div>
@@ -117,6 +126,13 @@
   </div>
   <span id="speed">48 kHz · axial microphone</span>
 </div>
+<div class="articulation">
+  <label for="stroke">Overlapping notes</label>
+  <select id="stroke"><option value="slur">Slur</option><option value="tongue">Tongue each</option></select>
+  <label for="vibrato">Vibrato</label><input id="vibrato" type="range" min="0" max="1" step=".01" value="0">
+  <button id="tongue" aria-keyshortcuts="t" title="Touch the reed again on a held note" disabled>Tongue <kbd>T</kbd></button>
+  <button id="breathe" aria-keyshortcuts="b" title="Use the cheeks while breathing in through the nose" disabled>Inhale <kbd>B</kbd></button>
+</div>
 <div id="keys"></div>
 <div class="midiLine">
   <button id="midi">Connect MIDI</button>
@@ -128,6 +144,8 @@
 <dialog id="method"><button id="close" aria-label="Close">×</button><div class="eyebrow">Studio notes</div><h2>From breath to sound</h2>
 <p>The broad cane mouthpiece is called a <em>ghamish</em>. Breath pushes its two faces together. As the gap narrows, the jet changes and sends a pressure wave down the bore. A returning wave changes the force on the blades. This feedback supplies every pitched sound you hear.</p>
 <h3>Try a single vibration</h3><p>Choose Next contact and step with + or −. Amber shows compression, turquoise shows suction. A negative gap is compliant penetration in the contact model. The diagram magnifies travel. Hear lead-in returns to normal speed. The whole bore is sampled every millisecond. The tip is sampled at 48 kHz.</p>
+<h3>How a note starts</h3><p>In <strong>Breath</strong>, choose Tongue, then Next. Watch at 1/32 speed as the tip crosses the gap and presses against the reed. The force drops to zero as the tongue pulls clear. Choose Listen to hear the same attack.</p>
+<p>Switch to Inhale and watch the cheeks empty while the lungs refill. Air left counts the litres available above residual volume. Both lungs start full. Compare the cane and gold reeds in the long phrase after 4:08. A wider opening spends more air, and a player low on air can no longer sustain the requested pressure.</p>
 <h3>What seals a hole?</h3><p>Choose Hands and tap a finger or pick one from the list. Choose Close-up to see the pad meet the wood, even for the thumb behind the tube. Next touch finds the first 2 ms frame of a new contact during a phrase. Watch slows that landing down. Listen plays the lead-in at full speed. Look for the first lit sectors around the rim. Four of the twelve can touch while the rest still vent.</p>
 <p>Switch on Anatomy. The red flexor pulls against the green extensor. Amber bands mark ligament restraints. A single curl couples the three joints of a digit. Each moving pad loads the skin and underlying fat, while air pushes back. The right thumb works a sprung lever on the long body. On the plain A a knee covers the lowest hole.</p>
 <h3>A reading of the solo</h3><p>These 31 phrases follow Arsen Petrosyan’s solo in Hans Zimmer’s <em>Only I Will Remain</em>, performed at Royan. I read the low line under the orchestra at 4:08–5:23 as a circular breath rocking between A and B♭. The accompaniment masks several notes here. The breath refills, lip motion and finger timing are playing choices. Every sound comes from the simulation.</p>
@@ -136,11 +154,12 @@
 <p>The model uses the <a href="https://acta-acustica.edpsciences.org/articles/aacus/pdf/2024/01/aacus240044.pdf">Maugeais and Dalmont study</a>, including the authors’ fitted reed resonance and damping. The plain cylinder includes the reed region. The model approximates the two blades by one relative coordinate and the wall by radial compliance. Reed contour, bridle, binding and finish are illustrative. The player’s anatomy and the instrument in the video have not been measured.</p>
 <h3>Try the bridle</h3><p>In Play it, hold A3 (F on your keyboard) and narrow the reed. Try again on G4 (C). The bridle sets the opening of the resting blades. Watch how far they actually move against your lips and breath in the reed view. Reset returns to the study’s 300 µm gap. The range is an experiment on the low E model.</p>
 <h3>Play a phrase</h3><p>Slide across the keys, or hold F and tap G to roll the middle finger from A3 to B♭3 and back. Watch the pad in Hands. On a MIDI keyboard, play E3 through A4 on any channel. Hold one key while you touch a second for a slur. Release both before the next note for a fresh tongue stroke. Escape stops the player.</p>
-<p>Connect MIDI listens to all inputs, including a separate breath controller. Velocity shapes the tongue stroke and breath. Try the bend wheel for lip pressure, aftertouch for a stronger breath, and the modulation wheel for a gentle jaw oscillation. MPE slide changes the jaw opening. A bend can only go as far as the reed and fingers allow. These are estimated playing gestures. Sustain keeps blowing, sostenuto catches held keys, and the soft pedal eases the breath.</p>
+<p>Hold F and tap T to hear a second attack without lifting a finger from the tube. Choose <strong>Tongue each</strong> to separate overlapping notes. Try B on a long note in <strong>Breath</strong>. The cheeks fill, the tongue closes the back of the mouth and the nose draws in air. The player can run out of stored air if the reed takes too much.</p>
+<p>Connect MIDI listens to all inputs, including a separate breath controller. Velocity shapes the tongue stroke and breath. Try the bend wheel for lip pressure, aftertouch for a stronger breath, and the modulation wheel or Vibrato slider for a pulse of the lower lip and jaw. MPE slide changes the jaw opening. A bend can only go as far as the reed and fingers allow. These are estimated playing gestures. Sustain keeps blowing, sostenuto catches held keys, and the soft pedal eases the breath. A legato footswitch (CC68) slurs overlapping notes while pressed.</p>
 <p>Try lowering Air until the blades stop vibrating. Keep holding the key as you slowly bring the pressure back up. The note can take a moment to start. Raising Lip rolls the lips farther onto the blades and increases the player’s breath pressure to match.</p>
 <h3>Find a pressure node</h3><p>In Modes, pick 1 and then 3. The gold curve is one wave shape for an ideal tube, scaled by its contribution to the pressure right now. Where does it cross zero inside the tube? Compare it with the turquoise dots from the bore. Try 1/400× as a finger lifts.</p>
 <h3>Follow a bend</h3><p>In Spectrum, watch the bright bands climb as a finger opens a hole. Each column uses the preceding 85 ms of inlet pressure. Warmer colours mean a stronger vibration inside the bore. The dot marks the strongest band from 100 Hz to 6 kHz, which can be an overtone. Tap the history to pause there, then switch to Hands or Reed to see what moved. In Play it, the last two seconds scroll past the right edge.</p>
-<h3>Listening in the room</h3><p>Each stereo seat receives the delayed sum from ten holes and the open end in a simulated timber room. Play it runs the wind solver in your browser with a single direct microphone. <a href="./method.md">Read the method and limits</a>.</p>
+<h3>Listening in the room</h3><p>Loop High cry. Compare Direct, Centre seat and Audience. The same ten holes and open end reach each pair of ears along different paths. Six metres into the hall, the direct sound fades and the reflections become easier to hear. All seats use the same volume scale. Play it uses a single direct microphone. <a href="./method.md">Read the method and limits</a>.</p>
 </dialog>
 </main>
 <script type="module" src="./src/duduk.ts"></script>

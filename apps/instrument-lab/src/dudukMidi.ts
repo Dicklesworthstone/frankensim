@@ -26,9 +26,12 @@ export function windGesture([mask,roll,gap,shade,effort]:Fingering,air:number,li
   const base=effort+(air-.5)*(air<.5?(effort-.39)/.11:(.69-effort)/.19)
   const level=limit(base+blowing+.055*pressure-.065*(m?.soft??0)-.09*(1-expression),.39,.69)
   const pa=jaw*15*(1+1.915*lip)/(1-.3*lip)*level*taper
+  // A shaded vent speaks under a smaller initial push. Give a fully
+  // open or stopped fingering more help, especially at the foot.
+  const attack=shade<1?.105:.35
   return {
     mask,lip,gap:jaw,shade:shade===1?1:limit(shade+.024*bend,0,1),
-    pressure:pa,push:Math.max(0,Math.min(.24,.69/level-1)),
+    pressure:pa,push:Math.max(0,Math.min(attack,.69/level-1)),
     tongue:.305+.09*touch,modulation:m?.modulation??0
   }
 }

@@ -4,7 +4,7 @@ type C=CanvasRenderingContext2D
 const gold='#ffcc86',mint='#8be4d4',ink='#f2eee4',skin='#ef9f83'
 type Point=[number,number]
 
-function path(c:C,d:string,fill:string,stroke='transparent',line=1){
+function path(c:C,d:string,fill:string|CanvasGradient,stroke='transparent',line=1){
   const p=new Path2D(d)
   c.fillStyle=fill;c.fill(p)
   c.strokeStyle=stroke;c.lineWidth=line;c.stroke(p)
@@ -57,14 +57,12 @@ export function breathView(c:C,w:number,h:number,titleBottom:number,probe:Probe,
   path(c,'M117 98 C124 60 163 29 224 27 Q270 20 306 47 Q332 54 319 60 Q271 64 187 67 Q153 69 142 101Z','#112326','#a3bcbb66')
   path(c,'M156 54 Q184 26 274 42 Q273 48 252 45 Q206 40 156 54 M164 61 Q213 46 280 55 Q200 57 164 61','#c8856570')
   path(c,'M163 80 Q214 60 293 73 L303 91 Q244 76 180 93 Q158 99 149 122 Q136 123 139 103Z','#efcb9b6b','#ffdfad90')
-  path(c,'M291 84 Q297 76 305 86 L307 100 L298 101Z M295 164 L300 147 L308 147 L306 160Z','#fae5baaf')
-  // Tongue dorsum rises toward the soft palate. Contact shuts the path.
-  path(c,'M161 240 Q149 185 162 '+(175-53*seal)+' Q'+(173-30*seal)+' '+(144-36*seal)+' 214 156 Q248 166 294 '+(155-12*Math.min(1,p[91]!/.1))+' Q303 176 269 188 Q204 196 178 238Z','#b25848a8','#f99c8199')
-  for(let i=0;i<5;i++){
-    const y=174+i*5
-    path(c,'M174 '+(y+20)+' Q194 '+(y-28-24*seal)+' '+(232+9*i)+' '+(y-9),'transparent','#fa9c7434')
-  }
+  path(c,'M291 84 Q297 76 305 86 L307 100 L298 101Z','#fae5baaf')
+  // Show the small rotation about the mandibular hinge at 32x.
+  c.save();c.translate(162,164);c.rotate(-32*p[130]!);c.translate(-162,-164)
+  path(c,'M295 164 L300 147 L308 147 L306 160Z','#fae5baaf')
   path(c,'M189 198 Q220 191 278 185 L295 158 L307 156 Q310 190 293 198 Q271 208 246 201 Q210 199 189 208Z','#eac59552','#f2d2a466')
+  c.restore()
   // Extra cheek volume is a shunt rather than a second through pipe.
   const b=4+23*volume/40.8
   c.beginPath();c.ellipse(253,121,58,29+b,0,0,Math.PI*2)
@@ -88,14 +86,27 @@ export function breathView(c:C,w:number,h:number,titleBottom:number,probe:Probe,
     c.strokeStyle='#101d2280';c.lineWidth=.5;c.stroke()
   }
   const [x,y]=tract(14)
+  // Back and tip are independent. Show a gap until the moving tip
+  // actually seats on the lower blade, even under a motor command.
+  const gap=Math.max(0,probe.tip[0]!)*.012
+  const distance=p[128]!,bearing=p[91]!>0
+  const tx=330-5.9*distance,ty=121+gap+1.8+distance*3.05
+  const flesh=c.createLinearGradient(201,124,211,222)
+  flesh.addColorStop(0,'#ec9478');flesh.addColorStop(.46,'#ad564d');flesh.addColorStop(1,'#692f36')
+  path(c,'M161 240 Q149 185 162 '+(175-53*seal)+' Q'+(173-30*seal)+' '+(144-36*seal)+
+    ' 214 156 C256 161 '+(tx-15)+' '+(ty-5)+' '+tx+' '+ty+
+    ' Q'+tx+' '+(ty+6)+' 292 151 Q284 187 251 187 Q200 190 178 238Z',flesh,'#ffb092a6')
+  for(let i=0;i<5;i++){
+    const f=174+i*5
+    path(c,'M174 '+(f+20)+' Q194 '+(f-28-24*seal)+' '+(227+9*i)+' '+(f-10-i*2),'transparent','#ffba9636')
+  }
   if(seal>.01){
     c.strokeStyle=seal>.99?gold:skin;c.lineWidth=1.5+2*seal
     c.beginPath();c.moveTo(x-9,y-5);c.lineTo(x+9,y+5);c.stroke()
   }
-  path(c,'M329 119 L453 103 Q469 107 470 123 L330 123Z','#301f17')
+  path(c,'M330 '+(121-gap)+' L457 110 L457 132 L330 '+(121+gap)+'Z','#301f17')
   for(const sign of [-1,1]){
     c.save();c.translate(330,121);c.scale(1,sign)
-    const gap=Math.max(0,probe.tip[0]!)*.012
     path(c,'M0 '+gap+' C37 '+(gap+1)+' 82 11 127 11 L127 16 Q63 15 0 '+(gap+2)+'Z','#d3a96b','#ffcf81aa')
     const force=sign===-1?p[90]!:p[82]!
     const t=Math.min(1,force/.4)
@@ -117,11 +128,29 @@ export function breathView(c:C,w:number,h:number,titleBottom:number,probe:Probe,
   guide(c,349,106,526,77,'Upper lip','right',skin)
   guide(c,351,136,526,167,'Lower lip','right',skin)
   guide(c,226,121-(29+b)*Math.sqrt(1-(27/58)**2),12,18,'Cheeks','left',mint)
-  guide(c,x,y,5,110,seal>.99?'Sealed':'Tongue','left',gold)
+  guide(c,x,y,5,110,seal>.99?'Sealed':'Throat','left',gold)
+  guide(c,tx,ty,526,201,bearing?'Tip contact':'Tongue tip','right',bearing?gold:skin)
   guide(c,137,247,8,217,'Glottis','left',mint)
   c.textAlign='left';c.fillStyle=ink
   c.fillText('Mouth   '+Math.round(pressure)+' Pa',213,236)
-  c.fillStyle='#afc4c7';c.fillText(zoom<.8?'40 cells · relative to breath':'40 cells   ·   pressure relative to breath',213,260)
+  c.fillStyle='#afc4c7';c.fillText('Jaw   '+(p[130]!*1000).toFixed(2)+' mrad',213,260)
+  // Frontal inset. Expand each lobe with its own volume. The lower
+  // edge follows the diaphragm displacement from the relaxed chest.
+  const descent=p[136]!,floor=253+.19*descent
+  c.save();c.translate(378,0)
+  path(c,'M0 214 V229 M-10 238 L0 229 L10 238','transparent','#b8ebde99',3)
+  for(const side of [-1,1]){
+    const fraction=p[side===1?134:135]!/(side===1?2.25:2.75)
+    c.save();c.scale(side*(.62+.38*Math.sqrt(Math.max(0,fraction))),1)
+    path(c,'M4 226 C8 207 29 229 29 '+(floor-6)+' Q26 '+(floor-2)+' 6 '+(floor-10)+' Q2 236 4 226Z',
+      '#bb655697','#f9ac90b0')
+    path(c,'M8 236 L17 242 L24 240 M17 242 L20 '+(floor-12)+' M15 241 L10 '+(floor-14),'transparent','#fcd7bb88')
+    c.restore()
+  }
+  path(c,'M-31 '+floor+' Q0 '+(floor-17)+' 31 '+floor,'transparent',mint,2)
+  c.restore()
+  c.fillStyle=ink;c.fillText('Diaphragm',421,236)
+  c.fillStyle=mint;c.fillText(descent.toFixed(1)+' mm',421,260)
   c.restore()
 }
 
@@ -129,12 +158,15 @@ export function lipSection(c:C,w:number,h:number,probe:Probe){
   const p=probe.player
   if(!p)return
   c.save();c.translate(w*.5,h*.5);c.scale(w/240,h/130)
+  const gap=Math.max(0,probe.tip[0]!*.024)
+  const x=-74-4.1*p[128]!,y=gap+1+3*p[128]!
+  path(c,'M-122 15 Q'+(x-11)+' '+(y-6)+' '+x+' '+y+' Q'+x+' '+(y+12)+' -122 46Z','#c46955','#ffaf88')
   for(const side of [-1,1]){
     const i=side<0?88:80,depth=p[i+1]!,force=p[i+2]!
-    const move=20*p[i]!,gap=Math.max(0,probe.tip[0]!*.024)
+    const move=20*p[i]!
     c.save();c.scale(1,side)
     const y=8+gap*.56,spread=22+depth*18
-    path(c,'M-104 '+gap+' Q-25 '+(gap+3)+' 119 18 L119 23 Q0 '+(gap+9)+' -104 '+(gap+2)+'Z','#ecb76a','#ffda8c')
+    path(c,'M-74 '+gap+' Q-25 '+(gap+3)+' 119 18 L119 23 Q0 '+(gap+9)+' -74 '+(gap+2)+'Z','#ecb76a','#ffda8c')
     path(c,'M-73 64 Q-65 '+(40-move)+' -47 '+(17-move*.4)+' Q-44 '+(y-1)+' '+(-spread)+' '+y+' Q24 '+(y+2)+' '+spread+' '+(y+5)+' Q61 18 65 65Z','#b05b4b','#fab99f')
     for(let k=0;k<5;k++){
       const yy=23+k*6-move*.5
@@ -144,6 +176,7 @@ export function lipSection(c:C,w:number,h:number,probe:Probe){
     arrow(c,0,41,-Math.PI/2,force/.27,ink)
     c.restore()
   }
-  arrow(c,-85,0,0,probe.tip[3]!/140,mint)
+  if(p[91]!>0)oval(c,x,y,3,3,gold)
+  arrow(c,-90,-5,0,probe.tip[3]!/140,mint)
   c.restore()
 }

@@ -9,7 +9,15 @@ advances the blade by about 21 microseconds. The contact force can be
 positive while part of the slit still passes air. The two edges of this
 reed sit lower than its centre.
 
-Around 4:15, choose **Breath** and **Next inhale**. The player charges
+Choose **Breath** and **Tongue**. Press **Next**, then **Watch 1/32×**.
+The tongue reaches the blades while the player is already blowing. Look
+for the switch from clearance in millimetres to contact in millinewtons.
+At release, the reed can move freely. Press **Listen** to hear how long
+it takes that note to speak. These steps use the first touch and the
+first sample clear of the reed, measured at 2 ms intervals.
+
+Around 4:15, choose **Inhale** in the same menu and press **Next**.
+The player charges
 the cheeks before closing the back of the mouth. Follow the fall in stored
 volume while the nose takes air in. The flow past the seal falls to zero
 even though the flow through the reed continues. Listen again at normal
@@ -20,7 +28,7 @@ parts of that rim touch the finger.
 Choose **High cry** at 2:00, then **Spectrum**. Watch the lowest bright
 band jump from A to G. Touch the jump to pause there, then switch to
 **Hands** and step through the exchange. The left middle finger lifts
-briefly ahead of the index. The right ring and little fingers land as
+briefly ahead of the index. The right ring and little fingers stay up as
 the middle finger returns. In **The long breath** the same plot shows
 what happens when a finger rolls partway across a hole instead.
 
@@ -83,11 +91,11 @@ on low F♯. Lip roll and breath continue to change during these gestures.
 
 ### How to get across a leap
 
-At 2:01.7 the player has to open the left index hole for G while
-closing holes much farther down the tube. Try stepping across that
-instant in **Hands**. The command to lift the left middle finger leads
-the index by 8 ms. The pad hardly has time to rise before the flexor
-draws it back. Compare **Depth** with the twelve marks around the hole.
+At 2:01.7 the player rolls the left index finger off its hole for G.
+Try stepping across that instant in **Hands**. The command to lift the
+left middle finger leads the index by 18 ms. The pad hardly has time
+to rise before the flexor draws it back. Compare **Depth** with the
+twelve marks around the hole.
 The pad can unload while it still covers the rim.
 
 Listen to the high A falling to D around 2:12. The thumb starts to
@@ -143,14 +151,20 @@ along this cane to its tip opening. For a hand adjustment we assume
 at least 150 ms to cross the full range. The three performances use
 the nominal setting throughout.
 
-For a fresh key press the player holds the tongue against the reed
-for about 69 ms while building pressure, then lifts it as the initial
-push eases. The push adds up to 24% to the sustained breath pressure,
-staying within the Air slider’s range for that fingering and lip setting.
-Sliding between held keys keeps the tongue off the reed. As the finger
-starts its stroke, the player takes 43 ms to move the breath, jaw and
-lip support to the new position. Even a brief isolated tap gets 224 ms
-of breath before release. At the low end
+On a fresh key press the player sends the tongue forward for about
+12 ms at medium velocity. The tip has mass and must cross a gap before
+it can press on the reed. A push of up to 35% above sustained pressure
+helps the first oscillations grow. A partly lifted finger gets a gentler
+push of up to 10.5%. Both respect the upper end of the Air control.
+
+Hold F and tap T. Listen for a second stroke while the fingers stay
+still. This lighter stroke lasts about 22 ms at medium velocity.
+The player eases the breath as the tongue lands, then gives the air a
+small push as it leaves.
+**Slur** lets you slide between keys in one breath. **Tongue each**
+adds a stroke to the change. The breath, jaw and lip goals move across
+in 43 ms. A short isolated tap gets 186 ms of breath before release.
+Playing the next note sooner can shorten that hold. At the low end
 of Air there may be too little pressure to start the blades. Try raising
 Air gradually with a key down, then dipping it back to the same setting.
 
@@ -160,7 +174,10 @@ In Play it, select Connect MIDI in a browser with Web MIDI support.
 Permission already granted? The player checks for connected inputs when
 you enter. The 18 fingerings from E3 to A4 share one reed. Hold A3, add
 B♭3, then lift it to roll back onto A. The newest held note leads,
-including notes held on the screen. Escape releases the player.
+including notes held on the screen. Pressing a sounding note again
+requests a fresh stroke. With **Tongue each** selected, raise CC68 to
+64 or more to slur a group of overlapping notes. Lower it to resume
+separate attacks. Escape releases the player.
 
 Velocity changes the tongue stroke and breath. A breath controller
 (CC2) takes over the air from velocity. Pressure adds air and lip
@@ -192,7 +209,13 @@ The lower lip stiffness estimate comes from [facial soft tissue
 measurements](https://pubmed.ncbi.nlm.nih.gov/25186433/). It also serves as
 a proxy for the upper lip. A finite population of motor units supplies
 the slow squeeze, with twitch times informed by [Blair's lower lip
-study](https://pubmed.ncbi.nlm.nih.gov/3338522/). The oral reservoir uses
+study](https://pubmed.ncbi.nlm.nih.gov/3338522/). The lower teeth follow
+the moving jaw. Both lips bear against the teeth and the blades. The tip
+of the tongue moves independently of the seal at the back of the mouth.
+In the performance the tip braces each pickup, then leaves the rest of
+the phrase to the lips, air and fingers.
+
+The oral reservoir uses
 a moving wall with a combined area of 24 cm² and 17 mm of travel.
 The cheeks round as the pressure rises, even between refills.
 Air in that extra space compresses at the pressure of the last oral
@@ -202,19 +225,42 @@ the flow that would otherwise reach the reed.
 informs the sequence. The volume, muscle forces, timing and separate
 quasi-steady nasal intake are estimates.
 
+The player starts with five litres available above residual volume. Two
+lung compartments exchange air through a shared airway. The trace in
+**Breath** shows their sum. As the player spends this reserve the
+available pressure falls. The gold blades often stand farther apart,
+so the same gestures can cost more air. In **Play it**, hold a note and
+press B. Follow the cheeks emptying as air comes in through the nose.
+Releasing the key also lets the player recover between phrases.
+
+Listen for a short intake under the first B♭, near 4:16. The incoming
+air excites the same jet and short duct model used for an opening beside
+the lips. Here that duct approximates both nasal passages. The rate of
+nostril motion limits the rise of flow. As the lungs fill, the player
+eases off in time to stop at capacity. Expansion of the chest cancels
+the slow inward flow in the compact source approximation. The faster
+fluctuation radiates from the face. This is an estimate of breath noise
+without a measured nasal tract or head directivity.
+
 ## From the column to the listener
 
-The fine grid in `fs-wind-live` uses 304 axial cells and six substeps
-per 48 kHz sample. Reed forces, flow through the slit, displaced air,
+The recital and **Play it** use the same 304 axial cells in
+`fs-wind-live`. Each 48 kHz sample takes six steps in the recital and
+five in the browser so the live player can respond to your gestures.
+Reed forces, flow through the slit, displaced air,
 the airway and the returning wave share a feedback loop. The tip is
 recorded at 48 kHz, the duct and airway at 1 kHz, and the hands and
 lips at 500 Hz. The power display shows local work rates. It leaves out
 other energy stores and losses.
 
-Each ear receives the delayed contributions of all ten holes and the
-open end. The room is an estimated 14.4 × 22.1 × 8.7 m box with image
-paths through order seven. The direct setting keeps the centre pair
-and removes reflected paths. All tracks use the same scale of 2 Pa at
-full scale. The 350 Hz filter for the moving radiation map applies to
-the display alone. **Play it** runs the low E solver in the browser
+Each ear receives the delayed contributions of all ten holes, the
+open end and the intake at the player's face. The room is an estimated
+14.4 × 22.1 × 8.7 m box. Image
+sources model reflections arriving within 0.9 seconds. The three close
+pairs sit 1.15 m in front of the player, spaced 1 m apart. **Audience**
+moves the centre pair back to 6 m. The two microphones of each pair
+are 17 cm apart. **Direct** keeps the close centre pair and removes
+reflected paths. All tracks use the same scale of 2 Pa at
+full scale. The moving radiation map shows the eleven instrument ports
+alone and uses a 350 Hz filter only for display. **Play it** runs the low E solver in the browser
 and uses a direct microphone. It has no stored instrument samples.

@@ -5,13 +5,21 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
+  "main": "./duduk.mjs",
+  "services": [
+    { "binding": "SITE", "service": "frankensim-site" },
+    { "binding": "EXPLORER", "service": "frankensim-instrument-tests" }
+  ],
   "assets": {
+    "binding": "ASSETS",
     "directory": "../dist/duduk-site",
+    "run_worker_first": ["/duduk"],
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },
   "routes": [
-    { "pattern": "frankensim.org/duduk", "zone_name": "frankensim.org" },
-    { "pattern": "frankensim.org/duduk/*", "zone_name": "frankensim.org" }
+    // The wildcard covers bare names with a query. Forward lookalikes.
+    { "pattern": "frankensim.org/duduk*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/duduk*", "zone_name": "frankensim.org" }
   ]
 }

@@ -4,10 +4,10 @@ import {breathView,lipSection} from './dudukBreath'
 import {Spectrum,windowSize,strongestBand,pressureBands,pressureBars,projectColumn} from './dudukSpectrum'
 export const rate=48000
 // Corresponds to profile::player::OBSERVATIONS in fs-wind-live.
-export const jointsWidth=128
+export const jointsWidth=140
 const playerOffset=2172188
 export type Line={notes:[number,number][],title:string,end:number}
-export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],fingerContacts:number[][],playerWidth:number,audio:Record<string,string>,chart:Record<number,Fingering>,scoreHash:string}
+export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],fingerContacts:number[][],tongueContacts:[number,number][],playerWidth:number,audio:Record<string,string>,chart:Record<number,Fingering>,scoreHash:string}
 export const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
 export const time=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
 export const label=(n:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][n%12]+String(Math.floor(n/12)-1)
@@ -227,14 +227,22 @@ export function breathPanel(probe:Probe,take:Take){
   el('palate').textContent=p[95]!.toFixed(0)+' mL/s'
   el('nostrils').textContent=p[96]!.toFixed(0)+' mL/s'
   el('opening').textContent=probe.tip[0]!.toFixed(0)+' µm'
-  el('airway').textContent=p[94]!>.9999?'The tongue seals the mouth. The cheeks take over the air supply.':
+  const load=p[91]!,clearance=p[128]!
+  el('tipState').textContent=load>0?'Tongue force':'Tongue gap'
+  el('tipValue').textContent=load>0?(1000*load).toFixed(1)+' mN':clearance.toFixed(2)+' mm'
+  el('lungVolume').textContent=(p[134]!+p[135]!).toFixed(2)+' L'
+  el('airway').textContent=p[139]!>p[138]!+1?'Low on air. The lungs can supply '+Math.round(p[138]!)+' of the requested '+Math.round(p[139]!)+' Pa.':
+    load>0?'The tip bears on the reed while pressure builds. Watch the opening as it lets go.':
+    p[133]!>0?'The tongue is moving toward the blade. No force passes across the gap.':
+    p[129]!>.4?'The tongue pulls clear. Air passes between the blades.':
+    p[94]!>.9999?'The back of the tongue seals the mouth. The cheeks take over the air supply.':
     p[96]!>0?'The player takes a breath between phrases.':p[94]!>0?'The tongue narrows the passage to the mouth.':
     probe.row[0]!>0?'Breath crosses the glottis and passes between the blades.':'At rest. The two blades part as lip pressure eases.'
 }
 export const views:Record<string,[string,string]>={
  portrait:['The low E body','Drag to rotate · scroll to zoom · shift-drag to pan'],
  hands:['Touch and release','Tap a finger to inspect it · drag to rotate'],
- breathing:['A continuous breath','Schematic · amber above blowing pressure, teal below · lip motion enlarged'],
+ breathing:['From breath to sound','Schematic · amber above blowing pressure, teal below · mouth motion enlarged'],
  reed:['Ghamish','12× tip motion · orange marks contact · turquoise marks the jet'],
  bore:['The standing wave','Amber compresses · turquoise rarefies · 32 bore stations'],
  air:['Sound leaving the vents','Direct pressure in the bore plane · 350 Hz low-pass · 2.4 m across'],
@@ -390,18 +398,26 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
       line(c,l.x,l.y,contact.x,contact.y,'#ff8047')
       dot(c,contact.x,contact.y,3,'#ff9557')
     }
-    for(let i=0;i<=8;i++){
-      const y=-8+2*i,local=gap+75*(1-2*Math.abs(y)/9)
-      if(local<=0||Math.abs(probe.tip[3]!)<.5)continue
-      const p=scene.project(-4,y),q=scene.project(1,y),jet=probe.tip[3]!
-      c.lineWidth=1.4
-      c.globalAlpha=.28+.7*Math.min(1,local/190)
-      line(c,p.x,p.y,q.x,q.y,mint)
-      dot(c,jet>0?q.x:p.x,jet>0?q.y:p.y,1.8,mint)
+    // From the player's end, the axis of the jet points almost into
+    // the page. Trace its actual open section between the two blades.
+    // The same 12× exaggeration as the blade mesh applies to z only.
+    const jet=probe.tip[3]!
+    if(a>0&&Math.abs(jet)>.5){
+      c.beginPath()
+      for(const side of [-1,1])for(const y of [-side*a,0,side*a]){
+        const z=.006*Math.max(0,gap+75*(1-2*Math.abs(y)/9))
+        const p=scene.project(0,y,side*z)
+        c.lineTo(p.x,p.y)
+      }
+      c.closePath()
+      c.fillStyle=mint;c.globalAlpha=.16+.43*Math.tanh(Math.abs(jet)/50);c.fill()
+      c.globalAlpha=.93;c.strokeStyle=mint;c.lineWidth=1.4;c.stroke()
     }
     c.globalAlpha=1;c.lineWidth=1
     c.fillStyle=probe.tip[4]!>0?'#ff996b':mint
-    c.fillText('Edge contact · '+(18-2*a).toFixed(2)+' / 18 mm',w>500?24:12,h-32)
+    c.fillText('Edge contact · '+(18-2*a).toFixed(2)+' / 18 mm',w>500?24:12,h-53)
+    c.fillStyle=mint
+    c.fillText((jet<-.5?'Out of reed':jet>.5?'Into reed':'Jet')+' · '+Math.abs(jet).toFixed(1)+' mL/s',w>500?24:12,h-35)
   }
   for(let j=0;j<10;j++){
     const [x,,wall,rad,az]=shape[j]!,p=scene.project(1000*x,0,1000*(wall+rad)*Math.cos(az))

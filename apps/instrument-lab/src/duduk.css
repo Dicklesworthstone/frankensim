@@ -113,6 +113,11 @@ dialog p{color:#c7d2d2;margin-bottom:14px}
 #freeGap{color:var(--gold);font:12px var(--mono);white-space:nowrap}
 #neutral{padding:4px 8px;font-size:12px}
 #speed{min-width:29ch}
+.articulation{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--dim);font-size:13px}
+.articulation select,.articulation button{font-size:13px;white-space:nowrap;touch-action:manipulation}
+.articulation label:nth-of-type(2){margin-left:14px}
+.articulation input{margin-right:auto;width:clamp(70px,11vw,154px)}
+.articulation kbd{color:var(--gold);font:12px var(--mono);margin-left:5px}
 #keys{gap:6px;margin:15px 0 0}
 #keys button{flex:1;touch-action:none;padding:10px 3px;user-select:none}
 #keys small{display:block;color:var(--dim);margin-top:6px}
@@ -123,6 +128,12 @@ dialog p{color:#c7d2d2;margin-bottom:14px}
 #midiNote{font-family:var(--mono);color:var(--blue)}
 #midiNote:empty{display:none}
 @media(max-width:980px){#keys{display:grid;grid-template-columns:repeat(9,minmax(0,1fr))}}
+@media(max-width:760px){
+.articulation{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px}
+.articulation input{width:100%;margin:0}
+.articulation label:nth-of-type(2){margin:0}
+.articulation button,.articulation select{min-height:40px}
+}
 main.large{max-width:none;padding:0 1vw}
 .large #scene{min-height:65vh}
 .large .heading,.large header{display:none}
@@ -158,7 +169,7 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   aside{order:2;margin-top:12px;background:#10191c}
   footer{order:3}
   #expand{position:absolute;top:auto;bottom:68px;right:9px;background:#111a1ddd}
-  #bands:not([hidden])~#expand,#projection:not([hidden])~#expand{position:static}
+  #frame[hidden]~#hand[hidden]~#expand{position:static}
   #renderStatus{right:auto;left:13px;bottom:9px;font-size:9px}
   .feedback{right:46px;bottom:25px;max-width:calc(100% - 56px)}
 }
@@ -221,5 +232,5 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   #mouth .traceLabel{font-size:10px}
   #mouth .traceLabel b{font-size:10px}
   #mouth .readings b{font-size:10px}
-  #inhale button{font-size:11px;padding:5px 8px}
+  #inhale :is(button,select){font-size:11px;padding:5px 6px}
 }

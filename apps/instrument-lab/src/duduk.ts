@@ -25,7 +25,7 @@ let historyMode=true
 const presets:Record<string,string>={
   low:'Low E · 490 mm · custom hole positions and a compliant apricot wall.',
   a:'A body · 442 mm · the same hands and breath on the published layout. Listen for the shifted notes.',
-  gold:'14K alloy · the same pressure now has to bend much stiffer blades. The near silence is part of the experiment.'
+  gold:'14K alloy · stiffer blades can stay open and spend the player’s air. The near silence is part of the experiment.'
 }
 const manifests=new Map<string,Take>()
 const tracks=new Map<string,string>()
@@ -68,7 +68,7 @@ function progress(){
 }
 function setSlow(on:boolean,speed=400,end=Infinity){
   divisor=speed;slowUntil=end
-  slow=on;pressed(btn('slow'),slow&&divisor===400);pressed(btn('squeeze'),slow&&divisor===8)
+  slow=on;pressed(btn('slow'),slow&&divisor===400);pressed(btn('squeeze'),slow&&(divisor===8||divisor===32))
   pressed(btn('watchTouch'),slow&&divisor===16)
   if(on){audio.pause();slowTime=performance.now();slowFrom=cursor;lead=-1}
 }
@@ -119,7 +119,7 @@ function changeView(next:string){
   for(const id of ['frame','river'])el(id).hidden=manual||drawing
   el('labels').closest('label')!.hidden=drawing
   for(const id of ['back','reset'])el(id).hidden=drawing
-  if((divisor===8&&!breathing)||(divisor===16&&!manual))setSlow(false)
+  if(((divisor===8||divisor===32)&&!breathing)||(divisor===16&&!manual))setSlow(false)
   el('space').style.visibility=drawing?'hidden':'visible'
   el('renderStatus').hidden=drawing
   for(const id of ['frame','back','reset','flow','labels'])el<HTMLButtonElement>(id).disabled=drawing
@@ -134,7 +134,8 @@ async function manifest(id:string){
     const m:Take=JSON.parse(new TextDecoder().decode(bytes))
     if(m.instrument!==id||m.geometry.length!==11||m.grip.length!==10||m.grip.some(g=>g.length!==15)||
       m.edge!==75||m.playerWidth!==jointsWidth||m.vocal.length!==43||m.pages.length*2!==m.seconds||
-      m.seconds!==424||m.score.length!==31||!Array.isArray(m.releases)||m.fingerContacts?.length!==10)
+      m.seconds!==424||m.score.length!==31||!Array.isArray(m.releases)||m.fingerContacts?.length!==10||
+      !m.tongueContacts?.length)
       throw Error('Incomplete performance')
     manifests.set(id,m)
   }
@@ -225,11 +226,22 @@ function leadIn(at:number){
   lead=at;start()
 }
 function refill(action:'next'|'watch'|'listen'){
-  if(live||!take.refills.length)return
-  if(slow&&divisor===8&&action==='watch'){setSlow(false);return}
+  if(live||!ready)return
+  if(slow&&(divisor===8||divisor===32)&&action==='watch'){setSlow(false);return}
+  pressed(btn('loop'),loop=false)
+  if(select('breathEvent').value==='stroke'){
+    // These are observed changes of sign in the tip load at 500 Hz.
+    // Keep the same attack accessible after watching the release.
+    const [touch,free]=take.tongueContacts.find(([a,b])=>action==='next'?a>cursor:b+rate*.25>=cursor)
+      ??take.tongueContacts[0]!
+    if(action==='listen'){leadIn(free);return}
+    seekTo(action==='next'?touch:touch-.026*rate,true)
+    if(action==='watch')setSlow(true,32,free+.142*rate)
+    return
+  }
+  if(!take.refills.length)return
   const t=cursor/rate
   const time=take.refills.find(s=>s>t+(action==='next'?.05:-.65))??take.refills[0]!
-  pressed(btn('loop'),loop=false)
   if(action==='listen'){leadIn(time*rate);return}
   seekTo(rate*(time-(action==='watch'?.61:0)),true)
   if(action==='watch')setSlow(true,8,Math.round(rate*(time+.58)))
@@ -464,6 +476,10 @@ async function main(){
     if(loop&&cursor<take.score[focus]!.notes[0]![0]*rate)seekTo(phraseStart())
   }
   btn('slow').onclick=()=>setSlow(!slow||divisor!==400)
+  select('breathEvent').onchange=()=>{
+    setSlow(false)
+    btn('squeeze').textContent=select('breathEvent').value==='stroke'?'Watch 1/32×':'Watch ⅛×'
+  }
   btn('nextInhale').onclick=()=>refill('next')
   btn('squeeze').onclick=()=>refill('watch')
   btn('refillSound').onclick=()=>refill('listen')
