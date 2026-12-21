@@ -174,7 +174,8 @@ async function importDynamicModule<T>(specifier: string): Promise<T> {
 
 async function loadRawEngineModule(): Promise<RawEngineModule> {
   if (isBrowserEnv()) {
-    const base = new URL("/wasm/kitchen-engine/", window.location.origin);
+    // Under the site's base (/kitchen-lab/ when published), where Vite copies public/wasm.
+    const base = new URL(`${import.meta.env?.BASE_URL ?? "/"}wasm/kitchen-engine/`, window.location.origin);
     const mod = await importDynamicModule<RawEngineModule>(
       new URL("fs_kitchen_engine.js", base).href,
     );
@@ -200,7 +201,7 @@ async function loadRawEngineModule(): Promise<RawEngineModule> {
 
 async function loadRawRunModule(): Promise<RawRunModule> {
   if (isBrowserEnv()) {
-    const base = new URL("/wasm/kitchen-run/", window.location.origin);
+    const base = new URL(`${import.meta.env?.BASE_URL ?? "/"}wasm/kitchen-run/`, window.location.origin);
     const mod = await importDynamicModule<RawRunModule>(
       new URL("fs_kitchen_run.js", base).href,
     );
