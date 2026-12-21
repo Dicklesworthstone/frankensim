@@ -212,14 +212,14 @@ def probes(src, body, samples, microphones, bars, bank=None):
     return frames, slip, q, scope, mean_square, edges, snapshots, histories, checksum.hexdigest()
 
 
-def export(basis, src, dest, steel, elements, gold=False, concert=False):
+def export(basis, src, dest, steel, elements, gold=False, concert=False, *, recoil=False):
     if concert and (gold or not steel):
         raise ValueError("Concert requires the solid E")
     order = 32
     observation = {}
     metal = yellow_gold() if gold else None
     wires, _, sections = instrument(steel, metal=metal, concert=concert)
-    model = assembly(basis, wires, elements, observation, metal, concert=concert)
+    model = assembly(basis, wires, elements, observation, metal, concert=concert, recoil=recoil)
     body, _, flux, neck, _ = model
     hands = np.load(src/"hands.npz")
     if (src/"normal-support.txt").read_text().strip() != "rigid fingerboard":
@@ -344,6 +344,8 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
                     bridgeSections=digest(MESH.table.parent/"bridge-sections.tsv"),
                     bridgeSilhouette=digest(MESH.table.parent/"bridge-silhouette.tsv"),
                     cavityHz=5000)
+        if recoil:
+            meta["recoil"] = True
     if gold:
         # Compare a specific pair of measured volumes. Avoid claiming a
         # mass for unsegmented fittings or treating shell quadrature as CT.
@@ -382,6 +384,8 @@ if __name__ == "__main__":
     p.add_argument("--steel", action="store_true")
     p.add_argument("--gold", action="store_true")
     p.add_argument("--concert", action="store_true")
+    p.add_argument("--recoil", action="store_true", help="use the same free frame as the solve")
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
     args = p.parse_args()
-    export(args.basis, args.src, args.dest, args.steel, args.elements, args.gold, args.concert)
+    export(args.basis, args.src, args.dest, args.steel, args.elements, args.gold, args.concert,
+           recoil=args.recoil)

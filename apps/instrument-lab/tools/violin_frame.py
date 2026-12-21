@@ -29,8 +29,9 @@ def bridge_depth(source, y, area, nominal):
 
 
 class Fittings:
-    def __init__(self, source, *, rim=True, held=True, metal=None):
+    def __init__(self, source, *, rim=True, held=True, metal=None, recoil=False):
         self.source = source
+        self.areal_mass = {} if recoil else None
         self.rim, self.held = rim, held
         self.patches = {(s, z): [] for s in ("top", "back") for z, _, _ in BLOCKS}
         self.metal = metal
@@ -70,6 +71,12 @@ class Fittings:
         # The signed volume change redistributes the maple of the
         # original shell basis. The neck has a separate material card.
         get = properties("violin-maple-sycamore-sonderegger2013-shell")
+        if self.areal_mass is not None:
+            density = {"maple": get("density", "kg/m^3"), "spruce": self.spruce[2]}
+            for line in source.decode().splitlines():
+                if line.startswith("component\t"):
+                    _, name, tag, gauge, *_ = line.split()
+                    self.areal_mass[name] = density[tag]*(depth if name == "bridge" else float(gauge))
         return vary_thickness(wet, edges, (dry @ wet[:, 3:].T)[tri], dv, get)
 
     def collect(self, name, nodes, normals, modes):

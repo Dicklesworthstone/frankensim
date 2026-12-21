@@ -23,6 +23,19 @@ def longitudinal_section(tag):
     return young, shear, density, viscous*rate/young
 
 
+def recoil_projection(mass, slots):
+    """Lift relative motion at zero total momentum on the free axes.
+
+    The selected coordinates move the whole assembly. Internal motion
+    induces a common velocity v satisfying Mrr v + Mri u = 0. No extra
+    support, angular springs or artificial inertia enter the reduction.
+    """
+    internal = np.delete(np.arange(len(mass)), slots)
+    lift = np.eye(len(mass))[:, internal]
+    lift[slots] = -np.linalg.solve(mass[np.ix_(slots, slots)], mass[np.ix_(slots, internal)])
+    return lift
+
+
 def arm(offset):
     """Map a small rigid motion to a displaced point. Its transpose returns a wrench."""
     x, y, z = offset
@@ -224,12 +237,15 @@ class Frame:
             d[block] += loss*(t.T @ ke @ t)
         return k,m,d
 
-    def reduce(self, executable, w, loss, cutoff):
+    def reduce(self, executable, w, loss, cutoff, *, momentum=None):
         """Eliminate only kinematic constraints. Keep internal inertia and strain.
 
         T maps host and free coordinates to every frame node. Use the same
         congruence for all energy forms. Project hysteretic loss onto each
         new mode, omitting off-diagonal damping in time integration.
+        For a free host, momentum maps its velocities to linear and
+        angular momentum. Its final six columns are the rigid inertia
+        at the common origin, with translations before rotations.
         """
         k,m,d = self.matrices(executable)
         n = len(w)
@@ -242,12 +258,32 @@ class Frame:
             else:
                 t[6*i:6*i+6,j:j+6] = np.eye(6)
                 j += 6
+        host = n
+        if momentum is not None:
+            host = n-6
+            if host < 0 or momentum.shape != (6, n) or np.any(w[host:]):
+                raise ValueError("Expected six free directions at the end of the host basis")
+            for i, p in enumerate(self.nodes):
+                block = t[6*i:6*i+6, host:n]
+                if i in self.ties and not np.allclose(block, arm(p), rtol=0., atol=1e-9):
+                    raise ValueError("Attachment does not carry rigid motion")
+                block[:] = arm(p)
         stiffness = t.T @ k @ t
         mass = t.T @ m @ t
         diag = np.diag_indices(n)
         stiffness[diag] += w*w
-        mass[diag] += 1.
-        values, modes = eigh(stiffness, mass, driver="gvd")
+        mass[np.diag_indices(host)] += 1.
+        if momentum is None:
+            values, modes = eigh(stiffness, mass, driver="gvd")
+        else:
+            # Complete the host inertia. Each joint moves with the common
+            # axes as well as with the flexible host and relative frame.
+            slots = np.arange(n-6, n)
+            mass[slots, :n] += momentum
+            mass[:n-6, slots] += momentum[:, :n-6].T
+            lift = recoil_projection(mass, slots)
+            values, modes = eigh(lift.T @ stiffness @ lift, lift.T @ mass @ lift, driver="gvd")
+            modes = lift @ modes
         if not np.all(values > 0):
             raise ValueError("Unrestrained attachment or nonpositive host stiffness")
         keep = values <= (2*np.pi*cutoff)**2

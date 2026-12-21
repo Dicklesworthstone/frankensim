@@ -13,6 +13,7 @@ from scipy import sparse
 from scipy.interpolate import LinearNDInterpolator
 from scipy.linalg import eigh
 
+from elastic_attachment import arm
 from enclosed_fluid import AIR, couple_air, standing_waves, uniform_compression, wall_forms
 from radiating_surface import (Exterior, geometry, half_space_inertance, patches,
                                radiation_loss)
@@ -206,6 +207,27 @@ def combine(paths, output, source):
             offset += width
 
 
+def mobile_sections(nodes, tri, dry, areal_mass):
+    """Unit rigid displacements and consistent linear triangle momentum.
+
+    Use translational inertia only, as the modal export has no directors'
+    rotation histories. Integrate r_i times the interpolated motion with
+    the P1 triangle rule (diagonal 1/6, off-diagonal 1/12 of its mass).
+    """
+    points = nodes[:, :3]
+    a, b, c = points[tri].transpose(1, 0, 2)
+    mass = .5*np.linalg.norm(np.cross(b-a, c-a), axis=1)*areal_mass
+    if mass.shape != (len(tri),) or not np.all(np.isfinite(mass) & (mass > 0)):
+        raise ValueError("Expected a positive shell mass per triangle")
+    rigid = np.array([arm(p)[:3] for p in points])
+    weighted = np.zeros_like(rigid)
+    total = rigid[tri].sum(axis=1)
+    for ids in tri.T:
+        np.add.at(weighted, ids, (rigid[ids]+total)*(mass/12)[:, None, None])
+    motion = np.concatenate((dry, rigid.transpose(2, 0, 1)))
+    return motion, weighted.reshape(-1, 6).T @ motion.reshape(len(motion), -1).T
+
+
 def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_at,
             fixtures=None, elements=None, cutoff=None, upper_hz=None, fluid=AIR):
     """Reduce a shell, optional frame and fluid to one mass-normalized system.
@@ -214,6 +236,8 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
     ports_at maps a part's translations and basis rotation to work ports
     and a reference point, or returns None. Each column may be a load or
     a passive receiver. fixtures supplies attachments and normal supports.
+    Optional fixtures.areal_mass maps each label to kg/m² (scalar or
+    one value per triangle) for a free shell carrying the attachments.
     cutoff in rad/m selects the resolved interior end correction. The
     exported compression spring already carries the unresolved end mass.
     """
@@ -222,16 +246,27 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
         raise ValueError("Invalid modal basis or cavity")
     if fixtures is not None and not (elements and upper_hz and upper_hz > 0):
         raise ValueError("The frame needs an element integrator and a reduction band")
+    # Complete a free host before adding the frame. The six columns
+    # carry no stiffness, damping or plug flow. They participate in
+    # all work ports and are eliminated only after the mass is assembled.
+    loading = getattr(fixtures, "areal_mass", None)
+    if loading is not None:
+        wet = np.pad(wet, ((0, 6), (0, 6)))
+        wet[-6:, -6:] = np.eye(6)
+        inertia = np.zeros((6, n+6))
     omega, solid, neck = wet[:, :3].T
     rotation = wet[:, 3:]
     xyz, flux, walls = [], [], []
-    translation = np.zeros(n)
+    translation = np.zeros(rotation.shape[1])
     ports = None
     offset = 0
     for name, nodes, tri, exterior in parts:
         end = offset+3*n*len(nodes)
         dry = vectors[offset:end].reshape(n, len(nodes), 3)
         offset = end
+        if loading is not None:
+            dry, local = mobile_sections(nodes, tri, dry, loading[name])
+            inertia += local
         translation += np.einsum("mij,mij->m", dry, dry)
         if exterior:
             walls.append(tri+sum(map(len,xyz)))
@@ -289,7 +324,8 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
     if fixtures is not None or matched:
         uniform = uniform_compression(omega, neck)
         if fixtures is not None:
-            omega, solid, transform = frame.reduce(elements, omega, solid, upper_hz)
+            momentum = inertia @ rotation[keep].T if loading is not None else None
+            omega, solid, transform = frame.reduce(elements, omega, solid, upper_hz, momentum=momentum)
             ports, flux, neck = transform.T @ ports, flux @ transform, neck @ transform
             supports = list(fixtures.supports(xyz, flux))
         else:

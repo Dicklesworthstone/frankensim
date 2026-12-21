@@ -79,10 +79,12 @@ def instrument(steel=False, station=None, metal=None, *, concert=False):
     return np.array(wires), fluid, sections
 
 
-def assembly(basis, wires, elements, observation, metal=None, *, concert=False):
+def assembly(basis, wires, elements, observation, metal=None, *, concert=False, recoil=False):
     if not elements:
         raise ValueError("Specify --elements or BEAM_ELEMENTS pointing to the fs-plate integrator")
-    frame = Fittings(G, metal=metal)
+    if recoil and not concert:
+        raise ValueError("Recoil requires the Concert section masses")
+    frame = Fittings(G, metal=metal, recoil=recoil)
     mesh = replace(MESH, cavity_limit=2*np.pi*5000/shell.C) if concert else MESH
     return shell.modes(basis, wires, elements, metal, matched=True, mesh=mesh,
                        fixtures=frame, observation=observation,
@@ -265,6 +267,7 @@ def main():
     p.add_argument("--steel", action="store_true")
     p.add_argument("--gold", action="store_true")
     p.add_argument("--concert", action="store_true", help="concert reading on the solid E")
+    p.add_argument("--recoil", action="store_true", help="balance momentum after attaching the frame (Concert)")
     p.add_argument("--room", type=int, choices=[0, 1, 2, 3, 4, 32])
     args = p.parse_args()
     if args.concert and not args.steel:
@@ -277,7 +280,7 @@ def main():
         p.error("Choose --solver or --room")
     metal = yellow_gold() if args.gold else None
     wires, fluid, sections = instrument(args.steel, args.station, metal, concert=args.concert)
-    model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert)
+    model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert, recoil=args.recoil)
     if args.solver:
         args.out.mkdir()
         solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert)

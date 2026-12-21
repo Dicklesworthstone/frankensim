@@ -16,6 +16,36 @@ from section_variation import vary_thickness
 
 
 class PanelCavity(unittest.TestCase):
+    def test_g1_free_payload(self):
+        """A sliding payload changes the centre of mass of a two-cart isolator."""
+        from elastic_attachment import recoil_projection
+
+        # Columns are the host's unit-mass elastic mode and common translation.
+        m, k = 2., 180.
+        s = 1/np.sqrt(2*m)
+        carts = np.array([[-s, 1.], [s, 1.]])
+        for payload in (0., 3.):
+            masses = np.array([m, m+payload])
+            inertia = carts.T @ np.diag(masses) @ carts
+            lift = recoil_projection(inertia, [1])
+            motion = (carts @ lift).ravel()
+            self.assertAlmostEqual(masses @ motion, 0.)
+            omega2 = k*np.diff(motion)[0]**2/(masses @ motion**2)
+            self.assertAlmostEqual(omega2, k*(1/m+1/(m+payload)))
+
+    def test_g1_plate_momentum(self):
+        """A 6 kg triangular sheet, v_y=x. Integrate linear and angular momentum."""
+        from perforated_shell import mobile_sections
+
+        points = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+        velocity = np.zeros((1, 3, 3))
+        velocity[0, :, 1] = points[:, 0]
+        q, h = mobile_sections(points, np.array([[0, 1, 2]]), velocity, 12.)
+        np.testing.assert_allclose(h[:, 0], [0., 2., 0., 0., 0., 1.])
+        np.testing.assert_allclose(h[:, 1:], h[:, 1:].T)
+        self.assertAlmostEqual(h[-1, -1], 2.)
+        np.testing.assert_array_equal(q[-1], np.cross([0., 0., 1.], points))
+
     def test_g1_tapered_cover(self):
         # A right triangular access cover, vertices (0,0), (2,0), (0,1).
         # One admissible translation v=y in the grain direction. Mean
