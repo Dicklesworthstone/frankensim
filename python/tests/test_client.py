@@ -3,6 +3,7 @@ Unit and integration tests for the FrankenSim Python SDK.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ from frankensim import (
     UnavailableError,
     BudgetExceededError,
 )
+from frankensim.models import PackageAuditResult, ValidationResult
 
 
 class TestFrankenSimModels(unittest.TestCase):
@@ -38,6 +40,46 @@ class TestFrankenSimModels(unittest.TestCase):
 
         w = EvidenceColor.from_dict({"waived": {}})
         self.assertEqual(w.kind, EvidenceColorKind.WAIVED)
+
+        self.assertEqual(EvidenceColor.from_dict({"kind": "verified", "lo": -2, "hi": 3}).bounds, (-2.0, 3.0))
+        self.assertEqual(EvidenceColor.from_dict({"kind": "validated", "regime": "laminar"}).regime, "laminar")
+        self.assertEqual(EvidenceColor.from_dict({"verified": {"lo": 0, "hi": 0}}).bounds, (0.0, 0.0))
+        self.assertEqual(EvidenceColor.from_dict({"kind": "estimated", "estimator": "gci", "dispersion": 0}).dispersion, 0.0)
+        self.assertEqual(EvidenceColor.from_dict({"kind": "waived"}).kind, EvidenceColorKind.WAIVED)
+
+    def test_malformed_evidence_is_never_defaulted_or_promoted(self):
+        cases = [
+            None, [], "verified", {}, {"kind": "verified"}, {"verified": {"lo": 1}},
+            {"kind": "estimated", "verified": {"lo": 1, "hi": 2}},
+            {"verified": {"lo": 1, "hi": 2}, "waived": {}},
+            {"verified": {"lo": 2, "hi": 1}},
+            {"verified": {"lo": float("nan"), "hi": 1}},
+            {"verified": {"lo": 0, "hi": float("inf")}},
+            {"verified": {"lo": False, "hi": 1}},
+            {"verified": {"lo": 0, "hi": 10**1000}},
+            {"verified": None}, {"validated": {}},
+            {"estimated": {"estimator": "gci", "dispersion": -1}},
+            {"estimated": {"estimator": "gci"}}, {"kind": "unknown"},
+        ]
+        for record in cases:
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                EvidenceColor.from_dict(record)
+
+    def test_success_helpers_respect_failed_process_exits(self):
+        validation = ValidationResult("ok", "validate", "p", None, None, 0)
+        package = PackageAuditResult("ok", "package", "p", "root", 1, "pass")
+        self.assertTrue(validation.is_valid)
+        self.assertTrue(package.is_verified)
+        for code in [ExitCode.INPUT, ExitCode.REFUSED, ExitCode.BUDGET, ExitCode.CANCELLED, -9]:
+            self.assertFalse(replace(validation, exit_code=code).is_valid)
+            self.assertFalse(replace(package, exit_code=code).is_verified)
+
+    def test_evidence_integer_conversion_preserves_bounds(self):
+        exact = EvidenceColor.from_dict({"verified": {"lo": 2**53, "hi": 2**53 + 2}})
+        self.assertEqual(exact.bounds, (float(2**53), float(2**53 + 2)))
+        for lo, hi in [(2**53, 2**53 + 1), (2**53 + 1, 2**53)]:
+            with self.subTest(lo=lo, hi=hi), self.assertRaisesRegex(ValueError, "precision"):
+                EvidenceColor.from_dict({"verified": {"lo": lo, "hi": hi}})
 
 
 class TestReportClient(unittest.TestCase):

@@ -2,9 +2,9 @@
 FrankenSim Python SDK - Strongly Typed Models and Data Structures.
 
 Under ADPT-2026-07 (decision record fs-govern::adapter_policy), Python surfaces
-are zero-FFI out-of-process client wrappers over the certified frankensim binary.
-All scientific claims, error budgets, evidence colors, and units are preserved
-bit-accurately without loss or laundering.
+are zero-FFI out-of-process client wrappers over the frankensim CLI.
+Decoding the engine's evidence labels does not independently validate the
+scientific claims behind them.
 """
 
 from __future__ import annotations
@@ -47,19 +47,57 @@ class EvidenceColor:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> EvidenceColor:
-        if "verified" in data or data.get("kind") == "verified":
-            lo = float(data.get("lo", data.get("verified", {}).get("lo", 0.0)))
-            hi = float(data.get("hi", data.get("verified", {}).get("hi", 0.0)))
+        """Decode one explicit colour, rejecting malformed or lossy numeric data."""
+        if not isinstance(data, dict):
+            raise ValueError("Evidence colour must be an object")
+        kinds = tuple(kind.value for kind in EvidenceColorKind)
+        tags = [kind for kind in kinds if kind in data]
+        if "kind" in data:
+            kind = data["kind"]
+            if tags or kind not in kinds:
+                raise ValueError("Evidence colour has conflicting or unknown tags")
+            payload = data
+        else:
+            if len(tags) != 1 or not isinstance(data[tags[0]], dict):
+                raise ValueError("Evidence colour needs exactly one object-valued tag")
+            kind = tags[0]
+            payload = data[kind]
+
+        def number(name: str) -> float:
+            value = payload.get(name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"Evidence {name} must be a finite number")
+            try:
+                converted = float(value)
+            except OverflowError as exc:
+                raise ValueError(f"Evidence {name} is not representable") from exc
+            if not isfinite(converted):
+                raise ValueError(f"Evidence {name} must be finite")
+            # Rounding can collapse distinct bounds and hide an inverted interval.
+            if isinstance(value, int) and converted != value:
+                raise ValueError(f"Evidence {name} loses integer precision")
+            return converted
+
+        def text(name: str) -> str:
+            value = payload.get(name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Evidence {name} must be recorded")
+            return value
+
+        if kind == "verified":
+            lo, hi = number("lo"), number("hi")
+            if lo > hi:
+                raise ValueError("Verified bounds must be ordered")
             return cls(kind=EvidenceColorKind.VERIFIED, bounds=(lo, hi))
-        elif "validated" in data or data.get("kind") == "validated":
-            regime = str(data.get("regime", data.get("validated", {}).get("regime", "")))
-            return cls(kind=EvidenceColorKind.VALIDATED, regime=regime)
-        elif "waived" in data or data.get("kind") == "waived":
+        elif kind == "validated":
+            return cls(kind=EvidenceColorKind.VALIDATED, regime=text("regime"))
+        elif kind == "waived":
             return cls(kind=EvidenceColorKind.WAIVED)
         else:
-            estimator = str(data.get("estimator", data.get("estimated", {}).get("estimator", "unspecified")))
-            dispersion = float(data.get("dispersion", data.get("estimated", {}).get("dispersion", 0.0)))
-            return cls(kind=EvidenceColorKind.ESTIMATED, estimator=estimator, dispersion=dispersion)
+            dispersion = number("dispersion")
+            if dispersion < 0.0:
+                raise ValueError("Estimated dispersion must be nonnegative")
+            return cls(kind=EvidenceColorKind.ESTIMATED, estimator=text("estimator"), dispersion=dispersion)
 
 
 @dataclass(frozen=True)
@@ -113,7 +151,7 @@ class ValidationResult:
 
     @property
     def is_valid(self) -> bool:
-        return self.status == "ok" and self.finding_count == 0
+        return self.exit_code == ExitCode.SUCCESS and self.status == "ok" and self.finding_count == 0
 
 
 @dataclass(frozen=True)
@@ -344,7 +382,7 @@ class PackageAuditResult:
 
     @property
     def is_verified(self) -> bool:
-        return self.status == "ok" and self.checker == "pass"
+        return self.exit_code == ExitCode.SUCCESS and self.status == "ok" and self.checker == "pass"
 
 
 @dataclass(frozen=True)
