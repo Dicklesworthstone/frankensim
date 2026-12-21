@@ -392,12 +392,28 @@ blade coordinate. A shunt on the last oral volume exchanges air with a
 finite cheek reservoir. The posterior seal can disconnect the oral duct
 while a separate, estimated nasal inflow replenishes the breath budget.
 
-`Player::observe` exports 128 values in the order and units specified
-on that method. The browser entry points `duduk_open` and `duduk_play`
-use the low E player. A successful block exposes 128 microphone samples
-(2 Pa full scale), 128 inlet pressures in Pa, 128 gaps in µm, then one
-snapshot of 6 reed, 96 duct, 128 player and 41 airway values. The caller
-must copy before the next call. Failure returns zero.
+The tongue applies the reaction after contact with the blade. A paired
+lung model limits the delivered pressure. The glottal flux spends the
+breath, so discharging the cheeks during a seal does not spend it twice.
+G3 checks the delay to contact, loss of pressure, continued oscillation
+during a refill and silent recovery. Exhaustion alone cannot start a rest.
+Two fixed microphones also receive the delayed nasal jet. The room can
+observe its equivalent free-field volume flow via `Player::nasal_source`.
+Its compact position at the inlet and the use of the shared intake duct
+as a proxy for the nasal passages are estimates.
+
+`Player::observe` exports 140 values in the order and units specified
+on that method. The last twelve cover the tongue, jaw, tooth loads and
+respiratory state. The browser entry point `duduk_open` sets up the low
+E player. `duduk_play` steps a whole block. `duduk_span` accepts contiguous
+nonempty intervals [start, end) within it, with additional cheek, seal
+and inspiration controls. Only the call ending at frame 128 publishes
+a complete block of 128 microphone samples (2 Pa full scale), 128 inlet
+pressures in Pa, 128 gaps in µm, then one snapshot of 6 reed, 96 duct,
+140 player and 41 airway values. Copy before the next call. A null
+pointer signals failure. Between blocks, after release, `duduk_rest`
+accepts 0–8 seconds of silent respiratory recovery and returns one on
+success or zero on refusal. It does not synthesize the skipped samples.
 
 `Player::set_bridle` accepts the unloaded slit in metres. Its Wasm
 counterpart `duduk_bridle` accepts µm after `duduk_open`, returning one

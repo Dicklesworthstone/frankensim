@@ -476,6 +476,7 @@ pub struct Player {
     knee:[f64;2],
     lips:Mouth,
     lungs:Thorax, used:f64, ceiling:f64,
+    intake:crate::intake::Intake, nasal_area:f64,
     breathing:[f64;3],
     goal:[f64;3],
     target:[f64;N],
@@ -515,11 +516,16 @@ impl Player{
         // The cheek reservoir's accounting begins after a full breath.
         body.chest.initial=body.chest.capacity;
         let lungs=Thorax::new(body.chest).ok_or(Refusal::Pressure)?;
+        // Equivalent orifice at the buccal card's 600 Pa suction.
+        let nasal_area=buccal::INSPIRATION*(1.204_f64/1200.).sqrt()/0.65;
+        let mut intake=crate::intake::Intake::new();
+        // A compact facial source at the inlet, for the two fixed mics.
+        intake.position([p.length+crate::Setup::default().microphone_m,p.length.hypot(0.45)]);
         Ok(Self{
             voice,hand,digits:[Curl::default();N],key:lever.map(|density|Rocker{
                 inertia:4.1e-6*density,..Rocker::default()
             }),knee:[0.;2],lips:Mouth::new(free,&body).ok_or(Refusal::Tongue)?,
-            ceiling:lungs.limit(),lungs,used:0.,
+            ceiling:lungs.limit(),lungs,used:0.,intake,nasal_area,
             goal:[free,0.,0.],breathing:[0.;3],target:[0.;N],from:[0.;N],to:[0.;N],load:[0.;N],
             mean_gap:free*STEP as f64,phase:0,
         })
@@ -568,9 +574,7 @@ impl Player{
         let intake=intake_ml*1e-6;
         let used=used_ml*1e-6;
         let out=(used-self.used)/dt+intake;
-        // Equivalent orifice at the buccal card's 600 Pa suction.
-        let area=buccal::INSPIRATION*(1.204_f64/1200.).sqrt()/0.65;
-        self.lungs.advance(dt,out,intake,self.voice.pressure,area);
+        self.lungs.advance(dt,out,intake,self.voice.pressure,self.nasal_area);
         self.used=used;
         self.ceiling=self.lungs.limit();
     }
@@ -638,6 +642,11 @@ impl Player{
         self.mean_gap=0.;
     }
 
+    /// Equivalent free-field volume source (m³/s) for room observers.
+    /// A half-space source radiates twice the pressure of a monopole.
+    /// Expansion of the chest cancels the mean inflow.
+    pub fn nasal_source(&self)->f64 {2.*self.intake.acoustic_flow()}
+
     pub fn sample(&mut self)->Result<Sample,Refusal>{self.advance::<true>()}
     pub(super) fn advance<const EXTRA:bool>(&mut self)->Result<Sample,Refusal>{
         if self.voice.failed{return Err(Refusal::NonConvergent)}
@@ -660,7 +669,13 @@ impl Player{
         v.pressure=v.pressure.min(self.ceiling);
         let result=v.propagate::<EXTRA>(None,|_,_,_|{});
         v.target=requested;
-        let s=result?;
+        let mut s=result?;
+        // Advance through closure so sound in flight reaches the listener.
+        // Only the exterior receivers hear the separate inspiratory path.
+        let incoming=v.tract.cheek_state()[4]*1e-6;
+        let [front,side]=self.intake.radiate(incoming,self.nasal_area,true);
+        s.microphone+=front;
+        s.broadside+=side;
         self.mean_gap+=s.reed.gap;
         for (i,p) in self.load.iter_mut().enumerate(){*p+=v.chimney_pressure(i);}
         self.phase=(self.phase+1)%STEP;
@@ -865,7 +880,10 @@ mod tests {
         }
         p.rest(0.01).unwrap();
         let after = p.observe();
-        let expected = (0.005*buccal::INSPIRATION*1e6) as f32;
+        // First 10 ms are on the rising limb. The sum over forty
+        // constant increments is the trapezoid shifted by half a tick.
+        let rate = buccal::INSPIRATION * buccal::NOSTRIL_RATE * 1e6;
+        let expected = 0.01 * (before[96] + (rate * (0.01 + DT) / 2.) as f32);
         assert!((before[97]-after[97]-expected).abs() < 0.001);
         assert!(after[136] > before[136]);
         p.rest(8.).unwrap();
@@ -885,13 +903,18 @@ mod tests {
         }
         let filled = p.observe();
         assert_eq!(filled[96], 0.);
+        assert_eq!(p.nasal_source(), 0.);
         assert!(filled[92] > 0. && filled[92] <= 40.8);
         p.breathe([1., 1., 1.]).unwrap();
         let mut sum = 0.;
         let mut squares = 0.;
         let mut intake = 0.;
+        let mut peak = 0_f64;
         for i in 0..7200 {
             let s = p.sample().unwrap();
+            let source = p.nasal_source();
+            assert!(source.is_finite());
+            peak = peak.max(source.abs());
             if i >= 2400 {
                 sum += s.inlet;
                 squares += s.inlet * s.inlet;
@@ -905,6 +928,7 @@ mod tests {
         }
         let refilled = p.observe();
         assert!(intake > 0. && refilled[92] < filled[92]);
+        assert!(peak > 0., "no radiation during the nasal refill");
         assert!(refilled[134] + refilled[135] > filled[134] + filled[135]);
         assert!(refilled[136] > filled[136]);
         let variance = squares / 4800. - (sum / 4800.).powi(2);

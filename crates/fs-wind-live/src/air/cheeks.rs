@@ -62,9 +62,7 @@ impl super::Airways {
         if let Some(tract) = &mut self.models[super::Voicing::Open as usize]
             && let Some(c) = &mut tract.pocket
         {
-            let volume = (0.5 * buccal::INSPIRATION * dt).min(c.used);
-            c.intake = volume / dt;
-            c.used -= volume;
+            c.quiet_intake(dt);
         }
     }
 }
