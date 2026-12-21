@@ -11,7 +11,8 @@ import {decode} from "../src/tin-whistle/archive.ts";
 const read=name=>readFileSync(new URL(name,import.meta.url));
 const original=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
 const card=performanceCard(original);
-const module=new WebAssembly.Module(read("../src/tin-whistle/aeroacoustic.wasm"));
+const module=new WebAssembly.Module(process.env.AEROACOUSTIC_WASM
+  ? readFileSync(process.env.AEROACOUSTIC_WASM) : read("../src/tin-whistle/aeroacoustic.wasm"));
 const voice=(v="breath",text=card)=>instrument(module,text,v);
 const {keys,geometry}=voice();
 const notes=score(keys), commands=player(notes);

@@ -15,7 +15,20 @@ const hasHarpsichord = existsSync(resolve(here, "public/data/k208-cantabile/cata
 // Build the editor against a newly linked pressure/flow module beside the
 // reviewed one. Keep Vite's ?url handling, including content hashing and base.
 const ductModule = process.env.AEROACOUSTIC_WASM && resolve(process.env.AEROACOUSTIC_WASM);
-if (ductModule && !statSync(ductModule).isFile()) throw new Error("AEROACOUSTIC_WASM must be a file");
+if (ductModule) {
+  if (!statSync(ductModule).isFile()) throw new Error("AEROACOUSTIC_WASM must be a file");
+  // Both the preview and the audio thread instantiate this module with {}.
+  const module = new WebAssembly.Module(readFileSync(ductModule));
+  if (WebAssembly.Module.imports(module).length) {
+    throw new Error("AEROACOUSTIC_WASM requires host imports. Link the archive with tools/aeroacoustic/build-wasm.sh");
+  }
+  const api = new WebAssembly.Instance(module, {}).exports;
+  if (!(api.memory instanceof WebAssembly.Memory) ||
+      ["alloc", "load_fsim", "header_ptr", "last_error_ptr", "last_error_len", "preset_count",
+       "preset_mask", "preset_drive", "csg_slice", "step_block"].some(name => typeof api["device_" + name] !== "function")) {
+    throw new Error("AEROACOUSTIC_WASM is missing the raw device interface");
+  }
+}
 
 // The two assembly workers import the same adapter and wasm-bindgen pair from
 // their own directory. Always read the current assembly and material sources.

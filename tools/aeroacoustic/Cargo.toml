@@ -7,6 +7,11 @@ description = "Raw WebAssembly ABI for declarative geometry and pressure-driven 
 
 [workspace]
 
+# Link the archive with just the device exports. An implicit executable
+# link also exports unrelated browser bindings from geometry dependencies.
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 fs-geom = { path = "../../crates/fs-geom" }
 fs-math = { path = "../../crates/fs-math" }

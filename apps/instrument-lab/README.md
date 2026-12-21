@@ -276,11 +276,26 @@ default so they do not displace soundboard coordinates on slower hosts.
 
 `tin-whistle.html` loads a .fsim description into a pressure-driven jet and
 duct model. The same editor accepts the two whistle descriptions and a flue
-pipe. To compare a new solver against the bundled module, build
-[`tools/aeroacoustic`](../../tools/aeroacoustic/) for
-`wasm32-unknown-unknown` and set `AEROACOUSTIC_WASM` to the absolute path of
-the resulting `aeroacoustic.wasm` when building the page. Vite bundles that
-module under its content hash. Leave the variable unset to build the control.
+pipe. To compare a new solver against the bundled module, build the Rust
+archive and link its ten device functions. The editor and audio worklet
+both need an import-free module. Linking a browser executable can pull
+in unrelated JavaScript imports from the geometry dependencies.
+
+From the repository root with an absolute `CARGO_TARGET_DIR` set, use a
+fresh output path for each candidate.
+
+```sh
+cargo build --locked --lib --manifest-path tools/aeroacoustic/Cargo.toml \
+  --release --target wasm32-unknown-unknown
+export AEROACOUSTIC_WASM="$CARGO_TARGET_DIR/aeroacoustic.wasm"
+sh tools/aeroacoustic/build-wasm.sh \
+  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/libaeroacoustic.a" \
+  "$AEROACOUSTIC_WASM"
+```
+
+Build the page with this environment. Vite verifies the exported interface
+and bundles the module under its content hash. Leave the variable unset
+to build the control.
 The output comes from the pressure probe. The WAV download uses the captured
 frames from the live solve.
 
