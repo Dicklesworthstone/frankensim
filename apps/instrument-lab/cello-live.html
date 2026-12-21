@@ -27,7 +27,7 @@
   </header>
   <div class="workspace">
     <section class="stage" aria-label="Interactive cello">
-      <canvas id="model" tabindex="0" aria-label="Drag to turn the cello, scroll to zoom and press Home to reset"></canvas>
+      <canvas id="model" tabindex="0" aria-label="Drag or use arrows to turn the cello. Right-drag or use Shift and arrows to pan. Scroll to zoom. Home resets the view."></canvas>
       <div class="tabs views" aria-label="View">
         <button data-view="body" aria-pressed="true">Cello</button>
         <button data-view="fingers" aria-pressed="false">Fingers</button>
@@ -65,7 +65,10 @@
         <button data-stroke="detache" aria-pressed="false" title="Change bow for each new note.">Détaché</button>
         <button data-stroke="martele" aria-pressed="false" title="Press first, then release the weight into a fast stroke.">Martelé</button>
         <button data-stroke="staccato" aria-pressed="false" title="Brake after a short draw. Keep the finger down.">Staccato</button>
+        <button data-stroke="portato" aria-pressed="false" title="Repeat a note. Feel the pulse without changing direction.">Portato</button>
+        <button data-stroke="tremolo" aria-pressed="false" title="Hold a note. Set how many strokes the arm attempts each second.">Tremolo</button>
       </div>
+      <p id="stroke-hint" aria-live="polite">Connect overlapping notes in Solo. Follow the score in Bach.</p>
       <div id="sliders"></div>
       <div id="midi">
         <button id="connect" aria-pressed="false">Connect MIDI</button>
@@ -78,7 +81,7 @@
         <p id="status" role="status">Hold a note or press a letter to play. Slide along a string to bend.</p>
       </div>
       <div id="board"></div>
-      <p class="hint">The left column plays open strings. Letters mark computer keys. Hold Shift to choose a lower string.</p>
+      <p class="hint">The left column plays open strings. Letters mark computer keys. Hold Shift for an alternate string where available.</p>
     </section>
   </div>
   <section class="bench" aria-label="Live physical measurements">
@@ -110,21 +113,24 @@
     <summary>Playing tips, MIDI controls and model limits</summary>
     <div class="guide">
       <div>
-        <h3>Try four strokes</h3>
-        <p>In Solo, hold Z, press V and release V. Connected keeps the bow moving through a slur. Détaché changes direction. Martelé sets the hair firmly before a quick draw. Staccato stops after a few centimetres and leaves the finger in place. Change strokes for the next note.</p>
+        <h3>Try six strokes</h3>
+        <p>In Solo, hold Z, press V and release V. Connected keeps the bow moving through a slur. Détaché changes direction. Martelé sets the hair firmly before a quick draw. Staccato stops after a few centimetres and leaves the finger in place.</p>
+        <p>Try several notes on one bow with Portato. The hand eases its pressure between notes and changes direction when it runs low on hair. Hold one note with Tremolo and watch the bow hand reverse. The rate counts individual strokes. Choose another stroke for the next note.</p>
         <p>Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
-        <p>Choose Fingers or Bow hand to follow the player. Switch between skin, tendons and bones. Thumb turns the view under the neck or the bow. Drag to orbit, pinch to zoom and press Home to reset.</p>
+        <p>Choose Fingers or Bow hand to follow the player. Switch between skin, tendons and bones. Thumb turns the view under the neck or bow. Drag to orbit, right-drag to pan, pinch or scroll to zoom. Arrow keys turn the view, Shift and arrows pan, and Home resets it.</p>
         <p>Play Bach sends the opening two bars of BWV 1010 through the same live player. Start a note to take over. Stop or Escape lifts the bow and fingers. The body keeps ringing.</p>
       </div>
       <div>
         <h3>Play a controller</h3>
-        <p>Enable sound and allow MIDI access. All connected inputs and channels are active. Velocity, breath and expression shape the draw. Bend moves the finger. Pressure adds weight, CC 74 shifts the contact and the wheel adds vibrato.</p>
+        <p>Use Connect MIDI to allow access. If you’ve already allowed it, just enable sound. All connected inputs and channels are active. Play softly for a slower, lighter bow. Breath and expression change the speed. Bend moves the finger. Pressure adds weight, CC 74 shifts the contact and the wheel adds vibrato.</p>
         <p>Hold the legato pedal (CC 68) to play connected notes in Solo, even with another stroke selected. Overlap the keys for a slur.</p>
+        <p>CC 92 selects Tremolo for the next note. Move it from 1 to 127 for 5 to 13 strokes a second. Zero returns to the panel. The legato pedal takes priority.</p>
         <p>Sustain holds keys, half pedal delays the lift, sostenuto captures held notes and soft pedal lightens the bow. Release velocity changes lift timing. MPE zones and bend ranges follow RPN 6 and 0. These player mappings are uncalibrated.</p>
       </div>
       <div>
         <h3>What you hear</h3>
         <p>Four vibrating strings drive a shared bridge and body. Two virtual microphones listen one metre away. The spectrum spans 0–4 kHz. Gold replaces the solid parts and lowers the top string from A to E.</p>
+        <p>In gold, try E3 on the open E, then on D. The finger damps twist in the wire and can prevent a whistle. Keyboard and MIDI take D3 on G and climb the D string to C4. Touch any stop to choose the string yourself.</p>
         <p>The bow pivots against the thumb. Four fingers load the stick through their middle joints. The left hand uses one flexor per finger. The drawing fits those fingertip directions and pad loads to a seated player’s reach. The elbows and sleeves are illustrative.</p>
         <p>This real-time study uses approximate string losses and finite room responses. The recital uses a separate full performance solve. Note labels show requested fingerings. Green marks show actual hair contact.</p>
       </div>

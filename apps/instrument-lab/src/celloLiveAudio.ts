@@ -35,7 +35,7 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
   if(paths.length!==16*body.samples)throw Error("Incomplete receiver");
   const unit=new AudioWorkletNode(ctx,"castelbarco",{
     numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),
-    processorOptions:{module,card,grip,effusivity:body.effusivity},
+    processorOptions:{module,card,grip,effusivity:body.effusivity,guides:body.guides},
   });
   const mix=ctx.createGain();
   mix.gain.value=1/body.scalePa;
@@ -86,7 +86,7 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
       const events=opening.map(([time,wire,note],step)=>({
         frame:48*time,step,request:{
           voices:[{wire,id:step+1,stop:note-body.tuning[wire]!,speed:bow.speed,
-            load:bow.force,station:bow.station,vibrato:bow.vibrato,articulation:bow.articulation}],
+            load:bow.force,station:bow.station,vibrato:bow.vibrato,articulation:bow.articulation,rate:bow.rate}],
           solo:true,detached:changes.has(time),finger:bow.finger,release:[0,0,0,0],
         },
       }));

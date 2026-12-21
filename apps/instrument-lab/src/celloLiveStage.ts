@@ -3,7 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { celloStudio, loadRenderer, makeCello, type Cinematic, type Renderer } from "./celloStage";
 import type { Gesture } from "./celloPlayer";
 import { anatomy } from "./celloAnatomy";
-import { hands, type Layer } from "./celloHands";
+import { seatedHands, type Layer } from "./celloHands";
 import { liveHands } from "./celloLiveHands";
 
 export type Assembly = {
@@ -12,7 +12,7 @@ export type Assembly = {
   bridge:[number,number,number][]; grip:string; idle:number[]; slope:number;
   posture:Omit<Gesture["card"],"duration"|"step"|"stride">; board:number; spacing:number;
   wires:{length:number;offset:number;tail:number;sleeve:number;mass:number}[];
-  room:string; card:string; effusivity?:number;
+  room:string; card:string; effusivity?:number; guides?:number[];
 };
 
 // The lab's mesh runs D, G, C, A. The solver and the score run from the bass up.
@@ -37,10 +37,11 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   let renderer:Renderer;
   let frame=0, lens="body", busy=true, queued=false, resized=true;
   const shares=[0,0,0,0];
-  const mount=liveHands(body), drawHands=hands(cello);
+  const mount=liveHands(body), drawHands=seatedHands(cello);
   const idle=Float32Array.from(body.idle);
   let pending:Float32Array|undefined=idle, pose=anatomy(mount(idle));
   let layer:Layer="skin", thumb=false;
+  const landmark=new T.Vector3();
   view(lens);
   const first=await adapter;
   if(loadRenderer && first) {
@@ -149,6 +150,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     model.openBody(name==="open");
     const close=name==="bridge";
     orbit.target.copy(subject()??(close ? model.bowCentre : new T.Vector3(0,name==="open" ? -.18 : .073,0)));
+    landmark.copy(orbit.target);
     if(name==="grip")camera.position.setFromSphericalCoords(focus,Math.PI/2-(thumb ? -.99 : -.13),thumb ? -2.17 : .28);
     else if(name==="fingers")camera.position.setFromSphericalCoords(focus,Math.PI/2-(thumb ? .1 : .18),thumb ? -3.24 : -1.28);
     else camera.position.set(close ? -.29 : -.22,close ? -.42 : .13,1).setLength(focus);
@@ -158,12 +160,18 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   }
   busy=queued=false;
   new ResizeObserver(()=>{resized=true;schedule();}).observe(canvas);
-  orbit.enablePan=false;
   orbit.minDistance=.4;
   orbit.maxDistance=5;
   orbit.addEventListener("change",schedule);
   canvas.addEventListener("keydown",e=>{
     if(e.key==="Home"){e.preventDefault();view(lens,thumb);}
+    if(!e.key.startsWith("Arrow"))return;
+    e.preventDefault();
+    const x=e.key==="ArrowLeft"?-1:e.key==="ArrowRight"?1:0;
+    const y=e.key==="ArrowUp"?-1:e.key==="ArrowDown"?1:0;
+    if(e.shiftKey)orbit.pan(12*x,12*y);
+    else if(x)orbit.rotateLeft(.08*x);
+    else orbit.rotateUp(.08*y);
   });
   function move(p:Float32Array){
     pose=anatomy(mount(p));
@@ -174,11 +182,13 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     }
     if(total>0)for(let i=0;i<4;i++)shares[i]=shares[i]!/total;
     model.perform({crossing:p[33]!,stops:[]},shares,pose,p[4]);
-    // Follow the palm without changing the listener's zoom or orbit.
+    // Follow just the hand's displacement. The listener may have
+    // panned off the landmark to inspect a particular joint.
     const aim=subject();
     if(aim){
-      camera.position.sub(orbit.target).add(aim);
-      orbit.target.copy(aim);
+      camera.position.sub(landmark).add(aim);
+      orbit.target.sub(landmark).add(aim);
+      landmark.copy(aim);
     }
   }
   function update(p?:Float32Array){

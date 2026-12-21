@@ -1,16 +1,17 @@
-const strokes={auto:0,detache:1,martele:2,staccato:3}
+const strokes={auto:0,detache:1,martele:2,staccato:3,portato:4,tremolo:5}
 const tail=6*48000
 // A shared physical ribbon and one hand. There is one persistent
 // instrument per AudioContext. The eight outputs are forces in newtons.
 class CelloProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions:{module,card,grip,effusivity}}) {
+  constructor({processorOptions:{module,card,grip,effusivity,guides}}) {
     super()
     if (sampleRate!==48000) throw Error("The receiver needs a 48 kHz clock")
     const v=this.v=new WebAssembly.Instance(module).exports
     if (card.byteLength>v.capacity()) throw Error("Mechanical assembly too large")
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(new Uint8Array(card))
-    const ok=effusivity===undefined?v.init(card.byteLength):v.init_coated(card.byteLength,effusivity)
-    if (!ok) throw Error("Unresolved mechanical assembly")
+    const ok=effusivity===undefined ? v.init(card.byteLength)
+      : guides?.length===4 && v.init_rolling(card.byteLength,effusivity,...guides)
+    if (!ok || !v.twist_cycles()) throw Error("Unresolved mechanical assembly")
     v.musician(1)
     if (grip.byteLength!==304) throw Error("Invalid grip card")
     new Uint8Array(v.memory.buffer,v.card(),grip.byteLength).set(new Uint8Array(grip))
@@ -45,6 +46,7 @@ class CelloProcessor extends AudioWorkletProcessor {
             v.load=m.bow.force
             v.station=m.bow.station
             v.vibrato=m.bow.vibrato
+            v.rate=m.bow.rate
           }
           for (const e of this.queue) if (e.request) {
             e.request.finger=m.bow.finger
@@ -138,8 +140,10 @@ class CelloProcessor extends AudioWorkletProcessor {
 
   sync(now,detached=false,modeChanged=false) {
     this.due=Infinity
-    // Never try to slur out of a stroke whose travel is already spent.
-    const joined=!detached && this.running!==0 && !this.short
+    // A pitch change can carry the same alternating arm motion.
+    // A stopped stroke needs a fresh draw.
+    const joined=!detached && !modeChanged && this.running!==0 &&
+      this.stroke!==strokes.martele && this.stroke!==strokes.staccato
     for (let i=0;i<4;i++) {
       const a=this.active[i]
       if (!a) continue
@@ -154,7 +158,7 @@ class CelloProcessor extends AudioWorkletProcessor {
       }
       if (!this.desired[i]) this.lift(i,now)
     }
-    let speed=0, vibrato=0, station=0, n=0
+    let speed=0, vibrato=0, station=0, rate=0, n=0
     for (let i=0;i<4;i++) {
       const a=this.active[i]
       const v=this.release[i]>=0?a:this.desired[i]
@@ -165,10 +169,11 @@ class CelloProcessor extends AudioWorkletProcessor {
         // even if the connected mode is selected.
         const repeated=a && a.id!==v.id && a.stop===v.stop
         const kind=strokes[v.articulation] || (repeated && this.solo ? strokes.detache : 0)
-        const slur=this.solo && !kind && joined && a?.stop!==v.stop
-        if (!slide && !slur) {
+        const slur=this.solo && joined && a?.stop!==v.stop &&
+          (!kind || (this.stroke===strokes.tremolo && kind===strokes.tremolo))
+        if (!slide && (!slur || (this.stroke===strokes.tremolo && !kind))) {
           this.preparation[i]=this.v.articulation(kind)
-          this.short=kind>=2
+          this.stroke=kind
         } else if (slur) this.preparation[i]=0
         if (this.solo) this.v.melody(i,v.stop,slide,slide || slur)
         else this.v.note(i,v.stop,1,slide)
@@ -191,10 +196,12 @@ class CelloProcessor extends AudioWorkletProcessor {
       speed+=v.speed
       vibrato+=v.vibrato
       station+=v.station
+      rate+=v.rate??9
       n++
     }
     if (n) {
       this.v.station(station/(1000*n))
+      this.v.tremolo_rate(rate/n)
       this.v.draw(Math.min(.6,speed/n),vibrato/n,1)
     }
   }

@@ -53,6 +53,7 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 .tabs [data-kind=gold][aria-pressed=true] { color:#ffe8a4; background:#53432a }
 .strokes button { flex:1; padding:0 4px; min-height:33px }
 .strokes [aria-pressed=true] { color:var(--mint); background:#1c3d35 }
+#stroke-hint { margin-top:-8px; color:var(--hint); font-size:12px }
 .views,.layers { position:absolute; top:13px; left:13px }
 .layers { top:56px }
 .layers[hidden] { display:none }
@@ -63,7 +64,10 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 #renderer { right:14px; font:10px var(--mono); color:#c5cec7 }
 .plaque { left:15px; border:1px solid #d3b382; font:500 15px var(--serif); letter-spacing:.01em; color:#ebc792; padding:3px 9px; box-shadow:inset 0 0 0 2px #362b1c }
 .controls,.keyboard,.bench,details { padding:20px 23px }
-.controls { display:flex; flex-direction:column; justify-content:space-between; gap:16px }
+.controls { display:flex; flex-direction:column; justify-content:space-between; gap:16px; container-type:inline-size }
+@container (max-width:455px) {
+  .strokes { display:grid; grid-template-columns:repeat(3,1fr) }
+}
 .readout { border-block:1px solid var(--line); padding:12px 0; min-height:83px }
 #notes { color:var(--gold); font-size:27px }
 #tuning,.hint,#status,#devices,.bench p,.guide p { font-size:12px; color:var(--hint) }
@@ -71,6 +75,7 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 #trace { width:39%; min-width:0; height:58px }
 #sliders { display:grid; gap:8px }
 label { display:grid; gap:9px; grid-template-columns:7.8em minmax(50px,1fr) 5.8em; align-items:center; font-size:13px }
+label[hidden] { display:none }
 label output,dd { text-align:right; color:var(--gold); font:12px var(--mono) }
 input[type=range] { accent-color:var(--gold); width:100%; margin:0; height:25px; touch-action:pan-y }
 #midi { padding-top:12px; border-top:1px solid var(--line) }

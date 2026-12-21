@@ -4,15 +4,15 @@ import type { MidiExpressionMessage } from "./live/midiInput.ts";
 // The player commands a finger position and a draw. The cable and its
 // supports determine what pitches and overtones reach the listener.
 export const reach = 13;
-export type Articulation = "auto" | "detache" | "martele" | "staccato";
+export type Articulation = "auto" | "detache" | "martele" | "staccato" | "portato" | "tremolo";
 const clamp = (v:number, lo=0, hi=1) => Math.max(lo, Math.min(hi, v));
 export type Bow = {
   speed:number; force:number; vibrato:number; station:number; finger:number;
-  articulation:Articulation;
+  articulation:Articulation; rate:number;
 };
 export type Voice = {
   id:number; source?:number; wire:number; stop:number; speed:number; load:number;
-  vibrato:number; station:number; articulation:Articulation;
+  vibrato:number; station:number; articulation:Articulation; rate:number;
 };
 export type Request = {
   voices:Voice[]; solo:boolean; finger:number; release:number[];
@@ -48,8 +48,24 @@ export class CelloKeys {
     this.changed = changed;
   }
 
-  private choose(pitch:number, lower=false) {
+  // In the metal tuning the two upper open wires are just a tone
+  // apart. Play that register stopped, so the pad also bears on
+  // twist. Climb D until the little finger reaches past the heel
+  // (about 300 mm from the nut on the 690 mm scale), then cross to E.
+  // Explicit fingerboard touches and the written score keep their wire.
+  fingering(pitch:number) {
     const choices = [3,2,1,0].filter(i => pitch >= this.tuning[i]! && pitch <= this.tuning[i]!+reach);
+    const d=this.tuning[2]!;
+    if (this.tuning[3]!-d===2 && pitch>=d && pitch-d<=10) {
+      const preferred=pitch===d ? 1 : 2;
+      const i=choices.indexOf(preferred);
+      if (i>0) choices.unshift(...choices.splice(i,1));
+    }
+    return choices;
+  }
+
+  private choose(pitch:number, lower=false) {
+    const choices = this.fingering(pitch);
     if (lower) choices.reverse();
     if (!this.solo) {
       const busy = new Set([...this.held.values()].map(k => k.wire));
@@ -67,7 +83,7 @@ export class CelloKeys {
     // a separate pedalboard, the member channel or the MPE zone manager.
     const slur = midi && [...this.ports].some(p =>
       (p===midi.port || !p.keyboard) && p.gestures.legato(midi.channel));
-    const articulation = slur ? "auto" : this.bow.articulation;
+    const articulation = slur ? "auto" : midi && this.tremolo(midi) ? "tremolo" : this.bow.articulation;
     this.held.set(token, {id:++this.serial, note, velocity, wire, fixed, midi, articulation});
     return true;
   }
@@ -119,12 +135,24 @@ export class CelloKeys {
     return result;
   }
 
+  private tremolo({port,channel}:Strike) {
+    let amount = 0;
+    for (const p of this.ports) if (p === port || !p.keyboard)
+      amount = Math.max(amount,p.gestures.tremolo(channel));
+    return amount;
+  }
+
   private voice(k:Key):Voice {
     const b = this.bow;
-    let pitch = k.note, speed = b.speed*(.4+.8*k.velocity), load = 1+(k.touch ?? 0)*.44;
+    let pitch = k.note, speed = b.speed, load = 1+(k.touch ?? 0)*.44;
     let vibrato = b.vibrato, station = b.station;
+    const amount = k.midi && this.tremolo(k.midi);
     if (k.midi) {
       const m = k.midi;
+      // Save the full slider setting for a hard strike. Ease the
+      // bow on a quiet attack without changing the receiver gain.
+      speed *= .2+.8*k.velocity;
+      load *= .75+.25*k.velocity;
       for (const c of this.group(m)) {
         // A separate pedalboard or breath controller can accompany a
         // keyboard. A bend, pressure or CC 74 before the first Note On
@@ -148,7 +176,8 @@ export class CelloKeys {
     return {id:k.id, source:k.midi ? k.midi.port.base+k.midi.channel : k.id,
             wire:k.wire, stop:clamp(pitch-this.tuning[k.wire]!,0,reach),
             speed:clamp(speed,0,.6), load:clamp(load*b.force,.5,1.5), vibrato:clamp(vibrato),
-            station:clamp(station,43,88), articulation:k.articulation};
+            station:clamp(station,43,88), articulation:k.articulation,
+            rate:amount ? 5+8*(127*amount-1)/126 : b.rate};
   }
 
   send(time:number, cancel?:number[]) {

@@ -11,7 +11,7 @@ const note=(key:number)=>["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B
 const pressed=(b:HTMLElement,on:boolean)=>b.setAttribute("aria-pressed",String(on));
 const enable=$("enable"),play=$("play"),board=$("board"),status=$("status");
 const model=$<HTMLCanvasElement>("model");
-const bow:Bow={speed:.40,force:1,vibrato:.35,station:59,finger:1,articulation:"auto"};
+const bow:Bow={speed:.40,force:1,vibrato:.35,station:59,finger:1,articulation:"auto",rate:9};
 let body=instruments.wood;
 const tuning=body.tuning.slice();
 let stage:Awaited<ReturnType<typeof liveStage>>|undefined;
@@ -100,7 +100,7 @@ function receive(data:Parameters<typeof connect>[3] extends (e:infer E)=>void ? 
     if(!item){example(false);show();message(hint);return;}
     const [,wire,key]=item;
     show({voices:[{id:data.step,wire,stop:key-tuning[wire]!,speed:bow.speed,load:bow.force,
-      station:bow.station,vibrato:bow.vibrato,articulation:bow.articulation}],solo:true,finger:bow.finger,release:[]});
+      station:bow.station,vibrato:bow.vibrato,articulation:bow.articulation,rate:bow.rate}],solo:true,finger:bow.finger,release:[]});
   }
 }
 function liftActivation(id:string){
@@ -151,7 +151,6 @@ async function start(){
     // Start inside the activation event. While coefficients load, keep
     // only the current held state, never replay a backlog of attacks.
     const resumed=ctx.resume();
-    if(!midi && !triedMidi && typeof navigator.requestMIDIAccess==="function")listen();
     const [unit]=await Promise.all([
       player??connect(ctx,body,current.signal,receive,()=>failed("Instrument stopped")),resumed,
     ]);
@@ -192,7 +191,7 @@ function buildBoard(){
       if(b.textContent.includes("♭"))b.className="flat";
       b.setAttribute("aria-label",b.textContent+" on "+note(tuning[wire]!)+" string");
       pressed(b,false);
-      if(wire===3 || pitch<tuning[wire+1]!){
+      if(keys.fingering(pitch)[0]===wire){
         const key=document.createElement("kbd");
         key.textContent=codes[pitch-tuning[0]!]!;
         b.append(key);
@@ -289,6 +288,8 @@ choose("kind",kind=>{
 choose("solo",mode=>{keys.solo=mode==="yes";keys.send(performance.now());});
 choose("stroke",mode=>{
   bow.articulation=mode as Bow["articulation"];
+  $("control-rate").parentElement!.hidden=mode!=="tremolo";
+  $("stroke-hint").textContent=document.querySelector<HTMLButtonElement>("[data-stroke='"+mode+"']")!.title;
   if(phrase)player?.adjust(bow);
 });
 choose("view",name=>{
@@ -311,16 +312,17 @@ $("thumb").onclick=()=>{
 for(const [id,label,min,max,step,unit] of [
   ["speed","Draw",0,.6,.01," m/s"],["force","Bow weight",.5,1.5,.01,"×"],
   ["station","From bridge",43,88,1," mm"],["vibrato","Vibrato",0,1,.01,"%"],
-  ["finger","Finger effort",.2,2,.01," N"]
+  ["finger","Finger effort",.2,2,.01," N"],["rate","Tremolo",5,13,.5,"/s"]
 ] as const){
   const row=document.createElement("label"),slider=document.createElement("input");
   const output=document.createElement("output");
   row.textContent=label;
+  row.hidden=id==="rate";
   Object.assign(slider,{id:"control-"+id,type:"range",min,max,step,value:bow[id]});
   output.htmlFor.add(slider.id);
   const read=()=>{
     bow[id]=slider.valueAsNumber;
-    output.value=(unit==="%" ? Math.round(100*bow[id]) : bow[id].toFixed(unit===" mm" ? 0 : 2))+unit;
+    output.value=(unit==="%" ? Math.round(100*bow[id]) : bow[id].toFixed(unit===" mm" ? 0 : id==="rate" ? 1 : 2))+unit;
   };
   slider.oninput=e=>{
     read();
@@ -333,7 +335,7 @@ for(const [id,label,min,max,step,unit] of [
 }
 
 const connectButton=$("connect");
-let permissionCheck=0,triedMidi=false;
+let permissionCheck=0;
 function report(text:string,fail=false){
   $("devices").textContent=text;
   if(fail){midi?.dispose();midi=undefined;}
@@ -348,7 +350,6 @@ function disconnect(){
 }
 function listen(){
   permissionCheck++;
-  triedMidi=true;
   midi=listenToMidi((id,name)=>keys.input(id,name,playing,report),report);
   pressed(connectButton,true);
   connectButton.textContent="Disconnect MIDI";

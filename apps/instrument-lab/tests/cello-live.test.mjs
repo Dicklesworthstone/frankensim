@@ -6,10 +6,10 @@ import {runInNewContext} from "node:vm"
 import {CelloKeys} from "../src/celloLiveKeys.ts"
 import {decodeMidiExpression} from "../src/live/midiInput.ts"
 
-const bow={speed:.40,force:1,station:59,vibrato:.35,finger:1,articulation:"auto"}
-function keyboard(articulation="auto"){
+const bow={speed:.40,force:1,station:59,vibrato:.35,finger:1,articulation:"auto",rate:9}
+function keyboard(articulation="auto",tuning=[36,43,50,57]){
   const requests=[]
-  const keys=new CelloKeys([36,43,50,57],{...bow,articulation},(r,t)=>requests.push({...r,t}))
+  const keys=new CelloKeys(tuning,{...bow,articulation},(r,t)=>requests.push({...r,t}))
   const input=id=>{
     const port=keys.input(id,id,()=>true,()=>{})
     return {reset:port.reset,send(...bytes){
@@ -35,7 +35,7 @@ test("G0 MPE, per-note pressure and 14-bit controls move the player",()=>{
   assert.equal(send(0xb1,74,0).voices[0].station,81)
   send(0xb0,2,64)
   const drawn=send(0xb0,34,1).voices[0].speed
-  assert.ok(Math.abs(drawn-.40*1.2*8193/16383)<1e-12)
+  assert.ok(Math.abs(drawn-.40*8193/16383)<1e-12)
   assert.equal(send(0xb1,11,0).voices[0].speed,0)
   assert.equal(send(0xb1,1,127).voices[0].vibrato,1)
   const reset=send(0xb1,121,0).voices[0]
@@ -71,7 +71,7 @@ test("G3 two keyboards, an auxiliary pedal and distinct lift times",()=>{
   // A member's pre-note bend must not slide the note held on another device.
   assert.equal(b.send(0xe0,0,96).voices[0].stop,3)
   assert.equal(b.send(0x90,57,90).voices[1].stop,1)
-  assert.equal(pedal.send(0xb0,67,127).voices[0].load,.65)
+  assert.equal(pedal.send(0xb0,67,127).voices[0].load,.65*(.75+.25*90/127))
   pedal.send(0xb0,66,127)
   a.send(0x80,39,0)
   b.send(0x80,57,127)
@@ -113,14 +113,44 @@ test("G3 CC 68 samples a member, zone manager or auxiliary pedal only at attack"
 })
 
 const dir=process.env.CELLO_LIVE_DIR
+test("G3 CC 92 varies the rate on a held stroke, CC 68 takes the next note",()=>{
+  const {input,last}=keyboard("portato")
+  const a=input("keys"),b=input("second"),pedal=input("pedals")
+  b.send(0x90,43,60)
+  b.send(0xb0,92,127)
+  const voice=()=>last().voices[0]
+  a.send(0x91,51,90)
+  assert.equal(voice().articulation,"portato")
+  pedal.send(0xb0,92,1)
+  assert.equal(voice().articulation,"portato")
+  a.send(0x91,53,90)
+  assert.equal(voice().articulation,"tremolo")
+  assert.equal(voice().rate,5)
+  const strike=voice().id
+  a.send(0xb1,92,127)
+  assert.equal(voice().id,strike)
+  assert.equal(voice().rate,13)
+  a.send(0xb1,121,0)
+  assert.equal(voice().rate,5)
+  pedal.send(0xb0,68,127)
+  a.send(0x91,55,90)
+  assert.equal(voice().articulation,"auto")
+  pedal.reset()
+  a.send(0x91,52,90)
+  assert.equal(voice().articulation,"portato")
+  assert.equal(voice().rate,9)
+})
+
 const page={skip:dir?false:"Set CELLO_LIVE_DIR to a built cello/play directory"}
+const guides=JSON.parse(readFileSync(new URL(
+  "../../../data/instruments/descriptions/cello/castelbarco-live.json",import.meta.url),"utf8")).return.gold_guide.stiffness_n_m
 function instrument(kind){
   const assets=dir+"/assets/"
   const bytes=s=>readFileSync(assets+readdirSync(assets).find(n=>!n.startsWith(".") && n.endsWith("-"+s)))
   // Shielded PX0314 substrate in W √s/(m² K), as exported by cello_live.
   return {module:new WebAssembly.Module(bytes("spans.wasm")),card:Uint8Array.from(bytes(kind+".card")).buffer,
     grip:Uint8Array.from(bytes(kind+".grip")).buffer,
-    effusivity:kind==="gold" ? 1711.7506577500517 : undefined}
+    guides:kind==="gold" ? guides : undefined,effusivity:kind==="gold" ? 1711.7506577500517 : undefined}
 }
 // Only supply the browser's block clock and message port. Exercise the
 // actual processor, card, moving hand, feedback loop and 8 force channels.
@@ -200,6 +230,34 @@ test("G1 finger reactions and weight balance the thumb and bearing through a str
   advance(6*48000)
   assert.deepEqual(hand(),initial)
 })
+function checkFundamental(segment,hz){
+  let re=0,im=0,power=0
+  for(const [i,f] of segment.entries()){
+    const phase=2*Math.PI*i*hz/48000
+    re+=f*Math.cos(phase)
+    im+=f*Math.sin(phase)
+    power+=f*f
+  }
+  assert.ok(2*(re*re+im*im)>.1*segment.length*power,hz+" Hz fundamental")
+}
+
+test("G2 MIDI attacks reach the top of the wooden board and both retuned wires",page,()=>{
+  for(const [kind,key,velocity,wire] of [
+    ["wood",69,64,3],["wood",70,127,3],["gold",50,127,1],["gold",52,1,2],["gold",59,64,2],
+  ]){
+    const u=worklet(instrument(kind))
+    const {keys,input,last}=keyboard("auto",[36,43,50,kind==="gold"?52:57])
+    const request=input("keys").send(0x90,key,velocity)
+    assert.equal(request.voices[0].wire,wire)
+    u.send({type:"gesture",frame:0,request})
+    checkFundamental(u.render(48*740)[wire].subarray(48*460),440*2**((key-69)/12))
+    if(key===52){
+      keys.press("open",52,1,3)
+      assert.equal(last().voices[0].wire,3,"the open E is still available")
+    }
+  }
+})
+
 test("G2 the gold upper string speaks both stops of the first slur",page,()=>{
   const unit=worklet(instrument("gold"))
   // The unshielded contact whistled near 10 kHz and 4.5 kHz here.
@@ -211,15 +269,7 @@ test("G2 the gold upper string speaks both stops of the first slur",page,()=>{
   }
   const force=unit.render(48*2180)[3]
   for(const [a,b,hz] of [[1500,1800,311],[2030,2180,233]]){
-    const segment=force.subarray(48*a,48*b)
-    let re=0,im=0,power=0
-    for(const [i,f] of segment.entries()){
-      const phase=2*Math.PI*i*hz/48000
-      re+=f*Math.cos(phase)
-      im+=f*Math.sin(phase)
-      power+=f*f
-    }
-    assert.ok(2*(re*re+im*im)>.1*segment.length*power,hz+" Hz fundamental")
+    checkFundamental(force.subarray(48*a,48*b),hz)
   }
 })
 function sendTap(unit){
@@ -244,6 +294,57 @@ test("G3 détaché reverses at every repeated attack, including near the end of 
       assert.ok(speed*(j%2 ? 1 : -1)>.12,kind+" draw "+j+" at "+speed)
       assert.equal(unit.v.landed(),4)
     }
+  }
+})
+
+test("G3 portato relieves and reloads a moving bow without releasing the stop",page,()=>{
+  for(const kind of ["wood","gold"]){
+    const {v,send,render}=worklet(instrument(kind))
+    const key=keyboard("portato").input("keys")
+    const read=ms=>{
+      render(48*ms)
+      assert.equal(v.landed(),4)
+      const speed=new Float32Array(v.memory.buffer,v.buffer(),1080)[2*135+129]
+      assert.ok(speed<-.01,"the bow keeps moving toward the tip")
+      return new Float32Array(v.memory.buffer,v.limbs(),68)[63]
+    }
+    const strike=()=>send({type:"gesture",frame:0,request:key.send(0x90,53,95)})
+    strike()
+    let before=read(226)
+    for(let i=1;i<4;i++){
+      strike()
+      const trough=read(30),after=read(196)
+      assert.ok(trough>0 && trough<.7*Math.min(before,after),kind+" pulse "+i)
+      before=after
+    }
+  }
+})
+
+test("G3 a held tremolo turns the loaded arm, with no note retriggers",page,()=>{
+  for(const kind of ["wood","gold"]){
+    const {v,send,render}=worklet(instrument(kind))
+    const key=keyboard().input("keys")
+    key.send(0xb0,92,1)
+    send({type:"gesture",frame:0,request:key.send(0x91,53,95)})
+    let last=0
+    const turns=[]
+    const probes=new Float32Array(v.memory.buffer,v.buffer(),1080)
+    for(let ms=0;ms<2100;ms+=5){
+      if(ms===1000)send({type:"gesture",frame:48000,request:key.send(0xb0,92,127)})
+      render(240)
+      if(ms<100)continue
+      assert.equal(v.landed(),4)
+      const speed=probes[129],x=probes[131]
+      assert.ok(x>.085 && x<.525)
+      if(speed*last<0)turns.push(ms)
+      if(speed!==0)last=speed
+    }
+    assert.equal(turns.filter(t=>t<1000).length,4)
+    assert.ok(turns.filter(t=>t>=1000).length>=13)
+    send({type:"gesture",frame:0,request:key.send(0x81,53,127)})
+    render(4800)
+    assert.equal(v.bowed(),0)
+    assert.ok(Math.abs(probes[129])<.001)
   }
 })
 
@@ -290,7 +391,7 @@ test("G3 a staccato held at one tick of expression can still start moving",page,
 })
 
 test("G5 two early taps make two draws and keep their own release times",page,()=>{
-  for(const kind of ["auto","martele","staccato"]){
+  for(const kind of ["auto","martele","staccato","portato","tremolo"]){
     const unit=worklet(instrument("wood")),{send}=keyboard(kind).input("keys")
     const probes=new Float32Array(unit.v.memory.buffer,unit.v.buffer(),8*135)
     for(const [frame,op] of [[0,0x90],[34,0x80],[550,0x90],[715,0x80]])
@@ -298,10 +399,10 @@ test("G5 two early taps make two draws and keep their own release times",page,()
     let n=0
     while(!unit.v.landed() && n<9600){unit.render(1);n++}
     assert.equal(unit.v.landed(),4)
-    const duration=2880+(kind==="martele" ? 1152 : kind==="staccato" ? 432 : 0)
+    const duration=2880+({martele:1152,staccato:432,portato:864}[kind]??0)
     // The retake is requested just after a 12 kHz hand step. The
     // earliest new contact is the next one, four output samples on.
-    for(const [sign,frames] of [[-1,duration],[kind==="staccato" ? -1 : 1,duration+4]]){
+    for(const [sign,frames] of [[-1,duration],[["staccato","portato"].includes(kind) ? -1 : 1,duration+4]]){
       for(let left=frames;left>0;left-=83)unit.render(Math.min(left,83))
       const speed=probes[135*2+129]
       assert.ok(sign*speed>.035,kind+" draw "+sign+" at "+speed)
@@ -326,10 +427,10 @@ test("G5 a released tap lifts exactly 60 ms after the first seated sample",page,
   unit.render(1)
   assert.equal(unit.v.landed(),0)
 })
-test("G5 a tapped stop seats before returning to the held note, on any block clock",page,()=>{
+function compareClocks(events,check){
   const data=instrument("wood"),run=sizes=>{
     const unit=worklet(data)
-    sendTap(unit)
+    events(unit)
     const all=Array.from({length:8},()=>new Float32Array(114000))
     for(let t=0,i=0;t<114000;i++){
       const n=Math.min(sizes[i%sizes.length],114000-t)
@@ -339,9 +440,26 @@ test("G5 a tapped stop seats before returning to the held note, on any block clo
     return all
   }
   const regular=run([128]),odd=run([0,1,83,127,128])
-  assert.ok(regular[1].slice(8500,11000).some(x=>Math.abs(x)>.01))
+  check(regular)
   for(let j=0;j<8;j++)
     assert.equal(regular[j].findIndex((x,i)=>x!==odd[j][i]),-1,"first differing sample on port "+j)
+}
+test("G5 a tapped stop seats before returning to the held note, on any block clock",page,()=>{
+  compareClocks(sendTap,all=>assert.ok(all[1].slice(8500,11000).some(x=>Math.abs(x)>.01)))
+})
+test("G5 changing tremolo rate, sliding and resuming a slur respect the sample clock",page,()=>{
+  compareClocks(unit=>{
+    const a=keyboard().input("tremolo")
+    const event=(frame,...bytes)=>unit.send({type:"gesture",frame,request:a.send(...bytes)})
+    event(3,0xb0,92,30)
+    event(41,0x91,53,98)
+    event(12253,0xb0,92,127)
+    event(18007,0xe1,16,64)
+    event(36052,0x91,55,97)
+    event(53889,0xb0,68,127)
+    event(54291,0x91,54,95)
+    event(96083,0xb0,123,0)
+  },out=>assert.ok(out[2].slice(76000,90000).some(x=>Math.abs(x)>.01)))
 })
 test("G3 a controller disconnect cancels only its own pending tap",page,()=>{
   const {input,last}=keyboard(),a=input("a"),b=input("b")
@@ -390,13 +508,15 @@ test("G5 the worklet sends a held note and zero breath directly to the physical 
   const v=new WebAssembly.Instance(data.module).exports
   new Uint8Array(v.memory.buffer,v.card(),data.card.byteLength).set(new Uint8Array(data.card))
   assert.ok(v.init(data.card.byteLength))
+  assert.ok(v.twist_cycles())
   v.musician(1)
   new Uint8Array(v.memory.buffer,v.card(),data.grip.byteLength).set(new Uint8Array(data.grip))
   assert.ok(v.grasp(data.grip.byteLength,0))
   v.pad_twist(true)
   v.melody(0,3,false,false)
   assert.ok(v.station(.059))
-  assert.ok(v.draw(.4*(.4+.8*95/127),.35,1))
+  assert.ok(v.draw(.4*(.2+.8*95/127),.35,1))
+  assert.ok(v.bearing(0,.75+.25*95/127))
   const force=new Float32Array(v.memory.buffer,v.buffer(),8*135)
   for(let t=0;t<24000;){
     if(t===7777)assert.ok(v.draw(0,.35,1))

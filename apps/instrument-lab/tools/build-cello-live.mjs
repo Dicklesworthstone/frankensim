@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { shareTags } from "../cloudflare/studios.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const description = JSON.parse(readFileSync(resolve(root,"../../data/instruments/descriptions/cello/castelbarco-live.json"),"utf8"));
 const [out, binary, cards] = process.argv.slice(2);
 if (!out || !binary || !cards) throw Error("Expected output directory, WASM module and coefficient directory");
 const files = new Map();
@@ -25,9 +26,11 @@ function instrument(kind) {
   const v = new WebAssembly.Instance(module).exports;
   if (card.length>v.capacity()) throw Error("Card exceeds WASM capacity");
   new Uint8Array(v.memory.buffer,v.card(),card.length).set(card);
-  const admitted=kind==="gold" ? data.effusivity>0 && v.init_coated(card.length,data.effusivity)
+  if(kind==="gold") data.guides=description.return.gold_guide.stiffness_n_m;
+  const admitted=kind==="gold" ? data.effusivity>0 && data.guides.length===4 &&
+                                  v.init_rolling(card.length,data.effusivity,...data.guides)
                               : data.effusivity===undefined && v.init(card.length);
-  if (!admitted || data.rate!==48000 || room.length!==2*8*data.samples*4 ||
+  if (!admitted || !v.twist_cycles() || data.rate!==48000 || room.length!==2*8*data.samples*4 ||
       card.length!==(90+10*data.modes)*8 || !(data.scalePa>0))
     throw Error("Incompatible "+kind+" mechanical card or receiver");
   v.musician(1);

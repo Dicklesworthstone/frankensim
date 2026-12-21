@@ -11,8 +11,8 @@
   },
   "midi": {
     "calibration": "All mappings below are uncalibrated player requests. No controller modifies receiver samples.",
-    "note": "Choose an open string or a stop up to 13 semitones from the nut. The highest available open string is preferred.",
-    "velocity": "Scale the requested draw by 0.4 to 1.2, saturating at 0.60 m/s. The initial request is 0.40 m/s.",
+    "note": "Choose an open string or a stop up to 13 semitones from the nut. Prefer the highest available string. On the retuned metal instrument take D3 on G and climb D through C4 to keep a pad on the upper wires up to the heel. Prefer a free string in chords. The score and fingerboard override these choices.",
+    "velocity": "For u = velocity divided by 127, multiply the requested speed by 0.2 + 0.8u and the bearing effort by 0.75 + 0.25u. At the default setting the fastest request is 0.40 m/s.",
     "release_velocity": "Delay finger lift from 24 to 0 ms after key release.",
     "pitch_bend": "Move the stop continuously. Follow RPN 0 and MPE zones (RPN 6). Change strings beyond reach.",
     "pressure": "Polyphonic or channel pressure adds up to 50 percent bearing effort on the selected string.",
@@ -23,11 +23,21 @@
     "CC66": "Hold only keys down on the rising edge.",
     "CC67": "Reduce bearing effort by up to 35 percent.",
     "CC68": "At note-on, values from 64 select the connected draw in Solo. Overlap different pitches to keep moving. Sample the member, zone manager and auxiliary pedalboard. Releasing the switch restores the panel selection for the next attack.",
+    "CC92": "On note-on, 1 through 127 select tremolo at 5 through 13 individual strokes per second. Rate changes preserve the active phase. Zero restores the panel rate and the next note follows its stroke choice. CC 68 takes priority. The largest value on the member, zone manager and auxiliary pedalboards applies.",
     "combination": "One bow averages simultaneous draw, station and vibrato requests. Each string retains its own relative load, bounded between 0.5 and 1.5."
   },
   "return": {
     "assumption": "One cycle of tension loss per return plus the recital finger loss at a stop. The three-point smoothing weight is borrowed from the live violin in place of distributed air and bending losses.",
-    "spreading": 0.13
+    "spreading": 0.13,
+    "torsion": "Assume the given twist Q holds across frequencies. Resolve loss per cycle on the long path to the nut or finger. The short leg uses the open torsional fundamental. The wound and synthetic strings retain their clamped supports.",
+    "gold_guide": {
+      "assumption": "Solid wire rolls in a circular groove. Assume a groove radius 1.25 times the wire radius. Normal force is tension times the norm of the sum of unit vectors from the notch toward the nut and toward the tail slot. Linear lateral stiffness is that force divided by the radial clearance. Tail slots follow the 3D assembly at 0.68 of notch x and 0.073 - 6 x squared metres in height. Fixed rotation at the tail. No local slip, sleeve rotation or groove wear.",
+      "stiffness_n_m": [531723.96394038, 964979.39915454, 1477007.12016104, 1511173.67974696]
+    }
+  },
+  "articulation": {
+    "portato": "A group continues in one direction while there is room for 160 ms of nominal travel. Check the speed to 16% and the load request to 55%, then build again after 18 ms. The arm travels through unloaded shifts.",
+    "tremolo": "Brake and build over three nominal arm response times each side of each change. Repeated short draws alternate under one held finger. A change of pitch can carry the arm phase. The applied grip, speed and reversal times depend on the loaded hand."
   },
   "receiver": {
     "assumption": "Two of the recital cardioids, one metre away at -45 and +45 degrees. Fixed conversion to digital amplitude for both materials.",
