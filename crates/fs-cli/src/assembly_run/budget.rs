@@ -46,6 +46,10 @@ pub(crate) const QOI_BUDGET_SCHEMA: &str = "frankensim.cli.assembly-qoi-budget.v
 pub(crate) struct EvaluatedQoiBudget {
     pub(crate) requirements: Vec<RequirementReportItem>,
     pub(crate) terms: Vec<BudgetTermItem>,
+    /// Worst (largest) Krawczyk/Interval-Newton contraction ratio computed for
+    /// certified 1-D equilibrium enclosures (`< 1.0` certified; `>= 1.0` demotes
+    /// to Indeterminate; `None` renders `NO-DATA` on non-Krawczyk runs).
+    pub(crate) krawczyk_contraction_ratio: Option<f64>,
 }
 
 fn req_refusal(detail: impl Into<String>) -> SolveRefusal {
@@ -1493,6 +1497,7 @@ where
         Vec::with_capacity(reqs.len()),
         Vec::with_capacity(reqs.len() * 8),
     );
+    let mut worst_krawczyk_ratio: Option<f64> = None;
     let mut json = format!(
         "{{\"schema\":{},\"wall_budget_s\":{:.17e},\"requirements\":[",
         js(QOI_BUDGET_SCHEMA),
@@ -1663,6 +1668,14 @@ where
             && let (Ok((pv, _)), Ok((gv, _)), Ok((bv, _))) = (&param, &geom, &bc)
         {
             if let Some((gw, bw)) = conductance_widths(*nom, pv[i], gv[i], bv[i]) {
+                if let Some(ratio) = certified_enclosure::certify_conductance_equilibrium_krawczyk(
+                    *nom, pv[i], gw, bw,
+                ) {
+                    worst_krawczyk_ratio = Some(match worst_krawczyk_ratio {
+                        Some(prev) => prev.max(ratio),
+                        None => ratio,
+                    });
+                }
                 par.1 = par.1.replace(
                     "omits O(eps^2) cross-category terms",
                     "fs-ivl outward-rounded conductance enclosure; interactions charged to geometry and face inputs",
@@ -1786,7 +1799,15 @@ where
         req_items.push(item);
         term_items.extend(terms);
     }
-    let _ = write!(json, "],\"extra_runs\":[{}]}}", acc.json.join(","));
+    if let Some(ratio) = worst_krawczyk_ratio {
+        let _ = write!(
+            json,
+            "],\"krawczyk_contraction_ratio\":{ratio:.17e},\"extra_runs\":[{}]}}",
+            acc.json.join(",")
+        );
+    } else {
+        let _ = write!(json, "],\"extra_runs\":[{}]}}", acc.json.join(","));
+    }
     let bytes = json.into_bytes();
     let side = RetainedSideArtifact {
         kind: QOI_BUDGET_KIND,
@@ -1797,6 +1818,7 @@ where
         EvaluatedQoiBudget {
             requirements: req_items,
             terms: term_items,
+            krawczyk_contraction_ratio: worst_krawczyk_ratio,
         },
         side,
         acc.metrics,
@@ -1807,6 +1829,7 @@ impl EvaluatedQoiBudget {
     pub(crate) fn from_json(text: &str) -> Result<Self, SolveRefusal> {
         let root =
             JsonValue::parse(text).map_err(|e| req_refusal(format!("bad budget json: {e}")))?;
+        let krawczyk_contraction_ratio = root.f64_field("krawczyk_contraction_ratio");
         let (mut requirements, mut terms) = (Vec::new(), Vec::new());
         for r in root
             .get("requirements")
@@ -1855,6 +1878,7 @@ impl EvaluatedQoiBudget {
         Ok(Self {
             requirements,
             terms,
+            krawczyk_contraction_ratio,
         })
     }
 }

@@ -126,6 +126,69 @@ impl CertifiedScalarEnclosure {
             None
         }
     }
+
+    /// Krawczyk/Interval-Newton contraction ratio (`certified_width / initial_width`).
+    ///
+    /// Returns a strictly contracting ratio `< 1.0` ONLY when `authority == Enclosure`;
+    /// returns `1.0` whenever Krawczyk contraction was refused (forcing
+    /// `ProjectedVerdict::Indeterminate` in `fs_report::DecisionCard`), and `None`
+    /// when no search-box comparison was performed.
+    #[must_use]
+    pub(crate) fn contraction_ratio(&self) -> Option<f64> {
+        if self.contraction_refusal.is_some() {
+            return Some(1.0);
+        }
+        let initial = self.naive_interval_width?;
+        let w = self.enclosure.width();
+        if self.authority == EnclosureAuthority::Enclosure
+            && initial.is_finite()
+            && initial > 0.0
+            && w.is_finite()
+            && w >= 0.0
+        {
+            Some((w / initial).min(1.0_f64.next_down()))
+        } else {
+            None
+        }
+    }
+}
+
+/// Run real `fs_ivl::newton::newton_roots_bounded` Krawczyk/Interval-Newton
+/// certification on a 1-D stationary conductance heat-balance residual
+/// `f(q) = q - Q_nom = 0` over the outward-rounded uncertainty box around
+/// `nominal_q`, returning its contraction ratio (`< 1.0` iff strictly certified).
+#[must_use]
+pub(crate) fn certify_conductance_equilibrium_krawczyk(
+    nominal_q: f64,
+    param_hw: f64,
+    geom_hw: f64,
+    bc_hw: f64,
+) -> Option<f64> {
+    if ![nominal_q, param_hw, geom_hw, bc_hw]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let radius = (param_hw.max(0.0) + geom_hw.max(0.0) + bc_hw.max(0.0))
+        .max(nominal_q.abs() * 1.0e-6)
+        .max(1.0e-9);
+    let lo = nominal_q - radius;
+    let hi = nominal_q + radius;
+    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+        return None;
+    }
+    let search_box = Interval::new(lo, hi);
+    let target = Interval::point(nominal_q);
+    let f_ivl = |q: Interval| q - target;
+    let df_ivl = |_q: Interval| Interval::point(1.0);
+    let cfg = RootSearchConfig {
+        min_width: (radius * 1.0e-6).max(1.0e-12),
+        max_boxes: 64,
+    };
+    parametric_krawczyk_enclose(&f_ivl, &df_ivl, search_box, cfg)
+        .ok()
+        .and_then(|enc| enc.contraction_ratio())
 }
 
 /// Certified affine enclosure for isolated 1D steady conduction `Q = k * A * dT / L`

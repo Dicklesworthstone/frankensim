@@ -10,6 +10,7 @@
 mod acnet_command;
 mod assembly_run;
 mod assimilate_command;
+pub mod blind_validation;
 mod cards;
 mod chiller_map;
 mod cht_command;
@@ -58,6 +59,7 @@ mod material_state_input;
 mod moist_air;
 mod network_command;
 mod package;
+pub mod partition_ledger;
 pub mod preflight_budget;
 pub mod preflight_cli;
 mod report;

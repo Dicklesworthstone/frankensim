@@ -163,10 +163,12 @@ pub(crate) fn render_explain_decision_card(
     let mut dominant_uncertainties: Vec<(String, f64)> = Vec::new();
     let mut has_unmeasured = false;
     let mut voi_action: Option<String> = None;
+    let mut krawczyk_contraction_ratio: Option<f64> = None;
 
     if let Some(raw_qb) = &exp.qoi_budget_json
         && let Ok(qb) = EvaluatedQoiBudget::from_json(raw_qb)
     {
+        krawczyk_contraction_ratio = qb.krawczyk_contraction_ratio;
         if let Some(req) = qb
             .requirements
             .iter()
@@ -242,7 +244,7 @@ pub(crate) fn render_explain_decision_card(
         no_claim: "Assembly explain card projects retained ledger artifacts only; unmeasured uncertainty terms render NO-DATA and never upgrade authority.".into(),
         why_provenance_sets,
         ldfi_cutsets,
-        krawczyk_contraction_ratio: None,
+        krawczyk_contraction_ratio,
         mondrian_coverage: None,
         ville_e_value: None,
         false_acceptance_count: None,
@@ -1034,6 +1036,7 @@ mod tests {
                 make_term("model-form", "negligible", Some(0.0)),
                 make_term("measurement", "negligible", Some(0.0)),
             ],
+            krawczyk_contraction_ratio: None,
         };
         let num_rec = recommend_voi_refinement_action(&num_qb, &req)
             .expect("indeterminate numerical budget recommends VOI action");
@@ -1055,6 +1058,7 @@ mod tests {
                 make_term("model-form", "negligible", Some(0.0)),
                 make_term("measurement", "negligible", Some(0.0)),
             ],
+            krawczyk_contraction_ratio: None,
         };
         let phys_rec = recommend_voi_refinement_action(&phys_qb, &req)
             .expect("unstated physical budget emits irreducible certificate");
@@ -1219,5 +1223,65 @@ mod tests {
         assert!(empty_out.stdout.contains("\"false_acceptance_count\":\"NO-DATA\""));
         assert!(empty_out.stdout.contains("\"mondrian_coverage\":\"NO-DATA\""));
         assert!(empty_out.stdout.contains("\"ville_e_value\":\"NO-DATA\""));
+    }
+
+    #[test]
+    fn krawczyk_contraction_ratio_roundtrips_budget_json_and_gates_decision_card() {
+        use crate::assembly_run::certified_enclosure::certify_conductance_equilibrium_krawczyk;
+        use fs_report::ProjectedVerdict;
+
+        let ratio = certify_conductance_equilibrium_krawczyk(250.0, 2.5, 1.0, 0.5)
+            .expect("1-D conductance equilibrium must certify via fs-ivl::newton");
+        assert!(
+            ratio >= 0.0 && ratio < 1.0,
+            "certified contraction ratio must lie in [0, 1), got {ratio}"
+        );
+
+        let raw_contracting = format!(
+            "{{\"schema\":\"frankensim.cli.assembly-qoi-budget.v1\",\"requirements\":[],\"krawczyk_contraction_ratio\":{ratio:.17e},\"extra_runs\":[]}}"
+        );
+        let parsed = EvaluatedQoiBudget::from_json(&raw_contracting).expect("parse budget");
+        assert_eq!(parsed.krawczyk_contraction_ratio, Some(ratio));
+
+        let card_ok = DecisionCard::new(DecisionCardWitness {
+            title: "Krawczyk Certified Test".into(),
+            subject: "cond-1d".into(),
+            requires_certified: false,
+            nominal_margin: Some(10.0),
+            margin_unit: "W".into(),
+            authority_color: ColorRank::Verified,
+            claim_id: None,
+            evidence_id: None,
+            policy_id: None,
+            trace_id: None,
+            dominant_uncertainties: Vec::new(),
+            recommended_action: None,
+            no_claim: "test".into(),
+            why_provenance_sets: Vec::new(),
+            ldfi_cutsets: Vec::new(),
+            krawczyk_contraction_ratio: parsed.krawczyk_contraction_ratio,
+            mondrian_coverage: None,
+            ville_e_value: None,
+            false_acceptance_count: None,
+            dro_cvar_upper_bound: None,
+            sos_barrier_margin: None,
+            package_merkle_root: None,
+            offline_checker_cmd: None,
+            hdd_reproducer_cmd: None,
+            demo_id: None,
+        });
+        assert_eq!(card_ok.project_verdict(), ProjectedVerdict::Compliant);
+        let json_ok = card_ok.render_json(ExplainLevel::Level2MathWitness);
+        assert!(
+            json_ok.contains("\"krawczyk_ratio\":\"")
+                && !json_ok.contains("\"krawczyk_ratio\":\"NO-DATA\""),
+            "live Krawczyk contraction ratio must populate L2 JSON: {json_ok}"
+        );
+
+        // Non-contracting Krawczyk witness (r >= 1.0) MUST demote to INDETERMINATE.
+        let mut w_bad = card_ok.witness;
+        w_bad.krawczyk_contraction_ratio = Some(1.0);
+        let card_bad = DecisionCard::new(w_bad);
+        assert_eq!(card_bad.project_verdict(), ProjectedVerdict::Indeterminate);
     }
 }

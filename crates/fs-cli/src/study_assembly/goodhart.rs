@@ -638,6 +638,7 @@ mod tests {
                     owner: "fs-vvreg".to_owned(),
                 },
             ],
+            krawczyk_contraction_ratio: None,
         }
     }
 
