@@ -15,6 +15,12 @@
     "land": "E♭5",
     "support": "A♭5"
   },
+  "ornaments": {
+    "calibration": "UNCALIBRATED. Player timing in units of 128/48000 s. Selected by listening to isolated gestures and checking that the finger returns and the note holds its register on the simulated tubes.",
+    "cran": "On D5 and D6 use R1, R2 and R3 at 0, 22 and 53 for 8, 8 and 9 units. Leave the register vent as played. Single cuts use R2 and R3.",
+    "roll": "Cut for 10 units, then strike the nearest open hole at 36 for 9. Use 7 for the A cut and 5 for the partial lift on the top fork. On open C sharp strike L2 then L1.",
+    "source": "https://learntinwhistle.com/lessons/tin-whistle-crans/ and https://greylarsen.com/wp-content/uploads/2013/10/GTW-Chapter-1-Excerpt.pdf"
+  },
   "roll": {
     "calibration": "UNCALIBRATED. Extensor fractions chosen from a simulated sweep of the fingertip over the rim. Take up free travel early, then shade gradually. On the vented D, cover the register vent as the breath changes to the closed D effort before lifting the foot finger. There is no upward roll past the highest D.",
     "takeUp": 0.2,
@@ -54,7 +60,7 @@
     "release": "Relaxation from 5 to 1 blocks. A zero-velocity press releases.",
     "pressure": "Up to 9% extra effort per channel. Key pressure overrides member pressure.",
     "bend": "RPN 0 sensitivity. A two-semitone wheel excursion gives tanh(1) of the roll gesture and the same fraction of a 9% effort change.",
-    "cc1": "Lift the next covered finger or strike an open one on crossing halfway.",
+    "cc1": "Cross halfway from below to play the selected gesture once. Choose either single finger stroke, the combined figure for the held grip or a tongue repetition.",
     "cc2": "Scale the breath between zero and full support. The last breath strip across inputs leads.",
     "cc11": "Expression eases pressure by up to 20% and tapers to silence below one eighth.",
     "cc64": "Sustain above half travel, otherwise slow the release in proportion to pedal depth.",

@@ -2,7 +2,7 @@ import processor from "./playable.worklet.js?raw";
 import {fullScalePa,instrument} from "./take.ts";
 import type {book} from "./studyArchive.ts";
 import liveDevice from "../coveredDuct.wasm?url";
-import {liveGrip,liveCard} from "./liveFingers.ts";
+import {liveGrip,liveCard,ornament} from "./liveFingers.ts";
 import {present} from "./workshop.ts";
 import {paper,pitch,mint,trace} from "./observatory.ts";
 import type {stage} from "./recitalStage.ts";
@@ -73,6 +73,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   let sounding:Key|undefined;
   let keys:ReturnType<typeof instrument>["keys"]=[];
   const connect=get("live-connect") as HTMLButtonElement,layout=get("live-layout");
+  const wheel=get("live-wheel") as HTMLSelectElement;
   const audio=get("live-audio"),devices=get("live-midi");
   const hint="Hold a key or touch a note. Try A S D F G F D S.";
   let midi:ReturnType<typeof listenToMidi>|undefined,air:number|undefined;
@@ -179,11 +180,27 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     if(!current)return;
     send("breath",controls(current));
   }
+  function techniques(key?:HTMLButtonElement){
+    const shape=key?ornament(keys[Number(key.dataset.index)]!.name):"roll";
+    const labels=shape==="cran"?
+      [["Cut","Lift the right middle finger"],["Foot","Lift the right ring finger"],["Cran","Three cuts on the same breath"]]:
+      shape==="pats"?
+      [["Pat","Strike with the left middle finger"],["Tap","Strike with the left index finger"],["Double","Play both strikes"]]:
+      [shape==="flick"?["Flick","Partly lift the left ring finger"]:["Cut","Lift a finger and land it again"],
+        ["Tap","Strike a hole with a fingertip"],["Roll","Cut, return to the note, then tap"]];
+    ["live-cut","live-tap","live-ornament"].forEach((id,i)=>{
+      const button=get(id),[name,title]=labels[i]!;
+      if(button.title===title)return;
+      button.title=title!;
+      button.querySelector("span")!.textContent=wheel.options[i]!.textContent=name!;
+    });
+  }
   function change(pressed=false,release?:number){
     const current=selected(),key=current?.key;
     if(current===sounding){effort();return;}
     const repeated=key&&sounding?.key?.dataset.index===key.dataset.index;
     sounding=current;
+    techniques(key);
     for(const b of shortcuts.values())b.setAttribute("aria-pressed",String(b===key));
     if(current&&key){
       // A previous key uncovered by a release is joined on the same
@@ -260,6 +277,9 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>hold(String(e.pointerId));
   window.addEventListener("keydown",e=>{
     if(!active()||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey)return;
+    // Keep native selection and keyboard focus. A wheel assignment
+    // shouldn't swallow the next note or ornament on the typing keys.
+    if(e.target===wheel&&!/^(Key|Digit)/.test(e.code)&&!(e.code==="Space"&&held.size))return;
     if(e.code==="Enter"||e.code==="NumpadEnter"||e.code==="Space"){
       const pad=(e.target as HTMLElement)?.closest<HTMLButtonElement>("#live-keys button");
       if(pad||held.has(e.code)){
@@ -369,7 +389,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
           change(pressed,release);
         },
         breath:value=>{air=value;describe();effort();},
-        cut:()=>send("cut")
+        wheel:()=>wheel.value==="tongue"?tongue():send(wheel.value)
       });
       connect.disabled=true;
       midi=listenToMidi((id,name)=>{

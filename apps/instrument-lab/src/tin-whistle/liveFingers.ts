@@ -43,20 +43,29 @@ export function fingerStroke(key:{name:string;mask:number},roll:number){
   return fingers;
 }
 
+// The upper register vent on D is part of its grip. Keep it open
+// through the same three bottom-hand lifts as on the low tonic.
+export function ornament(name:string){
+  if(name==="D5"||name===range.vented||name===range.closed)return "cran";
+  if(name==="C♯6"||name==="C♯7")return "pats";
+  return name===range.highest?"flick":"roll";
+}
+
 // Use the closed fingering's effort as the ceiling throughout this
 // slide. The ratio changes with the vent, without another attack.
 export function liveGrip(keys:{name:string;mask:number;pressurePa:number}[],index:number,roll:number,effort:number,velocity=.5){
   const key=keys[index]!,strokes=fingerStroke(key,roll);
-  if(key.name===chart.entrance.land&&roll===0)return {strokes,value:effort,land:true};
+  const grip={strokes,ornament:ornament(key.name)};
+  if(key.name===chart.entrance.land&&roll===0)return {...grip,value:effort,land:true};
   if(key.name===chart.entrance.support&&velocity<.5){
     // A ratio preserves expression, breath and a fully closed strip.
     // Only an entrance from rest uses this extra effort.
     const strength=1+(2*velocity-1)*(1-chart.midi.velocity.gentle);
-    return {strokes,value:effort,support:1/strength-1};
+    return {...grip,value:effort,support:1/strength-1};
   }
-  if(key.name!==range.vented)return {strokes,value:effort};
+  if(key.name!==range.vented)return {...grip,value:effort};
   const drive=keys.findIndex(k=>k.name===range.closed);
   if(drive<0)throw Error("Missing closed overblow");
   const ratio=key.pressurePa/keys[drive]!.pressurePa;
-  return {strokes,drive,value:effort*(1-(1-ratio)*strokes[5]!)};
+  return {...grip,drive,value:effort*(1-(1-ratio)*strokes[5]!)};
 }

@@ -53,6 +53,9 @@
 #live .live-line button {height:30px;font-size:12px;padding:0 10px}
 #live-connect,#live-audio {background:#16423e;border-color:#478c7d;color:#abf6de}
 #midi-line {border-top:1px solid var(--line);padding-top:6px;margin-top:4px}
+#live-layout[hidden]+#wheel-map {display:none}
+#wheel-map {display:flex;align-items:center;gap:5px;font:12px var(--mono);color:var(--gold)}
+#live-wheel {height:30px;padding:0 5px;width:84px;font-size:13px;color:var(--mint)}
 #live-guide {margin-top:10px;color:#bdcecf}
 #live-guide summary {color:#f6e5c8;font-size:12px}
 #live-range {font:11px var(--mono);color:var(--muted);margin-left:10px}
@@ -74,6 +77,9 @@
   #live-controls kbd {font-size:10px}
 }
 @media(max-width:760px){
+  #midi-line {flex-wrap:wrap}
+  #midi-line:has(#live-layout:not([hidden])) .player-note {order:1;flex-basis:100%}
+  #wheel-map {margin-left:auto}
   #live-keys>div {gap:3px}
   #live-keys button {font-size:14px;border-radius:6px}
   #live-meter {gap:8px;font-size:11px}

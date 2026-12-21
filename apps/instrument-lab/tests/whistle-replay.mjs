@@ -88,7 +88,8 @@ for(const [key,b] of Object.entries(records)){
       assert.ok(Math.max(...sounding(second,157))<.1&&Math.max(...sounding(third,157))>.9);
       assert.ok(Math.max(...sounding(third,156))<.1,"The middle finger must stay down for the cut");
     }
-    for(const bar of [50,58]){
+    assert.equal(touched(at(21,0)),false,key+" slur into B");
+    for(const bar of [26,50,58]){
       const a=at(bar,3);
       assert.equal(a.name,"A6");
       assert.ok(touched(a)&&Math.min(...sounding(a,0))===0,key+" separate A in "+bar);
@@ -156,7 +157,8 @@ for(const [key,b] of Object.entries(records)){
         assert.notEqual(a.detail[index],c.detail[index]);
       }
       if(b.body==="concert"){
-        const times=bar===26?[8,19,40,79]:key==="concert"?[4,16,37,76]:[4,16,36,76];
+        const brass=key==="concert";
+        const times=bar===26?[8,19,40,brass?78:80]:[4,16,37,brass?78:79];
         assert.deepEqual(marks.map(m=>m.elapsed),times);
       }
       const mid=(a.release-3)*16*poseWidth;
@@ -169,16 +171,17 @@ for(const [key,b] of Object.entries(records)){
         for(let h=152;h<158;h++)assert.equal(c.rows[i*16*166+h],a.rows[i*16*166+h]);
       }
       // The extended closure suppresses the A lead-in. At 10.7 ms
-      // the local period already differs, then both settle on upper B.
+      // the local period already differs. The first answer settles on
+      // a forked C, the second on B.
       const early={
-        concert:[[1988,2282],[1993,2265]],
-        clare:[[1888,2156],[1885,2141]],
-        cool:[[1949,2246],[1951,2232]],
+        concert:[[1995,2283],[1989,key==="concert"?2261:2265]],
+        clare:[[1866,2174],[1908,2160]],
+        cool:[[1943,2229],[1950,2206]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];
         assert.ok(Math.abs(hz-early[i])<3,key+" onset "+bar);
-        assert.ok(t.frequencies[t.release+40]>1950,key+" recovered upper B");
+        assert.ok(t.frequencies[t.release+40]>1950,key+" recovered upper register");
       }
       assert.ok(Math.abs(c.frequencies[c.release+40]-a.frequencies[a.release+40])<10,key+" recovery");
       assert.throws(()=>trial(g,true,packets.slice(1),note),/Incomplete/);

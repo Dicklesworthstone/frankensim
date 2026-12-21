@@ -43,7 +43,7 @@ type Sink={
   outside:(device:string,note:number)=>void;
   change:(pressed:boolean,release?:number)=>void;
   breath:(value?:number)=>void;
-  cut:()=>void;
+  wheel:()=>void;
 };
 
 // One key stack for every input, including pointers and typing. A MIDI
@@ -60,7 +60,7 @@ export function controller(held:Map<string,Held>,eb:boolean,sink:Sink){
     changed(_attack,release,_cancel,_time,pressed){
       const current=Array.from(held.values()).at(-1);
       const value=current?.read?.().modulation??0;
-      if(current===previous&&wheel<.5&&value>=.5)sink.cut();
+      if(current===previous&&wheel<.5&&value>=.5)sink.wheel();
       previous=current;
       wheel=value;
       sink.change(!!pressed,release);

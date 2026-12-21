@@ -26,7 +26,7 @@ const runs=[
 // the quick second F♯ to draw breath. Keep the extra flick in bar 52.
 // Bar, flick, E F♯ G F♯ A offsets, length of the second F♯.
 const bridges=[
-  [20,5,2,4,10,-6,8,22],[28,8,11,10,10,-11,11,26],
+  [20,5,2,4,10,-6,8,30],[28,8,11,10,10,-11,11,26],
   [52,-1,0,0,1,-1,-1,22],[60,4,2,3,10,-7,11,24],
 ] as const;
 
@@ -123,6 +123,8 @@ function breathe(notes:Note[],c:Command[],scale:number){
 // is still moving. Only the tissue solve knows when an opening seals.
 export function perform(notes:Note[],scale:number):Command[]{
   phrase(notes);
+  // Carry the high A a little farther before drawing breath for the fork.
+  at(26,3).end+=6;
   const c=playLine(notes,scale,true);
   breathe(notes,c,scale);
   function at(bar:number,beat=0){
@@ -168,17 +170,18 @@ export function perform(notes:Note[],scale:number):Command[]{
   for(const [b,push,lead] of [[17,.34,4],[25,.18,1],[49,.24,3],[57,.30,3]] as const){
     const s=at(b,5).start;
     for(let i=s-6-lead;i<s-4;i++)c[i]!.mask=c[i+lead]!.mask;
+    if(b===57)grip(s-12,s-7,32);
     for(let j=-3;j<38;j++)c[s+j]!.pa*=1+push*Math.min(1,(j+3)/10,(38-j)/22);
   }
   for(const [b,width] of [[18,16],[25,16],[26,17],[33,15],[50,18],[58,16]] as const){
     const s=at(b).start;
     tongue(s-width,s-4);
   }
-  // On the repeat, separate the A from the long roll on G. The light
-  // gesture on the first circuit barely touches the palate here.
-  for(const [b,release] of [[50,5],[58,4]] as const){
+  // Separate the high A from the long roll on G. Let the blade
+  // start a fraction earlier before the short ascent to C.
+  for(const [b,release] of [[26,5],[50,5],[58,4]] as const){
     const a=at(b,3);
-    tongue(a.start-16,a.start-release);
+    tongue(a.start-(b===26?17:16),a.start-release);
     tongue(a.start-release,a.start,0);
     a.gesture="tongue";
   }
@@ -221,6 +224,14 @@ export function perform(notes:Note[],scale:number):Command[]{
   }
   for(const [b] of runs){
     const first=at(b),a=at(b,1),g=at(b,2),turn=at(b,2.625),last=at(b,3);
+    if(b===21){
+      // Let the A run over the bar line. Keep the middle finger down
+      // until the last instant of the slur up to B.
+      const s=first.start;
+      tongue(s-1,s+3,0);
+      grip(s-5,s-1,15);
+      first.gesture="slur";
+    }
     if(b!==27&&b!==59){
       // Three separately spoken notes. Allow a lighter blade on the
       // first A and in the descending answers. After the two decorated
@@ -228,7 +239,7 @@ export function perform(notes:Note[],scale:number):Command[]{
       tongue(a.start-24,a.start,0);
       if(b===19||b===53)tongue(a.start-(b===19?10:9),a.start-4);
       else tongue(a.start-(b===51?17:14),a.start-3);
-      if(b===53||b===61){
+      if(b===21||b===53||b===61){
         tongue(g.start-14,g.start,0);
         tongue(g.start-8,g.start-4);
       }else tongue(g.start-14,g.start-3);

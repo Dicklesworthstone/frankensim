@@ -15,7 +15,7 @@ function setup(){
       if(pressed)legato.push(!!Array.from(held.values()).at(-1)?.read?.().legato);
       if(velocity!==undefined)released.push(velocity);
     },
-    breath(value){air=value;},cut(){cuts++;},
+    breath(value){air=value;},wheel(){cuts++;},
   });
   function attach(port:string){
     const input=ports(port,port);

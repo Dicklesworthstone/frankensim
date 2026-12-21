@@ -54,7 +54,8 @@ class WhistlePlayer extends AudioWorkletProcessor {
     this.rise = this.fall = this.rate(3);
     this.catchRequested = this.releasing = this.accent = false;
     this.minimum = this.lead = this.aim = this.age = this.tail = 0;
-    this.tongue = this.cut = this.tap = this.roll = 0;
+    this.ornament = "roll";
+    this.tongue = this.cut = this.tap = this.roll = this.cran = 0;
     this.ended = false;
     this.port.onmessage = ({data}) => {
       if (!data || typeof data.type !== "string") return;
@@ -65,7 +66,7 @@ class WhistlePlayer extends AudioWorkletProcessor {
         // A lost note-off must never strand the player. Keep the release
         // in the solver, including the outgoing waves in the pipe.
         this.pending.length = 0;
-        this.minimum = this.cut = this.tap = this.roll = this.tongue = this.inhale = 0;
+        this.minimum = this.cut = this.tap = this.roll = this.cran = this.tongue = this.inhale = 0;
         this.catchRequested = false;
         this.releasing = !!this.aim;
         this.fall = this.rate(2);
@@ -116,13 +117,18 @@ class WhistlePlayer extends AudioWorkletProcessor {
     } else if (t === "tongue" && this.aim) {
       this.syllable(data.attack);
     } else if ((t === "cut" || t === "tap" || t === "roll") && this.aim) {
-      this.cut = t === "tap" ? 0 : 10*q;
+      this.cran = t === "roll" && this.ornament === "cran" ? 62*q : 0;
+      // On the forked top note a full lift can lose the register.
+      // End this flick as the pad starts to clear the rim.
+      const width = this.ornament === "flick" ? 5 : this.mask === 15 ? 7 : 10;
+      this.cut = this.cran || t === "tap" ? 0 : width*q;
       this.tap = t === "tap" ? 9*q : 0;
-      this.roll = t === "roll" ? 36*q : 0;
+      this.roll = !this.cran && t === "roll" ? 36*q : 0;
     } else if (t === "on") {
       const previous = this.rest >= restFrames || (this.releasing && data.attack !== "link") ? 0 : this.aim;
       const tied = data.attack === "link" && previous && data.index === this.index;
       this.index = data.index;
+      this.ornament = data.ornament ?? "roll";
       this.mask = this.keys[data.index].mask;
       this.rise = this.rate(4-2*velocity);
       this.aim = this.keys[data.drive ?? data.index].pa;
@@ -140,7 +146,7 @@ class WhistlePlayer extends AudioWorkletProcessor {
   prepare(previous,attack) {
     if (this.breath) this.rest = this.inhale = 0;
     this.catchRequested = this.releasing = false;
-    this.age = this.cut = this.tap = this.roll = 0;
+    this.age = this.cut = this.tap = this.roll = this.cran = 0;
     const separate = !previous || attack === "tongue" || attack === "soft";
     const high = this.aim >= 1000;
     const leap = this.player && previous && 2*previous < this.aim;
@@ -186,7 +192,7 @@ class WhistlePlayer extends AudioWorkletProcessor {
     // A short tap gets one attack. Another key always wins.
     if (this.releasing && this.age >= this.minimum) {
       this.releasing = false;
-      this.aim = this.lead = this.tongue = this.cut = this.rest = this.tap = this.roll = 0;
+      this.aim = this.lead = this.tongue = this.cut = this.rest = this.tap = this.roll = this.cran = 0;
       const low = this.player && this.motion[128]+this.motion[129] < 3500;
       this.tail = (low || this.inhale ? 520 : 240)*q;
       if (!this.inhale && (low || this.catchRequested)) {
@@ -204,22 +210,36 @@ class WhistlePlayer extends AudioWorkletProcessor {
     const effort = this.aim*this.breath*(1+lift)*(1+this.push*settle);
     this.level += (effort-this.level)*(this.aim?this.rise:this.fall);
     let mask = this.age < this.lead ? 15 : this.mask;
-    // Cut with the first closed digit. Tap with the last open one.
-    // At an extreme there may only be one available interrupt.
     let stroke = this.strokes;
     if (this.age < this.lead) stroke = null;
-    if (this.cut || this.tap) {
-      const lifting = (this.cut && mask !== 63) || mask === 0;
-      const open = mask === 39 ? 7 : mask;
-      // A shaded note already has a lifted pad. A tap seats that
-      // finger, leaving the other five in place. A cut lifts it fully.
-      if (stroke && this.shade) {
-        for (let i=0; i<6; i++) this.flick[i] = this.shade === 1<<i ? Number(!!this.cut) : stroke[i];
-        stroke = this.flick;
+    if (this.cran || this.cut || this.tap) {
+      let bit, lift = true;
+      if (this.cran) {
+        // R1, R2, R3. Leave real returns to D between the cuts.
+        const t = 62*q-this.cran;
+        bit = t < 8*q ? 4 : t < 22*q ? 0 : t < 30*q ? 2 : t < 53*q ? 0 : 1;
+        this.cran -= dt;
+      } else if (this.ornament === "cran") {
+        bit = this.cut ? 2 : 1;
+      } else if (this.ornament === "pats") {
+        // No closed finger to lift. Strike with L2 then L1.
+        bit = this.cut ? 16 : 32;
+        lift = false;
+      } else if (stroke && this.shade) {
+        bit = this.shade;
+        lift = !!this.cut;
+      } else if ((this.cut && mask !== 63) || mask === 0) {
+        // Skip over the lowest seated finger on E, F sharp and A.
+        bit = mask === 1 ? 4 : mask === 3 ? 8 : mask === 15 ? 32 : (mask+1)&~mask;
       } else {
-        mask = lifting ? mask | (mask+1) : mask & ~(1 << (31-Math.clz32(open)));
-        stroke = null;
+        bit = 1 << (31-Math.clz32(mask));
+        lift = false;
       }
+      if (bit && stroke) {
+        this.flick.set(stroke);
+        this.flick[31-Math.clz32(bit)] = Number(lift);
+        stroke = this.flick;
+      } else if (bit) mask = lift ? mask | bit : mask & ~bit;
       if (this.cut) this.cut -= dt;
       if (this.tap) this.tap -= dt;
     }

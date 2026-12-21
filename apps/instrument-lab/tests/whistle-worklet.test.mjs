@@ -218,6 +218,48 @@ test("G3 · shading a vented D closes the index, a cut on a fork lifts the ring"
   }
 });
 
+test("G3 · a cran on either D lifts three different pads without touching the tongue or register vent",()=>{
+  for(const [name,base] of [["D5",587.33],["D6",1174.66]]){
+    const {send,run,packets}=player("clare",false,live,true);
+    send("on",name);run(96);
+    packets.length=0;
+    send("roll",undefined,{frame:96*128+47});
+    const pcm=run(104,[27,203,8,123]);
+    const moves=[];
+    let previous=0;
+    for(const p of packets)for(let k=0;k<p[1334];k++){
+      const row=p.subarray(1336+11*k,1347+11*k);
+      assert.ok(row[1]>109&&row[9]===0);
+      assert.equal(row[2],Number(name==="D6"));
+      assert.equal(row[3]+row[4],0);
+      const bit=4*(row[5]>.8)+2*(row[6]>.8)+(row[7]>.8);
+      if(previous!==bit)moves.push(bit);
+      previous=bit;
+    }
+    assert.deepEqual(moves,[4,0,2,0,1,0]);
+    assert.ok(Math.abs(1200*Math.log2(pitch(pcm,11000)/base))<60);
+    // Change keys before the last cut. Its R3 must not open on a
+    // subsequent note from the same breath.
+    send("roll");run(16);send("on","D5");run(64);
+    assert.ok(packets.slice(-3).every(p=>p[1190+138]===0));
+  }
+});
+
+test("G3 · a quiet top fork keeps its register after a short flick and a full strike",()=>{
+  for(const [body,gold] of [["cool",false],["clare",true]]){
+    const {send,run,packets}=player(body,gold,live,true);
+    send("on","D7",{velocity:1/127,value:.94});run(96);
+    packets.length=0;
+    send("roll");
+    const wave=run(120);
+    const open=(p,i)=>Array.from({length:p[1334]},(_,j)=>p[1336+11*j+i+2]);
+    const peak=Math.max(...packets.flatMap(p=>open(p,2)));
+    assert.ok(peak>.2&&peak<.75);
+    assert.equal(Math.min(...packets.flatMap(p=>open(p,0))),0);
+    assert.ok(pitch(wave,12000)>2200);
+  }
+});
+
 test("G3 · a breath strip can refill the player and reattack high C without releasing the key",()=>{
   const {send,run,packets}=player("clare",false,live);
   const pose=()=>packets.at(-1).slice(1190);
@@ -357,7 +399,7 @@ test("G3 · MIDI maps both keyboards and zones to effort, pads and release on a 
       send("on",name,{
         velocity:x.velocity,attack:!pressed||x.legato?"link":"auto",roll,value:air*effort});
     },
-    breath(value){air=value??1;update();},cut(){send("cut");}
+    breath(value){air=value??1;update();},wheel(){send("cut");}
   })("test","Keys");
   const feed=(...bytes)=>bytes.forEach(b=>midi.accept(decodeMidiExpression(b),0));
   feed([0x91,75,100],[0x81,75,0]);assert.equal(current(),undefined);

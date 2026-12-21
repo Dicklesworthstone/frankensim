@@ -70,7 +70,7 @@ try{
         if(this instanceof AudioWorkletNode){
           const a=window.meter=this.context.createAnalyser();
           window.level=0;
-          window.track=()=>window.strokes={frames:0,slot:Infinity,load:0,lift:0,land:1,intake:0};
+          window.track=()=>window.strokes={frames:0,slot:Infinity,load:0,lift:0,land:1,intake:0,cuts:[]};
           window.track();
           this.port.addEventListener("message",({data})=>{
             window.pose=data.subarray(1190,1334);
@@ -79,6 +79,8 @@ try{
             for(let i=0;i<data[1334];i++){
               const j=1336+i*11;
               track.frames++;
+              const bit=4*(data[j+5]>.8)+2*(data[j+6]>.8)+(data[j+7]>.8);
+              if(track.cuts.length<18&&bit!==(track.cuts.at(-1)??0))track.cuts.push(bit);
               track.slot=Math.min(track.slot,data[j+1]);
               track.lift=Math.max(track.lift,data[j+4]);
               if(track.lift>.8)track.land=Math.min(track.land,data[j+5]);
@@ -170,12 +172,22 @@ try{
   await page.keyboard.down("5");await check("A♭6",1590,1735);
   await page.keyboard.up("5");await off();
   await page.keyboard.down("o");await check("D7",2240,2460);
+  assert.match(await page.textContent("#live-cut"),/Flick/);
   await page.keyboard.up("o");await off();
   // Read contacts in the actual processor, including between paints.
   await page.click("[data-live-view=strokes]");
   const lens=page.locator("#live-strokes");
   await lens.waitFor({state:"visible"});
+  await page.keyboard.down("q");await check("D6",1110,1240);
+  assert.match(await page.textContent("#live-ornament"),/Cran/);
+  await page.evaluate(()=>window.track());
+  await page.keyboard.press("p");
+  await page.waitForFunction(()=>window.strokes.frames>1690);
+  assert.deepEqual(await page.evaluate(()=>window.strokes.cuts),[4,0,2,0,1,0]);
+  assert.equal(await page.evaluate(()=>window.pose[143]),1);
+  await page.keyboard.up("q");await off();
   await page.keyboard.down("f");await check("G5",730,830);
+  assert.match(await page.textContent("#live-ornament"),/Roll/);
   await page.evaluate(()=>window.track());
   await page.keyboard.press("p");
   await page.waitForFunction(()=>window.strokes.lift>.8&&window.strokes.land<.2);
@@ -293,6 +305,21 @@ try{
     await page.evaluate(()=>window.sendBytes("Keys",[0x90,48,64]));
     await check("D5",550,630);
     assert.match(await page.textContent("#live-help"),/C3 → D5/);
+    await page.selectOption("#live-wheel","roll");
+    assert.equal(await page.textContent("#live-wheel option:checked"),"Cran");
+    await page.evaluate(()=>{window.track();window.sendBytes("Keys",[0xb0,1,64],[0xb0,1,127]);});
+    await page.waitForFunction(()=>window.strokes.frames>1690);
+    assert.deepEqual(await page.evaluate(()=>window.strokes.cuts),[4,0,2,0,1,0]);
+    assert.equal(await page.evaluate(()=>window.strokes.load),0);
+    await page.selectOption("#live-wheel","tongue");
+    await page.evaluate(()=>{window.track();window.sendBytes("Keys",[0xb0,1,0],[0xb0,1,127]);});
+    await page.waitForFunction(()=>window.strokes.load>0);
+    await page.selectOption("#live-wheel","cut");
+    await page.focus("#live-wheel");
+    await page.keyboard.down("f");await check("G5",730,830);
+    await page.keyboard.up("f");await check("D5",550,630);
+    assert.equal(await page.inputValue("#live-wheel"),"cut");
+    console.log("PASS shared MIDI wheel plays one cran per crossing and can repeat with the tongue");
     await page.click("#live-layout");await off();
     await page.evaluate(()=>window.sendBytes("Keys",[0x90,38,64]));
     await check("D5",550,630);

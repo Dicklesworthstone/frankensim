@@ -21,11 +21,22 @@ play the cut and tap in one roll.
 | Z X V B N and 2 3 5 6 7 | E♭, F, A♭, B♭ and C in the two octaves on the D whistle |
 | ↑ ↓ or Breath | Player pressure from 80% to 120% of the nominal effort |
 | ← → or Shade | Roll a finger over the rim. Home returns it to its resting position. |
-| C or Cut · L or Tap | Briefly lift a pad or strike an opening. At the ends of the range one movement may serve for both. |
+| C · L | Lift a pad for a cut or strike a hole for a tap. On D, try two different cuts. On open C♯, try two different strikes. |
+| P | Combine the gestures into a roll. On D5 and D6 play a cran. On open C♯ play two strikes. |
 | Auto · Slur · Du · Tu | Join overlapping notes in Auto. Slur joins a repeated key too. Du brushes the tongue near the palate and Tu closes it firmly. |
 | Space or Tongue | Repeat the held note with the tongue, using the selected stroke |
 | I or Breathe | Release the keys first. Draw a fresh breath through the lip corners. |
 | Connect MIDI | Play all 25 chromatic fingerings from D5 to D7. Move up one semitone on E♭. The two octaves starting at D3 work too. |
+
+Hold **A** for low D and press **P**. In **Strokes**, look for R1,
+R2 and R3 lifting in turn. Each finger lands before the next cut.
+Repeat on **Q**. The left index stays up to vent the higher D.
+The [cran](https://learntinwhistle.com/lessons/tin-whistle-crans/)
+keeps the air moving through three short interruptions. For E, F♯
+and A the cut skips the lowest closed hole, one of
+[Grey Larsen’s fingerings](https://greylarsen.com/wp-content/uploads/2013/10/GTW-Chapter-1-Excerpt.pdf#page=4).
+On G the player lifts the left ring finger as in the jig. The top
+D uses a shorter, partial lift to stay in the upper register.
 
 Choose **Connect MIDI** to request permission. The keys and touch pads
 work without it. The [shared controller](../../../apps/instrument-lab/src/live/monophonicMidi.ts)
@@ -39,8 +50,10 @@ A gentle strike asks for about 85% effort. The top three notes and the
 four fingerings from low B♭ through C♯ keep about 94% to sustain the
 register. A firm strike asks for 115%. These fractions describe the
 player's effort before other controls. They do not set the loudness.
-Play the same note twice with CC68 down to join it. CC2 controls the breath,
-CC1 triggers a cut on crossing halfway and CC11 scales effort. Sustain,
+Play the same note twice with CC68 down to join it. CC2 controls the breath
+and CC11 scales effort. Choose one of the three finger gestures or the
+tongue beside **CC1**. A rising wheel crossing halfway plays the gesture
+once. Lower the wheel and raise it again to repeat. Sustain,
 sostenuto and soft pedals work across inputs. Key or channel pressure
 adds effort. CC74 rolls a finger over the rim. Pitch bend moves both
 the pad and the breath. MPE members retain their gestures under the
@@ -283,18 +296,18 @@ over 32 ms after the high B. These two-second excerpts start mid-phrase.
 
 Listen for a forked C falling to B the first time and two high Bs
 the second time. On warm E♭, 10.7 ms into bar 27 the period estimates
-are 1,988 Hz in A and 2,282 Hz with 53.3 ms of full closure in B.
+are 1,995 Hz in A and 2,283 Hz with 53.3 ms of full closure in B.
 At 107 ms they both read 2,111 Hz.
-Compare bar 59. The early readings are 1,993 and 2,265 Hz. At 107 ms
+Compare bar 59. The early readings are 1,989 and 2,261 Hz in brass. At 107 ms
 both are near 2,112 Hz. The lab follows the selected
 tube, air and material, with the near microphone at the same 2.5 Pa scale.
 
 Select **Mic** below the comparison, then step back once. The marker
 locates the first different float32 pressure. With the 53.3 ms gesture on
 warm E♭ in brass, mouth, bore station 41, foot and microphone first differ
-after 8, 19, 40 and 79 samples respectively in bar 26, measured from the
-first changed command. In bar 58 the delays are 4, 16, 37 and 76 samples.
-In gold that second set changes to 4, 16, 36 and 76.
+after 8, 19, 40 and 78 samples respectively in bar 26, measured from the
+first changed command. In bar 58 the delays are 4, 16, 37 and 78 samples.
+In gold the microphone first differs after 80 and 79 samples respectively.
 These differences can be tiny. Rounding, the numerical propagation
 scheme and the phase of the note all matter. They do not measure a hearing
 threshold or give a precise speed of sound.
@@ -356,6 +369,14 @@ return it holds contact across the beat and the index lifts later for
 the third A. In bars 50 and 58 a tongue stroke separates high A from
 the roll on G. The answering A and G in bar 53 get lighter touches.
 
+The two entries on the way to the high answers differ. In bar 20 the
+falling F♯ carries into an 88 ms gap. After it, follow the tongue through
+the rise to B in bar 21. The finger lifts into B on the same breath.
+The tongue returns briefly for G. In bar 26 the last A has a distinct
+tongue stroke and 112 ms to sound before the 176 ms breath. On the
+second circuit watch the early vent opening for D after the flick at
+50.46 s.
+
 At 11.35 and 38.73 s in the recording the quiet low F♯ carries a strong
 third harmonic near 2,360 Hz. In both phrases the downbeat sounds,
 then comes the break before the three As. There are 24 intakes after the
@@ -364,7 +385,7 @@ each one. Use **Next intake** to find the actual peak flow.
 
 | Circuit | Bars containing the catch or the following entry | Gaps in milliseconds |
 |---|---|---|
-| First | 8, 9, 12, 16, 17, 19, 20, 24, 26, 28, 32 | 51, 184, 56, 51, 179, 221, 109, 51, 192, 109, 59 |
+| First | 8, 9, 12, 16, 17, 19, 20, 24, 26, 28, 32 | 51, 184, 56, 51, 179, 221, 88, 51, 176, 109, 59 |
 | Second | 33, 37, 40, 41, 44, 45, 48, 51, 52, 56, 57, 58, 60 | 184, 184, 59, 181, 59, 195, 59, 184, 104, 59, 181, 176, 115 |
 
 The two opening calls bring the total to 26. The first event
@@ -660,15 +681,15 @@ compare it with the written note, transposition and A4 = 440 Hz.
 
 | Measurement over 367 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 33.82 | 32.07 | 34.99 |
+| Warm E♭, worst absolute spectral error in cents, either material | 32.66 | 33.33 | 33.33 |
 | Warm D, worst absolute spectral error in cents, either material | 31.70 | 33.45 | 31.70 |
 | Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 69.99 | 71.67 |
-| Warm E♭, raw lag estimates within 45 cents, brass / gold | 362 / 362 | 363 / 363 | 366 / 366 |
+| Warm E♭, raw lag estimates within 45 cents, brass / gold | 364 / 364 | 363 / 363 | 366 / 366 |
 | Warm E♭, spectral estimates within 45 cents, each material | 367 | 367 | 367 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. In dry air, 268 left, 278 right and
-275 near spectral centres fall within 45 cents for each material.
+note can dominate the longer lags. In dry air, 269 left, 276 right and
+274 near spectral centres fall within 45 cents for each material.
 The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
@@ -680,17 +701,17 @@ on the side walls exposed a strong reflection over the short D at
 the D in both ears in that earlier take. In the atrium the first call
 still rings through the intake. The warm E♭ pair peaks at 1.526 Pa
 in the standard build and 1.530 Pa in gold. Over the whole stereo take
-the RMS of the difference is 13.40 dB below the brass signal. The two
-levels differ by about 0.005 dB. Phase contributes to the residual.
+the RMS of the difference is 14.79 dB below the brass signal. The two
+levels differ by about 0.007 dB. Phase contributes to the residual.
 The change in mass is much easier to identify than the change in sound.
 Across all six performances the peak pressure in the final 100 ms is
 below 16 µPa.
 
-The note comparison paired 298 of 317 detected entries in the recording
-with the same pitch at the same point in each metal.
+The note comparison paired 295 of 317 detected entries in the recording
+with the same pitch at the same point in brass, and 296 of 317 in gold.
 The median difference
 between successive onset intervals was 20 ms and the 90th percentile
-was 40 ms across 270 comparisons in brass and 269 in gold. These counts
+was 40 ms across 264 comparisons in brass and 265 in gold. These counts
 depend on the detector. At 8.90 s, for example, the room carries the
 previous D and G into the draw. Their peaks around 1,254 and 1,670 Hz
 give the detector a common period near 418 Hz, two octaves below G.
@@ -723,7 +744,7 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/82ebcd4d6ac692842def89729f1a3e007de8eaa7de04e851f315dee63cc64fbb"
+export WHISTLE_LIBRARY="$CACHE/5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059"
 timeout -k 5s 890s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 timeout -k 5s 380s python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
 timeout -k 5s 620s node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
@@ -839,12 +860,12 @@ JS
 | Acoustic WebAssembly before linking | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
 | Player WebAssembly | `d673f9cb41e8b16907b744baa81724fbc5e56a9cfa84a992b534d35b2be3c79b` |
 | Linked device | `f2367e5e74843c883003d6402626079d898e75e113753cf140e1130db4b4ed7a` |
-| Warm E♭ controls | `32e3b3c8d30f312948e3cfb21014ca130579ec669c91f5ab456e179041c6abe5` |
-| Warm E♭ performance | `6356d69a6020d63b6343268bb31078c928cfd55e1b00a49bc828f77decd1fada` |
-| Gold E♭ performance | `9508fe44f5812640a1a704047aadd1430b2680ffbbc6c82f3aa53b864ec8457b` |
-| Standard interleaved stereo float32, Pa / 2.5 | `c59554517007a9627bc92b470e53b2bf613dac2d87ccfc049ed1c9d5593c7ab1` |
-| Gold interleaved stereo float32, Pa / 2.5 | `993fe89fe4a944a2415dc276f9dae76a607fac6e0a1c9a5755f3ed44ce1117ec` |
-| Web library manifest | `82ebcd4d6ac692842def89729f1a3e007de8eaa7de04e851f315dee63cc64fbb` |
+| Warm E♭ controls | `f6c7d9896382f010dcc647b241fbb0a2515482685cd4aac5902ab8bc32aca3c0` |
+| Warm E♭ performance | `565a19daf9beee7d3d7d4cbd54621678204a6694985b21897c2e8bcf49e339a5` |
+| Gold E♭ performance | `6f6a6e6446291dc2e4b2c09823ca811635dddd90c2e7e177711b94e00307577b` |
+| Standard interleaved stereo float32, Pa / 2.5 | `73b07b641700dedada1421211c39bee22dbc7e67366a48e4f7ff55929e744591` |
+| Gold interleaved stereo float32, Pa / 2.5 | `6819340a3ed706fcb8b37268c37546ad1755ad52c475d484008bf60e7775ff79` |
+| Web library manifest | `5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059` |
 | Live duct before adding the player | `97021e3340d34889e49d84003845718ac247e178e813a31c91fb0b90f3b987e2` |
 | Independent-finger player | `85421d3e13a9a0a357da6a9a9d0afd22095753d36e8ab2741e639ed4144c81c5` |
 | Live device with player | `bf1a26b8169efb38d6a87a471065a72af1f612298011bca3123e137b0c3bdb37` |
