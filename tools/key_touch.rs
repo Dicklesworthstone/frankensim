@@ -36,6 +36,35 @@ fn blow(bytes: &[u8]) -> io::Result<()> {
     out.flush()
 }
 
+// When the middle or opposite index finger also seats the linked pad,
+// either thumb position gives the same vents. Find the path with the
+// least roll travel, then the shortest hold. Each gap between required
+// rolls is independent. Crossing it once while held saves two complete
+// strokes unless the main lever must lift or the pad must open.
+fn plan_thumb(poses: &mut [[bool; 10]]) {
+    let mut after_roll = None;
+    for i in 0..poses.len() {
+        let down = poses[i];
+        if !down[1] || !(down[9] || down[2] || down[5]) {
+            after_roll = None;
+        } else if down[9] {
+            if let Some(start) = after_roll {
+                for choice in &mut poses[start..i] {
+                    choice[9] = true;
+                }
+            }
+            after_roll = Some(i + 1);
+        }
+    }
+}
+
+fn drive(frame: &[u8]) -> [f64; 21] {
+    std::array::from_fn(|i| {
+        let k = 4 * i;
+        f32::from_le_bytes(frame[k..k + 4].try_into().unwrap()) as f64
+    })
+}
+
 fn main() -> io::Result<()> {
     let mut input = Vec::new();
     io::stdin()
@@ -57,15 +86,18 @@ fn main() -> io::Result<()> {
     let mut trace = Vec::new();
     let mut previous = None;
     let mut delay = [0; 10];
-    for frame in input.chunks_exact_mut(84) {
-        let mut u = std::array::from_fn(|i| {
-            let k = 4 * i;
-            f32::from_le_bytes(frame[k..k + 4].try_into().unwrap()) as f64
-        });
+    let mut poses: Vec<_> = input
+        .chunks_exact(84)
+        .map(|f| touch::commands(&drive(f)))
+        .collect();
+    if score {
+        plan_thumb(&mut poses);
+    }
+    for (frame, request) in input.chunks_exact_mut(84).zip(poses) {
+        let mut u = drive(frame);
         if !u.iter().all(|v| v.is_finite()) {
             return Err(io::Error::other("nonfinite player input"));
         }
-        let request = touch::commands(&u);
         let down = previous.get_or_insert(request);
         // In the recital prepare slow fingers first. When exchanging
         // fingers, land the new one before lifting its neighbour.
@@ -98,4 +130,29 @@ fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(&input)?;
     out.write_all(trace.as_flattened())
+}
+
+#[test]
+fn g3_thumb_roll_uses_a_seated_pad_but_never_bridges_an_open_vent() {
+    let mut flat = [false; 10];
+    flat[1] = true;
+    flat[9] = true;
+    let mut natural = flat;
+    natural[9] = false;
+    let mut middle = natural;
+    middle[2] = true;
+    let mut first = natural;
+    first[5] = true;
+    let mut lifted = first;
+    lifted[1] = false;
+    let mut path = [
+        middle, flat, middle, first, flat, first, natural, flat, lifted, flat, middle,
+    ];
+    plan_thumb(&mut path);
+    assert_eq!(
+        path.map(|p| p[9]),
+        [
+            false, true, true, true, true, false, false, true, false, true, false
+        ]
+    );
 }
