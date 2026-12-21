@@ -3,7 +3,7 @@
 export type Gesture={
   key:number,mask:number,pressure:number,push:number,lip:number,gap:number,shade:number,bridle:number,
   firstGap:number,firstLip:number,brace:number,
-  tongue:number,modulation:number,repeat:boolean,releaseFrames:number,slur:boolean,refill:boolean
+  tongue:number,modulation:number,tremolo?:number,repeat:boolean,releaseFrames:number,slur:boolean,refill:boolean
 }
 export type Solver={
   memory:WebAssembly.Memory
@@ -32,6 +32,8 @@ export class Articulation {
   private began=0
   private tongueUntil=0
   private retouch=-Infinity
+  private nextStroke=Infinity
+  private depth=1
   private contact=0
   private lastAir=0
   private startingAir=0
@@ -74,6 +76,17 @@ export class Articulation {
     this.queue.push({at,goal})
   }
 
+  private touch(g:Gesture,fresh:boolean,depth=1){
+    this.retouch=fresh?-Infinity:this.frame
+    this.depth=depth
+    // The initial mouth pressure pushes the lips apart before
+    // they brace. Hold the reed through that first rise in load.
+    const drive=g.tongue*(fresh?1.19:1)
+    this.contact=drive*(fresh?.77:.32*depth)
+    this.tongueUntil=this.frame+Math.round(ms*((fresh?12+g.brace:22)+80*(drive-.305)))
+    this.nextStroke=this.frame+200*ms
+  }
+
   private apply(s:Solver,next:Gesture){
     const old=this.now
     if(old?.bridle!==next.bridle&&!s.duduk_bridle(next.bridle))throw Error('Bridle outside the trial range')
@@ -83,6 +96,7 @@ export class Articulation {
         this.stopAt=this.frame+304*ms
         this.tongueUntil=0
         this.retouch=-Infinity
+        this.nextStroke=Infinity
         this.refillAt=-Infinity
       }else this.stopAt=Math.max(this.stopAt,this.frame+180*ms)
     }else if(old?.key!==next.key||next.repeat){
@@ -100,11 +114,7 @@ export class Articulation {
       this.moved=this.frame
       // An overlap rolls the fingers in one breath. Retouch a sounding
       // reed much more lightly than at the start of a new breath.
-      if(fresh||next.repeat||old?.key===-1||!next.slur){
-        this.retouch=fresh?-Infinity:this.frame
-        this.contact=next.tongue*(fresh?.77:.32)
-        this.tongueUntil=this.frame+Math.round(ms*((fresh?12+next.brace:22)+80*(next.tongue-.305)))
-      }
+      if(fresh||next.repeat||old?.key===-1||!next.slur)this.touch(next,fresh)
       this.holdUntil=this.frame+ms*(fresh?186:next.repeat||old.key<0?82:40)
       this.stopAt=Infinity
     }
@@ -143,6 +153,13 @@ export class Articulation {
       }
       const g=this.now!
       const time=this.frame
+      // The held player can re-tongue without changing fingers or
+      // restarting the breath. Process key-up and CC changes first,
+      // even when they fall exactly on the next scheduled touch.
+      if(g.key>=0&&g.tremolo){
+        if(time>=this.nextStroke)this.touch(g,false,g.tremolo)
+        edge=Math.min(edge,this.nextStroke)
+      }
       const age=(time-this.began)/ms
       const motion=(time-this.moved)/ms
       const travel=ease(motion/43)
@@ -199,7 +216,7 @@ export class Articulation {
       const stroke=(time-this.retouch)/ms,after=(time-this.tongueUntil)/ms
       if(stroke<160){
         tongue*=ease((stroke+2)/8)*ease(-after/8)
-        air*=1-.066*ease(stroke/14)*ease(1-after/26)+.03*ease(after/20)*ease((101-after)/67)
+        air*=1+this.depth*(-.066*ease(stroke/14)*ease(1-after/26)+.03*ease(after/20)*ease((101-after)/67))
       }
       if(!stop)this.lastAir=air
       // Prepare the cheeks, isolate the oral duct, then inhale through

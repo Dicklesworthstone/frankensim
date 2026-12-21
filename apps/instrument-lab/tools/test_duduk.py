@@ -34,6 +34,13 @@ class DudukPlayer(unittest.TestCase):
                     hand = p[round((high+.1)*500):round((high+.4)*500)]
                     self.assertTrue((hand[:, 1] == 898).all())
                     self.assertTrue((hand[:, 6] == 1).all())
+                    if line['title'] in duduk.RISES:
+                        lift = high + duduk.RISES[line['title']][3]
+                        roll = p[round((lift-.05)*500):round((lift+.06)*500)]
+                        self.assertTrue((roll[:, 1] == 898).all())
+                        self.assertTrue((roll[:, 6] == 1).all())
+                        self.assertTrue((np.diff(roll[:, 7]) >= 0).all())
+                        self.assertGreater(np.count_nonzero(np.diff(roll[:, 7])), 35)
             rest = end
 
     def test_descents_leave_the_thumb_down_through_each_grace(self):
@@ -46,6 +53,15 @@ class DudukPlayer(unittest.TestCase):
                 notes = line['notes']
                 self.assertEqual([n for _, n in notes[-2:]], [69, 62])
                 finger, strokes = crown[3:]
+                # A brief release of the ring finger bridges the roll
+                # of the thumb, then the pad returns before the turns.
+                for ms, vent in ((-60, False), (-40, True), (-18, False)):
+                    mask, pad, lift = duduk.transition(
+                        notes, notes[-1][0]+ms/1000, len(notes)-2, crown)
+                    self.assertEqual(bool(mask & 8), vent)
+                    self.assertFalse(mask & 4)
+                    self.assertEqual(pad, 0)
+                    self.assertTrue(0 < lift < 1)
                 heights = []
                 for ms in range(0, 300, 2):
                     mask, pad, lift = duduk.transition(

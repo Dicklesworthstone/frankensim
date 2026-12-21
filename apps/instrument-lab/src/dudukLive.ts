@@ -60,6 +60,7 @@ export function performer(take:Take,report:(message:string)=>void){
       {...shape,pressure:0,modulation:0}
     const next:Gesture={...controls,key:key?.note??-1,bridle:bridle.valueAsNumber,
       modulation:key?Math.max(controls.modulation,vibrato.valueAsNumber):0,
+      tremolo:key&&stroke.value==='repeat'?1:key?controls.tremolo:0,
       slur:stroke.value==='slur'||!!expression?.legato,
       repeat,refill,releaseFrames:Math.round((44-24*release)*128)}
     if(!repeat&&!refill&&(Object.keys(next) as (keyof Gesture)[]).every(k=>next[k]===shape[k]))return
@@ -292,6 +293,7 @@ export function performer(take:Take,report:(message:string)=>void){
   window.addEventListener('blur',stop)
   document.addEventListener('visibilitychange',visible)
   air.oninput=lip.oninput=vibrato.oninput=()=>{if(held.size)gesture()}
+  stroke.onchange=()=>{if(held.size)gesture()}
   function adjust(){
     const value=bridle.value+' µm'
     el('freeGap').textContent=value
@@ -312,6 +314,7 @@ export function performer(take:Take,report:(message:string)=>void){
       window.removeEventListener('blur',stop)
       document.removeEventListener('visibilitychange',visible)
       air.oninput=lip.oninput=bridle.oninput=vibrato.oninput=null
+      stroke.onchange=null
       for(const b of [tongue,inhale]){
         b.disabled=true;b.onpointerdown=b.onclick=null
       }

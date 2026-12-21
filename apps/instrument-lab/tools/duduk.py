@@ -35,16 +35,23 @@ HALF_HOLE = .301
 C_SHADE = .307
 # The recital uses thirteen notes. Complete the live E3–A4 compass with
 # forked fingerings and partial lifts, rehearsed on the low E player.
-# After the usual three intentions come the stroke of the first open pad
-# and breath as a fraction of closing pressure at the neutral Air setting.
-LIVE_CHART = {n:(*pose,1.,.5) for n,pose in CHART.items()}
+# Store pad mask, lip roll, jaw opening (µm), travel of the first open
+# pad and fraction of closing pressure, all at medium velocity. The
+# player leaves room for opening the jaw on a harder stroke.
+LIVE_CHART = {
+    52:(  0,.166,177,1.,.47), 54:(512,.169,181,1.,.47),
+    55:(768,.182,177,1.,.47), 57:(896,.178,181,1.,.47),
+    59:(960,.430,168,1.,.47), 61:(992,.357,173,1.,.47),
+    62:(560,.236,181,1.,.47), 64:(536,.129,169,1.,.47),
+    66:(580,.204,172,1.,.47), 67:(514,.226,170,1.,.47),
+    68:(769,.153,171,1.,.47), 69:(581,.261,170,1.,.47),
+}
 LIVE_CHART.update({
-    53: (512, .000, 289, .260, .636), 56: (896, .000, 289, .287, .588),
-    # A steady live half-hole needs the jaw opening that the recital
-    # player gives these notes in the middle of a sustained breath.
-    58: (960, .000, 269, .315, .510), 60: (992, .000, 269, .321, .500),
-    63: (520, .000, 289, .366, .530), 65: (580, .010, 222, .395, .530),
-    68: (769, .090, 194, 1., .530)
+    # F uses the spring key. Give the two smallest lifts a little
+    # more air, and reserve an extra fraction of the key travel.
+    53:(512,.038,195,.278,.51), 56:(896,.038,195,.306,.51),
+    58:(960,.038,188,.333,.47), 60:(992,.038,188,.339,.47),
+    63:(520,.038,188,.385,.47), 65:(580,.048,188,.415,.47),
 })
 # Starting roll, duration of bend into G, effort and delay of the hand.
 # The other ascents have a separate, articulated F sharp in the score.
@@ -74,11 +81,11 @@ CRESTS = {
 # Roll, relaxation, thumb lift time, finger and (start, end, travel) of
 # each flick relative to D. The return only brushes the rim.
 CROWNS = {
-    'Crown':           (.058,.189,.074,3, ((.015,.078,.87),(.129,.201,.76))),
-    'Short crown':     (.045,.136,.061,2, ((.084,.157,.78),)),
-    'Fleeting summit': (.051,.154,.063,2, ((.026,.092,.80),(.136,.211,.75))),
+    'Crown':           (.058,.189,.074,3, ((.015,.078,.74),(.129,.201,.65))),
+    'Short crown':     (.045,.136,.061,2, ((.084,.157,.66),)),
+    'Fleeting summit': (.051,.154,.063,2, ((.026,.092,.68),(.136,.211,.64))),
     'Open sky':        (.060,.182,.080,2, ((.057,.125,.37),)),
-    'One breath':      (.036,.145,.070,3, ((.016,.080,.77),(.138,.216,.96))),
+    'One breath':      (.036,.145,.070,3, ((.016,.080,.65),(.138,.216,.82))),
 }
 # B–A–B to the extension key. Middle finger roll time, extra lung effort,
 # resting jaw, thumb excursion, fraction of closing pressure, lip roll.
@@ -200,7 +207,11 @@ def transition(notes, t, j, crown=None):
         # before shading the open little-finger hole on the long note.
         _,_,_,finger,strokes=crown
         if dt<strokes[0][0]:
-            return mask,0,ramp(.5-(dt+.053)/.174)
+            # Let the ring finger yield as the thumb comes down.
+            # The partial vent bridges the two columns. Land before
+            # the first turn, even when this pad has to lift again.
+            if -.056<=dt<-.024:mask|=1<<3
+            return mask,0,ramp(.5-(dt+.054)/.144)
         travel=max(height*ramp((dt-start)/.033)*ramp((end-dt)/.030)
                    for start,end,height in strokes)
         return after|(1<<finger),finger,travel
@@ -231,12 +242,12 @@ def transition(notes, t, j, crown=None):
         # Roll the middle finger off one edge, keep ring and little raised.
         return 960, 6, HALF_HOLE * shade_stroke(t,when,dest == 58)
     if src==57 and dest==67:
-        # Keep the ring and little fingers raised through G. Brush the
-        # left middle pad up before rolling the index off its rim.
+        # On direct leaps keep the middle finger seated. Even a brief
+        # brush can expose F sharp before the index clears its rim.
+        # The final ascent continues into the fast thumb turn.
         dt=t-when
-        if dt<-.018:return before,-1,0.
-        if dt<0:return before|4,2,ramp((dt+.018)/.019)
-        return before|2|(4 if dt<.024 else 0),1,ramp(dt/.028)
+        if dt<-.085:return before,-1,0.
+        return before|2,1,ramp((dt+.044)/(.083 if crown else .092))
     if src==64 and dest==59:
         # Uncurl the lower hand under E. Start rolling the little
         # finger down first, then let the ring finger land ahead of it.
@@ -252,8 +263,9 @@ def transition(notes, t, j, crown=None):
         # Into B let the middle finger clear the rim before the ring
         # finger follows. Lifting both together lets A speak first.
         # Crossing the edge too slowly all but stops the low column.
-        # For A the little finger clears just before the lever moves.
-        first,lead,span,stagger=((7,.0595,.081,(.0375,.0635)) if dest==57 else
+        # For A the thumb starts releasing its sprung key just
+        # before the little finger leaves the rim.
+        first,lead,span,stagger=((7,.036,.084,(.043,.031)) if dest==57 else
                                  (6,.058,.070,(.031,.047,.075)))
         stroke=t-when+lead
         mask=1<<first
@@ -305,19 +317,17 @@ def loading(s):
 
 def first_light(line,t,level):
     """A single breath, from the low E through the opening A."""
+    age=t-line['notes'][0][0]
     dt=t-line['notes'][1][0]
     left=line['end']-t
-    # Let the E rise under a widening jaw. Gather before the first pad
-    # lifts, carrying air across the change without touching the reed again.
-    # Carry the E beyond its crest. Rolling off the breath with the
-    # score accent here used to empty the column before the A spoke.
-    rise=ramp((t-line['effort'][1][0])/.73)
-    across=ramp((dt+.114)/.209)
-    grip=(.013+.029*rise)*(1-across)+.017*across
-    gap=(170+54*rise)*(1-across)+193*across
-    air=.514+.046*rise*(1-across)-.019*across-.018*ramp(1-abs(dt+.022)/.224)
-    pressure=gap*15*loading(grip)*air
-    if dt<=.19:return grip,gap,pressure,None
+    # Meet the rising pressure with a slow roll. Leave the tongue off
+    # through the lift and coast into A as the jaw draws back in.
+    rise=ramp(age/.85)
+    across=ramp((dt+.04)/.155)
+    grip=(.082+.116*rise)*(1-across)+.017*across
+    gap=(143+130*rise)*(1-across)+193*across
+    air=(.460+.145*rise)*(1-across)+.495*across-.064*ramp(1-abs(dt)/.116)
+    pressure=gap*15*loading(grip)*air*ramp((age+.15)/.09)
 
     # The lower lip starts the vibrato. The finger hovers above the rim
     # and follows through a smaller arc. Allow the hand to lift off as
@@ -328,15 +338,26 @@ def first_light(line,t,level):
     depth=(.19+.57*level+.24*crest+.17*math.sin(2.07*t+.6*math.sin(1.62*t)))*ramp(left/.93)
     pulse=depth*(math.sin(phi)+.11*math.sin(2*phi-.2))
     base=.042+.032*level
-    roll=max(0,base+.117*line['jaw']*pulse)
+    roll=max(0,base+.181*line['jaw']*pulse)
     load=loading(base)/loading(roll)
     jaw=195+66*level+18*crest+16*ramp((t-9.5)/1.65)+9*math.sin(t*2.54)
     effort=.489+.108*level+.015*crest+.007*depth*math.sin(phi+1.98)
-    opening=min(300,jaw*load**.79*(1-.026*pulse))
-    drive=jaw*loading(base)*15*effort*load**(-.21)
+    opening=min(300,jaw*load**.68*(1-.026*pulse))
+    drive=jaw*loading(base)*15*effort*load**(-.32)
     lift=ramp((dt-.30)/1.37)*ramp(left/1.11)
-    shade=1+lift*(-.58+.021*math.sin(2.41*t)+.044*depth*math.sin(phi+.3))
-    return grip+u*(roll-grip),gap+u*(opening-gap),pressure+u*(drive-pressure),shade
+    shade=1+lift*(-.58+.021*math.sin(2.41*t)+.044*depth*math.sin(phi+.3)
+                  +.040*math.sin(phi+.85)*ramp((left-1.14)/1.39))
+    # Settle the lips on the new column, let the middle of the arc
+    # recede, then take one last push before releasing it.
+    relax=ramp((dt-.16)/.97)*ramp((8.8-t)/1.68)
+    peak=ramp((t-7.8)/1.46)*ramp((10.2-t)/.95)
+    engage=ramp((dt+.060)/.131)
+    grip+=u*(roll-grip)
+    support=grip+.116*engage
+    shift=loading(grip)/loading(support)
+    opening=(gap+u*(opening-gap))*shift**.48
+    pressure=(pressure+u*(drive-pressure))*shift**(-.52)*(1-.016*engage-.118*relax+.069*peak)
+    return support,opening,pressure,shade if dt>.19 else None
 
 def answer(line,t,mask,finger,shade,lip,gap,pressure):
     """Rock the middle finger and carry the exhale down to the long tube."""
@@ -574,6 +595,17 @@ def call_gesture(line,t,level,mask,finger,shade,lip,gap,pressure):
         # Continue on to F sharp with the lower hand still up. Bring
         # it home only as the thumb starts to cover the back vent.
         mask=(mask|384)&~64
+    if high==1 and -.156<dt<.44:
+        # Let the lung effort recede before the roll and restore it
+        # over the new column. The last call leans into the blade
+        # instead of relaxing the lower lip for a sustained high note.
+        w=ramp((dt+.156)/.129)*ramp((.44-dt)/.358)
+        ease,width,bend=(.057,.016,.024) if high+1<len(notes) else (.072,-.011,-.030)
+        roll=max(0.,lip+bend*w)
+        change=loading(lip)/loading(roll)
+        pressure*=change**(-.22)*(1-ease*w)
+        gap*=change**.78*(1+width*w)
+        lip=roll
     return mask,finger,shade,lip,min(300.,gap),pressure
 
 def taper(note,left,span,last):
@@ -719,13 +751,15 @@ def play(score, seconds):
             opening*=change**.65*(1+u*.72*swell)
             pressure*=change**(-.35)*(1+u*(swell+.010*pulse))
             pressure*=1+.043*ramp(1-abs(fade-.032)/.162)
-            # Allow the lower lip to release as the thumb seals, and
-            # carry the air into D until its longer column speaks.
+            # Hold the roll while the thumb seals. Let it out over
+            # the first brush of the fingers. Give the gap room to
+            # widen while keeping the breath on the longer column.
             fall=ramp((.197-fade)/.131)*ramp((.451+fade)/.365)
-            support=max(0,roll-.055*fall)
+            gather=ramp((.174-fade)/.135)*ramp((.281+fade)/.214)
+            support=max(0,roll-.055*fall)+.064*gather
             change=loading(roll)/loading(support)
-            opening*=change**.69*(1+.026*fall)
-            pressure*=change**(-.31)*(1+.091*fall)
+            opening*=change**.69*(1+.026*fall)*(1+.04*gather)
+            pressure*=change**(-.31)*(1+.091*fall)*(1-.012*gather)
         # Shape the four long high Gs with the lips.
         # Start small, open at the crest, then gather. On G let the
         # fingers complete the ascent before relaxing the lower lip.
@@ -897,7 +931,9 @@ def play(score, seconds):
         force,advance,release=(.170,.044,.013) if firm else (.140,.050,.022)
         until=start-t
         tongue=force*ramp(min(elapsed,.122+advance-until)/.040)*ramp((until-advance)/release)
-        if firm:
+        if line['title']=='First light':
+            tongue=.180*ramp((.169-until)/.049)*ramp((until-.019)/.035)
+        elif firm:
             pressure*=1+.06*ramp((.149-until)/.10)*ramp((.116+until)/.157)
         # The cheeks round on the pickup, well before a nasal refill.
         # Release the brace gradually, leaving the pressure to do the work.

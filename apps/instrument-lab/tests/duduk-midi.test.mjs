@@ -30,6 +30,23 @@ test('All 18 keys are distinct and recital shortcuts stay on the same notes',()=
   assert.equal([52,54,55,57,58,59,60,61,62,64,66,67,69].map(n=>shortcuts[n-52]).join(''),'asdfghjklzxcv')
 })
 
+test('CC92 follows the playing member, an accessory and controller reset',()=>{
+  const p=player(),key=p.port('MPE'),foot=p.port('pedal')
+  const depth=()=>windGesture([896,.178,181,1,.47],.5,0,p.expression()).tremolo
+  key(0x91,57,64)
+  assert.equal(depth(),0)
+  key(0xb2,92,127)
+  assert.equal(depth(),0)
+  key(0xb1,92,61)
+  assert.equal(depth(),61/127)
+  foot(0xb4,92,127)
+  assert.equal(depth(),1)
+  foot.reset()
+  assert.equal(depth(),61/127)
+  key(0xb1,121,0)
+  assert.equal(depth(),0)
+})
+
 test('CC68 follows a member across attacks, controller reset and pedal disconnect',()=>{
   const p=player(),a=p.port('MPE'),b=p.port('foot')
   a(0x91,57,68)

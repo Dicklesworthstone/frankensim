@@ -1,7 +1,7 @@
 // All distances below in mm. Only the solver moves a joint. The contours,
 // web, creases and tendon paths are an anatomical illustration on that rig.
 import * as T from 'three'
-import {jointChain} from './anatomy/ventGrip'
+import {jointChain} from './anatomy/ventGrip.ts'
 import type {Geometry} from './dudukStage'
 const V=T.Vector3, pi=Math.PI
 const {cos,sin}=Math

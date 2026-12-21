@@ -27,9 +27,9 @@ parts of that rim touch the finger.
 
 Choose **High cry** at 2:00, then **Spectrum**. Watch the lowest bright
 band jump from A to G. Touch the jump to pause there, then switch to
-**Hands** and step through the exchange. The left middle finger lifts
-briefly ahead of the index. The right ring and little fingers stay up as
-the middle finger returns. In **The long breath** the same plot shows
+**Hands** and step through the exchange. The left index rolls away
+while the middle finger stays down. The right ring and little fingers
+stay up. In **The long breath** the same plot shows
 what happens when a finger rolls partway across a hole instead.
 
 ## Where the pressure changes sign
@@ -92,18 +92,19 @@ on low F♯. Lip roll and breath continue to change during these gestures.
 ### How to get across a leap
 
 At 2:01.7 the player rolls the left index finger off its hole for G.
-Try stepping across that instant in **Hands**. The command to lift the
-left middle finger leads the index by 18 ms. The pad hardly has time
-to rise before the flexor draws it back. Compare **Depth** with the
-twelve marks around the hole.
-The pad can unload while it still covers the rim.
+Try stepping across that instant in **Hands**. The command to raise
+the index takes 92 ms. Compare **Depth** with the twelve marks around
+the hole. The pad can unload while it still covers the rim. In
+**Late lift**, watch the middle finger too. Here the player sounds
+F♯ on the way up. A brief lift in **High cry** would add a note.
 
 Listen to the high A falling to D around 2:12. The thumb starts to
 close while the other fingers move into place. If it seals too soon,
 an open middle hole gives a short F♯ on the way down. The player
-prepares those fingers early, lets out the lower lip and keeps blowing
-through the change. In **Crown** the ring finger brushes the rim twice
-as the thumb seals. In **Short crown** the middle finger lifts just
+prepares those fingers early and keeps blowing through the change. As
+the thumb comes down the ring finger yields briefly. The lips
+relax as the first turn begins. In **Crown** the ring finger brushes
+the rim twice more. In **Short crown** the middle finger lifts just
 once. Loop each passage and follow the marks around the hole. The
 positions, forces and time at which the pads touch come from the solve.
 On the shorter A body these same fingerings can let the upper note
@@ -156,7 +157,7 @@ at least 150 ms to cross the full range. The three performances use
 the nominal setting throughout.
 
 On a fresh key press the player builds pressure over 21 ms. At medium
-velocity the tongue moves forward for 12 ms, or 18 ms on E3, F♯3, G3
+velocity the tongue moves forward for about 17 ms, or 23 ms on E3, F♯3, G3
 and A3. The tip has mass and must cross a gap before it can press on
 the reed. The player starts a quiet note with the jaw slightly open
 and lets the lips take up their load over the first 154 ms. The player
@@ -230,8 +231,11 @@ measurements](https://pubmed.ncbi.nlm.nih.gov/25186433/). It also serves as
 a proxy for the upper lip. A finite population of motor units supplies
 the slow squeeze, with twitch times informed by [Blair's lower lip
 study](https://pubmed.ncbi.nlm.nih.gov/3338522/). The lower teeth follow
-the moving jaw. Both lips bear against the teeth and the blades. The tip
-of the tongue moves independently of the seal at the back of the mouth.
+the moving jaw. Both lips bear against the teeth and the blades. A rise
+in pressure inside the mouth pushes the lips apart. The player braces
+against this load with an estimated 25 ms response time. Try stepping
+through the attack with **Lips and cheeks** to see the forces change.
+The tip of the tongue moves independently of the seal at the back of the mouth.
 In the performance the tip braces each pickup, then leaves the rest of
 the phrase to the lips, air and fingers.
 
