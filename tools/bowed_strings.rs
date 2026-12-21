@@ -4,6 +4,7 @@ edition = "2024"
 [features]
 double-rate = []
 [dependencies]
+fs-biomech = { path = "../crates/fs-biomech" }
 fs-math = { path = "../crates/fs-math" }
 ---
 #![forbid(unsafe_code)]
@@ -18,7 +19,7 @@ fs-math = { path = "../crates/fs-math" }
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
 pub mod causal_transit;
-pub mod finger_contact;
+pub use fs_biomech::press as finger_contact;
 #[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
 pub mod guide_span;
 #[path = "../crates/fs-vfit/src/impedance.rs"]

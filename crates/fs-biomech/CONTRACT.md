@@ -71,6 +71,31 @@ speed increment per control tick. Start inside the bounds at rest.
 The motion is kinematic. The same constraints apply to a lip opening,
 a gripper or a variable aperture. The caller supplies the sampling rate.
 
+## Grasp and opposed contact
+
+`press::Finger` takes three lengths, five flexor moment arms and a
+radius, all in metres. Use a terminal pad, or supply the distance
+along the middle link and its volar offset for a curled grip. The
+tips can depress a switch, push a tensioned belt against a backing
+or guide a cord into a groove. A tool handle has zero backing travel.
+The base posture and both supported spans belong to the caller.
+
+`pose` rejects an unreachable endpoint. `mechanics` projects the
+three link inertias, ligament restraint and four tensile paths onto
+the contact normal at that posture. `Motion::millisecond` advances
+four 250 µs steps, preserving muscle activation and relaxing pulp.
+Supply a nonnegative force goal in N. The contact solve returns
+actual load and travel. For an opposing thumb, `support` takes a
+known reaction and recovers indentation and tension quasistatically.
+The caller supplies finite inputs, positive span lengths, nonnegative
+clearance, backing travel and tension, and owns cancellation between
+steps. No allocation per step. The local linearization, assumed tissue
+properties and planar joint coupling do not certify whole-hand reach.
+
+G1 resolves an offset cord's supporting forces independently at four
+deflections. G3 compares a loaded grasp with a fresh one and checks
+separation. Fixed-order scalar replay is checked on the same target.
+
 ## Airway and oral contact
 
 `airway::Thorax` splits the measured or computed flow at a mouthpiece
@@ -125,7 +150,7 @@ doi:10.1371/journal.pone.0269722, table 2; its thicknesses are estimates.
 `F = [a d + b (d - m) + c d^3 / max(1 - d/h, floor)]+ (1 + k v)+`, its memory
 `m` advanced by the exact update for a depth held over a step. Four
 fingertip pads written for one instrument each are this law with their own
-numbers (the cello's in `tools/finger_contact.rs`, the flute's padded lever,
+numbers (the grip in `press`, the flute's padded lever,
 `digit::Digit::pad`, and the four-layer pad of the duduk and whistle
 players); the tests reproduce each to 1e-13 relative. They advanced the
 memory by trapezoidal, backward-Euler and forward-Euler steps of the same

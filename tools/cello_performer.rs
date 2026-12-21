@@ -1,14 +1,15 @@
 ---
 [package]
 edition = "2024"
+[dependencies]
+fs-biomech = { path = "../crates/fs-biomech" }
 ---
 #![forbid(unsafe_code)]
 //! Offline joint and touch solver. Run from cello_player.py. Input consists
 //! only of link cards, prepared postures, contact geometry and recruitment
 //! targets. No note name, string frequency or audio ever enters this solve.
 
-mod finger_contact;
-use finger_contact::{Finger, Motion, Surface};
+use fs_biomech::press::{Finger, Motion, Surface};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 
@@ -230,7 +231,7 @@ mod tests {
             let s = Surface { tension, ..LINE };
             let mut digit = Motion::default();
             let command = m.command(s, 4.);
-            let mut sample = finger_contact::Touch::default();
+            let mut sample = fs_biomech::press::Touch::default();
             for _ in 0..1600 {
                 sample = digit.step(m, s, command, 0.00025);
                 assert!(digit.tension.into_iter().all(|f| f >= 0.));
@@ -295,7 +296,7 @@ mod tests {
             let travel = s.left * sine / (1. - sine * sine).sqrt();
             let command = m.command(s, goal);
             let mut digit = Motion::default();
-            let mut touch = finger_contact::Touch::default();
+            let mut touch = fs_biomech::press::Touch::default();
             for _ in 0..2400 {
                 touch = digit.step(m, s, command, 0.00025);
             }

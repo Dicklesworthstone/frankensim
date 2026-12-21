@@ -13,3 +13,7 @@ layer = "L3"
 [[test]]
 name = "digit"
 path = "../../tools/digit.rs"
+
+[[test]]
+name = "finger_contact"
+path = "../../tools/finger_contact.rs"
