@@ -1,5 +1,5 @@
 // One sample clock and event dispatch for the offline and browser solves.
-import {contact,stationAt,brace,crownZ,palmCrossing} from "./guitar-posture.js";
+import {contact,stationAt,brace,crownZ,palmMount,rollWindow} from "./guitar-posture.js";
 export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
@@ -87,13 +87,15 @@ function gestures(player,near,wires){
     last[s]=e;
   }
   for(const [t,n,station] of player.covers){
+    const mount=palmMount(station,near,wires);
+    list.push([t,8,-1,[...mount.guide(),n,rollWindow]]);
     for(let s=0;s<wires.length;s++){
-      const [x,,z]=palmCrossing(s,station,near,wires.length);
+      const [x,,z]=mount.cross(s);
       list.push([t,7,s,[x/1000,(z-crownZ(-x))/1000,n]]);
     }
   }
   for(const e of player.events){
-    const covered=player.covers.some(([on,n])=>e[3]>=on&&e[3]<on+n);
+    const covered=player.covers.some(([on,n,,approach=0])=>e[3]>=on+approach&&e[3]<on+n);
     if(!ties.has(e)&&!covered)list.push([e[3],0,e[1]]);
   }
   player.seats.forEach((seat,id)=>{
@@ -141,7 +143,9 @@ export class Guitar {
     while (this.sample < end) {
       while (this.events[this.cursor]?.[0] === this.sample) {
         const [,cmd,s,args] = this.events[this.cursor++];
-        if(cmd===7){
+        if(cmd===8){
+          if(!this.b.box_reach(...args))throw Error("Unreachable wrist at "+this.sample);
+        }else if(cmd===7){
           if(!this.b.box_cover(s,...args))throw Error("Invalid palm contact at "+this.sample);
         }else if(cmd===6){
           if(!this.b.box_brace(...args))throw Error("Unsupported grip at "+this.sample);

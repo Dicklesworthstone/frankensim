@@ -2,7 +2,7 @@
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
 import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN,stroke,draw} from "./guitar-engine.js";
-import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,palmEdge,palmCrossing,restingTip} from "./guitar-posture.js";
+import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
 const {min,max,sin,cos,abs,hypot}=Math;
@@ -116,35 +116,34 @@ function playingTip(frame,s,left,p){
 // Only the approach and departure are free flight. While the edge is
 // down, its height comes from the contact solver at this sample.
 function rollHand(player,{t,section,row,card},near,goals){
-  const window=6720; // 140 ms each way
+  const window=rollWindow;
   const rest=player.covers.find(([on,n])=>t>on-window&&t<on+n+window);
   if(!rest)return null;
   const [on,n,station]=rest;
-  const u=ease(1+min(t-on,on+n-t)/window);
+  // Leave room for the previous nail to clear before rotating the hand.
+  const prev=player.events.findLast(e=>!e[10]&&e[0]<on);
+  const turn=prev?clamp(on-prev[0]-LEAD,1,window):window;
+  const u=ease(1+min((t-on)/turn,(on+n-t)/window));
+  if(!u)return null;
   const gap=1000*section[PALM];
-  const count=player.tuning.length;
-  const edge=y=>palmEdge(station,near,y,count);
-  const [x,z]=edge(-7),base=goals[9].base;
-  const origin=mix(base,[-x,-7,z+6.6+gap],u);
+  const count=player.tuning.length,mount=palmMount(station,near,card.wires);
+  const {edge}=mount;
+  const base=goals[9].base;
+  const origin=mix(base,mount.origin(gap),u);
   origin[2]+=4*u*(1-u)*13;
-  const yaw=u*Math.atan(.12),pitch=-u*Math.atan(.0226/hypot(1,.12)),roll=u*1.56;
-  const rotate=([a,b,c])=>{
-    const p=a*cos(roll)+c*sin(roll),q=c*cos(roll)-a*sin(roll);
-    const r=b*cos(pitch)-q*sin(pitch);
-    return [p*cos(yaw)-r*sin(yaw),r*cos(yaw)+p*sin(yaw),q*cos(pitch)+b*sin(pitch)];
-  };
+  const rotate=mount.rotation(u);
   const point=p=>rotate(p.map((a,j)=>a-base[j])).map((a,j)=>origin[j]+a);
   const reach=[[-44,54,-42],[-4,76,-33],[-3,79,-36],[-2,76,-25],[1.2,75.9,-.5]];
   for(const g of goals.slice(5)){
     const target=g.base.map((a,j)=>a+reach[g.d][j]);
     g.target=mix(g.target,target,u);
   }
-  const wrist=rotate(mix(pluckingWrist,[-12,-81,-4],u));
+  const wrist=rotate(mix(pluckingWrist,heel,u));
   const loads=row.subarray(COVER,COVER+count);
   // Upper surface of each displaced wire at its crossing. The tissue
   // follows the wire where loaded, leaving clearances elsewhere.
   const contacts=card.wires.map((wire,s)=>{
-    const [at,y,skin]=palmCrossing(s,station,near,count);
+    const [at,y,skin]=mount.cross(s);
     const f=row[STOP+s],a=at/(wire[0]*1000*2**(-f/12));
     let dz=section[PIN+s]*a;
     for(let j=0;j<HARMONICS;j++)

@@ -1,14 +1,15 @@
 // Map the solved joint, nail and grip channels into the shared hand view.
 import {Group,Vector3} from "three";
 import {armPose} from "./anatomy/arm.js";
-import {neckBack} from "./guitar-posture.js";
+import {neckBack,rightShoulder} from "./guitar-posture.js";
 import {makeHandView} from "./anatomy/hand.js";
 import {movements,pluckingWrist} from "./guitar-movement.js";
 
 // Seated interpretation in the saddle frame, neck raised about 26°.
 // These are posture assumptions. The guide selects the elbow plane,
-// allowing the elbow to follow part of each hand shift. No applied load.
-const shoulders=[new Vector3(-427,-190,-284),new Vector3(-91,-353,-285)];
+// allowing the elbow to follow part of each hand shift. Only the normal
+// approach during a palm rest is dynamically loaded at the wrist.
+const shoulders=[new Vector3(-427,-190,-284),new Vector3(...rightShoulder)];
 const guides=[new Vector3(-505,120,-633),new Vector3(3,-455,46)];
 export function playerArms({poses,palm}){
   const base=i=>new Vector3(...poses[i].joints[0]);

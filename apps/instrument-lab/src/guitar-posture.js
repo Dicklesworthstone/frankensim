@@ -4,6 +4,7 @@
 // The player coordinates the interphalangeal joints, opening the last
 // one in tight grips. Rust integrates deviations under string force.
 import {articulate} from "./anatomy/digit.js";
+import adult from "../../../data/anatomy/human/arm.json" with {type:"json"};
 export {articulate,spanLimits} from "./anatomy/digit.js";
 const {cos,sin}=Math;
 const offsets=[0, -29,-9,10,28];
@@ -25,22 +26,57 @@ export function wireY(s,x,count=6){
   return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/650);
 }
 
-// The fifth metacarpal and little finger rest obliquely across the
-// strings. This is the bottom of the unloaded skin, mm above the top.
-export function palmEdge(station,near,y,count){
-  const x=(near?.66:1)*station+.12*y;
-  // The saddle is higher on the bass side. Lift the hand a little
-  // on the wider neck, where the six melody strings sit further over.
-  return [x,10.62-.022*y-.005*(x-105)+.08*(count-6)];
-}
-
-// Intersect the oblique edge with the fan of strings. Use the same
-// crossing for the two force patches and the skin over each wire.
-export function palmCrossing(s,station,near,count){
-  let y=wireY(s,-station,count);
-  for(let j=0;j<3;j++)y=wireY(s,-palmEdge(station,near,y,count)[0],count);
-  const [x,z]=palmEdge(station,near,y,count);
-  return [x,y,z];
+// The fifth metacarpal and little finger lie obliquely across the
+// strings. The origin of the moving frame is the little finger MCP.
+export const rightShoulder=[-91,-353,-285],heel=[-12,-81,-4];
+export const rollWindow=6720; // samples to turn the hand on or off its edge
+export function palmMount(station,near,wires){
+  const count=wires.length,centre=(near?.66:1)*station;
+  const wireX=y=>centre+.12*y;
+  const crossing=s=>{
+    let y=wireY(s,-station,count);
+    for(let j=0;j<3;j++)y=wireY(s,-wireX(y),count);
+    return [wireX(y),y];
+  };
+  const nominal=(x,y)=>10.62-.022*y-.005*(x-105)+.08*(count-6);
+  // Roll about string one until the outer bass meets the edge at
+  // least as early. Use open geometry, never the audio or a load.
+  function overlap(s){
+    const [x,y]=crossing(s),w=wires[s];
+    return [y,wireZ(w,-x,0)+500*w[7]-nominal(x,y)];
+  }
+  const [first,a]=overlap(5),[last,b]=overlap(count===6?0:count-1);
+  const tilt=Math.max(0,(a-b)/(first-last));
+  const edge=y=>{
+    const x=wireX(y);
+    return [x,nominal(x,y)+tilt*(y-first)];
+  };
+  const cross=s=>{
+    const [x,y]=crossing(s);
+    return [x,y,edge(y)[1]];
+  };
+  const [x,z]=edge(-7);
+  const origin=gap=>[-x,-7,z+6.6+gap];
+  const rotation=u=>{
+    const yaw=u*Math.atan(.12),pitch=u*Math.atan((tilt-.0226)/Math.hypot(1,.12)),roll=u*1.56;
+    return ([a,b,c])=>{
+      const p=a*cos(roll)+c*sin(roll),q=c*cos(roll)-a*sin(roll);
+      const r=b*cos(pitch)-q*sin(pitch);
+      return [p*cos(yaw)-r*sin(yaw),r*cos(yaw)+p*sin(yaw),q*cos(pitch)+b*sin(pitch)];
+    };
+  };
+  // Project the shoulder and wrist onto the plane containing the
+  // approach line. Same middle/ring metacarpal anchor as the view.
+  const guide=()=>{
+    const kn=d=>knuckle([0,0,0,0,0],false,d,near);
+    const m=kn(2),r=kn(3),little=kn(4);
+    const arm=rotation(1)(m.map((v,i)=>v+.45*(r[i]-v)-little[i]+heel[i]));
+    const [dx,dy,dz]=origin(0).map((v,i)=>v+arm[i]-rightShoulder[i]);
+    const height=adult.stature_mm/1000;
+    // Assumed translating hand mass in kg as in the shared drawer study.
+    return [dz/1000,Math.hypot(dx,dy)/1000,height*adult.upper_arm_fraction,height*adult.forearm_fraction,.42];
+  };
+  return {edge,cross,origin,rotation,guide};
 }
 
 // Depth and half-width at the straight sections of the Spanish heel.

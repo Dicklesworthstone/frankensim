@@ -304,7 +304,12 @@ impl StringPort {
         true
     }
 
-    pub fn load(&mut self, trace: &mut [f32], probe: &mut [f32]) -> Option<[f64; 2]> {
+    pub fn load(
+        &mut self,
+        trace: &mut [f32],
+        probe: &mut [f32],
+        motion: Option<[f64; 2]>,
+    ) -> Option<[f64; 2]> {
         let before = self.span.fret;
         let mut rise = 0.;
         let mut velocity = 0.;
@@ -378,7 +383,7 @@ impl StringPort {
         // restop removes the endpoint ramp from the modal displacement.
         // Its slope still transmits load, also during a quiet lift.
         self.pin_reaction = self.span.end_force(rise, side);
-        self.cover.press(&mut self.span, rise, velocity);
+        self.cover.press(&mut self.span, rise, velocity, motion);
         if self.damping > 0 {
             let visc = 1.7 * ((1280 - self.damping) as f64 / 320.).min(1.);
             for p in &self.blot {

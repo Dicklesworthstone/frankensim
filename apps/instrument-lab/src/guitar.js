@@ -1,5 +1,6 @@
 import "./guitar.css";
-import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,instrument,stringName,order,onset} from "./guitar-engine.js";
+import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,instrument,stringName,order,onset} from "./guitar-engine.js";
+import {PERIOD} from "./guitar-pages.js";
 import {grips,grasp,link,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -143,7 +144,7 @@ function render(){
   const captions={
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
-    hands:palm?"Right  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
+    hands:palm?"Wrist "+(section[PALM]*1000).toFixed(2)+" mm  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
       ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"Top braces  ·  11     /     Back bars  ·  4",
@@ -155,7 +156,7 @@ function render(){
   if(view==="hands"){
     const [,lens,lead]=description(view);
     title("lens",palm?"Damping a chord":lens);
-    title("lead",palm?"The outer edge of the hand settles across the strings. Step back 10 ms at a time. Which string meets the hand first? Anatomy shows the two soft patches on each wire.":lead);
+    title("lead",palm?"The wires push the wrist above its resting target. Step back 10 ms at a time. Which string touches first? Anatomy shows the two contact patches on each wire.":lead);
   }
   title("caption",captions[view]);
   for(let s=0;s<strings.length;s++){
@@ -295,6 +296,12 @@ async function change(){
     }else fail(e,retry);
   }finally{opening=false;}
 }
+function stepSize(n){
+  $("step").value=String(n);
+  const unit=n===1?"1 sample":n/48+" ms";
+  $("before").title="Back "+unit;
+  $("after").title="Forward "+unit;
+}
 async function catchRelease(){
   const tr=transport,now=tr.current();
   tr.stop();tr.loop=null;press("loop",false);
@@ -314,7 +321,7 @@ async function catchRelease(){
   for(let sample=t-LEAD;sample<t+600;sample++){
     if(tr.at(sample,22+10*s+9)===1){
       select(s,false);
-      tr.t=sample;show("release");return;
+      stepSize(1);tr.t=sample;show("release");return;
     }
   }
   throw Error("No edge crossing on this stroke");
@@ -537,6 +544,7 @@ function setup(){
   $("build").onchange=$("courses").onchange=()=>change();
   $("before").onclick=()=>go(tr.current()-Number($("step").value),false);
   $("after").onclick=()=>go(tr.current()+Number($("step").value),false);
+  $("step").onchange=()=>stepSize(Number($("step").value));
   $("catch").onclick=()=>catchRelease().catch(fail);
   $("follow").onclick=()=>select(selected,!follow);
   $("field").onclick=()=>{motion=!motion;press("field",motion);redraw();};
@@ -569,18 +577,38 @@ function setup(){
     const s=e[1];
     const stop=direction>0?e:voices[s].findLast(q=>q[0]<e[0]);
     $("digit").value=player.seats[stop[9]][4];
+    stepSize(48);
     select(s,false);frame("left");
     go(onset(e)+1,false);
   }
   $("hammer").onclick=()=>nextSlur(1);
   $("pull").onclick=()=>nextSlur(-1);
-  $("rest").onclick=()=>{
+  async function nextRest(){
     const now=tr.current();
-    const [on]=player.covers.find(([t])=>t>now)??player.covers[0];
+    const [on,n]=player.covers.find(([t])=>t>now)??player.covers[0];
+    tr.stop();
+    const revision=tr.revision;
+    // Find the most heavily loaded frame during landing on this build.
+    // The solved load peaks at different times on different wire sets.
+    const end=Math.min(on+n,on+Math.round(.16*RATE),player.samples);
+    await tr.warm(on);
+    if(revision!==tr.revision)return;
+    await tr.pages.request(Math.floor((end-1)/INTERVAL));
+    if(revision!==tr.revision)return;
+    let peak=-1,landing=on;
+    for(let t=Math.ceil(on/PERIOD)*PERIOD;t<end;t+=PERIOD){
+      const frame=tr.pages.moment(t,true);
+      if(!frame)return;
+      let load=0;
+      for(let s=0;s<strings.length;s++)load+=frame.row[COVER+s];
+      if(load>peak){peak=load;landing=t;}
+    }
     $("digit").value="-1";frame("right");
     stage?.frame("edge");
-    go(on+Math.round(.04*RATE),false);
-  };
+    stepSize(480);
+    go(landing,false);
+  }
+  $("rest").onclick=()=>nextRest().catch(fail);
   $("digit").onchange=()=>{
     const choice=Number($("digit").value);
     if(choice>=0)frame(choice<5?"left":"right");

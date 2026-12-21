@@ -21,7 +21,7 @@ const CHANNELS: usize = COVER + N;
 const HAND: usize = 10 * N + MODE * M;
 const FRONT: usize = HAND + 5 * digit::DIM;
 const CARD: usize = FRONT + arrival::CARD;
-const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE;
+const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + cushion::GUIDE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
 const SECTION: usize = PALM + 1;
@@ -114,6 +114,7 @@ struct BoxBank {
     strings: Vec<StringPort>,
     sweep: Option<Sweep>,
     opposition: finger::Opposition,
+    guide: cushion::Guide,
     body: [(Pole, [f64; 2]); M],
     arrivals: arrival::Bank,
     ready: bool,
@@ -129,6 +130,7 @@ impl BoxBank {
             strings: (0..N).map(|_| StringPort::new()).collect(),
             sweep: None,
             opposition: finger::Opposition::default(),
+            guide: cushion::Guide::default(),
             body: [(Pole::default(), [0.; 2]); M],
             arrivals: arrival::Bank::new(),
             ready: false,
@@ -142,6 +144,7 @@ impl BoxBank {
         self.watch = BLOCK;
         self.sweep = None;
         self.opposition = finger::Opposition::default();
+        self.guide = cushion::Guide::default();
         self.state.fill(0.);
         self.strings.resize_with(count, StringPort::new);
         if self.card[HAND..FRONT]
@@ -258,7 +261,10 @@ impl BoxBank {
         if !self.arrivals.checkpoint(transfer) {
             return false;
         }
-        debug_assert_eq!(i, STATE);
+        debug_assert_eq!(i + cushion::GUIDE, STATE);
+        if !self.guide.checkpoint(&mut self.state[i..], restore) {
+            return false;
+        }
         self.ready = true;
         true
     }
@@ -274,11 +280,13 @@ impl BoxBank {
             .enumerate()
         {
             row.fill(0.);
+            let motion = self.guide.motion();
             if j == watch {
                 self.section.fill(0.);
                 // The common trajectory precedes this sample's contact
                 // solve. Individual wires may or may not carry a load.
-                self.section[PALM] = self.strings[0].cover.clearance() as f32;
+                self.section[PALM] =
+                    motion.map_or_else(|| self.strings[0].cover.clearance(), |v| v[0]) as f32;
             }
             let brushing = self.sweep.is_some();
             if let Some(sweep) = &mut self.sweep {
@@ -301,9 +309,10 @@ impl BoxBank {
             let mut force = [0.; 2 * N];
             let mut velocity = [0.; 2 * N];
             let mut pinch = 0.;
+            let mut reaction = 0.;
             for (i, s) in self.strings.iter_mut().enumerate() {
                 let (audio, hand) = row.split_at_mut(DETAIL);
-                let Some([x, y]) = s.load(&mut audio[22 + i * 10..], hand) else {
+                let Some([x, y]) = s.load(&mut audio[22 + i * 10..], hand, motion) else {
                     self.ready = false;
                     return false;
                 };
@@ -321,6 +330,11 @@ impl BoxBank {
                 hand[10 * finger::PROBES + i] = s.span.fret as f32;
                 hand[10 * finger::PROBES + N + i] = s.span.fret_load() as f32;
                 hand[COVER - DETAIL + i] = s.cover.load as f32;
+                reaction += s.cover.load;
+            }
+            if motion.is_some() && !self.guide.advance(reaction) {
+                self.ready = false;
+                return false;
             }
             self.opposition
                 .support(pinch, &mut row[DETAIL..DETAIL + finger::PROBES]);
@@ -494,6 +508,30 @@ mod abi {
                 && b.strings
                     .get_mut(i)
                     .is_some_and(|s| s.pull(tension, squeeze))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_reach(
+        x: f64,
+        y: f64,
+        upper: f64,
+        forearm: f64,
+        mass: f64,
+        samples: usize,
+        departure: usize,
+    ) -> bool {
+        BOX.with_borrow_mut(|b| {
+            if !b.ready || b.guide.motion().is_some() {
+                return false;
+            }
+            let Some(guide) =
+                cushion::Guide::start([x, y, upper, forearm, mass], samples, departure)
+            else {
+                return false;
+            };
+            b.guide = guide;
+            true
         })
     }
 

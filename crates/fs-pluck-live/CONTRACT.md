@@ -117,8 +117,10 @@ exchange power through a common 96-mode body. The host supplies construction,
 digit and room cards plus sample-timed gestures. This feature uses the
 shared `fs-biomech` digit for the loaded joints, tendons, opposing
 support and deformable fingertip. Finger, nail and fret
-contacts and a compliant two-patch palm edge act on the strings. The palm
-path is prescribed. The pressure on each wire is solved. The saddle
+contacts and a compliant two-patch palm edge act on the strings. The
+host prescribes the unloaded trajectory. The pressure on each wire is
+solved using the shared relaxing pad law and the local wave impedance.
+The saddle
 reaction includes the slope of the straight span between its supports
 in both axes, relative to the open line, as well as the travelling waves.
 Changing the sounding length projects the residual motion onto the new
@@ -128,6 +130,17 @@ opposing thumb reports support and does not drive the acoustic solve.
 For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
+
+`box_reach` mounts the contact patches on a shared moving support.
+Supply the wrist's axial and transverse distances from the shoulder,
+the two arm lengths in metres, the translating mass in kg and the
+contact and departure times in samples. Start it at the same sample
+as the `box_cover` calls. Each summed normal impulse acts on the
+guided arm in `fs-biomech::limb`. The section reports the actual
+position relative to the seated target in metres. Seeking includes
+arm velocity and motor correction. This reduction neglects changes in
+orientation, swivel and gravity during the short approach. Without
+a reach the backing follows the prescribed trajectory rigidly.
 
 For a hammer (`box_touch` kind 2), the direction slot instead gives
 the duration of the descending stroke in seconds, 0.003 to 0.008
@@ -168,6 +181,9 @@ with no anatomical or absolute sound-level validation.
   `apps/instrument-lab/tests/guitar-play.mjs` (G3/G5) shifts a receiver,
   checks isolation from the other receivers and mechanics, and exercises
   checkpoint replay, including contact and the pending wavefronts.
+  It compares the guided wrist under load with the same approach in
+  free space, checks the drawn wrist against the guide, and compares
+  a hammer on a ringing span with a silent start, reset and exact resume.
 - `g1_damped_pole` (G1): checks pole frequency and free decay against the exact
   analytical damped harmonic oscillator.
 - `g3_tap_rings_then_damps_and_can_restrike` (G3): checks pluck, return,

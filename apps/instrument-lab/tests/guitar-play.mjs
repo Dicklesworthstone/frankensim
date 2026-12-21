@@ -74,6 +74,54 @@ test("G3. CC 68 returns a trill to the loaded finger, with just one nail release
   }
 });
 
+function hammerHistory(mode){
+  // Retain identical motor commands at the join. Only the ringing
+  // string and body distinguish an open E from a silent preparation.
+  const {live,player,port,advance,attacks}=keyboard("ten-wood");
+  const {send}=port("keys");
+  send(176,68,127);
+  send(144,64,92);player.flush();
+  if(mode==="rest")live.queue=live.queue.filter(e=>e.op!=="pluck");
+  const sound=new Float32Array(31200),frets=[];
+  const play=n=>advance(n,(t,row,count)=>{
+    for(let j=0;j<count;j++){
+      sound[t+j]=row[j*STRIDE+STUDIO];
+      const fret=row[j*STRIDE+STOP+5];
+      if(fret!==frets.at(-1))frets.push(fret);
+    }
+  });
+  play(9000);
+  send(144,66,89);player.flush();
+  const {onset}=live.plan.slur;
+  play(onset-live.now);
+  if(mode==="reset"||mode==="resume"){
+    const fresh=new Session(module,instrument(a,"ten-wood"),"wood").guitar;
+    if(mode==="resume")fresh.seek(onset,live.guitar.save());
+    live.guitar=fresh;
+  }
+
+  play(10800);
+  send(128,66,80);
+  play(sound.length-live.now);
+  assert.deepEqual(frets,[0,2,0]);
+  assert.deepEqual(attacks,mode==="rest"?[]:[64]);
+  return {sound,onset};
+}
+
+test("G3/G5. A hammer and return retain the ringing E through exact continuation",()=>{
+  const {sound,onset}=hammerHistory("ring");
+  const rest=hammerHistory("rest").sound;
+  const reset=hammerHistory("reset").sound;
+  assert.deepEqual(sound,hammerHistory("resume").sound);
+  // Compare well beyond a 20 ms splice. A crossfade onto a cold
+  // hammer has no remaining history in this interval.
+  const later=wave=>wave.subarray(onset+960,onset+9600);
+  assert.deepEqual(later(reset),later(rest));
+  const isolated=later(rest),carried=later(sound);
+  const square=carried.reduce((sum,x,i)=>sum+(x-isolated[i])**2,0);
+  assert.ok(square>1e-6*carried.length,"lost the incoming vibration");
+});
+
 test("G3. Legato respects key-up order, controller isolation and a panic between fingers",()=>{
   const {live,player,port,advance,attacks,commands}=keyboard("ten-wood");
   const key=port("keys"),pedal=port("floor");
@@ -678,33 +726,44 @@ test("G3. The palm stops the open D more completely between nodes than at the si
     }
     const node=model.wood.wires[0][0]*1000/6;
     const station=node-.12*wireY(0,-node,model.wood.wires.length);
-    const control=player.covers.map(c=>c[0]===on?[on,c[1],station]:c);
+    const control=player.covers.map(c=>c[0]===on?[on,c[1],station,c[3]]:c);
     assert.ok(ripple(player.covers)<ripple(control)/2);
   }
 });
 
-test("G3/G5. The closing hand lands across the fan, replays in contact and holds without radiating DC",()=>{
+test("G3/G5. The closing wrist yields to the fan, replays under load and holds without radiating DC",()=>{
   const ten=instrument(a,"ten-wood");
   const bank=new Guitar(module,ten,"wood"),replay=new Guitar(module,ten,"wood");
+  const free=new Guitar(module,ten,"wood");
+  free.events=free.events.filter(e=>e[1]!==7); // same wrist, no opposing contacts
   const [on]=ten.player.covers.at(-1);
+  const [x,y]=bank.events.find(e=>e[0]===on&&e[1]===8)[3];
   // Begin at rest just before the last grip, including both attacks.
   bank.seek(ten.player.seats.at(-2)[0]-2400,bank.save());
-  bank.solve(on+24*48-bank.sample,()=>{});
-  replay.seek(bank.sample,bank.save());
+  free.seek(bank.sample,bank.save());
+  bank.solve(on+56*48-bank.sample,()=>{});
   const step=b=>b.solve(1,()=>{},()=>0);
   step(bank);
   assert.ok(bank.section[PALM]>0);
   const loads=bank.row.subarray(COVER,COVER+bank.count);
   assert.ok(loads.some(f=>f>0)&&loads.some(f=>f===0));
-  const t=on+40*48;
+  replay.seek(bank.sample,bank.save());
+  const t=on+100*48;
   bank.solve(t-bank.sample,()=>{});
   replay.solve(t-replay.sample,()=>{});
-  step(bank);step(replay);
+  free.solve(t-free.sample,()=>{});
+  step(bank);step(replay);step(free);
   assert.deepEqual(bank.save(),replay.save());
   assert.deepEqual(bank.section,replay.section);
   assert.deepEqual(bank.row.subarray(0,STRIDE),replay.row.subarray(0,STRIDE));
-  const {palm}=movements(ten)({t,card:ten.wood,build:"wood",section:bank.section,row:bank.row});
-  assert.equal(palm.gap,0);
+  assert.ok(bank.section[PALM]>free.section[PALM]);
+  const grip=movements(ten)({t,card:ten.wood,build:"wood",section:bank.section,row:bank.row});
+  const {palm}=grip;
+  const {wrist,shoulder}=playerArms(grip)[1];
+  const arm=wrist.clone().sub(shoulder);
+  assert.ok(Math.abs(arm.z-1000*x-palm.gap)<1e-6);
+  assert.ok(Math.abs(Math.hypot(arm.x,arm.y)-1000*y)<1e-6);
+  assert.ok(palm.gap>0&&palm.gap<1);
   for(const [s,c] of palm.contacts.entries()){
     assert.ok(c.load>0&&c.indent>0);
     assert.equal(c.load,loads[s]);

@@ -416,11 +416,15 @@ def performance(extended=False):
             length = strain[j+1][0][0]-start if j+1<len(strain) else 1.
             bars.append([round(start*48000), 'AB'[take//2]+str(1+take%2), j+1,kind])
             if kind in STILL:
-                on = start + STILL[kind][take] - .02
+                # Anticipate the arm by three velocity response times.
+                # This is a reach cue. Actual touch depends on wire motion.
+                palm_lead = .020 + 3*.011
+                on = start + STILL[kind][take] - palm_lead
                 hold = .32 if kind=="pause" else .55
                 if kind=="close" and take==3:
                     hold = DURATION-on+.5
-                covers.append([round(on*48000),round(hold*48000),EDGE[kind][take]])
+                covers.append([round(on*48000), round(hold*48000),
+                               EDGE[kind][take], round(palm_lead*48000)])
             grips = POSITIONS[take//2][j].split()
             if len(grips)!=len(groups):
                 raise ValueError(f"Wrong number of grips at bar {j+1}")
