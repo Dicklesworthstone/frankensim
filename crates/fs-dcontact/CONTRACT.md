@@ -13,6 +13,14 @@ LCP, no bespoke scheme).
 
 ## Public types and semantics
 
+- `hertz_sphere::compliance` returns one half-space's contribution to
+  inverse reduced modulus. `duration_s` estimates the elastic dwell time
+  for a positive reduced mass, contact coefficient and approach speed.
+  G1 compares a ball striking an anvil with direct integration of the
+  energy balance. G3 scales mass and stiffness together. `loss_reference`
+  treats that duration as a half-cycle to convert a supplied loss tangent
+  to a retardation time. This estimate makes no restitution claim for a
+  damped collision or a flexible support.
 - `impact::PowerImpactor` launches a free mass against a prescribed or
   moving surface. A `FreeImpact` step returns a candidate state and the
   opposite surface load evaluated at the start of the interval. It uses

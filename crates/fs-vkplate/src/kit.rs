@@ -1446,9 +1446,8 @@ pub static WIRE_LOSS_REFERENCE_SPEED_M_S: LazyLock<f64> =
 /// [N/m^1.5] on a rigid film at `v_ref`: t_c = 2.9432 xi0 / v, xi0 = (5 m v^2 / 4K)^(2/5), f = 1 / 2 t_c;
 /// A = tan_delta / (2 pi f). Returns (f_ref [Hz], A [s]).
 pub fn wire_retardation(m_turn: f64, k_turn: f64, v_ref: f64, tan_delta_contact: f64) -> (f64, f64) {
-    let xi0 = (5.0 * m_turn * v_ref * v_ref / (4.0 * k_turn)).powf(0.4);
-    let f_ref = 0.5 / (2.9432 * xi0 / v_ref);
-    (f_ref, tan_delta_contact / (2.0 * PI * f_ref))
+    let duration = crate::hertz::sphere::duration_s(m_turn, k_turn, v_ref);
+    crate::hertz::sphere::loss_reference(duration, tan_delta_contact)
 }
 
 /// Measured modal damping of a snare drum's batter head, as a fraction of critical, by mode
@@ -1495,31 +1494,22 @@ pub fn attach_viscoelastic_wires(p: &mut Piece, spec: &DrumSpec) -> Result<Strin
     let (_, band_hi) = m.film_band_hz(1)?;
     let tan_film = m.film_tan_delta(1, band_hi)?.ok_or("viscoelastic wire contact: no film loss tangent at the band edge")?;
     let nu_s = crate::coil::STEEL_POISSON_RATIO_ASSUMED;
-    let c_steel = (1.0 - nu_s * nu_s) / steel.young_modulus_pa();
-    let c_film = (1.0 - film.1 * film.1) / film.0;
+    let c_steel = crate::hertz::sphere::compliance(steel.young_modulus_pa(), nu_s);
+    let c_film = crate::hertz::sphere::compliance(film.0, film.1);
     let share = c_film / (c_steel + c_film);
     let tan_contact = share * tan_film;
     let v_ref = *WIRE_LOSS_REFERENCE_SPEED_M_S;
     let (f_ref, a) = wire_retardation(m_turn, k_turn, v_ref, tan_contact);
     let wire_bodies: Vec<usize> = p.instrument.bodies.iter().enumerate().filter(|(_, b)| b.name.starts_with("wire ")).map(|(i, _)| i).collect();
-    let mut count = 0;
-    for c in p.instrument.contacts.iter_mut() {
-        if c.b.iter().any(|&(b, _, _)| wire_bodies.contains(&b)) {
-            if c.crush.is_some() {
-                return Err("viscoelastic wire contact: a wire contact crushes".into());
-            }
-            let Law::Power { k, alpha, .. } = c.law;
-            if alpha != 1.5 {
-                return Err(format!("viscoelastic wire contact: law exponent {alpha}, not Hertz"));
-            }
-            c.law = Law::Power { k, alpha, mu: 0.0 };
-            c.retardation_s = Some(a);
-            count += 1;
-        }
-    }
+    let sites: Vec<usize> = p.instrument.contacts.iter().enumerate()
+        .filter(|(_, c)| c.b.iter().any(|&(b, _, _)| wire_bodies.contains(&b)))
+        .map(|(i, _)| i).collect();
+    let count = sites.len();
     if count == 0 {
         return Err("viscoelastic wire contact: no wire contacts".into());
     }
+    p.instrument.set_hertz_retardation(&sites, a)
+        .map_err(|e| format!("viscoelastic wire contact: {e}"))?;
     Ok(format!(
         "snare wire contact loss (opt-in, ALL-IN; .372 rulings 14513): viscoelastic Hertz F = K (d^1.5 + 1.5 A d^0.5 d') on all {count} wire contacts, replacing the declared Hunt-Crossley 2 s/m; A = {a:.4e} s = tan delta {tan_contact:.5} / (2 pi {f_ref:.1} Hz): the film card's {tan_film:.4} at its band edge {band_hi:.0} Hz (the read lies above the band) times the film's {share:.4} share of the contact compliance (steel E {:.4e} Pa, nu {nu_s} assumed; film E {:.4e} Pa, nu {}), read at the half-period of one turn ({m_turn:.4e} kg, K {k_turn:.4e} N/m^1.5) on a rigid film at the declared v_ref {v_ref} m/s (the log-centre of 0.01-1 m/s; a decade in v_ref moves A by 1.58x); one retardation time for shear and bulk is an assumption (lossless bulk: Brilliantov Eq. 4 gives 0.19 tau_E, the E* correspondence 0.89 tau_E); the model's contacts (a turn against one free head node) last about half as long, so they carry about twice the loss a read at their own duration would give",
         steel.young_modulus_pa(), film.0, film.1

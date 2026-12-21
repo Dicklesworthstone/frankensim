@@ -17,8 +17,39 @@ use std::f64::consts::PI;
 #[path = "../../fs-dcontact/src/hertz_sphere.rs"]
 pub mod sphere;
 
-fn isotropic_compliance(a: (f64, f64), b: (f64, f64)) -> f64 {
-    (1.0 - a.1 * a.1) / a.0 + (1.0 - b.1 * b.1) / b.0
+pub(crate) fn isotropic_compliance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    sphere::compliance(a.0, a.1) + sphere::compliance(b.0, b.1)
+}
+
+impl crate::Instrument {
+    /// Replace the Hunt-Crossley loss on a group of elastic Hertz contacts
+    /// by a common retardation time [s]. Each site keeps its own stiffness,
+    /// patch, clearance and orientation. Zero selects elastic contact.
+    ///
+    /// # Errors
+    /// Rejects a started assembly, invalid time, empty selection, unknown
+    /// sites, crushing or non-Hertz laws before changing any contact.
+    pub fn set_hertz_retardation(&mut self, sites: &[usize], seconds: f64) -> Result<(), String> {
+        if self.step_index != 0 || sites.is_empty() || !seconds.is_finite() || seconds < 0. {
+            return Err("need unstepped Hertz sites and finite nonnegative retardation".into());
+        }
+        for &i in sites {
+            let contact = self.contacts.get(i).ok_or("missing Hertz contact")?;
+            let crate::Law::Power { k, alpha, .. } = contact.law;
+            if contact.crush.is_some() || alpha != sphere::EXPONENT || !k.is_finite() || k <= 0. {
+                return Err(format!(
+                    "contact {i} requires a positive elastic Hertz coefficient and no crushing"
+                ));
+            }
+        }
+        for &i in sites {
+            let contact = &mut self.contacts[i];
+            let crate::Law::Power { mu, .. } = &mut contact.law;
+            *mu = 0.;
+            contact.retardation_s = Some(seconds);
+        }
+        Ok(())
+    }
 }
 
 /// Spherical normal contact on two admitted half-spaces. Material pairs
@@ -148,6 +179,36 @@ impl EllipticHertz {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g0_mixed_stop_bank_refuses_loss_replacement_atomically() {
+        use crate::{Contact, Instrument, Law};
+        let mut ins = Instrument::new(48000.);
+        for (k, alpha) in [(1e6, 1.5), (2e6, 1.), (3e6, 1.5)] {
+            ins.contacts.push(Contact::new(
+                vec![],
+                vec![],
+                0.,
+                Law::Power { k, alpha, mu: 2. },
+            ));
+        }
+        let time = 1e-6;
+        for sites in [&[0, 1], &[2, 3]] {
+            assert!(ins.set_hertz_retardation(sites, time).is_err());
+        }
+        assert!(ins.set_hertz_retardation(&[0, 2], -time).is_err());
+        for c in &ins.contacts {
+            assert!(c.retardation_s.is_none());
+            assert!(matches!(c.law, Law::Power { mu: 2., .. }));
+        }
+        ins.set_hertz_retardation(&[2, 0], time).unwrap();
+        for (i, c) in ins.contacts.iter().enumerate() {
+            let Law::Power { k, mu, .. } = c.law;
+            assert_eq!(k, (i + 1) as f64 * 1e6);
+            assert_eq!(mu, if i == 1 { 2. } else { 0. });
+            assert_eq!(c.retardation_s, (i != 1).then_some(time));
+        }
+    }
 
     fn close(actual: f64, expected: f64, rel: f64) {
         assert!(

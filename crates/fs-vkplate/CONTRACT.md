@@ -45,6 +45,13 @@ remains a separate surface law.
   valve seat for the load location, rotation work and opposite impulses.
   The caller supplies each sample's area-integrated force law. This
   small-motion description uses fixed projections throughout the step.
+- `Instrument::set_hertz_retardation` assigns a common retardation time
+  in seconds to selected elastic Hertz contacts before stepping. It
+  replaces their Hunt-Crossley loss and retains each site's own stiffness,
+  gap and force projection. Zero seconds selects elastic response. G0
+  checks that a missing or incompatible stop leaves the entire selection
+  unchanged. The wire assembly obtains its half-cycle loss reference from
+  the shared `hertz::sphere` law.
 - `live::ForceActuator` drives distinct nodes on one or more bodies.
   The same signed ratios distribute force and read displacement. Scheduling
   uses the assembly clock and validates every ramp before changing any of

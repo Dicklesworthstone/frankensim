@@ -153,7 +153,7 @@ pub fn turn_contact(
             "snare wire contact: unrepresentable K {k} N/m^1.5, film {film_m} m, preload {preload_n_m} N/m or loss {loss_s_m} s/m"
         ));
     }
-    let e_star = 1.0 / ((1.0 - wire.1 * wire.1) / wire.0 + (1.0 - film.1 * film.1) / film.0);
+    let e_star = 1.0 / crate::hertz::isotropic_compliance(wire, film);
     let preload = preload_n_m * geometry.pitch_m;
     let (pa, pb) = turn.semi_axes_m(preload);
     let (ha, hb) = turn.semi_axes_m(0.1);
