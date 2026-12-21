@@ -123,7 +123,30 @@ class Surface {
       }
     }
     g.attributes.position.needsUpdate=g.attributes.color.needsUpdate=true;
-    g.computeVertexNormals();
+    // This layer always has indexed triangles and tightly packed XYZ.
+    // Accumulate in face order, with the same Float32 rounding and
+    // orientation as BufferGeometry.computeVertexNormals. Avoid reading
+    // and writing six BufferAttributes through accessors per triangle.
+    const p=this.positions,f=g.index.array;
+    if(!g.attributes.normal)g.setAttribute("normal",
+      new T.BufferAttribute(new Float32Array(p.length),3).setUsage(T.DynamicDrawUsage));
+    const n=g.attributes.normal.array;
+    n.fill(0);
+    for(let i=0;i<f.length;i+=3){
+      const a=3*f[i],b=3*f[i+1],c=3*f[i+2];
+      const x=p[c]-p[b],y=p[c+1]-p[b+1],z=p[c+2]-p[b+2];
+      const u=p[a]-p[b],v=p[a+1]-p[b+1],w=p[a+2]-p[b+2];
+      const nx=y*w-z*v,ny=z*u-x*w,nz=x*v-y*u;
+      n[a]+=nx;n[a+1]+=ny;n[a+2]+=nz;
+      n[b]+=nx;n[b+1]+=ny;n[b+2]+=nz;
+      n[c]+=nx;n[c+1]+=ny;n[c+2]+=nz;
+    }
+    for(let i=0;i<n.length;i+=3){
+      const x=n[i],y=n[i+1],z=n[i+2];
+      const scale=1/(sqrt(x*x+y*y+z*z)||1);
+      n[i]=x*scale;n[i+1]=y*scale;n[i+2]=z*scale;
+    }
+    g.attributes.normal.needsUpdate=true;
     this.cursor=0;
   }
 }
@@ -211,6 +234,17 @@ function grain(fabric){
   return {map:texture(grain),normalMap:texture(normal)};
 }
 
+function ridges(f,x){
+  const t=abs(f);
+  const fold=bell((f+.055*x)/.082)+.46*bell((t-.21-.05*x)/.065);
+  const wrinkle=bell((abs(f+.064*x*x)-.143)/.06)+.46*bell((t-.305)/.078);
+  return {fold,wrinkle};
+}
+// The four fingers keep a fixed material angle at each vertex. The
+// thumb rolls relative to its base, so evaluate its own folds in motion.
+const creases=Array.from({length:27},(_,i)=>
+  circle(SIDES).map(([x])=>ridges((i-13)/13,x)));
+
 // Flexion opens the dorsal knuckle. The palmar folds close into the
 // angle between the links. Interpolating a circular tube there gives a
 // self-intersection long before the phalanges reach full flexion.
@@ -223,7 +257,8 @@ function knuckleSkin(ring,g,j,radius,run){
   for(let i=-13;i<=13;i++){
     const f=i/13,t=abs(f),one=1-t;
     const width=r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22));
-    ring(pts[j],mid,top,(x,y,a)=>{
+    const row=creases[i+13],curve=smooth(t);
+    ring(pts[j],mid,top,(x,y,a,k)=>{
       const volar=max(0,-y),dorsal=max(0,y);
       const h=y*r*(1.025-.064*f)-.69*volar;
       const dist=run*ca+h*sa;
@@ -231,9 +266,8 @@ function knuckleSkin(ring,g,j,radius,run){
       const arc=h>=0?h+.96*dorsal:h/ca+1.28*volar;
       const slope=-sa/ca*max(.55,dist);
       // The end derivative follows the straight shaft on either side.
-      const z=between(arc,outer,smooth(t))-t*t*one*slope;
-      const fold=bell((f+.055*x)/.082)+.46*bell((t-.21-.05*x)/.065);
-      const wrinkle=bell((abs(f+.064*x*x)-.143)/.06)+.46*bell((t-.305)/.078);
+      const z=between(arc,outer,curve)-t*t*one*slope;
+      const {fold,wrinkle}=g.phase?ridges(f,x):row[k];
       const line=volar**3*fold+dorsal**2*wrinkle*(1-.49*sa);
       a[0]=width*x*(1-.015*line);
       a[1]=z+(.58*volar-.31*dorsal)*line;
@@ -246,6 +280,11 @@ function knuckleSkin(ring,g,j,radius,run){
 
 // The matrix, blade and free margin share a bed with the skin. Distances
 // measured down the distal phalanx are relative to its unloaded tip.
+const matrix=-12.2;
+const margin=left=>left?-1.91:.78;
+const alongBlade=(z,left)=>clamp((z-matrix)/(margin(left)-matrix));
+const arch=(f,u)=>5.85-.72*square(f-.55)-1.76*u*u-1.3*f**4;
+
 function tipShape(g){
   const {size,p,pts,axes,back}=g;
   let axis=axes[2],up=back[2],side=g.side;
@@ -260,17 +299,15 @@ function tipShape(g){
     }
   }
   const bend=p.nailBend;
-  const crown=p.left?-1.91:.78;
-  const root=-12.2;
   const blade=(z,u)=>{
-    const f=clamp((z-root)/(crown-root));
-    return size*(5.85-.72*square(f-.55)-1.76*u*u-1.3*f**4)-bend*f**3;
+    const f=alongBlade(z,p.left);
+    return size*arch(f,u)-bend*f**3;
   };
   // An extended nail meets the object at its free margin. The bone
   // ends inside the pad. Tilt its bed up from the point of contact.
   const offset=p.left?0:3.78;
   const at=(z,u)=>shift(shift(tip,axis,z*size),up,-offset*size*u);
-  return {axis,up,side,blade,at,crown,root};
+  return {axis,up,side,blade,at,tip,offset};
 }
 
 // The thumb's opposition and the angle at the MCP are independent.
@@ -313,11 +350,12 @@ function flesh(sheet,g){
     sheet.ring(n,sheet.cursor===first*3);
     const lat=p.id===0?perp(up,axis):side;
     const line=(sheet.cursor/3-first)/n;
-    let j=0;
-    for(const [co,si] of circle(n)){
+    const angles=circle(n);
+    for(let j=0;j<n;j++){
+      const co=angles[j][0],si=angles[j][1];
       const x=co*cr-si*sr,y=si*cr+co*sr;
-      profile(x,y,alpha);
-      const [r,h,l,shade]=alpha;
+      profile(x,y,alpha,j);
+      const r=alpha[0],h=alpha[1],l=alpha[2],shade=alpha[3];
       const px=at.x+lat.x*r+up.x*h+axis.x*l;
       const py=at.y+lat.y*r+up.y*h+axis.y*l;
       let z=at.z+lat.z*r+up.z*h+axis.z*l;
@@ -330,7 +368,7 @@ function flesh(sheet,g){
         z=limit+sense*round;
       }
       sheet.point(px,py,z,colour,shade);
-      sheet.weave(j++,n,line*.049+p.d,1.76*size);
+      if(sheet.uv)sheet.weave(j,n,line*.049+p.d,1.76*size);
     }
   }
   const section=(c,axis,up,r,h,line=0)=>{
@@ -388,11 +426,9 @@ function flesh(sheet,g){
   g.end=k;
 }
 
-function nail(sheet,g){
-  const {axis,up,side,at,blade,crown,root}=tipShape(g);
-  const {p,size}=g;
-  const thickness=p.bone[15]*1000;
-  const n=24;
+const nailSteps=24;
+const nailBeds=[false,true].map(left=>{
+  const points=[],n=nailSteps;
   // Cross the proximal fold, lunula, pink bed, and roll under
   // the ivory edge. The corners of each nail are slightly filed.
   const levels=[0,.03,.075,.12,.17,.23,.33,.44,.56,.67,.76,.81,.86,.90,.94,.97,.99,1,1,.99,.95,.86,.80];
@@ -401,18 +437,34 @@ function nail(sheet,g){
     for(let j=0;j<=n;j++){
       const x=(2*j-n)/n,round=1-sqrt(max(0,1-x*x));
       const u=x*(.97+.05*sin(PI*f)-.13*f**9);
-      const z=between(root,crown,f)+round*(1.82-3.83*f)+(!p.left?.33*x*f:0);
-      const base=at(z,smooth(1+z/13)),lat=4.98*u*size;
-      const top=blade(z,u)+.17-.31*x**8-.57*(1-f)**18;
-      const h=top-(i<17?0:i===17?.11:i===18?thickness*.78:thickness);
-      const free=smooth((f-(p.left?.903:.813)+.048*round)*24);
-      colour.copy(bed).lerp(pale,.49*bell((f-.13+.058*x*x)/.08)).lerp(edge,free);
-      const k=sheet.point(base.x+side.x*lat+up.x*h,base.y+side.y*lat+up.y*h,
-        base.z+side.z*lat+up.z*h,colour,(i>=18?.79:1)-.1*x*x);
-      if(i&&j&&sheet.faces){
-        const a=k-n-2,b=k-n-1;
-        sheet.faces.push(a,k-1,k,a,k,b);
-      }
+      const z=between(matrix,margin(left),f)+round*(1.82-3.83*f)+(left?0:.33*x*f);
+      const free=smooth((f-(left?.903:.813)+.048*round)*24);
+      const q=alongBlade(z,left);
+      points.push({z,progress:smooth(1+z/13),lat:4.98*u,height:arch(q,u),flex:q**3,
+        bevel:.31*x**8,curve:.57*(1-f)**18,row:i,join:i>0&&j>0,
+        tint:bed.clone().lerp(pale,.49*bell((f-.13+.058*x*x)/.08)).lerp(edge,free),
+        shade:(i>=18?.79:1)-.1*x*x});
+    }
+  }
+  return points;
+});
+
+function nail(sheet,g){
+  const {axis,up,side,tip,offset}=tipShape(g);
+  const {p,size}=g;
+  const thickness=p.bone[15]*1000;
+  // The profile moves with the distal joint. Flex still comes from this
+  // particular finger's nail force, including at the filed corners.
+  for(const q of nailBeds[p.left?1:0]){
+    const z=q.z*size,d=-offset*size*q.progress,lat=q.lat*size;
+    const top=size*q.height-p.nailBend*q.flex+.17-q.bevel-q.curve;
+    const h=top-(q.row<17?0:q.row===17?.11:q.row===18?thickness*.78:thickness);
+    const k=sheet.point(tip.x+axis.x*z+up.x*d+side.x*lat+up.x*h,
+      tip.y+axis.y*z+up.y*d+side.y*lat+up.y*h,
+      tip.z+axis.z*z+up.z*d+side.z*lat+up.z*h,q.tint,q.shade);
+    if(sheet.faces&&q.join){
+      const a=k-nailSteps-2,b=k-nailSteps-1;
+      sheet.faces.push(a,k-1,k,a,k,b);
     }
   }
 }
@@ -569,23 +621,14 @@ function skeleton(layers,g,base){
 const WING=4*HALF-6*WEB, RIM=WING*2;
 const arcEnds=[0,HALF-WEB,2*HALF-3*WEB,3*HALF-5*WEB,WING];
 
-function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
-  const digits=(left?[4,3,2,1]:[1,2,3,4]).map(i=>rays[i]);
-  for(const g of digits){g.phase=0;g.base=[];}
-  const thumb=rays[0],rings=[];
-  // The opposed first metacarpal leaves through the volar surface.
-  // The leading one departs sideways through the radial border.
-  const start=left?WING:RIM-13,cols=24;
-  const first=left?5:7,last=first+8;
-  const frame=(f,r,h)=>{
-    const mid=f>0?lerp(wrist,centre,f):shift(wrist,reach,-f*100);
-    const tangent=lerp(reach.clone().negate(),axis,smooth((f+.34)/.59)).normalize();
-    // The opposing CMC stays near the radius while the four knuckles
-    // fan out. Distribute the twist along the palm instead of swinging
-    // the thumb socket with every change of the fingerboard angle.
-    const side=lerp(carpus,span,smooth((f-.35)/.38));
-    const dorsal=perp(tangent,side),across=perp(dorsal,tangent);
-    const rim=[],flat=smooth(f/.75);
+// The transverse profile is fixed in its own section plane. Transport
+// that plane with the radial twist before the web and skin relax.
+const palmProfiles=[false,true].map(left=>
+  [[-.58,31,23],[-.39,30,21],[-.25,29,20],[-.13,27,19],
+    [-.065,26.5,18.5],[0,27,18.7],[.05,27.4,18.7],[.08,28,18.7],[.133,29.6,19],
+    [.219,32,19.1],[.302,34.7,18.5],[.39,36.8,17.9],[.478,37.8,17.1],
+    [.55,38.2,16.4],[.623,38.55,15.5],[.686,38.6,14.5]].map(([f,r,h])=>{
+    const profile=[],flat=smooth(f/.75);
     for(let i=0;i<RIM;i++){
       const j=min(i,RIM-i),a=2*PI*i/RIM;
       // Round at the wrist, then flatten and redistribute along the
@@ -602,19 +645,39 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
       const fold=inside*(.42*life+.64*bell((f-.075-.025*x)/.018));
       const z=h*y-inside*((left?5.6:11.8)*thenar+4.9*hypothenar)+.49*ridge+fold;
       const tuck=left?0:10*bell((1-x)/.2)*smooth((f-.365)/.3);
-      const pt=shift(shift(mid,across,r*x-tuck),dorsal,z);
-      colour.copy(skin).lerp(light,.37*inside).lerp(warm,.2*thenar).lerp(crease,.39*fold);
-      rim.push(sheet.point(pt.x,pt.y,pt.z,colour,.99+.06*ridge));
+      const tint=skin.clone().lerp(light,.37*inside).lerp(warm,.2*thenar).lerp(crease,.39*fold);
+      profile.push({x:r*x-tuck,z,tint,shade:.99+.06*ridge});
+    }
+    return {f,profile};
+  }));
+
+function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
+  const digits=(left?[4,3,2,1]:[1,2,3,4]).map(i=>rays[i]);
+  for(const g of digits){g.phase=0;g.base=[];}
+  const thumb=rays[0],rings=[];
+  // The opposed first metacarpal leaves through the volar surface.
+  // The leading one departs sideways through the radial border.
+  const start=left?WING:RIM-13,cols=24;
+  const first=left?5:7,last=first+8;
+  for(const {f,profile} of palmProfiles[left?1:0]){
+    const mid=f>0?lerp(wrist,centre,f):shift(wrist,reach,-f*100);
+    const tangent=lerp(reach.clone().negate(),axis,smooth((f+.34)/.59)).normalize();
+    // The opposing CMC stays near the radius while the four knuckles
+    // fan out. Distribute the twist along the palm instead of swinging
+    // the thumb socket with every change of the fingerboard angle.
+    const side=lerp(carpus,span,smooth((f-.35)/.38));
+    const dorsal=perp(tangent,side),across=perp(dorsal,tangent);
+    const rim=[];
+    for(let i=0;i<RIM;i++){
+      const {x,z,tint,shade}=profile[i];
+      rim.push(sheet.point(mid.x+across.x*x+dorsal.x*z,mid.y+across.y*x+dorsal.y*z,
+        mid.z+across.z*x+dorsal.z*z,tint,shade));
       sheet.weave(i,RIM,f*3.6,5.9);
     }
     const m=rings.length;
     if(m)sheet.join(rings[m-1],rim,start,m>first&&m<=last?cols:0);
     rings.push(rim);
-  };
-  for(const row of [[-.58,31,23],[-.39,30,21],[-.25,29,20],[-.13,27,19],
-    [-.065,26.5,18.5],[0,27,18.7],[.05,27.4,18.7],[.08,28,18.7],[.133,29.6,19],
-    [.219,32,19.1],[.302,34.7,18.5],[.39,36.8,17.9],[.478,37.8,17.1],
-    [.55,38.2,16.4],[.623,38.55,15.5],[.686,38.6,14.5]])frame(...row);
+  }
 
   // Continue the radial border over the trapezium and around the
   // first metacarpal. A least-squares rotation registers this perimeter
@@ -768,6 +831,9 @@ function palm(layers,rays,cut,arm){
 // Round the sleeve over the outside of the joint. Both straight parts
 // meet the bend tangentially. Transport each cuff meridian continuously
 // around the bend so that pronation never swaps the sleeve's two sides.
+// Sleeve rows are indexed by the fixed weave coordinate, even while
+// the elbow moves. Only the pinch follows flexion.
+const ripples=new Map();
 function sleeve(cloth,{wrist,elbow,shoulder},reach,span){
   const upper=direction(elbow,shoulder),turn=perp(reach,upper);
   const angle=reach.angleTo(upper);
@@ -785,16 +851,17 @@ function sleeve(cloth,{wrist,elbow,shoulder},reach,span){
     const inward=inside.clone().applyAxisAngle(turn,rotation);
     const dx=xAxis.dot(inward),dy=yAxis.dot(inward);
     cloth.ring(64,z===28);
-    let j=0;
-    for(const [x,y] of circle(64)){
-      const bend=x*dx+y*dy;
-      const ripple=sin(12*x+z*.04)*sin(9*y-z*.05)+.45*cos(15*x+1.7*y+.097*z);
-      const pinch=fold*(.3+.7*max(0,bend))*sin(rotation*16+4*x+3*y);
-      const amp=mat===coat?.78*ripple+pinch:.18*sin(19*x+12*y);
+    const ring=circle(64);
+    if(!ripples.has(z))ripples.set(z,ring.map(([x,y])=>mat===coat?
+      .78*(sin(12*x+z*.04)*sin(9*y-z*.05)+.45*cos(15*x+1.7*y+.097*z)):.18*sin(19*x+12*y)));
+    const ripple=ripples.get(z);
+    for(let j=0;j<64;j++){
+      const x=ring[j][0],y=ring[j][1];
+      const amp=ripple[j]+(fold?fold*(.3+.7*max(0,x*dx+y*dy))*sin(rotation*16+4*x+3*y):0);
       const a=x*(r+1.6*amp),b=y*(h+amp);
-      const l=at.clone().addScaledVector(xAxis,a).addScaledVector(yAxis,b);
-      cloth.point(l.x,l.y,l.z,mat,(.91+.11*amp)*(z===33?.72:1),opacity);
-      cloth.weave(j++,64,z/35,7);
+      cloth.point(at.x+a*xAxis.x+b*yAxis.x,at.y+a*xAxis.y+b*yAxis.y,
+        at.z+a*xAxis.z+b*yAxis.z,mat,(.91+.11*amp)*(z===33?.72:1),opacity);
+      cloth.weave(j,64,z/35,7);
     }
   }
   for(const [z,r,h,mat] of [[28,25,17,shirt],[29,31,22,shirt],[30,32,23.5,shirt],
