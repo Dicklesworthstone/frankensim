@@ -13,7 +13,8 @@ import numpy as np
 from scipy import signal
 from scipy.io import wavfile
 
-from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, spacing
+from baffled_radiation import compact_disk
+from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, reaction, spacing
 import cello_shell as shell
 from cello_alloy import yellow_gold
 from cello_prelude import compand
@@ -31,7 +32,7 @@ def pack(path, take, direct, force, listeners, acc, lead):
     # patches in cello_receiver.rocking have equal area and opposite sign.
     gap = spacing()
     velocity_rate = signal.oaconvolve(force, acc)[lead:lead+len(force)]
-    strength = velocity_rate * RHO*(gap/2)**2/2
+    strength = compact_disk(velocity_rate, gap/2, RHO)
     arrays = [direct, strength, *listeners]
     codes = np.empty((len(force)//4, 5), dtype="i1")
     scales = []
@@ -57,7 +58,7 @@ def stroke_field(hits, dest):
     offset, h = header(raw)
     n = h["count"]
     direct = np.ndarray((n,), "<i2", raw, offset, (32,)).astype(float)*h["scalePa"]/32767
-    force = -np.ndarray((n, 4), "<f4", raw, offset+16, (32, 4)).sum(1, dtype=float)
+    force = reaction(raw)
     side = (LAB/"src/cello-rocking.bin").read_bytes()
     assert side[:32] == hashlib.sha256(raw).digest()
     delay = int.from_bytes(side[32:36], "little")

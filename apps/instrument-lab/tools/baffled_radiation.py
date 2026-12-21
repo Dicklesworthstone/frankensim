@@ -16,6 +16,17 @@ from scipy import fft, sparse
 from room_boundary import cavity_paths, receiver_images
 
 
+def compact_disk(acceleration, radius, density):
+    """Pressure times distance (Pa m) of a uniformly moving baffled disk.
+
+    A single flight time represents the disk when its acoustic extent
+    is small. Use the surface integral to resolve relative delays.
+    """
+    if not (radius > 0 and density > 0 and np.isfinite([radius, density]).all()):
+        raise ValueError("Invalid radiator or medium")
+    return acceleration * density * radius**2 / 2
+
+
 @dataclass(frozen=True)
 class Screen:
     """A plane inclined about a line parallel to y in the surface frame.
@@ -97,15 +108,40 @@ class BaffledSurface:
             n = screen.normal
             self.clearance = (self.x-screen.hinge[0])*n[0]+(self.z-screen.hinge[2])*n[2]
 
+    def distances(self, p):
+        """Free-space distances from every quadrature point to the observer."""
+        d = np.sqrt((self.x-p[0])**2+(self.y-p[1])**2+(self.z-p[2])**2)
+        if not np.all(np.isfinite(d) & (d > 0)):
+            raise ValueError("Invalid ray length")
+        return d
+
+    def add_acceleration(self, p, kernel):
+        """Accumulate direct pressure per m/s² for each normal shape.
+
+        Linear time interpolation preserves the integral and the first
+        time moment of each retarded source. Rows of kernel are samples,
+        columns are independent acceleration ports. Successive patches
+        may carry opposite sign. The baffle separates the two half spaces.
+        """
+        d = self.distances(p)
+        delay = d * self.rate / self.c
+        if (kernel.ndim != 2 or kernel.shape[1] != self.shapes.shape[1]
+                or not np.isfinite(delay).all() or np.max(delay) >= len(kernel)-1):
+            raise ValueError("Insufficient space for all acoustic arrivals")
+        lower = delay.astype(int)
+        sign = 1 if p[2] > 0. else -1
+        weight = sign * self.rho * self.area / (2*np.pi*d)
+        for offset in (0, 1):
+            k = lower + offset
+            np.add.at(kernel, k, self.shapes * (weight * (1-abs(delay-k)))[:, None])
+
     def ray(self, p, reflected, *, sub=16, free=False):
         hit = None if free or self.screen is None else self.screen.intercept(self, p)
         if reflected and (hit is None or not hit.any()):
             return None
         if not reflected and hit is not None and hit.all():
             return None
-        d = np.sqrt((self.x-p[0])**2+(self.y-p[1])**2+(self.z-p[2])**2)
-        if not np.all(np.isfinite(d) & (d > 0)):
-            raise ValueError("Invalid ray length")
+        d = self.distances(p)
         scale = (1 if p[2]>0. else -1)*self.rho/(2*np.pi)
         weight = self.area*scale/d
         if hit is not None:

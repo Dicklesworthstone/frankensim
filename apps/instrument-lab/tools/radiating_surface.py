@@ -18,6 +18,28 @@ from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
 
+def disk_rings(centre, radius, area_fractions, weights, circumferential):
+    """Area quadrature on a circular piston in the xy plane.
+
+    The integration coordinate is enclosed area divided by total area.
+    The caller supplies its radial nodes and weights so equal-area rings
+    and Gaussian integration use the same angular geometry.
+    """
+    centre = np.asarray(centre)
+    fractions, weights = np.asarray(area_fractions), np.asarray(weights)
+    if not (centre.shape == (3,) and np.isfinite(centre).all()
+            and np.isfinite(radius) and radius > 0 and circumferential >= 3
+            and fractions.ndim == 1 and fractions.size and fractions.shape == weights.shape
+            and np.all((0 <= fractions) & (fractions <= 1))
+            and np.all(weights >= 0) and np.isclose(weights.sum(), 1)):
+        raise ValueError("Invalid aperture quadrature")
+    theta = np.pi*np.arange(circumferential)/(circumferential/2)
+    directions = np.stack([np.cos(theta), np.sin(theta)], axis=1)
+    xy = centre[:2] + np.sqrt(fractions)[:, None, None]*radius*directions
+    shares = np.repeat(weights/len(theta), len(theta))
+    return np.column_stack((xy.reshape(-1, 2), np.full(len(shares), centre[2]))), shares
+
+
 def half_space_inertance(points, shares, density, wavenumber):
     """Resolved part of a baffled aperture's static end mass, kg/m⁴.
 

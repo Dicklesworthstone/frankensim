@@ -3,11 +3,60 @@ import unittest
 
 import numpy as np
 
+import impact_response
+from baffled_radiation import BaffledSurface
 from modal_response import MotionSampler, ReceiverPlan, kernels, outgoing_field, port_power
 from radiating_surface import integrated_flows, normal_modes, patch_fluxes, radiated_power
 
 
 class Motion(unittest.TestCase):
+    def test_g1_impact_on_a_free_mass(self):
+        """Two different hammer impulses recover 1/M without using a played signal."""
+        mass, rate = 4.75, 4096
+        observations = []
+        for pulse in ([10, 30, 12], [8, 25, 6, 1]):
+            force = np.zeros(2048)
+            force[500:500+len(pulse)] = pulse
+            data = np.column_stack([force+.02, force/mass-.01])
+            observations.append(impact_response.impact_window(
+                data, baseline=200, threshold=.2, guard=2, before=100, length=1024))
+            with self.assertRaises(ValueError):
+                impact_response.impact_window(
+                    data, baseline=501, threshold=.2, guard=2, before=100, length=1024)
+        settings = dict(band_hz=(100, 600), stop_hz=800, min_coherence=.99,
+                        tail=200, length=1000)
+        hits = np.array(observations)
+        # A half-Hann taper has quadratic error at its flat end. Double
+        # the pre-response window and check convergence to the known mass.
+        errors = []
+        for window in (80, 160, 320):
+            kernel, lead = impact_response.accelerance(hits, rate, rate//2, lead=window, **settings)
+            self.assertAlmostEqual(kernel.sum(), 0.)
+            phase = np.exp(-2j*np.pi*350*(np.arange(len(kernel))-lead)/(rate//2))
+            errors.append(abs(phase@kernel-1/mass))
+        self.assertTrue(all(3.8 < a/b < 4.2 for a, b in zip(errors, errors[1:])))
+        self.assertLess(errors[-1], 1e-6)
+        hits[1, 1] *= -1
+        with self.assertRaises(ValueError):
+            impact_response.accelerance(hits, rate, rate//2, lead=160, **settings)
+
+    def test_g1_panel_acceleration_at_two_receivers(self):
+        """A normal force pulse on a small machine cover. Keep the wave flight time."""
+        area, density, sound_speed, rate, mass = .005, 1.2, 340., 8000, 5.
+        point = np.array([[0., 0., 0., area, 1.]])
+        radiator = BaffledSurface(point, density, sound_speed, rate, centre=np.zeros(3))
+        force = np.zeros(160)
+        force[3] = 2.
+        for z in [1.1, -1.1]:
+            kernel = np.zeros((64, 1))
+            radiator.add_acceleration([0., 0., z], kernel)
+            pressure = impact_response.observe(force, np.array([0., 1/mass]), 1, kernel[:, 0])
+            self.assertAlmostEqual(pressure.sum(), 2/mass*density*area/(2*np.pi*z))
+            self.assertAlmostEqual(pressure@np.arange(len(force))/pressure.sum(),
+                                   3 + rate*abs(z)/sound_speed)
+        with self.assertRaises(ValueError):
+            radiator.add_acceleration([0., 0., 12.], kernel)
+
     def test_preloaded_carriage(self):
         """Integrate the displacement and momentum equations directly."""
         rate = 2400
