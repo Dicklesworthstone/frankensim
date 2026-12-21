@@ -143,7 +143,7 @@ async function changeEdition(kind:Edition,mic:Mic){
   }finally{
     if(id===version){
       loading=false;listeningControls();
-      byId("recital").inert=byId("score").inert=button("perform").disabled=!recital;report();
+      byId("recital").inert=byId("score").inert=button("perform").disabled=button("go").disabled=!recital;report();
     }
   }
 }
