@@ -15,6 +15,50 @@ pub struct Chest {
     pub diaphragm_area: f64,
 }
 
+/// Shared adult values for a breathing exercise, spirometer or bite valve.
+/// Callers choose the initial inspiration and oral posture for their task.
+pub struct AdultAirway {
+    pub chest: Chest,
+    pub mandible_lever_m: f64,
+    pub tongue_rest_gap_m: f64,
+    pub corner_width_m: f64,
+}
+
+impl AdultAirway {
+    /// Read the numeric leaves of the embedded anatomy card once at setup.
+    pub fn load() -> Option<Self> {
+        let card = include_str!("../../../data/anatomy/human/airway.json");
+        let scalar = |key: &str| -> Option<f64> {
+            card.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.trim().trim_matches('"') != key {
+                    return None;
+                }
+                value.trim().trim_end_matches(',').parse().ok()
+            })
+        };
+        let chest = Chest {
+            capacity: scalar("vital_capacity_m3")?,
+            initial: scalar("initial_m3")?,
+            resting: scalar("resting_m3")?,
+            compliance: scalar("compliance_m3_per_cmH2O")? / 98.0665,
+            left_fraction: scalar("left_fraction")?,
+            resistance: [
+                scalar("left_resistance_Pa_s_m3")?,
+                scalar("right_resistance_Pa_s_m3")?,
+            ],
+            diaphragm_fraction: scalar("diaphragm_fraction")?,
+            diaphragm_area: scalar("diaphragm_area_m2")?,
+        };
+        Some(Self {
+            chest,
+            mandible_lever_m: scalar("mandible_lever_m")?,
+            tongue_rest_gap_m: scalar("tongue_rest_gap_m")?,
+            corner_width_m: scalar("corner_width_m")?,
+        })
+    }
+}
+
 pub struct Thorax {
     card: Chest,
     resistance: f64,
@@ -103,7 +147,8 @@ pub struct Lip {
 }
 
 impl Lip {
-    const K: f64 = 33_700. * (0.018 * 0.005) / 0.006;
+    pub(crate) const AREA_M2: f64 = 0.018 * 0.005;
+    pub(crate) const K: f64 = 33_700. * Self::AREA_M2 / 0.006;
 
     fn contact(&mut self, surface: f64) {
         self.compression = (self.inward - surface).max(0.);
@@ -350,6 +395,25 @@ impl BuccalReservoir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_spirometer_volume_and_diaphragm_travel_match_the_draw() {
+        let anatomy = AdultAirway::load().unwrap();
+        let chest = anatomy.chest;
+        let mut lungs = Thorax::new(chest).unwrap();
+        let start = lungs.descent();
+        for _ in 0..4800 {
+            lungs.advance(1. / 4800., 0.0005, 0., 0., 0.);
+        }
+        assert!((lungs.left + lungs.right - (chest.initial - 0.0005)).abs() < 1e-14);
+        assert!((start - lungs.descent() - 0.010).abs() < 1e-12);
+        // The initial left fraction is 250/550, slightly above 0.45.
+        // Recoil progressively shifts the flow back toward 0.45.
+        let deficit = chest.left_fraction * (chest.initial - 0.0005) - lungs.left;
+        let tau = chest.compliance * 0.45 * 0.55 * 550_000.;
+        let expected = (250. / 550. - 0.45) * 0.0005 * tau * (1. - (-1. / tau).exp());
+        assert!((deficit - expected).abs() < 5e-12);
+    }
 
     #[test]
     fn g1_buccal_volume_and_nasal_refill_balance() {

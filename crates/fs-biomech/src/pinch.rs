@@ -3,6 +3,9 @@
 //! under the same motor request. SI. No flow law or signal processing here.
 use super::airway::{Joint, Lip};
 
+const HINGE: f64 = 4.8;
+const ATTACHMENT: f64 = 65.;
+
 // Backward Euler with an implicit, one-sided stop. First solve for free
 // motion. If it penetrates, include the stop in the *same* solve. The
 // stop never pulls on release, even if the goal reverses within contact.
@@ -38,6 +41,7 @@ pub struct Pinch {
     lever: f64,
     reach: f64,
     backing: f64,
+    brace_pa: f64,
 }
 
 impl Pinch {
@@ -59,6 +63,31 @@ impl Pinch {
         })
     }
 
+    /// Inverse statics at fixed surfaces. Given a seated jaw angle (rad)
+    /// and desired forces (N), return the free angle and active forces
+    /// for `advance`. If support by the teeth alone exceeds the requested
+    /// force, the muscle relaxes. No force is prescribed during motion.
+    pub fn preload(&self, angle: f64, force: [f64; 2]) -> (f64, [f64; 2]) {
+        let [upper, lower] = force;
+        let top = ATTACHMENT * (self.backing - upper / Lip::K).max(0.);
+        let bottom = ATTACHMENT * (self.backing + self.lever * angle - lower / Lip::K).max(0.);
+        (
+            angle + bottom * self.lever / HINGE,
+            [(upper - top).max(0.), (lower - bottom).max(0.)],
+        )
+    }
+
+    /// Additional normal force on each lip (N, positive inward) while
+    /// bracing against a pressure measured inside the mouth. Estimate a
+    /// linear pressure fall across the same labial strip as in the free
+    /// slot. Muscle recruitment follows positive pressure, with a 25 ms
+    /// time constant (assumed). The air load itself acts immediately.
+    pub fn brace(&mut self, dt: f64, gauge_pa: f64) -> f64 {
+        let load = 0.5 * Lip::AREA_M2 * (self.brace_pa - gauge_pa);
+        self.brace_pa += dt / (0.025 + dt) * (gauge_pa.max(0.) - self.brace_pa);
+        load
+    }
+
     /// Supply the unloaded jaw angle (rad), active lip forces and
     /// intended tip load (N), and retreats of the three bearing surfaces
     /// from their unloaded positions (m). A positive retreat increases
@@ -75,8 +104,16 @@ impl Pinch {
         // floor fraction as OralSeal. Small angles about a playing grip.
         let r = self.lever;
         let end = (self.lower.inward - self.backing) / r;
-        self.teeth[1] = loaded(&mut self.jaw, dt, angle, 0.00048, 4.8, end, 65. * r * r) / r;
-        self.teeth[0] = 65. * (self.backing - self.upper.inward).max(0.);
+        self.teeth[1] = loaded(
+            &mut self.jaw,
+            dt,
+            angle,
+            0.00048,
+            HINGE,
+            end,
+            ATTACHMENT * r * r,
+        ) / r;
+        self.teeth[0] = ATTACHMENT * (self.backing - self.upper.inward).max(0.);
         self.upper
             .step(dt, muscle[0] + self.teeth[0], retreat[0], 0.002);
         self.lower
@@ -98,6 +135,38 @@ impl Pinch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_preload_and_yield_of_a_bite_valve() {
+        let mut p = Pinch::new(0.095, 0.002, 0.0012).unwrap();
+        let (free, effort) = p.preload(-0.001, [0.24, 0.36]);
+        for _ in 0..1600 {
+            p.advance(0.00025, free, effort, 0., [0.; 3]);
+        }
+        assert!(p.teeth[0] > 0. && p.teeth[1] > 0.);
+        assert!((p.jaw.x + 0.001).abs() < 1e-10);
+        assert!((p.upper.force - 0.24).abs() < 1e-9);
+        assert!((p.lower.force - 0.36).abs() < 1e-9);
+        p.advance(0.00025, free, effort, 0., [0., 0.0005, 0.]);
+        assert!((p.lower.force - (0.36 - Lip::K * 0.0005)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn g1_labial_load_at_a_pressure_step() {
+        let mut p = Pinch::new(0.095, 0.002, 0.0012).unwrap();
+        // A pressure ramp from 2 kPa to atmosphere over 18 × 5 mm.
+        // The initial opening force is 90 mN on either side.
+        for i in 0..=1200 {
+            let load = p.brace(1. / 48_000., 2000.);
+            if i == 0 {
+                assert!((load + 0.090).abs() < 1e-14);
+            }
+            if i == 1200 {
+                assert!((load + 0.090 / std::f64::consts::E).abs() < 2e-5);
+            }
+        }
+        assert!(p.brace(1. / 48_000., 0.) > 0.);
+    }
 
     #[test]
     fn g1_assistive_switch_reaction_and_release() {

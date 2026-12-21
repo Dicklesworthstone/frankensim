@@ -88,6 +88,153 @@ impl Tendon {
     }
 }
 
+/// A three-joint grip with a *separately solved* contact reaction.
+/// Use for an applicator on compliant skin, a hand brake or a socket
+/// latch. Unlike the self-contained slider above, the contact can be a
+/// field of pressures, carried back here as a resultant along the normal.
+#[derive(Clone, Copy)]
+pub struct Axis {
+    coupling: [f64; 3],
+    jacobian: f64,
+    arm: f64,
+    mass: f64,
+    rise: f64,
+}
+
+include!("../../../data/anatomy/human/articulation.rs");
+
+impl Axis {
+    const fn new(span: f64, mass: f64, rise: f64, digit: usize) -> Self {
+        let row = crate::press::HAND_MM[digit];
+        let [a, b, c] = if digit == 4 {
+            [0.32, 0.47, 0.38]
+        } else {
+            [0.36, 0.56, 0.36]
+        };
+        Self {
+            coupling: [a, b, c],
+            jacobian: span * (0.80 * a + 0.46 * b + 0.19 * c),
+            // Project the digit's three flexor arms onto its curl axis.
+            arm: 0.001 * (row[3] * a + row[4] * b + row[5] * c),
+            mass,
+            rise,
+        }
+    }
+}
+
+/// Small normal displacement in metres and speed in m/s. Positive
+/// motion closes the grasp. Tendon rest lengths change over finite time.
+pub struct FreeTip {
+    pub x: f64,
+    pub v: f64,
+    command: f64,
+    held: f64,
+    closing: bool,
+    start: f64,
+    recruited: f64,
+}
+
+pub struct Pull {
+    pub radians: [f64; 3],
+    pub flexor_n: f64,
+    pub extensor_n: f64,
+}
+
+impl FreeTip {
+    pub fn at(x: f64) -> Self {
+        Self {
+            x,
+            v: 0.,
+            command: x,
+            held: 0.,
+            closing: false,
+            start: 0.,
+            recruited: 0.,
+        }
+    }
+
+    /// Time since the last change of motor direction, up to the
+    /// end of the phasic recruitment interval.
+    pub fn elapsed(&self, dt: f64) -> f64 {
+        (self.held + dt).min(0.060)
+    }
+
+    /// Input the relaxed and flexed motor targets in metres. The
+    /// response is sampled before advancing, like the external load.
+    /// Web and contact supply positive inward and outward forces in N.
+    /// Use small steps resolving the finger and external contact (6 kHz
+    /// for the layered patch). The caller supplies physical travel limits.
+    pub fn step(
+        &mut self,
+        axis: Axis,
+        dt: f64,
+        closing: bool,
+        [hover, target]: [f64; 2],
+        [web, contact]: [f64; 2],
+        [lo, hi]: [f64; 2],
+    ) -> Pull {
+        self.held = self.elapsed(dt);
+        if closing != self.closing {
+            self.start = self.recruited;
+            self.held = 0.;
+            self.closing = closing;
+        }
+        // Smooth the command, never the contact or the displacement.
+        let u = (self.held / axis.rise).min(1.);
+        let ramp = u * u * u * (10. + u * (-15. + 6. * u));
+        self.recruited = self.start + (if closing { 1. } else { 0. } - self.start) * ramp;
+        let drive = hover + self.recruited * (target - hover);
+        self.command += dt / DELAY * (drive - self.command);
+
+        let angle = self.x / axis.jacobian;
+        let strain = axis.arm * (self.command / axis.jacobian - angle);
+        let stiffness = REFLECTED * (axis.jacobian / axis.arm).powi(2);
+        let flexor_n = (PRELOAD + stiffness * strain).clamp(0., MAX_PULL[0]);
+        let extensor_n = (PRELOAD - stiffness * strain).clamp(0., MAX_PULL[1]);
+        let torque = (flexor_n - extensor_n) * axis.arm - LIGAMENT * angle;
+        let drag = 2. * DAMPING_RATIO * (axis.mass * REFLECTED).sqrt();
+        let force = torque / axis.jacobian + web - drag * self.v - contact;
+        self.v += dt * force / axis.mass;
+        self.x += dt * self.v;
+        if self.x < lo || self.x > hi {
+            self.x = self.x.clamp(lo, hi);
+            self.v = 0.;
+        }
+        Pull {
+            radians: axis.coupling.map(|q| angle * q),
+            flexor_n,
+            extensor_n,
+        }
+    }
+}
+
+#[test]
+fn g1_applicator_on_elastic_bedding() {
+    // Both tendons taut. Inverse static balance against a spring of
+    // known stiffness, then loss of contact and return on release.
+    let axis = Axis::INDEX;
+    let mut tip = FreeTip::at(0.);
+    let press = 0.00012;
+    let stiffness = 1200.;
+    let expected =
+        2. * REFLECTED * press / (2. * REFLECTED + stiffness + LIGAMENT / axis.jacobian.powi(2));
+    for closing in [true, false] {
+        for _ in 0..1800 {
+            let load = stiffness * tip.x.max(0.);
+            let pull = tip.step(
+                axis,
+                1. / 6000.,
+                closing,
+                [0., press],
+                [0., load],
+                [-0.01, 0.01],
+            );
+            assert!(pull.flexor_n > 0. && pull.extensor_n > 0.);
+        }
+        assert!((tip.x - if closing { expected } else { 0. }).abs() < 1e-10);
+    }
+}
+
 /// One-coordinate reduction for motion constrained along a contact normal.
 /// The passive spring and tendon properties are estimates for an adult.
 #[derive(Clone, Copy)]
