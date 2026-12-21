@@ -48,7 +48,11 @@ for (const engine of ["chromium", "webkit"]) {
             }),
           ]));
           const access = Object.assign(new EventTarget(), { inputs });
-          Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => access });
+          window.midiPermission = "prompt";
+          Object.defineProperty(navigator, "permissions", { value: {
+            query: async () => ({ state: window.midiPermission }),
+          } });
+          Object.defineProperty(navigator, "requestMIDIAccess", { configurable: true, value: async () => access });
           window.midi = (id, ...bytes) => inputs.get(id).dispatchEvent(
             Object.assign(new Event("midimessage"), { data: Uint8Array.from(bytes) }),
           );
@@ -62,6 +66,12 @@ for (const engine of ["chromium", "webkit"]) {
             if (dest !== this.context.destination) return connect.call(this, dest, ...args);
             window.manualPort = this.port;
             window.manualContext = this.context;
+            window.strokes = [];
+            const post = this.port.postMessage.bind(this.port);
+            this.port.postMessage = (message) => {
+              if (message?.velocity > 0) window.strokes.push(message);
+              post(message);
+            };
             // Record the first moving keys on the audio clock. A stale tap
             // can finish before the next animation frame.
             window.firstKeys = undefined;
@@ -131,13 +141,58 @@ for (const engine of ["chromium", "webkit"]) {
         await waitForQuiet();
         // G3. Change keyboards mid-chord and keep a shared typing note.
         await page.click("#liveMidi");
-        await page.waitForFunction(() => document.querySelector("#midiState").textContent.startsWith("Connected"));
+        await page.waitForFunction(() => document.querySelector("#midiDevice").options.length === 3);
         const device = page.getByRole("combobox", { name: "MIDI input" });
-        assert.equal(new Set(await device.locator("option").allTextContents()).size, 2);
+        assert.equal(new Set(await device.locator("option").allTextContents()).size, 3);
+        assert.equal(await device.inputValue(), "");
+        // Same key, channel and display name on two devices. The wheel
+        // moves the stops and a manager's expression lightens only its zone.
+        await page.evaluate(() => {
+          window.midi("keys", 0xb0, 1, 127);
+          window.midi("keys", 0xb0, 11, 63);
+          window.midi("keys", 0xb0, 43, 127);
+          window.midi("keys", 0x9f, 60, 100);
+        });
+        assert.match(await page.locator("#midiState").textContent(), /1 · Keyboard · Ch 16 · C4 · touch 50/);
+        const stroke = await page.evaluate(() => window.strokes.at(-1));
+        assert.equal(stroke.key, 60);
+        assert.equal(stroke.ranks, 2);
+        assert.ok(Math.abs(stroke.velocity - (100 / 127) * (8191 / 16383)) < 1e-12);
+        assert.equal(await page.getAttribute('[data-ranks="2"]', "aria-pressed"), "true");
+        await page.waitForFunction(() => window.energy() > 0.001);
+        await page.evaluate(() => {
+          window.midi("keys/2", 0x9f, 60, 100);
+          window.midi("keys", 0x90, 64, 110);
+          window.midi("keys", 0xbf, 123, 0);
+        });
+        assert.equal(await notes.textContent(), "C4  E4");
+        await page.evaluate(() => {
+          window.plug("keys", "disconnected");
+          window.midi("keys", 0x90, 65, 91);
+        });
+        assert.equal(await notes.textContent(), "C4");
+        await page.evaluate(() => {
+          window.midi("keys/2", 0xbf, 120, 0);
+          window.midi("keys/2", 0x90, 92, 127);
+        });
+        assert.equal(await notes.textContent(), "Ready to play");
+        assert.match(await page.locator("#midiState").textContent(), /Outside C2–G6/);
+        await page.evaluate(() => window.plug("keys", "connected"));
+        await page.waitForFunction(() => document.querySelector("#midiDevice").options.length === 3);
+        await page.evaluate(() => {
+          window.midi("keys", 0xb0, 1, 64);
+          window.midi("keys", 0x9f, 60, 100);
+          window.midi("keys", 0x9f, 60, 0);
+        });
+        assert.match(await page.locator("#midiState").textContent(), /touch 100/);
+        assert.equal(await notes.textContent(), "Ready to play");
+        assert.equal(await page.getAttribute('[data-ranks="3"]', "aria-pressed"), "true");
+        await waitForQuiet();
         await page.keyboard.down("a");
         await page.evaluate(() => {
           window.midi("keys", 0x90, 60, 92);
           window.midi("keys", 0x91, 64, 95);
+          window.midi("keys", 0xb0, 11, 1);
         });
         assert.equal(await notes.textContent(), "C4  E4");
         await device.selectOption("keys/2");
@@ -145,6 +200,7 @@ for (const engine of ["chromium", "webkit"]) {
         await page.keyboard.up("a");
         await waitForQuiet();
         await page.evaluate(() => {
+          window.midi("keys", 0xb0, 11, 127);
           window.midi("keys", 0x90, 60, 100);
           window.midi("keys/2", 0x91, 67, 100);
         });
@@ -161,7 +217,11 @@ for (const engine of ["chromium", "webkit"]) {
           window.midi("keys", 0x91, 64, 100);
         });
         assert.equal(await notes.textContent(), "E4");
+        assert.match(await page.locator("#midiState").textContent(), /touch 100/);
+        await page.keyboard.down("a");
         await page.click("#liveMidi");
+        assert.equal(await notes.textContent(), "C4");
+        await page.keyboard.up("a");
         assert.equal(await notes.textContent(), "Ready to play");
         assert.ok(await device.isHidden());
         await waitForQuiet();
@@ -285,8 +345,11 @@ for (const engine of ["chromium", "webkit"]) {
         await page.route(motion, (route) => route.abort(), { times: 1 });
         await page.click("#liveSwitch");
         await page.waitForFunction(() => document.querySelector("#message").textContent.includes("Playback stopped"));
+        await page.evaluate(() => { window.midiPermission = "granted"; });
         await page.click("#liveSwitch");
         assert.ok(await page.locator("#manual").isVisible());
+        await page.waitForFunction(() => document.querySelector("#midiDevice").options.length === 3 &&
+          document.querySelector("#liveMidi").getAttribute("aria-pressed") === "true");
         const stalled = Promise.withResolvers();
         const requested = page.waitForRequest(motion);
         await page.route(motion, (route) => stalled.promise.then(() => route.abort()), { times: 1 });
@@ -302,8 +365,11 @@ for (const engine of ["chromium", "webkit"]) {
         assert.equal(Number(await page.locator("#micro").inputValue()), stepped);
         await page.click('#views [data-view="bridge"]');
         assert.equal(await page.locator("#watch").inputValue(), "57"); // Opening A3
+        await page.evaluate(() => Object.defineProperty(navigator, "requestMIDIAccess", { value: undefined }));
         await page.click("#liveSwitch");
         assert.ok(await page.locator("#manual").isVisible());
+        assert.ok(await page.locator("#liveMidi").isHidden());
+        assert.match(await page.locator("#midiState").textContent(), /Web MIDI unavailable/);
         const abandoned = page.waitForEvent("requestfailed", (r) => r.url().includes("-keys-"));
         stalled.resolve();
         await abandoned;

@@ -7,16 +7,21 @@ type Receiver = {
 
 /** One permission request, a separate gesture history per input. Call from
  * the play gesture. Messages from replaced ports and late grants are ignored. */
-export function listenToMidi(attach: (id: string, name: string) => Receiver, report: (text: string, denied?: boolean) => void) {
+export function listenToMidi(
+  attach: (id: string, name: string) => Receiver,
+  report: (text: string, denied?: boolean, ready?: {id: string; name: string}[]) => void,
+) {
   const ports = new Map<string, {device:MIDIInput; input: LiveMidiInput; receiver: Receiver; name: string; ready: boolean; failed: boolean}>();
   let access: MIDIAccess | undefined, closed = false;
   function describe() {
     if (closed) return;
     const all = [...ports.values()];
-    const names = all.filter(p => p.ready).map(p => p.name);
+    // Select by identity, even when two controllers report the same name.
+    const ready = all.filter(p => p.ready).map(p => ({id: p.device.id, name: p.name}));
+    const names = ready.map(p => p.name);
     const failed = all.filter(p => p.failed).map(p => p.name);
     if (failed.length) names.push("Could not open " + failed.join(", "));
-    report(names.join(" · ") || (all.length ? "Opening inputs…" : "Plug in a controller to play."));
+    report(names.join(" · ") || (all.length ? "Opening inputs…" : "Plug in a controller to play."), false, ready);
   }
   function reconcile() {
     if (!access || closed) return;

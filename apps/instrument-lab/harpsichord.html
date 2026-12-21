@@ -318,7 +318,8 @@
           <details>
             <summary>How live play works</summary>
             <p>Each key lifts two quills. Try the back 8′ alone, then both together. Listen for the two releases and watch the energy in the strings fall when you lift your fingers. The register buttons affect the next pluck. Touch changes how quickly the quill rises. A pen or MIDI keyboard supplies its own touch. Changing octave leaves held notes ringing until you release them. Return to the score to change the soundboard or lower the front quill.</p>
-            <p>The browser computes each pluck and the motion of the strings in WebAssembly. The live model follows 128 soundboard modes in time and approximates higher modes at each string frequency. It simplifies the action and room and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz. MIDI spans C2 to G6.</p>
+            <p>Choose MIDI to allow access once. Play all connected inputs together or select one. All 16 channels play C2–G6. Key velocity sets the stroke speed, and expression (CC 11) lightens the next stroke, including across an MPE zone. Move the modulation wheel (CC 1) from low to high for back, both or front. These are uncalibrated playing controls. The strings have fixed tuning and the dampers return with the keys. Bend, pressure, release speed and pedals have no effect.</p>
+            <p>The browser computes each pluck and the motion of the strings in WebAssembly. The live model follows 128 soundboard modes in time and approximates higher modes at each string frequency. It simplifies the action and room and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz.</p>
           </details>
         </section>
         <div id="jumps" aria-label="Jump to passage"></div>

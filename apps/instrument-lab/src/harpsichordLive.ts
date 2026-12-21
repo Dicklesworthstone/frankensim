@@ -2,7 +2,9 @@ import wasm from "./harpsichordLive.wasm?url&no-inline";
 import originalTable from "./harpsichordLive.bin?url&no-inline";
 import tallTable from "./harpsichordTall.bin?url&no-inline";
 import processor from "./harpsichordLive.worklet.js?raw";
-import { LiveMidiInput } from "./live/midiInput";
+import { midiPermission } from "./live/midiInput";
+import { listenToMidi } from "./live/midiPorts";
+import { MidiGestures } from "./live/midiGestures";
 import { note } from "./harpsichordAtlas";
 import type { Take } from "./harpsichord";
 
@@ -92,7 +94,6 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   let node: AudioWorkletNode | undefined;
   let octave = 4,
     ranks = 3;
-  let connected = false;
   type Stroke = { frame: number; key: number; velocity: number; ranks: number };
   // A late or suspended worklet would play every overdue event in the
   // same sample. Preserve only attacks still held, with their touch and ranks.
@@ -318,53 +319,122 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   register(3);
   layout(0);
 
-  // A controller can release its channel or disappear while another
-  // channel, a finger or a typing key still holds the same note.
-  function releaseMidi(channel?: number) {
-    const prefix = channel === undefined ? "m" : "m" + channel + "/";
-    for (const id of holders.keys()) if (id.startsWith(prefix)) hold(id);
-  }
   const device = get<HTMLSelectElement>("midiDevice");
-  const midi = new LiveMidiInput({
-    onMessage(m) {
-      if (m.kind === "cc") {
-        if (m.controller === 120 || m.controller === 123) releaseMidi(m.channel);
-      } else {
-        const id = "m" + m.channel + "/" + m.key;
-        hold(id, m.kind === "noteon" ? m.key : undefined, m.velocity / 127);
+  const midiState = get("midiState");
+  const toggle = button("liveMidi");
+  let midi: ReturnType<typeof listenToMidi> | undefined;
+  let selected = "", requested = false;
+  let activity: { id: string; detail: string } | undefined;
+  function reportInput(fallback: string) {
+    // Opening another port is asynchronous. It can finish just after a
+    // stroke. Keep the playing device visible, renumbering any namesakes.
+    const input = activity && [...device.options].find(o => o.value === activity?.id && !o.disabled);
+    if (input && activity) midiState.textContent = input.text + " · " + activity.detail;
+    else {
+      activity = undefined;
+      midiState.textContent = fallback;
+    }
+  }
+  // IDs are opaque and can themselves contain slashes. One physical key
+  // can be held by several ports, channels, typing keys and pointers.
+  const owner = (id: string) => "m" + JSON.stringify(id) + "/";
+  function attach(id: string) {
+    const expression = new Map<number, number>();
+    const gestures = new MidiGestures((g) => {
+      // Track expression while another input is soloed. Otherwise moving
+      // a pedal back to full travel during a solo leaves a stale soft touch.
+      if (g.kind === "control" && g.control === "expression") expression.set(g.channel, g.value);
+      if (selected && selected !== id) return;
+      const source = owner(id) + g.channel + "/";
+      const show = (detail: string) => {
+        activity = { id, detail: `Ch ${g.channel + 1} · ${detail}` };
+        reportInput("Opening input…");
+      };
+      if (g.kind === "release") {
+        hold(source + g.note);
+      } else if (g.kind === "press") {
+        if (g.note < 36 || g.note > 91) return show("Outside C2–G6");
+        if (failed || !node) return show(failed ? "Audio unavailable" : "Preparing strings…");
+        if (context.state !== "running") return show("Tap a key to start audio");
+        // Uncalibrated. CC 11 scales the next finger stroke, with a floor
+        // of one velocity step. Zero in the worklet means lift the key.
+        const manager = gestures.manager(g.channel);
+        const scale = (expression.get(g.channel) ?? 1) *
+          (manager === g.channel ? 1 : expression.get(manager) ?? 1);
+        const touch = Math.max(1 / 127, g.velocity * scale);
+        hold(source + g.note, g.note, touch);
+        show(note(g.note) + " · touch " + Math.round(127 * touch));
+      } else if (g.kind === "control" && g.control === "expression") {
+        show("Expression " + Math.round(100 * g.value) + "%");
+      } else if (g.kind === "control" && g.control === "modulation") {
+        // The wheel works the same three stops as the manual buttons.
+        register(g.value < 1 / 3 ? 1 : g.value < 2 / 3 ? 3 : 2);
+        show(ranks === 3 ? "Both" : ranks === 1 ? "Back 8′" : "Front 8′");
       }
-    },
-    onState(s) {
-      connected = s.status !== "disconnected" && s.status !== "error";
-      button("liveMidi").setAttribute("aria-pressed", String(connected));
-      // Never suggest that another controller took over on unplug. The
-      // subscription waits for this ID until the player chooses a new one.
-      device.replaceChildren(...s.inputs.map(({ id, name }, i) => {
-        const duplicate = s.inputs.some((input) => input.name === name && input.id !== id);
+    });
+    return {
+      accept(message: Parameters<MidiGestures["accept"]>[0], time: number) {
+        if (message.kind === "cc" && message.controller === 121) expression.delete(message.channel);
+        gestures.accept(message, time);
+      },
+      reset() {
+        gestures.reset();
+        expression.clear();
+      },
+    };
+  }
+  function disconnectMidi(message: string) {
+    midi?.dispose();
+    midi = undefined;
+    toggle.setAttribute("aria-pressed", "false");
+    get("midiChoice").hidden = true;
+    device.replaceChildren();
+    reportInput(message);
+  }
+  function connectMidi() {
+    if (abort.signal.aborted || midi) return;
+    toggle.setAttribute("aria-pressed", "true");
+    midi = listenToMidi(attach, (message, denied, inputs = []) => {
+      if (denied) return disconnectMidi(message);
+      device.replaceChildren(new Option("All inputs", ""), ...inputs.map(({ id, name }, i) => {
+        const duplicate = inputs.some(input => input.name === name && input.id !== id);
         return new Option(duplicate ? `${i + 1} · ${name}` : name, id);
       }));
-      if (s.selectedId !== null && !s.inputs.some((input) => input.id === s.selectedId)) {
-        const absent = new Option("Disconnected", s.selectedId);
-        absent.disabled = true;
-        device.add(absent);
+      // A soloed port stays selected while unplugged. Another keyboard
+      // with the same name must not suddenly take its place.
+      const absent = selected && !inputs.some(input => input.id === selected);
+      if (absent) {
+        const waiting = new Option("Disconnected", selected);
+        waiting.disabled = true;
+        device.add(waiting);
       }
-      device.value = s.selectedId ?? "";
-      get("midiChoice").hidden = !s.inputs.length;
-      device.title = device.selectedOptions[0]?.text ?? "";
-      get("midiState").textContent =
-        s.status === "disconnected" ? "" : s.status === "connected" ? "Connected" : s.message;
-    },
-    onReset: releaseMidi,
-  });
-  device.addEventListener("change", () => midi.select(device.value), options);
-  button("liveMidi").hidden = !navigator.requestMIDIAccess;
-  button("liveMidi").onclick = () => {
+      device.value = selected;
+      get("midiChoice").hidden = !inputs.length && !selected;
+      reportInput(absent ? "Waiting for the selected input" :
+        inputs.length ? "Connected · " + message : message);
+    });
+  }
+  device.addEventListener("change", () => {
+    selected = device.value;
+    for (const key of holders.keys())
+      if (selected && key.startsWith("m") && !key.startsWith(owner(selected))) hold(key);
+    if (selected && activity?.id !== selected) activity = undefined;
+    reportInput("Connected · " + (device.selectedOptions[0]?.text ?? "All inputs"));
+  }, options);
+  toggle.hidden = typeof navigator.requestMIDIAccess !== "function";
+  disconnectMidi(toggle.hidden ? "Web MIDI unavailable here. Play with keys, mouse or touch." : "");
+  toggle.onclick = () => {
+    requested = true;
     unlock();
-    if (connected) midi.disconnect();
-    else void midi.connect();
+    if (midi) disconnectMidi("MIDI disconnected");
+    else connectMidi();
   };
-  // A browser that already allows MIDI needs no click: the keyboard plays the manual now.
-  void midi.connectIfAllowed();
+  // A late permission query must not undo a deliberate disconnect.
+  async function connectIfAllowed() {
+    const permission = await midiPermission();
+    if (!requested && permission === "granted") connectMidi();
+  }
+  if (!toggle.hidden) void connectIfAllowed();
   get("liveEnergy").textContent = "0 µJ";
   get("liveWood").textContent =
     (take.wood.startsWith("gold")
@@ -479,7 +549,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       abort.abort();
       disconnect();
       stopAll();
-      midi.dispose();
+      midi?.dispose();
       keys.replaceChildren();
       bass.replaceChildren();
       visibleKeys.clear();
