@@ -67,9 +67,9 @@ calibration are held fixed within each pair. No retuning was necessary.
 | Poisson ratio | 0.364 | 0.35 (estimate) |
 | Uncut tube blank (g) | 166.66 | 216.02 |
 | Free hoop frequency at the foot (kHz, analytic) | 46.98 | 40.63 |
-| Largest sampled radial displacement (nm, warm) | 2.23 | 2.31 |
-| Largest sampled mean cover flexure (nm, warm) | 17.07 | 18.02 |
-| Stereo pressure standard deviation (Pa, warm gallery) | 0.132896885 | 0.132897243 |
+| Largest sampled radial displacement (nm, warm) | 2.02 | 2.08 |
+| Largest sampled mean cover flexure (nm, warm) | 17.17 | 17.89 |
+| Stereo pressure standard deviation (Pa, warm gallery) | 0.089490757 | 0.089452495 |
 
 The mass includes the blind stub and follows the bore taper. It excludes
 drilling and keywork. The hoop estimate is sqrt(E/ρ)/(2πr). These high
@@ -93,7 +93,7 @@ The tube, upstream stub, blind end, chimneys and sixteen covers share
 the stock. All visible fittings change finish. The model prescribes key
 travel and ideal seals. It omits feedback of key loads, frame bending,
 direct radiation by the walls, plasticity and failure. The largest
-sampled hoop or cover-edge stress in warm gold was 0.161 MPa rounded up,
+sampled hoop or cover-edge stress in warm gold was 0.156 MPa rounded up,
 below the cold-worked card's proof stress. This checks acoustic motion at
 the saved instants only. It cannot assess fabrication or loads from fingers.
 
@@ -1004,7 +1004,7 @@ All four runs use controls SHA-256
 | Cold silver | `605488420298be67d0328fc5729152f76a6c71b428d582b4d7bbc13735661dda` |
 | Cold 14K | `c7889c7f825d6bf460850bdf68f8691b51528c479b2603854d2e3454355bb755` |
 
-## Carrying a phrase through the trill
+## Carrying a phrase through the trill (Fiato)
 
 In both statements of the cadence the turning finger lands on E in
 the current breath. The tongue distinguishes the next E. On the faster
@@ -1049,7 +1049,7 @@ Controls SHA-256 for all four runs is
 | Cold silver | `e1d5a83827cd6035b9fbd807fa03cb70990270e0eb22a8853db8b4d0c3698276` |
 | Cold 14K | `cab51dd7e9e5d525317fce197c2c21c3f1b29ecb4ca91b5ac909f5406f0739a2` |
 
-## Drawing air between phrases
+## Drawing air between phrases (Respire)
 
 The same control stream spends 22.07 L over the recital. The 29 breaths
 restore 20.42 L. The minimum reserve is 1.57 L above residual. The
@@ -1071,3 +1071,35 @@ of the solver and receiver in `61380c1a1c`. It does not feed the gallery.
 | Warm 14K | `29344087b5bbfaed3e9b6cbeac835f52c34e6298731b0016c3a04d4d1315da67` |
 | Cold silver | `5270dcb64fc11f3f36332c93828233c8c46d07d095d246b4035e53f703426106` |
 | Cold 14K | `597f55823eb2c98307e4c32deca3bb3ff26f4edc3df0d21d800c959db7704057` |
+
+## Bringing out the answering voice (Onda)
+
+Listen from 140 s for the successive high answers over a moving bass.
+The player increases support through the F and F sharp and lets the
+lower voice recede on the return. In bar 28, off F sharp, the left
+index starts to lift 37 ms before E and returns 10 ms after the beat.
+The lips draw back as the tongue lifts. Without that coordination the
+new note could start in the wrong register and still finish in tune.
+The movements are interpretive choices. The key opening, onset and
+resulting pitches come from the solve.
+
+The 520 slurred changes in 229 groups now carry the breath through
+pressure changes as well as finger changes. There are 134 brushes,
+252 full strokes and 116 lifts. At 201.68 s listen for the swell in
+the held A before the descent to D. The player spends 22.82 L from
+4 L above residual, takes in 20.42 L in 29 breaths and retains at
+least 1.07 L. These are estimates under the stated airway assumptions.
+
+G2, warm silver. In the direct sound the strongest peak over the body
+of each of the 1,022 notes lies within 75 cents of its written pitch.
+In the gallery an overtone or the preceding note still dominates at
+45.59, 69.07, 70.32, 89.95 and 107.73 s. The same gallery check
+passes on 1,017 notes in each warm metal. The two readings of the
+piece share the acoustics, including the room and microphone geometry.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `a0f98125e4efbc583beb32b3f697a63e7c9c90e204eed5528761c4974041e461` |
+| Warm 14K | `7c4ec33148943626a956263a358696a78615f78cc923af03b3ce6dcc4a5ecb2a` |
+| Cold silver | `3d93ef92dd1de194bd6f6ff7ffbc07ce1a7ac3e18ad6d206f8097f6f2b982146` |
+| Cold 14K | `5998464288a149a3007f6eeeb3fc4d1c8b4c77a698605d8e431f5d89c37a59b8` |

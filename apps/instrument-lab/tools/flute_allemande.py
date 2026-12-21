@@ -716,6 +716,12 @@ def player(notes, *, positions_only=False):
             if a>stop[i-1] and key<=65:
                 # Seat the long column in advance during the intake.
                 controls[max(stop[i-1],a-60):a,5:] = target[i,5:]
+            elif key==76 and old==66 and notes[i][3]==28:
+                # Vent the long tube with the left index under the
+                # tongue, as on the keyboard. The two fingers on the
+                # right still land normally. Let the pad spring and
+                # fingertip determine how far this vent actually opens.
+                controls[a-37:a+10,7] = 1
             elif joined[i] and old==81 and key==76:
                 # On A5 down to E5, let the slower left ring finger
                 # start closing the G cups before the right hand lands.
@@ -831,9 +837,9 @@ def phrase(notes, t, controls, joined, wave):
             elif key==76 and b-a<=140 and -9<drop<=-4:
                 extra = .065
             elif key==76 and drop==-10 and notes[i][3]==28:
-                # Come only halfway forward from the sustained F sharp.
-                # Its remaining air motion can split the E on entry.
-                extra = .055
+                # With the index vented, draw back slightly. Advancing
+                # as on the shorter F sharps can catch the third mode.
+                extra = -.03
             elif (key==76 and drop in (-9,-7) and i+1<len(notes)
                   and pitches[i+1] in (72,73)):
                 # When E turns straight back to C or C sharp, start
