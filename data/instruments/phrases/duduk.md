@@ -238,6 +238,12 @@ the phrase to the lips, air and fingers.
 The oral reservoir uses
 a moving wall with a combined area of 24 cm² and 17 mm of travel.
 The cheeks round as the pressure rises, even between refills.
+In **Lips and cheeks** the labelled volume divided by that area gives
+the outward travel of each cheek. The labels above and below the reed
+show the two contact forces in newtons. Change to **Mouth 3D** to look
+inside the seal. These views use the same jaw rotation, tissue motion
+and blade separation. The skin, muscle contours and tooth shapes are
+illustrative adult anatomy.
 Air in that extra space compresses at the pressure of the last oral
 cell. Both the wall motion and the changing pressure take up some of
 the flow that would otherwise reach the reed.

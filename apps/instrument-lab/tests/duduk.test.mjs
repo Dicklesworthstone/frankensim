@@ -2,7 +2,34 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import worker from "../cloudflare/duduk.mjs";
+import { lowerFace } from "../src/anatomy/embouchure.ts";
 import { orderAt, pressureBands, pressureBars, projectColumn, strongestBand, timeOffset, windowSize } from "../src/dudukSpectrum.ts";
+
+test("G3 · inflating the cheeks leaves the lip seal on both moving blades", () => {
+  // Two flat plates of known thickness with a variable air gap.
+  const seat = (_, z, gap) => Math.abs(z) < 9 ? .22 + gap / 2 : 0;
+  const face = lowerFace(seat);
+  function sample(gap, cheek) {
+    face.pose({upper: [.16, .12], lower: [.29, .14], jaw: .03, cheek}, gap);
+    return face.root.children.map(({geometry}, j) => {
+      const p = geometry.getAttribute("position");
+      let clearance = Infinity, left = 0, right = 0;
+      for (let i = 0; i < p.count; i++) {
+        const y = p.getY(i), z = p.getZ(i);
+        assert.ok(Number.isFinite(p.getX(i) + y + z));
+        if (Math.abs(z) < 9) clearance = Math.min(clearance, (j ? -y : y) - seat(0,z,gap));
+        left = Math.min(left, z);
+        right = Math.max(right, z);
+      }
+      assert.ok(Math.abs(clearance) < 1e-6);
+      assert.ok(Math.abs(left + right) < 1e-5);
+      return right - left;
+    });
+  }
+  const initial = sample(.1, 0), full = sample(.3, 17);
+  assert.ok(full.every((v,i) => v > initial[i] && v <= initial[i] + 34));
+  assert.deepEqual(sample(.1, 0), initial);
+});
 
 test("G3 · duduk links preserve the query and only redirect documents", () => {
   const query = "?gold&from=note%2B1&from=breath";

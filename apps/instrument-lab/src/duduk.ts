@@ -116,7 +116,8 @@ function changeView(next:string){
   const manual=next==='hands',breathing=next==='breathing'
   const lungs=breathing&&!!scene&&respiration.value==='chest'
   const oral=breathing&&!!scene&&respiration.value==='oral'
-  const drawing=!scene||['air','power','modes','spectrum'].includes(next)||breathing&&!lungs&&!oral
+  const lips=breathing&&!!scene&&respiration.value==='lips'
+  const drawing=!scene||['air','power','modes','spectrum'].includes(next)||breathing&&!lungs&&!oral&&!lips
   respiration.hidden=!breathing||!scene
   if(lungs){
     el('lens').textContent='Inside a breath'
@@ -126,7 +127,12 @@ function changeView(next:string){
     el('lens').textContent='Tongue and reed'
     el('hint').textContent='Median section · drag to rotate'
   }
+  if(lips){
+    el('lens').textContent='Lips and cheeks'
+    el('hint').textContent='Lip seal · drag to rotate'
+  }
   el('space').setAttribute('aria-label',lungs?'Rotatable lungs, ribs and diaphragm':
+    lips?'Lips around the cane and the changing volume of air in the cheeks':
     oral?'Section through the jaw, tongue, lips and both reed blades':'Rotatable three dimensional duduk')
   if(manual&&!scene)el('hint').textContent='Choose a finger to see its pad and contact around the rim.'
   for(const id of ['hand','expose'])el(id).hidden=!manual||!scene
@@ -491,7 +497,7 @@ async function main(){
   btn('reset').onclick=resetView
   respiration.onchange=()=>{
     if(respiration.value!=='path'&&!live){
-      const choice=select('breathEvent'),event=respiration.value==='chest'?'refill':'stroke'
+      const choice=select('breathEvent'),event=respiration.value==='oral'?'stroke':'refill'
       if(choice.value!==event){
         choice.value=event;choice.dispatchEvent(new Event('change'))
       }

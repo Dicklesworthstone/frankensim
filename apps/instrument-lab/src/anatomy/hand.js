@@ -735,11 +735,16 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   const thumb=rays[0],rings=[];
   // The opposed first metacarpal leaves through the volar surface.
   // The leading one departs sideways through the radial border.
-  const open=thumb.p.palmDown;
+  const open=thumb.p.palmDown,wraps=opposes(thumb.p);
+  // When both thumbs oppose the fingers, reflect the same volar
+  // opening and thenar pad across the wrist on the second hand.
+  const mirrored=wraps&&!left&&!open;
   if(open)thumb.space=firstSpace(thumb,rays[1]);
-  const start=open?(left?WING-15:RIM-13):left?WING:RIM-13,cols=open?28:24;
-  const first=left&&!open?5:7,last=first+8;
-  for(const {f,profile} of palmProfiles[left&&!open?1:0]){
+  const cols=open?28:24;
+  const start=open?(left?WING-15:RIM-13):left?WING:mirrored?RIM-cols:RIM-13;
+  const volar=(left||mirrored)&&!open;
+  const first=volar?5:7,last=first+8;
+  for(const {f,profile} of palmProfiles[volar?1:0]){
     const mid=f>0?lerp(wrist,centre,f):shift(wrist,reach,-f*100);
     const tangent=lerp(reach.clone().negate(),axis,smooth((f+.34)/.59)).normalize();
     // The opposing CMC stays near the radius while the four knuckles
@@ -749,8 +754,9 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
     const dorsal=perp(tangent,side),across=perp(dorsal,tangent);
     const rim=[];
     for(let i=0;i<RIM;i++){
-      const base=profile[open&&left?cycle(WING-i,RIM):i];
+      const base=profile[mirrored||open&&left?cycle(WING-i,RIM):i];
       let {x,z,tint,shade}=base;
+      if(mirrored)x=-x;
       if(open){
         const width=smooth((f+.17)/.7);
         const back=smooth(z/12)*width;
@@ -783,7 +789,6 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   for(let i=last;i>first;i--)hole.push(at(i,0));
   const [a,b]=thumb.pts,root=lerp(a,b,.38);
   const along=thumb.axes[0];
-  const wraps=opposes(thumb.p);
   const side=perp(wraps?tipShape(thumb).up:thumb.back[0],along),up=perp(along,side);
   let c=0,s=0;
   // Sample the complete opening. Its dorsal border extends across
@@ -972,13 +977,14 @@ function sleeve(cloth,{wrist,elbow,shoulder},reach,span,palmDown){
   const fore=wrist.distanceTo(elbow)-run;
   // The weave follows material coordinates independent of the elbow
   // angle when the viewer first opens or resumes a take.
+  let first=true;
   function section(at,z,r,h,mat,rotation=0,fold=0){
     const opacity=1-smooth((z-120)/293);
     const xAxis=lateral.clone().applyAxisAngle(turn,rotation);
     const yAxis=outer.clone().applyAxisAngle(turn,rotation);
     const inward=inside.clone().applyAxisAngle(turn,rotation);
     const dx=xAxis.dot(inward),dy=yAxis.dot(inward);
-    cloth.ring(64,z===28);
+    cloth.ring(64,first);first=false;
     const ring=circle(64);
     if(!ripples.has(z))ripples.set(z,ring.map(([x,y])=>mat===coat?
       .78*(sin(12*x+z*.04)*sin(9*y-z*.05)+.45*cos(15*x+1.7*y+.097*z)):.18*sin(19*x+12*y)));
@@ -989,13 +995,16 @@ function sleeve(cloth,{wrist,elbow,shoulder},reach,span,palmDown){
       // unattenuated fold can put the rolled edge inside the shirt.
       const pressed=palmDown&&mat===coat?smooth((z-50)/7):1;
       const amp=pressed*ripple[j]+(fold?fold*(.3+.7*max(0,x*dx+y*dy))*sin(rotation*16+4*x+3*y):0);
-      const a=x*(r+1.6*amp),b=y*(h+amp);
+      const a=r?x*(r+1.6*amp):0,b=h?y*(h+amp):0;
       cloth.point(at.x+a*xAxis.x+b*yAxis.x,at.y+a*xAxis.y+b*yAxis.y,
         at.z+a*xAxis.z+b*yAxis.z,mat,(.91+.11*amp)*(z===33?.72:1),opacity);
       cloth.weave(j,64,z/35,7);
     }
   }
-  for(const [z,r,h,mat] of [[28,25,17,shirt],[29,31,22,shirt],[30,32,23.5,shirt],
+  // Turn the cuff back down the inside. The cutaway exposes this
+  // lining and the forearm ends inside it, behind the wrist bones.
+  for(const [z,r,h,mat] of [[68,0,0,coat],[66,28,21,coat],[37,26,18,coat],
+    [29,25,17,shirt],[28,25,17,shirt],[29,31,22,shirt],[30,32,23.5,shirt],
     [31,32.3,24.1,shirt],[32,32.25,24,shirt],[33,32,23.7,shirt],[34,32.4,24,shirt],
     [38,33,24.4,shirt],[42,33.5,25,shirt],[49,34,25.5,shirt],[50,35,27,coat],
     [51,37,28.1,coat],[52,37.7,28.7,coat],[54,38,29,coat],[57,37.6,28.9,coat],

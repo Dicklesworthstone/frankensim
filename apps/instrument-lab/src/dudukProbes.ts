@@ -221,6 +221,13 @@ function anatomyLabels(c:C,w:number,h:number,top:number,p:Float32Array,scene:Non
     c.fillStyle='#0e181beb';c.beginPath();c.roundRect(x,y-10,width,20,4);c.fill()
     c.fillStyle=color;c.fillText(text,x+6,y)
   }
+  const side=scene.lipSide()
+  if(side){
+    mark(scene.project(-24,1,side*(49+p[92]!/2.4)),p[92]!.toFixed(1)+' mL',.46,side<0)
+    mark(scene.project(11,5,side*7),p[90]!.toFixed(2)+' N',.13,side>0)
+    mark(scene.project(10,-6,side*7),p[82]!.toFixed(2)+' N',.86,side>0)
+    return
+  }
   const tip=scene.oralTip()
   if(tip!==undefined){
     const load=p[91]!

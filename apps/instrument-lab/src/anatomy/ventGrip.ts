@@ -78,7 +78,9 @@ export function ventGrip(grip:number[][],shape:Geometry){
     // Place the wrist from that fixed socket on each grip.
     const thumb=grip[order[5*n]!]!
     const wrist=new V(1000*thumb[0]!+20,1000*thumb[1]!+sign*27,-54)
-    return armPose(wrist,new V(-42,sign*185,-124),new V(wrist.x-85,sign*243,-293))
+    // Abduct the upper arms a little. A tucked elbow puts the return
+    // of the sleeve right behind the thumb in the rear view.
+    return armPose(wrist,new V(-42,sign*185,-124),new V(wrist.x-85,sign*293,-261))
   })
   let pose=grip.map(g=>jointChain(g,0)),last:Float32Array|undefined,layer=false
   function update(p:Float32Array,cut:boolean){

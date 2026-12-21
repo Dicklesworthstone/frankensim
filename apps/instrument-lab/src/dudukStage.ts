@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {restingTip} from './dudukHands'
 import {ventGrip} from './anatomy/ventGrip'
+import {lowerFace} from './anatomy/embouchure'
 import {chest,oralFrame,Part} from './windAnatomy'
 import adult from '../../../data/anatomy/human/airway.json' with {type:'json'}
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -275,6 +276,15 @@ function blade(side:number,material:T.Material,half=false){
   return {mesh:new T.Mesh(g,material),bend}
 }
 
+// Outside surface of a blade at a lip vertex. Both views meet the
+// same camber, width and curvature as the moving mesh above.
+function bearing(u:number,z:number,gap:number){
+  const t=u/88,f=T.MathUtils.smoothstep(t,.04,1),span=14.1-6.3*f
+  const wall=(.22+.56*f+7.8*t**1.32)*Math.sqrt(Math.max(0,1-(z/span)**2))
+  const open=Math.max(0,gap+.075*(1-2*Math.min(1,Math.abs(z)/9)))
+  return wall+.5*open*(1-T.MathUtils.smoothstep(u,0,41))*(1-T.MathUtils.smoothstep(Math.abs(z),9,9.6))
+}
+
 // Median section in the anatomical frame. The two lips bear on the
 // outer skins of the very same blade profile used in the reed view.
 function embouchure(reed:T.Material){
@@ -282,33 +292,44 @@ function embouchure(reed:T.Material){
   const sides=[-1,1].map(sign=>{
     const b=blade(sign,reed,true)
     b.mesh.rotation.x=-Math.PI/2;root.add(b.mesh)
-    const lip=new Part()
-    lip.section([[-6,10],[-6,5],[-4,1.2],[1,0],[8,0],[12,1.9],[14,6.3],[10,11],[3,15],[-3,16]],0xb95a48,0,15)
-    lip.section([[-5,4],[-4,1],[3,0],[9,.3],[13,3],[11,7],[3,6]],0xe58166,.3,4,.18)
-    for(let i=0;i<5;i++)lip.cord([[-4,5+i,.21],[3,3+i*1.6,.23],[11,4+i,.2]],.2,0xf7a17c,15)
+    const lip=new Part(),upper=sign>0
+    // The lower dental arch is recessed. Keep the vestibules clear of
+    // the incisor edges. Carry the wet margins under the external roll
+    // and show a cross section through orbicularis oris behind them.
+    const back=upper?-5.4:-7.6
+    lip.section([[back,11],[back,4],[back+1,1.5],[-2,0],[3.6,0],[6,.5],
+      [9.8,1.9],[11,upper?3.8:4.4],[10,upper?5.9:6.9],[7.1,upper?7.9:9.3],
+      [4,upper?11:12],[upper?3.6:.7,16],[back+.9,16]],0xc97b5e,0,14,.3)
+    lip.section([[back+.9,3],[back+2,.84],[3.6,.37],[6,.9],[9.8,2.8],[8,3.7],
+      [2,2.55],[back+1.4,5.7]],0xe78370,.23,3,.13)
+    lip.section([[back+1.7,8],[back+2.6,4],[1,3.36],[7.4,4.9],
+      [5.1,upper?7.8:9.1],[-.4,12],[back+1.1,13]],0xa74e43,.22,2,.16)
+    for(let i=0;i<4;i++)lip.cord([[back+2,6+i*1.37,.47],[-.3,4.7+i*1.5,.47],
+      [6.6-i*.89,5+i*1.1,.47]],.13,0xe68b6b,15)
     const m=lip.build(root),pos=m.geometry.attributes.position!,rest=pos.array.slice()
     m.scale.y=sign
     const index=sign<0?80:88
     return (p:Float32Array,gap:number,tip:number,material:T.Material)=>{
       b.mesh.position.x=tip;b.mesh.material=material;b.bend(gap,1)
       const squeeze=p[index+1]!,move=p[index]!
+      const rootTravel=upper?0:-1000*adult.mandible_lever_m*Math.sin(p[130]!)
       for(let i=0;i<pos.count;i++){
-        const x=rest[3*i]!,y=rest[3*i+1]!,z=rest[3*i+2]!,u=x-tip,t=u/88
-        const f=T.MathUtils.smoothstep(t,.04,1),span=14.1-6.3*f
-        const wall=(.22+.56*f+7.8*t**1.32)*Math.sqrt(Math.max(0,1-(z/span)**2))
-        const open=Math.max(0,gap+.075*(1-2*Math.min(1,Math.abs(z)/9)))
-        const h=wall+.5*open*(1-T.MathUtils.smoothstep(u,0,41))*(1-T.MathUtils.smoothstep(Math.abs(z),9,9.6))
-        pos.setY(i,h+Math.max(0,y-squeeze+(squeeze-move)*T.MathUtils.smoothstep(y,2,13)))
+        const x=rest[3*i]!,y=rest[3*i+1]!,z=rest[3*i+2]!
+        const front=x+squeeze*Math.exp(-(((y-4)/5)**2))*T.MathUtils.smoothstep(x,0,8)
+        const h=bearing(Math.max(0,front-tip),z,gap)
+        const u=T.MathUtils.smoothstep(y,2,15)
+        pos.setXYZ(i,front,Math.max(h,y+(h-move)*(1-u)+rootTravel*u),z)
       }
       pos.needsUpdate=true;m.geometry.computeVertexNormals()
     }
   })
-  return {root,tip:0,pose(p:Float32Array,gap:number,material:T.Material){
+  const tip=poseTongue(1000*adult.tongue_rest_gap_m,0,-.22)!
+  return {root,tip,pose(p:Float32Array,gap:number,material:T.Material){
     jaw.rotation.z=p[130]!
     const drop=-1000*adult.mandible_lever_m*Math.sin(p[130]!)
     const floor=-.22-.5*Math.max(0,gap+.075)
-    this.tip=poseTongue(p[128]!,drop,floor,p[94]!)!
-    for(const side of sides)side(p,gap,this.tip,material)
+    poseTongue(p[128]!,drop,floor,p[94]!)
+    for(const side of sides)side(p,gap,tip,material)
   }}
 }
 
@@ -388,6 +409,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   let player:ReturnType<typeof ventGrip>|undefined
   let thorax:ReturnType<typeof chest>|undefined
   let mouth:ReturnType<typeof embouchure>|undefined
+  let cheeks:ReturnType<typeof lowerFace>|undefined
   let grip:number[][],geometry:Geometry
   let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0
   let drag:number|undefined,cutRoll=0,face:1|-1=1
@@ -502,7 +524,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   function reset(next=focus,index=digit){
     focus=next;roll=next==='tip'?Math.PI/2:next==='foot'?-2.54:next==='holes'?-.22:-.77
     yaw=next==='tip'?1.48:next==='foot'?-.41:next==='holes'?-.26:.43
-    if(next==='both'||next==='left'||next==='right'){roll=next==='left'?.32:-.32;yaw=.12}
+    if(next==='both'||next==='left'||next==='right'){
+      roll=next==='both'?-.035:next==='left'?.32:-.32
+      yaw=.12
+    }
     if(next==='lever'){
       // On the short body the knee sits behind the vent. Look along
       // the cloth so the opening remains visible through the stroke.
@@ -512,6 +537,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     if(next==='mark'){roll=-.49;yaw=.06}
     if(next==='chest'){roll=.06;yaw=-1.41}
     if(next==='oral'){roll=.02;yaw=-.06}
+    if(next==='lips'){roll=-.13;yaw=-.69}
     if(next==='digit'){
       digit=index
       const front=grip[digit]![5]!>0
@@ -536,7 +562,11 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       if(wasCut)cutRoll=T.MathUtils.clamp(cutRoll+(dy-e.clientY)*.012,-1,1)
       else roll+=(dy-e.clientY)*.012
       yaw+=(dx-e.clientX)*.008
-      if(focus!=='chest'&&focus!=='oral')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
+      if(focus==='lips'){
+        // Keep the eye outside the barrel on either side of the seal.
+        yaw=face===1?T.MathUtils.clamp(yaw,-1.24,.08):T.MathUtils.clamp(yaw,-Math.PI-.08,1.24-Math.PI)
+        roll=T.MathUtils.clamp(roll,-.33,.33)
+      }else if(focus!=='chest'&&focus!=='oral')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
     }
     dx=e.clientX;dy=e.clientY;dirty=true
   }
@@ -562,13 +592,17 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   // Fit the two ends and rims in camera space. A fixed camera distance
   // would clip the nearer end of a long tube on a wide screen.
   const fit=(cut:boolean)=>{
-    if(focus==='chest'||focus==='oral'){
+    if(focus==='chest'||focus==='oral'||focus==='lips'){
       pivot.rotation.set(roll,yaw,slope,'XYZ')
       pivot.updateMatrixWorld(true)
       camera.fov=32;camera.zoom=zoom
       // Keep the lung bases in view at vital capacity, including on
       // a phone with the title above the rib cage.
-      camera.position.set(pan,0,focus==='oral'?Math.max(w<550?338:274,345/camera.aspect):
+      // On a narrow screen leave room on the near side for the
+      // cheek at full excursion. The instrument switches sides too.
+      const offset=focus==='lips'?face*18*(1-T.MathUtils.smoothstep(camera.aspect,1.4,2.4)):0
+      camera.position.set(pan-offset,0,focus==='lips'?Math.max(149,275/camera.aspect):
+        focus==='oral'?Math.max(w<550?338:274,345/camera.aspect):
         Math.max(w<550?1010:884,735/camera.aspect))
       camera.setViewOffset(w,h,0,-Math.min(16,h*.055),w,h)
       camera.updateMatrixWorld()
@@ -633,7 +667,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       player=ventGrip(grip,geometry);instrument.add(player.group)
     }
     let motion=false
-    const lungs=focus==='chest',oral=focus==='oral'
+    const lungs=focus==='chest',oral=focus==='oral',lips=focus==='lips'
     if(lungs&&!thorax){
       thorax=chest()
       thorax.root.rotation.set(0,0,0);thorax.root.position.set(20,163,0)
@@ -641,7 +675,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }
     instrument.visible=!lungs&&!oral
     const gap=probe.tip[0]!*.001,lift=probe.row[20]!
-    if(oral&&!mouth){
+    if((oral||lips)&&!mouth){
       mouth=embouchure(blades[0]!.mesh.material)
       mouth.root.position.set(31,8,0);pivot.add(mouth.root)
     }
@@ -649,6 +683,23 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       mouth.root.visible=oral&&!!probe.player
       if(oral&&probe.player){
         mouth.pose(probe.player,gap,blades[0]!.mesh.material)
+        motion=true
+      }
+    }
+    if(lips&&mouth&&!cheeks){
+      const tip=mouth.tip
+      cheeks=lowerFace((x,z,gap)=>bearing(Math.max(0,x-tip),z,gap))
+      pivot.add(cheeks.root)
+    }
+    if(cheeks){
+      const p=probe.player
+      cheeks.root.visible=lips&&!!p
+      instrument.rotation.x=lips?-Math.PI/2:0
+      if(lips&&p){
+        instrument.position.set(mouth!.tip,0,0)
+        cheeks.pose({upper:[p[88]!,p[89]!],lower:[p[80]!,p[81]!],
+          jaw:1000*adult.mandible_lever_m*Math.sin(p[130]!),
+          cheek:p[92]!/2.4},gap)
         motion=true
       }
     }
@@ -679,7 +730,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       sections.set(face,section);instrument.add(section)
     }
     sections.forEach((mesh,side)=>{mesh.visible=cut&&side===face})
-    stopper.visible=focus!=='tip'
+    stopper.visible=focus!=='tip'&&!lips
     if(key){
       key.frame.visible=!cut
       key.lever.rotation.y=probe.player?.[85]??Math.asin(4.5*lift/38)
@@ -693,7 +744,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }else{engine.render(scene,camera);canvas.dataset.ready='1'}
   }
   function project(x:number,y=0,z=0){
-    const root=focus==='chest'&&thorax?thorax.root:focus==='oral'&&mouth?mouth.root:instrument
+    const root=focus==='chest'&&thorax?thorax.root:focus==='oral'&&mouth?mouth.root:
+      focus==='lips'&&cheeks?cheeks.root:instrument
     const p=new V(x,y,z).applyMatrix4(root.matrixWorld).project(camera)
     return {x:(1+p.x)*w/2,y:(1-p.y)*h/2,front:p.z<=1&&p.z>=-1}
   }
@@ -701,8 +753,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const p=player?.tip(i)
     return p&&project(p.x,p.y,p.z)
   }
-  return {build,draw,project,fingertip,reset,oralTip:()=>focus==='oral'?mouth?.tip:undefined,turn(cut:boolean){
+  return {build,draw,project,fingertip,reset,lipSide:()=>focus==='lips'?Math.sign(Math.cos(yaw)):0,
+    oralTip:()=>focus==='oral'?mouth?.tip:undefined,turn(cut:boolean){
       if(cut)face=face===1?-1:1
+      else if(focus==='lips'){face=face===1?-1:1;yaw=-Math.PI-yaw}
       else if(focus==='chest'||focus==='oral')yaw+=Math.PI
       else roll+=Math.PI
       dirty=true
