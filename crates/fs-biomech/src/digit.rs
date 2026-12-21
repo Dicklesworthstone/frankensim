@@ -81,6 +81,39 @@ impl Digit {
         self.friction * pressure
     }
 
+    fn positive_root(target: f64, linear: f64, cubic: f64) -> f64 {
+        // Both the linear and cubic balances give upper bounds.
+        // Newton descends monotonically on this convex branch.
+        let mut x = target / linear;
+        if cubic * x * x > linear {
+            x = (target / cubic).cbrt();
+        }
+        for _ in 0..6 {
+            let b = cubic * x * x;
+            x -= (x * (linear + b) - target) / (linear + 3. * b);
+        }
+        x
+    }
+
+    /// Indentation in m against a yielding surface. A button on a spring,
+    /// a line over two guides and a resilient handle share the approach
+    /// between pulp compression x and surface motion c F(x). Query with
+    /// the pre-step state, then call pad once at the returned depth.
+    pub fn indentation(&self, state: &[f64], approach: f64, compliance: f64) -> f64 {
+        if approach <= 0. || compliance == 0. {
+            return approach;
+        }
+        let a = compliance * self.stiffness();
+        let x = Self::positive_root(
+            approach + 0.85 * a * state[6],
+            1. + 1.85 * a,
+            10. * a / self.pad_depth.powi(2),
+        );
+        // On unloading, the delayed strain can cancel the compressive
+        // reaction. A detached surface returns to its free position.
+        x.min(approach)
+    }
+
     /// Inverse of the same relaxing pad in a supported pinch. Find the
     /// approach required to carry the reaction. Memory survives changes
     /// of load and grip, including the rebound between two occupations.
@@ -89,13 +122,7 @@ impl Digit {
         if force > 0. {
             let target = force / self.stiffness() + 0.85 * state[6];
             let a = 10. / self.pad_depth.powi(2);
-            // Both the linear and cubic balances give upper bounds.
-            // Monotone Newton descent on the convex part of the cubic.
-            x = (target / 1.85).min((target / a).cbrt());
-            for _ in 0..6 {
-                let b = a * x * x;
-                x -= (x * (1.85 + b) - target) / (1.85 + 3. * b);
-            }
+            x = Self::positive_root(target, 1.85, a);
         }
         self.pad(dt, state, x, 0.);
         x

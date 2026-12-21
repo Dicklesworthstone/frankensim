@@ -32,6 +32,26 @@ mod tests {
     }
 
     #[test]
+    fn g1_button_travel_splits_between_pad_and_return_spring() {
+        let d = index(1.2, true);
+        let mut q = [0.; DOF];
+        let spring = 5200.;
+        // Manufacture a prescribed indentation and the approach that
+        // would produce it. The skin and pulp displace in series.
+        let area = (0.0046 + 2. * 0.00063) * (0.004 + 3. * 0.00063);
+        let k = area / (0.0042 / 100_000. + 0.00063 / 1.5e6);
+        for x in [0.0001_f64, 0.0009, 0.0016, 0.0013, 0.0003, 0., -0.0001] {
+            let f = (k * (x + 10. * x.powi(3) / 0.0042_f64.powi(2) + 0.85 * (x - q[6]))).max(0.);
+            let travel = x + f / spring;
+            let depth = d.indentation(&q, travel, 1. / spring);
+            assert!((depth - x).abs() < 1e-15);
+            assert_eq!(d.indentation(&q, travel, 0.), travel);
+            let [n, _] = d.pad(0.001, &mut q, depth, 0.);
+            assert!((n - f).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn g1_opposed_pad_balances_and_creeps_under_constant_load() {
         let d = index(1.2, true);
         let dt = 1. / 48000.;
