@@ -78,15 +78,12 @@ export async function mountKit(root: HTMLElement): Promise<void> {
     playReal.textContent = `${playing === "real" ? "■" : "▶"} Real kit`;
   };
   const makePlayer = (): void => {
-    player?.pause();
+    player?.dispose();
     player = new GroupPlayer({ real: asset(current.audio.real), ours: asset(current.audio.ours) }, "ours");
     player.onState = label;
   };
   const play = (id: "real" | "ours"): void => {
-    if (!player) return;
-    if (player.state === "playing" && player.current === id) { player.pause(); return; }
-    player.select(id);
-    if (player.state !== "playing") void player.play(0).catch(() => undefined);
+    player?.toggleClip(id);
   };
   playOurs.addEventListener("click", () => play("ours"));
   playReal.addEventListener("click", () => play("real"));
@@ -164,9 +161,7 @@ export async function mountKit(root: HTMLElement): Promise<void> {
     };
     gp.onState = gl;
     const go = (id: "real" | "ours"): void => {
-      if (gp.state === "playing" && gp.current === id) { gp.pause(); return; }
-      gp.select(id);
-      if (gp.state !== "playing") void gp.play(0).catch(() => undefined);
+      gp.toggleClip(id);
     };
     gOurs.addEventListener("click", () => go("ours"));
     gReal.addEventListener("click", () => go("real"));

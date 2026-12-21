@@ -9,7 +9,7 @@ import {
   type PeriodSlice,
   type PitchMicrostructure,
 } from "./physics_viz.ts";
-import { el, fmt, fmtSci, hidpi, sciNode, asset } from "./util";
+import { el, fmt, fmtSci, hidpi, onWidthChange, sciNode, asset } from "./util";
 
 export interface ClipEvidence {
   command?: string | null;
@@ -200,7 +200,7 @@ export class ClipGroupView {
       this.opts.onTime?.(this.current, t);
     };
     this.bindPointer(view);
-    new ResizeObserver(() => this.layout()).observe(view);
+    onWidthChange(view, () => this.layout());
     this.showClip();
   }
 
@@ -543,7 +543,9 @@ export class ClipGroupView {
       const r = this.canvas.getBoundingClientRect();
       const t = (p.x / r.width) * this.group.spectrogram.max_duration_s;
       this.player.seek(Math.min(t, this.clip.duration_s));
-      if (this.player.state !== "playing") void this.player.play(Math.min(t, this.clip.duration_s)).catch(() => undefined);
+      if (this.player.state === "idle" || this.player.state === "paused") {
+        void this.player.play(Math.min(t, this.clip.duration_s)).catch(() => undefined);
+      }
     });
     view.addEventListener("keydown", (e) => {
       if (e.key === " ") {

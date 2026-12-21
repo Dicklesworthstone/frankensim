@@ -1,5 +1,5 @@
 import { GroupPlayer } from "./audio";
-import { dpr, el, fmt, hidpi, sciNode, asset } from "./util";
+import { dpr, el, fmt, hidpi, onWidthChange, sciNode, asset } from "./util";
 
 interface Descriptor { real?: number | number[] | null; ours?: number | number[] | null; note?: string; rms_gap_db?: number | null; n?: number[]; bands_hz?: number[]; partials_used?: number[] }
 interface Pair {
@@ -93,7 +93,7 @@ function rulerChart(canvas: HTMLCanvasElement, rows: { label: string; value: num
       g.fillText(`${r.value.toFixed(1)} ${unit}`, left + w + 8 * d, barY + 7 * d);
     });
   };
-  new ResizeObserver(draw).observe(canvas);
+  onWidthChange(canvas, draw);
   draw();
 }
 
@@ -278,7 +278,7 @@ export async function mountVerisim(root: HTMLElement): Promise<void> {
 
   let player: GroupPlayer | null = null;
   const makePlayer = (): void => {
-    player?.pause();
+    player?.dispose();
     player = new GroupPlayer({ real: asset(current.audio.real), ours: asset(current.audio.ours) }, "real");
     player.onState = () => labelButtons();
   };
@@ -290,11 +290,7 @@ export async function mountVerisim(root: HTMLElement): Promise<void> {
     playB.textContent = `${playing === which(1) ? "■" : "▶"} ${name(1)}`;
   };
   const playSlot = (slot: 0 | 1): void => {
-    if (!player) return;
-    const id = which(slot);
-    if (player.state === "playing" && player.current === id) { player.pause(); return; }
-    player.select(id);
-    if (player.state !== "playing") void player.play(0).catch(() => undefined);
+    player?.toggleClip(which(slot));
   };
   playA.addEventListener("click", () => playSlot(0));
   playB.addEventListener("click", () => playSlot(1));

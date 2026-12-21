@@ -320,7 +320,7 @@ function buildCard(c: Card, notes: Record<string, string>): HTMLElement {
     blindBox.hidden = pair.ours === null || listening();
   };
   const makePlayer = (): void => {
-    player?.pause();
+    player?.dispose();
     const urls: Record<string, string> = {};
     if (pair.audio.real) urls["real"] = data(pair.audio.real);
     if (pair.audio.ours) urls["ours"] = data(pair.audio.ours);
@@ -328,11 +328,7 @@ function buildCard(c: Card, notes: Record<string, string>): HTMLElement {
     player.onState = labelButtons;
   };
   const playSlot = (slot: 0 | 1): void => {
-    if (!player) return;
-    const id = which(slot);
-    if (player.state === "playing" && player.current === id) { player.pause(); return; }
-    player.select(id);
-    if (player.state !== "playing") void player.play(0).catch(() => undefined);
+    player?.toggleClip(which(slot));
   };
   playA.addEventListener("click", () => playSlot(0));
   playB.addEventListener("click", () => playSlot(1));

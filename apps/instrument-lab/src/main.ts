@@ -10,7 +10,7 @@ import { LineChart, type Series } from "./chart";
 import { BoardView, buildKeyboard, type PianoModel } from "./board3d";
 import { ModalViewer } from "./modal3d";
 import { SoundboardMixer } from "./mixer";
-import { dpr, el, fmt, fmtSci, hidpi, json, noteName, onVisible, sciNode, asset } from "./util";
+import { dpr, el, fmt, fmtSci, hidpi, json, noteName, onVisible, onWidthChange, sciNode, asset } from "./util";
 
 // Right after a deploy, the CDN can serve the new page a little before the new lazily loaded chunks it names
 // (Cloudflare took up to a minute), and a browser never retries a module import that failed once. Vite reports
@@ -120,7 +120,7 @@ async function initHero(): Promise<void> {
     g.font = `${10 * dpr()}px "JetBrains Mono", monospace`;
     g.fillText(`left microphone · peak ${fmt(peak)} Pa`, 8 * dpr(), 13 * dpr());
   };
-  new ResizeObserver(() => drawScope(player.time)).observe(scope);
+  onWidthChange(scope, () => drawScope(player.time));
   const clock = $("#hero-clock")!;
   const hud = $("#hero-hud-right")!;
   player.onTime = (t) => {
@@ -242,7 +242,8 @@ async function initCharts(): Promise<void> {
       const peak = Math.max(...bv.v.map(Math.abs)) || 1;
       const n = bv.t.findIndex((v) => v > 0.03);
       const end = n < 0 ? bv.t.length : n;
-      s.push({ label: `${["pp 0.6", "mf 2.0", "ff 4.5"][i]} m/s (peak ${fmt(peak * 1000)} mm/s)`, color: SPEED[i]!, x: bv.t.slice(0, end).map((v) => v * 1000), y: bv.v.slice(0, end).map((v) => v / peak + (2 - i) * 2.2), width: 1.4 });
+      s.push({ label: `${["pp 0.6", "mf 2.0", "ff 4.5"][i]} m/s (peak ${fmt(peak * 1000)} mm/s)`, color: SPEED[i]!, x: bv.t.slice(0, end).map((v) => v * 1000), y: bv.v.slice(0, end).map((v) => v / peak + (2 - i) * 2.2), width: 1.4,
+        readout: (index) => `${fmt(bv.v[index]! * 1000)} mm/s` });
     });
     new LineChart(bridge, { xLabel: "time [ms]", yLabel: "bridge velocity / peak (offset)", aspect: 0.62, xFormat: (v) => v.toFixed(0), yFormat: () => "" }, $('[data-legend="bridge"]')).set(s);
   });

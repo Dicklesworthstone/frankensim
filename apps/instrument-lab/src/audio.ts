@@ -30,8 +30,9 @@ const claims = new Set<() => void>();
 export function claimPlayback(stop: () => void): void {
   for (const other of claims) if (other !== stop) other();
 }
-export function registerPlayer(stop: () => void): void {
+export function registerPlayer(stop: () => void): () => void {
   claims.add(stop);
+  return () => { claims.delete(stop); };
 }
 
 const buffers = new Map<string, Promise<AudioBuffer>>();
@@ -64,6 +65,8 @@ export class GroupPlayer {
   private offset = 0;
   private token = 0;
   private raf = 0;
+  private disposed = false;
+  private readonly unregister: () => void;
   state: PlayerState = "idle";
   loop = false;
   loopRange: LoopRange | null = null;
@@ -77,10 +80,20 @@ export class GroupPlayer {
 
   constructor(private readonly urls: Record<string, string>, first: string) {
     this.current = first;
-    registerPlayer(this.stopHandle);
+    this.unregister = registerPlayer(this.stopHandle);
   }
 
   private readonly stopHandle = (): void => this.pause();
+
+  /** A replaced comparison must release its playback claim and pending callbacks. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.unregister();
+    this.onState = () => {};
+    this.onTime = () => {};
+    this.pause();
+  }
 
   get time(): number {
     if (this.state !== "playing") return this.offset;
@@ -100,23 +113,33 @@ export class GroupPlayer {
   }
 
   async play(from?: number): Promise<void> {
+    if (this.disposed) return;
     const token = ++this.token;
-    const ctx = await resumeContext();
+    const requested = from ?? this.time;
+    this.teardown();
+    this.offset = Number.isFinite(requested) ? Math.max(0, requested) : 0;
+    // A newer click owns the device even if its buffer finishes loading first.
+    claimPlayback(this.stopHandle);
     this.setState("loading");
-    let buffer: AudioBuffer;
     try {
-      buffer = await loadBuffer(this.urls[this.current]!);
+      const ctx = await resumeContext();
+      if (token !== this.token) return;
+      const buffer = await loadBuffer(this.urls[this.current]!);
+      if (token !== this.token) return;
+      this.start(ctx, buffer);
     } catch (error) {
-      if (token === this.token) this.setState("idle");
+      if (token === this.token) {
+        this.teardown();
+        this.setState(this.offset > 0 ? "paused" : "idle");
+      }
       throw error;
     }
-    if (token !== this.token) return;
-    claimPlayback(this.stopHandle);
-    this.teardown();
+  }
+
+  private start(ctx: AudioContext, buffer: AudioBuffer): void {
     this.duration = buffer.duration;
-    const rawStart = from ?? this.offset;
-    const safeStart = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
-    const mapped = preservePlayheadOnSwap(safeStart, buffer.duration, {
+    // A seek during resume or decoding supersedes the original position.
+    const mapped = preservePlayheadOnSwap(this.offset, buffer.duration, {
       enabled: this.loop,
       range: this.loopRange,
     });
@@ -124,7 +147,9 @@ export class GroupPlayer {
     let start = mapped.offsetSec;
     const sub = mapped.loop.enabled ? mapped.loop.range : null;
     const source = ctx.createBufferSource();
+    this.source = source;
     const gain = ctx.createGain();
+    this.gain = gain;
     gain.gain.value = 10 ** (this.extraGainDb / 20);
     if (sub && buffer.length >= 2 && sub.endSec - sub.startSec < buffer.duration - 1e-3) {
       const s0 = Math.max(0, Math.min(Math.round(sub.startSec * buffer.sampleRate), buffer.length - 2));
@@ -164,8 +189,6 @@ export class GroupPlayer {
       };
       source.start(0, start);
     }
-    this.source = source;
-    this.gain = gain;
     this.offset = start;
     this.startedAt = ctx.currentTime;
     this.setState("playing");
@@ -194,15 +217,11 @@ export class GroupPlayer {
   }
 
   pause(): void {
-    if (this.state === "loading") {
-      this.token++;
-      this.setState(this.offset > 0 ? "paused" : "idle");
-      return;
-    }
-    if (this.state !== "playing") return;
+    if (this.state !== "playing" && this.state !== "loading") return;
+    this.token++;
     this.offset = this.time;
     this.teardown();
-    this.setState("paused");
+    this.setState(this.offset > 0 ? "paused" : "idle");
   }
 
   toggle(): void {
@@ -210,20 +229,33 @@ export class GroupPlayer {
     else void this.play().catch(() => undefined);
   }
 
+  /** A second click cancels a pending clip. Switching sides keeps its playhead. */
+  toggleClip(id: string): void {
+    if (this.disposed) return;
+    if (this.state === "playing" || this.state === "loading") {
+      if (this.current === id) this.pause();
+      else this.select(id);
+      return;
+    }
+    this.current = id;
+    void this.play(0).catch(() => undefined);
+  }
+
   seek(seconds: number): void {
-    this.offset = Math.max(0, Math.min(seconds, Math.max(0, this.duration - 0.01)));
+    if (this.disposed || !Number.isFinite(seconds)) return;
+    this.offset = Math.max(0, this.duration > 0 ? Math.min(seconds, this.duration - 0.01) : seconds);
     if (this.state === "playing") void this.play(this.offset).catch(() => undefined);
     else this.onTime(this.offset, this.duration);
   }
 
   select(id: string): void {
-    if (id === this.current) return;
+    if (this.disposed || id === this.current) return;
     const wasPlaying = this.state === "playing" || this.state === "loading";
     const at = this.time;
     this.current = id;
     if (wasPlaying) void this.play(at).catch(() => undefined);
     else void loadBuffer(this.urls[id]!).then((b) => {
-      if (this.current === id) {
+      if (!this.disposed && this.current === id) {
         this.duration = b.duration;
         const mapped = preservePlayheadOnSwap(this.offset, b.duration, {
           enabled: this.loop,
@@ -242,9 +274,15 @@ export class GroupPlayer {
   }
 
   setLoop(loop: boolean): void {
+    if (loop === this.loop) return;
+    if (this.state === "playing") {
+      // Capture the current cycle before changing the wrapping rule.
+      this.offset = this.time;
+      this.startedAt = getContext().currentTime;
+    }
     this.loop = loop;
     if (this.state === "playing" && this.loopRange) {
-      void this.play(this.time).catch(() => undefined);
+      void this.play(this.offset).catch(() => undefined);
     } else if (this.source) {
       this.source.loop = loop;
     }

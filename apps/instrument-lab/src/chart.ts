@@ -1,4 +1,4 @@
-import { dpr, el, fmt, hidpi } from "./util";
+import { dpr, el, fmt, hidpi, onWidthChange } from "./util";
 
 export interface Series {
   label: string;
@@ -9,6 +9,8 @@ export interface Series {
   width?: number;
   dash?: number[];
   scatter?: boolean;
+  /** Physical value before any plotting offset or normalization. */
+  readout?: (index: number) => string;
 }
 export interface ChartOptions {
   xLabel: string;
@@ -65,10 +67,9 @@ export class LineChart {
   private readonly tip: HTMLElement;
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly opts: ChartOptions, legend?: HTMLElement | null) {
-    this.tip = el("div", { class: "chart-tip" });
+    this.tip = el("div", { class: "chart-tip", style: "width: max-content" });
     canvas.parentElement?.append(this.tip);
-    // draw() sets the canvas height. Defer that write until resize delivery has finished.
-    new ResizeObserver(() => requestAnimationFrame(() => this.draw())).observe(canvas);
+    onWidthChange(canvas, () => this.draw());
     canvas.addEventListener("pointermove", (e) => {
       const r = canvas.getBoundingClientRect();
       this.hoverX = e.clientX - r.left;
@@ -97,6 +98,7 @@ export class LineChart {
   }
 
   draw(): void {
+    this.tip.style.opacity = "0";
     const c = this.canvas;
     hidpi(c, this.opts.aspect ?? 0.56, 200);
     const g = c.getContext("2d");
@@ -243,14 +245,17 @@ export class LineChart {
               best = i;
             }
           }
-          if (best >= 0) lines.push(`${s.label}: ${(s.axis === "right" ? this.opts.y2Format ?? fmt : yf)(s.y[best]!)}`);
+          if (best >= 0) {
+            const value = s.readout ? s.readout(best) : (s.axis === "right" ? this.opts.y2Format ?? fmt : yf)(s.y[best]!);
+            lines.push(`${s.label}: ${value}`);
+          }
         }
         this.tip.textContent = lines.join("\n");
-        this.tip.style.whiteSpace = "pre";
+        this.tip.style.whiteSpace = "pre-wrap";
         this.tip.style.opacity = "1";
-        const left = this.hoverX + 14;
         const cw = this.canvas.clientWidth;
-        this.tip.style.left = `${left > cw - 180 ? this.hoverX - 190 : left}px`;
+        this.tip.style.maxWidth = `${Math.max(0, cw - 16)}px`;
+        this.tip.style.left = `${Math.max(8, Math.min(this.hoverX + 14, cw - this.tip.offsetWidth - 8))}px`;
         this.tip.style.top = "10px";
       }
     }

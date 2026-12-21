@@ -87,16 +87,13 @@ function pairCard(p: Pair, refresh: () => void): HTMLElement {
     playRef.textContent = `${now === "ref" ? "■" : "▶"} Real: ${p.reference.label}`;
   };
   const makePlayer = (): void => {
-    player?.pause();
+    player?.dispose();
     player = new GroupPlayer({ x: dataUrl(render(order[0]).audio), y: dataUrl(render(order[1]).audio), ref: dataUrl(p.reference.audio) }, "x");
     player.onState = labelButtons;
     labelButtons();
   };
   const playClip = (id: "x" | "y" | "ref"): void => {
-    if (!player) return;
-    if (player.state === "playing" && player.current === id) { player.pause(); return; }
-    player.select(id);
-    if (player.state !== "playing") void player.play(0).catch(() => undefined);
+    player?.toggleClip(id);
   };
   playX.addEventListener("click", () => playClip("x"));
   playY.addEventListener("click", () => playClip("y"));

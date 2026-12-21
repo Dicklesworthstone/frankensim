@@ -44,6 +44,22 @@ export function hidpi(canvas: HTMLCanvasElement, aspect: number, minCssHeight = 
   if (canvas.height !== bh) canvas.height = bh;
 }
 
+/** Observe a width-driven view without drawing inside resize delivery or reacting to its own height changes. */
+export function onWidthChange(target: Element, draw: () => void): void {
+  let width = -1;
+  let pending = false;
+  new ResizeObserver(([entry]) => {
+    if (!entry || entry.contentRect.width === width) return;
+    width = entry.contentRect.width;
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      draw();
+    });
+  }).observe(target);
+}
+
 export function onVisible(target: Element, cb: () => void, rootMargin = "300px"): void {
   const io = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) {
