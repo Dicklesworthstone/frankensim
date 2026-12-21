@@ -12,6 +12,18 @@ or unrepresentable loads. Separation gives a valid zero force. Escape
 also reports `released` so callers can latch it for the rest of a stroke.
 G1 checks work and integrated shortening. G3 varies rigidity.
 
+`Mount::linear` tilts the strip and varies its width and thickness
+linearly from the rectangular root. Each tip dimension must be between
+half and all of its root dimension. Travel and force use the guide axes.
+Station and bend use the local axes. The variable-section compliance,
+end slope and shortening use eight-point Gauss–Legendre integration.
+`bending` gives the root moment for a uniform strip. On a taper it
+bounds nominal bending stress at the loaded sections after division by
+the root section modulus. It omits stress concentrations, shear failure,
+fatigue and post-release vibration. G1 compares an inclined relay blade
+against the energy gradient and a tapered pawl against exact compliance,
+independent slope integration and a scan along the section.
+
 ## Analytic affine Hertz stopping, static hold and reversal
 
 The original rate-driven Hertz owner now recognizes invariant pure translation
