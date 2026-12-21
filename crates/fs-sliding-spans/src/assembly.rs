@@ -6,7 +6,7 @@
 use super::{RATE, moving_span::MovingSpan, string};
 
 pub const SLOTS: usize = 4;
-pub const MAX_MODES: usize = 512;
+pub const MAX_MODES: usize = 1024;
 const HEADER: usize = 18;
 pub const CAPACITY: usize = HEADER + 18 * SLOTS + 10 * MAX_MODES;
 
@@ -37,6 +37,7 @@ pub struct Pivot {
 
 /// Each cable crosses the band, acts on a flexible support and returns
 /// to the pivot. An optional sleeve lies between that support and pivot.
+/// To omit twist, set its speed, surface impedance and quality to zero together.
 #[derive(Clone, Copy, Debug)]
 pub struct Cable {
     pub length_m: f64,
@@ -154,6 +155,14 @@ pub(crate) struct Supports {
     pub load: f64,
 }
 
+impl Supports {
+    // Preserve the original stroke on short boards. On longer boards
+    // maintain the same fraction of speaking length at the contact.
+    pub fn station_scale(self) -> f64 {
+        (self.board / 0.328).max(1.)
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Wire {
     pub propagation: [f64; 10],
@@ -263,7 +272,7 @@ impl Assembly {
         };
         // Finite travel of this hand, not a limit on the wave equation.
         if player
-            && (!(0. ..=0.46).contains(&supports.board)
+            && (!(0. ..=0.72).contains(&supports.board)
                 || supports.board == 0.
                 || !(0. ..=0.012).contains(&supports.spacing)
                 || supports.slope < 0.
@@ -275,7 +284,7 @@ impl Assembly {
             return Err(Invalid::Supports);
         }
         let strip = Strip::read(&card[8..HEADER])?;
-        if player && strip.length < 0.65 {
+        if player && strip.length < 0.60 {
             return Err(Invalid::Strip);
         }
         let start = HEADER + 18 * count;
@@ -304,7 +313,8 @@ impl Assembly {
                 || row[3] < 0.
                 || row[4] != 0.
                 || row[5] != 0.
-                || row[6..10].iter().any(|&x| x <= 0.)
+                || row[6] <= 0.
+                || (row[7..10] != [0.; 3] && row[7..10].iter().any(|&x| x <= 0.))
                 || wire.offset.abs() >= if player { 0.055 } else { strip.length }
                 || wire.station < 0.
                 || wire.station >= wire.after
@@ -313,7 +323,7 @@ impl Assembly {
                 || !(wire.mass * RATE).is_finite()
                 || row[14..17].iter().any(|x| !(0. ..=1.).contains(x))
                 || !(0. ..=0.5).contains(&wire.spreading)
-                || !string::resolved(&wire, strip, player)
+                || !string::resolved(&wire, strip, supports)
             {
                 return Err(Invalid::Wire(i));
             }

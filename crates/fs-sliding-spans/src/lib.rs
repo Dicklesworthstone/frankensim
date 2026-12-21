@@ -71,6 +71,7 @@ struct LiveControl {
     dynamic: f64,
     vibrato: f64,
     pressure: f64,
+    bearing: [f64; 4],
     active: bool,
     tail: usize,
     pending: u8,
@@ -78,7 +79,7 @@ struct LiveControl {
 impl SpanNetwork {
     /// Each mass-normalized mode supplies ω in rad/s, viscous loss in
     /// 1/s, then signed participation at each of the eight support ports.
-    /// Up to four cable crossings and 512 modes fit the fixed live budget.
+    /// Up to four cable crossings and 1024 modes fit the coefficient buffer.
     pub fn new(
         band: Band,
         pivot: Pivot,
@@ -95,7 +96,7 @@ impl SpanNetwork {
         let support = assembly.supports;
         let strings: Vec<_> = assembly.wires[..support.count]
             .iter()
-            .map(|&wire| StringState::new(wire, assembly.strip, support.load))
+            .map(|&wire| StringState::new(wire, assembly.strip, support))
             .collect::<Result<_, _>>()?;
         // The two spans at each port contribute in parallel. Unused ports
         // have zero participation, zero incident waves and no physical load.
@@ -174,7 +175,7 @@ impl SpanNetwork {
         }
         self.pivot = PivotBar::new(self.assembly.supports, &self.assembly.wires)?;
         for (s, wire) in self.strings.iter_mut().zip(self.assembly.wires) {
-            *s = StringState::new(wire, self.assembly.strip, self.assembly.supports.load)?;
+            *s = StringState::new(wire, self.assembly.strip, self.assembly.supports)?;
         }
         self.failed = false;
         Ok(())
@@ -192,6 +193,7 @@ impl LiveControl {
             dynamic: 0.58,
             vibrato: 0.64,
             pressure: 1.,
+            bearing: [1.; 4],
             active: false,
             tail: 0,
             pending: 0,
@@ -232,7 +234,7 @@ impl LiveControl {
                 ) else {
                     return false;
                 };
-                grips[i] = grip;
+                grips[i] = grip * self.bearing[i];
             }
             // Keep the requested balance as more fingers join a chord.
             let effort = (grips.iter().sum::<f64>() / self.system.assembly.supports.load).max(1.);
@@ -259,7 +261,7 @@ impl LiveControl {
 
 impl SpanNetwork {
     fn solve(&mut self, engagement: Option<[f64; 4]>) -> Option<(Ports, Ports)> {
-        let head = self.step & 511;
+        let head = self.step & (string::HISTORY - 1);
         if !self.pivot.step(&mut self.strings, head) {
             return None;
         }
@@ -388,6 +390,7 @@ impl LiveControl {
                 let mut fresh = player::Player::new(&self.system.assembly);
                 fresh.enabled = self.player.enabled;
                 fresh.firmness = self.player.firmness;
+                fresh.station_m = self.player.station_m;
                 self.player = fresh;
             }
         }
@@ -484,6 +487,22 @@ pub extern "C" fn musician(firmness: f64) {
     });
 }
 #[unsafe(no_mangle)]
+/// Command the common contact distance from the support in metres.
+/// Zero restores the automatic pressure-dependent hand path.
+pub extern "C" fn station(distance_m: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v else { return false };
+        let scale = v.system.assembly.supports.station_scale();
+        if !v.player.enabled
+            || (distance_m != 0. && !(0.020 * scale..=0.042 * scale).contains(&distance_m))
+        {
+            return false;
+        }
+        v.player.station_m = (distance_m != 0.).then_some(distance_m);
+        true
+    })
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn controls(dynamic: f64, vibrato: f64, pressure: f64) {
     ENGINE.with_borrow_mut(|v| {
         if let Some(v) = v
@@ -496,6 +515,19 @@ pub extern "C" fn controls(dynamic: f64, vibrato: f64, pressure: f64) {
             v.pressure = pressure.clamp(0.5, 1.5);
         }
     });
+}
+#[unsafe(no_mangle)]
+/// Relative hand effort on one cable. In a double stop the two
+/// requests still share the same arm, ribbon and normal force limit.
+pub extern "C" fn bearing(i: usize, effort: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v else { return false };
+        if i >= v.system.strings.len() || !(0.5..=1.5).contains(&effort) {
+            return false;
+        }
+        v.bearing[i] = effort;
+        true
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn note(i: usize, stop: f64, weight: f64, slide: bool) {
@@ -517,12 +549,12 @@ fn change(i: usize, stop: f64, weight: f64, slide: bool, stroke: Stroke) {
                 return;
             }
             let w = weight.clamp(0., 1.);
+            let stop = stop.clamp(0., v.player.stop_limit());
             if v.player.enabled {
-                v.player
-                    .request(i, stop.clamp(0., 12.), w > 0., slide, stroke);
+                v.player.request(i, stop, w > 0., slide, stroke);
             }
             let joined = stroke == Stroke::Slur && v.player.enabled;
-            v.system.strings[i].stop(stop.clamp(0., 12.), w, slide || joined);
+            v.system.strings[i].stop(stop, w, slide || joined);
             if w > 0. {
                 v.active = true;
                 v.pending |= 1 << i;
@@ -542,4 +574,50 @@ pub extern "C" fn render(n: usize) -> bool {
         v.as_mut()
             .is_some_and(|v| BLOCK.with_borrow_mut(|b| v.render(b, n)))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g3_long_span_visits_a_high_stop_and_returns_to_rest() {
+        let mut card = [
+            1., 0.69, 0.0073, 0.014, 0.22, 6.93e-5, 1210., 6., 0.61, 0.013, 0.0031, 1100., 35.,
+            145., 9e9, 1.146e6, 20., 64., // moving band and pivot
+            0.69, 131.58, 0.01614, 0.00062, 0., 0., 0.059, 0., 0., 0., 0., 0.116, 0., 0., 0.999,
+            0.999, 0.995, 0.13, // heavy cable without a twist channel
+            800., 4., 0.4, 0., 0., 0., 0.5, 0., 0., 0.,
+        ];
+        let v = LiveControl::new(&card).unwrap();
+        ENGINE.with_borrow_mut(|slot| *slot = Some(v));
+        assert!(!station(0.059));
+        musician(1.);
+        assert!(station(0.043) && !station(0.042));
+        assert!(bearing(0, 1.25) && !bearing(1, 1.) && !bearing(0, f64::NAN));
+        controls(0.55, 0., 1.);
+        melody(0, 13., false, false);
+        for _ in 0..180 {
+            assert!(render(128));
+        }
+        assert_eq!(landed(), 1);
+        BLOCK.with_borrow(|out| {
+            assert!((out[FRAMES] - (-13_f32 / 12.).exp2()).abs() < 1e-4);
+            assert!((out[FRAMES + 4] - 0.043).abs() < 1e-5);
+            assert!(out[..FRAMES].iter().any(|x| x.abs() > 1e-4));
+        });
+        note(0, 0., 0., false);
+        for _ in 0..750 {
+            assert!(render(128));
+        }
+        assert_eq!(landed(), 0);
+        assert!(render(83));
+        BLOCK.with_borrow(|out| assert!(out.iter().all(|x| *x == 0.)));
+        ENGINE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().player.station_m, Some(0.043)));
+        card[25] = 758.;
+        assert!(matches!(LiveControl::new(&card), Err(Invalid::Wire(0))));
+        card[25] = 0.;
+        card[20] = 0.04;
+        assert!(matches!(LiveControl::new(&card), Err(Invalid::Wire(0))));
+    }
 }

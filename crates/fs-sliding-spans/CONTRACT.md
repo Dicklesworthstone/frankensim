@@ -7,7 +7,7 @@ flexible floor, a panel on isolators and a cable-supported platform can
 use `fs-modal` wave ports. The friction law in `fs-tribo` resolves a
 temperature-sensitive resin contact. Other materials require their own
 evidence. The real-time host budgets four lanes with two polarizations
-and up to 512 modes. Its player and the page below are one application.
+and up to 1,024 modes. The live violin and cello both use these ports.
 
 ## Playing Il Cannone live
 
@@ -143,7 +143,7 @@ and starts the player's travel. A finger changes the propagation length.
 The bow hand reverses at the ends. Light pressure takes the bow towards
 the fingerboard. A heavier hand brings it closer to the bridge.
 Independent also scales the contact distance with speaking length.
-The centre stays between 18 and 42 mm out, with a
+On the violin the centre stays between 18 and 42 mm out, with a
 further lower bound of one twist round trip per sample at the near edge.
 These are performance choices. The frequency, force and
 phase of the vibration emerge from the coupled delay lines and bridge.
@@ -158,7 +158,7 @@ A slur keeps the moving arm and anticipates the next speed by 32 ms.
 Strings and Piano keys use the same anticipation with a short initial
 squeeze. The load depends on string impedance and the ratio of speaking
 length to bow distance. The arm slows through a crossing.
-As in the Concert hand plan, the strings share up to 2.3 N of hand load.
+As in the Concert hand plan, the violin strings share up to 2.3 N of hand load.
 In Independent the nominal speed scales with the inverse square root of the number of
 active draws to share the hand's kinetic energy. On two strings the player
 then favours the upper voice. One moving wrist drives vibrato. In One bow
@@ -247,16 +247,44 @@ first note to enable the player. Change effort while playing or pass
 zero with all notes lifted to disable it. `pose()` exposes 48 floats.
 The first eight give hand position and target in metres, shoulder,
 elbow and wrist angles in radians, roll in string spacings, bow command
-and requested string masks (G is bit 0). The export `bowed()` returns
+and requested string masks (the lowest string is bit 0). The export `bowed()` returns
 the bow command mask. `landed()` gives the subset at the requested stops.
 Each ten-float finger record contains the mask of strings whose vibrating
 length this finger determines, position in metres, three joint angles in
 radians, seating fraction, pad and tendon forces in newtons and skin and
 pulp compression in metres. A second finger can exert force before taking
-over the stop. The worklet appends the pose to 28 string probes. The
+over the stop. The violin worklet appends the pose to 28 string probes. The
 last three floats of the 79-float packet give the two edge forces
 summed over the strings and averaged over the audio block, then the
 mask of strings that made contact at any time during that block.
+
+### Longer spans and separate hand controls
+
+The browser assembly accepts boards through 720 mm and bands at least
+600 mm long. A 690 mm board requires a shift to reach the octave. The
+extended hand travels one further semitone, leaving at least 45% of the
+span free including the wrist excursion. The arm leaves 85 mm at each
+end of its commanded stroke and uses up to 650 mm of the band.
+`station(metres)` commands the common draw position between 20 and 42 mm
+times the larger of 1 and board length divided by 328 mm. Travel has a
+62 ms time constant. Zero restores automatic travel. `bearing(index, effort)`
+scales one lane's requested load by 0.5 to 1.5 before sharing the total
+force budget. Both return false on rejected input.
+
+The movable boundary has 2,048 ticks of history at 96 kHz. Shorter
+lines have their own masks. Admission checks the full transit and the
+shortest leg at the limits of travel. A stiff span that cannot fit 24
+flexural stages uses 12 if the remaining delay is causal. The sleeve
+leg similarly uses four or two. This preserves the low-frequency cubic
+phase approximation. No accuracy claim extends to all harmonics. A
+zero triple of torsional frequency, impedance and quality omits twist.
+Partly specified triples are invalid.
+
+The Castelbarco uses 610 mm of hair and shares up to 6 N. Its worklet
+sends the 28 probes and 48 pose values followed by eight mean forces
+ordered as two edges per string. Its arm and digits have the same
+planar reduction described above. Timings and contact forces can differ
+from the offline full-performance solve.
 
 ## Limits and checks
 

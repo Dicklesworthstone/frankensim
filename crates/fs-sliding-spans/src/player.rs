@@ -186,6 +186,9 @@ pub struct Gesture {
 
 struct Arm {
     neutral: f64,
+    scale: f64,
+    centre: f64,
+    travel: f64,
     reaction_impulse: f64,
     position: f64,
     speed: f64,
@@ -205,8 +208,13 @@ fn ease(a: f64) -> f64 {
 }
 
 impl Arm {
-    fn new(neutral: f64) -> Self {
+    fn new(assembly: &Assembly) -> Self {
+        let neutral = assembly.wires[0].propagation[6];
+        let centre = assembly.strip.length.min(0.65) * 0.5;
         let mut arm = Self {
+            scale: assembly.supports.station_scale(),
+            centre,
+            travel: centre - 0.085,
             reaction_impulse: 0.,
             position: 0.122,
             speed: 0.,
@@ -220,10 +228,10 @@ impl Arm {
             age: 0.,
             reverse: false,
         };
-        arm.advance(0., 1., false);
+        arm.advance(0., 1., false, None);
         arm
     }
-    fn advance(&mut self, draw: f64, pressure: f64, playing: bool) -> f64 {
+    fn advance(&mut self, draw: f64, pressure: f64, playing: bool, station: Option<f64>) -> f64 {
         const HUMERUS: f64 = 0.302;
         const FOREARM: f64 = 0.255;
         // Planar shoulder to wrist, with the grip 85 mm beyond the wrist.
@@ -245,7 +253,7 @@ impl Arm {
             .min(9. / dw.abs())
             .min(0.8);
         let inertia = 0.42 + 0.037 * ds * ds + 0.015 * (ds + de).powi(2);
-        if self.reverse || self.direction * (self.position - 0.325) >= 0.24 {
+        if self.reverse || self.direction * (self.position - self.centre) >= self.travel {
             self.direction = if self.position < 0.22 {
                 1.
             } else if self.position > 0.43 {
@@ -258,9 +266,9 @@ impl Arm {
         // Reserve the stopping distance of the hand. Use the Concert
         // player's 54 ms long-stroke release as the time to brake from
         // nominal speed. The grip anticipates this limit too.
-        let distance = (0.24 - self.direction * (self.position - 0.325)).max(0.);
+        let distance = (self.travel - self.direction * (self.position - self.centre)).max(0.);
         let max_speed = max_speed.min((2. * draw * distance / 0.054).sqrt());
-        let span = 1. - ((self.position - 0.325) / 0.24).powi(2);
+        let span = 1. - ((self.position - self.centre) / self.travel).powi(2);
         // Build the first draw as in the Concert player. Catch the
         // string before asking the arm to reach its cruising speed.
         let motion = |age: f64| {
@@ -277,12 +285,12 @@ impl Arm {
         self.speed += (DT * force + self.reaction_impulse) / inertia;
         self.reaction_impulse = 0.;
         self.position += DT * self.speed;
-        self.station += DT
-            * ((self.neutral + 0.020 * (1. - pressure) + 0.013 * (self.position - 0.325)
+        let target = station.unwrap_or_else(|| {
+            (self.neutral + 0.020 * (1. - pressure) + 0.013 * (self.position - self.centre)
                 - 0.0015 * ease(self.age / 0.27))
-            .clamp(0.020, 0.042)
-                - self.station)
-            / 0.062;
+            .clamp(0.020 * self.scale, 0.042 * self.scale)
+        });
+        self.station += DT * (target - self.station) / 0.062;
         let ahead = motion(self.age + 0.032);
         if playing {
             self.age += DT;
@@ -308,6 +316,7 @@ pub struct Player {
     dwell: f64,
     pub firmness: f64,
     pub enabled: bool,
+    pub station_m: Option<f64>,
     connected: [bool; 4],
     stroke: Stroke,
     // The other finger can land before the previous stop releases.
@@ -317,6 +326,21 @@ pub struct Player {
 }
 
 impl Player {
+    // When the octave already requires a shift beyond the 140 mm
+    // home range, allow one more semitone in the extended position.
+    // The shortest speaking length is then 0.472 before vibrato.
+    pub fn stop_limit(&self) -> f64 {
+        if self.supports.board * 0.5 > 0.14 + HOME[3] + SPREAD[3] {
+            13.
+        } else {
+            12.
+        }
+    }
+
+    fn reach(&self) -> f64 {
+        self.supports.board * (1. - (-self.stop_limit() / 12.).exp2())
+    }
+
     // Opposite impulse at the grip, summed over strings and the eight
     // string substeps since the last arm update. The arm's effective mass
     // includes the moving bow. Neglect internal hair momentum here.
@@ -399,10 +423,11 @@ impl Player {
             digits,
             anchor: 0.,
             goal: 0.,
-            arm: Arm::new(assembly.wires[0].propagation[6]),
+            arm: Arm::new(assembly),
             dwell: 0.,
             firmness: 1.,
             enabled: false,
+            station_m: None,
             connected: [false; 4],
             stroke: Stroke::Standard,
             carry: None,
@@ -494,7 +519,7 @@ impl Player {
                         continue;
                     }
                     let mut lo = 0_f64;
-                    let mut hi = 0.14_f64;
+                    let mut hi = (self.reach() - HOME[3] - SPREAD[3]).max(0.14);
                     let mut cost = 0.;
                     for (i, id) in [(first, j), (top, k)] {
                         let x = self.target[i];
@@ -565,6 +590,7 @@ impl Player {
     }
 
     pub fn step(&mut self, draw: f64, pressure: f64) {
+        let reach = self.reach();
         let mut lane = self.arm.roll;
         if self.focus != 0 {
             lane = 0.5 * (self.focus.trailing_zeros() + 7 - self.focus.leading_zeros()) as f64;
@@ -651,7 +677,7 @@ impl Player {
             self.stops[i] = if d.force == 0. {
                 0.
             } else if self.connected[i] {
-                pad.clamp(0., self.supports.board * 0.5)
+                pad.clamp(0., reach)
             } else {
                 x
             };
@@ -725,7 +751,9 @@ impl Player {
             }
         }
         // Only count dwell on the arriving pair once both wires load.
-        let ahead = self.arm.advance(draw, pressure, engaged != 0);
+        let ahead = self
+            .arm
+            .advance(draw, pressure, engaged != 0, self.station_m);
         for (i, g) in self.gesture.iter_mut().enumerate() {
             let id = boundary[i];
             if id == UP {
