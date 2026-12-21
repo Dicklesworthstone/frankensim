@@ -1,6 +1,7 @@
-// Build only the instrument-tests embed. Don't touch the rest of the Lab
-// or include assets from a previous build in the Worker upload.
+// Build the recital in the cello Worker's /cello/ directory. The playable
+// page builds separately under /cello/play/. Both use the same share art.
 import { build } from "vite";
+import { shareTags } from "../cloudflare/studios.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -21,6 +22,11 @@ function emit(name,bytes,ext="bin"){
   return "./"+file;
 }
 mkdirSync(resolve(outDir,"assets"),{recursive:true});
+const share = file => readFileSync(resolve(root,"share/cello",file));
+const card = JSON.parse(share("meta.json"));
+for (const kind of ["opengraph","twitter"]) {
+  card[kind]=emit(kind+"-image",share(kind+"-image.png"),"png").slice(2);
+}
 const pageIndex={};
 const assets={};
 function asset(path,file){
@@ -102,7 +108,12 @@ const files = output.map(item => {
   const name = item.fileName === "cello.html" ? "index.html" : item.fileName;
   const path = resolve(outDir,name);
   mkdirSync(dirname(path),{recursive:true});
-  writeFileSync(path,item.type === "chunk" ? item.code : item.source);
+  let content=item.type === "chunk" ? item.code : item.source;
+  if (name==="index.html") {
+    content=String(content).replace(/<meta name="description"[^>]*>/,shareTags("cello",card))
+      .replace(/<title>[^<]*<\/title>/,"<title>"+card.title+"</title>");
+  }
+  writeFileSync(path,content);
   return name;
 });
 copyFileSync(resolve(sibling,"LICENSE"),resolve(outDir,"franken_threed-LICENSE.txt"));

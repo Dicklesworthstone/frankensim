@@ -1,5 +1,5 @@
-// Build the live study in dist/cello-site/cello/play from apps/instrument-lab.
-// The existing recital stays with the studios service until its next release.
+// Build the recital in dist/cello-site/cello and the playable page in cello/play.
+// Keep both in one upload. STUDIOS serves previous recital asset URLs.
 {
   "name": "frankensim-cello",
   "compatibility_date": "2026-10-01",
