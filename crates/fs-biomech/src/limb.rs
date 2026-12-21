@@ -94,9 +94,65 @@ impl Reach {
     }
 }
 
+/// Hand position along a guide (m), its velocity (m/s) and accumulated
+/// correction to the velocity command (m/s). Use the same datum for
+/// position and target. The correction lets the hand hold its position
+/// against a steady opposing load without prescribing a contact force.
+#[derive(Clone, Copy, Default)]
+pub struct Travel {
+    pub position: f64,
+    pub speed: f64,
+    pub correction: f64,
+}
+
+impl Travel {
+    /// Take a tracking step with the local arm Jacobian and the sum of
+    /// the signed contact impulses on the hand (N s). For a constant
+    /// target, frozen mass and unsaturated effort, the error satisfies
+    /// (d/dt + 1/(3 tau))^3 e = 0 under constant load. This fixes both
+    /// feedback gains from the arm's velocity response time tau. Bound
+    /// the integral term by the effort the muscles can sustain at rest.
+    pub fn track(&mut self, reach: Reach, target: f64, impulse: f64, dt: f64) {
+        let tau = reach.response;
+        let error = target - self.position;
+        let goal = error / (3. * tau) + self.correction;
+        let limit = reach.speed_limit.min(reach.force_limit * tau / reach.mass);
+        self.correction = (self.correction + error * dt / (27. * tau * tau)).clamp(-limit, limit);
+        self.speed = reach.drive(self.speed, goal, impulse, dt);
+        self.position += dt * self.speed;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_holding_a_drawer_against_a_step_in_cable_tension() {
+        let reach = STUDY_ARM.reach(0.18, 0.287, 1.9, 0.42).unwrap();
+        let tension = 2.;
+        let mut previous = f64::INFINITY;
+        // For a force step F at rest, x(t) = (F/2m) t² exp(-t/(3 tau)).
+        // The peak occurs at six response times. Halving the time step
+        // should halve the error there, including the motor's reaction.
+        let t = 6. * reach.response;
+        let exact = tension * t * t * (-2_f64).exp() / (2. * reach.mass);
+        for n in [792, 1584, 3168] {
+            let dt = t / n as f64;
+            let mut hand = Travel::default();
+            for _ in 0..n {
+                hand.track(reach, 0., tension * dt, dt);
+            }
+            let error = (hand.position / exact - 1.).abs();
+            assert!(error < 0.01 && error < 0.51 * previous, "{error}");
+            previous = error;
+            for _ in 0..10 * n {
+                hand.track(reach, 0., tension * dt, dt);
+            }
+            assert!(hand.position.abs() < exact * 1e-5);
+            assert!((hand.correction * reach.mass / reach.response + tension).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn g1_drawer_pull_reconstructs_the_guide_and_its_kinetic_energy() {
