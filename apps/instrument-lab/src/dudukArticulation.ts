@@ -2,6 +2,7 @@
 // motion all remain in the same wind player used by the recital.
 export type Gesture={
   key:number,mask:number,pressure:number,push:number,lip:number,gap:number,shade:number,bridle:number,
+  firstGap:number,firstLip:number,brace:number,
   tongue:number,modulation:number,repeat:boolean,releaseFrames:number,slur:boolean,refill:boolean
 }
 export type Solver={
@@ -33,6 +34,7 @@ export class Articulation {
   private retouch=-Infinity
   private contact=0
   private lastAir=0
+  private startingAir=0
   private releaseAt=-Infinity
   private stopAt=0
   private refillAt=-Infinity
@@ -62,7 +64,8 @@ export class Articulation {
       }
     }
     // Under a flood of controllers discard an intermediate value first.
-    // Keep the initial pressure, all note edges and the newest change.
+    // Prefer note edges to intermediate aftertouch and always keep
+    // the newest change, especially the final release under overload.
     if(this.queue.length>=64){
       const i=this.queue.findIndex(({goal:g},j,q)=>j>0&&!g.repeat&&!g.refill&&g.key===q[j-1]!.goal.key)
       if(i>0)this.queue.splice(i,1)
@@ -83,20 +86,24 @@ export class Articulation {
         this.refillAt=-Infinity
       }else this.stopAt=Math.max(this.stopAt,this.frame+180*ms)
     }else if(old?.key!==next.key||next.repeat){
-      const fresh=!old||old.key<0&&(!this.lastAir||this.frame-this.releaseAt>=80*ms)
+      // After most of a release the old lung effort can no longer
+      // sustain the reed. Restart according to the player's actual
+      // release speed, including between two short detached taps.
+      const residual=old?.key===-1?this.lastAir*Math.max(0,1-(this.frame-this.releaseAt)/old.releaseFrames):0
+      const fresh=!old||old.key<0&&residual<=.4*this.lastAir
       if(fresh){
         this.began=this.frame
+        this.startingAir=residual
         this.refillAt=-Infinity
       }
-      this.from=fresh?undefined:old.key<0?
-        {...old,pressure:this.lastAir*Math.max(0,1-(this.frame-this.releaseAt)/old.releaseFrames)}:old
+      this.from=fresh?undefined:old.key<0?{...old,pressure:residual}:old
       this.moved=this.frame
       // An overlap rolls the fingers in one breath. Retouch a sounding
       // reed much more lightly than at the start of a new breath.
       if(fresh||next.repeat||old?.key===-1||!next.slur){
         this.retouch=fresh?-Infinity:this.frame
         this.contact=next.tongue*(fresh?.77:.32)
-        this.tongueUntil=this.frame+Math.round(ms*((fresh?12:22)+80*(next.tongue-.305)))
+        this.tongueUntil=this.frame+Math.round(ms*((fresh?12+next.brace:22)+80*(next.tongue-.305)))
       }
       this.holdUntil=this.frame+ms*(fresh?186:next.repeat||old.key<0?82:40)
       this.stopAt=Infinity
@@ -137,11 +144,40 @@ export class Articulation {
       const g=this.now!
       const time=this.frame
       const age=(time-this.began)/ms
-      const travel=ease((time-this.moved)/(43*ms))
+      const motion=(time-this.moved)/ms
+      const travel=ease(motion/43)
       const f=this.from??g
-      const gap=f.gap+(g.gap-f.gap)*travel
-      const lip=f.lip+(g.lip-f.lip)*travel
-      const breath=f.pressure+(g.pressure-f.pressure)*travel
+      let mask=g.mask,shade=g.shade
+      if(motion<31&&f.key>=0&&g.key>=0&&f.key!==g.key){
+        // Prepare the lower hand under the speaking hole. Give each
+        // changed neighbour its own cue, starting at the foot. The
+        // muscle response, free travel and pad load are in the solver.
+        const before=f.mask&-f.mask,after=g.mask&-g.mask
+        const lead=(f.mask|g.mask)&-(f.mask|g.mask)
+        let others=(f.mask^g.mask)&~lead
+        let delay=0
+        while(others){
+          const finger=1<<(31-Math.clz32(others))
+          if(motion<delay)mask^=finger
+          others^=finger
+          delay+=2
+        }
+        // Roll the leading pad across its rim, including a change
+        // between a half-hole and a full lift on the same fingering.
+        if(before===after)shade=f.shade+(g.shade-f.shade)*ease(motion/25)
+        else if(lead===after)shade=g.shade*ease(motion/21)
+        else if(motion<29){
+          mask|=lead
+          shade=f.shade*ease((29-motion)/20)
+        }
+      }
+      // Form the note under the starter breath, then settle the jaw
+      // and lips together. An early slur takes over from this pose.
+      const startWeight=ease((154-age)/88)*(this.from?1-travel:1)
+      const gap=f.gap+(g.gap-f.gap)*travel+(f.firstGap-f.gap)*startWeight
+      const lip=f.lip+(g.lip-f.lip)*travel+(f.firstLip-f.lip)*startWeight
+      const push=f.firstGap/f.gap*loading(f.firstLip)/loading(f.lip)*(1+f.push)
+      const breath=f.pressure+(g.pressure-f.pressure)*travel+f.pressure*(push-1)*startWeight
       const phase=2*Math.PI*4.8*age/1000
       const sway=g.modulation*Math.sin(phase)
       const roll=Math.max(0,Math.min(1,lip+.081*sway))
@@ -150,7 +186,13 @@ export class Articulation {
       let tongue=time<this.tongueUntil?this.contact:0
       const stop=g.key<0
       const fall=stop?Math.max(0,1-(time-this.releaseAt)/g.releaseFrames):1
-      let air=stop?this.lastAir*fall:breath*(1+g.push*ease((168-age)/104))*(1+.015*sway)*change**(-.24)
+      let air=stop?this.lastAir*fall:breath*(1+.015*sway)*change**(-.24)
+      // Gather pressure as the tip braces the reed. Use the midpoint
+      // of this command span so even a sub-block tap starts to blow.
+      if(!stop&&age<21){
+        const half=Math.min(128-start,edge-time)/(2*ms)
+        air=this.startingAir+(air-this.startingAir)*ease((age+half)/21)
+      }
       // Across a repeated note, lighten the breath as the tip lands
       // and follow through as it lifts. These are muscle and pressure
       // commands only. Contact and the resulting dip can vary by note.
@@ -170,7 +212,7 @@ export class Articulation {
       if(tongue)edge=Math.min(edge,this.tongueUntil)
       if(stop&&time<this.releaseAt+g.releaseFrames)edge=Math.min(edge,this.releaseAt+g.releaseFrames)
       const end=Math.min(128,start+edge-time)
-      ptr=s.duduk_span(start,end,g.mask,air,jaw,roll,tongue,g.shade,cheeks,seal,nose)
+      ptr=s.duduk_span(start,end,mask,air,jaw,roll,tongue,shade,cheeks,seal,nose)
       if(!ptr)throw Error('Wind solver refused this gesture')
       this.frame+=end-start
       start=end

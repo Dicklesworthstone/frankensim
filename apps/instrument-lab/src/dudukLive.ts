@@ -15,9 +15,10 @@ export function performer(take:Take,report:(message:string)=>void){
   const notes=Object.keys(take.chart).map(Number)
   const list=el('keys')
   const held=new Map<string,Held>()
+  let breathStrip:number|undefined
   let pending:{id:string,key:Held,until:number,release?:number}|undefined
   const idle:Gesture={key:-1,mask:0,pressure:0,push:0,lip:0,gap:300,shade:1,bridle:300,
-    tongue:0,modulation:0,repeat:false,releaseFrames:4096,slur:true,refill:false}
+    firstGap:300,firstLip:0,brace:0,tongue:0,modulation:0,repeat:false,releaseFrames:4096,slur:true,refill:false}
   let shape={...idle},owner='',stopping=false
   const midi=el<HTMLButtonElement>('midi'),status=el('midiStatus'),playing=el('midiNote')
   let ports:ReturnType<typeof listenToMidi>|undefined
@@ -52,7 +53,9 @@ export function performer(take:Take,report:(message:string)=>void){
     report(String(error)+' · Select Play it to retry')
   }
   function send(key?:Held,repeat=false,release=.5,time=performance.now(),refill=false){
-    const expression=key?.read?.()
+    const expression=key?.read?.()??(breathStrip===undefined?undefined:{
+      velocity:.5,breath:breathStrip,expression:1,bend:0,pressure:0,timbre:0,modulation:0,soft:0
+    })
     const controls=key?windGesture(take.chart[key.note]!,air.valueAsNumber,lip.valueAsNumber,expression):
       {...shape,pressure:0,modulation:0}
     const next:Gesture={...controls,key:key?.note??-1,bridle:bridle.valueAsNumber,
@@ -68,8 +71,10 @@ export function performer(take:Take,report:(message:string)=>void){
     if(done||failed||stopping)return
     const id=Array.from(held.keys()).at(-1)
     const key=id?held.get(id):undefined
-    if(cancel&&pending?.id.startsWith(cancel))pending=undefined
-    if(cancel&&owner.startsWith(cancel))silence()
+    // A manager panic also removes member keys. Their ids do not
+    // share the manager's channel prefix, even on the same port.
+    if(cancel&&pending&&(pending.id.startsWith(cancel)||pending.release===undefined&&!held.has(pending.id)))pending=undefined
+    if(cancel&&(owner.startsWith(cancel)||shape.key>=0&&!held.has(owner)))silence()
     highlight(key?.note??-1)
     const line=key?.device?label(key.note)+' · '+key.device:''
     if(playing.textContent!==line)playing.textContent=line
@@ -113,6 +118,16 @@ export function performer(take:Take,report:(message:string)=>void){
     silence()
   }
   const attach=monophonicMidi(held,{
+    // A separate breath box or pedalboard need not transmit on the
+    // keyboard's channel. Keep bend and pressure local to each player.
+    omniAccessories:true,cancelZone:true,
+    lastBreath(value){
+      breathStrip=value
+      // A breath strip also works with typing and touch. For MIDI
+      // keys let the shared controller layer resolve the channel.
+      const playing=Array.from(held.values()).at(-1)
+      if(playing&&!playing.read)gesture()
+    },
     available(){
       if(done||failed||document.hidden||el<HTMLDialogElement>('method').open)return false
       if(context.state!=='running'){

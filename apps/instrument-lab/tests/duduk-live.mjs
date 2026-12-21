@@ -120,3 +120,59 @@ const returnStroke=sample(taps.block(s)).subarray(384+102)
 assert.ok(returnStroke[133]>0)
 assert.ok(returnStroke[134]+returnStroke[135]>4.99)
 assert.equal(s.duduk_rest(.05),0)
+
+// Lift the extension and two pads in one breath. Measure the actual
+// apertures, including the mechanical delay of the thumb key.
+reset()
+const phrase=new Articulation(),opened=[]
+const low={...a,...windGesture([0,.034,218,1,.5],.5,0),key:52}
+const changes=[[0,low],[320,a],[720,up],[796,a],[940,up]]
+let energy=0,count=0
+for(let frame=0;frame<1300*48;frame+=128){
+  while(changes.length&&changes[0][0]*48<frame+128){
+    const [at,goal]=changes.shift()
+    phrase.enqueue(goal,at)
+  }
+  if(!phrase.active)break
+  const out=sample(phrase.block(s))
+  const t=frame/48
+  if(t>=320&&t<440){
+    assert.equal(out[486+91],0)
+    for(const finger of [9,8,7])if(out[401+finger]>.4)opened[finger]??=t-320
+  }
+  // The release consumed most of the air in 76 ms. The next short
+  // A must speak before key-up, even though the old tail is active.
+  if(t>=796+100&&t<940){
+    for(const x of out.subarray(0,128))energy+=x*x
+    count+=128
+  }
+}
+assert.ok(opened[9]>0&&opened[9]<opened[8]&&opened[8]+5<opened[7]&&opened[7]<50)
+assert.ok(Math.sqrt(energy/count)>.018)
+assert.equal(phrase.active,false)
+console.log('E–A aperture crossings (ms)',opened.slice(7).reverse(),'second A RMS',Math.sqrt(energy/count))
+
+// G3. Low E, the partly opened key and an upper fingering. Check sound
+// at the receiver, including the first 150 ms of the quietest attack.
+for(const [key,chart] of [[52,[0,.034,218,1,.5]],[53,[512,0,289,.260,.636]],[67,[514,.148,193,1,.5]]]){
+  const levels=[]
+  for(const velocity of [1/127,.5,1]){
+    reset()
+    const player=new Articulation()
+    const touch={velocity,bend:0,modulation:0,pressure:0,timbre:0,expression:1,soft:0}
+    player.enqueue({...a,key,...windGesture(chart,.5,0,touch)},0)
+    let onset=0,steady=0
+    for(let i=0;i<210;i++){
+      const x=sample(player.block(s))
+      if(i>=56&&i<130)continue
+      for(const y of x.subarray(0,128)){
+        if(i<56)onset+=y*y
+        else steady+=y*y
+      }
+    }
+    assert.ok(onset>steady*.01&&steady>0,`late or silent attack on ${key} at ${velocity}`)
+    levels.push(10*Math.log10(steady/(80*128)))
+  }
+  assert.ok(levels[0]<levels[1]&&levels[1]<levels[2]&&levels[2]-levels[0]>8,
+    `velocity response on ${key} in dBFS was ${levels}`)
+}

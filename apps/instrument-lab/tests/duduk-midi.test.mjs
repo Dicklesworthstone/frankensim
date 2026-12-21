@@ -9,6 +9,7 @@ function player(){
   const held=new Map(), events=[], outside=[]
   const current=()=>Array.from(held.values()).at(-1)
   const attach=monophonicMidi(held,{
+    omniAccessories:true,cancelZone:true,
     available:()=>true, supports:n=>n>=52&&n<=69,
     outside:(name,note)=>outside.push([name,note]),
     changed:(repeat,release,cancel,time,pressed)=>events.push({note:current()?.note,repeat,release,cancel,time,pressed})
@@ -114,6 +115,29 @@ test('A partly lifted pad changes the attack without changing the sustained air'
   assert.equal(windGesture([960,0,269,.315,.51],.69,0).push,0)
 })
 
+test('A separate breath controller speaks across channels without bending the keyboard',()=>{
+  const p=player(),keyboard=p.port('keys'),box=p.port('breath')
+  keyboard(0x93,57,98)
+  box(0xbb,2,84);box(0xbb,34,29);box(0xeb,0,96)
+  assert.equal(p.expression().breath,(84*128+29)/16383)
+  assert.equal(p.expression().bend,0)
+  box(0xbb,64,127);keyboard(0x83,57,44)
+  assert.equal(p.current().note,57)
+  box.reset()
+  assert.equal(p.held.size,0)
+})
+
+test('Panic on a zone manager clears its sounding members and resumes another input',()=>{
+  const p=player(),a=p.port('MPE'),b=p.port('keys')
+  b(0x90,52,88)
+  a(0x91,64,75);a(0x92,67,82)
+  a(0xb0,64,127);a(0x81,64,0)
+  assert.equal(p.held.size,3)
+  a(0xb0,120,0)
+  assert.equal(p.held.size,1)
+  assert.equal(p.current().note,52)
+})
+
 test('Controller pairs act on the breath, lips, tongue and partly raised pad',()=>{
   const p=player(), a=p.port('keys'), b=p.port('breath')
   const pose=[960,.018,225,.301,.5], goal=()=>windGesture(pose,.5,0,p.expression())
@@ -121,6 +145,7 @@ test('Controller pairs act on the breath, lips, tongue and partly raised pad',()
   const gentle=goal()
   a(0x90,58,127)
   assert.ok(goal().tongue>gentle.tongue&&goal().pressure>gentle.pressure)
+  assert.ok(goal().gap>gentle.gap&&goal().shade>gentle.shade)
   b(0xb0,2,80); b(0xb0,34,55); b(0xb0,11,99); b(0xb0,43,18)
   a(0xb0,1,64); a(0xb0,33,127)
   assert.equal(p.expression().breath,(80*128+55)/16383)

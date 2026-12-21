@@ -1,11 +1,12 @@
 MIDI 1.0 input	Low E player intention	Calibration
 Note on 52–69 (E3–A4)	Choose the pad mask, stroke, lip roll, jaw gap and breath from LIVE_CHART in apps/instrument-lab/tools/duduk.py. The newest held fingering leads.	UNCALIBRATED
-Attack velocity (1–127)	From a nominal 0.260 to 0.350 N, request 77% on a fresh breath for 8.4 to 15.6 ms. On a repeat, ease up to 32% and back over 18.4 to 25.6 ms, soften breath by 6.6% then follow through by up to 3%. The tongue and moving blade determine actual force. Without CC2 vary blowing fraction by up to ±0.045.	UNCALIBRATED
+Attack velocity (1–127)	From a nominal 0.260 to 0.350 N, request 77% on a fresh breath for about 8.4 to 15.6 ms, with an extra 6 ms on the four fully lifted or closed low fingerings. On a repeat, ease up to 32% and back over 18.4 to 25.6 ms, soften breath by 6.6% then follow through by up to 3%. The tongue and moving blade determine actual force.	UNCALIBRATED
+Velocity and air	Open the jaw up to 71 µm on stronger attacks and ease a partly lifted pad up to 0.015 farther. Soft notes narrow the gap by up to 31% and bring a partly lifted pad down by up to 0.028. Without CC2 the blowing fraction varies by −0.025 to +0.068, or −0.012 to +0.018 at the two smallest lifts (F3 and G♯3). At those lifts, reserve 15 µm of jaw opening, 0.006 of pad travel and 0.018 of breath at neutral velocity.	UNCALIBRATED
 Note off velocity (0–127)	Fall from the last breath to rest over 44 to 20 blocks of 128 samples at 48 kHz. Zero-velocity note on counts as note off.	UNCALIBRATED
 Pitch bend and RPN 0	Roll the lip support by up to ±0.088 and move a partly lifted pad by up to ±0.024 of its stroke. Two semitones of reported bend use all of this travel.	UNCALIBRATED
 Channel and polyphonic pressure	Increase lip support by up to 0.025 and blowing fraction by up to 0.055. Per-key pressure overrides that channel for that key.	UNCALIBRATED
 CC1 / 33 (modulation)	At 4.8 Hz roll lip support by up to ±0.081. Adjust the jaw and breath to follow that load, with up to ±2.5% jaw and ±1.5% pressure modulation.	UNCALIBRATED
-CC2 / 34 (breath)	Adjust blowing fraction by −0.09 to +0.09. In the first eighth of travel start the air from zero.	UNCALIBRATED
+CC2 / 34 (breath)	Adjust blowing fraction by −0.09 to +0.09. In the first eighth of travel start the air from zero. A separate breath controller can use any channel. The latest strip also drives typing and touch.	UNCALIBRATED
 CC11 / 43 (expression)	Ease the blowing fraction by up to 0.09 and taper to rest in the first eighth of travel.	UNCALIBRATED
 CC64 (sustain)	Keep blowing at 64 and above. Below 64 scale release velocity by 1 − 2 × pedal / 127.	UNCALIBRATED
 CC66 (sostenuto)	Hold the fingerings down at the instant the pedal crosses 64 until it lifts.	UNCALIBRATED
@@ -13,5 +14,5 @@ CC67 (soft)	Ease the blowing fraction by up to 0.065.	UNCALIBRATED
 CC68 (legato)	At 64 and above slur overlapping fingerings even in Tongue each. Below 64 use the selected articulation. Repeated strikes on the same key can still sound separately.	UNCALIBRATED
 CC74 (timbre)	Open or close the jaw by up to 8.5% around a neutral value of 64.	UNCALIBRATED
 MPE and RPN 6	Combine member and zone gestures. Initially channel 1 leads channels 2–16. Initial bend ranges are 2 and 48 semitones respectively.	UNCALIBRATED
-CC120 / CC123	Drop the sending channel’s fingerings, including pedal holds.	UNCALIBRATED
+CC120 / CC123	Drop the sending channel’s fingerings, including pedal holds. An MPE manager also releases its member channels. Resume a key still held on another input.	UNCALIBRATED
 CC121	Reset the sending channel’s controls, release pedal holds and keep physically held keys.	UNCALIBRATED
