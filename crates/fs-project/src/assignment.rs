@@ -1804,17 +1804,19 @@ mod containment_tests {
 
     #[test]
     fn coplanar_patch_admits_flipped_diagonal_and_refuses_overhang_or_off_plane() {
-        use super::{
-            ConductionSourceFace, EntityId, EntityKind, IndexedConductionSourceFace,
-            coplanar_patch_sources,
-        };
+        use super::{ConductionSourceFace, IndexedConductionSourceFace, coplanar_patch_sources};
+        let sub_id = fs_scenario::EntityDeclaration::region(
+            fs_scenario::EntityDeclaration::assembly("a").identity(),
+            "substrate",
+        )
+        .identity();
         let make_row = |face: u32, coordinates: [[f64; 3]; 3]| IndexedConductionSourceFace {
             source: ConductionSourceFace {
                 artifact: "substrate-body".into(),
                 source_identity: "src-1".into(),
                 face,
             },
-            entity_id: EntityId::new(EntityKind::Region, "substrate"),
+            entity_id: sub_id,
             outward: [0.0, 0.0, 1.0],
             coordinates,
         };
