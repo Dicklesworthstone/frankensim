@@ -8,7 +8,7 @@ import sys
 import numpy as np
 from scipy.spatial import cKDTree
 from elastic_alloy import axial_load, distributed_mass, yellow_gold
-from elastic_section import circular_torsion
+from elastic_section import circular_torsion, winding_pitch
 from enclosed_fluid import CAVITY_LIMIT
 from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
@@ -228,6 +228,31 @@ def enclosure(parts,back):
     return boundary(panels,back,MOUTH,R,poles,clearance=.028,cutoff=CAVITY_LIMIT)
 
 
+def axial_rigidity(rows, gold):
+    """EA in N, from the first longitudinal frequency at full scale.
+
+    Carruth, String Theory, chart 9. Apply the Pro Arte hard-tension
+    measurements at our nominal scale. For the four additional La Bella
+    basses, use the nearer La Bella 2001 construction scaled by area.
+    The metal experiment has a homogeneous circular section.
+    """
+    if gold:
+        return [16*w[3]/w[7]**2 for w in rows]
+    measured = (629,818,1070,1816,2027,2466)
+    axial = [w[2]*(2*w[0]*f)**2 for w,f in zip(rows,measured)]
+    for wire,j in zip(rows[6:],(0,1,1,0)):
+        proxy = rows[j]
+        frequency = (596,780)[j]
+        axial.append(proxy[2]*(2*proxy[0]*frequency*wire[7]/proxy[7])**2)
+    return axial
+
+def winding(rows,gold):
+    # Nylon-filled core and copper wrap. Assume a tight lay and omit
+    # the plating. Use this pitch for both friction and the visible helix.
+    return [0. if gold or 3<=i<6 else winding_pitch(w[7],w[2],1150.,8900.)
+            for i,w in enumerate(rows)]
+
+
 def assemble(parts,gold,degree,extended=False):
     stations=WIDE if extended else STATIONS
     top,back=(plate(parts,face,gold,degree,stations) for face in [True,False])
@@ -270,9 +295,11 @@ def assemble(parts,gold,degree,extended=False):
     # Equivalent solid circular rod for the wound lines. Assume nu=.40
     # for nylon. We have measured EI, no torsion tests of these strings.
     torsion=[circular_torsion(row[3],METAL.poisson if gold else .40) for row in rows]
-    # EA from the same effective round section, since I/A = d²/16.
-    axial=[16*row[3]/row[7]**2 for row in rows]
-    return dict(wires=rows,concert=wires(gold,extended),torsion=torsion,axial=axial,modes=coeff.T.tolist(),
+    # Use the material loss angle for bending as an estimate for stretch.
+    return dict(wires=rows,concert=wires(gold,extended),torsion=torsion,
+                axial=axial_rigidity(rows,gold),longitudinal=[row[4] for row in rows],
+                winding=winding(rows,gold),running=.5,
+                modes=coeff.T.tolist(),
                 air=np.rint(result.pressure.T).astype(int).tolist(),arrivals=field,
                 shapes=np.round(result.shapes.T,5).tolist(),bars=top.members+back.members)
 

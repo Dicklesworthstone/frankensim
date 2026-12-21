@@ -7,13 +7,25 @@ import impact_response
 from baffled_radiation import BaffledSurface
 from elastic_alloy import moving_support_basis, moving_support_field, pinned_frequencies
 from elastic_attachment import offset_ports
-from elastic_section import circular_moments, rectangular_rigidity
+from elastic_section import circular_moments, rectangular_rigidity, winding_pitch
 from modal_response import MotionSampler, ReceiverPlan, kernels, outgoing_field, port_power
 from modal_response import RelaxingModes, lumped_modes, velocity_coordinates
 from radiating_surface import integrated_flows, normal_modes, patch_fluxes, radiated_power
 
 
 class SupportedStructure(unittest.TestCase):
+    def test_g1_armoured_lead_pitch(self):
+        # One metre of 4 mm insulation carries 2000 turns of 0.5 mm steel.
+        # Unroll the armour onto a plane to get its length independently.
+        turns = 2000
+        length = np.hypot(1, turns*np.pi*.0045)
+        mass = 950*np.pi*.002**2 + 7800*np.pi*.00025**2*length
+        pitch = winding_pitch(.005, mass, 950, 7800)
+        self.assertAlmostEqual(turns*pitch, 1, delta=1e-8)
+        for impossible in (0., .001, 1., np.nan):
+            with self.assertRaises(ValueError):
+                winding_pitch(.005, impossible, 950, 7800)
+
     def test_g1_translating_and_rotating_machine_pad(self):
         h = .2
         grid = np.array([[-1, -1], [0, -1], [0, 0], [-1, 0]])

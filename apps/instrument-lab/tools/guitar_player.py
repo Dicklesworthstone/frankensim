@@ -104,8 +104,8 @@ POSITIONS = [
 # Negative spreads lead with the melody. A stopped bass can join it
 # later without interrupting its turn. The two strains are played twice.
 TURN_SPREAD = [
-    {1:-18, 3:-9, 7:4},
-    {1:-15, 3:-6, 7:1},
+    {1:-4, 3:-2, 7:4},
+    {1:-5, 3:-3, 7:1},
     {1:6, 3:1, 7:-11},
     {1:2, 3:5, 7:-14},
 ]
@@ -286,6 +286,10 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         if take%2 and not (take==3 and bar==9):
             spread*= (.7,-1,.7,1,-.5,1.2)[i]
         hold=gap*duty[i]
+        if take>=2 and bar==9 and i==5 and not low:
+            # Come off the F sharp on the half beat. Let the open A
+            # sustain as the little finger reaches for the low G.
+            hold=.12
         if take<2 and bar==9:
             # Release the lower voice in time to reposition the finger
             # ahead of the next grip, then bring the voices together.
@@ -429,11 +433,18 @@ def rocking(events, seats, bars, tuning):
     """
     gestures=[]
     for t,s,f,off,_,_,_,_,bar,seat,slur,*_ in events:
+        _,reading,number,kind=bars[bar]
+        if reading[0]=="B" and number==9 and (s,f)==(2,4):
+            # Slip toward the new position as the little finger
+            # reaches for G. Keep moving through the start of the lift.
+            lift=seats[seat][1]
+            gestures.append((s,[(lift-720,0.),(lift+240,-6.),
+                                (lift+480,-6.),(lift+1080,0.)]))
+            continue
         # Reserve a quarter second for a full rock. On the climb this
         # leaves the first F sharp straight and moves on the second.
         if not f or slur or off-t<12000:
             continue
-        _,reading,number,kind=bars[bar]
         pitch=tuning[s]+f
         repeat=reading.endswith("2")
         phrase=reading[0],number,pitch
@@ -599,6 +610,8 @@ def performance(extended=False):
             cs[4:], a[4:] = [3,3.8], [2,16.8]
         if section[0]=="B" and bar==29 and e[1:3]==[0,5]:
             seats[e[9]][5] = 13.5
+        if section[0]=="B" and bar==9 and e[1:3]==[2,4]:
+            seats[e[9]][5] = 9.4
     if not all(t<end for t,_,_,end,*_ in events):
         raise ValueError("A finger would have to lift before the attack")
     samples = round(48000*DURATION)

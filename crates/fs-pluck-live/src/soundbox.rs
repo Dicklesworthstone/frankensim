@@ -25,7 +25,10 @@ const HAND: usize = 10 * N + MODE * M;
 const FRONT: usize = HAND + 5 * digit::DIM;
 const TWIST: usize = FRONT + arrival::CARD;
 const AXIAL: usize = TWIST + N;
-const CARD: usize = AXIAL + N;
+const WAVE: usize = AXIAL + N;
+const TEXTURE: usize = WAVE + N;
+const RUNNING: usize = TEXTURE + N;
+const CARD: usize = RUNNING + 1;
 const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + cushion::GUIDE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
@@ -80,7 +83,12 @@ impl Sweep {
             lane as usize
         }
     }
-    fn step(&mut self, ports: &mut [StringPort], row: &mut [f32]) -> Option<bool> {
+    fn step(
+        &mut self,
+        ports: &mut [StringPort],
+        row: &mut [f32],
+        approach: &[f64; N],
+    ) -> Option<bool> {
         let s = self.string;
         let lane = Self::lane(s);
         let across = (self.y - (f64::from(lane) - self.mid) * self.spacing) * self.speed.signum();
@@ -92,6 +100,7 @@ impl Sweep {
         if !ports[s].brush(
             &mut self.digit,
             across,
+            approach[s],
             &mut audio[22 + 10 * s..],
             &mut hand[at..at + finger::PROBES],
         ) || across > self.spacing
@@ -161,14 +170,21 @@ impl BoxBank {
         if self.arrivals.prepare(&self.card[FRONT..TWIST]).is_none() {
             return false;
         }
-        for (((s, r), &gj), &ea) in self
+        for (i, (s, r)) in self
             .strings
             .iter_mut()
             .zip(self.card.chunks_exact(10))
-            .zip(&self.card[TWIST..AXIAL])
-            .zip(&self.card[AXIAL..])
+            .enumerate()
         {
-            if !s.prepare(r) || !s.span.torsion(gj) || !s.span.axial(ea) {
+            if !s.prepare(r)
+                || !s.span.torsion(self.card[TWIST + i])
+                || !s.span.axial(self.card[AXIAL + i])
+                || !s.span.waves(
+                    self.card[WAVE + i],
+                    self.card[TEXTURE + i],
+                    self.card[RUNNING],
+                )
+            {
                 return false;
             }
         }
@@ -300,9 +316,22 @@ impl BoxBank {
                     motion.map_or_else(|| self.strings[0].cover.clearance(), |v| v[0]) as f32;
             }
             let brushing = self.sweep.is_some();
+            // The displacement seen by each axial spring is the transpose
+            // of the force map, including its moment arm above the panel.
+            let mut approach = [0.; N];
+            for ((_, p), r) in self
+                .body
+                .iter()
+                .zip(self.card[N * 10..HAND].chunks_exact(MODE))
+            {
+                let q = p[0] / r[0];
+                for (x, b) in approach.iter_mut().zip(&r[2 + 2 * N..RADIATOR]) {
+                    *x += q * b;
+                }
+            }
             if let Some(sweep) = &mut self.sweep {
                 let active = sweep.string;
-                let result = sweep.step(&mut self.strings, row);
+                let result = sweep.step(&mut self.strings, row, &approach);
                 if j == watch {
                     sweep
                         .digit
@@ -319,19 +348,6 @@ impl BoxBank {
             }
             let mut force = [0.; LOADS];
             let mut velocity = [0.; LOADS];
-            // The displacement seen by each axial spring is the transpose
-            // of the force map, including its moment arm above the panel.
-            let mut approach = [0.; N];
-            for ((_, p), r) in self
-                .body
-                .iter()
-                .zip(self.card[N * 10..HAND].chunks_exact(MODE))
-            {
-                let q = p[0] / r[0];
-                for (x, b) in approach.iter_mut().zip(&r[2 + 2 * N..RADIATOR]) {
-                    *x += q * b;
-                }
-            }
             let mut pinch = 0.;
             let mut reaction = 0.;
             for (i, s) in self.strings.iter_mut().enumerate() {
@@ -397,7 +413,10 @@ impl BoxBank {
                 row[22 + i * 10 + 8] = (force[i] * normal
                     + force[N + i] * lateral
                     + pull * velocity[2 * N + i]) as f32;
-                [force[i], force[N + i]] = s.span.drift(s.pin_reaction, [normal, lateral], pull);
+                [force[i], force[N + i]] =
+                    s.span
+                        .drift(s.pin_reaction, [normal, lateral], s.span.mean_pull);
+                force[2 * N + i] += s.span.propagate(velocity[2 * N + i]);
             }
             // Both half kicks precede the same free evolution. Their
             // sum is the driving impulse of the wavefront at the shell.

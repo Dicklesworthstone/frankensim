@@ -65,6 +65,10 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
 function sequence(player,wires,near){
   const tracks=Array.from({length:10},()=>[]);
   const hammers=new Set(),drawn=new Map(),last=[];
+  const departure=new Map();
+  for(const [s,points] of player.rock??[]){
+    for(const [t,mm] of points)if(mm)departure.set(s+":"+t,mm);
+  }
   for(const e of player.events){
     const [t,s,, ,depth,,d,,,,change]=e;
     if(change>0)hammers.add(e[9]);
@@ -88,6 +92,8 @@ function sequence(player,wires,near){
     const wire=wires[s];
     start[2]+=Math.max(0,wireZ(wire,-650*2**(-f/12),0)-crownZ(-650*2**(-f/12))-wire[7]*500);
     if(drawn.has(i))end[1]+=1000*draw(d,drawn.get(i));
+    // The endpoint rises for 10 ms before the finger is free.
+    end[0]-=departure.get(s+":"+(off+480))??0;
     tracks[d].push({on:on-(hammers.has(i)?HAMMER_LEAD:0),off,start,end,s});
   });
   for(const list of tracks)list.sort((a,b)=>a.on-b.on);

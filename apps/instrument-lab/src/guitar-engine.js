@@ -33,6 +33,10 @@ export function cards(a, name, live=false) {
   if(torsion.length!==n)throw Error("Wrong torsion card");
   const axial=b.axial??Array(n).fill(0);
   if(axial.length!==n)throw Error("Wrong axial card");
+  const longitudinal=b.longitudinal??Array(n).fill(0);
+  if(longitudinal.length!==n)throw Error("Wrong longitudinal card");
+  const winding=b.winding??Array(n).fill(0);
+  if(winding.length!==n)throw Error("Wrong winding card");
   const project=w=>[...w.slice(0,n),...pad,...w.slice(n,2*n),...pad,
     ...(b.axial?w.slice(2*n):Array(n).fill(0)),...pad];
   const modes=b.modes.flatMap(m=>[...m.slice(0,2),...project(m.slice(2,2+width)),...m.slice(2+width)]);
@@ -46,7 +50,7 @@ export function cards(a, name, live=false) {
   return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
     ...modes,...a.player.digits.flat(),...rays.flat(),...drive(basis),...taps.flat(),
     ...drive(reflected.basis),...reflected.window,...reflected.poles.flat(),...reflected.paths.flat(2),
-    ...torsion,...pad,...axial,...pad]);
+    ...torsion,...pad,...axial,...pad,...longitudinal,...pad,...winding,...pad,b.running??0]);
 }
 
 // A stroke describes motor motion. Contact loads, endpoint transfers
@@ -115,7 +119,7 @@ function gestures(player,near,wires){
   for(const [s,points] of player.rock??[]){
     for(let i=1;i<points.length;i++){
       const [t,x]=points[i-1],[end,y]=points[i];
-      const n=Math.ceil((end-t)/480);
+      const n=Math.ceil((end-t)/(end-t<=960?48:480));
       let at=t;
       for(let j=1;j<=n;j++){
         const u=j/n,next=t+Math.round((end-t)*u);

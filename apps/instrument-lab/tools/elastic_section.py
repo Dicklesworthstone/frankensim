@@ -40,6 +40,30 @@ def circular_rigidity(radius, young):
     return young*math.pi*radius**4/4
 
 
+def winding_pitch(diameter, mass_per_length, core_density, wrap_density):
+    """Pitch in m of a touching circular winding on a round core.
+
+    Solve the line mass of a helical reinforcement, for example on a
+    flexible hose, an armoured lead or a spiral-wrapped tow line.
+    """
+    if not all(math.isfinite(x) and x > 0 for x in
+               (diameter, mass_per_length, core_density, wrap_density)):
+        raise ValueError("Expected positive finite winding inputs")
+    def weight(p):
+        return math.pi/4*(core_density*(diameter-2*p)**2
+                          +wrap_density*p*math.hypot(math.pi*(diameter-p), p))
+    lo,hi=0.,diameter/2
+    if not (wrap_density >= 2*core_density and weight(lo)<mass_per_length<weight(hi)):
+        raise ValueError("No unique dense winding at this gauge and mass")
+    for _ in range(28):
+        p=(lo+hi)/2
+        if weight(p)<mass_per_length:
+            lo=p
+        else:
+            hi=p
+    return (lo+hi)/2
+
+
 def circular_torsion(bending, poisson):
     """GJ in N m² for an isotropic circular section (J=2I)."""
     if not (math.isfinite(bending) and bending > 0 and -1 < poisson < .5):

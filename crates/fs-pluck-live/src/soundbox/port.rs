@@ -3,13 +3,14 @@ use super::{
     DT, H,
     cushion::{self, Cushion},
     finger::{self, Action, Finger, PROBES},
-    span::{Guide, Patch, Span},
+    span::{Guide, LONG, Patch, Span},
 };
 
 const GLIDE: usize = 5;
-pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE + 2 + GLIDE;
+const AXIAL: usize = 2 * LONG + 1;
+pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE + 2 + GLIDE + AXIAL;
 const RETURN: usize = 480;
-const TRAVEL: f64 = 0.003;
+const TRAVEL: f64 = 0.006;
 
 #[derive(Default)]
 struct Glide {
@@ -139,7 +140,7 @@ impl StringPort {
         self.cover.lift();
         self.point = point;
         self.damping = 0;
-        self.return_at = 0;
+        self.finish_lift();
         self.locate();
     }
 
@@ -153,7 +154,7 @@ impl StringPort {
     }
 
     pub fn travel(&self) -> f64 {
-        if self.glide.seat == 0. {
+        if self.glide.seat == 0. && self.return_at == 0 {
             0.
         } else {
             self.glide.position
@@ -216,11 +217,13 @@ impl StringPort {
         &mut self,
         finger: &mut Finger,
         across: f64,
+        approach: f64,
         trace: &mut [f32],
         probe: &mut [f32],
     ) -> bool {
         let pos = self.at_pluck(self.lateral_end());
-        let Some(force) = finger.strike(pos, trace, probe, Some(across)) else {
+        let contact = self.span.contact(self.point, approach);
+        let Some(force) = finger.strike(pos, trace, probe, Some(across), contact) else {
             return false;
         };
         self.span.push(&self.pluck, force);
@@ -233,12 +236,12 @@ impl StringPort {
         }
         let d = pose[0] as usize - 1;
         let action = if hammer { Action::Hammer } else { Action::Seat };
-        if self.left[d].action != Action::Clear
+        if !matches!(self.left[d].action, Action::Clear | Action::Rising)
             || !self.left[d].setup(hand, action, pose, &self.span)
         {
             return false;
         }
-        self.return_at = 0;
+        self.finish_lift();
         self.pad[d] = self.left[d].prepare(&self.span);
         self.crown[d] = self.span.patch(self.span.length_at(pose[9]), 0.);
         self.plan(d);
@@ -274,6 +277,17 @@ impl StringPort {
             .fold(0., f64::max)
     }
 
+    fn finish_lift(&mut self) {
+        if self.return_at != 0 {
+            self.return_at = 0;
+            for f in &mut self.left {
+                if f.action == Action::Rising {
+                    f.action = Action::Clear;
+                }
+            }
+        }
+    }
+
     pub fn lift(&mut self, d: usize) -> bool {
         if !(1..=4).contains(&d) {
             return false;
@@ -282,10 +296,17 @@ impl StringPort {
         if f.action == Action::Draw {
             return false;
         }
+        if f.action == Action::Rising {
+            return true;
+        }
         if f.action != Action::Clear && f.fret() == self.span.fret {
             // Quiet lift. Let the relaxed pad absorb the moving part of
             // the old length before opening the span under the next finger.
             self.return_at = RETURN;
+            if f.action == Action::Pressed && self.span.longitudinal() {
+                f.lift(self.squeeze);
+                return true;
+            }
         }
         f.action = Action::Clear;
         true
@@ -325,7 +346,9 @@ impl StringPort {
     }
 
     pub fn checkpoint(&mut self, hand: &[f64], data: &mut [f64], restore: bool) -> bool {
-        let (data, glide) = data.split_at_mut(STATE - GLIDE);
+        let (data, axial) = data.split_at_mut(STATE - AXIAL);
+        self.span.axial_state(axial, restore);
+        let (data, glide) = data.split_at_mut(data.len() - GLIDE);
         if !self.glide.checkpoint(glide, restore) {
             return false;
         }
@@ -400,6 +423,7 @@ impl StringPort {
     ) -> Option<[f64; 3]> {
         let before = self.span.fret;
         let mut rise = 0.;
+        let mut lift = 0.;
         let mut velocity = 0.;
         if self.return_at > 0 {
             self.return_at -= 1;
@@ -418,14 +442,24 @@ impl StringPort {
                 let t = 1. - self.return_at as f64 / RETURN as f64;
                 let full = self.span.clearance(next, self.span.length) - sag;
                 let weight = t * t * (3. - 2. * t);
+                lift = weight;
                 rise = full * weight;
                 velocity = full * 6. * t * (1. - t) / (RETURN as f64 * DT);
             }
         }
+        let mut held = None;
         for j in 0..4 {
             let p = &mut probe[(j + 1) * PROBES..][..PROBES];
             match self.left[j].action {
                 Action::Clear => (),
+                Action::Rising => {
+                    if self.return_at == 0 || self.left[j].fret() != self.span.fret {
+                        self.left[j].action = Action::Clear;
+                    } else {
+                        self.left[j].relax(lift);
+                        held = Some(j);
+                    }
+                }
                 Action::Seat | Action::Hammer => {
                     if !self.left[j].land(
                         &mut self.span,
@@ -443,7 +477,19 @@ impl StringPort {
                     } else {
                         0.
                     };
-                    if !self.left[j].bear(&mut self.span, next, self.squeeze, p) {
+                    let pending = self.span.longitudinal()
+                        && self.left[j].action == Action::Pressed
+                        && self.left[j].fret() == self.span.fret
+                        && held.is_none();
+                    if pending {
+                        held = Some(j);
+                    }
+                    if !self.left[j].bear(
+                        &mut self.span,
+                        next,
+                        self.squeeze,
+                        (!pending).then_some(p),
+                    ) {
                         return None;
                     }
                 }
@@ -459,9 +505,10 @@ impl StringPort {
         let pos = self.at_pluck(side);
         if self.right.action == Action::Stroke {
             let at = (5 + self.right.id()) * PROBES;
-            let force = self
-                .right
-                .strike(pos, trace, &mut probe[at..at + PROBES], None)?;
+            let contact = self.span.contact(self.point, approach);
+            let force =
+                self.right
+                    .strike(pos, trace, &mut probe[at..at + PROBES], None, contact)?;
             self.span.push(&self.pluck, force);
         }
         self.rise = rise;
@@ -481,17 +528,27 @@ impl StringPort {
             g.position += (g.target - g.position) / g.steps as f64;
             g.steps -= 1;
         }
-        let finger = self
-            .left
-            .iter()
-            .find(|f| f.action == Action::Pressed && f.fret() == self.span.fret && f.pressure > 0.);
+        let finger = self.left.iter().find(|f| {
+            matches!(f.action, Action::Pressed | Action::Rising)
+                && f.fret() == self.span.fret
+                && f.pressure > 0.
+        });
         let seat = finger.map_or(0., Finger::fret);
         if seat != g.seat {
             g.seat = seat;
             g.slip = None;
         }
-        let grip = finger.map(|f| f.grip(g.position, &mut g.slip));
+        let grip = finger.map(|f| f.grip(g.position, self.span.longitudinal(), &mut g.slip));
         let (reaction, energy) = self.span.reaction(self.pin_reaction, approach, grip);
+        if let Some(j) = held {
+            let p = &mut probe[(j + 1) * PROBES..][..PROBES];
+            let shear = if seat == self.left[j].fret() {
+                self.span.jaw_load()
+            } else {
+                0.
+            };
+            self.left[j].carry(shear, rise, p);
+        }
         trace[0] = pos[0] as f32;
         trace[1] = pos[1] as f32;
         trace[5] = reaction[0] as f32;

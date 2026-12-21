@@ -4,7 +4,7 @@
 use super::{
     DT, Leaf, PI,
     digit::{self, Digit},
-    span::{Grip, Patch, Span},
+    span::{Grip, Patch, Span, Traction},
 };
 
 pub const PROBES: usize = 12;
@@ -21,6 +21,8 @@ pub enum Action {
     Pressed,
     Draw,
     Peel,
+    // 7 in the hand probe is the opposed support.
+    Rising = 8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -64,12 +66,17 @@ impl Finger {
     pub fn fret(&self) -> f64 {
         self.pose[9]
     }
-    pub fn grip<'a>(&self, travel: f64, slip: &'a mut Option<f64>) -> Grip<'a> {
+    pub fn grip<'a>(&self, travel: f64, loaded: bool, slip: &'a mut Option<f64>) -> Grip<'a> {
         Grip {
             inset: self.pose[8],
-            travel,
+            travel: if loaded {
+                travel - self.model.axial_offset(&self.joints)
+            } else {
+                travel
+            },
             stiffness: self.model.shear(),
             limit: self.model.grip(self.pressure),
+            normal: self.pressure,
             slip,
         }
     }
@@ -156,6 +163,7 @@ impl Finger {
                 4. => Action::Pressed,
                 5. => Action::Draw,
                 6. => Action::Peel,
+                8. => Action::Rising,
                 _ => return false,
             };
             if !self.setup(hand, a, (&*p).try_into().unwrap(), span) {
@@ -187,7 +195,11 @@ impl Finger {
     }
 
     fn respond(&mut self, force: [f64; 2], compression: f64, probe: &mut [f32]) {
-        let loads = self.model.advance(DT, &mut self.joints, force);
+        self.load_tip([force[0], force[1], 0.], compression, probe);
+    }
+
+    fn load_tip(&mut self, force: [f64; 3], compression: f64, probe: &mut [f32]) {
+        let loads = self.model.advance_spatial(DT, &mut self.joints, force);
         let delta = self.model.offset(&self.joints);
         for (r, f) in probe.iter_mut().zip([
             self.joints[0],
@@ -223,6 +235,7 @@ impl Finger {
         trace: &mut [f32],
         probe: &mut [f32],
         passage: Option<f64>,
+        traction: Option<&mut Traction>,
     ) -> Option<[f64; 2]> {
         let leaf = self.nail?;
         let offset = self.model.offset(&self.joints);
@@ -262,7 +275,17 @@ impl Finger {
         }
         let h = leaf.length - leaf.overlap + y;
         let distance = leaf.overlap - y;
-        let (pad, pulp, normal_pad, friction) = if passage.is_some() {
+        // The stroke station is fixed in the motor frame. Joint recoil
+        // has a third component along the wire. Positive cable travel
+        // points away from the saddle, opposite to the digit's x axis.
+        let relative = traction
+            .as_ref()
+            .map_or(0., |p| -self.model.axial_offset(&self.joints) - p.position);
+        let stretch = traction
+            .as_ref()
+            .filter(|_| self.pressure > 0.)
+            .map_or(0., |p| relative - p.slip);
+        let (pad, pulp, normal_pad, friction, drag) = if passage.is_some() {
             // A returning wire can meet the *side* of the pulp well
             // before it reaches the underside of the nail. Use signed
             // radial distance, and shear in the local tangent plane.
@@ -271,16 +294,24 @@ impl Finger {
             let q = y + 2. * leaf.overlap;
             let dist = p.hypot(q).max(1e-10);
             let t = r * q.atan2(p);
-            let [f, g] = self
-                .model
-                .pad(DT, &mut self.joints, r - dist, self.last - t);
+            let [f, g, drag] =
+                self.model
+                    .pad_spatial(DT, &mut self.joints, r - dist, self.last - t, stretch);
             self.last = t;
-            (r - dist, f, (p * f - q * g) / dist, (p * g + q * f) / dist)
+            (
+                r - dist,
+                f,
+                (p * f - q * g) / dist,
+                (p * g + q * f) / dist,
+                drag,
+            )
         } else {
             let pad = advance - x - 0.0018 * ease(1. - distance / (1.15 * leaf.overlap));
-            let [f, g] = self.model.pad(DT, &mut self.joints, pad, self.last - y);
+            let [f, g, drag] =
+                self.model
+                    .pad_spatial(DT, &mut self.joints, pad, self.last - y, stretch);
             self.last = y;
-            (pad, f, f, g)
+            (pad, f, f, g, drag)
         };
         let shank = if passage.is_some() {
             x + ease(1. + y / leaf.overlap) * (advance - 0.00045 - x)
@@ -312,7 +343,16 @@ impl Finger {
         self.side = y;
         self.surface = [advance, sweep, force[0], force[1], x, y, shank, self.age];
         self.pressure = if escaped { 0. } else { pulp };
-        self.respond(force.map(|x| -x), pad, probe);
+        let axial = if escaped { 0. } else { drag };
+        if let Some(p) = traction {
+            p.force = axial;
+            p.slip = if self.pressure > 0. {
+                relative - axial / self.model.shear()
+            } else {
+                0.
+            };
+        }
+        self.load_tip([-force[0], -force[1], axial], pad, probe);
         trace[2] = n.hypot(tangential) as f32;
         trace[3] = if covered {
             (h - leaf.length) as f32
@@ -490,7 +530,7 @@ impl Finger {
         span: &mut Span,
         next_fret: f64,
         squeeze: f64,
-        probe: &mut [f32],
+        probe: Option<&mut [f32]>,
     ) -> bool {
         let drawing = self.action == Action::Draw;
         let offset = self.model.offset(&self.joints);
@@ -537,8 +577,34 @@ impl Finger {
         self.surface = [
             -depth, travel, -n, shear, 0., self.side, self.start, self.age,
         ];
-        self.respond([n, -shear], compression, probe);
+        if let Some(p) = probe {
+            self.respond([n, -shear], compression, p);
+        }
         true
+    }
+
+    pub fn lift(&mut self, squeeze: f64) {
+        self.last = self.advance_to_fret(squeeze) - self.start;
+        self.action = Action::Rising;
+    }
+
+    /// Withdraw over the same stroke that carries the released line.
+    /// The motor relaxes, but the pad and joints still carry residual
+    /// shear until the shrinking friction limit lets the line slip.
+    pub fn relax(&mut self, fraction: f64) {
+        let depth = self.last * (1. - fraction);
+        let compression = depth - self.model.offset(&self.joints)[0];
+        let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
+        self.pressure = n;
+        self.surface = [-depth, 0., -n, 0., 0., 0., self.start, self.age];
+    }
+
+    /// Wait for the return of the grip shear. The contact force, its
+    /// moment on the finger and the wire impulse use one configuration.
+    pub fn carry(&mut self, axial: f64, rise: f64, probe: &mut [f32]) {
+        let compression = -self.surface[0] - self.model.offset(&self.joints)[0];
+        self.surface[0] += rise;
+        self.load_tip([self.pressure, 0., axial], compression, probe);
     }
 }
 

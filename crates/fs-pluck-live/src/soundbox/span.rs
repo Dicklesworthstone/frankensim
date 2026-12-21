@@ -36,22 +36,146 @@ pub(super) struct Grip<'a> {
     pub travel: f64,
     pub stiffness: f64,
     pub limit: f64,
+    pub normal: f64,
     pub slip: &'a mut Option<f64>,
 }
 
 impl Grip<'_> {
     /// The two lengths act in parallel against the jaw, in series with
     /// its soft lining. Seat without shear and project to Coulomb slip.
-    fn shear(self, free: f64, compliance: f64) -> (f64, f64) {
+    fn shear(self, free: f64, compliance: f64, pitch: f64, running: f64) -> (f64, f64) {
         let relative = self.travel - free;
         let slip = self.slip.get_or_insert(relative);
         let c = 1. / self.stiffness + compliance;
         let demand = (relative - *slip) / c;
-        let force = demand.clamp(-self.limit, self.limit);
+        let mut force = demand.clamp(-self.limit, self.limit);
         if force != demand {
+            if pitch > 0. {
+                // The jaw breaks free. A slip d releases work
+                // d (|F| - d/(2c)). Catch at the furthest groove
+                // reachable against kinetic friction, without reversing
+                // the load. Sub-pitch motions remain continuous.
+                let step = pitch / c;
+                let load = demand.abs();
+                let drag = (running * self.normal).min(self.limit);
+                let span = (2. * (load - drag)).min(load);
+                let drop = (span / step).floor() * step;
+                force = (load - drop).clamp(0., self.limit).copysign(demand);
+            }
             *slip = relative - c * force;
         }
         (force, 0.5 * force * force * c)
+    }
+}
+
+/// Longitudinal vibration of a belt, a suspended conduit or a tow
+/// line. U = omega q and V = qdot for mass-normalised axial modes
+/// sin(n pi x/L). Stress has cosine shape. Only the mean strain
+/// includes geometric stretch of the bowed centreline. The line
+/// slides lengthwise through transverse guides.
+pub(super) const LONG: usize = 12;
+
+#[derive(Clone, Default)]
+struct Station {
+    fraction: f64,
+    arm: [f64; LONG],
+    tail: f64,
+}
+
+impl Station {
+    fn sample(&mut self, fraction: f64, k: f64, motion: &[[f64; 2]]) -> f64 {
+        let n = motion.len();
+        if fraction != self.fraction {
+            self.fraction = fraction;
+            // c = sqrt(2/(mu L)) sin(n pi x/L) / omega.
+            // Keep the omitted series as static compliance. Otherwise
+            // the contact nearest an end becomes too stiff.
+            self.tail = fraction * (1. - fraction) / k;
+            for (i, c) in self.arm[..n].iter_mut().enumerate() {
+                let a = (i + 1) as f64 * PI;
+                *c = (2. / k).sqrt() * (a * fraction).sin() / a;
+                self.tail -= *c * *c;
+            }
+        }
+        motion
+            .iter()
+            .zip(self.arm.iter())
+            .map(|(m, c)| m[0] * c)
+            .sum()
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Traction {
+    pub position: f64,
+    pub slip: f64,
+    pub force: f64,
+}
+
+#[derive(Clone, Default)]
+struct Extension {
+    count: usize,
+    pitch: f64,
+    running: f64,
+    end: f64,
+    pole: [Pole; LONG],
+    motion: [[f64; 2]; LONG],
+    grip: Station,
+    shear: f64,
+    contact: Station,
+    drag: Traction,
+}
+
+impl Extension {
+    fn prepare(&mut self, length: f64, mu: f64, k: f64, loss: f64) -> bool {
+        *self = Self::default();
+        if loss == 0. {
+            return true;
+        }
+        if !(0.0..1.).contains(&loss) || k <= 0. {
+            return false;
+        }
+        let fundamental = PI * (k / (length * mu)).sqrt();
+        self.end = (2. * k).sqrt();
+        for (i, pole) in self.pole.iter_mut().enumerate() {
+            let w = (i + 1) as f64 * fundamental;
+            if w > 2. * PI * 16500. {
+                break;
+            }
+            *pole = Pole::new(w, w * loss);
+            self.count += 1;
+        }
+        self.count != 0
+    }
+
+    fn load(&self, i: usize) -> f64 {
+        self.grip.arm[i] * self.shear + self.contact.arm[i] * self.drag.force
+    }
+
+    /// Axial force in addition to the static partition of grip force.
+    /// At equilibrium U = c F and the correction vanishes. At the near
+    /// support every stress mode has the same value sqrt(2 EA/L).
+    fn reaction(&self, energy: &mut f64) -> f64 {
+        let mut sum = 0.;
+        for (i, [u, v]) in self.motion[..self.count].iter().enumerate() {
+            sum += u - self.load(i);
+            *energy += 0.5 * (u * u + v * v);
+        }
+        self.end * sum + (1. - self.contact.fraction) * self.drag.force
+    }
+
+    fn drift(&mut self, velocity: f64) -> f64 {
+        let shift = DT * self.end * velocity;
+        for i in 0..self.count {
+            let load = self.load(i);
+            let m = &mut self.motion[i];
+            m[0] -= shift + load;
+            self.pole[i].advance(m);
+            m[0] += load;
+        }
+        self.drag.force = 0.;
+        // Second half kick sees the changed strain, before free evolution.
+        -self.end * self.count as f64 * shift
     }
 }
 
@@ -70,6 +194,8 @@ pub(super) struct Span {
     pub card: [f64; 10],
     nominal: f64,
     axial: f64,
+    wave: Extension,
+    pub mean_pull: f64,
     twist: f64,
     pub fret: f64,
     pub length: f64,
@@ -87,6 +213,8 @@ impl Span {
             card,
             nominal: card[1],
             axial: 0.,
+            wave: Extension::default(),
+            mean_pull: 0.,
             twist: 0.,
             fret: 0.,
             length: card[0],
@@ -140,13 +268,62 @@ impl Span {
         true
     }
 
+    pub fn waves(&mut self, loss: f64, pitch: f64, running: f64) -> bool {
+        if running < 0.
+            || (pitch != 0. && (!(1e-6..=self.card[7] / 2.).contains(&pitch) || loss <= 0.))
+        {
+            return false;
+        }
+        let valid = self
+            .wave
+            .prepare(self.card[0], self.card[2], self.axial, loss);
+        self.wave.pitch = pitch;
+        self.wave.running = running;
+        valid
+    }
+
+    pub fn axial_state(&mut self, data: &mut [f64], restore: bool) {
+        let (slip, data) = data.split_first_mut().unwrap();
+        let q = self.wave.motion.as_flattened_mut();
+        if restore {
+            self.wave.drag.slip = *slip;
+            q.copy_from_slice(data);
+        } else {
+            *slip = self.wave.drag.slip;
+            data.copy_from_slice(q);
+        }
+    }
+
+    pub fn contact(&mut self, x: f64, approach: f64) -> Option<&mut Traction> {
+        let w = &mut self.wave;
+        if w.count == 0 {
+            return None;
+        }
+        let s = x / self.card[0];
+        w.drag.position =
+            (1. - s) * approach + w.contact.sample(s, self.axial, &w.motion[..w.count]);
+        Some(&mut w.drag)
+    }
+
+    pub fn propagate(&mut self, speed: f64) -> f64 {
+        self.wave.drift(speed)
+    }
+
+    pub fn longitudinal(&self) -> bool {
+        self.wave.count != 0
+    }
+
+    pub fn jaw_load(&self) -> f64 {
+        self.wave.shear
+    }
+
     /// Moderate-slope extension of a guy, a belt between pulleys or a
     /// loom warp. The straight legs meet at a frictionless guide. The
     /// integral of a sine mode's slope against that ramp vanishes.
     /// Each mass-normalised u = omega*q contributes u²/(2(T+EI k²))
     /// to length. Both polarisations draw on one axial spring.
     pub fn reaction(
-        &self,
+        &mut self,
         pin: [f64; 2],
         approach: f64,
         grip: Option<Grip<'_>>,
@@ -175,6 +352,7 @@ impl Span {
         }
         let mut pull = self.axial * extension;
         energy += 0.5 * pull * extension;
+        self.wave.shear = 0.;
         if let Some(pad) = grip.filter(|_| self.axial > 0. && self.fret > 0.) {
             let a = self.length + pad.inset;
             let share = (scale - a) / scale;
@@ -182,12 +360,24 @@ impl Span {
             // Only the far leg's straight ramp lies beyond the jaw.
             let far = 0.5 * leg * self.length / scale;
             let free = far * ((scale - a) / (scale - self.length)) - share * extension;
-            let (shear, stored) = pad.shear(free, a * share / (scale * self.axial));
+            let w = &mut self.wave;
+            let (shear, stored) = if w.count == 0 {
+                pad.shear(free, a * share / (scale * self.axial), 0., 0.)
+            } else {
+                let offset = w.grip.sample(a / scale, self.axial, &w.motion[..w.count]);
+                pad.shear(free + offset, w.grip.tail.max(0.), w.pitch, w.running)
+            };
+            w.shear = shear;
             pull += share * shear;
             energy += stored;
         }
+        self.mean_pull = pull;
         (
-            [force[0] + pull * slope[0], force[1] + pull * slope[1], pull],
+            [
+                force[0] + pull * slope[0],
+                force[1] + pull * slope[1],
+                pull + self.wave.reaction(&mut energy),
+            ],
             energy,
         )
     }
@@ -558,6 +748,61 @@ mod tests {
         s
     }
     #[test]
+    fn g1_belt_loaded_at_midspan_then_released() {
+        let mut belt = line();
+        let [length, _, mu, ..] = belt.card;
+        let ea = 1000.;
+        let force = 1.5;
+        let loss = 0.02;
+        assert!(!belt.waves(loss, 0., 0.));
+        assert!(belt.axial(ea) && belt.waves(loss, 0., 0.));
+        let x = length * 0.5;
+        let mut reaction = 0.;
+        for _ in 0..12000 {
+            belt.contact(x, 0.).unwrap().force = force;
+            reaction = belt.reaction([0.; 2], 0., None).0[2];
+            belt.propagate(0.);
+        }
+        // Equal loads at the supports, even modes absent. After
+        // detachment the first stress mode follows free decay.
+        assert!((reaction - 0.5 * force).abs() < 1e-5);
+        assert!(belt.wave.motion[1][0].abs() < 1e-15);
+        let w = PI / length * (ea / mu).sqrt();
+        let amplitude = force * (2. / (mu * length)).sqrt() / w;
+        for n in 0..160 {
+            let t = n as f64 * DT;
+            let a = loss * w * 0.5;
+            let b = (w * w - a * a).sqrt();
+            let reference = amplitude * (-a * t).exp() * ((b * t).cos() + a / b * (b * t).sin());
+            assert!((belt.wave.motion[0][0] - reference).abs() < 2e-7);
+            belt.propagate(0.);
+        }
+    }
+
+    #[test]
+    fn g1_detent_on_a_ribbed_feed_belt() {
+        // A 1.05 N load exceeds the 1 N static limit. With 0.8 N
+        // running friction, released energy covers 0.5 mm of slip:
+        // two full ribs, not three. Stored energy must pay for travel.
+        for direction in [-1., 1.] {
+            let mut slip = Some(0.);
+            let jaw = Grip {
+                inset: 0.,
+                travel: direction * 0.00105,
+                stiffness: 1000.,
+                limit: 1.,
+                normal: 2.,
+                slip: &mut slip,
+            };
+            let (force, energy) = jaw.shear(0., 0., 0.0002, 0.4);
+            assert!((force - direction * 0.65).abs() < 1e-12);
+            let advance = direction * slip.unwrap();
+            assert!((advance - 0.0004).abs() < 1e-12);
+            assert!(energy + 0.8 * advance <= 0.5 * 1.05 * 0.00105);
+        }
+    }
+
+    #[test]
     fn g1_midspan_fairlead_and_two_axis_guy_stretch() {
         let mut guy = line();
         let [scale, t, mu, ..] = guy.card;
@@ -613,6 +858,7 @@ mod tests {
                 travel,
                 stiffness: 2500.,
                 limit: 1.,
+                normal: 2.,
                 slip: &mut slip,
             };
             rope.reaction([0.; 2], 0., Some(grip)).0[2]

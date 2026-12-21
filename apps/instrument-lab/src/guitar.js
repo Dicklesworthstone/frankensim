@@ -145,7 +145,7 @@ function render(){
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
     hands:palm?"Wrist "+(section[PALM]*1000).toFixed(2)+" mm  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
-      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing"][row[FINGERS+digit*TIP+11]],
+      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing","Lifting"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"11 braces · 4 bars  /  String "+stringName(selected)+"  /  ΔT "+row[PULL+selected].toFixed(3)+" N",
     air:airMap?"Inside top  ·  16 modes  /  ±12 Pa":"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",

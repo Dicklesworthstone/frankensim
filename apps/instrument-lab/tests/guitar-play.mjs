@@ -297,6 +297,61 @@ test("G3/G5. The mod wheel rolls a stopping finger and the loaded grip survives 
   assert.equal(live.pulls.size,0);
 });
 
+test("G3/G5. Unloading the short guide finger sends a lengthwise wave through IV",()=>{
+  const part=instrument(a,"ten-wood");
+  const bar=part.player.bars.findIndex(([,take,n])=>take==="B1"&&n===9);
+  const [,,f,off,,,,,,seat]=part.player.events.find(e=>e[8]===bar&&e[1]===2&&e[2]===4);
+  const [on,,,,digit]=part.player.seats[seat];
+  const s=2,[length,,mu]=part.wood.wires[s];
+  assert.ok(Math.abs(Math.sqrt(part.wood.axial[s]/mu)/(2*length)-1070)<1e-7);
+  // Gauge and line mass independently constrain the winding pitch.
+  const d=part.wood.wires[s][7],pitch=part.wood.winding[s];
+  const wrap=Math.hypot(Math.PI*(d-pitch),pitch);
+  const core=Math.PI*(d/2-pitch)**2;
+  assert.ok(Math.abs((1150*core+8900*Math.PI*(pitch/2)**2*wrap/pitch)/mu-1)<1e-7);
+  assert.ok(part.gold.winding.every(x=>x===0));
+  // Isolate the commands to the stopping hand. No nail or other
+  // vibrating string is needed to make the support feel the release.
+  function hand(roll,model=part){
+    const g=new Guitar(module,model,"wood");
+    g.events=g.events.filter(([t,c,i])=>i===s&&t>=on&&t<=off+480&&(c===2||c===1||roll&&c===9))
+      .map(([t,...args])=>[t-on,...args]);
+    return g;
+  }
+  const drag=hand(true),copy=hand(true),still=hand(false);
+  const plain=hand(true,{...part,wood:{...part.wood,winding:part.wood.winding.map(()=>0)}});
+  const until=off-on-317;
+  for(const g of [drag,still,plain])g.solve(until,()=>{});
+  copy.seek(until,drag.save());
+  const rise=g=>{
+    const force=[],load=[];
+    g.solve(1400,(t,r,n)=>{
+      for(let i=0;i<n;i++){
+        const j=i*STRIDE;
+        if(t+i===off-on-1)assert.equal(r[j+STOP+s],f);
+        if(t+i>=off-on){
+          force.push(r[j+PULL+s]);
+          load.push(r[j+FINGERS+digit*TIP+7]);
+        }
+      }
+    });
+    assert.ok(load[0]>load[120]&&load[120]>0);
+    assert.equal(load[480],0);
+    return force;
+  };
+  const a1=rise(drag),a2=rise(copy),quiet=rise(still);
+  assert.deepEqual(a1,a2);
+  const range=x=>Math.max(...x)-Math.min(...x);
+  assert.ok(range(a1)>range(quiet));
+  const step=x=>Math.max(...x.slice(1).map((v,i)=>Math.abs(v-x[i])));
+  assert.ok(step(a1)>step(rise(plain)));
+  const lifting=hand(true),resume=hand(true);
+  lifting.solve(off-on+96,()=>{});
+  resume.seek(lifting.sample,lifting.save());
+  for(const g of [lifting,resume])g.solve(512,()=>{});
+  assert.deepEqual(resume.save(),lifting.save());
+});
+
 test("G3. Pedalboard, selective hold, rapid key-up, panic and unplug share one bank",()=>{
   const {player,port,advance,commands,attacks}=keyboard("wood");
   const keys=port("keys"),pedal=port("pedal");

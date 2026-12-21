@@ -48,6 +48,14 @@ turning times. The pressure of the pad, its shear stiffness, the
 lengths on either side and slip govern the change in tension.
 The fast turns are played straight.
 
+In bar 9 of both B statements, shorten the high F♯ over the open A.
+The ring finger lands 9.4 mm behind the fret. As the little finger
+reaches for the low G, the ring finger slips 6 mm toward the bridge
+over 20 ms. The last 5 ms overlap the lift. The pad loses pressure
+and the grip releases a lengthwise vibration.
+The fingering is one possible reading of the short sound between
+the notes. We do not know which contact made it in the recording.
+
 In B7, keep the turn on the first string and let the fretting hand
 strike F♯, release it to E and come back to F♯. In the descents to
 open D on the wider instrument the thumb reaches across to the
@@ -154,13 +162,36 @@ We assume an equivalent round rod with Poisson ratio 0.40 for nylon,
 including the wound wires. The gold case uses the alloy card. We have
 no direct measurements of torsional rigidity for this set.
 
-For axial stiffness, use EA = 16 EI / d² for the same equivalent rod.
-This is an approximation, especially for stranded cores and windings.
+The windings contribute more to the mass than to the resistance to
+stretch. For the six regular wires, use EA = μ(2Lf)² with the first
+longitudinal resonance of each D’Addario Pro Arte hard-tension string
+from [Carruth, String Theory, chart 9](https://www.iuliusguitars.com/wp-content/uploads/2025/03/Carruth_StringTheory.pdf#page=11).
+Use the La Bella column for the extra basses, scaling EA by the ratio
+of squared diameters to the corresponding E or A proxy. Assume the
+650 mm scale for the measurements and the same loss factor in stretch
+as in bending. These are proxies for the selected constructions.
+The homogeneous gold wires retain EA = 16 EI / d².
 The calculation includes the extra length used to reach a fret and
 the stretch of both transverse waves. A changing pull acts 11 mm
 above the plate, so it can rock the bridge. The smooth fret passes
 the axial load from a rocking finger. See [Debut, Antunes and Vaz de
 Carvalho on vibrato](https://www.sea-acustica.es/archivo/publicaciones/52_01.pdf).
+The longitudinal waves travel the full scale through that guide.
+The grip and the striking pad feel and drive the passing wave.
+[Pakarinen, Penttinen and Bank](https://pubmed.ncbi.nlm.nih.gov/18247641/)
+distinguish the resonances from the speed-dependent sound of a
+finger crossing successive winding turns. The basses of the
+[EJ46C set](https://www.daddario.com/products/ej46c-pro-arte-composite-classical-guitar-strings-hard-tension)
+have a round copper winding. The visible turns and grip share a
+pitch inferred from line mass and diameter. Assume a filled nylon
+core (1,150 kg/m³) and a close helix of copper (8,900 kg/m³).
+This neglects core porosity and silver plating. Treat one edge
+of the pad as catching in a groove. On breaking free it can skip
+turns until the elastic energy runs out or the load would reverse.
+Use the hand card’s 0.69 static friction and a [dry sliding estimate
+of 0.5](https://doi.org/10.1016/j.wear.2012.11.030). Neither comes
+from a measurement on these strings. A quiet lift relaxes the pad
+over the same 10 ms during which the stopped string rises.
 There are no individual intonation adjustments. On the basses in
 solid gold, even the stretch from seating the string can make stopped
 notes audibly sharp.

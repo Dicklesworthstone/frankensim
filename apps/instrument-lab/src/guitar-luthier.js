@@ -805,18 +805,9 @@ const basis=Float32Array.from({length:(divisions+1)*HARMONICS},(_,i)=>{
   return step===0||step===divisions?0:sin(PI*(i%HARMONICS+1)*step/divisions);
 });
 
-// Pitch of a close winding. One pitch contains a length p of stranded
-// nylon plus one turn of metal. These densities and packing fractions
-// are illustrative. No new terms enter the mechanical string card here.
-function woundFinish(wire,material){
-  const d=wire[7],nylon=1150,copper=8900;
-  let lo=0,hi=d/2;
-  for(let k=0;k<28;k++){
-    const p=.5*(lo+hi);
-    const mu=PI/4*(nylon*(d-2*p)**2+copper*p*Math.hypot(PI*(d-p),p));
-    if(mu<wire[2])lo=p;else hi=p;
-  }
-  const w=512,h=32,pitch=(lo+hi)*.5;
+// The same pitch that sets the spacing of catches under the pad.
+function woundFinish(wire,material,pitch){
+  const d=wire[7],w=512,h=32;
   const texels=new Uint8Array(w*h*4);
   for(let i=0;i<w;i++)for(let j=0;j<h;j++){
     const k=4*(j*w+i),a=2*((1+16*i/w-j/h)%1)-1;
@@ -838,7 +829,8 @@ export function vibratingWire(root,card,index,material){
   const coords=new T.BufferAttribute(new Float32Array((n+1)*stride*3),3).setUsage(T.DynamicDrawUsage);
   const normals=new T.BufferAttribute(new Float32Array(coords.array.length),3).setUsage(T.DynamicDrawUsage);
   const uv=new T.BufferAttribute(new Float32Array((n+1)*stride*2),2);
-  const [finish,period]=index<3||index>=6?woundFinish(card.wood.wires[index],material):[material,1];
+  const pitch=card.wood.winding?.[index];
+  const [finish,period]=pitch?woundFinish(card.wood.wires[index],material,pitch):[material,1];
   const g=new T.BufferGeometry();
   const faces=[];
   for(let i=0;i<=n;i++){

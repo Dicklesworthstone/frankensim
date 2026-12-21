@@ -131,8 +131,9 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
-The final two groups of ten entries on the soundbox card give torsional
-rigidity GJ in N m² and axial rigidity EA in N, indexed by wire.
+The final three groups of ten entries on the soundbox card give torsional
+rigidity GJ in N m², axial rigidity EA in N and the dimensionless
+longitudinal loss factor, indexed by wire.
 Zero GJ holds the guide fixed. A pressed round
 wire may roll on its highest occupied crown. The near groove and
 the fingertip block twist at their respective distances. The tangential
@@ -152,16 +153,43 @@ selects prescribed tension. The G1 guy and hatch tests cover
 extension, restoring force and the direction of the offset load.
 
 `box_glide` moves the loaded pad along the wire toward the far end
-by prescribing a target in metres (±0.003) over 1 to 48000 samples.
+by prescribing a target in metres (±0.006) over 1 to 48000 samples.
 At the highest seated stop a new grip starts without shear. The
 pad and the two lengths of wire share the deflection until the
 contact slips. The G1 hauling-line test checks load division,
 unloading and slip. The last two groups of ten probes give the extra
 saddle tension (N) and travel of a seated pad (m). Checkpoints
-retain the ramp, contact identity and slip. This is a quasistatic
-axial approximation with small transverse slopes and a smooth guide.
-It omits longitudinal waves, pad inertia in this direction, and
-the recoil of a released grip on the far length.
+retain the ramp, contact identity and slip.
+
+Zero longitudinal loss selects the previous quasistatic treatment.
+For a positive value below one, supply positive EA. Up to twelve
+longitudinal modes below or at 16.5 kHz run the full length through
+the smooth transverse guides. Their frequencies are multiples of
+sqrt(EA/μ)/(2L). The mean strain includes both transverse slopes.
+The modes carry changes in traction from the support, the sliding
+grip and recoil of the striking finger. The same coefficients return
+the support reaction, grip displacement and load on the joints.
+The two skin shear directions share a circular friction bound in a
+stroke. Checkpoints include the longitudinal coordinates and slip.
+G1 checks the static load split and free axial decay of a loaded belt.
+G3/G5 isolates a grip release and replays it from mid-travel and
+from the middle of the 480-sample quiet lift. The pad decompresses
+while the released endpoint rises. Action 8 reports this phase.
+
+After the ten longitudinal loss factors, supply ten surface pitches
+in metres and a nonnegative running friction coefficient. Zero pitch
+means smooth. For a ribbed surface, the stored shear can carry one
+edge over several ribs as it breaks away. Use the last rib reachable
+against sliding friction without reversing the force. Below a full
+pitch retain ordinary Coulomb slip. The G1 feed belt test checks
+the energy and both directions of slip.
+
+The moving contact uses a fixed reference station for the mode
+shapes. Only the gripping jaw includes the omitted modes as a static
+compliance. A catch uses a single massless edge. We do not resolve
+the sliding skin within a turn, sliding friction on the nail,
+spatial variation of the geometric strain drive, or identification
+of the axial damping of a specific cable.
 
 `box_reach` mounts the contact patches on a shared moving support.
 Supply the wrist's axial and transverse distances from the shoulder,
