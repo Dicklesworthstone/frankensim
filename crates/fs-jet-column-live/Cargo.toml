@@ -19,6 +19,7 @@ doctest = false
 bench = false
 
 [dependencies]
+fs-biomech = { path = "../fs-biomech" }
 fs-control = { path = "../fs-control" }
 fs-math = { path = "../fs-math" }
 random = { package = "fs-rand", path = "../fs-rand" }

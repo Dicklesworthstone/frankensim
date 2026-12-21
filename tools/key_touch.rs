@@ -2,6 +2,7 @@
 [package]
 edition = "2024"
 [dependencies]
+fs-biomech = { path = "../crates/fs-biomech" }
 fs-control = { path = "../crates/fs-control" }
 ---
 #![forbid(unsafe_code)]

@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "fs-biomech"
+version = "0.1.0"
+
+[[package]]
 name = "fs-control"
 version = "0.0.1"
 dependencies = [
@@ -13,6 +17,7 @@ dependencies = [
 name = "fs-jet-column-live"
 version = "0.1.0"
 dependencies = [
+ "fs-biomech",
  "fs-control",
  "fs-math",
  "fs-rand",

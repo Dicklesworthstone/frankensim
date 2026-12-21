@@ -35,6 +35,42 @@ restraints are estimates for short interactions. No claim of a complete
 limb, subject-specific material validation, large-rotation accuracy or a
 registered native Component v1 owner.
 
+## Constrained finger presses
+
+`flexion::Press` projects coupled rotations onto a single motion normal
+to a slider. This reduction is useful for typing, a push-button switch
+or the trigger of a hand tool. Use `digit::Digit` where shear or separate
+joint deflections matter. The linearization sums translational and
+rotational kinetic energy of the links. The signed tendon arms set
+excursion and torque together. Two antagonistic tendons can pull only.
+The caller supplies excitation and an activation rate function, such as
+`fs_control`'s Millard activation. No allocation in a step.
+
+The seven rows of `data/anatomy/human/flexion.json` give the lengths
+(m), masses (kg), flexor and extensor arms (m), rest angles (rad), and
+finger and thumb flexion ratios, proximal to distal. The lengths and
+arms follow the index in [Pollard and Gilbert, figures 8 and
+9](https://graphics.cs.cmu.edu/nsp/papers/icra02.hands.pdf#page=7).
+Masses, joint coupling, posture, tendon compliance and pad parameters
+are assumptions. Scale lengths and arms by a positive factor and masses
+by its cube. The opposing thumb uses the first two links. This card is
+a local approximation for pressing along one normal. It does not
+identify an individual's hand or measure joint excursions under load.
+
+Use finite positive travel and mass, nonnegative clearance and preload
+and drives in [0, 1]. The caller steps the coupled state at 4 kHz and
+owns cancellation. `PaddedLever` uses the common `pulp::Relaxing` force
+and an explicit Euler relaxation step to preserve existing timing.
+Stops arrest the slider without rebound. G1 checks torque and force
+balance on a loaded switch at half stroke. No claim of accuracy for
+large rotations or arbitrary step sizes.
+
+`flexion::Opening` tracks the reach, half gap, half width and centre
+of an opening in metres, with a per-axis travel interval, speed and
+speed increment per control tick. Start inside the bounds at rest.
+The motion is kinematic. The same constraints apply to a lip opening,
+a gripper or a variable aperture. The caller supplies the sampling rate.
+
 ## Airway and oral contact
 
 `airway::Thorax` splits the measured or computed flow at a mouthpiece
@@ -92,5 +128,5 @@ compliance at small strain, monotone pressure and the refusal at full
 thickness. G1 checks the four reproductions and the convergence order of
 the three discrete updates. G3 checks, on a flat plate and with no music,
 that a load cycle dissipates only through the relaxing part and that a
-constant load creeps to the relaxed depth. No callers use the module yet:
-each instrument moves its pad onto it with an A/B on the same inputs.
+constant load creeps to the relaxed depth. The spring-return control in
+`flexion` uses this force. Other callers adopt it after replay checks.

@@ -1,115 +1,33 @@
 //! Reduced digit on a spring-loaded touchpiece. SI units. No score,
 //! pitches, microphone, or acoustic feedback enter this controller.
+use fs_biomech::flexion::{Opening, Press, TravelLimits};
 use fs_control::actuators::muscle::MuscleDynParams;
-#[path = "../../crates/fs-jet-column-live/src/actuation.rs"]
-pub mod actuation;
-use actuation::{LeverState, PaddedLever, Tendon, TravelLimits};
 
 const DT: f64 = 0.00025;
 const THROW: f64 = 0.003;
 const GAP: f64 = 0.0003;
 
-#[derive(Clone, Copy)]
-struct Digit {
-    // Normal displacement is J q for concerted flexion q (rad).
-    lever: PaddedLever,
-    state: LeverState,
-    flexor: Tendon,
-    extensor: Tendon,
-    recruitment: f64,
-    flex: f64,
-    extend: f64,
+fn digit(i: usize) -> Press {
+    let (scale, _, preload) = ACTION[i];
+    Press::new(scale, i == 1 || i == 9, preload, GAP, THROW, 0.004)
 }
 
-impl Digit {
-    fn new(scale: f64, thumb: bool, recruitment: f64, spring: f64) -> Self {
-        // Linearise about a curved hand. Project the three hinges onto
-        // one flexion synergy. The thumb has two moving links here.
-        // Pollard & Gilbert, figs 8–9, index geometry and FDP/EDC arms.
-        let ratio = if thumb {
-            [1., 0.6, 0.]
+fn stroke(d: &mut Press, i: usize, down: bool) {
+    let muscle = MuscleDynParams {
+        tau_act_s: ACTION[i].1,
+        tau_deact_s: 0.016,
+        ..MuscleDynParams::default()
+    };
+    for _ in 0..4 {
+        // Antagonist recruitment unloads the fingertip on release.
+        let drive = if down {
+            [0.35, 0.]
         } else {
-            [1., 0.55, 0.35]
+            [0., (d.flex * 3.).min(1.)]
         };
-        let mut jacobian = 0.;
-        let mut inertia = 0.;
-        let mut flexor = 0.;
-        let mut extensor = 0.;
-        let mut angle = 0.;
-        let mut rate = 0.;
-        let (mut x, mut y) = (0., 0.);
-        for i in 0..if thumb { 2 } else { 3 } {
-            let link = scale * [0.047, 0.0257, 0.0224][i];
-            let mass = scale.powi(3) * [0.015, 0.007, 0.005][i];
-            angle += [0.16_f64, 0.46, 0.3][i];
-            rate += ratio[i];
-            let dx = link * rate * angle.cos();
-            let dy = link * rate * angle.sin();
-            // Segment COM motion plus rotation about its own centroid.
-            inertia += mass
-                * ((x + dx / 2.).powi(2) + (y + dy / 2.).powi(2) + (link * rate).powi(2) / 12.);
-            x += dx;
-            y += dy;
-            jacobian += dx;
-            flexor += scale * ratio[i] * [0.0111, 0.0079, 0.0041][i];
-            extensor += scale * ratio[i] * [0.0086, 0.0026, 0.0019][i];
-        }
-        let excursion = if thumb { 0.0039 } else { 0.0032 };
-        Self {
-            lever: PaddedLever {
-                inertia_kg_m2: inertia,
-                jacobian_m_rad: jacobian,
-                gap_m: GAP,
-                travel_m: THROW,
-                slider_kg: 0.004,
-                preload_n: spring,
-                spring_rise_fraction: 0.5,
-                drag_n_s_m: 0.22,
-                relaxation_s: 0.006,
-                relaxed_n_m: 220.,
-                transient_n_m: 420.,
-                cubic_n_m3: 1.2e8,
-            },
-            state: LeverState::default(),
-            flexor: Tendon {
-                arm_m: flexor,
-                stiffness_n_m: 24000.,
-                prestretch_m: 0.0001,
-                excursion_m: excursion,
-            },
-            extensor: Tendon {
-                arm_m: -extensor,
-                stiffness_n_m: 18000.,
-                prestretch_m: 0.00018,
-                excursion_m: 0.0035,
-            },
-            recruitment,
-            flex: 0.,
-            extend: 0.,
-        }
-    }
-
-    fn advance(&mut self, down: bool) {
-        let muscle = MuscleDynParams {
-            tau_act_s: self.recruitment,
-            tau_deact_s: 0.016,
-            ..MuscleDynParams::default()
-        };
-        for _ in 0..4 {
-            // Antagonist recruitment unloads the fingertip on release.
-            // The two series tendons can pull but cannot push.
-            let flex = if down { 0.35 } else { 0. };
-            let extend = if down { 0. } else { (self.flex * 3.).min(1.) };
-            self.flex += DT * muscle.activation_rate(flex, self.flex);
-            self.extend += DT * muscle.activation_rate(extend, self.extend);
-            let q = self.state.angle_rad;
-            let ligament = q * (0.12 + 15. * q * q);
-            let torque = self.flexor.torque_nm(q, self.flex)
-                + self.extensor.torque_nm(q, self.extend)
-                - ligament
-                - 4.5 * self.lever.jacobian_m_rad.powi(2) * self.state.speed_rad_s;
-            self.lever.advance(&mut self.state, torque, DT);
-        }
+        d.advance(drive, DT, |target, level| {
+            muscle.activation_rate(target, level)
+        });
     }
 }
 
@@ -133,34 +51,21 @@ const ACTION: [(f64, f64, f64); 10] = [
 // Axial reach, half-height, half-width and centre. A player can
 // anticipate a smooth trajectory. Limit the corrective impulse and
 // velocity at each 1 ms knot, including braking before a reversal.
-struct Lips {
-    position: [f64; 4],
-    velocity: [f64; 4],
-}
-
-impl Lips {
-    fn track(&mut self, u: &mut [f64; 21]) {
-        for j in 0..4 {
-            let scale = [1., 0.5, 0.5, 1.][j];
-            let speed: f64 = [0.32, 0.065, 0.20, 0.075][j];
-            let dv = [0.060, 0.012, 0.038, 0.015][j];
-            let x = &mut self.position[j];
-            let v = &mut self.velocity[j];
-            TravelLimits {
-                lower_m: [0.001, 0.0001, 0.0005, -0.0008][j],
-                upper_m: [0.009874, 0.0018, 0.008, 0.001][j],
-                speed_m_s: speed,
-                speed_increment_m_s: dv,
-            }
-            .track(x, v, scale * u[1 + j], 1000.);
-            u[j + 1] = *x / scale;
-        }
-    }
+fn shape(lips: &mut Opening, u: &mut [f64; 21]) {
+    let bounds = std::array::from_fn(|j| TravelLimits {
+        lower_m: [0.001, 0.0001, 0.0005, -0.0008][j],
+        upper_m: [0.009874, 0.0018, 0.008, 0.001][j],
+        speed_m_s: [0.32, 0.065, 0.20, 0.075][j],
+        speed_increment_m_s: [0.060, 0.012, 0.038, 0.015][j],
+    });
+    lips.track([u[1], 0.5 * u[2], 0.5 * u[3], u[4]], &bounds, 1000.);
+    let [reach, h, w, offset] = lips.position;
+    u[1..5].copy_from_slice(&[reach, 2. * h, 2. * w, offset]);
 }
 
 pub struct Player {
-    digits: [Digit; 10],
-    lips: Lips,
+    digits: [Press; 10],
+    lips: Opening,
 }
 
 pub fn commands(u: &[f64; 21]) -> [bool; 10] {
@@ -195,16 +100,15 @@ impl Player {
         // Prepare the initial pose before the clock starts.
         let down = commands(u);
         let digits = std::array::from_fn(|i| {
-            let (scale, tau, preload) = ACTION[i];
-            let mut d = Digit::new(scale, i == 1 || i == 9, tau, preload);
+            let mut d = digit(i);
             for _ in 0..300 {
-                d.advance(down[i]);
+                stroke(&mut d, i, down[i]);
             }
             d
         });
         Self {
             digits,
-            lips: Lips {
+            lips: Opening {
                 position: [u[1], 0.5 * u[2], 0.5 * u[3], u[4]],
                 velocity: [0.; 4],
             },
@@ -212,11 +116,11 @@ impl Player {
     }
 
     pub fn step(&mut self, u: &mut [f64; 21], down: [bool; 10]) -> bool {
-        self.lips.track(u);
+        shape(&mut self.lips, u);
         let mut motion = false;
         let mut keys = [0.; 10];
         for (i, d) in self.digits.iter_mut().enumerate() {
-            d.advance(down[i]);
+            stroke(d, i, down[i]);
             keys[i] = d.state.slider_m / THROW;
             motion |= keys[i] != f64::from(down[i]);
         }
@@ -266,26 +170,26 @@ mod tests {
 
     #[test]
     fn g3_tendon_and_spring_change_the_stroke() {
-        let (scale, tau, preload) = ACTION[0];
-        let mut normal = Digit::new(scale, false, tau, preload);
+        let preload = ACTION[0].2;
+        let mut normal = digit(0);
         let mut stiff = normal;
         stiff.lever.preload_n *= 3.;
         let mut unloaded = normal;
         unloaded.flexor.arm_m = 0.;
         for _ in 0..16 {
-            normal.advance(true);
-            stiff.advance(true);
-            unloaded.advance(true);
+            stroke(&mut normal, 0, true);
+            stroke(&mut stiff, 0, true);
+            stroke(&mut unloaded, 0, true);
         }
         assert!(normal.state.slider_m > stiff.state.slider_m && stiff.state.slider_m > 0.);
         assert_eq!(unloaded.state.slider_m, 0.);
         for _ in 0..150 {
-            normal.advance(true);
+            stroke(&mut normal, 0, true);
         }
         assert_eq!(normal.state.slider_m, THROW);
         assert!(normal.state.relaxation_m > 0. && normal.state.contact_n > 1.5 * preload);
         for _ in 0..150 {
-            normal.advance(false);
+            stroke(&mut normal, 0, false);
         }
         assert_eq!(normal.state.contact_n, 0.);
         assert_eq!(normal.state.slider_m, 0.);
@@ -293,7 +197,7 @@ mod tests {
 
     #[test]
     fn g0_lips_brake_through_a_reversal_and_stop_at_the_edge() {
-        let mut lips = Lips {
+        let mut lips = Opening {
             position: [0.006, 0.0005, 0.002, 0.],
             velocity: [0.; 4],
         };
@@ -301,7 +205,7 @@ mod tests {
             let mut u = [0.; 21];
             u[1..5].copy_from_slice(&[if t < 6 { 0.001 } else { 0.012 }, 0.001, 0.004, 0.]);
             let before = lips.velocity[0];
-            lips.track(&mut u);
+            shape(&mut lips, &mut u);
             assert!((lips.velocity[0] - before).abs() <= 0.060001);
             assert!(lips.velocity[0].abs() <= 0.32);
             assert!((0.001..=0.009874000001).contains(&u[1]));

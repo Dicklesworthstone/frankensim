@@ -59,7 +59,9 @@ finger, then right index through little finger) at that knot. The audio
 interpolates between knots, so the most recent forces can lead the
 acoustic probes by up to 1 ms. A silent player can still hold a fingering.
 
-Muscle activation loads opposing elastic tendons. The coupled joint
+The body mechanics come from `fs_biomech::flexion`. The original
+`actuation` types remain available as re-exports. Muscle activation
+loads opposing elastic tendons. The coupled joint
 angles give each digit one flexion coordinate. Compressed fingertip
 tissue loads a spring-return key with inelastic stops. A slide or a
 reversed gesture retains velocities, activation and tissue deformation.
@@ -77,8 +79,10 @@ for the final key stroke. A second tap before the tongue opens
 continues the same attack. The lips stay forward while the new mode
 builds. These are playing choices.
 Vertical drags move the breath relative to the slider.
-An optional MIDI input uses absolute pitches 62–86, with velocity,
-CC2 or CC11 scaling breath across the same range as the slider.
+MIDI inputs select fingerings 62–86. Velocity, breath, expression and
+pressure set the player's support. Breath can taper down to zero.
+Pitch bend and MPE slide change lip reach and aim. The full uncalibrated
+mapping is in `data/instruments/phrases/flute-allemande.md`.
 Release waits at least 96 ms on very short taps, counted after
 the preparation on these bass attacks. A new note can interrupt
 immediately. Losing window focus releases held notes. Repeats of

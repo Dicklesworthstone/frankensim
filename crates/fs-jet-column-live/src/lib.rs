@@ -3,9 +3,9 @@
 //! fixes the vent count, acquisition geometry and digit-to-valve linkage.
 use std::cell::RefCell;
 
+pub mod actuation;
 #[path = "../../../tools/player/touch.rs"]
 mod touch;
-pub use touch::actuation;
 
 // The borrowed turbulence module imports fs_rand::{StreamKey, Stream}.
 // Select fs-rand's fast Gaussian explicitly for interactive builds only.
