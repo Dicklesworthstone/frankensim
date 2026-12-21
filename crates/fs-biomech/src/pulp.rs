@@ -226,17 +226,30 @@ impl Relaxing {
     /// The depth at which the fully relaxed pad (memory equal to depth)
     /// carries a force, without the rate term.
     pub fn relaxed_depth(&self, force_n: f64) -> f64 {
-        if force_n <= 0. {
-            return 0.;
-        }
         let mut hi = force_n / self.relaxed.max(f64::MIN_POSITIVE);
         if self.limit_m.is_finite() {
             hi = hi.min(self.limit_m);
         }
+        self.indentation(force_n, None, hi, 200)
+    }
+
+    /// Invert the monotone contact law at zero speed within a known
+    /// depth budget. Use a fixed memory for fast loading and the fully
+    /// relaxed branch when none is supplied. Saturate at the depth limit.
+    pub(crate) fn indentation(
+        &self,
+        force_n: f64,
+        memory_m: Option<f64>,
+        mut hi: f64,
+        steps: usize,
+    ) -> f64 {
+        if force_n <= 0. {
+            return 0.;
+        }
         let mut lo = 0.;
-        for _ in 0..200 {
+        for _ in 0..steps {
             let mid = 0.5 * (lo + hi);
-            if self.force(mid, mid, 0.) < force_n {
+            if self.force(mid, memory_m.unwrap_or(mid), 0.) < force_n {
                 lo = mid;
             } else {
                 hi = mid;

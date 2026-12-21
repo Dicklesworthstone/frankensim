@@ -103,6 +103,11 @@ The base posture and both supported spans belong to the caller.
 three link inertias, ligament restraint and four tensile paths onto
 the contact normal at that posture. `Motion::millisecond` advances
 four 250 µs steps, preserving muscle activation and relaxing pulp.
+The pad carries the `pulp::Relaxing` memory. Advance it exponentially
+at the mean indentation of each step. Opposition uses the same law
+at the depth recovered for the current load and memory. The study
+values in `data/anatomy/human/pressing_tissue.rs` specify both the
+relaxing pad and the separate short-contact series reduction.
 Supply a nonnegative force goal in N. The contact solve returns
 actual load and travel. For an opposing thumb, `support` takes a
 known reaction and recovers indentation and tension quasistatically.
@@ -114,6 +119,14 @@ properties and planar joint coupling do not certify whole-hand reach.
 G1 resolves an offset cord's supporting forces independently at four
 deflections. G3 compares a loaded grasp with a fresh one and checks
 separation. Fixed-order scalar replay is checked on the same target.
+
+`press::grasp::Handle` sums the four pad moments about an opposed
+support. Signed arms are metres. The optional recruitment rule takes
+nonnegative preload forces and a positive saturation moment in N m.
+An unloaded handle still advances each finger. A positive distance to
+the work surface converts the sum of contact and weight moments into
+a unilateral load, assuming negligible handle angular acceleration.
+G1 checks the edge load of a scraper, its thumb reaction and lift-off.
 
 For a shorter control step, `press::Flexor` advances one tensile path,
 coupled joint rotations, skin and finite-depth pulp against parallel

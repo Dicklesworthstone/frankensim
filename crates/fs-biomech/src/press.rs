@@ -5,7 +5,10 @@
 
 use std::f64::consts::PI;
 
-use crate::pulp::SeriesPad;
+use crate::pulp::{Relaxing, SeriesPad};
+
+#[path = "grasp.rs"]
+pub mod grasp;
 
 /// Index to little finger, then thumb. All columns in mm.
 ///
@@ -27,22 +30,7 @@ const fn bones(i: usize) -> [f64; 3] {
 
 pub const BONES_MM: [[f64; 3]; 4] = [bones(0), bones(1), bones(2), bones(3)];
 
-const LIGAMENT: [f64; 3] = [0.047, 0.029, 0.017]; // N m/rad
-const VISCOUS: [f64; 3] = [0.0028, 0.0014, 0.0006]; // N m s/rad
-const SERIES: [f64; 4] = [24000., 20000., 18000., 15000.]; // N/m
-const RELAX: f64 = 0.012; // s
-const COUPLING: f64 = 0.64; // DIP/PIP flexion synergy
-
-/// Short-contact reduction for a moving support. The pad stiffness and
-/// joint coupling describe the study hand in a curved pressing posture.
-pub const PAD: SeriesPad = SeriesPad {
-    skin_n_m: 6100.,
-    pulp_n_m: 1450.,
-    depth_m: 0.004,
-};
-const CURL: [f64; 3] = [1., 0.42, 0.21];
-const TENDON: f64 = 9300.;
-const REST: f64 = 0.0016;
+include!("../../../data/anatomy/human/pressing_tissue.rs");
 
 /// One flexor and a passive return, for sliding along a surface under
 /// load. The controller supplies the instantaneous contact geometry.
@@ -333,7 +321,14 @@ impl Finger {
             intrinsic,
         ];
         let excursion = moment.map(|r| (0..3).map(|j| r[j] * derivative[j]).sum::<f64>());
-        let pad = Pad::new(self.radius);
+        let scale = self.radius / INDEX_RADIUS;
+        let pad = Relaxing {
+            relaxed: INDEX_PAD.relaxed * scale,
+            transient: INDEX_PAD.transient * scale,
+            cubic: INDEX_PAD.cubic / scale,
+            limit_m: INDEX_PAD.limit_m * scale,
+            ..INDEX_PAD
+        };
         Some(Mechanics {
             mass,
             dissipation,
@@ -342,49 +337,6 @@ impl Finger {
             excursion,
             pad,
         })
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Pad {
-    height: f64,
-    fat: f64,
-    skin: f64,
-}
-
-impl Pad {
-    // Assumed lumped parameters, not a subject-specific indentation fit.
-    // Progressive skin recruitment encloses a relaxing fat compartment.
-    fn new(radius: f64) -> Self {
-        let scale = radius / 0.0085;
-        Self {
-            height: 0.006 * scale,
-            fat: 260. * scale,
-            skin: 7.2e7 / scale,
-        }
-    }
-    fn force(self, depth: f64, memory: f64) -> f64 {
-        if depth <= 0. {
-            return 0.;
-        }
-        let fat = self.fat * (depth + 1.8 * (depth - memory));
-        let skin = self.skin * depth.powi(3) / (1. - depth / self.height).max(0.04);
-        (fat + skin).max(0.)
-    }
-    fn depth(self, force: f64, memory: Option<f64>) -> f64 {
-        if force == 0. {
-            return 0.;
-        }
-        let (mut lo, mut hi) = (0., self.height);
-        for _ in 0..22 {
-            let x = (lo + hi) / 2.;
-            if self.force(x, memory.unwrap_or(x)) < force {
-                lo = x;
-            } else {
-                hi = x;
-            }
-        }
-        (lo + hi) / 2.
     }
 }
 
@@ -426,12 +378,12 @@ impl Surface {
         (lo + hi) / 2.
     }
 
-    fn touch(self, pad: Pad, movement: f64, memory: f64) -> Touch {
+    fn touch(self, pad: Relaxing, movement: f64, memory: f64) -> Touch {
         let travel = movement - self.gap;
         if travel <= 0. {
             return Touch::default();
         }
-        let force = pad.force(travel - self.action, memory);
+        let force = pad.force(travel - self.action, memory, 0.);
         if force >= self.reaction(self.action) {
             // On a slack line both forces can be zero before seating.
             // Only travel beyond the backing compresses the pad.
@@ -446,7 +398,7 @@ impl Surface {
         let (mut lo, mut hi) = (0., travel.min(self.action));
         for _ in 0..24 {
             let x = (lo + hi) / 2.;
-            if pad.force(travel - x, memory) > self.reaction(x) {
+            if pad.force(travel - x, memory, 0.) > self.reaction(x) {
                 lo = x;
             } else {
                 hi = x;
@@ -475,7 +427,7 @@ pub struct Mechanics {
     elastic: f64,
     collagen: f64,
     excursion: [f64; 4],
-    pad: Pad,
+    pad: Relaxing,
 }
 
 impl Mechanics {
@@ -490,7 +442,8 @@ impl Mechanics {
         if goal <= 0. {
             return [0.; 4];
         }
-        let position = surface.gap + surface.travel(goal) + self.pad.depth(goal, None);
+        let depth = self.pad.indentation(goal, None, self.pad.limit_m, 22);
+        let position = surface.gap + surface.travel(goal) + depth;
         let needed = self.restraint(position) + goal;
         let norm: f64 = self.excursion.map(|r| r.max(0.).powi(2)).iter().sum();
         assert!(norm > 0.);
@@ -530,10 +483,11 @@ impl Motion {
     /// tensile effort. Keep the pulp relaxation across changes of load.
     /// This is a force balance, not a second prescribed grip force.
     pub fn support(&mut self, system: Mechanics, force: f64, dt: f64) -> Touch {
-        let depth = system.pad.depth(force, Some(self.memory));
+        let pad = system.pad;
+        let depth = pad.indentation(force, Some(self.memory), pad.limit_m, 22);
         self.speed = (depth - self.y) / dt;
         self.y = depth;
-        self.memory += (depth - self.memory) * dt / (RELAX + dt / 2.);
+        self.memory = pad.relax(self.memory, depth, dt);
         let effort = force + system.restraint(depth);
         let flex = system.excursion.map(|r| r.max(0.));
         let norm: f64 = flex.iter().map(|r| r * r).sum();
@@ -583,7 +537,8 @@ impl Motion {
             self.drive[j] += (input - self.drive[j]) * dt / (tau + dt / 2.);
         }
         let touch = surface.touch(system.pad, self.y, self.memory);
-        self.memory += (0.5 * (before.depth + touch.depth) - self.memory) * dt / (RELAX + dt / 2.);
+        let mean_depth = 0.5 * (before.depth + touch.depth);
+        self.memory = system.pad.relax(self.memory, mean_depth, dt);
         let after = surface.touch(system.pad, self.y, self.memory);
         self.push(system, after, dt / 2.);
         after

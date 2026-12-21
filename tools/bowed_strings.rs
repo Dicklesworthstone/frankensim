@@ -20,6 +20,7 @@ fs-math = { path = "../crates/fs-math" }
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
 pub mod causal_transit;
 pub use fs_biomech::press as finger_contact;
+use fs_biomech::press::grasp::Handle;
 #[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
 pub mod guide_span;
 #[path = "../crates/fs-vfit/src/impedance.rs"]
@@ -1345,7 +1346,7 @@ const EFFORT: [f64; 5] = [1., 1.125, 0.875, 1.25, 0.75];
 // per millisecond. The pad and tendon states belong to the player, not
 // to any one effort. The input carries no predicted contact forces.
 struct Grasp {
-    digits: Vec<(finger_contact::Mechanics, f64)>,
+    handle: Handle,
     frames: Vec<[f64; 26]>,
 }
 
@@ -1400,25 +1401,17 @@ impl Grasp {
         if file.read(&mut [0])? != 0 {
             return Err(io::Error::other("excess grip commands"));
         }
-        Ok(Self { digits, frames })
+        Ok(Self {
+            handle: Handle(digits.try_into().unwrap_or_else(|_| unreachable!())),
+            frames,
+        })
     }
 
     fn advance(&self, hand: &mut [finger_contact::Motion; 4], t: usize, choice: usize) -> [f64; 4] {
-        let surface = finger_contact::Surface {
-            gap: 0.,
-            action: 0.,
-            tension: 0.,
-            left: 1.,
-            right: 1.,
-        };
         let frame = &self.frames[t];
-        let mut torque = 0.;
-        for (j, &(system, arm)) in self.digits.iter().enumerate() {
-            let goal = frame[6 + 4 * choice + j];
-            torque += hand[j].millisecond(system, surface, goal).force * arm;
-        }
         // Even in flight advance all four fingers, but exert no load.
-        let normal = (torque + frame[0]).max(0.) / if frame[1] > 0. { frame[1] } else { 1. };
+        let goals = std::array::from_fn(|j| frame[6 + 4 * choice + j]);
+        let normal = self.handle.advance(hand, goals).load(frame[0], frame[1]);
         std::array::from_fn(|k| normal * frame[2 + k])
     }
 }
@@ -2042,7 +2035,7 @@ mod tests {
         let mut draw = [0.; 26];
         draw[1..4].copy_from_slice(&[0.25, 0.75, 0.25]);
         let grasp = Grasp {
-            digits: vec![(finger.mechanics(0.055, 0.012).unwrap(), 0.04); 4],
+            handle: Handle([(finger.mechanics(0.055, 0.012).unwrap(), 0.04); 4]),
             frames: vec![lift, draw],
         };
         let mut held = Default::default();
