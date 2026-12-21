@@ -14,34 +14,12 @@ pub use hertz_sphere::EXPONENT as HERTZ_ALPHA;
 /// planar triangle mesh. The weights integrate constants and affine fields
 /// exactly. Delayed acoustic kernels still require spatial refinement.
 pub fn nodal_areas(nodes_m: &[[f64; 2]], triangles: &[[u32; 3]]) -> Result<Vec<f64>, Refusal> {
-    let mut areas = vec![0.0; nodes_m.len()];
-    for triangle in triangles {
-        let indices = triangle.map(|i| i as usize);
-        if indices.iter().any(|&i| i >= nodes_m.len()) {
-            return Err(Refusal::new(
-                "geometry_refused",
-                "facet refers to a missing node",
-            ));
-        }
-        let [a, b, c] = indices.map(|i| nodes_m[i]);
-        let area = 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]));
-        if !area.is_finite() || area <= 0.0 {
-            return Err(Refusal::new(
-                "geometry_refused",
-                "need finite counter-clockwise facets",
-            ));
-        }
-        for i in indices {
-            areas[i] += area / 3.0;
-        }
+    fs_plate::PlateMesh {
+        nodes: nodes_m.iter().map(|&[x, y]| (x, y)).collect(),
+        tris: triangles.iter().map(|t| t.map(|i| i as usize)).collect(),
     }
-    if areas.is_empty() || areas.iter().any(|a| !a.is_finite() || *a <= 0.0) {
-        return Err(Refusal::new(
-            "geometry_refused",
-            "each node must cover a positive finite area",
-        ));
-    }
-    Ok(areas)
+    .nodal_areas_m2()
+    .map_err(|e| Refusal::new("geometry_refused", e.to_string()))
 }
 
 /// Outward normal velocity map on a plane in the local receiver frame.

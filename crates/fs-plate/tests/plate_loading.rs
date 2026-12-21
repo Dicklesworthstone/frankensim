@@ -45,6 +45,31 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 #[test]
+fn g1_uniform_pressure_work_is_the_affine_piston_swept_volume() {
+    let mut panel = mesh();
+    let areas = panel.nodal_areas_m2().unwrap();
+    let speed = |i: usize| {
+        let (x, y) = panel.nodes[i];
+        0.2 + 0.3 * x - 0.6 * y
+    };
+    // Area times velocity at the centroid of a 2 by 3 m rectangle.
+    let flow = panel.integrate_p1(speed).unwrap();
+    close(flow, 6. * (0.2 + 0.3 * 2. - 0.6 * 0.5));
+    let pressure_pa = 230.;
+    let power: f64 = areas
+        .iter()
+        .enumerate()
+        .map(|(i, a)| pressure_pa * a * speed(i))
+        .sum();
+    close(power, pressure_pa * flow);
+    assert!(panel.integrate_p1(|_| f64::NAN).is_err());
+    panel.tris[1].swap(0, 1);
+    assert!(panel.nodal_areas_m2().is_err());
+    panel.tris[1] = [0, 2, 4];
+    assert!(panel.nodal_areas_m2().is_err());
+}
+
+#[test]
 fn rigid_translation_and_rotation_reconstruct_physical_motion() {
     let mesh = mesh();
     let model = model(&mesh, &[]);

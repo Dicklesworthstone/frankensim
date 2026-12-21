@@ -192,13 +192,14 @@ impl Instrument {
         }
         let nodes: Vec<[f64; 2]> = batter.film.mesh.nodes.iter().map(|&(x, y)| [x, y]).collect();
         let tris: Vec<[u32; 3]> = batter.film.mesh.tris.iter().map(|t| t.map(|i| i as u32)).collect();
-        if resonant.film.mesh.nodes.len() != nodes.len() || resonant.film.mesh.tris.len() != tris.len() {
+        if resonant.film.mesh.nodes != batter.film.mesh.nodes || resonant.film.mesh.tris != batter.film.mesh.tris {
             return Err(Refusal::new("geometry_refused", "the two heads did not produce the same geometric mesh"));
         }
-        let nodal_area_m2 = crate::surface::nodal_areas(&nodes, &tris)?;
+        let nodal_area_m2 = batter.film.mesh.nodal_areas_m2()
+            .map_err(|e| Refusal::new("geometry_refused", e.to_string()))?;
         let stick = params.striker.resolve()?;
         let heads = [batter, resonant];
-        let coupled_frequencies_hz = coupled_frequencies(&params, &heads);
+        let coupled_frequencies_hz = coupled_frequencies(&params, &heads)?;
         Ok(Self { params, heads, nodes, tris, nodal_area_m2, stick, coupled_frequencies_hz })
     }
 
@@ -207,9 +208,11 @@ impl Instrument {
     /// The eigen-solve is reused; the coupled diagnostic is recomputed.
     pub(crate) fn retarget(&mut self, params: DiaphragmParams) -> Result<(), Refusal> {
         debug_assert!(params.same_structure(&self.params));
-        self.stick = params.striker.resolve()?;
+        let stick = params.striker.resolve()?;
+        let frequencies = coupled_frequencies(&params, &self.heads)?;
+        self.stick = stick;
         self.params = params;
-        self.coupled_frequencies_hz = coupled_frequencies(&self.params, &self.heads);
+        self.coupled_frequencies_hz = frequencies;
         Ok(())
     }
 
@@ -223,9 +226,7 @@ impl Instrument {
     /// resonant): + batter, - resonant, both coordinates positive downward.
     #[must_use]
     pub fn compression_areas(&self) -> Vec<f64> {
-        let mut out = self.heads[0].areas.clone();
-        out.extend(self.heads[1].areas.iter().map(|a| -a));
-        out
+        compression_areas(&self.heads)
     }
 
     /// Batter-head modal participation at an explicit XY station [1/sqrt(kg)].
@@ -239,14 +240,17 @@ impl Instrument {
             return Err(Refusal::new("strike_outside_head", "strike position must be finite metres"));
         }
         let head = &self.heads[0];
-        let row = fs_couple::render::plate::impact::linear::wire::film_shapes(&head.film, &head.modes, &[position_m])
+        let (tri, weights) = head.film.locate_barycentric(position_m[0], position_m[1])
             .map_err(|_| Refusal::new(
                 "strike_outside_head",
                 format!("strike position ({}, {}) m lies outside the meshed batter head (clear radius {} m, {}-gon)",
                     position_m[0], position_m[1], self.params.radius_m, self.params.azimuths),
-            ))?
-            .remove(0);
-        if row.iter().all(|b| *b == 0.0) {
+            ))?;
+        let count = head.mode_count();
+        let row: Vec<f64> = (0..count).map(|k| {
+            tri.iter().zip(weights).map(|(&node, w)| w * head.node_shapes[node * count + k]).sum()
+        }).collect();
+        if row.iter().any(|b| !b.is_finite()) || row.iter().all(|b| *b == 0.0) {
             return Err(Refusal::new(
                 "strike_outside_head",
                 "strike station has no retained head participation; rim strikes are not modelled",
@@ -256,22 +260,22 @@ impl Instrument {
     }
 }
 
-/// Diagnostic only: what the two heads plus the sealed-air spring ring at for
-/// vanishing amplitude and no stick. The time stepper never reads these.
-fn coupled_frequencies(params: &DiaphragmParams, heads: &[Head; 2]) -> Vec<f64> {
-    let n = heads[0].mode_count() + heads[1].mode_count();
+fn compression_areas(heads: &[Head; 2]) -> Vec<f64> {
     let mut areas = heads[0].areas.clone();
     areas.extend(heads[1].areas.iter().map(|a| -a));
+    areas
+}
+
+/// Diagnostic only. Use the same signed volume port as the mechanical solve.
+fn coupled_frequencies(params: &DiaphragmParams, heads: &[Head; 2]) -> Result<Vec<f64>, Refusal> {
     let omegas: Vec<f64> = heads[0].omegas.iter().chain(&heads[1].omegas).copied().collect();
     let k = params.bulk_modulus_pa() / params.volume_m3();
-    let mut matrix = vec![0.0; n * n];
-    for i in 0..n {
-        for j in 0..n {
-            matrix[i * n + j] = k * areas[i] * areas[j] + if i == j { omegas[i] * omegas[i] } else { 0.0 };
-        }
+    let modes = fs_modal::small_dense::shared_spring(&omegas, &compression_areas(heads), k)
+        .map_err(|e| Refusal::new("eigen_refused", e))?;
+    // The general spring admits rigid translations. Both of these films
+    // have fixed rims and a strictly positive free spectrum.
+    if modes.iter().any(|m| !m.omega2.is_finite() || m.omega2 <= 0.) {
+        return Err(Refusal::new("eigen_refused", "unresolved positive coupled frequency"));
     }
-    let (values, _) = fs_la::eigen::jacobi_eigh(&matrix, n);
-    let mut out: Vec<f64> = values.iter().map(|l| l.max(0.0).sqrt() / core::f64::consts::TAU).collect();
-    out.sort_by(f64::total_cmp);
-    out
+    Ok(modes.iter().map(|m| m.omega2.sqrt() / core::f64::consts::TAU).collect())
 }

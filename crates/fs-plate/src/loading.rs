@@ -14,7 +14,75 @@
 //! the undeformed xy plane, with zero prescribed motion at eliminated DOFs.
 //! This module does not differentiate the moving path or model contact.
 
-use crate::{PlateMesh, PlateModel};
+use crate::{PlateError, PlateMesh, PlateModel};
+
+impl PlateMesh {
+    // One quadrature rule for pressure loads and swept volumes. Retain
+    // element order when evaluating a field directly, even on shared nodes.
+    fn visit_p1_areas(&self, mut add: impl FnMut(usize, f64)) -> Result<(), PlateError> {
+        if self.tris.is_empty() {
+            return Err(PlateError::BadSection {
+                what: "empty integration surface",
+            });
+        }
+        for (element, &tri) in self.tris.iter().enumerate() {
+            let node = |i| {
+                self.nodes.get(i).copied().ok_or(PlateError::BadBoundary {
+                    node: i,
+                    node_count: self.nodes.len(),
+                })
+            };
+            let (x, y) = node(tri[0])?;
+            let (u, v) = node(tri[1])?;
+            let (s, t) = node(tri[2])?;
+            let twice_area = (u - x) * (t - y) - (s - x) * (v - y);
+            let weight = 0.5 * twice_area / 3.0;
+            if !weight.is_finite() || weight <= 0.0 {
+                return Err(PlateError::DegenerateElement {
+                    element,
+                    twice_area,
+                });
+            }
+            for i in tri {
+                add(i, weight);
+            }
+        }
+        Ok(())
+    }
+
+    /// Tributary areas [m²] for a uniform pressure load on a P1 surface.
+    /// The dual dot product with normal velocity gives volume flux [m³/s].
+    ///
+    /// # Errors
+    /// Rejects missing, unreferenced or nonfinite nodes, inverted or
+    /// degenerate triangles and unrepresentable sums.
+    pub fn nodal_areas_m2(&self) -> Result<Vec<f64>, PlateError> {
+        let mut areas = vec![0.; self.nodes.len()];
+        self.visit_p1_areas(|node, area| areas[node] += area)?;
+        if areas.iter().any(|&a| !a.is_finite() || a <= 0.) {
+            return Err(PlateError::BadSection {
+                what: "need a finite positive area at every node",
+            });
+        }
+        Ok(areas)
+    }
+
+    /// Surface integral of a nodal P1 field in mesh order. The field
+    /// may read reduced coordinates and return zero for fixed nodes.
+    /// Multiplying a displacement by these weights gives swept volume.
+    ///
+    /// # Errors
+    /// Rejects missing nodes, nonpositive facets or nonfinite results.
+    pub fn integrate_p1(&self, field: impl Fn(usize) -> f64) -> Result<f64, PlateError> {
+        let mut sum = 0.0;
+        self.visit_p1_areas(|node, area| sum += area * field(node))?;
+        sum.is_finite()
+            .then_some(sum)
+            .ok_or(PlateError::BadSection {
+                what: "nonfinite surface integral",
+            })
+    }
+}
 
 /// Admission bounds, checked before scanning mesh geometry or the DOF map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

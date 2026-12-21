@@ -111,14 +111,7 @@ impl TensionedDisk {
         if mode.len()!=self.model.free || mode.iter().any(|v|!v.is_finite()) {
             return Err(PlateError::BadSection{what:"disk mode does not match its finite pencil"});
         }
-        let mut integral=0.0;
-        for tri in &self.mesh.tris {
-            let (x0,y0)=self.mesh.nodes[tri[0]];let (x1,y1)=self.mesh.nodes[tri[1]];let (x2,y2)=self.mesh.nodes[tri[2]];
-            let area=0.5*((x1-x0)*(y2-y0)-(x2-x0)*(y1-y0));
-            for &node in tri {integral+=area/3.0*self.model.dof_map[3*node].map_or(0.0,|i|mode[i]);}
-        }
-        if !integral.is_finite() {return Err(PlateError::BadSection{what:"disk modal area overflow"});}
-        Ok(integral)
+        self.mesh.integrate_p1(|node| self.model.dof_map[3*node].map_or(0.0,|i|mode[i]))
     }
 
     /// Locate `(x_m, y_m)` in the meshed disk by exact P1 barycentric coordinates (no snapping).

@@ -1,5 +1,14 @@
 # CONTRACT: fs-plate
 
+## Pressure and volume transfer on a flat surface
+
+`PlateMesh::nodal_areas_m2` and `PlateMesh::integrate_p1` share the
+positive one-third facet weights. The first lumps a uniform pressure load
+at nodes. The second integrates a scalar field in face order, including
+the volume displaced by a reduced mode. Their work agrees up to summation
+roundoff. G1 checks the flow and power of an affine piston. Geometric
+overlap and curved patches are outside this planar quadrature rule.
+
 ## Flat membrane statics
 
 `shell::plane::PreparedMembrane` factors a counterclockwise `PlateMesh`

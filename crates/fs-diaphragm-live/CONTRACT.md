@@ -7,8 +7,11 @@ or supply a cell description to `LiveDiaphragms::from_params`.
 
 ## State and inputs
 
-- `surface::nodal_areas` integrates affine fields on counter-clockwise planar
-  triangles. `radiation_samples` maps a node-major basis to signed normal
+- `fs_plate::PlateMesh` integrates the signed swept volumes and supplies
+  nodal areas on counter-clockwise planar triangles. `surface::nodal_areas`
+  accepts the browser array layout. The two heads must have identical
+  meshes. Point strikes use the disk's barycentric trace of the same stored
+  basis that drives the view. `radiation_samples` maps it to signed normal
   velocity and area at each moving node. `BaffledPressure` observes that
   surface at the declared receiver. Both clocks are integer multiples of
   48 kHz. The audio boundary only scales the two pressures by a declared
@@ -22,6 +25,10 @@ or supply a cell description to `LiveDiaphragms::from_params`.
   density, pivot and contact station set inertia. Radius and reduced modulus
   set tip stiffness. A finite positive gap sets free flight. The flat browser
   profile accepts 2 to 32 (station, radius) pairs in metres.
+- `fs_modal::small_dense::shared_spring` uses the same signed volume change
+  as the force calculation and the gas stiffness in Pa/m³. It reports
+  small-signal frequencies only. A nonpositive or unresolved spectrum
+  refuses the rebuild before the previous cell is replaced.
 - The mechanical owner retains at most 63 film coordinates. Launch and catch
   preserve film states and book input and recovered kinetic energy. A contact
   defers a further launch until separation. A refused rebuild keeps the

@@ -21,7 +21,7 @@ layer = "L6"
 fs-plate = { path = "../fs-plate" }
 fs-dcontact = { path = "../fs-dcontact" }
 fs-exec = { path = "../fs-exec" }
-fs-la = { path = "../fs-la" }
+fs-modal = { path = "../fs-modal" }
 fs-material = { path = "../fs-material" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
