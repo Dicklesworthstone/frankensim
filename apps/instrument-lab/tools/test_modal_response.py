@@ -5,8 +5,88 @@ import numpy as np
 
 import impact_response
 from baffled_radiation import BaffledSurface
+from elastic_alloy import moving_support_basis, moving_support_field, pinned_frequencies
+from elastic_attachment import offset_ports
+from elastic_section import circular_moments, rectangular_rigidity
 from modal_response import MotionSampler, ReceiverPlan, kernels, outgoing_field, port_power
+from modal_response import RelaxingModes, lumped_modes, velocity_coordinates
 from radiating_surface import integrated_flows, normal_modes, patch_fluxes, radiated_power
+
+
+class SupportedStructure(unittest.TestCase):
+    def test_g1_translating_and_rotating_machine_pad(self):
+        h = .2
+        grid = np.array([[-1, -1], [0, -1], [0, 0], [-1, 0]])
+        x, y, arm = -.05, -.15, -.4
+        port = offset_ports(grid, h, np.eye(4), [(x, y, arm)])[0]
+        # A rigid translation and known slopes. Reversing a lever reverses
+        # its moment while leaving the normal reaction intact.
+        v = 1.2 + h*(grid @ [2., -3.])
+        np.testing.assert_allclose(port @ v, [1.2 + 2*x - 3*y, 2*arm])
+        force = np.array([-11., 4.5])
+        self.assertAlmostEqual((port.T @ force) @ v, force @ (port @ v))
+        with self.assertRaises(ValueError):
+            offset_ports(grid[1:], h, np.eye(3), [(x, y, arm)])
+
+    def test_g1_inertial_projection(self):
+        # Two carts on three springs. The modes of the generalized
+        # eigenproblem have distinct effective mass in physical space.
+        mass = np.array([2., 5.])
+        stiffness = np.array([[12., -4.], [-4., 15.]])
+        eigen, shapes, _ = lumped_modes(mass, stiffness)
+        np.testing.assert_allclose(10*eigen**2 - 90*eigen + 164, 0., atol=1e-12)
+        velocity = np.array([[1., 2.], [-1., 3.], [0., 0.]])
+        v = velocity_coordinates(mass, shapes, velocity, chunk=2)
+        np.testing.assert_allclose(v @ shapes.T, velocity, atol=2e-7)
+        low, trial, error = lumped_modes(mass, stiffness, 1)
+        self.assertAlmostEqual(low[0], eigen[0])
+        self.assertLess(error[0], 1e-12)
+        self.assertLess((velocity_coordinates(mass, trial, velocity)**2).sum(), (v*v).sum())
+        with self.assertRaises(ValueError):
+            lumped_modes(mass, np.zeros((2, 2)))
+
+    def test_g1_duct_end_piston(self):
+        # Lumped mass on a spring with a local relaxing fluid load. Verify
+        # the driving impedance in physical units and the pressure phase
+        # on opposite sides using the single-cell Rayleigh integral.
+        m, k, damping, h, rho, c, d = .32, 9300., .55, .12, 1.24, 341., 1.3
+        shape = 1/np.sqrt(m)
+        surface = BaffledSurface(np.array([[0., 0., 4., h*h, shape]]),
+                                 rho, c, 48000, centre=[0., 0., 4.])
+        modes = RelaxingModes(np.array([k/m]), np.array([damping/m]), *surface.cell_load(h))
+        receivers = [surface.harmonic_receiver([0., 0., 4.+z]) for z in (d, -d)]
+        w = np.array([20., np.sqrt(k/m), 200., 1200., 8500.])
+        args = (w, np.array([[[shape]]]), np.zeros(len(w), int), receivers)
+        mobility, pressure = modes.driving_points(*args, retained=0, tile=2)
+        s = 1j*w
+        resistance = rho*c*h*h*s/(np.sqrt(2*np.pi)*c/h+s)
+        z = m*s+damping+resistance+k/s
+        expected = rho*h*h*s*np.exp(-s*d/c)/(2*np.pi*d*z)
+        np.testing.assert_allclose(mobility[:, 0], 1/z, rtol=1.e-12)
+        np.testing.assert_allclose(pressure[:, 0], np.column_stack([expected, -expected]), rtol=1.e-12)
+        full, remainder = modes.driving_points(*args, retained=1)
+        np.testing.assert_array_equal(full, mobility)
+        np.testing.assert_array_equal(remainder, 0.)
+        omega, loss, inertia = modes.low_modes(1)
+        self.assertTrue(omega[0] < np.sqrt(k/m) and loss[0] > 0 and inertia[0] > 1)
+        with self.assertRaises(ValueError):
+            RelaxingModes(modes.eigen, modes.loss, -modes.drag, modes.rate)
+
+    def test_g1_pinned_strip_and_conveyor_cable(self):
+        bending = rectangular_rigidity(.03, .002, 160e9)
+        area, inertia = circular_moments(.02)
+        self.assertAlmostEqual(inertia/area, .01**2/4)
+        flex = pinned_frequencies(3., 0., bending, .25, 5)
+        np.testing.assert_allclose(flex/flex[0], [1., 4., 9., 16., 25.])
+        line = pinned_frequencies(3., 400., 0., .25, 5)
+        np.testing.assert_allclose(line, np.arange(1, 6)*np.pi*40/3)
+        x = np.array([0., .125, .5, 1.])
+        basis = moving_support_basis(2., 6, x)
+        a, b = np.array([.1, .2]), np.array([-.2, .05])
+        n = np.arange(1, 7)
+        q = 2*(a[:, None]-(-1)**n*b[:, None])/(np.pi*n)
+        np.testing.assert_allclose(moving_support_field(basis, q, a, b),
+                                   (1-x)*a[:, None]+x*b[:, None], atol=1e-15)
 
 
 class Motion(unittest.TestCase):

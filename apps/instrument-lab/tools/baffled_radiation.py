@@ -89,7 +89,10 @@ def cardinal(sub):
 
 
 class BaffledSurface:
-    """Quadrature rows [x, y, z, area, normal mode shapes...] in SI units."""
+    """Quadrature rows [x, y, z, area, normal mode shapes...] in SI units.
+
+    The surface frame has normal +z. The baffle plane passes through centre.
+    """
     def __init__(self, surface, rho, c, rate, *, centre, screen=None):
         if not (min(rho, c, rate) > 0 and np.isfinite([rho, c, rate]).all()
                 and surface.ndim == 2 and len(surface) and surface.shape[1] > 4
@@ -98,6 +101,8 @@ class BaffledSurface:
         self.rho = rho
         self.rate = rate
         self.centre = np.asarray(centre)
+        if self.centre.shape != (3,) or not np.isfinite(self.centre).all():
+            raise ValueError("Expected a finite point on the baffle plane")
         self.screen = screen
         self.c = c
         self.x,self.y,self.z = np.ascontiguousarray(surface[:,:3].T,dtype=float)
@@ -115,6 +120,49 @@ class BaffledSurface:
             raise ValueError("Invalid ray length")
         return d
 
+    def side(self, point):
+        return 1 if point[2] > self.centre[2] else -1
+
+    def harmonic_receiver(self, point):
+        """Outgoing pressure per generalized acceleration, exp(iωt).
+
+        The returned callable evaluates a batch of frequencies against every
+        shape, or one frequency per shape for a time integrator's modal ports.
+        This is direct radiation without a secondary screen or wall images.
+        """
+        distance = self.distances(point)
+        side = self.side(point)
+        if np.all(self.area == self.area[0]):
+            scale = side*self.rho*self.area[0]/(2*np.pi)
+            shapes = self.shapes
+        else:
+            scale = side*self.rho/(2*np.pi)
+            shapes = self.area[:, None]*self.shapes
+
+        def project(w, *, diagonal=False):
+            if w.ndim != 2 or w.shape[1] != 1:
+                raise ValueError("Expected a column of angular frequencies")
+            field = np.exp(-1j*w*distance/self.c)/distance
+            if diagonal:
+                if len(w) > shapes.shape[1]:
+                    raise ValueError("More frequencies than modes")
+                return scale*(field*shapes[:, :len(w)].T).sum(axis=1)
+            return scale*(field@shapes)
+        return project
+
+    def cell_load(self, step):
+        """One-pole pressure load of a uniform square mesh in a fluid.
+
+        Use one independent radiating cell per site. The high-frequency
+        specific resistance tends to rho*c. The pole is the local time-domain
+        sheet approximation. Resolve non-local radiation separately.
+        """
+        if not (step > 0 and np.isfinite(step) and np.allclose(
+                self.area, step**2, rtol=1e-12, atol=0)):
+            raise ValueError("Local load requires equal square cells")
+        drag = self.rho*self.c*step*step * (self.shapes**2).sum(axis=0)
+        return drag, np.sqrt(2*np.pi)*self.c/step
+
     def add_acceleration(self, p, kernel):
         """Accumulate direct pressure per m/s² for each normal shape.
 
@@ -129,7 +177,7 @@ class BaffledSurface:
                 or not np.isfinite(delay).all() or np.max(delay) >= len(kernel)-1):
             raise ValueError("Insufficient space for all acoustic arrivals")
         lower = delay.astype(int)
-        sign = 1 if p[2] > 0. else -1
+        sign = self.side(p)
         weight = sign * self.rho * self.area / (2*np.pi*d)
         for offset in (0, 1):
             k = lower + offset
@@ -142,7 +190,7 @@ class BaffledSurface:
         if not reflected and hit is not None and hit.all():
             return None
         d = self.distances(p)
-        scale = (1 if p[2]>0. else -1)*self.rho/(2*np.pi)
+        scale = self.side(p)*self.rho/(2*np.pi)
         weight = self.area*scale/d
         if hit is not None:
             weight[hit != reflected] = 0.

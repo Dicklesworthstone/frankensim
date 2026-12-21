@@ -9,36 +9,51 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import eigh
+from elastic_section import axial_load, circular_rigidity, circular_section, distributed_mass
 
 MATDB = Path(__file__).resolve().parents[3]/"data/matdb/seed-v1"
 
 
-def axial_load(length, line_mass, bending, phase_speed):
-    """Pinned Euler-Bernoulli span, first mode. The caller checks admissibility."""
-    if not (length > 0 and line_mass > 0 and bending >= 0 and phase_speed > 0):
-        raise ValueError("Invalid span or phase speed")
-    return line_mass*phase_speed**2-bending*(np.pi/length)**2
+def pinned_frequencies(length, load, bending, line_mass, count):
+    """Transverse angular frequencies of a uniform pinned span in rad/s.
+
+    Tensioned Euler-Bernoulli beam. Includes a flexible line (EI = 0) and
+    a simply supported strip (T = 0). Neglect rotary inertia and shear.
+    """
+    if not (length > 0 and load >= 0 and bending >= 0 and (load > 0 or bending > 0)
+            and line_mass > 0 and np.isfinite([length, load, bending, line_mass]).all()
+            and isinstance(count, int) and count >= 1):
+        raise ValueError("Invalid pinned span or spectral order")
+    k = np.arange(1, count+1)*np.pi/length
+    return k*np.sqrt((load+bending*k**2)/line_mass)
 
 
-def distributed_mass(length, load, bending, phase_speed):
-    """Inverse dispersion relation for a measured positive axial load."""
-    if not (length > 0 and load > 0 and bending >= 0 and phase_speed > 0):
-        raise ValueError("Invalid tensile span or phase speed")
-    return (load+bending*(np.pi/length)**2)/phase_speed**2
+def moving_support_basis(mass, count, fractions):
+    """Pinned sine modes and the two end translations in mass coordinates.
+
+    Fractions locate probes along a uniform span. The integral of each
+    mode against an affine end lift gives the corresponding entry of beta.
+    """
+    stations = np.array(fractions, dtype=float, copy=True)
+    if not (np.isfinite(mass) and mass > 0 and isinstance(count, int) and count > 0
+            and stations.ndim == 1 and len(stations)
+            and np.all((stations >= 0) & (stations <= 1))):
+        raise ValueError("Invalid span mass or probe station")
+    j = np.arange(1, count+1)
+    sine = np.sin(np.pi*j[:, None]*stations)*np.sqrt(2/mass)
+    beta = np.sqrt(2*mass)/(np.pi*j)
+    return stations, sine, beta, beta*np.where(j%2, 1, -1)
 
 
-def circular_section(diameter, density, young):
-    if not (diameter > 0 and density > 0 and young > 0):
-        raise ValueError("A circular rod requires positive diameter, density and modulus")
-    area = np.pi*diameter**2/4
-    return area, density*area, young*area*diameter**2/16
-
-
-def circular_rigidity(radius, young):
-    """EI in N m² of a round section specified by its outer radius."""
-    if not (radius > 0 and young > 0):
-        raise ValueError("Expected a positive radius and modulus")
-    return young*np.pi*radius**4/4
+def moving_support_field(basis, coordinates, left, right):
+    """Recover vector displacements including affine end motion."""
+    x, sine, a, b = basis
+    start, end = np.asarray(left), np.asarray(right)
+    if not (start.ndim == 1 and end.shape == start.shape
+            and coordinates.shape == (len(start), len(a))):
+        raise ValueError("Mismatched support and modal coordinates")
+    start, end = start[:, None], end[:, None]
+    return (coordinates-start*a-end*b) @ sine + start*(1-x)+end*x
 
 
 def drawn_radius(length, density, young, load, frequency):

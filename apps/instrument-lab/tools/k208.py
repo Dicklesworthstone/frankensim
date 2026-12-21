@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import subprocess
+from elastic_section import axial_load, circular_moments, rectangular_rigidity
 
 # Preparation and export both use assertions for the physical checks,
 # including same-key returns, PCM range and matching scores across boards.
@@ -639,10 +640,10 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
     ribs = RIBS
     ratio = 1.
     if wood == 'gold-14k-px0314':
-        # Same card and wire strength criterion as the gold cello. Shorten
+        # Same alloy card and wire strength criterion as the gold cello. Shorten
         # the speaking scale to a fifth above the ordinary scale before
         # retensioning. Changing gauge alone barely changes axial stress.
-        from cello_alloy import yellow_gold
+        from elastic_alloy import yellow_gold
         metal = yellow_gold()
         ratio = 2/3
         ribs = [[ratio*y, *rest] for y,*rest in RIBS]
@@ -681,16 +682,17 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
             young = scalar(pack, 'young-modulus', 'MPa')
         diameter = .001*next(d for lo,d in [(79,.20),(70,.23),(61,.26),
                              (49,.29),(43,.33),(40,.37),(38,.42),(36,.47)] if key>=lo)
-        mu = math.pi/4 * diameter**2 * rho
-        ei = math.pi/64 * diameter**4 * young
-        tension = mu*(2*length*p['concert_hz']*2**((key-69)/12))**2 - ei*(math.pi/length)**2
+        area, second = circular_moments(diameter)
+        mu, ei = area*rho, second*young
+        ratio_to_a = 2**((key-69)/12)
+        tension = axial_load(length,mu,ei,2*length*p['concert_hz']*ratio_to_a)
         assert 5 < tension < 300 and 0 < pluck < length
         for rank in range(ranks):
             # Pin the second rank to the same bridge curve as the first.
             along = key + rank*p['choir_spacing_m']/p['pitch_m']
             length = scale(along)[0]*ratio
-            tension = mu*(2*length*p['concert_hz']*2**((key-69)/12))**2 - ei*(math.pi/length)**2
-            if metal and not 0 < tension < math.pi/4 * diameter**2 * p['proof_pa']:
+            tension = axial_load(length,mu,ei,2*length*p['concert_hz']*ratio_to_a)
+            if metal and not 0 < tension < area*p['proof_pa']:
                 raise ValueError(f'Gold wire above proof stress on key {key}')
             x = (i+3)*p['pitch_m'] + rank*p['choir_spacing_m']
             fraction = (x-3*p['pitch_m']) / ((n-1)*p['pitch_m']+(ranks-1)*p['choir_spacing_m'])
@@ -708,7 +710,8 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
                               brass=brass, pluck=pluck-rank*p['register_gap_m'],
                               clearance=base+rank*p['stagger_m']))
     notes, seconds = performance(study)
-    p['bridge_ei'] = 0. if flexible else p['bridge_modulus_pa']*p['bridge_width_m']*p['bridge_height_m']**3/12
+    p['bridge_ei'] = 0. if flexible else rectangular_rigidity(
+        p['bridge_width_m'], p['bridge_height_m'], p['bridge_modulus_pa'])
     out.mkdir(parents=True, exist_ok=True)
     with (out/'assembly.txt').open('x') as f:
         print(len(wires), len(notes)*ranks, round(seconds*RATE), file=f)
@@ -771,6 +774,7 @@ def wavefronts(raw, info, total):
     is no interpolation from key travel and no audio reconstruction.
     """
     import numpy as np
+    from elastic_alloy import moving_support_basis, moving_support_field
     cursor = 0
     wave = np.zeros((total,33,2,49),'<i2')
     valid = np.zeros((total,33),bool)
@@ -780,22 +784,16 @@ def wavefronts(raw, info, total):
         event, tick, far, turn, near, size = raw[cursor:cursor+6]
         cursor += 6
         i,k,n = int(event), int(tick), int(size)
-        assert 0<=i<total and k<=768 and k%6==0 and 0<n<=512
+        assert 0<=i<total and 0<=k<=768 and k%6==0 and 0<n<=512
         q = raw[cursor:cursor+2*n].reshape(2,n)
         cursor += 2*n
         if k%24:
             continue
         wi = 2*(info['events'][i//2]['key']-int(info['card']['first_key']))+i%2
-        if wi not in lookup:
+        if (wi, n) not in lookup:
             w = info['wires'][wi]
-            mass = w['mu']*w['length']
-            j = np.arange(1,n+1)
-            sine = np.sin(np.pi*j[:,None]*u)*math.sqrt(2/mass)
-            beta = math.sqrt(2*mass)/(np.pi*j)
-            lookup[wi] = sine, beta, beta*np.where(j%2,1,-1)
-        sine, left, right = lookup[wi]
-        a,b = np.array([[near],[0]]), np.array([[far],[turn]])
-        y = (q-a*left-b*right) @ sine + a*(1-u)+b*u
+            lookup[wi, n] = moving_support_basis(w['mu']*w['length'], n, u)
+        y = moving_support_field(lookup[wi, n], q, [near, 0], [far, turn])
         codes = np.rint(y*2e6)
         assert abs(codes).max()<32768 and not valid[i,k//24]
         wave[i,k//24] = codes.astype('<i2')
@@ -836,28 +834,12 @@ def dry_modes(directory, signed, data):
     fixes the largest excursion of each basis vector to be positive.
     """
     import numpy as np
-    from scipy.linalg import eigh
+    from modal_response import lumped_modes, velocity_coordinates
     size = signed.shape[1]
     raw = np.frombuffer(data,'<f8').reshape(size+1,size)
-    mass = raw[0]
-    stiffness = raw[1:]
-    assert np.all(mass>0) and np.allclose(stiffness,stiffness.T,rtol=1e-11,atol=1e-7)
-    root = np.sqrt(mass)
     modes = 24
-    values, u = eigh(stiffness/root[:,None]/root[None,:],subset_by_index=[0,modes-1])
-    shapes = u/root[:,None]
-    assert np.all(values>0)
-    residual = stiffness@shapes-mass[:,None]*shapes*values
-    error = np.linalg.norm(residual,axis=0)/np.linalg.norm(stiffness@shapes,axis=0)
-    assert np.max(error)<1e-7 and np.allclose(u.T@u,np.eye(modes),atol=1e-9)
-    shapes *= np.sign(shapes[np.argmax(abs(shapes),axis=0),np.arange(modes)])
-    weighted = mass[:,None]*shapes
-    speed = np.empty((len(signed),modes),'<f4')
-    for i in range(0,len(speed),256):
-        v = signed[i:i+256].astype(float)
-        a = v@weighted
-        assert np.all((a*a).sum(axis=1)<=(v*v)@mass*(1+1e-9))
-        speed[i:i+256] = a
+    values, shapes, error = lumped_modes(raw[0], raw[1:], modes)
+    speed = velocity_coordinates(raw[0], shapes, signed)
     hz = np.sqrt(values)/(2*math.pi)
     print(directory.name,'dry shapes',modes,'Hz',hz[0],hz[-1],'relative residual',max(error),flush=True)
     values = np.vstack((shapes,speed)).astype('<f4')
@@ -1103,7 +1085,7 @@ def write_catalog(target, takes, extend=False):
         assert {k for k in a['card'] if a['card'][k]!=b['card'][k]} <= {'rho','el','er','glr','nu','eta'}
     pairs = list(zip(boards[:2],boards[2:]))
     if len(takes) == 6:
-        from cello_alloy import yellow_gold
+        from elastic_alloy import yellow_gold
         alloy = yellow_gold()
         for t in takes[4:]:
             p = t['card']

@@ -9,11 +9,135 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import fft, signal
+from scipy.linalg import eigh
 from scipy.signal import resample_poly
 
 from enclosed_fluid import AIR
 from radiating_surface import delays
 from room_boundary import cavity_paths, paths, pressure_trains, receive_pressure, receiver_images
+
+
+def lumped_modes(mass, stiffness, count=None):
+    """Solve K Φ = M Φ Λ for a supported body with diagonal positive M.
+
+    Shapes are mass-normalized columns. A truncated analysis also returns
+    dimensionless residuals and sets a deterministic orientation for plots.
+    The complete basis retains the solver orientation for signed force data.
+    """
+    n = len(mass)
+    if not (mass.shape == (n,) and n and stiffness.shape == (n, n)
+            and np.all(mass > 0) and np.isfinite(mass).all()
+            and np.isfinite(stiffness).all()
+            and np.allclose(stiffness, stiffness.T, rtol=1e-11, atol=1e-7)
+            and (count is None or isinstance(count, (int, np.integer)) and 1 <= count <= n)):
+        raise ValueError("Invalid diagonal inertia, stiffness or requested number of modes")
+    root = np.sqrt(mass)
+    matrix = stiffness/root[:, None]/root[None, :]
+    interval = None if count is None else [0, count-1]
+    eigen, u = eigh(matrix, subset_by_index=interval)
+    if eigen[0] <= 0:
+        raise ValueError("Unrestrained or unstable elastic structure")
+    if count is None:
+        u /= root[:, None]
+        return eigen, u, None
+    shapes = u/root[:, None]
+    elastic = stiffness@shapes
+    residual = elastic-mass[:, None]*shapes*eigen
+    error = np.linalg.norm(residual, axis=0)/np.linalg.norm(elastic, axis=0)
+    if not (np.max(error) < 1e-7 and np.allclose(u.T@u, np.eye(count), atol=1e-9)):
+        raise ValueError("Modal residual or orthogonality out of tolerance")
+    shapes *= np.sign(shapes[np.argmax(abs(shapes), axis=0), np.arange(count)])
+    return eigen, shapes, error
+
+
+def velocity_coordinates(mass, shapes, snapshots, chunk=256):
+    """Project sampled velocities onto mass-normalized modes in bounded blocks."""
+    if (chunk < 1 or shapes.ndim != 2 or snapshots.ndim != 2 or mass.ndim != 1
+            or shapes.shape[0] != len(mass) or snapshots.shape[1] != len(mass)
+            or not np.all(mass > 0) or not np.isfinite(mass).all()):
+        raise ValueError("Invalid velocity dimensions or block size")
+    weighted = mass[:, None]*shapes
+    speed = np.empty((len(snapshots), shapes.shape[1]), "<f4")
+    for i in range(0, len(speed), chunk):
+        v = snapshots[i:i+chunk].astype(float)
+        a = v@weighted
+        if not np.all((a*a).sum(axis=1) <= (v*v)@mass*(1+1e-9)):
+            raise ValueError("Projection increased kinetic energy")
+        speed[i:i+chunk] = a
+    return speed
+
+
+@dataclass(frozen=True)
+class RelaxingModes:
+    """Diagonal reduction of modes under a passive one-pole surface load.
+
+    For exp(iωt) the load opposing velocity is D iω/(α+iω). Its real part
+    dissipates energy. Its low-frequency imaginary part adds inertia.
+    This model omits mutual radiation and off-diagonal damping.
+    """
+    eigen: np.ndarray     # dry omega squared, s^-2
+    loss: np.ndarray      # structural viscous rate, s^-1
+    drag: np.ndarray      # high-frequency load, s^-1
+    rate: float           # relaxation pole alpha, s^-1
+
+    def __post_init__(self):
+        if not (self.eigen.ndim == 1 and len(self.eigen)
+                and self.eigen.shape == self.loss.shape == self.drag.shape
+                and np.all(self.eigen > 0) and np.all(self.loss >= 0) and np.all(self.drag >= 0)
+                and np.isfinite([self.eigen, self.loss, self.drag]).all()
+                and np.isfinite(self.rate) and self.rate > 0):
+            raise ValueError("Invalid or active modal load")
+
+    def dynamic_stiffness(self, w):
+        """Mass-normalized dynamic stiffness in s^-2 at angular frequencies w."""
+        return self.eigen-w*w + 1j*w*(self.loss+self.drag*(1j*w)/(self.rate+1j*w))
+
+    def low_modes(self, count):
+        """One iteration of reactive loading at the dry pole for time stepping.
+
+        The returned effective inertia multiplies the dry modal mass. Evaluate
+        damping at the shifted frequency. This is a local pole approximation,
+        not an exact time-domain realization of the relaxation state.
+        """
+        if not 0 <= count <= len(self.eigen):
+            raise ValueError("Unresolved modal band")
+        drag, eigen = self.drag[:count], self.eigen[:count]
+        inertia = 1 + drag*self.rate/(self.rate**2+eigen)
+        omega = np.sqrt(eigen/inertia)
+        resistance = self.loss[:count] + drag*omega**2/(self.rate**2+omega**2)
+        return omega, resistance/inertia, inertia
+
+    def driving_points(self, omega, ports, indices, receivers, *, retained, tile=96):
+        """Driving-point mobility and pressure per force for each load axis.
+
+        Every mode loads the driving point. Omit explicitly advanced modes
+        only from the harmonic pressure. Each receiver projects acceleration
+        through its own outgoing field. Return complex arrays indexed by
+        frequency, axis and (for pressure) receiver.
+        """
+        if not (omega.ndim == 1 and len(omega) and np.isfinite(omega).all() and np.all(omega > 0)
+                and ports.ndim == 3 and ports.shape[2] == len(self.eigen)
+                and indices.shape == omega.shape and np.issubdtype(indices.dtype, np.integer)
+                and np.all((indices >= 0) & (indices < len(ports)))
+                and 0 <= retained <= len(self.eigen) and tile >= 1):
+            raise ValueError("Invalid modal drive or truncation")
+        mobility = np.empty((len(omega), ports.shape[1]), complex)
+        pressure = np.empty((*mobility.shape, len(receivers)), complex)
+        for start in range(0, len(omega), tile):
+            s = slice(start, start+tile)
+            w, f = omega[s, None], ports[indices[s]]
+            z = self.dynamic_stiffness(w)
+            if np.any(z == 0):
+                raise ValueError("Undamped resonance at a requested frequency")
+            mobility[s] = np.sum(f*f*(1j*w/z)[:, None, :], axis=2)
+            for i, receiver in enumerate(receivers):
+                response = -receiver(w)*w*w/z
+                response[:, :retained] = 0
+                pressure[s, :, i] = np.sum(f*response[:, None, :], axis=2)
+        if not (np.isfinite(mobility).all() and (mobility.real >= 0).all()
+                and np.isfinite(pressure).all()):
+            raise ValueError("Nonphysical driving point or receiver")
+        return mobility, pressure
 
 
 def _midpoint(body, rate):

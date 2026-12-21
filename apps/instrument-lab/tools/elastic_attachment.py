@@ -10,6 +10,32 @@ from scipy.linalg import eigh
 from elastic_alloy import properties
 
 
+def offset_ports(grid, spacing, shapes, contacts):
+    """Bilinear normal displacement and x-slope times a signed lever arm.
+
+    On a flat rectangular mesh, (x,y,arm) is in metres. Return rows
+    conjugate to the normal and eccentric load. Their transpose distributes
+    the same loads to the modes, preserving work on a translating or tilting
+    surface. Require all four supports even at a cell edge.
+    """
+    cells = {tuple(point): i for i, point in enumerate(grid)}
+    if not (len(cells) == len(grid) == len(shapes) and np.isfinite(spacing) and spacing > 0):
+        raise ValueError("Invalid grid for eccentric supports")
+    result = []
+    for x, y, arm in contacts:
+        if not np.isfinite([x,y,arm]).all():
+            raise ValueError("Nonfinite support position or arm")
+        x, y, arm = x/spacing, y/spacing, arm/spacing
+        a, b = x%1, y%1
+        try:
+            nodes = [cells[int(np.floor(x))+i, int(np.floor(y))+j] for j in (0,1) for i in (0,1)]
+        except KeyError as missing:
+            raise ValueError("Support outside connected cells") from missing
+        weights = np.kron([1-b, b], [[1-a, a], [-arm, arm]])
+        result.append(weights @ shapes[nodes])
+    return np.asarray(result)
+
+
 def longitudinal_section(tag):
     """Reduce an orthotropic card to E1, G12, density and loss at its reference rate."""
     get = properties(tag)
