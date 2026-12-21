@@ -25,7 +25,15 @@
 <button data-view="0" aria-pressed="false">3D violin</button>
 <button data-view="1" aria-pressed="false">Bow</button>
 <button data-view="5" aria-pressed="false">Fingers</button>
+<button data-view="7" aria-pressed="false">Player</button>
+<button data-view="8" aria-pressed="false">Bow grip</button>
+<button data-view="9" aria-pressed="false">Left hand</button>
 <span id="renderState" role="status"></span>
+</div>
+<div id="tissue" role="group" aria-label="Anatomy layer" hidden>
+<button data-layer="skin" aria-pressed="true">Skin</button>
+<button data-layer="tendons" aria-pressed="false">Tendons</button>
+<button data-layer="bones" aria-pressed="false">Bones</button>
 </div>
 <div id="picture" title="Drag right for more bow speed, up for more pressure">
 <canvas id="instrument" hidden aria-label="3D violin. Drag to orbit, scroll or pinch to zoom."></canvas>
@@ -108,6 +116,8 @@
 <canvas id="armStudy" width="1080" height="448" aria-label="Arm and bow in the plane of the stroke with a separate view of contact across the strings"></canvas>
 <div class="row readings"><span>Shoulder <output id="shoulder"></output></span><span>Elbow <output id="elbow"></output></span><span>Wrist <output id="wrist"></output></span></div>
 <div class="row readings"><span>Bridge side <output id="nearHair"></output></span><span>Fingerboard side <output id="farHair"></output></span></div>
+<div class="row readings"><span>Bow index <output id="bowIndex"></output></span><span>Bow thumb <output id="bowThumb"></output></span><span>Neck thumb <output id="neckThumb"></output></span></div>
+<p>Try Bow grip and choose Tendons. Watch the index finger press the stick and the little finger balance it as the thumb supports the bow. Press a stopped note and compare the load at the neck.</p>
 <p>Choose Strings and hold <kbd>Z</kbd> <kbd>B</kbd> <kbd>W</kbd> <kbd>Y</kbd> together. Follow the bow from G across the bridge to the upper pair.</p>
 <p>In Strings, hold <kbd>X</kbd> and <kbd>K</kbd>. Select Index or Middle to compare the two loads. Auto follows the last active finger.</p>
 </div>
@@ -125,6 +135,7 @@
 <p>In One bow a flexor tendon pulls three linked finger bones against joint resistance. The skin and fatty pad compress together. The bow waits for the string to reach the board. The orange line under a finger name shows contact. When one pad covers two strings, Pad shows the force per string. Tendon shows the total pull. The player uses simplified joint mechanics. The measurements describe the model.</p>
 <p>The bow arm works against the friction of all the strings it touches. The highlighted strings show where the hand aims the bow. Bridge side and Fingerboard side show how hard each side of the hair actually presses across all strings, averaged over the latest audio block. Watch the balance change as you increase pressure. One side can lift while the other still grips.</p>
 <p>One bow shares up to 2.3 N between adjacent strings. It rolls wider chords and shifts when a pair exceeds the hand’s reach. The keys show requests. The arm view shows which strings the bow has reached. Switch to Independent for the previous four separate draws. Switching releases the notes.</p>
+<p>Player, Bow grip and Left hand follow the same live hand forces. The instrument responds to the moment of the fingers about the bow thumb and to the indentation of each stopping pad. The 3D arms show one possible posture. The angles in the diagram belong to the stroke plane. The hands are a study of adult anatomy, with enlarged tendons for visibility.</p>
 <p>Try increasing pressure on a sustained note. The player moves closer to the bridge and lays the hair flatter. Two points across the ribbon can grip or slip separately. Rosin rise averages their warming according to how the hand divides its load. When the string springs away from the hair, the force on it can drop to zero even while the hand is pressing.</p>
 <p>In One bow, pressing one string bends the same hair that bears on its neighbour. Behind the bridge the four strings pull on a common swinging tailpiece. The brass sleeve on G moves with the string and changes how the whole bridge responds, even when you play C♯ on A. Its size and position follow the Concert experiment.</p>
 <p>Both the sideways pull and the downward push at each notch drive the same @@MODES@@ body and air modes. Web Audio carries those eight forces to a stereo pair 1.6 m away, using a second of calculated room response. No recorded notes are used. The live model simplifies string losses, hair stretch and tailpiece motion. The studio performance resolves more of the waves along the strings and bow.</p>

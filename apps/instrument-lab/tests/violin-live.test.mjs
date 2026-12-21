@@ -19,10 +19,16 @@ function bytes(id,page=html){
 const module=path&&new WebAssembly.Module(bytes('wasm'))
 const model=path&&bytes('model')
 const cardBytes=path&&model.length-16*48000*4
-function violin(){
+function violin(held=true){
   const v=new WebAssembly.Instance(module).exports
   new Uint8Array(v.memory.buffer,v.card(),cardBytes).set(model.subarray(0,cardBytes))
   assert(v.init(cardBytes))
+  if(held){
+    const {grip}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
+    new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
+    assert(v.grasp(grip.length*8,1))
+    assert(v.anticipate_grip())
+  }
   v.controls(.58,0,1)
   const block=new Float32Array(v.memory.buffer,v.buffer(),1080)
   const times=[]
@@ -72,7 +78,7 @@ test('G0 a single suspended line excites only its two physical ports',()=>{
 })
 
 test('G0 refuse unresolved or incomplete assemblies without replaying the last block',()=>{
-  const {v,play,block}=violin()
+  const {v,play,block}=violin(false)
   v.note(0,0,1,false)
   play(4608)
   assert(block.some(x=>x!==0))
@@ -91,7 +97,7 @@ test('G0 refuse unresolved or incomplete assemblies without replaying the last b
   assert(block.every(x=>x===0))
 })
 
-function processor(page=html,ringFrames=0){
+function processor(page=html,ringFrames=0,held=true){
   // Run the embedded worklet and solver on a deterministic audio clock.
   const binary=page===html?module:new WebAssembly.Module(bytes('wasm',page))
   const input=page===html?model:bytes('model',page)
@@ -100,7 +106,8 @@ function processor(page=html,ringFrames=0){
     sampleRate:48000,AudioWorkletProcessor:class {port={postMessage(){}}},
     registerProcessor:(_,type)=>{Processor=type}
   })
-  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames}})
+  const grip=held&&JSON.parse(page.split("data-setup='")[1].split("'")[0]).grip
+  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames,grip}})
   const outputs=Array.from({length:8},()=>[new Float32Array(128)])
   const send=data=>p.port.onmessage({data})
   const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
@@ -110,9 +117,9 @@ function processor(page=html,ringFrames=0){
 
 // Supply a saved, self-contained page to compare both releases on the
 // same audio clock without embedding a control performance in production.
-if(process.env.VIOLIN_REFERENCE_PAGE)test('G5 the reference phrase retains every force sample and room coefficient',()=>{
-  const baseline=processor(readFileSync(process.env.VIOLIN_REFERENCE_PAGE,'utf8'))
-  const current=processor()
+if(process.env.VIOLIN_REFERENCE_PAGE)test('G5 without the new grip the reference phrase retains every force sample and room coefficient',()=>{
+  const baseline=processor(readFileSync(process.env.VIOLIN_REFERENCE_PAGE,'utf8'),0,false)
+  const current=processor(html,0,false)
   assert(current.room.equals(baseline.room),'room transfer changed')
   const notes=runInNewContext(html.split('const exercise=')[1].split('function finishPhrase')[0],
     {roots:[55,62,69,76]})
@@ -184,6 +191,35 @@ test('G3 striking the held key again brakes the bow without lifting the stop',()
   }
   assert(minimum<.06,'bow did not brake, minimum '+minimum)
   assert(before*speed()<0,'the new stroke must use the other direction here')
+})
+
+test('G0 grip prediction requires a mounted handle at rest',()=>{
+  const {v}=violin(false)
+  assert.equal(v.anticipate_grip(),0)
+  const {v:held}=violin()
+  held.musician(1)
+  held.melody(0,0,false,false)
+  assert.equal(held.anticipate_grip(),0)
+})
+
+test('G3 preparing a catch changes the grip before it loads the string',()=>{
+  const thumb=stroke=>{
+    const {p,send,advance}=processor()
+    send({type:'player',firmness:1})
+    send({type:'controls',level:.58,vibrato:0,pressure:1,stroke})
+    send({type:'note',string:3,stop:9,effort:1,solo:true,slide:false})
+    const hand=new Float32Array(p.v.memory.buffer,p.v.limbs(),68)
+    for(let i=0;i<6;i++){
+      advance(1)
+      assert.equal(p.v.bowed(),0)
+      assert.equal(p.v.landed(),0)
+      assert.equal(hand[62],0,'no requested bearing load in flight')
+      assert.equal(hand[63],0,'no applied bearing load in flight')
+    }
+    // At the frog the little finger unloads and the opposing thumb follows.
+    return hand[8+5*9+4]
+  }
+  assert(thumb('martele')<thumb('legato'))
 })
 
 test('G3 the same line can continue, turn, catch or stop under the fingers',()=>{
@@ -443,7 +479,7 @@ test('G5 phrase forces agree through a short rest inside one host quantum',()=>{
 })
 
 test('G5 reinitializing the bank preserves already mapped worklet views',()=>{
-  const {v,block}=violin()
+  const {v,block}=violin(false)
   for(let k=0;k<5;k++){
     assert(v.init(cardBytes))
     assert.equal(block.buffer,v.memory.buffer)
@@ -847,6 +883,8 @@ run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
   assert.equal(speed({breath:0}),0)
   assert.equal(speed({breath:1,velocity:.1}),1)
   assert.equal(speed({expression:.5}),.29)
+  assert.equal(bowGesture(rest,{...m,breath:0}).speed,.075)
+  assert(Math.abs(bowGesture(rest,{...m,expression:.5}).speed-(.075+.13+.47*rest.level)/2)<1e-15)
   assert.equal(bowGesture(rest,{...m,pressure:1}).pressure,1.5)
   assert.equal(bowGesture(rest,{...m,soft:1}).pressure,.65)
   assert.equal(bowGesture(rest,{...m,modulation:1}).vibrato,1)

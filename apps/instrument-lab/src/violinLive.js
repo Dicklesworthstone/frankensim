@@ -402,7 +402,7 @@ async function boot(ctx){
   if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
-  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card,ringFrames:setup.ringFrames}})
+  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card,ringFrames:setup.ringFrames,grip:setup.grip}})
   const mix=ctx.createGain()
   mix.gain.value=.5
   const kernels=new Float32Array(model.buffer,setup.cardBytes)
@@ -786,21 +786,24 @@ window.addEventListener('resize',()=>{measureTrace();trace()})
 // The worklet provides all joint angles, forces and contact states. Draw
 // planar sections, with enlarged tendon and ligament widths for legibility.
 let physical=true
-const rest=new Float32Array(79)
+const rest=new Float32Array(152)
 rest.set(JSON.parse($('anatomy').dataset.rest),28)
+rest.set(setup.limbs,84)
 rest[3]=.122
 rest[4]=.026
 // The worklet reuses its one transferable buffer. Copy the tiny pose and
 // draw only the newest one, never blocking a packet on the renderer.
 const instrument=$('instrument'),state3d=$('renderState'),pose3d=rest.slice()
 const angles=document.querySelectorAll('#angles button')
+const layers=document.querySelectorAll('#tissue button')
+let layer='skin'
 const guide=$('guide').textContent,tooltip=surface.title
 let view=-1,renderer,preparing,drawFrame=0,lane3d=0,stops3d=0
 function requestStage(){
   if(drawFrame||!renderer||view<0||document.hidden)return
   drawFrame=requestAnimationFrame(()=>{
     drawFrame=0
-    if(view>=0)renderer.play(pose3d,lane3d,stops3d,physical,view)
+    if(view>=0)renderer.play(pose3d,lane3d,stops3d,physical,view,layer)
   })
 }
 function updateStage(p,lane,stops){
@@ -825,7 +828,16 @@ function showStage(){
   $('guide').textContent=visible?'Drag to orbit · pinch or scroll to zoom':guide
   surface.title=visible?'Select the view again to reset the camera':tooltip
   state3d.hidden=view<0
-  for(const button of angles)button.setAttribute('aria-pressed',String(+button.dataset.view===view))
+  $('tissue').hidden=!visible||view<7
+  for(const button of angles){
+    button.hidden=!physical&&+button.dataset.view>=7
+    button.setAttribute('aria-pressed',String(+button.dataset.view===view))
+  }
+  requestStage()
+}
+for(const button of layers)button.onclick=()=>{
+  layer=button.dataset.layer
+  for(const b of layers)b.setAttribute('aria-pressed',String(b===button))
   requestStage()
 }
 for(const button of angles)button.onclick=()=>{
@@ -988,6 +1000,9 @@ function study(p){
   $('onHair').textContent=mask?lanes(mask):!p[35]?'At rest':Math.abs(p[28]-p[29])>.0005?'Shifting':'Approach'
   $('nearHair').textContent=p[76].toFixed(2)+' N'
   $('farHair').textContent=p[77].toFixed(2)+' N'
+  $('bowIndex').textContent=p[105].toFixed(2)+' N'
+  $('bowThumb').textContent=p[141].toFixed(2)+' N'
+  $('neckThumb').textContent=p[96].toFixed(2)+' N'
   $('pad').textContent=p[k+6].toFixed(2)+' N'
   $('tension').textContent=p[k+7].toFixed(2)+' N'
   $('indent').textContent=((p[k+8]+p[k+9])*1000).toFixed(2)+' mm'
@@ -1003,6 +1018,8 @@ function playerOptions(){
 $('physical').onclick=()=>{
   stop()
   physical=!physical
+  if(!physical&&view>=7)view=0
+  showStage()
   $('physical').textContent=physical?'One bow':'Independent'
   $('physical').setAttribute('aria-pressed',String(physical))
   $('anatomy').hidden=!physical

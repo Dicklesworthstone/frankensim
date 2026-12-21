@@ -1,18 +1,23 @@
 // A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
 class MovingContactProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions: {module,card,ringFrames=0}}){
+  constructor({processorOptions: {module,card,ringFrames=0,grip}}){
     super()
     if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
     const v=this.v=new WebAssembly.Instance(module).exports
     if(card.byteLength>v.capacity())throw Error('Mechanical assembly too large')
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
     if(!v.init(card.byteLength))throw Error('Mechanical assembly rejected')
+    if(grip){
+      new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
+      if(!v.grasp(grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid bow hold')
+    }
     if(ringFrames&&!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
     this.ringFrames=ringFrames||96000
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
-    this.packet=new Float32Array(79)
+    this.limbs=new Float32Array(v.memory.buffer,v.limbs(),68)
+    this.packet=new Float32Array(152)
     this.human=false
     this.stroke='legato'
     this.waiting=0
@@ -66,7 +71,8 @@ class MovingContactProcessor extends AudioWorkletProcessor {
   }
   controls(m){
     if(m.stroke)this.stroke=m.stroke
-    this.v.controls(m.level,m.vibrato,m.pressure)
+    if(this.human&&m.speed!==undefined)this.v.draw(m.speed,m.vibrato,m.pressure)
+    else this.v.controls(m.level,m.vibrato,m.pressure)
     // Metres from the bridge. Zero lets the arm choose from the load.
     if(m.station!==undefined)this.v.station(m.station)
   }
@@ -172,6 +178,8 @@ class MovingContactProcessor extends AudioWorkletProcessor {
       this.packet[76]=near/n
       this.packet[77]=far/n
       this.packet[78]=touched
+      this.v.limbs()
+      this.packet.set(this.limbs,84)
       this.port.postMessage(this.packet,[this.packet.buffer])
       this.packet=null
       this.countdown=1600

@@ -43,7 +43,8 @@ button:hover{border-color:var(--sun)}
 #message{margin-bottom:15px}#devices:has(#ports:not([hidden])){margin:-9px 0 15px;color:var(--sea);font-size:14px;overflow-wrap:anywhere}#performer{margin-left:1em;color:var(--sun)}#midiHelp,#noMidi{margin:14px 0 0;color:var(--mute);font-size:13px;max-width:90ch}#message.error{color:#ffbf9a}
 #stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;overflow:hidden;border-radius:14px;border:1px solid var(--line);background:#101c21}
 #angles{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:6px 9px;border-bottom:1px solid var(--line)}
-#angles button{font-size:13px;padding:4px 10px;min-height:34px}
+#tissue{display:flex;align-items:center;justify-content:center;gap:5px;padding:6px;background:#0e191e}
+#angles button,#tissue button{font-size:13px;padding:4px 10px;min-height:34px}
 #renderState{margin-left:auto;color:var(--mute);font:11px var(--mono)}
 #instrument{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 #instrument:active{cursor:grabbing}

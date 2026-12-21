@@ -13,7 +13,7 @@ const bytes=fs.readFileSync(wasmPath)
 const mod=new WebAssembly.Module(bytes)
 if(WebAssembly.Module.imports(mod).length)throw Error('Expected a self-contained WASM module')
 const v=new WebAssembly.Instance(mod).exports
-for(const name of ['note','melody','articulation','ring_down','controls','capacity','card','buffer','render','init','musician','station','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
+for(const name of ['note','melody','articulation','ring_down','controls','draw','capacity','card','buffer','render','init','musician','station','bowed','landed','pose','bones','grasp','limbs'])if(!v[name])throw Error('Missing '+name)
 const desc=JSON.parse(read('../../data/instruments/descriptions/violin/cannone-live.json'))
 const data=fs.readFileSync(dataPath)
 const header=8*(40+desc.body_modes*10)
@@ -91,6 +91,46 @@ const setup={
   station:[card[6],card[16],card[26],card[36]],hair:band.width_m,radii:desc.radii,
   sleeve:desc.sleeve,room:[9.6,14.7,6.2],source:[4.3,4.7,1.48]
 }
+// A curved middle phalanx bears on the stick. Use the same adult hand,
+// posture and thumb supports as the offline finger solver.
+const hold=desc.hold
+const digits=JSON.parse(read('../../data/anatomy/human/press.json'))
+const posture=read('../../data/instruments/descriptions/players/cello-hand.tsv')
+  .trim().split('\n').filter(s=>s&&!s.startsWith('#')).map(s=>s.split(/\s+/).slice(1).map(Number))
+const rad=x=>x*Math.PI/180
+const contact=posture.map((r,i)=>[digits[i][1]*.001*r[3],digits[i][8]*.001*r[4],
+  hold.cane_height_m[i]-.00054,hold.cane_radius_m[i],rad(hold.bearing_degrees[i])])
+// A zero station and offset select the distal pad on the common hand.
+contact[3][0]=contact[3][1]=0
+const grasp=contact.map(([s,h,,,a],i)=>{
+  if(!s&&!h)return hold.little_span_drop_m
+  const base=rad(hold.base_degrees[i]),length=digits[i][0]*.001
+  return [length*Math.cos(base)+s*Math.cos(a)-h*Math.sin(a),
+    length*Math.sin(base)+s*Math.sin(a)+h*Math.cos(a)]
+})
+const points=setup.bridge.map((b,i)=>b.map((x,j)=>x+(setup.nut[i][j]-x)*setup.station[i]/card[10*i]))
+const [a,b,c]=points.slice(1).map((p,i)=>Math.atan2(p[1]-points[i][1],p[0]-points[i][0]))
+setup.grip=[hold.mass_kg*9.80665*Math.cos(rad(hold.tilt_degrees)),
+  hold.balance_m-hold.heel_m-hold.thumb_m,hold.thumb_m,hold.moment_limit_nm,
+  hold.thumb_rest_n,hold.opposition,(3*a-b)/2,(a+b)/2,(b+c)/2,(3*c-b)/2,
+  ...grasp.flatMap((pair,i)=>[...pair,...contact[i].slice(0,2),hold.sites_m[i]-hold.thumb_m,hold.preload_n[i]]),
+  ...hold.support_m.flat()]
+const bones=[...new Float64Array(v.memory.buffer,v.bones(),12)]
+const centre=points=>[0,2,1].map(i=>points.reduce((s,p)=>s+p[i],0)/(i===1?-4:4))
+const origin=centre(desc.nut)
+const [,dy,dz]=centre(desc.bridge).map((v,i)=>v-origin[i])
+const span=Math.hypot(dy,dz)
+const basis=[[1,0,0],[0,dy/span,dz/span],[0,dz/span,-dy/span]]
+setup.hand={nut:desc.nut,bridge:desc.bridge,radii:desc.radii,
+  board:desc.board_m,spacing:desc.nut_spacing_m,slope:desc.clearance_slope,
+  wires:[0,10,20,30].map(i=>({length:card[i]})),
+  posture:{origin,basis,knuckles:posture.map(r=>r.slice(0,3)),
+    grasp,contact,levers:hold.sites_m,thumbAt:hold.thumb_m,support:hold.support_m,
+    bones:digits.map(r=>[r[0],r[1],r[2],r[8]].map(x=>x*.001))}}
+new Float64Array(v.memory.buffer,v.card(),setup.grip.length).set(setup.grip)
+if(!v.grasp(setup.grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid violin grip')
+v.musician(1)
+setup.limbs=[...new Float32Array(v.memory.buffer,v.limbs(),68)]
 for(const [i,nut] of setup.nut.entries()){
   if(Math.abs(Math.hypot(...nut.map((x,j)=>x-setup.bridge[i][j]))-card[10*i])>1e-7)
     throw Error('Speaking length does not match Concert string '+i)
@@ -100,7 +140,7 @@ const vars={
   MODES:desc.body_modes,
   STAGE:gzipSync(chunk.code).toString('base64'),SETUP:JSON.stringify(setup),
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
-  BONES:JSON.stringify([...new Float64Array(v.memory.buffer,v.bones(),12)]),
+  BONES:JSON.stringify(bones),
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
   STYLE:read('src/violinLive.css'), PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'), MIDI:midiCode,

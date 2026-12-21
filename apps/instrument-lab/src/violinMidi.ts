@@ -11,8 +11,7 @@ const limit = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x))
 /** What a MIDI player asks of the bow arm and the left wrist. The sliders give
  * the resting hand, reached at velocity 64. The string decides the sound.
  *
- * Velocity runs from a slow, light draw to a fast, heavy one. In this violin
- * speed alone spans about 8 dB, speed and weight together about 16. A breath
+ * Velocity runs from a slow, light draw to a fast, heavy one. A breath
  * controller takes over from velocity and expression scales either. Aftertouch
  * adds weight, the soft pedal takes some off. The wheel (CC 1) adds vibrato.
  * CC 74 moves the contact point from 42 mm off the bridge to 20 mm. At its
@@ -25,6 +24,10 @@ export function bowGesture(rest: Bow, m: Expression) {
   const reach = limit(m.timbre, -1, 1)
   return {
     level: soft ? 2 * effort * rest.level : rest.level + (2 * effort - 1) * (1 - rest.level),
+    // The fingers have less leverage at the tip. Leave the force and
+    // travel limits intact at forte. For pianissimo let a gentle key
+    // draw more slowly than the on-screen slider's 0.13 m/s floor.
+    ...(soft ? {speed: .075 + 2 * effort * (.055 + .47 * rest.level)} : {}),
     pressure: limit(rest.pressure * weight * (1 + .5 * limit(m.pressure)) * (1 - .35 * limit(m.soft)), .5, 1.5),
     vibrato: limit(rest.vibrato + m.modulation),
     // The solver refuses a contact outside its range, by however little.

@@ -6,6 +6,9 @@ import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
 import {film} from "./clarinet/toscaOptics";
 import {rose,wavefront} from "./violinRadiation";
+import {liveHand,violinist,type HandStudy} from "./violinHands";
+import {hands,type Layer} from "./celloHands";
+import type {Gesture} from "./celloPlayer";
 import {type Meta, type Field, names, palette, pairAngle, volumeFlow} from "./violinReplay";
 import table from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv?raw";
 import neck from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/neck-sections.tsv?raw";
@@ -13,7 +16,8 @@ import fingerboard from "../../../data/instruments/geometry/violin-cannone-guarn
 import seams from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/linings-sections.tsv?raw";
 import tailblock from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/tail-block-sections.tsv?raw";
 
-export type Display={arrows:boolean;wire:boolean;axes:boolean;isolate:boolean;gain:number;string:number;sample:number;frame:number;playing:boolean;coordinates?:Float32Array};
+export type Display={arrows:boolean;wire:boolean;axes:boolean;isolate:boolean;gain:number;string:number;sample:number;frame:number;playing:boolean;coordinates?:Float32Array;
+  gesture?:Gesture;layer?:Layer};
 type Part={name:string;vertices:T.Vector3[];normals:T.Vector3[];faces:number[];thickness:number};
 const V=T.Vector3;
 const vec=(p:number[])=>new V(p[0],p[2],-p[1]!);
@@ -197,7 +201,7 @@ function batch(group:T.Group,movable:T.Mesh[]=[]){
   }
 }
 
-type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source">;
+type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source">&{hand?:HandStudy};
 function violin(m:Meta|Setup){
   const group=new T.Group(),front=new T.Group(),back=new T.Group(), fittings=new T.Group();
   const structure=new T.Group();group.add(structure);
@@ -449,6 +453,25 @@ function violin(m:Meta|Setup){
       child.material.iridescence=0;
   });
   const teal=new T.Color(0x2edbc3),amber=new T.Color(0xff8234),zero=new T.Color(0x102332);
+  const player=violinist(sections(neck));
+  const perform="hand" in m&&m.hand?liveHand(m.hand):undefined;
+  let dress:ReturnType<typeof hands>|undefined;
+  const focus=new V();
+  function musician(view:number,layer:Layer="skin",g?:Gesture){
+    if(view<7||!g){dress?.(undefined,layer);return}
+    const pose=player(g);
+    // The sleeve fades at its upper edge. Only opaque anatomy casts
+    // onto the instrument in the cinematic shadow pass.
+    dress??=hands(group,"Violinist",false,0x405972);
+    dress(pose,layer);
+    // The player reports the hair underside at the frog. Keep the shaft
+    // and the pad contact on the same tangent, including in flight.
+    stick.quaternion.setFromUnitVectors(new V(-1,0,0),pose.stick);
+    stick.position.copy(pose.frog).addScaledVector(pose.out,-.00048);
+    if(view===8)focus.copy(pose.frog).addScaledVector(pose.out,.027).addScaledVector(pose.stick,.016);
+    if(view===9)focus.copy(pose.left.digits[1]!.contact).lerp(pose.left.digits[2]!.contact,.5)
+      .addScaledVector(pose.up,.019);
+  }
   const tint=new T.Color();
   function pose(field:Field,r:Float32Array,view:number,mode:number,options:Display){
     if(!radiation)throw Error("Recorded field needs a studio assembly");
@@ -470,7 +493,7 @@ function violin(m:Meta|Setup){
     wires.visible=!isolated&&!heat&&!cut;
     lining.color.setHex(cut?0xd9bf9b:0x100806);
     front.visible=!isolated&&!cut&&!heat;back.visible=!isolated&&!heat;map.visible=heat;
-    fittings.visible=!isolated&&!cut&&!heat;stick.visible=view===0||view===1;
+    fittings.visible=!isolated&&!cut&&!heat;stick.visible=view===0||view===1||view>=7;
     const weights=r.subarray(6,10);
     let load=0, center=0;
     weights.forEach((value,i)=>{load+=value;center+=i*value});
@@ -487,6 +510,7 @@ function violin(m:Meta|Setup){
     const clearance=load?0:.0005*field.carry[at+1]!;
     const lo=Math.min(2,Math.floor(index));
     bow(index,weights[lo]!>0&&weights[lo+1]!>0,r[0]!,clearance,true);
+    musician(view,options.layer,options.gesture);
     for(let i=0;i<4;i++){
       // Signed power, instantaneous in a cycle and averaged in the overview.
       // Positive power points into the body. Length saturates at 40 mm.
@@ -535,7 +559,7 @@ function violin(m:Meta|Setup){
     const offset=centred?arc[3]!/2-T.MathUtils.lerp(arc[lo]!,arc[lo+1]!,frac):0;
     stick.position.copy(pt).addScaledVector(axis,travel+offset);
   }
-  function live(p:Float32Array,lane:number,stops:number,shared:boolean){
+  function live(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer){
     map.visible=inner.visible=flexure.mesh.visible=false;
     const k=7*lane,index=shared?T.MathUtils.clamp(p[33]!,0,3):lane;
     const mask=shared?p[34]!:p[k+2]!>0?1<<lane:0;
@@ -544,16 +568,17 @@ function violin(m:Meta|Setup){
     const touched=shared?p[78]!:p[78]!&(1<<lane);
     ribbon(m,p[k+4]!);
     bow(index,!!(mask&(mask>>1)),p[k+3]!,mask?0:.004,shared);
+    musician(view,layer,shared&&view>=7?perform?.(p):undefined);
     for(let i=0;i<4;i++){
       flow[i]!.arrow.visible=false;
-      touches[i]!.visible=!!(touched&(1<<i));
-      markers[i]!.visible=!!(stops&(1<<i));
+      touches[i]!.visible=view<7&&!!(touched&(1<<i));
+      markers[i]!.visible=view<7&&!!(stops&(1<<i));
       markers[i]!.position.copy(bridge[i]!).lerp(nuts[i]!,p[7*i]!);
     }
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,post:centre("soundpost"),
+  return {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
@@ -571,7 +596,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
   const initialAdapter=requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
-  const {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -635,7 +660,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line)objects++});
   // Size per-pipeline storage from the entire scene, counting even
   // mutually exclusive objects. Keep room for back faces and passes.
-  const capacity=2**Math.ceil(Math.log2(2*objects));
+  const capacity=2**Math.ceil(Math.log2(2*(objects+3))); // three dynamic anatomy surfaces
   canvas.dataset.drawBudget=objects+"/"+capacity;
   async function install(adapter:unknown){
     const [api,web]=await Promise.all([load!(),import("three/webgpu")]);
@@ -719,7 +744,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         // only the shaded views use the clipped, motion-rejecting filter.
         // A force or strain sample must never blend with another instant.
         // Allow two frames at 60 Hz with headroom for the worklet.
-        const continuous=playing&&(current===0||current===1||current===5)&&lastView===current&&
+        const continuous=playing&&(current===0||current===1||current===5||current>=7)&&lastView===current&&
           lastTake===take&&lastMs>=0&&timeMs>lastMs&&timeMs-lastMs<=50&&
           lastCamera.equals(camera.matrixWorld);
         if(idle?.reason!=="converged-reuse")
@@ -753,7 +778,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
-    room.visible=portrait||view===5;
+    room.visible=portrait||view===5||view===7;
     group.rotation.z=portrait?(narrow?-.66:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49;
     controls.target.set(0,portrait?-.021:close?-.08:-.09,close?.046:.013).applyEuler(group.rotation);
     let size=portrait?(narrow?Math.max(.64,.54/camera.aspect):Math.max(.43,.729/camera.aspect)):close?.112:.464;
@@ -775,6 +800,18 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       controls.target.set(0,-.068,.021).applyEuler(group.rotation);
       direction=new V(.32,-.63,.8);
     }
+    if(view===7){
+      group.rotation.z=narrow?-.93:-.18;
+      controls.target.set(.072,-.088,-.056).applyEuler(group.rotation);
+      size=Math.min(1.29,Math.max(.78,1.25/camera.aspect));
+      direction=new V(-.54,-.29,1);
+    }
+    if(view===8||view===9){
+      group.rotation.z=view===8?.14:-.82;
+      controls.target.copy(hand).applyEuler(group.rotation);
+      size=Math.max(.157,.197/camera.aspect);
+      direction=view===8?new V(-.85,-.61,.78):new V(-.83,-.32,.68);
+    }
     if(focus){
       const scroll=focus==="scroll",side=focus==="side";
       size=scroll?.165:side?.42:.45;
@@ -784,6 +821,17 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     if(camera.aspect<.84&&view===2)size=.50;
     camera.position.copy(controls.target).addScaledVector(direction.normalize(),size/.574);
     if(!controls.update())void draw();
+  }
+  function follow(view:number){
+    if(current!==view){reset(view);return}
+    if(view===8||view===9){
+      // Follow without disturbing the chosen orbit or magnification.
+      const centre=hand.clone().applyEuler(group.rotation);
+      camera.position.add(centre).sub(controls.target);
+      controls.target.copy(centre);
+      if(controls.update())return;
+    }
+    void draw();
   }
   function resize(){
     const w=canvas.clientWidth,h=canvas.clientHeight;
@@ -817,6 +865,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     if(!radiation)return;
     const w=canvas.clientWidth,h=canvas.clientHeight;
     ctx.clearRect(0,0,w,h);
+    if(current>=7)return;
     if(!opt.arrows&&current<4&&current!==2)return;
     const project=(p:T.Vector3)=>{
       const q=p.clone().applyMatrix4(group.matrixWorld).project(camera);
@@ -1012,11 +1061,11 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       child.geometry.dispose();
       for(const mat of [child.material].flat()){mat.map?.dispose();mat.dispose()}
     }});
-  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number){
+  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer="skin"){
     if(!interactive||dead||recovering||document.hidden)return;
     timeMs=performance.now();playing=true;
-    live(p,lane,stops,shared);
-    if(current!==view)reset(view);else void draw();
+    live(p,lane,stops,shared,view,layer);
+    follow(view);
   },show(field:Field,r:Float32Array,view:number,mode:number,opt:Display){
     timeMs=opt.sample/6;take=field.meta;playing=opt.playing;
     const material=field.meta.material??"wood";
@@ -1024,7 +1073,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     const result=pose(field,r,view,mode,opt);
     if(miniature&&(view===0||view===1))flexure.thumbnail(miniature);
     drawOverlay=()=>{if(ctx)overlay(ctx,field,r,opt,mode)};
-    if(current!==view)reset(view);else void draw();
+    follow(view);
     return result;
   }};
 }
