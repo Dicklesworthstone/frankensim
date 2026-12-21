@@ -284,7 +284,6 @@ impl KitchenTwinSim {
     pub fn trigger_deglaze(&mut self, ml: f64) {
         self.stove.trigger_deglaze(ml);
         self.pack_snapshot();
-        self.refresh_acoustics_meter();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -429,6 +428,10 @@ impl KitchenTwinSim {
         let s = &self.stove.last;
         let o = &self.oven.last;
         let c = &self.cold.last;
+        // The HUD reports local film flux. Drive the sound from the power
+        // actually spent on vapor across the pan, including partial dryout.
+        let evaporation = self.stove.pan_mean_vaporization_kw_m2;
+        let background = if s.smoking { 0.35 } else { 0.04 };
 
         KitchenAcousticParams {
             active_lab: self.active_lab,
@@ -446,15 +449,9 @@ impl KitchenTwinSim {
             },
             induction_tone_hz: 1_400.0 + 1_200.0 * self.stove.config.power_frac,
             sizzle_intensity: (((s.pan_surface_c - 105.0) / 110.0).clamp(0.0, 1.2)
-                + (s.boiling_flux_kw_m2 / 550.0).clamp(0.0, 1.4))
+                + (evaporation / 550.0).clamp(0.0, 1.4))
             .clamp(0.0, 2.0),
-            steam_hiss_intensity: if s.deglaze_liquid_g > 0.5 {
-                (0.5 + s.boiling_flux_kw_m2 / 400.0).clamp(0.0, 2.0)
-            } else if s.smoking {
-                0.35
-            } else {
-                0.04
-            },
+            steam_hiss_intensity: (background + evaporation / 400.0).clamp(0.0, 2.0),
             hood_airflow_intensity: (self.stove.config.hood_cfm / 600.0).clamp(0.0, 1.5),
             oven_fan_speed: self.oven.config.fan_speed,
             oven_steam_intensity: (o.condensation_flux_w_m2 / 8_000.0 + 0.25 * self.oven.config.steam_rh)

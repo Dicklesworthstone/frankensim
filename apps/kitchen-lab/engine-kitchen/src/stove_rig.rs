@@ -367,6 +367,8 @@ pub struct StoveRig {
     eproc: BettingEProcess,
     deglaze_liquid_kg: f64,
     vapor_released_kg: f64,
+    /// Realized latent power per unit pan area, including dry patches.
+    pub(super) pan_mean_vaporization_kw_m2: f64,
     fond_dissolved: f64,
     energy_input_j: f64,
     oil_ffa: f64,
@@ -387,6 +389,7 @@ impl StoveRig {
         let burner_state = CombustionBurnerState::off();
         let wine_boiling = Self::build_wine_boiling(pan_mat, p_atm);
         let (steak_solver, steak_state) = Self::build_steak_model(&config);
+        let initial_steak_mass_g = steak_state.initial_mass_kg * 1_000.0;
 
         let mut rig = Self {
             config,
@@ -403,6 +406,7 @@ impl StoveRig {
             eproc: BettingEProcess::new(0.20),
             deglaze_liquid_kg: 0.0,
             vapor_released_kg: 0.0,
+            pan_mean_vaporization_kw_m2: 0.0,
             fond_dissolved: 0.0,
             energy_input_j: 0.0,
             oil_ffa: oil_mat.ffa_fresh,
@@ -412,8 +416,8 @@ impl StoveRig {
                 pan_surface_c: 190.0,
                 core_temp_c: 16.0,
                 sear_face_temp_c: 16.0,
-                steak_mass_g: 220.0,
-                initial_steak_mass_g: 220.0,
+                steak_mass_g: initial_steak_mass_g,
+                initial_steak_mass_g,
                 maillard_progress: 0.0,
                 myosin_denat_core: 0.0,
                 actin_denat_core: 0.0,
@@ -917,6 +921,7 @@ impl StoveRig {
         self.energy_input_j += q_source_pan_w * dt;
         self.deglaze_liquid_kg -= m_evap;
         self.vapor_released_kg += m_evap;
+        self.pan_mean_vaporization_kw_m2 = q_deglaze_w * 1.0e-3 / pan_mat.base_area_m2();
         self.fond_dissolved = next_fond;
         self.steak_state = next_steak;
         let pan_after: CookwareState = *self
@@ -1146,6 +1151,28 @@ fn g0_small_pours_conserve_mass_and_a_refused_step_spends_nothing() {
     assert!(sim.last_error().is_empty());
     let s = sim.snapshot();
     assert!(s[15] > 0.0 && (s[14] + s[15] - poured).abs() < 1e-15);
+}
+
+#[test]
+fn g3_steam_sound_follows_realized_vapor_even_for_a_partial_film() {
+    let flash = |ml| {
+        let mut sim = crate::KitchenTwinSim::new();
+        sim.stove.config.steak_mass_g = 450.0;
+        sim.reset();
+        let before = sim.snapshot();
+        assert_eq!(before[6], sim.stove.steak_state.total_mass_kg() * 1_000.0);
+        let dry = sim.build_acoustic_params().steam_hiss_intensity;
+        sim.trigger_deglaze(ml);
+        assert_eq!(sim.build_acoustic_params().steam_hiss_intensity, dry);
+        assert_eq!(&sim.snapshot()[120..124], &before[120..124]);
+        assert_eq!(sim.step_frame(0.125), 0.125);
+        let hiss = sim.build_acoustic_params().steam_hiss_intensity - dry;
+        (sim.stove.last.vapor_released_g, hiss)
+    };
+    let (drop, quiet) = flash(0.005);
+    let (pool, loud) = flash(120.0);
+    assert!(0.0 < drop && drop < pool && 0.0 < quiet && quiet < loud);
+    assert!((quiet * pool - loud * drop).abs() < 1e-12);
 }
 
 #[test]
