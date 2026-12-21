@@ -622,7 +622,12 @@ def strokes(notes, card):
             yield first + rank, on, off, rise
 
 
-def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_bridge=False):
+def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_bridge=False,
+            hands=False, player=None):
+    if player and not hands:
+        raise ValueError('A saved fingering needs --hands')
+    if hands and (ranks != 2 or study):
+        raise ValueError('The hand reading uses the two-register cantabile score')
     p = {k: float(v) for k, v in read(CARD)}
     if tall_bridge:
         # Uniform rectangular section at the midpoints of the Skokloster
@@ -712,6 +717,10 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
     notes, seconds = performance(study)
     p['bridge_ei'] = 0. if flexible else rectangular_rigidity(
         p['bridge_width_m'], p['bridge_height_m'], p['bridge_modulus_pa'])
+    extras = {}
+    if hands:
+        import k208_touch
+        extras, commands = k208_touch.perform(p, wires, notes, player)
     out.mkdir(parents=True, exist_ok=True)
     with (out/'assembly.txt').open('x') as f:
         print(len(wires), len(notes)*ranks, round(seconds*RATE), file=f)
@@ -735,9 +744,11 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
             print('mechanism', 705.6, 13.86e9, .0109, .004, .553, p['leaf_bass_m'],
                   p['leaf_tip_m'], p['second_ratio'], unbounded, file=f)
         print('geometry',*(p[k] for k in ('pivot_to_nut_m','hinge_m','overhang_m','lid_rad')),file=f)
+        if hands:
+            k208_touch.mechanism(f, p, commands)
     with (out/'layout.json').open('x') as f:
         json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=ribs,
-                       seconds=seconds), f, separators=(',',':'))
+                       seconds=seconds, **extras), f, separators=(',',':'))
 
 
 def digest(data):
@@ -752,6 +763,8 @@ def verified(directory):
     manifest = (directory/'take.sha256').read_bytes()
     rows = rows_of(manifest.decode())
     signed = {name: sha for sha, name in rows}
+    if 'touch.f32' in signed:
+        files.add('touch.f32')
     if signed.keys() != files or len(rows) != len(files):
         raise ValueError('incomplete solve')
     # Keep exactly the bytes that passed verification. Reopening 1.7 GB
@@ -864,6 +877,9 @@ def package(directory, target):
     assembly = inputs.pop('assembly.txt').splitlines()
     n, count, size = map(int, assembly[0].split())
     ranks = info['card']['ranks']
+    hands = 'levers' in info
+    if hands != ('touch.f32' in inputs) or hands != ('section_m' in info['card']):
+        raise ValueError('Mismatched finger trace and construction')
     if ranks != 2:
         raise ValueError('The comparison view requires both 8-foot registers')
     assert count == len(info['events'])*ranks and n == len(info['wires'])
@@ -876,6 +892,10 @@ def package(directory, target):
     # differing by a few milliseconds of finger lift. Check both ranks
     # after the header, scalar parameters and wires.
     start = 1 + len(ASSEMBLY_SCALARS) + n
+    if hands:
+        import k208_touch
+        k208_touch.check_commands(info, assembly[start + count + len(info['ribs']) + 2:])
+        info.update(attackRows=513, returnRows=512, edgeRows=1024)
     commands = strokes(info['events'], info['card'])
     slips = sorted(rows_of(inputs.pop('escapes.tsv').decode()),key=lambda s:int(s[0]))
     assert len(slips) == count
@@ -896,7 +916,7 @@ def package(directory, target):
     # independent of all 1,962 plate cells. Page boundaries never cut audio.
     def publish(key, data, rows=None):
         if rows is not None:
-            block = 64 if key in ('jack','wave','cycle','edge','flight') else 480
+            block = 64 if key in ('jack','wave','cycle','edge','flight','finger') else 480
             assert len(data)%rows==0
             stride=len(data)//rows
             for i in range(0,rows,block):
@@ -945,13 +965,22 @@ def package(directory, target):
     # and board speed use fixed square-root bins. Zero stays zero.
     frames = samples('frames').reshape(size//800,3*n+len(info['nodes']))
     assert np.isfinite(frames).all()
-    fields = np.concatenate((frames[:,:3*n:3]/info['card']['travel_m'],
+    # The cushioned rail lets the jack rise past the nominal lift.
+    travel = info['card']['travel_m']
+    if hands:
+        travel += info['card']['stop_allowance_m']
+        info['jackRange_m'] = travel
+        if frames[:,:3*n:3].max() > travel:
+            raise ValueError('Follower height outside display range')
+    fields = np.concatenate((frames[:,:3*n:3]/travel,
                              np.sqrt(frames[:,1:3*n:3]/.001),
                              np.sqrt(frames[:,3*n:]/.025)),axis=1)
     assert np.isfinite(fields).all()
     packed = np.rint(np.clip(fields,0,1)*255).astype('u1')
     publish('keys',packed[:,:2*n].tobytes())
     publish('board',packed[:,2*n:].tobytes(),len(packed))
+    if hands:
+        k208_touch.strips(info, samples('touch'), len(frames), publish)
 
     # Cavity volume order is the first visit in the x-major grid walk.
     cells = {}
@@ -967,21 +996,22 @@ def package(directory, target):
             raise ValueError(f'{name} out of range')
         publish(name,scaled.astype('<i2').tobytes(),len(values))
     # The same sample clock on both sides of a key. Keep the last
-    # four milliseconds before the earlier escape, then another 320
-    # samples including both unloads. Never infer a slip from a graph.
+    # four milliseconds before the earlier escape. The lower front
+    # quill can lag by more than 320 samples under a gentle finger.
+    width = info.get('edgeRows', 512)
     release = np.array([e[0] for e in info['escapes']]).reshape(-1,2)
     first = release.min(axis=1)
     on = np.array([round(e['on']*RATE) for e in info['events']])
-    assert (release.max(axis=1)-first).max()<320
+    assert (release.max(axis=1)-first).max() < width-192
     contact = samples('contact').reshape(-1,10)
     ids = contact[:,0].astype('i4')
     step = contact[:,1].astype('i4')-(first-on)[ids//2]+192
-    mask = (step>=0)&(step<512)
-    at = ids[mask]*512+step[mask]
-    assert len(at)==count*512 and np.all(np.bincount(at)==1)
-    edge = np.empty((count*512,8),'<f4')
+    mask = (step>=0)&(step<width)
+    at = ids[mask]*width+step[mask]
+    assert len(at)==count*width and np.all(np.bincount(at)==1)
+    edge = np.empty((count*width,8),'<f4')
     edge[at] = contact[mask,2:]
-    edge = edge.reshape(count,512,8)
+    edge = edge.reshape(count,width,8)
     free = release.ravel()-np.repeat(first,2)+192
     assert (edge[np.arange(count),free-1,5]>0).all()
     assert not np.any(edge[np.arange(count),free,5:7])
@@ -1040,17 +1070,20 @@ def package(directory, target):
     ids = trace[:,0].astype(int)
     ticks = trace[:,1].astype(int)
     off = np.repeat([round(e['off']*RATE)-round(e['on']*RATE) for e in info['events']],ranks)
-    # Capture 48 ms from key up. A jack may still be rebounding at the end.
-    strip = np.zeros((count,321+384,5),dtype='<i2')
+    # A very short tap can start its return inside the attack window.
+    # An overlapping sample belongs to both strips, without a second solve.
+    attack, returning = info.get('attackRows', 321), info.get('returnRows', 384)
+    stride = attack + returning
+    strip = np.zeros((count,stride,5),dtype='<i2')
     units = np.rint(trace[:,[2,3,4,5,7]]*[2e6,2e6,2e6,2e6,20000])
     assert np.abs(units).max()<32768
-    for mask,slot,width in [(ticks<=1920,ticks//6,321),
-                            (ticks>=off[ids],321+(ticks-off[ids])//6,384)]:
-        use = mask & (slot<705)
-        assert np.unique(ids[use]*705+slot[use]).size==width*count
+    for mask,slot,width in [(ticks<6*attack,ticks//6,attack),
+                            (ticks>=off[ids],attack+(ticks-off[ids])//6,returning)]:
+        use = mask & (slot<stride)
+        assert np.unique(ids[use]*stride+slot[use]).size==width*count
         strip[ids[use],slot[use]]=units[use]
     publish('jack',strip.tobytes(),count)
-    publish('force',strip[:,:321,4].tobytes())
+    publish('force',strip[:,:attack,4].tobytes())
     return info
 
 
@@ -1072,18 +1105,23 @@ def export(target, sources, extend=False):
 
 def write_catalog(target, takes, extend=False):
     """Cross-check complete packages, including their decoded sound, before publication."""
+    # A separate finger study holds the wood fixed and compares two
+    # voicings. Never mix this performance into the materials trial.
+    study = (len(takes) == 2 and all(t.get('levers') and t['wood']=='spruce-sitka'
+                                     for t in takes) and takes[1]['card']['stagger_m'] != 0)
     if len(takes) not in (2,4,6):
         raise ValueError('Supply spruce and cedar, then the staggered pair and both gold settings')
-    for field in ('bridge_height_m', 'bridge_width_m'):
-        if any(t['card'][field] != takes[0]['card'][field] for t in takes[1:]):
+    for field in ('bridge_height_m', 'bridge_width_m', 'section_m', 'stop_allowance_m'):
+        if any(t['card'].get(field) != takes[0]['card'].get(field) for t in takes[1:]):
             raise ValueError(f'Mixed bridge constructions in catalog ({field})')
     boards = takes[:4]
-    for a,b in zip(boards[::2],boards[1::2]):
+    materials = [] if study else boards
+    for a,b in zip(materials[::2],materials[1::2]):
         for key in ['events','wires','rate','nodes','seconds','ribs']:
             assert a[key]==b[key], key
         assert [a['wood'], b['wood']]==['spruce-sitka','cedar-western-red']
         assert {k for k in a['card'] if a['card'][k]!=b['card'][k]} <= {'rho','el','er','glr','nu','eta'}
-    pairs = list(zip(boards[:2],boards[2:]))
+    pairs = [tuple(takes)] if study else list(zip(boards[:2],boards[2:]))
     if len(takes) == 6:
         from elastic_alloy import yellow_gold
         alloy = yellow_gold()
@@ -1151,6 +1189,8 @@ if __name__ == '__main__':
     parser.add_argument('--mesh', type=float, default=0.0175)
     parser.add_argument('--study', action='store_true', help='first rehearsal timing')
     parser.add_argument('--stagger', action='store_true', help='lower the front quill by 0.66 mm')
+    parser.add_argument('--hands', action='store_true', help='finger-operated levers and planed board')
+    parser.add_argument('--player', type=Path, help='replay the gestures in a published K.208 score.json.gz')
     parser.add_argument('--flexible', action='store_true', help='remove bridge bending stiffness')
     parser.add_argument('--tall-bridge', action='store_true',
                         help='use an 11.25 mm wide, 18.25 mm high 8-foot bridge')
@@ -1161,4 +1201,5 @@ if __name__ == '__main__':
         export(args.out,args.export,args.extend)
     else:
         prepare(args.out, 'gold-14k-px0314' if args.gold else args.wood, args.mesh,
-                args.band, args.ranks, args.study, args.flexible, args.stagger, args.tall_bridge)
+                args.band, args.ranks, args.study, args.flexible, args.stagger, args.tall_bridge,
+                args.hands, args.player)
