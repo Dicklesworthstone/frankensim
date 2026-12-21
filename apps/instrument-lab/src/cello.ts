@@ -840,7 +840,7 @@ async function start() {
     if(!music || recordings.has(key))return;
     play.disabled=leadIn.disabled=guide.disabled=replay.disabled=true;
     buttonLabel(play,"Loading");
-    void loadRecordings(key).catch(()=>{
+    return loadRecordings(key).catch(()=>{
       if(key===edition)status.textContent="Could not load audio. Press Play to retry.";
     }).finally(()=>{
       if(key===edition){
@@ -851,7 +851,7 @@ async function start() {
   }
   play.onclick = async () => {
     if (source) { pause(); paint(); return; }
-    if(music && !recordings.has(edition)){readyAudio(edition);return;}
+    if(music && !recordings.has(edition)){void readyAudio(edition);return;}
     if (scanning) pause();
     try {
       const ticket = ++request;
@@ -928,7 +928,7 @@ async function start() {
       take=prelude=ribbon=next;
       attachHair();
       play.disabled=false;
-      readyAudio(key);
+      void readyAudio(key);
       power=undefined;
       if(lens==="power")void powerData();
       modes=undefined;
@@ -1116,7 +1116,7 @@ async function start() {
   guide.disabled=false;
   materialButton.disabled=bowButton.disabled=!prelude?.material;
   status.textContent = hint;
-  readyAudio(edition);
+  const audible=Promise.resolve(readyAudio(edition));
   if(prelude?.material){
     const warm=()=>{const other=otherMaterial();void Promise.all([loadPerformance(other),bridgeFor(other)]).catch(()=>{});};
     materialButton.addEventListener("pointerenter",warm,{once:true});
@@ -1131,7 +1131,9 @@ async function start() {
       pressure.addEventListener("focus",warmPressure);
       warmPressure();
     }
-    if(preload){warm();preloadComparison();}
+    // The other cello is another 15 MB. Fetched beside this recording, it
+    // kept Play waiting for both.
+    if(preload)void audible.then(()=>{warm();preloadComparison();});
     // Let the initial frame paint, then start warming the Pressure shaders.
     void scene.then(ready=>requestAnimationFrame(()=>window.setTimeout(()=>{
       void ready.prepareComparison().catch(error=>console.warn("Precompilation skipped",error));
