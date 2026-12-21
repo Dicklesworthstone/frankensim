@@ -522,6 +522,16 @@ mod abi {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn box_pull(i: usize, tension: f64, squeeze: f64) -> bool {
+        BOX.with_borrow_mut(|b| {
+            b.ready
+                && b.strings
+                    .get_mut(i)
+                    .is_some_and(|s| s.pull(tension, squeeze))
+        })
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn box_cover(i: usize, station: f64, height: f64, samples: usize) -> bool {
         BOX.with_borrow_mut(|b| {
             b.ready

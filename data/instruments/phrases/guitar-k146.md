@@ -82,3 +82,32 @@ Their bending stiffness extrapolates the nearest documented wire at a
 fixed core fraction. Neither the winding construction nor the original
 room is known. The listening positions are calculated from the moving
 instrument surfaces and sound hole. Studio and hall add early reflections.
+
+## Playing from a MIDI controller
+
+The following map is **uncalibrated**. Each range is a control choice for
+the live player. The browser reads MIDI 1.0 and MPE on all inputs. The
+default lower zone uses channel 1 for the whole zone and channels 2–16
+for individual notes. RPN 6 changes the zones. Each input keeps its own
+channel state. Pedals can also come from a separate controller.
+
+| Input | What the player does |
+| --- | --- |
+| Note on | Looks for the key on an open string or at frets 1–12. D2–E5 on six strings, C2–E5 on ten. The gold experiment retains these keys and sounds an octave lower. |
+| Velocity, CC 2 breath, CC 11 expression | Together set stroke depth and hence the speed of the stroke. The depth control supplies the scale. The player limits the result to 0.4–2.1 mm. The control pairs include their low bytes, CC 34 and 43. |
+| Release velocity | The damping hand waits 0–42 ms longer for a gentler release. A stroke already underway gets time to finish. |
+| CC 64 sustain | At half travel and above, keep the note. Below half travel, allow up to 90 ms of additional ringing before damping. |
+| CC 66 sostenuto | Catch only the keys down at the instant the pedal goes down. |
+| CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
+| Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
+| CC 1 and 33 modulation | Oscillate the tensioner at 5.5 Hz up to ±1.3% of the original load. |
+| Channel and per-key pressure | Add up to 0.65 mm of travel at a seated fret. Pressure at attack also increases stroke depth. |
+| CC 74 timbre | Shift the next point of attack by up to 47.5 mm either side of the chosen hand position. The near-bridge setting scales the whole position by 0.51. Moving the hand after the nail leaves the string has no effect on that stroke. |
+
+Notes within 8 ms form one grip. Its search keeps at most four stops
+within four consecutive frets, checks the thumb and finger spans and
+staggers pads sharing a fret. A string can carry only one note. The hand
+gives up pedal-held notes first, then older keys. If the full grip is
+impossible, the display reports the keys left out. The thumb rolls
+successive bass attacks. CC 120 and 123 stop the affected notes. CC 121
+returns continuous controls and pedals to rest. Mute clears all inputs.

@@ -11,10 +11,98 @@ import {rightAt} from "../src/guitar-gesture.js";
 import {makeHands,playerArms} from "../src/guitar-hands.js";
 import {articulate,contact,wireY,wireZ,neckBack} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
+import {MidiPlayer} from "../src/guitar-midi.js";
+import {decodeMidiExpression} from "../src/live/midiInput.ts";
 
 const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
+
+function keyboard(variant){
+  const model=instrument(a,variant),build=variant.replace("ten-","");
+  const live=new Session(module,model,build),commands=[],reports=[],attacks=[];
+  const player=new MidiPlayer(model,build,e=>{
+    commands.push(e);live.command(e);
+  },s=>reports.push(s),()=>({depth:1.4,point:110}));
+  const port=id=>{
+    const device=player.attach(id,id);
+    return {send:(...bytes)=>device.accept(decodeMidiExpression(Uint8Array.from(bytes)),0),reset:device.reset};
+  };
+  const advance=n=>live.render(n,(_,r,count)=>{
+    for(let i=0;i<count;i++)for(let s=0;s<model.player.tuning.length;s++){
+      if(r[i*STRIDE+31+10*s])attacks.push(model.player.tuning[s]+r[i*STRIDE+STOP+s]);
+    }
+  });
+  return {live,commands,player,port,reports,attacks,advance};
+}
+
+test("G3. MIDI grips sound their intended frets even at the top of a bent gold string",()=>{
+  for(const variant of ["wood","bridge","gold","ten-wood","ten-bridge","ten-gold"]){
+    const {player,port,advance,attacks,reports,live}=keyboard(variant),{send,reset}=port("keys");
+    send(0x90,77,102);
+    assert.match(reports.at(-1),/outside/);
+    send(0xe0,127,127);
+    for(const n of [67,71,76])send(0x90,n,94);
+    player.flush();advance(14000);
+    assert.deepEqual(attacks.sort(),[67,71,76],variant);
+    reset();advance(12000);
+    assert.equal(live.pulls.size,0);
+    assert.equal(live.queue.length,0);
+  }
+});
+
+test("G3/G5. Paired controllers, pressure and MPE bends reach the hand and survive a string checkpoint",()=>{
+  const {player,port,live,advance,attacks,commands}=keyboard("ten-wood");
+  const {send,reset}=port("keys");
+  send(0xb1,11,64);send(0xb1,43,91);
+  send(0x91,60,100);send(0xb1,74,127);player.flush();
+  const {move}=commands.at(-1);
+  assert.equal(move.x,110-47.5-6);
+  const strength=100/127*((64*128+91)/16383);
+  assert.ok(Math.abs(move.depth-1.4*(.38+1.03*Math.sqrt(strength)))<1e-12);
+  advance(9500);
+  send(0xd1,87);send(0xe1,0,66); // 256/8192 of the default 48 semitones.
+  const {pull}=commands.at(-1);
+  assert.equal(pull.bend,2**(1.5/6)-1);
+  assert.equal(pull.squeeze,.00065*(87/127));
+  send(0xb1,101,0);send(0xb1,100,0);send(0xb1,6,2);
+  assert.equal(commands.at(-1).pull.bend,2**(.0625/6)-1);
+  send(0x92,64,80);player.flush();
+  assert.deepEqual(commands.at(-3).keep,[move.s]);
+  advance(13000);
+  assert.deepEqual(attacks,[60,64]);
+  const g=live.guitar,other=new Guitar(module,instrument(a,"ten-wood"),"wood",true);
+  other.seek(live.now,g.save());
+  assert.ok(g.b.box_render(128)&&other.b.box_render(128));
+  assert.deepEqual(other.row,g.row);
+  reset();
+});
+
+test("G3. Pedalboard, selective hold, rapid key-up, panic and unplug share one bank",()=>{
+  const {player,port,advance,commands,attacks}=keyboard("wood");
+  const keys=port("keys"),pedal=port("pedal");
+  keys.send(0x90,50,91);pedal.send(0xb0,66,127);
+  keys.send(0x90,55,91);keys.send(0x80,55,127);
+  keys.send(0x90,50,0);
+  assert.deepEqual(player.voices.map(v=>v.note),[50]);
+  advance(13000);
+  assert.deepEqual(attacks.sort(),[50,55]);
+  pedal.send(0xb0,64,127);pedal.send(0xb0,66,0);
+  assert.equal(player.voices.length,1);
+  pedal.send(0xb0,64,48);
+  assert.equal(player.voices.length,0);
+  assert.ok(commands.at(-1).dwell>RATE*.042);
+  pedal.send(0xb0,64,127);
+  keys.send(0x90,59,91);keys.send(0x80,59,96);
+  keys.send(0xb0,120,0);
+  assert.ok(commands.at(-1).hard);
+  assert.equal(player.voices.length,0);
+  keys.send(0x90,64,91);keys.send(0x80,64,96);
+  pedal.reset();
+  assert.equal(player.voices.length,0);
+  keys.send(0x90,38,127);keys.reset();player.flush();
+  assert.equal(player.voices.length,0);
+});
 
 test("G1/G3. Score and hand playing retension the same wires at the same sample rate",()=>{
   for(const count of [6,10])for(const name of ["wood","bridge","gold"]){

@@ -96,6 +96,14 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
+`box_pull` sets an ideal axial tensioner (0.78 to 1.28 times the
+wire card load, in N) and extra fretting-pad travel (0 to 1 mm, in m).
+On each load change, the same modes retain their physical displacement
+and velocity. The tensioner can do work. No closed energy balance or
+measured response to a player's lateral bend is claimed. A checkpoint
+includes instantaneous tension and travel. The caller owns any further
+motion of the two controls.
+
 Blocks are bounded by 128 frames at 48 kHz. Check `box_channels`,
 `box_section_size` and `box_count` before reading probes or loading a
 checkpoint. Score checkpoints include contact relaxation, fret transfers

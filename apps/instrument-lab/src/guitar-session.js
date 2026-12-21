@@ -14,6 +14,7 @@ export class Session {
     this.digits=new Int8Array(this.guitar.count);
     this.busy=new Float64Array(4);
     this.playing=Array(4).fill(null);
+    this.pulls=new Map();
     this.wires=(build==="gold"?assembly.gold:assembly.wood).concert;
     this.models=assembly.player.digits;
     this.plan={home:[build==="bridge"?50.1:104,-25+5.6*(this.wires.length-6)],fingers:[]};
@@ -33,11 +34,17 @@ export class Session {
         b.box_lift_wrist();
         for(let d=0;d<4;d++)if(this.playing[d]?.arm)this.playing[d]=null;
         return true;
-      case "damp": b.box_stop(s);return true;
+      case "stop":
+      case "damp":
+        b.box_stop(s);
+        this.pull(s);
+        for(let d=0;d<4;d++)if(this.playing[d]?.s===s)this.playing[d]=null;
+        return true;
+      case "pull": this.pull(s,params);return true;
       case "silence":
         this.playing.fill(null);
         b.box_lift_wrist();
-        for(let i=0;i<this.guitar.count;i++)b.box_stop(i);
+        for(let i=0;i<this.guitar.count;i++){b.box_stop(i);this.pull(i);}
         return true;
       case "lift":
         if(!this.digits[s])return true;
@@ -59,6 +66,29 @@ export class Session {
     }
     return false;
   }
+  // The actuator travels on the same 48 kHz clock as the finger.
+  // Controls arrive at arbitrary times. At 1 kHz advance the unloaded
+  // position toward its target and apply that load to the current wire.
+  pull(s,params){
+    let p=this.pulls.get(s);
+    if(!p){
+      if(!params||!params.bend&&!params.vibrato&&!params.squeeze)return;
+      p={tension:this.wires[s][1],pad:0};
+      this.pulls.set(s,p);
+    }
+    p.target=params;
+  }
+  adjust(){
+    for(const [s,p] of this.pulls){
+      const {bend=0,vibrato=0,squeeze=0}=p.target??{};
+      const tremor=vibrato*Math.sin(2*Math.PI*5.5*this.now/48000);
+      const t=this.wires[s][1]*(1+bend+tremor);
+      p.tension=approach(p.tension,t);
+      p.pad=approach(p.pad,squeeze);
+      if(!this.guitar.b.box_pull(s,p.tension,p.pad))throw Error("Outside string load range");
+      if(!vibrato&&p.tension===this.wires[s][1]&&!p.pad)this.pulls.delete(s);
+    }
+  }
   command(e,stamp=this.now){
     const t=Math.max(this.now,Math.floor(stamp));
     this.changed=true;
@@ -70,24 +100,48 @@ export class Session {
       this.release.fill(0);
       return;
     }
+    if(e.pull){
+      this.add(t,"pull",e.pull.s,e.pull);
+      return;
+    }
+    if(e.up!=null&&e.hard){
+      this.queue=this.queue.filter(c=>c.s!==e.up||!["pluck","damp","pull"].includes(c.op));
+      this.add(t,"stop",e.up);
+      this.release[e.up]=0;
+      return;
+    }
     const shape=e.shape;
     if(shape&&shape.id!==this.grip){
       // Abandon any preparations that haven't actually happened.
       // Keep the old termination long enough for the pad to mute it.
-      this.queue.length=0;
-      this.busy.fill(0);this.release.fill(0);
-      this.add(t,"silence");
-      release(this.plan,t);
+      const keep=e.keep??[];
+      if(keep.length){
+        // A held chord tone keeps its string, digit and contact. A
+        // previous note may still be on the way down. Preserve the
+        // corresponding preparation as well as the scheduled stroke.
+        this.queue=this.queue.filter(c=>c.op==="silence"||keep.includes(c.s)&&c.op!=="brace");
+        for(let i=0;i<this.guitar.count;i++)if(!keep.includes(i)){
+          // The upcoming pluck may cancel a pending key-up, never
+          // this stop. Otherwise a nail can let go on a lifted fret.
+          this.add(t,"stop",i);
+          this.release[i]=0;
+        }
+      }else{
+        this.queue.length=0;
+        this.busy.fill(0);this.release.fill(0);
+        this.add(t,"silence");
+        release(this.plan,t);
+      }
       let planting=Math.max(t,this.openAt);
       for(let i=0;i<this.guitar.count;i++){
-        if(this.digits[i]){
+        if(this.digits[i]&&!keep.includes(i)){
           this.add(t,"lift",i);
-          planting=t+480;
+          planting=Math.max(planting,t+480);
         }
       }
       planting=shift(this.plan,shape,this.wires,t,planting);
       this.add(planting,"brace",0,shape.support);
-      for(const [s,...params] of shape.stops)this.add(planting,"seat",s,params);
+      for(const [s,...params] of shape.stops)if(!keep.includes(s))this.add(planting,"seat",s,params);
       this.ready=planting+(shape.stops.length?739:0);
       this.grip=shape.id;
     }
@@ -117,7 +171,7 @@ export class Session {
         this.release[s]=at+3520;
       }
     }else if(e.up!=null&&this.release[e.up]){
-      this.add(Math.max(t,this.release[e.up]),"damp",e.up);
+      this.add(Math.max(t+(e.dwell??0),this.release[e.up]),"damp",e.up);
       this.release[e.up]=0;
     }
   }
@@ -131,7 +185,8 @@ export class Session {
         this.queue.shift();
         event=this.queue[0];
       }
-      const count=Math.min(128,end-this.now,(event?event.time:end)-this.now);
+      if(this.pulls.size&&this.now%48===0)this.adjust();
+      const count=Math.min(this.pulls.size?48-this.now%48:128,end-this.now,(event?event.time:end)-this.now);
       if(capture)capture(this.now,count,b);
       if(!b.box_render(count))throw Error("String contact left the model at sample "+this.now);
       // Only the stroke is prescribed. Follow-through starts at the
@@ -151,4 +206,8 @@ export class Session {
       this.now+=count;
     }
   }
+}
+
+function approach(current,target){
+  return Math.abs(target-current)<1e-9?target:current+(target-current)*.18;
 }

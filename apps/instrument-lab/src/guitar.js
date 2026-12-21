@@ -5,6 +5,9 @@ import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
 import {score,probes} from "./guitar-plots.js";
+import {MidiPlayer} from "./guitar-midi.js";
+import {listenToMidi} from "./live/midiPorts.ts";
+import {midiPermission} from "./live/midiInput.ts";
 
 const $=s=>document.getElementById(s);
 const press=(id,on)=>$(id).setAttribute("aria-pressed",String(on));
@@ -150,14 +153,14 @@ function render(){
     if(manual){
       const note=shape?.frets[s]??0;
       keys[s].disabled=note<0;
-      keys[s].lastChild.textContent=note<0?"×":pitch(n+(chord==="Open"?Number($("fret").value):note));
+      keys[s].lastChild.textContent=note<0?"×":pitch(n+(shape?.name==="Open"?Number($("fret").value):note));
       keys[s].classList.toggle("held",activeHas(s)||!!row[SWEEP+1]&&s===row[SWEEP+2]);
     }
   }
   probes(d);
   stage?.render(d);
   const event=hands[selected];
-  const message=manual?"Playing by hand · "+chord:tr.name==="gold"?"14K gold · solid wires tuned one octave down":
+  const message=manual?"Playing by hand · "+(shape?.name??chord):tr.name==="gold"?"14K gold · solid wires tuned one octave down":
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
   const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
@@ -293,15 +296,90 @@ function activeHas(s){
   for(const j of active.values())if(j===s)return true;
   return false;
 }
+let midi,ports,disconnected=false;
+const midiHint="Play single keys or a chord across the first twelve frets.";
+function disconnectMidi(){
+  ports?.dispose();
+  ports=null;
+  if(transport.live&&shape?.name==="MIDI")prepare();
+  title("midi","Connect MIDI");
+  press("midi",false);
+  title("midiPorts",midiHint);
+  title("midiVoice","");
+}
+function connectMidi(){
+  const source=midi;
+  if(!source||ports||!transport.live)return;
+  disconnected=false;
+  title("midi","Disconnect MIDI");
+  press("midi",true);
+  ports=listenToMidi((id,name)=>{
+    const device=source.attach(id,name);
+    return {
+      accept:(message,stamp)=>{
+        if(source!==midi||!transport.live||document.hidden||$("notes").open)return;
+        device.accept(message,stamp);
+      },
+      reset:()=>{
+        device.reset();
+        title("midiVoice",[...new Set(source.voices.map(v=>v.device.name))].join(" + "));
+      }
+    };
+  },(status,denied)=>{
+    if(denied)disconnectMidi();
+    title("midiPorts",status);
+  });
+}
+function startMidi(){
+  const tr=transport;
+  const supported=typeof navigator.requestMIDIAccess==="function";
+  $("midi").hidden=!supported;
+  if(!supported){
+    title("midiPorts","MIDI is unavailable in this browser. Play with keys or touch.");
+    return;
+  }
+  title("midiPorts",midiHint);
+  const source=midi=new MidiPlayer(assembly,tr.name,e=>{
+    if(!tr.live||midi!==source)return;
+    if(e.shape){
+      shape=e.shape;
+      for(const b of $("chords").children)b.setAttribute("aria-pressed","false");
+      for(const [id,s] of active)if(!e.keep.includes(s)){
+        active.delete(id);hand[s][3]=tr.liveTime;
+      }
+    }
+    if(e.up!=null){
+      active.delete("midi"+e.up);hand[e.up][3]=tr.liveTime;
+    }
+    if(e.move){
+      const {s,depth,x,d}=e.move;
+      active.set("midi"+s,s);
+      hand[s]=[tr.liveTime+LEAD,s,shape.frets[s],Infinity,depth,x,d,0,0];
+      if(follow)selected=s;
+    }
+    tr.send(e);
+  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value)}));
+  midiPermission().then(state=>{
+    if(source===midi&&state==="granted"&&!disconnected)connectMidi();
+  });
+}
 function prepare(s=selected){
   const fret=Number($("fret").value);
-  const next=grasp(player.digits,chord,fret,s,assembly.wood.wires);
+  const next=grasp(player.digits,chord,fret,s,liveWires());
   if(next.id!==shape?.id){
+    if(shape?.name==="MIDI"){
+      ports?.reset();
+      for(const b of $("chords").children)b.setAttribute("aria-pressed",String(b.textContent===chord));
+      title("midiVoice","");
+    }
     for(const e of hand)e[3]=transport.liveTime;
     active.clear();
     shape=next;
     transport.send({shape});
   }
+}
+function liveWires(){
+  return (transport.name==="gold"?assembly.gold:assembly.wood).concert;
 }
 function choose(name){
   chord=name;
@@ -316,7 +394,7 @@ function playHand(s,dir=0){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
-  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),assembly.wood.wires);
+  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires());
   tr.send({move});
   for(let i=0;i<strings.length;i++){
     if(dir?shape.frets[i]<0:i!==s)continue;
@@ -325,8 +403,9 @@ function playHand(s,dir=0){
   if(follow&&!dir)selected=s;
 }
 function pluck(id,s){
-  if(!transport.live||!shape||active.has(id)||s>=strings.length||shape.frets[s]<0)return;
+  if(!transport.live||!shape||active.has(id)||s>=strings.length)return;
   prepare(s);
+  if(shape.frets[s]<0)return;
   keys[s].classList.add("held");
   if(activeHas(s)){active.set(id,s);return;}
   active.set(id,s);playHand(s);
@@ -341,6 +420,8 @@ function release(id){
   hand[s][3]=transport.liveTime;
 }
 function allUp(){
+  ports?.reset();
+  title("midiVoice","");
   active.clear();
   if(!transport.live)return;
   for(const key of keys)key.classList.remove("held");
@@ -349,10 +430,13 @@ function allUp(){
 }
 function sweep(dir){
   if(!transport.live)return;
+  if(shape?.name==="MIDI")prepare();
   active.clear();
   playHand(dir>0?shape.first:5,dir);
 }
 function manualControls(on){
+  if(on)startMidi();
+  else{disconnectMidi();midi=null;}
   $("pad").hidden=!on;$("piece").hidden=on;
   for(const id of ["prev","bars","next","loop","rate","before","after","step","catch"])$(id).hidden=on;
   title("manual",on?"Back to score":"Play by hand");press("manual",on);
@@ -456,6 +540,10 @@ function setup(){
   $("detail").onchange=()=>inspect($("detail").value||"full");
   for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>show(b.dataset.view);
   $("manual").onclick=manual;
+  $("midi").onclick=()=>{
+    if(ports){disconnected=true;disconnectMidi();}
+    else connectMidi();
+  };
   for(const name of Object.keys(grips)){
     const b=document.createElement("button");
     b.textContent=name;
@@ -479,7 +567,7 @@ function setup(){
     if(tr.manual){
       if(!tr.live||!shape)return;
       if(codes.includes(e.code)){e.preventDefault();pluck(e.code,codes.indexOf(e.code));}
-      if(e.code==="Space"&&!e.target.matches("select,input")){e.preventDefault();allUp();}
+      if(e.code==="Space"&&!e.target.matches("select,input,#midi")){e.preventDefault();allUp();}
       if(["ArrowUp","ArrowDown"].includes(e.code)&&!e.target.matches("select,input")){
         e.preventDefault();sweep(e.code==="ArrowDown"?1:-1);
       }
@@ -531,7 +619,7 @@ function stringControls(source){
 
 async function start(){
   lock(true);
-  $("about").onclick=()=>$("notes").showModal();
+  $("about").onclick=()=>{if(transport?.live)allUp();$("notes").showModal();};
   const [bytes,module]=await Promise.all([read("assembly.json"),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
   collection=JSON.parse(new TextDecoder().decode(bytes));
   assembly=instrument(collection,$("courses").value+$("build").value);

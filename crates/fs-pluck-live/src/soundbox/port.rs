@@ -6,7 +6,7 @@ use super::{
     span::{Guide, Patch, Span},
 };
 
-pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE;
+pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE + 2;
 const RETURN: usize = 480;
 pub struct StringPort {
     pub span: Span,
@@ -14,6 +14,7 @@ pub struct StringPort {
     pub rise: f64,
     pub pin_reaction: [f64; 2],
     point: f64,
+    squeeze: f64,
     damping: usize,
     return_at: usize,
     pluck: Patch,
@@ -33,6 +34,7 @@ impl StringPort {
             rise: 0.,
             pin_reaction: [0.; 2],
             point: 0.11,
+            squeeze: 0.,
             damping: 0,
             return_at: 0,
             pluck: Patch::default(),
@@ -53,6 +55,7 @@ impl StringPort {
         self.damping = 0;
         self.return_at = 0;
         self.point = 0.11;
+        self.squeeze = 0.;
         if !self.span.tune(0.) {
             return false;
         }
@@ -89,6 +92,20 @@ impl StringPort {
         self.damping = 0;
         self.return_at = 0;
         self.locate();
+    }
+
+    pub fn pull(&mut self, tension: f64, squeeze: f64) -> bool {
+        if !(0.0..=0.001).contains(&squeeze) {
+            return false;
+        }
+        if tension != self.span.card[1] {
+            if !self.span.retension(tension) {
+                return false;
+            }
+            self.locate();
+        }
+        self.squeeze = squeeze;
+        true
     }
 
     pub fn attack(&mut self, hand: &[f64], pose: [f64; finger::WIDTH], free: bool) -> bool {
@@ -210,7 +227,15 @@ impl StringPort {
     }
 
     pub fn checkpoint(&mut self, hand: &[f64], data: &mut [f64], restore: bool) -> bool {
-        let (data, cushion) = data.split_at_mut(STATE - cushion::STATE);
+        let (data, pull) = data.split_at_mut(STATE - 2);
+        if restore {
+            if !self.pull(pull[0], pull[1]) {
+                return false;
+            }
+        } else {
+            pull.copy_from_slice(&[self.span.card[1], self.squeeze]);
+        }
+        let (data, cushion) = data.split_at_mut(STATE - 2 - cushion::STATE);
         if !self.cover.checkpoint(cushion, restore) {
             return false;
         }
@@ -305,7 +330,7 @@ impl StringPort {
                     } else {
                         0.
                     };
-                    if !self.left[j].bear(&mut self.span, next, p) {
+                    if !self.left[j].bear(&mut self.span, next, self.squeeze, p) {
                         return None;
                     }
                     if self.left[j].action == Action::Draw {

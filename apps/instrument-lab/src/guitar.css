@@ -115,6 +115,11 @@ h2{font-size:clamp(23px,1.95vw,30px);letter-spacing:-.025em}
 footer{color:var(--quiet);letter-spacing:0;margin-top:13px}
 footer span:last-child{white-space:nowrap}
 #pad{border-radius:0;padding-top:12px}
+#midiLine{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:12px;font-size:13px;color:var(--muted)}
+#midiPorts{flex:1 1 12rem;overflow-wrap:anywhere}
+#midiVoice{font:12px var(--mono);color:var(--amber);overflow-wrap:anywhere}
+#midiVoice:empty{display:none}
+#midi[aria-pressed=true]{color:var(--amber);border-color:#b89567}
 #pad p{font-size:13px;color:var(--muted);margin:5px 0 12px}
 #keys button{touch-action:none;user-select:none;-webkit-user-select:none}
 #keys button.held{background:var(--amber);color:var(--ink)}

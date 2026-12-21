@@ -40,6 +40,7 @@ impl Default for Patch {
 #[derive(Clone)]
 pub(super) struct Span {
     pub card: [f64; 10],
+    nominal: f64,
     pub fret: f64,
     pub length: f64,
     pub terms: [Harmonic; H],
@@ -54,6 +55,7 @@ impl Span {
     pub fn new(card: [f64; 10]) -> Self {
         Self {
             card,
+            nominal: card[1],
             fret: 0.,
             length: card[0],
             terms: [Harmonic::default(); H],
@@ -96,6 +98,27 @@ impl Span {
         [k * (rise - depression), k * side]
     }
 
+    /// Change axial load without moving the string. Preserve q and its
+    /// velocity on both axes. The change in strain energy is work by
+    /// the tensioner. Rebuild the contact patches after a load change.
+    pub fn retension(&mut self, tension: f64) -> bool {
+        if !(0.78 * self.nominal..=1.28 * self.nominal).contains(&tension) {
+            return false;
+        }
+        let mut next = self.clone();
+        next.card[1] = tension;
+        if !next.tune(self.fret) {
+            return false;
+        }
+        for (h, old) in next.terms[..self.count].iter_mut().zip(&self.terms) {
+            for motion in &mut h.motion {
+                motion[0] *= h.w / old.w;
+            }
+        }
+        *self = next;
+        true
+    }
+
     pub fn tune(&mut self, fret: f64) -> bool {
         let [scale, t, mu, ei, b, f, drag, diameter, ..] = self.card;
         if scale <= 0.
@@ -113,11 +136,14 @@ impl Span {
         for (i, h) in self.terms.iter_mut().enumerate() {
             let k = (i + 1) as f64 * PI / l;
             let flex = ei * k * k;
-            let w = k * ((t + flex) / mu).sqrt();
-            if w > 2. * PI * 16500. {
+            // Hold the modal basis fixed through a bend. Even at 128%
+            // of nominal tension the last mode stays below Nyquist.
+            let rest = k * ((self.nominal + flex) / mu).sqrt();
+            if rest > 2. * PI * 16500. {
                 *h = Harmonic::default();
                 continue;
             }
+            let w = k * ((t + flex) / mu).sqrt();
             let air = if drag > 0. {
                 drag
             } else {
@@ -393,6 +419,30 @@ mod tests {
             .flatten()
             .map(|x| x * x * 0.5)
             .sum()
+    }
+
+    #[test]
+    fn g1_tensioner_changes_pitch_and_strain_without_a_position_jump() {
+        let mut s = line();
+        assert!(s.tune(19.));
+        let count = s.count;
+        let w = s.terms[0].w;
+        for i in [0, count - 1] {
+            s.terms[i].motion = [[0.003, 0.02], [-0.002, -0.05]];
+        }
+        let probe = |s: &Span| s.observe(&s.patch(0.063, 0.001));
+        let before = probe(&s);
+        let e = energy(&s);
+        assert!(!s.retension(80.));
+        assert!(s.retension(72.));
+        assert_eq!(s.count, count);
+        assert!((s.terms[0].w / w - 1.2f64.sqrt()).abs() < 1e-13);
+        for (v, b) in probe(&s).into_iter().zip(before) {
+            assert!((v - b).abs() < 1e-15);
+        }
+        assert!((energy(&s) - e - 0.2 * (0.003f64.powi(2) + 0.002f64.powi(2))).abs() < 1e-15);
+        assert!(s.retension(60.));
+        assert!((energy(&s) - e).abs() < 1e-15);
     }
 
     #[test]

@@ -27,7 +27,7 @@
 <main>
 <header>
   <div class="maker"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 20 20 1l19 19-19 19zM6 20 20 6l14 14-14 14zM12 21l4-5 4 11 4-15 3 8h4"/></svg>FrankenSim<small>Instrument lab</small></div>
-  <div class="actions"><button id="about">Field notes</button><button id="manual">Play by hand</button></div>
+  <div class="actions"><button id="about">Field notes</button><button id="manual" title="Use a keyboard, touch or MIDI controller">Play by hand</button></div>
 </header>
 <section class="title">
   <div><p class="eyebrow">Classical guitar &nbsp; / &nbsp; Esteso study</p>
@@ -111,6 +111,11 @@
  </div>
 </section>
 <section id="pad" hidden>
+ <div id="midiLine">
+  <button id="midi" aria-describedby="midiPorts">Connect MIDI</button>
+  <span id="midiPorts" role="status"></span>
+  <span id="midiVoice"></span>
+ </div>
  <div id="chords" aria-label="Chord shape"></div>
  <p id="hints">Hold A–H to pluck. Release to damp. Strum with ↓ or ↑. Space mutes all.</p>
  <div id="keys"></div>
@@ -142,6 +147,9 @@
  <p>Fingering is reconstructed. A planner chooses grips and sets the unloaded paths. Contact deflects the three-link fingers against elastic tendons and joint limits, compresses the layered pad and bends the nail. The elbows follow each wrist using fixed arm lengths and an assumed seated posture. The skin, tendon routes and sleeves are illustrations. The model has no tracking of the performer’s actual hands.</p>
  <h3>Listen to the geometry</h3>
  <p>The performance uses A = 444 Hz to follow the pitch heard in the recording. Play by hand uses A = 440 Hz. The model changes the tension of each string and keeps the same 48 kHz clock.</p>
+ <h3>Bring a keyboard</h3>
+ <p>Choose Play by hand, then Connect MIDI. All connected inputs share one guitar. A pedal on a second device can hold a note. The player looks for a free string within the first twelve frets. On ten strings the lowest key is C₂, on six it is D₂. Both reach E₅. The gold wires sound an octave lower.</p>
+ <p>Hold keys together to form a grip. If it is out of reach the player can let an older note go or leave a key unplayed. Velocity changes how far the finger travels into the string. Try the soft pedal or send CC 74 before striking to move the hand. A bend pulls an ideal string tensioner up to a whole tone each way. Pressure adds force under a fretting finger. These controller ranges are estimates. Plucking by hand resumes the selected chord.</p>
  <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so every string is tuned down an octave. This is a thought experiment without a structural safety claim.</p>
  <h3>What the model can show</h3>
  <p>The geometry adapts the <a href="https://doi.org/10.5281/zenodo.11383935" target="_blank" rel="noreferrer">1964 Esteso plan and photographs</a> by Stefan Zimmer and Robert Mores, HAW Hamburg, 2024 (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>). The Esteso has six strings. The wider neck, headstock and bridge fittings are a ten-string interpretation. Use Details to see the construction. The neck and tuners are visual.</p>

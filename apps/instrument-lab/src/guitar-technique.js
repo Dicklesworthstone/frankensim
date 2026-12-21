@@ -22,6 +22,11 @@ export function grasp(digits,name,fret=0,string=5,wires){
   while(shape.length<count)shape.push(name==="Open"?0:-1);
   if(string<0||string>=count)throw Error("String outside fingerboard");
   if(name==="Open"&&fret)shape[string]=[fret,2,6];
+  return fingering(digits,name,shape,wires);
+}
+
+export function fingering(digits,name,shape,wires){
+  const count=shape.length;
   const frets=shape.map(f=>typeof f==="number"?f:f[0]);
   const seats=[];
   shape.forEach((stop,s)=>{
@@ -62,7 +67,7 @@ export function grasp(digits,name,fret=0,string=5,wires){
     return [s,d,...pose.angles,pose.yaw,1.68,.0025,0,inset/1000,f,pose.roll];
   });
   const first=name==="Open"&&count>6?count-1:frets[0]<0?1:0;
-  return {id:[name,...frets].join("/"),name,frets,first,seats,stops,wrist,support:brace(digits,wrist,count)};
+  return {id:[name,...shape].join("/"),name,frets,first,seats,stops,wrist,support:brace(digits,wrist,count)};
 }
 
 // A single palm carries p-i-m-a. The slider places the hand, leaving

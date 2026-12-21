@@ -457,7 +457,13 @@ impl Finger {
     /// the round string. In a pull-off the two lengths resist the sliding
     /// pin in parallel. After sticking or sliding, the edge rolls off.
     /// Neither the side displacement nor the time of escape is an input.
-    pub fn bear(&mut self, span: &mut Span, next_fret: f64, probe: &mut [f32]) -> bool {
+    pub fn bear(
+        &mut self,
+        span: &mut Span,
+        next_fret: f64,
+        squeeze: f64,
+        probe: &mut [f32],
+    ) -> bool {
         let drawing = self.action == Action::Draw;
         let offset = self.model.offset(&self.joints);
         // Roll up the curved rim of the fingertip. Unloading the
@@ -465,7 +471,7 @@ impl Finger {
         let (travel, depth) = if drawing {
             self.rolling()
         } else {
-            (0., self.advance_to_fret() - self.start)
+            (0., self.advance_to_fret() - self.start + squeeze)
         };
         let compression = depth - offset[0];
         let y = travel + offset[1];
