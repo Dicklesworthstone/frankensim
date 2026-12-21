@@ -34,6 +34,21 @@ EXTENSION = np.array([.021, .016, .016, .018])
 CENTRES = np.arange(10, 81)*.005
 
 
+@dataclass(frozen=True)
+class Reach:
+    """Player posture and preparation time for a particular scale length."""
+    offsets: np.ndarray
+    extension: np.ndarray
+    centres: np.ndarray
+    fifth: float = .001       # longitudinal spread under one pad, m
+    change: float = .16       # time to reuse a finger elsewhere, s
+    stagger: bool = False     # lift one pad as the next approaches
+    sustain_pair: bool = False  # keep a flat finger across a restrike
+
+
+STANDARD = Reach(OFFSETS, EXTENSION, CENTRES)
+
+
 def phrases(notes):
     """Indices of all sounding voices at each attack, low to high.
 
@@ -46,7 +61,7 @@ def phrases(notes):
         yield a, tuple(sorted(held, key=lambda j: notes[j][3]))
 
 
-def fingering(notes, strokes, wires, tuning, *, on_string=None):
+def fingering(notes, strokes, wires, tuning, *, on_string=None, reach=STANDARD):
     """Shortest path through reachable stops. Keep a sounding finger down.
 
     A bow contacting two strings must bear on neighbours. Two adjacent
@@ -73,17 +88,17 @@ def fingering(notes, strokes, wires, tuning, *, on_string=None):
                         continue
                     if not same and (digits[1]-digits[0])*(steps[1]-steps[0]) <= 0:
                         continue
-                stretch = np.zeros(len(CENTRES))
+                stretch = np.zeros(len(reach.centres))
                 for j, s in zip(digits, distance):
                     if j:
-                        error = abs(s-CENTRES-OFFSETS[j-1])/EXTENSION[j-1]
+                        error = abs(s-reach.centres-reach.offsets[j-1])/reach.extension[j-1]
                         stretch += np.where(error<=1, error**2, np.inf)
                 for k in np.flatnonzero(np.isfinite(stretch)):
-                    pose.append(CENTRES[k])
+                    pose.append(reach.centres[k])
                     # Prefer the nut end. Playing well beyond the heel
                     # needs a change of thumb position.
                     cost.append(.24*stretch[k] + .16*sum(abs(i-j) for i,j in zip(ids,written))
-                                + .16*(CENTRES[k]/.24)**3 + .36*(CENTRES[k]>.275))
+                                + .16*(reach.centres[k]/.24)**3 + .36*(reach.centres[k]>.275))
                     fingers.append(digits)
                     strings.append(ids)
                     stops.append(distance)
@@ -139,13 +154,18 @@ def fingering(notes, strokes, wires, tuning, *, on_string=None):
                     pair=(f[:,ix,None]>0)&(digits[None,:,jx]>0)&(separation!=0)
                     pitch_space=np.sign(separation)*interval
                     crowd=pair & (pitch_space<.018*abs(separation))
-                    step[crowd]=np.inf
+                    if reach.stagger:
+                        # Sequential stops can share a small space in
+                        # high position. A held note was excluded above.
+                        step[crowd]+=3.+60.*np.maximum(0.,-pitch_space[crowd])
+                    else:
+                        step[crowd]=np.inf
                     # Crossing the whole board fans out the proximal
                     # bones even if the pads clear each other.
                     step[pair & (abs(w[:,ix,None]-ids[None,:,jx])>=2)
                          & (pitch_space<.035*abs(separation))]+=3.
-                    if elapsed < .16:
-                        across=(abs(w[:,ix,None]-ids[None,:,jx])<=2)&(abs(interval)<.001)
+                    if elapsed < reach.change:
+                        across=(abs(w[:,ix,None]-ids[None,:,jx])<=2)&(abs(interval)<reach.fifth)
                         step[repeat&~across] = np.inf
                     if notes[i][3]==notes[j][3] and notes[i][1]==a:
                         step[moving] += 1.4
@@ -237,6 +257,13 @@ class Press:
     end: int
     indexes: list
     last: int | None  # Last sounding note, or None for a damping touch.
+    turn: dict | None = None  # Earliest and latest bearing on each side of a fifth.
+
+    def share(self,j,t):
+        if self.turn is None:
+            return 1.
+        a,b=self.turn[j]
+        return ease((t-a+10)/20)*ease((b-t+10)/20)
 
 
 def shifts(notes,stops,duration,crossings):
@@ -285,12 +312,26 @@ def shifts(notes,stops,duration,crossings):
     return palm,release
 
 
-def contacts(notes,stops,crossings,release,*,strokes=()):
+def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD):
     """Prepare before a slurred arrival. Keep a lower stop under a trill."""
     landing = {(time,new) for time,_,new in crossings}
     reversals = set(strokes)
-    ending = {(b,k):pitch for _,b,k,pitch,_ in notes if b not in reversals}
+    ending = {(b,k):pitch for _,b,k,pitch,_ in notes if reach.stagger or b not in reversals}
     held = [[] for _ in range(4)]
+    # A wide pad must not shorten a lower voice on either string.
+    # A higher voice is safe: its own finger lies in front.
+    @lru_cache(None)
+    def free(ix):
+        pad=stops[ix]
+        t=notes[ix][0]
+        lo,hi=-1000,notes[-1][1]+1000
+        for s,(a,b,*_) in zip(stops,notes):
+            if s.wire==pad.wire and s.stop<pad.stop:
+                if b<=t:
+                    lo=max(lo,b)
+                elif a>=t:
+                    hi=min(hi,a)
+        return lo,hi
     # Look at the very next demand on this digit, independently of
     # how many other fingers articulate while the note is held.
     adjacent=set()
@@ -302,7 +343,7 @@ def contacts(notes,stops,crossings,release,*,strokes=()):
         q=following.get(target.finger)
         if q is not None and notes[q][0]<=notes[j][1]:
             z=stops[q]
-            if (abs(z.wire-target.wire)==1 and abs(z.stop-target.stop)<.001
+            if (abs(z.wire-target.wire)==1 and abs(z.stop-target.stop)<reach.fifth
                     and z.position==target.position):
                 adjacent.add(j)
         following[target.finger]=j
@@ -322,17 +363,36 @@ def contacts(notes,stops,crossings,release,*,strokes=()):
             previous=row[-1]
             k = previous.last
             old = stops[k]
-            if (abs(old.stop-target.stop)<.001 and len(previous.indexes)==1
-                    and abs(old.wire-target.wire)==1 and old.position==target.position
-                    and notes[k][1]>=a):
-                # One pad can stop a fifth together, roll between the
-                # strings or sustain a lower voice when the upper one
-                # arrives. Never discard the longer note in the roll.
-                previous.indexes.append(j)
-                previous.end=max(previous.end,end)
-                if b>=notes[k][1]:
-                    previous.last=j
-                continue
+            pair={stops[ix].wire for ix in previous.indexes}
+            new_pair=len(pair)==1 and abs(old.wire-target.wire)==1
+            # A repeated upper voice over the same held note needs
+            # neither a third bearing nor another seat force.
+            repeat_pair=(reach.sustain_pair and len(pair)==2
+                         and any(stops[ix]==target for ix in previous.indexes))
+            if (abs(old.stop-target.stop)<reach.fifth and (new_pair or repeat_pair)
+                    and old.position==target.position and notes[k][1]>=a):
+                if reach.sustain_pair:
+                    turns={ix:free(ix) for ix in [*previous.indexes,j]}
+                    begin=notes[previous.indexes[0]][0]
+                    finish=max(notes[k][1],b)
+                    if any(lo>begin or hi<finish for lo,hi in turns.values()):
+                        if notes[k][1]==a:
+                            # Re-seat across the string change instead of
+                            # holding a fifth into a lower note.
+                            new_pair=repeat_pair=False
+                        else:
+                            previous.turn=turns
+                if new_pair or repeat_pair:
+                    if new_pair:
+                        if reach.sustain_pair and previous.turn is None:
+                            # A folded finger must clear the previous
+                            # open string on the second side as well.
+                            previous.begin=max(previous.begin,free(j)[0]-14)
+                        previous.indexes.append(j)
+                    previous.end=max(previous.end,end)
+                    if b>=notes[k][1]:
+                        previous.last=j
+                    continue
             if notes[k][1]>a:
                 raise ValueError(f"Simultaneous demands on finger {target.finger}: {k} and {j}")
             # Reaching a neighbouring string for a fifth widens the
@@ -352,6 +412,15 @@ def contacts(notes,stops,crossings,release,*,strokes=()):
             # Otherwise coordinate() would lift the bow mid-slur.
             stationary = old==target and len(previous.indexes)==1 and j not in adjacent
             clearance = 24+4 if stationary else 50
+            if reach.stagger and not stationary:
+                # Reuse the same finger after a short bass. Allow 24 ms
+                # to unload and 4 ms to settle before the next press.
+                # A small roll to an adjacent string needs less time
+                # in the air than a change of both pitch and string.
+                shift=np.hypot(target.stop-old.stop,.007*(target.wire-old.wire))
+                clearance=28+int(np.ceil(min(22.,1000*shift)))
+                approach=34 if (a,target.wire) in landing else 17
+                start=max(start,min(a-approach,notes[k][0]+45+clearance))
             previous.end=min(previous.end,start-clearance)
         row.append(Press(start,end,[j],j))
     return held
@@ -470,17 +539,18 @@ def fan(knuckles,aim,mobility):
     aim[:,:,1]=np.where(free,knuckles[:,:,1]+span*np.sin(direction),aim[:,:,1])
 
 
-def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=()):
+def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
+            reach=STANDARD,placement=contact,final_bar=91,prelude=True):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
     wrist,release=shifts(notes,stops,duration,crossings)
-    presses=contacts(notes,stops,crossings,release,strokes=strokes)
-    damping=damp_strings(notes,stops,presses,wrist,tuning)
+    presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach)
+    damping=damp_strings(notes,stops,presses,wrist,tuning) if prelude else []
     targets=[*stops,*damping]
     points = np.zeros((len(targets),4))
     for j,s in enumerate(targets):
         if s.finger:
-            points[j,:3],points[j,3]=contact(wires,radii,s.wire,s.stop)
+            points[j,:3],points[j,3]=placement(wires,radii,s.wire,s.stop)
     groups=list(phrases(notes))
     across = glide([(a-42,float(points[list(g),0].mean())) for a,g in groups],duration,72)
     knuckles=np.tile(MCP,(count,1,1))
@@ -489,7 +559,7 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=())
     # Shape the free fingers relative to the moving palm. Otherwise
     # the airborne pinky is left a whole hand span behind on a shift.
     aim[:,:,0]=0.
-    aim[:,:,1]=OFFSETS
+    aim[:,:,1]=reach.offsets
     aim[:,:,2]=.00055
     assigned=np.full((count,4),-1,dtype=np.int32)
     # Columns read by the Rust digit solver, in SI units. Keep the
@@ -501,7 +571,7 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=())
         # Finish the final roll with the left hand still down. Opening a
         # vibrating string at bow lift would sound the open pitch. Keep
         # the low fifth only when the upper pair needs no shift or reuse.
-        if sequence and sequence[-1].last is not None and notes[sequence[-1].last][4]==91:
+        if sequence and sequence[-1].last is not None and notes[sequence[-1].last][4]==final_bar:
             tail=sequence[-1]
             held={stops[j].wire for j in tail.indexes}
             if all(s.position==stops[tail.last].position and s.wire not in held
@@ -523,10 +593,19 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=())
             arrive=max(0,begin-4)
             next_time=sequence[q+1].begin if q+1<len(sequence) else count+4
             leave=min(count,end+24,next_time-4)
+            if event.turn is not None:
+                t=np.arange(arrive,leave)
+                share=np.array([event.share(k,t) for k in event.indexes])
+                pad=share.T@points[event.indexes,:3]/share.sum(axis=0)[:,None]
+                load=sum(weight*seat_force(wires[targets[k].wire,1],points[k,3],targets[k].stop,
+                                           wires[targets[k].wire,0])
+                         for k,weight in zip(event.indexes,share))
+                tension=load/seat_force(1.,action,s.stop,length)
+                load=load[begin-arrive:end-arrive]
             # A lifted finger approaches the new station from its
             # former stop or, over a longer rest, from a curved hover.
             start=max(last,arrive-95)
-            initial=pad-[across[arrive],wrist[arrive],0.]
+            initial=(pad if pad.ndim==1 else pad[0])-[across[arrive],wrist[arrive],0.]
             if arrive>start:
                 t=ease(np.arange(arrive-start)/(arrive-start))[:,None]
                 aim[start:arrive,i]+=(initial-aim[start:arrive,i])*t
@@ -539,7 +618,8 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=())
             aim[leave:off,i]=final+(aim[leave:off,i]-final)*t
             last=leave
             assigned[arrive:leave,i]=j
-            rows[arrive:leave,i,3:7]=[action,tension,s.stop,length-s.stop]
+            rows[arrive:leave,i,3:7]=[action,0.,s.stop,length-s.stop]
+            rows[arrive:leave,i,4]=tension
             command=rows[begin:end,i,7]
             if event.last is None:
                 # A light touch takes only part of the string reaction.
@@ -548,7 +628,7 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=())
             else:
                 # Additional squeeze after seating, independent of pitch.
                 command[:]=load+1.15
-                if opening_leap(notes,event.last):
+                if prelude and opening_leap(notes,event.last):
                     # Relax to a light touch before shifting. Lifting
                     # straight off the board lets the open C ring out.
                     width=min(85,end-begin)
@@ -625,7 +705,7 @@ def vibrato(notes,stops,left,motion):
     return roll
 
 
-def string_ends(control,notes,stops,left,motion,wires,losses):
+def string_ends(control,notes,stops,left,motion,wires,losses,*,roll=None):
     """Frontmost stopping pad and the boundary immediately behind it.
 
     In the partial-contact approximation the fraction of the line load
@@ -642,7 +722,8 @@ def string_ends(control,notes,stops,left,motion,wires,losses):
     behind=np.ones((count,4))
     past=np.ones((count,4))
     owner=np.full((count,4),-1,dtype=np.int32)
-    roll=vibrato(notes,stops,left,motion)
+    if roll is None:
+        roll=vibrato(notes,stops,left,motion)
     stops=[*stops,*left.damping]
     order=[(stops[j].stop,j,i,event) for i,seq in enumerate(left.presses)
            for event in seq for j in event.indexes]
@@ -654,9 +735,15 @@ def string_ends(control,notes,stops,left,motion,wires,losses):
         times=times[(left.assigned[times,i]==event.indexes[0])&(motion[times,i,4]>0.)]
         if not len(times):
             continue
+        if event.turn is not None:
+            times=times[event.share(j,times)>0.]
+            if not len(times):
+                continue
         _,_,_,action,tension,l,r,_=left.rows[times[0],i]
+        if event.turn is not None:
+            tension=left.rows[times,i,4]
         load=seat_force(tension,action,l,l+r)
-        bearing=np.minimum(1.,motion[times,i,4]/load)
+        bearing=np.minimum(1.,motion[times,i,4]/load)*event.share(j,times)
         behind[times,k]=ratio[times,k]
         past[times,k]=reflect[times,k]*(1.-bearing)**2
         # Both direct returns vanish or grow continuously with seating.
@@ -752,7 +839,7 @@ def distribute_bow(strokes,control,bow):
     bow[-1]=end
 
 
-def coordinate(notes,control,bow,left):
+def coordinate(notes,control,bow,left,*,prelude=True):
     """Make room to change string and finger in both hands."""
     elapsed=np.arange(len(bow))
     leaps=[]
@@ -761,7 +848,7 @@ def coordinate(notes,control,bow,left):
         for event in seq:
             if event.last is None:
                 continue
-            if opening_leap(notes,event.last):
+            if prelude and opening_leap(notes,event.last):
                 leaps.append(event)
             for j in set([*event.indexes,event.last]):
                 a,b,k,_,_=notes[j]
@@ -776,6 +863,8 @@ def coordinate(notes,control,bow,left):
                         while b<len(control) and control[b,k,3]>0.:
                             b+=1
                     control[start:b,k,3]*=ease((off-elapsed[start:b])/max(1,off-start))
+    if not prelude:
+        return
     groups=list(phrases(notes))
     for (_,old),(a,new) in zip(groups,groups[1:]):
         # Roll off a chord via its nearer string before going farther.
@@ -844,7 +933,7 @@ def coordinate(notes,control,bow,left):
     control[:,:,2]=np.gradient(bow,.001)[:,None]
 
 
-def right_arm(control,bow,wires,radii):
+def right_arm(control,bow,wires,radii,*,nut=NUT,bridge=BRIDGE,offsets=None):
     """Carry one straight ribbon across the convex bridge arc.
 
     A supporting line touching a single wire can pivot between the two
@@ -856,7 +945,7 @@ def right_arm(control,bow,wires,radii):
     count=touched.sum(axis=1)
     if count.max()>2 or np.any(touched[:,:2] & touched[:,2:]) or np.any(touched[:,0]&touched[:,3]):
         raise ValueError("Bow cannot reach the selected strings together")
-    p=BRIDGE+(NUT-BRIDGE)*(wires[:,6]/wires[:,0])[:,None]
+    p=bridge+(nut-bridge)*(wires[:,6]/wires[:,0])[:,None]
     delta=np.diff(p[:,[0,2]],axis=0)
     slopes=np.arctan2(-delta[:,1],delta[:,0])-np.arcsin(np.diff(radii)/np.linalg.norm(delta,axis=1))
     if (np.diff(slopes)<=0).any():
@@ -907,6 +996,11 @@ def right_arm(control,bow,wires,radii):
     far=np.minimum.accumulate(np.where(count,frames,frames[-1]+1000)[::-1])[::-1]-frames
     lift=.004*ease(near/48.)*ease(far/48.)
     centre=p.mean(axis=0)
+    if offsets is not None:
+        # With the frog to the right of the bridge, travel runs
+        # from frog to tip. Use the same arc distances as the solver.
+        frog=centre+bow[:,None]*along+(height+lift-normal@centre)[:,None]*normal
+        return frog,angle,lift,bow[:,None]+offsets-THUMB_AT
     frog=centre+(bow-.61)[:,None]*along+(height+lift-normal@centre)[:,None]*normal
     distance=(p-centre)@along.T + .61-bow-THUMB_AT
     return frog,angle,lift,distance.T
@@ -946,9 +1040,9 @@ def bow_weight(angle):
     return MASS*9.80665*np.sin(np.deg2rad(22.))*np.cos(angle)
 
 
-def recruitment(load,weight,distance):
+def recruitment(load,weight,distance,*,balance=BALANCE):
     """Solve inverse statics of the grip before muscle dynamics."""
-    moment=(load*distance).sum(axis=1)-weight*BALANCE
+    moment=(load*distance).sum(axis=1)-weight*balance
     pinch=np.array([.38,.78,.52,.48])
     torque=moment-pinch@LEVERS
     # Smooth motor recruitment ceiling on the pressing side. This
@@ -968,13 +1062,17 @@ def grip_commands(control,angle,distance,*,drive=None):
     weight=bow_weight(angle)
     if drive is None:
         drive=recruitment(control[:,:,3],weight,distance)
-    rows=np.zeros((len(control),4,8))
+    return weight,grip_rows(drive)
+
+
+def grip_rows(drive):
+    rows=np.zeros((len(drive),4,8))
     # Curled grasp, H through the stick towards the hair. No string
     # action under these four pads. Retain the opposition preload.
     rows[:,:,:2]=GRASP
     rows[:,:,5:7]=1.
     rows[:,:,7]=drive
-    return weight,rows
+    return rows
 
 
 def bearings(force,distance):
@@ -987,13 +1085,13 @@ def bearings(force,distance):
     return arm,share
 
 
-def press_bow(control,distance,weight,motion,*,rehearsed=False):
+def press_bow(control,distance,weight,motion,*,rehearsed=False,balance=BALANCE):
     force=control[:,:,3]
     arm,share=bearings(force,distance)
     # Match the trial's four moments in digit order, independent of
     # the machine's dot-product reduction. Preserve the stock player.
     pads=motion[:,:,4]
-    torque=(np.sum(pads*LEVERS,axis=1) if rehearsed else pads@LEVERS) + weight*BALANCE
+    torque=(np.sum(pads*LEVERS,axis=1) if rehearsed else pads@LEVERS) + weight*balance
     actual=np.maximum(0.,torque)/np.where(arm>0.,arm,1.)
     force[:]=actual[:,None]*share
     return pads.sum(axis=1)+weight-force.sum(axis=1)
@@ -1059,7 +1157,7 @@ class Performance:
         thumbs=simulate(solver,folder,"thumbs",THUMB.repeat(2,axis=0),rows,opposition=True)
         self.save(folder/"cello-player.bin",control,grip,thumbs)
 
-    def save(self,path,control,grip,thumbs):
+    def save(self,path,control,grip,thumbs,*,origin=ORIGIN,basis=BASIS):
         """CEL1. Quantised SI probes at 200 Hz, plus the exact last frame.
 
         Kinematics come from joint angles, not score pitch or a note
@@ -1074,10 +1172,13 @@ class Performance:
         for i,seq in enumerate(left.presses):
             for event in seq:
                 a,b=event.begin,min(event.end+24,len(grip))
-                mask=0
                 for j in event.indexes:
-                    mask|=1<<self.wires[j]
-                masks[a:b,i]=mask
+                    bit=1<<self.wires[j]
+                    if event.turn is None:
+                        masks[a:b,i]|=bit
+                    else:
+                        active=event.share(j,np.arange(a,b))>0.
+                        masks[a:b,i]|=active.astype(np.uint8)*bit
         mask=np.where(left.assigned[t]>=0,masks[t],0)
         delta=left.aim[t]-left.knuckles[t]
         yaw=np.arctan2(delta[:,:,1],-delta[:,:,0])
@@ -1096,7 +1197,7 @@ class Performance:
         if codes.shape[1]!=112 or not np.all(np.abs(codes)<=32767.):
             raise ValueError("Player trajectory outside CEL1 range")
         card=dict(duration=duration,step=5,stride=112,
-                  origin=ORIGIN.tolist(),basis=BASIS.tolist(),knuckles=MCP.tolist(),
+                  origin=origin.tolist(),basis=basis.tolist(),knuckles=MCP.tolist(),
                   bones=np.vstack((LINKS,THUMB))[:,[0,1,2,8]].tolist(),
                   grasp=GRASP.tolist(),levers=SITES.tolist(),support=SUPPORT.tolist(),
                   thumbAt=THUMB_AT,

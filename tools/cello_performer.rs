@@ -48,7 +48,9 @@ fn main() -> io::Result<()> {
         }
     };
     let [frames, channels] = row(&mut input)?;
-    assert!(frames.fract() == 0. && (1.0..=600001.).contains(&frames));
+    // The span solver admits twenty minutes sampled every millisecond.
+    // Include the position at the end of the last interval.
+    assert!(frames.fract() == 0. && (1.0..=1_200_001.).contains(&frames));
     assert!(channels.fract() == 0. && (1.0..=10.).contains(&channels));
     let mut digits = Vec::new();
     for _ in 0..channels as usize {
