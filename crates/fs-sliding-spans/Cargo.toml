@@ -11,6 +11,7 @@ layer = "L3"
 [workspace]
 
 [dependencies]
+fs-biomech = { path = "../fs-biomech" }
 fs-math = { path = "../fs-math" }
 
 [lib]

@@ -5,159 +5,46 @@ use super::{
     RATE,
     assembly::{Assembly, Supports},
 };
+pub use fs_biomech::press::BONES_MM as BONES;
+use fs_biomech::press::{Flexor, PAD};
 
 const DT: f64 = 8. / RATE;
-const REST: f64 = 0.0016;
 const HOME: [f64; 4] = [0.028, 0.059, 0.084, 0.107];
 const SPREAD: [f64; 4] = [0.028, 0.018, 0.018, 0.016];
-// Proximal, middle and distal phalanx lengths, then FDP moment arms at
-// MCP, PIP and DIP. Order from index to little finger. mm.
-pub const BONES: [[f64; 3]; 4] = [
-    [39.18, 21.34, 15.30],
-    [43.63, 25.80, 16.23],
-    [40.97, 24.49, 16.64],
-    [31.85, 17.05, 14.88],
-];
-const ARMS: [[f64; 3]; 4] = [
-    [15.48, 10.71, 7.71],
-    [13.06, 11.81, 7.77],
-    [15.13, 9.49, 7.00],
-    [12.91, 8.61, 8.69],
-];
-const CURL: [f64; 3] = [1., 0.42, 0.21];
-const SKIN: f64 = 6100.;
-const FAT: f64 = 1450.;
-const DEPTH: f64 = 0.004;
-const TENDON: f64 = 9300.;
-const LIGAMENT: [f64; 3] = [0.058, 0.036, 0.020];
+const ACROSS: [f64; 4] = [0.048, 0.054, 0.051, 0.039];
 const UP: usize = 4;
 
-// Pad compression = F/skin + depth*F/(fat*depth + F). Until the
-// string touches the board its transverse compliance is in series.
-// Return the small positive root in cancellation-free form.
-fn compress(x: f64, compliance: f64) -> f64 {
-    let k = FAT * DEPTH;
-    let b = DEPTH + k * compliance - x;
-    2. * x * k / (b + (b * b + 4. * compliance * x * k).sqrt())
-}
-
 pub fn pad_impedance(force: f64) -> f64 {
-    // Tangent stiffness of the same series pad times a relaxation time.
-    0.025 / (1. / SKIN + FAT * DEPTH * DEPTH / (force + FAT * DEPTH).powi(2))
+    0.025 / PAD.compliance(force)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Digit {
+    body: Flexor,
     spread: f64,
     lane: f64,
-    angle: [f64; 3],
-    lever: f64,
-    radius: f64,
-    inertia: f64,
-    curl: f64,
-    speed: f64,
-    pull: f64,
-    force: f64,
-    contact_time: f64,
-    extension: f64,
-    seated: f64,
     wire: f64,
     gap: f64,
     pads: f64,
 }
 
 impl Digit {
-    // Curl is a single generalized coordinate. The three bones rotate
-    // in series. Project both tendon work and the normal pad reaction
-    // onto this coordinate, using the same Jacobian for motion and force.
-    fn configure(&mut self, i: usize, stretch: f64, lane: f64) {
-        let [a, b, c] = BONES[i].map(|mm| mm * 0.001);
-        // The strings run obliquely across the fingers. Project the
-        // spacing into the flexion plane at a 45 degree hand angle.
-        let across = [0.048, 0.054, 0.051, 0.039][i] + lane * std::f64::consts::FRAC_1_SQRT_2;
-        let r = across.hypot(stretch);
-        let height = 0.031 - REST;
-        let tip = 1.44_f64;
-        let u = r - (c + 0.005) * tip.cos();
-        let v = height - (c + 0.005) * tip.sin();
-        let pip = ((u * u + v * v - a * a - b * b) / (2. * a * b))
-            .clamp(-1., 1.)
-            .acos();
-        let base = v.atan2(u) - (b * pip.sin()).atan2(a + b * pip.cos());
-        self.angle = [base, pip, tip - base - pip];
-        let joints = [0., a * base.cos(), a * base.cos() + b * (base + pip).cos()];
-        self.radius = 0.;
-        self.lever = 0.;
-        self.inertia = 0.;
-        let mut rate = 0.;
-        for j in 0..3 {
-            self.lever += ARMS[i][j] * 0.001 * CURL[j];
-            self.radius += (r - joints[j]) * CURL[j];
-            rate += CURL[j];
-            // Distributed rod mass and the pad at the distal end.
-            let centre = (joints[j] + joints.get(j + 1).copied().unwrap_or(r)) * 0.5;
-            let jac = (0..=j).map(|k| (centre - joints[k]) * CURL[k]).sum::<f64>();
-            self.inertia +=
-                [0.011, 0.006, 0.004][j] * (jac * jac + (rate * BONES[i][j] * 0.001).powi(2) / 12.);
+    fn new(i: usize) -> Self {
+        Self {
+            body: Flexor::new(i, ACROSS[i]),
+            spread: 0.,
+            lane: 0.,
+            wire: 1.,
+            gap: 0.,
+            pads: 1.,
         }
-        self.inertia += 0.006 * self.radius * self.radius;
     }
 
     fn step(&mut self, wire: f64, gap: f64, effort: f64, pads: f64) {
         self.wire = wire;
         self.gap = gap;
         self.pads = pads;
-        let seat = wire * gap;
-        let goal = seat / pads + effort;
-        let pad = goal / SKIN + DEPTH * goal / (FAT * DEPTH + goal);
-        let bend = (REST + gap + pad) / self.radius;
-        let target = if effort > 0. {
-            bend * self.lever + (goal * pads * self.radius + 0.066 * bend) / (TENDON * self.lever)
-        } else {
-            0.
-        };
-        // Active flexion shortens the series tendon. Extension releases it.
-        self.pull += (target - self.pull) * (DT / 0.004);
-        self.extension = (self.pull - self.curl * self.lever).max(0.);
-        let mut torque = TENDON * self.extension * self.lever;
-        // Antagonist returns the joint to the lifted posture when the
-        // flexor relaxes. No compressive force in the flexor tendon.
-        if effort == 0. {
-            torque -= 1.2 * self.curl;
-        }
-        for j in 0..3 {
-            let d = self.curl * CURL[j];
-            let q = self.angle[j] + d;
-            let over = q - q.clamp([-0.68, 0., -0.25][j], [1.55, 1.98, 1.48][j]);
-            torque -= CURL[j] * (LIGAMENT[j] * d + 3.0 * over);
-        }
-        let x = (self.curl * self.radius - REST).max(0.);
-        let floating = compress(x, 1. / SKIN + pads / wire);
-        self.force = if floating * pads <= seat {
-            floating
-        } else {
-            compress((x - gap).max(0.), 1. / SKIN)
-        };
-        self.seated = if seat > 0. {
-            (self.force * pads / seat).min(1.)
-        } else {
-            0.
-        };
-        self.contact_time = if self.force > 0. {
-            self.contact_time + DT
-        } else {
-            0.
-        };
-        torque -= self.radius * self.force * pads;
-        // Joint and soft-tissue dissipation, implicit in velocity.
-        let drag = 0.007
-            + if x > 0. {
-                7. * self.radius * self.radius
-            } else {
-                0.
-            };
-        self.speed = (self.inertia * self.speed + DT * torque) / (self.inertia + DT * drag);
-        self.curl += DT * self.speed;
+        self.body.step(wire, gap, effort, pads, DT);
     }
 }
 
@@ -390,7 +277,8 @@ impl Player {
                 .enumerate()
                 .fold(0u8, |m, (k, &j)| m | (((i == j) as u8) << k));
             let x = self.anchor + HOME[i] + d.spread;
-            let angles = std::array::from_fn::<_, 3, _>(|j| d.angle[j] + d.curl * CURL[j]);
+            let angles = d.body.angles();
+            let [skin, pulp] = PAD.layers(d.body.force);
             let start = 8 + 10 * i;
             out[start..start + 10].copy_from_slice(&[
                 mask as f32,
@@ -398,20 +286,17 @@ impl Player {
                 angles[0] as f32,
                 angles[1] as f32,
                 angles[2] as f32,
-                d.seated as f32,
-                d.force as f32,
-                (TENDON * d.extension) as f32,
-                (d.force / SKIN) as f32,
-                (DEPTH * d.force / (FAT * DEPTH + d.force)) as f32,
+                d.body.seated as f32,
+                d.body.force as f32,
+                d.body.tension() as f32,
+                skin as f32,
+                pulp as f32,
             ]);
         }
     }
 
     pub fn new(assembly: &Assembly) -> Self {
-        let mut digits = [Digit::default(); 4];
-        for (i, d) in digits.iter_mut().enumerate() {
-            d.configure(i, 0., 0.);
-        }
+        let digits = std::array::from_fn(Digit::new);
         Self {
             supports: assembly.supports,
             lengths: assembly.wires.map(|w| w.propagation[0]),
@@ -482,7 +367,7 @@ impl Player {
         {
             self.touch[i] = id;
             self.stops[i] = stop;
-            if old != UP && old != id && self.digits[old].force > 0. {
+            if old != UP && old != id && self.digits[old].body.force > 0. {
                 self.carry = Some((i, old, self.gesture[i].stop * self.supports.board));
             }
             return;
@@ -491,7 +376,7 @@ impl Player {
             && before == 1 << i
             && old != UP
             && self.fingers[i] != UP
-            && self.digits[old].seated > 0.96
+            && self.digits[old].body.seated > 0.96
         {
             if old == self.fingers[i] {
                 // When only one finger reaches both notes it must move
@@ -606,7 +491,7 @@ impl Player {
         let mut lift = 0u8;
         for (i, &id) in self.touch.iter().enumerate() {
             if id != UP
-                && self.digits[id].force > 0.
+                && self.digits[id].body.force > 0.
                 && (self.fingers[i] != id
                     || (!self.connected[i] && (self.stops[i] - self.target[i]).abs() > 0.0005))
             {
@@ -653,7 +538,10 @@ impl Player {
                 d.spread += (spread - d.spread).clamp(-DT * 1.4, DT * 1.4);
                 d.lane += (lane - d.lane).clamp(-DT * 0.95, DT * 0.95);
                 if moving {
-                    d.configure(id, d.spread, d.lane);
+                    // Project the string spacing into the flexion plane
+                    // at this player's 45 degree approach angle.
+                    let across = ACROSS[id] + d.lane * std::f64::consts::FRAC_1_SQRT_2;
+                    d.body.configure(id, across.hypot(d.spread));
                 }
                 let in_reach = (self.anchor + HOME[id] + d.spread - x).abs() < 0.0005;
                 let grip = (in_reach || self.connected[i]) && (d.lane - lane).abs() < 0.0005;
@@ -677,14 +565,14 @@ impl Player {
                 ready &= grip;
             }
             let pad = self.anchor + HOME[id] + d.spread;
-            self.stops[i] = if d.force == 0. {
+            self.stops[i] = if d.body.force == 0. {
                 0.
             } else if self.connected[i] {
                 pad.clamp(0., reach)
             } else {
                 x
             };
-            ready &= d.seated > 0.96;
+            ready &= d.body.seated > 0.96;
         }
         // Keep the existing stop under load until the new finger seats.
         // Sound can travel past a partly seated pad to the lower stop.
@@ -702,15 +590,17 @@ impl Player {
                 if ready { 0. } else { self.firmness },
                 d.pads,
             );
-            if d.force == 0. {
+            if d.body.force == 0. {
                 self.carry = None;
             } else {
-                let old_force = d.force;
+                let old_force = d.body.force;
                 let next = self.touch[i];
-                if next == UP || self.digits[next].force == 0. || self.stops[i] < stop {
-                    if next != UP && self.digits[next].force > 0. {
-                        behind[i] =
-                            Some((self.stops[i] / self.supports.board, self.digits[next].force));
+                if next == UP || self.digits[next].body.force == 0. || self.stops[i] < stop {
+                    if next != UP && self.digits[next].body.force > 0. {
+                        behind[i] = Some((
+                            self.stops[i] / self.supports.board,
+                            self.digits[next].body.force,
+                        ));
                     }
                     boundary[i] = id;
                     sounding[i] = stop;
@@ -746,7 +636,7 @@ impl Player {
                 let id = boundary[i];
                 if (self.arm.roll - i as f64).abs() <= 0.5
                     && id == self.fingers[i]
-                    && (id == UP || self.digits[id].seated > 0.96)
+                    && (id == UP || self.digits[id].body.seated > 0.96)
                     && (sounding[i] - self.target[i]).abs() < 0.0005
                 {
                     engaged = common;
@@ -773,13 +663,21 @@ impl Player {
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },
                 stop: sounding[i] / self.supports.board,
                 behind: behind[i],
-                seating: if id == UP { 1. } else { self.digits[id].seated },
-                pad_force: if id == UP { 0. } else { self.digits[id].force },
+                seating: if id == UP {
+                    1.
+                } else {
+                    self.digits[id].body.seated
+                },
+                pad_force: if id == UP {
+                    0.
+                } else {
+                    self.digits[id].body.force
+                },
                 pad_twist: self.pad_twist,
                 contact_time: if id == UP {
                     0.
                 } else {
-                    self.digits[id].contact_time
+                    self.digits[id].body.contact_time
                 },
             };
         }

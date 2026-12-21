@@ -1,15 +1,9 @@
-# digit   proximal middle distal     FDP(MCP,PIP,DIP) FDS(MCP,PIP)   [mm]
-# Link dimensions (including pad), table of finger dimensions, p. 41
-# https://dergipark.org.tr/tr/download/article-file/5883851#page=5
-# Flexor moment arms, Franko et al. J Biomech 44 (2011) table 1
-# https://doi.org/10.1016/j.jbiomech.2011.04.025
-# Last column is the modelled mean radius of each digit (mm), assumed.
-index	46.3	27.0	18.3	15.48	10.71	7.71	16.78	9.07	8.5
-middle	50.3	32.1	20.4	13.06	11.81	7.77	13.28	8.69	8.8
-ring	46.1	31.2	20.2	15.13	9.49	7.00	16.52	8.48	8.0
-little	38.6	22.1	17.6	12.91	8.61	8.69	12.45	6.77	7.1
-# Opposing thumb. Assumed lengths of metacarpal and two phalanges
-# (including pad). Flexor pollicis longus and brevis arms at CMC,
-# MCP and IP, Table III in
-# https://graphics.cs.cmu.edu/nsp/course/16848-s22/lectures/03.humanHand.pdf#page=42
-thumb	44.0	31.0	23.0	14.3	13.6	4.7	11.4	1.8	10.0
+# This player's posture on the adult hand in data/anatomy/human/press.json.
+# Left MCP centres in the palm frame (m). Right contact fraction along
+# the middle phalanx and its pad thickness relative to digit radius.
+# All five are assumed playing choices. The thumbs oppose the net loads.
+# digit   across_m  along_m  height_m  contact_fraction  pad_fraction
+index	0.043	-0.0325	0.047	0.50	0.89
+middle	0.049	-0.0105	0.054	0.44	0.89
+ring	0.046	0.0105	0.047	0.47	0.89
+little	0.038	0.0325	0.040	0.57	0.89

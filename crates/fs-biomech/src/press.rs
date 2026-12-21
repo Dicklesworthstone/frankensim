@@ -5,11 +5,176 @@
 
 use std::f64::consts::PI;
 
+use crate::pulp::SeriesPad;
+
+/// Index to little finger, then thumb. All columns in mm.
+///
+/// * 0..3: [three lengths including the pad, p. 41](https://dergipark.org.tr/tr/download/article-file/5883851#page=5).
+/// * 3..8: [deep (MCP, PIP, DIP) and superficial (MCP, PIP) moment arms,
+///   Franko et al., table 1](https://doi.org/10.1016/j.jbiomech.2011.04.025).
+/// * 8: assumed mean radius.
+/// * 9..12: [radiographic phalanges, tables 1–3](https://journalmsr.com/radiological-analysis-of-finger-length-ratio-and-dimensional-profile-of-finger-anatomy-morphology/).
+///
+/// For the opposing thumb use assumed metacarpal and phalanx lengths,
+/// [long and short flexor arms at CMC, MCP and IP, table III](https://graphics.cs.cmu.edu/nsp/course/16848-s22/lectures/03.humanHand.pdf#page=42).
+/// The final three zeros indicate no radiographic thumb model.
+pub const HAND_MM: [[f64; 12]; 5] = include!("../../../data/anatomy/human/press.json");
+
+const fn bones(i: usize) -> [f64; 3] {
+    let row = HAND_MM[i];
+    [row[9], row[10], row[11]]
+}
+
+pub const BONES_MM: [[f64; 3]; 4] = [bones(0), bones(1), bones(2), bones(3)];
+
 const LIGAMENT: [f64; 3] = [0.047, 0.029, 0.017]; // N m/rad
 const VISCOUS: [f64; 3] = [0.0028, 0.0014, 0.0006]; // N m s/rad
 const SERIES: [f64; 4] = [24000., 20000., 18000., 15000.]; // N/m
 const RELAX: f64 = 0.012; // s
 const COUPLING: f64 = 0.64; // DIP/PIP flexion synergy
+
+/// Short-contact reduction for a moving support. The pad stiffness and
+/// joint coupling describe the study hand in a curved pressing posture.
+pub const PAD: SeriesPad = SeriesPad {
+    skin_n_m: 6100.,
+    pulp_n_m: 1450.,
+    depth_m: 0.004,
+};
+const CURL: [f64; 3] = [1., 0.42, 0.21];
+const TENDON: f64 = 9300.;
+const REST: f64 = 0.0016;
+
+/// One flexor and a passive return, for sliding along a surface under
+/// load. The controller supplies the instantaneous contact geometry.
+/// Use one state per digit even when a pad bears on two supports.
+#[derive(Clone, Copy)]
+pub struct Flexor {
+    angle: [f64; 3],
+    lever: f64,
+    radius: f64,
+    inertia: f64,
+    curl: f64,
+    speed: f64,
+    pull: f64,
+    extension: f64,
+    pub force: f64,
+    pub seated: f64,
+    pub contact_time: f64,
+}
+
+impl Flexor {
+    /// The knuckle-to-contact distance is in the plane of the surface.
+    /// Supply a finger index in 0..4 and the unloaded reach in metres.
+    pub fn new(i: usize, reach: f64) -> Self {
+        let mut state = Self {
+            angle: [0.; 3],
+            lever: 0.,
+            radius: 0.,
+            inertia: 0.,
+            curl: 0.,
+            speed: 0.,
+            pull: 0.,
+            extension: 0.,
+            force: 0.,
+            seated: 0.,
+            contact_time: 0.,
+        };
+        state.configure(i, reach);
+        state
+    }
+
+    /// Change the unloaded posture without resetting activation or speed.
+    /// Both work and displacement use the same contact Jacobian. Saturate
+    /// the cosine at full extension in this reduced model.
+    pub fn configure(&mut self, i: usize, r: f64) {
+        let [a, b, c] = BONES_MM[i].map(|mm| mm * 0.001);
+        let height = 0.031 - REST;
+        let tip = 1.44_f64;
+        let u = r - (c + 0.005) * tip.cos();
+        let v = height - (c + 0.005) * tip.sin();
+        let pip = ((u * u + v * v - a * a - b * b) / (2. * a * b))
+            .clamp(-1., 1.)
+            .acos();
+        let base = v.atan2(u) - (b * pip.sin()).atan2(a + b * pip.cos());
+        self.angle = [base, pip, tip - base - pip];
+        let joints = [0., a * base.cos(), a * base.cos() + b * (base + pip).cos()];
+        self.radius = 0.;
+        self.lever = 0.;
+        self.inertia = 0.;
+        let mut rate = 0.;
+        for j in 0..3 {
+            self.lever += HAND_MM[i][3 + j] * 0.001 * CURL[j];
+            self.radius += (r - joints[j]) * CURL[j];
+            rate += CURL[j];
+            let centre = (joints[j] + joints.get(j + 1).copied().unwrap_or(r)) * 0.5;
+            let jac = (0..=j).map(|k| (centre - joints[k]) * CURL[k]).sum::<f64>();
+            let length = rate * BONES_MM[i][j] * 0.001;
+            self.inertia += [0.011, 0.006, 0.004][j] * (jac * jac + length.powi(2) / 12.);
+        }
+        self.inertia += 0.006 * self.radius * self.radius;
+    }
+
+    pub fn angles(&self) -> [f64; 3] {
+        std::array::from_fn(|j| self.angle[j] + self.curl * CURL[j])
+    }
+
+    pub fn tension(&self) -> f64 {
+        TENDON * self.extension
+    }
+
+    /// The parallel supports have combined stiffness in N/m, available
+    /// travel in m and one or two contact patches. Effort (N per patch)
+    /// is the requested squeeze beyond seating. Zero releases the finger.
+    pub fn step(&mut self, stiffness: f64, gap: f64, effort: f64, pads: f64, dt: f64) {
+        let seat = stiffness * gap;
+        let goal = seat / pads + effort;
+        let [skin, pulp] = PAD.layers(goal);
+        let bend = (REST + gap + (skin + pulp)) / self.radius;
+        let target = if effort > 0. {
+            bend * self.lever + (goal * pads * self.radius + 0.066 * bend) / (TENDON * self.lever)
+        } else {
+            0.
+        };
+        self.pull += (target - self.pull) * (dt / 0.004);
+        self.extension = (self.pull - self.curl * self.lever).max(0.);
+        let mut torque = self.tension() * self.lever;
+        if effort == 0. {
+            torque -= 1.2 * self.curl;
+        }
+        for (j, ratio) in CURL.into_iter().enumerate() {
+            let d = self.curl * ratio;
+            let q = self.angle[j] + d;
+            let over = q - q.clamp([-0.68, 0., -0.25][j], [1.55, 1.98, 1.48][j]);
+            torque -= ratio * ([0.058, 0.036, 0.020][j] * d + 3.0 * over);
+        }
+        let x = (self.curl * self.radius - REST).max(0.);
+        let floating = PAD.force(x, pads / stiffness);
+        self.force = if floating * pads <= seat {
+            floating
+        } else {
+            PAD.force(x - gap, 0.)
+        };
+        self.seated = if seat > 0. {
+            (self.force * pads / seat).min(1.)
+        } else {
+            0.
+        };
+        self.contact_time = if self.force > 0. {
+            self.contact_time + dt
+        } else {
+            0.
+        };
+        torque -= self.radius * self.force * pads;
+        let drag = 0.007
+            + if x > 0. {
+                7. * self.radius * self.radius
+            } else {
+                0.
+            };
+        self.speed = (self.inertia * self.speed + dt * torque) / (self.inertia + dt * drag);
+        self.curl += dt * self.speed;
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Finger {

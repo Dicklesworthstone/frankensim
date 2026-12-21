@@ -146,6 +146,44 @@ impl<const N: usize> Layered<N> {
     }
 }
 
+/// Skin spring in series with a finite-depth pulp compartment. This
+/// reduction assumes fixed contact area and reports load per contact.
+#[derive(Clone, Copy, Debug)]
+pub struct SeriesPad {
+    pub skin_n_m: f64,
+    pub pulp_n_m: f64,
+    pub depth_m: f64,
+}
+
+impl SeriesPad {
+    /// Skin and pulp compression in metres at a nonnegative force in N.
+    pub fn layers(self, force: f64) -> [f64; 2] {
+        [
+            force / self.skin_n_m,
+            self.depth_m * force / (self.pulp_n_m * self.depth_m + force),
+        ]
+    }
+
+    /// Invert the combined travel including a compliant support (m/N).
+    /// The positive quadratic root in this form resolves first touch.
+    pub fn force(self, travel: f64, support: f64) -> f64 {
+        if travel <= 0. {
+            return 0.;
+        }
+        let compliance = 1. / self.skin_n_m + support;
+        let k = self.pulp_n_m * self.depth_m;
+        let b = self.depth_m + k * compliance - travel;
+        2. * travel * k / (b + (b * b + 4. * compliance * travel * k).sqrt())
+    }
+
+    /// Derivative of total indentation with respect to normal force.
+    pub fn compliance(self, force: f64) -> f64 {
+        1. / self.skin_n_m
+            + self.pulp_n_m * self.depth_m * self.depth_m
+                / (force + self.pulp_n_m * self.depth_m).powi(2)
+    }
+}
+
 /// The lumped pad with a relaxing memory.
 #[derive(Clone, Copy, Debug)]
 pub struct Relaxing {
@@ -225,6 +263,31 @@ mod tests {
 
     fn close(a: f64, b: f64, rel: f64) -> bool {
         (a - b).abs() <= rel * a.abs().max(b.abs()).max(1e-300)
+    }
+
+    #[test]
+    fn g1_series_pad_against_a_spring_loaded_plate() {
+        let pad = SeriesPad {
+            skin_n_m: 6100.,
+            pulp_n_m: 1450.,
+            depth_m: 0.004,
+        };
+        assert_eq!(pad.force(-0.001, 0.), 0.);
+        for force in [1e-7, 0.02, 0.2, 2., 10.] {
+            let [skin, fat] = pad.layers(force);
+            let depth = skin + fat;
+            assert!(close(skin * 6100., force, 1e-12));
+            assert!(close(1450. * fat / (1. - fat / 0.004), force, 1e-12));
+            let dx = 0.001 * depth;
+            let slope = (pad.force(depth + dx, 0.) - pad.force(depth - dx, 0.)) / (2. * dx);
+            assert!(close(slope * pad.compliance(force), 1., 1e-6));
+            for support in [0., 0.0001, 0.001] {
+                let total = depth + support * force;
+                assert!(close(pad.force(total, support), force, 1e-12));
+            }
+            // G3. An extra compliance at fixed travel must unload the pad.
+            assert!(pad.force(depth, 0.0001) < pad.force(depth, 0.));
+        }
     }
 
     // G0: the two-layer stack reproduces the closed-form root used for the
@@ -310,7 +373,7 @@ mod tests {
     // with their own numbers. Each reference below is that file's formula.
     #[test]
     fn g1_relaxing_reproduces_each_lumped_pad() {
-        // tools/finger_contact.rs, radius 8.5 mm (scale 1).
+        // press::Finger, radius 8.5 mm (scale 1).
         let s = 1.0;
         let cello = Relaxing {
             relaxed: 260. * s,

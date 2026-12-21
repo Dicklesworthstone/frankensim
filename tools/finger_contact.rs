@@ -1,16 +1,40 @@
 //! Contact oracles for a finger pressing a tensioned cord onto a fixture.
 //! Run from the fs-biomech manifest, without any instrument or sound model.
-use fs_biomech::press::{Finger, Motion, Surface};
+use fs_biomech::press::{Finger, Flexor, HAND_MM, Motion, Surface};
 
 fn index() -> Finger {
-    Finger::from_card(
-        [
-            0.0463, 0.027, 0.0183, 0.01548, 0.01071, 0.00771, 0.01678, 0.00907, 0.0085,
-        ],
-        None,
-        false,
-    )
-    .unwrap()
+    Finger::from_card(std::array::from_fn(|i| HAND_MM[0][i] * 0.001), None, false).unwrap()
+}
+
+#[test]
+fn g1_flexor_holds_a_spring_button_then_releases_it() {
+    let mut finger = Flexor::new(0, 0.048);
+    let rest = finger.angles();
+    let dt = 1. / 12000.;
+    // 1.2 N closes the switch. The surplus is carried by its casing.
+    for _ in 0..2400 {
+        finger.step(600., 0.002, 1., 1., dt);
+    }
+    assert_eq!(finger.seated, 1.);
+    assert!(finger.contact_time > 0.16);
+    let q = finger.angles();
+    let curl = q[0] - rest[0];
+    let [a, b] = [HAND_MM[0][9] * 0.001, HAND_MM[0][10] * 0.001];
+    let first = a * rest[0].cos();
+    let second = first + b * (rest[0] + rest[1]).cos();
+    // Independent virtual-work balance at rest (N m).
+    let normal = 0.048 + 0.42 * (0.048 - first) + 0.21 * (0.048 - second);
+    let return_torque = curl * (0.058 + 0.036 * 0.42_f64.powi(2) + 0.020 * 0.21_f64.powi(2));
+    let pull = finger.tension() * (0.01548 + 0.42 * 0.01071 + 0.21 * 0.00771);
+    assert!((pull - return_torque - finger.force * normal).abs() < 1e-7);
+    assert!(finger.force > 1.2);
+    for _ in 0..2400 {
+        finger.step(600., 0.002, 0., 1., dt);
+        assert!(finger.force >= 0.);
+    }
+    assert_eq!(finger.force, 0.);
+    assert_eq!(finger.contact_time, 0.);
+    assert!(finger.tension() < 1e-6);
 }
 
 #[test]

@@ -119,6 +119,9 @@ the bow pivots on the common string if the stop stays seated or the
 string remains open. The final group sustains. A pair beyond reach
 splits into successive stops. These are fingering and articulation choices.
 
+Both live instruments use `fs_biomech::press::Flexor` and
+`pulp::SeriesPad`. The shared [hand card](../../data/anatomy/human/press.json)
+also supplies the recital player's loaded reaches and grip geometry.
 The three bone lengths per finger come from the
 [radiographic study, tables 1–3](https://journalmsr.com/radiological-analysis-of-finger-length-ratio-and-dimensional-profile-of-finger-anatomy-morphology/).
 The deep flexor moment arms use [Franko et al., table 1](https://orrinfrankomd.com/wp-content/uploads/2016/02/Flexor-Moment-Arm-J-Biomechanics-11.pdf).

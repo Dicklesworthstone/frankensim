@@ -178,10 +178,13 @@ AXIS[0] = 0.
 AXIS /= np.linalg.norm(AXIS)
 UP = np.array([0., AXIS[2], -AXIS[1]])
 BASIS = np.array([[1.,0.,0.],AXIS,UP])
-HAND = Path(__file__).resolve().parents[3]/"data/instruments/descriptions/players/cello-hand.tsv"
-LINKS, THUMB = np.split(np.loadtxt(HAND,usecols=range(1,10))*.001,[4])
-MCP = np.array([[.043,-.0325,.047],[.049,-.0105,.054],
-                [.046,.0105,.047],[.038,.0325,.040]])
+DATA = Path(__file__).resolve().parents[3]/"data"
+# Pad-inclusive chain and tendon arms, mm to m. The live reduction
+# uses the radiographic lengths in the final three columns.
+HAND = np.array(json.loads((DATA/"anatomy/human/press.json").read_text()))
+LINKS, THUMB = np.split(HAND[:,:9]*.001,[4])
+POSTURE = np.loadtxt(DATA/"instruments/descriptions/players/cello-hand.tsv",usecols=range(1,6))
+MCP = POSTURE[:,:3]
 
 
 def crown(x,y):
@@ -920,8 +923,8 @@ BALANCE=.215-THUMB_AT
 # The fingers fall over the cane, thumb below the winding. Carry the
 # load on the volar surface of each middle phalanx, not the nail end.
 # Fractions and unloaded angles describe this player's hold.
-MIDDLE=LINKS[:,1]*[.50,.44,.47,.57]
-PULP=LINKS[:,8]*.89
+MIDDLE=LINKS[:,1]*POSTURE[:,3]
+PULP=LINKS[:,8]*POSTURE[:,4]
 GRIP=np.column_stack((LINKS,MIDDLE,PULP))
 BASE_ANGLE=np.deg2rad([0.,-2.,-2.,1.])
 BEARING_ANGLE=np.deg2rad([24.,31.,33.,28.])
