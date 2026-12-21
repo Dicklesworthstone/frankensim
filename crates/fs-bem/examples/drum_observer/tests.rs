@@ -180,7 +180,7 @@ fn t1_sphere_caps_match_the_exact_series_within_their_own_ladder_and_n1_fails() 
                     worst = (error, what);
                 }
                 // N1: today's baffled microphone on the same panels and tolerance.
-                let today = baffled(&mesh, &surface, GAS, &traces[si], &[receivers[ri]], omega);
+                let today = baffled(&mesh, &surface, GAS, &traces[si], &[receivers[ri]], omega).unwrap();
                 if ka == 0.1 && s < 0.0 && theta == 0.0 {
                     n1 = Some((rel(today, exact), db(today) - db(exact), 2.0 * ladder));
                 }
@@ -317,8 +317,8 @@ fn t1c_card_drums_match_the_numpy_route_per_line_and_n2_misses() {
             };
             let closed = forward(&s2, GAS, &ids, &[motion(&two, 1.0), motion(&two, -1.0)], &[card.mic], omega).unwrap();
             let single = forward(&s1, GAS, &ids[..1], &[motion(&one, 1.0)], &[card.mic, image_mic], omega).unwrap();
-            let now = baffled(&one, &s1, GAS, &motion(&one, 1.0), &[card.mic, image_mic], omega);
-            let now_flipped = baffled(&one, &s1, GAS, &motion(&one, -1.0), &[card.mic, image_mic], omega);
+            let now = baffled(&one, &s1, GAS, &motion(&one, 1.0), &[card.mic, image_mic], omega).unwrap();
+            let now_flipped = baffled(&one, &s1, GAS, &motion(&one, -1.0), &[card.mic, image_mic], omega).unwrap();
             let change = db(closed[0][0]) - db(now);
             let flipped = db(closed[1][0]) - db(now_flipped);
             let dropped = db(single[0][0] + single[0][1]) - db(now);

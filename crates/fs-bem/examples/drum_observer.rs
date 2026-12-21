@@ -48,9 +48,8 @@
 //! count). A bake refused after its solves leaves the rows in
 //! OUT.tsv.refused-rows (exact bits).
 use fs_bem::closed_cylinder::{Region, panels};
-use fs_bem::helmholtz::bc::Admittance;
-use fs_bem::helmholtz::bc::incident::{IncidentField, Monopole, RigidImagePlane, solve_scattering};
-use fs_bem::helmholtz::{Formulation, HelmholtzError, Medium, PanelRule};
+use fs_bem::helmholtz::bc::incident::RigidImagePlane;
+use fs_bem::helmholtz::{HelmholtzError, Medium, PanelRule, locally_baffled_pressure};
 use fs_bem::observation_transfers::{
     BemObservation, ObservationTransferBake, ProducerUncertainty, ReceiverSpec, SourceId,
     TransferDeclaration, TransferError, bake_observation_transfers,
@@ -60,7 +59,9 @@ use fs_bem::radiation_policy::GeometryPolicy;
 use fs_blake3::DomainHasher;
 use fs_math::{c64::C64, det};
 use std::collections::BTreeMap;
-use std::f64::consts::{PI, TAU};
+#[cfg(test)]
+use std::f64::consts::PI;
+use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
 const TABLE_FORMAT: &str = "frankensim.vkplate-closed-body-observer.v1";
@@ -374,6 +375,7 @@ fn receiver(mic: [f64; 3]) -> ReceiverSpec {
 
 /// Pressure [source][receiver] for each field (p rows only), routed CBIE,
 /// refused above the CBIE band.
+#[cfg(test)]
 fn forward(
     surface: &SpherePanels,
     gas: (f64, f64),
@@ -398,62 +400,19 @@ fn forward(
         PanelRule::Triangle { max_pairs: n * n },
     )
     .map_err(|e| format!("observation admission: {e}"))?;
-    let policy = GeometryPolicy::new(surface).map_err(|e| e.to_string())?;
-    if policy.formulation(omega / gas.1).map_err(|e| e.to_string())? != Formulation::PlainCbie {
-        return Err(format!("{:.1} Hz is above the CBIE band; refused", omega / TAU));
-    }
-    let row = obs.frequency_sample(omega).map_err(|e| e.to_string())?;
+    let row = obs.plain_cbie_sample(omega).map_err(|e| e.to_string())?;
     Ok(row.chunks(4 * receivers.len()).map(|s| s.chunks(4).map(|c| c[0]).collect()).collect())
 }
 
-/// Baffled Rayleigh hearing (today's fs-vkplate `Mic`, on panels): each head
-/// panel facing a target radiates 2G, the others are skipped.
-fn baffled(mesh: &Mesh, surface: &SpherePanels, gas: (f64, f64), field: &[f64], targets: &[[f64; 3]], omega: f64) -> C64 {
-    let k = omega / gas.1;
-    let mut total = C64::ZERO;
-    for i in 0..mesh.tris.len() {
-        if field[i] == 0.0 || mesh.body[i] != 0 {
-            continue;
-        }
-        let (c, n, area) = (surface.centroids()[i], surface.normals()[i], surface.areas()[i]);
-        for &x in targets {
-            let d = sub(x, c);
-            if dot(d, n) <= 0.0 {
-                continue;
-            }
-            let r = norm(d);
-            let (s, co) = det::sin_cos(k * r);
-            total = total + C64::new(co, s).scale(field[i] * area * 2.0 / (4.0 * PI * r));
-        }
-    }
-    C64::new(0.0, -omega * gas.0) * total
-}
-
-/// The same transfers by reciprocity: a unit point source at the microphone
-/// scattered by every body (PlainCbie, the finite-source owner), its total
-/// surface pressure integrated against each trace.
-fn reverse(surface: &SpherePanels, gas: (f64, f64), traces: &[Vec<f64>], mic: [f64; 3], omega: f64) -> Result<Vec<C64>, String> {
-    let monopole = [Monopole { position_m: mic, volume_velocity_m3_s: C64::new(1.0, 0.0) }];
-    let scattered = solve_scattering(
-        surface,
-        omega / gas.1,
-        medium(gas),
-        Admittance::Rigid,
-        IncidentField::Monopoles(&monopole),
-        CLEARANCE_M,
-        Formulation::PlainCbie,
-    )
-    .map_err(|e| format!("reciprocal scattering: {e}"))?;
-    let p = scattered.solution().total_pressure_pa();
-    Ok(traces
-        .iter()
-        .map(|t| {
-            t.iter()
-                .zip(&p)
-                .zip(surface.areas())
-                .fold(C64::ZERO, |s, ((&v, &pp), &a)| s + pp.scale(v * a))
-        })
-        .collect())
+/// The comparison already includes the microphone image, so silence the
+/// mirrored source panels. The full boundary solve keeps both bodies.
+fn baffled(mesh: &Mesh, surface: &SpherePanels, gas: (f64, f64), field: &[f64], targets: &[[f64; 3]], omega: f64)
+    -> Result<C64, HelmholtzError>
+{
+    let real: Vec<_> = field.iter().zip(&mesh.body)
+        .map(|(&value, &image)| if image == 0 { value } else { 0.0 })
+        .collect();
+    locally_baffled_pressure(surface, medium(gas), &real, targets, omega)
 }
 
 fn db(z: C64) -> f64 {
@@ -587,6 +546,18 @@ fn bake(piece: &str, fs: f64, dump: Option<&str>) -> Result<Bake, String> {
         ),
     );
 
+    let n_panels = surface.areas().len();
+    let obs = BemObservation::new_routed(
+        &surface,
+        medium(gas),
+        &ids,
+        &traces,
+        &[receiver(card.mic)],
+        CLEARANCE_M,
+        PanelRule::Triangle { max_pairs: n_panels * n_panels },
+    )
+    .map_err(|e| format!("observation admission: {e}"))?;
+
     // Both ways, at four frequencies up to f_x.
     let mut eps = 0.0_f64;
     let mut eps_lines = Vec::new();
@@ -595,8 +566,9 @@ fn bake(piece: &str, fs: f64, dump: Option<&str>) -> Result<Bake, String> {
     // round above the CBIE limit, and that bin is refused, not rerouted.
     for fraction in [0.25, 0.5, 0.75, TOP_CHECK] {
         let omega = TAU * fraction * f_x;
-        let fwd: Vec<C64> = forward(&surface, gas, &ids, &traces, &[card.mic], omega)?.into_iter().map(|r| r[0]).collect();
-        let rev = reverse(&surface, gas, &traces, card.mic, omega)?;
+        let row = obs.plain_cbie_sample(omega).map_err(|e| e.to_string())?;
+        let fwd: Vec<C64> = row.chunks_exact(4).map(|p| p[0]).collect();
+        let rev = obs.reciprocal_pressure(0, omega).map_err(|e| e.to_string())?;
         let scale = fwd.iter().fold(0.0_f64, |m, z| m.max(z.abs()));
         let worst = fwd
             .iter()
@@ -626,7 +598,8 @@ fn bake(piece: &str, fs: f64, dump: Option<&str>) -> Result<Bake, String> {
             .iter()
             .position(|s| s.head == Part::Batter && s.shape.m == 0 && s.shape.n == n)
             .ok_or("missing batter (0,n)")?;
-        let r = baffled(&mesh, &surface, gas, &traces[i], &[card.mic, image_mic], TAU * TOP_CHECK * f_x);
+        let r = baffled(&mesh, &surface, gas, &traces[i], &[card.mic, image_mic], TAU * TOP_CHECK * f_x)
+            .map_err(|e| e.to_string())?;
         steps.push(db(at_fx[i]) - db(r));
     }
     note(
@@ -650,17 +623,6 @@ fn bake(piece: &str, fs: f64, dump: Option<&str>) -> Result<Bake, String> {
         ),
     );
 
-    let n_panels = surface.areas().len();
-    let obs = BemObservation::new_routed(
-        &surface,
-        medium(gas),
-        &ids,
-        &traces,
-        &[receiver(card.mic)],
-        CLEARANCE_M,
-        PanelRule::Triangle { max_pairs: n_panels * n_panels },
-    )
-    .map_err(|e| format!("observation admission: {e}"))?;
     let mut all_ids = ids.clone();
     all_ids.push(SourceId::StructuralMode(COMPLEMENT_SOURCE.into()));
     let mut delays = obs.geometric_delays_s();
@@ -699,10 +661,7 @@ fn bake(piece: &str, fs: f64, dump: Option<&str>) -> Result<Bake, String> {
                 if let Some(row) = rows.get(&omega.to_bits()) {
                     return Ok(row.clone());
                 }
-                if policy.formulation(omega / gas.1)? != Formulation::PlainCbie {
-                    return Err(HelmholtzError::BadParameter { what: "a bake bin above the CBIE band" });
-                }
-                let mut row = obs.frequency_sample(omega)?;
+                let mut row = obs.plain_cbie_sample(omega)?;
                 row.extend([complement_row(omega, fs), C64::ZERO, C64::ZERO, C64::ZERO]);
                 rows.insert(omega.to_bits(), row.clone());
                 if rows.len() % 10 == 0 {

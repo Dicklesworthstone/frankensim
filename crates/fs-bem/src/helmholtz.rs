@@ -2101,6 +2101,61 @@ pub fn radiation_impedance_matrix(
     Ok(z)
 }
 
+/// Centroid Rayleigh estimate at one receiver and its coherent image sites.
+/// Signed outward speeds are in m/s. Each locally baffled patch emits 2G
+/// into its forward half space. Silent and rear-facing patches contribute
+/// zero. This is a comparison for separated radiating faces of housings,
+/// ducts and tanks. It omits diffraction and mutual scattering. For a
+/// planar radiator near a receiver use the finite-triangle quadrature in
+/// [`rayleigh_modal`].
+///
+/// # Errors
+/// Invalid speed field, receiver, medium, frequency or work budget.
+pub fn locally_baffled_pressure(
+    surface: &SpherePanels,
+    medium: Medium,
+    outward_m_s: &[f64],
+    sites_m: &[[f64; 3]],
+    omega: f64,
+) -> Result<C64, HelmholtzError> {
+    use core::f64::consts::PI;
+    rayleigh_modal::admit_modal_work(outward_m_s.len() as u128 * sites_m.len() as u128)?;
+    let bad = HelmholtzError::BadParameter { what: "invalid local baffle observation" };
+    if outward_m_s.len() != surface.areas().len()
+        || sites_m.is_empty()
+        || !sites_m.iter().flatten().all(|x| x.is_finite())
+        || !outward_m_s.iter().all(|v| v.is_finite())
+        || ![medium.density, medium.sound_speed].iter().all(|&x| x.is_finite() && x > 0.0)
+        || !omega.is_finite() || omega < 0.0
+    {
+        return Err(bad);
+    }
+    let k = omega / medium.sound_speed;
+    let mut total = C64::ZERO;
+    for (i, &speed) in outward_m_s.iter().enumerate() {
+        if speed == 0.0 {
+            continue;
+        }
+        for &site in sites_m {
+            let d = sub(site, surface.centroids()[i]);
+            let r = norm(d);
+            if r == 0.0 || !(k * r).is_finite() {
+                return Err(bad);
+            }
+            if dot(d, surface.normals()[i]) > 0.0 {
+                let (s, c) = det::sin_cos(k * r);
+                let strength = speed * surface.areas()[i] * 2.0;
+                total = total + C64::new(c, s).scale(strength / (4.0 * PI * r));
+            }
+        }
+    }
+    let p = C64::new(0.0, -omega * medium.density) * total;
+    if !p.re.is_finite() || !p.im.is_finite() {
+        return Err(bad);
+    }
+    Ok(p)
+}
+
 /// Mean piston-face impedance `p/v` [Pa s/m] in an infinite rigid baffle.
 /// Converts the shared Bessel–Struve acoustic `p/U` owner by the face area.
 ///

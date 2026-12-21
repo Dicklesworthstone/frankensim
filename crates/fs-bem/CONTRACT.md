@@ -20,6 +20,24 @@ volume to the regular polygon prism and verify the existing floor-image
 orientation and frequency bounds. This supplies no guarantee of acoustic
 accuracy from geometry alone.
 
+## Forward and reverse boundary pressures
+
+`BemObservation::plain_cbie_sample` restricts the routed pressure and
+gradient calculation to the geometric conventional integral-equation band.
+`reciprocal_pressure` applies a unit monopole at an admitted receiver,
+solves the rigid scattering problem independently and integrates total
+surface pressure against each signed normal trace. Both paths refuse
+unrouted geometry and out-of-band frequencies. Their agreement checks
+reciprocity at that mesh resolution. The two discrete operators can
+agree and still share spatial error. G1 compares both to an analytic
+pulsating sphere on two meshes.
+
+`helmholtz::locally_baffled_pressure` is a centroid comparison for the
+forward half-space of each active panel, with coherent summation over
+the supplied receiver and image points. G1 checks phase cancellation,
+the rear half-space and a singular receiver. It omits mutual scattering
+and diffraction and cannot certify the full boundary solution.
+
 ## Unified exterior-observer service (`exterior_observer`)
 
 - `ExteriorLoadRealization::from_exterior_modes` connects signed panel and

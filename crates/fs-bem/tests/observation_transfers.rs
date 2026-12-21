@@ -761,10 +761,66 @@ fn damped_boundary_and_receiver_match_the_original_real_frequency_owner() {
 }
 
 #[test]
+fn pressure_vessel_tracks_the_pulsating_sphere_from_both_directions() {
+    // G1. Radial speed of one m/s on a spherical vessel. Compare each
+    // discretization independently to the outgoing spherical wave.
+    let omega = 0.2 * C / A;
+    let site = [0.0, 0.0, R];
+    let exact = fs_bem::exterior_observer::analytic_pulsating_sphere_transfer(
+        A, site, omega, medium(),
+    );
+    let mut last = [f64::INFINITY; 2];
+    for refinement in [1, 2] {
+        let surface = SpherePanels::icosphere(A, refinement).unwrap();
+        let n = surface.areas().len();
+        let obs = BemObservation::new_routed(
+            &surface, medium(),
+            &[SourceId::StructuralMode("uniform breathing".into())],
+            &[vec![1.0; n]],
+            &[ReceiverSpec { id: "radial probe".into(), position_m: site }],
+            0.02,
+            helmholtz::PanelRule::Triangle { max_pairs: n * n },
+        ).unwrap();
+        let forward = obs.plain_cbie_sample(omega).unwrap()[0];
+        let reverse = obs.reciprocal_pressure(0, omega).unwrap()[0];
+        let errors = [forward, reverse].map(|p| (p - exact).abs() / exact.abs());
+        eprintln!("sphere panels {n}, relative errors {errors:?}");
+        assert!(errors.iter().zip(last).all(|(&e, old)| e < old));
+        assert!(obs.reciprocal_pressure(1, omega).is_err());
+        last = errors;
+    }
+    assert!(last.into_iter().all(|e| e < 0.03));
+}
+
+#[test]
+fn baffled_patch_has_a_forward_half_space_and_coherent_image_sum() {
+    // G1. One vibrating facet of an otherwise rigid housing. A second
+    // forward path one half wavelength longer returns in antiphase.
+    let s = SpherePanels::icosphere(A, 0).unwrap();
+    let p = s.centroids()[0];
+    let n = s.normals()[0];
+    let site = |r: f64| std::array::from_fn(|i| p[i] + r * n[i]);
+    let mut velocity = vec![0.0; s.areas().len()];
+    velocity[0] = -0.2;
+    let omega = std::f64::consts::PI * C;
+    let pressure = |sites: &[[f64; 3]]| {
+        helmholtz::locally_baffled_pressure(&s, medium(), &velocity, sites, omega)
+    };
+    let expected = C64::new(0., RHO * C * s.areas()[0] * velocity[0] / 2.);
+    assert!((pressure(&[site(1.)]).unwrap() - expected).abs() < 1e-13);
+    assert!((pressure(&[site(1.), site(2.)]).unwrap() - expected.scale(0.5)).abs() < 1e-13);
+    assert_eq!(pressure(&[site(-1.)]).unwrap(), C64::ZERO);
+    assert!(pressure(&[p]).is_err());
+    assert!(pressure(&[[f64::NAN; 3]]).is_err());
+}
+
+#[test]
 fn routed_observation_matches_both_loading_formulations_and_keeps_legacy_cq_separate() {
     use fs_bem::helmholtz::{Formulation, PanelRule};
     use fs_bem::radiation_policy::GeometryPolicy;
-    let surface = SpherePanels::icosphere(0.1, 1).unwrap();
+    // The upper point has only 4.45 panels per wavelength on level 1.
+    // Resolve it before testing the change of operator (minimum six).
+    let surface = SpherePanels::icosphere(0.1, 2).unwrap();
     let n = surface.areas().len();
     let source = vec![
         SourceId::StructuralMode("signed dipole".into()),
@@ -805,6 +861,13 @@ fn routed_observation_matches_both_loading_formulations_and_keeps_legacy_cq_sepa
         }
         let actual = owner.frequency_sample(omega).unwrap();
         assert_eq!(actual, direct);
+        if expected == Formulation::PlainCbie {
+            assert_eq!(owner.plain_cbie_sample(omega).unwrap(), direct);
+            assert_eq!(owner.reciprocal_pressure(0, omega).unwrap()[1], C64::ZERO);
+        } else {
+            assert!(owner.plain_cbie_sample(omega).is_err());
+            assert!(owner.reciprocal_pressure(0, omega).is_err());
+        }
         assert!(actual[..4].iter().any(|z| z.abs() > 0.0));
         assert!(actual[4..].iter().all(|z| z.abs() == 0.0));
     }
@@ -836,6 +899,8 @@ fn routed_observation_matches_both_loading_formulations_and_keeps_legacy_cq_sepa
     let expected = vec![direct[0].pressure_pa, direct[0].gradient_pa_per_m[0],
         direct[0].gradient_pa_per_m[1], direct[0].gradient_pa_per_m[2]];
     assert_eq!(legacy.frequency_sample(w).unwrap(), expected);
+    assert!(legacy.plain_cbie_sample(w).is_err());
+    assert!(legacy.reciprocal_pressure(0, w).is_err());
     assert!(legacy.laplace_sample(C64::new(1.0, 2.0), &[0.0]).is_ok());
 }
 
@@ -843,7 +908,9 @@ fn routed_observation_matches_both_loading_formulations_and_keeps_legacy_cq_sepa
 fn ruled_burton_miller_observation_is_one_operator_across_the_routed_switch() {
     use fs_bem::helmholtz::{Formulation, PanelRule};
     use fs_bem::radiation_policy::GeometryPolicy;
-    let surface = SpherePanels::icosphere(0.1, 1).unwrap();
+    // Resolve the switch on both sides. Level 1 has 4.67 panels per
+    // wavelength here and must be refused before either solve.
+    let surface = SpherePanels::icosphere(0.1, 2).unwrap();
     let n = surface.areas().len();
     let source = vec![
         SourceId::StructuralMode("signed dipole".into()),
@@ -904,11 +971,21 @@ fn ruled_burton_miller_observation_is_one_operator_across_the_routed_switch() {
     }
     let actual = ruled.frequency_sample(omega).unwrap();
     assert_eq!(actual, direct);
+    assert!(ruled.plain_cbie_sample(omega).is_err());
+    assert!(ruled.reciprocal_pressure(0, omega).is_err());
     assert!(actual[4..].iter().all(|z| z.abs() == 0.0));
-    // Across the bound the routed pressure steps by the two discretizations' difference; this one does not.
+    // Isolate the one-sided limits of the two operators. A finite sweep
+    // also measures the continuous phase change out to the receiver.
+    // Leave room for the multiply/divide by c to round on either side.
+    let dw = 64.0 * f64::EPSILON;
+    let below = limit * (1.0 - dw) * C;
+    let above = limit * (1.0 + dw) * C;
+    let policy = GeometryPolicy::new(&surface).unwrap();
+    assert_eq!(policy.formulation(below / C).unwrap(), Formulation::PlainCbie);
+    assert_eq!(policy.formulation(above / C).unwrap(), Formulation::BurtonMiller);
     let jump = |owner: &BemObservation<'_>| {
-        let below = owner.frequency_sample(limit * (1.0 - 1e-9) * C).unwrap();
-        let above = owner.frequency_sample(limit * (1.0 + 1e-9) * C).unwrap();
+        let below = owner.frequency_sample(below).unwrap();
+        let above = owner.frequency_sample(above).unwrap();
         (below[0] - above[0]).abs() / above[0].abs()
     };
     let (ruled_jump, routed_jump) = (jump(&ruled), jump(&routed));

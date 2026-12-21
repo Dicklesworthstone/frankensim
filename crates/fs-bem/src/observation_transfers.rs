@@ -1351,6 +1351,79 @@ impl<'a> BemObservation<'a> {
             output.extend(p.gradient_pa_per_m);
         }
     }
+    fn plain_cbie_wavenumber(&self, omega: f64) -> Result<f64, HelmholtzError> {
+        let k = omega / self.medium.sound_speed;
+        let policy = self.policy.as_ref().ok_or(HelmholtzError::BadParameter {
+            what: "a conventional boundary solve requires routed geometry",
+        })?;
+        if policy.formulation(k)? != helmholtz::Formulation::PlainCbie {
+            return Err(HelmholtzError::BadParameter {
+                what: "frequency outside the conventional boundary integral band",
+            });
+        }
+        Ok(k)
+    }
+
+    /// The same rows as [`Self::frequency_sample`], restricted to the
+    /// conventional integral equation. Use when an entire sweep must keep
+    /// one formulation, including both directions of a reciprocity check.
+    ///
+    /// # Errors
+    /// Refuses an unrouted observer or a frequency above its geometric
+    /// limit. All pressure and gradient solve checks remain in force.
+    pub fn plain_cbie_sample(&self, omega: f64) -> Result<Vec<C64>, HelmholtzError> {
+        self.plain_cbie_wavenumber(omega)?;
+        self.frequency_sample(omega)
+    }
+
+    /// Independently evaluate each trace's pressure at a receiver by
+    /// reciprocity. Scatter a 1 m³/s monopole at the receiver from the
+    /// rigid boundary and integrate total surface pressure against signed
+    /// normal velocity. The exp(−iωt) reciprocity pairing is bilinear.
+    ///
+    /// This reverse solve checks the conventional pressure rows for an
+    /// enclosure, a pump casing or a submerged shell. It does not produce
+    /// gradients or estimate spatial discretization error.
+    ///
+    /// # Errors
+    /// Invalid receiver, out-of-band frequency, failed scattering or
+    /// nonfinite projection.
+    pub fn reciprocal_pressure(
+        &self,
+        receiver: usize,
+        omega: f64,
+    ) -> Result<Vec<C64>, HelmholtzError> {
+        use helmholtz::bc::{
+            Admittance,
+            incident::{IncidentField, Monopole, solve_scattering},
+        };
+        let k = self.plain_cbie_wavenumber(omega)?;
+        let position_m = *self.points.get(receiver).ok_or(HelmholtzError::BadParameter {
+            what: "receiver index outside the observation",
+        })?;
+        let source = [Monopole { position_m, volume_velocity_m3_s: C64::from_re(1.0) }];
+        let scattered = solve_scattering(
+            self.surface,
+            k,
+            self.medium,
+            Admittance::Rigid,
+            IncidentField::Monopoles(&source),
+            self.minimum_clearance_m,
+            helmholtz::Formulation::PlainCbie,
+        )?;
+        let pressure = scattered.solution().total_pressure_pa();
+        self.fields.iter().map(|trace| {
+            // new_admitted accepts real traces on exactly these panels.
+            let p = trace.iter().zip(&pressure).zip(self.surface.areas()).fold(
+                C64::ZERO,
+                |sum, ((v, p), area)| sum + p.scale(v.re * area),
+            );
+            finite(p).then_some(p).ok_or(HelmholtzError::BadParameter {
+                what: "nonfinite reciprocal pressure",
+            })
+        }).collect()
+    }
+
     /// exp(-iwt) complete p/grad rows through the production radiation owner.
     pub fn frequency_sample(&self, omega: f64) -> Result<Vec<C64>, HelmholtzError> {
         if !omega.is_finite() || omega < 0.0 {
