@@ -457,10 +457,10 @@ class Performance(unittest.TestCase):
                 (817,68), (995,71), (1001,76), (220,74), (734,74),
                 (303,76), (559,79), (693,62), (709,62), (742,74), (804,78), (834,79),
                 (114,76), (272,76), (431,79), (567,76), (722,76),
-                (244,77), (507,76), (515,74), (539,77)]
+                (244,77), (507,76), (515,74), (539,77), (152,79)]
         cold_crossings = [(212,76,True), (226,76,True), (312,76,True), (331,77,True), (758,77,True),
                           (521,76,True), (647,75,True), (698,78,True), (722,76,True), (944,75,True),
-                          (982,77,True)]
+                          (982,77,True), (152,79,True)]
         for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
             onset, end, actual, _ = notes[i]
             with self.subTest(onset=onset, cold=cold):
@@ -489,7 +489,7 @@ class Performance(unittest.TestCase):
                         return data[(offset+50)*48:(offset+115)*48,1].std()
                     self.assertGreater(answer(690), answer(682))
                     self.assertGreater(min(answer(698),answer(706)), answer(690))
-                if i in (43,114,244,272,303,312,331,507,515,521,539,559,567,698,722,742,834,982):
+                if i in (43,114,152,244,272,303,312,331,507,515,521,539,559,567,698,722,742,834,982):
                     # A high partial can dominate E4 or the E5 entering
                     # a slur from C or G. F5 and G5 can split high or
                     # drop an octave. Also catch a late D or G.

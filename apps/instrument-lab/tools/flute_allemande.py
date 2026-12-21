@@ -826,6 +826,14 @@ def gestures(notes):
         # voice. The repeated A–D falls and the F after the breath in
         # the reprise are the only places that use this anticipation.
         for i,(a,b,key,bar) in enumerate(notes):
+            if bar==10 and marks[i][:2]==(9,False) and key==79:
+                # Give the left hand time to seat the G cups after
+                # the second C. Hold back the tongue, keeping the
+                # pressure and lip movement under the seal.
+                sl = slice(a-18,min(b,a+63))
+                x = t[sl]-a
+                wait = 8*ease((x+18)/14)*ease((63-x)/38)
+                blade[sl] = np.interp(x-wait,x,blade[sl])
             pickup = key==65 and bar==7 and marks[i][1] and a>stop[i-1]
             if not pickup and not (key==62 and bar in (26,27,28) and pitches[i-1]==69):
                 continue
@@ -1380,7 +1388,10 @@ def inflect(notes, t, controls, marks, joined):
             if old==62 and a>notes[i-1][1]:
                 retreat = .13
             elif (bar,old) in ((10,72),(11,73)) and not joined[i]:
-                retreat = .08
+                # In the second, quicker C–G of the first reading,
+                # stay a little nearer the edge. Drawing back as far
+                # as on the first leap lets the low G sound first.
+                retreat = .045 if bar==10 and marks[i][:2]==(9,False) else .08
             elif bar==44 and old==64:
                 retreat = .105
         elif key==78 and bar==27 and old==72:
