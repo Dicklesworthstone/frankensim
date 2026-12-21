@@ -54,6 +54,21 @@ pub(super) fn probe(wall: &BuccalReservoir, through: f64) -> [f64; 6] {
     ]
 }
 
+#[cfg(feature = "fine-grid")]
+impl super::Airways {
+    /// A paused, quiet airway has no through flow. Integrate just the
+    /// reservoir's resting half-rate nasal intake, up to a full breath.
+    pub(crate) fn quiet_intake(&mut self, dt: f64) {
+        if let Some(tract) = &mut self.models[super::Voicing::Open as usize]
+            && let Some(c) = &mut tract.pocket
+        {
+            let volume = (0.5 * buccal::INSPIRATION * dt).min(c.used);
+            c.intake = volume / dt;
+            c.used -= volume;
+        }
+    }
+}
+
 #[test]
 fn g3_inflated_cheeks_add_air_compliance_at_the_reed_port() {
     use super::{Gas, Tract, Voicing};

@@ -502,6 +502,7 @@ impl Branch {
 /// pressure/flow convention as the bore, with the reed at the opposite end.
 pub(crate) struct Tract {
     pocket: Option<BuccalReservoir>,
+    pocket_bias: f64,
     half_density: f64,
     bulk: f64,
     outlet_gain: f64,
@@ -700,7 +701,7 @@ impl Tract {
         // is the paper's fit. Do not add the nonlinear glottal loss to it.
         let r = 0.0039;
         Some(Self {
-            pocket:None,half_density:air.density*0.5,
+            pocket:None,pocket_bias:0.,half_density:air.density*0.5,
             bulk: air.bulk,
             outlet_gain: 0.,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
@@ -830,7 +831,7 @@ impl Tract {
         let p = &self.cells[self.outlet];
         self.outlet_gain = p.gain;
         if let Some(c) = &mut self.pocket {
-            let (wall_flow, volume) = c.step(p.y, self.glottis_flow, dt);
+            let (wall_flow, volume) = c.step(p.y + self.pocket_bias, self.glottis_flow, dt);
             // A compact pocket shares the oral pressure. In addition to
             // moving the wall, its air takes V/K * dp/dt of the net flow.
             // Eliminate that term before coupling the reed. The original
@@ -855,6 +856,7 @@ impl Tract {
 
     fn rest(&mut self) {
         self.pocket=None;
+        self.pocket_bias=0.;
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(bank) = &mut self.pairs {
             bank.rest();
@@ -920,9 +922,16 @@ pub(crate) struct Airways {
 
 impl Airways {
     #[cfg(feature="fine-grid")]
-    pub fn breathe(&mut self,pressure:f64,controls:[f64;3],dt:f64){
+    pub fn breathe(&mut self,pressure:f64,requested:f64,controls:[f64;3],dt:f64){
         if let Some(m)=&mut self.models[Voicing::Open as usize]{
-            m.pocket.get_or_insert_default().activate(pressure,controls,dt);
+            // The player braces for the requested pressure, keeping the
+            // brace until the pressure has fallen on release. A spent
+            // breath can thus have effort even at zero delivered head.
+            // The wall still feels only the actual gas load. Translate
+            // its pressure deviation to the reservoir's effort reference.
+            let effort = pressure.max(requested);
+            m.pocket_bias = pressure - effort;
+            m.pocket.get_or_insert_default().activate(effort,controls,dt);
         }
     }
 

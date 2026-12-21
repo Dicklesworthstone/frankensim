@@ -7,6 +7,7 @@ const PACKET:usize=3*BLOCK+6+96+player::OBSERVATIONS+41;
 struct Live {
     person: player::Player,
     packet: [f32;PACKET],
+    cursor: usize,
 }
 thread_local! {
     static LIVE:RefCell<Option<Live>>=const {RefCell::new(None)};
@@ -17,7 +18,7 @@ thread_local! {
 pub extern "C" fn duduk_open()->usize{
     let Ok(voice)=Voice::build::<false>(duduk_setup(DUDUK_LOW)) else {return 0};
     let Ok(person)=player::Player::new(voice,Some(1.)) else {return 0};
-    LIVE.with_borrow_mut(|l|*l=Some(Live{person,packet:[0.;PACKET]}));
+    LIVE.with_borrow_mut(|l|*l=Some(Live{person,packet:[0.;PACKET],cursor:0}));
     BLOCK
 }
 
@@ -31,17 +32,40 @@ pub extern "C" fn duduk_bridle(free_gap_um: f64) -> u32 {
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
+pub extern "C" fn duduk_rest(seconds:f64)->u32{
+    LIVE.with_borrow_mut(|live|u32::from(live.as_mut().is_some_and(|v|
+        v.cursor==0 && v.person.rest(seconds).is_ok()
+    )))
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "C" fn duduk_play(mask:u32,pa:f64,gap_um:f64,support:f64,tongue:f64,shade:f64)->*const f32{
+    duduk_span(0,BLOCK,mask,pa,gap_um,support,tongue,shade,0.,0.,0.)
+}
+
+/// Append [start, end) to the current 128-frame block. Only the call
+/// ending at BLOCK publishes a complete block and its final observations.
+/// Reject missing or overlapping frames before changing the player's pose.
+/// The three additional muscle commands are fractions, as in Player::breathe.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn duduk_span(
+    start:usize,end:usize,mask:u32,pa:f64,gap_um:f64,support:f64,tongue:f64,shade:f64,
+    cheeks:f64,seal:f64,inhale:f64,
+)->*const f32{
     LIVE.with_borrow_mut(|l|{
-        let Live{person,packet}=l.as_mut()?;
-        if !(0.0..=1.0).contains(&support)||!(0.0..=1.0).contains(&shade){return None;}
+        let Live{person,packet,cursor}=l.as_mut()?;
+        if start!=*cursor || end<=start || end>BLOCK{return None;}
+        if ![support,shade,cheeks,seal,inhale].iter().all(|x|(0.0..=1.0).contains(x)){return None;}
         // Hole zero is nearest the reed. Shade the first open pad in the
         // chart, including the extension key. A closed tube has no such pad.
         let partial=if shade==1.{None}
             else if mask!=0{Some((mask.trailing_zeros() as usize,shade))}
             else{return None};
         person.command(mask,pa,gap_um*1e-6,tongue,support,partial).ok()?;
-        for n in 0..BLOCK{
+        person.breathe([cheeks,seal,inhale]).ok()?;
+        for n in start..end{
             let s=person.advance::<false>().ok()?;
             packet[n]=(s.microphone/2.) as f32;
             packet[BLOCK+n]=s.inlet as f32;
@@ -70,6 +94,7 @@ pub extern "C" fn duduk_play(mask:u32,pa:f64,gap_um:f64,support:f64,tongue:f64,s
                 for (out,(_,p)) in row[end+1..].iter_mut().zip(tract.oral()){*out=p as f32;}
             }
         }
+        *cursor=if end==BLOCK {0} else {end};
         Some(packet.as_ptr())
     }).unwrap_or(std::ptr::null())
 }

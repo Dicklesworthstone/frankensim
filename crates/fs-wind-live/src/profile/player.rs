@@ -12,7 +12,8 @@
 pub mod bare;
 
 use crate::{Refusal, Sample, Voice, SAMPLE_RATE};
-use fs_biomech::airway::Lip;
+use fs_biomech::airway::{AdultAirway, Thorax, buccal};
+use fs_biomech::pinch::Pinch;
 use fs_biomech::pulp::FINGERTIP;
 use std::f64::consts::PI;
 
@@ -20,7 +21,7 @@ const STEP: usize = 12;
 const DT: f64 = STEP as f64 / SAMPLE_RATE as f64;
 const RAYS: usize = 12;
 const N: usize = 10;
-pub const OBSERVATIONS: usize = N*11 + 18;
+pub const OBSERVATIONS: usize = N*11 + 30;
 
 // Compression in series. Stratum corneum, epidermis, dermis, fat pad.
 // Nominal moduli from doi:10.1371/journal.pone.0269722, table 2.
@@ -423,16 +424,17 @@ impl Recruitment{
 // contact. Insertion changes the vibrating length. No pitch feedback.
 struct Mouth{
     free_gap:f64, bridle:f64,
-    upper:Lip, lower:Lip, tonic:f64, roll:f64, roll_rate:f64, gap:f64, mean:f64, tongue:f64,
+    contact:Pinch, lever:f64, tonic:f64, roll:f64, roll_rate:f64, gap:f64, mean:f64,
     elevators:Recruitment,depressors:Recruitment,
 }
 impl Mouth{
-    fn new(rest:f64)->Self{
-        Self{
-            upper:Lip::default(), lower:Lip::default(),tonic:0.,roll:0.,roll_rate:0.,
-            free_gap:rest,bridle:rest,gap:rest,mean:rest,tongue:0.,elevators:Recruitment::new(1,0.016),
+    fn new(rest:f64,body:&AdultAirway)->Option<Self>{
+        let lever=body.mandible_lever_m;
+        Some(Self{
+            contact:Pinch::new(lever,body.tongue_rest_gap_m,0.)?,lever,tonic:0.,roll:0.,roll_rate:0.,
+            free_gap:rest,bridle:rest,gap:rest,mean:rest,elevators:Recruitment::new(1,0.016),
             depressors:Recruitment::new(2,0.027),
-        }
+        })
     }
     fn step(&mut self,unloaded:f64,k:f64,goal:[f64;3],observed:f64){
         let [gap,roll,tongue]=goal;
@@ -449,18 +451,21 @@ impl Mouth{
         // lower lip supplies the remainder, including the vibrato.
         let upper=self.depressors.contract(self.tonic);
         let lower=self.elevators.contract((2.*target-self.tonic).max(0.));
-        self.upper.step(DT,upper,displacement,0.004);
-        self.lower.step(DT,lower,displacement,0.005);
+        // Lower incisors follow the requested half closure. The tongue
+        // encounters the tip at its last measured position. It must
+        // cross the remaining space before it can load the moving blade.
+        let angle=0.5*(unloaded-gap)/self.lever;
+        let tip=0.5*(unloaded-observed);
+        self.contact.advance(DT,angle,[upper,lower],tongue,[displacement,displacement,tip]);
         self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
         self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
-        let force=0.5*(self.lower.force+self.upper.force);
+        let force=0.5*(self.contact.lower.force+self.contact.upper.force);
         // The bridle shifts the spring's rest position. The lips still
         // act from the same anchor and receive the same muscle command.
         // Allow 150 ms to move the regulator across its full trial
         // range. A slider jump should not strike the blades.
         crate::slew(&mut self.free_gap,self.bridle,400e-6*DT);
         self.gap=(self.free_gap-ARM*force/(k*(1.+1.915*self.roll))).max(0.);
-        self.tongue+=(tongue-self.tongue)*(DT/0.004);
     }
 }
 /// A player for two banks of four vents, an opposed upper thumb
@@ -470,6 +475,7 @@ pub struct Player {
     hand:[Linkage;N], digits:[Curl;N], key:Option<Rocker>,
     knee:[f64;2],
     lips:Mouth,
+    lungs:Thorax, used:f64, ceiling:f64,
     breathing:[f64;3],
     goal:[f64;3],
     target:[f64;N],
@@ -505,10 +511,15 @@ impl Player{
             Linkage::new(id,[x,if lower{-1.}else{1.},surface],origin_x,side,h.radius,h.rise)
         });
         let free=p.reed[0];
+        let mut body=AdultAirway::load().ok_or(Refusal::Pressure)?;
+        // The cheek reservoir's accounting begins after a full breath.
+        body.chest.initial=body.chest.capacity;
+        let lungs=Thorax::new(body.chest).ok_or(Refusal::Pressure)?;
         Ok(Self{
             voice,hand,digits:[Curl::default();N],key:lever.map(|density|Rocker{
                 inertia:4.1e-6*density,..Rocker::default()
-            }),knee:[0.;2],lips:Mouth::new(free),
+            }),knee:[0.;2],lips:Mouth::new(free,&body).ok_or(Refusal::Tongue)?,
+            ceiling:lungs.limit(),lungs,used:0.,
             goal:[free,0.,0.],breathing:[0.;3],target:[0.;N],from:[0.;N],to:[0.;N],load:[0.;N],
             mean_gap:free*STEP as f64,phase:0,
         })
@@ -549,8 +560,43 @@ impl Player{
         Ok(())
     }
 
+    fn chest(&mut self,dt:f64){
+        // Use the same integrated glottal flow as the cheek reservoir,
+        // including nasal intake. Flow at the blades would also spend
+        // air stored in the cheeks a second time during the seal.
+        let [_,_,_,_,intake_ml,used_ml]=self.voice.tract.cheek_state();
+        let intake=intake_ml*1e-6;
+        let used=used_ml*1e-6;
+        let out=(used-self.used)/dt+intake;
+        // Equivalent orifice at the buccal card's 600 Pa suction.
+        let area=buccal::INSPIRATION*(1.204_f64/1200.).sqrt()/0.65;
+        self.lungs.advance(dt,out,intake,self.voice.pressure,area);
+        self.used=used;
+        self.ceiling=self.lungs.limit();
+    }
+
+    /// Recover while a live solver is asleep after its release tail.
+    /// Eight seconds at quiet intake exceeds this adult's vital capacity.
+    /// Advance only the slow respiratory state during that silent gap.
+    pub fn rest(&mut self,seconds:f64)->Result<(),Refusal>{
+        if !(0.0..=8.0).contains(&seconds) || self.voice.target!=0. || self.voice.pressure!=0. {
+            return Err(Refusal::Pressure);
+        }
+        // The browser reports whole sample intervals. Ignore sub-sample
+        // times before dividing by the elapsed interval.
+        if seconds<1./SAMPLE_RATE as f64{return Ok(())}
+        let steps=(seconds/DT).ceil() as usize;
+        let dt=seconds/steps as f64;
+        for _ in 0..steps {
+            self.voice.tract.quiet_intake(dt);
+            self.chest(dt);
+        }
+        Ok(())
+    }
+
     fn move_player(&mut self){
-        self.voice.tract.breathe(self.voice.pressure,self.breathing,DT);
+        self.chest(DT);
+        self.voice.tract.breathe(self.voice.pressure.min(self.ceiling),self.voice.target,self.breathing,DT);
         self.from=self.to;
         let poses:[Pose;N]=std::array::from_fn(|i|self.hand[i].pose_at(self.digits[i].q));
         let mut contacts=[Load::default();N];
@@ -603,8 +649,18 @@ impl Player{
         }
         v.target_opening=self.lips.gap;
         v.target_support=self.lips.roll;
-        v.tongue_target=self.lips.tongue;
-        let s=v.propagate::<EXTRA>(None,|_,_,_|{})?;
+        // Apply only the reaction. The tip mass already limits approach
+        // and release, so the direct gesture slew would delay it twice.
+        v.tongue=self.lips.contact.load;
+        v.tongue_target=v.tongue;
+        // Keep the requested head across ticks. A refill can restore
+        // support without a new key press or pressure controller event.
+        let requested=v.target;
+        v.target=requested.min(self.ceiling);
+        v.pressure=v.pressure.min(self.ceiling);
+        let result=v.propagate::<EXTRA>(None,|_,_,_|{});
+        v.target=requested;
+        let s=result?;
         self.mean_gap+=s.reed.gap;
         for (i,p) in self.load.iter_mut().enumerate(){*p+=v.chimney_pressure(i);}
         self.phase=(self.phase+1)%STEP;
@@ -618,7 +674,11 @@ impl Player{
     /// posterior flow, nasal intake (mL/s) and unreplaced breath (mL).
     /// Each digit ends with two further observations, spread (rad)
     /// and the twelve actual seated sectors, bit 0 toward the foot.
-    /// Last ten values are the compressive loads from adjacent digits in N.
+    /// Ten adjacent digit loads (N), then tongue clearance and excursion
+    /// (mm), jaw angle (rad), upper and lower dental support (N) and
+    /// intended tongue load (N). Column 91 is the delivered force (N).
+    /// Finally left and right air above residual (L), diaphragm descent
+    /// from rest (mm), muscle pressure, pressure limit and request (Pa).
     pub fn observe(&self)->[f32;OBSERVATIONS]{
         let mut row=[0.;OBSERVATIONS];
         for (i,c) in self.digits.iter().enumerate(){
@@ -626,15 +686,21 @@ impl Player{
                 1e3*c.passive,self.hand[i].lever*c.speed].map(|x|x as f32));
         }
         let m=&self.lips;
-        row[80..92].copy_from_slice(&[m.lower.inward*1e3,m.lower.compression*1e3,m.lower.force,m.mean*1e6,m.roll,
+        let c=&m.contact;
+        row[80..92].copy_from_slice(&[c.lower.inward*1e3,c.lower.compression*1e3,c.lower.force,m.mean*1e6,m.roll,
             self.key.as_ref().map_or(0.,|k|k.angle),self.key.as_ref().map_or(0.,|k|k.torque*1e3),
-            self.knee[0]*1e3,m.upper.inward*1e3,m.upper.compression*1e3,m.upper.force,m.tongue].map(|x|x as f32));
+            self.knee[0]*1e3,c.upper.inward*1e3,c.upper.compression*1e3,c.upper.force,c.load].map(|x|x as f32));
         row[92..98].copy_from_slice(&self.voice.tract.cheek_state().map(|x|x as f32));
         for (i,c) in self.digits.iter().enumerate(){
             row[98+2*i]=c.spread as f32;
             row[99+2*i]=c.seated as f32;
             row[118+i]=c.flank as f32;
         }
+        row[128..134].copy_from_slice(&[c.clearance*1e3,c.tongue.x*1e3,c.jaw.x,
+            c.teeth[0],c.teeth[1],self.goal[2]].map(|x|x as f32));
+        let l=&self.lungs;
+        row[134..].copy_from_slice(&[l.left*1e3,l.right*1e3,l.descent()*1e3,
+            l.muscle,self.ceiling,self.voice.target].map(|x|x as f32));
         row
     }
 }
@@ -677,6 +743,138 @@ mod tests {
     }
 
     #[test]
+    fn g3_duduk_tongue_reaches_a_moving_blade_before_loading_it() {
+        let mut p = duduk_player(DUDUK_LOW).unwrap();
+        p.command(896, 1800., 224e-6, 0.17, 0.051, None).unwrap();
+        let mut first = None;
+        for n in 0..1440 {
+            p.sample().unwrap();
+            let row = p.observe();
+            assert_eq!(row[133], 0.17);
+            assert!(row[128] >= 0. && row[91] >= 0. && row[128] * row[91] == 0.);
+            assert_eq!(row[91], p.voice.tongue as f32);
+            if n == 0 {
+                assert!(row[128] > 0. && row[129] > 0.);
+            }
+            if row[91] > 0. {
+                first.get_or_insert(n);
+            }
+        }
+        assert!(matches!(first, Some(1..)));
+        let held = p.observe();
+        assert!(held[130] > 0. && held[91] > 0.);
+        // The exact same motor effort finds less resistance when the
+        // surface moves away. The tip follows the load after release.
+        let body = AdultAirway::load().unwrap();
+        let mut a = Mouth::new(300e-6, &body).unwrap();
+        let mut b = Mouth::new(300e-6, &body).unwrap();
+        for _ in 0..120 {
+            a.step(300e-6, 1620., p.goal, 300e-6);
+            b.step(300e-6, 1620., p.goal, 100e-6);
+        }
+        assert!(a.contact.load > b.contact.load && b.contact.load > 0.);
+        p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        for _ in 0..1440 {
+            p.sample().unwrap();
+        }
+        let free = p.observe();
+        assert_eq!(free[91], 0.);
+        assert!(free[128] > 5. && free[129] < held[129]);
+    }
+
+    #[test]
+    fn g3_duduk_short_breath_limits_pressure_then_recovers() {
+        let mut p = duduk_player(DUDUK_LOW).unwrap();
+        let mut chest = AdultAirway::load().unwrap().chest;
+        chest.initial = 0.00025;
+        p.lungs = Thorax::new(chest).unwrap();
+        p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        let mut peak = 0_f64;
+        for _ in 0..7200 {
+            let s = p.sample().unwrap();
+            peak = peak.max(s.breath);
+            assert!(s.breath <= p.ceiling);
+        }
+        let short = p.observe();
+        assert!(p.rest(1.).is_err());
+        assert_eq!(short,p.observe());
+        assert!(peak > 0. && peak < short[139] as f64);
+        assert!(short[97] > 0.);
+        assert!(((short[134] + short[135]) * 1000. + short[97] - 250.).abs() < 0.05);
+        p.command(896, 0., 224e-6, 0., 0.051, None).unwrap();
+        for _ in 0..9600 {
+            p.sample().unwrap();
+        }
+        let rested = p.observe();
+        assert!(rested[97] < short[97] && rested[136] > short[136]);
+        assert!(rested[138] > short[138]);
+    }
+
+    #[test]
+    fn g3_exhausted_expiration_is_not_a_rest() {
+        let mut p = duduk_player(DUDUK_LOW).unwrap();
+        p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        for _ in 0..7200 {
+            p.sample().unwrap();
+        }
+        assert!(p.observe()[97] > 0.);
+        // Repeat the end of a long expiration without spending a full
+        // breath in the test. The reed is still connected to the throat.
+        let mut chest = AdultAirway::load().unwrap().chest;
+        chest.initial = 0.0001;
+        p.lungs = Thorax::new(chest).unwrap();
+        for _ in 0..8 {
+            for _ in 0..STEP {
+                assert_eq!(p.sample().unwrap().breath, 0.);
+            }
+            assert_eq!(p.observe()[96], 0., "unsolicited nasal refill");
+        }
+        p.command(896, 0., 224e-6, 0., 0.051, None).unwrap();
+        p.sample().unwrap();
+        assert!(p.observe()[96] > 0.);
+
+        // With no residual waves, releasing the brace cannot fill the
+        // cheeks from a desired pressure that the chest cannot deliver.
+        let mut dry = duduk_player(DUDUK_LOW).unwrap();
+        dry.lungs = Thorax::new(chest).unwrap();
+        dry.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        dry.breathe([1., 0., 0.]).unwrap();
+        for _ in 0..2400 {
+            assert_eq!(dry.sample().unwrap().breath, 0.);
+        }
+        assert_eq!(dry.observe()[92], 0.);
+    }
+
+    #[test]
+    fn g3_duduk_quiet_rest_replenishes_only_air_already_spent() {
+        let mut p = duduk_player(DUDUK_LOW).unwrap();
+        p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        for _ in 0..14400 {
+            p.sample().unwrap();
+        }
+        p.command(896, 0., 224e-6, 0., 0.051, None).unwrap();
+        for _ in 0..4800 {
+            if p.voice.pressure==0. {break}
+            p.sample().unwrap();
+        }
+        assert_eq!(p.voice.pressure,0.);
+        let before = p.observe();
+        for invalid in [f64::NAN,-0.01,8.1] {
+            assert!(p.rest(invalid).is_err());
+            assert_eq!(before,p.observe());
+        }
+        p.rest(0.01).unwrap();
+        let after = p.observe();
+        let expected = (0.005*buccal::INSPIRATION*1e6) as f32;
+        assert!((before[97]-after[97]-expected).abs() < 0.001);
+        assert!(after[136] > before[136]);
+        p.rest(8.).unwrap();
+        let full = p.observe();
+        assert_eq!(full[97],0.);
+        assert!((full[134]+full[135]-5.).abs() < 1e-6);
+    }
+
+    #[test]
     fn g3_duduk_isolates_the_inhale_and_spends_stored_air() {
         let mut p = duduk_player(DUDUK_LOW).unwrap();
         p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
@@ -705,7 +903,10 @@ mod tests {
                 }
             }
         }
-        assert!(intake > 0. && p.observe()[92] < filled[92]);
+        let refilled = p.observe();
+        assert!(intake > 0. && refilled[92] < filled[92]);
+        assert!(refilled[134] + refilled[135] > filled[134] + filled[135]);
+        assert!(refilled[136] > filled[136]);
         let variance = squares / 4800. - (sum / 4800.).powi(2);
         assert!(variance > 1., "reed lost the note during the seal");
     }
