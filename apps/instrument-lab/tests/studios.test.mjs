@@ -9,7 +9,7 @@ import {build} from "../tools/studios-build.mjs";
 
 const site="https://frankensim.org";
 const seen=[];
-const bind=name=>({fetch:request=>{seen.push([name,new URL(request.url).pathname]);return new Response(name);}});
+const bind=name=>({fetch:async request=>{seen.push([name,new URL(request.url).pathname]);return new Response(name);}});
 const env={SITE:bind("site"),EXPLORER:bind("explorer"),ASSETS:bind("assets")};
 const get=path=>worker.fetch(new Request(site+path),env);
 
@@ -77,4 +77,16 @@ test("share tags name the dedicated address and escape the card's text",()=>{
   assert.ok(tags.includes(`property="og:image" content="${site}/oboe/opengraph-image-1.png"`));
   assert.ok(tags.includes(`name="twitter:image" content="${site}/oboe/twitter-image-2.png"`));
   assert.ok(tags.includes("A &quot;reed&quot; &amp; bore"));
+});
+
+test("the playable oboe is read from its own page and shares the recital's images",async()=>{
+  await get("/oboe/oboe-live");
+  assert.ok(seen.some(([from,path])=>from==="explorer" && path==="/instrument-tests/oboe/oboe-live"));
+  const {oboe}=build(mkdtempSync(join(tmpdir(),"studios-")),["oboe"]);
+  assert.notEqual(oboe.live.title,oboe.title);
+  const tags=shareTags("oboe",{...oboe,...oboe.live},"oboe-live");
+  assert.ok(tags.includes(`<link rel="canonical" href="${site}/oboe/oboe-live">`));
+  assert.ok(tags.includes(`property="og:url" content="${site}/oboe/oboe-live"`));
+  assert.ok(tags.includes(`property="og:title" content="${oboe.live.title}"`));
+  assert.ok(tags.includes(`property="og:image" content="${site}/oboe/${oboe.opengraph}"`));
 });

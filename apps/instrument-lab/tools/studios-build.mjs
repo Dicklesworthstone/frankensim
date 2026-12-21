@@ -29,9 +29,11 @@ export function build(out,names=["violin","oboe","cello"],from=share){
     }
     const source=kind=>join(from,name,kind+"-image.png");
     if(!existsSync(join(from,name,"meta.json")) || !Object.keys(size).every(kind=>existsSync(source(kind))))continue;
-    const {title,description,imageAlt}=JSON.parse(readFileSync(join(from,name,"meta.json"),"utf8"));
-    if(![title,description,imageAlt].every(text=>typeof text==="string" && text.trim()))throw new Error(`${name}: meta.json needs title, description and imageAlt`);
-    const card=cards[name]={title,description,imageAlt};
+    // live holds the words for the playable page beside a recital. It shares the images.
+    const {title,description,imageAlt,live}=JSON.parse(readFileSync(join(from,name,"meta.json"),"utf8"));
+    const words=[title,description,imageAlt,...(live?[live.title,live.description]:[])];
+    if(!words.every(text=>typeof text==="string" && text.trim()))throw new Error(`${name}: meta.json needs title, description and imageAlt, and a title and description for live`);
+    const card=cards[name]={title,description,imageAlt,live};
     mkdirSync(join(out,name),{recursive:true});
     for(const [kind,[width,height]] of Object.entries(size)){
       const png=readFileSync(source(kind));

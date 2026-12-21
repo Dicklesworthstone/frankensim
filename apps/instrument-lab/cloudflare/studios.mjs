@@ -7,19 +7,21 @@ const explorer="/instrument-tests";
 const served=new Set(["violin","oboe","cello"]);
 // These have a Worker of their own. Only their old Explorer page is redirected here.
 const elsewhere=new Set(["flute","organ","harpsichord","tin-whistle"]);
+// The playable page beside a recital, when this Worker serves both.
+const live={oboe:"oboe-live"};
 
 const escape=text=>String(text).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 
 /** The share tags of one page. Without a card there is only the canonical address. */
-export function shareTags(name,card){
+export function shareTags(name,card,page=""){
   const url=`https://frankensim.org/${name}/`;
-  const tags=[`<link rel="canonical" href="${url}">`];
+  const tags=[`<link rel="canonical" href="${url+page}">`];
   if(card){
     const meta=(kind,key,value)=>tags.push(`<meta ${kind}="${key}" content="${escape(value)}">`);
     meta("name","description",card.description);
     meta("property","og:type","website");
     meta("property","og:site_name","FrankenSim");
-    meta("property","og:url",url);
+    meta("property","og:url",url+page);
     meta("property","og:title",card.title);
     meta("property","og:description",card.description);
     meta("property","og:image",url+card.opengraph);
@@ -36,22 +38,23 @@ export function shareTags(name,card){
   return tags.join("\n");
 }
 
-async function studio(name,request,env){
+async function studio(name,request,env,path=""){
   const headers=new Headers(request.headers);
   // The page is rewritten, so the Explorer's validator does not describe it.
   headers.delete("if-none-match");
   headers.delete("if-modified-since");
   const [page,cards]=await Promise.all([
-    env.EXPLORER.fetch(new Request(`https://frankensim.org${explorer}/${name}/`,{method:request.method,headers,redirect:"manual"})),
+    env.EXPLORER.fetch(new Request(`https://frankensim.org${explorer}/${name}/${path}`,{method:request.method,headers,redirect:"manual"})),
     env.ASSETS.fetch(new Request("https://frankensim.org/cards.json")).then(r=>r.ok?r.json():{}).catch(()=>({}))
   ]);
   if(!page.ok || !(page.headers.get("content-type")||"").startsWith("text/html"))return page;
+  const card=path&&cards[name]?{...cards[name],...cards[name].live}:cards[name];
   let tagged=false;
   const rewriter=new HTMLRewriter()
     .on('meta[property="og:image"]',{element(){tagged=true;}})
     .on("head",{element(head){
       // A page that brings its own share tags keeps them.
-      head.onEndTag(end=>{if(!tagged)end.before(shareTags(name,cards[name])+"\n",{html:true});});
+      head.onEndTag(end=>{if(!tagged)end.before(shareTags(name,card,path)+"\n",{html:true});});
     }});
   if(name==="violin"){
     // The playable violin ships independently of the recorded Chaconne.
@@ -102,7 +105,7 @@ export default {
       url.pathname=`/${name}/`;
       return Response.redirect(url,307);
     }
-    if(rest==="/")return studio(name,request,env);
+    if(rest==="/" || (live[name] && rest==="/"+live[name]))return studio(name,request,env,rest.slice(1));
     if(/^\/(opengraph|twitter)-image-[0-9a-f]{12}\.png$/.test(rest))return env.ASSETS.fetch(request);
     url.pathname=explorer+url.pathname;
     const file=await env.EXPLORER.fetch(new Request(url,request),{redirect:"manual"});

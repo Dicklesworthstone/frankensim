@@ -1,5 +1,9 @@
 {
   "title": "Bach’s Partita in A minor, BWV 1013 · Oboe in 3D · FrankenSim",
   "description": "Hear all four dances of Bach’s Partita on a simulated oboe. Watch the double reed flex in slow motion, follow the keys and trace pressure waves through the bore.",
-  "imageAlt": "Bach’s Partita in A minor, BWV 1013. A red-bound double reed and silver oboe keys stand out against gold and teal pressure waves. The score highlights the opening E."
+  "imageAlt": "Bach’s Partita in A minor, BWV 1013. A red-bound double reed and silver oboe keys stand out against gold and teal pressure waves. The score highlights the opening E.",
+  "live": {
+    "title": "Play the oboe · FrankenSim",
+    "description": "Play a simulated oboe with touch, your keyboard or MIDI. Shape the breath and vibrato, and watch the reed, keys and bore in 3D as you play."
+  }
 }
