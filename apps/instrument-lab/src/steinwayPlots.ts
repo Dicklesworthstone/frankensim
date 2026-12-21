@@ -293,13 +293,15 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
     case "hands":
     case "touch":{
       const a=n.start,z=n.leave;
-      if(f.press)plotTime=r=>Math.round(a+r*(z-a));
-      const trace=f.press?at(256,i=>f.press!.point(a+i*(z-a)/255),d.layer==="tendons"?[8,9]:[4]):[];
       const loaded=f.contacting.get(n.digit);
       const q=loaded?.note===n?loaded.u:undefined;
+      const free=d.finger!==undefined&&d.pin===undefined&&!q;
+      const stroke=free?undefined:f.press;
+      if(stroke)plotTime=r=>Math.round(a+r*(z-a));
+      const trace=stroke?at(256,i=>stroke.point(a+i*(z-a)/255),d.layer==="tendons"?[8,9]:[4]):[];
       const press=f.key.get(n.key);
       const u=press?.note===n?press.u:undefined;
-      linePlot(d.layer==="tendons"?"Flexor · extensor":"Finger force",force(q?.[4]??0),trace,(s-a)/(z-a));
+      linePlot(free?"Finger lifted":d.layer==="tendons"?"Flexor · extensor":"Finger force",force(q?.[4]??0),trace,(s-a)/(z-a));
       if(d.layer==="tendons")metrics(["Flexor",force(q?.[8]??0)],["Extensor",force(q?.[9]??0)],["Pad compression",mm((q?.[5]??0)+(q?.[6]??0))],["Ligament",fmt(q?.[10]??0,3)+" N·m"]);
       else metrics(["Player",handName(n.digit)],["Key travel",mm(u?.[2]??0)],["Skin",mm(q?.[5]??0)],["Pulp",mm(q?.[6]??0)]);
       break;
@@ -417,6 +419,7 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
     }
     const loaded=f.contacting.get(n.digit);
     if(loaded&&chain.probe.force>0)mark(chain.contact,keyName(loaded.note.key)+" · "+force(chain.probe.force),dir*79-35,64,honey);
+    else if(d.finger!==undefined)mark(chain.tip,handName(n.digit),dir*79-35,56,honey);
   }else if(d.lens==="strings"){
     mark(key.crown,"Strike · "+keyName(key.key),-56,-67,honey);
     mark(key.end,"Bridge",12,69);

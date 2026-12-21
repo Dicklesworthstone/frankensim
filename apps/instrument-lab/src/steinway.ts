@@ -123,7 +123,7 @@ async function changeEdition(kind:Edition,mic:Mic){
     write("duration","/ "+clock(recital.end));
     write("provenance",model.notes.length.toLocaleString("en-US")+" strikes · "+model.meta.rank+" board coordinates · 48 kHz");
     follow=loadingIndex=-1;eventsAt="";
-    frame=page.at(pos,pinned?.id);
+    frame=page.at(pos,pinned?.id,display.finger);
     recital.seek(pos,continuePlaying);
     tools();
     if(!old){
@@ -159,7 +159,8 @@ function view(lens:Lens){
     byId("keyboard").hidden=true;byId("recital").hidden=byId("score").hidden=false;
     button("perform").lastChild!.textContent=" Play the piano";
   }
-  display={...display,lens,zoom:false,jack:false};
+  const finger=lens==="touch"||lens==="hands"?display.finger:undefined;
+  display={...display,lens,zoom:false,jack:false,finger};
   if(lens==="live"){
     recital.pause();
     byId("recital").hidden=byId("score").hidden=true;
@@ -199,6 +200,24 @@ function tools(){
     for(const [v,label] of [["tendons","Tendons"],["bones","Bones"]] as const)
       add(label,()=>shift({layer:v}),layer===v);
     add("Labels",()=>shift({labels:display.labels===false}),display.labels!==false);
+    if(!foot){
+      const track=document.createElement("select");
+      track.id="finger";
+      track.setAttribute("aria-label","Follow a finger");
+      track.add(new Option("Follow strikes",""));
+      for(const side of [-1,1])for(let k=1;k<=5;k++){
+        const digit=k*side;
+        if(recital.model.fingers.has(digit))track.add(new Option(handName(digit),String(digit)));
+      }
+      track.value=display.finger===undefined?"":String(display.finger);
+      track.onchange=()=>{
+        ++request;
+        pin();
+        display={...display,finger:track.value?Number(track.value):undefined};
+        invalidate();
+      };
+      switches.append(track);
+    }
   }
   if(lens==="strings"||lens==="action")add(zoom?"Whole view":lens==="action"?"Hammer close-up":"Strike point",()=>shift({zoom:!zoom,jack:false}),zoom);
   if(lens==="action"){
@@ -265,7 +284,7 @@ async function impact(n:Note,what:"peak"|"launch"|"lead"="peak",play=false){
 }
 function stepStroke(by:number){
   if(!frame)return;
-  const all=recital.model.ordered;
+  const all=recital.model.fingers.get(display.finger??0)??recital.model.ordered;
   const i=all.indexOf(frame.note);
   void impact(all[clamp(i+by,0,all.length-1)]!);
 }
@@ -299,7 +318,10 @@ function draw(f:Frame,p:Page){
   write("sample",String(s));
   const bar=barAt(s);
   if(select("bar").selectedIndex!==bar)select("bar").selectedIndex=bar;
-  if(display.lens==="hands"||display.lens==="touch")write("legend",handName(n.digit)+" · "+keyName(n.key));
+  if(display.lens==="hands"||display.lens==="touch"){
+    const free=display.finger!==undefined&&!pinned&&!f.contacting.has(n.digit);
+    write("legend",handName(n.digit)+" · "+(free?"Lifted":keyName(n.key)));
+  }
   if(display.lens==="action")write("legend",keyName(n.key)+" · "+((s-n.launch)/48).toFixed(2)+" ms");
   waveform(recital,s);
   score(recital,f);
@@ -322,7 +344,7 @@ function paint(){
     }
     if(p){
       if(loadingIndex!==-1){loadingIndex=-1;report();}
-      draw(p.at(s,pinned?.id),p);
+      draw(p.at(s,pinned?.id,display.finger),p);
     }else if(loadingIndex!==i){
       loadingIndex=i;
       if(!error)write("state","Loading motion…");

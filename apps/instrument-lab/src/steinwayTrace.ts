@@ -69,6 +69,11 @@ export async function readModel(name:Edition) {
       off:times[t+3]!,end:times[t+4]!});
   }
   const ordered=[...notes].sort((a,b)=>a.launch-b.launch||a.key-b.key);
+  const fingers=new Map<number,Note[]>();
+  for(const note of ordered){
+    const list=fingers.get(note.digit);
+    if(list)list.push(note);else fingers.set(note.digit,[note]);
+  }
   const bars=new Map<number,number>();
   for(const n of ordered) if(!bars.has(n.bar))bars.set(n.bar,n.launch);
   const nodes=field("nodes"), modes=field("modes",2*meta.rank);
@@ -76,7 +81,7 @@ export async function readModel(name:Edition) {
   const normal=field("normal",meta.rank);
   const shape=new Float32Array(board.length);
   for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%meta.rank]!/32767;
-  return {files,meta,notes,ordered,bars,course:field("courses",88*course),sections:field("sections",88*2),nodes,
+  return {files,meta,notes,ordered,fingers,bars,course:field("courses",88*course),sections:field("sections",88*2),nodes,
     triangles:field("triangles"),beams:field("beams"),modes,shape,envelope:field("envelope"),
     thickness:meta.fields.thickness?field("thickness",nodes.length/2):undefined};
 }
@@ -187,7 +192,7 @@ export async function readPage(model:Model,index:number) {
   const wires=field("strings",24*n),amp=field("amplitude",12*n);
   const y=field("wire",12*n*m.stations);
   const pedalAt=(s:number)=>padAt(foot,(s-start)/m.limbStep,1);
-  function frame(s:number, prefer?:number) {
+  function frame(s:number, prefer?:number, digit?:number) {
     const t=clamp(s/m.step-first,0,n-1), k=Math.round(t);
     const handTime=(s-first*m.step)/step;
     const key=new Map<number,{note:Note; u:Float32Array; launchY?:number}>();
@@ -222,7 +227,11 @@ export async function readPage(model:Model,index:number) {
       if(s>=blow.t && s<blow.caught) hammer.set(blow.note.key,{note:blow.note,u:blow.point(s)});
     }
     // During a long rest the preceding stroke may live on another page.
-    const chosen=(prefer===undefined?undefined:notes[prefer]) ?? model.ordered[nearest(model.ordered,s)]!;
+    // A digit starts loading a lever *before* the hammer launches. During a
+    // lift, keep its last stroke for navigation while the hand moves freely.
+    const series=digit===undefined?model.ordered:model.fingers.get(digit)??model.ordered;
+    const touching=digit===undefined?undefined:contacting.get(digit)?.note;
+    const chosen=(prefer===undefined?undefined:notes[prefer])??touching??series[nearest(series,s)]!;
     const energy=new Float32Array(88);
     for(let i=0;i<88;i++)energy[i]=(stored[k*88+i]!*2/32767)**2;
     const wire=new Map<number,{y:Float32Array; bridge:number}>();

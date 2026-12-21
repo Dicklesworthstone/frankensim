@@ -25,7 +25,7 @@ const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../franken
 export type Lens="grand"|"hands"|"touch"|"action"|"strings"|"board"|"pedal"|"room"|"power"|"spectrum"|"live";
 export type Display={
   lens:Lens; layer:Layer; barefoot?:boolean; mode:number; mesh:boolean; open:boolean; zoom:boolean; jack?:boolean;
-  gain:number; wire:number; pin?:number; probe:"force"|"felt"|"bridge"; labels?:boolean;
+  gain:number; wire:number; pin?:number; finger?:number; probe:"force"|"felt"|"bridge"; labels?:boolean;
 };
 export function initial():Display{
   return {lens:"grand",layer:"skin",mode:-1,mesh:false,open:false,zoom:false,gain:3500,wire:18,probe:"force"};
@@ -154,8 +154,9 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         const cx=f.palm[i]!*(i?.001:-.001);
         // Keep the wrist, thumb web and striking key in one frame.
         // Look down the key gaps from the front even on a handoff.
-        const x=d.pin===undefined?.69*cx+.31*current.x:current.x;
-        const depth=d.pin===undefined?.62*f.palm[i+2]!+.38*f.note.z:(current.ebony?72:30);
+        const pad=d.finger!==undefined&&d.pin===undefined?piano.player.digit(d.finger)?.contact:undefined;
+        const x=d.pin===undefined?.69*cx+.31*(pad?.x??current.x):current.x;
+        const depth=d.pin===undefined?.62*f.palm[i+2]!+.38*(pad?-1000*pad.z:f.note.z):(current.ebony?72:30);
         focus.set(x,.032,-.001*depth);
         width=.334;span=.223;yaw=-2.93;tilt=1.143;angle=30;break;
       }
@@ -280,6 +281,9 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         const replacement=makePiano(world,useGold?selected:model);
         release(piano.g);piano=replacement;gold=useGold;
       }
+      // The camera needs this sample's fingertip before the scene update.
+      // The hand caches the pose by sample and layer.
+      if(d.lens==="touch"&&d.finger!==undefined)piano.player.update(f,d.layer,true);
       layout();pose();
       piano.animate(d,f,playing,selected.meta.kind==="dry",camera.position);
       function finish(){

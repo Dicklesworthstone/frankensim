@@ -52,6 +52,20 @@ try {
   await tool("Bridge");
   await page.waitForFunction(()=>document.querySelector("#plotName").textContent==="Elastic power");
   assert.match(await page.innerText("#metrics"),/Peak magnitude\s+0*\.?0*[1-9][\d.]* W/);
+  // Hold the instant constant while changing fingers. A free digit
+  // must not inherit the striking finger's pressure or force trace.
+  await click("view-touch");await painted("touch",peak);
+  assert.equal((await options("finger")).length,11);
+  await page.selectOption("#finger","-2");
+  await page.waitForFunction(()=>document.querySelector("#legend").textContent==="Left index · Lifted");
+  assert.equal(await page.innerText("#plotName"),"Finger lifted");
+  assert.equal(Number.parseFloat(await page.innerText("#plotValue")),0);
+  await page.selectOption("#finger","5");
+  await page.waitForFunction(()=>document.querySelector("#legend").textContent==="Right little · G5");
+  assert.ok(Number.parseFloat(await page.innerText("#plotValue"))>0);
+  await click("view-hands");await painted("hands",peak);
+  assert.equal(await page.inputValue("#finger"),"5");
+  await page.selectOption("#finger","");
   await click("view-room");await painted("room");
   const seats=await options("mic"),editions=await options("edition");
   assert.ok(seats.includes("direct")&&seats.includes("hall"));
