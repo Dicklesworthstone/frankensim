@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { familyFor } from './studies.ts';
+import { silenceSpeakers } from '../tests/silent-speakers.mjs';
 
 const require = createRequire(resolve(process.env.PLAYWRIGHT_PROJECT || process.cwd(), 'package.json'));
 const imported = await import(pathToFileURL(require.resolve('playwright')).href);
@@ -27,11 +28,13 @@ const digest = createHash('sha256').update(source).digest('hex');
 
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   if(process.env.MUSIC_PLAN_BROWSER && process.env.MUSIC_PLAN_BROWSER!==name)continue;
-  const browser = await engine.launch();
+  // The test presses the listening room's play controls: nothing may reach the speakers.
+  const browser = await engine.launch(name === 'chromium' ? { args: ['--mute-audio'] } : {});
   try {
     for (const width of [1440, 390]) {
       if(process.env.MUSIC_PLAN_WIDTH && Number(process.env.MUSIC_PLAN_WIDTH)!==width)continue;
       const page = await browser.newPage({ viewport: { width, height: 960 }, reducedMotion: 'reduce', extraHTTPHeaders:{'User-Agent':'frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)'} });
+      await page.addInitScript(silenceSpeakers);
       const errors = [];
       const beadRequests=[];
       page.on('request',request=>{if(/\/assets\/bead-updates-[a-f0-9]+\.json$/.test(new URL(request.url()).pathname))beadRequests.push(request.url());});

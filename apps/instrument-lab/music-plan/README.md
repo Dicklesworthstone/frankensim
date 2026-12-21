@@ -397,3 +397,25 @@ Plan SHA-256: `b86d14125cf78e7cb84c380f3b728c9e4f6a5a0ae655ea479c1d3cb5b960bb9f`
 Task snapshot SHA-256: `297afa5b97164c56347abd60456a1333c9aa71bc17f906a3b8a24baa5aa33127`.
 Captures are in `/tmp/frankensim-beads-sync-live` and
 `/tmp/frankensim-beads-sync-deeplink`. MagentaBadger has the published review request.
+
+The instrument-pages update is published as Worker
+`17c1c5cb-af74-4c69-96d7-e5065e7173dc` (2026-12-21; the previous live version was
+`69eb1444-c5eb-436e-a2a3-3470ff270830`). The ten atlas entries whose instrument has
+its own playable page carry `page` in `content.ts`; their detail shows “Has its own
+page” and links to it. The overture footer links to the front page's studios list
+instead of “Piano & drums already audible”, and the overture text no longer speaks
+in the first person. The sticky stage keeps a 145 px bottom margin: Chrome bounds a
+sticky grid item by the whole section, not by its grid rows, so the stage used to
+slide over the footer row and cover both footer links at every tested width from 820
+to 1700 px. The rebuild also republishes the current plan (SHA-256
+`b0e1713d0d81368e33b2b37c5eb796cf7892d03ad232e5f2bebe8d5b6f34ad45`) and task snapshot
+(`bead-updates-0729474d4ec4.json`). The fourteen tests in `study-physics.test.ts`,
+the strict TypeScript command above and the production build pass. `smoke.mjs` now
+mutes Chromium and installs `../tests/silent-speakers.mjs` on every page, because it
+presses the listening room's play controls and Playwright's WebKit cannot be muted
+(owner rule of 2026-12-20: no test sound through the speakers). It passes in WebKit
+at 1440/390 px, locally and live. Chromium passed 2 of 5 runs at load average 79-162;
+the other three stopped at the listening-room step that presses the audition button
+a second time and still finds `#listening-play` pressed. The same failure occurs
+without the silencing script, so it is older than this change: bead
+`frankensim-tj0ta`. All 46 live files match the build bytes.

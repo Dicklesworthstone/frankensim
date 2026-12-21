@@ -79,10 +79,10 @@ function detail(instrument: Instrument): void {
   $('instrument-detail').innerHTML = `
     <span class="detail-motif" aria-hidden="true"></span>
     <a class="back-instruments" href="#family-filters">↑ Choose another instrument</a>
-    <div class="detail-top"><p class="eyebrow">${escape(instrument.family)}</p><span class="detail-status ${instrument.available ? 'demo' : ''}">${instrument.available ? 'Demo available' : 'Planned target'}</span></div>
+    <div class="detail-top"><p class="eyebrow">${escape(instrument.family)}</p><span class="detail-status ${instrument.page || instrument.available ? 'demo' : ''}">${instrument.page ? 'Has its own page' : instrument.available ? 'Demo available' : 'Planned target'}</span></div>
     <h3>${escape(instrument.name)}</h3><p class="instrument-character">${escape(instrument.character)}</p>
-    ${studio ? '' : `<div class="detail-block"><h4>Where the sound comes from</h4><p>${escape(instrument.mechanism)}</p></div><div class="detail-block"><h4>The physical description</h4><p>${escape(instrument.geometry)}</p></div><div class="detail-block"><h4>${instrument.available ? 'Where we stand' : 'The work ahead'}</h4><p>${escape(instrument.challenge)}</p></div>`}
-    <div class="detail-links">${instrument.available ? '<a href="https://frankensim.org/music/">Hear the existing demo ↗</a>' : ''}${instrument.refs.map(id => `<a href="#work-${escape(id)}">${escape(byId.get(id)?.title ?? id)}<small>${escape(id)} ↗</small></a>`).join('')}</div>`;
+    ${studio ? '' : `<div class="detail-block"><h4>Where the sound comes from</h4><p>${escape(instrument.mechanism)}</p></div><div class="detail-block"><h4>The physical description</h4><p>${escape(instrument.geometry)}</p></div><div class="detail-block"><h4>${instrument.available ? 'Where it stands' : 'The work ahead'}</h4><p>${escape(instrument.challenge)}</p></div>`}
+    <div class="detail-links">${instrument.page ? `<a href="https://frankensim.org/${escape(instrument.page)}">Play it at frankensim.org/${escape(instrument.page)} ↗</a>` : ''}${instrument.available ? '<a href="https://frankensim.org/music/">Hear the existing demo ↗</a>' : ''}${instrument.refs.map(id => `<a href="#work-${escape(id)}">${escape(byId.get(id)?.title ?? id)}<small>${escape(id)} ↗</small></a>`).join('')}</div>`;
   $('instrument-list').querySelectorAll<HTMLButtonElement>('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.instrument === instrument.id)));
   studio?.select(instrument);
 }
