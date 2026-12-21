@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 import {centre,observe,ratio,specimen} from "../src/tin-whistle/concert.ts";
-import {instrument,fullScalePa} from "../src/tin-whistle/take.ts";
+import {instrument,fullScalePa,columns} from "../src/tin-whistle/take.ts";
 import {pitch} from "../src/tin-whistle/observatory.ts";
 import {assembly,inventory,loadWall} from "../tools/whistle-wall.mjs";
 import {deviceBytes} from "../tools/whistle-microscope.mjs";
@@ -22,6 +22,39 @@ const physical=new WebAssembly.Module(deviceBytes(raw,read("../src/windContact.w
 const template=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
 const tones=["D5","E5","F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6"];
 const steps=[0,2,4,5,7,9,11,12,14,16,17,19,21];
+
+test("G5 · inspect a running supply from a checkpoint without changing the pressure or feedback",()=>{
+  const module=new WebAssembly.Module(deviceBytes(raw,read("../src/windContact.wasm"),true));
+  const live=instrument(physical,template,"breath");
+  const rows=new Float32Array(128*columns);
+  let frames=0;
+  const detailed=instrument(module,template,"breath",(i,row)=>{
+    assert.equal(i,frames++);
+    rows.set(row,i*columns);
+  });
+  const commands=live.keys.map(({mask,pressurePa})=>({mask,pa:pressurePa,tongue:0}));
+  for(let k=0;k<64;k++)live.step(commands[0]);
+  detailed.restore(live.snapshot());
+  let peak=0;
+  for(let k=0;k<96;k++){
+    const command=commands[Math.floor(k/32)];
+    const packet=live.step(command);
+    frames=0;
+    const observed=detailed.step(command);
+    assert.equal(frames,128);
+    assert.deepEqual(observed.subarray(0,128),packet.subarray(0,128));
+    assert.deepEqual(detailed.body.pose,live.body.pose);
+    for(let j=0;j<128;j++){
+      assert.equal(rows[j*columns+columns-2],packet[j]);
+      peak=Math.max(peak,Math.abs(packet[j]));
+      if(j%8===0){
+        const at=128+j/8*columns;
+        assert.deepEqual(rows.subarray(j*columns,(j+1)*columns),packet.subarray(at,at+columns));
+      }
+    }
+  }
+  assert.ok(peak>0);
+});
 
 function player(body,gold,module=physical){
   const text=specimen(template,body==="clare"?1:ratio,true);
