@@ -29,6 +29,7 @@
 //! deferred until packs carrying contact-law parameters exist.
 
 pub mod hertz_sphere;
+pub mod impact;
 mod loss;
 mod parameters;
 mod remainder;
@@ -698,7 +699,7 @@ impl Storage for ContactStorage {
                 if p <= 0.0 {
                     continue;
                 }
-                let f = ob.weights[i] * ob.stiffness * det::pow(p, ob.alpha);
+                let f = impact::compressed_force(ob.weights[i] * ob.stiffness, ob.alpha, p);
                 for k in 0..self.n_modes {
                     out[2 * k] += f * ob.collocation[i * self.n_modes + k];
                 }

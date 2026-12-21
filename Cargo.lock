@@ -1960,6 +1960,7 @@ dependencies = [
  "fs-blake3",
  "fs-conduction",
  "fs-couple",
+ "fs-dcontact",
  "fs-duct",
  "fs-exec",
  "fs-la",

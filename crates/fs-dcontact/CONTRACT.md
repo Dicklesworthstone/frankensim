@@ -13,6 +13,16 @@ LCP, no bespoke scheme).
 
 ## Public types and semantics
 
+- `impact::PowerImpactor` launches a free mass against a prescribed or
+  moving surface. A `FreeImpact` step returns a candidate state and the
+  opposite surface load evaluated at the start of the interval. It uses
+  the same compressed force as the distributed gradient. Positive motion
+  closes clearance. Update velocity before position. A gap transmits
+  zero load and the mass continues in free flight, allowing recontact.
+  G1/G3 check a drop weight against a linear stop and a co-moving copy.
+  This explicit interface leaves step selection and work-error accounting
+  to the caller. It offers no unconditional stability or exact energy
+  guarantee and does not change the discrete-gradient stepping path.
 - `Trace::relative_row` assembles the difference of two local normal
   displacement maps in a caller-budgeted generalized basis. Overlapping
   columns accumulate. The transpose distributes a reaction by virtual work.

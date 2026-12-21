@@ -8,7 +8,7 @@ use fs_couple::modal_acoustic_time::broadband::BroadbandModalObserver;
 use fs_couple::modal_acoustic_time::{
     ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel, ModalAcousticWorkspace,
 };
-use fs_math::{c64::C64, det};
+use fs_math::c64::C64;
 use fs_modal::ModePair;
 
 /// One `scalar` row of a matdb properties file.
@@ -81,23 +81,7 @@ impl Loss {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Mallet {
-    pub mass_kg: f64,
-    pub speed_m_s: f64,
-    pub k_n_per_m_alpha: f64,
-    pub alpha: f64,
-}
-
-impl Mallet {
-    pub fn force(&self, overlap: f64) -> f64 {
-        if overlap > 0.0 {
-            self.k_n_per_m_alpha * det::pow(overlap, self.alpha)
-        } else {
-            0.0
-        }
-    }
-}
+pub use fs_dcontact::impact::PowerImpactor as Mallet;
 
 /// Force along the strike direction, held for one solver step starting at step zero.
 /// After the last entry the load is exactly zero. No resampling or peak matching.
@@ -496,9 +480,9 @@ pub fn render(
     let substeps = card.substeps;
     let step_hz = step_rate(card)?;
     let h = 1.0 / f64::from(step_hz);
-    let (mallet, mut force) = match drive {
+    let (mut mallet, mut force) = match drive {
         Drive::Free(m) => (
-            Some(m),
+            Some(m.launch(0.).map_err(|e| e.to_string())?),
             ForceHistory {
                 step_hz,
                 force_n: Vec::new(),
@@ -510,7 +494,7 @@ pub fn render(
         }
     };
     let mut forces = vec![0.0; projection.len()];
-    let (mut position, mut speed) = (0.0, mallet.map_or(0.0, |m| m.speed_m_s));
+    let initial_j = mallet.map_or(0., |m| m.kinetic_j());
     let (mut contact_time_s, mut peak_force) = (None, 0.0_f64);
     let frames = (card.duration_s * f64::from(card.rate_hz)).round() as usize;
     let mut samples = Vec::with_capacity(frames);
@@ -519,14 +503,20 @@ pub fn render(
     let mut step = 0;
     for sample in 0..frames {
         for _ in 0..substeps {
+            let mut next = mallet;
             if let Some(m) = mallet
                 && contact_time_s.is_none()
             {
-                let overlap = position - body.strike_displacement(projection);
-                if overlap < 0.0 && speed < 0.0 {
+                let surface = body.strike_displacement(projection);
+                let (position, speed) = m.motion();
+                // A single stroke ends on the first clear return. The free
+                // mass itself can also be used for repeated impacts.
+                if position < surface && speed < 0.0 {
                     contact_time_s = Some(step as f64 * h);
                 } else {
-                    force.force_n.push(m.force(overlap));
+                    let (trial, load) = m.step(surface, h).map_err(|e| e.to_string())?;
+                    force.force_n.push(load);
+                    next = Some(trial);
                 }
             }
             let load = force.force_n.get(step).copied().unwrap_or(0.0);
@@ -536,10 +526,7 @@ pub fn render(
             }
             body.step(&forces)
                 .map_err(|e| format!("{e} at sample {sample}"))?;
-            if let Some(m) = mallet {
-                speed -= h * load / m.mass_kg;
-                position += h * speed;
-            }
+            mallet = next;
             step += 1;
         }
         samples.push(body.sample());
@@ -547,21 +534,22 @@ pub fn render(
         if (step <= force.force_n.len() || end_frame % stride == 0 || end_frame == frames)
             && let Some(bar) = body.direct_energy()
         {
-            let contact = mallet.map(|m| {
-                let overlap = if contact_time_s.is_some() {
+            let contact = if let Some(m) = mallet {
+                let contact_j = if contact_time_s.is_some() {
                     0.0
                 } else {
-                    (position - body.strike_displacement(projection)).max(0.0)
+                    m.stored_j(body.strike_displacement(projection))
+                        .map_err(|e| e.to_string())?
                 };
-                let initial_j = 0.5 * m.mass_kg * m.speed_m_s.powi(2);
-                let contact_j = m.force(overlap) * overlap / (m.alpha + 1.0);
-                let mallet_j = 0.5 * m.mass_kg * speed.powi(2);
-                ContactEnergy {
+                let mallet_j = m.kinetic_j();
+                Some(ContactEnergy {
                     mallet_j,
                     contact_j,
                     contact_residual_j: initial_j - mallet_j - contact_j - bar.work_j,
-                }
-            });
+                })
+            } else {
+                None
+            };
             decay.push(DecayPoint {
                 end_frame,
                 bar,

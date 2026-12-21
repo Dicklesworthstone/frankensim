@@ -54,6 +54,11 @@ output changes.
   over one step in the card's strike direction, then the remaining steps after
   the history carry zero load. Empty, off-grid and overlong inputs are refused.
   Keep the strike location fixed when comparing responses.
+- `bar_strike::render::Mallet` names `fs_dcontact::impact::PowerImpactor`.
+  The renderer supplies the projected surface displacement, commits the
+  mass step after the bar accepts its force and ends the single stroke
+  when the returning mass first clears the surface. Subsequent samples
+  retain the outgoing kinetic energy and zero contact storage.
 - `prescribed-force-render` records the input digest, step count and rate. It
   bypasses the mallet law and leaves mallet, contact and contact-residual cells
   empty in the direct-bar trace. This is a controlled load comparison. Replaying

@@ -17,6 +17,7 @@ fs-bem = { path = "../fs-bem" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-conduction = { path = "../fs-conduction" }
 fs-couple = { path = "../fs-couple" }
+fs-dcontact = { path = "../fs-dcontact" }
 fs-duct = { path = "../fs-duct" }
 fs-exec = { path = "../fs-exec" }
 fs-la = { path = "../fs-la" }
