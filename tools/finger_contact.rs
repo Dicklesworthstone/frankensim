@@ -11,6 +11,13 @@ fn g1_flexor_holds_a_spring_button_then_releases_it() {
     let mut finger = Flexor::new(0, 0.048);
     let rest = finger.angles();
     let dt = 1. / 12000.;
+    // Rest on the button at one quarter of the closing force. Its
+    // spring alone supports the fingertip after the transient.
+    for _ in 0..2400 {
+        finger.touch(600., 0.002, 0.30, 1., dt);
+    }
+    assert!((finger.seated - 0.25).abs() < 0.001);
+    assert!((finger.force - 0.30).abs() < 0.001);
     // 1.2 N closes the switch. The surplus is carried by its casing.
     for _ in 0..2400 {
         finger.step(600., 0.002, 1., 1., dt);

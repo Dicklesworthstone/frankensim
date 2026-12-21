@@ -126,11 +126,22 @@ impl Flexor {
     /// travel in m and one or two contact patches. Effort (N per patch)
     /// is the requested squeeze beyond seating. Zero releases the finger.
     pub fn step(&mut self, stiffness: f64, gap: f64, effort: f64, pads: f64, dt: f64) {
+        let goal = if effort > 0. {
+            stiffness * gap / pads + effort
+        } else {
+            0.
+        };
+        self.touch(stiffness, gap, goal, pads, dt);
+    }
+
+    /// Request absolute load per patch (N), also below the seating force.
+    /// A light touch can deflect a taut line without bottoming it out.
+    pub fn touch(&mut self, stiffness: f64, gap: f64, goal: f64, pads: f64, dt: f64) {
         let seat = stiffness * gap;
-        let goal = seat / pads + effort;
         let [skin, pulp] = PAD.layers(goal);
-        let bend = (REST + gap + (skin + pulp)) / self.radius;
-        let target = if effort > 0. {
+        let travel = gap.min(goal * pads / stiffness);
+        let bend = (REST + travel + (skin + pulp)) / self.radius;
+        let target = if goal > 0. {
             bend * self.lever + (goal * pads * self.radius + 0.066 * bend) / (TENDON * self.lever)
         } else {
             0.
@@ -138,7 +149,7 @@ impl Flexor {
         self.pull += (target - self.pull) * (dt / 0.004);
         self.extension = (self.pull - self.curl * self.lever).max(0.);
         let mut torque = self.tension() * self.lever;
-        if effort == 0. {
+        if goal == 0. {
             torque -= 1.2 * self.curl;
         }
         for (j, ratio) in CURL.into_iter().enumerate() {

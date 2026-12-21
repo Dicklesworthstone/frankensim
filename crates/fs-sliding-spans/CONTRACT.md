@@ -288,6 +288,14 @@ The caller runs the solver to the admitted frame and lets the convolvers
 finish their tails. The cutoff is a finite budget, not proof of silence
 for every assembly. G0 checks admission and a partial final block.
 
+After setting that budget, an idle host may call `rest_after(frames, N)`.
+After this much uninterrupted rest the player settles one pad on each
+span over 120 ms, seeking the given load per finger (up to 1 N). Zero
+load or another `ring_down` cancels the plan. This requires enough length
+for the relaxed hand. A light touch leaves part of the wave travelling
+to the end support. A new stroke interrupts the rest through the usual
+finger lift and travel. G3 checks partial seating without bow pressure.
+
 Standalone hosts start in Independent. Call `musician(1)` before the
 first note to enable the player. Change effort while playing or pass
 zero with all notes lifted to disable it. `pose()` exposes 48 floats.

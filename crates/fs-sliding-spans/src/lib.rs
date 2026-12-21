@@ -401,6 +401,7 @@ impl LiveControl {
                 fresh.firmness = self.player.firmness;
                 fresh.station_m = self.player.station_m;
                 fresh.attack = self.player.attack;
+                fresh.rest = self.player.rest;
                 self.player = fresh;
             }
         }
@@ -637,6 +638,25 @@ pub extern "C" fn ring_down(frames: usize) -> bool {
             return false;
         };
         v.ring_frames = (frames > 0).then_some(frames);
+        v.player.rest = None;
+        true
+    })
+}
+/// While idle, ask the player to touch each span lightly after a pause
+/// in 48 kHz frames. Set the release budget first. Zero load cancels.
+#[unsafe(no_mangle)]
+pub extern "C" fn rest_after(frames: usize, load_n: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        if !(0.0..=1.0).contains(&load_n)
+            || frames >= v.ring_frames.unwrap_or(0)
+            || !v.player.can_rest()
+        {
+            return false;
+        }
+        v.player.rest = (load_n > 0.).then_some((frames.div_ceil(4), load_n));
         true
     })
 }
@@ -717,14 +737,29 @@ mod tests {
         ENGINE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().player.station_m, Some(0.043)));
         // G0. A free release runs to the admitted frame, including when
         // its last frame is in the middle of the host's next request.
+        assert!(!rest_after(0, 0.25));
         assert!(ring_down(96001));
+        assert!(!rest_after(96001, 0.25) && !rest_after(0, f64::NAN));
+        assert!(rest_after(4800, 0.25));
         melody(0, 0., false, false);
+        assert!(!rest_after(0, 0.));
         for _ in 0..120 {
             assert!(render(128));
         }
         note(0, 0., 0., false);
-        for _ in 0..750 {
+        for block in 0..750 {
             assert!(render(128));
+            if block == 35 || block == 110 {
+                ENGINE.with_borrow(|slot| {
+                    let g = &slot.as_ref().unwrap().player.gesture[0];
+                    assert_eq!(g.load, 0.);
+                    if block == 35 {
+                        assert_eq!(g.pad_force, 0.);
+                    } else {
+                        assert!(g.pad_force > 0. && g.seating > 0. && g.seating < 1.);
+                    }
+                });
+            }
         }
         assert!(!ring_down(0));
         assert!(render(83));

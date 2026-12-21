@@ -294,6 +294,8 @@ pub struct Player {
     goal: f64,
     arm: Arm,
     dwell: f64,
+    pub rest: Option<(usize, f64)>,
+    idle_steps: usize,
     pub firmness: f64,
     pub enabled: bool,
     pub pad_twist: bool,
@@ -321,6 +323,10 @@ impl Player {
 
     fn reach(&self) -> f64 {
         self.supports.board * (1. - (-self.stop_limit() / 12.).exp2())
+    }
+
+    pub fn can_rest(&self) -> bool {
+        self.reach() >= HOME[self.supports.count - 1]
     }
 
     // Opposite impulse at the grip, summed over strings and the eight
@@ -405,6 +411,8 @@ impl Player {
             goal: 0.,
             arm: Arm::new(assembly),
             dwell: 0.,
+            rest: None,
+            idle_steps: 0,
             firmness: 1.,
             enabled: false,
             pad_twist: false,
@@ -419,6 +427,7 @@ impl Player {
     }
 
     pub fn request(&mut self, i: usize, stop: f64, pressed: bool, slide: bool, stroke: Stroke) {
+        self.idle_steps = 0;
         let slur = stroke == Stroke::Slur;
         let carry = self.carry.take();
         let before = self.down;
@@ -583,6 +592,23 @@ impl Player {
 
     pub fn step(&mut self, draw: f64, pressure: f64) -> Option<()> {
         let reach = self.reach();
+        // Let the open spans ring, then lay one finger on each. Leave
+        // the arm unloaded. The partial stop still transmits to the nut.
+        let mut rest = None;
+        if self.down == 0
+            && let Some((delay, load)) = self.rest
+        {
+            if self.idle_steps >= delay && (self.fingers[0] != UP || self.touch == [UP; 4]) {
+                let elapsed = (self.idle_steps - delay) as f64 * DT;
+                rest = Some(load * ease(elapsed / 0.12));
+                self.goal = self.anchor.min(reach - HOME[self.supports.count - 1]);
+                for (i, &home) in HOME[..self.supports.count].iter().enumerate() {
+                    self.target[i] = self.goal + home;
+                    self.fingers[i] = i;
+                }
+            }
+            self.idle_steps += 1;
+        }
         let mut lane = self.arm.roll;
         if self.focus != 0 {
             lane = 0.5 * (self.focus.trailing_zeros() + 7 - self.focus.leading_zeros()) as f64;
@@ -660,12 +686,16 @@ impl Player {
                 let stiffness =
                     |j: usize| self.tension[j] / (self.lengths[j] * fraction * (1. - fraction));
                 let wire = stiffness(i) + if paired { stiffness(i + 1) } else { 0. };
-                d.step(
-                    wire,
-                    self.supports.slope * at,
-                    if grip { self.firmness } else { 0. },
-                    pads,
-                );
+                let gap = self.supports.slope * at;
+                if let Some(load) = rest {
+                    d.wire = wire;
+                    d.gap = gap;
+                    d.pads = pads;
+                    d.body
+                        .touch(wire, gap, if grip { load } else { 0. }, pads, DT);
+                } else {
+                    d.step(wire, gap, if grip { self.firmness } else { 0. }, pads);
+                }
                 ready &= grip;
             }
             let pad = self.anchor + HOME[id] + d.spread;

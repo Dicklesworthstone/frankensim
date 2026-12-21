@@ -115,6 +115,13 @@ G1 resolves an offset cord's supporting forces independently at four
 deflections. G3 compares a loaded grasp with a fresh one and checks
 separation. Fixed-order scalar replay is checked on the same target.
 
+For a shorter control step, `press::Flexor` advances one tensile path,
+coupled joint rotations, skin and finite-depth pulp against parallel
+supports. At 12 kHz, `step` requests squeeze beyond seating in N per
+contact. `touch` requests absolute load in the same units, including
+a light touch on a spring switch, a taut cord or a belt over a guide.
+G1 checks partial travel, torque balance at the stop and separation.
+
 ## Airway and oral contact
 
 `airway::Thorax` splits the measured or computed flow at a mouthpiece
