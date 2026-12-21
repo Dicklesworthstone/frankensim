@@ -110,6 +110,12 @@ impl Flexor {
         TENDON * self.extension
     }
 
+    /// Gap above the unloaded surface in metres. Use the same projected
+    /// displacement as the contact solve, including recoil after release.
+    pub fn clearance(&self) -> f64 {
+        (REST - self.curl * self.radius).max(0.)
+    }
+
     /// The parallel supports have combined stiffness in N/m, available
     /// travel in m and one or two contact patches. Effort (N per patch)
     /// is the requested squeeze beyond seating. Zero releases the finger.
@@ -321,6 +327,10 @@ impl Finger {
             intrinsic,
         ];
         let excursion = moment.map(|r| (0..3).map(|j| r[j] * derivative[j]).sum::<f64>());
+        // Tensile drives alone must be able to press in this posture.
+        if !excursion.iter().any(|&r| r > 0.) {
+            return None;
+        }
         let scale = self.radius / INDEX_RADIUS;
         let pad = Relaxing {
             relaxed: INDEX_PAD.relaxed * scale,

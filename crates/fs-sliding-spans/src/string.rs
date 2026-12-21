@@ -844,7 +844,7 @@ impl StringState {
             // The soloist lightens at each turn and gathers load as the
             // arm accelerates. A full attack pinch can choke short strokes.
             if g.melody {
-                let speed = self.speed.abs();
+                let speed = g.recruit;
                 // Start from rest against the current speed. Across a
                 // slur the moving arm can prepare the next contact.
                 let grip = if g.slur {

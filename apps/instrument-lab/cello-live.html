@@ -20,8 +20,8 @@
       <h1>Play the <em>Castelbarco</em></h1>
     </div>
     <div class="actions">
-      <button id="play" aria-pressed="false">▶ &nbsp; Play Bach</button>
-      <button id="enable" class="primary">Enable sound</button>
+      <button id="play" class="primary" aria-pressed="false">▶ &nbsp; Play Bach</button>
+      <button id="enable">Enable sound</button>
       <button id="stop" title="Release every note (Escape)">Stop</button>
     </div>
   </header>
@@ -30,8 +30,16 @@
       <canvas id="model" tabindex="0" aria-label="Drag to turn the cello, scroll to zoom and press Home to reset"></canvas>
       <div class="tabs views" aria-label="View">
         <button data-view="body" aria-pressed="true">Cello</button>
+        <button data-view="fingers" aria-pressed="false">Fingers</button>
+        <button data-view="grip" aria-pressed="false">Bow hand</button>
         <button data-view="bridge" aria-pressed="false">Contact</button>
         <button data-view="open" aria-pressed="false">Cutaway</button>
+      </div>
+      <div class="tabs layers" aria-label="Hand anatomy" id="layers" hidden>
+        <button data-layer="skin" aria-pressed="true">Skin</button>
+        <button data-layer="tendons" aria-pressed="false">Tendons</button>
+        <button data-layer="bones" aria-pressed="false">Bones</button>
+        <button id="thumb" aria-pressed="false" title="Follow the opposing thumb">Thumb</button>
       </div>
       <span id="picture">Building the cello…</span>
       <div class="plaque">FrankenSim</div>
@@ -90,6 +98,9 @@
         <dt>Draw speed</dt><dd id="draw">—</dd>
         <dt>From bridge</dt><dd id="station">—</dd>
         <dt>Ribbon load</dt><dd id="bearing">—</dd>
+        <dt>Left thumb</dt><dd id="opposing">—</dd>
+        <dt>Bow thumb</dt><dd id="support">—</dd>
+        <dt>Bow index</dt><dd id="pressing">—</dd>
         <dt>Peak rosin rise</dt><dd id="heat">—</dd>
       </dl>
       <p>Hold a long note and follow the change in force as the bow slows, turns and catches again.</p>
@@ -102,6 +113,7 @@
         <h3>Try four strokes</h3>
         <p>In Solo, hold Z, press V and release V. Connected keeps the bow moving through a slur. Détaché changes direction. Martelé sets the hair firmly before a quick draw. Staccato stops after a few centimetres and leaves the finger in place. Change strokes for the next note.</p>
         <p>Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
+        <p>Choose Fingers or Bow hand to follow the player. Switch between skin, tendons and bones. Thumb turns the view under the neck or the bow. Drag to orbit, pinch to zoom and press Home to reset.</p>
         <p>Play Bach sends the opening two bars of BWV 1010 through the same live player. Start a note to take over. Stop or Escape lifts the bow and fingers. The body keeps ringing.</p>
       </div>
       <div>
@@ -113,7 +125,8 @@
       <div>
         <h3>What you hear</h3>
         <p>Four vibrating strings drive a shared bridge and body. Two virtual microphones listen one metre away. The spectrum spans 0–4 kHz. Gold replaces the solid parts and lowers the top string from A to E.</p>
-        <p>This real-time study uses a reduced hand and arm, approximate string losses and finite room responses. The recital uses a separate full performance solve. Note labels show requested fingerings. The amber rings track the stops and green marks show actual hair contact.</p>
+        <p>The bow pivots against the thumb. Four fingers load the stick through their middle joints. The left hand uses one flexor per finger. The drawing fits those fingertip directions and pad loads to a seated player’s reach. The elbows and sleeves are illustrative.</p>
+        <p>This real-time study uses approximate string losses and finite room responses. The recital uses a separate full performance solve. Note labels show requested fingerings. Green marks show actual hair contact.</p>
       </div>
     </div>
   </details>

@@ -53,7 +53,11 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 .tabs [data-kind=gold][aria-pressed=true] { color:#ffe8a4; background:#53432a }
 .strokes button { flex:1; padding:0 4px; min-height:33px }
 .strokes [aria-pressed=true] { color:var(--mint); background:#1c3d35 }
-.views { position:absolute; top:13px; left:13px }
+.views,.layers { position:absolute; top:13px; left:13px }
+.layers { top:56px }
+.layers[hidden] { display:none }
+#thumb { border-left:1px solid #35413f }
+#thumb[aria-pressed=true] { color:var(--mint); background:#1c3d35 }
 #picture,#renderer,.plaque { position:absolute; bottom:16px; pointer-events:none }
 #picture { left:50%; transform:translateX(-50%); text-align:center; color:var(--hint); background:#0d1415dc; padding:5px 12px; border-radius:6px }
 #renderer { right:14px; font:10px var(--mono); color:#c5cec7 }
@@ -94,6 +98,7 @@ input[type=range] { accent-color:var(--gold); width:100%; margin:0; height:25px;
 #loads b { display:block; height:100%; width:100%; background:var(--mint); transform-origin:left; transform:scaleX(0) }
 #loads i:nth-of-type(odd) b { transform-origin:right }
 dl { grid-template-columns:1fr auto }
+.bench dl { height:auto; min-height:103px }
 dd { color:var(--mint) }
 details { border-top:1px solid var(--line) }
 summary { color:var(--gold) }
@@ -104,6 +109,8 @@ summary { color:var(--gold) }
   .tabs button { padding:0 8px }
   .workspace { grid-template-columns:1fr 1.15fr }
   .views { top:8px; left:8px }
+  .layers { top:50px; left:8px }
+  .views button { padding:0 5px }
   .wire button { font-size:12px; flex-direction:column; min-height:44px }
   .bench>div,.guide>div { padding:0 12px }
   #renderer { max-width:110px; text-align:right }
@@ -121,7 +128,8 @@ summary { color:var(--gold) }
   .wire { gap:2px }
   .wire button { min-height:45px; padding:0; font-size:clamp(10px,2.9vw,13px) }
   .wire kbd { font-size:10px }
-  .views { flex-direction:column; align-items:stretch }
+  .layers { top:auto; bottom:8px; left:50%; transform:translateX(-50%) }
+  .stage:has(.layers:not([hidden])) :is(#renderer,.plaque) { display:none }
   .bench>div,.guide>div { padding:0 }
   .bench>div+div,.guide>div+div { border-left:none; border-top:1px solid var(--line); padding-top:14px }
   .hint { display:none }
@@ -129,6 +137,7 @@ summary { color:var(--gold) }
 }
 @media(max-width:395px){
   .tabs button { padding:0 6px; font-size:11px }
+  .views button { padding:0 4px }
   .strokes button { padding:0 2px }
   .controls { padding:12px }
 }

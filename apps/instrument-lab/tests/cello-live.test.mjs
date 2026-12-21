@@ -119,6 +119,7 @@ function instrument(kind){
   const bytes=s=>readFileSync(assets+readdirSync(assets).find(n=>!n.startsWith(".") && n.endsWith("-"+s)))
   // Shielded PX0314 substrate in W √s/(m² K), as exported by cello_live.
   return {module:new WebAssembly.Module(bytes("spans.wasm")),card:Uint8Array.from(bytes(kind+".card")).buffer,
+    grip:Uint8Array.from(bytes(kind+".grip")).buffer,
     effusivity:kind==="gold" ? 1711.7506577500517 : undefined}
 }
 // Only supply the browser's block clock and message port. Exercise the
@@ -135,6 +136,70 @@ function worklet(processorOptions){
     return outs.map(([samples])=>samples)
   }}
 }
+test("G0 only a reachable grip can be mounted, once, before the attack",page,()=>{
+  const data=instrument("wood")
+  const prepare=()=>{
+    const v=new WebAssembly.Instance(data.module).exports
+    new Uint8Array(v.memory.buffer,v.card(),data.card.byteLength).set(new Uint8Array(data.card))
+    assert.ok(v.init(data.card.byteLength))
+    v.musician(1)
+    new Uint8Array(v.memory.buffer,v.card(),data.grip.byteLength).set(new Uint8Array(data.grip))
+    return v
+  }
+  const v=prepare(), n=data.grip.byteLength
+  const grip=new Float64Array(v.memory.buffer,v.card(),n/8)
+  assert.equal(v.grasp(n-8,0),0)
+  assert.equal(v.grasp(n,2),0)
+  for(const [j,bad] of [[1,NaN],[10,1],[11,-.001],[12,0],[34,0],[36,Infinity]]){
+    const old=grip[j]
+    grip[j]=bad
+    assert.equal(v.grasp(n,0),0,"invalid field "+j)
+    grip[j]=old
+  }
+  assert.ok(v.grasp(n,0))
+  assert.equal(v.grasp(n,1),0)
+  const other=prepare()
+  other.melody(1,0,false,false)
+  assert.equal(other.grasp(n,0),0)
+  assert.ok(prepare().grasp(n,1))
+  const tip=prepare(), geometry=new Float64Array(tip.memory.buffer,tip.card(),n/8)
+  geometry[30]=geometry[31]=0
+  assert.ok(tip.grasp(n,1))
+  const little=new Float32Array(tip.memory.buffer,tip.limbs(),68).subarray(44,53)
+  assert.ok(little[4]>0 && little.every(Number.isFinite))
+})
+
+test("G1 finger reactions and weight balance the thumb and bearing through a stroke",page,()=>{
+  const data=instrument("wood"),{v}=worklet(data)
+  const card=new Float64Array(data.grip)
+  const hand=()=>new Float32Array(v.memory.buffer,v.limbs(),68).slice()
+  const initial=hand()
+  v.melody(0,3,false,false)
+  assert.ok(v.draw(.4,.35,1))
+  assert.ok(v.station(.059))
+  function advance(n){for(;n>0;n-=128)assert.ok(v.render(Math.min(n,128)))}
+  // Mutating the host's transfer buffer cannot change the mounted hand.
+  new Float64Array(v.memory.buffer,v.card(),card.length).fill(NaN)
+  let pressing=0,lag=0
+  for(let ms=0;ms<500;ms+=5){
+    advance(240)
+    const h=hand()
+    assert.ok(h.every(Number.isFinite))
+    const normal=h[21]+h[30]+h[39]+h[48]+card[0]*Math.cos(card[6])
+    assert.ok(Math.abs(normal-h[57]-h[63])<4e-6)
+    if(h[63]>.1){
+      pressing++
+      assert.ok(h[12]>initial[12] && h[57]>0)
+      assert.ok(h[20]>0 && h[22]+h[23]>0)
+      assert.equal(h[67],0)
+      lag=Math.max(lag,Math.abs(h[62]-h[63]))
+    }
+  }
+  assert.ok(pressing>60 && lag>.05)
+  v.note(0,3,0,false)
+  advance(6*48000)
+  assert.deepEqual(hand(),initial)
+})
 test("G2 the gold upper string speaks both stops of the first slur",page,()=>{
   const unit=worklet(instrument("gold"))
   // The unshielded contact whistled near 10 kHz and 4.5 kHz here.
@@ -173,10 +238,55 @@ test("G3 détaché reverses at every repeated attack, including near the end of 
     for(let j=0;j<10;j++){
       unit.send({type:"gesture",frame:0,request:send(0x90,53,95)})
       unit.render(226*48)
-      assert.ok(probes[135*2+129]*(j%2 ? -1 : 1)>.12,kind+" draw "+j)
+      // Position is measured from the tip. The mounted player picks
+      // the bow up near the frog, so the first stroke runs toward zero.
+      const speed=probes[135*2+129]
+      assert.ok(speed*(j%2 ? 1 : -1)>.12,kind+" draw "+j+" at "+speed)
       assert.equal(unit.v.landed(),4)
     }
   }
+})
+
+test("G3 a staccato group clears the hair between bites on both materials",page,()=>{
+  for(const kind of ["wood","gold"]){
+    const {v,send,render}=worklet(instrument(kind))
+    const loads=new Float32Array(v.memory.buffer,v.limbs(),68)
+    const probe=new Float32Array(v.memory.buffer,v.buffer(),8*135)
+    const signs=new Set()
+    for(let i=0;i<10;i++){
+      const voice={...bow,wire:2,id:i,stop:3,articulation:"staccato",load:1}
+      send({type:"gesture",frame:0,request:{voices:[voice],solo:true,
+        detached:true,finger:1,release:[0,0,0,0]}})
+      render(100*48)
+      v.limbs()
+      assert.ok(loads[63]>.1,kind+" attack "+i)
+      signs.add(Math.sign(probe[2*135+129]))
+      render(126*48)
+      v.limbs()
+      assert.equal(loads[63],0,kind+" separation "+i)
+      assert.equal(v.landed(),0,"the bow has lifted")
+      const p=new Float32Array(v.memory.buffer,v.pose(),48)
+      assert.ok([8,18,28,38].some(k=>p[k]===4 && p[k+5]>.96 && p[k+6]>0),
+        "the finger stays down")
+    }
+    assert.deepEqual(signs,new Set([-1,1]))
+  }
+})
+
+test("G3 a staccato held at one tick of expression can still start moving",page,()=>{
+  const {v,render,send}=worklet(instrument("wood"))
+  const keys=keyboard("staccato").input("keyboard")
+  keys.send(0xb0,11,0)
+  keys.send(0xb0,43,1)
+  const request=keys.send(0x90,36,95)
+  assert.ok(request.voices[0].speed>0 && request.voices[0].speed<.0001)
+  send({type:"gesture",frame:0,request})
+  render(3840)
+  send({type:"gesture",frame:3840,request:keys.send(0xb0,11,127)})
+  render(1200)
+  const out=new Float32Array(v.memory.buffer,v.buffer(),8*135)
+  assert.equal(v.landed(),1)
+  assert.ok(out[129]<-.08)
 })
 
 test("G5 two early taps make two draws and keep their own release times",page,()=>{
@@ -191,9 +301,10 @@ test("G5 two early taps make two draws and keep their own release times",page,()
     const duration=2880+(kind==="martele" ? 1152 : kind==="staccato" ? 432 : 0)
     // The retake is requested just after a 12 kHz hand step. The
     // earliest new contact is the next one, four output samples on.
-    for(const [sign,frames] of [[1,duration],[kind==="staccato" ? 1 : -1,duration+4]]){
+    for(const [sign,frames] of [[-1,duration],[kind==="staccato" ? -1 : 1,duration+4]]){
       for(let left=frames;left>0;left-=83)unit.render(Math.min(left,83))
-      assert.ok(sign*probes[135*2+129]>.035,kind+" draw "+sign)
+      const speed=probes[135*2+129]
+      assert.ok(sign*speed>.035,kind+" draw "+sign+" at "+speed)
       assert.equal(unit.v.landed(),4)
     }
     unit.render(1)
@@ -280,6 +391,8 @@ test("G5 the worklet sends a held note and zero breath directly to the physical 
   new Uint8Array(v.memory.buffer,v.card(),data.card.byteLength).set(new Uint8Array(data.card))
   assert.ok(v.init(data.card.byteLength))
   v.musician(1)
+  new Uint8Array(v.memory.buffer,v.card(),data.grip.byteLength).set(new Uint8Array(data.grip))
+  assert.ok(v.grasp(data.grip.byteLength,0))
   v.pad_twist(true)
   v.melody(0,3,false,false)
   assert.ok(v.station(.059))

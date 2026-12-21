@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 import cello_prelude as p
+import cello_player as player
 
 
 DESCRIPTION = json.loads((p.DATA / "instruments/descriptions/cello/castelbarco-live.json").read_text())
@@ -42,6 +43,19 @@ def assembly(wires, body, metal=None):
     return np.concatenate((header, np.ravel(rows), body.ravel())).astype("<f8")
 
 
+def performer(wires):
+    """Live grip in SI, from the same player and support planes as the recital."""
+    _, bridge = p.shell.setup()
+    axes = p.shell.bow_axes(bridge[:, :2], p.BOW, wires[:, 0])
+    angles = np.arctan2(axes[:, 1], axes[:, 0])
+    fingers = np.column_stack((player.GRASP, player.MIDDLE, player.PULP,
+                               player.LEVERS, player.PINCH))
+    grip = np.r_[player.bow_weight(0.), player.BALANCE, player.THUMB_AT,
+                 player.MOMENT_LIMIT, player.OPPOSITION, angles,
+                 fingers.ravel(), player.SUPPORT.ravel()]
+    return dict(posture=player.posture(), grip=grip.tolist())
+
+
 def export(target, wires, body, receivers, metal=None):
     """One mechanical card and sixteen real pressure/force paths per material."""
     name = "gold" if metal else "wood"
@@ -66,7 +80,7 @@ def export(target, wires, body, receivers, metal=None):
     geometry = dict(tuning=p.GOLD_OPEN if metal else p.OPEN, nut=nut.tolist(),
                     bridge=bridge.tolist(), radii=radii, modes=len(body), samples=keep,
                     scalePa=receiver["pascal_per_full_scale"], rate=p.RATE,
-                    omittedEnergyFraction=omitted)
+                    omittedEnergyFraction=omitted, **performer(wires))
     if metal:
         # Same shielded substrate as in the full-length solver.
         geometry["effusivity"] = p.shielded_effusivity(metal)

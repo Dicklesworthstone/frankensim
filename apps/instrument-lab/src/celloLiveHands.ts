@@ -1,0 +1,83 @@
+import { MathUtils, Vector3 as V } from "three";
+import type { Digit, Gesture } from "./celloPlayer.ts";
+import type { Assembly } from "./celloLiveStage.ts";
+
+const {clamp,lerp}=MathUtils;
+const point=([x,y,z]:[number,number,number])=>new V(x,z,-y);
+type Support=Pick<Assembly,"posture"|"nut"|"bridge"|"board"|"spacing"|"radii"|"slope"|"hair"> &
+  {wires:{length:number}[]};
+
+// The real-time flexor works in a local section of the fingerboard.
+// Mount its distal tangent and loaded pad in the seated player's frame.
+// The full lengths include tissue. Close the first two links at the DIP
+// without stretching them, allowing the tip to turn at full extension.
+function bend([a,b,c]:Gesture["card"]["bones"][number],reach:number,down:number,tip:number):Digit["angles"] {
+  const d=Math.hypot(reach,down), phi=Math.atan2(down,reach);
+  // At a compact reach the projected tangent can demand a backwards
+  // DIP or an overfolded PIP. Bound it by the limiting triangles with
+  // links two and three straight, or with a 110 degree middle joint.
+  const turn=(end:number,base2:number)=>Math.acos(clamp((d*d+end*end-base2)/(2*d*end),-1,1));
+  const straight=turn(b+c,a*a);
+  const folded=turn(c,a*a+b*b+2*a*b*Math.cos(110*Math.PI/180));
+  tip=clamp(tip,phi+Math.max(straight,folded),phi+turn(c,(a+b)**2));
+  const x=reach-c*Math.cos(tip), y=down-c*Math.sin(tip);
+  const pip=Math.acos(clamp((x*x+y*y-a*a-b*b)/(2*a*b),-1,1));
+  const mcp=Math.atan2(y,x)-Math.atan2(b*Math.sin(pip),a+b*Math.cos(pip));
+  return [mcp,pip,tip-pip-mcp];
+}
+
+/** Mount the worklet's pose in the same coordinates as a CEL1 frame.
+ * Nothing here drives the audio. Both load cells, the two thumbs and
+ * all four contacts on the handle come directly from the grip solve. */
+export function liveHands(body:Support){
+  const card=body.posture, origin=new V(...card.origin);
+  const basis=card.basis.map(t=>new V(...t));
+  const nut=body.nut.map(point), bridge=body.bridge.map(point);
+  const wire=(i:number,t:number)=>nut[i]!.clone().lerp(bridge[i]!,t);
+  return (p:Float32Array):Gesture=>{
+    function grip(k:number):Digit {
+      return {angles:[p[k]!,p[k+1]!,p[k+2]!],depth:p[k+3]!,force:p[k+4]!,
+        pulls:[p[k+5]!,p[k+6]!,p[k+7]!,p[k+8]!],yaw:0,travel:0,mask:0};
+    }
+    // The anchor translates the whole knuckle arch. Each finger can
+    // spread and cross strings independently, including a shared stop.
+    const station=p[28]!+.0675;
+    const side=-(p[84]!+p[85]!+p[86]!+p[87]!)/8;
+    const left=card.knuckles.map(([u,s,h],i):Digit=>{
+      const k=36+i*10, x=p[k+1]!, t=x/body.board;
+      const lane=clamp(1.5-p[84+i]!/body.spacing,0,3), j=Math.min(2,Math.floor(lane));
+      const at=wire(j,t).lerp(wire(j+1,t),lane-j).sub(origin);
+      const r=lerp(body.radii[j]!,body.radii[j+1]!,lane-j);
+      const across=u+side-at.dot(basis[0]!), along=at.dot(basis[1]!)-station-s;
+      const travel=p[k+5]!*body.slope*x, depth=p[k+8]!+p[k+9]!;
+      const down=h-at.dot(basis[2]!)-r+travel+depth-p[148+i]!;
+      const tip=p[k+2]!+p[k+3]!+p[k+4]!;
+      return {angles:bend(card.bones[i]!,Math.hypot(across,along),down,tip),
+        depth,travel,force:p[k+6]!,pulls:[p[k+7]!,0,0,0],mask:p[k]!,yaw:Math.atan2(along,across)};
+    });
+    left.push(grip(92));
+    const right=[101,110,119,128,137].map(grip);
+
+    // The ribbon is a common tangent of the round string sections.
+    // In a crossing it pivots on the crown, through each double stop.
+    const points=body.wires.map(({length},i)=>wire(i,1-p[4]!/length));
+    function tangent(i:number){
+      const a=points[i]!,b=points[i+1]!, dx=b.x-a.x,dz=a.z-b.z;
+      return Math.atan2(dz,dx)-Math.asin((body.radii[i+1]!-body.radii[i]!)/Math.hypot(dx,dz));
+    }
+    const a=tangent(0),b=tangent(1),c=tangent(2);
+    const arc=[a+(a-b)/2,a,(a+b)/2,b,(b+c)/2,c,c+(c-b)/2];
+    const roll=clamp(2*p[33]!,0,6), j=Math.min(5,Math.floor(roll));
+    const angle=lerp(arc[j]!,arc[j+1]!,roll-j);
+    const stick=new V(Math.cos(angle),0,-Math.sin(angle)), out=new V(-stick.z,0,stick.x);
+    const centre=points.reduce((sum,q)=>sum.add(q),new V()).multiplyScalar(.25);
+    const height=Math.max(...points.map((q,i)=>q.dot(out)+body.radii[i]!));
+    const lift=p[147]!>0 || p[34] ? 0 : .004;
+    // For a reversed mount the origin is at the handle (hair offset 0).
+    const frog=centre.clone().addScaledVector(stick,p[3]!-body.hair)
+      .addScaledVector(out,height+lift-centre.dot(out));
+    return {card:{...card,duration:0,step:0,stride:p.length},
+      frog:frog.toArray(),angle,lift,side,station,roll:0,
+      pressure:p[147]!,intention:p[146]!,left,right};
+  };
+}

@@ -25,9 +25,9 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
     receive:(event:Float32Array|"sleep"|{step:number}|{bones:Float64Array})=>void,fail:()=>void) {
   if(ctx.sampleRate!==48000 || !ctx.audioWorklet)throw Error("Use HTTPS and a browser with 48 kHz AudioWorklet support");
   const url=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
-  const [module,card,sound]=await Promise.all([
+  const [module,card,sound,grip]=await Promise.all([
     resource(instruments.wasm,signal).then(bytes=>WebAssembly.compile(bytes)),
-    resource(body.card,signal),resource(body.room,signal),
+    resource(body.card,signal),resource(body.room,signal),resource(body.grip,signal),
     ctx.audioWorklet.addModule(url).finally(()=>URL.revokeObjectURL(url)),
   ]);
   signal.throwIfAborted();
@@ -35,7 +35,7 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
   if(paths.length!==16*body.samples)throw Error("Incomplete receiver");
   const unit=new AudioWorkletNode(ctx,"castelbarco",{
     numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),
-    processorOptions:{module,card,effusivity:body.effusivity},
+    processorOptions:{module,card,grip,effusivity:body.effusivity},
   });
   const mix=ctx.createGain();
   mix.gain.value=1/body.scalePa;
@@ -58,7 +58,7 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
   analyser.smoothingTimeConstant=.58;
   mix.connect(analyser);
   mix.connect(ctx.destination);
-  const p=new Float32Array(84);
+  const p=new Float32Array(152);
   await new Promise<void>((resolve,reject)=>{
     const error=()=>reject(Error("The audio thread could not start the instrument"));
     unit.onprocessorerror=error;

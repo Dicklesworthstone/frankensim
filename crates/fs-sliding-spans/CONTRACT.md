@@ -194,7 +194,7 @@ The four plans are uncalibrated playing choices.
 | 0 | Ordinary | 0 | Existing player. Use `melody` with join for a slur. |
 | 1 | Détaché | 0 | Reverse if braking room permits, accelerate over 56 ms and sustain. |
 | 2 | Martelé | 1152 | Set the hair for 24 ms, relax up to 0.94 N of extra grip while accelerating and stop within 155 mm. |
-| 3 | Staccato | 432 | Gather up to 0.36 N extra for a 9 ms preparation, stop after 52 mm and keep the direction while hair remains. |
+| 3 | Staccato | 432 | Gather up to 0.36 N extra for a 9 ms preparation and stop within 52 mm. Several bites can share one direction. |
 
 The two stopped strokes ease the grip over the last 15 mm and lift
 the hair. The finger stays in place. Duration depends on actual travel
@@ -345,11 +345,41 @@ at the bare anchor. The standalone default retains rigid twist reflection.
 The Castelbarco enables pad loading in both materials and passes the
 coated alloy effusivity from the offline model to `init_coated`.
 
-The Castelbarco uses 610 mm of hair and shares up to 6 N. Its worklet
-sends the 28 probes and 48 pose values followed by eight mean forces
-ordered as two edges per string. Its arm and digits have the same
-planar reduction described above. Timings and contact forces can differ
-from the offline full-performance solve.
+### Gripping the moving band
+
+After initialization a host may write 38 little-endian doubles to
+`card()` and call `grasp(304, origin)` once before playing. Origin 0
+measures from the free end and 1 from the handle. Invalid geometry,
+an active instrument or a second mount returns false. The card holds
+weight in N, balance distance and thumb station in m, moment limit in
+N m, opposite thumb preload in N and its fraction of stopping force,
+then four support inclinations in radians. Each of four six-value rows
+gives reach, drop, bearing station on link two, pulp offset and signed
+arm about the thumb in m, then resting load in N. Two zeros for station
+and offset place the contact on the terminal pad. The final four values
+are the reach and drop of each thumb in m, stopping side first.
+
+With the player enabled, the four tendon-driven digits bear on a
+handle at 1 kHz. Their moment plus the weight moment supplies the
+positive normal load at the moving bearing. The opposing thumb carries
+the balance. During a draw the arm estimates its own velocity 13 ms
+ahead for muscle recruitment. It slows for high line impedance and long
+leverage. Staccato groups turn back after crossing halfway and shorten
+the next draw in proportion to achievable speed below 0.40 m/s, keeping
+at least 15 mm for release. G1 checks the handle's force balance.
+G3 checks repeated separation with the stop still seated on each body.
+
+The Castelbarco uses 610 mm of hair and shares up to 6 N. The worklet
+sends the 28 probes, 48 pose values, eight mean forces ordered as two
+edges per string and the 68 values of `limbs()`. The latter start with
+four lane offsets and four spreads in m. Six rows follow for the
+stopping thumb, four gripping fingers and supporting thumb. Each gives
+three joint angles in radians, indentation in m, normal force and four
+tendon pulls in N. Requested and delivered bearing loads in N and four
+stopping clearances in m complete the packet. The seated drawing
+projects the reduced flexor onto the pad-inclusive bones while keeping
+the knuckles together. This is a kinematic reconstruction. Timings and
+contact forces can differ from the full-performance solve.
 
 ## Limits and checks
 

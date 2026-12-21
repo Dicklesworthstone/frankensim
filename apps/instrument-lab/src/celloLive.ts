@@ -4,6 +4,7 @@ import { midiPermission } from "./live/midiInput.ts";
 import { CelloKeys, reach, type Request, type Bow } from "./celloLiveKeys";
 import { instruments, connect, opening } from "./celloLiveAudio";
 import { liveStage } from "./celloLiveStage";
+import type { Layer } from "./celloHands";
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const note=(key:number)=>["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"][key%12]!+Math.floor(key/12-1);
@@ -15,6 +16,7 @@ let body=instruments.wood;
 const tuning=body.tuning.slice();
 let stage:Awaited<ReturnType<typeof liveStage>>|undefined;
 let view="body";
+let layer:Layer="skin", thumb=false;
 let ctx:AudioContext|undefined, player:Awaited<ReturnType<typeof connect>>|undefined;
 let session:AbortController|undefined, midi:ReturnType<typeof listenToMidi>|undefined;
 let phrase=false, loading=false;
@@ -289,7 +291,22 @@ choose("stroke",mode=>{
   bow.articulation=mode as Bow["articulation"];
   if(phrase)player?.adjust(bow);
 });
-choose("view",name=>{view=name;stage?.view(name);});
+choose("view",name=>{
+  view=name;
+  thumb=false;
+  pressed($("thumb"),false);
+  $("layers").hidden=name!=="fingers" && name!=="grip";
+  stage?.view(name);
+});
+choose("layer",mode=>{
+  layer=mode as Layer;
+  stage?.layer(layer);
+});
+$("thumb").onclick=()=>{
+  thumb=!thumb;
+  pressed($("thumb"),thumb);
+  stage?.view(view,thumb);
+};
 
 for(const [id,label,min,max,step,unit] of [
   ["speed","Draw",0,.6,.01," m/s"],["force","Bow weight",.5,1.5,.01,"×"],
@@ -464,6 +481,10 @@ function refresh(){
       buttons[i]!.forEach((b,j)=>b.classList.toggle("sounding",load>.001 && j===stop));
     }
     $("bearing").textContent=total.toFixed(2)+" N";
+    const grip=p??body.idle;
+    $("opposing").textContent=grip[96]!.toFixed(2)+" N";
+    $("support").textContent=grip[141]!.toFixed(2)+" N";
+    $("pressing").textContent=grip[105]!.toFixed(2)+" N";
     $("heat").textContent=heat.toFixed(1)+" K";
     $("station").textContent=p ? (1000*p[4]!).toFixed(1)+" mm" : "—";
     $("draw").textContent=(p?.[1]??0).toFixed(3)+" m/s";
@@ -479,7 +500,8 @@ window.addEventListener("resize",refresh);
 liveStage(model,instruments.wood).then(next=>{
   stage=next;
   next.finish(body===instruments.gold);
-  next.view(view);
+  next.view(view,thumb);
+  next.layer(layer);
   next.update(probes);
   $("picture").hidden=true;
   $("renderer").textContent=next.renderer;

@@ -3,7 +3,7 @@ const tail=6*48000
 // A shared physical ribbon and one hand. There is one persistent
 // instrument per AudioContext. The eight outputs are forces in newtons.
 class CelloProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions:{module,card,effusivity}}) {
+  constructor({processorOptions:{module,card,grip,effusivity}}) {
     super()
     if (sampleRate!==48000) throw Error("The receiver needs a 48 kHz clock")
     const v=this.v=new WebAssembly.Instance(module).exports
@@ -12,13 +12,17 @@ class CelloProcessor extends AudioWorkletProcessor {
     const ok=effusivity===undefined?v.init(card.byteLength):v.init_coated(card.byteLength,effusivity)
     if (!ok) throw Error("Unresolved mechanical assembly")
     v.musician(1)
+    if (grip.byteLength!==304) throw Error("Invalid grip card")
+    new Uint8Array(v.memory.buffer,v.card(),grip.byteLength).set(new Uint8Array(grip))
+    if (!v.grasp(grip.byteLength,0)) throw Error("Unresolved grip")
     v.pad_twist(true)
     // After a pause let the hand settle on the strings without
     // stopping them against the fingerboard. Leave the room ringing.
     if (!v.ring_down(tail) || !v.rest_after(28800,.25)) throw Error("Unresolved release")
     this.output=new Float32Array(v.memory.buffer,v.buffer(),8*135)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
-    this.packet=new Float32Array(84)
+    this.limbs=new Float32Array(v.memory.buffer,v.limbs(),68)
+    this.packet=new Float32Array(152)
     this.loads=new Float64Array(8)
     this.active=[null,null,null,null]
     this.desired=[null,null,null,null]
@@ -243,6 +247,8 @@ class CelloProcessor extends AudioWorkletProcessor {
       this.v.pose()
       p.set(this.pose,28)
       for (let i=0;i<8;i++) p[76+i]=this.loads[i]/frames
+      this.v.limbs()
+      p.set(this.limbs,84)
       this.port.postMessage(p,[p.buffer])
       this.packet=null
       this.meter=1600

@@ -89,6 +89,7 @@ impl Attack {
 pub struct Gesture {
     pub position: f64,
     pub speed: f64,
+    pub recruit: f64,
     pub ahead: f64,
     pub station: f64,
     pub load: f64,
@@ -110,6 +111,8 @@ struct Arm {
     reaction_impulse: f64,
     position: f64,
     speed: f64,
+    forecast: Option<f64>,
+    toward_handle: f64,
     direction: f64,
     elbow: f64,
     shoulder: f64,
@@ -129,6 +132,8 @@ fn ease(a: f64) -> f64 {
 }
 
 impl Arm {
+    const RELEASE_M: f64 = 0.015;
+
     fn new(assembly: &Assembly) -> Self {
         let neutral = assembly.wires[0].propagation[6];
         let centre = assembly.strip.length.min(0.65) * 0.5;
@@ -139,6 +144,8 @@ impl Arm {
             reaction_impulse: 0.,
             position: 0.122,
             speed: 0.,
+            forecast: None,
+            toward_handle: 0.,
             direction: -1.,
             elbow: 0.,
             shoulder: 0.,
@@ -178,7 +185,7 @@ impl Arm {
             Attack::Staccato => 0.36 * (1. - ease(self.age / 0.038)),
             _ => return load,
         };
-        (load + share * pinch) * ease(remaining / 0.015)
+        (load + share * pinch) * ease(remaining / Self::RELEASE_M)
     }
 
     fn advance(
@@ -197,6 +204,11 @@ impl Arm {
             // one direction until there is too little hair for the next.
             if self.attack != Attack::Staccato {
                 self.direction = -self.direction;
+            } else if self.toward_handle * (self.position - self.centre) < 0. {
+                // Play short groups on the lower half, where the fingers
+                // can set the next bite without a long moment arm. Turn
+                // only between notes, even when the last crosses halfway.
+                self.direction = self.toward_handle;
             }
             let room = self.travel - self.direction * (self.position - self.centre);
             // A sustained draw only needs braking room. Asking for
@@ -232,6 +244,22 @@ impl Arm {
         let distance = (self.travel - self.direction * (self.position - self.centre)).max(0.);
         let max_speed = max_speed.min((2. * draw * distance / 0.054).sqrt());
         let span = 1. - ((self.position - self.centre) / self.travel).powi(2);
+        // Size the short stroke during the squeeze. At lower achievable
+        // speed a full 52 mm would join successive attacks, especially
+        // far from the grip. Keep the same amount of cruising time as
+        // the nominal 0.40 m/s stroke. The stop is still by distance.
+        if self.forecast.is_some()
+            && self.attack == Attack::Staccato
+            && playing
+            && self.age >= DT
+            && self.age < f64::from(self.attack.preparation()) / 48000.
+            && draw > 0.
+        {
+            // A controller can start at almost zero expression. Reserve
+            // at least the release travel so opening it still plays.
+            let travel = self.attack.length() * (draw / 0.40);
+            self.length = self.length.min(travel.max(Self::RELEASE_M));
+        }
         let remaining = (self.length - self.drawn).max(0.);
         let attack = self.attack;
         // Build the first draw as in the Concert player. Catch the
@@ -262,6 +290,18 @@ impl Arm {
             0.
         };
         self.speed = reach.drive(self.speed, target, self.reaction_impulse, DT);
+        if let Some(lead) = &mut self.forecast {
+            // Rehearsal leads activation by 13 ms. On a live attack the
+            // arm knows its planned motion, but cannot know future keys.
+            // Predict just that draw, retaining velocity and muscle limits.
+            let dt = 0.013 / 4.;
+            let mut speed = self.speed;
+            for i in 0..4 {
+                let goal = self.direction * motion(self.age + (i as f64 + 0.5) * dt);
+                speed = reach.drive(speed, goal, 0., dt);
+            }
+            *lead = speed.abs();
+        }
         self.reaction_impulse = 0.;
         self.position += DT * self.speed;
         let target = station.unwrap_or_else(|| {
@@ -356,6 +396,33 @@ impl Player {
             }
         }
         mask & self.down
+    }
+
+    pub fn pickup(&mut self, from_handle: bool) {
+        self.arm.forecast = Some(0.);
+        self.arm.toward_handle = if from_handle { -1. } else { 1. };
+        // Begin the loaded draw a hand's breadth from the grip. Keeping
+        // the first bearing close leaves room to sustain a low attack.
+        if !from_handle {
+            self.arm.position = 2. * self.arm.centre - 0.122;
+            self.arm.direction = 1.;
+            self.arm
+                .advance(0., 1., false, None)
+                .expect("the mirrored opening posture is within reach");
+        }
+    }
+
+    pub fn contact(&self) -> (f64, f64, f64) {
+        let load = self.digits.iter().map(|d| d.body.force * d.pads).sum();
+        (self.arm.position, self.arm.roll, load)
+    }
+
+    pub fn lanes(&self, out: &mut [f32; 68]) {
+        for (i, digit) in self.digits.iter().enumerate() {
+            out[i] = digit.lane as f32;
+            out[4 + i] = digit.spread as f32;
+            out[64 + i] = digit.body.clearance() as f32;
+        }
     }
 
     pub fn read(&self, out: &mut [f32; 48]) {
@@ -795,6 +862,7 @@ impl Player {
                 slur,
                 position: self.arm.position,
                 speed: self.arm.speed,
+                recruit: self.arm.forecast.unwrap_or(self.arm.speed.abs()),
                 ahead,
                 station: self.arm.station,
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },

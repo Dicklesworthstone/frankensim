@@ -1032,6 +1032,18 @@ CANE[:,0]-=.00054
 # Reach from the base of each opposed thumb to the uncompressed pad.
 SUPPORT=np.array([[.076,.030],[.080,.049]])
 EFFORT=np.array([1.,1.125,.875,1.25,.75])
+PINCH=np.array([.38,.78,.52,.48])  # N per finger
+MOMENT_LIMIT=.72  # N m, additional index and middle finger moment
+OPPOSITION=(.45,.35)  # N at rest and fraction of the stopping force
+
+
+def posture(origin=ORIGIN,basis=BASIS):
+    """Mounting geometry used to draw this player, independent of score."""
+    return dict(origin=origin.tolist(),basis=basis.tolist(),knuckles=MCP.tolist(),
+                bones=np.vstack((LINKS,THUMB))[:,[0,1,2,8]].tolist(),
+                grasp=GRASP.tolist(),levers=SITES.tolist(),support=SUPPORT.tolist(),
+                thumbAt=THUMB_AT,
+                contact=np.column_stack((MIDDLE,PULP,CANE,BEARING_ANGLE)).tolist())
 
 
 def bow_weight(angle):
@@ -1043,12 +1055,12 @@ def bow_weight(angle):
 def recruitment(load,weight,distance,*,balance=BALANCE):
     """Solve inverse statics of the grip before muscle dynamics."""
     moment=(load*distance).sum(axis=1)-weight*balance
-    pinch=np.array([.38,.78,.52,.48])
+    pinch=PINCH
     torque=moment-pinch@LEVERS
     # Smooth motor recruitment ceiling on the pressing side. This
-    # player's peak index contribution is about 11 N. At the limit the
+    # player's peak index contribution is about 14 N. At the limit the
     # note really does lose pressure, even if rehearsal asked for more.
-    torque=torque/(1.+(np.maximum(0.,torque)/.72)**6)**(1./6)
+    torque=torque/(1.+(np.maximum(0.,torque)/MOMENT_LIMIT)**6)**(1./6)
     positive=LEVERS.clip(min=0.)
     negative=LEVERS.clip(max=0.)
     desired=(pinch+np.maximum(torque,0.)[:,None]*positive/(positive@positive)
@@ -1152,7 +1164,7 @@ class Performance:
         # The arm carries most of the left hand's load. Assume a
         # relaxed thumb on the neck, with 35% opposition and a light
         # resting contact. The bow thumb balances the stick and pads.
-        rows[:,0,7]=.45+.35*self.fingers[:,:,4].sum(axis=1)
+        rows[:,0,7]=OPPOSITION[0]+OPPOSITION[1]*self.fingers[:,:,4].sum(axis=1)
         rows[:,1,7]=reaction
         thumbs=simulate(solver,folder,"thumbs",THUMB.repeat(2,axis=0),rows,opposition=True)
         self.save(folder/"cello-player.bin",control,grip,thumbs)
@@ -1196,12 +1208,7 @@ class Performance:
         codes=np.rint(np.column_stack(data))
         if codes.shape[1]!=112 or not np.all(np.abs(codes)<=32767.):
             raise ValueError("Player trajectory outside CEL1 range")
-        card=dict(duration=duration,step=5,stride=112,
-                  origin=origin.tolist(),basis=basis.tolist(),knuckles=MCP.tolist(),
-                  bones=np.vstack((LINKS,THUMB))[:,[0,1,2,8]].tolist(),
-                  grasp=GRASP.tolist(),levers=SITES.tolist(),support=SUPPORT.tolist(),
-                  thumbAt=THUMB_AT,
-                  contact=np.column_stack((MIDDLE,PULP,CANE,BEARING_ANGLE)).tolist())
+        card=dict(duration=duration,step=5,stride=112,**posture(origin,basis))
         meta=json.dumps(card,separators=(",",":")).encode()
         with path.open("xb") as out:
             out.write(b"CEL1"+struct.pack("<I",len(meta))+meta)

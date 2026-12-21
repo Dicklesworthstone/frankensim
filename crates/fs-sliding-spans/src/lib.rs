@@ -7,6 +7,7 @@ use assembly::{Assembly, CAPACITY};
 pub use assembly::{Band, Cable, Invalid, Pivot};
 #[path = "../../fs-vfit/src/waveguide/flexural.rs"]
 pub mod flexural;
+mod grip;
 #[path = "../../fs-vfit/src/impedance.rs"]
 pub mod impedance;
 #[path = "../../fs-modal/src/moving_span.rs"]
@@ -66,6 +67,7 @@ pub struct Response {
 struct LiveControl {
     system: SpanNetwork,
     player: player::Player,
+    grip: Option<grip::Grip>,
     elapsed: f64,
     filter: [Ports; 16],
     draw_speed: f64,
@@ -188,6 +190,7 @@ impl LiveControl {
         let (assembly, modes) = Assembly::read(card, true)?;
         Ok(Self {
             player: player::Player::new(&assembly),
+            grip: None,
             system: SpanNetwork::prepare(assembly, modes, coating)?,
             elapsed: 0.,
             filter: [[0.; 8]; 16],
@@ -210,7 +213,18 @@ impl LiveControl {
             let wrist = Wrist::at(self.elapsed, self.vibrato);
             // Split the player's kinetic energy between independent draws.
             let count = self.pending.count_ones();
-            let stroke = self.draw_speed;
+            let mut stroke = self.draw_speed;
+            if let Some(hand) = self.grip.as_ref().filter(|_| self.player.enabled) {
+                let mut drag = [0.; 4];
+                for (i, s) in self.system.strings.iter().enumerate() {
+                    let g = self.player.gesture[i];
+                    if g.load > 0. {
+                        drag[i] = s.z * s.ratio * self.system.assembly.wires[i].propagation[0]
+                            / g.station;
+                    }
+                }
+                stroke = stroke.min(hand.cruise(self.player.gesture[0].position, drag));
+            }
             let draw = stroke / (count.max(1) as f64).sqrt();
             if self.player.enabled && self.player.step(stroke, self.pressure).is_none() {
                 return false;
@@ -244,9 +258,28 @@ impl LiveControl {
                 grips[i] = effort * self.bearing[i];
             }
             // Keep the requested balance as more fingers join a chord.
-            let effort = (grips.iter().sum::<f64>() / self.system.assembly.supports.load).max(1.);
-            for (s, grip) in self.system.strings.iter_mut().zip(grips) {
-                s.load(grip / effort, dt);
+            let requested = grips.iter().sum::<f64>();
+            let effort = (requested / self.system.assembly.supports.load).max(1.);
+            if let Some(hand) = self.grip.as_mut().filter(|_| self.player.enabled) {
+                if step.is_multiple_of(96) {
+                    let (position, roll, opposite) = self.player.contact();
+                    if hand
+                        .advance(grips.map(|g| g / effort), position, roll, opposite)
+                        .is_none()
+                    {
+                        return false;
+                    }
+                }
+                // Retain the player's roll as contacts come and go within
+                // a motor frame. A lifted handle never loads a free span.
+                for (s, grip) in self.system.strings.iter_mut().zip(grips) {
+                    let share = if requested > 0. { grip / requested } else { 0. };
+                    s.load(hand.load() * share, dt);
+                }
+            } else {
+                for (s, grip) in self.system.strings.iter_mut().zip(grips) {
+                    s.load(grip / effort, dt);
+                }
             }
         }
         let engagement = self
@@ -403,6 +436,10 @@ impl LiveControl {
                 fresh.attack = self.player.attack;
                 fresh.rest = self.player.rest;
                 self.player = fresh;
+                if let Some(hand) = &mut self.grip {
+                    hand.reset();
+                    self.player.pickup(hand.from_handle);
+                }
             }
         }
         true
@@ -421,6 +458,7 @@ const OPEN: moving_span::Contact = moving_span::Contact {
 // probes. The next four carry normal forces with the same channel stride.
 thread_local! {
     static POSE:RefCell<[f32;48]>=const {RefCell::new([0.;48])};
+    static LIMBS:RefCell<[f32;68]>=const {RefCell::new([0.;68])};
     static CARD:RefCell<[f64;CAPACITY]>=const {RefCell::new([0.;CAPACITY])};
     static ENGINE:RefCell<Option<LiveControl>>=const {RefCell::new(None)};
     static BLOCK:RefCell<[f32;CHANNEL*8]>=const {RefCell::new([0.;CHANNEL*8])};
@@ -430,6 +468,49 @@ thread_local! {
 pub extern "C" fn bones() -> *const f64 {
     player::BONES.as_ptr().cast()
 }
+
+/// Load a grip from the coefficient buffer after initialization. Admission
+/// is atomic and only allowed at rest. Geometry is copied into the engine.
+#[unsafe(no_mangle)]
+pub extern "C" fn grasp(bytes: usize, from_handle: u32) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        if bytes != grip::VALUES * 8 || from_handle > 1 || v.grip.is_some() {
+            return false;
+        }
+        let hand = CARD.with_borrow(|c| {
+            grip::Grip::read(&c[..grip::VALUES], &v.system.assembly, from_handle == 1)
+        });
+        let Some(hand) = hand else { return false };
+        v.player.pickup(hand.from_handle);
+        v.grip = Some(hand);
+        true
+    })
+}
+
+/// 68 floats. Lanes and spreads in metres, then (with grasp enabled)
+/// six digits (opposed pad, four pressing digits, opposed pad), requested
+/// and delivered load in N, then four stopping pad clearances in metres.
+/// Each digit has three angles in radians, indentation in m, normal force
+/// in N and four tendon tensions in N.
+#[unsafe(no_mangle)]
+pub extern "C" fn limbs() -> *const f32 {
+    LIMBS.with_borrow_mut(|out| {
+        out.fill(0.);
+        ENGINE.with_borrow(|engine| {
+            if let Some(v) = engine.as_ref().filter(|v| v.player.enabled) {
+                v.player.lanes(out);
+                if let Some(hand) = &v.grip {
+                    hand.readout(out);
+                }
+            }
+        });
+        out.as_ptr()
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn pose() -> *const f32 {
     POSE.with_borrow_mut(|out| {

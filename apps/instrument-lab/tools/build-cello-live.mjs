@@ -32,16 +32,28 @@ function instrument(kind) {
     throw Error("Incompatible "+kind+" mechanical card or receiver");
   v.musician(1);
   v.pad_twist(true);
+  const grip = Float64Array.from(data.grip);
+  if (grip.length!==38 || !grip.every(Number.isFinite)) throw Error("Invalid player card");
+  new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip);
+  if (!v.grasp(grip.byteLength,0)) throw Error("Unreachable grip");
+  // Draw the same balanced idle posture before audio permission.
+  const idle = new Float32Array(152);
+  idle[3]=card.readDoubleLE(8*8)-.122;
+  idle[4]=card.readDoubleLE(8*(18+6));
+  idle.set(new Float32Array(v.memory.buffer,v.pose(),48),28);
+  idle.set(new Float32Array(v.memory.buffer,v.limbs(),68),84);
   if (!v.station(.043) || !v.station(.088) || !v.bearing(3,1) || !v.draw?.(0,0,1))
     throw Error("Build the shared solver with long-span support");
   const wires=Array.from({length:4},(_,i)=>{
     const value = column => card.readDoubleLE(8*(18+18*i+column));
     return {length:value(0),offset:value(10),tail:value(11),sleeve:value(12),mass:value(13)};
   });
-  return {...data,wires,hair:card.readDoubleLE(8*8),card:asset(kind+".card",card),room:asset(kind+".room",room)};
+  return {...data,wires,hair:card.readDoubleLE(8*8),card:asset(kind+".card",card),room:asset(kind+".room",room),
+    grip:asset(kind+".grip",Buffer.from(grip.buffer)),idle:[...idle],
+    board:card.readDoubleLE(8),spacing:card.readDoubleLE(16),slope:card.readDoubleLE(24)};
 }
 const wood=instrument("wood"), gold=instrument("gold");
-for(const key of ["nut","bridge","radii","hair"])
+for(const key of ["nut","bridge","radii","hair","posture","idle","board","spacing","slope"])
   if(JSON.stringify(wood[key])!==JSON.stringify(gold[key]))throw Error("Need a separate mesh for "+key);
 // A heavier sleeve of the same volume fits the same mesh.
 for(const [i,{mass,...span}] of wood.wires.entries()){
