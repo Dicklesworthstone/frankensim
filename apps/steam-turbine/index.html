@@ -50,7 +50,7 @@
           <div class="brand-badge">FS</div>
           <div class="brand-copy">
             <h1>Industrial Steam Turbine</h1>
-            <span class="subtitle">FrankenSim Simulation · 17-Stage IF97 · 2D PDE · 4-DOF Rotor · fs-plate FEM · fs-dfo L4 Optimizer</span>
+            <span class="subtitle">FrankenSim Simulation · 17-Stage IF97 · 2D PDE · 8-DOF Rotor · fs-plate FEM · fs-dfo L4 Optimizer</span>
           </div>
         </a>
 
@@ -247,7 +247,7 @@
             <section class="tab-pane" id="left-design">
               <p class="hint-text">
                 Tune 6 physical hardware dimensions directly in the 17-stage meanline,
-                2D continuum PDE, &amp; 4-DOF rotordynamics graph, or let FrankenSim L4
+                2D continuum PDE, &amp; 8-DOF rotordynamics graph, or let FrankenSim L4
                 <code>fs-dfo</code> (CMA-ES + Nelder-Mead) optimize the machine live in WASM.
               </p>
 
@@ -299,7 +299,7 @@
                 </div>
                 <div id="opt-summary" class="opt-summary">
                   Click above to search 6D design space under blade Goodman SF, casing Lamé stress,
-                  LP wetness &amp; 4-DOF stability constraints.
+                  LP wetness &amp; 8-DOF stability constraints.
                 </div>
                 <button id="btn-apply-opt" class="action-btn state-on" style="margin-top:6px; width:100%;" disabled>
                   Apply Optimized Machine Design
@@ -425,7 +425,7 @@
             <section class="tab-pane" id="right-rotor">
               <div class="chart-card">
                 <div class="chart-head">
-                  <span>4-DOF Gyroscopic Campbell Diagram</span>
+                  <span>8-DOF Gyroscopic Campbell Diagram</span>
                   <span class="badge-mono" id="badge-abscissa">Re(λ) = -12/s</span>
                 </div>
                 <canvas id="canvas-campbell" width="320" height="175"></canvas>
@@ -510,7 +510,7 @@
                     </thead>
                     <tbody>
                       <tr><td style="padding:3px 6px 3px 0;">12-component plant graph &amp; ledger</td><td style="padding:3px 6px;">Core solve</td><td style="padding:3px 0 3px 6px;"><code>fs-ports</code>, <code>fs-system</code> (<code>engine-turbine/src/</code>)</td></tr>
-                      <tr><td style="padding:3px 6px 3px 0;">IF97 steam, condenser, bearings, 4-DOF rotor, governor, FEM shell, L2 CAD, CMA-ES</td><td style="padding:3px 6px;">Core solve</td><td style="padding:3px 0 3px 6px;"><code>fs-thermochem</code>, <code>fs-multiphase</code>, <code>fs-tribo</code>, <code>fs-mbd</code>, <code>fs-control</code>, <code>fs-plate</code>, <code>fs-duct</code>, <code>fs-dfo</code>, <code>fs-rep-*</code></td></tr>
+                      <tr><td style="padding:3px 6px 3px 0;">IF97 steam, condenser, bearings, 8-DOF rotor, governor, FEM shell, L2 CAD, CMA-ES</td><td style="padding:3px 6px;">Core solve</td><td style="padding:3px 0 3px 6px;"><code>fs-thermochem</code>, <code>fs-multiphase</code>, <code>fs-tribo</code>, <code>fs-mbd</code>, <code>fs-control</code>, <code>fs-plate</code>, <code>fs-duct</code>, <code>fs-dfo</code>, <code>fs-rep-*</code></td></tr>
                       <tr><td style="padding:3px 6px 3px 0;">17-stage meanline, 2D FVM thermal/stress PDE, generator swing, acoustic mix</td><td style="padding:3px 6px;">In-app model + core leaf laws</td><td style="padding:3px 0 3px 6px;"><code>engine-turbine/src/stage_meanline.rs</code>, <code>thermal_field.rs</code>, <code>fs-phs</code>, <code>fs-modal</code>, <code>fs-aeroac</code></td></tr>
                       <tr><td style="padding:3px 6px 3px 0;">HDR PBR scene, colormaps, vector arrows, orbit ×250</td><td style="padding:3px 6px;">Display only</td><td style="padding:3px 0 3px 6px;"><code>src/scene.ts</code>, <code>src/main.ts</code></td></tr>
                       <tr><td style="padding:3px 6px 3px 0;">Guided experiments</td><td style="padding:3px 6px;">Scripted inputs only</td><td style="padding:3px 0 3px 6px;"><code>src/main.ts</code> (responses emergent)</td></tr>

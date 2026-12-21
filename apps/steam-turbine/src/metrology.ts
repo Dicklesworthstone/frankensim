@@ -1,7 +1,7 @@
 // High-DPI Canvas2D scientific metrology plots for the steam turbine model:
 // 1. Exact IAPWS-IF97 Mollier (h-s) steam expansion diagram with saturation dome & moisture lines
 // 2. 17-Stage Axial Flowpath Profile (Pressure & Temp, Mach & Wetness x, Blade σ_vM & Stage MW)
-// 3. 4-DOF gyroscopic Campbell diagram (fs-mbd::rotordynamics) with 1x / 0.46x rays & criticals
+// 3. 8-DOF gyroscopic Campbell diagram (fs-mbd::rotordynamics) with 1x / 0.46x rays & criticals
 // 4. Real-time front-bearing shaft whirl orbit (x-y) with ISO 7919 & labyrinth rub clearances
 // 5. L4 ASCENT fs-dfo CMA-ES + Nelder-Mead optimization convergence sparkline
 
@@ -397,7 +397,7 @@ export function drawStageProfileChart(
 }
 
 /**
- * Draw the 4-DOF gyroscopic Campbell diagram (`fs_mbd::rotordynamics`).
+ * Draw the 8-DOF gyroscopic Campbell diagram (`fs_mbd::rotordynamics`).
  */
 export function drawCampbellDiagram(
   canvas: HTMLCanvasElement,

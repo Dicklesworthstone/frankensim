@@ -1200,7 +1200,7 @@ async function boot(): Promise<void> {
     } else {
       designStabilityNote.style.color = "#94a3b8";
       designStabilityNote.textContent =
-        `4-DOF bearing stability: max Re(λ) = ${snap.spectralAbscissaPerS.toFixed(1)}/s (damped; fs-dfo target ≤ −5/s).`;
+        `8-DOF bearing stability: max Re(λ) = ${snap.spectralAbscissaPerS.toFixed(1)}/s (damped; fs-dfo target ≤ −5/s).`;
     }
     const stText = snap.statusCode === 2 && alarms.length > 0 ? `ALARM: ${alarms.join(" · ")}` : st.text;
     statusPill.textContent = stText;

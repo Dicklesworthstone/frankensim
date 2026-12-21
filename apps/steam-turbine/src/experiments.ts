@@ -77,9 +77,9 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     title: "Sub-Synchronous Oil Whip & Unbalance",
     tag: "ROTORDYNAMICS",
     summary:
-      "Degrades tilting-pad bearing preload & oil supply pressure while adding 75,000 g·mm blade fouling unbalance on the 4-DOF gyroscopic rotor.",
+      "Degrades tilting-pad bearing preload & oil supply pressure while adding 75,000 g·mm blade fouling unbalance on the 8-DOF gyroscopic rotor.",
     whatToWatch:
-      "4-DOF fs-mbd spectral abscissa max Re(λ) climbs past zero into Hopf oil-whip instability, the whirl orbit blooms with 0.46× sub-synchronous motion, and audio develops a ~23 Hz growl.",
+      "8-DOF fs-mbd spectral abscissa max Re(λ) climbs past zero into Hopf oil-whip instability, the whirl orbit blooms with 0.46× sub-synchronous motion, and audio develops a ~23 Hz growl.",
     camera: "seals",
     cutaway: "half",
     shader: "pbr",
