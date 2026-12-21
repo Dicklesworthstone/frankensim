@@ -387,15 +387,23 @@ impl SideBranchCell {
     }
 
     #[inline]
-    fn step(&mut self, p_duct: f64, opening: f64) {
+    fn step(&mut self, p_duct: f64, opening: f64, walls: Option<&mut (BoundaryMode, BoundaryMode)>) {
         // Unconditionally A-stable simultaneous 2x2 trapezoidal T-cell solve.
         let two_l_in = 2.0 / self.mass;
         let z_in = two_l_in + self.inner_drag;
         let q_in_0 = (two_l_in * self.incoming + p_duct) / z_in;
 
         let half_c = 0.5 * self.compress;
-        let alpha = 1.0 / (1.0 + half_c / z_in);
-        let p_th = alpha * (self.pressure + half_c * q_in_0);
+        // The two moving surfaces draw volume from the same storage cell.
+        // Eliminate both velocities before solving the nonlinear outlet.
+        let covered = 1.0 - opening.clamp(0.0, 1.0);
+        let (bias, slope) = walls.as_deref().map_or((0.0, 0.0), |(ring, cover)| {
+            let (a, b) = ring.pressure_load(1.0);
+            let (c, d) = cover.pressure_load(covered);
+            (a + c, b + d)
+        });
+        let alpha = 1.0 / (1.0 + half_c / z_in + slope);
+        let p_th = alpha * (self.pressure + half_c * q_in_0 - bias);
         let z_th = alpha * half_c;
 
         let q_out_mid = if opening > 1e-4 {
@@ -419,6 +427,11 @@ impl SideBranchCell {
         let q_in_mid = q_in_0 - p_mid / z_in;
         self.incoming = 2.0 * q_in_mid - self.incoming;
         self.pressure += self.compress * (q_in_mid - q_out_mid);
+        if let Some((ring, cover)) = walls {
+            self.pressure -= 2.0 * (bias + slope * p_mid);
+            ring.finish(p_mid, 1.0);
+            cover.finish(p_mid, covered);
+        }
     }
 }
 
@@ -452,7 +465,12 @@ impl StubCavity {
     }
 
     #[inline]
-    fn step(&mut self, p_junction: f64, wall: &WallQuadrature) -> f64 {
+    fn step(
+        &mut self,
+        p_junction: f64,
+        wall: &WallQuadrature,
+        mut surfaces: Option<&mut ([BoundaryMode; 2], BoundaryMode)>,
+    ) -> f64 {
         let mut p_up = p_junction;
         for i in 0..2 {
             let dq = self.edges[i].gain * (p_up - self.nodes[i].y) + self.edges[i].loss(wall);
@@ -462,7 +480,26 @@ impl StubCavity {
         for i in 0..2 {
             let q_in = self.edges[i].y;
             let q_out = if i == 0 { self.edges[1].y } else { 0.0 };
-            let dp = self.nodes[i].gain * (q_in - q_out) + self.nodes[i].loss(wall);
+            let mut dp = self.nodes[i].gain * (q_in - q_out) + self.nodes[i].loss(wall);
+            if let Some((rings, end)) = surfaces.as_deref_mut() {
+                let (mut bias, mut slope) = rings[i].pressure_load(1.0);
+                if i == 1 {
+                    let (a, b) = end.pressure_load(1.0);
+                    bias += a;
+                    slope += b;
+                }
+                // Wall memory has already divided the free increment by
+                // 1 + dt * factor * sum / 2. Apply the same inverse to
+                // the volume swept by the side and end of the pocket.
+                let scale = 1.0 - 0.5 * self.nodes[i].drag * wall.sum;
+                let old = self.nodes[i].y;
+                dp = (dp - 2.0 * scale * (bias + slope * old)) / (1.0 + scale * slope);
+                let mid = old + 0.5 * dp;
+                rings[i].finish(mid, 1.0);
+                if i == 1 {
+                    end.finish(mid, 1.0);
+                }
+            }
             self.nodes[i].advance(dp, wall);
         }
         self.edges[0].y
@@ -530,6 +567,22 @@ impl BoundaryMode {
         }
     }
 
+    // Half of the pressure drop due to the swept volume is affine in
+    // the common pressure midpoint. Exposure acts on both force and flow.
+    #[inline]
+    fn pressure_load(&self, fraction: f64) -> (f64, f64) {
+        let gain = 0.5 * self.dt * self.coupling * fraction / self.impedance;
+        (gain * (self.inertia * self.v - self.stiffness * self.x), gain * fraction)
+    }
+
+    #[inline]
+    fn finish(&mut self, pressure_mid: f64, fraction: f64) {
+        let mid = (self.inertia * self.v - self.stiffness * self.x + fraction * pressure_mid)
+            / self.impedance;
+        self.v = 2.0 * mid - self.v;
+        self.x += self.dt * mid;
+    }
+
     #[inline]
     fn exchange(&mut self, p: &mut f64, fraction: f64) {
         let admittance = if fraction == 1.0 {
@@ -556,8 +609,7 @@ struct Boundaries {
 mod sheet_tests {
     use super::*;
 
-    #[test]
-    fn g1_valve_pulse_load_and_momentum() {
+    fn vented_line() -> BranchedDuctSpec {
         let gas = GasMedium {
             density: 1.2,
             bulk_modulus: 141_855.,
@@ -565,7 +617,7 @@ mod sheet_tests {
             prandtl: 0.71,
             gamma: 1.4,
         };
-        let spec = BranchedDuctSpec {
+        BranchedDuctSpec {
             length_m: 0.4,
             cells: 32,
             node_areas_m2: vec![PI * 0.02_f64.powi(2); 33],
@@ -582,7 +634,13 @@ mod sheet_tests {
             }],
             corrected_branches: false,
             upstream_stub: None,
-        };
+        }
+    }
+
+    #[test]
+    fn g1_valve_pulse_load_and_momentum() {
+        let spec = vented_line();
+        let gas = spec.gas_inlet;
         let dt = 1. / 96_000.;
         let mut duct = BranchedDuct::new(&spec, dt);
         let mut bare = BranchedDuct::new(&spec, dt);
@@ -616,9 +674,85 @@ mod sheet_tests {
         assert!(entrained.abs() < initial.abs());
         assert_eq!(port.outlet_inertia(1.), port.neck);
         assert_eq!(port.out, entrained);
-        port.step(3., 0.);
+        port.step(3., 0., None);
         assert_eq!(port.out, 0.);
         assert_eq!(port.rim.flow, 0.);
+    }
+
+    #[test]
+    fn g0_vent_and_blind_pocket_balance_local_swept_volume_and_work() {
+        let mut spec = vented_line();
+        let dt = 1.0 / 96_000.0;
+        let sheet = ElasticSheet {
+            density: 1200., young: 2e9, poisson: 0.35, thickness: 0.0002, loss: 0.02,
+        };
+        let pocket = StubCavitySpec {
+            length_m: 0.06, area_near_m2: 0.0002, area_far_m2: 0.00045,
+        };
+        spec.upstream_stub = Some(pocket);
+        let vent = spec.side_ports[0];
+        for opening in [0., 0.4, 1.] {
+            let mut duct = BranchedDuct::elastic_midpoint(&spec, dt, sheet).unwrap();
+            duct.branches[0].pressure = 60.;
+            let stub = duct.stub.as_mut().unwrap();
+            stub.nodes[1].y = 90.;
+            let loss = stub.nodes[1].loss(&duct.wall);
+            duct.step(&[opening], |_, _| 0.);
+            let boundary = duct.elastic.as_ref().unwrap();
+            let (ring, cover) = &boundary.sides[0];
+            let branch = &duct.branches[0];
+            let a = PI * vent.radius_m.powi(2);
+            let swept = 2. * PI * vent.radius_m * vent.chimney_m * ring.x
+                + (1. - opening) * a * cover.x;
+            let net = 0.5 * (branch.incoming - branch.out) - swept / dt;
+            assert!((branch.pressure - 60. - branch.compress * net).abs() < 1e-12);
+            let check_work = |mode: &BoundaryMode, p: f64, mass_factor: f64| {
+                let m = mass_factor * sheet.density * sheet.thickness;
+                let k = mode.stiffness;
+                let heat = sheet.loss * (m * k).sqrt() * mode.x.powi(2) / dt;
+                let energy = 0.5 * (m * mode.v.powi(2) + k * mode.x.powi(2));
+                assert!((energy + heat - p * mode.x).abs() <= 1e-12 * energy);
+            };
+            let mid = 0.5 * (branch.pressure + 60.);
+            assert!(ring.x > 0.);
+            assert_eq!(cover.x > 0., opening < 1.);
+            check_work(ring, mid, 1.);
+            check_work(cover, (1. - opening) * mid, 1.8);
+            let (rings, end) = boundary.stub.as_ref().unwrap();
+            let stub = duct.stub.as_ref().unwrap();
+            let far = &stub.nodes[1];
+            let area = pocket.area_far_m2;
+            let swept = (PI * area).sqrt() * pocket.length_m * rings[1].x + area * end.x;
+            let inflow = stub.edges[1].y;
+            assert!((far.y - 90. - loss - far.gain * (inflow - swept / dt)).abs() < 1e-12);
+            assert!(end.x > 0. && rings[1].x > 0.);
+            check_work(&rings[1], 0.5 * (90. + far.y), 1.);
+            check_work(end, 0.5 * (90. + far.y), 1.8);
+
+            // On the next step the axial cell has both a moving wall
+            // history and a branch flow. Neither may overwrite the other.
+            let i = branch.node;
+            let p = duct.nodes[i].y;
+            let loss = duct.nodes[i].loss(&duct.wall);
+            let x = boundary.tube[i].x;
+            let gas = spec.gas_inlet;
+            let dx = spec.length_m / spec.cells as f64;
+            let area = 2. * PI * vent.main_radius_m * dx;
+            let thermal = 2. * (gas.kinematic_viscosity / gas.prandtl).sqrt()
+                * (gas.gamma - 1.) / vent.main_radius_m;
+            let gain = gas.bulk_modulus * dt
+                / (spec.node_areas_m2[i] * dx * (1. + 0.5 * dt * thermal * duct.wall.sum));
+            let free_loss = loss * gain / duct.nodes[i].gain;
+            duct.step(&[opening], |_, _| 0.);
+            let wall_flow = area * (duct.radial_displacement(i).unwrap() - x) / dt;
+            let q = duct.edges[i - 1].y - duct.edges[i].y - duct.branches[0].incoming - wall_flow;
+            assert!((duct.nodes[i].y - p - free_loss - gain * q).abs() < 1e-12);
+            for _ in 0..9600 {
+                assert!(duct.step(&[opening], |_, _| 0.).abs() <= 90.);
+            }
+        }
+        spec.upstream_stub.as_mut().unwrap().length_m = 0.003;
+        assert!(BranchedDuct::elastic_midpoint(&spec, dt, sheet).is_err());
     }
 
     #[test]
@@ -852,15 +986,22 @@ impl BranchedDuct {
     /// wide duct approaches the breathing frequency. The axial wave
     /// still obeys the staggered grid's Courant limit.
     ///
+    /// Side-port barrels and exposed covers share their local gas pressure.
+    /// Both pocket cells share pressure with their own walls, including
+    /// the end plate of the last cell. Axial transport stays staggered.
+    ///
     /// # Errors
-    /// Rejects invalid elastic inputs and ducts with branches or stubs.
+    /// Rejects invalid elastic inputs or an unresolved blind pocket.
     pub fn elastic_midpoint(
         spec: &BranchedDuctSpec,
         dt: f64,
         sheet: ElasticSheet,
     ) -> Result<Self, &'static str> {
-        if !spec.side_ports.is_empty() || spec.upstream_stub.is_some() {
-            return Err("simultaneous shell coupling requires an unbranched duct");
+        if spec.upstream_stub.is_some_and(|s| {
+            spec.gas_inlet.sound_speed() * dt >= (0.5 * s.length_m).max(0.002)
+        })
+        {
+            return Err("unresolved axial step in blind pocket");
         }
         let mut duct = Self::elastic(spec, dt, sheet)?;
         let dx = spec.length_m / spec.cells as f64;
@@ -1002,21 +1143,22 @@ impl BranchedDuct {
             !b.simultaneous.is_empty()
         });
         if !self.branches.is_empty() {
-            self.shunt.fill(0.0);
+            if !coupled {
+                self.shunt.fill(0.0);
+            }
             for (j, branch) in self.branches.iter_mut().enumerate() {
                 let opening = port_openings.get(j).copied().unwrap_or(0.0);
                 let p_interp = (1.0 - branch.fraction) * self.nodes[branch.node].y
                     + branch.fraction * self.nodes[branch.node + 1].y;
-                branch.step(p_interp, opening);
+                let walls = self.elastic.as_mut().filter(|_| coupled).map(|b| &mut b.sides[j]);
+                branch.step(p_interp, opening, walls);
                 self.shunt[branch.node] += (1.0 - branch.fraction) * branch.incoming;
                 self.shunt[branch.node + 1] += branch.fraction * branch.incoming;
             }
         }
 
-        let q_stub = self
-            .stub
-            .as_mut()
-            .map_or(0.0, |s| s.step(self.nodes[0].y, wall));
+        let pocket = self.elastic.as_mut().filter(|_| coupled).and_then(|b| b.stub.as_mut());
+        let q_stub = self.stub.as_mut().map_or(0.0, |s| s.step(self.nodes[0].y, wall, pocket));
 
         // Far-end boundary at node `n`
         let p_end_prev = self.nodes[n].y;

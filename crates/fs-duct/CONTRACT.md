@@ -43,6 +43,22 @@ trajectory. It does not predict moving valve inertia or a flow curve.
 G1 checks the shunt equation and dissipation as a compressor and tool
 exchange roles. G3 checks repeated commands, reversal and isolation.
 
+## Moving walls on a vented pressure line (`live_duct`)
+
+`BranchedDuct::elastic_midpoint` uses each cell's own midpoint pressure for
+work on its walls. In a side port the barrel and covered fraction of the
+end plate share that pressure with the inlet and nonlinear outlet. In a
+blind pocket both rings move, and the far cell also drives the end plate.
+Their swept volumes enter the gas equation together, including the scaling
+of the pocket's thermal memory. Axial transport remains staggered. The pocket
+requires a Courant number below one on its two axial cells.
+
+G0 checks swept volume and pressure work on a pulse for three valve openings
+and the simultaneous wall and branch flows at the junction. This local check
+does not establish stability of every network or include axial shell waves,
+plate radiation or valve mechanics. The original split `elastic` path remains
+available for existing descriptions.
+
 ## Radial flow below a moving disk (`live_duct`)
 
 `BranchedDuct::set_vent_covers` adds an optional low-frequency series
