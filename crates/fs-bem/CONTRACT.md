@@ -1,5 +1,20 @@
 # fs-bem CONTRACT
 
+## Structured volume boundary
+
+`panel3d::SpherePanels::from_structured_grid` samples the six sides of a
+right-handed grid at integral strides dividing the cell counts. The last
+index varies fastest. Winding follows logical axes, diagonal length uses
+physical coordinates, and panel vertices retain the original field indices.
+The caller owns orientation and absence of folds at the chosen resolution.
+G1/G3 checks flux volume and winding after shear, rotation, translation and
+unequal coarsening. This does not bound the geometric error of coarsening.
+
+The real velocity rows for aperture and iterative wall impedance use
+`fs_phs::harmonic::impedance::surface_effort` to project each pressure
+solution in panel order. The original real basis and the real part of a
+stored complex-real basis use the same law and cancellation points.
+
 ## Reciprocal regular-pair integration
 
 The reciprocal Galerkin regular-pair integral uses a square root when the
@@ -21,6 +36,16 @@ orientation and frequency bounds. This supplies no guarantee of acoustic
 accuracy from geometry alone.
 
 ## Forward and reverse boundary pressures
+
+`helmholtz::bc::incident::UniformVolumePort` distributes a coherent
+outward flow equally over source points. The mean of the external pressures
+is conjugate to that total flow. Its rigid-wall drive cancels incident
+normal velocity at the centroids, including the reactive term. G1 compares
+an elliptical vent against the full Cartesian monopole field and checks
+the work of a linear pressure field. The 19-point `ellipse_points` rule
+represents a uniform opening approximately. Neither the point sources'
+singular self load nor a finite piston in a baffle is included. The caller
+checks that all sources are outside the scattering body.
 
 `BemObservation::plain_cbie_sample` restricts the routed pressure and
 gradient calculation to the geometric conventional integral-equation band.

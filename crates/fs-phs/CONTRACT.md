@@ -17,7 +17,25 @@ G1 compares mechanical and hydraulic power on an inclined tank wall.
 The fraction weights the whole-face mean and does not resolve gradients
 inside a partly covered face.
 
+`mechanical::TriangleTrace` takes the exact face mean for linearly
+interpolated motion. A solid supplies three Cartesian velocities and a unit
+normal. A sheet supplies three transverse indices, with zero motion at a
+fixed vertex. `harmonic::impedance::surface_effort` applies the corresponding
+area-weighted transpose to constant panel pressures. Positive work enters
+the fluid. G1 recovers the moment and power of a hinged gate from both
+motion fields. G4 checks cancellation before reading the next 256-panel
+tile. Higher-order variation within a triangle is outside the law.
+
 ## Sampled multiport impedances
+
+`harmonic::impedance::LoadedMode` interprets a series sample at the bare
+frequency ω₀ as R − iω₀M under exp(−iωt). It keeps stiffness fixed, adds
+the signed corrections to inertia and resistance, and requires positive
+total inertia and nonnegative total resistance. Flow and conjugate effort
+use reciprocal coordinate scales. Transfer reactance is evaluated at ω₀
+even if the resonance shifts. G1 compares current energy and mutual power
+in a two-winding circuit. One sample cannot establish a broadband model
+or passivity of the coupled system.
 
 `harmonic::impedance` accepts a finite square Z relating peak effort and
 flow phasors by e = Z v. The real embedding of (Z + Zᴴ)/2 uses all real

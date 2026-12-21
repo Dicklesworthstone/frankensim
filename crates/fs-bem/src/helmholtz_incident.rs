@@ -46,6 +46,136 @@ pub struct Monopole {
     pub volume_velocity_m3_s: C64,
 }
 
+fn source_separation<K: WaveNumber>(
+    k: K,
+    point: [f64; 3],
+    source: [f64; 3],
+    what: &'static str,
+) -> Result<([f64; 3], f64), HelmholtzError> {
+    let delta = sub(point, source);
+    let radius = norm(delta);
+    let scale = point
+        .into_iter()
+        .chain(source)
+        .fold(0.0_f64, |m, v| m.max(v.abs()));
+    if !radius.is_finite()
+        || radius <= 128.0 * f64::EPSILON * scale
+        || !finite(k.value().scale(radius))
+    {
+        return Err(bad(what));
+    }
+    Ok((delta, radius))
+}
+
+/// Nineteen equal shares of a uniform elliptical opening. Supply the two
+/// physical semi-axis vectors, including their lengths, in the opening plane.
+/// Equal lengths give a disk. The affine map also permits an oblique frame.
+///
+/// The central cell covers 1/19 of the area. The next 6 and outer 12
+/// sectors are sampled at their midpoints in squared radius. The central
+/// sample is at the centre, so the second radial moment is approximate.
+/// The caller owns the opening geometry and clearance to other surfaces.
+#[must_use]
+pub fn ellipse_points(centre_m: [f64; 3], axes_m: [[f64; 3]; 2]) -> [[f64; 3]; 19] {
+    use core::f64::consts::TAU;
+    let mut points = [centre_m; 19];
+    for (first, n, radius, start) in [
+        (1, 6, (4.0_f64 / 19.0).sqrt(), 0.0),
+        (7, 12, (13.0_f64 / 19.0).sqrt(), TAU / 24.0),
+    ] {
+        for i in 0..n {
+            let t = start + TAU * i as f64 / n as f64;
+            let (c, s) = (det::cos(t), det::sin(t));
+            points[first + i] = core::array::from_fn(|a| {
+                centre_m[a] + (axes_m[0][a] * radius) * c + (axes_m[1][a] * radius) * s
+            });
+        }
+    }
+    points
+}
+
+/// One volume flow split equally among coherent point sources. Its
+/// conjugate effort is the mean pressure at those same positions.
+#[derive(Clone, Copy, Debug)]
+pub struct UniformVolumePort<'a> {
+    points_m: &'a [[f64; 3]],
+    fraction: f64,
+}
+
+impl<'a> UniformVolumePort<'a> {
+    /// The points are equal shares of the total flow, in reduction order.
+    pub fn new(points_m: &'a [[f64; 3]]) -> Result<Self, HelmholtzError> {
+        if points_m.is_empty()
+            || points_m
+                .iter()
+                .flatten()
+                .any(|v| !v.is_finite() || v.abs() > 1e9)
+        {
+            return Err(bad("expected finite, resolved volume source positions"));
+        }
+        Ok(Self {
+            points_m,
+            fraction: 1.0 / points_m.len() as f64,
+        })
+    }
+
+    /// Pressure [Pa] conjugate to total flow [m³/s]. Only use pressure
+    /// from other fields, such as a reflected field. The point sources'
+    /// singular free-space self pressure has no finite value here.
+    pub fn mean_pressure(self, pressure_pa: &[C64]) -> Result<C64, HelmholtzError> {
+        if pressure_pa.len() != self.points_m.len() {
+            return Err(bad("expected one pressure per volume source"));
+        }
+        let sum = pressure_pa.iter().fold(C64::ZERO, |a, b| a + *b);
+        let mean = sum * C64::from_re(self.fraction);
+        if !finite(mean) {
+            return Err(bad("nonfinite volume port pressure"));
+        }
+        Ok(mean)
+    }
+
+    /// Scattered normal velocity per unit total flow [1/m²] at the panel
+    /// centroids of a rigid wall. Project the negative incident velocity
+    /// directly onto each normal, retaining the reactive near field.
+    /// The caller admits exterior source locations. This trace alone does
+    /// not check enclosure or solve the scattered pressure.
+    pub fn rigid_drive(
+        self,
+        surface: &SpherePanels,
+        k: f64,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<C64>, HelmholtzError> {
+        if !k.is_finite() || k <= 0.0 {
+            return Err(bad("expected a finite positive wavenumber"));
+        }
+        let mut drive = Vec::with_capacity(surface.centroids().len());
+        for (&x, &n) in surface.centroids().iter().zip(surface.normals()) {
+            let mut sum = C64::ZERO;
+            for group in self.points_m.chunks(MAX_MONOPOLES) {
+                if cancelled() {
+                    return Err(HelmholtzError::Cancelled);
+                }
+                for &point in group {
+                    let (d, r) = source_separation(
+                        k,
+                        x,
+                        point,
+                        "unresolved volume source at a panel centroid",
+                    )?;
+                    let cos_n = dot(d, n) / r;
+                    let gradient = k.outgoing(r) * k.radial_factor(r);
+                    sum = sum + gradient * C64::from_re(cos_n * self.fraction / (4.0 * PI * r));
+                }
+            }
+            if !finite(sum) {
+                return Err(bad("nonfinite scattered normal velocity"));
+            }
+            drive.push(sum);
+        }
+        Ok(drive)
+    }
+}
+
 /// Geometry of an infinite rigid image plane. Its normal points into the
 /// physical fluid. The reflected scalar acoustic field has even parity.
 #[derive(Clone, Copy, Debug)]
@@ -291,21 +421,12 @@ impl IncidentField<'_> {
                     if cancelled() {
                         return Err(HelmholtzError::Cancelled);
                     }
-                    let delta = sub(point, source.position_m);
-                    let radius = norm(delta);
-                    let coordinate_scale = point
-                        .into_iter()
-                        .chain(source.position_m)
-                        .fold(0.0_f64, |m, v| m.max(v.abs()));
-                    if !radius.is_finite()
-                        || radius <= 128.0 * f64::EPSILON * coordinate_scale
-                        || radius <= 0.0
-                        || !finite(k.value().scale(radius))
-                    {
-                        return Err(bad(
-                            "monopole receiver coincides with its source or is unresolved",
-                        ));
-                    }
+                    let (delta, radius) = source_separation(
+                        k,
+                        point,
+                        source.position_m,
+                        "monopole receiver coincides with its source or is unresolved",
+                    )?;
                     let flow_green = source.volume_velocity_m3_s
                         * k.outgoing(radius).scale(1.0 / (4.0 * PI * radius));
                     pressure.add(flow_green * C64::new(0.0, -omega_rho));
@@ -325,21 +446,12 @@ impl IncidentField<'_> {
                     if cancelled() {
                         return Err(HelmholtzError::Cancelled);
                     }
-                    let delta = sub(point, source.position_m);
-                    let radius = norm(delta);
-                    let coordinate_scale = point
-                        .into_iter()
-                        .chain(source.position_m)
-                        .fold(0.0_f64, |m, v| m.max(v.abs()));
-                    if !radius.is_finite()
-                        || radius <= 128.0 * f64::EPSILON * coordinate_scale
-                        || radius <= 0.0
-                        || !finite(k.value().scale(radius))
-                    {
-                        return Err(bad(
-                            "force-dipole receiver coincides with its source or is unresolved",
-                        ));
-                    }
+                    let (delta, radius) = source_separation(
+                        k,
+                        point,
+                        source.position_m,
+                        "force-dipole receiver coincides with its source or is unresolved",
+                    )?;
                     let (_, gp, gpp) = green_radial_derivatives(k, radius);
                     let direction = delta.map(|d| d / radius);
                     let mut radial_force = ComplexSum::default();
@@ -821,6 +933,50 @@ pub fn solve_scattering_batch<'s, 'i>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_vent_drive_cancels_the_incident_normal_field_and_returns_mean_pressure() {
+        // An elliptical transducer in the yz plane, facing a rigid vessel.
+        let centre = [0.6, 0.05, -0.07];
+        let points = ellipse_points(centre, [[0., 0.08, 0.], [0., 0., 0.04]]);
+        let port = UniformVolumePort::new(&points).unwrap();
+        let surface = SpherePanels::icosphere(0.5, 1).unwrap();
+        let flow = C64::new(0.3, -0.2);
+        let sources = points.map(|position_m| Monopole {
+            position_m,
+            volume_velocity_m3_s: flow.scale(1. / 19.),
+        });
+        let incident = IncidentField::Monopoles(&sources);
+        for k in [0.02, 12.] {
+            let drive = port.rigid_drive(&surface, k, || false).unwrap();
+            assert_eq!(drive.len(), 80);
+            for (i, v) in drive.iter().enumerate() {
+                let sample = incident
+                    .pressure_velocity_at(k, Medium::air(), surface.centroids()[i])
+                    .unwrap();
+                let flux = (0..3).fold(C64::ZERO, |q, a| {
+                    q + sample.velocity_m_s[a].scale(surface.normals()[i][a])
+                });
+                assert!((flux + *v * flow).abs() < 2e-14 * (1.0 + flux.abs()));
+            }
+        }
+        // Linear pressure on a uniform opening averages to its centre value.
+        let field = |x: [f64; 3]| C64::new(3. * x[1] + x[0], 2. - 8. * x[2]);
+        let mean = port.mean_pressure(&points.map(field)).unwrap();
+        assert!((mean - field(centre)).abs() < 2e-15);
+        let work = points
+            .iter()
+            .map(|&p| (field(p) * flow.conj()).re / 19.)
+            .sum::<f64>();
+        assert!((work - (mean * flow.conj()).re).abs() < 1e-15);
+        assert!(port.mean_pressure(&[C64::ZERO]).is_err());
+        assert!(matches!(
+            port.rigid_drive(&surface, 1., || true),
+            Err(HelmholtzError::Cancelled)
+        ));
+        let singular = UniformVolumePort::new(&surface.centroids()[..1]).unwrap();
+        assert!(singular.rigid_drive(&surface, 1., || false).is_err());
+    }
 
     #[test]
     fn image_floor_matches_closed_form() {

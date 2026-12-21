@@ -36,6 +36,67 @@ pub use transfer::{
 /// Exact-propagation owners impose their own additional preparation budgets.
 pub const MAX_MECHANICAL_STATES: usize = crate::linear_exact::MAX_LINEAR_EXPONENTIAL_BLOCK_DIM;
 
+/// Piecewise-linear motion on a triangular face, paired with one
+/// constant pressure. Its area mean is the exact value at the centroid.
+/// Use the same trace for the return load through
+/// [`crate::harmonic::impedance::surface_effort`].
+#[derive(Clone, Copy, Debug)]
+pub enum TriangleTrace {
+    /// Three node numbers in a packed xyz field and the outward unit normal.
+    Cartesian {
+        /// Node indices in the original field.
+        nodes: [usize; 3],
+        /// Unit direction of positive flow.
+        normal: [f64; 3],
+    },
+    /// Scalar motion along the face normal. Each index addresses the
+    /// reduced field directly. A constrained vertex has zero velocity.
+    Transverse([Option<usize>; 3]),
+}
+
+impl TriangleTrace {
+    /// Mean normal motion, in the units of the input field. Rotations in
+    /// a higher-order sheet are outside this linear interpolation.
+    ///
+    /// # Errors
+    /// Refuses missing coordinates, non-unit normals and nonfinite results.
+    pub fn mean_normal(self, field: &[f64]) -> Result<f64, PhsError> {
+        let missing = PhsError::Dimension {
+            what: "triangle references a missing motion coordinate",
+        };
+        let mean = match self {
+            Self::Cartesian { nodes, normal } => {
+                if nodes.iter().any(|&v| v >= field.len() / 3) {
+                    return Err(missing);
+                }
+                let norm2 = normal.iter().map(|x| x * x).sum::<f64>();
+                if !norm2.is_finite() || (norm2 - 1.).abs() > 64. * f64::EPSILON {
+                    return Err(PhsError::Unadmitted {
+                        what: "triangle needs a finite unit normal",
+                    });
+                }
+                nodes
+                    .iter()
+                    .map(|&v| (0..3).map(|c| field[3 * v + c] * normal[c]).sum::<f64>())
+                    .sum::<f64>()
+                    / 3.
+            }
+            Self::Transverse(dofs) => {
+                if dofs.iter().flatten().any(|&i| i >= field.len()) {
+                    return Err(missing);
+                }
+                // Apply the equal shape weights before gathering the sum.
+                dofs.iter().map(|d| d.map_or(0., |i| field[i]) / 3.).sum()
+            }
+        };
+        mean.is_finite()
+            .then_some(mean)
+            .ok_or(PhsError::Unadmitted {
+                what: "nonfinite triangle motion",
+            })
+    }
+}
+
 /// Reciprocal pressure and volume port on a four-node face. A hydraulic
 /// piston, a tank wall and a compliant duct lining can all use this map.
 /// It pairs one uniform pressure with one signed volume flow.

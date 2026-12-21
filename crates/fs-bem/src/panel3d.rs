@@ -179,6 +179,103 @@ impl SpherePanels {
         Ok(panels)
     }
 
+    /// Sample the six sides of a structured volume grid. Return each oriented
+    /// triangle's original node indices in panel order for field transfer.
+    ///
+    /// `counts` are cell counts, with the last index varying fastest. Each
+    /// stride must divide its count. The supplied coordinates may be rotated
+    /// or deformed. The caller supplies a right-handed grid whose sampled
+    /// faces remain unfolded. Winding follows the logical axes. Each quad
+    /// uses its shorter physical diagonal (first to third vertex on ties).
+    pub fn from_structured_grid(
+        nodes: &[[f64; 3]],
+        counts: [usize; 3],
+        stride: [usize; 3],
+    ) -> Result<(Self, Vec<[usize; 3]>), BemError> {
+        for (count, step) in counts.into_iter().zip(stride) {
+            if count == 0 || step == 0 || !count.is_multiple_of(step) {
+                return Err(BemError::InvalidScalar {
+                    name: "grid stride",
+                    value: step as f64,
+                    requirement: "positive divisor of a positive cell count",
+                });
+            }
+        }
+        let expected = counts
+            .into_iter()
+            .try_fold(1_usize, |n, m| n.checked_mul(m.checked_add(1)?))
+            .ok_or(BemError::WorkEnvelopeExceeded {
+                operation: "structured grid nodes",
+                requested: usize::MAX,
+                max: nodes.len(),
+            })?;
+        if nodes.len() != expected {
+            return Err(BemError::VectorLength {
+                field: "structured grid nodes",
+                expected,
+                actual: nodes.len(),
+            });
+        }
+        let cells = core::array::from_fn(|a| counts[a] / stride[a]);
+        let [x, y, z] = cells;
+        // The sum is bounded by (x+1)(y+1)(z+1), checked above.
+        let panels = (x * y + y * z + z * x).saturating_mul(4);
+        if panels > MAX_SURFACE_PANELS {
+            return Err(BemError::WorkEnvelopeExceeded {
+                operation: "structured grid panels",
+                requested: panels,
+                max: MAX_SURFACE_PANELS,
+            });
+        }
+        let index = |[i, j, k]: [usize; 3]| {
+            (i * stride[0] * (counts[1] + 1) + j * stride[1]) * (counts[2] + 1) + k * stride[2]
+        };
+        let squared = |i: usize, j: usize| {
+            let (p, q) = (nodes[i], nodes[j]);
+            (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum::<f64>()
+        };
+        let mut faces = Vec::new();
+        let mut triangles = Vec::new();
+        let allocation = |_| BemError::AllocationFailed {
+            operation: "structured grid boundary",
+        };
+        faces.try_reserve_exact(panels).map_err(allocation)?;
+        triangles.try_reserve_exact(panels).map_err(allocation)?;
+        for (axis, [u, v]) in [[1, 2], [0, 2], [0, 1]].into_iter().enumerate() {
+            for high in [false, true] {
+                for i in 0..cells[u] {
+                    for j in 0..cells[v] {
+                        let mut q = [0; 3];
+                        q[axis] = if high { cells[axis] } else { 0 };
+                        q[u] = i;
+                        q[v] = j;
+                        let a = index(q);
+                        q[u] += 1;
+                        let b = index(q);
+                        q[v] += 1;
+                        let c = index(q);
+                        q[u] -= 1;
+                        let d = index(q);
+                        let pair = if squared(b, d) < squared(a, c) {
+                            [[a, b, d], [b, c, d]]
+                        } else {
+                            [[a, b, c], [a, c, d]]
+                        };
+                        for mut face in pair {
+                            // e_y × e_z = e_x, e_x × e_z = -e_y, e_x × e_y = e_z.
+                            if high != (axis != 1) {
+                                face.swap(1, 2);
+                            }
+                            faces.push(face);
+                            triangles.push(face.map(|id| nodes[id]));
+                        }
+                    }
+                }
+            }
+        }
+        Ok((Self::from_triangles(triangles)?, faces))
+    }
+
     /// Construct a panel surface from exact outward-oriented triangles.
     ///
     /// Centroids, unit normals, and areas are derived once from the supplied
@@ -1357,6 +1454,42 @@ mod tests {
     use super::{FmmOp, SpherePanels};
     use fs_solver::op::LinearOp;
     use std::cell::RefCell;
+
+    #[test]
+    fn g1_g3_nested_surface_preserves_rotated_sheared_tank_volume_and_vertex_ids() {
+        let mut nodes = Vec::new();
+        for i in 0..=2 {
+            for j in 0..=3 {
+                for k in 0..=4 {
+                    nodes.push([
+                        10.0 - f64::from(j) + 0.25 * f64::from(k),
+                        2.0 + f64::from(i),
+                        -4.0 + f64::from(k),
+                    ]);
+                }
+            }
+        }
+        let counts = [2, 3, 4];
+        let (surface, ids) = SpherePanels::from_structured_grid(&nodes, counts, [2, 1, 2]).unwrap();
+        assert_eq!(ids.len(), 44);
+        let center = [9.0, 3.0, -2.0];
+        let mut volume = 0.0;
+        for (p, face) in ids.iter().enumerate() {
+            assert_eq!(surface.triangles().unwrap()[p], face.map(|v| nodes[v]));
+            assert!(face.iter().all(|&v| (v / 20) % 2 == 0 && (v % 5) % 2 == 0));
+            let outward: f64 = (0..3)
+                .map(|a| (surface.centroids[p][a] - center[a]) * surface.normals[p][a])
+                .sum();
+            assert!(outward > 0.0);
+            volume += outward * surface.areas[p] / 3.0;
+        }
+        assert!((volume - 24.0).abs() < 1e-12);
+        for stride in [[0, 1, 1], [1, 2, 1]] {
+            assert!(SpherePanels::from_structured_grid(&nodes, counts, stride).is_err());
+        }
+        assert!(SpherePanels::from_structured_grid(&nodes[1..], counts, [1; 3]).is_err());
+        assert!(SpherePanels::from_structured_grid(&nodes, [usize::MAX; 3], [1; 3]).is_err());
+    }
 
     #[test]
     fn fmm_operator_transpose_path_matches_dense_oracle() {

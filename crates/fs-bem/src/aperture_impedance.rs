@@ -416,17 +416,16 @@ pub(crate) fn project_real_velocity_rows(
     let mut impedance = vec![C64::ZERO; n * n];
     for (b, pressure) in pressures.iter().enumerate() {
         for a in 0..n {
-            let mut force = C64::ZERO;
-            for (panel, (&p, &area)) in pressure.iter().zip(surface.areas()).enumerate() {
-                if panel % 256 == 0 && gate.is_some_and(CancelGate::is_requested) {
-                    return Err(HelmholtzError::Cancelled);
-                }
-                force = force + p.scale(area * shape(a, panel));
-            }
-            if !finite(force) {
-                return Err(bad("nonfinite aperture force projection"));
-            }
-            impedance[a * n + b] = force;
+            impedance[a * n + b] = fs_phs::harmonic::impedance::surface_effort(
+                pressure,
+                surface.areas(),
+                (0..pressure.len()).map(|panel| shape(a, panel)),
+                || gate.is_some_and(CancelGate::is_requested),
+            )
+            .map_err(|err| match err {
+                fs_phs::harmonic::HarmonicError::Cancelled => HelmholtzError::Cancelled,
+                _ => bad("nonfinite aperture force projection"),
+            })?;
         }
     }
     Ok(impedance)
