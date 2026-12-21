@@ -21,7 +21,19 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual(len(notes), 826+23+12+12)
         self.assertEqual(strokes, sorted(set(strokes)))
         bars = {bar: [n for n in notes if n[4] == bar] for bar in range(1, 92)}
-        self.assertEqual(len(p.transfers(notes, strokes)), 207)
+        crossings = p.transfers(notes, strokes)
+        self.assertEqual(len(crossings), 209)
+        # The fermata splits two strokes, not the rising scale after it.
+        pickup = bars[49][1:]
+        self.assertGreater(bars[48][-1][1]-bars[48][-1][0], 1000)
+        self.assertGreater(bars[49][0][1]-bars[49][0][0], 2500)
+        self.assertGreater(pickup[0][0]-bars[49][0][1], 1200)
+        rolls = [bars[bar][0][1]-bars[bar][0][0] for bar in (59, 60)]
+        self.assertGreater(rolls[0], rolls[1])
+        self.assertGreater(rolls[1], 350)
+        self.assertEqual([(t, i, k) for t, i, k in crossings
+                          if bars[49][0][0] <= t < bars[50][0][0]],
+                         [(pickup[1][0], 1, 2), (pickup[-1][0], 2, 3)])
         self.assertEqual([n[3] for n in bars[1]], [n[3] for n in bars[2]])
         self.assertGreater(bars[1][0][1]-bars[1][0][0], 2*(bars[2][0][1]-bars[2][0][0]))
         self.assertEqual([n[0] in strokes for n in bars[1]],
@@ -47,6 +59,17 @@ class CelloStroke(unittest.TestCase):
             self.assertTrue((controls[a+8:b,0,2] < 0).all())
             # Real vibrator motion changes travel time on a held stop.
             self.assertGreater(np.ptp(controls[a:bars[1][1][1]-30,3,0]), .008)
+            # The pressure migrates to each new string without a lift.
+            for t, old, new in ((pickup[1][0], 1, 2), (pickup[-1][0], 2, 3)):
+                self.assertTrue((controls[t, [old, new], 3] > 0.).all())
+                self.assertTrue((controls[t-45:t+45, :, 3].sum(axis=1) > 0.).all())
+            speed = abs(controls[:, 0, 2])
+            for bar in range(1, 5):
+                start, end = bars[bar][-1][:2]
+                self.assertGreater(speed[end-100], speed[start+40])
+            start, end = bars[49][0][:2]
+            self.assertLess(speed[end-360], .5*speed[start+460])
+            self.assertLess(speed[pickup[0][0]+200], .5*speed[pickup[-1][0]])
             for start, end in [(bars[49][0][1], bars[49][1][0]),
                                (bars[61][-1][1], bars[62][0][0]),
                                (bars[81][-1][1], bars[82][0][0])]:

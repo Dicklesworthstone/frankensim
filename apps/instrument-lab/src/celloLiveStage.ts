@@ -39,7 +39,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   const shares=[0,0,0,0];
   const mount=liveHands(body), drawHands=seatedHands(cello);
   const idle=Float32Array.from(body.idle);
-  let pending:Float32Array|undefined=idle, pose=anatomy(mount(idle));
+  let pending:Float32Array|undefined=idle, gesture=mount(idle), pose=anatomy(gesture);
   let layer:Layer="skin", thumb=false;
   const landmark=new T.Vector3();
   view(lens);
@@ -136,11 +136,12 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     const hand=lens==="grip" ? pose.right : pose.left;
     if(thumb){
       const d=hand.digits[4]!;
-      return d.contact.clone().lerp(d.pip,.5);
+      return d.contact.clone().lerp(d.pip,.5).addScaledVector(pose.along,lens==="fingers"?-gesture.roll:0);
     }
     if(lens==="grip")return pose.frog.clone().addScaledVector(pose.out,.033)
       .addScaledVector(pose.stick,.016).add(new T.Vector3(0,.036,0));
-    return hand.digits[1]!.origin.clone().lerp(hand.digits[2]!.origin,.5)
+    // Track position changes without panning the camera at vibrato rate.
+    return hand.digits[1]!.origin.clone().lerp(hand.digits[2]!.origin,.5).addScaledVector(pose.along,-gesture.roll)
       .addScaledVector(pose.up,-.019).add(new T.Vector3(-.016,0,0));
   }
   function view(name:string,followThumb=false){
@@ -174,7 +175,8 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     else orbit.rotateUp(.08*y);
   });
   function move(p:Float32Array){
-    pose=anatomy(mount(p));
+    gesture=mount(p);
+    pose=anatomy(gesture);
     let total=0;
     for(let i=0;i<4;i++){
       shares[order[i]!]=p[76+i*2]!+p[77+i*2]!;
