@@ -10,6 +10,11 @@
     "mask": 39,
     "effortPa": 205
   },
+  "entrance": {
+    "calibration": "UNCALIBRATED. Detached entries tried on all three simulated bores. Keep the foot finger raised until the tongue release command. Start soft attacks on the other shade at nominal effort, easing back to the velocity curve between blocks 16 and 40.",
+    "land": "E♭5",
+    "support": "A♭5"
+  },
   "roll": {
     "calibration": "UNCALIBRATED. Extensor fractions chosen from a simulated sweep of the fingertip over the rim. Take up free travel early, then shade gradually. On the vented D, cover the register vent as the breath changes to the closed D effort before lifting the foot finger. There is no upward roll past the highest D.",
     "takeUp": 0.2,

@@ -82,7 +82,7 @@ function player(body,gold,module=physical,history=false){
     edge,turbulence,fullScale:fullScalePa,body:boundary?.options,history}});
   const send=(type,name,extra)=>{
     const index=keys.findIndex(k=>k.name===name);
-    const grip=module===live&&index>=0?liveGrip(keys,index,extra?.roll??0,extra?.value??1):{};
+    const grip=module===live&&index>=0?liveGrip(keys,index,extra?.roll??0,extra?.value??1,extra?.velocity):{};
     p.port.onmessage({data:{type,index,...extra,...grip}});
   };
   function run(blocks,sizes=[128]){
@@ -151,6 +151,22 @@ test("G3 · soft MIDI attacks keep the fork and top D speaking, firm attacks cha
       return {power,inlet:packets.at(-1)[1024]};
     });
     assert.ok(firm.inlet>soft.inlet&&firm.power>soft.power,name);
+  }
+});
+
+test("G3 · quiet half-hole taps speak before the player lets go on a cold tube",()=>{
+  for(const i of [1,6])for(const gold of [false,true]){
+    const name=fingering(74+i,false),velocity=1/127;
+    const {effort}=gesture({velocity,soft:0,expression:1,bend:0,timbre:0,pressure:0},name);
+    const {send,run,packets}=player("cool",gold,live);
+    send("on",name,{velocity,value:effort});
+    send("off",undefined,{frame:128});
+    const pcm=run(24),hz=pitch(pcm,54*48);
+    const cents=1200*Math.log2(hz*ratio/440)-100*(5+i);
+    assert.ok(Math.abs(cents)<100,[name,gold,hz,cents].join(" "));
+    const hole=1190+138+(i===1?0:3);
+    if(i===1)assert.ok(packets[0][hole]>packets[2][hole]);
+    assert.ok(packets[2][hole]>0&&packets[2][hole]<.5);
   }
 });
 

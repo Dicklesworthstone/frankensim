@@ -12,7 +12,7 @@ import {deviceBytes} from "./whistle-microscope.mjs";
 
 const [dir,id,command="probes"]=process.argv.slice(2);
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
-const edition="22";
+const edition="23";
 const types=["concert","clare","cool","sweep"];
 const gold=id?.startsWith("gold-"),body=gold?id.slice(5):id;
 if(!dir||!types.includes(body))throw Error("Give an output directory and one of "+types);

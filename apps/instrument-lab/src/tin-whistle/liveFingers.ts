@@ -45,8 +45,15 @@ export function fingerStroke(key:{name:string;mask:number},roll:number){
 
 // Use the closed fingering's effort as the ceiling throughout this
 // slide. The ratio changes with the vent, without another attack.
-export function liveGrip(keys:{name:string;mask:number;pressurePa:number}[],index:number,roll:number,effort:number){
+export function liveGrip(keys:{name:string;mask:number;pressurePa:number}[],index:number,roll:number,effort:number,velocity=.5){
   const key=keys[index]!,strokes=fingerStroke(key,roll);
+  if(key.name===chart.entrance.land&&roll===0)return {strokes,value:effort,land:true};
+  if(key.name===chart.entrance.support&&velocity<.5){
+    // A ratio preserves expression, breath and a fully closed strip.
+    // Only an entrance from rest uses this extra effort.
+    const strength=1+(2*velocity-1)*(1-chart.midi.velocity.gentle);
+    return {strokes,value:effort,support:1/strength-1};
+  }
   if(key.name!==range.vented)return {strokes,value:effort};
   const drive=keys.findIndex(k=>k.name===range.closed);
   if(drive<0)throw Error("Missing closed overblow");

@@ -167,11 +167,12 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   }
   function controls(current:Key){
     const index=Number(current.key!.dataset.index);
-    const move=current.read?gesture(current.read(),keys[index]!.name):undefined;
+    const x=current.read?.();
+    const move=x?gesture(x,keys[index]!.name):undefined;
     const demand=pressure.valueAsNumber/100*(move?.effort??1);
     const tilt=roll.valueAsNumber/100+(move?.roll??0);
     return liveGrip(keys,index,Math.max(-1,Math.min(1,tilt)),
-      Math.min(1.2,Math.max(0,demand))*(air??1));
+      Math.min(1.2,Math.max(0,demand))*(air??1),x?.velocity);
   }
   function effort(){
     const current=selected();

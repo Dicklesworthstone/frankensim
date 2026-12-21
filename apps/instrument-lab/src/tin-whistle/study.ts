@@ -481,6 +481,7 @@ btn("rest").onclick=()=>{
   const entry=rest.entry==="A5"?"Listen for three As on one breath.":
     rest.entry==="A6"?"Listen for the quick intake and the separate high A.":
     rest.entry==="G6"?"Hear the catch between the two high Gs.":
+    rest.entry==="C7"?"Watch the index lift over a closed middle finger for the forked C. Listen for B just below it.":
     rest.entry==="G5"?"Hear the quick intake before returning to G.":"Watch the pressure rise just before the high B.";
   hint("Bar "+rest.bar+" · "+rest.ms+" ms rest. "+entry);
 };

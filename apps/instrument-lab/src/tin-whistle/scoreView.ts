@@ -1,7 +1,7 @@
 import {type Recording} from "./studyArchive.ts";
 import {paper,gold,mint,milk,muted,clamp} from "./observatory.ts";
 import type {Note} from "./jig.ts";
-const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10,"C♯7":11};
+const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10,C7:10.5,"C♯7":11};
 // 40 ms separates the short lifts between notes from the longer
 // breaks a listener can visit with Next breath.
 const breathTicks=15;

@@ -46,6 +46,8 @@ class WhistlePlayer extends AudioWorkletProcessor {
     this.inhale = this.rest = this.cursor = this.mask = 0;
     this.strokes = null;
     this.shade = 0;
+    this.land = false;
+    this.support = this.push = 0;
     this.flick = new Float64Array(6);
     this.breath = 1;
     this.level = 0;
@@ -90,6 +92,8 @@ class WhistlePlayer extends AudioWorkletProcessor {
       }
       if (t === "on" || data.strokes) {
         this.strokes = data.strokes ?? null;
+        this.land = data.land === true;
+        this.support = Number.isFinite(data.support) && data.support>0 && data.support<=.2 ? data.support : 0;
         this.shade = 0;
         if (this.strokes) for (let i=0; i<6; i++) {
           const x = this.strokes[i];
@@ -157,7 +161,14 @@ class WhistlePlayer extends AudioWorkletProcessor {
       this.tongue = !separate ? 0 : (this.accent ? 7 : this.player ? 6 : 3)*q;
       this.closure = this.accent || this.player ? 1 : .9;
     }
-    this.minimum = (this.lead ? 34 : 24)*q;
+    // A leaking pad can dissipate a soft attack before the column
+    // speaks. Land on the foot shade as the tongue lets go, or support
+    // the breath briefly. Leave a slur alone.
+    if (!previous && this.shade && this.land) this.cut = this.tongue;
+    this.push = previous ? 0 : this.support;
+    // Even an instantaneous tap has room for a stroke and 48 ms of
+    // blowing. A new key can always interrupt it.
+    this.minimum = Math.max((this.lead ? 34 : 24)*q,this.tongue+18*q);
   }
   move(dt) {
     while (this.pending.length && this.pending[0].frame <= this.frame)
@@ -187,9 +198,11 @@ class WhistlePlayer extends AudioWorkletProcessor {
     // Support a high attack then let it settle. A gentler jet needs a
     // brief push under the tongue to start, particularly with cold air.
     const age = this.age/q, attack = this.player && this.aim<120 ? .50 : .18;
-    const lift = this.accent ? .28*Math.max(0,Math.min(1,(40-age)/24)) :
+    const settle = this.accent || this.push ? Math.max(0,Math.min(1,(40-age)/24)) : 0;
+    const lift = this.accent ? .28*settle :
       age < 90 ? attack*Math.exp(-age/18) : 0;
-    this.level += (this.aim*this.breath*(1+lift)-this.level)*(this.aim?this.rise:this.fall);
+    const effort = this.aim*this.breath*(1+lift)*(1+this.push*settle);
+    this.level += (effort-this.level)*(this.aim?this.rise:this.fall);
     let mask = this.age < this.lead ? 15 : this.mask;
     // Cut with the first closed digit. Tap with the last open one.
     // At an extreme there may only be one available interrupt.

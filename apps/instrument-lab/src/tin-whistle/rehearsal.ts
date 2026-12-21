@@ -27,7 +27,7 @@ export function reply(notes:Note[],bar:26|58){
 }
 
 // The previous second supplies the entire state. Read the next packet
-// for its controls alone. Both trials finish by letting the second B die
+// for its controls alone. Both trials finish by letting the high B die
 // away under the same 32 ms release, before the next fingering.
 function repeat(packets:ArrayBuffer[],note:Reply){
   const release=hz+note.start%hz,stop=release+note.end-note.start;
@@ -62,8 +62,8 @@ export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,car
     throw Error("Wrong reply");
   const {commands,release,state}=bar?repeat(packets,note!):
     {commands:held(second,pressure),release:225,state:undefined};
-  // Never replace the first B's attack or the next fingering. During the
-  // repeat L2 closes (strike through A), then L1 opens (cut from above).
+  // Preserve the pickup (forked C or B) and the next fingering. In the
+  // reply L2 closes (strike through A), then L1 opens (cut from above).
   // Remove just the requested actions. The actual pad motion, tongue gap
   // and register still follow from the shared player's loaded state.
   if(!bar||second){

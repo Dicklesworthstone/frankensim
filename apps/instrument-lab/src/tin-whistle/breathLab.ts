@@ -205,7 +205,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     const i=a.mic.findIndex((x,n)=>x!==b.mic[n]);
     if(i<0)return "Every microphone sample matches. Try a longer or deeper closure.";
     const k=a.release+4;
-    return "10.7 ms into the repeat · A "+hzText(a.frequencies[k]!)+" · B "+hzText(b.frequencies[k]!);
+    return "10.7 ms into the reply · A "+hzText(a.frequencies[k]!)+" · B "+hzText(b.frequencies[k]!);
   }
   function clearPoint(){
     point=-1;
@@ -261,12 +261,12 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
       slider.setAttribute("aria-valuetext",value);
       dialog.querySelector("output[for="+slider.id+"]")!.textContent=value;
     }
-    put("question",bar?"What separates two high Bs?":"One drive, two notes?");
+    put("question",bar===26?"How does a forked C fall to B?":bar?"What separates two high Bs?":"One drive, two notes?");
     put("challenge",bar?"A plays the score into bar "+(bar+1)+". B keeps the same breath. "+strokes[articulation][1]:
       "Start gently at 230 Pa or firmly at 1,000 Pa. Hold three holes open and meet at the same drive. Can you still hear where each note began?");
     put("hear-a",bar?"▶ A · Score":"▶ A · Gentle");
     put("hear-b",bar?"▶ B · "+(articulation==="extend"?"Edited":strokes[articulation][0]):"▶ B · Firm");
-    put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
+    put("release",bar?"Reply":hold.valueAsNumber?"Release":"600 ms");
     put("try-next",bar?"A narrows the passage for "+(bar===26?"48.0":"42.7")+" ms and starts to release 16 ms early. Choose Mouth for the gap under load or Fingers for the two holes. A gap in the Hz trace means no clear period.":
       "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
     put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");

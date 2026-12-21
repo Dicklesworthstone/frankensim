@@ -244,7 +244,7 @@ try{
       // Independently measured in the uninterrupted gold-concert solve.
       // One crossing is the last sample of a packet, the other the first.
       for(const [second,before,hit,after] of [
-        [26,1247984,1247999,1248007],[20,959985,960000,960013]
+        [34,1631979,1631999,1632018],[2,95986,96000,96014]
       ]){
         await page.evaluate(t=>{
           const s=document.getElementById("seek");s.value=String(t*6000-1);
@@ -299,6 +299,8 @@ try{
     assert.match(await page.innerText("#hint"),new RegExp("Bar "+bar+" · "+ms+" ms"));
     if([9,17,33,37,41,45,57].includes(bar))assert.match(await page.innerText("#hint"),/two high Gs/);
     if([20,28,52,60].includes(bar))assert.match(await page.innerText("#hint"),/separate high A/);
+    if(bar===26)assert.match(await page.innerText("#hint"),/forked C/);
+    if(bar===58)assert.match(await page.innerText("#hint"),/high B/);
   }
   for(const [bar,start,end] of [[12,4255,4295],[44,14514,14559]]){
     await page.selectOption("#bar",String(bar));
@@ -482,6 +484,7 @@ try{
   const compare=async(bar,hashes)=>{
     if(bar)await page.locator(`[data-phrase="${bar}"]`).click();
     await trialReady();
+    if(bar)assert.match(await page.innerText("#question"),bar===26?/forked C fall to B/:/two high Bs/);
     assert.equal(await lab.evaluate(d=>d.scrollWidth<=d.clientWidth),true);
     await page.waitForTimeout(220);
     await lab.screenshot({path:prefix+"-breath"+bar+".png"});
@@ -503,7 +506,7 @@ try{
     assert.equal(Number(await lab.getAttribute("data-sample")),j);
     assert.match(await page.innerText("#at-sample"),/48 kHz/);
     if(bar){
-      for(const [i,delay] of (bar===26?[8,19,40,78]:[4,16,37,78]).entries()){
+      for(const [i,delay] of (bar===26?[8,19,40,79]:[4,16,37,76]).entries()){
         await page.locator("#arrival-buttons button").nth(i).click();
         assert.equal(Number(await lab.getAttribute("data-sample")),j-20*128+delay);
         const delta=Number((await page.innerText("#arrival-info")).match(/is (\S+) Pa/)?.[1]);
@@ -535,13 +538,13 @@ try{
     "f6afd0bf4ba7f4356afd32b2042f89307ce2cc73217c71eb0cb70c11dafff666"]);
   await page.locator("#drive").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/converge/);
-  await compare(26,["0f440478a9bfc9164dfe61c553170e1859a3d4e3b3db85762494f460545d7ad0",
-    "95f7b8a78dff7053acc96dbdd66ce6d083104e02f44a5d63a7cee6fe040a4e96"]);
+  await compare(26,["a6ab3a859d45b97f5fb3b58a7c17be7a9107445a222e19d2bf834c1db88dc9fa",
+    "fe34084c23764d7a460480e9a48f2f5bb995e51817f5cdbf8a92e3afe7dde822"]);
   await page.locator("#depth").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/Every microphone sample matches/);
   assert.equal(await page.isVisible("#arrivals"),false);
-  await compare(58,["8a37da0555411ce8f290bf16860a2fb9f91d8baaa2fd1182e16d47eda5e57099",
-    "94e7fbaae09edcf54919253e5df56df2ae09381743cfe9546bef919f739832bf"]);
+  await compare(58,["47a5165c4d42d43c03625665930d58305a05a462929d367fb95ae4908b485902",
+    "27d1f23795f975ee8d8f55e63474dfdfe87e7cc6e00a4cc931d2d3c4b9063a68"]);
   await click("leave-lab");assert.equal(await at(),resting);
   assert.equal(await canvas.evaluate(c=>c===document.querySelector(".bench #stage canvas")),true);
   await click("breathe");await page.locator("#hold").press("End");

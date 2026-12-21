@@ -174,6 +174,22 @@ export function perform(notes:Note[],scale:number):Command[]{
     const s=at(b).start;
     tongue(s-width,s-4);
   }
+  // On the repeat, separate the A from the long roll on G. The light
+  // gesture on the first circuit barely touches the palate here.
+  for(const [b,release] of [[50,5],[58,4]] as const){
+    const a=at(b,3);
+    tongue(a.start-16,a.start-release);
+    tongue(a.start-release,a.start,0);
+    a.gesture="tongue";
+  }
+  // The first ascent reaches a forked C natural before the high B.
+  // Use the B pickup's breath and recover its grip under the tongue.
+  // Keep the middle finger down as the index lifts. On the return
+  // (bar 58) leave both the written B and its original stroke intact.
+  const pickup=at(26,5);
+  pickup.name="C7";
+  pickup.mask=47;
+  grip(pickup.start+1,pickup.end-30,pickup.mask);
   // Repeated low Gs take a cut through A. The second circuit holds
   // the finger up longer. The three As use the tongue, then a lift of
   // the left index over a still covered middle finger.
@@ -184,10 +200,12 @@ export function perform(notes:Note[],scale:number):Command[]{
     grip(n.start-8,lift,n.mask);
     grip(lift,lift+width,15);
   }
-  for(const [b,delay,width] of [[12,-2,16],[44,6,9]] as const){
+  for(const [b,delay,width] of [[12,-2,16],[44,6,15]] as const){
     const middle=at(b,2),last=at(b,3),s=middle.start;
     grip(s-13,s+10,middle.mask);
-    tongue(s-13,s-3);
+    // Let the tongue come off just after the beat on the return.
+    if(b===44)tongue(s-12,s+1);
+    else tongue(s-13,s-3);
     middle.gesture="tongue";
     const lift=last.start-fingerLead+delay;
     grip(last.start-11,last.start+10,last.mask);
@@ -204,11 +222,16 @@ export function perform(notes:Note[],scale:number):Command[]{
   for(const [b] of runs){
     const first=at(b),a=at(b,1),g=at(b,2),turn=at(b,2.625),last=at(b,3);
     if(b!==27&&b!==59){
-      // Three separately spoken notes. After a double B the same
-      // descent is slurred, leaving the two finger strokes audible.
+      // Three separately spoken notes. Allow a lighter blade on the
+      // first A and in the descending answers. After the two decorated
+      // pickups, slur the descent so both finger strokes are audible.
       tongue(a.start-24,a.start,0);
-      tongue(a.start-(b===51?17:b===19?15:14),a.start-3);
-      tongue(g.start-14,g.start-3);
+      if(b===19||b===53)tongue(a.start-(b===19?10:9),a.start-4);
+      else tongue(a.start-(b===51?17:14),a.start-3);
+      if(b===53||b===61){
+        tongue(g.start-14,g.start,0);
+        tongue(g.start-8,g.start-4);
+      }else tongue(g.start-14,g.start-3);
       a.gesture=g.gesture="tongue";
     }
     // Over a slurred G, release into the little B as soon as the

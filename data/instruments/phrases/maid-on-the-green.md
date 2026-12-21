@@ -74,9 +74,14 @@ doubles the preset effort into the upper register, the player first
 supports the breath with a time constant of at most 7.3 ms. The fingers
 keep moving. For a partly covered high B♭ the middle finger seats for
 5.3 ms before lifting to shade the vent. A detached upper B starts on
-the A fingering for 24 ms before the lift command. A quick tap
-gives the jet at least 64 ms to speak (about 91 ms for that B). A new note
-can interrupt immediately. Releasing the last key lets the column ring for
+the A fingering for 24 ms before the lift command. Starting from rest
+on low E♭, the ring finger comes down from above to shade the foot hole
+as the tongue lets go. For a soft low A♭ the player starts at the
+middle velocity's effort and eases back to the requested level between
+43 and 107 ms. The breath strip still controls the whole gesture.
+A quick tap gets at least 64 ms (about 91 ms for that B), including
+at least 48 ms after the tongue release command. A new note can
+interrupt immediately. Releasing the last key lets the column ring for
 640 ms. Below 3.5 L of usable air, the player also draws breath and the
 tail lasts about 1.39 s. A manual draw takes up to 400 ms. A new key or a
 nearly full chest shortens the intake. Holding one note can exhaust the
@@ -265,7 +270,7 @@ this describes periodicity in that window, not an instantaneous note.
 
 In [bar 26](https://frankensim.org/tin-whistle/?breath=26)
 and [bar 58](https://frankensim.org/tin-whistle/?breath=58),
-A restores the state one full packet before the packet containing the repeat.
+A restores the state one full packet before the packet containing the reply.
 It plays the original finger strike and tongue movement into the next bar.
 B lets you change just the articulation. Choose the longer closure to
 extend or deepen it up to the downbeat. A shorter, lighter request can
@@ -274,21 +279,22 @@ without the tongue, the L2 strike or the L1 cut in isolation, then join
 the two notes with a slur. The drive stays fixed in every experiment.
 Follow the tongue gap and contact force in **Mouth** and select either
 fingertip to see the seating around the rim. Both runs ease off
-over 32 ms after the repeated B. These two-second excerpts start mid-phrase.
+over 32 ms after the high B. These two-second excerpts start mid-phrase.
 
-Listen for the lift through A into the repeated B. On warm E♭, 10.7 ms
-into bar 27 the period estimates are 1,995 Hz in A and 2,291 Hz with
-53.3 ms of full closure in B. At 107 ms they read 2,113 and 2,111 Hz.
-Compare bar 59. The early readings are 1,989 and 2,259 Hz. At 107 ms
+Listen for a forked C falling to B the first time and two high Bs
+the second time. On warm E♭, 10.7 ms into bar 27 the period estimates
+are 1,988 Hz in A and 2,282 Hz with 53.3 ms of full closure in B.
+At 107 ms they both read 2,111 Hz.
+Compare bar 59. The early readings are 1,993 and 2,265 Hz. At 107 ms
 both are near 2,112 Hz. The lab follows the selected
 tube, air and material, with the near microphone at the same 2.5 Pa scale.
 
 Select **Mic** below the comparison, then step back once. The marker
 locates the first different float32 pressure. With the 53.3 ms gesture on
 warm E♭ in brass, mouth, bore station 41, foot and microphone first differ
-after 8, 19, 40 and 78 samples respectively in bar 26, measured from the
-first changed command. In bar 58 the delays are 4, 16, 37 and 78 samples.
-In gold that second set changes to 4, 15, 36 and 77.
+after 8, 19, 40 and 79 samples respectively in bar 26, measured from the
+first changed command. In bar 58 the delays are 4, 16, 37 and 76 samples.
+In gold that second set changes to 4, 16, 36 and 76.
 These differences can be tiny. Rounding, the numerical propagation
 scheme and the phase of the note all matter. They do not measure a hearing
 threshold or give a precise speed of sound.
@@ -335,7 +341,7 @@ instrument in the video.
 underlying setting. [The player](../../../apps/instrument-lab/src/tin-whistle/piper.ts)
 places the eight strains on the 375 Hz clock. The [phrasing](../../../apps/instrument-lab/src/tin-whistle/phrasing.ts)
 sets the note lengths, register changes, breaths, finger overlaps and
-tongue commands. The 367 events have 186 slurs, 36 cuts, 63 tongues,
+tongue commands. The 367 events have 184 slurs, 36 cuts, 65 tongues,
 2 strikes, 12 rolls, 27 breath entries and 41 turns as their lead gestures.
 The studio checks the actual opening of the lower
 hole during a repeated attack. A finger closing that hole makes a strike.
@@ -343,6 +349,12 @@ One event can contain several movements. Listen to D leading into low B
 within bar 2 and across the line into bar 6. The tongue interrupts the
 first change. On the second, the lower ring finger leads the other
 fingers up. The pads have their own response times.
+
+Compare the three low As in bars 12 and 44. The tongue leaves the
+palate before the second beat of the figure the first time. On the
+return it holds contact across the beat and the index lifts later for
+the third A. In bars 50 and 58 a tongue stroke separates high A from
+the roll on G. The answering A and G in bar 53 get lighter touches.
 
 At 11.35 and 38.73 s in the recording the quiet low F♯ carries a strong
 third harmonic near 2,360 Hz. In both phrases the downbeat sounds,
@@ -386,8 +398,10 @@ all-open C♯7 and sets the fingers for A under the tongue stroke.
 Starting B after a long rest with its holes already open let the lower
 mode catch. The player prepares support behind the tongue and starts on
 the A fingering. In bars 19 and 58 the middle finger lifts into B.
-In bars 26 and 51 the index also lifts briefly, then lands first.
-The two repeated Bs start bars 27 and 59. Each follows a strike
+In bar 51 the index also lifts briefly, then lands first. In bar 26
+it stays up over a closed middle finger for a forked C natural.
+The index lands as the middle finger rises, returning to B before
+the next stroke. The high Bs in bars 27 and 59 each follow a strike
 through A, then a cut from above. The tongue narrows the passage for
 18 and 16 command ticks respectively. The command relaxes six ticks
 (16 ms) before the beat. In the lab, compare the rising tongue opening
@@ -646,16 +660,15 @@ compare it with the written note, transposition and A4 = 440 Hz.
 
 | Measurement over 367 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 31.68 | 33.33 | 33.33 |
-| Warm D, worst absolute spectral error in cents, either material | 31.70 | 35.19 | 33.45 |
+| Warm E♭, worst absolute spectral error in cents, either material | 33.82 | 32.07 | 34.99 |
+| Warm D, worst absolute spectral error in cents, either material | 31.70 | 33.45 | 31.70 |
 | Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 69.99 | 71.67 |
-| Warm E♭, raw lag estimates within 45 cents, brass / gold | 364 / 364 | 363 / 363 | 366 / 366 |
+| Warm E♭, raw lag estimates within 45 cents, brass / gold | 362 / 362 | 363 / 363 | 366 / 366 |
 | Warm E♭, spectral estimates within 45 cents, each material | 367 | 367 | 367 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. In dry air, 275 left and 281 near
-spectral centres fall within 45 cents for each material. On the right
-the counts are 281 for the standard whistle and 282 for gold.
+note can dominate the longer lags. In dry air, 268 left, 278 right and
+275 near spectral centres fall within 45 cents for each material.
 The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
@@ -667,17 +680,17 @@ on the side walls exposed a strong reflection over the short D at
 the D in both ears in that earlier take. In the atrium the first call
 still rings through the intake. The warm E♭ pair peaks at 1.526 Pa
 in the standard build and 1.530 Pa in gold. Over the whole stereo take
-the RMS of the difference is 17.83 dB below the brass signal. The two
-levels differ by less than 0.001 dB. Phase contributes to the residual.
+the RMS of the difference is 13.40 dB below the brass signal. The two
+levels differ by about 0.005 dB. Phase contributes to the residual.
 The change in mass is much easier to identify than the change in sound.
 Across all six performances the peak pressure in the final 100 ms is
 below 16 µPa.
 
-The note comparison paired 297 of 317 detected entries in the recording
-with the same pitch at the same point in the brass solo, and 296 in gold.
+The note comparison paired 298 of 317 detected entries in the recording
+with the same pitch at the same point in each metal.
 The median difference
 between successive onset intervals was 20 ms and the 90th percentile
-was 40 ms across 267 comparisons in brass and 264 in gold. These counts
+was 40 ms across 270 comparisons in brass and 269 in gold. These counts
 depend on the detector. At 8.90 s, for example, the room carries the
 previous D and G into the draw. Their peaks around 1,254 and 1,670 Hz
 give the detector a common period near 418 Hz, two octaves below G.
@@ -710,7 +723,7 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/110842843afb86ceded520fbece66580ccc715ddaeb15eaf2b6d54b7de12c7ef"
+export WHISTLE_LIBRARY="$CACHE/82ebcd4d6ac692842def89729f1a3e007de8eaa7de04e851f315dee63cc64fbb"
 timeout -k 5s 890s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 timeout -k 5s 380s python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
 timeout -k 5s 620s node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
@@ -826,12 +839,12 @@ JS
 | Acoustic WebAssembly before linking | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
 | Player WebAssembly | `d673f9cb41e8b16907b744baa81724fbc5e56a9cfa84a992b534d35b2be3c79b` |
 | Linked device | `f2367e5e74843c883003d6402626079d898e75e113753cf140e1130db4b4ed7a` |
-| Warm E♭ controls | `3df08aec8455878aa82e21744cc4cfc425437f8f257457af32e0a4c4abdff977` |
-| Warm E♭ performance | `9d045daae7d2953ff58d3a1dae146e730cbf258964ec73d00c4f710463d80025` |
-| Gold E♭ performance | `e847d47500cda6ebdf7e1604f7845410873c4d6d41b7d1dbf7b36c0cef2d93a5` |
-| Standard interleaved stereo float32, Pa / 2.5 | `0357a966699d18babfe38971a8c1659427a94a416fa358fe2e5532928711c236` |
-| Gold interleaved stereo float32, Pa / 2.5 | `49f902b771a213107c593de86e308587eb5b8972fa53874424b5445092468d00` |
-| Web library manifest | `110842843afb86ceded520fbece66580ccc715ddaeb15eaf2b6d54b7de12c7ef` |
+| Warm E♭ controls | `32e3b3c8d30f312948e3cfb21014ca130579ec669c91f5ab456e179041c6abe5` |
+| Warm E♭ performance | `6356d69a6020d63b6343268bb31078c928cfd55e1b00a49bc828f77decd1fada` |
+| Gold E♭ performance | `9508fe44f5812640a1a704047aadd1430b2680ffbbc6c82f3aa53b864ec8457b` |
+| Standard interleaved stereo float32, Pa / 2.5 | `c59554517007a9627bc92b470e53b2bf613dac2d87ccfc049ed1c9d5593c7ab1` |
+| Gold interleaved stereo float32, Pa / 2.5 | `993fe89fe4a944a2415dc276f9dae76a607fac6e0a1c9a5755f3ed44ce1117ec` |
+| Web library manifest | `82ebcd4d6ac692842def89729f1a3e007de8eaa7de04e851f315dee63cc64fbb` |
 | Live duct before adding the player | `97021e3340d34889e49d84003845718ac247e178e813a31c91fb0b90f3b987e2` |
 | Independent-finger player | `85421d3e13a9a0a357da6a9a9d0afd22095753d36e8ab2741e639ed4144c81c5` |
 | Live device with player | `bf1a26b8169efb38d6a87a471065a72af1f612298011bca3123e137b0c3bdb37` |

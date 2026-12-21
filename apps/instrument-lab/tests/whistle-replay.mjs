@@ -84,8 +84,24 @@ for(const [key,b] of Object.entries(records)){
     for(const bar of [12,44]){
       const second=at(bar,2),third=at(bar,3);
       assert.ok(touched(second)&&!touched(third));
+      assert.equal(sounding(second,0)[8]===0,bar===44,"Later tongue release in the second strain");
       assert.ok(Math.max(...sounding(second,157))<.1&&Math.max(...sounding(third,157))>.9);
       assert.ok(Math.max(...sounding(third,156))<.1,"The middle finger must stay down for the cut");
+    }
+    for(const bar of [50,58]){
+      const a=at(bar,3);
+      assert.equal(a.name,"A6");
+      assert.ok(touched(a)&&Math.min(...sounding(a,0))===0,key+" separate A in "+bar);
+    }
+    for(const bar of [26,58]){
+      const pickup=at(bar,5),fork=bar===26;
+      assert.equal(pickup.name,fork?"C7":"B6");
+      // Inspect the loaded hand after the pickup and before the strike
+      // into B. The two holes must exchange roles for the whole interval.
+      for(let k=pickup.start+10;k<pickup.start+30;k++){
+        const open=h=>apertures.readFloatLE(4*(k*166+h));
+        assert.ok(open(fork?157:156)>.9&&open(fork?156:157)<.1,key+" pickup in "+bar);
+      }
     }
     for(const note of b.notes){
       let hit=false;
@@ -140,7 +156,7 @@ for(const [key,b] of Object.entries(records)){
         assert.notEqual(a.detail[index],c.detail[index]);
       }
       if(b.body==="concert"){
-        const times=bar===26?[8,19,40,78]:key==="concert"?[4,16,37,78]:[4,15,36,77];
+        const times=bar===26?[8,19,40,79]:key==="concert"?[4,16,37,76]:[4,16,36,76];
         assert.deepEqual(marks.map(m=>m.elapsed),times);
       }
       const mid=(a.release-3)*16*poseWidth;
@@ -155,9 +171,9 @@ for(const [key,b] of Object.entries(records)){
       // The extended closure suppresses the A lead-in. At 10.7 ms
       // the local period already differs, then both settle on upper B.
       const early={
-        concert:[[1995,2291],[1989,2259]],
-        clare:[[1904,2165],[1892,2133]],
-        cool:[[1954,2198],[1951,2214]],
+        concert:[[1988,2282],[1993,2265]],
+        clare:[[1888,2156],[1885,2141]],
+        cool:[[1949,2246],[1951,2232]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];

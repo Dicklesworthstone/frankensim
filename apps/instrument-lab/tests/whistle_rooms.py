@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 from radiation_surface import FS, digest, incident, inputs, observe
 
-NOTES = dict(zip(("F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6","C♯7"),
-                 (78,79,81,83,85,86,88,90,91,93,95,97),strict=True))
+NOTES = dict(zip(("F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6","C7","C♯7"),
+                 (78,79,81,83,85,86,88,90,91,93,95,96,97),strict=True))
 
 
 def require(ok, explanation):
@@ -80,8 +80,9 @@ def check_turns(key, pressure, notes):
             require(1820 < hz < 2220, f"{key} bar {n['bar']} turn at {at/FS:.4f}s fell to {hz:.1f} Hz")
     # A cut that opens the top hole too soon can spend 60 ms near
     # 1.2 kHz before a perfectly good B centre. Allow the pickup on A.
-    entries = [n for n in notes if n["name"] == "B6" and n["gesture"] in ("breath", "strike")]
-    require([n["bar"] for n in entries] == [19,26,27,51,58,59], "Missing upper entrance")
+    entries = [n for n in notes if n["name"] in ("B6","C7") and n["gesture"] in ("breath", "strike")]
+    require([(n["bar"],n["name"]) for n in entries] ==
+            [(19,"B6"),(26,"C7"),(27,"B6"),(51,"B6"),(58,"B6"),(59,"B6")], "Missing upper entrance")
     for n in entries:
         for step in range(6,37,5):
             at = (n["start"]+step)*128
