@@ -68,7 +68,7 @@ struct LiveControl {
     player: player::Player,
     elapsed: f64,
     filter: [Ports; 16],
-    dynamic: f64,
+    draw_speed: f64,
     vibrato: f64,
     pressure: f64,
     bearing: [f64; 4],
@@ -190,7 +190,7 @@ impl LiveControl {
             system: SpanNetwork::prepare(assembly, modes, rosin::Layer::reference())?,
             elapsed: 0.,
             filter: [[0.; 8]; 16],
-            dynamic: 0.58,
+            draw_speed: 0.13 + 0.47 * 0.58,
             vibrato: 0.64,
             pressure: 1.,
             bearing: [1.; 4],
@@ -208,7 +208,7 @@ impl LiveControl {
             let wrist = Wrist::at(self.elapsed, self.vibrato);
             // Split the player's kinetic energy between independent draws.
             let count = self.pending.count_ones();
-            let stroke = 0.13 + 0.47 * self.dynamic;
+            let stroke = self.draw_speed;
             let draw = stroke / (count.max(1) as f64).sqrt();
             if self.player.enabled {
                 self.player.step(stroke, self.pressure);
@@ -504,17 +504,27 @@ pub extern "C" fn station(distance_m: f64) -> bool {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn controls(dynamic: f64, vibrato: f64, pressure: f64) {
+    if dynamic.is_finite() {
+        draw(0.13 + 0.47 * dynamic.clamp(0., 1.), vibrato, pressure);
+    }
+}
+/// Nominal speed in m/s before the arm accelerates or reverses.
+/// At zero the player can hold the ribbon still under load.
+#[unsafe(no_mangle)]
+pub extern "C" fn draw(speed: f64, vibrato: f64, pressure: f64) -> bool {
     ENGINE.with_borrow_mut(|v| {
         if let Some(v) = v
-            && dynamic.is_finite()
+            && (0.0..=0.6).contains(&speed)
             && vibrato.is_finite()
             && pressure.is_finite()
         {
-            v.dynamic = dynamic.clamp(0., 1.);
+            v.draw_speed = speed;
             v.vibrato = vibrato.clamp(0., 1.);
             v.pressure = pressure.clamp(0.5, 1.5);
+            return true;
         }
-    });
+        false
+    })
 }
 #[unsafe(no_mangle)]
 /// Relative hand effort on one cable. In a double stop the two
@@ -595,8 +605,20 @@ mod tests {
         musician(1.);
         assert!(station(0.043) && !station(0.042));
         assert!(bearing(0, 1.25) && !bearing(1, 1.) && !bearing(0, f64::NAN));
-        controls(0.55, 0., 1.);
+        assert!(draw(0., 0., 1.));
+        assert!(!draw(0.61, 0., 1.));
         melody(0, 13., false, false);
+        for _ in 0..120 {
+            assert!(render(128));
+        }
+        assert_eq!(landed(), 1);
+        BLOCK.with_borrow(|out| {
+            // Normal engagement still excites the ribbon, whose
+            // reaction can move the compliant arm at zero command.
+            assert!(out[FRAMES + 1].abs() < 1e-6);
+            assert!(out[FRAMES + 2] > 0.);
+        });
+        controls(0.55, 0., 1.);
         for _ in 0..180 {
             assert!(render(128));
         }

@@ -269,7 +269,9 @@ end of its commanded stroke and uses up to 650 mm of the band.
 times the larger of 1 and board length divided by 328 mm. Travel has a
 62 ms time constant. Zero restores automatic travel. `bearing(index, effort)`
 scales one lane's requested load by 0.5 to 1.5 before sharing the total
-force budget. Both return false on rejected input.
+force budget. `draw(speed, vibrato, pressure)` accepts 0 to 0.60 m/s,
+including a stationary loaded ribbon. All three return false on rejected
+input. `controls` keeps the original 0.13 to 0.60 m/s dynamic range.
 
 The movable boundary has 2,048 ticks of history at 96 kHz. Shorter
 lines have their own masks. Admission checks the full transit and the
