@@ -110,6 +110,8 @@ dd{font:clamp(14px,1.1vw,18px)/1.5 var(--mono);white-space:nowrap}
 .choices{gap:12px;margin-bottom:14px;font-size:13px}
 .choices span{margin-left:auto;color:var(--cool)}
 .choices input{max-width:100px}
+.damper{display:flex;align-items:center;gap:6px}
+#travel{width:78px}
 .pianoScroll{overflow-x:auto;padding-bottom:6px}
 #keyRange{display:block;margin:0;width:100%;height:28px;cursor:ew-resize}
 .keys{height:132px;position:relative;min-width:1030px;touch-action:none;user-select:none;-webkit-user-select:none}
@@ -119,6 +121,8 @@ dd{font:clamp(14px,1.1vw,18px)/1.5 var(--mono);white-space:nowrap}
 .keys button.down{background:var(--brass);color:#181712;transform:translateY(4px)}
 .keys button.ebony.down{background:#8fc4c5}
 #keyboard p{font-size:13px;color:var(--dim);margin-top:5px}
+#keyboard .controllers{display:flex;gap:4px 18px;flex-wrap:wrap;overflow-wrap:anywhere;color:var(--cool);font-variant-numeric:tabular-nums}
+#gesture{color:var(--brass)}
 #sample{font:13px var(--mono);min-width:82px;text-align:center}
 .fine{margin-left:auto;gap:6px}
 #roll{height:106px;cursor:crosshair;touch-action:pan-y;background:#0e1518;border-radius:6px}

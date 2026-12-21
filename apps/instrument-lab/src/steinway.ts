@@ -5,6 +5,7 @@ import {initial,stage,type Stage,type Lens,type Display} from "./steinwayStage";
 import {byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
 import {handName} from "./steinwayAnatomy";
 import {livePiano} from "./steinwayLive";
+import {pianoInput} from "./steinwayMidi";
 
 const views:Record<Lens,[string,string,string,string]>={
   grand:["Grand","The concert grand","An 88-key scale","The bars show the energy in each group of strings. Play the opening, then follow the right little finger into the first G."],
@@ -48,6 +49,9 @@ function options<T extends string>(id:string,labels:Record<T,string>,keys:T[],ch
   s.replaceChildren(...keys.map(k=>new Option(labels[k],k)));s.value=choice;
 }
 const viewButtons=new Map<Lens,HTMLButtonElement>();
+const midi=pianoInput(()=>{
+  button("perform").lastChild!.textContent=" Tap for MIDI";
+});
 let recital:Recital,screen3d:Stage|undefined,display=initial(),frame:Frame|undefined;
 let pinned:Note|undefined,loading=false,live:ReturnType<typeof livePiano>|undefined;
 let version=0,request=0,scheduled=0,follow=-1,loadingIndex=-1;
@@ -160,7 +164,7 @@ function view(lens:Lens){
     recital.pause();
     byId("recital").hidden=byId("score").hidden=true;
     byId("keyboard").hidden=false;button("perform").lastChild!.textContent=" Back to Chopin";
-    live=livePiano(frame!,recital.model.meta.stations,f=>{frame=f;invalidate();});
+    live=livePiano(frame!,recital.model.meta.stations,midi,f=>{frame=f;invalidate();});
   }
   listeningControls();
   tools();invalidate();
@@ -424,7 +428,7 @@ window.addEventListener("keydown",e=>{
 window.addEventListener("resize",invalidate);
 window.addEventListener("pagehide",e=>{
   if(e.persisted){recital?.pause();if(live)view("grand");}
-  else{live?.dispose();recital?.dispose();screen3d?.dispose();}
+  else{live?.dispose();midi.dispose();recital?.dispose();screen3d?.dispose();}
 });
 options("edition",materials,(Object.keys(materials) as Edition[]).filter(k=>!!editions[k]),"grand");
 byId("comparisons").hidden=!editions.gold&&!editions.dry;

@@ -1,22 +1,27 @@
 // A visitor supplies post-escapement velocity. The real-time solver has
 // no finger or key displacement state. Illuminate held keys, never borrow
 // a recital gesture or project the small board onto the recital basis.
-import {LivePianoClient,midiVelocityToMS,type PianoSnapshot} from "./live/pianoClient";
+import {LivePianoClient,type PianoSnapshot} from "./live/pianoClient";
+import type {PianoInput} from "./steinwayMidi";
 import {output} from "./steinwayAudio";
 import {black} from "./steinwayAction";
 import {bars,byId,metrics,write} from "./steinwayPlots";
 import {clamp,keyName,type Frame} from "./steinwayTrace";
 
-export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
+export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:Frame)=>void){
   const host=byId("keyboard");
   const events=new AbortController(),{signal}=events;
   host.innerHTML=`<div class="choices">
     <label>Hammer <input aria-label="Hammer speed" id="hammer" type="range" min="0.3" max="4.5" step="0.1" value="2.6"><output id="speedMS">2.6 m/s</output></label>
-    <button id="sustain">Sustain</button><button id="soft">Una corda</button><button id="middle">Sostenuto</button>
+    <button id="silent" aria-pressed="false">Silent key</button>
+    <div class="damper"><button id="sustain">Sustain</button>
+    <input type="range" id="travel" aria-label="Sustain pedal travel" min="0" max="127" value="0"></div>
+    <button id="soft">Una corda</button><button id="middle">Sostenuto</button>
     <button id="midi">Connect MIDI</button><button id="allOff">Release all</button><span id="liveState" role="status">Starting engine…</span>
     </div><div class="keyTray"><div class="pianoScroll"><div class="keys"></div></div>
     <input id="keyRange" type="range" min="0" value="0" aria-label="Scroll the keyboard" hidden></div>
-    <p>Play A W S E D F T G Y H U J K from middle C. Z and X move an octave. Hold Space for sustain or Shift for a silent key. Swipe across the keys to glide.</p>`;
+    <p class="controllers"><span id="midiState" role="status"></span> <span id="gesture"></span></p>
+    <p>Play A W S E D F T G Y H U J K from middle C. Z and X move an octave. Hold Space for sustain or Shift for a silent key. Drag the pedal slider for half-pedalling. Swipe across the keys to glide.</p>`;
   const keyboard=host.querySelector<HTMLElement>(".keys")!;
   const scroll=keyboard.parentElement!;
   const keys=new Map<number,HTMLButtonElement>();
@@ -25,7 +30,7 @@ export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
   const codes="awsedftgyhujk";
   const pedalMap=new Map<string,[string,number]>();
   let client:LivePianoClient|undefined;
-  let access:MIDIAccess|undefined,octave=60,underruns=0,info:PianoSnapshot|undefined;
+  let octave=60,underruns=0,info:PianoSnapshot|undefined;
   const ctx=output();
   const gain=ctx.createGain();gain.gain.value=.7;gain.connect(ctx.destination);
   const frame:Frame={...base,live:new Map(),key:new Map(),hammer:new Map(),contacting:new Map(),edge:new Map(),
@@ -35,6 +40,9 @@ export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
   const error=(e:unknown)=>show(e instanceof Error?e.message:String(e));
   const speed=byId<HTMLInputElement>("hammer");
   speed.oninput=()=>write("speedMS",Number(speed.value).toFixed(1)+" m/s");
+  const quiet=byId("silent");
+  const silent=()=>quiet.getAttribute("aria-pressed")==="true";
+  quiet.onclick=()=>quiet.setAttribute("aria-pressed",String(!silent()));
   function up(id:string){
     const note=pressed.get(id);
     if(note===undefined)return;
@@ -51,28 +59,45 @@ export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
     else if(silent)client.silentKeyDown(note);
     else client.noteOn(note,v);
   }
-  function down(id:string,note:number,silent=false,v=Number(speed.value)){
+  function down(id:string,note:number,silent=false,v=Number(speed.value),repeat=false){
     if(!keys.has(note))return;
-    up(id);
+    if(pressed.get(id)!==note)up(id);
     if(ctx.state==="suspended")void ctx.resume().catch(error);
     const overlap=[...pressed.values()].includes(note);
     pressed.set(id,note);
-    if(!overlap){
+    if(!overlap||repeat&&!silent){
       strike(note,silent,v);
       keys.get(note)!.classList.add("down");
     }
   }
   const ped=["sustain","middle","soft"] as const;
+  const travel=byId<HTMLInputElement>("travel");
+  const sent=new Map<string,number>();
   function pedals(){
     for(const key of ped){
       const value=Math.max(0,...Array.from(pedalMap.values(),([k,v])=>k===key?v:0));
-      byId(key).setAttribute("aria-pressed",String(value>.01));
-      if(key==="sustain")client?.sustain(value);
-      else if(key==="middle")client?.sostenuto(value>=.5);
-      else client?.unaCorda(value>=.5);
+      byId(key).setAttribute("aria-pressed",String(key==="sustain"?value>0:value>=.5));
+      if(key==="sustain"){
+        travel.value=String(Math.round(value*127));
+        travel.setAttribute("aria-valuetext",Math.round(value*100)+"%");
+      }
+      // Only the rising edge of sostenuto catches held keys. A change
+      // to a different pedal must never capture another set of dampers.
+      const position=key==="sustain"?value:Number(value>=.5);
+      if(!client||sent.get(key)===position)continue;
+      sent.set(key,position);
+      if(key==="sustain")client.sustain(value);
+      else if(key==="middle")client.sostenuto(value>=.5);
+      else client.unaCorda(value>=.5);
     }
   }
+  travel.oninput=()=>{
+    if(Number(travel.value))pedalMap.set("sustain",["sustain",Number(travel.value)/127]);
+    else pedalMap.delete("sustain");
+    pedals();
+  };
   function off(prefix=""){
+    if(!prefix)midi.reset();
     for(const id of pressed.keys())if(id.startsWith(prefix))up(id);
     for(const key of pedalMap.keys())if(key.startsWith(prefix))pedalMap.delete(key);
     pedals();if(!prefix)client?.allNotesOff();
@@ -108,7 +133,7 @@ export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
     const b=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-key]");
     const id="p"+e.pointerId,key=Number(b?.dataset.key);
     if(pressed.get(id)===key)return;
-    up(id);if(b&&keyboard.contains(b))down(id,key,e.shiftKey);
+    up(id);if(b&&keyboard.contains(b))down(id,key,e.shiftKey||silent());
   }
   keyboard.onpointerdown=e=>{e.preventDefault();keyboard.setPointerCapture(e.pointerId);point(e);};
   keyboard.onpointermove=e=>{if(keyboard.hasPointerCapture(e.pointerId))point(e);};
@@ -122,52 +147,36 @@ export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
     if(e.altKey||e.metaKey||e.ctrlKey||byId<HTMLDialogElement>("method").open)return;
     const key=id.startsWith("Key")?codes.indexOf(id.slice(3).toLowerCase()):-1;
     const focused=e.target instanceof HTMLElement?e.target.dataset.key:undefined;
-    if(key<0&&!["Space","KeyX","KeyZ"].includes(id)&&!(focused&&id==="Enter"))return;
+    if(key<0&&!["Space","KeyX","KeyZ"].includes(id)&&!(focused&&(id==="Enter"||id==="NumpadEnter")))return;
     e.preventDefault();if(e.repeat)return;
     if(id==="Space"){pedalMap.set(id,["sustain",1]);pedals();}
-    else if(key>=0)down(id,octave+key,e.shiftKey);
-    else if(id==="Enter")down(id,Number(focused),e.shiftKey);
-    else{off();octave=clamp(octave+(id==="KeyX"?12:-12),24,96);show("A plays "+keyName(octave));}
+    else if(key>=0)down(id,octave+key,e.shiftKey||silent());
+    else if(id==="Enter"||id==="NumpadEnter")down(id,Number(focused),e.shiftKey||silent());
+    else{
+      off("Key");
+      octave=clamp(octave+(id==="KeyX"?12:-12),12,96);
+      show(octave===12?"H U J K play A0 A♯0 B0 C1":"A plays "+keyName(octave));
+    }
   }
   window.addEventListener("keydown",input,{signal});window.addEventListener("keyup",input,{signal});
   window.addEventListener("blur",()=>off(),{signal});
   document.addEventListener("visibilitychange",()=>{if(document.hidden)off();},{signal});
-  const connected=new Set<MIDIInput>();
-  function sync(){
-    for(const port of connected)if(port.state==="disconnected"||access?.inputs.get(port.id)!==port){
-      off("m:"+port.id+"/");port.onmidimessage=null;connected.delete(port);
-    }
-    access?.inputs.forEach(port=>{
-      if(connected.has(port)||port.state==="disconnected")return;
-      connected.add(port);
-      port.onmidimessage=e=>{
-        if(!e.data||e.data.length<3)return;
-        const cmd=e.data[0]!&240,num=e.data[1]!,v=e.data[2]!;
-        const prefix="m:"+port.id+"/"+(e.data[0]!&15)+"/",id=prefix+num;
-        if(cmd===144&&v)down(id,num,false,midiVelocityToMS(v));
-        else if(cmd===128||cmd===144)up(id);
-        else if(cmd===176){
-          if(num===120||num===123){off(prefix);return;}
-          const k=num===64?"sustain":num===66?"middle":num===67?"soft":undefined;
-          if(!k)return;
-          if(v)pedalMap.set(prefix+k,[k,v/127]);else pedalMap.delete(prefix+k);
-          pedals();
-        }
-      };
-    });
-    show(connected.size+" MIDI inputs");
-  }
-  const midi=byId<HTMLButtonElement>("midi");
-  midi.onclick=async()=>{
-    if(!navigator.requestMIDIAccess){show("Web MIDI unavailable in this browser");return;}
-    if(access){sync();return;}
-    midi.disabled=true;
-    try{
-      const m=await navigator.requestMIDIAccess({sysex:false});
-      if(signal.aborted)return;
-      access=m;m.onstatechange=sync;sync();
-    }catch(e){error(e);}finally{midi.disabled=false;}
-  };
+  const connect=byId<HTMLButtonElement>("midi");
+  connect.hidden=!midi.available;
+  connect.onclick=midi.toggle;
+  midi.bind({
+    press:(id,note,silent,v)=>down(id,note,silent,v,true),
+    release:up,off,
+    pedal(id,key,value){
+      if(value)pedalMap.set(id,[key,value]);else pedalMap.delete(id);
+      pedals();
+    },
+    state(message,active){
+      connect.textContent=active?"Disconnect MIDI":"Connect MIDI";
+      write("midiState",message);write("gesture","");
+    },
+    monitor:message=>write("gesture",message)
+  });
   function receive(s:PianoSnapshot){
     info=s;
     frame.sample=s.renderedFrames;
@@ -196,9 +205,7 @@ export function livePiano(base:Frame,stations:number,update:(f:Frame)=>void){
     waiting.clear();show("Ready · "+c.info.boardCoordinates+" board coordinates");
   }).catch(error);
   function dispose(){
-    events.abort();bounds.disconnect();off();
-    if(access)access.onstatechange=null;
-    for(const port of connected)port.onmidimessage=null;
+    events.abort();bounds.disconnect();off();midi.bind();
     client?.dispose();gain.disconnect();host.replaceChildren();
   }
   return {dispose,draw};
