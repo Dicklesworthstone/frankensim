@@ -14,6 +14,7 @@ at every frequency. Each impedance rho s / (lambda + s/c) is positive real.
 import numpy as np
 from scipy import linalg, signal, sparse, special
 from enclosed_fluid import AIR
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
 
@@ -188,6 +189,14 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None, observation=None, *
 
 
 class Exterior:
+    @classmethod
+    def from_interior(cls, xyz, normals, interior, speed, clearance):
+        """Retain only interior poles clear of every boundary sample."""
+        if not np.isfinite(clearance) or clearance <= 0:
+            raise ValueError("A positive interior clearance is required")
+        poles = interior[cKDTree(xyz).query(interior)[0] > clearance]
+        return cls(xyz, normals, poles, speed)
+
     def __init__(self, xyz, normals, poles, speed):
         area = np.linalg.norm(normals, axis=1)
         if not (speed > 0 and len(poles) and np.all(area > 0)):
@@ -224,6 +233,26 @@ class Exterior:
         h = self.values[:, None]
         field = (self.trace.T @ flux)*np.sqrt(density*h)/(h+1j*omega/self.speed)
         return (field.conj().T @ field).real
+
+    def coupled_inertia(self, omega, flux, density, skin, *, reference=None):
+        """Add wall and wall–vent inertia, excluding the prepaid vent end.
+
+        Boundary rows starting at skin contain the opening flows. Subtract
+        only their self term from the full potential energy. Supplying an
+        initial mass matrix assembles directly into that reference. Without
+        it the result is a correction, which need not be positive by itself.
+        """
+        if not (0 <= skin <= len(flux) and flux.shape == (len(self.trace), len(omega))
+                and np.isfinite(density) and density > 0):
+            raise ValueError("Invalid exterior mass projection")
+        total = self.mass_form(omega, flux, density)
+        if reference is not None:
+            if reference.shape != total.shape:
+                raise ValueError("Unaligned reference mass")
+            total = reference+total
+        vents = flux.copy()
+        vents[:skin] = 0
+        return total-self.mass_form(omega, vents, density)
 
     def far_field(self, omega, projection, direction, coupling, delays, step):
         """Double layer in the exp(+i omega t) convention, common delay removed by caller."""

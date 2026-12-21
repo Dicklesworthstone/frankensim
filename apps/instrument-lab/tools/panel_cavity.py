@@ -9,7 +9,6 @@ from typing import NamedTuple
 
 import numpy as np
 from scipy.linalg import block_diag, eigh
-from scipy.spatial import cKDTree
 
 from enclosed_fluid import AIR, Fluid, bore_loss, compression_form, standing_waves, wall_forms, wall_loss
 from radiating_surface import Exterior, half_space_inertance, patches, radiation_loss
@@ -75,8 +74,8 @@ def boundary(panels, floor, opening, radius, poles, *, clearance, cutoff,
     omega,psi=standing_waves(q[:,axes],volume,xyz[:,axes],matched=True,limit=cutoff,fluid=fluid)
     forms=wall_forms(xyz,np.vstack(walls),np.vstack([np.ones(len(xyz)),psi]))
     inside=half_space_inertance(hole[:,:2],shares,fluid.density,cutoff)
-    poles=poles[cKDTree(xyz).query(poles)[0]>clearance]
-    return Boundary(xyz,Exterior(xyz,areas,poles,fluid.speed),omega,psi,forms,shares,inside,radius,fluid)
+    surface=Exterior.from_interior(xyz,areas,poles,fluid.speed,clearance)
+    return Boundary(xyz,surface,omega,psi,forms,shares,inside,radius,fluid)
 
 
 def reduce_cavity(skins, cavity, *, volume, depth, origin, receivers, rate,
@@ -124,10 +123,8 @@ def reduce_cavity(skins, cavity, *, volume, depth, origin, receivers, rate,
     keep=np.r_[np.arange(low_modes),np.sort(candidates[order[len(order)-count:]])]
     turn=turn[:,keep]
     flow=flux@turn[:len(v)]
-    plug=flow.copy()
-    plug[:skin]=0
     w=np.sqrt(eig[keep])
-    inertia=np.eye(len(w))+surface.mass_form(w,flow,rho)-surface.mass_form(w,plug,rho)
+    inertia=surface.coupled_inertia(w,flow,rho,skin,reference=np.eye(len(w)))
     values,rotation=eigh(np.diag(w*w),inertia)
     turn=turn@rotation
     wall=turn[:len(v)]
