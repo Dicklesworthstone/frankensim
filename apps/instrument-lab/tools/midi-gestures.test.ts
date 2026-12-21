@@ -95,6 +95,18 @@ test("an MPE configuration message sets the zones and resets their bend ranges",
   assert.equal(midi.bendRange(1), MASTER_BEND_SEMITONES);
 });
 
+test("a held wheel follows its latest key, new sensitivity and zone on the same event", () => {
+  const { send, take } = play();
+  send([0x91, 60, 85], [0x91, 64, 85], [0x91, 60, 90], [0xe1, 0, 96]);
+  assert.deepEqual(take().at(-1), { kind: "bend", channel: 1, note: 60, semitones: 24 });
+  send([0xb1, 101, 0], [0xb1, 100, 0], [0xb1, 6, 12]);
+  assert.deepEqual(take(), [{ kind: "bend", channel: 1, note: 60, semitones: 6 }]);
+  send([0xb0, 101, 0], [0xb0, 100, 6], [0xb0, 6, 0]);
+  assert.deepEqual(take(), [{ kind: "bend", channel: 1, note: null, semitones: 1 }]);
+  send([0xb0, 6, 7]);
+  assert.deepEqual(take(), [{ kind: "bend", channel: 1, note: 60, semitones: 24 }]);
+});
+
 test("14-bit controllers: the partner refines the value, and a new MSB resets it", () => {
   const { send, take } = play();
   send([0xb0, 2, 64]);

@@ -78,17 +78,25 @@ export class MidiGestures {
     return this.channels[channel]!.bendRange;
   }
 
+  private scope(channel: number, state: Channel): number | null {
+    if (!this.isMember(channel)) return null;
+    let last: number | null = null;
+    for (const note of state.notes) last = note;
+    return last;
+  }
+
+  private wheel(channel: number, state: Channel, timeStamp: number): void {
+    this.emit({ kind: "bend", channel, note: this.scope(channel, state),
+      semitones: state.bend / 8192 * state.bendRange }, timeStamp);
+  }
+
   accept(message: MidiExpressionMessage, timeStamp = 0): void {
     const state = this.channels[message.channel];
     if (!state) return;
-    const scope = (): number | null => {
-      if (!this.isMember(message.channel)) return null;
-      let last: number | null = null;
-      for (const note of state.notes) last = note;
-      return last;
-    };
     switch (message.kind) {
       case "noteon":
+        // Retriggering a held key makes it the newest on this member.
+        state.notes.delete(message.key);
         state.notes.add(message.key);
         this.emit({ kind: "press", channel: message.channel, note: message.key, velocity: message.velocity / 127 }, timeStamp);
         return;
@@ -98,16 +106,16 @@ export class MidiGestures {
         return;
       case "pitchbend":
         state.bend = message.value;
-        this.emit({ kind: "bend", channel: message.channel, note: scope(), semitones: message.value / 8192 * state.bendRange }, timeStamp);
+        this.wheel(message.channel, state, timeStamp);
         return;
       case "channelpressure":
-        this.emit({ kind: "pressure", channel: message.channel, note: scope(), value: message.value / 127 }, timeStamp);
+        this.emit({ kind: "pressure", channel: message.channel, note: this.scope(message.channel, state), value: message.value / 127 }, timeStamp);
         return;
       case "polypressure":
         this.emit({ kind: "pressure", channel: message.channel, note: message.key, value: message.value / 127 }, timeStamp);
         return;
       case "cc":
-        this.controller(message.channel, state, message.controller, message.value, scope(), timeStamp);
+        this.controller(message.channel, state, message.controller, message.value, this.scope(message.channel, state), timeStamp);
         return;
     }
   }
@@ -167,9 +175,7 @@ export class MidiGestures {
     const semitones = state.msb[6]!, cents = state.lsb[6]!;
     if (state.rpn === 0) {
       state.bendRange = semitones + cents / 100;
-      if (state.bend !== 0) {
-        this.emit({ kind: "bend", channel, note: null, semitones: state.bend / 8192 * state.bendRange }, timeStamp);
-      }
+      if (state.bend !== 0) this.wheel(channel, state, timeStamp);
     } else if (state.rpn === 6 && (channel === 0 || channel === 15)) {
       // MPE configuration: the number of member channels of the zone this master channel leads.
       const members = Math.min(semitones, 15);
@@ -182,6 +188,11 @@ export class MidiGestures {
       // The specification resets every channel of the zones to the default bend ranges.
       this.channels.forEach((other, index) => {
         other.bendRange = this.isMember(index) ? MEMBER_BEND_SEMITONES : MASTER_BEND_SEMITONES;
+      });
+      // A wheel held off centre can change both range and scope without
+      // sending another pitch packet. Publish after all ranges are ready.
+      this.channels.forEach((other, index) => {
+        if (other.bend !== 0) this.wheel(index, other, timeStamp);
       });
     }
   }
