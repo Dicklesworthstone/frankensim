@@ -908,14 +908,19 @@ impl StringState {
         self.bearing * (reflection - self.damping)
     }
 
-    pub fn contact_ports(&mut self, head: usize, engaged: f64) -> [Contact; 2] {
+    pub fn contact_ports(&mut self, head: usize, engaged: f64, free: bool) -> [Contact; 2] {
         self.ratio += self.sweep;
         let segment = self.ratio - self.beta - self.offset;
         let delay = segment * self.period - self.planes[0].finger.delay();
         // A steady load on the real ribbon must come to rest against
         // the nut or fingerboard. As in Concert, only the sliding plane
         // sees pad loss. Independent retains the free follower model.
-        let support = if self.pad_open.is_some() {
+        // Perfect normal reflection retains the static reaction to a
+        // sustained load. Once both contacts have lifted, it also traps
+        // an offset and ringing in that plane. Use the same dissipative
+        // end for both polarizations of the unloaded cable.
+        let unloaded = free && self.pressure == 0. && self.pad_open == Some(true);
+        let support = if self.pad_open.is_some() && !unloaded {
             self.bearing
         } else {
             self.reflection()

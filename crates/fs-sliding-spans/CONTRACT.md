@@ -257,7 +257,7 @@ The worklet copies only the mechanical part into Wasm, checks `capacity()`
 in bytes and calls `init(cardBytes)` for the reference film. A coated
 substrate can instead supply `init_coated(cardBytes, effusivity)` in
 W √s/(m² K). This changes the stationary side of the same finite-memory
-friction law. Cooling over a lift and the two-second reset use that same
+friction law. Cooling over a lift and the idle reset use that same
 layer. The first eight doubles specify count,
 board travel, spacing, slope, pivot arm, volume, density and maximum load.
 The next ten give band length, full width, strip mass, material density,
@@ -276,9 +276,17 @@ rosin temperature rise (K) and final sideways force (N). The last four
 carry normal forces. Their first two probe slots give the mean normal
 reactions (N) on the bridge and fingerboard sides of the ribbon for
 that string over the rendered frames, counting lift-off as zero.
-After two seconds of
-unbowed decay the solver clears its histories and sleeps. The convolvers
-finish their remaining tails. The display can drop packets independently.
+The default host clears histories after two seconds of unbowed decay.
+For a longer free release, call `ring_down(frames)` while idle with a
+budget of 96,000 to 576,000 frames at 48 kHz. Zero restores the default.
+With this option, after all notes lift, a string with zero hand pressure
+and a free stop uses its open return coefficient in both transverse planes.
+The rigid normal reflection needed to support a sustained static force
+otherwise retains a force offset even after the player has left. Reapplying
+a load restores the supporting boundary. No taper is applied to any output.
+The caller runs the solver to the admitted frame and lets the convolvers
+finish their tails. The cutoff is a finite budget, not proof of silence
+for every assembly. G0 checks admission and a partial final block.
 
 Standalone hosts start in Independent. Call `musician(1)` before the
 first note to enable the player. Change effort while playing or pass

@@ -74,6 +74,7 @@ struct LiveControl {
     bearing: [f64; 4],
     active: bool,
     tail: usize,
+    ring_frames: Option<usize>,
     pending: u8,
 }
 impl SpanNetwork {
@@ -149,7 +150,7 @@ impl SpanNetwork {
             s.drive(position_m, speed_m_s, load).ok_or(Invalid::Drive)?;
             s.reactions = [0.; 2];
         }
-        let (force_n, velocity_m_s) = self.solve(Some([1.; 4])).ok_or(Invalid::Singular)?;
+        let (force_n, velocity_m_s) = self.solve(Some([1.; 4]), false).ok_or(Invalid::Singular)?;
         let mut result = Response {
             force_n,
             velocity_m_s,
@@ -196,6 +197,7 @@ impl LiveControl {
             bearing: [1.; 4],
             active: false,
             tail: 0,
+            ring_frames: None,
             pending: 0,
         })
     }
@@ -251,7 +253,8 @@ impl LiveControl {
             .player
             .enabled
             .then(|| self.player.gesture.map(|g| g.load));
-        let Some((loads, _)) = self.system.solve(engagement) else {
+        let free = self.pending == 0 && self.ring_frames.is_some();
+        let Some((loads, _)) = self.system.solve(engagement, free) else {
             return false;
         };
         self.filter[step & 15] = loads;
@@ -265,7 +268,7 @@ impl LiveControl {
 }
 
 impl SpanNetwork {
-    fn solve(&mut self, engagement: Option<[f64; 4]>) -> Option<(Ports, Ports)> {
+    fn solve(&mut self, engagement: Option<[f64; 4]>, free: bool) -> Option<(Ports, Ports)> {
         let head = self.step & (string::HISTORY - 1);
         if !self.pivot.step(&mut self.strings, head) {
             return None;
@@ -280,7 +283,7 @@ impl SpanNetwork {
         // tangential tractions. Independent followers use local drives.
         let ports: [_; 4] = std::array::from_fn(|i| {
             self.strings.get_mut(i).map_or([OPEN; 2], |s| {
-                s.contact_ports(head, engagement.map_or(0., |e| e[i]))
+                s.contact_ports(head, engagement.map_or(0., |e| e[i]), free)
             })
         });
         let reactions: [_; 2] = if engagement.is_some() {
@@ -617,9 +620,25 @@ fn change(i: usize, stop: f64, weight: f64, slide: bool, stroke: Stroke) {
             } else {
                 v.pending &= !(1 << i);
             }
-            v.tail = 96000;
+            v.tail = v.ring_frames.unwrap_or(96000);
         }
     });
+}
+/// Resolve free vibration in both planes after the player lifts. Supply
+/// the release budget in 48 kHz frames while idle. Zero restores the
+/// original two-second, rigid-normal termination for reference replays.
+#[unsafe(no_mangle)]
+pub extern "C" fn ring_down(frames: usize) -> bool {
+    if frames != 0 && !(96000..=12 * 48000).contains(&frames) {
+        return false;
+    }
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        v.ring_frames = (frames > 0).then_some(frames);
+        true
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn render(n: usize) -> bool {
@@ -650,6 +669,8 @@ mod tests {
         assert!(!init_coated(bytes, f64::NAN));
         assert!(!init_coated(bytes, -1.));
         assert!(init_coated(bytes, 1700.));
+        assert!(!ring_down(1) && !ring_down(12 * 48000 + 1));
+        assert!(ring_down(12 * 48000) && ring_down(0));
         assert!(!station(0.059));
         musician(1.);
         assert_eq!(articulation(2), 1152);
@@ -665,6 +686,7 @@ mod tests {
         assert!(draw(0., 0., 1.));
         assert!(!draw(0.61, 0., 1.));
         melody(0, 13., false, false);
+        assert!(!ring_down(96000), "cannot change decay during a draw");
         for _ in 0..120 {
             assert!(render(128));
         }
@@ -693,6 +715,26 @@ mod tests {
         assert!(render(83));
         BLOCK.with_borrow(|out| assert!(out.iter().all(|x| *x == 0.)));
         ENGINE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().player.station_m, Some(0.043)));
+        // G0. A free release runs to the admitted frame, including when
+        // its last frame is in the middle of the host's next request.
+        assert!(ring_down(96001));
+        melody(0, 0., false, false);
+        for _ in 0..120 {
+            assert!(render(128));
+        }
+        note(0, 0., 0., false);
+        for _ in 0..750 {
+            assert!(render(128));
+        }
+        assert!(!ring_down(0));
+        assert!(render(83));
+        BLOCK.with_borrow(|out| {
+            assert!(
+                out.chunks_exact(CHANNEL)
+                    .all(|p| p[1..].iter().all(|x| *x == 0.))
+            );
+        });
+        assert!(ring_down(0));
         // G3. A stopped stroke releases the hair at the end of a
         // measured draw. Reducing speed prolongs contact. The finger
         // remains down until the separate release command.
