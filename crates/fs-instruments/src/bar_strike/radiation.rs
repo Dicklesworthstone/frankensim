@@ -165,7 +165,8 @@ pub fn modal_transfers(
         modes.iter().map(|_| Mutex::new(None)).collect();
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .min(16);
+        .min(super::MAX_WORKERS)
+        .min(modes.len());
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
@@ -266,7 +267,8 @@ pub fn mouth_fields(
         isolated.iter().map(|_| Mutex::new(None)).collect();
     let threads = std::thread::available_parallelism()
         .map_or(4, std::num::NonZero::get)
-        .min(16);
+        .min(super::MAX_WORKERS)
+        .min(isolated.len());
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {

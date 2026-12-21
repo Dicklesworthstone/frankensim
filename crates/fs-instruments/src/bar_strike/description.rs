@@ -536,6 +536,15 @@ mod tests {
                 assert_eq!(card.band_hz.to_bits(), ref_card.band_hz.to_bits());
                 assert_eq!(card.tube, ref_card.tube);
                 assert_eq!(card.resonator, ref_card.resonator);
+                // Admit the actual load data too. Lowering preserves paths
+                // verbatim even if a property uses an incompatible unit.
+                let mass = std::fs::read_to_string(&card.mallet_properties_path).unwrap();
+                crate::bar_strike::render::scalar(&mass, "mallet_equivalent_mass")
+                    .unwrap_or_else(|e| panic!("{family}/{cfg}: {e}"));
+                if let Some(path) = card.loss_path {
+                    crate::bar_strike::render::Loss::read(&std::fs::read_to_string(path).unwrap())
+                        .unwrap_or_else(|e| panic!("{family}/{cfg}: {e}"));
+                }
                 total += 1;
             }
         }

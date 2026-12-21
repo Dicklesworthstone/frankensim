@@ -286,7 +286,8 @@ pub fn band(
         all.iter().map(|_| Mutex::new(None)).collect();
     let threads = std::thread::available_parallelism()
         .map_or(4, std::num::NonZero::get)
-        .min(16);
+        .min(super::MAX_WORKERS)
+        .min(all.len());
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {

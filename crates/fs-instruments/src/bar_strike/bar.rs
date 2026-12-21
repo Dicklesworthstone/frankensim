@@ -172,9 +172,6 @@ pub(crate) fn slice_options(card: &Card) -> SliceOptions {
     o
 }
 
-/// Windows that may factor at once under the plan's budget.
-const MAX_WINDOWS_AT_WORK: usize = 13;
-
 /// Every elastic mode of the free body from 20 Hz to the card's band, in ordered parallel windows.
 ///
 /// A window edge that falls within the certificate's half-width of an eigenvalue leaves that window
@@ -251,8 +248,8 @@ pub(crate) fn refusal(card: &Card, n: usize, e: &ModalError) -> String {
 }
 
 /// `n` equal windows from 20 Hz to the card's band. Each window at work may hold its factor cap against the
-/// plan's budget: 1 GiB against 16 GiB, so 13 run at once and a longer plan queues the rest (at 13 windows or
-/// fewer this is `n`, as it always was). A card whose rows raise the factor cap raises the budget with it, or
+/// plan's budget. At most eight run at once and a longer plan queues the rest.
+/// A card whose rows raise the factor cap raises the budget with it, or
 /// the plan is refused (`MemoryBudget`) before any window's Lanczos runs.
 pub(crate) fn window_plan(card: &Card, n: usize) -> WindowPlan {
     let edges: Vec<f64> = (0..=n)
@@ -263,7 +260,7 @@ pub(crate) fn window_plan(card: &Card, n: usize) -> WindowPlan {
             .windows(2)
             .map(|w| ((TAU * w[0]).powi(2), (TAU * w[1]).powi(2)))
             .collect(),
-        threads: n.min(MAX_WINDOWS_AT_WORK),
+        threads: n.min(super::MAX_WORKERS),
         maximum_windows: n,
         maximum_bytes: card.window_budget_bytes,
         maximum_relative_halfwidth: card.maximum_relative_halfwidth,

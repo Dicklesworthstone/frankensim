@@ -372,7 +372,8 @@ fn window_cap_rows_are_optional_bounded_and_change_only_the_caps() {
         (plan.maximum_bytes, plan.threads, plan.maximum_windows),
         (16 << 30, 8, 8)
     );
-    assert_eq!(bar::window_plan(&card, 20).threads, 13);
+    let queued = bar::window_plan(&card, 20);
+    assert_eq!((queued.threads, queued.windows.len()), (8, 20));
     let text = card.text.clone();
     let with = |rows: &str| format!("{text}\n{rows}\n");
     let raised = Card::parse(
@@ -423,6 +424,16 @@ fn loss_factor_row_is_optional_and_alone_decays_each_mode_at_pi_eta_f() {
     )
     .expect("the shipped fit3 law");
     let law = Loss::read(&fit).expect("the fit3 law reads");
+    // G0. The DC94 and CD97 packs both name eta, with different dimensions.
+    // A viscosity in Pa s cannot replace a stiffness-proportional time.
+    for bad in [
+        fit.replace("\ts\tconstant", "\tPa*s\tconstant"),
+        fit.replace("\t1/s\tconstant", "\ts\tconstant"),
+        fit.replace("fluid_damping_gamma_b\t", "fluid_damping_gamma_b\t-"),
+        format!("{fit}\n{fit}"),
+    ] {
+        assert!(Loss::read(&bad).is_err(), "ambiguous or invalid damping");
+    }
     let a0 = render::scalar(&fit, "fluid_damping_gamma_b").expect("gamma_B") / 2.0;
     let a2 = 2.0 * pi * pi * render::scalar(&fit, "viscoelastic_constant_eta").expect("eta");
     for f in [92.4986, 220.0, 523.2511, 1244.508, 4978.0, 9827.5] {
@@ -1444,14 +1455,21 @@ fn each_bar_mode_exchanges_with_its_nearest_tube_mode_alone() {
             .collect();
     }
     let rows: Vec<(f64, f64)> = bar_hz.iter().copied().zip(bar_a).collect();
-    let refused = tube::TubeBody::new(96_000, &plain_modes(&rows), rows.len(), &full, 0.0, 0.0);
+    let refused = tube::TubeBody::new(96_000, &plain_modes(&rows), rows.len(), &full, None);
     assert!(
         refused
             .err()
             .expect("every pair kept refuses")
             .contains("resistance")
     );
-    assert!(tube::TubeBody::new(96_000, &plain_modes(&rows), rows.len(), &kept, 0.0, 0.0).is_ok());
+    assert!(tube::TubeBody::new(96_000, &plain_modes(&rows), rows.len(), &kept, None).is_ok());
+    // Losing the last field must never silently remove its mode. A malformed
+    // caller-supplied network must also refuse before indexing its rows.
+    assert!(tube::Network::new(&g, &t, &modes, &fields[..fields.len() - 1], &omega).is_err());
+    assert!(tube::TubeBody::new(96_000, &plain_modes(&rows), rows.len() + 1, &kept, None).is_err());
+    let mut ragged = kept.clone();
+    ragged.inertance[0].pop();
+    assert!(tube::TubeBody::new(96_000, &plain_modes(&rows), rows.len(), &ragged, None).is_err());
     let short = [bar::TAU * 220.0];
     assert!(
         tube::Network::new(&g, &t, &modes, &fields, &short)
@@ -1470,15 +1488,8 @@ fn tube_mode_rings_at_its_law_once_the_kick_is_over() {
         inertance: vec![vec![1e-3]],
     };
     let rate = 96_000_u32;
-    let mut body = tube::TubeBody::new(
-        rate,
-        &plain_modes(&[(5000.0, 2000.0)]),
-        1,
-        &network,
-        0.0,
-        0.0,
-    )
-    .expect("body");
+    let mut body = tube::TubeBody::new(rate, &plain_modes(&[(5000.0, 2000.0)]), 1, &network, None)
+        .expect("body");
     let mut v = Vec::new();
     for n in 0..rate {
         let force = if n < 8 { 1.0 } else { 0.0 };
@@ -1520,8 +1531,7 @@ fn coupled_energy_balances() {
         &plain_modes(&[(220.0, 8.0), (880.0, 30.0)]),
         2,
         &network,
-        0.0,
-        0.0,
+        None,
     )
     .expect("body");
     let shape = [2.5, -1.1];
@@ -1569,7 +1579,7 @@ fn tuned_pair_beats_at_the_inertance_split() {
     };
     let rate = 96_000_u32;
     let mut body =
-        tube::TubeBody::new(rate, &plain_modes(&[(f, 0.5)]), 1, &network, 0.0, 0.0).expect("body");
+        tube::TubeBody::new(rate, &plain_modes(&[(f, 0.5)]), 1, &network, None).expect("body");
     let n = (0.6 * f64::from(rate)) as usize;
     let (mut bar_v, mut tube_v) = (Vec::with_capacity(n), Vec::with_capacity(n));
     for i in 0..n {

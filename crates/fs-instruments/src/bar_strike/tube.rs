@@ -34,7 +34,10 @@
 use crate::bar_strike::bar::TAU;
 use crate::bar_strike::card::{Card, Tube};
 use crate::bar_strike::render::{Body, strike_budget};
-use fs_couple::modal_acoustic_time::broadband::BroadbandModalObserver;
+use fs_aeroac::room::aperture::{RadiationSpace, VolumeReceiver};
+use fs_couple::modal_acoustic_time::broadband::{
+    BroadbandModalObserver, MAX_MODAL_OBSERVER_DELAY_SAMPLES,
+};
 use fs_couple::modal_acoustic_time::{
     ModalAcousticMode, ModalAcousticTimeModel, ModalAcousticWorkspace,
 };
@@ -45,6 +48,8 @@ use fs_duct::closed_open::{self as duct_column, ClosedOpenColumn};
 use fs_material::gas::GasState;
 use fs_math::c64::C64;
 use fs_math::det;
+use fs_modal::time::linear_step::HeldMode;
+use fs_phs::mechanical::{LinearLoad, MutualLoad, PortMotion};
 
 fn column_of(tube: &Tube) -> Result<ClosedOpenColumn, String> {
     ClosedOpenColumn::new(
@@ -115,81 +120,35 @@ pub struct MouthField {
     pub reflection: C64,
 }
 
-/// One closed-open tube mode as a mass-normalized oscillator with its exact held-force step.
-#[derive(Clone, Copy, Debug)]
-struct Oscillator {
+/// Project a mass-normalized coordinate onto the physical volume at the mouth.
+struct MouthMode {
+    motion: HeldMode,
+    #[cfg(test)]
     omega: f64,
     decay: f64,
     /// 1 / sqrt(acoustic mass including the bar's reflection).
     inverse_root_mass: f64,
-    displacement: f64,
-    velocity: f64,
-    held: f64,
-    keep_q: f64,
-    keep_v: f64,
-    swap_q: f64,
-    swap_v: f64,
 }
 
-impl Oscillator {
-    fn new(omega: f64, decay: f64, inverse_root_mass: f64, h: f64) -> Result<Oscillator, String> {
+impl MouthMode {
+    fn new(omega: f64, decay: f64, inverse_root_mass: f64, h: f64) -> Result<Self, String> {
         if !(decay > 0.0 && decay < omega) {
             return Err(format!(
                 "tube mode at {:.2} Hz has decay {decay:.3} /s: it needs positive and underdamped",
                 omega / TAU
             ));
         }
-        let wd = (omega * omega - decay * decay).sqrt();
-        let e = det::exp(-decay * h);
-        let (s, c) = (det::sin(wd * h), det::cos(wd * h));
-        Ok(Oscillator {
+        if !(inverse_root_mass.is_finite() && inverse_root_mass > 0.) {
+            return Err("invalid mouth volume projection".into());
+        }
+        Ok(Self {
+            motion: HeldMode::new(omega, 2. * decay, h).ok_or("invalid tube mode or step")?,
+            #[cfg(test)]
             omega,
             decay,
             inverse_root_mass,
-            displacement: 0.0,
-            velocity: 0.0,
-            held: 0.0,
-            keep_q: e * (c + decay / wd * s),
-            keep_v: e * s / wd,
-            swap_q: -e * omega * omega * s / wd,
-            swap_v: e * (c - decay / wd * s),
         })
     }
-
-    fn acceleration(&self) -> f64 {
-        self.held - 2.0 * self.decay * self.velocity - self.omega * self.omega * self.displacement
-    }
-
-    fn step(&mut self, force: f64) {
-        let rest = force / (self.omega * self.omega);
-        let q = self.displacement - rest;
-        let v = self.velocity;
-        self.displacement = rest + self.keep_q * q + self.keep_v * v;
-        self.velocity = self.swap_q * q + self.swap_v * v;
-        self.held = force;
-    }
-}
-
-/// True when the symmetric matrix `m` (row-major, n by n) is positive definite.
-fn positive_definite(m: &[f64], n: usize) -> bool {
-    let mut l = m.to_vec();
-    for i in 0..n {
-        for j in 0..=i {
-            let mut sum = l[i * n + j];
-            for k in 0..j {
-                sum -= l[i * n + k] * l[j * n + k];
-            }
-            if i == j {
-                if !(sum > 0.0) {
-                    return false;
-                }
-                l[i * n + i] = sum.sqrt();
-            } else {
-                l[i * n + j] = sum / l[j * n + j];
-            }
-        }
-    }
-    true
 }
 
 /// What a card's tube becomes: the tube modes with the bar's reflection in them and the coupling to each bar mode.
@@ -213,6 +172,13 @@ impl Network {
         fields: &[MouthField],
         bar_omega: &[f64],
     ) -> Result<Network, String> {
+        let column = column_of(tube)?;
+        if modes.len() != tube.modes || fields.len() != modes.len() {
+            return Err("the tube, isolated modes and mouth fields disagree on mode count".into());
+        }
+        if !bar_omega.iter().all(|&w| w.is_finite() && w > 0.) {
+            return Err("invalid elastic mode frequency".into());
+        }
         let mut out = Network {
             tube: Vec::with_capacity(modes.len()),
             resistance: Vec::with_capacity(modes.len()),
@@ -220,10 +186,18 @@ impl Network {
         };
         for (mode, field) in modes.iter().zip(fields) {
             let w0 = mode.omega_rad_s;
-            let mass0 = acoustic_mass(gas, tube, mode);
+            let mass0 = duct_column::acoustic_mass(gas, &column, mode);
+            if !(w0.is_finite() && w0 > 0. && mass0.is_finite() && mass0 > 0.)
+                || field
+                    .per_bar_mode
+                    .iter()
+                    .any(|z| !z.re.is_finite() || !z.im.is_finite())
+            {
+                return Err("invalid isolated mode or nonfinite mouth transfer".into());
+            }
             // exp(-iwt): i dU/dt-free reactance X in p = R U + X dU/dt is -Im(Z)/w.
             let mass = mass0 - field.reflection.im / w0;
-            if !(mass > 0.0) {
+            if !(mass.is_finite() && mass > 0.0) {
                 return Err("the bar's reflection leaves a tube mode no mass".into());
             }
             let w = w0 * (mass0 / mass).sqrt();
@@ -231,6 +205,9 @@ impl Network {
                 + field.reflection.re)
                 / (2.0 * mass);
             let root = mass.sqrt();
+            if !(w.is_finite() && w > 0. && decay.is_finite()) {
+                return Err("unrepresentable loaded tube mode".into());
+            }
             out.tube.push([w, decay, 1.0 / root]);
             out.resistance
                 .push(field.per_bar_mode.iter().map(|g| g.re / root).collect());
@@ -284,21 +261,18 @@ impl Network {
 pub struct TubeBody {
     body: ModalAcousticTimeModel,
     workspace: ModalAcousticWorkspace,
-    tube: Vec<Oscillator>,
-    resistance: Vec<Vec<f64>>,
-    inertance: Vec<Vec<f64>>,
+    tube: Vec<MouthMode>,
+    load: MutualLoad,
     bar_omega: Vec<f64>,
     bar_decay: Vec<f64>,
     bar_held: Vec<f64>,
     total: Vec<f64>,
     tube_force: Vec<f64>,
-    bar_acceleration: Vec<f64>,
-    tube_acceleration: Vec<f64>,
+    bar_motion: Vec<PortMotion>,
+    tube_motion: Vec<PortMotion>,
     bar_pressure: f64,
-    /// rho / (4 pi r): pressure of a free compact source per unit volume acceleration.
-    monopole: f64,
-    delay_samples: f64,
-    history: Vec<f64>,
+    /// Absent in mechanical tests that have no pressure observation.
+    receiver: Option<VolumeReceiver>,
     /// The broadband observer, when the card names one: it hears the bar in place of the narrow-band law.
     observer: Option<BroadbandModalObserver>,
     /// The observer's pressure after the substeps just taken [Pa].
@@ -315,9 +289,11 @@ impl TubeBody {
         bar: &[ModalAcousticMode],
         elastic: usize,
         network: &Network,
-        monopole: f64,
-        delay_samples: f64,
+        receiver: Option<VolumeReceiver>,
     ) -> Result<TubeBody, String> {
+        if elastic > bar.len() {
+            return Err("elastic mode count exceeds the bar mode count".into());
+        }
         let h = 1.0 / f64::from(rate_hz);
         let body = ModalAcousticTimeModel::try_new_with_free_coordinates(
             rate_hz,
@@ -334,56 +310,40 @@ impl TubeBody {
             .iter()
             .map(|m| m.damping_ratio * m.angular_frequency_rad_s)
             .collect();
-        let tube: Vec<Oscillator> = network
+        let tube: Vec<MouthMode> = network
             .tube
             .iter()
-            .map(|t| Oscillator::new(t[0], t[1], t[2], h))
+            .map(|t| MouthMode::new(t[0], t[1], t[2], h))
             .collect::<Result<_, _>>()?;
         let (t, n) = (tube.len(), elastic);
-        let size = t + n;
-        let mut mass = vec![0.0; size * size];
-        let mut damping = vec![0.0; size * size];
-        for i in 0..size {
-            mass[i * size + i] = 1.0;
-        }
-        for (k, a) in bar_decay.iter().enumerate() {
-            damping[k * size + k] = 2.0 * a;
-        }
-        for (m, o) in tube.iter().enumerate() {
-            damping[(n + m) * size + n + m] = 2.0 * o.decay;
-            for k in 0..n {
-                let (i, j) = (n + m, k);
-                mass[i * size + j] = network.inertance[m][k];
-                mass[j * size + i] = network.inertance[m][k];
-                damping[i * size + j] = network.resistance[m][k];
-                damping[j * size + i] = network.resistance[m][k];
-            }
-        }
-        if !positive_definite(&mass, size) {
-            return Err("tube coupling refused: the mutual inertance isn't passive".into());
-        }
-        if !positive_definite(&damping, size) {
-            return Err(
-                "tube coupling refused: the mutual resistance isn't passive at this loss".into(),
-            );
-        }
+        let diagonal = |decay: f64| LinearLoad {
+            inertance: 1.,
+            resistance: 2. * decay,
+        };
+        let load = MutualLoad::prepare(
+            &bar_decay.iter().copied().map(diagonal).collect::<Vec<_>>(),
+            &tube
+                .iter()
+                .map(|mode| diagonal(mode.decay))
+                .collect::<Vec<_>>(),
+            &network.inertance,
+            &network.resistance,
+        )
+        .map_err(|e| format!("tube coupling refused: {e}"))?;
         Ok(TubeBody {
             body,
             workspace,
             tube_force: vec![0.0; t],
-            tube_acceleration: vec![0.0; t],
+            tube_motion: vec![PortMotion::default(); t],
             tube,
-            resistance: network.resistance.clone(),
-            inertance: network.inertance.clone(),
+            load,
             bar_omega,
             bar_decay,
             bar_held: vec![0.0; n],
             total: vec![0.0; bar.len()],
-            bar_acceleration: vec![0.0; n],
+            bar_motion: vec![PortMotion::default(); n],
             bar_pressure: 0.0,
-            monopole,
-            delay_samples,
-            history: Vec::new(),
+            receiver,
             observer: None,
             observed: 0.0,
             narrow: Vec::new(),
@@ -411,11 +371,13 @@ impl TubeBody {
             e += 0.5 * s.velocity_m_sqrt_kg_per_s * s.velocity_m_sqrt_kg_per_s;
             e += 0.5 * w * w * s.displacement_m_sqrt_kg * s.displacement_m_sqrt_kg;
         }
-        for (m, o) in self.tube.iter().enumerate() {
-            e += 0.5 * o.velocity * o.velocity;
-            e += 0.5 * o.omega * o.omega * o.displacement * o.displacement;
-            for (k, x) in self.inertance[m].iter().enumerate() {
-                e += x * states[k].velocity_m_sqrt_kg_per_s * o.velocity;
+        for (row, o) in self.load.rows().zip(&self.tube) {
+            let v = o.motion.velocity();
+            let q = o.motion.displacement();
+            e += 0.5 * v * v;
+            e += 0.5 * o.omega * o.omega * q * q;
+            for (k, z) in row.iter().enumerate() {
+                e += z.inertance * states[k].velocity_m_sqrt_kg_per_s * v;
             }
         }
         e
@@ -430,10 +392,11 @@ impl TubeBody {
             let v = states[k].velocity_m_sqrt_kg_per_s;
             p += 2.0 * a * v * v;
         }
-        for (m, o) in self.tube.iter().enumerate() {
-            p += 2.0 * o.decay * o.velocity * o.velocity;
-            for (k, r) in self.resistance[m].iter().enumerate() {
-                p += 2.0 * r * states[k].velocity_m_sqrt_kg_per_s * o.velocity;
+        for (row, o) in self.load.rows().zip(&self.tube) {
+            let v = o.motion.velocity();
+            p += 2.0 * o.decay * v * v;
+            for (k, z) in row.iter().enumerate() {
+                p += 2.0 * z.resistance * states[k].velocity_m_sqrt_kg_per_s * v;
             }
         }
         p
@@ -442,7 +405,7 @@ impl TubeBody {
     /// The tube modes' velocities, for a test.
     #[cfg(test)]
     pub fn tube_velocities(&self) -> Vec<f64> {
-        self.tube.iter().map(|o| o.velocity).collect()
+        self.tube.iter().map(|o| o.motion.velocity()).collect()
     }
 
     /// The bar modes' velocities, for a test.
@@ -454,20 +417,6 @@ impl TubeBody {
             .take(self.bar_omega.len())
             .map(|s| s.velocity_m_sqrt_kg_per_s)
             .collect()
-    }
-
-    /// Volume acceleration of the mouth, `delay_samples` ago, linearly interpolated.
-    fn delayed_acceleration(&self) -> f64 {
-        let whole = self.delay_samples.floor();
-        let frac = self.delay_samples - whole;
-        let at = |back: usize| {
-            self.history
-                .len()
-                .checked_sub(1 + back)
-                .map_or(0.0, |i| self.history[i])
-        };
-        let n = whole as usize;
-        (1.0 - frac) * at(n) + frac * at(n + 1)
     }
 }
 
@@ -482,30 +431,33 @@ impl Body for TubeBody {
     }
 
     fn step(&mut self, forces: &[f64]) -> Result<(), String> {
+        if forces.len() != self.total.len() {
+            return Err("force and bar mode counts disagree".into());
+        }
         {
             let states = self.body.states();
-            for (k, a) in self.bar_acceleration.iter_mut().enumerate() {
+            for (k, motion) in self.bar_motion.iter_mut().enumerate() {
                 let (w, s) = (self.bar_omega[k], &states[k]);
-                *a = self.bar_held[k]
+                motion.velocity = s.velocity_m_sqrt_kg_per_s;
+                motion.acceleration = self.bar_held[k]
                     - 2.0 * self.bar_decay[k] * s.velocity_m_sqrt_kg_per_s
                     - w * w * s.displacement_m_sqrt_kg;
             }
-            for (a, o) in self.tube_acceleration.iter_mut().zip(&self.tube) {
-                *a = o.acceleration();
-            }
-            self.total.copy_from_slice(forces);
-            for m in 0..self.tube.len() {
-                let mut on_tube = 0.0;
-                let (r, x) = (&self.resistance[m], &self.inertance[m]);
-                let (tube_v, tube_a) = (self.tube[m].velocity, self.tube_acceleration[m]);
-                for k in 0..self.bar_omega.len() {
-                    on_tube -=
-                        r[k] * states[k].velocity_m_sqrt_kg_per_s + x[k] * self.bar_acceleration[k];
-                    self.total[k] -= r[k] * tube_v + x[k] * tube_a;
-                }
-                self.tube_force[m] = on_tube;
+            for (motion, o) in self.tube_motion.iter_mut().zip(&self.tube) {
+                motion.velocity = o.motion.velocity();
+                motion.acceleration = o.motion.acceleration();
             }
         }
+        self.total.copy_from_slice(forces);
+        self.tube_force.fill(0.);
+        self.load
+            .add_reactions(
+                &self.bar_motion,
+                &self.tube_motion,
+                &mut self.total[..self.bar_motion.len()],
+                &mut self.tube_force,
+            )
+            .map_err(|e| format!("tube reaction: {e}"))?;
         let frame = self
             .body
             .step_into(&self.total, &mut self.workspace)
@@ -520,25 +472,30 @@ impl Body for TubeBody {
         let n = self.bar_held.len();
         self.bar_held.copy_from_slice(&self.total[..n]);
         for (o, f) in self.tube.iter_mut().zip(&self.tube_force) {
-            o.step(*f);
+            o.motion.step(*f).ok_or("nonfinite tube motion")?;
         }
         Ok(())
     }
 
-    fn sample(&mut self) -> f64 {
+    fn sample(&mut self) -> Result<f64, &'static str> {
         let volume_acceleration: f64 = self
             .tube
             .iter()
-            .map(|o| o.acceleration() * o.inverse_root_mass)
+            .map(|o| o.motion.acceleration() * o.inverse_root_mass)
             .sum();
-        self.history.push(volume_acceleration);
-        let mouth = self.monopole * self.delayed_acceleration();
+        let mouth = match &mut self.receiver {
+            Some(receiver) => receiver.step(volume_acceleration)?,
+            None => 0.0,
+        };
         let narrow = self.bar_pressure + mouth;
+        if !narrow.is_finite() {
+            return Err("nonfinite narrow pressure");
+        }
         if self.observer.is_none() {
-            return narrow;
+            return Ok(narrow);
         }
         self.narrow.push(narrow);
-        self.observed + mouth
+        Ok(self.observed + mouth)
     }
 
     fn take_narrow(&mut self) -> Vec<f64> {
@@ -546,16 +503,20 @@ impl Body for TubeBody {
     }
 }
 
-/// Mouth to receiver as a free compact source: rho / (4 pi r), and the delay in output samples.
-pub fn monopole_to_receiver(card: &Card, tube: &Tube, gas: &GasState) -> (f64, f64) {
+/// Observe the unflanged mouth on the output clock, after mechanical substeps.
+pub fn monopole_to_receiver(
+    card: &Card,
+    tube: &Tube,
+    gas: &GasState,
+) -> Result<VolumeReceiver, &'static str> {
     let mouth = mouth_centre(card, tube);
-    let r = (0..3)
-        .map(|c| (card.receiver_m[c] - mouth[c]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    (
-        gas.density / (2.0 * TAU * r),
-        r / gas.sound_speed * f64::from(card.rate_hz),
+    VolumeReceiver::prepare(
+        RadiationSpace::Free,
+        gas.density,
+        gas.sound_speed,
+        card.rate_hz,
+        core::array::from_fn(|c| card.receiver_m[c] - mouth[c]),
+        MAX_MODAL_OBSERVER_DELAY_SAMPLES,
     )
 }
 

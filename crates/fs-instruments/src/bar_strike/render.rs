@@ -8,34 +8,46 @@ use fs_couple::modal_acoustic_time::broadband::BroadbandModalObserver;
 use fs_couple::modal_acoustic_time::{
     ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel, ModalAcousticWorkspace,
 };
+use fs_material::visco::{ModalLossFactor, RayleighDamping};
 use fs_math::c64::C64;
 use fs_modal::ModePair;
 
-/// One `scalar` row of a matdb properties file.
+/// One finite scalar. Check dimensions of the quantities used by this route.
 pub fn scalar(text: &str, property: &str) -> Result<f64, String> {
-    text.lines()
-        .find_map(|line| {
-            let fields: Vec<_> = line.split('\t').collect();
-            (fields.first() == Some(&"scalar") && fields.get(3) == Some(&property))
-                .then(|| fields.get(4).and_then(|v| v.parse::<f64>().ok()))
-                .flatten()
-        })
+    optional_scalar(text, property)?
         .ok_or_else(|| format!("required source property missing: {property}"))
 }
 
-/// An optional `scalar` row: absent is `None`; present but not a finite number is refused.
 fn optional_scalar(text: &str, property: &str) -> Result<Option<f64>, String> {
-    let row = text
-        .lines()
-        .map(|line| line.split('\t').collect::<Vec<_>>())
-        .find(|fields| fields.first() == Some(&"scalar") && fields.get(3) == Some(&property));
-    match row {
-        None => Ok(None),
-        Some(fields) => match fields.get(4).and_then(|v| v.parse::<f64>().ok()) {
-            Some(x) if x.is_finite() => Ok(Some(x)),
-            _ => Err(format!("source property {property} is not a finite number")),
-        },
+    let expected = match property {
+        "mallet_equivalent_mass" => Some("kg"),
+        "fluid_damping_gamma_b" => Some("1/s"),
+        // Some packs use this same name for viscosity [Pa s].
+        "viscoelastic_constant_eta" => Some("s"),
+        "loss_factor" => Some("1"),
+        _ => None,
+    };
+    let mut value = None;
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        if fields.next() != Some("scalar") || fields.nth(2) != Some(property) {
+            continue;
+        }
+        if value.is_some() {
+            return Err(format!("duplicate source property {property}"));
+        }
+        let x = fields.next().and_then(|s| s.parse::<f64>().ok());
+        if let Some(unit) = expected
+            && fields.next() != Some(unit)
+        {
+            return Err(format!("source property {property} needs unit {unit}"));
+        }
+        value = Some(
+            x.filter(|v| v.is_finite())
+                .ok_or_else(|| format!("source property {property} is not a finite number"))?,
+        );
     }
+    Ok(value)
 }
 
 /// Amplitude-decay law 1/tau = a0 + a1 f + a2 f^2 as a modal damping ratio (Chaigne and Doutaut 1997,
@@ -43,9 +55,8 @@ fn optional_scalar(text: &str, property: &str) -> Result<Option<f64>, String> {
 /// eta_h constant in frequency (a printed whole-bar value), adds a1 = pi eta_h; absent, the law is the
 /// two-term one, evaluated exactly as before the row existed. `None` when the card declares no loss.
 pub struct Loss {
-    a0: f64,
-    a1: Option<f64>,
-    a2: f64,
+    rayleigh: RayleighDamping,
+    structural: ModalLossFactor,
     /// Every `observation` row of the loss file has an id ending in `-vacuum`: the value was measured with
     /// the air pumped out and holds no air share. Only such a loss pairs with `bar_self_radiation on`.
     pub in_vacuum: bool,
@@ -53,10 +64,9 @@ pub struct Loss {
 
 impl Loss {
     pub fn read(text: &str) -> Result<Loss, String> {
-        let pi = core::f64::consts::PI;
-        let a1 = match optional_scalar(text, "loss_factor")? {
-            None => None,
-            Some(eta) if eta > 0.0 && eta <= 0.1 => Some(pi * eta),
+        let eta = match optional_scalar(text, "loss_factor")? {
+            None => 0.,
+            Some(eta) if eta > 0.0 && eta <= 0.1 => eta,
             Some(eta) => return Err(format!("loss_factor {eta} must lie in (0, 0.1]")),
         };
         let observations: Vec<&str> = text
@@ -65,19 +75,19 @@ impl Loss {
             .map(|rest| rest.split('\t').next().unwrap_or(""))
             .collect();
         Ok(Loss {
-            a0: scalar(text, "fluid_damping_gamma_b")? / 2.0,
-            a1,
-            a2: 2.0 * pi * pi * scalar(text, "viscoelastic_constant_eta")?,
+            rayleigh: RayleighDamping::new(
+                scalar(text, "fluid_damping_gamma_b")?,
+                scalar(text, "viscoelastic_constant_eta")?,
+            )
+            .map_err(|e| e.to_string())?,
+            structural: ModalLossFactor::from_energy_share(eta, 1.).map_err(|e| e.to_string())?,
             in_vacuum: !observations.is_empty()
                 && observations.iter().all(|id| id.ends_with("-vacuum")),
         })
     }
 
     pub fn ratio(&self, f_hz: f64) -> f64 {
-        match self.a1 {
-            None => (self.a0 + self.a2 * f_hz * f_hz) / (TAU * f_hz),
-            Some(a1) => (self.a0 + a1 * f_hz + self.a2 * f_hz * f_hz) / (TAU * f_hz),
-        }
+        self.rayleigh.modal_zeta_hz(f_hz, self.structural)
     }
 }
 
@@ -304,7 +314,7 @@ pub trait Body {
     /// One substep with held modal forces (flattened bar-mode order, rigid coordinates last).
     fn step(&mut self, forces: &[f64]) -> Result<(), String>;
     /// Receiver pressure after the substeps just taken; called once per output sample.
-    fn sample(&mut self) -> f64;
+    fn sample(&mut self) -> Result<f64, &'static str>;
     /// Coupled bodies need their own storage and exchange terms.
     fn direct_energy(&self) -> Option<BarEnergy> {
         None
@@ -410,10 +420,10 @@ impl Body for ObservedBody {
         Ok(())
     }
 
-    fn sample(&mut self) -> f64 {
-        let narrow = self.direct.sample();
+    fn sample(&mut self) -> Result<f64, &'static str> {
+        let narrow = self.direct.sample()?;
         self.narrow.push(narrow);
-        self.pressure
+        Ok(self.pressure)
     }
 
     fn take_narrow(&mut self) -> Vec<f64> {
@@ -464,8 +474,8 @@ impl Body for DirectBody {
         Ok(())
     }
 
-    fn sample(&mut self) -> f64 {
-        self.pressure
+    fn sample(&mut self) -> Result<f64, &'static str> {
+        Ok(self.pressure)
     }
 }
 
@@ -529,7 +539,13 @@ pub fn render(
             mallet = next;
             step += 1;
         }
-        samples.push(body.sample());
+        let pressure = body
+            .sample()
+            .map_err(|e| format!("{e} at sample {sample}"))?;
+        if !pressure.is_finite() {
+            return Err(format!("nonfinite receiver pressure at sample {sample}"));
+        }
+        samples.push(pressure);
         let end_frame = sample + 1;
         if (step <= force.force_n.len() || end_frame % stride == 0 || end_frame == frames)
             && let Some(bar) = body.direct_energy()

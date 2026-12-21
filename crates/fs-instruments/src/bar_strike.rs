@@ -30,6 +30,9 @@ pub mod tube;
 
 use card::Card;
 
+// These serial phases create their own pools even under a single-threaded driver.
+const MAX_WORKERS: usize = 8;
+
 type Error = Box<dyn std::error::Error>;
 
 // Fixed role names and hex digests only. A path is neither the input nor portable evidence.
@@ -581,7 +584,7 @@ fn strike_recorded(
         }
         (Some(res), _) => {
             resonator_isolated_hz = Some(resonator::isolated_hz(&resonator::cavity(res, &gas)?));
-            let shapes = resonator::wet_volume_shapes(&s.mesh, &s.modes, res.wet_x_m);
+            let shapes = resonator::wet_volume_shapes(&s.mesh, &s.modes, res.wet_x_m)?;
             Box::new(resonator::CavityBody::new(card, res, &gas, modes, shapes)?)
         }
         (None, Some(t)) => {
@@ -593,14 +596,13 @@ fn strike_recorded(
                 .collect();
             let network = tube::Network::new(&gas, t, &isolated, &fields, &bar_omega)?;
             tube::report(card, t, &isolated, &fields, &network);
-            let (monopole, delay) = tube::monopole_to_receiver(card, t, &gas);
+            let receiver = tube::monopole_to_receiver(card, t, &gas)?;
             let mut over_tube = tube::TubeBody::new(
                 card.rate_hz * card.substeps,
                 &modes,
                 s.modes.len(),
                 &network,
-                monopole,
-                delay,
+                Some(receiver),
             )?;
             if let Some(row) = card.observer {
                 let (heard, outcome) = broadband_observer(
