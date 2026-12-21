@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { fluteModel, type Hands } from './fluteModel';
+import { contactForce } from './windAnatomy.ts';
+import adult from '../../../data/anatomy/human/airway.json' with {type:'json'};
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
@@ -81,6 +83,7 @@ export function handView(change:()=>void){
     show(available:boolean){root.hidden=!available;},
     get active(){return !root.hidden&&selected>=0;},
     get cut(){return selected===1;},
+    get region(){return root.hidden?undefined:(['mouth','lips','lungs'] as const)[selected-2];},
   };
 }
 
@@ -323,7 +326,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       if(a<0||a>w||b<0||b>h)return;
       c.font='600 11px Inter';
       const tw=c.measureText(label).width+23;
-      const x=right?w-18-tw:18, y=top?(right?61:45):h-56;
+      const x=right?w-18-tw:18, y=top?(right?61:45):h-(hands?.region?85:56);
       const joint=right?x:x+tw;
       c.strokeStyle=tone;
       c.fillStyle=tone;
@@ -341,8 +344,9 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
     const line=(x:number,y:number,a:number,b:number,color:string,width=1)=>{
       c.beginPath();c.moveTo(x,y);c.lineTo(a,b);c.strokeStyle=color;c.lineWidth=width;c.stroke();
     };
+    const mono='500 '+(w<530?10:11)+'px ui-monospace, monospace';
     const text=(str:string,x:number,y:number,color:string,align:CanvasTextAlign='left')=>{
-      c.font='500 '+(w<530?10:11)+'px ui-monospace, monospace';
+      c.font=mono;
       c.fillStyle=color;c.textAlign=align;c.fillText(str,x,y);c.textAlign='left';
     };
     if(covers){
@@ -392,6 +396,40 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       return;
     }
     if(mode<2){
+      if(hands?.region){
+        function reading(value:string,y:number,tone:string){
+          c.font=mono;
+          c.fillStyle='#09151dee';c.beginPath();
+          c.roundRect(10,y-17,c.measureText(value).width+16,25,6);c.fill();
+          text(value,18,y,tone);
+        }
+        const p=hands.state,area=hands.region;
+        const flow=p[56]!>0?p[56]!:p[57]!,colour=p[56]!>0?blue:mint;
+        const air=(p[56]!>0?'In  ':p[57]!>0?'Out  ':'')+Math.round(flow*1e6)+' mL/s';
+        const front=model.head.z,y=model.head.y,slot=model.flight(frame);
+        if(area==='lungs'){
+          const descent=1000*p[59]!;
+          tag(project(2,-50,0),air,false,true,colour);
+          tag(project(-23,-241-descent,63),'Diaphragm  '+descent.toFixed(1)+' mm',true,false,amber);
+          if(w>=520){
+            tag(project(14,-152,79),'Right  '+(1000*p[61]!).toFixed(2)+' L',false,false,mint);
+            tag(project(14,-152,-79),'Left  '+(1000*p[60]!).toFixed(2)+' L',true,true,mint);
+          }
+          reading((1000*p[58]!).toFixed(2)+(w<520?' L left':' L above residual'),h-98,'#d8ecff');
+        }else if(area==='mouth'){
+          const gap=p[62]!*1e3/adult.tongue_width_m;
+          const touch=p[54]!>0?'Contact  '+contactForce(p[54]!):'Gap  '+gap.toFixed(2)+' mm';
+          tag(project(0,y+11-gap,front+19),touch,true,true,p[54]!>0?amber:mint);
+          tag(project(0,slot.y,slot.z),Math.round(p[51]!)+' Pa at lips',true,false,colour);
+          tag(project(0,y+9,front+66),Math.round(p[50]!)+(w<360?' Pa inside':' Pa behind tongue'),false,true,blue);
+        }else{
+          tag(project(0,slot.y,slot.z),'Slot  '+(1000*p[52]!).toFixed(2)+' mm',false,true,amber);
+          tag(project(0,model.edge.y,model.edge.z),p[51]!>0?
+            'Jet  '+frame.speed.toFixed(1)+' m/s':'Blowing edge',true,false,mint);
+        }
+        if(area!=='lungs')reading(air,h-67,colour);
+        return;
+      }
       if(hands){
         const i=active===4?0:vents.indexOf(active);
         if(i>=0&&h>170){
@@ -433,12 +471,9 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
         (frame.jet?'Flow  ':'RMS flow  ')+Math.round(flow*1e6)+' mL/s',false,true,amber);
     }
     if(mode===2){
-      const lip=frame.reach*1000-4.937;
-      const origin=1000*(meta.bore[0]!+meta.metal.gauge)+5.0323-.22;
-      const startY=origin-.037*lip*lip-frame.offset*1000;
-      const edgeYmm=origin-.037*4.937**2;
-      const lp=project(0,startY,lip);
-      const edge=project(0,edgeYmm,-4.937);
+      const slot=model.flight(frame);
+      const lp=project(0,slot.y,slot.z);
+      const edge=project(0,model.edge.y,model.edge.z);
       const right=lp[0]!>edge[0]!;
       // Keep opposing leaders above the section. Anchor each end to
       // its projection even after the viewer has turned the camera.
@@ -448,8 +483,8 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       }
       if(section&&frame.speed>0&&frame.jet){
         for(let j=0;j<=12;j++){
-          const u=j/12,y=T.MathUtils.lerp(startY,edgeYmm-1000*frame.offset,u)+1000*frame.jet[j]!;
-          const [a,b]=project(.042,y,lip-u*1000*frame.reach) as [number,number];
+          const point=model.flight(frame,j/12,frame.jet[j]!);
+          const [a,b]=project(.042,point.y,point.z) as [number,number];
           c.beginPath();c.arc(a,b,j===12?3.4:2,0,2*Math.PI);
           c.fillStyle=j===12?amber:'#c6ffff';c.fill();
         }
@@ -578,6 +613,19 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   }
   function home(){
     if(!root.clientWidth||!visible())return;
+    if(hands?.region){
+      salon.visible=false;
+      model.body.position.set(0,0,0);
+      model.body.rotation.x=rack.rotation.z=0;
+      const chest=hands.region==='lungs',lips=hands.region==='lips';
+      const width=chest?.44:lips?.047:.167,height=chest?.46:lips?.037:.151;
+      focusPoint.set(0,chest?-.16:lips?.013:.011,chest?0:lips?.004:.057);
+      const distance=Math.max(height,width/camera.aspect)/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2));
+      camera.position.set(1,chest?.105:.024,chest?-.12:lips?-.08:.024).setLength(distance).add(focusPoint);
+      camera.up.set(0,1,0);camera.lookAt(focusPoint);
+      if(controls){controls.target.copy(focusPoint);controls.update();}
+      return;
+    }
     if(covers){
       salon.visible=false;
       const distance=covers.radius*5.25/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(2.4,camera.aspect));
@@ -736,7 +784,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   }
   attach();
   function select(e:PointerEvent){
-    if(mode===2||covers||Math.hypot(e.clientX-origin[0]!,e.clientY-origin[1]!)>4)return;
+    if(mode===2||covers||hands?.region||Math.hypot(e.clientX-origin[0]!,e.clientY-origin[1]!)>4)return;
     const box=canvas.getBoundingClientRect();
     ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,1-2*(e.clientY-box.top)/box.height),camera);
     if(field&&relief){
@@ -775,7 +823,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   }
   return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card,focus=0,air=true,cut=true,playing=false,map?:Radiation,comparison?:Covers,grip?:Hands)=>{
     endRefinement();
-    const changedHands=!!hands!==!!grip;
+    const changedHands=!!hands!==!!grip||hands?.region!==grip?.region;
     hands=grip;
     closeup=focus;showAir=air;live=playing;
     section=film?true:cut;

@@ -201,6 +201,8 @@ try{
   // A single touch can leave one note held while the player adjusts
   // the jet. Cutting off the breath keeps the fingering in place.
   await page.click('#phrasing summary');
+  await page.click('#brush');
+  assert.equal(await page.getAttribute('#brush','aria-pressed'),'true');
   await page.click('#hold');
   await page.locator('#keyboard button').nth(7).tap();
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
@@ -213,7 +215,15 @@ try{
   assert.equal(await page.textContent('#closure-value'),'24 ms');
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
   assert.equal(await page.textContent('#note'),'A5');
+  await page.click('#low');
+  await page.locator('#keyboard button').nth(7).tap();
+  assert.equal(await page.textContent('#note'),'A4');
+  assert.equal(await page.textContent('#reach-value'),'-4.3%');
+  await page.click('#upper');
+  await page.locator('#keyboard button').nth(7).tap();
+  assert.equal(await page.textContent('#reach-value'),'-6.5%');
   await page.click('#neutral');
+  assert.equal(await page.getAttribute('#brush','aria-pressed'),'false');
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
   await page.keyboard.press('Escape');
   assert.equal(await page.getAttribute('#hold','aria-pressed'),'false');
@@ -250,6 +260,14 @@ try{
   assert.match(await page.textContent('#midi-playing'),/Keys · Ch 2/);
   await page.evaluate(()=>resume());
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  await page.click('#articulation [value=auto]');
+  await page.evaluate(()=>midi(0xb0,68,127));
+  assert.match(await page.textContent('#technique'),/MIDI legato/);
+  await page.click('#articulation [value=tongued]');
+  assert.doesNotMatch(await page.textContent('#technique'),/legato/);
+  await page.click('#articulation [value=auto]');
+  await page.evaluate(()=>midi(0xb0,68,0));
+  assert.doesNotMatch(await page.textContent('#technique'),/legato/);
   await page.evaluate(()=>{midi(0xb0,66,127);midi(0x81,81,127);midi(0x92,79,60);midi(0x92,79,0);});
   assert.equal(await page.textContent('#note'),'A5');
   await page.evaluate(()=>midi(0xb0,66,0));

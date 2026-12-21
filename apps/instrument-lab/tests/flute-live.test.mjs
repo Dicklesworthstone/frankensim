@@ -73,6 +73,37 @@ test('G5. A quick tap speaks and releases, independent of block boundaries and p
   assert.deepEqual(tap(128,false),tap(79,true));
 });
 
+test('G3. A new key can interrupt an audible intake without truncating the flow',()=>{
+  const p=voice();
+  let breathed=0,radiated=0,spent=0;
+  let peak=0,jump=0,last=0;
+  for(let ms=0;ms<3200;ms++){
+    if(ms===0)p.gesture(69,1,.5);
+    if(ms===1790||ms===2760)p.gesture(0,1,.5);
+    if(ms===1920){
+      assert.ok(p.oral[6]>.001&&p.oral[5]>0);
+      p.gesture(72,1,.5);
+    }
+    p.render(48,false);
+    const [,jet,,,,,incoming,outgoing]=p.oral;
+    assert.equal(jet*incoming,0);
+    breathed+=incoming/1000;
+    spent+=outgoing/1000;
+    for(let j=0;j<48;j++){
+      radiated-=p.inspired[j]/48000;
+      const sample=p.audio[2*j];
+      if(ms>=1920&&ms<1940)jump=Math.max(jump,Math.abs(sample-last));
+      if(ms>=2010&&ms<2110)peak=Math.max(peak,Math.abs(sample));
+      last=sample;
+    }
+  }
+  // Closing a 2.7 L/s intake in a single knot made a 0.18 FS click.
+  assert.ok(jump<.01&&peak>.01,{jump,peak});
+  assert.ok(breathed>.00025&&Math.abs(radiated/breathed-1)<.02);
+  assert.ok(Math.abs(p.reserve+breathed-spent-p.oral[8])<1e-8);
+  assert.ok(!p.refill&&p.oral[5]<.0001&&p.oral[8]>p.reserve-.0001);
+});
+
 test('G5. The last live exposure belongs to the final audio block, even between probe ticks',()=>{
   const live=new LiveVoice(module,card),reference=voice(),packet=new Float32Array(packetSize);
   // Release A4 so the decay ends five blocks after a regular exposure.
@@ -90,7 +121,8 @@ test('G5. The last live exposure belongs to the final audio block, even between 
     if(packet[949])assert.deepEqual(packet.subarray(789,949),reference.probes,'probes at block '+i);
     if(packet[949]){
       assert.deepEqual(packet.subarray(951,960),new Float32Array(reference.x.memory.buffer,reference.x.buffer(7),9));
-      assert.deepEqual(packet.subarray(960),new Float32Array(reference.x.memory.buffer,reference.x.buffer(8),50));
+      assert.deepEqual(packet.subarray(960,1010),new Float32Array(reference.x.memory.buffer,reference.x.buffer(8),50));
+      assert.deepEqual(packet.subarray(1010),reference.oral);
       assert.equal(packet[951],Math.fround(packet[967]+packet[1007])); // both thumb levers
       assert.equal(packet[952],packet[962]);
     }
@@ -100,6 +132,28 @@ test('G5. The last live exposure belongs to the final audio block, even between 
     }
   }
   assert.fail('voice never reached idle');
+});
+
+test('G3. A long refill keeps the display clock and publishes the final jaw position',()=>{
+  const live=new LiveVoice(module,card),packet=new Float32Array(packetSize);
+  live.play({key:69,breath:1,vibrato:.5});
+  let extra=0;
+  for(let i=0;i<3100;i++){
+    if(i===1500)live.play({key:0,breath:1,vibrato:.5});
+    live.fill(packet);
+    if(live.refill&&live.remaining<0){
+      extra++;
+      assert.equal(packet[949],i%6===0?live.time:0);
+    }
+    if(packet[950]){
+      assert.ok(extra>0);
+      assert.equal(packet[949],live.time);
+      assert.equal(packet[1015],live.oral[5]);
+      assert.ok(packet[1015]<.0001);
+      return;
+    }
+  }
+  assert.fail('chest did not refill');
 });
 
 test('G3. A trill reversal preserves momentum and the ring finger reloads its key',()=>{
@@ -123,20 +177,56 @@ test('G3. A trill reversal preserves momentum and the ring finger reloads its ke
 
 // First substantial autocorrelation peak of the microphone pressure.
 // The expected note does not define the search range or select a harmonic.
-function frequency(p){
-  let best=0,period=0;
-  for(let lag=30;lag<=185;lag++){
+function frequency(p,refine=false){
+  function correlation(lag){
     let ab=0,aa=0,bb=0;
     for(let i=0;i<p.length-185;i++){
       ab+=p[i]*p[i+lag];aa+=p[i]**2;bb+=p[i+lag]**2;
     }
-    const c=ab/Math.sqrt(aa*bb);
+    return ab/Math.sqrt(aa*bb);
+  }
+  let best=0,period=0;
+  for(let lag=30;lag<=185;lag++){
+    const c=correlation(lag);
     if(c>best){best=c;period=lag;}
     else if(best>.85)break;
   }
   assert.ok(best>.85,'weak or absent tone');
+  if(refine){
+    // A flute inflection is often smaller than a sample of lag.
+    const a=correlation(period-1),b=correlation(period+1);
+    period+=.5*(b-a)/(2*best-a-b);
+  }
   return 48000/period;
 }
+
+test('G2. Light and firm MIDI strikes and both bend limits at the receiver',()=>{
+  for(const key of [63,69,81,86]){
+    function hear(velocity,wheel){
+      const held=new Map(),p=new LiveVoice(module,card);
+      const port=monophonicMidi(held,{
+        available:()=>true,supports:()=>true,outside:assert.fail,changed:()=>{},
+      })('a','MPE');
+      port.accept(decodeMidiExpression([0x91,key,velocity]),0);
+      port.accept(decodeMidiExpression([0xe1,wheel&127,wheel>>7]),0);
+      const {level,...expression}=fluteExpression([...held.values()][0].read());
+      p.play({key,breath:level/100,...expression});
+      const signal=new Float32Array(72*128);
+      for(let block=0;block<240;block++){
+        p.render(128,false);
+        if(block>=168)for(let j=0;j<128;j++)signal[128*(block-168)+j]=p.audio[j*2];
+      }
+      const cents=1200*Math.log2(frequency(signal,true)/440)-100*(key-69);
+      assert.ok(Math.abs(cents)<50,'key '+key+' velocity '+velocity+' bent to '+cents);
+      return {cents,power:signal.reduce((s,a)=>s+a*a,0)};
+    }
+    const soft=hear(1,8192),hard=hear(127,8192);
+    assert.ok(10*Math.log10(hard.power/soft.power)>7,'MIDI dynamics at '+key);
+    const down=hear(1,0),up=hear(1,16383);
+    assert.ok(down.cents<soft.cents&&soft.cents<up.cents&&up.cents-down.cents>2,
+      'wheel on '+key+' gave '+[down.cents,soft.cents,up.cents]);
+  }
+});
 
 test('G2. All 25 fingerings speak in their intended register on a continuous scale',()=>{
   const p=voice(), left=new Float32Array(118*128);
@@ -231,9 +321,32 @@ test('G3. A second note-on tongues the held pitch, a breath update does not',()=
   voice.play({...stroke,restrike:true});
   for(let i=0;i<8;i++)voice.render(48,false);
   assert.equal(voice.next[0],0);
+  assert.ok(voice.oral[0]>0&&voice.oral[4]>0,'blade closes under a sustained blow');
   for(let i=0;i<20;i++)voice.render(48,false);
   assert.ok(voice.next[0]>0);
+  assert.equal(voice.oral[4],0);
   assert.equal(voice.airAge,188);
+});
+
+test('G3. A da brushes the air path and a ta seals it on the same fingering',()=>{
+  for(const brush of [1,0]){
+    const p=new LiveVoice(module,card);
+    const a={key:69,breath:1,vibrato:0};
+    p.play(a);
+    for(let i=0;i<120;i++)p.render(128,false);
+    const full=p.oral[1];
+    p.play({...a,brush,restrike:true});
+    let minimum=full,sealed=0;
+    for(let ms=0;ms<42;ms++){
+      p.render(48,false);
+      minimum=Math.min(minimum,p.oral[1]);
+      if(p.oral[4]>0)sealed++;
+      assert.ok(p.oral[0]>0,'air supply continues under the tongue');
+    }
+    assert.ok(p.oral[1]>.85*full);
+    if(brush)assert.ok(!sealed&&minimum>0&&minimum<.35*full);
+    else assert.ok(sealed>=10&&minimum===0);
+  }
 });
 
 test('G3. MPE shapes a held jet, including a breath cut and a half-pedal release',()=>{
@@ -241,6 +354,7 @@ test('G3. MPE shapes a held jet, including a breath cut and a half-pedal release
   let lift;
   const attach=monophonicMidi(held,{
     available:()=>true,supports:n=>n>=62&&n<=86,outside:assert.fail,
+    omniAccessories:true,
     changed:(_,velocity)=>{lift=velocity;},
   });
   const send=port=>(...data)=>port.accept(decodeMidiExpression(data),0);
@@ -265,10 +379,20 @@ test('G3. MPE shapes a held jet, including a breath cut and a half-pedal release
   assert.ok(blow()[0]>bent[0]);
   key(0xb1,121,0);
   assert.deepEqual(controls(),neutral);
-  pedal(0xb0,2,0);
+  // A breath box and pedal on independent channels. The wheel and
+  // per-note pressure still belong to the playing keyboard.
+  pedal(0xbf,68,127);pedal(0xef,127,127);
+  assert.ok([...held.values()].at(-1).read().legato);
+  assert.equal(controls().bend,0);
+  pedal(0xbf,2,0);
   assert.equal(blow()[0],0);
-  pedal(0xb0,2,64);pedal(0xb0,34,96);
+  pedal(0xbf,2,64);pedal(0xbf,34,96);
   assert.equal(controls().level,86+24*(64*128+96)/16383);
+  const steady=controls().level;
+  pedal(0xb9,11,80);pedal(0xb9,43,45);
+  assert.equal(controls().level,steady-16*(1-(80*128+45)/16383));
+  pedal(0xb9,121,0);
+  assert.equal(controls().level,steady);
   assert.ok(blow()[0]>0&&v.audio.some(x=>Math.abs(x)>.001));
   assert.equal(v.airAge,5*240,'expression did not re-tongue the note');
   pedal(0xb0,64,127);key(0x81,69,127);

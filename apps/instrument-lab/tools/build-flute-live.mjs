@@ -55,17 +55,20 @@ export async function buildKeyboard(outDir){
   const bytes=readFileSync(process.env.FLUTE_WASM||resolve(root,'../../crates/fs-jet-column-live/target/wasm32-unknown-unknown/release/fs_jet_column_live.wasm'));
   const module=new WebAssembly.Module(bytes);
   const exports=WebAssembly.Module.exports(module).map(e=>e.name);
-  if(WebAssembly.Module.imports(module).length||!['buffer','setup','render','touch','live_noise'].every(k=>exports.includes(k)))
+  if(WebAssembly.Module.imports(module).length||!['buffer','setup','render','touch','breathe','live_noise'].every(k=>exports.includes(k)))
     throw Error('Build the self-contained flute engine with --features live-noise');
   // The first touch-enabled engine returned zero for unknown buffers.
   // A Float32Array at that address would silently read unrelated memory.
   const engine=new WebAssembly.Instance(module).exports;
-  if(!engine.buffer(7)||!engine.buffer(8))
-    throw Error('Rebuild the live flute engine with fingertip force and posture outputs');
+  if(![7,8,9,10,11,12,13].every(id=>engine.buffer(id)))
+    throw Error('Rebuild the live flute engine with finger and breath buffers');
   const wasm='flute-'+createHash('sha256').update(bytes).digest('hex').slice(0,16)+'.wasm';
   const card=JSON.parse(execFileSync('python3',[resolve(root,'tools/flute_live.py')],{encoding:'utf8'}));
   card.packetSize=packetSize;
-  card.posture=Array.from(new LiveVoice(module,card).posture);
+  const player=new LiveVoice(module,card);
+  if(!(player.oral[10]>0&&player.oral[11]>0&&Math.abs(player.oral[10]+player.oral[11]-card.body[1])<1e-8))
+    throw Error('Rebuild the live flute engine for the two lung compartments');
+  card.posture=[...player.posture,...player.oral];
   const {output}=await build({
     root,base:'./',publicDir:false,configFile:false,logLevel:'warn',
     define:{__FLUTE_WASM__:JSON.stringify('./'+wasm),__FLUTE_INSTRUMENT__:JSON.stringify(card)},

@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 
-from flute_allemande import device, metal_card, perform, player, score, sheet_text
+from flute_allemande import AIRWAY, device, metal_card, performance, player, respiratory_card, score, sheet_text
 
 
 def card():
@@ -22,21 +22,27 @@ def card():
                               sustain=controls[260, :5].tolist()))
     return dict(geometry={**geometry, "metal": metal},
                 device=list(map(float, (dimensions+" "+sheet_text(metal)).split())),
-                positions=positions)
+                positions=positions, body=respiratory_card(), tract=AIRWAY)
 
 
 def contacts(expected):
     """Replay the exact player on the original millisecond clock."""
-    intent = player(score(), positions_only=True)
-    controls, state = perform(intent, score_timing=True, contacts=True)
+    controls, motion, state = performance(score(), contacts=True)
     if hashlib.sha256(controls).hexdigest() != expected:
         # Historical takes remain playable, without a mismatched hand.
-        print("Different player controls, omitting the hand view", file=sys.stderr)
+        print("Different controls, omitting the player views", file=sys.stderr)
         return b""
     # Two displacements in µm, reaction in 0.1 mN, tension in mN,
     # ligament torque in µN m. Delta-code before compression. The
     # corresponding Int16 addition in the viewer wraps at 16 bits.
-    codes = np.rint(state * ([1e6, 1e6, 1e4, 1e3, 1e6] * 10))
+    # After the ten fingers, the same 16 SI channels as live --blow,
+    # then reach, span and offset in µm for stepping across a closure
+    # between two 120 Hz exposures. Keep even the lightest contact.
+    scales = [1e6, 1e6, 1e4, 1e3, 1e6] * 10 + [
+        10, 10, 1e6, 1e6, 1e4, 1e5, 1e6, 1e7, 1e6, 1e5,
+        1e6, 1e6, 5e7, 5e7, 1e7, 1e7, 1e6, 1e6, 1e6]
+    codes = np.rint(np.column_stack((state, motion, controls[:, [1, 3, 4]])) * scales)
+    codes[:, 54] = np.where(motion[:, 4] > 0, np.maximum(1, codes[:, 54]), 0)
     if not np.all(np.abs(codes) <= 32767):
         raise ValueError("Contact trace out of range")
     packed = codes.astype("<i2")

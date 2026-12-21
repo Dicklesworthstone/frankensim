@@ -116,19 +116,39 @@ export async function handTrace(samples:number){
 export async function unpackHands(bytes:ArrayBuffer,samples:number){
   const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
   const codes=new Int16Array(await new Response(stream).arrayBuffer());
-  if(codes.length!==50*(1+samples/48))throw Error('Incomplete hand motion');
-  for(let i=50;i<codes.length;i++)codes[i]=codes[i]!+codes[i-50]!;
-  const units=[1e-6,1e-6,1e-4,1e-3,1e-6];
-  return (sample:number)=>{
+  const units=[...Array(10).fill([1e-6,1e-6,1e-4,1e-3,1e-6]).flat() as number[],
+    .1,.1,1e-6,1e-6,1e-4,1e-5,1e-6,1e-7,1e-6,1e-5,
+    1e-6,1e-6,2e-8,2e-8,1e-7,1e-7,1e-6,1e-6,1e-6];
+  const width=units.length;
+  if(codes.length!==width*(1+samples/48))throw Error('Incomplete player motion');
+  for(let i=width;i<codes.length;i++)codes[i]=codes[i]!+codes[i-width]!;
+  // One peak per uninterrupted touch under pressure or inward breath.
+  // Index what the body did, including a brush that reached the palate.
+  function peaks(column:number){
+    const times:number[]=[];
+    let high=0;
+    for(let base=0;base<codes.length;base+=width){
+      const value=column===54&&codes[base+50]!<=0?0:codes[base+column]!;
+      if(!value)high=0;
+      else if(value>high){
+        if(!high)times.push(0);
+        times[times.length-1]=base/width;
+        high=value;
+      }
+    }
+    return times;
+  }
+  function read(sample:number){
     const s=Math.max(0,Math.min(sample,samples-1));
-    const base=Math.floor(s/48)*50,a=(s%48)/48;
-    const values=new Float32Array(50);
-    for(let i=0;i<50;i++){
+    const base=Math.floor(s/48)*width,a=(s%48)/48;
+    const values=new Float32Array(width);
+    for(let i=0;i<width;i++){
       const x=codes[base+i]!;
-      values[i]=units[i%5]!*(x+a*(codes[base+50+i]!-x));
+      values[i]=units[i]!*(x+a*(codes[base+width+i]!-x));
     }
     return values;
-  };
+  }
+  return Object.assign(read,{closures:peaks(54),intakes:peaks(56)});
 }
 
 export const raySamples=84;
@@ -145,7 +165,7 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   const images=Math.ceil(meta.frames/4);
   if (reader.getUint32(0)!==0x4a455435 || meta.pcm!==binding.pcm || meta.controls!==binding.controls ||
       !meta.flight || meta.substeps!==4 ||
-      !meta.axial || meta.jetLaw!=='transport' || (!meta.study&&(!meta.intake||!meta.suction)) ||
+      !meta.axial || meta.jetLaw!=='shear' || (!meta.study&&(!meta.intake||!meta.suction)) ||
       !binding.sheet || !binding.motion || meta.sheet!==binding.sheet || meta.motion!==binding.motion ||
       meta.metal?.card!==binding.card || binding.card!==(gold?'gold-14k-px0314':'silver-pure-smith-fickett-nist1995') ||
       meta.audio!==binding.audio || meta.cold!==(gas==='cold') || meta.holes.length!==16 ||

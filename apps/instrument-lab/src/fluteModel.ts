@@ -2,11 +2,12 @@ import * as T from 'three';
 import { mergeAttributes, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 import { drawButtons, type HandPlacement, type ButtonContact } from './anatomy/buttonGrip.js';
+import { freeBreath } from './anatomy/freeBreath.ts';
 import { airVectors, bellyRows, engraving, lipPlate, plateRows, pressureSlice, sectionShell, shoulderRows } from './fluteSection.ts';
 
 // Work in millimetres in the workshop. Transform to metres once on exit.
 const pi=Math.PI, v=(x:number,y:number,z:number)=>new T.Vector3(x,y,z);
-export type Hands={state:Float32Array;cut:boolean};
+export type Hands={state:Float32Array;cut:boolean;region?:'mouth'|'lips'|'lungs'|undefined};
 // Player placement in the handle frame, mm. The left palm is almost
 // vertical behind the tube. The right approaches from the player side.
 // The origins are fixed relative to their wrist, twists in radians.
@@ -419,9 +420,17 @@ export function fluteModel(meta:FluteGeometry) {
     color:0xffcb80,transparent:true,depthWrite:false,
   }));
   const sheetPos=veil.geometry.getAttribute('position');
-  // Every row samples the same flight. Keep the reference plane in double
-  // precision until the displaced vertices reach the geometry buffers.
-  const flightY=new Float64Array(13),flightZ=new Float64Array(13);
+  // Work in the solved jet frame (distance from the edge, deflection).
+  // For the reconstruction only, incline this frame by the angle in
+  // Yoshikawa, Sakamoto & Bamberger's mechanical metal flute (2005, §2).
+  const plume=new T.Group(),incline=33*pi/180;
+  plume.position.copy(plate(-pi/2,0));
+  plume.rotation.x=-incline;
+  body.add(plume);
+  function flight(f:Exposure,u=0,deflection=0){
+    return v(0,1000*(deflection-f.offset),1000*(1-u)*f.reach)
+      .applyQuaternion(plume.quaternion).add(plume.position);
+  }
   const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*4),4);
   const ribbon=Array.from({length:sheetPos.count/13},(_,row)=>({
     t:row%13/12-.5,section:(Math.floor(row/13)-12)/6,
@@ -435,7 +444,7 @@ export function fluteModel(meta:FluteGeometry) {
   }
   veil.geometry.setAttribute('color',dye);
   veil.frustumCulled=false;
-  body.add(veil,lips);
+  plume.add(veil,lips);
   // On the meridian look into a slice of the jet. Draw its continuous
   // Bickley profile in one pass instead of looking along nine sheets.
   const profile=new T.PlaneGeometry(1,1,12,32);
@@ -451,7 +460,7 @@ export function fluteModel(meta:FluteGeometry) {
     vertexColors:true,transparent:true,depthWrite:false,side:T.DoubleSide,
   }));
   crossJet.frustumCulled=false;
-  body.add(crossJet);
+  plume.add(crossJet);
   // Highlight equal-speed contours, the centreline and the two observed
   // bounds at real time. Restrict all three strokes to the flight.
   // Use a coverage ramp on both edges of each moving stroke. Temporal
@@ -473,7 +482,7 @@ export function fluteModel(meta:FluteGeometry) {
   }
   lines.setAttribute('color',strokeColor);
   stroke.frustumCulled=false;
-  body.add(stroke);
+  plume.add(stroke);
   // Centred pressure envelope. Radius uses a fixed, labelled visual scale.
   const column=new T.Mesh(new T.CylinderGeometry(1,1,length,32,meta.cells,true).rotateZ(pi/2),
     new T.MeshStandardMaterial({vertexColors:true,roughness:.32,side:T.DoubleSide}));
@@ -501,6 +510,31 @@ export function fluteModel(meta:FluteGeometry) {
   const player=new T.Group();
   player.rotation.x=-pi/2;
   body.add(player);
+  // The median plane looks across the tube. The head stays fixed as
+  // the lips roll in or out over the near shoulder of the blowing hole.
+  const head=new T.Group(),crown=plate(pi/2,0).y+.037*4.937**2;
+  head.position.set(0,crown+3,18);
+  head.rotation.y=pi/2;
+  const breathe=freeBreath(body,head);
+  // Sample the outer contour of the actual plate once. The padded
+  // lip follows it around the sides of the elliptical opening.
+  const shoulder=Float32Array.from({length:162},(_,i)=>{
+    let lo=0,hi=pi/2;
+    for(let j=0;j<14;j++){
+      const a=.5*(lo+hi);
+      if(plate(a,1).x>i/8)lo=a;else hi=a;
+    }
+    return plate(lo,1).z;
+  });
+  const floor=(x:number,lateral:number)=>{
+    const z=head.position.z-x;
+    const rim=4.937*Math.sqrt(Math.max(0,1-(lateral/5.9244)**2));
+    const outside=shoulder[Math.floor(lateral*8)]??0;
+    // The portion overhanging the opening is only supported at its
+    // margin. Outside the plate the tissue can wrap under the edge.
+    const extension=Math.max(0,Math.abs(z)-outside);
+    return -3-.037*Math.max(z*z,rim*rim)-.09*Math.max(0,rim-z)-2.8*extension;
+  };
   let paint:ReturnType<typeof drawButtons>|undefined;
   // Convert from tube coordinates to the horizontal plane of the
   // hand renderer. Rotate the actual cup contact about its own barrel.
@@ -530,46 +564,41 @@ export function fluteModel(meta:FluteGeometry) {
   }
   function update(f:Exposure,mode:number,section=false,air=true,hands?:Hands){
     cups.forEach(({pivot,z},i)=>{pivot.rotation.x=Math.sign(z)*.31*f.keys[i]!;});
-    const cut=mode===3&&section,mouth=mode===2&&section;
+    const region=hands?.region,thorax=region==='lungs';
+    const cut=mode===3&&section,mouth=mode===2&&section||region==='mouth'||region==='lips';
+    const slot=flight(f);
+    breathe(region,hands?.state,{exit:head.position.z-slot.z,centre:slot.y-head.position.y,
+      span:f.span*1000,incline,floor});
     // With the player hidden use the observable linkages only.
     const inferred=[1-f.keys[2]!,1-f.keys[3]!,0,Math.min(1-f.keys[6]!,f.keys[7]!),f.keys[12]!];
     buttons.forEach(({axis,group,sign},i)=>{
       group.visible=!cut;
       group.position.y=-sign*(hands?1000*hands.state[axis*5+1]!:3*inferred[i]!);
     });
-    player.visible=!!hands&&mode<2;
+    player.visible=!!hands&&!region&&mode<2;
     if(player.visible&&hands){
       paint??=drawButtons(player,placement);
       paint(contacts(hands.state),hands.cut);
     }
     body.scale.y=cut?.003:.001;
-    tube.visible=mode!==3&&!mouth;
+    tube.visible=mode!==3&&!mouth&&!thorax;
     longitudinal.visible=pressure.slice.visible=cut;
     transverse.visible=mouth;
-    action.visible=(mode!==3||cut)&&!mouth;
+    action.visible=(mode!==3||cut)&&!mouth&&!thorax;
     for(const mesh of posts)mesh.visible=!cut;
     column.visible=mode===3&&!cut;
     if(cut)pressure.paint(f);
-    flow.group.visible=cut||(mode<2&&air);
+    flow.group.visible=cut||(mode<2&&air&&!region);
     if(flow.group.visible)flow.update(f,mode,cut);
-    lips.visible=mode===2&&f.speed>0;
+    lips.visible=(mode===2||mouth)&&f.speed>0;
     veil.visible=lips.visible&&!mouth;
     crossJet.visible=lips.visible&&mouth;
     stroke.visible=crossJet.visible;
     if(lips.visible){
-      const lipY=bore(0)+wall+all[0]!.h-.22-f.offset*1000;
-      const start=f.reach*1000-4.937;
-      lips.position.set(mouth?-f.span*250:0,lipY-.037*start*start,start);
+      const baseline=-f.offset*1000,reach=f.reach*1000;
+      lips.position.set(mouth?-f.span*250:0,baseline,reach);
       lips.scale.set(f.span*(mouth?500:1000),f.height*1000,.12);
       const low=Math.min(...f.eta),high=Math.max(...f.eta);
-      // The reference plane runs from the slot to the sharp edge, not
-      // along the surface of the lip plate. Both lie above the aperture.
-      const inletY=lipY-.037*start*start,edgeY=lipY-.037*4.937**2;
-      for(let k=0;k<13;k++){
-        const s=k/12;
-        flightY[k]=T.MathUtils.lerp(inletY,edgeY,s);
-        flightZ[k]=start-s*1000*f.reach;
-      }
       if(mouth){
         const p=profile.getAttribute('position');
         const b=.4*f.height;
@@ -580,8 +609,7 @@ export function fluteModel(meta:FluteGeometry) {
           for(let k=0;k<13;k++){
             const j=row*13+k,s=k/12;
             const dy=(f.jet?f.jet[k]!:s*envelope)+normal;
-            const y=flightY[k]!+dy*1000;
-            p.setXYZ(j,.025,y,flightZ[k]!);
+            p.setXYZ(j,.025,baseline+dy*1000,(1-s)*reach);
             const above=T.MathUtils.smoothstep((dy-f.offset)/b,-.15,.15);
             ink.setXYZW(j,red,T.MathUtils.lerp(green,.8,above),1-.46*above,alpha);
           }
@@ -599,7 +627,7 @@ export function fluteModel(meta:FluteGeometry) {
           const half=a?centreHalf:.024;
           let y=eta*1000+bands[row%bands.length]!*half;
           if(!a)y=centre+which*Math.max(centreHalf*bands[0]!,which*(y-centre));
-          trail.setXYZ(i,.042,flightY[k]!+y,start-s*f.reach*1000);
+          trail.setXYZ(i,.042,baseline+y,(1-s)*reach);
         }
         trail.needsUpdate=true;
       }else for(let row=0;row<ribbon.length;row++){
@@ -609,7 +637,7 @@ export function fluteModel(meta:FluteGeometry) {
         for(let k=0;k<13;k++){
           const j=row*13+k,s=k/12;
           const dy=f.jet?f.jet[k]!:s*envelope;
-          sheetPos.setXYZ(j,x,flightY[k]!+(dy+normal)*1000,flightZ[k]!);
+          sheetPos.setXYZ(j,x,baseline+(dy+normal)*1000,(1-s)*reach);
         }
       }
       if(!mouth)sheetPos.needsUpdate=true;
@@ -659,5 +687,5 @@ export function fluteModel(meta:FluteGeometry) {
     }
     normal.needsUpdate=true;
   }
-  return {body,update,cups,material,contacts};
+  return {body,update,cups,material,contacts,head:head.position,flight,edge:plume.position};
 }

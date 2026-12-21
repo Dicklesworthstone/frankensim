@@ -8,6 +8,9 @@ export function fluteExpression(c:Expression){
   const support=86+24*(c.breath??c.velocity)+8*c.pressure-12*c.soft-16*(1-c.expression);
   return {
     level:Math.min(110,Math.max(86,support)),
+    // The initial consonant belongs to the key strike, even with a
+    // breath controller or pedal holding the supply steady.
+    brush:Math.max(0,1-c.velocity/.65),
     air:Math.min(1,8*(c.breath??1)),
     vibrato:c.modulation,
     bend:Math.tanh(c.bend/2),

@@ -24,6 +24,7 @@ const status=el('state'), keyboard=el('keyboard'), bench=el('stage');
 const breath=el<HTMLInputElement>('breath'),vibrato=el<HTMLInputElement>('vibrato');
 const room=el<HTMLButtonElement>('room');
 const hold=el<HTMLButtonElement>('hold');
+const brush=el<HTMLButtonElement>('brush');
 const supply=el<HTMLInputElement>('supply'),closure=el<HTMLInputElement>('closure');
 const reach=el<HTMLInputElement>('reach'),aim=el<HTMLInputElement>('aim');
 const set=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',String(on));
@@ -96,7 +97,7 @@ const grip=handView(()=>repaint());
 const initial=new Float32Array(card.posture);
 function repaint(reset=false){
   grip.show(view<2);
-  const hands=grip.active?{state:latest?.subarray(192,242)??initial,cut:grip.cut}:undefined;
+  const hands=grip.active?{state:latest?.subarray(192,258)??initial,cut:grip.cut,region:grip.region}:undefined;
   draw?.(frame,view,vent,reset,1,undefined,undefined,geo.metal.card,0,!hands,true,frame.pressure>0,
     undefined,undefined,hands);
 }
@@ -128,11 +129,17 @@ el('home').onclick=()=>repaint(true);
 
 let articulation='auto';
 const touches=Array.from(document.querySelectorAll<HTMLButtonElement>('#articulation button'));
+function showTechnique(){
+  const pedal=articulation==='auto'&&active?.read?.().legato;
+  const text=pedal?'MIDI legato · tap to slur.':
+    articulation==='legato'?'Quick taps share one breath.':
+    articulation==='tongued'?'Each change gets a fresh attack.':'Overlap notes to slur.';
+  if(el('technique').textContent!==text)el('technique').textContent=text;
+}
 for(const touch of touches)touch.onclick=()=>{
   articulation=touch.value;
   for(const button of touches)set(button,button===touch);
-  el('technique').textContent=articulation==='legato'?'Quick taps share one breath.':
-    articulation==='tongued'?'Each change gets a fresh attack.':'Overlap notes to slur.';
+  showTechnique();
   if(!key)send(); // End a pending legato hold when leaving that mode.
 };
 let expression:ReturnType<typeof fluteExpression>|undefined;
@@ -150,15 +157,17 @@ function send(overlap=false,style=articulation,restrike=false,releaseMs=44){
   if(ready&&!failed&&!deferred){
     if(pending)Atomics.add(pending,1,1);
     input.postMessage({key,breath:level/100,vibrato:depth,overlap,articulation:style,restrike,
-      bend,roll,air,releaseMs});
+      bend,roll,air,releaseMs,brush:brush.getAttribute('aria-pressed')==='true'?1:expression?.brush});
   }
   el('breath-value').textContent=Math.round(level*air)+'%';
   el('vibrato-value').textContent=Math.round(depth*100)+'%';
+  showGesture(reach);
 }
 function display(action:'change'|'press'|'stop'='change',release?:number){
   const previous=active;
   active=undefined;
   for(const [id,finger] of held){active=finger;activeId=id;}
+  showTechnique();
   if(active)lastLift='';
   else if(previous&&action!=='stop')lastLift=activeId;
   const next=active?(active.read?active.note:base()+active.note):0;
@@ -167,7 +176,10 @@ function display(action:'change'|'press'|'stop'='change',release?:number){
     const overlap=!!key&&!!next;
     const restrike=action==='press'&&next===key;
     key=next;
-    send(overlap,action==='stop'?'auto':articulation,restrike,
+    // Read the pedal on both sides of a join, including the key-up
+    // before a short gap. An explicit Tongued setting takes priority.
+    const legato=articulation==='auto'&&(active??previous)?.read?.().legato;
+    send(overlap,action==='stop'?'auto':legato?'legato':articulation,restrike,
       previous?.read?tongueRelease(release):closure.valueAsNumber);
     el('midi-playing').textContent=active?.device?'Playing · '+active.device:'';
     el('note').textContent=index===-1?'—':note(index);
@@ -303,15 +315,21 @@ hold.onclick=()=>{
   set(hold,on);
   if(!on)release('hold',false);
 };
+brush.onclick=()=>set(brush,brush.getAttribute('aria-pressed')!=='true');
 const adjustments=[supply,reach,aim,closure];
 function showGesture(slider:HTMLInputElement){
-  el(slider.id+'-value').textContent=slider.value+(slider===closure?' ms':'%');
+  // Show the requested excursion for the active fingering. The solved
+  // distance in millimetres also includes the player and MIDI wheel.
+  const value=slider===reach&&key&&key<70?
+    Number((slider.valueAsNumber*4.3/6.5).toFixed(1)):slider.value;
+  el(slider.id+'-value').textContent=value+(slider===closure?' ms':'%');
 }
 for(const slider of adjustments)slider.oninput=()=>{
   showGesture(slider);
   if(slider!==closure&&active)send();
 };
 el('neutral').onclick=()=>{
+  set(brush,false);
   for(const slider of adjustments){
     slider.value=slider.defaultValue;
     showGesture(slider);
@@ -335,7 +353,13 @@ const enable=el<HTMLButtonElement>('midi-enable');
 let subscription:ReturnType<typeof listenToMidi>|undefined;
 let manual=false,resetting=false;
 let inputs='';
+let breathOverrideReleased=false;
 const attach=monophonicMidi(held,{
+  omniAccessories:true,
+  breathChanged(finger:Finger){
+    if(finger===active&&finger.breath!==undefined)breathOverrideReleased=true;
+    finger.breath=undefined;
+  },
   available(){
     if(failed||document.hidden)return false;
     if(!ready){midiStatus.textContent='Flute loading. Play again when ready.';return false;}
@@ -346,6 +370,8 @@ const attach=monophonicMidi(held,{
   supports:note=>note>=62&&note<=86,
   outside:name=>{midiStatus.textContent=name+' · This flute plays D4 to D6.';},
   changed(restrike,release,stop){
+    const takeover=breathOverrideReleased;
+    breathOverrideReleased=false;
     if(resetting)return;
     const previous=active;
     if(stop&&!held.size&&(previous?activeId:lastLift).startsWith(stop)){
@@ -361,7 +387,7 @@ const attach=monophonicMidi(held,{
     const u=fluteExpression(active.read());
     if(u.level!==expression.level)active.breath=undefined;
     if(u.vibrato!==expression.vibrato)active.vibrato=undefined;
-    if(u.level!==expression.level||u.vibrato!==expression.vibrato||
+    if(takeover||u.level!==expression.level||u.vibrato!==expression.vibrato||
        u.bend!==expression.bend||u.roll!==expression.roll||u.air!==expression.air)send();
   },
 });
