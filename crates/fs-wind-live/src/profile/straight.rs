@@ -43,7 +43,11 @@ pub fn duduk_setup(description: Description) -> crate::Setup {
         description,
         tapered_reed: false,
         side_loss: true,
-        separated_jet: true,
+        // The measured opening and fitted reed in Maugeais & Dalmont
+        // (2024), Eq. 1, use the full slit area in the Bernoulli law.
+        // Keep the channel's viscous loss and inertia. A contraction
+        // for a sharp-edged slot would change the fitted flow scale.
+        separated_jet: false,
         pads: crate::PadModel::High,
         mri_airway: true,
         ..crate::Setup::default()

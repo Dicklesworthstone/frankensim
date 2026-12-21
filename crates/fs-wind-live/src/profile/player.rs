@@ -436,7 +436,7 @@ impl Mouth{
             depressors:Recruitment::new(2,0.027),
         })
     }
-    fn step(&mut self,unloaded:f64,k:f64,goal:[f64;3],observed:f64){
+    fn step(&mut self,unloaded:f64,k:f64,goal:[f64;3],observed:f64,mouth_pa:f64){
         let [gap,roll,tongue]=goal;
         // Relative aperture motion is twice one blade's displacement.
         // 60% mode participation at the centre of the lip contact.
@@ -456,7 +456,12 @@ impl Mouth{
         // cross the remaining space before it can load the moving blade.
         let angle=0.5*(unloaded-gap)/self.lever;
         let tip=0.5*(unloaded-observed);
-        self.contact.advance(DT,angle,[upper,lower],tongue,[displacement,displacement,tip]);
+        // Air inside the lip seal pushes both cushions out. The player
+        // braces against a steady load, with a delay on attacks and lifts.
+        // Use the last completed pressure interval upstream of the reed,
+        // including the cheek reservoir while the tongue seals the throat.
+        let brace=self.contact.brace(DT,mouth_pa);
+        self.contact.advance(DT,angle,[upper+brace,lower+brace],tongue,[displacement,displacement,tip]);
         self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
         self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
         let force=0.5*(self.contact.lower.force+self.contact.upper.force);
@@ -481,7 +486,7 @@ pub struct Player {
     goal:[f64;3],
     target:[f64;N],
     from:[f64;N], to:[f64;N],
-    load:[f64;N], mean_gap:f64,
+    load:[f64;N], mean_gap:f64, mouth_sum:f64,
     phase:usize,
 }
 impl Player{
@@ -527,7 +532,7 @@ impl Player{
             }),knee:[0.;2],lips:Mouth::new(free,&body).ok_or(Refusal::Tongue)?,
             ceiling:lungs.limit(),lungs,used:0.,intake,nasal_area,
             goal:[free,0.,0.],breathing:[0.;3],target:[0.;N],from:[0.;N],to:[0.;N],load:[0.;N],
-            mean_gap:free*STEP as f64,phase:0,
+            mean_gap:free*STEP as f64,mouth_sum:0.,phase:0,
         })
     }
 
@@ -638,8 +643,9 @@ impl Player{
         }
         let p=&self.voice.geometry;
         let observed=self.mean_gap/STEP as f64;
-        self.lips.step(p.reed[0],p.reed[4],self.goal,observed);
+        self.lips.step(p.reed[0],p.reed[4],self.goal,observed,self.mouth_sum/STEP as f64);
         self.mean_gap=0.;
+        self.mouth_sum=0.;
     }
 
     /// Equivalent free-field volume source (m³/s) for room observers.
@@ -677,6 +683,7 @@ impl Player{
         s.microphone+=front;
         s.broadside+=side;
         self.mean_gap+=s.reed.gap;
+        self.mouth_sum+=s.mouth;
         for (i,p) in self.load.iter_mut().enumerate(){*p+=v.chimney_pressure(i);}
         self.phase=(self.phase+1)%STEP;
         Ok(s)
@@ -758,12 +765,53 @@ mod tests {
     }
 
     #[test]
+    fn g3_pressure_unloads_both_lips_until_the_muscles_brace() {
+        let body = AdultAirway::load().unwrap();
+        let mut resting = Mouth::new(300e-6, &body).unwrap();
+        let mut loaded = Mouth::new(300e-6, &body).unwrap();
+        let mut step = |pressure| {
+            let goal = [224e-6, 0.05, 0.];
+            resting.step(300e-6, 1620., goal, 200e-6, 0.);
+            loaded.step(300e-6, 1620., goal, 200e-6, pressure);
+            [
+                resting.contact.upper.force - loaded.contact.upper.force,
+                resting.contact.lower.force - loaded.contact.lower.force,
+                loaded.gap - resting.gap,
+            ]
+        };
+        for _ in 0..1200 {
+            assert_eq!(step(0.), [0.; 3]);
+        }
+        for _ in 0..20 {
+            step(1000.);
+        }
+        let onset = step(1000.);
+        assert!(onset.iter().all(|&v| v > 0.), "{onset:?}");
+        for _ in 0..1000 {
+            step(1000.);
+        }
+        let sustained = step(1000.);
+        for i in 0..3 {
+            assert!(sustained[i].abs() < onset[i] * 0.001, "{sustained:?}");
+        }
+        for _ in 0..20 {
+            step(0.);
+        }
+        assert!(step(0.).iter().all(|&v| v < 0.));
+    }
+
+    #[test]
     fn g3_duduk_tongue_reaches_a_moving_blade_before_loading_it() {
         let mut p = duduk_player(DUDUK_LOW).unwrap();
         p.command(896, 1800., 224e-6, 0.17, 0.051, None).unwrap();
         let mut first = None;
+        let mut pressure = 0.;
         for n in 0..1440 {
-            p.sample().unwrap();
+            if n % STEP == 0 {
+                pressure = 0.;
+            }
+            pressure += p.sample().unwrap().mouth;
+            assert_eq!(p.mouth_sum, pressure);
             let row = p.observe();
             assert_eq!(row[133], 0.17);
             assert!(row[128] >= 0. && row[91] >= 0. && row[128] * row[91] == 0.);
@@ -776,6 +824,7 @@ mod tests {
             }
         }
         assert!(matches!(first, Some(1..)));
+        assert!(pressure > 0.);
         let held = p.observe();
         assert!(held[130] > 0. && held[91] > 0.);
         // The exact same motor effort finds less resistance when the
@@ -784,8 +833,8 @@ mod tests {
         let mut a = Mouth::new(300e-6, &body).unwrap();
         let mut b = Mouth::new(300e-6, &body).unwrap();
         for _ in 0..120 {
-            a.step(300e-6, 1620., p.goal, 300e-6);
-            b.step(300e-6, 1620., p.goal, 100e-6);
+            a.step(300e-6, 1620., p.goal, 300e-6, 0.);
+            b.step(300e-6, 1620., p.goal, 100e-6, 0.);
         }
         assert!(a.contact.load > b.contact.load && b.contact.load > 0.);
         p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
