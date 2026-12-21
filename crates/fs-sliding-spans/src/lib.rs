@@ -263,8 +263,15 @@ impl LiveControl {
             if let Some(hand) = self.grip.as_mut().filter(|_| self.player.enabled) {
                 if step.is_multiple_of(96) {
                     let (position, roll, opposite) = self.player.contact();
+                    let preparation = self.player.prepare_grip();
                     if hand
-                        .advance(grips.map(|g| g / effort), position, roll, opposite)
+                        .advance(
+                            grips.map(|g| g / effort),
+                            preparation,
+                            position,
+                            roll,
+                            opposite,
+                        )
                         .is_none()
                     {
                         return false;
@@ -486,6 +493,23 @@ pub extern "C" fn grasp(bytes: usize, from_handle: u32) -> bool {
         let Some(hand) = hand else { return false };
         v.player.pickup(hand.from_handle);
         v.grip = Some(hand);
+        true
+    })
+}
+
+/// Prepare a fresh catch in flight and recruit for the predicted lever
+/// arm. Select after mounting the grip and before the first draw.
+#[unsafe(no_mangle)]
+pub extern "C" fn anticipate_grip() -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(hand) = engine
+            .as_mut()
+            .filter(|v| !v.active)
+            .and_then(|v| v.grip.as_mut())
+        else {
+            return false;
+        };
+        hand.anticipate = true;
         true
     })
 }

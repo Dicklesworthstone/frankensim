@@ -112,6 +112,7 @@ struct Arm {
     position: f64,
     speed: f64,
     forecast: Option<f64>,
+    forecast_travel: f64,
     toward_handle: f64,
     direction: f64,
     elbow: f64,
@@ -145,6 +146,7 @@ impl Arm {
             position: 0.122,
             speed: 0.,
             forecast: None,
+            forecast_travel: 0.,
             toward_handle: 0.,
             direction: -1.,
             elbow: 0.,
@@ -296,11 +298,15 @@ impl Arm {
             // Predict just that draw, retaining velocity and muscle limits.
             let dt = 0.013 / 4.;
             let mut speed = self.speed;
+            let mut travel = 0.;
             for i in 0..4 {
                 let goal = self.direction * motion(self.age + (i as f64 + 0.5) * dt);
-                speed = reach.drive(speed, goal, 0., dt);
+                let next = reach.drive(speed, goal, 0., dt);
+                travel += dt * 0.5 * (speed + next);
+                speed = next;
             }
             *lead = speed.abs();
+            self.forecast_travel = travel;
         }
         self.reaction_impulse = 0.;
         self.position += DT * self.speed;
@@ -412,9 +418,14 @@ impl Player {
         }
     }
 
-    pub fn contact(&self) -> (f64, f64, f64) {
+    pub fn contact(&self) -> ([f64; 2], f64, f64) {
         let load = self.digits.iter().map(|d| d.body.force * d.pads).sum();
-        (self.arm.position, self.arm.roll, load)
+        let now = self.arm.position;
+        let future = (now + self.arm.forecast_travel).clamp(
+            self.arm.centre - self.arm.travel,
+            self.arm.centre + self.arm.travel,
+        );
+        ([now, future], self.arm.roll, load)
     }
 
     pub fn lanes(&self, out: &mut [f32; 68]) {
@@ -647,6 +658,25 @@ impl Player {
                 return;
             }
         }
+    }
+
+    /// Set the grip torque as the band approaches. The hand knows which
+    /// bearings it is aiming for even while a stop is still descending.
+    pub fn prepare_grip(&self) -> [f64; 4] {
+        let mut preload = [0.; 4];
+        if self.arm.attack == Attack::Martele
+            && self.arm.age == 0.
+            && self.focus != 0
+            && self.sounding() == 0
+        {
+            let share = 1. / self.focus.count_ones() as f64;
+            for (i, goal) in preload.iter_mut().enumerate() {
+                if self.focus & (1 << i) != 0 {
+                    *goal = self.arm.effort(0., share);
+                }
+            }
+        }
+        preload
     }
 
     pub fn grip(&self, i: usize, load: f64) -> f64 {

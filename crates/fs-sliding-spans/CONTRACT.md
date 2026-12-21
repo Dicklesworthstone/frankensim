@@ -363,7 +363,12 @@ With the player enabled, the four tendon-driven digits bear on a
 handle at 1 kHz. Their moment plus the weight moment supplies the
 positive normal load at the moving bearing. The opposing thumb carries
 the balance. During a draw the arm estimates its own velocity 13 ms
-ahead for muscle recruitment. It slows for high line impedance and long
+ahead for muscle recruitment. Calling `anticipate_grip()` at rest after
+mounting adds prediction of the lever arm over the same interval.
+The bearing reaction always uses the present lever arm. With this
+option on, for a fresh martelé the gripping fingers
+prepare the squeeze while the stopping hand lands. Requested and applied
+bearing loads stay at zero in flight. It slows for high line impedance and long
 leverage. Staccato groups turn back after crossing halfway and shorten
 the next draw in proportion to achievable speed below 0.40 m/s, keeping
 at least 15 mm for release. G1 checks the handle's force balance.

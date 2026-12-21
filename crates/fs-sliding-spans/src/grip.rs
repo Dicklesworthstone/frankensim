@@ -63,6 +63,7 @@ pub struct Grip {
     balance: f64,
     arm: [f64; 4],
     pub from_handle: bool,
+    pub anticipate: bool,
     limit: f64,
     opposition: [f64; 2],
     angle: [f64; 4],
@@ -120,6 +121,7 @@ impl Grip {
                 }
             }),
             from_handle,
+            anticipate: false,
             limit,
             opposition: [rest, share],
             angle: card[6..10].try_into().ok()?,
@@ -129,7 +131,7 @@ impl Grip {
         };
         // Pick up and balance the handle before the first attack.
         for _ in 0..160 {
-            grip.advance([0.; 4], 0., 0., 0.)?;
+            grip.advance([0.; 4], [0.; 4], [0.; 2], 0., 0.)?;
         }
         grip.initial = grip.hold.clone();
         Some(grip)
@@ -167,7 +169,8 @@ impl Grip {
     pub fn advance(
         &mut self,
         goals: [f64; 4],
-        position: f64,
+        preparation: [f64; 4],
+        [position, future]: [f64; 2],
         roll: f64,
         opposite: f64,
     ) -> Option<()> {
@@ -175,18 +178,31 @@ impl Grip {
         let angle = self.angle[k] + (self.angle[k + 1] - self.angle[k]) * (roll - k as f64);
         let weight = self.weight * angle.cos();
         let moment = weight * self.balance;
-        let wanted = (0..4)
-            .map(|i| goals[i] * self.bearing(i, position))
-            .sum::<f64>();
+        // Anticipatory muscle action has no bearing reaction in flight.
+        let requested = goals.iter().sum();
+        let demand = if self.anticipate && requested == 0. {
+            preparation
+        } else {
+            goals
+        };
+        // The recruited muscles act at the forecast lever arm. The
+        // reaction must balance torque at the actual contact point.
+        let torque = |at| (0..4).map(|i| demand[i] * self.bearing(i, at)).sum::<f64>();
+        let current = torque(position);
+        let wanted = if self.anticipate {
+            torque(future)
+        } else {
+            current
+        };
         let h = &mut self.hold;
-        h.requested = goals.iter().sum();
+        h.requested = requested;
         let drive = self
             .handle
             .recruit(wanted - moment, self.preload, self.limit);
         let grip = self.handle.advance(&mut h.digits, drive);
         let total = grip.pads.iter().map(|p| p.force).sum::<f64>() + weight;
         h.applied = if h.requested > 0. {
-            let arm = wanted / h.requested;
+            let arm = current / h.requested;
             if arm <= 0. {
                 return None;
             }
