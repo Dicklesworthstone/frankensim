@@ -35,7 +35,7 @@ export class Surface {
   private readonly n=new V();
   private readonly u=new V();
   private readonly v=new V();
-  constructor(parent:T.Group,roughness:number,fade=false){
+  constructor(parent:T.Group,roughness:number,fade=false,castShadow=true,color=0xffffff){
     this.channels=fade ? 4 : 3;
     this.rgb=new Float32Array(this.channels*this.capacity);
     this.geo.setAttribute("color",new T.BufferAttribute(this.rgb,this.channels).setUsage(T.DynamicDrawUsage));
@@ -44,10 +44,10 @@ export class Surface {
     this.geo.setIndex(new T.BufferAttribute(this.indices,1).setUsage(T.DynamicDrawUsage));
     this.geo.setDrawRange(0,0);
     const mesh=new T.Mesh(this.geo,new T.MeshStandardMaterial({
-      roughness,vertexColors:true,side:T.DoubleSide,transparent:fade,alphaTest:fade ? .01 : 0
+      color,roughness,vertexColors:true,side:T.DoubleSide,transparent:fade,alphaTest:fade ? .01 : 0
     }));
     mesh.frustumCulled=false;
-    mesh.castShadow=true;
+    mesh.castShadow=castShadow;
     mesh.receiveShadow=true;
     parent.add(mesh);
   }
@@ -591,13 +591,13 @@ export function sleeve(s:Surface,hand:Hand){
   ],seam,DRESS,24);
 }
 
-export function hands(parent:T.Group){
+export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff){
   const group=new T.Group();
-  group.name="Cellist";
+  group.name=name;
   parent.add(group);
   const tissue=new Surface(group,.61);
   const nacre=new Surface(group,.34);
-  const cloth=new Surface(group,.91,true);
+  const cloth=new Surface(group,.91,true,castSleeveShadow,clothColor);
   let last:Posture|undefined, mode:Layer|undefined;
   return (posture:Posture|undefined,layer:Layer)=>{
     group.visible=!!posture;

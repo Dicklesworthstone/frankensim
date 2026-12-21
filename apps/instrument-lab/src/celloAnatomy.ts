@@ -4,7 +4,15 @@ import type { Digit, Gesture } from "./celloPlayer";
 // Coordinates are in metres in the unrotated instrument frame. All
 // fingers rotate in their own flexion planes about fixed-length bones.
 const vector=(a:number[])=>new V(a[0],a[1],a[2]);
-const yAxis=new V(0,1,0);
+/** Instrument frame and arm geometry for another playing posture.
+ * In the seated frame the tip points along +X and the wrist is above
+ * the stick. Holding the board at the shoulder reverses both axes. */
+export type Mount={
+  reverse:boolean;
+  upper:number; lower:number;
+  arm:(wrist:V,left:boolean)=>{shoulder:V;pole:V};
+  thumb:(station:number,side:number)=>{pad:V;face:V;rest:V};
+};
 const unit=(a:V,b:V)=>b.clone().sub(a).normalize();
 const between=(a:V,b:V,t:number)=>a.clone().lerp(b,t);
 const offset=(a:V,axis:V,t:number)=>a.clone().addScaledVector(axis,t);
@@ -50,18 +58,19 @@ function smooth(x:number){
 // The shoulders are prescribed in the seated player's frame. Allow a
 // little protraction before a long reach. Select the outboard branch
 // of the elbow circle continuously, never stretch a forearm to fit.
-function arm(wrist:V,left:boolean,back:V,across:V){
-  const upper=.312, lower=.267, side=left ? 1 : -1;
+function arm(wrist:V,left:boolean,back:V,across:V,mount?:Mount){
+  const upper=mount?.upper??.312, lower=mount?.lower??.267, side=left ? 1 : -1;
+  const seat=mount?.arm(wrist,left);
   const lean=left ? 0 : smooth((-wrist.x-.255)/.26);
-  const shoulder=new V(.187*side-.062*lean,.215-.036*lean,-.304+.066*lean);
+  const shoulder=seat?.shoulder??new V(.187*side-.062*lean,.215-.036*lean,-.304+.066*lean);
   const direction=unit(shoulder,wrist);
   const reach=wrist.distanceTo(shoulder);
-  const slack=Math.max(0,reach-.533);
+  const slack=Math.max(0,reach-(mount?upper+lower-.046:.533));
   const travel=slack*slack/(slack+.021);
-  if(travel>.085 || reach<.19)throw new Error("Unreachable cello wrist");
+  if(travel>.085 || reach<.19)throw new Error("Unreachable wrist");
   shoulder.addScaledVector(direction,travel);
   const d=reach-travel;
-  const pole=left ? new V(1,-.56,-1.45) : new V(-.74-1.72*lean,-.78,-.94);
+  const pole=seat?.pole??(left ? new V(1,-.56,-1.45) : new V(-.74-1.72*lean,-.78,-.94));
   pole.addScaledVector(back,left ? 1.4 : .70);
   pole.addScaledVector(direction,-pole.dot(direction)).normalize();
   const u=(upper**2-lower**2+d*d)/(2*d);
@@ -73,7 +82,11 @@ function arm(wrist:V,left:boolean,back:V,across:V){
   const lateral=across.clone().addScaledVector(back,-across.dot(back)).normalize();
   const base=elbow.clone().sub(wrist).dot(lateral);
   const tangent=new V();
-  for(let i=0;i<4;i++){
+  // In the raised posture a crossing turns the grip much faster than
+  // the upper arm. Share it with the wrist. Repeated lateral corrections
+  // here can swivel the elbow through half a circle during a single roll.
+  const corrections=mount?1:4;
+  for(let i=0;i<corrections;i++){
     const sideways=(base+radius*pole.dot(lateral))/lower;
     tangent.crossVectors(direction,pole);
     const gradient=tangent.dot(lateral)*radius/lower;
@@ -86,7 +99,7 @@ function arm(wrist:V,left:boolean,back:V,across:V){
 // The four metacarpals fan out from one wrist. Keep the palm
 // length and its obliquity to the knuckle line constant. The wrist can
 // only move around that line, rather than sliding from index to pinky.
-function reach(rest:V,digits:DigitChain[],left:boolean,contact:V,r:number) {
+function reach(rest:V,digits:DigitChain[],left:boolean,contact:V,r:number,mount?:Mount) {
   const centre=between(digits[1]!.origin,digits[2]!.origin,.5);
   const across=unit(digits[0]!.origin,digits[3]!.origin);
   const skew=left ? .085 : .15;
@@ -113,7 +126,7 @@ function reach(rest:V,digits:DigitChain[],left:boolean,contact:V,r:number) {
   const turn=Math.atan2(b,a)-(b<0 ? -1 : 1)*Math.acos(cos);
   back.applyAxisAngle(across,turn);
   saddle.applyAxisAngle(across,turn).add(centre);
-  const limb=arm(offset(centre,back,hand),left,back,across);
+  const limb=arm(offset(centre,back,hand),left,back,across,mount);
   return {...limb,digits,saddle};
 }
 
@@ -132,7 +145,7 @@ function oppose(g:Gesture,hand:Hand,left:boolean,contact:V,face:V){
   digits.push(chain(g,(left ? g.left : g.right)[4]!,4,saddle,across,normal));
 }
 
-export function anatomy(g:Gesture) {
+export function anatomy(g:Gesture,mount?:Mount) {
   const {card,side}=g;
   const [x,along,up]=card.basis.map(vector) as [V,V,V];
   const origin=vector(card.origin);
@@ -146,23 +159,28 @@ export function anatomy(g:Gesture) {
     const reach=x.clone().multiplyScalar(-Math.cos(digit.yaw)).addScaledVector(along,Math.sin(digit.yaw));
     return chain(g,digit,i,base,reach,zDown);
   });
-  // Roll round the actual D section before reaching the deep heel.
-  // Above it the pad rests on the exposed edge of the fingerboard.
-  const high=smooth((station-.207)/.054);
-  const pad=at(0,station-.018,0);
-  const angle=high*Math.PI/2+(1-high)*.97*smooth((side+.015)/.030);
-  const slope=.0495/(origin.y-.190398);
-  const width=.0155+.016*(origin.y-pad.y)*Math.hypot(1,slope)/.580;
-  const glue=.019-slope*(pad.y-.190398);
-  pad.x=width*Math.sin(angle);
-  pad.z=glue+(neck(pad.y)-glue)*Math.cos(angle)+.004*smooth((station-.242)/.036);
-  const stop=reach(x.clone().addScaledVector(up,-1.28+.31*high),left,true,pad,
-    Math.hypot(...card.support[0]!));
-  oppose(g,stop,true,pad,up.clone().lerp(along,high));
+  function seated(){
+    // Roll round the actual D section before reaching the deep heel.
+    // Above it the pad rests on the exposed edge of the fingerboard.
+    const high=smooth((station-.207)/.054);
+    const pad=at(0,station-.018,0);
+    const angle=high*Math.PI/2+(1-high)*.97*smooth((side+.015)/.030);
+    const slope=.0495/(origin.y-.190398);
+    const width=.0155+.016*(origin.y-pad.y)*Math.hypot(1,slope)/.580;
+    const glue=.019-slope*(pad.y-.190398);
+    pad.x=width*Math.sin(angle);
+    pad.z=glue+(neck(pad.y)-glue)*Math.cos(angle)+.004*smooth((station-.242)/.036);
+    return {pad,rest:x.clone().addScaledVector(up,-1.28+.31*high),face:up.clone().lerp(along,high)};
+  }
+  const thumb=mount ? mount.thumb(station,side) : seated();
+  const stop=reach(thumb.rest,left,true,thumb.pad,Math.hypot(...card.support[0]!),mount);
+  oppose(g,stop,true,thumb.pad,thumb.face);
 
   const frog=vector(g.frog);
   const stick=new V(Math.cos(g.angle),0,-Math.sin(g.angle));
   const out=new V(-stick.z,0,stick.x),press=out.clone().negate();
+  const yAxis=new V(0,1,0);
+  if(mount?.reverse){stick.negate();yAxis.negate()}
   const hold=(u:number,y:number,h:number)=>frog.clone().addScaledVector(stick,u)
     .addScaledVector(yAxis,y).addScaledVector(out,h);
   const right=g.right.slice(0,4).map((digit,i)=>{
@@ -180,6 +198,7 @@ export function anatomy(g:Gesture) {
       const bearing=hold(lever,-r*Math.sin(theta),z+r*Math.cos(theta));
       const base=bearing.addScaledVector(reach,-span).addScaledVector(out,drop);
       const finger=chain(g,digit,i,base,reach,press);
+      if(!s&&!h)return finger; // distal pad, already closed by chain()
       const angle=digit.angles[0]+digit.angles[1];
       const pad=offset(finger.pip,unit(finger.pip,finger.dip),s);
       finger.contact=offset(pad,reach,-h*Math.sin(angle)).addScaledVector(press,h*Math.cos(angle)-digit.depth);
@@ -190,12 +209,12 @@ export function anatomy(g:Gesture) {
     const base=bearing.addScaledVector(reach,-span).addScaledVector(out,drop);
     return chain(g,digit,i,base,reach,press);
   });
-  const reachTip=smooth((-frog.x-.18)/.32);
+  const reachTip=smooth(((mount?.reverse?frog.x:-frog.x)-.18)/.32);
   const theta=.46;
   const under=card.contact ? hold(card.thumbAt!,.0052*Math.sin(theta),.0219-.0052*Math.cos(theta))
     : hold(0,.003,.016);
   const grip=reach(yAxis.clone().addScaledVector(out,-.80-.37*reachTip),right,false,under,
-    Math.hypot(...card.support[1]!));
+    Math.hypot(...card.support[1]!),mount);
   // Bear on the underside of the leather, turning the thumb just
   // far enough to clear the ribbon at the ferrule.
   const face=card.contact ? out.clone().multiplyScalar(Math.cos(theta))

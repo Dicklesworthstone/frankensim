@@ -7,7 +7,8 @@ type Card={
   bones:[number,number,number,number][];
   grasp:[number,number][]; levers:number[]; support:[number,number][];
   // Station on the middle phalanx, pulp depth, stick centre height,
-  // stick radius and unloaded contact angle. Earlier takes use tips.
+  // stick radius and unloaded contact angle. A zero pair selects the
+  // distal pad. Earlier takes without a contact table use four tips.
   contact?:[number,number,number,number,number][];
   thumbAt?:number;
 };
@@ -46,8 +47,8 @@ export async function readPlayer(bytes:ArrayBuffer, owner:{player?:string;count:
      !matrix(card.bones,5,4) || !card.bones.every(b=>b.every(x=>x>.001 && x<.1)) ||
      !matrix(card.grasp,4,2) || !row(card.levers,4) || !matrix(card.support,2,2) ||
      (card.contact!==undefined && (!matrix(card.contact,4,5) || !Number.isFinite(card.thumbAt) ||
-       card.contact.some(([s,h,,r],i)=>s<=0 || s>card.bones[i]![1] ||
-                     h<=0 || h>card.bones[i]![3] || r<=0 || r>.01))))
+       card.contact.some(([s,h,,r],i)=>r<=0 || r>.01 ||
+         ((s!==0||h!==0)&&(s<=0||s>card.bones[i]![1]||h<=0||h>card.bones[i]![3]))))))
     throw new Error("Invalid anatomy or performance clock");
   function at(ms:number):Gesture {
     if(!Number.isFinite(ms))throw new RangeError("Invalid hand time");
