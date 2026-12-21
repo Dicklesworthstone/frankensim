@@ -112,7 +112,11 @@ impl Lip {
 
     pub fn step(&mut self, dt: f64, muscle: f64, surface: f64, mass: f64) {
         self.contact(surface);
-        self.speed += dt * (muscle - self.force - 2.9 * self.speed) / mass;
+        self.advance(dt, muscle - self.force, mass);
+    }
+
+    fn advance(&mut self, dt: f64, force: f64, mass: f64) {
+        self.speed += dt * (force - 2.9 * self.speed) / mass;
         self.inward += dt * self.speed;
     }
 }
@@ -172,13 +176,9 @@ impl OralSeal {
 
     /// Positive effort exhales. Closure runs from zero to one.
     pub fn step(&mut self, dt: f64, effort: f64, closure: f64) {
+        self.articulate(dt, effort, closure);
         let blowing = effort.max(0.);
-        let inhaling = (-effort).max(0.);
-        let open = (inhaling / 800.).min(1.);
-        self.jaw.move_to(dt, 0.105 * open, 0.00048, 4.8, 0.);
         let drop = self.lever * self.jaw.x.sin();
-        let part = (inhaling / 600.).min(1.);
-        self.corners = 2. * self.corner * drop * part * part * (3. - 2. * part);
         self.preload += dt * (0.47 + 0.00016 * blowing - self.preload) / 0.018;
         let force = self.preload - 0.000063 * blowing;
         // Include the attachment spring in the static force balance.
@@ -199,6 +199,17 @@ impl OralSeal {
         );
         self.upper.contact(0.);
         self.lower.contact(root);
+    }
+
+    // Only the rim-supported case above uses a hard backing at each lip.
+    fn articulate(&mut self, dt: f64, effort: f64, closure: f64) {
+        let blowing = effort.max(0.);
+        let inhaling = (-effort).max(0.);
+        let open = (inhaling / 800.).min(1.);
+        self.jaw.move_to(dt, 0.105 * open, 0.00048, 4.8, 0.);
+        let drop = self.lever * self.jaw.x.sin();
+        let part = (inhaling / 600.).min(1.);
+        self.corners = 2. * self.corner * drop * part * part * (3. - 2. * part);
         // During inspiration relax the elevated blade toward the lower
         // dental arch. The moving floor already accounts for 28% of
         // incisor travel. The blade itself can follow the other 72%.
@@ -216,6 +227,41 @@ impl OralSeal {
         // Report the reaction at the same instant as the reported gap.
         self.contact = reaction(self.tongue.x);
         self.airway = self.width * (clearance - self.tongue.x).max(0.);
+    }
+
+    // Equal volume rates through the blade and the downstream outlet
+    // divide the available head in proportion to 1 / (Cd A)².
+    fn downstream(&self, drive_pa: f64, outlet_m2: f64) -> f64 {
+        let blade = 0.68 * self.airway;
+        if blade <= 0. || drive_pa <= 0. {
+            return 0.;
+        }
+        drive_pa * (blade / blade.hypot(outlet_m2)).powi(2)
+    }
+
+    /// One 4 kHz increment at a free slot. The caller supplies the lip
+    /// separation braced against the blowing head. When the tongue takes
+    /// part of that head, tissue recoil narrows the slot. Estimate a
+    /// linear pressure fall over the 5 mm labial surface used in Lip::K.
+    /// The central slot is separate from the inspiratory mouth corners.
+    pub(crate) fn free_step(
+        &mut self,
+        drive_pa: f64,
+        closure: f64,
+        gap_m: f64,
+        width_m: f64,
+        cd: f64,
+    ) -> (f64, f64) {
+        let dt = 0.00025;
+        self.articulate(dt, drive_pa, closure);
+        let gap = gap_m - self.upper.inward - self.lower.inward;
+        let p = self.downstream(drive_pa, cd * width_m * gap.max(0.));
+        let load = 0.5 * 0.005 * width_m * (drive_pa.max(0.) - p);
+        for (lip, mass) in [(&mut self.upper, 0.002), (&mut self.lower, 0.0025)] {
+            lip.advance(dt, load - Lip::K * lip.inward, mass);
+        }
+        let gap = gap_m - self.upper.inward - self.lower.inward;
+        (self.downstream(drive_pa, cd * width_m * gap.max(0.)), gap)
     }
 
     /// Equivalent area at the mouth-corner discharge coefficient (0.65).
@@ -364,6 +410,34 @@ mod tests {
         assert!((chest.left + chest.right - 0.003).abs() < 1e-15);
         assert!((chest.descent() - 0.032).abs() < 1e-12);
         assert_eq!(chest.inspiration(500., 0.), 0.);
+    }
+
+    #[test]
+    fn g1_blow_through_a_resistive_trainer() {
+        let mut mouth = OralSeal::new(0.095, 0.0055, 0.020, 0.012).unwrap();
+        let mut opened = 0.;
+        // Recover the same flow independently from either pressure drop.
+        for i in 0..1200 {
+            let (p, gap) =
+                mouth.free_step(900., f64::from((400..800).contains(&i)), 0.001, 0.01, 0.8);
+            let area = gap * 0.01 * 0.8;
+            let out = area * (2. * p / 1.18).sqrt();
+            let throat = 0.68 * mouth.airway * (2. * (900. - p) / 1.18).sqrt();
+            assert!((out - throat).abs() < 1e-15);
+            if i == 399 {
+                opened = gap;
+                assert!(out > 0.0003 && mouth.contact == 0.);
+            }
+            if i == 799 {
+                assert!(mouth.contact > 0. && p == 0.);
+                assert!(gap < opened);
+            }
+            if i == 1199 {
+                assert!(out > 0.0003 && mouth.contact == 0.);
+                assert!((gap - opened).abs() < 1e-7);
+            }
+        }
+        assert_eq!(mouth.free_step(-700., 0., 0.001, 0.01, 0.8).0, 0.);
     }
 
     #[test]

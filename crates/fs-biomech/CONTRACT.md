@@ -134,6 +134,25 @@ G1 checks total volume and the settled trainer pressure drop from the
 three individual restrictions and the parallel lung resistance. No claim
 of a measured airway or tissue response for a particular individual.
 
+`respiration::FreeBreath` drives a free lip opening. It can describe
+pursed-lip exhalation, blowing out a candle or cooling hot food. Supply a
+signed oral pressure (−3000 to 2500 Pa), normalized blade activation,
+braced gap (0.1–12 mm) and width (1–35 mm) once a millisecond. Four
+steps update jaw rotation and tongue contact at the upper dental ridge.
+On exhalation, the remaining passage and the slot divide the head by
+their quadratic losses. The lip masses are braced against the upstream
+head. When the blade intercepts it, the reduced pressure at the slot
+lets the lips recoil. The 5 mm inner surface, linear pressure fall,
+stiffness and damping are estimates. The tissue step uses the preceding
+gap and the reported head uses the new one. The chest receives that
+flow, or the intake through the corners, on its existing clock. Stop
+on error including lip collision. No cavity storage between restrictions,
+nasal flow, tooth compliance or acoustic feedback into the mouth.
+G1 checks both pressure drops, total air consumed, occlusion, reopening
+and a refill. G3 checks loss of support during a held blow and recovery
+after inspiration. The two pressures are oral heads, distinct from
+pleural pressure or the sound pressure of a downstream load.
+
 ## Pulp
 
 Soft tissue pressed against a rigid surface: a fingertip on a key, a string
