@@ -10,6 +10,47 @@ import { LiveVoice, packetSize } from '../src/flutePlayer.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 
+// The recital and the keyboard page share one card. Its images are hosted
+// beside the recital, under names that change with their contents.
+export function shareCard(){
+  return Object.fromEntries([['opengraph-image',630],['twitter-image',600]].map(([name,height])=>{
+    const png=readFileSync(resolve(root,'share/flute',name+'.png'));
+    if(png.length<33||png.toString('hex',0,8)!=='89504e470d0a1a0a'||
+       png.readUInt32BE(16)!==1200||png.readUInt32BE(20)!==height)
+      throw Error('Invalid flute share image '+name);
+    return [name,{png,path:name+'-'+createHash('sha256').update(png).digest('hex').slice(0,12)+'.png'}];
+  }));
+}
+export function shareTags(url,title,description){
+  const site='https://frankensim.org/flute/',card=shareCard();
+  const alt='Silver flute keys over teal and amber pressure waves, with the opening notes of Bach’s Allemande and the high C highlighted.';
+  return `<meta property="og:type" content="website">
+<meta property="og:site_name" content="FrankenSim">
+<meta property="og:url" content="${url}">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
+<meta property="og:image" content="${site+card['opengraph-image'].path}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">
+<meta name="twitter:image" content="${site+card['twitter-image'].path}">
+<meta name="twitter:image:alt" content="${alt}">
+</head>`;
+}
+function keyboardHead(page){
+  const read=pattern=>{
+    const found=pattern.exec(page);
+    if(!found)throw Error('Missing keyboard page head '+pattern);
+    return found[1];
+  };
+  return page.replace('</head>',()=>shareTags(read(/<link rel="canonical" href="([^"]+)">/),
+    read(/<title>([^<]+)<\/title>/),read(/<meta name="description" content="([^"]+)">/)));
+}
+
 export async function buildKeyboard(outDir){
   const bytes=readFileSync(process.env.FLUTE_WASM||resolve(root,'../../crates/fs-jet-column-live/target/wasm32-unknown-unknown/release/fs_jet_column_live.wasm'));
   const module=new WebAssembly.Module(bytes);
@@ -40,8 +81,8 @@ export async function buildKeyboard(outDir){
   mkdirSync(resolve(outDir,'assets'));
   save(wasm,bytes);
   for(const file of output){
-    save(file.fileName==='flute-live.html'?'index.html':file.fileName,
-         file.type==='chunk'?file.code:file.source);
+    if(file.fileName==='flute-live.html')save('index.html',keyboardHead(String(file.source)));
+    else save(file.fileName,file.type==='chunk'?file.code:file.source);
   }
   return paths;
 }
