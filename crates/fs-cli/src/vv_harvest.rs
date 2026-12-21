@@ -41,6 +41,10 @@ use fs_conduction::{
 use fs_convection::{CorrelationId, CorrelationInputs, evaluate as evaluate_convection};
 use fs_eproc::{BettingEProcess, e_benjamini_hochberg};
 use fs_evidence::ValidityDomain;
+use fs_evidence::coverage::{
+    CoverageConfig, CoverageObservation, CoveragePartition, CoverageReport,
+    verify_empirical_coverage,
+};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ledger::{EdgeRole, FiveExplicits, Ledger, OpOutcome};
 use fs_matdb::{
@@ -76,14 +80,16 @@ const HARVEST_OP_DOMAIN: &str = "org.frankensim.fs-cli.vv-harvest-op.v1";
 pub const CONFORMAL_ALPHA: f64 = 0.10;
 /// Anytime-valid e-process / e-BH significance level.
 pub const EPROC_ALPHA: f64 = 0.05;
-/// Asymmetric Conformal Risk Control (CRC) loss weights: false acceptance dominates indeterminate.
+/// Asymmetric Conformal Risk Control (CRC) false-acceptance loss weight.
 pub const CRC_FALSE_ACCEPT_LOSS: f64 = 100.0;
+/// Asymmetric Conformal Risk Control (CRC) indeterminate/abstain loss weight.
 pub const CRC_INDETERMINATE_LOSS: f64 = 1.0;
 /// Target CRC risk ceiling `tau`.
 pub const CRC_RISK_BOUND: f64 = 1.0;
 
 #[derive(Debug, Clone)]
 struct HarvestedObservation {
+    tag: String,
     stratum: &'static str,
     dataset_id: &'static str,
     metric: &'static str,
@@ -114,6 +120,8 @@ pub struct HarvestBundle {
     pub adversarial_assessments_jsonl: String,
     /// Serialized `data/vv-corpus/calibration-summary.json`.
     pub calibration_summary_json: String,
+    /// Serialized `data/vv-corpus/empirical-coverage.json` (`fs-evidence::coverage`, bead `f85xj.7.4`).
+    pub empirical_coverage_json: String,
     /// Count of authenticated ledgered runs harvested.
     pub run_count: usize,
     /// Count of executed (non-NO-DATA) adversarial challenges.
@@ -122,6 +130,8 @@ pub struct HarvestBundle {
     pub false_acceptance_total: usize,
     /// Validated Artifact M3 / G2 calibration summary.
     pub calibration: ScorecardCalibrationSummary,
+    /// Stratified finite-sample empirical coverage report (`Clopper-Pearson` + `Wilson` + Bonferroni).
+    pub empirical_coverage: CoverageReport,
 }
 
 fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {
@@ -937,6 +947,45 @@ fn compute_calibration_summary(
     Ok(summary)
 }
 
+fn metric_unit(metric: &str) -> &'static str {
+    match metric {
+        "outward-heat-flux" => "W/m^2",
+        "center-temperature-rise" | "probe-temperature" | "array-junction-temperature" => "K",
+        "thermal-resistance" => "K/W",
+        _ => "dimensionless",
+    }
+}
+
+/// Evaluate stratified finite-sample empirical coverage (`fs_evidence::coverage`)
+/// directly over the harvested validation runs (`f85xj.7.4`).
+fn compute_empirical_coverage(
+    observations: &[HarvestedObservation],
+) -> Result<CoverageReport, String> {
+    let min_stratum_samples = (1.0 / CONFORMAL_ALPHA).ceil() as usize;
+    let rows: Vec<CoverageObservation> = observations
+        .iter()
+        .map(|obs| CoverageObservation {
+            observation_id: obs.tag.clone(),
+            partition: CoveragePartition::Validation,
+            stratum: obs.stratum.to_string(),
+            qoi_name: format!("{}.{}", obs.dataset_id, obs.metric),
+            unit: metric_unit(obs.metric).to_string(),
+            interval_lo: obs.predicted - obs.allowed_abs_error,
+            interval_hi: obs.predicted + obs.allowed_abs_error,
+            observed_truth: obs.reference,
+            weight: 1.0,
+        })
+        .collect();
+    let cfg = CoverageConfig {
+        nominal_coverage: 1.0 - CONFORMAL_ALPHA,
+        ci_alpha: EPROC_ALPHA,
+        min_stratum_samples,
+        bonferroni_multiplicity: true,
+    };
+    verify_empirical_coverage(&rows, cfg)
+        .map_err(|e| format!("empirical coverage verification failed: {e}"))
+}
+
 /// Execute all real corpus physics solves, all 4 retained-data adversarial challenges + 4
 /// mutation negative controls, and M3/G2 calibration statistics, sealing every run in `ledger`.
 #[allow(clippy::too_many_lines)]
@@ -987,6 +1036,7 @@ pub fn run_harvest(ledger_path: &Path) -> Result<HarvestBundle, String> {
         )
         .map_err(|e| format!("run record {tag} refused: {e}"))?;
         observations.push(HarvestedObservation {
+            tag: tag.to_string(),
             stratum,
             dataset_id,
             metric,
@@ -1362,8 +1412,9 @@ pub fn run_harvest(ledger_path: &Path) -> Result<HarvestBundle, String> {
         });
     }
 
-    // --- 5. Compute M3 / G2 Calibration Summary & validate end-to-end scorecard assembly ---
+    // --- 5. Compute M3 / G2 Calibration Summary + Stratified Empirical Coverage & validate scorecard ---
     let calibration = compute_calibration_summary(&observations, false)?;
+    let empirical_coverage = compute_empirical_coverage(&observations)?;
     let records: Vec<ScorecardRunRecord> = observations.iter().map(|o| o.record.clone()).collect();
     let assessments: Vec<AdversarialAssessment> =
         adv_rows.iter().map(|a| a.assessment.clone()).collect();
@@ -1448,15 +1499,18 @@ pub fn run_harvest(ledger_path: &Path) -> Result<HarvestBundle, String> {
     }
 
     let calibration_summary_json = render_calibration_summary_json(&calibration);
+    let empirical_coverage_json = format!("{}\n", empirical_coverage.to_canonical_json());
 
     Ok(HarvestBundle {
         ledgered_runs_jsonl,
         adversarial_assessments_jsonl,
         calibration_summary_json,
+        empirical_coverage_json,
         run_count: observations.len(),
         executed_adversarial_count: scorecard.executed_assessments(),
         false_acceptance_total: scorecard.false_acceptance_total(),
         calibration,
+        empirical_coverage,
     })
 }
 
@@ -1658,6 +1712,12 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
                 &bundle.calibration_summary_json,
             )
         })
+        .and_then(|()| {
+            std::fs::write(
+                out_dir.join("empirical-coverage.json"),
+                &bundle.empirical_coverage_json,
+            )
+        })
     {
         return CommandOutput {
             exit_code: exit::INPUT,
@@ -1676,10 +1736,11 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
     }
 
     let summary = format!(
-        "{{\"command\":\"vv-harvest\",\"ledgered_run_records\":{},\"executed_adversarial_challenges\":{},\"false_acceptance_total\":{},\"out_dir\":{}}}\n",
+        "{{\"command\":\"vv-harvest\",\"ledgered_run_records\":{},\"executed_adversarial_challenges\":{},\"false_acceptance_total\":{},\"empirical_coverage_verdict\":{},\"out_dir\":{}}}\n",
         bundle.run_count,
         bundle.executed_adversarial_count,
         bundle.false_acceptance_total,
+        quote(bundle.empirical_coverage.overall_verdict.as_str()),
         quote(&out_dir.display().to_string()),
     );
     CommandOutput {
@@ -1737,11 +1798,39 @@ mod tests {
             .expect("radiation stratum present");
         assert_eq!(radiation.status, StratumStatus::BelowFloorNoData);
         assert!(radiation.empirical_coverage.is_none());
+
+        // Live fs-evidence::coverage (f85xj.7.4) verification over harvested runs:
+        let cov = &bundle.empirical_coverage;
+        assert_eq!(cov.aggregate.n, bundle.run_count);
+        assert_eq!(cov.aggregate.covered, bundle.run_count);
+        assert!(!cov.demotion_triggered);
+        assert_eq!(
+            cov.overall_verdict,
+            fs_evidence::coverage::CoverageVerdict::ThinMassInsufficient,
+            "thin-mass strata must prevent claiming calibrated coverage across unmeasured regimes"
+        );
+        let cond_cov = cov
+            .strata
+            .iter()
+            .find(|s| s.stratum == "high-biot-conduction")
+            .expect("conduction coverage stratum");
+        assert_eq!(
+            cond_cov.verdict,
+            fs_evidence::coverage::CoverageVerdict::Calibrated
+        );
+        assert!(cond_cov.clopper_pearson_lo > 0.6);
+        assert!(cov.thin_strata.iter().any(|s| s == "radiation"));
+        assert!(
+            bundle
+                .empirical_coverage_json
+                .contains("\"frankensim.evidence.empirical-coverage.v1\"")
+        );
     }
 
     #[test]
     fn conformal_x_changepoint_tension_reconciliation_forces_abstain_and_fresh_window() {
         let obs = vec![HarvestedObservation {
+            tag: "slab-dd-nx4".to_string(),
             stratum: "high-biot-conduction",
             dataset_id: "thermal-a-slab-dirichlet",
             metric: "outward-heat-flux",
