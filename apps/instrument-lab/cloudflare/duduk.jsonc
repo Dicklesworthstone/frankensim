@@ -13,7 +13,7 @@
   "assets": {
     "binding": "ASSETS",
     "directory": "../dist/duduk-site",
-    "run_worker_first": ["/duduk"],
+    "run_worker_first": ["/duduk", "/duduk/listen/*"],
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },

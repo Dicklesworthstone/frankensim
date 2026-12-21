@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import worker from "../cloudflare/duduk.mjs";
 import { orderAt, pressureBands, pressureBars, projectColumn, strongestBand, timeOffset, windowSize } from "../src/dudukSpectrum.ts";
 
@@ -19,6 +20,26 @@ test("G3 · duduk links preserve the query and only redirect documents", () => {
     const req = request(path);
     assert.deepEqual(worker.fetch(req, env), [target, req.url]);
   }
+});
+
+test("G3 · native seeks read the verified performance and refuse a stale seat", async () => {
+  const bytes = new TextEncoder().encode("fLaC0123456789");
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const request = (range, sha=hash) => worker.fetch(
+    new Request(`https://frankensim.org/duduk/listen/${sha}/low/centre.flac`, {headers: {range}}),
+    {ASSETS: {fetch(r) {
+      assert.equal(r.url, "https://frankensim.org/duduk/low/centre.flac");
+      assert.equal(r.headers.has("range"), false);
+      return new Response(bytes);
+    }}});
+  for (const [range, text, span] of [["0-3","fLaC","0-3"],["-2","89","12-13"],["10-","6789","10-13"]]) {
+    const res = await request("bytes=" + range);
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get("content-range"), "bytes " + span + "/14");
+    assert.equal(await res.text(), text);
+  }
+  assert.equal((await request("bytes=14-")).status, 416);
+  assert.equal((await request("bytes=0-3", "0".repeat(64))).status, 409);
 });
 
 test("G3 · each short-window bar agrees with direct summation between history frames", () => {

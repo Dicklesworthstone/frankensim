@@ -25,7 +25,7 @@ const empty:Float32Array=new Float32Array(windowSize),idleScope=new Spectrum()
 let historyMode=true
 const presets:Record<string,string>={
   low:'Low E · 490 mm · custom hole positions and a compliant apricot wall.',
-  a:'A body · 442 mm · the same hands and breath on the published layout. Listen for the shifted notes.',
+  a:'A body · 442 mm · the same gestures on a shorter bore. Listen for shifted pitches and the high note that falls away before D.',
   gold:'14K alloy · stiffer blades can stay open and spend the player’s air. The near silence is part of the experiment.'
 }
 const manifests=new Map<string,Take>()
@@ -92,12 +92,13 @@ function resetView(){
 }
 function start(){
   if(!ready||live)return
+  const stamp=edition
   setSlow(false)
   if(cursor+1>=take.seconds*rate)seekTo(0)
   if(exact)audio.currentTime=cursor/rate
   exact=false
   void audio.play().catch(e=>{
-    if(e.name!=='AbortError')fail(e)
+    if(e.name!=='AbortError'&&stamp===edition&&ready&&!live)fail(e)
   })
 }
 function changeView(next:string){
@@ -114,13 +115,19 @@ function changeView(next:string){
   el('ink').classList.toggle('inspectTime',next==='modes'||history&&!live)
   const manual=next==='hands',breathing=next==='breathing'
   const lungs=breathing&&!!scene&&respiration.value==='chest'
-  const drawing=!scene||['air','power','modes','spectrum'].includes(next)||breathing&&!lungs
+  const oral=breathing&&!!scene&&respiration.value==='oral'
+  const drawing=!scene||['air','power','modes','spectrum'].includes(next)||breathing&&!lungs&&!oral
   respiration.hidden=!breathing||!scene
   if(lungs){
     el('lens').textContent='Inside a breath'
     el('hint').textContent='Drag to rotate · air above residual volume'
   }
-  el('space').setAttribute('aria-label',lungs?'Rotatable lungs, ribs and diaphragm':'Rotatable three dimensional duduk')
+  if(oral){
+    el('lens').textContent='Tongue and reed'
+    el('hint').textContent='Median section · drag to rotate'
+  }
+  el('space').setAttribute('aria-label',lungs?'Rotatable lungs, ribs and diaphragm':
+    oral?'Section through the jaw, tongue, lips and both reed blades':'Rotatable three dimensional duduk')
   if(manual&&!scene)el('hint').textContent='Choose a finger to see its pad and contact around the rim.'
   for(const id of ['hand','expose'])el(id).hidden=!manual||!scene
   el('anatomy').hidden=!manual
@@ -157,7 +164,7 @@ async function switchTo(resume=false){
   trackRequest?.abort()
   const request=trackRequest=new AbortController()
   btn('retry').hidden=true
-  audio.onloadedmetadata=null
+  audio.onloadedmetadata=audio.onerror=null
   resumeAfterLoad=resumeAfterLoad||resume
   ready=false;play.disabled=true;audio.pause();setSlow(false);lead=-1
   el('landings').hidden=true
@@ -191,21 +198,45 @@ async function switchTo(resume=false){
     }
     return url
   }
-  const [url]=await Promise.all([file(),pages.load(Math.floor(cursor/96000))])
+  // The public worker verifies the FLAC before sending a byte range.
+  // A static copy, or a browser which cannot seek in the stream, can
+  // still play the complete, locally verified file.
+  const hash=data.audio[listener]
+  const stream=location.hostname==='frankensim.org'&&hash&&!tracks.has(key)
+  const [url]=await Promise.all([stream?'./listen/'+hash+'/'+key+'.flac':file(),pages.load(Math.floor(cursor/96000))])
   if(stamp!==edition)return
   previous=-1
-  audio.onloadedmetadata=()=>{
+  let source=url,recovering=false
+  const recover=(reason:string)=>{
     if(stamp!==edition)return
-    if(Math.abs(audio.duration-data.seconds)>.01){fail('Unexpected recording duration');return}
+    if(recovering)return
+    resumeAfterLoad||=!audio.paused&&!live
+    audio.pause()
+    ready=false;play.disabled=true
+    if(live)return
+    if(stream&&source===url){
+      recovering=true
+      say('Loading the complete recording…')
+      void file().then(blob=>{
+        if(stamp!==edition)return
+        recovering=false
+        audio.src=source=blob
+      }).catch(e=>{if(stamp===edition)fail(e)})
+      return
+    }
+    if(tracks.get(key)===source){tracks.delete(key);URL.revokeObjectURL(source)}
+    fail(reason)
+  }
+  audio.onerror=()=>recover(audio.error?.message??'Audio could not be decoded')
+  audio.onloadedmetadata=()=>{
+    if(stamp!==edition||recovering)return
+    if(!Number.isFinite(audio.duration)||Math.abs(audio.duration-data.seconds)>.01){
+      recover('Unexpected recording duration');return
+    }
     ready=true;play.disabled=false;audio.currentTime=cursor/rate;exact=true
     showTouches()
     say('');if(resumeAfterLoad)start()
     resumeAfterLoad=false
-  }
-  audio.onerror=()=>{
-    if(stamp!==edition)return
-    if(tracks.get(key)===url){tracks.delete(key);URL.revokeObjectURL(url)}
-    fail(audio.error?.message??'Audio could not be decoded')
   }
   audio.src=url
   }catch(e){if(stamp===edition)fail(e)}
@@ -266,7 +297,9 @@ function nameFingers(t:Take){
     el('fingers').children[i]!.classList.toggle('rear',!!t.geometry[i]![4])
   }
   finger.value=current||digitName(6,t.grip)
+  hand.querySelector('option[value=lever]')!.textContent=t.instrument==='a'?'Knee vent':'Thumb key'
   if(view==='hands'&&hand.value==='digit')scene?.reset('digit',finger.selectedIndex)
+  if(view==='hands'&&hand.value==='lever')scene?.reset('lever',9)
 }
 function showTouches(){
   el('landings').hidden=!!live||!ready||!take.fingerContacts[finger.selectedIndex]?.length
@@ -457,17 +490,18 @@ async function main(){
   frame.onchange=()=>scene?.reset(frame.value)
   btn('reset').onclick=resetView
   respiration.onchange=()=>{
-    if(respiration.value==='chest'&&!live){
-      select('breathEvent').value='refill'
-      btn('squeeze').textContent='Watch ⅛×'
-      if(divisor===32)setSlow(false)
+    if(respiration.value!=='path'&&!live){
+      const choice=select('breathEvent'),event=respiration.value==='chest'?'refill':'stroke'
+      if(choice.value!==event){
+        choice.value=event;choice.dispatchEvent(new Event('change'))
+      }
     }
     changeView('breathing')
   }
   hand.onchange=()=>{
     if(hand.value==='lever')finger.selectedIndex=9
     if(hand.value==='left'&&finger.selectedIndex>=5)finger.selectedIndex=2
-    if(hand.value==='right'&&finger.selectedIndex<5)finger.selectedIndex=6
+    if(hand.value==='right'&&(finger.selectedIndex<5||finger.selectedIndex===9))finger.selectedIndex=6
     chooseDigit(finger.selectedIndex)
     if(hand.value!=='digit')scene?.reset(hand.value)
   }
