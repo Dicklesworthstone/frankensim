@@ -11,6 +11,7 @@ const swipes=new Map()
 let melody=true, phraseId=0, demonstrating=false
 // The newest MIDI key's controllers. They bend the slider settings, never move them.
 let player, ports, midiPlayer, midiDevice
+let offerMidi=typeof navigator.requestMIDIAccess==='function'
 let expression
 let stroke='legato'
 const strokes=document.querySelectorAll('#articulation button')
@@ -340,6 +341,7 @@ function awake(){
 }
 function listen(){
   if(ports)return
+  offerMidi=false
   $('midi').textContent='Disconnect MIDI'
   $('ports').hidden=false
   ports=violinMidi.connect({
@@ -464,6 +466,9 @@ async function boot(ctx){
 }
 function enable(){
   checkClosed()
+  // Start permission from the same user gesture as audio. Neither
+  // waiting for the prompt nor declining it can block keys or touch.
+  if(offerMidi)listen()
   if(opening){
     if(context.state!=='running')context.resume().catch(()=>{})
     return opening
@@ -742,17 +747,19 @@ surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
 $('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);$('firm').value=$('firm').defaultValue;playerOptions();slide(false);articulation('legato')}
 sliders.forEach(s=>s.oninput=options)
 $('start').onclick=enable
-if(typeof navigator.requestMIDIAccess==='function'){
+if(offerMidi){
   $('midi').hidden=$('midiHelp').hidden=false
-  let chosen=false
   $('midi').onclick=()=>{
-    chosen=true
     if(ports){unplug('Disconnected');return}
     listen()
     enable()
   }
   // A returning player needs no click to connect, only one to allow sound.
-  violinMidi.midiPermission().then(state=>{if(!chosen&&state==='granted')listen()})
+  violinMidi.midiPermission().then(state=>{
+    if(!offerMidi)return
+    if(state==='granted')listen()
+    if(state==='denied')offerMidi=false
+  })
   window.addEventListener('click',()=>{if(ports&&!ready)enable()})
 }else $('noMidi').hidden=false
 $('stop').onclick=stop

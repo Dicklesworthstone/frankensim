@@ -55,12 +55,19 @@ try{
     const inputs=new Map(['Keys','Pads'].map(name=>[name,Object.assign(new EventTarget(),{id:name,name,
       state:'connected',connection:'closed',async open(){this.connection='open';return this}})]))
     const access=Object.assign(new EventTarget(),{inputs,outputs:new Map()})
-    navigator.requestMIDIAccess=async()=>access
-    Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>({state:'granted'})}})
+    const fresh=location.hash==='#first-play'
+    window.requests=0
+    navigator.requestMIDIAccess=async()=>{
+      window.requests++
+      if(fresh&&window.requests===1)throw new DOMException('Declined','NotAllowedError')
+      return access
+    }
+    Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>({state:fresh?'prompt':'granted'})}})
     window.midi=(name,...bytes)=>inputs.get(name).dispatchEvent(
       Object.assign(new Event('midimessage'),{data:Uint8Array.from(bytes)}))
     window.pullCable=name=>{inputs.get(name).state='disconnected';access.dispatchEvent(new Event('statechange'))}
     // Playwright's evaluate counts as a click. Send the first note from the page itself.
+    if(fresh)return
     const early=setInterval(()=>{
       const ports=document.querySelector('#ports')?.textContent
       if(ports!=='MIDI · Keys · Pads')return
@@ -218,6 +225,26 @@ try{
     assert.equal(await text('#heard'),'—')
     await page.setViewportSize({width:390,height:844})
     await page.screenshot({path:prefix+'-narrow.png'})
+    // First play asks once. A refused grant or explicit unplug leaves
+    // the instrument playable and never causes repeated prompts.
+    await page.goto(page.url().split('#')[0]+'#first-play')
+    await page.reload()
+    assert.equal(await page.evaluate(()=>requests),0)
+    await page.keyboard.down('KeyX')
+    await loadAt(true)
+    assert.match(await text('#ports'),/denied/)
+    assert.equal(await text('#heard'),'A3')
+    await page.keyboard.up('KeyX')
+    await page.keyboard.press('KeyZ')
+    assert.equal(await page.evaluate(()=>requests),1)
+    await page.click('#midi')
+    await page.waitForFunction(()=>document.querySelector('#ports').textContent==='MIDI · Keys · Pads')
+    await midi('Keys',0x90,62,80)
+    assert.equal(await text('#heard'),'D4')
+    await page.click('#midi')
+    assert.equal(await text('#heard'),'—')
+    await page.keyboard.press('KeyZ')
+    assert.equal(await page.evaluate(()=>requests),2)
   }
   assert.equal(await wide(),false,'the page scrolls sideways')
   await page.screenshot({path:prefix+'-end.png'})
