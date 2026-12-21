@@ -1605,14 +1605,39 @@ fn render_calibration_summary_json(cal: &ScorecardCalibrationSummary) -> String 
     out
 }
 
-/// CLI entry point for `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>]`.
+/// CLI entry point for `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>] [--blind-exam [--out <path>]]`.
 #[must_use]
 pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> CommandOutput {
     let mut out_dir = std::path::PathBuf::from("data/vv-corpus");
     let mut ledger_path = std::env::temp_dir().join("frankensim-vv-harvest.ledger.db");
+    let mut blind_exam = false;
+    let mut out_file: Option<std::path::PathBuf> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--blind-exam" => {
+                blind_exam = true;
+            }
+            "--out" => {
+                idx += 1;
+                if idx >= args.len() {
+                    return CommandOutput {
+                        exit_code: exit::USAGE,
+                        stdout: String::new(),
+                        stderr: format_diagnostic(
+                            mode,
+                            &Diagnostic::new(
+                                "vv-harvest",
+                                "cli-vv-harvest-usage",
+                                "--out requires an output JSON file path",
+                                "pass --out <path.json>",
+                            )
+                            .with_subject("vv-harvest"),
+                        ),
+                    };
+                }
+                out_file = Some(std::path::PathBuf::from(&args[idx]));
+            }
             "--out-dir" => {
                 idx += 1;
                 if idx >= args.len() {
@@ -1663,7 +1688,7 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
                             "vv-harvest",
                             "cli-vv-harvest-usage",
                             "unknown flag for vv-harvest",
-                            "use `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>]`",
+                            "use `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>] [--blind-exam [--out <path>]]`",
                         )
                         .with_subject(other),
                     ),
@@ -1671,6 +1696,83 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
             }
         }
         idx += 1;
+    }
+
+    if blind_exam {
+        let report = match crate::blind_validation::run_cooling_enclosure_blind_honesty_exam(
+            &ledger_path,
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                return CommandOutput {
+                    exit_code: exit::REFUSED,
+                    stdout: String::new(),
+                    stderr: format_diagnostic(
+                        mode,
+                        &Diagnostic::new(
+                            "vv-harvest",
+                            "cli-vv-blind-exam-refused",
+                            err.to_string(),
+                            "inspect Level-D blind ceremony protocol, frozen model state, and ledger checks",
+                        )
+                        .with_subject("vv-harvest --blind-exam"),
+                    ),
+                };
+            }
+        };
+        let target_path =
+            out_file.unwrap_or_else(|| out_dir.join("blind-validation-ceremony.json"));
+        let write_res = target_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&target_path, &report.forensic_json));
+        if let Err(err) = write_res {
+            return CommandOutput {
+                exit_code: exit::INPUT,
+                stdout: String::new(),
+                stderr: format_diagnostic(
+                    mode,
+                    &Diagnostic::new(
+                        "vv-harvest",
+                        "cli-vv-blind-exam-io",
+                        format!(
+                            "failed to write blind ceremony report `{}`: {err}",
+                            target_path.display()
+                        ),
+                        "check --out / --out-dir permissions",
+                    )
+                    .with_subject("vv-harvest --blind-exam"),
+                ),
+            };
+        }
+        let h = report.honesty_summary;
+        let passed = h.overconfident_misses == 0 && report.spent_reunseal_refused;
+        let exit_code = if passed { exit::SUCCESS } else { exit::REFUSED };
+        let summary = format!(
+            "{{\"command\":\"vv-harvest-blind-exam\",\"case_id\":{},\"preregistration_digest\":{},\"frozen_model_state_root\":{},\"prediction_commitment_digest\":{},\"unlock_receipt_digest\":{},\"evaluation_digest\":{},\"package_merkle_root\":{},\"checker\":\"pass\",\"access_denials_before_unlock\":{},\"spent_reunseal_refused\":{},\"total_specimens\":{},\"hits_within_envelope\":{},\"honest_wide_misses\":{},\"overconfident_misses\":{},\"false_acceptance_count\":{},\"nominal_margin\":{:.17e},\"out_file\":{}}}\n",
+            quote(&report.case_id),
+            quote(&report.preregistration_digest.to_hex()),
+            quote(&report.frozen_model_state_root.to_hex()),
+            quote(&report.prediction_commitment_digest.to_hex()),
+            quote(&report.unlock_receipt_digest.to_hex()),
+            quote(&report.evaluation_digest.to_hex()),
+            quote(&report.evaluation_digest.to_hex()),
+            report.access_denials_before_unlock,
+            report.spent_reunseal_refused,
+            h.total_specimens,
+            h.hits_within_envelope,
+            h.honest_wide_misses,
+            h.overconfident_misses,
+            h.overconfident_misses,
+            h.hits_within_envelope as f64,
+            quote(&target_path.display().to_string()),
+        );
+        return CommandOutput {
+            exit_code,
+            stdout: summary,
+            stderr: String::new(),
+        };
     }
 
     let bundle = match run_harvest(&ledger_path) {

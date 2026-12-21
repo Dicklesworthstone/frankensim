@@ -498,6 +498,13 @@ pub(crate) fn wrap_command_output_as_decision_card(
         return render_explain_decision_card(rid, Some(Path::new(lpath)), level, mode);
     }
 
+    let krawczyk_contraction_ratio = parsed_json.as_ref().and_then(|v| {
+        json_find_f64(v, "krawczyk_contraction_ratio")
+            .or_else(|| json_find_f64(v, "krawczyk_ratio"))
+    });
+    let sos_barrier_margin = parsed_json
+        .as_ref()
+        .and_then(|v| json_find_f64(v, "sos_barrier_margin"));
     let dro_cvar_upper_bound = parsed_json.as_ref().and_then(|v| {
         json_find_f64(v, "dro_cvar_upper_bound")
             .or_else(|| json_find_f64(v, "dro_cvar_upper_bound_k"))
@@ -555,6 +562,7 @@ pub(crate) fn wrap_command_output_as_decision_card(
         .as_ref()
         .and_then(|v| {
             json_find_f64(v, "nominal_margin")
+                .or_else(|| json_find_f64(v, "sos_barrier_margin"))
                 .or_else(|| json_find_f64(v, "margin"))
                 .or_else(|| json_find_f64(v, "safety_margin"))
         })
@@ -625,12 +633,12 @@ pub(crate) fn wrap_command_output_as_decision_card(
         ),
         why_provenance_sets: why_sets,
         ldfi_cutsets: Vec::new(),
-        krawczyk_contraction_ratio: None,
+        krawczyk_contraction_ratio,
         mondrian_coverage,
         ville_e_value,
         false_acceptance_count,
         dro_cvar_upper_bound,
-        sos_barrier_margin: None,
+        sos_barrier_margin,
         package_merkle_root: package_root,
         offline_checker_cmd,
         hdd_reproducer_cmd,

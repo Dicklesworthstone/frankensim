@@ -8,6 +8,7 @@
 //! Nothing here integrates anything: every number comes from the kernel and its elements.
 
 mod adaptive_metric;
+mod barrier;
 mod battery;
 mod circuit;
 mod conduction;
@@ -999,6 +1000,9 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             stdout: HELP.into(),
             stderr: String::new(),
         };
+    }
+    if args.first().and_then(|s| s.to_str()) == Some("barrier-check") {
+        return barrier::run_barrier_check(&args[1..], json);
     }
     let options = match SceneOptions::parse(args) {
         Ok(options) => options,
