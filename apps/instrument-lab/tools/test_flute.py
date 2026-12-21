@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, BODY, intake_pressure, device, metal_card, pads, player,
-                             perform, register_study, score, sheet_text, syllables)
+                             perform, performance, register_study, score, sheet_text, syllables)
 from flute_room import kernel
 from wind_phrase import slot_flow, velocity_head
 
@@ -102,10 +102,18 @@ class Performance(unittest.TestCase):
             self.assertTrue(np.all(scope[i,:,50]>=0))
         # Both approaches must use the same tongue gesture on the leap.
         other = [[100,500,70,1], self.notes[1]]
-        # The 48 ms transition and 12 ms lip smoothing have both ended.
+        # The 48 ms command transition and its 12 ms smoothing have
+        # ended. The loaded lip can still remember a different pressure.
         same = 500+24+12
-        np.testing.assert_array_equal(player(self.notes)[same:],player(other)[same:])
-        alt = self.run_pipe("alt", player(other))
+        np.testing.assert_array_equal(player(self.notes, positions_only=True)[same:],
+                                      player(other, positions_only=True)[same:])
+        first, second = player(self.notes), player(other)
+        self.assertNotEqual(first[same,2], second[same,2])
+        # Give the bore exactly the same boundary from here, including
+        # the lip displacement. The remaining difference must be in
+        # the column, not the person blowing into it.
+        second[same:] = first[same:]
+        alt = self.run_pipe("alt", second)
         window = slice(same*48,(same+18)*48)
         self.assertGreater(np.std(self.warm[window,1]-alt[window,1]), 1e-7)
 
@@ -252,30 +260,48 @@ class Performance(unittest.TestCase):
 
     def test_g2_g3_slurred_turn_and_tongued_repeats(self):
         notes = score()
-        u = player(notes)
+        u, motion, _ = performance(notes)
+        np.testing.assert_array_equal(u[:,0], motion[:,1].astype("<f4"))
+        np.testing.assert_array_equal(u[:,2], motion[:,2].astype("<f4"))
         marks = [s for _,_,s in syllables(notes)]
         for i,(a,_,key,_) in enumerate(notes):
             if marks[i]=='-':
                 self.assertEqual(notes[i-1][1], a)
                 self.assertNotEqual(notes[i-1][2], key)
                 self.assertTrue(np.all(u[a-36:a+20,0]>0), (i,a))
+                self.assertFalse(motion[a-36:a+20,4].any(), (i,a))
                 # An open tongue must not conceal a step in the breath
                 # command. Check the pressure either side of the join.
                 p = u[a-10:a+11,0]
                 self.assertLess(np.max(np.abs(np.diff(p))/p[:-1]), .1, (i,a))
-        # The return brushes the C where the first pass keeps blowing.
+        # Both turns carry A–G sharp–A. Brush C the first time and
+        # make a clean separation there on the return.
         turns = [i for i,(j,_,_) in enumerate(syllables(notes)) if notes[i][3]==1 and j==1]
-        self.assertEqual([marks[i+1:i+4] for i in turns], [list('---'),list('--d')])
+        self.assertEqual([marks[i+1:i+4] for i in turns], [list('--d'),list('--t')])
         for i in (294,589):
             a = notes[i][0]
             self.assertEqual(notes[i-1][2], notes[i][2])
             self.assertEqual(u[a-40:a+5,0].min(), 0)
+            # Same fingering and continued breath. Only contact can
+            # silence the jet between the two Es.
+            stopped = motion[a-40:a+5]
+            self.assertTrue(np.any((stopped[:,0]>0) & (stopped[:,4]>0) & (stopped[:,1]==0)))
+
+        # The brush into the opening C constricts without occlusion.
+        # The blade actually touches the ridge on the bass pivot.
+        a, bass = notes[4][0], notes[7][0]
+        brush = motion[a-28:a+8]
+        self.assertFalse(brush[:,4].any())
+        self.assertTrue(0 < brush[:,1].min() < .5 * brush[:,0].min())
+        second = notes[turns[1]+3][0]
+        self.assertTrue(motion[second-45:second+8,4].any())
+        self.assertGreater(motion[bass-65:bass+10,4].max(), 0.)
 
         # A held supply alone does not guarantee an audible slur. At
         # A–G sharp–A, listen to the solved flow in consecutive 10 ms
         # windows across both key exchanges, the five-cup descent
         # to E and the separate bass attack.
-        flow = self.run_pipe("turn", u[:notes[8][0]+1], metal="silver", law="transport")[:,1]
+        flow = self.run_pipe("turn", u[:notes[8][0]+1], metal="silver", law="shear")[:,1]
         for i in (1,2,3):
             a,b,key,_ = notes[i]
             hz = pitch(flow[(a+45)*48:(b-25)*48])
@@ -305,17 +331,19 @@ class Performance(unittest.TestCase):
                 edges = np.diff((moving>.5).astype(int), prepend=0)
                 opened, = np.nonzero(edges==1)
                 closed, = np.nonzero(edges==-1)
-                self.assertEqual(len(opened), 6 if bar==19 else 4)
+                self.assertEqual(len(opened), 5 if bar==19 else 3)
                 self.assertEqual(len(closed), len(opened))
                 # The upper neighbour is sustained before the shorter taps.
                 self.assertGreater(closed[0]-opened[0], 150)
                 self.assertTrue(np.all(np.diff(closed-opened)<0))
+                self.assertTrue(np.all(np.diff(np.diff(opened))<0))
+                self.assertGreater(len(moving)-closed[-1], 70 if bar==19 else 205)
                 np.testing.assert_equal(moving,u[a+10:b-24,16])
 
     def test_g3_double_breath(self):
         notes = score()
-        u = player(notes)
-        suction = intake_pressure(notes, u, self.binary)
+        u, motion, _ = performance(notes)
+        suction = intake_pressure(motion)
         gaps = [(end, start) for (_,end,_,_), (start,_,_,bar) in zip(notes,notes[1:])
                 if bar == 39 and start > end]
         self.assertEqual([b-a for a,b in gaps], [240, 90])
@@ -327,14 +355,28 @@ class Performance(unittest.TestCase):
                                    (15,75), (34,80), (41,72), (42,80)])
         for a,b in gaps:
             self.assertGreater(suction[a:b].max(), 0)
+            self.assertGreater(motion[a:b,5].max(), 0)
             self.assertFalse(u[a:b,0].any())
         self.assertFalse(suction[u[:,0] > 0].any())
+        # The open mouth follows a profile, not the old straight line.
+        self.assertEqual(len(AIRWAY), 47)
+        self.assertGreater(max(AIRWAY[2:]), 3*min(AIRWAY[2:]))
+        # Two phases of a single, longer intake before the written repeat.
+        a,b = next((p[1],q[0]) for p,q in zip(notes,notes[1:]) if q[0]-p[1]>1000)
+        flow = motion[a:b,6]
+        self.assertGreater(np.count_nonzero(flow), 610)
+        self.assertLess(flow[-300], min(flow[-490],flow[-195]))
         # Independently integrate the prescribed outflow and the mean
         # flow recovered from the head at the acoustic restriction.
         card = json.loads(BODY.read_text())
         incoming = AIRWAY[1]*np.sqrt(2*suction/1.20410543)
         outgoing = slot_flow(u[:,0], u[:,2], u[:,3], 1.18)
         volume = card["initial_m3"]+.001*np.cumsum(incoming-outgoing, dtype=float)
+        # Four mouth steps per knot. Check both the actual volume
+        # transfers and a reconstruction from the 1 kHz controls.
+        exact = card["initial_m3"]+.001*np.cumsum(motion[:,6]-motion[:,7])
+        np.testing.assert_allclose(motion[:,8], exact, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(volume, exact, rtol=0, atol=1e-5)
         self.assertGreater(volume.min(), 0.)
         self.assertLess(volume.max(), card["vital_capacity_m3"])
         self.assertGreater(outgoing.sum()*.001, card["vital_capacity_m3"])
@@ -343,8 +385,8 @@ class Performance(unittest.TestCase):
         # A correct pitch in the middle can hide a missing lift or a
         # pickup played during the inhalation. Check both repetitions.
         notes = score()
-        u = player(notes)
-        air = intake_pressure(notes, u, self.binary)
+        u, motion, _ = performance(notes)
+        air = intake_pressure(motion)
         for i, key, gap in [(199,75,110), (255,75,170), (283,71,120),
                             (550,75,180), (578,71,140)]:
             start, stop, midi, _ = notes[i]
@@ -366,7 +408,7 @@ class Performance(unittest.TestCase):
             origin = max(b for (_,b,_,_), (a,*_) in zip(notes,notes[1:])
                          if b<a<release)
             data = self.run_pipe(f"catch-{i}", u[origin:end+1],
-                                 metal="silver", law="transport")
+                                 metal="silver", law="shear")
             flow = data[:,1]
             def rms(a, b):
                 return flow[(a-origin)*48:(b-origin)*48].std()
@@ -387,7 +429,7 @@ class Performance(unittest.TestCase):
             self.assertEqual(midi, key)
             origin = max(b for (_,b,_,_), (a,*_) in zip(notes,notes[1:]) if b<a<start)
             flow = self.run_pipe(f"cadence-{i}", u[origin:end+1],
-                                 metal="silver", law="transport")[:,1]
+                                 metal="silver", law="shear")[:,1]
             if i==294:
                 # First E: do not spend half the note starting the jet
                 # again after the last turn of the right ring finger.
@@ -414,16 +456,18 @@ class Performance(unittest.TestCase):
                 (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
                 (817,68), (995,71), (1001,76), (220,74), (734,74),
                 (303,76), (559,79), (693,62), (709,62), (742,74), (804,78), (834,79),
-                (114,76), (272,76), (431,79), (567,76), (722,76)]
+                (114,76), (272,76), (431,79), (567,76), (722,76),
+                (244,77), (507,76), (515,74), (539,77)]
         cold_crossings = [(212,76,True), (226,76,True), (312,76,True), (331,77,True), (758,77,True),
-                          (521,76,True), (647,75,True), (722,76,True), (944,75,True), (982,77,True)]
+                          (521,76,True), (647,75,True), (698,78,True), (722,76,True), (944,75,True),
+                          (982,77,True)]
         for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
             onset, end, actual, _ = notes[i]
             with self.subTest(onset=onset, cold=cold):
                 self.assertEqual(actual, midi)
                 start = max(t for t in breaths if t < onset)
                 data = self.run_pipe(f"leap-{onset}-{'cold' if cold else 'warm'}", u[start:end+1],
-                                     cold=cold, metal="silver", law="transport")
+                                     cold=cold, metal="silver", law="shear")
                 body = onset+int(.4*(end-onset))
                 hz = pitch(data[(body-start)*48:,1])
                 target = 440*2**((midi-69)/12)
@@ -445,7 +489,7 @@ class Performance(unittest.TestCase):
                         return data[(offset+50)*48:(offset+115)*48,1].std()
                     self.assertGreater(answer(690), answer(682))
                     self.assertGreater(min(answer(698),answer(706)), answer(690))
-                if i in (43,114,272,303,312,331,521,559,567,722,742,834,982):
+                if i in (43,114,244,272,303,312,331,507,515,521,539,559,567,698,722,742,834,982):
                     # A high partial can dominate E4 or the E5 entering
                     # a slur from C or G. F5 and G5 can split high or
                     # drop an octave. Also catch a late D or G.
@@ -518,8 +562,8 @@ class Performance(unittest.TestCase):
             np.testing.assert_allclose(live[28,start:start+33], np.sqrt((wave**2).mean(axis=0)), rtol=1e-5)
         # A free inward breath draws approximately the Bernoulli volume.
         notes=[[100,1800,69,1],[2050,2300,69,1]]
-        u=player(notes)
-        suction=intake_pressure(notes,u,self.binary)
+        u,motion,_=performance(notes)
+        suction=intake_pressure(motion)
         self.assertFalse(np.any(suction[u[:,0]>0]))
         out=self.lab/"intake"
         out.mkdir()
