@@ -12,6 +12,8 @@ use std::f64::consts::{PI, TAU};
 
 const WALL_POLES: usize = 5;
 const FIR_TAPS: usize = 65;
+#[path = "covered_vent.rs"]
+mod covered_vent;
 #[path = "flow_receiver.rs"]
 mod flow_receiver;
 pub use flow_receiver::{Capsule, FlowReceiver, ReflectionBox};
@@ -259,6 +261,22 @@ impl RadiationRim {
     }
 }
 
+/// Optional geometry of a disk above a circular side outlet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VentCover {
+    /// Outer radius of the moving disk [m].
+    pub radius_m: f64,
+    /// Radial width of the fixed annular land [m].
+    pub rim_width_m: f64,
+}
+
+struct CoverLoad {
+    geometry: VentCover,
+    free_length: f64,
+    last: f64,
+    extra: f64,
+}
+
 struct SideBranchCell {
     node: usize,
     fraction: f64,
@@ -267,6 +285,9 @@ struct SideBranchCell {
     out: f64,
     mass: f64,
     neck: f64,
+    radius: f64,
+    exterior_per_m: f64,
+    cover: Option<CoverLoad>,
     compress: f64,
     aperture_loss: f64,
     inner_drag: f64,
@@ -329,12 +350,37 @@ impl SideBranchCell {
             out: 0.0,
             mass,
             neck: gas_int.density * 0.5 * length / (dt * area),
+            radius: b,
+            exterior_per_m: gas_ext.density / (dt * area),
+            cover: None,
             compress: dt * gas_int.bulk_modulus / (area * length),
             aperture_loss: 0.5 * 2.69 * gas_int.density / (area * area),
             inner_drag: 8.0 * gas_int.kinematic_viscosity * gas_int.density * length / (b * b * area),
             rim,
             impedance,
         }
+    }
+
+    // An area fraction F represents an equivalent annular curtain
+    // 2πbh = Fπb². It saturates at h = b/2. Retain the free radiation
+    // boundary there and add only the excess inertia below that height.
+    fn outlet_inertia(&mut self, opening: f64) -> f64 {
+        let Some(c) = &mut self.cover else {
+            return self.neck;
+        };
+        if c.last != opening {
+            let length = covered_vent::added_length(
+                self.radius,
+                0.5 * self.radius * opening,
+                c.geometry.radius_m,
+                c.geometry.rim_width_m,
+            );
+            let next = self.exterior_per_m * (length - c.free_length).max(0.);
+            covered_vent::entrain(&mut self.out, self.neck, c.extra, next);
+            c.extra = next;
+            c.last = opening;
+        }
+        self.neck + c.extra
     }
 
     #[inline]
@@ -350,10 +396,11 @@ impl SideBranchCell {
         let z_th = alpha * half_c;
 
         let q_out_mid = if opening > 1e-4 {
-            let force = 2.0 * self.neck * self.out + p_th + self.impedance * self.rim.flow;
+            let neck = self.outlet_inertia(opening);
+            let force = 2.0 * neck * self.out + p_th + self.impedance * self.rim.flow;
             let mean = solve_quadratic_flow(
                 force,
-                2.0 * self.neck + z_th + self.impedance,
+                2.0 * neck + z_th + self.impedance,
                 self.aperture_loss / (opening * opening),
             );
             self.rim.flow += self.rim.mass_step * self.impedance * (mean - self.rim.flow);
@@ -507,6 +554,71 @@ mod sheet_tests {
     use super::*;
 
     #[test]
+    fn g1_valve_pulse_load_and_momentum() {
+        let gas = GasMedium {
+            density: 1.2,
+            bulk_modulus: 141_855.,
+            kinematic_viscosity: 1.5e-5,
+            prandtl: 0.71,
+            gamma: 1.4,
+        };
+        let spec = BranchedDuctSpec {
+            length_m: 0.4,
+            cells: 32,
+            node_areas_m2: vec![PI * 0.02_f64.powi(2); 33],
+            gas_inlet: gas,
+            gas_outlet: gas,
+            gas_exterior: gas,
+            termination: TerminationKind::Closed,
+            side_ports: vec![SideBranchPortSpec {
+                x_m: 0.2,
+                radius_m: 0.003,
+                chimney_m: 0.006,
+                main_radius_m: 0.02,
+                radiation_coeff: 0.25,
+            }],
+            corrected_branches: false,
+            upstream_stub: None,
+        };
+        let dt = 1. / 96_000.;
+        let mut duct = BranchedDuct::new(&spec, dt);
+        let mut bare = BranchedDuct::new(&spec, dt);
+        let disk = VentCover {
+            radius_m: 0.0075,
+            rim_width_m: 0.0006,
+        };
+        assert!(
+            duct.set_vent_covers(VentCover {
+                radius_m: 0.003,
+                ..disk
+            })
+            .is_err()
+        );
+        duct.set_vent_covers(disk).unwrap();
+        for i in 0..120 {
+            let q = if i < 10 { -1.0e-5 } else { 0. };
+            assert_eq!(duct.step(&[1.], |_, _| q), bare.step(&[1.], |_, _| q));
+            assert_eq!(duct.port_flow(0), bare.port_flow(0));
+        }
+        let port = &mut duct.branches[0];
+        let initial = port.out;
+        assert!(initial.abs() > 0.);
+        let loaded = port.outlet_inertia(0.25);
+        // Eq. 48 at h/b = 1/8 and 1/2, w/b = 1/5 and disk/b = 5/2.
+        let excess = 0.003_913_462_313_357_709 - 0.001_254_231_097_341_353;
+        let expected = gas.density * (0.003 + excess) / (dt * PI * 0.003_f64.powi(2));
+        assert!((loaded / expected - 1.).abs() < 1e-13);
+        assert!((port.out * loaded / (initial * port.neck) - 1.).abs() < 1e-13);
+        let entrained = port.out;
+        assert!(entrained.abs() < initial.abs());
+        assert_eq!(port.outlet_inertia(1.), port.neck);
+        assert_eq!(port.out, entrained);
+        port.step(3., 0.);
+        assert_eq!(port.out, 0.);
+        assert_eq!(port.rim.flow, 0.);
+    }
+
+    #[test]
     fn g3_wide_unbranched_tube_does_not_self_excite_after_release() {
         let gas = GasMedium {
             density: 1.204,
@@ -592,6 +704,36 @@ pub struct BranchedDuct {
 }
 
 impl BranchedDuct {
+    /// Add an air load on the side outlets. Each opening is an
+    /// independent curtain area divided by its own port area.
+    ///
+    /// # Errors
+    /// Requires a disk larger than every outlet and a nonnegative rim width.
+    pub fn set_vent_covers(&mut self, cover: VentCover) -> Result<(), &'static str> {
+        if !cover.radius_m.is_finite()
+            || cover.radius_m <= 0.
+            || !cover.rim_width_m.is_finite()
+            || cover.rim_width_m < 0.
+            || self.branches.iter().any(|p| p.radius >= cover.radius_m)
+        {
+            return Err("invalid vent cover radius or rim width");
+        }
+        for port in &mut self.branches {
+            port.cover = Some(CoverLoad {
+                geometry: cover,
+                free_length: covered_vent::added_length(
+                    port.radius,
+                    0.5 * port.radius,
+                    cover.radius_m,
+                    cover.rim_width_m,
+                ),
+                last: 1.,
+                extra: 0.,
+            });
+        }
+        Ok(())
+    }
+
     /// Bind radial shell modes to the live gas storage nodes and flexural
     /// modes to the covered portions of the side ports and blind stub end.
     /// No axial bending, joint compliance, key dynamics or shell radiation.

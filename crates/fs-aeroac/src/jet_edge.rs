@@ -218,6 +218,40 @@ impl ApertureRim {
     }
 }
 
+// Subtract the slowly varying transverse flow before transporting the
+// disturbance. Use s/(s + w/2)^2 in place of 1/(s + w). This rejects
+// DC while preserving both leading high-frequency terms, 1/s - w/s²,
+// without fitting a second time scale. Both poles use backward Euler.
+fn oscillatory_displacement(eta: f64, mean: &mut f64, u: f64, dt: f64, w: f64) -> f64 {
+    let k = 0.5 * w * dt;
+    let fluctuation = (u - *mean) / (1. + k);
+    *mean += k * fluctuation;
+    (eta + dt * fluctuation) / (1. + k)
+}
+
+#[test]
+fn g1_receptivity_rejects_steady_drift_after_the_step_transient() {
+    // A unit velocity step gives t exp(-w t/2). Halving dt must
+    // reduce the backward Euler error at the peak by first order.
+    let w = 400.;
+    let peak = 2. / w;
+    let expected = peak * (-1.0_f64).exp();
+    let error = |n: usize| {
+        let (mut eta, mut mean) = (0., 0.);
+        let dt = peak / n as f64;
+        for _ in 0..n {
+            eta = oscillatory_displacement(eta, &mut mean, 1., dt, w);
+        }
+        let difference = (eta - expected).abs();
+        for _ in 0..40 * n {
+            eta = oscillatory_displacement(eta, &mut mean, 1., dt, w);
+        }
+        assert!((mean - 1.).abs() < 1e-12 && eta.abs() < 1e-14);
+        difference
+    };
+    assert!((1.95..2.05).contains(&(error(64) / error(128))));
+}
+
 /// Generic real-time slot-channel + spatial Bickley jet + sharp-edge exciter.
 pub struct JetEdgeExciter {
     gas: JetEdgeMedium,
@@ -249,6 +283,7 @@ pub struct JetEdgeExciter {
     rim: ApertureRim,
     u_jet: f64,
     eta_ac: f64,
+    mean_velocity: Option<f64>,
     eta_exit_filt: f64,
     eta_pert: [f64; JET_NODES + 1],
     eta_total: [f64; JET_NODES + 1],
@@ -329,6 +364,7 @@ impl JetEdgeExciter {
             rim,
             u_jet: 0.0,
             eta_ac: 0.0,
+            mean_velocity: None,
             eta_exit_filt: 0.0,
             eta_pert: [0.0; JET_NODES + 1],
             eta_total: [0.0; JET_NODES + 1],
@@ -338,6 +374,14 @@ impl JetEdgeExciter {
             rng: DetRng::new(spec.seed),
             loop_bp: SvfBandpass::new(),
         }
+    }
+
+    /// Use the oscillating part of the transverse velocity to perturb
+    /// the sheet. Configure before the first step. This local model
+    /// excludes steady crossflow deflection and does not resolve the
+    /// steady flow outside the slot.
+    pub fn use_oscillatory_receptivity(&mut self) {
+        self.mean_velocity = Some(0.);
     }
 
     /// Apply the linear spreading law to transport as well as jet shape.
@@ -415,7 +459,11 @@ impl JetEdgeExciter {
         // 2. Spatially convecting & spreading Bickley jet sheet
         let u_m_prev = self.q_aperture / self.aperture_area;
         let omega_leak = TAU * 55.0;
-        self.eta_ac = (self.eta_ac + dt * u_m_prev) / (1.0 + dt * omega_leak);
+        self.eta_ac = if let Some(mean) = &mut self.mean_velocity {
+            oscillatory_displacement(self.eta_ac, mean, u_m_prev, dt, omega_leak)
+        } else {
+            (self.eta_ac + dt * u_m_prev) / (1.0 + dt * omega_leak)
+        };
 
         let f_rec = (0.48 * u_core / self.h_out).clamp(280.0, 9500.0);
         let rec_alpha = (TAU * f_rec * dt) / (1.0 + TAU * f_rec * dt);

@@ -1,5 +1,29 @@
 # fs-duct — Contract
 
+## Radial flow below a moving disk (`live_duct`)
+
+`BranchedDuct::set_vent_covers` adds an optional low-frequency series
+inertance to the existing side cells. Examples include a pneumatic relief
+valve, a muffler bypass and a lift damper in a ventilation duct. The fixed
+port radius b, annular land width and disk radius are in metres. The
+input F is exposed curtain area divided by πb², capped at 1. A parallel
+disk giving that area would stand h = Fb/2 above the rim.
+
+Use the length correction L from Dalmont & Nederveen (2001), Eq. 48,
+reproduced in [Lefebvre, Eq. 1.3.35](https://www.researchgate.net/publication/50279126_Computational_acoustic_methods_for_the_design_of_woodwind_instruments).
+The exterior mass coefficient is ρ[L(h) − L(b/2)]/(πb²). Subtracting
+the equal-area value is a modelling choice because F carries no height
+information above that point. The fully open boundary is unchanged.
+Below the existing closure threshold the branch seals and discards its
+outlet motion. The underlying formula assumes a rigid parallel disk.
+Short ports, tilted soft covers, asymmetric gaps and the thin viscous
+layer in a narrow gap lack experimental qualification here.
+
+G1 `g1_valve_pulse_load_and_momentum` checks the fully open pulse against
+the uncovered port, a tabulated added length, momentum on narrowing,
+flow on widening and the sealed limit. Only the mass exchange is passive
+by this argument. It supplies no bound for the complete excited duct.
+
 ## Physical resistance source rows on `DgContinuous`
 
 `DgContinuous::resistance_source_rows` exports the exact row-major physical

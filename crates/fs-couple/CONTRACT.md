@@ -17,6 +17,27 @@
 
 ## New sections (newest first)
 
+### Optional side-port covers and jet receptivity (frankensim-0vpl7)
+
+The `(duct ...)` clause accepts `:cover-radius` and `:rim-width` as
+a pair of lengths. These give the moving disk radius and the radial width
+of the supporting rim. Both apply to every outlet. The default retains the
+free termination. The device passes the independent opening fractions to
+`fs_duct::live_duct` for the air load. See its contract for the height
+approximation and limits. G3 `g3_partial_vent_reads_both_disk_dimensions`
+exercises invalid pairs and the inlet pressure response to partial opening.
+
+The `(jet-edge ...)` clause accepts `:receptivity total` (default) or
+`:receptivity oscillatory`. In the second case only fluctuating transverse
+velocity perturbs the sheet, following the distinction between mean flow
+and acoustic velocity in [Terrien et al., Acoustics 2012](https://www.lam.jussieu.fr/Publications/Conferences/Acoustics_2012_Terrien.pdf#page=3).
+Our uncalibrated approximation replaces the leaky integral `1/(s + w)`
+by `s/(s + w/2)²`, using the same `w = 2π × 55 rad/s`. It rejects a
+constant bias while retaining the first two high-frequency terms. It
+omits static jet deflection by steady crossflow. G1
+`g1_receptivity_rejects_steady_drift_after_the_step_transient` in
+`fs-aeroac` checks convergence to the analytic unit step and decay to zero.
+
 ### Rate-free omitted-relaxation bound (`OmissionBound::RateFree`, `frankensim-irp-v5-instrument-realism-pexfp.371`)
 
 `air_path::OmissionBound` now distinguishes `OmissionBound::RateFree { db }` (label

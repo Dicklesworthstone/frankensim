@@ -12,7 +12,7 @@
 use fs_aeroac::jet_edge::{JET_NODES, JetEdgeExciter, JetEdgeMedium, JetEdgeReading, JetEdgeSpec};
 use fs_duct::live_duct::{
     ApertureReceiver, ApertureReceiverSpec, BranchedDuct, BranchedDuctSpec, GasMedium,
-    ReflectionBox, SideBranchPortSpec, StubCavitySpec, TerminationKind,
+    ReflectionBox, SideBranchPortSpec, StubCavitySpec, TerminationKind, VentCover,
 };
 use fs_geom::Point3;
 use fs_math::det;
@@ -103,8 +103,12 @@ pub struct AeroacousticDeviceSpec {
     pub termination: TerminationKind,
     /// Arbitrary list of side-branch ports (`0..=16`).
     pub side_ports: Vec<SideBranchPortSpec>,
+    /// Optional moving disks loading the air outside the side outlets.
+    pub vent_cover: Option<VentCover>,
     /// Jet-edge slot & aperture specification.
     pub jet_edge: JetEdgeSpec,
+    /// Exclude steady transverse flow from jet receptivity.
+    pub oscillatory_receptivity: bool,
     /// Wedge upper bevel surface length `[m]` (for 3D/2D rendering).
     pub wedge_length_m: f64,
     /// Wedge bevel angle `[rad]`.
@@ -163,7 +167,9 @@ impl AeroacousticDeviceSpec {
         let mut stub_length_m = 0.0;
         let mut termination = TerminationKind::Unflanged;
         let mut side_ports = Vec::new();
+        let mut vent_cover = None;
         let mut jet_edge: Option<JetEdgeSpec> = None;
+        let mut oscillatory_receptivity = false;
         let mut wedge_length_m = 0.0;
         let mut wedge_angle_rad = 0.436_332_313;
         let mut mic_position_m = [0.13, 0.41, 0.285];
@@ -241,6 +247,17 @@ impl AeroacousticDeviceSpec {
                     tube_start_m = kw_qty_opt(args, ":tube-start")?.unwrap_or(0.0);
                     collar_end_m = kw_qty_opt(args, ":collar-end")?.unwrap_or(tube_start_m);
                     stub_length_m = kw_qty_opt(args, ":stub-length")?.unwrap_or(0.0);
+                    vent_cover = match (
+                        kw_qty_opt(args, ":cover-radius")?,
+                        kw_qty_opt(args, ":rim-width")?,
+                    ) {
+                        (None, None) => None,
+                        (Some(radius_m), Some(rim_width_m)) => Some(VentCover {
+                            radius_m,
+                            rim_width_m,
+                        }),
+                        _ => return Err("supply both :cover-radius and :rim-width".into()),
+                    };
                     if let Some(term) = kw_str_opt(args, ":termination") {
                         termination = match term {
                             "unflanged" => TerminationKind::Unflanged,
@@ -274,6 +291,12 @@ impl AeroacousticDeviceSpec {
                 }
                 "jet-edge" => {
                     let args = &parts[1..];
+                    oscillatory_receptivity = match find_kw(args, ":receptivity") {
+                        None => false,
+                        Some(SExpr::Atom(a)) if unquote(a) == "total" => false,
+                        Some(SExpr::Atom(a)) if unquote(a) == "oscillatory" => true,
+                        _ => return Err("expected total or oscillatory receptivity".into()),
+                    };
                     wedge_length_m = kw_qty_opt(args, ":wedge-length")?.unwrap_or(0.010);
                     wedge_angle_rad = kw_qty_opt(args, ":wedge-angle")?.unwrap_or(0.436_332_313);
                     jet_edge = Some(JetEdgeSpec {
@@ -353,7 +376,9 @@ impl AeroacousticDeviceSpec {
             stub_length_m,
             termination,
             side_ports,
+            vent_cover,
             jet_edge: jet,
+            oscillatory_receptivity,
             wedge_length_m,
             wedge_angle_rad,
             mic_position_m,
@@ -532,7 +557,7 @@ impl AeroacousticDevice {
             })
             .collect();
 
-        let duct = BranchedDuct::new(
+        let mut duct = BranchedDuct::new(
             &BranchedDuctSpec {
                 length_m: spec.duct_length_m,
                 cells,
@@ -547,6 +572,10 @@ impl AeroacousticDevice {
             },
             DEVICE_DT,
         );
+
+        if let Some(cover) = spec.vent_cover {
+            duct.set_vent_covers(cover)?;
+        }
 
         let mut je_spec = spec.jet_edge;
         je_spec.enable_channel_inertia = use_inertia;
@@ -563,7 +592,10 @@ impl AeroacousticDevice {
             sound_speed: spec.gas_exterior.sound_speed(),
             kinematic_viscosity: spec.gas_exterior.kinematic_viscosity,
         };
-        let exciter = JetEdgeExciter::new(&je_spec, int_med, ext_med, DEVICE_DT);
+        let mut exciter = JetEdgeExciter::new(&je_spec, int_med, ext_med, DEVICE_DT);
+        if spec.oscillatory_receptivity {
+            exciter.use_oscillatory_receptivity();
+        }
 
         let port_positions_m = side_ports
             .iter()
@@ -820,6 +852,35 @@ fn parse_u64_seed(atom: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g3_partial_vent_reads_both_disk_dimensions() {
+        let card = include_str!(
+            "../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"
+        );
+        let duct = |args: &str| {
+            AeroacousticDevice::from_fsim(&card.replacen("(duct", &format!("(duct {args}"), 1), 0)
+        };
+        assert!(duct(":rim-width 1mm").is_err());
+        assert!(duct(":cover-radius 1mm :rim-width 1mm").is_err());
+        let sheet = |kind: &str| {
+            let clause = format!("(jet-edge :receptivity {kind}");
+            AeroacousticDevice::from_fsim(&card.replacen("(jet-edge", &clause, 1), 0)
+        };
+        assert!(sheet("unsupported").is_err());
+        assert!(!sheet("total").unwrap().spec.oscillatory_receptivity);
+        assert!(sheet("oscillatory").unwrap().spec.oscillatory_receptivity);
+        let mut open = duct("").unwrap();
+        let mut loaded = duct(":cover-radius 8mm :rim-width 1mm").unwrap();
+        let valves = vec![0.3; open.spec.side_ports.len()];
+        let mut difference = 0_f64;
+        for _ in 0..256 {
+            let a = open.advance([120.; DEVICE_SUBSTEPS], &valves).unwrap();
+            let b = loaded.advance([120.; DEVICE_SUBSTEPS], &valves).unwrap();
+            difference += (a.inlet_duct_pressure_pa - b.inlet_duct_pressure_pa).abs();
+        }
+        assert!(difference.is_finite() && difference > 0.);
+    }
 
     #[test]
     fn g3_pressure_boundary_and_receiver_are_independent() {
