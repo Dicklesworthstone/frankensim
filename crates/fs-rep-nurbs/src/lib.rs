@@ -14,9 +14,11 @@
 
 pub mod basis;
 pub mod boolean;
+/// Independent structural, topological, coverage, and Lipschitz verifier for certified NURBS charts.
+pub mod certified_checker;
 /// Certified outward-rounded affine-arithmetic rational NURBS unsigned distance enclosures.
 pub mod certified_distance;
-/// Homotopy-guarded certified signed distance classification for closed NURBS shells.
+/// Homotopy-guarded certified signed distance classification and uniform field charts for closed NURBS shells.
 pub mod certified_sign;
 pub mod closest;
 pub mod curve;

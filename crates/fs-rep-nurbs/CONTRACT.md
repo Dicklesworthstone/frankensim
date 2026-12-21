@@ -1268,4 +1268,29 @@ refinement + partials vs central differences.
   the strict homotopy guard `d_lo > cage_hausdorff_ub`, returning
   `CertifiedInside`/`CertifiedOutside` only when both distance and winding
   bounds separate cleanly and returning honest `IndeterminateSign` otherwise.
+- `certified_sign::admit_closed_shell_topology` gates global sign and uniform
+  field-chart authority behind a content-addressed `ClosedShellTopologyReceipt`
+  verifying finite vertices, non-degenerate triangles, closed oriented
+  2-manifold edges, single-cycle vertex-link manifoldness (rejecting pinch /
+  bowtie vertices), per-component outward-rounded interval signed volume with
+  strict nesting for negative-volume cavities (rejecting inverted and opposing
+  multi-component shells), and non-adjacent triangle-triangle self-intersection
+  freedom, with cooperative `Cx` cancellation checkpoints. Shells without an
+  admitted receipt preserve unsigned distance enclosures and refuse sign
+  promotion (`TopologyNotAdmitted`).
+- `certified_sign::build_certified_uniform_field_chart` publishes an exhaustive
+  1-Lipschitz uniform field chart (`CertifiedNurbsFieldChart`) with four
+  strictly non-confusable authority grades (`UnsignedEnclosure`,
+  `LocalOrientationEstimate`, `GloballyCertifiedSign`,
+  `UniformFieldChartAuthority`), three-valued cell classification (`Inside`,
+  `Outside`, `BoundaryOrUnknown`), outward-rounded half-diagonal 1-Lipschitz
+  uniform envelopes `[c_lo - r_cell, c_hi + r_cell]`, cell-count budget caps,
+  and transactional `Cx` cancellation (zero partial chart published).
+- `certified_checker::verify_certified_nurbs_field_chart` independently
+  reconstructs exhaustive grid partition coverage, raw closed-manifold mesh
+  topology, outward half-diagonals, 1-Lipschitz uniform bounds, three-valued
+  sign soundness, and cell/chart hashes without sharing the builder's decision
+  code, failing closed on gaps, duplicates, reordering, bounds shifts, forged
+  Lipschitz envelopes, unsound signs, hash tampering, or authority laundering
+  (verified by `scripts/ci/nurbs_authority_e2e.sh --case closest-sdf`).
 - Both modules are purely additive and leave `sdf.rs` and `closest.rs` untouched.
