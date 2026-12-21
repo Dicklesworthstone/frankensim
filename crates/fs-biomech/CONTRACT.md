@@ -35,6 +35,25 @@ restraints are estimates for short interactions. No claim of a complete
 limb, subject-specific material validation, large-rotation accuracy or a
 registered native Component v1 owner.
 
+## Finger on a pivoted bar
+
+`rocker` connects `Digit` to a telegraph key, typewriter lever or hand
+punch. At the start of each 48 kHz step, sample every translating
+follower from the same small rotation. Return its lower reaction times
+the arm to the bar and its upper reaction to the stop. The opposite
+arm converts the pad's compression force to the driving moment. The
+travel limits absorb impact. Gravity precompresses each lower pad.
+
+`Reach` prescribes unloaded motion, optionally relaxing effort after
+the downstroke. Contact and actual travel follow from the joint and
+pad states, which stay with the finger across successive presses.
+Use positive times, lengths, masses, stiffness and inertia, finite
+nonnegative effort and drag, and a positive rotation limit. G1 checks
+a balanced hand punch, G3 its response to unloading and the effect of a
+resisting moment on tissue force and displacement. No tangential grip,
+large-angle kinematics or measured player identification. Same clock,
+determinism and cancellation boundaries as `Digit`.
+
 ## Constrained finger presses
 
 `flexion::Press` projects coupled rotations onto a single motion normal
