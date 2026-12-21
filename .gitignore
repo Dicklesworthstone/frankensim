@@ -124,6 +124,7 @@ frankensim_illustration.png
 /apps/instrument-lab/cloudflare/.wrangler/tmp/
 
 # Compiler crash reports and the output of the compact-board cooling example.
+/rustc-ice-*.txt
 /crates/*/rustc-ice-*.txt
 /examples/cooling-cht/board.vtr
 
