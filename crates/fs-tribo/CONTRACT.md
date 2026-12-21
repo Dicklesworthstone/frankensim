@@ -36,6 +36,25 @@ edge traverse. Remaining strip strain energy is lost on escape. G1 checks
 the wrench against the energy gradient. G0 checks clearance, single release
 and reseating on a feed pawl.
 
+`flexural_detent::rounded::Strip` replaces the point follower with
+a cylinder and a semicircular strip end. Each call takes SI geometry,
+free relative motion and the cylinder's translational and rolling
+compliances (m/N). It returns the reaction on the cylinder in N,
+tip bend in m and projected station in m. Subtract the original
+reach for signed clearance. The common normal may turn past the
+end while the strip is still pushing. Latch on `released`.
+
+The state carries the first bending coordinate and its speed plus
+the travel from quasistatic twist. The assumed bending shape is the
+static tip-load cubic. Each step projects onto that curved strip and
+solves a linearized unilateral constraint and Coulomb friction with
+implicit Euler. Resolve the tip frequency and traverse of the edge
+in time. This model omits higher modes, indentation of the two solids,
+large rotations and friction along the cylinder axis. It assumes a
+single contact approaching the working face from the root side.
+G1 checks a relay blade under a roller and the normal, stick and
+sliding reactions on a torsionally restrained feed pin in both directions.
+
 ## Analytic affine Hertz stopping, static hold and reversal
 
 The original rate-driven Hertz owner now recognizes invariant pure translation

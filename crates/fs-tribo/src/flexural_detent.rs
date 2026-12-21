@@ -3,6 +3,9 @@
 //! cantilever edge. The caller supplies the relative motion in metres.
 //! Euler-Bernoulli point load, first foreshortening term of the elastica
 //! (Perng, Smith & Rossing, DAFx 2010, eqs 15-16). No authored release time.
+#[path = "flexural_detent/rounded.rs"]
+pub mod rounded;
+
 #[derive(Clone, Copy)]
 pub struct Leaf {
     pub length: f64,
