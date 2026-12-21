@@ -9,6 +9,12 @@ It owns:
 - Square-grid finite-difference discrete energy operators for clamped membranes (pretension + bending + Berger tension modulation) and free-edged or annular variable-thickness plates and shallow shells (quarter-cell bending energy + von Karman Airy stress function coupling).
 - Leapfrog time stepping with either phenomenological two-point `(frequency, T60)` surface loss (`s0 + s1 beta^2`) or source-bound plane-stress Kelvin-Voigt bending viscosity (`fs-material::plane_stress_viscosity::PlaneStressViscosity`), plus optional film generalized-Maxwell, porous pillow, thermoelastic/anelastic shell loss, and spatially graded reference density (`PlateReferenceDensity`).
 - Implicit per-sample contact solvers: one-sided power-law normal contacts with Hunt-Crossley loss, coupled multi-contact islands (`contact_island`), joint normal + Coulomb rim friction (`friction_island`, via `fs-contact` and `fs-solver`), and opt-in fixed-preload Hertz-Mindlin tangential shear memory (`mindlin_contact`).
+- A slow joint solve can factor up to 128 coupled directions even when many
+  open gaps share the island. Only the right preconditioner omits satisfied
+  identity rows. Rebuild the selection at each linearization. All gaps still
+  respond to the full compliance action and original physical audit. The
+  Newton and linear budgets include refinement and matrix probes. G3 checks
+  a sliding and sticking carriage with and without 72 extra open gaps.
 - Acoustic coupling: lumped adiabatic enclosed air cavities, optional modal cavity couplings, vented ports (`Port`) with nonlinear flow loss and causal baffled-piston radiation, opt-in narrowband reciprocal mutual radiation resistance (`mutual_radiation`), baked modal head/shell radiation (`radiation`, `shell_radiation`), and baffled Rayleigh / closed-body microphone observation (`closed_body`, `port_receiver`).
 
 Dependencies stay strictly Franken-only (`fs-contact`, `fs-la`, `fs-material`, `fs-matdb`, `fs-math`, `fs-qty`, `fs-solver`, `fs-sparse`, `fs-tribo`).

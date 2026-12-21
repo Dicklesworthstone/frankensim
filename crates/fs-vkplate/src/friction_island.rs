@@ -37,7 +37,7 @@ pub struct Controls {
     /// Absolute centered-slip tolerance [m].
     pub displacement_tolerance: f64,
     pub force_tolerance: f64,
-    /// Total Newton attempts, including at most two force-scale refinements.
+    /// Total attempts including force-scale refinements and projected updates.
     /// The body adapter's rounded-pose retries spend this same budget.
     pub max_newton_iterations: usize,
     /// Linear columns per Newton attempt, including any preconditioner probes.
@@ -709,8 +709,32 @@ fn audit(
     Ok((normal, friction, retained, feasible))
 }
 
+const MAX_FACTOR: usize = 128;
+
+impl Cache {
+    // An unloaded contact can still close during a later Newton iterate.
+    // Omit only a scaled identity row that already has zero residual,
+    // and only for the right preconditioner of this one linearization.
+    fn coupled_columns(&self) -> impl Iterator<Item = usize> + '_ {
+        let normal = self.slope.len();
+        let retained = normal + 2 * self.tangents.len();
+        (0..self.residual.len()).filter(move |&i| {
+            if self.residual[i] != 0.0 {
+                return true;
+            }
+            if i < normal {
+                self.slope[i] != 0.0
+            } else if i < retained {
+                !matches!(self.tangents[(i - normal) / 2], TangentRows::Identity)
+            } else {
+                self.retained_slope[i - retained] != 0.0
+            }
+        })
+    }
+}
+
 struct Problem<'a, F, L, R> {
-    factor: Option<fs_la::factor::Lu>,
+    factor: Option<(fs_la::factor::Lu, Vec<usize>)>,
     predicted: &'a [f64],
     normal_count: usize,
     tangents: &'a [Tangential],
@@ -747,11 +771,26 @@ where
     // The Jacobian action, true linear residual and force laws stay exact.
     fn factor_at(&mut self, x: &[f64]) {
         self.factor = None;
-        let n = x.len();
+        if !self.ensure(x) {
+            return;
+        }
+        let indices: Vec<_> = if x.len() <= MAX_FACTOR {
+            (0..x.len()).collect()
+        } else {
+            self.cache
+                .borrow()
+                .coupled_columns()
+                .take(MAX_FACTOR + 1)
+                .collect()
+        };
+        let n = indices.len();
+        if n == 0 || n > MAX_FACTOR {
+            return;
+        }
         let mut matrix = vec![0.0; n * n];
-        let mut column = vec![0.0; n];
-        let mut unit = vec![0.0; n];
-        for j in 0..n {
+        let mut column = vec![0.0; x.len()];
+        let mut unit = vec![0.0; x.len()];
+        for (local, &j) in indices.iter().enumerate() {
             unit[j] = 1.0;
             self.linear_iterations.set(self.linear_iterations.get() + 1);
             self.jacobian_apply(x, &unit, &mut column);
@@ -759,15 +798,15 @@ where
                 return;
             }
             unit[j] = 0.0;
-            for (row, &entry) in matrix.chunks_exact_mut(n).zip(&column) {
-                row[j] = entry;
+            for (row, &i) in matrix.chunks_exact_mut(n).zip(&indices) {
+                row[local] = column[i];
+            }
+            if (self.normal_count..self.normal_count + 2 * self.tangents.len()).contains(&j) {
+                matrix[local * n + local] += f64::EPSILON.sqrt() / self.scales[j];
             }
         }
-        for j in self.normal_count..self.normal_count + 2 * self.tangents.len() {
-            matrix[j * n + j] += f64::EPSILON.sqrt() / self.scales[j];
-        }
         if matrix.iter().all(|entry| entry.is_finite()) {
-            self.factor = fs_la::factor::lu(&matrix, n).ok();
+            self.factor = fs_la::factor::lu(&matrix, n).ok().map(|lu| (lu, indices));
         }
     }
 
@@ -903,9 +942,23 @@ where
         if !self.ensure(x) {
             return;
         }
-        if let Some(factor) = &self.factor {
-            output.copy_from_slice(residual);
-            factor.solve(output);
+        if let Some((factor, indices)) = &self.factor {
+            if indices.len() == residual.len() {
+                output.copy_from_slice(residual);
+                factor.solve(output);
+            } else {
+                let mut rhs = [0.0; MAX_FACTOR];
+                for (slot, &i) in rhs.iter_mut().zip(indices) {
+                    *slot = residual[i];
+                }
+                factor.solve(&mut rhs[..indices.len()]);
+                for ((value, &r), scale) in output.iter_mut().zip(residual).zip(self.scales) {
+                    *value = r * scale;
+                }
+                for (&i, &value) in indices.iter().zip(&rhs) {
+                    output[i] = value;
+                }
+            }
             if output.iter().all(|value| value.is_finite()) {
                 return;
             }
@@ -1062,15 +1115,15 @@ impl Workspace {
             }),
             ..NewtonKrylovConfig::default()
         };
-        // Keep the common path matrix free. Reserve a coupled refinement
-        // for slow small islands only, with at least one whole restart left
-        // after paying for the probes. Cap the dense scratch independently
-        // of the caller's budget.
+        // Keep at least one whole restart after the slow path's probes.
         const REFINE_AFTER: usize = 12;
         const SLIP_GAIN: f64 = 64.0;
-        let coupled = !tangents.is_empty()
-            && dimension <= 128
-            && dimension + restart <= controls.max_linear_iterations;
+        // Reserve at most one bounded principal block. Even when the
+        // active set grows again, probes plus Krylov columns stay in budget.
+        let probes = dimension.min(MAX_FACTOR);
+        let affordable = !tangents.is_empty() && probes <= controls.max_linear_iterations - restart;
+        let mut coupled = affordable && dimension <= MAX_FACTOR;
+        let mut tried_factor = false;
         for refinement in 0..=2 {
             evaluate(
                 &mut self.cache,
@@ -1149,14 +1202,15 @@ impl Workspace {
                 && (report.newton_iterations >= REFINE_AFTER
                     || (refinement > 0 && diagnosis.is_some()));
             // A larger projection step gives tiny sticking slips more
-            // weight near a disk edge. Only change the middle solve. The
-            // initial, final and post-solve audits use the original scale.
+            // weight near a disk edge. Use it on the first coupled
+            // refinement. Always replay at the original scale.
             let boost = use_factor
-                && refinement == 1
+                && !tried_factor
                 && self
                     .tangent_steps
                     .iter()
                     .all(|&s| s <= f64::MAX / SLIP_GAIN);
+            tried_factor |= use_factor;
             let scaled_steps;
             let steps = if boost {
                 scaled_steps = self
@@ -1197,7 +1251,7 @@ impl Workspace {
             };
             let mut config = config;
             if use_factor {
-                config.max_linear_cycles = (controls.max_linear_iterations - dimension) / restart;
+                config.max_linear_cycles = (controls.max_linear_iterations - probes) / restart;
             }
             let construction = NewtonKrylovState::new(&problem, self.force.clone(), config);
             if let Some(error) = problem.failure.borrow_mut().take() {
@@ -1225,12 +1279,40 @@ impl Workspace {
                         break;
                     }
                 }
-                if (coupled && refinement == 0 && report.newton_iterations == REFINE_AFTER)
+                let stalled = native
+                    .diagnosis
+                    .is_some_and(|d| d != NewtonStallDiagnosis::BudgetExhausted);
+                let backtracking = matches!(&native.history[..], [.., a, b]
+                    if a.step_length < 1.0 && b.step_length < 1.0);
+                // Stay matrix free on large islands until the search
+                // stalls or has spent the cost of an entire block. Short
+                // steps alone are common early in a change of active set.
+                let spent_half = report.newton_iterations
+                    >= controls.max_newton_iterations - report.newton_iterations;
+                if affordable
+                    && !coupled
+                    && problem.failure.borrow().is_none()
+                    && refinement < 2
+                    && !native.converged
+                    && (stalled
+                        || (report.newton_iterations >= REFINE_AFTER
+                            && (linear_iterations.get() >= probes || (spent_half && backtracking))))
+                {
+                    let cache = problem.cache.borrow();
+                    coupled = cache.tangents.len() == tangents.len()
+                        && cache.coupled_columns().take(MAX_FACTOR + 1).count() <= MAX_FACTOR;
+                    if coupled {
+                        break;
+                    }
+                }
+                if (coupled && refinement == 0 && report.newton_iterations >= REFINE_AFTER)
+                    // At a disk edge the amplified map can demand ever
+                    // smaller steps. Return to the physical scale while
+                    // there is still work left to resolve the corner.
+                    || (dimension > MAX_FACTOR && boost && refinement < 2 && backtracking)
                     || problem.failure.borrow().is_some()
                     || native.converged
-                    || native
-                        .diagnosis
-                        .is_some_and(|d| d != NewtonStallDiagnosis::BudgetExhausted)
+                    || stalled
                 {
                     break;
                 }
@@ -1255,23 +1337,73 @@ impl Workspace {
                 self.cache.valid = false;
             }
         }
-        // A final replay is needed even when the last Newton step spent the
-        // remaining budget. Its physical result, not the stop label, decides.
-        evaluate(
-            &mut self.cache,
-            &self.force,
-            predicted,
-            normal_count,
-            tangents,
-            &self.tangent_steps,
-            false,
-            &mut apply_compliance,
-            &mut normal_law,
-            &mut retained_law,
-            &applications,
-        )?;
-        let (normal, friction, retained, feasible) =
-            audit(&self.cache, predicted, normal_count, tangents, controls)?;
+        // A merit-function line search can stall at the last few bits of
+        // the force law. Recheck the complete original map even on the last
+        // attempt. Spend only unused attempts on a projected Jacobi update.
+        let mut previous = f64::INFINITY;
+        let mut accelerating = 0_usize;
+        let (normal, friction, retained, feasible) = loop {
+            evaluate(
+                &mut self.cache,
+                &self.force,
+                predicted,
+                normal_count,
+                tangents,
+                &self.tangent_steps,
+                false,
+                &mut apply_compliance,
+                &mut normal_law,
+                &mut retained_law,
+                &applications,
+            )?;
+            let result = audit(&self.cache, predicted, normal_count, tangents, controls)?;
+            let (normal, friction, retained, feasible) = result;
+            let worst = normal.max(friction);
+            if tangents.is_empty()
+                || !feasible
+                || retained > acceptance
+                || worst <= acceptance
+                || report.newton_iterations == controls.max_newton_iterations
+            {
+                break result;
+            }
+            if worst >= previous || friction <= acceptance {
+                accelerating = 0;
+            }
+            previous = worst;
+            if normal > acceptance {
+                for i in 0..normal_count {
+                    let diagonal =
+                        fused_mul_add(self.cache.slope[i], compliance_diagonal_bound[i], 1.);
+                    self.force[i] = (self.force[i] - self.cache.residual[i] / diagonal).max(0.);
+                }
+            }
+            if friction > acceptance {
+                // The signed residual is q minus the disk projection.
+                // Adjacent pads share soft directions. Extrapolate successive
+                // projections with the k/(k+3) accelerated gradient schedule,
+                // restarting on a rise in the physical residual. A trial may
+                // leave the disk, so always replay the complete audit above.
+                let k = accelerating as f64;
+                let momentum = k / (k + 3.0);
+                for i in normal_count..normal_count + 2 * tangents.len() {
+                    let projected = self.force[i] - self.cache.residual[i];
+                    self.force[i] = if accelerating == 0 {
+                        projected
+                    } else {
+                        projected + momentum * (projected - self.action_response[i])
+                    };
+                    self.action_response[i] = projected;
+                }
+                accelerating += 1;
+            }
+            report.newton_iterations += 1;
+            // When an unaccelerated correction rounds away, repeating the
+            // same projection cannot move the force or improve the audit.
+            if accelerating <= 1 && self.force == self.cache.point {
+                break result;
+            }
+        };
         report.normal_residual = normal;
         report.friction_residual = friction;
         report.retained_residual = retained;
@@ -1281,6 +1413,9 @@ impl Workspace {
             self.accepted = true;
             Ok(report)
         } else {
+            if report.newton_iterations == controls.max_newton_iterations {
+                diagnosis = Some(NewtonStallDiagnosis::BudgetExhausted);
+            }
             Err(SolveError::NoConvergence {
                 site: RefusalSite::CoreAudit,
                 newton_iterations: report.newton_iterations,
@@ -1531,6 +1666,91 @@ mod tests {
             } else {
                 assert!(workspace.paths()[1] > 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn g3_open_clearances_preserve_the_mixed_stick_slide_solution() {
+        // Four pads share a compliant carriage. Independent guide
+        // flexibilities split the nearly dependent tangential responses.
+        // Prescribe a 1 N normal reaction on each, two sliding at the
+        // friction limit and two sticking inside it. Pad the same problem
+        // with physically separate guides that cannot reach the carriage.
+        for n in [4, 76] {
+            let mut target = vec![0.; 3 * n];
+            let mut free = vec![0.; 3 * n];
+            let mut diagonal = vec![0.001; 3 * n];
+            let pads: Vec<_> = (0..n)
+                .map(|normal| Tangential { normal, mu: 0.4 })
+                .collect();
+            let softness = |i: usize| 1e-4 * (1. + i as f64);
+            let compliance = |q: &[f64], y: &mut [f64]| {
+                for (value, load) in y.iter_mut().zip(q) {
+                    *value = 0.001 * load;
+                }
+                for axis in 0..2 {
+                    let common = (0..4).map(|i| q[n + 2 * i + axis]).sum::<f64>();
+                    for i in 0..4 {
+                        let a = n + 2 * i + axis;
+                        y[a] = 0.001 * (common + softness(i) * q[a]);
+                    }
+                }
+            };
+            for i in 0..4 {
+                target[i] = 1.;
+                let (s, c) = (i as f64 * 0.8).sin_cos();
+                let t = if i % 2 == 0 { 0.4 } else { 0.25 };
+                let a = n + 2 * i;
+                target[a..a + 2].copy_from_slice(&[t * c, t * s]);
+                diagonal[a..a + 2].fill(0.001 * (1. + softness(i)));
+            }
+            compliance(&target, &mut free);
+            free[..4].fill(0.002);
+            free[4..n].fill(-0.001);
+            for i in [0, 2] {
+                for a in n + 2 * i..n + 2 * i + 2 {
+                    free[a] += 1e-8 * target[a];
+                }
+            }
+            let mut work = Workspace::default();
+            let controls = Controls::default();
+            let solve = |work: &mut Workspace, controls| {
+                work.solve(
+                    &free,
+                    &vec![0.; 3 * n],
+                    &diagonal,
+                    n,
+                    &pads,
+                    0,
+                    controls,
+                    1.,
+                    compliance,
+                    |_, d| (1000. * d.max(0.), if d > 0. { 1000. } else { 0. }),
+                    |_, _| unreachable!(),
+                )
+            };
+            let report = solve(&mut work, controls).unwrap();
+            assert!(report.newton_iterations <= controls.max_newton_iterations);
+            assert!(
+                report.linear_iterations
+                    <= report.newton_iterations * controls.max_linear_iterations
+            );
+            for (actual, exact) in work.forces().iter().zip(target) {
+                assert!((actual - exact).abs() < 1e-7);
+            }
+            let limited = Controls {
+                max_newton_iterations: 1,
+                ..controls
+            };
+            assert!(matches!(
+                solve(&mut work, limited),
+                Err(SolveError::NoConvergence {
+                    newton_iterations: 1,
+                    diagnosis: Some(NewtonStallDiagnosis::BudgetExhausted),
+                    ..
+                })
+            ));
+            assert!(work.forces().is_empty() && work.paths().is_empty());
         }
     }
 
