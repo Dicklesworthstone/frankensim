@@ -1610,38 +1610,36 @@ impl Body {
         [d(at(1, 0), at(-1, 0)), d(at(0, 1), at(0, -1))]
     }
 
+    // A work-conjugate point trace. Missing corners with positive load
+    // leave the point unsupported, even if there is a node close by.
+    fn bilinear_footprint(&self, x: f64, y: f64) -> Option<Vec<(usize, f64)>> {
+        let (gx, gy) = (x / self.h, y / self.h);
+        if !(gx.abs() < i64::MAX as f64 && gy.abs() < i64::MAX as f64) {
+            return None;
+        }
+        let (i, j) = (gx.floor() as i64, gy.floor() as i64);
+        let (tx, ty) = (gx - i as f64, gy - j as f64);
+        let corners = [
+            ((i, j), (1.0 - tx) * (1.0 - ty)),
+            ((i + 1, j), tx * (1.0 - ty)),
+            ((i, j + 1), (1.0 - tx) * ty),
+            ((i + 1, j + 1), tx * ty),
+        ];
+        let mut point = Vec::with_capacity(4);
+        for (cell, weight) in corners {
+            if weight != 0.0 {
+                point.push((*self.grid_index.get(&cell)?, weight));
+            }
+        }
+        Some(point)
+    }
+
     /// A point contact uses bilinear grid weights, preserving its position and total force.
     /// A finite felt face uses equally weighted nodes within `radius`. At an incomplete
     /// boundary cell, retain the nearest-node fallback rather than extrapolating off the body.
     pub fn footprint(&self, x: f64, y: f64, radius: f64) -> Vec<(usize, f64)> {
-        if radius == 0.0 && (x / self.h).abs() < i64::MAX as f64 && (y / self.h).abs() < i64::MAX as f64 {
-            let (gx, gy) = (x / self.h, y / self.h);
-            let (i, j) = (gx.floor() as i64, gy.floor() as i64);
-            let (tx, ty) = (gx - i as f64, gy - j as f64);
-            let corners = [
-                ((i, j), (1.0 - tx) * (1.0 - ty)),
-                ((i + 1, j), tx * (1.0 - ty)),
-                ((i, j + 1), (1.0 - tx) * ty),
-                ((i + 1, j + 1), tx * ty),
-            ];
-            let mut point = Vec::with_capacity(4);
-            let mut complete = true;
-            for (cell, weight) in corners {
-                if weight == 0.0 {
-                    continue;
-                }
-                if let Some(&node) = self.grid_index.get(&cell) {
-                    point.push((node, weight));
-                } else {
-                    complete = false;
-                    break;
-                }
-            }
-            if complete && !point.is_empty() {
-                // The same weights read the contact displacement and distribute its
-                // force, so interpolation and loading remain reciprocal in work.
-                return point;
-            }
+        if radius == 0.0 && let Some(point) = self.bilinear_footprint(x, y) {
+            return point;
         }
         let mut v: Vec<usize> = (0..self.n)
             .filter(|&k| ((self.xy[k][0] - x).powi(2) + (self.xy[k][1] - y).powi(2)).sqrt() <= radius)
@@ -3673,14 +3671,23 @@ impl Friction {
     /// The slip of the faces between node `ia` of body `a` (its upper face) and node `ib` of body `b`
     /// (its lower face), with plate thicknesses `ta` and `tb` there.
     pub fn between(bodies: &[Body], contact: usize, a: usize, ia: usize, ta: f64, b: usize, ib: usize, tb: f64, mu: f64) -> Friction {
-        let [ax, ay] = bodies[a].slope(ia);
-        let [bx, by] = bodies[b].slope(ib);
+        Self::from_patches(bodies, contact, &[(a, ia, 1.0)], ta, &[(b, ib, 1.0)], tb, mu)
+    }
+
+    fn from_patches(bodies: &[Body], contact: usize, a: &[(usize, usize, f64)], ta: f64,
+        b: &[(usize, usize, f64)], tb: f64, mu: f64) -> Friction {
         // a face at height z above its plate's midplane moves by -z grad w: the upper face of the lower
         // plate a (z = ta/2) by -(ta/2) grad w_a, the lower face of the upper plate b (z = -tb/2) by
         // +(tb/2) grad w_b, so the slip of b's face over a's is (tb/2) grad w_b + (ta/2) grad w_a
-        let side = |terms: Vec<(usize, f64)>, body: usize, t: f64| terms.into_iter().map(move |(i, w)| (body, i, 0.5 * t * w));
-        let sx = side(ax, a, ta).chain(side(bx, b, tb)).collect();
-        let sy = side(ay, a, ta).chain(side(by, b, tb)).collect();
+        let (mut sx, mut sy) = (Vec::new(), Vec::new());
+        for (patch, t) in [(a, ta), (b, tb)] {
+            for &(body, node, weight) in patch {
+                let [dx, dy] = bodies[body].slope(node);
+                let term = |(i, w)| (body, i, 0.5 * t * w * weight);
+                sx.extend(dx.into_iter().map(term));
+                sy.extend(dy.into_iter().map(term));
+            }
+        }
         Friction { contact, sx, sy, mu, force: 0.0, stuck: false }
     }
 }

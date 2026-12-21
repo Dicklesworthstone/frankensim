@@ -35,13 +35,88 @@ pub struct SurfaceImpact {
     pub clearance_m: f64,
 }
 
+/// A signed force port on an assembly. Each (body, node, ratio) contributes
+/// ratio × displacement to the measured travel and receives ratio × force.
+/// Keep the handle with its assembly and clone them together.
 #[derive(Clone)]
-struct ForceActuator {
-    body: usize,
-    node: usize,
+pub struct ForceActuator {
+    patch: Vec<(usize, usize, f64)>,
     drive: usize,
     transition_end: f64,
     transition_seconds: f64,
+}
+
+impl ForceActuator {
+    /// Attach unloaded. Opposite signs allow an internal push-pull pair.
+    /// Ratios may include a lever advantage, so they need not sum to one.
+    pub fn attach(ins: &mut Instrument, patch: &[(usize, usize, f64)]) -> Result<Self, String> {
+        let mut nodes = std::collections::BTreeSet::new();
+        for &(body, node, ratio) in patch {
+            if !ins.bodies.get(body).is_some_and(|b| node < b.n)
+                || !ratio.is_finite() || !nodes.insert((body, node)) {
+                return Err("need distinct actuator nodes and finite force ratios".into());
+            }
+        }
+        if !patch.iter().any(|&(_, _, ratio)| ratio != 0.) {
+            return Err("need a nonzero force ratio".into());
+        }
+        let drive = ins.drives.len();
+        ins.drives.extend(patch.iter().map(|&(body, node, _)| Drive { body, node, knots: vec![(0., 0.)] }));
+        Ok(Self { patch: patch.to_vec(), drive, transition_end: ins.time(), transition_seconds: 0. })
+    }
+
+    fn drives<'a>(&self, ins: &'a Instrument) -> Result<&'a [Drive], String> {
+        ins.drives.get(self.drive..).and_then(|d| d.get(..self.patch.len()))
+            .filter(|ds| ds.iter().zip(&self.patch).all(|(d, &(b, n, _))| {
+                d.body == b && d.node == n && ins.bodies.get(b).is_some_and(|body| n < body.w.len())
+            })).ok_or_else(|| "force actuator was modified externally".to_string())
+    }
+
+    /// Current displacement conjugate to the applied force [m].
+    pub fn displacement_m(&self, ins: &Instrument) -> Result<f64, String> {
+        self.drives(ins)?;
+        let x: f64 = self.patch.iter().map(|&(b, i, r)| r * ins.bodies[b].w[i]).sum();
+        if !x.is_finite() { return Err("nonfinite actuator displacement".into()); }
+        Ok(x)
+    }
+
+    /// Interrupt any current ramp from its present load. Validate every
+    /// coordinate before changing any. Returns false for a repeated command.
+    pub fn schedule(&mut self, ins: &mut Instrument, force_n: f64, transition_seconds: f64) -> Result<bool, String> {
+        if !force_n.is_finite() {
+            return Err("external force must be finite [N]".into());
+        }
+        if !transition_seconds.is_finite() || transition_seconds < 0.0 {
+            return Err("force transition must be finite and nonnegative [s]".into());
+        }
+        let now = ins.time();
+        let end = now + transition_seconds;
+        if !end.is_finite() || (transition_seconds > 0.0 && end <= now) {
+            return Err("force transition is outside the integration clock's range".into());
+        }
+        let mut held = self.transition_end <= now;
+        let mut repeated = self.transition_seconds == transition_seconds;
+        for (drive, &(_, _, ratio)) in self.drives(ins)?.iter().zip(&self.patch) {
+            let current = drive.at(now);
+            let target = ratio * force_n;
+            if !target.is_finite() || !current.is_finite()
+                || (transition_seconds > 0.0 && !(target - current).is_finite()) {
+                return Err("force ramp is not representable".into());
+            }
+            held &= current == target;
+            repeated &= drive.knots.last().is_some_and(|&(_, f)| f == target);
+        }
+        if held || repeated { return Ok(false); }
+        for (drive, &(_, _, ratio)) in ins.drives[self.drive..].iter_mut().zip(&self.patch) {
+            let current = drive.at(now);
+            drive.knots.clear();
+            if transition_seconds > 0.0 { drive.knots.push((now, current)); }
+            drive.knots.push((end, ratio * force_n));
+        }
+        self.transition_end = end;
+        self.transition_seconds = transition_seconds;
+        Ok(true)
+    }
 }
 
 /// A clone holds every bit of the piece's state, so it steps exactly as the original would from
@@ -373,11 +448,7 @@ impl Live {
         for _ in 0..(preload_s * ins.rate).round() as usize {
             ins.try_step(&mut out).map_err(|error| format!("initial load failed: {error}"))?;
         }
-        let pedal = force_node.map(|(body, node)| {
-            let drive = ins.drives.len();
-            ins.drives.push(Drive { body, node, knots: vec![(0.0, 0.0)] });
-            ForceActuator { body, node, drive, transition_end: ins.time(), transition_seconds: 0.0 }
-        });
+        let pedal = force_node.map(|(body, node)| ForceActuator::attach(&mut ins, &[(body, node, 1.)])).transpose()?;
         Ok(Live {
             ins, name, target, radius, strikers: vec![(stick, contact)], foot, clearance_m,
             oversample, decimator: StreamingDecimator::new(oversample),
@@ -405,41 +476,12 @@ impl Live {
     /// Prescribe signed force in the actuator's displacement coordinate [N].
     /// Interrupting a ramp reads the current force before replacing its knots.
     pub fn schedule_force(&mut self, force_n: f64, transition_seconds: f64) -> Result<(), String> {
-        if !force_n.is_finite() {
-            return Err("external force must be finite [N]".into());
-        }
-        if !transition_seconds.is_finite() || transition_seconds < 0.0 {
-            return Err("force transition must be finite and nonnegative [s]".into());
-        }
-        let now = self.ins.time();
-        let end = now + transition_seconds;
-        if !end.is_finite() || (transition_seconds > 0.0 && end <= now) {
-            return Err("force transition is outside the integration clock's range".into());
-        }
         let pedal = self.pedal.as_mut().ok_or_else(||
             "this assembly has no force actuator".to_string())?;
-        let drive = self.ins.drives.get_mut(pedal.drive).filter(|d| d.body == pedal.body && d.node == pedal.node)
-            .ok_or_else(|| "force actuator was modified externally".to_string())?;
-        let current = drive.at(now);
-        if transition_seconds > 0.0 && !(force_n - current).is_finite() {
-            return Err("force ramp difference is not representable".into());
+        if pedal.schedule(&mut self.ins, force_n, transition_seconds)? {
+            self.asleep = false;
+            self.quiet_samples = 0;
         }
-        if pedal.transition_end <= now && current == force_n {
-            return Ok(());
-        }
-        if pedal.transition_seconds == transition_seconds
-            && drive.knots.last().is_some_and(|&(_, target)| target == force_n) {
-            return Ok(());
-        }
-        drive.knots = if transition_seconds == 0.0 {
-            vec![(now, force_n)]
-        } else {
-            vec![(now, current), (end, force_n)]
-        };
-        pedal.transition_end = end;
-        pedal.transition_seconds = transition_seconds;
-        self.asleep = false;
-        self.quiet_samples = 0;
         Ok(())
     }
 
@@ -621,7 +663,7 @@ impl Live {
         let k = self.ins.k();
         let mut ke = 0.0;
         for (index, b) in self.ins.bodies.iter().enumerate() {
-            if b.n < 2 && !self.pedal.as_ref().is_some_and(|p| p.body == index) {
+            if b.n < 2 && !self.pedal.as_ref().is_some_and(|p| p.patch.iter().any(|t| t.0 == index)) {
                 continue;
             }
             for ((m, w), wp) in b.mass.iter().zip(&b.w).zip(&b.wp) {
@@ -658,6 +700,53 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_push_pull_actuator_closes_momentum_and_mechanical_work() {
+        let mut ins = Instrument::new(4096.);
+        let a = ins.add(Body::point("carriage", 2.));
+        let b = ins.add(Body::point("counterweight", 4.));
+        let mut port = ForceActuator::attach(&mut ins, &[(a, 0, 1.), (b, 0, -1.)]).unwrap();
+        let dt = ins.k();
+        let mut work = 0.;
+        let mut previous = 0.;
+        let mut impulse = 0.;
+        port.schedule(&mut ins, 8., 4. * dt).unwrap();
+        for (n, force) in [0., 2., 4., 6., 3., 0., -3., -6.].into_iter().enumerate() {
+            if n == 2 { assert!(!port.schedule(&mut ins, 8., 4. * dt).unwrap()); }
+            if n == 3 { assert!(port.schedule(&mut ins, -6., 4. * dt).unwrap()); }
+            let now = port.displacement_m(&ins).unwrap();
+            ins.try_step(&mut []).unwrap();
+            let next = port.displacement_m(&ins).unwrap();
+            work += 0.5 * force * (next - previous);
+            previous = now;
+            impulse += dt * force;
+            let momentum = |b: &Body| b.mass[0] * (b.w[0] - b.wp[0]) / dt;
+            assert!((momentum(&ins.bodies[a]) - impulse).abs() < 1e-16);
+            assert!((momentum(&ins.bodies[b]) + impulse).abs() < 1e-16);
+            let kinetic = 0.5 * impulse * impulse * (1. / 2. + 1. / 4.);
+            assert!((work - kinetic).abs() < 1e-18);
+        }
+    }
+
+    #[test]
+    fn g0_failed_force_command_does_not_retarget_the_first_node() {
+        let mut ins = Instrument::new(48_000.);
+        let a = ins.add(Body::point("input", 1.));
+        let b = ins.add(Body::point("output", 1.));
+        assert!(ForceActuator::attach(&mut ins, &[(a, 0, 1.), (b, 1, 1.)]).is_err());
+        assert!(ForceActuator::attach(&mut ins, &[(a, 0, 1.), (a, 0, -1.)]).is_err());
+        assert!(ins.drives.is_empty());
+        let mut port = ForceActuator::attach(&mut ins, &[(a, 0, 1.), (b, 0, -2.)]).unwrap();
+        port.schedule(&mut ins, 1., 0.1).unwrap();
+        let held = ins.drives[0].knots.clone();
+        assert!(port.schedule(&mut ins, f64::MAX, 0.).is_err());
+        assert_eq!(ins.drives[0].knots, held);
+        ins.drives[1].body = a;
+        assert!(port.schedule(&mut ins, 0., 0.).is_err());
+        assert_eq!(ins.drives[0].knots, held);
+        assert!(port.displacement_m(&ins).is_err());
+    }
 
     /// G0/G3. A clamped inspection cover driven by a point load or by an
     /// independent probe. There is no preset, instrument label or target pitch.
@@ -813,7 +902,7 @@ mod tests {
         assert!(a.iter().all(|x| x.is_finite()));
         assert_eq!(a, b, "copies must retain force ramps across arbitrary output blocks");
         assert_ne!(a, unclosed, "a closure must affect the same ringing cymbals");
-        let rod = live.pedal.as_ref().unwrap().body;
+        let rod = live.pedal.as_ref().unwrap().patch[0].0;
         assert_ne!(live.ins.bodies[rod].w, control.ins.bodies[rod].w);
     }
 

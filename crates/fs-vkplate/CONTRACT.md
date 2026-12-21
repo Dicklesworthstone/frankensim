@@ -37,6 +37,20 @@ remains a separate surface law.
   The G3 diaphragm-stop test checks equal and opposite impulses and loss of
   contact after increasing clearance. The method makes no interpolation
   claim for offset grids or finite sliding.
+- `Instrument::attach_projected_face_contacts` accepts parallel sheets of
+  different pitches or xy origins. The upper nodes sample the interface.
+  Each selected node needs a lower trace supported by all corners with
+  nonzero weight. The same weights read the lower height, displacement
+  and nodal rotations and return forces and moments. G3 checks an offset
+  valve seat for the load location, rotation work and opposite impulses.
+  The caller supplies each sample's area-integrated force law. This
+  small-motion description uses fixed projections throughout the step.
+- `live::ForceActuator` drives distinct nodes on one or more bodies.
+  The same signed ratios distribute force and read displacement. Scheduling
+  uses the assembly clock and validates every ramp before changing any of
+  the nodal programs. G1 checks the work and impulse of a reversing actuator
+  on two free masses. The commanded force is an external input. There is no
+  actuator dynamics or efficiency model. Keep the handle with its assembly.
 - `live::Live::from_assembly` binds an unstepped structure with one receiver to a surface index, a free point probe, an inactive or newly declared power contact and an optional signed force at an independent node. The solver clock must be an integer multiple of 48 kHz up to 32×. It admits up to 8.5 s of preload and a stability ratio below 0.95. `schedule_force` starts from the current signed force. Nonpositive or nonfinite strike speeds leave the state unchanged. The G3 inspection-cover case checks reversed actuation pressure, arbitrary body ordering, quiescence and an independently launched probe.
 - The Bessel basis in `fs-math/src/special/disk_modes.rs` is shared by the plate loading and both BEM table producers. Its finite-order Miller recurrence is scoped to the tabulated disk modes. The circular waveguide test checks two cutoff roots and angular parity.
 - `live::Live::launch_probe` accepts a normal traction patch by node and weight. The weights are nonnegative and sum to one. They serve as both a displacement trace and its work-conjugate force map. The interactive `strike` wrapper applies its own pointer bounds before using this same connection.
