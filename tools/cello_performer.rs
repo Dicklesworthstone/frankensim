@@ -29,6 +29,15 @@ fn row<const N: usize>(input: &mut impl Read) -> io::Result<[f64; N]> {
     Ok(r)
 }
 
+// FGR2 can mix pads on the middle link and fingertips on the same
+// handle. Like the live grip, only the exact pair (0, 0) means tip.
+fn bearing(input: &mut impl Read, extended: bool) -> io::Result<Option<[f64; 2]>> {
+    Ok(extended
+        .then(|| row(input))
+        .transpose()?
+        .filter(|site| *site != [0., 0.]))
+}
+
 fn main() -> io::Result<()> {
     let mut names = std::env::args_os().skip(1).peekable();
     let mut input = BufReader::new(File::open(names.next().expect("input"))?);
@@ -55,7 +64,7 @@ fn main() -> io::Result<()> {
     let mut digits = Vec::new();
     for _ in 0..channels as usize {
         let card = row(&mut input)?;
-        let middle = extended.then(|| row(&mut input)).transpose()?;
+        let middle = bearing(&mut input, extended)?;
         let digit = Finger::from_card(card, middle, opposition)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid finger card"))?;
         digits.push((digit, Motion::default()));
@@ -125,6 +134,17 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g0_one_handle_can_carry_a_middle_link_and_a_fingertip() {
+        let bytes = [0.014_f64, 0.0075, 0., 0., 0., 0.002].map(f64::to_le_bytes);
+        let mut input = bytes.as_flattened();
+        assert_eq!(bearing(&mut input, false).unwrap(), None);
+        assert_eq!(bearing(&mut input, true).unwrap(), Some([0.014, 0.0075]));
+        assert_eq!(bearing(&mut input, true).unwrap(), None);
+        assert_eq!(bearing(&mut input, true).unwrap(), Some([0., 0.002]));
+        assert!(bearing(&mut input, true).is_err());
+    }
 
     // Franko et al., Table 1. Tests use an index finger and a generic
     // fixed wire, independent of any note or desired timing.
