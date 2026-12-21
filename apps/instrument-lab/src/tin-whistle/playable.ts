@@ -1,85 +1,217 @@
 import processor from "./playable.worklet.js?raw";
 import {fullScalePa,instrument} from "./take.ts";
-import {book,solver} from "./studyArchive.ts";
+import type {book} from "./studyArchive.ts";
+import liveDevice from "../coveredDuct.wasm?url";
+import {liveGrip,liveCard} from "./liveFingers.ts";
 import {present} from "./workshop.ts";
 import {paper,pitch,mint,trace} from "./observatory.ts";
 import type {stage} from "./recitalStage.ts";
 import {poseWidth} from "../windBoundary.ts";
+import {contactForce,digitAt,type Region} from "../windAnatomy.ts";
+import {digitName} from "../dudukHands.ts";
 import {listenToMidi} from "../live/midiPorts.ts";
-import {controller} from "./controller.ts";
+import {midiPermission} from "../live/midiInput.ts";
+import type {Held} from "../live/monophonicMidi.ts";
+import {controller,fingering,gesture,midiName} from "./controller.ts";
+import {liveArticulation} from "./liveArticulation.ts";
 import "./playable.css";
 
 type Scene=Awaited<ReturnType<typeof stage>>;
-type View="holes"|"edge"|"column"|"mouth"|"chest"|"joints";
+type View="holes"|"edge"|"column"|"strokes"|Exclude<Region,"grip">;
+const attacks={
+  auto:"Overlap to slur. Repeat a key to tongue it.",
+  link:"Keep the air moving until all keys are up.",
+  soft:"Brush the tongue close to the palate.",
+  tongue:"Close the air with the tongue, then let go.",
+};
+type Attack=keyof typeof attacks;
 const get=(id:string)=>document.getElementById(id)!;
 const rows=[
-  ["high-keys","QWERTY",["D6","E6","F♯6","G6","A6","B6"]],
+  ["high-shades","23567",["E♭6","F6","A♭6","B♭6","C7"]],
+  ["high-keys","QWERTYUO",["D6","E6","F♯6","G6","A6","B6","C♯7","D7"]],
+  ["low-shades","ZXVBN",["E♭5","F5","A♭5","B♭5","C6"]],
   ["low-keys","ASDFGHJK",["D5","E5","F♯5","G5","A5","B5","C♯6","D6"]]
 ] as const;
-const transposed:Record<string,string>={D:"E♭",E:"F","F♯":"G",G:"A♭",A:"B♭",B:"C","C♯":"D"};
+const transposed:Record<string,string>={D:"E♭","E♭":"E",E:"F",F:"F♯","F♯":"G",G:"A♭","A♭":"A",A:"B♭","B♭":"B",B:"C",C:"C♯","C♯":"D"};
+let compiled:Promise<WebAssembly.Module>|undefined;
+function solver(){
+  return compiled??=fetch(liveDevice).then(async r=>{
+    if(!r.ok)throw Error("Cannot load the live air column.");
+    return WebAssembly.compile(await r.arrayBuffer());
+  }).catch(e=>{compiled=undefined;throw e;});
+}
 
 export function playable(context:()=>AudioContext,restore:()=>void){
   const dialog=get("live") as HTMLDialogElement,show=present(dialog);
   const pressure=get("live-pressure") as HTMLInputElement;
+  const roll=get("live-roll") as HTMLInputElement;
   const keyboard=get("live-keys"),scope=get("live-wave") as HTMLCanvasElement;
   const help=get("live-help"),reading=get("live-reading");
-  const holes=Array.from({length:6},()=>get("live-holes").appendChild(document.createElement("i")));
+  const labels=get("live-labels");
+  const lens=get("live-strokes") as HTMLCanvasElement,follow=get("live-follow") as HTMLButtonElement;
+  const strokes=liveArticulation(lens,follow);
+  const modes=dialog.querySelectorAll<HTMLButtonElement>("[data-attack]");
+  let attack:Attack="auto";
+  for(const button of modes)button.onclick=()=>{
+    attack=button.dataset.attack as Attack;
+    for(const b of modes)b.setAttribute("aria-pressed",String(b===button));
+    get("live-technique").textContent=attacks[attack];
+  };
+  let hole=4;
+  const holes=digitAt.map((_,i)=>{
+    const b=document.createElement("button");
+    b.type="button";b.disabled=true;
+    b.setAttribute("aria-label","Inspect hole "+(i+1));
+    b.onclick=()=>{hole=i+1;showView("pad");};
+    get("live-holes").append(b);
+    return b;
+  });
   const shortcuts=new Map<string,HTMLButtonElement>();
   const byName=new Map<string,HTMLButtonElement>();
-  const held=new Map<string,{key:HTMLButtonElement;velocity?:number;effort?:()=>number}>();
-  let midi:ReturnType<typeof listenToMidi>|undefined,breathPort:string|undefined,air=1;
+  type Key=Held&{key?:HTMLButtonElement};
+  const held=new Map<string,Key>();
+  let sounding:Key|undefined;
+  let keys:ReturnType<typeof instrument>["keys"]=[];
+  const connect=get("live-connect") as HTMLButtonElement,layout=get("live-layout");
+  const audio=get("live-audio"),devices=get("live-midi");
+  const hint="Hold a key or touch a note. Try A S D F G F D S.";
+  let midi:ReturnType<typeof listenToMidi>|undefined,air:number|undefined;
+  let forgetAudio=()=>{};
   let node:AudioWorkletNode|undefined,loaded:Promise<void>|undefined;
   let scene:Scene|undefined,view:View="holes",epoch=0,raf=0;
   let packet:Float32Array|undefined;
   let rig:number[][]|undefined;
   const active=()=>dialog.open;
   const selected=()=>Array.from(held.values()).at(-1);
-  const send=(type:string)=>node?.port.postMessage({type});
+  // Map MIDI event times to the same clock as touch and keyboard.
+  // Two quanta of headroom preserve the spacing of tightly grouped
+  // messages. Late events go to the next available sample in order.
+  let midiTime:number|undefined,lastFrame=0;
+  function send(type:string,message:object={}){
+    if(!node)return;
+    const now=performance.now(),ctx=node.context;
+    const offset=midiTime===undefined?0:Math.min(0,(midiTime-now)*.001);
+    const frame=Math.max(lastFrame,Math.round(ctx.currentTime*ctx.sampleRate+Math.max(0,256+offset*ctx.sampleRate)));
+    lastFrame=frame;
+    node.port.postMessage({type,frame,...message});
+  }
+  function tongue(){send("tongue",{attack});}
+  function resume(){
+    const current=epoch,ctx=context();
+    if(ctx.state!=="running")void ctx.resume().catch(()=>{
+      if(current===epoch&&node)problem("Audio is blocked. Allow sound and reopen the player.");
+    });
+  }
+  audio.onclick=resume;
+  function inhale(){
+    // Drawing breath may be the visitor's first gesture on a direct
+    // link. Start the audio clock here just as we do on the first key.
+    if(!active()||!node)return;
+    resume();
+    send("inhale");
+  }
+  function describe(){
+    const k=selected();
+    const input=k?.device?k.device+" · "+midiName(k.note)+" → "+k.key!.dataset.note:"";
+    const breath=air===undefined?"":"Breath "+Math.round(100*air)+"%";
+    const text=[input,breath].filter(Boolean).join(" · ")||hint;
+    if(help.textContent!==text)help.textContent=text;
+  }
   function draw(){
     raf=0;
-    if(!active()||!packet)return;
-    const row=packet.subarray(1024,1190),pose=packet.subarray(1190);
+    if(!active()||!packet||!node)return;
+    const row=packet.subarray(1024,1190),pose=packet.subarray(1190,1190+poseWidth);
     const hz=pitch(packet.subarray(0,1024),432);
-    const label=selected()?.key.dataset.note;
+    const label=selected()?.key?.dataset.note;
     const incoming=pose[96]!;
     const effort=incoming>1?"In "+(incoming<100?Math.round(incoming)+" mL/s":(incoming/1000).toFixed(1)+" L/s")
       :Math.round(row[0]!)+" Pa";
-    reading.textContent=(label?label+"  ·  ":"")+effort+"  ·  "+row[2]!.toFixed(1)+" m/s"+
-      (rig?"  ·  "+((pose[128]!+pose[129]!)/1000).toFixed(2)+" L":"");
-    get("live-pitch").textContent=hz?Math.round(hz)+" Hz":"— Hz";
+    const volume=rig?((pose[128]!+pose[129]!)/1000).toFixed(2)+" L":"";
+    const digit=digitAt[hole-1]!,at=8*digit;
+    function detail(){
+      if(!rig)return effort+" · "+row[2]!.toFixed(1)+" m/s";
+      switch(view){
+        case "pad":return digitName(digit,rig)+" · "+contactForce(pose[at+3]!)+" · "+pose[at+1]!.toFixed(2)+" mm pressed";
+        case "joints":return digitName(digit,rig)+" · Flex "+pose[at+4]!.toFixed(1)+" · Ext "+pose[at+5]!.toFixed(1)+" N";
+        case "balance":return "Thumbs "+contactForce(pose[3]!)+" / "+contactForce(pose[75]!);
+        case "seal":return "Lips "+contactForce(pose[90]!)+" / "+contactForce(pose[82]!);
+        case "mouth":return (pose[86]!>0?"Tongue "+contactForce(pose[86]!):"Tongue clear")+" · "+effort;
+        case "chest":return volume+" · "+pose[133]!.toFixed(1)+" mm · "+effort;
+        default:return effort+" · "+row[2]!.toFixed(1)+" m/s · "+volume;
+      }
+    }
+    if(audio.hidden){
+      reading.textContent=(label?label+" · ":"")+detail();
+      get("live-pitch").textContent=hz?Math.round(hz)+" Hz":"— Hz";
+    }
     // Solver port zero is nearest the foot. Show the head on the left.
-    holes.forEach((h,i)=>h.style.setProperty("--open",String(row[157-i]!)));
+    holes.forEach((h,i)=>{
+      const opening=row[157-i]!;
+      // The solver reports an area fraction. Match the dark area of
+      // the disk even for a slight lift of the pad.
+      h.style.setProperty("--radius",100*Math.sqrt(opening)+"%");
+      const name=rig?digitName(digitAt[i]!,rig):"Hole "+(i+1);
+      const text=name+" · "+Math.round(opening*100)+"% open · Inspect pad";
+      if(h.title!==text){h.title=text;h.setAttribute("aria-label",text);}
+    });
     const pen=paper(scope);
     pen.line(0,pen.h/2,pen.w,pen.h/2,"#335860");
     trace(pen,1024,i=>[i*pen.w/1023,pen.h*(.5-.48*packet![i]!/fullScalePa)],mint);
-    if(view==="edge"||view==="column")scene?.show(view,row,true);
-    else scene?.show("holes",row,true,undefined,rig?{rig,pose,region:view==="holes"?"grip":view,hole:4,labels:false}:undefined);
+    if(view==="strokes")strokes.draw();
+    else if(view==="edge"||view==="column")scene?.show(view,row,true);
+    else scene?.show("holes",row,true,undefined,rig?{rig,pose,region:view==="holes"?"grip":view,
+      hole,labels:labels.getAttribute("aria-pressed")==="true"}:undefined);
   }
   function schedule(){
     if(!raf)raf=requestAnimationFrame(draw);
   }
+  function controls(current:Key){
+    const index=Number(current.key!.dataset.index);
+    const move=current.read?gesture(current.read(),keys[index]!.name):undefined;
+    const demand=pressure.valueAsNumber/100*(move?.effort??1);
+    const tilt=roll.valueAsNumber/100+(move?.roll??0);
+    return liveGrip(keys,index,Math.max(-1,Math.min(1,tilt)),
+      Math.min(1.2,Math.max(0,demand))*(air??1));
+  }
   function effort(){
     const current=selected();
     if(!current)return;
-    const demand=pressure.valueAsNumber/100*(current.effort?.()??1);
-    node?.port.postMessage({type:"breath",value:Math.min(1.2,Math.max(.8,demand))*(current.effort?air:1)});
+    send("breath",controls(current));
   }
-  function change(release?:number){
+  function change(pressed=false,release?:number){
     const current=selected(),key=current?.key;
+    if(current===sounding){effort();return;}
+    const repeated=key&&sounding?.key?.dataset.index===key.dataset.index;
+    sounding=current;
     for(const b of shortcuts.values())b.setAttribute("aria-pressed",String(b===key));
-    if(key){
-      effort();
-      node?.port.postMessage({type:"on",index:Number(key.dataset.index),velocity:current?.velocity});
-    }else node?.port.postMessage({type:"off",velocity:release});
+    if(current&&key){
+      // A previous key uncovered by a release is joined on the same
+      // air column. A repeated press has its own tongue unless tied.
+      const x=current.read?.();
+      const stroke=!pressed||x?.legato?"link":attack==="auto"&&repeated?"tongue":attack;
+      send("on",{index:Number(key.dataset.index),velocity:x?.velocity,attack:stroke,...controls(current)});
+    }else send("off",{velocity:release});
+    describe();
   }
   function silence(){
     if(held.size){held.clear();change();}
     midi?.reset();
+    send("silence");
+    lastFrame=0;
+    if(node)describe();
   }
+  function centre(){
+    roll.value="0";roll.dispatchEvent(new Event("input"));
+  }
+  get("live-reset").onclick=()=>{silence();centre();};
   function disconnect(){
+    forgetAudio();
     silence();send("end");
     midi?.dispose();midi=undefined;
-    air=1;breathPort=undefined;
+    air=undefined;connect.disabled=true;layout.hidden=audio.hidden=true;
+    for(const b of holes)b.disabled=true;
+    for(const b of shortcuts.values())b.disabled=true;
+    get("live-pitch").textContent="— Hz";
     if(node){
       node.port.onmessage=null;node.onprocessorerror=null;
       node.disconnect();node.port.close();node=undefined;
@@ -100,21 +232,12 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     dialog.dataset.status="error";
     reading.textContent="Audio paused";
   }
-  function hold(id:string,b?:HTMLButtonElement,velocity?:number,drive?:()=>number){
-    if(!active()||!node||(!drive&&held.get(id)?.key===b))return;
-    if(b){
-      const current=epoch;
-      if(context().state!=="running")void context().resume().catch(()=>{
-        if(current===epoch)problem("Audio is blocked. Allow sound and reopen the player.");
-      });
-    }
-    const before=selected();
+  function hold(id:string,b?:HTMLButtonElement){
+    if(!active()||!node||held.get(id)?.key===b)return;
+    if(b)resume();
     held.delete(id);
-    if(b)held.set(id,{key:b,velocity,effort:drive});
-    if(selected()?.key!==before?.key||selected()?.effort!==before?.effort){
-      change(velocity);
-      if(b&&drive&&before?.key===b)send("tongue");
-    }
+    if(b)held.set(id,{key:b,note:Number(b.dataset.index)});
+    change(!!b);
   }
   function keyAt(e:PointerEvent){
     const target=document.elementFromPoint(e.clientX,e.clientY);
@@ -136,16 +259,33 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>hold(String(e.pointerId));
   window.addEventListener("keydown",e=>{
     if(!active()||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey)return;
-    if((e.code==="ArrowUp"||e.code==="ArrowDown")&&e.target!==pressure){
+    if(e.code==="Enter"||e.code==="NumpadEnter"||e.code==="Space"){
+      const pad=(e.target as HTMLElement)?.closest<HTMLButtonElement>("#live-keys button");
+      if(pad||held.has(e.code)){
+        e.preventDefault();
+        if(pad&&!e.repeat)hold(e.code,pad);
+        return;
+      }
+    }
+    if(e.target!==pressure&&e.target!==roll&&(e.code==="ArrowLeft"||e.code==="ArrowRight"||e.code==="Home")){
+      e.preventDefault();
+      if(e.code==="Home")centre();
+      else {roll.stepUp(e.code==="ArrowRight"?5:-5);roll.dispatchEvent(new Event("input"));}
+      return;
+    }
+    if((e.code==="ArrowUp"||e.code==="ArrowDown")&&e.target!==pressure&&e.target!==roll){
       e.preventDefault();
       pressure.stepUp(e.code==="ArrowUp"?2:-2);
       pressure.dispatchEvent(new Event("input"));
       return;
     }
     const b=shortcuts.get(e.code);
-    if(e.code==="KeyI"){
+    if(e.code==="KeyI"||e.code==="KeyL"||e.code==="KeyP"){
       e.preventDefault();
-      if(!e.repeat)send("inhale");
+      if(!e.repeat){
+        if(e.code==="KeyI")inhale();
+        else send(e.code==="KeyL"?"tap":"roll");
+      }
       return;
     }
     const space=e.code==="Space"&&(held.size>0||!(e.target as HTMLElement)?.matches("button:focus-visible"));
@@ -153,30 +293,122 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     e.preventDefault();
     if(!e.repeat){
       if(b)hold(e.code,b);
-      else send(space?"tongue":"cut");
+      else if(space)tongue();
+      else send("cut");
     }
   });
-  window.addEventListener("keyup",e=>{if(held.has(e.code))hold(e.code)});
+  window.addEventListener("keyup",e=>{if(held.has(e.code)){e.preventDefault();hold(e.code);}});
   window.addEventListener("blur",silence);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)silence()});
   get("live-exit").onclick=close;
   dialog.oncancel=close;
   get("live-cut").onclick=()=>send("cut");
-  get("live-tongue").onclick=()=>send("tongue");
-  get("live-inhale").onclick=()=>send("inhale");
+  get("live-tap").onclick=()=>send("tap");
+  get("live-ornament").onclick=()=>send("roll");
+  get("live-tongue").onclick=tongue;
+  get("live-inhale").onclick=inhale;
   pressure.oninput=()=>{
     get("effort").textContent=pressure.value+"%";
     effort();
   };
+  roll.oninput=()=>{
+    get("roll-value").textContent=(roll.valueAsNumber>0?"+":"")+roll.value+"%";
+    effort();
+  };
+  roll.ondblclick=centre;
   const views=dialog.querySelectorAll<HTMLButtonElement>("[data-live-view]");
-  for(const b of views)b.onclick=()=>{
-    view=b.dataset.liveView as View;
-    for(const v of views)v.setAttribute("aria-pressed",String(v===b));
+  function showView(next:View){
+    view=next;
+    for(const v of views)v.setAttribute("aria-pressed",String(v.dataset.liveView===view));
+    holes.forEach((h,i)=>h.setAttribute("aria-pressed",String((view==="pad"||view==="joints")&&i+1===hole)));
+    lens.hidden=view!=="strokes";
+    reading.hidden=view==="strokes";
+    labels.hidden=view==="column"||view==="edge"||view==="strokes";
+    if(lens.hidden)follow.hidden=true;
     scene?.adjust(0);schedule();
+  }
+  for(const b of views)b.onclick=()=>showView(b.dataset.liveView as View);
+  labels.onclick=()=>{
+    labels.setAttribute("aria-pressed",String(labels.getAttribute("aria-pressed")!=="true"));
+    if(labels.getAttribute("aria-pressed")==="true")scene?.adjust(0);
+    schedule();
   };
   function loadProcessor(ctx:AudioContext){
     const url=URL.createObjectURL(new Blob([processor],{type:"text/javascript"}));
     return ctx.audioWorklet.addModule(url).finally(()=>URL.revokeObjectURL(url));
+  }
+  function setupMidi(ctx:AudioContext,eb:boolean,current:number){
+    const available=typeof navigator.requestMIDIAccess==="function";
+    const valid=()=>current===epoch&&active()&&!!node;
+    const white=()=>layout.getAttribute("aria-pressed")==="true";
+    const range=()=>{
+      get("live-range").textContent=!available?"":white()?"C3 or C5 · white keys":(eb?"E♭5–E♭7":"D5–D7")+" · also two octaves lower";
+    };
+    connect.hidden=get("live-expression").hidden=get("live-map").hidden=!available;
+    connect.disabled=false;connect.textContent="Connect MIDI";
+    layout.hidden=true;
+    layout.onclick=()=>{
+      midi?.reset();
+      layout.setAttribute("aria-pressed",String(!white()));
+      range();describe();
+    };
+    range();
+    if(!available){devices.textContent="Unavailable here. Use keys or touch.";return;}
+    devices.textContent="All inputs · all channels · MPE";
+    function start(){
+      if(!valid()||midi)return;
+      const attach=controller(held,eb,{
+        available:valid,white,
+        outside:(name,note)=>{
+          help.textContent=name+" · "+midiName(note)+(white()?" · Use a white key":" · Outside this scale.");
+        },
+        change:(pressed,release)=>{
+          const k=selected();
+          if(k&&!k.key)k.key=byName.get(fingering(k.note,eb,white())!)!;
+          change(pressed,release);
+        },
+        breath:value=>{air=value;describe();effort();},
+        cut:()=>send("cut")
+      });
+      connect.disabled=true;
+      midi=listenToMidi((id,name)=>{
+        const input=attach(id,name);
+        return {
+          accept(message,time){
+            if(!valid()||document.hidden)return;
+            if(ctx.state!=="running"&&message.kind==="noteon"){
+              help.textContent="Choose Enable sound, then play your note again.";
+              return;
+            }
+            midiTime=Number.isFinite(time)?time:undefined;
+            try{input.accept(message,time);}finally{midiTime=undefined;}
+          },
+          reset:input.reset
+        };
+      },(message,denied)=>{
+        if(!valid())return;
+        devices.textContent=message;
+        connect.disabled=false;
+        if(denied){
+          midi?.dispose();midi=undefined;
+          connect.textContent="Retry MIDI";layout.hidden=true;
+        }else {
+          connect.textContent="Disconnect";layout.hidden=false;
+        }
+      });
+    }
+    let manual=false;
+    connect.onclick=()=>{
+      if(!valid())return;
+      manual=true;
+      if(midi){
+        midi.dispose();midi=undefined;
+        devices.textContent="Disconnected";layout.hidden=true;
+        connect.textContent="Connect MIDI";describe();
+      }else {resume();start();}
+    };
+    // Permission can resolve after an explicit click, a close or a new visit.
+    void midiPermission().then(state=>{if(state==="granted"&&!manual)start();});
   }
   async function open(b:ReturnType<typeof book>,drawing:Promise<Scene|undefined>){
     if(active())return;
@@ -184,31 +416,17 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     get("live-card").textContent=(eb?"E♭":"D")+" · "+(b.source.wall.aurum?"14K gold":"Brass")+" · Near mic";
     reading.textContent="Preparing…";get("live-pitch").textContent="— Hz";
     help.textContent="Starting the 48 kHz air column…";
+    devices.textContent="Preparing…";
+    connect.disabled=true;layout.hidden=audio.hidden=true;
+    get("live-range").textContent="";
     dialog.dataset.status="loading";
+    strokes.reset();
+    lastFrame=0;
     shortcuts.clear();byName.clear();
     for(const [id] of rows)get(id).replaceChildren();
     get("live-scene").append(get("stage"),get("trace"));
     dialog.append(get("renderer"));
     show();
-    const range=eb?"E♭5–C7":"D5–B6";
-    get("live-range").textContent=range+" or two octaves lower, using the notes shown.";
-    midi=listenToMidi((id,name)=>controller(id,eb,{
-      press:(token,key,velocity,drive)=>{
-        const pad=byName.get(key);
-        if(!pad||!node||document.hidden)return;
-        help.textContent=name+" · "+pad.dataset.note;
-        hold(token,pad,velocity,drive);
-      },
-      release:(token,velocity)=>hold(token,undefined,velocity),
-      update:effort,
-      breath:value=>{
-        if(value===undefined&&id!==breathPort)return;
-        breathPort=value===undefined?undefined:id;
-        air=value??1;
-        effort();
-      },
-      cut:token=>{if(held.get(token)===selected()&&held.has(token))send("cut");}
-    }),message=>{get("live-midi").textContent=message});
     void drawing.then(s=>{
       if(current!==epoch)return;
       if(!s)get("renderer").textContent="3D unavailable · audio and measurements remain active";
@@ -216,11 +434,14 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     });
     try{
       const ctx=context();
+      if(navigator.userActivation?.isActive)resume();
       if(!ctx.audioWorklet||ctx.sampleRate!==48000)throw Error("A secure page with 48 kHz AudioWorklet support is required.");
       loaded??=loadProcessor(ctx).catch(e=>{loaded=undefined;throw e});
-      const [module]=await Promise.all([solver(b),loaded]);
+      const [module]=await Promise.all([solver(),loaded]);
       if(current!==epoch)return;
-      const voice=instrument(module,b.near,"breath");
+      const card=liveCard(b.near);
+      const voice=instrument(module,card,"breath");
+      keys=voice.keys;
       const idle=voice.step({mask:0,pa:0,tongue:0});
       rig=voice.body?.rig;
       packet=new Float32Array(1190+(rig?poseWidth:0));
@@ -243,18 +464,37 @@ export function playable(context:()=>AudioContext,restore:()=>void){
           const token="tap-"+e.timeStamp;
           hold(token,button);setTimeout(()=>hold(token),320);
         };
-        shortcuts.set("Key"+codes[j],button);get(id).append(button);
+        const code=codes[j]!;
+        shortcuts.set((/\d/.test(code)?"Digit":"Key")+code,button);get(id).append(button);
         byName.set(note,button);
       });
       node=new AudioWorkletNode(ctx,"whistle-player",{numberOfInputs:0,numberOfOutputs:1,
-        outputChannelCount:[1],processorOptions:{module,card:new TextEncoder().encode(b.near),
-          edge:voice.edge,turbulence:voice.turbulence,fullScale:fullScalePa,body:voice.body?.options}});
-      node.port.onmessage=e=>{packet=e.data;schedule()};
+        outputChannelCount:[1],processorOptions:{module,card:new TextEncoder().encode(card),
+          edge:voice.edge,turbulence:voice.turbulence,fullScale:fullScalePa,body:voice.body?.options,history:true}});
+      node.port.onmessage=e=>{
+        if(current!==epoch)return;
+        const message:Float32Array=e.data;
+        strokes.ingest(message);
+        packet=message;
+        schedule();
+      };
       node.onprocessorerror=()=>problem("The air column stopped. Close and reopen to restart.");
       node.connect(ctx.destination);
+      const state=()=>{
+        audio.hidden=ctx.state==="running";
+        if(!audio.hidden){
+          silence();reading.textContent="Audio paused";
+          get("live-pitch").textContent="— Hz";
+        }else schedule();
+      };
+      ctx.addEventListener("statechange",state);
+      forgetAudio=()=>ctx.removeEventListener("statechange",state);
+      state();setupMidi(ctx,eb,current);
+      for(const b of holes)b.disabled=!rig;
+      showView(view);
       pressure.dispatchEvent(new Event("input"));
       dialog.dataset.status="ready";
-      help.textContent="Hold a key or touch a note. Try A S D F G F D S.";
+      help.textContent=hint;
       schedule();
     }catch(e){
       if(epoch===current)problem(e instanceof Error?e.message:"Could not start live audio.");

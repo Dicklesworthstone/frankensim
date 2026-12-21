@@ -256,7 +256,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       relief.mesh.scale.set(1,height,height);
     }
     const frame=gesture&&player?player.framing(gesture):undefined;
-    const distance=(frame?Math.max(frame[1]/camera.aspect,frame[2]):Math.max(span/camera.aspect,edge?10:fit))/(2*Math.tan(Math.PI/15)*zoom);
+    // A portrait viewport used to fit the two palms but cut the beak
+    // off the left of the frame. Leave room for its perspective on the
+    // three views that show the entire grip.
+    const hands=gesture?.region==="joints"||gesture?.region==="balance"||gesture?.region==="grip";
+    const breadth=frame?Math.max(frame[1],hands?1.23*len:0):span;
+    const distance=Math.max(breadth/camera.aspect,frame?frame[2]:edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
     camera.position.z=distance*metresPerMm;
     const depth=gesture?.region==="player"?530:340;
     camera.near=Math.max(1,distance-depth)*metresPerMm;
@@ -275,6 +280,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     if(close)pivot.position.set(0,0,0);
     if(frame){
       group.position.copy(frame[0]).negate();
+      if(hands)group.position.x=-(start+len*(gesture?.region==="grip"?.62:.53));
       pivot.position.set(0,0,0);
       // Rotate the tilted instrument into playing posture before turning
       // the thorax towards the viewer.
@@ -302,7 +308,6 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
       mouthpiece.visible=frustum.setFromProjectionMatrix(clip).intersectsObject(mouthpiece);
     }
-    overlay(w,h);
   }
   function fallback(reason:string) {
     const next=document.createElement("canvas");
@@ -379,8 +384,13 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     }
     screen.globalCompositeOperation="copy";
     screen.drawImage(i<0?target:sum,0,0);
+    // Publish the labels with the completed pose. A finger change can
+    // otherwise leave joints labelled on empty space during a GPU draw.
+    camera.updateProjectionMatrix();
+    overlay(width,height);
     canvas.dataset.camera=view;
     canvas.dataset.region=gesture?.region??"";
+    canvas.dataset.hole=gesture?String(gesture.hole):"";
     canvas.dataset.coverage=String(i<0?1:stillSamples);
     canvas.style.visibility="";
   }
@@ -516,7 +526,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const still=same&&(body?!moved&&body.region!=="mouth":view==="whistle"||view==="radiation"||
       (view==="holes"&&row.subarray(152,158).every((v,i)=>v===snapshot![152+i])));
     snapshot=row;
-    if(still&&width&&height){overlay(width,height);return;}
+    if(still&&width&&height){
+      if(canvas.style.visibility!=="hidden")overlay(width,height);
+      return;
+    }
     relief.update(next==="column"?history:undefined);
     display(body?(body.region==="mouth"||body.region==="player"?"edge":"whistle"):view,row,solid.scale.x,showWidth);
     request();

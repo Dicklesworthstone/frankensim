@@ -28,6 +28,10 @@ type Hooks = {
   omniAccessories?: boolean
   expressionAsBreath?: boolean
   breathChanged?: (key: Held) => void
+  // For one breath strip shared by typing, touch and MIDI. Restore the
+  // previous strip on unplug, including when no MIDI note is down.
+  lastBreath?: (value?: number) => void
+  cancelZone?: boolean
 }
 
 /** One column of air. MIDI, pointers and typing share the same ordered keys.
@@ -35,6 +39,7 @@ type Hooks = {
 export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
   const inputs = new Set<Input>()
   const keys = new Map<string, Strike>()
+  const strips = new Map<Channel, number>()
   function controls({port, channel}: Strike) {
     const manager = port.gestures.manager(channel)
     const group: Channel[] = []
@@ -52,6 +57,11 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
     return group
   }
   function airChanged(channel: Channel) {
+    if (hooks.lastBreath) {
+      const removed = strips.delete(channel)
+      if (channel.breath !== undefined) strips.set(channel, channel.breath)
+      if (removed || channel.breath !== undefined) hooks.lastBreath(Array.from(strips.values()).at(-1))
+    }
     if (!hooks.breathChanged) return
     for (const [id, key] of keys) {
       const note = held.get(id)
@@ -148,7 +158,17 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
           const c = channels[ch]
           if (!c) return
           if (message.controller === 68) c.legato = message.value >= 64
-          if (message.controller === 120 || message.controller === 123) cancel = prefix + ch + '/'
+          if (message.controller === 120 || message.controller === 123) {
+            cancel = prefix + ch + '/'
+            // A manager's panic can also end the whole zone. Drop its
+            // members together before deciding which earlier key resumes.
+            if (hooks.cancelZone) for (const [token, key] of keys) {
+              if (key.port === port && gestures.manager(key.channel) === ch) {
+                keys.delete(token)
+                held.delete(token)
+              }
+            }
+          }
           if (message.controller === 121) {
             for (const k of keys.values()) {
               k.caught.delete(c)
@@ -168,6 +188,11 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
         inputs.delete(port)
         for (const k of keys.values()) for (const c of channels) k.caught.delete(c)
         for (const c of channels) Object.assign(c,rest())
+        if (hooks.lastBreath) {
+          let removed = false
+          for (const c of channels) if (strips.delete(c)) removed = true
+          if (removed) hooks.lastBreath(Array.from(strips.values()).at(-1))
+        }
         port.keyboard = false
         gestures.reset()
         settle(before,false,prefix)

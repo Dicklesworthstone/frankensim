@@ -8,7 +8,8 @@ import {instrument,fullScalePa,columns} from "../src/tin-whistle/take.ts";
 import {pitch} from "../src/tin-whistle/observatory.ts";
 import {assembly,inventory,loadWall} from "../tools/whistle-wall.mjs";
 import {deviceBytes} from "../tools/whistle-microscope.mjs";
-import {controller,fingering} from "../src/tin-whistle/controller.ts";
+import {controller,fingering,gesture} from "../src/tin-whistle/controller.ts";
+import {liveGrip,liveCard} from "../src/tin-whistle/liveFingers.ts";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {anatomy} from "../src/windAnatomy.ts";
 import {Vector3} from "three";
@@ -19,6 +20,7 @@ const source=read("../src/tin-whistle/playable.worklet.js").toString();
 const raw=read("../src/tin-whistle/aeroacoustic.wasm");
 const legacy=new WebAssembly.Module(raw);
 const physical=new WebAssembly.Module(deviceBytes(raw,read("../src/windContact.wasm")));
+const live=new WebAssembly.Module(read("../src/coveredDuct.wasm"));
 const template=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
 const tones=["D5","E5","F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6"];
 const steps=[0,2,4,5,7,9,11,12,14,16,17,19,21];
@@ -56,11 +58,12 @@ test("G5 · inspect a running supply from a checkpoint without changing the pres
   assert.ok(peak>0);
 });
 
-function player(body,gold,module=physical){
+function player(body,gold,module=physical,history=false){
   const text=specimen(template,body==="clare"?1:ratio,true);
   const {geometry}=instrument(module,text,"breath");
   const wall=assembly(geometry,inventory(text,geometry),gold);
-  const near=observe(loadWall(text,wall.area,body==="cool",wall),centre);
+  const card=observe(loadWall(text,wall.area,body==="cool",wall),centre);
+  const near=module===live?liveCard(card):card;
   const {keys,edge,turbulence,body:boundary}=instrument(module,near,"breath");
   const packets=[];
   // Supply the host interface only. Use the production device and processor.
@@ -68,7 +71,7 @@ function player(body,gold,module=physical){
   runInNewContext(source,{
     sampleRate:48000,
     AudioWorkletProcessor:class {
-      port={postMessage:packet=>packets.push(packet.slice())};
+      port={postMessage:packet=>packets.push(new Float32Array(packet))};
     },
     registerProcessor:(name,processor)=>{
       assert.equal(name,"whistle-player");
@@ -76,18 +79,145 @@ function player(body,gold,module=physical){
     }
   });
   const p=new Player({processorOptions:{module,card:new TextEncoder().encode(near),
-    edge,turbulence,fullScale:fullScalePa,body:boundary?.options}});
-  const send=(type,name,extra)=>p.port.onmessage({data:{type,index:keys.findIndex(k=>k.name===name),...extra}});
-  function run(blocks){
+    edge,turbulence,fullScale:fullScalePa,body:boundary?.options,history}});
+  const send=(type,name,extra)=>{
+    const index=keys.findIndex(k=>k.name===name);
+    const grip=module===live&&index>=0?liveGrip(keys,index,extra?.roll??0,extra?.value??1):{};
+    p.port.onmessage({data:{type,index,...extra,...grip}});
+  };
+  function run(blocks,sizes=[128]){
     const pcm=new Float32Array(128*blocks);
-    for(let i=0;i<blocks;i++){
-      const block=pcm.subarray(i*128,(i+1)*128);
+    for(let i=0,at=0;at<pcm.length;i++){
+      const block=pcm.subarray(at,at+sizes[i%sizes.length]);
       assert.equal(p.process([],[[block]]),true);
+      at+=block.length;
     }
     return pcm;
   }
   return {packets,send,run,geometry,rig:boundary?.rig};
 }
+
+test("G5 · off-grid tongue and pad strokes survive split callbacks in the sound and 6 kHz history",()=>{
+  function play(sizes){
+    const {send,run,packets}=player("concert",false,live,true);
+    send("on","G5",{frame:177});
+    send("roll",undefined,{frame:7219});
+    send("tongue",undefined,{frame:4099});
+    send("off",undefined,{frame:14603});
+    const pcm=run(152,sizes);
+    // The first quantum was idle. The history samples the first frame
+    // of each group of eight and records the corresponding peak in Pa.
+    assert.equal(packets[0][1335],16);
+    const history=packets.flatMap(p=>Array.from({length:p[1334]},(_,i)=>p.subarray(1336+i*11,1347+i*11)));
+    const after=(frame,n)=>history.slice(Math.ceil((frame-128)/8),Math.ceil((frame-128)/8)+n);
+    assert.ok(after(4099,220).some(row=>row[9]>0));
+    assert.ok(after(7219,190).some(row=>row[4]>.5));
+    assert.ok(after(7219+36*128,190).some(row=>row[5]<.5));
+    history.forEach((row,j)=>{
+      const i=8*(j%128),packet=packets[Math.floor(j/128)];
+      assert.equal(row[8],Math.max(...packet.subarray(i,i+8).map(Math.abs)));
+    });
+    return {pcm,packets};
+  }
+  assert.deepEqual(play([83,0,1,7,145,128,261]),play([128]));
+});
+
+test("G3 · continuous chromatic run, wide slurs and fractional cover at the player and bore",()=>{
+  const {send,run,packets}=player("clare",false,live);
+  for(const i of [...Array.from({length:25},(_,i)=>i),14,0,5,22,12,23,2]){
+    const name=fingering(74+i,false);
+    send("on",name);
+    const pcm=run(80),hz=pitch(pcm,8000);
+    assert.ok(Math.abs(hz/(440*2**((5+i)/12))-1)<.03,[name,hz].join(" "));
+    const p=packets.at(-1),opening=[...p.slice(1190+138)];
+    assert.deepEqual(opening,[...p.slice(1024+152,1024+158)]);
+    if(name==="E♭5")assert.ok(opening[0]>.05&&opening[0]<.4);
+  }
+});
+
+test("G3 · soft MIDI attacks keep the fork and top D speaking, firm attacks change the air and sound",()=>{
+  for(const i of [0,10,16,24]){
+    const name=fingering(74+i,false);
+    const [soft,firm]=[1/127,1].map(velocity=>{
+      const {send,run,packets}=player("clare",false,live);
+      const {effort}=gesture({velocity,soft:0,expression:1,bend:0,timbre:0,pressure:0},name);
+      send("on",name,{velocity,value:effort});
+      const pcm=run(90);
+      for(const ms of [96,165,211]){
+        const hz=pitch(pcm,ms*48);
+        assert.ok(Math.abs(hz/(440*2**((5+i)/12))-1)<.03,[name,velocity,ms,hz].join(" "));
+      }
+      const power=pcm.subarray(4800,10080).reduce((sum,x)=>sum+x*x,0);
+      return {power,inlet:packets.at(-1)[1024]};
+    });
+    assert.ok(firm.inlet>soft.inlet&&firm.power>soft.power,name);
+  }
+});
+
+test("G3 · soft slurs change register without closing the tongue",()=>{
+  for(const [body,from,to,attack] of [
+    ["concert",4,21,"link"],["concert",2,14,undefined],
+    ["clare",9,20,undefined],["clare",11,20,"link"],["cool",1,12,"link"],
+    ["cool",19,8,"link"]
+  ]){
+    const {send,run,packets}=player(body,false,live,true);
+    const play=i=>{
+      const name=fingering(74+i,false),velocity=1/127;
+      const {effort}=gesture({velocity,soft:0,expression:1,bend:0,timbre:0,pressure:0},name);
+      send("on",name,{velocity,value:effort,attack});
+    };
+    play(from);
+    run(76);
+    packets.length=0;
+    play(to);
+    const pcm=run(72),target=440*2**((5+to)/12)/(body==="clare"?1:ratio);
+    for(const ms of [65,96,165]){
+      const hz=pitch(pcm,ms*48);
+      // Allow the pitch shift of the unheated bore on a shaded descent.
+      const bound=body==="cool"&&to===8?.05:.04;
+      assert.ok(Math.abs(hz/target-1)<bound,[from,to,ms,hz].join(" "));
+    }
+    assert.ok(packets.length>0);
+    for(const p of packets){
+      for(let row=0;row<p[1334];row++)assert.equal(p[1336+11*row+9],0);
+    }
+  }
+});
+
+test("G3 · shading a vented D closes the index, a cut on a fork lifts the ring",()=>{
+  const {send,run,packets}=player("clare",false,live);
+  const apertures=()=>packets.at(-1).slice(1190+138);
+  send("on","D6");run(80);
+  assert.deepEqual([...apertures()],[0,0,0,0,0,1]);
+  send("breath","D6",{roll:.5});
+  const hz=pitch(run(80),8000);
+  assert.ok(hz>1210&&hz<1310);
+  assert.ok(apertures()[0]>0&&apertures()[0]<1&&apertures()[5]===0);
+  for(const name of ["C6","D7"]){
+    send("on",name);run(80);
+    assert.equal(apertures()[3],0);
+    send("cut");run(8);
+    assert.ok(apertures()[3]>0);
+    run(64);assert.equal(apertures()[3],0);
+  }
+});
+
+test("G3 · a breath strip can refill the player and reattack high C without releasing the key",()=>{
+  const {send,run,packets}=player("clare",false,live);
+  const pose=()=>packets.at(-1).slice(1190);
+  const air=()=>pose()[128]+pose()[129];
+  send("on","C7");run(112);
+  send("breath","C7",{value:0});run(16);
+  assert.equal(pose()[96],0);
+  const before=air();
+  run(80);
+  assert.ok(air()>before&&pose()[96]>0&&pose()[134]===0);
+  assert.ok(pose()[143]>0&&pose()[143]<1);
+  send("breath","C7",{value:1});
+  const hz=pitch(run(96),9000);
+  assert.ok(hz>2000&&hz<2160);
+  assert.equal(pose()[96],0);
+});
 
 for(const module of [physical,legacy])test((module===physical?"Contact":"Fixed")+" · all 78 detached attacks speak in register at default effort",()=>{
   for(const body of ["clare","concert","cool"])for(const gold of [false,true]){
@@ -188,17 +318,35 @@ test("G1 · each lung encloses the solver volume plus its residual share through
 test("G3 · MIDI maps both keyboards and zones to effort, pads and release on a single air column",()=>{
   for(const eb of [false,true])for(const octave of [0,-24])
     assert.deepEqual(steps.map(s=>fingering(74+s+octave+Number(eb),eb)),tones);
-  const {send,run,packets}=player("clare",false);
+  const {send,run,packets}=player("clare",false,live);
   const pose=()=>packets.at(-1).subarray(1190);
-  let current,air=1;
-  const midi=controller("test",false,{
-    press(id,note,velocity,effort){current=effort;send("on",note,{velocity});},
-    release(id,velocity){current=undefined;send("off",undefined,{velocity});},
-    update(){if(current)send("breath",undefined,{value:air*current()});},
-    breath(value){air=value??1;},cut(){send("cut");}
-  });
+  const held=new Map();
+  let sounding,air=1,white=true;
+  const current=()=>sounding&&gesture(sounding.read(),fingering(sounding.note,false,white)).effort;
+  function update(){
+    if(!sounding)return;
+    const name=fingering(sounding.note,false,white);
+    const {roll,effort}=gesture(sounding.read(),name);
+    send("breath",name,{roll,value:air*effort});
+  }
+  const midi=controller(held,false,{
+    white:()=>white,available:()=>true,outside(){},
+    change(pressed,release){
+      const key=Array.from(held.values()).at(-1);
+      if(sounding===key)return update();
+      sounding=key;
+      if(!key)return send("off",undefined,{velocity:release});
+      const name=fingering(key.note,false,white);
+      const x=key.read(),{roll,effort}=gesture(x,name);
+      send("on",name,{
+        velocity:x.velocity,attack:!pressed||x.legato?"link":"auto",roll,value:air*effort});
+    },
+    breath(value){air=value??1;update();},cut(){send("cut");}
+  })("test","Keys");
   const feed=(...bytes)=>bytes.forEach(b=>midi.accept(decodeMidiExpression(b),0));
-  feed([0x91,75,100]);assert.equal(current,undefined);
+  feed([0x91,75,100],[0x81,75,0]);assert.equal(current(),undefined);
+  white=false;
+  assert.equal(fingering(75,false),"E♭5");
   feed([0x91,79,64]);run(80);
   const original=current();
   assert.deepEqual([...pose().slice(138)],[1,1,1,0,0,0]);
@@ -211,12 +359,12 @@ test("G3 · MIDI maps both keyboards and zones to effort, pads and release on a 
   feed([0xb0,64,127],[0x81,79,96],[0xb0,2,68],[0xb0,34,82]);run(64);
   assert.equal(air,(68*128+82)/16383);
   assert.ok(pose()[134]>40&&pose()[134]<pressure*.7);
-  feed([0xb0,64,0]);run(144);assert.equal(current,undefined);
+  feed([0xb0,64,0]);run(144);assert.equal(current(),undefined);
   assert.ok(pose()[134]<1);
   feed([0xbf,101,0],[0xbf,100,6],[0xbf,6,7],[0x9e,50,120],[0xbf,66,127],[0x9e,50,0]);
-  assert.ok(current);
-  feed([0xbf,121,0]);assert.equal(current,undefined);
+  assert.ok(current());
+  feed([0xbf,121,0]);assert.equal(current(),undefined);
   feed([0x90,50,120],[0xb0,64,127],[0x90,50,0],[0xb0,123,0]);
-  assert.equal(current,undefined);
-  feed([0x91,50,64]);midi.reset();assert.equal(current,undefined);
+  assert.equal(current(),undefined);
+  feed([0x91,50,64]);midi.reset();assert.equal(current(),undefined);
 });

@@ -1,0 +1,63 @@
+{
+  "instrument": "Six-hole cylindrical whistle, D fingerings",
+  "calibration": "UNCALIBRATED. Additional half-hole extensor commands fitted by ear and a held-note sweep in the simulated warm D grip. No measured player data.",
+  "source": "Woodwind Fingering Guide, first and second octaves. Half holes correspond to the partially lifted finger. D7 uses a cross-fingering selected by trial on this body.",
+  "dimensions": "Equivalent disk at the 7.6 mm fingertip offset, over the 2 mm contact width in Linkage::rim. Both are assumptions.",
+  "coverRadiusMm": 7.6,
+  "rimWidthMm": 2,
+  "fork": {
+    "calibration": "UNCALIBRATED. Extra breath support for a soft entry on the cross-fingered C with moving fingertips. Chosen by trial on the warm and cool models.",
+    "mask": 39,
+    "effortPa": 205
+  },
+  "roll": {
+    "calibration": "UNCALIBRATED. Extensor fractions chosen from a simulated sweep of the fingertip over the rim. Take up free travel early, then shade gradually. On the vented D, cover the register vent as the breath changes to the closed D effort before lifting the foot finger. There is no upward roll past the highest D.",
+    "takeUp": 0.2,
+    "liftToRim": 0.31,
+    "liftLimit": 0.44,
+    "landAtRim": 0.54,
+    "landLimit": 0.34,
+    "halfRange": 0.09,
+    "vented": "D6",
+    "closed": "D6c",
+    "highest": "D7"
+  },
+  "convention": "Masks run from the foot (bit 0) to the head (bit 5). The next closed digit takes the fractional extensor command. Efforts in Pa interpolate adjacent player presets, with the upper C sharp effort from the jig. On the low half-holed B flat, the 4 Pa of extra support and slightly higher lift are fitted to keep the mode clear after a downward slur in cold air.",
+  "additional": [
+    {"name":"E♭5","register":1,"mask":0, "effortPa":98,  "stroke":0.357},
+    {"name":"F5", "register":1,"mask":1, "effortPa":111, "stroke":0.362},
+    {"name":"A♭5","register":1,"mask":7, "effortPa":141, "stroke":0.395},
+    {"name":"B♭5","register":1,"mask":15,"effortPa":165, "stroke":0.384},
+    {"name":"E♭6","register":2,"mask":0, "effortPa":490, "stroke":0.352},
+    {"name":"F6", "register":2,"mask":1, "effortPa":610, "stroke":0.348},
+    {"name":"A♭6","register":2,"mask":7, "effortPa":920, "stroke":0.379},
+    {"name":"B♭6","register":2,"mask":15,"effortPa":1140,"stroke":0.375},
+    {"name":"C7", "register":2,"mask":31,"effortPa":1315,"stroke":0.393},
+    {"name":"C♯7","register":2,"mask":63,"effortPa":1370},
+    {"name":"D7", "register":3,"mask":39,"effortPa":1370}
+  ],
+  "midi": {
+    "calibration": "UNCALIBRATED. Physical playing gestures only.",
+    "notes": "D5–D7 on D, E flat 5–7 on the shorter tube. Fold lower keys up two octaves, then wrap by octave. White keys select the major scale from C3 or C5.",
+    "velocity": {
+      "calibration": "UNCALIBRATED. Attack time constant from 4 to 2 control blocks. Effort fractions at the extremes of key velocity, with nominal effort halfway. The listed grips need extra support to keep the mode sounding during gentle attacks in the simulated sweep.",
+      "gentle": 0.85,
+      "firm": 1.15,
+      "supported": 0.94,
+      "grips": ["B♭5","B5","C6","C♯6","C7","C♯7","D7"]
+    },
+    "release": "Relaxation from 5 to 1 blocks. A zero-velocity press releases.",
+    "pressure": "Up to 9% extra effort per channel. Key pressure overrides member pressure.",
+    "bend": "RPN 0 sensitivity. A two-semitone wheel excursion gives tanh(1) of the roll gesture and the same fraction of a 9% effort change.",
+    "cc1": "Lift the next covered finger or strike an open one on crossing halfway.",
+    "cc2": "Scale the breath between zero and full support. The last breath strip across inputs leads.",
+    "cc11": "Expression eases pressure by up to 20% and tapers to silence below one eighth.",
+    "cc64": "Sustain above half travel, otherwise slow the release in proportion to pedal depth.",
+    "cc66": "Catch physically depressed keys on pedal down.",
+    "cc67": "Reduce effort up to 12%.",
+    "cc68": "Legato at or above 64. Join repeated keys without a new tongue stroke while air is flowing.",
+    "cc74": "Roll the fingertip from a lower to a higher opening about the resting position.",
+    "mpe": "Combine the member and zone manager. Use RPN 6 to set zones. Pitch ranges default to 2 and 48 semitones for manager and members.",
+    "reset": "CC120 and CC123 release the channel and its members. CC121 resets controls while keeping pressed keys."
+  }
+}

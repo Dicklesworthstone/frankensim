@@ -1,5 +1,6 @@
 // node tests/whistle-playable.mjs <built site directory or https://.../> chromium|webkit <screenshot prefix>
 import assert from "node:assert/strict";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
 import {createReadStream,existsSync} from "node:fs";
@@ -24,6 +25,7 @@ try{
   browser=await pw[engine].launch({headless:true,...phone?{}:{channel:"chromium",args:["--mute-audio","--enable-unsafe-webgpu","--use-angle=metal"]}});
   const page=await browser.newPage({hasTouch:true,viewport:phone?{width:390,height:844}:{width:1360,height:960},
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  await page.addInitScript(silenceSpeakers);
   const errors=[],assets=[];
   page.on("pageerror",e=>{errors.push(e.message);console.error(e.message)});
   page.on("request",r=>{if(r.url().includes("/air/"))assets.push(r.url())});
@@ -32,8 +34,16 @@ try{
   if(!phone)await page.addInitScript(()=>{
     const bus=new EventTarget();
     bus.inputs=new Map();
+    window.requests=0;
+    window.permission="prompt";
+    const query=navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query=descriptor=>descriptor.name==="midi"?
+      Promise.resolve({state:window.permission}):query(descriptor);
     navigator.requestMIDIAccess=async ({sysex})=>{
       if(sysex!==false)throw Error("Unexpected exclusive access");
+      window.requests++;
+      if(window.permission==="denied")throw new DOMException("denied","NotAllowedError");
+      window.permission="granted";
       return bus;
     };
     window.plug=(id,connected=true)=>{
@@ -57,19 +67,31 @@ try{
     AudioNode.prototype.connect=function(dest,...args){
       if(dest===this.context.destination){
         if(this instanceof AudioBufferSourceNode)window.buffers++;
-        const mute=this.context.createGain();mute.gain.value=0;
-        connect.call(mute,dest);
         if(this instanceof AudioWorkletNode){
           const a=window.meter=this.context.createAnalyser();
           window.level=0;
+          window.track=()=>window.strokes={frames:0,slot:Infinity,load:0,lift:0,land:1,intake:0};
+          window.track();
           this.port.addEventListener("message",({data})=>{
-            window.pose=data.subarray(1190);
+            window.pose=data.subarray(1190,1334);
+            const track=window.strokes;
+            if(data.length!==2744)throw Error("Missing live articulation");
+            for(let i=0;i<data[1334];i++){
+              const j=1336+i*11;
+              track.frames++;
+              track.slot=Math.min(track.slot,data[j+1]);
+              track.lift=Math.max(track.lift,data[j+4]);
+              if(track.lift>.8)track.land=Math.min(track.land,data[j+5]);
+              track.load=Math.max(track.load,data[j+9]);
+              if(data[j+10]>track.intake){
+                track.intake=data[j+10];track.inlet=data[j];
+              }
+            }
             for(let i=0;i<1024;i++)window.level=Math.max(window.level,Math.abs(data[i]));
           });
-          connect.call(a,mute);
+          connect.call(a,dest);
           return connect.call(this,a);
         }
-        return connect.call(this,mute);
       }
       return connect.call(this,dest,...args);
     };
@@ -94,8 +116,15 @@ try{
   };
   const off=()=>page.waitForFunction(()=>!document.querySelector("#live-keys [aria-pressed=true]")&&window.amplitude()<.0001);
   await ready();
+  assert.equal(await page.evaluate(()=>window.speakersSilenced),true);
   await page.waitForSelector("#live-scene #stage canvas[data-camera=holes]");
   assert.equal(await page.evaluate(()=>document.querySelector("#live").scrollWidth>document.querySelector("#live").clientWidth+1),false);
+  // Start with room for a breath. A long performance can trigger an
+  // automatic refill, after which the player refuses another full draw.
+  await page.click("#live-inhale");
+  await page.waitForFunction(()=>window.strokes.intake>1000);
+  assert.equal(await page.evaluate(()=>window.strokes.inlet),0);
+  await page.waitForFunction(()=>window.pose[96]===0);
   await page.keyboard.down("a");await check("D5",550,630);
   await page.keyboard.down("f");await check("G5",730,830);
   await page.keyboard.press("ArrowUp");
@@ -104,31 +133,182 @@ try{
   assert.equal(await page.inputValue("#live-pressure"),"100");
   await page.keyboard.press("c");await page.keyboard.press("Space");
   await page.screenshot({path:prefix+"-held.png"});
+  // The six selectors run from the head to the foot. G vents the
+  // lower hand while leaving the upper pads on their rims.
+  const fingers=page.locator("#live-holes button");
+  assert.equal(await fingers.count(),6);
+  await fingers.nth(0).click();
+  await page.waitForSelector('#live-scene canvas[data-region="pad"][data-hole="1"]');
+  await page.waitForFunction(()=>window.pose[11]>0&&document.querySelector("#live-reading").textContent.includes("Left index"));
+  await check("G5",730,830);
+  await fingers.nth(5).click();
+  await page.waitForFunction(()=>window.pose[59]===0&&document.querySelector("#live-reading").textContent.includes("Right ring"));
+  const pad=page.locator('#live-scene canvas[data-region="pad"][data-hole="6"]');
+  await pad.waitFor({state:"visible"});
+  assert.ok(await pad.evaluate(c=>{
+    const rgba=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+    let pixels=0;
+    for(let i=3;i<rgba.length;i+=4)if(rgba[i]>200)pixels++;
+    return pixels>c.width*c.height*.05;
+  }),"Right ring pad view must have a visible surface beneath the labels");
+  await page.screenshot({path:prefix+"-pad.png"});
+  await page.click("#live-labels");
+  assert.equal(await page.getAttribute("#live-labels","aria-pressed"),"false");
+  await page.click("#live-labels");
+  await page.locator("[data-live-view=balance]").click();
+  await page.waitForSelector('#live-scene canvas[data-region="balance"]');
+  await check("G5",730,830);
   await page.keyboard.up("f");await check("D5",550,630);
   await page.keyboard.up("a");await off();
-  for(const view of ["joints","mouth","chest"]){
+  await page.keyboard.down("z");await check("E♭5",600,646);
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.inputValue("#live-roll"),"-5");
+  await page.keyboard.press("Home");
+  assert.equal(await page.inputValue("#live-roll"),"0");
+  await page.screenshot({path:prefix+"-shade.png"});
+  await page.keyboard.up("z");await off();
+  await page.keyboard.down("5");await check("A♭6",1590,1735);
+  await page.keyboard.up("5");await off();
+  await page.keyboard.down("o");await check("D7",2240,2460);
+  await page.keyboard.up("o");await off();
+  // Read contacts in the actual processor, including between paints.
+  await page.click("[data-live-view=strokes]");
+  const lens=page.locator("#live-strokes");
+  await lens.waitFor({state:"visible"});
+  await page.keyboard.down("f");await check("G5",730,830);
+  await page.evaluate(()=>window.track());
+  await page.keyboard.press("p");
+  await page.waitForFunction(()=>window.strokes.lift>.8&&window.strokes.land<.2);
+  await page.waitForFunction(()=>window.pose[140]>.95&&window.pose[141]<.05);
+  for(const mode of ["soft","tongue","link"]){
+    await page.click("[data-attack="+mode+"]");
+    await page.evaluate(()=>window.track());
+    await page.keyboard.down("g");await check("A5",820,935);
+    await page.waitForFunction(()=>window.strokes.frames>=768);
+    const {slot,load}=await page.evaluate(()=>window.strokes);
+    if(mode==="link")assert.ok(slot>109&&load===0);
+    if(mode==="soft")assert.ok(slot>0&&slot<10&&load===0);
+    if(mode==="tongue")assert.ok(slot===0&&load>0);
+    await page.keyboard.up("g");await check("G5",730,830);
+  }
+  await page.click("[data-attack=auto]");
+  await page.keyboard.press("p");
+  await page.waitForFunction(()=>window.strokes.land<.2);
+  await lens.click();
+  const cursor=async()=>Number(await lens.getAttribute("aria-valuenow"));
+  const at=await cursor();
+  assert.ok(at>0&&at<11999);
+  await lens.press("ArrowLeft");assert.equal(await cursor(),at-1);
+  await lens.press("Shift+ArrowRight");assert.equal(await cursor(),at+59);
+  await page.keyboard.up("f");await off();
+  assert.equal(await cursor(),at+59);
+  await page.screenshot({path:prefix+"-strokes.png"});
+  await page.click("#live-follow");assert.equal(await cursor(),11999);
+  console.log("PASS tap after cut, light and firm tongue, slur, pin, step and resume");
+  for(const view of ["player","joints","seal","mouth","chest"]){
     await page.locator("[data-live-view="+view+"]").click();
     await page.waitForSelector('#live-scene canvas[data-region="'+view+'"]');
+    if(view==="joints"||view==="mouth")await page.screenshot({path:prefix+"-"+view+".png"});
   }
-  await page.click("#live-inhale");
-  await page.waitForFunction(()=>window.pose?.[96]>0);
-  assert.equal(await page.evaluate(()=>window.pose[134]),0);
   if(phone)assert.match(await page.textContent("#live-midi"),/Unavailable/);
   else {
-    await page.evaluate(()=>window.plug("Pads"));
+    assert.equal(await page.evaluate(()=>window.requests),0);
+    await page.evaluate(()=>window.permission="denied");
+    await page.click("#live-connect");
+    await page.waitForFunction(()=>document.querySelector("#live-midi").textContent.includes("denied"));
+    await page.keyboard.down("f");await check("G5",730,830);
+    await page.keyboard.up("f");await off();
+    await page.evaluate(()=>{window.permission="prompt";window.plug("Pads");});
+    await page.click("#live-connect");
     await page.waitForFunction(()=>document.querySelector("#live-midi").textContent==="Keys · Pads");
+    assert.equal(await page.evaluate(()=>window.requests),2);
+    await page.evaluate(()=>window.sendBytes("Keys",[0x91,79,64]));
+    await check("G5",730,830);
+    for(const value of [127,0]){
+      await page.evaluate(v=>{
+        window.track();
+        window.sendBytes("Keys",[0xb1,68,v],[0x91,79,64]);
+      },value);
+      await page.waitForFunction(()=>window.strokes.frames>=1024);
+      const {slot,load}=await page.evaluate(()=>window.strokes);
+      if(value)assert.ok(slot>109&&load===0,"CC68 keeps the tongue clear");
+      else assert.ok(slot===0&&load>0,"repeated MIDI attack seals");
+    }
+    await page.evaluate(()=>window.sendBytes("Keys",[0x81,79,0]));await off();
+    await page.evaluate(()=>window.sendBytes("Keys",[0x91,75,64]));
+    await check("E♭5",600,646);
+    assert.match(await page.textContent("#live-help"),/Ch 2 · E♭5 → E♭5/);
+    await page.waitForFunction(()=>window.pose[138]>.05&&window.pose[138]<.6);
+    const half=await page.evaluate(()=>window.pose[138]);
+    await page.evaluate(()=>window.sendBytes("Keys",[0xe1,127,127]));
+    await page.waitForFunction(h=>window.pose[138]>h+.05,half);
+    await page.evaluate(()=>window.sendBytes("Keys",[0xe1,0,64],[0xb1,74,0]));
+    await page.waitForFunction(h=>window.pose[138]<h-.04,half);
+    await page.evaluate(()=>window.sendBytes("Keys",[0xb1,74,64],[0xb1,11,0]));
+    await page.waitForFunction(()=>window.pose[134]<1&&window.amplitude()<.0001);
+    await page.evaluate(()=>window.sendBytes("Keys",[0xb1,11,127]));
+    await check("E♭5",600,646);
+    await page.evaluate(()=>window.sendBytes("Keys",[0x81,75,64]));await off();
+    await page.evaluate(()=>window.meter.context.suspend());
+    await page.waitForSelector("#live-audio:visible");
+    await page.evaluate(()=>window.sendBytes("Keys",[0x91,79,64]));
+    assert.match(await page.textContent("#live-help"),/Enable sound/);
+    await page.click("#live-audio");
+    await page.waitForSelector("#live-audio",{state:"hidden"});
+    await off();
     await page.evaluate(()=>window.sendBytes("Keys",[0x91,79,65],[0xb0,64,127],[0x81,79,82]));
     await check("G5",730,830);
+    assert.match(await page.textContent("#live-help"),/Keys · Ch 2 · G5/);
     await page.evaluate(()=>window.sendBytes("Pads",[0x9f,57,66]));
     await check("A5",820,935);
     await page.evaluate(()=>window.plug("Pads",false));
     await check("G5",730,830);
     await page.evaluate(()=>window.sendBytes("Keys",[0xb0,64,0]));
     await off();
+    // Independently plugged pedals and a breath controller. Removing the
+    // pedal must uncover a held key and removing the strip must restore air.
+    await page.evaluate(()=>{window.plug("Pedal");window.plug("Breath");});
+    await page.waitForFunction(()=>document.querySelector("#live-midi").textContent==="Keys · Pedal · Breath");
+    await page.evaluate(()=>{
+      window.sendBytes("Keys",[0x90,50,63]);
+      window.sendBytes("Pedal",[0xb5,66,127]);
+      window.sendBytes("Keys",[0x90,50,0],[0x90,55,64]);
+    });
+    await check("G5",730,830);
+    await page.evaluate(()=>window.sendBytes("Keys",[0x90,55,0]));
+    await check("D5",550,630);
+    // A pedalboard on channel 6 changes the air supporting this key,
+    // even though a sostenuto catch is holding it on channel 1.
+    await page.evaluate(()=>window.sendBytes("Pedal",[0xb5,11,0]));
+    await page.waitForFunction(()=>window.pose[134]<1&&window.amplitude()<.0001);
+    await page.evaluate(()=>window.sendBytes("Pedal",[0xb5,11,127]));
+    await check("D5",550,630);
+    await page.evaluate(()=>window.sendBytes("Breath",[0xb0,2,0]));
+    await page.waitForFunction(()=>window.pose[134]<1&&window.amplitude()<.0001);
+    assert.match(await page.textContent("#live-help"),/Breath 0%/);
+    await page.evaluate(()=>window.plug("Breath",false));
+    await check("D5",550,630);
+    await page.evaluate(()=>window.plug("Pedal",false));await off();
+    await page.click("#live-layout");
+    await page.evaluate(()=>window.sendBytes("Keys",[0x90,48,64]));
+    await check("D5",550,630);
+    assert.match(await page.textContent("#live-help"),/C3 → D5/);
+    await page.click("#live-layout");await off();
+    await page.evaluate(()=>window.sendBytes("Keys",[0x90,38,64]));
+    await check("D5",550,630);
+    await page.click("#live-reset");await off();
     await page.evaluate(()=>window.sendBytes("Keys",[0x90,50,63]));
     await check("D5",550,630);
     await page.evaluate(()=>window.plug("Keys",false));await off();
-    console.log("PASS two MIDI event inputs, sustain, hot plug and held-note removal");
+    console.log("PASS opt-in and retry, alternate layouts, independent keys, sustain, breath, sostenuto, hot plug and reset");
+  }
+  for(const key of ["Enter","NumpadEnter","Space"]){
+    await page.locator("#low-keys button").nth(3).focus();
+    await page.keyboard.down(key);await check("G5",730,830);
+    await page.locator("[data-live-view=holes]").click();
+    await page.keyboard.down(key);
+    await page.waitForTimeout(380);await check("G5",730,830);
+    await page.keyboard.up(key);await off();
   }
   await page.keyboard.down("r");await check("G6",1450,1690);
   await page.locator("[data-live-view=edge]").click();
@@ -174,6 +354,15 @@ try{
   await page.keyboard.press("Escape");
   await page.waitForSelector("body[data-ready=yes]",{timeout:90000});
   await page.click("#play-live");await ready();
+  if(!phone){
+    await page.evaluate(()=>window.plug("Keys"));
+    await page.waitForFunction(()=>document.querySelector("#live-midi").textContent==="Keys");
+    assert.equal(await page.evaluate(()=>window.requests),3);
+    await page.evaluate(()=>window.sendBytes("Keys",[0x91,80,64]));
+    await check("A♭5",775,900);
+    await page.click("#live-connect");await off();
+    await page.evaluate(()=>window.sendBytes("Keys",[0x91,80,64]));await off();
+  }
   await page.keyboard.down("f");await check("A♭5",775,900);
   await page.click("#live-exit");await page.keyboard.up("f");
   await page.waitForSelector(".bench #stage canvas");

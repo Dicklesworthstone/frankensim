@@ -1,107 +1,69 @@
-import {MidiGestures} from "../live/midiGestures.ts";
-import type {MidiExpressionMessage} from "../live/midiInput.ts";
+import {monophonicMidi,type Held,type Expression} from "../live/monophonicMidi.ts";
+import chart from "../../../../data/instruments/descriptions/tin-whistle/live.json" with {type:"json"};
 
-// MIDI pitches select a fingering on the fitted whistle. A compact keyboard
-// can play the same two rows two octaves lower. Leave accidentals unmapped.
-const keys=["D5","","E5","","F♯5","G5","","A5","","B5","","C♯6","D6","","E6","","F♯6","G6","","A6","","B6"];
-export function fingering(note:number,eb:boolean) {
-  const index=note-74-Number(eb);
-  return keys[index<0?index+24:index] || undefined;
+// Keep both existing two-octave layouts. Outside them, fold by octaves,
+// never to a neighbouring pitch. A white-key layout is an explicit choice.
+export function fingering(note:number,eb:boolean,white=false) {
+  if(!Number.isInteger(note)||note<0||note>127)return;
+  let index=note-(white?72:74+Number(eb));
+  if(index<0)index+=24;
+  if(index<0)index=(12+index%12)%12;
+  if(white){
+    const step=[0,-1,2,-1,4,5,-1,7,-1,9,-1,11][index%12]!;
+    if(step<0)return;
+    index=12*Math.floor(index/12)+step;
+  }
+  // The top of the compact layout overlaps the bottom of concert
+  // pitch. Give the concert key priority and retain the upper tonic.
+  if(index>24)index-=12*Math.ceil((index-24)/12);
+  return midiName(74+index);
 }
 
-const rest=()=>({pressure:0,timbre:.5,bend:0,expression:1,soft:0,sustain:0,sostenuto:0,modulation:0});
-type Key={channel:number;note:number;velocity:number;pressure?:number;released?:number;caught:boolean};
+export function midiName(note:number){
+  return ["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][note%12]!+(Math.floor(note/12)-1);
+}
+
+// Uncalibrated player map. Velocity also drives the attack speed in
+// the worklet. Bend moves both the breath and the rolling finger.
+export function gesture(x:Expression,grip:string){
+  const bend=Math.tanh(x.bend/2);
+  const v=chart.midi.velocity,soft=v.grips.includes(grip)?v.supported:v.gentle;
+  const strength=1+(2*x.velocity-1)*(x.velocity<.5?1-soft:v.firm-1);
+  const effort=strength*(1+.09*x.pressure+.09*bend)*
+    (.8+.2*x.expression)*Math.min(1,8*x.expression)*(1-.12*x.soft);
+  // CC74 is centred on 64, leaving 63 steps of lift and 64 of travel
+  // towards the rim. The shared gesture is measured in 64ths.
+  const slide=x.timbre>0?x.timbre*64/63:x.timbre;
+  return {effort,roll:Math.max(-1,Math.min(1,bend+slide))};
+}
+
 type Sink={
-  press:(id:string,key:string,velocity:number,effort:()=>number)=>void;
-  release:(id:string,velocity:number)=>void;
-  update:()=>void;
+  available:()=>boolean;
+  white:()=>boolean;
+  outside:(device:string,note:number)=>void;
+  change:(pressed:boolean,release?:number)=>void;
   breath:(value?:number)=>void;
-  cut:(id:string)=>void;
+  cut:()=>void;
 };
 
-/** Uncalibrated expressive map. Only the player's effort, articulation,
- * finger lift and release change. The bore and the jet choose the mode. */
-export function controller(port:string,eb:boolean,sink:Sink){
-  const channels=Array.from({length:16},rest),down=new Map<string,Key>();
-  const id=(channel:number,note:number)=>"midi:"+port+":"+channel+":"+note;
-  const controls=(k:Key)=>{
-    const ch=k.channel,m=gestures.manager(ch);
-    return m===ch?[channels[ch]!]:[channels[ch]!,channels[m]!];
-  };
-  function pressure(k:Key){
-    let value=.94+.12*k.velocity;
-    for(const c of controls(k)){
-      const after=c===channels[k.channel]?k.pressure??c.pressure:c.pressure;
-      value*=(1+.09*after+.06*(c.timbre-.5)+.09*Math.tanh(c.bend/2))*(.8+.2*c.expression)*(1-.12*c.soft);
+// One key stack for every input, including pointers and typing. A MIDI
+// release can uncover a manual fingering without a second tongue stroke.
+export function controller(held:Map<string,Held>,eb:boolean,sink:Sink){
+  let previous:Held|undefined,wheel=0;
+  return monophonicMidi(held,{
+    available:sink.available,
+    supports:note=>!!fingering(note,eb,sink.white()),
+    outside:sink.outside,
+    omniAccessories:true,
+    lastBreath:sink.breath,
+    cancelZone:true,
+    changed(_attack,release,_cancel,_time,pressed){
+      const current=Array.from(held.values()).at(-1);
+      const value=current?.read?.().modulation??0;
+      if(current===previous&&wheel<.5&&value>=.5)sink.cut();
+      previous=current;
+      wheel=value;
+      sink.change(!!pressed,release);
     }
-    return value;
-  }
-  function lift(token:string,k:Key){
-    if(k.released===undefined||k.caught||controls(k).some(c=>c.sustain>=.5))return;
-    const half=Math.max(...controls(k).map(c=>c.sustain));
-    down.delete(token);
-    sink.release(token,k.released*(1-2*half));
-  }
-  function clear(channel?:number){
-    for(const [token,k] of down)if(channel===undefined||k.channel===channel||gestures.manager(k.channel)===channel){
-      down.delete(token);
-      sink.release(token,1);
-    }
-  }
-  const gestures=new MidiGestures(g=>{
-    const ch=g.channel,c=channels[ch]!;
-    if(g.kind==="press"){
-      const name=fingering(g.note,eb);
-      if(!name)return;
-      const token=id(ch,g.note),k={channel:ch,note:g.note,velocity:g.velocity,caught:false};
-      down.set(token,k);
-      sink.press(token,name,g.velocity,()=>pressure(k));
-    }else if(g.kind==="release"){
-      const token=id(ch,g.note),k=down.get(token);
-      if(k){k.released=g.velocity;lift(token,k);}
-    }else if(g.kind==="pedal"){
-      const previous=c[g.pedal];
-      c[g.pedal]=g.value;
-      for(const [token,k] of down)if(controls(k).includes(c)){
-        if(g.pedal==="sostenuto"&&g.value!==previous)k.caught=g.value===1&&k.released===undefined;
-        lift(token,k);
-      }
-    }else if(g.kind==="control"){
-      if(g.control==="breath")sink.breath(g.value);
-      else {
-        if(g.control==="modulation"&&g.value>=.5&&c.modulation<.5)
-          for(const [token,k] of down)if(controls(k).includes(c))sink.cut(token);
-        c[g.control]=g.value;
-      }
-    }else if(g.kind==="bend")c.bend=g.semitones;
-    else if(g.kind==="timbre")c.timbre=g.value;
-    else if(g.note===null)c.pressure=g.value;
-    else {
-      const k=down.get(id(ch,g.note));
-      if(k)k.pressure=g.value;
-    }
-    sink.update();
   });
-  return {
-    accept(message:MidiExpressionMessage,time:number){
-      if(message.kind==="cc"){
-        const ch=message.channel;
-        if(message.controller===120||message.controller===123)clear(ch);
-        if(message.controller===121){
-          for(const k of down.values())if(k.channel===ch)k.pressure=undefined;
-          // The decoder emits pedal-up events. Preserve the old pedal
-          // positions until those events have released sostenuto catches.
-          Object.assign(channels[ch]!,{timbre:.5,expression:1,modulation:0});
-          sink.breath();
-        }
-      }
-      gestures.accept(message,time);
-    },
-    reset(){
-      clear();
-      gestures.reset();
-      for(const c of channels)Object.assign(c,rest());
-      sink.breath();
-    }
-  };
 }

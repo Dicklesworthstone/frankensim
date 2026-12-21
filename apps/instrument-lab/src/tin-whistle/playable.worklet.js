@@ -1,160 +1,316 @@
 // A single continuous fsim device, including through legato and release.
-// Commands change the fingers and respiratory effort, never the oscillator.
+// Times below are in 48 kHz frames. The 128-frame ABI is only a buffer.
+const q = 128, restFrames = 28*q;
 class WhistlePlayer extends AudioWorkletProcessor {
-  constructor({processorOptions: {module, card, edge, turbulence, fullScale, body}}) {
+  constructor({processorOptions: {module, card, edge, turbulence, fullScale, body, history}}) {
     super();
     if (sampleRate !== 48000) throw Error("This device requires 48 kHz");
+    let supply;
     if (body) {
-      this.player = new WebAssembly.Instance(body.module, {}).exports;
-      if (!this.player.body_init(...body.args) || !this.player.body_command(0,0,0))
+      const p = this.player = new WebAssembly.Instance(body.module, {}).exports;
+      if (!p.body_init(...body.args) || !p.body_command(0,0,0))
         throw Error("Player cannot reach the holes");
-      this.motion = new Float32Array(this.player.memory.buffer,this.player.body_pose()+15*144*4,144);
+      this.motion = new Float32Array(p.memory.buffer,p.body_pose()+15*144*4,144);
+      if (history) this.poses = new Float32Array(p.memory.buffer,p.body_pose(),16*144);
+      // The air column calls this once per frame before it reads the six
+      // apertures. It still exchanges the actual jet flow with the lungs.
+      supply = {player:{
+        body_advance:() => { this.move(1); return p.body_advance(); },
+        body_port:p.body_port,body_exchange:p.body_exchange
+      }};
     }
-    const d = this.device = new WebAssembly.Instance(module,body?{player:this.player}:{}).exports;
+    const d = this.device = new WebAssembly.Instance(module,supply).exports;
     const ptr = d.device_alloc(card.length);
     if (!ptr || !card.length) throw Error("Device refused description size");
     new Uint8Array(d.memory.buffer, ptr, card.length).set(card);
     const base = d.device_load_fsim(card.length, 0, body ? 6 : 0);
     if (!base || ![2,48000,128,8,166,110,24,6].every((x,i) =>
       new Float32Array(d.memory.buffer,base,8)[i] === x)) throw Error("Wrong whistle ABI");
-
+    // A message can land inside device_step_block. Do not re-enter its
+    // borrowed engine to read a preset from the supply callback.
+    this.keys = Array.from({length:d.device_preset_count()},(_,i)=>({
+      mask:d.device_preset_mask(i),pa:d.device_preset_drive(i)
+    }));
     this.edge = edge;
     this.turbulence = turbulence;
     this.fullScale = fullScale;
     this.view = new Float32Array(d.memory.buffer);
-    this.packet = new Float32Array(1024+166+(body?144:0));
-    this.inhale = 0;
-    this.cursor = 0;
-    this.mask = 0;
+    this.packet = new Float32Array(this.poses ? 1336+128*11 : 1024+166+(body?144:0));
+    this.skipped = 0;
+    this.frame = typeof currentFrame === "number" ? currentFrame : 0;
+    this.pending = [];
+    this.available = 0;
+    this.skip = 0;
+    this.phase = 0;
+    this.offset = 0;
+    this.inhale = this.rest = this.cursor = this.mask = 0;
+    this.strokes = null;
+    this.shade = 0;
+    this.flick = new Float64Array(6);
     this.breath = 1;
     this.level = 0;
-    this.rise = this.fall = 3;
-    this.catchRequested = false;
-    this.minimum = 0;
-    this.releasing = false;
-    this.accent = false;
-    this.lead = 0;
-    this.aim = 0;
-    this.age = 0;
-    this.tail = 0;
-    this.tongue = 0;
-    this.cut = 0;
+    this.rise = this.fall = this.rate(3);
+    this.catchRequested = this.releasing = this.accent = false;
+    this.minimum = this.lead = this.aim = this.age = this.tail = 0;
+    this.tongue = this.cut = this.tap = this.roll = 0;
     this.ended = false;
     this.port.onmessage = ({data}) => {
+      if (!data || typeof data.type !== "string") return;
       if (data.type === "end") { this.ended = true; return; }
-      if (data.type === "breath") {
-        if (Number.isFinite(data.value) && data.value >= 0 && data.value <= 1.2) this.breath = data.value;
-      } else if (data.type === "inhale" && this.player && !this.inhale) {
-        if (this.releasing) this.catchRequested = true;
-        else if (!this.aim) {
-          this.inhale = this.intakeLength = 150;
-          this.tail = 240;
-        }
-      } else if (data.type === "off") {
-        // A tap may arrive and finish before the audio thread wakes up.
-        // Let the fingers and jet speak once. Another key always wins.
-        if (this.aim) {
-          this.releasing = true;
-          this.fall = data.velocity >= 0 && data.velocity <= 1 ? 5-4*data.velocity : 3;
-        }
-      } else if (data.type === "tongue" && this.aim) {
-        this.tongue = 7;
-      } else if (data.type === "cut" && this.aim) {
-        this.cut = 9;
-      } else if (data.type === "on") {
-        const i = data.index;
-        if (!Number.isInteger(i) || i < 0 || i >= d.device_preset_count()) return;
-        const attack = !this.aim || this.releasing;
-        this.mask = d.device_preset_mask(i);
-        this.inhale = 0;
+      const frame = data.frame ?? this.frame;
+      if (!Number.isSafeInteger(frame) || frame < 0) return;
+      if (this.pending.length >= 256 || data.type === "silence") {
+        // A lost note-off must never strand the player. Keep the release
+        // in the solver, including the outgoing waves in the pipe.
+        this.pending.length = 0;
+        this.minimum = this.cut = this.tap = this.roll = this.tongue = this.inhale = 0;
         this.catchRequested = false;
-        this.rise = data.velocity >= 0 && data.velocity <= 1 ? 4-2*data.velocity : 3;
-        this.aim = d.device_preset_drive(i);
-        this.age = 0;
-        this.cut = 0;
-        this.accent = attack && this.aim >= 1000;
-        // Leave time for the flexors to unload and for the pad to clear
-        // the rim. The linked finger takes longer to lift than a valve.
-        this.lead = this.accent && this.mask===31 ? (this.player?9:21) : 0;
-        this.tongue = !attack ? 0 : this.accent ? 7 : this.player ? 6 : 3;
-        this.minimum = this.lead ? 34 : 24;
-        this.releasing = false;
+        this.releasing = !!this.aim;
+        this.fall = this.rate(2);
+        if (data.type === "silence") return;
       }
+      let i = this.pending.length;
+      while (i && this.pending[i-1].frame > frame) i--;
+      this.pending.splice(i,0,{frame,data});
     };
+  }
+  rate(ticks) { return -Math.expm1(-(this.player ? 1 : q)/(q*ticks)); }
+  command(data) {
+    const t = data.type;
+    if (t === "on" || t === "breath") {
+      if (t === "on" && (!Number.isInteger(data.index) || !this.keys[data.index])) return;
+      if (data.drive !== undefined && (!Number.isInteger(data.drive) || !this.keys[data.drive])) return;
+      if (data.strokes !== undefined) {
+        if (!Array.isArray(data.strokes) || data.strokes.length !== 6) return;
+        for (const x of data.strokes) if (!Number.isFinite(x) || x<0 || x>1) return;
+      }
+      if (data.value !== undefined) {
+        if (!Number.isFinite(data.value) || data.value < 0 || data.value > 1.2) return;
+        this.breath = data.value;
+      }
+      if (t === "on" || data.strokes) {
+        this.strokes = data.strokes ?? null;
+        this.shade = 0;
+        if (this.strokes) for (let i=0; i<6; i++) {
+          const x = this.strokes[i];
+          if (x > 0 && x < 1) { this.shade = 1<<i; break; }
+        }
+      }
+    }
+    const velocity = Number.isFinite(data.velocity) && data.velocity >= 0 && data.velocity <= 1 ? data.velocity : .5;
+    if (t === "inhale" && this.player && !this.inhale) {
+      if (this.releasing) this.catchRequested = true;
+      else if (!this.aim) {
+        this.inhale = this.intakeLength = 150*q;
+        this.tail = 240*q;
+      }
+    } else if (t === "off") {
+      if (this.aim) {
+        this.releasing = true;
+        this.fall = this.rate(5-4*velocity);
+      }
+    } else if (t === "tongue" && this.aim) {
+      this.syllable(data.attack);
+    } else if ((t === "cut" || t === "tap" || t === "roll") && this.aim) {
+      this.cut = t === "tap" ? 0 : 10*q;
+      this.tap = t === "tap" ? 9*q : 0;
+      this.roll = t === "roll" ? 36*q : 0;
+    } else if (t === "on") {
+      const previous = this.rest >= restFrames || (this.releasing && data.attack !== "link") ? 0 : this.aim;
+      const tied = data.attack === "link" && previous && data.index === this.index;
+      this.index = data.index;
+      this.mask = this.keys[data.index].mask;
+      this.rise = this.rate(4-2*velocity);
+      this.aim = this.keys[data.drive ?? data.index].pa;
+      if (tied) {
+        this.releasing = this.catchRequested = false;
+        return;
+      }
+      this.prepare(previous,data.attack);
+    }
+  }
+  syllable(attack) {
+    this.tongue = (attack === "soft" ? 8 : attack === "tongue" ? 11 : 7)*q;
+    this.closure = attack === "soft" ? .96 : 1;
+  }
+  prepare(previous,attack) {
+    if (this.breath) this.rest = this.inhale = 0;
+    this.catchRequested = this.releasing = false;
+    this.age = this.cut = this.tap = this.roll = 0;
+    const separate = !previous || attack === "tongue" || attack === "soft";
+    const high = this.aim >= 1000;
+    const leap = this.player && previous && 2*previous < this.aim;
+    // Cross the lower mode promptly even for a soft destination. Let
+    // the support settle back to the requested effort on the new note.
+    // Keep the A grip while pressure builds into the open high notes.
+    const overblow = leap && this.aim >= 440;
+    if (overblow) this.rise = Math.max(this.rise,this.rate(2.75));
+    this.accent = (high && separate) || overblow;
+    // Seat the middle finger before feathering it on the way up into
+    // B flat. Lifting directly to the half-hole can hold the low mode.
+    const openHigh = (this.mask & 31) === 31 && high && (leap || this.accent);
+    const feather = this.mask === 15 && high && leap;
+    this.lead = this.player ? (openHigh ? 9 : feather ? 2 : 0)*q
+      : this.accent && this.mask === 31 ? 21*q : 0;
+    if (this.player && (attack === "tongue" || attack === "soft")) this.syllable(attack);
+    else {
+      this.tongue = !separate ? 0 : (this.accent ? 7 : this.player ? 6 : 3)*q;
+      this.closure = this.accent || this.player ? 1 : .9;
+    }
+    this.minimum = (this.lead ? 34 : 24)*q;
+  }
+  move(dt) {
+    while (this.pending.length && this.pending[0].frame <= this.frame)
+      this.command(this.pending.shift().data);
+    this.frame += dt;
+    // Wind controllers can stop and start blowing on the same key.
+    if (this.player && this.aim && !this.releasing) {
+      if (this.breath === 0) {
+        if (this.rest < restFrames && ++this.rest === restFrames &&
+            !this.inhale && this.motion[128]+this.motion[129] < 4750)
+          this.inhale = this.intakeLength = 412*q;
+      } else if (this.rest >= restFrames) this.prepare(0);
+      else this.rest = 0;
+    }
+    // A short tap gets one attack. Another key always wins.
+    if (this.releasing && this.age >= this.minimum) {
+      this.releasing = false;
+      this.aim = this.lead = this.tongue = this.cut = this.rest = this.tap = this.roll = 0;
+      const low = this.player && this.motion[128]+this.motion[129] < 3500;
+      this.tail = (low || this.inhale ? 520 : 240)*q;
+      if (!this.inhale && (low || this.catchRequested)) {
+        this.intakeLength = (low ? 412 : 150)*q;
+        this.inhale = restFrames + this.intakeLength;
+      }
+      this.catchRequested = false;
+    }
+    // Support a high attack then let it settle. A gentler jet needs a
+    // brief push under the tongue to start, particularly with cold air.
+    const age = this.age/q, attack = this.player && this.aim<120 ? .50 : .18;
+    const lift = this.accent ? .28*Math.max(0,Math.min(1,(40-age)/24)) :
+      age < 90 ? attack*Math.exp(-age/18) : 0;
+    this.level += (this.aim*this.breath*(1+lift)-this.level)*(this.aim?this.rise:this.fall);
+    let mask = this.age < this.lead ? 15 : this.mask;
+    // Cut with the first closed digit. Tap with the last open one.
+    // At an extreme there may only be one available interrupt.
+    let stroke = this.strokes;
+    if (this.age < this.lead) stroke = null;
+    if (this.cut || this.tap) {
+      const lifting = (this.cut && mask !== 63) || mask === 0;
+      const open = mask === 39 ? 7 : mask;
+      // A shaded note already has a lifted pad. A tap seats that
+      // finger, leaving the other five in place. A cut lifts it fully.
+      if (stroke && this.shade) {
+        for (let i=0; i<6; i++) this.flick[i] = this.shade === 1<<i ? Number(!!this.cut) : stroke[i];
+        stroke = this.flick;
+      } else {
+        mask = lifting ? mask | (mask+1) : mask & ~(1 << (31-Math.clz32(open)));
+        stroke = null;
+      }
+      if (this.cut) this.cut -= dt;
+      if (this.tap) this.tap -= dt;
+    }
+    if (this.roll && (this.roll -= dt) === 0) this.tap = 9*q;
+    const valve = this.tongue ? this.closure : 0;
+    if (this.tongue) this.tongue -= dt;
+    this.age += dt;
+    if (!this.aim && this.tail) this.tail -= dt;
+    if (this.player) {
+      let effort = this.level;
+      if (this.inhale) {
+        const n = this.inhale--;
+        const draw = Math.min(1,(this.intakeLength+1-n)/(24*q),n/(24*q));
+        if (draw>0) effort = -1250*draw;
+        if (this.motion[128]+this.motion[129] >= 4750 && n > 24*q)
+          this.inhale = Math.max(0,Math.ceil(24*q*draw)-1);
+      }
+      // The shared posture changes every 12 audio samples. The other
+      // 11 frames use the interpolated pressures and vent clearances.
+      // Keep the muscle phase across buffers (128 isn't divisible by 12).
+      if (this.phase++ !== 0) {
+        if (this.phase === 12) this.phase = 0;
+        return;
+      }
+      const s = stroke;
+      const valid = s
+        ? this.player.body_gesture(s[0],s[1],s[2],s[3],s[4],s[5],effort,valve)
+        : this.player.body_command(mask,effort,valve);
+      if (!valid) throw Error("Unplayable gesture");
+    } else {
+      this.valve = valve;
+      this.grip = mask;
+    }
+  }
+  render() {
+    if (!this.player) this.move(q);
+    const ptr = this.device.device_step_block(this.player ? this.mask : this.grip,
+      this.level,this.edge,this.player ? 0 : this.valve,0,this.turbulence);
+    if (!ptr || this.view.buffer !== this.device.memory.buffer) throw Error("Air column stopped");
+    this.offset = ptr / 4;
+    this.available = q;
+    if (this.poses) {
+      // Preserve brief contacts even when the screen misses a paint.
+      // The trace uses measured ports, never target fingerings.
+      for (let i=0; i<16; i++) {
+        const m=i*144, k=1336+11*(this.cursor/8+i), p=this.poses;
+        this.packet[k]=p[m+134]; // actual inlet pressure
+        this.packet[k+1]=p[m+83]; // tongue slot area
+        for (let j=0; j<6; j++) this.packet[k+2+j]=p[m+143-j];
+        let peak=0;
+        for (let j=0; j<8; j++) peak=Math.max(peak,Math.abs(this.view[this.offset+8*i+j]));
+        this.packet[k+8]=peak;
+        this.packet[k+9]=p[m+86]; // tongue contact force
+        this.packet[k+10]=p[m+96]; // intake
+      }
+    }
   }
   process(_,outputs) {
     if (this.ended) return false;
     const out = outputs[0][0];
-    if (out.length !== 128) throw Error("Unexpected render quantum");
-    if (!this.aim && this.tail === 0) return true;
-    if (this.releasing && this.age >= this.minimum) {
-      this.releasing = false;
-      this.aim = this.lead = this.tongue = this.cut = 0;
-      // Ease off before breathing. The volume left in the lungs, rather
-      // than the number of notes, decides whether a catch is needed.
-      const low = this.player && this.motion[128]+this.motion[129]<3500;
-      this.tail = low ? 520 : 240;
-      if (low) {
-        this.inhale = 440;
-        this.intakeLength = 412;
-      } else if (this.catchRequested) {
-        this.inhale = 178;
-        this.intakeLength = 150;
+    if (!out.length) return true;
+    // The context clock sometimes advances while a callback is pending.
+    // Do not consume a breath or an ornament for time we didn't integrate.
+    if (typeof currentFrame === "number") this.frame = Math.max(this.frame,currentFrame);
+    let j = 0;
+    while (j < out.length) {
+      if (!this.available) {
+        // Skip whole silent quanta. If an onset falls inside one, step
+        // through its quiet prefix too. Keep the callback grid aligned.
+        if (this.skip || (!this.aim && !this.tail && (!this.pending.length || this.pending[0].frame >= this.frame+q))) {
+          if (!this.skip) this.skip = q;
+          const idle = Math.min(this.skip,out.length-j);
+          this.skip -= idle;
+          this.skipped = Math.min(96000,this.skipped+idle);
+          this.frame += idle;
+          out.fill(0,j,j+idle);
+          j += idle;
+          continue;
+        }
+        this.render();
       }
-      this.catchRequested = false;
-    }
-    // About 8 ms for the player to build pressure. Support a high attack
-    // then let it settle. The valve, jet and column keep their own state.
-    // On the soft low notes the pneumatic start is slow, particularly
-    // with cold air. Give the pressure a brief accent under the tongue.
-    const attack = this.player && this.aim<120 ? .36 : .18;
-    const lift = this.accent ? .28*Math.max(0,Math.min(1,(40-this.age)/24)) :
-      this.age < 90 ? attack*Math.exp(-this.age/18) : 0;
-    this.level += (this.aim*this.breath*(1+lift)-this.level)*(1-Math.exp(-1/(this.aim?this.rise:this.fall)));
-    // The jig player's high B also starts with the A fingering.
-    // Lift only after the higher mode starts, never seed the oscillation.
-    let mask = this.age<this.lead ? this.mask>>1 : this.mask;
-    if (this.cut) {
-      // Lift the next closed finger. At the top of the scale strike instead.
-      // Vented D has just the hole nearest the head open. Close that vent.
-      mask = mask === 32 ? 0 : mask >= 31 ? mask & ~8 : mask | (mask+1);
-      this.cut--;
-    }
-    const valve = this.tongue ? (this.accent || this.player ? 1 : .9) : 0;
-    if (this.tongue) this.tongue--;
-    this.age++;
-    if (this.player) {
-      let effort=this.level;
-      if (this.inhale) {
-        const n=this.inhale--;
-        const draw=Math.min(1,(this.intakeLength+1-n)/24,n/24);
-        if (draw>0) effort=-1250*draw;
-        // If already near capacity during the ramp, turn back from the
-        // current effort. Jumping straight to a full draw makes a click.
-        if (this.motion[128]+this.motion[129]>=4750 && n>24)
-          this.inhale=Math.max(0,Math.ceil(24*draw)-1);
+      const n = Math.min(out.length-j,this.available);
+      for (let i=0; i<n; i++) {
+        const p = this.view[this.offset+q-this.available+i];
+        if (!(Math.abs(p)<this.fullScale)) throw Error("Pressure outside listening range");
+        out[j+i] = p/this.fullScale;
+        this.packet[this.cursor+i] = p;
       }
-      if (!this.player.body_command(mask,effort,valve)) throw Error("Unplayable gesture");
-    }
-    const ptr = this.device.device_step_block(mask,this.level,this.edge,valve,0,this.turbulence);
-    if (!ptr || this.view.buffer !== this.device.memory.buffer) throw Error("Air column stopped");
-    const offset = ptr / 4;
-    for (let i=0; i<128; i++) {
-      const p = this.view[offset+i];
-      if (!(Math.abs(p)<this.fullScale)) throw Error("Pressure outside listening range");
-      out[i] = p/this.fullScale;
-      this.packet[this.cursor+i] = p;
-    }
-    this.cursor += 128;
-    if (!this.aim) this.tail--;
-    if (this.cursor === 1024 || (!this.aim && !this.tail)) {
-      // Copy the last simultaneous 6 kHz field, not a reconstruction
-      // from the audible waveform. postMessage clones this reusable array.
-      for (let i=0; i<166; i++) this.packet[1024+i] = this.view[offset+128+15*166+i];
-      if (this.player) this.packet.set(this.motion,1190);
-      if (this.cursor<1024) this.packet.fill(0,this.cursor,1024);
-      this.port.postMessage(this.packet);
-      this.cursor = 0;
+      this.available -= n;
+      this.cursor += n;
+      j += n;
+      if (!this.available && (this.cursor === 1024 || (!this.aim && !this.tail))) {
+        // Last simultaneous 6 kHz field and pose, at sample 120.
+        for(let i=0; i<166; i++)this.packet[1024+i]=this.view[this.offset+q+15*166+i];
+        if (this.player) this.packet.set(this.motion,1190);
+        if (this.poses) {
+          this.packet[1334]=this.cursor/8;
+          this.packet[1335]=this.skipped/8;
+          this.skipped=0;
+        }
+        if (this.cursor<1024) this.packet.fill(0,this.cursor,1024);
+        this.port.postMessage(this.packet);
+        this.cursor = 0;
+      }
     }
     return true;
   }
