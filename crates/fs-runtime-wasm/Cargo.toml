@@ -21,6 +21,7 @@ gallery = [
     "fs-runtime/aero-slices",
     "fs-runtime/cht-slices",
     "fs-runtime/conduction-slices",
+    "fs-runtime/machine-slices",
     "fs-runtime/nuclear-slices",
 ]
 # Opt in to MJCF/URDF/.mjz robotics simulation, interactive Studio pacing/history,

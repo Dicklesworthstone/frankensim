@@ -19,6 +19,8 @@ cht-slices = ["fs-system/cht-slices"]
 nuclear-slices = ["fs-system/nuclear-slices"]
 # Opt in to lifting-surface flight bodies and axial rotor components in assembly files.
 aero-slices = ["fs-system/aero-slices"]
+# Opt in to planar linkages, cam followers and rotating-machine monitors in assembly files.
+machine-slices = ["fs-system/machine-slices"]
 # Opt in to [F] frontier octree-SDF vertex tactile & spherical touch-grid sensors (bead k6d9k.37).
 tactile-sensors = ["dep:fs-math", "dep:fs-rep-sdf"]
 # Opt in to unified multi-robot / dynamic-prop RoboticsWorld facade (SAP + dispatch + discrete_metric + primal_proximal + sensors).
@@ -111,6 +113,10 @@ required-features = ["aero-slices"]
 [[test]]
 name = "glider_phugoid"
 required-features = ["aero-slices"]
+
+[[test]]
+name = "planar_four_bar_linkage"
+required-features = ["machine-slices"]
 
 [[test]]
 name = "robotics_oracle_deck"

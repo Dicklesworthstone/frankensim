@@ -271,7 +271,9 @@ fn lower_planar_four_bar(
             "planar-four-bar side a must resolve to a rotational EffortIn crank port".to_owned(),
         ));
     }
-    graph.attach_common_flow(fa, p_crank, 1.0);
+    // The linkage's ratio depends on the crank angle, so its angle must turn with the body.
+    // A common-flow member receives `-ratio * flow`; ratio -1 hands over the body's own spin.
+    graph.attach_common_flow(fa, p_crank, -1.0);
 
     let fb = graph
         .resolve_entity_port(cat, ctx.interface.feature_b, "rotation")
@@ -484,7 +486,8 @@ fn lower_cam_follower(
             "cam-follower side a must resolve to a rotational EffortIn cam port".to_owned(),
         ));
     }
-    graph.attach_common_flow(fa, p_cam, 1.0);
+    // The lift law reads the cam angle, so it must turn with the body (see the four-bar's crank).
+    graph.attach_common_flow(fa, p_cam, -1.0);
 
     let fb = graph
         .resolve_entity_port(cat, ctx.interface.feature_b, "mechanics")
@@ -917,7 +920,8 @@ fn lower_rotating_machine_monitor(
                 .to_owned(),
         ));
     }
-    graph.attach_common_flow(fa, p_shaft, 1.0);
+    // The monitor integrates a signed shaft angle: hand it the shaft's own spin.
+    graph.attach_common_flow(fa, p_shaft, -1.0);
 
     let fb = graph
         .resolve_entity_port(cat, ctx.interface.feature_b, "thermal")

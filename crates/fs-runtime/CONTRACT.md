@@ -194,6 +194,8 @@ The default build enables `fs-system/plate-slices`. Enabling
 solids and mapped trace contacts with the same lowering path as the CLI.
 Thermocouples on these bodies report the capacitance-weighted mean temperature.
 The FE owner may allocate solver workspace during a step.
+`fs-runtime/machine-slices` registers planar four-bar linkages, cam followers
+and rotating-machine monitors (`tests/planar_four_bar_linkage.rs`).
 
 ## Conformance tests
 - `descriptor::tests::canonical_json_writers_pin_exact_bytes`: byte-pin JSON checks.
