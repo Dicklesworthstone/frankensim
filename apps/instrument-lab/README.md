@@ -277,8 +277,8 @@ default so they do not displace soundboard coordinates on slower hosts.
 `tin-whistle.html` loads a .fsim description into a pressure-driven jet and
 duct model. The same editor accepts the two whistle descriptions and a flue
 pipe. To compare a new solver against the bundled module, build the Rust
-archive and link its ten device functions. The editor and audio worklet
-both need an import-free module. Linking a browser executable can pull
+archive and link its ten device functions. The standalone editor and its
+worklet use an import-free module. Linking a browser executable can pull
 in unrelated JavaScript imports from the geometry dependencies.
 
 From the repository root with an absolute `CARGO_TARGET_DIR` set, use a
@@ -298,6 +298,28 @@ and bundles the module under its content hash. Leave the variable unset
 to build the control.
 The output comes from the pressure probe. The WAV download uses the captured
 frames from the live solve.
+
+For a performance with a separate pressure supply, build a second module.
+The supply advances the inlet, sets a fraction for each side opening and
+receives the signed duct flow. The host declares its opening count on
+load, so the same duct interface can accept a regulator with no valves
+or a supply that actuates several ports.
+
+```sh
+cargo build --locked --lib --manifest-path tools/aeroacoustic/Cargo.toml \
+  --release --target wasm32-unknown-unknown --features pressure-source,full-rate
+export AEROACOUSTIC_SUPPLY_WASM="$CARGO_TARGET_DIR/duct-supply.wasm"
+sh tools/aeroacoustic/build-wasm.sh \
+  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/libaeroacoustic.a" \
+  "$AEROACOUSTIC_SUPPLY_WASM" apps/instrument-lab/src/windContact.wasm --trace
+```
+
+The linker checks the three calls against the supplied WebAssembly instance.
+The performance tools package that companion with the solver. Playback and
+inspection use identical memory layouts so they can exchange checkpoints
+for the same assembly and build. Calling `device_observe_block` requests
+all 128 rows of the next step. Read them after the step succeeds. Leave
+`AEROACOUSTIC_SUPPLY_WASM` unset to reproduce the archived performance.
 
 ## Rebuilding
 

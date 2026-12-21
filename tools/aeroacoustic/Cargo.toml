@@ -13,8 +13,8 @@ description = "Raw WebAssembly ABI for declarative geometry and pressure-driven 
 crate-type = ["rlib", "staticlib"]
 
 [features]
-# The standalone editor needs neither companion. A supply is a separate
-# Wasm instance and a full-rate observer is a synchronous read-only tap.
+# The standalone editor needs neither option. A supply is a separate
+# Wasm instance. Full-rate inspection reads the same instance as playback.
 pressure-source = []
 full-rate = []
 

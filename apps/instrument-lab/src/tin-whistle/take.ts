@@ -9,7 +9,8 @@ export const columns = 166;
 export const headerLength = 52;
 export type Variant = "breath" | "ambient";
 // Performance microphone on the player's side, upstream of the window.
-// Keep the original multi-aperture free-field receiver and direct noise.
+// The card places the multi-aperture free-field receiver. Its position
+// changes only propagation to the microphone.
 export function performanceCard(card:string) {
   const original="(receiver :position (130mm 410mm 285mm)";
   if(card.split(original).length!==2) throw Error("Unexpected observer card");
@@ -19,23 +20,32 @@ export function instrument(module:WebAssembly.Module, text:string, variant:Varia
   observe?:(i:number,row:Float32Array)=>void) {
   const port=playerPort(module);
   const imports:WebAssembly.Imports=port?{player:port.player}:{};
-  if(observe)imports.trace={
-    row(i:number,at:number){observe(i,new Float32Array(device.memory.buffer,at,columns));}
-  };
+  if(observe){
+    const callback=WebAssembly.Module.imports(module).some(i=>i.module==="trace"&&i.name==="row"&&i.kind==="function");
+    const buffered=WebAssembly.Module.exports(module).some(e=>e.name==="device_observe_block"&&e.kind==="function");
+    if(callback===buffered)throw Error("Expected exactly one full-rate observer");
+    if(callback)imports.trace={
+      row(i:number,at:number){observe(i,new Float32Array(device.memory.buffer,at,columns));}
+    };
+  }
   const device = new WebAssembly.Instance(module,imports).exports as {
     memory:WebAssembly.Memory;
     device_alloc:(size:number)=>number;
-    device_load_fsim:(size:number, flags:number)=>number;
+    device_load_fsim:(size:number, flags:number, sourcePorts:number)=>number;
     device_preset_mask:(i:number)=>number;
     device_preset_drive:(i:number)=>number;
     device_preset_count:()=>number;
+    device_observe_block?:()=>number;
     device_step_block:(mask:number, drive:number, offset:number, tongue:number,
       vibrato:number, turbulence:number)=>number;
   };
   const bytes=new TextEncoder().encode(text);
   const ptr=device.device_alloc(bytes.length);
+  if(!bytes.length||!ptr)throw Error("Device refused description size");
   new Uint8Array(device.memory.buffer,ptr,bytes.length).set(bytes);
-  const p=device.device_load_fsim(bytes.length,variant==="ambient"?16:0);
+  // The fitted hand has six contacts. Import-free and archived modules
+  // consume only the first two arguments.
+  const p=device.device_load_fsim(bytes.length,variant==="ambient"?16:0,port?6:0);
   if (!p) throw Error("Invalid device description");
   const geometry=new Float32Array(device.memory.buffer,p,headerLength).slice();
   if (![2,rate,tick,8,columns,110,24,6].every((x,i)=>geometry[i]===x))
@@ -51,8 +61,16 @@ export function instrument(module:WebAssembly.Module, text:string, variant:Varia
   function step({mask,pa,tongue}:Command) {
     if(port&&(!Number.isInteger(mask)||mask<0||mask>63||!port.player.body_command(mask,pa,tongue)))
       throw Error("Player refused controls");
+    // The current ABI records a whole block in this instance. Archived
+    // editions call trace.row above for each frame during the step.
+    const at=observe&&device.device_observe_block?.();
+    if(at===0)throw Error("Solver refused full-rate observation");
     const offset=device.device_step_block(mask,port?Math.max(0,pa):pa,edge,tongue,0,turbulence);
     if (!offset) throw Error("Solver refused controls");
+    if(observe&&at){
+      const rows=new Float32Array(device.memory.buffer,at,tick*columns);
+      for(let i=0;i<tick;i++)observe(i,rows.subarray(i*columns,(i+1)*columns));
+    }
     return new Float32Array(device.memory.buffer,offset,tick+columns*tick/8);
   }
   const heaps=port?[device.memory,port.player.memory]:[device.memory];

@@ -1,5 +1,5 @@
 //! Raw ABI 2 for the .fsim editor and its audio worklet.
-//! See build-wasm.sh for bare, external-supply and full-rate links.
+//! See build-wasm.sh for bare and external-supply links.
 #![deny(unsafe_code)]
 
 // Only link the owners needed by this device. The module aliases also
@@ -18,7 +18,7 @@ pub mod packet;
 
 // A scalar-only WebAssembly connection to a separate pressure source.
 // It owns its own linear memory and exports three typed functions. The
-// six channels belong to that companion's connector, not the duct model.
+// host declares the number of independent opening controls at load time.
 #[cfg(all(target_arch = "wasm32", feature = "pressure-source"))]
 #[allow(unsafe_code)] // Foreign declarations only, no pointer crosses the supply port.
 mod supply {
@@ -31,7 +31,6 @@ mod supply {
         safe fn body_exchange(flow: f64, frame: usize) -> f64;
     }
 
-    pub const CHANNELS: usize = 6;
     pub struct Supply;
 
     impl PressureSource for Supply {
@@ -49,18 +48,6 @@ mod supply {
     }
 }
 
-// Use the existing observer ABI. The host sees a byte offset into this
-// module's own linear memory only for the duration of this call.
-#[cfg(all(target_arch = "wasm32", feature = "full-rate"))]
-#[allow(unsafe_code)] // Typed Wasm import, no native pointer dereference.
-fn record(frame: usize, values: &[f32]) {
-    #[link(wasm_import_module = "trace")]
-    unsafe extern "C" {
-        safe fn row(frame: usize, offset: usize);
-    }
-    row(frame, values.as_ptr() as usize);
-}
-
 #[cfg(any(target_arch = "wasm32", test))]
 #[allow(unsafe_code)] // Only the ABI export names. All pointers refer to Rust-owned buffers.
 mod abi {
@@ -74,6 +61,10 @@ mod abi {
         header: Vec<f32>,
         slice: Vec<u8>,
         block: Vec<f32>,
+        #[cfg(feature = "full-rate")]
+        rows: Vec<f32>,
+        #[cfg(feature = "full-rate")]
+        requested: bool,
         error: String,
     }
 
@@ -86,6 +77,10 @@ mod abi {
         BUFFERS.with_borrow_mut(|b| {
             b.error.clear();
             b.header.clear();
+            #[cfg(feature = "full-rate")]
+            {
+                b.requested = false;
+            }
             b.text.clear();
             if !(1..=1_048_576).contains(&bytes) {
                 b.error
@@ -97,10 +92,21 @@ mod abi {
         })
     }
 
+    /// A connected supply must drive exactly one opening per side port.
+    /// Compare before any imported function can index the companion.
+    /// Import-free editions retain the original two-argument ABI.
     #[unsafe(no_mangle)]
-    pub extern "C" fn device_load_fsim(bytes: usize, flags: u32) -> *const f32 {
+    pub extern "C" fn device_load_fsim(
+        bytes: usize,
+        flags: u32,
+        #[cfg(feature = "pressure-source")] source_ports: usize,
+    ) -> *const f32 {
         BUFFERS.with_borrow_mut(|b| {
             b.header.clear();
+            #[cfg(feature = "full-rate")]
+            {
+                b.requested = false;
+            }
             if bytes == 0 || bytes != b.text.len() {
                 b.error = "Mismatched .fsim buffer length".into();
                 return null();
@@ -110,8 +116,8 @@ mod abi {
                 .and_then(|src| packet::load_fsim(src, flags));
             match loaded {
                 Ok(header) => {
-                    #[cfg(all(target_arch = "wasm32", feature = "pressure-source"))]
-                    if header[7] as usize != super::supply::CHANNELS {
+                    #[cfg(feature = "pressure-source")]
+                    if header[7] as usize != source_ports {
                         b.error = "Incompatible side-port count for this supply".into();
                         return null();
                     }
@@ -121,6 +127,8 @@ mod abi {
                         BLOCK_FRAMES + BLOCK_FRAMES / TELEMETRY_STRIDE * header[4] as usize,
                         0.,
                     );
+                    #[cfg(feature = "full-rate")]
+                    b.rows.resize(BLOCK_FRAMES * header[4] as usize, 0.);
                     b.header = header;
                     b.header.as_ptr()
                 }
@@ -202,6 +210,22 @@ mod abi {
         })
     }
 
+    /// Request every row of the next block at the returned
+    /// offset. Read after stepping and before the next call. A refused
+    /// step consumes the request and leaves the rows invalid. Playback
+    /// and observation share one module, including checkpoint layout.
+    #[cfg(feature = "full-rate")]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn device_observe_block() -> *const f32 {
+        BUFFERS.with_borrow_mut(|b| {
+            if b.header.is_empty() {
+                return null();
+            }
+            b.requested = true;
+            b.rows.as_ptr()
+        })
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn device_step_block(
         mask: u32,
@@ -227,9 +251,15 @@ mod abi {
             let supply: Option<&mut dyn packet::PressureSource> = Some(&mut super::supply::Supply);
             #[cfg(not(all(target_arch = "wasm32", feature = "pressure-source")))]
             let supply = None;
-            #[cfg(all(target_arch = "wasm32", feature = "full-rate"))]
-            let observer: Option<&mut packet::RowObserver<'_>> = Some(&mut super::record);
-            #[cfg(not(all(target_arch = "wasm32", feature = "full-rate")))]
+            #[cfg(feature = "full-rate")]
+            let mut record = |frame: usize, row: &[f32]| {
+                let start = frame * row.len();
+                b.rows[start..start + row.len()].copy_from_slice(row);
+            };
+            #[cfg(feature = "full-rate")]
+            let observer = std::mem::take(&mut b.requested)
+                .then_some(&mut record as &mut packet::RowObserver<'_>);
+            #[cfg(not(feature = "full-rate"))]
             let observer = None;
             match packet::step_packet(controls, &mut b.block, supply, observer) {
                 Ok(()) => {
@@ -312,7 +342,13 @@ mod abi {
                 }
                 result.extend_from_slice(&block);
             }
-            assert!(source.0.iter().copied().eq(expected.iter().map(|s| s.jet.jet_flow)));
+            assert!(
+                source
+                    .0
+                    .iter()
+                    .copied()
+                    .eq(expected.iter().map(|s| s.jet.jet_flow))
+            );
             result
         };
         assert_eq!(run(true), run(false));
@@ -327,7 +363,12 @@ mod abi {
         fn load(src: &str) -> *const f32 {
             assert!(!device_alloc(src.len()).is_null());
             BUFFERS.with_borrow_mut(|b| b.text.copy_from_slice(src.as_bytes()));
-            device_load_fsim(src.len(), 0)
+            device_load_fsim(
+                src.len(),
+                0,
+                #[cfg(feature = "pressure-source")]
+                6,
+            )
         }
         let render = || {
             let header = load(CARD);
@@ -339,11 +380,22 @@ mod abi {
             let pressure = device_preset_drive(0);
             let ptr = device_step_block(mask, pressure, 0.000055, 0., 0., 1.);
             assert!(!ptr.is_null());
+            #[cfg(feature = "full-rate")]
+            let rows = device_observe_block();
             assert_eq!(ptr, device_step_block(mask, pressure, 0.000055, 0., 0., 1.));
             BUFFERS.with_borrow(|b| {
                 assert_eq!(&b.header[..5], &[2., 48000., 128., 8., 166.]);
                 assert_eq!(b.block.len(), BLOCK_FRAMES + 16 * 166);
                 assert!(b.block[..BLOCK_FRAMES].iter().any(|p| *p != 0.));
+                #[cfg(feature = "full-rate")]
+                {
+                    assert!(!b.requested);
+                    assert_eq!(b.rows.as_ptr(), rows);
+                    assert_eq!(b.rows.len(), BLOCK_FRAMES * 166);
+                    for (i, row) in b.rows.chunks_exact(166).enumerate() {
+                        assert_eq!(row[164], b.block[i]);
+                    }
+                }
                 for (i, row) in b.block[BLOCK_FRAMES..].chunks_exact(166).enumerate() {
                     assert_eq!(row[164], b.block[i * TELEMETRY_STRIDE]);
                 }
@@ -351,9 +403,28 @@ mod abi {
             })
         };
         let baseline = render();
+        #[cfg(feature = "full-rate")]
+        {
+            assert!(!device_observe_block().is_null());
+            assert!(device_step_block(0, f64::NAN, 0., 0., 0., 1.).is_null());
+            BUFFERS.with_borrow(|b| assert!(!b.requested));
+        }
+        #[cfg(feature = "pressure-source")]
+        {
+            // A regulator with no side valves can drive a plain pipe.
+            let pipe = include_str!(
+                "../../../data/instruments/descriptions/tin-whistle/organ-pipe-c5.fsim"
+            );
+            assert!(load(pipe).is_null());
+            assert!(device_header_ptr().is_null());
+            assert!(!device_load_fsim(pipe.len(), 0, 0).is_null());
+            BUFFERS.with_borrow(|b| assert_eq!(b.header[7], 0.));
+        }
         assert!(load(&CARD.replace(":cells 110", ":cells 4294967295")).is_null());
         assert!(device_last_error_len() > 0);
         assert_eq!(device_preset_count(), 0);
+        #[cfg(feature = "full-rate")]
+        assert!(device_observe_block().is_null());
         assert!(device_step_block(0, 280., 0., 0., 0., 1.).is_null());
         assert_eq!(render(), baseline);
     }

@@ -18,6 +18,12 @@ const {keys,geometry}=voice();
 const notes=score(keys), commands=player(notes);
 const hash=bytes=>createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
 
+test("G0 · refuse a missing observer and a refused description allocation",()=>{
+  const bare=new WebAssembly.Module(read("../src/tin-whistle/aeroacoustic.wasm"));
+  assert.throws(()=>instrument(bare,card,"breath",()=>{}),/full-rate observer/);
+  assert.throws(()=>instrument(bare,"","breath"),/description size/);
+});
+
 // First strong peak in the normalized difference correlation. The search
 // range is the same for all notes. Never fold a bad octave into a good one.
 function frequency(a,start,end) {

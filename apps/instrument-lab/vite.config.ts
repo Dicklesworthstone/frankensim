@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import matrix from "../wasm-manifest.json" with { type: "json" };
 import { DRUM_STRIKE_ASSETS } from "./src/live/assemblyRuntime.mjs";
+import { linkDevice } from "../../tools/aeroacoustic/device.mjs";
 
 // Public URL for the share cards (%VITE_SITE_URL% in index.html); the Cloudflare build sets
 // VITE_SITE_URL=https://frankensim.org/music/ and --base /music/.
@@ -18,16 +19,7 @@ const ductModule = process.env.AEROACOUSTIC_WASM && resolve(process.env.AEROACOU
 if (ductModule) {
   if (!statSync(ductModule).isFile()) throw new Error("AEROACOUSTIC_WASM must be a file");
   // Both the preview and the audio thread instantiate this module with {}.
-  const module = new WebAssembly.Module(readFileSync(ductModule));
-  if (WebAssembly.Module.imports(module).length) {
-    throw new Error("AEROACOUSTIC_WASM requires host imports. Link the archive with tools/aeroacoustic/build-wasm.sh");
-  }
-  const api = new WebAssembly.Instance(module, {}).exports;
-  if (!(api.memory instanceof WebAssembly.Memory) ||
-      ["alloc", "load_fsim", "header_ptr", "last_error_ptr", "last_error_len", "preset_count",
-       "preset_mask", "preset_drive", "csg_slice", "step_block"].some(name => typeof api["device_" + name] !== "function")) {
-    throw new Error("AEROACOUSTIC_WASM is missing the raw device interface");
-  }
+  linkDevice(readFileSync(ductModule));
 }
 
 // The two assembly workers import the same adapter and wasm-bindgen pair from

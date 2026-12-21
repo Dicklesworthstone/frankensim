@@ -1,19 +1,31 @@
-// Build an observation-only companion to the pinned instrument with WABT.
+// New solves can link the pressure supply and optional full-rate observer
+// directly. Only the archived edition needs WABT to expose these two ports.
 // The published Rust ABI records i%8==0 in slot i/8. Visit the same readout
 // after *every* call to sample(), copying each row before the slot is reused.
 // No changes inside sample(), its inputs, or the audio path. Reject an
 // unfamiliar compiler output rather than guessing at local numbers.
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {linkDevice} from "../../../tools/aeroacoustic/device.mjs";
 import {connect,packPlayer} from "./flue-boundary.mjs";
 
 export function microscope(wasm){
   return deviceBytes(wasm,null,true);
 }
-export function deviceBytes(wasm,player,trace=false){
+export function deviceBytes(wasm,player,trace=false,options=process.env){
+  const supply=options.AEROACOUSTIC_SUPPLY_WASM;
+  if(player&&supply){
+    const device=readFileSync(supply);
+    // Both roles restore the same linear memories from a checkpoint.
+    linkDevice(device,player,true);
+    return packPlayer(device,player);
+  }
   if(createHash("sha256").update(wasm).digest("hex")!==
-     "cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf")
-    throw Error("Review telemetry ABI before building the 48 kHz observer");
+     "cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf"){
+    linkDevice(wasm,player,trace||Boolean(player));
+    return player?packPlayer(wasm,player):wasm;
+  }
   const run=(command,args,input)=>execFileSync(command,args,{input,maxBuffer:16<<20});
   const raw=run("wasm2wat",["-"],wasm).toString();
   const wat=player?connect(raw):raw;

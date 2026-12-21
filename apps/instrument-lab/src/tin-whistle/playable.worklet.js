@@ -12,8 +12,9 @@ class WhistlePlayer extends AudioWorkletProcessor {
     }
     const d = this.device = new WebAssembly.Instance(module,body?{player:this.player}:{}).exports;
     const ptr = d.device_alloc(card.length);
+    if (!ptr || !card.length) throw Error("Device refused description size");
     new Uint8Array(d.memory.buffer, ptr, card.length).set(card);
-    const base = d.device_load_fsim(card.length, 0);
+    const base = d.device_load_fsim(card.length, 0, body ? 6 : 0);
     if (!base || ![2,48000,128,8,166,110,24,6].every((x,i) =>
       new Float32Array(d.memory.buffer,base,8)[i] === x)) throw Error("Wrong whistle ABI");
 
