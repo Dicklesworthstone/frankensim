@@ -133,7 +133,7 @@ use [La Bella 10MT gauges and loads](https://www.stringsbymail.com/la-bella-10mt
 Their bending stiffness extrapolates the nearest documented wire at a
 fixed core fraction. Neither the winding construction nor the original
 room is known. The listening positions are calculated from the moving
-instrument surfaces and sound hole. Studio and hall add early reflections.
+instrument surfaces and sound hole. Studio and hall include wall reflections.
 
 The two directions of vibration need not have quite the same effective
 length. A fretted wire can roll across the crown while the groove at
@@ -148,23 +148,36 @@ no direct measurements of torsional rigidity for this set.
 Three direct microphones sit one metre from the saddle, one facing
 the top and two turned 45° toward the bass and treble sides. Studio
 and Recital hall put the central microphone in two hypothetical rooms.
-For each room, reflect the microphone in the walls, floor and ceiling,
-once and twice. The resulting 24 images each see a different projection
-of the moving surfaces and the opening. They add at the central microphone
-after the travel time of each path. The ticks in Spectrum give the
-geometric delays from the saddle, rounded to the sample. The actual
-wavefronts span the instrument. The teal pressure trace uses the direct
-central microphone at the same instant as the gold trace.
+Both use an omnidirectional receiver with the same scale of 2 Pa per
+unit of playback amplitude. The recital hall opens first. I chose it
+for the decay between the runs and the space after the final bass.
 
-The reduction in `modal_arrivals.py` retains every damped body pole on
-each path. Eight combinations of the bridge forces represent the short
-transient as the wavefront passes. To check this approximation, convolve
-all 96 modal accelerations with the full surface propagation kernels
-and sum over the same paths. In the opening 2.00–4.25 s of the ten-string
-spruce solve, the RMS error relative to that calculation was below
-−70 dB for each direct microphone and −56 dB for each room. This measures
-the reduction error only. The room dimensions and wall absorption are
-assumptions, and the model omits later reflections.
+| Space | Inside dimensions (m) | Saddle location (m) | Image order | Flight budget |
+| --- | --- | --- | --- | --- |
+| Studio | 4.8 × 5.6 × 3.1 | 2.1, 1.9, 1.12 | 1–18 | 208 ms |
+| Recital hall | 7.5 × 9.2 × 4.8 | 3.55, 3.1, 1.12 | 1–20 | 446 ms |
+
+The ticks in Spectrum mark travel from the saddle to the first 24
+images, with one or two reflections. Each sees the whole radiating
+surface. For higher orders, 98 directions approximate the outgoing
+field. Each path keeps its distance and angle of incidence. The walls
+use the stiff solution for real admittance at the assumed diffuse
+absorption of each face. Air at 20 °C and 50% relative humidity
+disperses and attenuates the waves. Diffuse scattering is omitted.
+The teal trace shows the direct central pressure at the same instant
+as the gold trace.
+
+The direct rays keep all 96 damped poles and eight combinations of
+bridge forces for the transient. For each room, `modal_arrivals.py`
+propagates the observation through the free motion of the shell. Six
+force projections account for waves still in flight. One delayed
+observation of all the poles keeps the subsequent decay. Only the
+reflected field uses a 16 kHz grid. The solver reads the forces and
+motion at 48 kHz, including in live play. In a six-second opening check
+on ten-string spruce, RMS pressure error relative to summing the full
+surface paths at 48 kHz was −56.8 dB in Studio and −55.2 dB in Recital
+hall. This compares numerical reductions of the same model. The room
+dimensions, wall absorption and microphone position remain assumptions.
 
 ## Playing from a MIDI controller
 

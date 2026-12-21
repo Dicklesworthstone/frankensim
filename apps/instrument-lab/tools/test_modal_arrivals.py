@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 from scipy.linalg import expm
 
-from modal_arrivals import separate
+from modal_arrivals import fold_paths, separate
 
 
 class Arrivals(unittest.TestCase):
@@ -30,3 +30,17 @@ class Arrivals(unittest.TestCase):
         front = np.diff(np.pad(onset[:, 0], (1, n-len(onset))))
         self.assertGreater(np.linalg.norm(delayed-direct), .1)
         np.testing.assert_allclose(delayed+front, direct, atol=2e-14, rtol=2e-13)
+
+        # G1. Observe the same two patches of a pump enclosure through
+        # three reflected paths. The fold must preserve the entire decay
+        # even though it stores no further taps after the last arrival.
+        paths = np.zeros(88)
+        paths[[1, 17, 87]] = .6, -.2, .04
+        field = np.convolve(paths, h[:, 0])
+        k, (speed, strain) = fold_paths(np.array([[w, loss, port]]), field[:, None], rate)
+        tail = np.diff(motion @ [w*strain, speed])*rate
+        folded = np.diff(np.pad(k[:, 0], (1, n-len(k))))
+        delay = len(field)-1
+        folded[delay:] += tail[:n-delay]
+        np.testing.assert_allclose(folded, np.convolve(paths, direct)[:n],
+                                   atol=2e-14, rtol=2e-13)

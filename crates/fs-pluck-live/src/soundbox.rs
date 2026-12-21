@@ -419,7 +419,9 @@ impl BoxBank {
             row[4] = flow as f32;
             row[5] = energy as f32;
         }
-        self.ready = self.arrivals.listen(&mut self.output, frames);
+        self.ready = self
+            .arrivals
+            .listen(&mut self.output, frames, &self.card[FRONT..TWIST]);
         self.ready
     }
 }

@@ -170,11 +170,15 @@ includes instantaneous tension and travel. The caller owns any further
 motion of the two controls.
 
 Each pressure receiver samples the same moving surface at retarded times.
-The card stores two real coefficients per damped pole for each of three
-direct rays and 24 image rays per room. A finite wavefront correction uses
-eight projections of changes in bridge force. Truncation of that correction
-can leave small errors at the attack. The image weights assume planar
-boundaries with frequency-independent absorption. Late scattering and
+The three direct rays retain two real coefficients per damped pole and
+eight projections of changes in bridge force for the finite wavefront.
+The two reflected fields use six independent force projections and one
+delayed observation of all the poles per room. The angular cut, finite
+flight time, force rank and 16 kHz quadrature for reflected paths introduce
+error. The force ports, modes and direct paths stay at 48 kHz. The
+quadrature takes its time from propagation, adding no delay to a stroke.
+Planar walls have real admittance and angle-dependent reflection. Air
+loss and dispersion act along each image path. Diffuse scattering and
 feedback from the listening room into the shell are omitted.
 
 Blocks are bounded by 128 frames at 48 kHz. Check `box_card_length`, `box_channels`,
@@ -188,7 +192,8 @@ with no anatomical or absolute sound-level validation.
 ## Conformance tests
 
 - `apps/instrument-lab/tools/test_modal_arrivals.py` (G1) compares a
-  two-patch pressure signal to a damped oscillator with explicit delays.
+  two-patch pressure signal to a damped oscillator with explicit delays,
+  including the free decay of a pump casing after three reflected paths.
   `apps/instrument-lab/tests/guitar-play.mjs` (G3/G5) shifts a receiver,
   checks isolation from the other receivers and mechanics, and exercises
   checkpoint replay, including contact and the pending wavefronts.

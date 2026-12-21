@@ -109,7 +109,7 @@
   <span class="spacer"></span>
   <label>Strings <select id="courses"><option value="ten-">10 · Yepes</option><option value="">6 · Classic</option></select></label>
   <label>Build <select id="build"><option value="wood">Spruce & nylon</option><option value="bridge">Near the bridge</option><option value="gold">14K gold · −8va</option></select></label>
-  <label>Listen <select id="ear"><option value="3">Studio</option><option value="4">Recital hall</option><option value="1">Direct · face</option><option value="0">Direct · bass</option><option value="2">Direct · treble</option></select></label>
+  <label>Listen <select id="ear"><option value="4">Recital hall</option><option value="3">Studio</option><option value="1">Direct · face</option><option value="0">Direct · bass</option><option value="2">Direct · treble</option></select></label>
  </div>
 </section>
 <section id="pad" aria-label="Play by hand" tabindex="-1" hidden>
@@ -167,7 +167,7 @@
  <p>Each string vibrates in two directions and drives 96 shared modes of the braced plates and air cavity. As the finger presses a string down, the slope of the string pulls on the saddle even after the vibration dies away. When the vibrating length changes, the model transfers the waves to the new span. Some energy can be lost in this approximation. The nail is a flexible leaf. The player uses an idealised adult hand.</p>
  <p>The top and air maps sum the first sixteen coupled modes at the selected sample. The single-mode view magnifies one shape. String lines show deflection at the hand. In Air, gold means compression just inside the top and teal means expansion. The chart shows the mean across the cavity using all 96 modes. Switch off the pressure map to look through the sound hole.</p>
  <p>The plates flex against a curved rim. Inside, the air can form standing waves. Outside, the moving air adds inertia and carries energy away. The model estimates this loading at each mode’s frequency and extrapolates wood properties above 2 kHz.</p>
- <p>In Spectrum, listen one metre from the saddle. Each part of the guitar reaches the microphone at a slightly different time. The ticks span 60 ms and show the paths from the saddle itself. Studio and hall add 24 paths with one or two reflections each. The rooms are imagined, with no diffuse tail.</p>
+ <p>In Spectrum, listen one metre from the saddle. The ticks mark the direct sound and the first 24 reflected paths in the opening 60 ms. Each part of the guitar reaches the microphone at a slightly different time. The studio follows up to 18 wall reflections per path and the recital hall up to 20. Both rooms are imagined. The walls absorb sound according to the angle of arrival, and the air takes more energy from high frequencies. Select Direct to hear the guitar alone.</p>
  <p>Space plays or pauses. While paused, use the sample buttons for an exact instant. Slower playback also lowers pitch. Drag to orbit. Tap a string to hold its measurements on screen.</p>
 </dialog>
 <script type="module" src="./src/guitar.js"></script>

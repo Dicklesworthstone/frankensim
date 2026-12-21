@@ -208,14 +208,14 @@ function arrivals(c,w,h,d){
   print(c,"Direct "+ms(direct)+" ms",44,h-14,teal);
   let end="No reflections";
   if(room){
-    const start=d.ear===HALL?27:3;
+    const start=d.ear===HALL?24:0;
     let first=Infinity,last=0;
     for(let j=start;j<start+24;j++){
-      const t=rays[j][0];
+      const t=d.card.arrivals.early[j];
       first=min(first,t);last=max(last,t);
       line(c,x(t),y-4,x(t),y+4,amber,1.5);
     }
-    end=(w<315?"Echoes ":"Reflections ")+ms(first)+"–"+ms(last)+" ms";
+    end=(w<315?"Early ":"Early paths ")+ms(first)+"–"+ms(last)+" ms";
   }
   print(c,end,w-21,h-14,room?amber:faint,"right");
 }

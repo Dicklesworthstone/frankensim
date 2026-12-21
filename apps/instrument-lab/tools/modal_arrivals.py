@@ -5,9 +5,10 @@ The spatial quadrature and the decay of the exterior potential are those
 of modal_response.propagation. No driving history enters the reduction.
 """
 import numpy as np
-from scipy.signal import fftconvolve
+from scipy.signal import fftconvolve, firwin, oaconvolve
 
-from modal_response import propagation
+from modal_response import cube_directions, propagation, scattered_paths
+from room_boundary import air_propagation
 
 
 def separate(body, response, delay, rate):
@@ -79,9 +80,78 @@ def arrivals(model, paths, budget, *, rank, rate, fluid):
     basis = right[:rank]
     taps = []
     for kernel, (_, count) in zip(kernels, budget, strict=True):
+        if not count:
+            continue
         k = (kernel@basis.T).ravel()
         keep = np.argsort(np.abs(k), kind="stable")[-count:]
         keep.sort()
         taps.append(np.column_stack([keep//rank, keep%rank, k[keep]]))
     return dict(rays=np.array(residues).tolist(), basis=basis.tolist(),
                 taps=np.vstack(taps).tolist())
+
+
+def fold_paths(body, field, rate):
+    """Sum delayed acceleration probes into a finite port kernel and one ray.
+
+    Before the last arrival, apply one free step A to each velocity kick.
+    After it, observe the actual body state at that delay, retaining all
+    its poles indefinitely. Propagating the observer by A transpose avoids
+    ever integrating damping backwards. For a pump casing in a plant room,
+    vehicle door in a garage or sheet press in a hall, only the geometry,
+    fluid, structural modes and force participation change.
+    """
+    w, loss = body[:, :2].T
+    g = loss/2
+    if not (field.shape[1] == len(w) and len(field) and np.all((g >= 0) & (w > g))):
+        raise ValueError("Expected an acceleration field on underdamped modes")
+    nu = np.sqrt(w*w-g*g)
+    pole = np.exp((-g+1j*nu)/rate)
+    s = pole.imag/nu
+    a, b, d = pole.real+g*s, w*s, pole.real-g*s
+    v, u = np.zeros((2, len(w)))
+    kicks = np.empty_like(field)
+    for i, coefficient in enumerate(field):
+        v += coefficient
+        if i == len(field)-1:
+            # This kick is already in the delayed velocity observation.
+            kicks[i] = 0.
+            break
+        v, u = d*v+b*u, a*u-b*v
+        kicks[i] = v
+    return kicks@body[:, 2:], np.r_[v, u]
+
+
+def reflected(model, rooms, rate, fluid, *, humidity, rank):
+    """Specular sound pressure from the same mechanical force ports.
+
+    The direct probes keep the mechanical clock. Only the longer paths
+    use a coarser quadrature. Reserve time for analysis and synthesis in
+    the *flight* interval. The terminal observation is already on a grid
+    point, where the other samples of the cardinal window vanish.
+    """
+    body = model[0]
+    stride, half = 3, 42
+    window = firwin(2*half+1, 1/stride, window=('kaiser', 9.), scale=False)
+    air = air_propagation(rate, 1024, humidity)
+    kernels, poles = [], []
+    for cells, delta, points, walls, ticks in rooms:
+        if np.max(body[:, 0]) >= np.pi*rate/stride or ticks*stride <= 3*half:
+            raise ValueError("Insufficient room sampling or delay budget")
+        field = np.zeros((ticks*stride+1, len(body)))
+        terms = scattered_paths(model, cells, delta, points, cube_directions(2), None,
+                                walls, air, rate, exact_order=2, fluid=fluid)
+        for h, train in terms:
+            response = oaconvolve(h, train[:, None], axes=0)
+            n = min(len(field), len(response))
+            field[:n] += response[:n]
+        if np.max(abs(field[:3*half])) > 1e-12:
+            raise ValueError("Image too close for the reflected-pressure grid")
+        kernel, tail = fold_paths(body, field, rate)
+        smooth = fftconvolve(kernel, window[:, None], axes=0)
+        sample = stride*smooth[3*half::stride]
+        kernels.append(np.pad(sample, ((0, ticks-len(sample)), (0, 0))))
+        poles.append(tail.tolist())
+    _, _, basis = np.linalg.svd(np.vstack(kernels), full_matrices=False)
+    basis = basis[:rank]
+    return dict(window=window.tolist(), poles=poles, basis=basis.tolist(),
+                paths=[(basis@k.T).tolist() for k in kernels])

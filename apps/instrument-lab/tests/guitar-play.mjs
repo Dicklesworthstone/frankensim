@@ -95,9 +95,14 @@ function hammerHistory(mode){
   const {onset}=live.plan.slur;
   play(onset-live.now);
   if(mode==="reset"||mode==="resume"){
-    const fresh=new Session(module,instrument(a,"ten-wood"),"wood").guitar;
-    if(mode==="resume")fresh.seek(onset,live.guitar.save());
-    live.guitar=fresh;
+    const fresh=new Session(module,instrument(a,"ten-wood"),"wood");
+    if(mode==="resume")fresh.guitar.seek(onset,live.guitar.save());
+    // The silent control has no stored motion. Give it the same time
+    // origin as the other cases, including the reflected-path grid.
+    else fresh.render(onset,(_,row,n)=>{
+      for(let j=0;j<n;j++)assert.equal(row[j*STRIDE+STUDIO],0);
+    });
+    live.guitar=fresh.guitar;
   }
 
   play(10800);

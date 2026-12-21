@@ -31,12 +31,17 @@ export function cards(a, name, live=false) {
   const torsion=b.torsion??Array(n).fill(0);
   if(torsion.length!==n)throw Error("Wrong torsion card");
   const modes=b.modes.flatMap(m=>[...m.slice(0,2+n),...pad,...m.slice(2+n,2+2*n),...pad,...m.slice(2+2*n)]);
-  const {rays,basis,taps}=b.arrivals;
-  if(rays.length!==51||rays.some(r=>r.length!==193)||basis.length!==8||basis.some(w=>w.length!==2*n)||
-     taps.length!==6560||taps.some(t=>t.length!==3))throw Error("Wrong pressure layout");
-  const drive=basis.flatMap(w=>[...w.slice(0,n),...pad,...w.slice(n),...pad]);
+  const {rays,basis,taps,reflected,early}=b.arrivals;
+  const matrix=(m,rows,cols)=>m?.length===rows&&m.every(row=>row.length===cols);
+  if(!matrix(rays,3,193)||!matrix(basis,8,2*n)||!matrix(taps,1440,3)||early?.length!==48||
+     !matrix(reflected?.basis,6,2*n)||reflected.window.length!==85||!matrix(reflected.poles,2,192)||
+     reflected.paths.length!==2||!matrix(reflected.paths[0],6,3328)||!matrix(reflected.paths[1],6,7136))
+    throw Error("Wrong pressure layout");
+  const drive=rows=>rows.flatMap(w=>[...w.slice(0,n),...pad,...w.slice(n),...pad]);
   return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
-    ...modes,...a.player.digits.flat(),...rays.flat(),...drive,...taps.flat(),...torsion,...pad]);
+    ...modes,...a.player.digits.flat(),...rays.flat(),...drive(basis),...taps.flat(),
+    ...drive(reflected.basis),...reflected.window,...reflected.poles.flat(),...reflected.paths.flat(2),
+    ...torsion,...pad]);
 }
 
 // A stroke describes motor motion. Contact loads, endpoint transfers

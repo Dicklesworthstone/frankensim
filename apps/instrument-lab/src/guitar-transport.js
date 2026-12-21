@@ -104,7 +104,7 @@ export class Transport {
   constructor(module,a,redraw,fail){
     this.a=a;this.module=module;this.limit=a.player.samples;
     this.t=Math.max(0,a.player.bars[0][0]-Math.round(.24*RATE));
-    this.rate=1;this.ear=STUDIO;this.loop=null;
+    this.rate=1;this.ear=HALL;this.loop=null;
     this.playing=false;this.segments=[];this.revision=0;
     this.redraw=redraw;this.fail=fail;
     this.pages=new Pages(module,a,i=>{

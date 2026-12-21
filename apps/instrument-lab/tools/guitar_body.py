@@ -12,8 +12,8 @@ from elastic_section import circular_torsion
 from enclosed_fluid import CAVITY_LIMIT
 from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
-from room_boundary import receiver_images
-from modal_arrivals import arrivals
+from room_boundary import diffuse_wall, receiver_images
+from modal_arrivals import arrivals, reflected
 from orthotropic_panel import Sheet, Rail, Collar, reduce_panel, section_integral
 from guitar_player import OPEN, EXTRA, performance
 
@@ -247,12 +247,22 @@ def assemble(parts,gold,degree,extended=False):
     coeff=np.stack([result.omega,result.damping,*result.mobility,result.compression,result.piston])
     model=(coeff[:-2].T,cavity.xyz-origin,result.flux,None,cavity.exterior)
     paths=[[(np.array([0,np.sin(a),np.cos(a)]),1.)] for a in np.deg2rad([-45,0,45])]
-    paths.extend([images([4.8,5.6,3.1],[2.1,1.9,1.12],[(.55,.52),(.48,.7),(.12,.65)]),
-                  images([7.5,9.2,4.8],[3.55,3.1,1.12],[(.23,.23),(.25,.42),(.12,.24)])])
-    # Limits per field in soundbox/arrival.rs. Each retains every pole
-    # and a reduced set of onset terms for the first wavefront.
-    budget=[(512,480)]*3+[(2048,2304),(3072,2816)]
+    spaces=[([4.8,5.6,3.1],[2.1,1.9,1.12],[(.55,.52),(.48,.7),(.12,.65)],18,3328),
+            ([7.5,9.2,4.8],[3.55,3.1,1.12],[(.23,.23),(.25,.42),(.12,.24)],20,7136)]
+    # Retain the first two orders for the timing plot and the unchanged
+    # direct-probe projection basis. Only the three direct paths play here.
+    paths.extend(images(*spec[:3]) for spec in spaces)
+    budget=[(512,480)]*3+[(2048,0),(3072,0)]
     field=arrivals(model,paths,budget,rank=8,rate=RATE,fluid=cavity.fluid)
+    field['early']=[r[0] for r in field['rays'][3:]]
+    field['rays']=field['rays'][:3]
+    rooms=[]
+    for size,source,absorption,order,ticks in spaces:
+        point=np.asarray(source)
+        cells,delta=receiver_images(size,point,point+[0,1,0],order,direct=False)
+        walls=[[diffuse_wall(a) for a in face] for face in absorption]
+        rooms.append((cells,delta,delta[:,[0,2,1]]*[1,-1,1],walls,ticks))
+    field['reflected']=reflected(model,rooms,RATE,cavity.fluid,humidity=.50,rank=6)
     w=result.omega
     print('gold' if gold else 'wood', 'first poles Hz',np.round(w[:10]/(2*np.pi),1),'upper Hz',round(w[-1]/(2*np.pi)))
     rows=wires(gold,extended,SCORE_A)

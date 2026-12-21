@@ -6,18 +6,118 @@ use super::{BLOCK, CHANNELS, DETAIL, M, N, dot};
 const RANK: usize = 8;
 const BASIS: usize = RANK * 2 * N;
 const POLES: usize = 2 * M;
-// Reading order in the card: three direct rays, then the two image
-// fields. (ray count, delay line length, onset coefficient count)
-const FIELDS: [(usize, usize, usize); 5] = [
-    (1, 512, 480),
-    (1, 512, 480),
-    (1, 512, 480),
-    (24, 2048, 2304),
-    (24, 3072, 2816),
-];
-const RAYS: usize = 51 * (1 + POLES);
-pub(super) const CARD: usize = RAYS + BASIS + 3 * (3 * 480 + 2304 + 2816);
-pub(super) const STATE: usize = RANK + 5 + 3 * 512 + 2048 + 3072;
+const RAYS: usize = 3 * (1 + POLES);
+
+// Long specular paths use a 16 kHz quadrature. Each field ends in one
+// delayed observation of the actual modes, so weakly damped structures
+// can keep radiating for longer than the flight budget.
+const PORTS: usize = 6;
+const TICKS: [usize; 2] = [3328, 7136];
+const STEP: usize = 3;
+const WIDTH: usize = 29;
+const MEMORY: usize = STEP * WIDTH;
+const FILTER: usize = MEMORY - 2;
+const DRIVE: usize = PORTS + TICKS.len();
+const DIRECT: usize = RAYS + BASIS + 3 * 3 * 480;
+const WINDOW: usize = DIRECT + PORTS * 2 * N;
+const RESIDUE: usize = WINDOW + FILTER;
+const KERNEL: usize = RESIDUE + POLES * TICKS.len();
+pub(super) const CARD: usize = KERNEL + PORTS * (TICKS[0] + TICKS[1]);
+pub(super) const STATE: usize =
+    RANK + PORTS + 3 * 513 + 1 + DRIVE * MEMORY + TICKS[0] + TICKS[1] + 2 * (1 + WIDTH);
+
+#[derive(Default)]
+struct Room {
+    wave: Vec<f64>,
+    head: usize,
+    pressure: [f64; WIDTH],
+}
+
+impl Room {
+    fn emit(&mut self, taps: &[f64], input: &[f64], tail: f64) -> f64 {
+        // Clock the delay line only on grid points, in emission order.
+        let n = self.wave.len();
+        let (before, after) = self.wave.split_at_mut(self.head);
+        for (row, &x) in taps.chunks_exact(n).zip(input) {
+            let (a, b) = row.split_at(after.len());
+            for (y, k) in after.iter_mut().zip(a) {
+                *y += x * k;
+            }
+            for (y, k) in before.iter_mut().zip(b) {
+                *y += x * k;
+            }
+        }
+        // Analysis and synthesis each take 14 ticks of travel time.
+        self.wave[(self.head + n - (WIDTH - 1)) % n] += tail;
+        let next = std::mem::take(&mut self.wave[self.head]);
+        self.head = (self.head + 1) % n;
+        next
+    }
+}
+
+#[derive(Default)]
+struct Reflections {
+    rooms: [Room; 2],
+    history: Vec<[f64; MEMORY]>,
+    tick: usize,
+}
+
+impl Reflections {
+    fn clear(&mut self) {
+        self.tick = 0;
+        self.history.resize(DRIVE, [0.; MEMORY]);
+        self.history.fill([0.; MEMORY]);
+        for (room, n) in self.rooms.iter_mut().zip(TICKS) {
+            room.head = 0;
+            room.pressure.fill(0.);
+            room.wave.resize(n, 0.);
+            room.wave.fill(0.);
+        }
+    }
+
+    fn sample(&mut self, card: &[f64], input: &[[f64; BLOCK]], frame: usize) -> [f64; 2] {
+        let pos = MEMORY - 1 - self.tick;
+        let coarse = pos / STEP;
+        let phase = self.tick % STEP;
+        self.tick = (self.tick + 1) % MEMORY;
+        for (x, col) in self.history.iter_mut().zip(&input[POLES + RANK..]) {
+            x[pos] = col[frame];
+        }
+        for (x, weights) in self.history[PORTS..]
+            .iter_mut()
+            .zip(card[RESIDUE..KERNEL].chunks_exact(POLES))
+        {
+            x[pos] = weights.iter().zip(input).map(|(k, v)| k * v[frame]).sum();
+        }
+        let window = &card[WINDOW..RESIDUE];
+        if phase == 0 {
+            let drive: [f64; DRIVE] = std::array::from_fn(|i| {
+                let (a, b) = self.history[i].split_at(pos);
+                window
+                    .iter()
+                    .zip(b.iter().chain(a))
+                    .map(|(k, x)| k * x)
+                    .sum()
+            });
+            let mut taps = &card[KERNEL..];
+            for (room, &tail) in self.rooms.iter_mut().zip(&drive[PORTS..]) {
+                let (field, next) = taps.split_at(PORTS * room.wave.len());
+                taps = next;
+                room.pressure[coarse] = room.emit(field, &drive[..PORTS], tail);
+            }
+        }
+        self.rooms.each_ref().map(|room| {
+            let (a, b) = room.pressure.split_at(coarse);
+            STEP as f64
+                * window[phase..]
+                    .iter()
+                    .step_by(STEP)
+                    .zip(b.iter().chain(a))
+                    .map(|(k, x)| k * x)
+                    .sum::<f64>()
+        })
+    }
+}
 
 struct Term {
     delay: usize,
@@ -86,8 +186,9 @@ impl Field {
 }
 
 pub(super) struct Bank {
-    fields: [Field; 5],
-    previous: [f64; RANK],
+    fields: [Field; 3],
+    reflected: Reflections,
+    previous: [f64; RANK + PORTS],
     input: Vec<[f64; BLOCK]>,
 }
 
@@ -95,32 +196,33 @@ impl Bank {
     pub fn new() -> Self {
         Self {
             fields: std::array::from_fn(|_| Field::default()),
-            previous: [0.; RANK],
-            input: vec![[0.; BLOCK]; POLES + RANK],
+            reflected: Reflections::default(),
+            previous: [0.; RANK + PORTS],
+            input: vec![[0.; BLOCK]; POLES + RANK + PORTS],
         }
     }
 
     pub fn prepare(&mut self, card: &[f64]) -> Option<()> {
         let mut rays = card[..RAYS].chunks_exact(1 + POLES);
-        let mut onset = card[RAYS + BASIS..].chunks_exact(3);
+        let mut onset = card[RAYS + BASIS..DIRECT].chunks_exact(3);
         self.previous.fill(0.);
-        for (field, (nr, length, count)) in self.fields.iter_mut().zip(FIELDS) {
+        self.reflected.clear();
+        for field in &mut self.fields {
             field.head = 0;
-            field.queue.resize(length, 0.);
+            field.queue.resize(512, 0.);
             field.queue.fill(0.);
             field.terms.clear();
-            let limit = length - BLOCK + 1;
-            for ray in rays.by_ref().take(nr) {
-                let delay = index(ray[0], limit)?;
-                for (column, &gain) in ray[1..].iter().enumerate() {
-                    field.terms.push(Term {
-                        delay,
-                        column,
-                        gain,
-                    });
-                }
+            let limit = field.queue.len() - BLOCK + 1;
+            let ray = rays.next()?;
+            let delay = index(ray[0], limit)?;
+            for (column, &gain) in ray[1..].iter().enumerate() {
+                field.terms.push(Term {
+                    delay,
+                    column,
+                    gain,
+                });
             }
-            for tap in onset.by_ref().take(count) {
+            for tap in onset.by_ref().take(480) {
                 field.terms.push(Term {
                     delay: index(tap[0], limit)?,
                     column: POLES + index(tap[1], RANK)?,
@@ -138,19 +240,25 @@ impl Bank {
     }
 
     pub fn drive(&mut self, frame: usize, card: &[f64], force: &[f64; 2 * N]) {
-        for (i, weights) in card[RAYS..RAYS + BASIS].chunks_exact(2 * N).enumerate() {
+        let reflected = card[DIRECT..WINDOW].chunks_exact(2 * N);
+        for (i, weights) in card[RAYS..RAYS + BASIS]
+            .chunks_exact(2 * N)
+            .chain(reflected)
+            .enumerate()
+        {
             let value = dot(force, weights);
             self.input[POLES + i][frame] = value - self.previous[i];
             self.previous[i] = value;
         }
     }
 
-    pub fn listen(&mut self, output: &mut [f32], frames: usize) -> bool {
+    pub fn listen(&mut self, output: &mut [f32], frames: usize, card: &[f64]) -> bool {
         for field in &mut self.fields {
             field.route(&self.input, frames);
         }
-        for row in output.chunks_exact_mut(CHANNELS).take(frames) {
-            let [left, centre, right, studio, hall] = self.fields.each_mut().map(Field::receive);
+        for (j, row) in output.chunks_exact_mut(CHANNELS).take(frames).enumerate() {
+            let [left, centre, right] = self.fields.each_mut().map(Field::receive);
+            let [studio, hall] = self.reflected.sample(card, &self.input, j);
             row[0] = left as f32;
             row[1] = centre as f32;
             row[2] = right as f32;
@@ -177,6 +285,24 @@ impl Bank {
                 return false;
             };
             field.head = head;
+        }
+        let r = &mut self.reflected;
+        let mut phase = [r.tick as f64];
+        transfer(&mut phase);
+        let Some(tick) = index(phase[0], MEMORY) else {
+            return false;
+        };
+        r.tick = tick;
+        transfer(r.history.as_flattened_mut());
+        for room in &mut r.rooms {
+            transfer(&mut room.wave);
+            transfer(&mut room.pressure);
+            let mut value = [room.head as f64];
+            transfer(&mut value);
+            let Some(head) = index(value[0], room.wave.len()) else {
+                return false;
+            };
+            room.head = head;
         }
         true
     }
