@@ -1,5 +1,5 @@
 //! Raw ABI 2 for the .fsim editor and its audio worklet.
-//! See build-wasm.sh for the import-free link.
+//! See build-wasm.sh for bare, external-supply and full-rate links.
 #![deny(unsafe_code)]
 
 // Only link the owners needed by this device. The module aliases also
@@ -15,6 +15,51 @@ pub mod jet_edge;
 pub mod live_duct;
 #[path = "../../../crates/fs-wasm/src/aeroacoustic_device.rs"]
 pub mod packet;
+
+// A scalar-only WebAssembly connection to a separate pressure source.
+// It owns its own linear memory and exports three typed functions. The
+// six channels belong to that companion's connector, not the duct model.
+#[cfg(all(target_arch = "wasm32", feature = "pressure-source"))]
+#[allow(unsafe_code)] // Foreign declarations only, no pointer crosses the supply port.
+mod supply {
+    use super::{aeroacoustic_device::DEVICE_SUBSTEPS, packet::PressureSource};
+
+    #[link(wasm_import_module = "player")]
+    unsafe extern "C" {
+        safe fn body_advance() -> f64;
+        safe fn body_port(index: usize) -> f64;
+        safe fn body_exchange(flow: f64, frame: usize) -> f64;
+    }
+
+    pub const CHANNELS: usize = 6;
+    pub struct Supply;
+
+    impl PressureSource for Supply {
+        fn inlet(&mut self, openings: &mut [f64]) -> [f64; DEVICE_SUBSTEPS] {
+            let pressure = body_advance();
+            for (i, fraction) in openings.iter_mut().enumerate() {
+                *fraction = body_port(i);
+            }
+            [pressure; DEVICE_SUBSTEPS]
+        }
+
+        fn exchange(&mut self, channel_m3_s: f64, frame: usize) -> f64 {
+            body_exchange(channel_m3_s, frame)
+        }
+    }
+}
+
+// Use the existing observer ABI. The host sees a byte offset into this
+// module's own linear memory only for the duration of this call.
+#[cfg(all(target_arch = "wasm32", feature = "full-rate"))]
+#[allow(unsafe_code)] // Typed Wasm import, no native pointer dereference.
+fn record(frame: usize, values: &[f32]) {
+    #[link(wasm_import_module = "trace")]
+    unsafe extern "C" {
+        safe fn row(frame: usize, offset: usize);
+    }
+    row(frame, values.as_ptr() as usize);
+}
 
 #[cfg(any(target_arch = "wasm32", test))]
 #[allow(unsafe_code)] // Only the ABI export names. All pointers refer to Rust-owned buffers.
@@ -65,6 +110,11 @@ mod abi {
                 .and_then(|src| packet::load_fsim(src, flags));
             match loaded {
                 Ok(header) => {
+                    #[cfg(all(target_arch = "wasm32", feature = "pressure-source"))]
+                    if header[7] as usize != super::supply::CHANNELS {
+                        b.error = "Incompatible side-port count for this supply".into();
+                        return null();
+                    }
                     b.error.clear();
                     // Materialise the block before any worklet caches a view of memory.
                     b.block.resize(
@@ -165,15 +215,23 @@ mod abi {
             if b.header.is_empty() {
                 return null();
             }
-            match packet::step_block_into(
-                mask,
+            let controls = packet::Controls {
+                open_mask: mask,
                 drive_pa,
-                offset_m,
-                closure,
-                vibrato,
-                turbulence,
-                &mut b.block,
-            ) {
+                edge_offset_m: offset_m,
+                articulation: closure,
+                vibrato_depth: vibrato,
+                turbulence_gain: turbulence,
+            };
+            #[cfg(all(target_arch = "wasm32", feature = "pressure-source"))]
+            let supply: Option<&mut dyn packet::PressureSource> = Some(&mut super::supply::Supply);
+            #[cfg(not(all(target_arch = "wasm32", feature = "pressure-source")))]
+            let supply = None;
+            #[cfg(all(target_arch = "wasm32", feature = "full-rate"))]
+            let observer: Option<&mut packet::RowObserver<'_>> = Some(&mut super::record);
+            #[cfg(not(all(target_arch = "wasm32", feature = "full-rate")))]
+            let observer = None;
+            match packet::step_packet(controls, &mut b.block, supply, observer) {
                 Ok(()) => {
                     b.error.clear();
                     b.block.as_ptr()
@@ -184,6 +242,80 @@ mod abi {
                 }
             }
         })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn g3_g5_pressure_source_and_full_rate_observer_preserve_every_packet() {
+        use super::aeroacoustic_device::{AeroacousticDevice, DEVICE_SUBSTEPS};
+        use packet::{Controls, PressureSource};
+        // A pressure pulse through a pipe with six partially open taps.
+        // The reference uses the duct directly, without the packet adapter.
+        let card = include_str!(
+            "../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"
+        );
+        let controls = Controls {
+            open_mask: 0,
+            drive_pa: 0.,
+            edge_offset_m: 0.,
+            articulation: 0.,
+            vibrato_depth: 0.,
+            turbulence_gain: 1.,
+        };
+        struct Supply(Vec<f64>);
+        impl PressureSource for Supply {
+            fn inlet(&mut self, openings: &mut [f64]) -> [f64; DEVICE_SUBSTEPS] {
+                openings.fill(0.3);
+                [90., 95., 100., 110.]
+            }
+            fn exchange(&mut self, flow: f64, frame: usize) -> f64 {
+                assert_eq!(frame, self.0.len() % BLOCK_FRAMES);
+                self.0.push(flow);
+                0.
+            }
+        }
+        let mut direct = AeroacousticDevice::from_fsim(card, 0).unwrap();
+        direct.set_control(0, 0., 0., 0., 0., 1.).unwrap();
+        let expected: Vec<_> = (0..4 * BLOCK_FRAMES)
+            .map(|_| direct.advance([90., 95., 100., 110.], &[0.3; 6]).unwrap())
+            .collect();
+        let run = |full: bool| {
+            let width = packet::load_fsim(card, 0).unwrap()[4] as usize;
+            let mut source = Supply(Vec::new());
+            let mut result = Vec::new();
+            for reference in expected.chunks_exact(BLOCK_FRAMES) {
+                let mut rows = Vec::new();
+                let mut record = |i: usize, row: &[f32]| {
+                    assert_eq!(i * width, rows.len());
+                    assert_eq!(row[0], 110.);
+                    assert_eq!(row[5], reference[i].jet.jet_flow as f32);
+                    assert_eq!(row[width - 2], reference[i].microphone_pa as f32);
+                    rows.extend_from_slice(row);
+                };
+                let mut block = Vec::new();
+                packet::step_packet(
+                    controls,
+                    &mut block,
+                    Some(&mut source),
+                    if full { Some(&mut record) } else { None },
+                )
+                .unwrap();
+                for (i, sample) in reference.iter().enumerate() {
+                    assert_eq!(block[i], sample.microphone_pa as f32);
+                }
+                if full {
+                    assert_eq!(rows.len(), BLOCK_FRAMES * width);
+                    for (i, row) in block[BLOCK_FRAMES..].chunks_exact(width).enumerate() {
+                        let at = i * TELEMETRY_STRIDE * width;
+                        assert_eq!(row, &rows[at..at + width]);
+                    }
+                }
+                result.extend_from_slice(&block);
+            }
+            assert!(source.0.iter().copied().eq(expected.iter().map(|s| s.jet.jet_flow)));
+            result
+        };
+        assert_eq!(run(true), run(false));
     }
 
     #[cfg(test)]

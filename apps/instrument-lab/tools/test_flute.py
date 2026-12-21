@@ -259,6 +259,10 @@ class Performance(unittest.TestCase):
                 self.assertEqual(notes[i-1][1], a)
                 self.assertNotEqual(notes[i-1][2], key)
                 self.assertTrue(np.all(u[a-36:a+20,0]>0), (i,a))
+                # An open tongue must not conceal a step in the breath
+                # command. Check the pressure either side of the join.
+                p = u[a-10:a+11,0]
+                self.assertLess(np.max(np.abs(np.diff(p))/p[:-1]), .1, (i,a))
         # The return brushes the C where the first pass keeps blowing.
         turns = [i for i,(j,_,_) in enumerate(syllables(notes)) if notes[i][3]==1 and j==1]
         self.assertEqual([marks[i+1:i+4] for i in turns], [list('---'),list('--d')])
@@ -410,15 +414,15 @@ class Performance(unittest.TestCase):
                 (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
                 (817,68), (995,71), (1001,76), (220,74), (734,74),
                 (303,76), (559,79), (693,62), (709,62), (742,74), (804,78), (834,79),
-                (114,76), (272,76), (431,79), (567,76)]
+                (114,76), (272,76), (431,79), (567,76), (722,76)]
         cold_crossings = [(212,76,True), (226,76,True), (312,76,True), (331,77,True), (758,77,True),
-                          (647,75,True), (944,75,True), (982,77,True)]
+                          (521,76,True), (647,75,True), (722,76,True), (944,75,True), (982,77,True)]
         for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
             onset, end, actual, _ = notes[i]
             with self.subTest(onset=onset, cold=cold):
                 self.assertEqual(actual, midi)
                 start = max(t for t in breaths if t < onset)
-                data = self.run_pipe(f"leap-{onset}", u[start:end+1],
+                data = self.run_pipe(f"leap-{onset}-{'cold' if cold else 'warm'}", u[start:end+1],
                                      cold=cold, metal="silver", law="transport")
                 body = onset+int(.4*(end-onset))
                 hz = pitch(data[(body-start)*48:,1])
@@ -441,12 +445,19 @@ class Performance(unittest.TestCase):
                         return data[(offset+50)*48:(offset+115)*48,1].std()
                     self.assertGreater(answer(690), answer(682))
                     self.assertGreater(min(answer(698),answer(706)), answer(690))
-                if i in (43,114,272,303,312,331,559,567,742,834,982):
+                if i in (43,114,272,303,312,331,521,559,567,722,742,834,982):
                     # A high partial can dominate E4 or the E5 entering
                     # a slur from C or G. F5 and G5 can split high or
                     # drop an octave. Also catch a late D or G.
                     attack = data[(onset-start+45)*48:(onset-start+95)*48,1]
                     self.assertLess(abs(1200*np.log2(pitch(attack)/target)), 75)
+                if i==981:
+                    # The G5–D4 drop can catch mode five for a moment
+                    # and recover before the end of the low D.
+                    for offset in range(100,301,40):
+                        pos = (onset-start+offset)*48
+                        hz = pitch(data[pos:pos+40*48,1])
+                        self.assertLess(abs(1200*np.log2(hz/target)),75)
                 if i==96:
                     # F4 after the intake used to spend its first half on F5.
                     first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])

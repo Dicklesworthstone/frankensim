@@ -1,5 +1,6 @@
 import wasm from "./harpsichordLive.wasm?url&no-inline";
-import table from "./harpsichordLive.bin?url&no-inline";
+import originalTable from "./harpsichordLive.bin?url&no-inline";
+import tallTable from "./harpsichordTall.bin?url&no-inline";
 import processor from "./harpsichordLive.worklet.js?raw";
 import { LiveMidiInput } from "./live/midiInput";
 import { note } from "./harpsichordAtlas";
@@ -36,8 +37,15 @@ async function bytes(url: string, signal: AbortSignal) {
   if (!r.ok) throw Error("Missing instrument construction");
   return r.arrayBuffer();
 }
+// The bridge changes both the bending modes and the moment arm of each
+// wire. Older catalogs use the original board, including in live play.
+function boardTable(card: Take["card"]) {
+  if (card.bridge_height_m === 0.012 && card.bridge_width_m === 0.011) return originalTable;
+  if (card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return tallTable;
+  throw Error("No live board for this bridge.");
+}
 let resources: ReturnType<typeof registerProcessor> | undefined;
-async function load(context: AudioContext, signal: AbortSignal) {
+async function load(context: AudioContext, table: string, signal: AbortSignal) {
   if (resources) return resources;
   if (!context.audioWorklet) throw Error("Live play needs AudioWorklet over HTTPS or localhost.");
   const [module, data] = await Promise.all([
@@ -50,16 +58,16 @@ async function load(context: AudioContext, signal: AbortSignal) {
     throw Error("Incomplete instrument construction.");
   // Downloads belong to this visit. Registration belongs to the audio
   // context and must be shared even if the keyboard reopens mid-registration.
-  return resources ??= registerProcessor(context, module, data).catch((e) => {
+  return resources ??= registerProcessor(context, module, data, table).catch((e) => {
     resources = undefined;
     throw e;
   });
 }
-async function registerProcessor(context: AudioContext, module: WebAssembly.Module, data: ArrayBuffer) {
+async function registerProcessor(context: AudioContext, module: WebAssembly.Module, data: ArrayBuffer, table: string) {
   const url = URL.createObjectURL(new Blob([processor], { type: "text/javascript" }));
   try {
     await context.audioWorklet.addModule(url);
-    return { module, data };
+    return { module, data, table };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -399,8 +407,10 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     highlight();
     status.textContent = "Preparing strings… Hold a key to play when ready.";
     try {
-      const { module, data } = await load(context, abort.signal);
+      const requested = boardTable(take.card);
+      const { module, data, table } = await load(context, requested, abort.signal);
       if (abort.signal.aborted) return;
+      if (table !== requested) throw Error("Mixed bridge constructions in the catalog.");
       const [start, count] = offsets[take.wood]!;
       const ports = new Float32Array(data, 4 * start, count);
       const card = take.card;

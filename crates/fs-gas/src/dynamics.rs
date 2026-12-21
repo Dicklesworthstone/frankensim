@@ -33,7 +33,8 @@ pub(crate) mod wall;
 pub use characteristic::EndWave;
 pub use eos::{CaloricDomain, FrozenGas};
 pub use evolve::{
-    Boundaries, Boundary, Euler1d, PortStage, Reconstruction, StepControl, StepReport, Totals,
+    Boundaries, Boundary, CELL_SOURCE_BLOCK_LEN, CellSourceBlock, Euler1d, MAX_EULER_WORKERS,
+    PortStage, Reconstruction, StepControl, StepReport, Totals,
 };
 pub use flux::{
     FaceFlux, NormalConserved, NormalFaceFlux, NormalPrimitive, SpatialConserved, SpatialFaceFlux,

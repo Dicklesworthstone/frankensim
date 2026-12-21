@@ -1069,7 +1069,7 @@ impl Nasa9StandardStateModelV1 {
         })
     }
 
-    fn region_for_temperature(&self, temperature: f64) -> Option<(usize, &Nasa9RegionV1)> {
+    pub(crate) fn region_for_temperature(&self, temperature: f64) -> Option<(usize, &Nasa9RegionV1)> {
         for (index, region) in self.regions.iter().enumerate() {
             let min = region.temperature_min().value();
             let max = region.temperature_max().value();
@@ -1085,18 +1085,75 @@ impl Nasa9StandardStateModelV1 {
         }
         None
     }
+
+    pub(crate) fn single_region_coefficients(&self, min: f64, max: f64) -> Option<[f64; 9]> {
+        if !min.is_finite() || !max.is_finite() || min <= 0.0 || min > max {
+            return None;
+        }
+        let (first, region) = self.region_for_temperature(min)?;
+        let (last, _) = self.region_for_temperature(max)?;
+        (first == last).then_some(region.coefficients)
+    }
+
+    pub(crate) fn evaluate_heat_capacity_with_powers(
+        &self,
+        t: f64,
+        inverse_t: f64,
+        inverse_t2: f64,
+        t2: f64,
+        t3: f64,
+        t4: f64,
+    ) -> Result<f64, ThermochemErrorV1> {
+        let (_, region) = self
+            .region_for_temperature(t)
+            .ok_or(ThermochemErrorV1::TemperatureOutOfRange { bits: t.to_bits() })?;
+        let cp = source_heat_capacity_with_powers(region, t, inverse_t, inverse_t2, t2, t3, t4);
+        if !cp.is_finite() {
+            return Err(ThermochemErrorV1::NonFiniteEvaluation {
+                property: Nasa9PropertyV1::HeatCapacity,
+                bits: cp.to_bits(),
+            });
+        }
+        Ok(cp)
+    }
 }
 
 // Shared source Cp operation tree. Inlining lets the complete evaluator reuse
 // its identical temperature powers; Cp-only callers perform no logarithms.
 #[inline]
 fn source_heat_capacity(region: &Nasa9RegionV1, t: f64) -> f64 {
-    let [a0, a1, a2, a3, a4, a5, a6, _, _] = region.coefficients;
     let inverse_t = 1.0 / t;
     let inverse_t2 = inverse_t * inverse_t;
     let t2 = t * t;
     let t3 = t2 * t;
     let t4 = t2 * t2;
+    source_heat_capacity_with_powers(region, t, inverse_t, inverse_t2, t2, t3, t4)
+}
+
+#[inline]
+pub(crate) fn source_heat_capacity_with_powers(
+    region: &Nasa9RegionV1,
+    t: f64,
+    inverse_t: f64,
+    inverse_t2: f64,
+    t2: f64,
+    t3: f64,
+    t4: f64,
+) -> f64 {
+    source_heat_capacity_coeffs(&region.coefficients, t, inverse_t, inverse_t2, t2, t3, t4)
+}
+
+#[inline]
+pub(crate) fn source_heat_capacity_coeffs(
+    coefficients: &[f64; 9],
+    t: f64,
+    inverse_t: f64,
+    inverse_t2: f64,
+    t2: f64,
+    t3: f64,
+    t4: f64,
+) -> f64 {
+    let [a0, a1, a2, a3, a4, a5, a6, _, _] = *coefficients;
     let cp_over_r =
         a0 * inverse_t2 + a1 * inverse_t + a2 + a3 * t + a4 * t2 + a5 * t3 + a6 * t4;
     UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * cp_over_r

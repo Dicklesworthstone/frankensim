@@ -110,7 +110,8 @@ dd{font:clamp(14px,1.1vw,18px)/1.5 var(--mono);white-space:nowrap}
 .choices{gap:12px;margin-bottom:14px;font-size:13px}
 .choices span{margin-left:auto;color:var(--cool)}
 .choices input{max-width:100px}
-.pianoScroll{overflow-x:auto;padding-bottom:10px}
+.pianoScroll{overflow-x:auto;padding-bottom:6px}
+#keyRange{display:block;margin:0;width:100%;height:28px;cursor:ew-resize}
 .keys{height:132px;position:relative;min-width:1030px;touch-action:none;user-select:none;-webkit-user-select:none}
 .keys button{position:absolute;top:0;bottom:0;min-height:0;border-radius:0 0 4px 4px;background:linear-gradient(#c2bcaf,#fffbec 20%,#f1e9d8 91%,#b5ab99);border:1px solid #57534e;color:#57514a;align-items:flex-end;font:11px var(--mono);padding:0 0 14px;touch-action:none}
 .keys .ebony{bottom:37%;z-index:1;border-color:#000;color:#e7e8db;background:linear-gradient(90deg,#0a0b0c,#2f3031 20%,#191b1c 90%,#070809);box-shadow:1px 3px 3px #1b130c99,inset 0 -9px #101113}
@@ -134,11 +135,13 @@ dialog button{font-size:24px}
 dialog h2{font-size:30px;margin:12px 0}
 dialog h4{font:22px var(--serif);margin:14px 0 6px;color:var(--brass)}
 dialog p{margin-bottom:10px;color:#c8d1d1;line-height:1.65}
-body.wide{overflow:hidden}
-.wide .scene{position:fixed;inset:0;z-index:5;min-height:0}
-.wide .deck{position:fixed;bottom:0;left:0;right:0;z-index:6;background:#101516de}
-.wide .caption{bottom:74px}
-.wide #stage,.wide #overlay,.wide #spectrum{height:calc(100% - 72px)}
+body.wide{overflow:hidden;--tray:70px}
+.wide .scene{position:fixed;inset:0 0 var(--tray);height:auto;z-index:5;min-height:0}
+.wide .deck,.wide .keyTray{position:fixed;bottom:0;left:0;right:0;z-index:6;background:#101516;height:var(--tray)}
+.wide #recital[hidden]+.instrument{--tray:clamp(136px,28vh,184px)}
+.wide .keyTray{display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+.wide .pianoScroll{flex:1}
+.wide .keys{height:100%}
 @media(max-width:1110px){
   main{width:96%}
   .work i{display:block;padding:3px 0 0}
@@ -209,8 +212,7 @@ body.wide{overflow:hidden}
   #strike{min-width:36px}
   .fine{margin:0 0 5px auto}
   .wide .deck{padding-bottom:max(env(safe-area-inset-bottom),8px)}
-  .wide .caption{bottom:103px}
-  .wide #stage,.wide #overlay,.wide #spectrum{height:calc(100% - 103px)}
+  body.wide{--tray:calc(86px + max(env(safe-area-inset-bottom),8px))}
   footer{align-items:start}
   footer a{min-width:33%;text-align:right}
 }

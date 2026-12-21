@@ -1135,7 +1135,7 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
       if (!a) continue;
       const wire = t.wires[i]!;
       pin(
-        project(wire.x, 0.012, -wire.length),
+        project(wire.x, t.card.bridge_height_m, -wire.length),
         up ? 0.03 : 0.965,
         up ? 0.74 : 0.29,
         note(wire.key) + (i % 2 ? " · Front" : " · Back"),

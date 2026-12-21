@@ -1079,7 +1079,15 @@ function init() {
               el("windReturn").onclick = freezePlayer(windReturn);
               el("twoFalls").hidden = false;
             }
-            el("bassLine").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 48)!);
+            el("bassLine").onclick = listen(line.find((n) => n[4] === 4 && n[3] === 48)!);
+            const freezeBass = (bar: number, pitch: number) => () => {
+              const [start, length] = line.find(n => n[4] === 4 && n[3] === bar && n[2] === pitch)!;
+              comparing = false;
+              playPassage((start + Math.floor(length / 2)) / rate, "keys", "tone", 5, false, 18);
+              stage?.reset();
+            };
+            el("bassD").onclick = freezeBass(48, 62);
+            el("bassC").onclick = freezeBass(50, 60);
             el("brokenChords").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 7)!);
           }
         }

@@ -4,7 +4,7 @@ type Field = Float32Array | Int16Array | Uint16Array | Int8Array | Uint32Array;
 type Fields = Record<string, [number, number, string]>;
 type Meta = {
   samples: number; hz: number; rank: number; step: number; stations: number; frames: number;
-  limbStep: number; peak: number; pa: number; page: number; kind: Edition;
+  limbStep: number; handStep?: number; peak: number; pa: number; page: number; kind: Edition;
   padScale: number[]; wristArc: number; length: number[][]; root: number[][];
   radii: number[][]; pulp: number[]; bend: number[];
 };
@@ -48,7 +48,7 @@ async function packet<T>(url:string) {
 
 export type Note = {
   id:number; key:number; digit:number; bar:number; x:number; z:number; speed:number;
-  peak:number; kinetic:number; work:number; arm:number; start:number; launch:number;
+  peak:number; kinetic:number; work:number; jacobian:number; start:number; launch:number;
   leave:number; off:number; end:number;
 };
 export type Model = Awaited<ReturnType<typeof readModel>>;
@@ -58,12 +58,14 @@ export async function readModel(name:Edition) {
   const times=field("ticks"), info=field("notes");
   if(meta.kind!==name || meta.hz!==RATE || !meta.page || times.length%5 || info.length!==times.length*2
     ||files.pages.length!==Math.ceil(meta.samples/meta.page)||!times.length)throw new Error("Inconsistent recital clock");
+  // The Op. 58 pickup is bar zero. Early exports counted it as one.
+  const pickup=info[2]!;
   const notes:Note[]=[];
   for(let t=0;t<times.length;t+=5){
     const i=t*2;
-    notes.push({id:notes.length,key:info[i]!,digit:info[i+1]!,bar:info[i+2]!,
+    notes.push({id:notes.length,key:info[i]!,digit:info[i+1]!,bar:info[i+2]!-pickup,
       x:info[i+3]!,z:info[i+4]!,speed:info[i+5]!,peak:info[i+6]!,kinetic:info[i+7]!,
-      work:info[i+8]!,arm:info[i+9]!,start:times[t]!,launch:times[t+1]!,leave:times[t+2]!,
+      work:info[i+8]!,jacobian:info[i+9]!,start:times[t]!,launch:times[t+1]!,leave:times[t+2]!,
       off:times[t+3]!,end:times[t+4]!});
   }
   const ordered=[...notes].sort((a,b)=>a.launch-b.launch||a.key-b.key);
@@ -74,7 +76,7 @@ export async function readModel(name:Edition) {
   const normal=field("normal",meta.rank);
   const shape=new Float32Array(board.length);
   for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%meta.rank]!/32767;
-  return {files,meta,notes,ordered,bars,course:field("courses",88*course),nodes,
+  return {files,meta,notes,ordered,bars,course:field("courses",88*course),sections:field("sections",88*2),nodes,
     triangles:field("triangles"),beams:field("beams"),modes,shape,envelope:field("envelope")};
 }
 
@@ -98,7 +100,7 @@ export type Frame = ReturnType<Page["at"]>&{
 };
 export type Blow = {
   note:Note; t:number; hit:number; peak:number; clear:number; caught:number; fullEnd:number;
-  touches:number[];load:number;impulse:number;
+  touches:number[];load:number;impulse:number;launchY:number;
   point:(sample:number)=>Float32Array;
 };
 export type Press = {note:Note; point:(sample:number)=>Float32Array};
@@ -108,8 +110,9 @@ export async function readPage(model:Model,index:number) {
   const {first,end,start,stop}=span, n=end-first;
   if(start>index*m.page||stop<Math.min((index+1)*m.page,m.samples)||n<1)
     throw new Error("Lost a page of the score");
-  const palm=unpack(field("wrist",8*n),[800,128,96,64]);
-  const joint=unpack(field("joint",30*n),[Math.PI]);
+  const step=m.handStep??m.step, handRows=n*m.step/step;
+  const palm=unpack(field("wrist",8*handRows),[800,128,96,64]);
+  const joint=unpack(field("joint",30*handRows),[Math.PI]);
   const foot=unpack(field("foot"),m.padScale);
   const limb=unpack(field("limb"),m.padScale);
   const active=field("held");
@@ -141,8 +144,19 @@ export async function readPage(model:Model,index:number) {
       if(loaded)load++;
       impulse+=value/RATE;
     }
-    flight.set(note.id,{note,t,hit:t+a,clear:t+b,peak:t+table[i+5]!,caught:t+len,fullEnd:t+full,touches,load,impulse,
-      point(s){const j=s-t;return at(strokes,15,j<=full?j:full+(j-full)/12,row,size);}});
+    // The first probe follows one integration step. Back up across that
+    // free step to get the clearance below the vibrating unison at let-off.
+    const launchY=strokes[row*15]!-strokes[row*15+1]!/RATE;
+    const regular=full+Math.ceil((len-full)/12);
+    const last=full+12*(regular-full-1);
+    flight.set(note.id,{note,t,hit:t+a,clear:t+b,peak:t+table[i+5]!,caught:t+len,fullEnd:t+full,touches,load,impulse,launchY,
+      point(s){
+        const j=s-t;
+        // Earlier pages omitted the final partial interval.
+        const ix=size>regular&&j>last?regular-1+(j-last)/(len-1-last):
+          j<=full?j:full+(j-full)/12;
+        return at(strokes,15,ix,row,size);
+      }});
   }
   const ledger=field("ledger",19*n);
   const qs=unpack(field("q",n*m.rank),field("qMax",m.rank));
@@ -153,16 +167,33 @@ export async function readPage(model:Model,index:number) {
   const pedalAt=(s:number)=>at(foot,11,(s-start)/m.limbStep);
   function frame(s:number, prefer?:number) {
     const t=clamp(s/m.step-first,0,n-1), k=Math.round(t);
-    const key=new Map<number,{note:Note; u:Float32Array}>();
+    const handTime=(s-first*m.step)/step;
+    const key=new Map<number,{note:Note; u:Float32Array; launchY?:number}>();
     const hammer=new Map<number,{note:Note; u:Float32Array}>();
     const contacting=new Map<number,{note:Note; u:Float32Array}>();
+    const edge=new Map<number,{note:Note;u:Float32Array;palm:Float32Array;free:Float32Array;mix:number}>();
     const foot=pedalAt(s);
     for(const p of press){
       const note=p.note;
-      if(note.start>s)break;
+      if(note.start>s+1.5*step)break;
+      // A 2 kHz trajectory can start or end between two hand samples.
+      // Join the exact endpoint to a free pose at least half a step
+      // away. This avoids squeezing a whole move into a single sample.
+      const onset=s<note.start;
+      if(onset||s>=note.leave){
+        const a=onset?note.start:note.leave;
+        const h=(a-first*m.step)/step;
+        const j=Math.round(h)+(onset?-1:1);
+        const mix=(handTime-h)/(j-h);
+        if(mix>=0&&mix<1&&j>=0&&j<handRows){
+          const offset=30*j+(note.digit<0?0:15)+3*(Math.abs(note.digit)-1);
+          edge.set(note.digit,{note,u:p.point(a),palm:at(palm,8,h),free:joint.subarray(offset,offset+3),mix});
+        }
+        if(onset)continue;
+      }
       if(note.end<=s) continue;
       const u=p.point(s);
-      key.set(note.key,{note,u});
+      key.set(note.key,{note,u,launchY:flight.get(note.id)?.launchY});
       if(note.leave>s) contacting.set(note.digit,{note,u});
     }
     for(const blow of flight.values()){
@@ -185,7 +216,7 @@ export async function readPage(model:Model,index:number) {
     const q=qs.subarray(k*m.rank,(k+1)*m.rank);
     const dq=speeds.subarray(k*m.rank,(k+1)*m.rank);
     const vrms=rms.subarray(k*m.rank,(k+1)*m.rank);
-    return {sample:s,measured:(k+first)*m.step,palm:at(palm,8,t),angles:at(joint,30,t),key,
+    return {sample:s,measured:(k+first)*m.step,palm:at(palm,8,handTime),angles:at(joint,30,handTime),key,edge,
       hammer,contacting,foot,ledger:ledger.subarray(k*19,k*19+19),energy,wire,q,dq,vrms,
       note:chosen,press:press.find(p=>p.note===chosen),blow:flight.get(chosen.id)};
   }

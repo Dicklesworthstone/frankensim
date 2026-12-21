@@ -907,7 +907,9 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   for (const y of [0.05, 0.044, -0.026])
     piece(new RoundedBoxGeometry(width - 0.02, 0.002, 0.004, 2, 0.00065), band, mid, y, 0.119);
   root.add(nameplate(mid, metal));
-  box(ebony, mid, 0.006, 0, width - 0.024, 0.012, 0.008);
+  // The speaking span sits level on the nut and bridge crowns.
+  const h = card.bridge_height_m;
+  box(ebony, mid, h / 2, 0, width - 0.024, h, 0.008);
   box(red, mid, -0.035, 0.119, width - 0.079, 0.015, 0.004);
   piece(new RoundedBoxGeometry(width - 0.018, 0.0575, 0.016, 3, 0.002), jade, mid, -0.10125, railBack + 0.008);
   for (const y of [-0.121, -0.081, -0.075])
@@ -1021,8 +1023,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     piece(filigree.clone(), gold, rx + Math.sin(a) * 0.033, 0.0028, rz + Math.cos(a) * 0.033, a);
   }
   const spine = wires.map((w) => new T.Vector2(w.x, w.length));
-  const b = card.bridge_width_m / 2,
-    h = card.bridge_height_m;
+  const b = card.bridge_width_m / 2;
   // Seat the crown between the cheeks, keeping the underside open.
   for (const sign of [-1, 1]) {
     const cheek: [number, number][] = [
@@ -1114,7 +1115,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     piece(tuningPin.clone(), gold, w.x, 0, pin);
     piece(head.clone(), steel, w.x, 0.02425, pin, (i * 2.4) % Math.PI);
     cyl(oldGold, w.x, 0.006, zEnd, 0.0016, 0.012);
-    cyl(gold, w.x, 0.011, -w.length, 0.0012, 0.009);
+    cyl(gold, w.x, h - 0.001, -w.length, 0.0012, 0.009);
 
     const jack = jacks[i % ranks]!;
     jack.setMatrixAt(

@@ -25,14 +25,7 @@ function ray(c:DigitChain,s:number,i:number,centre:V,radii:number[],pad:number){
   const directions=[axis(a,b),axis(b,d),axis(d,centre)];
   // Flexion lies in one plane. Its normal is well defined even for a
   // completely straight finger, using the free yaw in that limit.
-  const across=cross(c.across,up,s);
-  if(thumb){
-    // The thumb nail faces out from the index. Opposition also turns
-    // the metacarpal about the saddle-to-pulp line.
-    const roll=-s*clamp(1.24*(c.probe.yaw+38*Math.PI/180),0,62*Math.PI/180);
-    const pole=axis(a,centre);
-    across.copy(cross(c.across.clone().applyAxisAngle(pole,-roll),up,s)).applyAxisAngle(pole,roll);
-  }
+  const across=c.across;
   const e=c.tip;
   function frame(dir:V,t:number){
     const u=across.clone();
@@ -364,24 +357,25 @@ export function handTendons(surface:Surface,hand:Hand,centres:V[],sign:number,
       const {u,h:radial}=frame(t,1);
       return u.multiplyScalar(shift).addScaledVector(radial,h*f.r[k]!);
     };
-    function strand(palmar:boolean,insertion:"distal"|"middle",band:number){
+    function strand(palmar:boolean,insertion:"distal"|"middle"|"split",band:number){
       const load=pulls[palmar?0:2]??0;
       const taut=load/(load+14);
       const light=.9+.29*taut;
-      const radius=band?.00073:palmar?.00117:.0014;
-      const h=palmar?-.746:.73;
+      const split=insertion==="split";
+      const radius=band?(thumb?.001:.00073):palmar?.00112:.0014;
+      const h=palmar?(split?-.906:-.664):.73;
       const end=insertion==="distal";
       const path:Path=[];
       const knot=(q:V,w=1,d=1)=>path.push([q,radius*w,radius*d,light]);
       const guide=(q:V,t:V,j:number,r:number,shift=0,w=1)=>
         knot(q.clone().add(wrap(t,j,r,shift)),w,palmar?1:.67);
-      if(!band){
-        const guideAt=(i:number)=>plus(wrist,tunnel*(1+i*.44),h*(.014+.004*i)).addScaledVector(forearm,-i*.113);
+      if(!band||thumb){
+        const guideAt=(i:number)=>plus(wrist,(tunnel-band*.007)*(1+i*.44),h*(.014+.004*i)).addScaledVector(forearm,-i*.113);
         knot(guideAt(1),1.47,1);
         knot(guideAt(.51),1.19,.88);
         knot(guideAt(.16));
         knot(guideAt(0));
-        knot(plus(base,0,h*.015));
+        knot(plus(base,-band*.005,h*.015));
         if(!thumb)guide(mix(base,a,.61),metacarpal,0,h*1.2,0,1.51);
       }
       const joint=(p:V,from:V,to:V,j:number,r:number,move:number)=>{
@@ -397,20 +391,35 @@ export function handTendons(surface:Surface,hand:Hand,centres:V[],sign:number,
         }
       };
       if(!thumb&&!band)joint(a,metacarpal,l,0,h*1.1,0);
-      else if(!band)guide(a,l,0,h);
-      if(!band||thumb)guide(mix(a,b,.5),l,1,h*.954,0,1.18);
-      if(band)guide(mix(a,b,thumb?.63:.44),l,1,h,.0009*band);
-      const offset=band*.00365;
+      else if(thumb)guide(a,l,0,h,-band*.005);
+      // The superficial flexor shares the tunnel with the deep one.
+      // At the proximal phalanx two slips part to admit the deep tendon.
+      if(split){
+        guide(mix(a,b,.21),l,1,h);
+        guide(mix(a,b,.37),l,1,h);
+        surface.tube(round(round(path)),s,0xf1a551,10);
+        return path.at(-1)![0];
+      }
+      if(!band||thumb)guide(mix(a,b,.5),l,1,h*.954,thumb?-band*.004:0,1.18);
+      else{
+        guide(mix(a,b,.37),l,1,palmar?-.906:h);
+        guide(mix(a,b,.56),l,1,palmar?-.86:h,.002*band);
+      }
+      const offset=band*(thumb?-.003:.00365);
       joint(b,l,m,1,h*(band?.7:1),offset);
-      guide(mix(b,d,.4),m,2,h*(band?.655:.92),offset);
+      guide(mix(b,d,end?.4:palmar?.38:.115),m,2,h*(band?.655:.92),offset);
       const landmark=path[path.length-(palmar?1:4)]![0];
       if(end){
         joint(d,m,n,2,h*.88,offset*.69);
         guide(mix(d,centre,.22),n,3,h*.61,offset*.34,1.18);
         guide(mix(d,centre,.34),n,3,h*.34,0,1.05);
-      }else{
+      }else if(palmar){
         guide(mix(b,d,.58),m,2,h*.53,offset,.93);
         guide(mix(b,d,.63),m,2,h*.39,offset*.96,.73);
+      }else{
+        // Central slip at the base of the middle phalanx. On the
+        // thumb this is the short extensor at the proximal phalanx.
+        guide(mix(b,d,.18),m,2,h*.53,offset*.55,1.26);
       }
       const colour=palmar?(band?0xf1a551:0xce4d39):(band?0x599aaf:0x58cec3);
       surface.tube(round(round(path)),s,colour,10);
@@ -422,6 +431,7 @@ export function handTendons(surface:Surface,hand:Hand,centres:V[],sign:number,
     if(thumb){
       strand(false,"middle",1);
     }else{
+      strand(true,"split",0);
       for(const side of [-1,1]){
         strand(true,"middle",side);
         strand(false,"distal",side);
@@ -441,6 +451,6 @@ export function handTendons(surface:Surface,hand:Hand,centres:V[],sign:number,
         .addScaledVector(station.h,-fat*close*(.57-.4*t));
       pad.push([p,w,w*(.61+.31*t),.87+.13*t+force/(force+12)*.15]);
     }
-    surface.tube(pad,station.u,0xe9a343,18,digit);
+    surface.tube(pad,station.u,0xe9a343,18,force>0?digit:undefined);
   }
 }

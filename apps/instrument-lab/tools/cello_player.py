@@ -282,9 +282,11 @@ def shifts(notes,stops,duration,crossings):
     return palm,release
 
 
-def contacts(notes,stops,crossings,release):
+def contacts(notes,stops,crossings,release,*,strokes=()):
     """Prepare before a slurred arrival. Keep a lower stop under a trill."""
     landing = {(time,new) for time,_,new in crossings}
+    reversals = set(strokes)
+    ending = {(b,k):pitch for _,b,k,pitch,_ in notes if b not in reversals}
     held = [[] for _ in range(4)]
     # Look at the very next demand on this digit, independently of
     # how many other fingers articulate while the note is held.
@@ -301,11 +303,17 @@ def contacts(notes,stops,crossings,release):
                     and z.position==target.position):
                 adjacent.add(j)
         following[target.finger]=j
-    for j, ((a,b,_,_,_),target) in enumerate(zip(notes,stops)):
+    for j, ((a,b,_,pitch,_),target) in enumerate(zip(notes,stops)):
         if not target.finger:
             continue
         row = held[target.finger-1]
-        start = max(0,a-(56 if (a,target.wire) in landing else 38))
+        lead = 56 if (a,target.wire) in landing else 38
+        if ending.get((a,target.wire),pitch) < pitch:
+            # A higher stop would cut off the lower voice under the
+            # moving bow. Allow just the pad travel to contact (about
+            # 14 ms to the dominant return), including from an open string.
+            lead = 14
+        start = max(0,a-lead)
         end = min(b-8,release.get(b,b))
         if row:
             previous=row[-1]
@@ -459,11 +467,11 @@ def fan(knuckles,aim,mobility):
     aim[:,:,1]=np.where(free,knuckles[:,:,1]+span*np.sin(direction),aim[:,:,1])
 
 
-def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None):
+def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=()):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
     wrist,release=shifts(notes,stops,duration,crossings)
-    presses=contacts(notes,stops,crossings,release)
+    presses=contacts(notes,stops,crossings,release,strokes=strokes)
     damping=damp_strings(notes,stops,presses,wrist,tuning)
     targets=[*stops,*damping]
     points = np.zeros((len(targets),4))
@@ -1098,7 +1106,7 @@ class Performance:
 
 def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses,*,tuning=None,
          grip_rehearsal=False):
-    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning)
+    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes)
     motion=simulate(solver,folder,"stopping",LINKS,left.rows)
     _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,finger_losses)
     with (folder/"returns.f64").open("xb") as stream:

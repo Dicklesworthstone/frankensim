@@ -2319,6 +2319,31 @@ impl Engine {
             Self::Nonlinear(lip) => lip.jet_noise_coverage(),
         }
     }
+
+    fn set_workers(&mut self, workers: usize) -> Result<(), String> {
+        if !(1..=8).contains(&workers) {
+            return Err("worker count must be in 1..=8".into());
+        }
+        match self {
+            Self::Linear { .. } => {
+                if workers == 1 {
+                    Ok(())
+                } else {
+                    Err("parallel workers (--workers > 1) are only supported on nonlinear bores".into())
+                }
+            }
+            #[cfg(feature = "nonlinear-brass")]
+            Self::Nonlinear(lip) => lip.set_workers(workers),
+        }
+    }
+
+    fn workers(&self) -> usize {
+        match self {
+            Self::Linear { .. } => 1,
+            #[cfg(feature = "nonlinear-brass")]
+            Self::Nonlinear(lip) => lip.workers(),
+        }
+    }
 }
 
 /// A realized performance: the lip, the bore and the microphone, advanced
@@ -2352,6 +2377,23 @@ impl LipPerformance {
     #[must_use]
     pub const fn info(&self) -> &LipInfo {
         &self.info
+    }
+
+    /// Configure the persistent worker team for nonlinear bore steps (`1` serial
+    /// default, `2..=8` bit-identical parallel on nonlinear bores).
+    ///
+    /// # Errors
+    /// If `workers` is outside `1..=8`, if `workers > 1` on a linear bore, or if
+    /// thread creation fails.
+    pub fn set_workers(&mut self, workers: usize) -> Result<(), String> {
+        self.engine.set_workers(workers)
+    }
+
+    /// Configured bore worker count (`1` for linear bores or serial default,
+    /// `2..=8` for a nonlinear bore with a persistent worker team).
+    #[must_use]
+    pub fn workers(&self) -> usize {
+        self.engine.workers()
     }
 
     /// Existing microphone filter latency, in output samples. Physical

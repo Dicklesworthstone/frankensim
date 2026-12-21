@@ -351,7 +351,7 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
 
 // Quarter-cut, unfinished maple. Rays cross the narrow fibres on the
 // face of the cut. Project the same texture over the bevels and bores.
-function bridgeMap() {
+export function bridgeMap() {
   const size=768, data=new Uint8Array(size*size*4);
   let state=7331;
   const random=()=>((state=Math.imul(state,1664525)+1013904223>>>0)/4294967296);

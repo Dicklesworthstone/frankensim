@@ -806,7 +806,18 @@ try {
               "Corrente bar 15, note " + ordinal + " at " + hz + " Hz");
           }
           assert.deepEqual(trial.notes.slice(d - 1, d + 1).map(n => n[2]), [69, 62]);
-          assert(power60(d, 20) > power60(d, -90) / 4, "Bourrée low D more than 6 dB below A");
+          // G3. A late pitch check can miss the octave that lingers
+          // over the bass attack. Test the fundamental against its octave.
+          for (const [dance, bar, ordinal, ms] of [[2, 15, 8, 20], [4, 34, 3, 50], [4, 48, 4, 50]]) {
+            const i = writtenIndex(dance, bar, ordinal);
+            assert.equal(trial.notes[i][2], 62);
+            const attack = windowAt(i, ms, 3120);
+            assert(power(268, 330, attack) > 0.1 * power(564, 626, attack),
+              "Weak low D attack in dance " + dance + " bar " + bar);
+          }
+          // The upper voice now lifts before D. Compare with the
+          // sounding part of A, before the player lets the wind fall.
+          assert(power60(d, 20) > power60(d, -250) / 4, "Bourrée low D more than 6 dB below A");
           // Across the beat the player slurs G into F sharp. A tongue
           // stroke left a 12–14 dB hole relative to the 100 ms mean.
           for (const bar of [39, 40, 41, 42]) {
@@ -832,6 +843,10 @@ try {
                 "Bourrée bar " + bar + " bass at +" + ms + " ms sounded at " + pitch + " Hz");
             }
           }
+          // Low C used to split near 777 Hz, between the pitch
+          // windows above. Keep it clear of the third partial near 804 Hz.
+          const bassC = windowAt(writtenIndex(4, 50, 4), 135, 5280);
+          assert(power(725, 780, bassC) < 0.1 * power(784, 836, bassC), "Split C in Bourrée bar 50");
           // A–B–A, then hold G sharp until a single late turn.
           const turn = writtenIndex(4, 69, 7);
           for (const [note, ms, midi] of [
@@ -1180,11 +1195,14 @@ try {
             await snap("trill-" + i);
           }
           console.log("PASS one written E, hole 16 closed, open and closed again in Hz", pitches);
-          for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
+          for (const [id, name, lift, hole, view] of [
+            ["upperSharp", "G♯5", 100, 3, "octave"], ["lowerSharp", "G♯4", 0, 3, "octave"],
+            ["bassD", "D4", 100, 19, "keys"], ["bassC", "C4", 0, 19, "keys"],
+          ]) {
             await page.click("#" + id);
-            await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="octave"]');
+            await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="' + view + '"]');
             await page.waitForFunction(name => document.querySelector("#score .written").textContent === name, name);
-            assert.equal(await page.textContent("#portLabel"), "Hole 3 · " + lift + "% lift");
+            assert.equal(await page.textContent("#portLabel"), "Hole " + hole + " · " + lift + "% lift");
             assert.equal(await page.isVisible("#ventSteps"), false);
             assert.equal(await page.isVisible("#trillSteps"), false);
             assert.equal(await page.isVisible("#viewHint"), true);

@@ -16,6 +16,27 @@ const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
 
+test("G1/G3. Score and hand playing retension the same wires at the same sample rate",()=>{
+  for(const count of [6,10])for(const name of ["wood","bridge","gold"]){
+    const instrumentCard=instrument(a,count===10?"ten-"+name:name);
+    const score=new Guitar(module,instrumentCard,name);
+    const manual=new Session(module,instrumentCard,name);
+    const wires=bank=>new Float64Array(bank.b.memory.buffer,bank.b.box_card(),10*count);
+    const play=wires(manual.guitar),take=wires(score);
+    assert.equal(instrumentCard.rate,RATE);
+    for(const [s,n] of instrumentCard.player.tuning.entries()){
+      const ratio=2**((n-69)/12-(name==="gold"?1:0));
+      for(const [source,pitch] of [[play,440],[take,444]]){
+        const [l,t,mu,ei]=source.subarray(10*s);
+        const hz=Math.sqrt((t+ei*(Math.PI/l)**2)/mu)/(2*l);
+        assert.ok(Math.abs(hz-ratio*pitch)<1e-8);
+      }
+      for(let j=0;j<10;j++)if(j!==1)
+        assert.equal(play[10*s+j],take[10*s+j]);
+    }
+  }
+});
+
 test("G3. The saddle keeps bearing the opening chord as each string seats",()=>{
   const model=instrument(a,"ten-wood"),bank=new Guitar(module,model,"wood");
   const before=new Float64Array(bank.count),seated=new Set();
@@ -316,6 +337,33 @@ function strum(name,chunk){
   assert.ok(force.every(n=>n>0)&&new Set(force).size>3);
   return Float32Array.from(heard);
 }
+
+test("G3. The palm stops the open D more completely between nodes than at the sixth partial node",()=>{
+  for(const model of [a,instrument(a,"ten-wood")]){
+    const {player}=model, [on]=player.covers[1];
+    const attack=player.events.findLast(e=>e[0]<on)[0];
+    function ripple(covers){
+      const b=new Guitar(module,{...model,player:{...player,covers}},"wood");
+      b.seek(attack-2400,b.save());
+      b.solve(on+RATE/4-b.sample,()=>{});
+      // Remove the static saddle reaction to the weight of the hand.
+      let sum=0,squares=0;
+      const samples=RATE/8;
+      b.solve(samples,(_,row,n)=>{
+        for(let j=0;j<n;j++){
+          const load=row[j*STRIDE+22+5];
+          sum+=load;
+          squares+=load*load;
+        }
+      });
+      return squares-sum*sum/samples;
+    }
+    const node=model.wood.wires[0][0]*1000/6;
+    const station=node-.12*wireY(0,-node,model.wood.wires.length);
+    const control=player.covers.map(c=>c[0]===on?[on,c[1],station]:c);
+    assert.ok(ripple(player.covers)<ripple(control)/2);
+  }
+});
 
 test("G3/G5. The closing hand lands across the fan, replays in contact and holds without radiating DC",()=>{
   const ten=instrument(a,"ten-wood");

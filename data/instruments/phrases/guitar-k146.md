@@ -7,6 +7,14 @@ Read A twice (34 bars), then B twice (36 bars). The two clocks give absolute
 milliseconds from the beginning of the recording, including the opening
 silence. No audio from that performance goes into the instrument.
 
+The score uses A = 444 Hz. In 120 ms windows the prominent partials
+between 215 and 800 Hz in the recording centre about 15 cents above
+the A440 study in each of A1, A2, B1 and B2. That difference could
+include a change of tape speed. It is a choice of pitch for the
+performance, not a measurement of the original tuning fork. The live
+player uses A = 440 Hz. Only the static tension changes. Both settings
+use the same line mass, bending stiffness, scale and sample clock.
+
 Read each token as pairs of decimal digits in sounding MIDI pitch. For
 example, `555962` asks for G3, B3 and D4 together. A leading `~` asks the
 fretting hand to change pitch on the same wire. The 1,476 pitches include

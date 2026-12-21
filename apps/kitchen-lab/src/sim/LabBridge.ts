@@ -8,6 +8,7 @@ export type LabId = "stove" | "oven" | "cold" | "prep";
 
 export type LabOriginBadge =
   | "Core Solve [WASM]"
+  | "Step refused [WASM]"
   | "Certified Surrogate [Reduced Rung]"
   | "Native Loopback"
   | "JS Conservation Mirror";

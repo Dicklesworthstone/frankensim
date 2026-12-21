@@ -475,7 +475,10 @@ function joint(s:Surface,a:V,b:V,c:V,side:V,r:number) {
   }
 }
 
-export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean) {
+// An articulated player can supply its distal bone ends and hinge axes.
+// The bearing normal alone does not define either for an opposed thumb.
+export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
+                             links?:readonly {side:V;end:V}[]) {
   const {digits,wrist,elbow}=hand;
   const {across,dorsal,centre}=palm(hand);
   const wristAxis=axis(elbow,wrist);
@@ -497,10 +500,10 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean) {
   }
   digits.forEach((c,i)=>{
     const {origin:a,pip:b,dip:d,tip:e,radius:r,probe}=c;
-    const side=cross(c.across,c.normal);
+    const side=links?.[i]?.side??cross(c.across,c.normal);
     const thumb=i===4;
     const root=offset(between(wrist,centre,.23),across,(thumb ? -1.65 : i-1.5)*.012);
-    const end=offset(e,axis(d,e),-.72*r);
+    const end=links?.[i]?.end??offset(e,axis(d,e),-.72*r);
     if(!thumb)bone(s,root,a,side,r*.43);
     bone(s,a,b,side,r*(thumb ? .55 : .49));
     bone(s,b,d,side,r*.42);

@@ -57,6 +57,12 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
     With a sphere's `A = 4 pi R^2` and `V = (4/3) pi R^3` it is that sphere in
     every geometric quantity the solver reads. The symmetry centre must be
     `Insulated`, as for `Cylinder` and `Sphere`.
+  - `PorousSolver1d::with_krischer_anisotropy(f)` uses the card's series
+    fraction `0 <= f <= 1` to mix conduction resistances at current phase
+    volumes, `1/k = (1-f)/k_parallel + f/k_series` (*Physical Properties of
+    Foods*, 2006, eq. 3.27). Pore vapour transport remains additive.
+    Unconfigured presets keep their gas-dependent blend. This is a structural
+    estimate, with no claim that the card factor was measured for a given crust.
   - `PorousCellState` stores conserved masses
     `(m_s, m_sugar, m_w, m_ice, m_v, m_a, m_o, m_co2, m_etoh_l, m_etoh_v)` [kg],
     total enthalpy `total_enthalpy_j` [J] on the single absolute

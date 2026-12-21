@@ -80,6 +80,7 @@ const IND_STATUS_NAMES = [
 const BOIL_REGIME_NAMES = ["Subcooled", "Nat. Conv", "Nucleate", "Transition", "Leidenfrost"];
 
 function originClass(badge: LabOriginBadge): string {
+  if (badge === "Step refused [WASM]") return "origin-badge origin-badge--refused";
   if (badge === "Core Solve [WASM]") return "origin-badge origin-badge--wasm";
   if (badge === "Certified Surrogate [Reduced Rung]") return "origin-badge origin-badge--surrogate";
   if (badge === "Native Loopback") return "origin-badge origin-badge--native";

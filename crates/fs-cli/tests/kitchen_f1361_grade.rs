@@ -985,7 +985,8 @@ fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
                      shoestring fries as purchased: {:.2} % water). Each {} in square-cut fry is \
                      a cylinder of radius {} in heated on its curved face, the same \
                      volume-to-surface ratio, in {FRY_CELLS} cells of the porous solver, at {} F \
-                     when it goes in. The oil reaches them through the vat's immersed \
+                     when it goes in. The food card supplies the Krischer series fraction \
+                     {} for internal conduction. The oil reaches them through the vat's immersed \
                      coefficient as their own steam agitates it, at the fry-zone oil \
                      temperature at the start of each {STEP_S} s step: the steam all the \
                      baskets gave off in the step before, as a superficial velocity through the \
@@ -998,7 +999,9 @@ fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
                     100.0 * moisture,
                     hl("fries_cut_in"),
                     0.5 * hl("fries_cut_in"),
-                    hl("fries_initial_f")
+                    hl("fries_initial_f"),
+                    card.get("proximate", "krischer_anisotropy")
+                        .expect("fry structure")
                 ),
                 format!(
                     "The procedure: switch-on cold in the test's {} F room air, idle until \

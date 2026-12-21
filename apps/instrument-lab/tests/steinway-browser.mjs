@@ -2,6 +2,7 @@
 // and drawing surface runs on its actual production path.
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||"playwright");
 const url=process.argv[2];
@@ -12,6 +13,7 @@ try {
   const page=await browser.newPage({viewport:{width:1100,height:850},
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
   const errors=[];
+  await page.addInitScript(silenceSpeakers);
   page.on("pageerror",e=>errors.push(e.message));
   page.on("response",r=>{if(r.status()>=400)errors.push(r.url()+" "+r.status());});
   const click=id=>page.click("#"+id);
@@ -69,12 +71,47 @@ try {
   await click("nextBar");
   await page.waitForFunction(n=>Number(document.querySelector("#sample").textContent)>n,peak);
   await painted("pedal");
-  const mark=await sample();assert.ok(mark>peak);
+  assert.ok(await sample()>peak);
+  assert.deepEqual((await options("bar")).map(Number),
+    Array.from({length:205},(_,i)=>i).filter(i=>i!==90&&i!==91));
+  // The left hand finishes bar 26 after the right hand starts 27.
+  // Neither this overlap nor the pickup should send the counter back.
+  for(const n of [2821920,2825760]){
+    await page.locator("#seek").evaluate((e,s)=>{
+      e.value=String(s);e.dispatchEvent(new Event("input"));e.dispatchEvent(new Event("change"));
+    },n);
+    await painted("pedal",n);
+    assert.equal(await page.inputValue("#bar"),"27");
+  }
+  const mark=await sample();
+  // Hold one note across startup. A second tap released before the
+  // worker starts must not be played as part of that chord.
+  let release;
+  const start=new Promise(resolve=>{release=resolve;});
+  await page.route("**/live/piano/worker.js",async route=>{await start;await route.continue();},{times:1});
   await click("perform");
-  await page.waitForFunction(()=>document.querySelector("#liveState")?.textContent.includes("Ready"));
   await page.keyboard.down("a");
+  await page.keyboard.press("d");
+  assert.deepEqual(await page.locator(".keys .down").evaluateAll(keys=>keys.map(k=>k.dataset.key)),["60"]);
+  release();
+  await page.waitForFunction(()=>document.querySelector("#liveState")?.textContent.includes("Ready"));
   await page.waitForFunction(()=>/Moving strings\s*[1-9]/.test(document.querySelector("#metrics").innerText));
-  await page.keyboard.up("a");await click("perform");await painted("grand");
+  await page.keyboard.up("a");
+  await page.setViewportSize({width:390,height:840});
+  await click("wide");
+  // Glissando owns direct drags on the keys. The range must still reach
+  // both ends of the keyboard when its native scrollbar is hidden.
+  for(const [arrow,key] of [["Home",21],["End",108]]){
+    await page.locator("#keyRange").press(arrow);
+    const box=await page.locator('[data-key="'+key+'"]').boundingBox();
+    assert.ok(box&&box.x>=0&&box.x+box.width<=390&&box.y>=0&&box.y+box.height<=840);
+  }
+  await click("wide");await click("perform");await painted("grand");
+  await click("wide");
+  const stage=await page.locator("#stage").boundingBox(),deck=await page.locator(".deck").boundingBox();
+  assert.ok(stage&&deck&&stage.height>700&&Math.abs(stage.y+stage.height-deck.y)<2,
+    "enlarged scene should fill the space above transport");
+  await click("wide");await page.setViewportSize({width:1100,height:850});
   assert.equal(await sample(),mark,"live keyboard changed the score position");
   // The preceding motion page and audio block are needed for analysis
   // across the seam. A page number passed as a sample only fetches page 0.

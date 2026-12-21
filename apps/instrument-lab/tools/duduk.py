@@ -172,6 +172,17 @@ def transition(notes, t, j, crown=None):
         if dt>=-.011:mask|=1<<1
         if -.019<=dt<.020:return mask|(1<<2),2,.88
         return mask,-1,0.
+    if src==64 and dest==59:
+        # Uncurl the lower hand under E. Start rolling the little
+        # finger down first, then let the ring finger land ahead of it.
+        dt=t-when
+        mask=before
+        for h in range(6,9):
+            if dt>=-.067+.009*(h-6):
+                mask|=1<<h
+        if dt>=-.035:
+            mask&=~(1<<3)
+        return mask,4,1-ramp((dt+.068)/.079)
     if src==52 and dest in (57,59):
         # Roll the leading pad off the rim. Into B, uncurl the ring
         # finger almost together with it. The thumb lever opens last.
@@ -276,7 +287,7 @@ def lift(line,j,t,level,phase,support,opening,pressure):
         # The breath follows the jaw. Vary the depth across the phrase,
         # leaving the attack and the release free of the periodic motion.
         strength=ramp((age-.05)/.94)*ramp(left/.91)*(.44+.63*level)
-        strength*=.71+.21*math.sin(3.21*t)+.08*math.cos(.9*t)
+        strength*=.48+.32*math.sin(3.21*t)+.14*math.cos(.9*t)
         pulse=strength*(math.sin(phase)-.2*math.sin(2*phase+.9))
         opening*=scale*(1+jaw*pulse)
         pressure*=scale*(1+air*strength*(math.sin(phase-.47)-.14*math.sin(2*phase+.6)))
@@ -301,7 +312,7 @@ def lift(line,j,t,level,phase,support,opening,pressure):
             else:
                 bias,travel,drive,aperture=-.008,.056,.024,.062
             phi=phase-.95*math.sin(1.9*age)-.36*math.sin(4.2*age+.4)
-            depth=hold*(.25+.75*math.sin(age*1.33-.67)**2)*(.54+.51*level)
+            depth=hold*(.16+.71*math.sin(age*1.33-.67)**2)*(.54+.51*level)
             curl=depth*(math.sin(phi)+.19*math.sin(2*phi-.28))
             unroll-=bias*hold+travel*curl+.086*accent
             push+=drive*depth*math.sin(phi-.63)+.025*accent
@@ -491,23 +502,40 @@ def play(score, seconds):
             pressure*=scale*change**(-.17)*(1+air*phrase*(.93-level))
             support=roll
         support,opening,pressure=lift(line,j,t,level,phase,support,opening,pressure)
+        if line['title']=='The catch':
+            # This E is only a pickup. Let it speak under a fuller
+            # breath, then gather both air and gap together. Move
+            # into the firmer lip position while the pads land.
+            dt=t-notes[1][0]
+            lead_in=ramp((t-start+.44)/.20)*ramp((-.005-dt)/.172)
+            gather=ramp(1-abs(dt+.015)/.152)
+            roll=max(0,support-.034*lead_in)
+            change=loading(support)/loading(roll)
+            opening*=change**.8*(1+.21*lead_in)*(1-.145*gather)
+            pressure*=change**(-.2)*(1+.20*lead_in)*(1-.148*gather)
+            support=roll
         if note==57 and line['title'] in ('First light','Remain'):
             # The two long As frame the piece. Pulse the lower lip a
             # little ahead of the breath, easing off between the swells.
-            # On the return leave less room between the blades.
-            if line['title']=='First light':
-                bias,lean,drive,width,ease,gather=.022,.061,.042,.036,.021,.022
-            else:
-                bias,lean,drive,width,ease,gather=.010,.041,.046,.042,.038,.061
+            # Rest the ring finger near the rim during the swell, then
+            # lift it clear again. On the return ease off much earlier.
+            first=line['title']=='First light'
+            lean,drive,width=(.061,.042,.036) if first else (.041,.046,.042)
             u=ramp((age-.09)/1.24)*ramp((left-.5)/1.84)
             phi=phase+.82*math.sin(age*1.45-.32)+.27*math.sin(age*3.6+.3)
             strength=u*(.55+.36*math.sin(age*1.51-.71)+.09*math.cos(age*2.03))*(.3+.94*level)
             pulse=strength*(math.sin(phi)+.17*math.sin(2*phi-.28))
-            roll=max(0,support+bias*u+lean*pulse)
+            breath=u*(.46+.42*level if first else .64*ramp(left/6.))
+            drift=ramp((age-.245)/1.38)*ramp((left-.26)/1.56)
+            sway=math.sin(1.46*age+.44*math.cos(1.2*age))
+            if drift:
+                finger=7
+                shade=1-drift*((.47 if first else .39)-.042*sway-.013*pulse)
+            roll=max(0,support-.039*breath+.033*drift*sway+lean*pulse)
             change=loading(support)/loading(roll)
-            drift=ramp(age/2.3)*ramp((left-.5)/2.43)
-            opening*=change**.82*(1+width*pulse)*(1-gather*drift)
-            pressure*=change**(-.18)*(1+drive*strength*math.sin(phi-.48))*(1-ease*drift)
+            room=.06 if first else -.021
+            opening*=change**.74*(1+width*pulse)*(1+.022*breath+drift*(room-.027*sway))
+            pressure*=change**(-.26)*(1+drive*strength*math.sin(phi-.48))*(1+.229*breath+drift*(.02+.01*sway))
             support=roll
         if line['title'] in ('Minor inflection','Farewell'):
             support,opening,pressure=minor_turn(line,j,t,support,opening,pressure)
@@ -520,14 +548,30 @@ def play(score, seconds):
         # Keep the pad clear during the slurs on either side. The player
         # asks for a fraction of finger travel, never a vent area or pitch.
         remaining=notes[j+1][0]-t if j+1<len(notes) else left
-        if length>1.4 and note in (54,59,61,62) and min(age,remaining)>.22:
-            u=ramp((age-.22)/.39)*ramp((remaining-.22)/.44)
+        # The two lip turns on C sharp need the index close to the rim.
+        # Give it time to lift just before the next pad starts up for D.
+        rising=note==61 and j+1<len(notes) and notes[j+1][1]==62
+        clear,lift_time=(.04,.10) if rising else (.22,.44)
+        if length>1.4 and note in (54,59,61,62,64,67) and age>.22 and remaining>clear:
+            u=ramp((age-.22)/.39)*ramp((remaining-clear)/lift_time)
             phi=math.tau*line['rate']*age+.65*math.cos(2.1*t)
             pulse=(.63+.28*math.cos(3.7*t)-.09*math.sin(1.48*t))*math.sin(phi)
             if note==54:
                 height,sway,relax,turn,air,lag,width=.415,.021,.05,.027,.04,.015,-.013
             elif note==62:
                 height,sway,relax,turn,air,lag,width=.53,.033,.038,.03,.026,-.01,.031
+            elif note==64:
+                # Relax onto the longer E. Open the jaw at the crest and
+                # let the ring pad follow the lip pulses at a distance.
+                height,sway,relax,turn,air,lag,width=.61,.037,.04,.076,.19,-.019,.18
+                u*=ramp((age-.24)/.84)*ramp((remaining-.30)/1.27)
+            elif note==67:
+                # The left index stays higher for the G. Delay this
+                # motion so it does not fight the lift through F sharp.
+                phi=1.81*age+.64*math.sin(1.37*t)
+                pulse=math.sin(phi)
+                height,sway,relax,turn,air,lag,width=.66,.045,-.01,.024,.063,.012,.115
+                u*=ramp((age-.36)/.64)*ramp((remaining-.32)/.74)
             else:
                 height,sway,relax,turn,air,lag,width=.443,.038,.057,.030,.029,-.006,.027
             roll=max(0,support+u*(turn*pulse-relax))
@@ -535,18 +579,26 @@ def play(score, seconds):
             opening*=change**.79*(1+u*width)
             pressure*=change**(-.21)*(1+u*(air+lag*pulse))
             support=roll
+            # transition can already designate D's leading pad at zero
+            # lift. Keep that one sealed while shading the current hole.
+            if rising:
+                mask=fingering(notes,j)
             finger=(mask&-mask).bit_length()-1
             shade=1+u*(height+sway*math.sin(phi-.43)-1)
-        if note==57 and line['title'] in ('First light','Remain'):
-            u=ramp((age-.18)/1.28)*ramp((left-.36)/1.43)
-            if line['title']=='Remain':
-                u*=.64*ramp(left/6.)
+        if note in (52,55) and length>2.:
+            # Keep the low notes alive as the line recedes. Ease the
+            # lower lip on G, then gather it for A before lifting a pad.
+            u=ramp((t-onset+(.035 if j==0 else 0))/.22)*ramp((remaining-.082)/.17)
+            pulse=(.60+.40*math.cos(4.22*t))*math.sin(phase-.27)
+            if note==52:
+                width,drive,lean,turn=.13,.23,.01,.055
             else:
-                u*=.46+.42*level
-            roll=max(0,support-.039*u)
+                width,drive,lean,turn=.06,.164,-.016,.036
+            extra=.063*ramp((1.36-remaining)/.92) if j+1==len(notes) else 0.
+            roll=max(0,support+u*(lean+turn*pulse))
             change=loading(support)/loading(roll)
-            opening*=change**.6*(1+.022*u)
-            pressure*=change**(-.4)*(1+.229*u)
+            opening*=change**.79*(1+u*width)
+            pressure*=change**(-.21)*(1+u*(drive+extra))
             support=roll
         last=end-notes[-1][0]
         ease,gather=taper(note,left,line['release'],last)
@@ -559,6 +611,8 @@ def play(score, seconds):
             opening=old_gap+u*(opening-old_gap)
             support=old_load+u*(support-old_load)
         tongue = (.095 if low else .062)*ramp(elapsed/.03)*ramp((.61*lead+.009-elapsed)/.049)
+        if line['title']=='The catch':
+            tongue*=1.16
         # The cheeks round on the pickup, well before a nasal refill.
         # Release the brace gradually, leaving the pressure to do the work.
         charge=(.69 if line['title']=='The long breath' else .76)

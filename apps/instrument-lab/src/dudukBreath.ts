@@ -38,15 +38,18 @@ function tract(i:number):Point{
   return [173+8.5*(i-18),121+5*Math.sin(Math.PI*(i-18)/22)]
 }
 
-export function breathView(c:C,w:number,h:number,probe:Probe,vocal:number[]){
+export function breathView(c:C,w:number,h:number,titleBottom:number,probe:Probe,vocal:number[]){
   const p=probe.player,q=probe.oral
   if(!p||!q)return
-  const zoom=Math.min((w-12)/542,(h-78)/275)
+  // The legend can wrap onto two lines above the cheek callout.
+  const height=h-titleBottom-12
+  const zoom=Math.min((w-12)/542,height/275)
+  if(zoom<=0)return
   c.save()
-  c.translate((w-542*zoom)*.5,65+(h-78-275*zoom)*.5)
+  c.translate((w-542*zoom)*.5,titleBottom+6+(height-275*zoom)*.5)
   c.scale(zoom,zoom)
   c.lineJoin='round';c.lineCap='round'
-  c.font=(zoom<.88?15:12.5)+'px "Inter Variable", sans-serif'
+  c.font=Math.max(12.5,10.5/zoom)+'px "Inter Variable", sans-serif'
   const seal=p[94]!,intake=p[96]!,pressure=probe.tip[5]!,volume=p[92]!
   // Outline, turbinate folds, bony palate and incisors. These landmarks
   // locate the model. Only the coloured cells are acoustic measurements.
@@ -113,12 +116,12 @@ export function breathView(c:C,w:number,h:number,probe:Probe,vocal:number[]){
   guide(c,308,55,526,32,intake>1?'Inhale':'Nose','right',mint)
   guide(c,349,106,526,77,'Upper lip','right',skin)
   guide(c,351,136,526,167,'Lower lip','right',skin)
-  guide(c,226,88-b,36,18,'Cheeks','left',mint)
+  guide(c,226,121-(29+b)*Math.sqrt(1-(27/58)**2),12,18,'Cheeks','left',mint)
   guide(c,x,y,5,110,seal>.99?'Sealed':'Tongue','left',gold)
   guide(c,137,247,8,217,'Glottis','left',mint)
   c.textAlign='left';c.fillStyle=ink
-  c.fillText('Mouth   '+Math.round(pressure)+' Pa',213,239)
-  c.fillStyle='#afc4c7';c.fillText('40 cells   ·   pressure relative to breath',213,260)
+  c.fillText('Mouth   '+Math.round(pressure)+' Pa',213,236)
+  c.fillStyle='#afc4c7';c.fillText(zoom<.8?'40 cells · relative to breath':'40 cells   ·   pressure relative to breath',213,260)
   c.restore()
 }
 

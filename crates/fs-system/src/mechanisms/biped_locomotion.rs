@@ -12,12 +12,14 @@
 
 use core::fmt;
 
+use super::joint_stops::JointStops;
 use fs_contact::normal_patch::{
     ApplicabilityInput, ApplicabilityLimits, InputUncertainty, NormalPatchGeometry,
     NormalPatchIdentity, NormalPatchLaw, NormalPatchReceipt, NormalPatchRequest,
 };
 use fs_ga::{Se3, Twist, Vec3, Wrench};
 use fs_math::det;
+use fs_mbd::articulated::tree_sparse::TreeBoundary;
 use fs_mbd::articulated::{
     ArticulatedWorkspace, BaseState, FreeFloatingBaseState, forward_kinematics,
     forward_kinematics_into, free_floating_forward_dynamics_into,
@@ -31,6 +33,32 @@ use fs_mbd::robot_models::{
 use fs_scene::{BodyRole, SceneBody, StaticScene};
 
 mod controller;
+
+// The governor acts only on the joints. Let the six unconstrained base
+// coordinates react to those impulses before advancing either part of the pose.
+type SpeedGovernor<'a> = JointStops<'a, { 6 + G1_MODEL_ACTUATORS }>;
+
+fn limit_joint_speeds(
+    governor: &mut SpeedGovernor<'_>,
+    position: &[f64; G1_MODEL_ACTUATORS],
+    base: &mut Twist,
+    velocity: &mut [f64; G1_MODEL_ACTUATORS],
+    workspace: &mut ArticulatedWorkspace,
+    cx: &fs_exec::Cx<'_>,
+) -> Result<(), G1WalkingError> {
+    let mut rates = [0.0; 6 + G1_MODEL_ACTUATORS];
+    rates[..6].copy_from_slice(&base.to_array());
+    rates[6..].copy_from_slice(velocity);
+    governor
+        .resolve(position, &mut rates, None, workspace, cx)
+        .map_err(G1WalkingError::Controller)?;
+    *base = Twist::new(
+        Vec3::new(rates[0], rates[1], rates[2]),
+        Vec3::new(rates[3], rates[4], rates[5]),
+    );
+    velocity.copy_from_slice(&rates[6..]);
+    Ok(())
+}
 
 // ─── Learned-policy hook (PPO bridge; used by the fs-g1-train adapter) ───
 
@@ -136,7 +164,7 @@ pub fn arm_swing_scale(time_s: f64) -> f64 {
 }
 
 /// Stable identity of the owner-composed walking experiment.
-pub const G1_WALKING_MODEL_ID: &str = "fs-cmaes/g1-walking-owner-composition-v11";
+pub const G1_WALKING_MODEL_ID: &str = "fs-cmaes/g1-walking-owner-composition-v12";
 /// Pelvis plus all 29 actuated links retained by the source-bound mode-11 catalog.
 pub const G1_LINK_COUNT: usize = 30;
 /// Scalar pose words per link: translation xyz followed by quaternion wxyz.
@@ -899,6 +927,8 @@ pub struct G1WalkingReceipt {
     pub posture_integral: f64,
     /// Integrated squared normalized proximity to source hard limits.
     pub joint_limit_integral: f64,
+    /// Kinetic energy dissipated by the joint speed governor on accepted steps [J].
+    pub speed_limit_dissipation_j: f64,
     /// Integrated squared excess load above body weight, normalized by body weight.
     pub impact_integral: f64,
     /// Integrated backward pelvis travel [m].
@@ -1175,6 +1205,8 @@ impl G1WalkingEvaluator {
         let model = self.catalog.model();
         let mut workspace = ArticulatedWorkspace::new(model);
         let mut drive = controller::Drive::new(self)?;
+        let mut governor = SpeedGovernor::new(&self.catalog, TreeBoundary::FreeFloating)?;
+        let mut speed_limit_dissipation_j = 0.0;
         if let Some(episode) = learned_trace.as_deref_mut() {
             episode.rewards.clear();
             episode.done.clear();
@@ -1483,6 +1515,12 @@ impl G1WalkingEvaluator {
             let mut proposed_velocity = velocity;
             let mut proposed_work_j = actuator_work_j;
             let mut proposed_limit_integral = joint_limit_integral;
+            let mut proposed_twist = base.twist_body.plus(
+                dynamics
+                    .base_spatial_acceleration_body
+                    .scale(self.config.step_s),
+            );
+            let mut over_speed = false;
             for actuator in 0..G1_MODEL_ACTUATORS {
                 proposed_work_j +=
                     (generalized_force[actuator] * velocity[actuator]).abs() * self.config.step_s;
@@ -1491,6 +1529,7 @@ impl G1WalkingEvaluator {
                     + dynamics.generalized_acceleration[actuator] * self.config.step_s;
                 let velocity_limit = source.velocity_rad_per_second;
                 if next_velocity.abs() > velocity_limit {
+                    over_speed = true;
                     let normalized_overshoot =
                         (next_velocity.abs() - velocity_limit) / velocity_limit;
                     proposed_limit_integral += normalized_overshoot
@@ -1499,7 +1538,22 @@ impl G1WalkingEvaluator {
                         * self.config.step_s
                         / G1_MODEL_ACTUATORS as f64;
                 }
-                proposed_velocity[actuator] = next_velocity.clamp(-velocity_limit, velocity_limit);
+                proposed_velocity[actuator] = next_velocity;
+            }
+            if over_speed {
+                drive.clock.scope(step, |cx| {
+                    limit_joint_speeds(
+                        &mut governor,
+                        &position,
+                        &mut proposed_twist,
+                        &mut proposed_velocity,
+                        &mut workspace,
+                        cx,
+                    )
+                })?;
+            }
+            for actuator in 0..G1_MODEL_ACTUATORS {
+                let source = self.catalog.joints()[actuator];
                 let next_position =
                     position[actuator] + proposed_velocity[actuator] * self.config.step_s;
                 if next_position < source.lower_position_rad
@@ -1520,14 +1574,13 @@ impl G1WalkingEvaluator {
                 let half_range = 0.5 * (source.upper_position_rad - source.lower_position_rad);
                 let normalized = ((next_position - center) / half_range).abs();
                 let soft_limit_excess = ((normalized - 0.80) / 0.20).max(0.0);
-                proposed_limit_integral +=
-                    { let e2 = soft_limit_excess * soft_limit_excess; e2 * e2 } * self.config.step_s / G1_MODEL_ACTUATORS as f64;
+                proposed_limit_integral += {
+                    let e2 = soft_limit_excess * soft_limit_excess;
+                    e2 * e2
+                } * self.config.step_s
+                    / G1_MODEL_ACTUATORS as f64;
             }
-            base.twist_body = base.twist_body.plus(
-                dynamics
-                    .base_spatial_acceleration_body
-                    .scale(self.config.step_s),
-            );
+            base.twist_body = proposed_twist;
             base.world_from_base = se3_exp_step_renorm(
                 base.world_from_base,
                 base.twist_body,
@@ -1539,6 +1592,7 @@ impl G1WalkingEvaluator {
             velocity = proposed_velocity;
             actuator_work_j = proposed_work_j;
             joint_limit_integral = proposed_limit_integral;
+            speed_limit_dissipation_j = governor.dissipated_j;
             slip_integral = next_slip_integral;
             push_impulse_n_s += push_force_n * self.config.step_s;
             completed_steps = step + 1;
@@ -1604,11 +1658,15 @@ impl G1WalkingEvaluator {
                     + normalized_tilt * normalized_tilt)
                 * self.config.step_s;
             let lateral_position = base.world_from_base.translation().y;
-            lateral_error_integral +=
-                { let u = lateral_position / LATERAL_POSITION_SCALE_M; u * u } * self.config.step_s;
+            lateral_error_integral += {
+                let u = lateral_position / LATERAL_POSITION_SCALE_M;
+                u * u
+            } * self.config.step_s;
             let forward_axis_world = updated_rotation.rotate(Vec3::new(1.0, 0.0, 0.0))?;
-            heading_error_integral +=
-                { let u = forward_axis_world.y / HEADING_SINE_SCALE; u * u } * self.config.step_s;
+            heading_error_integral += {
+                let u = forward_axis_world.y / HEADING_SINE_SCALE;
+                u * u
+            } * self.config.step_s;
             if base.world_from_base.translation().z < MINIMUM_UPRIGHT_HEIGHT_M {
                 termination_reason = G1TerminationReason::BaseHeight;
             } else if updated_gravity_direction_body.z > MINIMUM_UPRIGHT_GRAVITY_Z {
@@ -1758,7 +1816,10 @@ impl G1WalkingEvaluator {
         let objective = UNCOMPLETED_STEP_PENALTY * failed_horizon_steps as f64
             + bounded_shaping_score
             - survival_bonus;
-        if !objective.is_finite() {
+        if !objective.is_finite()
+            || !speed_limit_dissipation_j.is_finite()
+            || speed_limit_dissipation_j < 0.0
+        {
             return Err(G1WalkingError::NonFiniteObjective);
         }
         if let Some(t) = learned_trace {
@@ -1777,6 +1838,7 @@ impl G1WalkingEvaluator {
             slip_integral,
             posture_integral,
             joint_limit_integral,
+            speed_limit_dissipation_j,
             impact_integral,
             backward_distance_m,
             lateral_error_integral,
@@ -2513,6 +2575,93 @@ mod tests {
         Ok(())
     }
 
+    /// G0/G3. Brake one knee in flight. Sum the moving links independently of
+    /// the governor's mass matrix, including their moments about the world origin.
+    #[test]
+    fn knee_speed_limit_preserves_airborne_momentum() -> Result<(), G1WalkingError> {
+        use fs_mbd::articulated::free_floating_momentum;
+
+        let evaluator = G1WalkingEvaluator::new(G1WalkingConfig::default())?;
+        let drive = controller::Drive::new(&evaluator)?;
+        let model = evaluator.catalog.model();
+        let mut workspace = ArticulatedWorkspace::new(model);
+        let mut governor = SpeedGovernor::new(&evaluator.catalog, TreeBoundary::FreeFloating)?;
+        let q = evaluator.reference_position;
+        let max = evaluator.catalog.joints()[3].velocity_rad_per_second;
+        let mut base = FreeFloatingBaseState::stationary(Se3::identity());
+        let mut v = [0.0; G1_MODEL_ACTUATORS];
+        v[3] = max + 0.25;
+        let free = v;
+        let before = free_floating_momentum(model, base, &q, &v)?;
+        drive.clock.scope(0, |cx| {
+            limit_joint_speeds(
+                &mut governor,
+                &q,
+                &mut base.twist_body,
+                &mut v,
+                &mut workspace,
+                cx,
+            )
+        })?;
+        let after = free_floating_momentum(model, base, &q, &v)?;
+        assert_eq!(v[3], max);
+        assert_ne!(base.twist_body, Twist::zero());
+        assert!(vec_norm(after.linear_momentum_world - before.linear_momentum_world) < 1e-9);
+        assert!(vec_norm(after.angular_momentum_world - before.angular_momentum_world) < 1e-9);
+        assert!(after.kinetic_energy < before.kinetic_energy);
+        let lost = governor.dissipated_j;
+        assert!(lost > 0.0);
+        assert!((before.kinetic_energy - after.kinetic_energy - lost).abs() < 1e-9);
+        let delta: [f64; G1_MODEL_ACTUATORS] = core::array::from_fn(|i| v[i] - free[i]);
+        let impulse = fs_mbd::articulated::inverse_dynamics_into(
+            model,
+            BaseState::prescribed(base.world_from_base, Twist::zero(), base.twist_body),
+            &q,
+            &[0.0; G1_MODEL_ACTUATORS],
+            &delta,
+            Vec3::default(),
+            &[Wrench::default(); G1_LINK_COUNT],
+            &mut workspace,
+        )?
+        .generalized_force;
+        for (i, &p) in impulse.iter().enumerate() {
+            if i != 3 {
+                assert!(p.abs() < 1e-9, "free joint {i}: {p}");
+            }
+        }
+        assert!((lost + 0.5 * impulse[3] * (free[3] + v[3])).abs() < 1e-9);
+        let held = (base.twist_body, v);
+        drive.clock.scope(1, |cx| {
+            limit_joint_speeds(
+                &mut governor,
+                &q,
+                &mut base.twist_body,
+                &mut v,
+                &mut workspace,
+                cx,
+            )
+        })?;
+        assert_eq!(held, (base.twist_body, v));
+        assert_eq!(governor.dissipated_j, lost);
+        // A small overspeed must also transmit its reaction to the base.
+        v[3] = max + 1e-8;
+        let before = free_floating_momentum(model, base, &q, &v)?;
+        drive.clock.scope(2, |cx| {
+            limit_joint_speeds(
+                &mut governor,
+                &q,
+                &mut base.twist_body,
+                &mut v,
+                &mut workspace,
+                cx,
+            )
+        })?;
+        let after = free_floating_momentum(model, base, &q, &v)?;
+        assert!(vec_norm(after.linear_momentum_world - before.linear_momentum_world) < 1e-10);
+        assert!(vec_norm(after.angular_momentum_world - before.angular_momentum_world) < 1e-10);
+        Ok(())
+    }
+
     #[test]
     fn joint_limit_preserves_the_completed_prefix() -> Result<(), G1WalkingError> {
         // G3. Drive the knees toward extension. The last accepted state must
@@ -2551,6 +2700,10 @@ mod tests {
         assert_eq!(stopped.actuator_work_j, prefix.actuator_work_j);
         assert_eq!(stopped.slip_integral, prefix.slip_integral);
         assert_eq!(stopped.joint_limit_integral, prefix.joint_limit_integral);
+        assert_eq!(
+            stopped.speed_limit_dissipation_j,
+            prefix.speed_limit_dissipation_j
+        );
         assert_eq!(stopped.double_support_s, prefix.double_support_s);
         Ok(())
     }

@@ -784,6 +784,9 @@ pub struct FoodStep {
 #[derive(Clone)]
 pub struct FoodBody {
     solver: PorousSolver1d,
+    /// Card's Krischer series fraction until the first accepted immersion.
+    /// The configured solver then follows the load through draining and holding.
+    immersion_fraction: Option<f64>,
     state: PorousState1d,
     /// Pieces represented by the solver body (the load mass over the body mass).
     scale: f64,
@@ -822,6 +825,7 @@ impl FoodBody {
             mass_kg,
             assumptions,
         )?;
+        body.immersion_fraction = Some(spec.card.get("proximate", "krischer_anisotropy")?);
         body.skin = Skin::from_card(&spec.card)?;
         if let Some(skin) = body.skin {
             body.assumptions.push(format!(
@@ -930,6 +934,7 @@ impl FoodBody {
         let initial_h2o_kg = state.total_h2o_kg();
         Ok(Self {
             solver,
+            immersion_fraction: None,
             scale: mass_kg / state.initial_mass_kg,
             outer_area_m2: piece_area_m2 * mass_kg / piece_kg,
             piece_extent_m,
@@ -1409,6 +1414,7 @@ impl FoodBody {
             _ => None,
         };
         let mut vapor_box_pa = 0.0;
+        let mut headspace_vapor_kg = self.headspace_vapor_kg;
         match headspace {
             Some((volume_m3, t_k, ach, out_t, out_rh)) => {
                 if !(volume_m3.is_finite() && volume_m3 > 0.0) {
@@ -1428,7 +1434,7 @@ impl FoodBody {
                 // scaled by the temperature ratio (ideal gas at one pressure).
                 let outside_kg = out_rh * saturation_vapor_pressure_water_pa(out_t) * volume_m3
                     / (R_VAPOR_J_KG_K * out_t);
-                let m_v = *self.headspace_vapor_kg.get_or_insert(outside_kg);
+                let m_v = *headspace_vapor_kg.get_or_insert(outside_kg);
                 // The box's vapour is implicit in its exchange with the food: the faces see the
                 // pressure the box holds at the end of the step, m = (m0 + sum g p) / (1 + k sum g),
                 // with g what a face moves per pascal over the step, p its vapour pressure and k
@@ -1440,7 +1446,7 @@ impl FoodBody {
                 let gp: f64 = faces.iter().map(|&(g, p)| g * p).sum();
                 vapor_box_pa = (m_v + gp) / (1.0 + pa_per_kg * g) * pa_per_kg;
             }
-            None => self.headspace_vapor_kg = None,
+            None => headspace_vapor_kg = None,
         }
         let inner = if symmetric {
             FaceFluxMode::Insulated
@@ -1453,8 +1459,22 @@ impl FoodBody {
             None => outer,
         };
         let oil_before = self.state.total_oil_kg();
-        let (next, receipt) = self
-            .solver
+        // The symmetry plane of a half slab or radial body never touches oil.
+        // Do not switch a scheduled load early, or on a rejected immersion.
+        let immersed = matches!(boundary.outer, Surface::Oil { .. })
+            || (!symmetric && matches!(boundary.inner, Surface::Oil { .. }));
+        let first_dip = if let Some(f) = self.immersion_fraction.filter(|_| immersed) {
+            let solver = self
+                .solver
+                .clone()
+                .with_krischer_anisotropy(f)
+                .map_err(|e| format!("food card krischer_anisotropy: {e:?}"))?;
+            Some((f, solver))
+        } else {
+            None
+        };
+        let solver = first_dip.as_ref().map_or(&self.solver, |(_, s)| s);
+        let (next, receipt) = solver
             .advance_step(
                 &self.state,
                 dt_s,
@@ -1463,6 +1483,14 @@ impl FoodBody {
                 cx,
             )
             .map_err(|e| format!("food step: {e:?}"))?;
+        self.headspace_vapor_kg = headspace_vapor_kg;
+        if let Some((f, solver)) = first_dip {
+            self.solver = solver;
+            self.immersion_fraction = None;
+            self.assumptions.push(format!(
+                "The fried load uses the food card's Krischer series fraction {f} for internal conduction."
+            ));
+        }
         let oil_in = next.total_oil_kg() - oil_before;
         // Water crossed the surface: the boundary mass flux less the oil that came in. Inside
         // the body water only changes phase, so this equals the inventory change; the test
@@ -1638,6 +1666,52 @@ mod tests {
         assert!(err.contains("proximate.vg_n"), "{err}");
         assert!(find_food_card(Path::new("."), "../etc").is_err());
         assert!(ClosureFamily::parse("fish").is_err());
+    }
+
+    #[test]
+    fn g0_immersed_food_card_mixes_resistances_between_the_wiener_bounds() {
+        let mut spec = FoodSpec {
+            card: FoodCard::parse("potato-russet-fry-cut", POTATO).unwrap(),
+            family: ClosureFamily::PlantTissue,
+            geometry: FoodGeometry::Cylinder {
+                radius_m: 0.003,
+                length_m: 0.075,
+            },
+            n_cells: 8,
+        };
+        // Frozen tissue has no added intra-pore evaporation term. Vary only
+        // the structural fraction and check its effect through the card path.
+        let mut conductivity = |fraction| -> FoodResult<f64> {
+            spec.card
+                .params
+                .insert(("proximate".into(), "krischer_anisotropy".into()), fraction);
+            let mut body = FoodBody::new(&spec, 255.0, 0.68)?;
+            let oil = Surface::Oil {
+                t_k: 450.0,
+                h_w_m2_k: 900.0,
+            };
+            let cell = body.state.cells[0];
+            let mut boundary = Boundary::all(oil, STANDARD_ATMOSPHERE_PA);
+            boundary.outer = Surface::Insulated;
+            with_cx(|cx| body.step(0.1, boundary, cx))?;
+            assert!(body.immersion_fraction.is_some(), "inner face is the axis");
+            boundary.outer = oil;
+            with_cx(|cx| body.step(0.1, boundary, cx))?;
+            let k = body.solver.cell_thermal_conductivity_w_m_k(&cell, 255.0);
+            let hold = Boundary::all(Surface::Insulated, STANDARD_ATMOSPHERE_PA);
+            with_cx(|cx| body.step(0.1, hold, cx))?;
+            assert_eq!(body.solver.cell_thermal_conductivity_w_m_k(&cell, 255.0), k);
+            Ok(k)
+        };
+        let parallel = conductivity(0.0).unwrap();
+        let series = conductivity(1.0).unwrap();
+        let mixed = conductivity(0.25).unwrap();
+        assert!(series < mixed && mixed < parallel);
+        assert!((1.0 / mixed - 0.75 / parallel - 0.25 / series).abs() < 1e-12);
+        for invalid in [-0.01, 1.01, f64::NAN] {
+            let err = conductivity(invalid).unwrap_err();
+            assert!(err.contains("krischer_anisotropy"), "{err}");
+        }
     }
 
     /// Every card the build carries is its file byte for byte and parses; the list is in id

@@ -13,6 +13,17 @@ crates. Layer: **L6 HELM / interface surface**. The crate compiles as an
 
 ## Public types and semantics
 
+The raw aeroacoustic packet accepts either actuator targets or an external
+pressure and opening boundary. `PressureSource` supplies the pressure in Pa
+at every solver substep and receives the supply flow in m³/s once per
+48 kHz frame. Its retarded receiver contribution is observation only.
+A row observer can read all 128 frames while the regular packet retains
+the first frame of every eight. Observer callbacks borrow reusable storage
+for one call and must not re-enter the device. A mid-packet boundary
+refusal invalidates the run. G3 and G5 compare the same external supply
+against the direct duct step, with and without full-rate observations.
+This interface does not certify any particular source or radiation model.
+
 - Root functions in `src/lib.rs` expose deterministic numerical demos:
   sparse Poisson/heat kernels, Chebyshev/Orr-Sommerfeld probes, QMC,
   interval/Taylor arithmetic, forward-mode AD, FFT, eigensolves, and

@@ -20,11 +20,20 @@ use fs_material::gas_species::input::ThermochemicalSources;
 
 use super::{WAV_HASH_DOMAIN, create_outputs, json_string};
 
-type Options<'a> = (&'a str, &'a str, usize, Option<&'a str>, Option<&'a str>, Option<(&'a str, &'a str)>);
+type Options<'a> = (
+    &'a str,
+    &'a str,
+    usize,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<(&'a str, &'a str)>,
+    usize,
+);
 
 fn options(args: &[String]) -> Result<Options<'_>, String> {
     let mut paths = Vec::new();
     let mut block = None;
+    let mut workers = None;
     let mut mouthpiece = None;
     let mut impedance = None;
     let mut projection = None;
@@ -40,6 +49,17 @@ fn options(args: &[String]) -> Result<Options<'_>, String> {
                         .and_then(|v| v.parse::<usize>().ok())
                         .filter(|v| (1..=65_536).contains(v))
                         .ok_or_else(|| "--block needs an integer in 1..=65536".to_string())?,
+                );
+            }
+            "--workers" => {
+                if workers.is_some() {
+                    return Err("--workers may only be supplied once".into());
+                }
+                workers = Some(
+                    iter.next()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .filter(|v| (1..=8).contains(v))
+                        .ok_or_else(|| "--workers needs an integer in 1..=8".to_string())?,
                 );
             }
             "--project-bell" => {
@@ -82,14 +102,22 @@ fn options(args: &[String]) -> Result<Options<'_>, String> {
     }
     let [input, output] = paths.as_slice() else {
         return Err(
-            "usage: music_render lip INPUT.performance OUT.wav [--block N] [--mouthpiece-wav PATH] [--project-bell APERTURE.performance TRACE.tsv] [--impedance PATH.tsv]"
+            "usage: music_render lip INPUT.performance OUT.wav [--block N] [--workers 1..=8] [--mouthpiece-wav PATH] [--project-bell APERTURE.performance TRACE.tsv] [--impedance PATH.tsv]"
                 .into(),
         );
     };
     if impedance.is_some() && (mouthpiece.is_some() || projection.is_some()) {
         return Err("--impedance is a passive scan and cannot produce rendered traces".into());
     }
-    Ok((*input, *output, block.unwrap_or(512), mouthpiece, impedance, projection))
+    Ok((
+        *input,
+        *output,
+        block.unwrap_or(512),
+        mouthpiece,
+        impedance,
+        projection,
+        workers.unwrap_or(1),
+    ))
 }
 
 struct BellTrace<'a> {
@@ -467,7 +495,7 @@ pub(super) fn run_with_gas_sources(
     args: &[String],
     sources: Option<&ThermochemicalSources<'_>>,
 ) -> Result<(), String> {
-    let (input, output, block, mouthpiece_path, impedance_path, projection) = options(args)?;
+    let (input, output, block, mouthpiece_path, impedance_path, projection, workers) = options(args)?;
     let output = Path::new(output);
     let sidecar = output.with_extension("provenance.json");
     if output == sidecar.as_path() || output.exists() || sidecar.exists() {
@@ -534,6 +562,7 @@ pub(super) fn run_with_gas_sources(
         None
     };
     let mut performance = description.build()?;
+    performance.set_workers(workers)?;
     let info = performance.info().clone();
     let samples =
         usize::try_from(info.samples).map_err(|_| "sample count exceeds this host".to_string())?;
@@ -608,6 +637,12 @@ pub(super) fn run_with_gas_sources(
     let fallbacks = performance.first_order_fallbacks().map_or_else(String::new, |n| {
         format!(",\"nonlinear_first_order_fallback_steps\":{n}")
     });
+    // Record worker count only when parallel execution was requested, keeping default sidecars byte-identical.
+    let workers_json = if workers > 1 {
+        format!(",\"workers\":{workers}")
+    } else {
+        String::new()
+    };
     // Only a performance with the `lip_rim_stop` row writes the samples at which its stop acted.
     let rim_hits = performance.rim_stop_hits().map_or_else(String::new, |n| format!(",\"rim_stop_hits\":{n}"));
     // Only a performance with the `jet_noise` row writes noise-band coverage.
@@ -646,7 +681,7 @@ pub(super) fn run_with_gas_sources(
          \"lip_windows_0p1s\":[{}],{tension_work_json},{jet_band}\
          \"observation\":{{\"mechanics_sample_rate_hz\":{mechanics_rate_hz},\"output_sample_rate_hz\":{},\"ratio\":{ratio},\
          \"filter\":\"{observation_filter}\",\
-         \"resampled\":false,\"declared_band_hz\":{}{observation_delay}}}{fallbacks}{rim_hits}{gas_sources}{bore_gas}}}",
+         \"resampled\":false,\"declared_band_hz\":{}{observation_delay}}}{fallbacks}{workers_json}{rim_hits}{gas_sources}{bore_gas}}}",
         info.sample_rate_hz,
         info.full_scale_pa,
         rendered.clipped,
@@ -740,6 +775,11 @@ mod tests {
             .is_err()
         );
         assert_eq!(options(&args(&["a", "b", "--block", "64"])).unwrap().2, 64);
+        assert_eq!(options(&args(&["a", "b"])).unwrap().6, 1);
+        assert_eq!(options(&args(&["a", "b", "--workers", "4"])).unwrap().6, 4);
+        assert!(options(&args(&["a", "b", "--workers", "0"])).is_err());
+        assert!(options(&args(&["a", "b", "--workers", "9"])).is_err());
+        assert!(options(&args(&["a", "b", "--workers", "2", "--workers", "4"])).is_err());
         assert!(options(&args(&["a", "b", "--seconds", "3"])).is_err());
         assert!(options(&args(&["a"])).is_err());
         assert!(options(&args(&["a", "b", "--block", "0"])).is_err());

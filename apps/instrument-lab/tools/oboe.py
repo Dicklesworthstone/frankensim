@@ -797,6 +797,34 @@ def high_a_breath(elapsed, span):
     return wind, height, clamp
 
 
+def bass_answer(movement, bar, age, remaining, compliance):
+    """Player targets for the low D and C answers, in Pa, µm and lip load."""
+    if movement == 2:
+        # Very short D between B and G sharp. Release the tongue early
+        # and keep some lip support all the way through the leap.
+        rise = ease((age + 0.010) / 0.090)
+        wind = 6700 * (0.98 + 0.02 * rise)
+        return wind, compliance * wind / (0.48 - 0.04 * rise), 0.13 + 0.04 * rise
+
+    # In the Bourrée, give both blades room to open as the air builds.
+    # The fraction is the static closure under that wind, not the
+    # instantaneous aperture, which the vibrating blades determine.
+    rise = ease((age - 0.015) / 0.090)
+    if bar == 50:
+        settle = ease((age - 0.110) / 0.120)
+        wind = 7400 * (0.90 + 0.10 * rise) * (1 - 0.06 * settle)
+        fraction = 0.49 - 0.03 * rise
+        support = 0.17 * rise - 0.04 * settle
+        release = 0.110
+    else:
+        wind = 6150 * (0.96 + 0.04 * rise)
+        fraction = 0.49 - 0.05 * rise
+        support = 0.21 * rise
+        release = 0.231 if bar == 34 else 0.090
+    breath = min(1, remaining / release)
+    return wind * breath, compliance * wind * max(0.70, breath) / fraction, support
+
+
 def opening_breath(seconds):
     for (t, p), (end, q) in pairwise(OPENING):
         if seconds <= end:
@@ -1231,14 +1259,37 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 # Roll in on the short E after high C. The usual gap
                 # leaves only the tail of this bass note audible.
                 height *= 0.94
-            if phrased and j == 4 and b in (34, 48) and m == 62:
-                # Roll in on both low Ds before air. On the second,
-                # the upper mode can persist after the drop from F.
-                height *= 0.935
-            if phrased and (j, b, m) == (4, 50, 60):
-                # Ease off as low C speaks. Holding the full attack
-                # pressure through the note can split it at the tail.
-                pressure *= 1 - 0.04 * min(1, max(0, (clock - t) / (0.15 * RATE)))
+            if phrased and (j, b, m) == (2, 15, 83):
+                # Carry B until the fingers move. Preparing the low D
+                # too soon cuts this high note short.
+                pressure *= 1 + 0.20 * ease((0.140 - (end - clock) / RATE) / 0.110)
+            if phrased and j == 4 and (b, m) in ((34, 69), (48, 77), (50, 76)):
+                # Lift the upper voice clear of each bass reply. The
+                # long F can fall away further than E before low C.
+                remaining = (end - clock) / RATE
+                if b == 34:
+                    lift = ease((0.210 - remaining) / 0.180)
+                    pressure *= 1 - 0.25 * lift
+                    height *= 1 - 0.03 * lift
+                elif b == 48:
+                    pressure *= 1 - 0.62 * ease((0.295 - remaining) / 0.265)
+                else:
+                    pressure *= 1 - 0.17 * ease((0.260 - remaining) / 0.145)
+            if phrased and (j, b, m) in ((2, 15, 62), (4, 34, 62), (4, 48, 62), (4, 50, 60)):
+                pressure, height, support = bass_answer(
+                    j, b, (clock - t) / RATE, (end - clock) / RATE, compliance,
+                )
+                if clock < t and j == 2:
+                    until(t - round(0.018 * RATE), pads, pressure, height, support, tongue)
+                    tongue = 0
+                elif clock < t and m == 60:
+                    # Keep hole 19 clear under the tongue and briefly
+                    # after it lifts. Closing it with the other pads
+                    # can leave the reed sounding in two registers.
+                    vented = pads | (1 << 18)
+                    until(t - round(0.016 * RATE), vented, pressure, height, support, tongue)
+                    until(t - round(0.005 * RATE), vented, pressure, height, support, 0)
+                    tongue = 0
             if final_turn and (j, b) == (4, 69) and t >= final_turn[0]:
                 # One breath across the whole ornament, with a little
                 # more room at the resolution. No new tongue strokes.
@@ -1485,11 +1536,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 elif m in (71, 72):
                     target = min(target, 5400 if m == 71 else 5200)
             if rest:
-                # The two bass replies need a quick release before air.
-                # A long taper leaves only the attack of the low C.
-                bass_cut = phrased and j == 4 and (b, m) in ((48, 62), (50, 60))
-                release = 0.060 * RATE if bass_cut else min(0.31 * RATE, d * 0.4)
-                target *= min(1, (end - f) / release)
+                target *= min(1, (end - f) / min(0.31 * RATE, d * 0.4))
             else:
                 dp = 0 if j == 3 and m == 65 and span > 0.43 else other[1] - target
                 ahead = max(0.024, abs(dp) / (29000 if dp < 0 else 79000))

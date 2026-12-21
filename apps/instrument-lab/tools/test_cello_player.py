@@ -119,6 +119,14 @@ class Cellist(unittest.TestCase):
         first, second = left.presses[3]
         self.assertLessEqual(first.end+24, second.begin-4)
         self.assertEqual(left.assigned[200, 3], -1)
+        # The low neighbour is still sounding under this bow. Leave it
+        # alone until the upper finger needs to start closing the pad.
+        self.assertFalse(left.rows[175:230, 3, 7].any())
+        self.assertGreater(left.rows[240, 3, 7], 0.)
+        # On a separate bow the string unloads, so the finger can
+        # prepare during the reversal as before.
+        separate = hand.contacts(notes, [upper, lower, upper], [], {}, strokes=[100, 250])
+        self.assertLess(separate[3][1].begin, 230)
         c = np.zeros((401, 4, 4))
         c[100:325, 3, 3] = .6
         hand.coordinate(notes, c, np.linspace(.35, .26, len(c)), left)
@@ -142,7 +150,8 @@ class Cellist(unittest.TestCase):
             self.assertEqual(s.finger == 0, s.stop == 0.)
         c, x = p.gestures(notes, strokes, duration, w, tuning, recital=True)
         crossings = p.transfers(notes, strokes)
-        left = hand.prepare(notes, stops, duration, w, radii, crossings, tuning=tuning)
+        left = hand.prepare(notes, stops, duration, w, radii, crossings, tuning=tuning,
+                            strokes=strokes)
         # The damping touches have contact geometry but no score events.
         self.assertEqual(len(notes), len(score))
         self.assertEqual([s.wire for s in left.damping], [1, 2, 3] + ([3] if metal else []))

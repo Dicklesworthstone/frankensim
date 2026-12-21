@@ -95,11 +95,19 @@ export function crownAngle(y:number){
   return Math.asin(clamp((H+y)/Math.hypot(R,H),-1,1))-Math.atan2(H,R);
 }
 
+// Join the kinematic drive to the actual launch clearance. The solver
+// starts lower when a still-vibrating string is below its rest plane.
+// Keep the drive ratio at both ends of the key stroke.
+function drivenHeight(q:number,launchY=-.002){
+  const t=clamp(q/.0088,0,1);
+  return -.047+.045*t+(launchY+.002)*t*t*(3-2*t);
+}
+
 // Use the same point for the moving label and the top of the rotating
 // shank. Away from the flight record the jack and backcheck are kinematic.
 function crownHeight(f:Frame,key:number,q:number,held:boolean){
   return f.live?.get(key)?.hammerPositionM??f.hammer.get(key)?.u[0]??
-    (held?-.047+.027*clamp(q/.007,0,1):-.047+.045*clamp(q/.0088,0,1));
+    (held?-.047+.027*clamp(q/.007,0,1):drivenHeight(q,f.key.get(key)?.launchY));
 }
 export function hammerTip(f:Frame,c:Course){
   const key=f.key.get(c.key),u=f.hammer.get(c.key)?.u;
@@ -187,12 +195,12 @@ function feltFace(parent:T.Group,m:Finishes){
 }
 
 // Side profiles in millimetres, extruded across a single action centre.
-function cheek(p:T.Group,m:T.Material,s:T.Shape,width:number,z=0,edge=.16){
+function cheek(p:T.Group,m:T.Material,s:T.Shape,width:number,z=0,edge=.16,x=0){
   s.closePath();
   const geo=new T.ExtrudeGeometry(s,{depth:width-2*edge,steps:1,curveSegments:10,
     bevelThickness:edge,bevelSize:edge,bevelSegments:2});
   geo.rotateY(Math.PI/2);geo.translate(edge-width/2,0,0);
-  geo.scale(.001,.001,.001);geo.translate(0,0,z);
+  geo.scale(.001,.001,.001);geo.translate(x,0,z);
   mesh(p,geo,m);
 }
 function axle(g:T.Group,mat:T.Material,y:number,z:number,half:number,r:number){
@@ -238,12 +246,10 @@ function makeWippen(p:T.Group,m:Finishes){
   // The repetition centre, heel and jack all ride on this member.
   const body=new T.Shape();
   body.moveTo(3,2.8);body.lineTo(-13,2.2);body.lineTo(-22,3.6);
-  body.lineTo(-39,2.8);body.lineTo(-40,-2);body.lineTo(-37,-2);
-  body.quadraticCurveTo(-36,-3,-36,-7.6);
-  body.lineTo(-28,-7.6);body.quadraticCurveTo(-25,-1,3,-2.7);
+  body.lineTo(-39,2.8);body.lineTo(-41,-2.6);
+  body.quadraticCurveTo(-24,-3.5,3,-2.7);
   cheek(p,m.maple,body,8);
   axle(p,m.brass,0,0,.0062,.0011);
-  box(p,m.crown,0,-.0088,.032,.0078,.00245,.012,.00075);
   box(p,m.maple,0,.007,.016,.0075,.012,.006,.00075);
   axle(p,m.steel,.012,.016,.0056,.001);
   // Bent repetition spring and two coils around the stem.
@@ -273,89 +279,177 @@ function makeJack(p:T.Group,m:Finishes){
 // Close the wippen / jack triangle to the underside of the knuckle while
 // it is driven. At let-off the jack toes meet the regulating buttons and
 // swing clear. The roller then follows the measured free flight alone.
-function drive(q:number,flightSamples:number){
-  const lever=clamp(q/.0088,0,1);
-  const t=crownAngle(-.047+.045*lever),c=Math.cos(t),s=Math.sin(t);
+function underKnuckle(q:number,launchY?:number){
+  const t=crownAngle(drivenHeight(q,launchY)),c=Math.cos(t),s=Math.sin(t);
   const y=drop-.004*c+.022*s,z=rear-.004*s-.022*c;
   const len=Math.hypot(y,z),reach=jackLength+roller;
   const bend=Math.atan2(y,z)-Math.acos(clamp(
     (len*len+whipLength**2-reach**2)/(2*len*whipLength),-1,1));
+  return {bend,y,z};
+}
+const escapeBend=underKnuckle(.0088).bend,escapeTilt=angle(.0088);
+const cushion=.010025,capRadius=.0022;
+// Horizontal distance from the wippen pivot to the raised capstan.
+// The hammer line follows the scale, so each key has a different arm.
+// Seat the domed screw against the heel at rest and at escapement.
+function capstan(c:Course){
+  const y=c.crown.y-H-drop,z=c.crown.z+BALANCE+R-rear;
+  const b=escapeBend,t=b+escapeTilt,h=cushion+capRadius;
+  return ((y-h)*Math.cos(t)-y*Math.cos(b)+z*(Math.sin(b)-Math.sin(t))+h)/Math.sin(t);
+}
+function drive(c:Course,q:number,flightSamples:number,launchY?:number){
+  const {y,z,bend:driven}=underKnuckle(q,launchY);
+  const arm=capstan(c);
+  const u=c.crown.y-H-drop,w=c.crown.z+BALANCE+R-rear;
+  const t=angle(q),co=Math.cos(t),si=Math.sin(t),h=cushion+capRadius;
+  const a=(u-h)*co-(w+arm)*si-u,b=(w+arm)*co+(u-h)*si-w;
+  let bend=driven;
+  if(q>.0088){
+    // Past let-off the key keeps lifting the wippen under the free roller.
+    const release=clamp((q-.0088)/.0012,0,1);
+    bend=Math.atan2(a,b)+Math.asin(h/Math.hypot(a,b))+(driven-escapeBend)*(1-release);
+  }
   const tipY=whipLength*Math.sin(bend),tipZ=whipLength*Math.cos(bend);
   const align=Math.atan2(z-tipZ,y-tipY);
   // The regulating button is a kinematic detail. Continue the toe
   // rotation for the first 1.5 ms of flight and reset as the key rises.
-  const u=clamp(flightSamples/72,0,1);
-  const slip=u*u*(3-2*u)*clamp((q-.003)/.0058,0,1);
-  return {bend,tipY,tipZ,jack:align+(.64-align)*slip};
+  const progress=clamp(flightSamples/72,0,1);
+  const slip=progress*progress*(3-2*progress)*clamp((q-.003)/.0058,0,1);
+  const compression=clamp(h+a*Math.cos(bend)-b*Math.sin(bend),0,.002);
+  return {bend,arm,compression,tipY,tipZ,jack:align+(.64-align)*slip};
 }
 
 export function actionPoints(f:Frame,c:Course){
   const p=f.key.get(c.key);
   const q=p?.u[2]??0;
-  const d=drive(q,p?f.sample-p.note.launch:0);
+  const d=drive(c,q,p?f.sample-p.note.launch:0,p?.launchY);
   const pivot=c.crown.clone().add(v(0,-H,R));
   const tip=pivot.clone().add(v(0,d.tipY-drop,d.tipZ-rear));
   const jack=tip.add(v(0,.017*Math.cos(d.jack),.017*Math.sin(d.jack)));
-  const heel=pivot.clone().add(v(0,-drop+.032*Math.sin(d.bend),-rear+.032*Math.cos(d.bend)));
+  const heel=pivot.clone().add(v(0,-drop+d.arm*Math.sin(d.bend),-rear+d.arm*Math.cos(d.bend)));
   const check=c.crown.clone().add(v(0,-H-.044-(c.crown.z+BALANCE-.0046)*q/TOUCH,-.0046));
   return {pivot,jack,heel,check};
 }
-// At the front of the speaking length the strings bear against an
-// agraffe (bass and tenor) or the underside of the capo (treble).
-// The short lengths beyond it are silent in the isolated contact view.
-function bearings(g:T.Group,m:Finishes){
-  const lead=group(g);
-  const capo=assemble(lead,p=>{
-    box(p,m.plate,0,.011,0,.024,.012,.012,.0018);
-    for(const side of [-1,1])bar(p,m.plate,v(side*.010,.011,.001),v(side*.014,-.013,.020),.005,.006,.0008);
-    axle(p,m.brass,.003,0,.011,.003);
+// The silent lead starts on the speaking wire's centreline, then runs
+// tangent to the first turn. Aim the treble rows square to the keyboard
+// and the shorter bass rows along the oblique strings. Row spacings and
+// inclinations are a reconstruction constrained by adjacent pin clearance.
+const pinRadius=.00335;
+function lead(c:Course,i:number){
+  const bass=c.count<3;
+  const distance=bass?.017+.011*i:.054+.012*i;
+  const fan=bass?(c.count===1?0:.0065+.0015*i):.0019*(1-i)-.00025;
+  const a=c.start.clone().add(c.pins[i]!);a.y+=c.radius;
+  const travel=bass?c.along.clone().negate():v(0,0,1);
+  const lateral=bass?c.lateral:v(1);
+  const b=a.clone().addScaledVector(travel,distance).addScaledVector(lateral,fan);
+  b.y=c.start.y-.0032;
+  const normal=lateral.clone().multiplyScalar(distance).addScaledVector(travel,-fan).normalize();
+  const centre=b.clone().addScaledVector(normal,-pinRadius-c.core);
+  return {a,b,centre,heading:-Math.atan2(normal.z,normal.x)};
+}
+
+function bearings(bank:T.Group,levers:T.Group,m:Finishes,keys:Course[]){
+  const count=keys.reduce((n,c)=>n+c.count,0);
+  const pins=repeat(bank,count,p=>{
+    peg(p,m.steel,v(0,-.023),v(0,.009),pinRadius,pinRadius,20);
+    peg(p,m.steel,v(0,.009),v(0,.010),pinRadius,.00295,16);
+    box(p,m.steel,0,.013,0,.0049,.007,.0049,.00038);
+    peg(p,m.bronze,v(0,-.013),v(0,-.0118),.0049,.0045,16);
   });
-  const agraffe=assemble(lead,p=>{
-    box(p,m.brass,0,-.0024,0,.012,.0046,.004,.0008);
-    box(p,m.brass,0,.0007,0,.012,.002,.004,.0009);
-    peg(p,m.brass,v(0,-.014),v(),.0032);
+  const wind=new T.CatmullRomCurve3(Array.from({length:61},(_,i)=>{
+    const a=i*Math.PI/10,r=pinRadius+.0005;
+    return v(r*Math.cos(a),-.00005*i,r*Math.sin(a));
+  }));
+  function instanced(shape:T.BufferGeometry,mat:T.Material){
+    const mesh=new T.InstancedMesh(shape,mat,count);
+    mesh.frustumCulled=false;mesh.castShadow=mesh.receiveShadow=true;
+    bank.add(mesh);return mesh;
+  }
+  const turns=instanced(new T.TubeGeometry(wind,60,.0005,7),m.steel);
+  const wires=instanced(new T.CylinderGeometry(1,1,1,10),m.steel);
+  const part=new T.Object3D();
+  const courses=keys.map(c=>c.pins.map((_,i)=>lead(c,i)));
+  const capo=repeat(bank,keys.length,p=>{
+    // Rounded underside touching the top of the three strings.
+    axle(p,m.brass,.002,0,.0064,.002);
+    box(p,m.plate,0,.006,.004,.0128,.006,.012,.0012);
+    const arch=new T.Shape();
+    arch.moveTo(-1.7,6);arch.lineTo(-2.6,-7);
+    arch.quadraticCurveTo(-2.6,-9,-4,-11);arch.lineTo(-12,-21);
+    arch.lineTo(-17,-21);arch.lineTo(-6.6,-8.6);
+    arch.quadraticCurveTo(-5.4,-7,-5.4,-5);arch.lineTo(-4.7,6);
+    for(const side of [-1,1])cheek(p,m.plate,arch,1.44,0,.11,.00565*side);
   });
-  const bend=assemble(lead,p=>{
-    box(p,m.maple,0,-.023,.039,.036,.020,.078,.0016);
-    box(p,m.plate,0,-.0115,.039,.036,.005,.078,.001);
+  const agraffe=repeat(bank,keys.length,p=>{
+    box(p,m.brass,0,-.002,0,.0116,.004,.0048,.0008);
+    bar(p,m.brass,v(0,-.003,0),v(0,-.014,.012),.006,.006,.001);
+    peg(p,m.brass,v(0,-.021,.013),v(0,-.012,.013),.0032,.0032,16);
   });
-  const bridge=assemble(g,p=>{
+  const crown=repeat(bank,keys.length,p=>box(p,m.brass,0,.001,0,.0116,.002,.0048,.0008));
+  const eyes=instanced(new T.BoxGeometry(.0011,1,.0044),m.brass);
+  // Small sections of pin plate and bridge cap travel with the cutaway.
+  const block=assemble(levers,p=>{
+    box(p,m.maple,0,-.026,.051,.032,.006,.084,.0008);
+    box(p,m.plate,0,-.0195,.051,.032,.007,.084,.0008);
+  });
+  const bridge=assemble(levers,p=>{
     box(p,m.maple,0,-.011,0,.023,.022,.028,.00065);
     box(p,m.walnut,0,-.002,0,.023,.0038,.028,.00054);
   });
-  const pins=Array.from({length:3},(_,i)=>{
-    const pin=assemble(lead,p=>{
-      peg(p,m.steel,v(0,-.017),v(0,.012),.0035,.0031,24);
-      box(p,m.steel,0,.014,0,.005,.006,.005,.0007);
-      for(let j=0;j<3;j++)peg(p,m.bronze,v(0,-.0034+.0012*j),v(0,-.00236+.0012*j),.0042,.0042,24);
-    });
-    const wire=peg(lead,m.steel,v(),v(0,1),1,1,12);
-    function set(c:Course){
-      pin.visible=wire.visible=i<c.count;
-      if(!pin.visible)return;
-      const x=c.pins[i]!.dot(c.lateral);
-      pin.position.set(x*2.4,-.0002,.031+.017*i);
-      const a=v(x,c.radius,0),b=pin.position.clone().add(v(.0034,-.0014)),axis=b.clone().sub(a);
-      wire.position.lerpVectors(a,b,.5);
-      wire.scale.set(c.radius,axis.length(),c.radius);
-      wire.quaternion.setFromUnitVectors(v(0,1),axis.normalize());
+  let previous:number|undefined=-1;
+  return (solo?:number)=>{
+    if(previous===solo)return;
+    previous=solo;
+    let n=0,edge=0,brass=0,walls=0;
+    for(const [j,c] of keys.entries()){
+      if(solo!==undefined&&j!==solo)continue;
+      const yaw=-Math.asin(c.along.x);
+      if(solo!==undefined){
+        bridge.position.copy(c.end);bridge.rotation.y=yaw;
+        block.position.copy(c.start);block.rotation.y=c.count<3?yaw:0;
+      }
+      const top=c.start.clone().add(v(0,2*c.radius));
+      if(c.key>=75)capo.put(edge++,top,0,undefined,yaw);
+      else{
+        agraffe.put(brass,c.start,0,undefined,yaw);
+        crown.put(brass++,top,0,undefined,yaw);
+        for(let w=0;w<=c.count;w++){
+          const x=w===0?-.0052:w===c.count?.0052:(w-c.count/2)*.00324;
+          part.position.copy(c.start).addScaledVector(c.lateral,x);
+          part.position.y+=c.radius;
+          part.rotation.set(0,yaw,0);
+          part.scale.set(1,2*c.radius+.0005,1);part.updateMatrix();
+          eyes.setMatrixAt(walls++,part.matrix);
+        }
+      }
+      for(const {a,b,centre,heading} of courses[j]!){
+        pins.put(n,centre,0,undefined,heading);
+        part.position.copy(centre);part.rotation.set(0,heading,0);
+        const r=(pinRadius+c.core)/(pinRadius+.0005);
+        part.scale.set(r,c.core/.0005,r);part.updateMatrix();
+        turns.setMatrixAt(n,part.matrix);
+        part.position.lerpVectors(a,b,.5);
+        part.quaternion.setFromUnitVectors(v(0,1),b.clone().sub(a).normalize());
+        part.scale.set(c.core,a.distanceTo(b),c.core);part.updateMatrix();
+        wires.setMatrixAt(n++,part.matrix);
+      }
     }
-    return set;
-  });
-  function set(c:Course){
-    lead.position.copy(c.start);bridge.position.copy(c.end);
-    lead.rotation.y=bridge.rotation.y=-Math.asin(c.along.x);
-    capo.visible=c.key>=75;agraffe.visible=!capo.visible;
-    capo.position.y=2*c.radius;
-    agraffe.position.y=c.radius;
-    bend.position.y=c.radius;
-    for(const pin of pins)pin(c);
-  }
-  return set;
+    agraffe.done(brass);crown.done(brass);capo.done(edge);pins.done(n);
+    for(const batch of [turns,wires,eyes]){
+      batch.count=batch===eyes?walls:n;batch.visible=batch.count>0;
+      batch.instanceMatrix.needsUpdate=true;
+    }
+  };
 }
 
 // The underlever is behind the key stick. Its forward end bears on
 // the key-end felt. The damper wire slides in a fixed guide bushing.
+const flangeY=-.022, pickup=.0045, leverRatio=4/7;
+function tailHeight(c:Course,q:number){
+  const t=angle(q);
+  return -.030*Math.cos(t)-(c.crown.z+BALANCE-.031)*Math.sin(t)+.0045;
+}
 function damperLink(parent:T.Group,m:Finishes){
   const all=group(parent);
   const guide=assemble(all,p=>{
@@ -381,13 +475,13 @@ function damperLink(parent:T.Group,m:Finishes){
     if(!p)return;
     guide.position.copy(p);guide.position.y=c.start.y-.023;
     const lift=p.y-c.start.y-2*c.radius;
-    rod.copy(p);rod.y=-.022+lift;
+    rod.copy(p);rod.y=flangeY+lift;
     flange.position.copy(rod);
     wire.position.copy(p);wire.position.y=(p.y+rod.y+.012)*.5;
     wire.scale.y=p.y-rod.y+.006;
-    tip.copy(c.crown);tip.z-=.032;
-    tip.y=-.025+lift*1.75;
-    root.lerpVectors(tip,rod,7/3);
+    tip.copy(c.crown);tip.z-=.031;
+    tip.y=tailHeight(c,pickup)+lift/leverRatio;
+    root.lerpVectors(tip,rod,1/(1-leverRatio));
     block.position.copy(root);block.position.z-=.011;
     axis.subVectors(tip,root);
     link.position.copy(root);link.scale.z=axis.length();
@@ -401,7 +495,7 @@ function damperLink(parent:T.Group,m:Finishes){
 export function action(parent:T.Group,m:Finishes,keys:Course[]){
   const tops=group(parent),levers=group(parent),bank=group(parent),damper=group(parent);
   const keyboard=keytops(tops,m,keys);
-  const bear=bearings(levers,m),lift=damperLink(levers,m);
+  const bear=bearings(bank,levers,m,keys),lift=damperLink(levers,m);
   const frontRail=assemble(levers,g=>{
     box(g,m.maple,0,-.049,0,.030,.017,.038,.001);
     peg(g,m.forest,v(0,-.0405),v(0,-.038),.008,.008,20);
@@ -431,61 +525,125 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     // Section through the bracket on the far side of the moving parts.
     bar(g,m.walnut,v(-.013,-.018,.013),v(-.013,-.029,-rear+.012),.004,.006,.0007);
   });
-  const sticks=keys.map((c,i)=>{
+  // Only the section exposes a keystick. Re-use a single stick, bored
+  // for the balance pin, with the backcheck and capstan seated on it.
+  // A tapered dogleg runs between the key and the action centre. Form
+  // that skew in the horizontal plane so the top stays level.
+  const arm=group(levers),tail=group(arm);
+  const fore=box(arm,m.maple,0,0,0,.010,.023,.101,.00065);
+  const beam=box(arm,m.maple,0,0,0,.010,.019,.180,.00068);
+  function span(part:T.Mesh,a:T.Vector3,b:T.Vector3,len:number){
+    part.position.lerpVectors(a,b,.5);
+    const d=b.clone().sub(a);
+    part.rotation.set(-Math.atan2(d.y,Math.hypot(d.x,d.z)),Math.atan2(d.x,d.z),0,"YXZ");
+    part.scale.z=d.length()/len;
+  }
+  assemble(arm,p=>{
+    for(const s of [-1,1]){
+      box(p,m.maple,.0038*s,-.010,0,.0027,.009,.028,.00048);
+      box(p,m.felt,.0022*s,-.006,0,.0008,.005,.010,.00025);
+      box(p,m.maple,0,-.010,.010*s,.009,.009,.008,.00065);
+    }
+  });
+  assemble(tail,p=>{
+    box(p,m.maple,0,-.043,.017,.010,.018,.112,.0006);
+    box(p,m.forest,0,-.032,-.031,.010,.004,.016,.0006);
+  });
+  const socket=peg(tail,m.brass,v(0,-.036),v(0,-.031),.0032,.0027,18);
+  const capRod=peg(tail,m.brass,v(),v(0,.01),.00185,.00185,18);
+  const head=assemble(tail,p=>{
+    peg(p,m.brass,v(0,-.006),v(),.00255,.0032,24);
+    axle(p,m.dark,-.0038,0,.00287,.00073);
+    bead(p,m.brass,v(),.0035,capRadius,capRadius,24);
+  });
+  const stem=peg(tail,m.steel,v(),v(0,.01),.00144,.00144,18);
+  const check=assemble(tail,p=>{
+    const stop=box(p,m.maple,0,0,0,.010,.014,.008,.0015);
+    const pad=box(p,m.felt,0,0,.0045,.010,.013,.0025,.00065);
+    stop.rotation.x=pad.rotation.x=-.505;
+  });
+  function seat(rod:T.Mesh,to:T.Group,y:number,z:number,from:number){
+    const a=v(0,-.036,from),b=v(0,y,z);
+    to.position.copy(b);
+    rod.position.lerpVectors(a,b,.5);
+    rod.scale.y=a.distanceTo(b)/.01;
+    rod.quaternion.setFromUnitVectors(v(0,1),b.sub(a).normalize());
+  }
+  function setStick(c:Course,i:number){
     const a=keys[i-1],b=keys[i+1];
-    const left=a?.ebony?a.x-c.x+.006:-.0113, right=b?.ebony?b.x-c.x-.006:.0113;
+    const left=a?.ebony?a.x-c.x+.006:-.0113,right=b?.ebony?b.x-c.x-.006:.0113;
     const cx=c.ebony?0:(left+right)/2,dx=c.crown.x-c.x;
     const z=c.crown.z+BALANCE;
-    const arm=assemble(levers,p=>{
-      bar(p,m.maple,v(cx,-.019,.094),v(0,-.023,0),.009,.022,.0005);
-      const foot=v(dx,-.043,z+.053);
-      bar(p,m.maple,v(0,-.023,.003),foot,.010,.018,.0006);
-      bar(p,m.maple,foot.clone().add(v(0,0,.002)),v(dx,-.043,z-.039),.010,.018,.0006);
-      box(p,m.maple,0,-.009,0,.010,.009,.027,.0012);
-      box(p,m.felt,0,-.004,0,.005,.0015,.012,.0004);
-      const cap=v(dx,c.crown.y-H-drop-.0117,z+R-rear+.032);
-      peg(p,m.brass,v(dx,-.037,cap.z),cap,.0023);
-      bead(p,m.brass,cap,.0035,.0022,.0035,14);
-      // The checked tail bears on the leather behind the hammer.
-      const post=v(dx,c.crown.y-H-.044,z-.0046);
-      peg(p,m.steel,v(dx,-.036,z-.018),post,.00144);
-      const stop=box(p,m.maple,post.x,post.y,post.z,.010,.014,.008,.0015);
-      const pad=box(p,m.felt,post.x,post.y,post.z+.0045,.010,.013,.0025,.00065);
-      stop.rotation.x=pad.rotation.x=-.505;
-      box(p,m.forest,dx,-.032,z-.031,.010,.004,.016,.0006);
-    });
     arm.position.set(c.x,0,-BALANCE);
-    return arm;
-  });
+    tail.position.set(dx,0,z);
+    span(fore,v(0,-.023,-.005),v(cx,-.016,.096),.101);
+    span(beam,v(dx,-.043,z+.069),v(0,-.023,.006),.180);
+    const station=R-rear+capstan(c);
+    socket.position.z=station;
+    seat(capRod,head,c.crown.y-H-drop-cushion-capRadius,station,station);
+    seat(stem,check,c.crown.y-H-.044,-.0046,-.018);
+  }
   const heads=repeat(bank,88,p=>makeHammer(p,m));
   const faces=repeat(bank,88,p=>mesh(p,wrap(false),m.crown));
   const detail=feltFace(bank,m);
   const whip=repeat(bank,1,p=>makeWippen(p,m));
+  const heel=group(levers);
+  box(heel,m.maple,0,-.0051,0,.0079,.0053,.012,.0007);
+  const pad=box(heel,m.crown,0,-.0088,0,.0078,.00245,.013,.00075);
   const jacks=repeat(bank,1,p=>makeJack(p,m));
   const repetition=repeat(bank,1,p=>makeRepetition(p,m));
-  // The three parts translate together but have different lengths. Keep
-  // one batch per part, with an unscaled rod at the rear edge of the felt.
+  // The wire spans the distance from its head to the underlever. The
+  // bass string plane is higher, so it needs correspondingly longer wires.
   const lifts=keys.filter(c=>c.key<=88).map(c=>{
     const w=Math.min(.040,.08*c.length);
-    const position=c.start.clone().lerp(c.end,Math.min(.5,c.strike+.045/c.length));
-    const rod=position.clone().addScaledVector(c.along,w/2).addScaledVector(c.lateral,.005);
-    return {position,rod,w,yaw:-Math.asin(c.along.x)};
+    // Bring the lighter treble heads forward with their shorter felt.
+    // The wires must pass in front of the soundboard's sloping edge.
+    const position=c.start.clone().lerp(c.end,c.strike+(.033+.3*w)/c.length);
+    const rod=position.clone().addScaledVector(c.along,w/2-.003).addScaledVector(c.lateral,.005);
+    return {position,rod,w,yaw:-Math.asin(c.along.x),rest:tailHeight(c,pickup)};
   });
   const caps=repeat(damper,lifts.length,p=>box(p,m.ebony,0,.013,0,.010,.012,.046,.002));
-  const pads=repeat(damper,lifts.length,p=>box(p,m.crown,0,.0046,0,.009,.008,.040,.0007));
-  const rods=repeat(damper,lifts.length,p=>peg(p,m.steel,v(0,.01),v(0,-.062),.0011));
+  const pads=repeat(damper,lifts.length,p=>box(p,m.crown,0,.004,0,.009,.008,.040,.0007));
+  const rods=repeat(damper,lifts.length,p=>peg(p,m.steel,v(),v(0,0,1),.00106,.00106,16));
+  const toes=repeat(damper,lifts.length,p=>{
+    peg(p,m.brass,v(0,.007),v(0,-.004),.0023);
+    box(p,m.walnut,0,.003,0,.007,.014,.009,.00065);
+  });
   const pivots=keys.map(c=>c.crown.clone().add(v(0,-H,R)));
+  const rails=assemble(bank,g=>{
+    // The crossing bass is above the treble. End both rails at the
+    // break so neither slopes down through the speaking wires.
+    const centres=lifts.map((s,i)=>s.rod.clone().setY(keys[i]!.start.y-.023));
+    for(const [i,a] of centres.entries()){
+      peg(g,m.forest,a.clone().add(v(0,-.007)),a.clone().add(v(0,.007)),.00245,.00245,16);
+      if(i&&i!==20){
+        const b=centres[i-1]!;
+        bar(g,m.maple,a,b,.020,.013,0);
+        bar(g,m.walnut,a.clone().setY(-.026),b.clone().setY(-.026),.019,.011,0);
+      }
+    }
+    for(const [i,p] of pivots.entries()){
+      const a=p.clone().add(v(0,-.018,.013));
+      if(i&&i!==20)bar(g,m.walnut,a,pivots[i-1]!.clone().add(v(0,-.018,.013)),.022,.012,0);
+      box(g,m.maple,p.x,p.y-.006,p.z+.012,.011,.018,.018,.0008);
+      for(const s of [-1,1])
+        box(g,m.maple,p.x+s*.0049,p.y,p.z+.003,.0024,.009,.015);
+    }
+  });
   const dip=new Float32Array(88),light=new Float32Array(88);
   const p=v();
   let sectionKey:number|undefined;
   function update(f:Frame,open:boolean,solo?:number){
     levers.visible=open;
+    rails.visible=solo===undefined;
+    bear(solo);
     if(solo!==undefined&&solo!==sectionKey){
       const c=keys[solo]!;
       balanceRail.position.set(c.x,0,-BALANCE);
       frontRail.position.set(c.x,0,c.ebony?-.064:-.022);
       flange.position.copy(pivots[solo]!);
-      bear(c);sectionKey=solo;
+      setStick(c,solo);
+      sectionKey=solo;
     }
     balanceRail.visible=flange.visible=solo!==undefined;
     detail.face.visible=solo!==undefined;
@@ -500,14 +658,17 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
       const h=lifts[i];
       const cut=solo!==undefined && solo!==i;
       if(h&&!cut){
-        h.rod.y=h.position.y=c.start.y+2*c.radius+.010*(live?Number(!live.damped):Math.max(f.ledger[3]!,clamp((q-.0045)/.004,0,1)));
+        const keyLift=Math.max(0,tailHeight(c,q)-h.rest)*leverRatio;
+        const travel=live && !live.damped ? .010 : Math.max(.010*f.ledger[3]!,keyLift);
+        h.rod.y=h.position.y=c.start.y+2*c.radius+travel;
         caps.put(lifted,h.position,0,undefined,h.yaw,(h.w+.006)/.046);
         pads.put(lifted,h.position,0,undefined,h.yaw,h.w/.040);
-        rods.put(lifted,h.rod,0);
+        p.copy(h.rod);p.y=flangeY+travel;
+        toes.put(lifted,p,0);
+        p.y+=.003;
+        rods.put(lifted,p,-Math.PI/2,undefined,0,h.rod.y+.009-p.y);
         lifted++;
       }
-      const arm=sticks[i]!;
-      if(open)arm.visible=!cut;
       if(cut)continue;
       const t=crownAngle(crownHeight(f,c.key,q,!!held));
       const pivot=pivots[i]!;
@@ -517,9 +678,15 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
       if(open){
         lift(c,h?.rod);
         arm.rotation.x=angle(q);
-        const path=drive(q,press?f.sample-press.note.launch:0);
+        const path=drive(c,q,press?f.sample-press.note.launch:0,press?.launchY);
         p.copy(pivot).add(v(0,-drop,-rear));
         whip.put(n,p,-path.bend);
+        heel.rotation.x=-path.bend;
+        heel.position.copy(p).add(v(0,0,path.arm-.0015).applyQuaternion(heel.quaternion));
+        // Kinematic fit of the heel cloth, separate from the solver's
+        // measured felt compression at the strings.
+        pad.position.y=-.0088+path.compression/2;
+        pad.scale.y=1-path.compression/.00245;
         const y=p.y,z=p.z;
         p.y+=path.tipY;p.z+=path.tipZ;
         jacks.put(n,p,path.jack);
@@ -531,7 +698,7 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     }
     heads.done(n);faces.done(solo===undefined?n:0);whip.done(open?n:0);jacks.done(open?n:0);
     repetition.done(open?n:0);
-    caps.done(lifted);pads.done(lifted);rods.done(open?0:lifted);
+    caps.done(lifted);pads.done(lifted);rods.done(open?0:lifted);toes.done(open?0:lifted);
     keyboard.update(dip,light,solo);
   }
   return {tops,bank,damper,levers,update};

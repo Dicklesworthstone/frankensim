@@ -188,12 +188,18 @@ impl KitchenTwinSim {
             self.last_error = "dt_s must be finite and positive".to_string();
             return -1.0;
         }
-        with_clock_free_cx(|cx| match self.active_lab {
-            0 => self.stove.step(dt_s, cx),
-            1 => self.oven.step(dt_s * 4.0, cx),
-            2 => self.cold.step(dt_s * 20.0, cx),
-            _ => self.prep.step_replay(dt_s * 2.0),
-        });
+        if let Err(reason) = with_clock_free_cx(|cx| {
+            match self.active_lab {
+                0 => self.stove.step(dt_s, cx)?,
+                1 => self.oven.step(dt_s * 4.0, cx),
+                2 => self.cold.step(dt_s * 20.0, cx),
+                _ => self.prep.step_replay(dt_s * 2.0),
+            }
+            Ok::<_, &'static str>(())
+        }) {
+            self.last_error = reason.to_owned();
+            return -1.0;
+        }
         self.step_count += 1;
         self.last_error.clear();
         self.pack_snapshot();
@@ -205,12 +211,17 @@ impl KitchenTwinSim {
         let dt_st = sanitize_clamp(dt_stove_s, 0.5, 1.0e-4, 120.0);
         let dt_ov = sanitize_clamp(dt_oven_s, 2.0, 1.0e-4, 300.0);
         let dt_cd = sanitize_clamp(dt_cold_s, 10.0, 1.0e-4, 600.0);
-        with_clock_free_cx(|cx| {
-            self.stove.step(dt_st, cx);
+        if let Err(reason) = with_clock_free_cx(|cx| {
+            self.stove.step(dt_st, cx)?;
             self.oven.step(dt_ov, cx);
             self.cold.step(dt_cd, cx);
             self.prep.step_replay(dt_st);
-        });
+            Ok::<_, &'static str>(())
+        }) {
+            self.last_error = reason.to_owned();
+            return;
+        }
+        self.last_error.clear();
         self.step_count += 1;
         self.pack_snapshot();
     }
@@ -271,7 +282,7 @@ impl KitchenTwinSim {
 
     /// Pour `ml` mL of 13% ABV wine into the skillet (triggers real NRTL Nukiyama deglaze quench!).
     pub fn trigger_deglaze(&mut self, ml: f64) {
-        self.stove.trigger_deglaze(sanitize_clamp(ml, 120.0, 0.0, 500.0));
+        self.stove.trigger_deglaze(ml);
         self.pack_snapshot();
         self.refresh_acoustics_meter();
     }

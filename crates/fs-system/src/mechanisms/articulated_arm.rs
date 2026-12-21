@@ -6,7 +6,8 @@
 //! `fs-ga`; `fs-query` supplies certified convex separation for parametric
 //! link/object/scene envelopes; `fs-contact` supplies the compliant finger-pad
 //! normal response; and `fs-tribo` supplies the dry-friction capacity. This
-//! module owns only task presets, a disclosed 128-coordinate joint/gripper knot
+//! module uses the mass metric and `fs-solver` box QP for joint stops and an
+//! ideal rate governor. It owns task presets, a disclosed 128-coordinate joint/gripper knot
 //! trajectory, envelope declarations, integration, scoring, and receipts.
 //!
 //! The reduced grasp is intentionally narrower than a general rigid-contact
@@ -15,7 +16,7 @@
 //! Collision scoring uses oriented convex envelopes driven by owner poses. They
 //! cover the articulated links, declared keep-out volume, and manipulated
 //! object, including non-adjacent self pairs; they are not triangle meshes.
-//! There is no general mesh manifold, impact impulse, grasp-planning, or
+//! There is no general mesh manifold, object impact impulse, grasp-planning, or
 //! hardware-transfer claim.
 
 #![allow(missing_docs)]
@@ -23,6 +24,9 @@
 use core::{cell::Cell, fmt};
 use std::rc::Rc;
 
+use super::joint_stops::JointStops;
+use crate::elements::{AffineSignal, SignalLimiter};
+use crate::{PortRef, System, SystemBuilder};
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_contact::normal_patch::{
     ApplicabilityInput, ApplicabilityLimits, InputUncertainty, NormalPatchGeometry,
@@ -31,6 +35,7 @@ use fs_contact::normal_patch::{
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ga::{Se3, So3Tangent, Twist, Vec3, Wrench};
 use fs_geom::{Aabb, Point3, Vec3 as GeomVec3};
+use fs_mbd::articulated::tree_sparse::TreeBoundary;
 use fs_mbd::articulated::{
     ArticulatedWorkspace, BaseState, forward_dynamics_into, forward_kinematics,
     forward_kinematics_into, inverse_dynamics_into,
@@ -46,14 +51,12 @@ use fs_query::{
     convex_penetration_depth, convex_separation,
 };
 use fs_scene::BodyRole;
-use crate::elements::{AffineSignal, SignalLimiter};
-use crate::{PortRef, System, SystemBuilder};
 use fs_tribo::{
     ContactFrame, FrictionLaw, InputAuthority, InterfaceMedium, InterfaceSystemRef, TangentialSlip,
 };
 
 /// Stable identity of the reduced owner-composed manipulation experiment.
-pub const MANIPULATION_MODEL_ID: &str = "fs-cmaes/iiwa-household-manipulation-v3";
+pub const MANIPULATION_MODEL_ID: &str = "fs-cmaes/iiwa-household-manipulation-v4";
 /// Source-bound joints in the KUKA LBR iiwa 7 R800 catalog.
 pub const ARM_JOINT_COUNT: usize = 7;
 /// Source-bound links, including fixed `iiwa_link_0`.
@@ -289,6 +292,10 @@ pub struct ManipulationReceipt {
     pub collision_query_iterations: u64,
     /// Integrated proposed joint/gripper limit excess.
     pub control_limit_integral: f64,
+    /// Kinetic energy removed by joint stops and the ideal rate governor [J].
+    pub joint_stop_dissipation_j: f64,
+    /// Largest absolute generalized stop impulse on any joint [N m s].
+    pub peak_joint_stop_impulse_n_m_s: f64,
     /// First successful bilateral grasp time, or horizon if never grasped [s].
     pub first_grasp_time_s: f64,
     /// Total time under the bilateral grasp constraint [s].
@@ -726,6 +733,7 @@ impl ManipulationEvaluator {
             let mut trace = Vec::with_capacity(trace_capacity);
             let model = self.catalog.model();
             let mut workspace = ArticulatedWorkspace::new(model);
+            let mut stops = JointStops::new(&self.catalog, TreeBoundary::Prescribed)?;
             // Each query owns a short-lived arena. Only the accepted endpoint
             // contacts survive to supply the next step's reaction wrenches.
             let query = |poses: &[Se3], object, kernel_id, iteration| {
@@ -866,23 +874,23 @@ impl ManipulationEvaluator {
                     &forward_external,
                     &mut workspace,
                 )?;
+                for (v, a) in joint_velocity
+                    .iter_mut()
+                    .zip(dynamics.generalized_acceleration)
+                {
+                    *v += a * self.config.step_s;
+                }
+                control_limit_integral += stops
+                    .resolve(
+                        &joint_position,
+                        &mut joint_velocity,
+                        Some(self.config.step_s),
+                        &mut workspace,
+                        &control_cx,
+                    )
+                    .map_err(controller_refusal)?;
                 for joint in 0..ARM_JOINT_COUNT {
-                    let metadata = self.catalog.joints()[joint];
-                    joint_velocity[joint] +=
-                        dynamics.generalized_acceleration[joint] * self.config.step_s;
-                    joint_velocity[joint] = joint_velocity[joint].clamp(
-                        -metadata.velocity_rad_per_second,
-                        metadata.velocity_rad_per_second,
-                    );
-                    let proposed =
-                        joint_position[joint] + joint_velocity[joint] * self.config.step_s;
-                    let projected =
-                        proposed.clamp(metadata.lower_position_rad, metadata.upper_position_rad);
-                    control_limit_integral += (proposed - projected).abs();
-                    if projected != proposed {
-                        joint_velocity[joint] = 0.0;
-                    }
-                    joint_position[joint] = projected;
+                    joint_position[joint] += joint_velocity[joint] * self.config.step_s;
                 }
 
                 kinematics = forward_kinematics_into(
@@ -989,6 +997,8 @@ impl ManipulationEvaluator {
                 possible_collision_time_s,
                 collision_query_iterations,
                 control_limit_integral,
+                joint_stop_dissipation_j: stops.dissipated_j,
+                peak_joint_stop_impulse_n_m_s: stops.peak_impulse_n_m_s,
                 first_grasp_time_s,
                 grasp_duration_s,
                 peak_grip_force_n,
@@ -2394,6 +2404,8 @@ fn validate_receipt(receipt: &ManipulationReceipt) -> Result<(), ManipulationErr
         receipt.possible_collision_time_s,
         receipt.collision_query_iterations as f64,
         receipt.control_limit_integral,
+        receipt.joint_stop_dissipation_j,
+        receipt.peak_joint_stop_impulse_n_m_s,
         receipt.first_grasp_time_s,
         receipt.grasp_duration_s,
         receipt.peak_grip_force_n,
@@ -2407,6 +2419,8 @@ fn validate_receipt(receipt: &ManipulationReceipt) -> Result<(), ManipulationErr
         || receipt.minimum_certified_clearance_m < 0.0
         || receipt.possible_collision_time_s < 0.0
         || receipt.control_limit_integral < 0.0
+        || receipt.joint_stop_dissipation_j < 0.0
+        || receipt.peak_joint_stop_impulse_n_m_s < 0.0
         || receipt.first_grasp_time_s < 0.0
         || receipt.grasp_duration_s < 0.0
         || receipt.peak_grip_force_n < 0.0
@@ -2437,6 +2451,84 @@ pub const fn manipulation_max_population() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G0/G3. Only joint one touches the stop. Free coordinates must conserve
+    /// generalized momentum even though the links' velocities change.
+    #[test]
+    fn joint_stop_transmits_impulse_and_releases_on_reversal() -> Result<(), ManipulationError> {
+        let catalog = kuka_lbr_iiwa7_r800()?;
+        let model = catalog.model();
+        let mut workspace = ArticulatedWorkspace::new(model);
+        let mut stops = JointStops::new(&catalog, TreeBoundary::Prescribed)?;
+        let gate = CancelGate::new_clock_free();
+        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 0,
+                    kernel_id: 0x4152,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            let dt = 0.01;
+            let upper = catalog.joints()[0].upper_position_rad;
+            let mut q = [0.0; ARM_JOINT_COUNT];
+            q[0] = upper - 0.001;
+            let mut free = [0.0; ARM_JOINT_COUNT];
+            free[0] = 0.2;
+            let mut v = free;
+            let excess = stops
+                .resolve(&q, &mut v, Some(dt), &mut workspace, &cx)
+                .map_err(controller_refusal)?;
+            assert!((excess - 0.001).abs() < 1e-14);
+            assert_eq!(q[0] + dt * v[0], upper);
+            assert!(v[1..].iter().any(|x| x.abs() > 1e-6));
+            // Independent impulse from recursive inverse dynamics at rest.
+            let delta: [f64; ARM_JOINT_COUNT] = core::array::from_fn(|i| v[i] - free[i]);
+            let p = inverse_dynamics_into(
+                model,
+                BaseState::stationary(Se3::identity()),
+                &q,
+                &[0.0; ARM_JOINT_COUNT],
+                &delta,
+                Vec3::new(0.0, 0.0, 0.0),
+                &[Wrench::default(); ARM_LINK_COUNT],
+                &mut workspace,
+            )?
+            .generalized_force;
+            assert!(p[0] < 0.0 && p[1..].iter().all(|x| x.abs() < 1e-10));
+            assert!((stops.peak_impulse_n_m_s + p[0]).abs() < 1e-10);
+            let lost = -0.5 * p[0] * (v[0] + free[0]);
+            assert!(lost > 0.0 && (stops.dissipated_j - lost).abs() < 1e-10);
+
+            q[0] = upper;
+            let mut reverse = free.map(|x| -x);
+            let before = stops.dissipated_j;
+            assert_eq!(
+                stops
+                    .resolve(&q, &mut reverse, Some(dt), &mut workspace, &cx)
+                    .map_err(controller_refusal)?,
+                0.0
+            );
+            assert_eq!(reverse, free.map(|x| -x));
+            assert_eq!(stops.dissipated_j, before);
+
+            q[0] = 0.0;
+            let speed = catalog.joints()[0].velocity_rad_per_second;
+            reverse[0] = -2.0 * upper / dt;
+            let excess = stops
+                .resolve(&q, &mut reverse, Some(dt), &mut workspace, &cx)
+                .map_err(controller_refusal)?;
+            assert_eq!(excess, 0.0, "the rate cap alone prevents travel excess");
+            assert_eq!(reverse[0], -speed);
+            assert!(stops.dissipated_j > before);
+            Ok(())
+        })
+    }
 
     /// G0/G4. Distinct channels catch swapped joints and stale boundary samples.
     #[test]

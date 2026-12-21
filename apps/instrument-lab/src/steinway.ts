@@ -1,6 +1,6 @@
 import "./steinway.css";
 import {Recital,output} from "./steinwayAudio";
-import {editions,readModel,clamp,nearest,keyName,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
+import {editions,readModel,clamp,keyName,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
 import {initial,stage,type Stage,type Lens,type Display} from "./steinwayStage";
 import {byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
 import {handName} from "./steinwayAnatomy";
@@ -63,7 +63,12 @@ const onError=(e:unknown)=>{
 function invalidate(){
   if(!scheduled)scheduled=requestAnimationFrame(()=>{scheduled=0;paint();});
 }
-function clearError(){error="";byId("state").classList.remove("error");}
+function clearError(){
+  // The cache drops failed requests. A retry on the same four-second
+  // page must also drop the markers that suppress duplicate requests.
+  if(error)follow=loadingIndex=-1;
+  error="";byId("state").classList.remove("error");
+}
 function report(){
   if(!recital)return;
   const running=recital.playing;
@@ -85,6 +90,7 @@ function listeningControls(){
 }
 async function changeEdition(kind:Edition,mic:Mic){
   if(loading||live)return;
+  ++request;
   const id=++version,old=recital;
   const continuePlaying=old?.playing;
   const pos=old?.position()??0;
@@ -106,7 +112,7 @@ async function changeEdition(kind:Edition,mic:Mic){
     if(pinned)pin(model.notes[pinned.id]);
     if(display.mode>=model.meta.rank)display={...display,mode:-1};
     bars=Array.from(model.bars);
-    select("bar").replaceChildren(...bars.map(([bar])=>new Option("Bar "+bar,String(bar))));
+    select("bar").replaceChildren(...bars.map(([bar])=>new Option(bar?"Bar "+bar:"Pickup",String(bar))));
     options("mic",positions,(Object.keys(positions) as Mic[]).filter(k=>!!model.files[k]),mic);
     select("edition").value=kind;
     input("seek").max=String(recital.end-1);
@@ -143,6 +149,7 @@ function shift(options:Partial<Display>){
 }
 function view(lens:Lens){
   if(!recital||loading)return;
+  ++request;
   if(lens!=="live" && live){
     live.dispose();live=undefined;
     byId("keyboard").hidden=true;byId("recital").hidden=byId("score").hidden=false;
@@ -245,7 +252,7 @@ async function impact(n:Note,what:"peak"|"launch"|"lead"="peak",play=false){
   }
   try{
     const p=await here.pages.request(here.index(n.launch));
-    if(id!==request||here!==recital||live)return;
+    if(id!==request||here!==recital||live||loading)return;
     const b=p.flight.get(n.id);
     if(!b)throw new Error("The hammer history is missing for "+keyName(n.key));
     if(what==="lead"){pin();goTo(n.launch-RATE*1.25,true);tools();}
@@ -261,10 +268,22 @@ function stepStroke(by:number){
 function step(by:number){
   if(frame){pin(frame.note);goTo(recital.position()+by,false,true);}
 }
+// Use one boundary for stepping, looping and the counter. The hands
+// overlap at bars 26–27, so the last strike can be from the prior bar.
+function barStart(i:number){
+  return i===0?0:i===bars.length?recital.end:Math.max(0,bars[i]![1]-Math.round(.065*RATE));
+}
+function barAt(sample:number){
+  let lo=0,hi=bars.length;
+  while(lo+1<hi){
+    const mid=(lo+hi)>>>1;
+    if(barStart(mid)<=sample)lo=mid;else hi=mid;
+  }
+  return lo;
+}
 function goBar(i:number){
   const ix=clamp(i,0,bars.length-1);
-  const s=ix===0?0:Math.max(0,bars[ix]![1]-Math.round(.065*RATE));
-  goTo(s,recital.playing);
+  goTo(barStart(ix),recital.playing);
 }
 function draw(f:Frame,p:Page){
   frame=f;
@@ -274,8 +293,8 @@ function draw(f:Frame,p:Page){
   write("time",clock(s));
   write("strike",keyName(n.key));
   write("sample",String(s));
-  const bar=recital.model.ordered[nearest(recital.model.ordered,s+3120)]!.bar;
-  if(select("bar").value!==String(bar))select("bar").value=String(bar);
+  const bar=barAt(s);
+  if(select("bar").selectedIndex!==bar)select("bar").selectedIndex=bar;
   if(display.lens==="hands"||display.lens==="touch")write("legend",handName(n.digit)+" · "+keyName(n.key));
   if(display.lens==="action")write("legend",keyName(n.key)+" · "+((s-n.launch)/48).toFixed(2)+" ms");
   waveform(recital,s);
@@ -303,7 +322,9 @@ function paint(){
     }else if(loadingIndex!==i){
       loadingIndex=i;
       if(!error)write("state","Loading motion…");
-      void recital.pages.request(i).then(invalidate,e=>{if(here===recital)onError(e);});
+      // ready() above reports failures of either stream for the current
+      // page. Motion can still paint before the audio decoder finishes.
+      void here.pages.request(i).then(()=>{if(here===recital)invalidate();},()=>{});
     }
     if(recital.playing)invalidate();
     if(!p)return;
@@ -351,10 +372,9 @@ select("speed").onchange=()=>{
   goTo(s,recital.playing,recital.rate!==1);tools();
 };
 click("loop",()=>{
-  const s=recital.position(),i=select("bar").selectedIndex;
+  const s=recital.position(),i=barAt(s);
   if(recital.loop){recital.loop=undefined;goTo(s,recital.playing,true);return;}
-  const a=i===0?0:bars[i]![1]-3120;
-  const b=bars[i+1]?bars[i+1]![1]-3120:recital.end;
+  const a=barStart(i),b=barStart(i+1);
   recital.loop={from:a,to:b};goTo(a,recital.playing);
 });
 select("bar").onchange=()=>goBar(select("bar").selectedIndex);
@@ -363,14 +383,14 @@ click("prevBar",()=>goBar(select("bar").selectedIndex-1));
 click("prev",()=>stepStroke(-1));click("next",()=>stepStroke(1));
 click("less",()=>step(-1));click("more",()=>step(1));
 click("inspect",()=>{view("action");void impact(frame!.note);});
-click("pin",()=>{pin(pinned?undefined:frame!.note);invalidate();});
+click("pin",()=>{++request;pin(pinned?undefined:frame!.note);invalidate();});
 click("lead",()=>void impact(frame!.note,"lead",true));
 click("home",()=>screen3d?.reset());
 click("minus",()=>screen3d?.zoom(1.23));click("plus",()=>screen3d?.zoom(.813));
 click("wide",enlarge);
 const seek=input("seek");
 seek.oninput=()=>{
-  if(!navigating){wasPlaying=recital.playing;recital.pause();navigating=true;}
+  if(!navigating){++request;wasPlaying=recital.playing;recital.pause();navigating=true;}
   waveform(recital,Number(seek.value));write("time",clock(Number(seek.value)));
 };
 seek.onchange=()=>{

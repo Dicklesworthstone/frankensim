@@ -263,6 +263,7 @@ fn caloric_walls(cells: usize, wall_temperature: f64, drag: f64, thermal: bool) 
             maximum_complex_error: 0.0,
             maximum_loss_error: 0.0,
         },
+        parallel: None,
     }
 }
 
@@ -1768,6 +1769,113 @@ fn the_one_mode_equivalent_kernel_drives_the_bore_like_the_piston() {
     println!("K4: worst |difference| {worst:.3e} Pa against a peak of {peak:.3e} Pa ({:.3e})", worst / peak);
     assert!(peak > 0.0);
     assert!(worst <= 5.0e-3 * peak, "{worst} against {peak}");
+}
+
+#[test]
+fn nonlinear_bore_workers_1_to_4_are_bit_exact() {
+    let state = air();
+    let gas = air_source(&state);
+    let duct = Duct {
+        segments: vec![
+            Segment::Cylinder {
+                radius: 5.5e-3,
+                length: 0.12,
+            },
+            Segment::Cone {
+                inlet_radius: 6.2e-3,
+                outlet_radius: 2.2e-2,
+                length: 0.14,
+            },
+        ],
+    };
+    let spec = BoreSpec {
+        maximum_cell_m: 3.0e-3,
+        inlet_volume_m3: 8.0e-7,
+        step_s: STEP_S,
+        cfl: 0.45,
+        wall: Some(WallMemory {
+            poles: 16,
+            band_hz: [40.0, 6000.0],
+            maximum_relative_error: 2e-2,
+        }),
+    };
+    let build = |workers: usize| {
+        let mut bore = NonlinearBore::new(
+            &duct,
+            gas.clone(),
+            state.temperature,
+            state.pressure,
+            Some(wall_gas(&state)),
+            spec,
+        )
+        .unwrap();
+        assert_eq!(bore.workers(), 1);
+        bore.set_workers(workers).unwrap();
+        assert_eq!(bore.workers(), workers);
+        bore
+    };
+
+    let mut serial = build(1);
+    assert!(serial.set_workers(0).is_err());
+    assert!(serial.set_workers(9).is_err());
+    assert_eq!(serial.workers(), 1);
+    assert!(serial.solver().states().len() >= 64);
+
+    let mut parallel = build(4);
+    let drive = |t: f64| half_cosine(t, 3.0e-4, 4.0e-5);
+    let area_m2 = serial.inlet_area_m2();
+    let mut guess_s = serial.room().pressure;
+    let mut guess_p = parallel.room().pressure;
+
+    for step in 0..80 {
+        let s = serial
+            .step(|stage| velocity_port(&gas, stage, drive(stage.time) / area_m2, &mut guess_s).map(|(f, _)| Some(f)))
+            .unwrap();
+        let p = parallel
+            .step(|stage| velocity_port(&gas, stage, drive(stage.time) / area_m2, &mut guess_p).map(|(f, _)| Some(f)))
+            .unwrap();
+        assert_eq!(s.report, p.report, "step {step} report mismatch");
+        assert_eq!(
+            s.outlet_pressure_pa.to_bits(),
+            p.outlet_pressure_pa.to_bits(),
+            "step {step} outlet pressure mismatch"
+        );
+        assert_eq!(
+            s.outlet_volume_flow_m3_s.to_bits(),
+            p.outlet_volume_flow_m3_s.to_bits(),
+            "step {step} outlet flow mismatch"
+        );
+    }
+
+    // Switching back to 1 worker preserves exact wall-arm continuity.
+    parallel.set_workers(1).unwrap();
+    assert_eq!(parallel.workers(), 1);
+    for step in 80..100 {
+        let s = serial
+            .step(|stage| velocity_port(&gas, stage, drive(stage.time) / area_m2, &mut guess_s).map(|(f, _)| Some(f)))
+            .unwrap();
+        let p = parallel
+            .step(|stage| velocity_port(&gas, stage, drive(stage.time) / area_m2, &mut guess_p).map(|(f, _)| Some(f)))
+            .unwrap();
+        assert_eq!(s.report, p.report, "post-toggle step {step} report mismatch");
+        assert_eq!(
+            s.outlet_pressure_pa.to_bits(),
+            p.outlet_pressure_pa.to_bits(),
+            "post-toggle step {step} outlet pressure mismatch"
+        );
+    }
+
+    for (i, (a, b)) in serial
+        .solver()
+        .states()
+        .iter()
+        .zip(parallel.solver().states())
+        .enumerate()
+    {
+        assert_eq!(a.density.to_bits(), b.density.to_bits(), "cell {i} rho");
+        assert_eq!(a.momentum.to_bits(), b.momentum.to_bits(), "cell {i} mom");
+        assert_eq!(a.energy.to_bits(), b.energy.to_bits(), "cell {i} ene");
+    }
 }
 
 // The breathing-wall shell (RubyPrairie, MB 23820): its tests share this module's fixtures.

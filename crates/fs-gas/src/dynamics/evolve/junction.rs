@@ -97,13 +97,48 @@ impl StepSet {
         area_before: f64,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Option<FaceFlux>, Error> {
+        let Some((k, before, after)) =
+            self.solve_readonly(gas, face, left, right, area_before, cancelled)?
+        else {
+            return Ok(None);
+        };
+        self.after[k] = after;
+        Ok(Some(before))
+    }
+
+    /// Read-only junction solve returning `(step_index, left_flux, right_flux)` without
+    /// mutating `self.after`, for parallel face sweeps.
+    pub(super) fn solve_readonly(
+        &self,
+        gas: &FrozenGas,
+        face: usize,
+        left: Primitive,
+        right: Primitive,
+        area_before: f64,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<(usize, FaceFlux, FaceFlux)>, Error> {
         let Some(k) = self.index(face) else {
             return Ok(None);
         };
         let [before, after] =
             gas.step_fluxes(left, right, [area_before, self.area_after[k]], cancelled)?;
+        Ok(Some((k, before, after)))
+    }
+
+    pub(super) fn set_after(&mut self, k: usize, after: FaceFlux) {
         self.after[k] = after;
-        Ok(Some(before))
+    }
+
+    pub(super) fn after_slice(&self) -> &[FaceFlux] {
+        &self.after
+    }
+
+    pub(super) fn entering_with_after(
+        &self,
+        face: usize,
+        after: &[FaceFlux],
+    ) -> Option<(f64, FaceFlux)> {
+        self.index(face).map(|k| (self.area_after[k], after[k]))
     }
     /// Axial force of each step annulus on the gas, `area_after * F_mom(after) - area_before *
     /// F_mom(before)`: the momentum the two neighbouring cells gain that no face flux carries.

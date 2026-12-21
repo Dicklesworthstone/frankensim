@@ -214,7 +214,8 @@ export function breathPanel(probe:Probe,take:Take){
   const [c,w,h]=pen('ink')
   const [s,u,v]=pen('seal')
   if(!p)return
-  breathView(c,w,h,probe,take.vocal)
+  const title=el('headline')
+  breathView(c,w,h,title.offsetTop+title.offsetHeight,probe,take.vocal)
   lipSection(s,u,v,probe)
   el('upper').textContent=p[90]!.toFixed(2)
   el('lower').textContent=p[82]!.toFixed(2)

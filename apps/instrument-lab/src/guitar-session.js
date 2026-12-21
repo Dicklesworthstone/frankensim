@@ -14,7 +14,7 @@ export class Session {
     this.digits=new Int8Array(this.guitar.count);
     this.busy=new Float64Array(4);
     this.playing=Array(4).fill(null);
-    this.wires=(build==="gold"?assembly.gold:assembly.wood).wires;
+    this.wires=(build==="gold"?assembly.gold:assembly.wood).concert;
     this.models=assembly.player.digits;
     this.plan={home:[build==="bridge"?50.1:104,-25+5.6*(this.wires.length-6)],fingers:[]};
   }

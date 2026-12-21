@@ -39,9 +39,11 @@ use super::{NonlinearDuctError, area, positive, profile_volume, radius, reserved
 use crate::modal::MouthKernel;
 use crate::{Duct, DuctError, Segment};
 use fs_gas::dynamics::{
-    Boundaries, Boundary, Conserved, Error as GasError, Euler1d, FaceFlux, FrozenGas, Mesh1d,
-    PortStage, Primitive, Reconstruction, StepControl, StepReport,
+    Boundaries, Boundary, CELL_SOURCE_BLOCK_LEN, CellSourceBlock, Conserved, Error as GasError,
+    Euler1d, FaceFlux, FrozenGas, Mesh1d, PortStage, Primitive, Reconstruction, StepControl,
+    StepReport,
 };
+use std::sync::{Arc, Mutex};
 use fs_material::fluid_transport::FluidTransportState;
 use fs_math::det;
 use fs_phs::ZkDiffusiveBasis;
@@ -400,6 +402,23 @@ impl NonlinearBore {
             outlet_volume_flow_m3_s: outlet_mass_flow_kg_s / self.room.density,
             outlet_pressure_pa,
         })
+    }
+
+    /// Configure the persistent worker team for parallel gas and wall-memory
+    /// updates (`1` serial default, `2..=8` bit-identical parallel).
+    pub fn set_workers(&mut self, workers: usize) -> Result<(), NonlinearDuctError> {
+        self.solver.set_workers(workers)?;
+        if let Some(walls) = self.walls.as_mut() {
+            walls.sync_for_workers(workers, &self.gas);
+        }
+        Ok(())
+    }
+
+    /// Configured worker count (`1` for the serial default, `2..=8` for the
+    /// persistent worker team).
+    #[must_use]
+    pub const fn workers(&self) -> usize {
+        self.solver.workers()
     }
 
     /// Gas steps accepted so far only after the first-order retry of
@@ -912,6 +931,7 @@ impl PistonRadiation {
 
 // One cell's exactly propagated wall arms, held in the eigen-coordinates of
 // their energy-scaled generator, so a step costs a few passes over the arms.
+#[derive(Clone)]
 struct Propagator {
     size: usize,
     // G = Q diag(lambda) Q^T: each eigen-coordinate decays by exp(lambda dt);
@@ -1004,6 +1024,140 @@ impl Propagator {
     }
 }
 
+struct WallBlock {
+    viscous_state: Vec<f64>,
+    thermal_state: Vec<f64>,
+    spare_viscous: Vec<f64>,
+    spare_thermal: Vec<f64>,
+}
+
+struct ParallelWalls {
+    viscous_of: Vec<usize>,
+    thermal_of: Vec<usize>,
+    propagators: Vec<Propagator>,
+    blocks: Vec<Mutex<WallBlock>>,
+    state_stride: usize,
+    wall_temperature: f64,
+    gas: FrozenGas,
+}
+
+impl ParallelWalls {
+    fn from_walls(walls: &Walls, gas: &FrozenGas) -> Self {
+        let n = walls.viscous_of.len();
+        let stride = walls.state_stride;
+        let n_blocks = n.div_ceil(CELL_SOURCE_BLOCK_LEN);
+        let mut blocks = Vec::with_capacity(n_blocks);
+        for b in 0..n_blocks {
+            let start = b * CELL_SOURCE_BLOCK_LEN;
+            let end = (start + CELL_SOURCE_BLOCK_LEN).min(n);
+            let s0 = start * stride;
+            let s1 = end * stride;
+            blocks.push(Mutex::new(WallBlock {
+                viscous_state: walls.viscous_state[s0..s1].to_vec(),
+                thermal_state: walls.thermal_state[s0..s1].to_vec(),
+                spare_viscous: vec![0.0; s1 - s0],
+                spare_thermal: vec![0.0; s1 - s0],
+            }));
+        }
+        Self {
+            viscous_of: walls.viscous_of.clone(),
+            thermal_of: walls.thermal_of.clone(),
+            propagators: walls.propagators.clone(),
+            blocks,
+            state_stride: stride,
+            wall_temperature: walls.wall_temperature,
+            gas: gas.clone(),
+        }
+    }
+
+    fn copy_back_to(&self, viscous_state: &mut [f64], thermal_state: &mut [f64]) {
+        let n = self.viscous_of.len();
+        let stride = self.state_stride;
+        for (b, block_mu) in self.blocks.iter().enumerate() {
+            let start = b * CELL_SOURCE_BLOCK_LEN;
+            let end = (start + CELL_SOURCE_BLOCK_LEN).min(n);
+            let s0 = start * stride;
+            let s1 = end * stride;
+            let blk = block_mu.lock().expect("ParallelWalls block lock poisoned");
+            viscous_state[s0..s1].copy_from_slice(&blk.viscous_state);
+            thermal_state[s0..s1].copy_from_slice(&blk.thermal_state);
+        }
+    }
+
+    fn commit_blocks(&self) {
+        for block_mu in &self.blocks {
+            let mut blk = block_mu.lock().expect("ParallelWalls block lock poisoned");
+            let WallBlock {
+                viscous_state,
+                thermal_state,
+                spare_viscous,
+                spare_thermal,
+            } = &mut *blk;
+            core::mem::swap(viscous_state, spare_viscous);
+            core::mem::swap(thermal_state, spare_thermal);
+        }
+    }
+}
+
+impl CellSourceBlock for ParallelWalls {
+    fn update_block(
+        &self,
+        block_index: usize,
+        start: usize,
+        states: &[Conserved],
+        primitives: &[Primitive],
+        out: &mut [Conserved],
+    ) -> Result<(), GasError> {
+        let stride = self.state_stride;
+        let reference = self.wall_temperature;
+        let mut blk = self.blocks[block_index]
+            .lock()
+            .expect("ParallelWalls block lock poisoned");
+        let WallBlock {
+            viscous_state,
+            thermal_state,
+            spare_viscous,
+            spare_thermal,
+        } = &mut *blk;
+        for local in 0..states.len() {
+            let i = start + local;
+            let q = states[local];
+            let p = primitives[local];
+            let at = local * stride;
+            let viscous = &self.propagators[self.viscous_of[i]];
+            let n = viscous.size;
+            let arms = &mut spare_viscous[at..at + n];
+            arms.copy_from_slice(&viscous_state[at..at + n]);
+            let (velocity, before, after) = viscous.advance(arms, p.velocity);
+            let dissipated = 0.5 * q.density * (before - after);
+            let kinetic_change =
+                0.5 * q.density * (velocity * velocity - p.velocity * p.velocity);
+            let moved = Conserved {
+                density: q.density,
+                momentum: q.density * velocity,
+                energy: q.energy + (kinetic_change + dissipated),
+            };
+            let heated = if dissipated == 0.0 {
+                p.temperature
+            } else {
+                self.gas.primitive(moved, || false)?.temperature
+            };
+            let thermal = &self.propagators[self.thermal_of[i]];
+            let n = thermal.size;
+            let arms = &mut spare_thermal[at..at + n];
+            arms.copy_from_slice(&thermal_state[at..at + n]);
+            let (exchanged, _, _) = thermal.advance(arms, heated - reference);
+            out[local] = if exchanged == heated - reference {
+                moved
+            } else {
+                let pressure = q.density * self.gas.gas_constant() * (exchanged + reference);
+                self.gas.conserved(q.density, velocity, pressure)?
+            };
+        }
+        Ok(())
+    }
+}
+
 struct Walls {
     // Per cell: indices of its viscous and thermal propagators, and arm states.
     viscous_of: Vec<usize>,
@@ -1016,6 +1170,7 @@ struct Walls {
     state_stride: usize,
     wall_temperature: f64,
     receipt: WallReceipt,
+    parallel: Option<Arc<ParallelWalls>>,
 }
 
 impl Walls {
@@ -1133,10 +1288,33 @@ impl Walls {
             state_stride: stride,
             wall_temperature,
             receipt,
+            parallel: None,
         })
     }
 
+    fn sync_for_workers(&mut self, workers: usize, gas: &FrozenGas) {
+        if workers > 1 {
+            if self.parallel.is_none() {
+                self.parallel = Some(Arc::new(ParallelWalls::from_walls(self, gas)));
+            }
+        } else if let Some(pw) = self.parallel.take() {
+            pw.copy_back_to(&mut self.viscous_state, &mut self.thermal_state);
+        }
+    }
+
     fn apply(&mut self, solver: &mut Euler1d, gas: &FrozenGas) -> Result<(), NonlinearDuctError> {
+        if solver.workers() > 1 {
+            let pw = Arc::clone(
+                self.parallel
+                    .get_or_insert_with(|| Arc::new(ParallelWalls::from_walls(self, gas))),
+            );
+            solver.apply_cell_sources_parallel(
+                Arc::clone(&pw) as Arc<dyn CellSourceBlock>,
+                || false,
+            )?;
+            pw.commit_blocks();
+            return Ok(());
+        }
         let stride = self.state_stride;
         let reference = self.wall_temperature;
         let Self {

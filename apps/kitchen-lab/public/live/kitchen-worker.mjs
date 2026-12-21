@@ -560,10 +560,11 @@ self.addEventListener("message", async (ev) => {
     return;
   }
   if (msg.type === "deglaze") {
+    const ml = Number(msg.ml ?? 120.0);
     if (wasmSim) {
-      wasmSim.trigger_deglaze(Number(msg.ml ?? 120.0));
-    } else {
-      stoveState.deglaze_liquid_g += 118.8;
+      wasmSim.trigger_deglaze(ml);
+    } else if (Number.isFinite(ml) && ml > 0) {
+      stoveState.deglaze_liquid_g += 0.99 * Math.min(ml, 500);
     }
     self.postMessage(buildSnapshot());
     return;
@@ -592,7 +593,13 @@ self.addEventListener("message", async (ev) => {
   if (msg.type === "step") {
     const dtS = Number(msg.dtS ?? 0.5);
     if (wasmSim) {
-      wasmSim.step_frame(dtS);
+      if (wasmSim.step_frame(dtS) < 0) {
+        const last = buildWasmSnapshot();
+        last.origin.badge = "Step refused [WASM]";
+        last.origin.detail = wasmSim.last_error();
+        self.postMessage(last);
+        return;
+      }
       stepTicksSinceAudio += 1;
       const audioRecentlyStreamed = Date.now() - lastAudioBlockMs < 350;
       if (!audioRecentlyStreamed && stepTicksSinceAudio >= 4) {

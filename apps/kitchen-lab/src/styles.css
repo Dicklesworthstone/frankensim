@@ -222,6 +222,7 @@ textarea {
   display: none;
 }
 
+.origin-badge--refused,
 .ood-badge {
   color: #ffb0ad;
   border-color: rgba(240, 122, 119, 0.62);

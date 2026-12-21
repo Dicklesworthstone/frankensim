@@ -1,7 +1,10 @@
 use super::{Conserved, Error, Primitive, poll, positive};
 use fs_qty::{Pressure, Temperature};
 use fs_thermochem::kinetics::{KineticsErrorV1, admit_caloric_interval};
-use fs_thermochem::mixture::{FrozenIdealGasMixtureEvaluationV1, FrozenIdealGasMixtureModelV1};
+use fs_thermochem::mixture::{
+    FrozenIdealGasMixtureEvaluationV1, FrozenIdealGasMixtureHeatCapacitiesV1,
+    FrozenIdealGasMixtureModelV1, SingleRegionMixtureCaloric,
+};
 
 /// Explicit source-temperature path and bounded caloric inversion controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +46,7 @@ pub struct FrozenGas {
     gas_constant: f64,
     energy_reference: f64,
     maximum_energy: f64,
+    fast: Option<SingleRegionMixtureCaloric>,
 }
 
 impl FrozenGas {
@@ -103,6 +107,10 @@ impl FrozenGas {
                 "unrepresentable source energy or gas constant",
             ));
         }
+        let fast = source.compile_single_region(
+            Temperature::new(domain.minimum_temperature),
+            Temperature::new(domain.maximum_temperature),
+        );
         poll(&mut cancelled)?;
         Ok(Self {
             source,
@@ -110,6 +118,7 @@ impl FrozenGas {
             gas_constant,
             energy_reference,
             maximum_energy,
+            fast,
         })
     }
     /// Exact original source models and frozen composition.
@@ -158,8 +167,24 @@ impl FrozenGas {
         velocity: f64,
         pressure: f64,
     ) -> Result<(Conserved, Primitive), Error> {
-        let primitive = self.from_rho_u_p(density, velocity, pressure)?;
-        let e = self.sensible(primitive.temperature)?;
+        let (primitive, e) = if let Some(fast) = &self.fast {
+            if !positive(density) || !velocity.is_finite() || !positive(pressure) {
+                return Err(Error::Invalid("primitive density, velocity or pressure"));
+            }
+            let t = (pressure / density) / self.gas_constant;
+            if !(self.domain.minimum_temperature..=self.domain.maximum_temperature).contains(&t) {
+                return Err(Error::CaloricPath(
+                    "primitive temperature outside declared interval",
+                ));
+            }
+            let (e, hc) = fast.internal_energy_and_heat_capacities_from_min(t)?;
+            let primitive = self.at_temperature_with_hc(density, velocity, t, hc)?;
+            (primitive, e)
+        } else {
+            let primitive = self.from_rho_u_p(density, velocity, pressure)?;
+            let e = self.sensible(primitive.temperature)?;
+            (primitive, e)
+        };
         let q = Conserved {
             density,
             momentum: density * velocity,
@@ -216,6 +241,9 @@ impl FrozenGas {
     }
 
     pub(super) fn sensible(&self, t: f64) -> Result<f64, Error> {
+        if let Some(fast) = &self.fast {
+            return Ok(fast.specific_internal_energy_from_min(t)?);
+        }
         Ok(self
             .source
             .specific_internal_energy_change(
@@ -256,7 +284,38 @@ impl FrozenGas {
         if !positive(pressure) {
             return Err(Error::Invalid("unrepresentable EOS pressure"));
         }
-        let p = self.source.evaluate_heat_capacities(Temperature::new(t))?;
+        let p = if let Some(fast) = &self.fast {
+            fast.heat_capacities(t)?
+        } else {
+            self.source.evaluate_heat_capacities(Temperature::new(t))?
+        };
+        self.at_temperature_with_hc_pressure(density, velocity, t, pressure, p)
+    }
+
+    #[inline]
+    fn at_temperature_with_hc(
+        &self,
+        density: f64,
+        velocity: f64,
+        t: f64,
+        p: FrozenIdealGasMixtureHeatCapacitiesV1,
+    ) -> Result<Primitive, Error> {
+        let pressure = density * (self.gas_constant * t);
+        if !positive(pressure) {
+            return Err(Error::Invalid("unrepresentable EOS pressure"));
+        }
+        self.at_temperature_with_hc_pressure(density, velocity, t, pressure, p)
+    }
+
+    #[inline]
+    fn at_temperature_with_hc_pressure(
+        &self,
+        density: f64,
+        velocity: f64,
+        t: f64,
+        pressure: f64,
+        p: FrozenIdealGasMixtureHeatCapacitiesV1,
+    ) -> Result<Primitive, Error> {
         let gamma = p.mass_specific_cp().value() / p.mass_specific_cv().value();
         let a2 = gamma * self.gas_constant * t;
         if !positive(p.mass_specific_cv().value()) || !positive(a2) {
@@ -303,6 +362,32 @@ impl FrozenGas {
             .unwrap_or(lo + (hi - lo) * (energy / self.maximum_energy));
         let tolerance = self.domain.absolute_energy_tolerance
             + self.domain.relative_energy_tolerance * energy.abs();
+        if let Some(fast) = &self.fast {
+            for _ in 0..self.domain.maximum_iterations {
+                poll(cancelled)?;
+                let (sensible, hc) = fast.internal_energy_and_heat_capacities_from_min(t)?;
+                let residual = sensible - energy;
+                if residual.abs() <= tolerance {
+                    return self.at_temperature_with_hc(state.density, velocity, t, hc);
+                }
+                if residual < 0.0 {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+                let cv = hc.mass_specific_cv().value();
+                if !positive(cv) {
+                    return Err(Error::CaloricPath("nonpositive trial Cv"));
+                }
+                let trial = t - residual / cv;
+                t = if trial > lo && trial < hi {
+                    trial
+                } else {
+                    lo + 0.5 * (hi - lo)
+                };
+            }
+            return Err(Error::TemperatureIterations);
+        }
         for _ in 0..self.domain.maximum_iterations {
             poll(cancelled)?;
             let residual = self.sensible(t)? - energy;

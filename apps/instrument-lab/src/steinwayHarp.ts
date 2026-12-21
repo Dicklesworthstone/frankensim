@@ -2,7 +2,7 @@
 // and heights are a reconstruction. Bridge footpoints, speaking lengths,
 // strike fractions, plate triangles and beam sections come from the solve.
 import * as T from "three";
-import {assemble, bar, bead, box, group, line, material, mesh, peg, rim, section, tau,
+import {assemble, bar, box, group, line, material, mesh, peg, rim, section, tau,
         v, type Finishes} from "./steinwayCraft";
 import {BOARD_Y,FALL,casePath,near} from "./steinwayCabinet";
 import {clamp,course,type Frame,type Model} from "./steinwayTrace";
@@ -10,7 +10,8 @@ import {clamp,course,type Frame,type Model} from "./steinwayTrace";
 export type Course = {
   key:number; x:number; ebony:boolean; start:T.Vector3; end:T.Vector3; crown:T.Vector3;
   along:T.Vector3; lateral:T.Vector3; pins:T.Vector3[]; count:number; length:number;
-  mass:number; T:number; EI:number; strike:number; head:number; duplex:number; cents:number; radius:number;
+  mass:number; T:number; EI:number; strike:number; head:number; duplex:number; cents:number;
+  core:number; radius:number;
 };
 
 export function layout(model:Model):Course[] {
@@ -21,18 +22,16 @@ export function layout(model:Model):Course[] {
       [number,number,number,number,number,number,number,number,number,number,number];
     const bass=i<20;
     const end=near(bx,by,bass?.064:.038);
-    // The scale file clamps several treble seats to a single FE node.
-    // Fan the last nine unisons over the bridge cap for the drawing.
-    if(i>=80)end.x=.627+(i-80)*.007;
-    const axis=bass?-.613+i*.01385:-.303+(i-20)*.01535-Math.max(0,i-69)*.00295;
+    // Lay out the hammer line in three sections. Leave every bridge
+    // termination at the load point used in the finite element solve.
+    const axis=bass?-.613+i*.01385:i<51?-.303+(i-20)*.01535:.17285+(i-51)*.01320;
     const dx=clamp((axis-end.x)/(1-strike),-length*.68,length*.68);
     const start=end.clone().add(v(dx,0,Math.sqrt(length*length-dx*dx)));
     const along=end.clone().sub(start).normalize(),lateral=v(-along.z,0,along.x);
     const crown=start.clone().lerp(end,strike);
-    const pins=Array.from({length:count},(_,k)=>lateral.clone().multiplyScalar((bass?.00435:i>=80?.0021:.00324)*(k-(count-1)/2)));
-    const density=model.meta.kind==="gold"?13600:7850;
-    const radius=clamp(Math.sqrt(mass/(Math.PI*density)),.0005,.0022);
-    return {key,x,ebony,start,end,crown,along,lateral,pins,count,length,mass,radius,T:tension,EI,
+    const pins=Array.from({length:count},(_,k)=>lateral.clone().multiplyScalar((bass?.00435:.00324)*(k-(count-1)/2)));
+    const core=model.sections[i*2]!,radius=core+model.sections[i*2+1]!;
+    return {key,x,ebony,start,end,crown,along,lateral,pins,count,length,mass,radius,core,T:tension,EI,
             strike,head,duplex,cents};
   });
 }
@@ -54,11 +53,17 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
   board.setAttribute("color",rgb);
   board.setAttribute("uv",uv);
   board.computeVertexNormals();
-  const finish=gold?m.brass.clone():m.spruce.clone();
+  const finish=gold?m.brass.clone():m.spruce;
   finish.side=T.DoubleSide;
   const falseColor=material(0xffffff,.63);
   falseColor.vertexColors=true;falseColor.side=T.DoubleSide;
   const panel=mesh(parent,board,finish);
+  // release() visits the displayed material. A board swap in the
+  // displacement view also retires the unmounted finish and its grain.
+  board.addEventListener("dispose",()=>{
+    const hidden=panel.material===finish?falseColor:finish;
+    hidden.map?.dispose();hidden.dispose();
+  });
   const grid=new T.LineSegments(new T.WireframeGeometry(board),
     new T.LineBasicMaterial({color:0xd1faf5,transparent:true,opacity:.18,depthWrite:false}));
   grid.position.y=.00042;grid.visible=false;
@@ -184,7 +189,8 @@ function struts(g:T.Group,m:Finishes){
   rim(g,m.plate,v(-.466,.144,-2.359),.059,.005);
 }
 
-// Cast frame. Capo bar and agraffes follow individual wire starts.
+// The pin plate ends short of the speaking lengths to clear the hammers.
+// Its pins and bearings are shared with the isolated action.
 function casting(parent:T.Group,m:Finishes,keys:Course[]){
   return assemble(parent,g=>{
     const gild=m.plate;
@@ -196,10 +202,9 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
       const a=range.map(k=>k.start.clone());
       a[0]!.x-=.021;a.at(-1)!.x+=.023;
       const rail=a.map(k=>[k.x,k.z+.009]);
-      const pinblock=[...rail,[a.at(-1)!.x,-.216],[a[0]!.x,-.216]];
-      section(g,gild,pinblock,a[0]!.y-.048,.032,.002);
-      line(g,m.brass,a.map(x=>x.clone().add(v(0,-.005,.003))),.005,8,1);
-      line(g,m.felt,a.map(x=>x.clone().add(v(0,-.010,.035))),.006,8,1);
+      const pinblock=[...rail,[a.at(-1)!.x,-.202],[a[0]!.x,-.202]];
+      section(g,gild,pinblock,a[0]!.y-.029,.013,.001);
+      if(range[0]!.key>40)line(g,m.felt,a.map(x=>x.clone().add(v(0,-.009,.031))),.007,12,1);
     }
     // Maple caps under the bridge pins and the recessed hitch-pin lands.
     const hitch=(c:Course)=>c.duplex>0?clamp(c.duplex,.024,.1):c.key<=40?.057:.063;
@@ -207,7 +212,7 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
       const bass=range[0]!.key===21;
       const seats=range.map(c=>c.end.clone());
       const land=range.map(c=>c.end.clone().addScaledVector(c.along,hitch(c)));
-      for(const [j,c] of range.entries()){
+      for(let j=0;j<range.length;j++){
         const b=seats[j]!,t=land[j]!;
         if(j){
           const a=seats[j-1]!,s=land[j-1]!;
@@ -221,27 +226,13 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
       if(bass)line(g,m.felt,range.map(c=>c.end.clone().addScaledVector(c.along,.031)),.007,10,2);
     }
     for(const c of keys){
-      const bass=c.key<=40;
-      const start=c.start;
-      if(c.key<75) {
-        const b=start.clone();
-        peg(g,m.brass,b.clone().add(v(0,-.023)),b.clone().add(v(0,.005)),.005,.004,9);
-        bar(g,m.brass,b.clone().addScaledVector(c.lateral,-.006),b.clone().addScaledVector(c.lateral,.006),.006,.008,0);
-      }
-      c.pins.forEach((offset,j)=>{
-        const a=start.clone().add(offset);
+      c.pins.forEach(offset=>{
         const b=c.end.clone().add(offset);
-        const travel=Math.min(.10,Math.max(.026,-a.z-.212));
-        const p=a.clone().addScaledVector(c.along,-travel*(.43+j*.21+(c.key%2)*.099));
-        p.x+=(j-(c.count-1)/2)*.0016;
-        a.y+=c.radius;b.y+=c.radius;
-        peg(g,m.steel,p.clone().add(v(0,-.022)),p.clone().add(v(0,.011)),.0032,.0028,7);
-        peg(g,m.bronze,p.clone().add(v(0,-.003)),p.clone().add(v(0,.001)),.004,.004,8);
-        peg(g,m.steel,a,p,.00058,.00058,5);
+        b.y+=c.radius;
         const tail=b.clone().addScaledVector(c.along,hitch(c));
         tail.y-=.003;
         peg(g,m.brass,tail.clone().add(v(0,-.019)),tail.clone().add(v(0,.006)),.0025,.0023,7);
-        peg(g,m.steel,b,tail,bass?.00086:.00054,bass?.00086:.00054,5);
+        peg(g,m.steel,b,tail,c.core,c.core,8);
         for(const s of [-1,1]){
           const pin=b.clone().addScaledVector(c.along,.005*s).addScaledVector(c.lateral,s*(c.radius+.001));
           peg(g,m.steel,pin.clone().addScaledVector(c.lateral,s*.002).add(v(0,-.012)),
@@ -253,7 +244,7 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
 }
 
 function strings(parent:T.Group,model:Model,keys:Course[],gold:boolean) {
-  const sides=5,n=model.meta.stations;
+  const sides=8,n=model.meta.stations;
   const count=keys.reduce((a,k)=>a+k.count,0);
   const geometry=new T.BufferGeometry(),size=sides*(n+2)*count;
   const station=new T.BufferAttribute(new Float32Array(size*3),3).setUsage(T.DynamicDrawUsage);

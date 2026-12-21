@@ -151,7 +151,10 @@ def right_hand(take, bar, phase):
 # return the hand rolls down at a different station along the string.
 # Wait to lift the left hand until the right has made contact.
 STILL = {"pause": (.89,.90,.87,.84), "close": (.2,.225,.34,.18)}
-EDGE = {"pause": (103,111,101,114), "close": (109,116,105,100)}
+# At both A cadences land between the fifth and sixth partial nodes
+# of open D (130 and 108.3 mm). Directly on a node the palm can leave
+# that partial singing even with the string firmly under the hand.
+EDGE = {"pause": (103,111,101,114), "close": (121,122,105,100)}
 
 
 def articulation(take, bar, kind, i, low, gap, span):

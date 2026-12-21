@@ -133,7 +133,7 @@ export class Recital {
   }
   play(){
     if(this.playing)return;
-    if(this.paused===this.end-1)this.paused=0;
+    if(this.paused===this.end-1)this.paused=this.loop?.from??0;
     const id=++this.epoch;
     this.playing=true;
     this.slow=this.rate!==1;

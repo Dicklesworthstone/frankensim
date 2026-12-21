@@ -5,7 +5,10 @@ use fs_qty::{Length, Time};
 
 pub(super) mod forcing;
 mod junction;
+mod team;
 use junction::StepSet;
+pub use team::{CELL_SOURCE_BLOCK_LEN, CellSourceBlock, MAX_EULER_WORKERS};
+use team::EulerTeam;
 
 /// Physical boundary on one end of a stationary interval.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,12 +183,32 @@ type NoPorts = fn(&PortStage) -> Result<[Option<FaceFlux>; 2], Error>;
 
 pub(super) struct Workspace {
     pub(super) primitive: Vec<Primitive>,
+    cached_primitive: Vec<Primitive>,
+    cached_primitive_for: Vec<Conserved>,
+    candidate_primitive: Vec<Primitive>,
+    candidate_primitive_for: Vec<Conserved>,
     pub(super) slopes: Vec<[f64; 3]>,
     pub(super) faces: Vec<FaceFlux>,
     pub(super) stage: Vec<Conserved>,
     pub(super) candidate: Vec<Conserved>,
     /// Radius steps carrying a two-sided junction face; empty on every other mesh.
     steps: StepSet,
+}
+
+impl Workspace {
+    #[cfg(test)]
+    pub(super) fn invalidate_primitive_cache(&mut self) {
+        for pf in &mut self.cached_primitive_for {
+            *pf = Conserved::default();
+        }
+    }
+}
+
+#[inline]
+fn conserved_bits_eq(a: Conserved, b: Conserved) -> bool {
+    a.density.to_bits() == b.density.to_bits()
+        && a.momentum.to_bits() == b.momentum.to_bits()
+        && a.energy.to_bits() == b.energy.to_bits()
 }
 
 /// Quasi-one-dimensional finite-volume field of one frozen source-owned mixture.
@@ -206,6 +229,7 @@ pub struct Euler1d {
     pub(super) hydrostatic: Option<HydrostaticBalance>,
     pub(super) moving: Option<super::moving::MovingWorkspace>,
     pub(super) body_force_stage: Option<Vec<Conserved>>,
+    team: Option<EulerTeam>,
 }
 
 impl Euler1d {
@@ -246,11 +270,20 @@ impl Euler1d {
         }
         validate_reservoirs(&gas, boundaries, &mut cancelled)?;
         let mut primitive = allocated(n, Primitive::default())?;
+        let mut cached_primitive = allocated(n, Primitive::default())?;
+        let mut cached_primitive_for = allocated(n, Conserved::default())?;
         for (i, &state) in states.iter().enumerate() {
-            primitive[i] = gas.decode(state, None, &mut cancelled)?;
+            let p = gas.decode(state, None, &mut cancelled)?;
+            primitive[i] = p;
+            cached_primitive[i] = p;
+            cached_primitive_for[i] = state;
         }
         let work = Workspace {
             primitive,
+            cached_primitive,
+            cached_primitive_for,
+            candidate_primitive: allocated(n, Primitive::default())?,
+            candidate_primitive_for: allocated(n, Conserved::default())?,
             slopes: allocated(n, [0.0; 3])?,
             faces: allocated(n + 1, FaceFlux::default())?,
             stage: allocated(n, Conserved::default())?,
@@ -268,6 +301,7 @@ impl Euler1d {
             hydrostatic: None,
             moving: None,
             body_force_stage: None,
+            team: None,
         })
     }
     /// Construct on a stationary mesh with abrupt radius steps at interior faces.
@@ -302,6 +336,39 @@ impl Euler1d {
     /// Original frozen-mixture EOS and source.
     pub const fn gas(&self) -> &FrozenGas {
         &self.gas
+    }
+
+    /// Configure the persistent worker team used for parallel gas and wall-source
+    /// steps on stationary meshes. `1` runs strictly serially (the default);
+    /// `2..=MAX_EULER_WORKERS` spawns `workers - 1` persistent worker threads
+    /// whose output is bit-for-bit identical to the serial path.
+    pub fn set_workers(&mut self, workers: usize) -> Result<(), Error> {
+        if workers == 0 || workers > MAX_EULER_WORKERS {
+            return Err(Error::Invalid("worker count must be in 1..=8"));
+        }
+        if workers == 1 {
+            self.team = None;
+            return Ok(());
+        }
+        if self.team.as_ref().is_some_and(|t| t.workers() == workers) {
+            return Ok(());
+        }
+        self.team = Some(EulerTeam::new(
+            workers,
+            self.gas.clone(),
+            self.mesh.clone(),
+            self.work.steps.clone(),
+        )?);
+        Ok(())
+    }
+
+    /// Configured worker count (`1` for the default serial path, `2..=8` with
+    /// a persistent worker team).
+    pub const fn workers(&self) -> usize {
+        match &self.team {
+            Some(team) => team.workers(),
+            None => 1,
+        }
     }
     /// Physical end conditions used by this interval.
     pub const fn boundaries(&self) -> Boundaries {
@@ -435,18 +502,157 @@ impl Euler1d {
     ) -> Result<(), Error> {
         poll(&mut cancelled)?;
         for (i, &q) in self.states.iter().enumerate() {
-            let p = self
-                .gas
-                .decode(q, Some(self.work.primitive[i].temperature), &mut cancelled)?;
+            let p = if conserved_bits_eq(self.work.cached_primitive_for[i], q) {
+                poll(&mut cancelled)?;
+                self.work.cached_primitive[i]
+            } else {
+                let p = self.gas.decode(
+                    q,
+                    Some(self.work.primitive[i].temperature),
+                    &mut cancelled,
+                )?;
+                self.work.primitive[i] = p;
+                self.work.cached_primitive[i] = p;
+                self.work.cached_primitive_for[i] = q;
+                p
+            };
             let next = update(i, q, p)?;
             if !self.gas.admissible_state(next) {
                 return Err(Error::Invalid("cell source left the source domain"));
             }
-            self.work.primitive[i] = self.gas.decode(next, Some(p.temperature), &mut cancelled)?;
+            self.work.candidate_primitive[i] =
+                self.gas.decode(next, Some(p.temperature), &mut cancelled)?;
+            self.work.candidate_primitive_for[i] = next;
             self.work.candidate[i] = next;
         }
         poll(&mut cancelled)?;
         core::mem::swap(&mut self.states, &mut self.work.candidate);
+        core::mem::swap(
+            &mut self.work.cached_primitive,
+            &mut self.work.candidate_primitive,
+        );
+        core::mem::swap(
+            &mut self.work.cached_primitive_for,
+            &mut self.work.candidate_primitive_for,
+        );
+        Ok(())
+    }
+
+    /// Replace every cell average through a block-parallel caller-owned source
+    /// update between accepted steps (wall friction, wall heat exchange).
+    ///
+    /// When `workers() > 1` on a stationary, non-hydrostatic mesh with at least
+    /// two blocks (`>= 2 * CELL_SOURCE_BLOCK_LEN` cells), the persistent worker
+    /// team executes independent blocks concurrently and reduces errors and
+    /// outputs in ascending cell order, matching [`Self::apply_cell_sources`]
+    /// bit-for-bit. Otherwise runs the exact same block partition serially.
+    pub fn apply_cell_sources_parallel(
+        &mut self,
+        source: std::sync::Arc<dyn CellSourceBlock>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), Error> {
+        poll(&mut cancelled)?;
+        let n = self.states.len();
+        let use_team = self.team.is_some()
+            && self.hydrostatic.is_none()
+            && self.moving.is_none()
+            && n >= CELL_SOURCE_BLOCK_LEN * 2;
+        if use_team {
+            let all_cached = self
+                .states
+                .iter()
+                .zip(&self.work.cached_primitive_for)
+                .all(|(&q, &pf)| conserved_bits_eq(pf, q));
+            let prim_slice = if all_cached {
+                &self.work.cached_primitive[..]
+            } else {
+                for (i, &q) in self.states.iter().enumerate() {
+                    if conserved_bits_eq(self.work.cached_primitive_for[i], q) {
+                        self.work.primitive[i] = self.work.cached_primitive[i];
+                    }
+                }
+                &self.work.primitive[..]
+            };
+            let team = self.team.as_mut().expect("checked is_some");
+            team.apply_cell_sources(
+                &self.states,
+                prim_slice,
+                &self.work.cached_primitive_for,
+                source,
+                &mut self.work.candidate,
+                &mut self.work.candidate_primitive,
+                &mut self.work.candidate_primitive_for,
+            )?;
+            poll(&mut cancelled)?;
+            core::mem::swap(&mut self.states, &mut self.work.candidate);
+            core::mem::swap(
+                &mut self.work.cached_primitive,
+                &mut self.work.candidate_primitive,
+            );
+            core::mem::swap(
+                &mut self.work.cached_primitive_for,
+                &mut self.work.candidate_primitive_for,
+            );
+            return Ok(());
+        }
+
+        let mut pre_prims = [Primitive::default(); CELL_SOURCE_BLOCK_LEN];
+        let n_blocks = n.div_ceil(CELL_SOURCE_BLOCK_LEN);
+        for b in 0..n_blocks {
+            poll(&mut cancelled)?;
+            let start = b * CELL_SOURCE_BLOCK_LEN;
+            let end = (start + CELL_SOURCE_BLOCK_LEN).min(n);
+            let len = end - start;
+            for local in 0..len {
+                let i = start + local;
+                let q = self.states[i];
+                let p = if conserved_bits_eq(self.work.cached_primitive_for[i], q) {
+                    poll(&mut cancelled)?;
+                    self.work.cached_primitive[i]
+                } else {
+                    let p = self.gas.decode(
+                        q,
+                        Some(self.work.primitive[i].temperature),
+                        &mut cancelled,
+                    )?;
+                    self.work.primitive[i] = p;
+                    self.work.cached_primitive[i] = p;
+                    self.work.cached_primitive_for[i] = q;
+                    p
+                };
+                pre_prims[local] = p;
+            }
+            source.update_block(
+                b,
+                start,
+                &self.states[start..end],
+                &pre_prims[..len],
+                &mut self.work.candidate[start..end],
+            )?;
+            for local in 0..len {
+                let i = start + local;
+                let next = self.work.candidate[i];
+                if !self.gas.admissible_state(next) {
+                    return Err(Error::Invalid("cell source left the source domain"));
+                }
+                self.work.candidate_primitive[i] = self.gas.decode(
+                    next,
+                    Some(pre_prims[local].temperature),
+                    &mut cancelled,
+                )?;
+                self.work.candidate_primitive_for[i] = next;
+            }
+        }
+        poll(&mut cancelled)?;
+        core::mem::swap(&mut self.states, &mut self.work.candidate);
+        core::mem::swap(
+            &mut self.work.cached_primitive,
+            &mut self.work.candidate_primitive,
+        );
+        core::mem::swap(
+            &mut self.work.cached_primitive_for,
+            &mut self.work.candidate_primitive_for,
+        );
         Ok(())
     }
 
@@ -481,12 +687,18 @@ impl Euler1d {
             {
                 poll(&mut cancelled)?;
                 balance.cells[i].1
+            } else if conserved_bits_eq(self.work.cached_primitive_for[i], state) {
+                poll(&mut cancelled)?;
+                self.work.cached_primitive[i]
             } else {
-                self.gas.decode(
+                let p = self.gas.decode(
                     state,
                     Some(self.work.primitive[i].temperature),
                     &mut cancelled,
-                )?
+                )?;
+                self.work.cached_primitive[i] = p;
+                self.work.cached_primitive_for[i] = state;
+                p
             };
             self.work.primitive[i] = p;
             let area = 0.5 * self.work.steps.left_area(i, self.mesh.face_areas()[i])
@@ -537,6 +749,14 @@ impl Euler1d {
                     &mut cancelled,
                 )
             } else {
+                let active_team = if self.hydrostatic.is_none()
+                    && self.moving.is_none()
+                    && self.states.len() >= CELL_SOURCE_BLOCK_LEN * 2
+                {
+                    self.team.as_mut()
+                } else {
+                    None
+                };
                 attempt(
                     &self.gas,
                     &self.states,
@@ -547,6 +767,7 @@ impl Euler1d {
                     reconstruction,
                     self.hydrostatic.as_ref(),
                     &mut self.work,
+                    active_team,
                     ports.as_deref_mut(),
                     &mut cancelled,
                 )
@@ -599,6 +820,16 @@ impl Euler1d {
                     }
                     poll(&mut cancelled)?;
                     core::mem::swap(&mut self.states, &mut self.work.candidate);
+                    if forcing.is_none() {
+                        core::mem::swap(
+                            &mut self.work.cached_primitive,
+                            &mut self.work.candidate_primitive,
+                        );
+                        core::mem::swap(
+                            &mut self.work.cached_primitive_for,
+                            &mut self.work.candidate_primitive_for,
+                        );
+                    }
                     self.time += dt;
                     return Ok(StepReport {
                         elapsed: Time::new(dt),
@@ -665,6 +896,7 @@ fn attempt<P>(
     reconstruction: Reconstruction,
     hydrostatic: Option<&HydrostaticBalance>,
     work: &mut Workspace,
+    mut team: Option<&mut EulerTeam>,
     mut ports: Option<&mut P>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(Stage, Stage), Error>
@@ -677,6 +909,8 @@ where
         [time, dt],
         0,
         &work.primitive,
+        &work.cached_primitive,
+        &work.cached_primitive_for,
         ports.as_deref_mut(),
         cancelled,
     )?;
@@ -688,11 +922,13 @@ where
         reconstruction,
         hydrostatic,
         &mut work.primitive,
+        Some((&work.cached_primitive, &work.cached_primitive_for)),
         &mut work.slopes,
         &mut work.faces,
         ends,
         None,
         &mut work.steps,
+        team.as_deref_mut(),
         cancelled,
     )?;
     if a.signal_rate * dt > cfl * (1.0 + 64.0 * f64::EPSILON) {
@@ -723,6 +959,8 @@ where
         [time + dt, dt],
         1,
         &work.primitive,
+        &work.cached_primitive,
+        &work.cached_primitive_for,
         ports,
         cancelled,
     )?;
@@ -734,11 +972,13 @@ where
         reconstruction,
         hydrostatic,
         &mut work.primitive,
+        None,
         &mut work.slopes,
         &mut work.faces,
         ends,
         None,
         &mut work.steps,
+        team.as_deref_mut(),
         cancelled,
     )?;
     if b.signal_rate * dt > cfl * (1.0 + 64.0 * f64::EPSILON) {
@@ -747,42 +987,66 @@ where
             maximum: cfl,
         });
     }
-    for (i, &q) in work.stage.iter().enumerate() {
+    if let Some(team) = team.filter(|_| hydrostatic.is_none() && states.len() >= CELL_SOURCE_BLOCK_LEN * 2) {
         poll(cancelled)?;
-        let second = forward_entering(
-            q,
-            i,
-            dt,
-            mesh,
+        team.finalize_candidates(
+            states,
+            &work.stage,
             &work.primitive,
             &work.faces,
-            hydrostatic,
-            work.steps.entering(i),
-        );
-        if !gas.admissible_state(second) {
-            return Err(Error::Invalid("second RK stage outside source domain"));
+            &work.steps,
+            dt,
+            &mut work.candidate,
+            &mut work.candidate_primitive,
+            &mut work.candidate_primitive_for,
+        )?;
+        poll(cancelled)?;
+    } else {
+        for (i, &q) in work.stage.iter().enumerate() {
+            poll(cancelled)?;
+            let second = forward_entering(
+                q,
+                i,
+                dt,
+                mesh,
+                &work.primitive,
+                &work.faces,
+                hydrostatic,
+                work.steps.entering(i),
+            );
+            if !gas.admissible_state(second) {
+                return Err(Error::Invalid("second RK stage outside source domain"));
+            }
+            let candidate = Conserved::from_array(core::array::from_fn(|k| {
+                0.5 * states[i].array()[k] + 0.5 * second.array()[k]
+            }));
+            // Exact reference states already carry the immutable source evaluation.
+            // Every changed candidate receives the complete EOS admission.
+            if let Some(balance) = hydrostatic.filter(|balance| balance.cells[i].0 == candidate) {
+                work.candidate_primitive[i] = balance.cells[i].1;
+                work.candidate_primitive_for[i] = candidate;
+            } else {
+                work.candidate_primitive[i] =
+                    gas.decode(candidate, Some(work.primitive[i].temperature), cancelled)?;
+                work.candidate_primitive_for[i] = candidate;
+            }
+            work.candidate[i] = candidate;
         }
-        let candidate = Conserved::from_array(core::array::from_fn(|k| {
-            0.5 * states[i].array()[k] + 0.5 * second.array()[k]
-        }));
-        // Exact reference states already carry the immutable source evaluation.
-        // Every changed candidate receives the complete EOS admission.
-        if !hydrostatic.is_some_and(|balance| balance.cells[i].0 == candidate) {
-            gas.decode(candidate, Some(work.primitive[i].temperature), cancelled)?;
-        }
-        work.candidate[i] = candidate;
     }
     Ok((a, b))
 }
 
 // The same guess the stage operator uses, so an offered trace is the exact
 // average and primitive that operator would pair with a declared boundary.
+#[allow(clippy::too_many_arguments)]
 fn offer<P>(
     gas: &FrozenGas,
     states: &[Conserved],
     [time, dt]: [f64; 2],
     stage: usize,
     primitive: &[Primitive],
+    cached_primitive: &[Primitive],
+    cached_primitive_for: &[Conserved],
     ports: Option<&mut P>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<[Option<FaceFlux>; 2], Error>
@@ -793,8 +1057,18 @@ where
         return Ok([None; 2]);
     };
     let n = states.len();
-    let left = gas.decode(states[0], Some(primitive[0].temperature), cancelled)?;
-    let right = gas.decode(states[n - 1], Some(primitive[n - 1].temperature), cancelled)?;
+    let left = if conserved_bits_eq(cached_primitive_for[0], states[0]) {
+        poll(cancelled)?;
+        cached_primitive[0]
+    } else {
+        gas.decode(states[0], Some(primitive[0].temperature), cancelled)?
+    };
+    let right = if conserved_bits_eq(cached_primitive_for[n - 1], states[n - 1]) {
+        poll(cancelled)?;
+        cached_primitive[n - 1]
+    } else {
+        gas.decode(states[n - 1], Some(primitive[n - 1].temperature), cancelled)?
+    };
     poll(cancelled)?;
     let ends = port(&PortStage {
         stage,
@@ -868,11 +1142,13 @@ pub(super) fn operator_with_face_motion(
         reconstruction,
         hydrostatic,
         primitive,
+        None,
         slopes,
         faces,
         endpoint_overrides,
         face_velocity,
         &mut StepSet::default(),
+        None,
         cancelled,
     )
 }
@@ -888,21 +1164,50 @@ fn operator_stepped(
     reconstruction: Reconstruction,
     hydrostatic: Option<&HydrostaticBalance>,
     primitive: &mut [Primitive],
+    cached: Option<(&[Primitive], &[Conserved])>,
     slopes: &mut [[f64; 3]],
     faces: &mut [FaceFlux],
     endpoint_overrides: [Option<FaceFlux>; 2],
     face_velocity: Option<&[f64]>,
     steps: &mut StepSet,
+    mut team: Option<&mut EulerTeam>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Stage, Error> {
     let n = states.len();
-    for (i, &q) in states.iter().enumerate() {
-        primitive[i] = if let Some(balance) = hydrostatic.filter(|b| b.cells[i].0 == q) {
+    let use_team = team.is_some()
+        && hydrostatic.is_none()
+        && face_velocity.is_none()
+        && n >= CELL_SOURCE_BLOCK_LEN * 2;
+    if let Some(team) = team.as_deref_mut().filter(|_| use_team) {
+        let mut all_cached = false;
+        if let Some((cp, cf)) = cached {
+            all_cached = true;
+            for i in 0..n {
+                if conserved_bits_eq(cf[i], states[i]) {
+                    primitive[i] = cp[i];
+                } else {
+                    all_cached = false;
+                }
+            }
+        }
+        if !all_cached {
             poll(cancelled)?;
-            balance.cells[i].1
-        } else {
-            gas.decode(q, Some(primitive[i].temperature), cancelled)?
-        };
+            let cf_slice = cached.map(|(_, cf)| cf);
+            team.decode_cells(states, primitive, cf_slice)?;
+            poll(cancelled)?;
+        }
+    } else {
+        for (i, &q) in states.iter().enumerate() {
+            if let Some(balance) = hydrostatic.filter(|b| b.cells[i].0 == q) {
+                poll(cancelled)?;
+                primitive[i] = balance.cells[i].1;
+            } else if let Some((cp, cf)) = cached.filter(|(_, cf)| conserved_bits_eq(cf[i], q)) {
+                poll(cancelled)?;
+                primitive[i] = cp[i];
+            } else {
+                primitive[i] = gas.decode(q, Some(primitive[i].temperature), cancelled)?;
+            }
+        }
     }
     let values = |p: Primitive| [p.density, p.velocity, p.pressure];
     let deviations = |i: usize| {
@@ -1000,136 +1305,154 @@ fn operator_stepped(
             p[2] + sign * slopes[i][2],
         )
     };
-    let mut fallbacks = 0;
-    for face in 0..=n {
+    let fallbacks = if let Some(team) = team.filter(|_| use_team) {
         poll(cancelled)?;
-        if face == 0 || face == n {
-            if let Some(flux) = endpoint_overrides[usize::from(face == n)] {
-                fallbacks += usize::from(flux.used_hll_fallback);
-                faces[face] = flux;
-                continue;
-            }
-            if let Boundaries::Ends { left, right } = boundaries {
-                if let Boundary::PressureOutlet { pressure_pa } =
-                    if face == 0 { left } else { right }
-                {
-                    let inner = if face == 0 {
-                        reconstruct(0, -0.5)?
-                    } else {
-                        reconstruct(n - 1, 0.5)?
-                    };
-                    let (state, signal) = gas.pressure_outlet_state(
-                        inner.1,
-                        if face == 0 { -1.0 } else { 1.0 },
-                        pressure_pa,
-                        cancelled,
-                    )?;
-                    faces[face] = gas.face_flux(state, signal)?;
+        let f = team.solve_faces(
+            states,
+            primitive,
+            slopes,
+            boundaries,
+            endpoint_overrides,
+            faces,
+            steps,
+        )?;
+        poll(cancelled)?;
+        f
+    } else {
+        let mut fallbacks = 0;
+        for face in 0..=n {
+            poll(cancelled)?;
+            if face == 0 || face == n {
+                if let Some(flux) = endpoint_overrides[usize::from(face == n)] {
+                    fallbacks += usize::from(flux.used_hll_fallback);
+                    faces[face] = flux;
                     continue;
                 }
-                if let Boundary::Reservoir(reservoir) = if face == 0 { left } else { right } {
-                    let inner = if face == 0 {
-                        reconstruct(0, -0.5)?
-                    } else {
-                        reconstruct(n - 1, 0.5)?
-                    };
-                    let exterior = gas.decode(reservoir, None, cancelled)?;
-                    faces[face] = gas.plenum_flux(
-                        inner.0,
-                        inner.1,
-                        reservoir,
-                        exterior,
-                        if face == 0 { -1.0 } else { 1.0 },
-                        cancelled,
-                    )?;
-                    continue;
-                }
-                if let Boundary::CharacteristicOutlet {
-                    pressure_pa,
-                    velocity_m_per_s,
-                } = if face == 0 { left } else { right }
-                {
-                    let inner = if face == 0 {
-                        reconstruct(0, -0.5)?
-                    } else {
-                        reconstruct(n - 1, 0.5)?
-                    };
-                    let (state, signal) = gas.characteristic_outlet_state(
-                        inner.1,
-                        if face == 0 { -1.0 } else { 1.0 },
+                if let Boundaries::Ends { left, right } = boundaries {
+                    if let Boundary::PressureOutlet { pressure_pa } =
+                        if face == 0 { left } else { right }
+                    {
+                        let inner = if face == 0 {
+                            reconstruct(0, -0.5)?
+                        } else {
+                            reconstruct(n - 1, 0.5)?
+                        };
+                        let (state, signal) = gas.pressure_outlet_state(
+                            inner.1,
+                            if face == 0 { -1.0 } else { 1.0 },
+                            pressure_pa,
+                            cancelled,
+                        )?;
+                        faces[face] = gas.face_flux(state, signal)?;
+                        continue;
+                    }
+                    if let Boundary::Reservoir(reservoir) = if face == 0 { left } else { right } {
+                        let inner = if face == 0 {
+                            reconstruct(0, -0.5)?
+                        } else {
+                            reconstruct(n - 1, 0.5)?
+                        };
+                        let exterior = gas.decode(reservoir, None, cancelled)?;
+                        faces[face] = gas.plenum_flux(
+                            inner.0,
+                            inner.1,
+                            reservoir,
+                            exterior,
+                            if face == 0 { -1.0 } else { 1.0 },
+                            cancelled,
+                        )?;
+                        continue;
+                    }
+                    if let Boundary::CharacteristicOutlet {
                         pressure_pa,
                         velocity_m_per_s,
-                        cancelled,
-                    )?;
-                    faces[face] = gas.face_flux(state, signal)?;
+                    } = if face == 0 { left } else { right }
+                    {
+                        let inner = if face == 0 {
+                            reconstruct(0, -0.5)?
+                        } else {
+                            reconstruct(n - 1, 0.5)?
+                        };
+                        let (state, signal) = gas.characteristic_outlet_state(
+                            inner.1,
+                            if face == 0 { -1.0 } else { 1.0 },
+                            pressure_pa,
+                            velocity_m_per_s,
+                            cancelled,
+                        )?;
+                        faces[face] = gas.face_flux(state, signal)?;
+                        continue;
+                    }
+                }
+            }
+            if face == n && boundaries == Boundaries::Periodic {
+                faces[n] = faces[0];
+                continue;
+            }
+            let (left, right, wall) = if face == 0 || face == n {
+                match boundaries {
+                    Boundaries::Periodic => {
+                        (reconstruct(n - 1, 0.5)?, reconstruct(0, -0.5)?, false)
+                    }
+                    Boundaries::Ends { left, right } => {
+                        let inner = if face == 0 {
+                            reconstruct(0, -0.5)?
+                        } else {
+                            reconstruct(n - 1, 0.5)?
+                        };
+                        let boundary = if face == 0 { left } else { right };
+                        let mut ghost = inner;
+                        if boundary == Boundary::Reflecting {
+                            ghost.0.momentum = -ghost.0.momentum;
+                            ghost.1.velocity = -ghost.1.velocity;
+                        }
+                        if face == 0 {
+                            (ghost, inner, boundary == Boundary::Reflecting)
+                        } else {
+                            (inner, ghost, boundary == Boundary::Reflecting)
+                        }
+                    }
+                }
+            } else {
+                (reconstruct(face - 1, 0.5)?, reconstruct(face, -0.5)?, false)
+            };
+            if !steps.is_empty() {
+                if face_velocity.is_some() {
+                    return Err(Error::Invalid("moving faces on a stepped mesh"));
+                }
+                if let Some(flux) = steps.solve(
+                    gas,
+                    face,
+                    left.1,
+                    right.1,
+                    mesh.face_areas()[face],
+                    cancelled,
+                )? {
+                    faces[face] = flux;
                     continue;
                 }
             }
-        }
-        if face == n && boundaries == Boundaries::Periodic {
-            faces[n] = faces[0];
-            continue;
-        }
-        let (left, right, wall) = if face == 0 || face == n {
-            match boundaries {
-                Boundaries::Periodic => (reconstruct(n - 1, 0.5)?, reconstruct(0, -0.5)?, false),
-                Boundaries::Ends { left, right } => {
-                    let inner = if face == 0 {
-                        reconstruct(0, -0.5)?
-                    } else {
-                        reconstruct(n - 1, 0.5)?
-                    };
-                    let boundary = if face == 0 { left } else { right };
-                    let mut ghost = inner;
-                    if boundary == Boundary::Reflecting {
-                        ghost.0.momentum = -ghost.0.momentum;
-                        ghost.1.velocity = -ghost.1.velocity;
-                    }
-                    if face == 0 {
-                        (ghost, inner, boundary == Boundary::Reflecting)
-                    } else {
-                        (inner, ghost, boundary == Boundary::Reflecting)
-                    }
+            let flux = if wall {
+                let (inside, normal) = if face == 0 {
+                    (right, -1.0)
+                } else {
+                    (left, 1.0)
+                };
+                if let Some(velocity) = face_velocity {
+                    gas.moving_wall_flux(inside.0, inside.1, normal, velocity[face], cancelled)?
+                } else {
+                    gas.wall_flux(inside.0, inside.1, normal, cancelled)?
                 }
-            }
-        } else {
-            (reconstruct(face - 1, 0.5)?, reconstruct(face, -0.5)?, false)
-        };
-        if !steps.is_empty() {
-            if face_velocity.is_some() {
-                return Err(Error::Invalid("moving faces on a stepped mesh"));
-            }
-            if let Some(flux) = steps.solve(
-                gas,
-                face,
-                left.1,
-                right.1,
-                mesh.face_areas()[face],
-                cancelled,
-            )? {
-                faces[face] = flux;
-                continue;
-            }
-        }
-        let flux = if wall {
-            let (inside, normal) = if face == 0 {
-                (right, -1.0)
+            } else if let Some(velocity) = face_velocity {
+                gas.moving_interface(left.0, left.1, right.0, right.1, velocity[face], cancelled)?
             } else {
-                (left, 1.0)
+                gas.interface(left.0, left.1, right.0, right.1, cancelled)?
             };
-            if let Some(velocity) = face_velocity {
-                gas.moving_wall_flux(inside.0, inside.1, normal, velocity[face], cancelled)?
-            } else {
-                gas.wall_flux(inside.0, inside.1, normal, cancelled)?
-            }
-        } else if let Some(velocity) = face_velocity {
-            gas.moving_interface(left.0, left.1, right.0, right.1, velocity[face], cancelled)?
-        } else {
-            gas.interface(left.0, left.1, right.0, right.1, cancelled)?
-        };
-        fallbacks += usize::from(flux.used_hll_fallback);
-        faces[face] = flux;
-    }
+            fallbacks += usize::from(flux.used_hll_fallback);
+            faces[face] = flux;
+        }
+        fallbacks
+    };
     let mut signal_rate = 0.0_f64;
     let mut area_force = 0.0;
     let mut compensation = 0.0;

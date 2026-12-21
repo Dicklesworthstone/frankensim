@@ -986,7 +986,7 @@ pub fn resolve_conduction_interface_pairs(
             let Some((from_slot, to_slot, from_source, to_source)) = orientation else {
                 continue;
             };
-            let interface_rows: Vec<&IndexedConductionSourceFace> = index
+            let mut interface_rows: Vec<&IndexedConductionSourceFace> = index
                 .get(interface)
                 .map(|rows| {
                     rows.iter()
@@ -994,6 +994,35 @@ pub fn resolve_conduction_interface_pairs(
                         .collect()
                 })
                 .unwrap_or_default();
+            if interface_rows.is_empty()
+                && let Some(rows) = index.get(interface)
+            {
+                let patch = match coplanar_patch_sources(rows, candidate_coords, None, interface) {
+                    Ok(v) => v,
+                    Err(violation) => {
+                        result.violations.push(violation);
+                        return result;
+                    }
+                };
+                // Keep one canonical largest-overlap face per distinct source identity so a
+                // subdivided coplanar CAD interface is neither missed nor treated as duplicate.
+                let mut by_identity: BTreeMap<(&str, &str), (&IndexedConductionSourceFace, f64)> =
+                    BTreeMap::new();
+                for (row, area) in patch {
+                    let key = (
+                        row.source.artifact.as_str(),
+                        row.source.source_identity.as_str(),
+                    );
+                    let replace = by_identity.get(&key).is_none_or(|(prev, prev_area)| {
+                        area > *prev_area
+                            || (area == *prev_area && row.source.face < prev.source.face)
+                    });
+                    if replace {
+                        by_identity.insert(key, (row, area));
+                    }
+                }
+                interface_rows = by_identity.into_values().map(|(row, _)| row).collect();
+            }
             if interface_rows.is_empty() {
                 result.violations.push(violation(
                     "project-conduction-interface-selector-miss",
@@ -1772,6 +1801,50 @@ mod containment_tests {
             "finite coordinates outside fs-ivl's preliminary arithmetic domain must refuse"
         );
     }
+
+    #[test]
+    fn coplanar_patch_admits_flipped_diagonal_and_refuses_overhang_or_off_plane() {
+        use super::{
+            ConductionSourceFace, EntityId, EntityKind, IndexedConductionSourceFace,
+            coplanar_patch_sources,
+        };
+        let make_row = |face: u32, coordinates: [[f64; 3]; 3]| IndexedConductionSourceFace {
+            source: ConductionSourceFace {
+                artifact: "substrate-body".into(),
+                source_identity: "src-1".into(),
+                face,
+            },
+            entity_id: EntityId::new(EntityKind::Region, "substrate"),
+            outward: [0.0, 0.0, 1.0],
+            coordinates,
+        };
+        // Unit square on z = 0.0032 triangulated along (0,0)-(1,1).
+        let rows = vec![
+            make_row(0, [[0.0, 0.0, 0.0032], [1.0, 0.0, 0.0032], [1.0, 1.0, 0.0032]]),
+            make_row(1, [[0.0, 0.0, 0.0032], [1.0, 1.0, 0.0032], [0.0, 1.0, 0.0032]]),
+        ];
+        // Flipped diagonal triangle (1,0)-(0,1)-(0,0) spans BOTH source triangles on z = 0.0032.
+        let flipped = [[0.0, 0.0, 0.0032], [1.0, 0.0, 0.0032], [0.0, 1.0, 0.0032]];
+        let res = coplanar_patch_sources(&rows, flipped, Some([0.0, 0.0, 1.0]), "substrate")
+            .expect("flipped coplanar diagonal succeeds");
+        assert_eq!(res.len(), 2, "must match both halves of the subdivided quad");
+
+        // Off-plane by 1 ULP must be rejected fail-closed.
+        let off_plane = [
+            [0.0, 0.0, 0.0032],
+            [1.0, 0.0, 0.0032],
+            [0.0, 1.0, 0.0032_f64.next_up()],
+        ];
+        let res_off = coplanar_patch_sources(&rows, off_plane, Some([0.0, 0.0, 1.0]), "substrate")
+            .expect("off-plane does not error");
+        assert!(res_off.is_empty(), "off-plane triangle must never match");
+
+        // Overhanging outside the patch must be rejected.
+        let overhang = [[0.0, 0.0, 0.0032], [1.5, 0.0, 0.0032], [0.0, 1.0, 0.0032]];
+        let res_over = coplanar_patch_sources(&rows, overhang, Some([0.0, 0.0, 1.0]), "substrate")
+            .expect("overhang does not error");
+        assert!(res_over.is_empty(), "overhanging triangle must never match");
+    }
 }
 
 fn unique_oriented_source(
@@ -1790,7 +1863,33 @@ fn unique_oriented_source(
         })
         .collect::<Vec<_>>();
     match matching.as_slice() {
-        [] => Ok(None),
+        [] => {
+            let patch = coplanar_patch_sources(rows, candidate, Some(outward_normal), entity)?;
+            if patch.is_empty() {
+                return Ok(None);
+            }
+            let first_id = patch[0].0.source.source_identity.as_str();
+            if patch
+                .iter()
+                .any(|(row, _)| row.source.source_identity.as_str() != first_id)
+            {
+                return Err(violation(
+                    "project-conduction-interface-source-ambiguous",
+                    format!(
+                        "entity `{entity}` spans multiple imported artifacts on one exact conduction boundary slot"
+                    ),
+                    "remove duplicate or overlapping source faces so one retained oriented trace covers the slot",
+                ));
+            }
+            let best = patch
+                .into_iter()
+                .max_by(|(ra, aa), (rb, ab)| {
+                    aa.total_cmp(ab)
+                        .then_with(|| rb.source.face.cmp(&ra.source.face))
+                })
+                .map(|(row, _)| row.source.clone());
+            Ok(best)
+        }
         [row] => Ok(Some(row.source.clone())),
         many => Err(violation(
             "project-conduction-interface-source-ambiguous",
@@ -1801,6 +1900,159 @@ fn unique_oriented_source(
             "remove duplicate or overlapping source faces so one retained oriented trace covers the slot",
         )),
     }
+}
+
+/// Exact-plane coplanar patch fallback when a recovered boundary triangle flips a
+/// diagonal or spans an interior edge of a subdivided planar CAD face (for example
+/// a tiled rectangular contact patch). Every vertex must satisfy exact
+/// `fs_ivl::orient3d == Sign::Zero` against every contributing source face and
+/// clipped 2D overlap areas must sum to `Area(candidate)` with no double coverage.
+fn coplanar_patch_sources<'a>(
+    rows: &'a [IndexedConductionSourceFace],
+    candidate: [[f64; 3]; 3],
+    outward_normal: Option<[f64; 3]>,
+    entity: &str,
+) -> Result<Vec<(&'a IndexedConductionSourceFace, f64)>, Violation> {
+    let cand_normal = cross3(
+        subtract(candidate[1], candidate[0]),
+        subtract(candidate[2], candidate[0]),
+    );
+    let n2 = dot3(cand_normal, cand_normal);
+    if !(n2.is_finite() && n2 > 0.0) {
+        return Ok(Vec::new());
+    }
+    let coplanar: Vec<&IndexedConductionSourceFace> = rows
+        .iter()
+        .filter(|row| {
+            if let Some(out) = outward_normal
+                && dot3(row.outward, out) <= 0.0
+            {
+                return false;
+            }
+            candidate.iter().all(|pt| {
+                orient3d_preflight(row.coordinates[0], row.coordinates[1], row.coordinates[2], *pt)
+                    && orient3d(row.coordinates[0], row.coordinates[1], row.coordinates[2], *pt)
+                        == Sign::Zero
+            })
+        })
+        .collect();
+    if coplanar.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Every vertex of the candidate triangle must lie inside at least one coplanar face.
+    if !candidate.iter().all(|pt| {
+        coplanar
+            .iter()
+            .any(|row| triangle_contains_point(row.coordinates, row.outward, *pt))
+    }) {
+        return Ok(Vec::new());
+    }
+    let dropped_axis = cand_normal
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map_or(0, |(axis, _)| axis);
+    let proj = |p: [f64; 3]| -> [f64; 2] {
+        match dropped_axis {
+            0 => [p[1], p[2]],
+            1 => [p[0], p[2]],
+            _ => [p[0], p[1]],
+        }
+    };
+    let mut cand_2d = [proj(candidate[0]), proj(candidate[1]), proj(candidate[2])];
+    if signed_area_2d(&cand_2d) < 0.0 {
+        cand_2d.swap(1, 2);
+    }
+    let cand_area = signed_area_2d(&cand_2d);
+    if !(cand_area.is_finite() && cand_area > 0.0) {
+        return Ok(Vec::new());
+    }
+    let mut covered_area = 0.0_f64;
+    let mut contributors = Vec::new();
+    for row in coplanar {
+        let mut r2 = [
+            proj(row.coordinates[0]),
+            proj(row.coordinates[1]),
+            proj(row.coordinates[2]),
+        ];
+        if signed_area_2d(&r2) < 0.0 {
+            r2.swap(1, 2);
+        }
+        let clipped = clip_polygon_by_ccw_triangle(&cand_2d, &r2);
+        let overlap = signed_area_2d(&clipped).abs();
+        if overlap > 1.0e-15 * cand_area {
+            covered_area += overlap;
+            contributors.push((row, overlap));
+        }
+    }
+    if covered_area > cand_area * (1.0 + 1.0e-9) {
+        return Err(violation(
+            "project-conduction-interface-source-ambiguous",
+            format!(
+                "entity `{entity}` has overlapping coplanar imported faces covering {:.6}x of one conduction boundary slot",
+                covered_area / cand_area
+            ),
+            "remove duplicate or overlapping source faces so one retained oriented trace covers the slot",
+        ));
+    }
+    if (covered_area - cand_area).abs() <= 1.0e-9 * cand_area {
+        Ok(contributors)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+fn signed_area_2d(poly: &[[f64; 2]]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut acc = 0.0_f64;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        acc += a[0] * b[1] - b[0] * a[1];
+    }
+    0.5 * acc
+}
+
+fn clip_polygon_by_ccw_triangle(subject: &[[f64; 2]], clip_tri: &[[f64; 2]; 3]) -> Vec<[f64; 2]> {
+    let mut poly = subject.to_vec();
+    for edge in 0..3 {
+        let e0 = clip_tri[edge];
+        let e1 = clip_tri[(edge + 1) % 3];
+        let edge_vec = [e1[0] - e0[0], e1[1] - e0[1]];
+        let side = |p: [f64; 2]| -> f64 {
+            edge_vec[0] * (p[1] - e0[1]) - edge_vec[1] * (p[0] - e0[0])
+        };
+        let mut next = Vec::with_capacity(poly.len() + 1);
+        if poly.is_empty() {
+            break;
+        }
+        let mut prev = *poly.last().unwrap();
+        let mut prev_s = side(prev);
+        for &curr in &poly {
+            let curr_s = side(curr);
+            let curr_in = curr_s >= 0.0;
+            let prev_in = prev_s >= 0.0;
+            if curr_in != prev_in {
+                let denom = prev_s - curr_s;
+                if denom.abs() > 0.0 {
+                    let t = (prev_s / denom).clamp(0.0, 1.0);
+                    next.push([
+                        prev[0] + t * (curr[0] - prev[0]),
+                        prev[1] + t * (curr[1] - prev[1]),
+                    ]);
+                }
+            }
+            if curr_in {
+                next.push(curr);
+            }
+            prev = curr;
+            prev_s = curr_s;
+        }
+        poly = next;
+    }
+    poly
 }
 
 fn unique_containing_region_token(

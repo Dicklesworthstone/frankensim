@@ -44,9 +44,7 @@ use fs_gas::burner::{
     dry_air_mass_fractions,
 };
 use fs_math::det;
-use fs_multiphase::{
-    BoilingCurveV1, BoilingFluidKindV1, BoilingRegimeV1, LeidenfrostModeV1,
-};
+use fs_multiphase::{BoilingCurveV1, BoilingFluidKindV1, BoilingRegimeV1, LeidenfrostModeV1};
 use fs_porous::kinetics::MicrobialSafetyCard;
 use fs_porous::solver1d::{STANDARD_ATMOSPHERE_PA, saturation_vapor_pressure_water_pa};
 use fs_porous::{
@@ -56,7 +54,7 @@ use fs_porous::{
 use fs_ports::StableId;
 use fs_ports::component::{Class, Component, PortRole, PortSpec, Proposal, Receipt};
 use fs_qty::{Pressure, Temperature};
-use fs_system::{NodeId, RouteTemperature, SolveConfig, System, SystemBuilder, heat_sink};
+use fs_system::{NodeId, SolveConfig, System, SystemBuilder};
 
 use crate::matdb_packs::{CookwareMaterial, library};
 
@@ -138,6 +136,7 @@ impl Default for StoveConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CookwareError {
     Cancelled,
+    TemperatureOutOfRange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,14 +162,14 @@ impl CookwareThermalComponent {
         let g_through = (mat.k_through_w_m_k * area / (0.5 * mat.thickness_m)).clamp(15.0, 25_000.0);
         Self {
             ports: [
-                // signals: [q_source_bottom_w, q_sink_surface_w, t_ambient_k]
+                // Signals: [q_source_bottom_w, q_sink_surface_w, exposed_area_m2].
                 PortSpec::signal_in(
                     StableId::new("loads").expect("valid id"),
                     NonZeroUsize::new(3).expect("nz"),
                 ),
-                // heat port carrying pan radiative+convective rejection to ambient sink
+                // Prescribed room temperature in, signed net power into the pan out.
                 PortSpec::heat(
-                    StableId::new("ambient_out").expect("valid id"),
+                    StableId::new("net_heat").expect("valid id"),
                     PortRole::EffortIn,
                 )
                 .expect("heat port"),
@@ -212,44 +211,50 @@ impl Component for CookwareThermalComponent {
         if cx.checkpoint().is_err() {
             return Err(CookwareError::Cancelled);
         }
-        // inputs[0..3] = [q_bottom_in_w, q_surface_extract_w, t_amb_k], inputs[3] = T_sink from heat_route
         let q_bot_in = inputs[0];
         let q_surf_out = inputs[1];
-        let t_amb = inputs[2].clamp(250.0, 450.0);
-        let t_sink = inputs[3].clamp(250.0, 450.0);
+        let exposed_area = inputs[2].clamp(0.0, self.area_m2);
+        let t_amb = inputs[3];
 
-        // Linearized cookware radiative + natural convection ambient loss coefficient
-        let t_avg = 0.5 * (old.t_bottom_k + old.t_surface_k);
-        let h_rad = 4.0 * self.emissivity * STEFAN_BOLTZMANN_W_M2_K4 * t_avg * t_avg * t_avg;
-        let g_amb = (12.0 + h_rad) * (1.35 * self.area_m2);
-
-        // Exact implicit 2x2 backward-Euler solve conserving First Law identically:
-        //   (C_b/dt + G_th + 0.4 G_amb) T_b - G_th T_s = (C_b/dt) T_b0 + q_bot_in + 0.4 G_amb T_amb
-        //   -G_th T_b + (C_s/dt + G_th + 0.6 G_amb) T_s = (C_s/dt) T_s0 - q_surf_out + 0.6 G_amb T_amb
-        let g_amb_b = 0.4 * g_amb;
-        let g_amb_s = 0.6 * g_amb;
+        // Factor the net gray-body flux σ ε (T⁴ - Ta⁴) at each face. Lag only
+        // the secant conductance in the backward-Euler solve. The local slope
+        // 4 σ ε T³ overstates exchange across a large pan-to-room temperature gap.
+        let h_amb = |t: f64| {
+            12.0 + self.emissivity
+                * STEFAN_BOLTZMANN_W_M2_K4
+                * (t + t_amb)
+                * (t * t + t_amb * t_amb)
+        };
+        // Retain the rig's effective area and bottom/top split. The upper
+        // face exchanges with air only where neither steak nor liquid covers it.
+        let g_amb_b = 0.4 * 1.35 * self.area_m2 * h_amb(old.t_bottom_k);
+        let g_amb_s = 0.6 * 1.35 * exposed_area * h_amb(old.t_surface_k);
         let a11 = self.c_bottom_j_k / dt_s + self.g_through_w_k + g_amb_b;
         let a22 = self.c_surface_j_k / dt_s + self.g_through_w_k + g_amb_s;
         let a12 = -self.g_through_w_k;
         let rhs1 = (self.c_bottom_j_k / dt_s) * old.t_bottom_k + q_bot_in + g_amb_b * t_amb;
         let rhs2 = (self.c_surface_j_k / dt_s) * old.t_surface_k - q_surf_out + g_amb_s * t_amb;
         let det_m = a11 * a22 - a12 * a12;
-        let t_b = ((rhs1 * a22 - a12 * rhs2) / det_m).clamp(250.0, 1200.0);
-        let t_s = ((a11 * rhs2 - a12 * rhs1) / det_m).clamp(250.0, 1200.0);
+        let t_b = (rhs1 * a22 - a12 * rhs2) / det_m;
+        let t_s = (a11 * rhs2 - a12 * rhs1) / det_m;
+        if !(250.0..=1200.0).contains(&t_b) || !(250.0..=1200.0).contains(&t_s) {
+            return Err(CookwareError::TemperatureOutOfRange);
+        }
 
-        let q_amb_loss = g_amb_b * (t_b - t_amb) + g_amb_s * (t_s - t_amb);
+        let loss_b = g_amb_b * (t_b - t_amb);
+        let loss_s = g_amb_s * (t_s - t_amb);
+        let q_amb_loss = loss_b + loss_s;
         // Exact stored energy change dE = (q_bot_in - q_surf_out - q_amb_loss) * dt
         let de_j = self.c_bottom_j_k * (t_b - old.t_bottom_k)
             + self.c_surface_j_k * (t_s - old.t_surface_k);
-        // Report net heat flow on the EffortIn heat port (positive = entering component).
-        // Net heat supplied across boundary = de_j / dt_s so System::ledger() closes to machine epsilon!
-        let q_port_in = de_j / dt_s;
-        outputs[0] = q_port_in;
+        // Compute net external flow independently of stored energy so that
+        // the system ledger can detect a missing or duplicated heat exchange.
+        outputs[0] = q_bot_in - q_surf_out - q_amb_loss;
 
         // Exact Second-Law internal thermal conduction + external dissipation entropy generation >= 0
         let q_cond = self.g_through_w_k * (t_b - t_s);
         let s_gen_cond = q_cond * (1.0 / t_s - 1.0 / t_b);
-        let s_gen_amb = q_amb_loss * (1.0 / t_sink - 1.0 / t_avg.max(250.0));
+        let s_gen_amb = loss_b * (1.0 / t_amb - 1.0 / t_b) + loss_s * (1.0 / t_amb - 1.0 / t_s);
         let s_gen = (dt_s * (s_gen_cond.max(0.0) + s_gen_amb.max(0.0))).max(0.0);
 
         *new = CookwareState {
@@ -276,6 +281,7 @@ struct StoveBoundaryLoads {
     q_bottom_in_w: f64,
     q_surface_extract_w: f64,
     t_ambient_k: f64,
+    exposed_area_m2: f64,
 }
 
 /// Complete live telemetry snapshot for Lab 1.
@@ -480,6 +486,7 @@ impl StoveRig {
             q_bottom_in_w: 0.0,
             q_surface_extract_w: 0.0,
             t_ambient_k: t_amb_k,
+            exposed_area_m2: mat.base_area_m2(),
         }));
         let comp = CookwareThermalComponent::new(mat);
         let init_state = CookwareState {
@@ -490,7 +497,7 @@ impl StoveRig {
         let mut b = SystemBuilder::new();
         let node = b.add("cookware_pan", comp, init_state).expect("add cookware_pan");
         let p_loads = b.port(node, "loads").expect("loads port");
-        let p_amb = b.port(node, "ambient_out").expect("ambient_out port");
+        let p_heat = b.port(node, "net_heat").expect("net_heat port");
         {
             let l = Rc::clone(&loads);
             b.boundary(
@@ -499,18 +506,17 @@ impl StoveRig {
                     let s = *l.borrow();
                     vals[0] = s.q_bottom_in_w;
                     vals[1] = s.q_surface_extract_w;
-                    vals[2] = s.t_ambient_k;
+                    vals[2] = s.exposed_area_m2;
                 }),
             )
             .expect("bind pan loads");
         }
-        b.heat_route(
-            p_amb,
-            &[],
-            Some(heat_sink("kitchen_ambient_air", t_amb_k).expect("sink")),
-            RouteTemperature::Fixed(t_amb_k),
+        let room = Rc::clone(&loads);
+        b.boundary(
+            p_heat,
+            Box::new(move |_t0, _dt, vals| vals[0] = room.borrow().t_ambient_k),
         )
-        .expect("route pan ambient heat");
+        .expect("bind room temperature");
         let mut sys = b.seal().expect("seal pan System");
         sys.set_config(SolveConfig {
             relative_tolerance: 1.0e-8,
@@ -654,13 +660,21 @@ impl StoveRig {
     /// Pour `ml` milliliters of 13% ABV table wine into the sizzling skillet to trigger
     /// real `fs-multiphase` Nukiyama/Schluender-Thome/Leidenfrost deglazing quench!
     pub fn trigger_deglaze(&mut self, ml: f64) {
-        let added_kg = (ml.clamp(5.0, 500.0)) * 0.99e-3;
-        self.deglaze_liquid_kg += added_kg;
+        if ml.is_finite() && ml > 0.0 {
+            self.deglaze_liquid_kg += ml.min(500.0) * 0.99e-3;
+            self.last.deglaze_liquid_g = self.deglaze_liquid_kg * 1_000.0;
+        }
     }
 
     /// Advance the entire coupled stovetop physics rig by `dt_s` seconds.
+    ///
+    /// # Errors
+    /// A refused step publishes no new state or heat, mass, or time increments.
     #[allow(clippy::too_many_lines)]
-    pub fn step(&mut self, dt_s: f64, cx: &Cx<'_>) {
+    pub fn step(&mut self, dt_s: f64, cx: &Cx<'_>) -> Result<(), &'static str> {
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err("dt_s must be finite and positive");
+        }
         let dt = dt_s.clamp(0.02, 2.5);
         let lib = library();
         let pan_mat = lib.cookware(&self.config.pan_id);
@@ -677,15 +691,17 @@ impl StoveRig {
         let t_pan_surf_k = pan_st_now.t_surface_k;
 
         // 1. REAL Heat Source Execution (`fs-em` Induction vs `fs-gas` GRI-Mech 3.0 Burner vs Electric Radiant)
-        let mut q_source_pan_w = 0.0_f64;
-        let mut q_source_conv_plume_w = 0.0_f64;
-        let mut q_source_rad_room_w = 0.0_f64;
+        let q_source_pan_w;
+        let q_source_conv_plume_w;
+        let q_source_rad_room_w;
+        let mut next_induction = None;
+        let mut next_burner = None;
         let mut ind_status = InductionDiagnosticStatus::Nominal;
         let mut gas_t_ad_k = t_amb_k;
         let mut gas_eff = 0.0_f64;
         let mut gas_phi = 0.0_f64;
         let mut gas_co_ppm = 0.0_f64;
-        let mut burner_visual_t_k = t_amb_k;
+        let burner_visual_t_k;
 
         match self.config.source {
             StoveHeatSource::Induction => {
@@ -704,23 +720,21 @@ impl StoveRig {
                 ];
                 let mut next = self.induction_state.clone();
                 let mut out = [0.0_f64; 7];
-                if self
-                    .induction_comp
-                    .propose(&self.induction_state, dt, &inputs, &mut next, &mut out, cx)
-                    .is_ok()
-                {
-                    ind_status = next.status;
-                    q_source_pan_w = next.last_pan_power_w.max(0.0);
-                    q_source_conv_plume_w =
-                        next.last_ambient_loss_w.max(0.0) + 0.18 * q_source_pan_w;
-                    self.induction_state = next;
-                    q_source_rad_room_w = 0.08 * q_source_pan_w;
-                    burner_visual_t_k = if ind_status.is_cutout() {
-                        t_amb_k
-                    } else {
-                        520.0 + 380.0 * (q_source_pan_w / 3_500.0)
-                    };
-                }
+                let Ok(Proposal::Step(_)) = self.induction_comp.propose(
+                    &self.induction_state, dt, &inputs, &mut next, &mut out, cx,
+                ) else {
+                    return Err("induction source refused the stove step");
+                };
+                ind_status = next.status;
+                q_source_pan_w = next.last_pan_power_w.max(0.0);
+                q_source_conv_plume_w = next.last_ambient_loss_w.max(0.0) + 0.18 * q_source_pan_w;
+                next_induction = Some(next);
+                q_source_rad_room_w = 0.08 * q_source_pan_w;
+                burner_visual_t_k = if ind_status.is_cutout() {
+                    t_amb_k
+                } else {
+                    520.0 + 380.0 * (q_source_pan_w / 3_500.0)
+                };
             }
             StoveHeatSource::Gas => {
                 let fuel = BurnerFuel::Methane;
@@ -746,29 +760,31 @@ impl StoveRig {
                     );
                     let mut next = self.burner_state.clone();
                     let mut out = vec![0.0_f64; self.burner_comp.layout().output_len()];
-                    if self
-                        .burner_comp
-                        .propose(&self.burner_state, dt, &inputs, &mut next, &mut out, cx)
-                        .is_ok()
-                    {
-                        self.burner_state = next;
-                        q_source_pan_w = self.burner_state.pan_heat_w.max(0.0);
-                        gas_t_ad_k = self.burner_state.adiabatic_flame_temp_k;
-                        gas_eff = self.burner_state.pan_efficiency;
-                        gas_phi = self.burner_state.equivalence_ratio;
+                    if let Ok(Proposal::Step(_)) = self.burner_comp.propose(
+                        &self.burner_state, dt, &inputs, &mut next, &mut out, cx,
+                    ) {
+                        q_source_pan_w = next.pan_heat_w.max(0.0);
+                        gas_t_ad_k = next.adiabatic_flame_temp_k;
+                        gas_eff = next.pan_efficiency;
+                        gas_phi = next.equivalence_ratio;
                         let total_fired_w = 10_000.0 * power_u * det::sqrt(p_atm / STANDARD_ATMOSPHERE_PA);
                         let exhaust_w = (total_fired_w - q_source_pan_w).max(0.0);
                         q_source_conv_plume_w = 0.78 * exhaust_w;
                         q_source_rad_room_w = 0.22 * exhaust_w;
                         // Exhaust CO ppm proxy from species production rate
-                        let m_co = self.burner_state.species_production_kg_s[SLOT_CO].max(0.0);
+                        let m_co = next.species_production_kg_s[SLOT_CO].max(0.0);
                         gas_co_ppm = (m_co * 1.0e6 / (0.002 + 0.012 * power_u)).clamp(0.0, 2500.0);
-                        burner_visual_t_k = if self.burner_state.flame_lit {
+                        burner_visual_t_k = if next.flame_lit {
                             gas_t_ad_k.clamp(1100.0, 2250.0)
                         } else {
                             t_amb_k
                         };
+                        next_burner = Some(next);
+                    } else {
+                        return Err("burner refused the stove step");
                     }
+                } else {
+                    return Err("burner inlet enthalpy unavailable");
                 }
             }
             StoveHeatSource::Electric => {
@@ -780,7 +796,6 @@ impl StoveRig {
                 burner_visual_t_k = 300.0 + 780.0 * det::pow(power_u, 0.75);
             }
         }
-        self.energy_input_j += q_source_pan_w * dt;
 
         // 2. REAL fs-multiphase 5-Regime Nukiyama Wine-Deglaze Boiling Curve (13% ABV NRTL!)
         let bnd = self.wine_boiling.regime_boundaries();
@@ -794,10 +809,16 @@ impl StoveRig {
             .evaluate(Temperature::new(t_mid_nucleate_k))
             .map_or(1.0, |ev| ev.mixture_suppression_factor);
         let mut q_deglaze_w = 0.0_f64;
+        // The ALE slab changes thickness at fixed footprint. Count its
+        // contact patch once, leaving the rest for wine or ambient exchange.
+        let contact_area = self.steak_solver.geometry().face_area_m2(0.0);
+        let free_area = (pan_mat.base_area_m2() - contact_area).max(0.0);
+        let mut wetted_area = 0.0;
 
-        if self.deglaze_liquid_kg > 1.0e-5 {
+        let mut m_evap = 0.0;
+        let mut next_fond = self.fond_dissolved;
+        if self.deglaze_liquid_kg > 0.0 && free_area > 0.0 {
             if let Ok(ev) = self.wine_boiling.evaluate(Temperature::new(t_pan_surf_k)) {
-                boil_flux_w_m2 = ev.heat_flux_w_m2;
                 if matches!(ev.regime, BoilingRegimeV1::NucleateBoiling) {
                     wine_supp = ev.mixture_suppression_factor;
                 }
@@ -808,16 +829,22 @@ impl StoveRig {
                     BoilingRegimeV1::FilmBoiling => 4,
                     BoilingRegimeV1::BelowSaturation => 0,
                 };
-                // Wetted pool area shrinks smoothly as wine evaporates down to a glaze
-                let wetted_area = (pan_mat.base_area_m2() * 0.78)
-                    * (self.deglaze_liquid_kg / 0.060).clamp(0.08, 1.0);
-                let h_fg = self.wine_boiling.fluid_properties().latent_heat_j_kg;
+                // Use the same thin-film dryout law and thickness as the
+                // multiphase vessel, scaled to the actual free area.
+                let fluid = self.wine_boiling.fluid_properties();
+                let film =
+                    fs_multiphase::MultiphaseVesselConfig::saucepan_default().dryout_delta_min_m;
+                let film_mass = fluid.liquid_density_kg_m3 * free_area * film;
+                wetted_area = free_area * det::tanh(self.deglaze_liquid_kg / film_mass.max(1.0e-9));
+                let h_fg = fluid.latent_heat_j_kg;
                 // Apply the rig's power limit to the mass as well as the heat.
                 let max_evap_kg = self.deglaze_liquid_kg.min(18_000.0 * dt / h_fg);
-                let m_evap = (ev.vaporization_mass_flux_kg_m2_s * wetted_area * dt).min(max_evap_kg);
-                self.deglaze_liquid_kg = (self.deglaze_liquid_kg - m_evap).max(0.0);
-                self.vapor_released_kg += m_evap;
+                m_evap =
+                    (ev.vaporization_mass_flux_kg_m2_s * wetted_area * dt).min(max_evap_kg);
                 q_deglaze_w = m_evap * h_fg / dt;
+                if wetted_area > 0.0 {
+                    boil_flux_w_m2 = q_deglaze_w / wetted_area;
+                }
                 // Fond dissolution accelerates during vigorous nucleate/transition boiling
                 let dissol_rate = match ev.regime {
                     BoilingRegimeV1::NucleateBoiling => 0.18,
@@ -825,13 +852,15 @@ impl StoveRig {
                     BoilingRegimeV1::FilmBoiling => 0.04,
                     _ => 0.06,
                 };
-                self.fond_dissolved = (self.fond_dissolved + dissol_rate * dt).clamp(0.0, 1.0);
+                next_fond = (self.fond_dissolved + dissol_rate * dt).clamp(0.0, 1.0);
+            } else {
+                return Err("boiling curve refused the stove step");
             }
         }
 
         // 3. REAL 10-Cell 1D ALE Deformable Lean-Beef Steak (`fs-porous`)
         // Inner face (cell 0) contacts the oiled hot pan surface; outer face (cell 9) sees kitchen air!
-        let h_contact = if self.deglaze_liquid_kg > 0.005 {
+        let h_contact = if self.deglaze_liquid_kg - m_evap > 0.005 {
             pan_mat.contact_conductance_oiled_w_m2_k * 1.15
         } else {
             pan_mat.contact_conductance_oiled_w_m2_k
@@ -860,22 +889,12 @@ impl StoveRig {
                 q_rad_w_m2: 0.0,
             },
         };
-        let (q_into_steak_w, mass_def, enth_def) = match self
+        let (next_steak, rec) = self
             .steak_solver
             .advance_step(&self.steak_state, dt, bc_steak, None, cx)
-        {
-            Ok((next, rec)) => {
-                self.steak_state = next;
-                // The pan exchanges signed heat at the contact face. Both faces'
-                // JANAF stream enthalpies travel with mass, never through the pan.
-                (
-                    rec.inner_heat_in_j / dt,
-                    rec.mass_conservation_defect,
-                    rec.enthalpy_conservation_defect,
-                )
-            }
-            Err(_) => (0.0, 0.0, 0.0),
-        };
+            .map_err(|_| "steak solver refused the stove step")?;
+        // Only signed contact heat crosses the pan. JANAF enthalpy travels with mass.
+        let q_into_steak_w = rec.inner_heat_in_j / dt;
 
         // 4. Advance REAL Convergence-Kernel `fs_system::System` for Cookware Pan + Ledger Audit!
         {
@@ -883,8 +902,23 @@ impl StoveRig {
             l.q_bottom_in_w = q_source_pan_w;
             l.q_surface_extract_w = q_into_steak_w + q_deglaze_w;
             l.t_ambient_k = t_amb_k;
+            l.exposed_area_m2 = free_area - wetted_area;
         }
-        let _ = self.pan_system.step(dt, cx);
+        // This single smooth component has no events or step shortening.
+        self.pan_system
+            .step(dt, cx)
+            .map_err(|_| "pan solver refused the stove step")?;
+        if let Some(next) = next_induction {
+            self.induction_state = next;
+        }
+        if let Some(next) = next_burner {
+            self.burner_state = next;
+        }
+        self.energy_input_j += q_source_pan_w * dt;
+        self.deglaze_liquid_kg -= m_evap;
+        self.vapor_released_kg += m_evap;
+        self.fond_dissolved = next_fond;
+        self.steak_state = next_steak;
         let pan_after: CookwareState = *self
             .pan_system
             .state::<CookwareState>(self.pan_node)
@@ -1016,13 +1050,14 @@ impl StoveRig {
         self.last.cook_globe_c = globe_c;
         self.last.ledger_energy_residual_j = ledger.energy_residual_j();
         self.last.ledger_entropy_gen_j_k = ledger.entropy_generated_j_per_k();
-        self.last.porous_mass_defect = mass_def;
-        self.last.porous_enthalpy_defect = enth_def;
+        self.last.porous_mass_defect = rec.mass_conservation_defect;
+        self.last.porous_enthalpy_defect = rec.enthalpy_conservation_defect;
         self.last.eproc_log_e = self.eproc.log_e_value();
         self.last.eproc_alarm = self.eproc.rejects_at(0.01);
         self.last.burner_glow_rgb = burner_rgb;
         self.last.pan_glow_rgb = pan_rgb;
         self.sync_slice_profiles();
+        Ok(())
     }
 
     fn sync_slice_profiles(&mut self) {
@@ -1052,7 +1087,7 @@ fn g1_pan_pays_for_contact_heat_and_realized_vapor() {
             }
             let before = *rig.pan_system.state::<CookwareState>(rig.pan_node).unwrap();
             let liquid = rig.deglaze_liquid_kg;
-            rig.step(dt, cx);
+            rig.step(dt, cx).unwrap();
             let after = *rig.pan_system.state::<CookwareState>(rig.pan_node).unwrap();
             let vapor = liquid - rig.deglaze_liquid_kg;
             assert_eq!(vapor > 0.0, pour);
@@ -1076,4 +1111,136 @@ fn g1_pan_pays_for_contact_heat_and_realized_vapor() {
             );
         }
     });
+}
+
+#[test]
+fn g0_small_pours_conserve_mass_and_a_refused_step_spends_nothing() {
+    let mut sim = crate::KitchenTwinSim::new();
+    for empty in [0.0, -1.0, f64::NAN] {
+        sim.trigger_deglaze(empty);
+        assert_eq!(sim.snapshot()[14], 0.0);
+    }
+    sim.trigger_deglaze(0.005);
+    let poured = 0.005 * 0.99;
+    assert!((sim.snapshot()[14] - poured).abs() < 1e-15);
+    // Keep the cooking face in range so boiling and steak both propose a
+    // transfer, then force rejection at the final (pan) solve.
+    let rig = &mut sim.stove;
+    let mat = library().cookware(&rig.config.pan_id);
+    let room = rig.config.ambient_c + 273.15;
+    rig.config.source = StoveHeatSource::Electric;
+    (rig.pan_system, rig.pan_node, rig.pan_loads) =
+        StoveRig::build_pan_system_at(mat, room, 2_000.0, 463.15);
+    let before = sim.snapshot();
+    assert_eq!(sim.step_frame(0.02), -1.0);
+    assert_eq!(sim.last_error(), "pan solver refused the stove step");
+    assert_eq!(sim.snapshot(), before);
+    assert_eq!(sim.stove.steak_state.time_s, 0.0);
+    assert_eq!(sim.stove.energy_input_j, 0.0);
+    assert_eq!(sim.stove.vapor_released_kg, 0.0);
+    assert_eq!(sim.stove.fond_dissolved, 0.0);
+
+    let rig = &mut sim.stove;
+    (rig.pan_system, rig.pan_node, rig.pan_loads) = StoveRig::build_pan_system(mat, room);
+    assert_eq!(sim.step_frame(0.5), 0.5);
+    assert!(sim.last_error().is_empty());
+    let s = sim.snapshot();
+    assert!(s[15] > 0.0 && (s[14] + s[15] - poured).abs() < 1e-15);
+}
+
+#[test]
+fn g1_sear_and_quench_close_against_slab_and_gray_body_fluxes() {
+    let mut rig = StoveRig::new(StoveConfig::default());
+    let mat = library().cookware(&rig.config.pan_id);
+    let ambient = rig.config.ambient_c + 273.15;
+    let base = mat.base_area_m2();
+    let steak = 0.220 / (1_055.0 * 0.025);
+    let fluid = *rig.wine_boiling.fluid_properties();
+    let latent = fluid.latent_heat_j_kg;
+    // Horizontal plate, JAEA-Data/Code 2008-014, eqs. 2.28–2.32. Reconstruct
+    // Nu from the dimensionless groups, independently of the curve evaluator.
+    // This checks the correlation at the card's fixed film properties, not
+    // their accuracy for subcooled wine or a measured kitchen transient.
+    let film_flux = |wall: f64| {
+        let sat = fluid.saturation_temperature_k;
+        let vapor = fluid.vapor_film_density_kg_m3;
+        let mu = fluid.vapor_film_viscosity_pa_s;
+        let k = fluid.vapor_film_conductivity_w_m_k;
+        let buoyancy = 9.806_65 * (fluid.liquid_density_kg_m3 - vapor);
+        let length = (fluid.surface_tension_n_m / buoyancy).sqrt();
+        let gr = buoyancy * vapor * length.powi(3) / mu.powi(2);
+        let pr = fluid.vapor_cp_j_kg_k * mu / k;
+        let sensible = fluid.vapor_cp_j_kg_k * (wall - sat);
+        let ja = sensible / (latent + 0.5 * sensible);
+        let nu = 0.425 * (gr * pr / ja).sqrt().sqrt();
+        let rad = mat.emissivity * STEFAN_BOLTZMANN_W_M2_K4 * (wall.powi(4) - sat.powi(4));
+        nu * k / length * (wall - sat) + 0.75 * rad
+    };
+    let mut contact_j = 0.0;
+    let mut ambient_j = 0.0;
+    crate::with_clock_free_cx(|cx| {
+        for step in 0..96 {
+            let wet = step >= 90;
+            let dt = if wet { 0.5 } else { 2.0 };
+            if step == 90 {
+                rig.trigger_deglaze(120.0);
+            }
+            let old = *rig.pan_system.state::<CookwareState>(rig.pan_node).unwrap();
+            let vapor = rig.vapor_released_kg;
+            rig.step(dt, cx).unwrap();
+            let new = *rig.pan_system.state::<CookwareState>(rig.pan_node).unwrap();
+            let delta_vapor = rig.vapor_released_kg - vapor;
+
+            // Evaluate the fourth-power law directly at each face, correcting
+            // for the implicit temperature drop across the lagged conductance.
+            let outward = |t: f64, end: f64| {
+                let rad = mat.emissivity * STEFAN_BOLTZMANN_W_M2_K4 * (t.powi(4) - ambient.powi(4));
+                (12.0 * (t - ambient) + rad) * (end - ambient) / (t - ambient)
+            };
+            let air = if wet { 0.0 } else { base - steak };
+            let loss = 1.35
+                * (0.4 * base * outward(old.t_bottom_k, new.t_bottom_k)
+                    + 0.6 * air * outward(old.t_surface_k, new.t_surface_k));
+            assert!((loss - new.q_loss_amb_w).abs() < 1e-8, "step {step}");
+            ambient_j += dt * loss;
+
+            let face = &rig.steak_state.cells[0];
+            let k = rig
+                .steak_solver
+                .cell_thermal_conductivity_w_m_k(face, face.temperature_k);
+            let h = mat.contact_conductance_oiled_w_m2_k * if wet { 1.15 } else { 1.0 };
+            let resistance = 1.0 / (h * steak) + face.volume_m3 / (2.0 * k * steak * steak);
+            let contact = (old.t_surface_k - face.temperature_k) / resistance;
+            contact_j += dt * contact;
+            let stored = mat.mass_kg
+                * mat.cp_j_kg_k
+                * (0.52 * (new.t_bottom_k - old.t_bottom_k)
+                    + 0.48 * (new.t_surface_k - old.t_surface_k));
+            let expected = dt * (rig.last.net_power_in_w - contact - loss) - delta_vapor * latent;
+            assert!(
+                (stored - expected).abs() < 1e-3,
+                "step {step}: {stored} vs {expected} J"
+            );
+            if wet {
+                // Full pool in the uncapped film regime. No overlap with the slab.
+                let flux = film_flux(old.t_surface_k);
+                let heat = flux * (base - steak) * dt;
+                assert_eq!(rig.last.boiling_regime_code, 4);
+                assert!((flux - rig.last.boiling_flux_kw_m2 * 1_000.0).abs() < 1e-7);
+                assert!((heat - delta_vapor * latent).abs() < 1e-7);
+                assert!((rig.deglaze_liquid_kg + rig.vapor_released_kg - 0.1188).abs() < 1e-14);
+            }
+            if step == 89 || step == 95 {
+                eprintln!(
+                    "{} s, pan {} C, input {} J, contact {contact_j} J, ambient {ambient_j} J, vapor {} g, latent {} J",
+                    rig.last.time_s,
+                    rig.last.pan_surface_c,
+                    rig.energy_input_j,
+                    rig.last.vapor_released_g,
+                    rig.vapor_released_kg * latent,
+                );
+            }
+        }
+    });
+    assert_eq!(rig.last.time_s, 183.0);
 }

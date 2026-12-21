@@ -34,6 +34,8 @@ pub mod articulated_arm;
 /// 29-DoF bipedal humanoid locomotion with contact-patch ground reaction and terrain push recovery.
 #[cfg(feature = "locomotion-systems")]
 pub mod biped_locomotion;
+#[cfg(feature = "locomotion-systems")]
+mod joint_stops;
 /// 6-DOF table/obstacle/object unilateral contact dynamics on `crate::System`.
 #[cfg(feature = "locomotion-systems")]
 pub mod table_contact;

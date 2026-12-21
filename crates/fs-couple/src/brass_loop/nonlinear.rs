@@ -570,6 +570,23 @@ impl NonlinearLip {
         &self.bore
     }
 
+    /// Configure the persistent worker team used by the nonlinear gas bore
+    /// (`1` serial default, `2..=8` bit-identical parallel).
+    ///
+    /// # Errors
+    /// If `workers` is outside `1..=8` or thread creation fails.
+    pub fn set_workers(&mut self, workers: usize) -> Result<(), String> {
+        self.bore
+            .set_workers(workers)
+            .map_err(|e| format!("nonlinear bore workers refused: {e}"))
+    }
+
+    /// Configured nonlinear-bore worker count (`1..=8`).
+    #[must_use]
+    pub const fn workers(&self) -> usize {
+        self.bore.workers()
+    }
+
     /// The wall memory's admission receipt.
     #[must_use]
     pub fn wall_receipt(&self) -> Option<WallReceipt> {

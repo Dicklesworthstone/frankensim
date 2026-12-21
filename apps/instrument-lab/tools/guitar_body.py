@@ -44,7 +44,13 @@ def instrument():
 # nearest documented construction. Scale EI as d^4 at fixed core ratio.
 BASSES = [(1.32,6.12,'e2'),(.89,7.82,'a2'),(1.02,7.90,'a2'),(1.07,7.52,'e2')]
 
-def wires(gold,extended=False):
+# The recording sits about 15 cents above the A440 interpretation in
+# each statement. This is a performance choice, not an attribution to
+# the original tuning fork. The manual instrument stays at concert A.
+SCORE_A = 444.
+CONCERT_A = 440.
+
+def wires(gold,extended=False,reference=CONCERT_A):
     result=[]
     wound=scalars(CARDS/"wound-basses.tsv")
     tags=["e2","a2","d3","g3","b3","e4"]
@@ -61,7 +67,9 @@ def wires(gold,extended=False):
                 mm,kg,_=BASSES[i-6]
                 ei*=(mm*.001/diameter)**4
                 diameter=mm*.001
-                mu=distributed_mass(length,kg*9.80665,ei,2*length*440*2**((note-69)/12))
+                # The maker's nominal load always refers to standard
+                # pitch. Retuning must preserve the mass of the wire.
+                mu=distributed_mass(length,kg*9.80665,ei,2*length*CONCERT_A*2**((note-69)/12))
         else:
             card=scalars(CARDS/f'nylon-{tag}.tsv')
             row=next(l.split() for l in (CARDS/f'esteso-{tag}.material-strings').read_text().splitlines() if l.startswith('string '))
@@ -70,11 +78,12 @@ def wires(gold,extended=False):
             ei=circular_rigidity(diameter/2,card['young_modulus'])
             eta=.25e9/card['young_modulus']
             drag=loss=0.
+        frequency=reference*2**((note-69)/12)
         if gold:
-            _,tension,mu,ei,*_=METAL.tensioned_rod(length,diameter,440.*2**((note-69)/12),0)
+            _,tension,mu,ei,*_=METAL.tensioned_rod(length,diameter,frequency,0)
             eta,loss,drag=METAL.loss,0,0
         else:
-            tension=axial_load(length,mu,ei,2*length*440*2**((note-69)/12))
+            tension=axial_load(length,mu,ei,2*length*frequency)
         # Setup, not a measurement of this surviving instrument. Specify
         # the underside of each string at frets 1 and 12, in metres.
         low=1-i/5 if i<6 else 1.
@@ -183,7 +192,7 @@ def assemble(parts,gold,degree,extended=False):
                     result.compression,result.piston])
     w=result.omega
     print('gold' if gold else 'wood', 'first poles Hz',np.round(w[:10]/(2*np.pi),1),'upper Hz',round(w[-1]/(2*np.pi)))
-    return dict(wires=wires(gold,extended),modes=coeff.T.tolist(),
+    return dict(wires=wires(gold,extended,SCORE_A),concert=wires(gold,extended),modes=coeff.T.tolist(),
                 air=np.rint(result.pressure.T).astype(int).tolist(),
                 shapes=np.round(result.shapes.T,5).tolist(),bars=top.members+back.members)
 

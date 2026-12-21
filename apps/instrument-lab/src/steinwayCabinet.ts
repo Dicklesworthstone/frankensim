@@ -1,6 +1,6 @@
 import * as T from "three";
 import {assemble, bar, box, drawing, grain, group, line, loft, material, mesh, moulding,
-        peg, rim, section, tau, v, type Finishes} from "./steinwayCraft";
+        peg, rim, section, v, type Finishes} from "./steinwayCraft";
 
 export const BOARD_Y=.035, FALL=.58, HINGE=-.746, LEVEL=.177, LID=34*Math.PI/180;
 export const baseY=-.735;
@@ -253,7 +253,11 @@ export function cabinet(parent:T.Group,m:Finishes){
 }
 
 export function hall(parent:T.Group) {
-  const maple=grain(0x603c2a,9,13,.51,true),wall=material(0x151e2f,.77),dark=material(0x0c111a),
+  // ROOMS["recital"] in steinway_room.py. Its X is along the keyboard,
+  // Y points to the tail, and Z is height above the soundboard.
+  const w=23.40,d=16.10,h=9.80;
+  const centre=near(w/2-3.9,d/2-6.8,-.77);
+  const maple=grain(0x603c2a,13,9,.51,true),wall=material(0x151e2f,.77),dark=material(0x0c111a),
     rail=material(0x765336,.31,.6),blue=material(0x1f364d,.41,.08);
   const light=new T.MeshBasicMaterial({color:0xffcc89});
   const shade=drawing(256,256,p=>{
@@ -269,24 +273,38 @@ export function hall(parent:T.Group) {
   }
   occlusion(-.126,-1.198,3.9,4.6,baseY+.0002);
   for(const [x,z] of [[-.604,-.336],[.604,-.336],[-.32,-2.534]] as const)occlusion(x,z,.48,.4,baseY+.0004);
-  return assemble(parent,g=>{
-    const floor=mesh(g,new T.PlaneGeometry(16.1,23.4),maple);
-    floor.rotation.x=-Math.PI/2;floor.position.y=baseY;
-    // Faceted concert shell and narrow brass reveals.
-    const r=5.7;
-    for(let i=0;i<68;i++){
-      const a=tau*i/68;
-      const wallGroup=group(g);
-      wallGroup.position.set(Math.sin(a)*r,0,-Math.cos(a)*r-1.1);
-      wallGroup.rotation.y=-a;
-      box(wallGroup,wall,0,2,-.04,.534,5.5,.09);
-      box(wallGroup,blue,-.239,1.86,.019,.034,5.1,.074);
-      box(wallGroup,rail,-.208,1.7,.024,.011,4.8,.019);
-      box(wallGroup,dark,0,-.599,.025,.54,.262,.06);
-      if(i%4===2) {
-        box(wallGroup,rail,0,.57,.07,.103,1.98,.062);
-        box(wallGroup,light,0,.57,.109,.024,1.67,.019);
+  const floor=mesh(parent,new T.PlaneGeometry(w,d),maple,false);
+  floor.rotation.x=-Math.PI/2;floor.position.copy(centre);
+  const ceiling=mesh(parent,new T.PlaneGeometry(w,d),dark,false);
+  ceiling.rotation.x=Math.PI/2;ceiling.position.copy(centre);ceiling.position.y+=h;
+  // The narrow brass reveals and lights are decorative. The image
+  // sources use the plane of the panels, with no individual scatterers.
+  function side(angle:number,width:number,depth:number){
+    const normal=v(Math.sin(angle),0,Math.cos(angle));
+    const wallGroup=assemble(parent,g=>{
+      const bays=Math.round(width/2.25)*4;
+      box(g,wall,0,h/2,-.045,width,h,.09);
+      box(g,dark,0,.13,.018,width,.26,.036);
+      for(const height of [.28,3.47,6.6]){
+        box(g,rail,0,height,.035,width,.018,.025);
+        box(g,blue,0,height+.055,.014,width,.087,.042);
       }
-    }
-  });
+      for(let i=1;i<bays;i++){
+        const x=(i/bays-.5)*width;
+        box(g,blue,x,.5*h,.024,.034,h,.05);
+        box(g,rail,x+.027,.5*h,.023,.009,h,.021);
+        if(i%4===2)for(const y of [1.86,5.07]){
+          box(g,rail,x,y,.074,.103,1.98,.062);
+          box(g,light,x,y,.115,.024,1.67,.021);
+        }
+      }
+    });
+    wallGroup.position.copy(centre).addScaledVector(normal,-depth/2);
+    wallGroup.rotation.y=angle;
+    return (eye:T.Vector3)=>{
+      wallGroup.visible=normal.dot(eye)-normal.dot(wallGroup.position)>.14;
+    };
+  }
+  const walls=[side(0,w,d),side(Math.PI,w,d),side(Math.PI/2,d,w),side(-Math.PI/2,d,w)];
+  return (eye:T.Vector3)=>{for(const show of walls)show(eye);};
 }

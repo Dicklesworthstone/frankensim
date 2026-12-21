@@ -621,8 +621,15 @@ def strokes(notes, card):
             yield first + rank, on, off, rise
 
 
-def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
+def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_bridge=False):
     p = {k: float(v) for k, v in read(CARD)}
+    if tall_bridge:
+        # Uniform rectangular section at the midpoints of the Skokloster
+        # 8-foot ranges (Gerrard 2024, p. 49, see k208.md). Preserve the
+        # card's effective wood density. The alloy replaces it below.
+        density = p['bridge_kg_m'] / (p['bridge_width_m'] * p['bridge_height_m'])
+        p.update(bridge_width_m=.01125, bridge_height_m=.01825)
+        p['bridge_kg_m'] = density * p['bridge_width_m'] * p['bridge_height_m']
     if stagger:
         # The staggered registers are an alternative builder's setting.
         # Only clearance changes. Release times still emerge from contact.
@@ -879,6 +886,10 @@ def package(directory, target):
         raise ValueError('The comparison view requires both 8-foot registers')
     assert count == len(info['events'])*ranks and n == len(info['wires'])
     assert info['rate'] == RATE and size == round(info['seconds']*RATE)
+    # A different bridge can have exactly the same score and wire layout.
+    for line, name in enumerate(ASSEMBLY_SCALARS, start=1):
+        if float(assembly[line]) != info['card'][name]:
+            raise ValueError(f'{directory}: layout disagrees with solver input for {name}')
     # Two readings can have identical wires, counts and duration while
     # differing by a few milliseconds of finger lift. Check both ranks
     # after the header, scalar parameters and wires.
@@ -1081,6 +1092,9 @@ def write_catalog(target, takes, extend=False):
     """Cross-check complete packages, including their decoded sound, before publication."""
     if len(takes) not in (2,4,6):
         raise ValueError('Supply spruce and cedar, then the staggered pair and both gold settings')
+    for field in ('bridge_height_m', 'bridge_width_m'):
+        if any(t['card'][field] != takes[0]['card'][field] for t in takes[1:]):
+            raise ValueError(f'Mixed bridge constructions in catalog ({field})')
     boards = takes[:4]
     for a,b in zip(boards[::2],boards[1::2]):
         for key in ['events','wires','rate','nodes','seconds','ribs']:
@@ -1156,6 +1170,8 @@ if __name__ == '__main__':
     parser.add_argument('--study', action='store_true', help='first rehearsal timing')
     parser.add_argument('--stagger', action='store_true', help='lower the front quill by 0.66 mm')
     parser.add_argument('--flexible', action='store_true', help='remove bridge bending stiffness')
+    parser.add_argument('--tall-bridge', action='store_true',
+                        help='use an 11.25 mm wide, 18.25 mm high 8-foot bridge')
     parser.add_argument('--band', type=float, default=16500)
     parser.add_argument('--ranks', type=int, choices=[1,2], default=2)
     args = parser.parse_args()
@@ -1163,4 +1179,4 @@ if __name__ == '__main__':
         export(args.out,args.export,args.extend)
     else:
         prepare(args.out, 'gold-14k-px0314' if args.gold else args.wood, args.mesh,
-                args.band, args.ranks, args.study, args.flexible, args.stagger)
+                args.band, args.ranks, args.study, args.flexible, args.stagger, args.tall_bridge)

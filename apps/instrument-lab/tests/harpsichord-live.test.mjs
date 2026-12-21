@@ -2,7 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
+import { readFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import { preview } from "vite";
 
 const dir = process.env.K208_SITE;
@@ -259,6 +261,19 @@ for (const engine of ["chromium", "webkit"]) {
         await page.keyboard.up("s");
         assert.equal(await notes.textContent(), "Ready to play");
         assert.ok(files.some((f) => f.endsWith(".wasm")));
+        // A board for the wrong bridge still plays. Check the coefficients
+        // actually requested by the manual against the recorded construction.
+        if (!liveUrl) {
+          const score = files.find((f) => f.endsWith("-score.json.gz"));
+          const data = await readFile(join(dir, "data/k208-cantabile", basename(score)));
+          const { card } = JSON.parse(gunzipSync(data));
+          const expected = card.bridge_height_m === 0.01825 ? "harpsichordTall.bin" : "harpsichordLive.bin";
+          const tables = files.filter((f) => f.endsWith(".bin"));
+          assert.equal(tables.length, 1);
+          const served = await readFile(join(dir, "assets", basename(tables[0])));
+          const original = await readFile(new URL("../src/" + expected, import.meta.url));
+          assert.ok(served.equals(original), "wrong board for the recorded bridge");
+        }
         assert.deepEqual(
           files.filter((f) => /\.(flac|wav|mp3|ogg)$/.test(f)),
           [],

@@ -36,8 +36,9 @@ use fs_exec::Cx;
 use fs_math::det::{exp, ln, pow, sqrt, tanh};
 use fs_qty::Temperature;
 use fs_thermochem::caloric::proximate::{
-    ChoiOkosEvaluator, ChoiOkosTable, H2O_LIQUID_FORMATION_ENTHALPY_298K_J_KG, ICE_POINT_K,
-    JANAF_REFERENCE_TEMPERATURE_K, ProximateComposition, ProximateEvalConfig, ProximateFractions,
+    ChoiOkosEvaluator, ChoiOkosTable, ConductivityMixingModel,
+    H2O_LIQUID_FORMATION_ENTHALPY_298K_J_KG, ICE_POINT_K, JANAF_REFERENCE_TEMPERATURE_K,
+    ProximateComposition, ProximateEvalConfig, ProximateFractions,
 };
 use fs_thermochem::caloric::sorption::GabIsothermV1;
 
@@ -1687,6 +1688,21 @@ impl PorousSolver1d {
         self.n_cells
     }
 
+    /// Use the material card's Krischer series fraction for conduction
+    /// through the evolving solid, liquid, ice, oil and gas volume fractions.
+    /// Constant-property benchmark overrides still take precedence.
+    ///
+    /// # Errors
+    /// The fraction must be finite and in `[0, 1]`.
+    pub fn with_krischer_anisotropy(mut self, anisotropy_factor: f64) -> Result<Self, PorousError> {
+        let config = ProximateEvalConfig {
+            conductivity_model: ConductivityMixingModel::Krischer { anisotropy_factor },
+            ..self.choi_eval.config()
+        };
+        self.choi_eval = self.choi_eval.with_config(config)?;
+        Ok(self)
+    }
+
     /// The solver with its cells graded toward the faces, first cells `inner_cell_m` and
     /// `outer_cell_m` thick (see [`Geometry1d::graded_volumes`]); states built afterwards use
     /// the graded cells.
@@ -2189,8 +2205,7 @@ impl PorousSolver1d {
             / s_tot)
             .max(0.15);
 
-        // Volume-weighted parallel/series Krischer blend (Carson et al. 2006)
-        // capturing both frozen ice conductivity jump (~2.2 W/mK) and dry-crust drop (~0.08 W/mK).
+        // Parallel and series bounds at the current phase volumes.
         let f_solid = 1.0 - phi;
         let f_w = phi * s_w;
         let f_ice = phi * s_ice;
@@ -2199,9 +2214,18 @@ impl PorousSolver1d {
         let k_par = f_solid * k_solid + f_w * k_water + f_ice * k_ice + f_o * k_oil + f_g * k_gas;
         let inv_ser = f_solid / k_solid + f_w / k_water + f_ice / k_ice + f_o / k_oil + f_g / k_gas;
         let k_ser = 1.0 / inv_ser.max(1.0e-12);
-        // Gas-dominated crusts transition smoothly toward lower Maxwell/series conductivity.
-        let weight_par = (0.65 - 0.35 * f_g).clamp(0.25, 0.70);
-        let k_cond = (weight_par * k_par + (1.0 - weight_par) * k_ser).max(0.025);
+        let k_cond = match self.choi_eval.config().conductivity_model {
+            // Krischer mixes thermal resistances (Physical Properties of
+            // Foods, 2006, eq. 3.27). Keep pore vapor transport separate.
+            ConductivityMixingModel::Krischer {
+                anisotropy_factor: f,
+            } => 1.0 / ((1.0 - f) / k_par + f / k_ser),
+            _ => {
+                // Presets without a specified structure retain their gas-dependent blend.
+                let weight_par = (0.65 - 0.35 * f_g).clamp(0.25, 0.70);
+                (weight_par * k_par + (1.0 - weight_par) * k_ser).max(0.025)
+            }
+        };
         // De Vries (1958) / Krischer-Rohnalter intra-pore evaporation-condensation
         // thermal conductivity in moist gas-filled pores (drives the Zhang-Datta
         // bread-baking crumb heat-pipe while vanishing in dry crust S_e -> 0 or frozen tissue).

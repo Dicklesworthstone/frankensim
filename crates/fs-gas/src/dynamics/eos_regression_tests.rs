@@ -1,5 +1,8 @@
 //! Focused source-energy regressions; synthetic polynomials are analytic oracles.
-use super::super::{Boundaries, Boundary, Euler1d, StepControl};
+use super::super::{
+    Boundaries, Boundary, CellSourceBlock, Euler1d, MAX_EULER_WORKERS, Mesh1d, StepControl,
+};
+use std::sync::Arc;
 use super::*;
 use fs_evidence::ValidityDomain;
 use fs_matdb::{ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, Provenance};
@@ -194,4 +197,489 @@ fn variable_cp_moving_shock_retains_source_heating_and_reference_invariance() {
     );
     let downstream = a.gas().primitive(a.states()[n * 3 / 4], || false).unwrap();
     assert!((downstream.temperature - t2).abs() < 1e-7);
+}
+
+fn four_species_air_like_gas() -> FrozenGas {
+    let make_species = |name: &str, molar_mass: f64, coeffs: [f64; 9]| {
+        let mut parameters = std::collections::BTreeMap::new();
+        for ((key, dims), value) in required_nasa9_parameter_dims()
+            .into_iter()
+            .take(9)
+            .zip(coeffs)
+        {
+            parameters.insert(key.to_owned(), LawParameter { value, dims });
+        }
+        parameters.insert(
+            "reference_pressure".into(),
+            LawParameter {
+                value: 100_000.0,
+                dims: Pressure::DIMS,
+            },
+        );
+        let card = ConstitutiveModelCard {
+            law: LawId("nasa9-standard-state".into()),
+            law_version: 1,
+            parameters,
+            state_schema_version: 0,
+            initial_state: InitialStatePolicy::ZeroInternalState,
+            validity: ValidityDomain::unconstrained().with("T", 200.0, 1000.0),
+            sources: vec![],
+            provenance: Provenance {
+                source: "synthetic 4-species NASA-9 parity".into(),
+                license: "CC0-1.0".into(),
+                artifact: None,
+            },
+        };
+        Nasa9StandardStateModelV1::new(
+            SpeciesId::new(name).unwrap(),
+            MolarMass::new(molar_mass),
+            StandardStateConventionV1::new(
+                StandardStatePhaseV1::Gas,
+                ReferenceEquationOfStateV1::IdealGas,
+                Pressure::new(100_000.0),
+                ElementalReferenceIdV1::new("synthetic-air").unwrap(),
+            )
+            .unwrap(),
+            vec![Nasa9RegionV1::from_card(card).unwrap()],
+        )
+        .unwrap()
+    };
+
+    let species = vec![
+        make_species(
+            "N2",
+            0.028_013_4,
+            [
+                2.210_371_497e4,
+                -3.818_461_820e2,
+                6.082_738_360,
+                -8.530_914_410e-3,
+                1.384_646_189e-5,
+                -9.625_793_620e-9,
+                2.519_705_809e-12,
+                7.108_460_860e2,
+                -1.076_003_744e1,
+            ],
+        ),
+        make_species(
+            "O2",
+            0.031_998_8,
+            [
+                -3.425_563_420e4,
+                4.847_000_970e2,
+                1.119_010_961,
+                4.293_889_240e-3,
+                -6.836_300_520e-7,
+                -2.023_372_700e-9,
+                1.039_040_018e-12,
+                -3.391_454_870e3,
+                1.849_699_470e1,
+            ],
+        ),
+        make_species(
+            "Ar",
+            0.039_948,
+            [0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0, -7.453_750e2, 4.379_674_91],
+        ),
+        make_species(
+            "CO2",
+            0.044_009_5,
+            [
+                4.943_650_540e4,
+                -6.264_116_010e2,
+                5.301_725_240,
+                2.503_813_816e-3,
+                -2.127_308_728e-7,
+                -7.689_988_780e-10,
+                2.849_677_801e-13,
+                -4.528_198_460e4,
+                -7.048_279_440,
+            ],
+        ),
+    ];
+    let mixture = FrozenIdealGasMixtureModelV1::new(
+        species,
+        Composition::new(
+            CompositionBasis::MoleFraction,
+            vec![0.780_84, 0.209_46, 0.009_34, 0.000_36],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    FrozenGas::new(
+        mixture,
+        CaloricDomain::new(
+            Temperature::new(200.0),
+            Temperature::new(1000.0_f64.next_down()),
+        ),
+        || false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn single_region_fast_caloric_and_primitive_cache_are_bit_exact() {
+    let fast_gas = four_species_air_like_gas();
+    assert!(fast_gas.fast.is_some(), "air on [200, 1000) must compile single-region cache");
+    let mut ref_gas = fast_gas.clone();
+    ref_gas.fast = None;
+
+    for i in 0..=40 {
+        let t = if i == 40 {
+            fast_gas.domain().maximum_temperature
+        } else {
+            200.0 + (799.0 * i as f64) / 40.0
+        };
+        assert_eq!(
+            fast_gas.sensible(t).unwrap().to_bits(),
+            ref_gas.sensible(t).unwrap().to_bits(),
+            "sensible mismatch at T={t}"
+        );
+        let rho = 1.15 + 0.01 * i as f64;
+        let u = -25.0 + 1.5 * i as f64;
+        let p = rho * fast_gas.gas_constant() * t;
+        let (q_f, p_f) = fast_gas.state_at(rho, u, p).unwrap();
+        let (q_r, p_r) = ref_gas.state_at(rho, u, p).unwrap();
+        assert_eq!(q_f.density.to_bits(), q_r.density.to_bits());
+        assert_eq!(q_f.momentum.to_bits(), q_r.momentum.to_bits());
+        assert_eq!(q_f.energy.to_bits(), q_r.energy.to_bits());
+        assert_eq!(p_f.pressure.to_bits(), p_r.pressure.to_bits());
+        assert_eq!(p_f.temperature.to_bits(), p_r.temperature.to_bits());
+        assert_eq!(p_f.sound_speed.to_bits(), p_r.sound_speed.to_bits());
+
+        for guess in [None, Some(293.15), Some(p_f.temperature)] {
+            let d_f = fast_gas.decode(q_f, guess, &mut || false).unwrap();
+            let d_r = ref_gas.decode(q_r, guess, &mut || false).unwrap();
+            assert_eq!(d_f.pressure.to_bits(), d_r.pressure.to_bits());
+            assert_eq!(d_f.temperature.to_bits(), d_r.temperature.to_bits());
+            assert_eq!(d_f.sound_speed.to_bits(), d_r.sound_speed.to_bits());
+        }
+    }
+
+    let n = 48;
+    let dx = 0.005;
+    let build = |g: FrozenGas| {
+        let states = (0..n)
+            .map(|i| {
+                let p = if i < n / 2 { 103_500.0 } else { 101_325.0 };
+                let rho = p / (g.gas_constant() * 293.15);
+                g.conserved(rho, if i < n / 2 { 4.0 } else { 0.0 }, p)
+                    .unwrap()
+            })
+            .collect();
+        Euler1d::new(
+            g,
+            Length::new(dx),
+            1.0e-4,
+            states,
+            Boundaries::Ends {
+                left: Boundary::Reflecting,
+                right: Boundary::Reflecting,
+            },
+            || false,
+        )
+        .unwrap()
+    };
+    let mut fast_solver = build(fast_gas.clone());
+    let mut ref_solver = build(ref_gas.clone());
+    for _ in 0..25 {
+        // Force ref_solver to never hit cached_primitive_for.
+        ref_solver.work.invalidate_primitive_cache();
+        let r_f = fast_solver
+            .step(Time::new(1.0e-5), StepControl::default(), || false)
+            .unwrap();
+        let r_r = ref_solver
+            .step(Time::new(1.0e-5), StepControl::default(), || false)
+            .unwrap();
+        assert_eq!(r_f, r_r);
+
+        ref_solver.work.invalidate_primitive_cache();
+        fast_solver
+            .apply_cell_sources(
+                |_i, q, p| {
+                    let v = 0.995 * p.velocity;
+                    let t_new = p.temperature - 0.01 * (p.temperature - 293.15);
+                    fast_gas.conserved(q.density, v, q.density * fast_gas.gas_constant() * t_new)
+                },
+                || false,
+            )
+            .unwrap();
+        ref_solver
+            .apply_cell_sources(
+                |_i, q, p| {
+                    let v = 0.995 * p.velocity;
+                    let t_new = p.temperature - 0.01 * (p.temperature - 293.15);
+                    ref_gas.conserved(q.density, v, q.density * ref_gas.gas_constant() * t_new)
+                },
+                || false,
+            )
+            .unwrap();
+    }
+    for (a, b) in fast_solver.states().iter().zip(ref_solver.states()) {
+        assert_eq!(a.density.to_bits(), b.density.to_bits());
+        assert_eq!(a.momentum.to_bits(), b.momentum.to_bits());
+        assert_eq!(a.energy.to_bits(), b.energy.to_bits());
+    }
+}
+
+struct DampSource {
+    gas: FrozenGas,
+    fail_at_cell: Option<usize>,
+}
+
+impl CellSourceBlock for DampSource {
+    fn update_block(
+        &self,
+        _block_index: usize,
+        start: usize,
+        states: &[Conserved],
+        primitives: &[Primitive],
+        out: &mut [Conserved],
+    ) -> Result<(), Error> {
+        for local in 0..states.len() {
+            let cell = start + local;
+            if self.fail_at_cell == Some(cell) {
+                return Err(Error::Invalid(if cell < 32 {
+                    "early block failure"
+                } else {
+                    "late block failure"
+                }));
+            }
+            let q = states[local];
+            let p = primitives[local];
+            let v = 0.996 * p.velocity;
+            let t_new = p.temperature - 0.008 * (p.temperature - 293.15);
+            out[local] =
+                self.gas
+                    .conserved(q.density, v, q.density * self.gas.gas_constant() * t_new)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn euler_team_workers_1_to_4_are_bit_exact() {
+    let gas = four_species_air_like_gas();
+    let n = 80;
+    let dx = 0.004;
+    let positions: Vec<f64> = (0..=n).map(|i| i as f64 * dx).collect();
+    let areas: Vec<f64> = (0..=n)
+        .map(|i| {
+            let base = if i < 40 { 1.0e-4 } else { 1.35e-4 };
+            base * (1.0 + 0.002 * i as f64)
+        })
+        .collect();
+    let step_after = areas[40] * 1.15;
+    let build = |workers: usize| {
+        let mesh = Mesh1d::new(positions.clone(), areas.clone()).unwrap();
+        let states = (0..n)
+            .map(|i| {
+                let phase = (i as f64 / n as f64) * core::f64::consts::TAU;
+                let p = 101_325.0 + 3_200.0 * phase.sin();
+                let rho = p / (gas.gas_constant() * (293.15 + 1.5 * phase.cos()));
+                gas.conserved(rho, 4.5 * phase.cos(), p).unwrap()
+            })
+            .collect();
+        let mut solver = Euler1d::new_on_stepped_mesh(
+            gas.clone(),
+            mesh,
+            &[(40, step_after)],
+            states,
+            Boundaries::Ends {
+                left: Boundary::Reflecting,
+                right: Boundary::PressureOutlet {
+                    pressure_pa: 101_325.0,
+                },
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(solver.workers(), 1);
+        solver.set_workers(workers).unwrap();
+        assert_eq!(solver.workers(), workers);
+        solver
+    };
+
+    let mut serial = build(1);
+    assert!(serial.set_workers(0).is_err());
+    assert!(serial.set_workers(MAX_EULER_WORKERS + 1).is_err());
+    assert_eq!(serial.workers(), 1);
+
+    let mut w2 = build(2);
+    let mut w4 = build(4);
+    let source: Arc<dyn CellSourceBlock> = Arc::new(DampSource {
+        gas: gas.clone(),
+        fail_at_cell: None,
+    });
+
+    for _ in 0..25 {
+        let dt = Time::new(8.0e-6);
+        let r1 = serial.step(dt, StepControl::default(), || false).unwrap();
+        let r2 = w2.step(dt, StepControl::default(), || false).unwrap();
+        let r4 = w4.step(dt, StepControl::default(), || false).unwrap();
+        assert_eq!(r1, r2);
+        assert_eq!(r1, r4);
+
+        serial
+            .apply_cell_sources_parallel(Arc::clone(&source), || false)
+            .unwrap();
+        w2.apply_cell_sources_parallel(Arc::clone(&source), || false)
+            .unwrap();
+        w4.apply_cell_sources_parallel(Arc::clone(&source), || false)
+            .unwrap();
+    }
+
+    for (i, ((a, b), c)) in serial
+        .states()
+        .iter()
+        .zip(w2.states())
+        .zip(w4.states())
+        .enumerate()
+    {
+        assert_eq!(a.density.to_bits(), b.density.to_bits(), "w2 rho cell {i}");
+        assert_eq!(a.momentum.to_bits(), b.momentum.to_bits(), "w2 mom cell {i}");
+        assert_eq!(a.energy.to_bits(), b.energy.to_bits(), "w2 ene cell {i}");
+        assert_eq!(a.density.to_bits(), c.density.to_bits(), "w4 rho cell {i}");
+        assert_eq!(a.momentum.to_bits(), c.momentum.to_bits(), "w4 mom cell {i}");
+        assert_eq!(a.energy.to_bits(), c.energy.to_bits(), "w4 ene cell {i}");
+    }
+
+    // Deterministic first-error reduction across blocks, preserving state on refusal.
+    struct DualFailSource;
+    impl CellSourceBlock for DualFailSource {
+        fn update_block(
+            &self,
+            _block_index: usize,
+            start: usize,
+            states: &[Conserved],
+            _primitives: &[Primitive],
+            out: &mut [Conserved],
+        ) -> Result<(), Error> {
+            out.copy_from_slice(states);
+            if start == 16 {
+                return Err(Error::Invalid("first failing block"));
+            }
+            if start == 48 {
+                return Err(Error::Invalid("later failing block"));
+            }
+            Ok(())
+        }
+    }
+    let before = w4.states().to_vec();
+    let err = w4
+        .apply_cell_sources_parallel(Arc::new(DualFailSource), || false)
+        .unwrap_err();
+    assert_eq!(err, Error::Invalid("first failing block"));
+    assert_eq!(w4.states(), before.as_slice());
+
+    // Switching back to 1 worker cleanly tears down the team and matches.
+    w4.set_workers(1).unwrap();
+    assert_eq!(w4.workers(), 1);
+    let r1 = serial
+        .step(Time::new(8.0e-6), StepControl::default(), || false)
+        .unwrap();
+    let r4_serial = w4
+        .step(Time::new(8.0e-6), StepControl::default(), || false)
+        .unwrap();
+    assert_eq!(r1, r4_serial);
+}
+
+#[test]
+#[ignore = "throughput microbenchmark comparing compiled single-region + primitive cache + team vs reference path"]
+fn single_region_and_primitive_cache_speedup_profile() {
+    let fast_gas = four_species_air_like_gas();
+    let mut ref_gas = fast_gas.clone();
+    ref_gas.fast = None;
+
+    let n = 580;
+    let dx = 0.0024;
+    let steps = 200;
+    let dt = Time::new(1.0e-6);
+    let build = |g: FrozenGas| {
+        let states = (0..n)
+            .map(|i| {
+                let phase = (i as f64 / n as f64) * core::f64::consts::TAU;
+                let p = 101_325.0 + 2_500.0 * phase.sin();
+                let rho = p / (g.gas_constant() * 293.15);
+                g.conserved(rho, 3.0 * phase.cos(), p).unwrap()
+            })
+            .collect();
+        Euler1d::new(
+            g,
+            Length::new(dx),
+            1.0e-4,
+            states,
+            Boundaries::Ends {
+                left: Boundary::Reflecting,
+                right: Boundary::Reflecting,
+            },
+            || false,
+        )
+        .unwrap()
+    };
+
+    let ref_source: Arc<dyn CellSourceBlock> = Arc::new(DampSource {
+        gas: ref_gas.clone(),
+        fail_at_cell: None,
+    });
+    let fast_source: Arc<dyn CellSourceBlock> = Arc::new(DampSource {
+        gas: fast_gas.clone(),
+        fail_at_cell: None,
+    });
+
+    let mut ref_solver = build(ref_gas.clone());
+    let t0 = std::time::Instant::now();
+    for _ in 0..steps {
+        ref_solver.work.invalidate_primitive_cache();
+        ref_solver.step(dt, StepControl::default(), || false).unwrap();
+        ref_solver.work.invalidate_primitive_cache();
+        ref_solver
+            .apply_cell_sources_parallel(Arc::clone(&ref_source), || false)
+            .unwrap();
+    }
+    let ref_s = t0.elapsed().as_secs_f64();
+
+    let mut fast_solver = build(fast_gas.clone());
+    let t1 = std::time::Instant::now();
+    for _ in 0..steps {
+        fast_solver.step(dt, StepControl::default(), || false).unwrap();
+        fast_solver
+            .apply_cell_sources_parallel(Arc::clone(&fast_source), || false)
+            .unwrap();
+    }
+    let fast_s = t1.elapsed().as_secs_f64();
+
+    let mut team4_solver = build(fast_gas.clone());
+    team4_solver.set_workers(4).unwrap();
+    let t2 = std::time::Instant::now();
+    for _ in 0..steps {
+        team4_solver.step(dt, StepControl::default(), || false).unwrap();
+        team4_solver
+            .apply_cell_sources_parallel(Arc::clone(&fast_source), || false)
+            .unwrap();
+    }
+    let team4_s = t2.elapsed().as_secs_f64();
+
+    for ((a, b), c) in fast_solver
+        .states()
+        .iter()
+        .zip(ref_solver.states())
+        .zip(team4_solver.states())
+    {
+        assert_eq!(a.density.to_bits(), b.density.to_bits());
+        assert_eq!(a.momentum.to_bits(), b.momentum.to_bits());
+        assert_eq!(a.energy.to_bits(), b.energy.to_bits());
+        assert_eq!(a.density.to_bits(), c.density.to_bits());
+        assert_eq!(a.momentum.to_bits(), c.momentum.to_bits());
+        assert_eq!(a.energy.to_bits(), c.energy.to_bits());
+    }
+    eprintln!(
+        "EULER1D_PROFILE cells={n} steps={steps} ref_ms={:.2} fast_1w_ms={:.2} ({:.2}x) fast_4w_ms={:.2} ({:.2}x total, {:.2}x parallel) (bit-exact)",
+        ref_s * 1e3,
+        fast_s * 1e3,
+        ref_s / fast_s,
+        team4_s * 1e3,
+        ref_s / team4_s,
+        fast_s / team4_s
+    );
 }

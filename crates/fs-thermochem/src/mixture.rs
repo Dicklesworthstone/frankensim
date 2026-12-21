@@ -10,6 +10,7 @@ use core::fmt;
 
 use fs_qty::{MolarMass, Pressure, Temperature};
 
+pub use crate::enthalpy::SingleRegionMixtureCaloric;
 pub use crate::{MassSpecificGasConstantV1, MassSpecificThermalQuantityV1};
 
 use crate::{
@@ -566,6 +567,22 @@ impl FrozenIdealGasMixtureModelV1 {
         &self,
         temperature: Temperature,
     ) -> Result<FrozenIdealGasMixtureHeatCapacitiesV1, FrozenIdealGasMixtureErrorV1> {
+        let t = temperature.value();
+        if !t.is_finite() || t <= 0.0 {
+            let model = &self.components[0];
+            return Err(FrozenIdealGasMixtureErrorV1::ComponentEvaluation {
+                component: 0,
+                species: model.species().clone(),
+                source: Box::new(ThermochemErrorV1::InvalidEvaluationTemperature {
+                    bits: t.to_bits(),
+                }),
+            });
+        }
+        let inverse_t = 1.0 / t;
+        let inverse_t2 = inverse_t * inverse_t;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let t4 = t2 * t2;
         let mut cp = 0.0;
         let mut molar_mass = 0.0;
         for (component, (model, &fraction)) in self
@@ -574,14 +591,14 @@ impl FrozenIdealGasMixtureModelV1 {
             .zip(self.mole_composition.fractions())
             .enumerate()
         {
-            let capacity = model.evaluate_heat_capacity(temperature).map_err(|source| {
-                FrozenIdealGasMixtureErrorV1::ComponentEvaluation {
+            let capacity = model
+                .evaluate_heat_capacity_with_powers(t, inverse_t, inverse_t2, t2, t3, t4)
+                .map_err(|source| FrozenIdealGasMixtureErrorV1::ComponentEvaluation {
                     component,
                     species: model.species().clone(),
                     source: Box::new(source),
-                }
-            })?;
-            cp += fraction * capacity.value();
+                })?;
+            cp += fraction * capacity;
             molar_mass += fraction * model.molar_mass().value();
         }
         if !molar_mass.is_finite() || molar_mass <= 0.0 {
@@ -589,28 +606,7 @@ impl FrozenIdealGasMixtureModelV1 {
                 bits: molar_mass.to_bits(),
             });
         }
-        let cv = cp - UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
-        let mass_specific_cp = cp / molar_mass;
-        let mass_specific_cv = cv / molar_mass;
-        for (property, value) in [
-            (FrozenMixturePropertyV1::MolarCp, cp),
-            (FrozenMixturePropertyV1::MolarCv, cv),
-            (FrozenMixturePropertyV1::MassSpecificCp, mass_specific_cp),
-            (FrozenMixturePropertyV1::MassSpecificCv, mass_specific_cv),
-        ] {
-            if !value.is_finite() {
-                return Err(FrozenIdealGasMixtureErrorV1::NonFiniteEvaluation {
-                    property,
-                    bits: value.to_bits(),
-                });
-            }
-        }
-        Ok(FrozenIdealGasMixtureHeatCapacitiesV1 {
-            cp: MolarHeatCapacityV1::new(cp),
-            cv: MolarIsochoricHeatCapacityV1::new(cv),
-            mass_specific_cp: MassSpecificIsobaricHeatCapacityV1::new(mass_specific_cp),
-            mass_specific_cv: MassSpecificIsochoricHeatCapacityV1::new(mass_specific_cv),
-        })
+        FrozenIdealGasMixtureHeatCapacitiesV1::from_molar_cp(cp, molar_mass)
     }
 
     /// Evaluate frozen ideal-gas mixture properties at absolute `T` and `p`.
@@ -809,6 +805,34 @@ pub struct FrozenIdealGasMixtureHeatCapacitiesV1 {
 }
 
 impl FrozenIdealGasMixtureHeatCapacitiesV1 {
+    pub(crate) fn from_molar_cp(
+        cp: f64,
+        molar_mass: f64,
+    ) -> Result<Self, FrozenIdealGasMixtureErrorV1> {
+        let cv = cp - UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
+        let mass_specific_cp = cp / molar_mass;
+        let mass_specific_cv = cv / molar_mass;
+        for (property, value) in [
+            (FrozenMixturePropertyV1::MolarCp, cp),
+            (FrozenMixturePropertyV1::MolarCv, cv),
+            (FrozenMixturePropertyV1::MassSpecificCp, mass_specific_cp),
+            (FrozenMixturePropertyV1::MassSpecificCv, mass_specific_cv),
+        ] {
+            if !value.is_finite() {
+                return Err(FrozenIdealGasMixtureErrorV1::NonFiniteEvaluation {
+                    property,
+                    bits: value.to_bits(),
+                });
+            }
+        }
+        Ok(Self {
+            cp: MolarHeatCapacityV1::new(cp),
+            cv: MolarIsochoricHeatCapacityV1::new(cv),
+            mass_specific_cp: MassSpecificIsobaricHeatCapacityV1::new(mass_specific_cp),
+            mass_specific_cv: MassSpecificIsochoricHeatCapacityV1::new(mass_specific_cv),
+        })
+    }
+
     /// Frozen molar heat capacity at constant pressure.
     #[must_use]
     pub const fn cp(self) -> MolarHeatCapacityV1 {

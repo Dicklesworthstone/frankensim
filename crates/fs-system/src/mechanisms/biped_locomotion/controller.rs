@@ -5,14 +5,14 @@ use super::{
     CatalogRobotModel, G1_MODEL_ACTUATORS as JOINTS, G1_POLICY_ACTUATORS as RESIDUALS,
     G1WalkingError, G1WalkingEvaluator, Vec3, requested_torque,
 };
+use crate::elements::{ElementError, SignalLimiter};
+use crate::{PortRef, System, SystemBuilder};
 use core::cell::RefCell;
 use core::num::NonZeroUsize;
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::StableId;
 use fs_ports::component::{Class, Component, PortSpec, Proposal, Receipt};
-use crate::elements::{ElementError, SignalLimiter};
-use crate::{PortRef, System, SystemBuilder};
 use std::rc::Rc;
 
 const INPUTS: [(&str, usize); 6] = [
@@ -114,8 +114,32 @@ pub(super) struct Drive {
     output: PortRef,
     sample: Rc<RefCell<[f64; WIDTH]>>,
     dt_s: f64,
+    pub(super) clock: TickClock,
+}
+
+pub(super) struct TickClock {
     gate: CancelGate,
     pool: ArenaPool,
+}
+
+impl TickClock {
+    pub(super) fn scope<R>(&self, step: usize, run: impl FnOnce(&Cx<'_>) -> R) -> R {
+        self.pool.scope(|arena| {
+            let key = StreamKey {
+                seed: 0,
+                kernel_id: 0x4731,
+                tile: 0,
+                iteration: step as u64,
+            };
+            run(&Cx::new(
+                &self.gate,
+                arena,
+                key,
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            ))
+        })
+    }
 }
 
 fn refused(error: impl core::fmt::Display) -> G1WalkingError {
@@ -155,8 +179,10 @@ impl Drive {
             system: builder.seal().map_err(refused)?,
             sample,
             dt_s: evaluator.config.step_s,
-            gate: CancelGate::new_clock_free(),
-            pool: ArenaPool::new(ArenaConfig::default()),
+            clock: TickClock {
+                gate: CancelGate::new_clock_free(),
+                pool: ArenaPool::new(ArenaConfig::default()),
+            },
         })
     }
 
@@ -182,22 +208,8 @@ impl Drive {
                 step as f64 * self.dt_s,
             ]);
         }
-        self.pool.scope(|arena| {
-            let key = StreamKey {
-                seed: 0,
-                kernel_id: 0x4731,
-                tile: 0,
-                iteration: step as u64,
-            };
-            let cx = Cx::new(
-                &self.gate,
-                arena,
-                key,
-                Budget::INFINITE,
-                ExecMode::Deterministic,
-            );
-            self.system.step(self.dt_s, &cx).map_err(refused)
-        })?;
+        self.clock
+            .scope(step, |cx| self.system.step(self.dt_s, cx).map_err(refused))?;
         Ok(self
             .system
             .last_output(self.output)
@@ -223,20 +235,7 @@ mod tests {
         let limits = effort_limits(&evaluator.catalog);
         assert_eq!(command, limits.map(|x| -x));
         let feedback = Feedback::new(&evaluator);
-        drive.pool.scope(|arena| {
-            let key = StreamKey {
-                seed: 0,
-                kernel_id: 0x4731,
-                tile: 0,
-                iteration: 0,
-            };
-            let cx = Cx::new(
-                &drive.gate,
-                arena,
-                key,
-                Budget::INFINITE,
-                ExecMode::Deterministic,
-            );
+        drive.clock.scope(0, |cx| {
             let case = Case {
                 state: &(),
                 stale: &(),
@@ -244,7 +243,7 @@ mod tests {
                 inputs: &*drive.sample.borrow(),
             };
             assert!(matches!(
-                check_component(&feedback, &case, &cx).unwrap(),
+                check_component(&feedback, &case, cx).unwrap(),
                 Observed::Stepped { .. }
             ));
         });

@@ -20,14 +20,15 @@ export function instrument(a,version){
   if(!ten)throw Error("Missing ten-string instrument");
   return {...six,...ten};
 }
-export function cards(a, name) {
+export function cards(a, name, live=false) {
   const b = name === "gold" ? a.gold : a.wood;
   const n=b.wires.length;
-  if(n<6||n>CAPACITY||b.wires.some(w=>w.length!==10)||b.modes.length!==96||
+  const wires=live?b.concert:b.wires;
+  if(n<6||n>CAPACITY||wires?.length!==n||wires.some(w=>w.length!==10)||b.modes.length!==96||
      b.modes.some(m=>m.length!==10+2*n))throw Error("Wrong bridge layout");
   const pad=Array(CAPACITY-n).fill(0);
   const modes=b.modes.flatMap(m=>[...m.slice(0,2+n),...pad,...m.slice(2+n,2+2*n),...pad,...m.slice(2+2*n)]);
-  return new Float64Array([...b.wires.flat(),...Array(10*pad.length).fill(0),
+  return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
     ...modes,...a.rooms.flat(2),...a.player.digits.flat()]);
 }
 
@@ -93,7 +94,7 @@ function gestures(player,near,wires){
 export class Guitar {
   constructor(module, assembly, name, live=false) {
     const b = this.b = new WebAssembly.Instance(module).exports;
-    const card = cards(assembly, name);
+    const card = cards(assembly, name, live);
     this.count=assembly.wood.wires.length;
     if (card.length !== 3181 || b.box_channels() !== STRIDE) throw Error("Wrong soundbox ABI");
     const pointer = b.box_card();

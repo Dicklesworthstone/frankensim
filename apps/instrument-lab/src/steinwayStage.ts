@@ -96,7 +96,7 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
   const env=studio();
   scene.environment=env;scene.environmentIntensity=.44;
   scene.background=new T.Color(0x101822);
-  hall(salon);
+  const cutaway=hall(salon);
   let piano=makePiano(world,model);
   const ambience=new T.HemisphereLight(0xd5e9ff,0xd28a5c,.54);
   scene.add(ambience);
@@ -149,8 +149,11 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         const i=f.note.digit<0?0:4;
         const cx=f.palm[i]!*(i?.001:-.001);
         const x=d.pin===undefined?.38*cx+.62*current.x:current.x;
-        focus.set(x,.032,-.038);
-        width=.243;span=.141;yaw=2.584;tilt=.553;angle=37;break;
+        // Look along the gaps between the sharps. An oblique, low shot
+        // would put a black key in front of the loaded white surface.
+        const depth=d.pin===undefined?f.note.z:(current.ebony?72:30);
+        focus.set(x,.03,-.001*(24+.42*depth));
+        width=.261;span=.162;yaw=2.985;tilt=.936;angle=37;break;
       }
       case "action":
         if(d.jack){
@@ -176,7 +179,14 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
       case "power":
         focus.set(-.027,.066,-1.09);span=1.53;width=2.91;yaw=1.32;tilt=1.34;break;
       case "room":
-        focus.set(1.04,-.02,-1.18);span=4.4;width=6.48;yaw=.51;tilt=.56;angle=65;break;
+        // Keep both the seat at the keys and the distant row in frame.
+        focus.set(1.57,.08,-1.18);span=4.4;width=6.88;
+        yaw=.095;tilt=aspect<1?.95:.56;angle=65;
+        if(aspect<.86){
+          focus.set(1.55,.36,-1.15);yaw=1.325;tilt=1.12;
+          width=4.12;span=7.45;angle=44;
+        }
+        break;
       case "live":
         focus.set(0,.02,-.183);span=.673;width=1.48;yaw=-.17;tilt=1.02;break;
       case "spectrum":break;
@@ -185,7 +195,7 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
       yaw=.16;tilt=1.269;roll=-.06;span=2.78;width=1.81;
     }
     if(aspect<1.14&&d.lens==="grand"&&!d.zoom){
-      yaw=.532;tilt=.55;span=3.08;width=2.64;
+      yaw=.603;tilt=.405;span=3.08;width=2.70;
     }
     // Pan a moving hand shot softly as the pianist crosses the keyboard.
     const now=performance.now();
@@ -203,11 +213,11 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     camera.position.copy(centre).addScaledVector(ray,radius);
     camera.fov=angle;
     camera.near=Math.max(.0015,.015*radius);
-    camera.far=Math.max(19,radius+10);
+    camera.far=radius+30;
     camera.lookAt(centre);camera.rotateZ(roll);
     camera.updateProjectionMatrix();camera.updateMatrixWorld();
-    salon.visible=(d.lens!=="action"&&d.lens!=="board"&&camera.position.y>baseY+.003&&
-      Math.hypot(camera.position.x,camera.position.z+1.1)<5.62);
+    salon.visible=d.lens!=="action"&&d.lens!=="board"&&camera.position.y>baseY+.003;
+    if(salon.visible)cutaway(camera.position);
     const r=clamp(height*.89,.3,2.45);
     // Light the foot from below the keybed so the case does not mask it.
     sun.position.copy(centre).add(d.lens==="pedal"?v(2.6,.64,1.5):keyLight);
@@ -368,7 +378,8 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
   const resize=new ResizeObserver(()=>draw());resize.observe(canvas);
   function update(next:Display,value:Frame,live:boolean,newModel?:Model){
     const change=next.lens!==d.lens||next.zoom!==d.zoom||next.jack!==d.jack;
-    if(change||newModel){
+    // A queued layer change must not receive the old layer's labels.
+    if(next!==d||newModel){
       revision++;delete canvas.dataset.ready;
     }
     d=next;f=value;playing=live;

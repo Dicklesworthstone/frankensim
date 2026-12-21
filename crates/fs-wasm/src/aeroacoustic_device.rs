@@ -10,7 +10,7 @@
 
 use fs_couple::aeroacoustic_device::{
     AeroacousticDevice, AeroacousticDeviceSpec, DEVICE_JET_NODES, DEVICE_SAMPLE_RATE,
-    MAX_SIDE_PORTS,
+    DEVICE_SUBSTEPS, MAX_SIDE_PORTS,
 };
 use std::cell::RefCell;
 
@@ -27,6 +27,7 @@ struct ActiveDevice {
     device: AeroacousticDevice,
     header: Vec<f32>,
     block: Vec<f32>,
+    scratch: Vec<f32>,
     probes_per_snap: usize,
     bore_nodes: usize,
     port_count: usize,
@@ -95,6 +96,7 @@ pub fn load_fsim(src: &str, flags: u32) -> Result<Vec<f32>, String> {
             device,
             header,
             block,
+            scratch: vec![0.; probes],
             probes_per_snap: probes,
             bore_nodes,
             port_count,
@@ -162,6 +164,31 @@ pub fn csg_slice(x0: f64, x1: f64, y0: f64, y1: f64, nx: usize, ny: usize) -> Ve
     })
 }
 
+/// Boundary exchange with a regulator, pneumatic actuator or respiratory
+/// system. Callers supply pressure at the mechanical substeps and the
+/// actual open fractions of every side port. After each acoustic frame
+/// the upstream system receives the channel flow (m³/s) and returns its
+/// contribution to the receiver (Pa). A sealed supply returns zero.
+pub trait PressureSource {
+    /// Fill every opening in [0, 1] and return nonnegative supply pressures (Pa).
+    fn inlet(&mut self, openings: &mut [f64]) -> [f64; DEVICE_SUBSTEPS];
+    /// Return pressure from any other radiating boundaries at this same receiver.
+    fn exchange(&mut self, channel_m3_s: f64, frame: usize) -> f64;
+}
+
+/// Actuator targets for one callback. A connected source owns the
+/// pressure trajectory and openings. Jet geometry and turbulence
+/// parameters apply in either case.
+#[derive(Clone, Copy)]
+pub struct Controls {
+    pub open_mask: u32,
+    pub drive_pa: f64,
+    pub edge_offset_m: f64,
+    pub articulation: f64,
+    pub vibrato_depth: f64,
+    pub turbulence_gain: f64,
+}
+
 /// Step the loaded device by 128 audio frames (`48 kHz`) and copy `[audio(128), telemetry]` into `dst`.
 ///
 /// # Errors
@@ -175,33 +202,73 @@ pub fn step_block_into(
     turbulence_gain: f64,
     dst: &mut Vec<f32>,
 ) -> Result<(), String> {
+    let controls = Controls {
+        open_mask,
+        drive_pa,
+        edge_offset_m,
+        articulation,
+        vibrato_depth,
+        turbulence_gain,
+    };
+    step_packet(controls, dst, None, None)
+}
+
+/// Receives every physical row, including samples between stored rows.
+/// The slice is valid only during the call. Do not re-enter this device.
+pub type RowObserver<'a> = dyn FnMut(usize, &[f32]) + 'a;
+
+/// Run the same 128-frame packet for either prescribed or coupled flow.
+/// The observer does not change which rows are stored in the audio packet.
+///
+/// # Errors
+/// Invalid controls, port conditions or nonfinite pressure. If a source
+/// fails during a block, discard both states before starting a new run.
+pub fn step_packet(
+    controls: Controls,
+    dst: &mut Vec<f32>,
+    mut source: Option<&mut dyn PressureSource>,
+    mut observer: Option<&mut RowObserver<'_>>,
+) -> Result<(), String> {
     ACTIVE.with(|slot| {
         let mut binding = slot.borrow_mut();
         let Some(engine) = binding.as_mut() else {
             return Err("no .fsim device loaded".into());
         };
         engine.device.set_control(
-            open_mask,
-            drive_pa,
-            edge_offset_m,
-            articulation,
-            vibrato_depth,
-            turbulence_gain,
+            controls.open_mask,
+            controls.drive_pa,
+            controls.edge_offset_m,
+            controls.articulation,
+            controls.vibrato_depth,
+            controls.turbulence_gain,
         )?;
         let probes = engine.probes_per_snap;
         let bore_nodes = engine.bore_nodes;
         let port_count = engine.port_count;
         let (audio, trace) = engine.block.split_at_mut(BLOCK_FRAMES);
         for (i, sample_out) in audio.iter_mut().enumerate() {
-            let s = engine.device.sample();
+            let s = if let Some(port) = source.as_deref_mut() {
+                let mut openings = [f64::NAN; MAX_SIDE_PORTS];
+                let openings = &mut openings[..port_count];
+                let supply = port.inlet(openings);
+                let mut s = engine.device.advance(supply, openings)?;
+                s.microphone_pa += port.exchange(s.jet.jet_flow, i);
+                s
+            } else {
+                engine.device.sample()
+            };
             *sample_out = s.microphone_pa as f32;
             if !sample_out.is_finite() {
                 return Err("non-finite acoustic sample".into());
             }
-            if i % TELEMETRY_STRIDE == 0 {
+            if i % TELEMETRY_STRIDE == 0 || observer.is_some() {
                 let j = s.jet;
-                let base = (i / TELEMETRY_STRIDE) * probes;
-                let t = &mut trace[base..base + probes];
+                let t = if i % TELEMETRY_STRIDE == 0 {
+                    let base = (i / TELEMETRY_STRIDE) * probes;
+                    &mut trace[base..base + probes]
+                } else {
+                    &mut engine.scratch[..]
+                };
                 t[0..16].copy_from_slice(
                     &[
                         s.drive_pressure_pa,
@@ -241,6 +308,9 @@ pub fn step_block_into(
                 cursor += 2 * port_count;
                 t[cursor] = s.microphone_pa as f32;
                 t[cursor + 1] = j.edge_half_width as f32;
+                if let Some(record) = observer.as_deref_mut() {
+                    record(i, t);
+                }
             }
         }
         dst.clear();

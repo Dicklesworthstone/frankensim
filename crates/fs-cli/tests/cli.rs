@@ -649,7 +649,7 @@ fn g0_the_worked_example_fixtures_stay_fresh_through_the_real_cli_verb() {
     // real verb while retaining the original fixture bytes.
     assert!(
         output.stdout.contains(
-            "\"project_hash\":\"969f03eb6b6d498344bb4bc49e2f8ad618a2adc4e79e76837d426f33b86ff605\""
+            "\"project_hash\":\"78f29b237dc7ae5db7c73515e19f2673f8c30a0a669f9d7a71014b4cabac1ff8\""
         ),
         "heated-plate.fsim drifted from its frozen canonical hash"
     );
@@ -659,7 +659,7 @@ fn g0_the_worked_example_fixtures_stay_fresh_through_the_real_cli_verb() {
     assert_eq!(ref_out.exit_code, exit::SUCCESS);
     assert!(
         ref_out.stdout.contains(
-            "\"project_hash\":\"5757c3d113b8081506501f50fee9f58e685b26bdc8ee8c90ef4848e729157e69\""
+            "\"project_hash\":\"d0599881f5ddf8c703e078575f643b1d49af8cdb835212a6039d0f1c6923e10b\""
         ),
         "cooling-reference.fsim drifted from its frozen canonical hash"
     );
@@ -1492,10 +1492,12 @@ fn g1_a_passive_heatsink_also_radiates_and_runs_cooler() {
         std::fs::read_to_string(root.join("examples/heatsink-fan/heatsink-natural.fsim")).unwrap();
     let law_end = ":correlation \"convection.churchill-chu-vertical-plate\"))";
     assert_eq!(natural.matches(law_end).count(), 1);
-    let radiating = natural.replace(
-        law_end,
-        ":correlation \"convection.churchill-chu-vertical-plate\")) :radiation (radiation :surfaces (surfaces (surface :name \"gray-metal\" :target \"metal\" :card \"63485429663ba24d53d67a7d3b03ab0611f17f1e3e445e6a1ef4f636093a6e4f\" :query-temperature 300.0K :reservoir-temperature 293.15K)) :max-iterations 128 :temperature-tolerance 1e-8K :heat-tolerance 1e-7kg·m^2·s^-3 :relaxation 0.5)",
-    );
+    let radiating = natural
+        .replace(":solve-time 60.0s", ":solve-time 180.0s")
+        .replace(
+            law_end,
+            ":correlation \"convection.churchill-chu-vertical-plate\")) :radiation (radiation :surfaces (surfaces (surface :name \"gray-metal\" :target \"metal\" :card \"63485429663ba24d53d67a7d3b03ab0611f17f1e3e445e6a1ef4f636093a6e4f\" :query-temperature 300.0K :reservoir-temperature 293.15K)) :max-iterations 128 :temperature-tolerance 1e-8K :heat-tolerance 1e-7kg·m^2·s^-3 :relaxation 0.5)",
+        );
     let dir = scratch("heatsink-natural-radiating");
     let fsim = dir.join("heatsink-natural-radiating.fsim");
     std::fs::write(&fsim, &radiating).unwrap();

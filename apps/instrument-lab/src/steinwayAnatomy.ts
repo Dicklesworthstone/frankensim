@@ -47,19 +47,33 @@ function palm(meta:Palette,f:Frame,hand:number){
     const lengths=meta.length[k]!,ratio=meta.bend[k]!,pad=meta.pulp[k]!;
     const press=f.contacting.get(digit);
     let yaw=f.angles[index]!,p=f.angles[index+1]!,q=f.angles[index+2]!;
-    let depth=0,normal=v(0,-1,0);
-    if(press){
-      const {u,note}=press;
-      const x=note.x*s-a;
+    let depth=0;
+    const normal=v(0,-1,0);
+    const edge=press?undefined:f.edge.get(digit);
+    const target=press??edge;
+    if(target){
+      const {u,note}=target;
+      // Solve the endpoint in its own wrist frame before interpolating
+      // the free joint angles. The wrist may already be moving away.
+      const base=edge?.palm??f.palm,offset=hand*4;
+      const turn=base[offset+3]!/meta.wristArc,cos=Math.cos(turn),sin=Math.sin(turn);
+      const x=note.x*s-base[offset]!;
       const roll=angle(u[2]!);
-      const z=note.z+(246-note.z)*(1-Math.cos(roll))-(black(note.key)?12:0)*Math.sin(roll)-b;
+      const z=note.z+(246-note.z)*(1-Math.cos(roll))-(black(note.key)?12:0)*Math.sin(roll)-base[offset+2]!;
       const y=(black(note.key)?12:0)+pad-1000*u[0]!;
       [yaw,p,q]=close(lengths[0]!,lengths[1]!,lengths[2]!,ratio,rad*(k?105:72),
-        x*c-z*d-anchor[0]!,h+anchor[1]!-y,x*d+z*c-anchor[2]!);
-      depth=u[5]!+u[6]!;
-      normal=v(0,-1,0).applyAxisAngle(v(1,0,0),angle(u[2]!));
+        x*cos-z*sin-anchor[0]!,base[offset+1]!+anchor[1]!-y,x*sin+z*cos-anchor[2]!);
+      if(edge){
+        yaw+=edge.mix*(edge.free[0]!-yaw);
+        p+=edge.mix*(edge.free[1]!-p);
+        q+=edge.mix*(edge.free[2]!-q);
+      }else{
+        depth=u[5]!+u[6]!;
+        normal.applyAxisAngle(v(1,0,0),roll);
+      }
     }
     const along=v(s*Math.sin(r+yaw),0,-Math.cos(r+yaw));
+    const side=v(s*Math.cos(r+yaw),0,Math.sin(r+yaw));
     const angles:[number,number,number]=[p,q,q*ratio];
     const turn=[p,p+q,p+q*(1+ratio)];
     const points=[root];
@@ -75,7 +89,7 @@ function palm(meta:Palette,f:Frame,hand:number){
       const axis=centre.clone().sub(root).normalize();
       const roll=-s*clamp(1.24*(yaw+38*rad),0,62*rad);
       for(const x of [pip,dip])x.sub(root).applyAxisAngle(axis,roll).add(root);
-      along.applyAxisAngle(axis,roll);
+      side.applyAxisAngle(axis,roll);
     }
     // The last link ends at the inner face of the pulp. The shared
     // skin surface ends one pad radius beyond that bony landmark.
@@ -89,7 +103,7 @@ function palm(meta:Palette,f:Frame,hand:number){
     }
     const u=press?.u;
     const chain:DigitChain={
-      origin:root,pip,dip,tip,contact,normal,across:along,radius:.001*meta.radii[k]![1]!,
+      origin:root,pip,dip,tip,contact,normal,across:side,radius:.001*meta.radii[k]![1]!,
       probe:{angles,depth,force:u?.[4]??0,pulls:[u?.[8]??0,0,u?.[9]??0,0],
              yaw,travel:u?.[0]??0,mask:(u?.[4]??0)>0?1:0}
     };
@@ -144,10 +158,11 @@ export function pianist(parent:T.Group,meta:Palette) {
     pose=playerPose(meta,f);
     tissue.begin();nails.begin();cloth.begin();
     for(const [i,hand] of [pose.left,pose.right].entries()){
-      if(layer==="skin")keyHand(tissue,nails,hand,pose.centres[i]!,i?1:-1,meta.radii,meta.pulp);
+      const centres=pose.centres[i]!;
+      if(layer==="skin")keyHand(tissue,nails,hand,centres,i?1:-1,meta.radii,meta.pulp);
       else{
-        anatomyLayer(tissue,hand,false);
-        if(layer==="tendons")handTendons(nails,hand,pose.centres[i]!,i?1:-1,meta.radii,meta.pulp);
+        anatomyLayer(tissue,hand,false,hand.digits.map((c,j)=>({side:c.across,end:centres[j]!})));
+        if(layer==="tendons")handTendons(nails,hand,centres,i?1:-1,meta.radii,meta.pulp);
       }
       sleeve(cloth,hand);
     }
