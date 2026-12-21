@@ -32,8 +32,16 @@ as the demands. For Q = Σq + Yp and p = p_free − ZQ the total draw is
 (Σq + Yp_free)/(1 + YZ). No lagged shunt current is stored. A nonfinite
 draw or invalid Y is refused before advancing. Discard the line after
 an internal nonfinite solution. The main line has 8–512 cells and
-Courant number below 0.9. This check alone does not certify an attached
-stub or the stability of an external feedback loop.
+Courant number below 0.9.
+
+Both checked line constructors also test the lossless axial time step
+on the actual cell volumes and edge inertances, including the two pocket
+cells when present. For compliance C, incidence B and inertance L, they
+require positive tridiagonal pivots of 4 C/Δt − Δt B L⁻¹ Bᵀ. This catches
+short pockets and local pressure modes at abrupt changes of area. G3
+checks refusal and time refinement of a 40:1 constriction and a 4 mm
+blind pocket. This screen covers the axial chain only. Radiation, wall
+dynamics, lateral branches and external feedback need separate checks.
 
 `StagedValve` samples a two-stage opening and a linear closure in
 seconds. Reversals retain the current nominal pressure. External

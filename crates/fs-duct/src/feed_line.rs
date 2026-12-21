@@ -5,9 +5,43 @@ use super::{
 };
 
 impl BranchedDuct {
+    // Uniform gas, no lateral branches. The staggered lossless chain needs
+    // 4 C/dt - dt B L^-1 Bᵀ positive definite (compliance C, inertance L,
+    // incidence B). Eliminate pressure nodes from the blind end toward the
+    // outlet. Each edge contributes k = dt/L to both adjoining diagonals
+    // and +k off diagonal, so just one Schur correction crosses each cut.
+    fn resolved_line(spec: &BranchedDuctSpec, dt: f64) -> Result<Self, &'static str> {
+        let gas = spec.gas_inlet;
+        let mut pending = 0.;
+        let mut eliminate = |volume: f64, k: f64| {
+            let pivot = 4. * (volume / gas.bulk_modulus) / dt - pending - k;
+            if !pivot.is_finite() || pivot <= 0. {
+                return Err("unresolved axial pressure mode");
+            }
+            pending = k + k * (k / pivot);
+            Ok(())
+        };
+        if let Some(stub) = spec.upstream_stub {
+            let (dx, [near, far]) = stub.mesh();
+            let gain = |a| dt / (gas.density * dx / a);
+            eliminate(far * dx, gain(0.5 * (near + far)))?;
+            eliminate(near * dx, gain(near))?;
+        }
+        let n = spec.cells.max(8);
+        let dx = spec.length_m / n as f64;
+        for i in 0..n {
+            let area = spec.node_area(i);
+            let face = 0.5 * (area + spec.node_area(i + 1));
+            let span = if i == 0 { 0.5 * dx } else { dx };
+            eliminate(area * span, dt / (gas.density * dx / face))?;
+        }
+        eliminate(spec.node_area(n) * (0.5 * dx), 0.)?;
+        Ok(Self::new(spec, dt))
+    }
+
     /// Unbranched line in one gas, specified by nodal cross-sections from
     /// inlet to termination. As in `new`, short profiles extend their last
-    /// area to eight cells. Check the wave speed on that actual grid.
+    /// area to eight cells. Check the wave speed and axial modes on that grid.
     pub fn from_profile(
         gas: GasMedium,
         length_m: f64,
@@ -37,7 +71,7 @@ impl BranchedDuct {
         if gas.sound_speed() * dt_s * cells as f64 >= length_m {
             return Err("unresolved duct profile");
         }
-        Ok(Self::new(
+        Self::resolved_line(
             &BranchedDuctSpec {
                 length_m,
                 cells,
@@ -51,7 +85,7 @@ impl BranchedDuct {
                 termination,
             },
             dt_s,
-        ))
+        )
     }
 }
 
@@ -207,7 +241,7 @@ impl SupplyLine {
             upstream_stub: pocket,
             termination: TerminationKind::Unflanged,
         };
-        Ok(Self(BranchedDuct::new(&spec, dt_s)))
+        BranchedDuct::resolved_line(&spec, dt_s).map(Self)
     }
 
     pub fn pressure_pa(&self) -> f64 {
@@ -354,6 +388,42 @@ impl StagedValve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g3_axial_resolution_includes_constrictions_and_blind_pockets() {
+        let gas = GasMedium {
+            density: 1.25,
+            bulk_modulus: 140000.,
+            kinematic_viscosity: 1.5e-5,
+            prandtl: 0.71,
+            gamma: 1.4,
+        };
+        let dt = 1. / 48000.;
+        let tube = |areas: &[f64], step| {
+            BranchedDuct::from_profile(gas, 0.16, areas, TerminationKind::Closed, step)
+        };
+        let mut areas = [4e-4; 9];
+        assert!(tube(&areas, dt).is_ok());
+        // Even a pressure supported at the throat alone gives a Rayleigh
+        // quotient dt² ω² = 41 (c dt/dx)² > 4, despite c dt/dx < 0.35.
+        areas[4] /= 40.;
+        assert!(tube(&areas, dt).is_err());
+        let mut resolved = tube(&areas, dt / 2.).unwrap();
+        for i in 0..256 {
+            resolved.step(&[], |_, _| if i == 0 { 2e-8 } else { 0. });
+            assert!((0..9).all(|j| resolved.pressure(j).abs() < 0.1));
+        }
+        let line = |step| {
+            let pocket = StubCavitySpec {
+                length_m: 0.004,
+                area_near_m2: 2e-4,
+                area_far_m2: 2e-4,
+            };
+            SupplyLine::new(0.16, 4e-4, gas, Some(pocket), 8, step)
+        };
+        assert!(line(dt).is_err());
+        assert!(line(dt / 4.).is_ok());
+    }
 
     #[test]
     fn g1_g3_reversing_a_pneumatic_pulse_preserves_loss_and_reverses_flow() {

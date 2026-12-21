@@ -95,6 +95,13 @@ pub struct StubCavitySpec {
     pub area_far_m2: f64,
 }
 
+impl StubCavitySpec {
+    fn mesh(self) -> (f64, [f64; 2]) {
+        let dx = (0.5 * self.length_m).max(0.002);
+        (dx, [self.area_near_m2.max(2.0e-5), self.area_far_m2.max(2.0e-5)])
+    }
+}
+
 /// Complete declarative specification of a generic time-domain branched duct.
 #[derive(Clone, Debug)]
 pub struct BranchedDuctSpec {
@@ -118,6 +125,17 @@ pub struct BranchedDuctSpec {
     pub upstream_stub: Option<StubCavitySpec>,
     /// Far-end acoustic termination condition.
     pub termination: TerminationKind,
+}
+
+impl BranchedDuctSpec {
+    fn node_area(&self, i: usize) -> f64 {
+        self.node_areas_m2
+            .get(i)
+            .or_else(|| self.node_areas_m2.last())
+            .copied()
+            .unwrap_or(1.0e-4)
+            .max(1.0e-6)
+    }
 }
 
 /// Solve `quad * q * |q| + linear * q = force` exactly and stably for signed `q`.
@@ -442,8 +460,7 @@ struct StubCavity {
 
 impl StubCavity {
     fn new(spec: StubCavitySpec, gas: GasMedium, dt: f64, wall: &WallQuadrature) -> Self {
-        let dx = (0.5 * spec.length_m).max(0.002);
-        let areas = [spec.area_near_m2.max(2.0e-5), spec.area_far_m2.max(2.0e-5)];
+        let (dx, areas) = spec.mesh();
         let nodes = std::array::from_fn(|i| {
             let a = areas[i];
             let r = (a / PI).sqrt();
@@ -1042,13 +1059,7 @@ impl BranchedDuct {
         let dx = spec.length_m / cells as f64;
         let wall = WallQuadrature::new(dt);
 
-        let area_at = |i: usize| -> f64 {
-            spec.node_areas_m2
-                .get(i)
-                .copied()
-                .unwrap_or_else(|| spec.node_areas_m2.last().copied().unwrap_or(1.0e-4))
-                .max(1.0e-6)
-        };
+        let area_at = |i| spec.node_area(i);
 
         let mut edge_inertance = vec![0.0; cells];
         let mut edge_viscous = vec![0.0; cells];
