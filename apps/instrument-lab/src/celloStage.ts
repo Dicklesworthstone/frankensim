@@ -6,7 +6,7 @@ import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
 import type { Digit, Gesture } from "./celloPlayer";
 import { anatomy, type Posture } from "./celloAnatomy";
-import { hands, type Layer } from "./celloHands";
+import { seatedHands, type Layer } from "./celloHands";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
 import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier";
@@ -1044,7 +1044,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   if(room)scene.add(room);
   const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
-  const musician=hands(cello);
+  const musician=seatedHands(cello);
   let playerLayer:Layer="skin", playerView="both", followThumb=false;
   let player:Posture|undefined;
   const focusHand=new T.Vector3();

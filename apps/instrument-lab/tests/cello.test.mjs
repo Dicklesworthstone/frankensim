@@ -9,9 +9,10 @@ import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
 import { decodePrelude, readContacts, readEdges, verifyRecording } from "../src/celloPrelude.ts";
 import { readPlayer } from "../src/celloPlayer.ts";
 import { anatomy } from "../src/celloAnatomy.ts";
+import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
-import { Group, Vector3, Float32BufferAttribute } from "three";
+import { Group, Vector3, Triangle, Float32BufferAttribute } from "three";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
@@ -310,6 +311,22 @@ function checkRibbon(music) {
 }
 
 test("G3. The solved fingers follow their own take through seeks, shifts and double stops",async t=>{
+  const scene=new Group(),draw=seatedHands(scene);
+  const skin=scene.getObjectByName("Hand surface").children[0];
+  const triangle=new Triangle(),point=new Vector3();
+  function surfaceGap(contact){
+    const q=skin.worldToLocal(contact.clone());
+    const {index,attributes:{position}}=skin.geometry;
+    let gap=Infinity;
+    for(let i=0;i<index.count;i+=3){
+      triangle.a.fromBufferAttribute(position,index.getX(i));
+      if(triangle.a.distanceToSquared(q)>16**2)continue;
+      triangle.b.fromBufferAttribute(position,index.getX(i+1));
+      triangle.c.fromBufferAttribute(position,index.getX(i+2));
+      gap=Math.min(gap,triangle.closestPointToPoint(q,point).distanceTo(q));
+    }
+    return gap;
+  }
   for(const folder of ["","gold","shared"]){
     const read=name=>{
       const b=readFileSync(join(performanceDir,folder,name));
@@ -370,12 +387,20 @@ test("G3. The solved fingers follow their own take through seeks, shifts and dou
     const arm=readFileSync(new URL("../../../data/anatomy/human/upper_limb.rs",import.meta.url),"utf8");
     const upper=Number(/\bupper:\s*([\d.]+)/.exec(arm)[1]);
     const forearm=Number(/\bforearm:\s*([\d.]+)/.exec(arm)[1]);
-    for(const ms of [end,54000.5,200,end/2,0]){
+    for(const ms of [end,54000.5,200,end/2,2205,0]){
       const gesture=player.at(ms), pose=anatomy(gesture);
+      draw(pose,"skin");
+      scene.updateMatrixWorld();
       for(const hand of [pose.left,pose.right]){
         assert.ok(Math.abs(hand.shoulder.distanceTo(hand.elbow)-upper)<1e-9);
         assert.ok(Math.abs(hand.elbow.distanceTo(hand.wrist)-forearm)<1e-9);
         assert.equal(hand.digits.length,5);
+        // Opposing grips share a narrow piece of leather. Check the
+        // triangles at each loaded pad, including the middle links.
+        for(const d of hand.digits)if(d.probe.force>0){
+          const mm=surfaceGap(d.contact);
+          assert.ok(mm<.25,`${folder} at ${ms} ms, contact misses skin by ${mm} mm`);
+        }
         for(const [i,{origin,pip,dip,tip}] of hand.digits.entries()){
           const joints=[origin,pip,dip,tip];
           for(let j=0;j<3;j++)

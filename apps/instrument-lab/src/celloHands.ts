@@ -3,6 +3,8 @@
 import * as T from "three";
 import { Vector3 as V } from "three";
 import type { DigitChain, Hand, Posture } from "./celloAnatomy";
+import { makeHandView } from "./anatomy/hand.js";
+import human from "../../../data/anatomy/human/hand.json" with {type:"json"};
 
 export type Layer="skin"|"tendons"|"bones";
 type Ring=[centre:V,width:number,depth?:number,shade?:number,opacity?:number];
@@ -484,19 +486,40 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
   const wristAxis=axis(elbow,wrist);
   for(const sign of [-1,1]){
     const outer=offset(elbow,across,sign*.013);
-    const inner=offset(wrist,across,sign*.013);
-    bone(s,outer,inner,dorsal,sign===1 ? .0071 : .009);
+    const radial=sign<0;
+    const inner=offset(wrist,across,sign*(radial ? .010 : .014));
+    const u=axis(outer,inner);
+    // Flare the radius into the scaphoid and lunate. On the ulnar
+    // side the articular disc spans the interval to the triquetrum.
+    const width=radial ? .0125 : .007;
+    const r=radial ? .0062 : .0058;
+    const shaft=(t:number,w:number,h=w):Ring=>[between(outer,inner,t),w,h];
+    s.tube([shaft(.002,r*.12),shaft(.024,r*1.4),shaft(.095,r*1.12),
+      shaft(.28,r),shaft(.55,r*.88),shaft(.79,r),shaft(.91,.78*width,r*1.15),
+      shaft(.967,width,.009),shaft(.983,width,.0085),shaft(.991,width*.19,r*.18)],
+      across,BONE,18);
+    s.oval(offset(inner,u,-.005),offset(inner,u,radial?.0004:.0016),
+      across,width*.95,.008,CARTILAGE,16);
+    const styloid=offset(inner,across,sign*width*.79);
+    s.oval(offset(styloid,u,-.016),offset(styloid,u,radial?.005:.002),
+      dorsal,.0037,.0038,BONE,12);
+    s.tube([[offset(styloid,u,-.004),.0014],[styloid,.0018],
+      [offset(styloid,axis(wrist,centre),.011),.0013]],across,LIGAMENT,8);
   }
   // The proximal row includes the small palmar pisiform.
   for(let i=0;i<8;i++){
-    const q=offset(between(wrist,centre,i<4 ? .055 : .22),across,((i%4)-1.5)*.012);
-    if(i===3)q.addScaledVector(dorsal,-.006);
+    const q=offset(between(wrist,centre,i<4 ? .062 : .22),across,((i%4)-1.5)*.012);
+    if(i===3)q.addScaledVector(dorsal,-.008).addScaledVector(across,-.004);
     if(i===4){
       // The trapezium projects towards the palm under the thumb.
       s.oval(offset(q,dorsal,.006),hand.saddle,across,.0087,.008,BONE,12);
       continue;
     }
-    s.oval(offset(q,across,-.0075),offset(q,across,.0075),dorsal,.008,.007,BONE,10);
+    const w=i===3?.005:i===1||i===6?.008:.007;
+    const bias=i===0||i===7?.32:-.11;
+    const line=axis(wrist,centre).addScaledVector(across,bias).normalize();
+    s.tube([[-1,.06],[-.85,.78],[-.57,1],[.34,1.03],[.78,.82],[1,.12]].map(
+      ([t,r])=>[offset(q,line,t!*w),r!*w,r!*w*.92]),across,BONE,14);
   }
   digits.forEach((c,i)=>{
     const {origin:a,pip:b,dip:d,tip:e,radius:r,probe}=c;
@@ -551,11 +574,20 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
     // Keep the distal fat visible in the tendon dissection. Flatten
     // its contact patch by the same indentation as the skin.
     if(c.cane){
-      const from=c.cane.pad;
-      s.tube([[offset(from,c.normal,-.002),.0001],[from,.56*r],
-        [between(from,c.contact,.6),.72*r],[c.contact,.38*r],
-        [offset(c.contact,c.normal,.0003),.0001]],side,FAT,14,c);
-      s.oval(offset(end,axis(d,e),-.004),e,side,.56*r,.55*r,FAT);
+      // The load sits on a continuous volar pad along the middle
+      // link. Its indentation is measured at the actual bearing
+      // station, which can be well away from the centre of the bone.
+      const from=c.cane.pad, toward=axis(from,c.contact);
+      const depth=from.distanceTo(c.contact);
+      const patch=(p:V,t:number,w:number):Ring=>[offset(p,toward,t*depth),w*r,w*depth*.79];
+      s.tube([patch(b,.35,.06),patch(between(b,from,.29),.42,.53),
+        patch(between(b,from,.71),.46,.69),patch(from,.47,.73),
+        patch(between(from,d,.52),.45,.64),patch(between(from,d,.84),.39,.43),
+        patch(d,.28,.06)],side,FAT,18,c);
+      const pulp=(t:number,w:number):Ring=>[
+        offset(between(d,e,t),palmward[3]!,.27*w*r),w*r,.89*w*r];
+      s.tube([pulp(.09,.08),pulp(.34,.44),pulp(.66,.61),pulp(.8,.52),
+        pulp(.945,.31),pulp(1,.01)],side,FAT,16,c);
       return;
     }
     const pad=offset(c.contact,c.normal,-.006);
@@ -591,13 +623,97 @@ export function sleeve(s:Surface,hand:Hand){
   ],seam,DRESS,24);
 }
 
-export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff){
+// The shared hand surface takes millimetre joint centres, thumb first.
+// Keep the actual flexion plane of each thumb as it travels around the
+// neck or under the leather. Neither contact is a horizontal key.
+const mm=(point:V)=>point.clone().multiplyScalar(1000);
+const nailCards=human.digits.map((digit,i)=>{
+  const bone=digit.link_mm.map(x=>x/1000);
+  bone[15]=digit.nail_mm.thickness/1000;
+  bone[17]=digit.pad_mm/1000;
+  bone[18]=i?human.callus_m.left_finger:human.callus_m.left_thumb;
+  bone[19]=human.callus_m.right;
+  return bone;
+});
+
+function seatedSkin(group:T.Group){
+  group.name="Hand surface";
+  group.scale.setScalar(.001);
+  const draw=makeHandView(group);
+  for(const mesh of group.children)
+    if(mesh instanceof T.Mesh && mesh.material.transparent)mesh.castShadow=false;
+  return (pose:Posture)=>{
+    const hands=[pose.left,pose.right];
+    const arms=hands.map(({wrist,elbow,shoulder})=>({
+      wrist:mm(wrist),elbow:mm(elbow),shoulder:mm(shoulder)
+    }));
+    const poses=hands.flatMap(({digits},i)=>[4,0,1,2,3].map((j,d)=>{
+      const ray=digits[j]!, {probe}=ray;
+      return {id:5*i+d,d,left:i===0,bone:nailCards[d]!,
+        joints:[ray.origin,ray.pip,ray.dip,ray.tip].map(q=>mm(q).toArray()),
+        along:ray.across.toArray(),bend:ray.normal.clone().negate().toArray(),
+        opposed:false,shortNail:true,palmDown:true,
+        // Conform in the actual three-dimensional support frames below.
+        active:false,pressure:probe.force,indent:1000*probe.depth,nailBend:0,
+        deep:probe.pulls[0],shallow:probe.pulls[1],ligament:0};
+    }));
+    // Flatten the pulp along the solved normal on the fingerboard.
+    // On the bow the middle links wrap a cylinder, leaving the distal
+    // tips free. Fit the same surface under the nails and the skin.
+    const point=new V(),delta=new V();
+    const pads=hands.map(({digits})=>digits.map(ray=>{
+      const cane=ray.cane;
+      const face=cane ? axis(ray.contact,cane.centre) : ray.normal;
+      return {face,at:mm(ray.contact),radius:1000*ray.radius,
+        tangent:cane&&cross(face,cane.axis),r:1000*(cane?.radius??0)};
+    }));
+    // A thumb and a ring finger oppose one another across just 10 mm
+    // of leather. Applying both contact planes to every nearby point
+    // would shear the ring finger through the stick.
+    function conform(vertices:number[]|Float32Array){
+      for(let i=0;i<vertices.length;i+=3){
+        point.fromArray(vertices,i);
+        let nearest,dist=15*15;
+        for(const pad of pads[i<vertices.length/2?0:1]!){
+          const d=point.distanceToSquared(pad.at);
+          if(d<dist){nearest=pad;dist=d}
+        }
+        if(!nearest)continue;
+        const {face,at,tangent,radius,r}=nearest;
+        const depth=delta.subVectors(point,at).dot(face);
+        if(depth<=0)continue;
+        if(tangent){
+          // A chord between two points on a curved stick would cut
+          // through it. Seat the load-bearing face in the tangent
+          // plane. The flanks roll off onto the cylinder.
+          const over=Math.max(0,Math.abs(delta.dot(tangent))-r*.8);
+          const move=depth-over*over/(2*r);
+          if(move>0 && depth<2*r)point.addScaledVector(face,-move);
+        }else if(dist<2.25*radius*radius){
+          point.addScaledVector(face,-depth);
+        }
+        point.toArray(vertices,i);
+      }
+    }
+    draw({poses,arms,conform},false);
+  };
+}
+
+export function seatedHands(parent:T.Group){
+  return hands(parent,"Cellist",false,0xffffff,seatedSkin);
+}
+
+export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff,
+                      surface?:(group:T.Group)=>(pose:Posture)=>void){
   const group=new T.Group();
   group.name=name;
   parent.add(group);
   const tissue=new Surface(group,.61);
   const nacre=new Surface(group,.34);
   const cloth=new Surface(group,.91,true,castSleeveShadow,clothColor);
+  const skin=new T.Group();
+  group.add(skin);
+  const drawSkin=surface?.(skin);
   let last:Posture|undefined, mode:Layer|undefined;
   return (posture:Posture|undefined,layer:Layer)=>{
     group.visible=!!posture;
@@ -605,7 +721,9 @@ export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothC
     last=posture;
     mode=layer;
     tissue.begin(); nacre.begin(); cloth.begin();
-    for(const hand of [posture.left,posture.right]){
+    skin.visible=layer==="skin" && !!drawSkin;
+    if(skin.visible)drawSkin!(posture);
+    else for(const hand of [posture.left,posture.right]){
       if(layer==="skin")handSkin(tissue,nacre,hand);
       else anatomyLayer(tissue,hand,layer==="tendons");
       sleeve(cloth,hand);
