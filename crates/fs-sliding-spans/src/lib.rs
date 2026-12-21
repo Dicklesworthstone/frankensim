@@ -183,11 +183,11 @@ impl SpanNetwork {
 }
 
 impl LiveControl {
-    fn new(card: &[f64]) -> Result<Self, Invalid> {
+    fn new(card: &[f64], coating: rosin::Layer) -> Result<Self, Invalid> {
         let (assembly, modes) = Assembly::read(card, true)?;
         Ok(Self {
             player: player::Player::new(&assembly),
-            system: SpanNetwork::prepare(assembly, modes, rosin::Layer::reference())?,
+            system: SpanNetwork::prepare(assembly, modes, coating)?,
             elapsed: 0.,
             filter: [[0.; 8]; 16],
             draw_speed: 0.13 + 0.47 * 0.58,
@@ -389,6 +389,7 @@ impl LiveControl {
                 }
                 let mut fresh = player::Player::new(&self.system.assembly);
                 fresh.enabled = self.player.enabled;
+                fresh.pad_twist = self.player.pad_twist;
                 fresh.firmness = self.player.firmness;
                 fresh.station_m = self.player.station_m;
                 self.player = fresh;
@@ -452,6 +453,19 @@ pub extern "C" fn capacity() -> usize {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn init(bytes: usize) -> bool {
+    initialize(bytes, rosin::Layer::reference())
+}
+
+/// Use the effective effusivity of the coated stationary substrate
+/// (W √s / m² K). The moving strip and film remain the reference pair.
+#[unsafe(no_mangle)]
+pub extern "C" fn init_coated(bytes: usize, effusivity: f64) -> bool {
+    let mut layer = rosin::Layer::reference();
+    layer.effusivity[0] = effusivity;
+    initialize(bytes, layer)
+}
+
+fn initialize(bytes: usize, layer: rosin::Layer) -> bool {
     ENGINE.with_borrow_mut(|v| {
         // Free the old bank before packing the next one. Memory growth
         // would detach a host's already-mapped audio and pose buffers.
@@ -461,7 +475,7 @@ pub extern "C" fn init(bytes: usize) -> bool {
         if bytes > capacity() || !bytes.is_multiple_of(8) {
             return false;
         }
-        *v = CARD.with_borrow(|card| LiveControl::new(&card[..bytes / 8]).ok());
+        *v = CARD.with_borrow(|card| LiveControl::new(&card[..bytes / 8], layer).ok());
         v.is_some()
     })
 }
@@ -483,6 +497,15 @@ pub extern "C" fn musician(firmness: f64) {
             if firmness > 0. {
                 v.player.firmness = firmness.clamp(0.1, 2.);
             }
+        }
+    });
+}
+/// Apply the pad's tangential impedance also to torsional surface motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn pad_twist(enabled: bool) {
+    ENGINE.with_borrow_mut(|v| {
+        if let Some(v) = v {
+            v.player.pad_twist = enabled;
         }
     });
 }
@@ -599,8 +622,11 @@ mod tests {
             0.999, 0.995, 0.13, // heavy cable without a twist channel
             800., 4., 0.4, 0., 0., 0., 0.5, 0., 0., 0.,
         ];
-        let v = LiveControl::new(&card).unwrap();
-        ENGINE.with_borrow_mut(|slot| *slot = Some(v));
+        let bytes = std::mem::size_of_val(&card);
+        CARD.with_borrow_mut(|s| s[..card.len()].copy_from_slice(&card));
+        assert!(!init_coated(bytes, f64::NAN));
+        assert!(!init_coated(bytes, -1.));
+        assert!(init_coated(bytes, 1700.));
         assert!(!station(0.059));
         musician(1.);
         assert!(station(0.043) && !station(0.042));
@@ -637,9 +663,10 @@ mod tests {
         BLOCK.with_borrow(|out| assert!(out.iter().all(|x| *x == 0.)));
         ENGINE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().player.station_m, Some(0.043)));
         card[25] = 758.;
-        assert!(matches!(LiveControl::new(&card), Err(Invalid::Wire(0))));
+        let admit = |row: &[f64]| LiveControl::new(row, rosin::Layer::reference());
+        assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
         card[25] = 0.;
         card[20] = 0.04;
-        assert!(matches!(LiveControl::new(&card), Err(Invalid::Wire(0))));
+        assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
     }
 }

@@ -220,7 +220,11 @@ The studio coefficient file begins with 4 by 10 little-endian doubles from
 remaining data is eight stereo paths of 48 kHz floats, channel-major.
 The page builder joins these coefficients to the mechanical description.
 The worklet copies only the mechanical part into Wasm, checks `capacity()`
-in bytes and calls `init(cardBytes)`. The first eight doubles specify count,
+in bytes and calls `init(cardBytes)` for the reference film. A coated
+substrate can instead supply `init_coated(cardBytes, effusivity)` in
+W √s/(m² K). This changes the stationary side of the same finite-memory
+friction law. Cooling over a lift and the two-second reset use that same
+layer. The first eight doubles specify count,
 board travel, spacing, slope, pivot arm, volume, density and maximum load.
 The next ten give band length, full width, strip mass, material density,
 strip tension, fibre count per strip, Young's modulus, axial viscosity,
@@ -281,6 +285,15 @@ leg similarly uses four or two. This preserves the low-frequency cubic
 phase approximation. No accuracy claim extends to all harmonics. A
 zero triple of torsional frequency, impedance and quality omits twist.
 Partly specified triples are invalid.
+
+`pad_twist(true)` loads each stopped torsional path with the pad's
+tangent impedance, using the same 25 ms relaxation estimate as lateral
+motion. Both impedances are referred to surface velocity. The reflected
+velocity fraction is (Z_twist − Z_pad)/(Z_twist + Z_pad). During a
+handoff each path uses its own contact force. No such loss is applied
+at the bare anchor. The standalone default retains rigid twist reflection.
+The Castelbarco enables pad loading in both materials and passes the
+coated alloy effusivity from the offline model to `init_coated`.
 
 The Castelbarco uses 610 mm of hair and shares up to 6 N. Its worklet
 sends the 28 probes and 48 pose values followed by eight mean forces

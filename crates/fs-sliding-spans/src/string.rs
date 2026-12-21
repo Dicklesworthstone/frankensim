@@ -468,6 +468,12 @@ struct Rear {
     twist_return: f64,
 }
 
+// Velocity reflected by a resistive termination, relative to a fixed end.
+// For twist, both impedances are referred to the cable surface.
+fn termination(line: f64, load: f64) -> f64 {
+    (load - line) / (load + line)
+}
+
 pub struct StringState {
     wire: Wire,
     strip: Strip,
@@ -804,6 +810,17 @@ impl StringState {
                 let loss = |f| 2. * self.z / (self.z + super::player::pad_impedance(f));
                 self.damping = self.damping.max(loss(p));
                 self.bearing = g.seating;
+                let twist = |force| {
+                    if g.pad_twist && self.torsion > 0. {
+                        termination(
+                            self.wire.propagation[8],
+                            super::player::pad_impedance(force),
+                        )
+                    } else {
+                        1.
+                    }
+                };
+                self.torsion_loss *= twist(p);
                 if g.seating < 1. {
                     let (ratio, reflection) =
                         g.behind.map_or((1., self.wire.open_return), |(stop, f)| {
@@ -815,7 +832,8 @@ impl StringState {
                         twist: segment * self.twist_period,
                         weight: (1. - g.seating).powi(2),
                         reflection,
-                        twist_return: (-self.twist_loss * segment).exp(),
+                        twist_return: (-self.twist_loss * segment).exp()
+                            * g.behind.map_or(1., |(_, f)| twist(f)),
                     });
                 }
             }
@@ -1012,6 +1030,17 @@ impl StringState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g0_cable_end_dissipates_the_unreturned_power() {
+        for z in [0.5, 4., 100.] {
+            for r in [0., 2., 25., z] {
+                let reflected = -termination(z, r);
+                let speed = 1. + reflected;
+                assert!((z * (1. - reflected * reflected) - r * speed * speed).abs() < 1e-12);
+            }
+        }
+    }
 
     #[test]
     fn g1_slow_return_does_not_alias_the_short_lines() {

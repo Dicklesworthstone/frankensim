@@ -179,6 +179,7 @@ pub struct Gesture {
     pub stop: f64,
     pub behind: Option<(f64, f64)>,
     pub pad_force: f64,
+    pub pad_twist: bool,
     pub contact_time: f64,
     pub melody: bool,
     pub slur: bool,
@@ -316,6 +317,7 @@ pub struct Player {
     dwell: f64,
     pub firmness: f64,
     pub enabled: bool,
+    pub pad_twist: bool,
     pub station_m: Option<f64>,
     connected: [bool; 4],
     stroke: Stroke,
@@ -427,6 +429,7 @@ impl Player {
             dwell: 0.,
             firmness: 1.,
             enabled: false,
+            pad_twist: false,
             station_m: None,
             connected: [false; 4],
             stroke: Stroke::Standard,
@@ -772,6 +775,7 @@ impl Player {
                 behind: behind[i],
                 seating: if id == UP { 1. } else { self.digits[id].seated },
                 pad_force: if id == UP { 0. } else { self.digits[id].force },
+                pad_twist: self.pad_twist,
                 contact_time: if id == UP {
                     0.
                 } else {
