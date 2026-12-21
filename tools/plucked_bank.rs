@@ -3,6 +3,7 @@
 edition = "2024"
 
 [dependencies]
+fs-biomech = { path = "../crates/fs-biomech" }
 fs-modal = { path = "../crates/fs-modal" }
 fs-exec = { path = "../crates/fs-exec" }
 fs-alloc = { path = "../crates/fs-alloc" }
@@ -10,6 +11,8 @@ fs-alloc = { path = "../crates/fs-alloc" }
 [profile.release.package."*"]
 opt-level = 0
 [profile.release.package.fs-modal]
+opt-level = 3
+[profile.release.package.fs-biomech]
 opt-level = 3
 ---
 #![forbid(unsafe_code)]
@@ -22,6 +25,8 @@ mod cylinder_flow;
 mod flexural_detent;
 mod vented_sheet;
 use flexural_detent::Leaf;
+use fs_biomech::digit::{DIM, Digit};
+use fs_biomech::rocker::{Follower, Pivot, Reach, Rocker, Touch};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_modal::pinned_span::PinnedSpan;
 use fs_modal::shared_pad::PadPoint;
@@ -36,62 +41,29 @@ use std::{
 const RATE: usize = 48000;
 const DT: f64 = 1. / RATE as f64;
 
-// A gravity follower between a prescribed cam and a padded stop. Both
-// contacts are unilateral. A falling follower can lose its lower support.
-#[derive(Clone, Copy, Default)]
-struct Follower {
-    height: f64,
-    speed: f64,
-}
-impl Follower {
-    fn advance(
-        &mut self,
-        cam: f64,
-        rate: f64,
-        top: f64,
-        top_rate: f64,
-        reaction: f64,
-        mass: f64,
-    ) -> f64 {
-        assert!(mass > 0.);
-        const K: f64 = 6000.;
-        const DRAG: f64 = 6.;
-        let pad = |d: f64, v: f64| {
-            if d > 0. {
-                (d * K + v * DRAG).max(0.)
-            } else {
-                0.
-            }
-        };
-        let push = pad(cam + mass * 9.80665 / K - self.height, rate - self.speed);
-        let stop = pad(self.height - top, self.speed - top_rate);
-        self.speed += DT * ((push - stop - reaction) / mass - 9.80665);
-        self.height += DT * self.speed;
-        stop
-    }
+const FELT: [f64; 2] = [6000., 6.]; // N/m, N s/m
 
-    // The recording window can end during a rebound. With no commanded
-    // stroke the cam stays at zero, but gravity and both stops still act.
-    fn follow(
-        &mut self,
-        drive: Option<[f64; 2]>,
-        top: f64,
-        rail: Option<&mut Rail>,
-        index: usize,
-        reaction: f64,
-        mass: f64,
-    ) {
-        let [cam, next] = drive.unwrap_or([0.; 2]);
-        let (cap, speed) = rail
-            .as_ref()
-            .map_or((0., 0.), |s| (s.height(index), s.speed(index)));
-        let pressure = self.advance(cam, (next - cam) / DT, top + cap, speed, reaction, mass);
-        if pressure > 0.
-            && let Some(s) = rail
-        {
-            s.apply(index, pressure);
-        }
+// The recording window can end during a rebound. Gravity and both
+// stops still act. Return the lower reaction to the driving lever.
+fn follow(
+    follower: &mut Follower,
+    support: [f64; 2],
+    top: f64,
+    rail: Option<&mut Rail>,
+    index: usize,
+    reaction: f64,
+    mass: f64,
+) -> f64 {
+    let (cap, speed) = rail
+        .as_ref()
+        .map_or((0., 0.), |s| (s.height(index), s.speed(index)));
+    let [push, pressure] = follower.advance(support, [top + cap, speed], reaction, mass, FELT, DT);
+    if pressure > 0.
+        && let Some(s) = rail
+    {
+        s.apply(index, pressure);
     }
+    push
 }
 
 // Bilinear translation and the derivative of that same interpolant.
@@ -147,6 +119,184 @@ impl Stroke {
     }
 }
 
+// Save the approach and the first rebound at the same sample clock.
+const TRANSIENT: usize = RATE * 64 / 1000;
+
+struct Handle {
+    bar: Rocker,
+    pivot: Pivot,
+    arms: [f64; 2],
+    moment: f64,
+    stroke: Option<Stroke>,
+}
+
+// The assembly supplies two followers per bar. Only the finger receives
+// a motion command. Both supports read one pose before either load is
+// reflected through the pivot. The falling bar outlives the touch.
+struct Operator {
+    handles: Vec<Handle>,
+    plan: Vec<(usize, Reach)>,
+    fingers: [Touch; 10],
+    trace: BufWriter<fs::File>,
+}
+
+impl Operator {
+    fn read(dir: &str, data: &str, wires: &[[f64; 8]], strokes: &[Stroke], lift: f64) -> Self {
+        assert!(wires.len().is_multiple_of(2) && strokes.len().is_multiple_of(2));
+        let mut values = data.split_whitespace().map(|s| s.parse::<f64>().unwrap());
+        let mut read = || {
+            values
+                .next()
+                .filter(|x| x.is_finite())
+                .expect("finite manual input")
+        };
+        let cards: [[f64; DIM]; 5] = std::array::from_fn(|_| std::array::from_fn(|_| read()));
+        let allowance = read();
+        assert!((0.0..=0.003).contains(&allowance));
+        let handles: Vec<_> = wires
+            .chunks_exact(2)
+            .map(|pair| {
+                let balance = read();
+                let arms = [balance + pair[0][6], balance + pair[1][6]];
+                let bar = Rocker {
+                    inertia_kg_m2: read(),
+                    return_nm: read(),
+                    drag_nm_s: read(),
+                    limit_rad: (lift + allowance) / arms[0],
+                };
+                assert!(
+                    arms[0] > arms[1]
+                        && arms[1] > 0.
+                        && bar.inertia_kg_m2 > 0.
+                        && bar.return_nm > 0.
+                        && bar.drag_nm_s >= 0.
+                );
+                Handle {
+                    bar,
+                    arms,
+                    pivot: Pivot::default(),
+                    moment: 0.,
+                    stroke: None,
+                }
+            })
+            .collect();
+        let mut free = [0; 10];
+        let plan = strokes
+            .chunks_exact(2)
+            .map(|pair| {
+                let [a, b] = [pair[0], pair[1]];
+                assert!(
+                    a.wire % 2 == 0
+                        && b.wire == a.wire + 1
+                        && (a.on, a.off, a.rise) == (b.on, b.off, b.rise)
+                );
+                let id = read();
+                assert!(id.fract() == 0. && (0.0..10.).contains(&id));
+                let digit = id as usize;
+                let arm = read();
+                let pressure = read();
+                let lift_s = read();
+                let hold = read();
+                let settle_s = read();
+                assert!(
+                    arm > 0.
+                        && (0.0..=8.).contains(&pressure)
+                        && (0.0..=0.048).contains(&lift_s)
+                        && lift_s > 0.
+                );
+                assert!(hold > 0. && hold <= pressure && settle_s > 0.);
+                assert!(
+                    a.on >= free[digit],
+                    "finger {digit} occupied at stroke {}",
+                    a.index
+                );
+                free[digit] = a.off + (lift_s * RATE as f64).ceil() as usize;
+                let pose = std::array::from_fn(|_| read());
+                // Both palms face down. Use the leading, uncallused posture
+                // of Digit for both, mirroring the grasp in the input pose.
+                let finger =
+                    Digit::new(&cards[digit % 5], pose, digit % 5 == 0, false).expect("grasp");
+                let limit = lift / handles[a.wire / 2].arms[0];
+                let mut reach =
+                    Reach::prepare(finger, arm, limit, pressure, a.rise as f64 * DT, lift_s);
+                reach.settle(hold, settle_s);
+                (digit, reach)
+            })
+            .collect();
+        assert!(values.next().is_none());
+        Self {
+            handles,
+            plan,
+            fingers: [Touch::default(); 10],
+            trace: file(dir, "touch.f32"),
+        }
+    }
+
+    fn begin(&mut self, stroke: Stroke) {
+        if stroke.index % 2 == 0 {
+            self.handles[stroke.wire / 2].stroke = Some(stroke);
+            let (id, reach) = self.plan[stroke.index / 2];
+            self.fingers[id].digit = reach.digit;
+        }
+    }
+
+    fn advance(&mut self, t: usize) {
+        let mut pressing = [false; 10];
+        for handle in &mut self.handles {
+            let load = std::mem::take(&mut handle.moment);
+            let mut torque = 0.;
+            if let Some(s) = handle.stroke {
+                let (id, reach) = self.plan[s.index / 2];
+                let age = t - s.on;
+                let since_lift = t.saturating_sub(s.off) as f64 * DT;
+                let mut row = [0.; 13];
+                row[0] = (s.index / 2) as f64;
+                row[1] = age as f64;
+                row[2] = handle.pivot.angle;
+                row[3] = load;
+                if since_lift < reach.lift_s {
+                    let finger = &mut self.fingers[id];
+                    let command = reach.command(age as f64 * DT, since_lift);
+                    let q = [finger.state[0], finger.state[1], finger.state[2]];
+                    let p = finger.advance(command, handle.pivot.angle * reach.arm_m, DT);
+                    torque = p.normal_n * reach.arm_m;
+                    pressing[id] = true;
+                    row[4..].copy_from_slice(&[
+                        command,
+                        q[0],
+                        q[1],
+                        q[2],
+                        p.indent_m,
+                        p.normal_n,
+                        p.deep_n,
+                        p.shallow_n,
+                        p.ligament_nm,
+                    ]);
+                }
+                // 1 kHz over the two transients, 50 Hz over the hold.
+                if (t < s.off && age % 48 == 0 && (age <= 3840 || age % 960 == 0))
+                    || (t >= s.off && (t - s.off) % 48 == 0)
+                {
+                    floats(&mut self.trace, &row);
+                }
+                if t >= s.off + TRANSIENT {
+                    handle.stroke = None;
+                }
+            } else if handle.pivot.angle == 0. && handle.pivot.speed == 0. {
+                continue;
+            }
+            handle.pivot.advance(handle.bar, torque, load, DT);
+        }
+        for (finger, active) in self.fingers.iter_mut().zip(pressing) {
+            if !active && finger.state.iter().any(|&q| q.abs() > 1e-12) {
+                // Retain recoil, tendon state and the pad's relaxing
+                // strain between notes, even when changing handles.
+                finger.advance(-0.02, 0., DT);
+            }
+        }
+    }
+}
+
 struct Map {
     qq: f64,
     qv: f64,
@@ -181,7 +331,7 @@ struct Span {
     clearance: f64,
 }
 impl Span {
-    fn new([x, l, d, mu, ei, t, pluck, clearance]: [f64; 8], p: &[f64; 25], grid: &Grid) -> Self {
+    fn new([_, l, d, mu, ei, t, pluck, clearance]: [f64; 8], p: &[f64; 25], foot: usize) -> Self {
         let at = pluck / l;
         assert!(at > 0. && at < 1. && t > 0. && mu > 0. && ei > 0.);
         let mut modes = Vec::new();
@@ -248,8 +398,6 @@ impl Span {
             coef: 0.,
         };
         pad.prepare(p[20], 0., DT);
-        let foot = grid.node(x, l);
-        assert!(grid.mass[foot] > 0. && grid.mass[foot - 1] > 0.);
         Self {
             maps,
             compliance_inv: 16. * ei / (d * d * l),
@@ -315,33 +463,46 @@ impl Span {
     // kick to both ports before the damped linear step. Holding this
     // restoring force for the entire step pumps energy into high modes.
     // The derivative wrt b is applied back at the very same support.
-    fn step(&mut self, axis: usize, b: f64, force: f64, damped: bool) -> f64 {
-        let q = &mut self.q[axis];
-        let v = &mut self.v[axis];
+    fn step(&mut self, ends: [f64; 2], load: [f64; 2], damped: bool) -> [f64; 2] {
         if damped {
-            self.pad.apply::<f64>(v, &mut [], 0.);
-        }
-        let a = if axis == 0 { self.near } else { 0. };
-        let line = self.k_static + self.extra * self.inv_length;
-        let mut reaction = self.lift * force - line * (b - a);
-        let mut near = self.near_lift * force + line * (b - a);
-        for ((m, q), v) in self.maps.iter().zip(q).zip(v) {
-            let offset = m.beta * b + m.beta.abs() * a;
-            let stretch = self.extra * m.k2_mu * (*q - offset);
-            *v -= DT * stretch;
-            let f = m.w2 * offset + m.shape * force;
-            let next = m.qq * *q + m.qv * *v + m.bq * f;
-            *v = m.vq * *q + m.vv * *v + m.bv * f;
-            let pull = m.w2 * m.beta * (0.5 * (*q + next) - offset) + stretch * m.beta;
-            reaction += pull;
-            if axis == 0 {
-                near += if m.beta > 0. { pull } else { -pull };
+            for v in &mut self.v {
+                self.pad.apply::<f64>(v, &mut [], 0.);
             }
-            *q = next;
         }
-        if axis == 0 {
-            self.near_force = near;
+        let [qx, qy] = &mut self.q;
+        let [vx, vy] = &mut self.v;
+        let line = self.k_static + self.extra * self.inv_length;
+        let mut reaction = [
+            self.lift * load[0] - line * (ends[0] - self.near),
+            self.lift * load[1] - line * ends[1],
+        ];
+        let mut near = self.near_lift * load[0] + line * (ends[0] - self.near);
+        // One pass over the maps. The polarizations have independent
+        // state and share the pre-step extension. Keep the summation
+        // order at each of the three moving ports.
+        for ((m, (x, y)), (u, v)) in self
+            .maps
+            .iter()
+            .zip(qx.iter_mut().zip(qy))
+            .zip(vx.iter_mut().zip(vy))
+        {
+            let advance = |q: &mut f64, v: &mut f64, b: f64, a: f64, force: f64| {
+                let offset = m.beta * b + m.beta.abs() * a;
+                let stretch = self.extra * m.k2_mu * (*q - offset);
+                *v -= DT * stretch;
+                let f = m.w2 * offset + m.shape * force;
+                let next = m.qq * *q + m.qv * *v + m.bq * f;
+                *v = m.vq * *q + m.vv * *v + m.bv * f;
+                let pull = m.w2 * m.beta * (0.5 * (*q + next) - offset) + stretch * m.beta;
+                *q = next;
+                pull
+            };
+            let pull = advance(x, u, ends[0], self.near, load[0]);
+            reaction[0] += pull;
+            reaction[1] += advance(y, v, ends[1], 0., load[1]);
+            near += if m.beta > 0. { pull } else { -pull };
         }
+        self.near_force = near;
         reaction
     }
 
@@ -470,11 +631,62 @@ struct Grid {
     loss: Vec<f64>,
     k: [f64; 3],
     visc: [f64; 2],
+    sections: Vec<Section>,
     impedance: f64,
     relax: f64,
     curvatures: Vec<[(usize, f64); 12]>,
     beam_k: f64,
     ribs: Vec<([usize; 3], f64)>,
+}
+
+// A plate planed across the grain. The neighbours share the same
+// twisting and loss coefficients at the half steps. Apply second
+// differences on both sides of D(x) to conserve bending work.
+#[derive(Clone, Copy)]
+struct Section {
+    x: [f64; 3],
+    y: f64,
+    mixed: [f64; 3],
+    drag: [f64; 3],
+}
+
+impl Section {
+    fn new([x, y, xy]: [f64; 3], [vx, vy]: [f64; 2], nu: f64, [a, b, c]: [f64; 3]) -> Self {
+        let (l, r) = (0.5 * (a + b), 0.5 * (b + c));
+        let [aa, bb, cc] = [a, b, c].map(|u| u.powi(3));
+        let cross = x * nu;
+        let shear = xy - 2. * cross;
+        let (s, t) = (shear * l.powi(3), shear * r.powi(3));
+        Self {
+            x: [x * aa, -2. * x * bb, x * cc],
+            y: y * bb,
+            mixed: [
+                cross * (aa + bb) + s,
+                -4. * cross * bb - s - t,
+                cross * (cc + bb) + t,
+            ],
+            drag: [vx * l * l, vy * b * b, vx * r * r],
+        }
+    }
+
+    #[inline]
+    fn load(self, i: usize, n: usize, q: &[f64], v: &[f64]) -> (f64, f64) {
+        let dx = |j: usize| q[j - 1] + q[j + 1] - 2. * q[j];
+        let dy = |j: usize| q[j - n] + q[j + n] - 2. * q[j];
+        let [l, m, r] = self.x;
+        let [a, b, c] = self.mixed;
+        let [u, w, z] = self.drag;
+        (
+            l * dx(i - 1)
+                + m * dx(i)
+                + r * dx(i + 1)
+                + self.y * (dy(i - n) + dy(i + n) - 2. * dy(i))
+                + a * dy(i - 1)
+                + b * dy(i)
+                + c * dy(i + 1),
+            u * (v[i] - v[i - 1]) + w * (2. * v[i] - v[i + n] - v[i - n]) + z * (v[i] - v[i + 1]),
+        )
+    }
 }
 impl Grid {
     fn node(&self, x: f64, y: f64) -> usize {
@@ -511,6 +723,7 @@ impl Grid {
             loss: vec![0.; n],
             k,
             visc,
+            sections: vec![],
             impedance: p[22] * p[23] * h * h,
             relax: (-(2. * PI).sqrt() * p[23] * DT / h).exp(),
             beam_k: 0.,
@@ -579,6 +792,25 @@ impl Grid {
         }
         g
     }
+    fn plane(&mut self, p: &[f64; 25], [left, right]: [f64; 2]) {
+        let h = self.h;
+        let width = (self.nx - 5) as f64;
+        let ratio = |col: usize| {
+            let x = ((col as f64 - 2.) / width).clamp(0., 1.);
+            (left * (1. - x) + right * x) / p[5]
+        };
+        let mass = p[5] * p[7] * h * h;
+        let courant = DT * DT * 16. * self.k.iter().sum::<f64>() / mass;
+        assert!(left.min(right) > 0. && left.is_finite() && right.is_finite());
+        for &i in &self.cells {
+            let j = i % self.nx;
+            let s = [ratio(j - 1), ratio(j), ratio(j + 1)];
+            assert!(courant * s.into_iter().fold(0., f64::max).powi(3) / s[1] < 3.5);
+            self.mass[i] += mass * (s[1] - 1.);
+            self.sections
+                .push(Section::new(self.k, self.visc, p[11], s));
+        }
+    }
     // Transverse bonded strips, one mass per station. Use wide second
     // differences for the beam, sampling every station with its tributary
     // length. Taper the section toward both ends.
@@ -640,15 +872,20 @@ impl Grid {
                 self.f[i] -= w * force;
             }
         }
-        for &i in &self.cells {
-            let xx = q[i + 1] + q[i - 1];
-            let yy = q[i + n] + q[i - n];
-            let xy = q[i + n + 1] + q[i + n - 1] + q[i - n + 1] + q[i - n - 1];
-            let elastic = kx * (q[i + 2] + q[i - 2] - 4. * xx + 6. * q[i])
-                + ky * (q[i + 2 * n] + q[i - 2 * n] - 4. * yy + 6. * q[i])
-                + kxy * (xy - 2. * (xx + yy) + 4. * q[i]);
-            let drag =
-                cx * (2. * v[i] - v[i + 1] - v[i - 1]) + cy * (2. * v[i] - v[i + n] - v[i - n]);
+        for (j, &i) in self.cells.iter().enumerate() {
+            let (elastic, drag) = if self.sections.is_empty() {
+                let xx = q[i + 1] + q[i - 1];
+                let yy = q[i + n] + q[i - n];
+                let xy = q[i + n + 1] + q[i + n - 1] + q[i - n + 1] + q[i - n - 1];
+                let elastic = kx * (q[i + 2] + q[i - 2] - 4. * xx + 6. * q[i])
+                    + ky * (q[i + 2 * n] + q[i - 2 * n] - 4. * yy + 6. * q[i])
+                    + kxy * (xy - 2. * (xx + yy) + 4. * q[i]);
+                let drag =
+                    cx * (2. * v[i] - v[i + 1] - v[i - 1]) + cy * (2. * v[i] - v[i + n] - v[i - n]);
+                (elastic, drag)
+            } else {
+                self.sections[j].load(i, n, q, v)
+            };
             let rel = v[i] - self.loss[i];
             self.loss[i] += (1. - self.relax) * rel;
             self.f[i] = (self.f[i] - elastic - drag - self.impedance * rel) / self.mass[i];
@@ -981,9 +1218,9 @@ impl Aperture {
             echo: Box::new([[0.; 512]; 13]),
         }
     }
-    fn push(&mut self, g: &Grid, t: usize) -> ([f64; 13], [f64; 13]) {
+    fn push(&mut self, acceleration: &[f64], t: usize) -> ([f64; 13], [f64; 13]) {
         for (i, rays) in &self.paths {
-            let a = g.f[*i];
+            let a = acceleration[*i];
             for (buf, &(k, b, c)) in self.delay.iter_mut().zip(rays) {
                 buf[(t + k) & 511] += a * b;
                 buf[(t + k + 1) & 511] += a * c;
@@ -991,7 +1228,7 @@ impl Aperture {
         }
         for (buf, paths) in self.echo.iter_mut().zip(&self.images) {
             for &(i, k, b, c) in paths {
-                let a = g.f[i];
+                let a = acceleration[i];
                 buf[(t + k) & 511] += a * b;
                 buf[(t + k + 1) & 511] += a * c;
             }
@@ -1004,6 +1241,86 @@ impl Aperture {
     }
 }
 
+// Radiation is one-way. Stream bounded tiles to a single receiver in
+// chronological order. No reduction is split or reordered. Three tiles
+// cover production, transit and consumption even on a long performance.
+struct Radiation<'a> {
+    worker: std::thread::ScopedJoinHandle<'a, f64>,
+    submit: std::sync::mpsc::SyncSender<Vec<f64>>,
+    recycle: std::sync::mpsc::Receiver<Vec<f64>>,
+    tile: Vec<f64>,
+}
+
+impl<'a> Radiation<'a> {
+    const ROWS: usize = 64;
+    fn start(
+        scope: &'a std::thread::Scope<'a, '_>,
+        gate: &'a CancelGate,
+        dir: &'a str,
+        mut aperture: Aperture,
+        width: usize,
+        probes: bool,
+    ) -> Self {
+        let (submit, ready) = std::sync::mpsc::sync_channel::<Vec<f64>>(2);
+        let (done, recycle) = std::sync::mpsc::sync_channel(3);
+        let fresh = || Vec::with_capacity(width * Self::ROWS);
+        for _ in 0..2 {
+            done.send(fresh()).unwrap();
+        }
+        let worker = scope.spawn(move || {
+            let mut sound = file(dir, "pressure.f32");
+            let mut echoes = file(dir, "echo.f32");
+            let mut radiation = file(dir, "radiation.f32");
+            let mut player = file(dir, "player.f32");
+            let mut peak = 0_f64;
+            let mut t = 0;
+            for mut tile in ready {
+                assert!(!gate.is_requested(), "cancelled at radiation tile");
+                for acceleration in tile.chunks_exact(width) {
+                    let (field, echo) = aperture.push(acceleration, t);
+                    if probes {
+                        floats(&mut echoes, &echo[..3]);
+                    }
+                    floats(&mut radiation, &field[..12]);
+                    floats(&mut player, &field[12..]);
+                    floats(&mut sound, &field[1..3]);
+                    peak = peak.max(field[1].abs()).max(field[2].abs());
+                    t += 1;
+                }
+                tile.clear();
+                // A producer unwinding on cancellation can drop its end.
+                if done.send(tile).is_err() {
+                    break;
+                }
+            }
+            for mut f in [sound, echoes, radiation, player] {
+                f.flush().unwrap();
+            }
+            peak
+        });
+        Self {
+            worker,
+            submit,
+            recycle,
+            tile: fresh(),
+        }
+    }
+    fn push(&mut self, acceleration: &[f64]) {
+        self.tile.extend_from_slice(acceleration);
+        if self.tile.len() == Self::ROWS * acceleration.len() {
+            self.submit.send(std::mem::take(&mut self.tile)).unwrap();
+            self.tile = self.recycle.recv().unwrap();
+        }
+    }
+    fn finish(self) -> f64 {
+        if !self.tile.is_empty() {
+            self.submit.send(self.tile).unwrap();
+        }
+        drop(self.submit);
+        self.worker.join().unwrap()
+    }
+}
+
 // Back jacks lie on the key pitch, front jacks between them. In a
 // single-register trial every jack is a back jack, including odd indices.
 fn front_register(x: f64, first: f64, pitch: f64) -> bool {
@@ -1012,21 +1329,34 @@ fn front_register(x: f64, first: f64, pitch: f64) -> bool {
 }
 
 const STOP_WIDTH: f64 = 0.028;
-fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
+fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Scope<'a, '_>) {
     let input = fs::read_to_string(format!("{dir}/assembly.txt")).unwrap();
-    let (text, geometry) =
-        input
-            .split_once("\ngeometry ")
-            .map_or((input.as_str(), None), |(body, line)| {
-                let spec: [f64; 4] = line
-                    .split_whitespace()
-                    .map(|s| s.parse().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("pivot, hinge, overhang, angle");
-                assert!(spec.iter().all(|&a| a.is_finite() && a > 0.) && spec[3] < PI / 2.);
-                (body, Some(spec))
-            });
+    let (input, manual) = input
+        .split_once("\nmanual ")
+        .map_or((input.as_str(), None), |(a, b)| (a, Some(b)));
+    let (input, taper) = input
+        .split_once("\nsections ")
+        .map_or((input, None), |(body, t)| {
+            let ends: [f64; 2] = t
+                .split_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            (body, Some(ends))
+        });
+    let (text, geometry) = input
+        .split_once("\ngeometry ")
+        .map_or((input, None), |(body, line)| {
+            let spec: [f64; 4] = line
+                .split_whitespace()
+                .map(|s| s.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("pivot, hinge, overhang, angle");
+            assert!(spec.iter().all(|&a| a.is_finite() && a > 0.) && spec[3] < PI / 2.);
+            (body, Some(spec))
+        });
     // Optional builder's row keeps older bench assemblies byte-compatible.
     // Plank rho, E and loss, follower mass, vent ordinate, leaf gauges at
     // the extremes, thickness ratio on the second register and proof stress.
@@ -1108,6 +1438,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             .all(|e| e.wire < n && e.on + e.rise <= e.off && e.rise > 0 && e.off + 1440 < duration)
     );
     let mut grid = Grid::new(&wires, &p, ei);
+    if let Some(ends) = taper {
+        grid.plane(&p, ends);
+    }
     // Ribbed assemblies use the complete solve unless a specific ablation
     // is requested. Older controls had no trailing rows.
     const COMPLETE: &str =
@@ -1144,7 +1477,14 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     let mut followers: Vec<_> = (0..n).map(|_| Follower::default()).collect();
     let fall = run("fall");
     let voiced = run("voice");
-    let return_samples = if fall { 2304 } else { 1440 };
+    let attack_samples = if manual.is_some() { TRANSIENT } else { 1920 };
+    let return_samples = if manual.is_some() {
+        TRANSIENT
+    } else if fall {
+        2304
+    } else {
+        1440
+    };
     assert!(strokes.iter().all(|e| e.off + return_samples < duration));
     let feet: Vec<_> = wires
         .iter()
@@ -1168,6 +1508,10 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         grid.dry_columns(cx, dir);
         return;
     }
+    let mut operator = manual.map(|data| {
+        assert!(fall && run("pivot"));
+        Operator::read(dir, data, &wires, &strokes, p[18])
+    });
     let mut air = run("air").then(|| {
         vented_sheet::Air::new(
             &grid,
@@ -1181,15 +1525,25 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         grid.impedance = 0.;
     }
     let mut air_frames = file(dir, "air.f32");
-    let mut bank: Vec<_> = wires.iter().map(|&w| Span::new(w, &p, &grid)).collect();
+    let mut bank: Vec<_> = wires
+        .iter()
+        .map(|&w| {
+            let foot = grid.node(w[0], w[1]);
+            assert!(grid.mass[foot] > 0. && grid.mass[foot - 1] > 0.);
+            Span::new(w, &p, foot)
+        })
+        .collect();
     let mut tails = if run("tails") {
         wires
             .iter()
-            .map(|w| {
+            .zip(&bank)
+            .map(|(w, span)| {
                 let mut a = *w;
                 a[1] = 0.072;
                 a[6] = a[1] / 2.;
-                Span::new(a, &p, &grid)
+                // The afterlength ends at the same support. Its length
+                // is not a second coordinate on the panel.
+                Span::new(a, &p, span.foot)
             })
             .collect::<Vec<_>>()
     } else {
@@ -1242,7 +1596,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             cos,
         }
     });
-    let mut aperture = run("rays").then(|| {
+    let aperture = run("rays").then(|| {
         Aperture::new(
             &grid,
             &p,
@@ -1253,10 +1607,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         )
     });
     let mut incident = file(dir, "contact.f32");
-    let mut echoes = file(dir, "echo.f32");
-    let mut radiation = file(dir, "radiation.f32");
     let mut exchange = file(dir, "exchange.f32");
-    let mut player = file(dir, "player.f32");
     let mut cycles = file(dir, "cycles.f32");
     let mut ports = vec![[0.; 2]; n];
     let mut transfer = vec![[0.; 3]; n];
@@ -1297,7 +1648,14 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     let mut peak_wire = 0.0_f64;
     let stress: Vec<_> = wires.iter().map(|w| 4. / (PI * w[2] * w[2])).collect();
     let arm = p[3] / grid.h;
-    let mut sound = file(dir, "pressure.f32");
+    let mut rays =
+        aperture.map(|a| Radiation::start(scope, cx.cancel_gate(), dir, a, grid.f.len(), probes));
+    let mut sound = rays.is_none().then(|| {
+        for name in ["echo.f32", "radiation.f32", "player.f32"] {
+            file(dir, name);
+        }
+        file(dir, "pressure.f32")
+    });
     let mut frames = file(dir, "frames.f32");
     let mut detail = file(dir, "action.f32");
     let mut log = file(dir, "escapes.tsv");
@@ -1320,6 +1678,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         }
         while next < count && strokes[next].on == t {
             let stroke = strokes[next];
+            if let Some(op) = &mut operator {
+                op.begin(stroke);
+            }
             let span = &mut bank[stroke.wire];
             assert!(span.stroke.is_none(), "action not returned at {next}");
             span.stroke = Some(stroke);
@@ -1348,8 +1709,13 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             let mut load = [0.; 2];
             if let Some(e) = span.stroke {
                 let leaf = picks[idx];
-                let cam = e.motion(t) * travel[idx];
-                let next_cam = e.motion(t + 1) * travel[idx];
+                let [cam, rate] = if let Some(op) = &operator {
+                    let h = &op.handles[idx / 2];
+                    h.pivot.at(h.arms[idx % 2])
+                } else {
+                    let cam = e.motion(t) * travel[idx];
+                    [cam, (e.motion(t + 1) * travel[idx] - cam) / DT]
+                };
                 height = if fall { followers[idx].height } else { cam };
                 let pos = [span.position(0, ends[0]), span.position(1, ends[1])];
                 let contact = if span.passed {
@@ -1370,7 +1736,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                         stress
                     );
                 }
-                if probes && t - e.on <= 1920 {
+                if probes && t - e.on <= attack_samples {
                     floats(
                         &mut incident,
                         &[
@@ -1388,17 +1754,22 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                     );
                 }
                 let end_height = if fall {
-                    followers[idx].follow(
-                        Some([cam, next_cam]),
+                    let push = follow(
+                        &mut followers[idx],
+                        [cam, rate],
                         p[18],
                         stop.as_mut(),
                         idx,
                         load[0],
                         follower_mass,
                     );
+                    if let Some(op) = &mut operator {
+                        let h = &mut op.handles[idx / 2];
+                        h.moment += push * h.arms[idx % 2];
+                    }
                     followers[idx].height
                 } else {
-                    next_cam
+                    e.motion(t + 1) * travel[idx]
                 };
                 span.work += load[0] * (end_height - height);
                 if contact.released {
@@ -1420,7 +1791,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                     .unwrap();
                 }
                 if (t - e.on) % 6 == 0
-                    && (t <= e.on + 1920 || (e.off..=e.off + return_samples).contains(&t))
+                    && (t <= e.on + attack_samples || (e.off..=e.off + return_samples).contains(&t))
                 {
                     floats(
                         &mut detail,
@@ -1443,7 +1814,20 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                 }
             } else if fall {
                 height = followers[idx].height;
-                followers[idx].follow(None, p[18], stop.as_mut(), idx, 0., follower_mass);
+                let h = operator.as_mut().map(|op| &mut op.handles[idx / 2]);
+                let support = h.as_ref().map_or([0.; 2], |h| h.pivot.at(h.arms[idx % 2]));
+                let push = follow(
+                    &mut followers[idx],
+                    support,
+                    p[18],
+                    stop.as_mut(),
+                    idx,
+                    0.,
+                    follower_mass,
+                );
+                if let Some(h) = h {
+                    h.moment += push * h.arms[idx % 2];
+                }
             }
             if probes && let Some((index, start)) = launch[idx] {
                 let tick = t - start;
@@ -1467,17 +1851,17 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                 }
             }
             let damped = span.engage_pad(height, 0.5 * p[19], p[20], soft);
-            let mut normal = span.step(0, ends[0], load[0], damped);
+            let [mut normal, mut side] = span.step(ends, load, damped);
             if let Some(r) = &mut rail {
                 r.apply(idx, span.near_force);
             }
-            let mut side = span.step(1, ends[1], load[1], damped);
             if let Some(tail) = tails.get_mut(idx) {
                 if stretch {
                     tail.extra = tail.extension(ends) * tail.compliance_inv;
                 }
-                normal += tail.step(0, ends[0], 0., false);
-                side += tail.step(1, ends[1], 0., false);
+                let [x, y] = tail.step(ends, [0.; 2], false);
+                normal += x;
+                side += y;
             }
             if probes {
                 ports[idx] = [normal, side];
@@ -1495,6 +1879,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                 floats(&mut frames, &[height, energy[idx] / 20., normal]);
                 energy[idx] = 0.;
             }
+        }
+        if let Some(op) = &mut operator {
+            op.advance(t);
         }
         if let Some(a) = &mut air {
             a.couple(&mut grid);
@@ -1544,23 +1931,13 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                 a.save(&mut air_frames);
             }
         }
-        let [direct, reflected] = if let Some(capsules) = &mut aperture {
-            let (field, echo) = capsules.push(&grid, t);
-            if probes {
-                floats(&mut echoes, &echo[..3]);
-            }
-            floats(&mut radiation, &field[..12]);
-            floats(&mut player, &field[12..]);
-            [field[1], field[2]]
+        if let Some(rays) = &mut rays {
+            rays.push(&grid.f);
         } else {
-            observer.hear(&grid, t)
-        };
-        peak = peak.max(direct.abs()).max(if aperture.is_some() {
-            reflected.abs()
-        } else {
-            (direct + reflected).abs()
-        });
-        floats(&mut sound, &[direct, reflected]);
+            let [direct, reflected] = observer.hear(&grid, t);
+            peak = peak.max(direct.abs()).max((direct + reflected).abs());
+            floats(sound.as_mut().unwrap(), &[direct, reflected]);
+        }
         if t % 800 == 799 {
             for &i in &grid.cells {
                 floats(&mut frames, &[(grid.integrated[i] / 800.).sqrt()]);
@@ -1576,24 +1953,51 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     if limit >= duration {
         assert_eq!(releases, count);
     }
+    if let Some(rays) = rays {
+        peak = rays.finish();
+    }
+    if let Some(mut f) = sound {
+        f.flush().unwrap();
+    }
     for f in [
-        &mut sound,
         &mut frames,
         &mut log,
         &mut detail,
         &mut nodes,
         &mut air_frames,
-        &mut radiation,
         &mut exchange,
         &mut shapes,
         &mut cycles,
-        &mut player,
         &mut incident,
-        &mut echoes,
     ] {
         f.flush().unwrap();
     }
+    if let Some(op) = &mut operator {
+        op.trace.flush().unwrap();
+    }
     eprintln!("releases={releases}/{count}, peak pair={peak:.5} Pa");
+}
+
+#[test]
+fn g1_planed_panel_in_cylindrical_bending() {
+    // A tapered access cover, shelving panel or clamped partition.
+    // Constant curvature 2 across the grain, no twist. Taking the
+    // second difference of D ∝ (1 + ax)^3 at x=0 gives 6 a².
+    let a = 0.07;
+    let s = Section::new([10., 12., 8.], [2., 3.], 0.3, [1. - a, 1., 1. + a]);
+    let q: [f64; 49] = std::array::from_fn(|j| (j as f64 % 7. - 3.).powi(2));
+    let (elastic, drag) = s.load(24, 7, &q, &[1.; 49]);
+    assert!((elastic - 120. * a * a).abs() < 1e-12 && drag == 0.);
+    let z = [0.; 49];
+    let mut left = z;
+    let mut right = z;
+    left[24] = 1.;
+    right[32] = 1.;
+    let neighbour = Section::new([10., 12., 8.], [2., 3.], 0.3, [1., 1. + a, 1. + 2. * a]);
+    assert_eq!(
+        s.load(24, 7, &right, &z).0,
+        neighbour.load(32, 7, &left, &z).0
+    );
 }
 
 #[test]
@@ -1625,22 +2029,25 @@ fn main() {
     let gate = CancelGate::new();
     let arenas = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
     arenas.scope(|arena| {
-        solve(
-            &Cx::new(
-                &gate,
-                arena,
-                StreamKey {
-                    seed: 0,
-                    kernel_id: 208,
-                    tile: 0,
-                    iteration: 0,
-                },
-                Budget::INFINITE,
-                ExecMode::Deterministic,
-            ),
-            &dir,
-            limit,
-        )
+        std::thread::scope(|scope| {
+            solve(
+                &Cx::new(
+                    &gate,
+                    arena,
+                    StreamKey {
+                        seed: 0,
+                        kernel_id: 208,
+                        tile: 0,
+                        iteration: 0,
+                    },
+                    Budget::INFINITE,
+                    ExecMode::Deterministic,
+                ),
+                &dir,
+                limit,
+                scope,
+            )
+        })
     });
 }
 
@@ -1663,7 +2070,7 @@ mod battery {
         other[0] += 0.18;
         let grid = Grid::new(&[wire, other], &p, 17.424);
         (
-            Span::new(wire, &p, &grid),
+            Span::new(wire, &p, grid.node(wire[0], wire[1])),
             grid,
             Leaf::rectangular(p[13], p[14], p[15], p[16], p[17]),
         )
@@ -1685,9 +2092,7 @@ mod battery {
         let initial = wire.energy([0.; 2]);
         for _ in 0..24000 {
             wire.extra = wire.extension([0.; 2]) * wire.compliance_inv;
-            for axis in 0..2 {
-                wire.step(axis, 0., 0., false);
-            }
+            wire.step([0.; 2], [0.; 2], false);
             assert!(wire.energy([0.; 2]) <= initial * 1.001);
         }
         assert!(wire.energy([0.; 2]) < initial && wire.q[0] == wire.q[1]);
@@ -1701,13 +2106,13 @@ mod battery {
         };
         let duration = 0.020;
         for _ in 0..(duration * RATE as f64) as usize {
-            jack.advance(0., 0., 0.007, 0., 0., 0.004);
+            jack.advance([0.; 2], [0.007, 0.], 0., 0.004, FELT, DT);
         }
         let exact = 0.006 - 9.80665 * duration * duration / 2.;
         assert!((jack.height - exact).abs() < 9.81 * duration * DT);
         assert!((jack.speed + 9.80665 * duration).abs() < 1e-11);
         for _ in 0..2400 {
-            jack.advance(0., 0., 0.007, 0., 0., 0.004);
+            jack.advance([0.; 2], [0.007, 0.], 0., 0.004, FELT, DT);
         }
         assert!(jack.height.abs() < 1e-7);
     }
@@ -1725,15 +2130,23 @@ mod battery {
         };
         for t in 0..=2304 {
             let drive = [stroke.motion(t) * 0.007, stroke.motion(t + 1) * 0.007];
-            jack.follow(Some(drive), 0.007, None, 0, 0., 0.004);
+            follow(
+                &mut jack,
+                [drive[0], (drive[1] - drive[0]) / DT],
+                0.007,
+                None,
+                0,
+                0.,
+                0.004,
+            );
         }
         let mut uninterrupted = jack;
         assert!(jack.height > 0.);
         assert!(wire.engage_pad(jack.height, 0.00075, 0.25, true));
         assert!(wire.pad.coef.abs() < full.abs());
         for _ in 0..4800 {
-            jack.follow(None, 0.007, None, 0, 0., 0.004);
-            uninterrupted.advance(0., 0., 0.007, 0., 0., 0.004);
+            follow(&mut jack, [0.; 2], 0.007, None, 0, 0., 0.004);
+            uninterrupted.advance([0.; 2], [0.007, 0.], 0., 0.004, FELT, DT);
             assert_eq!(jack.height.to_bits(), uninterrupted.height.to_bits());
         }
         assert!(jack.height.abs() < 1e-12 && jack.speed.abs() < 1e-12);
@@ -1788,9 +2201,7 @@ mod battery {
                     break;
                 }
                 let before = wire.energy([0.; 2]);
-                for a in 0..2 {
-                    wire.step(a, 0., c.force[a], false);
-                }
+                wire.step([0.; 2], c.force, false);
                 let after = [wire.position(0, 0.), wire.position(1, 0.)];
                 let work = c.force[0] * (after[0] - pos[0]) + c.force[1] * (after[1] - pos[1]);
                 let heat = work - (wire.energy([0.; 2]) - before);
