@@ -32,23 +32,31 @@ fn room(dir:&Path,p:&Profile,space:&str){
         writeln!(geo,"{}\t{}\t{}\t{}\t{}",h.x,h.radius,h.chimney,h.bore,h.azimuth).unwrap();
     }
     writeln!(geo,"{}\t{}\t0\t0\t0",p.length,p.pieces[0].r1).unwrap();
-    // x along the instrument, y towards the audience. Three pairs of omnis.
+    // x along the instrument, y towards the audience. Keep the three
+    // close pairs and move a fourth down the centre line of the hall.
     let mut dry=file(dir,"direct.f32");
-    for seat in [-1.,0.,1.] {
+    let mut audience=file(dir,"audience.f32");
+    let back=8.75_f64.min(size[1]-0.5);
+    let pairs=[(-1.,3.9),(0.,3.9),(1.,3.9),(0.,back)];
+    for (pair,(seat,depth)) in pairs.into_iter().enumerate() {
+        let output=if pair==3{&mut audience}else{&mut f};
         for ear in [-0.085,0.085] {
-            let mic=MicPlacement{position_m:[4.3+seat+ear,3.9,1.35],polar:MicPolar::omni()};
-            for i in 0..=p.ports{
-                let [x,y,z]=if i==p.ports{[p.length,0.,0.]}else{p.holes[i].centre()};
+            let mic=MicPlacement{position_m:[4.3+seat+ear,depth,1.35],polar:MicPolar::omni()};
+            // Same order as flow.f32. The last path starts at the
+            // player's face, modelled as compact at the reed tip.
+            for i in 0..p.ports+2{
+                let [x,y,z]=if i<p.ports{p.holes[i].centre()}
+                    else if i==p.ports{[p.length,0.,0.]}else{[0.;3]};
                 let source=SourcePlacement{position_m:[4.3+x-p.length/2.,2.75+y,1.18+z],directivity:None};
                 let ir=compute_room_impulse(&spec,source,mic,SAMPLE_RATE as u32,7).unwrap();
                 let mut response=ir.reflected_ir;
-                if seat==0.{
+                if pair==1{
                     for value in ir.direct_ir.iter().copied().chain(std::iter::repeat(0.)).take(response.len()){
                         dry.write_all(&(value as f32).to_le_bytes()).unwrap();
                     }
                 }
                 for (r,d) in response.iter_mut().zip(ir.direct_ir){*r+=d;}
-                for r in response{f.write_all(&(r as f32).to_le_bytes()).unwrap();}
+                for r in response{output.write_all(&(r as f32).to_le_bytes()).unwrap();}
             }
         }
     }
@@ -101,6 +109,7 @@ fn main() {
                 let mut sources=[0.;11];
                 v.sources(&mut sources);
                 for q in sources{flux.write_all(&(q as f32).to_le_bytes()).unwrap();}
+                flux.write_all(&(player.nasal_source() as f32).to_le_bytes()).unwrap();
                 let r=s.reed;
                 for x in [r.gap*1e6,r.velocity,s.inlet,r.jet*1e6,r.contact*1000.,s.mouth]{
                     tip.write_all(&(x as f32).to_le_bytes()).unwrap();
