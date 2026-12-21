@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {grasp,motion} from "../src/guitar-technique.js";
@@ -267,6 +267,36 @@ test("G3/G5. Paired controllers, pressure and MPE bends reach the hand and survi
   reset();
 });
 
+test("G3/G5. The mod wheel rolls a stopping finger and the loaded grip survives seeking",()=>{
+  const {player,port,advance,commands,live}=keyboard("ten-wood");
+  const {send}=port("keys");
+  send(0x90,60,94);player.flush();
+  advance(10000);
+  send(0xb0,1,127);
+  const {s,vibrato,rock}=commands.at(-1).pull;
+  assert.ok(rock>0&&vibrato===0);
+  let lo=0,hi=0,before=0,after=0;
+  advance(13711,(_,row,n)=>{
+    for(let j=0;j<n;j++){
+      const x=row[j*STRIDE+SHIFT+s],force=row[j*STRIDE+PULL+s];
+      if(x<lo){lo=x;before=force;}
+      if(x>hi){hi=x;after=force;}
+    }
+  });
+  assert.ok(lo<-.001&&hi>.001&&after>before);
+  const bank=live.guitar,copy=new Guitar(module,instrument(a,"ten-wood"),"wood",true);
+  assert.equal(bank.b.box_glide(s,NaN,20),0);
+  assert.equal(bank.b.box_glide(s,.0004,0),0);
+  assert.equal(bank.b.box_glide(s,.0004,500),1);
+  copy.seek(live.now,bank.save());
+  for(let j=0;j<5;j++){
+    assert.ok(bank.b.box_render(128)&&copy.b.box_render(128));
+    assert.deepEqual(bank.row,copy.row);
+  }
+  send(0xb0,1,0);advance(4800);
+  assert.equal(live.pulls.size,0);
+});
+
 test("G3. Pedalboard, selective hold, rapid key-up, panic and unplug share one bank",()=>{
   const {player,port,advance,commands,attacks}=keyboard("wood");
   const keys=port("keys"),pedal=port("pedal");
@@ -385,7 +415,7 @@ test("G1. Expansion lowers the mean pressure and the air field varies across the
 
 test("G3. The opening D rings under three attacks on one rolling stop",()=>{
   const part=instrument(a,"ten-wood");
-  const notes=part.player.events.filter(e=>e[8]===0&&e[1]===4);
+  const notes=part.player.events.filter(e=>e[8]===0&&e[1]===4&&e[2]===3);
   assert.equal(notes.length,3);
   const [first,second,third]=notes;
   const digit=part.player.seats[first[9]][4];
@@ -889,25 +919,30 @@ test("G3. Live reaches keep bone lengths and follow queued releases across the f
 
 test("G0/G3. Replanting on a returning wire starts unloaded",()=>{
   const model=instrument(a,"ten-gold"),{wires}=model.gold;
-  const live=new Session(module,model,"gold"),s=1;
+  const s=1;
   const shape=grasp(digits,"Open",7,s,wires);
   let nearest=0;
-  for(const depth of [2.1,.4,1.4]){
-    const move=motion(digits,shape,s,175,depth,0,1,wires);
-    live.command({shape,move});
-    const {time}=live.queue.find(e=>e.op==="pluck");
-    let releases=0;
-    live.render(time-live.now+2100,(t,r,n)=>{
-      const k=22+10*s;
-      if(t===time){
-        const angle=move.params[7];
-        const x=-r[k]*Math.cos(angle)+r[k+1]*Math.sin(angle);
-        nearest=Math.min(nearest,x);
-        assert.equal(r[k+2],0,"initial force on the moving wire");
-      }
-      for(let i=0;i<n;i++)releases+=r[i*STRIDE+k+9];
-    });
-    assert.equal(releases,1);
+  // A hard stroke stretches the gold wire enough to move the return
+  // past the pad before 2100 samples. Exercise both sides of that pass.
+  for(const interval of [2100,1920]){
+    const live=new Session(module,model,"gold");
+    for(const depth of [2.1,.4,1.4]){
+      const move=motion(digits,shape,s,175,depth,0,1,wires);
+      live.command({shape,move});
+      const {time}=live.queue.find(e=>e.op==="pluck");
+      let releases=0;
+      live.render(time-live.now+interval,(t,r,n)=>{
+        const k=22+10*s;
+        if(t===time){
+          const angle=move.params[7];
+          const x=-r[k]*Math.cos(angle)+r[k+1]*Math.sin(angle);
+          nearest=Math.min(nearest,x);
+          assert.equal(r[k+2],0,"initial force on the moving wire");
+        }
+        for(let i=0;i<n;i++)releases+=r[i*STRIDE+k+9];
+      });
+      assert.equal(releases,1);
+    }
   }
   assert.ok(nearest<-.002,"exercise a return through the nominal stroke origin");
 });

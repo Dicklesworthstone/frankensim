@@ -202,7 +202,8 @@ def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
                         payload=saddle_payload(stations,gold) if front else None,
                         centre=(.245,0.),radii=(.246,.185),degree=degree,membrane=membrane,
                         retained=155,port_xy=np.c_[np.full(len(stations),SADDLE),stations],
-                        lever_y=-.011,curvature_y=0. if front else .004/.183**2,
+                        lever_y=-.011,height_x=.011 if front else None,
+                        curvature_y=0. if front else .004/.183**2,
                         slope_x=None if front else lambda x: .0555805-.185633*x)
 
 def enclosure(parts,back):
@@ -269,7 +270,9 @@ def assemble(parts,gold,degree,extended=False):
     # Equivalent solid circular rod for the wound lines. Assume nu=.40
     # for nylon. We have measured EI, no torsion tests of these strings.
     torsion=[circular_torsion(row[3],METAL.poisson if gold else .40) for row in rows]
-    return dict(wires=rows,concert=wires(gold,extended),torsion=torsion,modes=coeff.T.tolist(),
+    # EA from the same effective round section, since I/A = d²/16.
+    axial=[16*row[3]/row[7]**2 for row in rows]
+    return dict(wires=rows,concert=wires(gold,extended),torsion=torsion,axial=axial,modes=coeff.T.tolist(),
                 air=np.rint(result.pressure.T).astype(int).tolist(),arrivals=field,
                 shapes=np.round(result.shapes.T,5).tolist(),bars=top.members+back.members)
 

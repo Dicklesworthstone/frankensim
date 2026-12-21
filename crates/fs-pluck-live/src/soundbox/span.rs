@@ -6,6 +6,7 @@ use super::{DT, H, PI, Pole};
 pub(super) struct Harmonic {
     pub pole: Pole,
     pub beta: f64,
+    compliance: f64,
     pub motion: [[f64; 2]; 2],
     pub w: f64,
     k: f64,
@@ -27,6 +28,33 @@ pub(super) struct Guide {
     compliance: f64,
 }
 
+/// Axial grip on the far side of a smooth guide. A tow passing a
+/// sheave, a belt feeding a drum or a hand hauling a line. The jaw
+/// moves toward the far pin for positive travel. Slip stays in metres.
+pub(super) struct Grip<'a> {
+    pub inset: f64,
+    pub travel: f64,
+    pub stiffness: f64,
+    pub limit: f64,
+    pub slip: &'a mut Option<f64>,
+}
+
+impl Grip<'_> {
+    /// The two lengths act in parallel against the jaw, in series with
+    /// its soft lining. Seat without shear and project to Coulomb slip.
+    fn shear(self, free: f64, compliance: f64) -> (f64, f64) {
+        let relative = self.travel - free;
+        let slip = self.slip.get_or_insert(relative);
+        let c = 1. / self.stiffness + compliance;
+        let demand = (relative - *slip) / c;
+        let force = demand.clamp(-self.limit, self.limit);
+        if force != demand {
+            *slip = relative - c * force;
+        }
+        (force, 0.5 * force * force * c)
+    }
+}
+
 impl Default for Patch {
     fn default() -> Self {
         Self {
@@ -41,6 +69,7 @@ impl Default for Patch {
 pub(super) struct Span {
     pub card: [f64; 10],
     nominal: f64,
+    axial: f64,
     twist: f64,
     pub fret: f64,
     pub length: f64,
@@ -57,6 +86,7 @@ impl Span {
         Self {
             card,
             nominal: card[1],
+            axial: 0.,
             twist: 0.,
             fret: 0.,
             length: card[0],
@@ -98,6 +128,91 @@ impl Span {
         };
         let k = self.card[1] / self.length;
         [k * (rise - depression), k * side]
+    }
+
+    /// Quasistatic axial stiffness EA/L in N/m. A zero modulus preserves
+    /// the prescribed-tension limit. The end can move toward the far pin.
+    pub fn axial(&mut self, ea: f64) -> bool {
+        if !(0.0..=1e6).contains(&ea) {
+            return false;
+        }
+        self.axial = ea / self.card[0];
+        true
+    }
+
+    /// Moderate-slope extension of a guy, a belt between pulleys or a
+    /// loom warp. The straight legs meet at a frictionless guide. The
+    /// integral of a sine mode's slope against that ramp vanishes.
+    /// Each mass-normalised u = omega*q contributes u²/(2(T+EI k²))
+    /// to length. Both polarisations draw on one axial spring.
+    pub fn reaction(
+        &self,
+        pin: [f64; 2],
+        approach: f64,
+        grip: Option<Grip<'_>>,
+    ) -> ([f64; 3], f64) {
+        let [scale, t, ..] = self.card;
+        let mut slope = pin.map(|x| x / t);
+        let leg = if self.fret == 0. {
+            0.
+        } else {
+            let l = self.length;
+            (slope[0] * slope[0] + slope[1] * slope[1]) * l * scale / (scale - l)
+        };
+        let mut extension = 0.5 * leg - approach;
+        let mut force = pin;
+        let mut energy = 0.;
+        for h in &self.terms[..self.count] {
+            let [[u, v], [y, z]] = h.motion;
+            extension += 0.5 * h.compliance * (u * u + y * y);
+            energy += 0.5 * (u * u + v * v);
+            energy += 0.5 * (y * y + z * z);
+            for j in 0..2 {
+                let r = h.beta * h.motion[j][0];
+                force[j] += r;
+                slope[j] += h.compliance * r;
+            }
+        }
+        let mut pull = self.axial * extension;
+        energy += 0.5 * pull * extension;
+        if let Some(pad) = grip.filter(|_| self.axial > 0. && self.fret > 0.) {
+            let a = self.length + pad.inset;
+            let share = (scale - a) / scale;
+            // Without friction, each length takes strain extension/scale.
+            // Only the far leg's straight ramp lies beyond the jaw.
+            let far = 0.5 * leg * self.length / scale;
+            let free = far * ((scale - a) / (scale - self.length)) - share * extension;
+            let (shear, stored) = pad.shear(free, a * share / (scale * self.axial));
+            pull += share * shear;
+            energy += stored;
+        }
+        (
+            [force[0] + pull * slope[0], force[1] + pull * slope[1], pull],
+            energy,
+        )
+    }
+
+    /// Freeze incremental tension through the short support drift. The
+    /// same derivative of extension loads the near end and restores each
+    /// modal coordinate. The bending term receives no extra tension.
+    pub fn drift(&mut self, pin: [f64; 2], speed: [f64; 2], pull: f64) -> [f64; 2] {
+        let mut force = pin.map(|r| r * (1. + pull / self.card[1]));
+        for h in &mut self.terms[..self.count] {
+            let extra = pull * h.compliance;
+            let arm = h.beta * (1. + extra);
+            let kick = 0.5 * DT * extra * h.w;
+            for j in 0..2 {
+                let m = &mut h.motion[j];
+                let u = m[0];
+                m[0] -= DT * h.beta * speed[j];
+                force[j] += arm * m[0];
+                if kick != 0. {
+                    m[1] -= kick * (u + m[0]);
+                }
+                h.pole.advance(m);
+            }
+        }
+        force
     }
 
     /// Change axial load without moving the string. Preserve q and its
@@ -159,6 +274,7 @@ impl Span {
             h.w = w;
             h.k = k;
             h.beta = w * (2. * mu / l).sqrt() / k;
+            h.compliance = 1. / (t + flex);
             self.count += 1;
         }
         self.count > 0
@@ -441,6 +557,76 @@ mod tests {
         assert!(s.tune(0.));
         s
     }
+    #[test]
+    fn g1_midspan_fairlead_and_two_axis_guy_stretch() {
+        let mut guy = line();
+        let [scale, t, mu, ..] = guy.card;
+        let ea = 12000.;
+        assert!(!guy.axial(-1.));
+        assert!(guy.axial(ea));
+        assert!(guy.tune(12.));
+        let l = 0.5 * scale;
+        // Straight two-leg excess is d²/l. A bowed leg with y=A sin(kx)
+        // adds A² k² l/4, independently on both axes.
+        let pin = [0.003, -0.004].map(|d| t * d / l);
+        let w = guy.terms[0].w;
+        let unit = w * (mu * l / 2.).sqrt();
+        guy.terms[0].motion = [[0.001 * unit, 0.], [-0.002 * unit, 0.]];
+        let take_up = 0.00001;
+        let excess = (25e-6 + 5e-6 * PI * PI / 4.) / l - take_up;
+        let expected = ea / scale * excess;
+        let ([z, y, pull], stored) = guy.reaction(pin, take_up, None);
+        assert!((pull - expected).abs() < 1e-12);
+        assert!((z - (t + expected) * (0.003 + PI * 0.001) / l).abs() < 1e-12);
+        assert!((y + (t + expected) * (0.004 + PI * 0.002) / l).abs() < 1e-12);
+        assert!((stored - energy(&guy) - 0.5 * expected * excess).abs() < 1e-15);
+        // Releasing the guy lets the same extra load accelerate its two
+        // waves. Compare with the analytic free propagation of that kick.
+        let free = guy.terms[0].pole;
+        let mut predicted = guy.terms[0].motion;
+        for m in &mut predicted {
+            m[1] -= DT * w * expected / t * m[0];
+            free.advance(m);
+        }
+        guy.drift(pin, [0.; 2], pull);
+        for (a, b) in guy.terms[0]
+            .motion
+            .iter()
+            .flatten()
+            .zip(predicted.iter().flatten())
+        {
+            assert!((a - b).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn g1_line_hauler_seats_sticks_slips_and_reverses() {
+        let mut rope = line();
+        let scale = rope.length;
+        let ea = 6_500.;
+        assert!(rope.axial(ea));
+        assert!(rope.tune(12.));
+        let mut slip = None;
+        let mut drag = |travel| {
+            let grip = Grip {
+                inset: 0.1 * scale,
+                travel,
+                stiffness: 2500.,
+                limit: 1.,
+                slip: &mut slip,
+            };
+            rope.reaction([0.; 2], 0., Some(grip)).0[2]
+        };
+        // Two axial lengths 60:40. The jaw and rope deflect by their
+        // respective compliances. The near support carries 40% of shear.
+        let c = 1. / 2500. + 0.6 * 0.4 * scale / ea;
+        assert_eq!(drag(0.001), 0.);
+        assert!((drag(0.001 + 0.5 * c) - 0.2).abs() < 1e-12);
+        assert!((drag(0.002) - 0.4).abs() < 1e-12);
+        assert!(drag(0.002 - c).abs() < 1e-12);
+        assert!((drag(0.) + 0.4).abs() < 1e-12);
+    }
+
     fn energy(s: &Span) -> f64 {
         s.terms
             .iter()

@@ -12,16 +12,20 @@ mod span;
 const N: usize = 10;
 const M: usize = 96;
 const H: usize = 48;
-const RADIATOR: usize = 2 + 2 * N;
+const LOADS: usize = 3 * N;
+const RADIATOR: usize = 2 + LOADS;
 const MODE: usize = RADIATOR + 2;
 const DETAIL: usize = 22 + N * 10 + 2;
 const SWEEP: usize = DETAIL + 10 * finger::PROBES + 2 * N;
 const COVER: usize = SWEEP + 3;
-const CHANNELS: usize = COVER + N;
+const PULL: usize = COVER + N;
+const SHIFT: usize = PULL + N;
+const CHANNELS: usize = SHIFT + N;
 const HAND: usize = 10 * N + MODE * M;
 const FRONT: usize = HAND + 5 * digit::DIM;
 const TWIST: usize = FRONT + arrival::CARD;
-const CARD: usize = TWIST + N;
+const AXIAL: usize = TWIST + N;
+const CARD: usize = AXIAL + N;
 const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + cushion::GUIDE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
@@ -157,13 +161,14 @@ impl BoxBank {
         if self.arrivals.prepare(&self.card[FRONT..TWIST]).is_none() {
             return false;
         }
-        for ((s, r), &gj) in self
+        for (((s, r), &gj), &ea) in self
             .strings
             .iter_mut()
             .zip(self.card.chunks_exact(10))
-            .zip(&self.card[TWIST..])
+            .zip(&self.card[TWIST..AXIAL])
+            .zip(&self.card[AXIAL..])
         {
-            if !s.prepare(r) || !s.span.torsion(gj) {
+            if !s.prepare(r) || !s.span.torsion(gj) || !s.span.axial(ea) {
                 return false;
             }
         }
@@ -312,18 +317,36 @@ impl BoxBank {
                     }
                 }
             }
-            let mut force = [0.; 2 * N];
-            let mut velocity = [0.; 2 * N];
+            let mut force = [0.; LOADS];
+            let mut velocity = [0.; LOADS];
+            // The displacement seen by each axial spring is the transpose
+            // of the force map, including its moment arm above the panel.
+            let mut approach = [0.; N];
+            for ((_, p), r) in self
+                .body
+                .iter()
+                .zip(self.card[N * 10..HAND].chunks_exact(MODE))
+            {
+                let q = p[0] / r[0];
+                for (x, b) in approach.iter_mut().zip(&r[2 + 2 * N..RADIATOR]) {
+                    *x += q * b;
+                }
+            }
             let mut pinch = 0.;
             let mut reaction = 0.;
             for (i, s) in self.strings.iter_mut().enumerate() {
                 let (audio, hand) = row.split_at_mut(DETAIL);
-                let Some([x, y]) = s.load(&mut audio[22 + i * 10..], hand, motion) else {
+                let Some([x, y, pull]) =
+                    s.load(&mut audio[22 + i * 10..], hand, motion, approach[i])
+                else {
                     self.ready = false;
                     return false;
                 };
                 force[i] = x;
                 force[N + i] = y;
+                force[2 * N + i] = pull;
+                hand[PULL - DETAIL + i] = pull as f32;
+                hand[SHIFT - DETAIL + i] = s.travel() as f32;
                 pinch += s.pressure();
                 if j == watch {
                     self.section[PIN + i] = s.rise as f32;
@@ -370,20 +393,11 @@ impl BoxBank {
             for (i, s) in self.strings.iter_mut().enumerate() {
                 let normal = velocity[i];
                 let lateral = velocity[N + i];
-                row[22 + i * 10 + 8] = (force[i] * normal + force[N + i] * lateral) as f32;
-                // The moving pin supplies the same quasi-static reaction
-                // on both half kicks. Only the modal part has drifted.
-                force[i] = s.pin_reaction[0];
-                force[N + i] = s.pin_reaction[1];
-                for h in &mut s.span.terms[..s.span.count] {
-                    h.motion[0][0] -= DT * h.beta * normal;
-                    h.motion[1][0] -= DT * h.beta * lateral;
-                    force[i] += h.beta * h.motion[0][0];
-                    force[N + i] += h.beta * h.motion[1][0];
-                    for m in &mut h.motion {
-                        h.pole.advance(m);
-                    }
-                }
+                let pull = force[2 * N + i];
+                row[22 + i * 10 + 8] = (force[i] * normal
+                    + force[N + i] * lateral
+                    + pull * velocity[2 * N + i]) as f32;
+                [force[i], force[N + i]] = s.span.drift(s.pin_reaction, [normal, lateral], pull);
             }
             // Both half kicks precede the same free evolution. Their
             // sum is the driving impulse of the wavefront at the shell.
@@ -426,7 +440,7 @@ impl BoxBank {
     }
 }
 #[inline]
-fn dot(a: &[f64; 2 * N], b: &[f64]) -> f64 {
+fn dot(a: &[f64; LOADS], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
@@ -509,6 +523,12 @@ mod abi {
         });
     }
 
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_glide(i: usize, target: f64, steps: usize) -> bool {
+        BOX.with_borrow_mut(|b| {
+            b.ready && b.strings.get_mut(i).is_some_and(|s| s.glide(target, steps))
+        })
+    }
     #[unsafe(no_mangle)]
     pub extern "C" fn box_pull(i: usize, tension: f64, squeeze: f64) -> bool {
         BOX.with_borrow_mut(|b| {

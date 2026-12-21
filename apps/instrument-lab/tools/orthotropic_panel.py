@@ -127,7 +127,8 @@ def gram(x,w,y=None):
 
 def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
                  centre, radii, degree, membrane, retained,
-                 port_xy, lever_y, curvature_y=0., slope_x=None, payload=None, film=None):
+                 port_xy, lever_y, curvature_y=0., slope_x=None, payload=None, film=None,
+                 height_x=None):
     """Eliminate membrane coordinates at zero in-plane acceleration.
 
     samples contains (x, y, thickness) in metres. The local section is
@@ -353,4 +354,10 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
     shape=basis@modes[:,:retained]
     ports=functions(port_xy,degree)
     foot=np.vstack([ports[0],lever_y*ports[5]])@shape
+    if height_x is not None:
+        # A stay, belt or tensioned web can pull an offset lug toward
+        # negative x. Its travel in that direction is h*w_x - u_x,
+        # including the statically condensed in-plane displacement.
+        membrane_x=functions(port_xy,membrane)[0]@lift[:cut//2]
+        foot=np.vstack([foot,(height_x*ports[4]-membrane_x)@shape])
     return Reduction(xyz,faces,weights,phi@shape,shape.T@visc@shape,w2[:shape.shape[1]],foot,bars)

@@ -131,8 +131,9 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
-The last ten entries of the soundbox card give torsional rigidity GJ
-in N m², one per wire. Zero holds the guide fixed. A pressed round
+The final two groups of ten entries on the soundbox card give torsional
+rigidity GJ in N m² and axial rigidity EA in N, indexed by wire.
+Zero GJ holds the guide fixed. A pressed round
 wire may roll on its highest occupied crown. The near groove and
 the fingertip block twist at their respective distances. The tangential
 force also includes tension on both sides of the guide and the arriving
@@ -141,6 +142,26 @@ test checks moment balance and the energy removed at a fixed stop.
 This approximation neglects torsional inertia, rolling friction and
 twist waves. An intentional draw hands off to the loaded sliding law
 from the displaced position. A quiet lift loses the remaining local twist.
+
+With nonzero EA the saddle has a third port along the wire. The
+change in length includes both vibrating directions, the straight
+legs on both sides of the stop, and the motion of the saddle toward
+the far end. The resulting load acts on the modes and the saddle,
+including the moment from the height of its attachment. Zero EA
+selects prescribed tension. The G1 guy and hatch tests cover
+extension, restoring force and the direction of the offset load.
+
+`box_glide` moves the loaded pad along the wire toward the far end
+by prescribing a target in metres (±0.003) over 1 to 48000 samples.
+At the highest seated stop a new grip starts without shear. The
+pad and the two lengths of wire share the deflection until the
+contact slips. The G1 hauling-line test checks load division,
+unloading and slip. The last two groups of ten probes give the extra
+saddle tension (N) and travel of a seated pad (m). Checkpoints
+retain the ramp, contact identity and slip. This is a quasistatic
+axial approximation with small transverse slopes and a smooth guide.
+It omits longitudinal waves, pad inertia in this direction, and
+the recoil of a released grip on the far length.
 
 `box_reach` mounts the contact patches on a shared moving support.
 Supply the wrist's axial and transverse distances from the shoulder,

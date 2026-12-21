@@ -58,7 +58,7 @@ SHADE = [
 # is often crossed with a different string, even when the next note
 # would fit under the same finger. The four-note slurs have a single
 # stopping string. Each reading can choose another position on return.
-G_TURN = "432 1 2 3 2 31 31"
+G_TURN = "432 1 2 3 2 31 42"
 D_TURN = "543 2 3 4 3 42 42"
 G_FALL = "4 1 2 2 3 4 4 5 6"
 D_FALL = "5 2 3 4 4 5 5 6 6"
@@ -183,6 +183,9 @@ def approach(take,bar,kind,i,finger,s):
     """Offset of the wrist in mm and the fraction of the usual nail angle."""
     home = 0 if take<2 else 2
     if kind=="turn":
+        if i==6 and take<2 and bar in (1,3):
+            # Move toward the sound hole. Middle on II, index on IV.
+            return (32,24)[take]+(58 if bar==1 else 49), .46 if finger==2 else .91
         return ((32,24,20,26)[take] if i==6 else 0), TURN_TOUCH[finger][1]
     if kind=="fall":
         row=bar//2-1
@@ -244,6 +247,10 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
                 return .89, gap*(.53,.50,.46,.52)[take], 2
             return 1.035, gap*(.81,.86,.80,.83)[take], 2
         spread=(-3,3,1,-4)[take]
+        if take<2 and bar in (1,3):
+            if low:
+                return .93*.84, .62*gap-.034, spread
+            return 1.09*(1.44 if bar==1 else 1.58), gap*(.76,.67)[take], spread
         if low:
             return (.81,gap*(.85,.92)[take-2],spread) if slurred else (.93,.62*gap,spread)
         if slurred:
@@ -413,6 +420,51 @@ def settle(events, sustain=(), connected=()):
     return events
 
 
+def rocking(events, seats, bars, tuning):
+    """The stopping finger rocks along the neck. Travel in mm toward the nut.
+
+    A single finger leans into a note, rocks back, then comes to rest.
+    Leave the rapid ornaments and the lower voice alone. Timings of the
+    extrema are motor instructions in ms, chosen separately on the returns.
+    """
+    gestures=[]
+    for t,s,f,off,_,_,_,_,bar,seat,slur,*_ in events:
+        # Reserve a quarter second for a full rock. On the climb this
+        # leaves the first F sharp straight and moves on the second.
+        if not f or slur or off-t<12000:
+            continue
+        _,reading,number,kind=bars[bar]
+        pitch=tuning[s]+f
+        repeat=reading.endswith("2")
+        phrase=reading[0],number,pitch
+        if kind=="turn" and phrase in (("A",1,66),("A",3,66)):
+            amount,times={
+                ("A1",1):(1.42,(12,84,182,265,308)),
+                ("A1",3):(1.75,(6,67,150,242,303)),
+                ("A2",1):(1.26,(33,114,194,251,293)),
+                ("A2",3):(1.52,(18,91,177,241,282)),
+            }[reading,number]
+        elif phrase==("A",17,64):
+            amount,times=(.94,(21,78,175,259,308)) if repeat else (-1.1,(32,140,238,301,349))
+        elif phrase==("A",21,69):
+            amount,times=(-1.2,(14,85,176,249,326)) if repeat else (-1.55,(18,121,202,294,347))
+        elif phrase==("B",7,68):
+            amount,times=(1.3,(12,70,150,216,257)) if repeat else (1.1,(7,64,163,232,282))
+        elif phrase==("B",23,64):
+            amount,times=(1.6,(12,83,168,253,330)) if repeat else (1.4,(20,92,171,266,348))
+        elif phrase in (("B",27,66),("B",31,66)) and f==11:
+            amount,times=(1.27,(6,55,132,209,255)) if number==27 else (1.12,(24,82,154,201,249))
+        elif phrase==("B",33,67):
+            amount,times=(-1.56,(38,146,232,318,389)) if repeat else (-1.8,(43,152,258,335,402))
+        else:
+            continue
+        points=[(t+ms*48,round(amount*d,3)) for ms,d in zip(times,(0.,1.,-.75,.53,0.))]
+        if points[-1][0]>=min(off,seats[seat][1]):
+            raise ValueError(f"Finger still moving at release in {reading} bar {number}")
+        gestures.append((s,points))
+    return gestures
+
+
 def performance(extended=False):
     tuning = OPEN + EXTRA if extended else OPEN
     events, bars, covers = [], [], []
@@ -444,6 +496,8 @@ def performance(extended=False):
                 if len(strings)!=len(pitches) or sorted(set(strings))!=strings:
                     raise ValueError((when,token,strings))
                 fingers = grip(strings,when,last)
+                if take<2 and j in (0,2) and kind=="turn" and i==6:
+                    fingers=[1,2]
                 # Free the dropped D to ring under the arpeggio. The
                 # index takes the sixth, leaving p poised over string 10.
                 fan = extended and take<2 and 30<=j<=32
@@ -554,4 +608,4 @@ def performance(extended=False):
         if seat[0] <= covers[-1][0] < seat[1]:
             seat[1] = samples
     return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),covers=covers,
-                wrist=wrist_path(seats,events,samples,extended))
+                wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning))

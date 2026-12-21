@@ -86,21 +86,25 @@ export class Session {
   pull(s,params){
     let p=this.pulls.get(s);
     if(!p){
-      if(!params||!params.bend&&!params.vibrato&&!params.squeeze)return;
-      p={tension:this.wires[s][1],pad:0};
+      if(!params||!params.bend&&!params.vibrato&&!params.rock&&!params.squeeze)return;
+      p={tension:this.wires[s][1],pad:0,travel:0};
       this.pulls.set(s,p);
     }
     p.target=params;
   }
   adjust(){
     for(const [s,p] of this.pulls){
-      const {bend=0,vibrato=0,squeeze=0}=p.target??{};
-      const tremor=vibrato*Math.sin(2*Math.PI*5.5*this.now/RATE);
-      const t=this.wires[s][1]*(1+bend+tremor);
+      const {bend=0,vibrato=0,squeeze=0,rock=0}=p.target??{};
+      const cycle=Math.sin(2*Math.PI*5.5*this.now/RATE);
+      const t=this.wires[s][1]*(1+bend+vibrato*cycle);
       p.tension=approach(p.tension,t);
       p.pad=approach(p.pad,squeeze);
+      if(rock||p.travel){
+        p.travel=approach(p.travel,rock*cycle);
+        if(!this.guitar.b.box_glide(s,p.travel,48))throw Error("Outside finger travel range");
+      }
       if(!this.guitar.b.box_pull(s,p.tension,p.pad))throw Error("Outside string load range");
-      if(!vibrato&&p.tension===this.wires[s][1]&&!p.pad)this.pulls.delete(s);
+      if(!vibrato&&!rock&&!p.travel&&p.tension===this.wires[s][1]&&!p.pad)this.pulls.delete(s);
     }
   }
   // A lower finger can stay planted through successive hammer-ons

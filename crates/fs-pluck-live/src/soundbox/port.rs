@@ -6,8 +6,54 @@ use super::{
     span::{Guide, Patch, Span},
 };
 
-pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE + 2;
+const GLIDE: usize = 5;
+pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE + 2 + GLIDE;
 const RETURN: usize = 480;
+const TRAVEL: f64 = 0.003;
+
+#[derive(Default)]
+struct Glide {
+    position: f64,
+    target: f64,
+    steps: usize,
+    seat: f64,
+    slip: Option<f64>,
+}
+
+impl Glide {
+    fn checkpoint(&mut self, data: &mut [f64], restore: bool) -> bool {
+        if restore {
+            let [position, target, steps, seat, slip]: [f64; GLIDE] = data.try_into().unwrap();
+            if position.abs() > TRAVEL
+                || target.abs() > TRAVEL
+                || !(0.0..=48000.).contains(&steps)
+                || steps.fract() != 0.
+                || !(0.0..=19.).contains(&seat)
+                || seat.fract() != 0.
+                || slip.abs() > 0.02
+            {
+                return false;
+            }
+            *self = Self {
+                position,
+                target,
+                steps: steps as usize,
+                seat,
+                slip: (seat != 0.).then_some(slip),
+            };
+        } else {
+            data.copy_from_slice(&[
+                self.position,
+                self.target,
+                self.steps as f64,
+                self.seat,
+                self.slip.unwrap_or(0.),
+            ]);
+        }
+        true
+    }
+}
+
 pub struct StringPort {
     pub span: Span,
     pub cover: Cushion,
@@ -15,6 +61,7 @@ pub struct StringPort {
     pub pin_reaction: [f64; 2],
     point: f64,
     squeeze: f64,
+    glide: Glide,
     damping: usize,
     return_at: usize,
     pluck: Patch,
@@ -35,6 +82,7 @@ impl StringPort {
             pin_reaction: [0.; 2],
             point: 0.11,
             squeeze: 0.,
+            glide: Glide::default(),
             damping: 0,
             return_at: 0,
             pluck: Patch::default(),
@@ -56,6 +104,7 @@ impl StringPort {
         self.return_at = 0;
         self.point = 0.11;
         self.squeeze = 0.;
+        self.glide = Glide::default();
         if !self.span.tune(0.) {
             return false;
         }
@@ -92,6 +141,23 @@ impl StringPort {
         self.damping = 0;
         self.return_at = 0;
         self.locate();
+    }
+
+    pub fn glide(&mut self, target: f64, steps: usize) -> bool {
+        if !(-TRAVEL..=TRAVEL).contains(&target) || !(1..=48000).contains(&steps) {
+            return false;
+        }
+        self.glide.target = target;
+        self.glide.steps = steps;
+        true
+    }
+
+    pub fn travel(&self) -> f64 {
+        if self.glide.seat == 0. {
+            0.
+        } else {
+            self.glide.position
+        }
     }
 
     pub fn pull(&mut self, tension: f64, squeeze: f64) -> bool {
@@ -259,7 +325,11 @@ impl StringPort {
     }
 
     pub fn checkpoint(&mut self, hand: &[f64], data: &mut [f64], restore: bool) -> bool {
-        let (data, pull) = data.split_at_mut(STATE - 2);
+        let (data, glide) = data.split_at_mut(STATE - GLIDE);
+        if !self.glide.checkpoint(glide, restore) {
+            return false;
+        }
+        let (data, pull) = data.split_at_mut(data.len() - 2);
         if restore {
             if !self.pull(pull[0], pull[1]) {
                 return false;
@@ -267,7 +337,7 @@ impl StringPort {
         } else {
             pull.copy_from_slice(&[self.span.card[1], self.squeeze]);
         }
-        let (data, cushion) = data.split_at_mut(STATE - 2 - cushion::STATE);
+        let (data, cushion) = data.split_at_mut(data.len() - cushion::STATE);
         if !self.cover.checkpoint(cushion, restore) {
             return false;
         }
@@ -326,7 +396,8 @@ impl StringPort {
         trace: &mut [f32],
         probe: &mut [f32],
         motion: Option<[f64; 2]>,
-    ) -> Option<[f64; 2]> {
+        approach: f64,
+    ) -> Option<[f64; 3]> {
         let before = self.span.fret;
         let mut rise = 0.;
         let mut velocity = 0.;
@@ -405,14 +476,22 @@ impl StringPort {
             }
             self.damping -= 1;
         }
-        let mut reaction = self.pin_reaction;
-        let mut energy = 0.;
-        for h in &self.span.terms[..self.span.count] {
-            for (r, [u, v]) in reaction.iter_mut().zip(h.motion) {
-                *r += h.beta * u;
-                energy += 0.5 * (u * u + v * v);
-            }
+        let g = &mut self.glide;
+        if g.steps > 0 {
+            g.position += (g.target - g.position) / g.steps as f64;
+            g.steps -= 1;
         }
+        let finger = self
+            .left
+            .iter()
+            .find(|f| f.action == Action::Pressed && f.fret() == self.span.fret && f.pressure > 0.);
+        let seat = finger.map_or(0., Finger::fret);
+        if seat != g.seat {
+            g.seat = seat;
+            g.slip = None;
+        }
+        let grip = finger.map(|f| f.grip(g.position, &mut g.slip));
+        let (reaction, energy) = self.span.reaction(self.pin_reaction, approach, grip);
         trace[0] = pos[0] as f32;
         trace[1] = pos[1] as f32;
         trace[5] = reaction[0] as f32;

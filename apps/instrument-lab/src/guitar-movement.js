@@ -1,7 +1,7 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN,stroke,draw} from "./guitar-engine.js";
+import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,stroke,draw} from "./guitar-engine.js";
 import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
@@ -97,7 +97,8 @@ function sequence(player,wires,near){
 function playingTip(frame,s,left,p){
   const {section:b,row:r,card}=frame;
   const wire=card.wires[s], f=b[p+2];
-  const x=-1000*b[p+1]-(left?650*2**(-f/12):0);
+  const roll=left&&r[STOP+s]===f?1000*r[SHIFT+s]:0;
+  const x=-1000*b[p+1]-(left?650*2**(-f/12):0)-roll;
   let y=wireY(s,x,card.wires.length),z;
   const u=b[p+4]*1000,v=b[p+5]*1000;
   if(left){

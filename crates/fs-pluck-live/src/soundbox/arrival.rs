@@ -1,10 +1,10 @@
 //! Delayed pressure from a moving surface. Each ray retains the two
 //! residues of each damped mode. Its finite onset correction is driven
 //! by changes in generalized force. Neither path drives the mechanics.
-use super::{BLOCK, CHANNELS, DETAIL, M, N, dot};
+use super::{BLOCK, CHANNELS, DETAIL, LOADS, M, dot};
 
 const RANK: usize = 8;
-const BASIS: usize = RANK * 2 * N;
+const BASIS: usize = RANK * LOADS;
 const POLES: usize = 2 * M;
 const RAYS: usize = 3 * (1 + POLES);
 
@@ -19,7 +19,7 @@ const MEMORY: usize = STEP * WIDTH;
 const FILTER: usize = MEMORY - 2;
 const DRIVE: usize = PORTS + TICKS.len();
 const DIRECT: usize = RAYS + BASIS + 3 * 3 * 480;
-const WINDOW: usize = DIRECT + PORTS * 2 * N;
+const WINDOW: usize = DIRECT + PORTS * LOADS;
 const RESIDUE: usize = WINDOW + FILTER;
 const KERNEL: usize = RESIDUE + POLES * TICKS.len();
 pub(super) const CARD: usize = KERNEL + PORTS * (TICKS[0] + TICKS[1]);
@@ -239,10 +239,10 @@ impl Bank {
         self.input[mode + M][frame] = du;
     }
 
-    pub fn drive(&mut self, frame: usize, card: &[f64], force: &[f64; 2 * N]) {
-        let reflected = card[DIRECT..WINDOW].chunks_exact(2 * N);
+    pub fn drive(&mut self, frame: usize, card: &[f64], force: &[f64; LOADS]) {
+        let reflected = card[DIRECT..WINDOW].chunks_exact(LOADS);
         for (i, weights) in card[RAYS..RAYS + BASIS]
-            .chunks_exact(2 * N)
+            .chunks_exact(LOADS)
             .chain(reflected)
             .enumerate()
         {

@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,instrument,stringName,order,onset} from "./guitar-engine.js";
+import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset} from "./guitar-engine.js";
 import {PERIOD} from "./guitar-pages.js";
 import {grips,grasp,link,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
@@ -147,7 +147,7 @@ function render(){
     hands:palm?"Wrist "+(section[PALM]*1000).toFixed(2)+" mm  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
       ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
-    inside:"Top braces  ·  11     /     Back bars  ·  4",
+    inside:"11 braces · 4 bars  /  String "+stringName(selected)+"  /  ΔT "+row[PULL+selected].toFixed(3)+" N",
     air:airMap?"Inside top  ·  16 modes  /  ±12 Pa":"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
     modes:"Mode "+(mode+1)+"  ·  "+(card.modes[mode][0]/(2*Math.PI)).toFixed(1)+" Hz  /  basis",
     plate:"Top  ·  16 modes  /  ±8 µm"+(motion?"  /  relief":""),

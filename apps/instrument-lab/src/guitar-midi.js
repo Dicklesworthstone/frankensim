@@ -105,7 +105,10 @@ function pull(v){
   const {pressure,bend,modulation}=controls(v);
   // An ideal tension lever, limited to one whole step of travel.
   // A bending-stiff wire will deviate from the ideal string ratio.
-  return {s:v.s,bend:2**(bend/6)-1,vibrato:.013*modulation,squeeze:v.f?.00065*pressure:0};
+  // The wheel rocks a loaded stopping finger. An open wire has no
+  // finger behind a fret, so its modulation still uses the tensioner.
+  return {s:v.s,bend:2**(bend/6)-1,vibrato:v.f?0:.013*modulation,
+    rock:v.f?.00165*modulation:0,squeeze:v.f?.00065*pressure:0};
 }
 
 export class MidiPlayer {

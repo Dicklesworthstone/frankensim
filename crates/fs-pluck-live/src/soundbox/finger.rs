@@ -4,7 +4,7 @@
 use super::{
     DT, Leaf, PI,
     digit::{self, Digit},
-    span::{Patch, Span},
+    span::{Grip, Patch, Span},
 };
 
 pub const PROBES: usize = 12;
@@ -63,6 +63,15 @@ impl Finger {
     }
     pub fn fret(&self) -> f64 {
         self.pose[9]
+    }
+    pub fn grip<'a>(&self, travel: f64, slip: &'a mut Option<f64>) -> Grip<'a> {
+        Grip {
+            inset: self.pose[8],
+            travel,
+            stiffness: self.model.shear(),
+            limit: self.model.grip(self.pressure),
+            slip,
+        }
     }
     pub fn snapshot(&self, s: usize, right: bool, buffer: &mut [f32]) {
         let id = self.id() + if right { 5 } else { 0 };

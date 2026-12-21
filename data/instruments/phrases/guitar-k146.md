@@ -37,6 +37,17 @@ finger of the other hand comes back twice to the still vibrating string.
 Play the inner C with a light brush, keep it under the passing D and
 take it again under E. Let the outside voice ring longer. This also
 applies to the corresponding turns in D major.
+At the end of bars 1 and 3 in both A sections, shift to VII. Take
+A on IV and F♯ on II. The right index and middle fingers move toward
+the sound hole and let F♯ sing above the shorter A.
+
+On 18 sustained notes the fretting finger rocks along the neck.
+Compare the closing F♯ of A1 bar 1 with A2 bar 1. The first lean starts
+earlier the first time. The player specifies fingertip travel and
+turning times. The pressure of the pad, its shear stiffness, the
+lengths on either side and slip govern the change in tension.
+The fast turns are played straight.
+
 In B7, keep the turn on the first string and let the fretting hand
 strike F♯, release it to E and come back to F♯. In the descents to
 open D on the wider instrument the thumb reaches across to the
@@ -143,6 +154,17 @@ We assume an equivalent round rod with Poisson ratio 0.40 for nylon,
 including the wound wires. The gold case uses the alloy card. We have
 no direct measurements of torsional rigidity for this set.
 
+For axial stiffness, use EA = 16 EI / d² for the same equivalent rod.
+This is an approximation, especially for stranded cores and windings.
+The calculation includes the extra length used to reach a fret and
+the stretch of both transverse waves. A changing pull acts 11 mm
+above the plate, so it can rock the bridge. The smooth fret passes
+the axial load from a rocking finger. See [Debut, Antunes and Vaz de
+Carvalho on vibrato](https://www.sea-acustica.es/archivo/publicaciones/52_01.pdf).
+There are no individual intonation adjustments. On the basses in
+solid gold, even the stretch from seating the string can make stopped
+notes audibly sharp.
+
 ## From the saddle to the listener
 
 Three direct microphones sit one metre from the saddle, one facing
@@ -197,7 +219,7 @@ channel state. Pedals can also come from a separate controller.
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
 | CC 68 legato or the Legato button | Overlap single notes on one device and channel to hammer or pull on the same string. Hold the first key and release the second to return. A released lower key leaves the sequence. |
 | Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
-| CC 1 and 33 modulation | Oscillate the tensioner at 5.5 Hz up to ±1.3% of the original load. |
+| CC 1 and 33 modulation | Rock the fretting finger at 5.5 Hz by up to ±1.65 mm. On open strings the ideal tensioner oscillates at that rate by up to ±1.3% of the original load. |
 | Channel and per-key pressure | Add up to 0.65 mm of travel as the fretting finger descends and holds. Pressure at attack also increases stroke depth. |
 | CC 74 timbre | Shift the next point of attack by up to 47.5 mm either side of the chosen hand position. The near-bridge setting scales the whole position by 0.51. Moving the hand after the nail leaves the string has no effect on that stroke. |
 

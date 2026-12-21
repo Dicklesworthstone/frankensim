@@ -7,7 +7,7 @@ export const LEAD=685, HAMMER_LEAD=48, PULL_LEAD=425;
 export const onset=e=>e[0]-(e[10]>0?HAMMER_LEAD:e[10]<0?PULL_LEAD:LEAD);
 export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
-export const SWEEP=STOP+2*CAPACITY, COVER=SWEEP+3, STRIDE=COVER+CAPACITY;
+export const SWEEP=STOP+2*CAPACITY, COVER=SWEEP+3, PULL=COVER+CAPACITY, SHIFT=PULL+CAPACITY, STRIDE=SHIFT+CAPACITY;
 export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, PIN=SURFACE+10*TIP;
 export const PALM=PIN+CAPACITY, SECTION=PALM+1;
 const builds=["wood","bridge","gold"];
@@ -24,24 +24,29 @@ export function instrument(a,version){
 export function cards(a, name, live=false) {
   const b = name === "gold" ? a.gold : a.wood;
   const n=b.wires.length;
+  const width=(b.axial?3:2)*n;
   const wires=live?b.concert:b.wires;
   if(n<6||n>CAPACITY||wires?.length!==n||wires.some(w=>w.length!==10)||b.modes.length!==96||
-     b.modes.some(m=>m.length!==4+2*n))throw Error("Wrong bridge layout");
+     b.modes.some(m=>m.length!==4+width))throw Error("Wrong bridge layout");
   const pad=Array(CAPACITY-n).fill(0);
   const torsion=b.torsion??Array(n).fill(0);
   if(torsion.length!==n)throw Error("Wrong torsion card");
-  const modes=b.modes.flatMap(m=>[...m.slice(0,2+n),...pad,...m.slice(2+n,2+2*n),...pad,...m.slice(2+2*n)]);
+  const axial=b.axial??Array(n).fill(0);
+  if(axial.length!==n)throw Error("Wrong axial card");
+  const project=w=>[...w.slice(0,n),...pad,...w.slice(n,2*n),...pad,
+    ...(b.axial?w.slice(2*n):Array(n).fill(0)),...pad];
+  const modes=b.modes.flatMap(m=>[...m.slice(0,2),...project(m.slice(2,2+width)),...m.slice(2+width)]);
   const {rays,basis,taps,reflected,early}=b.arrivals;
   const matrix=(m,rows,cols)=>m?.length===rows&&m.every(row=>row.length===cols);
-  if(!matrix(rays,3,193)||!matrix(basis,8,2*n)||!matrix(taps,1440,3)||early?.length!==48||
-     !matrix(reflected?.basis,6,2*n)||reflected.window.length!==85||!matrix(reflected.poles,2,192)||
+  if(!matrix(rays,3,193)||!matrix(basis,8,width)||!matrix(taps,1440,3)||early?.length!==48||
+     !matrix(reflected?.basis,6,width)||reflected.window.length!==85||!matrix(reflected.poles,2,192)||
      reflected.paths.length!==2||!matrix(reflected.paths[0],6,3328)||!matrix(reflected.paths[1],6,7136))
     throw Error("Wrong pressure layout");
-  const drive=rows=>rows.flatMap(w=>[...w.slice(0,n),...pad,...w.slice(n),...pad]);
+  const drive=rows=>rows.flatMap(project);
   return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
     ...modes,...a.player.digits.flat(),...rays.flat(),...drive(basis),...taps.flat(),
     ...drive(reflected.basis),...reflected.window,...reflected.poles.flat(),...reflected.paths.flat(2),
-    ...torsion,...pad]);
+    ...torsion,...pad,...axial,...pad]);
 }
 
 // A stroke describes motor motion. Contact loads, endpoint transfers
@@ -105,6 +110,20 @@ function gestures(player,near,wires){
       list.push([t,7,s,[x/1000,(z-crownZ(-x))/1000,n]]);
     }
   }
+  // A turning point is an extremum of unloaded pad travel. Split each
+  // half stroke into short ramps. Rust resolves grip and slip at 48 kHz.
+  for(const [s,points] of player.rock??[]){
+    for(let i=1;i<points.length;i++){
+      const [t,x]=points[i-1],[end,y]=points[i];
+      const n=Math.ceil((end-t)/480);
+      let at=t;
+      for(let j=1;j<=n;j++){
+        const u=j/n,next=t+Math.round((end-t)*u);
+        list.push([at,9,s,[(x+(y-x)*u*u*(3-2*u))/1000,next-at]]);
+        at=next;
+      }
+    }
+  }
   for(const e of player.events){
     const covered=player.covers.some(([on,n,,approach=0])=>e[3]>=on+approach&&e[3]<on+n);
     if(!ties.has(e)&&!covered)list.push([e[3],0,e[1]]);
@@ -154,7 +173,9 @@ export class Guitar {
     while (this.sample < end) {
       while (this.events[this.cursor]?.[0] === this.sample) {
         const [,cmd,s,args] = this.events[this.cursor++];
-        if(cmd===8){
+        if(cmd===9){
+          if(!this.b.box_glide(s,...args))throw Error("Finger travel outside the contact patch");
+        }else if(cmd===8){
           if(!this.b.box_reach(...args))throw Error("Unreachable wrist at "+this.sample);
         }else if(cmd===7){
           if(!this.b.box_cover(s,...args))throw Error("Invalid palm contact at "+this.sample);
