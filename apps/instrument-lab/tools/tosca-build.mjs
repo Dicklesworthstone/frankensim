@@ -20,7 +20,8 @@ function prepareHands(events,fingering){
   const bit=id=>1<<(id-1);
   const lhs=Object.keys(banks.left).map(Number),rhs=Object.keys(banks.right).map(Number);
   const paddles=[...lhs,...rhs].reduce((all,id)=>all|bit(id),0);
-  const sharp=score.find(n=>n.concert==="C#5").index;
+  const pitch=name=>score.find(n=>n.concert===name).index;
+  const sharp=pitch("C#5"),highG=pitch("G5"),highA=pitch("A5");
   for(let i=0;i<events.length;i++){
     const e=events[i];
     // The live yoke closes F/C under E/B. The three early closures
@@ -29,6 +30,14 @@ function prepareHands(events,fingering){
     // Cover the downstream F/C outlet under the two quiet C sharps.
     // The E-flat vent remains open under the opposite little finger.
     if(e.index===sharp && e.at<10580*48)e.close|=4;
+    // Roll the right index onto the side key and cover the middle
+    // ring for high A. The bridge closes 9 as a result. On the third
+    // G after the breath the right little finger opens vent 7.
+    if(e.index===highA){
+      e.open=bit(12);
+      e.close|=bit(6);
+    }
+    if(e.index===highG && e.at>=47575*48 && e.at<48400*48)e.open=bit(7);
     if(e.at===events[i+1]?.at)continue;
     // Resting holes 1 and 3 are open. Pressing 1 or 2 also closes 3
     // mechanically, so choose the driver first.
@@ -65,7 +74,6 @@ function prepareHands(events,fingering){
   }
 }
 
-
 // An alternate reading for the live player, rehearsed by ear against
 // Kevin Granero's phrasing. Each line replaces a span of concert knots
 // (first and last ms) with the player's chosen [ms, Pa] gestures.
@@ -85,7 +93,7 @@ const liveBreath=[
   // Carry D into E, then lean into the ornament at the end of high A.
   [19420,20320,[19420,1930],[19690,1860],[19810,2160],[20130,2400],[20320,2900]],
   [20615,21500,[20615,2650],[20990,2290],[21250,2890],[21500,2680]],
-  [21960,23250,[21960,2340],[22210,2510],[22630,3040],[23070,3620],[23250,2840]],
+  [21960,23250,[21960,1900],[22140,1820],[22480,2280],[22970,3030],[23250,2720]],
   [26600,30100,[26600,2570],[27290,2130],[27730,1830],[27880,1990],[28100,2370],[28450,2180],[29100,2030],[29700,1930],[30100,1770]],
   // Answer the opening with a later accent on each C sharp and the repeated B.
   [31980,32500,[31980,1990],[32190,2150],[32420,2700],[32525,2250]],
@@ -102,8 +110,8 @@ const liveBreath=[
   [58170,62500,[58170,2240],[58420,1960],[58580,1670],[58950,1870],[59660,2450],[59950,2690],[60400,2520],[61050,2200],[61760,1870],[62500,1550]],
   [62990,62990,[63150,0]],
   // Approach G more quietly to leave room for the rise to A.
-  [64600,65500,[64600,2830],[64950,2360],[65100,2460],[65400,3060],[65560,2350]],
-  [65950,67560,[65650,2200],[65950,2440],[66320,2890],[66800,3280],[67280,3490],[67560,2890]],
+  [64600,65500,[64600,2830],[64950,2360],[65100,2460],[65350,2810],[65560,2110]],
+  [65950,67560,[65650,1960],[65800,1880],[66020,2210],[66400,2570],[66800,2870],[67230,2920],[67560,2700]],
   // Quiet pickup, then let the reed fall silent as support ebbs.
   [74200,75060,[74200,1900],[74400,1660],[74710,1710],[74870,1810],[75060,1900]],
   [75650,79000,[75650,2020],[76350,1940],[76800,1880],[77400,1780],[78000,1660],[78500,1520],[78900,1390],[79350,0]],
@@ -121,43 +129,48 @@ export function liveScore(release,fingering=new WebAssembly.Instance(
   // balance of foretongue, hand preparation and breath.
   const strokes=new Map([
     [3320,[21,10,16]], [4250,[25,7.15]],
-    [13615,[36,33,14]], [25465,[17,14,0,12]], [27885,[42,25]],
+    [13615,[36,33,14]], [21975,[32,7,20]], [25465,[17,14,0,12]], [27885,[42,25]],
     [32010,[17,2.6]], [32580,[17,2.6]], [33425,[34,28,12]],
     [35435,[17,14,0,12]], [35960,[45,49,2]], [40720,[36,3.8]],
-    [47065,[24,3.9]], [47595,[22,3.575]],
+    [47065,[15,2.1,3]], [47595,[16,2.75,2]],
     [55575,[32,4.18]], [56090,[29,3.42]], [63940,[33,21]],
-    [64940,[44,36,1]], [69905,[32,4.56]],
+    [64940,[44,36,1]], [65655,[32,6.7,15]], [69905,[32,4.56]],
   ]);
   const line=score.map(n=>{
     const ms=n.frame/48,stroke=strokes.get(ms);
     // Carry the swell on G through the tie. Even a grazing approach
     // of the tongue can catch the moving tip on that long note.
     const attack=ms===43775?"tie":[19810,25465,33425,35435,35960].includes(ms)?"portato":n.attack;
-    return {...n,attack,stroke};
+    // Start the two soft A gestures early. The new oscillation takes
+    // longer to grow at a low head even when the tip is already free.
+    const advance=ms===21975?24:ms===65655?18:0;
+    return {...n,attack,stroke,frame:n.frame-advance*48};
   });
   // Start flexion ahead of the note by half a typical recruitment
   // interval. Pressure, tract and tongue keep their own score clocks.
   const events=controls(line,release,liveBreath,20);
   const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
-  // Breathe beside the beak only in complete, unpressurised intervals
-  // between phrases. A tongue stroke alone is not an opportunity for air.
   // The resonance fingering lowers the pitch. Firm the lower lip
-  // through each C sharp, then yield as the hand opens into D.
+  // through each C sharp. Yield a little at the crest of the high A.
   // Rehearsed offsets in micrometres, carried between 25 ms knots.
   const adjust=(p,ms)=>{
     const window=(a,b)=>Math.max(0,Math.min(1,(ms-a)/80,(b-ms)/80));
-    return (window(3250,4300)+window(7950,10580))*(46+.04*Math.max(0,p-2100))*1e-6;
+    const firm=(window(3250,4300)+window(7950,10580))*(46+.04*Math.max(0,p-2100));
+    return firm*1e-6-14e-6*window(22850,23300);
   };
   let blowing=false,rest;
   for(const e of events){
-    // Use the lower short-tube A posture for the two opening C sharps.
-    if(e.tract===1072)e.tract=1056;
+    // Use the lower short-tube posture for the opening C sharps
+    // and the first two stentate notes. Return to Ee on the third.
+    if(e.tract===1072 || (e.at>=46550*48 && e.at<47575*48))e.tract=1056;
     const t=Math.floor(e.at/1200)*25;
     e.a-=adjust(e.p,t);
     e.b-=adjust(e.q,t+25);
     // Release a light seal 60 ms early. Let the air start the first
     // F sharp as the pressure crosses the threshold for oscillation.
     if(e.at<2510*48 && e.tongue)e.tongue=e.at<2450*48 ? .044 : 0;
+    // Breathe beside the beak only between phrases with no pressure.
+    // A tongue stroke alone is not an opportunity for air.
     if(e.p>0 || e.q>0){
       if(rest)rest.inhale=e.at-rest.at;
       rest=undefined;

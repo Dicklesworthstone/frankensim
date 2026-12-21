@@ -947,18 +947,41 @@ test("G3 · a free finger prepares each low lever before the other hand lets go"
   assert.ok(changes>1 && api.wind_reach(0,0));
 });
 
-test("G3 · live score crosses a block boundary, lands, yields and hands back to the player",()=>{
+// A phrase beginning on a 25 ms knot inherits the planned places
+// under the two little fingers. The tube and the hand start at rest.
+function livePhrase(ms){
   const api=new WebAssembly.Instance(wasm,{}).exports;
   assert.ok(api.wind_init(warm,.5));
   const events=liveScore(api.wind_release_frames());
-  // Begin at a control knot just before the first entrance.
-  const start=rate*2;
+  const start=ms*48;
   const phrase=events.filter(e=>e.at>=start).map(e=>({...e,at:e.at-start}));
   phrase.findLast(e=>e.at===0).reach=events.findLast(e=>e.at<=start && e.reach).reach;
   const voice=instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support,
     events:phrase,total:frames-start});
-  const chunk=new Float32Array(128+probes),hand=chunk.subarray(128+width);
   voice.play({perform:1});
+  return voice;
+}
+
+test("G2 · the high A speaks through the right index roll and middle ring",()=>{
+  const voice=livePhrase(21200),chunk=new Float32Array(128+probes);
+  const hand=chunk.subarray(128+width),tone=new Float32Array(64*128);
+  // Approach from G. The covered ring also closes the bridge, even
+  // though the command leaves that outlet open.
+  for(let i=0;i<345;i++)voice.render(chunk,128);
+  for(let i=0;i<64;i++){
+    voice.render(chunk,128);
+    assert.ok(hand[5*12+1]>0 && hand[11*12+1]>0);
+    assert.equal(chunk[128+166+5],0);
+    assert.equal(chunk[128+166+8],0);
+    assert.equal(chunk[128+166+11],1);
+    tone.set(chunk.subarray(0,128),128*i);
+  }
+  assert.ok(Math.abs(strongest(tone)-880)<12);
+});
+
+test("G3 · live score crosses a block boundary, lands, yields and hands back to the player",()=>{
+  const voice=livePhrase(2000);
+  const chunk=new Float32Array(128+probes),hand=chunk.subarray(128+width);
   let peak=0,motion=0;
   for(let i=0;i<540;i++){
     assert.equal(voice.render(chunk,128),false);

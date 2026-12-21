@@ -136,6 +136,15 @@ first open hole is the same. The soloist firms the lower lip to offset
 the pitch change. These gestures are choices for the simulation.
 Granero's fingerings and lip movements are unknown.
 
+At 22 and 65.6 s, look at the right hand as G rises to A. The index
+rolls onto the side key (12). The middle finger covers 6, and the
+bridge seats pad 9 with it. The player prepares the attack a little
+earlier to let the tone grow under less pressure. Watch that same
+hand through the three Gs after the breath at 46 s. The right little
+finger waits above 7 for two notes, then depresses the lever for the
+third as the player raises the tongue. These colours are alternatives
+to the usual keyboard fingerings.
+
 Listen between the two Gs at 17.5 s. The player draws air beside the
 mouthpiece, and the hand readout briefly shows the intake in L/s. The
 five breaths use complete intervals of zero blowing pressure between
