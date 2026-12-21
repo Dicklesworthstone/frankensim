@@ -31,12 +31,15 @@ function ray(c:DigitChain,s:number,i:number,centre:V,radii:number[],pad:number){
 const tendonPaths=new WeakMap<DigitChain,{extensor:V;flexor:V}>();
 export const tendonPoints=(digit:DigitChain)=>tendonPaths.get(digit);
 
+/** Equivalent footprint semi-axes and the shortening of the two layers [m]. */
+export type Bearing={width:number;length:number;skin:number;pulp:number};
+
 // Guide tendons on both sides of the joints. The deep flexor inserts
 // distally, the superficialis divides on the middle phalanx. The extensor
 // expansion has a central slip and two lateral bands. The thumb has its
 // own pair of extensors and a single long flexor.
 export function handTendons(surface:Surface,hand:Hand,centres:V[],sign:number,
-                            radii:number[][],pads:number[]){
+                            radii:number[][],pads:number[],bearings:(Bearing|undefined)[]){
   const {wrist,elbow,digits}=hand;
   const palm=mix(digits[1]!.origin,digits[2]!.origin,.5);
   const across=cross(axis(wrist,palm),up,sign);
@@ -168,6 +171,28 @@ export function handTendons(surface:Surface,hand:Hand,centres:V[],sign:number,
         .addScaledVector(station.h,-fat*close*(.57-.4*t));
       pad.push([p,w,w*(.61+.31*t),.87+.13*t+force/(force+12)*.15]);
     }
-    surface.tube(pad,station.u,0xe9a343,18,force>0?digit:undefined);
+    const patch=bearings[i];
+    if(!patch){
+      surface.tube(pad,station.u,0xe9a343,18);
+      continue;
+    }
+    // The skin occupies 1.1 of the unloaded 6.5 mm pad in normal_load.
+    // Stop the exposed fat at the skin, not at the wooden key underneath.
+    const skin=fat*(1.1/6.5)-patch.skin;
+    const at=(height:number)=>digit.contact.clone().addScaledVector(digit.normal,-height);
+    surface.tube(pad,station.u,0xe9a343,18,{...digit,contact:at(skin),
+      probe:{...digit.probe,depth:patch.pulp}});
+    const {width:w,length:h}=patch;
+    const thickness=fat-depth-skin;
+    const transverse=v(1,0,0);
+    // Carry the loaded pulp right up to the tuft, including the
+    // shoulder outside the cut through the distal shaft.
+    const footprint:Path=[];
+    for(const [height,scale,shade] of [[skin*.02,1,.87],[skin*.5,1.03,.98],[skin,1.04,1.15],
+          [skin+.3*thickness,1.05,1.08],[skin+.83*thickness,1,.96],
+          [skin+1.33*thickness,.8,.94],[skin+1.6*thickness,.04,.9]] as const){
+      footprint.push([at(height),w*scale,h*scale,shade]);
+    }
+    surface.tube(footprint,transverse,0xe9a343,32);
   }
 }

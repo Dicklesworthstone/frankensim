@@ -6,7 +6,7 @@ import {Surface,sleeve,anatomyLayer,type Layer} from "./celloHands";
 import {armPose} from "./anatomy/arm.js";
 import {makeHandView} from "./anatomy/hand.js";
 import human from "../../../data/anatomy/human/hand.json" with {type:"json"};
-import {handTendons} from "./steinwaySkin";
+import {handTendons,type Bearing} from "./steinwaySkin";
 import type {Hand, DigitChain} from "./celloAnatomy";
 import {v} from "./steinwayCraft";
 import {angle,black,keyClearance,leverTop} from "./steinwayAction";
@@ -111,10 +111,20 @@ function palm(meta:Palette,f:Frame,hand:number){
       probe:{angles,depth,force:u?.[4]??0,pulls:[u?.[8]??0,0,u?.[9]??0,0],
              yaw,travel:u?.[0]??0,mask:(u?.[4]??0)>0?1:0}
     };
-    return {chain,centre};
+    // The press solves area, not outline. Represent the loaded patch by
+    // an equal-area ellipse in the key plane, narrower on the raised keys.
+    // Keep the two layers separate even when the area has saturated.
+    let bearing:Bearing|undefined;
+    if(press&&u&&u[4]!>0&&u[7]!>0){
+      const area=u[7]!/Math.PI;
+      const width=Math.min(Math.sqrt(area),black(press.note.key)?.005225:.01131);
+      bearing={width,length:area/width,skin:u[5]!,pulp:u[6]!};
+    }
+    return {chain,centre,bearing};
   }
   const rays=[1,2,3,4,0].map(joint);
-  return {wrist,axis:v(s*d,0,-c),digits:rays.map(x=>x.chain),centres:rays.map(x=>x.centre),saddle:rays[4]!.chain.origin};
+  return {wrist,axis:v(s*d,0,-c),digits:rays.map(x=>x.chain),centres:rays.map(x=>x.centre),
+    bearings:rays.map(x=>x.bearing),saddle:rays[4]!.chain.origin};
 }
 
 // Kinematic shoulders share a lateral weight shift. The shared adult
@@ -133,7 +143,7 @@ export function playerPose(meta:Palette,f:Frame){
   const shift=(a.wrist.x+b.wrist.x)*.35;
   const z=.395;
   const left=arm(a,v(shift-.182,.306,z),-1),right=arm(b,v(shift+.182,.306,z),1);
-  return {left,right,centres:[a.centres,b.centres]};
+  return {left,right,centres:[a.centres,b.centres],bearings:[a.bearings,b.bearings]};
 }
 
 export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
@@ -176,8 +186,21 @@ export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
       const depth=1000*c.probe.depth;
       const active=c.probe.mask!==0;
       const support=active?(x:number,y:number)=>1000*c.contact.y-((x-1000*c.contact.x)*n.x-(y+1000*c.contact.z)*n.z)/n.y:undefined;
+      const patch=pose.bearings[index]![k];
+      // A quadratic cap has area proportional to indentation, as in
+      // Layered::area. Match the rim on the moving face and blend out
+      // toward the side folds. The shared skin flattens the inside.
+      const pulp=patch&&support?(x:number,y:number,z:number,volar:number)=>{
+        const dx=(.001*x-c.contact.x)/patch.width;
+        const dy=(.001*y+c.contact.z)/(patch.length*n.y);
+        const r2=dx*dx+dy*dy;
+        const weight=T.MathUtils.smoothstep(volar,0,.55)*(1-T.MathUtils.smoothstep(r2,1,2.25));
+        const surface=support(x,y);
+        const face=surface+(1-r2)*depth/n.y;
+        return z+(face-z)*weight*(1-T.MathUtils.smoothstep(z-surface,2,6));
+      }:undefined;
       return {id:index*5+d,d,bone:bones[d]!,left,shortNail:true,opposed:false,palmDown:true,active,pressure:c.probe.force,
-        nailRoll:d?0:(left?.52:-.52),indent:depth,support,deep:c.probe.pulls[0],shallow:0,ligament:0,nailBend:0,
+        nailRoll:d?0:(left?.52:-.52),indent:depth,support,pulp,deep:c.probe.pulls[0],shallow:0,ligament:0,nailBend:0,
         joints:[mm(c.origin),mm(c.pip),mm(c.dip),tip].map(x=>x.toArray()),
         along:axis.toArray(),bend:axis.clone().cross(side).toArray()};
     }));
@@ -197,7 +220,7 @@ export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
     for(const [i,hand] of [pose.left,pose.right].entries()){
       const centres=pose.centres[i]!;
       anatomyLayer(tissue,hand,false,hand.digits.map((c,j)=>({side:c.across,end:centres[j]!})));
-      if(layer==="tendons")handTendons(nails,hand,centres,i?1:-1,meta.radii,meta.pulp);
+      if(layer==="tendons")handTendons(nails,hand,centres,i?1:-1,meta.radii,meta.pulp,pose.bearings[i]!);
       sleeve(cloth,hand);
     }
     tissue.finish();nails.finish();cloth.finish();
