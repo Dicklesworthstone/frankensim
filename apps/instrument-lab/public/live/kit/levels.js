@@ -32,7 +32,7 @@ export function levelAt(rows, scale) {
 /** Constant playback factor, computed once for an explicitly mixed channel. */
 export function levelFix(table, piece, scale, gain) {
   const rows = table?.pieces?.[piece];
-  if (!rows) return 1;
+  if (!rows || table.refused?.[piece]?.[scale] !== undefined) return 1;
   const ref = rows[table.reference], at = levelAt(rows, scale);
   if (!ref || !at || !Number.isFinite(ref.level) || !(ref.level > 0)
     || !Number.isFinite(at.level) || !(at.level > 0)) return 1;

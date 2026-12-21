@@ -317,7 +317,10 @@ self.onmessage = async (event) => {
       const pick = choose(m.piece, m.scales || [2.5, 3, 3.5, 4, 5, 6, 7, 8], m.minRealtime || 1.7, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112, gasRecord, materials, gasSources, hihatPedal, refused);
       const selected = pick.piece || makePiece(m.piece, pick.scale, gasRecord, materials, gasSources, hihatPedal);
       piece = m.piece === 'snare' ? settleSnare(selected) : selected;
-      const calibrated = table && (m.piece !== 'snare' || table.snarePreloadSettled === true);
+      const reference = table?.pieces?.[m.piece]?.[table.reference]?.level;
+      const calibrated = Number.isFinite(reference) && reference > 0
+        && table.refused?.[m.piece]?.[pick.scale] === undefined
+        && (m.piece !== 'snare' || table.snarePreloadSettled === true);
       fix = calibrated ? levelFix(table, m.piece, pick.scale, gain) : 1;
       gain *= fix;
       const engine = {

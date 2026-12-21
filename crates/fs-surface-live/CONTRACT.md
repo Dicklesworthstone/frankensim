@@ -15,6 +15,9 @@ selecting a named preset.
   page mix uses fixed monitor faders. The common-pressure view maps 200 Pa
   to full scale identically across meshes and materials. Neither sensitivity
   enters the mechanical state or its sleep test.
+- A contact refusal in `KitPiece.render` throws a JavaScript error carrying
+  the solver diagnosis. No partial output block is published. Release the
+  failed piece and start from a new assembly or an earlier copy.
 - The solver owns contact, friction, force programs, geometry, receiver
   delay and causal decimation. Initialization settles the physical preload
   before exposure to the user. A copied voice retains the accepted field

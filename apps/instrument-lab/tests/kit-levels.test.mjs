@@ -34,6 +34,14 @@ test('a loudness cut also respects the actual peak instead of stopping at unity 
   assert(Math.abs(gain * fix * measured.pieces.hihat[4].peak - PEAK_CEILING) <= Number.EPSILON);
 });
 
+test('a refused physical stroke never gets a correction interpolated from nearby meshes', () => {
+  const measured = table({ 3: { level: .25, peak: 1 }, 5: { level: 1, peak: 1 } });
+  assert.equal(levelFix(measured, 'hihat', 4, .1), 2);
+  measured.refused = { hihat: { 4: 'surface step refused: joint contact' } };
+  assert.equal(levelFix(measured, 'hihat', 4, .1), 1);
+  assert.equal(levelFix(measured, 'hihat', 3, .1), 4);
+});
+
 test('safe boosts and unavailable peak measurements retain their declared loudness behavior', () => {
   const measured = table({ 4: { level: .5, peak: 1 }, 5: { level: 1, peak: 10 } });
   assert.equal(levelFix(measured, 'hihat', 4, .1), 2);

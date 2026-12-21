@@ -133,13 +133,21 @@ async function run(gasRecord, { copies = true, slowFirst = false, refuseFine = f
 }
 
 test('only a listening mix requests the matching preloaded calibration', async () => {
-  const monitorTable = { wasmSha256: createHash('sha256').digest('hex'), snarePreloadSettled: true };
+  const monitorTable = { wasmSha256: createHash('sha256').digest('hex'), snarePreloadSettled: true,
+    reference: 5, pieces: { snare: { 5: { level: 1, peak: 3 } } } };
   const raw = await run(undefined, { monitorTable });
   assert.deepEqual(raw.requests, ['engine_bg.wasm']);
   assert.equal(raw.messages.at(-1).pressureGain, 1 / 200);
   const mixed = await run(undefined, { monitorTable, gain: 0.0129 });
   assert.deepEqual(mixed.requests, ['engine_bg.wasm', 'engine_levels.json']);
   assert.equal(mixed.correctionCalls, 1);
+  for (const partial of [{ pieces: {} }, { refused: { snare: { 3: 'contact failure' } } }]) {
+    const unchanged = await run(undefined, { monitorTable: { ...monitorTable, ...partial }, gain: 0.0129 });
+    assert.equal(unchanged.correctionCalls, 0);
+    assert.equal(unchanged.messages.at(-1).scale, mixed.messages.at(-1).scale);
+    assert.equal(unchanged.messages.at(-1).pressureGain, 0.0129);
+    assert.equal(unchanged.messages.at(-1).levels, 'none');
+  }
   assert.equal(mixed.messages.at(-1).pressureGain, 0.0129 * 2);
   const stale = await run(undefined, { monitorTable: { ...monitorTable, wasmSha256: 'stale' }, gain: 0.0129 });
   assert.equal(stale.correctionCalls, 0);

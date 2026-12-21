@@ -325,10 +325,11 @@ mod wasm {
             self.live.set_hihat_pedal(force_n, transition_seconds).map_err(|e| JsError::new(&e))
         }
         /// The next `frames` samples at 48 kHz: microphone pressure [Pa] times `gain`.
-        pub fn render(&mut self, frames: usize, gain: f64) -> Vec<f32> {
+        pub fn render(&mut self, frames: usize, gain: f64) -> Result<Vec<f32>, JsError> {
             let mut v = vec![0.0f32; frames];
-            self.live.render(&mut v, gain);
-            v
+            self.live.try_render(&mut v, gain)
+                .map_err(|e| JsError::new(&format!("surface step refused: {e}")))?;
+            Ok(v)
         }
         pub fn asleep(&self) -> bool {
             self.live.asleep()

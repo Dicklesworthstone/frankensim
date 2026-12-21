@@ -1499,15 +1499,22 @@ Levels: one gain per piece, set on the 5x grid: its 50 ms loudness matched to th
 overheads, capped so a standard stroke peaks at 0.55 (the live cymbals' attacks are too sharp to
 match their loudness). A stroke's loudness moves with the grid, by piece and not monotonically (the
 crash is 5 dB louder at 4x than at 5x, the closed hi-hat 5 dB quieter; the drums move by under
-2 dB, the snare by up to 2.9 dB at 2x), so `build-wasm.sh` also writes `engine_levels.json`: each
-piece's standard stroke per grid 2-10x, its loudness (largest 400 ms RMS, so a cymbal's wash counts)
-and peak, measured with that wasm by `tools/kit_levels.mjs` and stamped with its SHA-256. The
+2 dB, the snare by up to 2.9 dB at 2x). Before installing the binding, `build-wasm.sh` runs
+`tools/kit_levels.mjs KIT_DIR --monitor` on the grids used by the mixed pages and their 5x
+references. For each successful one-second stroke, `engine_levels.json` records the largest
+400 ms RMS (so a cymbal's wash counts) and peak in Pa. The table carries the wasm's SHA-256. The
 Worker scales the page's gain so the stroke on the grid it picked is as loud as on 5x
 (`public/live/kit/levels.js`): a cut always, a boost only while the stroke still peaks at or under
 0.55. So the closed hi-hat stays up to 3 dB quiet at 3.5-4x, and the hats and cymbals at 6x and
 coarser, whose strokes already peak over 0.55, are not raised (up to 4.3 dB quiet). Beside any
 other wasm the table is ignored and the gain is used as given. The same applies wherever a kit Worker plays
 (Strandbar's gains are also measured on 5x).
+
+A refused preload or contact step leaves a reason in `refused` and no measurement for that grid.
+The Worker keeps the original fader there, without interpolating across a failed strike. A missing
+5x reference or timeout stops installation. Set `FSIM_LIVE_KIT_OUT` to stage the files separately.
+Omit `--monitor` for the wider diagnostic, including the moving hi-hat. Its two plates share one
+fader while the pedal moves. Raw-pressure playback always bypasses level correction.
 
 ### Custom gas sources in the live kit
 
