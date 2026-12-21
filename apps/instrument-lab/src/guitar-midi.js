@@ -2,6 +2,7 @@
 // The controls below are player assumptions. See guitar-k146.md.
 import {MidiGestures} from "./live/midiGestures.ts";
 import {fingering,motion} from "./guitar-technique.js";
+import {knuckle} from "./guitar-posture.js";
 import {RATE,stringName} from "./guitar-engine.js";
 
 const {max,min,abs}=Math;
@@ -11,7 +12,7 @@ const lane=s=>s<6?s:5-s;
 // Leave occupied stops under their original fingers. A new grip may use
 // four stopped notes plus open courses. Keep the hand in first through
 // twelfth position, the same range as the solo fret control.
-function arrange(player,wires,held,proposed){
+function arrange(player,wires,held,proposed,previous){
   if(held.length+proposed.length>wires.length)return null;
   const taken=new Set(held.map(v=>v.s)),options=[];
   const places=proposed.map(v=>player.tuning.flatMap((open,s)=>{
@@ -56,8 +57,17 @@ function arrange(player,wires,held,proposed){
       for(let d=last+1;d<=5-stops.length+k;d++){
         if(stop&&stop[1]!==d)continue;
         shape[s]=[f,d,inset];
-        const reach=abs(d-(lo<=3?min(4,f):min(4,f-lo+2)));
-        assign(k+1,d,cost+reach+.5*abs(f-lo-(d-1)));
+        if(previous&&stops.length===1&&!held.length){
+          // Within a line, prefer the finger already over the new fret.
+          // Charge travel in knuckle spacings. Give the two middle
+          // fingers a small preference at equal reach.
+          const x=knuckle(previous.wrist,true,d)[0];
+          const distance=abs(x+wires[s][0]*1000*2**(-f/12)+inset);
+          assign(k+1,d,cost+distance/19+.5*abs(d-2.5));
+        }else{
+          const reach=abs(d-(lo<=3?min(4,f):min(4,f-lo+2)));
+          assign(k+1,d,cost+reach+.5*abs(f-lo-(d-1)));
+        }
       }
     }
     assign(0,0,hi+3*(hi-lo)+stops.length*3+chosen.filter(p=>p.s>=6).length);
@@ -65,9 +75,9 @@ function arrange(player,wires,held,proposed){
   search(0);
   for(const option of options.sort((a,b)=>a.cost-b.cost)){
     try{
-      const shape=fingering(player.digits,"MIDI",option.shape,wires);
+      const shape=fingering(player.digits,"MIDI",option.shape,wires,previous?.wrist);
       for(const {s,f,v} of option.notes)Object.assign(v,{s,f,stop:option.shape[s]});
-      return shape;
+      return previous?.id===shape.id?previous:shape;
     }catch(e){
       if(!/span exceeded|Unsupported chord shape|thumb out of reach/.test(e.message))throw e;
     }
@@ -230,7 +240,7 @@ export class MidiPlayer {
       // After dropping a key from an impossible chord, try keeping
       // the older notes again. They need not all be lifted.
       held=this.voices.filter(v=>!next.some(n=>n.device===v.device&&n.channel===v.channel&&n.note===v.note));
-      while(!(grip=arrange(this.player,this.wires,held,next))&&held.length){
+      while(!(grip=arrange(this.player,this.wires,held,next,this.grip))&&held.length){
         const i=held.findIndex(v=>v.released);
         held.splice(max(i,0),1);
       }
@@ -243,6 +253,7 @@ export class MidiPlayer {
     }
     for(const v of this.voices)if(!held.includes(v)&&!next.some(n=>n.s===v.s))this.send({up:v.s,hard:true});
     this.send({shape:grip,keep:held.map(v=>v.s)});
+    this.grip=grip;
     this.voices=held.concat(next);
     const {point,depth}=this.settings();
     for(const v of next){

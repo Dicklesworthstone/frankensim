@@ -260,8 +260,10 @@ export function probes(d){
   const [c,w,h]=panel($("trace"));
   const k=22+d.s*10,mid=h/2;
   const label=(name,val,axis,last)=>{
-    $("quantity").textContent=name;$("value").textContent=val;
-    $("axis").textContent=axis;$("end").textContent=last;
+    for(const [id,text] of [["quantity",name],["value",val],["axis",axis],["end",last]]){
+      const node=$(id);
+      if(node.textContent!==text)node.textContent=text;
+    }
   };
   if(d.view==="hands"&&!d.palm){
     const j=FINGERS+TIP*d.digit,thumb=d.digit===0;

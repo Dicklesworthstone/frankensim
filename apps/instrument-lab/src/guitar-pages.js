@@ -7,8 +7,23 @@ const SHORT=1600;
 const channels=[0,1,2,3,4,STUDIO,HALL];
 for(let s=0;s<CAPACITY;s++)for(const j of [2,5,6,8,9])channels.push(22+s*10+j);
 const pack=Int16Array.from({length:STRIDE},(_,i)=>channels.indexOf(i));
-const width=channels.length;
+export const width=channels.length;
+// One live packet holds 512 of the same full-rate traces followed by
+// the complete row and string section at the last sample of the packet.
+export const PACKET=512, ROW_AT=PACKET*width, SECTION_AT=ROW_AT+STRIDE;
 const capture=t=>(PERIOD-t%PERIOD)%PERIOD;
+
+export function copyTraces(traces,at,row,start,n){
+  for(let i=0;i<n;i++){
+    const base=(at+i)*width,source=(start+i)*STRIDE;
+    for(let j=0;j<width;j++)traces[base+j]=row[source+channels[j]];
+  }
+}
+
+export function traceAt(traces,t,ch){
+  const i=pack[ch];
+  return i>=0?traces[t*width+i]:NaN;
+}
 
 export function solvePage(bank,length){
   const count=Math.ceil(length/PERIOD),size=bank.state.length;
@@ -19,10 +34,7 @@ export function solvePage(bank,length){
   const sections=new Float32Array(count*SECTION);
   const copy=(t,row,n,k)=>{
     const at=t-start;
-    for(let i=0;i<n;i++){
-      const base=(at+i)*width,source=i*STRIDE;
-      for(let j=0;j<width;j++)traces[base+j]=row[source+channels[j]];
-    }
+    copyTraces(traces,at,row,0,n);
     if(k>=0&&k<n){
       const frame=(at+k)/PERIOD;
       points.set(row.subarray(k*STRIDE,(k+1)*STRIDE),frame*STRIDE);
@@ -38,9 +50,7 @@ export function solvePage(bank,length){
 }
 
 export function at(page,t,ch){
-  const i=pack[ch];
-  if(i<0)return NaN;
-  return page.traces[(t%INTERVAL)*width+i];
+  return traceAt(page.traces,t%INTERVAL,ch);
 }
 
 export function moment(bank,page,t,moving){

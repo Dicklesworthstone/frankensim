@@ -52,7 +52,10 @@ moves free fingertips and the wrist between contacts. A chord change
 releases the old stops before seating the new ones. Adjacent nails can
 play together. A thumb reaching for a distant bass must finish its last
 stroke first. Actual nail escape starts the follow-through, so the
-gesture and the sound share the sample clock.
+gesture and the sound share the sample clock. The free hand model
+allows 2.7 m/s at the wrist and 2.98 m/s at a fretting fingertip,
+including its arc above the wire. The 24 ms minimum change of finger
+position and the speed limits are player assumptions.
 
 ## Instrument
 
@@ -124,7 +127,7 @@ channel state. Pedals can also come from a separate controller.
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
 | Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
 | CC 1 and 33 modulation | Oscillate the tensioner at 5.5 Hz up to ±1.3% of the original load. |
-| Channel and per-key pressure | Add up to 0.65 mm of travel at a seated fret. Pressure at attack also increases stroke depth. |
+| Channel and per-key pressure | Add up to 0.65 mm of travel as the fretting finger descends and holds. Pressure at attack also increases stroke depth. |
 | CC 74 timbre | Shift the next point of attack by up to 47.5 mm either side of the chosen hand position. The near-bridge setting scales the whole position by 0.51. Moving the hand after the nail leaves the string has no effect on that stroke. |
 
 Notes within 8 ms form one grip. Its search keeps at most four stops
@@ -132,5 +135,8 @@ within four consecutive frets, checks the thumb and finger spans and
 staggers pads sharing a fret. A string can carry only one note. The hand
 gives up pedal-held notes first, then older keys. If the full grip is
 impossible, the display reports the keys left out. The thumb rolls
-successive bass attacks. CC 120 and 123 stop the affected notes. CC 121
+successive bass attacks. A new key can replace an unfinished reach.
+When changing the whole grip, the first stroke of a planted hand
+gets time to clear the string. The hand can miss notes in a run that
+exceeds its reach or speed. CC 120 and 123 stop the affected notes. CC 121
 returns continuous controls and pedals to rest. Mute clears all inputs.

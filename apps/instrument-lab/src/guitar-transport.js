@@ -1,8 +1,9 @@
-import {Guitar,RATE,STRIDE,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName} from "./guitar-engine.js";
-import {at,moment} from "./guitar-pages.js";
+import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName} from "./guitar-engine.js";
+import {at,moment,PACKET,ROW_AT,SECTION_AT,width,traceAt} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
 
 export const channels=[0,1,2,STUDIO,HALL];
+const HISTORY=16*PACKET;
 export const dataURL=typeof __GUITAR_BASE__==="string"?__GUITAR_BASE__:"./data/guitar/";
 export async function read(name){
   const res=await fetch(dataURL+name);
@@ -91,12 +92,14 @@ export class Transport {
     this.pages=new Pages(module,a,i=>{
       if(Math.abs(i-Math.floor(this.t/INTERVAL))<=1)redraw();
     },fail);
-    this.history=new Float32Array(8192*STRIDE);
-    this.stamps=new Float64Array(8192);
+    this.history=new Float32Array(HISTORY*width);
+    this.liveRow=new Float32Array(STRIDE);
+    this.stamps=new Float64Array(HISTORY/PACKET);
     this.at=(t,ch)=>{
       if(this.manual){
-        if(t<0||this.stamps[t%8192]!==t)return NaN;
-        return this.history[(t%8192)*STRIDE+ch];
+        const i=t%HISTORY;
+        if(t<0||this.stamps[Math.floor(i/PACKET)]!==t-t%PACKET)return NaN;
+        return traceAt(this.history,i,ch);
       }
       return this.pages.at(t,ch);
     };
@@ -127,9 +130,11 @@ export class Transport {
   }
   async warm(t){
     const index=Math.floor(t/INTERVAL);
+    const token=this.revision;
     await this.pages.request(index);
+    if(token!==this.revision)return;
     if(t%INTERVAL<4096)this.pages.request(index-1);
-    if(t%INTERVAL>INTERVAL-1024)this.pages.request(index+1);
+    if(t%INTERVAL>INTERVAL/4)this.pages.request(index+1);
   }
   async move(t,play){
     this.stop();
@@ -148,10 +153,18 @@ export class Transport {
       this.filling=token;
       try {
         while(this.segments.length<4&&sample<this.limit&&token===this.revision){
-          const page=await this.pages.request(Math.floor(sample/INTERVAL));
-          if(token!==this.revision||!page)return;
           const end=Math.min(this.limit,sample+INTERVAL-sample%INTERVAL,this.loop?.[1]??this.limit);
           if(sample>=end)throw Error("Empty loop interval");
+          const next=end===this.loop?.[1]?this.loop[0]:end;
+          const request=this.pages.request(Math.floor(sample/INTERVAL));
+          // A seek (including the opening pickup) can leave only a few
+          // samples before the next checkpoint or loop wrap. Have that
+          // page ready before starting the audio clock on a short buffer.
+          if(!when&&end-sample<.75*this.rate*RATE&&next<this.limit){
+            await this.pages.request(Math.floor(next/INTERVAL));
+          }
+          const page=await request;
+          if(token!==this.revision||!page)return;
           let buffer=page.buffers.get(this.ear);
           if(!buffer){
             buffer=ctx.createBuffer(1,page.length,RATE);
@@ -180,7 +193,7 @@ export class Transport {
           };
           node.start(when,(sample%INTERVAL)/RATE,(end-sample)/RATE);
           when+=(end-sample)/(RATE*this.rate);
-          sample=end===this.loop?.[1]?this.loop[0]:end;
+          sample=next;
         }
       } finally{if(this.filling===token)this.filling=null;}
     };
@@ -219,7 +232,6 @@ export class Transport {
     this.liveTime=0;
     this.plan=null;
     this.section=null;
-    this.history.fill(0);
     this.stamps.fill(-1);
     const {wood,gold,player}=this.a;
     const {wires,concert,modes,arrivals}=this.name==="gold"?gold:wood;
@@ -233,14 +245,17 @@ export class Transport {
     live.port.onmessage=({data:d})=>{
       if(this.live!==live)return;
       if(d.error){this.fail(Error(d.error));return;}
-      const n=d.probes.length/STRIDE;
-      for(let j=0;j<n;j++)this.stamps[(d.frame+j)%8192]=d.frame+j;
-      const first=Math.min(n,8192-d.frame%8192);
-      this.history.set(d.probes.subarray(0,first*STRIDE),(d.frame%8192)*STRIDE);
-      if(first<n)this.history.set(d.probes.subarray(first*STRIDE));
-      this.liveTime=d.frame+n-1;
+      // Frames and the circular history both begin on packet boundaries.
+      // Stamp complete packets so a late canvas never shows an old trace
+      // in the place of one the worklet skipped.
+      const i=d.frame%HISTORY;
+      this.stamps[i/PACKET]=d.frame;
+      this.history.set(d.probes.subarray(0,ROW_AT),i*width);
+      this.liveRow.set(d.probes.subarray(ROW_AT,SECTION_AT));
+      this.liveTime=d.frame+PACKET-1;
       if(d.plan)this.plan=d.plan;
-      this.section=d.section;
+      this.section??=new Float32Array(SECTION);
+      this.section.set(d.probes.subarray(SECTION_AT));
       live.port.postMessage({returned:d.probes},[d.probes.buffer]);
       this.redraw();
     };

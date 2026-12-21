@@ -1,7 +1,12 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
-import {Guitar,STRIDE,stringName} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,stringName} from "./guitar-engine.js";
 import {shift,reach,release} from "./guitar-gesture.js";
+
+const SEAT=739;
+// Same free stroke duration as Finger::strike. The escape itself
+// still comes from the contact law, independently of this allowance.
+const strokeEnd=e=>e.time+Math.ceil((.0135+.65*e.params[6])*RATE);
 
 export class Session {
   constructor(module,assembly,build){
@@ -10,6 +15,7 @@ export class Session {
     this.queue=[];
     this.release=new Float64Array(this.guitar.count);
     this.ready=0;
+    this.depart=0;
     this.openAt=0;
     this.digits=new Int8Array(this.guitar.count);
     this.busy=new Float64Array(4);
@@ -81,7 +87,7 @@ export class Session {
   adjust(){
     for(const [s,p] of this.pulls){
       const {bend=0,vibrato=0,squeeze=0}=p.target??{};
-      const tremor=vibrato*Math.sin(2*Math.PI*5.5*this.now/48000);
+      const tremor=vibrato*Math.sin(2*Math.PI*5.5*this.now/RATE);
       const t=this.wires[s][1]*(1+bend+tremor);
       p.tension=approach(p.tension,t);
       p.pad=approach(p.pad,squeeze);
@@ -90,16 +96,34 @@ export class Session {
     }
   }
   command(e,stamp=this.now){
-    const t=Math.max(this.now,Math.floor(stamp));
+    let t=Math.max(this.now,Math.floor(stamp));
     this.changed=true;
     if(e.hush){
+      this.depart=0;
       this.queue=this.queue.filter(c=>c.op==="seat"||c.op==="lift"||c.op==="brace");
       this.add(t,"silence");
-      release(this.plan,t);
+      release(this.plan,t,this.now);
       this.busy.fill(t);
       this.release.fill(0);
       return;
     }
+    // A MIDI key can arrive while the preceding nail is still under
+    // load. Let the stroke run to the end of its prescribed travel
+    // before moving a stop out from under it. Do not queue a backlog of
+    // keystrokes. A panic or an unplug can still interrupt immediately.
+    let seated;
+    if(e.keep&&e.shape.id!==this.grip){
+      for(const prior of this.playing)if(prior&&!prior.arm&&!e.keep.includes(prior.s)){
+        this.depart=Math.max(this.depart,strokeEnd(prior));
+      }
+      // The first stroke of a new grip is committed once the fretting
+      // finger has landed. Preserve only that imminent attack, never
+      // a future reach or a whole series of taps.
+      seated=this.queue.find(c=>c.op==="pluck"&&this.digits[c.s]&&
+        (c.time<this.depart||(!e.keep.length&&this.now>=this.ready-SEAT&&c.time===this.ready)));
+      if(seated)this.depart=Math.max(this.depart,strokeEnd(seated));
+    }
+    if(!e.hard)t=Math.max(t,this.depart);
     if(e.pull){
       this.add(t,"pull",e.pull.s,e.pull);
       return;
@@ -119,7 +143,7 @@ export class Session {
         // A held chord tone keeps its string, digit and contact. A
         // previous note may still be on the way down. Preserve the
         // corresponding preparation as well as the scheduled stroke.
-        this.queue=this.queue.filter(c=>c.op==="silence"||keep.includes(c.s)&&c.op!=="brace");
+        this.queue=this.queue.filter(c=>c===seated||c.op==="silence"||keep.includes(c.s)&&c.op!=="brace");
         for(let i=0;i<this.guitar.count;i++)if(!keep.includes(i)){
           // The upcoming pluck may cancel a pending key-up, never
           // this stop. Otherwise a nail can let go on a lifted fret.
@@ -128,9 +152,10 @@ export class Session {
         }
       }else{
         this.queue.length=0;
+        if(seated)this.queue.push(seated);
         this.busy.fill(0);this.release.fill(0);
         this.add(t,"silence");
-        release(this.plan,t);
+        release(this.plan,t,this.now);
       }
       let planting=Math.max(t,this.openAt);
       for(let i=0;i<this.guitar.count;i++){
@@ -139,10 +164,13 @@ export class Session {
           planting=Math.max(planting,t+480);
         }
       }
+      const open=planting;
       planting=shift(this.plan,shape,this.wires,t,planting);
       this.add(planting,"brace",0,shape.support);
       for(const [s,...params] of shape.stops)if(!keep.includes(s))this.add(planting,"seat",s,params);
-      this.ready=planting+(shape.stops.length?739:0);
+      // An open course only has to clear the previous fret. The hand
+      // can complete its free flight while the other hand plucks.
+      this.ready=shape.stops.length?planting+SEAT:open;
       this.grip=shape.id;
     }
     const m=e.move;
@@ -156,9 +184,9 @@ export class Session {
           this.plan.arm=arm.previous;
           const digit=arm.speed>0?0:1;
           this.plan.fingers[digit]=this.plan.fingers[digit]?.previous;
-        }else release(this.plan,t);
+        }else release(this.plan,t,this.now);
       }
-      const at=reach(this.plan,m,this.wires,this.models,t,Math.max(t,this.ready,this.busy[d]),Math.max(...this.busy));
+      const at=reach(this.plan,m,this.wires,this.models,t,Math.max(t,this.ready,this.busy[d]),Math.max(...this.busy),this.now);
       if(m.direction){
         // On reversal a stroke in flight can be lifted early.
         this.queue=this.queue.filter(c=>c.op!=="damp");

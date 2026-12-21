@@ -1,15 +1,17 @@
 // One physical bank shared by all strings. The render quantum is a
 // transport detail. Seating, release and stroke reversal can all split it.
-import {STRIDE,PA_FULL_SCALE} from "./guitar-engine.js";
+import {STRIDE,SECTION,PA_FULL_SCALE} from "./guitar-engine.js";
 import {Session} from "./guitar-session.js";
-const PACKET=512;
+import {PACKET,ROW_AT,SECTION_AT,copyTraces} from "./guitar-pages.js";
 class Live extends AudioWorkletProcessor {
   constructor({processorOptions:m}) {
     super();
     this.session=new Session(m.module,m.assembly,m.name);
     this.origin=null;
     this.listener=m.listener;
-    this.heap=Array.from({length:6},()=>new Float32Array(STRIDE*PACKET));
+    // About 5.6 MiB. Absorb half a second of rendering delay
+    // without throwing away pressure samples during a busy frame.
+    this.heap=Array.from({length:48},()=>new Float32Array(SECTION_AT+SECTION));
     this.packet=this.heap.pop();
     this.used=0;
     this.capture=(t,count,b)=>{
@@ -20,7 +22,7 @@ class Live extends AudioWorkletProcessor {
       let offset=0;
       while(offset<count){
         const n=Math.min(count-offset,PACKET-this.used);
-        this.packet.set(row.subarray(offset*STRIDE,(offset+n)*STRIDE),this.used*STRIDE);
+        copyTraces(this.packet,this.used,row,offset,n);
         this.used+=n;offset+=n;
         if(this.used===PACKET){
           // A busy canvas may drop a strip of telemetry. It can never
@@ -28,7 +30,9 @@ class Live extends AudioWorkletProcessor {
           if(this.heap.length){
             const probes=this.packet;
             const plan=this.session.changed?this.session.plan:null;
-            this.port.postMessage({frame:t+offset-PACKET,probes,plan,section:this.session.guitar.section.slice()},[probes.buffer]);
+            probes.set(row.subarray((offset-1)*STRIDE,offset*STRIDE),ROW_AT);
+            probes.set(this.session.guitar.section,SECTION_AT);
+            this.port.postMessage({frame:t+offset-PACKET,probes,plan},[probes.buffer]);
             this.session.changed=false;
             this.packet=this.heap.pop();
           }

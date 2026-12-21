@@ -829,7 +829,7 @@ function woundFinish(wire,material){
   return [finish,16*pitch];
 }
 
-function vibratingWire(root,card,index,material){
+export function vibratingWire(root,card,index,material){
   const sides=12,tail=24,n=tail+divisions,stride=sides+1;
   const coords=new T.BufferAttribute(new Float32Array((n+1)*stride*3),3).setUsage(T.DynamicDrawUsage);
   const normals=new T.BufferAttribute(new Float32Array(coords.array.length),3).setUsage(T.DynamicDrawUsage);
@@ -851,7 +851,9 @@ function vibratingWire(root,card,index,material){
   const dot=mesh(root,new T.TorusGeometry(.00345,.00054,10,40),new T.MeshBasicMaterial({color:0xffca74}));
   dot.castShadow=false;
   const k=index*2*HARMONICS;
-  let lastFret;
+  const xyz=coords.array,normal=normals.array;
+  const neutralY=new Float64Array(n+1),neutralZ=new Float64Array(n+1);
+  let lastFret,lastWire;
   return d=>{
     const fret=d.row[STOP+index],wire=d.card.wires[index],radius=wire[7]/2;
     const length=wire[0]*pow(2,-fret/12),scale=d.field&&!d.showHands?6:1;
@@ -864,10 +866,25 @@ function vibratingWire(root,card,index,material){
       }
     }
     const first=fret?0:tail;
-    g.setDrawRange(first*6*sides,(n-first)*6*sides);
+    // Changing the support or the material changes the whole neutral
+    // line. Between changes only the two transverse axes move.
+    if(fret!==lastFret||wire!==lastWire){
+      g.setDrawRange(first*6*sides,(n-first)*6*sides);
+      for(let i=first;i<=n;i++){
+        const back=i<tail,f=back?i/tail:(n-i)/divisions;
+        const x=back?(length-wire[0])*f+wire[0]:length*f;
+        neutralZ[i]=back?crownZ(-1000*x)*.001+radius+wire[8]*(1-f):wireZ(wire,-1000*x,fret)*.001;
+        neutralY[i]=wireY(index,-1000*x,d.card.wires.length)*.001;
+        for(let j=0;j<=sides;j++){
+          const s=i*stride+j;
+          coords.setX(s,card.saddle-x);
+          uv.setXY(s,-x/period,j/sides);
+        }
+      }
+      uv.needsUpdate=true;lastFret=fret;lastWire=wire;
+    }
     for(let i=first;i<=n;i++){
       const back=i<tail, f=back?i/tail:(n-i)/divisions;
-      const x=back?(length-wire[0])*f+wire[0]:length*f;
       let dy=side*f,dz=d.section[PIN+index]*f;
       if(!back){
         let a=(n-i)*HARMONICS;
@@ -876,23 +893,20 @@ function vibratingWire(root,card,index,material){
           dz+=s*d.section[k+j];dy+=s*d.section[k+j+HARMONICS];
         }
       }
-      const z=back?(crownZ(-1000*x)*.001+radius+wire[8]*(1-f)):wireZ(wire,-1000*x,fret)*.001;
-      const y=wireY(index,-1000*x,d.card.wires.length)*.001;
-      for(let j=0;j<=sides;j++){
-        const s=i*stride+j;
-        coords.setXYZ(s,card.saddle-x,y+scale*dy+normals.getY(s)*radius,z+scale*dz+normals.getZ(s)*radius);
-        if(fret!==lastFret)uv.setXY(s,-x/period,j/sides);
+      const y=neutralY[i]+scale*dy,z=neutralZ[i]+scale*dz;
+      for(let s=3*i*stride;s<3*(i+1)*stride;s+=3){
+        xyz[s+1]=y+normal[s+1]*radius;
+        xyz[s+2]=z+normal[s+2]*radius;
       }
     }
     // Sweep the highlight along the deflected string. Measuring the
     // same azimuth on either side cancels its radius in the tangent.
     for(let i=first;i<=n;i++){
-      const a=Math.max(i-1,first)*stride,b=Math.min(i+1,n)*stride;
-      const dx=coords.getX(b)-coords.getX(a);
-      const y=(coords.getY(b)-coords.getY(a))/dx,z=(coords.getZ(b)-coords.getZ(a))/dx;
-      for(let s=i*stride;s<(i+1)*stride;s++)normals.setX(s,-y*normals.getY(s)-z*normals.getZ(s));
+      const a=Math.max(i-1,first)*3*stride,b=Math.min(i+1,n)*3*stride;
+      const dx=xyz[b]-xyz[a];
+      const y=(xyz[b+1]-xyz[a+1])/dx,z=(xyz[b+2]-xyz[a+2])/dx;
+      for(let s=3*i*stride;s<3*(i+1)*stride;s+=3)normal[s]=-y*normal[s+1]-z*normal[s+2];
     }
-    if(fret!==lastFret){uv.needsUpdate=true;lastFret=fret;}
     coords.needsUpdate=normals.needsUpdate=true;
     dot.position.set(card.saddle-length-inset,wireY(index,-1000*(length+inset),d.card.wires.length)*.001,crownZ(-1000*length)*.001+.0015);
     dot.visible=fret>0&&!d.showHands;

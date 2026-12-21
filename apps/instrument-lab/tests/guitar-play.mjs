@@ -2,12 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {Group} from "three";
+import {Group,MeshStandardMaterial} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
-import {at,moment,solvePage} from "../src/guitar-pages.js";
+import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
+import {vibratingWire} from "../src/guitar-luthier.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
-import {rightAt} from "../src/guitar-gesture.js";
+import {fingerAt,rightAt} from "../src/guitar-gesture.js";
 import {makeHands,playerArms} from "../src/guitar-hands.js";
 import {articulate,contact,wireY,wireZ,neckBack} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
@@ -49,6 +50,52 @@ test("G3. MIDI grips sound their intended frets even at the top of a bent gold s
     assert.equal(live.pulls.size,0);
     assert.equal(live.queue.length,0);
   }
+});
+
+test("G3. Reversing a whole-step bend during descent seats the high E before the nail arrives",()=>{
+  for(const variant of ["wood","bridge","gold","ten-wood","ten-bridge","ten-gold"]){
+    const {player,port,advance,attacks,live}=keyboard(variant),{send}=port("keys");
+    send(0xe0,0,0);send(0x90,76,100);player.flush();
+    advance(live.plan.change.on+245);
+    send(0xe0,127,127);advance(11000);
+    assert.deepEqual(attacks,[76],variant);
+  }
+});
+
+test("G3. A 70 ms scale preserves each departing stroke without banking future notes",()=>{
+  const scale=[47,48,50,52,53,55,57,59,60,62,64,65,67,69,71,72,74,76];
+  for(const variant of ["wood","ten-wood","ten-gold"]){
+    const {player,port,advance,attacks,live}=keyboard(variant),{send}=port("keys");
+    for(const n of scale){
+      send(0x90,n,80);player.flush();advance(3310);
+      send(0x80,n,85);advance(50);
+    }
+    advance(3360);
+    assert.deepEqual(attacks,scale,variant);
+    assert.ok(!live.queue.some(e=>e.op==="pluck"));
+  }
+});
+
+test("G3. Replacing a pending grip keeps the current stroke and discards just the abandoned reach",()=>{
+  const {player,port,advance,attacks,live}=keyboard("wood"),{send}=port("keys");
+  for(const n of [60,62,64]){
+    send(0x90,n,96);player.flush();
+    advance(n===60?live.ready-200:50);
+    send(0x80,n,42);
+  }
+  advance(16000);
+  assert.deepEqual(attacks,[60,64]);
+});
+
+test("G3. Scheduling a mute leaves the intervening hand frame intact",()=>{
+  const {player,port,advance,attacks,live}=keyboard("wood"),{send}=port("keys");
+  send(0x90,60,110);player.flush();advance(496);
+  const hand=()=>live.plan.fingers.map((track,d)=>fingerAt(track,512,d));
+  const prior=hand();
+  assert.ok(prior.some(tip=>tip.every(Number.isFinite)));
+  live.command({hush:true},live.now+151);
+  assert.deepEqual(hand(),prior);
+  advance(6000);assert.deepEqual(attacks,[]);
 });
 
 test("G3/G5. Paired controllers, pressure and MPE bends reach the hand and survive a string checkpoint",()=>{
@@ -402,6 +449,31 @@ test("G1. Integrating a wire section over the fingertip recovers the measured de
   }
 });
 
+test("G3/G5. A moving string returns to the same span and relief after an open-string seek",()=>{
+  const ten=instrument(a,"ten-wood"),root=new Group();
+  const [t,s,f]=ten.player.events[0],b=new Guitar(module,ten,"wood");
+  const draw=vibratingWire(root,ten,s,new MeshStandardMaterial());
+  const geo=root.children[0].geometry,attr=geo.attributes;
+  const frame=()=>({card:ten.wood,row:b.row.slice(0,STRIDE),section:b.section.slice()});
+  b.solve(1,()=>{},()=>0);
+  const open=frame();
+  draw(open);
+  const start=geo.drawRange.start;
+  assert.ok(start>0);
+  b.solve(t-1,()=>{});b.solve(1,()=>{},()=>0);
+  const held=frame();
+  assert.equal(held.row[STOP+s],f);
+  draw(held);
+  assert.equal(geo.drawRange.start,0);
+  const atFret=geo.index.getX(start);
+  assert.equal(attr.position.getX(atFret),Math.fround(ten.saddle-.65*2**(-f/12)));
+  const expected=[attr.position,attr.normal,attr.uv].map(a=>a.array.slice());
+  draw({...held,field:true});
+  assert.notDeepEqual(attr.position.array,expected[0]);
+  draw(open);draw(held);
+  [attr.position,attr.normal,attr.uv].forEach((a,i)=>assert.deepEqual(a.array,expected[i]));
+});
+
 test("G5. Seek during contact, including a random single sample and the first release",()=>{
   const b=new Guitar(module,a,"wood"),direct=new Guitar(module,a,"wood");
   const base=Math.floor(a.player.events[0][0]/RATE)*RATE;
@@ -415,6 +487,21 @@ test("G5. Seek during contact, including a random single sample and the first re
     for(let j=0;j<n;j++)for(let s=0;s<6;s++)if(r[j*STRIDE+31+10*s])release??=t+j;
   });
   assert.ok(release);
+  // Split the same attack across two worklet callbacks with the escape
+  // on the join. Both parts can start inside their source block.
+  const packet=new Float32Array(ROW_AT);
+  const pos=release-base,first=117;
+  copyTraces(packet,0,samples,pos-first,first);
+  copyTraces(packet,first,samples,pos,PACKET-first);
+  for(let j=0;j<PACKET;j++){
+    const start=(pos-first+j)*STRIDE;
+    for(const ch of [0,1,2,3,4,STUDIO,HALL])assert.equal(traceAt(packet,j,ch),samples[start+ch]);
+    for(let s=0;s<10;s++)for(const probe of [2,5,6,8,9]){
+      const ch=22+s*10+probe;
+      assert.equal(traceAt(packet,j,ch),samples[start+ch]);
+    }
+  }
+  assert.ok(Number.isNaN(traceAt(packet,first,FINGERS)));
   assert.deepEqual(b.save(),direct.save());
   for(const t of [base+3,base+12561,release-1,release,release+1,base+RATE-1]){
     const k=(t-base)*STRIDE;

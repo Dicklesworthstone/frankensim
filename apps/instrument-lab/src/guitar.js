@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,instrument,stringName,order} from "./guitar-engine.js";
+import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,instrument,stringName,order} from "./guitar-engine.js";
 import {grips,grasp,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -11,7 +11,8 @@ import {midiPermission} from "./live/midiInput.ts";
 
 const $=s=>document.getElementById(s);
 const press=(id,on)=>$(id).setAttribute("aria-pressed",String(on));
-const title=(id,s)=>{if($(id).textContent!==s)$(id).textContent=s;};
+const setText=(node,s)=>{if(node.textContent!==s)node.textContent=s;};
+const title=(id,s)=>setText($(id),s);
 const pitch=n=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][n%12]+(Math.floor(n/12)-1);
 const elapsed=t=>Math.floor(t/(60*RATE))+":"+String(Math.floor(t/RATE)%60).padStart(2,"0");
 const views={
@@ -91,8 +92,7 @@ function render(){
   const tr=transport;
   if(!tr||loading)return;
   const manual=tr.manual;
-  const off=(tr.liveTime%8192)*STRIDE;
-  const tick=manual?{sample:tr.liveTime,row:tr.history.subarray(off,off+STRIDE),section:tr.section}:
+  const tick=manual?{sample:tr.liveTime,row:tr.liveRow,section:tr.section}:
     tr.pages.moment(tr.current(),tr.playing);
   if(tr.playing)redraw();
   if(!tick?.section)return;
@@ -108,9 +108,9 @@ function render(){
   if(!manual){
     bar=barAt(t);
     $("seek").value=t;
-    $("bars").value=String(bar);
+    if($("bars").selectedIndex!==bar)$("bars").selectedIndex=bar;
     $("marker").style.left=100*t/tr.limit+"%";
-    $("time").firstChild.textContent=elapsed(t)+" ";
+    setText($("time").firstChild,elapsed(t)+" ");
     title("play",tr.playing?"Pause":t>=tr.limit-1?"Replay":"Play");
   }
   const gold=tr.name==="gold";
@@ -146,14 +146,15 @@ function render(){
     const n=player.tuning[s]-(gold?12:0);
     const f=row[STOP+s],sounding=f>0||hands[s][3]>t;
     const button=strings[s];
-    button.setAttribute("aria-pressed",String(selected===s));
+    const pressed=String(selected===s);
+    if(button.getAttribute("aria-pressed")!==pressed)button.setAttribute("aria-pressed",pressed);
     button.style.setProperty("--activity",Math.min(100,14*Math.log1p(1e6*row[22+s*10+7]))+"%");
-    button.firstChild.textContent=pitch(n+f);
-    button.lastChild.textContent=sounding?"f"+f:"S"+stringName(s);
+    setText(button.firstChild,pitch(n+f));
+    setText(button.lastChild,sounding?"f"+f:"S"+stringName(s));
     if(manual){
       const note=shape?.frets[s]??0;
-      keys[s].disabled=note<0;
-      keys[s].lastChild.textContent=note<0?"×":pitch(n+(shape?.name==="Open"?Number($("fret").value):note));
+      if(keys[s].disabled!==(note<0))keys[s].disabled=note<0;
+      setText(keys[s].lastChild,note<0?"×":pitch(n+(shape?.name==="Open"?Number($("fret").value):note)));
       keys[s].classList.toggle("held",activeHas(s)||!!row[SWEEP+1]&&s===row[SWEEP+2]);
     }
   }
@@ -454,6 +455,7 @@ async function manual(){
     await transport.hand(on);
     if(on)choose(chord);
     manualControls(on);
+    if(on&&document.activeElement===$("manual"))$("pad").focus({preventScroll:true});
   }catch(e){
     await transport.hand(false);
     manualControls(false);
@@ -567,7 +569,7 @@ function setup(){
     if(tr.manual){
       if(!tr.live||!shape)return;
       if(codes.includes(e.code)){e.preventDefault();pluck(e.code,codes.indexOf(e.code));}
-      if(e.code==="Space"&&!e.target.matches("select,input,#midi")){e.preventDefault();allUp();}
+      if(e.code==="Space"&&!e.target.matches("select,input,button")){e.preventDefault();allUp();}
       if(["ArrowUp","ArrowDown"].includes(e.code)&&!e.target.matches("select,input")){
         e.preventDefault();sweep(e.code==="ArrowDown"?1:-1);
       }

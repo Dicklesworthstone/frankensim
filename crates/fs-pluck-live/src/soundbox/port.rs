@@ -103,6 +103,14 @@ impl StringPort {
                 return false;
             }
             self.locate();
+            // A bend during descent changes the load required to reach
+            // the crown. Keep the motion clock and raise the target if
+            // the player's existing stroke is no longer deep enough.
+            for d in 0..self.left.len() {
+                if matches!(self.left[d].action, Action::Seat | Action::Hammer) {
+                    self.plan(d);
+                }
+            }
         }
         self.squeeze = squeeze;
         true
@@ -150,14 +158,18 @@ impl StringPort {
         self.return_at = 0;
         self.pad[d] = self.left[d].prepare(&self.span);
         self.crown[d] = self.span.patch(self.span.length_at(pose[9]), 0.);
-        let previous = (pose[9] as usize)
-            .checked_sub(self.span.fret as usize + 2)
-            .and_then(|i| self.guides.get(i));
-        self.left[d].plan(&self.span, &self.pad[d], &self.crown[d], previous);
+        self.plan(d);
         if hammer {
             self.damping = 0;
         }
         true
+    }
+
+    fn plan(&mut self, d: usize) {
+        let previous = (self.left[d].fret() as usize)
+            .checked_sub(self.span.fret as usize + 2)
+            .and_then(|i| self.guides.get(i));
+        self.left[d].plan(&self.span, &self.pad[d], &self.crown[d], previous);
     }
 
     pub fn draw(&mut self, d: usize, distance: f64) -> bool {
@@ -320,7 +332,13 @@ impl StringPort {
             match self.left[j].action {
                 Action::Clear => (),
                 Action::Seat | Action::Hammer => {
-                    if !self.left[j].land(&mut self.span, &self.pad[j], &self.crown[j], p) {
+                    if !self.left[j].land(
+                        &mut self.span,
+                        &self.pad[j],
+                        &self.crown[j],
+                        self.squeeze,
+                        p,
+                    ) {
                         return None;
                     }
                 }

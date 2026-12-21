@@ -25,7 +25,7 @@ export function grasp(digits,name,fret=0,string=5,wires){
   return fingering(digits,name,shape,wires);
 }
 
-export function fingering(digits,name,shape,wires){
+export function fingering(digits,name,shape,wires,previous){
   const count=shape.length;
   const frets=shape.map(f=>typeof f==="number"?f:f[0]);
   const seats=[];
@@ -33,7 +33,8 @@ export function fingering(digits,name,shape,wires){
     if(frets[s]>0)seats.push([0,Infinity,s,...stop]);
   });
   const middle=wireY(2.5,-585,count);
-  let wrist=[-585,55+middle,104,middle-25,0],best=Infinity;
+  // An open note does not require the palm to travel back to the nut.
+  let wrist=previous??[-585,55+middle,104,middle-25,0],best=Infinity;
   if(seats.length){
     const targets=seats.map(e=>boardPoint(e,wires));
     const [folded,outstretched]=spanLimits(0,digits[0],true);
@@ -48,6 +49,7 @@ export function fingering(digits,name,shape,wires){
       const reach=Math.hypot(...tip.map((y,k)=>y-cmc[k]));
       if(reach<folded+1||reach>outstretched-1000*digits[0][17])continue;
       let cost=j*j+u*u+Math.max(0,40+middle-v)**2*4;
+      if(previous)cost+=(path[0]-previous[0])**2+(path[1]-previous[1])**2;
       for(let i=0;i<targets.length;i++){
         const d=seats[i][4],base=knuckle(path,true,d);
         const [x,y,z]=base.map((t,k)=>t-targets[i][k]);

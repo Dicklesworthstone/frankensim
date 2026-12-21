@@ -346,23 +346,32 @@ impl Finger {
         self.pose[6] = self.model.travel(target).clamp(self.pose[6], 0.009);
     }
 
-    fn advance_to_fret(&self) -> f64 {
+    fn advance_to_fret(&self, squeeze: f64) -> f64 {
         let u = self.age / self.landing;
         let progress = if self.landing < 0.01 {
             1. - (1. - u.min(1.)).powi(2)
         } else {
             ease(u)
         };
-        progress * (self.start + self.pose[6])
+        // Pressure follows the same continuous stroke on either side of
+        // first contact, even when the string seats before full travel.
+        progress * (self.start + self.pose[6] + squeeze)
     }
 
     /// An incoming fingertip stops the speaking span only when it reaches
     /// the crown. A lower finger can be planted on the afterlength before
     /// the higher one departs.
-    pub fn land(&mut self, span: &mut Span, pad: &Patch, crown: &Patch, probe: &mut [f32]) -> bool {
+    pub fn land(
+        &mut self,
+        span: &mut Span,
+        pad: &Patch,
+        crown: &Patch,
+        squeeze: f64,
+        probe: &mut [f32],
+    ) -> bool {
         let pressing = self.fret() > span.fret;
         let delta = self.model.offset(&self.joints);
-        let stroke = self.advance_to_fret();
+        let stroke = self.advance_to_fret(squeeze);
         let v = if pressing {
             span.observe(pad)
         } else {
@@ -471,7 +480,7 @@ impl Finger {
         let (travel, depth) = if drawing {
             self.rolling()
         } else {
-            (0., self.advance_to_fret() - self.start + squeeze)
+            (0., self.advance_to_fret(squeeze) - self.start)
         };
         let compression = depth - offset[0];
         let y = travel + offset[1];

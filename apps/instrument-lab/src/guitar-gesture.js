@@ -12,6 +12,7 @@ const distance=(a,b)=>hypot(...a.map((x,i)=>x-b[i]));
 // Duration for a smooth reach. Peak speed is 1.875 times mean speed.
 // The peak speeds here (mm/s) are player assumptions.
 const travel=(mm,speed)=>ceil(1.875*RATE*mm/speed);
+const lift=(a,b)=>a&&b?12:5;
 
 function fretting(shape,wires){
   const targets=[],pins=[];
@@ -47,7 +48,7 @@ export function leftAt(change,t,section){
     const rest=w=>restingTip(knuckle(w,true,d),d,true);
     const tip=mix(a||rest(from.wrist),b||rest(to.wrist),p);
     mobile[d]=(1-p)*(from.mobile?.[d]??(a?0:1))+p*(b?0:1);
-    tip[2]+=16*(u*(1-u))**2*(a&&b?12:5);
+    tip[2]+=16*(u*(1-u))**2*lift(a,b);
     targets[d]=tip;
   }
   return {wrist,targets,mobile};
@@ -63,7 +64,13 @@ export function shift(plan,shape,wires,t,clear){
     if(a||b){
       const p=a||restingTip(knuckle(from.wrist,true,d),d,true);
       const q=b||restingTip(knuckle(to.wrist,true,d),d,true);
-      duration=max(duration,travel(distance(p,q),2980),1728);
+      // Bound each component of the actual path. In addition to the
+      // straight reach the finger arcs clear of the wire. The derivative
+      // of 16 u² (1-u)² peaks at 16/(3 sqrt(3)) in absolute value.
+      const vertical=1.875*Math.abs(p[2]-q[2])+16/(3*Math.sqrt(3))*lift(a,b);
+      const speed=hypot(1.875*(p[0]-q[0]),1.875*(p[1]-q[1]),vertical);
+      // Assume at least 24 ms to reverse a reaching finger.
+      duration=max(duration,ceil(RATE*speed/2980),.024*RATE);
     }
   }
   const start=max(t,clear),on=start+duration;
@@ -116,7 +123,19 @@ export function fingerAt(track,t,d){
   return tip;
 }
 
-export function release(plan,t){
+// A worklet can receive a command a few frames before it takes effect.
+// Keep the outgoing trajectory for those frames. Drop superseded plans
+// and links that no future frame can visit.
+function before(track,start,now){
+  if(start<=now)return null;
+  while(track&&track.start>=start)track=track.previous;
+  let p=track;
+  while(p&&p.start>now)p=p.previous;
+  if(p)p.previous=null;
+  return track;
+}
+
+export function release(plan,t,now=t){
   const from=rightAt(plan,t);
   let a=plan.arm;
   while(a?.previous&&t<a.start)a=a.previous;
@@ -124,16 +143,17 @@ export function release(plan,t){
   // has to come back from the far side of the fan.
   const to=a?.home??from;
   plan.home=to;
-  plan.arm=distance(from,to)>.01?
-    {start:t,on:t+8500,from,to,speed:0,home:to,returning:true}:null;
+  const previous=before(plan.arm,t,now);
+  plan.arm=distance(from,to)>.01||previous?
+    {start:t,on:t+8500,from,to,speed:0,home:to,returning:true,previous}:null;
   plan.fingers=plan.fingers.map((p,d)=>{
     if(!p||p.off<=t)return p;
     const leave=fingerAt(p,t,d);
-    return {start:t-1,on:t-1,off:t,leave,touch:leave,dir:0};
+    return {start:t,on:t,off:t,from:leave,leave,touch:leave,dir:0,previous:before(p,t,now)};
   });
 }
 
-export function reach(plan,move,wires,digits,t,ready,palmClear){
+export function reach(plan,move,wires,digits,t,ready,palmClear,now=t){
   const {direction,d,wrist,x,params}=move;
   const [s,last,velocity]=direction?params:[move.s,move.s,0];
   const y=wireY(s,-x,wires.length),first=y-4*direction;
@@ -164,8 +184,8 @@ export function reach(plan,move,wires,digits,t,ready,palmClear){
   const origin=fingerAt(previous,start,d);
   const on=max(ready,depart+transit,start+max(direction?1380:520,travel(distance(origin,touch),2150)),same?plan.arm.on:0);
   const off=on+duration;
-  if(!same)plan.arm={start:depart,on,off,from,to,speed,first,home:move.home,previous:depart>t?plan.arm:null};
+  if(!same)plan.arm={start:depart,on,off,from,to,speed,first,home:move.home,previous:before(plan.arm,depart,now)};
   plan.fingers[d]={start,on,off,touch,leave,dir:direction||(d?-1:1),
-    from:origin,previous:start>t?previous:null};
+    from:origin,previous:before(previous,start,now)};
   return on;
 }
