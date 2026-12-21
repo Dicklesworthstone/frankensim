@@ -63,6 +63,13 @@ each tile. G1 checks motion, reaction and energy of a spring mount under
 a two-axis step load. G5 compares batched free and damped motion to
 individual steps, including the order of observation sums.
 
+For a moving support, `transverse::rebase` translates the two elastic
+coordinates by the transpose of the force projection. The velocities
+remain inertial. The caller supplies the change in support position (m)
+before the held step and accounts separately for direct support terms.
+G1 checks both reactions and relative displacement against the cosine
+response of a unit mass to a step of the base.
+
 ## Public types and semantics
 - `slice_window(k, m, (low, high], opts) -> SliceReport` — the certified
   sparse front door. Certifies the exact in-window eigenvalue count as

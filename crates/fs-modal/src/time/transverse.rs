@@ -103,6 +103,27 @@ pub fn displacement(modes: &[TransverseMode]) -> [f64; 2] {
     pos
 }
 
+/// Move a support by `delta` metres in the two axes. Return the modal
+/// forces on it (N) at the new position, before the next held step.
+///
+/// With support lift β and absolute coordinate q, the elastic energy
+/// coordinate is ω(q − βh). Its derivative with respect to support
+/// position h is minus the supplied reaction coefficient ωβ. A shift
+/// of origin leaves the absolute velocities untouched. The caller adds
+/// any direct (unresolved) load and the stiffness of the straight chord.
+/// This applies equally to a machine mount, a belt and a guy wire.
+#[inline]
+pub fn rebase(modes: &mut [TransverseMode], delta: [f64; 2]) -> [f64; 2] {
+    let mut reaction = [0.; 2];
+    for m in modes {
+        m.vertical.u -= m.reaction * delta[0];
+        m.lateral.u -= m.reaction * delta[1];
+        reaction[0] += m.reaction * m.vertical.u;
+        reaction[1] += m.reaction * m.lateral.u;
+    }
+    reaction
+}
+
 /// Return to rest without touching coefficients or allocating.
 pub fn clear(modes: &mut [TransverseMode]) {
     for m in modes {
@@ -248,6 +269,22 @@ mod tests {
         let step = EnergyStep::new(omega, loss, 1000.).unwrap();
         let axis = |sign| Axis::projected(step, [[1. / omega, 0.], [0., sign]]).unwrap();
         TransverseMode::new(1. / omega, omega, 0.7, [axis(1.), axis(-1.)]).unwrap()
+    }
+
+    #[test]
+    fn g1_mount_base_step_preserves_inertial_velocity() {
+        let w = 25.;
+        let mut modes = [mount(w, 0.)];
+        let dy = [0.002, -0.003];
+        let before = rebase(&mut modes, dy);
+        let after = advance(&mut modes, [0.; 2], 0., &mut [0.; 2]);
+        let position = displacement(&modes);
+        for j in 0..2 {
+            let force = -w * w * dy[j];
+            assert!((before[j] - force).abs() < 1e-14);
+            assert!((after[j] - force * (w / 1000.).cos()).abs() < 1e-14);
+            assert!((position[j] + dy[j] * (w / 1000.).cos()).abs() < 1e-16);
+        }
     }
 
     #[test]
