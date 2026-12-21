@@ -434,7 +434,27 @@ function bootstrap(): void {
     for (const entry of pendingMounts) if (entry.pieces) aheadObserver.observe(entry.el);
   });
 
-  const wasmReady = loadKitchenWasmRuntime();
+  // The figures run the TypeScript models in src/sim/ ("Under the hood" says so); nothing on the page calls the
+  // compiled engines yet. Load them, about 1.6 MB compressed, only when something reads `wasmReady`.
+  let wasmReady: Promise<KitchenWasmRuntime> | null = null;
+  const loadWasmOnce = (): Promise<KitchenWasmRuntime> => {
+    if (wasmReady) return wasmReady;
+    const loading = loadKitchenWasmRuntime();
+    wasmReady = loading;
+    void loading.then(
+      (runtime) => {
+        if (window.__KITCHEN_LAB__) {
+          window.__KITCHEN_LAB__.wasm = runtime;
+        }
+        document.documentElement.dataset.frankensimWasm = "ready";
+        document.documentElement.dataset.frankensimMatdbDigest = runtime.matdbCatalogDigest;
+      },
+      () => {
+        document.documentElement.dataset.frankensimWasm = "unavailable";
+      },
+    );
+    return loading;
+  };
   window.__KITCHEN_LAB__ = {
     hero,
     mountedChapters,
@@ -444,21 +464,11 @@ function bootstrap(): void {
         lazyObserver.unobserve(entry.el);
       }
     },
-    wasmReady,
+    get wasmReady() {
+      return loadWasmOnce();
+    },
     wasm: null,
   };
-  void wasmReady.then(
-    (runtime) => {
-      if (window.__KITCHEN_LAB__) {
-        window.__KITCHEN_LAB__.wasm = runtime;
-      }
-      document.documentElement.dataset.frankensimWasm = "ready";
-      document.documentElement.dataset.frankensimMatdbDigest = runtime.matdbCatalogDigest;
-    },
-    () => {
-      document.documentElement.dataset.frankensimWasm = "unavailable";
-    },
-  );
 }
 
 if (document.readyState === "loading") {
