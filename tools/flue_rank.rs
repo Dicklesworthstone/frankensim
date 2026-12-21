@@ -11,7 +11,7 @@ fs-jet-bank-live = { path = "../crates/fs-jet-bank-live" }
 //! samples, all geometry in metres. See data/instruments/phrases/bwv525.md.
 use fs_jet_bank_live::{duct, edge, slot};
 
-use duct::{BranchedDuct, TerminationKind};
+use duct::{BranchedDuct, StagedValve, TerminationKind};
 use edge::JetEdgeReading;
 use slot::{SHORT_STROKE, SlotTube, discharge};
 use std::{
@@ -108,7 +108,7 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
     let mut view = BufWriter::new(File::create_new(dir.join(format!("{id}.field")))?);
     let mut edge = JetEdgeReading::default();
     let mut event = 0;
-    let mut start = 0.;
+    let mut valve = StagedValve::new(SHORT_STROKE, tube.feed_pa, dt).map_err(io::Error::other)?;
     let mut drive = 0.;
     let mut energy = 0.;
     // A requested attack is recorded at the audio clock on top of the
@@ -129,16 +129,11 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
     };
     for frame in 0..count {
         if controls.get(event) == Some(&frame) {
-            start = drive;
+            valve.command(event % 2 == 0);
             event += 1;
         }
-        for k in 0..sub {
-            if event > 0 {
-                let t = ((frame - controls[event - 1]) * sub + k) as f64 * dt;
-                // Measured short attack of Castellengo's foot and the
-                // release ramp from the matching performance card.
-                drive = SHORT_STROKE.pressure_pa(t, start, tube.feed_pa, event % 2 == 1);
-            }
+        for _ in 0..sub {
+            drive = valve.advance(0.);
             edge = discharge(&mut bore, &mut jet, drive);
             // Retain the three-column interchange width. Only the two
             // volume velocities radiate. The last column is a force probe.

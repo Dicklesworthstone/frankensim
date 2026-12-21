@@ -1,5 +1,28 @@
 # fs-duct — Contract
 
+## Reservoir feed and commanded pressure (`live_duct`)
+
+`SupplyLine` connects a straight viscothermal pipe and optional blind
+pocket to a common junction. Its opposite end uses the unflanged
+radiation impedance. Read the pressure perturbation in Pa, then supply
+the simultaneous interval-mean demands in m³/s. Positive flow leaves
+the junction. The input sum uses slice order. An optional passive
+shunt of admittance Y in m³/(s Pa) sees the same midpoint pressure p
+as the demands. For Q = Σq + Yp and p = p_free − ZQ the total draw is
+(Σq + Yp_free)/(1 + YZ). No lagged shunt current is stored. A nonfinite
+draw or invalid Y is refused before advancing. Discard the line after
+an internal nonfinite solution. The main line has 8–512 cells and
+Courant number below 0.9. This check alone does not certify an attached
+stub or the stability of an external feedback loop.
+
+`StagedValve` samples a two-stage opening and a linear closure in
+seconds. Reversals retain the current nominal pressure. External
+supply fluctuations in Pa are gated by the commanded fraction and
+do not change the next command. This describes a prescribed regulator
+trajectory. It does not predict moving valve inertia or a flow curve.
+G1 checks the shunt equation and dissipation as a compressor and tool
+exchange roles. G3 checks repeated commands, reversal and isolation.
+
 ## Radial flow below a moving disk (`live_duct`)
 
 `BranchedDuct::set_vent_covers` adds an optional low-frequency series

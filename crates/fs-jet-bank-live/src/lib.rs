@@ -13,9 +13,10 @@ pub mod edge;
 mod room;
 pub mod slot;
 
+pub use duct::SupplyLine;
 use duct::{
-    ApertureReceiver, ApertureReceiverSpec, BranchedDuct, BranchedDuctSpec, GasMedium,
-    StubCavitySpec, TerminationKind,
+    ApertureReceiver, ApertureReceiverSpec, BranchedDuct, StagedValve, StubCavitySpec,
+    TerminationKind,
 };
 use edge::JetEdgeExciter;
 use slot::{SHORT_STROKE, SlotTube, ValveStroke, air, discharge};
@@ -26,76 +27,6 @@ const BLOCK: usize = 128;
 const MAX: usize = 64;
 const CHEST_PA: f64 = 240.;
 type Card = [f64; 13];
-
-/// A feed pipe opening into a constant-pressure reservoir. Independent
-/// consumers share one junction. Pressure is relative to the undisturbed
-/// supply, and a positive demand draws air out of the junction.
-pub struct SupplyLine(BranchedDuct);
-
-impl SupplyLine {
-    pub fn new(
-        length_m: f64,
-        area_m2: f64,
-        gas: GasMedium,
-        pocket: Option<StubCavitySpec>,
-        cells: usize,
-        dt_s: f64,
-    ) -> Result<Self, &'static str> {
-        let positive = |x: f64| x.is_finite() && x > 0.;
-        if !(8..=512).contains(&cells)
-            || ![
-                length_m,
-                area_m2,
-                dt_s,
-                gas.density,
-                gas.bulk_modulus,
-                gas.kinematic_viscosity,
-                gas.prandtl,
-                gas.gamma,
-            ]
-            .into_iter()
-            .all(positive)
-            || gas.sound_speed() * dt_s * cells as f64 >= 0.9 * length_m
-            || pocket.is_some_and(|s| {
-                ![s.length_m, s.area_near_m2, s.area_far_m2]
-                    .into_iter()
-                    .all(positive)
-            })
-        {
-            return Err("invalid feed line or unstable time step");
-        }
-        let spec = BranchedDuctSpec {
-            length_m,
-            cells,
-            node_areas_m2: vec![area_m2; cells + 1],
-            gas_inlet: gas,
-            gas_outlet: gas,
-            gas_exterior: gas,
-            side_ports: vec![],
-            corrected_branches: true,
-            upstream_stub: pocket,
-            termination: TerminationKind::Unflanged,
-        };
-        Ok(Self(BranchedDuct::new(&spec, dt_s)))
-    }
-
-    pub fn pressure_pa(&self) -> f64 {
-        self.0.pressure(0)
-    }
-
-    /// Apply each load's mean volume flow over the same elapsed interval.
-    pub fn step(&mut self, demands_m3_s: &[f64]) -> Result<f64, &'static str> {
-        let draw = demands_m3_s.iter().sum::<f64>();
-        if !draw.is_finite() {
-            return Err("nonfinite demand");
-        }
-        let pressure = self.0.step(&[], |_, _| draw);
-        if !pressure.is_finite() {
-            return Err("nonfinite supply pressure");
-        }
-        Ok(draw)
-    }
-}
 
 // The browser rack has a 49.8 L pocket. See bwv525.md.
 fn trunk() -> SupplyLine {
@@ -120,13 +51,8 @@ pub struct Pipe {
     mic: ApertureReceiver,
     cells: usize,
     sub: usize,
-    supply: f64,
     connected: bool,
-    stroke: ValveStroke,
-    held: bool,
-    elapsed: usize,
-    start: f64,
-    drive: f64,
+    valve: StagedValve,
 }
 
 impl Pipe {
@@ -138,14 +64,8 @@ impl Pipe {
         seed: u64,
         microphone_m: [f64; 3],
     ) -> Result<Self, &'static str> {
-        if ![stroke.first_s, stroke.second_s, stroke.release_s]
-            .iter()
-            .all(|t| t.is_finite() && *t > 0.)
-            || !(0.0..=1.).contains(&stroke.first_fraction)
-        {
-            return Err("invalid valve stroke");
-        }
         let (spec, jet, dt) = tube.assemble(RATE, termination, seed, true)?;
+        let valve = StagedValve::new(stroke, tube.feed_pa, dt)?;
         let bore = BranchedDuct::new(&spec, dt);
         // A compact source for the common room. Include relative flight
         // time and interference between the mouth and top at one metre.
@@ -168,13 +88,8 @@ impl Pipe {
             mic,
             cells: tube.cells,
             sub: tube.substeps,
-            supply: tube.feed_pa,
             connected,
-            stroke,
-            held: false,
-            elapsed: 0,
-            start: 0.,
-            drive: 0.,
+            valve,
         })
     }
 
@@ -204,11 +119,7 @@ impl Pipe {
     }
 
     pub fn press(&mut self, down: bool) {
-        if self.held != down {
-            self.start = self.drive;
-            self.held = down;
-            self.elapsed = 0;
-        }
+        self.valve.command(down);
     }
 
     pub fn sample(&mut self) -> f32 {
@@ -217,21 +128,10 @@ impl Pipe {
 
     /// Receiver pressure in Pa and the mean supply demand in m³/s.
     pub fn advance(&mut self, delta_pa: f64) -> (f32, f64) {
-        let dt = 1. / (self.sub * RATE) as f64;
         let mut draw = 0.;
+        let change = if self.connected { delta_pa } else { 0. };
         for _ in 0..self.sub {
-            let t = self.elapsed as f64 * dt;
-            self.elapsed = self.elapsed.saturating_add(1);
-            self.drive = self
-                .stroke
-                .pressure_pa(t, self.start, self.supply, self.held);
-            // The commanded fraction remains independent of the supply.
-            // A shut valve must block even a large pressure fluctuation.
-            let foot = if self.connected {
-                self.drive + (self.drive / self.supply) * delta_pa
-            } else {
-                self.drive
-            };
+            let foot = self.valve.advance(change);
             let edge = discharge(&mut self.bore, &mut self.jet, foot);
             draw += edge.jet_flow;
             self.mic.step(&self.bore, edge.aperture_flow);
@@ -318,8 +218,9 @@ pub extern "C" fn render(frames: usize) -> bool {
             let probe = &mut b.probes[18 * i..18 * i + 18];
             // Continue ringing through release. Only park a quiet pipe,
             // retaining its state on reattack.
-            if !pipe.held
-                && (pipe.start == 0. || (pipe.elapsed > RATE * pipe.sub / 10 && probe[0] < 0.01))
+            if !pipe.valve.commanded_open()
+                && (pipe.valve.start_pa() == 0.
+                    || (pipe.valve.elapsed_steps() > RATE * pipe.sub / 10 && probe[0] < 0.01))
             {
                 probe.fill(0.);
                 continue;

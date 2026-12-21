@@ -165,27 +165,7 @@ pub fn discharge(
     reading
 }
 
-/// Input trajectory of a staged pneumatic regulator. Pressure between
-/// command reversals starts where the previous trajectory left off.
-#[derive(Clone, Copy)]
-pub struct ValveStroke {
-    pub first_s: f64,
-    pub first_fraction: f64,
-    pub second_s: f64,
-    pub release_s: f64,
-}
-
-impl ValveStroke {
-    pub fn pressure_pa(self, t: f64, start: f64, supply: f64, open: bool) -> f64 {
-        if open {
-            let lift = self.first_fraction * (t / self.first_s).min(1.)
-                + (1. - self.first_fraction) * ((t - self.first_s) / self.second_s).clamp(0., 1.);
-            start + (supply - start) * lift
-        } else {
-            start * (1. - t / self.release_s).max(0.)
-        }
-    }
-}
+pub use super::duct::ValveStroke;
 
 /// Castellengo short opening and the corresponding commanded closure.
 pub const SHORT_STROKE: ValveStroke = ValveStroke {

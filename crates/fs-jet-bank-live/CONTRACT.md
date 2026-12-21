@@ -1,5 +1,10 @@
 # fs-jet-bank-live
 
+The binding re-exports `SupplyLine` and `slot::ValveStroke` from
+`fs-duct::live_duct`. Live and offline controls use the same `StagedValve`
+clock. The rack supplies the pocket dimensions, command times and
+choice of shared or independent pressure.
+
 `SupplyLine` advances an axial feed with an optional dead-end pocket. It
 receives simultaneous volume demands in m³/s. A positive draw lowers
 the pressure at the near junction. The far end radiates to a reservoir.
