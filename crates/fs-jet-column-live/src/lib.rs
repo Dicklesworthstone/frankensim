@@ -117,6 +117,7 @@ struct Buffers {
     config: [f64; DEVICE + 5],
     pose: Drive,
     loads: [f32; 9],
+    posture: [f32; 50],
     control: [Drive; BLOCK],
     audio: [[f32; MIC]; BLOCK],
     probes: [f32; PROBES],
@@ -128,7 +129,8 @@ struct Buffers {
 
 thread_local! {
     static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
-        config: [0.; DEVICE + 5], pose: [0.; 21], loads: [0.;9], control: [[0.; 21]; BLOCK],
+        config: [0.; DEVICE + 5], pose: [0.; 21], loads: [0.; 9], posture: [0.; 50],
+        control: [[0.; 21]; BLOCK],
         audio: [[0.; MIC]; BLOCK], probes: [0.; PROBES], inlet: [0.; BLOCK],
         reflected_sources: [[0.; BLOCK]; 4], previous: [0.; 4],
     }) };
@@ -155,6 +157,7 @@ pub extern "C" fn buffer(which: u32) -> usize {
         5 => b.reflected_sources.as_ptr() as usize,
         6 => b.pose.as_mut_ptr() as usize,
         7 => b.loads.as_ptr() as usize,
+        8 => b.posture.as_ptr() as usize,
         _ => 0,
     })
 }
@@ -178,6 +181,7 @@ pub extern "C" fn touch() -> bool {
             let player = state.get_or_insert_with(|| touch::Player::new(&b.pose));
             let moving = player.step(&mut b.pose, commands);
             b.loads = player.loads();
+            b.posture = player.posture();
             moving
         })
     })

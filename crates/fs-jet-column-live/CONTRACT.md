@@ -59,6 +59,14 @@ finger, then right index through little finger) at that knot. The audio
 interpolates between knots, so the most recent forces can lead the
 acoustic probes by up to 1 ms. A silent player can still hold a fingering.
 
+Buffer 8 reports the same knot on ten lever axes, in the order of
+`ACTION`. Each five-float group holds signed advance of the unloaded
+pad from the open stop (m), touchpiece stroke (m), the last reaction
+(N), flexor tension (N) and signed ligament resistance (N m). A positive
+difference between pad advance and stroke is compression. The last
+axis is the second lever under the left thumb. The right thumb is a
+stationary support in the illustration and has no solved force.
+
 The body mechanics come from `fs_biomech::flexion`. The original
 `actuation` types remain available as re-exports. Muscle activation
 loads opposing elastic tendons. The coupled joint

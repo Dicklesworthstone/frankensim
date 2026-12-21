@@ -78,9 +78,13 @@ pub struct Tendon {
 }
 
 impl Tendon {
-    pub fn torque_nm(&self, angle_rad: f64, activation: f64) -> f64 {
+    pub fn tension_n(&self, angle_rad: f64, activation: f64) -> f64 {
         let stretch = self.prestretch_m + self.excursion_m * activation - self.arm_m * angle_rad;
-        self.arm_m * (self.stiffness_n_m * stretch.max(0.))
+        self.stiffness_n_m * stretch.max(0.)
+    }
+
+    pub fn torque_nm(&self, angle_rad: f64, activation: f64) -> f64 {
+        self.arm_m * self.tension_n(angle_rad, activation)
     }
 }
 
@@ -170,15 +174,20 @@ impl Press {
         }
     }
 
+    /// Signed resistance to bending away from rest.
+    pub fn ligament_nm(&self) -> f64 {
+        let q = self.state.angle_rad;
+        q * (0.12 + 15. * q * q)
+    }
+
     /// One mechanical substep. Drives are normalized excitation, and the
     /// supplied activation law returns inverse seconds given drive and state.
     pub fn advance(&mut self, drive: [f64; 2], dt_s: f64, rate: impl Fn(f64, f64) -> f64) {
         self.flex += dt_s * rate(drive[0], self.flex);
         self.extend += dt_s * rate(drive[1], self.extend);
         let q = self.state.angle_rad;
-        let ligament = q * (0.12 + 15. * q * q);
         let torque = self.flexor.torque_nm(q, self.flex) + self.extensor.torque_nm(q, self.extend)
-            - ligament
+            - self.ligament_nm()
             - 4.5 * self.lever.jacobian_m_rad.powi(2) * self.state.speed_rad_s;
         self.lever.advance(&mut self.state, torque, dt_s);
     }

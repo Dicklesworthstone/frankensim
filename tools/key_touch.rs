@@ -21,6 +21,9 @@ fn main() -> io::Result<()> {
     }
     let mut player = None;
     let score = std::env::args().nth(1).as_deref() == Some("score");
+    // Optional appendix to the unchanged 21-channel control stream.
+    let contacts = std::env::args().nth(2).as_deref() == Some("contacts");
+    let mut trace = Vec::new();
     let mut previous = None;
     let mut delay = [0; 10];
     for frame in input.chunks_exact_mut(84) {
@@ -52,12 +55,16 @@ fn main() -> io::Result<()> {
                 delay[i] += 1;
             }
         }
-        player
-            .get_or_insert_with(|| touch::Player::new(&u))
-            .step(&mut u, *down);
+        let hand = player.get_or_insert_with(|| touch::Player::new(&u));
+        hand.step(&mut u, *down);
+        if contacts {
+            trace.extend(hand.posture().map(f32::to_le_bytes));
+        }
         for (dst, x) in frame.chunks_exact_mut(4).zip(u) {
             dst.copy_from_slice(&(x as f32).to_le_bytes());
         }
     }
-    io::stdout().write_all(&input)
+    let mut out = io::stdout().lock();
+    out.write_all(&input)?;
+    out.write_all(trace.as_flattened())
 }

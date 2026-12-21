@@ -86,6 +86,24 @@ pub fn commands(u: &[f64; 21]) -> [bool; 10] {
 }
 
 impl Player {
+    // Ten axes in ACTION order, including thumb roll. The unloaded
+    // surface of the fingertip can move beyond the slider (compression)
+    // or above it (separation). Force is the last applied reaction.
+    pub fn posture(&self) -> [f32; 50] {
+        let mut frame = [0.; 50];
+        for (dst, d) in frame.chunks_exact_mut(5).zip(&self.digits) {
+            let q = d.state.angle_rad;
+            dst.copy_from_slice(&[
+                (d.lever.jacobian_m_rad * q - d.lever.gap_m) as f32,
+                d.state.slider_m as f32,
+                d.state.contact_n as f32,
+                d.flexor.tension_n(q, d.flex) as f32,
+                d.ligament_nm() as f32,
+            ]);
+        }
+        frame
+    }
+
     // Forces at the finger pads in newtons, in playing order. Both
     // axes of the left thumb act through the same pad.
     #[allow(dead_code)] // Exported by the browser binding only.

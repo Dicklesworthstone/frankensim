@@ -268,13 +268,18 @@ def touch_binary():
                 if r.get("executable") and r["target"]["name"] == "key_touch")
 
 
-def perform(intent, *, score_timing=False):
+def perform(intent, *, score_timing=False, contacts=False):
     """Resolve key contacts and lip motion on the player's 1 ms clock."""
     rows = np.ascontiguousarray(intent, dtype="<f4")
-    cmd = [touch_binary()] + (["score"] if score_timing else [])
-    result = subprocess.run(cmd, input=rows.tobytes(), stdout=subprocess.PIPE,
-                            check=True, timeout=45)
-    return np.frombuffer(result.stdout, "<f4").reshape(rows.shape).copy()
+    if contacts and not score_timing:
+        raise ValueError("Contact trace requires the recital clock")
+    mode = ["score", "contacts"] if contacts else ["score"] if score_timing else []
+    result = subprocess.run([touch_binary(), *mode], input=rows.tobytes(),
+                            stdout=subprocess.PIPE, check=True, timeout=45)
+    data = np.frombuffer(result.stdout, "<f4")
+    if contacts:
+        return data[:rows.size].reshape(rows.shape), data[rows.size:].reshape(len(rows), 50)
+    return data.reshape(rows.shape).copy()
 
 
 def syllables(notes):
