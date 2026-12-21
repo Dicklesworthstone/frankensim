@@ -141,8 +141,8 @@ class Cellist(unittest.TestCase):
             self.assertAlmostEqual(tuning[s.wire]-12*np.log2(1-s.stop/w[s.wire, 0]), pitch)
             self.assertEqual(s.finger == 0, s.stop == 0.)
         c, x = p.gestures(notes, strokes, duration, w, tuning, recital=True)
-        left = hand.prepare(notes, stops, duration, w, radii, p.transfers(notes, strokes),
-                            tuning=tuning)
+        crossings = p.transfers(notes, strokes)
+        left = hand.prepare(notes, stops, duration, w, radii, crossings, tuning=tuning)
         # The damping touches have contact geometry but no score events.
         self.assertEqual(len(notes), len(score))
         self.assertEqual([s.wire for s in left.damping], [1, 2, 3] + ([3] if metal else []))
@@ -188,7 +188,16 @@ class Cellist(unittest.TestCase):
                 self.assertTrue(np.all(left.aim[both, i, 1] > left.aim[both, j, 1]))
         hand.distribute_bow(strokes, c, x)
         travel = hand.soften(x, 13)
+        arrivals = [c[b, new, 3] for b, _, new in crossings]
         hand.coordinate(notes, c, x, left)
+        # A shift can release the outgoing stop before a slurred crossing.
+        # In that case the hair must not jump back onto the abandoned
+        # string at the written change. Ordinary overlaps should survive.
+        early = [(b, old) for b, old, _ in crossings if not c[b-1, old, 3]]
+        self.assertTrue(early)
+        self.assertFalse([(b, k) for b, k in early if c[b:b+12, k, 3].any()])
+        self.assertTrue(any(c[b, old, 3] and c[b, new, 3] for b, old, new in crossings))
+        np.testing.assert_array_equal([c[b, new, 3] for b, _, new in crossings], arrivals)
         # Slow into each wide opening leap without borrowing bow from
         # the reply. Leave time to relax the stop after the hair clears.
         leaps = [e for e in left.presses[0] if e.last in (0, 8, 16, 24)]

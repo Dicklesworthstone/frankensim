@@ -359,6 +359,7 @@ class Left:
     points: np.ndarray
     presses: list
     damping: list
+    crossings: list
 
 
 def damp_strings(notes,stops,presses,wrist,tuning):
@@ -565,7 +566,7 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None):
     fan(knuckles,aim,mobility)
     rows[:,:,0]=np.linalg.norm((knuckles-aim)[:,:,:2],axis=2)
     rows[:,:,1]=knuckles[:,:,2]-aim[:,:,2]
-    return Left(knuckles,aim,rows,assigned,points,presses,damping)
+    return Left(knuckles,aim,rows,assigned,points,presses,damping,crossings)
 
 
 def simulate(solver,folder,name,cards,rows,*,opposition=False):
@@ -744,6 +745,7 @@ def coordinate(notes,control,bow,left):
     """Make room to change string and finger in both hands."""
     elapsed=np.arange(len(bow))
     leaps=[]
+    slur_exits={(b,k) for b,k,_ in left.crossings}
     for seq in left.presses:
         for event in seq:
             if event.last is None:
@@ -755,6 +757,13 @@ def coordinate(notes,control,bow,left):
                 if event.end < b-9:
                     off=event.end
                     start=max(a,off-52)
+                    # A slur carries the old string beyond the written
+                    # change. Include the rest of that contact in the
+                    # release, without touching the incoming string or
+                    # the next stroke on this one.
+                    if (b,k) in slur_exits:
+                        while b<len(control) and control[b,k,3]>0.:
+                            b+=1
                     control[start:b,k,3]*=ease((off-elapsed[start:b])/max(1,off-start))
     groups=list(phrases(notes))
     for (_,old),(a,new) in zip(groups,groups[1:]):
