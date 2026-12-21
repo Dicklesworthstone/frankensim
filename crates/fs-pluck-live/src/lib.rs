@@ -1,5 +1,6 @@
 //! Real-time, two-axis flexural detents coupled to tensioned spans and a
 //! compliant structure. The packet adapter supplies a 48 kHz clock.
+mod action;
 #[path = "../../fs-aeroac/src/room/compact.rs"]
 mod compact;
 #[allow(dead_code)]
@@ -202,6 +203,18 @@ impl Wire {
         self.age += 1;
         self.travel = self.advance_key(self.travel, self.age);
         let h = self.height() * self.lift;
+        let shut = if !self.held && self.age >= STROKE {
+            (1. - h / DAMPER_LIFT).max(0.).powi(2)
+        } else {
+            0.
+        };
+        let pull = self.contact(h, shut, out);
+        self.retire();
+        pull
+    }
+
+    #[inline]
+    fn contact(&mut self, h: f64, shut: f64, out: &mut [f64; 2]) -> [f64; 2] {
         let mut force = [0.; 2];
         if self.loaded && h > self.clearance {
             let pos = transverse::displacement(&self.modes);
@@ -215,14 +228,7 @@ impl Wire {
             }
         }
         self.force = force[0];
-        let shut = if !self.held && self.age >= STROKE {
-            (1. - h / DAMPER_LIFT).max(0.).powi(2)
-        } else {
-            0.
-        };
-        let pull = transverse::advance(&mut self.modes, force, shut, out);
-        self.retire();
-        pull
+        transverse::advance(&mut self.modes, force, shut, out)
     }
 
     fn retire(&mut self) {
@@ -267,6 +273,8 @@ struct Bank {
     feet: Vec<[[f64; LOW]; 2]>,
     // The JS host fills these buffers once, before prepare.
     geometry: Vec<f64>,
+    hand: Vec<f64>,
+    manual: Option<action::Manual>,
     ports: Vec<f32>,
     output: Vec<f32>,
 }
@@ -281,9 +289,21 @@ impl Bank {
             loads: vec![[0.; LOW]; BLOCK],
             feet: vec![[[0.; LOW]; 2]; WIRES],
             geometry: vec![0.; WIRES * WIDTH],
+            hand: vec![0.; action::TABLE + action::POSE],
+            manual: None,
             ports: vec![0.; LOW * (6 + 2 * WIRES) + WIRES * HARMONICS * 12],
-            output: vec![0.; BLOCK * 2 + WIRES * 3],
+            output: vec![0.; BLOCK * 2 + WIRES * 3 + WIRES / 2 * action::PROBES],
         }
+    }
+    fn attach(&mut self, count: usize) -> bool {
+        let Some(manual) = action::Manual::read(&self.hand, &self.geometry) else {
+            return false;
+        };
+        if !self.prepare(count) {
+            return false;
+        }
+        self.manual = Some(manual);
+        true
     }
     fn prepare(&mut self, count: usize) -> bool {
         const FIXED: usize = LOW * (6 + 2 * WIRES);
@@ -318,6 +338,8 @@ impl Bank {
         }
         self.board = board;
         self.wires = wires;
+        self.manual = None;
+        self.output.fill(0.);
         self.room.clear();
         self.remaining = 0;
         // The file interleaves normal and rolling coefficients as f32.
@@ -335,6 +357,34 @@ impl Bank {
         true
     }
     fn key(&mut self, midi: usize, velocity: f64, ranks: u32) {
+        self.gesture(midi, velocity, ranks, 0.55, 0.);
+    }
+    fn gesture(&mut self, midi: usize, velocity: f64, ranks: u32, lift: f64, pressure: f64) {
+        if !velocity.is_finite() {
+            return;
+        }
+        if let Some(manual) = &mut self.manual {
+            if midi == 0 {
+                for key in &mut manual.keys {
+                    key.release(lift, true);
+                }
+            } else if (36..36 + WIRES / 2).contains(&midi) {
+                if velocity > 0. {
+                    manual.strike(
+                        midi - 36,
+                        velocity,
+                        ranks,
+                        &self.hand[action::TABLE..],
+                        pressure,
+                    );
+                    let start = 2 * (midi - 36);
+                    manual.keys[midi - 36].prime(&mut self.wires[start..start + 2]);
+                } else {
+                    manual.keys[midi - 36].release(lift, false);
+                }
+            }
+            return;
+        }
         for (j, w) in self.wires.iter_mut().enumerate() {
             if midi == 0 || j / 2 + 36 == midi {
                 if midi != 0 && velocity > 0. && ranks & (1 << (j % 2)) != 0 {
@@ -352,67 +402,90 @@ impl Bank {
         // A zero-length split has no last sample. In particular, do not
         // enter ring() and clear the force of a still-loaded quill.
         if frames == 0 {
+            let busy = self
+                .manual
+                .as_ref()
+                .is_some_and(|m| m.keys.iter().any(action::Action::busy));
             return self.wires.iter().filter(|w| w.active).count()
-                + usize::from(self.remaining > 0);
+                + usize::from(self.remaining > 0 || busy);
         }
         let mut pressure = [[0.; 2]; BLOCK];
         let mut active = 0;
         let data = &mut self.output;
         let loads = &mut self.loads[..frames];
         loads.fill([0.; LOW]);
-        for (i, w) in self.wires.iter_mut().enumerate() {
-            if w.active {
-                let foot = &self.feet[i];
-                let mut pull = [[0.; 2]; BLOCK];
-                if w.free_block(frames) {
-                    w.ring::<false>(&mut pressure[..frames], &mut pull[..frames]);
-                } else if !w.held && !w.loaded && w.travel == 0. && w.age >= STROKE {
-                    // A fully seated damper has constant drag. Never step past
-                    // the exact sample at which a quiet wire can retire.
-                    let mut i = 0;
-                    while i < frames && w.active {
-                        let end = frames.min(i + 256 - w.age % 256);
-                        w.ring::<true>(&mut pressure[i..end], &mut pull[i..end]);
-                        w.retire();
-                        i = end;
-                    }
-                } else {
-                    let mut i = 0;
-                    while i < frames && w.active {
-                        let loaded = w.loaded;
-                        pull[i] = w.step(&mut pressure[i]);
-                        i += 1;
-                        // Escape can fall anywhere in the block. The escape
-                        // sample itself still belongs to the contact solver.
-                        if loaded && !w.loaded && w.active && i < frames && w.free_block(frames - i)
-                        {
-                            w.ring::<false>(&mut pressure[i..frames], &mut pull[i..frames]);
-                            break;
+        for (k, pair) in self.wires.chunks_mut(2).enumerate() {
+            let action = self.manual.as_mut().map(|m| &mut m.keys[k]);
+            let mut pulls = [[[0.; 2]; BLOCK]; 2];
+            let driven = action.as_ref().is_some_and(|a| a.busy());
+            if let Some(a) = action {
+                let start = BLOCK * 2 + WIRES * 3 + k * action::PROBES;
+                if driven {
+                    a.render(pair, &mut pressure[..frames], &mut pulls);
+                }
+                data[start..start + action::PROBES].copy_from_slice(&a.probes);
+            }
+            for (j, w) in pair.iter_mut().enumerate() {
+                let i = k * 2 + j;
+                if w.active || driven {
+                    let foot = &self.feet[i];
+                    let pull = &mut pulls[j];
+                    if !driven {
+                        if w.free_block(frames) {
+                            w.ring::<false>(&mut pressure[..frames], &mut pull[..frames]);
+                        } else if !w.held && !w.loaded && w.travel == 0. && w.age >= STROKE {
+                            // A fully seated damper has constant drag. Never step past
+                            // the exact sample at which a quiet wire can retire.
+                            let mut i = 0;
+                            while i < frames && w.active {
+                                let end = frames.min(i + 256 - w.age % 256);
+                                w.ring::<true>(&mut pressure[i..end], &mut pull[i..end]);
+                                w.retire();
+                                i = end;
+                            }
+                        } else {
+                            let mut i = 0;
+                            while i < frames && w.active {
+                                let loaded = w.loaded;
+                                pull[i] = w.step(&mut pressure[i]);
+                                i += 1;
+                                // Escape can fall anywhere in the block. The escape
+                                // sample itself still belongs to the contact solver.
+                                if loaded
+                                    && !w.loaded
+                                    && w.active
+                                    && i < frames
+                                    && w.free_block(frames - i)
+                                {
+                                    w.ring::<false>(&mut pressure[i..frames], &mut pull[i..frames]);
+                                    break;
+                                }
+                            }
                         }
                     }
-                }
-                // Reuse each modal coefficient for two adjacent frames.
-                let (pairs, rest) = loads.as_chunks_mut::<2>();
-                for ([a, b], forces) in pairs.iter_mut().zip(pull.as_chunks::<2>().0) {
-                    let [[n0, r0], [n1, r1]] = *forces;
-                    for k in 0..LOW {
-                        let n = foot[0][k];
-                        let r = foot[1][k];
-                        a[k] += n0 * n + r0 * r;
-                        b[k] += n1 * n + r1 * r;
+                    // Reuse each modal coefficient for two adjacent frames.
+                    let (pairs, rest) = loads.as_chunks_mut::<2>();
+                    for ([a, b], forces) in pairs.iter_mut().zip(pull.as_chunks::<2>().0) {
+                        let [[n0, r0], [n1, r1]] = *forces;
+                        for k in 0..LOW {
+                            let n = foot[0][k];
+                            let r = foot[1][k];
+                            a[k] += n0 * n + r0 * r;
+                            b[k] += n1 * n + r1 * r;
+                        }
                     }
-                }
-                if let [last] = rest {
-                    let [normal, roll] = pull[frames - 1];
-                    for (k, f) in last.iter_mut().enumerate() {
-                        *f += normal * foot[0][k] + roll * foot[1][k];
+                    if let [last] = rest {
+                        let [normal, roll] = pull[frames - 1];
+                        for (k, f) in last.iter_mut().enumerate() {
+                            *f += normal * foot[0][k] + roll * foot[1][k];
+                        }
                     }
+                    active += usize::from(w.active);
                 }
-                active += usize::from(w.active);
+                data[BLOCK * 2 + i] = if driven { w.travel } else { w.height() } as f32;
+                data[BLOCK * 2 + WIRES + i] = if w.active { w.energy() as f32 } else { 0. };
+                data[BLOCK * 2 + 2 * WIRES + i] = w.force as f32;
             }
-            data[BLOCK * 2 + i] = w.height() as f32;
-            data[BLOCK * 2 + WIRES + i] = if w.active { w.energy() as f32 } else { 0. };
-            data[BLOCK * 2 + 2 * WIRES + i] = w.force as f32;
         }
         for (i, pair) in pressure[..frames].iter_mut().enumerate() {
             for (m, &force) in self.board.iter_mut().zip(&loads[i]) {
@@ -449,6 +522,34 @@ mod abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn pluck_geometry() -> *const f64 {
         BANK.with_borrow(|b| b.geometry.as_ptr())
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_hand() -> *const f64 {
+        BANK.with_borrow(|b| b.hand.as_ptr())
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_attach(count: usize) -> bool {
+        BANK.with_borrow_mut(|b| b.attach(count))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_gesture(
+        key: usize,
+        velocity: f64,
+        ranks: u32,
+        lift: f64,
+        pressure: f64,
+    ) {
+        BANK.with_borrow_mut(|b| b.gesture(key, velocity, ranks, lift, pressure));
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_pressure(key: usize, force: f64) {
+        BANK.with_borrow_mut(|b| {
+            if let Some(manual) = &mut b.manual
+                && (36..36 + WIRES / 2).contains(&key)
+            {
+                manual.keys[key - 36].pressure(force);
+            }
+        });
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn pluck_ports() -> *const f32 {
@@ -510,6 +611,126 @@ mod tests {
     fn pluck() -> Wire {
         let data = [0.; 12 * 80];
         Wire::new(&CONSTRUCTION, &mut data.as_slice()).unwrap()
+    }
+
+    fn operated() -> Bank {
+        let mut bank = Bank::allocate();
+        // One study index repeated in the five anatomy slots.
+        for card in bank.hand[..action::CARDS].chunks_exact_mut(21) {
+            card.copy_from_slice(&[
+                0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167,
+                0.009, 0., 0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
+            ]);
+        }
+        bank.hand[action::CARDS] = 0.0015;
+        for row in bank.hand[action::CARDS + 1..action::TABLE].chunks_exact_mut(5) {
+            row.copy_from_slice(&[0.116, 0.000195, 0.0025, 0.0008, 0.004]);
+        }
+        bank.hand[action::TABLE..].copy_from_slice(&[1., 0.105, 0.18, -0.76, -1.39, 1.55, 1.6, 0.]);
+        for row in bank.geometry.chunks_exact_mut(WIDTH) {
+            row.copy_from_slice(&CONSTRUCTION);
+        }
+        for row in bank.ports[..LOW * 6].chunks_exact_mut(6) {
+            row[0] = 2000.;
+        }
+        bank.ports[2] = 1.;
+        bank.ports[6 * LOW] = 1.;
+        let n = LOW * (6 + 2 * WIRES) + WIRES * 12 * pluck().modes.len();
+        assert!(bank.attach(n));
+        bank
+    }
+
+    #[test]
+    fn g3_load_pressure_lift_and_restrike() {
+        let mut both = operated();
+        let mut solo = operated();
+        both.gesture(36, 0.7, 3, 0.5, 0.);
+        solo.gesture(36, 0.7, 1, 0.5, 0.);
+        let row = 2 * BLOCK + 3 * WIRES;
+        let mut split = false;
+        for _ in 0..60 {
+            both.render(BLOCK);
+            solo.render(BLOCK);
+            split |= both.output[row] != solo.output[row] && both.output[row + 7] > 0.;
+        }
+        assert!(split && both.wires[1].energy() > 1e-10);
+        assert_eq!(solo.wires[1].energy(), 0.);
+        let resting = both.output[row + 7];
+        both.manual.as_mut().unwrap().keys[0].pressure(1.);
+        for _ in 0..32 {
+            both.render(BLOCK);
+        }
+        assert!(resting > 0.4 && both.output[row + 7] > resting + 0.5);
+        both.gesture(36, 0., 3, 1., 0.);
+        solo.gesture(36, 0., 1, 0., 0.);
+        for _ in 0..10 {
+            both.render(BLOCK);
+            solo.render(BLOCK);
+        }
+        assert!(both.output[row] < solo.output[row]);
+        both.gesture(36, 0.45, 2, 0., 0.);
+        both.gesture(36, 0., 2, 1., 0.);
+        let mut second = false;
+        for _ in 0..400 {
+            both.render(64);
+            second |= both.wires[1].force > 0.;
+        }
+        assert!(second && !both.manual.unwrap().keys[0].busy());
+    }
+
+    #[test]
+    fn g3_two_taps_delivered_together_still_rearm_both_followers() {
+        let mut bank = operated();
+        bank.key(36, 0.7, 1);
+        bank.key(36, 0., 1);
+        bank.key(36, 0.6, 2);
+        bank.key(36, 0., 2);
+        let mut touch = [None; 2];
+        let mut returned = false;
+        for sample in (0..15000).step_by(17) {
+            bank.render(17);
+            if bank.wires[0].force > 0. {
+                touch[0].get_or_insert(sample);
+                assert!(bank.wires[1].travel > 0.);
+            } else if touch[0].is_some() && bank.wires.iter().take(2).all(|w| w.travel < 0.05) {
+                returned = true;
+            }
+            if bank.wires[1].force > 0. {
+                assert!(returned);
+                touch[1].get_or_insert(sample);
+            }
+        }
+        assert!(touch[1].unwrap() > touch[0].unwrap());
+        assert!(!bank.manual.unwrap().keys[0].busy());
+    }
+
+    #[test]
+    fn g5_dual_release_at_arbitrary_block_boundaries() {
+        let play = |block| {
+            let mut b = operated();
+            let mut samples = Vec::new();
+            for (velocity, ranks, n) in [
+                (0.45, 3, 1195),
+                (0., 3, 696),
+                (0.87, 1, 1530),
+                (0., 1, 19001),
+            ] {
+                b.key(36, velocity, ranks);
+                let mut left = n;
+                while left > 0 {
+                    let frames = left.min(block);
+                    b.render(frames);
+                    samples.extend_from_slice(&b.output[..frames]);
+                    left -= frames;
+                }
+            }
+            assert!(samples.iter().any(|p| p.abs() > 1e-8));
+            samples
+        };
+        let full = play(BLOCK);
+        for n in [1, 37, 83] {
+            assert_eq!(play(n), full);
+        }
     }
 
     #[test]
