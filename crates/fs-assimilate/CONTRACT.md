@@ -804,3 +804,19 @@ Joseph Kalman updater (`assimilate`) with zero additional crate dependencies:
 - **No-Claim & Non-Promotion Boundaries:** All outputs carry `Color::Estimated`,
   explicit `calibration_window_utc` + `calibration_expiry_utc`, Law V-L16 OEM
   screening, and `PreOperationalDesignScreen / NoRegulatoryCertification`.
+
+## Identifiability-Gated Joint Parameter/State/Discrepancy Inference (`joint_inference`, `f85xj.12.6`)
+
+- **Claim**: `run_identifiability_gated_joint_update` (`#![forbid(unsafe_code)]`,
+  zero `.powi`) solves the augmented linear-Gaussian MAP update over
+  `z = [theta_params, x_state, delta_discrepancy]` and adjudicates update
+  admission across three fail-closed gates: (1) noise-weighted parameter vs
+  discrepancy collinearity identifiability (`Allowed`, `Constrained`,
+  `RefusedConfounded`); (2) strictly disjoint held-out validation RMSE +
+  `error_absorption_detected` refusal (when calibration improves while held-out
+  worsens); and (3) `fs_evidence::coverage::verify_empirical_coverage` on
+  posterior predictive bands plus physical `param_bounds` enforcement. Emits a
+  permutation-invariant BLAKE3 `JointUpdateReceipt`.
+- **No-claim**: Even an admitted, identifiable joint update caps at
+  `Some(ColorRank::Estimated)` (`None` / `NoClaim` when refused or confounded);
+  improved calibration misfit never overrides confounding or held-out degradation.

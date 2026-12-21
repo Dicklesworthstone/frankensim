@@ -34,6 +34,9 @@ mod robust;
 pub mod dimensioned;
 pub mod factor;
 pub mod groups;
+/// Identifiability-gated joint parameter, state, and model-discrepancy
+/// inference (`f85xj.12.6`).
+pub mod joint_inference;
 /// Commercial-kitchen nightly closed-loop assimilation (`Q > 0` drift floor,
 /// `TrustTier::Authoritative` quarantine, hierarchical studentized dish-family
 /// conformal pooling, and `M3 -> M2` fouling/drift demotion; `KM7.2`).
@@ -43,6 +46,11 @@ pub mod kitchen;
 #[deprecated(note = "use fs_opt::sysid and fs_opt::pseudo_inertia instead")]
 pub mod sysid;
 
+pub use joint_inference::{
+    JointIdentifiabilityVerdict, JointInferenceConfig, JointInferenceError, JointObservation,
+    JointPartition, JointPrior, JointUpdateReceipt, MAX_JOINT_DIM, MAX_JOINT_OBS,
+    run_identifiability_gated_joint_update,
+};
 pub use nonlinear::{
     FiniteDifferenceProbe, FiniteDifferenceSettings, LinearizationDisposition,
     NonlinearAssimilation, NonlinearLinearization, NonlinearObservationSpec,
