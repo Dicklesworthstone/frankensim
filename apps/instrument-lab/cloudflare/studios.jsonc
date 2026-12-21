@@ -30,6 +30,7 @@
     { "pattern": "frankensim.org/instrument-tests/violin*","zone_name": "frankensim.org" },
     { "pattern": "frankensim.org/instrument-tests/oboe*", "zone_name": "frankensim.org" },
     { "pattern": "frankensim.org/instrument-tests/cello*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/classical-guitar*", "zone_name": "frankensim.org" },
     { "pattern": "frankensim.org/instrument-tests/flute*", "zone_name": "frankensim.org" },
     { "pattern": "frankensim.org/instrument-tests/organ*", "zone_name": "frankensim.org" },
     { "pattern": "frankensim.org/instrument-tests/harpsichord*", "zone_name": "frankensim.org" },

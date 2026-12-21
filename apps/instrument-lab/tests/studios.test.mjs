@@ -14,7 +14,7 @@ const env={SITE:bind("site"),EXPLORER:bind("explorer"),ASSETS:bind("assets")};
 const get=path=>worker.fetch(new Request(site+path),env);
 
 test("every old studio page opens the instrument's own address and keeps its query",async()=>{
-  for(const name of ["violin","oboe","cello","flute","organ","harpsichord","tin-whistle"])
+  for(const name of ["violin","oboe","cello","flute","organ","harpsichord","tin-whistle","classical-guitar"])
     for(const page of ["/","/?embed","","/index.html?play&embed"]){
       const response=await get(`/instrument-tests/${name}${page}`);
       assert.equal(response.status,307);

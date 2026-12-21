@@ -6,7 +6,7 @@ const explorer="/instrument-tests";
 // plays whatever was last published. A page that gets its own Worker leaves this set.
 const served=new Set(["violin","oboe","cello"]);
 // These have a Worker of their own. Only their old Explorer page is redirected here.
-const elsewhere=new Set(["flute","organ","harpsichord","tin-whistle"]);
+const elsewhere=new Set(["flute","organ","harpsichord","tin-whistle","classical-guitar"]);
 // The playable page beside a recital, when this Worker serves both.
 const live={oboe:"oboe-live"};
 
