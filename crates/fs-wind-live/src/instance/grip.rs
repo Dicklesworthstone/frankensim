@@ -328,8 +328,16 @@ impl Player {
         };
         if low == 0 {
             self.little = [if open(10) { 10 } else { 0 }, if open(7) { 7 } else { 0 }];
-        } else if !self.little.contains(&low) {
-            let left = if self.reach.contains(&low) {
+        } else {
+            // An open side vent can sound above a covered outlet. Keep
+            // the vent down with the other hand, including when either
+            // finger was there first. Release only the unneeded load.
+            let other = if low != 4 && open(4) { 4 } else { 0 };
+            let left = if self.little.contains(&low) {
+                self.little[0] == low
+            } else if other != 0 && self.little.contains(&other) {
+                self.little[1] == other
+            } else if self.reach.contains(&low) {
                 self.reach[0] == low
             } else {
                 match self.little {
@@ -338,7 +346,7 @@ impl Player {
                     _ => false,
                 }
             };
-            self.little = if left { [low, 0] } else { [0, low] };
+            self.little = if left { [low, other] } else { [other, low] };
         }
         [wanted[7], wanted[8]] = self.little;
         // With no score to read ahead, recover the resting grip after

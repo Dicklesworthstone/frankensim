@@ -918,26 +918,29 @@ test("G3 · a free finger prepares each low lever before the other hand lets go"
   assert.ok(api.wind_player(.75));
   for(const [l,r] of [[1,1],[7,4],[4,10],[0,3],[1,0]])assert.equal(api.wind_reach(l,r),0);
   const events=liveScore(api.wind_release_frames(),api.wind_fingering);
-  let poised=[2,1],ready=[0,0],held=0,changes=0;
+  let poised=[2,1],ready=[0,0],held=[],changes=0;
   for(const [i,e] of events.entries()){
     if(events[i+1]?.at===e.at)continue;
     const mask=(api.wind_fingering(e.index)|(e.open??0))&~e.close;
-    const next=[1,2,3,4,7,10].find(k=>(mask^5)&(1<<(k-1)))??0;
-    const priorSide=poised.indexOf(held);
+    const next=[1,2,3,4,7,10].filter(k=>(mask^5)&(1<<(k-1)));
+    if(next[0]<3 && next.includes(3))next.splice(next.indexOf(3),1);
+    const prior=poised;
     if(e.reach){
       const targets=[e.reach&15,e.reach>>4];
       assert.ok(api.wind_reach(...targets));
       for(let side=0;side<2;side++)if(poised[side]!==targets[side]){
-        assert.notEqual(targets[side],next,"no instantaneous landing");
+        assert.ok(!next.includes(targets[side]),"no instantaneous landing");
         assert.ok(ready[side]<=e.at,"no redirection mid-flight");
         ready[side]=e.at+66*48;
         changes++;
       }
       poised=targets;
     }
-    if(next){
-      assert.ok(poised.includes(next) && ready[poised.indexOf(next)]<=e.at);
-      if(held && held!==next)assert.notEqual(poised.indexOf(next),priorSide,"alternate hands");
+    for(const key of next){
+      const side=poised.indexOf(key);
+      assert.ok(side>=0 && ready[side]<=e.at);
+      if(held.includes(key))assert.equal(side,prior.indexOf(key),"keep a loaded finger in place");
+      else assert.ok(!held.includes(prior[side]),"alternate hands");
     }
     held=next;
   }
@@ -951,6 +954,7 @@ test("G3 · live score crosses a block boundary, lands, yields and hands back to
   // Begin at a control knot just before the first entrance.
   const start=rate*2;
   const phrase=events.filter(e=>e.at>=start).map(e=>({...e,at:e.at-start}));
+  phrase.findLast(e=>e.at===0).reach=events.findLast(e=>e.at<=start && e.reach).reach;
   const voice=instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support,
     events:phrase,total:frames-start});
   const chunk=new Float32Array(128+probes),hand=chunk.subarray(128+width);
@@ -966,6 +970,17 @@ test("G3 · live score crosses a block boundary, lands, yields and hands back to
   }
   assert.ok(peak>hand[13] && hand[13]>0 && motion>1e-6);
   assert.ok(chunk.subarray(0,128).some(x=>Math.abs(x)>.001));
+  // G2 · two little fingers hold one quiet C sharp. Keep the side
+  // vent open while the opposite hand seats F/C. Test the heard pitch.
+  const tone=new Float32Array(64*128);
+  for(let i=0;i<64;i++){
+    voice.render(chunk,128);
+    assert.ok(hand[85]>.1 && hand[97]>.1);
+    assert.equal(chunk[128+168],0);
+    assert.equal(chunk[128+169],1);
+    tone.set(chunk.subarray(0,128),128*i);
+  }
+  assert.ok(Math.abs(strongest(tone)-554)<6);
   voice.play({note:2,breath:2400});
   for(let i=0;i<40;i++)voice.render(chunk,128);
   assert.equal(chunk.at(-2),-1);

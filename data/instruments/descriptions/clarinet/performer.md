@@ -126,6 +126,16 @@ default grip the intake model draws about 0.41 L there and 0.49 L
 between the two earlier Gs. These volumes come from the simulated
 flow. The score specifies the breathing windows.
 
+In **Keywork**, compare the C♯5 at 3.32 s with the same pitch on H.
+The live soloist uses both little fingers here and again at 8 s. On
+this B♭ clarinet that concert pitch is written E♭5. The right little
+finger opens the E♭ vent (4) and the left closes F/C (3) below it.
+Hold H on its own and the downstream hole stays open. Listen for the
+change in colour. The two grips change the resonances even though the
+first open hole is the same. The soloist firms the lower lip to offset
+the pitch change. These gestures are choices for the simulation.
+Granero's fingerings and lip movements are unknown.
+
 Listen between the two Gs at 17.5 s. The player draws air beside the
 mouthpiece, and the hand readout briefly shows the intake in L/s. The
 five breaths use complete intervals of zero blowing pressure between

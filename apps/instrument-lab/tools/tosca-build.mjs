@@ -17,38 +17,45 @@ const read=(folder,file)=>readFileSync(resolve(folder,file));
 // and 24 ms to travel, just as for a release and slide in the player.
 function prepareHands(events,fingering){
   const holds=[];
+  const bit=id=>1<<(id-1);
+  const lhs=Object.keys(banks.left).map(Number),rhs=Object.keys(banks.right).map(Number);
+  const paddles=[...lhs,...rhs].reduce((all,id)=>all|bit(id),0);
+  const sharp=score.find(n=>n.concert==="C#5").index;
   for(let i=0;i<events.length;i++){
     const e=events[i];
     // The live yoke closes F/C under E/B. The three early closures
     // in the concert descent now need only the two front rings.
     e.close&=~4;
+    // Cover the downstream F/C outlet under the two quiet C sharps.
+    // The E-flat vent remains open under the opposite little finger.
+    if(e.index===sharp && e.at<10580*48)e.close|=4;
     if(e.at===events[i+1]?.at)continue;
     // Resting holes 1 and 3 are open. Pressing 1 or 2 also closes 3
     // mechanically, so choose the driver first.
     const mask=(fingering(e.index)|(e.open??0))&~e.close;
-    const key=[1,2,3,4,7,10].find(k=>(mask^5)&(1<<(k-1)))??0;
-    if(holds.at(-1)?.key!==key)holds.push({key,e});
+    let required=(mask^5)&paddles;
+    if(required&(bit(1)|bit(2)))required&=~bit(3);
+    if(holds.at(-1)?.required!==required)holds.push({required,e});
   }
   const distance=(bank,a,b)=>Math.hypot(...bank[a].map((x,i)=>x-bank[b][i]));
-  const lhs=Object.keys(banks.left).map(Number),rhs=Object.keys(banks.right).map(Number);
   let paths=[{left:2,right:1,cost:0}];
-  for(const [i,{key,e}] of holds.entries()){
+  for(const [i,{required,e}] of holds.entries()){
     const enoughTime=(holds[i+1]?.e.at??frames)-e.at>=66*48;
     const next=[];
     for(const left of lhs){
       for(const right of rhs){
-        if(left===right || (key && key!==left && key!==right))continue;
+        if(left===right || (required & ~(bit(left)|bit(right))))continue;
         let best;
         for(const prev of paths){
-          if(left!==prev.left && (!enoughTime || left===key))continue;
-          if(right!==prev.right && (!enoughTime || right===key))continue;
+          if(left!==prev.left && (!enoughTime || (required&bit(left))))continue;
+          if(right!==prev.right && (!enoughTime || (required&bit(right))))continue;
           const cost=prev.cost+distance(banks.left,prev.left,left)+distance(banks.right,prev.right,right);
           if(!best || cost<best.cost)best={left,right,cost,prev,e};
         }
         if(best)next.push(best);
       }
     }
-    if(!next.length)throw Error("Neither little finger can reach key "+key+" at "+e.at);
+    if(!next.length)throw Error("No route for low-key mask "+required+" at "+e.at);
     paths=next;
   }
   let route=paths.reduce((a,b)=>a.cost<=b.cost?a:b);
@@ -58,12 +65,13 @@ function prepareHands(events,fingering){
   }
 }
 
+
 // An alternate reading for the live player, rehearsed by ear against
 // Kevin Granero's phrasing. Each line replaces a span of concert knots
 // (first and last ms) with the player's chosen [ms, Pa] gestures.
 const liveBreath=[
   // Soften the first leap, then keep blowing through the turn.
-  [2210,3270,[2210,0],[2510,1630],[2820,1730],[3100,1840],[3270,1660]],
+  [2210,3270,[2210,0],[2470,1560],[2820,1730],[3100,1840],[3270,1660]],
   [3380,4230,[3340,1970],[3550,1810],[3800,2030],[4110,2330],[4230,1950]],
   // Let both Ds recede without starving the intervening E.
   [4300,5420,[4300,1840],[4440,1720],[4660,1600],[4950,1560],[5280,1530],[5420,1590]],
@@ -133,10 +141,23 @@ export function liveScore(release,fingering=new WebAssembly.Instance(
   const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
   // Breathe beside the beak only in complete, unpressurised intervals
   // between phrases. A tongue stroke alone is not an opportunity for air.
+  // The resonance fingering lowers the pitch. Firm the lower lip
+  // through each C sharp, then yield as the hand opens into D.
+  // Rehearsed offsets in micrometres, carried between 25 ms knots.
+  const adjust=(p,ms)=>{
+    const window=(a,b)=>Math.max(0,Math.min(1,(ms-a)/80,(b-ms)/80));
+    return (window(3250,4300)+window(7950,10580))*(46+.04*Math.max(0,p-2100))*1e-6;
+  };
   let blowing=false,rest;
   for(const e of events){
     // Use the lower short-tube A posture for the two opening C sharps.
     if(e.tract===1072)e.tract=1056;
+    const t=Math.floor(e.at/1200)*25;
+    e.a-=adjust(e.p,t);
+    e.b-=adjust(e.q,t+25);
+    // Release a light seal 60 ms early. Let the air start the first
+    // F sharp as the pressure crosses the threshold for oscillation.
+    if(e.at<2510*48 && e.tongue)e.tongue=e.at<2450*48 ? .044 : 0;
     if(e.p>0 || e.q>0){
       if(rest)rest.inhale=e.at-rest.at;
       rest=undefined;
