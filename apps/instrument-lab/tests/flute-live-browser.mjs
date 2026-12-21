@@ -97,6 +97,7 @@ try{
   await page.waitForFunction(()=>parseFloat(document.querySelector('#left-loads b').textContent)>0&&
     parseFloat(document.querySelector('#lip-size').textContent)>0);
   assert.equal(await page.locator('.hands b').count(),9);
+  await page.getByRole('button',{name:'Hands',exact:true}).click();
   // The right ring finger operates F sharp. G lifts it even while
   // the keyboard shortcut for F sharp stays held.
   const contact=pressed=>page.waitForFunction(expected=>{
@@ -107,9 +108,12 @@ try{
   await contact(true);
   await page.keyboard.down('f');
   await contact(false);
+  await page.getByRole('button',{name:'Anatomy',exact:true}).click();
   await page.keyboard.up('f');
   await contact(true);
   await page.keyboard.up('r');
+  await page.getByRole('button',{name:'Anatomy',exact:true}).click();
+  assert.equal(await page.textContent('#scene-error'),'');
   await page.evaluate(()=>document.querySelector('#player').open=false);
   for(const view of ['Keys','Jet','Bore','Flute']){
     const n=await page.evaluate(()=>samples.length);
@@ -194,6 +198,27 @@ try{
   await page.locator('#keyboard button').nth(2).tap();
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  // A single touch can leave one note held while the player adjusts
+  // the jet. Cutting off the breath keeps the fingering in place.
+  await page.click('#phrasing summary');
+  await page.click('#hold');
+  await page.locator('#keyboard button').nth(7).tap();
+  await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  assert.equal(await page.textContent('#note'),'A5');
+  for(const id of ['reach','aim','closure','supply']){
+    await page.locator('#'+id).press('Home');
+  }
+  assert.equal(await page.textContent('#reach-value'),'-6.5%');
+  assert.equal(await page.textContent('#aim-value'),'-14%');
+  assert.equal(await page.textContent('#closure-value'),'24 ms');
+  await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  assert.equal(await page.textContent('#note'),'A5');
+  await page.click('#neutral');
+  await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getAttribute('#hold','aria-pressed'),'false');
+  assert.equal(await page.textContent('#note'),'—');
+  await page.click('#phrasing summary');
   // Assistive activations have no keyup. A repeated E must outlast the
   // first 280 ms tap, then return to any note held on the focused key.
   await page.locator('#keyboard button').nth(7).focus();

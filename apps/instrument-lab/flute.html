@@ -91,6 +91,10 @@
         </div>
         <button id="slow" aria-pressed="false">Slow motion</button>
         <button id="air" aria-pressed="true">Airflow</button>
+        <div id="hand-view" role="group" aria-label="Show the player" hidden>
+          <button aria-pressed="false" title="Follow the fingers as they press and release the keys">Hands</button>
+          <button aria-pressed="false" title="Look inside the hand at joints, tendons and soft pads">Anatomy</button>
+        </div>
         <button id="section" hidden>Cut through bore</button>
         <button id="solo" hidden>All openings</button>
         <button id="pin" hidden>Back to mic</button>
@@ -114,7 +118,7 @@
       </div>
       <section class="aside-body">
         <div class="eyebrow" id="scale">Player &amp; sound</div>
-        <div class="stats"><div>Breath <strong id="breath"></strong></div><div>Jet speed <strong id="speed"></strong></div></div>
+        <div class="stats"><div>Breath <strong id="breath"><span id="air-pressure"></span> <small>Pa</small></strong></div><div>Jet speed <strong id="speed"><span id="jet-speed"></span> <small>m/s</small></strong></div></div>
         <div class="trace"><h3>Jet deflection</h3><b id="excursion"></b></div>
         <canvas class="scope" id="jet"></canvas>
         <div class="trace"><select id="probe" aria-label="Probe"><option>Mouth flow</option><option>Jet drive</option><option>Bore pressure</option><option>Vent flow</option></select><b id="flow"></b></div>
@@ -174,7 +178,7 @@
   <p>In Jet split, read left to right for the fraction flowing above the edge, and up for outward acoustic flow. The curve closes on itself when a note settles. A big loop indicates a delay between the two signals. At musical speed it uses the slot at the start of the exposure. Click it to see the same relationship using the moving slot at each instant.</p>
   <p>Play follows the musical clock. The staff shows the score, including both endings. The pitch in the experiment comes from measured mouth flow. Select a note to pause, choose Attack or Mid-note and step through a 24 ms capture. Slow motion advances the picture in silence. Each step is one audio sample. In Jet, the four steps within that sample reveal a crossing of the edge. Hear note plays the passage at its original speed.</p>
   <p>Live traces span 8.33 ms. The first two are point samples at 9.6 kHz, so very high harmonics can alias. The close-ups use 48 kHz and 33 bore stations sampled from a 128-cell solution. Jet shows all thirteen stations at 192 kHz. The other probes retain the enclosing 48 kHz sample. In the recital, fingertip pressure and return springs move the keys. The two-note experiment holds one fingering fixed. The metalwork, leather, hinge angles and room décor illustrate the mechanism.</p>
-  <p>Muscles pull the tendons, joints flex and the skin and soft tissue compress against the keys. The lips need time to reshape the air jet. You can see the estimated forces on the <a href="https://frankensim.org/flute/play/">live keyboard</a>.</p>
+  <p>In Flute or Keys, choose Hands and then Anatomy. Watch the tendon pull and the soft pad compress. Step through an attack to see the finger let go as the spring returns. The hand uses the same forces and travel as the <a href="https://frankensim.org/flute/play/">live keyboard</a>. Each finger has one driven bend. The drawing reconstructs its joints from that reach and an assumed adult grip. The right thumb is a fixed support.</p>
   <h3>What you hear</h3>
   <p>One continuous offline performance for each air column and metal. The same gestures drive humid air at 26.15 °C and dry air at 5 °C. The exterior stays at 20 °C. Four cardioid microphones point at the embouchure from 1.524 m away in a model gallery. The stereo pair sits 16 cm apart at 28° and 34° towards the foot. Choose Direct for the same pair with only the direct paths through air. The other two positions are mono. Use L or R to choose which ear to plot. All tracks share one pressure scale. Radiation maps just the 18 flute openings in free space.</p>
   <p>The estimated Pearl PF-661 bore has 16 vents, including a simplified single G♯ branch. The player starts with measured lip dimensions. The score and Pahud’s timing guide the gestures. The simulation supplies every sound, including the intake through a separate open airway. The noise model adapts speech measurements to the flute edge and the throat. The airway shape, lip motion and room are estimates. Pad impacts are absent.</p>

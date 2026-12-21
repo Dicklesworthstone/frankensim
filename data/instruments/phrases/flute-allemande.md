@@ -84,6 +84,22 @@ semitones respectively. A separate pedalboard or breath box can supply
 controls until it starts sending notes of its own. On disconnect the
 player lets go of that input’s keys and pedals.
 
+On the screen and typing keyboard, **Hold note** keeps one local
+fingering until another press or a release. **Escape** also drops
+the hold. **Shape a note** gives a player without a controller the
+same lip reach and aim ranges. The percentages refer to the current
+lip-to-edge distance and slot height. These adjustments add to the
+controller requests within the same limits. The air control multiplies
+the requested jet speed from zero to one before the pressure solve.
+Release sets the local tongue gesture from 24 to 44 ms.
+
+In the Flute or Keys view, **Hands** and **Anatomy** follow that same
+mechanism. The recital replays the ten lever histories at 1 kHz and
+checks the resulting 21 control channels against the take before
+attaching the trace. The two metals and both air states use the same
+player. The fixed-fingering study has no moving hand. The keyboard
+reads the lever state directly from the running Wasm player.
+
 ## From a material card to the air column
 
 The silver reference uses `silver-pure-smith-fickett-nist1995`. The other
@@ -205,7 +221,16 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   extensor moment arms follow [Pollard & Gilbert, figures 8–9](https://graphics.cs.cmu.edu/nsp/papers/icra02.hands.pdf#page=7).
   Other sizes, masses, posture and the two-link thumb are approximations.
   The left thumb also rocks onto the B♭ lever. The right thumb is a fixed
-  support. The model assumes the player can reach the touchpieces.
+  support. The shared hand view reconstructs the chains between fixed
+  knuckles and the moving contact points using the adult link lengths
+  in `data/anatomy/human/hand.json`. It checks reach and keeps the
+  nails short on both hands. The resistance and tension come from the
+  reduced flexion model. The distribution of bend over the visible
+  joints and the arm positions are illustrative. Compare the grip with
+  [Collins on hand positions](https://collins.co.uk/blogs/collins-schools/how-to-teach-flute-technique-2-hand-positions)
+  and this [playing photograph](https://www.udk-berlin.de/public/1_zentral/Bilder/Fakultaet_3/Julius-Stern-Institut/Querfloete_Finger.jpg).
+  The drawing does not determine fingering or infer a motion capture
+  of the recorded performer.
 - At 4 kHz, `fs-control` muscle activation changes the pull of two elastic
   tendons against passive ligament torque. Compressed pulp has an elastic
   and a relaxing component. Skin adds a cubic restoring force. Contact

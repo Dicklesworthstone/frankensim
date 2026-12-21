@@ -130,6 +130,17 @@ aside{border-left:1px solid var(--line);display:flex;flex-direction:column}
 #angles3d button{font-size:11px;padding:7px 10px}
 .concert :is(#angles3d,#legend:empty){display:none}
 #air[aria-pressed=true]{color:var(--mint);background:#7ae7d318;border-color:#87ffdd52}
+#hand-view{display:flex;gap:2px;padding:3px;border-radius:9px;background:#081520de}
+#hand-view button{color:#d3dfe5;font-size:12px;padding:7px 10px;border-color:transparent;background:none}
+#hand-view button:hover{color:var(--mint);border-color:#87ffdd52}
+#hand-view button[aria-pressed=true]{color:#081520;background:var(--mint)}
+#hand-view[hidden]{display:none}
+#hand-view[aria-busy=true] button[aria-pressed=true]{cursor:progress;background:#c1cdd2}
+#workbench #hand-view{position:absolute;left:10px;bottom:9px}
+@media(max-width:480px),(max-height:480px){
+ #hand-view button{padding:5px 7px;font-size:11px}
+ #workbench #hand-view{left:6px;bottom:5px}
+}
 #feedback{position:absolute;right:18px;bottom:65px;padding:10px 12px;width:169px;background:#06151ded;border:1px solid #b8fff047;text-align:left}
 #feedback:hover{border-color:var(--mint)}
 #feedback span{display:flex;justify-content:space-between;font-size:13px;color:#ecf3f5}

@@ -70,6 +70,24 @@ try{
     }
     console.log(width,'all ten views advanced on one source at',await position());
   }
+  // Loading hands, looking under the skin and hiding them leave
+  // the same running audio source and never open the microscope.
+  if(page.url().startsWith('http')){
+    const hands=page.getByRole('button',{name:'Hands',exact:true});
+    await page.route('**/assets/hands-*.bin',route=>route.abort(),{times:1});
+    await hands.click();
+    await page.waitForFunction(()=>document.querySelector('#scene-error').textContent.includes('retry'));
+    assert.equal(await hands.getAttribute('aria-pressed'),'false');
+    assert.deepEqual(await page.evaluate(()=>calls),['start']);
+  }
+  for(const label of ['Hands','Anatomy','Anatomy']){
+    await page.getByRole('button',{name:label,exact:true}).click();
+    await page.waitForFunction(()=>!document.querySelector('#hand-view').hasAttribute('aria-busy'));
+    await page.waitForFunction(n=>Number(document.querySelector('#stage canvas').dataset.presented)>=n,
+      Number(await page.getAttribute('#stage canvas','data-revision')));
+    assert.equal(await page.textContent('#scene-error'),'');
+    assert.deepEqual(await page.evaluate(()=>calls),['start']);
+  }
   await views.nth(8).click();
   await page.click('#zoom button:first-child');
   assert.deepEqual(await page.evaluate(()=>calls),['start']);

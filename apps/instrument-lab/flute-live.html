@@ -32,6 +32,10 @@
       <div id="stage"><canvas aria-label="Interactive 3D flute. Drag to orbit."></canvas></div>
       <canvas id="overlay" aria-hidden="true"></canvas>
       <div id="renderer"></div><div id="scene-error"></div>
+        <div id="hand-view" role="group" aria-label="Show the player" hidden>
+          <button aria-pressed="false" title="Follow the fingers as they press and release the keys">Hands</button>
+          <button aria-pressed="false" title="Look inside the hand at joints, tendons and soft pads">Anatomy</button>
+        </div>
       <div class="camera-controls">
         <button id="refine" hidden>Refine still</button>
         <button id="home" aria-label="Reset camera" title="Reset camera">↺</button>
@@ -75,6 +79,25 @@
   </div>
   <div class="hint"><span>Try Bach’s opening in High <strong>S G T G J G S</strong></span>
     <span>Hold <kbd>Shift</kbd> to change register. Release to return.</span></div>
+  <details id="phrasing">
+    <summary>Shape a note · air, lips &amp; release</summary>
+    <div class="expression">
+      <label for="supply">Air supply <output id="supply-value">100%</output>
+        <input type="range" min="0" max="100" value="100" id="supply"></label>
+      <label for="reach">Lip reach <output id="reach-value">0%</output>
+        <input type="range" min="-6.5" max="6.5" step=".5" value="0" id="reach"></label>
+      <label for="aim">Jet aim <output id="aim-value">0%</output>
+        <input type="range" min="-14" max="14" value="0" id="aim"></label>
+      <label for="closure">Release <output id="closure-value">44 ms</output>
+        <input type="range" min="24" max="44" value="44" id="closure"></label>
+    </div>
+    <div class="phrasing-actions">
+      <button id="hold" aria-pressed="false">Hold note</button>
+      <button id="neutral">Reset gestures</button>
+    </div>
+    <p>Turn on Hold note and tap a key. Move the lips toward the edge with a shorter reach, then shift the jet by a fraction of the opening height. Listen for the change in tone. Bring Air supply down to zero to stop blowing. Press Escape or turn off Hold note to let go.</p>
+    <p>Hold note and Release apply to the screen and typing keys. Air and lip adjustments also work with MIDI. The player eases the lip movements in after the attack.</p>
+  </details>
   <details id="player">
     <summary>Fingertip forces &amp; embouchure</summary>
     <div class="hands">

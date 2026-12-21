@@ -1,7 +1,8 @@
 import './flute.css';
 import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
-import { stage } from './fluteStage';
+import { handView, stage } from './fluteStage';
+import { hasHands, handTrace } from './fluteTrace';
 import { travelling, wavePoint, playerRoll, soundField } from './flutePlots';
 const button=(id:string)=>el<HTMLButtonElement>(id);
 const buttons=(s:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(s+' button'));
@@ -52,6 +53,27 @@ async function start(){
   let draw:Awaited<ReturnType<typeof stage>>|undefined,view=0,vent=6,automatic=true;
   let station=12;
   let focus=0,airflow=true;
+  let posture:Awaited<ReturnType<typeof handTrace>>|undefined;
+  let loadingHands=false;
+  const handError='Hand motion unavailable. Select a hand view to retry.';
+  const grip=handView(async()=>{
+    if(el('scene-error').textContent===handError)el('scene-error').textContent='';
+    refresh();
+    if(posture||loadingHands||!grip.active)return;
+    const controls=el('hand-view');
+    controls.setAttribute('aria-busy','true');
+    loadingHands=true;
+    try{
+      posture=await handTrace(warm.samples);
+    }catch{
+      if(grip.active)el('scene-error').textContent=handError;
+      grip.clear();
+    }finally{
+      controls.removeAttribute('aria-busy');
+      loadingHands=false;
+    }
+    if(grip.active)refresh(true);
+  });
   let cutJet=true,cutBore=true,relief=true,compareCovers=false;
   let lens:Lens|undefined, zoom=0,step=count/2,phase=3,slow=false,hover=-1,solo=-1;
   const jetMode=()=>view===2&&!!lens;
@@ -226,9 +248,11 @@ async function start(){
     if(plates)el('hint').textContent='Drag to rotate · Choose a vent below';
     for(const id of ['stage','camera','overlay','renderer'])el(id).hidden=!scene3d;
     el('physics').hidden=scene3d;
-    el('feedback').hidden=view!==0||focus!==0;
-    el('angles3d').hidden=view!==0;
-    el('air').hidden=view!==0&&view!==1;
+    grip.show(view<2&&!take.meta.study&&!concert&&hasHands());
+    const showing=grip.active&&!!posture;
+    el('feedback').hidden=view!==0||focus!==0||showing;
+    el('angles3d').hidden=view!==0||showing;
+    el('air').hidden=showing||view!==0&&view!==1;
     el('section').hidden=(view<2||view>4)&&view!==7;
     el('section').textContent=view===7?(compareCovers?'Wall traces':'3D covers'):
       view===4?(relief?'Flat map':'3D pressure'):view===2?(cutJet?'Show lip plate':'Cut through jet'):(cutBore?'Pressure envelope':'Cut through bore');
@@ -245,7 +269,9 @@ async function start(){
       '1 nm is one billionth of a metre',
       '', '',
     ][view]!;
-    el('caption').textContent=[
+    el('caption').textContent=showing?(grip.cut?
+      'The red flexor brightens under tension. The light bands guide it around the joints. Tap a fingertip to follow its load as the key moves.':
+      'Tap a fingertip to read its force. The pad flattens against the key before the spring gives way. Use Slow motion to catch the finger pulling away.'): [
       !airflow?'Orbit the flute or select a close-up. Turn on Airflow to trace the pressure inside and see which openings carry the sound.':
       'The contour traces pressure along the bore. '+(lens?'Mint arrows point out and blue arrows point in.':'Mint stems show flow at the mouth, foot and vents. Both readings are RMS over 8.33 ms. Choose Slow motion for direction.'),
       'These cups pivot with the pad commands. A wide opening need not carry much flow. Select Vent flow and compare the green trace with the height of the selected vent bar. Click another cup to move closer.',
@@ -304,7 +330,8 @@ async function start(){
     el('clock').textContent=clock(s);
     instant.value=String(probeIndex());
     el('ms').textContent=jetMode()?(id/192).toFixed(3)+' ms':(step/48).toFixed(2)+' ms';
-    if(automatic&&view===0&&!concert){
+    const hands=grip.active&&posture?{state:posture(lens?lens.startMs*48+step:f.index*400),cut:grip.cut}:undefined;
+    if(automatic&&view===0&&!concert&&!hands){
       const peak=Math.max(...f.flow.slice(2).map(Math.abs));
       if(peak>1e-6)vent=f.flow.slice(2).findIndex(v=>Math.abs(v)===peak);
     }
@@ -316,8 +343,8 @@ async function start(){
       const ag=take.gold?other:take,au=take.gold?take:other;
       covers={radius:m.holes[vent]![1]!,silver:ag.shell(f.index)[33+vent]!,gold:au.shell(f.index)[33+vent]!};
     }
-    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card,focus,airflow,
-      view===2?cutJet:cutBore,!!source||slow,relief?map:undefined,covers);
+    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card,focus,airflow&&!hands,
+      view===2?cutJet:cutBore,!!source||slow,relief?map:undefined,covers,hands);
     if(concert){
       el('supply').textContent='Bar '+k+'  ·  '+Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s';
       return;
@@ -327,15 +354,15 @@ async function start(){
       button.style.setProperty('--level',(100*f.keys[j]!)+'%');
     });
     el('vent-info').textContent=names[vent]+' · '+Math.round(100*f.keys[vent]!)+'%';
-    el('breath').innerHTML=Math.round(f.pressure)+' <small>Pa</small>';
-    el('speed').innerHTML=f.speed.toFixed(1)+' <small>m/s</small>';
+    el('air-pressure').textContent=String(Math.round(f.pressure));
+    el('jet-speed').textContent=f.speed.toFixed(1);
     el('scale').textContent=jetMode()?'Jet 192 kHz  ·  tick '+(id+1)+' / '+count*4:
       lens?'24 ms  ·  probe '+(step+1)+' / '+count:'Player & sound  ·  8.33 ms';
     const eta=lens?(jetMode()?lens.edge:lens.channels[45]!):f.eta;
     const first=lens?lens.startMs*48:Math.min(id*400,sound.length-400);
     const sample=lens?step:Math.min(399,Math.max(0,Math.floor(48000*s+1e-6)-first));
     const j=lens?step:Math.min(79,Math.floor((first+sample-f.index*400)/5));
-    if(view===0&&focus===0)feedback(f,lens,j);
+    if(view===0&&focus===0&&!hands)feedback(f,lens,j);
     const jetIndex=jetMode()?id:j;
     el('excursion').textContent=signed(1000*eta[jetIndex]!,jetMode()?3:2)+' mm';
     scope('jet',eta,jetIndex,.00135);

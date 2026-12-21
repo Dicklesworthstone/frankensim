@@ -51,6 +51,14 @@ details{font-size:13px;line-height:1.55;color:#abc0ca}
 details p{max-width:78ch}
 summary{color:var(--gold);cursor:pointer}
 details+details{margin-top:12px}
+.expression{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 24px;margin:14px 0}
+.expression label{display:grid;grid-template-columns:auto 1fr;align-items:center;color:#d3dfe5}
+.expression output{color:var(--mint);text-align:right;font:12px ui-monospace,monospace}
+.expression input{grid-column:1/-1;min-width:0;width:100%;height:28px;margin:0;accent-color:var(--mint)}
+.phrasing-actions{display:flex;gap:8px}
+#hold[aria-pressed=true]{color:#081520;background:var(--mint)}
+@media(max-width:740px){.expression{grid-template-columns:1fr 1fr;gap:6px 16px}}
+@media(max-width:380px){.expression{font-size:12px}.expression output{font-size:11px}}
 .hands,.lips{display:grid;grid-template-columns:1fr 1fr;gap:12px 28px;margin:16px 0}
 .hands>div{display:grid;grid-template-columns:repeat(6,1fr);align-items:center;gap:6px;text-align:center;font-size:12px}
 .hands strong{color:var(--gold);text-align:left}

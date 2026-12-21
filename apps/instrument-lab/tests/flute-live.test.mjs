@@ -88,7 +88,12 @@ test('G5. The last live exposure belongs to the final audio block, even between 
     const idle=packet[950]===1;
     assert.equal(packet[949],i%6===0||idle?reference.time:0);
     if(packet[949])assert.deepEqual(packet.subarray(789,949),reference.probes,'probes at block '+i);
-    if(packet[949])assert.deepEqual(packet.subarray(951),new Float32Array(reference.x.memory.buffer,reference.x.buffer(7),9));
+    if(packet[949]){
+      assert.deepEqual(packet.subarray(951,960),new Float32Array(reference.x.memory.buffer,reference.x.buffer(7),9));
+      assert.deepEqual(packet.subarray(960),new Float32Array(reference.x.memory.buffer,reference.x.buffer(8),50));
+      assert.equal(packet[951],Math.fround(packet[967]+packet[1007])); // both thumb levers
+      assert.equal(packet[952],packet[962]);
+    }
     if(idle){
       assert.equal(i%6,5);
       return;

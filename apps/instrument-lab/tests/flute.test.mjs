@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { Raycaster, Vector3 } from 'three';
-import { fluteModel } from '../src/fluteModel.ts';
+import { fluteModel, placement } from '../src/fluteModel.ts';
+import { buttonGrip } from '../src/anatomy/buttonGrip.js';
+import { unpackHands } from '../src/fluteTrace.ts';
 import { lipPlate, plateMode, platePair } from '../src/fluteSection.ts';
 import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
 
@@ -65,6 +67,38 @@ function exportFor(gas){
   }));
   return {binding,data:data.buffer.slice(data.byteOffset,data.byteOffset+data.length),audio:bytes('air.flac'),bytes};
 }
+test('G0/G3. Finger travel agrees with the played cups through the recital and after seeks',{skip:!folder},async()=>{
+  const take=exportFor('warm'),{meta,frame}=loadTrace(take.data,'warm',take.binding);
+  assert.ok(take.binding.hand,'build the recital from the current player');
+  const path=join(folder,'assets','hands-'+take.binding.hand.slice(0,16)+'.bin');
+  const bytes=new Uint8Array(readFileSync(path)).buffer;
+  await verify(bytes,take.binding.hand,path);
+  const pose=await unpackHands(bytes,meta.samples);
+  const model=fluteModel(meta),fit=buttonGrip(placement);
+  const initial=pose(0),rest=fit(model.contacts(initial));
+  let free=0,pressed=0;
+  for(let i=meta.frames-1;i>=0;i--){
+    const f=frame(i/120),state=pose(i*400);
+    for(const [axis,k] of [[0,2],[1,3],[2,5],[3,6],[5,9],[6,10],[7,11],[8,12]]){
+      const stroke=state[5*axis+1],open=f.keys[k];
+      // 1 µm stroke coding, 16-bit cover coding, 3 mm full throw.
+      assert.ok(Math.abs(stroke/.003-(k===12?open:1-open))<.00019);
+    }
+    if(i%120===0){
+      model.update(f,0);
+      const {poses}=fit(model.contacts(state));
+      poses.forEach((p,j)=>{
+        assert.deepEqual(p.joints[0],rest.poses[j].joints[0]);
+        assert.ok(p.error<.001);
+        if(p.indent>0&&p.pressure>0)pressed++;
+        if(!p.pressure&&p.d&&p.indent===0)free++;
+      });
+    }
+  }
+  assert.ok(pressed&&free);
+  assert.deepEqual(pose(0),initial);
+});
+
 test('G0. Jet has one surface at the plate rim, cut wall and converging air traces',{skip:!folder},()=>{
   const {data,binding}=exportFor('warm');
   const {meta,frame}=loadTrace(data,'warm',binding);

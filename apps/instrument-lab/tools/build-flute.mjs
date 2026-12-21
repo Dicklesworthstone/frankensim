@@ -1,6 +1,7 @@
 // Standalone bundle. Keep takes outside the repository and fail closed on drift.
 import { build } from 'vite';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,13 @@ for(const [a,b] of [['warm','cold'],['gold','ice'],['warm','gold'],['cold','ice'
 }
 if(bindings.study.sheet!==bindings.warm.sheet||bindings.sweep.sheet!==bindings.gold.sheet)
   throw Error('Study uses a different instrument');
+const hands=execFileSync('python3',[resolve(root,'tools/flute_live.py'),'--hands',bindings.warm.controls],
+  {maxBuffer:24*1024*1024,timeout:180000});
+const posture=hands.length?createHash('sha256').update(hands).digest('hex'):'';
+if(posture){
+  raw['assets/hands-'+posture.slice(0,16)+'.bin']=hands;
+  for(const id of ['warm','cold','gold','ice'])bindings[id].hand=posture;
+}
 const {output:files}=await build({
   root,configFile:false,base:'./',publicDir:false,logLevel:'warn',
   define:{__FLUTE__:JSON.stringify(bindings)},

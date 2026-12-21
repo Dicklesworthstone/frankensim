@@ -261,12 +261,13 @@ export class Flutist {
 
 // Both transports run exactly the same voice, including its free decay.
 // A packet carries stereo, four room sends and an occasional exposure.
-export const packetSize=951+9; // trailing fingertip forces, left thumb to right little finger
+export const packetSize=951+9+50; // nine fingertip forces, then ten lever states
 export class LiveVoice extends Flutist {
   constructor(module,card){
     super(module,card);
     this.sources=new Float32Array(this.x.memory.buffer,this.x.buffer(5),512);
     this.loads=new Float32Array(this.x.memory.buffer,this.x.buffer(7),9);
+    this.posture=new Float32Array(this.x.memory.buffer,this.x.buffer(8),50);
     this.controls=this.input.subarray(127*21);
     this.resting=true;
     this.remaining=0;
@@ -302,6 +303,7 @@ export class LiveVoice extends Flutist {
       packet.set(this.controls,768);
       packet.set(this.probes,789);
       packet.set(this.loads,951);
+      packet.set(this.posture,960);
       packet[949]=this.time;
     }else packet[949]=0;
     packet[950]=Number(this.resting);

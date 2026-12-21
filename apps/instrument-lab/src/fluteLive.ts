@@ -1,7 +1,7 @@
 import './flute.css';
 import './fluteLive.css';
 import type { Exposure, FluteGeometry } from './fluteTrace';
-import { stage } from './fluteStage';
+import { handView, stage } from './fluteStage';
 import { gallery } from './fluteRoom';
 import { fluteExpression, tongueRelease } from './fluteMidi';
 import { monophonicMidi, type Held } from './live/monophonicMidi';
@@ -11,6 +11,7 @@ import worklet from './fluteAudio.worklet.js?worker&url';
 
 declare const __FLUTE_INSTRUMENT__:{
   packetSize:number;
+  posture:number[];
   device:number[];
   geometry:FluteGeometry;
   positions:{pads:number[];attack:number[];sustain:number[]}[];
@@ -22,6 +23,9 @@ const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById
 const status=el('state'), keyboard=el('keyboard'), bench=el('stage');
 const breath=el<HTMLInputElement>('breath'),vibrato=el<HTMLInputElement>('vibrato');
 const room=el<HTMLButtonElement>('room');
+const hold=el<HTMLButtonElement>('hold');
+const supply=el<HTMLInputElement>('supply'),closure=el<HTMLInputElement>('closure');
+const reach=el<HTMLInputElement>('reach'),aim=el<HTMLInputElement>('aim');
 const set=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',String(on));
 const noteNames=['D','D♯','E','F','F♯','G','G♯','A','A♯','B','C','C♯','D'];
 const codes='AWSDRFTGYHJIK';
@@ -88,8 +92,13 @@ function showPlayer(){
   el('lip-reach').textContent=mm(v[1]!)+' mm';
 }
 player.ontoggle=showPlayer;
+const grip=handView(()=>repaint());
+const initial=new Float32Array(card.posture);
 function repaint(reset=false){
-  draw?.(frame,view,vent,reset,1,undefined,undefined,geo.metal.card,0,true,true,frame.pressure>0);
+  grip.show(view<2);
+  const hands=grip.active?{state:latest?.subarray(192,242)??initial,cut:grip.cut}:undefined;
+  draw?.(frame,view,vent,reset,1,undefined,undefined,geo.metal.card,0,!hands,true,frame.pressure>0,
+    undefined,undefined,hands);
 }
 function exposure(){
   painting=false;
@@ -113,7 +122,7 @@ views.forEach((button,i)=>button.onclick=()=>{
 });
 bench.addEventListener('inspect',event=>{
   const index=(event as CustomEvent<number>).detail;
-  if(index>=0&&index<16){vent=index;repaint();}
+  if(index>=0&&index<16){vent=index;if(grip.active&&view===0)views[1]!.click();else repaint();}
 });
 el('home').onclick=()=>repaint(true);
 
@@ -127,19 +136,23 @@ for(const touch of touches)touch.onclick=()=>{
   if(!key)send(); // End a pending legato hold when leaving that mode.
 };
 let expression:ReturnType<typeof fluteExpression>|undefined;
+const trim=(x:number)=>Math.min(1,Math.max(-1,x));
 function send(overlap=false,style=articulation,restrike=false,releaseMs=44){
   expression=active?.read?fluteExpression(active.read()):undefined;
   const level=active?.breath??expression?.level??breath.valueAsNumber;
   const depth=active?.vibrato??expression?.vibrato??vibrato.valueAsNumber/100;
+  const air=(expression?.air??1)*supply.valueAsNumber/100;
+  const bend=trim((expression?.bend??0)-reach.valueAsNumber/6.5);
+  const roll=trim((expression?.roll??0)+aim.valueAsNumber/14);
   // resume() can lose the race with a newly opened controller. Keep
   // only the current fingering, never a queue of taps to play later.
   deferred=!!active&&context?.state!=='running';
   if(ready&&!failed&&!deferred){
     if(pending)Atomics.add(pending,1,1);
     input.postMessage({key,breath:level/100,vibrato:depth,overlap,articulation:style,restrike,
-      bend:expression?.bend,roll:expression?.roll,air:expression?.air,releaseMs});
+      bend,roll,air,releaseMs});
   }
-  el('breath-value').textContent=Math.round(level*(expression?.air??1))+'%';
+  el('breath-value').textContent=Math.round(level*air)+'%';
   el('vibrato-value').textContent=Math.round(depth*100)+'%';
 }
 function display(action:'change'|'press'|'stop'='change',release?:number){
@@ -154,7 +167,8 @@ function display(action:'change'|'press'|'stop'='change',release?:number){
     const overlap=!!key&&!!next;
     const restrike=action==='press'&&next===key;
     key=next;
-    send(overlap,action==='stop'?'auto':articulation,restrike,tongueRelease(release));
+    send(overlap,action==='stop'?'auto':articulation,restrike,
+      previous?.read?tongueRelease(release):closure.valueAsNumber);
     el('midi-playing').textContent=active?.device?'Playing · '+active.device:'';
     el('note').textContent=index===-1?'—':note(index);
     document.body.classList.toggle('sounding',!!next);
@@ -257,18 +271,25 @@ function press(id:string,index:number,finger:Finger={note:index}){
   // Send one command on a repeated pitch. A separate release would
   // let the buffered worker play ahead before seeing the second tap.
   const slide=held.get(id)===finger;
+  held.delete('hold');
   held.delete(id);
   held.set(id,finger);
   display(slide?'change':'press');
 }
-function release(id:string){
+function release(id:string,sustain=true){
+  const finger=held.get(id);
   if(!held.delete(id))return;
+  // A local latch is one held finger. MIDI pedals have their own
+  // channel and device lifetimes. A cancellation never starts a hold.
+  if(sustain&&finger&&!held.size&&ready&&!deferred&&hold.getAttribute('aria-pressed')==='true')
+    held.set('hold',finger);
   display();
 }
 function releaseAll(){
   silenceMidi(false);
   lastLift='';
   held.clear();
+  set(hold,false);
   shift=false;
   display('stop');
 }
@@ -276,6 +297,26 @@ room.onclick=()=>{
   const on=room.getAttribute('aria-pressed')!=='true';
   set(room,on);
   if(wet&&context)wet.gain.setTargetAtTime(Number(on),context.currentTime,.015);
+};
+hold.onclick=()=>{
+  const on=hold.getAttribute('aria-pressed')!=='true';
+  set(hold,on);
+  if(!on)release('hold',false);
+};
+const adjustments=[supply,reach,aim,closure];
+function showGesture(slider:HTMLInputElement){
+  el(slider.id+'-value').textContent=slider.value+(slider===closure?' ms':'%');
+}
+for(const slider of adjustments)slider.oninput=()=>{
+  showGesture(slider);
+  if(slider!==closure&&active)send();
+};
+el('neutral').onclick=()=>{
+  for(const slider of adjustments){
+    slider.value=slider.defaultValue;
+    showGesture(slider);
+  }
+  send();
 };
 for(const slider of [breath,vibrato]){
   slider.oninput=()=>{
@@ -406,7 +447,8 @@ keyboard.onpointermove=e=>{
   }
   if(changed&&active===finger)send();
 };
-keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>release('p'+e.pointerId);
+keyboard.onpointerup=e=>release('p'+e.pointerId);
+keyboard.onpointercancel=keyboard.onlostpointercapture=e=>release('p'+e.pointerId,false);
 keyboard.oncontextmenu=e=>e.preventDefault();
 // The two Enter keys activate the same button but have independent keyups.
 const activationCodes=['Space','Enter','NumpadEnter'];

@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { fluteModel } from './fluteModel';
+import { fluteModel, type Hands } from './fluteModel';
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
@@ -62,6 +62,28 @@ type Module={
 };
 export type Shot={phase:number;from:number;to:number};
 const [rendererFactory]=Object.values(import.meta.glob<Module>('../../../../franken_threed/tools/ingest/three_renderer.mjs'));
+// The keyboard supplies a current knot. A recital may need to load a
+// trace first. A second click while it loads can cancel the selection.
+export function handView(change:()=>void){
+  const root=document.getElementById('hand-view')!;
+  const buttons=Array.from(root.querySelectorAll('button'));
+  let selected=-1;
+  function select(next:number){
+    selected=next;
+    buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===selected)));
+  }
+  buttons.forEach((button,i)=>button.onclick=()=>{
+    select(selected===i?-1:i);
+    change();
+  });
+  return {
+    clear(){select(-1);},
+    show(available:boolean){root.hidden=!available;},
+    get active(){return !root.hidden&&selected>=0;},
+    get cut(){return selected===1;},
+  };
+}
+
 export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure){
   const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const pending=api?.requestAdapter().catch(()=>null);
@@ -160,6 +182,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   const visible=()=>mode<4||!!field||!!covers;
   let shot:Shot|undefined;
   let closeup=0,showAir=true,section=true,live=false,backlog=0;
+  let hands:Hands|undefined;
   let lastW=0,lastH=0,lastDpr=0;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
@@ -273,15 +296,19 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
     });
   }
   let controls:OrbitControls;
+  // Map physical touchpieces to the corresponding inspected vent.
+  // Several other cups have no separate finger. The right thumb is
+  // a support and both left thumb keys share a pad.
+  const vents=[3,2,5,6,7,-1,9,10,11,12];
+  const project=(x:number,y:number,z:number)=>{
+    const p=model.body.localToWorld(new T.Vector3(x,y,z)).project(camera);
+    return [(1+p.x)*root.clientWidth/2,(1-p.y)*root.clientHeight/2];
+  };
   function annotate(){
     const w=root.clientWidth,h=root.clientHeight;
     if(!w||!h)return;
     camera.updateMatrixWorld();
     rack.updateMatrixWorld();
-    const project=(x:number,y:number,z:number)=>{
-      const p=model.body.localToWorld(new T.Vector3(x,y,z)).project(camera);
-      return [(1+p.x)*w/2,(1-p.y)*h/2];
-    };
     const overlay=document.querySelector<HTMLCanvasElement>('#overlay')!;
     const density=Math.min(3,Math.max(2,window.devicePixelRatio),Math.sqrt(4100000/(w*h)));
     const width=Math.round(w*density),height=Math.round(h*density);
@@ -365,6 +392,17 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       return;
     }
     if(mode<2){
+      if(hands){
+        const i=active===4?0:vents.indexOf(active);
+        if(i>=0&&h>170){
+          const {at,force,advance,stroke}=model.contacts(hands.state)[i]!;
+          const digit=['L thumb','L index','L middle','L ring','L little','','R index','R middle','R ring','R little'][i];
+          const gap=1000*(advance-stroke);
+          const label=force.toFixed(2)+' N'+(w<530?'':'  ·  '+Math.abs(gap).toFixed(2)+' mm '+(gap<0?'clear':'compression'));
+          tag(project(at[0],at[2],-at[1]),digit+'  ·  '+label,true,false,mint);
+        }
+        return;
+      }
       if(shot||!showAir)return;
       // Use the projected normal so the overlays rotate with the tube.
       // The contour is a plot, never a geometric deformation.
@@ -574,6 +612,10 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
         [.565,.163,.215,.83,.38,.06],
       ][closeup-1]! as [number,number,number,number,number,number];
     }
+    if(hands&&mode===0){
+      center=.385;extent=Math.max(.356,.23*Math.min(2.7,camera.aspect));
+      tilt=-.025;spin=.84;yaw=.47;y=.16;
+    }
     if(shot){
       const u=shot.phase;
       if(mode===0){
@@ -716,11 +758,25 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       root.dispatchEvent(new CustomEvent('inspect',{detail:distances.indexOf(Math.min(...distances))}));
       return;
     }
+    if(hands){
+      // The finger can hide the cup from the pick ray. Also accept
+      // a tap near the projected centre of its actual touchpiece.
+      let best=21,key=-1;
+      model.contacts(hands.state).forEach(({at},i)=>{
+        if(vents[i]!<0)return;
+        const [x,y]=project(at[0],at[2],-at[1]);
+        const d=Math.hypot(x!+box.left-e.clientX,y!+box.top-e.clientY);
+        if(d<best){best=d;key=vents[i]!;}
+      });
+      if(key>=0){root.dispatchEvent(new CustomEvent('inspect',{detail:key}));return;}
+    }
     const hit=ray.intersectObjects(model.cups.map(k=>k.pivot),true)[0];
     if(hit)root.dispatchEvent(new CustomEvent('inspect',{detail:model.cups.findIndex(k=>k.pivot===hit.object.parent)}));
   }
-  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card,focus=0,air=true,cut=true,playing=false,map?:Radiation,comparison?:Covers)=>{
+  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card,focus=0,air=true,cut=true,playing=false,map?:Radiation,comparison?:Covers,grip?:Hands)=>{
     endRefinement();
+    const changedHands=!!hands!==!!grip;
+    hands=grip;
     closeup=focus;showAir=air;live=playing;
     section=film?true:cut;
     frame=next;
@@ -752,10 +808,10 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
     refine.hidden=!gpu||live||!visible()||!!shot;
     if(!visible())return;
     if(switched||reset||move||change)size();
-    if(switched||reset||move||change||shot)home();
+    if(switched||reset||move||change||shot||changedHands)home();
     if(zoom!==1){camera.position.sub(controls.target).multiplyScalar(zoom).add(controls.target);controls.update();}
     if(switched)canvas.style.visibility='hidden';
-    if(!covers)model.update(frame,mode,section,showAir&&!shot);
+    if(!covers)model.update(frame,mode,section,showAir&&!shot,hands);
     canvas.dataset.revision=String(++revision);
     canvas.dataset.section=String(section&&(mode===2||mode===3));
     canvas.dataset.frame=String(frame.index);

@@ -1,7 +1,7 @@
 type Mic = {name:string;audio:string;pcm:string;angle:number;angles:number[]};
 type Page = {name:string;sha:string;count:number};
 export type Binding = {audio:string; data:string; pcm:string; controls:string;mics:Mic[];pages:Page[];
-  card:string;sheet:string;motion:string;parts:number[]};
+  card:string;sheet:string;motion:string;parts:number[];hand?:string};
 export type Gas = 'warm' | 'cold' | 'study';
 export type Edition = Gas | 'gold' | 'ice' | 'sweep';
 export const gasOf=(id:Edition):Gas=>id==='gold'?'warm':id==='ice'?'cold':id==='sweep'?'study':id;
@@ -103,6 +103,35 @@ export async function verify(bytes:ArrayBuffer,expected:string,key:string) {
   const sha=await crypto.subtle.digest('SHA-256',bytes);
   if (Array.from(new Uint8Array(sha),x=>x.toString(16).padStart(2,'0')).join('')!==expected)
     throw Error('Wrong performance file — '+key);
+}
+
+export const hasHands=()=>!!__FLUTE__.warm.hand;
+export async function handTrace(samples:number){
+  const digest=__FLUTE__.warm.hand!;
+  const key='assets/hands-'+digest.slice(0,16)+'.bin';
+  const bytes=await read(key);
+  await verify(bytes,digest,key);
+  return unpackHands(bytes,samples);
+}
+
+// One row per millisecond plus the last endpoint. Use the same two
+// knots and fraction as jet_pipe and the 48 kHz close-up.
+export async function unpackHands(bytes:ArrayBuffer,samples:number){
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const codes=new Int16Array(await new Response(stream).arrayBuffer());
+  if(codes.length!==50*(1+samples/48))throw Error('Incomplete hand motion');
+  for(let i=50;i<codes.length;i++)codes[i]=codes[i]!+codes[i-50]!;
+  const units=[1e-6,1e-6,1e-4,1e-3,1e-6];
+  return (sample:number)=>{
+    const s=Math.max(0,Math.min(sample,samples-1));
+    const base=Math.floor(s/48)*50,a=(s%48)/48;
+    const values=new Float32Array(50);
+    for(let i=0;i<50;i++){
+      const x=codes[base+i]!;
+      values[i]=units[i%5]!*(x+a*(codes[base+50+i]!-x));
+    }
+    return values;
+  };
 }
 
 export const raySamples=84;
