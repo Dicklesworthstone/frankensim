@@ -4,6 +4,7 @@ import type { instrument } from "./instrument";
 import { carpus, closedCrest, forearm, grasp, indexBanks, indexRoll, radii, registerTouch, ringFace, seatRing, seatThumb,
   sideFace, thumbRoll, tissue, type Contact } from "./toscaHand";
 import { airwayAnatomy, reedBack } from "./airwayAnatomy";
+import { perimeter } from "./toscaLive.worklet.js";
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const up=v(0,1,0);
@@ -100,7 +101,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const sides=batch(plate,4);
   // A rigid ellipsoid would hover above the wire on a loaded ring.
   const gold=new T.MeshStandardMaterial({color:pulp,roughness:.57});
-  const cushions=new Map([0,1,2,4,5,6].map(id=>{
+  const cushions=new Map([0,1,2,3,4,5,6].map(id=>{
     const pad=new T.Mesh(new T.SphereGeometry(1,32,24),gold);
     pad.name="Ring cushion "+id;
     pad.layers.set(1);pad.frustumCulled=false;
@@ -150,9 +151,13 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   function hand(row:Float32Array,left:boolean,cut:boolean){
     const contacts:Contact[]=[];
     for(const i of left?[1,2,3,7,0]:[4,5,6,8,-1]){
+      const columns=i>=0 && i<7 && row.length>=perimeter+24*(i+1)
+        ?row.subarray(perimeter+24*i,perimeter+24*(i+1)):undefined;
       if(i===0){
-        contacts.push(thumbRoll(model.centers[17]!,landings.get(24)!,1000*p.holes[17]!.radius,
-          row.subarray(WIDTH),ringFace(model.touches.get(18)!)));
+        const thumb=thumbRoll(model.centers[17]!,landings.get(24)!,1000*p.holes[17]!.radius,
+          row.subarray(WIDTH),ringFace(model.touches.get(18)!));
+        thumb.columns=columns;
+        contacts.push(thumb);
         continue;
       }
       const little=i===7||i===8;
@@ -173,8 +178,10 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       }else{
         axis=normal[id-1]!.clone();
         const gap=1000*row[WIDTH+145+i*10]!;
-        if(id!==11)ring={...ringFace(model.touches.get(id)!),rim:p.holes[id-1]!.radius*1000,gap};
-        point=model.centers[id-1]!.clone().addScaledVector(axis,(ring?closedCrest:0)+gap);
+        const center=model.centers[id-1]!,rim=p.holes[id-1]!.radius*1000;
+        ring=id===11?{center,axis,rim,gap,bare:true}
+          :{...ringFace(model.touches.get(id)!),rim,gap};
+        point=center.clone().addScaledVector(axis,(ring.bare?-.12:closedCrest)+gap);
       }
       // Keep the primary stroke while the side of the index works a
       // second lever. The lateral coordinate is a displacement, not a
@@ -184,7 +191,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       if(flanks)point.x+=flanks.shift;
       const depth=radius-compression;
       const bulge=i<0?0:1000*row[WIDTH+144+i*10]!;
-      contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i,flanks,ring});
+      contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i,flanks,ring,columns});
     }
     const palm=grasp(left,offset,contacts,row.subarray(WIDTH));
     if(!cut){surface.hand(palm);return;}
@@ -291,6 +298,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   // Orbit, zoom, labelling and reed changes can all redraw an identical
   // pose. Retain a copy because a worklet may reuse the probe buffer.
   const saved=new Float32Array(264+24);
+  const clearance=new Float32Array(7*8);
   let lastMode=-1;
   return (row:Float32Array,view:string,mode:number,detail:string)=>{
     group.visible=mode!==0 && (view==="body"||view==="keys"||view==="tip");
@@ -302,7 +310,9 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       airway(row,detail==="chest");
     }
     const current=view==="tip"||section.visible?0:mode;
-    if(current!==lastMode || !saved.every((x,i)=>x===row[i<264?WIDTH+i:KEYS+i-264])){
+    const measured=row.length>=perimeter+3*clearance.length;
+    if(current!==lastMode || !saved.every((x,i)=>x===row[i<264?WIDTH+i:KEYS+i-264]) ||
+      measured && clearance.some((x,i)=>x!==row[perimeter+3*i+2])){
       joints.count=shafts.count=sides.count=0;
       if(current){
         keywork(row);
@@ -311,6 +321,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       surface.update(current===1);
       for(const pad of cushions.values())pad.visible=current===2;
       saved.set(row.subarray(WIDTH,WIDTH+264));saved.set(row.subarray(KEYS,KEYS+24),264);
+      if(measured)for(let i=0;i<clearance.length;i++)clearance[i]=row[perimeter+3*i+2]!;
       lastMode=current;
       for(const m of [joints,shafts,sides]){
         m.visible=m.count>0;

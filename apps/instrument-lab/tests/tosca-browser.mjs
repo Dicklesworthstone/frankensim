@@ -411,6 +411,38 @@ try {
   await live.click("#loadLive");
   await readTime("Live");
   await live.click("#padSection summary");
+  // Brush an already held note. The strongest sample in the trace and
+  // the frozen jaw, tongue and reed must refer to the same audio block.
+  const stroke=async(key,name)=>{
+    await live.keyboard.press(key);
+    assert.equal(await live.getAttribute("#articulation [aria-pressed=true]","data-stroke"),name);
+  };
+  await stroke("5","portato");
+  await live.click("#retouch");
+  await live.waitForFunction(()=>{
+    const load=parseFloat(document.querySelector("#tongueContact").textContent);
+    return load>1 && load<50;
+  });
+  await live.click("#tonguePeak");
+  await live.waitForFunction(()=>{
+    const load=parseFloat(document.querySelector("#tongueContact").textContent);
+    const visible=Number(/Tongue (\d+) mN/.exec(document.querySelector("#airNow").textContent)?.[1]);
+    return Math.abs(load-visible)<=.55;
+  });
+  assert.match(await live.textContent("#strokeClock"),/From touch/);
+  const trace=live.locator("#strokeTrace");
+  await trace.click({position:{x:(await trace.boundingBox()).width*.25,y:27}});
+  await live.waitForFunction(()=>document.querySelector("#strokeClock").textContent.startsWith("From touch · -"));
+  assert.match(await live.textContent("#airNow"),/Tongue 0 mN/);
+  assert.equal(await live.textContent("#fingering"),"A4");
+  await live.click("#strokeReplay");
+  await readTime("Live");
+  await stroke("6","staccato");
+  await live.evaluate(()=>window.control(0xb0,68,127));
+  assert.match(await live.textContent("#midiStatus"),/Legato/);
+  await live.evaluate(()=>window.control(0xb0,68,0));
+  assert.doesNotMatch(await live.textContent("#midiStatus"),/Legato/);
+  await stroke("4","legato");
   await live.evaluate(()=>window.disconnectPort("output"));
   assert.equal(await live.textContent("#fingering"),"A4");
   await live.evaluate(()=>{window.breathe(0);window.control(0xd0,127);window.control(0xe0,0,96);});

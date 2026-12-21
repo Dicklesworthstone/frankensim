@@ -1240,6 +1240,10 @@ async function open(){
       inspect(row);
       // The live transport already selects its sample on animation frames.
       paint();
+    },()=>{
+      manual();hands=true;detail="mouth";select("body");
+      get("strokeReplay").focus({preventScroll:true});
+      get("viewport").scrollIntoView({block:"center"});
     });
     return;
   }

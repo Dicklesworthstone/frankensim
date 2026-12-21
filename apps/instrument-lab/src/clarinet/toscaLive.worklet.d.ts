@@ -1,6 +1,7 @@
 /** Page and audio producer use separate cursors over the same shared bank. */
+export type Articulation = "legato" | "portato" | "staccato";
 export type Gesture =
-  | { note: number; breath: number; touch: boolean; release?: number }
+  | { note: number; breath: number; touch: boolean; release?: number; articulation?: Articulation; velocity?: number }
   | { waver: number }
   | { grip: number }
   | { lipTrim: number }
@@ -13,3 +14,4 @@ export function gestures(memory: ArrayBufferLike): {
 
 export const probes: number;
 export const perimeter: number;
+export const travel: number;

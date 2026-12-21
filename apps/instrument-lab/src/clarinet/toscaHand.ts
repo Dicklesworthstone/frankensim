@@ -142,9 +142,9 @@ function dermis(){
 
 type Flanks={shift:number;minus:number;plus:number};
 type RingFace={center:V;axis:V};
-type FrontRing=RingFace & {rim:number;gap:number};
-type ThumbSeat={ring:V;button:V;out:V;along:V;span:number;rise:number;rim:number;face:RingFace};
-export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks;thumb?:ThumbSeat;ring?:FrontRing};
+type FrontRing=RingFace & {rim:number;gap:number;bare?:boolean};
+type ThumbSeat={ring:V;button:V;out:V;along:V;span:number;rise:number;rim:number;face:RingFace;gap:number};
+export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks;thumb?:ThumbSeat;ring?:FrontRing;columns?:Float32Array};
 export type Chain={bones:V[];width:V;radius:number;touch:Contact};
 export const radii=[8.1,8.45,7.95,6.7,9.6] as const;
 // The two index rolls are projections along the instrument axis.
@@ -195,7 +195,7 @@ export function thumbRoll(hole:V,button:V,rim:number,player:Float32Array,face:Ri
   const normal=shift(out,along,-(rise+b-a)/span).normalize();
   const center=ring.clone().lerp(top,.5).addScaledVector(normal,depth);
   return {center,normal,depth,bulge:500*(player[144]!+player[234]!),id:0,
-    thumb:{ring,button,out,along,span,rise,rim,face}};
+    thumb:{ring,button,out,along,span,rise,rim,face,gap:1000*player[145]!}};
 }
 
 // The hinge lifts one side of the ring above the mean clearance.
@@ -211,23 +211,38 @@ function fitCrest(xyz:Float32Array,k:number,q:V,out:V,move:number,face:RingFace,
   xyz[k+2]=xyz[k+2]!+out.z*move+face.axis.z*correction;
 }
 
+// Local millimetres. The grasp already includes the mean clearance.
+// Unwrap the eight edge samples clockwise from the bellward direction
+// looking into the hole. Interpolate only the departure from the mean,
+// tapering it to zero at the centre where no seat contact was measured.
+function relief(columns:Float32Array|undefined,x:number,y:number,wire:number,gap:number){
+  if(!columns || !x && !y)return 0;
+  const a=Math.atan2(y,x)*4/Math.PI;
+  const i=Math.floor(a),u=a-i;
+  const lo=columns[3*(i&7)+2]!,hi=columns[3*((i+1)&7)+2]!;
+  return (1000*(lo+u*(hi-lo))-gap)*Math.min(1,Math.sqrt(x*x+y*y)/wire);
+}
+
 // Project the palmar surface only. Hold the ring patch flat and round
 // towards the lever. Apply the same boundary to skin and exposed pulp.
 export function seatThumb(xyz:Float32Array,indices:number[],contact:Contact){
   const {ring,out,along,span,rise,rim,button,face}=contact.thumb!;
   const side=cross(out,along),q=v(),wire=rim+wireOffset;
+  const gap=contact.thumb!.gap;
+  const fit=1-T.MathUtils.smoothstep(gap,0,wire);
   for(const k of indices){
     q.fromArray(xyz,k).sub(ring);
     const u=q.dot(along),w=q.dot(side),h=q.dot(out);
     const d=Math.hypot(w,u-clamp(u,0,span));
     if(d>radii[4])continue;
     const blend=T.MathUtils.smoothstep(u,wire,span);
+    const offset=relief(contact.columns,q.x,q.z*out.y-q.y*out.z,wire,gap);
     // A tangent to the 5 by 4.1 mm elliptical button at half height
     // bounds its curved shoulders even when the thumb rolls away.
     q.fromArray(xyz,k).sub(button);
     const rho2=(q.x/5)**2+((q.y*out.z-q.z*out.y)/4.1)**2;
     const key=rise+Math.min(0,.55-2.2*rho2);
-    const target=Math.max(rise*blend,key);
+    const target=Math.max(rise*blend+(1-blend)*fit*offset,key);
     // Fade out through the side walls in the rolling thumb's own frame.
     const palmar=-q.fromArray(xyz,k).sub(contact.center).dot(contact.normal);
     const weight=(1-T.MathUtils.smoothstep(d,wire,radii[4]))*
@@ -238,25 +253,35 @@ export function seatThumb(xyz:Float32Array,indices:number[],contact:Contact){
 }
 // The fingertip approaches along the chimney axis. The ring pivots on
 // a different axis and several rings can be held down by one bridge.
-// Flatten the loaded pad up to the wire, then keep the high edge of
+// Seat the pad sector by sector, then keep the high edge of
 // the moving metal outside it. Both corrections leave the index's
 // independent axial stroke intact.
 export function seatRing(xyz:Float32Array,indices:number[],digit:Chain){
   const {center,depth,normal,ring}=digit.touch;
   if(!ring)return;
-  const q=v(),wire=ring.rim+wireOffset;
+  const q=v(),wire=ring.rim+(ring.bare?0:wireOffset);
   // Fit the solver's contact patch progressively over the last ring
   // radius of approach. A single sector can touch before appreciable
-  // compression of the whole pad. Its mean free gap still sets height.
+  // compression of the whole pad.
   const fit=1-T.MathUtils.smoothstep(ring.gap,0,wire);
   for(const k of indices){
     q.fromArray(xyz,k).sub(center);
     const d=q.dot(normal);
     if(d>=0)continue;
-    const radius=Math.sqrt(Math.max(0,q.lengthSq()-d*d));
+    // Anchor the patch to the hole even as an index rolls sideways.
+    const x=xyz[k]!-ring.center.x,y=q.z*normal.y-q.y*normal.z;
+    const radius=Math.sqrt(x*x+y*y);
+    if(radius>=wire+2*wireRadius)continue;
     const weight=fit*T.MathUtils.smoothstep(-d,0,.55*depth)*
       (1-T.MathUtils.smoothstep(radius,wire,wire+2*wireRadius));
-    fitCrest(xyz,k,q,normal,(-depth-d)*weight,ring,wire);
+    const offset=relief(digit.touch.columns,x,y,wire,ring.gap);
+    const move=(offset-depth-d)*weight;
+    if(ring.bare){
+      // Hole 11 has a recessed ebonite seat and no moving wire.
+      const dz=Math.max(move,-depth-d-ring.gap);
+      xyz[k+1]=xyz[k+1]!+normal.y*dz;
+      xyz[k+2]=xyz[k+2]!+normal.z*dz;
+    }else fitCrest(xyz,k,q,normal,move,ring,wire);
   }
 }
 

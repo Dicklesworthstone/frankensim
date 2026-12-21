@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {gestures,instrument,perimeter,probes} from "../src/clarinet/toscaLive.worklet.js";
+import {gestures,instrument,perimeter,probes,travel as reedTravel} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
@@ -12,7 +12,8 @@ import {decodeMidiExpression} from "../src/live/midiInput.ts";
 
 function midiPlayer(){
   const held=new Map(),changes=[],outside=[];
-  const player=toscaMidi(held,new Map([[69,2],[70,3]]),{
+  const byMidi=new Map([[69,2],[70,3]]);
+  const player=toscaMidi(held,byMidi,{
     ready:()=>true,changed:(...args)=>changes.push(args),outside:(...args)=>outside.push(args)
   });
   const input=name=>{
@@ -20,7 +21,7 @@ function midiPlayer(){
     return Object.assign((...bytes)=>port.accept(decodeMidiExpression(bytes),0),{reset:port.reset});
   };
   const current=()=>Array.from(held.values()).at(-1);
-  return {held,changes,outside,input,current,clear:player.clear,shape:()=>player.shape(current().midi,.75)};
+  return {held,byMidi,changes,outside,input,current,clear:player.clear,shape:()=>player.shape(current(),.75)};
 }
 
 test("G3 · MIDI expression before and during a note shapes the player's air and lip",()=>{
@@ -28,7 +29,8 @@ test("G3 · MIDI expression before and during a note shapes the player's air and
   keys(0xd1,127);keys(0xe1,0,65); // +1/64 of a 48 semitone member range
   keys(0x91,69,1);
   const grip=.75*(.9+.2/127);
-  assert.deepEqual(shape(),{breath:2407,trim:-11.25,waver:0,grip,source:"Keys · Ch 2"});
+  const key={grip,velocity:1/127,legato:false,source:"Keys · Ch 2"};
+  assert.deepEqual(shape(),{breath:2407,trim:-11.25,waver:0,...key});
   keys(0xa1,69,0);keys(0xb1,74,96);
   assert.equal(shape().breath,2107);
   assert.equal(shape().trim,-3.75);
@@ -40,7 +42,7 @@ test("G3 · MIDI expression before and during a note shapes the player's air and
   keys(0xb1,11,63);keys(0xb1,43,0);
   assert.equal(shape().breath,2100+Math.round(900*8064/16383));
   keys(0xb1,121,0);keys(0xb0,121,0);
-  assert.deepEqual(shape(),{breath:2107,trim:0,waver:0,grip,source:"Keys · Ch 2"});
+  assert.deepEqual(shape(),{breath:2107,trim:0,waver:0,...key});
   keys(0x91,69,127);
   assert.ok(changes.at(-1)[0]);assert.equal(shape().breath,3000);
   keys(0x91,90,127);assert.deepEqual(outside,[["Keys",90]]);
@@ -54,20 +56,43 @@ test("G3 · MIDI expression before and during a note shapes the player's air and
 
 test("G3 · a second input supplies air and pedals without stealing the keyboard",()=>{
   const {input,current,shape,changes,held}=midiPlayer(),keys=input("Keys"),box=input("Pedals");
-  held.set("KeyA",{i:0});
+  held.set("KeyA",{note:66});
   box(0xbf,2,127);keys(0x90,69,1);
   assert.equal(shape().breath,3000);
   box(0xbf,67,127);assert.equal(shape().breath,2550);
   box(0xbf,66,127);keys(0x90,70,10);keys(0x90,69,0);keys(0x80,70,99);
-  assert.equal(current().i,2,"only the key down at sostenuto-on was caught");
-  box(0xbf,64,127);box(0xbf,66,0);assert.equal(current().i,2);
-  box.reset();assert.equal(current().i,0);
+  assert.equal(current().note,69,"only the key down at sostenuto-on was caught");
+  box(0xbf,64,127);box(0xbf,66,0);assert.equal(current().note,69);
+  box.reset();assert.equal(current().note,66);
   keys(0x90,69,1);assert.equal(shape().breath,2107);
   keys(0xb0,64,32);keys(0x80,69,127);
-  assert.deepEqual(changes.at(-1),[false,1-64/127]);
+  assert.deepEqual(changes.at(-1),[false,1-64/127,false]);
   keys(0x90,69,1);keys(0xb0,64,64);keys(0x90,69,0);
-  assert.equal(current().i,2);keys(0xb0,121,0);assert.equal(current().i,0);
-  keys(0x90,69,1);keys(0xb0,120,0);assert.equal(current().i,0);
+  assert.equal(current().note,69);keys(0xb0,121,0);assert.equal(current().note,66);
+  keys(0x90,69,1);keys(0xb0,120,0);assert.equal(current().note,66);
+});
+
+test("G3 · legato, air takeover and re-strikes stay with the correct MIDI player",()=>{
+  const {input,shape,current,changes,clear}=midiPlayer(),keys=input("Keys"),box=input("Box");
+  keys(0x91,69,76);
+  current().manual=2275;
+  keys(0xb2,2,10);
+  assert.equal(shape().breath,2275,"another member cannot cancel the slider");
+  box(0xbf,11,127);box(0xbf,68,127);box(0xef,127,127);
+  assert.equal(shape().breath,3000);
+  assert.equal(shape().trim,0,"a pedalboard cannot bend the playing key");
+  assert.ok(shape().legato);
+  assert.equal(changes.at(-1)[2],false);
+  box(0x9f,69,103);
+  assert.equal(changes.at(-1)[2],true,"a new strike on the same pitch");
+  box(0x8f,69,64);
+  assert.equal(changes.at(-1)[2],false,"return to the earlier key");
+  assert.equal(shape().legato,false,"a second keyboard has its own pedal");
+  assert.equal(shape().breath,2639);
+  keys(0xb0,68,127);assert.ok(shape().legato);
+  keys(0xb0,121,0);assert.equal(shape().legato,false);
+  keys(0xb1,64,127);keys(0x81,69,32);clear();
+  keys(0xb1,64,0);assert.equal(current(),undefined);
 });
 
 test("G3 · the live player carries D into E without changing the concert reading",()=>{
@@ -170,10 +195,10 @@ const page=new Float32Array(512+probes);
 
 test("G3 · velocity changes thumb landing even at identical controller breath",()=>{
   function touch(velocity){
-    const {input,shape,current}=midiPlayer(),keys=input("Keys");
+    const {input,shape,byMidi,current}=midiPlayer(),keys=input("Keys");
     keys(0xb0,2,42);keys(0x90,69,velocity);
     const {grip,breath}=shape(),voice=make(),frame=new Float32Array(128+probes);
-    voice.play({grip});voice.play({note:current().i,breath});
+    voice.play({grip});voice.play({note:byMidi.get(current().note),breath});
     for(let i=0;i<10;i++)voice.render(frame,128);
     const contact=frame[128+width+1];
     for(let i=10;i<40;i++)voice.render(frame,128);
@@ -250,9 +275,66 @@ test("G3 · a repeated tongue stroke survives a missed display refresh exactly o
   const stroke=Array.from({length:8},(_,i)=>pose(51+i)),b=stroke.at(-1);
   const tip=width+274,peak=stroke.reduce((p,q)=>q[tip]>p[tip]?q:p);
   assert.ok(a[tip]===0 && b[tip]===0 && peak[tip]>.1);
+  const {rows,onset}=history.tongue;
+  assert.ok(rows[onset-1][tip]<=.001 && rows[onset][tip]>.001);
+  assert.ok(rows.includes(peak));
   assert.equal(history.crossing(a,b),peak);
   assert.equal(history.crossing(b,pose(59)),history.at(1));
   assert.equal(history.crossing(a,pose(90)),history.at(1),"ignore stale contact after a stall");
+  assert.equal(history.tongue.rows,rows,"the last tongue stroke survives a pause");
+  pose(1);
+  assert.equal(history.tongue,undefined,"a new audio clock starts a fresh capture");
+});
+
+test("G3/G5 · articulation changes reed contact on one breath, including a separate staccato stop",()=>{
+  const memory=new SharedArrayBuffer(8192),writer=gestures(memory),reader=gestures(memory);
+  function phrase(articulation,velocity,ending=articulation){
+    const voice=make(),buffered=make(),a=new Float32Array(128+probes),b=a.slice();
+    const move=(note,touch=false,breath=2400)=>{
+      const cue={note,breath,touch,velocity,articulation};
+      voice.play(cue);assert.ok(writer.send(cue));reader.drain(buffered);
+    };
+    function play(count){
+      let peak=0,pressure=Infinity;
+      const audio=new Float32Array(count*128);
+      for(let i=0;i<count;i++){
+        voice.render(a,128);buffered.render(b,128);
+        assert.deepEqual(a,b);
+        peak=Math.max(peak,a[128+width+274]);
+        pressure=Math.min(pressure,a[128]);
+        audio.set(a.subarray(0,128),128*i);
+      }
+      return {peak,pressure,audio};
+    }
+    move(5);play(65);
+    move(6);
+    const joined=play(65);
+    assert.ok(joined.pressure>2000,"no breath between C sharp and D");
+    assert.ok(Math.abs(strongest(joined.audio.subarray(3200))-587)<10);
+    move(6,false,2500);
+    assert.equal(play(15).peak,0,"a pressure change never retongues");
+    move(6,true,2500);
+    const repeat=play(56);
+    assert.ok(repeat.peak>.001 && repeat.pressure>2000);
+    if(ending!==articulation){
+      articulation=ending;
+      move(6,false,2500);
+      assert.equal(play(20).peak,0,"changing the ending cannot add another onset");
+    }
+    move(-1);
+    const stop=play(36);
+    assert.ok(stop.pressure<1);
+    return {attack:joined.peak,repeat:repeat.peak,stop:stop.peak};
+  }
+  const slur=phrase("legato",.5),soft=phrase("portato",.15),firm=phrase("portato",.85);
+  const short=phrase("staccato",.5);
+  assert.equal(slur.attack,0);
+  assert.ok(soft.attack>.001 && soft.attack<firm.attack && firm.attack<short.attack);
+  assert.ok(soft.repeat<firm.repeat && firm.repeat<short.repeat);
+  assert.equal(slur.stop,0);assert.equal(soft.stop,0);assert.equal(firm.stop,0);
+  assert.ok(short.stop>.05,"the tongue returns to damp the release");
+  assert.equal(phrase("staccato",.5,"legato").stop,0);
+  assert.ok(phrase("legato",.5,"staccato").stop>.05);
 });
 
 async function scene(t){
@@ -313,6 +395,44 @@ test("G3 · fingertips clear the moving front rings and reach the wire under loa
   assert.ok(raised && shared,"finger can lift with the ring or leave it held down by the bridge");
 });
 
+test("G3 · partial seals keep the open sectors on the bell side in skin and exposed pulp",async t=>{
+  const {server,p}=await scene(t);
+  const {instrument:body}=await server.ssrLoadModule("/src/clarinet/instrument.ts");
+  const {performer}=await server.ssrLoadModule("/src/clarinet/toscaGrip.ts");
+  const model=body(p),draw=performer(model,p),q=new Vector3();
+  const voice=make(),block=new Float32Array(128+probes),row=block.subarray(128);
+  voice.play({grip:.13});voice.play({note:2,breath:2400});
+  const seen=new Set();
+  for(let i=0;i<30;i++){
+    voice.render(block,128);
+    model.apply(row,"keys",6);
+    // Opposite hands, a bridged ring and the bare left ring-finger hole.
+    for(const [digit,id] of [[1,16],[3,11],[6,5]]){
+      const k=perimeter+digit*24;
+      if(seen.has(id)||row[k+2]<.00017||row[k+14]>1e-14)continue;
+      const center=model.centers[id-1],n=center.clone().setX(0).normalize();
+      const rim=p.holes[id-1].radius*1000+(id===11?0:1.35);
+      for(const mode of [1,2]){
+        draw(row,"keys",mode,"full");
+        const pos=model.group.getObjectByName(mode===1?"Hand skin":"Ring cushion "+digit).geometry.attributes.position;
+        let open=Infinity,shut=Infinity;
+        for(let j=0;j<pos.count;j++){
+          q.fromBufferAttribute(pos,j).sub(center);
+          const z=q.dot(n),r=Math.hypot(q.x,q.z*n.y-q.y*n.z);
+          if(z< -1||Math.abs(r-rim)>1.2)continue;
+          const gap=z-(id===11?-.12:2.54);
+          if(q.x>.6*r)open=Math.min(open,gap);
+          if(q.x<-.6*r)shut=Math.min(shut,gap);
+        }
+        assert.ok(open<.5 && open>shut+.045 && shut>=-.001,
+          `hole ${id}, mode ${mode}, bell / barrel gaps ${open}, ${shut} mm`);
+      }
+      seen.add(id);
+    }
+  }
+  assert.deepEqual(seen,new Set([16,11,5]));
+});
+
 test("G3 · the bite stays seated as the jaw pivots and lip corners open",async t=>{
   const {server,p}=await scene(t);
   const {airwayAnatomy,reedBack}=await server.ssrLoadModule("/src/clarinet/airwayAnatomy.ts");
@@ -369,6 +489,7 @@ for(const fine of [false,true])test("G3 · thumb seats independently on hole 18 
       arm.rotation.x=-angle+turn(point.z+3.9*row[183])-turn(point.z);
       const face=ringFace({arm,point});
       touch=thumbRoll(hole,button,3.9,player,face);
+      touch.columns=row.subarray(perimeter,perimeter+24);
       if(previous)assert.ok(previous.distanceTo(touch.center)<2,"thumb jumped in a single 128-frame block");
       previous=touch.center;
       if(i<16){
@@ -477,6 +598,8 @@ test("G3/G5 · buffered playback retains the actual approach, compression and re
       b.render(block,128,true);
       const pose=batch.slice(1024+j*probes,1024+(j+1)*probes);
       assert.deepEqual(pose,block.subarray(256));
+      assert.ok(pose[reedTravel]<=pose[2] && pose[2]<=pose[reedTravel+1]);
+      if(i===13)assert.ok(pose[reedTravel+1]-pose[reedTravel]>1e-4,"the reed swings between poses");
       const t=(4*i+j+1)*128/rate;
       pose[probes-4]=t;
       history.push(pose);

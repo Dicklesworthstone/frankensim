@@ -356,6 +356,27 @@ h3{color:#f8eddc;font-weight:500}
 #keybed kbd{font:12px Jet,monospace;opacity:.8}
 #ranges{display:flex;gap:5px;align-items:center;margin-bottom:10px}
 #ranges button{min-height:33px;padding:5px 10px;font-size:12px}
+#articulation,#strokeReport{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#articulation{margin-top:12px}
+#articulation button,#strokeReport button{font-size:12px;min-height:34px;padding:5px 10px}
+#articulation kbd{font:11px Jet,monospace;margin-right:5px;color:var(--mint)}
+#articulation button[aria-pressed=true] kbd{color:inherit}
+#strokeHint{font-size:12px;line-height:1.45;color:#d5c8c4}
+#tongueContact{color:var(--honey);font:12px Jet,monospace;white-space:nowrap}
+#strokeReport button:disabled{cursor:default}
+#strokePlot{margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#161419}
+#strokePlot figcaption{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font:12px Jet,monospace}
+#forceScale{color:var(--honey)}
+#gapScale{color:var(--mint)}
+#strokeTrace{display:block;width:100%;height:72px;margin:6px 0 0;cursor:crosshair}
+#strokeAxis{position:relative;height:18px;color:#bdacab;font:11px Jet,monospace}
+#strokeAxis span{position:absolute}
+#strokeAxis span:nth-child(2){left:33.5%;transform:translateX(-50%);color:var(--honey)}
+#strokeAxis span:nth-child(3){left:67%;transform:translateX(-50%)}
+#strokeAxis span:last-child{right:0}
+#traceNote{min-height:2.9em}
+#strokePlot.idle #strokeTrace,#strokePlot.idle #strokeAxis{display:none}
+#strokePlot.idle #traceNote{margin-top:6px}
 #extent{margin-left:auto;color:var(--honey);font:12px Jet,monospace}
 #keybed.piano{grid-template-columns:repeat(8,minmax(0,1fr));gap:3px}
 #keybed.piano button{
@@ -410,7 +431,7 @@ h3{color:#f8eddc;font-weight:500}
 }
 #studio strong{color:var(--honey);font-family:Jet,monospace;white-space:nowrap}
 .breathPanel,.breathPanel>div{display:flex;align-items:center;gap:10px}
-.breathPanel{align-items:stretch;flex-direction:column;justify-content:center}
+.breathPanel{align-items:stretch;flex-direction:column;justify-content:flex-start;min-width:0}
 .breathPanel label{color:inherit}
 #studio label input{min-width:50px;flex:1;accent-color:var(--mint)}
 #studio output{min-width:66px;text-align:right;color:var(--mint);font:12px Jet,monospace}
@@ -431,6 +452,8 @@ h3{color:#f8eddc;font-weight:500}
  #keybed b{font-size:18px}
  #ranges{gap:3px}
  #ranges button{padding:5px 7px}
+ #articulation button{flex:1;padding-inline:5px;min-height:40px}
+ #articulation kbd{display:none}
  #extent{font-size:10px}
  #keybed.piano .sharp b{font-size:12px}
  #keybed.piano button.sharp{left:59%;width:90%}

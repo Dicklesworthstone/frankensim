@@ -23,6 +23,11 @@ type Hooks = {
   supports: (note: number) => boolean
   outside: (name: string, note: number) => void
   changed: (attack: boolean, release?: number, cancel?: string, time?: number, pressed?: boolean) => void
+  // Some wind setups put air and pedals on a separate device with a
+  // fixed transmit channel. Wheel and key pressure stay on the keyboard.
+  omniAccessories?: boolean
+  expressionAsBreath?: boolean
+  breathChanged?: (key: Held) => void
 }
 
 /** One column of air. MIDI, pointers and typing share the same ordered keys.
@@ -40,8 +45,18 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
     include(port)
     // A breath box or pedalboard can accompany another keyboard. As soon
     // as it plays notes, its controls belong to that keyboard alone.
-    for (const other of inputs) if (other !== port && !other.keyboard) include(other)
+    for (const other of inputs) if (other !== port && !other.keyboard) {
+      if (hooks.omniAccessories) group.push(...other.channels)
+      else include(other)
+    }
     return group
+  }
+  function airChanged(channel: Channel) {
+    if (!hooks.breathChanged) return
+    for (const [id, key] of keys) {
+      const note = held.get(id)
+      if (note && controls(key).includes(channel)) hooks.breathChanged(note)
+    }
   }
   function read(key: Strike): Expression {
     const group = controls(key)
@@ -50,13 +65,14 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
     }
     for (const c of group) {
       result.breath ??= c.breath
+      result.soft = Math.max(result.soft, c.soft)
+      if (c.legato) result.legato = true
+      if (hooks.omniAccessories && !key.port.channels.includes(c)) continue
       result.expression *= c.expression
       result.pressure += c === group[0] ? key.pressure ?? c.pressure : c.pressure
       result.bend += c.bend
       result.timbre += (127 * c.timbre - 64) / 64
       result.modulation = Math.max(result.modulation, c.modulation)
-      result.soft = Math.max(result.soft, c.soft)
-      if (c.legato) result.legato = true
     }
     return result
   }
@@ -78,7 +94,7 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
     }
     if (cancel || before !== current() || held.get(current() ?? '')?.read) hooks.changed(attack, release, cancel, time, pressed)
   }
-  return (id: string, name: string) => {
+  function attach(id: string, name: string) {
     const prefix = 'm/' + encodeURIComponent(id) + '/'
     const channels = Array.from({length: 16}, rest)
     let attack = false, poly = false
@@ -95,8 +111,11 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
       } else if (g.kind === 'release') {
         const key = keys.get(token)
         if (key) key.lifted = g.velocity
-      } else if (g.kind === 'control') c[g.control] = g.value
-      else if (g.kind === 'pedal') {
+      } else if (g.kind === 'control') {
+        const control = hooks.expressionAsBreath && g.control === 'expression' ? 'breath' : g.control
+        c[control] = g.value
+        if (control === 'breath') airChanged(c)
+      } else if (g.kind === 'pedal') {
         if (g.pedal === 'sostenuto' && c.sostenuto !== g.value) {
           for (const key of keys.values()) {
             if (!g.value) key.caught.delete(c)
@@ -134,6 +153,7 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
               if (k.port === port && k.channel === ch) k.pressure = undefined
             }
             Object.assign(c,rest())
+            airChanged(c)
           }
         }
         attack = false
@@ -152,4 +172,13 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
       }
     }
   }
+  // End a performance without losing pre-negotiated MPE zones, bend
+  // ranges or the current controller settings. The host silences once.
+  return Object.assign(attach, { clear() {
+    keys.clear()
+    held.clear()
+    for (const port of inputs) for (const channel of port.channels.keys()) {
+      port.gestures.accept({kind:'cc', channel, controller:123, value:0})
+    }
+  } })
 }

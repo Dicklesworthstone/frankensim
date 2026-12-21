@@ -8,23 +8,27 @@ const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4, ext
 // eight material columns (deep layer, skin, seat clearance) in metres.
 export const perimeter=width+12*(12+10)+3+8;
 const handWidth=perimeter-width+12*8*3;
-export const probes=width+handWidth+4; // audio clock, intake, score frame and run
+export const travel=width+handWidth; // minimum and maximum gap in this quantum
+export const probes=travel+2+4; // audio clock, intake, score frame and run
 // Keep every 128-frame pose, even in buffered mode. Never present the
 // last pose of a 512-frame page while playing its first quantum.
 const words=2*frames+4*probes, capacity=bank+extra;
 // One writer (keyboard), one reader (producer). Keep a complete ordered
 // gesture, including the note-off, even while the worker is filling audio.
-const depth=128, header=16+depth*4*8;
+const strokes=["legato","portato","staccato"];
+const depth=128, stride=6, header=16+depth*stride*8;
 export function gestures(memory){
-  const state=new Int32Array(memory,0,4),slots=new Float64Array(memory,16,4*depth);
+  const state=new Int32Array(memory,0,4),slots=new Float64Array(memory,16,stride*depth);
   let next=0;
   return {
     send(g){
       if(Atomics.load(state,2)===depth)return false;
-      const i=next*4;
+      const i=next*stride;
       if("note" in g){
         // A release has no attack flag. Use that word for its velocity.
         slots[i]=0;slots[i+1]=g.note;slots[i+2]=g.breath;slots[i+3]=g.note<0?(g.release??-1):+g.touch;
+        slots[i+4]=strokes.indexOf(g.articulation);
+        slots[i+5]=g.velocity??.5;
       }else{
         slots[i]="grip" in g?1:"lipTrim" in g?2:"perform" in g?3:4;
         slots[i+1]=g.grip??g.lipTrim??g.perform??+g.waver;
@@ -35,9 +39,10 @@ export function gestures(memory){
     },
     drain(engine){
       for(let count=Atomics.load(state,2);count>0;count--){
-        const i=next*4,value=slots[i+1];
+        const i=next*stride,value=slots[i+1];
         switch(slots[i]){
           case 0:engine.play({note:value,breath:slots[i+2],touch:value>=0 && !!slots[i+3],
+            articulation:strokes[slots[i+4]],velocity:slots[i+5],
             release:value<0 && slots[i+3]>=0?slots[i+3]:undefined});break;
           case 1:engine.play({grip:value});break;
           case 2:engine.play({lipTrim:value});break;
@@ -100,11 +105,19 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     lower:concert.endsWith("3") || /^(C|D|E|F|G)#?4$/.test(concert)
   }));
   let key=keys[0],blowing=false,tract=1024,prepare=false;
-  let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tongue=0,tail=0,age=0,releasing=false;
+  let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tail=0,age=0,releasing=false;
+  let articulation="legato",remaining=0,duration=0,peak=0,unload=0,seal=false;
+  // Player cues, in audio quanta and newtons. The muscle moves through
+  // a free gap before loading the reed. Neither the time of first contact
+  // nor the acoustic length of a note is prescribed here.
+  function stroke(quanta,force,hold=false){
+    remaining=duration=quanta*block;
+    peak=force;seal=hold;
+  }
   let vibrato=0,depth=0,phase=0,bias=0,releaseBlocks=26;
   const minimum=api.wind_minimum_rest();
   let cursor=-1,event=0,run=0,lastPads=relaxed;
-  function play({note,breath,touch,waver,grip,lipTrim,perform,release}){
+  function play({note,breath,touch,waver,grip,lipTrim,perform,release,articulation:style,velocity}){
     if(lipTrim!==undefined){
       if(Number.isFinite(lipTrim))bias=Math.min(30,Math.max(-30,lipTrim))*1e-6;
       return;
@@ -117,7 +130,8 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     if(perform && events.length && total){
       api.wind_inhale(0);
       cursor=event=0;run=perform;blowing=true;releasing=false;
-      prepare=false;tongue=ramp=tail=age=depth=0;
+      prepare=false;remaining=unload=ramp=tail=age=depth=0;
+      articulation="legato";
       return;
     }
     if(cursor>=0){
@@ -132,6 +146,8 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       if(next.concert==="A#5")breath=Math.min(breath,2350);
       // A slider or breath-controller message is not a new fingering.
       // In particular, preserve the voicing set up by a register leap.
+      // A stroke switch on a held key governs its eventual release.
+      articulation=style??"legato";
       const shaping=next===key && blowing && !releasing && !touch;
       if(shaping && breath===target)return;
       const i=support.findIndex(level=>level>=breath),lip=next.lip;
@@ -168,10 +184,16 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       // travel across the register break. Rearticulation in place has
       // no hand preparation. One quantum is 2.67 ms.
       const change=next!==key;
-      if(!blowing||releasing||touch||crossing||transfer){
-        // Allow about 69 ms for unloading, 24 ms lateral travel and
-        // seating. The pressure ramp overlaps the final flexion.
-        tongue=crossing?16:transfer?26:blowing&&!change?6:12;
+      if(!blowing||releasing||touch||crossing||transfer||articulation!=="legato"){
+        const strength=Number.isFinite(velocity)?Math.min(1,Math.max(0,velocity)):.5;
+        // Seal the reed while seating a new hand or unloading a paddle.
+        // Otherwise keep the air moving underneath the tongue.
+        const seat=crossing?16:transfer?26:!blowing||releasing&&change?12:0;
+        unload=Math.max(0,seat-6);
+        if(seat)stroke(seat,.2,true);
+        else if(articulation==="staccato")stroke(12,.065+.095*strength);
+        else if(articulation==="portato")stroke(9,.008+.016*strength);
+        else stroke(7,.12+.08*strength);
         age=0;
       }
       if(next!==key||!blowing||touch)prepare=crossing;
@@ -215,8 +237,12 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
   function manual(){
       // A tap may end before the tongue clears. Let the attack speak,
       // without postponing a new fingering or holding a queue of notes.
-      if(releasing && age>=21 && !tongue){
-        target=0;opening=.0004;ramp=releaseBlocks;tongue=0;
+      if(releasing && age>=21 && !remaining){
+        target=0;opening=.0004;ramp=releaseBlocks;
+        if(articulation==="staccato"){
+          ramp=Math.round(ramp/2);
+          stroke(ramp+4,.14);
+        }
         blowing=releasing=false;tail=176;
       }
       // A sustained breath leans into the note then eases back. Keep
@@ -231,17 +257,30 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       phase=(phase+4.5*block/48000)%1;
       const pulse=depth*Math.sin(2*Math.PI*phase);
       const effort=blowing?(target-Math.max(0,target-2225)*(1-swell))*(1+.035*Math.sin(Math.PI*lean)**2-.027*pulse):0;
-      const p=tongue>6?pressure-pressure/(tongue-6):ramp?pressure+(effort-pressure)/ramp:effort;
+      const p=unload?pressure-pressure/unload:ramp?pressure+(effort-pressure)/ramp:effort;
       const lip=Math.min(.00065,Math.max(.0004,opening+(blowing?bias:0)+18e-6*pulse));
       const gap=ramp?rest+(lip-rest)/ramp:lip;
       // Let the column ring down before lifting off the last fingering.
       const pads=blowing ? key.pads : tail<100 ? relaxed : lastPads;
       lastPads=pads;
-      const ptr=api.wind_span(0,block,pads,tongue ? .2 : 0,0,block,pressure,p,rest,gap);
-      if(!ptr)throw Error("Wind solver refused a gesture");
+      // Sample a smooth tongue gesture every millisecond, as in the
+      // score. Keep the pressure and jaw ramps on their original clock.
+      let ptr=0;
+      for(let start=0;start<block;){
+        const elapsed=duration-remaining;
+        const step=remaining&&!seal?Math.min(48-elapsed%48,block-start):block;
+        // A held seal already has the player's 5 ms release in the solver.
+        const sample=elapsed-elapsed%48;
+        const middle=(sample+Math.min(sample+48,duration))*.5;
+        const force=!remaining?0:seal?peak:peak*Math.sin(Math.PI*middle/duration)**2;
+        ptr=api.wind_span(start,start+step,pads,force,start,block,pressure,p,rest,gap);
+        if(!ptr)throw Error("Wind solver refused a gesture");
+        if(remaining)remaining-=step;
+        start+=step;
+      }
       pressure=p;rest=gap;
-      if(ramp && tongue<=6)ramp--;
-      if(tongue)tongue--;
+      if(unload)unload--;
+      else if(ramp)ramp--;
       age++;
       return ptr;
   }
@@ -268,6 +307,13 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       if(!report && (blowing||tail))continue;
       const offset=base+(history?j/block*probes:0);
       out.set(row.subarray(block+15*width,block+16*width),offset);
+      // A single animation pose undersamples even a low note. Keep the
+      // range of all sixteen measured openings for the contact timeline.
+      let lo=Infinity,hi=-Infinity;
+      for(let k=block+2;k<block+16*width;k+=width){
+        lo=Math.min(lo,row[k]);hi=Math.max(hi,row[k]);
+      }
+      out[offset+travel]=lo;out[offset+travel+1]=hi;
       // Consume each pointer before calling another export. Reapplying
       // the effort only returns the current probes, never resets a hand.
       const hand=api.wind_player(effortSetting);

@@ -15,29 +15,40 @@ const read=(folder,file)=>readFileSync(resolve(folder,file));
 // (first and last ms) with the player's chosen [ms, Pa] gestures.
 const liveBreath=[
   // Soften the first leap, then keep blowing through the turn.
-  [3380,4230,[3380,2130],[3730,2380],[4080,2940],[4230,2310]],
-  [5510,7340,[5510,1790],[5800,2020],[6240,2430],[6380,2140],[6580,2350],[6840,2650],[6910,2430],[7220,2690],[7340,2160]],
+  [2210,3270,[2210,0],[2510,1630],[2820,1730],[3100,1840],[3270,1660]],
+  [3380,4230,[3340,1970],[3550,1810],[3800,2030],[4110,2330],[4230,1950]],
+  // Let both Ds recede without starving the intervening E.
+  [4300,5420,[4300,1840],[4440,1720],[4660,1600],[4950,1560],[5280,1530],[5420,1590]],
+  [5510,7900,[5510,1860],[5800,1970],[6170,2120],[6380,1990],[6580,2210],[6840,2580],[6910,2290],[7180,2460],[7340,2030],[7500,1680],[7900,1540]],
   // Enter the long C sharp gently and let the jaw yield as the air builds.
-  [8070,10290,[8070,2150],[8510,2300],[9380,3190],[9990,3000],[10290,2700]],
+  [8070,10290,[8070,1720],[8510,1950],[9350,2420],[9990,2370],[10290,2070]],
+  [10465,11160,[10465,1570],[10580,1680],[10920,1750],[11160,1990]],
   // Release the low G a little sooner to draw air before repeating it.
   [17500,17600,[17450,0],[17750,0]],
   // Carry D into E, then lean into the ornament at the end of high A.
   [19420,20320,[19420,1930],[19690,1860],[19810,2160],[20130,2400],[20320,2900]],
-  [21960,23250,[21960,2600],[22210,2750],[22630,3040],[23070,3620],[23250,2840]],
+  [20615,21500,[20615,2650],[20990,2290],[21250,2890],[21500,2680]],
+  [21960,23250,[21960,2340],[22210,2510],[22630,3040],[23070,3620],[23250,2840]],
   // Answer the opening with a later accent on each C sharp and the repeated B.
   [31980,32500,[31980,1990],[32190,2150],[32420,2700],[32525,2250]],
+  [32750,35450,[32750,1930],[33020,1660],[33250,1570],[33600,2030],[34020,2320],[34320,2770],[34740,2370],[35100,1930],[35450,1830]],
   [35850,38100,[35850,2150],[36600,2540],[37430,2950],[38100,1730]],
-  [38900,40940,[38900,2110],[39600,2440],[40600,2100],[41100,2670]],
+  [38440,40940,[38440,1790],[38900,1900],[39200,2130],[39760,2520],[40500,2060],[41100,2610]],
   // Grow from D to G. Sustain the tie with a smaller second swell.
   [41450,42430,[41450,2620],[41800,2050],[42310,2620],[42480,2460]],
-  [42800,46120,[42800,3180],[43450,3540],[43900,2690],[44480,2040],[45000,1990],[45760,2790],[45950,2370],[46050,0]],
-  // Lean through the final pickups, then let the reed fall quiet on its own.
-  [56710,57760,[56710,1940],[57340,2220],[57700,2520],[57870,2100]],
+  [42800,46120,[42800,3180],[43450,3540],[43900,2520],[44380,1980],[44780,2110],[45250,2070],[45520,2320],[45840,3180],[45960,2580],[46050,0]],
+  // Give each of the repeated Gs its own syllable on one exhalation.
+  [46560,47560,[46560,2630],[46700,3580],[46950,2960],[47020,2360],[47140,3170],[47300,2630],[47535,2130]],
+  // Withdraw into D and leave space before the draw.
+  [56710,57760,[56710,2150],[57340,2480],[57700,2730],[57870,2510]],
+  [58170,62500,[58170,2240],[58420,1960],[58580,1670],[58950,1870],[59660,2450],[59950,2690],[60400,2520],[61050,2200],[61760,1870],[62500,1550]],
   [62990,62990,[63150,0]],
   // Approach G more quietly to leave room for the rise to A.
-  [64600,65500,[64600,2830],[64950,2360],[65100,2460],[65400,3060],[65560,2600]],
-  [74200,75060,[74200,1840],[74400,1690],[74830,2160],[75060,1900]],
-  [77400,79000,[77400,1830],[78000,1700],[78500,1570],[78900,1440],[79350,0]],
+  [64600,65500,[64600,2830],[64950,2360],[65100,2460],[65400,3060],[65560,2350]],
+  [65950,67560,[65650,2200],[65950,2440],[66320,2890],[66800,3280],[67280,3490],[67560,2890]],
+  // Quiet pickup, then let the reed fall silent as support ebbs.
+  [74200,75060,[74200,1900],[74400,1660],[74710,1710],[74870,1810],[75060,1900]],
+  [75650,79000,[75650,2020],[76350,1940],[76800,1880],[77400,1780],[78000,1660],[78500,1520],[78900,1390],[79350,0]],
 ];
 
 // Carry air through the reprise of B, the quiet E and the final D.
@@ -45,7 +56,8 @@ const liveBreath=[
 // seated reed hard enough to split those long lines in the live player.
 // Use a light tenuto on the opening leap and its return.
 export function liveScore(release){
-  const brushes=[3320,4250,32010,32580,40720,43775,55575,56090,69905];
+  const brushes=[4250,32010,32580,47065,47595];
+  const feather=[40720,55575,56090,69905];
   const portato=[25465,33425,35435,35960];
   // Use a light brush into E, without the heavier accents on the later turn.
   const line=score.map(n=>n.frame===19810*48 || portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
@@ -69,6 +81,8 @@ export function liveScore(release){
   // between phrases. A tongue stroke alone is not an opportunity for air.
   let blowing=false,rest;
   for(const e of events){
+    // Use the lower short-tube A posture for the two opening C sharps.
+    if(e.tract===1072)e.tract=1056;
     if(e.p>0 || e.q>0){
       if(rest)rest.inhale=e.at-rest.at;
       rest=undefined;
@@ -77,8 +91,12 @@ export function liveScore(release){
     if(e.at>lastAir+rate/4)e.index=9; // let the last note decay before lifting
     if(!e.tongue)continue;
     const ms=e.at/48;
-    const end=brushes.find(t=>ms>=t-40 && ms<t);
-    if(end)e.tongue*=end<40000?.65:.38;
+    // Keep the first leap clean as the throat hand moves to the long
+    // tube. The passing touch on G is much lighter than either repeat.
+    if(ms>=3320-27 && ms<3320)e.tongue=e.tongue*.65*2.1;
+    if(ms>=43775-22 && ms<43775)e.tongue=e.tongue*.38*.4;
+    if(brushes.some(t=>ms>=t-40 && ms<t))e.tongue*=.65;
+    if(feather.some(t=>ms>=t-40 && ms<t))e.tongue*=.38;
     // Separate the turn with the tongue, keeping the air moving.
     if(portato.some(t=>ms>=t-17&&ms<t))e.tongue*=3.5;
     if(ms>=63940-33 && ms<63940)e.tongue*=1.4;

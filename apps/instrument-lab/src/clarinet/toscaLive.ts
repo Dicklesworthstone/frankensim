@@ -1,5 +1,5 @@
 import source from "./toscaLive.worklet.js?raw";
-import { gestures, type Gesture } from "./toscaLive.worklet.js";
+import { gestures, travel, type Articulation, type Gesture } from "./toscaLive.worklet.js";
 import extra from "./toscaKeys.json";
 import { MotionCapture } from "./motionCapture";
 import { WIDTH } from "./engine";
@@ -16,7 +16,7 @@ const midiNumber=({concert}:Note)=>12*(Number(concert.at(-1))+1)+pitches.indexOf
 // Live player build of the solo's wind solver. Only gestures
 // cross from the page to the voice. The solver owns the score clock.
 export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {frame:number;end:number})[],settings:Rehearsal,
-    context:()=>AudioContext,probe:(row:Float32Array,playing:boolean)=>void){
+    context:()=>AudioContext,probe:(row:Float32Array,playing:boolean)=>void,showMouth:()=>void){
   // Keep the solo's twelve shortcuts. The additional fingerings use the
   // same 7 breath knots. Lip gaps (µm) and extra open keys (one-based)
   // were fitted by playing scales on this 4C / Forestone setup.
@@ -29,6 +29,14 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const stamp=document.getElementById("strokeClock")!;
   const digit=document.getElementById("digit") as HTMLSelectElement;
   const first=document.getElementById("firstLoad") as HTMLButtonElement;
+  const tongue=document.getElementById("lastTongue") as HTMLButtonElement;
+  const peakButton=document.getElementById("tonguePeak") as HTMLButtonElement;
+  const contact=document.getElementById("tongueContact")!;
+  const plot=document.getElementById("strokePlot")!;
+  const trace=(document.getElementById("strokeTrace") as HTMLCanvasElement).getContext("2d")!;
+  const forceScale=document.getElementById("forceScale")!,gapScale=document.getElementById("gapScale")!;
+  const traceNote=document.getElementById("traceNote")!,invitation=traceNote.textContent;
+  let lastStroke:MotionCapture["tongue"],peakIndex=0,plotted=0,marker=-1;
   const back=document.getElementById("loadBack") as HTMLButtonElement;
   const next=document.getElementById("loadNext") as HTMLButtonElement;
   const resume=document.getElementById("loadLive") as HTMLButtonElement;
@@ -46,12 +54,12 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     review.setAttribute("aria-pressed","false");
     scrub.hidden=stamp.hidden=true;lastPose=undefined;present();
   }
-  function inspect(rows:readonly Float32Array[],index?:number){
+  function inspect(rows:readonly Float32Array[],index?:number,pin=index!==undefined){
     clip=rows;
     if(clip.length<2){live();return;}
     review.textContent="Back to live";review.setAttribute("aria-pressed","true");
     scrub.hidden=stamp.hidden=false;scrub.max=String(clip.length-1);
-    onset=index??0;pinned=index!==undefined;
+    onset=index??0;pinned=pin;
     scrub.valueAsNumber=onset;
     resume.disabled=false;
     startReplay=performance.now();present();
@@ -69,6 +77,84 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     const load=poses.loading(digit.selectedIndex);
     if(load)inspect(load.rows,load.onset);
   };
+  function replayTongue(atPeak:boolean){
+    if(!lastStroke)return;
+    inspect(lastStroke.rows,lastStroke.onset,atPeak);
+    if(atPeak)scrub.valueAsNumber=peakIndex;
+    showMouth();
+  }
+  tongue.onclick=()=>replayTongue(false);
+  peakButton.onclick=()=>replayTongue(true);
+  // 45 poses before first contact, then 90 through release.
+  const dx=800/135;
+  trace.canvas.onclick=e=>{
+    if(!lastStroke || plotted<2)return;
+    const {rows,onset}=lastStroke;
+    const i=onset-45+Math.floor(e.offsetX*135/trace.canvas.clientWidth);
+    if(i<0 || i>=plotted)return;
+    inspect(rows,onset);
+    scrub.valueAsNumber=i;
+    showMouth();
+  };
+  // Measure contiguous contact in the heard poses only, including light
+  // strokes between screen refreshes. Never display the commanded peak.
+  function reportTongue(time:number){
+    const load=clip.length && clip===lastStroke?.rows?lastStroke:poses.tongue;
+    if(!load && !lastStroke)return;
+    if(!load){
+      lastStroke=undefined;plotted=0;
+      plot.classList.add("idle");
+      tongue.disabled=peakButton.disabled=true;
+      contact.textContent="";traceNote.textContent=invitation;
+      forceScale.textContent="Tongue force";gapScale.textContent="Reed gap";
+      trace.clearRect(0,0,800,144);
+      return;
+    }
+    const {rows,onset}=load;
+    let count=rows.length;
+    while(count>onset && rows[count-1]!.at(-4)!>time)count--;
+    const cursor=clip===rows?scrub.valueAsNumber:-1;
+    if(count<=onset || load===lastStroke && count===plotted && marker===cursor)return;
+    lastStroke=load;plotted=count;marker=cursor;
+    plot.classList.remove("idle");
+    let end=onset;
+    peakIndex=onset;
+    const tip=WIDTH+274;
+    while(end<count && rows[end]![tip]!>.001){
+      if(rows[end]![tip]!>rows[peakIndex]![tip]!)peakIndex=end;
+      end++;
+    }
+    const ms=Math.round((end-onset)*128/48);
+    const value=(rows[peakIndex]![tip]!*1000).toFixed(1)+" mN · ≈"+ms+" ms";
+    if(contact.textContent!==value)contact.textContent=value;
+    tongue.disabled=peakButton.disabled=rows.length<2;
+    // Each mint bar covers all 16 openings measured in a 128-frame
+    // pose. A common zero and the cursor keep both scales in time.
+    let force=0,opening=0;
+    for(let i=0;i<count;i++){
+      force=Math.max(force,rows[i]![tip]!);
+      opening=Math.max(opening,rows[i]![travel+1]!);
+    }
+    const top=force>.1?Math.ceil(force*10)/10:force>.05?.1:force>.02?.05:.02;
+    const span=Math.max(.0004,Math.ceil(opening*5000)/5000);
+    forceScale.textContent="Tongue 0–"+top*1000+" mN";
+    gapScale.textContent="Reed 0–"+Math.round(span*1e6)+" µm";
+    traceNote.textContent="Touch starts at 0 ms. Tap a bar to inspect 2.67 ms of reed travel.";
+    const x=(i:number)=>(i-onset+45.5)*dx;
+    trace.clearRect(0,0,800,144);
+    trace.fillStyle="#ffffff22";
+    for(const y of [5,70,135])trace.fillRect(0,y,800,1);
+    for(const i of [onset,onset+45])trace.fillRect(x(i),0,2,144);
+    trace.fillStyle="#69c7bdab";
+    trace.beginPath();
+    for(let i=0;i<count;i++){
+      const row=rows[i]!,lo=Math.max(0,row[travel]!),hi=Math.max(0,row[travel+1]!);
+      trace.fillRect(x(i)-2,135-130*hi/span,4,Math.max(2,130*(hi-lo)/span));
+      trace.lineTo(x(i),135-130*row[tip]!/top);
+    }
+    trace.strokeStyle="#ffbd6e";trace.lineWidth=3;trace.stroke();
+    if(marker>=0){trace.fillStyle="#fff5dd";trace.fillRect(x(marker)-1,0,2,144);}
+  }
   resume.onclick=live;
   back.onclick=()=>{scrub.stepDown();pinned=true;present();};
   next.onclick=()=>{scrub.stepUp();pinned=true;present();};
@@ -109,7 +195,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       next.disabled=scrub.valueAsNumber===clip.length-1;
       const ms=(pose.at(-4)!-clip[onset]!.at(-4)!)*1000;
       elapsed.textContent=(ms>0?"+":"")+ms.toFixed(1)+" ms";
-      stamp.textContent=(onset?"From load · ":"Replay · ")+elapsed.textContent;
+      stamp.textContent=(clip===lastStroke?.rows?"From touch · ":onset?"From load · ":"Replay · ")+elapsed.textContent;
     }else{
       // Search only the interval since the previous audio timestamp,
       // never the previous display selection. No accumulated delay.
@@ -117,6 +203,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       if(pose!==data)present();
     }
     lastAudio=data;
+    reportTongue(data.at(-4)!);
     if(lastPose!==pose){lastPose=pose;probe(pose,performing||selected>=0||!!clip.length);}
   }
   const breath=document.getElementById("breath") as HTMLInputElement;
@@ -125,6 +212,15 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const gripValue=document.getElementById("gripValue")!;
   const lipValue=document.getElementById("lipValue")!;
   const label=document.getElementById("fingering")!,attack=document.getElementById("retouch")!;
+  const strokeButtons=Array.from(document.querySelectorAll<HTMLButtonElement>("#articulation button"));
+  const strokeHint=document.getElementById("strokeHint")!;
+  let articulation:Articulation="legato";
+  for(const button of strokeButtons)button.onclick=()=>{
+    articulation=button.dataset.stroke as Articulation;
+    for(const b of strokeButtons)b.setAttribute("aria-pressed",String(b===button));
+    strokeHint.textContent=button.title;
+    if(selected>=0 && !performing)update();
+  };
   const room=document.getElementById("room") as HTMLInputElement;
   const held=new Map<string,HeldNote>();
   const midi=document.getElementById("midi") as HTMLButtonElement;
@@ -166,6 +262,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     perform.textContent=on?"Stop solo":"Play Tosca live";
     perform.setAttribute("aria-pressed",String(on));
     breath.disabled=vibrato.disabled=on;
+    for(const button of strokeButtons)button.disabled=on;
     attack.toggleAttribute("disabled",on);
     selected=-1;label.textContent="—";highlight();
   }
@@ -184,9 +281,9 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   });
   let lastTrim=0,lastWave=0,lastGrip=grip.valueAsNumber/100;
   function expression(){
-    const key=Array.from(held.values()).at(-1)?.midi;
+    const key=Array.from(held.values()).at(-1);
     const manual=grip.valueAsNumber/100;
-    const playing=key?controller.shape(key,manual):undefined;
+    const playing=key?.read?controller.shape(key,manual):undefined;
     const effort=playing?.grip??manual;
     if(effort!==lastGrip){
       gripValue.textContent=Math.round(effort*100)+"%";
@@ -201,25 +298,31 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     }
     if(waver!==lastWave){send({waver});lastWave=waver;}
     if(bus){
-      const text=playing?playing.source+" · Vibrato "+Math.round(waver*100)+"%":devices;
+      const text=playing?playing.source+" · Vibrato "+Math.round(waver*100)+"%"+(playing.legato?" · Legato":""):devices;
       if(info.textContent!==text)info.textContent=text;
     }
     return playing;
   }
-  function update(touch=false,release?:number){
+  function update(touch=false,release?:number,pressed=false){
     if(touch && clip.length && !onset)live();
     if(performing){
       if(!held.size)return;
       scoreMode(false);
     }
     const current=Array.from(held.values()).at(-1);
-    selected=current?.i??-1;
+    const next=current?byMidi.get(current.note)!:-1;
+    // A second finger or keyboard striking the sounding pitch tongues
+    // it again. Returning to a held copy of that pitch is continuous.
+    touch ||= pressed && next===selected;
+    selected=next;
     const text=selected<0?"—":name(selected);
     if(label.textContent!==text){label.textContent=text;highlight();}
-    const pressure=Math.min(expression()?.breath??breath.valueAsNumber,notes[selected]?.concert==="A#5"?2350:3000);
+    const playing=expression();
+    const pressure=Math.min(playing?.breath??breath.valueAsNumber,notes[selected]?.concert==="A#5"?2350:3000);
     const value=document.getElementById("breathValue")!,reading=(pressure/1000).toFixed(2)+" kPa";
     if(value.textContent!==reading)value.textContent=reading;
-    if(!failed)send({note:selected,breath:pressure,touch,release});
+    if(!failed)send({note:selected,breath:pressure,touch,release,
+      articulation:playing?.legato?"legato":articulation,velocity:playing?.velocity});
   }
   function release(){
     if(!held.size && !performing)return;
@@ -232,6 +335,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     disconnect();midi.disabled=true;
     send=()=>{};
     perform.disabled=true;
+    for(const button of strokeButtons)button.disabled=true;
     for(const key of keys.values())key.disabled=true;
     if(node)node.port.onmessage=null;
     node?.disconnect();worker.terminate();
@@ -329,10 +433,12 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     }catch{fail();}
   }
   function press(id:string,i:number){
-    if(failed||i<0||held.get(id)?.i===i)return;
+    if(failed||i<0)return;
+    const note=midiNumber(notes[i]!);
+    if(held.get(id)?.note===note)return;
     if(clip.length && !onset)live();
     if(!held.size)void start().catch(fail);
-    held.delete(id);held.set(id,{i});update();
+    held.delete(id);held.set(id,{note});update(false,undefined,true);
   }
   function lift(id:string){
     const active=Array.from(held.keys()).at(-1)===id;
@@ -412,7 +518,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
         key.classList.toggle("sharp",black);
         key.style.gridColumn=String(black?column:++column);
       }
-      guide.textContent="Slide or overlap keys to slur. Use 1–3 for ranges, 0 for Tosca. ↑ ↓ shape breath.";
+      guide.textContent="Slide or overlap keys. Use 1–3 for ranges, 0 for Tosca. ↑ ↓ shape breath.";
     }
     highlight();
   }
@@ -430,6 +536,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       return;
     }
     if(e.key.toUpperCase()==="V"){if(!e.repeat)vibrato.click();return;}
+    if(/^[4-6]$/.test(e.key)){if(!e.repeat)strokeButtons[Number(e.key)-4]?.click();return;}
     if(!performing && selected>=0 && (e.key==="ArrowUp"||e.key==="ArrowDown") &&
         !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement ||
           e.target===document.getElementById("viewport"))){
@@ -450,16 +557,16 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   document.addEventListener("keyup",e=>lift(e.code||e.key.toUpperCase()));
   attack.onclick=()=>{if(selected>=0)update(true);};
   breath.oninput=()=>{
-    for(const {midi:key} of held.values())if(key)key.manual=breath.valueAsNumber;
+    for(const key of held.values())if(key.read)key.manual=breath.valueAsNumber;
     update();
   };
   function disconnect(){
     // Remove all inputs at once so disposing several controllers cannot
     // briefly sound a note from another one on the way out.
     const current=Array.from(held.values()).at(-1);
-    for(const [id,note] of held)if(note.midi)held.delete(id);
+    for(const [id,note] of held)if(note.read)held.delete(id);
     bus?.dispose();bus=undefined;
-    if(current?.midi)update();
+    if(current?.read)update();
     midi.setAttribute("aria-pressed","false");
     arm.hidden=info.hidden=help.hidden=true;
   }

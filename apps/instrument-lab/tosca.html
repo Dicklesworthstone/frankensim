@@ -30,9 +30,15 @@
    <span id="extent"></span>
   </div>
   <div id="keybed" role="group" aria-label="Concert pitches"></div>
+  <div id="articulation" role="group" aria-label="Articulation">
+   <button data-stroke="legato" aria-pressed="true" aria-keyshortcuts="4" title="Overlap keys to slur. Tap Space to tongue a held note."><kbd>4</kbd>Legato</button>
+   <button data-stroke="portato" aria-pressed="false" aria-keyshortcuts="5" title="Brush the reed between notes on one breath."><kbd>5</kbd>Portato</button>
+   <button data-stroke="staccato" aria-pressed="false" aria-keyshortcuts="6" title="Release a key to stop the reed with the tongue."><kbd>6</kbd>Staccato</button>
+   <span id="strokeHint">Overlap keys to slur. Tap Space to tongue a held note.</span>
+  </div>
   <div class="ariaLive"><button id="performScore" disabled aria-pressed="false">Play Tosca live</button>
    <span>82 s · Shape the grip and lip as the solo plays. Play a key to take over.</span></div>
-  <p id="keyGuide">Hold or slide to play. Overlap notes to slur. Try <strong>A H Q W R W Q H</strong> for the opening.</p>
+  <p id="keyGuide">Hold or slide to play. Try <strong>A H Q W R W Q H</strong> for the opening.</p>
   <div id="handStudy">
    <select id="digit" aria-label="Inspect a finger or roll"></select>
    <span id="loadNow"></span>
@@ -65,12 +71,23 @@
   <label>Room <input type="range" min="0" max="100" value="45" id="room"><output id="roomValue">45%</output></label>
   <div><button id="retouch" aria-keyshortcuts="Space">Tongue · Space</button><button id="vibrato" aria-pressed="false" aria-keyshortcuts="V">Vibrato · V</button><button id="midi" hidden aria-pressed="false">MIDI</button><button id="midiArm" hidden>Start MIDI</button></div>
   <span id="reedNow">Reed at rest</span>
+  <div id="strokeReport">
+   <button id="lastTongue" disabled>Replay tongue ×⅛</button>
+   <button id="tonguePeak" title="Freeze the strongest sampled contact" disabled>Peak</button>
+   <span id="tongueContact" title="Last contact above 1 mN, sampled every 2.67 ms. Peak force and approximate duration."></span>
+  </div>
+  <figure id="strokePlot" class="idle">
+   <figcaption><span id="forceScale">Tongue force</span><span id="gapScale">Reed gap</span></figcaption>
+   <canvas width="800" height="144" id="strokeTrace" aria-label="Tongue force and range of reed opening over time"></canvas>
+   <div id="strokeAxis" aria-hidden="true"><span>−120</span><span>0</span><span>+120</span><span>+240 ms</span></div>
+   <div id="traceNote">Play a note. Watch the reed begin to swing as the tongue lifts.</div>
+  </figure>
   <span id="midiStatus" role="status" hidden></span>
   <details id="midiHelp" hidden>
    <summary>MIDI &amp; MPE · Concert D3–B♭5</summary>
-   <p>Play notes 50–82. Overlap to slur. Velocity shapes grip and breath. Pressure adds air and release speed shapes the ending. A breath controller (CC2 or 11) takes over the air supply.</p>
+   <p>Play notes 50–82. Overlap notes in Legato to slur. Velocity shapes grip, breath and tongue. Pressure adds air and release speed shapes the ending. A breath controller (CC2 or 11) takes over the air supply.</p>
    <p>Sliders set the starting values. The numbers show what reaches the player.</p>
-   <p>Use the wheel (CC1) for vibrato. Bend and slide (CC74) move the lower lip. The reed sets the pitch. Sustain holds the last note, sostenuto catches held keys and soft eases the breath. Esc releases all notes.</p>
+   <p>Use the wheel (CC1) for vibrato. Bend and slide (CC74) move the lower lip. The reed sets the pitch. Hold the legato pedal (CC68) to slur across keys. Sustain holds the last note, sostenuto catches held keys and soft eases the breath. Esc releases all notes.</p>
   </details>
  </div>
 </section>

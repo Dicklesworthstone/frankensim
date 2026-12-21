@@ -31,6 +31,15 @@ press 1 for the low range and hold K for D4. The teal marker shows
 the side load. The gold marker tracks the ring when it carries force,
 including the brief interval when both contacts are loaded.
 
+In **Inspect the seal** select a sector and step back from first contact.
+One finger can already feel the rim while air still escapes at the
+opposite edge. The eight clearances come from the same tissue columns
+as the sector forces. The skin and the exposed cushion show departures
+from the mean clearance around the seat, starting in the bellward
+direction. The profile blends into the centre of the pad. The drawing
+also respects the raised edge of a moving metal ring and the recessed
+seat on bare hole 11. See the columns for the actual numerical values.
+
 **Last touch ×⅛** replays the most recent landing or release. Drag to
 inspect the original poses in 2.67 ms steps. **Back to live** rejoins
 the sound. The audio keeps running during inspection. If a large stroke
@@ -54,6 +63,32 @@ scale. Amber shows compression and cyan shows rarefaction. If a complete
 tongue stroke falls between two paints with no large finger movement,
 the display shows the strongest recorded touch for one refresh. The
 replay retains the original samples.
+
+### Playing a phrase
+
+Hold H (concert C♯5), press Q (D5), then release H. Try it three ways.
+
+* **4 Legato** keeps the tongue away from the reed through this join.
+* **5 Portato** brushes it with the tip on one breath.
+* **6 Staccato** makes a firmer separation. Lift Q to stop the reed with
+  a second touch as the breath subsides. Change to 4 while holding Q
+  to release with the air alone.
+
+**Tongue** or Space repeats a note without lifting any finger. The
+player prepares the first attack and large register or paddle transfers
+with a seal while the hand settles. Ordinary touches use a smooth rise
+and fall in muscle effort sampled every millisecond. The commands are
+estimates for this player. The solver supplies contact, flow and sound.
+
+**Replay tongue ×⅛** opens the mouth section at the most recent
+contact. **Peak** freezes the strongest observed load of that touch.
+The amber trace shows sampled tongue force. Each mint bar spans the
+smallest to largest of 16 gap observations at 6 kHz. Tap a bar or
+scrub to compare the reed, the hand, the breath and the tongue at
+one instant. Time zero is the first sample above 1 mN. This window
+retains up to 120 ms of approach and 240 ms from first contact.
+Force and duration are estimates at 375 Hz. A following finger
+landing does not overwrite the tongue capture.
 
 Hold the first note through startup. **Breathing** shows changes in lung volume during
 play, scored intakes and quiet recovery after release. The sections
@@ -298,15 +333,16 @@ The slider sets a baseline and its readout includes the controller.
 
 | Input | Player command | Calibration |
 |---|---|---|
-| Notes 50–82 | Concert D3–B♭5 selects a fingering and voicing. Overlap to slur, repeat to tongue. | Chart lookup, extra fingerings fitted to this setup |
-| Strike velocity v | Multiply Grip by 0.9 + 0.2 v, limited to 100%. Default breath is 2100 + 900 v Pa. | Uncalibrated |
+| Notes 50–82 | Concert D3–B♭5 selects a fingering and voicing. Overlap in Legato to slur. Repeat to tongue, even across keyboards. | Chart lookup, extra fingerings fitted to this setup |
+| Strike velocity v | Multiply Grip by 0.9 + 0.2 v, limited to 100%. Default breath is 2100 + 900 v Pa. Portato requests 8 + 16 v mN and Staccato 65 + 95 v mN between notes. | Uncalibrated |
+| Legato footswitch CC68 | At byte 64 or above, hold Legato over the selected stroke. Release the switch to return to it. | Player choice |
 | Breath CC2 or expression CC11 | Latest value on the channel replaces v for breath only. Member precedes zone manager, then a separate controller. CC34 and CC43 supply the low bits. | Uncalibrated |
 | Channel or polyphonic pressure | Add up to 300 Pa. A note value takes precedence over channel pressure. Zone pressure adds to the member. | Uncalibrated |
 | Soft pedal CC67 | Reduce breath by up to 450 Pa. Final effort is bounded to 2100–3000 Pa, up to 2350 Pa for B♭5. | Uncalibrated |
 | Pitch bend, range RPN 0 | Close the resting reed gap by 15 µm per requested upward semitone. Downward bends open it. | Uncalibrated |
 | Slide CC74 | Add 15 × (raw byte − 64) / 64 µm. Sum slide and bend across member and manager with the manual trim, within ±30 µm. | Uncalibrated |
 | Modulation CC1 and CC33 | Scale the 4.5 Hz gesture up to 18 µm of gap excursion and 2.7% breath variation. The Vibrato button selects full depth. | Uncalibrated |
-| Release velocity r | Ease off over round(26 × (1.5 − r)) blocks of 128 samples at 48 kHz. A note-on of zero velocity releases at r = 0. | Uncalibrated |
+| Release velocity r | Ease off over round(26 × (1.5 − r)) blocks of 128 samples at 48 kHz. Staccato halves this ramp and rounds to a block. A note-on of zero velocity releases at r = 0. | Uncalibrated |
 | Sustain CC64 | Hold from byte 64 upward. Below that, multiply r by 1 − 2 × pedal travel to soften the release. | Uncalibrated |
 | Sostenuto CC66 | Catch only keys already depressed when the pedal passes byte 63 on the way down. | Uncalibrated |
 
@@ -317,6 +353,8 @@ reached. A separate input that sends no notes can supply breath and
 pedals. Once it plays a note its controls belong to its own keyboard.
 CC120 and CC123 release the addressed channel. CC121 resets its
 controllers. Esc clears held notes while retaining the zone setup.
+The shared `monophonicMidi` reader handles input identity, priority,
+zones, pedals and lifetime. The Tosca adapter supplies physical ranges.
 The tests use MIDI 1.0 byte sequences and simulated ports.
 
 ## Browser interface and checks

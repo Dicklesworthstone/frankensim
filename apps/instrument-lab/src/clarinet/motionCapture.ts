@@ -9,8 +9,8 @@ export class MotionCapture {
   private follow=0;
   private replay:Float32Array[]=[];
   private remaining=0;
-  // One most recent loading per pad. The tongue or a neighbouring
-  // landing can replace Last touch without erasing a particular finger.
+  // One most recent loading per pad, then the tongue. A neighbouring
+  // finger can replace Last touch without erasing a light articulation.
   private loads:({rows:Float32Array[];onset:number;complete:boolean}|undefined)[]=[];
   private last?:Float32Array;
   private base:number;
@@ -28,8 +28,8 @@ export class MotionCapture {
       else for(const load of this.loads)if(load)load.complete=true;
     }
     this.time=t;
-    for(let i=0;i<12;i++){
-      const k=this.base+12*i+1;
+    for(let i=0;i<=12;i++){
+      const k=this.base+(i===12?274:12*i+1);
       let load=this.loads[i];
       if(this.last && this.last[k]!<=.001 && row[k]!>.001){
         const rows=this.ring.slice(this.next).concat(this.ring.slice(0,this.next));
@@ -37,7 +37,8 @@ export class MotionCapture {
       }
       if(load && !load.complete){
         load.rows.push(row);
-        load.complete=load.rows.length===load.onset+53;
+        // A prepared tongue can stay against the reed for up to 180 ms.
+        load.complete=load.rows.length===load.onset+(i===12?90:53);
       }
     }
     let changed=false;
@@ -123,5 +124,6 @@ export class MotionCapture {
   }
   get recording(){return this.remaining>0;}
   loading(digit:number){return this.loads[digit];}
+  get tongue(){return this.loads[12];}
   get ready(){return this.stroke.length>1;}
 }
