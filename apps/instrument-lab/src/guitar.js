@@ -58,7 +58,7 @@ function identify(section,row,event){
   }
   return digit;
 }
-let bar=0,scheduled=false,loading=true;
+let bar=0,scheduled=false,loading=true,opening=false;
 const hand=[],strings=[],keys=[],codes=Array.from("ASDFGHTREW",letter=>"Key"+letter);
 const active=new Map();
 function fail(e,retry=()=>location.reload()){
@@ -167,7 +167,7 @@ function render(){
   const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
     event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
       "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle";
-  title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
+  if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
 }
 
 function show(name){
@@ -244,12 +244,16 @@ function toBar(i){
   go(barStart(n));
 }
 async function change(){
-  loading=true;lock(true);
+  // An instrument that is playing carries on, and is drawn, until the next one opens.
+  loading=!transport.pages.worker;opening=true;lock(true);
+  $("play").disabled=!transport.playing;
   $("error").hidden=true;
   title("status","Loading physical checkpoints…");
   const prefix=$("courses").value,build=$("build").value;
   try{
     const version=prefix+build,next=instrument(collection,version);
+    await transport.pages.open(version,next);
+    loading=true;
     await transport.load(version,next);
     if(!transport.pages.worker)return;
     assembly=next;
@@ -267,7 +271,7 @@ async function change(){
       $("build").value=transport.name;
       loading=false;lock(false);redraw();
     }
-  }
+  }finally{opening=false;}
 }
 async function catchRelease(){
   const tr=transport,now=tr.current();

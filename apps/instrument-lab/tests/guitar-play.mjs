@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {grasp,motion} from "../src/guitar-technique.js";
@@ -540,6 +540,32 @@ function strum(name,chunk){
   assert.ok(force.every(n=>n>0)&&new Set(force).size>3);
   return Float32Array.from(heard);
 }
+
+test("G5. A page asked for before its checkpoint arrives is solved from it once it does",async()=>{
+  const model=instrument(a,"wood"),b=new Guitar(module,model,"wood"),size=b.state.byteLength;
+  const states=new Uint8Array(3*size);
+  for(let i=0;i<3;i++){
+    states.set(new Uint8Array(b.save().buffer),i*size);
+    if(i<2)b.solve(INTERVAL,()=>{});
+  }
+  const pages=[],scope=[globalThis.self,globalThis.postMessage];
+  try{
+    globalThis.self={};globalThis.postMessage=m=>pages.push(m);
+    await import("../src/guitar-worker.js");
+    const tell=m=>globalThis.self.onmessage({data:{generation:7,...m}});
+    tell({module,assembly:model,name:"wood"});
+    tell({index:2});tell({index:0});
+    assert.equal(pages.length,0);
+    // Network pieces end anywhere, also inside a number.
+    tell({piece:states.slice(0,size+5)});
+    assert.deepEqual(pages.map(p=>[p.index,p.error]),[[0,undefined]]);
+    tell({piece:states.slice(size+5,3*size-1)});
+    assert.equal(pages.length,1);
+    tell({piece:states.slice(3*size-1)});
+    assert.deepEqual(pages.map(p=>[p.index,p.error]),[[0,undefined],[2,undefined]]);
+    assert.deepEqual(pages[1].result.traces,solvePage(b,INTERVAL).traces);
+  }finally{[globalThis.self,globalThis.postMessage]=scope;}
+});
 
 test("G3. The palm stops the open D more completely between nodes than at the sixth partial node",()=>{
   for(const model of [a,instrument(a,"ten-wood")]){

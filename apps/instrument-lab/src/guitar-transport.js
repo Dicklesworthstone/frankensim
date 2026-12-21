@@ -5,11 +5,12 @@ import liveURL from "./guitar-live.js?worker&url";
 export const channels=[0,1,2,STUDIO,HALL];
 const HISTORY=16*PACKET;
 export const dataURL=typeof __GUITAR_BASE__==="string"?__GUITAR_BASE__:"./data/guitar/";
-export async function read(name){
+async function get(name){
   const res=await fetch(dataURL+name);
   if(!res.ok)throw Error(name+" · HTTP "+res.status);
-  return res.arrayBuffer();
+  return res;
 }
+export const read=async name=>(await get(name)).arrayBuffer();
 
 // One page = one second of solved acoustic and mechanical samples.
 // Page seeks start from the exact physical state, including wall travel,
@@ -24,11 +25,22 @@ class Pages {
   }
   async open(version,assembly){
     const name=baseName(version);
-    // Keep the previous bank and its seek pages usable on a failed download.
-    const states=await read(version+".bin");
+    const body=(await get(version+".bin")).body.getReader();
     const replay=new Guitar(this.module,assembly,name);
-    if(states.byteLength!==Math.ceil(assembly.player.samples/INTERVAL)*replay.state.byteLength)
-      throw Error("Incomplete "+version+" checkpoints");
+    const size=replay.state.byteLength;
+    const total=Math.ceil(assembly.player.samples/INTERVAL)*size;
+    let have=0;
+    const piece=async()=>{
+      const {done,value}=await body.read();
+      have+=value?.length??0;
+      if(done||have>total)throw Error("Incomplete "+version+" checkpoints");
+      return value;
+    };
+    // The checkpoints arrive in order, one per second of music, so the first
+    // bank opens on its first one. Keep a previous bank and its seek pages
+    // usable until the next download is complete, in case it fails.
+    const pieces=[],enough=this.worker?total:size;
+    while(have<enough)pieces.push(await piece());
     const worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     const generation=++this.version;
     this.worker?.terminate();
@@ -54,7 +66,13 @@ class Pages {
       this.pending.delete(d.index);
       this.notify(d.index);
     };
-    worker.postMessage({module:this.module,assembly:this.a,states,name,generation},[states]);
+    worker.postMessage({module:this.module,assembly:this.a,name,generation});
+    const send=piece=>worker.postMessage({generation,piece},[piece.buffer]);
+    pieces.forEach(send);
+    (async()=>{
+      while(have<total&&this.version===generation)send(await piece());
+      if(have<total)await body.cancel();
+    })().catch(abort);
   }
   request(index){
     if(!this.worker||index<0||index*INTERVAL>=this.a.player.samples)return null;
@@ -262,9 +280,12 @@ export class Transport {
     live.connect(ctx.destination);
   }
   async load(version,a){
+    // The opened bank replaces the playing one once it has solved this second
+    // and the next two: the music moves on meanwhile, and move() may need one more.
+    const index=Math.floor(this.current()/INTERVAL);
+    if(this.playing)await Promise.all([0,1,2].map(n=>this.pages.request(index+n)));
     const replay=this.playing;
     this.stop();
-    await this.pages.open(version,a);
     this.name=baseName(version);
     this.a=a;
     this.limit=a.player.samples;
