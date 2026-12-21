@@ -3,7 +3,9 @@ import {tick,ticksPerSecond as hz,type Command,type Note} from "./jig.ts";
 import {pitch} from "./observatory.ts";
 import {poseWidth} from "../windBoundary.ts";
 
-export type Gesture={bar:0|26|58;pressure:number;width:number;closure:number};
+export const articulations=["extend","tongue","fingers","strike","cut","slur"] as const;
+export type Articulation=typeof articulations[number];
+export type Gesture={bar:0|26|58;pressure:number;width:number;closure:number;articulation?:Articulation};
 export type Reply=Pick<Note,"start"|"end"|"name"|"mask"|"bar">;
 export const detailTicks=24;
 
@@ -51,18 +53,32 @@ function repeat(packets:ArrayBuffer[],note:Reply){
 
 export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,card:string,
     gesture:Gesture,second:boolean,packets:ArrayBuffer[]=[],note?:Reply){
-  const {bar,pressure,width,closure}=gesture;
+  const {bar,pressure,width,closure,articulation="extend"}=gesture;
   if(![0,26,58].includes(bar)||![pressure,width,closure].every(Number.isInteger)||
+    !articulations.includes(articulation)||(!bar&&articulation!=="extend")||
     pressure<240||pressure>940||width<0||width>20||closure<0||closure>100)
     throw Error("Invalid breath gesture");
   if(bar&&(!note||note.name!=="B6"||note.mask!==31||note.bar!==bar+1))
     throw Error("Wrong reply");
   const {commands,release,state}=bar?repeat(packets,note!):
     {commands:held(second,pressure),release:225,state:undefined};
-  // With fixed fingers interrupt both paths. For the tune, A always
-  // retains the original strike. B can only extend or deepen the closure.
-  if(!bar||second)for(let i=release-width;i<release;i++)
-    commands[i]!.tongue=Math.max(commands[i]!.tongue,closure/100);
+  // Never replace the first B's attack or the next fingering. During the
+  // repeat L2 closes (strike through A), then L1 opens (cut from above).
+  // Remove just the requested actions. The actual pad motion, tongue gap
+  // and register still follow from the shared player's loaded state.
+  if(!bar||second){
+    if(articulation==="extend"){
+      for(let i=release-width;i<release;i++)
+        commands[i]!.tongue=Math.max(commands[i]!.tongue,closure/100);
+    }else{
+      for(let i=release-detailTicks;i<release+detailTicks;i++){
+        const c=commands[i]!;
+        if(articulation!=="tongue")c.tongue=0;
+        if(articulation!=="fingers"&&articulation!=="strike")c.mask|=16;
+        if(articulation!=="fingers"&&articulation!=="cut")c.mask&=~32;
+      }
+    }
+  }
 
   const n=commands.length,voice=instrument(wasm,card,"breath");
   if(state)voice.restore(state);
@@ -102,7 +118,8 @@ export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,car
     !rows.every(Number.isFinite)||!motion.every(Number.isFinite)||!detail.every(Number.isFinite))throw Error("Invalid trial");
   // Independent of the commanded note. A zero means no reliable period.
   const frequencies=Float32Array.from(commands,(_,i)=>pitch(mic,i*tick));
-  return {mic,rows,rms,inputs,frequencies,detail,start,release,rig,motion};
+  const fingers=Uint8Array.from(commands,c=>c.mask);
+  return {mic,rows,rms,inputs,fingers,frequencies,detail,start,release,rig,motion};
 }
 export type Trial=ReturnType<typeof rehearse>;
 
@@ -110,16 +127,19 @@ export type Trial=ReturnType<typeof rehearse>;
 // intervention. Locate the first numerical difference, with no hearing
 // threshold. Round-off and grid dispersion affect this timestamp.
 export function arrivals(a:Trial,b:Trial){
-  const tickIndex=a.inputs.findIndex((x,i)=>i%2===1&&x!==b.inputs[i]);
+  const tickIndex=a.fingers.findIndex((x,i)=>x!==b.fingers[i]||a.inputs[2*i+1]!==b.inputs[2*i+1]);
   if(tickIndex<0)return [];
-  const origin=(tickIndex-1)/2*tick;
+  const origin=tickIndex*tick;
   if(a.start!==b.start||origin<a.start||a.detail.length!==b.detail.length)
     throw Error("Different observation clocks");
-  return [0,56,126,164].map(col=>{
+  // A finger can change the bore and the microphone without changing
+  // the imposed supply at all. Never invent an arrival at such a probe.
+  return [0,56,126,164].flatMap(col=>{
     let i=col;
     while(i<a.detail.length&&a.detail[i]===b.detail[i])i+=columns;
+    if(i>=a.detail.length)return [];
     const sample=a.start+(i-col)/columns;
-    if(sample<origin||i>=a.detail.length)throw Error("No shared history for this stroke");
-    return {col,sample,elapsed:sample-origin};
+    if(sample<origin)throw Error("No shared history for this stroke");
+    return [{col,sample,elapsed:sample-origin}];
   });
 }

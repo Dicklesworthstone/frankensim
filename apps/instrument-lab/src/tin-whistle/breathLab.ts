@@ -1,5 +1,5 @@
 import {tryBreath,type Recording} from "./studyArchive.ts";
-import {arrivals,type Gesture,type Trial} from "./rehearsal.ts";
+import {arrivals,articulations,type Articulation,type Gesture,type Trial} from "./rehearsal.ts";
 import {breathPlot,compareBores,hzText,type Pair} from "./breathPlot.ts";
 import {playTrial,present} from "./workshop.ts";
 import {labels} from "./annotations.ts";
@@ -14,8 +14,18 @@ type Scene=Awaited<ReturnType<typeof stage>>;
 const get=(id:string)=>document.getElementById(id)!;
 const button=(id:string)=>get(id) as HTMLButtonElement;
 const input=(id:string)=>get(id) as HTMLInputElement;
-const press=(b:HTMLElement,value:boolean)=>b.setAttribute("aria-pressed",String(value));
+const press=(b:HTMLElement,value:boolean)=>{
+  if(b.getAttribute("aria-pressed")!==String(value))b.setAttribute("aria-pressed",String(value));
+};
 const put=(id:string,s:string)=>{if(get(id).textContent!==s)get(id).textContent=s;};
+const strokes:Record<Articulation,[string,string,Cut]>={
+  extend:["Shape tongue","Deepen the tongue stroke or hold it longer. Keep both finger movements.","edge"],
+  tongue:["Tongue only","Keep the original tongue stroke and hold the B fingering. Listen for a break without a pitch turn.","mouth"],
+  fingers:["Fingers only","Leave the tongue down. Strike with the left middle finger, then lift the index finger for a cut.","holes"],
+  strike:["Strike","Tap the open hole with the left middle finger. Watch L2 close and listen for the dip.","holes"],
+  cut:["Cut","Lift the left index finger briefly. Watch L1 open and listen for the upward flick.","holes"],
+  slur:["Slur","Keep the tongue down and the B fingering still. Can the breath alone separate the notes?","holes"],
+};
 
 function fields(a:Recording,t:Trial){
   const at=(rows:Float32Array,i:number)=>i>=0&&i*columns<rows.length?
@@ -35,6 +45,33 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
   const chart=get("paths") as HTMLCanvasElement,plot=breathPlot(chart);
   const phrases=dialog.querySelectorAll<HTMLButtonElement>("[data-phrase]");
   const cuts=dialog.querySelectorAll<HTMLButtonElement>("[data-cut]");
+  const timing=dialog.querySelector<HTMLElement>(".timing")!;
+  const pads=document.createElement("div");
+  pads.className="cluster lab-pads";pads.setAttribute("role","group");
+  pads.setAttribute("aria-label","Inspect the fingers");
+  let pad=0;
+  for(const [i,label] of [[0,"Grip"],[2,"L2 · Strike"],[1,"L1 · Cut"]] as const){
+    const b=document.createElement("button");
+    b.textContent=label;b.dataset.pad=String(i);
+    b.onclick=()=>{pad=i;draw();};
+    pads.append(b);
+  }
+  dock.after(pads);
+  const choices=document.createElement("div");
+  choices.className="articulations";
+  choices.setAttribute("role","group");choices.setAttribute("aria-label","Articulation for B");
+  timing.before(choices);
+  let articulation:Articulation="extend";
+  for(const kind of articulations){
+    const b=document.createElement("button");
+    b.textContent=strokes[kind][0];b.dataset.articulation=kind;
+    b.onclick=()=>{
+      if(kind===articulation)return;
+      articulation=kind;pad=kind==="strike"?2:kind==="cut"?1:0;
+      select(1);change(strokes[kind][2]);update();
+    };
+    choices.append(b);
+  }
   const controls=overlays();
   controls.nodes=true;
   let a:Recording,scene:Scene,bar:Gesture["bar"]=0,cut:Cut="column";
@@ -57,6 +94,8 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     const detail=v.instant(j),step=Math.floor(j/8);
     const row=detail??v.sample(step)!;
     const body=cut==="holes"||cut==="mouth"?v.player(step):undefined;
+    pads.hidden=cut!=="holes"||!body;
+    if(!pads.hidden)for(const b of pads.querySelectorAll("button"))press(b,Number(b.dataset.pad)===pad);
     time.value=String(j);
     time.setAttribute("aria-valuetext",(j/48).toFixed(3)+" milliseconds");
     put("at-sample",(j/48).toFixed(3)+" ms · "+(detail?"48":"6")+" kHz"+(body&&detail?" · body 6 kHz":""));
@@ -73,14 +112,16 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     const tip=(row[7]!-a.g[26]!)*1000;
     const title=cut==="mouth"&&body?"Tongue gap "+body.pose[83]!.toFixed(2)+" mm² · Contact "+body.pose[86]!.toFixed(2)+" N":
       cut==="edge"?"Jet tip "+Math.abs(tip).toFixed(3)+" mm "+(tip<0?"below":"above")+" the blade. Deflection starts at the windway axis.":
-      cut==="holes"?"Open area below each signed flow in mL/s":"Compare A and B below. Drag the surface to follow a crest.";
+      cut==="holes"?[5,4].map(h=>"L"+(6-h)+" "+Math.round(row[152+h]!*100)+"% open · "+
+        (row[158+h]!*1e6).toFixed(1)+" mL/s").join(" · "):
+      "Compare A and B below. Drag the surface to follow a crest.";
     put("field-key",(which?"B":"A")+" · Drive "+Math.round(t.inputs[k*2]!)+" Pa · Inlet "+
       Math.round(row[0]!)+" Pa · "+title);
-    plot.draw(pair,j,zoom);
+    plot.draw(pair,j,zoom,cut==="holes"&&bar?"fingers":cut==="mouth"&&body?"mouth":"air");
     scene.show(cut==="mouth"?"holes":cut,row,true,cut==="column"?age=>{
       const s=j-age*8;
       return s%8===0?v.sample(s/8):v.instant(s);
-    }:undefined,body?{...body,region:cut==="mouth"?"mouth":"grip",hole:4,labels:cut==="mouth"}:undefined);
+    }:undefined,body?{...body,region:cut==="mouth"?"mouth":pad?"pad":"grip",hole:pad||2,labels:true}:undefined);
   }
   function halt(){
     cancelAnimationFrame(frame);
@@ -112,6 +153,19 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
   function later(){
     if(!pair)return;
     goto((pair[0].release+(bar?32:172))*128);
+  }
+  // Land on the measured constriction or lift. The edge of the motor
+  // command is too early to see the loaded pad clear the rim.
+  function inspect(t:Trial){
+    if(articulation==="strike"||articulation==="cut"||articulation==="tongue"){
+      let best=-Infinity,at=t.start;
+      for(let i=t.start/8;i<(t.start+t.detail.length/columns)/8;i++){
+        const v=articulation==="tongue"?-t.motion[i*poseWidth+83]!:
+          articulation==="strike"?-t.rows[i*columns+156]!:t.rows[i*columns+157]!;
+        if(v>best){best=v;at=i*8;}
+      }
+      locate(at);
+    }else if(bar)locate((t.release+4)*128);else later();
   }
   function play(i:0|1){
     if(!pair)return;
@@ -155,7 +209,8 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
   }
   function clearPoint(){
     point=-1;
-    put("arrival-info","Jump to the first unequal reading after the tongue command changes. Even inaudible differences count.");
+    put("arrival-info","Time from the first changed gesture to each probe’s first unequal reading. "+
+      (marks.length&&!marks.some(m=>m.col===0)?"Inlet pressure stays identical. ":"")+"Even inaudible differences count.");
     for(const b of get("arrival-buttons").children)press(b as HTMLElement,false);
   }
   function markers(takes:Pair){
@@ -165,10 +220,11 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     buttons.replaceChildren();
     for(const [i,mark] of marks.entries()){
       const b=document.createElement("button");
-      b.textContent=["Inlet",Math.round(a.g[8]!*1000*40/110)+" mm","Foot","Mic"][i]+
+      const name=mark.col===0?"Inlet":mark.col===56?Math.round(a.g[8]!*1000*40/110)+" mm":mark.col===126?"Foot":"Mic";
+      b.textContent=name+
         " · "+(mark.elapsed/48).toFixed(3)+" ms";
       b.onclick=()=>{
-        clearPoint();change(i?"column":"edge");
+        clearPoint();change(mark.col===0?"edge":"column");
         point=i;press(b,true);focus(true);goto(mark.sample);
       };
       buttons.append(b);
@@ -192,6 +248,8 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     halt();clearTimeout(timer);pending=undefined;pair=undefined;views=[];
     get("arrivals").hidden=true;marks=[];point=-1;
     lock(true);plot.clear();
+    pads.hidden=true;choices.hidden=!bar;timing.hidden=articulation!=="extend";
+    for(const b of choices.querySelectorAll("button"))press(b,b.dataset.articulation===articulation);
     drive.disabled=!!bar;depth.disabled=!hold.valueAsNumber;
     for(const b of phrases){
       b.hidden=!a.room&&b.dataset.phrase!=="0";
@@ -203,16 +261,16 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
       slider.setAttribute("aria-valuetext",value);
       dialog.querySelector("output[for="+slider.id+"]")!.textContent=value;
     }
-    put("question",bar?"Can the tongue interrupt a high B?":"One drive, two notes?");
-    put("challenge",bar?"A is the performed strike into bar "+(bar+1)+". B can deepen or extend the stroke. Both receive the same breath and finger instructions.":
+    put("question",bar?"What separates two high Bs?":"One drive, two notes?");
+    put("challenge",bar?"A plays the score into bar "+(bar+1)+". B keeps the same breath. "+strokes[articulation][1]:
       "Start gently at 230 Pa or firmly at 1,000 Pa. Hold three holes open and meet at the same drive. Can you still hear where each note began?");
-    put("hear-a",bar?"▶ A · Strike":"▶ A · Gentle");
-    put("hear-b",bar?"▶ B · Edited":"▶ B · Firm");
+    put("hear-a",bar?"▶ A · Score":"▶ A · Gentle");
+    put("hear-b",bar?"▶ B · "+(articulation==="extend"?"Edited":strokes[articulation][0]):"▶ B · Firm");
     put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
-    put("try-next",bar?"A narrows the passage for "+(bar===26?"48.0":"42.7")+" ms and starts to release 16 ms early. In Mouth, compare the target with the gap under load. Try a short stroke at full closure.":
+    put("try-next",bar?"A narrows the passage for "+(bar===26?"48.0":"42.7")+" ms and starts to release 16 ms early. Choose Mouth for the gap under load or Fingers for the two holes. A gap in the Hz trace means no clear period.":
       "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
     put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");
-    const gesture={bar,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};
+    const gesture={bar,articulation,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};
     timer=window.setTimeout(()=>{
       pending=async()=>{
         try{
@@ -221,7 +279,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
           pair=trials;views=pair.map(t=>fields(a,t));
           markers(pair);lock(false);focus(!!bar);
           put("verdict",outcome(pair));
-          if(bar)locate((pair[0].release+4)*128);else later();
+          inspect(pair[1]);
         }catch(e){
           if(id!==serial)return;
           pair=undefined;lock(true);put("verdict","Could not solve. "+String(e));
@@ -231,7 +289,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     },110);
   }
   function choose(next:Gesture["bar"]){
-    bar=next;select(bar?1:0);change(bar?"edge":"column");
+    bar=next;articulation="extend";pad=0;select(bar?1:0);change(bar?"edge":"column");
     hold.value=bar?"20":"0";depth.value="100";drive.value="560";update();
   }
   for(const b of phrases)b.onclick=()=>choose(Number(b.dataset.phrase) as Gesture["bar"]);

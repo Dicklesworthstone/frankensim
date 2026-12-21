@@ -77,6 +77,7 @@ for(const [key,b] of Object.entries(records)){
     const held={bar:0,pressure:560,width:0,closure:100};
     assert.throws(()=>trial({...held,width:21},true),/gesture/);
     assert.throws(()=>trial({...held,pressure:NaN},false),/gesture/);
+    assert.throws(()=>trial({...held,articulation:"strike"},true),/gesture/);
     const [soft,firm]=[false,true].map(high=>trial(held,high));
     assert.deepEqual(soft.inputs.subarray(410),firm.inputs.subarray(410));
     const frequencies=[soft,firm].map(t=>{
@@ -142,6 +143,36 @@ for(const [key,b] of Object.entries(records)){
       }
       assert.ok(Math.abs(c.frequencies[c.release+40]-a.frequencies[a.release+40])<10,key+" recovery");
       assert.throws(()=>trial(g,true,packets.slice(1),note),/Incomplete/);
+      // G3. Isolate the two fingers and the tongue in a running phrase.
+      // Verify loaded gap and vent areas, independent of the note labels.
+      assert.throws(()=>trial({...g,articulation:"unknown"},true,packets,note),/gesture/);
+      for(const articulation of ["tongue","fingers","strike","cut","slur"]){
+        const t=trial({...g,articulation},true,packets,note);
+        const onset=t.release-(articulation==="tongue"?7:bar===26?24:22);
+        const changed=arrivals(a,t);
+        const heard=t.mic.findIndex((x,i)=>x!==a.mic[i]);
+        assert.ok(heard>=onset*128&&heard<t.release*128);
+        assert.equal(changed.find(m=>m.col===164).sample,heard);
+        assert.equal(changed.some(m=>m.col===0),articulation!=="tongue");
+        assert.deepEqual(t.motion.subarray(0,onset*16*poseWidth),a.motion.subarray(0,onset*16*poseWidth));
+        let gap=Infinity,lift=0,tap=1;
+        for(let i=0;i<t.fingers.length;i++){
+          assert.equal(t.inputs[2*i],a.inputs[2*i]);
+          if(Math.abs(i-t.release)>24){
+            assert.equal(t.inputs[2*i+1],a.inputs[2*i+1]);
+            assert.equal(t.fingers[i],a.fingers[i]);
+          }
+          if(Math.abs(i-t.release)<24){
+            gap=Math.min(gap,t.motion[i*16*poseWidth+83]);
+            lift=Math.max(lift,t.rows[i*16*166+157]);
+            tap=Math.min(tap,t.rows[i*16*166+156]);
+          }
+        }
+        assert.equal(gap<10,articulation==="tongue");
+        assert.equal(lift>.9,articulation==="fingers"||articulation==="cut");
+        assert.equal(tap<.1,articulation==="fingers"||articulation==="strike");
+        assert.ok(Math.abs(t.frequencies[t.release+40]-a.frequencies[a.release+40])<10,key+" "+articulation);
+      }
     }
     console.log(key,"held peaks",frequencies,"and both replies verified");
     const note=b.notes.find(n=>n.bar===1);
