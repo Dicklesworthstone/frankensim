@@ -17,6 +17,110 @@ pub struct Contact {
     pub released: bool,
 }
 
+/// A sprung pawl carrying a rectangular strip. At rest the root of the
+/// strip is `rise_m` above the axle. Positive rotation withdraws its tip.
+/// The axle sits on the moving guide. Its translation is already included
+/// in the guide mass. This reduction neglects eccentric inertial terms.
+#[derive(Clone, Copy, Debug)]
+pub struct Pawl {
+    pub rise_m: f64,
+    pub inertia_kg_m2: f64,
+    pub stiffness_nm_rad: f64,
+    pub preload_nm: f64,
+    pub drag_nm_s: f64,
+}
+
+/// Angular displacement from a one-sided, inelastic rest, and its rate.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Swing {
+    pub angle: f64,
+    pub speed: f64,
+}
+
+impl Pawl {
+    /// Contact on the underside, after escaping the leading face.
+    /// `gap_m` is the height of the underside *above* the obstacle, measured
+    /// between the two touching surfaces at zero rotation. `offset_m`
+    /// is lateral motion of the obstacle towards the free end. Return
+    /// [upward, outward] force on the obstacle, positive local bend
+    /// magnitude, and the driving torque on the pawl in N m.
+    pub fn underside(
+        self,
+        leaf: Leaf,
+        angle: f64,
+        gap_m: f64,
+        offset_m: f64,
+    ) -> Option<(Contact, f64)> {
+        let (s, c) = angle.sin_cos();
+        let arm = leaf.length - leaf.overlap;
+        let x = arm + offset_m;
+        let y = self.rise_m - gap_m;
+        let along = c * x + s * y;
+        let bend = c * y - s * x - self.rise_m;
+        let mut hit = leaf.try_touch(bend, [0., along - arm])?;
+        let [n, t] = hit.force;
+        hit.force = [s * t - c * n, c * t + s * n];
+        let torque = y * hit.force[1] - x * hit.force[0];
+        torque.is_finite().then_some((hit, torque))
+    }
+
+    /// Kick and drift under an applied moment, spring and linear drag.
+    /// Continue with zero applied moment after edge release. The stop
+    /// absorbs the remaining kinetic energy on landing. As for other
+    /// explicit contacts, the caller must resolve the *loaded* mode.
+    pub fn advance(self, q: &mut Swing, torque_nm: f64, dt_s: f64) {
+        let net = torque_nm - self.preload_nm - self.stiffness_nm_rad * q.angle;
+        q.speed = (self.inertia_kg_m2 * q.speed + net * dt_s)
+            / (self.inertia_kg_m2 + dt_s * self.drag_nm_s);
+        q.angle += dt_s * q.speed;
+        if q.angle <= 0. {
+            *q = Swing::default();
+        }
+    }
+}
+
+/// A one-way latch after the obstacle escapes the leading face.
+/// It must clear the strip before the trailing face can engage.
+/// Ignore the very short traverse around the edge and lose the
+/// remaining strip strain energy at separation, as on the way out.
+#[derive(Clone, Copy, Default)]
+pub struct Return {
+    pub joint: Swing,
+    armed: bool,
+    pub cleared: bool,
+}
+
+impl Return {
+    /// Call on the return side, with the same surface gap as `underside`.
+    /// Continue until `ready` before starting a fresh leading contact.
+    pub fn step(
+        &mut self,
+        pawl: Pawl,
+        leaf: Leaf,
+        gap_m: f64,
+        offset_m: f64,
+        dt_s: f64,
+    ) -> Option<Contact> {
+        let mut load = 0.;
+        let mut contact = Contact::default();
+        if !self.cleared {
+            self.armed |= gap_m >= 0.;
+            if self.armed && (gap_m < 0. || self.joint.angle > 0.) {
+                (contact, load) = pawl.underside(leaf, self.joint.angle, gap_m, offset_m)?;
+                self.cleared = contact.released;
+            }
+        }
+        if load != 0. || self.joint.angle > 0. {
+            pawl.advance(&mut self.joint, load, dt_s);
+        }
+        Some(contact)
+    }
+
+    pub fn ready(self) -> bool {
+        self.cleared && self.joint.angle == 0.
+    }
+}
+
 /// Orientation of an unloaded strip relative to the transverse guide.
 /// At zero travel the undeformed strip meets the resting filament at
 /// length minus overlap, both measured along the strip. A positive
@@ -312,6 +416,70 @@ fn g1_edge_against_integrated_slope_and_force_against_work() {
     assert!(leaf.try_touch(0.55 * x, [0.; 2]).is_none());
     assert!(leaf.try_touch(f64::NAN, [0.; 2]).is_none());
     assert!(Leaf::try_rectangular(0.006, 0.0003, 0.001, 0.00042, 0.).is_none());
+}
+
+#[test]
+fn g1_feed_pawl_underside_wrench_is_the_negative_potential_gradient() {
+    let p = Pawl {
+        rise_m: 0.014,
+        inertia_kg_m2: 1.4e-8,
+        stiffness_nm_rad: 0.001,
+        preload_nm: 1e-5,
+        drag_nm_s: 2e-7,
+    };
+    let leaf = Leaf::rectangular(0.008, 0.001, 0.002, 0.00035, 2.2e9);
+    let at = [0.0003, 0.00002, 0.023];
+    let u = |[h, x, theta]: [f64; 3]| {
+        let y = h + p.rise_m;
+        let r = leaf.length - leaf.overlap + x;
+        let (s, c) = theta.sin_cos();
+        let d = (c * y - s * r - p.rise_m).max(0.);
+        1.5 * leaf.rigidity * d * d / (c * r + s * y).powi(3)
+    };
+    let (hit, torque) = p.underside(leaf, at[2], -at[0], at[1]).unwrap();
+    assert!(torque > 0. && hit.force[0] < 0. && !hit.released);
+    for (i, f) in [hit.force[0], hit.force[1], torque].into_iter().enumerate() {
+        let eps = if i == 2 { 1e-7 } else { 1e-9 };
+        let mut a = at;
+        let mut b = at;
+        a[i] -= eps;
+        b[i] += eps;
+        assert!(((u(a) - u(b)) / (2. * eps) - f).abs() < 1e-7 * f.abs());
+    }
+    assert_eq!(p.underside(leaf, 0., 0.0001, 0.).unwrap().0.force, [0.; 2]);
+}
+
+#[test]
+fn g0_pawl_waits_for_daylight_then_slips_once_and_seats_before_reuse() {
+    let p = Pawl {
+        rise_m: 0.014,
+        inertia_kg_m2: 1.4e-8,
+        stiffness_nm_rad: 0.001,
+        preload_nm: 1e-5,
+        drag_nm_s: 2e-7,
+    };
+    let leaf = Leaf::rectangular(0.008, 0.001, 0.002, 0.00035, 2.2e9);
+    let mut latch = Return::default();
+    let dt = 1. / 48000.;
+    assert_eq!(latch.step(p, leaf, -0.001, 0., dt).unwrap().force, [0.; 2]);
+    assert!(!latch.ready());
+    assert_eq!(latch.step(p, leaf, 0.0001, 0., dt).unwrap().force, [0.; 2]);
+    let mut loaded = false;
+    let mut slips = 0;
+    for i in 0..4800 {
+        let h = latch.step(p, leaf, -0.12 * dt * i as f64, 0., dt).unwrap();
+        if latch.cleared {
+            assert_eq!(h.force, [0.; 2]);
+        }
+        loaded |= h.force[0] < 0.;
+        if h.released {
+            assert!(loaded && latch.cleared && !latch.ready());
+            slips += 1;
+        }
+    }
+    assert_eq!(slips, 1);
+    assert!(latch.ready());
+    assert_eq!([latch.joint.angle, latch.joint.speed], [0.; 2]);
 }
 
 #[test]

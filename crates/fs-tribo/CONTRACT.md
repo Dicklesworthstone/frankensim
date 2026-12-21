@@ -24,6 +24,18 @@ fatigue and post-release vibration. G1 compares an inclined relay blade
 against the energy gradient and a tapered pawl against exact compliance,
 independent slope integration and a scan along the section.
 
+`Pawl` carries a uniform strip on a moving axle. `Return` waits for a
+nonnegative underside gap before applying reverse contact. It rotates
+both components of the elastic force and takes their moment about the
+axle. After one edge release the spring, preload and viscous drag bring
+the carrier back against an inelastic stop. Supply positive finite rise,
+inertia and stiffness, nonnegative preload and drag, and a time step that
+resolves the loaded rotation. Translation belongs to the caller. The
+model omits eccentric inertial coupling, sliding friction and the brief
+edge traverse. Remaining strip strain energy is lost on escape. G1 checks
+the wrench against the energy gradient. G0 checks clearance, single release
+and reseating on a feed pawl.
+
 ## Analytic affine Hertz stopping, static hold and reversal
 
 The original rate-driven Hertz owner now recognizes invariant pure translation
