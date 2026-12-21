@@ -313,6 +313,14 @@ for the relaxed hand. A light touch leaves part of the wave travelling
 to the end support. A new stroke interrupts the rest through the usual
 finger lift and travel. G3 checks partial seating without bow pressure.
 
+An idle host with a positive rest load may call `let_go(hold, unload)`.
+On the last key lift the player retains the contact plane and requests
+the last finger load for `hold` frames, then eases that request to zero
+over `unload` frames. The pad dynamics determine when the stop opens.
+Both durations round up separately to four-frame steps at 48 kHz. The
+unload must take at least one step and finish by the scheduled rest.
+A successful `ring_down` or `rest_after` clears this release setting.
+
 Standalone hosts start in Independent. Call `musician(1)` before the
 first note to enable the player. Change effort while playing or pass
 zero with all notes lifted to disable it. `pose()` exposes 48 floats.

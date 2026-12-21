@@ -380,6 +380,9 @@ pub struct Player {
     arm: Arm,
     dwell: f64,
     pub rest: Option<(usize, f64)>,
+    pub release: Option<(usize, usize)>,
+    last_load: [f64; 4],
+    last_plane: [f64; 4],
     idle_steps: usize,
     pub firmness: f64,
     pub enabled: bool,
@@ -427,6 +430,16 @@ impl Player {
     // includes the moving bow. Neglect internal hair momentum here.
     pub fn react(&mut self, traction: f64) {
         self.arm.reaction_impulse -= traction / RATE;
+    }
+
+    pub fn contact_weights(&self) -> [f64; 4] {
+        if self.down == 0 && self.release.is_some() {
+            // The last plane remains under the band while its normal
+            // force relaxes. No new grip or draw is requested.
+            self.last_plane
+        } else {
+            self.gesture.map(|g| g.load)
+        }
     }
 
     pub fn sounding(&self) -> u8 {
@@ -537,6 +550,9 @@ impl Player {
             arm: Arm::new(assembly),
             dwell: 0.,
             rest: None,
+            release: None,
+            last_load: [0.; 4],
+            last_plane: [0.; 4],
             idle_steps: 0,
             firmness: 1.,
             enabled: false,
@@ -552,7 +568,9 @@ impl Player {
     }
 
     pub fn request(&mut self, i: usize, stop: f64, pressed: bool, slide: bool, stroke: Stroke) {
-        self.idle_steps = 0;
+        if pressed || self.down != 0 {
+            self.idle_steps = 0;
+        }
         let slur = stroke == Stroke::Slur;
         let carry = self.carry.take();
         let before = self.down;
@@ -581,6 +599,10 @@ impl Player {
             self.connected[i] = false;
         }
         if self.down == 0 {
+            if before != 0 && self.release.is_some() {
+                self.last_load = self.digits.each_ref().map(|d| d.body.force);
+                self.last_plane = self.gesture.map(|g| g.load);
+            }
             self.stroke = Stroke::Standard;
             self.focus = 0;
             self.fingers = [UP; 4];
@@ -748,9 +770,13 @@ impl Player {
         // Let the open spans ring, then lay one finger on each. Leave
         // the arm unloaded. The partial stop still transmits to the nut.
         let mut rest = None;
+        let mut release = 0.;
         if self.down == 0
             && let Some((delay, load)) = self.rest
         {
+            if let Some((hold, unload)) = self.release {
+                release = 1. - ease(self.idle_steps.saturating_sub(hold) as f64 / unload as f64);
+            }
             if self.idle_steps >= delay && (self.fingers[0] != UP || self.touch == [UP; 4]) {
                 let elapsed = (self.idle_steps - delay) as f64 * DT;
                 rest = Some(load * ease(elapsed / 0.12));
@@ -795,16 +821,19 @@ impl Player {
             if lift != 0 {
                 if used & (1 << id) == 0 {
                     let d = &mut self.digits[id];
-                    d.step(
-                        d.wire,
-                        d.gap,
-                        if lift & (1 << id) != 0 {
+                    if release > 0. && d.body.force > 0. {
+                        // Follow the departing load with the pad, then
+                        // extend. Ask for force, never prescribe seating.
+                        let load = self.last_load[id] * release;
+                        d.body.touch(d.wire, d.gap, load, d.pads, DT);
+                    } else {
+                        let effort = if lift & (1 << id) != 0 {
                             0.
                         } else {
                             self.firmness
-                        },
-                        d.pads,
-                    );
+                        };
+                        d.step(d.wire, d.gap, effort, d.pads);
+                    }
                     used |= 1 << id;
                 }
                 continue;

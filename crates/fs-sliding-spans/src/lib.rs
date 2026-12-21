@@ -354,10 +354,7 @@ impl LiveControl {
                 }
             }
         }
-        let engagement = self
-            .player
-            .enabled
-            .then(|| self.player.gesture.map(|g| g.load));
+        let engagement = self.player.enabled.then(|| self.player.contact_weights());
         let free = self.pending == 0 && self.ring_frames.is_some();
         let Some((loads, _)) = self.system.solve(engagement, free) else {
             return false;
@@ -513,6 +510,7 @@ impl LiveControl {
                 fresh.attack = self.player.attack;
                 fresh.set_rate(self.player.rate());
                 fresh.rest = self.player.rest;
+                fresh.release = self.player.release;
                 self.player = fresh;
                 if let Some(hand) = &mut self.grip {
                     hand.reset();
@@ -867,6 +865,7 @@ pub extern "C" fn ring_down(frames: usize) -> bool {
         };
         v.ring_frames = (frames > 0).then_some(frames);
         v.player.rest = None;
+        v.player.release = None;
         true
     })
 }
@@ -885,6 +884,26 @@ pub extern "C" fn rest_after(frames: usize, load_n: f64) -> bool {
             return false;
         }
         v.player.rest = (load_n > 0.).then_some((frames.div_ceil(4), load_n));
+        v.player.release = None;
+        true
+    })
+}
+/// After rest_after, keep the last stop as the moving band lifts, then
+/// ease the flexor load to zero. Both durations are in 48 kHz frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn let_go(hold: u32, unload: u32) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        let Some((delay, _)) = v.player.rest else {
+            return false;
+        };
+        let (a, b) = (hold.div_ceil(4) as usize, unload.div_ceil(4) as usize);
+        if b == 0 || a + b > delay {
+            return false;
+        }
+        v.player.release = Some((a, b));
         true
     })
 }
