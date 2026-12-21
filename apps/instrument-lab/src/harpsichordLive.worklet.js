@@ -11,18 +11,28 @@ class PluckedManual extends AudioWorkletProcessor {
     }
   }
 
-  prepare({ module, geometry, ports }) {
+  prepare({ module, geometry, ports, hand }) {
     if (sampleRate !== 48000) throw Error("Expected a 48 kHz instrument context");
     const b = new WebAssembly.Instance(module, {}).exports;
     // The first export constructs the bank and can grow linear memory.
     const base = b.pluck_geometry();
     new Float64Array(b.memory.buffer, base, 112 * 13).set(geometry);
     new Float32Array(b.memory.buffer, b.pluck_ports(), ports.length).set(ports);
-    if (!b.pluck_prepare(ports.length)) throw Error("Incompatible bridge data");
+    if (hand) {
+      if (hand.length !== 386) throw Error("Incomplete hand and lever data");
+      new Float64Array(b.memory.buffer, b.pluck_hand(), hand.length).set(hand);
+      if (!b.pluck_attach(ports.length)) throw Error("Incompatible hand, lever or bridge data");
+      // Reacquire memory after prepare. Rendering never grows the heap.
+      this.pose = new Float64Array(b.memory.buffer, b.pluck_hand() + 8 * hand.length, 8);
+    } else if (!b.pluck_prepare(ports.length)) throw Error("Incompatible bridge data");
     this.bank = b;
     this.out = new Float32Array(b.memory.buffer, b.pluck_output(), 592);
+    if (hand) {
+      this.contact = new Float32Array(b.memory.buffer, b.pluck_output() + 4 * 592, 56 * 12);
+      this.report = new Float32Array(56 * 12);
+    }
     // Two 112-wire strips (travel and energy), then the row that drives
-    // each of the 56 shared keys. Both rows have the same cam when paired.
+    // each of the 56 shared keys in the earlier cam-based assemblies.
     this.probes = new Uint8Array(2 * 112 + 56);
     this.queue = [];
     this.active = false;
@@ -43,7 +53,14 @@ class PluckedManual extends AudioWorkletProcessor {
     for (let i = 0; i < left.length;) {
       while (this.queue.length && this.queue[0].frame <= currentFrame + i) {
         const event = this.queue.shift();
-        b.pluck_key(event.key, event.velocity, event.ranks);
+        if (this.pose) {
+          if (event.after) {
+            b.pluck_pressure(event.key, event.pressure);
+            continue;
+          }
+          if (event.velocity > 0) this.pose.set(event.pose);
+          b.pluck_gesture(event.key, event.velocity, event.ranks, event.lift, event.pressure);
+        } else b.pluck_key(event.key, event.velocity, event.ranks);
         // Keep the selection through key-up. A previous rank can still be
         // returning when a fresh stroke starts on the other rank.
         if (event.velocity > 0 && event.key >= 36 && event.key <= 91)
@@ -69,7 +86,9 @@ class PluckedManual extends AudioWorkletProcessor {
         energy += e;
         this.probes[j + 112] = Math.min(255, Math.round(255 * Math.sqrt(e / 0.0005)));
       }
-      this.port.postMessage({ field: this.probes, energy });
+      // postMessage clones just these two small arrays, never the Wasm heap.
+      if (this.contact) this.report.set(this.contact);
+      this.port.postMessage({ field: this.probes, energy, contact: this.report });
       this.next = currentFrame + 768;
     }
     return true;

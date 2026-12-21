@@ -110,6 +110,7 @@ nav,
 .scope h3,
 #jumps,
 #caption > div,
+#gripTools,
 #lenses,
 #layers,
 #studies {
@@ -204,7 +205,23 @@ h1 span,
   height: 37px;
   background-color: #172124;
 }
+#editions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 20px;
+}
+#edition {
+  padding: 8px 13px;
+  border: 1px solid #5e9988;
+  border-radius: 7px;
+  background: #102f2b;
+  color: #a3f2d5;
+  font: 550 15px/1.3 var(--serif);
+  margin-bottom: 12px;
+}
 #metals {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 10px 20px;
@@ -271,6 +288,13 @@ html[data-material="gold"] #material select {
   cursor: default;
 }
 @media (max-width: 740px) {
+  #edition {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  #editions {
+    gap: 0;
+  }
   #metals {
     gap: 5px;
     margin-bottom: 9px;
@@ -493,6 +517,7 @@ html[data-material="gold"] #material select {
 #renderer,
 #reading,
 #zoom,
+#gripTools,
 #lenses,
 #layers,
 #scale {
@@ -537,6 +562,7 @@ html[data-material="gold"] #material select {
   width: 34px;
 }
 #lenses,
+#gripTools,
 #layers,
 #scale {
   bottom: 12px;
@@ -553,6 +579,8 @@ html[data-material="gold"] #material select {
   background: #121f25e8;
 }
 #lenses button,
+#handView,
+#gripTools button,
 #layers button {
   font-size: 11px;
   padding: 5px 10px;
@@ -1089,6 +1117,7 @@ h2 {
     font-size: 11px;
   }
   #lenses,
+  #gripTools,
   #layers {
     bottom: 6px;
     right: 7px;
@@ -1096,6 +1125,8 @@ h2 {
     padding: 2px;
   }
   #lenses button,
+  #handView,
+  #gripTools button,
   #layers button {
     font-size: 10px;
     padding: 4px clamp(3px, 1.35vw, 7px);
@@ -1634,7 +1665,7 @@ body[data-concert] .heading::after {
 }
 #liveSwitch:hover { background: #ffdb9b; }
 body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
-.playing-live :is(.piece, #about, #choices, #metals, #transport, #lower, #trail, #jumps,
+.playing-live :is(.piece, #about, #choices, #editions, #transport, #lower, #trail, #jumps,
   #lessons, #desk aside, #pins, #caption, #observed, #quantity, #views button:not([data-view="case"], [data-view="keys"])) {
   display: none !important;
 }
@@ -1740,6 +1771,7 @@ body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
 #manualKeys .sharp[aria-pressed="true"] { background: linear-gradient(#975224,#ffcb7f); }
 #liveGuide, #manual details { font-size: 13px; color: var(--text); }
 #liveGuide { margin: 15px 0 7px; }
+#liveTouch { color: var(--teal); font-variant-numeric: tabular-nums; }
 #midiChoice { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 #midiDevice { min-width: 0; max-width: 22ch; text-overflow: ellipsis; }
 #midiState { overflow-wrap: anywhere; }

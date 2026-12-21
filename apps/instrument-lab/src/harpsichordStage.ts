@@ -1,6 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { player, type Playing } from "./harpsichordHands";
 
 import { canvas, decoration, platform, engraving, finishPainting, moulding, nameplate } from "./harpsichordMarquetry";
 export type View =
@@ -23,6 +24,7 @@ export const diagram = (v: View) =>
   ["jack", "release", "sound", "wire", "spectrum", "touch", "pair", "cycle", "modes"].includes(v);
 export type Wire = {
   x: number;
+  pivot?: number;
   key: number;
   length: number;
   mu: number;
@@ -37,6 +39,8 @@ export type Wire = {
   lift: number;
 };
 export type Layout = {
+  jackRange_m?: number;
+  levers?: [number, number, number, number][];
   ribs: [number, number, number, number, number][];
   wires: Wire[];
   nodes: [number, number][];
@@ -51,6 +55,9 @@ export type Layout = {
     hinge_m: number;
     overhang_m: number;
     pivot_to_nut_m: number;
+    follower_kg?: number;
+    section_m?: [number, number];
+    stop_allowance_m?: number;
     tail_margin_m: number;
     travel_m: number;
     bridge_height_m: number;
@@ -924,9 +931,10 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const keys: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>[] = [];
   // Each natural has a full head and a tail mortised around its neighbours.
   // Build in key-local coordinates with the balance pin as rotation centre.
-  const pivot = card.pivot_to_nut_m ?? 0.142;
+  const balance = (wire: Wire) => wire.pivot ?? card.pivot_to_nut_m ?? 0.142;
   const resting = [0, 1, 2, 3, 4].map((kind) => {
     const black = kind === 4;
+    const pivot = balance(wires.find(w => sharp(w.key) === black)!);
     const half = step / 2 - 0.00085;
     const l = -half + (kind & 1 ? 0.0056 : 0),
       r = half - (kind & 2 ? 0.0056 : 0);
@@ -994,7 +1002,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
             2 * Number(i + 1 < keyCount && sharp(wires[(i + 1) * ranks]!.key))
       ]!;
     const mesh = new T.Mesh(bank.geometry, bank.material.clone());
-    mesh.position.set(x, -0.0535, pivot);
+    mesh.position.set(x, -0.0535, balance(wires[i * ranks]!));
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.userData.bank = bank;
     mesh.updateMatrix();
@@ -1157,6 +1165,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const fieldPalette = new Uint32Array(paletteBytes.buffer);
   const fieldPixels = new Uint32Array(pixels.buffer);
   const cut = section(scene, layout, nx, ny, pickColour);
+  const paintPlayer = layout.levers ? player(root, layout) : undefined;
   function frame(
     take: Layout,
     table: Uint8Array,
@@ -1165,6 +1174,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     fieldCodes: Int16Array,
     split?: CrossSection,
     motion: "score" | "manual" = "score",
+    posture?: Playing,
   ) {
     root.visible = !split;
     cut.root.visible = !!split;
@@ -1174,6 +1184,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       return;
     }
     const n = wires.length;
+    paintPlayer?.(posture);
     const read = (j: number) => (offset < 0 ? 0 : table[offset + j]!);
     const field = view === "field" || view === "air";
     plate.geometry = field ? fieldBoard : board;
@@ -1185,7 +1196,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       keyboardDirty = false;
     for (let i = 0; i < keyCount; i++) {
       let energy = 0;
-      // The score stores jack heights relative to the back row's lift.
+      // The latest score includes the rail allowance in its jack range.
       // Live travel is normalized per jack. The worklet identifies the
       // row struck most recently so a returning jack cannot mask a repeat.
       const row = motion === "manual" ? read(2 * n + i) : 0;
@@ -1197,7 +1208,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         const follower = jacks[j % ranks]!.instanceMatrix.array;
         const wire = take.wires[j]!;
         const travel = read(j);
-        const lift = motion === "manual" ? wire.lift : card.travel_m;
+        const lift = motion === "manual" ? wire.lift : take.jackRange_m ?? card.travel_m;
         const height = Math.fround(h - wire.clearance + (lift * travel) / 255);
         if (follower[16 * i + 13] !== height) {
           follower[16 * i + 13] = height;
@@ -1205,7 +1216,9 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         }
       }
       const key = keys[i]!;
-      const lit = energy > 0 || dip > 0;
+      const back = wires[i * ranks]!;
+      const angle = posture?.angles[i] ?? Math.atan2((card.travel_m * dip) / 255, balance(back) + back.pluck);
+      const lit = energy > 0 || angle > 0;
       if (lit !== key.visible) {
         keyboardDirty = true;
         key.visible = lit;
@@ -1216,7 +1229,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         }
       }
       if (!lit) continue;
-      key.rotation.x = Math.atan2((card.travel_m * dip) / 255, pivot + wires[i * ranks]!.pluck);
+      key.rotation.x = angle;
       key.material.emissiveIntensity = 2.5 * Math.sqrt(energy);
     }
     if (keyboardDirty) {
@@ -1485,6 +1498,8 @@ export async function createStage(
     refine = 0;
   const jitterCycle = 16;
   const pan = v(0, 0, 0);
+  const handCentre = v(instrument.mid, 0, .24);
+  let follow = -1;
   let lens: "full" | "desk" | "rose" | "pluck" | "lid" | "plaque" = "desk",
     opened = false;
   const pose = () => {
@@ -1498,6 +1513,7 @@ export async function createStage(
       full: [v(0.345, -0.161, -0.47 * ratio), 1.1, 0.215, 0.85 + 1.31 * ratio, 1.955 + 0.16 * ratio],
       desk: [v(0.391, 0.143, -0.266 * ratio), 1.008, 0.347, 0.95 + 1.04 * ratio, 1.37],
       keys: [v(instrument.mid, -0.04, 0.079), 0.03, 0.77, 1.08, 0.453],
+      hand: [handCentre, follow === 0 ? .54 : -.54, .87, .295, .184],
       plaque: [v(instrument.mid, 0.005, 0.125), -0.11, 0.108, 0.318, 0.123],
       field: [v(0.4, 0, -0.66 * ratio), 1.569, 1.56, 0.47 + 1.57 * ratio, 1.11],
       cut: [v(0.365, -0.014, -0.68 * ratio), 1.43, 0.425, 0.61 + 1.35 * ratio, 1.28],
@@ -1510,7 +1526,7 @@ export async function createStage(
       view === "jack"
         ? "action"
         : view === "keys"
-          ? "keys"
+          ? follow >= 0 ? "hand" : "keys"
           : view === "field" || view === "air"
             ? opened
               ? "cut"
@@ -1764,9 +1780,11 @@ export async function createStage(
     close?: ActionFrame,
     live = false,
     motion: "score" | "manual" = "score",
+    posture?: Playing,
   ) {
     if (busy || (diagram(view) && !close)) return;
-    const stamp = close ? [close.id, close.returning, close.sample].join("/") : "";
+    const stamp = close ? [close.id, close.returning, close.sample].join("/") :
+      posture && posture.mode !== "bare" ? posture.mode + "/" + Math.round(posture.time * 1000) : "";
     const changed = stamp !== actionStamp || dirty || index !== lastFrame || take.id !== lastId;
     if (!changed && (live || !refine)) return;
     const offset = motion === "manual" ? 0 : index * 2 * take.wires.length;
@@ -1780,7 +1798,17 @@ export async function createStage(
         action.root.visible = true;
         action.draw(close);
       } else {
-        instrument.frame(take, table, offset, view, codes, split, motion);
+        const palm = posture?.palms[follow];
+        if (view === "keys" && palm) {
+          // Keep the wrist in frame without snapping from key to key.
+          // User rotation, zoom and pan remain relative to this hand.
+          const x = .001 * palm[0]!, z = .257 - .001 * (palm[1]! + 20);
+          if (x !== handCentre.x || z !== handCentre.z) {
+            handCentre.set(x, -.019, z);
+            pose();
+          }
+        }
+        instrument.frame(take, table, offset, view, codes, split, motion, posture);
         instrument.strings(
           camera,
           Math.max(1, el.clientHeight) * T.MathUtils.clamp(devicePixelRatio, 1, 4),
@@ -1806,6 +1834,8 @@ export async function createStage(
       .then(() => {
         if (start === rev) {
           el.dataset.frame = String(index);
+          if (posture) el.dataset.hands = posture.mode;
+          else delete el.dataset.hands;
           if ("renderAsync" in active) {
             const info = active.info.f3d;
             el.dataset.resolution = String(active.getRenderScale());
@@ -1834,6 +1864,11 @@ export async function createStage(
   }
   return {
     select,
+    followHand(which: number) {
+      if (which === follow) return;
+      follow = which;
+      if (view === "keys") select(view);
+    },
     resize,
     prepare,
     activate,

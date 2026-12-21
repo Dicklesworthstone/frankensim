@@ -75,6 +75,7 @@
           >
         </div>
       </section>
+      <div id="editions">
       <section id="metals" hidden aria-label="Compare the instruments">
         <button type="button" id="alloy" aria-pressed="false">
           <span class="coin" aria-hidden="true">Au</span>
@@ -84,6 +85,8 @@
         <span id="specimen"></span>
         <button type="button" id="whyGold">Why a shorter scale?</button>
       </section>
+      <!-- K208 companion -->
+      </div>
       <section id="desk" aria-label="Performance">
         <section id="transport">
           <button id="play" disabled aria-label="Play" title="Play or pause (space)">
@@ -143,7 +146,7 @@
           <section id="viewer">
             <div id="views" role="group" aria-label="View">
               <button data-view="case" aria-pressed="true">Instrument</button>
-              <button data-view="keys" aria-pressed="false">Keys</button>
+              <button data-view="keys" aria-pressed="false">Hands</button>
               <button data-view="jack" aria-pressed="false">Pluck</button>
               <button data-view="release" aria-pressed="false">Release</button>
               <button data-view="pair" aria-pressed="false">Unison</button>
@@ -179,6 +182,16 @@
                   ><button data-shot="full">Full</button><button data-shot="lid">Painting</button
                   ><button data-shot="rose">Rose</button><button data-shot="pluck">Jacks</button
                   ><button data-shot="plaque" title="FrankenSim maker’s plaque">Plaque</button>
+                </div>
+                <div id="gripTools" role="group" aria-label="Hand anatomy" hidden>
+                  <select id="handView" aria-label="Follow a hand">
+                    <option value="-1">Both</option>
+                    <option value="0">Left</option>
+                    <option value="1">Right</option>
+                  </select>
+                  <button data-grip="hands" aria-pressed="true">Hands</button>
+                  <button data-grip="tendons" aria-pressed="false">Tendons</button>
+                  <button data-grip="bare" aria-pressed="false">Keys only</button>
                 </div>
                 <div id="layers">
                   <button id="openCase" aria-pressed="false">Cutaway</button>
@@ -310,6 +323,7 @@
           <div id="manualKeys" role="group" aria-label="Keyboard"></div>
           <div id="bassKeys" role="group" aria-label="Lower octave"></div>
           <div id="liveGuide">
+            <span id="liveTouch" hidden title="Combined force on the keys and the greatest compression of a fingertip"></span>
             <span class="typingGuide"><span id="bassHint">Hold <b>C</b> for bass. </span>Play <b>A D G</b> for a chord. Shift octave with <b>Z X</b>.</span>
             <span class="fingerGuide">Slide to play a run. Hold several keys together for a chord.</span>
             <label id="midiChoice" hidden>MIDI input <select id="midiDevice"></select></label>
@@ -318,8 +332,9 @@
           <details>
             <summary>How live play works</summary>
             <p>Each key lifts two quills. Try the back 8′ alone, then both together. Listen for the two releases and watch the energy in the strings fall when you lift your fingers. The register buttons affect the next pluck. Touch changes how quickly the quill rises. A pen or MIDI keyboard supplies its own touch. Changing octave leaves held notes ringing until you release them. Return to the score to change the soundboard or lower the front quill.</p>
-            <p>Choose MIDI to allow access once. Play all connected inputs together or select one. All 16 channels play C2–G6. Key velocity sets the stroke speed, and expression (CC 11) lightens the next stroke, including across an MPE zone. Move the modulation wheel (CC 1) from low to high for back, both or front. These are uncalibrated playing controls. The strings have fixed tuning and the dampers return with the keys. Bend, pressure, release speed and pedals have no effect.</p>
-            <p>The browser computes each pluck and the motion of the strings in WebAssembly. The live model follows 128 soundboard modes in time and approximates higher modes at each string frequency. It simplifies the action and room and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz.</p>
+            <p>Choose MIDI to allow access once. Play all connected inputs together or select one. All 16 channels play C2–G6. Velocity sets finger speed and effort. Expression (CC 11) lightens the next stroke, including across an MPE zone. Move the modulation wheel (CC 1) from low to high for back, both or front. Tuning is fixed and the dampers return with the keys. There’s no pitch bend or damper pedal.</p>
+            <p data-fingers hidden>Press harder after a pluck. Channel or key pressure changes the force under the finger once the quill has passed the string. Release velocity sets how quickly the finger opens. Legato (CC 68) gives it a gentler lift. These controls are uncalibrated. The readout shows total force and the deepest fingertip compression. When a chord exceeds the reach of two hands, independent fingers still operate every lever.</p>
+            <p>The browser computes the <span data-fingers hidden>finger, lever, </span>jacks and strings in WebAssembly. It follows 128 soundboard modes in time and approximates higher modes at each string frequency. Live play uses a rigid upper stop and a smaller room model and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz.</p>
           </details>
         </section>
         <div id="jumps" aria-label="Jump to passage"></div>
@@ -449,7 +464,10 @@
         with the audio clock paused.
       </p>
       <p>
-        The player prescribes key travel. Each jack bends a quill against a moving wire. The contact runs off
+        <span data-cam>The player prescribes key travel.</span>
+        <span data-fingers hidden>The player pulls on flexor tendons. A soft pad presses on a lever and two
+        jacks push back. In <b>Hands</b>, follow either hand and choose <b>Tendons</b> to see the pull through the joints.</span>
+        Each jack bends a quill against a moving wire. The contact runs off
         the edge at a time set by the wire and leaf. Both 8′ registers play at equal temperament, A4 = 440 Hz.
         Use the arrows to step between individual strokes, including the notes of a rolled chord. The solid
         curve shows the chosen jack’s force. Its partner appears as a dashed curve. On return, the tip pivots
@@ -519,7 +537,11 @@
       <h2>What remains approximate</h2>
       <p>
         The string plan determines the bent side. The painting, stand, key profiles and jack carvings are
-        illustrative. Key rotation uses the sampled back jack as a proxy. Use Release for measured motion at
+        illustrative. <span data-cam>Key rotation uses the sampled back jack as a proxy.</span>
+        <span data-fingers hidden>Key rotation and loaded joints come from the contact solve. Wrist paths
+        and free fingers interpolate between reaches. Neighbouring digits can intersect in tight exchanges.
+        The hands represent one possible fingering. Arm weight and fatigue are omitted.</span>
+        Use Release for measured motion at
         the quill. The board has six modelled ribs. The rigid lid reflects and screens rays. We omit lid
         vibration, edge diffraction and scattering from case furniture. Bright halos enlarge the sounding
         wires. The wire section uses the actual diameter with a minimum radius for legibility.

@@ -1,5 +1,6 @@
 import "./harpsichord.css";
 import { manual as liveManual } from "./harpsichordLive";
+import { contactAt, scoreHands, liveHands, type HandMode } from "./harpsichordHands";
 import { createStage, type Layout, type View } from "./harpsichordStage";
 
 import { diagram, type Layer, type CrossSection } from "./harpsichordStage";
@@ -34,6 +35,12 @@ type Asset = {
   outline: number[];
 };
 type Stroke = {
+  finger?: number;
+  land?: number[];
+  palm?: number[];
+  arrival?: number;
+  depart?: number;
+  lift?: number;
   gesture?: string;
   key: number;
   hand: number;
@@ -45,6 +52,10 @@ type Stroke = {
   rise: number;
 };
 export type Take = Layout & {
+  gripRows?: number;
+  attackRows: number;
+  returnRows: number;
+  edgeRows: number;
   id: string;
   assets: Record<string, Asset>;
   rate: number;
@@ -57,6 +68,8 @@ export type Take = Layout & {
   work: number;
 };
 export type Probes = {
+  pivot?: Uint8Array;
+  finger: Int16Array;
   modes: Float32Array;
   board: Uint8Array;
   force: Int16Array;
@@ -83,6 +96,7 @@ const play = el<HTMLButtonElement>("play"),
   micro = el<HTMLInputElement>("micro"),
   mic = el<HTMLSelectElement>("mic"),
   voicing = el<HTMLSelectElement>("voicing"),
+  handView = el<HTMLSelectElement>("handView"),
   wood = el<HTMLSelectElement>("wood"),
   message = el("message"),
   detail = el<HTMLCanvasElement>("detail"),
@@ -122,9 +136,9 @@ async function read(t: Take, key: string) {
   const asset = t.assets[key]!;
   if (asset.take !== t.id || !asset.file.startsWith(t.id.slice(0, 12) + "-"))
     throw Error("Different performance");
-  return unpack(asset, key);
+  return unpack(asset, key, t.attackRows + t.returnRows);
 }
-async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, key: string) {
+async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, key: string, stride = 0) {
   const data = await bytes(asset.file);
   const hash = await checksum(data);
   // Vite serves .gz as Content-Encoding: gzip. Fetch has already decoded
@@ -138,7 +152,7 @@ async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, 
   if (!asset.delta) return raw;
 
   // Undo packJacks. Verify the restored 8 kHz strip against the full studio.
-  if (!key.startsWith("jack-") || raw.byteLength % (705 * 5 * 2)) throw Error("Invalid jack page");
+  if (!key.startsWith("jack-") || !stride || raw.byteLength % (stride * 5 * 2)) throw Error("Invalid jack page");
   const planes = new Uint8Array(raw);
   const output = new Uint16Array(raw.byteLength / 2);
   let i = 0;
@@ -154,11 +168,14 @@ async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, 
   return output.buffer;
 }
 async function loadProbes(t: Take): Promise<Probes> {
-  const [keyboard, force, flow] = await Promise.all([read(t, "keys"), read(t, "force"), read(t, "breath")]);
+  const [keyboard, force, flow, pivot] = await Promise.all([
+    read(t, "keys"), read(t, "force"), read(t, "breath"), t.levers && read(t, "pivot"),
+  ]);
   const rows = Math.floor(Math.round(t.seconds * t.rate) / 800);
   if (
     keyboard.byteLength !== rows * 2 * t.wires.length ||
-    force.byteLength !== t.escapes.length * 321 * 2 ||
+    (pivot && pivot.byteLength !== rows * t.levers!.length) ||
+    force.byteLength !== t.escapes.length * t.attackRows * 2 ||
     flow.byteLength !== rows * 8 ||
     t.frequencies.length !== 24 ||
     t.airMap.length !== t.nodes.length ||
@@ -167,6 +184,8 @@ async function loadProbes(t: Take): Promise<Probes> {
     throw Error("Incomplete performance");
   return {
     field: new Uint8Array(keyboard),
+    pivot: pivot && new Uint8Array(pivot),
+    finger: new Int16Array(0),
     force: new Int16Array(force),
     breath: new Float32Array(flow),
     board: new Uint8Array(0),
@@ -198,17 +217,19 @@ function measurements(frame: number, event: number) {
   const frames = Math.floor(Math.round(t.seconds * t.rate) / 800);
   function need(
     key:
-      "port" | "board" | "motion" | "air" | "wave" | "jack" | "cycle" | "modes" | "edge" | "rays" | "flight",
+      "port" | "board" | "motion" | "air" | "wave" | "jack" | "cycle" | "modes" | "edge" | "rays" | "flight" | "finger",
     width: number,
     stroke = false,
   ) {
     const rows = key === "modes" ? t.nodes.length + frames : stroke ? t.escapes.length : frames;
     const at = stroke ? event * 2 : clamp(frame, frames - 1);
     const block = key === "modes" ? rows : stroke ? 64 : 480;
-    const reach = stroke ? 0 : 48;
+    // A chord or a long held bass can span a page boundary. Keep the
+    // preceding gestures alive while the upper voice moves ahead.
+    const reach = key === "finger" ? 60 : stroke ? 0 : 48;
     const first = Math.floor(Math.max(0, at - reach) / block);
     const lastPage = Math.floor(Math.min(rows - 1, at + reach) / block);
-    const ahead = source ? (stroke ? 18 : 75) : 0;
+    const ahead = source && key !== "finger" ? (stroke ? 18 : 75) : 0;
     const end = Math.floor(Math.min(rows - 1, at + reach + ahead) / block);
     for (let i = first; i <= end; i++) {
       const id = key === "modes" ? key : key + "-" + i;
@@ -260,10 +281,11 @@ function measurements(frame: number, event: number) {
     if (view === "air" || split) need("air", 2 * t.volumes);
     if (view === "field" || split) need(layer === "signed" ? "motion" : "board", t.nodes.length);
   }
-  if (view === "jack") need("jack", 705 * 5, true);
+  if (view === "jack") need("jack", (t.attackRows + t.returnRows) * 5, true);
+  if (showingPlayer()) need("finger", t.gripRows! * 6, true);
   if (view === "wire") need("wave", 33 * 2 * 49, true);
   if (view === "cycle") need("cycle", 769 * 4, true);
-  if (view === "release") need("edge", 512 * 8, true);
+  if (view === "release") need("edge", t.edgeRows * 8, true);
   if (view === "sound") {
     if (paths) need("flight", 769, true);
     else need("rays", 15);
@@ -272,6 +294,24 @@ function measurements(frame: number, event: number) {
   return available;
 }
 let take: Take, probes: Probes, stage: Awaited<ReturnType<typeof createStage>> | undefined;
+let handMode: HandMode = "hands";
+const showingPlayer = () => view === "keys" && handMode !== "bare" && !!take?.gripRows;
+function followHand() {
+  const visible = showingPlayer();
+  handView.hidden = !visible;
+  stage?.followHand(visible ? +handView.value : -1);
+  const unit = visible ? "millisecond" : sampleView() ? "sample" : "probe frame";
+  el("back").setAttribute("aria-label", "Step back one " + unit);
+  el("forward").setAttribute("aria-label", "Step forward one " + unit);
+  last = -1;
+  wake();
+}
+function traceHand(i: number) {
+  if (!showingPlayer() || +handView.value < 0) return i;
+  const part = 1 - Number(handView.value);
+  while (i > 0 && take.events[i]!.hand !== part) i--;
+  return take.events[i]!.hand === part ? i : Math.max(0, take.events.findIndex(e => e.hand === part));
+}
 type Entry = {
   id: string;
   wood: string;
@@ -320,7 +360,14 @@ function selectedEntry(metal = wantsGold, lowered = voicing.value === "1") {
 function loadTake(entry: Entry) {
   return cached(takes, entry.id, 6, async () => {
     const t: Take = JSON.parse(new TextDecoder().decode(await unpack(entry, "score")));
+    // Studio exports before the finger-operated action used shorter windows.
+    t.attackRows ??= 321;
+    t.returnRows ??= 384;
+    t.edgeRows ??= 512;
     if (
+      (t.levers ? t.attackRows !== 513 || t.returnRows !== 512 || t.edgeRows !== 1024 ||
+        !t.gripRows || t.gripRows % 2 || t.levers.length !== 56 :
+        t.attackRows !== 321 || t.returnRows !== 384 || t.edgeRows !== 512) ||
       t.id !== entry.id ||
       t.wood !== entry.wood ||
       t.card.stagger_m !== entry.stagger ||
@@ -379,7 +426,7 @@ function describe() {
     el("specimen").textContent = name + " · Full scale";
     el("specimen").title = "";
   }
-  wood.disabled = gold;
+  wood.disabled = gold || !catalog.some(c => c.wood === "cedar-western-red");
   wood.value = gold ? "gold" : boardChoice;
   const u = new URL(location.href);
   if (gold) u.searchParams.set("gold", "1");
@@ -683,8 +730,8 @@ const descriptions: Record<View, [string, string]> = {
     "One key raises two jacks. Each plucks a different string at the same pitch. Watch the pair light up, then follow the power they deliver to the bridge and the air moving through the rose. The painted case and stand are illustrative.",
   ],
   keys: [
-    "Gold above middle C · Mint below · Brightness tracks energy",
-    "The key starts moving before either jack releases its string. As a jack falls, a felt pad closes on the wire. A bright wire can keep ringing under a different note. Zoom in to follow the staggered rows.",
+    "Gold from middle C · Mint below · Brightness tracks string energy",
+    "Watch the pad flatten as the key begins to turn. Both jacks push back through one lever. Choose Tendons to see the bones and the flexors pulling across multiple joints. The fingering is a playable reading of the score. The player’s build and resting posture are estimates.",
   ],
   jack: [
     "Stroke microscope · Samples every 0.125 ms",
@@ -788,9 +835,7 @@ function pick(v: View, saved?: ReturnType<typeof inspection>) {
   watch.value = String(selected);
   el("modeTools").hidden = v !== "modes";
   el("tickAhead").hidden = el("tickBack").hidden = !sampleView();
-  const stepUnit = sampleView() ? "sample" : "probe frame";
-  el("back").setAttribute("aria-label", "Step back one " + stepUnit);
-  el("forward").setAttribute("aria-label", "Step forward one " + stepUnit);
+  followHand();
   el("snap").hidden = v !== "release";
   el("listener").hidden = v !== "sound";
   rank.hidden = v === "sound";
@@ -805,14 +850,15 @@ function pick(v: View, saved?: ReturnType<typeof inspection>) {
   el("return").hidden = v !== "jack";
   returning = saved?.returning ?? false;
   el("return").setAttribute("aria-pressed", String(returning));
-  micro.max = v === "release" ? "511" : sampleView() ? "768" : v === "wire" ? "32" : returning ? "383" : "320";
-  // Restore the range first. The keyboard view clamps the slider to 320.
+  if (take) micro.max = String(strokeLimit());
+  // Restore the correct range before restoring a saved time.
   if (saved) micro.value = saved.sample;
   el("followBand").hidden = v !== "spectrum";
   for (const id of ["model", "pins", "stagefoot", "renderer", "reading", "annotate"])
     el(id).hidden = diagram(v);
   el("layers").hidden = el("scale").hidden = !field;
   el("lenses").hidden = v !== "case";
+  el("gripTools").hidden = v !== "keys" || !take?.levers;
   const [guide] = descriptions[v];
   el("legend").textContent = guide;
   el("explain").textContent = storyFor(v);
@@ -908,6 +954,7 @@ async function change(listen = false) {
       stage?.activate(target);
     }
     take = target;
+    micro.max = String(strokeLimit());
     describe();
     mode.replaceChildren(
       ...take.frequencies.map((f, i) => new Option(i + 1 + "  ·  " + f.toFixed(1) + " Hz", String(i))),
@@ -1119,7 +1166,7 @@ function inspect(index: number, s: number) {
     sampled = sampleView(),
     snap = view === "release",
     tick = Math.floor(s * take.rate + 1e-6),
-    max = snap ? 511 : sampled ? 768 : string ? 32 : returning ? 383 : 320;
+    max = strokeLimit();
   if (!manual && !sampled)
     micro.value = String(
       string ? clamp(Math.floor((tick - release) / 24), 32)
@@ -1132,7 +1179,7 @@ function inspect(index: number, s: number) {
     if (+micro.value >= max) slow = 0;
   }
   const i = +micro.value,
-    base = ((id % 192) * 705 + (returning ? 321 : 0)) * 5;
+    base = ((id % 192) * (take.attackRows + take.returnRows) + (returning ? take.attackRows : 0)) * 5;
   el("pitch").textContent =
     note(event.key) + (detail.clientWidth < 560 ? "" : " · " + (wire.length * 1000).toFixed(0) + " mm");
   // Return samples stay on the six-step grid anchored at key down.
@@ -1370,7 +1417,7 @@ function inspect(index: number, s: number) {
   c.fillStyle = "#071519bb";
   c.fillRect(0, h * 0.78, w, h * 0.16);
   if (!returning) {
-    const other = ((id ^ 1) % 192) * 705 * 5;
+    const other = ((id ^ 1) % 192) * (take.attackRows + take.returnRows) * 5;
     c.beginPath();
     c.setLineDash([3, 4]);
     for (let j = 0; j <= max; j++)
@@ -1493,7 +1540,9 @@ function frame() {
     stage?.resize();
   }
   if (live) {
-    stage?.update(take, live.field, 0, codes, undefined, undefined, live.sounding, "manual");
+    stage?.update(take, live.field, 0, codes, undefined, undefined, live.sounding, "manual",
+      liveHands(live.hands, view === "keys" ? handMode : "bare"));
+    if (view === "keys" && handMode !== "bare" && live.hands?.returning) wake();
     const canvas = el("model");
     if (canvas.dataset.take === take.id && canvas.dataset.view === view)
       canvas.style.visibility = "visible";
@@ -1538,6 +1587,7 @@ function frame() {
       manual,
       rank.value,
       inspectIndex,
+      handMode,
     ].join("|");
     if (
       !el("stage").hasAttribute("aria-busy") &&
@@ -1546,7 +1596,8 @@ function frame() {
       !(view === "jack" && macro) &&
       overlayKey === key
     ) {
-      if (!diagram(view)) stage?.update(take, probes.field, f, codes, split, undefined, !!source);
+      if (!diagram(view)) stage?.update(take, probes.field, f, codes, split, undefined, !!source, "score",
+        scoreHands(take, probes, s, showingPlayer() ? handMode : "bare"));
       // Data arrival or render completion schedules the next paused frame.
       return;
     }
@@ -1565,7 +1616,7 @@ function frame() {
       void pairScore(take);
       return;
     }
-    if (!measurements(f, index)) {
+    if (!measurements(f, showingPlayer() ? i : index)) {
       el("stage").setAttribute("aria-busy", "true");
       // Data arrival or render completion schedules the next paused frame.
       return;
@@ -1577,7 +1628,8 @@ function frame() {
       p: probes,
       audio: buffer,
       frame: f,
-      index: pinned || microView ? index : i,
+      index: showingPlayer() ? traceHand(i) : pinned || microView ? index : i,
+      fingers: showingPlayer(),
       s,
       view,
       layer,
@@ -1603,6 +1655,12 @@ function frame() {
     }
     if (!diagram(view) && stage) {
       if (view === "field" || view === "air") mapCells(d, codes, split);
+      else if (showingPlayer()) {
+        const e = take.events[d.index]!, row = contactAt(take, probes, d.index, s);
+        write("observed", (e.hand ? "Left " : "Right ") +
+          ["thumb", "index", "middle", "ring", "little"][e.finger!] + " · " + note(e.key));
+        write("quantity", (row?.[7] ?? 0).toFixed(2) + " N · " + ((row?.[6] ?? 0)*1000).toFixed(2) + " mm");
+      }
       else {
         const n = take.wires.length,
           o = f * 2 * n,
@@ -1618,7 +1676,8 @@ function frame() {
         );
         write("quantity", started ? Math.round(energy(j) + energy(j + 1)) + " µJ" : "112 strings");
       }
-      stage.update(take, probes.field, f, codes, split, undefined, !!source);
+      stage.update(take, probes.field, f, codes, split, undefined, !!source, "score",
+        scoreHands(take, probes, s, showingPlayer() ? handMode : "bare"));
       if (
         model.dataset.take === take.id &&
         model.dataset.view === view &&
@@ -1636,7 +1695,7 @@ function frame() {
         Math.abs(f - shown) < 480
       ) {
         const time = (shown + 1) / 60;
-        const old = { ...d, s: time, index: pinned ? index : eventAt(time), frame: shown, node: selected };
+        const old = { ...d, s: time, index: pinned && !d.fingers ? index : traceHand(eventAt(time)), frame: shown, node: selected };
         if (view === "field" || view === "air") mapCells(old, codes, split);
         labels(old, stage.project, showLabels && model.style.visibility !== "hidden", shot, split);
         if (view === "field" || view === "air") mapCells(d, codes, split);
@@ -1937,7 +1996,8 @@ function connect(t: Take) {
       if (sampleView()) return stepSample(k);
       if (!ready) return;
       stop();
-      move((Math.floor(position * 60 + 1e-6) + k) / 60);
+      const rate = showingPlayer() ? 1000 : 60;
+      move((Math.floor(position * rate + 1e-6) + k) / rate);
     };
   phrase.onclick = (e) => {
     if (!ready) return;
@@ -2073,6 +2133,13 @@ async function init() {
   // The instrument is playable as soon as its construction is known,
   // even if the separate score assets are still loading or unavailable.
   take = first;
+  for (const item of document.querySelectorAll<HTMLElement>("[data-fingers]")) item.hidden = !take.levers;
+  for (const item of document.querySelectorAll<HTMLElement>("[data-cam]")) item.hidden = !!take.levers;
+  if (take.levers && !catalog.some(c => c.wood === "cedar-western-red") && !startLive) pick("keys");
+  if (!take.levers) {
+    el("views").querySelector<HTMLButtonElement>('[data-view="keys"]')!.textContent = "Keys";
+    descriptions.keys[1] = "Follow the returning jacks. As each drops, its felt pad closes on the wire.";
+  }
   // A sample can be pinned before the first recorded frame arrives.
   inspectIndex = inspectionAt(position);
   codes = new Int16Array(first.nodes.length);
@@ -2126,6 +2193,14 @@ async function init() {
   }
   for (const b of document.querySelectorAll<HTMLButtonElement>("#views button"))
     b.onclick = () => pick(b.dataset.view as View);
+  const grips = document.querySelectorAll<HTMLButtonElement>("[data-grip]");
+  handView.onchange = followHand;
+  for (const button of grips) button.onclick = () => {
+    handMode = button.dataset.grip as HandMode;
+    for (const b of grips) b.setAttribute("aria-pressed", String(b === button));
+    stage?.invalidate();
+    followHand();
+  };
   el("reset").onclick = () => pick(view);
   play.onclick = toggle;
   seek.oninput = () => move(+seek.value);
@@ -2225,12 +2300,16 @@ async function init() {
     returning = !returning;
     manual = false;
     slow = 0;
-    micro.max = String(returning ? 383 : 320);
+    micro.max = String(strokeLimit());
     el("return").setAttribute("aria-pressed", String(returning));
   };
   frame();
   if (!startLive) await change();
   await rendering;
+}
+function strokeLimit() {
+  return view === "release" ? take.edgeRows - 1 : sampleView() ? 768
+    : view === "wire" ? 32 : (returning ? take.returnRows : take.attackRows) - 1;
 }
 function freezeSample() {
   stop();

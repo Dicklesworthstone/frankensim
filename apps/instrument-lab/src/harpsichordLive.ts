@@ -1,12 +1,15 @@
-import wasm from "./harpsichordLive.wasm?url&no-inline";
+import wasm from "./harpsichordTouch.wasm?url&no-inline";
 import originalTable from "./harpsichordLive.bin?url&no-inline";
 import tallTable from "./harpsichordTall.bin?url&no-inline";
+import planedTable from "./harpsichordPlaned.bin?url&no-inline";
 import processor from "./harpsichordLive.worklet.js?raw";
+import { bones, liveGrip, manualKeys, type ContactGrip } from "./anatomy/manual.js";
 import { midiPermission } from "./live/midiInput";
 import { listenToMidi } from "./live/midiPorts";
 import { MidiGestures } from "./live/midiGestures";
 import { note } from "./harpsichordAtlas";
 import type { Take } from "./harpsichord";
+import type { Playing } from "./harpsichordHands";
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => get<HTMLButtonElement>(id);
@@ -42,6 +45,11 @@ async function bytes(url: string, signal: AbortSignal) {
 // The bridge changes both the bending modes and the moment arm of each
 // wire. Older catalogs use the original board, including in live play.
 function boardTable(card: Take["card"]) {
+  if (card.section_m) {
+    if (card.section_m[0] === 0.0035 && card.section_m[1] === 0.0025 &&
+      card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return planedTable;
+    throw Error("No live modes for this board thickness.");
+  }
   if (card.bridge_height_m === 0.012 && card.bridge_width_m === 0.011) return originalTable;
   if (card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return tallTable;
   throw Error("No live board for this bridge.");
@@ -82,6 +90,14 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     strike = get<HTMLSelectElement>("strike"),
     status = get("liveStatus");
   const field = new Uint8Array(2 * take.wires.length + take.wires.length / take.card.ranks);
+  const contact = new Float32Array(56 * 12);
+  const centre = 500 * 61 * take.card.pitch_m;
+  const tops = manualKeys(36, 56, 42.5, 2 * centre - 85, 9.82);
+  const palms = [[centre - 150, -18, 52], [centre + 95, -18, 52]];
+  const grips = new Map<number, ContactGrip>();
+  const travel: Playing["travel"] = [];
+  let relaxUntil = 0;
+  const forces = new Map<string, number>();
   let sounding = false;
   let failed = false;
   const holders = new Map<string, number>();
@@ -94,18 +110,55 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   let node: AudioWorkletNode | undefined;
   let octave = 4,
     ranks = 3;
-  type Stroke = { frame: number; key: number; velocity: number; ranks: number };
+  type Stroke = {
+    frame: number; key: number; velocity: number; ranks: number;
+    pressure: number; lift: number; pose?: number[];
+  };
   // A late or suspended worklet would play every overdue event in the
   // same sample. Preserve only attacks still held, with their touch and ranks.
   const pending = new Map<number, Stroke>();
-  function send(key: number, velocity = 0) {
-    const event = { frame: Math.round(context.currentTime * context.sampleRate), key, velocity, ranks };
+  const frame = () => Math.round(context.currentTime * context.sampleRate);
+  function pressure(key: number) {
+    let value = 0;
+    for (const [id, note] of holders) if (note === key) value = Math.max(value, forces.get(id) ?? 0);
+    return value;
+  }
+  function weigh(key: number) {
+    if (!take.levers) return;
+    const p = pressure(key), waiting = pending.get(key);
+    if (waiting) waiting.pressure = p;
+    else node?.port.postMessage({ frame: frame(), key, after: true, pressure: p });
+  }
+  function send(key: number, velocity = 0, lift = .55) {
+    const event: Stroke = { frame: frame(), key, velocity, ranks, lift, pressure: pressure(key) };
+    if (velocity > 0 && take.levers) {
+      const down = new Set(holders.values());
+      const held = [...grips.values()].filter(q => q.key !== key && down.has(q.key) && !q.isolated);
+      const grip = liveGrip(tops[key - 36]!, centre, held, palms);
+      const { side, palm, land, pose, id } = grip;
+      if (!grip.isolated) {
+        const i = side < 0 ? 0 : 1;
+        palms[i] = palm;
+        // Leave room for a leap across the middle of the manual.
+        // A resting hand can yield, a loaded one stays anchored.
+        const other = palms[1 - i]!;
+        if (!held.some(q => q.side !== side) && (palm[0]! - other[0]!) * side < 132)
+          palms[1 - i] = [palm[0]! - 150 * side, -18, 52];
+        for (const q of held) if (q.side === side) q.palm = palm;
+      }
+      grips.set(key, grip);
+      const arm = .257 - .001 * land[1]! - take.levers[key - 36]![0];
+      event.pose = [id, arm, ...pose.slice(0, 4), 1.6, pose[4]!];
+    }
     if (velocity > 0 && (!node || context.state !== "running")) {
       pending.set(key, event);
       return;
     }
     // Releases must still reach any wires held before the clock stopped.
-    if (!velocity && pending.delete(key)) return;
+    if (!velocity && pending.delete(key)) {
+      grips.delete(key);
+      return;
+    }
     node?.port.postMessage(event);
   }
   function flushAttacks() {
@@ -123,6 +176,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       meter.textContent = "—";
       sounding = false;
       field.fill(0);
+      contact.fill(0);
+      reportTouch();
       paint();
     } else {
       flushAttacks();
@@ -150,6 +205,19 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         : interrupted() ? "Audio paused" : "Ready to play";
     get("liveNotes").textContent = [...notes].sort((a, b) => a - b).map(note).join("  ") || idle;
   }
+  function reportTouch() {
+    const label = get("liveTouch");
+    label.hidden = !take.levers;
+    if (label.hidden) return;
+    let total = 0, deepest = 0;
+    for (let j = 0; j < contact.length; j += 12) {
+      total += contact[j + 7]!;
+      deepest = Math.max(deepest, contact[j + 6]!);
+    }
+    const detached = [...grips.values()].some(q => q.isolated && contact[(q.key - 36) * 12 + 11]);
+    label.textContent = (detached ? "Independent fingers" : "Finger load") +
+      " · " + total.toFixed(2) + " N · " + (deepest * 1000).toFixed(2) + " mm";
+  }
   function stopAll() {
     // Capture can outlive Escape or a window blur. Require a fresh press
     // before movement can start another glissando.
@@ -157,21 +225,34 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     for (const timer of tapReleases.values()) window.clearTimeout(timer);
     tapReleases.clear();
     holders.clear();
+    forces.clear();
     pending.clear();
     if (node) send(0);
     highlight();
   }
-  function hold(id: string, key?: number, velocity = Number(strike.value)) {
+  function hold(id: string, key?: number, velocity = Number(strike.value), force = 0, lift = .55) {
     if (failed || abort.signal.aborted) return;
     const old = holders.get(id);
-    if (old === key) return;
+    if (old === key && (!key || !id.startsWith("m"))) {
+      if (key && forces.get(id) !== force) {
+        forces.set(id, force);
+        weigh(key);
+      }
+      return;
+    }
     holders.delete(id);
+    forces.delete(id);
     const down = new Set(holders.values());
-    if (old && !down.has(old)) send(old);
+    if (old && old !== key) {
+      if (!down.has(old)) send(old, 0, lift);
+      else weigh(old);
+    }
     if (key && key >= 36 && key <= 91) {
       unlock();
       holders.set(id, key);
+      forces.set(id, force);
       if (!down.has(key)) send(key, velocity);
+      else weigh(key);
     }
     highlight();
   }
@@ -239,6 +320,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       "p" + e.pointerId,
       key ? Number(key.dataset.key) : undefined,
       e.pointerType === "pen" && e.pressure ? e.pressure : undefined,
+      e.pointerType === "pen" ? e.pressure : 0,
     );
   };
   const release = (e: PointerEvent) => {
@@ -340,18 +422,32 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   const owner = (id: string) => "m" + JSON.stringify(id) + "/";
   function attach(id: string) {
     const expression = new Map<number, number>();
+    const weight = new Map<number, number>(), local = new Map<string, number>();
+    const linked = new Set<string>();
+    const prefix = owner(id);
+    const load = (channel: number, name: string): number => {
+      const manager = gestures.manager(channel);
+      const zone = manager === channel ? 0 : weight.get(manager) ?? 0;
+      return Math.min(1, (local.get(name) ?? weight.get(channel) ?? 0) + zone);
+    };
     const gestures = new MidiGestures((g) => {
       // Track expression while another input is soloed. Otherwise moving
       // a pedal back to full travel during a solo leaves a stale soft touch.
       if (g.kind === "control" && g.control === "expression") expression.set(g.channel, g.value);
-      if (selected && selected !== id) return;
+      if (g.kind === "pressure" && g.note === null) weight.set(g.channel, g.value);
+      // A solo change lifts this input's keys before physical note-off.
+      // That later note-off must still clear its per-note pressure.
+      if (selected && selected !== id && g.kind !== "release") return;
       const source = owner(id) + g.channel + "/";
       const show = (detail: string) => {
         activity = { id, detail: `Ch ${g.channel + 1} · ${detail}` };
         reportInput("Opening input…");
       };
       if (g.kind === "release") {
-        hold(source + g.note);
+        const name = source + g.note;
+        const lift = linked.delete(name) ? .35 * g.velocity : g.velocity;
+        local.delete(name);
+        hold(name, undefined, 0, 0, lift);
       } else if (g.kind === "press") {
         if (g.note < 36 || g.note > 91) return show("Outside C2–G6");
         if (failed || !node) return show(failed ? "Audio unavailable" : "Preparing strings…");
@@ -362,8 +458,28 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         const scale = (expression.get(g.channel) ?? 1) *
           (manager === g.channel ? 1 : expression.get(manager) ?? 1);
         const touch = Math.max(1 / 127, g.velocity * scale);
-        hold(source + g.note, g.note, touch);
+        const name = source + g.note;
+        if (gestures.legato(g.channel)) linked.add(name);
+        else linked.delete(name);
+        hold(name, g.note, touch, load(g.channel, name));
         show(note(g.note) + " · touch " + Math.round(127 * touch));
+      } else if (g.kind === "pressure" && take.levers) {
+        // A member's starting pressure can arrive before its note.
+        // The manager loads only fingers on this port and in its zone.
+        if (g.note !== null) {
+          if (!holders.has(source + g.note)) return;
+          local.set(source + g.note, g.value);
+        }
+        for (const [name, key] of holders) {
+          if (!name.startsWith(prefix)) continue;
+          const channel = Number(name.slice(prefix.length).split("/", 1)[0]);
+          if (g.note !== null ? name !== source + g.note :
+            channel !== g.channel && gestures.manager(channel) !== g.channel) continue;
+          if (g.note === null && g.channel === channel) local.delete(name);
+          forces.set(name, load(channel, name));
+          weigh(key);
+        }
+        show("Finger pressure " + Math.round(g.value * 100) + "%");
       } else if (g.kind === "control" && g.control === "expression") {
         show("Expression " + Math.round(100 * g.value) + "%");
       } else if (g.kind === "control" && g.control === "modulation") {
@@ -374,12 +490,22 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     });
     return {
       accept(message: Parameters<MidiGestures["accept"]>[0], time: number) {
-        if (message.kind === "cc" && message.controller === 121) expression.delete(message.channel);
+        // MidiGestures scopes member pressure to the most recent note.
+        // Keep the channel's latest value for its next initial contact.
+        if (message.kind === "channelpressure") weight.set(message.channel, message.value / 127);
+        if (message.kind === "cc" && message.controller === 121) {
+          expression.delete(message.channel);
+          for (const name of local.keys())
+            if (name.startsWith(prefix + message.channel + "/")) local.delete(name);
+        }
         gestures.accept(message, time);
       },
       reset() {
         gestures.reset();
         expression.clear();
+        local.clear();
+        weight.clear();
+        linked.clear();
       },
     };
   }
@@ -435,6 +561,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     if (!requested && permission === "granted") connectMidi();
   }
   if (!toggle.hidden) void connectIfAllowed();
+  reportTouch();
   get("liveEnergy").textContent = "0 µJ";
   get("liveWood").textContent =
     (take.wood.startsWith("gold")
@@ -458,6 +585,10 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     stopAll();
     sounding = false;
     field.fill(0);
+    grips.clear();
+    travel.length = 0;
+    contact.fill(0);
+    reportTouch();
     get("liveEnergy").textContent = "0 µJ";
     paint();
     panel.inert = true;
@@ -505,11 +636,17 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         }),
       );
       if (!geometry.every(Number.isFinite)) throw Error("This construction is missing live wire data.");
+      const hand = take.levers && new Float64Array([
+        ...bones.flat(), card.stop_allowance_m!,
+        ...take.levers.flatMap(row => [...row, card.follower_kg ?? .004]),
+      ]);
+      if (!!card.section_m !== !!hand || (hand && (hand.length !== 386 || !hand.every(Number.isFinite))))
+        throw Error("Incomplete hand and lever data.");
       node = new AudioWorkletNode(context, "frankensim-plucked-manual", {
         numberOfInputs: 0,
         numberOfOutputs: 1,
         outputChannelCount: [2],
-        processorOptions: { module, geometry, ports },
+        processorOptions: { module, geometry, ports, hand },
       });
       node.onprocessorerror = (e) => fail(new Error(e.message || "The audio processor stopped."));
       node.port.onmessage = ({ data }) => {
@@ -528,8 +665,24 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         // retires. Wake the stage on silence so it can finish refinement.
         const settled = sounding && data.energy === 0;
         sounding = data.energy > 0;
-        const changed = settled || field.some((n, i) => n !== data.field[i]);
+        const change = data.contact && contact.some((n, i) => n !== data.contact[i]);
+        const changed = change || settled || field.some((n, i) => n !== data.field[i]);
         field.set(data.field);
+        if (change) {
+          contact.set(data.contact);
+          const down = new Set(holders.values());
+          for (const [key, grip] of grips) {
+            const start = (key - 36) * 12;
+            if (!down.has(key) && !contact[start + 11]) grips.delete(key);
+            // The extension finishes at the key surface. As in the
+            // score, let the unloaded digit return to its resting curl.
+            if (!grip.isolated && contact[start + 11] === grip.id + 1 && contact[start + 2]! > 0) {
+              travel[grip.id] = { before: { at: context.currentTime, tip: grip.land, palm: grip.palm } };
+              relaxUntil = context.currentTime + .15;
+            }
+          }
+          reportTouch();
+        }
         get("liveEnergy").textContent = Math.round(data.energy * 1e6) + " µJ";
         if (changed) paint();
       };
@@ -542,6 +695,11 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   void prepare();
   return {
     field,
+    hands: take.levers ? {
+      contact, grips, palms, travel,
+      get time() { return context.currentTime; },
+      get returning() { return context.state === "running" && context.currentTime < relaxUntil; },
+    } : undefined,
     get sounding() {
       return sounding;
     },

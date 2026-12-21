@@ -70,9 +70,15 @@ for (const engine of ["chromium", "webkit"]) {
             window.manualPort = this.port;
             window.manualContext = this.context;
             window.strokes = [];
+            window.releases = [];
+            window.fingers = undefined;
+            this.port.addEventListener("message", ({ data }) => {
+              if (data.contact) window.fingers = data.contact;
+            });
             const post = this.port.postMessage.bind(this.port);
             this.port.postMessage = (message) => {
               if (message?.velocity > 0) window.strokes.push(message);
+              if (message?.velocity === 0) window.releases.push(message);
               post(message);
             };
             // Record the first moving keys on the audio clock. A stale tap
@@ -148,6 +154,38 @@ for (const engine of ["chromium", "webkit"]) {
         const device = page.getByRole("combobox", { name: "MIDI input" });
         assert.equal(new Set(await device.locator("option").allTextContents()).size, 3);
         assert.equal(await device.inputValue(), "");
+        const played = await page.locator("#liveTouch").isVisible();
+        if (played) {
+          // Lower-zone manager and member, followed by key pressure.
+          // Read the solved load after the arrival transient, not merely
+          // the UI echo of the bytes. Both inputs address middle C.
+          await page.evaluate(() => {
+            window.midi("keys", 0xb0, 68, 127);
+            window.midi("keys", 0xd1, 32);
+            window.midi("keys", 0x91, 60, 91);
+            window.midi("keys", 0xb0, 68, 0);
+          });
+          const note = await page.evaluate(() => window.strokes.at(-1));
+          assert.equal(note.pressure, 32 / 127);
+          assert.equal(note.pose.length, 8);
+          await page.waitForFunction(() => window.fingers?.[24 * 12 + 11] &&
+            window.manualContext.currentTime > window.strokes.at(-1).frame / 48000 + .19);
+          const initial = await page.evaluate(() => window.fingers[24 * 12 + 7]);
+          await page.evaluate(() => {
+            window.midi("keys", 0xa1, 60, 68);
+            window.midi("keys", 0xd0, 59);
+          });
+          await page.waitForFunction(v => window.fingers[24 * 12 + 7] > v + .42, initial);
+          await page.evaluate(() => {
+            window.midi("keys", 0xb0, 121, 0);
+            window.midi("keys", 0xb1, 121, 0);
+          });
+          await page.waitForFunction(() => window.fingers[24 * 12 + 7] < .65);
+          await page.evaluate(() => window.midi("keys", 0x81, 60, 127));
+          assert.equal(await page.evaluate(() => window.releases.at(-1).lift), .35);
+          await page.waitForFunction(() => window.fingers[24 * 12 + 11] === 0);
+          await waitForQuiet();
+        }
         // Same key, channel and display name on two devices. The wheel
         // moves the stops and a manager's expression lightens only its zone.
         await page.evaluate(() => {
@@ -195,6 +233,7 @@ for (const engine of ["chromium", "webkit"]) {
         await page.evaluate(() => {
           window.midi("keys", 0x90, 60, 92);
           window.midi("keys", 0x91, 64, 95);
+          window.midi("keys", 0xa1, 64, 105);
           window.midi("keys", 0xb0, 11, 1);
         });
         assert.equal(await notes.textContent(), "C4  E4");
@@ -203,6 +242,7 @@ for (const engine of ["chromium", "webkit"]) {
         await page.keyboard.up("a");
         await waitForQuiet();
         await page.evaluate(() => {
+          window.midi("keys", 0x81, 64, 40);
           window.midi("keys", 0xb0, 11, 127);
           window.midi("keys", 0x90, 60, 100);
           window.midi("keys/2", 0x91, 67, 100);
@@ -220,6 +260,7 @@ for (const engine of ["chromium", "webkit"]) {
           window.midi("keys", 0x91, 64, 100);
         });
         assert.equal(await notes.textContent(), "E4");
+        if (played) assert.equal(await page.evaluate(() => window.strokes.at(-1).pressure), 0);
         assert.match(await page.locator("#midiState").textContent(), /touch 100/);
         await page.keyboard.down("a");
         await page.click("#liveMidi");
@@ -229,16 +270,27 @@ for (const engine of ["chromium", "webkit"]) {
         assert.ok(await device.isHidden());
         await waitForQuiet();
         // Two accessible activations before the first tap's release timer.
-        // The slower front jack must drive the repeat even while lower.
+        // On a shared rocker the bar must come back before the second
+        // stroke. The earlier cam moved the ranks independently.
         await page.evaluate(() => {
           const c4 = document.querySelector('#manualKeys [data-key="60"]');
           const strike = document.querySelector("#strike");
           // Capture the overlap on the audio clock, even if the display misses it.
           const port = window.manualPort;
           let row;
-          const capture = ({ data: { field } }) => {
-            if (field && field[48] > field[49] && field[49] > 0) row = field[224 + 24];
+          const capture = ({ data: { field, contact } }) => {
+            if (!field) return;
+            if (contact) {
+              if (field[48] && field[49] && contact[24 * 12 + 7] > 0) row = field[224 + 24];
+              const dip = contact[24 * 12];
+              if (dip > .016 && !window.dipped) {
+                window.dipped = true;
+                window.attacks++;
+              }
+              if (dip < .008) window.dipped = false;
+            } else if (field[48] > field[49] && field[49] > 0) row = field[224 + 24];
           };
+          window.attacks = 0;
           port.addEventListener("message", capture);
           window.finishRepeat = () => {
             port.removeEventListener("message", capture);
@@ -254,6 +306,7 @@ for (const engine of ["chromium", "webkit"]) {
           strike.value = "0.71";
         });
         await page.waitForFunction(() => document.querySelector("#liveNotes").textContent === "Ready to play");
+        if (played) await page.waitForFunction(() => window.attacks === 2);
         assert.equal(await page.evaluate(() => window.finishRepeat()), 1);
         await waitForQuiet();
         const key = (n) => page.locator('#manualKeys [data-key="' + n + '"]');
@@ -330,7 +383,8 @@ for (const engine of ["chromium", "webkit"]) {
           const score = files.find((f) => f.endsWith("-score.json.gz"));
           const data = await readFile(join(dir, "data/k208-cantabile", basename(score)));
           const { card } = JSON.parse(gunzipSync(data));
-          const expected = card.bridge_height_m === 0.01825 ? "harpsichordTall.bin" : "harpsichordLive.bin";
+          const expected = card.section_m ? "harpsichordPlaned.bin" :
+            card.bridge_height_m === 0.01825 ? "harpsichordTall.bin" : "harpsichordLive.bin";
           const tables = files.filter((f) => f.endsWith(".bin"));
           assert.equal(tables.length, 1);
           const served = await readFile(join(dir, "assets", basename(tables[0])));

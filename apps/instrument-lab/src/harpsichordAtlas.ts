@@ -1,6 +1,7 @@
 /** Projection and measurement tools. All indices address the selected
  * solve. The audio buffer is read-only, including in the spectrum view. */
 import type { Take, Probes } from "./harpsichord";
+import { contactAt } from "./harpsichordHands";
 import { hann, realSpectrum } from "./pressureSpectrum.ts";
 import { boardY, cavityY, type CrossSection, type View, type Layer } from "./harpsichordStage";
 
@@ -68,6 +69,7 @@ function text(id: string, s: string) {
   if (item.textContent !== s) item.textContent = s;
 }
 export type Readout = {
+  fingers?: boolean;
   take: Take;
   p: Probes;
   audio: AudioBuffer;
@@ -217,7 +219,7 @@ export function scopes(d: Readout) {
   const a = t.escapes[ix]!,
     b = t.escapes[ix + 1]!,
     noteName = note(tracked);
-  const force = (r: number) => (k: number) => p.force[(ix + r) * 321 + k]! / 20000;
+  const force = (r: number) => (k: number) => p.force[(ix + r) * t.attackRows + k]! / 20000;
   const sample = (r: number) =>
     Math.max(0, Math.floor((t.escapes[ix + r]![0] - Math.round(e.on * t.rate) - 1) / 6));
   const m = view === "jack" && !d.returning ? d.micro : sample(d.rank);
@@ -226,15 +228,29 @@ export function scopes(d: Readout) {
   const board = view === "field",
     air = view === "air";
   text("stamp", (d.s < t.events[0]!.on ? "Preview" : "Bar " + e.bar) + " · " + noteName);
-  if (view === "release") {
+  if (d.fingers) {
+    const start = Math.min(Math.max(d.s - .04, e.on), e.off - .016);
+    const hand = Array.from({length:81}, (_, i) => contactAt(t, p, index, start + i/1000));
+    const mark = clip(Math.round((d.s - start) * 1000), 0, 80);
+    const force = (i: number) => hand[i]?.[7] ?? 0;
+    const current = contactAt(t, p, index, d.s);
+    trace(0, "Finger load", (current?.[7] ?? 0).toFixed(2) + " N",
+      "Pad against key · 80 ms", 81, mark, Math.max(3, ...hand.map((_, i) => force(i))),
+      force, gold, false);
+    trace(1, "Tendon pull",
+      (current?.[8] ?? 0).toFixed(1) + " / " + (current?.[9] ?? 0).toFixed(1) + " N",
+      "Deep / superficial flexors · 80 ms", 81, mark,
+      Math.max(10, ...hand.map(a => Math.max(a?.[8] ?? 0, a?.[9] ?? 0))),
+      i => hand[i]?.[8] ?? 0, gold, false, i => hand[i]?.[9] ?? 0);
+  } else if (view === "release") {
     const force = (r: number) => (k: number) => edge(d, r, k, 5);
     const tension = (r: number) => (k: number) => 1000 * edge(d, r, k, 7);
     trace(
       0,
       "Quill force",
       force(d.rank)(d.micro).toFixed(3) + " N",
-      "Upward · back / front · 10.67 ms",
-      512,
+      "Upward · back / front · " + (t.edgeRows / 48).toFixed(2) + " ms",
+      t.edgeRows,
       d.micro,
       1,
       force(0),
@@ -247,7 +263,7 @@ export function scopes(d: Readout) {
       "Extra tension",
       tension(d.rank)(d.micro).toFixed(1) + " mN",
       "Stretch of both wires · back / front",
-      512,
+      t.edgeRows,
       d.micro,
       Math.max(1, edgePeak(d, 7) * 1100),
       tension(0),
@@ -417,15 +433,16 @@ export function scopes(d: Readout) {
       y(1),
     );
   } else if (view === "jack" && d.returning) {
-    const lift = (r: number) => (k: number) => p.jack[(((ix % 192) + r) * 705 + 321 + k) * 5]! / 2000;
+    const lift = (r: number) => (k: number) =>
+      p.jack[(((ix % 192) + r) * (t.attackRows + t.returnRows) + t.attackRows + k) * 5]! / 2000;
     trace(
       0,
       "Jack height",
       lift(d.rank)(d.micro).toFixed(2) + " mm",
-      "Back / front  ·  48 ms from key up",
-      384,
+      "Back / front  ·  " + t.returnRows / 8 + " ms from key up",
+      t.returnRows,
       d.micro,
-      7,
+      t.levers ? 8.5 : 7,
       lift(0),
       gold,
       false,
@@ -439,8 +456,9 @@ export function scopes(d: Readout) {
       force(d.rank)(m).toFixed(3) + " N",
       (delta === 0
         ? "Together"
-        : (delta > 0 ? "Back" : "Front") + " leads " + Math.abs(delta).toFixed(2) + " ms") + "   /   40 ms",
-      321,
+        : (delta > 0 ? "Back" : "Front") + " leads " + Math.abs(delta).toFixed(2) + " ms") +
+        "   /   " + (t.attackRows - 1) / 8 + " ms",
+      t.attackRows,
       m,
       1,
       force(0),
@@ -449,7 +467,7 @@ export function scopes(d: Readout) {
       force(1),
     );
   }
-  if (view === "cycle" || view === "modes" || view === "release" || view === "sound") {
+  if (d.fingers || view === "cycle" || view === "modes" || view === "release" || view === "sound") {
     // Both readouts are tied to the selection above.
   } else if (air) {
     const flux: Sample = (i) => (p.breath[2 * (f + i - 48)] ?? 0) * 1e6;
@@ -528,8 +546,9 @@ export function scopes(d: Readout) {
   );
   text(
     "frameNumber",
+    d.fingers ? d.s.toFixed(3) + " s · 1 ms" :
     view === "cycle" || view === "release" || (view === "sound" && d.paths)
-      ? "Step " + d.micro + (view === "release" ? " / 511" : " / 768")
+      ? "Step " + d.micro + " / " + (view === "release" ? t.edgeRows - 1 : 768)
       : "Frame " + (f + 1).toLocaleString() + " / " + Math.floor((t.rate * t.seconds) / 800).toLocaleString(),
   );
   for (const paint of plots) paint();
@@ -540,11 +559,11 @@ const scale = [2000, 4000, 4000, 4000, 4000, 20000, 40000, 10000];
 // Millimetres, N. Both rows use the SAME time origin, 192 samples
 // before the earlier release, even when release order flips.
 function edge(d: Readout, row: number, i: number, channel: number) {
-  return d.p.edge[(((2 * d.index + row) % 192) * 512 + i) * 8 + channel]! / scale[channel]!;
+  return d.p.edge[(((2 * d.index + row) % 192) * d.take.edgeRows + i) * 8 + channel]! / scale[channel]!;
 }
 function edgePeak(d: Readout, channel: number) {
   let m = 0;
-  for (let i = 0; i < 512; i++) m = Math.max(m, edge(d, 0, i, channel), edge(d, 1, i, channel));
+  for (let i = 0; i < d.take.edgeRows; i++) m = Math.max(m, edge(d, 0, i, channel), edge(d, 1, i, channel));
   return m;
 }
 function atMic(d: Readout, i: number, component: number) {
@@ -797,12 +816,14 @@ export function release(canvas: HTMLCanvasElement, d: Readout) {
     mid = bottom * 0.52;
   const px = Math.min((w * 0.5 - 18) / 8.7, (bottom - 38) / 4.9);
   const peak = Math.max(0.001, edgePeak(d, 5));
-  const X = (i: number) => 8 + ((w - 16) * i) / 511;
+  const X = (i: number) => 8 + ((w - 16) * i) / (t.edgeRows - 1);
   const Y = (f: number) => h - 19 - (plotH * f) / peak;
-  for (let i = 0; i < 512; i += 48) {
+  const interval = (wide ? 48 : 96) * (t.edgeRows / 512);
+  for (let i = 0; i < t.edgeRows; i += 48) {
     line(c, X(i), bottom + 4, X(i), h - 17, grid);
-    if (wide || i % 96 === 0)
-      label(c, X(i), h - 3, i / 48 - 4 + (i === 480 ? " ms" : ""), fog, 10, i === 0 ? "left" : "center");
+    if (i % interval === 0)
+      label(c, X(i), h - 3, i / 48 - 4 + (i + interval >= t.edgeRows ? " ms" : ""), fog, 10,
+        i === 0 ? "left" : i + interval >= t.edgeRows ? "right" : "center");
   }
   line(c, 0, Y(0), w, Y(0), grid);
   for (const r of [0, 1]) {
@@ -915,7 +936,7 @@ export function release(canvas: HTMLCanvasElement, d: Readout) {
     c.restore();
     line(c, X(slip), bottom + 4, X(slip), Y(0), color + "82", 1);
     c.beginPath();
-    for (let n = 0; n < 512; n++) c.lineTo(X(n), Y(read(5, n)));
+    for (let n = 0; n < t.edgeRows; n++) c.lineTo(X(n), Y(read(5, n)));
     c.lineWidth = r === d.rank ? 2 : 1.35;
     c.strokeStyle = color;
     c.stroke();

@@ -9,12 +9,76 @@ import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { silenceSpeakers } from "./silent-speakers.mjs";
+import { jointPose, liveGrip, manualKeys } from "../src/anatomy/manual.js";
 
 const dir = process.env.K208_SITE;
 const publicPage = dir && existsSync(join(dir, "index.html"));
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const library = process.env.PLAYWRIGHT_MODULE ?? "playwright";
 const read = (name) => readFile(join(dir, "data", "k208-cantabile", name));
+test("G3. Chord extensions leave held fingertips on their own keys", () => {
+  const keys = manualKeys(36, 56, 42.5, 738.5, 9.82);
+  for (const chord of [[60, 61, 62], [36, 43, 48, 60, 64, 67, 72], [84, 86, 88, 89, 91]]) {
+    const palms = [[261.75, -18, 52], [506.75, -18, 52]], held = [];
+    for (const n of chord) {
+      // The wrist can shift above the held keys as in the live player.
+      const tips = held.map(h => [...h.land]);
+      const g = liveGrip(keys[n - 36], 411.75, held, palms);
+      assert.ok(!g.isolated && !held.some(h => h.id === g.id));
+      assert.deepEqual(held.map(h => h.land), tips);
+      palms[g.side < 0 ? 0 : 1] = g.palm;
+      for (const h of held) if (h.side === g.side) h.palm = g.palm;
+      held.push(g);
+      for (const h of held) {
+        const palm = palms[h.side < 0 ? 0 : 1];
+        const key = keys[h.key - 36];
+        assert.ok(Math.abs(h.land[0] - key.x) <= 4.001 && h.land[2] === key.z);
+        assert.ok(jointPose(palm, h.land, h.d, h.side).error < 0.001);
+      }
+    }
+  }
+});
+const study = dir && join(dir, "hands", "data", "k208-cantabile");
+test("G5. Voicing changes quill escapes under the same two hands", { skip: !study || !existsSync(study) }, async () => {
+  const catalog = JSON.parse(await readFile(join(study, "catalog.json")));
+  assert.equal(catalog.length, 2);
+  const decode = async a => {
+    const data = await readFile(join(study, a.file));
+    assert.equal(sha(data), a.sha);
+    const raw = gunzipSync(data);
+    assert.equal(sha(raw), a.decoded);
+    return raw;
+  };
+  const [a, b] = await Promise.all(catalog.map(async entry => {
+    const t = JSON.parse(await decode(entry));
+    assert.equal(t.id, entry.id);
+    assert.equal(t.events.length, 1043);
+    assert.equal(t.escapes.length, 2 * t.events.length);
+    assert.equal(t.levers.length, 56);
+    assert.equal(t.edgeRows, 1024);
+    assert.deepEqual([t.attackRows, t.returnRows], [513, 512]);
+    assert.equal((await decode(t.assets.pivot)).length, 56 * Math.floor(t.rate * t.seconds / 800));
+    for (let i = 0; i < t.events.length; i += 32) {
+      const strip = await decode(t.assets["finger-" + i / 32]);
+      const stride = 24 * t.gripRows;
+      assert.equal(strip.length, stride * Math.min(32, t.events.length - i));
+      for (let offset = 0; offset < strip.length; offset += stride) {
+        let load = 0, lifting = false;
+        for (let j = offset; j < offset + stride; j += 24) {
+          load = Math.max(load, strip.readInt16LE(j + 16));
+          lifting ||= strip.readInt16LE(j) < 0;
+        }
+        assert.ok(load > 0 && lifting, "Missing finger pressure or release on " + (i + offset / stride));
+      }
+    }
+    return t;
+  }));
+  assert.deepEqual(a.events, b.events);
+  assert.deepEqual(a.levers, b.levers);
+  assert.notEqual(a.assets.room.pcm, b.assets.room.pcm);
+  assert.notEqual(a.assets["finger-0"].decoded, b.assets["finger-0"].decoded);
+  assert.notDeepEqual(a.escapes.map(q => q[0]), b.escapes.map(q => q[0]));
+});
 async function performances() {
   const catalog = JSON.parse(await read("catalog.json"));
   return Promise.all(

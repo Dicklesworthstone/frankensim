@@ -13,6 +13,9 @@ const script = fileURLToPath(import.meta.url);
 const [input, folder] = process.argv.slice(2);
 if (!input || !folder) throw Error("Expected exported data directory and a fresh output directory");
 const site = process.argv.includes("--site");
+const pair = process.argv.indexOf("--finger-study");
+if (pair >= 0 && (!site || !process.argv[pair + 1]))
+  throw Error("Use --site --finger-study <packed spruce pair>");
 if (site && (input === "--play" || process.argv.includes("--concert")))
   throw Error("Build the public site separately from the local player and portable concert");
 const destination = site ? resolve(folder, "harpsichord") : resolve(folder);
@@ -55,7 +58,17 @@ if (input === "--play") {
   const manifest = await readFile(join(source, "catalog.json"));
   const catalog = JSON.parse(manifest);
   if (site) {
-    await publishStudio(source, manifest, catalog, files);
+    await publishStudio(source, manifest, catalog, files, destination, false);
+    if (pair >= 0) {
+      const extra = resolve(process.argv[pair + 1]);
+      const duo = await readFile(join(extra, "catalog.json"));
+      const study = JSON.parse(duo);
+      if (study.length !== 2 || study.some((t, i) => t.wood !== "spruce-sitka" || t.stagger !== i * 0.00066))
+        throw Error("Expected a matched spruce pair");
+      const room = join(destination, "hands");
+      await mkdir(room);
+      await publishStudio(extra, duo, study, files, room, true);
+    }
   } else {
     await localPlayer(source, catalog, files, js[0].code);
   }
@@ -63,8 +76,8 @@ if (input === "--play") {
 
 // A crawler must get the complete preview without running the player. Both
 // card URLs change with their PNGs, independently of the JS and audio.
-async function publishStudio(source, manifest, catalog, files) {
-  const url = "https://frankensim.org/harpsichord/";
+async function publishStudio(source, manifest, catalog, files, destination, study) {
+  const url = "https://frankensim.org/harpsichord/" + (study ? "hands/" : "");
   const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const write = (path, bytes) => writeFile(join(destination, path), bytes, { flag: "wx" });
   const card = async (name, height) => {
@@ -77,8 +90,9 @@ async function publishStudio(source, manifest, catalog, files) {
   };
   const og = await card("opengraph-image", 630);
   const twitter = await card("twitter-image", 600);
-  const title = "Harpsichord · Scarlatti K. 208 — FrankenSim";
-  const description =
+  const title = (study ? "At the keyboard" : "Harpsichord") + " · Scarlatti K. 208 — FrankenSim";
+  const description = study ?
+    "Follow the player's fingers through Scarlatti's Sonata in A major. See the tendons pull, the keys tip and two quills slip past the strings." :
     "Hear Scarlatti’s Sonata in A major on a simulated harpsichord. Follow one note from the pluck through the soundboard to the listener in 3D.";
   const alt =
     "Scarlatti K. 208 on a green and gold harpsichord with a painted lid, beside the stereo waveforms of the opening A.";
@@ -114,6 +128,8 @@ async function publishStudio(source, manifest, catalog, files) {
   for (const entry of catalog) {
     const score = JSON.parse(gunzipSync(await copy(entry.file, entry.sha)));
     if (score.id !== entry.id) throw Error("Different score");
+    if (study && (!score.levers || !score.assets.pivot || !score.assets["finger-0"]))
+      throw Error("Missing player");
     // Bound simultaneous buffers even for the full-length FLACs. A failed
     // page prevents the catalog from being published.
     const assets = Object.values(score.assets);
@@ -127,7 +143,12 @@ async function publishStudio(source, manifest, catalog, files) {
   await mkdir(join(destination, "assets"));
   for (const file of files) {
     if (file.fileName === "harpsichord.html") {
-      await write("index.html", file.source.replace("</head>", head + "\n  </head>"));
+      const page = file.source.replace("</head>", head + "\n  </head>");
+      const link = study ? '<a id="edition" href="../">← Compare spruce, cedar and gold</a>'
+        : '<a id="edition" href="hands/">Follow the player’s hands →</a>';
+      await write("index.html", pair < 0 ? page : page
+        .replace(/<title>.*?<\/title>/, () => "<title>" + title + "</title>")
+        .replace("<!-- K208 companion -->", link));
     } else await write(file.fileName, file.type === "chunk" ? file.code : file.source);
   }
 }
@@ -171,8 +192,9 @@ async function localPlayer(source, catalog, files, code) {
 // Each jack rises smoothly, and its sideways movement differs in scale
 // from its force. Store adjacent differences in five separate channels,
 // low bytes first. Modulo 65536 makes even a sudden slip reversible.
-function packJacks(raw) {
-  if (raw.length % (705 * 5 * 2)) throw Error("Short jack strip");
+function packJacks(raw, take) {
+  const rows = (take.attackRows ?? 321) + (take.returnRows ?? 384);
+  if (raw.length % (rows * 5 * 2)) throw Error("Short jack strip");
   const samples = raw.length / 2;
   const out = Buffer.alloc(raw.length);
   let i = 0;
@@ -205,7 +227,8 @@ async function makeConcert(takes, source, destination, files, code) {
   for (const { t, entry } of takes) {
     const assets = {};
     for (const [key, a] of Object.entries(t.assets)) {
-      if (!["room", "breath", "force", "keys", "modes"].includes(key) && !key.startsWith("jack-")) continue;
+      if (!["room", "breath", "force", "keys", "modes", "pivot"].includes(key) &&
+          !key.startsWith("jack-") && !key.startsWith("finger-")) continue;
       const path = join(source, a.file);
       const original = await readFile(path);
       if (sha(original) !== a.sha || a.take !== t.id) throw Error("Different take");
@@ -240,7 +263,7 @@ async function makeConcert(takes, source, destination, files, code) {
       } else if (key.startsWith("jack-")) {
         const raw = gunzipSync(original);
         if (sha(raw) !== a.decoded) throw Error("Damaged jack strip");
-        const data = pack(packJacks(raw));
+        const data = pack(packJacks(raw, t));
         const hash = sha(data);
         const file = t.id.slice(0, 12) + "-" + key + "-" + hash.slice(0, 12) + ".gz";
         assets[key] = { ...a, file, sha: hash, delta: true };
