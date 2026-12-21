@@ -91,6 +91,10 @@ export class Flutist {
     // The index finger vents E flat. Allow the pad to lift before
     // sounding a tongued ascent, especially out of the bottom octave.
     if(this.rise&&!this.slur&&key===75)this.lead=26;
+    // Off C the index is already down. Off D, start closing the
+    // index vent before the tongue opens or the right hand lifts.
+    this.risingG=blowing&&key===79&&(this.key===72||this.key===74);
+    if(this.risingG&&!this.slur)this.lead=this.key===72?8:24;
     this.vent=this.rise&&(key===76||key===77);
     if(this.land){
       // A slide through a low fingering already started clearing the
@@ -151,8 +155,7 @@ export class Flutist {
     let support=this.leap
       ? mix(this.level,Math.min(this.level,.9),ease(t/8)*ease((125-t)/90))
       : this.level;
-    const risingG=this.from[0]>0&&this.key===79&&(this.departing===74||this.departing===72);
-    if(risingG)support=mix(support,Math.max(support,1),ease(t/13)*ease((125-t)/72));
+    if(this.risingG)support=mix(support,Math.max(support,1),ease(t/13)*ease((125-t)/72));
     const reach=support*(1-.009*pulse);
     const pressure=mix(p.attack[0],p.sustain[0],body)*support**2*(1+.058*pulse);
     const move=ease(t/(this.lead+6));
@@ -164,12 +167,21 @@ export class Flutist {
     }
     const drop=this.departing-this.key;
     const focus=ease((t-2)/18)*ease((130-t)/67);
-    if(risingG&&this.departing===74){
-      // As the right hand opens, aim forward to keep G in the
-      // upper register. Let the index close without a second lift.
-      const lift=ease(t/10)*ease((90-t)/54);
-      u[1]*=1-.05*lift;
-      u[4]*=1-.8*lift;
+    if(this.risingG){
+      // Off C, move forward and narrow at constant area to keep
+      // jet growth while shortening the flight. Off vented D a
+      // shorter movement avoids catching the third resonance.
+      const lift=ease(t/10)*ease((120-t)/62);
+      if(this.departing===72){
+        const ratio=1-.2*lift;
+        u[1]*=ratio;
+        u[2]*=ratio;
+        u[3]/=ratio;
+        u[4]*=ratio*(1-.55*lift);
+      }else{
+        u[1]*=1-.04*lift;
+        u[4]*=1-.8*lift;
+      }
     }
     if(this.slur){
       u[0]=mix(this.from[0],pressure,ease(t/16));
@@ -211,7 +223,10 @@ export class Flutist {
         this.knot();
         // The fingering is a command. A new note never resets the
         // tendon, fingertip, key or lip velocities in the Wasm player.
-        this.next.set(this.positions[this.key-62].pads,5);
+        const closeIndex=this.down&&this.risingG&&this.departing===74&&this.slur&&this.age<=7;
+        const fingers=closeIndex?this.departing:this.key;
+        this.next.set(this.positions[fingers-62].pads,5);
+        if(closeIndex)this.next[7]=0;
         // E and F share the lower octave's fingering. Briefly release
         // the left index near the second mode's pressure node to bleed
         // off the first mode. The spring and finger solve the actual

@@ -314,6 +314,26 @@ test('G2. Soft climbs clear the lower resonance while the keys change',()=>{
   }
 });
 
+test('G2. G5 catches the upper mode off both C and vented D',()=>{
+  for(const [mode,level] of [['tongued',.9],['auto',.95],['legato',1.05]]){
+    const p=voice(),air=new Float32Array(220*48);
+    const press=key=>p.gesture(key,level,.5,mode!=='legato',mode);
+    for(const key of [72,79,74,79,72,79,74,79]){
+      press(key);
+      for(let ms=0;ms<220;ms++){
+        if(ms===195&&mode==='legato')press(0);
+        p.render(48,false);
+        air.set(p.inlet.subarray(0,48),ms*48);
+      }
+      if(key!==79)continue;
+      for(const [a,b] of [[65,105],[124,192]]){
+        const hz=frequency(air.subarray(a*48,b*48));
+        assert.ok(Math.abs(hz-784)<20,`${mode} at ${a} ms got ${hz} Hz`);
+      }
+    }
+  }
+});
+
 test('G2. The long tube is seated on an isolated low E flat or E',()=>{
   for(const key of [63,64])for(const level of [.86,1,1.1]){
     const p=voice(),air=new Float32Array(4800);
