@@ -18,6 +18,7 @@ use fractional::FractionalPair;
 pub mod dispersion;
 pub mod flexural;
 pub mod causal_transit;
+pub mod loaded_span;
 pub mod guide_span;
 pub mod short_span;
 use dispersion::DispersionStage;

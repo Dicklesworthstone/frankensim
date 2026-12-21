@@ -750,6 +750,11 @@ The elastic state advances in displacement coordinates. G0 checks net
 incident work against stored energy for three unequal cables carrying
 a payload. The boundary also describes a sliding fixture or a pivoted
 bar reflected through its lever arm. It has one translational coordinate.
+For a freely moving attachment the caller can supply its clock in Hz.
+The inertia term then uses mass times rate directly. `scatter_pair`
+returns both reflected velocity waves when the lines have equal
+impedance. G1 checks a carriage pulled by unequal lines against its
+continuous approach to terminal velocity.
 
 `waveguide::flexural` approximates the travelling root of a tensioned
 Euler–Bernoulli member. Suspension cables, conveyor belts and tensioned
@@ -762,6 +767,14 @@ losses, moving-boundary work and high-frequency convergence.
 on a sampled grid. Its finite impulse includes distributed drag and added
 mass. The short-path projection enforces a causal support and DC value.
 The sampled passivity check provides no continuous-band certificate.
+`waveguide::loaded_span` keeps the directional wave history and caches
+these transfers for changing distances. G1 checks the steady transmitted
+velocity between two guide rollers with distributed drag. G3 checks
+propagation delay under added fluid mass on a towed line. This is an
+offline path with lazy setup, up to 900 steps of one-way travel and a
+moving station grid of one eighth of a step. Splitting a round trip
+requires a resting line. The caller accounts for work at moving supports.
+The nondispersive limit uses the stated loss per reference cycle.
 `waveguide::guide_span` resolves two force taps by even and odd modes
 when near-field bending is important. G1 uses the pinned beam Green
 function. `waveguide::short_span` is the lossless, long-wave reduction

@@ -90,6 +90,7 @@ pub struct SeriesImpedance {
     dt: f64,
     inverse_sum: f64,
     inertia_weight: f64,
+    inertia_coefficient: f64,
     compliance_coefficient: f64,
     sqrt_inertance: f64,
     sqrt_compliance: f64,
@@ -103,11 +104,18 @@ impl SeriesImpedance {
     pub fn new(spec: SeriesImpedanceSpec, port_impedance: f64, dt: f64)
         -> Result<Self, WaveguideError>
     {
+        Self::bind(spec, port_impedance, dt, 2.0 * (spec.inertance_pa_s2_m3 / dt))
+    }
+
+    // Keep the timebase supplied by the caller. Multiplying a mass by
+    // a clock rate can round differently from dividing by its reciprocal.
+    fn bind(spec: SeriesImpedanceSpec, port_impedance: f64, dt: f64, zm: f64)
+        -> Result<Self, WaveguideError>
+    {
         spec.validate()?;
         if !port_impedance.is_finite() || port_impedance <= 0.0 || !dt.is_finite() || dt <= 0.0 {
             return Err(WaveguideError("series load requires positive finite port impedance and timestep"));
         }
-        let zm = 2.0 * (spec.inertance_pa_s2_m3 / dt);
         let zc = spec.compliance_m3_pa.map_or(0.0, |c| 0.5 * (dt / c));
         // Scale the positive coefficient sum, avoiding overflow of otherwise
         // representable admittance weights. No negative impedance is repaired.
@@ -124,7 +132,7 @@ impl SeriesImpedance {
         }
         Ok(Self {
             spec, state: ImpedanceState::default(), port_impedance, dt,
-            inverse_sum, inertia_weight, compliance_coefficient: zc,
+            inverse_sum, inertia_weight, inertia_coefficient: zm, compliance_coefficient: zc,
             sqrt_inertance: fs_math::det::sqrt(spec.inertance_pa_s2_m3),
             sqrt_compliance: fs_math::det::sqrt(spec.compliance_m3_pa.unwrap_or(0.0)),
         })
@@ -176,7 +184,7 @@ impl SeriesImpedance {
     /// # Errors
     /// The affine pressure or positive coefficient sum is not representable.
     pub fn affine_pressure(&self) -> Result<(f64, f64), WaveguideError> {
-        let zm = 2.0 * (self.spec.inertance_pa_s2_m3 / self.dt);
+        let zm = self.inertia_coefficient;
         let coefficient = self.spec.resistance_pa_s_m3 + zm + self.compliance_coefficient;
         let history = self.state.compliance_pressure_pa - zm * self.state.inertive_flow_m3_s;
         if !history.is_finite() || !coefficient.is_finite() {
@@ -359,8 +367,33 @@ impl TranslatingMount {
             compliance_m3_pa: (stiffness_n_m != 0.).then(|| stiffness_n_m.recip()),
         };
         let load = SeriesImpedance::new(spec, line_impedance_n_s_m, dt_s)?;
-        let resistance = load.affine_pressure()?.1 + line_impedance_n_s_m;
-        let rate = dt_s.recip();
+        Self::bind(load, stiffness_n_m, dt_s.recip())
+    }
+
+    /// A freely translating point attachment driven by lines of summed
+    /// characteristic impedance in N s/m. Accept the native step rate in Hz.
+    ///
+    /// # Errors
+    /// Refuses nonpositive, nonfinite or unrepresentable parameters.
+    pub fn free_mass(mass_kg: f64, line_impedance_n_s_m: f64, rate_hz: f64)
+        -> Result<Self, WaveguideError>
+    {
+        if mass_kg <= 0.0 {
+            return Err(WaveguideError("a free attachment needs positive mass"));
+        }
+        let spec = SeriesImpedanceSpec {
+            resistance_pa_s_m3: 0.0,
+            inertance_pa_s2_m3: mass_kg,
+            compliance_m3_pa: None,
+        };
+        let load = SeriesImpedance::bind(
+            spec, line_impedance_n_s_m, rate_hz.recip(), 2.0 * (mass_kg * rate_hz),
+        )?;
+        Self::bind(load, 0.0, rate_hz)
+    }
+
+    fn bind(load: SeriesImpedance, stiffness_n_m: f64, rate: f64) -> Result<Self, WaveguideError> {
+        let resistance = load.affine_pressure()?.1 + load.port_impedance;
         let mobility = resistance.recip();
         if !rate.is_finite() || !mobility.is_finite() || mobility <= 0. {
             return Err(WaveguideError("unrepresentable mechanical mobility"));
@@ -397,9 +430,27 @@ impl TranslatingMount {
         Ok(v)
     }
 
+    /// Scatter the two incident velocity waves on lines of equal
+    /// impedance. Their sum of impedances was bound at construction.
+    ///
+    /// # Errors
+    /// Same admission and storage checks as [Self::advance].
+    #[inline]
+    pub fn scatter_pair(&mut self, [a, b]: [f64; 2]) -> Result<[f64; 2], WaveguideError> {
+        let v = self.advance(self.load.port_impedance * (a + b))?;
+        Ok([v - a, v - b])
+    }
+
     /// Translation from the rest position, in metres.
     #[must_use]
     pub fn displacement_m(&self) -> f64 { self.displacement }
+
+    /// End-of-step velocity of the moving mass in m/s. A massless
+    /// restraint stores no inertial coordinate.
+    #[must_use]
+    pub fn mass_velocity_m_s(&self) -> Option<f64> {
+        (self.load.spec.inertance_pa_s2_m3 > 0.0).then_some(self.load.state.inertive_flow_m3_s)
+    }
 
     /// Kinetic plus elastic energy of this mount.
     #[must_use]
@@ -409,6 +460,23 @@ impl TranslatingMount {
 #[cfg(test)]
 mod mount_tests {
     use super::TranslatingMount;
+
+    #[test]
+    fn g1_free_carriage_on_unequal_haul_lines() {
+        let (mass, rate, z, incident) = (2.4, 500., [8., 12.], [0.4, -0.1]);
+        let drag = z[0] + z[1];
+        let drive = 2. * (z[0] * incident[0] + z[1] * incident[1]);
+        let mut carriage = TranslatingMount::free_mass(mass, drag, rate).unwrap();
+        for _ in 0..500 {
+            carriage.advance(drive).unwrap();
+        }
+        let exact = drive / drag * (1. - (-drag / mass).exp());
+        assert!((carriage.mass_velocity_m_s().unwrap() - exact).abs() < 2e-8);
+        for value in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(TranslatingMount::free_mass(value, drag, rate).is_err());
+            assert!(TranslatingMount::free_mass(mass, drag, value).is_err());
+        }
+    }
 
     #[test]
     fn g0_unequal_cables_exchange_work_at_a_suspended_payload() {

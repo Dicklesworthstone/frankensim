@@ -21,6 +21,12 @@ pub mod causal_transit;
 pub mod finger_contact;
 #[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
 pub mod guide_span;
+#[path = "../crates/fs-vfit/src/impedance.rs"]
+pub mod impedance;
+#[path = "../crates/fs-vfit/src/waveguide/loaded_span.rs"]
+pub mod loaded_span;
+#[path = "../crates/fs-vfit/src/quadratic_loss.rs"]
+pub mod quadratic_loss;
 #[path = "../crates/fs-modal/src/moving_span.rs"]
 pub mod moving_span;
 #[path = "../crates/fs-vfit/src/waveguide/error.rs"]
@@ -33,12 +39,16 @@ pub mod short_span;
 pub mod finite_memory;
 #[path = "../crates/fs-modal/src/wave_ports.rs"]
 pub mod wave_ports;
-use causal_transit::{Fluid, HISTORY, Medium};
+#[cfg(test)]
+use causal_transit::Medium;
+use causal_transit::{Fluid, HISTORY};
 use finite_memory::{
     Layer,
     coupled_patches::{PairedMobility, ResolvedFilm as Rosin, linked_pairs},
 };
 use guide_span::GuideSpan;
+use impedance::TranslatingMount;
+use loaded_span::LoadedSpan as Path;
 use moving_span::{Contact, MovingSpan, SharedFollower};
 use std::{
     env,
@@ -59,111 +69,13 @@ fn patches(layer: Layer) -> [Rosin; 2] {
     [film.clone(), film]
 }
 
-const GRID: f64 = 8.;
-
-#[derive(Clone)]
-struct Path {
-    line: [f64; 2 * HISTORY],
-    head: usize,
-    medium: Medium,
-    fluid: std::sync::Arc<Fluid>,
-    nominal: f64,
-    fixed: std::cell::OnceCell<Vec<f64>>,
-    // Only encountered transit lengths need storage. Interpolate between
-    // two nearby physical solutions as the stopping finger rolls.
-    arrivals: std::rc::Rc<[std::cell::OnceCell<Vec<f64>>]>,
-    attenuation: f64,
+fn path(time: f64, speed: f64, ei_t: f64, eta: f64, eta_b: f64, share: f64) -> Path {
+    Path::new(time, speed, ei_t, [eta, eta_b], share, RATE).expect("invalid span")
 }
 
-impl Path {
-    fn new(time: f64, speed: f64, ei_t: f64, eta: f64, eta_b: f64, share: f64) -> Self {
-        Self {
-            line: [0.; 2 * HISTORY],
-            head: 0,
-            nominal: time,
-            fluid: std::sync::Arc::new([(0., 0.); HISTORY / 2]),
-            fixed: Default::default(),
-            medium: Medium {
-                bend: ei_t / speed.powi(2),
-                tension_loss: eta,
-                bending_loss: eta_b,
-            },
-            arrivals: vec![Default::default(); (time * GRID).ceil() as usize + 2].into(),
-            attenuation: (-PI * eta * share).exp(),
-        }
-    }
-
-    // Both directions of one stationary span have the same material,
-    // length and surrounding medium. Resolve once before either end moves.
-    fn prepare_pair(&self, reverse: &Self, port: usize) -> io::Result<()> {
-        if self.medium.bend > 0. && self.nominal <= 32. {
-            let h = self
-                .medium
-                .short_span(self.nominal, &self.fluid, RATE)
-                .map_err(|e| {
-                    io::Error::other(format!("path {port} ({} steps): {e}", self.nominal))
-                })?;
-            self.fixed.set(h.clone()).unwrap();
-            reverse.fixed.set(h).unwrap();
-        }
-        Ok(())
-    }
-
-    fn read(&self, samples: f64) -> f64 {
-        let line = &self.line[self.head..self.head + HISTORY];
-        // Short bridge-side twist returns can precede the second sample.
-        // Use a passive convex delay there. Cubic interpolation would
-        // require the outgoing wave we are currently solving for.
-        if self.medium.bend == 0. && (1.0..2.).contains(&samples) {
-            return self.attenuation * (line[0] + (samples - 1.) * (line[1] - line[0]));
-        }
-        assert!((2.0..900.).contains(&samples), "path outside delay budget");
-        if self.medium.bend == 0. {
-            // Non-dispersive torsion and the analytic flexible-string limit.
-            let n = samples as usize;
-            let t = samples - n as f64;
-            let (y, z) = (line[n - 1], line[n]);
-            let left = line[n - 2] - 2. * y + z;
-            let right = y - 2. * z + line[n + 1];
-            let curve = t * (t - 1.) / 6. * ((2. - t) * left + (1. + t) * right);
-            return self.attenuation * (y + t * (z - y) + curve);
-        }
-        let convolve = |h: &[f64]| {
-            let mut sums = [0.; 4];
-            for (a, b) in line.chunks_exact(4).zip(h.chunks_exact(4)) {
-                for j in 0..4 {
-                    sums[j] += a[j] * b[j];
-                }
-            }
-            let mut total = sums.iter().sum::<f64>();
-            for k in h.len() / 4 * 4..h.len() {
-                total += line[k] * h[k];
-            }
-            total
-        };
-        if samples == self.nominal {
-            return convolve(
-                self.fixed
-                    .get_or_init(|| self.medium.transit(samples, &self.fluid, RATE)),
-            );
-        }
-        let value = |index: usize| {
-            convolve(
-                self.arrivals[index]
-                    .get_or_init(|| self.medium.transit(index as f64 / GRID, &self.fluid, RATE)),
-            )
-        };
-        let u = samples * GRID;
-        let i = u as usize;
-        let a = value(i);
-        a + (u - i as f64) * (value(i + 1) - a)
-    }
-
-    fn push(&mut self, x: f64) {
-        self.head = (self.head + HISTORY - 1) % HISTORY;
-        self.line[self.head] = x;
-        self.line[self.head + HISTORY] = x;
-    }
+fn prepare(port: usize, path: &Path, reverse: &Path) -> io::Result<()> {
+    path.prepare_pair(reverse)
+        .map_err(|e| io::Error::other(format!("path {port} ({} steps): {e}", path.nominal())))
 }
 
 // Surface velocity from twist. Pinned ends reflect with a sign change.
@@ -184,14 +96,14 @@ impl Twist {
     // sample use the same passive linear interpolant as Path::read at
     // 1..2 steps. Its current-sample term must participate in contact.
     fn direct(&self) -> f64 {
-        -self.bridge.attenuation * (1. - self.short).max(0.)
+        -self.bridge.transmission() * (1. - self.short).max(0.)
     }
 
     fn incident(&self, far: f64) -> [f64; 2] {
         let near = if self.short < 1. {
-            let history = self.bridge.line[self.bridge.head];
+            let history = self.bridge.last_launch();
             let outgoing = self.inner.incoming([0., far])[0];
-            self.direct() * outgoing - self.bridge.attenuation * self.short * history
+            self.direct() * outgoing - self.bridge.transmission() * self.short * history
         } else {
             -self.bridge.read(self.short)
         };
@@ -250,20 +162,10 @@ fn tractions(
 // velocity makes the work at both wave ports equal to the mass's ΔKE.
 #[derive(Clone)]
 struct Weight {
-    mass: f64,
-    speed: f64,
+    mount: TranslatingMount,
     outward: Path,
     far: Path,
     far_time: f64,
-}
-
-impl Weight {
-    fn scatter(&mut self, z: f64, a: f64, b: f64) -> (f64, f64) {
-        let inertia = self.mass * RATE;
-        let v = (inertia * self.speed + z * (a + b)) / (inertia + z);
-        self.speed = 2. * v - self.speed;
-        (v - a, v - b)
-    }
 }
 
 // Axial vibration of a strip with both ends carried by the hand.
@@ -487,14 +389,14 @@ impl Wire {
         let near = bow_m - 0.5 * separation;
         let far = bow_m + 0.5 * separation;
         let short = near * RATE / speed;
-        let path = |time| Path::new(time, speed, ei / tension, eta, eta_b, time / (2. * full));
-        let to_bridge = path(short);
+        let segment = |time| path(time, speed, ei / tension, eta, eta_b, time / (2. * full));
+        let to_bridge = segment(short);
         let tail_time = 2. * afterlength * RATE / speed;
         let twist = (hz > 0.).then(|| {
             assert!(q > 0. && z > 0.);
             let full = RATE / hz;
             let short = full * near / length;
-            let round_trip = |t| Path::new(t, 2. * length * hz, 0., 1. / q, 0., t / full);
+            let round_trip = |t| path(t, 2. * length * hz, 0., 1. / q, 0., t / full);
             Twist {
                 z,
                 full,
@@ -520,11 +422,11 @@ impl Wire {
             full,
             from_bridge: to_bridge.clone(),
             to_bridge,
-            stop: path(2. * (length - far) * RATE / speed),
+            stop: segment(2. * (length - far) * RATE / speed),
             returns: None,
             // One round trip to a fixed tailpiece. The shorter segment's
             // fundamental sees a full cycle of material loss per return.
-            tail: Path::new(tail_time, speed, ei / tension, eta, eta_b, 1.),
+            tail: path(tail_time, speed, ei / tension, eta, eta_b, 1.),
             tail_time,
             weight: None,
             twist,
@@ -551,10 +453,10 @@ impl Wire {
         let span = separation + 2. * layer;
         let flight = span * RATE / speed;
         self.short = (bow - span / 2.) * RATE / speed;
-        let path = |t| Path::new(t, speed, ei / tension, eta, eta_b, t / (2. * self.full));
-        self.to_bridge = path(self.short);
+        let segment = |t| path(t, speed, ei / tension, eta, eta_b, t / (2. * self.full));
+        self.to_bridge = segment(self.short);
         self.from_bridge = self.to_bridge.clone();
-        self.stop = path(2. * (self.full - self.short - flight));
+        self.stop = segment(2. * (self.full - self.short - flight));
         let guide = GuideSpan::new(
             [span, separation],
             [tension, density, ei],
@@ -570,7 +472,7 @@ impl Wire {
         assert!(mass > 0. && distance > 0. && distance < length);
         let speed = (tension / density).sqrt();
         let segment = |d: f64| {
-            Path::new(
+            path(
                 d * RATE / speed,
                 speed,
                 ei / tension,
@@ -583,8 +485,7 @@ impl Wire {
         self.tail = segment(distance);
         let far = 2. * (length - distance);
         self.weight = Some(Weight {
-            mass,
-            speed: 0.,
+            mount: TranslatingMount::free_mass(mass, 2. * self.z, RATE).expect("invalid payload"),
             outward: self.tail.clone(),
             far: segment(far),
             far_time: far * RATE / speed,
@@ -599,13 +500,9 @@ impl Wire {
             Some(w) => (&mut w.far, &mut w.far_time),
             None => (&mut self.tail, &mut self.tail_time),
         };
-        if path.fixed.get().is_some() || !(4.0..1800.0).contains(time) {
-            return Err(io::Error::other("unresolved or active terminal span"));
-        }
-        *time *= 0.5;
-        path.nominal = *time;
-        path.attenuation = path.attenuation.sqrt();
-        Ok(path.clone())
+        let outward = path.split_return().map_err(io::Error::other)?;
+        *time = path.nominal();
+        Ok(outward)
     }
 
     fn send(&mut self, wave: f64, terminal: Option<(&mut Path, f64)>) {
@@ -617,7 +514,7 @@ impl Wire {
             } else {
                 -arrival
             };
-            let (near, far) = w.scatter(self.z, a, b);
+            let [near, far] = w.mount.scatter_pair([a, b]).expect("invalid payload step");
             self.tail.push(near);
             if let Some((outward, reflection)) = terminal {
                 outward.push(far);
@@ -634,19 +531,20 @@ impl Wire {
         }
     }
 
-    fn immerse(&mut self, fluid: std::sync::Arc<Fluid>) {
+    fn immerse(&mut self, fluid: std::sync::Arc<Fluid>) -> io::Result<()> {
         for path in [
             &mut self.stop,
             &mut self.from_bridge,
             &mut self.to_bridge,
             &mut self.tail,
         ] {
-            path.fluid = fluid.clone();
+            path.immerse(fluid.clone()).map_err(io::Error::other)?;
         }
         if let Some(w) = &mut self.weight {
-            w.outward.fluid = fluid.clone();
-            w.far.fluid = fluid;
+            w.outward.immerse(fluid.clone()).map_err(io::Error::other)?;
+            w.far.immerse(fluid).map_err(io::Error::other)?;
         }
+        Ok(())
     }
 
     fn outside(&self, ratio: f64, reflection: f64) -> [f64; 2] {
@@ -1063,10 +961,10 @@ impl Terminal {
             // the split, including the segment before a point mass.
             for (i, (span, wire)) in outward.iter().zip(strings).enumerate() {
                 if let Some(load) = &wire.weight {
-                    wire.tail.prepare_pair(&load.outward, i)?;
-                    span.prepare_pair(&load.far, i)?;
+                    prepare(i, &wire.tail, &load.outward)?;
+                    prepare(i, span, &load.far)?;
                 } else {
-                    span.prepare_pair(&wire.tail, i)?;
+                    prepare(i, span, &wire.tail)?;
                 }
             }
         }
@@ -1080,7 +978,7 @@ impl Terminal {
     fn reflect(&mut self) -> (Ports, Ports, Ports) {
         let a: Ports = std::array::from_fn(|i| {
             let p = &self.outward[i];
-            p.read(p.nominal)
+            p.read(p.nominal())
         });
         let (f, v) = self.response.step(a.map(|x| 2. * x));
         self.work += dot(f, v) / RATE;
@@ -1204,14 +1102,14 @@ fn main() -> io::Result<()> {
             assert!(r >= 0. && x >= 0. && (r + x).is_finite());
             (r, x)
         }));
-        strings[i].immerse(fluid.clone());
-        strings[i + 4].immerse(fluid);
+        strings[i].immerse(fluid.clone())?;
+        strings[i + 4].immerse(fluid)?;
         if short_spans {
             // Each polarization has a reciprocal pair of fixed paths.
             // The guide can shorten one pair without changing the other.
             for k in [i, i + 4] {
                 let wire = &strings[k];
-                wire.to_bridge.prepare_pair(&wire.from_bridge, k)?;
+                prepare(k, &wire.to_bridge, &wire.from_bridge)?;
             }
         }
     }
@@ -1992,8 +1890,10 @@ mod tests {
             &mut first.tail,
             &mut second.tail,
         ]) {
-            leg.line.fill(1.);
-            let dc = leg.read(leg.nominal);
+            for _ in 0..HISTORY {
+                leg.push(1.);
+            }
+            let dc = leg.read(leg.nominal());
             assert!((dc - 1.).abs() < 1e-13, "static transfer {dc}");
         }
         let mut wire = Wire::new(row, [16000., 1., 0.61], 190. / RATE, [0.012, 0.003]);
@@ -2029,7 +1929,7 @@ mod tests {
             let mut movement = 0.;
             for i in 0..1000 {
                 let a: Ports =
-                    std::array::from_fn(|j| bank.outward[j].read(bank.outward[j].nominal));
+                    std::array::from_fn(|j| bank.outward[j].read(bank.outward[j].nominal()));
                 let (b, f, v) = bank.reflect();
                 let balance = dot(a, a) - dot(b, b);
                 assert!((balance - dot(f, v)).abs() < 1e-14);
@@ -2057,7 +1957,7 @@ mod tests {
 
     #[test]
     fn g0_short_torsion_return_is_causal_and_passive() {
-        let mut p = Path::new(1.25, 5208., 0., 0., 0., 0.);
+        let mut p = path(1.25, 5208., 0., 0., 0., 0.);
         p.push(1.);
         assert_eq!(p.read(1.), 1.);
         assert_eq!(p.read(1.25), 0.75);
@@ -2072,8 +1972,8 @@ mod tests {
             z: 0.41,
             full: 9.,
             short: 0.63,
-            bridge: Path::new(0.63, 1., 0., 0., 0., 0.),
-            finger: Path::new(8., 1., 0., 0., 0., 0.),
+            bridge: path(0.63, 1., 0., 0., 0., 0.),
+            finger: path(8., 1., 0., 0., 0., 0.),
             inner: Span::new(0.15).unwrap(),
         };
         t.inner.scatter([-0.21, 0.39], [0.; 2]);
@@ -2462,10 +2362,11 @@ mod tests {
         let w = wire.weight.as_mut().unwrap();
         for i in 0..1000 {
             let (a, b) = ((i as f64).sin(), (i as f64 / 3.).cos());
-            let before = w.speed;
-            let (x, y) = w.scatter(wire.z, a, b);
+            let before = w.mount.mass_velocity_m_s().unwrap();
+            let [x, y] = w.mount.scatter_pair([a, b]).unwrap();
+            let speed = w.mount.mass_velocity_m_s().unwrap();
             let balance = wire.z * (a * a + b * b - x * x - y * y) / RATE;
-            let kinetic = 0.5 * w.mass * (w.speed * w.speed - before * before);
+            let kinetic = 0.5 * 0.0026 * (speed * speed - before * before);
             assert!((balance - kinetic).abs() < 1e-18);
         }
     }
@@ -2474,7 +2375,7 @@ mod tests {
     fn g1_lossless_fractional_transit() {
         for offset in 0..=16 {
             let transit = 15. + f64::from(offset) / 16.;
-            let mut path = Path::new(transit, 200., 0., 0., 0., 1.);
+            let mut path = path(transit, 200., 0., 0., 0., 1.);
             let mut moments = [0.; 4];
             let mut gain = [0.; 2];
             for i in 0..40 {
