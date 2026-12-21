@@ -11,13 +11,13 @@ function player(){
   const attach=monophonicMidi(held,{
     available:()=>true, supports:n=>n>=52&&n<=69,
     outside:(name,note)=>outside.push([name,note]),
-    changed:(repeat,release,cancel)=>events.push({note:current()?.note,repeat,release,cancel})
+    changed:(repeat,release,cancel,time,pressed)=>events.push({note:current()?.note,repeat,release,cancel,time,pressed})
   })
   const port=name=>{
     const input=attach(name,name)
     return Object.assign((...bytes)=>{
       const message=decodeMidiExpression(bytes)
-      if(message)input.accept(message,0)
+      if(message)input.accept(message,events.length*12.375)
     },{reset:input.reset})
   }
   return {port,current,events,outside,held,expression:()=>current().read()}
@@ -27,6 +27,24 @@ test('All 18 keys are distinct and recital shortcuts stay on the same notes',()=
   assert.equal(shortcuts.length,18)
   assert.equal(new Set(shortcuts).size,18)
   assert.equal([52,54,55,57,58,59,60,61,62,64,66,67,69].map(n=>shortcuts[n-52]).join(''),'asdfghjklzxcv')
+})
+
+test('CC68 follows a member across attacks, controller reset and pedal disconnect',()=>{
+  const p=player(),a=p.port('MPE'),b=p.port('foot')
+  a(0x91,57,68)
+  b(0xb0,68,63)
+  assert.ok(!p.expression().legato)
+  b(0xb0,68,64)
+  assert.ok(p.expression().legato)
+  assert.equal(p.events.at(-1).pressed,false)
+  a(0x92,57,84)
+  assert.equal(p.events.at(-1).time,3*12.375)
+  assert.equal(p.events.at(-1).pressed,true)
+  assert.ok(p.expression().legato)
+  b(0xb0,121,0)
+  assert.ok(!p.expression().legato)
+  b(0xb0,68,127);b.reset()
+  assert.ok(!p.expression().legato)
 })
 
 test('Two keyboards, a touch and a repeated note keep independent lifetimes',()=>{

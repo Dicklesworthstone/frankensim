@@ -5,7 +5,7 @@ import type { MidiExpressionMessage } from './midiInput.ts'
 // a semitone of wheel travel means for a lip or a finger.
 const rest = () => ({
   breath: undefined as number | undefined, expression: 1, modulation: 0,
-  pressure: 0, bend: 0, timbre: 64 / 127, sustain: 0, sostenuto: 0, soft: 0
+  pressure: 0, bend: 0, timbre: 64 / 127, sustain: 0, sostenuto: 0, soft: 0, legato: false
 })
 type Channel = ReturnType<typeof rest>
 type Input = { channels: Channel[], gestures: MidiGestures, keyboard: boolean }
@@ -15,14 +15,14 @@ type Strike = {
 }
 export type Expression = {
   velocity: number, pressure: number, bend: number, timbre: number,
-  breath?: number, expression: number, modulation: number, soft: number
+  breath?: number, expression: number, modulation: number, soft: number, legato?: boolean
 }
 export type Held = { note: number, device?: string, read?: () => Expression }
 type Hooks = {
   available: () => boolean
   supports: (note: number) => boolean
   outside: (name: string, note: number) => void
-  changed: (attack: boolean, release?: number, cancel?: string) => void
+  changed: (attack: boolean, release?: number, cancel?: string, time?: number, pressed?: boolean) => void
 }
 
 /** One column of air. MIDI, pointers and typing share the same ordered keys.
@@ -56,11 +56,12 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
       result.timbre += (127 * c.timbre - 64) / 64
       result.modulation = Math.max(result.modulation, c.modulation)
       result.soft = Math.max(result.soft, c.soft)
+      if (c.legato) result.legato = true
     }
     return result
   }
   const current = () => Array.from(held.keys()).at(-1)
-  function settle(before: string | undefined, attack: boolean, cancel?: string) {
+  function settle(before: string | undefined, attack: boolean, cancel?: string, time?: number, pressed?: boolean) {
     let release: number | undefined
     for (const [id, key] of keys) {
       if (cancel && id.startsWith(cancel)) {
@@ -75,7 +76,7 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
         held.delete(id)
       }
     }
-    if (cancel || before !== current() || held.get(current() ?? '')?.read) hooks.changed(attack, release, cancel)
+    if (cancel || before !== current() || held.get(current() ?? '')?.read) hooks.changed(attack, release, cancel, time, pressed)
   }
   return (id: string, name: string) => {
     const prefix = 'm/' + encodeURIComponent(id) + '/'
@@ -123,9 +124,11 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
         let cancel: string | undefined
         if (message.kind === 'cc') {
           const ch = message.channel
+          const c = channels[ch]
+          if (!c) return
+          if (message.controller === 68) c.legato = message.value >= 64
           if (message.controller === 120 || message.controller === 123) cancel = prefix + ch + '/'
           if (message.controller === 121) {
-            const c = channels[ch]!
             for (const k of keys.values()) {
               k.caught.delete(c)
               if (k.port === port && k.channel === ch) k.pressure = undefined
@@ -136,7 +139,7 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
         attack = false
         poly = message.kind === 'polypressure'
         gestures.accept(message, time)
-        settle(before,attack,cancel)
+        settle(before,attack,cancel,time,message.kind === 'noteon')
       },
       reset() {
         const before = current()
