@@ -9,6 +9,7 @@ const joinMs = 60;
 // Slow the inward stream before rebuilding upstream pressure. The
 // fingers can prepare the next note throughout this turnaround.
 const turnMs = 22;
+const easeOffMs = 44;
 
 export class Flutist {
   constructor(module, card) {
@@ -25,6 +26,9 @@ export class Flutist {
     this.lips=new Float64Array(x.memory.buffer,x.buffer(12),48);
     this.inspired=new Float64Array(x.memory.buffer,x.buffer(13),128);
     this.reserve=card.body[1];
+    this.restVolume=card.body[2];
+    this.breathBreak=0;
+    this.lastSupport=0;
     this.refill=false;
     this.turn=0;
     this.effort=0;
@@ -44,7 +48,7 @@ export class Flutist {
     this.brush=0;
     this.air=this.airGoal=1;
     this.bend=this.bendGoal=this.roll=this.rollGoal=0;
-    this.releaseMs=44;
+    this.releaseMs=easeOffMs;
     const p=this.positions[this.key-62];
     this.next=new Float64Array(x.memory.buffer,x.buffer(6),21);
     this.next.set(p.attack);
@@ -132,7 +136,7 @@ export class Flutist {
       // upper mode. Still allow a full key stroke on the way to D4.
       this.lead=bottom&&this.octave ? 50 : dropping ? Math.max(16,18-prepared) : 22;
     }
-    if(this.refill||this.turn){
+    if(!this.breathBreak&&(this.refill||this.turn)){
       if(this.refill){
         this.refill=false;
         this.turn=turnMs;
@@ -146,13 +150,30 @@ export class Flutist {
   knot(){
     // On a low D landing the tongue may still be closed for the
     // first 50 ms. Count the minimum tap from when it opens.
-    if(this.age>=this.releaseAt&&this.age>=tapMs+(this.land?this.lead:0)){
+    if(this.age>=this.releaseAt&&(this.breathBreak||this.age>=tapMs+(this.land?this.lead:0))){
       this.releaseAt=Infinity;
       this.down=false;
+      this.breathBreak=0;
       this.from.set(this.next);
       this.from[0]=this.head;
       this.from[2]=this.opening;
       this.age=0;
+    }
+    // A held pedal or uninterrupted slur can last longer than one
+    // breath. Release at the chest's resting volume. Take back half
+    // the playing reserve before tonguing the current fingering.
+    // Neither the note clock nor an assumed flow can fill the lungs.
+    const held=this.down&&this.releaseAt===Infinity&&this.airGoal>0;
+    if(this.breathBreak){
+      this.breathBreak++;
+      if(held&&this.oral[8]>=(this.reserve+this.restVolume)/2){
+        this.breathBreak=0;
+        this.down=false;
+        this.gesture(this.key,this.breath,this.depth,false,'tongued',false,this.brush);
+      }
+    }else if(held&&!this.turn&&this.oral[8]<=this.restVolume){
+      this.breathBreak=1;
+      this.lastSupport=this.head;
     }
     const u=this.next, t=++this.age;
     this.prev.set(u);
@@ -286,21 +307,24 @@ export class Flutist {
     // Feeding recoil back as the next command would ratchet the lips shut.
     const u=this.next;
     this.opening=u[2];
+    if(this.breathBreak)u[0]=this.lastSupport*(1-ease(this.breathBreak/easeOffMs));
     this.pause=u[0]>0?0:this.pause+1;
     let blade=1;
-    if(this.refill&&this.down&&this.air>0){
+    const blowing=this.down&&!this.breathBreak&&this.air>0;
+    if(this.refill&&blowing){
       // Breath-controller expression can return on a held key.
       this.refill=false;
       this.turn=turnMs;
     }
-    if(this.down&&this.air>0){
+    if(blowing){
       const early=this.risingG&&this.departing===74?3:0;
       const lift=this.slur?1:ease((this.age-this.lead+early)/(8+5*this.brush));
       blade=mix(this.land?1:1-.022*this.brush,.63,lift);
-    }else if(!this.down&&u[0]>0){
+    }else if(u[0]>0){
       // Let the blade approach the ridge as support falls away.
       // Release velocity determines both motions.
-      blade=.63+.37*ease(this.age/(this.releaseMs*.55));
+      const progress=this.breathBreak?this.breathBreak/(easeOffMs*.55):this.age/(this.releaseMs*.55);
+      blade=.63+.37*ease(progress);
     }else if(!this.refill&&!this.turn&&this.pause>32&&this.oral[8]<this.reserve-.00015){
       this.refill=true;
       this.releaseBreath=Infinity;
@@ -311,7 +335,14 @@ export class Flutist {
       blade=1-rest;
       if(!this.turn)this.turn=-10;
     }else if(this.turn<0){
-      u[0]*=ease(1+(++this.turn)/10);
+      // The jaw can still be open when the inward stream stops. For
+      // a full ta, wait for actual blade contact before building
+      // pressure behind it. A da is allowed to leave a small gap.
+      if(this.turn===-10&&blowing&&!this.brush&&!this.slur&&this.oral[4]===0){
+        u[0]=0;
+        blade=1;
+        this.lead++;
+      }else u[0]*=ease(1+(++this.turn)/10);
     }else if(this.refill){
       // Let go of the tongue and draw air through the corners during a
       // rest. A new key can interrupt the intake at any point.

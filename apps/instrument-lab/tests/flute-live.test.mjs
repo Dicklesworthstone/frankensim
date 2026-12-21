@@ -156,6 +156,52 @@ test('G3. A long refill keeps the display clock and publishes the final jaw posi
   assert.fail('chest did not refill');
 });
 
+test('G2/G3. A long slur takes a breath, then plays only the fingering still held',()=>{
+  for(const change of ['hold','move','release','cut']){
+    // Begin a quarter litre above resting volume to reach the end
+    // of a breath quickly. Both lungs still solve every sample.
+    const body=card.body.slice();
+    body[1]=body[2]+.00025;
+    const p=new LiveVoice(module,{...card,body});
+    const play=(key,air=1)=>p.play({key,air,breath:1,vibrato:.4,articulation:'legato'});
+    play(69);
+    let drawn=0,spent=0,changed=false,pressed=false;
+    const end=new Float32Array(4800);
+    for(let ms=0;ms<2300;ms++){
+      p.render(48,false);
+      const [,jet,,,contact,,inflow,outflow]=p.oral;
+      drawn+=inflow/1000;
+      spent+=outflow/1000;
+      assert.equal(jet*inflow,0);
+      if(!changed&&inflow>.001){
+        assert.ok(spent>=.00025&&p.down);
+        changed=true;
+        if(change==='move')play(72);
+        if(change==='release')play(0);
+        if(change==='cut')play(69,0);
+      }
+      if(changed&&contact>0)pressed=true;
+      if(ms>=2200)for(let j=0;j<48;j++)end[(ms-2200)*48+j]=p.audio[2*j];
+    }
+    assert.ok(changed&&drawn>.00012);
+    assert.ok(Math.abs(body[1]+drawn-spent-p.oral[8])<1e-8);
+    if(change==='hold'||change==='move'){
+      assert.ok(pressed,'the fresh attack needs tongue contact');
+      const hz=frequency(end);
+      assert.ok(Math.abs(hz-(change==='move'?523:440))<12,change+' at '+hz);
+    }else{
+      assert.equal(p.down,change==='cut');
+      assert.equal(p.oral[1],0);
+      assert.ok(end.every(x=>Math.abs(x)<.0001));
+      if(change==='cut'){
+        play(69);
+        for(let i=0;i<200;i++)p.render(48,false);
+        assert.ok(p.oral[1]>0&&Math.max(...p.audio)>.01);
+      }
+    }
+  }
+});
+
 test('G3. A trill reversal preserves momentum and the ring finger reloads its key',()=>{
   const p=voice();
   p.gesture(66,1,.5);
