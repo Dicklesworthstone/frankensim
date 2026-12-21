@@ -42,6 +42,17 @@ against the first reflected arrival, including sign and spreading. Strong
 directivity, large arrival-time differences and feedback into the source
 fall outside this approximation.
 
+## Sampled pressure from a compact volume source
+
+`room::aperture::VolumeReceiver` maps prescribed volume acceleration
+(m³/s²) to pressure (Pa) at a fixed offset in a homogeneous fluid.
+It interpolates the delayed input before applying ρ/(Ωr), with Ω = 4π
+in free space or 2π on a rigid baffle. The history holds floor(r fₛ/c) + 1
+samples independent of recording length. A refused step leaves it intact.
+G1/G3 cover a submerged pulse, signed samples and fractional arrivals.
+The caller establishes compactness, bandwidth and the receiver half-space.
+There is no source feedback, finite-aperture directivity or room treatment.
+
 ## Radiation from a distributed aperture
 
 `room::aperture::BaffledArray` advances a Rayleigh sum of normal

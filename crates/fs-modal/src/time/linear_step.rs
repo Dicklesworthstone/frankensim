@@ -176,9 +176,165 @@ impl EnergyStep {
     }
 }
 
+/// A mass-normalized oscillator at rest, driven by a sequence of held forces.
+/// Keeps displacement, velocity and the acceleration just *before* the next
+/// load change. This convention matters when acceleration drives another port.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldMode {
+    stiffness: f64,
+    loss: f64,
+    transition: DisplacementMap,
+    q: f64,
+    v: f64,
+    a: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DisplacementMap {
+    /// Rotation about the equilibrium of a constant load.
+    Centered { qq: f64, qv: f64, vq: f64, vv: f64 },
+    /// Apply the load increment directly for close poles or tiny steps.
+    Increment { dt: f64, b: f64, g: f64, dv: f64 },
+}
+
+impl HeldMode {
+    /// Prepare q″ + loss q′ + ω²q = f, with ω in rad/s, loss in 1/s
+    /// (twice the amplitude decay rate), and a fixed positive step in s.
+    pub fn new(omega: f64, loss: f64, dt: f64) -> Option<Self> {
+        use fs_math::det;
+        let stiffness = omega * omega;
+        let angle = omega * dt;
+        let drag = loss * dt;
+        if !(omega > 0.
+            && stiffness > 0.
+            && stiffness.is_finite()
+            && loss >= 0.
+            && angle > 0.
+            && angle.is_finite()
+            && drag.is_finite())
+        {
+            return None;
+        }
+        let decay = loss * 0.5;
+        let wd2 = stiffness - decay * decay;
+        let transition = if wd2 > stiffness * 1e-10 && angle > f64::EPSILON.sqrt() {
+            // Retain the separate deterministic evaluations and arithmetic
+            // order of the displacement-coordinate oscillator.
+            let wd = wd2.sqrt();
+            let e = det::exp(-decay * dt);
+            let (s, c) = (det::sin(wd * dt), det::cos(wd * dt));
+            let qq = e * (c + decay / wd * s);
+            let qv = e * s / wd;
+            let vq = -e * omega * omega * s / wd;
+            let vv = e * (c - decay / wd * s);
+            if ![qq, qv, vq, vv].iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            DisplacementMap::Centered { qq, qv, vq, vv }
+        } else {
+            let map = DampedTransition::scaled(angle, drag);
+            if ![map.b, map.g, map.velocity_decrement]
+                .iter()
+                .all(|x| x.is_finite())
+            {
+                return None;
+            }
+            DisplacementMap::Increment {
+                dt,
+                b: map.b,
+                g: map.g,
+                dv: map.velocity_decrement,
+            }
+        };
+        Some(Self {
+            stiffness,
+            loss,
+            transition,
+            q: 0.,
+            v: 0.,
+            a: 0.,
+        })
+    }
+
+    /// Advance by one fixed step under generalized force (N/√kg).
+    /// An unrepresentable step returns `None` without changing the state.
+    #[inline]
+    pub fn step(&mut self, force: f64) -> Option<()> {
+        let (q, v) = match self.transition {
+            DisplacementMap::Centered { qq, qv, vq, vv } => {
+                let rest = force / self.stiffness;
+                let offset = self.q - rest;
+                (rest + qq * offset + qv * self.v, vq * offset + vv * self.v)
+            }
+            DisplacementMap::Increment { dt, b, g, dv } => {
+                let impulse = (force - self.stiffness * self.q) * dt;
+                (
+                    self.q + dt * (b * self.v + g * impulse),
+                    self.v + (b * impulse - dv * self.v),
+                )
+            }
+        };
+        let a = force - self.loss * v - self.stiffness * q;
+        if ![q, v, a].iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        (self.q, self.v, self.a) = (q, v, a);
+        Some(())
+    }
+
+    /// Generalized displacement (m √kg).
+    pub fn displacement(&self) -> f64 {
+        self.q
+    }
+    /// Generalized velocity (m √kg/s).
+    pub fn velocity(&self) -> f64 {
+        self.v
+    }
+    /// Endpoint acceleration under the last held force (m √kg/s²).
+    pub fn acceleration(&self) -> f64 {
+        self.a
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_accelerometer_step_and_release_keep_the_correct_side_of_the_jump() {
+        // A 1 kg proof mass under unit base acceleration. At a damped half
+        // period it overshoots static deflection by the decay envelope.
+        let w = 1_f64.hypot(std::f64::consts::PI);
+        let mut proof = HeldMode::new(w, 2., 1.).unwrap();
+        proof.step(-1.).unwrap();
+        let e = (-1_f64).exp();
+        assert!((w * w * proof.displacement() + 1. + e).abs() < 1e-14);
+        assert!(proof.velocity().abs() < 1e-14);
+        assert!((proof.acceleration() - e).abs() < 1e-14);
+        let mut copy = proof;
+        assert!(proof.step(f64::INFINITY).is_none());
+        proof.step(0.).unwrap();
+        copy.step(0.).unwrap();
+        assert_eq!(
+            proof.displacement().to_bits(),
+            copy.displacement().to_bits()
+        );
+        assert!((proof.acceleration() + e * (1. + e)).abs() < 1e-14);
+    }
+
+    #[test]
+    fn g1_critical_and_short_displacement_steps_preserve_the_load_increment() {
+        let mut critical = HeldMode::new(2., 4., 0.5).unwrap();
+        critical.step(4.).unwrap();
+        let e = (-1_f64).exp();
+        assert!((critical.displacement() - (1. - 2. * e)).abs() < 1e-14);
+        assert!((critical.velocity() - 2. * e).abs() < 1e-14);
+        let mut tiny = HeldMode::new(1., 0., 1e-12).unwrap();
+        tiny.step(2.).unwrap();
+        assert!((tiny.displacement() / 1e-24 - 1.).abs() < 1e-14);
+        assert!(HeldMode::new(0., 0., 1.).is_none());
+        assert!(HeldMode::new(1., -1., 1.).is_none());
+    }
 
     #[test]
     fn g1_machine_mount_power_and_compliance() {

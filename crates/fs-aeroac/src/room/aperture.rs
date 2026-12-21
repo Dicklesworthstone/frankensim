@@ -1,4 +1,4 @@
-//! One-way Rayleigh radiation from a planar distribution of normal
+//! One-way radiation from a compact volume source or a planar distribution of normal
 //! acceleration. The same surface can feed point receivers and outgoing
 //! wavefronts, with optional shadowing and one specular image per path.
 //! Positions are in a local frame with the baffle at z = 0, radiating
@@ -173,6 +173,93 @@ impl Tap {
     }
 }
 
+/// Solid angle into which a compact volume source radiates.
+#[derive(Clone, Copy, Debug)]
+pub enum RadiationSpace {
+    /// Unbounded fluid, 4π steradians.
+    Free,
+    /// Source flush with an infinite rigid plane, receiver on the fluid side.
+    Baffled,
+}
+
+/// Pressure from prescribed volume acceleration in a homogeneous fluid.
+/// Suitable for a tank projector, a pulsating bubble or a ventilation outlet.
+/// The caller justifies compactness and linear propagation. This ideal point
+/// source models neither the load on the source nor finite-aperture directivity.
+pub struct VolumeReceiver {
+    gain: f64,
+    tap: Tap,
+    history: Vec<f64>,
+    oldest: usize,
+}
+
+impl VolumeReceiver {
+    /// Prepare p(t) = ρ V''(t − r/c) / (Ω r) on the receiver clock.
+    /// The offset is receiver minus source in metres. The delay budget
+    /// bounds the oldest contributing sample, including fractional flight.
+    pub fn prepare(
+        space: RadiationSpace,
+        density_kg_m3: f64,
+        speed_m_s: f64,
+        rate_hz: u32,
+        offset_m: [f64; 3],
+        max_delay_samples: usize,
+    ) -> Result<Self, &'static str> {
+        let r = offset_m.iter().map(|x| x.powi(2)).sum::<f64>().sqrt();
+        let solid_angle = match space {
+            RadiationSpace::Free => 2.0 * TAU,
+            RadiationSpace::Baffled => TAU,
+        };
+        let gain = density_kg_m3 / (solid_angle * r);
+        let delay = r / speed_m_s * f64::from(rate_hz);
+        if ![gain, delay].iter().all(|x| x.is_finite() && *x > 0.)
+            || delay > max_delay_samples as f64
+        {
+            return Err("invalid volume source, medium, clock, range or flight budget");
+        }
+        // Interpolate the source before spreading. Relative to the oldest
+        // input, the two samples are adjacent even when the ring wraps.
+        let extent = (delay as usize)
+            .checked_add(2)
+            .ok_or("volume source history too long")?;
+        let tap = Tap::new(delay, 1., extent)?;
+        let len = extent - 1;
+        let mut history = Vec::new();
+        history
+            .try_reserve_exact(len)
+            .map_err(|_| "volume source history too long")?;
+        history.resize(len, 0.);
+        Ok(Self {
+            gain,
+            tap,
+            history,
+            oldest: 0,
+        })
+    }
+
+    /// Advance one receiver sample from rest, returning pressure in Pa.
+    /// Linear interpolation preserves pulse area and arrival centroid but
+    /// attenuates high frequencies. A refused sample leaves the clock intact.
+    pub fn step(&mut self, volume_acceleration_m3_s2: f64) -> Result<f64, &'static str> {
+        let next = (self.oldest + 1) % self.history.len();
+        let early = if self.tap.delay == 0 {
+            volume_acceleration_m3_s2
+        } else {
+            self.history[next]
+        };
+        let late = self.history[self.oldest];
+        let p = self.gain * (self.tap.early * early + self.tap.late * late);
+        // Reject overflow at the source. Once an unrepresentable pulse is
+        // in flight, returning an error at arrival would strand the clock.
+        if !(self.gain * volume_acceleration_m3_s2).is_finite() || !p.is_finite() {
+            return Err("nonfinite volume acceleration or pressure");
+        }
+        self.history[self.oldest] = volume_acceleration_m3_s2;
+        self.oldest = next;
+        Ok(p)
+    }
+}
+
 /// Precomputed linear fractional delays. Preparation and evaluation
 /// preserve patch order. A hidden direct path contributes exactly zero.
 /// The image pressures are also available separately for inspection.
@@ -327,6 +414,63 @@ impl<const N: usize> BaffledArray<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_projector_pulse_arrives_in_water_on_the_receiver_clock() {
+        // 1500 m/s at 3 kHz. A 3-4-5 offset gives 1.25 m and 2.5 samples.
+        // The baffled source sends the same flow into half the solid angle.
+        let pulse =
+            |space, offset, cap| VolumeReceiver::prepare(space, 1000., 1500., 3000, offset, cap);
+        let offset = [0.75, -1., 0.];
+        assert!(pulse(RadiationSpace::Free, offset, 2).is_err());
+        assert!(pulse(RadiationSpace::Free, [0.; 3], 3).is_err());
+        for (space, factor) in [(RadiationSpace::Free, 1.), (RadiationSpace::Baffled, 2.)] {
+            let mut receiver = pulse(space, offset, 3).unwrap();
+            for i in 0..24 {
+                let strength = match i {
+                    0 => 0.01,
+                    17 => -0.02,
+                    _ => 0.,
+                };
+                if i == 2 {
+                    assert!(receiver.step(f64::NAN).is_err());
+                    assert!(receiver.step(f64::MAX).is_err());
+                }
+                let expected = match i {
+                    2 | 3 => 1.,
+                    19 | 20 => -2.,
+                    _ => 0.,
+                };
+                let pressure = receiver.step(strength).unwrap();
+                assert!((pressure - expected * factor / core::f64::consts::PI).abs() < 1e-15);
+            }
+            assert_eq!(receiver.history.len(), 3);
+        }
+    }
+
+    #[test]
+    fn g3_short_flights_and_integer_delays_retain_signed_samples() {
+        // Unit gain and one metre per frame. Check a stream through
+        // multiple wraps against direct indexing of the full source.
+        let source = [2., -1., -0., -0., 1., 0., -3., 5., 0., 0.];
+        for r in [0.25_f64, 1., 1.75, 3.] {
+            let mut receiver = VolumeReceiver::prepare(
+                RadiationSpace::Baffled,
+                TAU * r,
+                340.,
+                340,
+                [r, 0., 0.],
+                3,
+            )
+            .unwrap();
+            for (i, &input) in source.iter().enumerate() {
+                let at = |lag| i.checked_sub(lag).map_or(0., |j| source[j]);
+                let n = r as usize;
+                let exact = (1. - r.fract()) * at(n) + r.fract() * at(n + 1);
+                assert_eq!(receiver.step(input).unwrap().to_bits(), exact.to_bits());
+            }
+        }
+    }
 
     const FLUID: Medium = Medium {
         density_kg_m3: TAU,
