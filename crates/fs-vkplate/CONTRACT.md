@@ -21,6 +21,13 @@ remains a separate surface law.
 
 ## Public types and semantics
 
+- `AnnularSupport` integrates a uniform foundation over its nominal area
+  and a line bearing's tilt stiffness at its mean radius. Its equal-weight
+  footprint selects each sheet's own nodes in local coordinates. To resolve
+  four nodes it may widen the outer edge by up to one grid pitch. The
+  physical area and tilt stiffness stay fixed. `Link::affine_mount` still
+  checks the span of the selected points. G3 compares the elastic work of
+  the same off-centre support on two differently sized diaphragms.
 - `Instrument::attach_face_contacts` connects matching nodes of two
   unstepped sheets with the same grid pitch, in-plane origin and +z
   displacement convention. Each selected point specifies two thicknesses,

@@ -114,6 +114,9 @@ pub use mindlin_contact::{MindlinContact, MindlinContactReport};
 mod face_contact;
 pub use face_contact::FacePatch;
 
+mod annular_support;
+pub use annular_support::AnnularSupport;
+
 /// Strictly opt-in H-matrix Airy stress solver adapter and paired A/B benchmark.
 pub mod airy_hmatrix;
 pub use airy_hmatrix::{

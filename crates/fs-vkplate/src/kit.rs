@@ -765,10 +765,16 @@ pub static DECLARED_HIHAT_RIM_LAW: LazyLock<Law> = LazyLock::new(|| {
     }
 });
 
+const WASHER: AnnularSupport = AnnularSupport { inner_m: 0.0065, outer_m: 0.02 };
+
 /// Grid points (spacing h) with r in [r0, r1]. A grid too coarse to put four of them in the
 /// annulus (a real-time grid) widens r1 to the first ring that does; the caller then spreads the
 /// annulus's total stiffness and damping over those nodes. Offline grids never widen.
-fn ring_nodes(h: f64, r0: f64, r1: f64) -> (f64, usize) {
+fn washer_grid(h: f64) -> (f64, usize) {
+    let (r0, r1) = (WASHER.inner_m, WASHER.outer_m);
+    // At least one point on each half-axis. Only a widened support
+    // needs the count. Invalid grids are refused by Body::plate.
+    if !h.is_finite() || h <= r1 - r0 { return (r1, 0); }
     let count = |r1: f64| {
         let m = (r1 / h).ceil() as i64 + 1;
         let mut n = 0;
@@ -806,15 +812,15 @@ fn bow_thickness(c: &CymbalSpec, x: f64) -> f64 {
 /// (~1e5 N/m and ~3 N s/m in all), not felt data.
 pub fn felt_support(c: &CymbalSpec) -> (f64, f64, f64, f64) {
     // felt washers clamp the annulus round the 13 mm centre hole
-    let (r1, n) = ring_nodes(c.grid, 0.0065, 0.02);
+    let (r1, n) = washer_grid(c.grid);
     let mount_scale = if c.radius < 0.15 { 0.25 } else { 1.0 };
-    let (ks, cs) = if r1 > 0.02 {
-        let per = PI * (0.02f64.powi(2) - 0.0065f64.powi(2)) / (n as f64 * c.grid * c.grid);
+    let (ks, cs) = if r1 > WASHER.outer_m {
+        let per = WASHER.area_m2() / (n as f64 * c.grid * c.grid);
         (9.0e7 * per * mount_scale, 2.7e3 * per * mount_scale)
     } else {
         (9.0e7 * mount_scale, 2.7e3 * mount_scale)
     };
-    (0.0065, r1, ks, cs)
+    (WASHER.inner_m, r1, ks, cs)
 }
 
 /// A cymbal's thickness at radius `x` [m]: the bell, a blend over 2 cm, then the bow thinning
@@ -1210,6 +1216,23 @@ pub fn hihat_with_interface_and_specs(gap: f64, pedal_n: f64, hits: &[(f64, f64)
     build_hihat(gap, pedal_n, hits, rim, 0.8, 1.0, iface.hat_rim_friction, standard_gas(), None, iface, Some(specs))
 }
 
+#[test]
+fn g3_lower_bearing_stays_centred_when_the_shell_extends_past_the_upper_rim() {
+    let (mut top, mut bottom) = hihat_spec();
+    top.grid *= 4.;
+    bottom.grid *= 4.;
+    bottom.radius *= 1.09;
+    let ins = hihat_with_interface_and_specs(0.002, 0., &[], *HIHAT_RIM_LAW,
+        &FITTED_CYMBAL_INTERFACE, (top, bottom)).unwrap().instrument;
+    let lower = &ins.bodies[1];
+    let cup: Vec<_> = ins.links.iter().filter(|l| l.a.0 == 1 && l.b.is_none())
+        .map(|l| lower.xy[l.a.1]).collect();
+    assert_eq!(cup.len(), 4);
+    for [x, y] in cup {
+        assert!((x.hypot(y) - lower.h).abs() < 1e-14);
+    }
+}
+
 /// Material-resolved opposed shells and impactor. Selected material bending
 /// loss replaces surface T60; rim contact, rim friction and support remain
 /// explicitly separate input data.
@@ -1245,14 +1268,8 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     let rod = ins.add(Body::point("rod", 0.3));
     ins.links.push(Link { a: (rod, 0), b: None, k: 2000.0, c: 20.0 });
     // Preserve the physical totals on both coarse and refined discretizations.
-    let (r1, _) = ring_nodes(ins.bodies[ti].h, 0.0065, 0.02);
-    let clutch: Vec<usize> = (0..ins.bodies[ti].n).filter(|&k| {
-        let p = ins.bodies[ti].xy[k];
-        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
-        r >= 0.0065 && r <= r1 + 1e-12
-    }).collect();
-    if clutch.is_empty() { return Err("hi-hat: grid leaves no clutch nodes".into()); }
-    let nodes: Vec<_> = clutch.iter().map(|&i| (i,1.0)).collect();
+    let clutch = WASHER.nodes(&ins.bodies[ti], [0.;2])?;
+    let cup = WASHER.nodes(&ins.bodies[bi], [0.;2])?;
     // Two felt bearings at the estimated mid-radius of the physical annulus.
     // Samejima (2021), doi:10.1250/ast.42.314, measured line stiffness
     // 1.65e5 N/m/m on a crash washer, NOT on this hi-hat. Its transfer here is
@@ -1260,15 +1277,14 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     // = pi*K_line*r^3. Angular damping is unmeasured and remains zero.
     // Keep the existing axial clutch grip, but do not let coarse grid lever
     // arms silently turn it into an increasingly rigid rotational clamp.
-    let bearing_radius = 0.5_f64*(0.0065+0.02);
-    let angular_k = 2.0*PI*1.65e5*bearing_radius.powi(3);
-    ins.links.extend(Link::affine_mount(ti,&ins.bodies[ti],&nodes,Some((rod,0)),
+    let angular_k = 2.0 * WASHER.tilt_stiffness(1.65e5);
+    ins.links.extend(Link::affine_mount(ti,&ins.bodies[ti],&clutch,Some((rod,0)),
         [8.0e6,80.0],[angular_k,0.0,angular_k],[0.0;3])?);
     // The lower cup has one effective felt bearing, using the same declared
     // line-stiffness estimate. Integrate its axial foundation over the physical
     // annulus, independent of how many grid nodes represent that annulus.
-    let felt_area=PI*(0.02_f64.powi(2)-0.0065_f64.powi(2));
-    ins.links.extend(Link::affine_mount(bi,&ins.bodies[bi],&nodes,None,
+    let felt_area = WASHER.area_m2();
+    ins.links.extend(Link::affine_mount(bi,&ins.bodies[bi],&cup,None,
         [9.0e7*felt_area,2.7e3*felt_area],
         [0.5*angular_k,0.0,0.5*angular_k],[0.0;3])?);
     // rim contact between the shells: matching nodes in the outer 20 % of the radius, with the
