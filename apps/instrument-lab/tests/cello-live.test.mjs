@@ -6,10 +6,10 @@ import {runInNewContext} from "node:vm"
 import {CelloKeys} from "../src/celloLiveKeys.ts"
 import {decodeMidiExpression} from "../src/live/midiInput.ts"
 
-const bow={speed:.40,force:1,station:59,vibrato:.35,finger:1}
-function keyboard(){
+const bow={speed:.40,force:1,station:59,vibrato:.35,finger:1,articulation:"auto"}
+function keyboard(articulation="auto"){
   const requests=[]
-  const keys=new CelloKeys([36,43,50,57],bow,(r,t)=>requests.push({...r,t}))
+  const keys=new CelloKeys([36,43,50,57],{...bow,articulation},(r,t)=>requests.push({...r,t}))
   const input=id=>{
     const port=keys.input(id,id,()=>true,()=>{})
     return {reset:port.reset,send(...bytes){
@@ -92,6 +92,26 @@ test("G3 two keyboards, an auxiliary pedal and distinct lift times",()=>{
   }
 })
 
+test("G3 CC 68 samples a member, zone manager or auxiliary pedal only at attack",()=>{
+  const {input}=keyboard("martele")
+  const a=input("keys"),b=input("second"),pedal=input("pedal")
+  const style=r=>r.voices[0].articulation
+  b.send(0x90,42,55)
+  b.send(0xb0,68,127)
+  assert.equal(style(a.send(0x91,51,90)),"martele")
+  assert.equal(style(a.send(0xb1,68,64)),"martele")
+  assert.equal(style(a.send(0x91,53,90)),"auto")
+  assert.equal(style(a.send(0xb1,68,0)),"auto")
+  a.send(0xb0,68,127)
+  assert.equal(style(a.send(0x91,55,90)),"auto")
+  a.send(0xb0,121,0)
+  assert.equal(style(a.send(0x91,57,90)),"martele")
+  pedal.send(0xb0,68,127)
+  assert.equal(style(a.send(0x91,59,90)),"auto")
+  pedal.reset()
+  assert.equal(style(a.send(0x91,61,90)),"martele")
+})
+
 const dir=process.env.CELLO_LIVE_DIR
 const page={skip:dir?false:"Set CELLO_LIVE_DIR to a built cello/play directory"}
 function instrument(kind){
@@ -145,6 +165,41 @@ function sendTap(unit){
   keys.lift("tap",2);send(7249)
   keys.lift("held",3);send(15377)
 }
+
+test("G3 détaché reverses at every repeated attack, including near the end of the hair",page,()=>{
+  for(const kind of ["wood","gold"]){
+    const unit=worklet(instrument(kind)),{send}=keyboard("detache").input("keys")
+    const probes=new Float32Array(unit.v.memory.buffer,unit.v.buffer(),8*135)
+    for(let j=0;j<10;j++){
+      unit.send({type:"gesture",frame:0,request:send(0x90,53,95)})
+      unit.render(226*48)
+      assert.ok(probes[135*2+129]*(j%2 ? -1 : 1)>.12,kind+" draw "+j)
+      assert.equal(unit.v.landed(),4)
+    }
+  }
+})
+
+test("G5 two early taps make two draws and keep their own release times",page,()=>{
+  for(const kind of ["auto","martele","staccato"]){
+    const unit=worklet(instrument("wood")),{send}=keyboard(kind).input("keys")
+    const probes=new Float32Array(unit.v.memory.buffer,unit.v.buffer(),8*135)
+    for(const [frame,op] of [[0,0x90],[34,0x80],[550,0x90],[715,0x80]])
+      unit.send({type:"gesture",frame,request:send(op,53,127)})
+    let n=0
+    while(!unit.v.landed() && n<9600){unit.render(1);n++}
+    assert.equal(unit.v.landed(),4)
+    const duration=2880+(kind==="martele" ? 1152 : kind==="staccato" ? 432 : 0)
+    // The retake is requested just after a 12 kHz hand step. The
+    // earliest new contact is the next one, four output samples on.
+    for(const [sign,frames] of [[1,duration],[kind==="staccato" ? 1 : -1,duration+4]]){
+      for(let left=frames;left>0;left-=83)unit.render(Math.min(left,83))
+      assert.ok(sign*probes[135*2+129]>.035,kind+" draw "+sign)
+      assert.equal(unit.v.landed(),4)
+    }
+    unit.render(1)
+    assert.equal(unit.v.landed(),0,kind+" released")
+  }
+})
 test("G5 a released tap lifts exactly 60 ms after the first seated sample",page,()=>{
   const unit=worklet(instrument("gold"))
   const {keys,last}=keyboard()
@@ -190,6 +245,30 @@ test("G3 a controller disconnect cancels only its own pending tap",page,()=>{
   a.reset();deliver()
   unit.render(5)
   assert.equal(unit.v.landed(),0)
+})
+test("G3 a new note lifts the resting hand and sounds without a reset",page,()=>{
+  for(const material of ["wood","gold"]){
+    const {v,render,send}=worklet(instrument(material))
+    const keys=keyboard().input("keys")
+    const play=(op,n)=>send({type:"gesture",frame:0,request:keys.send(op,n,127)})
+    const pose=()=>new Float32Array(v.memory.buffer,v.pose(),48)
+    play(0x90,39)
+    render(18000)
+    play(0x80,39)
+    render(28201)
+    assert.equal(v.bowed(),0)
+    for(let i=0;i<4;i++)assert.equal(pose()[14+10*i],0)
+    render(12989)
+    const p=pose()
+    for(let i=0;i<4;i++){
+      assert.equal(p[8+10*i],1<<i)
+      assert.ok(p[14+10*i]>0 && p[13+10*i]<1)
+    }
+    play(0x90,55)
+    const response=render(14400)
+    assert.equal(v.landed(),4)
+    assert.ok(response[2].subarray(-4800).some(x=>Math.abs(x)>.05))
+  }
 })
 test("G5 the worklet sends a held note and zero breath directly to the physical arm",page,()=>{
   const data=instrument("wood"),unit=worklet(data)

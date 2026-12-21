@@ -4,13 +4,15 @@ import type { MidiExpressionMessage } from "./live/midiInput.ts";
 // The player commands a finger position and a draw. The cable and its
 // supports determine what pitches and overtones reach the listener.
 export const reach = 13;
+export type Articulation = "auto" | "detache" | "martele" | "staccato";
 const clamp = (v:number, lo=0, hi=1) => Math.max(lo, Math.min(hi, v));
 export type Bow = {
   speed:number; force:number; vibrato:number; station:number; finger:number;
+  articulation:Articulation;
 };
 export type Voice = {
   id:number; source?:number; wire:number; stop:number; speed:number; load:number;
-  vibrato:number; station:number;
+  vibrato:number; station:number; articulation:Articulation;
 };
 export type Request = {
   voices:Voice[]; solo:boolean; finger:number; release:number[];
@@ -18,7 +20,7 @@ export type Request = {
 };
 export type Key = {
   id:number; note:number; velocity:number; wire:number; fixed?:number;
-  touch?:number; midi?:Strike;
+  touch?:number; midi?:Strike; articulation:Articulation;
 };
 const rest = () => ({
   bend:0, pressure:0, timbre:0, modulation:0, expression:1, breath:1,
@@ -61,7 +63,12 @@ export class CelloKeys {
     this.held.delete(token);
     const wire = fixed ?? this.choose(note, lower);
     if (wire === undefined) return false;
-    this.held.set(token, {id:++this.serial, note, velocity, wire, fixed, midi});
+    // Sample the pedal at Note On. Like sustain, CC 68 may come from
+    // a separate pedalboard, the member channel or the MPE zone manager.
+    const slur = midi && [...this.ports].some(p =>
+      (p===midi.port || !p.keyboard) && p.gestures.legato(midi.channel));
+    const articulation = slur ? "auto" : this.bow.articulation;
+    this.held.set(token, {id:++this.serial, note, velocity, wire, fixed, midi, articulation});
     return true;
   }
 
@@ -141,7 +148,7 @@ export class CelloKeys {
     return {id:k.id, source:k.midi ? k.midi.port.base+k.midi.channel : k.id,
             wire:k.wire, stop:clamp(pitch-this.tuning[k.wire]!,0,reach),
             speed:clamp(speed,0,.6), load:clamp(load*b.force,.5,1.5), vibrato:clamp(vibrato),
-            station:clamp(station,43,88)};
+            station:clamp(station,43,88), articulation:k.articulation};
   }
 
   send(time:number, cancel?:number[]) {

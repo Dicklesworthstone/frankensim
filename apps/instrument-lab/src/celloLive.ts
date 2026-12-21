@@ -10,7 +10,7 @@ const note=(key:number)=>["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B
 const pressed=(b:HTMLElement,on:boolean)=>b.setAttribute("aria-pressed",String(on));
 const enable=$("enable"),play=$("play"),board=$("board"),status=$("status");
 const model=$<HTMLCanvasElement>("model");
-const bow:Bow={speed:.40,force:1,vibrato:.35,station:59,finger:1};
+const bow:Bow={speed:.40,force:1,vibrato:.35,station:59,finger:1,articulation:"auto"};
 let body=instruments.wood;
 const tuning=body.tuning.slice();
 let stage:Awaited<ReturnType<typeof liveStage>>|undefined;
@@ -98,7 +98,7 @@ function receive(data:Parameters<typeof connect>[3] extends (e:infer E)=>void ? 
     if(!item){example(false);show();message(hint);return;}
     const [,wire,key]=item;
     show({voices:[{id:data.step,wire,stop:key-tuning[wire]!,speed:bow.speed,load:bow.force,
-      station:bow.station,vibrato:bow.vibrato}],solo:true,finger:bow.finger,release:[]});
+      station:bow.station,vibrato:bow.vibrato,articulation:bow.articulation}],solo:true,finger:bow.finger,release:[]});
   }
 }
 function liftActivation(id:string){
@@ -149,6 +149,7 @@ async function start(){
     // Start inside the activation event. While coefficients load, keep
     // only the current held state, never replay a backlog of attacks.
     const resumed=ctx.resume();
+    if(!midi && !triedMidi && typeof navigator.requestMIDIAccess==="function")listen();
     const [unit]=await Promise.all([
       player??connect(ctx,body,current.signal,receive,()=>failed("Instrument stopped")),resumed,
     ]);
@@ -284,6 +285,10 @@ choose("kind",kind=>{
   if(active)void start();
 });
 choose("solo",mode=>{keys.solo=mode==="yes";keys.send(performance.now());});
+choose("stroke",mode=>{
+  bow.articulation=mode as Bow["articulation"];
+  if(phrase)player?.adjust(bow);
+});
 choose("view",name=>{view=name;stage?.view(name);});
 
 for(const [id,label,min,max,step,unit] of [
@@ -311,7 +316,7 @@ for(const [id,label,min,max,step,unit] of [
 }
 
 const connectButton=$("connect");
-let permissionCheck=0;
+let permissionCheck=0,triedMidi=false;
 function report(text:string,fail=false){
   $("devices").textContent=text;
   if(fail){midi?.dispose();midi=undefined;}
@@ -326,6 +331,7 @@ function disconnect(){
 }
 function listen(){
   permissionCheck++;
+  triedMidi=true;
   midi=listenToMidi((id,name)=>keys.input(id,name,playing,report),report);
   pressed(connectButton,true);
   connectButton.textContent="Disconnect MIDI";

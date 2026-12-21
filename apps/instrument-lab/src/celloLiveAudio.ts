@@ -86,7 +86,7 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
       const events=opening.map(([time,wire,note],step)=>({
         frame:48*time,step,request:{
           voices:[{wire,id:step+1,stop:note-body.tuning[wire]!,speed:bow.speed,
-            load:bow.force,station:bow.station,vibrato:bow.vibrato}],
+            load:bow.force,station:bow.station,vibrato:bow.vibrato,articulation:bow.articulation}],
           solo:true,detached:changes.has(time),finger:bow.finger,release:[0,0,0,0],
         },
       }));

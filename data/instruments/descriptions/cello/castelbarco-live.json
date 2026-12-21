@@ -6,7 +6,8 @@
   },
   "hand": {
     "assumption": "Linear string height over the board and one force budget shared by all sounding strings. Tangent pad stiffness times the 25 ms relaxation estimate resists both sideways and twisting motion at a seated stop.",
-    "clearance_slope": 0.014, "max_normal_load_n": 6.0
+    "clearance_slope": 0.014, "max_normal_load_n": 6.0,
+    "rest": "After 600 ms without a key or pedal, let the four fingers settle lightly, each seeking 0.25 N over 120 ms. These are player choices. Keep solving for six seconds from lift and let the two receivers ring out."
   },
   "midi": {
     "calibration": "All mappings below are uncalibrated player requests. No controller modifies receiver samples.",
@@ -21,6 +22,7 @@
     "CC64": "Delay lift by up to 50 ms below half travel. Hold the note at half travel or above.",
     "CC66": "Hold only keys down on the rising edge.",
     "CC67": "Reduce bearing effort by up to 35 percent.",
+    "CC68": "At note-on, values from 64 select the connected draw in Solo. Overlap different pitches to keep moving. Sample the member, zone manager and auxiliary pedalboard. Releasing the switch restores the panel selection for the next attack.",
     "combination": "One bow averages simultaneous draw, station and vibrato requests. Each string retains its own relative load, bounded between 0.5 and 1.5."
   },
   "return": {

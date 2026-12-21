@@ -1,3 +1,5 @@
+const strokes={auto:0,detache:1,martele:2,staccato:3}
+const tail=6*48000
 // A shared physical ribbon and one hand. There is one persistent
 // instrument per AudioContext. The eight outputs are forces in newtons.
 class CelloProcessor extends AudioWorkletProcessor {
@@ -11,6 +13,9 @@ class CelloProcessor extends AudioWorkletProcessor {
     if (!ok) throw Error("Unresolved mechanical assembly")
     v.musician(1)
     v.pad_twist(true)
+    // After a pause let the hand settle on the strings without
+    // stopping them against the fingerboard. Leave the room ringing.
+    if (!v.ring_down(tail) || !v.rest_after(28800,.25)) throw Error("Unresolved release")
     this.output=new Float32Array(v.memory.buffer,v.buffer(),8*135)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
     this.packet=new Float32Array(84)
@@ -18,6 +23,8 @@ class CelloProcessor extends AudioWorkletProcessor {
     this.active=[null,null,null,null]
     this.desired=[null,null,null,null]
     this.earliest=new Float64Array(4)
+    this.preparation=new Uint16Array(4)
+    this.retake=[null,null,null,null]
     this.release=new Float64Array(4).fill(-1)
     this.waiting=this.running=this.until=this.meter=this.phase=0
     this.due=Infinity
@@ -38,6 +45,7 @@ class CelloProcessor extends AudioWorkletProcessor {
           for (const e of this.queue) if (e.request) {
             e.request.finger=m.bow.finger
             e.request.voices.forEach(edit)
+            for (const v of e.request.voices) v.articulation=m.bow.articulation
           }
           for (const v of this.desired) if (v) edit(v)
           this.v.musician(m.bow.finger)
@@ -66,11 +74,12 @@ class CelloProcessor extends AudioWorkletProcessor {
 
   lift(i,now) {
     this.v.note(i,0,0,false)
+    this.retake[i]=null
     this.running&=~(1<<i)
     this.waiting&=~(1<<i)
     this.active[i]=null
     this.release[i]=-1
-    this.until=now+96000
+    this.until=now+tail
   }
 
   event(m,now) {
@@ -94,6 +103,23 @@ class CelloProcessor extends AudioWorkletProcessor {
       const previous=this.active[i]
       if (!previous) continue
       const next=this.solo?r.voices[0]:this.desired[i]
+      // Store one repeated tap while the first pad is still landing.
+      // A different pitch, Stop or a disconnect can still interrupt it.
+      const tap=this.retake[i]
+      if (!r.detached && !modeChanged && !r.cancel?.includes(previous.source)) {
+        if (next && next.wire===i && next.stop===previous.stop &&
+            next.id>previous.id && this.release[i]>=0 && now<this.earliest[i]) {
+          this.retake[i]={voice:next,lift:-1}
+          this.release[i]=now
+          continue
+        }
+        if (tap && !next && !r.cancel?.includes(tap.voice.source)) {
+          if (tap.lift<0) tap.lift=now+r.release[i]
+          this.desired[i]=tap.voice
+          continue
+        }
+      }
+      this.retake[i]=null
       // A fresh strike interrupts immediately. A tap returning to an
       // older held note must first have time to move and seat the pad.
       if (r.cancel?.includes(previous.source) || r.detached || modeChanged ||
@@ -108,7 +134,8 @@ class CelloProcessor extends AudioWorkletProcessor {
 
   sync(now,detached=false,modeChanged=false) {
     this.due=Infinity
-    const joined=!detached && this.running!==0
+    // Never try to slur out of a stroke whose travel is already spent.
+    const joined=!detached && this.running!==0 && !this.short
     for (let i=0;i<4;i++) {
       const a=this.active[i]
       if (!a) continue
@@ -130,11 +157,27 @@ class CelloProcessor extends AudioWorkletProcessor {
       if (!v) continue
       const slide=a?.id===v.id
       if (!slide || v.stop!==a.stop || modeChanged) {
-        if (this.solo) this.v.melody(i,v.stop,slide,slide || (joined && a?.stop!==v.stop))
+        // An overlapping strike on the same stop needs a real retake,
+        // even if the connected mode is selected.
+        const repeated=a && a.id!==v.id && a.stop===v.stop
+        const kind=strokes[v.articulation] || (repeated && this.solo ? strokes.detache : 0)
+        const slur=this.solo && !kind && joined && a?.stop!==v.stop
+        if (!slide && !slur) {
+          this.preparation[i]=this.v.articulation(kind)
+          this.short=kind>=2
+        } else if (slur) this.preparation[i]=0
+        if (this.solo) this.v.melody(i,v.stop,slide,slide || slur)
         else this.v.note(i,v.stop,1,slide)
         if (!slide) {
           this.waiting|=1<<i
           this.earliest[i]=now+19200
+          const tap=this.retake[i]
+          this.retake[i]=null
+          if (tap && tap.lift>=0) {
+            this.desired[i]=null
+            this.release[i]=tap.lift
+            this.due=Math.min(this.due,this.earliest[i])
+          }
         }
         this.running|=1<<i
         this.meter=0
@@ -184,7 +227,7 @@ class CelloProcessor extends AudioWorkletProcessor {
         const seated=this.waiting&this.v.landed()
         for (let i=0;i<4;i++) if (this.waiting&(1<<i)) {
           if (seated&(1<<i)) {
-            this.earliest[i]=now+size+2880
+            this.earliest[i]=now+size+2880+this.preparation[i]
             if (this.release[i]>=0) this.due=Math.min(this.due,this.earliest[i])
           } else if (now+size>=this.earliest[i]) {
             // An unplayable stretch must not force four-frame blocks forever.

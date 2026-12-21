@@ -51,6 +51,8 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 .tabs button:hover { color:white }
 .tabs [aria-pressed=true] { color:var(--text); background:#36403e }
 .tabs [data-kind=gold][aria-pressed=true] { color:#ffe8a4; background:#53432a }
+.strokes button { flex:1; padding:0 4px; min-height:33px }
+.strokes [aria-pressed=true] { color:var(--mint); background:#1c3d35 }
 .views { position:absolute; top:13px; left:13px }
 #picture,#renderer,.plaque { position:absolute; bottom:16px; pointer-events:none }
 #picture { left:50%; transform:translateX(-50%); text-align:center; color:var(--hint); background:#0d1415dc; padding:5px 12px; border-radius:6px }
@@ -127,5 +129,6 @@ summary { color:var(--gold) }
 }
 @media(max-width:395px){
   .tabs button { padding:0 6px; font-size:11px }
+  .strokes button { padding:0 2px }
   .controls { padding:12px }
 }

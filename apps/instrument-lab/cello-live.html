@@ -52,6 +52,12 @@
         <div><h2 id="notes">Ready</h2><p id="tuning"></p></div>
         <canvas id="trace" aria-label="Live spectrum at the listening position from 0 to 4 kHz"></canvas>
       </div>
+      <div class="tabs strokes" role="group" aria-label="Bow articulation">
+        <button data-stroke="auto" aria-pressed="true" title="Connect overlapping notes in Solo. Follow the score in Bach.">Connected</button>
+        <button data-stroke="detache" aria-pressed="false" title="Change bow for each new note.">Détaché</button>
+        <button data-stroke="martele" aria-pressed="false" title="Press first, then release the weight into a fast stroke.">Martelé</button>
+        <button data-stroke="staccato" aria-pressed="false" title="Brake after a short draw. Keep the finger down.">Staccato</button>
+      </div>
       <div id="sliders"></div>
       <div id="midi">
         <button id="connect" aria-pressed="false">Connect MIDI</button>
@@ -93,13 +99,15 @@
     <summary>Playing tips, MIDI controls and model limits</summary>
     <div class="guide">
       <div>
-        <h3>Try a slur</h3>
-        <p>Hold Z and press V. Release V while keeping Z down. In Solo the last key leads and the hand returns to the held note. Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
+        <h3>Try four strokes</h3>
+        <p>In Solo, hold Z, press V and release V. Connected keeps the bow moving through a slur. Détaché changes direction. Martelé sets the hair firmly before a quick draw. Staccato stops after a few centimetres and leaves the finger in place. Change strokes for the next note.</p>
+        <p>Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
         <p>Play Bach sends the opening two bars of BWV 1010 through the same live player. Start a note to take over. Stop or Escape lifts the bow and fingers. The body keeps ringing.</p>
       </div>
       <div>
         <h3>Play a controller</h3>
-        <p>Enable sound, then connect MIDI once. All connected inputs and channels are active. Velocity, breath and expression shape the draw. Bend moves the finger. Pressure adds weight, CC 74 shifts the contact and the wheel adds vibrato.</p>
+        <p>Enable sound and allow MIDI access. All connected inputs and channels are active. Velocity, breath and expression shape the draw. Bend moves the finger. Pressure adds weight, CC 74 shifts the contact and the wheel adds vibrato.</p>
+        <p>Hold the legato pedal (CC 68) to play connected notes in Solo, even with another stroke selected. Overlap the keys for a slur.</p>
         <p>Sustain holds keys, half pedal delays the lift, sostenuto captures held notes and soft pedal lightens the bow. Release velocity changes lift timing. MPE zones and bend ranges follow RPN 6 and 0. These player mappings are uncalibrated.</p>
       </div>
       <div>
