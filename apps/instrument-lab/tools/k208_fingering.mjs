@@ -2,7 +2,8 @@
 // The player is inferred. Neither hands nor loads are read from audio.
 import { Vector3 } from "three";
 import { armPose } from "../src/anatomy/arm.js";
-import { armLayout, base, bones, jointPose, landing, manualKeys, separated, spans, inward, outward, rad } from "../src/anatomy/manual.js";
+import { armLayout, armSection, base, bones, jointPose, landing, manualKeys, separated, spans, inward, outward, rad } from "../src/anatomy/manual.js";
+import adult from "../../../data/anatomy/human/arm.json" with {type:"json"};
 
 const square = x => x*x;
 const distance = (a,b) => Math.hypot(...a.map((x,i) => x-b[i]));
@@ -262,10 +263,21 @@ export function fingering({card,events}) {
   return { bones, reach, plan };
 }
 
+function supports({card, events}) {
+  const centre = 500*(card.last_key-card.first_key+6)*card.pitch_m;
+  const height = adult.stature_mm/1000;
+  // Estimated adult, 70 kg. Plagenhoef et al. (1983), hand 0.65%.
+  return {
+    arm: [height*adult.upper_arm_fraction, height*adult.forearm_fraction, 70*.0065],
+    sections: events.map(e => armSection(e.palm,e.hand?-1:1,centre)),
+  };
+}
+
 if (import.meta.main && process.argv[2] === "--bones") {
   process.stdout.write(JSON.stringify(bones));
 } else if (import.meta.main) {
   let text = "";
   for await (const chunk of process.stdin) text += chunk;
-  process.stdout.write(JSON.stringify(fingering(JSON.parse(text))));
+  const prepare = process.argv[2] === "--supports" ? supports : fingering;
+  process.stdout.write(JSON.stringify(prepare(JSON.parse(text))));
 }

@@ -1,9 +1,10 @@
-import wasm from "./harpsichordTouch.wasm?url&no-inline";
+import wasm from "./harpsichordArm.wasm?url&no-inline";
 import originalTable from "./harpsichordLive.bin?url&no-inline";
 import tallTable from "./harpsichordTall.bin?url&no-inline";
 import planedTable from "./harpsichordPlaned.bin?url&no-inline";
+import coupledTable from "./harpsichordCoupled.bin?url&no-inline";
 import processor from "./harpsichordLive.worklet.js?raw";
-import { bones, liveGrip, manualKeys, type ContactGrip } from "./anatomy/manual.js";
+import { armSection, bones, liveGrip, manualKeys, type ContactGrip } from "./anatomy/manual.js";
 import { midiPermission } from "./live/midiInput";
 import { listenToMidi } from "./live/midiPorts";
 import { MidiGestures } from "./live/midiGestures";
@@ -37,6 +38,24 @@ const offsets: Record<string, [number, number]> = {
   "cedar-western-red": [95980, 95980],
   "gold-14k-px0314": [191960, 95848],
 };
+function construction(data: ArrayBuffer, take: Take) {
+  if (!take.arm) {
+    const [start, count] = offsets[take.wood]!;
+    return { ports: new Float32Array(data, 4 * start, count), stop: 0 };
+  }
+  // The number of modes below the cutoff changes with the material.
+  // Each construction has a two-word header with both section lengths.
+  const sizes = new Uint32Array(data);
+  let start = 0;
+  for (const [wood, [, expected]] of Object.entries(offsets)) {
+    const count = sizes[start++], stop = sizes[start++];
+    if (count !== expected || !stop || stop % 118 || stop > 127 * 118 ||
+        start + count + stop > sizes.length) break;
+    if (wood === take.wood) return { ports: new Float32Array(data, 4 * start, count + stop), stop };
+    start += count + stop;
+  }
+  throw Error("Missing bridge or stop modes for this construction.");
+}
 async function bytes(url: string, signal: AbortSignal) {
   const r = await fetch(url, { signal });
   if (!r.ok) throw Error("Missing instrument construction");
@@ -44,10 +63,10 @@ async function bytes(url: string, signal: AbortSignal) {
 }
 // The bridge changes both the bending modes and the moment arm of each
 // wire. Older catalogs use the original board, including in live play.
-function boardTable(card: Take["card"]) {
+function boardTable({card, arm}: Take) {
   if (card.section_m) {
     if (card.section_m[0] === 0.0035 && card.section_m[1] === 0.0025 &&
-      card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return planedTable;
+      card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return arm ? coupledTable : planedTable;
     throw Error("No live modes for this board thickness.");
   }
   if (card.bridge_height_m === 0.012 && card.bridge_width_m === 0.011) return originalTable;
@@ -88,9 +107,12 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     keys = get("manualKeys"),
     bass = get("bassKeys"),
     strike = get<HTMLSelectElement>("strike"),
+    releaseSpeed = get<HTMLSelectElement>("releaseSpeed"),
+    stiffness = get<HTMLSelectElement>("liveStiffness"),
+    weightSlider = get<HTMLInputElement>("liveWeight"),
     status = get("liveStatus");
   const field = new Uint8Array(2 * take.wires.length + take.wires.length / take.card.ranks);
-  const contact = new Float32Array(56 * 12);
+  const contact = new Float32Array(56 * 12 + (take.arm ? 4 : 0));
   const centre = 500 * 61 * take.card.pitch_m;
   const tops = manualKeys(36, 56, 42.5, 2 * centre - 85, 9.82);
   const palms = [[centre - 150, -18, 52], [centre + 95, -18, 52]];
@@ -117,20 +139,42 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   // A late or suspended worklet would play every overdue event in the
   // same sample. Preserve only attacks still held, with their touch and ranks.
   const pending = new Map<number, Stroke>();
-  const frame = () => Math.round(context.currentTime * context.sampleRate);
+  // MIDI timestamps are on the performance clock. Preserve their spacing
+  // within a quantum. Allow two quanta for delivery, rebasing after a
+  // suspended or drifting clock. Never reorder merged inputs.
+  let anchor = -Infinity, lastFrame = 0;
+  function frame(stamp = 0) {
+    const rendered = Math.round(context.currentTime * context.sampleRate);
+    if (!Number.isFinite(stamp) || stamp <= 0) return lastFrame = Math.max(lastFrame, rendered);
+    const now = performance.now(), scale = context.sampleRate / 1000;
+    const origin = rendered - now * scale;
+    if (Math.abs(origin - anchor) > 128) anchor = origin;
+    const target = Math.round(anchor + Math.min(now, stamp) * scale) + 256;
+    lastFrame = Math.max(lastFrame, rendered, target);
+    return lastFrame;
+  }
   function pressure(key: number) {
     let value = 0;
-    for (const [id, note] of holders) if (note === key) value = Math.max(value, forces.get(id) ?? 0);
+    for (const [id, note] of holders) if (note === key) {
+      // A local controller must never load another device's hand.
+      const local = id.startsWith("m") ? 0 : Number(weightSlider.value) / 100;
+      value = Math.max(value, local, forces.get(id) ?? 0);
+    }
     return value;
   }
-  function weigh(key: number) {
+  weightSlider.addEventListener("input", () => {
+    const local = new Set<number>();
+    for (const [id, key] of holders) if (!id.startsWith("m")) local.add(key);
+    for (const key of local) weigh(key);
+  }, options);
+  function weigh(key: number, stamp?: number) {
     if (!take.levers) return;
     const p = pressure(key), waiting = pending.get(key);
     if (waiting) waiting.pressure = p;
-    else node?.port.postMessage({ frame: frame(), key, after: true, pressure: p });
+    else node?.port.postMessage({ frame: frame(stamp), key, after: true, pressure: p });
   }
-  function send(key: number, velocity = 0, lift = .55) {
-    const event: Stroke = { frame: frame(), key, velocity, ranks, lift, pressure: pressure(key) };
+  function send(key: number, velocity = 0, lift = .55, stamp?: number, tone = 1.6) {
+    const event: Stroke = { frame: frame(stamp), key, velocity, ranks, lift, pressure: pressure(key) };
     if (velocity > 0 && take.levers) {
       const down = new Set(holders.values());
       const held = [...grips.values()].filter(q => q.key !== key && down.has(q.key) && !q.isolated);
@@ -148,7 +192,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       }
       grips.set(key, grip);
       const arm = .257 - .001 * land[1]! - take.levers[key - 36]![0];
-      event.pose = [id, arm, ...pose.slice(0, 4), 1.6, pose[4]!];
+      event.pose = [id, arm, ...pose.slice(0, 4), tone, pose[4]!];
+      if (take.arm) event.pose.push(...(grip.isolated ? [0, 0] : armSection(palm, side, centre)));
     }
     if (velocity > 0 && (!node || context.state !== "running")) {
       pending.set(key, event);
@@ -210,13 +255,17 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     label.hidden = !take.levers;
     if (label.hidden) return;
     let total = 0, deepest = 0;
-    for (let j = 0; j < contact.length; j += 12) {
+    for (let j = 0; j < 56 * 12; j += 12) {
       total += contact[j + 7]!;
       deepest = Math.max(deepest, contact[j + 6]!);
     }
     const detached = [...grips.values()].some(q => q.isolated && contact[(q.key - 36) * 12 + 11]);
     label.textContent = (detached ? "Independent fingers" : "Finger load") +
       " · " + total.toFixed(2) + " N · " + (deepest * 1000).toFixed(2) + " mm";
+    if (take.arm && !detached) {
+      const wrist = (side: number) => (-1000 * contact[56 * 12 + 2 * side]!).toFixed(2);
+      label.textContent += " · Wrist rise L " + wrist(0) + " R " + wrist(1) + " mm";
+    }
   }
   function stopAll() {
     // Capture can outlive Escape or a window blur. Require a fresh press
@@ -230,13 +279,14 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     if (node) send(0);
     highlight();
   }
-  function hold(id: string, key?: number, velocity = Number(strike.value), force = 0, lift = .55) {
+  function hold(id: string, key?: number, velocity = Number(strike.value), force = 0,
+    lift = Number(releaseSpeed.value), stamp?: number, tone?: number) {
     if (failed || abort.signal.aborted) return;
     const old = holders.get(id);
     if (old === key && (!key || !id.startsWith("m"))) {
       if (key && forces.get(id) !== force) {
         forces.set(id, force);
-        weigh(key);
+        weigh(key, stamp);
       }
       return;
     }
@@ -244,15 +294,15 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     forces.delete(id);
     const down = new Set(holders.values());
     if (old && old !== key) {
-      if (!down.has(old)) send(old, 0, lift);
-      else weigh(old);
+      if (!down.has(old)) send(old, 0, lift, stamp);
+      else weigh(old, stamp);
     }
     if (key && key >= 36 && key <= 91) {
       unlock();
       holders.set(id, key);
       forces.set(id, force);
-      if (!down.has(key)) send(key, velocity);
-      else weigh(key);
+      if (!down.has(key)) send(key, velocity, lift, stamp, tone ?? Number(stiffness.value));
+      else weigh(key, stamp);
     }
     highlight();
   }
@@ -420,8 +470,12 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   // IDs are opaque and can themselves contain slashes. One physical key
   // can be held by several ports, channels, typing keys and pointers.
   const owner = (id: string) => "m" + JSON.stringify(id) + "/";
+  // A keyboard and a legato foot switch can occupy different ports.
+  // Only the pedal is shared. Notes and pressure retain their owner.
+  const switches = new Map<string, MidiGestures>();
   function attach(id: string) {
     const expression = new Map<number, number>();
+    const tone = new Map<number, number>();
     const weight = new Map<number, number>(), local = new Map<string, number>();
     const linked = new Set<string>();
     const prefix = owner(id);
@@ -430,10 +484,16 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       const zone = manager === channel ? 0 : weight.get(manager) ?? 0;
       return Math.min(1, (local.get(name) ?? weight.get(channel) ?? 0) + zone);
     };
-    const gestures = new MidiGestures((g) => {
+    const gestures = new MidiGestures((g, stamp) => {
       // Track expression while another input is soloed. Otherwise moving
       // a pedal back to full travel during a solo leaves a stale soft touch.
       if (g.kind === "control" && g.control === "expression") expression.set(g.channel, g.value);
+      if (g.kind === "timbre") {
+        // CC 74 changes tendon preload and stiffness together. Latch on
+        // entry so sliding a held finger never rebuilds a loaded joint.
+        const delta = Math.round(127 * g.value) - 64;
+        tone.set(g.channel, 1.6 + .6 * delta / (delta < 0 ? 64 : 63));
+      }
       if (g.kind === "pressure" && g.note === null) weight.set(g.channel, g.value);
       // A solo change lifts this input's keys before physical note-off.
       // That later note-off must still clear its per-note pressure.
@@ -447,7 +507,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         const name = source + g.note;
         const lift = linked.delete(name) ? .35 * g.velocity : g.velocity;
         local.delete(name);
-        hold(name, undefined, 0, 0, lift);
+        hold(name, undefined, 0, 0, lift, stamp);
       } else if (g.kind === "press") {
         if (g.note < 36 || g.note > 91) return show("Outside C2–G6");
         if (failed || !node) return show(failed ? "Audio unavailable" : "Preparing strings…");
@@ -459,9 +519,11 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
           (manager === g.channel ? 1 : expression.get(manager) ?? 1);
         const touch = Math.max(1 / 127, g.velocity * scale);
         const name = source + g.note;
-        if (gestures.legato(g.channel)) linked.add(name);
+        if (gestures.legato(g.channel) || (!selected &&
+          [...switches.values()].some(input => input.legato(g.channel)))) linked.add(name);
         else linked.delete(name);
-        hold(name, g.note, touch, load(g.channel, name));
+        hold(name, g.note, touch, load(g.channel, name), undefined, stamp,
+          tone.get(g.channel) ?? tone.get(manager) ?? 1.6);
         show(note(g.note) + " · touch " + Math.round(127 * touch));
       } else if (g.kind === "pressure" && take.levers) {
         // A member's starting pressure can arrive before its note.
@@ -477,11 +539,13 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
             channel !== g.channel && gestures.manager(channel) !== g.channel) continue;
           if (g.note === null && g.channel === channel) local.delete(name);
           forces.set(name, load(channel, name));
-          weigh(key);
+          weigh(key, stamp);
         }
         show("Finger pressure " + Math.round(g.value * 100) + "%");
       } else if (g.kind === "control" && g.control === "expression") {
         show("Expression " + Math.round(100 * g.value) + "%");
+      } else if (g.kind === "timbre" && take.levers) {
+        show("Next stroke · finger stiffness ×" + tone.get(g.channel)!.toFixed(2));
       } else if (g.kind === "control" && g.control === "modulation") {
         // The wheel works the same three stops as the manual buttons.
         register(g.value < 1 / 3 ? 1 : g.value < 2 / 3 ? 3 : 2);
@@ -495,14 +559,18 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         if (message.kind === "channelpressure") weight.set(message.channel, message.value / 127);
         if (message.kind === "cc" && message.controller === 121) {
           expression.delete(message.channel);
+          tone.delete(message.channel);
           for (const name of local.keys())
             if (name.startsWith(prefix + message.channel + "/")) local.delete(name);
         }
         gestures.accept(message, time);
+        if (message.kind === "cc" && message.controller === 68) switches.set(id, gestures);
       },
       reset() {
         gestures.reset();
+        switches.delete(id);
         expression.clear();
+        tone.clear();
         local.clear();
         weight.clear();
         linked.clear();
@@ -511,6 +579,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   }
   function disconnectMidi(message: string) {
     midi?.dispose();
+    switches.clear();
     midi = undefined;
     toggle.setAttribute("aria-pressed", "false");
     get("midiChoice").hidden = true;
@@ -608,12 +677,11 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     highlight();
     status.textContent = "Preparing strings… Hold a key to play when ready.";
     try {
-      const requested = boardTable(take.card);
+      const requested = boardTable(take);
       const { module, data, table } = await load(context, requested, abort.signal);
       if (abort.signal.aborted) return;
       if (table !== requested) throw Error("Mixed bridge constructions in the catalog.");
-      const [start, count] = offsets[take.wood]!;
-      const ports = new Float32Array(data, 4 * start, count);
+      const { ports, stop } = construction(data, take);
       const card = take.card;
       const geometry = new Float64Array(
         take.wires.flatMap((w) => {
@@ -646,7 +714,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         numberOfInputs: 0,
         numberOfOutputs: 1,
         outputChannelCount: [2],
-        processorOptions: { module, geometry, ports, hand },
+        processorOptions: { module, geometry, ports, stop, hand, arm: take.arm },
       });
       node.onprocessorerror = (e) => fail(new Error(e.message || "The audio processor stopped."));
       node.port.onmessage = ({ data }) => {

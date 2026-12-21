@@ -141,6 +141,8 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
   }
   for (const t of all) {
     assert.deepEqual(t.events, a.events);
+    assert.deepEqual(t.arm, a.arm);
+    assert.equal(t.edition, a.edition);
     assert.equal(t.volumes, t.card.scale_ratio ? 97 : 134);
     assert.equal(t.frequencies.length, 24);
     assert.equal(t.assets.room.channels, 2);
@@ -151,8 +153,34 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
       const chunks = Object.keys(t.assets).filter((n) => n.startsWith(field + "-"));
       assert.equal(chunks.length, Math.ceil(t.escapes.length / 64));
     }
-    assert.equal(t.events.length, 1043);
+    assert.equal(t.events.length, t.edition === "articulated" ? 1045 : 1043);
     assert.equal(t.escapes.length, 2 * t.events.length);
+    const width = t.edgeRows ?? 512;
+    assert.equal(width, t.levers ? 1024 : 512);
+    if (t.levers) {
+      assert.equal(t.levers.length, 56);
+      assert.equal(t.articulation.length, t.events.length);
+      for (const [i, [press, lift, back, front, b, f]] of t.articulation.entries()) {
+        const event = t.events[i];
+        assert.ok(press >= Math.round(t.rate * event.on) && press < lift);
+        assert.ok(lift <= Math.round(t.rate * (event.off + event.lift)));
+        assert.ok(back <= t.escapes[2*i][0] && t.escapes[2*i][0] < b);
+        assert.ok(front <= t.escapes[2*i+1][0] && t.escapes[2*i+1][0] < f);
+        assert.ok(Math.max(b, f) > lift, "the jack descends after unloading");
+      }
+    }
+    if (t.arm) {
+      const trace = gunzipSync(await read(t.assets.backing.file));
+      assert.equal(trace.length, 8 * Math.ceil(t.seconds * 1000));
+      for (const hand of [0, 1]) {
+        let recoil = 0, load = 0;
+        for (let j = hand*4; j < trace.length; j += 8) {
+          recoil = Math.max(recoil, Math.abs(trace.readInt16LE(j)));
+          load = Math.max(load, trace.readInt16LE(j+2));
+        }
+        assert.ok(recoil > 0 && load > 0);
+      }
+    }
     assert.equal(
       Object.keys(t.assets).filter((k) => k.startsWith("rays-")).length,
       Math.ceil(Math.floor((t.rate * t.seconds) / 800) / 480),
@@ -162,15 +190,15 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
     for (let first = 0; first < t.escapes.length; first += 64) {
       const edge = gunzipSync(await read(t.assets["edge-" + first / 64].file));
       const stop = Math.min(first + 64, t.escapes.length);
-      assert.equal(edge.length, (stop - first) * 512 * 8 * 2);
+      assert.equal(edge.length, (stop - first) * width * 8 * 2);
       for (let j = first; j < stop; j++) {
         const [release, , , , work, energy] = t.escapes[j];
         const e = t.events[Math.floor(j / 2)];
         assert.ok(release > Math.round(e.on * t.rate) && release < Math.round(e.off * t.rate));
         assert.ok(work > 0 && energy > 0, `${t.id} quill ${j} at ${e.on} s`);
         const k = 192 + release - Math.min(release, t.escapes[j ^ 1][0]);
-        assert.ok(k >= 192 && k < 512);
-        const offset = ((j - first) * 512 + k) * 16;
+        assert.ok(k >= 192 && k < width);
+        const offset = ((j - first) * width + k) * 16;
         assert.ok(edge.readInt16LE(offset - 16 + 10) > 0);
         assert.equal(edge.readInt16LE(offset + 10), 0);
         assert.equal(edge.readInt16LE(offset + 12), 0);
@@ -188,16 +216,25 @@ test("G3. The two statements preserve the reading with different pacing", { skip
   const right = (bar) => t.events.filter((e) => e.playBar === bar && !e.hand);
   const left = (bar) => t.events.filter((e) => e.playBar === bar && e.hand);
   const keys = (notes) => notes.map((e) => e.key);
+  const fingers = t.edition === "articulated";
+  const soundOverlap = (a, b) => {
+    const i = t.events.indexOf(a), j = 2 * t.events.indexOf(b);
+    return Math.max(...t.articulation[i].slice(4)) - Math.min(t.escapes[j][0], t.escapes[j+1][0]);
+  };
   for (const bar of [1, 15]) {
     const [, , lean, resolution, pickup, last] = right(bar);
     assert.deepEqual(keys([lean, resolution, pickup, last]), [78, 76, 74, 73]);
     assert.ok(lean.off > resolution.on + 0.1 && lean.off < resolution.off);
-    assert.ok(resolution.off < pickup.on && last.off < left(bar + 1)[0].on);
+    if (fingers) {
+      assert.ok(soundOverlap(resolution, pickup) > 0);
+      assert.ok(soundOverlap(last, left(bar + 1)[0]) > 0);
+    } else assert.ok(resolution.off < pickup.on && last.off < left(bar + 1)[0].on);
   }
   assert.deepEqual(keys(right(2).slice(0, 2)), [71, 78]);
   assert.deepEqual(keys(right(16).slice(0, 4)), [71, 74, 76, 78]);
   // Carry B into the leap, but make room for the D–E on the return.
-  assert.ok(right(2)[0].off > right(2)[1].on + 0.2);
+  if (fingers) assert.ok(soundOverlap(right(2)[0], right(2)[1]) > t.rate * 0.2);
+  else assert.ok(right(2)[0].off > right(2)[1].on + 0.2);
   assert.ok(right(16)[0].off < right(16)[2].on);
   for (const bar of [4, 18]) {
     assert.deepEqual(keys(left(bar).slice(0, 4)), [50, 57, 50, 57]);
@@ -211,7 +248,8 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     // Thumb leads by a few milliseconds on the second G octave.
     assert.deepEqual(keys(bass), [43, 55, 55, 43, 45, 52, 57, 45, 52, 57]);
     assert.ok(bass[3].on - bass[2].on < 0.01);
-    assert.ok(bass[3].off > bass[4].on);
+    if (fingers) assert.ok(soundOverlap(bass[3], bass[4]) < 0);
+    else assert.ok(bass[3].off > bass[4].on);
     // Roll the first A chord. Set the second down in one gesture.
     assert.ok(bass[6].on - bass[4].on > 0.09);
     assert.ok(bass[9].on - bass[7].on < 0.02);
@@ -225,7 +263,8 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     const ending = right(bar).slice(-3);
     assert.deepEqual(keys(ending), [73, 73, 71]);
     const [first, second, answer] = ending;
-    assert.ok(second.on - first.off >= 0.09);
+    if (fingers) assert.ok(soundOverlap(first, second) < 0);
+    else assert.ok(second.on - first.off >= 0.09);
     assert.ok(answer.on - second.on > second.on - first.on);
   }
   for (const bar of [32, 43]) {
@@ -247,19 +286,30 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     assert.equal(turn.filter((e) => e.key === 63).length, 1);
     assert.equal(turn.at(-3).key, 66);
     assert.ok(turn[0].off > turn[7].on);
-    // Keep the D sharp, but lift the first G sharp before the F sharp.
+    // The D sharp stays down. The new shake joins the first G sharp
+    // more closely on the first statement than on its return.
     assert.deepEqual(keys(turn.slice(1, 4)), [66, 68, 66]);
-    assert.ok(turn[2].off < turn[3].on);
+    if (fingers) assert.equal(turn[2].off > turn[3].on, bar === 13);
+    else assert.ok(turn[2].off < turn[3].on);
     if (bar === 27) assert.ok(turn[3].on - turn[2].on > 0.19);
     assert.deepEqual(keys(turn.slice(-2)), [64, 66]);
   }
-  for (const [bar, pairs] of [[37, 5], [48, 5], [39, 6], [50, 8]]) {
+  for (const [bar, pairs] of [[37, 5], [48, fingers ? 6 : 5], [39, 6], [50, 8]]) {
     const turn = right(bar).filter((e) => e.gesture === "turn");
     const finalBar = bar === 39 || bar === 50;
     assert.deepEqual(keys(turn), [69, 71, ...Array(pairs).fill([73, 71]).flat(), 69, finalBar ? 71 : 68]);
     // Check finger lift on the solver clock. The B before the exit
     // leads into a pause in bar 23 and overlaps the A in bar 25.
     const gap = (i) => Math.round(turn[i + 1].on * t.rate) - Math.round(turn[i].off * t.rate);
+    if (fingers) {
+      const middle = turn.slice(2, -3);
+      assert.ok(new Set(middle.map((_, i) => gap(i+2))).size >= 5);
+      assert.ok(new Set(middle.map(e => e.lift)).size > 1);
+      assert.ok(soundOverlap(turn[0], turn[1]) < 0);
+      assert.ok(turn[1].on - turn[0].on > 2 * (turn[9].on - turn[8].on));
+      if (!finalBar) assert.ok(turn.at(-2).on - turn.at(-3).on > turn[1].on - turn[0].on);
+      continue;
+    }
     assert.equal(gap(0), ((finalBar ? 64 : 54) * t.rate) / 1000);
     for (let i = 2; i < turn.length - 3; i++) {
       assert.equal(gap(i), ((turn[i].key === 71 ? 9 : 4) * t.rate) / 1000, `bar ${bar}, stroke ${i}`);
@@ -289,7 +339,7 @@ test("G3. Carry the octave but clear the descending answers in bars 17–19", { 
   const repeats = [];
   for (const start of [31, 42]) {
     const notes = t.events.filter((e) => !e.hand && e.playBar >= start && e.playBar <= start + 2);
-    let octaves = 0;
+    let octaves = 0, joined = 0;
     let answers = 0;
     for (let i = 1; i < notes.length; i++) {
       const a = notes[i - 1], b = notes[i];
@@ -301,7 +351,10 @@ test("G3. Carry the octave but clear the descending answers in bars 17–19", { 
         octaves++;
       }
       if ((a.key === 79 && b.key === 77) || (a.key === 77 && b.key === 76)) {
-        assert.ok(a.off < b.on, `bar ${a.playBar}, ${a.key} still held at ${b.on}`);
+        if (t.edition === "articulated") {
+          if (a.off > b.on) joined++;
+          assert.ok(a.off < b.off && a.finger !== b.finger);
+        } else assert.ok(a.off < b.on, `bar ${a.playBar}, ${a.key} still held at ${b.on}`);
         answers++;
       }
       if (a.key === b.key && (a.key === 77 || a.key === 76)) {
@@ -311,6 +364,7 @@ test("G3. Carry the octave but clear the descending answers in bars 17–19", { 
     }
     assert.equal(octaves, 4);
     assert.equal(answers, start === 31 ? 6 : 10);
+    if (t.edition === "articulated") assert.equal(joined, start === 31 ? 2 : 3);
   }
   assert.equal(repeats.length, 4);
   for (const take of takes) {
@@ -456,6 +510,8 @@ for (const engine of ["chromium", "webkit"]) {
           a.assets.keys.file,
           a.assets.force.file,
           a.assets.breath.file,
+          ...(a.levers ? [a.assets.pivot.file] : []),
+          ...(a.arm ? [a.assets.backing.file] : []),
         ].sort(),
       );
       assert.equal(await page.locator("#bar option").count(), 50);
@@ -714,8 +770,18 @@ for (const engine of ["chromium", "webkit"]) {
       await page.waitForFunction(() => document.querySelector("#phrasing").dataset.bar === "19");
       const roll = page.locator("#firstRoll");
       const { width, height } = await roll.boundingBox();
+      const contactLabel = (pitch, bars, key, last) => {
+        const spans = bars.map(bar => {
+          const match = e => e.playBar === bar && !e.hand && e.key === key;
+          const i = last ? a.events.findLastIndex(match) : a.events.findIndex(match);
+          const [from, to] = a.articulation[i];
+          return Math.round((to - from) * 1000 / a.rate);
+        });
+        return new RegExp("^" + pitch + " .*finger contact.*" + spans[0] + " ms\\s+↔.*" + spans[1] + " ms$");
+      };
       await roll.click({ position: { x: width * 0.05, y: height - 7 - ((height - 33) * 32) / 46 } });
-      assert.match(await page.locator("#attackInfo").innerText(), /^D5 .*528 ms\s+↔.*624 ms$/);
+      assert.match(await page.locator("#attackInfo").innerText(), a.articulation ?
+        contactLabel("D5", [33,44], 74, false) : /^D5 .*528 ms\s+↔.*624 ms$/);
       await page.locator("#bar").selectOption("12");
       await click("#loop");
       await page.locator("#speed").selectOption(".5");
@@ -723,10 +789,10 @@ for (const engine of ["chromium", "webkit"]) {
       await page.waitForFunction(() => document.querySelector("#phrasing").dataset.bar === "13");
       assert.match(await page.locator("#rossFirst").getAttribute("href"), /4sKVbZTb6oI&t=61s$/);
       assert.match(await page.locator("#rossRepeat").getAttribute("href"), /4sKVbZTb6oI&t=132s$/);
-      // The second trill has one extra F♯. Click the first trill's last
-      // F♯ and check that the two exits are compared, not a shake and an exit.
+      // The shake count differs between editions. Compare the two exits.
       await roll.click({ position: { x: width * 0.95, y: height * 0.58 } });
-      assert.match(await page.locator("#attackInfo").innerText(), /^F♯4 .*388 ms\s+↔.*388 ms$/);
+      assert.match(await page.locator("#attackInfo").innerText(), a.articulation ?
+        contactLabel("F♯4", [13,27], 66, true) : /^F♯4 .*388 ms\s+↔.*388 ms$/);
       await click("#readTwo");
       await page.waitForFunction(() => document.querySelector("#bar").value === "26");
       await player.click();
@@ -735,6 +801,38 @@ for (const engine of ["chromium", "webkit"]) {
       for (const v of ["wire", "spectrum", "touch"]) await choose(v);
       await page.locator('button[data-view="keys"]').click();
       await onFrame(a.id, "keys");
+      if (a.articulation) {
+        await page.locator("#bar").selectOption("0");
+        await page.waitForFunction(() => document.querySelector("#joinPair").textContent.startsWith("A3 →"));
+        const [press, lift, , , back, front] = a.articulation[0];
+        const tick = (n) => page.waitForFunction(t => document.querySelector("#frameNumber").textContent === t,
+          (n / a.rate).toFixed(3) + " s · 1 ms");
+        await click("#joinPress");
+        await tick(press);
+        if (a.arm) assert.match(await page.textContent("#support"), /mm .* N across the hand/);
+        await click("#joinLift");
+        await tick(lift);
+        await click("#forward");
+        await tick(lift + 48);
+        await click("#joinDamp");
+        await tick(Math.max(back, front));
+        await click("#digitNext");
+        const again = a.events.findIndex((e,i) =>
+          i && e.finger === a.events[0].finger && e.hand === a.events[0].hand);
+        await page.waitForFunction(n => document.querySelector("#holdKey").textContent.endsWith(" · " + n), again+1);
+        // Look across the keyboard as the excerpt starts. No new source.
+        const starts = await page.evaluate(() => window.playerStarts);
+        await page.evaluate(() => {
+          document.querySelector("#joinPlay").click();
+          const hand = document.querySelector("#handView");
+          hand.value = "1";
+          hand.dispatchEvent(new Event("change"));
+        });
+        assert.equal(await player.getAttribute("aria-label"), "Pause");
+        assert.equal(await page.evaluate(() => window.playerStarts), starts+1);
+        await click("#joinPlay");
+        await page.selectOption("#handView", "-1");
+      }
       await page.locator("#jumps button").last().click();
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 200);
       await page.locator('button[data-view="field"]').click();
@@ -785,10 +883,9 @@ for (const engine of ["chromium", "webkit"]) {
       await onFrame(b.id, "jack");
       await checkDensity();
       await page.locator("#replay").click();
-      await page.waitForFunction(() => +document.querySelector("#detail").dataset.sample === 320);
-      await page.waitForFunction(() =>
-        document.querySelector("#model").dataset.action.endsWith("/false/320"),
-      );
+      const end = (b.attackRows ?? 321) - 1;
+      await sample(end);
+      await page.waitForFunction(n => document.querySelector("#model").dataset.action.endsWith("/false/" + n), end);
       await click("#space");
       await heldEnter("#return");
       assert.equal(await page.getAttribute("#return", "aria-pressed"), "true");

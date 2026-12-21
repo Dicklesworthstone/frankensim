@@ -125,8 +125,10 @@ async function publishStudio(source, manifest, catalog, files, destination, stud
     return bytes;
   };
   if (!catalog.length) throw Error("Empty K.208 catalog");
+  let joins = false;
   for (const entry of catalog) {
     const score = JSON.parse(gunzipSync(await copy(entry.file, entry.sha)));
+    joins ||= !!score.articulation;
     if (score.id !== entry.id) throw Error("Different score");
     if (study && (!score.levers || !score.assets.pivot || !score.assets["finger-0"]))
       throw Error("Missing player");
@@ -145,6 +147,7 @@ async function publishStudio(source, manifest, catalog, files, destination, stud
     if (file.fileName === "harpsichord.html") {
       const page = file.source.replace("</head>", head + "\n  </head>");
       const link = study ? '<a id="edition" href="../">← Compare spruce, cedar and gold</a>'
+        : joins ? '<a id="edition" href="hands/">Fixed-wrist study →</a>'
         : '<a id="edition" href="hands/">Follow the player’s hands →</a>';
       await write("index.html", pair < 0 ? page : page
         .replace(/<title>.*?<\/title>/, () => "<title>" + title + "</title>")
@@ -227,7 +230,7 @@ async function makeConcert(takes, source, destination, files, code) {
   for (const { t, entry } of takes) {
     const assets = {};
     for (const [key, a] of Object.entries(t.assets)) {
-      if (!["room", "breath", "force", "keys", "modes", "pivot"].includes(key) &&
+      if (!["room", "breath", "force", "keys", "modes", "pivot", "backing"].includes(key) &&
           !key.startsWith("jack-") && !key.startsWith("finger-")) continue;
       const path = join(source, a.file);
       const original = await readFile(path);

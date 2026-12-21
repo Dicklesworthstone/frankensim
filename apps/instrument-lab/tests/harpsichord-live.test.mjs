@@ -155,6 +155,9 @@ for (const engine of ["chromium", "webkit"]) {
         assert.equal(new Set(await device.locator("option").allTextContents()).size, 3);
         assert.equal(await device.inputValue(), "");
         const played = await page.locator("#liveTouch").isVisible();
+        const arms = await page.locator("#manual p[data-arms]").evaluate(el => !el.hidden);
+        assert.equal(await page.locator("#releaseSpeed").isVisible(), played);
+        assert.equal(await page.locator("#liveWeight").isVisible(), played);
         if (played) {
           // Lower-zone manager and member, followed by key pressure.
           // Read the solved load after the arrival transient, not merely
@@ -167,10 +170,21 @@ for (const engine of ["chromium", "webkit"]) {
           });
           const note = await page.evaluate(() => window.strokes.at(-1));
           assert.equal(note.pressure, 32 / 127);
-          assert.equal(note.pose.length, 8);
+          assert.equal(note.pose.length, arms ? 10 : 8);
           await page.waitForFunction(() => window.fingers?.[24 * 12 + 11] &&
             window.manualContext.currentTime > window.strokes.at(-1).frame / 48000 + .19);
           const initial = await page.evaluate(() => window.fingers[24 * 12 + 7]);
+          if (arms) {
+            assert.ok(note.pose[8] > 0 && note.pose[9] > 0);
+            const side = note.pose[0] < 5 ? 0 : 1;
+            await page.waitForFunction(i => {
+              const trace = window.fingers;
+              const wrists = 56 * 12;
+              return trace.length === wrists + 4 && trace[wrists + 1 + 2*i] > 0 &&
+                trace[wrists + 1 + 2*i] === trace[24 * 12 + 7] && trace[wrists + 3 - 2*i] === 0;
+            }, side);
+            assert.match(await page.textContent("#liveTouch"), /Wrist rise/);
+          }
           await page.evaluate(() => {
             window.midi("keys", 0xa1, 60, 68);
             window.midi("keys", 0xd0, 59);
@@ -184,6 +198,58 @@ for (const engine of ["chromium", "webkit"]) {
           await page.evaluate(() => window.midi("keys", 0x81, 60, 127));
           assert.equal(await page.evaluate(() => window.releases.at(-1).lift), .35);
           await page.waitForFunction(() => window.fingers[24 * 12 + 11] === 0);
+          // An independent CC 68 switch links the release on the other
+          // input. CC 74 stays local, with a member overriding its zone.
+          await page.evaluate(() => {
+            window.midi("keys/2", 0xb0, 68, 127);
+            window.midi("keys/2", 0xb0, 74, 64);
+            window.midi("keys", 0xb0, 74, 127);
+            window.midi("keys", 0xb1, 74, 0);
+            window.midi("keys", 0x91, 60, 80);
+            window.midi("keys/2", 0xb0, 68, 0);
+            window.midi("keys", 0xb1, 121, 0);
+          });
+          assert.equal(await page.evaluate(() => window.strokes.at(-1).pose[6]), 1);
+          await page.waitForFunction(() => window.fingers[24 * 12 + 7] > 0);
+          await page.evaluate(() => window.midi("keys", 0x81, 60, 127));
+          assert.equal(await page.evaluate(() => window.releases.at(-1).lift), .35);
+          await page.waitForFunction(() => window.fingers[24 * 12 + 11] === 0);
+          for (const stiffness of [2.2, 1.6]) {
+            await page.evaluate(() => window.midi("keys", 0x91, 60, 80));
+            assert.equal(await page.evaluate(() => window.strokes.at(-1).pose[6]), stiffness);
+            await page.waitForFunction(() => window.fingers[24 * 12 + 7] > 0);
+            await page.evaluate(() => {
+              window.midi("keys", 0x81, 60, 127);
+              window.midi("keys", 0xb0, 121, 0);
+            });
+            assert.equal(await page.evaluate(() => window.releases.at(-1).lift), 1);
+            await page.waitForFunction(() => window.fingers[24 * 12 + 11] === 0);
+          }
+          // Change load *during* a stroke without rebuilding the finger.
+          // The extra load leaves when the slider returns to zero.
+          await page.locator("#liveStiffness").selectOption("1");
+          await page.keyboard.down("a");
+          assert.equal(await page.evaluate(() => window.strokes.at(-1).pose[6]), 1);
+          await page.waitForFunction(() => window.fingers[24 * 12 + 7] > 0 &&
+            window.manualContext.currentTime > window.strokes.at(-1).frame / 48000 + .19);
+          const relaxed = await page.evaluate(() => window.fingers[24 * 12 + 7]);
+          await page.locator("#liveWeight").fill("100");
+          await page.waitForFunction(v => window.fingers[24 * 12 + 7] > v + .4, relaxed);
+          await page.locator("#liveWeight").fill("0");
+          await page.waitForFunction(v => window.fingers[24 * 12 + 7] < v + .1, relaxed);
+          await page.keyboard.up("a");
+          await page.waitForFunction(() => window.fingers[24 * 12 + 11] === 0);
+          await page.locator("#liveStiffness").selectOption("1.6");
+          // The same typing note can have three different releases.
+          // MIDI note-off above supplies its own velocity.
+          for (const value of ["0", "1", "0.55"]) {
+            await page.locator("#releaseSpeed").selectOption(value);
+            await page.keyboard.down("a");
+            await page.waitForFunction(() => window.fingers[24 * 12 + 7] > 0);
+            await page.keyboard.up("a");
+            assert.equal(await page.evaluate(() => window.releases.at(-1).lift), Number(value));
+            await page.waitForFunction(() => window.fingers[24 * 12 + 11] === 0);
+          }
           await waitForQuiet();
         }
         // Same key, channel and display name on two devices. The wheel
@@ -382,8 +448,11 @@ for (const engine of ["chromium", "webkit"]) {
         if (!liveUrl) {
           const score = files.find((f) => f.endsWith("-score.json.gz"));
           const data = await readFile(join(dir, "data/k208-cantabile", basename(score)));
-          const { card } = JSON.parse(gunzipSync(data));
-          const expected = card.section_m ? "harpsichordPlaned.bin" :
+          const { card, arm } = JSON.parse(gunzipSync(data));
+          assert.equal(arms, !!arm);
+          // A played arm needs both sets of modes, including the stop rail.
+          const expected = arm ? "harpsichordCoupled.bin" :
+            card.section_m ? "harpsichordPlaned.bin" :
             card.bridge_height_m === 0.01825 ? "harpsichordTall.bin" : "harpsichordLive.bin";
           const tables = files.filter((f) => f.endsWith(".bin"));
           assert.equal(tables.length, 1);

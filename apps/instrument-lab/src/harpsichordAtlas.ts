@@ -68,6 +68,57 @@ function text(id: string, s: string) {
   const item = el(id);
   if (item.textContent !== s) item.textContent = s;
 }
+
+// The two lines share a sample clock. A damper reaching a wire starts
+// a dissipative contact. The microphone can ring on through a gap.
+export function drawJoin(t: Take, i: number, next: number, s: number) {
+  const canvas = el("joinRoll") as HTMLCanvasElement;
+  const { ctx: c, w, h } = canvas2d(canvas);
+  const slip = (j: number) => Math.min(t.escapes[2*j]![0], t.escapes[2*j+1]![0]);
+  const a = t.articulation![i]!, damp = Math.max(a[4], a[5]);
+  const end = next < 0 ? damp : Math.max(damp, slip(next));
+  const margin = Math.max(.04*t.rate, .1*(end - a[0]));
+  const lo = a[0] - .25*margin, hi = end + margin;
+  const left = 58, x = (sample: number) => left + (sample-lo)/(hi-lo)*(w-left);
+  const e = t.events[i]!;
+  text("joinPair", note(e.key) + (next < 0 ? "" : " → " + note(t.events[next]!.key)));
+  const delta = next < 0 ? 0 : damp - slip(next);
+  const result = next < 0 ? "Last group" : delta === 0 ? "Together" :
+    (Math.abs(delta)*1000/t.rate).toFixed(1) + (delta > 0 ? " ms overlap" : " ms gap");
+  text("joinResult", result);
+  const lag = (damp-a[1])*1000/t.rate;
+  text("joinDamp", "Damper +" + Math.round(lag) + " ms");
+  const title = (e.hand ? "Left" : "Right") + " hand · " + el("joinPair").textContent + " · " + result +
+    " · " + lag.toFixed(1) + " ms from fingertip lift to damper";
+  if (canvas.title !== title) {
+    canvas.title = title;
+    canvas.setAttribute("aria-label", title);
+  }
+  if (next >= 0) {
+    c.fillStyle = delta > 0 ? "#64dfc224" : "#ffb26720";
+    c.fillRect(x(slip(next)), 0, x(damp)-x(slip(next)), h);
+    line(c, x(slip(next)), 0, x(slip(next)), h, "#63e4cf80");
+    line(c, x(damp), 0, x(damp), h, "#ffc47580");
+  }
+  const stroke = (j: number, y: number, color: string) => {
+    const n = t.events[j]!, [touch, lift, back, front, b, f] = t.articulation![j]!;
+    label(c, 5, y+4, (n.hand ? "L" : "R") + (n.finger!+1) + " " + note(n.key), color);
+    line(c, x(touch), y-5, x(lift), y-5, color, 1.5);
+    dot(c, x(touch), y-5, 2, color);
+    dot(c, x(lift), y-5, 2, color);
+    for (const [rank, from, to] of [[0, back, b], [1, front, f]] as const) {
+      const y0 = y+2+rank*4, start = x(t.escapes[2*j+rank]![0]);
+      line(c, x(from), y0, start, y0, color+"60", 3);
+      line(c, start, y0, x(to), y0, color, 3);
+    }
+  };
+  stroke(i, 13, gold);
+  if (next >= 0) stroke(next, 40, mint);
+  const cursor = x(s*t.rate);
+  if (cursor >= left && cursor < w) line(c, cursor, 0, cursor, h, white, 1.5);
+  return (at: number) => (lo + clip((at-left)/(w-left), 0, 1)*(hi-lo)) / t.rate;
+}
+
 export type Readout = {
   fingers?: boolean;
   take: Take;
@@ -2079,6 +2130,9 @@ export function comparison(
   const bar = first < 14 ? first + 1 : first - 13;
   const [title, story] = readings[bar - 1]!;
   const groups = byBar(t);
+  const duration = t.articulation ? "finger contact" : "key hold";
+  const down = (i: number) => t.articulation ? t.articulation[i]![0] / t.rate : t.events[i]!.on;
+  const up = (i: number) => t.articulation ? t.articulation[i]![1] / t.rate : t.events[i]!.off;
   if (box.dataset.bar !== String(bar) || box.dataset.take !== t.id) {
     // The first bass attack in the reference is at 5.40 s. Use the
     // performed bar, including its repeat, with a little lead-in.
@@ -2092,7 +2146,7 @@ export function comparison(
     }
     text(
       "attackInfo",
-      "Select a note to compare the first release and key hold. The vertical ticks mark the two quill releases.",
+      "Select a note to compare the first pluck and " + duration + ". The ticks mark the two quill releases.",
     );
     box.dataset.bar = String(bar);
     box.dataset.take = t.id;
@@ -2114,7 +2168,7 @@ export function comparison(
       length = starts[k + 1]! - start;
     const X = (s: number) => 4 + ((w - 8) * s) / span;
     const Y = (i: number) => h - 7 - ((h - 33) * (t.events[i]!.key - 42)) / 46;
-    const offset = (i: number) => t.events[i]!.on - start;
+    const offset = (i: number) => down(i) - start;
     c.fillStyle = "#071319";
     c.fillRect(0, 20, X(length), h - 22);
     for (let s = 0; s < span; s++) {
@@ -2128,7 +2182,7 @@ export function comparison(
         x = X(offset(i)),
         y = Y(i),
         col = e.hand ? mint : gold;
-      const right = X(Math.min(length, e.off - start));
+      const right = X(Math.min(length, up(i) - start));
       c.fillStyle = col + "a8";
       c.fillRect(x, y - 1.65, Math.max(1, right - x), 3.3);
       for (let j = 0; j < 2; j++) {
@@ -2141,8 +2195,7 @@ export function comparison(
       let best = events[r]![0]!,
         distance = Infinity;
       for (const i of events[r]!) {
-        const e = t.events[i]!,
-          dx = Math.max(0, X(offset(i)) - ev.offsetX, ev.offsetX - X(e.off - start));
+        const dx = Math.max(0, X(offset(i)) - ev.offsetX, ev.offsetX - X(up(i) - start));
         const dist = dx ** 2 + (Y(i) - ev.offsetY) ** 2;
         if (dist < distance) {
           distance = dist;
@@ -2179,11 +2232,11 @@ export function comparison(
         return (
           (Math.min(a[0], b[0]) / t.rate - starts[rows[j]!]!).toFixed(3) +
           " s · " +
-          Math.round(1000 * (t.events[i]!.off - t.events[i]!.on)) +
+          Math.round(1000 * (up(i) - down(i))) +
           " ms"
         );
       });
-      text("attackInfo", note(target.key) + "  /  First slip and key hold   " + detail.join("   ↔   "));
+      text("attackInfo", note(target.key) + "  /  First pluck and " + duration + "   " + detail.join("   ↔   "));
       select(best, 0);
     };
   }

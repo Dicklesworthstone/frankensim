@@ -20,6 +20,7 @@ export function liveGrip(key: KeyTop, centre: number, held: ContactGrip[], previ
 export function armLayout(palm: number[], side: number, centre: number): {
   wrist: number[]; shoulder: number[]; guide: number[];
 };
+export function armSection(palm: number[], side: number, centre: number): [number, number];
 export function jointPose(palm: number[], tip: number[], d: number, side: number, elastic?: number[]): {
   id: number; d: number; left: boolean; bone: number[];
   joints: number[][]; along: number[]; bend: number[];

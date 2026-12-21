@@ -622,6 +622,46 @@ html[data-material="gold"] #material select {
   color: #d1d9d8;
   max-width: 90ch;
 }
+#join {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+#joinHead, #joinSteps {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font: 11px var(--mono);
+}
+#joinHead { gap: 12px; }
+#joinPair { font: 520 17px var(--serif); }
+#joinResult { color: var(--teal); }
+#joinRoll {
+  display: block;
+  width: 100%;
+  height: 54px;
+  margin: 6px 0 8px;
+  background: #081115;
+  cursor: crosshair;
+  border-radius: 4px;
+}
+#join button { font-family: "Inter Variable", system-ui, sans-serif; }
+#join button:disabled { cursor: default; }
+#joinPlay, #bend { margin-left: auto; }
+#joinPlay { color: var(--gold); }
+#bend { color: var(--text); }
+#support { font: 11px var(--mono); color: var(--teal); margin-top: 6px; }
+@media (max-width: 1150px) {
+  #joinSteps { flex-wrap: wrap; }
+  #bend { width: 100%; padding-top: 4px; }
+}
+@media (max-width: 625px) {
+  #joinHead { gap: 6px; }
+  #joinPair { font-size: 14px; }
+  #joinSteps { gap: 3px; }
+  #join button { padding: 5px 7px; min-height: 32px; }
+  #digitNext { margin-left: auto; }
+}
 #jumps {
   padding: 7px 10px;
   gap: 5px;
@@ -1695,6 +1735,17 @@ body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
   gap: 6px;
 }
 .liveTools { padding: 12px 0; }
+#liveFingers:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin-top: 12px;
+}
+#liveFingers label { gap: 5px; }
+#liveFingers input { width: clamp(68px, 23vw, 170px); margin: 0; }
 #octave { font: 15px var(--mono); min-width: 30px; text-align: center; }
 #manualKeys {
   position: relative;
@@ -1739,8 +1790,8 @@ body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
   .typingGuide { display: none; }
   .fingerGuide { display: inline; }
 }
-#touchSpeed { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 12px; }
-#strike { font-size: 12px; padding: 5px 8px; }
+#touchSpeed, #liftSpeed:not([hidden]) { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 12px; }
+#strike, #releaseSpeed { font-size: 12px; padding: 5px 8px; }
 #bassKeys:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -1788,11 +1839,14 @@ body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
   .playing-live #stage { height: clamp(160px, 35svh, 290px); }
   .liveTools button { padding: 6px; font-size: 11px; }
   .liveTools > div { gap: 3px; }
+  #liveFingers:not([hidden]), #liveStiffness { font-size: 11px; }
   #manualKeys button { font-size: 10px; }
   #manualKeys kbd, #bassKeys kbd { display: none; }
   #bassKeys button { height: 45px; }
-  #touchSpeed, #strike { font-size: 11px; }
-  #touchSpeed { gap: 4px; }
+  #touchSpeed, #liftSpeed:not([hidden]), #strike, #releaseSpeed { font-size: 11px; }
+  #touchSpeed, #liftSpeed:not([hidden]) { gap: 4px; }
+  #liftSpeed:not([hidden]) { justify-self: end; }
+  #liftSpeed:not([hidden]) + div { grid-column: 1 / -1; }
   .liveTools {
     display: grid;
     grid-template-columns: auto 1fr;

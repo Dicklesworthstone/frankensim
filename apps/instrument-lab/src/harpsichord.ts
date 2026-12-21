@@ -1,12 +1,13 @@
 import "./harpsichord.css";
 import { manual as liveManual } from "./harpsichordLive";
-import { contactAt, scoreHands, liveHands, type HandMode } from "./harpsichordHands";
+import { contactAt, scoreHands, liveHands, supportAt, type HandMode } from "./harpsichordHands";
 import { createStage, type Layout, type View } from "./harpsichordStage";
 
 import { diagram, type Layer, type CrossSection } from "./harpsichordStage";
 import {
   comparison,
   canvas2d,
+  drawJoin,
   note,
   mapCells,
   scopes,
@@ -52,6 +53,9 @@ type Stroke = {
   rise: number;
 };
 export type Take = Layout & {
+  arm?: [number, number, number];
+  // First load, lift, both dampers clear, both dampers down (sample indices).
+  articulation?: [number, number, number, number, number, number][];
   gripRows?: number;
   attackRows: number;
   returnRows: number;
@@ -69,6 +73,7 @@ export type Take = Layout & {
 };
 export type Probes = {
   pivot?: Uint8Array;
+  backing?: Int16Array;
   finger: Int16Array;
   modes: Float32Array;
   board: Uint8Array;
@@ -82,6 +87,7 @@ export type Probes = {
   flight: Int16Array;
   field: Uint8Array;
   jack: Int16Array;
+  flyback: Int16Array;
   wave: Int16Array;
   motion: Int8Array;
   port: Int16Array;
@@ -168,13 +174,15 @@ async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, 
   return output.buffer;
 }
 async function loadProbes(t: Take): Promise<Probes> {
-  const [keyboard, force, flow, pivot] = await Promise.all([
+  const [keyboard, force, flow, pivot, backing] = await Promise.all([
     read(t, "keys"), read(t, "force"), read(t, "breath"), t.levers && read(t, "pivot"),
+    t.arm && read(t, "backing"),
   ]);
   const rows = Math.floor(Math.round(t.seconds * t.rate) / 800);
   if (
     keyboard.byteLength !== rows * 2 * t.wires.length ||
     (pivot && pivot.byteLength !== rows * t.levers!.length) ||
+    (backing && backing.byteLength !== Math.ceil(Math.round(t.seconds * t.rate) / 48) * 8) ||
     force.byteLength !== t.escapes.length * t.attackRows * 2 ||
     flow.byteLength !== rows * 8 ||
     t.frequencies.length !== 24 ||
@@ -185,6 +193,7 @@ async function loadProbes(t: Take): Promise<Probes> {
   return {
     field: new Uint8Array(keyboard),
     pivot: pivot && new Uint8Array(pivot),
+    backing: backing && new Int16Array(backing),
     finger: new Int16Array(0),
     force: new Int16Array(force),
     breath: new Float32Array(flow),
@@ -196,6 +205,7 @@ async function loadProbes(t: Take): Promise<Probes> {
     rays: new Int16Array(0),
     flight: new Int16Array(0),
     jack: new Int16Array(0),
+    flyback: new Int16Array(0),
     wave: new Int16Array(0),
     air: new Int16Array(0),
     port: new Int16Array(0),
@@ -217,7 +227,7 @@ function measurements(frame: number, event: number) {
   const frames = Math.floor(Math.round(t.seconds * t.rate) / 800);
   function need(
     key:
-      "port" | "board" | "motion" | "air" | "wave" | "jack" | "cycle" | "modes" | "edge" | "rays" | "flight" | "finger",
+      "port" | "board" | "motion" | "air" | "wave" | "jack" | "flyback" | "cycle" | "modes" | "edge" | "rays" | "flight" | "finger",
     width: number,
     stroke = false,
   ) {
@@ -282,6 +292,7 @@ function measurements(frame: number, event: number) {
     if (view === "field" || split) need(layer === "signed" ? "motion" : "board", t.nodes.length);
   }
   if (view === "jack") need("jack", (t.attackRows + t.returnRows) * 5, true);
+  if (view === "jack" && t.action) need("flyback", t.attackRows + t.returnRows, true);
   if (showingPlayer()) need("finger", t.gripRows! * 6, true);
   if (view === "wire") need("wave", 33 * 2 * 49, true);
   if (view === "cycle") need("cycle", 769 * 4, true);
@@ -299,6 +310,12 @@ const showingPlayer = () => view === "keys" && handMode !== "bare" && !!take?.gr
 function followHand() {
   const visible = showingPlayer();
   handView.hidden = !visible;
+  const joins = visible && !!take.articulation;
+  el("join").hidden = !joins;
+  el("explain").hidden = joins;
+  if (joins) el("join").inert = true;
+  if (view === "keys")
+    write("legend", joins ? "Thin · finger load　Thick · strings free　Select a time to inspect" : descriptions.keys[0]);
   stage?.followHand(visible ? +handView.value : -1);
   const unit = visible ? "millisecond" : sampleView() ? "sample" : "probe frame";
   el("back").setAttribute("aria-label", "Step back one " + unit);
@@ -307,11 +324,89 @@ function followHand() {
   wake();
 }
 function traceHand(i: number) {
+  if (showingPlayer() && pinned) return inspectIndex;
   if (!showingPlayer() || +handView.value < 0) return i;
   const part = 1 - Number(handView.value);
   while (i > 0 && take.events[i]!.hand !== part) i--;
   return take.events[i]!.hand === part ? i : Math.max(0, take.events.findIndex(e => e.hand === part));
 }
+
+function joinControls() {
+  const playJoin = el<HTMLButtonElement>("joinPlay"),
+    previous = el<HTMLButtonElement>("joinPrev"),
+    next = el<HTMLButtonElement>("joinNext"),
+    digit = el<HTMLButtonElement>("digitNext"),
+    roll = el<HTMLCanvasElement>("joinRoll");
+  let index = -1, before = -1, after = -1, reuse = -1, measured: Take | undefined;
+  let clock: (x: number) => number;
+  // A chord rolled by one hand is one onset group. Do not measure
+  // the spread of its notes as an overlap with the next group.
+  function neighbours(i: number) {
+    const line = take.events, a = line[i]!;
+    before = after = reuse = -1;
+    for (let j = i-1; j >= 0; j--) {
+      if (line[j]!.hand === a.hand) { before = j; break; }
+    }
+    for (let j = i+1; j < line.length; j++) {
+      const b = line[j]!;
+      if (b.hand !== a.hand) continue;
+      if (reuse < 0 && b.finger === a.finger) reuse = j;
+      if (b.tick === a.tick && b.playBar === a.playBar) continue;
+      if (after < 0) after = j;
+      const c = line[after]!;
+      if (c.tick === b.tick && c.playBar === b.playBar) {
+        if (earlierSlip(j) < earlierSlip(after)) after = j;
+      } else if (reuse >= 0) break;
+    }
+    previous.disabled = before < 0;
+    next.disabled = after < 0;
+    digit.disabled = reuse < 0;
+  }
+  function freeze(sec: number) {
+    if (!ready || index < 0) return;
+    stop();
+    move(sec);
+    inspectIndex = index;
+    pinned = true;
+    wake();
+  }
+  const row = () => take.articulation![index]!;
+  previous.onclick = () => focus(before);
+  next.onclick = () => focus(after);
+  digit.onclick = () => focus(reuse);
+  roll.onclick = (e) => { if (clock) freeze(clock(e.offsetX)); };
+  el("joinPress").onclick = () => freeze(row()[0] / take.rate);
+  el("joinLift").onclick = () => freeze(row()[1] / take.rate);
+  el("joinDamp").onclick = () => freeze(Math.max(row()[4], row()[5]) / take.rate);
+  playJoin.onclick = () => {
+    if (!ready || index < 0) return;
+    const halt = previewUntil > 0;
+    focus(index);
+    if (halt) return;
+    position = Math.max(0, take.events[index]!.on - .16);
+    const last = Math.max(row()[4], row()[5], after < 0 ? 0 : earlierSlip(after));
+    previewUntil = Math.min(take.seconds, last/take.rate + .45);
+    void context.resume();
+    start();
+  };
+  return (i: number, s: number) => {
+    if (i !== index || take !== measured) neighbours(i);
+    index = i;
+    measured = take;
+    el("join").inert = false;
+    clock = drawJoin(take, i, after, s);
+    write("joinPlay", previewUntil ? "■ Stop" : after < 0 ? "▶ Hear end" : "▶ Hear join");
+    const e = take.events[i]!, data = contactAt(take, probes, i, s);
+    const angles = data && s < e.off + e.lift! ?
+      data.slice(3,6).map(q => (q*180/Math.PI).toFixed(1) + "°").join("  ") : "—";
+    write("bend", "Joint change  " + angles);
+    const support = supportAt(probes, e.hand ? 0 : 1, s);
+    el("support").hidden = !support;
+    if (support) write("support", "Wrist " + (support[0] < 0 ? "↓ " : "↑ ") +
+      Math.abs(support[0]).toFixed(2) + " mm · " + support[1].toFixed(2) + " N across the hand");
+  };
+}
+const paintJoin = joinControls();
 type Entry = {
   id: string;
   wood: string;
@@ -859,8 +954,7 @@ function pick(v: View, saved?: ReturnType<typeof inspection>) {
   el("layers").hidden = el("scale").hidden = !field;
   el("lenses").hidden = v !== "case";
   el("gripTools").hidden = v !== "keys" || !take?.levers;
-  const [guide] = descriptions[v];
-  el("legend").textContent = guide;
+  if (v !== "keys") el("legend").textContent = descriptions[v][0];
   el("explain").textContent = storyFor(v);
   if (v === "sound" && paths) {
     el("legend").textContent = "Close mic · First 16 ms after the earlier slip · 48 kHz";
@@ -1020,7 +1114,7 @@ function inspectionAt(t: number, i = eventAt(t)) {
 // A seek can precede the next painted frame. Only a pinned note or a
 // manual inspection should keep following the previous stroke.
 function currentStroke() {
-  return pinned || manual ? inspectIndex : inspectionAt(now());
+  return pinned || manual ? inspectIndex : traceHand(inspectionAt(now()));
 }
 const overview = document.createElement("canvas");
 let overviewKey: Float32Array | undefined;
@@ -1167,10 +1261,20 @@ function inspect(index: number, s: number) {
     snap = view === "release",
     tick = Math.floor(s * take.rate + 1e-6),
     max = strokeLimit();
+  const row = (id % 192) * (take.attackRows + take.returnRows) + (returning ? take.attackRows : 0);
+  // On Return, stop at this particular jack's strongest reverse contact.
+  // Slow replay and scrubbing can still inspect the entire fall.
+  let brush = 240;
+  if (!manual && view === "jack" && returning && take.action) {
+    for (let j = 0, peak = 0; j <= max; j++) {
+      const load = probes.jack[(row+j)*5+4]!;
+      if (load < peak) { brush = j; peak = load; }
+    }
+  }
   if (!manual && !sampled)
     micro.value = String(
       string ? clamp(Math.floor((tick - release) / 24), 32)
-        : returning ? 240 : Math.max(0, Math.ceil(elapsed * 8) - 1),
+        : returning ? brush : Math.max(0, Math.ceil(elapsed * 8) - 1),
     );
   if (slow) {
     // Start at the first displayed sample, even on a cold audio or probe load.
@@ -1178,8 +1282,7 @@ function inspect(index: number, s: number) {
     micro.value = String(Math.floor((performance.now() - slow) / (sampled ? 400 / 48 : string ? 50 : 5)));
     if (+micro.value >= max) slow = 0;
   }
-  const i = +micro.value,
-    base = ((id % 192) * (take.attackRows + take.returnRows) + (returning ? take.attackRows : 0)) * 5;
+  const i = +micro.value, base = row * 5;
   el("pitch").textContent =
     note(event.key) + (detail.clientWidth < 560 ? "" : " · " + (wire.length * 1000).toFixed(0) + " mm");
   // Return samples stay on the six-step grid anchored at key down.
@@ -1220,6 +1323,15 @@ function inspect(index: number, s: number) {
     load = read(4) / 20000;
   const length = take.card.leaf_length_m * 1000,
     d = length - wire.overlap * 1000;
+  const turn = take.action ? probes.flyback[row + i]! / 1e5 : undefined;
+  const angle = turn ?? 0, rise = (take.action?.hinge[0] ?? 0) * 1000;
+  const anchor = travel - wire.clearance * 1000;
+  const thickness = wire.thickness * 1000;
+  const station = (d+x)*Math.cos(angle) +
+    (rise + y + wire.diameter*1000 + thickness - anchor)*Math.sin(angle);
+  const returnLabel = returning && take.action
+    ? (load < 0 ? "Brush" : angle > 0 ? "Swing" : "Return") + " · " + (angle*180/Math.PI).toFixed(1) + "°"
+    : "";
   if (macro && stage) {
     const f = Math.floor(tick / 800) - 1;
     stage.update(take, probes.field, f, codes, undefined, {
@@ -1230,6 +1342,8 @@ function inspect(index: number, s: number) {
       load,
       wire,
       returning,
+      turn,
+      station,
       sample: i,
       id,
     });
@@ -1242,7 +1356,7 @@ function inspect(index: number, s: number) {
       model.style.visibility = "visible";
     }
     el("microhint").textContent =
-      (returning ? "Return" : load > 0 ? "Contact" : i / 8 >= elapsed ? "Released" : "Approach") +
+      (returning ? returnLabel || "Return" : load > 0 ? "Contact" : i / 8 >= elapsed ? "Released" : "Approach") +
       " · " +
       load.toFixed(3) +
       " N · " +
@@ -1272,7 +1386,13 @@ function inspect(index: number, s: number) {
     c.lineTo(X(u), h * 0.68);
     c.stroke();
   }
-  const anchor = travel - wire.clearance * 1000;
+  c.save();
+  // The solved axle is below the underside of the leaf. Rotate the
+  // section in the same local frame as the contact law.
+  const axis = Y(anchor - thickness - rise);
+  c.translate(cx, axis);
+  c.rotate(-angle);
+  c.translate(-cx, -axis);
   const timber = c.createLinearGradient(X(-1.25), 0, X(0), 0);
   if (isMetal(take)) {
     timber.addColorStop(0, "#744310");
@@ -1301,17 +1421,17 @@ function inspect(index: number, s: number) {
   c.lineWidth = scale * wire.thickness * 1000;
   c.beginPath();
   const a = d + x;
-  // No return pivot trajectory was integrated, so show its root only.
-  if (!returning) {
-    const run = load > 0 ? length - (0.6 * bend * bend) / a : length;
+  if (!returning || take.action) {
+    const run = load ? length - (0.6 * bend * bend) / station : length;
     for (let j = 0; j <= 50; j++) {
       const u = (run * j) / 50,
-        f = Math.min(1, u / a);
-      const slope = (f * f * (3 - f)) / 2 + 1.5 * Math.max(0, u / a - 1);
-      c.lineTo(X(u), Y(anchor - wire.thickness * 500 - (load > 0 ? bend * slope : 0)));
+        f = Math.min(1, u / station);
+      const slope = (f * f * (3 - f)) / 2 + 1.5 * Math.max(0, u / station - 1);
+      c.lineTo(X(u), Y(anchor - thickness / 2 - Math.sign(load) * bend * slope));
     }
     c.stroke();
   }
+  c.restore();
   c.lineWidth = 1;
   c.strokeStyle = "#88e7cb88";
   c.beginPath();
@@ -1335,19 +1455,20 @@ function inspect(index: number, s: number) {
   c.beginPath();
   c.arc(X(a), centre, radius, 0, 2 * Math.PI);
   c.fill();
-  if (load > 0 && !returning) {
-    const tip = centre - radius - load * scale * 3.6;
+  if (load) {
+    const sign = Math.sign(load), start = centre - sign * radius;
+    const tip = start - load * scale * 3.6;
     c.strokeStyle = mint;
     c.lineWidth = 1.6;
     c.beginPath();
-    c.moveTo(X(a), centre - radius);
+    c.moveTo(X(a), start);
     c.lineTo(X(a), tip);
     c.stroke();
     c.fillStyle = mint;
     c.beginPath();
-    c.moveTo(X(a), tip - 5);
-    c.lineTo(X(a) - 4, tip + 2);
-    c.lineTo(X(a) + 4, tip + 2);
+    c.moveTo(X(a), tip - sign * 5);
+    c.lineTo(X(a) - 4, tip + sign * 2);
+    c.lineTo(X(a) + 4, tip + sign * 2);
     c.fill();
   }
   if (!compact) {
@@ -1388,7 +1509,7 @@ function inspect(index: number, s: number) {
 
   text(
     returning
-      ? "Bypass · tip omitted"
+      ? returnLabel || "Bypass · tip omitted"
       : load > 0
         ? "Loaded contact"
         : i / 8 >= elapsed
@@ -1409,14 +1530,20 @@ function inspect(index: number, s: number) {
       gold,
       11,
     );
-    text("Bend  " + (load > 0 ? bend : 0).toFixed(2) + " mm", w * 0.25, h * 0.64, gold, 11);
+    text("Bend  " + (load ? bend : 0).toFixed(2) + " mm", w * 0.25, h * 0.64, gold, 11);
   }
   text("Lift  " + travel.toFixed(2) + " mm", 8, h * 0.74);
   text("Force  " + load.toFixed(3) + " N", w * 0.36, h * 0.74, gold);
   text("Slip  " + elapsed.toFixed(2) + " ms", w * 0.71, h * 0.74, mint);
   c.fillStyle = "#071519bb";
   c.fillRect(0, h * 0.78, w, h * 0.16);
-  if (!returning) {
+  if (returning && take.action) {
+    c.beginPath();
+    for (let j = 0; j <= max; j++)
+      c.lineTo((w*j)/max, h*(.93-.15*probes.flyback[row+j]!/30000));
+    c.strokeStyle = mint;
+    c.stroke();
+  } else if (!returning) {
     const other = ((id ^ 1) % 192) * (take.attackRows + take.returnRows) * 5;
     c.beginPath();
     c.setLineDash([3, 4]);
@@ -1435,11 +1562,12 @@ function inspect(index: number, s: number) {
   c.fillStyle = "#fff";
   c.fillRect((w * i) / max, h * 0.78, 1.3, h * 0.16);
   text(
+    (returning && take.action ? "Lift · swing 0–0.3 rad" :
     (returning ? "Lift 0–7 mm   ·   Work " : "0–1 N   ·   Work ") +
       (work * 1e6).toFixed(0) +
       " μJ   ·   Wire at slip " +
       (energy * 1e6).toFixed(0) +
-      " μJ",
+      " μJ"),
     4,
     h - 2,
   );
@@ -1608,7 +1736,7 @@ function frame() {
       prevWidth = score.clientWidth;
       prevHeight = score.clientHeight;
     }
-    const index = Math.max(0, inspectIndex);
+    const index = traceHand(Math.max(0, inspectIndex));
     updateTrail(index);
     const microView = microscope(view);
     if (view === "pair" && !counterpart) {
@@ -1623,12 +1751,13 @@ function frame() {
     }
     el("stage").removeAttribute("aria-busy");
     if (microView) inspect(index, s);
+    if (showingPlayer() && take.articulation) paintJoin(index, s);
     const d: Readout = {
       take,
       p: probes,
       audio: buffer,
       frame: f,
-      index: showingPlayer() ? traceHand(i) : pinned || microView ? index : i,
+      index: showingPlayer() || pinned || microView ? index : i,
       fingers: showingPlayer(),
       s,
       view,
@@ -1996,8 +2125,11 @@ function connect(t: Take) {
       if (sampleView()) return stepSample(k);
       if (!ready) return;
       stop();
-      const rate = showingPlayer() ? 1000 : 60;
-      move((Math.floor(position * rate + 1e-6) + k) / rate);
+      if (showingPlayer()) {
+        const keep = pinned;
+        move(position + k / 1000);
+        pinned = keep;
+      } else move((Math.floor(position * 60 + 1e-6) + k) / 60);
     };
   phrase.onclick = (e) => {
     if (!ready) return;
@@ -2134,6 +2266,10 @@ async function init() {
   // even if the separate score assets are still loading or unavailable.
   take = first;
   for (const item of document.querySelectorAll<HTMLElement>("[data-fingers]")) item.hidden = !take.levers;
+  for (const item of document.querySelectorAll<HTMLElement>("[data-spring]"))
+    item.hidden = (item.dataset.spring === "sprung") !== !!take.action;
+  for (const item of document.querySelectorAll<HTMLElement>("[data-arms]")) item.hidden = !take.arm;
+  for (const item of document.querySelectorAll<HTMLElement>("[data-joins]")) item.hidden = !take.articulation;
   for (const item of document.querySelectorAll<HTMLElement>("[data-cam]")) item.hidden = !!take.levers;
   if (take.levers && !catalog.some(c => c.wood === "cedar-western-red") && !startLive) pick("keys");
   if (!take.levers) {
@@ -2194,7 +2330,18 @@ async function init() {
   for (const b of document.querySelectorAll<HTMLButtonElement>("#views button"))
     b.onclick = () => pick(b.dataset.view as View);
   const grips = document.querySelectorAll<HTMLButtonElement>("[data-grip]");
-  handView.onchange = followHand;
+  handView.onchange = () => {
+    if (pinned && !live && +handView.value >= 0 && take.events[inspectIndex]!.hand === +handView.value) {
+      // Keep the running excerpt on its own clock when looking across
+      // the keyboard. Only move the pin and the camera to the other hand.
+      pinned = false;
+      if (previewUntil) {
+        inspectIndex = traceHand(eventAt(now()));
+        pinned = true;
+      }
+    }
+    followHand();
+  };
   for (const button of grips) button.onclick = () => {
     handMode = button.dataset.grip as HandMode;
     for (const b of grips) b.setAttribute("aria-pressed", String(b === button));

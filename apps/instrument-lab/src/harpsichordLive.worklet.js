@@ -11,7 +11,7 @@ class PluckedManual extends AudioWorkletProcessor {
     }
   }
 
-  prepare({ module, geometry, ports, hand }) {
+  prepare({ module, geometry, ports, stop, hand, arm }) {
     if (sampleRate !== 48000) throw Error("Expected a 48 kHz instrument context");
     const b = new WebAssembly.Instance(module, {}).exports;
     // The first export constructs the bank and can grow linear memory.
@@ -21,15 +21,20 @@ class PluckedManual extends AudioWorkletProcessor {
     if (hand) {
       if (hand.length !== 386) throw Error("Incomplete hand and lever data");
       new Float64Array(b.memory.buffer, b.pluck_hand(), hand.length).set(hand);
-      if (!b.pluck_attach(ports.length)) throw Error("Incompatible hand, lever or bridge data");
+      // The mobile table contains only the residual high-mode mobility.
+      // The older fixed-support table already includes the first 128 modes.
+      if (!(arm ? b.pluck_connect(ports.length - stop, stop) : b.pluck_attach(ports.length)))
+        throw Error("Incompatible hand, lever or bridge data");
+      if (arm && (arm.length !== 3 || !b.pluck_arm(...arm))) throw Error("Incompatible arm data");
       // Reacquire memory after prepare. Rendering never grows the heap.
-      this.pose = new Float64Array(b.memory.buffer, b.pluck_hand() + 8 * hand.length, 8);
+      this.pose = new Float64Array(b.memory.buffer, b.pluck_hand() + 8 * hand.length, arm ? 10 : 8);
     } else if (!b.pluck_prepare(ports.length)) throw Error("Incompatible bridge data");
     this.bank = b;
     this.out = new Float32Array(b.memory.buffer, b.pluck_output(), 592);
     if (hand) {
-      this.contact = new Float32Array(b.memory.buffer, b.pluck_output() + 4 * 592, 56 * 12);
-      this.report = new Float32Array(56 * 12);
+      const size = 56 * 12 + (arm ? 4 : 0);
+      this.contact = new Float32Array(b.memory.buffer, b.pluck_output() + 4 * 592, size);
+      this.report = new Float32Array(size);
     }
     // Two 112-wire strips (travel and energy), then the row that drives
     // each of the 56 shared keys in the earlier cam-based assemblies.

@@ -165,6 +165,13 @@ export function armLayout([x,y,z], side, centre) {
   };
 }
 
+// Vertical section through shoulder and wrist for the local arm
+// Jacobian. Coordinates in metres, positive along the pressing normal.
+export function armSection(palm, side, centre) {
+  const {shoulder:s, wrist:w}=armLayout(palm,side,centre);
+  return [.001*(s[2]-w[2]), .001*Math.hypot(w[0]-s[0],w[1]-s[1])];
+}
+
 export function jointPose(palm, tip, d, side, elastic) {
   const root = base(palm, d, side);
   // Both hands approach from above. Roll the saddle joint outwards

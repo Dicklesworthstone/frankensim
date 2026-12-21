@@ -25,6 +25,17 @@ export type Playing = {
 // Match k208_touch.strips. An integer time is stored relative to flexion
 // (+) or extension (-). Zero denotes padding, never a measured rest.
 const units = [320000, 16000, 2e6, 2e5, 2e5, 2e5, 8e6, 5000, 1000, 1000, 5e5];
+// Palm recoil, mm upwards, and summed reaction in N. The four channels
+// share the epoch of the first audio sample. They cover rests too.
+export function supportAt(p: Probes, side: number, time: number) {
+  const a = p.backing;
+  if (!a) return;
+  const tick = Math.max(0, Math.min(a.length / 4 - 1, time * 1000));
+  const i = Math.floor(tick), weight = tick - i;
+  const read = (j: number) => (a[j]! + (weight ? weight * (a[j + 4]! - a[j]!) : 0)) / 1000;
+  return [-read(4 * i + 2 * side), read(4 * i + 2 * side + 1)] as const;
+}
+
 export function contactAt(t: Take, p: Probes, i: number, time: number) {
   const event = t.events[i]!, on = Math.round(t.rate * event.on);
   const age = time * t.rate - on, held = Math.round(t.rate * event.off) - on;
@@ -78,11 +89,17 @@ function wrist(line: Gesture[], s: number) {
 export function scoreHands(t: Take, p: Probes, time: number, mode: HandMode): Playing | undefined {
   if (!p.pivot || !t.levers) return;
   const sample = Math.min(p.pivot.length / 56 - 1, Math.floor((t.rate*time + 1e-6)/800) - 1);
-  const angles = Float32Array.from({ length: 56 }, (_, k) => (p.pivot![sample*56+k] ?? 0) / 2550);
+  const zero = t.pivotZero ?? 0;
+  const angles = Float32Array.from({ length: 56 }, (_, k) =>
+    ((p.pivot![sample*56+k] ?? zero) - zero) / 2550);
   const frame: Playing = { time, angles, mode, palms: [], fingers: [], travel: [] };
   if (mode === "bare") return frame;
   const { hands, fingers } = plan(t);
-  frame.palms = hands.map(line => wrist(line, time));
+  frame.palms = hands.map((line, side) => {
+    const centre = wrist(line, time);
+    const load = supportAt(p, side, time);
+    return load ? [centre[0]!, centre[1]!, centre[2]! + load[0]] : centre;
+  });
   for (const [id, notes] of fingers.entries()) {
     const i = notes.findIndex(at => t.events[at]!.on > time);
     const prior = notes.at(i < 0 ? -1 : i - 1);
@@ -110,8 +127,10 @@ export function scoreHands(t: Take, p: Probes, time: number, mode: HandMode): Pl
 export function liveHands(live: Live | undefined, mode: HandMode): Playing | undefined {
   if (!live) return;
   const { contact, grips, palms } = live;
+  const moved = contact.length === 56 * 12 + 4 ? palms.map((palm, i) =>
+    [palm[0]!, palm[1]!, palm[2]! - 1000 * contact[56 * 12 + 2 * i]!]) : palms;
   const state: Playing = {
-    mode, angles: new Float32Array(56), palms, fingers: [], travel: live.travel, time: live.time,
+    mode, angles: new Float32Array(56), palms: moved, fingers: [], travel: live.travel, time: live.time,
   };
   for (let k = 0; k < 56; k++) {
     const start = k * 12, id = contact[start + 11]! - 1;

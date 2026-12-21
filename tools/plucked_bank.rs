@@ -35,9 +35,10 @@ mod lattice;
 mod sector;
 mod vented_sheet;
 use aperture::{BaffledArray, Medium, Patch, Receiver, Screen};
-use flexural_detent::Leaf;
+use flexural_detent::{Leaf, Mount, Pawl, Return};
 use fs_biomech::digit::{DIM, Digit};
-use fs_biomech::rocker::{Follower, Pivot, Reach, Rocker, Touch};
+use fs_biomech::limb::{Arm, Reach as Guide, STUDY_ARM, Travel};
+use fs_biomech::rocker::{Cushion, Follower, Pivot, Reach, Rocker, Touch};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_modal::pinned_span::PinnedSpan;
 use fs_modal::shared_pad::PadPoint;
@@ -110,6 +111,15 @@ struct Handle {
     stroke: Option<Stroke>,
 }
 
+// The tail of each bar can land on one common padded crosspiece.
+// Only changes from the weight of the resting assembly move the beam.
+struct Rest {
+    beam: Rail,
+    pads: Vec<Cushion>,
+    width: f64,
+    ordinate: f64,
+}
+
 // The assembly supplies two followers per bar. Only the finger receives
 // a motion command. Both supports read one pose before either load is
 // reflected through the pivot. The falling bar outlives the touch.
@@ -118,11 +128,74 @@ struct Operator {
     plan: Vec<(usize, Reach)>,
     fingers: [Touch; 10],
     trace: BufWriter<fs::File>,
+    backing: Option<Backing>,
+}
+
+// Linearize each arm along the common pressing normal at a new
+// grasp. Keep its small motion and motor correction between grasps.
+struct Backing {
+    guide: Vec<Guide>,
+    active: [Option<Guide>; 2],
+    travel: [Travel; 2],
+    trace: BufWriter<fs::File>,
+}
+
+impl Backing {
+    fn read(dir: &str, spec: &str, count: usize) -> Self {
+        let mut data = spec.split_whitespace().map(|s| s.parse::<f64>().unwrap());
+        let arm = Arm {
+            upper: data.next().unwrap(),
+            forearm: data.next().unwrap(),
+            ..STUDY_ARM
+        };
+        let mass = data.next().unwrap();
+        let guide = (0..count)
+            .map(|_| {
+                let down = data.next().unwrap();
+                let radius = data.next().unwrap();
+                arm.reach(down, radius, PI / 2., mass)
+                    .expect("arm outside reach")
+            })
+            .collect();
+        assert!(data.next().is_none());
+        Self {
+            guide,
+            active: [None; 2],
+            travel: [Travel::default(); 2],
+            trace: file(dir, "backing.f32"),
+        }
+    }
+
+    fn advance(&mut self, t: usize, loads: [f64; 2], effort: [f64; 2]) {
+        if t.is_multiple_of(48) {
+            floats(
+                &mut self.trace,
+                &[
+                    self.travel[0].position,
+                    loads[0],
+                    self.travel[1].position,
+                    loads[1],
+                ],
+            );
+        }
+        for (side, load) in loads.into_iter().enumerate() {
+            if let Some(reach) = self.active[side] {
+                // The surface pushes up on the whole hand. All digits
+                // saw the same displacement at the start of this step.
+                self.travel[side].bear(reach, 0., effort[side], -load * DT, DT);
+            }
+        }
+    }
 }
 
 impl Operator {
     fn read(dir: &str, data: &str, wires: &[[f64; 8]], strokes: &[Stroke], lift: f64) -> Self {
         assert!(wires.len().is_multiple_of(2) && strokes.len().is_multiple_of(2));
+        let (data, backing) = data
+            .split_once("\nbacking ")
+            .map_or((data, None), |(a, b)| {
+                (a, Some(Backing::read(dir, b, strokes.len() / 2)))
+            });
         let mut values = data.split_whitespace().map(|s| s.parse::<f64>().unwrap());
         let mut read = || {
             values
@@ -209,6 +282,7 @@ impl Operator {
             plan,
             fingers: [Touch::default(); 10],
             trace: file(dir, "touch.f32"),
+            backing,
         }
     }
 
@@ -217,12 +291,17 @@ impl Operator {
             self.handles[stroke.wire / 2].stroke = Some(stroke);
             let (id, reach) = self.plan[stroke.index / 2];
             self.fingers[id].digit = reach.digit;
+            if let Some(b) = &mut self.backing {
+                b.active[id / 5] = Some(b.guide[stroke.index / 2]);
+            }
         }
     }
 
-    fn advance(&mut self, t: usize) {
+    fn advance(&mut self, t: usize, rest: &mut Option<Rest>) {
         let mut pressing = [false; 10];
-        for handle in &mut self.handles {
+        let mut loads = [0.; 2];
+        let mut effort = [0.; 2];
+        for (k, handle) in self.handles.iter_mut().enumerate() {
             let load = std::mem::take(&mut handle.moment);
             let mut torque = 0.;
             if let Some(s) = handle.stroke {
@@ -236,10 +315,15 @@ impl Operator {
                 row[3] = load;
                 if since_lift < reach.lift_s {
                     let finger = &mut self.fingers[id];
-                    let command = reach.command(age as f64 * DT, since_lift);
+                    let mut command = reach.command(age as f64 * DT, since_lift);
+                    if let Some(b) = &self.backing {
+                        command += b.travel[id / 5].position;
+                        effort[id / 5] += reach.effort(age as f64 * DT, since_lift);
+                    }
                     let q = [finger.state[0], finger.state[1], finger.state[2]];
                     let p = finger.advance(command, handle.pivot.angle * reach.arm_m, DT);
                     torque = p.normal_n * reach.arm_m;
+                    loads[id / 5] += p.normal_n;
                     pressing[id] = true;
                     row[4..].copy_from_slice(&[
                         command,
@@ -262,10 +346,22 @@ impl Operator {
                 if t >= s.off + TRANSIENT {
                     handle.stroke = None;
                 }
-            } else if handle.pivot.angle == 0. && handle.pivot.speed == 0. {
+            } else if rest.is_none() && handle.pivot.angle == 0. && handle.pivot.speed == 0. {
                 continue;
             }
-            handle.pivot.advance(handle.bar, torque, load, DT);
+            if let Some(r) = rest {
+                let i = 2 * k;
+                let frame = [r.beam.height(i), r.beam.speed(i)];
+                let force = handle
+                    .pivot
+                    .seat(handle.bar, torque, load, r.pads[k], frame, DT);
+                r.beam.apply(i, force);
+            } else {
+                handle.pivot.advance(handle.bar, torque, load, DT);
+            }
+        }
+        if let Some(b) = &mut self.backing {
+            b.advance(t, loads, effort);
         }
         for (finger, active) in self.fingers.iter_mut().zip(pressing) {
             if !active && finger.state.iter().any(|&q| q.abs() > 1e-12) {
@@ -617,7 +713,10 @@ fn mirror(index: i32, x: f64, l: f64) -> f64 {
 }
 
 fn file(dir: &str, name: &str) -> BufWriter<fs::File> {
-    BufWriter::new(fs::File::create_new(format!("{dir}/{name}")).unwrap())
+    BufWriter::with_capacity(
+        256 * 1024,
+        fs::File::create_new(format!("{dir}/{name}")).unwrap(),
+    )
 }
 fn floats(f: &mut impl Write, vals: &[f64]) {
     for &v in vals {
@@ -656,11 +755,18 @@ fn aperture(
     p: &[f64; 25],
     wires: &[[f64; 8]],
     beams: [Option<&Rail>; 2],
+    rest: Option<&Rest>,
     side: bool,
     screen: Option<Screen>,
 ) -> BaffledArray<13> {
     let mut sources = plate_patches(g);
-    for (row, beam) in beams.into_iter().enumerate() {
+    for (beam, width, ordinate) in [
+        (beams[0], Rail::WIDTH, Some(-0.5 * Rail::WIDTH)),
+        (beams[1], STOP_WIDTH, None),
+        rest.map_or((None, 0., None), |r| {
+            (Some(&r.beam), r.width, Some(r.ordinate))
+        }),
+    ] {
         let Some(beam) = beam else { continue };
         for (j, w) in wires.iter().enumerate() {
             let left = if j == 0 {
@@ -675,8 +781,8 @@ fn aperture(
             };
             sources.push(Patch {
                 index: beam.start + j,
-                xy_m: [w[0], if row == 0 { -0.5 * Rail::WIDTH } else { w[6] }],
-                area_m2: (right - left) * if row == 0 { Rail::WIDTH } else { STOP_WIDTH },
+                xy_m: [w[0], ordinate.unwrap_or(w[6])],
+                area_m2: (right - left) * width,
             });
         }
     }
@@ -791,9 +897,53 @@ fn front_register(x: f64, first: f64, pitch: f64) -> bool {
 const STOP_WIDTH: f64 = 0.028;
 fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Scope<'a, '_>) {
     let input = fs::read_to_string(format!("{dir}/assembly.txt")).unwrap();
+    let (input, hinge) =
+        input
+            .split_once("\nhinge ")
+            .map_or((input.as_str(), None), |(text, spec)| {
+                let values: [f64; 5] = spec
+                    .split_whitespace()
+                    .map(|x| x.parse().unwrap())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("hinge rise, inertia, stiffness, preload, drag");
+                assert!(values.iter().all(|v| v.is_finite() && *v > 0.));
+                let [
+                    rise_m,
+                    inertia_kg_m2,
+                    stiffness_nm_rad,
+                    preload_nm,
+                    drag_nm_s,
+                ] = values;
+                (
+                    text,
+                    Some(Pawl {
+                        rise_m,
+                        inertia_kg_m2,
+                        stiffness_nm_rad,
+                        preload_nm,
+                        drag_nm_s,
+                    }),
+                )
+            });
+    let (input, rest) = input
+        .split_once("\nrest ")
+        .map_or((input, None), |(text, spec)| {
+            let values: [f64; 5] = spec
+                .split_whitespace()
+                .map(|s| s.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("rest width, height, ordinate, stiffness, drag");
+            assert!(values.iter().all(|v| v.is_finite() && *v > 0.));
+            (text, Some(values))
+        });
     let (input, manual) = input
         .split_once("\nmanual ")
-        .map_or((input.as_str(), None), |(a, b)| (a, Some(b)));
+        .map_or((input, None), |(a, b)| (a, Some(b)));
+    let (input, mount) = input
+        .split_once("\nmount ")
+        .map_or((input, None), |(body, row)| (body, Some(row)));
     let (input, taper) = input
         .split_once("\nsections ")
         .map_or((input, None), |(body, t)| {
@@ -1021,6 +1171,33 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     });
     let mut stop = run("stop")
         .then(|| Rail::new(&mut grid, &wires, &p, [rho, young, loss], STOP_WIDTH, 0.024));
+    let mut rest = rest.map(|[width, height, ordinate, stiffness_n_m, drag_n_s_m]| {
+        let weight = follower_mass * 9.80665;
+        let pads = operator
+            .as_ref()
+            .expect("rest needs levers")
+            .handles
+            .iter()
+            .enumerate()
+            .map(|(k, h)| {
+                let [a, b] = h.arms;
+                let arm_m = a - wires[2 * k][6] + ordinate;
+                assert!(arm_m > 0. && arm_m <= a);
+                Cushion {
+                    arm_m,
+                    resting_nm: h.bar.return_nm + (a * weight + b * weight),
+                    stiffness_n_m,
+                    drag_n_s_m,
+                }
+            })
+            .collect();
+        Rest {
+            beam: Rail::new(&mut grid, &wires, &p, [rho, young, loss], width, height),
+            pads,
+            width,
+            ordinate,
+        }
+    });
     let stretch = run("stretch");
     let travel: Vec<_> = wires
         .iter()
@@ -1054,6 +1231,7 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
             &p,
             &wires,
             [rail.as_ref(), stop.as_ref()],
+            rest.as_ref(),
             run("side"),
             panel,
         )
@@ -1068,6 +1246,17 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     let probes = run("probes");
     let soft = run("pad");
     let leaf = Leaf::rectangular(p[13], p[14], p[15], p[16], p[17]);
+    let mounts = mount.map(|row| {
+        let mut input = row.split_whitespace().map(|x| x.parse::<f64>().unwrap());
+        let list: Vec<_> = (0..n)
+            .map(|_| {
+                let [slope, width, depth] = std::array::from_fn(|_| input.next().expect("mount"));
+                Mount::linear(slope, [width, depth]).expect("cantilever orientation and taper")
+            })
+            .collect();
+        assert!(input.next().is_none());
+        list
+    });
     let picks: Vec<_> = wires
         .iter()
         .map(|w| {
@@ -1097,6 +1286,16 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         })
         .collect();
     let mut peak_stress = 0.0_f64;
+    let mut hinges = vec![Return::default(); n];
+    let mut backs = hinge.map(|_| {
+        assert!(
+            fall && mounts.is_none(),
+            "return requires a follower with a level leaf"
+        );
+        file(dir, "flyback.f32")
+    });
+    let mut brushed = 0;
+    let mut balance = rest.as_ref().map(|_| file(dir, "pivot.f32"));
     let mut peak_wire = 0.0_f64;
     let stress: Vec<_> = wires.iter().map(|w| 4. / (PI * w[2] * w[2])).collect();
     let arm = p[3] / grid.h;
@@ -1137,6 +1336,11 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
             }
             let span = &mut bank[stroke.wire];
             assert!(span.stroke.is_none(), "action not returned at {next}");
+            if hinge.is_some() {
+                let tongue = &mut hinges[stroke.wire];
+                assert_eq!(tongue.joint.angle, 0., "pawl not reseated at stroke {next}");
+                *tongue = Return::default();
+            }
             span.stroke = Some(stroke);
             span.passed = false;
             span.work = 0.;
@@ -1173,20 +1377,53 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                 };
                 height = if fall { followers[idx].height } else { cam };
                 let pos = span.position(ends);
-                let contact = if span.passed {
+                let mut angle = 0.;
+                let returning = span.passed;
+                let contact = if let Some(pawl) = hinge
+                    && returning
+                {
+                    let tongue = &mut hinges[idx];
+                    angle = tongue.joint.angle;
+                    let thickness = (6. * section[idx] / p[15]).sqrt();
+                    let gap = height - span.clearance - pos[0] - thickness - wires[idx][2];
+                    let c = tongue
+                        .step(pawl, leaf, gap, pos[1], DT)
+                        .expect("underside contact beyond small-slope domain");
+                    brushed += usize::from(c.released);
+                    c
+                } else if span.passed {
                     Default::default()
+                } else if let Some(frames) = &mounts {
+                    frames[idx]
+                        .try_touch(leaf, height - span.clearance, pos)
+                        .expect("leaf beyond small-slope domain")
                 } else {
                     leaf.touch(height - span.clearance, pos)
                 };
                 load = contact.force;
-                if load[0] > 0. {
-                    // Root moment of the transverse contact on the bent leaf.
-                    let arm = leaf.length - leaf.overlap + pos[1];
-                    let stress = (load[0] * arm + load[1] * contact.bend) / section[idx];
+                if load != [0.; 2] {
+                    let moment = if let Some(pawl) = hinge
+                        && returning
+                    {
+                        let (s, c) = angle.sin_cos();
+                        let x = leaf.length - leaf.overlap + pos[1] + pawl.rise_m * s;
+                        let y = pos[0] + wires[idx][2] + (6. * section[idx] / p[15]).sqrt()
+                            - (height - span.clearance)
+                            + pawl.rise_m * (1. - c);
+                        (x * load[0] - y * load[1]).abs()
+                    } else if let Some(frames) = &mounts {
+                        frames[idx]
+                            .bending(leaf, height - span.clearance, pos, load)
+                            .expect("section moment")
+                    } else {
+                        let arm = leaf.length - leaf.overlap + pos[1];
+                        load[0] * arm + load[1] * contact.bend
+                    };
+                    let stress = moment / section[idx];
                     peak_stress = peak_stress.max(stress);
                     assert!(
                         stress < proof,
-                        "leaf root at stroke {}: {} Pa",
+                        "leaf section at stroke {}: {} Pa",
                         e.index,
                         stress
                     );
@@ -1227,7 +1464,7 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                     e.motion(t + 1) * travel[idx]
                 };
                 span.work += load[0] * (end_height - height);
-                if contact.released {
+                if contact.released && !returning {
                     span.passed = true;
                     launch[idx] = Some((e.index, t));
                     releases += 1;
@@ -1248,6 +1485,9 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                 if (t - e.on) % 6 == 0
                     && (t <= e.on + attack_samples || (e.off..=e.off + return_samples).contains(&t))
                 {
+                    if let Some(out) = &mut backs {
+                        floats(out, &[angle]);
+                    }
                     floats(
                         &mut detail,
                         &[
@@ -1265,9 +1505,22 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                 }
                 if t >= e.off + return_samples {
                     assert!(span.passed, "stroke {} failed to escape", e.index);
+                    if hinge.is_some() {
+                        assert!(
+                            hinges[idx].cleared,
+                            "stroke {} failed to clear underside",
+                            e.index
+                        );
+                    }
                     span.stroke = None;
                 }
             } else if fall {
+                if let Some(pawl) = hinge
+                    && !hinges[idx].ready()
+                    && hinges[idx].joint.angle > 0.
+                {
+                    pawl.advance(&mut hinges[idx].joint, 0., DT);
+                }
                 height = followers[idx].height;
                 let h = operator.as_mut().map(|op| &mut op.handles[idx / 2]);
                 let support = h.as_ref().map_or([0.; 2], |h| h.pivot.at(h.arms[idx % 2]));
@@ -1336,7 +1589,16 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
             }
         }
         if let Some(op) = &mut operator {
-            op.advance(t);
+            // The whole row can move on the lower beam, including
+            // unplayed keys and those past the close-up return window.
+            if t % 800 == 799
+                && let Some(trace) = &mut balance
+            {
+                for h in &op.handles {
+                    floats(trace, &[h.pivot.angle]);
+                }
+            }
+            op.advance(t, &mut rest);
         }
         if let Some(a) = &mut air {
             a.couple(&mut grid);
@@ -1347,6 +1609,9 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         }
         if let Some(s) = &mut stop {
             s.advance(&mut grid);
+        }
+        if let Some(r) = &mut rest {
+            r.beam.advance(&mut grid);
         }
         if probes {
             assert!(foot);
@@ -1404,13 +1669,22 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
             }
         }
     }
-    eprintln!("peak leaf root bending stress {peak_stress} Pa");
+    eprintln!("peak leaf bending stress estimate {peak_stress} Pa");
+    if hinge.is_some() {
+        eprintln!("return escapes={brushed}/{count}");
+    }
     if stretch {
         eprintln!("peak speaking wire axial stress {peak_wire} Pa");
         assert!(peak_wire < proof);
     }
     if limit >= duration {
         assert_eq!(releases, count);
+        if hinge.is_some() {
+            assert_eq!(brushed, count);
+        }
+    }
+    for trace in [backs.as_mut(), balance.as_mut()].into_iter().flatten() {
+        trace.flush().unwrap();
     }
     if let Some(rays) = rays {
         peak = rays.finish();
@@ -1433,6 +1707,9 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     }
     if let Some(op) = &mut operator {
         op.trace.flush().unwrap();
+        if let Some(b) = &mut op.backing {
+            b.trace.flush().unwrap();
+        }
     }
     eprintln!("releases={releases}/{count}, peak pair={peak:.5} Pa");
 }

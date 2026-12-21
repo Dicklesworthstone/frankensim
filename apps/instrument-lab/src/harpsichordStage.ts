@@ -40,6 +40,9 @@ export type Wire = {
 };
 export type Layout = {
   jackRange_m?: number;
+  jackOrigin_m?: number;
+  pivotZero?: number;
+  action?: { hinge: number[]; stock: number[]; spring: number[]; rest: number[] };
   levers?: [number, number, number, number][];
   ribs: [number, number, number, number, number][];
   wires: Wire[];
@@ -1209,7 +1212,8 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         const wire = take.wires[j]!;
         const travel = read(j);
         const lift = motion === "manual" ? wire.lift : take.jackRange_m ?? card.travel_m;
-        const height = Math.fround(h - wire.clearance + (lift * travel) / 255);
+        const floor = motion === "manual" ? 0 : take.jackOrigin_m ?? 0;
+        const height = Math.fround(h - wire.clearance + floor + ((lift - floor) * travel) / 255);
         if (follower[16 * i + 13] !== height) {
           follower[16 * i + 13] = height;
           moved = true;
@@ -1218,7 +1222,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       const key = keys[i]!;
       const back = wires[i * ranks]!;
       const angle = posture?.angles[i] ?? Math.atan2((card.travel_m * dip) / 255, balance(back) + back.pluck);
-      const lit = energy > 0 || angle > 0;
+      const lit = energy > 0 || angle !== 0;
       if (lit !== key.visible) {
         keyboardDirty = true;
         key.visible = lit;
@@ -1269,10 +1273,12 @@ export type ActionFrame = {
   load: number;
   wire: Wire;
   returning: boolean;
+  turn?: number;
+  station: number;
   sample: number;
   id: number;
 };
-function microscope(scene: T.Scene, card: Layout["card"]) {
+function microscope(scene: T.Scene, {card, action}: Layout) {
   const root = new T.Group(),
     carrier = new T.Group();
   root.visible = false;
@@ -1310,6 +1316,20 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   const block = (x: number, y: number, z: number, w: number, h: number, d: number, m: T.Material) =>
     part(new RoundedBoxGeometry(w, h, d, 3, Math.min(w, h, d) * 0.09), m, x, y, z);
   const rod = (r: number, len: number) => new T.CylinderGeometry(r, r, len, 64).rotateX(Math.PI / 2);
+  const tongue = new T.Group();
+  const rise = action ? 1000 * action.hinge[0]! : 0;
+  if (action) {
+    // At zero angle the lower face of the quill is one rise above
+    // the pin. The cheeks flank the slot, leaving the tongue free.
+    const [heel, head, width, depth] = action.stock.map(x => x * 1000) as [number, number, number, number];
+    const stock = new RoundedBoxGeometry(width, heel+head, depth, 5, .15);
+    part(stock, maple, -width/2, (head-heel)/2, 0, tongue);
+    for (const sign of [-1, 1]) {
+      block(-width/2, -6.3, sign*(depth/2+.44), width+1.2, 19, .7, maple);
+    }
+    part(rod(.39, depth+2), brass, 0, -rise, 0);
+    block(-width/2, -17.8, 0, width+1.2, 4, depth+1.58, maple);
+  } else {
   block(-2.12, -4.84, 0, 3.22, 12.4, 4.62, maple);
   block(-0.37, -1.81, 0, 1.18, 5.6, 1.85, maple);
   block(-0.57, -0.18, 0, 1.53, 0.5, 1.75, ebony);
@@ -1318,16 +1338,20 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   part(rod(0.232, 5), ebony, -1.09, -1.77, 0);
   part(rod(0.155, 5.05), brass, -1.09, -1.77, 0);
   block(-3.96, -3.05, 0, 0.18, 10, 0.56, brass);
+  }
+  carrier.add(tongue);
   const cloth = mat(0x661422, 0, 0.94);
   // The damper mount seats on the stock. Its back used to coincide
   // with the stock for over a millimetre below the shoulder.
   block(-2.05, 2.49, -1.64, 2.31, 2.31, 1.24, maple);
   block(-2.05, 1.78, -1.56, 2.5, 0.32, 1.71, brass);
+  if (!action) {
   for (const x of [-2.66, -0.75]) {
     block(x, -2.1, 2.325, 0.062, 5.38, 0.042, brass);
   }
   block(-1.64, -4.42, 2.34, 1.94, 0.071, 0.025, brass);
   block(-1.64, 0.14, 2.34, 1.94, 0.071, 0.025, brass);
+  }
   // Butt the end of the felt against the pad at x = 3.67 mm. Both
   // broad faces used to be drawn twice across the last 0.83 mm.
   const flag = block(0.035, 2.94, -1.64, 7.27, 2.02, 1.63, cloth);
@@ -1339,7 +1363,7 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   // contact. The short free overhang continues along the tangent.
   const count = 36;
   const quill = metal ? mat(0xffd973, 0.72, 0.23) : mat(0xffe7ae, 0.09, 0.33);
-  const leaf = part(new T.BoxGeometry(1, 1, 1, count, 1, 1), quill, 0, 0, 0);
+  const leaf = part(new T.BoxGeometry(1, 1, 1, count, 1, 1), quill, 0, 0, 0, tongue);
   const pos = leaf.geometry.getAttribute("position");
   const rest = pos.clone();
   leaf.frustumCulled = false;
@@ -1382,7 +1406,11 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
     const { wire: w, load, bend } = a;
     const x = (card.leaf_length_m - w.overlap) * 1000 + a.side;
     const t = w.thickness * 1000;
-    const span = card.leaf_length_m * 1000 - (load > 0 ? (0.6 * bend * bend) / x : 0);
+    const span = card.leaf_length_m * 1000 - (load ? (0.6 * bend * bend) / a.station : 0);
+    const angle = a.turn ?? 0;
+    tongue.position.y = -rise - t;
+    tongue.rotation.z = angle;
+    leaf.position.y = rise + t;
     carrier.position.y = a.travel - w.clearance * 1000;
     flag.position.y = w.clearance * 1000 + 1.43;
     pad.position.y = w.clearance * 1000 + w.diameter * 1000 + 0.68;
@@ -1392,20 +1420,21 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
       mesh.scale.set(w.diameter * 1000, w.diameter * 1000, 1);
     }
     wireMat.color.setHex(metal || w.brass ? 0xeec379 : 0xd2edeb);
-    leaf.visible = !a.returning;
+    leaf.visible = !a.returning || a.turn !== undefined;
     for (let i = 0; i < pos.count; i++) {
       const u = (rest.getX(i) + 0.5) * span,
-        r = Math.min(1, u / x);
-      const z = load > 0 ? bend * ((r * r * (3 - r)) / 2 + 1.5 * Math.max(0, u / x - 1)) : 0;
+        r = Math.min(1, u / a.station);
+      const z = Math.sign(load) * bend * ((r * r * (3 - r)) / 2 + 1.5 * Math.max(0, u / a.station - 1));
       pos.setXYZ(i, u, (rest.getY(i) - 0.5) * t - z, rest.getZ(i) * card.leaf_width_m * 1000);
     }
     pos.needsUpdate = true;
     leaf.geometry.computeVertexNormals();
-    arrow.visible = load > 0 && !a.returning;
+    arrow.visible = load !== 0;
     if (arrow.visible) {
-      const direction = v((1.5 * bend) / x, 1, 0);
-      const length = direction.length() * load * 5;
-      arrow.position.set(x, a.lift + w.diameter * 1000, 0.04);
+      const direction = v((1.5 * bend) / a.station, Math.sign(load), 0)
+        .applyAxisAngle(v(0, 0, 1), angle);
+      const length = direction.length() * Math.abs(load / direction.y) * 5;
+      arrow.position.set(x, a.lift + (load > 0 ? w.diameter * 1000 : 0), 0.04);
       arrow.quaternion.setFromUnitVectors(up, direction.normalize());
       const head = Math.min(length * 0.38, 0.36), radius = Math.min(length * 0.16, 0.14);
       stem.position.y = (length - head) / 2;
@@ -1794,7 +1823,7 @@ export async function createStage(
       if (close) {
         instrument.root.visible = instrument.cut.root.visible = false;
         floor.visible = false;
-        const action = (current.action ??= microscope(scene, layout.card));
+        const action = (current.action ??= microscope(scene, layout));
         action.root.visible = true;
         action.draw(close);
       } else {

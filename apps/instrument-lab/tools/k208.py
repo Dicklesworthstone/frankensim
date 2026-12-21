@@ -87,7 +87,7 @@ def performance(study=False):
     return sorted(result, key=lambda e: e['on']), beats[-1]+2
 
 
-def cantabile():
+def cantabile(*, articulated=False):
     """The player's pulse and fingering. See k208.md for the reading."""
     # Quarter landmarks in seconds on a listening clock, one line per
     # performed bar. Round the start of the bass roll, not the loudest
@@ -378,7 +378,7 @@ def cantabile():
         result.append(dict(key=key, hand=hand, tick=tick, bar=bar, playBar=j+1,
                            on=base+delay/1000, off=off, rise=rise))
 
-    ornaments(result, beats, written)
+    ornaments(result, beats, written, articulated)
     # Finger releases relative to the next treble attack, in ms. Positive
     # keeps a voice sounding underneath its neighbour. Sing through the
     # F sharp into E, then leave a breath before the change of bass.
@@ -480,7 +480,7 @@ def bass_lift(bar, again, beat, roll):
     return (lifts[bar][again][beat]+inner)/1000
 
 
-def ornaments(result, beats, written):
+def ornaments(result, beats, written, articulated=False):
     """Entrance times and fingers in the performing edition, in milliseconds."""
     def play(j, beat, ms, key, duration, rise, hand=0, tag='turn'):
         i = j*4 + beat
@@ -513,6 +513,10 @@ def ornaments(result, beats, written):
         (12, [394, 535, 706, 853, 981, 1086, 1180, 1266, 1330, 1406, 1608, 1819, 2135]),
         (26, [455, 584, 784, 919, 1029, 1141, 1220, 1305, 1378, 1444, 1504, 1560, 1621, 1834, 2168]),
     ):
+        if articulated and j == 12:
+            # Keep the D sharp down through one more F sharp–G sharp
+            # before the broadening last F sharp of the first statement.
+            offsets[-3:-3] = [1470, 1530]
         play(j, 3, 100 if j == 12 else 124, 52, 812, 33, 1, 'roll')
         play(j, 3, offsets[0], 63, offsets[-2]-offsets[0]-86, 36)
         for n, at in enumerate(offsets[:-2]):
@@ -552,11 +556,20 @@ def ornaments(result, beats, written):
     turn(24, 3, [68, 66]*5+[64, 66],
          [198, 437, 544, 639, 742, 824, 904, 977, 1036, 1108, 1190, 1398], 1660)
     turn(28, 2, [70, 71]+[73, 71]*4, [135, 309, 454, 564, 655, 735, 806, 875, 945, 1023], 1490)
-    turn(39, 2, [70, 71]+[73, 71]*4, [85, 309, 482, 599, 704, 799, 876, 955, 1040, 1125], 1565)
+    if articulated:
+        # The second dip into B catches its breath before the bass E.
+        turn(39, 2, [70, 71]+[73, 71]*3, [85, 309, 482, 599, 704, 811, 983, 1105], 1565)
+    else:
+        turn(39, 2, [70, 71]+[73, 71]*4, [85, 309, 482, 599, 704, 799, 876, 955, 1040, 1125], 1565)
     turn(36, 1, [69, 71]+[73, 71]*5+[69, 68],
          [258, 538, 746, 896, 1048, 1160, 1253, 1339, 1412, 1480, 1552, 1637, 2230, 2472], 2875)
-    turn(47, 1, [69, 71]+[73, 71]*5+[69, 68],
-         [236, 441, 608, 718, 827, 916, 1004, 1086, 1150, 1227, 1281, 1362, 2002, 2265], 2730)
+    if articulated:
+        # One more C sharp on the return. Land on B before the A–G sharp.
+        turn(47, 1, [69, 71]+[73, 71]*6+[69, 68],
+             [236, 441, 608, 718, 827, 916, 1004, 1068, 1130, 1227, 1281, 1373, 1422, 1509, 2002, 2265], 2730)
+    else:
+        turn(47, 1, [69, 71]+[73, 71]*5+[69, 68],
+             [236, 441, 608, 718, 827, 916, 1004, 1086, 1150, 1227, 1281, 1362, 2002, 2265], 2730)
     # Carry B just past the low A, releasing before the high A speaks.
     turn(38, 1, [69, 71]+[73, 71]*6+[69, 71],
          [280, 520, 742, 885, 1040, 1149, 1243, 1326, 1403, 1468, 1534, 1612, 1704, 1806, 1912, 2260], 2982)
@@ -623,9 +636,9 @@ def strokes(notes, card):
 
 
 def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_bridge=False,
-            hands=False, player=None):
-    if player and not hands:
-        raise ValueError('A saved fingering needs --hands')
+            hands=False, player=None, wrists=False, escapement=False):
+    if (player or wrists or escapement) and not hands:
+        raise ValueError('A saved fingering, moving wrists or escapement need --hands')
     if hands and (ranks != 2 or study):
         raise ValueError('The hand reading uses the two-register cantabile score')
     p = {k: float(v) for k, v in read(CARD)}
@@ -714,13 +727,32 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
                               length=length, diameter=diameter, mu=mu, ei=ei, tension=tension,
                               brass=brass, pluck=pluck-rank*p['register_gap_m'],
                               clearance=base+rank*p['stagger_m']))
-    notes, seconds = performance(study)
+    if hands:
+        import k208_touch
+        saved = None
+        if player:
+            with gzip.open(player) as stream:
+                saved = json.load(stream)
+        # The original finger study predates the alternative ornaments.
+        edition = k208_touch.EDITION if saved is None else saved.get('edition')
+        if edition not in (None, k208_touch.EDITION):
+            raise ValueError('Unknown finger edition')
+        notes, seconds = cantabile(articulated=edition is not None)
+    else:
+        notes, seconds = performance(study)
     p['bridge_ei'] = 0. if flexible else rectangular_rigidity(
         p['bridge_width_m'], p['bridge_height_m'], p['bridge_modulus_pa'])
     extras = {}
     if hands:
-        import k208_touch
-        extras, commands = k208_touch.perform(p, wires, notes, player)
+        extras, commands = k208_touch.perform(p, wires, notes, saved)
+        backing = None
+        if escapement or (saved and 'action' in saved):
+            extras['action'] = k208_touch.regulation(p)
+        if wrists or 'action' in extras or (saved and 'arm' in saved):
+            backing = k208_touch.supports(p, notes)
+            extras['arm'] = backing['arm']
+        if edition:
+            extras['edition'] = edition
     out.mkdir(parents=True, exist_ok=True)
     with (out/'assembly.txt').open('x') as f:
         print(len(wires), len(notes)*ranks, round(seconds*RATE), file=f)
@@ -745,7 +777,7 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False, tall_b
                   p['leaf_tip_m'], p['second_ratio'], unbounded, file=f)
         print('geometry',*(p[k] for k in ('pivot_to_nut_m','hinge_m','overhang_m','lid_rad')),file=f)
         if hands:
-            k208_touch.mechanism(f, p, commands)
+            k208_touch.mechanism(f, p, commands, backing, extras.get('action'))
     with (out/'layout.json').open('x') as f:
         json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=ribs,
                        seconds=seconds, **extras), f, separators=(',',':'))
@@ -765,6 +797,10 @@ def verified(directory):
     signed = {name: sha for sha, name in rows}
     if 'touch.f32' in signed:
         files.add('touch.f32')
+    if 'backing.f32' in signed:
+        files.add('backing.f32')
+    if 'flyback.f32' in signed:
+        files.update(('flyback.f32','pivot.f32'))
     if signed.keys() != files or len(rows) != len(files):
         raise ValueError('incomplete solve')
     # Keep exactly the bytes that passed verification. Reopening 1.7 GB
@@ -880,6 +916,10 @@ def package(directory, target):
     hands = 'levers' in info
     if hands != ('touch.f32' in inputs) or hands != ('section_m' in info['card']):
         raise ValueError('Mismatched finger trace and construction')
+    if ('arm' in info) != ('backing.f32' in inputs):
+        raise ValueError('Mismatched arm and support trace')
+    if ('action' in info) != ('flyback.f32' in inputs):
+        raise ValueError('Mismatched return mechanism and trace')
     if ranks != 2:
         raise ValueError('The comparison view requires both 8-foot registers')
     assert count == len(info['events'])*ranks and n == len(info['wires'])
@@ -916,7 +956,7 @@ def package(directory, target):
     # independent of all 1,962 plate cells. Page boundaries never cut audio.
     def publish(key, data, rows=None):
         if rows is not None:
-            block = 64 if key in ('jack','wave','cycle','edge','flight','finger') else 480
+            block = 64 if key in ('jack','wave','cycle','edge','flight','finger','flyback') else 480
             assert len(data)%rows==0
             stride=len(data)//rows
             for i in range(0,rows,block):
@@ -972,7 +1012,13 @@ def package(directory, target):
         info['jackRange_m'] = travel
         if frames[:,:3*n:3].max() > travel:
             raise ValueError('Follower height outside display range')
-    fields = np.concatenate((frames[:,:3*n:3]/travel,
+    origin = 0.
+    if 'action' in info:
+        origin = -.0015
+        info['jackOrigin_m'] = origin
+        if frames[:,:3*n:3].min() < origin:
+            raise ValueError('Return beyond lower stop display range')
+    fields = np.concatenate(((frames[:,:3*n:3]-origin)/(travel-origin),
                              np.sqrt(frames[:,1:3*n:3]/.001),
                              np.sqrt(frames[:,3*n:]/.025)),axis=1)
     assert np.isfinite(fields).all()
@@ -980,7 +1026,16 @@ def package(directory, target):
     publish('keys',packed[:,:2*n].tobytes())
     publish('board',packed[:,2*n:].tobytes(),len(packed))
     if hands:
-        k208_touch.strips(info, samples('touch'), len(frames), publish)
+        pivots = samples('pivot') if 'action' in info else None
+        contacts = k208_touch.strips(info, samples('touch'), len(frames), publish, pivots)
+        if 'arm' in info:
+            wrists = samples('backing').reshape((size+47)//48, 2, 2)
+            # One vertical displacement (µm) and total reaction (mN)
+            # per hand every millisecond, both at the start of the step.
+            units = np.rint(wrists * [1e6, 1e3])
+            if not np.isfinite(units).all() or np.abs(units).max() >= 32768:
+                raise ValueError('Arm trace out of range')
+            publish('backing', units.astype('<i2').tobytes())
 
     # Cavity volume order is the first visit in the x-major grid walk.
     cells = {}
@@ -1065,6 +1120,12 @@ def package(directory, target):
     # Slip is usually over inside one video frame. Keep a separate
     # 8 kHz strip from every jack including the one-way return.
     trace = samples('action').reshape(-1,9)
+    angle = None
+    if 'action' in info:
+        angle = np.rint(samples('flyback')*1e5)
+        if angle.size != len(trace) or not ((angle >= 0) & (angle < 32768)).all():
+            raise ValueError('Tongue angle outside display range')
+        swing = np.zeros((count, info['attackRows']+info['returnRows']), dtype='<i2')
     assert not inputs
     assert np.isfinite(trace).all()
     ids = trace[:,0].astype(int)
@@ -1082,8 +1143,16 @@ def package(directory, target):
         use = mask & (slot<stride)
         assert np.unique(ids[use]*stride+slot[use]).size==width*count
         strip[ids[use],slot[use]]=units[use]
+        if angle is not None:
+            swing[ids[use],slot[use]] = angle[use]
+    if angle is not None:
+        if not (swing.max(axis=1)>0).all():
+            raise ValueError('No angular motion on a return')
+        publish('flyback', swing.tobytes(), count)
     publish('jack',strip.tobytes(),count)
     publish('force',strip[:,:attack,4].tobytes())
+    if hands:
+        info['articulation'] = k208_touch.articulation(info, contacts, ids, ticks, off, trace[:,2])
     return info
 
 
@@ -1111,6 +1180,9 @@ def write_catalog(target, takes, extend=False):
                                      for t in takes) and takes[1]['card']['stagger_m'] != 0)
     if len(takes) not in (2,4,6):
         raise ValueError('Supply spruce and cedar, then the staggered pair and both gold settings')
+    for field in ('arm', 'edition'):
+        if any(t.get(field) != takes[0].get(field) for t in takes[1:]):
+            raise ValueError(f'Mixed performances in catalog ({field})')
     for field in ('bridge_height_m', 'bridge_width_m', 'section_m', 'stop_allowance_m'):
         if any(t['card'].get(field) != takes[0]['card'].get(field) for t in takes[1:]):
             raise ValueError(f'Mixed bridge constructions in catalog ({field})')
@@ -1190,6 +1262,8 @@ if __name__ == '__main__':
     parser.add_argument('--study', action='store_true', help='first rehearsal timing')
     parser.add_argument('--stagger', action='store_true', help='lower the front quill by 0.66 mm')
     parser.add_argument('--hands', action='store_true', help='finger-operated levers and planed board')
+    parser.add_argument('--wrists', action='store_true', help='couple the fingers on each arm under load')
+    parser.add_argument('--escapement', action='store_true', help='moving wrists, lower rest and sprung tongues')
     parser.add_argument('--player', type=Path, help='replay the gestures in a published K.208 score.json.gz')
     parser.add_argument('--flexible', action='store_true', help='remove bridge bending stiffness')
     parser.add_argument('--tall-bridge', action='store_true',
@@ -1202,4 +1276,4 @@ if __name__ == '__main__':
     else:
         prepare(args.out, 'gold-14k-px0314' if args.gold else args.wood, args.mesh,
                 args.band, args.ranks, args.study, args.flexible, args.stagger, args.tall_bridge,
-                args.hands, args.player)
+                args.hands, args.player, args.wrists, args.escapement)

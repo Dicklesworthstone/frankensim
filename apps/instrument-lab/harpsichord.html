@@ -271,6 +271,24 @@
                 <span id="legend">Drag to orbit · Shift-drag to pan · Pinch to zoom</span>
               </div>
               <p id="explain"></p>
+              <section id="join" aria-label="Articulation in one hand" hidden>
+                <div id="joinHead">
+                  <b id="joinPair"></b>
+                  <span id="joinResult"></span>
+                  <button id="joinPlay">▶ Hear join</button>
+                </div>
+                <canvas id="joinRoll" aria-label="Finger loads and open strings"></canvas>
+                <div id="joinSteps" role="group" aria-label="Inspect a join">
+                  <button id="joinPrev" aria-label="Previous stroke in this hand">‹</button>
+                  <button id="joinPress">Touch</button>
+                  <button id="joinLift">Lift</button>
+                  <button id="joinDamp">Damper</button>
+                  <button id="joinNext" aria-label="Next group in this hand">›</button>
+                  <button id="digitNext" title="Jump to the next use of this finger">Same finger ↗</button>
+                  <span id="bend"></span>
+                </div>
+                <div id="support" hidden></div>
+              </section>
             </div>
           </section>
           <aside aria-label="Live measurements">
@@ -318,10 +336,27 @@
                 <option value="1">Brisk</option>
               </select>
             </label>
+            <label id="liftSpeed" data-fingers hidden>Lift
+              <select id="releaseSpeed" aria-label="Finger release speed">
+                <option value="0">Slow</option>
+                <option value="0.55" selected>Normal</option>
+                <option value="1">Quick</option>
+              </select>
+            </label>
             <div><button id="liveMidi">MIDI</button><button id="damp" title="Release all keys (Esc)">Release all</button></div>
           </div>
           <div id="manualKeys" role="group" aria-label="Keyboard"></div>
           <div id="bassKeys" role="group" aria-label="Lower octave"></div>
+          <div id="liveFingers" data-fingers hidden>
+            <label>Finger
+              <select id="liveStiffness" aria-label="Finger stiffness on the next stroke">
+                <option value="1">Relaxed</option>
+                <option value="1.6" selected>Natural</option>
+                <option value="2.2">Firm</option>
+              </select>
+            </label>
+            <label>Pressure <input id="liveWeight" type="range" min="0" max="100" value="0" aria-label="Extra pressure on held keys"></label>
+          </div>
           <div id="liveGuide">
             <span id="liveTouch" hidden title="Combined force on the keys and the greatest compression of a fingertip"></span>
             <span class="typingGuide"><span id="bassHint">Hold <b>C</b> for bass. </span>Play <b>A D G</b> for a chord. Shift octave with <b>Z X</b>.</span>
@@ -333,8 +368,10 @@
             <summary>How live play works</summary>
             <p>Each key lifts two quills. Try the back 8′ alone, then both together. Listen for the two releases and watch the energy in the strings fall when you lift your fingers. The register buttons affect the next pluck. Touch changes how quickly the quill rises. A pen or MIDI keyboard supplies its own touch. Changing octave leaves held notes ringing until you release them. Return to the score to change the soundboard or lower the front quill.</p>
             <p>Choose MIDI to allow access once. Play all connected inputs together or select one. All 16 channels play C2–G6. Velocity sets finger speed and effort. Expression (CC 11) lightens the next stroke, including across an MPE zone. Move the modulation wheel (CC 1) from low to high for back, both or front. Tuning is fixed and the dampers return with the keys. There’s no pitch bend or damper pedal.</p>
-            <p data-fingers hidden>Press harder after a pluck. Channel or key pressure changes the force under the finger once the quill has passed the string. Release velocity sets how quickly the finger opens. Legato (CC 68) gives it a gentler lift. These controls are uncalibrated. The readout shows total force and the deepest fingertip compression. When a chord exceeds the reach of two hands, independent fingers still operate every lever.</p>
-            <p>The browser computes the <span data-fingers hidden>finger, lever, </span>jacks and strings in WebAssembly. It follows 128 soundboard modes in time and approximates higher modes at each string frequency. Live play uses a rigid upper stop and a smaller room model and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz.</p>
+            <p data-fingers hidden>Choose Relaxed or Firm before a stroke. Hold a note and move Pressure to feel out the load, then try two short notes with a slow and a quick lift. These settings work with typing, touch, mouse and pen. A pen can press harder than the slider. MIDI uses its own controls and release velocity. Hold legato (CC 68) as you press for a gentler lift. In All inputs, a separate foot switch works too.</p>
+            <p data-fingers hidden>Slide (CC 74) changes tendon tension and stiffness for the next stroke. On an MPE controller, a finger’s own setting takes precedence over its zone. Channel or key pressure changes the force on a held key. These controls are uncalibrated. The readout shows total force and the deepest fingertip compression. When a chord exceeds the reach of two hands, independent fingers still operate every lever.</p>
+            <p data-arms hidden>Hold one note and strike a neighbour with the same hand. Both fingers load the same arm. Wrist rise measures vertical motion from the playing position. The shoulder and elbow supply a local resistance to acceleration. Sideways travel follows the chosen fingering.</p>
+            <p>The browser computes the <span data-fingers hidden>finger, lever, </span>jacks and strings in WebAssembly. It follows 128 soundboard modes in time and approximates higher modes at each string frequency. <span data-arms hidden>Even on one register, both dampers rise. The shared bridge can set the second string ringing. The jacks push against a flexible, audible stop rail. The nearest reflections use the same chamber as the score. </span>Live play omits the enclosed air, lid and later reflections. The score uses a more detailed offline simulation. Both use A4 = 440 Hz.</p>
           </details>
         </section>
         <div id="jumps" aria-label="Jump to passage"></div>
@@ -470,8 +507,12 @@
         Each jack bends a quill against a moving wire. The contact runs off
         the edge at a time set by the wire and leaf. Both 8′ registers play at equal temperament, A4 = 440 Hz.
         Use the arrows to step between individual strokes, including the notes of a rolled chord. The solid
-        curve shows the chosen jack’s force. Its partner appears as a dashed curve. On return, the tip pivots
-        out of the way in a real instrument. Here the model bypasses that contact.
+        curve shows the chosen jack’s force. Its partner appears as a dashed curve.
+        <span data-spring="sprung" hidden>Choose <b>Return</b> for the strongest brush on the way down.
+        Watch the tongue swing away, then spring back for the next pluck. The amber curve follows the jack
+        and the green curve shows the angle of the tongue. A negative force pushes the string down.</span>
+        <span data-spring="free">On return, the tip pivots out of the way in a real instrument.
+        Here the model bypasses that contact.</span>
       </p>
       <p>
         A Rust solve carries two transverse motions of 112 stiff strings and their short lengths behind the
@@ -541,6 +582,12 @@
         <span data-fingers hidden>Key rotation and loaded joints come from the contact solve. Wrist paths
         and free fingers interpolate between reaches. Neighbouring digits can intersect in tight exchanges.
         The hands represent one possible fingering. Arm weight and fatigue are omitted.</span>
+        <span data-joins hidden>In Hands, a thin line spans the first to last fingertip loading. The thick line
+        spans the first pluck through the return of the last damper. A gap or overlap compares this return with
+        the first pluck of the next group in that hand. A chord can contain several voices, and the soundboard
+        keeps ringing after damping begins. Touch and Lift use finger samples every millisecond at the edges.
+        Damper uses jack height every eighth of a millisecond. The three angles show changes from the prepared
+        pose, from the base of the finger to the tip.</span>
         Use Release for measured motion at
         the quill. The board has six modelled ribs. The rigid lid reflects and screens rays. We omit lid
         vibration, edge diffraction and scattering from case furniture. Bright halos enlarge the sounding
@@ -548,7 +595,11 @@
       </p>
       <p>
         The quill bends quasistatically. A follower loses contact with the descending key under gravity. A
-        point damper returns gradually. The upper stop can move. We omit tongue recontact. The grid and the
+        point damper returns gradually. The upper stop can move.
+        <span data-spring="free">We omit tongue recontact.</span>
+        <span data-spring="sprung" hidden>Each tongue turns against a spring. The model omits sliding friction,
+        pin play and the short trip around the edge. The felt under the returning keys loads a second beam.</span>
+        The grid and the
         one-layer cavity limit the short waves they can resolve. The room has no feedback into the case. The
         slow-motion plots sample the solution at discrete instants, so rapid motion can appear to reverse.
       </p>
