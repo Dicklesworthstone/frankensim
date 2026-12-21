@@ -69,6 +69,7 @@ mod constellation_drift;
 mod contract_layout;
 mod critical_path;
 mod depgraph;
+mod doctrine_guards;
 mod enumeration;
 mod identities;
 mod instrument_claims;
@@ -9155,6 +9156,13 @@ fn main() -> ExitCode {
         "check-apps" => (app_lint::check(&root), vec![app_lint::CHECK]),
         "check-wasm-freshness" => (wasm_matrix::check(&root), vec![wasm_matrix::CHECK]),
         "check-cli-provenance" => (cli_provenance::check(&root), vec![cli_provenance::CHECK]),
+        "check-doctrine-guards" => (
+            doctrine_guards::check(&root),
+            vec![
+                doctrine_guards::CHECK_DEFAULTS,
+                doctrine_guards::CHECK_NAKED_SCALARS,
+            ],
+        ),
         "check-sheaf-coherence" => {
             let (violations, notes) = sheaf_coherence::check(&root);
             policy_notes = notes;
@@ -9220,6 +9228,7 @@ fn main() -> ExitCode {
             v.extend(enumeration::check(&root));
             v.extend(app_lint::check(&root));
             v.extend(cli_provenance::check(&root));
+            v.extend(doctrine_guards::check(&root));
             let sheaf_report = sheaf_coherence::check(&root);
             v.extend(sheaf_report.0);
             policy_notes.extend(sheaf_report.1);
@@ -9281,6 +9290,8 @@ fn main() -> ExitCode {
                     enumeration::CHECK,
                     app_lint::CHECK,
                     cli_provenance::CHECK,
+                    doctrine_guards::CHECK_DEFAULTS,
+                    doctrine_guards::CHECK_NAKED_SCALARS,
                     sheaf_coherence::CHECK,
                     spine_metrics::CHECK,
                     tropical_path::CHECK,
@@ -9294,7 +9305,7 @@ fn main() -> ExitCode {
                 "unknown command {other:?}; use check-layers|check-deps|check-standalone-locks|check-contracts|\
                  check-unsafe|check-powi|check-obs-events|check-casual-print|check-terminology|\
                  check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
-                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|check-wasm-freshness|check-cli-provenance|check-sheaf-coherence|\
+                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|check-wasm-freshness|check-cli-provenance|check-doctrine-guards|check-sheaf-coherence|\
                  check-all|generate-identities|generate-constellation-assessment|generate-source-manifest|generate-vv-scorecard|generate-program-metrics|generate-spine-metrics|generate-tropical-path|generate-suite-receipt|record-program-metrics|compatibility-report|lock-constellation|\
                  check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|check-fmt|producer-merkle|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
             );

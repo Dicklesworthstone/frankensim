@@ -47,6 +47,8 @@ const NON_SOLVER_META_VARIANTS: &[&str] = &[
     "MeshExport",
     "Package",
     "PlanProgram",
+    // Read-only RULE 1.1 resource/admission preflight (`run_preflight_command`).
+    "Preflight",
     "ReplayAudit",
     "Report",
     "TableExport",
