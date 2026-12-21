@@ -8,6 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import { silenceSpeakers } from "./silent-speakers.mjs";
 
 const dir = process.env.K208_SITE;
 const publicPage = dir && existsSync(join(dir, "index.html"));
@@ -318,6 +319,8 @@ for (const engine of ["chromium", "webkit"]) {
         viewport: { width: 1360, height: 860 },
         deviceScaleFactor: engine === "chromium" ? 3 : 1,
       });
+      // WebKit has no --mute-audio: gate the speakers before the page or the taps below connect.
+      await page.addInitScript(silenceSpeakers);
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
       await page.addInitScript(() => {
@@ -773,6 +776,7 @@ for (const engine of ["chromium", "webkit"]) {
       );
       try {
         const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+        await page.addInitScript(silenceSpeakers);
         const errors = [],
           remote = [];
         page.on("pageerror", (e) => errors.push(e.message));
