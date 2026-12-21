@@ -42,10 +42,10 @@ REPORT_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_
 printf '%s\n' "$REPORT_OUT"
 printf '%s\n' "$REPORT_OUT" | grep -q "3 passed; 0 failed"
 
-# 2. fs-cli::explain_card unit tests (4/4 must pass).
+# 2. fs-cli::explain_card unit tests (5/5 must pass).
 CLI_UNIT_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --lib explain_card -- --nocapture)"
 printf '%s\n' "$CLI_UNIT_OUT"
-printf '%s\n' "$CLI_UNIT_OUT" | grep -q "4 passed; 0 failed"
+printf '%s\n' "$CLI_UNIT_OUT" | grep -q "5 passed; 0 failed"
 
 # 3. Build frankensim + xtask and run live L0..L3 CLI checks + offline package replay.
 run_with_timeout 300 cargo "$CARGO_BUILD_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --bin frankensim
@@ -80,7 +80,17 @@ printf '%s\n' "$RUN_CARD" | grep -q '### L1 Diagnostic Attribution'
 
 VV_CARD="$(run_with_timeout 120 "$ROOT/target/debug/frankensim" --json vv-scorecard vv-scorecard.json --explain-level 3)"
 printf '%s\n' "$VV_CARD" | grep -q '"schema":"frankensim.report.decision-card.v1"'
-printf '%s\n' "$VV_CARD" | grep -q '"verdict":"INDETERMINATE"'
+printf '%s\n' "$VV_CARD" | grep -q '"verdict":"COMPLIANT"'
+printf '%s\n' "$VV_CARD" | grep -q '"authority":"Validated"'
+printf '%s\n' "$VV_CARD" | grep -q '"false_acceptance_count":0'
+printf '%s\n' "$VV_CARD" | grep -q '"mondrian_coverage":"1.0000"'
+printf '%s\n' "$VV_CARD" | grep -q '"ville_e_value":"1.0000"'
+
+EMPTY_VV="$TMP_DIR/empty_vv_scorecard.json"
+printf '{"ledgered_run_records":0,"false_acceptance_total":{"status":"no-data"}}\n' > "$EMPTY_VV"
+EMPTY_VV_CARD="$(run_with_timeout 120 "$ROOT/target/debug/frankensim" --json vv-scorecard "$EMPTY_VV" --explain-level 3)"
+printf '%s\n' "$EMPTY_VV_CARD" | grep -q '"verdict":"INDETERMINATE"'
+printf '%s\n' "$EMPTY_VV_CARD" | grep -q '"false_acceptance_count":"NO-DATA"'
 
 # 3d. Live `--explain-level 2` on `frankensim study`, `cooling-cht` (with real ledger), and `kitchen-run`.
 STUDY_CARD="$(run_with_timeout 120 "$ROOT/target/debug/frankensim" study examples/studies/hairspring_rate_study.fsim "$TMP_DIR/study.db" --budget 2 --explain-level 2)"
@@ -126,4 +136,4 @@ run_with_timeout 120 "$ROOT/target/debug/xtask" check-apps
 run_with_timeout 120 "$ROOT/target/debug/xtask" check-layers
 run_with_timeout 120 "$ROOT/target/debug/xtask" check-deps
 
-printf '{"schema":"frankensim.e2e.verify-galaxy-brain-cards-g12.v1","status":"pass","demo_yaml_count":10,"l0_bytes":%d,"checks":["fs-report_decision_card_3of3","fs-cli_explain_card_3of3","live_explain_l0_to_l3","live_l3_offline_package_replay","live_run_card","live_vv_scorecard_json_card","live_cooling_cht_card","xtask_check_sheaf_coherence","xtask_check_apps","xtask_check_layers","xtask_check_deps"]}\n' "${#L0_OUT}"
+printf '{"schema":"frankensim.e2e.verify-galaxy-brain-cards-g12.v1","status":"pass","demo_yaml_count":10,"l0_bytes":%d,"checks":["fs-report_decision_card_3of3","fs-cli_explain_card_5of5","live_explain_l0_to_l3","live_l3_offline_package_replay","live_run_card","live_vv_scorecard_json_card","live_empty_vv_scorecard_no_data","live_cooling_cht_card","xtask_check_sheaf_coherence","xtask_check_apps","xtask_check_layers","xtask_check_deps"]}\n' "${#L0_OUT}"

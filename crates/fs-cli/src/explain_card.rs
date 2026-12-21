@@ -389,19 +389,41 @@ pub(crate) fn run_vv_scorecard_command(
         }
     };
 
-    let ledgered_runs = json_find_u64(&parsed, "ledgered_run_records").unwrap_or(0);
-    let false_accepts = json_find_u64(&parsed, "false_acceptance_count");
-    let mondrian = json_find_f64(&parsed, "mondrian_coverage");
-    let ville = json_find_f64(&parsed, "ville_e_value");
+    let ledgered_runs = json_path(&parsed, &["ledgered_run_records"])
+        .and_then(json_as_u64)
+        .unwrap_or(0);
+    let false_accepts = extract_scorecard_false_accepts(&parsed);
+    let mondrian = extract_scorecard_mondrian_coverage(&parsed);
+    let ville = extract_scorecard_ville_e_value(&parsed);
+    let e_process_rejected = json_path(&parsed, &["calibration", "e_process", "any_rejected"])
+        .and_then(json_as_bool)
+        .unwrap_or(false);
+    let conformal_recalibrating =
+        json_path(&parsed, &["calibration", "conformal", "recalibrating"])
+            .and_then(json_as_bool)
+            .unwrap_or(false);
     let nominal_margin = if ledgered_runs > 0 {
         Some(ledgered_runs as f64)
     } else {
         None
     };
-    let authority_color = if ledgered_runs > 0 && false_accepts.unwrap_or(1) == 0 {
+    let authority_color = if ledgered_runs > 0
+        && false_accepts == Some(0)
+        && !e_process_rejected
+        && !conformal_recalibrating
+    {
         ColorRank::Validated
     } else {
         ColorRank::Estimated
+    };
+    let recommended_action = if ledgered_runs == 0 {
+        Some("populate vv-scorecard.json from real ledgered Level-C runs (bead .28.4)".into())
+    } else if false_accepts.is_some_and(|c| c > 0) {
+        Some("investigate non-zero adversarial false acceptances before claiming validation".into())
+    } else if e_process_rejected || conformal_recalibrating {
+        Some("recalibrate conformal / e-process strata after drift alarm via `frankensim vv-harvest`".into())
+    } else {
+        Some("re-verify scorecard integrity via `cargo run -p xtask -- check-vv-scorecard`".into())
     };
     let digest_hex = hash_bytes(raw.as_bytes()).to_hex();
 
@@ -417,11 +439,7 @@ pub(crate) fn run_vv_scorecard_command(
         policy_id: Some("policy:xtask-check-vv-scorecard-v1".into()),
         trace_id: Some(format!("trace:vv-scorecard:{}", &digest_hex[..16])),
         dominant_uncertainties: Vec::new(),
-        recommended_action: if ledgered_runs == 0 {
-            Some("populate vv-scorecard.json from real ledgered Level-C runs (bead .28.4)".into())
-        } else {
-            Some("re-verify scorecard integrity via `cargo run -p xtask -- check-vv-scorecard`".into())
-        },
+        recommended_action,
         no_claim: "V&V scorecard card strictly reflects retained vv-scorecard.json records; 0 ledgered runs projects INDETERMINATE with explicit NO-DATA slots.".into(),
         why_provenance_sets: vec![vec![scorecard_path.to_string()]],
         ldfi_cutsets: Vec::new(),
@@ -658,6 +676,95 @@ fn extract_kv_line(text: &str, key: &str) -> Option<String> {
     None
 }
 
+fn json_get<'a>(val: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+    let JsonValue::Object(entries) = val else {
+        return None;
+    };
+    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn json_path<'a>(mut val: &'a JsonValue, path: &[&str]) -> Option<&'a JsonValue> {
+    for seg in path {
+        val = json_get(val, seg)?;
+    }
+    Some(val)
+}
+
+fn json_as_str(val: &JsonValue) -> Option<&str> {
+    match val {
+        JsonValue::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn json_as_bool(val: &JsonValue) -> Option<bool> {
+    match val {
+        JsonValue::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+fn json_as_f64(val: &JsonValue) -> Option<f64> {
+    match val {
+        JsonValue::Number { value, .. } if value.is_finite() => Some(*value),
+        JsonValue::Object(_) => json_get(val, "display")
+            .and_then(json_as_str)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|n| n.is_finite()),
+        _ => None,
+    }
+}
+
+fn json_as_u64(val: &JsonValue) -> Option<u64> {
+    json_as_f64(val).and_then(|n| {
+        if n >= 0.0 && n.fract() == 0.0 {
+            Some(n as u64)
+        } else {
+            None
+        }
+    })
+}
+
+fn extract_counted_field(val: &JsonValue) -> Option<u64> {
+    if let Some(n) = json_as_u64(val) {
+        return Some(n);
+    }
+    if json_get(val, "status").and_then(json_as_str) == Some("counted") {
+        return json_get(val, "count").and_then(json_as_u64);
+    }
+    None
+}
+
+fn extract_scorecard_false_accepts(parsed: &JsonValue) -> Option<u64> {
+    json_path(parsed, &["false_acceptance_total"])
+        .and_then(extract_counted_field)
+        .or_else(|| {
+            json_path(parsed, &["adversarial", "false_acceptance_count"])
+                .and_then(extract_counted_field)
+        })
+        .or_else(|| json_path(parsed, &["false_acceptance_count"]).and_then(extract_counted_field))
+}
+
+fn extract_scorecard_mondrian_coverage(parsed: &JsonValue) -> Option<f64> {
+    json_path(parsed, &["calibration", "conformal", "empirical_coverage"])
+        .and_then(json_as_f64)
+        .or_else(|| {
+            let ic = json_path(parsed, &["interval_coverage"])?;
+            (json_get(ic, "status").and_then(json_as_str) == Some("calibrated"))
+                .then(|| json_get(ic, "empirical_coverage").and_then(json_as_f64))
+                .flatten()
+        })
+        .or_else(|| json_path(parsed, &["mondrian_coverage"]).and_then(json_as_f64))
+}
+
+fn extract_scorecard_ville_e_value(parsed: &JsonValue) -> Option<f64> {
+    json_path(parsed, &["calibration", "e_process", "max_log_e_value"])
+        .and_then(json_as_f64)
+        .map(fs_math::det::exp)
+        .filter(|v| v.is_finite())
+        .or_else(|| json_path(parsed, &["ville_e_value"]).and_then(json_as_f64))
+}
+
 fn json_find_str(val: &JsonValue, key: &str) -> Option<String> {
     match val {
         JsonValue::Object(entries) => {
@@ -698,16 +805,6 @@ fn json_find_f64(val: &JsonValue, key: &str) -> Option<f64> {
         JsonValue::Array(items) => items.iter().find_map(|i| json_find_f64(i, key)),
         _ => None,
     }
-}
-
-fn json_find_u64(val: &JsonValue, key: &str) -> Option<u64> {
-    json_find_f64(val, key).and_then(|n| {
-        if n >= 0.0 && n.fract() == 0.0 {
-            Some(n as u64)
-        } else {
-            None
-        }
-    })
 }
 
 #[cfg(test)]
@@ -1021,5 +1118,106 @@ mod tests {
             "study DecisionCard must preserve dro_cvar_upper_bound: {}",
             wrapped.stdout
         );
+    }
+
+    #[test]
+    fn vv_scorecard_parses_real_nested_schema_and_demotes_on_eprocess_or_empty() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let sc_path = root.join("vv-scorecard.json");
+
+        // 1. Live tracked vv-scorecard.json projects real Validated L2 calibration witness.
+        let real_out = crate::run([
+            "--json".into(),
+            "vv-scorecard".into(),
+            sc_path.to_string_lossy().into_owned(),
+            "--explain-level".into(),
+            "2".into(),
+        ]);
+        assert_eq!(real_out.exit_code, exit::SUCCESS, "stderr={}", real_out.stderr);
+        assert!(
+            real_out.stdout.contains("\"verdict\":\"COMPLIANT\""),
+            "live vv-scorecard must project COMPLIANT: {}",
+            real_out.stdout
+        );
+        assert!(
+            real_out.stdout.contains("\"authority\":\"Validated\""),
+            "live vv-scorecard with 21 runs and 0 false acceptances must project Validated: {}",
+            real_out.stdout
+        );
+        assert!(
+            real_out.stdout.contains("\"false_acceptance_count\":0"),
+            "live vv-scorecard must extract nested false_acceptance_total.count=0: {}",
+            real_out.stdout
+        );
+        assert!(
+            real_out.stdout.contains("\"mondrian_coverage\":\"1.0000\""),
+            "live vv-scorecard must extract calibration.conformal.empirical_coverage: {}",
+            real_out.stdout
+        );
+        assert!(
+            real_out.stdout.contains("\"ville_e_value\":\"1.0000\""),
+            "live vv-scorecard must extract exp(calibration.e_process.max_log_e_value): {}",
+            real_out.stdout
+        );
+
+        let tmp = std::env::temp_dir().join(format!("fs_vv_card_nested_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+
+        // 2. E-process drift rejection MUST demote authority to Estimated even with 0 false acceptances.
+        let drift_path = tmp.join("drift_vv.json");
+        std::fs::write(
+            &drift_path,
+            r#"{
+  "ledgered_run_records": 12,
+  "false_acceptance_total": {"status": "counted", "count": 0},
+  "calibration": {
+    "conformal": {"empirical_coverage": {"display": "0.92"}, "recalibrating": false},
+    "e_process": {"max_log_e_value": {"display": "3.2"}, "any_rejected": true}
+  }
+}"#,
+        )
+        .expect("write drift scorecard");
+        let drift_out = crate::run([
+            "--json".into(),
+            "vv-scorecard".into(),
+            drift_path.to_string_lossy().into_owned(),
+            "--explain-level".into(),
+            "2".into(),
+        ]);
+        assert_eq!(drift_out.exit_code, exit::SUCCESS);
+        assert!(
+            drift_out.stdout.contains("\"authority\":\"Estimated\""),
+            "e-process rejection must demote Validated -> Estimated: {}",
+            drift_out.stdout
+        );
+        assert!(
+            drift_out.stdout.contains("recalibrate"),
+            "e-process rejection must recommend recalibration: {}",
+            drift_out.stdout
+        );
+        assert!(drift_out.stdout.contains("\"mondrian_coverage\":\"0.9200\""));
+
+        // 3. Unpopulated 0-run scorecard stays strictly INDETERMINATE with explicit NO-DATA slots.
+        let empty_path = tmp.join("empty_vv.json");
+        std::fs::write(
+            &empty_path,
+            r#"{"ledgered_run_records":0,"false_acceptance_total":{"status":"no-data"}}"#,
+        )
+        .expect("write empty scorecard");
+        let empty_out = crate::run([
+            "--json".into(),
+            "vv-scorecard".into(),
+            empty_path.to_string_lossy().into_owned(),
+            "--explain-level".into(),
+            "2".into(),
+        ]);
+        assert_eq!(empty_out.exit_code, exit::SUCCESS);
+        assert!(empty_out.stdout.contains("\"verdict\":\"INDETERMINATE\""));
+        assert!(empty_out.stdout.contains("\"authority\":\"Estimated\""));
+        assert!(empty_out.stdout.contains("\"false_acceptance_count\":\"NO-DATA\""));
+        assert!(empty_out.stdout.contains("\"mondrian_coverage\":\"NO-DATA\""));
+        assert!(empty_out.stdout.contains("\"ville_e_value\":\"NO-DATA\""));
     }
 }

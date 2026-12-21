@@ -433,12 +433,14 @@ impl DecisionCard {
         if level >= ExplainLevel::Level2MathWitness {
             let _ = write!(
                 out,
-                ",\"claim_id\":{},\"evidence_id\":{},\"policy_id\":{},\"trace_id\":{},\"krawczyk_ratio\":{},\"false_acceptance_count\":{},\"dro_cvar_upper_bound\":{},\"sos_barrier_margin\":{},\"why_provenance_sets\":",
+                ",\"claim_id\":{},\"evidence_id\":{},\"policy_id\":{},\"trace_id\":{},\"krawczyk_ratio\":{},\"mondrian_coverage\":{},\"ville_e_value\":{},\"false_acceptance_count\":{},\"dro_cvar_upper_bound\":{},\"sos_barrier_margin\":{},\"why_provenance_sets\":",
                 escape_json(opt_str(w.claim_id.as_deref())),
                 escape_json(opt_str(w.evidence_id.as_deref())),
                 escape_json(opt_str(w.policy_id.as_deref())),
                 escape_json(opt_str(w.trace_id.as_deref())),
                 escape_json(&opt_f64(w.krawczyk_contraction_ratio)),
+                escape_json(&opt_f64(w.mondrian_coverage)),
+                escape_json(&opt_f64(w.ville_e_value)),
                 w.false_acceptance_count
                     .map_or_else(|| "\"NO-DATA\"".into(), |c| c.to_string()),
                 escape_json(&opt_f64(w.dro_cvar_upper_bound)),
@@ -612,6 +614,8 @@ mod tests {
         assert!(json3.contains("\"verdict\":\"INDETERMINATE\""));
         assert!(json3.contains("\"margin\":\"NO-DATA\""));
         assert!(json3.contains("\"recommended_action\":\"NO-DATA\""));
+        assert!(json3.contains("\"mondrian_coverage\":\"NO-DATA\""));
+        assert!(json3.contains("\"ville_e_value\":\"NO-DATA\""));
         assert!(json3.contains("\"dro_cvar_upper_bound\":\"NO-DATA\""));
         assert!(json3.contains("\"why_provenance_sets\":[]"));
         assert!(json3.contains("\"ldfi_cutsets\":[]"));
@@ -630,6 +634,8 @@ mod tests {
         assert!(md.contains("apps/observatory/demo.yaml"));
         let json3 = card.render_json(ExplainLevel::Level3CryptographicReplay);
         assert!(json3.contains("\"recommended_action\":\"accept\""));
+        assert!(json3.contains("\"mondrian_coverage\":\"0.9600\""));
+        assert!(json3.contains("\"ville_e_value\":\"1.1200\""));
         assert!(json3.contains("\"dro_cvar_upper_bound\":\"342.1000\""));
         assert!(json3.contains("\"ldfi_cutsets\":[[\"card:steel316\",\"bc:robin\"]]"));
         assert!(json3.contains("\"why_provenance_sets\":[[\"card:steel316\",\"bc:robin\"]]"));
