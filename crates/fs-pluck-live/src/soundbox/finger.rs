@@ -25,8 +25,9 @@ pub enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub struct Finger {
-    // index, three link angles, yaw, tone, excursion, direction, point
-    // (inset on left), target fret, roll.
+    // Index, three link angles, yaw, tone, excursion, stroke direction
+    // (hammer time or draw distance on left), point (inset on left),
+    // target fret, roll.
     pub pose: [f64; WIDTH],
     pub action: Action,
     model: Digit,
@@ -75,11 +76,15 @@ impl Finger {
         }
     }
     pub fn setup(&mut self, hand: &[f64], action: Action, pose: [f64; WIDTH], span: &Span) -> bool {
+        // A checkpoint during release can include up to 1 mm of squeeze.
+        let rolling = matches!(action, Action::Draw | Action::Peel);
+        let limit = if rolling { 0.010 } else { 0.009 };
         if pose.iter().any(|x| !x.is_finite())
             || !(0.0..=4.).contains(&pose[0])
             || pose[0].fract() != 0.
-            || !(0.0..=0.009).contains(&pose[6])
+            || !(0.0..=limit).contains(&pose[6])
             || pose[7].abs() > PI
+            || (action == Action::Hammer && pose[7] != 0. && !(0.003..=0.008).contains(&pose[7]))
             || !(0.0..=19.).contains(&pose[9])
             || pose[9].fract() != 0.
         {
@@ -337,10 +342,10 @@ impl Finger {
         } else {
             static_force
         };
-        self.landing = if self.action == Action::Hammer {
-            0.004
-        } else {
-            0.015
+        self.landing = match self.action {
+            Action::Hammer if self.pose[7] != 0. => self.pose[7],
+            Action::Hammer => 0.004,
+            _ => 0.015,
         };
         let target = (load + 1.25).max(2.2);
         self.pose[6] = self.model.travel(target).clamp(self.pose[6], 0.009);
@@ -413,9 +418,15 @@ impl Finger {
         true
     }
 
-    pub fn draw(&mut self, distance: f64) -> bool {
+    pub fn draw(&mut self, distance: f64, squeeze: f64) -> bool {
         if self.action != Action::Pressed || !(0.001..=0.008).contains(&distance) {
             return false;
+        }
+        // Roll from the current indentation. The wire may reach the
+        // crown before the end of the stroke, or the hand may be
+        // applying extra pressure. Freeze that position at handoff.
+        if self.age < self.landing || squeeze != 0. {
+            self.pose[6] = (self.advance_to_fret(squeeze) - self.start).clamp(0., 0.010);
         }
         self.age = 0.;
         self.action = Action::Draw;
@@ -516,6 +527,25 @@ impl Finger {
         ];
         self.respond([n, -shear], compression, probe);
         true
+    }
+}
+
+#[test]
+fn g0_roll_starts_at_the_loaded_pad() {
+    for (age, squeeze) in [(0.002, 0.), (0.007, 0.001)] {
+        let mut f = Finger {
+            start: 0.001,
+            action: Action::Pressed,
+            age,
+            landing: 0.004,
+            ..Finger::default()
+        };
+        f.pose[6] = 0.003;
+        let depth = f.advance_to_fret(squeeze) - f.start;
+        assert!(f.draw(0.003, squeeze));
+        let (travel, first) = f.rolling();
+        assert_eq!(travel, 0.);
+        assert_eq!(first, depth);
     }
 }
 

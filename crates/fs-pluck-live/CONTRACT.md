@@ -105,6 +105,14 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
+For a hammer (`box_touch` kind 2), the direction slot instead gives
+the duration of the descending stroke in seconds, 0.003 to 0.008
+(zero selects 0.004). This controls free travel. Contact and the time
+of transfer to the new support depend on pad compression, joint motion
+and string clearance. A lateral draw (kind 3) starts from the current
+press, including extra squeeze. Further changes of squeeze affect
+fingers bearing down, leaving the releasing finger free to roll off.
+
 `box_pull` sets an ideal axial tensioner (0.78 to 1.28 times the
 wire card load, in N) and extra fretting-pad travel (0 to 1 mm, in m).
 On each load change, the same modes retain their physical displacement

@@ -176,8 +176,11 @@ impl StringPort {
         if !(1..=4).contains(&d) || self.left[d - 1].fret() != self.span.fret {
             return false;
         }
+        if !self.left[d - 1].draw(distance, self.squeeze) {
+            return false;
+        }
         self.damping = 0;
-        self.left[d - 1].draw(distance)
+        true
     }
 
     fn highest(&self, below: f64) -> f64 {
