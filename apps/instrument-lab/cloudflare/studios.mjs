@@ -63,14 +63,14 @@ async function studio(name,request,env,path=""){
     }});
   }
   if(name==="cello"){
-    // Its script names the way back to the Explorer only at the old address.
+    // Its script names the way back to the Explorer only at the old address. Here it leads to the front page's list.
     let first=true;
     rewriter.on("header a",{element(link){
       if(!first)return;
       first=false;
-      link.setAttribute("href",`${explorer}/#/f/cello`);
-      link.setAttribute("aria-label","Back to Instrument Explorer");
-      link.setInnerContent("← Instruments");
+      link.setAttribute("href","/#studios");
+      link.setAttribute("aria-label","FrankenSim: all instruments");
+      link.setInnerContent("← All instruments");
     }});
     if(cards.cello)rewriter.on("title",{element(title){title.setInnerContent(cards.cello.title);}});
   }
