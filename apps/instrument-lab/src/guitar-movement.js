@@ -1,7 +1,7 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,stroke,draw} from "./guitar-engine.js";
+import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,stroke,draw,plants} from "./guitar-engine.js";
 import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
@@ -40,7 +40,7 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
     if(prev&&a>0)target=mix(target,prev.end,a);
     if(next&&b>0)target=mix(target,next.start,b);
   }
-  if(prev&&dt>0&&!left){
+  if(prev&&dt>0&&!left&&prev.dir){
     // Carry the nail past the wire and then uncurl. The player does
     // not brake to a stop over the point at which the nail let go.
     // An adjacent note shortens both the excursion and the recovery.
@@ -52,7 +52,7 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
     const throwMm=follow*min(d?14:9,span*.004,.68*max(0,room));
     target[1]+=prev.dir*throwMm;
     target[2]+=follow*(d?6:4);
-  }else if(prev&&dt>0){
+  }else if(prev&&dt>0&&left){
     // Clear the fret before following the wrist down the neck.
     // In the first 10 ms the pin also rises in StringPort.
     const u=clamp(dt/min(time,dt+until));
@@ -85,6 +85,11 @@ function sequence(player,wires,near){
     end[1]+=travel*sin(angle)+dir*overlap*cos(angle);
     end[2]+=overlap*abs(sin(angle))-travel*cos(angle);
     tracks[5+d].push({on:t-LEAD,off:t-96,start,end,dir,s});
+  }
+  for(const {e,on,off} of plants(player)){
+    const start=nailPoint(e,near,wires);
+    start[2]+=3.5; // clearance of the unloaded pad in the contact solver
+    tracks[5+e[6]].push({on,off,start,end:start,dir:0,s:e[1]});
   }
   player.seats.forEach((seat,i)=>{
     const [on,off,s,f,d]=seat;

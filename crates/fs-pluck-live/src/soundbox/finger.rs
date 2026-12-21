@@ -2,7 +2,7 @@
 //! lose its edge, a moving pad may slip, a fret can receive or lose a
 //! string. There are no input forces or impulse templates.
 use super::{
-    DT, Leaf, PI,
+    DT, Leaf, PI, cushion,
     digit::{self, Digit},
     span::{Grip, Patch, Span, Traction},
 };
@@ -23,12 +23,13 @@ pub enum Action {
     Peel,
     // 7 in the hand probe is the opposed support.
     Rising = 8,
+    Rest,
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct Finger {
     // Index, three link angles, yaw, tone, excursion, stroke direction
-    // (hammer time or draw distance on left), point (inset on left),
+    // (rest duration, hammer time or draw distance), point (inset on left),
     // target fret, roll.
     pub pose: [f64; WIDTH],
     pub action: Action,
@@ -86,7 +87,11 @@ impl Finger {
         out[0] = (s + 1) as f32;
         out[1] = self.pose[8] as f32;
         out[2] = self.pose[9] as f32;
-        out[3] = self.pose[7] as f32;
+        out[3] = if self.action == Action::Rest {
+            0.
+        } else {
+            self.pose[7] as f32
+        };
         for (x, y) in out[4..].iter_mut().zip(self.surface) {
             *x = y as f32;
         }
@@ -101,12 +106,14 @@ impl Finger {
             || !(0.0..=limit).contains(&pose[6])
             || pose[7].abs() > PI
             || (action == Action::Hammer && pose[7] != 0. && !(0.003..=0.008).contains(&pose[7]))
+            || (action == Action::Rest
+                && (!(0.045..=0.3).contains(&pose[7]) || !(0.0001..=0.002).contains(&pose[6])))
             || !(0.0..=19.).contains(&pose[9])
             || pose[9].fract() != 0.
         {
             return false;
         }
-        let left = action != Action::Stroke;
+        let left = !matches!(action, Action::Stroke | Action::Rest);
         let point = pose[8];
         if left {
             let width = span.length_at(pose[9] - 1.) - span.length_at(pose[9]);
@@ -123,8 +130,8 @@ impl Finger {
         let Some(model) = Digit::new(card, mount, d == 0, left) else {
             return false;
         };
-        let nail =
-            (!left).then(|| Leaf::rectangular(card[12], card[13], card[14], card[15], card[16]));
+        let nail = (action == Action::Stroke)
+            .then(|| Leaf::rectangular(card[12], card[13], card[14], card[15], card[16]));
         let x = span.length_at(pose[9]);
         let start = if left {
             span.clearance(span.fret, x).max(0.)
@@ -164,6 +171,7 @@ impl Finger {
                 5. => Action::Draw,
                 6. => Action::Peel,
                 8. => Action::Rising,
+                9. => Action::Rest,
                 _ => return false,
             };
             if !self.setup(hand, a, (&*p).try_into().unwrap(), span) {
@@ -367,6 +375,42 @@ impl Finger {
             return None;
         }
         Some(force)
+    }
+
+    /// Bring the soft pad back to a vibrating span and withdraw along
+    /// the same normal. Each joint responds to both components of the
+    /// contact reaction. The resting pad has no sweep onto the nail.
+    pub fn rest(&mut self, span: &mut Span, p: &Patch, probe: &mut [f32]) -> f64 {
+        let motor = |t: f64| {
+            let u = ease(t.min(self.pose[7] - t) / 0.020);
+            (self.pose[6] + cushion::CLEAR) * u - cushion::CLEAR
+        };
+        let advance = motor(self.age);
+        let pos = span.observe(p);
+        let [z, y] = self.model.offset(&self.joints);
+        let x = advance + pos[0] - z;
+        let [elastic, _] = self.model.pad(DT, &mut self.joints, x, 0.);
+        let force = if x > 0. {
+            let speed = [
+                (advance - motor(self.age + DT) + z - self.last) / DT,
+                (y - self.side) / DT,
+            ];
+            let impedance = cushion::impedance(x, 0.5 * span.card[7]);
+            span.compress(p, elastic, speed, impedance, self.model.grip(1.))
+        } else {
+            [0.; 2]
+        };
+        self.last = z;
+        self.side = y;
+        self.pressure = force[0];
+        self.surface = [
+            advance, 0., -force[0], -force[1], -pos[0], pos[1], 0., self.age,
+        ];
+        self.respond(force, x, probe);
+        if self.age + 0.5 * DT >= self.pose[7] {
+            self.action = Action::Clear;
+        }
+        force[0].hypot(force[1])
     }
 
     pub fn prepare(&self, span: &Span) -> Patch {

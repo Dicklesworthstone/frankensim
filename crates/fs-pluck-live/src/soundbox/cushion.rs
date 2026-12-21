@@ -12,8 +12,8 @@ use fs_biomech::pulp::Relaxing;
 pub(super) const STATE: usize = 6;
 const DESCENT: usize = 1728; // 36 ms
 const LIFT: usize = 5760; // 120 ms, ease off before the next stroke
-const CLEAR: f64 = 0.0035;
-const HALF: f64 = 0.00325;
+pub(super) const CLEAR: f64 = 0.0035;
+pub(super) const HALF: f64 = 0.00325;
 
 // Same assumed 100 kPa tissue and parallel relaxing branch as a pad.
 // Local half-space impedances A sqrt(rho E), A sqrt(rho G) approximate
@@ -23,6 +23,15 @@ const AREA: f64 = 2. * HALF * 0.004;
 const E: f64 = 100_000.;
 const K: f64 = AREA * E / DEPTH;
 const DENSITY: f64 = 1000.;
+
+/// Finite contact line grows continuously on first touch. The
+/// stationary pad and a single palm patch use the same footprint.
+pub(super) fn impedance(x: f64, radius: f64) -> [f64; 2] {
+    let area = AREA * (x / radius).min(1.).sqrt();
+    let z = area * (DENSITY * E).sqrt();
+    [z, z / 3f64.sqrt()]
+}
+
 // The same lumped tissue law throughout the contact and the slow
 // release of a backing support. Rate loss is handled by the two
 // impedances at the post-impulse velocity in Span::compress.
@@ -278,11 +287,9 @@ impl Cushion {
             let spring = TISSUE.force(x, *q, 0.);
             *q = TISSUE.relax(*q, x, DT);
             if x > 0. {
-                // Finite contact line grows continuously on first touch.
-                let area = AREA * (x / (0.5 * span.card[7])).min(1.).sqrt();
-                let z = area * (DENSITY * E).sqrt();
+                let z = impedance(x, 0.5 * span.card[7]);
                 let relative = speed - velocity * at / span.length;
-                self.load += span.compress(p, spring, relative, [z, z / 3f64.sqrt()], 0.62);
+                self.load += span.compress(p, spring, [relative, 0.], z, 0.62)[0];
             }
         }
         if self.age == self.duration {

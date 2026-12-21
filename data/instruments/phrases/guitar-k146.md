@@ -35,8 +35,12 @@ finger, contact point or force.
 In the opening turn, leave the index planted on D while the middle
 finger of the other hand comes back twice to the still vibrating string.
 Play the inner C with a light brush, keep it under the passing D and
-take it again under E. Let the outside voice ring longer. This also
-applies to the corresponding turns in D major.
+take it again under E. The ring finger returns to the first E just
+as the middle finger plays D. The second E rings on. In D major
+the same gesture quiets the open B over A. This is a fingering
+inferred from the falling upper partials, with no corresponding
+return in B7 where the left hand plays the ornaments. The unloaded
+pad aims 1 mm below the resting line and takes 20 ms each way.
 At the end of bars 1 and 3 in both A sections, shift to VII. Take
 A on IV and F♯ on II. The right index and middle fingers move toward
 the sound hole and let F♯ sing above the shorter A.

@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset} from "./guitar-engine.js";
+import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants} from "./guitar-engine.js";
 import {PERIOD} from "./guitar-pages.js";
 import {grips,grasp,link,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
@@ -135,6 +135,11 @@ function render(){
   const resting=!manual&&player.covers.some(([on,n])=>on<=t&&t<on+n);
   const palm=resting&&view==="hands"&&closeUp!=="left"&&$("digit").value==="-1";
   const digit=palm?9:identify(section,row,hands[selected]);
+  const damping=row[FINGERS+digit*TIP+11]===9;
+  let pad=0;
+  for(let i=5;i<10;i++){
+    if(section[SURFACE+i*TIP]===selected+1&&row[FINGERS+i*TIP+11]===9)pad=i;
+  }
   const showHands=view==="hands"||(view==="whole"&&showingPlayer());
   const airMap=view==="air"&&pressure;
   const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,
@@ -145,8 +150,8 @@ function render(){
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
     hands:palm?"Wrist "+(section[PALM]*1000).toFixed(2)+" mm  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
-      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing","Lifting"][row[FINGERS+digit*TIP+11]],
-    release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
+      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing","Lifting","Damping"][row[FINGERS+digit*TIP+11]],
+    release:(pad?"Soft pad":"Nail section")+"  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"11 braces · 4 bars  /  String "+stringName(selected)+"  /  ΔT "+row[PULL+selected].toFixed(3)+" N",
     air:airMap?"Inside top  ·  16 modes  /  ±12 Pa":"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
     modes:"Mode "+(mode+1)+"  ·  "+(card.modes[mode][0]/(2*Math.PI)).toFixed(1)+" Hz  /  basis",
@@ -155,8 +160,14 @@ function render(){
   };
   if(view==="hands"){
     const [,lens,lead]=description(view);
-    title("lens",palm?"Damping a chord":lens);
-    title("lead",palm?"The wires push the wrist above its resting target. Step back 10 ms at a time. Which string touches first? Anatomy shows the two contact patches on each wire.":lead);
+    title("lens",palm?"Damping a chord":damping?"Quieting one string":lens);
+    title("lead",palm?"The wires push the wrist above its resting target. Step back 10 ms at a time. Which string touches first? Anatomy shows the two contact patches on each wire.":
+      damping?"The ring finger returns as the middle finger plays the string beside it. Step back 1 ms at a time. Watch the wire bounce against the soft pad before it settles.":lead);
+  }else if(view==="release"){
+    const [sub,lens,lead]=description(view);
+    title("tag","03   /   "+(pad?"Damping":sub));
+    title("lens",pad?"A returning fingertip":lens);
+    title("lead",pad?"The vertical mark shows where the pad meets the string. Step back to the first bump in the force trace. Does the string lose contact again?":lead);
   }
   title("caption",captions[view]);
   for(let s=0;s<strings.length;s++){
@@ -182,6 +193,7 @@ function render(){
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
   const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
+    pad?fingers[pad]+" · damping":
     event.pending||event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
       "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle";
   if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
@@ -202,7 +214,7 @@ function show(name){
   $("field").hidden=!["whole","plate"].includes(view);
   for(const id of ["full","body","neck","detail","player"])$(id).hidden=view!=="whole";
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
-  for(const id of ["rest","hammer","pull"])$(id).hidden=view!=="hands"||transport.manual;
+  for(const id of ["rest","hammer","pull","plant"])$(id).hidden=view!=="hands"||transport.manual;
   $("layers").hidden=transport?.manual&&graph;
   if(stage&&!graph)stage.frame(cameraView());
   redraw();
@@ -237,7 +249,7 @@ function cameraView(){
   return view==="whole"?instrumentFrame:view==="hands"?gripView():view;
 }
 function lock(disabled){
-  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","hammer","pull","manual","build","courses"])
+  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","hammer","pull","plant","manual","build","courses"])
     $(id).disabled=disabled;
 }
 function select(s,auto){
@@ -583,6 +595,14 @@ function setup(){
   }
   $("hammer").onclick=()=>nextSlur(1);
   $("pull").onclick=()=>nextSlur(-1);
+  $("plant").onclick=()=>{
+    const now=tr.current(),choices=plants(player);
+    const {e,on}=choices.find(p=>p.on>now)??choices[0];
+    $("digit").value=5+e[6];
+    stepSize(48);
+    select(e[1],false);frame("right");
+    go(on+1200,false);
+  };
   async function nextRest(){
     const now=tr.current();
     const [on,n]=player.covers.find(([t])=>t>now)??player.covers[0];

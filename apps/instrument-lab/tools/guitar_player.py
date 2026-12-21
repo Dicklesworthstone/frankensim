@@ -424,6 +424,34 @@ def settle(events, sustain=(), connected=()):
     return events
 
 
+def preparations(events, bars):
+    """Return the ring finger to the open neighbour during a turn.
+
+    The left hand keeps its lower stop. Let the higher note overlap
+    the answering stroke briefly, then take it with the soft pad.
+    These are player choices in ms relative to the answer. B7 has
+    the two slurred figures on one string instead.
+    """
+    after = {"A1": {1:4,3:7,7:10}, "A2": {1:7,3:4,7:7},
+             "B1": {1:12,3:7}, "B2": {1:10,3:14}}
+    plants = []
+    for bar,(_,section,number,kind) in enumerate(bars):
+        if kind != "turn" or number not in after[section]:
+            continue
+        ids = [i for i,e in enumerate(events) if e[8]==bar]
+        i = ids[3]
+        e, answer = events[i], events[ids[4]]
+        if e[2] or e[6]!=3 or answer[1]!=e[1]-1 or answer[6]==3:
+            raise ValueError(f"Expected a free ring finger at {section} bar {number}")
+        e[3] = answer[0] + 48*after[section][number]
+        # The same finger crosses onto the next wire early at A2/3.
+        hold = 65 if (section, number)==("A2",3) else 85
+        if any(n[6]==3 and not n[7] and n[0]<e[3]+48*hold for n in events[i+1:]):
+            raise ValueError(f"Ring finger still occupied at {section} bar {number}")
+        plants.append([i, hold*48, 1.0])
+    return plants
+
+
 def rocking(events, seats, bars, tuning):
     """The stopping finger rocks along the neck. Travel in mm toward the nut.
 
@@ -580,6 +608,7 @@ def performance(extended=False):
     connected = {i for i,(_,section,bar,kind) in enumerate(bars)
                  if kind=="turn" and not (bar==7 and section.startswith("B"))}
     settle(events,bass,connected)
+    plants = preparations(events,bars)
     presses = occupations(events)
     for i in bass:
         # Hold D through the attack of A. Guide the middle finger down
@@ -620,5 +649,5 @@ def performance(extended=False):
     for seat in seats:
         if seat[0] <= covers[-1][0] < seat[1]:
             seat[1] = samples
-    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),covers=covers,
+    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),covers=covers,plants=plants,
                 wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning))

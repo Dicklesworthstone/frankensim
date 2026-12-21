@@ -652,6 +652,7 @@ mod abi {
                 3 => port.draw(d as usize, depth),
                 4 => port.lift(d as usize),
                 5 => port.attack(hand, pose, true),
+                6 => port.rest(hand, pose),
                 _ => false,
             }
         })

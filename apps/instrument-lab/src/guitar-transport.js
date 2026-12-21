@@ -1,4 +1,4 @@
-import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName,liveAssembly} from "./guitar-engine.js";
 import {at,moment,PACKET,ROW_AT,SECTION_AT,width,traceAt} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
 
@@ -277,10 +277,7 @@ export class Transport {
     this.plan=null;
     this.section=null;
     this.stamps.fill(-1);
-    const {wood,gold,player}=this.a;
-    const {wires,concert,modes,arrivals}=this.name==="gold"?gold:wood;
-    const bank={wires,concert,modes,arrivals};
-    const assembly={wood:bank,gold:bank,player:{digits:player.digits}};
+    const assembly=liveAssembly(this.a,this.name);
     const live=this.live=new AudioWorkletNode(ctx,"nylon",{
       numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
       processorOptions:{module:this.module,assembly,name:this.name,listener:this.ear}

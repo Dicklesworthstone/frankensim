@@ -66,6 +66,7 @@ pub struct StringPort {
     damping: usize,
     return_at: usize,
     pluck: Patch,
+    rest: Patch,
     blot: [Patch; 2],
     pub right: Finger,
     left: [Finger; 4],
@@ -87,6 +88,7 @@ impl StringPort {
             damping: 0,
             return_at: 0,
             pluck: Patch::default(),
+            rest: Patch::default(),
             blot: [Patch::default(); 2],
             right: Finger::default(),
             left: [Finger::default(); 4],
@@ -124,6 +126,9 @@ impl StringPort {
         }
         self.cover.locate(&self.span);
         self.pluck = self.span.patch(self.point, 0.00115);
+        if self.right.action == Action::Rest {
+            self.rest = self.span.patch(self.point, cushion::HALF);
+        }
         self.blot = [
             self.span.patch(self.point - 0.004, 0.0016),
             self.span.patch(self.point + 0.0035, 0.0016),
@@ -193,6 +198,20 @@ impl StringPort {
         }
         self.right = finger;
         self.arm(pose[8]);
+        true
+    }
+
+    pub fn rest(&mut self, hand: &[f64], pose: [f64; finger::WIDTH]) -> bool {
+        if self.span.fret != pose[9]
+            || self.right.action != Action::Clear
+            || self.return_at != 0
+            || !self.right.setup(hand, Action::Rest, pose, &self.span)
+        {
+            return false;
+        }
+        self.point = pose[8];
+        self.damping = 0;
+        self.locate();
         true
     }
 
@@ -494,7 +513,7 @@ impl StringPort {
                     }
                 }
                 Action::Peel => self.left[j].peel(&mut self.span, &self.pad[j], p),
-                Action::Stroke => return None,
+                Action::Stroke | Action::Rest => return None,
             }
         }
         if self.span.fret != before {
@@ -510,6 +529,12 @@ impl StringPort {
                 self.right
                     .strike(pos, trace, &mut probe[at..at + PROBES], None, contact)?;
             self.span.push(&self.pluck, force);
+        } else if self.right.action == Action::Rest {
+            let at = (5 + self.right.id()) * PROBES;
+            trace[2] = self
+                .right
+                .rest(&mut self.span, &self.rest, &mut probe[at..at + PROBES])
+                as f32;
         }
         self.rise = rise;
         // restop removes the endpoint ramp from the modal displacement.

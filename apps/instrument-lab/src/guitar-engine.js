@@ -21,8 +21,16 @@ export function instrument(a,version){
   if(!ten)throw Error("Missing ten-string instrument");
   return {...six,...ten};
 }
+// Pack the actual concert card on the main thread. The worklet needs
+// only the wire and digit geometry alongside it to plan live gestures.
+export function liveAssembly(a,name){
+  const {concert}=name==="gold"?a.gold:a.wood;
+  const bank={wires:concert,concert,packed:cards(a,name,true)};
+  return {wood:bank,gold:bank,player:{digits:a.player.digits}};
+}
 export function cards(a, name, live=false) {
   const b = name === "gold" ? a.gold : a.wood;
+  if(live&&b.packed)return b.packed;
   const n=b.wires.length;
   const width=(b.axial?3:2)*n;
   const wires=live?b.concert:b.wires;
@@ -78,6 +86,15 @@ export function draw(d,depth){
   return (1.8+depth*.82)*[0,.89,.96,1,.92][d]/1000;
 }
 
+// The fingertip starts above the wire. The score marks the intended
+// end of the note. Actual first touch depends on the moving wire.
+export function plants(player){
+  return (player.plants??[]).map(([i,n,depth])=>{
+    const e=player.events[i],on=e[3]-LEAD;
+    return {e,on,off:on+n,depth};
+  });
+}
+
 function gestures(player,near,wires){
   const list=[],hammers=new Map(),ties=new Set(),last=[];
   const {step,knots}=player.wrist;
@@ -105,6 +122,12 @@ function gestures(player,near,wires){
       list.push([t-LEAD,5,s,[...arm,stationAt(x,d,near)/1000,f,pose.roll]]);
     }
     last[s]=e;
+  }
+  for(const {e,on,off,depth} of plants(player)){
+    const [,s,f,,,x,d]=e;
+    const {angles,yaw,roll}=contact(player,on,e,false,near,wires);
+    list.push([on,10,s,[d,...angles,yaw,1.,depth/1000,(off-on)/RATE,stationAt(x,d,near)/1000,f,roll]]);
+    ties.add(e);
   }
   for(const [t,n,station] of player.covers){
     const mount=palmMount(station,near,wires);
@@ -186,7 +209,7 @@ export class Guitar {
         }else if(cmd===6){
           if(!this.b.box_brace(...args))throw Error("Unsupported grip at "+this.sample);
         }else if(!cmd)this.b.box_stop(s);
-        else if(!cue(this.b,s,[0,4,1,3,2,0][cmd],args)){
+        else if(!cue(this.b,s,cmd===10?6:[0,4,1,3,2,0][cmd],args)){
           throw Error("Unplayable at "+this.sample/RATE+" s on string "+stringName(s)+" gesture "+cmd+" "+args);
         }
       }

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,liveAssembly,cards,variants,baseName} from "../src/guitar-engine.js";
 import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {grasp,motion} from "../src/guitar-technique.js";
@@ -19,9 +19,20 @@ const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
 
+test("G5. Every live worklet receives the full concert card and the active hand geometry",()=>{
+  for(const variant of variants){
+    const model=instrument(a,variant),build=baseName(variant);
+    const sent=structuredClone(liveAssembly(model,build));
+    const live=new Session(module,sent,build);
+    assert.deepEqual(cards(sent,build,true),cards(model,build,true),variant);
+    assert.deepEqual(live.models,model.player.digits);
+    assert.deepEqual(live.wires,(build==="gold"?model.gold:model.wood).concert);
+  }
+});
+
 function keyboard(variant){
   const model=instrument(a,variant),build=variant.replace("ten-","");
-  const live=new Session(module,model,build),commands=[],reports=[],attacks=[];
+  const live=new Session(module,liveAssembly(model,build),build),commands=[],reports=[],attacks=[];
   const player=new MidiPlayer(model,build,e=>{
     commands.push(e);live.command(e);
   },s=>reports.push(s),()=>({depth:1.4,point:110}));
@@ -495,6 +506,48 @@ test("G3. The opening D rings under three attacks on one rolling stop",()=>{
   }
   assert.ok(play(part.wood)>0);
   assert.equal(play({...part.wood,torsion:Array(10).fill(0)}),0);
+});
+
+test("G3/G5. Returning the ring finger quiets the open E without another nail stroke",()=>{
+  const m=instrument(a,"ten-wood"),{player}=m;
+  const returns=plants(player);
+  assert.equal(returns.length,10);
+  const {e,on,off}=returns[0],s=e[1],id=e[6]+5;
+  const hand=FINGERS+id*TIP,wire=22+s*10;
+  const g=new Guitar(module,m,"wood");
+  g.solve(on,()=>{});
+  // Keep the upper note through the answering D in the control.
+  const ring=structuredClone(m);
+  const [index]=ring.player.plants.shift();
+  ring.player.events[index][3]=player.events.find(n=>n[1]===s&&n[0]>off)[0];
+  const free=new Guitar(module,ring,"wood");
+  free.seek(on,g.save());
+  const loaded=on+1200;
+  let first=0;
+  g.solve(loaded-on,(t,r,n)=>{
+    for(let j=0;j<n;j++){
+      const a=j*STRIDE;
+      if(!first&&r[a+hand+7]>0)first=t+j;
+      assert.equal(r[a+wire+9],0);
+    }
+  });
+  assert.ok(first>on&&first<loaded);
+  const replay=new Guitar(module,m,"wood");
+  replay.seek(loaded,g.save());
+  g.solve(1,()=>{},()=>0);
+  const frame={t:loaded,section:g.section,row:g.row,build:"wood",card:m.wood};
+  const pad=movements(m)(frame).poses[id];
+  assert.equal(g.row[hand+11],9);
+  assert.ok(pad.active&&pad.s===s&&pad.pressure>0&&pad.indent>0);
+  assert.ok(g.row[wire+2]>=pad.pressure&&g.row[wire+4]===0);
+  const end=off+480;
+  for(const b of [g,replay,free])b.solve(end-b.sample,(_,r,n)=>{
+    for(let j=0;j<n;j++)assert.equal(r[j*STRIDE+wire+9],0);
+  });
+  assert.deepEqual(g.save(),replay.save());
+  for(const b of [g,free])b.solve(1,()=>{},()=>0);
+  assert.equal(g.section[SURFACE+id*TIP],0);
+  assert.ok(g.row[wire+7]<free.row[wire+7]/10);
 });
 
 test("G3/G5. A receiver delay translates its whole wavefront and leaves the mechanics alone",()=>{

@@ -120,8 +120,7 @@ support and deformable fingertip. Finger, nail and fret
 contacts and a compliant two-patch palm edge act on the strings. The
 host prescribes the unloaded trajectory. The pressure on each wire is
 solved using the shared relaxing pad law and the local wave impedance.
-The saddle
-reaction includes the slope of the straight span between its supports
+The saddle reaction includes the slope of the straight span between its supports
 in both axes, relative to the open line, as well as the travelling waves.
 Changing the sounding length projects the residual motion onto the new
 finite basis. This truncation can lose vibration energy. A static load
@@ -131,7 +130,18 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
-The final three groups of ten entries on the soundbox card give torsional
+`box_touch` kind 6 returns a pad to a vibrating span. Use the stroke
+posture, depth of 0.1 to 2 mm past the equilibrium line and duration
+of 45 to 300 ms in place of the angle. The unloaded pad starts 3.5 mm
+clear and takes 20 ms each way. The relaxing digit and its joint
+recoil act through one 6.5 mm contact patch. As for a moving palm,
+normal pressure cannot pull. Lateral drag uses relative surface speed
+and the digit's friction limit. This estimate ignores longitudinal
+traction during a rest. The hand reports action 9, the wire reports
+contact magnitude in N, and there is no nail release. The G1 moving
+nip test checks both reaction components on a driven belt cord.
+
+After the pressure paths, three groups of ten entries give torsional
 rigidity GJ in N m², axial rigidity EA in N and the dimensionless
 longitudinal loss factor, indexed by wire.
 Zero GJ holds the guide fixed. A pressed round

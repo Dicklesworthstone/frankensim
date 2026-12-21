@@ -575,7 +575,9 @@ impl Span {
         }
     }
 
-    /// Moving viscoelastic surface, normal toward the board. The load
+    /// Moving viscoelastic surface. Speeds are in m/s along the two
+    /// transverse axes, positive away from the board and across it.
+    /// Return the reaction on the surface in N along those axes. The load
     /// cannot pull. Solve the viscous part at the post-impulse velocity
     /// using the actual inverse mass seen by this area of contact. Bound
     /// the tangential impulse by the load, even on the last step of slip.
@@ -583,11 +585,11 @@ impl Span {
         &mut self,
         p: &Patch,
         elastic: f64,
-        speed: f64,
+        speed: [f64; 2],
         impedance: [f64; 2],
         friction: f64,
-    ) -> f64 {
-        let mut v = [-speed, 0.];
+    ) -> [f64; 2] {
+        let mut v = [-speed[0], -speed[1]];
         for (i, h) in self.terms[..self.count].iter().enumerate() {
             v[0] += p.v[i] * h.motion[0][1];
             v[1] += p.v[i] * h.motion[1][1];
@@ -596,8 +598,9 @@ impl Span {
         let load = ((elastic + v[0] * normal) / (1. + normal * DT * p.mobility)).max(0.);
         let resist = v[1] * shear / (1. + shear * DT * p.mobility);
         let limit = friction * load;
-        self.push(p, [-load, -resist.clamp(-limit, limit)]);
-        load
+        let shear = resist.clamp(-limit, limit);
+        self.push(p, [-load, -shear]);
+        [load, shear]
     }
 
     /// A round cable can roll across a narrow support between two
@@ -972,13 +975,33 @@ mod tests {
         s.terms[0].motion[1][1] = -0.1;
         let before = energy(&s);
         let v = s.terms[0].motion[1][1];
-        let load = s.compress(&p, 0., 0., [0.26, 0.15], 0.62);
+        let [load, _] = s.compress(&p, 0., [0.; 2], [0.26, 0.15], 0.62);
         let friction = (s.terms[0].motion[1][1] - v) / (DT * p.v[0]);
         assert!(load > 0. && energy(&s) < before);
         assert!((friction - 0.62 * load).abs() < 1e-12);
         let after = energy(&s);
-        assert_eq!(s.compress(&p, 0., 2., [0.26, 0.15], 0.62), 0.);
+        assert_eq!(s.compress(&p, 0., [2., 0.], [0.26, 0.15], 0.62), [0.; 2]);
         assert_eq!(energy(&s), after);
+    }
+
+    #[test]
+    fn g1_moving_nip_drags_a_stationary_belt_cord() {
+        // A powered roller presses and sweeps a belt cord. The same
+        // port seats a warp thread or a wire in a moving cable clamp.
+        let mut s = line();
+        let p = s.patch(0.11, 0.00325);
+        let [n, t] = s.compress(&p, 0., [-0.2, 0.1], [0.26, 0.15], 0.62);
+        // Independent impulse balance. Recover surface speed from
+        // the motion of the cord plus the drop across each impedance.
+        let mut rate = [0.; 2];
+        for (i, term) in s.terms[..s.count].iter().enumerate() {
+            for (v, motion) in rate.iter_mut().zip(term.motion) {
+                *v += p.v[i] * motion[1];
+            }
+        }
+        assert!(n > 0. && t < 0. && t.abs() < 0.62 * n);
+        assert!((rate[0] - n / 0.26 + 0.2).abs() < 1e-12);
+        assert!((rate[1] - t / 0.15 - 0.1).abs() < 1e-12);
     }
 
     #[test]

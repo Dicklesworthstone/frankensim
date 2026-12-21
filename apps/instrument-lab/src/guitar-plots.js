@@ -51,7 +51,7 @@ export function score(canvas,{events,samples,bars,tuning}){
 
 // Pressing left or flying free. Show both travelling coordinates
 // on the actual speaking span while no nail is at the selected wire.
-function flight(c,w,h,d){
+function flight(c,w,h,d,pad){
   const fret=d.row[STOP+d.s];
   const length=1000*d.card.wires[d.s][0]*2**(-fret/12);
   const a=2*HARMONICS*d.s;
@@ -78,7 +78,11 @@ function flight(c,w,h,d){
   line(c,start,mid,end,mid,"#ffffff40");
   for(let lane=0;lane<2;lane++)
     path(c,192,i=>[x(i),mid-.238*h*curves[lane][i]/maxMm],lane?teal:amber,2);
-  print(c,d.hands[d.s][7]?"LEFT-HAND SLUR":"NAIL CLEAR",18,48,amber);
+  if(pad){
+    const x=start+1000*pad.station/length*(end-start);
+    line(c,x,mid-h*.24,x,mid+h*.24,"#f7bc766e",2);
+  }
+  print(c,pad?"SOFT PAD · "+pad.load.toFixed(2)+" N":d.hands[d.s][7]?"LEFT-HAND SLUR":"NAIL CLEAR",18,48,amber);
   print(c,length.toFixed(1)+" mm",w-18,48,paper,"right");
   print(c,"Saddle",start,mid+h*.29);
   print(c,fret?"Fret "+fret:"Nut",end,mid+h*.29,faint,"right");
@@ -96,6 +100,8 @@ function release(canvas,d){
   while(id<10&&b[SURFACE+id*TIP]!==d.s+1)id++;
   if(id===10)return flight(c,w,h,d);
   const p=SURFACE+id*TIP,card=d.player.digits[id-5];
+  if(d.row[FINGERS+id*TIP+11]===9)
+    return flight(c,w,h,d,{station:b[p+1],load:d.row[FINGERS+id*TIP+7]});
   const L=1000*card[12],overlap=1000*card[13],thick=1000*card[15];
   const force=d.row[k+2],edge=1000*d.row[k+3],bend=1000*d.row[k+4];
   const finger=FINGERS+id*TIP;
