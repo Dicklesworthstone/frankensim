@@ -94,8 +94,11 @@ class Reading:
             parent = event.split(".")[0]
             n = self.notes[parent]
             at = int(row["ms"])
-            self.attacks[n.hand, n.bar, n.tick].append(at)
-            self.chords[n.hand, n.bar, n.tick].append(int(row["key"]))
+            # A trill occupies one rhythmic slot. Only its first blow
+            # belongs to the attack that ends the preceding voice.
+            if row["basis"] != "turn" or not self.gestures[parent]:
+                self.attacks[n.hand, n.bar, n.tick].append(at)
+                self.chords[n.hand, n.bar, n.tick].append(int(row["key"]))
             if row["basis"] == "turn":
                 self.gestures[parent].append(at)
         self.strokes = self._play()
@@ -174,15 +177,30 @@ class Reading:
             v *= 1 - (.28 if key < 60 else .18)*weight
         elif voice == "song" and key >= 70:
             v = min(4.98, 1.09*v)
-        held = (self.time(q + n.length / PPQ) - self.time(q)) * touch
+        # Give a loud chord the weight of the whole hand. The earlier
+        # voicing attenuated the lower notes just as much in fortissimo
+        # as in piano. Keep the faster passing notes and individual
+        # accents independent of this transfer of weight.
+        if event not in INDIVIDUAL:
+            forte = min(1., max(0., (lead-2.5)/1.4))
+            if voice=="song":
+                v = min(4.98, v*(1+.1*forte))
+            elif voice in ("bass","octave","inner") and (not group or len(pitches)>1):
+                share = .88 if voice=="octave" else .82 if voice=="inner" else .69
+                v += forte*max(0., lead*share-v)
+        # Match the actual next group on this staff when it gives us a
+        # release. Else use the written span, detaching the left hand
+        # at the ends of the rocking groups.
+        next_group = (self.attacks.get((n.hand, n.bar, n.tick + n.length))
+                      if n.length % 96 == 0 and event.isdigit() else None)
         if n.length <= 48:
             held = 63
-        elif n.length <= PPQ and n.hand == "L" and n.bar in CANTABILE:
-            held *= .88
-        if n.length % 96 == 0 and event.isdigit():
-            next_group = self.attacks.get((n.hand, n.bar, n.tick + n.length))
-            if next_group:
-                held = (median(next_group) - at) * touch
+        elif next_group:
+            held = (median(next_group) - at) * touch
+        else:
+            held = (self.time(q + n.length / PPQ) - self.time(q)) * touch
+            if n.length <= PPQ and n.hand == "L" and n.bar in CANTABILE:
+                held *= .88
         # Several flourishes are written as tiny grace periods but are
         # beautifully spread in the reading. Preserve their true dwell.
         if event in RELEASE:
@@ -220,6 +238,8 @@ INDIVIDUAL = {
     "72": 1.50, "77": 1.91, "79": 3.63, "80": 1.78,
     "84": 2.43, "85": 2.65, "86": 4.11,
     "87": 2.52, "88": 3.71, "89": 3.12, "90": 3.05, "91": 2.89, "92": 3.36,
+    # The solitary octave releases the tension before the quiet echo.
+    "168": 2.84, "169": 3.02,
     "1225": 3.15, "1303": 2.34, "1304": 2.09, "1305": 1.98,
     # Carry the chromatic ascent of the left hand into the long C sharp.
     # A decisive attack lets the index land after the middle finger lifts.
@@ -256,24 +276,77 @@ FOOT = [
     (4, 0, 2.19, 1), (4, 3, .92, .89),
     (5, 0, 2, .83), (5, 2, 1, .88), (5, 3, 1, .9), (6, 0, 1.13, 1),
     (6, 2, .69, .84), (6, 3, .77, .87), (7, 0, 1.82, 1), (7, 2, 1.31, .95),
-    (8, 0, 1.64, .91), (8, 2, .62, 1), (8, 3, 1.76, .81), (10, 0, 1.09, .88),
+    (8, 0, 1.64, .91), (8, 2, .62, 1), (8, 3, 1, .81),
+    (9, 0, 2, .81), (9, 2, 1, .72), (9, 3, .91, .84), (10, 0, 1.09, .88),
     (11, 0, 1.71, .95), (11, 2, 1.33, .84), (12, 0, 1.71, .86),
+    # The C and C sharp octaves ring under the second beat. The hands
+    # leave them together to play a tenth lower. Clear before the answers.
+    (13, 0, 2.38, .87), (14, 0, 2.39, .86),
     (17, 0, 1.57, .9), (17, 2, 1.62, .91), (18, 0, 1.56, .87), (18, 2, 1.68, .93),
     (19, 0, 1.02, 1), (19, 2, 1.42, .82), (20, 0, 1.48, .82), (21, 3, .89, .88),
     (22, 3, .88, .95), (23, 0, 1.65, .97), (25, 0, 1.72, 1), (25, 2, 1.47, .84),
-    (27, 0, 1.82, .96), (27, 2, 1.38, .88), (28, 0, 1.49, .87), (29, 0, 1.35, .99),
-    (38, 0, 3.67, .84), (39, 0, 1.83, .89), (39, 2, 1.8, .85), (40, 0, 2.51, .93),
-    (65, 1, 1.95, .87), (69, 3, .97, 1), (73, 2, 1.99, .93), (75, 0, 1.81, .88),
-    (87, 2, 1.79, .9), (89, 0, 1.75, .96), (92, 0, 1.67, 1), (93, 0, 1.88, .91),
-    (95, 0, .92, .92), (113, 2, 1.67, .91),
-    (98, 3, 1.46, .8), (100, 0, 2.13, .86), (101, 0, .92, .91), (102, 0, .85, .93),
-    (104, 0, 1.83, .89), (106, 0, 1.46, .91), (108, 0, 1.86, .96), (110, 0, .93, .94),
-    (115, 0, 1.56, .9), (116, 0, 1.42, .91), (116, 2, 1.61, .91),
-    (126, 0, 1.83, .92), (126, 2, 1.87, .97), (127, 0, 1.85, .88),
-    (134, 0, 1.62, .84), (135, 0, 1.67, .87), (137, 0, 1.59, .92), (138, 0, 1.51, .87),
-    (142, 0, 1.62, .91), (143, 0, 1.59, .89), (144, 0, 1.42, .87),
-    (179, 2.75, 1.21, .98), (183, 2, 1.94, .96), (185, 0, 1.93, .9),
-    (196, 0, 1.6, .91), (198, 0, .76, .97), (198, 1, 2.94, .92),
+    # Leave the chromatic runs light. Support the long right-hand
+    # notes in separate breaths. Keep F4 until the G bass arrives.
+    (23, 2, .91, .64), (23, 3, .8, .65), (24, 0, 1.48, .65), (24, 2, .97, .63),
+    (24, 3.37, .63, .71), (26, 0, 1.41, .64), (26, 2, 1.57, .68),
+    (27, 0, 1.82, .96), (27, 2, 1.92, .88),
+    (28, 0, 1.98, .81), (28, 2, .85, .68), (28, 3, .84, .67), (29, 0, 1, .99),
+    # Both low E flats have to outlive the little finger. Renew under
+    # the next pair of thirds and under the E flat an octave higher.
+    (29, 1, 2, .84), (30, 0, 1, .72), (30, 1, 1, .87),
+    # Catch the second low A across the bar line while the left hand
+    # moves up to G sharp and A. Renew under the rocking figure.
+    (34, 0, 1.8, .81), (34, 2, 3.78, .91), (35, 2, 1.88, .79),
+    (36, 0, 1.9, .73), (36, 2, 1.84, .76), (37, 0, 1.87, .83), (37, 2, 2, .86),
+    # The left hand climbs from A1 to G5. Carry its E-A-C sharp chord
+    # under the treble flourish. Clear as the right hand turns back.
+    (38, 0, 5.45, .84), (39, 1.45, .55, .86), (39, 2, 1.8, .85), (40, 0, 2.51, .93),
+    (65, 0, 1, .91), (65, 1, 1.95, .87), (69, 3, .97, 1), (73, 2, 1.99, .93), (75, 0, 1.81, .88),
+    (72, 1.16, .78, .7), (75, 2, .93, .84), (75, 3, .89, .75),
+    (87, 2, 1.79, .9), (89, 0, 1.75, .96), (92, 0, 1.98, 1), (93, 0, 1.88, .91),
+    (94, 0, 1.85, .83), (94, 2, 1.91, .88),
+    (95, 0, 1, .92), (95, 1, 2.43, .81), (96, 0, 1.92, .86), (96, 2, 1.61, .77),
+    (97, 0, 1.46, .72), (97, 2, 1.8, .78), (98, 0, 1.56, .73), (98, 2, .76, .71),
+    (98, 3, 1.46, .8), (99, 1.5, .78, .75), (99, 2.5, 1.22, .78),
+    (100, 0, 2, .86), (100, 2, .95, .83), (100, 3, .89, .83),
+    (101, 0, .92, .91), (101, 1, 1.29, .8), (101, 2.5, 1.34, .66),
+    (102, 0, .85, .93), (102, 1, 1.47, .7), (102, 2.5, 1.36, .73),
+    # Keep the two entries of the inner voice. Take the final low C on
+    # the last sixteenth of 104 and hold through 105, with the E and B flat.
+    (103, 1, 2.58, .82), (104, 0, 1.83, .89), (104, 3.75, 4.25, .91),
+    # The two great sweeps start on C and B flat. Change with each
+    # moving bass octave and let the upper chord ring over the descent.
+    (106, 0, 2.8, .96), (106, 3, .92, .81),
+    (107, 0, 2, .86), (107, 2, 1.86, .79),
+    (108, 0, 2, .94), (108, 2, 1.81, .8),
+    (109, 0, 2, .86), (109, 2, 1.86, .79),
+    (110, 0, .93, .94), (110, 1, 1.17, .75), (110, 2.5, 1.33, .8),
+    (111, 0, .89, .85), (111, 1, .91, .81), (111, 2, 1.47, .73),
+    (112, 0, 1.47, .82), (112, 1.5, 1.17, .76), (112, 3, .88, .76),
+    (113, 0, 1.68, .83), (113, 2, 1.67, .91),
+    (114, 0, 1.41, .81), (114, 1.5, .95, .74), (114, 2.5, 1.32, .76),
+    (115, 0, 1.56, .9), (115, 2, 1.83, .82), (116, 0, 1.42, .91), (116, 2, 1.61, .91),
+    (118, 0, 1.73, .85), (118, 2, 1.83, .8),
+    (123, 1/3, .62, .75), (123, 1, .83, .74), (124, 1, .67, .71),
+    (125, 2, 1.78, .78), (126, 0, 1.83, .92), (126, 2, 1.87, .97),
+    (127, 0, 1.85, .88), (127, 2, 1.61, .77), (128, 0, 1.68, .72),
+    (128, 2, .91, .75), (130, 1, .85, .77), (130, 2, 1.62, .81),
+    (131, 1/3, .64, .78), (131, 1, .92, .77), (132, 1, .62, .74),
+    (133, 1.5, 1.36, .72), (133, 3, .91, .71),
+    (134, 0, 1.62, .84), (134, 2, 1.56, .75), (135, 0, 1.67, .87), (135, 2, 1.82, .79),
+    (136, 1/3, 1, .76), (136, 4/3, 1, .81), (136, 7/3, 1, .78), (136, 10/3, 2/3, .86),
+    (137, 0, 1.59, .92), (137, 2, 1, .84), (137, 3, .9, .8),
+    (138, 0, 1.51, .87), (138, 2, 1, .86), (138, 3, .92, .79),
+    (140, 1, 1.66, .78), (140, 3, .94, .79), (141, 0, 1, .76), (141, 1, 1.76, .77),
+    (142, 0, 1.62, .91), (142, 2, 1.48, .84), (143, 0, 1.59, .89), (143, 2, .96, .83),
+    (143, 3, .97, .88), (144, 0, 1.92, .87), (144, 2, 1.96, .91),
+    (145, 0, 1.9, .88), (145, 2, 2, .9), (146, 0, 1.98, .82), (146, 2, 1.86, .79),
+    (147, 0, 1.97, .82), (147, 2, 1.84, .86),
+    (178, 1.5, 1.51, .85), (179, 0, .93, .79), (179, 1, .95, .87),
+    (179, 2, .75, .82), (179, 2.75, 1.21, .98),
+    (183, 1, .97, .92), (183, 2, 1.94, .96), (185, 0, 1.93, .9),
+    (195, 3, .94, .86), (196, 0, 1.88, .91), (196, 2, 1.94, .85),
+    (197, 1, .95, .82), (198, 0, .76, .97), (198, 1, 2.94, .92),
     (199, 0, 3.78, 1), (200, 0, 3.75, .98), (201, 0, 3.83, 1),
     (202, 0, .94, 1), (202, 2, .86, .91), (202, 3, .85, .95),
     (203, 0, .96, 1), (203, 2, 1.8, 1), (204, 0, 4, 1),
@@ -283,7 +356,7 @@ FOOT = [
 def pedal_arcs(reading):
     pedal = [(int(r["bar"]), int(r["tick"]) / PPQ, int(r["length"]) / PPQ, 1.)
              for r in table("pedal")]
-    for first, last, depth in ((31, 34, .81), (57, 60, .83), (119, 120, .8),
+    for first, last, depth in ((31, 33, .81), (57, 60, .83), (119, 121, .8),
                                (167, 170, .84), (184, 184, .89)):
         pedal.extend((bar, q, 1.73, depth) for bar in range(first, last + 1) for q in (0, 2))
     intervals = []
@@ -298,7 +371,13 @@ def pedal_arcs(reading):
     for i in range(len(intervals)-1):
         start,end,depth = intervals[i]
         following = intervals[i+1][0]
-        if 0 < following-end <= .25 or (start < reading.starts[5] and following-end <= .51):
+        # At the two octave calls the printed stars leave a half beat
+        # empty. Let the broken bass carry across the high answers,
+        # then clear on each new bass instead of damping in the rests.
+        carry = (start < reading.starts[5]
+                 or reading.starts[61] <= start < reading.starts[65]
+                 or reading.starts[171] <= start < reading.starts[175])
+        if 0 < following-end <= (.51 if carry else .25):
             intervals[i] = start,following,depth
     for i, (start, end, depth) in enumerate(intervals):
         # Change while the new harmony is held with the fingers. The

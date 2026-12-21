@@ -41,10 +41,19 @@ MICS = {
 }
 HINGE = np.array([-.071,0.,.142])
 OPENING = np.deg2rad(34.)
-# Lid plan form, right edge relative to the hinge vs y, including the lip.
-PROFILE = np.array([[-.255,1.54],[.205,1.54],[.32,1.50],[.46,1.34],[.58,1.16],
-                    [.74,1.055],[.92,1.011],[1.25,.961],[1.61,.915],[1.84,.877],
-                    [1.97,.835],[2.07,.742],[2.128,.53],[2.146,.30],[2.14,.13]])
+# Right edge of the raised main lid, in the hinge plane. Sample the
+# outline in steinwayCabinet.ts (casePath with its 9 mm lip), with
+# longitudinal station = distance from key front minus 580 mm. The
+# folded fly lid lies on top, so it does not extend the reflector.
+# As in Screen, the bass edge is approximated by the hinge line.
+PROFILE = np.array([
+    [.0100,1.5320],[.0198,1.5343],[.0840,1.5341],[.1763,1.5296],[.2176,1.5196],
+    [.2528,1.5027],[.2769,1.4843],[.3030,1.4558],[.4155,1.2948],[.4569,1.2456],
+    [.5008,1.2024],[.5559,1.1582],[.6162,1.1192],[.6819,1.0855],[.7451,1.0603],
+    [.8475,1.0308],[.9703,1.0088],[1.7672,.9118],[1.8841,.8851],[1.9281,.8696],
+    [1.9669,.8507],[2.0165,.8178],[2.0510,.7835],[2.0776,.7421],[2.1048,.6788],
+    [2.1203,.6205],[2.1320,.5448],[2.1372,.4673],[2.1404,.3354]
+])
 WAVE = 1024
 CENTRE = np.array([.675, 1., 0.])
 

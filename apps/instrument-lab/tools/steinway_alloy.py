@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a playable 14K substitution *before* solving.
+"""Build concert and gold board meshes and string scales before solving.
 
 Dimensions, coordinates, bearing regions and winding pattern come from the
 same description as the wooden grand. A hollow shank and a rebalanced head
@@ -11,6 +11,8 @@ import csv
 import json
 from math import pi, hypot, isfinite
 from pathlib import Path
+
+import numpy as np
 
 from cello_alloy import yellow_gold
 from steinway_fingering import SCALE
@@ -28,6 +30,17 @@ def duplex_length(key, length):
     return length/next(partial for partial in (2,3,4,6,8) if length/partial<=.1)
 
 
+def unison_spacing():
+    """Estimated cents between adjacent wires, shared by all three editions.
+
+    An identical split on every course gave the partials of a chord
+    coincident beats. Model a close tuning with independent small errors.
+    Keep the draw tied to the key even when a course has only one wire.
+    """
+    rng = np.random.Generator(np.random.PCG64(274))
+    return {key: rng.uniform(0.,.35) for key in range(21,109)}
+
+
 def concert_scale(destination):
     """Pin C4–B4 to equal temperament and tune outward in 4:2 octaves.
 
@@ -37,6 +50,7 @@ def concert_scale(destination):
     These targets are for isolated wires, before loading at the bridge.
     """
     concert_a = 441.
+    spacing = unison_spacing()
     with SCALE.open() as file:
         rows = list(csv.DictReader(line for line in file if not line.startswith("#")))
     constants, tension = {}, {}
@@ -62,8 +76,97 @@ def concert_scale(destination):
         for row in rows:
             key = int(row["midi"])
             row["tension_n"] = tension[key]
+            row["detune_cents"] = spacing[key]
             row["duplex_length_m"] = duplex_length(key,float(row["length_m"]))
             writer.writerow(row)
+
+
+def board_mesh(geometry):
+    """Read the same numbered nodes, elements and bearings for both solves and the view."""
+    nodes, cells, beams, names, seat = [],[],[],{},{}
+    with geometry.open() as f:
+        for row in csv.reader(f):
+            if not row:
+                continue
+            match row[0]:
+                case "node":
+                    if int(row[1])!=len(nodes):
+                        raise ValueError("unordered nodes")
+                    nodes.append(list(map(float,row[2:])))
+                case "triangle":
+                    if int(row[1])!=len(cells):
+                        raise ValueError("unordered triangles")
+                    cells.append(list(map(int,row[2:5])))
+                case "stiffener":
+                    # ribbed_panel writes A, I = A h²/12, Saint-Venant J,
+                    # and the signed offset. J is not the other bending I.
+                    area, inertia = map(float,row[3:5])
+                    height = np.sqrt(12*inertia/area)
+                    beams.append([int(row[8]),int(row[9]),area/height,
+                                  height,float(row[6])])
+                case "stiffener-group":
+                    for j in row[2:]:
+                        names[int(j)] = {"ribs":0,"bridges":1,"cutoff-bar":2}[row[1]]
+                case "bridge":
+                    key = int(row[1])
+                    if key in seat:
+                        raise ValueError(f"duplicate seat {key}")
+                    seat[key] = (int(row[2]),list(map(float,row[3:6])))
+    if set(seat)!=set(range(21,109)):
+        raise ValueError("expected 88 bearing positions")
+    return np.array(nodes),np.array(cells),beams,names,seat
+
+
+def seat_courses(mesh, destination):
+    """Give every treble unison its own bearing on the long bridge.
+
+    The reconstruction projects six upper courses to its last node.
+    Walk back along the cap from its tip. Preserve each original location
+    as soon as the unison and the two rows of pins fit. The same edge
+    interpolation sets the load into the board and the sensed motion.
+    """
+    nodes,cells,beams,names,seat = board_mesh(mesh)
+    rails = []
+    for i,(a,b,*_) in enumerate(beams):
+        if names[i]!=1:
+            continue
+        if not rails or rails[-1][-1]!=a:
+            rails.append([a])
+        rails[-1].append(b)
+    path = max(rails,key=lambda rail: nodes[rail,0].max())
+    if nodes[path[0],0]>nodes[path[-1],0]:
+        path.reverse()
+    rail = nodes[path]
+    stations = np.r_[0.,np.linalg.norm(np.diff(rail,axis=0),axis=1).cumsum()]
+    length = np.diff(stations)
+    tangent = np.diff(rail,axis=0)/length[:,None]
+    margin, spacing = .010,.013
+    limit = stations[-1]-margin
+    changes = {}
+    for key in range(108,40,-1):
+        cell,w = seat[key]
+        point = w@nodes[cells[cell]]
+        t = np.clip(((point-rail[:-1])*tangent).sum(axis=1),0.,length)
+        j = np.linalg.norm(rail[:-1]+t[:,None]*tangent-point,axis=1).argmin()
+        u = stations[j]+t[j]
+        if limit < 0:
+            raise ValueError("short treble bridge")
+        if u>limit+1.e-10:
+            k = np.searchsorted(stations,limit,side="right")-1
+            a,b = path[k:k+2]
+            cell = np.flatnonzero(np.any(cells==a,axis=1)&np.any(cells==b,axis=1))[0]
+            f = (limit-stations[k])/length[k]
+            w = np.where(cells[cell]==a,1-f,np.where(cells[cell]==b,f,0.))
+            changes[key] = f"bridge,{key},{cell},"+",".join(format(x,".17e") for x in w)
+        limit = min(u,limit)-spacing
+    with destination.open("x") as out:
+        for line in mesh.read_text().splitlines():
+            if line.startswith("bridge,"):
+                line = changes.get(int(line.split(",")[1]),line)
+            if changes and line.startswith("source,"):
+                line += (f"; treble seats constrained on bridge to {1000*spacing:g} mm minimum"
+                         f" spacing and {1000*margin:g} mm end margin (estimated)")
+            print(line,file=out)
 
 
 def board(source, out, metal):
@@ -145,11 +248,13 @@ def section(metal, radius, wrap, length, f):
 def build(mesh,out):
     out.mkdir(parents=True,exist_ok=False)
     gold = yellow_gold()
-    geometry = board(mesh,out/"gold.fsb",gold)
+    seat_courses(mesh,out/"concert.fsb")
+    geometry = board(out/"concert.fsb",out/"gold.fsb",gold)
     beam,trim = tube(gold)
     with (out/"beam.txt").open("x") as f:
         f.write(" ".join(map(str,beam))+"\n")
     sections = wire_geometry()
+    spacing = unison_spacing()
     over = []
     extremes = []
     stress = []
@@ -162,8 +267,9 @@ def build(mesh,out):
             f = 440*2**((key-69)/12)
             length = float(row["length_m"])
             r,d = sections[key]
+            row["detune_cents"] = spacing[key]
             # The sharpest member has the greatest tension.
-            cents = (int(row["unison"])-1)*.5*float(row["detune_cents"])
+            cents = (int(row["unison"])-1)*.5*spacing[key]
             high = f*2**(cents/1200)
             hot = section(gold,r,d,length,high)[3]
             if hot>=gold.proof:

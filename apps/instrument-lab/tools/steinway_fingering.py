@@ -48,7 +48,10 @@ FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4,
           "3361": 3, "3362": 5, "3364": 2, "3365": 4,
           "3422": 1, "3427": 5, "3471": 5, "3472": 2, "3473": 4, "3895": 2,
           "4108": 1, "4109": 5, "4110": 2, "4111": 4, "4112": 1, "4113": 5,
-          "4118": 2, "4471": 5, "4473": 2, "4474": 5}
+          "4118": 2, "4471": 5, "4473": 2, "4474": 5,
+          # Repeat F4 with the index while the thumb goes up from B
+          # to C sharp. Substituting under a held 3 tangles the fingers.
+          "4612": 2, "4619": 2}
 # Keep the lower mordent in the thumb and middle finger. A continuous
 # 3-2 here puts the second joint against the neighbouring raised key.
 for turn in range(1,12):

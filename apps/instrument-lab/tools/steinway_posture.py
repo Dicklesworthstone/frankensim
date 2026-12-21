@@ -75,6 +75,11 @@ def contact_local(palms, d, x, y, z):
             (x-a)*s + (z-b)*c - ROOT[d, 2])
 
 
+def lever_depth(z, height, sin_q):
+    """Fore-aft position of the key surface about its 246 mm balance pin."""
+    return 246. + (z-246.)*np.sqrt(1.-sin_q**2) - height*sin_q
+
+
 def coords(seq):
     return np.array([a["x"] for a in seq]), np.array([a["z"] for a in seq])
 
@@ -108,9 +113,12 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         rear |= (abs(launch-launch[i])<.046)&(side==side[i])&~black&(d>0)&(d<4)
     z[rear] = 68.
     top = black*12 + PULP[d]
-    times, ids, phase = [], [], []
+    times, ids, tilt, compression = [], [], [], []
     for i in range(n):
-        h = np.linspace(launch[i], end[i], max(2, 1+int(np.ceil((end[i]-launch[i])/.030))))
+        # A wrist reversal can peak between the two ends of one knot
+        # span. Resolve the interior of that turn during a held chord.
+        step = KNOT/4 if measured is not None else .030
+        h = np.linspace(launch[i], end[i], max(2, 1+int(np.ceil((end[i]-launch[i])/step))))
         instants = np.r_[begin[i], (begin[i]+launch[i])*.5, h]
         if measured is not None:
             # Include peak compression near the landing in addition to
@@ -122,12 +130,19 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
             instants = np.r_[instants,t[u[:,0].argmax()],max(launch[i],end[i]-.009),
                              max(launch[i],end[i]-.004)]
             travel = np.interp(instants,t,u[:,0])*1000
-            phase.extend(travel / (10*(246-z[i])/226+2.4))
+            dip = np.interp(instants,t,u[:,2])*1000
+            # Keep the measured pad deflection when a landing shifts
+            # along the key and changes the player's lever arm.
+            tilt.extend(dip/226.)
+            compression.extend(travel-measured.notes["arm"][i]*dip)
         else:
-            phase.extend((0., .45, *([1.]*len(h))))
+            phase = np.r_[0., .45, np.ones(len(h))]
+            tilt.extend(phase*(10./226.))
+            compression.extend(phase*2.4)
         times.extend(instants)
         ids.extend([i]*len(instants))
-    times, ids, phase = map(np.asarray, (times, ids, phase))
+    times, ids, sin_q, pad = map(np.asarray, (times, ids, tilt, compression))
+    cos_q = np.sqrt(1.-sin_q**2)
     digit = d[ids]
     # The nearest keys on either side of the playing key, in the
     # reflected palm frame. Even at the front edge of a white key the
@@ -213,8 +228,14 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         note = choice["id"]
         if note in ("619","4110"):
             upper[4*k+n+i] = 28.
-        if note in ("1180","2977","4619"):
+        if note in ("303","1180","2977","4619"):
             upper[4*k+n+i] = 36.
+        # Give the two bent knuckles room in the F / F sharp trill.
+        # Land on opposite sides of the key centres.
+        if note.startswith("1258.") and choice["key"] == 66:
+            lower[4*k+i] = key[i] + 2.5
+        if note.startswith("1258.") and choice["key"] == 65:
+            upper[4*k+i] = key[i] - 2.5
     shortest = np.hypot(*arc(digit,BEND[digit]))
     longest = LENGTH[digit].sum(axis=1)
     for iteration in range(rounds):
@@ -222,9 +243,8 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         tx, tz = u[4*k:].reshape(2,n)[:,ids]
         wrist = palm@ctrl
         c, s = np.cos(wrist[:,3]/ANGLE), np.sin(wrist[:,3]/ANGLE)
-        downstroke = (10*(246-tz)/226 + 2.4)*phase
-        sin_q = phase*(10/226)
-        contact_z = tz + (246-tz)*(1-np.sqrt(1-sin_q**2)) - 12*black[ids]*sin_q
+        downstroke = (246-tz)*sin_q + pad
+        contact_z = lever_depth(tz,12*black[ids],sin_q)
         dx, dy, dz = contact_local(wrist, digit, tx, top[ids]-downstroke, contact_z)
         X, Z = dx + ROOT[digit,0], dz + ROOT[digit,2]
         length = np.sqrt(dx*dx + dy*dy + dz*dz)
@@ -252,7 +272,7 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
             a = (gx*c+gz*s)
             b = (gz*c-gx*s)
             jac = [-a,np.broadcast_to(gy,dx.shape),-b,(gz*X-gx*Z+twist)/ANGLE,
-                   a+lateral,b-gy*phase*(10/226)+depth]
+                   a+lateral,b*cos_q-gy*sin_q+depth]
             J.append(sp.hstack([rowmap(m[mask], col[mask]) for col,m in
                                 zip(jac,[palm]*4+[pick]*2)],format="csr")*scale)
             values.append(error[mask]*scale)
@@ -300,7 +320,7 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
                 collision = np.where(valid,np.minimum(dist-radius-.9,0.),0.)
                 local(collision,(radial*da*dx+tang*dz/reach)/reach,
                       radial*db,(radial*da*dz-tang*dx/reach)/reach,
-                      min(weight*.4,1.65),twist=tang,lateral=nx,depth=nz+ny*phase*(10/226))
+                      min(weight*.4,1.65),twist=tang,lateral=nx,depth=nz*cos_q+ny*sin_q)
             # The first metacarpal emerges on the radial side of the
             # palm. Let the thumb go under for a turn, not through MCP II.
             sidewall = np.deg2rad(-22.)
@@ -350,12 +370,18 @@ def rehearse(plan, dest, stop, measured=None):
     black = np.array([f["key"]%12 in BLACK for f in choices])
     top = black*12+PULP[d]
     max_error = np.zeros(len(d))
-    for t, y in ((begin,top), (launch,top-10*(246-z)/226-2.4),(end,top-10*(246-z)/226-2.4)):
+    for t in (begin,launch,end):
         if measured is not None:
-            y = top - 1000*np.array([np.interp(t[i],measured.times(i),measured[i][:,0])
-                                      for i in range(len(choices))])
+            travel,dip = 1000*np.array([
+                [np.interp(t[i],measured.times(i),measured[i][:,j]) for j in (0,2)]
+                for i in range(len(choices))]).T
+            sin_q = dip/226.
+            y = top-travel+measured.notes["arm"]*dip-(246-z)*sin_q
+        else:
+            sin_q = 0. if t is begin else 10./226.
+            y = top if t is begin else top-(246-z)*sin_q-2.4
         palms = palms_at(knots,ctrl,t,side)
-        dx,dy,dz = contact_local(palms,d,x*side,y,z)
+        dx,dy,dz = contact_local(palms,d,x*side,y,lever_depth(z,12*black,sin_q))
         length = np.sqrt(dx*dx+dy*dy+dz*dz)
         angles = solve_angles(d,dx,dy,dz)
         err = abs(length-np.hypot(*arc(d,angles[:,2])))

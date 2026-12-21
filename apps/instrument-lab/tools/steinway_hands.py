@@ -18,7 +18,7 @@ from scipy.sparse.linalg import spsolve
 
 from steinway_fingering import BLACK, SIGN, key_x
 from steinway_posture import (ANGLE, BEND, COUPLE, HIGH, LENGTH, LOW, PULP, ROOT,
-                              arc, contact_local, opposition, palms_at, solve_angles)
+                              arc, contact_local, lever_depth, opposition, palms_at, solve_angles)
 from steinway_trace import Action, HZ, LIMB
 
 # Web of the thumb, proximal, middle and distal soft envelopes (mm).
@@ -153,8 +153,7 @@ class Player:
         x = np.array([self.choice[i]["x"] for i in group])
         z = np.array([self.choice[i]["z"] for i in group])
         # The contact point travels in an arc about the balance pin.
-        sin_q = u[:,2]/.226
-        z += (246-z)*(1-np.sqrt(1-sin_q**2)) - top*sin_q
+        z = lever_depth(z,top,u[:,2]/.226)
         y = top+PULP[d]-1000*u[:,0]
         p = self.palms_at(at, side)
         v = np.full(len(p), d, dtype=int)
@@ -221,7 +220,8 @@ class Player:
         # moved away. Keep the pad height while shortening its reach.
         shortest = np.hypot(*arc(d,BEND[d]-.012))
         longest = np.sum(LENGTH[d])-.45
-        reach = np.sqrt(np.clip(dx*dx+dy*dy+dz*dz,shortest**2,longest**2)-dy*dy)
+        dy = np.clip(dy,-longest,longest)
+        reach = np.sqrt(np.maximum(0.,np.clip(dx*dx+dy*dy+dz*dz,shortest**2,longest**2)-dy*dy))
         scale = reach / np.maximum(.0001,np.hypot(dx,dz))
         angles = solve_angles(digits,dx*scale,dy,dz*scale)[:,:3]
         angles[:,0] = np.clip(angles[:,0],LOW[d],HIGH[d])
@@ -426,6 +426,26 @@ class Player:
                         at = np.flatnonzero(air & (gap>0.) & (left<right))
                         if len(at):
                             push(at,k,j-1,np.ones(len(at)),np.tile([sign,0.,0.],(len(at),1)),gap[at])
+            # For the four fingers, choose a side of each neighbour in
+            # the palm frame before resolving the curved surfaces. Two
+            # fingertips can be well apart yet have traded places in
+            # flight. Distance alone then pushes them farther across.
+            # Exclude the opposed thumb, which really does pass under.
+            for k in (1,2,3,6,7,8):
+                turn = self.palm[:,k//5,3]/ANGLE
+                side = (1 if k>=5 else -1)*np.cos(turn)
+                across = np.column_stack((side,np.zeros_like(turn),-np.sin(turn)))
+                delta = self.joint[:,k+1]-self.joint[:,k]
+                distance = np.einsum("ijk,ik->ij",delta,across)
+                for j,width in ((1,13.),(2,9.),(3,6.)):
+                    at = np.flatnonzero(distance[:,j]<width)
+                    if not len(at):
+                        continue
+                    gap = width-distance[at,j]
+                    freedom = np.maximum(.025,self.free[at,k]+self.free[at,k+1])
+                    for digit,sign in ((k,-1.),(k+1,1.)):
+                        push(at,digit,j-1,np.ones(len(at)),sign*across[at],
+                             gap*self.free[at,digit]/freedom)
             for f,k,h,i,j,s,t,n,gap in self.between():
                 movable1 = self.free[f,k]
                 movable2 = self.free[f,h]
@@ -485,17 +505,18 @@ class Player:
             for k in range(10):
                 self.position(k)
 
-    def refine(self, rounds):
+    def refine(self, rounds, *, polish=False):
         """Rehearse tight transfers jointly instead of choosing a side
         independently at each time. The unknowns are free joints only.
         Keep all sounding fingers and the wrist at their measured poses.
         """
         dt = self.rate/120.
         speed = 2.15  # m/s, preference on the way between keys
+        clearance_weight = dt if polish else 1.
         bad = np.zeros_like(self.source,dtype=bool)
         for f,k,h,*_,gap in self.between():
             for a in (k,h):
-                bad[f[gap>1.7],a] = True
+                bad[f[gap>(.72 if polish else 1.7)],a] = True
         for k in range(10):
             bad[:,k] |= np.maximum(self.clearance(k,2),self.clearance(k,3))>.95
         bad &= self.source<0
@@ -522,7 +543,9 @@ class Player:
         # the acceleration penalty. These costs apply to free motion.
         line = np.flatnonzero(np.diff(rows)==1)
         smooth = []
-        for order,weight in ((1,1.5*dt),(2,6.*dt**2)):
+        # Resolve which side to pass on with a smooth path first. Then
+        # give the contact constraints more weight on that same path.
+        for order,weight in ((1,1.5*dt),(2,6.*dt**2/clearance_weight)):
             k = np.arange(10)
             ix = np.flatnonzero(rows[order:]-rows[:-order]==order)
             stencil = np.diff(np.eye(order+1),n=order,axis=0)[0]
@@ -535,6 +558,8 @@ class Player:
             smooth.append((m,m[:,columns.ravel()>=0]))
         lo = np.tile(np.stack([LOW,UP,np.zeros(5)],axis=1),(2,1))
         hi = np.tile(np.stack([HIGH,DOWN,BEND],axis=1),(2,1))
+        lower = np.broadcast_to(lo,p.angle.shape)[movable].ravel()
+        upper = np.broadcast_to(hi,p.angle.shape)[movable].ravel()
         for iteration in range(rounds):
             # Stencil columns of the station Jacobians in mm/radian.
             jac = np.empty((*p.joint.shape,3))
@@ -564,7 +589,7 @@ class Player:
                 for j in (2,3):
                     gap,axis = p.obstacle(k,j)
                     f = np.flatnonzero(movable[:,k] & (gap>-2.2))
-                    constraint(gap[f]+.15,3.0,plane(f,k,j,axis[f]))
+                    constraint(gap[f]+.15,3.*clearance_weight,plane(f,k,j,axis[f]))
                 for j,mass in ((2,.55),(3,1.)):
                     delta = p.joint[line+1,k,j]-p.joint[line,k,j]
                     size = np.linalg.norm(delta,axis=1)
@@ -573,7 +598,7 @@ class Player:
                     constraint(size[f]-speed*1000/p.rate,1.24*dt*mass,
                                plane(line[f],k,j,d),plane(line[f]+1,k,j,-d))
             for f,k,h,i,j,s,t,norm,gap in p.between(2.):
-                constraint(gap,1.9,touch(f,k,i,s,norm),touch(f,h,j,t,-norm))
+                constraint(gap,1.9*clearance_weight,touch(f,k,i,s,norm),touch(f,h,j,t,-norm))
             reg = 2.8
             mats = [angular*reg]
             goals = [(first[movable]-p.angle[movable]).ravel()*reg]
@@ -590,7 +615,17 @@ class Player:
                 goals.extend(values)
             A = sparse.vstack(mats,format="csr")
             b = np.concatenate(goals)
-            step = spsolve((A.T@A+angular*1400.).tocsc(),A.T@b)
+            H = (A.T@A+angular*1400.).tocsc()
+            drive = A.T@b
+            step = spsolve(H,drive)
+            if polish:
+                # A saturated joint cannot keep taking a share of the
+                # correction. Redirect it to the other free joints.
+                angles = p.angle[movable].ravel()
+                stuck = ((angles<=lower) & (step<0) | (angles>=upper) & (step>0))
+                if stuck.any():
+                    step[stuck] = 0.
+                    step[~stuck] = spsolve(H[~stuck][:,~stuck],drive[~stuck])
             p.angle[movable] += .51*np.clip(step.reshape(-1,3),-.058,.058)
             p.angle[movable] = np.clip(p.angle,lo,hi)[movable]
             for k in range(10):
@@ -600,6 +635,28 @@ class Player:
         worst = sorted(((float(max(g)),k,h,p.t[f[np.argmax(g)]])
                         for f,k,h,*_,g in p.between()),reverse=True)
         print("refined",n,"angles, deepest overlap",worst[:3])
+
+    def follow(self, coarse, rounds):
+        """Check the free paths *between* display frames. Start at the
+        interpolated rehearsal, then refine the tight transfers on this
+        finer clock. Respect every loaded pose, including short contacts
+        missed altogether by a coarser sampling.
+        """
+        t = self.t*coarse.rate
+        i = np.minimum(t.astype(int),len(coarse.t)-1)
+        j = np.minimum(i+1,len(coarse.t)-1)
+        for k in range(10):
+            free = np.flatnonzero(self.source[:,k]<0)
+            a,b = i[free],j[free]
+            self.angle[free,k] = (coarse.angle[a,k]
+                +(t[free]-a)[:,None]*(coarse.angle[b,k]-coarse.angle[a,k]))
+            self.position(k)
+        if not rounds:
+            return
+        self.keybed()
+        self.refine(rounds)
+        self.refine(rounds,polish=True)
+        self.route()
 
     def route(self):
         """Try the other side when a local solve has trapped two fingers.
@@ -665,6 +722,8 @@ class Player:
 
     def save(self, path):
         # Preserve angles, not a disconnected set of animated positions.
+        if not np.isfinite(self.angle).all() or not np.isfinite(self.palm).all():
+            raise ValueError("nonfinite hand trajectory")
         with path.open("xb") as f:
             np.savez(f, rate=self.rate, palm=self.palm.astype("<f4"),
                      angle=self.angle.astype("<f4"), source=self.source, work=self.work)
@@ -675,15 +734,19 @@ if __name__ == "__main__":
     cli.add_argument("plan",type=Path)
     cli.add_argument("action",type=Path)
     cli.add_argument("out",type=Path)
-    cli.add_argument("--rate",type=int,default=240)
+    cli.add_argument("--rate",type=int,default=480)
     cli.add_argument("--seconds",type=float,default=579.45)
     cli.add_argument("--passes",type=int,default=28)
     cli.add_argument("--refine",type=int,default=40)
     args = cli.parse_args()
-    player = Player(args.plan, Action(args.action), args.seconds, args.rate)
+    player = Player(args.plan, Action(args.action), args.seconds, min(args.rate,120))
     player.avoid(args.passes)
     if args.refine:
         player.refine(args.refine)
         player.route()
+    if args.rate > player.rate:
+        dense = Player(args.plan, player.action, args.seconds, args.rate)
+        dense.follow(player,args.refine)
+        player = dense
     player.report()
     player.save(args.out)

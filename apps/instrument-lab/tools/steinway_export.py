@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from steinway_alloy import board_mesh, wire_geometry
 from steinway_fingering import BLACK, key_x
 from steinway_posture import ROOT, LENGTH, COUPLE, PULP, ANGLE
 from steinway_hands import RADIUS
@@ -57,32 +58,7 @@ class Packet:
 
 def mesh(meta, take, geometry, scale):
     """Recover the exact P1 nodal shapes from the acoustic quadrature."""
-    nodes, cells, beams, names, seat = [],[],[],{},{}
-    with geometry.open() as f:
-        for row in csv.reader(f):
-            if not row:
-                continue
-            match row[0]:
-                case "node":
-                    if int(row[1])!=len(nodes):
-                        raise ValueError("unordered nodes")
-                    nodes.append(list(map(float,row[2:])))
-                case "triangle":
-                    if int(row[1])!=len(cells):
-                        raise ValueError("unordered triangles")
-                    cells.append(list(map(int,row[2:5])))
-                case "stiffener":
-                    # Area and the two second moments recover the section.
-                    area, ix, iy, h = map(float,row[3:7])
-                    beams.append([int(row[8]),int(row[9]),np.sqrt(12*iy/area),
-                                  np.sqrt(12*ix/area),h])
-                case "stiffener-group":
-                    for j in row[2:]:
-                        names[int(j)] = {"ribs":0,"bridges":1,"cutoff-bar":2}[row[1]]
-                case "bridge":
-                    seat[int(row[1])] = (int(row[2]),list(map(float,row[3:6])))
-    points = np.array(nodes)
-    elem = np.array(cells)
+    points,elem,beams,names,seat = board_mesh(geometry)
     tri = points[elem]
     samples = take.surface.reshape(len(tri),-1,4+take.r)
     # Same quadrature pattern in each element. Pick the largest triangle
@@ -121,13 +97,17 @@ def mesh(meta, take, geometry, scale):
     if len(strings)!=88:
         raise ValueError("incomplete course table")
     meta.add("courses",strings)
+    # Both builds keep the drawn core radius and wrap wire diameter.
+    # Linear density includes the helical path and changes with the metal.
+    section = wire_geometry()
+    meta.add("sections",[section[k] for k in range(21,109)])
     print("FE nodes",len(points),"elements",len(tri),"P1 max residual",resid)
 
 
 def score(meta, plan, action, count):
     choices = json.loads((plan/"fingers.json").read_text())
     with (PHRASE/"op58-score.tsv").open() as f:
-        bars = {r["id"]:int(r["bar"])+1 for r in csv.DictReader(f,delimiter="\t")}
+        bars = {r["id"]:int(r["bar"]) for r in csv.DictReader(f,delimiter="\t")}
     ticks, notes, ids, hits = [],[],[],{}
     for i,(a,v) in enumerate(zip(action.notes,choices,strict=True)):
         if a["key"]!=v["key"] or a["digit"]!=v["digit"]:
@@ -150,7 +130,8 @@ def score(meta, plan, action, count):
 
 
 def movement(page, action, data, ids, ticks, start, stop, dry):
-    first, end = page.meta["first"],page.meta["end"]
+    stride = int(data["rate"])//FPS
+    first, end = page.meta["first"]*stride,page.meta["end"]*stride
     page.add("wrist",data["palm"][first:end],scale=[800.,128.,96.,64.])
     page.add("joint",data["angle"][first:end],scale=np.pi)
     # At the instant of contact use the 2 kHz trajectory. Samples at
@@ -189,6 +170,10 @@ def strike(page, take, ids, hits, start, stop):
         contact = np.flatnonzero(np.max(blow["force"],axis=1)>0)
         limit = min(len(blow),int(contact[-1])+24) if len(contact) else len(blow)
         sample = np.r_[np.arange(limit),np.arange(limit,len(blow),12)]
+        # The last probe is the caught hammer. Preserve it even when
+        # the final free-flight interval is shorter than twelve samples.
+        if sample[-1]!=len(blow)-1:
+            sample = np.append(sample,len(blow)-1)
         y = blow[sample]
         peak = int(np.argmax(np.sum(y["force"],axis=1)))
         ix.append([i,cursor,len(y),limit,len(blow),peak])
@@ -263,8 +248,12 @@ def export(args):
     action = Action(args.action)
     count = len(take.mic)
     data = dict(np.load(args.hands))
-    if data["rate"]!=FPS or len(data["palm"])<take.frames:
-        raise ValueError("need a 120 Hz pose set")
+    rate = int(data["rate"])
+    if rate<FPS or rate%FPS or HZ%rate or data["rate"]!=rate:
+        raise ValueError("hand rate must divide the audio clock and align with the field frames")
+    rows = take.frames*(rate//FPS)
+    if min(len(data["palm"]),len(data["angle"]))<rows:
+        raise ValueError("incomplete hand trajectory")
     out = args.out
     out.mkdir(parents=True,exist_ok=False)
     if str(args.pressure)=="-":
@@ -293,7 +282,7 @@ def export(args):
             peak = max(peak,float(abs(block).max()))
     if not peak<args.pa:
         raise ValueError(f"peak {peak} Pa exceeds full scale")
-    meta = Packet(samples=count,hz=HZ,frames=take.frames,step=STEP,limbStep=LIMB,
+    meta = Packet(samples=count,hz=HZ,frames=take.frames,step=STEP,limbStep=LIMB,handStep=HZ//rate,
                   page=PAGE,pa=args.pa,peak=peak,stations=take.stations,rank=take.r,
                   padScale=PAD.tolist(),root=ROOT.tolist(),length=LENGTH.tolist(),
                   bend=COUPLE.tolist(),pulp=PULP.tolist(),radii=RADIUS.tolist(),
