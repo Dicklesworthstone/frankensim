@@ -17,6 +17,16 @@
 
 ## New sections (newest first)
 
+## Modal strain energy and structural loss
+
+`visco::ModalLossFactor` weights a measured loss tangent by the fraction
+of elastic energy in the dissipative region. At angular frequency ω the
+equivalent viscous rate is ηω. `RayleighDamping::modal_zeta_hz` combines
+this share with independent mass and stiffness damping at a frequency in
+Hz. The G1 coated mount checks the cycle work against the layer stiffness.
+The caller supplies a consistent mode, frequency and energy partition.
+The light-damping approximation gives no broadband constitutive law.
+
 ## Free membrane resultants of a flat laminate
 
 `laminate::free_membrane::FreeMembrane` reduces a perfectly bonded,

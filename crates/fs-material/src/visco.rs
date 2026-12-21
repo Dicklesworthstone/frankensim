@@ -159,6 +159,41 @@ pub fn loss_factor_to_zeta(eta: f64) -> f64 {
     0.5 * eta
 }
 
+/// Contribution of a lossy region to a lightly damped mode. The loss
+/// tangent and the fraction of stored strain energy refer to the same
+/// frequency and deformation. Prestress or other lossless stiffness can
+/// store the remaining energy without contributing to dissipation.
+#[derive(Debug, Clone, Copy)]
+pub struct ModalLossFactor(f64);
+
+impl ModalLossFactor {
+    /// `share = U_region / U_total`. Use one for a whole-mode measurement.
+    ///
+    /// # Errors
+    /// Refuses negative, nonfinite or unrepresentable losses and shares
+    /// outside [0, 1]. The caller establishes the energy partition.
+    pub fn from_energy_share(tan_delta: f64, share: f64) -> Result<Self, ViscoError> {
+        let eta = tan_delta * share;
+        if !tan_delta.is_finite()
+            || tan_delta < 0.
+            || !(0.0..=1.0).contains(&share)
+            || (tan_delta > 0. && share > 0. && eta == 0.)
+        {
+            return Err(ViscoError::Parameters {
+                what: "invalid loss tangent or modal strain energy share",
+            });
+        }
+        Ok(Self(eta))
+    }
+
+    /// Equivalent coefficient of velocity [1/s] at a positive modal
+    /// frequency [rad/s]. The amplitude decay rate is half this value.
+    #[must_use]
+    pub fn damping_per_s(self, omega_rad_s: f64) -> f64 {
+        self.0 * omega_rad_s
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tier 0: Rayleigh
 // ---------------------------------------------------------------------------
@@ -193,6 +228,17 @@ impl RayleighDamping {
     #[must_use]
     pub fn zeta_at(&self, omega: f64) -> f64 {
         0.5 * (self.alpha / omega + self.beta * omega)
+    }
+
+    /// Damping ratio at positive cyclic frequency [Hz] including an
+    /// independent structural loss. Use only when the Rayleigh coefficients
+    /// exclude that loss. Evaluate the decay polynomial in Hz directly so
+    /// fitted coefficients retain their original arithmetic order.
+    #[must_use]
+    pub fn modal_zeta_hz(&self, f_hz: f64, loss: ModalLossFactor) -> f64 {
+        use core::f64::consts::{PI, TAU};
+        let decay = self.alpha / 2. + PI * loss.0 * f_hz + 2. * PI * PI * self.beta * f_hz * f_hz;
+        decay / (TAU * f_hz)
     }
 
     /// Coefficients matching prescribed ratios at two frequencies (the
@@ -2325,6 +2371,28 @@ mod tests {
                 gepp[p]
             );
         }
+    }
+
+    #[test]
+    fn g1_coated_machine_mount_matches_work_per_cycle() {
+        // A 2 kg machine on 80 kN/m of parallel springs. The lossy
+        // coating supplies 20 kN/m. Its hysteresis loop encloses
+        // π K_coating tan(δ) A² per cycle at peak displacement A.
+        use core::f64::consts::{PI, TAU};
+        let (mass, k, coating, a) = (2.0_f64, 80_000.0_f64, 20_000., 0.001);
+        let w = (k / mass).sqrt();
+        let film = ModalLossFactor::from_energy_share(0.04, coating / k).unwrap();
+        let rate = film.damping_per_s(w);
+        let cycle_j = PI * mass * rate * w * a * a;
+        assert!((cycle_j - PI * coating * 0.04 * a * a).abs() < 1e-17);
+        // The support contributes 3 N s/m, the coating another 4 N s/m.
+        let support = RayleighDamping::new(0.5, 2.5e-5).unwrap();
+        let zeta = support.modal_zeta_hz(w / TAU, film);
+        assert!((2. * mass * w * zeta - 7.).abs() < 1e-14);
+        let bare = ModalLossFactor::from_energy_share(0.04, 0.).unwrap();
+        assert!((support.modal_zeta_hz(w / TAU, bare) - support.zeta_at(w)).abs() < 1e-16);
+        assert!(ModalLossFactor::from_energy_share(-0.01, 0.5).is_err());
+        assert!(ModalLossFactor::from_energy_share(0.01, 1.01).is_err());
     }
 
     #[test]
