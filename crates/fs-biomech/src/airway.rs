@@ -386,9 +386,33 @@ impl BuccalReservoir {
         } else {
             0.
         };
-        self.intake = (INSPIRATION * inspiration).min(self.used / dt);
-        self.used = (self.used + dt * (glottal - self.intake)).max(0.);
+        self.exchange(inspiration, glottal, dt);
         (AREA * self.speed, AREA * (self.position - 0.5 * dx))
+    }
+
+    /// Advance breathing during a silent pause with no outgoing flow.
+    pub fn quiet_intake(&mut self, dt: f64) {
+        self.exchange(0.5, 0., dt);
+    }
+
+    fn exchange(&mut self, inspiration: f64, glottal: f64, dt: f64) {
+        // A newly opened path cannot reach full flow instantaneously.
+        // Leave enough unfilled volume to close at the same rate. A
+        // linear ramp from Q to zero draws Q²/(2a). Use its mean over
+        // this step, or just the remaining volume on the last step.
+        let rate = buccal::INSPIRATION * buccal::NOSTRIL_RATE;
+        let mut q = (buccal::INSPIRATION * inspiration).min(self.intake + rate * dt);
+        if q > 0. {
+            let stop = (2. * rate * self.used).sqrt();
+            let limit = if stop > rate * dt {
+                stop - 0.5 * rate * dt
+            } else {
+                self.used / dt
+            };
+            q = q.min(limit);
+        }
+        self.intake = q;
+        self.used = (self.used + dt * (glottal - q)).max(0.);
     }
 }
 
@@ -441,6 +465,39 @@ mod tests {
         }
         assert!(wall.position < 0.5 * buccal::CHARGE);
         assert!(deficit.abs() < 1e-15);
+    }
+
+    #[test]
+    fn g1_nasal_flow_brakes_before_the_end_of_the_refill() {
+        // Triangular volume at the two rate-limited ends, with a
+        // constant-flow interval in between. A sealed upper duct
+        // admits a deeper draw than quiet rest.
+        let dt = 1. / 48_000.;
+        let rate = buccal::INSPIRATION * buccal::NOSTRIL_RATE;
+        for seal in [false, true] {
+            let mut wall = BuccalReservoir {
+                used: 80e-6,
+                nostrils: 1.,
+                closure: f64::from(seal),
+                reference: if seal { 1800. } else { 0. },
+                ..BuccalReservoir::default()
+            };
+            let peak = buccal::INSPIRATION * if seal { 1. } else { 0.5 };
+            let finish = wall.used / peak + peak / rate;
+            let mut remaining = wall.used;
+            for i in 0..9000 {
+                let before = wall.intake;
+                wall.step(0., 0., dt);
+                let t = (i + 1) as f64 * dt;
+                let expected = peak.min(rate * t).min(rate * (finish - t).max(0.));
+                assert!((wall.intake - expected).abs() < 2. * rate * dt);
+                assert!((wall.intake - before).abs() <= rate * dt + 1e-14);
+                remaining -= wall.intake * dt;
+                assert!((remaining - wall.used).abs() < 1e-15);
+            }
+            assert!(remaining.abs() < 1e-15);
+            assert_eq!(wall.intake, 0.);
+        }
     }
 
     #[test]
