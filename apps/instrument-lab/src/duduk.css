@@ -116,6 +116,13 @@ dialog p{color:#c7d2d2;margin-bottom:14px}
 #keys{gap:6px;margin:15px 0 0}
 #keys button{flex:1;touch-action:none;padding:10px 3px;user-select:none}
 #keys small{display:block;color:var(--dim);margin-top:6px}
+.midiLine{display:flex;align-items:center;gap:6px 12px;margin-top:12px;font-size:12px;color:var(--dim);flex-wrap:wrap}
+.midiLine button{font-size:12px;white-space:nowrap}
+.midiLine span{min-width:0;overflow-wrap:anywhere}
+#midiStatus{flex:1 1 10em}
+#midiNote{font-family:var(--mono);color:var(--blue)}
+#midiNote:empty{display:none}
+@media(max-width:980px){#keys{display:grid;grid-template-columns:repeat(9,minmax(0,1fr))}}
 main.large{max-width:none;padding:0 1vw}
 .large #scene{min-height:65vh}
 .large .heading,.large header{display:none}
@@ -135,9 +142,10 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
 .liveLine input{min-width:0;width:0;flex:1}
 .regulator{grid-column:1/-1}
 #speed{min-width:0;grid-area:1/2;text-align:right;font-size:10px}
-#keys{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:5px;margin-top:8px}
-#keys button{grid-column:span 2;padding:6px 0;font-size:12px;min-height:44px}
-#keys button:nth-child(8){grid-column:2/span 2}
+#keys{grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin-top:8px}
+#keys button{padding:6px 0;font-size:12px;min-height:44px}
+.midiLine{gap:6px 9px;margin-top:8px}
+.midiLine button{min-height:40px}
 #keys small{margin-top:2px}
 @media(pointer:coarse){#keys small{display:none}}
 }

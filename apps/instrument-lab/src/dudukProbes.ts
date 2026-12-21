@@ -1,4 +1,5 @@
 import type {Geometry, Probe, stage} from './dudukStage'
+import type {Fingering} from './dudukMidi'
 import {breathView,lipSection} from './dudukBreath'
 import {Spectrum,windowSize,strongestBand,pressureBands,pressureBars,projectColumn} from './dudukSpectrum'
 export const rate=48000
@@ -6,7 +7,7 @@ export const rate=48000
 export const jointsWidth=128
 const playerOffset=2172188
 export type Line={notes:[number,number][],title:string,end:number}
-export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],fingerContacts:number[][],playerWidth:number,audio:Record<string,string>,chart:Record<number,[number,number,number]>,scoreHash:string}
+export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],fingerContacts:number[][],playerWidth:number,audio:Record<string,string>,chart:Record<number,Fingering>,scoreHash:string}
 export const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
 export const time=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
 export const label=(n:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][n%12]+String(Math.floor(n/12)-1)

@@ -118,6 +118,11 @@
   <span id="speed">48 kHz · axial microphone</span>
 </div>
 <div id="keys"></div>
+<div class="midiLine">
+  <button id="midi">Connect MIDI</button>
+  <span role="status" id="midiStatus"></span>
+  <span id="midiNote"></span>
+</div>
 </section>
 <footer><span id="caption">Loading the performance…</span><a href="https://www.youtube.com/watch?v=2BOvIMEXAYE" target="_blank" rel="noopener">Reference recording ↗</a></footer>
 <dialog id="method"><button id="close" aria-label="Close">×</button><div class="eyebrow">Studio notes</div><h2>From breath to sound</h2>
@@ -130,6 +135,8 @@
 <h3>Two bodies and a metal experiment</h3><p>The low E design changes the length and drillings to reach the score. Compare the original A dimensions under the same gestures. Gold exchanges both the vibrating cane and the body for a 14K alloy. Listen for the loss of sustained vibration as the reed stiffens.</p>
 <p>The model uses the <a href="https://acta-acustica.edpsciences.org/articles/aacus/pdf/2024/01/aacus240044.pdf">Maugeais and Dalmont study</a>, including the authors’ fitted reed resonance and damping. The plain cylinder includes the reed region. The model approximates the two blades by one relative coordinate and the wall by radial compliance. Reed contour, bridle, binding and finish are illustrative. The player’s anatomy and the instrument in the video have not been measured.</p>
 <h3>Try the bridle</h3><p>In Play it, hold A3 (F on your keyboard) and narrow the reed. Try again on G4 (C). The bridle sets the opening of the resting blades. Watch how far they actually move against your lips and breath in the reed view. Reset returns to the study’s 300 µm gap. The range is an experiment on the low E model.</p>
+<h3>Play a phrase</h3><p>Slide across the keys, or hold F and tap G to roll the middle finger from A3 to B♭3 and back. Watch the pad in Hands. On a MIDI keyboard, play E3 through A4 on any channel. Hold one key while you touch a second for a slur. Release both before the next note for a fresh tongue stroke. Escape stops the player.</p>
+<p>Connect MIDI listens to all inputs, including a separate breath controller. Velocity shapes the tongue stroke and breath. Try the bend wheel for lip pressure, aftertouch for a stronger breath, and the modulation wheel for a gentle jaw oscillation. MPE slide changes the jaw opening. A bend can only go as far as the reed and fingers allow. These are estimated playing gestures. Sustain keeps blowing, sostenuto catches held keys, and the soft pedal eases the breath.</p>
 <p>Try lowering Air until the blades stop vibrating. Keep holding the key as you slowly bring the pressure back up. The note can take a moment to start. Raising Lip rolls the lips farther onto the blades and increases the player’s breath pressure to match.</p>
 <h3>Find a pressure node</h3><p>In Modes, pick 1 and then 3. The gold curve is one wave shape for an ideal tube, scaled by its contribution to the pressure right now. Where does it cross zero inside the tube? Compare it with the turquoise dots from the bore. Try 1/400× as a finger lifts.</p>
 <h3>Follow a bend</h3><p>In Spectrum, watch the bright bands climb as a finger opens a hole. Each column uses the preceding 85 ms of inlet pressure. Warmer colours mean a stronger vibration inside the bore. The dot marks the strongest band from 100 Hz to 6 kHz, which can be an overtone. Tap the history to pause there, then switch to Hands or Reed to see what moved. In Play it, the last two seconds scroll past the right edge.</p>

@@ -28,6 +28,19 @@ FILL = (255.8, 264.3, 273.7, 281.9, 290.4, 297.8, 306.7, 315.0)
 HOLD = (.382, .408, .401, .363, .391, .375, .342, .383)
 HALF_HOLE = .301
 C_SHADE = .307
+# The recital uses thirteen notes. Complete the live E3–A4 compass with
+# forked fingerings and partial lifts, rehearsed on the low E player.
+# After the usual three intentions come the stroke of the first open pad
+# and breath as a fraction of closing pressure at the neutral Air setting.
+LIVE_CHART = {n:(*pose,1.,.5) for n,pose in CHART.items()}
+LIVE_CHART.update({
+    53: (512, .000, 289, .260, .636), 56: (896, .000, 289, .287, .588),
+    # A steady live half-hole needs the jaw opening that the recital
+    # player gives these notes in the middle of a sustained breath.
+    58: (960, .000, 269, .315, .510), 60: (992, .000, 269, .321, .500),
+    63: (520, .000, 289, .366, .530), 65: (580, .010, 222, .395, .530),
+    68: (769, .090, 194, 1., .530)
+})
 # Starting roll, duration of bend into G, effort and delay of the hand.
 # The other ascents have a separate, articulated F sharp in the score.
 RISES = {'High cry': (.056,.174,.030,0.), 'The return': (.074,.303,.018,.032),
@@ -750,7 +763,7 @@ def publish(raw):
             raise ValueError('Extra bore or blade frames')
     score=list(read())
     manifest=dict(instrument=(raw/'instrument.txt').read_text().strip(),
-        seconds=seconds,score=score,chart=CHART,fingerContacts=finger_contacts(hand,score),
+        seconds=seconds,score=score,chart=LIVE_CHART,fingerContacts=finger_contacts(hand,score),
         vocal=list(map(float,vocal)), refills=FILL,
         grip=np.loadtxt(raw/'grip.tsv').tolist(),edge=75,shade=HALF_HOLE,shadeC=C_SHADE,
         geometry=np.loadtxt(raw/'shape.tsv').tolist(),pages=pages,contacts=contact,releases=release,

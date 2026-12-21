@@ -2,18 +2,25 @@ import {el,get,label,rate,jointsWidth,type Take} from './dudukProbes'
 import type {Probe} from './dudukStage'
 import type {Gesture} from './dudukWind'
 import {Spectrum,windowSize} from './dudukSpectrum'
+import {shortcuts as keys,windGesture} from './dudukMidi'
+import {midiPermission} from './live/midiInput'
+import {listenToMidi} from './live/midiPorts'
+import {monophonicMidi,type Held} from './live/monophonicMidi'
 import outputURL from './dudukAudio.worklet.js?worker&url'
 
 export type Instant={probe:Probe,inlet:Float32Array,gaps:Float32Array,spectrum:Spectrum}
 export function performer(take:Take,report:(message:string)=>void){
   const context=new AudioContext({latencyHint:'interactive',sampleRate:rate})
   const worker=new Worker(new URL('./dudukWind.ts',import.meta.url),{type:'module'})
-  const keys='asdfghjklzxcv'
   const notes=Object.keys(take.chart).map(Number)
   const list=el('keys')
-  const held=new Map<string,number>()
-  let pending:{key:number,until:number}|undefined
-  const shape:Gesture={key:-1,mask:0,pressure:0,push:0,lip:0,gap:300,shade:1,bridle:300}
+  const held=new Map<string,Held>()
+  let pending:{id:string,key:Held,until:number,release?:number}|undefined
+  const idle:Gesture={key:-1,mask:0,pressure:0,push:0,lip:0,gap:300,shade:1,bridle:300,
+    tongue:0,modulation:0,repeat:false,releaseBlocks:32}
+  let shape={...idle},owner='',stopping=false
+  const midi=el<HTMLButtonElement>('midi'),status=el('midiStatus'),playing=el('midiNote')
+  let ports:ReturnType<typeof listenToMidi>|undefined
   const frames=768
   let output:AudioWorkletNode|undefined
   let current:Instant|undefined,ready=false,resetting=false,done=false,failed=false
@@ -22,12 +29,17 @@ export function performer(take:Take,report:(message:string)=>void){
   const air=el<HTMLInputElement>('air'),lip=el<HTMLInputElement>('lip')
   const bridle=el<HTMLInputElement>('bridle')
   function disconnect(){
+    ports?.dispose();ports=undefined;midi.onclick=null;midi.disabled=true
+    playing.textContent='';status.textContent=''
     output?.disconnect();output?.port.close()
     worker.terminate();context.onstatechange=null
     if(context.state!=='closed')void context.close()
   }
-  function highlight(key:number){
-    Array.from(list.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===key)))
+  let highlighted=-1
+  function highlight(note:number){
+    if(note===highlighted)return
+    highlighted=note
+    Array.from(list.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(notes[i]===note)))
   }
   function fail(error:unknown){
     if(done||failed)return
@@ -36,55 +48,100 @@ export function performer(take:Take,report:(message:string)=>void){
     speed.textContent='Sound unavailable'
     report(String(error)+' · Select Play it to retry')
   }
-  function send(key:number,force=false){
-    if(key===shape.key&&!force&&shape.bridle===bridle.valueAsNumber)return
-    shape.bridle=bridle.valueAsNumber
-    shape.key=key
-    if(key<0)shape.pressure=0
-    else{
-      const note=notes[key]!
-      const [mask,load,gap]=take.chart[note]!
-      shape.mask=mask
-      shape.shade=note===60?take.shadeC:note===58?take.shade:1
-      shape.gap=gap
-      shape.lip=Math.max(0,load+lip.valueAsNumber)
-      shape.pressure=gap*15*(1+1.915*shape.lip)/(1-.3*shape.lip)*air.valueAsNumber
-      // Leave the player's strongest breath at the end of the slider.
-      // An extra push there keeps the blades shut after the tongue lifts.
-      shape.push=Math.min(.24,Number(air.max)/air.valueAsNumber-1)
-    }
+  function send(key?:Held,repeat=false,release=.5){
+    const controls=key?windGesture(take.chart[key.note]!,air.valueAsNumber,lip.valueAsNumber,key.read?.()):
+      {...shape,pressure:0,modulation:0}
+    const next:Gesture={...controls,key:key?.note??-1,bridle:bridle.valueAsNumber,
+      repeat,releaseBlocks:Math.round(44-24*release)}
+    if(!repeat&&(Object.keys(next) as (keyof Gesture)[]).every(k=>next[k]===shape[k]))return
+    shape=next
     worker.postMessage({shape})
+    shape.repeat=false
   }
-  function gesture(force=false){
-    if(done||failed)return
-    const key=Array.from(held.values()).at(-1)??-1
-    highlight(key)
+  function gesture(repeat=false,release?:number,cancel?:string){
+    if(done||failed||stopping)return
+    const id=Array.from(held.keys()).at(-1)
+    const key=id?held.get(id):undefined
+    if(cancel&&pending?.id.startsWith(cancel))pending=undefined
+    if(cancel&&owner.startsWith(cancel))silence()
+    highlight(key?.note??-1)
+    const line=key?.device?label(key.note)+' · '+key.device:''
+    if(playing.textContent!==line)playing.textContent=line
     if(!ready||resetting||context.state!=='running'){
       // A tap can end while the module loads or Web Audio resumes.
       // Keep just the last attack. Never play a stale sequence on load.
-      if(key>=0)pending={key,until:performance.now()+500}
+      if(key&&id)pending={id,key,until:performance.now()+500}
+      else if(pending&&release!==undefined)pending.release=release
       return
     }
-    if(key<0&&pending&&performance.now()<pending.until)send(pending.key)
+    if(!key&&pending&&performance.now()<pending.until){
+      owner=pending.id
+      send(pending.key)
+      release??=pending.release
+    }
     pending=undefined
-    send(key,force)
+    if(id)owner=id
+    send(key,repeat,release)
   }
   function press(id:string,key:number){
-    if(key<0||key>=notes.length||done||failed||held.get(id)===key)return
-    held.delete(id);held.set(id,key)
+    if(key<0||key>=notes.length||done||failed||held.get(id)?.note===notes[key])return
+    held.delete(id);held.set(id,{note:notes[key]!})
     if(context.state!=='running')void context.resume().then(()=>gesture()).catch(fail)
     gesture()
   }
   function release(id:string){
     if(held.delete(id))gesture()
   }
-  function stop(){
-    pending=undefined;held.clear();highlight(-1)
+  function silence(){
+    owner=''
     if(done||failed||resetting||!ready)return
     current=undefined;resetting=true
-    Object.assign(shape,{key:-1,mask:0,pressure:0,push:0,lip:0,gap:300,shade:1})
+    shape={...idle}
     worker.postMessage({reset:true,bridle:bridle.valueAsNumber})
   }
+  function stop(){
+    stopping=true
+    pending=undefined;held.clear();highlight(-1);playing.textContent=''
+    ports?.reset()
+    stopping=false
+    silence()
+  }
+  const attach=monophonicMidi(held,{
+    available(){
+      if(done||failed||document.hidden||el<HTMLDialogElement>('method').open)return false
+      if(context.state!=='running'){
+        playing.textContent='Tap a key here to start sound.'
+        return false
+      }
+      return ready&&!resetting
+    },
+    supports:note=>notes.includes(note),
+    outside(name,note){playing.textContent=label(note)+' outside E3–A4 · '+name},
+    changed:gesture
+  })
+  function enableMidi(){
+    if(done||failed||ports)return
+    midi.textContent='Disconnect MIDI'
+    ports=listenToMidi(attach,(message,denied)=>{
+      if(done||failed)return
+      status.textContent=message
+      if(denied){ports?.dispose();ports=undefined;midi.textContent='Retry MIDI'}
+    })
+  }
+  const supported=typeof navigator.requestMIDIAccess==='function'
+  midi.hidden=!supported;midi.disabled=false;midi.textContent='Connect MIDI'
+  status.textContent=supported?'All channels · E3–A4':'Web MIDI unavailable here. Play with keys or touch.'
+  let manual=false
+  midi.onclick=()=>{
+    manual=true
+    if(!ports){enableMidi();return}
+    ports.dispose();ports=undefined
+    status.textContent='MIDI disconnected';playing.textContent=''
+    midi.textContent='Connect MIDI'
+  }
+  if(supported)void midiPermission().then(permission=>{
+    if(!manual&&permission==='granted')enableMidi()
+  })
   function heard(e:MessageEvent){
     if(done||failed)return
     if(e.data.ready){
@@ -150,6 +207,7 @@ export function performer(take:Take,report:(message:string)=>void){
     const button=document.createElement('button'),shortcut=document.createElement('small')
     button.textContent=label(note);shortcut.textContent=keys[i]!.toUpperCase()
     button.append(shortcut);list.append(button)
+    button.setAttribute('aria-pressed','false')
     button.setAttribute('aria-keyshortcuts',keys[i]!)
     button.onpointerdown=e=>{
       if(e.button!==0)return
@@ -188,7 +246,7 @@ export function performer(take:Take,report:(message:string)=>void){
   window.addEventListener('keyup',onKey)
   window.addEventListener('blur',stop)
   document.addEventListener('visibilitychange',visible)
-  air.oninput=lip.oninput=()=>{if(held.size)gesture(true)}
+  air.oninput=lip.oninput=()=>{if(held.size)gesture()}
   function adjust(){
     const value=bridle.value+' µm'
     el('freeGap').textContent=value

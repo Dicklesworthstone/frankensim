@@ -35,8 +35,11 @@ pub extern "C" fn duduk_play(mask:u32,pa:f64,gap_um:f64,support:f64,tongue:f64,s
     LIVE.with_borrow_mut(|l|{
         let Live{person,packet}=l.as_mut()?;
         if !(0.0..=1.0).contains(&support)||!(0.0..=1.0).contains(&shade){return None;}
-        let partial=if shade==1.{None} else if mask&32!=0{Some((5,shade))}
-              else if mask&64!=0{Some((6,shade))}else{return None};
+        // Hole zero is nearest the reed. Shade the first open pad in the
+        // chart, including the extension key. A closed tube has no such pad.
+        let partial=if shade==1.{None}
+            else if mask!=0{Some((mask.trailing_zeros() as usize,shade))}
+            else{return None};
         person.command(mask,pa,gap_um*1e-6,tongue,support,partial).ok()?;
         for n in 0..BLOCK{
             let s=person.advance::<false>().ok()?;

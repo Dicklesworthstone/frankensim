@@ -9,7 +9,10 @@ type Solver = {
   duduk_bridle(freeGap:number):number
   duduk_play(mask:number,pressure:number,opening:number,support:number,tongue:number,shade:number):number
 }
-export type Gesture={key:number,mask:number,pressure:number,push:number,lip:number,gap:number,shade:number,bridle:number}
+export type Gesture={
+  key:number,mask:number,pressure:number,push:number,lip:number,gap:number,shade:number,bridle:number,
+  tongue:number,modulation:number,repeat:boolean,releaseBlocks:number
+}
 const samples=128,blocks=6,count=samples*blocks,width=102+jointsWidth+41
 const worker=self as unknown as {postMessage(data:unknown,transfer?:Transferable[]):void}
 const channel=new MessageChannel()
@@ -18,6 +21,9 @@ let filled:Int32Array|undefined,back=0
 const slots:Float32Array[]=[]
 let voice:Solver|undefined,credit=0,working=false
 let now:Gesture|undefined,hold=0,attack=0,release=0,lastAir=0
+const slurBlocks=16
+let from:Gesture|undefined,moving=0
+let releaseLength=32,phase=0
 const requests:Gesture[]=[]
 function wake(){
   if(working||!voice||!credit||(!requests.length&&!hold&&(!now||now.key===-1)))return
@@ -40,7 +46,8 @@ function prepare(s:Solver,bridle:number){
     if(!ptr)throw Error('Cannot seat the fingers')
   }
   const pose=new Float32Array(s.memory.buffer,ptr+12*samples,width).slice()
-  requests.length=0;hold=0;attack=0;release=0;lastAir=0;now=undefined;credit=7
+  requests.length=0;hold=0;attack=0;release=0;lastAir=0;phase=0;now=undefined;credit=7
+  from=undefined;moving=0
   speaker.postMessage({ready:true,pose,bridle,generation},[pose.buffer])
 }
 channel.port1.onmessage=()=>{
@@ -60,9 +67,12 @@ channel.port1.onmessage=()=>{
         now?.key!==-1&&waiting>=0&&hold>3&&hold<=10)){
       const next=requests.shift()!
       if(!voice.duduk_bridle(next.bridle))throw Error('Bridle outside the trial range')
-      if(next.key!==now?.key){
-        attack=next.key>=0&&(!now||now.key===-1)?63:0
-        release=next.key<0?32:0
+      if(next.key!==now?.key||next.repeat){
+        attack=next.key>=0&&(!now||now.key===-1||next.repeat)?63:0
+        from=next.key>=0&&!attack?now:undefined
+        moving=from?slurBlocks:0
+        releaseLength=next.releaseBlocks
+        release=next.key<0?releaseLength:0
         hold=next.key<0?20:attack?14:3
       }else if(next.key<0&&next.bridle!==now.bridle)hold=Math.max(hold,12)
       now=next
@@ -75,13 +85,26 @@ channel.port1.onmessage=()=>{
       // Hold the tongue for 26 blocks (69 ms), just into the 104 ms
       // relaxation of the initial push. Lifting earlier lets the air
       // escape before a short low E can speak. No new stroke within a slur.
-      const tongue=attack>37?.305:0
+      const tongue=attack>37?now.tongue:0
       const u=Math.min(1,attack/39)
-      const air=release?lastAir*release/32:pressure*(1+push*u*u*(3-2*u))
+      // Start the finger stroke now. Move breath and embouchure over
+      // the next 43 ms while the pad travels across the rim.
+      let breath=pressure,jaw=gap,roll=lip
+      if(moving&&from){
+        moving--
+        const p=1-moving/slurBlocks,z=p*p*(3-2*p)
+        breath=from.pressure+(pressure-from.pressure)*z
+        jaw=from.gap+(gap-from.gap)*z
+        roll=from.lip+(lip-from.lip)*z
+      }
+      // The wheel moves the jaw and breath together, in solver time.
+      const sway=now.modulation*Math.sin(phase)
+      phase=(phase+2*Math.PI*4.8*samples/48000)%(2*Math.PI)
+      const air=release?lastAir*release/releaseLength:breath*(1+push*u*u*(3-2*u))*(1+.015*sway)
       if(attack>0)attack--
       if(release>0)release--
       else lastAir=air
-      const ptr=voice.duduk_play(mask,air,gap,lip,tongue,shade)
+      const ptr=voice.duduk_play(mask,air,jaw*(1+.025*sway),roll,tongue,shade)
       if(!ptr)throw Error('Wind solver refused this gesture')
       const v=new Float32Array(voice.memory.buffer,ptr,3*samples+width)
       for(let ch=0;ch<3;ch++)
@@ -125,7 +148,12 @@ self.onmessage=async e=>{
     }
     if(e.data.shape){
       const shape:Gesture=e.data.shape
-      if(requests.at(-1)?.key===shape.key)requests.pop()
+      // A pressure or bend update may arrive before its strike is consumed.
+      if(requests.at(-1)?.key===shape.key){
+        const prior=requests.pop()!
+        shape.repeat ||= prior.repeat
+        if(shape.key<0)shape.releaseBlocks=prior.releaseBlocks
+      }
       if(requests.length>=6)requests.splice(0,requests.length-1)
       requests.push(shape)
     }

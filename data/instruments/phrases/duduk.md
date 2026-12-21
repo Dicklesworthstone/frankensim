@@ -147,10 +147,28 @@ For a fresh key press the player holds the tongue against the reed
 for about 69 ms while building pressure, then lifts it as the initial
 push eases. The push adds up to 24% to the sustained breath pressure,
 staying within the Air slider’s range for that fingering and lip setting.
-Sliding between held keys keeps the tongue off the reed.
-Even a brief tap gets 224 ms of breath before release. At the low end
+Sliding between held keys keeps the tongue off the reed. As the finger
+starts its stroke, the player takes 43 ms to move the breath, jaw and
+lip support to the new position. Even a brief isolated tap gets 224 ms
+of breath before release. At the low end
 of Air there may be too little pressure to start the blades. Try raising
 Air gradually with a key down, then dipping it back to the same setting.
+
+### Playing from a controller
+
+In Play it, select Connect MIDI in a browser with Web MIDI support.
+Permission already granted? The player checks for connected inputs when
+you enter. The 18 fingerings from E3 to A4 share one reed. Hold A3, add
+B♭3, then lift it to roll back onto A. The newest held note leads,
+including notes held on the screen. Escape releases the player.
+
+Velocity changes the tongue stroke and breath. A breath controller
+(CC2) takes over the air from velocity. Pressure adds air and lip
+support. Pitch bend rolls the lips and moves a partly lifted finger.
+The wheel (CC1) varies the jaw opening by up to ±2.5% and pressure by
+±1.5%. The sounding interval depends on what the reed and air column
+do. These gestures are estimates. The [control table](https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/descriptions/duduk/midi.tsv)
+also covers pedals, expression, release velocity and MPE.
 
 ## What the hands and mouth solve
 
