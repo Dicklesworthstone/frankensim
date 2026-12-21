@@ -299,10 +299,10 @@ function headSection(parent:T.Group){
   return f.build(parent);
 }
 
-function oralSection(g:Float32Array){
+// Median section in mm. The caller places the incisors and lip surfaces
+// relative to its own aperture and supplies the tongue gap and jaw drop.
+export function oralFrame(){
   const root=new T.Group(),maxilla=new Part(),mandible=new Part();
-  const origin=-1000*(g[18]!+g[19]!/2),roof=1000*(g[25]!-g[26]!);
-  root.position.set(origin,roof,0);
   // A posterior wall gives depth behind the open median section.
   maxilla.section([[-2,20],[-40,33],[-90,32],[-103,-36],[-95,-56],
     [-58,-47],[-7,-30]],0x4c2028,-32,6);
@@ -338,7 +338,14 @@ function oralSection(g:Float32Array){
   const upper=maxilla.build(root);
   const jaw=new T.Group(),lower=mandible.build(jaw);
   jaw.position.set(-104,18,0);lower.position.set(104,-18,0);root.add(jaw);
-  const blade=tongue(root),radius=8.5*g[8]!/.2673;
+  return {root,upper,jaw,blade:tongue(root)};
+}
+
+function oralSection(g:Float32Array){
+  const {root,upper,jaw,blade}=oralFrame();
+  const origin=-1000*(g[18]!+g[19]!/2),roof=1000*(g[25]!-g[26]!);
+  root.position.set(origin,roof,0);
+  const radius=8.5*g[8]!/.2673;
   const upperLip=lips(root,1,radius,1000*g[18]!,roof);
   const lowerLip=lips(root,-1,radius,1000*g[18]!,roof);
   let outer:ReturnType<typeof cheeks>|undefined;
