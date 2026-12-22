@@ -151,6 +151,16 @@ export class Transport {
       }
       return this.pages.at(t,ch);
     };
+    this.traceSpan=t=>{
+      if(t<0)return {end:0};
+      if(this.manual){
+        const i=t%HISTORY,start=t-t%PACKET;
+        const traces=this.stamps[Math.floor(i/PACKET)]===start?this.history:null;
+        return {traces,origin:t-i,end:start+PACKET};
+      }
+      const index=Math.floor(t/INTERVAL);
+      return {traces:this.pages.pages.get(index)?.traces,origin:index*INTERVAL,end:(index+1)*INTERVAL};
+    };
   }
   async context(){
     const ctx=this.ctx??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});

@@ -43,16 +43,30 @@ export function traceAt(traces,t,ch){
 // Each point is the maximum simultaneous load in one millisecond.
 // Keep the most recent sample at the right edge. Never read ahead of
 // playback or fill a missing packet with a fictitious zero.
-export function contactHistory(at,t){
+export function contactHistory(at,t,traceSpan){
   const ms=RATE/1000,bins=160;
   const curves=[new Float32Array(bins),new Float32Array(bins),new Float32Array(bins)];
+  if(!Number.isInteger(t))traceSpan=undefined;
+  let span;
   for(let k=0;k<bins;k++){
     const last=t-(bins-1-k)*ms;
     let left=-Infinity,wrist=-Infinity,right=-Infinity;
-    for(let j=last-ms+1;j<=last;j++){
-      left=Math.max(left,at(j,LOAD));
-      wrist=Math.max(wrist,at(j,LOAD+1));
-      right=Math.max(right,at(j,LOAD+2));
+    for(let j=last-ms+1;j<=last;){
+      // Resolve each page or stamped packet once, even when a bin
+      // straddles its edge. Leave gaps and preroll to the sample reader.
+      if(traceSpan&&(!span||j>=span.end))span=traceSpan(j);
+      if(span?.traces){
+        const data=span.traces,end=Math.min(last+1,span.end);
+        for(let p=(j-span.origin)*width+pack[LOAD];j<end;j++,p+=width){
+          left=Math.max(left,data[p]);
+          wrist=Math.max(wrist,data[p+1]);
+          right=Math.max(right,data[p+2]);
+        }
+      }else for(;j<=last;j++){
+        left=Math.max(left,at(j,LOAD));
+        wrist=Math.max(wrist,at(j,LOAD+1));
+        right=Math.max(right,at(j,LOAD+2));
+      }
     }
     curves[0][k]=left;curves[1][k]=wrist;curves[2][k]=right;
   }

@@ -298,7 +298,7 @@ function render(){
     let left=0,right=0;
     for(let i=1;i<5;i++)left+=row[FINGERS+i*TIP+7];
     for(let s=0;s<player.tuning.length;s++)right+=row[24+s*10];
-    const curves=contactHistory(tr.at,t);
+    const curves=contactHistory(tr.at,t,tr.traceSpan);
     const peakHold=manual||tr.playing&&!tr.slow;
     for(const [i,force] of [left,d.wrist.total,right].entries()){
       const peak=contactTrace(studies[i].querySelector("canvas"),curves[i]);
