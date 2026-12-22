@@ -8,7 +8,7 @@ import { contactForce } from "./windAnatomy";
 import { midiPermission } from "./live/midiInput";
 import { listenToMidi } from "./live/midiPorts";
 import { monophonicMidi, type Held } from "./live/monophonicMidi";
-import { oboeGesture } from "./oboeMidi";
+import { oboeGesture, tongueRate } from "./oboeMidi";
 // @ts-expect-error Shared post-solve autocorrelation in the Partita packer.
 import { frequency } from "../tools/oboe-pitch.mjs";
 
@@ -118,7 +118,7 @@ const lips = el("lips");
 const position = input("position");
 const digits = ["L index", "L middle", "L ring", "R index", "R middle", "R ring",
   "L little", "R little", "L thumb"];
-const oral = 119 + digits.length * 5, sensors = oral + 16;
+const oral = 119 + digits.length * 5, sensors = oral + 22;
 const digit = el("digit") as HTMLSelectElement;
 digits.forEach((name, i) => digit.add(new Option(name, String(i))));
 digit.add(new Option("R thumb", "9"));
@@ -233,6 +233,9 @@ function restingPose() {
   pose.set(rows.subarray(offset, offset + 5), oral + 10);
   pose[oral + 16] = rows[offset + 5]!;
   pose[oral + 17] = rows[offset + 6]!;
+  // The projection advances only the chest. Do not present the last
+  // cheek position and expiratory load as measurements of the inhale.
+  pose.fill(0, oral + 18);
   // Allow redistribution between the two lungs after the lips close.
   if (offset + 7 < rows.length && context.state === "running"
     && (step < 10 || rows[offset - 7 * 9 + 6]! > 0)) repaint();
@@ -259,10 +262,14 @@ function draw() {
     const row = restingPose();
     const ml = (i: number) => Math.round(row[i]! * 1e6);
     const intake = row[oral+16] ?? 0;
-    el("contact").textContent = "Left " + ml(oral+10) + " · Right " + ml(oral+11) + " mL"
+    const cage = inside.getAttribute("aria-pressed") === "true";
+    el("contact").textContent = cage && row[118]! > 0 && !intake
+      ? "Muscles " + (row[oral+13]! / 1000).toFixed(2) + " · Recoil " + (row[oral+20]! / 1000).toFixed(2)
+        + " kPa\nFlow " + ml(oral+19) + " mL/s · Δp " + Math.round(row[oral+21]!) + " Pa"
+      : "Left " + ml(oral+10) + " · Right " + ml(oral+11) + " mL"
       + "\nDiaphragm " + (1000*row[oral+12]!).toFixed(1) + " mm · "
       + (intake > 1e-8 ? "In " + (1000*intake).toFixed(2) + " L/s" : "Limit " + (row[oral+14]!/1000).toFixed(1) + " kPa");
-    return stage.draw(view, row, "soaked", { inside: inside.getAttribute("aria-pressed") === "true" });
+    return stage.draw(view, row, "soaked", { inside: cage });
   }
   if (view !== "hands" && view !== "mouth") return stage.draw(view, probe, "soaked");
   let row = probe, finger = selected;
@@ -288,7 +295,8 @@ function draw() {
   el("contact").textContent = outside
     ? (row[oral+17] ?? 0) > 0 ? "Inhale · " + (1000*row[oral+16]!).toFixed(2) + " L/s\nCorners open "
       + (1000*row[oral+17]!).toFixed(1) + " mm"
-      : "Lips · " + reading + "\n" + (1000*row[oral+6]!).toFixed(2) + " / " + (1000*row[oral+7]!).toFixed(2) + " mm"
+      : "Lips · " + reading + "\n" + (1000*row[oral+6]!).toFixed(2) + " / " + (1000*row[oral+7]!).toFixed(2)
+        + " mm · Cheek " + (1000*row[oral+18]!).toFixed(2) + " mm"
     : view === "mouth"
     ? "Tip " + tip + " · " + reading + "\nLips " + row[oral+4]!.toFixed(2) + " / " + row[oral+5]!.toFixed(2) + " N"
     : rest ? "Rest · " + reading + "\n≈" + contactForce(rest.force) + " · " + (1000*rest.depth).toFixed(2) + " mm"
@@ -432,6 +440,12 @@ function gesture(data: object) {
 }
 let connected: Worker | MessagePort | undefined;
 const attack = input("attack"), lift = input("release"), bend = input("bend"), lip = input("lip");
+const repeats = input("repeats"), repeatRate = el("repeatRate");
+let breathStrip: number | undefined;
+function showRate(hz: number) {
+  const text = hz ? hz.toFixed(1) + "/s" : "Off";
+  if (repeatRate.textContent !== text) repeatRate.textContent = text;
+}
 const strokes = {
   natural: "Overlap keys to slur. The tongue helps with register changes.",
   slur: "Overlap to keep the tongue clear, even on a leap. Release to let the breath taper.",
@@ -453,6 +467,8 @@ const controls = () => ({
   breath: breath.valueAsNumber / 100,
   vibrato: vibrato.valueAsNumber / 100,
   attack: attack.valueAsNumber / 127,
+  repeats: repeats.valueAsNumber / 127,
+  breathStrip,
   bend: bend.valueAsNumber,
   lip: lip.valueAsNumber / 100,
 });
@@ -463,6 +479,9 @@ function expression() {
   el("lift").textContent = lift.value;
   el("slide").textContent = bend.value + " st";
   el("colour").textContent = lip.value + "%";
+  const hz = tongueRate(repeats.valueAsNumber / 127);
+  repeats.setAttribute("aria-valuetext", hz ? hz.toFixed(1) + " strokes per second" : "Off");
+  showRate(hz);
   if (connected) update();
 }
 room.oninput = mix;
@@ -470,7 +489,7 @@ const level = input("level");
 level.oninput = () => {
   if (monitor && context) monitor.gain.setTargetAtTime(level.valueAsNumber, context.currentTime, 0.012);
 };
-const playerControls = [breath, vibrato, attack, lift, bend, lip];
+const playerControls = [breath, vibrato, attack, lift, bend, lip, repeats];
 for (const slider of playerControls) slider.oninput = expression;
 el("neutral").onclick = () => {
   for (const slider of playerControls) slider.value = slider.defaultValue;
@@ -514,7 +533,7 @@ async function connect(ctx: AudioContext) {
     recovery = undefined;
     if (!playing) {
       if (data.recovery?.length) {
-        const pose = new Float32Array(sensors + 2);
+        const pose = new Float32Array(sensors);
         pose.set(probe);
         recovery = { rows: data.recovery, end: data.end, pose };
       }
@@ -658,6 +677,7 @@ function stop() {
   resetting = false;
   previousOwner = "";
   active = undefined;
+  showRate(tongueRate(controls().repeats));
   el("device").textContent = "";
   highlight(null);
   gesture({ key: null, stop: true });
@@ -679,6 +699,7 @@ function update(tongue = false, releaseVelocity?: number, cancel?: string, _time
   const finger = owner === undefined ? undefined : held.get(owner);
   const cut = cancel !== undefined && previousOwner.startsWith(cancel);
   if (owner === undefined || !finger) {
+    showRate(tongueRate(controls().repeats));
     if (active || cut) {
       const speed = releaseVelocity ?? lift.valueAsNumber / 127;
       gesture({ key: null, release: Math.round(22 - 10 * speed), stop: cut });
@@ -694,12 +715,13 @@ function update(tongue = false, releaseVelocity?: number, cancel?: string, _time
   if (audition) cancelDemo();
   const midi = finger.read?.();
   const next = oboeGesture(finger.note - 60, controls(), midi);
+  showRate(next.tongueHz);
   const { key, ...shape } = next;
   // An overlapping unison is another attack, including on a different
   // channel or pointer. Releasing it to an older unison is continuous.
   tongue ||= pressed && active?.key === key;
   if (!active || key !== active.key || tongue) gesture({ ...next, tongue, legato: midi?.legato });
-  else if (active.breath !== next.breath || active.vibrato !== next.vibrato ||
+  else if (active.breath !== next.breath || active.vibrato !== next.vibrato || active.tongueHz !== next.tongueHz ||
            active.travel !== next.travel || active.lip !== next.lip || active.strike !== next.strike) gesture(shape);
   if (shownCount !== held.size || owner !== previousOwner || key !== active?.key || cancel) highlight(key);
   shownCount = held.size;
@@ -717,6 +739,14 @@ const attach = monophonicMidi(held, {
     return false;
   },
   supports: (note) => note >= 60 && note <= 84,
+  omniAccessories: true,
+  lastBreath(value) {
+    // A breath box can accompany a typed or touched fingering with
+    // no note messages. For MIDI keys the shared MPE layer owns CC2.
+    breathStrip = value;
+    const finger = current();
+    if (finger && !finger.read) update();
+  },
   outside(name, note) {
     device.textContent = name + " · Note " + note + " is outside C4–C6";
   },

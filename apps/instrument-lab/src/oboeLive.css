@@ -82,6 +82,14 @@ input{width:100%;margin:0;cursor:pointer;accent-color:var(--gold);height:20px}
 output{font:12px var(--mono)}
 .bar{margin:20px 0 10px}
 #articulation{display:flex;gap:3px}
+.repeats{display:flex;align-items:center;gap:8px;flex:1 1 205px;max-width:330px;padding-inline:6px}
+.repeats label{margin:0;white-space:nowrap}
+.repeats input{min-width:55px;flex:1;width:0}
+.repeats output{min-width:5.4ch;text-align:right}
+@media(max-width:1040px){
+  .bar{flex-wrap:wrap}
+  .repeats{order:1;max-width:100%;flex-basis:100%;padding:0}
+}
 #stroke{margin:0 0 10px;color:#c6d6d5;font-size:13px}
 #demo{color:#092a24;background:var(--mint);border-color:var(--mint);font-weight:680;min-width:142px}
 #demo:enabled:hover{background:#a9f8e5}
@@ -125,6 +133,7 @@ p{max-width:82ch}
   #articulation{width:100%}
   #articulation button{flex:auto;padding-inline:4px}
   #stroke{font-size:11px;min-height:2.9em}
+  .repeats label{font-size:12px}
   .guide{justify-content:center}
   .guide label{gap:12px}
   .actions{width:100%}

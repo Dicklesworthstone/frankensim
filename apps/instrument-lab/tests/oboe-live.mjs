@@ -55,6 +55,7 @@ try {
       const post = port.postMessage;
       port.postMessage = function (data, ...args) {
         if (Number.isInteger(data?.key) && Number.isFinite(data.stamp)) window.lastStrike = data;
+        if (Number.isFinite(data?.tongueHz) && Number.isFinite(data.stamp)) window.lastShape = data;
         return post.call(this, data, ...args);
       };
     }
@@ -235,6 +236,10 @@ try {
   const full = "Left 1800 · Right 2200 mL";
   await page.keyboard.down("n");
   await page.waitForFunction(text => !document.querySelector("#contact").textContent.startsWith(text), full);
+  await page.click("#inside");
+  await page.waitForFunction(() =>
+    /Muscles .* · Recoil .* kPa\nFlow [1-9]\d* mL\/s · Δp -?\d+ Pa/.test(document.querySelector("#contact").textContent));
+  await page.click("#inside");
   await page.keyboard.up("n");
   await page.waitForFunction(text => document.querySelector("#contact").textContent.startsWith(text), full);
   await page.click('[data-view="hands"]');
@@ -283,7 +288,7 @@ try {
     p.play({ key: 11, stamp: 75113 });
     if (contact) p.play({ key: 11, tongue: true, stamp: 76591 });
     p.play({ key: null }, 6809);
-    const samples = new Float32Array(9977 + oral + 16);
+    const samples = new Float32Array(9977 + oral + 22);
     for (let i = 0; i < 9977; i += size) {
       const n = Math.min(size, 9977 - i);
       const packet = p.next(n);
@@ -297,8 +302,44 @@ try {
   const plain = render(128, false);
   assert.deepEqual(timed.subarray(0, 3591), plain.subarray(0, 3591));
   assert(timed.some((x, i) => i >= 3591 && i < 6809 && x !== plain[i]));
+  // G3/G5. Automatic strokes must equal the same finger held and
+  // re-tongued by hand. 7 Hz has a fractional sample period. Release
+  // on the fifth deadline so an extra contact cannot hide in the tail.
+  function repeated(size, manual) {
+    const p = instrument(api);
+    p.play({ key: 9, articulation: "detached", tongueHz: manual ? 0 : 7 });
+    const at = j => Math.round(j * 48000 / 7);
+    if (manual) for (let j = 1; j < 5; j++) p.play({ key: 9, tongue: true }, at(j));
+    p.play({ key: null }, at(5));
+    const audio = new Float32Array(at(5) + 84 * 128);
+    const forces = new Float32Array(5);
+    for (let i = 0; i < audio.length; i += size) {
+      const n = Math.min(size, audio.length - i);
+      const packet = p.next(n);
+      audio.set(packet.subarray(0, n), i);
+      const j = Math.floor((i + n - 1) * 7 / 48000);
+      if (j < 5) forces[j] = Math.max(forces[j], packet[128 + oral]);
+    }
+    assert(forces.every(force => force > 0.03), "Five distinct tongue contacts");
+    assert(!p.active, "CC92 must stop at release");
+    return audio;
+  }
+  assert.deepEqual(repeated(91, false), repeated(128, true));
   assert.equal(api.oboe_span(128, 129), 0);
   assert.equal(api.oboe_begin(0, 0, 0.0003, 0, 0, 23, 0, 0), 0);
+
+  // G0. Prepare the airway before the first sound. A bad command
+  // cannot change an established contact or move a sleeping tongue.
+  assert.ok(api.oboe_init());
+  assert.equal(api.oboe_posture(0.00095, 0.985, 0.02), 0);
+  assert.ok(api.oboe_touch(0.5));
+  assert.ok(api.oboe_breath(0));
+  assert.equal(api.oboe_posture(-0.001, 0.985, 0.02), 0);
+  assert.equal(api.oboe_posture(0.00095, 1.1, 0.02), 0);
+  assert.equal(api.oboe_posture(0.00095, 0.985, NaN), 0);
+  assert.ok(api.oboe_posture(0.00095, 0.985, 0.02));
+  assert.ok(api.oboe_block(0, 0, 0.00032, 0, 0, 23, 0));
+  assert.equal(api.oboe_posture(0.002, 1, 0), 0);
 
   // G3. Split an unchanged motor ramp halfway through. A
   // moving lip can lag its command by tens of micrometres. Resuming
@@ -307,6 +348,7 @@ try {
     assert.ok(api.oboe_init());
     assert.ok(api.oboe_touch(0.5));
     assert.ok(api.oboe_breath(0));
+    assert.ok(api.oboe_posture(0.00095, 0.985, 0.02));
     const pads = 7602176, start = 2 ** -12, end = 3 * 2 ** -13;
     assert.ok(api.oboe_block(pads, 0, start, 0, 0.6, 23, 0));
     assert.ok(api.oboe_begin(pads, 6144, end, 0, 0, 23, 0, 128));
@@ -314,11 +356,11 @@ try {
     if (split) assert.ok(api.oboe_begin(pads, 6144, end, 0, 0, 23, 0, 64));
     const address = api.oboe_span(64, 128);
     assert.ok(address);
-    const packets = [new Float32Array(api.memory.buffer, address, 128 + oral + 16).slice()];
+    const packets = [new Float32Array(api.memory.buffer, address, 128 + oral + 22).slice()];
     for (let i = 0; i < 8; i++) {
       const at = api.oboe_block(pads, 6144, end, 0, 0, 23, 0);
       assert.ok(at);
-      packets.push(new Float32Array(api.memory.buffer, at, 128 + oral + 16).slice());
+      packets.push(new Float32Array(api.memory.buffer, at, 128 + oral + 22).slice());
     }
     return packets;
   }
@@ -423,6 +465,56 @@ try {
   // G3. A hard strike plus pressure used to launch low C and E-flat
   // into other bore modes. Check the quiet end on the same fingerings.
   const controls = { breath: 1, vibrato: 0, attack: 64 / 127, bend: 0, lip: 0 };
+  // A steady pitch alone missed octave starts after an earlier note.
+  // Rearticulate without unloading the hand, or descend on moving air.
+  for (const [from, to, velocity] of [[1, 1, 127], [4, 4, 1], [7, 4, 1], [9, 5, 64], [21, 9, 127]]) {
+    const p = instrument(api);
+    const play = (key) => p.play(oboeGesture(key, { ...controls, vibrato: 0.45 }, {
+      velocity: velocity / 127, pressure: 0, bend: 0, timbre: 0, expression: 1, modulation: 0, soft: 0,
+    }));
+    play(from);
+    for (let i = 0; i < 118; i++) p.next();
+    play(to);
+    const audio = new Float32Array(118 * 128);
+    let stroke = 0, pressureChange = 0;
+    for (let i = 0; i < 118; i++) {
+      const row = p.next();
+      audio.set(row.subarray(0, 128), i * 128);
+      const mouth = row.subarray(128 + oral);
+      if (i < 18) stroke = Math.max(stroke, mouth[0]);
+      pressureChange = Math.max(pressureChange, Math.abs(mouth[21]));
+      if (i === 117) {
+        assert.equal(mouth.length, 22);
+        assert(mouth[18] > 0 && mouth[19] > 0 && mouth[20] > 0, "Cheek, flow and recoil");
+        assert.equal(mouth[0], 0, "Tongue must lift");
+      }
+    }
+    assert(stroke > 0 && pressureChange > 0,
+      `MIDI ${60 + from} to ${60 + to} at velocity ${velocity}, tongue ${stroke} N, load ${pressureChange} Pa`);
+    for (const at of [47, 116]) {
+      const hz = frequency(audio.subarray(128 * (at - 32), 128 * at), { liveMic: true });
+      const cents = 1200 * Math.log2(hz / 440) - 100 * (to - 9);
+      assert(Math.abs(cents) < 60, `MIDI ${60 + from} to ${60 + to} at block ${at} sounded at ${hz} Hz`);
+    }
+  }
+  // G3. The softest rapid taps on the long column used to jump an
+  // octave or leave the forked A flat. Listen after every release.
+  for (const key of [0, 1, 4, 6, 9]) {
+    const p = instrument(api);
+    p.play({ ...oboeGesture(key, { ...controls, attack: 1 / 127, vibrato: 0.55, repeats: 1 }),
+      articulation: "detached" });
+    const audio = new Float32Array(4 * 48000 / 9);
+    for (let i = 0; i < audio.length; i += 128) {
+      const n = Math.min(128, audio.length - i);
+      audio.set(p.next(n).subarray(0, n), i);
+    }
+    for (let j = 1; j <= 4; j++) {
+      const end = Math.floor(j * 48000 / 9);
+      const hz = frequency(audio.subarray(end - 3072, end), { liveMic: true });
+      assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (key - 9)) < 60,
+        `Soft attack ${j} on MIDI ${key + 60} sounded at ${hz} Hz`);
+    }
+  }
   // G3. The second mode can persist well after the low B key closes.
   // Descend on the moving air, including a quiet attack from B4.
   for (const [from, velocity] of [[11, 1], [6, 64], [22, 64]]) {
@@ -544,13 +636,30 @@ try {
   await page.click('[data-stroke="natural"]');
   await page.evaluate(() => plug("b", "Breath box"));
   await ready("Breath box");
+  await page.evaluate(() => send("b", [0xbf, 92, 127]));
   await send([0x90, 69, 64]);
+  assert.equal(await page.evaluate(() => lastStrike.tongueHz), 9);
+  assert.equal(await page.textContent("#repeatRate"), "9.0/s");
+  await page.locator("#repeats").fill("64");
+  await page.evaluate(() => send("b", [0xbf, 121, 0]));
+  assert.equal(await page.textContent("#repeatRate"), "5.5/s");
+  assert(await page.evaluate(() => !("key" in lastShape) && lastShape.tongueHz > 5));
+  await page.locator("#repeats").fill("0");
+  assert.equal(await page.evaluate(() => lastShape.tongueHz), 0);
   await page.evaluate(() => send("b", [0xb0, 2, 0]));
   await pressure("0.00 kPa");
   await page.evaluate(() => send("b", [0xb0, 2, 64]));
   await pressure("5.85 kPa");
+  await page.keyboard.down("q");
+  await page.evaluate(() => send("b", [0xb0, 2, 0]));
+  await pressure("0.00 kPa");
+  assert.equal(await note(), "C5");
+  await page.evaluate(() => send("b", [0xbf, 92, 127]));
+  await page.keyboard.up("q");
+  assert.equal(await page.textContent("#repeatRate"), "9.0/s");
   await page.evaluate(() => plug("b"));
   await pressure("6.25 kPa");
+  assert.equal(await page.textContent("#repeatRate"), "Off");
   await page.keyboard.down("q");
   await send([0x90, 69, 100], [0xb0, 64, 127], [0x80, 69, 90]);
   assert.equal(await note(), "A4");

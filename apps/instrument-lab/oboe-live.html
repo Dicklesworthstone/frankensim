@@ -86,6 +86,11 @@
         <button data-stroke="portato" aria-pressed="false">Portato</button>
         <button data-stroke="detached" aria-pressed="false">Detached</button>
       </div>
+      <div class="repeats">
+        <label for="repeats">Tongue rate</label>
+        <input id="repeats" type="range" value="0" min="0" max="127" aria-describedby="repeatHelp">
+        <output id="repeatRate" for="repeats">Off</output>
+      </div>
       <div class="actions">
         <button id="demo">▶ Hear a phrase</button>
         <button id="tongue">Tongue <kbd>Space</kbd></button>
@@ -116,10 +121,12 @@
     </div>
     <p>Hold a note and try a slow bend. A small motion works the lips. A wider one changes fingering. The wheel marks your gesture in semitones. Watch the measured pitch to see how the air responds. At low breath the reed may fall silent.</p>
     <p>Try the same phrase with each articulation. Natural helps the harder leaps, Slur carries the air across overlaps, Portato brushes the tip of the reed and Detached separates notes with a firmer stroke. Repeating a key or tapping Space asks for a new attack under the same breath.</p>
+    <p id="repeatHelp">Hold a key and raise Tongue rate for a stream of strokes on one breath. Switch between Portato and Detached to feel the difference. In Mouth, replay a stroke and watch the tip leave the moving cane. Slide all the way left to sustain.</p>
     <p>MIDI 1.0 and MPE · These player settings are uncalibrated. The last key takes the air. Release it to return to the previous fingering.</p>
     <dl>
       <dt>Notes 60–84</dt><dd>Choose a fingering. Strike speed sets finger effort, tongue lift and breath. Release speed sets the breath taper.</dd>
       <dt>Breath &amp; expression</dt><dd>CC2 and CC11 shape blowing pressure. Either can cut the air. Aftertouch adds pressure. CC1 adds vibrato. Fine controls use CC34, 43 and 33.</dd>
+      <dt>Repeated tongue</dt><dd>CC92 sets the rate up to nine strokes per second. The higher of the slider and controller wins. At zero the slider takes over. A separate breath box or pedalboard can use any channel.</dd>
       <dt>Bend &amp; colour</dt><dd>The wheel follows the controller’s bend range. CC74 moves the lip. MPE adds each note’s bend, pressure and colour to its zone’s controls.</dd>
       <dt>Pedals</dt><dd>CC64 slows release, then holds a fingering at half travel. CC66 catches only keys already down. CC67 eases the breath. CC68 slurs overlapping notes across registers, even in Detached.</dd>
     </dl>
@@ -133,11 +140,12 @@
     <p>In Mouth, tap Space while holding a key. Choose Zoom to see the tongue meet the lower blade. When the tip drops away, the air sets the blades moving again. Replay or drag through the last attack in steps of 2.67 ms. The readout shows tongue force during contact, then clearance in millimetres. The two lip forces are upper and lower. The waveform, measured pitch and aperture stay live.</p>
     <p>Each lip presses a blade, supported by the teeth. The lower teeth follow the jaw. The tongue meets a moving surface. Only the slower lip load changes the working opening. The reed model includes fast tissue inertia and damping. The shapes illustrate a section through those contacts. They are estimates for an adult player.</p>
     <p>In Breath, hold a note for several seconds and watch the diaphragm rise. The air left above the residual lung volume limits the pressure you can produce. Release the key. Air enters at the corners of the mouth and the diaphragm descends. The two lungs refill at different rates. A new note interrupts the draw. This quiet interval is silent in live play.</p>
+    <p>Hold a note and select Rib cage. Muscles supply effort and the stretched lungs contribute recoil. As flow changes, the muscles take time to adjust. Δp shows how far the pressure is above or below the player’s aim. Tap <kbd>Space</kbd> and watch the flow drop as the tongue lands. In Mouth, select Lips to see how far the cheeks move under pressure.</p>
     <p>Press <kbd>Z</kbd> for C4, then <kbd>E</kbd> for E5. On low C, both little fingers move the long levers and the right one shades the opening. On high E, the left thumb opens a register vent. Nine digits act on springs through soft pads. Choose R thumb to see how much weight comes off the rest as fingers lift. The estimate assumes a 690 g oboe held at 45° without a strap. The grip and lever geometry are estimates. The springs use flute measurements. The other 14 vents take 10 ms for a full stroke.</p>
     <p>Breath also changes lip opening. Vibrato grows on sustained notes. Room blends the selected microphone with a spaced pair in a small club, computed from the same signal and a simulated room response. The dry signal uses 20 Pa full scale. The live player and room differ from the Partita. No recorded notes are loaded.</p>
     <p>Hold one note, turn Room down and move the mic. Open holes and the bell send sound along different paths. Their waves reinforce or cancel at the capsule. Paths shows the travel times and instantaneous flow at the outlets. Amber flows out and blue flows in. Changing position leaves the reed and fingers alone. The microphones crossfade over 2.7 ms once sound has reached the new one.</p>
     <p>Aperture is the area-equivalent height of the slit. Volume sets one monitor gain for every key, initially 4×. Set it to 1 for the original microphone level.</p>
-    <p>The acoustic shape behind the lips stays fixed. The room uses one source at the bell. The Partita also follows the separate outlets along the bore. The player times gestures in samples. A late command waits for the next available point in the same 128-frame cycle. It cannot change sound already in the queue.</p>
+    <p>The throat keeps one shape. The cheeks yield to the pressure in the mouth. The room uses one source at the bell. The Partita also follows the separate outlets along the bore. The player times gestures in samples. A late command waits for the next available point in the same 128-frame cycle. It cannot change sound already in the queue.</p>
     <p><span id="timing"></span> <a id="latency"></a></p>
     <p id="renderer"></p>
   </details>

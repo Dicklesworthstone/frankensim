@@ -2,21 +2,21 @@
 // control or note oscillator. The worker warms up Wasm, then either feeds
 // the buffered path or hands the compiled module to the direct worklet.
 const block = 128,
-  probes = 119 + 9 * 5 + 16,
+  probes = 119 + 9 * 5 + 22,
   rate = 48000,
   frames = block + probes;
 // A breath up to A, an articulated reply and a quieter echo.
 // Fingering, duration in control intervals, initial and final air effort,
 // and an explicit stroke. Only player commands change during the swell.
 const phrase = [
-  [9, 146, 0.955, 1.03, true], [12, 76, 1, 0.98],
-  [16, 74, 1.01, 0.995], [21, 104, 1.045, 0.972],
-  [19, 68, 1, 1.012, true], [17, 66, 0.946, 0.933],
-  [16, 83, 1.01, 1.025], [14, 86, 1.02, 0.976, true],
-  [12, 82, 1.01, 0.943, true], [12, 70, 0.96, 0.983, true],
-  [11, 76, 0.99, 1.012], [9, 84, 1.015, 1.035],
-  [7, 78, 0.95, 0.891, true], [5, 93, 0.988, 0.963],
-  [7, 85, 0.897, 0.878], [9, 315, 0.97, 0.85],
+  [9, 146, 0.902, 1.026, true], [12, 76, 0.91, 0.90],
+  [16, 74, 1.018, 1.06], [21, 104, 1.015, 0.884],
+  [19, 68, 0.93, 0.982], [17, 66, 1.026, 0.98],
+  [16, 83, 0.988, 0.93], [14, 86, 1.042, 0.956],
+  [12, 82, 0.94, 0.88], [12, 70, 0.89, 0.926, true],
+  [11, 76, 0.974, 1.034], [9, 84, 1.025, 0.967],
+  [7, 78, 0.91, 0.935, true], [5, 93, 0.981, 0.965],
+  [7, 85, 0.935, 0.91], [9, 315, 0.959, 0.901],
 ];
 
 // Player's fingerings from low C to high C, rehearsed for a wet reed.
@@ -31,12 +31,12 @@ const fingers = [
   [6815744, 5400, 301, 0, 19, 0.74],
   [7602176, 5500, 311, 0, 18, 0.59],
   [7733248, 5511, 311, 0.03, 17, 0.54],
-  [7667712, 6380, 377, 0, 16, 0.6],
+  [7667712, 6380, 377, 0, 16, 0.65],
   [7634944, 4910, 282, 0],
   // Fork through F while holding its vent part way. This keeps the
   // lower mode sounding even on a soft D or a very strong descent.
   [7708672, 5710, 315, 0.18, 15, 0.32],
-  [7688192, 6440, 375, 0.02, 12, 0.78],
+  [7688192, 6440, 375, 0.02, 12, 0.86],
   [7694336, 6400, 343, 0],
   [7627776, 6250, 335, 0.07],
   [7697664, 5800, 317, 0],
@@ -46,7 +46,9 @@ const fingers = [
   [7602208, 5790, 330, 0],
   [8126468, 6466, 265, 0],
   [7667716, 7140, 379, 0.06],
-  [7405572, 8180, 288, 0.43],
+  // Roll the lower vent part way open from E. This leaves the octave
+  // key down across E–F and takes less travel on the way back to E.
+  [7667716, 8060, 304, 0.63, 18, 0.28],
   [7438340, 8970, 330, 0.76],
   [7696388, 8550, 397, 0.43],
   [7698436, 8750, 352, 0.43],
@@ -55,6 +57,11 @@ const fingers = [
   [7693441, 9644, 366, 0.76],
   [7699649, 9300, 310, 0.71],
 ];
+
+function ease(x) {
+  const u = Math.max(0, Math.min(1, x));
+  return u * u * (3 - 2 * u);
+}
 
 export function instrument(api) {
   const ptr = api.oboe_init();
@@ -77,6 +84,10 @@ export function instrument(api) {
   if (!api.oboe_listen(1)) throw Error("Cannot position the microphone");
   if (!api.oboe_touch(64 / 127)) throw Error("Cannot initialise the fingers");
   if (!api.oboe_breath(0)) throw Error("Cannot initialise the airway");
+  // Keep the tongue near the cane. Brace against most of the mean
+  // pressure and allow the respiratory muscles 20 ms to adjust to load.
+  // These are player choices, not measured anatomy.
+  if (!api.oboe_posture(0.00095, 0.985, 0.020)) throw Error("Cannot prepare the mouth");
   const rest = api.oboe_block(0, 0, 0.00032, 0, 0, 23, 0);
   if (!rest) throw Error("Cannot seat the pads");
   const idle = new Float32Array(api.memory.buffer, rest + 4 * block, probes).slice();
@@ -94,9 +105,11 @@ export function instrument(api) {
     colour = 0,
     pressure = 0;
   let age = 0,
+    beat = 0,
     wind = 0,
     load = 0,
     touch = 0,
+    contactSpan = 0,
     tail = 0,
     clock = 0,
     remaining = 0,
@@ -106,6 +119,10 @@ export function instrument(api) {
   const decay = 84;
   let score = -1,
     left = 0;
+  // Manual and CC92 strokes use the same contact as a key repetition.
+  // Keep the fractional deadline so irregular periods do not drift to a
+  // packet boundary. No timer runs while a fingering is released.
+  let tongueHz = 0, nextTouch = Infinity;
   const events = [];
   let epoch, quiet = 0, started = false;
   // Map DOM timestamps to the sample clock of this breath. The worker
@@ -161,7 +178,16 @@ export function instrument(api) {
     }
     if ("travel" in event) travel = event.travel;
     if ("lip" in event) colour = event.lip;
+    if ("tongueHz" in event && event.tongueHz !== tongueHz) {
+      const hz = event.tongueHz;
+      if (!(hz >= 0 && hz <= 9)) throw Error("Invalid tongue rate");
+      // Preserve the fraction of a stroke still to go while sliding.
+      const rest = Number.isFinite(nextTouch) ? (nextTouch - clock) * tongueHz : rate;
+      tongueHz = hz;
+      nextTouch = held && score < 0 && hz ? clock + rest / hz : Infinity;
+    }
     if (event.demo) {
+      nextTouch = Infinity;
       remaining = 0;
       score = 0;
       left = 0;
@@ -170,6 +196,7 @@ export function instrument(api) {
     if (!("key" in event)) return;
     score = -1;
     finger(event);
+    nextTouch = held && tongueHz ? clock + rate / tongueHz : Infinity;
   }
   function finger(event) {
     // Contact, key travel and the continuous breath have separate clocks.
@@ -202,16 +229,46 @@ export function instrument(api) {
     // The low C extension also needs time for the pads to close,
     // even when the performer strikes hard. Leave slurs untouched.
     if (event.key === 0 && touch > 0) touch = Math.max(touch, 5);
-    load = stroke === "portato" ? 0.38 + 0.14 * strength : 0.64 + 0.08 * strength;
+    // From silence use the full seat. The portato brush only has a
+    // column of moving air to interrupt after the first note.
+    load = held && stroke === "portato" ? 0.38 + 0.14 * strength : 0.64 + 0.08 * strength;
     if (held && event.key === 3 && stroke === "natural") touch = Math.max(touch, 12);
     if (held && !repeat && event.key === 13 && stroke === "natural") {
       touch = 6;
       load = 0.20;
     }
+    // The long column must re-form before the fork closes on a drop
+    // to A. Stay seated about 11 ms longer. A held A needs no new fork.
+    if (held && key >= 14 && event.key === 9 && stroke === "natural") touch += 4;
+    // On repeated strokes the key is already seated and the tongue
+    // only has its resting clearance to cross. A lighter, shorter
+    // touch keeps the column moving between the two syllables.
+    if (repeat) {
+      // A long seal lets the forked A sag or the long column jump
+      // register. Keep air under the half-open vents in particular.
+      const shaded = key >= 1 && key <= 3;
+      const light = stroke === "portato", separate = stroke === "detached";
+      touch = key <= 9 ? 4 : Math.max(4, attack);
+      if (key === 6) {
+        load = separate ? 0.118 : light ? 0.092 : 0.106;
+      } else if (shaded) {
+        if (separate || light) load = (separate ? 0.105 : 0.09) + 0.045 * strength;
+        else {
+          touch = Math.max(4, attack);
+          load *= 0.077 + 0.18 * strength * strength;
+        }
+      } else if (separate) {
+        touch += key <= 9 ? 1 : 7;
+        load = key <= 9 ? 0.143 : 0.235 + 0.065 * strength;
+      } else if (light) load = 0.105 + 0.043 * strength;
+      else load *= key === 4 ? 0.194 : 0.225;
+    }
+    contactSpan = touch;
     if (!held) wind = 0;
-    // Leave the keys in place on a repeated note, except on A.
-    // The sustained fork can jump register on a second impulse.
-    if (!repeat || key === 9) age = 0;
+    // The tongue can start a new stroke while the fingers stay seated.
+    // Restarting the fork on A at each repetition gives an audible chirp.
+    beat = 0;
+    if (!repeat) age = 0;
     from = held ? key : -1;
     key = event.key;
     held = true;
@@ -226,7 +283,7 @@ export function instrument(api) {
         finger({ key: null });
       } else {
         const [note, beats, , , tongue] = phrase[score++];
-        finger({ key: note, tongue });
+        finger({ key: note, tongue, legato: articulation === "natural" && !tongue });
         left = beats - 1;
       }
     }
@@ -236,6 +293,15 @@ export function instrument(api) {
   function command() {
     let [mask, p, opening, lip, h = 23, lift = 0] = fingers[key];
     const slur = stroke === "slur";
+    // Unfork both quiet Gs in the reply. The open vent speaks on
+    // less wind, leaving room for the next F to grow.
+    if (score > 0 && key === 7) {
+      mask = 7696384;
+      h = 23;
+      p = 5610;
+      opening = 312;
+      lip = 0.028;
+    }
     // On a long descent to C, let the left little finger follow the
     // right. Keep the low B vent free through the attack. Closing both
     // extensions together can leave the column on its second mode.
@@ -338,17 +404,44 @@ export function instrument(api) {
       h = 23;
     }
     if (key === 8 && age < 24) mask = 7698432;
-    if (key === 9) {
+    if (key === 9 && from < 0) {
       if (age < 15) mask = 7699456;
-      // The first stroke starts on an empty column. A repetition has
-      // air in motion and needs more space while the tongue moves away.
-      const u = Math.max(0, Math.min(1, (32 - age) / 15));
-      const w = u * u * (3 - 2 * u);
-      if (from < 0) {
-        p *= 1 + 0.055 * w;
-        opening *= 1 - 0.025 * w;
-        lip -= 0.06 * w;
-      } else if (from === 9) opening *= 1 + 0.08 * w;
+      const w = ease((32 - age) / 15);
+      p *= 1 + 0.055 * w;
+      opening *= 1 - 0.025 * w;
+      lip -= 0.06 * w;
+    }
+    const repeat = from === key;
+    const rolling = key >= 4 && key !== 6 && key !== 13;
+    const drop = key === 9 && from >= 14 && stroke === "natural";
+    const lower = (key === 4 || key === 5) && from >= 0 && stroke === "natural";
+    if (held && from >= 0 && !repeat && rolling && !drop && !lower && beat < 12) {
+      // The fingers lead a change of embouchure. Carry the previous
+      // breath and jaw setting under them. Leave expression, including
+      // a cut to zero pressure, on the controller's own sample clock.
+      const ms = (beat + 1) * block * 1000 / rate;
+      const previous = fingers[from];
+      p += (previous[1] - p) * (1 - ease(ms / (slur ? 31 : 26)));
+      opening += (previous[2] - opening) * (1 - ease(ms / 30));
+      lip += (previous[3] - lip) * (1 - ease(ms / 26));
+    }
+    // The thumb can anticipate the octave vent in a known slur. A
+    // live player gets only the follow-through after pressing E.
+    if (score === 2 && left < 9 && slur) {
+      const lead = ease((9 - left) / 9);
+      if (left < 3) mask |= 1 << 2;
+      p *= 1 + 0.15 * lead;
+      opening *= 1 + 0.09 * lead;
+    }
+    if (held && key === 16 && from === 12 && slur) {
+      const roll = ease((20 - beat) / 15);
+      p *= 1 + 0.19 * roll;
+      opening *= 1 - 0.10 * roll;
+    }
+    if (score === phrase.length) {
+      const end = ease((age - 135) / 180);
+      p *= 1 - 0.127 * end;
+      opening *= 1 - 0.043 * end;
     }
     // Ease the breath for a connected ending. A detached stroke uses
     // the tongue against the moving tips while pressure is still high.
@@ -359,9 +452,14 @@ export function instrument(api) {
     // blades spring apart and pumps another pulse through the bore.
     const stop = stroke === "detached" || stroke === "portato";
     const cutoff = stroke === "detached" ? 0 : Math.round(0.55 * (release - 8));
-    const ease = Math.max(0, Math.min(1, (stopping - release + 1) / 12));
-    const tongue = held ? (touch > 0 ? load : 0)
-      : !stop || stopping < cutoff ? 0 : 0.68 * (1 - ease * ease * (3 - 2 * ease));
+    const brush = from >= 0 && !stop && rolling && !slur;
+    let press = load;
+    if (touch > 0 && (brush || repeat)) {
+      const taper = ease(Math.min(beat + 1, touch) / 2.7);
+      press *= taper * (repeat ? 1 : drop ? 0.72 : lower ? 0.60 : 0.38);
+    }
+    const tongue = held ? (touch > 0 ? press : 0)
+      : !stop || stopping < cutoff ? 0 : 0.68 * (1 - ease((stopping - release + 1) / 12));
     const depth = vibrato * Math.min(1, Math.max(0, (wind - 48) / 100));
     // Continue the player's breath pulse across fingers, as in the
     // Partita. The slower jaw motion follows the pressure change.
@@ -373,10 +471,38 @@ export function instrument(api) {
       const [, span, from, to] = phrase[score - 1];
       const u = 1 - left / span;
       phraseAir = from + (to - from) * u * u * (3 - 2 * u);
+      if (score === phrase.length) phraseAir += 0.079 * ease(u / 0.43) * ease((0.92 - u) / 0.48);
     }
 
-    const effort = breath * phraseAir + 0.038 * pulse * Math.min(1, 4 * breath);
+    const effort = breath * phraseAir + (score > 0 ? 0.07 : 0.057) * pulse * Math.min(1, 4 * breath);
+    // Keep the upper vents clear for the first 80 ms on a tongued
+    // descent to A. Relax the grip as the right hand takes the fork.
+    if (held && drop && beat < 41) {
+      if (beat < 30) mask = 7699456;
+      const hold = ease((41 - beat) / 24);
+      p *= 1 + 0.02 * hold;
+      opening *= 1 - 0.035 * hold;
+      lip += 0.095 * hold;
+    }
+    // Seat E and F on a fresh breath impulse as the pads land.
+    // Without this a light touch can leave the octave ringing.
+    if (held && (lower || (repeat && (key === 4 || key === 5))) && beat < 43) {
+      const push = ease((43 - beat) / 21) * Math.max(0.35, Math.min(1, (1.075 - effort) / 0.16));
+      p *= 1 + 0.093 * push;
+      opening *= 1 + 0.067 * push;
+    }
+    if (key === 4 && from < 0 && age < 40) {
+      // Gather the blades slightly on a quiet E while the pad travels.
+      const gather = Math.min(1, (40 - age) / 20) * Math.min(1, Math.max(0, (1 - effort) * 9));
+      opening *= 1 - 0.04 * gather;
+      p *= 1 + 0.02 * gather;
+    }
+    if (key === 7 && effort < 1) opening *= 1 - 0.025 * Math.min(1, (1 - effort) * 7);
     if (key === 0) {
+      // A quiet repeat needs the narrower slit too. Release the jaw
+      // gradually while the tongue returns to its resting clearance.
+      if (repeat && beat < 40)
+        opening *= 1 - 0.033 * ease((40 - beat) / 24) * ease((1.01 - effort) / 0.08);
       // Start the long column against a slightly narrower slit. Move
       // the lip contact in as the reed starts to speak. A forceful
       // breath needs less help from the jaw to close the blades.
@@ -385,7 +511,16 @@ export function instrument(api) {
         Math.max(0, Math.min(1, (28 - age) / 18));
       lip -= 0.04 * (1 - push) * Math.max(0, Math.min(1, (48 - age) / 32));
     }
-    if (key === 6) opening -= 60 * Math.max(0, 1 - Math.max(0.8, effort));
+    if (key === 6) {
+      // On a re-attack leave the fork still. Yield at the jaw through
+      // the release instead of starting the longer finger motion again.
+      if (repeat && beat < 42) {
+        const yieldLip = ease((42 - beat) / 24);
+        p *= 1 + 0.031 * yieldLip;
+        opening *= 1 + 0.058 * yieldLip;
+      }
+      opening -= 60 * Math.max(0, 1 - Math.max(0.8, effort));
+    }
     const target = p * effort;
     nextPressure = pressure;
     if (held) {
@@ -395,6 +530,16 @@ export function instrument(api) {
         (remaining + block * Math.max(0, 4 - Math.min(wind, age)));
     } else if (stopping >= (stroke === "detached" ? 3 : 0))
       nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
+    if (held && repeat && beat < 43) {
+      // Lighten the breath as the tip lands, then follow through.
+      // Pressure alone is requested. Contact and flow set the break.
+      const after = beat + 0.5 - contactSpan;
+      const settle = ease((beat + 0.5) / 4) * ease(1 - after / 8);
+      const liftOff = ease(after / 7) * ease((28 - after) / 19);
+      const swing = (key >= 1 && key <= 4) || key === 6 ? 0.025
+        : stroke === "portato" ? 0.035 : stroke === "detached" && key > 9 ? 0.085 : 0.06;
+      nextPressure *= 1 + swing * (0.38 * liftOff - settle);
+    }
     // On the forked A a moving lip readily excites the next bore mode.
     // Keep support steady and pulse the breath on that fingering.
     const support = key === 9 ? lip : Math.max(0, lip + 0.028 * depth * Math.sin(phase - 0.35) + 0.03 * colour);
@@ -419,7 +564,13 @@ export function instrument(api) {
     let start = 0;
     while (start < size) {
       while (events.length && events[0].frame === clock) apply(events.shift().event);
-      const until = events.length ? events[0].frame - clock : size;
+      // Give a simultaneous key change or release priority over a repeat.
+      if (Math.round(nextTouch) <= clock) {
+        if (remaining) pressure = packet[block + 118];
+        finger({ key, tongue: true });
+        nextTouch += rate / tongueHz;
+      }
+      const until = Math.min(events[0]?.frame ?? Infinity, Math.round(nextTouch)) - clock;
       let count = Math.min(size - start, until);
       if (tail || score >= 0) {
         if (!remaining) knot();
@@ -434,6 +585,7 @@ export function instrument(api) {
           pressure = nextPressure;
           if (held) {
             age++;
+            beat++;
             wind++;
             if (touch) touch--;
           } else tail--;
@@ -468,15 +620,15 @@ export function instrument(api) {
       const memory = new Uint8Array(api.memory.buffer).slice();
       const pending = events.slice();
       const state = [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
-        travel, colour, pressure, age, wind, load, touch, tail, clock, remaining, nextPressure,
-        dirty, score, left, epoch, quiet, started];
+        travel, colour, pressure, age, beat, wind, load, touch, tail, clock, remaining, nextPressure,
+        dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan];
       return () => {
         new Uint8Array(api.memory.buffer).set(memory);
         events.length = 0;
         events.push(...pending);
         [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
-          travel, colour, pressure, age, wind, load, touch, tail, clock, remaining, nextPressure,
-          dirty, score, left, epoch, quiet, started] = state;
+          travel, colour, pressure, age, beat, wind, load, touch, tail, clock, remaining, nextPressure,
+          dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan] = state;
       };
     },
     get active() {
