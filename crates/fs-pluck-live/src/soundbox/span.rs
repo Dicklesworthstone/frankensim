@@ -43,6 +43,14 @@ pub(super) struct Tail {
     threshold: f64,
 }
 
+/// Excess arc length in metres relative to the unloaded line, through
+/// the whole return path and between the first pin and the jaw centre.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Run {
+    pub total: f64,
+    pub prefix: f64,
+}
+
 impl Tail {
     /// Uniform patch of half-width a centred a distance u along a span
     /// of length L. Averaging min(x,y) - x y / L over both the load and
@@ -82,6 +90,31 @@ impl Tail {
             [rise, 0.],
             tension,
         )
+    }
+
+    /// Integrate |slope|²/2. The slope is constant outside the uniform
+    /// pressure patch, linear within it and jumps at a supporting rail.
+    /// A stay under a saddle clamp, a belt over a platen and a loom
+    /// warp through a heddle all draw this length from the axial port.
+    /// chord is relative to the unloaded slope, load and tension in N.
+    pub fn path(self, chord: [f64; 2], load: [f64; 2], tension: f64) -> Run {
+        let mut run = Run::default();
+        let a = self.width;
+        let reaction = self.reaction(-load[0]) / tension;
+        for (slope, force, support) in [(chord[0], load[0], reaction), (chord[1], load[1], 0.)] {
+            let jump = force / tension;
+            let left = slope + self.share * jump + (1. - self.backup / self.gap) * support;
+            let centre = left - 0.5 * jump;
+            let right = left - jump;
+            let end = right - support;
+            let near = 0.5 * (self.inset - a) * left * left;
+            run.prefix += near + a * (left * left + left * centre + centre * centre) / 6.;
+            run.total += near
+                + a * (left * left + left * right + right * right) / 3.
+                + 0.5 * (self.backup - self.inset - a) * right * right
+                + 0.5 * (self.gap - self.backup) * end * end;
+        }
+        run
     }
 }
 
@@ -250,6 +283,7 @@ impl Default for Patch {
 pub(super) struct Span {
     pub card: [f64; 10],
     stations: [f64; 20],
+    setback: f64,
     nominal: f64,
     axial: f64,
     wave: Extension,
@@ -270,6 +304,7 @@ impl Span {
         Self {
             card,
             stations: core::array::from_fn(|i| card[0] * 2f64.powf(-(i as f64) / 12.)),
+            setback: 0.,
             nominal: card[1],
             axial: 0.,
             wave: Extension::default(),
@@ -282,12 +317,31 @@ impl Span {
         }
     }
 
+    /// Move the near support without stretching the guide layout. The
+    /// card already gives the installed pin-to-pin distance in metres.
+    pub fn offset(&mut self, distance: f64) -> bool {
+        let length = self.card[0];
+        if !(0.0..length).contains(&distance) {
+            return false;
+        }
+        let mut stations = self.stations;
+        for (i, l) in stations.iter_mut().enumerate().skip(1) {
+            *l = distance + (length - distance) * 2f64.powf(-(i as f64) / 12.);
+        }
+        if !stations.windows(2).all(|p| p[0] > p[1]) {
+            return false;
+        }
+        self.stations = stations;
+        self.setback = distance;
+        true
+    }
+
     pub fn length_at(&self, fret: f64) -> f64 {
         let index = fret as usize;
         if index < self.stations.len() && index as f64 == fret {
             self.stations[index]
         } else {
-            self.card[0] * 2f64.powf(-fret / 12.)
+            self.setback + (self.card[0] - self.setback) * 2f64.powf(-fret / 12.)
         }
     }
 
@@ -391,6 +445,7 @@ impl Span {
         pin: [f64; 2],
         approach: f64,
         grip: Option<Grip<'_>>,
+        path: Option<Run>,
     ) -> ([f64; 3], f64) {
         let [scale, t, ..] = self.card;
         let mut slope = pin.map(|x| x / t);
@@ -400,7 +455,11 @@ impl Span {
             let l = self.length;
             (slope[0] * slope[0] + slope[1] * slope[1]) * l * scale / (scale - l)
         };
-        let mut extension = 0.5 * leg - approach;
+        let mut extension = if let Some(run) = path {
+            0.5 * self.length * (slope[0] * slope[0] + slope[1] * slope[1]) + run.total
+        } else {
+            0.5 * leg
+        } - approach;
         let mut force = pin;
         let mut energy = 0.;
         for h in &self.terms[..self.count] {
@@ -421,9 +480,15 @@ impl Span {
             let a = self.length + pad.inset;
             let share = (scale - a) / scale;
             // Without friction, each length takes strain extension/scale.
-            // Only the far leg's straight ramp lies beyond the jaw.
-            let far = 0.5 * leg * self.length / scale;
-            let free = far * ((scale - a) / (scale - self.length)) - share * extension;
+            // The excess beyond the jaw pulls material from the near
+            // side. Only that part goes into its free axial movement.
+            let beyond = if let Some(run) = path {
+                run.total - run.prefix
+            } else {
+                let far = 0.5 * leg * self.length / scale;
+                far * ((scale - a) / (scale - self.length))
+            };
+            let free = beyond - share * extension;
             let w = &mut self.wave;
             let (shear, stored) = if w.count == 0 {
                 pad.shear(free, a * share / (scale * self.axial), 0., 0.)
@@ -786,6 +851,47 @@ impl Span {
         true
     }
 
+    /// Fraction of a steady patch load carried at the far support.
+    /// Project x/L in the same finite basis used for the incoming waves.
+    pub fn far_share(&self, patch: &Patch) -> f64 {
+        self.terms[..self.count]
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (if i % 2 == 0 { h.beta } else { -h.beta }) * patch.q[i])
+            .sum()
+    }
+
+    /// Couple both transverse waves to a yielding far termination.
+    /// Impedances are in N s/m. The slow lift sets the mean chord.
+    /// Only the alternating traction of the waves drives this port.
+    /// Examples include a cable leaving a lined clamp, a yarn lifting
+    /// off a padded guide and a belt coming off a rubber idler.
+    ///
+    /// The far-end arm is the projection of x/L, as in slide().
+    /// Use midpoint traction so each axis loses exactly dt Z v²
+    /// relative to static equilibrium during this substep. The downward
+    /// preload in N already contributes to the sag of the released line.
+    pub fn yield_end(&mut self, impedance: [f64; 2], preload: f64) -> [f64; 2] {
+        let modes = &mut self.terms[..self.count];
+        let mut force = [preload, 0.];
+        let mut tangent = 0.;
+        for (i, h) in modes.iter().enumerate() {
+            let b = if i % 2 == 0 { h.beta } else { -h.beta };
+            tangent += b * b;
+            for (f, m) in force.iter_mut().zip(h.motion) {
+                *f += b * m[0];
+            }
+        }
+        let velocity = std::array::from_fn(|j| force[j] / (impedance[j] + 0.5 * DT * tangent));
+        for (i, h) in modes.iter_mut().enumerate() {
+            let b = if i % 2 == 0 { h.beta } else { -h.beta };
+            for (m, v) in h.motion.iter_mut().zip(velocity) {
+                m[0] -= DT * b * v;
+            }
+        }
+        velocity
+    }
+
     /// Viscous contact against an arrested object. Implicit in velocity.
     /// This removes work, including across a modal node when the neighbouring
     /// patch of the fingertip touches the span.
@@ -867,6 +973,42 @@ mod tests {
         s
     }
     #[test]
+    fn g1_lined_cable_clamp_takes_the_work_of_both_waves() {
+        let mut s = line();
+        let z = [0.27, 0.16];
+        s.terms[0].motion = [[0.017, 0.011], [-0.003, -0.020]];
+        s.terms[1].motion = [[-0.014, -0.004], [0.005, 0.001]];
+        let before = energy(&s);
+        let v = s.yield_end(z, 0.);
+        let loss = DT * (z[0] * v[0].powi(2) + z[1] * v[1].powi(2));
+        assert!(v[0] > 0. && v[1] < 0. && loss > 0.);
+        assert!((before - energy(&s) - loss).abs() < 1e-15);
+
+        // Clamp at the right end of a taut cable. Equal amplitudes in
+        // the first two modes have equal and opposite slopes there.
+        let mut balanced = line();
+        balanced.terms[0].motion[0][0] = 0.02;
+        balanced.terms[1].motion[0][0] = 0.02;
+        assert!(balanced.yield_end(z, 0.)[0].abs() < 1e-14);
+    }
+
+    #[test]
+    fn g1_padded_cable_support_carries_static_patch_without_launching_a_wave() {
+        let mut s = line();
+        let (x, load) = (0.108, 0.83);
+        let p = s.patch(x, 0.00325);
+        let preload = load * s.far_share(&p);
+        // Balance of moments about the other end, up to modal truncation.
+        assert!((preload - load * x / s.length).abs() < 0.01);
+        for (h, v) in s.terms[..s.count].iter_mut().zip(p.v) {
+            h.motion[0][0] = -v * load / h.w;
+        }
+        let z = [0.23, 0.14];
+        assert!(s.yield_end(z, preload)[0].abs() < 1e-12);
+        assert!(s.yield_end(z, 0.)[0] < -0.01);
+    }
+
+    #[test]
     fn g1_belt_loaded_at_midspan_then_released() {
         let mut belt = line();
         let [length, _, mu, ..] = belt.card;
@@ -879,7 +1021,7 @@ mod tests {
         let mut reaction = 0.;
         for _ in 0..12000 {
             belt.contact(x, 0.).unwrap().force = force;
-            reaction = belt.reaction([0.; 2], 0., None).0[2];
+            reaction = belt.reaction([0.; 2], 0., None, None).0[2];
             belt.propagate(0.);
         }
         // Equal loads at the supports, even modes absent. After
@@ -922,6 +1064,69 @@ mod tests {
     }
 
     #[test]
+    fn g1_moving_pin_preserves_distances_between_guides() {
+        let mut cord = line();
+        let base = cord.card[0];
+        let delta = 0.002;
+        let mut longer = cord.card;
+        longer[0] += delta;
+        let mut other = Span::new(longer);
+        assert!(!other.offset(longer[0]));
+        assert!(!other.offset(f64::NAN));
+        assert!(other.offset(delta));
+        // A positive scale can still collapse adjacent guides in f64.
+        // The rejected installation must leave both lookups intact.
+        assert!(!other.offset(longer[0].next_down()));
+        for n in [0., 1., 6.25, 12., 19.] {
+            assert!(cord.tune(n) && other.tune(n));
+            assert!((other.length - cord.length - delta).abs() < 1e-15);
+            let ratio = other.terms[0].w / cord.terms[0].w;
+            assert!((ratio - cord.length / (cord.length + delta)).abs() < 1e-14);
+        }
+        assert!((other.length_at(12.) - 0.327).abs() < 1e-15);
+        assert_eq!(cord.length_at(0.), base);
+    }
+
+    #[test]
+    fn g1_clamped_belt_over_a_backup_rail() {
+        let mut belt = line();
+        let [scale, t, ..] = belt.card;
+        let ea = 1200.;
+        assert!(belt.axial(ea) && belt.tune(12.));
+        let gap = scale - belt.length;
+        let u = 0.04;
+        let a = 0.006;
+        let load = 3.;
+        // Clamp halfway between two level idlers. The normal deflection
+        // is symmetric, while side pull acts over the entire belt.
+        let tail = Tail::new(gap, 2. * u, u, a, [0.; 2], t);
+        let normal = tail.path([0.; 2], [-load, 0.], t);
+        // By virtual work, T * extra length is half load times mean
+        // travel. Outside the clamp the slope magnitude is load/(2T).
+        let travel = load / (2. * t) * (u - 2. * a / 3.);
+        let extra = 0.5 * load * travel / t;
+        assert!((normal.total - extra).abs() < 1e-16);
+        assert!((normal.prefix - 0.5 * extra).abs() < 1e-16);
+        let run = tail.path([0.; 2], [-load, 1.], t);
+        let side = (u * (1. - u / gap) - a / 3.) / (2. * t * t);
+        assert!((run.total - extra - side).abs() < 1e-16);
+        let mut slip = None;
+        let grip = Grip {
+            inset: u,
+            travel: 0.,
+            stiffness: 500.,
+            limit: 1.,
+            normal: load,
+            slip: &mut slip,
+        };
+        let ([_, _, pull], _) = belt.reaction([0.; 2], 0., Some(grip), Some(normal));
+        assert!((pull - ea * extra / scale).abs() < 1e-13);
+        // Half of the extra material goes to each side. Remove the
+        // free strain already provided by the far length.
+        assert!((slip.unwrap() + extra * u / scale).abs() < 1e-16);
+    }
+
+    #[test]
     fn g1_midspan_fairlead_and_two_axis_guy_stretch() {
         let mut guy = line();
         let [scale, t, mu, ..] = guy.card;
@@ -939,7 +1144,7 @@ mod tests {
         let take_up = 0.00001;
         let excess = (25e-6 + 5e-6 * PI * PI / 4.) / l - take_up;
         let expected = ea / scale * excess;
-        let ([z, y, pull], stored) = guy.reaction(pin, take_up, None);
+        let ([z, y, pull], stored) = guy.reaction(pin, take_up, None, None);
         assert!((pull - expected).abs() < 1e-12);
         assert!((z - (t + expected) * (0.003 + PI * 0.001) / l).abs() < 1e-12);
         assert!((y + (t + expected) * (0.004 + PI * 0.002) / l).abs() < 1e-12);
@@ -980,7 +1185,7 @@ mod tests {
                 normal: 2.,
                 slip: &mut slip,
             };
-            rope.reaction([0.; 2], 0., Some(grip)).0[2]
+            rope.reaction([0.; 2], 0., Some(grip), None).0[2]
         };
         // Two axial lengths 60:40. The jaw and rope deflect by their
         // respective compliances. The near support carries 40% of shear.

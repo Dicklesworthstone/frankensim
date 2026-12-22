@@ -190,7 +190,7 @@ function guide(p){
     girth[3]=max(girth[3],p.contour.nail.width*.60);
     girth[2]=max(girth[2],girth[3]*1.065);
   }
-  return {side,pts,axes,back,size,load,p,girth};
+  return {side,pts,axes,back,size,load,p,girth,detail:p.palmDown||!!girth};
 }
 
 // Cross sections use a material angle around the bone. +sin is dorsal,
@@ -296,21 +296,24 @@ const creases=Array.from({length:27},(_,i)=>
 // Flexion opens the dorsal knuckle. The palmar folds close into the
 // angle between the links. Interpolating a circular tube there gives a
 // self-intersection long before the phalanges reach full flexion.
-function knuckleSkin(ring,g,j,radius,run){
-  const {pts,axes,back,size}=g;
+function knuckleSkin(ring,g,j,radius,run,approach=run){
+  const {pts,axes,back,size,detail}=g;
   const next=axes[j],prev=axes[j-1],mid=lerp(prev,next,.5).normalize();
   const top=lerp(back[j-1],back[j],.5).normalize();
   const ca=max(.32,mid.dot(prev)),sa=prev.dot(top);
   const r=radius*size;
   const profile=g.p.contour;
+  const curved=profile&&!g.p.palmDown;
   const from=profile&&g.girth[j],to=profile&&g.girth[j+1];
   for(let i=-13;i<=13;i++){
     const f=i/13,t=abs(f),one=1-t;
+    const reach=f<0?approach:run;
     const shaft=profile?between(from,to,smooth(.5+.5*f)):0;
     // A pair of condyles wider than the shaft, under one continuous
     // sleeve. Scale the distal joint to the supporting finger.
     const articular=profile?(j===1?from:sqrt(.5*profile.nail.jointWidth*from)):0;
     const width=profile?between(shaft,articular,(j===1?.84:.52)*smooth(one))
+      +(curved?(.44*bell((t-.24)/.21)-.26*bell((f-.58)/.25))*smooth(one):0)
       :r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22))
       *(g.p.palmDown?(j===1?1.12:1.075):1);
     const row=creases[i+13],curve=smooth(t);
@@ -318,28 +321,36 @@ function knuckleSkin(ring,g,j,radius,run){
       const volar=max(0,-y),dorsal=max(0,y);
       const h=profile?y*shaft*(.923+.04*square(x))-.82*volar*volar
         :y*r*(1.025-.064*f)-.69*volar;
-      const dist=run*ca+h*sa;
-      const outer=h*ca-run*sa;
+      const dist=reach*ca+h*sa;
+      const outer=h*ca-reach*sa;
       const arc=h>=0?h+(profile?.32:.96)*dorsal:h/ca+1.28*volar;
       const slope=-sa/ca*max(.55,dist);
       // The end derivative follows the straight shaft on either side.
       let z=between(arc,outer,curve)-t*t*one*slope;
-      if(g.p.palmDown)z+=dorsal*((profile?.14:.58)+(profile?.41:.64)*bell((abs(x)-.44)/.24))*bell(f/.58);
+      // Over a bent joint the dorsal surface follows an arc about the
+      // pivot, then a tangent along the shaft. This also works when the
+      // nail leaves very little room on the distal side of the hinge.
+      if(curved&&h>0&&sa>0){
+        const l=t*dist;
+        const crown=l<h*sa?sqrt(max(0,h*h-l*l)):(h-l*sa)/ca;
+        z=between(z,crown+.46*dorsal*smooth(one),smooth(dorsal)*smooth(sa/.46));
+      }
+      if(detail)z+=dorsal*((profile?.14:.58)+(profile?.41:.64)*bell((abs(x)-.44)/.24))*bell(f/.58);
       // Flexion flattens and fans the small folds over the condyles.
       // Keep them attached to the meridian, even on a rotating thumb.
-      const shift=g.p.palmDown?x*(.044*cos(4*x+g.p.d)+.034*(j-1.5)):0;
-      const {fold,wrinkle}=g.p.palmDown||g.phase?ridges(f+shift,x):row[k];
+      const shift=detail?x*(.044*cos(4*x+g.p.d)+.034*(j-1.5)):0;
+      const {fold,wrinkle}=detail||g.phase?ridges(f+shift,x):row[k];
       // Across a bent finger the dorsal lines run out before reaching
       // the sides. Break up their ends over the paired condyles.
-      const ends=g.p.palmDown?(.72+.21*cos(6*x+2*f+g.p.d))*dorsal:1;
+      const ends=detail?(.72+.21*cos(6*x+2*f+g.p.d))*dorsal:1;
       const line=volar**3*fold+ends*dorsal**2*wrinkle*(1-.49*sa);
       a[0]=width*x*(1-.015*line);
       a[1]=z+(.58*volar-(profile?.22:.31)*dorsal)*line;
       a[2]=f*max(.72,dist);
-      a[3]=(.95+.08*dorsal)*(1-.28*line);
+      a[3]=(.95+.08*dorsal)*(1-(curved?.42:.28)*line);
       colour.copy(skin).lerp(warm,.4*one+.24*line).lerp(light,.32*volar);
-      if(g.p.palmDown)colour.lerp(knuckleTint,.44*one*dorsal)
-        .lerp(crease,.16*line+.054*bell((f-.4)/.2)*dorsal)
+      if(detail)colour.lerp(knuckleTint,(curved?.63:.44)*one*dorsal)
+        .lerp(crease,(curved?.29:.16)*line+.054*bell((f-.4)/.2)*dorsal)
         .lerp(warm,j===2?.19*smooth(f):0);
     });
   }
@@ -375,8 +386,13 @@ function tipShape(g){
   const half=nail?.width/2||4.98*size;
   // Map the same material coordinate onto the particular nail. Keep
   // the cropped free edge inside the pad as the matrix moves proximally.
-  const axial=z=>nail&&z<margin(true)?margin(true)*size+
-    (z-margin(true))*nail.length/(margin(true)-matrix):z*size;
+  function axial(z){
+    if(!nail||z>=margin(true))return z*size;
+    // On a flexed grip the nail fold can approach the distal joint.
+    // Taper the collar behind the matrix, leaving the blade full length.
+    if(!p.palmDown&&z<matrix)return margin(true)*size-nail.length+.36*(z-matrix);
+    return margin(true)*size+(z-margin(true))*nail.length/(margin(true)-matrix);
+  }
   const blade=(z,u)=>{
     const f=alongBlade(z,shortNail(p));
     if(nail){
@@ -399,7 +415,7 @@ function opposed(section,g,tip){
   const [a,b,c]=g.pts;
   const up=tip.up;
   const betweenEnds=(p,q,r,u)=>lerp(lerp(p,q,u),lerp(q,r,u),u);
-  const high=tip.at(-12.3,0);
+  const high=tip.at(g.girth?-15.2:-12.3,0);
   const entry=lerp(a,b,.562),out=lerp(b,c,.58);
   for(let i=1;i<=22;i++){
     const t=i/22,pt=betweenEnds(entry,b,out,t);
@@ -447,7 +463,7 @@ function flesh(sheet,g){
       let px=at.x+lat.x*r+up.x*h+axis.x*l;
       let py=at.y+lat.y*r+up.y*h+axis.y*l;
       let z=at.z+lat.z*r+up.z*h+axis.z*l;
-      if(p.palmDown&&line<30){
+      if(g.detail&&line<30&&!opposes(p)){
         point.set(px,py,z);
         if(g.space){
           radial.copy(lat).multiplyScalar(x).addScaledVector(up,y);
@@ -460,7 +476,7 @@ function flesh(sheet,g){
       // A contact owner can supply its unloaded pad curvature. Use
       // the same profile on the outer skin and the exposed pulp.
       if(pad&&y<0&&p.pulp)z=p.pulp(px,py,z,-y);
-      if((pad&&p.active)||p.support){
+      if((pad&&(p.active||p.indent>0))||p.support){
         const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         const gap=(z-limit)*sense;
         // Round the shoulder of the contact over 0.4 mm. The loaded
@@ -475,8 +491,8 @@ function flesh(sheet,g){
   const section=(c,axis,up,r,h,line=0)=>{
     ring(c,axis,up,(x,y,a)=>{
       const soft=max(0,-y);
-      a[0]=size*r*x*(1+.053*y*y)*(p.palmDown?1.075:1);
-      a[1]=size*h*y-.82*soft*soft+(p.palmDown?.46*y:0);
+      a[0]=size*r*x*(1+.053*y*y)*(g.detail?1.075:1);
+      a[1]=size*h*y-.82*soft*soft+(g.detail?.46*y:0);
       a[2]=0;
       a[3]=.94+.046*y+.05*bell((1-y)*4);
       colour.copy(skin).lerp(light,.36*soft*soft).lerp(crease,line);
@@ -485,7 +501,12 @@ function flesh(sheet,g){
   if(opposes(p))opposed(section,g,tip);
   else if(p.contour){
     const [base,proximal,middle,distal]=g.girth;
-    const span=b.distanceTo(c),run=min(12.06*size,.46*span),run2=min(7.45*size,.32*span);
+    const span=b.distanceTo(c),run=min(12.06*size,.46*span);
+    // Fit the DIP and its shaft between the actual hinge and the first
+    // skin ring. Running past it turns the surface back into the joint.
+    const end=c.distanceTo(d)+(p.palmDown?tip.axial(matrix)-4.35:tip.axial(-14.5)-.35);
+    const before=min(7.45*size,.32*span);
+    const run2=p.palmDown?before:min(before,.84*end);
     // Taper between the same soft envelopes seen around the tendons.
     // End each shaft tangent to the adjacent joint, even on the short
     // fifth finger and across the rotated thumb metacarpal.
@@ -498,10 +519,9 @@ function flesh(sheet,g){
     }
     knuckleSkin(ring,g,1,7.83,run);
     for(const f of [.25,.5,.75]){
-      shaft(shift(b,w,between(run,span-run2,f)),w,back[1],middle*(1-.018*sin(PI*f)));
+      shaft(shift(b,w,between(run,span-before,f)),w,back[1],middle*(1-.018*sin(PI*f)));
     }
-    knuckleSkin(ring,g,2,6.75,run2);
-    const end=c.distanceTo(d)+tip.axial(matrix)-4.35;
+    knuckleSkin(ring,g,2,6.75,run2,before);
     for(const f of [.25,.5,.75,1]){
       shaft(shift(c,t,between(run2,end,f)),t,back[2],distal*(1-.012*smooth(f)));
     }
@@ -529,7 +549,7 @@ function flesh(sheet,g){
       const soft=max(0,-y);
       // Rounded lateral pulp and a shallow pad under the distal tuft.
       // Pin the ends and the nail bed so loading cannot lever the nail off.
-      const full=p.palmDown?bell((z+8.2)/3.55):0;
+      const full=g.detail?bell((z+8.2)/3.55):0;
       const girth=p.contour?between(g.girth[3]/6.5,size,smooth((z+10)/9)):size;
       const lat=girth*r*x*(1+.075*y*y+(p.contour?.021:.061)*full)+x*.22*p.indent;
       const nx=lat/tip.half;
@@ -552,7 +572,7 @@ function flesh(sheet,g){
   }
   const end=tip.at(0,1);
   const minZ=p.support&&!opposes(p)?max(end.z,p.support(end.x,end.y)):undefined;
-  const k=sheet.point(end.x,end.y,minZ??(p.active&&shortNail(p)&&p.d?d.z+p.indent:end.z),light);
+  const k=sheet.point(end.x,end.y,minZ??(p.indent>0&&shortNail(p)&&p.d?d.z+p.indent:end.z),light);
   sheet.weave(0,n,(k-first)/n*.049+p.d,0);
   if(sheet.faces)for(let i=0;i<n;i++)sheet.faces.push(k-n+i,k-n+(i+1)%n,k);
   sheet.join(g.base,Array.from({length:n},(_,i)=>first+i));
@@ -674,7 +694,7 @@ function pulley(sheet,at,axis,up,r,width,slant=0){
   }
 }
 
-function skeleton(layers,g,base){
+function skeleton(layers,g,base,bonesOnly){
   const {boneLayer,fibres,cushion}=layers;
   const {pts,p,size}=g,[a,b,c]=pts;
   const tip=tipShape(g);
@@ -690,6 +710,7 @@ function skeleton(layers,g,base){
     const u=shift(chain[j],axes[j],.61),v=shift(chain[j+1],axes[j],-.61);
     const side=sides[j];
     bone(boneLayer,u,v,side,[5.9,4.81,3.79][j]*size);
+    if(bonesOnly)continue;
     const hinge=chain[j],before=axes[j-1]||direction(base,a);
     const neck=colour.copy(capsule).lerp(callus,tone);
     for(const s of [-1,1]){
@@ -704,6 +725,7 @@ function skeleton(layers,g,base){
         (.77*distance[j]+1.57)*size,j?2.01:3.45,p.d?0:3.3);
     }
   }
+  if(bonesOnly)return;
   // Flexor profundus reaches the distal phalanx through the divided
   // superficialis. Its two slips wrap to the sides of the middle shaft.
   // The thumb has a single long flexor.
@@ -793,7 +815,8 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   const thumb=rays[0],rings=[];
   // The opposed first metacarpal leaves through the volar surface.
   // The leading one departs sideways through the radial border.
-  const open=thumb.p.palmDown,wraps=opposes(thumb.p);
+  const wraps=opposes(thumb.p),detail=thumb.detail;
+  const open=thumb.p.palmDown||(!wraps&&detail);
   // When both thumbs oppose the fingers, reflect the same volar
   // opening and thenar pad across the wrist on the second hand.
   const mirrored=wraps&&!left&&!open;
@@ -815,14 +838,14 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
       const base=profile[mirrored||open&&left?cycle(WING-i,RIM):i];
       let {x,z,tint,shade}=base;
       if(mirrored)x=-x;
-      if(open){
+      if(detail){
         const width=smooth((f+.17)/.7);
         const back=smooth(z/12)*width;
         const radial=x/38;
         const tendon=back*(.5+.5*cos(PI*(radial*4/(.63+.54*f)+.04)))**3;
         const vein=back*(bell((radial-.26+.16*sin(f*7))/.064)
             +.73*bell((radial+.51-.58*f)/.055));
-        x*=(1+.068*width)*(left?-1:1);
+        if(open)x*=(1+.068*width)*(left?-1:1);
         z+=1.25*tendon+.52*vein+1.27*back*(1-radial*radial);
         tint=colour.copy(tint).lerp(extensor,.33*tendon).lerp(vessel,.29*vein);
         shade*=1+.043*tendon-.086*vein;
@@ -923,7 +946,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
       const z=height*y-.81*max(0,-y)+crest;
       const point=shift(shift(center,lateral,x*width),back,z);
       point.addScaledVector(dir,-.72*x*x+1.89*max(0,-y));
-      if(open){
+      if(detail){
         point.addScaledVector(g.axes[0],smooth((l+10)/20)*commissure(g,x,y));
         point.addScaledVector(back,max(0,y)*(2.12*bell((l+2)/6)+.93*bell(x/.34)));
       }
@@ -942,7 +965,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
         point.addScaledVector(span,-side*5*bell((1-side*x)/.3)*smooth(-l/20));
       }
       const y=circle(SIDES)[cycle(q)][1];
-      if(open&&l<0){
+      if(detail&&l<0){
         // MC V ends well behind MC III. A single row a fixed distance
         // behind every head would fold back into the heel of the hand.
         // Trace each ray from the last carpal section to its own head.
@@ -954,8 +977,8 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
         point.addScaledVector(normal,4*u*(1-u)*relief*.72);
       }else if(l< -6)point.lerp(shift(sheet.at(prev[j]),axis,6),.74*(l+6)/-16);
       colour.copy(skin).lerp(warm,.35*bell(l/7)).lerp(light,.37*max(0,-y));
-      if(open)colour.lerp(knuckleTint,.33*bell((l-3)/5)*max(0,y)).lerp(extensor,.24*bell((l+9)/6)*max(0,y));
-      const shadow=open?smooth((l+10)/18):1;
+      if(detail)colour.lerp(knuckleTint,.33*bell((l-3)/5)*max(0,y)).lerp(extensor,.24*bell((l+9)/6)*max(0,y));
+      const shadow=detail?smooth((l+10)/18):1;
       const k=sheet.point(point.x,point.y,point.z,colour,.99-(fork?.22*shadow:0)+.045*y);
       sheet.weave(j,RIM,(l+100)/27.8,6.2);
       if(l===10){
@@ -1015,7 +1038,8 @@ function palm(layers,rays,cut,arm){
     }
   }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach,carpus);
 
-  sleeve(cloth,arm,reach,carpus,rays[0].p.palmDown);
+  const thumbPose=rays[0].p;
+  sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm);
   return roots;
 }
 
@@ -1025,7 +1049,7 @@ function palm(layers,rays,cut,arm){
 // Sleeve rows are indexed by the fixed weave coordinate, even while
 // the elbow moves. Only the pinch follows flexion.
 const ripples=new Map();
-function sleeve(cloth,{wrist,elbow,shoulder},reach,span,palmDown){
+function sleeve(fade,{wrist,elbow,shoulder},reach,span,palmDown,raised,cloth=fade){
   const upper=direction(elbow,shoulder),turn=perp(reach,upper);
   const angle=reach.angleTo(upper);
   const radius=69,run=radius*Math.tan(angle/2);
@@ -1037,7 +1061,9 @@ function sleeve(cloth,{wrist,elbow,shoulder},reach,span,palmDown){
   // angle when the viewer first opens or resumes a take.
   let first=true;
   function section(at,z,r,h,mat,rotation=0,fold=0){
-    const opacity=1-smooth((z-120)/293);
+    // In a raised grip the elbow can pass in front of the instrument.
+    // Keep cloth opaque through the turn. Fade only the upper sleeve.
+    const opacity=raised?1-smooth((z-315)/165):1-smooth((z-120)/293);
     const xAxis=lateral.clone().applyAxisAngle(turn,rotation);
     const yAxis=outer.clone().applyAxisAngle(turn,rotation);
     const inward=inside.clone().applyAxisAngle(turn,rotation);
@@ -1051,7 +1077,7 @@ function sleeve(cloth,{wrist,elbow,shoulder},reach,span,palmDown){
       const x=ring[j][0],y=ring[j][1];
       // Pressed flat where the wool turns under at the cuff. An
       // unattenuated fold can put the rolled edge inside the shirt.
-      const pressed=palmDown&&mat===coat?smooth((z-50)/7):1;
+      const pressed=(raised||palmDown)&&mat===coat?smooth((z-50)/7):1;
       const amp=pressed*ripple[j]+(fold?fold*(.3+.7*max(0,x*dx+y*dy))*sin(rotation*16+4*x+3*y):0);
       const a=r?x*(r+1.6*amp):0,b=h?y*(h+amp):0;
       cloth.point(at.x+a*xAxis.x+b*yAxis.x,at.y+a*xAxis.y+b*yAxis.y,
@@ -1075,11 +1101,21 @@ function sleeve(cloth,{wrist,elbow,shoulder},reach,span,palmDown){
     const t=j/28,a=t*angle,f=sin(PI*t);
     const at=shift(center,inside.clone().applyAxisAngle(turn,a),-radius);
     section(at,205+110*t,48+2*f,45+3*f,coat,a,2.6*f);
+    if(j===28&&cloth!==fade){
+      // Share just the boundary ring. Upper-arm transparency must not
+      // let the strings or tuning machines show through the forearm.
+      cloth=fade;
+      first=true;
+      section(at,315,48,45,coat,a);
+    }
   }
   const last=shift(elbow,upper,run);
   // Like the cello study, fade the arm as it leaves the field of interest.
   for(const [t,r,h] of [[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
     section(lerp(last,shoulder,t),315+t*230,r,h,coat,angle);
+  }
+  if(raised)for(const t of [.55,.67,.79]){
+    section(lerp(last,shoulder,t),315+t*230,52+10*t,48+10*t,coat,angle);
   }
 }
 
@@ -1144,20 +1180,25 @@ function interdigit(sheet,rays){
 
 // The caller places the local frame and supplies ten articulated poses.
 // A palm surface and distributed pressure contacts are optional.
-export function makeHandView(group){
+export function makeHandView(group,{solidForearm=false}={}){
   const layer=(r,detail)=>new Surface(group,r,detail);
   const skinLayer=layer(.565,grain(false)),nails=layer(.31);
   // Faded sleeve ends must leave the background depth intact for the
   // WebGPU renderer's screen-space lighting.
-  const cloth=layer(.83,{...grain(true),transparent:true,depthWrite:false,side:T.FrontSide,alphaTest:.005});
+  const weave={...grain(true),side:T.FrontSide};
+  const cloth=layer(.83,{...weave,transparent:true,depthWrite:false,alphaTest:.005});
   const boneLayer=layer(.47),fibres=layer(.36),cushion=layer(.52);
   const edgeLayer=layer(.53);
   const layers={skinLayer,nails,cloth,boneLayer,fibres,cushion,edgeLayer};
-  return (grip,cut)=>{
-    edgeLayer.mesh.visible=cut&&grip.palm?.u===1;
+  if(solidForearm)layers.forearm=layer(.83,weave);
+  return (grip,cut,bonesOnly=false)=>{
+    bonesOnly=cut&&bonesOnly;
+    edgeLayer.mesh.visible=cut&&!bonesOnly&&grip.palm?.u===1;
     if(edgeLayer.mesh.visible)pressurePads(edgeLayer,grip.palm);
     skinLayer.mesh.visible=!cut;
-    boneLayer.mesh.visible=fibres.mesh.visible=cushion.mesh.visible=cut;
+    boneLayer.mesh.visible=cut;
+    nails.mesh.visible=!bonesOnly;
+    fibres.mesh.visible=cushion.mesh.visible=cut&&!bonesOnly;
     const guides=grip.poses.map(guide);
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
@@ -1174,12 +1215,12 @@ export function makeHandView(group){
         // in the vertex buffer, separated by entire finger surfaces.
         skinLayer.blend(first/3,end+SIDES*5);
         for(let i=1;i<5;i++)skinLayer.blend(starts[i],starts[i]+2*SIDES);
-        if(rays[0].p.palmDown)interdigit(skinLayer,rays);
+        if(rays[0].detail)interdigit(skinLayer,rays);
         if(rest)palmSkin(skinLayer,first,rest);
       }
       for(const ray of rays){
-        if(cut)skeleton(layers,ray,bases[ray.p.d]);
-        nail(nails,ray);
+        if(cut)skeleton(layers,ray,bases[ray.p.d],bonesOnly);
+        if(!bonesOnly)nail(nails,ray);
       }
     }
     // Fit the outside of the hand to nearby solids before computing

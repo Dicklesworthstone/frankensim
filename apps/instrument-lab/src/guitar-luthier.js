@@ -4,9 +4,9 @@
 import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import {crownZ,wireY,wireZ,neckSections} from "./guitar-posture.js";
+import {crownZ,wireY,wireZ,neckSections,spanAt,lengthMM} from "./guitar-posture.js";
 import setup from "../../../data/instruments/descriptions/guitar/setup.json" with {type:"json"};
-import {HARMONICS,SURFACE,TIP,FINGERS,STOP,PIN,order} from "./guitar-engine.js";
+import {HARMONICS,SURFACE,TIP,FINGERS,STOP,PIN,SHIFT,order} from "./guitar-engine.js";
 
 const {PI,cos,sin,pow}=Math;
 const mix=(a,b,u)=>a+u*(b-a);
@@ -111,8 +111,8 @@ function fret(parent,x,lo,hi,z,steel){
 function nutProfile(plan,span){
   const wires=plan.wood.wires,n=wires.length;
   const seats=order(n).map(s=>{
-    const wire=wires[s],y=wireY(s,-650,n)*mm,r=wire[7]/2;
-    return [y,wireZ(wire,-650,0)*mm-r,r];
+    const wire=wires[s],y=wireY(s,-lengthMM,n)*mm,r=wire[7]/2;
+    return [y,wireZ(wire,-lengthMM,0)*mm-r,r];
   });
   const points=[-span/2];
   for(const [y,,r] of seats)for(let k=-9;k<=9;k++)points.push(y+r*k/7);
@@ -131,7 +131,7 @@ function nutProfile(plan,span){
 }
 function support(parent,wood,plan,nut,span){
   // The nut breaks on the fingerboard edge, the saddle in its centre.
-  const x=nut?plan.saddle-.65:plan.saddle;
+  const x=nut?plan.saddle-spanAt(0):plan.saddle;
   const {width,floor:low,arc,crest}=nut?nutProfile(plan,span):plan.insert;
   const at=(i,j)=>{
     const [p,q]=arc[j],[y,z]=crest[i];
@@ -307,7 +307,7 @@ function machine(head,wood,sign,side,flare,slope,shaft){
 function headstock(parent,wood,plan){
   const {cedar,rose,bone,string,brass,oxide}=wood;
   const count=plan.stations.length,side=count/2,outer=order(count),extra=count-6;
-  const nut=plan.saddle-.65,half=.0255+extra*.0044;
+  const nut=plan.saddle-spanAt(0),half=.0255+extra*.0044;
   const head=group(parent);
   head.position.set(nut-.004,0,-.00086);head.rotation.y=-.31416;
   // Narrow the extended head towards the crown. The treble and bass
@@ -346,7 +346,7 @@ function headstock(parent,wood,plan){
       const peg=t=>[x,sign*t,z];
       const s=outer[sign===-1?i:count-1-i];
       const wire=plan.wood.wires[s],r=wire[7]/2;
-      const y=wireY(s,-650,count)*mm;
+      const y=wireY(s,-lengthMM,count)*mm;
       const tie=centre+mm*(extra?[4.3,3.4,3.6,4.25,5.8]:[2.9,1.7,1.4])[i];
       rod(head,peg(centre-radius-.001),peg(centre+radius+.001),.00462,bone,32);
       for(const k of [-1,1])rod(head,peg(centre+k*radius),peg(centre+k*(radius-.00079)),.00488,brass,28);
@@ -360,7 +360,7 @@ function headstock(parent,wood,plan){
       rod(head,[x,tail[1],z],[x+.00475,tail[1],z-.00028],.00082,oxide);
       piping(head,path,r,string[s],100);
       const start=parent.worldToLocal(head.localToWorld(v(...path[0])));
-      rod(parent,[nut,y,wireZ(wire,-650,0)*mm],start.toArray(),r,string[s]);
+      rod(parent,[nut,y,wireZ(wire,-lengthMM,0)*mm],start.toArray(),r,string[s]);
     }
   }
   consolidate(head);
@@ -373,8 +373,8 @@ const backAt=(x,y)=>-.094025-.0555805*x+.0928165*x*x+
 
 function neckStock(parent,wood,plan){
   const extra=plan.stations.length-6;
-  const nut=plan.saddle-.65;
-  const flare=x=>extra*(.0044+.00145*(x-nut)/.65);
+  const nut=plan.saddle-spanAt(0);
+  const flare=x=>extra*(.0044+.00145*(x-nut)/spanAt(0));
   const rows=neckSections.map(([x,d,w])=>[plan.saddle+x*mm,d*mm,w*mm]);
   const wide=.0255+extra*.0044;
   // A rounded scarf meets the underside of the head under the nut.
@@ -425,9 +425,9 @@ function neckStock(parent,wood,plan){
 
 function fingerboard(parent,wood,plan){
   const {ebony,steel}=wood;
-  const nut=plan.saddle-.65,count=plan.stations.length,extra=count-6;
+  const nut=plan.saddle-spanAt(0),count=plan.stations.length,extra=count-6;
   const zAt=x=>crownZ((x-plan.saddle)*1000)*mm;
-  const width=x=>.051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/.65);
+  const width=x=>.051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/spanAt(0));
   const board=new T.Shape(),end=.115;
   const [mouth,y0,r]=plan.mouth;
   const edge=y=>Math.min(end,mouth-Math.sqrt(Math.max(0,(r+.00075)**2-(y-y0)**2)));
@@ -445,7 +445,7 @@ function fingerboard(parent,wood,plan){
   }
   slab.geometry.computeVertexNormals();
   for(let f=1;f<=19;f++){
-    const x=nut+.65*(1-pow(2,-f/12)),z=zAt(x);
+    const x=plan.saddle-spanAt(f),z=zAt(x);
     const w=width(x)/2-.00019;
     if(x<edge(y0)-.00101)fret(parent,x,-w,w,z,steel);
     else{
@@ -853,7 +853,7 @@ export function vibratingWire(root,card,index,material){
   const sides=12,tail=24,n=tail+divisions,stride=sides+1;
   const coords=new T.BufferAttribute(new Float32Array((n+1)*stride*3),3).setUsage(T.DynamicDrawUsage);
   const normals=new T.BufferAttribute(new Float32Array(coords.array.length),3).setUsage(T.DynamicDrawUsage);
-  const uv=new T.BufferAttribute(new Float32Array((n+1)*stride*2),2);
+  const uv=new T.BufferAttribute(new Float32Array((n+1)*stride*2),2).setUsage(T.DynamicDrawUsage);
   const pitch=card.wood.winding?.[index];
   const [finish,period]=pitch?woundFinish(card.wood.wires[index],material,pitch):[material,1];
   const g=new T.BufferGeometry();
@@ -877,24 +877,29 @@ export function vibratingWire(root,card,index,material){
   let lastFret,lastWire;
   return d=>{
     const fret=d.row[STOP+index],wire=d.card.wires[index],radius=wire[7]/2;
-    const length=wire[0]*pow(2,-fret/12),scale=d.field&&!d.showHands?6:1;
+    const length=spanAt(fret,wire),scale=d.field&&!d.showHands?6:1;
     let side=0,inset=.006;
+    const grips=[];
     for(let j=1;j<=4;j++){
-      const p=SURFACE+j*TIP;
-      if(d.section[p]===index+1&&d.section[p+2]===fret){
-        side=d.row[FINGERS+TIP*j+10];
-        inset=d.section[p+1];
+      const p=SURFACE+j*TIP,r=FINGERS+j*TIP;
+      const f=d.section[p+2];
+      if(d.section[p]!==index+1||!f||f>fret)continue;
+      if(f===fret){
+        side=d.row[r+10];
+        inset=d.section[p+1]+d.row[SHIFT+index];
       }
+      // At landing the final sample of the old speaking span is
+      // relative to its own rest line. Use the new tail from bear().
+      if(d.row[r+7]>0&&(f<fret||[4,5,8].includes(d.row[r+11])))
+        grips.push({f,inset:f===fret?inset:d.section[p+1],y:d.section[p+9],z:d.section[p+8]});
     }
     const first=fret?0:tail;
-    // Changing the support or the material changes the whole neutral
-    // line. Between changes only the two transverse axes move.
+    // The speaking span uses the same grid as its modal expansion.
     if(fret!==lastFret||wire!==lastWire){
       g.setDrawRange(first*6*sides,(n-first)*6*sides);
-      for(let i=first;i<=n;i++){
-        const back=i<tail,f=back?i/tail:(n-i)/divisions;
-        const x=back?(length-wire[0])*f+wire[0]:length*f;
-        neutralZ[i]=back?crownZ(-1000*x)*.001+radius+wire[8]*(1-f):wireZ(wire,-1000*x,fret)*.001;
+      for(let i=tail;i<=n;i++){
+        const x=length*((n-i)/divisions);
+        neutralZ[i]=wireZ(wire,-1000*x,fret)*.001;
         neutralY[i]=wireY(index,-1000*x,d.card.wires.length)*.001;
         for(let j=0;j<=sides;j++){
           const s=i*stride+j;
@@ -904,8 +909,39 @@ export function vibratingWire(root,card,index,material){
       }
       uv.needsUpdate=true;lastFret=fret;lastWire=wire;
     }
+    if(fret){
+      // Traverse the short legs from nut to sounding fret. Include
+      // the actual mean wire position under each loaded patch. A
+      // nearer crown takes up the sag if the straight line cuts it.
+      const knots=[[wire[0],0,wire[8]]];
+      for(const grip of grips.sort((a,b)=>a.f-b.f)){
+        const {f,y,z}=grip,x=spanAt(f,wire),near=spanAt(f-1,wire);
+        const [end,u,v]=knots.at(-1);
+        if(end<=x)continue;
+        const at=Math.max(x+.0001,Math.min(near-.0001,x+grip.inset));
+        const q=(end-near)/(end-at);
+        if(end>near&&mix(v,z,q)<0)knots.push([near,mix(u,y,q),0]);
+        knots.push([at,y,z],[x,f===fret?side:0,f===fret?d.section[PIN+index]:0]);
+      }
+      if(knots.at(-1)[0]>length)knots.push([length,side,d.section[PIN+index]]);
+      // Put a ring exactly at every bend even on the highest frets.
+      for(let j=1,i=0;j<knots.length;j++){
+        const [x0,y0,z0]=knots[j-1],[x1,y1,z1]=knots[j];
+        const start=i,stop=Math.round(tail*j/(knots.length-1));
+        for(;i<stop;i++){
+          const u=(i-start)/(stop-start),x=mix(x0,x1,u);
+          neutralY[i]=wireY(index,-1000*x,d.card.wires.length)*.001+mix(y0,y1,u);
+          neutralZ[i]=crownZ(-1000*x)*.001+radius+mix(z0,z1,u);
+          for(let k=0;k<=sides;k++){
+            coords.setX(i*stride+k,card.saddle-x);
+            uv.setXY(i*stride+k,-x/period,k/sides);
+          }
+        }
+      }
+      uv.needsUpdate=true;
+    }
     for(let i=first;i<=n;i++){
-      const back=i<tail, f=back?i/tail:(n-i)/divisions;
+      const back=i<tail, f=back?0:(n-i)/divisions;
       let dy=side*f,dz=d.section[PIN+index]*f;
       if(!back){
         let a=(n-i)*HARMONICS;

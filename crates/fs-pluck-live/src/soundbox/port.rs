@@ -3,13 +3,14 @@ use super::{
     DT, H,
     cushion::{self, Cushion},
     finger::{self, Action, Finger, PROBES},
-    span::{Guide, LONG, Patch, Span},
+    span::{Guide, LONG, Patch, Run, Span},
 };
 
 const GLIDE: usize = 5;
 const AXIAL: usize = 2 * LONG + 1;
-pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE + 2 + GLIDE + AXIAL;
+pub const STATE: usize = H * 4 + 5 + finger::STATE * 5 + cushion::STATE + 2 + GLIDE + AXIAL;
 const RETURN: usize = 480;
+const MAX_RETURN: usize = 4800;
 const TRAVEL: f64 = 0.006;
 
 #[derive(Default)]
@@ -65,6 +66,7 @@ pub struct StringPort {
     glide: Glide,
     damping: usize,
     return_at: usize,
+    return_steps: usize,
     pluck: Patch,
     rest: Patch,
     blot: [Patch; 2],
@@ -73,6 +75,7 @@ pub struct StringPort {
     pad: [Patch; 4],
     crown: [Patch; 4],
     guides: Vec<Guide>,
+    routed: bool,
 }
 
 impl StringPort {
@@ -87,6 +90,7 @@ impl StringPort {
             glide: Glide::default(),
             damping: 0,
             return_at: 0,
+            return_steps: RETURN,
             pluck: Patch::default(),
             rest: Patch::default(),
             blot: [Patch::default(); 2],
@@ -95,20 +99,23 @@ impl StringPort {
             pad: [Patch::default(); 4],
             crown: [Patch::default(); 4],
             guides: Vec::with_capacity(19),
+            routed: false,
         }
     }
 
-    pub fn prepare(&mut self, card: &[f64]) -> bool {
+    pub fn prepare(&mut self, card: &[f64], routed: bool, setback: f64) -> bool {
+        self.routed = routed;
         self.span = Span::new(card[..10].try_into().unwrap());
         self.right = Finger::default();
         self.cover = Cushion::default();
         self.left = [Finger::default(); 4];
         self.damping = 0;
         self.return_at = 0;
+        self.return_steps = RETURN;
         self.point = 0.11;
         self.squeeze = 0.;
         self.glide = Glide::default();
-        if !self.span.tune(0.) {
+        if !self.span.offset(setback) || !self.span.tune(0.) {
             return false;
         }
         self.locate();
@@ -188,7 +195,13 @@ impl StringPort {
         true
     }
 
-    pub fn attack(&mut self, hand: &[f64], pose: [f64; finger::WIDTH], free: bool) -> bool {
+    pub fn attack(
+        &mut self,
+        hand: &[f64],
+        pose: [f64; finger::WIDTH],
+        free: bool,
+        clearance: f64,
+    ) -> bool {
         let mut finger = Finger::default();
         if !finger.setup(hand, Action::Stroke, pose, &self.span) {
             return false;
@@ -196,6 +209,7 @@ impl StringPort {
         if self.span.fret != pose[9] && (!free || !self.span.restop(pose[9], [0.; 2])) {
             return false;
         }
+        finger.start = -clearance;
         self.right = finger;
         self.arm(pose[8]);
         true
@@ -309,8 +323,9 @@ impl StringPort {
         }
     }
 
-    pub fn lift(&mut self, d: usize) -> bool {
-        if !(1..=4).contains(&d) {
+    pub fn lift(&mut self, d: usize, steps: Option<usize>) -> bool {
+        let duration = steps.unwrap_or(RETURN);
+        if !(1..=4).contains(&d) || !(RETURN..=MAX_RETURN).contains(&duration) {
             return false;
         }
         let f = &mut self.left[d - 1];
@@ -323,7 +338,8 @@ impl StringPort {
         if f.action != Action::Clear && f.fret() == self.span.fret {
             // Quiet lift. Let the relaxed pad absorb the moving part of
             // the old length before opening the span under the next finger.
-            self.return_at = RETURN;
+            self.return_steps = duration;
+            self.return_at = duration;
             if f.action == Action::Pressed && self.span.longitudinal() {
                 f.lift(self.squeeze);
                 return true;
@@ -344,6 +360,22 @@ impl StringPort {
             .filter(|f| f.action != Action::Clear)
             .map(|f| f.pressure)
             .sum()
+    }
+
+    pub fn remember(&self, i: usize, hand: &[f32], last: &mut [[f64; PROBES]; 9], released: bool) {
+        if self.right.action != Action::Clear || released {
+            self.right.remember(i, true, self.span.fret, hand, last);
+        }
+        for f in &self.left {
+            if f.action != Action::Clear {
+                let shift = if f.fret() == self.span.fret {
+                    self.travel()
+                } else {
+                    0.
+                };
+                f.remember(i, false, shift, hand, last);
+            }
+        }
     }
 
     /// Coefficients of the physical displacement in sin(m pi x/L),
@@ -367,7 +399,18 @@ impl StringPort {
     }
 
     pub fn checkpoint(&mut self, hand: &[f64], data: &mut [f64], restore: bool) -> bool {
-        let (data, axial) = data.split_at_mut(STATE - AXIAL);
+        let (data, duration) = data.split_at_mut(STATE - 1);
+        if restore {
+            if !(RETURN as f64..=MAX_RETURN as f64).contains(&duration[0])
+                || duration[0].fract() != 0.
+            {
+                return false;
+            }
+            self.return_steps = duration[0] as usize;
+        } else {
+            duration[0] = self.return_steps as f64;
+        }
+        let (data, axial) = data.split_at_mut(data.len() - AXIAL);
         self.span.axial_state(axial, restore);
         let (data, glide) = data.split_at_mut(data.len() - GLIDE);
         if !self.glide.checkpoint(glide, restore) {
@@ -388,7 +431,7 @@ impl StringPort {
         if restore {
             if !(0.01..=0.20).contains(&data[1])
                 || !(0.0..=1280.).contains(&data[2])
-                || !(0.0..=RETURN as f64).contains(&data[3])
+                || !(0.0..=self.return_steps as f64).contains(&data[3])
                 || data[3].fract() != 0.
                 || !self.span.tune(data[0])
             {
@@ -446,29 +489,38 @@ impl StringPort {
         let mut rise = 0.;
         let mut lift = 0.;
         let mut velocity = 0.;
+        let mut preload = 0.;
         if self.return_at > 0 {
             self.return_at -= 1;
             let next = self.highest(20.);
-            let sag = self.cover.sag(&self.span, next);
+            let (sag, steady) = self.cover.release(&self.span, next);
+            preload = steady;
             if self.return_at == 0 {
                 if !self.span.restop(next, [-sag, 0.]) {
                     return None;
                 }
-            } else {
+            } else if !self.left.iter().any(|f| {
+                matches!(f.action, Action::Hammer | Action::Seat) && f.fret() > self.span.fret
+            }) {
+                // A pad landing on the speaking leg still bears against
+                // this guide. Hold the pin during that overlap, even if
+                // a controller has already requested its release. A
+                // yielding end cannot also take the static seating load.
                 // During a quiet release the relaxed finger carries the
                 // pin up to the next straight line, quasi-statically.
                 // Another pad already touching the wire must see this
                 // change of height throughout the lift, not as a step
                 // when the longer modal basis takes over.
-                let t = 1. - self.return_at as f64 / RETURN as f64;
+                let t = 1. - self.return_at as f64 / self.return_steps as f64;
                 let full = self.span.clearance(next, self.span.length) - sag;
                 let weight = t * t * (3. - 2. * t);
                 lift = weight;
                 rise = full * weight;
-                velocity = full * 6. * t * (1. - t) / (RETURN as f64 * DT);
+                velocity = full * 6. * t * (1. - t) / (self.return_steps as f64 * DT);
             }
         }
         let mut held = None;
+        let mut legs = [None; 4];
         for j in 0..4 {
             let p = &mut probe[(j + 1) * PROBES..][..PROBES];
             match self.left[j].action {
@@ -497,14 +549,19 @@ impl StringPort {
                     if pending {
                         held = Some(j);
                     }
+                    let mut leg = Run::default();
                     if !self.left[j].bear(
                         &mut self.span,
                         next,
                         self.squeeze,
-                        [lift, rise],
+                        [lift, rise, preload],
                         (!pending).then_some(p),
+                        self.routed.then_some(&mut leg),
                     ) {
                         return None;
+                    }
+                    if self.routed {
+                        legs[j] = Some((self.left[j].fret(), next, leg));
                     }
                 }
                 Action::Peel => self.left[j].peel(&mut self.span, &self.pad[j], p),
@@ -565,7 +622,25 @@ impl StringPort {
             g.slip = None;
         }
         let grip = finger.map(|f| f.grip(g.position, self.span.longitudinal(), &mut g.slip));
-        let (reaction, energy) = self.span.reaction(self.pin_reaction, approach, grip);
+        // Follow the occupied guides after all landings and releases.
+        // A newly exposed leg belongs to the vibrating span already.
+        let path = if self.routed && self.span.fret > 0. {
+            let mut at = self.span.fret;
+            let mut run = Run::default();
+            while let Some(&(_, next, leg)) = legs.iter().flatten().find(|&&(f, ..)| f == at) {
+                if at == self.span.fret {
+                    run.prefix = leg.prefix;
+                }
+                run.total += leg.total;
+                at = next;
+            }
+            // During a change of support the previous path can be
+            // incomplete for one sample. Retain the straight return.
+            (at == 0.).then_some(run)
+        } else {
+            None
+        };
+        let (reaction, energy) = self.span.reaction(self.pin_reaction, approach, grip, path);
         if let Some(j) = held {
             let p = &mut probe[(j + 1) * PROBES..][..PROBES];
             let shear = if seat == self.left[j].fret() {

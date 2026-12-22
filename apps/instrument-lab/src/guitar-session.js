@@ -1,7 +1,7 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
 import {Guitar,RATE,STRIDE,LIFT,stringName,hammer,draw} from "./guitar-engine.js";
-import {shift,reach,release} from "./guitar-gesture.js";
+import {shift,reach,release,withdraw} from "./guitar-gesture.js";
 
 const SEAT=739;
 // Same free stroke duration as Finger::strike. The escape itself
@@ -24,7 +24,8 @@ export class Session {
     this.pulls=new Map();
     this.wires=(build==="gold"?assembly.gold:assembly.wood).concert;
     this.models=assembly.player.digits;
-    this.plan={home:[build==="bridge"?50.1:104,-25+5.6*(this.wires.length-6)],fingers:[]};
+    this.plan={home:[build==="bridge"?50.1:104,-25+5.6*(this.wires.length-6)],fingers:[],
+               approach:assembly.player.approach};
   }
   add(time,op,s,params,track,arm){
     const q=this.queue;
@@ -50,7 +51,21 @@ export class Session {
         return true;
       case "stop":
       case "damp":
-        b.box_stop(s);
+        if(params&&this.digits[s]){
+          // A slur may have left a lower finger behind this one.
+          // Clear it first so a key-up cannot create a pull-off.
+          if(this.anchor?.[0]===s){
+            if(!b.box_touch(s,4,this.anchor[1]))return false;
+            this.anchor=null;
+          }
+          if(!b.box_touch(s,7,this.digits[s],params))return false;
+          this.openAt=Math.max(this.openAt,this.now+params);
+          this.digits[s]=0;
+          this.grip=null;
+          if(this.plan.slur?.s===s)this.plan.slur=null;
+          withdraw(this.plan,s,this.now,this.openAt);
+          this.changed=true;
+        }else b.box_stop(s);
         this.pull(s);
         for(let d=0;d<4;d++)if(this.playing[d]?.s===s)this.playing[d]=null;
         return true;
@@ -63,7 +78,7 @@ export class Session {
       case "lift":
         if(!this.digits[s])return true;
         if(!b.box_touch(s,4,this.digits[s]))return false;
-        this.openAt=this.now+LIFT;
+        this.openAt=Math.max(this.openAt,this.now+LIFT);
         this.digits[s]=0;
         return true;
       case "seat":
@@ -165,6 +180,7 @@ export class Session {
   command(e,stamp=this.now){
     let t=Math.max(this.now,Math.floor(stamp));
     this.changed=true;
+    if(e.shape)this.midi=e.shape.name==="MIDI";
     if(e.hush||e.hard)this.quiet(e.up);
     if(e.join){
       this.plan.lastLink=e.move.id;
@@ -174,6 +190,14 @@ export class Session {
       this.depart=this.rollUntil;
       this.queue=this.queue.filter(c=>["seat","lift","brace","finger","relax"].includes(c.op));
       this.add(t,"silence");
+      // Mute follows the port resets. Their pending note-offs were
+      // flushed above. Once any committed transfer has landed, let go
+      // of every MIDI stop, including the lower finger of a slur.
+      // The on-screen player keeps the selected chord under the hand.
+      if(this.midi)for(let s=0;s<this.digits.length;s++){
+        if(this.digits[s]||this.queue.some(c=>c.op==="seat"&&c.s===s))
+          this.add(Math.max(t,this.ready),"damp",s,LIFT);
+      }
       release(this.plan,t,this.now);
       this.busy.fill(t);
       this.release.fill(0);
@@ -203,6 +227,9 @@ export class Session {
     if(e.up!=null&&e.hard){
       this.queue=this.queue.filter(c=>c.s!==e.up||!["pluck","damp","pull"].includes(c.op));
       this.add(t,"stop",e.up);
+      // Panic and unplug must silence even a nail already in motion.
+      // Complete a committed finger transfer before lifting its stop.
+      if(e.lift)this.add(Math.max(t,this.ready),"damp",e.up,LIFT);
       this.release[e.up]=0;
       return;
     }
@@ -276,7 +303,7 @@ export class Session {
         this.release[s]=at+3520;
       }
     }else if(e.up!=null&&this.release[e.up]){
-      this.add(Math.max(t+(e.dwell??0),this.release[e.up]),"damp",e.up);
+      this.add(Math.max(t+(e.dwell??0),this.release[e.up]),"damp",e.up,e.lift);
       this.release[e.up]=0;
     }
   }

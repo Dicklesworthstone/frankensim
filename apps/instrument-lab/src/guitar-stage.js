@@ -175,6 +175,36 @@ export async function makeStage(canvas,a,report) {
     return true;
   }
   const name=document.querySelector("#renderer");
+  const ring=document.querySelector("#fingertip"),angles=document.querySelector("#angles");
+  const pad=new T.Vector3(),proximal=new T.Vector3(),distal=new T.Vector3();
+  function mark(grip,d){
+    angles.hidden=!d.cut;
+    if(d.cut){
+      const pose=grip.poses[d.digit],bones=pose.joints;
+      // Include deflection under load. The thumb's first link is its
+      // metacarpal, so these joints have different anatomical names.
+      const bend=j=>{
+        pad.fromArray(bones[j]);
+        proximal.copy(pad).sub(distal.fromArray(bones[j-1]));
+        distal.fromArray(bones[j+1]).sub(pad);
+        return Math.round(proximal.angleTo(distal)*180/PI)+"°";
+      };
+      const text=(pose.d?"PIP ":"MCP ")+bend(1)+(pose.d?"  ·  DIP ":"  ·  IP ")+bend(2);
+      if(angles.textContent!==text)angles.textContent=text;
+    }
+    ring.hidden=!d.focus;
+    if(!d.focus)return;
+    const pose=grip.poses[d.digit];
+    pad.fromArray(pose.joints[3]).multiplyScalar(.001);
+    pad.x+=a.saddle;
+    pad.applyQuaternion(stand.quaternion).project(camera);
+    if(Math.max(Math.abs(pad.x),Math.abs(pad.y),Math.abs(pad.z))>1){
+      ring.hidden=true;return;
+    }
+    ring.style.left=(50+50*pad.x)+"%";
+    ring.style.top=(50-50*pad.y)+"%";
+    ring.classList.toggle("loaded",pose.pressure>0);
+  }
   const configure=()=>{
     width=height=0;
     renderer.shadowMap.enabled=true;
@@ -230,7 +260,9 @@ export async function makeStage(canvas,a,report) {
     const d=latest;
     try {
       const model=setup(d.card.wires.length);
-      if(!layout(model.player(d)))return;
+      const grip=model.player(d);
+      if(!layout(grip))return;
+      mark(grip,d);
       model.guitar(d);
       backdrop(d);
       if(device){
@@ -289,7 +321,7 @@ export async function makeStage(canvas,a,report) {
   new ResizeObserver(()=>draw()).observe(canvas.parentElement);
   return {frame:reframe,render(d){
     latest=d;
-    canvas.hidden=["spectrum","release"].includes(d.view);
+    canvas.hidden=d.power||["spectrum","release"].includes(d.view);
     if(!canvas.hidden)draw();
   }};
 }

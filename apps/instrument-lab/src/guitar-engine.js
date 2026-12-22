@@ -1,16 +1,16 @@
 // One sample clock and event dispatch for the offline and browser solves.
-import {contact,stationAt,brace,crownZ,palmMount,rollWindow} from "./guitar-posture.js";
+import {contact,stationAt,brace,crownZ,palmMount,rollWindow,fretScale} from "./guitar-posture.js";
 export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
 export const LEAD=685, HAMMER_LEAD=48, PULL_LEAD=425;
-export const LIFT=480; // StringPort::RETURN, samples from quiet lift to open wire
+export const LIFT=480; // Samples from the end mark to the free wire, including early lifts.
 export const onset=e=>e[0]-(e[10]>0?HAMMER_LEAD:e[10]<0?PULL_LEAD:LEAD);
 export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
 export const SWEEP=STOP+2*CAPACITY, COVER=SWEEP+3, PULL=COVER+CAPACITY, SHIFT=PULL+CAPACITY, STRIDE=SHIFT+CAPACITY;
 export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, PIN=SURFACE+10*TIP;
-export const PALM=PIN+CAPACITY, SECTION=PALM+1;
+export const PALM=PIN+CAPACITY, DEPARTURE=PALM+1, SECTION=DEPARTURE+9*TIP;
 const builds=["wood","bridge","gold"];
 export const variants = [...builds,...builds.map(s=>"ten-"+s)];
 export const baseName=name=>name.startsWith("ten-")?name.slice(4):name;
@@ -27,12 +27,13 @@ export function instrument(a,version){
 export function liveAssembly(a,name){
   const {concert}=name==="gold"?a.gold:a.wood;
   const bank={wires:concert,concert,packed:cards(a,name,true)};
-  return {wood:bank,gold:bank,player:{digits:a.player.digits}};
+  return {wood:bank,gold:bank,player:{digits:a.player.digits,approach:a.player.approach}};
 }
 export function cards(a, name, live=false) {
   const b = name === "gold" ? a.gold : a.wood;
   if(live&&b.packed)return b.packed;
   const n=b.wires.length;
+  if(b.scale!==undefined&&b.scale!==fretScale)throw Error("Fret scale differs from the fitted neck");
   const width=(b.axial?3:2)*n;
   const wires=live?b.concert:b.wires;
   if(n<6||n>CAPACITY||wires?.length!==n||wires.some(w=>w.length!==10)||b.modes.length!==96||
@@ -59,7 +60,15 @@ export function cards(a, name, live=false) {
   return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
     ...modes,...a.player.digits.flat(),a.player.nailDensity??0,a.player.nailFriction??0,...rays.flat(),...drive(basis),...taps.flat(),
     ...drive(reflected.basis),...reflected.window,...reflected.poles.flat(),...reflected.paths.flat(2),
-    ...torsion,...pad,...axial,...pad,...longitudinal,...pad,...winding,...pad,b.running??0]);
+    ...torsion,...pad,...axial,...pad,...longitudinal,...pad,...winding,...pad,b.running??0,
+    b.routed?1:0,...wires.map(w=>w[0]-fretScale),...pad,a.player.supportRate??0,a.player.approach??0]);
+}
+
+// Stroke starts on the unloaded side of the wire. Project the motor
+// clearance (m) onto the same local normal as Finger::strike.
+export function approach(tip,angle,gap=0){
+  tip[1]-=1000*gap*Math.sin(angle);
+  tip[2]+=1000*gap*Math.cos(angle);
 }
 
 // A stroke describes motor motion. Contact loads, endpoint transfers
@@ -130,8 +139,8 @@ function gestures(player,near,wires){
     list.push([on,10,s,[d,...angles,yaw,1.,depth/1000,(off-on)/RATE,stationAt(x,d,near)/1000,f,roll]]);
     ties.add(e);
   }
-  for(const [t,n,station] of player.covers){
-    const mount=palmMount(station,near,wires);
+  for(const [t,n,station,,clearance] of player.covers){
+    const mount=palmMount(station,near,wires,clearance);
     list.push([t,8,-1,[...mount.guide(),n,rollWindow]]);
     for(let s=0;s<wires.length;s++){
       const [x,,z]=mount.cross(s);
@@ -152,9 +161,24 @@ function gestures(player,near,wires){
       }
     }
   }
+  const lifts=new Map();
   for(const e of player.events){
-    const covered=player.covers.some(([on,n,,approach=0])=>e[3]>=on+approach&&e[3]<on+n);
-    if(!ties.has(e)&&!covered)list.push([e[3],0,e[1]]);
+    const [t,s,f,off,,,,,,id]=e;
+    const covered=player.covers.some(([on,n,,approach=0])=>off>=on+approach&&off<on+n);
+    if(ties.has(e))continue;
+    if(f&&player.lifts?.[s]&&player.seats[id][1]===off){
+      // The yielding pad damps the line at its moving end. Keep the
+      // end of the flight fixed, including on the approach to a leap.
+      // Leave time for the last attack and any sideways gesture.
+      let start=Math.max(t+2250,off+LIFT-player.lifts[s]);
+      for(const [wire,points] of player.rock??[]){
+        if(wire===s&&points[0][0]>=t&&points[0][0]<off)
+          start=Math.max(start,points.at(-1)[0]+48);
+      }
+      lifts.set(id,off+LIFT-Math.min(start,off));
+    // The palm may already be bearing on the wire. Keep the gradual
+    // lift of the other hand, but don't also add the stopping patch.
+    }else if(!covered)list.push([off,0,s]);
   }
   player.seats.forEach((seat,id)=>{
     const [on,off,s,f,d,inset]=seat;
@@ -163,7 +187,9 @@ function gestures(player,near,wires){
     const travel=hit?hammer(hammers.get(id)):[.0025,0];
     const params=[d,...angles,yaw,1.68,...travel,inset/1000,f,roll];
     list.push([on-(hit?HAMMER_LEAD:0),hit?4:2,s,params]);
-    list.push([off,1,s,[d]]);
+    const duration=lifts.get(id);
+    if(duration)list.push([off+LIFT-duration,1,s,[d,duration]]);
+    else list.push([off,1,s,[d]]);
   });
   return list.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
 }
@@ -210,7 +236,7 @@ export class Guitar {
         }else if(cmd===6){
           if(!this.b.box_brace(...args))throw Error("Unsupported grip at "+this.sample);
         }else if(!cmd)this.b.box_stop(s);
-        else if(!cue(this.b,s,cmd===10?6:[0,4,1,3,2,0][cmd],args)){
+        else if(!cue(this.b,s,cmd===10?6:cmd===1&&args.length>1?7:[0,4,1,3,2,0][cmd],args)){
           throw Error("Unplayable at "+this.sample/RATE+" s on string "+stringName(s)+" gesture "+cmd+" "+args);
         }
       }

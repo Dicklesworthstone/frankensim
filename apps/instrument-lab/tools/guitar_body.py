@@ -18,18 +18,21 @@ from room_boundary import diffuse_wall, receiver_images
 from modal_arrivals import arrivals, reflected
 from orthotropic_panel import Sheet, SheetPatch, Rail, Collar, reduce_panel, section_integral
 from guitar_player import OPEN, EXTRA, performance
+from guitar_hands import LENGTH, SCALE, SETUP
 
 RATE = 48_000
 DATA = Path(__file__).resolve().parents[3]/"data"
 PLAN = DATA/"instruments/geometry/guitar-esteso-1964-zimmer2024"
 MESH = PLAN/"shell-assembly-h12-bridge-plan-drawn.tsv"
 CARDS = DATA/"instruments/descriptions/guitar"
-SETUP = json.loads((CARDS/"setup.json").read_text())
 MEASURED = SETUP["measured_mm"]
 SLOTS = SETUP["assumed_mm"]
 # Extrapolated fret plane at the saddle, referred to the outside of the top.
-DATUM = .001*(MEASURED["string_over_top"]-2*MEASURED["bass_action_12"]
-              +SLOTS["bass_nut_clearance"])
+def bridge_clearance(nut, octave):
+    return nut + (octave - nut) * (2 * LENGTH / SCALE)
+
+DATUM = .001*(MEASURED["string_over_top"]-bridge_clearance(
+    SLOTS["bass_nut_clearance"],MEASURED["bass_action_12"]))
 MOUTH = np.array([.149695,-.000284,0])
 R = .043509214
 AREA = np.pi*R**2
@@ -76,7 +79,7 @@ def wires(gold,extended=False,reference=CONCERT_A):
     tags=["e2","a2","d3","g3","b3","e4"]
     if extended:
         tags.extend(b[2] for b in BASSES)
-    length=.65
+    length=.001*LENGTH
     for i,tag in enumerate(tags):
         note=(OPEN+EXTRA)[i]-12*gold
         if i<3 or i>=6:
@@ -89,7 +92,8 @@ def wires(gold,extended=False,reference=CONCERT_A):
                 diameter=mm*.001
                 # The maker's nominal load always refers to standard
                 # pitch. Retuning must preserve the mass of the wire.
-                mu=distributed_mass(length,kg*9.80665,ei,2*length*CONCERT_A*2**((note-69)/12))
+                nominal=.001*SCALE
+                mu=distributed_mass(nominal,kg*9.80665,ei,2*nominal*CONCERT_A*2**((note-69)/12))
         else:
             mu,ei,eta,loss,drag=TREBLES[tag]
             row=next(l.split() for l in (CARDS/f'esteso-{tag}.material-strings').read_text().splitlines() if l.startswith('string '))
@@ -106,7 +110,7 @@ def wires(gold,extended=False,reference=CONCERT_A):
         low=1-i/5 if i<6 else 1.
         nut=.001*((1-low)*SLOTS["treble_nut_clearance"]+low*SLOTS["bass_nut_clearance"])
         octave=.001*((1-low)*SLOTS["treble_action_12"]+low*MEASURED["bass_action_12"])
-        result.append([length,tension,mu,ei,eta,loss,drag,diameter,nut,2*octave-nut])
+        result.append([length,tension,mu,ei,eta,loss,drag,diameter,nut,bridge_clearance(nut,octave)])
     return result
 
 def bridge_sections(length, width, stations):
@@ -286,11 +290,14 @@ def axial_rigidity(rows, gold):
     if gold:
         return [16*w[3]/w[7]**2 for w in rows]
     measured = (629,818,1070,1816,2027,2466)
-    axial = [w[2]*(2*w[0]*f)**2 for w,f in zip(rows,measured)]
+    # The test length belongs to the measurement. Moving a saddle
+    # changes the length of the span without changing its material.
+    nominal=.001*SCALE
+    axial = [w[2]*(2*nominal*f)**2 for w,f in zip(rows,measured)]
     for wire,j in zip(rows[6:],(0,1,1,0)):
         proxy = rows[j]
         frequency = (596,780)[j]
-        axial.append(proxy[2]*(2*proxy[0]*frequency*wire[7]/proxy[7])**2)
+        axial.append(proxy[2]*(2*nominal*frequency*wire[7]/proxy[7])**2)
     return axial
 
 def winding(rows,gold):
@@ -345,7 +352,7 @@ def assemble(parts,gold,degree,extended=False):
     # Use the material loss angle for bending as an estimate for stretch.
     return dict(wires=rows,concert=wires(gold,extended),torsion=torsion,
                 axial=axial_rigidity(rows,gold),longitudinal=[row[4] for row in rows],
-                winding=winding(rows,gold),running=.5,
+                winding=winding(rows,gold),running=.5,routed=True,scale=.001*SCALE,
                 modes=coeff.T.tolist(),
                 air=np.rint(result.pressure.T).astype(int).tolist(),arrivals=field,
                 shapes=np.round(result.shapes.T,5).tolist(),bars=top.members+back.members)

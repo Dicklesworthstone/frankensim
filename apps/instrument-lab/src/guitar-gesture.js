@@ -1,8 +1,8 @@
 // Free motion between real contacts in Play by hand. Both the worklet
 // and the viewer evaluate these paths at the worklet's sample number.
 // Sampled joint deflections and the measured sweep take precedence.
-import {boardPoint,wireY,wireZ,crownZ,knuckle,restingTip} from "./guitar-posture.js";
-import {PIN,RATE} from "./guitar-engine.js";
+import {boardPoint,wireY,wireZ,crownZ,knuckle,restingTip,spanAt} from "./guitar-posture.js";
+import {PIN,RATE,approach} from "./guitar-engine.js";
 
 const {min,max,hypot,ceil}=Math;
 const unit=t=>min(1,max(0,t));
@@ -20,7 +20,7 @@ function fretting(shape,wires){
     const [,,s,f,d]=seat;
     const point=boardPoint(seat,wires);
     pins[d]=[s,point[2]];
-    const x=-650*2**(-f/12),w=wires[s];
+    const w=wires[s],x=-1000*spanAt(f,w);
     point[2]+=wireZ(w,x,0)-crownZ(x)-500*w[7];
     targets[d]=point;
   }
@@ -55,13 +55,28 @@ export function leftAt(change,t,section){
 }
 
 export function shift(plan,shape,wires,t,clear){
-  const to=fretting(shape,wires);
+  return transfer(plan,fretting(shape,wires),t,clear);
+}
+
+// Free only the fingers on the released course. The other stops keep
+// their positions, including when several keys rise in one block.
+export function withdraw(plan,s,t,clear){
+  const {targets,pins,wrist}=plan.change.to;
+  const to={targets:targets.slice(),pins:pins.slice(),wrist};
+  for(let d=1;d<=4;d++)if(pins[d]?.[0]===s){
+    delete to.targets[d];
+    delete to.pins[d];
+  }
+  transfer(plan,to,t,clear);
+}
+
+function transfer(plan,to,t,clear){
   const from=plan.change?leftAt(plan.change,t):{wrist:to.wrist,targets:[]};
   const mm=distance(from.wrist.slice(0,2),to.wrist.slice(0,2));
   let duration=travel(mm,2700);
   for(let d=1;d<=4;d++){
     const a=from.targets[d],b=to.targets[d];
-    if(a||b){
+    if((a||b)&&!(a&&b&&distance(a,b)===0)){
       const p=a||restingTip(knuckle(from.wrist,true,d),d,true);
       const q=b||restingTip(knuckle(to.wrist,true,d),d,true);
       // Bound each component of the actual path. In addition to the
@@ -176,6 +191,7 @@ export function reach(plan,move,wires,digits,t,ready,palmClear,now=t){
     duration=ceil((wireY(last,-x,wires.length)+direction*across-first)/speed);
   }else{
     const angle=params[7],depth=params[6]*1000,lap=digits[d][13]*1000;
+    approach(touch,angle,plan.approach);
     leave[1]+=depth*Math.sin(angle)+(d?-lap:lap)*Math.cos(angle);
     leave[2]+=lap*Math.abs(Math.sin(angle))-depth*Math.cos(angle);
     duration=ceil(.79*(.0135+.65*params[6])*RATE);

@@ -3,14 +3,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,liveAssembly,cards,variants,baseName} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
 import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
+import {bridgePower} from "../src/guitar-plots.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
 import {fingerAt,rightAt} from "../src/guitar-gesture.js";
 import {makeHands,playerArms} from "../src/guitar-hands.js";
-import {articulate,contact,wireY,wireZ,neckBack,crownZ} from "../src/guitar-posture.js";
+import {articulate,contact,wireY,wireZ,neckBack,crownZ,spanAt} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
 import {MidiPlayer} from "../src/guitar-midi.js";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
@@ -24,7 +25,9 @@ test("G2. The drawn seats and fret clearances agree with the six-string setup",(
     for(const model of [width.wood,width.gold]){
       model.wires.forEach((w,i)=>{
         const underside=x=>wireZ(w,x,0)-500*w[7];
-        const octave=-500*w[0];
+        assert.equal(w[0],.652);
+        assert.equal(spanAt(12,w),.327);
+        const octave=-327;
         const at12=underside(octave)-crownZ(octave);
         assert.ok(Math.abs(at12-(i<6?2.6-.12*i:2.6))<1e-6);
         if(!i)assert.ok(Math.abs(underside(0)-8)<1e-6);
@@ -42,6 +45,7 @@ test("G5. Every live worklet receives the full concert card and the active hand 
     const live=new Session(module,sent,build);
     assert.deepEqual(cards(sent,build,true),cards(model,build,true),variant);
     assert.deepEqual(live.models,model.player.digits);
+    assert.equal(live.plan.approach,model.player.approach);
     assert.deepEqual(live.wires,(build==="gold"?model.gold:model.wood).concert);
   }
 });
@@ -64,6 +68,56 @@ function keyboard(variant){
   });
   return {live,commands,player,port,reports,attacks,advance};
 }
+
+test("G3. MIDI release velocity unloads one finger while its neighbour holds",()=>{
+  const lastContact=[];
+  for(const velocity of [0,127]){
+    const {player,port,live,advance,attacks}=keyboard("ten-wood");
+    const keys=port("keys"),pedal=port("floor");
+    keys.send(144,57,90);keys.send(144,60,82);player.flush();advance(9000);
+    const {s,stop:[f,d]}=player.voices.find(v=>v.note===60);
+    const other=player.voices.find(v=>v.note===57);
+    assert.ok(f&&other.f);
+    pedal.send(176,64,127);keys.send(128,60,velocity);advance(6000);
+    assert.equal(live.digits[s],d);
+    pedal.send(176,64,0);
+    const start=live.now;
+    let last=0,rising=0;
+    advance(6600,(t,row,n)=>{
+      for(let j=0;j<n;j++){
+        const i=j*STRIDE,k=i+FINGERS+TIP*d;
+        if(row[k+7]>0)last=t+j-start;
+        if(row[k+11]===8)rising++;
+        assert.equal(row[i+STOP+other.s],other.f);
+      }
+    });
+    assert.ok(last>0&&rising>0);
+    lastContact.push(last);
+    assert.equal(live.digits[s],0);
+    assert.equal(live.guitar.row[STOP+s],0);
+    assert.equal(live.plan.change.to.targets[d],undefined);
+    keys.send(144,60,82);player.flush();advance(11000);
+    assert.deepEqual(attacks.sort(),[57,60,60]);
+    keys.send(176,120,0);advance(6000);
+    assert.ok(live.digits.every(d=>d===0));
+    for(const wire of [s,other.s])assert.equal(live.guitar.row[STOP+wire],0);
+  }
+  assert.ok(lastContact[0]>lastContact[1]);
+});
+
+test("G3. Muting the ports mid-hammer releases both stops and the opposing thumb",()=>{
+  const {live,player,port,advance,attacks}=keyboard("ten-wood"),keys=port("keys");
+  keys.send(176,68,127);
+  keys.send(144,60,82);player.flush();advance(9400);
+  keys.send(144,62,90);player.flush();advance(110);
+  assert.ok(live.anchor);
+  keys.reset();live.command({hush:true},live.now+151);
+  advance(15000);
+  assert.deepEqual(attacks,[60]);
+  assert.ok(!live.anchor&&live.digits.every(d=>!d));
+  for(let i=0;i<5;i++)assert.equal(live.guitar.row[FINGERS+i*TIP+7],0);
+  assert.equal(live.guitar.row[STOP+4],0);
+});
 
 test("G3. CC 68 returns a trill to the loaded finger, with just one nail release",()=>{
   for(const variant of ["wood","bridge","gold","ten-wood","ten-bridge","ten-gold"]){
@@ -346,7 +400,8 @@ test("G3/G5. Unloading the short guide finger sends a lengthwise wave through IV
   const [,,f,off,,,,,,seat]=part.player.events.find(e=>e[8]===bar&&e[1]===2&&e[2]===4);
   const [on,,,,digit]=part.player.seats[seat];
   const s=2,[length,,mu]=part.wood.wires[s];
-  assert.ok(Math.abs(Math.sqrt(part.wood.axial[s]/mu)/(2*length)-1070)<1e-7);
+  assert.ok(Math.abs(Math.sqrt(part.wood.axial[s]/mu)/(2*.65)-1070)<1e-7);
+  assert.ok(Math.sqrt(part.wood.axial[s]/mu)/(2*length)<1070);
   // Gauge and line mass independently constrain the winding pitch.
   const d=part.wood.wires[s][7],pitch=part.wood.winding[s];
   const wrap=Math.hypot(Math.PI*(d-pitch),pitch);
@@ -457,7 +512,7 @@ test("G3. The saddle keeps bearing the opening chord as each string seats",()=>{
         // The new pinned basis has no linear ramp. Dropping that
         // reaction would unload the bridge in a single sample.
         const [scale,tension,,,,,,,nut,saddle]=model.wood.wires[s];
-        const reaction=tension/scale*(saddle*(2**(f/12)-1)+nut);
+        const reaction=tension/scale*(saddle*(scale/(.002+.65*2**(-f/12))-1)+nut);
         assert.ok(before[s]<-0.5*reaction);
         assert.ok(Math.abs(force-before[s])<0.1*reaction);
         seated.add(s);
@@ -471,7 +526,10 @@ test("G3. The saddle keeps bearing the opening chord as each string seats",()=>{
 test("G3. The D string touches the fourth crown on its way to the fifth",()=>{
   const model=instrument(a,"ten-wood"),bank=new Guitar(module,model,"wood");
   const [on,,s]=model.player.seats.find(([,,wire,f])=>wire===2&&f===5);
-  const [,,,,,,,,nut,saddle]=model.wood.wires[s],x=2**(-4/12);
+  const [length,,,,,,,,nut,saddle]=model.wood.wires[s];
+  // The fourth crown is fixed relative to the nut. The sine basis
+  // starts at the compensated saddle and spans the entire open line.
+  const x=1-.65*(1-2**(-4/12))/length;
   let nearest=Infinity;
   bank.solve(on,()=>{});
   for(let j=0;j<RATE*.025;j++){
@@ -514,6 +572,68 @@ test("G1. Expansion lowers the mean pressure and the air field varies across the
     }
   });
   assert.ok(peak>0.1&&spread>0.01);
+});
+
+test("G3. A hammer against a departing stop keeps its support until contact",()=>{
+  const src=a.ten,full=new Guitar(module,src,"wood"),p=src.player;
+  // Last ascent of two 6-7-6-7 figures. Keep the first attack and
+  // pull-off so both hammers encounter a vibrating string.
+  for(const i of [595,950]){
+    const [at,s,f]=p.events[i],[on,off,,,d]=p.seats[p.events[i-1][9]];
+    const events=full.events.filter(([t,c,k])=>k===s&&c!==6&&t>=on&&t<=off);
+    const [hit,lift]=events.slice(-2);
+    assert.equal(hit[1],4);
+    assert.deepEqual(lift,[off,1,s,[d]]);
+    assert.ok(off-hit[0]>=hit[3][7]*RATE);
+    const run=early=>{
+      const commands=events.map(([t,c,k,x])=>[(early&&t===off?at:t)-on,c,k,x]);
+      const bank=new Guitar(module,{...src,commands},"wood");
+      let seated,peak=0;
+      bank.solve(at-on+624,(start,row,n)=>{
+        for(let j=0;j<n;j++){
+          const t=on+start+j-at;
+          if(t<0)continue;
+          if(row[j*STRIDE+STOP+s]===f)seated??=t;
+          peak=Math.max(peak,row[j*STRIDE+29+10*s]);
+        }
+      });
+      assert.ok(seated<624&&peak>0);
+      return {seated,peak};
+    };
+    const normal=run(false),interrupted=run(true);
+    assert.equal(interrupted.seated,normal.seated);
+    assert.ok(interrupted.peak<1.1*normal.peak,"lift drove the hammer into the string");
+  }
+});
+
+test("G3/G5. The opening F sharp lifts into a ringing A without a damper at the nail",()=>{
+  const part=instrument(a,"ten-wood"),p=part.player;
+  const bank=new Guitar(module,part,"wood");
+  const turns=p.bars.flatMap(([,section,j],b)=>section[0]==="A"&&(j===1||j===3)?[b]:[]);
+  assert.equal(turns.length,4);
+  for(const bar of turns){
+    const notes=p.events.filter(e=>e[8]===bar&&e[2]===7);
+    const top=notes.find(e=>e[1]===4),bass=notes.find(e=>e[1]===2);
+    assert.ok(bass[3]-top[3]>.10*RATE);
+    for(const e of [top,bass])assert.ok(!bank.events.some(([t,c,s])=>c===0&&s===e[1]&&t===e[3]));
+  }
+  const top=p.events.find(e=>e[8]===0&&e[1]===4&&e[2]===7);
+  const [lift,,,args]=bank.events.find(([t,c,s])=>c===1&&s===4&&t>top[0]);
+  const mid=lift+Math.floor(args[1]/2);
+  bank.solve(lift-1,()=>{});
+  bank.solve(1,()=>{});
+  const energy=bank.row[22+40+7];
+  bank.solve(mid-lift,()=>{});
+  const copy=new Guitar(module,part,"wood");
+  copy.seek(mid,bank.save());
+  for(const g of [bank,copy]){
+    g.solve(top[3]+2400-mid,()=>{});
+    assert.equal(g.row[STOP+4],0);
+    assert.equal(g.row[STOP+2],7);
+    assert.ok(g.row[22+40+7]<energy/100);
+    assert.ok(g.row[22+20+7]>g.row[22+40+7]);
+  }
+  assert.deepEqual(copy.save(),bank.save());
 });
 
 test("G3. The opening D rings under three attacks on one rolling stop",()=>{
@@ -794,6 +914,12 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   }
   for(const obj of root.children[0].children)if(obj.visible)
     assert.ok(obj.geometry.attributes.position.array.every(Number.isFinite));
+  const layers=()=>root.children[0].children.filter(o=>o.visible).length;
+  const anatomy=layers();
+  draw({...rest,bones:true});
+  assert.ok(layers()<anatomy);
+  draw(rest);
+  assert.equal(layers(),anatomy);
   draw({...rest,cut:false});
   draw(frame);
   const mismatch=skin.attributes.position.array.findIndex((x,i)=>x!==original[i]);
@@ -807,7 +933,7 @@ test("G1. Integrating a wire section over the fingertip recovers the measured de
   b.solve(1,()=>{},()=>0);
   const x=b.section[SURFACE+(5+digit)*TIP+1];
   assert.ok(x>.01);
-  const length=.65*2**(-b.row[STOP+s]/12);
+  const length=.002+.65*2**(-b.row[STOP+s]/12);
   // The section stores the sine series relative to the two supports.
   // Its mean over the contact also includes the straight line from
   // the saddle to the displaced wire at the loaded fret.
@@ -823,6 +949,67 @@ test("G1. Integrating a wire section over the fingertip recovers the measured de
     }
     assert.ok(Math.abs(sum)>1e-6);
     assert.ok(Math.abs(sum-b.row[22+10*s+axis])<1e-8);
+  }
+});
+
+// At 48 kHz even a fast 2.88 m/s stroke moves only 60 micrometres.
+function continuous(before,after){
+  after.joints.forEach((p,i)=>{
+    const gap=Math.hypot(...p.map((x,j)=>x-before.joints[i][j]));
+    assert.ok(gap<.06,`digit ${after.id}, joint ${i} jumped ${gap} mm`);
+  });
+}
+
+test("G3. The pad approaches a ringing D and low G clears the shift to II",()=>{
+  for(const model of [a,a.ten]){
+    const bank=new Guitar(module,model,"wood"),poseAt=movements(model);
+    const {player}=model,first=player.seats[0][0];
+    const read=id=>{
+      const t=bank.sample;
+      bank.solve(1,()=>{},()=>0);
+      return poseAt({t,card:model.wood,build:"wood",row:bank.row,section:bank.section}).poses[id];
+    };
+    bank.seek(first,bank.save());
+    const third=player.events.filter(e=>e[1]===4&&e[2]===3&&e[8]===0)[2],id=5+third[6];
+    bank.solve(onset(third)-1-first,()=>{});
+    const before=read(id),after=read(id);
+    assert.ok(!before.active&&after.active);
+    assert.ok(player.approach>0&&Math.abs(bank.section[SURFACE+id*TIP+4]+player.approach)<1e-8);
+    continuous(before,after);
+    const bar=player.bars.findIndex(([,s,n])=>s==="A2"&&n===14);
+    const g=player.events.find(e=>e[8]===bar&&e[1]===0&&e[2]===5);
+    const [on,off,,,d]=player.seats[g[9]];
+    bank.seek(on,new Guitar(module,model,"wood").save());
+    // The last lift step releases the pin before the row is sampled.
+    bank.solve(off+LIFT-on-2,()=>{});
+    const held=read(d),lifted=read(d);
+    assert.ok(held.active&&!lifted.active&&held.reach<held.open);
+    continuous(held,lifted);
+  }
+});
+
+test("G3. An incoming hammer and a departing pull-off meet the loaded wire continuously",()=>{
+  const ten=instrument(a,"ten-wood"),bank=new Guitar(module,ten,"wood"),poseAt=movements(ten);
+  const events=ten.player.events;
+  const i=events.findIndex((e,i)=>e[10]>0&&events[i+1][10]<0);
+  const [on]=ten.player.seats[events[i-1][9]],id=ten.player.seats[events[i][9]][4];
+  bank.seek(on,bank.save());
+  for(const n of [i,i+1]){
+    const t=events[n][0];
+    bank.solve(t-480-bank.sample,()=>{});
+    let prior,found=false;
+    while(bank.sample<t+240){
+      bank.solve(1,()=>{},()=>0);
+      const pose=poseAt({t:bank.sample-1,row:bank.row,section:bank.section,card:ten.wood,build:"wood"}).poses[id];
+      if(prior&&pose.active!==prior.active){
+        assert.equal(pose.active,n===i);
+        continuous(prior,pose);
+        found=true;
+        break;
+      }
+      prior=pose;
+    }
+    assert.ok(found);
   }
 });
 
@@ -849,6 +1036,18 @@ test("G3/G5. A loaded nail carries twist through a seek and clears the round wir
       assert.fail("Wire never cleared the tip");
     }
     const heard=play();
+    const poseAt=movements(ten);
+    const finger=()=>poseAt({t:g.sample-1,row:g.row,section:g.section,card:ten.wood,build:"wood"}).poses[5+d];
+    const loaded=finger(),edge=g.sample,cp=g.save();
+    const depart=()=>{
+      g.solve(1,()=>{},()=>0);
+      return finger();
+    };
+    const free=depart();
+    assert.ok(loaded.active&&!free.active);
+    continuous(loaded,free);
+    g.seek(edge,cp);
+    assert.deepEqual(depart().joints,free.joints);
     g.seek(at,saved);
     assert.deepEqual(play(),heard);
     assert.ok(heard[0][0]>0&&heard[0][1]>0);
@@ -878,12 +1077,43 @@ test("G3/G5. A moving string returns to the same span and relief after an open-s
   draw(held);
   assert.equal(geo.drawRange.start,0);
   const atFret=geo.index.getX(start);
-  assert.equal(attr.position.getX(atFret),Math.fround(ten.saddle-.65*2**(-f/12)));
+  assert.equal(attr.position.getX(atFret),Math.fround(ten.saddle-.002-.65*2**(-f/12)));
+  const {section:bearing,row}=held;
+  const finger=[1,2,3,4].find(i=>bearing[SURFACE+i*TIP]===s+1&&bearing[SURFACE+i*TIP+2]===f);
+  const p=SURFACE+finger*TIP,wire=ten.wood.wires[s];
+  const x=spanAt(f,wire)+bearing[p+1]+row[SHIFT+s];
+  assert.ok(bearing[p+8]<0);
+  // An entire ring, including both sides of the wire, lies under the
+  // pad at the measured sag, even when it falls between grid points.
+  const z=[];
+  for(let j=0;j<atFret;j++)if(Math.abs(attr.position.getX(j)-(ten.saddle-x))<1e-7)
+    z.push(attr.position.getZ(j));
+  assert.ok(z.length>1);
+  const centre=(Math.min(...z)+Math.max(...z))/2;
+  assert.ok(Math.abs(centre-(crownZ(-1000*x)*.001+wire[7]/2+bearing[p+8]))<1e-8);
   const expected=[attr.position,attr.normal,attr.uv].map(a=>a.array.slice());
   draw({...held,field:true});
   assert.notDeepEqual(attr.position.array,expected[0]);
   draw(open);draw(held);
   [attr.position,attr.normal,attr.uv].forEach((a,i)=>assert.deepEqual(a.array,expected[i]));
+});
+
+test("G1. The signed saddle power integrates all samples across a page boundary",()=>{
+  const ten=instrument(a,"ten-wood"),b=new Guitar(module,ten,"wood");
+  const next=(Math.floor(ten.player.events[0][0]/RATE)+1)*RATE,t=next+35;
+  b.solve(next-RATE,()=>{});
+  const prev=solvePage(b,RATE),cur=solvePage(b,36);
+  const sample=(i,ch)=>at(i<next?prev:cur,i,ch);
+  const d={card:ten.wood,t,average:5,at:sample},plot=bridgePower(d);
+  assert.ok(plot.values.some(x=>x>0)&&plot.values.some(x=>x<0));
+  for(const [i,s] of order(10).entries())for(const j of [0,95]){
+    let sum=0;
+    const end=t-48*(95-j);
+    for(let u=end-239;u<=end;u++)sum+=sample(u,30+10*s);
+    const mw=1000*sum/240;
+    assert.ok(Math.abs(plot.traces[i][j]-mw)<1e-6*Math.max(1,Math.abs(mw)));
+  }
+  assert.equal(bridgePower({...d,at:(i,ch)=>i===next-1?NaN:sample(i,ch)}),null);
 });
 
 test("G5. Seek during contact, including a random single sample and the first release",()=>{

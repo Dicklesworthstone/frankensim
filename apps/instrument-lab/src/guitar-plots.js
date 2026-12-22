@@ -1,6 +1,8 @@
 // Read-only instruments. A trace and its cursor use the same sample clock
 // as the sound. A missing page is a gap, never a zero in a measured line.
 import {RATE,FINGERS,TIP,SURFACE,PIN,LEAD,STOP,COVER,HARMONICS,STUDIO,HALL,stringName,order} from "./guitar-engine.js";
+import {spanAt} from "./guitar-posture.js";
+import {portWork} from "./plateMotion.ts";
 const amber="#ffca80",teal="#8ddccc",ink="#111917",paper="#efe6d1",faint="#92a39a";
 const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
@@ -53,7 +55,7 @@ export function score(canvas,{events,samples,bars,tuning}){
 // on the actual speaking span while no nail is at the selected wire.
 function flight(c,w,h,d,pad){
   const fret=d.row[STOP+d.s];
-  const length=1000*d.card.wires[d.s][0]*2**(-fret/12);
+  const length=1000*spanAt(fret,d.card.wires[d.s]);
   const a=2*HARMONICS*d.s;
   const start=36,end=w-36;
   const x=i=>start+i/192*(end-start);
@@ -221,6 +223,7 @@ function arrivals(c,w,h,d){
   }
   print(c,end,w-21,h-14,room?amber:faint,"right");
 }
+export const bandHz=u=>40*150**u;
 function spectrum(canvas,d){
   const [c,w,h]=panel(canvas);
   arrivals(c,w,h,d);
@@ -236,6 +239,14 @@ function spectrum(canvas,d){
     line(c,44,y(db),w-21,y(db),"#fffedf22");
   }
   const ready=transform(d.at,d.t,d.ear);
+  const cursor=x(d.band),tint=d.isolate?teal:paper;
+  line(c,cursor,y(0)-2,cursor,y(-100),tint,1);
+  if(d.isolate){
+    // The monitor has Q=4. Mark its approximate half-power width.
+    const a=max(44,x(d.band*.883)),b=min(w-22,x(d.band*1.133));
+    c.fillStyle="#8ddccc21";
+    c.fillRect(a,y(0),b-a,y(-100)-y(0));
+  }
   if(!ready){print(c,"Gathering 85 ms of pressure…",w/2,h/2,teal,"center");return;}
   const peaks=[];
   const X=i=>x(i*RATE/bins);
@@ -256,6 +267,51 @@ function spectrum(canvas,d){
     print(c,Math.round(i*RATE/bins)+" Hz",at,Y(i)-14,teal,"center");
     if(placed.length===5)break;
   }
+}
+
+// Integrate signed F·v over 1 ms before plotting. Each window ends at
+// the selected sample, including between packet or checkpoint boundaries.
+const historyMs=96;
+export function bridgePower(d){
+  const n=d.card.wires.length,count=historyMs+d.average-1;
+  const watts=new Float32Array(n*count),samples=RATE/1000;
+  for(let i=0,t=d.t+1-count*samples;i<count;i++,t+=samples){
+    for(let s=0;s<n;s++){
+      let value=0;
+      for(let j=0;j<samples;j++)value+=d.at(t+j,30+10*s);
+      if(!Number.isFinite(value))return null;
+      watts[i*n+s]=value/samples;
+    }
+  }
+  return portWork(watts,order(n),.001,historyMs)(count-1,d.average);
+}
+function powerFlow(canvas,d){
+  const [c,w,h]=panel(canvas),data=bridgePower(d);
+  if(!data){print(c,"Gathering bridge loads…",w/2,h/2,teal,"center");return;}
+  const n=data.values.length,spacing=(h-94)/n;
+  const left=36,right=w-70,step=(right-left)/historyMs;
+  print(c,"↑ To top",left,47,amber);
+  print(c,"↓ To string",left+76,47,teal);
+  print(c,"mW",w-14,47,paper,"right");
+  const fmt=p=>abs(p)<.005&&p!==0?(p>0?"<0.005":">−0.005"):(p>0?"+":"")+p.toFixed(abs(p)>=10?1:2);
+  for(const [i,s] of order(n).entries()){
+    const row=data.traces[i],y=60+(i+.5)*spacing;
+    const scale=.42*spacing/max(.001,...row.map(abs));
+    if(s===d.s){
+      c.fillStyle="#f9cc8f10";c.fillRect(0,y-spacing/2,w,spacing);
+    }
+    print(c,stringName(s),left-10,y,s===d.s?paper:faint,"right");
+    line(c,left,y,right,y,"#fffedf30");
+    for(let j=0;j<row.length;j++){
+      c.fillStyle=row[j]>0?amber:teal;
+      c.fillRect(left+j*step,y,step,-scale*row[j]);
+    }
+    const p=data.values[i];
+    print(c,fmt(p),w-14,y,p>0?amber:p<0?teal:faint,"right");
+  }
+  print(c,"−96 ms",left,h-16);
+  print(c,"Now",right,h-16,faint,"right");
+  print(c,"Σ "+fmt(data.net),w-14,h-16,paper,"right");
 }
 
 export function probes(d){
@@ -281,8 +337,8 @@ export function probes(d){
       const y=(i+.5)*h/4,x=min(w*.4,109),end=w-80;
       print(c,key,0,y,faint);
       line(c,x,y,end,y,"#ffffff19",4);
-      if(active&&value>0)line(c,x,y,x+(end-x)*min(1,value/limit),y,hue,4);
-      print(c,active&&(i!==1||d.digit!==5)?value.toFixed(2)+unit:"–",w,y,hue,"right");
+      if((active||thumb)&&value>0)line(c,x,y,x+(end-x)*min(1,value/limit),y,hue,4);
+      print(c,(active||thumb)&&(i!==1||d.digit!==5)?value.toFixed(2)+unit:"–",w,y,hue,"right");
     }
     label(thumb?"Thumb force":"Pulp force",active?d.row[j+7].toFixed(3)+" N":"No contact","Sample "+d.t.toLocaleString("en-US"),
       thumb?"Neck support":active?"String "+stringName(d.section[SURFACE+TIP*d.digit]-1):"Free flight");
@@ -331,7 +387,20 @@ export function probes(d){
   } else if(d.view==="plate"||d.view==="inside"){
     first=d.t-960;last=d.t;
     if(d.view==="plate"){
+      if(d.power)powerFlow($("plot"),d);
       name="Power to saddle";ch=k+8;format=p=>(1000*p).toFixed(2)+" mW";axis="−20 ms · signed";
+    } else if(d.orbit){
+      const y=k+5,x=k+6;
+      let peak=.001;
+      for(let t=first;t<=last;t++)peak=max(peak,abs(d.at(t,x))||0,abs(d.at(t,y))||0);
+      const m=.45*min(w,h)/peak;
+      const pos=t=>[w/2+m*d.at(t,x),mid-m*d.at(t,y)];
+      line(c,w/2,0,w/2,h,"#ffffff30");line(c,0,mid,w,mid,"#ffffff30");
+      path(c,last-first,i=>pos(first+i),teal);
+      const [cx,cy]=pos(last);
+      c.fillStyle=amber;c.beginPath();c.arc(cx,cy,3,0,2*PI);c.fill();
+      label("Transverse",Math.hypot(d.row[x],d.row[y]).toFixed(3)+" N","−20 ms","±"+peak.toFixed(3)+" N");
+      return;
     } else {
       name="Bridge load";ch=k+5;other=k+6;format=p=>p.toFixed(3)+" N";axis="Normal / lateral";
     }

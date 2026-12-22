@@ -1,8 +1,8 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,stroke,draw,plants} from "./guitar-engine.js";
-import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow} from "./guitar-posture.js";
+import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,DEPARTURE,stroke,draw,plants,approach} from "./guitar-engine.js";
+import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow,spanAt} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
 const {min,max,sin,cos,abs,hypot}=Math;
@@ -50,12 +50,20 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
     // left across it. A long thumb stroke has the opposite constraint.
     const room=d?target[1]-mcp[1]-11:open-hypot(...mcp.map((v,j)=>v-target[j]));
     const throwMm=follow*min(d?14:9,span*.004,.68*max(0,room));
-    target[1]+=prev.dir*throwMm;
-    target[2]+=follow*(d?6:4);
+    // Free stroke. Flex up towards the palm before sweeping across
+    // the neighbouring string. A rest stroke would bear on that wire.
+    target[1]+=prev.dir*throwMm*(.27+.73*ease(u*3));
+    target[2]+=follow*(d?13.5:10);
   }else if(prev&&dt>0&&left){
     // Clear the wire before following the wrist down the neck.
     const u=clamp(dt/min(time,dt+until));
     target[2]+=min(4.6,.002*(dt+until))*ease(dt/820)*(1-ease(u));
+  }
+  // Approach a moving string from above. Allow the fretting hand to
+  // lower the action under the nail during its last few centimetres.
+  if(next&&!left&&dt>0&&until<.34*time){
+    const span=min(.34*time,dt+until),u=until/span;
+    target[2]+=16*(u*(1-u))**2*min(3.8,.0015*(dt+until));
   }
   const gap=hypot(...target.map((x,i)=>x-mcp[i]));
   return gap>open-.1?mix(mcp,target,(open-.1)/gap):target;
@@ -81,6 +89,7 @@ function sequence(player,wires,near){
     // the stroke. During contact the sampled solver position takes over.
     const arm=stroke(contact(player,t,e,false,near,wires),near,e[11]);
     const travel=depth*arm[6],angle=arm[7],overlap=player.digits[d][13]*1000;
+    approach(start,angle,player.approach);
     end[1]+=travel*sin(angle)+dir*overlap*cos(angle);
     end[2]+=overlap*abs(sin(angle))-travel*cos(angle);
     tracks[5+d].push({on:t-LEAD,off:t-96,start,end,dir,s});
@@ -93,31 +102,42 @@ function sequence(player,wires,near){
   // StringPort::place ends a quiet lift early on a substitution. A
   // pull-off has its own path along the wire and no return of the pin.
   const placements=new Set(player.seats.map(([on,,s],i)=>s+":"+(on-(hammers.has(i)?HAMMER_LEAD:0))));
+  const supports=wires.map(()=>[]);
   player.seats.forEach((seat,i)=>{
     const [on,off,s,f,d]=seat;
-    const end=boardPoint(seat,wires),start=end.slice();
     const wire=wires[s];
-    start[2]+=Math.max(0,wireZ(wire,-650*2**(-f/12),0)-crownZ(-650*2**(-f/12))-wire[7]*500);
+    const x=-1000*spanAt(f,wire);
+    const inset=min(seat[5],.68*(1000*spanAt(f-1,wire)+x));
+    const end=boardPoint([on,off,s,f,d,inset],wires),start=end.slice();
+    // Approach the grip that will be in place at landing. Following
+    // today's sounding length in mid-flight makes a free finger jump
+    // as soon as a different finger releases on the same string.
+    const arrival=on-(hammers.has(i)?HAMMER_LEAD:0);
+    supports[s]=supports[s].filter(p=>p.off>=arrival);
+    const held=supports[s].reduce((f,p)=>max(f,p.f),0);
+    start[2]+=max(0,wireZ(wire,x,held)-crownZ(x)-wire[7]*500);
     let release=off;
     if(drawn.has(i))end[1]+=1000*draw(d,drawn.get(i));
     else if(!placements.has(s+":"+off)){
-      // StringPort::RETURN carries the finger back to the unloaded
-      // line in 10 ms. Free flight starts at that height and time.
+      // A gradual lift begins earlier. The pad reaches the unloaded
+      // line at the same time, 10 ms after the end mark.
       release+=LIFT;
       end[2]=start[2];
       end[0]-=departure.get(s+":"+release)??0;
     }
-    tracks[d].push({on:on-(hammers.has(i)?HAMMER_LEAD:0),off:release,start,end,s});
+    supports[s].push({off:release,f});
+    tracks[d].push({on:arrival,off:release,start,end,s});
   });
   for(const list of tracks)list.sort((a,b)=>a.on-b.on);
   return tracks;
 }
 
-function playingTip(frame,s,left,p){
+function playingTip(frame,s,left,p,departed=false){
   const {section:b,row:r,card}=frame;
   const wire=card.wires[s], f=b[p+2];
-  const roll=left&&r[STOP+s]===f?1000*r[SHIFT+s]:0;
-  const x=-1000*b[p+1]-(left?650*2**(-f/12):0)-roll;
+  const support=departed?b[p+6]:r[STOP+s];
+  const roll=left?1000*(departed?support:support===f?r[SHIFT+s]:0):0;
+  const x=-1000*b[p+1]-(left?1000*spanAt(f,wire):0)-roll;
   let y=wireY(s,x,card.wires.length),z;
   const u=b[p+4]*1000,v=b[p+5]*1000;
   if(left){
@@ -125,7 +145,7 @@ function playingTip(frame,s,left,p){
     y+=v;
   }else{
     const theta=b[p+3],a=sin(theta),c=cos(theta);
-    z=wireZ(wire,x,r[STOP+s])-u*c+v*abs(a);
+    z=wireZ(wire,x,support)-u*c+v*abs(a);
     y+=u*a+v*Math.sign(a)*c;
   }
   return [x,y,z];
@@ -139,14 +159,14 @@ function rollHand(player,{t,section,row,card},near,goals){
   const window=rollWindow;
   const rest=player.covers.find(([on,n])=>t>on-window&&t<on+n+window);
   if(!rest)return null;
-  const [on,n,station]=rest;
+  const [on,n,station,,clearance]=rest;
   // Leave room for the previous nail to clear before rotating the hand.
   const prev=player.events.findLast(e=>!e[10]&&e[0]<on);
   const turn=prev?clamp(on-prev[0]-LEAD,1,window):window;
   const u=ease(1+min((t-on)/turn,(on+n-t)/window));
   if(!u)return null;
   const gap=1000*section[PALM];
-  const count=player.tuning.length,mount=palmMount(station,near,card.wires);
+  const count=player.tuning.length,mount=palmMount(station,near,card.wires,clearance);
   const {edge}=mount;
   const base=goals[9].base;
   const origin=mix(base,mount.origin(gap),u);
@@ -164,7 +184,7 @@ function rollHand(player,{t,section,row,card},near,goals){
   // follows the wire where loaded, leaving clearances elsewhere.
   const contacts=card.wires.map((wire,s)=>{
     const [at,y,skin]=mount.cross(s);
-    const f=row[STOP+s],a=at/(wire[0]*1000*2**(-f/12));
+    const f=row[STOP+s],a=at/(1000*spanAt(f,wire));
     let dz=section[PIN+s]*a;
     for(let j=0;j<HARMONICS;j++)
       dz+=section[2*HARMONICS*s+j]*sin(Math.PI*(j+1)*a);
@@ -250,7 +270,7 @@ function spread(poses,goals){
   function rotate(p,delta){
     if(!delta)return;
     const roll=p.roll+clamp(delta,-.21,.21);
-    Object.assign(p,articulate(p.joints[0],p.target,p.d,true,p.bone,roll));
+    Object.assign(p,articulate(p.joints[0],p.target,p.d,true,p.bone,roll,p.flexion));
   }
   function lever(p,j,x,y,z){
     if(j===3)return 0;
@@ -295,7 +315,11 @@ export function movements(assembly){
       const base=knuckle(wrist,left,d,close);
       const p=SURFACE+i*TIP,k=FINGERS+i*TIP,s=section[p]-1;
       const active=i===0?row[k+7]>0:s>=0;
-      let target,free=0;
+      // Age, motor frame and deflections at the last loaded sample
+      // survive a seek. Carry them through the start of free flight.
+      const q=DEPARTURE+(i-1)*TIP,age=section[q],last=section[q+1]-1;
+      const departed=i&&!active&&last>=0&&age>0&&age<7200;
+      let target,free=0,rebound=0;
       if(left&&!d){
         // Inverse support. The deformed pad stays on the neck. Its
         // unloaded surface extends beyond that contact by the indentation.
@@ -312,21 +336,33 @@ export function movements(assembly){
           const [x,y,z]=fingerAt(plan.fingers[d],t,d);
           target=[x-wrist[2],y+wrist[3],z];
         }
+        if(departed){
+          const next=left?plan.change?.on:plan.fingers[d]?.on;
+          const window=next>t?min(960,next-(t-age)):960;
+          rebound=1-ease(age/window);
+          if(rebound)target=mix(target,playingTip(frame,last,left,q+1,true),rebound);
+          free*=1-rebound;
+        }
       }
       else{
         const rest=restingTip(base,d,left);
         const open=(model[0]+model[1]+model[2])*1000;
-        const [prev,next]=manual?[]:pair(tracks[i],t);
+        let [prev,next]=manual?[]:pair(tracks[i],t);
+        if(departed&&prev?.s===last&&t-age>=prev.on){
+          prev={...prev,end:playingTip(frame,last,left,q+1,true),off:t-age};
+          rebound=1-ease(age/min(960,next?next.on-prev.off:960));
+        }
         target=flight(t,rest,prev,next,base,open,left,d);
         const u=clamp(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/(left?1440:1900));
         free=left?u*u*(3-2*u):ease(u);
       }
-      goals.push({active,s,k,i,d,left,model,target,base,free,fixed:manual&&left&&!free});
+      goals.push({active,s,k,i,d,left,model,target,base,free,rebound,q,fixed:manual&&left&&!free});
     }
     clearNeighbours(goals);
     const palm=manual?null:rollHand(player,frame,close,goals);
-    for(const {active,s,k,i,d,left,model,target,base} of goals){
-      const elastic=active?row.subarray(k,k+3):null;
+    for(const {active,s,k,i,d,left,model,target,base,rebound,q} of goals){
+      const elastic=active?row.subarray(k,k+3):
+        rebound?[section[q+8]*rebound,section[q+9]*rebound,section[q+10]*rebound]:null;
       const pose=articulate(base,target,d,left,model,undefined,i===0?null:elastic);
       pose.target=target;
       if(palm&&!left){
@@ -341,7 +377,8 @@ export function movements(assembly){
       if(!i)pose.slope=thumbBehind(wrist,assembly.wood.wires.length).slope;
       pose.active=active;
       pose.pressure=active?row[k+7]:0;
-      pose.indent=active?1000*row[k+6]:0;
+      // The opposing pad can still be recovering at zero external load.
+      pose.indent=1000*(active||!i?row[k+6]:rebound?section[q+11]*rebound:0);
       pose.flexion=elastic;
       pose.bone=model;
       poses.push(pose);

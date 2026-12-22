@@ -118,6 +118,7 @@ export class Transport {
     this.a=a;this.module=module;this.limit=a.player.samples;
     this.t=Math.max(0,a.player.bars[0][0]-Math.round(.24*RATE));
     this.rate=1;this.ear=HALL;this.loop=null;
+    this.band=440;this.isolate=false;
     this.playing=false;this.segments=[];this.revision=0;
     this.redraw=redraw;this.fail=fail;
     this.pages=new Pages(module,a,i=>{
@@ -138,8 +139,34 @@ export class Transport {
   async context(){
     const ctx=this.ctx??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
     if(ctx.sampleRate!==RATE)throw Error("This studio needs a 48 kHz audio context.");
+    if(this.monitor?.input.context!==ctx){
+      // Listening aid downstream of both players. Leave the buffers,
+      // live pressure and FFT untouched, including when a band is soloed.
+      const input=ctx.createGain(),dry=ctx.createGain(),wet=ctx.createGain();
+      const filter=ctx.createBiquadFilter();
+      filter.type="bandpass";filter.Q.value=4;
+      dry.gain.value=this.isolate?0:1;wet.gain.value=this.isolate?1:0;
+      input.connect(dry).connect(ctx.destination);
+      input.connect(filter).connect(wet).connect(ctx.destination);
+      this.monitor={input,dry,wet,filter};
+    }
+    this.listen(this.band,this.isolate);
     if(ctx.state!=="running")await ctx.resume();
     return ctx;
+  }
+  listen(hz,on){
+    const toggle=this.isolate!==on;
+    this.band=hz;this.isolate=on;
+    if(!this.ctx||this.monitor?.input.context!==this.ctx)return;
+    const {filter,dry,wet}=this.monitor,now=this.ctx.currentTime;
+    // The cursor is in score Hz. Slow replay lowers the audible pitch.
+    filter.frequency.setTargetAtTime(hz*(this.manual?1:this.rate),now,.008);
+    if(toggle)for(const [param,to] of [[dry.gain,on?0:1],[wet.gain,on?1:0]]){
+      const from=param.value;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(from,now);
+      param.linearRampToValueAtTime(to,now+.008);
+    }
   }
   current(){
     if(!this.playing)return this.t;
@@ -230,7 +257,7 @@ export class Transport {
             page.buffers.set(this.ear,buffer);
           }
           const node=ctx.createBufferSource();
-          node.buffer=buffer;node.playbackRate.value=this.rate;node.connect(ctx.destination);
+          node.buffer=buffer;node.playbackRate.value=this.rate;node.connect(this.monitor.input);
           if(!when)when=ctx.currentTime+.035;
           if(when<ctx.currentTime){
             this.underruns=(this.underruns??0)+1;
@@ -313,7 +340,7 @@ export class Transport {
       live.port.postMessage({returned:d.probes},[d.probes.buffer]);
       this.redraw();
     };
-    live.connect(ctx.destination);
+    live.connect(this.monitor.input);
   }
   async load(version,a){
     // The opened bank replaces the playing one once it has solved this second

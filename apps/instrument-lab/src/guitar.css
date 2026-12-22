@@ -51,7 +51,7 @@ h1 i{font-size:.76em;color:#c3b297;font-weight:340;letter-spacing:-.042em;margin
 .credit{margin:0 0 2px;text-align:right;font-size:15px}
 .credit span{font-size:12px;color:var(--muted)}
 .workbench{display:grid;grid-template-columns:minmax(0,1fr) clamp(318px,24.8vw,388px);background:#0e1212;border:1px solid var(--border);border-radius:14px 14px 0 0;overflow:hidden}
-.stage{display:grid;grid-template-rows:auto 1fr auto;min-width:0;background:linear-gradient(0deg,#0a1011,#161e1d)}
+.stage{display:grid;grid-template-rows:auto 1fr auto;min-width:0;container-type:inline-size;background:linear-gradient(0deg,#0a1011,#161e1d)}
 nav{overflow-x:auto;gap:3px;padding:9px 12px 8px;border-bottom:1px solid #ffffff0d;scrollbar-width:thin}
 nav button{background:transparent;border-color:transparent;color:var(--muted)}
 #window{position:relative;height:100%;min-height:clamp(338px,43vh,722px);isolation:isolate;overflow:hidden;cursor:grab;background:radial-gradient(ellipse at 61% 34%,#423831,#222623 41%,#101414 79%)}
@@ -61,7 +61,17 @@ nav button{background:transparent;border-color:transparent;color:var(--muted)}
 #preview img{width:100%;height:100%;object-fit:contain}
 #model[data-ready]~#preview,#plot:not([hidden])~#preview{display:none}
 #model:not([data-ready])~#stageTools{visibility:hidden}
+#model[hidden]~:is(#fingertip,#angles){display:none}
+#angles{position:absolute;top:40px;left:20px;pointer-events:none;color:var(--aqua);text-shadow:0 1px 5px #000,0 0 3px #000}
+#fingertip{pointer-events:none;position:absolute;transform:translate(-50%,-50%);width:35px;height:35px;border-radius:50%;border:1.5px dashed var(--aqua);filter:drop-shadow(0 1px 1px #0b1010)}
+#fingertip.loaded{border:2px solid var(--amber)}
+#liveLine{font:clamp(10px,2.65cqw,12px)/1.45 var(--mono);color:var(--aqua);margin:auto}
 #plot{background:#101716;cursor:default;touch-action:pan-y!important}
+#plot.tuning{cursor:crosshair}
+#layers #listenBand{display:flex;align-items:center;gap:9px;flex:1 1 248px;max-width:500px;padding:0}
+#isolate{font-size:12px}
+#band{min-width:56px;text-align:right}
+#tune{min-width:0;height:28px;margin:0}
 #caption,#renderer,#stageTools{position:absolute;z-index:2}
 #renderer,#caption{pointer-events:none;text-shadow:0 1px 3px #101010,0 1px 6px black;max-width:calc(100% - 170px)}
 #caption{top:16px;left:20px;color:var(--white);letter-spacing:.04em}
@@ -69,15 +79,16 @@ nav button{background:transparent;border-color:transparent;color:var(--muted)}
 #stageTools{bottom:11px;right:15px;gap:5px}
 #stageTools button{background:#101414b3;min-width:32px;padding:4px 8px;min-height:30px}
 #stageTools button:hover{background:#161917}
+#stageTools:has(#bones:not([hidden]))+#renderer{max-width:calc(100% - 260px)}
 #layers{border-top:1px solid #ffffff0d;min-height:54px;padding:9px 14px;gap:6px;overflow-x:auto;scrollbar-width:thin}
 #layers>*{font-size:12px}
 #catch,#rest,#hammer,#pull{color:var(--aqua);background:#8cd8c70c;border-color:#8cd8c733}
-#hammer,#rest[hidden]+#catch{margin-left:auto}
-#layers:has(#hammer:not([hidden])){flex-wrap:wrap}
+#hammer,#gesture,#gesture[hidden]+#catch{margin-left:auto}
+#gesture{display:none;color:var(--aqua);border-color:#8cd8c733}
 aside{display:flex;flex-direction:column;border-left:1px solid var(--border);background:linear-gradient(155deg,#222a27,var(--panel) 50%,#141d1b);padding:clamp(18px,1.65vw,28px)}
 #tag{color:var(--aqua);margin:0 0 9px}
 h2{font-size:clamp(23px,1.95vw,30px);letter-spacing:-.025em}
-#lead{font-size:13px;line-height:1.53;color:#cccfc3;margin:12px 0 16px;min-height:6.12em}
+#lead{font-size:13px;line-height:1.53;color:#cccfc3;margin:12px 0 16px;min-height:7.65em}
 .meter{color:var(--muted);letter-spacing:0}
 #value{color:var(--amber)}
 #trace{margin:6px 0 2px;display:block;width:100%;height:clamp(80px,12vh,140px);border-block:1px solid #faf2d614}
@@ -106,6 +117,8 @@ h2{font-size:clamp(23px,1.95vw,30px);letter-spacing:-.025em}
 #time{font:13px var(--mono);min-width:89px}
 #time span{color:var(--quiet)}
 #settings{border-top:1px solid var(--border);margin-top:14px;padding-top:13px;gap:8px;flex-wrap:wrap}
+#piece[hidden]+#settings{margin:0;border:0;padding:0}
+#piece[hidden]+#settings :is(.bar,.spacer){display:none}
 #settings label,.touch label{font-size:12px;color:var(--muted)}
 #settings select{color:var(--text)}
 .spacer{flex:1}
@@ -172,6 +185,7 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #window{height:clamp(288px,70vw,410px);min-height:0}
  #renderer{font-size:9px;bottom:12px;left:12px}
  #caption{max-width:92%;top:10px;left:12px;font-size:10px}
+ #angles{top:30px;left:12px;font-size:10px}
  #stageTools{bottom:7px;right:8px}
  #layers,nav{padding:6px;gap:3px;justify-content:center}
  #layers>*{padding:5px 8px;min-height:32px}
@@ -206,15 +220,17 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  .eyebrow{font-size:10px}
  nav button{padding-inline:7px}
  #settings label{font-size:11px}
- #settings .bar{flex:1}
- #settings .bar select{flex:1;max-width:none}
+ #settings .bar{flex:1;min-width:0}
+ #settings .bar select{flex:1;min-width:0;max-width:none}
+ #settings #rate{width:calc(42% - 3px)}
  #settings label{justify-content:space-between}
  #settings label select{flex:1}
  #settings label:nth-last-child(2){width:calc(54% - 3px)}
  #settings label:last-child{width:calc(46% - 3px)}
  #settings label select{min-width:0}
  #keys.ten{grid-template-columns:repeat(5,minmax(0,1fr))}
- #settings label:nth-last-child(3){width:100%}
+ #settings label:nth-last-child(3){width:calc(58% - 3px)}
+ #piece[hidden]+#settings label{width:100%}
  footer span:last-child{display:none}
  .touch label{width:100%}
  .strumming label{width:100%}
@@ -222,5 +238,29 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #chords button{min-width:20%;padding-inline:4px}
  .touch input{flex:1}
  #strings button,#keys button{font-size:12px}
+}
+@media(max-width:475px){
+ #settings .bar{flex-basis:100%}
+ #settings #rate{flex:1}
+ #settings label:nth-last-child(-n+3){width:100%}
+}
+/* Keep the canvas and transport still when the hand controls appear.
+   On a narrow stage the same jumps share one native menu. */
+@container (max-width:995px){
+ #layers:has(#gesture:not([hidden]))>*{padding-inline:7px}
+}
+@container (max-width:875px){
+ #layers #gesture{display:block}
+ #layers :is(#hammer,#pull,#plant,#rest),#gesture:not([hidden])+#catch{display:none}
+}
+@container (max-width:630px){
+ #layers{padding:6px;gap:4px;flex-wrap:wrap;min-height:84px;align-content:center;justify-content:center}
+ #layers>*{padding:5px 7px;min-height:32px}
+ #layers #gesture,#layers #catch{margin-left:0}
+ #layers #listenBand{flex-basis:100%;min-height:32px}
+ #isolate{min-height:32px;padding:5px 8px}
+}
+@container (max-width:400px){
+ #stageTools:has(#bones:not([hidden]))+#renderer{bottom:45px;max-width:90%}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

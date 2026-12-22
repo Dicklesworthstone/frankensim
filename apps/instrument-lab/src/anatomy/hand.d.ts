@@ -14,8 +14,8 @@ type Ray={
   support?:(x:number,y:number)=>number;
   pulp?:(x:number,y:number,z:number,volar:number)=>number;
 };
-export function makeHandView(group:Group):(grip:{
+export function makeHandView(group:Group,options?:{solidForearm?:boolean}):(grip:{
   poses:Ray[];
   conform?:(positions:number[]|Float32Array)=>void;
   arms:{shoulder:Vector3;wrist:Vector3;elbow:Vector3}[];
-},cut:boolean)=>void;
+},cut:boolean,bonesOnly?:boolean)=>void;

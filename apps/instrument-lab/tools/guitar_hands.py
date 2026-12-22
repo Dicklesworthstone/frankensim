@@ -11,17 +11,24 @@ from math import hypot, sqrt
 from pathlib import Path
 
 RATE = 48000
-NECK = -650.0
+SETUP = json.loads((Path(__file__).resolve().parents[3] /
+                    "data/instruments/descriptions/guitar/setup.json").read_text())
+SCALE = SETUP["assumed_mm"]["fret_scale"]
+LENGTH = SETUP["measured_mm"]["sounding_length"]
 BRIDGE = 0.0
 MCP = (-29., -9., 10., 28.)
 SPREAD = (28., 18., 18., 28.)
 HOME = (-39., -12., 11., 39.)
 
 
+def reach(fret):
+    return LENGTH - SCALE + SCALE * 2**(-fret/12)
+
+
 def position(wire, fret, inset):
-    x = NECK * 2**(-fret/12) - inset
+    x = -reach(fret) - inset
     w = wire if wire < 6 else 5-wire
-    return x, (w-2.5) * (11.7+2.9*x/650)
+    return x, (w-2.5) * (11.7+2.9*x/LENGTH)
 
 
 @dataclass
@@ -61,7 +68,11 @@ def occupations(events):
         ev[9:9] = [-1, change]  # press id and left-hand action before the nail angle
         if slur and before:
             tail = planted[s,before]
-            tail.lock = tail.off = t
+            # The lower finger is the stop that the hammer strikes
+            # against. Keep it down through the incoming stroke (up
+            # to 5.76 ms, starting 1 ms before the note). A pull-off
+            # instead releases the higher finger on the beat.
+            tail.lock = tail.off = t + (round(.006*RATE) if change > 0 else 0)
         if change <= 0:
             for key in list(planted):
                 if key[0] == s and (key[1] > f or (not change and key[1] != f)):
@@ -104,7 +115,7 @@ def occupations(events):
                 first, second = (p,other) if p.wire<other.wire else (other,p)
                 # The IP joints above two tips on separated strings
                 # also need clearance, even across a skipped string.
-                first.place(min(17., 650*2**(-p.fret/12)*(2**(1/12)-1)-2.))
+                first.place(min(17., reach(p.fret-1)-reach(p.fret)-2.))
                 second.place(4.)
     return presses
 
@@ -249,7 +260,7 @@ def arrange(events, width=56, *, presses=None):
             # Keep useful leverage over the previous crown even when
             # several digits have to share one fret space. This is the
             # same reach limit as a landing onto a pinned afterlength.
-            bound=.68*(-NECK)*(2**(1/12)-1)*2**(-a.fret/12)
+            bound=.68*(reach(a.fret-1)-reach(a.fret))
             a.place(min(bound,max(a.inset,b.inset+gap)))
     seats = []
     for p,d in zip(presses,digits):
@@ -273,7 +284,7 @@ def wrist_path(seats, events, samples, extended=False):
     # extend the bass side. The board tapers toward the nut.
     mid = .5 if extended else 2.5
     def offset(x):
-        return (2.5-mid)*(11.7+2.9*x/650)
+        return (2.5-mid)*(11.7+2.9*x/LENGTH)
 
     def fit(aim, weights, lo, hi, penalty):
         # (W + lambda * D2' D2) x = W x_aim, plus unilateral springs at
@@ -356,7 +367,7 @@ def wrist_path(seats, events, samples, extended=False):
         if slur:
             continue
         px = point - (8,1,-2,-5)[d]
-        side = ((s if s<6 else 5-s)-mid)*(11.7-px*2.9/650)
+        side = ((s if s<6 else 5-s)-mid)*(11.7-px*2.9/LENGTH)
         hit = slice((t-1250)//step,1+(t+1100)//step)
         x[hit] += px
         y[hit] += side - (12.,26.,37.,43.)[d]

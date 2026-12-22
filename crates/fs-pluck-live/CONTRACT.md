@@ -199,8 +199,13 @@ The two skin shear directions share a circular friction bound in a
 stroke. Checkpoints include the longitudinal coordinates and slip.
 G1 checks the static load split and free axial decay of a loaded belt.
 G3/G5 isolates a grip release and replays it from mid-travel and
-from the middle of the 480-sample quiet lift. The pad decompresses
-while the released endpoint rises. Action 8 reports this phase.
+from the middle of a quiet lift. The pad decompresses while the
+released endpoint rises. Action 8 reports this phase. `box_touch`
+kind 4 takes 480 samples. Kind 7 takes an integer duration in the
+`a` slot from 480 to 4800 samples, including the last step that
+transfers the waves. A higher pad landing on this length needs the
+old fixed support until the new one engages. The controller must
+allow that stroke to finish before the end of the lift.
 
 After the ten longitudinal loss factors, supply ten surface pitches
 in metres and a nonnegative running friction coefficient. Zero pitch
@@ -209,6 +214,51 @@ edge over several ribs as it breaks away. Use the last rib reachable
 against sliding friction without reversing the force. Below a full
 pitch retain ordinary Coulomb slip. The G1 feed belt test checks
 the energy and both directions of slip.
+
+The next eleven entries select the return path (0 or 1) and set the
+near support offset of each line in metres. The installed length
+includes this offset. It must leave a positive guide scale and distinct
+stations. Moving the near support changes the lengths to every guide
+by the same amount. G1 checks this for integer and fractional positions.
+
+With path 1, the static return between each pair of occupied guides
+contributes its excess length to the axial spring. Integrate half the
+squared slope relative to the unloaded line in both directions. A
+uniform jaw load changes the slope linearly across its patch. A lower
+rail can take part of the normal load. Split the extra length at the
+first jaw centre for the axial grip. The G1 belt check compares axial
+pull and slip to the work of a clamp over a supporting rail. Path 0
+uses a straight return, also used at a support change if the new
+return has no equilibrium yet. Both paths neglect axial inertia on
+the short legs in the static calculation.
+
+Path 1 also admits waves into the pad while the releasing end
+is moving under compression. Resolve the normal and shear velocities
+at the midpoint of this contact substep. Relative to equilibrium the
+energy removed is Δt times the sum of Z v² for the two impedances.
+The equilibrium includes the share of a resting patch load carried at
+that end, projected onto the same finite basis. Counting it twice would
+excite a wire under a stationary palm. G1 checks a lined cable clamp
+against the loss identity and a steady applied load against leverage.
+This substep does not certify the energy balance of a change of basis.
+
+The final two entries are the rate coefficient of the supporting pad
+(0 to 3 s/m) and the initial normal gap of an individual pluck
+(0 to 0.003 m). Zero rate retains quasistatic support. Positive rate
+uses `Digit::support_motion` with the current load. The support
+checkpoint retains depth and speed. The external normal load and
+the load transmitted through the tissue need not agree in motion.
+The finger begins a pluck across the specified gap or further back
+if the returning wire already occupies it. A sweep has its own path.
+
+After the palm clearance the section carries nine rows of twelve
+values, one per digit other than the opposed support. These describe
+the last contact for drawing free motion after a seek. In order they
+give age in samples (saturated at 48000), one-based wire (zero for
+none), station or inset (m), fret, direction slot, two motor travels
+(m), support (fret for a stroke or axial travel in m for a stop),
+three elastic angles (rad) and compression (m). They survive checkpoint
+restore and have no feedback into pressure.
 
 The moving contact uses a fixed reference station for the mode
 shapes. Only the gripping jaw includes the omitted modes as a static

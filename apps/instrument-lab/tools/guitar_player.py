@@ -5,7 +5,7 @@ The clock is written separately for the two statements of each strain.
 """
 from pathlib import Path
 from csv import DictReader
-from guitar_hands import arrange, anatomy, hand_card, occupations, wrist_path
+from guitar_hands import arrange, anatomy, hand_card, occupations, reach, wrist_path
 
 OPEN = (38,45,50,55,59,64)
 # Retain the dropped sixth for this particular score. Additional basses
@@ -104,8 +104,8 @@ POSITIONS = [
 # Negative spreads lead with the melody. A stopped bass can join it
 # later without interrupting its turn. The two strains are played twice.
 TURN_SPREAD = [
-    {1:-4, 3:-2, 7:4},
-    {1:-5, 3:-3, 7:1},
+    {1:-13, 3:-7, 7:4},
+    {1:-15, 3:-5, 7:1},
     {1:6, 3:1, 7:-11},
     {1:2, 3:5, 7:-14},
 ]
@@ -164,7 +164,7 @@ def right_hand(take, bar, phase):
 # an interpretation of the eight breaks in this performance. In each
 # return the hand rolls down at a different station along the string.
 # Wait to lift the left hand until the right has made contact.
-STILL = {"pause": (.89,.90,.87,.84), "close": (.32,.335,.34,.18)}
+STILL = {"pause": (.89,.90,.87,.84), "close": (.32,.335,.428,.305)}
 # At both A cadences land between the fifth and sixth partial nodes
 # of open D (130 and 108.3 mm). Directly on a node the palm can leave
 # that partial singing even with the string firmly under the hand.
@@ -272,14 +272,16 @@ def approach(take,bar,kind,i,finger,s):
     if kind=="turn":
         if i==6 and take<2 and bar in (1,3):
             # Move toward the sound hole. Middle on II, index on IV.
-            return (32,24)[take]+(58 if bar==1 else 49), .46 if finger==2 else .91
+            return (32,24)[take]+(58 if bar==1 else 49), .33 if finger==2 else .65
         if take<2 and bar in (1,3):
-            # Start farther up the string. Let the ring finger come
-            # back obliquely on the second E before shifting to VII.
-            shift=((41,10),(13,38))[take][bar//2]
+            # Start nearer the bridge. Turn the index into the string
+            # for both inner Cs, the ring finger for the returning E.
+            shift=((7,-24),(-21,4))[take][bar//2]
             angle=(1.,1.,.71,.33)[finger]
-            if finger==3 and i>=4:
-                angle=(.62,.52)[take]
+            if finger==1 and i in (3,5):
+                angle=.65
+            if finger==3 and i==5:
+                angle=.38
             return shift,angle
         return ((32,24,20,26)[take] if i==6 else 0), TURN_TOUCH[finger][1]
     if kind in ("pairs","retreat","cadence"):
@@ -322,16 +324,28 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         # under the final turn. In B7 the ring finger works on one wire.
         slurred = bar==7 and take>=2
         if take<2 and bar in (1,3):
-            # D leads. Brush B on the way in. The first C speaks
-            # independently. Its much shorter repeat leaves room for E.
+            # D leads the roll onto B and G. Count the two turns of
+            # each A separately, including the returns after the pause.
+            k=2*take+bar//2
             if i==0:
-                return (1.40,.62,.67)[voice], (.41 if low else gap), TURN_SPREAD[take][bar]
+                if voice==2:
+                    return (1.01,.88,.99,.91)[k],.55,TURN_SPREAD[take][bar]
+                return (1.40,.62)[voice], (.41 if low else gap), TURN_SPREAD[take][bar]
+            if i==3:
+                return (.54,.50,.58,.46)[k],1.8*gap,5
             if i<5:
-                return (1.11,1.24,.50,1.23)[i-1], (gap+.015,gap+.011,1.8*gap,gap+.086)[i-1], 5
+                weight,overlap={1:(1.11,.015),2:(1.24,.011),4:(1.23,.086)}[i]
+                return weight,gap+overlap,5
             if i==5:
                 if low:
-                    return .37,(.113,.134)[take],2
-                return 1.20,gap*(.72,.79)[take],2
+                    return (.60,.56,.64,.51)[k],(.191,.151,.216,.136)[k],(7,6,4,7)[k]
+                return 1.20,gap-.021,2
+            # F sharp lifts well before A. Leave the lower finger on
+            # VII until the hand actually needs IV for the descent.
+            spread=(-3,3)[take]
+            if low:
+                return (1.24,1.26,1.17,1.30)[k],gap-.025,spread
+            return (1.76 if bar==1 else 1.93),(.207,.174,.209,.182)[k],spread
         if i == 0:
             return (.91 if low else 1.22), (.41 if low else .175 if slurred else gap), TURN_SPREAD[take][bar]
         if i < 5:
@@ -349,10 +363,6 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
                 return .89, gap*(.53,.50,.46,.52)[take], 2
             return 1.035, gap*(.81,.86,.80,.83)[take], 2
         spread=(-3,3,1,-4)[take]
-        if take<2 and bar in (1,3):
-            if low:
-                return .93*.84, .62*gap-.034, spread
-            return 1.09*(1.44 if bar==1 else 1.58), gap*(.76,.67)[take], spread
         if low:
             return (.81,gap*(.85,.92)[take-2],spread) if slurred else (.93,.62*gap,spread)
         if slurred:
@@ -374,6 +384,9 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
                 (4,-5,3,-1,5,1),(-7,1,4,3,2,5),(8,-3,3,5,1,6))[row][i]
         if take%2 and not (take==3 and bar==9):
             spread*= (.7,-1,.7,1,-.5,1.2)[i]
+        if take==1 and bar==14:
+            # Yield the thumb to the falling melody on the repeat.
+            weight*=((1.,.95,.76,.80,.67,.70) if low else (.99,1.02,1.,1.09,1.13,1.16))[i]
         hold=gap*duty[i]
         if take>=2 and bar==9 and i==5 and not low:
             # Come off the F sharp on the half beat. Let the open A
@@ -461,7 +474,10 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         spread=((11,5,12),(4,11,7),(5,2,7),(8,4,11))[take][row]
         return depth,hold,spread
     if kind == "close":
-        return (1.46,1.33,1.,.82)[take], STILL[kind][take]+.042, 0
+        # At the repeat, lay the right hand down before releasing G
+        # at V. The last G stays under the little finger to the end.
+        hold = STILL[kind][take] + (.086 if take == 2 else .042)
+        return (1.46,1.33,1.,.82)[take], hold, 0
     raise ValueError(kind)
 
 
@@ -498,12 +514,11 @@ def settle(events, sustain=(), connected=()):
             raise ValueError(f"Orphan slur at {t}")
         previous[s] = ev
         ringing.pop(s,None)
-        reach = lambda n: .65 * 2**(-n/12)
         for wire, index in list(ringing.items()):
             prior = events[index]
             p = prior[2]
             # Marked stretches go to the joint fingering search below.
-            if f and p and index not in sustain and abs(reach(f)-reach(p)) > .105:
+            if f and p and index not in sustain and abs(reach(f)-reach(p)) > 105:
                 prior[3] = min(prior[3], t - 1632)
             if prior[3] <= t:
                 del ringing[wire]
@@ -560,18 +575,24 @@ def rocking(events, seats, bars, tuning):
             continue
         # Reserve a quarter second for a full rock. On the climb this
         # leaves the first F sharp straight and moves on the second.
-        if not f or slur or off-t<12000:
+        if not f or slur:
             continue
         pitch=tuning[s]+f
         repeat=reading.endswith("2")
         phrase=reading[0],number,pitch
+        arc=(0.,1.,-.75,.53,0.)
         if kind=="turn" and phrase in (("A",1,66),("A",3,66)):
+            # Just one reversal under the short F sharp. Settle the
+            # fingertip before lifting it while A is still stopped.
+            arc=(0.,1.,-.52,0.)
             amount,times={
-                ("A1",1):(1.42,(12,84,182,265,308)),
-                ("A1",3):(1.75,(6,67,150,242,303)),
-                ("A2",1):(1.26,(33,114,194,251,293)),
-                ("A2",3):(1.52,(18,91,177,241,282)),
+                ("A1",1):(1.32,(10,74,134,163)),
+                ("A1",3):(1.63,(6,67,127,159)),
+                ("A2",1):(1.17,(23,84,145,186)),
+                ("A2",3):(1.41,(12,72,132,165)),
             }[reading,number]
+        elif off-t<12000:
+            continue
         elif phrase==("A",17,64):
             amount,times=(.94,(21,78,175,259,308)) if repeat else (-1.1,(32,140,238,301,349))
         elif phrase==("A",21,69):
@@ -586,7 +607,7 @@ def rocking(events, seats, bars, tuning):
             amount,times=(-1.56,(38,146,232,318,389)) if repeat else (-1.8,(43,152,258,335,402))
         else:
             continue
-        points=[(t+ms*48,round(amount*d,3)) for ms,d in zip(times,(0.,1.,-.75,.53,0.))]
+        points=[(t+ms*48,round(amount*d,3)) for ms,d in zip(times,arc,strict=True)]
         if points[-1][0]>=min(off,seats[seat][1]):
             raise ValueError(f"Finger still moving at release in {reading} bar {number}")
         gestures.append((s,points))
@@ -610,8 +631,11 @@ def performance(extended=False):
                 hold = .32 if kind=="pause" else .55
                 if kind=="close" and take==3:
                     hold = DURATION-on+.5
+                # A lighter landing over the two stopped Gs. Hand
+                # travel in mm, normal to the board, positive outwards.
+                clearance = .25 if kind=="close" and take>=2 else 0.
                 covers.append([round(on*48000), round(hold*48000),
-                               EDGE[kind][take], round(palm_lead*48000)])
+                               EDGE[kind][take], round(palm_lead*48000), clearance])
             grips = POSITIONS[take//2][j].split()
             if len(grips)!=len(groups):
                 raise ValueError(f"Wrong number of grips at bar {j+1}")
@@ -771,6 +795,12 @@ def performance(extended=False):
             cs[4:], a[4:] = [3,3.8], [2,16.8]
         if section[0]=="B" and bar==29 and e[1:3]==[0,5]:
             seats[e[9]][5] = 13.5
+        if section=="A2" and bar==14 and e[1:3]==[0,5]:
+            # Finish lifting the little finger from low G as the ring
+            # finger lands on D. Holding through the pivot to II would
+            # straighten the last joint past its reach.
+            e[3] -= round(.010*48000)
+            seats[e[9]][1] = e[3]
         if section[0]=="B" and bar==9 and e[1:3]==[2,4]:
             seats[e[9]][5] = 9.4
     if not all(t<end for t,_,_,end,*_ in events):
@@ -782,7 +812,15 @@ def performance(extended=False):
         if seat[0] <= covers[-1][0] < seat[1]:
             seat[1] = samples
     hand=hand_card()
+    # Time to unload a stopped wire, VI to I, in samples. Rocking
+    # and the last attack can shorten the motion. Let go gradually
+    # in the bass and snap the treble fingers back for the turns.
+    lifts=[ms*48 for ms in (58,48,36,22,18,12)]
     # Assumed polished nail on the string. The skin has its own coefficient.
     return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(hand),
-                nailDensity=hand["nail_density_kg_m3"],nailFriction=.20,covers=covers,plants=plants,
-                wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning))
+                # Free normal gap in metres before an individual stroke.
+                approach=.0008,
+                # Normal loss in s/m from the shared normal_load.rs HAND tissue.
+                supportRate=.75,nailDensity=hand["nail_density_kg_m3"],nailFriction=.20,covers=covers,plants=plants,
+                wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning),
+                lifts=lifts)

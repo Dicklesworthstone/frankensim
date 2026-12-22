@@ -5,7 +5,7 @@ use super::{
     DT, Leaf, PI, cushion,
     digit::{self, Digit},
     rounded::Strip,
-    span::{Grip, Patch, Span, Tail, Traction},
+    span::{Grip, Patch, Run, Span, Tail, Traction},
 };
 
 pub const PROBES: usize = 12;
@@ -43,7 +43,7 @@ pub struct Finger {
     friction: f64,
     joints: [f64; digit::DOF],
     age: f64,
-    start: f64,
+    pub(super) start: f64,
     last: f64,
     pub(super) side: f64,
     pub(super) pressure: f64,
@@ -102,6 +102,39 @@ impl Finger {
             *x = y as f32;
         }
     }
+
+    /// The motor travel and elastic angles describe one configuration.
+    /// Carry both to the next phase, including on an edge crossing.
+    pub fn remember(
+        &self,
+        s: usize,
+        right: bool,
+        support: f64,
+        hand: &[f32],
+        last: &mut [[f64; PROBES]; 9],
+    ) {
+        let id = self.id() + if right { 5 } else { 0 };
+        let p = &hand[id * PROBES..];
+        let angle = if self.action == Action::Rest {
+            0.
+        } else {
+            self.pose[7]
+        };
+        last[id - 1] = [
+            0.,
+            (s + 1) as f64,
+            self.pose[8],
+            self.fret(),
+            angle,
+            self.surface[0],
+            self.surface[1],
+            support,
+            p[0].into(),
+            p[1].into(),
+            p[2].into(),
+            p[6].into(),
+        ];
+    }
     pub fn setup(
         &mut self,
         hand: &[f64],
@@ -129,7 +162,7 @@ impl Finger {
         let point = pose[8];
         if left {
             let width = span.length_at(pose[9] - 1.) - span.length_at(pose[9]);
-            if !(0.001..=width).contains(&point) || pose[9] == 0. {
+            if !(0.001..=width).contains(&point) || pose[9] == 0. || pose[0] == 0. {
                 return false;
             }
             // Keep the same contact station through landing, hold and
@@ -295,12 +328,11 @@ impl Finger {
             let depth = self.pose[6];
             (depth * c + across * s.abs(), across * c - depth * s.abs())
         } else {
-            // Plant on the near surface of a returning wire. Inserting
-            // a fresh pad at the rest line through a moving wire would
-            // create stored energy before the motor had done any work.
-            // Keep the intended destination if the wire is moving away.
+            // Start outside the unloaded line and move through the gap
+            // in the same stroke. Only a wire already beyond the pad
+            // needs a further retraction to avoid inserting stored energy.
             if self.age == 0. {
-                self.start = x.min(0.);
+                self.start = x.min(self.start);
             }
             // The wrist starts to lift as the leading edge clears the pulp.
             (
@@ -649,8 +681,9 @@ impl Finger {
         span: &mut Span,
         next_fret: f64,
         squeeze: f64,
-        lift: [f64; 2],
+        lift: [f64; 3],
         probe: Option<&mut [f32]>,
+        path: Option<&mut Run>,
     ) -> bool {
         let drawing = self.action == Action::Draw;
         let rising = self.action == Action::Rising;
@@ -700,6 +733,11 @@ impl Finger {
         }
         let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
         self.pressure = n;
+        // The hard guide has let go. Until the pad unloads, waves
+        // incident on the lifting contact can radiate into the pulp.
+        if rising && lift[0] > 0. && path.is_some() && n > 0. && compression > 0. {
+            span.yield_end(cushion::impedance(compression, 0.5 * span.card[7]), lift[2]);
+        }
         let mut shear = 0.;
         let mut lateral = self.side;
         if drawing {
@@ -741,6 +779,11 @@ impl Finger {
             span.roll(self.pose[8], &mut self.side);
         } else {
             self.side = 0.;
+        }
+        if let Some(path) = path {
+            let free = (span.card[8] - span.card[9]) / span.card[0];
+            let chord = [(end - rise) / gap - free, -self.side / gap];
+            *path = tail.path(chord, [-n, shear], tension);
         }
         self.surface = [
             -depth,
@@ -801,13 +844,14 @@ fn g0_roll_starts_at_the_loaded_pad() {
 /// digits supply the applied load. Resolve its reaction along the local
 /// normal and let the arm carry the remaining moment and transverse load.
 /// This inverse support estimate does not prescribe the fret forces.
-pub const SUPPORT: usize = 7 + digit::DOF;
+pub const SUPPORT: usize = 7 + digit::DOF + 2;
 
 #[derive(Default)]
 pub struct Opposition {
     model: Digit,
     pose: [f64; 7],
     joints: [f64; digit::DOF],
+    motion: [f64; 2],
 }
 impl Opposition {
     pub fn mount(&mut self, card: &[f64], pose: [f64; 7]) -> bool {
@@ -825,6 +869,7 @@ impl Opposition {
     }
     pub fn checkpoint(&mut self, card: &[f64], state: &mut [f64], restore: bool) -> bool {
         let (pose, joints) = state.split_at_mut(7);
+        let (joints, motion) = joints.split_at_mut(digit::DOF);
         if restore {
             if pose[4] == 0. {
                 *self = Self::default();
@@ -834,21 +879,34 @@ impl Opposition {
                 return false;
             }
             self.joints.copy_from_slice(joints);
+            self.motion.copy_from_slice(motion);
         } else {
             pose.copy_from_slice(&self.pose);
             joints.copy_from_slice(&self.joints);
+            motion.copy_from_slice(&self.motion);
         }
         true
     }
-    pub fn support(&mut self, normal: f64, probe: &mut [f32]) {
+    pub fn support(&mut self, normal: f64, rate: f64, probe: &mut [f32]) {
         if self.pose[4] == 0. {
             return;
         }
         let slope = self.pose[6];
-        let reaction = [-normal, normal * slope];
-        let magnitude = normal * (1. + slope * slope).sqrt();
-        let depth = self.model.support(DT, &mut self.joints, magnitude);
-        let loads = self.model.advance(DT, &mut self.joints, reaction);
+        let scale = (1. + slope * slope).sqrt();
+        let magnitude = normal * scale;
+        // The neck supplies the external load. Only the reaction carried
+        // through the deforming tissue acts on the terminal phalanx.
+        let (depth, bearing) = if rate > 0. {
+            let force =
+                self.model
+                    .support_motion(DT, &mut self.joints, &mut self.motion, magnitude, rate);
+            (self.motion[0], force / scale)
+        } else {
+            (self.model.support(DT, &mut self.joints, magnitude), normal)
+        };
+        let loads = self
+            .model
+            .advance(DT, &mut self.joints, [-bearing, bearing * slope]);
         let delta = self.model.offset(&self.joints);
         for (dst, v) in probe.iter_mut().zip([
             self.joints[0],

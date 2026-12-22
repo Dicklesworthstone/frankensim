@@ -43,18 +43,23 @@ return in B7 where the left hand plays the ornaments. The unloaded
 pad aims 1 mm below the resting line and takes 20 ms each way.
 At the end of bars 1 and 3 in both A sections, shift to VII. Take
 A on IV and F♯ on II. The right index and middle fingers move toward
-the sound hole and let F♯ sing above the shorter A.
+the sound hole. Lift F♯ after about a fifth of a second. Listen for
+the lower A carrying the line almost to the G that starts the descent.
+Compare 3.05 and 5.71 seconds with 48.78 and 51.46 in the recording.
 
-Let D lead the opening chord. Brush the inner B more lightly.
-At the repeat of C, lift after 113 ms the first time through A
-and 134 ms the second time. Near the close of A, bring the hand
+Let D lead the opening chord. Brush the inner B more lightly and
+bring in the G with the thumb last. The roll takes 26 ms in the
+opening chord and 14 ms two bars later. At the repeat of C, lift
+after 191 and 151 ms in those two bars, then 216 and 136 ms on the
+return. Let E ring almost to F♯. Near the close of A, bring the hand
 toward the bridge. Take the last open D with the thumb 81 mm
 from the saddle on the ordinary setting. Give it about a third
 of a second before turning the hand onto its edge.
 
-On 18 sustained notes the fretting finger rocks along the neck.
+On 18 notes the fretting finger rocks along the neck.
 Compare the closing F♯ of A1 bar 1 with A2 bar 1. The first lean starts
-earlier the first time. The player specifies fingertip travel and
+earlier the first time. Each makes a single reversal before lifting.
+The longer notes have room for two reversals. The player specifies fingertip travel and
 turning times. The pressure of the pad, its shear stiffness, the
 lengths on either side and slip govern the change in tension.
 The fast turns are played straight.
@@ -103,7 +108,21 @@ and [extensor bands](https://teachmeanatomy.info/upper-limb/misc/extensor-mechan
 illustrate the paths across the moving joints. Their shapes are inferred.
 The pulleys do not add forces on top of the measured moment arms.
 
-In Release, try stepping back through the opening D. The wire can
+In A2 bar 14 let the thumb recede under the falling melody. The little
+finger leaves low G as the ring finger reaches D on the second string.
+Keeping it down through that turn of the wrist would overextend the
+finger. A2 uses the shorter grip on both necks.
+
+The opposing thumb bears the combined finger load normal to the back
+of the neck. The arm takes the remaining moment and side force. For the
+skin and pulp assume that displacement varies linearly through the
+thickness. The kinetic energy is that of one third of the tissue mass
+moving at the speed of the loaded face. Use the shared hand's 0.75 s/m
+rate coefficient.
+The pad can take time to compress or recover. This estimate of thumb
+motion does not feed back into the fretting forces.
+
+In Nail, try stepping back through the opening D. The wire can
 roll and slip against the hard nail. See the contact model of
 [Pavlidou and Richardson](https://www.ioa.org.uk/system/files/proceedings/m_pavlidou_and_be_richardson_the_string-finger_interaction_in_the_classical_guitar_theoretical_model_and_exper.pdf#page=1).
 Here the [strip](../../../crates/fs-tribo/src/flexural_detent/rounded.rs)
@@ -116,6 +135,16 @@ The nail density of 1,330 kg/m³ comes from the material table at
 [55% relative humidity](https://en.inrs.fr/dam/jcr%3A67f7facc-350e-4875-a4d9-d301ed3a29c2/19-OTTOSSON-LINDELL-FingertipModel_F.pdf#page=9).
 The effective span includes some give at the nail bed. We assume
 a polished edge with friction coefficient 0.20 across all six builds.
+Begin each pluck with 0.8 mm of free approach along the pad normal.
+A wire already beyond this position moves the initial contact back.
+The wire and pad can meet at different stages of consecutive strokes.
+After a free stroke, curl the fingers towards the palm before crossing
+the next wire. The score allows up to 13.5 mm of lift for the fingers
+and 10 mm for the thumb, with 14 and 9 mm of lateral travel respectively.
+A short gap or a nearly straight reach can reduce these excursions.
+The curves in flight are posture assumptions. On the fretted side
+the view joins the mean position of the wire under each loaded pad
+to the crowns carrying it, including lower fingers set for a pull-off.
 
 Play by hand uses the same [anatomy card](../../anatomy/human/hand.json)
 and [loaded digit](../../../crates/fs-biomech/src/digit.rs) as the score.
@@ -129,7 +158,9 @@ allows 2.7 m/s at the wrist and 2.98 m/s at a fretting fingertip,
 including its arc above the wire. The 24 ms minimum change of finger
 position and the speed limits are player assumptions.
 
-A hammer uses the same pad and crown as an ordinary stop. For an
+A hammer uses the same pad and crown as an ordinary stop. Retain the
+lower stop through the approach and the first 6 ms of the higher note
+so the wire has a firm support until the higher finger lands. For an
 accent of 0.4 to 2.1 on the stroke control, the player aims for
 2.24 to 3.26 mm of travel beyond the string clearance in 5.76 to
 3.04 ms. The hand can ask for more travel to support a high fret.
@@ -162,8 +193,11 @@ XII (2.6 mm) and the height under VI at the saddle (8 mm above the top)
 from the g20 and g40 entries in Robert Mores’ [2021 archive](https://doi.org/10.5281/zenodo.4604577),
 HAW Hamburg, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 These are two entries for a single 1964 Faustino Conde. Keep the 650 mm
-nominal scale of the drawing. The archive gives a speaking length of
-652 mm. The nut slots, fret plane and fall to 2 mm action on I are
+nominal scale of the drawing for the distance from nut to each crown.
+Use the archive's 652 mm open length for the sounding strings. This
+puts XII 325 mm from the nut and 327 mm from the saddle. We assume
+the same 2 mm setback on every string, including the additional basses
+and the gold build. The nut slots, fret plane and fall to 2 mm action on I are
 assumptions. The centre of each wire sets the lever of its transverse
 and axial force relative to the local midplane of the top.
 
@@ -232,9 +266,12 @@ of squared diameters to the corresponding E or A proxy. Assume the
 650 mm scale for the measurements and the same loss factor in stretch
 as in bending. These are proxies for the selected constructions.
 The homogeneous gold wires retain EA = 16 EI / d².
-The calculation includes the extra length used to reach a fret and
-the stretch of both transverse waves. A changing pull acts 11 mm
-above the plate, so it can rock the bridge. The smooth fret passes
+The calculation includes the extra length used to reach a fret,
+the slopes on both sides of each fingertip behind the fret and the
+stretch of both transverse waves. The contact patch on the short leg
+can bend the string onto the previous crown. A changing pull acts at
+the height of each string centre above the plate, so it can rock the
+bridge. The smooth fret passes
 the axial load from a rocking finger. See [Debut, Antunes and Vaz de
 Carvalho on vibrato](https://www.sea-acustica.es/archivo/publicaciones/52_01.pdf).
 The longitudinal waves travel the full scale through that guide.
@@ -251,8 +288,14 @@ of the pad as catching in a groove. On breaking free it can skip
 turns until the elastic energy runs out or the load would reverse.
 Use the hand card’s 0.69 static friction and a [dry sliding estimate
 of 0.5](https://doi.org/10.1016/j.wear.2012.11.030). Neither comes
-from a measurement on these strings. A quiet lift relaxes the pad
-over the same 10 ms during which the stopped string rises.
+from a measurement on these strings. On a quiet lift the pad carries
+the end of the vibrating length toward the next support. While loaded,
+it absorbs incident waves. The score gives the basses more time to
+unload. From string VI to I the full returns take 58, 48, 36, 22, 18
+and 12 ms. Shorten the return as necessary to keep the last pluck
+and any rocking gesture intact, with a minimum of 10 ms. The lift
+ends 10 ms after the score's end mark. In the last chord leave the
+stops down beneath the resting palm.
 There are no individual intonation adjustments. On the basses in
 solid gold, even the stretch from seating the string can make stopped
 notes audibly sharp.
@@ -312,7 +355,7 @@ channel state. Pedals can also come from a separate controller.
 | --- | --- |
 | Note on | Looks for the key on an open string or at frets 1–12. D2–E5 on six strings, C2–E5 on ten. The gold experiment retains these keys and sounds an octave lower. |
 | Velocity, CC 2 breath, CC 11 expression | Together set stroke depth and hence the speed of the stroke. The depth control supplies the scale. The player limits the result to 0.4–2.1 mm. The control pairs include their low bytes, CC 34 and 43. |
-| Release velocity | The damping hand waits 0–42 ms longer for a gentler release. A stroke already underway gets time to finish. |
+| Release velocity | A gentler release allows up to 42 ms more dwell. On fretted notes the finger then unloads the string, with the fastest key release shortening the lift by 36% down to a minimum of 10 ms. Open strings use the damping patch. A stroke underway gets time to finish. |
 | CC 64 sustain | At half travel and above, keep the note. Below half travel, allow up to 90 ms of additional ringing before damping. |
 | CC 66 sostenuto | Catch only the keys down at the instant the pedal goes down. |
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |

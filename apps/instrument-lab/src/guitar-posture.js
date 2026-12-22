@@ -11,6 +11,15 @@ const {cos,sin}=Math;
 const offsets=[0, -29,-9,10,28];
 const station=[54,12,-3,-18];
 const slide=[8,1,-2,-5];
+const {measured_mm:measured,assumed_mm:assumed}=setup;
+export const lengthMM=measured.sounding_length;
+export const fretScale=assumed.fret_scale*.001;
+// SI for the resonating length, mm for the hand and contact points.
+// The nut and every fret stay put when the saddle is set back.
+export function spanAt(f,wire){
+  const end=wire?wire[0]:lengthMM*.001;
+  return end-fretScale+fretScale*2**(-f/12);
+}
 
 export function wristAt(player,t){
   const {knots:k,step}=player.wrist;
@@ -24,14 +33,14 @@ export function stationAt(point,d,near){
 }
 
 export function wireY(s,x,count=6){
-  return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/650);
+  return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/lengthMM);
 }
 
 // The fifth metacarpal and little finger lie obliquely across the
 // strings. The origin of the moving frame is the little finger MCP.
 export const rightShoulder=[-91,-353,-285],heel=[-12,-81,-4];
 export const rollWindow=6720; // samples to turn the hand on or off its edge
-export function palmMount(station,near,wires){
+export function palmMount(station,near,wires,clearance=0){
   const count=wires.length,centre=(near?.66:1)*station;
   const wireX=y=>centre+.12*y;
   const crossing=s=>{
@@ -48,7 +57,7 @@ export function palmMount(station,near,wires){
   }
   const [first,a]=top(5),[sixth,b]=top(0),[last,c]=top(count===6?0:count-1);
   const extra=(count-6)/4;
-  const depth=.52+.18*extra;
+  const depth=.52+.18*extra-clearance;
   // Roll about string one until the outer bass meets the edge at
   // least as early. Solve contact pressure separately in the bank.
   const tilt=Math.max((a-b+.62+.22*extra)/(first-sixth),(a-c)/(first-last));
@@ -83,7 +92,8 @@ export function palmMount(station,near,wires){
 
 // Depth and half-width at the straight sections of the Spanish heel.
 // x is measured from the saddle, like the hands and sounding lengths.
-export const neckSections=[[-650,17,25.5],[-613.04,17.6,26],[-403.04,20,29],[-385.04,21,29.2]];
+export const neckSections=[[0,17,25.5],[36.96,17.6,26],[246.96,20,29],[264.96,21,29.2]]
+  .map(([x,h,b])=>[x-lengthMM,h,b]);
 
 // Same elliptical sections as the neck mesh, in saddle coordinates.
 // The thumb follows the palm a little towards the treble edge as the
@@ -101,7 +111,7 @@ export function neckBack(x,y,count){
   return {height:.3-depth*z,slope:z?depth*y/(width*width*z):0};
 }
 export function thumbBehind(w,count){
-  const x=Math.max(-635,Math.min(-388,w[0]-13));
+  const x=Math.max(15-lengthMM,Math.min(262-lengthMM,w[0]-13));
   const y=.23*(w[1]-57)-3+wireY(2.5,x,count)*.52;
   const {height,slope}=neckBack(x,y,count);
   return {tip:[x,y,height],slope};
@@ -116,18 +126,18 @@ export function brace(digits,wrist,count){
 
 // Heights in the same frame as the player's bones. Extend the line
 // of the fret crowns to the saddle as the datum for action dimensions.
-const {measured_mm:measured,assumed_mm:assumed}=setup;
-const datum=measured.string_over_top-2*measured.bass_action_12+assumed.bass_nut_clearance;
+const nut=assumed.bass_nut_clearance;
+const datum=measured.string_over_top-nut-(measured.bass_action_12-nut)*2*lengthMM/assumed.fret_scale;
 export function crownZ(x){
-  return datum-(assumed.nut_fret_plane-datum)*x/650;
+  return datum-(assumed.nut_fret_plane-datum)*x/lengthMM;
 }
 export function wireZ(card,x,f){
-  const end=card[0]*2**(-f/12);
+  const end=spanAt(f,card);
   return crownZ(x)+1000*(card[7]*.5+card[9])+(card[9]-(f?0:card[8]))*x/end;
 }
 
 export function boardPoint([,,s,f,,behind],wires){
-  const x=-650*2**(-f/12)-behind;
+  const x=-1000*spanAt(f,wires?.[s])-behind;
   return [x,wireY(s,x,wires?.length),crownZ(x)+(wires?1000*wires[s][7]:.9)];
 }
 

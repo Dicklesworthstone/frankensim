@@ -253,21 +253,24 @@ impl Cushion {
         command(self.age, self.duration)
     }
 
-    /// Static deflection at the old fret once its support lets go.
+    /// Static deflection and downward preload at the releasing support.
     /// For a taut span of length L, load F at x < a, the depression
     /// at a is F x (1-a/L) / tension. Only the relaxed spring load
     /// follows this slow motion. Vibrations transfer in Span::restop.
-    pub fn sag(&self, span: &Span, fret: f64) -> f64 {
+    pub fn release(&self, span: &Span, fret: f64) -> (f64, f64) {
         if self.duration == 0 || span.length >= span.length_at(fret) {
-            return 0.;
+            return (0., 0.);
         }
-        let moment: f64 = self
-            .stations()
-            .into_iter()
-            .zip(self.creep)
-            .map(|(x, q)| x * TISSUE.force(q, q, 0.))
-            .sum();
-        moment * (1. - span.length / span.length_at(fret)) / span.card[1]
+        let mut moment = 0.;
+        let mut preload = 0.;
+        for (i, x) in self.stations().into_iter().enumerate() {
+            let q = self.creep[i];
+            let load = TISSUE.force(q, q, 0.);
+            moment += x * load;
+            preload += span.far_share(&self.patches[i]) * load;
+        }
+        let sag = moment * (1. - span.length / span.length_at(fret)) / span.card[1];
+        (sag, preload)
     }
 
     pub fn press(&mut self, span: &mut Span, rise: f64, velocity: f64, motion: Option<[f64; 2]>) {

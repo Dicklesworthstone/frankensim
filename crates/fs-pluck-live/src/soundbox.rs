@@ -31,11 +31,17 @@ const AXIAL: usize = TWIST + N;
 const WAVE: usize = AXIAL + N;
 const TEXTURE: usize = WAVE + N;
 const RUNNING: usize = TEXTURE + N;
-const CARD: usize = RUNNING + 1;
-const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + cushion::GUIDE;
+const ROUTED: usize = RUNNING + 1;
+const SETBACK: usize = ROUTED + 1;
+const OPPOSE: usize = SETBACK + N;
+const APPROACH: usize = OPPOSE + 1;
+const CARD: usize = APPROACH + 1;
+const MEMORY: usize = 9 * finger::PROBES;
+const STATE: usize =
+    N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + MEMORY + cushion::GUIDE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
-const SECTION: usize = PALM + 1;
+const SECTION: usize = PALM + 1 + MEMORY;
 const DT: f64 = 1. / RATE;
 
 #[derive(Default, Clone, Copy)]
@@ -127,6 +133,9 @@ struct BoxBank {
     state: Vec<f64>,
     output: Vec<f32>,
     section: Vec<f32>,
+    // Last sampled contact per movable digit. Observer only. Keep it
+    // across a seek so free motion can start at the actual separation.
+    departure: [[f64; finger::PROBES]; 9],
     watch: usize,
     strings: Vec<StringPort>,
     sweep: Option<Sweep>,
@@ -143,6 +152,7 @@ impl BoxBank {
             state: vec![0.; STATE],
             output: vec![0.; CHANNELS * BLOCK],
             section: vec![0.; SECTION],
+            departure: [[0.; finger::PROBES]; 9],
             watch: BLOCK,
             strings: (0..N).map(|_| StringPort::new()).collect(),
             sweep: None,
@@ -163,6 +173,7 @@ impl BoxBank {
         self.opposition = finger::Opposition::default();
         self.guide = cushion::Guide::default();
         self.state.fill(0.);
+        self.departure.fill([0.; finger::PROBES]);
         self.strings.resize_with(count, StringPort::new);
         if !(0.0..=30000.).contains(&self.card[DENSITY])
             || !(0.0..=1.).contains(&self.card[FRICTION])
@@ -172,7 +183,11 @@ impl BoxBank {
         {
             return false;
         }
-        if self.arrivals.prepare(&self.card[FRONT..TWIST]).is_none() {
+        if !matches!(self.card[ROUTED], 0. | 1.)
+            || !(0.0..=3.).contains(&self.card[OPPOSE])
+            || !(0.0..=0.003).contains(&self.card[APPROACH])
+            || self.arrivals.prepare(&self.card[FRONT..TWIST]).is_none()
+        {
             return false;
         }
         for (i, (s, r)) in self
@@ -181,7 +196,7 @@ impl BoxBank {
             .zip(self.card.chunks_exact(10))
             .enumerate()
         {
-            if !s.prepare(r)
+            if !s.prepare(r, self.card[ROUTED] == 1., self.card[SETBACK + i])
                 || !s.span.torsion(self.card[TWIST + i])
                 || !s.span.axial(self.card[AXIAL + i])
                 || !s.span.waves(
@@ -293,6 +308,22 @@ impl BoxBank {
         if !self.arrivals.checkpoint(transfer) {
             return false;
         }
+        for x in &mut self.departure {
+            let page = &mut self.state[i..i + finger::PROBES];
+            if restore {
+                if !(0.0..=RATE).contains(&page[0])
+                    || page[0].fract() != 0.
+                    || !(0.0..=self.strings.len() as f64).contains(&page[1])
+                    || page[1].fract() != 0.
+                {
+                    return false;
+                }
+                x.copy_from_slice(page);
+            } else {
+                page.copy_from_slice(x);
+            }
+            i += finger::PROBES;
+        }
         debug_assert_eq!(i + cushion::GUIDE, STATE);
         if !self.guide.checkpoint(&mut self.state[i..], restore) {
             return false;
@@ -312,6 +343,9 @@ impl BoxBank {
             .enumerate()
         {
             row.fill(0.);
+            for contact in &mut self.departure {
+                contact[0] = (contact[0] + 1.).min(RATE);
+            }
             let motion = self.guide.motion();
             if j == watch {
                 self.section.fill(0.);
@@ -337,6 +371,13 @@ impl BoxBank {
             if let Some(sweep) = &mut self.sweep {
                 let active = sweep.string;
                 let result = sweep.step(&mut self.strings, row, &approach);
+                sweep.digit.remember(
+                    active,
+                    true,
+                    self.strings[active].span.fret,
+                    &row[DETAIL..],
+                    &mut self.departure,
+                );
                 if j == watch {
                     sweep
                         .digit
@@ -368,26 +409,35 @@ impl BoxBank {
                 force[2 * N + i] = pull;
                 hand[PULL - DETAIL + i] = pull as f32;
                 hand[SHIFT - DETAIL + i] = s.travel() as f32;
+                let released = !brushing && audio[31 + i * 10] != 0.;
+                s.remember(i, hand, &mut self.departure, released);
                 pinch += s.pressure();
                 if j == watch {
                     self.section[PIN + i] = s.rise as f32;
-                    s.snapshot(
-                        i,
-                        &mut self.section,
-                        !brushing && audio[22 + i * 10 + 9] != 0.,
-                    );
+                    s.snapshot(i, &mut self.section, released);
                 }
                 hand[10 * finger::PROBES + i] = s.span.fret as f32;
                 hand[10 * finger::PROBES + N + i] = s.span.fret_load() as f32;
                 hand[COVER - DETAIL + i] = s.cover.load as f32;
                 reaction += s.cover.load;
             }
+            if j == watch {
+                for (to, x) in self.section[PALM + 1..]
+                    .iter_mut()
+                    .zip(self.departure.as_flattened())
+                {
+                    *to = *x as f32;
+                }
+            }
             if motion.is_some() && !self.guide.advance(reaction) {
                 self.ready = false;
                 return false;
             }
-            self.opposition
-                .support(pinch, &mut row[DETAIL..DETAIL + finger::PROBES]);
+            self.opposition.support(
+                pinch,
+                self.card[OPPOSE],
+                &mut row[DETAIL..DETAIL + finger::PROBES],
+            );
             // Kick, drift, kick for the skew-symmetric interconnection.
             // Evaluate the common bridge speed at the half step.
             let first = force;
@@ -652,12 +702,15 @@ mod abi {
             let hand = &bank.card[HAND..FRONT];
             let pose = [d, a, b, c, y, tone, depth, angle, point, fret, roll];
             match kind {
-                0 => port.attack(hand, pose, false),
+                0 => port.attack(hand, pose, false, bank.card[APPROACH]),
                 1 | 2 => port.place(hand, pose, kind == 2),
                 3 => port.draw(d as usize, depth),
-                4 => port.lift(d as usize),
-                5 => port.attack(hand, pose, true),
+                4 => port.lift(d as usize, None),
+                5 => port.attack(hand, pose, true, bank.card[APPROACH]),
                 6 => port.rest(hand, pose),
+                // Deliberate quiet return. 'a' is the travel time in
+                // samples, including the motion after contact is lost.
+                7 if d.fract() == 0. && a.fract() == 0. => port.lift(d as usize, Some(a as usize)),
                 _ => false,
             }
         })

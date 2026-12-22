@@ -2,8 +2,8 @@
 // The controls below are player assumptions. See guitar-k146.md.
 import {MidiGestures} from "./live/midiGestures.ts";
 import {fingering,link,motion} from "./guitar-technique.js";
-import {knuckle} from "./guitar-posture.js";
-import {RATE,stringName} from "./guitar-engine.js";
+import {knuckle,spanAt} from "./guitar-posture.js";
+import {RATE,LIFT,stringName} from "./guitar-engine.js";
 
 const {max,min,abs}=Math;
 const clamp=(n,lo,hi)=>min(hi,max(lo,n));
@@ -62,7 +62,7 @@ function arrange(player,wires,held,proposed,previous){
           // Charge travel in knuckle spacings. Give the two middle
           // fingers a small preference at equal reach.
           const x=knuckle(previous.wrist,true,d)[0];
-          const distance=abs(x+wires[s][0]*1000*2**(-f/12)+inset);
+          const distance=abs(x+1000*spanAt(f,wires[s])+inset);
           assign(k+1,d,cost+distance/19+.5*abs(d-2.5));
         }else{
           const reach=abs(d-(lo<=3?min(4,f):min(4,f-lo+2)));
@@ -182,7 +182,11 @@ export class MidiPlayer {
     if(!hard&&back&&this.connect(v,back,true))return;
     this.voices.splice(this.voices.indexOf(v),1);
     const dwell=hard?0:Math.round(RATE*(.042*(1-v.off)+.18*this.sustain(v)));
-    this.send({up:v.s,dwell,hard});
+    // Let a gentle release travel through the full return stroke.
+    // Even a fast bass release needs time to leave the string.
+    const slow=this.player.lifts?.[v.s]??LIFT;
+    const lift=v.f?Math.max(LIFT,Math.round(slow*(1-.36*v.off))):0;
+    this.send({up:v.s,dwell,hard,lift});
   }
 
   *keys(){

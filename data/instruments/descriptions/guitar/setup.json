@@ -7,6 +7,7 @@
     "sounding_length": 652
   },
   "assumed_mm": {
+    "fret_scale": 650,
     "treble_action_12": 2.0,
     "bass_nut_clearance": 0.395,
     "treble_nut_clearance": 0.284,
