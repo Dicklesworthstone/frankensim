@@ -6,8 +6,9 @@ import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
 import {film} from "./clarinet/toscaOptics";
 import {rose,wavefront} from "./violinRadiation";
-import {liveHand,stoppedPath,violinist,type HandStudy} from "./violinHands";
+import {liveHand,stance,stoppedPath,violinist,type HandStudy} from "./violinHands";
 import {seatedHands,type Layer} from "./celloHands";
+import {playerTorso} from "./anatomy/playerTorso";
 import fingernails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
 import type {Gesture} from "./celloPlayer";
 import {type Meta, type Field, names, palette, pairAngle, volumeFlow} from "./violinReplay";
@@ -500,6 +501,7 @@ function violin(m:Meta|Setup){
   });
   const perform="hand" in m&&m.hand?liveHand(m.hand):undefined;
   let dress:ReturnType<typeof seatedHands>|undefined;
+  let coat:ReturnType<typeof playerTorso>|undefined;
   const focus=new V();
   const axisY=new V(0,1,0),direction=new V();
   function seatStrings(pose?:ReturnType<typeof player>){
@@ -520,15 +522,20 @@ function violin(m:Meta|Setup){
   }
   function musician(view:number,layer:Layer="skin",g?:Gesture){
     if(view<7||!g){
+      coat?.();
       if(dress){dress(undefined,layer);seatStrings()}
       return;
     }
     const pose=player(g);
     seatStrings(pose);
-    // The sleeve fades at its upper edge. Only opaque anatomy casts
-    // onto the instrument in the cinematic shadow pass.
-    dress??=seatedHands(group,contours);
+    // Keep the shoulder cap and cuff on the very same shoulder,
+    // elbow and wrist chain as the tendon and bone views.
+    dress??=seatedHands(group,contours,{fullSleeve:true,closeSkin:true});
     dress(pose,layer);
+    if(view===7&&layer==="skin"){
+      coat??=playerTorso(group,stance);
+      coat(pose);
+    }else coat?.();
     // The player reports the hair underside at the frog. Keep the shaft
     // and the pad contact on the same tangent, including in flight.
     stick.quaternion.setFromUnitVectors(new V(-1,0,0),pose.stick);
@@ -885,12 +892,12 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // frog and the right elbow at full extension on G. The swept
       // envelope is wider than the instrument. Keep the camera fixed
       // through crossings so the violin stays still under the hands.
-      const up=new V(-.22,-.51,.83).normalize();
-      const front=new V(.44,.65,.59).projectOnPlane(up).normalize();
+      const up=new V(-.28,-.21,.93).normalize();
+      const front=new V(.52,.6,.805).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
-      controls.target.set(.112,-.157,-.005).applyEuler(group.rotation);
-      size=Math.max(.82,1.33/camera.aspect);
+      controls.target.set(.094,-.168,-.007).applyEuler(group.rotation);
+      size=Math.max(.961,1.39/camera.aspect);
       direction=new V(0,0,1);
     }
     if(view===8||view===9){

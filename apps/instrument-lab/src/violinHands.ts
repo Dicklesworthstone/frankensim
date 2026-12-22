@@ -2,6 +2,18 @@ import {Vector3 as V,MathUtils as M} from "three";
 import {anatomy,type Mount} from "./celloAnatomy.ts";
 import type {Gesture} from "./celloPlayer";
 import {liveHands} from "./celloLiveHands.ts";
+import type {Seat} from "./anatomy/playerTorso";
+
+// Pose in metres, in the same scan axes as the arms. The jaw and
+// jacket meet the two footprints of Fittings.supports. Seat the skin
+// on the outside of the plate rather than at its middle surface.
+export const stance:Seat={
+  left:new V(-.085,-.248,-.162),right:new V(.169,-.506,-.079),
+  up:new V(-.31,0,.951),
+  jaw:new V(-.040,-.229,.01438),crown:new V(-.40,.25,.9),look:new V(.04,.99,0),
+  bearing:{point:new V(.022,-.216,-.03195),normal:new V(-.018,.129,1)}
+};
+const reach=new V(.093,.035,.072);
 
 // The bow extends to the player's left. Metres in the scan frame with
 // the strings facing +Z. The two arm lengths are STUDY_ARM. Shoulder
@@ -9,14 +21,14 @@ import {liveHands} from "./celloLiveHands.ts";
 export function shoulder(neck:number[][]):Mount {
   return {upper:.302,lower:.255,reverse:true,
     arm(w,left){
-      const lean=M.smoothstep(w.x,.31,.56);
-      // Study posture fitted to reduce wrist flexion and side deviation
-      // over the score. The shoulders start 369 mm apart. Protract the
-      // bow shoulder gradually as the right hand approaches the tip.
+      const lean=M.smoothstep(w.x,.28,.536);
+      // Fitted posture, with 371 mm between shoulder centres. Lead
+      // the elbow forward to clear the chest near the frog. Protract
+      // the shoulder and turn the elbow out on the way to the tip.
       return left
-        ? {shoulder:new V(-.025,-.236,-.179),pole:new V(-.48,-1.03,-1.66)}
-        : {shoulder:new V(.195+.080*lean,-.500+.033*lean,-.045+.076*lean),
-           pole:new V(1.061-.35*lean,.245-.80*lean,-.96+.821*lean)};
+        ? {shoulder:stance.left.clone(),pole:new V(-.48,-1.03,-1.66)}
+        : {shoulder:stance.right.clone().addScaledVector(reach,lean),
+           pole:new V(.655-.745*lean,.936-1.031*lean,-.073+.28*lean)};
     },
     thumb(station,side){
       // The opposed pulp slides on the G side of the same oval section

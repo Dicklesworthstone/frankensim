@@ -31,6 +31,7 @@ export class Surface {
   private readonly normals=new Float32Array(3*this.capacity);
   private readonly indices=new Uint16Array(6*this.capacity);
   private readonly geo=new T.BufferGeometry();
+  private readonly mesh:T.Mesh;
   private vertices=0;
   private count=0;
   private readonly point=new V();
@@ -48,6 +49,7 @@ export class Surface {
     const mesh=new T.Mesh(this.geo,new T.MeshStandardMaterial({
       color,roughness,vertexColors:true,side:T.DoubleSide,transparent:fade,alphaTest:fade ? .01 : 0
     }));
+    this.mesh=mesh;
     mesh.frustumCulled=false;
     mesh.castShadow=castShadow;
     mesh.receiveShadow=true;
@@ -111,7 +113,11 @@ export class Surface {
     for(let j=first;j<3*this.vertices;j+=3)u.fromArray(n,j).normalize().toArray(n,j);
   }
   finish(){
+    // A separate skin surface can occupy both hands. Avoid submitting
+    // empty draws for cutaway layers, including in the shadow pass.
+    this.mesh.visible=this.count>0;
     this.geo.setDrawRange(0,this.count);
+    if(!this.count)return;
     for(const key of ["position","normal","color"]){
       const attr=this.geo.getAttribute(key) as T.BufferAttribute;
       attr.clearUpdateRanges();
@@ -671,10 +677,11 @@ const nailCards=human.digits.map((digit,i)=>{
 
 type DigitSurface=Parameters<ReturnType<typeof makeHandView>>[0]["poses"][number]["contour"];
 
-function seatedSkin(group:T.Group,contours?:DigitSurface[]){
+type SurfaceOptions=Parameters<typeof makeHandView>[1];
+function seatedSkin(group:T.Group,contours?:DigitSurface[],options?:SurfaceOptions){
   group.name="Hand surface";
   group.scale.setScalar(.001);
-  const draw=makeHandView(group);
+  const draw=makeHandView(group,options);
   for(const mesh of group.children)
     if(mesh instanceof T.Mesh && mesh.material.transparent)mesh.castShadow=false;
   return (pose:Posture)=>{
@@ -687,9 +694,14 @@ function seatedSkin(group:T.Group,contours?:DigitSurface[]){
       return {id:5*i+d,d,left:i===0,bone:nailCards[d]!,
         joints:[ray.origin,ray.pip,ray.dip,ray.tip].map(q=>mm(q).toArray()),
         along:ray.across.toArray(),bend:ray.normal.clone().negate().toArray(),
-        opposed:false,shortNail:true,palmDown:true,contour:contours?.[d],
-        // Conform in the actual three-dimensional support frames below.
-        active:false,pressure:probe.force,indent:1000*probe.depth,nailBend:0,
+        // A measured nail can extend nearly to the last hinge. Use
+        // the curled grip's short collar to keep the skin from folding
+        // back over the DIP. Preserve the unmeasured open-hand mesh.
+        opposed:false,shortNail:true,palmDown:!contours?.[d],contour:contours?.[d],
+        // Project in the actual support frames below, only once. The
+        // fingers bearing on the middle link have unloaded fingertips.
+        localContact:true,active:!ray.cane&&probe.force>0,
+        pressure:probe.force,indent:ray.cane?0:1000*probe.depth,nailBend:0,
         deep:probe.pulls[0],shallow:probe.pulls[1],ligament:0};
     }));
     // Flatten the pulp along the solved normal on the fingerboard.
@@ -734,8 +746,8 @@ function seatedSkin(group:T.Group,contours?:DigitSurface[]){
   };
 }
 
-export function seatedHands(parent:T.Group,contours?:DigitSurface[]){
-  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours));
+export function seatedHands(parent:T.Group,contours?:DigitSurface[],options?:SurfaceOptions){
+  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours,options));
 }
 
 export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff,

@@ -614,7 +614,7 @@ function flesh(sheet,g){
       if(pad&&tip.conform){
         const p=tip.conform(px,py,z);
         px=p.x;py=p.y;z=p.z;
-      }else if((pad&&(p.active||p.indent>0))||p.support){
+      }else if((pad&&!p.localContact&&(p.active||p.indent>0))||p.support){
         const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         const gap=(z-limit)*sense;
         // Round the shoulder of the contact over 0.4 mm. The loaded
@@ -717,7 +717,7 @@ function flesh(sheet,g){
   const end=tip.at(0,1);
   if(tip.conform)end.copy(tip.conform(end.x,end.y,end.z));
   const minZ=p.support&&!opposes(p)?max(end.z,p.support(end.x,end.y)):undefined;
-  const k=sheet.point(end.x,end.y,minZ??(p.indent>0&&shortNail(p)&&p.d?d.z+p.indent:end.z),light);
+  const k=sheet.point(end.x,end.y,minZ??(!p.localContact&&p.indent>0&&shortNail(p)&&p.d?d.z+p.indent:end.z),light);
   sheet.weave(0,n,(k-first)/n*.049+p.d,0);
   if(sheet.faces)for(let i=0;i<n;i++)sheet.faces.push(k-n+i,k-n+(i+1)%n,k);
   sheet.join(g.base,Array.from({length:n},(_,i)=>first+i));
@@ -1191,7 +1191,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   }
 }
 
-function palm(layers,rays,cut,arm){
+function palm(layers,rays,cut,arm,fullSleeve){
   const {skinLayer,cloth}=layers;
   const [thumb,index,middle,ring,little]=rays.map(r=>r.pts[0]);
   const left=rays[0].p.left,centre=lerp(middle,ring,.45);
@@ -1227,7 +1227,7 @@ function palm(layers,rays,cut,arm){
   }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach,carpus);
 
   const thumbPose=rays[0].p;
-  sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm);
+  sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm,fullSleeve);
   return roots;
 }
 
@@ -1237,7 +1237,7 @@ function palm(layers,rays,cut,arm){
 // Sleeve rows are indexed by the fixed weave coordinate, even while
 // the elbow moves. Only the pinch follows flexion.
 const ripples=new Map();
-function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,cloth=fade){
+function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,cloth=fade,full=false){
   const upper=direction(elbow,shoulder),turn=perp(reach,upper);
   const angle=reach.angleTo(upper);
   const radius=69,run=radius*Math.tan(angle/2);
@@ -1251,7 +1251,7 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
   function section(at,z,r,h,mat,rotation=0,fold=0){
     // Looking back along the hand, a ghost of the upper sleeve would
     // lie across the selected pad. End it at the elbow for a close-up.
-    const opacity=closeUp?1-smooth((z-205)/110):raised?1-smooth((z-315)/165):1-smooth((z-120)/293);
+    const opacity=full?1:closeUp?1-smooth((z-205)/110):raised?1-smooth((z-315)/165):1-smooth((z-120)/293);
     const xAxis=lateral.clone().applyAxisAngle(turn,rotation);
     const yAxis=outer.clone().applyAxisAngle(turn,rotation);
     const inward=inside.clone().applyAxisAngle(turn,rotation);
@@ -1266,7 +1266,7 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
       // Pressed flat where the wool turns under at the cuff. An
       // unattenuated fold can put the rolled edge inside the shirt.
       const pressed=(raised||palmDown)&&mat===coat?smooth((z-50)/7):1;
-      const amp=pressed*ripple[j]+(fold?fold*(.3+.7*max(0,x*dx+y*dy))*sin(rotation*16+4*x+3*y):0);
+      const amp=pressed*ripple[j]+(fold?fold*(.3+.7*max(0,x*dx+y*dy))*sin(rotation*(full?10:16)+4*x+3*y):0);
       const a=r?x*(r+1.6*amp):0,b=h?y*(h+amp):0;
       cloth.point(at.x+a*xAxis.x+b*yAxis.x,at.y+a*xAxis.y+b*yAxis.y,
         at.z+a*xAxis.z+b*yAxis.z,mat,(.91+.11*amp)*(z===33?.72:1),opacity);
@@ -1285,10 +1285,11 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
     section(shift(wrist,reach,z),z,r,h,mat);
   }
   section(shift(wrist,reach,.5*(fore+137)),170,47,44,coat);
-  for(let j=0;j<=28;j++){
-    const t=j/28,a=t*angle,f=sin(PI*t);
+  const bends=full?44:28;
+  for(let j=0;j<=bends;j++){
+    const t=j/bends,a=t*angle,f=sin(PI*t);
     const at=shift(center,inside.clone().applyAxisAngle(turn,a),-radius);
-    section(at,205+110*t,48+2*f,45+3*f,coat,a,2.6*f);
+    section(at,205+110*t,48+2*f,45+3*f,coat,a,full?1.9*f*f:2.6*f);
     if(!j&&cloth!==fade){
       // Share only the boundary ring. Keep the cuff and forearm opaque.
       cloth=fade;
@@ -1301,7 +1302,17 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
   for(const [t,r,h] of [[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
     section(lerp(last,shoulder,t),315+t*230,r,h,coat,angle);
   }
-  if(raised)for(const t of [.55,.67,.79]){
+  if(full){
+    // Continue over the deltoid. A round cap lets the arm swivel into
+    // the coat even when the elbow comes up level with the shoulder.
+    for(const t of [.54,.65,.76,.85,.93]){
+      section(lerp(last,shoulder,t),315+t*230,47+18*t,44+15*t,coat,angle);
+    }
+    for(let j=0;j<=16;j++){
+      const a=j*PI/32;
+      section(shift(shoulder,upper,54*sin(a)),545+62*a,65*cos(a),59*cos(a),coat,angle);
+    }
+  }else if(raised)for(const t of [.55,.67,.79]){
     section(lerp(last,shoulder,t),315+t*230,52+10*t,48+10*t,coat,angle);
   }
 }
@@ -1367,7 +1378,7 @@ function interdigit(sheet,rays){
 
 // The caller places the local frame and supplies ten articulated poses.
 // A palm surface and distributed pressure contacts are optional.
-export function makeHandView(group,{solidForearm=false,closeSkin=false}={}){
+export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false}={}){
   const layer=(r,detail)=>new Surface(group,r,detail);
   // In a metre-scale scene these assumed optical depths enable the
   // studio renderer's shadow-thickness and wrapped diffuse lighting.
@@ -1380,11 +1391,11 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false}={}){
   // Faded sleeve ends must leave the background depth intact for the
   // WebGPU renderer's screen-space lighting.
   const weave={...grain(true),side:T.FrontSide};
-  const cloth=layer(.83,{...weave,transparent:true,depthWrite:false,alphaTest:.005});
+  const cloth=layer(.83,fullSleeve?weave:{...weave,transparent:true,depthWrite:false,alphaTest:.005});
   const boneLayer=layer(.47),fibres=layer(.36),cushion=layer(.52);
   const edgeLayer=layer(.53);
   const layers={skinLayer,nails,cloth,boneLayer,fibres,cushion,edgeLayer};
-  if(solidForearm)layers.forearm=layer(.83,weave);
+  if(solidForearm&&!fullSleeve)layers.forearm=layer(.83,weave);
   return (grip,cut,bonesOnly=false)=>{
     bonesOnly=cut&&bonesOnly;
     edgeLayer.mesh.visible=cut&&!bonesOnly&&grip.palm?.u===1;
@@ -1398,7 +1409,7 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false}={}){
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
       const rest=start?grip.palm:null,first=skinLayer.cursor;
-      const bases=palm(layers,rays,cut,grip.arms[start/5]);
+      const bases=palm(layers,rays,cut,grip.arms[start/5],fullSleeve);
       if(!cut){
         if(closeSkin)knuckleSpace(rays);
         const end=skinLayer.cursor/3;

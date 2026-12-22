@@ -4,8 +4,9 @@ import {readFileSync} from 'node:fs'
 import {test as run} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
-import {Group} from 'three'
-import {Surface,anatomyLayer} from '../src/celloHands.ts'
+import {Group,Vector3} from 'three'
+import {Surface,anatomyLayer,seatedHands} from '../src/celloHands.ts'
+import nails from '../../../data/anatomy/human/fingernails.json' with {type:'json'}
 import {liveHand,violinist} from '../src/violinHands.ts'
 import {decodeMidiExpression} from '../src/live/midiInput.ts'
 import {bowGesture,bowStroke,violinHands} from '../src/violinMidi.ts'
@@ -266,6 +267,10 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
     })
   const finger=liveHand(hand),mount=violinist(neck)
   const scene=new Group(),skin=new Surface(scene,.61)
+  const surface=seatedHands(scene,nails.digits.map(nail=>{
+    const r=nail.jointWidth/2
+    return {radii:[1.05*r,r,.82*r,.71*r],nail}
+  }),{fullSleeve:true,closeSkin:true})
   const {color,position,normal}=scene.children[0].geometry.attributes
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})
@@ -285,6 +290,25 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
     advance(120)
     const frame=finger(packet)
     const pose=mount(frame)
+    // At both extremes keep the loaded pads on the oblique strings
+    // and the little finger on the tilted cane, even after a cutaway.
+    surface(pose,'bones')
+    surface(pose,'skin')
+    const [flesh,,coat]=scene.getObjectByName('Hand surface').children
+    assert(!coat.material.transparent)
+    const vertex=new Vector3(),points3d=flesh.geometry.attributes.position
+    for(const arm of [pose.left,pose.right]){
+      assert(Math.abs(arm.elbow.distanceTo(arm.wrist)-.255)<1e-8)
+      assert(Math.abs(arm.elbow.distanceTo(arm.shoulder)-.302)<1e-8)
+      for(const d of arm.digits){
+        if(d.cane||!d.probe.force)continue
+        const pad=flesh.worldToLocal(d.contact.clone())
+        let gap=Infinity
+        for(let j=0;j<points3d.count;j++)
+          gap=Math.min(gap,vertex.fromBufferAttribute(points3d,j).distanceTo(pad))
+        assert(gap<.001,'skin misses the loaded contact by '+gap+' mm')
+      }
+    }
     const i=pose.left.digits.slice(0,4).findIndex(d=>d.probe.force>0&&(d.probe.mask&(1<<string)))
     assert(i>=0)
     const pulls=pose.left.digits[i].probe.pulls

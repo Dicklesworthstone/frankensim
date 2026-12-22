@@ -976,8 +976,7 @@ for(const button of layers)button.onclick=()=>{
   for(const b of layers)b.setAttribute('aria-pressed',String(b===button))
   requestStage()
 }
-for(const button of angles)button.onclick=()=>{
-  const next=+button.dataset.view
+function chooseStage(next){
   if(next===view&&renderer&&next>=0)renderer.reset(next)
   view=next
   showStage()
@@ -994,6 +993,7 @@ for(const button of angles)button.onclick=()=>{
     state3d.textContent='3D unavailable · Play still works'
   }).finally(()=>{preparing=undefined})
 }
+for(const button of angles)button.onclick=()=>chooseStage(+button.dataset.view)
 document.addEventListener('visibilitychange',requestStage)
 window.addEventListener('pagehide',e=>{if(!e.persisted)renderer?.dispose()})
 const bones=JSON.parse($('anatomy').dataset.bones)
@@ -1222,3 +1222,6 @@ placeBow(rest,0)
 options()
 trace()
 scopeObserver?.observe(scope)
+// Show the playing posture even before the first gesture. The flat
+// controls stay usable during GPU startup and on unsupported devices.
+chooseStage(({'#2d':-1,'#grip':8,'#left-hand':9})[location.hash]??7)
