@@ -13,6 +13,7 @@ render_git_sha, render_command, performance_sha256.
 The optional render_receipt or adjacent music_render .provenance.json binds
 full_scale_pa to the WAV. A declared pa_per_full_scale must agree with it.
 Receipts report descriptor reproduction only, never instrument acceptance.
+A note set aside in held-out-notes.json is refused unless "open_set_aside" gives a reason, which is recorded.
 """
 from __future__ import annotations
 
@@ -34,8 +35,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from instrgrade import (CONDITION_FIELDS, GRADER_VERSION, SR, cents, describe, distance, find, highpass, hz_of,
                         midi_of, nearest_instruments, performance_matches, restore_conditions, same_condition,
                         null_baselines, onset, ref_audio, rulers, write_wav)
-from decompose import distinct_recordings, music_render_candidate, render_audio
+from decompose import FAMILY, distinct_recordings, music_render_candidate, render_audio
 from descriptors import GraderRefusalError
+from grade_ledger import open_set_aside
 from psycho import (compare_psycho_blocks, detect_candidate_calibration, evaluate_psycho_signal,
                     evaluate_psycho_wav, missing_binary_block, psycho_bin_sha256)
 
@@ -263,6 +265,8 @@ for c in CANDS:
     chain_record = None
     try:
         cand_wav_path = Path(c["wav"])
+        for note in c.get("chord") or [c["note"]]:
+            open_set_aside(FAMILY.get(c["inst"], c["inst"]), note, cand_wav_path, c.get("open_set_aside"))
         raw, meta = render_audio(c if session is not None else music_render_candidate(c))
         record = meta.get("render_record")
         if session is not None:

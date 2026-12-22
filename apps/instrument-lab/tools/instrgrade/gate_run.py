@@ -122,6 +122,8 @@ def cand_job(c):
     out.pop("render_receipt", None)
     record = out.pop("render_record", None)
     try:
+        if c["source"] == "piano":  # a render found under ANALYSIS was checked when decompose.run_pair graded it
+            gl.open_set_aside(c["family"], c["note"], c["wav"], c.get("open_set_aside"))
         if c["source"] == "render":
             entry = c.get("ref_entry")
             if entry is None:
@@ -228,7 +230,7 @@ def build_candidates(a, lib, *, include_renders=True):
         e = ref_entry("iowa", "piano", p["note"], p["dyn"], "", None)
         cands.append(dict(source="piano", which="iowa", family="piano", inst="piano", art="", note=p["note"], slot=f'{p["note"]}-{p["dyn"]}',
                           dyn=p["dyn"], kind="decaying", wav=p["wav"], label=f'piano {p["note"]} {p["dyn"]}', band_hz=None, git_sha=p["git_sha"],
-                          ref_entry=e, **inputs(p)))
+                          open_set_aside=p.get("open_set_aside"), ref_entry=e, **inputs(p)))
     for pj in sorted(Path(a.analysis).glob("*/*/pair.json")) if include_renders else []:
         j = json.loads(pj.read_text())
         cm = (j.get("decompose") or {}).get("candidate")

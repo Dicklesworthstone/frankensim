@@ -213,6 +213,46 @@ class GradeLedgerTests(unittest.TestCase):
             gl.exclude_exposed_additions(trial, prior)
             self.assertEqual({r["note_id"]: r["split"] for r in trial}, {"legacy": "held_out", "C4-u-rigid": "tuned"})
 
+    def test_a_set_aside_note_is_graded_only_for_a_stated_reason_and_then_logged(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            splits, wav, log = (Path(tmp) / n for n in ("held-out-notes.json", "render.wav", "set-aside-gradings.jsonl"))
+            families = {"flute": dict(tuned=["D4"], held_out=["C5"], predeclared_future_held_out=["Bb5"])}
+            splits.write_text(json.dumps(dict(schema=gl.SPLITS_SCHEMA, families=families)))
+            wav.write_bytes(b"a render")
+            for note in ("D4", "C5", "E5"):
+                gl.open_set_aside("flute", note, wav, splits_path=splits)
+            for reason in (None, "", "  ", True):
+                with self.assertRaisesRegex(ValueError, "IRPGRADE_SET_ASIDE: flute Bb5"):
+                    gl.open_set_aside("flute", "Bb5", wav, reason, splits_path=splits)
+            with self.assertRaisesRegex(ValueError, "IRPGRADE_SET_ASIDE: flute A#5"):
+                gl.open_set_aside("flute", "A#5", wav, splits_path=splits)
+            self.assertFalse(log.exists())
+            for reason in ("final grade", "second reading"):
+                gl.open_set_aside("flute", "Bb5", wav, reason, splits_path=splits)
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual([(r["family"], r["note"], r["reason"]) for r in rows],
+                             [("flute", "Bb5", "final grade"), ("flute", "Bb5", "second reading")])
+            self.assertEqual({r["render_sha256"] for r in rows}, {gl.sha256_file(wav)})
+
+            # An instrument with nothing graded yet keeps its set-aside notes through an export.
+            families["duduk"] = dict(tuned=[], held_out=[], predeclared_future_held_out=["E3"])
+            splits.write_text(json.dumps(dict(schema=gl.SPLITS_SCHEMA, families=families)))
+            for note in ("D4", "C5"):
+                directory = Path(tmp) / "analysis" / "flute" / note
+                directory.mkdir(parents=True)
+                (directory / "pair.json").write_text(json.dumps(dict(ours={}, real=dict(reference_id=note),
+                                                                     metrics=[dict(id="gap", gap=1)])))
+            _, doc = gl.export_from_mirror(Path(tmp), Path(tmp), Path(tmp) / "ledger.jsonl", splits)
+            self.assertEqual(doc["families"]["duduk"]["predeclared_future_held_out"], ["E3"])
+            self.assertEqual(doc["families"]["flute"]["predeclared_future_held_out"], ["Bb5"])
+
+    def test_no_committed_set_aside_note_has_been_graded(self) -> None:
+        graded = {(r["family"], n) for r in self.rows for n in (r["note"], r["note_id"])}
+        aside = {(fam, n) for fam, spec in self.splits["families"].items() for n in spec["predeclared_future_held_out"]}
+        self.assertFalse(aside & graded)
+
     def test_g3_reexport_keeps_exposure_when_the_recording_changes(self):
         import tempfile
 
@@ -450,7 +490,8 @@ class GradeLedgerTests(unittest.TestCase):
 
     def test_site_builder_computes_family_badges_and_held_out_scores_from_ledger(self) -> None:
         summaries, splits = site_build.load_committed_grade_ledger("WORKTREE")
-        self.assertEqual(set(summaries.keys()), set(splits.keys()))
+        # A family with only set-aside notes has no grade to summarize.
+        self.assertEqual(set(summaries.keys()), {fam for fam, spec in splits.items() if spec["tuned"] or spec["held_out"]})
         # The December split moved all six original clarinet holdouts into tuning.
         # Count overlapping exclusions just once and keep the nominal scores visible.
         clarinet = summaries["clarinet"]["held_out"]

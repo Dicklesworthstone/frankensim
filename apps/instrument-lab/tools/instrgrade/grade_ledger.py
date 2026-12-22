@@ -27,6 +27,8 @@ LEDGER_SCHEMA = "frankensim.instrument-grade-ledger.v1"
 SPLITS_SCHEMA = "frankensim.instrument-held-out-splits.v1"
 MIN_HELD_OUT_FRACTION = 0.25
 
+SPLITS_PATH = Path(__file__).resolve().parents[4] / "data" / "instruments" / "held-out-notes.json"
+
 NOTE_RE = re.compile(r"^([A-G])([#b]?)(-?\d)")
 
 BADGE_LABEL = {
@@ -406,6 +408,24 @@ def extend_frozen_split(note_ids, prior):
             sorted(future - current, key=note_sort_key))
 
 
+def open_set_aside(family, note, wav, reason=None, *, splits_path=SPLITS_PATH):
+    """Refuse to compare a render with a note that is set aside, unless a reason is given; then record it.
+
+    The grade of such a note says something about an instrument only while no tuning has seen it.
+    """
+    entry = json.loads(Path(splits_path).read_text(encoding="utf-8"))["families"].get(family, {})
+    pitch = note_sort_key(note)[0]  # A#5 is Bb5
+    if pitch not in {note_sort_key(n)[0] for n in entry.get("predeclared_future_held_out", ())}:
+        return
+    if not (isinstance(reason, str) and reason.strip()):
+        raise ValueError(f"IRPGRADE_SET_ASIDE: {family} {note} is set aside until the instrument is finished, so tuning "
+                         "must not see its grade. Tune on another note, or give open_set_aside a reason for a final grading.")
+    row = dict(opened_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), family=family, note=note,
+               render_sha256=sha256_file(Path(wav)), reason=reason.strip())
+    with Path(splits_path).with_name("set-aside-gradings.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
 def shared_references(rows, splits=None):
     """Find holdouts linked to development through any recording or variant of a note."""
     development = {(family, note) for family, entry in (splits or {}).items()
@@ -532,7 +552,10 @@ def export_from_mirror(
     rows: list[dict[str, Any]] = []
     seen_row_ids: set[str] = set()
 
-    if set(prior) - set(discovered):
+    # A family with no graded note yet has only its set-aside notes to keep.
+    ungraded = {f: e for f, e in prior.items() if f not in discovered and not (e.get("tuned") or e.get("held_out"))}
+    splits_families.update(ungraded)
+    if set(prior) - set(discovered) - set(ungraded):
         raise ValueError("incomplete mirror would lose previously declared families")
     for family in sorted(discovered):
         note_dirs = sorted(discovered[family], key=lambda item: note_sort_key(item[0]))

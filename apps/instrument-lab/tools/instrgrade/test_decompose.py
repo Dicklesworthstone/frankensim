@@ -1096,6 +1096,14 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("neighbour", " ".join(r["label"] for r in by["f0_cents"]["ruler"]))  # pitch-absolute: same note only
         self.assertTrue(any("neighbouring" in r["label"] for r in by["attack_log2"]["ruler"]))
 
+    def test_a_set_aside_note_is_refused_before_any_recording_is_read(self):
+        c = dict(family="flute", note="Bb5", dyn="mf", wav=str(self.render))
+        with self.assertRaisesRegex(dc.REFUSALS, "IRPGRADE_SET_ASIDE: flute Bb5"):
+            dc.run_pair(None, c, self.tmp / "aside")
+        import gate_run
+        row = gate_run.cand_job(dict(source="piano", family="piano", note="Ab3", wav=str(self.render)))
+        self.assertIn("IRPGRADE_SET_ASIDE: piano Ab3", row["refused"])
+
     def test_batch_archives_trials_and_keeps_each_slot_in_input_order(self):
         """G3. The same slot can have two selected revisions, a trial and a refusal."""
         import json, subprocess

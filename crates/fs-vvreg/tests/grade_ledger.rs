@@ -72,7 +72,9 @@ fn committed_grade_ledger_and_held_out_splits_validate_and_compute_badges() {
     );
 
     let summaries = summarize_families(&rows);
-    assert_eq!(summaries.len(), splits.families.len());
+    // A family with nothing graded yet has set-aside notes only.
+    let graded = splits.families.values().filter(|spec| spec.graded_note_count > 0);
+    assert_eq!(summaries.len(), graded.count());
     for (fam, summary) in &summaries {
         assert_eq!(
             summary.all.notes,

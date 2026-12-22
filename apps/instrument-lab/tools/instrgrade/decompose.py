@@ -1944,6 +1944,9 @@ def check_performance(ref_e, c):
 
 
 def run_pair(refs, c, root, *, destination=None):
+    if c.get("wav"):
+        from grade_ledger import open_set_aside
+        open_set_aside(c["family"], c["note"], c["wav"], c.get("open_set_aside"))
     refs.band_hz = c.get("band_hz")  # a render valid only up to a band is graded only up to it, signal and ruler alike
     conditions = {k: c.get(k) for k in CONDITION_FIELDS}
     if c.get("sul"):
@@ -2234,7 +2237,7 @@ def cmd_pair(a):
         a.dyn = "mf"
     c = dict(family=a.family, note=a.note, dyn=a.dyn, art=a.art, ref_contains=a.ref_contains, band_hz=a.band_hz, wav=a.render, git_sha=a.git_sha, observer=a.observer, recipe=a.recipe, review=a.review,
              sul=a.sul, chain_refdir=a.chain_refdir, raw_wav_sha256=a.raw_wav_sha256, render_receipt=a.render_receipt,
-             renderer_sha256=a.renderer_sha256, renderer_blake3=a.renderer_blake3,
+             renderer_sha256=a.renderer_sha256, renderer_blake3=a.renderer_blake3, open_set_aside=a.open_set_aside,
              **{k: getattr(a, k) for k in CONDITION_FIELDS})
     if not all((a.render, a.git_sha, a.observer, a.recipe)):
         raise SystemExit("IRPDECOMP_USAGE: a render needs --git-sha, --observer and --recipe (the page shows them)")
@@ -2482,6 +2485,7 @@ def main():
     p.add_argument("--ref-file", help="with --unvoiced: the library entry's file (name, stem or path)")
     p.add_argument("--full-scale-pa", type=float, help="with --unvoiced: the pressure [Pa] of the render's full scale, for the level row")
     p.add_argument("--append-ledger", help="append a frankensim.instrument-grade-ledger.v1 JSONL row to this ledger path")
+    p.add_argument("--open-set-aside", metavar="REASON", help="grade against a note that is set aside in held-out-notes.json, and record why")
     p.add_argument("--held-out-splits", help="held-out split manifest path (default data/instruments/held-out-notes.json)")
     p.add_argument("--variant-status", choices=VARIANT_STATUSES, default="kept",
                    help="only kept replaces the selected pair. Other trials go directly into its history")
