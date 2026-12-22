@@ -171,6 +171,16 @@ function concertLine(study,concert){
     const [mid,low,again,high]=line.slice(j,j+4);
     if(low<mid&&mid===again&&mid<high)line.splice(j,4,low,mid,high,mid);
   }
+  // The earlier recital starts directly on F sharp. The new player
+  // brushes open A with D before the stop on A and the change of pair.
+  if(concert.notes.length===line.length+3){
+    const j=at(197),[bass,fifth,third,high]=concert.notes.slice(j,j+4);
+    const a=concert.bars[196],b=bass[1],c=fifth[1],z=high[1];
+    if(!same(line.slice(j,j+3),[62,78,86])||!(a<c&&c<b&&b<z)||
+       !same([bass,fifth,third,high],[[a,b,1,0],[a,c,2,0],[c,z,2,9],[b,z,3,10]]))
+      throw Error("Invalid open fifth in bar 197");
+    line.splice(j+1,0,69);
+  }
   // At both closing Ds the stopped G and the open D share one bow.
   // Check the actual strings and their common duration as well as pitch.
   if(!same(line.slice(-2),[62,62]))throw Error("Missing written cadence");
@@ -234,6 +244,7 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
     throw Error("Incompatible concert reading");
   first=m;
   return {...split(bytes,m,offset),hands:playerPages(folder,m),lowest:m.hz[0],joules:m.radiated,peaks:m.limits.slice(12),
+    ...(m.concert?{cavityHz:m.cavityHz,plates:graduated?"Betts":"Guarneri"}:{}),
     seek:[seekIndex(folder,"take",audio),seekIndex(folder,"gallery",gallery),seekIndex(folder,"box",box)],
     blocks:[chunks(audio,16<<20),chunks(gallery,16<<20),chunks(box,16<<20)],audio:m.audio,gallery:m.gallery,box:m.box,
     cycles:chunks(cycles,windowBytes,true),pages:chunks(scope.subarray(32),6000*16*8,true)};

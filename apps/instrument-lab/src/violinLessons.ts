@@ -4,8 +4,10 @@ const byId=(id:string)=>document.getElementById(id)!;
 const context=(id:string)=>(byId(id) as HTMLCanvasElement).getContext("2d")!;
 export const lessons:[number,string,string,number][]=[
   [1,"A chord in motion","Watch F hold on D as the bow rolls from G to open A. In Concert the ring finger takes the answering A on D. In bar two, listen to open A and E, then watch the little finger play E on A. On gold, both As need a finger.",1],
+  [17,"Three notes on one bow","Follow the rise from F through G to A on the highest string. Watch the tip as the fingers change. Switch to Bow & load to spot the reversal. Compare where the two players take the E just before that rise.",8],
   [20,"How much weight can G take?","In Concert, listen to the long E and G near the end of the bar. Pin the E string. It plays the upper G. Then pin A, which plays the lower E. The player eases the load on the thinner wire to keep the notes in tune together.",1],
   [29,"Eight notes, one draw","The second beat begins a long slur. Follow the changing stops while the bow keeps moving in the same direction. The finger shortens the speaking length to raise the pitch.",5],
+  [60,"One finger, two strings","Choose Concert and watch the index finger stop a fifth on G and D. As the bow reaches A, the index stays down on D. Follow the ring finger on A and listen for the middle finger taking over on C sharp.",10],
   [73,"A trill under one bow","At the end of the bar, a fingertip alternates the main note with its upper neighbour. Pin G to see the short transitions without losing sight of the lower string.",5],
   [85,"Inside the run","Groups of four quick notes share a bow. Follow the pressure through a string crossing and step across the transfer between the two strings.",1],
   [89,"An open D between two voices","Bach sets a low F and a high A around a recurring open D. Pin D and watch the same string take the bow twice in each four-note figure.",0],
@@ -19,6 +21,7 @@ export const lessons:[number,string,string,number][]=[
   [177,"The chorale","The same bow can excite two notes. Compare the forces on neighbouring notches. A string with no pressure from the hair can still move through its connection to the bridge.",4],
   [178,"Which voice holds?","In Concert, pin A. The finger holds D while the note above it falls from F sharp to E. Now pin E. Listen for that open string above the descending D, C sharp and B. Try the same bar in Matched · solid E and watch where the held notes end.",5],
   [181,"Across the middle string","In Concert, follow the first D on A. The bow rocks up to a high F sharp on E and back down to a low F sharp on D. Watch the load on A through both changes. In Matched · solid E, listen for where that middle voice falls away.",1],
+  [197,"Rolling across three strings","Start on open D. Listen for F sharp on the A string and watch the bow reach the high D on E. Compare how long the bass lasts on each of the three rolls. Try Matched · solid E for a different attack.",5],
   [201,"Arpeggio II","The bow lingers over D, then rises to F sharp. Follow it rocking from the low pair of strings to the high pair. A reversal of the arrows under the top means energy is flowing back into the strings.",3],
   [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front row with the gallery. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],

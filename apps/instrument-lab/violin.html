@@ -16,7 +16,13 @@
     <span class="coin" aria-hidden="true">14K</span>
     <span id="action">What if the entire violin were made of 14K gold?</span>
   </button>
-  <button id="about">About the model <span>↗</span></button>
+  <a id="playLive" href="https://frankensim.org/violin/live/" aria-label="Play the live violin with keys, touch or MIDI">
+    <svg width="24" height="18" viewBox="0 0 24 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+      <rect x="1" y="1" width="22" height="16" rx="2"/><path d="M6.5 8v9M12 8v9M17.5 8v9"/>
+      <path stroke-width="3" d="M6.5 1v9M12 1v9M17.5 1v9"/>
+    </svg>Play live<span> · MIDI</span>
+  </a>
+  <button id="about">About<span class="long"> the model</span> <span>↗</span></button>
 </header>
 <section id="scene" class="studio" aria-label="Interactive violin">
   <div class="head">
@@ -44,6 +50,7 @@
   <div class="stage">
     <canvas id="model" aria-label="Three dimensional violin. Drag to turn. Scroll to zoom. Right drag to pan."></canvas>
     <canvas id="hud" aria-hidden="true"></canvas>
+    <button id="stagePlay" hidden disabled>Loading audio…</button>
     <div id="waterfall" hidden>
       <p class="caps">Radiated power by mode · this bar</p>
       <canvas id="overtones" width="1600" height="535" aria-label="Mode power by time. Click to inspect and seek."></canvas>
@@ -262,14 +269,15 @@
 <footer><span id="status" role="status">Checking the performance…</span><a href="https://www.youtube.com/watch?v=VfwVim0EybY" target="_blank" rel="noopener">Perlman reference ↗</a><a id="save" download="Chaconne.flac" hidden>Download FLAC ↓</a></footer>
 <dialog id="info">
   <button id="close" aria-label="Close">×</button>
-  <p class="caps">Performance notes · 19 December 2026</p>
+  <p class="caps">Performance notes · 22 December 2026</p>
   <h2>From horsehair to air</h2>
   <p>One continuous offline simulation plays Bach’s Chaconne. The fingers set speaking lengths. Bow motion and pressure drive two contact strips, thermal rosin friction, string bending and twist. Eight bridge forces excite a shell coupled to its cavity and sound holes. The microphone receives the resulting pressure in a modeled hall.</p>
-  <p id="reading" hidden>In Concert the bow meets the strings 20 mm from the bridge. Watch how it tips away from one string as the other takes the load. Now look just behind the bridge on G. A small brass sleeve rides on the string. Play bar 99 and listen to the repeated C sharp on A. Both strings pull on the bridge. The moving sleeve changes how the bridge responds, even when the bow is on another string. The bridge thins toward the strings, and the cavity model includes air modes through 5 kHz. Two cardioid microphones sit 17 cm apart at the front, with 110° between their axes. You hear both channels. The trace and spectrum follow the left microphone. The gallery and box each have one omnidirectional microphone. Switching to a matched performance keeps your place within the bar or cycle study. The matched takes also change the player, bridge and front microphone.</p>
+  <p id="reading" hidden>In Concert the bow meets the strings 20 mm from the bridge. Watch how it tips away from one string as the other takes the load. Now look just behind the bridge on G. A 0.220 g brass sleeve rides on the string, 34 mm behind the bridge. We chose its mass and position by trying different setups on the repeated C sharp on A in bar 99. Neither value was measured on Il Cannone. Both strings pull on the bridge. The moving sleeve changes how the bridge responds, even when the bow is on another string. The bridge thins toward the strings. <span id="graduation"></span> Two cardioid microphones sit 17 cm apart at the front, with 110° between their axes. You hear both channels. The trace and spectrum follow the left microphone. The gallery and box each have one omnidirectional microphone. Switching to a matched performance keeps your place within the bar or cycle study. The matched takes also change the player, bridge and front microphone.</p>
   <p>The two Matched performances share the same gestures, bow 26 mm from the bridge and use omnidirectional microphones. The wound and solid E sections come from Pickering’s 1985 measurements. All recordings use one playback scale of <span id="calibration"></span> Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
   <p id="goldMethod" hidden>The 14K experiment changes every modeled solid of the instrument, including the bridge, soundpost, neck, blocks, linings and all four wires. The shell modes are recalculated in a reduced displacement basis from the wood model. The bow, hair, rosin, supports, air, hall, timing and microphone scale stay fixed. The player keeps the right-hand force plan and adjusts the stops, bowing 28 mm from the bridge instead of 26 mm to resolve wave travel on the gold G. The same assumptions about support apply even under the added weight. The <a href="https://pxgroup.com/sites/default/files/0314.pdf">PX 0314</a> card supplies density and strength. Elastic properties, thermal properties, damping and surface finish are estimates. This experiment does not establish structural safety or human playability.</p>
   <p>Each 10 ms window reports mean load, mean temperature rise at two rosin stations or signed bridge power. Slip shows the largest signed excursion per ten samples on the most loaded string’s fingerboard-side contact. The plate map samples the lowest 12 modes at each window start. Open Cycle study to resolve individual vibrations. In Radiation, Cycle study shows the outgoing wave in a plane across the bridge. The instrument is enlarged eightfold relative to the rings. Forty-eight signed rays sum all modes coherently at a one-metre far-field reference. The diagram uses inverse distance and flight time beyond it. It omits the near field and walls. Outside Cycle study, Radiation and Resonances use 10 ms average powers instead.</p>
-  <p>The research model of Paganini’s <em>Il Cannone</em> couples the scanned shell to beams representing the neck, board, scroll, blocks and linings. Its bridge map reconstructs the motion of all 281 points from the retained modes. It omits bending strain across the thickness. The varnish, scroll carving, hardware, tailpiece, room finishes and bow pose are illustrative. The player, jaw and shoulder contact, finger loss, hair tension and room are assumptions. The fingerboard acts as a rigid stop in the direction of bow pressure. The shell basis ends at 5 kHz, which limits the model’s upper harmonics.</p>
+  <p>The research model of Paganini’s <em>Il Cannone</em> couples the scanned shell to beams representing the neck, board, scroll, blocks and linings. Its bridge map reconstructs the motion of all 281 points from the retained modes. It omits bending strain across the thickness. The varnish, scroll carving, hardware, tailpiece, room finishes and bow pose are illustrative. The player, jaw and shoulder contact, finger loss, hair tension and room are assumptions. The fingerboard acts as a rigid stop in the direction of bow pressure. In the Matched study, the shell basis ends at 5 kHz. Frequencies above the modeled range lack some of the instrument’s upper harmonics.</p>
+  <p>The finger and grip forces drive the strings. The arms reconstruct one playing posture from those contacts. The head and clothing illustrate that posture. The face is adapted from Blender Studio’s Human Base Meshes 1.2.0 (CC0).</p>
   <p>Listen alongside the <a href="https://www.youtube.com/watch?v=VfwVim0EybY">Perlman recording</a>. Concert follows approximate timings heard in that performance. The three Matched takes share a separate tempo map. All sound comes from the simulation.</p>
   <p>Score adapted to ticks from <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1426">Hajo Dezelski’s Mutopia edition</a>, <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>. CT data and derived shell from <a href="https://doi.org/10.15151/ESRF-DC-2413577471">ESRF, Paul Tafforeau, Luigi Paolasini and Alessandro Mirone</a>, segmented by Paul Tafforeau, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
 </dialog>

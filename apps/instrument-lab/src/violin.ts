@@ -8,6 +8,7 @@ type Take=Field & {player:HTMLAudioElement;variant:number;mic:number};
 const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const setup=el<HTMLSelectElement>("setup"), jump=el<HTMLSelectElement>("jump");
 const scrub=el<HTMLInputElement>("time"), play=el<HTMLButtonElement>("play");
+const stagePlay=el<HTMLButtonElement>("stagePlay");
 const canvas=el<HTMLCanvasElement>("model"), status=el("status"),save=el<HTMLAnchorElement>("save");
 const seek=el<HTMLCanvasElement>("envelope"), trace=el<HTMLCanvasElement>("trace");
 const buttons=Array.from(document.querySelectorAll<HTMLButtonElement>("#views button"));
@@ -78,8 +79,9 @@ const views=[
   ["Pressure and leverage","Bow grip","Compare the index and little finger at opposite ends of a stroke. Farther from the frog the hand needs more torque to apply the same pressure.","Bow force · N"],
   ["Skin · tendon · bone","Left hand","Watch a new finger land before its neighbour lifts. One pad can stop two strings at once. Rocking the hand varies their pitch together.","Bow force · N"],
 ];
-const chapters:[number,string][]=[[1,"Opening"],[85,"Runs"],[89,"Arpeggio I"],[133,"D major"],
-  [201,"Arpeggio II"],[209,"D minor"],[249,"Reprise"],[257,"Cadence"]];
+const chapters:[number,string][]=[[1,"Opening"],[17,"Slur"],[60,"Double stop"],[85,"Runs"],
+  [89,"Arpeggio I"],[133,"D major"],[197,"Rolled chord"],[201,"Arpeggio II"],
+  [209,"D minor"],[249,"Reprise"],[257,"Cadence"]];
 let take:Take, stage:Awaited<ReturnType<typeof start>>|undefined, view=0, raf=0;
 let layer:Layer="skin";
 let initial=true,stoppedProbe=-1;
@@ -224,7 +226,8 @@ function prepare({variant,mic,meta,player}:Take){
 }
 function arm(){
   const {player,variant,mic}=take,ready=prepared.has(player);
-  play.disabled=!ready;
+  play.disabled=stagePlay.disabled=!ready;
+  if(!ready)stagePlay.textContent="Loading audio…";
   play.setAttribute("aria-busy",String(!ready));
   el<HTMLButtonElement>("hear").disabled=woodLoop.disabled=goldLoop.disabled=!ready||swapping;
   save.hidden=!ready;
@@ -244,7 +247,8 @@ function arm(){
     symbol();arm();
   }).catch(e=>{
     if(closed||player!==take.player)return;
-    play.disabled=false;play.setAttribute("aria-busy","false");
+    play.disabled=stagePlay.disabled=false;play.setAttribute("aria-busy","false");
+    stagePlay.textContent="Retry audio";
     play.setAttribute("aria-label","Retry audio");
     status.textContent=String(e)+" · Press play to retry";
   });
@@ -304,6 +308,7 @@ function attach(player:HTMLAudioElement){
 
 function symbol(){
   const paused=take.player.paused;
+  stagePlay.textContent=paused?"▶ Play Chaconne":"Ⅱ Pause";
   play.setAttribute("aria-label",paused?"Play":"Pause");
   el("glyph").setAttribute("d",paused?"M7 4v20l17-10z":"M6 4h6v20H6zM16 4h6v20h-6z");
   comparisonLabels();
@@ -497,12 +502,17 @@ function chooseView(i:number,redraw=true){
     }
     if(i===3)el("label").textContent="Beneath the gold plate";
   }
+  if(i===0&&take.meta.graduation){
+    el("label").textContent="Guarneri outline · Lighter plates";
+    el("description").textContent="Follow the bow as it rolls across the strings. The plates use densities and thickness ranges from the 1704 Betts Stradivari. Try Matched · solid E for the original build and a different bowing.";
+  }
   el("cross").hidden=el("release").hidden=el("sliding").hidden=i!==1;
   el("hear").hidden=i!==1&&i!==4&&i!==5;
   el("compareD").hidden=i!==5||!take.meta.unisons?.length;
   el("breath").hidden=el("scale").hidden=i!==2;
   el("angle").hidden=i!==0;el("inset").hidden=i>1;
   el("anatomy").hidden=i<8;
+  stagePlay.hidden=i!==8;
   el("loads").hidden=i>=9;el("digit").hidden=i<9;
   el("axes").hidden=el("isolate").hidden=el("bend").hidden=i!==4;el("mesh").hidden=i!==4&&i!==2;
   el("pinPeak").hidden=i!==4;
@@ -705,6 +715,9 @@ async function main(){
   if(catalog[3]){
     setup.add(new Option("Concert · solid E","3"));
     el("reading").hidden=false;
+    el("graduation").textContent=(catalog[3].plates==="Betts"?
+      "The outline is Guarneri’s. Plate thickness ranges and densities come from CT scans of the 1704 Betts Stradivari. ":"")+
+      "The cavity includes air modes through "+catalog[3].cavityHz!/1000+" kHz.";
   }
   setup.value=String(initialVariant===2?1:initialVariant);
   bandMaterial.hidden=gold.hidden=!catalog[2];
@@ -715,6 +728,10 @@ async function main(){
   };
   const first=await load(initialVariant,0);
   const {meta}=first;
+  // Select the camera before requesting the opening frame. The
+  // close-ups and the instrument-only view remain directly linkable.
+  const lens=query.get("view")??(meta.concert?"player":"violin");
+  if(first.hands)view=lens==="player"?8:lens==="grip"?9:lens==="hand"?10:0;
   lesson=tour(meta,(b,v)=>{chooseView(v);seekTo(take.meta.bars[b-1]!/1000);canvas.scrollIntoView({block:"center"})});
   el("calibration").textContent=String(meta.scale);
   for(let i=1;i<meta.bars.length;i++)measureNo.add(new Option("Bar "+i,String(i)));
@@ -865,7 +882,7 @@ async function main(){
       else seekTo((sample+d)/6000);
     };
   }
-  play.onclick=()=>{
+  stagePlay.onclick=play.onclick=()=>{
     if(!prepared.has(take.player)){arm();return}
     audition=undefined;take.player.paused?playTake():take.player.pause();
   };
