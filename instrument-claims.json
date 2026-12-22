@@ -442,7 +442,7 @@
         },
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_002_partials_follow_the_inharmonicity_law"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_002_partials_follow_the_inharmonicity_law"
         },
         {
           "kind": "test",
@@ -1100,23 +1100,23 @@
       "evidence": [
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_001_tilt_contrast_survives_the_composition"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_001_tilt_contrast_survives_the_composition"
         },
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_002_partials_follow_the_inharmonicity_law"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_002_partials_follow_the_inharmonicity_law"
         },
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_003_two_stage_decay_and_beats"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_003_two_stage_decay_and_beats"
         },
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_004_pedals_change_decay_topology"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_004_pedals_change_decay_topology"
         },
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_005_ledger_and_bitwise_replay"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_005_ledger_and_bitwise_replay"
         },
         {
           "kind": "test",
@@ -1150,7 +1150,7 @@
         },
         {
           "kind": "test",
-          "ref": "crates/fs-couple/src/piano_vertical.rs::pv_001_tilt_contrast_survives_the_composition"
+          "ref": "crates/fs-couple/src/axial_impact.rs::pv_001_tilt_contrast_survives_the_composition"
         }
       ],
       "budget_row": null,
