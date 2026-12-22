@@ -101,6 +101,7 @@ export declare class AssemblyRuntimeError extends Error {
 }
 
 export declare class AssemblyRuntimeSession {
+  static microphoneSubsteps(count: number): number;
   readonly descriptor: SnapshotDescriptor;
   readonly inputs: RuntimeInputDescriptor[];
   readonly snapshotLen: number;
@@ -139,6 +140,7 @@ export declare class AssemblyRuntimeSession {
     outFirst: Float32Array,
     outSecond: Float32Array,
     fullScale?: number,
+    substeps?: number,
   ): { frames: number; peakFirst: number; peakSecond: number; refusal: RuntimeRefusalInfo | null };
   ledger(): WindowLedgerSnapshot;
   checkpoint(): unknown;

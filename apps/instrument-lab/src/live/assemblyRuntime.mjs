@@ -113,6 +113,17 @@ export class AssemblyRuntimeError extends Error {
  * initial `t = 0` checkpoint so repeated strikes or resets never rebuild WASM.
  */
 export class AssemblyRuntimeSession {
+  /** Same integral decimation range as fs_system::acoustic. */
+  static microphoneSubsteps(count) {
+    if (!Number.isInteger(count) || count < 1 || count > 16) {
+      throw new AssemblyRuntimeError({
+        code: 'invalid-substeps', stage: 'render',
+        message: 'microphone substeps must be an integer in 1..16',
+      });
+    }
+    return count;
+  }
+
   /**
    * @param {any} runtime An initialized `WasmRuntime` instance.
    */
@@ -417,14 +428,17 @@ export class AssemblyRuntimeSession {
    *
    * @param {string} firstProbeName
    * @param {string} secondProbeName
-   * @param {number} dtS
+   * @param {number} dtS Mechanical step duration in seconds.
    * @param {Float32Array} outFirst
    * @param {Float32Array} outSecond
    * @param {number} [fullScale]
+   * @param {number} [substeps] Mechanical steps per microphone frame. The native
+   *   receivers filter and decimate. Read both after the same complete frame.
    * @returns {{ frames: number, peakFirst: number, peakSecond: number, refusal: { code: string, stage: string, message: string } | null }}
    */
-  renderDualProbeBlock(firstProbeName, secondProbeName, dtS, outFirst, outSecond, fullScale = 1) {
+  renderDualProbeBlock(firstProbeName, secondProbeName, dtS, outFirst, outSecond, fullScale = 1, substeps = 1) {
     this._assertAlive();
+    AssemblyRuntimeSession.microphoneSubsteps(substeps);
     if (!(outFirst instanceof Float32Array) || !(outSecond instanceof Float32Array)) {
       throw new TypeError('renderDualProbeBlock requires Float32Array output buffers');
     }
@@ -458,7 +472,7 @@ export class AssemblyRuntimeSession {
     }
     for (let i = 0; i < n; i += 1) {
       try {
-        this._rt.step(dtS);
+        for (let k = 0; k < substeps; k += 1) this._rt.step(dtS);
         this._rt.read_probes(this._snapBuf);
       } catch (err) {
         outFirst.fill(0, i);

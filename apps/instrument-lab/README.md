@@ -119,8 +119,15 @@ in the same content hash as their workers. The standalone development URL
 `live-drum-dev.html?engine=assembly` also remains available.
 
 The worker reads microphone offsets and interactive inputs from the runtime's
-descriptors, advances the shared kernel at 48 kHz, and sends its pressure samples
-to the existing AudioWorklet sink. The assembly panel uses 500 Pa per full
+descriptors and sends 48 kHz pressure samples to the existing AudioWorklet sink.
+The drum takes one mechanical step per sample. For a faster assembly, supply
+`substeps` to `AssemblyDrumClient.create` using the declared mechanical rate
+divided by 48 kHz. Both selected microphones must emit at 48 kHz. The pressure
+actuator above uses `substeps: 4` and probes `near` and `far`. The native
+receivers filter the pressure. The worker samples both after the last step
+of each frame and silences both channels if that frame cannot finish.
+
+The assembly panel uses 500 Pa per full
 scale for both outputs. The original 50 Pa setting remains selectable. On the
 default assembly strike the top microphone reached 446 Pa and 16 of its first
 48,000 samples exceeded 50 Pa. Changing playback scale leaves the microphone

@@ -64,7 +64,7 @@ function harness(options = {}) {
     snapshot_len() { return 5; }
     precision() { return this.format; }
     chosenRungs() { return JSON.stringify([{ part: 'head', rung: 'modal' }]); }
-    time_s() { return this.count / 48000; }
+    time_s() { return this.count / (options.mechanicsHz ?? 48000); }
     steps() { return BigInt(this.count); }
     is_halted() { return this.halted; }
     take_refusal() {
@@ -73,7 +73,7 @@ function harness(options = {}) {
       return value;
     }
     step(dt) {
-      assert.equal(dt, 1 / 48000);
+      assert.equal(dt, 1 / (options.mechanicsHz ?? 48000));
       if (options.failAfter !== undefined && this.count >= options.failAfter) {
         this.halted = true;
         this.pendingRefusal = JSON.stringify({ code: 'test-refusal', stage: 'step', message: 'native step refused' });
@@ -188,6 +188,7 @@ test('generic worker loads declared assets, descriptors and configured native pr
   const ready = h.messages.find((message) => message.type === 'ready');
   assert.equal(ready.precision, 'mixed');
   assert.equal(ready.sampleRateHz, 48000);
+  assert.equal(ready.substeps, 1);
   assert.equal(ready.descriptor.probes[2].offset, 4);
   assert.equal(ready.inputs[0].name, 'drive');
   assert.deepEqual(ready.chosenRungs, [{ part: 'head', rung: 'modal' }]);
@@ -268,6 +269,20 @@ test('sink pacing is bounded on suspension and ignores stale pre-reset epochs', 
   assert.equal(stats.monitor, 'batter');
 });
 
+test('a partial microphone frame emits neither channel when the third substep refuses', async () => {
+  const h = harness({ mechanicsHz: 192000, failAfter: 6 });
+  await h.init({ substeps: 4, monitor: 'split' });
+  assert.equal(h.messages.find(m => m.type === 'ready').substeps, 4);
+  assert.equal(h.errors().length, 1);
+  assert.equal(h.errors()[0].code, 'test-refusal');
+  assert.equal(h.instances[0].count, 6);
+  const [first, second] = h.audio()[0].channels;
+  assert.equal(first[0], Math.fround(5 / 50));
+  assert.equal(second[0], Math.fround(-4 / 50));
+  assert.ok(first.slice(1).every(v => v === 0) && second.slice(1).every(v => v === 0));
+  h.command('dispose');
+});
+
 test('native partial-block refusal is delivered once, silences the tail and can be reset', async () => {
   const h = harness({ failAfter: 3 });
   await h.init();
@@ -313,6 +328,7 @@ test('invalid commands refuse without replacing the current runtime or its input
 test('invalid rate/options and non-pressure probes refuse before audio starts', async () => {
   for (const args of [
     { sampleRate: 44100 }, { fullScalePa: 0 }, { targetMs: Infinity },
+    { substeps: 0 }, { substeps: 1.5 }, { substeps: 17 },
     { snapshotHz: 0 }, { monitor: 'invented' }, { packUrls: 'bad' },
   ]) {
     const h = harness();

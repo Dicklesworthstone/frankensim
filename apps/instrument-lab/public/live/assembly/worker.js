@@ -5,7 +5,7 @@
 //
 // init: { sampleRate, port, assemblyUrl?, packUrls?, precision?, rungIndex?,
 //         seedOverride?, batterProbe?, resonantProbe?, fullScalePa?, monitor?,
-//         targetMs?, adaptiveTarget?, snapshotHz?, autoStrike? }
+//         substeps?, targetMs?, adaptiveTarget?, snapshotHz?, autoStrike? }
 // cmd:  { id?, name: 'strike'|'reset'|'setInput'|'setMonitor'|'dispose', args? }
 // Replies follow src/live/assemblyDrumClient.ts. Reset rewinds and waits silently;
 // strike replays the initial assembly with the currently selected input values.
@@ -25,6 +25,7 @@ let playing = false;
 let monitor = 'batter';
 let batterProbe = DRUM_STRIKE_ASSETS.batterProbe;
 let resonantProbe = DRUM_STRIKE_ASSETS.resonantProbe;
+let substeps = 1;
 let fullScalePa = DRUM_STRIKE_ASSETS.fullScalePa;
 let targetFrames = Math.round(0.012 * RATE);
 let adaptiveTarget = true;
@@ -139,7 +140,7 @@ function renderChunk() {
   const second = new Float32Array(CHUNK);
   const start = performance.now();
   const result = session.renderDualProbeBlock(
-    batterProbe, resonantProbe, DRUM_STRIKE_ASSETS.dtS, first, second, fullScalePa,
+    batterProbe, resonantProbe, 1 / (RATE * substeps), first, second, fullScalePa, substeps,
   );
   const elapsed = performance.now() - start;
   windowWallMs += elapsed;
@@ -246,6 +247,7 @@ async function start(message) {
     throw refusal('sample_rate', 'the assembly audio clock requires ' + RATE + ' Hz (got ' + message.sampleRate + '); no resampling is applied');
   }
   monitor = checkMonitor(message.monitor ?? 'batter');
+  substeps = AssemblyRuntimeSession.microphoneSubsteps(message.substeps ?? 1);
   batterProbe = message.batterProbe ?? DRUM_STRIKE_ASSETS.batterProbe;
   resonantProbe = message.resonantProbe ?? DRUM_STRIKE_ASSETS.resonantProbe;
   fullScalePa = message.fullScalePa ?? DRUM_STRIKE_ASSETS.fullScalePa;
@@ -293,7 +295,7 @@ async function start(message) {
     const ready = {
       type: 'ready', assemblyUrl, precision: session.precision(),
       chosenRungs: session.chosenRungs(), inputs: session.inputs, descriptor: session.descriptor,
-      sampleRateHz: RATE, fullScalePa, batterProbe, resonantProbe, monitor,
+      sampleRateHz: RATE, substeps, fullScalePa, batterProbe, resonantProbe, monitor,
       buildMs: performance.now() - buildStart,
     };
     phase = 'ready';

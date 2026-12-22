@@ -22,6 +22,8 @@ export interface AssemblyDrumOptions {
   seedOverride?: number;
   batterProbe?: string;
   resonantProbe?: string;
+  /** Declared mechanical steps per 48 kHz microphone sample, 1 to 16. */
+  substeps?: number;
   fullScalePa?: number;
   monitor?: DrumMonitor;
   targetMs?: number;
@@ -38,6 +40,7 @@ export interface AssemblyDrumReady {
   inputs: RuntimeInputDescriptor[];
   descriptor: SnapshotDescriptor;
   sampleRateHz: number;
+  substeps: number;
   fullScalePa: number;
   batterProbe: string;
   resonantProbe: string;
@@ -139,6 +142,7 @@ export class AssemblyDrumClient {
         seedOverride: options.seedOverride,
         batterProbe: options.batterProbe,
         resonantProbe: options.resonantProbe,
+        substeps: options.substeps,
         fullScalePa: options.fullScalePa,
         monitor: options.monitor,
         targetMs: options.targetMs,

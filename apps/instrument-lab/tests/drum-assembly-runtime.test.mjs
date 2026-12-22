@@ -1,5 +1,5 @@
 // Real end-to-end Node integration tests proving `apps/instrument-lab`'s generic
-// assembly runtime binding (`src/live/assemblyRuntime.mjs`) drives `drum_strike.fsim`
+// assembly runtime binding (`src/live/assemblyRuntime.mjs`) drives the drum and diaphragm
 // through the compiled `fs-runtime-wasm` (`WasmRuntime`) with zero bespoke engine
 // crate and zero hard-coded snapshot offsets (bead frankensim-rc-1109-root-3gc12.11.9).
 
@@ -59,6 +59,46 @@ test('framePacks and engine mode resolution behave cleanly', () => {
   assert.equal(resolveDrumEngineMode('?drumEngine=ASSEMBLY'), 'assembly');
   assert.equal(resolveDrumEngineMode('?engine=legacy'), 'legacy');
 });
+
+test(
+  'paired microphones on the pressure actuator agree with both independent native renders at four steps per frame',
+  { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
+  () => {
+    const { WasmRuntime } = require(wasmJsPath);
+    const bytes = (rel) => new Uint8Array(fs.readFileSync(path.join(repoRoot, rel)));
+    const session = AssemblyRuntimeSession.load(WasmRuntime,
+      bytes('examples/assemblies/diaphragm_pressure_step.fsim'),
+      [bytes('crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk')]);
+    try {
+      const dt = 1 / 192000;
+      const near = new Float32Array(1536), far = new Float32Array(1536);
+      // The drum clock must still refuse this assembly before any motion.
+      const wrong = session.renderDualProbeBlock('near', 'far', 1 / 48000, near, far);
+      assert.equal(wrong.refusal?.code, 'microphone-dt-mismatch');
+      session.retrigger();
+      for (let i = 0; i < near.length; i += 128) {
+        const block = session.renderDualProbeBlock('near', 'far', dt,
+          near.subarray(i, i + 128), far.subarray(i, i + 128), 1, 4);
+        assert.equal(block.refusal, null);
+        assert.equal(block.frames, 128);
+      }
+      assert.equal(session.steps(), 6144n);
+      for (const [name, trace, distance] of [['near', near, 0.75], ['far', far, 1.5]]) {
+        const arrival = trace.findIndex(x => x !== 0);
+        assert.ok(Math.abs(arrival - distance * 48000 / 343.2) < 1);
+        assert.ok(trace[arrival + 56] > 0);
+        session.retrigger();
+        const mono = new Float32Array(trace.length);
+        const single = session.renderAudioBlock(name, dt, 4, mono);
+        assert.equal(single.refusal, null);
+        assert.equal(single.frames, trace.length);
+        assert.deepEqual(trace, mono);
+      }
+    } finally {
+      session.dispose();
+    }
+  },
+);
 
 test(
   'drum_strike.fsim runs through apps/instrument-lab AssemblyRuntimeSession matching native Rust bits',
