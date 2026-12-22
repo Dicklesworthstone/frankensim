@@ -1029,6 +1029,31 @@ test("G3. The opening D stays planted under a hammer, a pull and a second nail s
   assert.equal(play({...part.wood,torsion:Array(10).fill(0)}),0);
 });
 
+test("G3. A climbing turn sounds four notes from one nail and two separate left hand attacks",()=>{
+  const part=instrument(a,"ten-wood"),{player}=part;
+  // Isolate the C sharp–D turn in A16, starting before the lower finger seats.
+  const turn=player.events.filter(e=>e[8]===15).slice(4,8);
+  const [first,high,,last]=turn,s=first[1],start=player.seats[first[9]][0]-1;
+  const commands=new Guitar(module,part,"wood").events.filter(([t,,i])=>i===s&&t>=start&&t<last[3]);
+  const tap=FINGERS+TIP*player.seats[high[9]][4];
+  const bank=new Guitar(module,{...part,commands},"wood");
+  bank.seek(start,bank.save());
+  const loads=[0,0],crowns=[];
+  let releases=0;
+  bank.solve(last[3]-start,(t,row,n)=>{
+    for(let j=0;j<n;j++){
+      const k=j*STRIDE,fret=row[k+STOP+s];
+      if(fret&&crowns.at(-1)!==fret)crowns.push(fret);
+      if(row[k+31+10*s])releases++;
+      const i=Number(t+j>=onset(last));
+      loads[i]=Math.max(loads[i],row[k+tap+7]);
+    }
+  });
+  assert.equal(releases,1);
+  assert.deepEqual(crowns,[2,3,2,3]);
+  assert.ok(loads.every(n=>n>0));
+});
+
 test("G3/G5. The opening rest stroke catches D after E escapes and survives a seek under load",()=>{
   const m=instrument(a,"ten-wood"),{player}=m;
   const across=rests(player,false,m.wood.wires);

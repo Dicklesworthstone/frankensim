@@ -117,10 +117,21 @@ TURN_TOUCH = [(.82,1.), (.66,1.), (1.18,.68), (1.45,.38)]
 # Dwell as a fraction of the beat. The upper replies in A die away
 # between strokes. The lower pairs in B carry through the next shift.
 ANSWERS = [
-    [(.51,.46,.59), (.50,.55,.57), (.60,.80,.70)],
-    [(.59,.47,.51), (.51,.39,.54), (.71,.82,.53)],
-    [(.61,.84,.81), (.83,.75,.69), (.82,.87,.83)],
-    [(.80,.78,.82), (.87,.55,.63), (.82,.85,.65)],
+    [(.58,.55,.70), (.64,.78,.69), (.57,.80,.70)],
+    [(.64,.50,.68), (.73,.42,.63), (.77,.82,.59)],
+    [(.80,.84,.78), (.85,.75,.79), (.86,.87,.83)],
+    [(.80,.78,.82), (.86,.79,.72), (.82,.85,.79)],
+]
+# Three groups of four notes lead into each answer. Give the pluck,
+# first tap, lateral pull and returning tap their own effort relative
+# to the phrase. On the plain strings hold back the middle finger on
+# G sharp and lean into the D. On the wound strings carry the last tap
+# of the middle group through the crossing. Each row is a statement.
+CLIMB_TOUCH = [
+    [(1.16,.79,.70,.91), (1.22,1.46,1.14,1.38), (1.13,1.39,.92,1.28)],
+    [(1.02,.81,.75,.96), (1.09,1.42,1.02,1.47), (1.23,1.49,1.03,1.36)],
+    [(1.20,1.31,.91,1.16), (1.18,1.32,1.12,1.46), (1.05,.98,.89,1.29)],
+    [(1.04,1.17,.83,1.10), (1.13,1.39,1.21,1.55), (1.11,1.04,.82,1.20)],
 ]
 # Top note, right-hand depth at the leap relative to the phrase and
 # plucking station in mm. An octave leap need not be an accent.
@@ -137,16 +148,16 @@ DESCENTS = [
 # delay the weight of the second until its middle pair. Turn the hand
 # out in B, letting the lower member of the pair lead on the wound D.
 REPLY_TOUCH = [
-    [((1.72,1.51,1.08),(1.33,.94,.78),.48),
-     ((1.16,1.58,1.13),(1.57,1.16,.91),.43),
-     ((1.41,1.22,1.64),(1.92,1.68,1.32),.50)],
-    [((1.78,1.56,1.07),(1.30,1.07,.74),.53),
-     ((.92,1.88,1.22),(1.31,1.17,.78),.46),
-     ((1.25,1.17,1.57),(1.67,1.53,1.25),.49)],
-    [((.63,.78,.83),(.94,.75,.70),.65),
+    [((1.92,1.47,1.04),(1.31,.96,.75),.41),
+     ((1.48,1.51,.99),(1.68,1.10,.82),.45),
+     ((1.69,1.18,1.57),(2.01,1.48,1.25),.46)],
+    [((1.93,1.53,.98),(1.28,1.03,.70),.48),
+     ((1.04,1.96,1.08),(1.33,1.20,.76),.45),
+     ((1.48,1.21,1.59),(1.85,1.47,1.29),.48)],
+    [((.65,.78,.81),(.93,.75,.69),.52),
      ((1.20,.55,.61),(.75,.72,.55),.78),
      ((1.37,1.10,.64),(.67,.69,.82),.75)],
-    [((.58,.82,.94),(.88,.73,.74),.60),
+    [((.61,.82,.93),(.86,.73,.73),.51),
      ((1.12,.62,.74),(.81,.74,.69),.68),
      ((1.22,1.04,.56),(.77,.67,.88),.82)],
 ]
@@ -319,6 +330,9 @@ def approach(take,bar,kind,i,finger,s):
         if home:
             return (-18,-26,-21)[row], (1.04,.93,.90,.69)[finger]
         return (-6,-13,-5)[row], (1.04,.69,.54,.43)[finger]
+    if kind=="climb" and bar in (16+home,18+home,20+home):
+        # Turn the nail across the winding, then open the angle on II.
+        return 0, ((.84,.72,.88) if home else (.94,.81,.92))[i//4]
     if kind=="climb" and bar in (25+home,29+home) and i==8:
         return 0,.65
     # A single 140 mm wrist station for the high E and D, with
@@ -455,7 +469,13 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         # Leave the right hand free to get across the strings. Lift
         # the stopping finger in advance of each change of position.
         row = bar-(16+home)
-        crest = (1.10,.96,1.12) if row in (0,2) else (.99,1.13,1.17)
+        if row in (0,2,4):
+            group,stroke=divmod(i,4)
+            effort=CLIMB_TOUCH[take][group][stroke]
+            # The first two answers echo, the third gathers strength.
+            phrase=((1.,.92,.93),(.94,.96,1.02),(.98,.94,1.),(1.,.93,1.03))
+            return effort*phrase[take][row//2], gap*.72 if stroke==3 else gap, 0
+        crest = (.99,1.13,1.17)
         accent = 1.18 if i==8 and row in (9,13) else 1.
         if home and bar in (27,31) and i>=8:
             # Keep F sharp on the third string as the second answers it.

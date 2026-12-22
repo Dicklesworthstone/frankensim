@@ -58,6 +58,14 @@ reach into the next wire 10 ms after the beat, with 45–62 ms for both
 ramps and the hold. These are reconstructed movements. The loaded
 part of each stroke depends on the motion of both finger and wire.
 
+Listen at 23.95 seconds for C sharp, D, C sharp, D. One nail releases
+string II. The left index stays on the second fret as the middle finger
+lands, rolls off and lands again. In the preceding group on string III,
+give the two taps less weight. At the next crossing, bring the D forward.
+In B the same figure lies on wound strings. Turn the nail and carry the
+last tap into the change of position. These are choices of approach and
+finger travel. The pad, string and fret determine the force at each landing.
+
 In bars 17, 19 and 21 of A and 19, 21 and 23 of B, listen for the
 three replies to the climbing slurs. Give each voice its own start,
 reach and release. In the second A at 73.31 seconds, let the thumb
