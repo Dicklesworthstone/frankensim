@@ -646,6 +646,7 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
         patch(between(b,from,.71),.46,.69),patch(from,.47,.73),
         patch(between(from,d,.52),.45,.64),patch(between(from,d,.84),.39,.43),
         patch(d,.28,.06)],side,FAT,18,c);
+      if(pads){finger(pads,pads,c,thumb,0,false,true);return}
       const pulp=(t:number,w:number):Ring=>[
         offset(between(d,e,t),v3,.27*w*r),w*r,.89*w*r];
       s.tube([pulp(.09,.08),pulp(.34,.44),pulp(.66,.61),pulp(.8,.52),
@@ -658,6 +659,57 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
       [pad,r*.69],[offset(pad,c.normal,.003),r*.65],[offset(c.contact,c.normal,-.0002),r*.37],[c.contact,.0001]],
       side,FAT,14,c);
   });
+}
+
+// Show the intrinsic bellies in the spaces between the moving metacarpals.
+// These are anatomical landmarks. Unlike the four coloured paths per
+// digit, they carry no independent force estimate. The thumb's first
+// link in DigitChain is MC1, the other four start at the MCP joints.
+// Attachments after StatPearls NBK536922, NBK546603 and NBK546622.
+function palmStudy(s:Surface,hand:Hand){
+  const {digits,wrist,saddle}=hand;
+  const {across,dorsal,centre}=palm(hand);
+  const thumb=digits[4]!;
+  const base=(i:number)=>offset(between(wrist,centre,.23),across,(i-1.5)*.012);
+  const shaft=(i:number,t:number)=>i<0?between(saddle,thumb.pip,t):
+    between(base(i),digits[i]!.origin,t);
+  const fibres=(a:V,b:V,c:V,side:V,w:number,h:number,color:number)=>{
+    const row=(t:number,r:number,shade:number):Ring=>[
+      between(between(a,b,t),between(b,c,t),t),r*w,r*h,shade];
+    s.tube([row(0,.07,.66),row(.13,.59,.89),row(.32,.93,1),row(.5,1,.96),
+      row(.68,.82,1),row(.81,.54,1.14),row(.94,.20,1.33),row(1,.06,.94)],side,color,14);
+  };
+  for(let i=0;i<4;i++){
+    // Four bipennate dorsal interossei. The two middle insertions
+    // flank the long finger. The outer ones draw index and ring away.
+    const digit=digits[i<2?i:i-1]!,sign=i<2?-1:1;
+    const end=offset(between(digit.origin,digit.pip,.11),across,sign*.0058);
+    const cleft=(t:number,u:number)=>between(shaft(i-1,t),shaft(i,t),u);
+    const width=axis(shaft(i-1,.52),shaft(i,.52));
+    const span=Math.min(i===0?.031:.018,shaft(i-1,.52).distanceTo(shaft(i,.52)));
+    const seam=offset(cleft(.73,.5),dorsal,.002);
+    for(const side of [-1,1]){
+      const start=cleft(.05,.5+side*.41);
+      const mid=offset(cleft(.53,.5+side*.19),dorsal,.001);
+      fibres(start,mid,between(seam,end,.67),width,span*.235,i===0?.007:.0056,
+        side<0?0xa53d33:0xc25843);
+    }
+    const tip=offset(between(digit.origin,digit.pip,.22),across,sign*.0047);
+    s.tube([[offset(cleft(.34,.5),dorsal,.003),.00055],
+      [offset(seam,dorsal,.002),.0017,.00088],[end,.0014,.0008],
+      [offset(tip,dorsal,.002),.00072]],width,0xf0c499,8);
+  }
+  // The thenar and hypothenar eminences follow opposite borders of
+  // the carpal tunnel, leaving the finger flexors visible between them.
+  const heel=(i:number)=>offset(base(i),dorsal,-.010);
+  const thenar=offset(shaft(-1,.5),across,-.007);
+  fibres(heel(0),thenar,shaft(-1,.86),across,.008,.0055,0xb24236);
+  fibres(heel(.5),offset(thenar,dorsal,-.012),between(thumb.pip,thumb.dip,.12),
+    across,.0084,.006,0xcb5845);
+  fibres(heel(3),offset(shaft(3,.42),dorsal,-.009),shaft(3,.86),across,.006,.005,0xbd4938);
+  const pinky=digits[3]!;
+  fibres(heel(3),offset(shaft(3,.62),across,.010),
+    offset(between(pinky.origin,pinky.pip,.11),across,.005),across,.006,.0068,0xa93a30);
 }
 
 // A partial dissection in the actual moving wrist frame. Shapes and
@@ -837,6 +889,19 @@ function clavicles(s:Surface,thorax:Surface,pose:Posture,up:V){
     s.tube([[at(.065,0,0),.005],[at(.115,3,1),.011],[at(.29,13,5),.008],
       [at(.56,8,14),.0065],[at(.8,-7,31),.008],[at(.91,0,40),.011,.008],
       [at(.98,0,43),.005]],up,BONE,18);
+    // Shallow triangular scapular blade behind the ribs. Its spine
+    // widens toward the acromion above the glenoid (NBK538319).
+    const blade=(t:number,f:number,h:number,w:number):Ring=>
+      [at(t,f,h),.001*w,.0034];
+    const edge=axis(at(.47,-81,13),at(.89,-26,0));
+    s.tube([blade(.69,-103,-119,2),blade(.69,-103,-112,9),blade(.69,-98,-89,18),
+      blade(.69,-86,-48,32),blade(.69,-72,-21,43),blade(.68,-64,-4,49),
+      blade(.66,-64,9,42),blade(.58,-81,19,18),blade(.54,-87,26,3)],edge,BONE,22);
+    s.tube([[at(.76,-45,-20),.008],[at(.845,-31,-1),.016,.009],
+      [at(.9,-16,5),.011,.008]],up,BONE,16);
+    s.oval(at(.86,-23,2),at(.926,-12,1),up,.015,.011,CARTILAGE);
+    s.tube([[at(.77,-42,8),.005],[at(.8,-24,24),.0065],
+      [at(.85,-6,23),.006],[at(.87,9,21),.003]],up,BONE,12);
     s.tube([[at(.57,-83,-40),.002],[at(.72,-67,-6),.012,.019],
       [at(.84,-47,27),.009,.018],[at(.94,-20,44),.009,.012],[at(.98,2,43),.007]],
       up,BONE,16);
@@ -985,7 +1050,10 @@ export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothC
         const hinge=studyUp&&upperArm(nacre,hand,hand===posture.left,layer==="tendons");
         anatomyLayer(tissue,hand,layer==="tendons",undefined,studyUp?nacre:undefined,hinge);
       }
-      if(studyUp&&layer!=="skin")armStudy(nacre,hand,layer==="tendons");
+      if(studyUp&&layer!=="skin"){
+        armStudy(nacre,hand,layer==="tendons");
+        if(layer==="tendons")palmStudy(nacre,hand);
+      }
       else sleeve(cloth,hand);
     }
     tissue.finish();nacre.finish();cloth.finish();ribs?.finish();

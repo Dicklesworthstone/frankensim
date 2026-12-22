@@ -7,7 +7,7 @@ import {galleryLight} from "./violinLight";
 import {film} from "./clarinet/toscaOptics";
 import {rose,wavefront} from "./violinRadiation";
 import {liveHand,stance,stoppedPath,violinist,type HandStudy} from "./violinHands";
-import {seatedHands,type Layer} from "./celloHands";
+import {palm,seatedHands,wristFrame,type Layer} from "./celloHands";
 import {handStudies} from "./violinInsets";
 import {playerTorso} from "./anatomy/playerTorso";
 import fingernails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
@@ -517,6 +517,7 @@ async function violin(m:Meta|Setup){
   let dress:ReturnType<typeof seatedHands>|undefined;
   let coat:ReturnType<typeof playerTorso>|undefined;
   const focus=new V();
+  const wristBasis=new T.Matrix4();
   const axisY=new V(0,1,0),direction=new V();
   function seatStrings(pose?:ReturnType<typeof player>){
     strings.forEach((spans,i)=>{
@@ -559,7 +560,20 @@ async function violin(m:Meta|Setup){
     // and the pad contact on the same tangent, including in flight.
     stick.quaternion.setFromUnitVectors(new V(-1,0,0),pose.stick);
     stick.position.copy(pose.frog).addScaledVector(pose.out,-.00048);
-    if(view===8)focus.copy(pose.frog).addScaledVector(pose.out,.037).addScaledVector(pose.stick,.016);
+    if(view===8){
+      // The wrist inset opens here. Keep the fingers on the cane
+      // and the tendons running into the wrist in the same shot.
+      focus.copy(pose.frog).addScaledVector(pose.out,.037).addScaledVector(pose.stick,.016);
+      if(layer!=="skin"){
+        const {back,shaft,width,forward}=wristFrame(pose.right);
+        // Keep the dissection in the forearm frame through a crossing.
+        // Looking straight down the cane hid the wrist behind the MCPs.
+        const front=back.lerp(palm(pose.right).dorsal,.53).addScaledVector(width,.26).normalize();
+        const right=shaft.negate().lerp(forward,.34).projectOnPlane(front).normalize();
+        wristBasis.makeBasis(right,new V().crossVectors(front,right),front).transpose();
+        focus.lerp(pose.right.wrist,.69);
+      }
+    }
     if(view===9)focus.copy(pose.left.digits[1]!.contact).lerp(pose.left.digits[2]!.contact,.5)
       .addScaledVector(pose.up,.019);
     return pose;
@@ -679,7 +693,7 @@ async function violin(m:Meta|Setup){
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,live,release,resolveStrings,strings,study:()=>study,tissue:()=>tissue,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
+  return {group,pose,live,release,resolveStrings,strings,study:()=>study,tissue:()=>tissue,flexure,bridge,contact,markers,focus,wristBasis,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
@@ -734,7 +748,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
   const initialAdapter=requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
-  const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=await violin(meta);scene.add(group);
+  const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,wristBasis,post,bar,radiation,axes,panels,probes}=await violin(meta);scene.add(group);
   const insets=handStudies(canvas,scene,group,strings);
   // Neither hand camera nor the anatomical view sees the hall. Don't
   // paint its large floor and wall textures until they enter the shot.
@@ -910,7 +924,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       if(poseWaiting){poseWaiting=false;refresh()}
     }
   }
-  let thumbSide=false,dissection=false;
+  let thumbSide=false,dissection=false,wristStudy=false;
   function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
@@ -979,11 +993,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     }
     if(view===8||view===9){
       group.rotation.z=view===8?3.24:-1.14;
+      if(wristStudy&&!thumbSide)group.quaternion.setFromRotationMatrix(wristBasis);
       controls.target.copy(hand).applyEuler(group.rotation);
-      size=Math.max(view===8?.184:.157,.197/camera.aspect);
+      size=wristStudy?Math.max(.211,.277/camera.aspect):Math.max(view===8?.184:.157,.197/camera.aspect);
       // Look along the cane far enough to see the curl around the stick.
       direction=thumbSide ? (view===8?new V(-.89,.31,-1.02):new V(-.38,.84,-.75))
         : view===8?new V(.77,-.45,.45):new V(-.36,.62,1.12);
+      if(wristStudy&&!thumbSide)direction.set(0,0,1);
     }
     if(focus){
       const scroll=focus==="scroll",side=focus==="side";
@@ -1001,11 +1017,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     // Look under the stick or neck when the player asks for the
     // opposing thumb. Keep a manual orbit through subsequent notes.
     const underside=(view===8||view===9)&&digit===4;
-    if(current!==view||thumbSide!==underside||dissection!==!!study()){
-      thumbSide=underside;dissection=!!study();reset(view);return;
+    const wrist=view===8&&tissue()!=="skin";
+    if(current!==view||thumbSide!==underside||dissection!==!!study()||wristStudy!==wrist){
+      thumbSide=underside;dissection=!!study();wristStudy=wrist;reset(view);return;
     }
     if(view===8||view===9){
       // Follow without disturbing the chosen orbit or magnification.
+      if(wristStudy&&!thumbSide)group.quaternion.setFromRotationMatrix(wristBasis);
       const centre=hand.clone().applyEuler(group.rotation);
       camera.position.add(centre).sub(controls.target);
       controls.target.copy(centre);
