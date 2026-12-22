@@ -111,6 +111,10 @@ fn attach_model(mut e:Experiment,model:&Model,sources:&[usize])->Result<Experime
 }
 pub(crate) fn prepare(e:Experiment,frames:usize,scale:f64,receivers:&[Receiver],
     spec:radiation_spec::Spec,gate:&CancelGate)->Result<(Experiment,Prepared),Error> {
+    prepare_cached(e,frames,scale,receivers,spec,None,gate)
+}
+pub(crate) fn prepare_cached(e:Experiment,frames:usize,scale:f64,receivers:&[Receiver],
+    spec:radiation_spec::Spec,dir:Option<&std::path::Path>,gate:&CancelGate)->Result<(Experiment,Prepared),Error> {
     admit_instrument(&e)?;admit_render(&e,frames,scale)?;
     // Feedback must respect the SAME compact-neck chart as one-way observation,
     // including user-selected bands beyond the aperture builder's default band.
@@ -118,7 +122,9 @@ pub(crate) fn prepare(e:Experiment,frames:usize,scale:f64,receivers:&[Receiver],
     let boundary=e.acoustics.as_ref().ok_or("missing feedback boundary")?;
     let sources=boundary.state_modes.clone();
     let reciprocal=e.air.as_ref().is_some_and(|a|a.coupling.neck_count()>0);
-    let (baked,model)=bake_scene_image(boundary,receivers,spec,e.ambient.medium(),gate,true,reciprocal)?;
+    if gate.is_requested() {return Err("radiation preparation cancelled".into());}
+    let (baked,model)=bake_scene(boundary,receivers,spec,e.ambient.medium(),gate,true,reciprocal,
+        radiation_sweep::threads_from_env()?,dir)?;
     if gate.is_requested() {return Err("radiation feedback cancelled before attachment".into());}
     let model=model.ok_or("missing admitted feedback model")?;
     let e=attach_model(e,&model,&sources)?;

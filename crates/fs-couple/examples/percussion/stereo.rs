@@ -17,6 +17,9 @@ mod radiation_sweep;
 #[path = "radiation_spec.rs"]
 pub mod radiation_spec;
 
+#[path = "radiation_cache.rs"]
+pub mod cache;
+
 #[path = "radiation_feedback.rs"]
 pub mod feedback;
 
@@ -139,6 +142,7 @@ struct FrequencySample {
     condition: f64,
     backward_residual: f64,
     flux_defect: f64,
+    cache_row: Vec<u8>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -155,6 +159,13 @@ fn bake_scene_image(boundary:&Boundary,receivers:&[Receiver],spec:radiation_spec
 #[allow(clippy::too_many_arguments)]
 fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:radiation_spec::Spec,
     medium:Medium,gate:&CancelGate,load:bool,reciprocal:bool,threads:usize)->Result<(Vec<Bake>,Option<feedback::Model>),Error> {
+    bake_scene(boundary,receivers,spec,medium,gate,load,reciprocal,threads,None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bake_scene(boundary:&Boundary,receivers:&[Receiver],spec:radiation_spec::Spec,
+    medium:Medium,gate:&CancelGate,load:bool,reciprocal:bool,threads:usize,dir:Option<&std::path::Path>)
+    ->Result<(Vec<Bake>,Option<feedback::Model>),Error> {
     if gate.is_requested() {return Err("radiation preparation cancelled".into());}
     // A vent can require the reciprocal image independently of file selection.
     // Ordinary one-way and loaded sources can now select it as well. Never
@@ -208,6 +219,17 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
     let reciprocal=if reciprocal {Some(reciprocal_geometry(&surface,
         omega[omega.len()-1]/medium.sound_speed,spec,count,omega.len(),gate)?)}else{None};
     let reciprocal_observations=reciprocal.as_ref().map(|source|observations.reciprocal(source,gate)).transpose()?;
+    let width=reciprocal.as_ref().map_or(prepared_panels,|g|g.unknowns());
+    let (cached,mut pending)=match dir {
+        None=>(None,None),
+        Some(dir)=>{
+            let sweep=cache::Sweep::open(dir,&refined,spec,reciprocal.is_some(),formulation,
+                medium,width,omega.len(),gate)?;
+            if sweep.hit {(Some(sweep),None)}else{(None,Some(sweep))}
+        }
+    };
+    let capture=pending.is_some();
+    let mut cache_result=Ok(());
     let mut maximum_backward_residual=0.0_f64;let mut maximum_flux_defect=0.0_f64;
     // Highest frequency stays first and alone. Remaining samples may run in
     // parallel, but their values and diagnostics merge in original serial order.
@@ -216,6 +238,7 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
         let mut sample=FrequencySample {
             values:vec![vec![C64::ZERO;count];receivers.len()],impedance:None,
             ppw:f64::INFINITY,condition:0.0,backward_residual:0.0,flux_defect:0.0,
+            cache_row:Vec::new(),
         };
         let w=omega[index];let k=w/medium.sound_speed;
         let fields=acceleration_fields(&refined.weights,w);
@@ -224,12 +247,15 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
             // A close/directional receiver integrates the full P1/P0 field,
             // shared across all sources. Invalid quadrature refuses cold.
             let observation=reciprocal_observations.as_ref().ok_or("missing reciprocal receiver scene")?.prepare(k,gate)?;
-            let solutions=geometry.solve_batch(k,medium,&field_refs,||gate.is_requested())?;
+            let solutions=if let Some(cache)=&cached {
+                geometry.restore_batch(k,medium,&field_refs,cache.row(index),||gate.is_requested())?
+            }else{geometry.solve_batch(k,medium,&field_refs,||gate.is_requested())?};
             if solutions.len()!=count {return Err("BEM source batch lost a mechanical input".into());}
             for (input,solution) in solutions.iter().enumerate() {
                 sample.ppw=sample.ppw.min(solution.panels_per_wavelength);
                 sample.backward_residual=sample.backward_residual.max(solution.backward_residual);
                 sample.flux_defect=sample.flux_defect.max(solution.flux_balance);
+                if capture {cache::encode(&mut sample.cache_row,solution.backward_residual,solution.coefficients());}
                 for channel in 0..receivers.len() {
                     if gate.is_requested() {return Err("reciprocal observation cancelled".into());}
                     sample.values[channel][input]=observation.response(channel,solution)?;
@@ -245,7 +271,9 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
         let observation=observations.prepare(k,gate)?;
         // Geometry, factorization and all source-mode solves are independent of
         // the observation point. Do not repeat them per microphone.
-        let solutions=if let Some(prepared)=&geometry {
+        let solutions=if let Some(cache)=&cached {
+            fs_bem::helmholtz::restore_radiation_batch(&surface,k,medium,&field_refs,cache.row(index))?
+        }else if let Some(prepared)=&geometry {
             prepared.solve_batch(k,medium,&field_refs)?
         }else{solve_radiation_batch(&surface,k,medium,&field_refs,formulation)?};
         if solutions.len()!=count {return Err("BEM source batch lost a mechanical input".into());}
@@ -259,6 +287,7 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
                     solution.panels_per_wavelength,solution.condition_lower_bound).into());
             }
             sample.ppw=sample.ppw.min(solution.panels_per_wavelength);sample.condition=sample.condition.max(solution.condition_lower_bound);
+            if capture {cache::encode(&mut sample.cache_row,solution.condition_lower_bound,&solution.pressure);}
             for channel in 0..receivers.len() {
                 sample.values[channel][input]=observation.response(channel,solution)?;
             }
@@ -266,6 +295,9 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
         if load {sample.impedance=Some(feedback::project(&surface,&refined.weights,&solutions,w)?);}
         Ok(sample)
     },|index,sample| {
+        if let Some(cache)=&mut pending && cache_result.is_ok() {
+            cache_result=cache.record(index,&sample.cache_row);
+        }
         ppw=ppw.min(sample.ppw);condition=condition.max(sample.condition);
         maximum_backward_residual=maximum_backward_residual.max(sample.backward_residual);
         maximum_flux_defect=maximum_flux_defect.max(sample.flux_defect);
@@ -274,6 +306,7 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
         }
         if let Some(impedance)=sample.impedance {impedances[index]=impedance;}
     })?;
+    cache_result?;
     let fitted=if load {
         if gate.is_requested() {return Err("radiation load fitting cancelled".into());}
         let f=feedback::fit::fit(&omega,&impedances,count)?;
@@ -299,6 +332,7 @@ fn bake_scene_image_with_threads(boundary:&Boundary,receivers:&[Receiver],spec:r
         eprintln!("receiver={:?}; independent causal filters from shared source solves; linear undeformed acoustics, passive_feedback={load}; propagation_delay_s={}, pressure_gain={}",
             receivers[channel],bake.propagation_delay_s,bake.pressure_gain);
     }
+    if let Some(cache)=pending {cache.publish(gate)?;}
     Ok((baked,fitted))
 }
 
@@ -321,10 +355,16 @@ pub(crate) fn render_receivers(experiment:&mut Experiment,frames:usize,full_scal
 
 pub(crate) fn render_receivers_with_spec(experiment:&mut Experiment,frames:usize,full_scale_pa:f64,
     receivers:&[Receiver],spec:radiation_spec::Spec,gate:&CancelGate)->Result<Vec<u8>,Error> {
+    render_cached(experiment,frames,full_scale_pa,receivers,spec,None,gate)
+}
+
+pub(crate) fn render_cached(experiment:&mut Experiment,frames:usize,full_scale_pa:f64,
+    receivers:&[Receiver],spec:radiation_spec::Spec,dir:Option<&std::path::Path>,gate:&CancelGate)->Result<Vec<u8>,Error> {
     admit_render(experiment,frames,full_scale_pa)?;
     spec.admit_necks(experiment)?;
-    let baked=bake_receivers_with_spec(experiment.acoustics.as_ref().unwrap(),receivers,spec,
-        experiment.ambient.medium(),gate)?;
+    if gate.is_requested() {return Err("radiation preparation cancelled".into());}
+    let (baked,_)=bake_scene(experiment.acoustics.as_ref().unwrap(),receivers,spec,
+        experiment.ambient.medium(),gate,false,false,radiation_sweep::threads_from_env()?,dir)?;
     if gate.is_requested() {return Err("radiation preparation cancelled before mechanics".into());}
     render_baked_with_gate(experiment,frames,full_scale_pa,baked.as_slice(),gate)
 }

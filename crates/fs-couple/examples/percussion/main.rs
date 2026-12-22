@@ -593,6 +593,7 @@ fn run_args(raw_args:Vec<String>)->Result<(),Error> {
     let mount_path=mounting::option(&mut raw_args)?;
     let prescribed_vent=acoustics::aperture::option(&mut raw_args)?;
     let radiation_spec=acoustics::stereo::radiation_spec::option(&mut raw_args)?;
+    let radiation_cache=acoustics::stereo::cache::option(&mut raw_args)?;
     let radiation_feedback=acoustics::stereo::feedback::option(&mut raw_args)?;
     let right_microphone=acoustics::stereo::option(&mut raw_args)?;
     let microphone_spec=acoustics::receivers::input::option(&mut raw_args)?;
@@ -650,6 +651,7 @@ fn run_args(raw_args:Vec<String>)->Result<(),Error> {
     if let Some(spec)=&compliant_mute {spec.admit_command(&args[0])?;}
     acoustics::stereo::admit_command(right_microphone,&args[0])?;
     if let Some(spec)=radiation_spec {spec.admit_command(&args[0])?;}
+    acoustics::stereo::cache::admit_command(radiation_cache.as_deref(),&args[0])?;
     cavity::admit_command(distributed_cavity,&args[0])?;
     vented::admit(neck,distributed_cavity,&args[0],prescribed_vent)?;
     cavity::admit_drag_command(cavity_drag,distributed_cavity,&args[0])?;
@@ -710,8 +712,8 @@ fn run_args(raw_args:Vec<String>)->Result<(),Error> {
         },
     };
     let (mut experiment,loaded)=if radiation_feedback {
-        let (e,bake)=acoustics::stereo::feedback::prepare(experiment,usize::try_from(count)?,full_scale_pa,
-            &receivers,radiation_spec.unwrap_or_default(),&CancelGate::new_clock_free())?;
+        let (e,bake)=acoustics::stereo::feedback::prepare_cached(experiment,usize::try_from(count)?,full_scale_pa,
+            &receivers,radiation_spec.unwrap_or_default(),radiation_cache.as_deref(),&CancelGate::new_clock_free())?;
         (e,Some(bake))
     }else{(experiment,None)};
     if prepared_nonlinear {
@@ -743,8 +745,8 @@ fn run_args(raw_args:Vec<String>)->Result<(),Error> {
         // Render and admit the complete candidate before writing a WAV header.
         let wav=match loaded {
             Some(bake)=>bake.render(&mut experiment,usize::try_from(count)?,full_scale_pa,&CancelGate::new_clock_free())?,
-            None=>acoustics::stereo::render_receivers_with_spec(&mut experiment,usize::try_from(count)?,
-                full_scale_pa,&receivers,radiation_spec.unwrap_or_default(),&CancelGate::new_clock_free())?,
+            None=>acoustics::stereo::render_cached(&mut experiment,usize::try_from(count)?,
+                full_scale_pa,&receivers,radiation_spec.unwrap_or_default(),radiation_cache.as_deref(),&CancelGate::new_clock_free())?,
         };
         out.write_all(&wav)?;out.flush()?;
         wav_receipt(&args[0],count,radiation_spec.unwrap_or_default().band_hz,experiment.structural_mode_count);

@@ -208,6 +208,17 @@ fn g4_refused_preparation_and_batches_do_not_poison_retry_or_publish_partial_sou
     assert!(geometry.solve_batch(0.5,medium(),&[&v,&invalid],||false).is_err());
     assert!(geometry.solve_batch(1.1,medium(),&[&v],||false).is_err());
     assert!(matches!(geometry.solve_batch(0.5,medium(),&[&v],||true),Err(HelmholtzError::Cancelled)));
+    let row = (first[0].backward_residual, first[0].coefficients().to_vec());
+    let restore = |row| geometry.restore_batch(0.5, medium(), &[&v], vec![row], || false);
+    assert!(restore((1e-8, row.1.clone())).is_err());
+    assert!(restore((row.0, first[0].pressure.clone())).is_err());
+    let mut invalid = row.clone();
+    invalid.1[0] = C64::new(f64::INFINITY, 0.0);
+    assert!(restore(invalid).is_err());
+    let restored = restore(row).unwrap();
+    assert_eq!(restored[0].pressure, first[0].pressure);
+    assert_eq!(restored[0].surface_power, first[0].surface_power);
+    assert_eq!(restored[0].outgoing_power_w.to_bits(), first[0].outgoing_power_w.to_bits());
     let retry=geometry.solve_batch(0.5,medium(),&[&v],||false).unwrap();
     assert_eq!(first[0].pressure,retry[0].pressure);
     let zero=vec![C64::ZERO;surface.areas().len()];let rest=geometry.solve_batch(0.5,medium(),&[&zero],||false).unwrap();

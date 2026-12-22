@@ -28,6 +28,8 @@ pub struct Solution<'p,'s> {
     pub panels_per_wavelength:f64,
 }
 impl Solution<'_, '_> {
+    /// Solved P1 vertex pressures followed by P0 auxiliary densities.
+    pub fn coefficients(&self)->&[C64] {&self.coefficients}
     /// Angular amplitude F with p ~ F exp(ikr)/r. Direction is normalized here.
     /// # Errors
     /// Nonfinite/zero direction or unrepresentable field arithmetic.

@@ -1110,6 +1110,44 @@ pub fn solve_radiation_batch(
     Ok(operator.solve_all(velocity_fields))
 }
 
+/// Rebuild a dense radiation batch from an integrity-checked local cache.
+/// The caller must bind the stored pressures and condition estimates to the
+/// exact geometry, sources, formulation and solver. The original factorization
+/// is not repeated. Resolution, surface power and its enclosure are recomputed.
+///
+/// # Errors
+/// Refuses an inadmissible batch, invalid dimensions or non-finite fields.
+pub fn restore_radiation_batch(
+    surface: &SpherePanels,
+    k: f64,
+    medium: Medium,
+    velocity_fields: &[&[C64]],
+    cached: Vec<(f64, Vec<C64>)>,
+) -> Result<Vec<RadiationSolution>, HelmholtzError> {
+    let ppw = admit_operator(surface, k, medium, velocity_fields)?;
+    if cached.len() != velocity_fields.len() {
+        return Err(HelmholtzError::ShapeMismatch {
+            what: "one cached pressure field is required per source",
+        });
+    }
+    cached
+        .into_iter()
+        .zip(velocity_fields)
+        .map(|((condition, pressure), &velocity)| {
+            if pressure.len() != velocity.len()
+                || !condition.is_finite()
+                || condition < 0.0
+                || pressure.iter().chain(velocity).any(|p| !p.re.is_finite() || !p.im.is_finite())
+            {
+                return Err(HelmholtzError::BadParameter {
+                    what: "invalid cached pressure, velocity or condition estimate",
+                });
+            }
+            Ok(radiation_solution(surface, k, medium, ppw, condition, velocity, pressure))
+        })
+        .collect()
+}
+
 /// Burton–Miller radiation on a surface invariant under two coordinate
 /// reflections. The normal velocity can be arbitrary, including complex.
 ///
@@ -4377,9 +4415,18 @@ mod tests {
             let expected =
                 solve_radiation_batch(&surface, k, medium, &fields, Formulation::PlainCbie)
                     .unwrap();
-            for (actual, expected) in actual.iter().zip(&expected) {
+            let mut rows: Vec<_> = actual
+                .iter()
+                .map(|s| (s.condition_lower_bound, s.pressure.clone()))
+                .collect();
+            let restored = restore_radiation_batch(&surface, k, medium, &fields, rows.clone()).unwrap();
+            assert_eq!(restored.len(), expected.len());
+            for ((actual, expected), restored) in actual.iter().zip(&expected).zip(&restored) {
                 assert_solution_bitwise_equal(actual, expected);
+                assert_solution_bitwise_equal(restored, expected);
             }
+            rows[2].1[0] = C64::new(0.0, f64::NAN);
+            assert!(restore_radiation_batch(&surface, k, medium, &fields, rows).is_err());
         }
         assert!(matches!(
             prepared.solve_batch(1.0, Medium::air(), &[&uniform[..n - 1]]),

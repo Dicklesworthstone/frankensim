@@ -126,6 +126,26 @@ geometry, radiation convergence and measured validation must also be checked.
 The estimated 6 kHz request demonstrates syntax and explicit work limits; no
 successful complete render, listening result or calibrated specimen is claimed.
 
+## Reusing a source solve
+
+Add `--radiation-cache DIR` to a percussion pressure-audio command to reuse
+the boundary solution across one-shots. A change of strike speed, strike
+position or microphone placement can reuse the same solution. Both the
+collocation and reciprocal paths support this, including feedback.
+
+Use a trusted local directory. The file name is the BLAKE3 digest of the
+refined triangles and source rows, executable, sample rate, acoustic medium,
+requested and effective image, formulation, frequency grid and work limits.
+A changed key starts a new solve. A bad length, key or digest stops the run
+before playback. A digest detects corruption but cannot authenticate a writer.
+The maximum entry size is 512 MiB.
+
+The load path still prepares the geometry and recomputes surface power,
+reciprocal outgoing flux, receiver quadrature, feedback projection and
+held-out fit checks. It reuses the original LU residual or condition estimate.
+Only a successful preparation publishes the entry. The small two-mode test
+compares cold and warm WAV bytes from the same binary for both methods.
+
 Focused native tests:
 
 ```sh
@@ -133,4 +153,5 @@ cargo test --release -p fs-couple --example percussion observer_fit -- --test-th
 cargo test --release -p fs-couple --example percussion radiation_spec -- --test-threads=1
 cargo test --release -p fs-couple --example percussion radiation_band -- --test-threads=1
 cargo test --release -p fs-couple --example percussion cold_boundary_refinement -- --test-threads=1
+cargo test -p fs-couple --example percussion cache::tests -- --test-threads=1
 ```

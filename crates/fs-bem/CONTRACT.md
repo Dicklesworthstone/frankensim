@@ -24,6 +24,15 @@ and retains the small-argument derivative series and coincident-node value.
 The quadrature, pair accumulation order, and power and reciprocity checks
 follow the same native operator.
 
+## Restoring a local radiation solve
+
+`helmholtz::restore_radiation_batch` takes panel pressures and condition
+estimates. `reciprocal_radiation::Prepared::restore_batch` takes the complete
+P1/P0 coefficients and backward residuals. The caller must verify the source,
+solver and file integrity before reuse. Both paths recompute surface work.
+The reciprocal path also checks outgoing flux. Neither repeats factorization
+or certifies the saved diagnostics. G4 checks batch refusal and retry.
+
 ## Closed cylinder (`closed_cylinder`)
 
 `panels` constructs an oriented polar triangle mesh for a cylinder in

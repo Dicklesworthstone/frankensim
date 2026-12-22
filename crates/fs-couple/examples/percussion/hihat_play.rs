@@ -13,6 +13,7 @@ pub fn run(mut args:Vec<String>,gas_sources:Option<&ThermochemicalSources<'_>>)-
     let right=acoustics::stereo::option(&mut args)?;
     let microphone_spec=acoustics::receivers::input::option(&mut args)?;
     let radiation=radiation_spec::option(&mut args)?;
+    let cache=acoustics::stereo::cache::option(&mut args)?;
     let feedback=acoustics::stereo::feedback::option(&mut args)?;
     let second=sticks::option(&mut args)?;
     let targets=targets::Selection::options(&mut args,second)?;
@@ -30,6 +31,7 @@ pub fn run(mut args:Vec<String>,gas_sources:Option<&ThermochemicalSources<'_>>)-
     rocking::admit_command(rocking,command.unwrap())?;
     if let Some(spec)=&microphone_spec {spec.admit_command(command.unwrap(),args.len()>4,right.is_some())?;}
     acoustics::stereo::feedback::admit_command(feedback,command.unwrap(),false)?;
+    acoustics::stereo::cache::admit_command(cache.as_deref(),command.unwrap())?;
     let mic=command==Some("hihat-mic");let audio=command!=Some("hihat");
     if (!audio&&args.len()>3)||(audio&&args.len()>4&&!(mic&&args.len()==7))
         ||(!mic&&right.is_some())||(!audio&&radiation.is_some())||(second_force.is_some()||shafts.second.is_some())&&second.is_none() {
@@ -57,8 +59,8 @@ pub fn run(mut args:Vec<String>,gas_sources:Option<&ThermochemicalSources<'_>>)-
         None=>{let mut receivers=vec![receiver];if let Some(p)=right{receivers.push(acoustics::Receiver::FinitePoint(p));}receivers},
     };
     let (mut e,loaded)=if feedback {
-        let (e,bake)=acoustics::stereo::feedback::prepare(pair.experiment,usize::try_from(count)?,scale,
-            &receivers,radiation.unwrap_or_default(),&CancelGate::new_clock_free())?;(e,Some(bake))
+        let (e,bake)=acoustics::stereo::feedback::prepare_cached(pair.experiment,usize::try_from(count)?,scale,
+            &receivers,radiation.unwrap_or_default(),cache.as_deref(),&CancelGate::new_clock_free())?;(e,Some(bake))
     }else{(pair.experiment,None)};
     if prepared {e.system=if analytic{e.system.into_analytic_nonlinear()?}else{e.system.into_prepared_nonlinear()?};}
     if let Some(b)=substeps{e.system=e.system.with_impact_substeps(b)?;}
@@ -94,8 +96,8 @@ pub fn run(mut args:Vec<String>,gas_sources:Option<&ThermochemicalSources<'_>>)-
     if audio {
         let wav=match loaded {
             Some(bake)=>bake.render(&mut e,usize::try_from(count)?,scale,&gate)?,
-            None=>acoustics::stereo::render_receivers_with_spec(&mut e,usize::try_from(count)?,scale,&receivers,
-                radiation.unwrap_or_default(),&gate)?,
+            None=>acoustics::stereo::render_cached(&mut e,usize::try_from(count)?,scale,&receivers,
+                radiation.unwrap_or_default(),cache.as_deref(),&gate)?,
         };
         out.write_all(&wav)?;out.flush()?;
         wav_receipt(&args[0],count,radiation.unwrap_or_default().band_hz,e.structural_mode_count);

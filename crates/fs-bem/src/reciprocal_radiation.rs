@@ -394,11 +394,9 @@ impl<'s> Prepared<'s> {
         frequency.solve_fields(fields, &mut cancelled)
     }
 
-    fn factor_frequency(
+    fn admit_frequency(
         &self, k: f64, medium: Medium, fields: &[&[C64]],
-        mut cancelled: impl FnMut() -> bool,
-    ) -> Result<FactoredFrequency<'_, 's>, HelmholtzError> {
-        poll(&mut cancelled)?;
+    ) -> Result<f64, HelmholtzError> {
         self.admit_work(fields.len())?;
         if !k.is_finite() || k<=0.0 || k>self.highest_k
             || !medium.density.is_finite() || medium.density<=0.0
@@ -408,6 +406,43 @@ impl<'s> Prepared<'s> {
         }
         let w=k*medium.sound_speed;let omega_rho=w*medium.density;
         if !omega_rho.is_finite() || omega_rho<=0.0 {return Err(bad("reciprocal Neumann scaling is unrepresentable"));}
+        Ok(omega_rho)
+    }
+
+    /// Restore a local batch of (backward residual, P1/P0 coefficients).
+    /// The caller verifies the cache integrity and source identity. The saved
+    /// LU residual is range-checked, not recomputed. Surface work and outgoing
+    /// power are evaluated again with the current geometry and source fields.
+    /// # Errors
+    /// Refuses invalid inputs or coefficients, excess work, cancellation, or
+    /// a failed residual or flux check. No partial batch is returned.
+    pub fn restore_batch<'p>(
+        &'p self, k: f64, medium: Medium, fields: &[&[C64]],
+        cached: Vec<(f64, Vec<C64>)>, mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<Solution<'p, 's>>, HelmholtzError> {
+        poll(&mut cancelled)?;
+        self.admit_frequency(k, medium, fields)?;
+        if cached.len() != fields.len() || cached.iter().any(|(residual, x)| {
+            !(0.0..=1e-10).contains(residual) || x.len() != self.unknowns()
+                || x.iter().any(|v| !finite(*v))
+        }) {
+            return Err(bad("invalid cached reciprocal coefficient batch or LU residual"));
+        }
+        let waves = self.waves(k, &mut cancelled)?;
+        let mut output = Vec::with_capacity(fields.len());
+        for ((residual, x), &velocity) in cached.into_iter().zip(fields) {
+            output.push(self.finish_field(k, medium, velocity, x, residual, &waves, &mut cancelled)?);
+        }
+        poll(&mut cancelled)?;
+        Ok(output)
+    }
+
+    fn factor_frequency(
+        &self, k: f64, medium: Medium, fields: &[&[C64]],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<FactoredFrequency<'_, 's>, HelmholtzError> {
+        poll(&mut cancelled)?;
+        let omega_rho=self.admit_frequency(k,medium,fields)?;
         let (mut h,waves)=self.assemble(k,&mut cancelled)?;let n=self.unknowns();let nv=self.vertices;
         // Congruence scaling puts auxiliary and pressure equations in comparable
         // units, without changing source work, the physical neck mass or geometry.
@@ -502,6 +537,17 @@ impl<'p, 's> FactoredFrequency<'p, 's> {
         for value in &mut x[owner.vertices..] {
             *value = value.scale(1.0 / owner.length);
         }
+        owner.finish_field(self.k, medium, velocity, x, backward_residual, &self.waves, cancelled)
+    }
+}
+
+impl<'s> Prepared<'s> {
+    #[allow(clippy::too_many_arguments)]
+    fn finish_field<'p>(
+        &'p self, k: f64, medium: Medium, velocity: &[C64], x: Vec<C64>,
+        backward_residual: f64, waves: &[Wave], mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Solution<'p, 's>, HelmholtzError> {
+        let owner = self;
         let pressure: Vec<_> = owner.facets.iter().map(|f| {
             (x[f.ids[0]] + x[f.ids[1]] + x[f.ids[2]]).scale(1.0 / 3.0)
         }).collect();
@@ -512,7 +558,7 @@ impl<'p, 's> FactoredFrequency<'p, 's> {
             apparent += 0.5 * f.area * p.abs() * v.abs();
         }
         let mut outgoing = 0.0;
-        for wave in &self.waves {
+        for wave in waves {
             poll(&mut cancelled)?;
             let mut forward = C64::ZERO;
             let mut opposite = C64::ZERO;
@@ -530,7 +576,7 @@ impl<'p, 's> FactoredFrequency<'p, 's> {
         }
         Ok(Solution {
             owner,
-            k: self.k,
+            k,
             medium,
             pressure,
             velocity: velocity.to_vec(),
@@ -539,7 +585,7 @@ impl<'p, 's> FactoredFrequency<'p, 's> {
             outgoing_power_w: outgoing,
             flux_balance,
             backward_residual,
-            panels_per_wavelength: owner.ppw_at_highest * owner.highest_k / self.k,
+            panels_per_wavelength: owner.ppw_at_highest * owner.highest_k / k,
         })
     }
 }
