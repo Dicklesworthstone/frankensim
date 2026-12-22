@@ -1,7 +1,7 @@
 import './flute.css';
+import { openPerformance, saveTransfer } from './openPerformance';
 import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
-import { handView, stage } from './fluteStage';
 import { hasHands, handTrace } from './fluteTrace';
 import { travelling, wavePoint, playerRoll, soundField } from './flutePlots';
 const button=(id:string)=>el<HTMLButtonElement>(id);
@@ -17,6 +17,8 @@ const err=(e:unknown)=>{el('scene-error').textContent=String(e);};
 const names=['D♯ trill','D trill','C♯ vent','C','B','B♭','A','G♯','G','F♯','F','E','D♯','D','C♯','C'];
 
 async function start(){
+  await openPerformance('Flute · Allemande',
+    'Follow the jet of air across the lip plate and watch the player shape each phrase of Bach’s solo.', '51');
   const params=new URLSearchParams(location.search);
   const frame=params.has('embed')?window.frameElement as HTMLIFrameElement|null:null;
   function fitFrame(){
@@ -32,10 +34,11 @@ async function start(){
     if(height>0&&frame.style.height!==height+'px')frame.style.height=height+'px';
   }
   const initial=params.has('gold')?'gold':'warm';
-  const audio=listen(initial,0);
-  const scene=performanceFor(initial).then(t=>stage(el('stage'),t.meta,t.frame(1.36)));
+  const graphics=import('./fluteStage');
+  const scene=Promise.all([graphics,performanceFor(initial)]).then(([{stage},t])=>stage(el('stage'),t.meta,t.frame(1.36)));
   scene.catch(err);
-  let {take,sound}=await audio;
+  let {take,sound}=await listen(initial,0);
+  const {handView}=await graphics;
   const warm=take.meta;
   let mic=0;
   const material=button('material'),large=button('strongest');
@@ -50,7 +53,7 @@ async function start(){
     if(view===7)refresh();
     if(preheat)await listen(id,angle);
   }
-  let draw:Awaited<ReturnType<typeof stage>>|undefined,view=0,vent=6,automatic=true;
+  let draw:Awaited<typeof scene>|undefined,view=0,vent=6,automatic=true;
   let station=12;
   let focus=0,airflow=true;
   let posture:Awaited<ReturnType<typeof handTrace>>|undefined;
@@ -790,8 +793,7 @@ async function start(){
   draw=await scene;
   button('concert').disabled=material.disabled=button('compare').disabled=false;
   refresh(true);
-  const connection=(navigator as Navigator & {connection?:{saveData?:boolean}}).connection;
-  if(!connection?.saveData && !matchMedia('(pointer: coarse)').matches)
+  if(!saveTransfer)
     requestAnimationFrame(()=>void companion(true).catch(()=>{}));
 }
 el('about').onclick=()=>document.querySelector('dialog')!.showModal();

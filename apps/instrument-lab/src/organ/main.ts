@@ -5,6 +5,7 @@ import {bankOf,liveFrame,names,pitch,stops,type Lens} from "./study";
 import {waterfall} from "./spectrum";
 import {readings} from "./readings";
 import {phrase} from "./phrase";
+import {openPerformance} from "../openPerformance";
 import {closeStudy,inMotion,lessons,motion,openStudy,paintStrip,reversal,samples,shift,stopMotion} from "./clock";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
@@ -850,6 +851,9 @@ async function startStudio(){
   await rendering;
   if(!node&&lens==="organ"&&!offset)linkedExperiment();
 }
-window.addEventListener("hashchange",linkedExperiment);
-el("retry").onclick=startStudio;
-void startStudio();
+void openPerformance("From the organ loft",
+  "Hear three voices on two manuals and pedals. Follow the wind through the pipes or listen to each part on its own.", "20").then(()=>{
+  window.addEventListener("hashchange",linkedExperiment);
+  el("retry").onclick=startStudio;
+  void startStudio();
+});

@@ -1,4 +1,5 @@
 import './duduk.css'
+import {openPerformance} from './openPerformance'
 import {stage,type Probe} from './dudukStage'
 import {el,get,time,label,rate,panel,overlay,strip,Pages,views,jointsWidth,breathPanel,spectrumView,type Take} from './dudukProbes'
 import {Spectrum,orderAt,timeOffset,windowSize} from './dudukSpectrum'
@@ -165,6 +166,17 @@ async function manifest(id:string){
   }
   return manifests.get(id)!
 }
+function useTake(data:Take){
+  const id=data.instrument
+  pages?.focus(-3)
+  model=id;take=data;pages=new Pages('./'+id+'/',take);waitPage=-1
+  scene?.build(take.geometry,id==='gold',take.grip)
+  nameFingers(take)
+  el('caption').textContent=presets[id]+' · 21 Dec 2026'
+  btn('contact').disabled=btn('before').disabled=!take.contacts.length
+  btn('release').disabled=!take.releases.length
+  changeView(view)
+}
 async function switchTo(resume=false){
   const stamp=++edition,id=material.value,listener=seat.value
   trackRequest?.abort()
@@ -179,16 +191,7 @@ async function switchTo(resume=false){
   const data=await manifest(id)
   if(stamp!==edition)return
   if(data.scoreHash!==low.scoreHash)throw Error('Score differs across instruments')
-  if(!pages||model!==id){
-    pages?.focus(-3)
-    model=id;take=data;pages=new Pages('./'+id+'/',take);waitPage=-1
-    scene?.build(take.geometry,id==='gold',take.grip)
-    nameFingers(take)
-    el('caption').textContent=presets[id]+' · 21 Dec 2026'
-    btn('contact').disabled=btn('before').disabled=!take.contacts.length
-    btn('release').disabled=!take.releases.length
-    changeView(view)
-  }
+  if(!pages||model!==id)useTake(data)
   progress()
   const key=id+'/'+listener
   const file=async()=>{
@@ -456,6 +459,9 @@ async function main(){
   const modal=el<HTMLDialogElement>('method')
   btn('about').onclick=()=>{live?.stop();modal.showModal()}
   btn('close').onclick=()=>modal.close()
+  const keyboard=await openPerformance('Duduk · Only I Will Remain',
+    'Watch the double reed and follow 31 phrases. Choose Play it above to play the instrument without loading the solo.',
+    '31',document.querySelector<HTMLButtonElement>('[data-mode=live]')!)
   for(let i=0;i<10;i++)el('fingers').append(document.createElement('i'))
   ;[scene,low]=await Promise.all([stage(el<HTMLCanvasElement>('space'),el('renderStatus'),chooseDigit),manifest('low')])
   if(!scene){
@@ -466,7 +472,13 @@ async function main(){
     }
   }
   for(const line of low.score)cue.add(new Option(time(line.notes[0]![0])+' · '+line.title))
-  const loading=switchTo()
+  if(keyboard){
+    useTake(low)
+    setLive(true)
+    // A device unable to open the keyboard has not requested the solo.
+    if(!live)return
+  }
+  const loading=keyboard?undefined:switchTo()
   btn('retry').onclick=()=>{waitPage=-1;repaint();void switchTo(!audio.paused)}
   for(const id of ['xray','flow','labels'])input(id).onchange=repaint
   new ResizeObserver(repaint).observe(el('scene'))

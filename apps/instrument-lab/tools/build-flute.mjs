@@ -65,7 +65,7 @@ const {output:files}=await build({
   root,configFile:false,base:'./',publicDir:false,logLevel:'warn',
   define:{__FLUTE__:JSON.stringify(bindings)},
   build:{write:false,outDir,emptyOutDir:false,assetsInlineLimit:200000,
-    rolldownOptions:{input:resolve(root,'flute.html'),output:{codeSplitting:false}}},
+    rolldownOptions:{input:resolve(root,'flute.html'),output:{codeSplitting:web}}},
 });
 if(!files.some(x=>x.type==='chunk'&&Object.keys(x.modules).some(m=>m.endsWith('franken_threed/tools/ingest/three_renderer.mjs'))))
   throw Error('FrankenThreeD sibling required');

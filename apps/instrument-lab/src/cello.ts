@@ -1,6 +1,6 @@
 import "./cello.css";
+import { openPerformance, saveTransfer } from "./openPerformance";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
-import { celloStage } from "./celloStage";
 import { readPlayer, type Gesture } from "./celloPlayer";
 import type { Layer } from "./celloHands";
 import { hairScope } from "./celloHair";
@@ -88,6 +88,8 @@ function clock(seconds:number) {
 }
 
 async function start() {
+  if (music) await openPerformance("Cello · Prelude in E-flat",
+    "Listen to Bach’s Fourth Suite and follow the bow as it crosses from string to string.", "38");
   const sharedAvailable=!!assets[takePath("shared")+"cello-contacts.bin"];
   if(!sharedAvailable && edition==="shared")edition="wood";
   async function load(path: string, signal?:AbortSignal) {
@@ -261,8 +263,9 @@ async function start() {
     el("instrument").focus({preventScroll:true});
   };
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
-  let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
-  const scene = bridgeFor(edition).then(bytes=>celloStage(el("instrument"),take,bytes));
+  const scene = Promise.all([import("./celloStage"),bridgeFor(edition)])
+    .then(([{celloStage},bytes])=>celloStage(el("instrument"),take,bytes));
+  let stage: Awaited<typeof scene> | undefined;
   const digit=el<HTMLSelectElement>("digit");
   el("player-view").hidden=el("anatomy-notes").hidden=!performer;
   el("bow-path").hidden=!!performer;
@@ -454,7 +457,7 @@ async function start() {
     spectrum:"Gold bands show the strongest frequencies. Move the line and choose Solo band to hear a narrow range. The traces stay unfiltered.",
   };
   const network=(navigator as Navigator & {connection?:{saveData?:boolean;effectiveType?:string}}).connection;
-  const preload=pages && !network?.saveData && !network?.effectiveType?.includes("2g");
+  const preload=pages && !saveTransfer && !network?.effectiveType?.includes("2g");
   const sections=new Map<string,{task:Promise<Air>; controller:AbortController}>();
   const airView=()=>lens==="air" || lens==="spectrum";
   const airFrame=()=>Math.min(Math.round(take.count*12000/take.rate)-1,

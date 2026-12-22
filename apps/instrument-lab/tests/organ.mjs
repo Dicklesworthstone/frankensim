@@ -71,7 +71,11 @@ try {
   });
   const at=Date.now();
   const base=url||"http://127.0.0.1:"+server.address().port+"/";
-  await page.goto(base);
+  async function visit(query=""){
+    await page.goto(base+query);
+    if(phone)await page.getByRole("button",{name:/Load performance .* MB/}).click();
+  }
+  await visit();
   await page.waitForFunction(()=>!document.querySelector("#gpu").textContent.startsWith("Starting") ||
     document.querySelector("#status").textContent.includes("Could not"));
   const renderer=await page.innerText("#gpu");
@@ -565,7 +569,7 @@ try {
     await shot("gold-"+lens);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),lens);
   }
-  await page.goto(base+"?gold=1");
+  await visit("?gold=1");
   await shown(gold);
   await page.selectOption("#air","cold");
   await shown(meta("cold"));
@@ -576,7 +580,7 @@ try {
     let release;
     const held=new Promise(resolve=>{release=resolve;});
     await page.route("**/gold/loft.flac",async route=>{await held;await route.continue();});
-    await page.goto(base);
+    await visit();
     await shown(tin);
     const pending=page.waitForRequest("**/gold/loft.flac");
     // Switch before the first resume() promise can settle. Use a real
@@ -608,11 +612,11 @@ try {
     assert.equal(await page.getAttribute('[data-lens="organ"]',"aria-pressed"),"true");
     // A swapped field file must leave playback unavailable.
     await page.route("**/tin/overview.bin",route=>route.fulfill({path:resolve(dir,"gold/overview.bin")}));
-    await page.goto(base);
+    await visit();
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
     assert.ok(await page.isDisabled("#play"));
     await page.route("**/gold/overview.bin",route=>route.fulfill({path:resolve(dir,"tin/overview.bin")}));
-    await page.goto(base+"?gold=1");
+    await visit("?gold=1");
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
     assert.ok(await page.isDisabled("#play"));
     await page.unroute("**/gold/overview.bin");

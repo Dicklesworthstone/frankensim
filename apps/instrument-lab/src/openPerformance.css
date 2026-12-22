@@ -1,0 +1,28 @@
+main.awaiting-performance > :not(header, dialog, .performance-cover),
+main.awaiting-performance > header aside { display: none !important; }
+main.awaiting-performance .performance-cover {
+  display: block;
+  width: min(100%, 550px);
+  margin: clamp(24px, 6svh, 72px) auto;
+  text-align: left;
+}
+.performance-cover img { width: 100%; height: auto; border-radius: 12px; }
+.performance-cover h2 { font-size: clamp(1.4rem, 5vw, 2rem); margin: 20px 0 10px; line-height: 1.18; }
+.performance-cover p { font-size: 1rem; color: inherit; line-height: 1.5; margin: 0 0 22px; }
+main .performance-cover button {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  height: auto;
+  padding: 12px;
+  white-space: normal;
+  font: 600 1rem/1.4 system-ui, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  border: 0;
+  border-radius: 9px;
+  background: #88ead7;
+  color: #0d2326;
+  cursor: pointer;
+}
+.performance-cover button:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }

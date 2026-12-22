@@ -30,7 +30,8 @@
   const initial=new URLSearchParams(location.search).get("gold")==="1"?"gold":"tin";
   const controller=new AbortController(),files=new Map();
   window.organOpening={controller,files};
-  for(const file of ["take.json","overview.bin","loft.flac"]){
+  const defer=matchMedia("(pointer: coarse), (max-width: 680px)").matches || navigator.connection?.saveData;
+  for(const file of defer?[]:["take.json","overview.bin","loft.flac"]){
     const url="./"+initial+"/"+file;
     const request=fetch(url,{signal:controller.signal});
     request.catch(()=>{}); // verified() reports errors after the studio mounts

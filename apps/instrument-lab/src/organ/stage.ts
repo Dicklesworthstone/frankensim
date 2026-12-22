@@ -17,9 +17,6 @@ type Factory = { createWebGPURendererClass(t: typeof import("three/webgpu"),
   opts: Record<string, unknown>): new (p:T.WebGLRendererParameters)=>GPU };
 const [load] = Object.values(import.meta.glob<Factory>("../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-// Fetch the renderer concurrently with the score and listening position.
-const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
-device?.catch(()=>{}); // stage() reports the actual fallback once it has a canvas
 
 // Resolve the multisampled colour at presentation density.
 // MSAA covers silhouettes but a highlight can cross a pipe in less than
@@ -105,6 +102,8 @@ export function soundingRanks(mic:string){
 type Assembly=Instrument & Partial<Pick<Take,"stock"|"events">>;
 export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLElement,
                             onPick:(i:number)=>void,onStop:(i:number)=>void,wake:()=>void) {
+  const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
+  device?.catch(()=>{}); // report the actual fallback once the scene is ready
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
