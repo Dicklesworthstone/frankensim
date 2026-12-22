@@ -1,0 +1,72 @@
+frankensim.matdb-source.v1
+observation	bending	Norway spruce (Picea abies), untreated group A at 22 C, 44% RH, 9.9% equilibrium moisture. Grain along axis 1, radial 2, tangential 3.	Merhar et al. BioResources (2025), 10 bars, 200 x 20 x 20 mm, free flexure in LR and LT. Tabulated means for E_L of 17003 and 17419 MPa averaged here. Density 475 kg/m3, G_LR 760 and G_LT 750 MPa.	Effective elastic constants of a nominal board. Declared sensitivity over 150 to 9000 Hz, from the lower audio band to below the two third flexural modes. Constant storage moduli, no dispersion. Temperature held in the same 280-320 K declaration as the other shell cards. Neither a measured continuum nor a specimen identification.
+observation	across	Across-grain surrogates	E_R, G_RT and radial loss from spruce-norway-viala2020-quarters (Viala et al., 100-5000 Hz). Poisson ratio nu_LR from spruce-sitka-fpl-gtr282 (Sitka).	Frequencies above 5 kHz do not have separate across-grain measurements. Transfer of these components and their constancy are assumptions. The bars do not resolve them.
+observation	modal-loss	Norway spruce, untreated group A, 44% RH. Compare matched conditions without assuming identical specimens.	FITTED to the six flexural losses in spruce-norway-loss-frequency-moisture-merhar2025, Table 2. LR at 2673, 5770, 9041 Hz and LT at 2698, 5793, 9060 Hz. Least squares on 2 zeta versus fractions of bending and shear energy in each free Timoshenko mode, shear factor 5/6. One shared longitudinal and two independent shear loss factors.	eta_L 0.00736456842, eta_LR 0.0174991016, eta_LT 0.0204237699. RMS loss residual 0.00061. eta_RT unknown, use eta_LR. Use eta_R 0.0175 from Viala and geometric mean for the 12 cross term. Viscosity = stiffness times loss factor divided by reference angular frequency. Constant loss in the modal reduction, no validation on an assembled body.
+scalar	density	bending	density	475	kg/m^3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	T	280	320	K
+validity	density	omega	942.477796077	56548.6677646	rad/s
+scalar	young_modulus_1	bending	young_modulus_1	17211000000	Pa	constant
+uncertainty	young_modulus_1	unstated	-	-	-	-
+validity	young_modulus_1	T	280	320	K
+validity	young_modulus_1	omega	942.477796077	56548.6677646	rad/s
+scalar	young_modulus_2	across	young_modulus_2	1200000000	Pa	constant
+uncertainty	young_modulus_2	unstated	-	-	-	-
+validity	young_modulus_2	T	280	320	K
+validity	young_modulus_2	omega	942.477796077	56548.6677646	rad/s
+scalar	shear_modulus_12	bending	shear_modulus_12	760000000	Pa	constant
+uncertainty	shear_modulus_12	unstated	-	-	-	-
+validity	shear_modulus_12	T	280	320	K
+validity	shear_modulus_12	omega	942.477796077	56548.6677646	rad/s
+scalar	shear_modulus_13	bending	shear_modulus_13	750000000	Pa	constant
+uncertainty	shear_modulus_13	unstated	-	-	-	-
+validity	shear_modulus_13	T	280	320	K
+validity	shear_modulus_13	omega	942.477796077	56548.6677646	rad/s
+scalar	shear_modulus_23	across	shear_modulus_23	47000000	Pa	constant
+uncertainty	shear_modulus_23	unstated	-	-	-	-
+validity	shear_modulus_23	T	280	320	K
+validity	shear_modulus_23	omega	942.477796077	56548.6677646	rad/s
+scalar	poisson_ratio_12	across	poisson_ratio_12	0.372	1	constant
+uncertainty	poisson_ratio_12	unstated	-	-	-	-
+validity	poisson_ratio_12	T	280	320	K
+validity	poisson_ratio_12	omega	942.477796077	56548.6677646	rad/s
+scalar	plane_stress_viscosity_11	modal-loss	plane_stress_viscosity_11	101848.395074	Pa*s	constant
+uncertainty	plane_stress_viscosity_11	unstated	-	-	-	-
+validity	plane_stress_viscosity_11	T	280	320	K
+validity	plane_stress_viscosity_11	omega	942.477796077	56548.6677646	rad/s
+scalar	plane_stress_viscosity_22	modal-loss	plane_stress_viscosity_22	16874.0790336	Pa*s	constant
+uncertainty	plane_stress_viscosity_22	unstated	-	-	-	-
+validity	plane_stress_viscosity_22	T	280	320	K
+validity	plane_stress_viscosity_22	omega	942.477796077	56548.6677646	rad/s
+scalar	plane_stress_viscosity_12	modal-loss	plane_stress_viscosity_12	4072.09259606	Pa*s	constant
+uncertainty	plane_stress_viscosity_12	unstated	-	-	-	-
+validity	plane_stress_viscosity_12	T	280	320	K
+validity	plane_stress_viscosity_12	omega	942.477796077	56548.6677646	rad/s
+scalar	plane_stress_viscosity_66	modal-loss	plane_stress_viscosity_66	10583.2603657	Pa*s	constant
+uncertainty	plane_stress_viscosity_66	unstated	-	-	-	-
+validity	plane_stress_viscosity_66	T	280	320	K
+validity	plane_stress_viscosity_66	omega	942.477796077	56548.6677646	rad/s
+scalar	plane_stress_viscosity_16	modal-loss	plane_stress_viscosity_16	0	Pa*s	constant
+uncertainty	plane_stress_viscosity_16	unstated	-	-	-	-
+validity	plane_stress_viscosity_16	T	280	320	K
+validity	plane_stress_viscosity_16	omega	942.477796077	56548.6677646	rad/s
+scalar	plane_stress_viscosity_26	modal-loss	plane_stress_viscosity_26	0	Pa*s	constant
+uncertainty	plane_stress_viscosity_26	unstated	-	-	-	-
+validity	plane_stress_viscosity_26	T	280	320	K
+validity	plane_stress_viscosity_26	omega	942.477796077	56548.6677646	rad/s
+scalar	transverse_shear_viscosity_13	modal-loss	transverse_shear_viscosity_13	12189.5397895	Pa*s	constant
+uncertainty	transverse_shear_viscosity_13	unstated	-	-	-	-
+validity	transverse_shear_viscosity_13	T	280	320	K
+validity	transverse_shear_viscosity_13	omega	942.477796077	56548.6677646	rad/s
+scalar	transverse_shear_viscosity_23	modal-loss	transverse_shear_viscosity_23	654.49110156	Pa*s	constant
+uncertainty	transverse_shear_viscosity_23	unstated	-	-	-	-
+validity	transverse_shear_viscosity_23	T	280	320	K
+validity	transverse_shear_viscosity_23	omega	942.477796077	56548.6677646	rad/s
+scalar	transverse_shear_viscosity_13_23	modal-loss	transverse_shear_viscosity_13_23	0	Pa*s	constant
+uncertainty	transverse_shear_viscosity_13_23	unstated	-	-	-	-
+validity	transverse_shear_viscosity_13_23	T	280	320	K
+validity	transverse_shear_viscosity_13_23	omega	942.477796077	56548.6677646	rad/s
+scalar	constant_loss_reference_omega	modal-loss	constant_loss_reference_omega	1256.63706144	rad/s	constant
+uncertainty	constant_loss_reference_omega	unstated	-	-	-	-
+validity	constant_loss_reference_omega	T	280	320	K
+validity	constant_loss_reference_omega	omega	942.477796077	56548.6677646	rad/s

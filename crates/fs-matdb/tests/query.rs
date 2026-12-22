@@ -583,6 +583,91 @@ fn extrapolation_and_unknown_property_refuse() {
     );
 }
 
+/// One claim published as `name`, valid from 250 K to 400 K.
+fn published(name: &str, dims: Dims, value: f64) -> PropertyClaim {
+    PropertyClaim {
+        key: PropertyKey::new(name, dims),
+        value: PropertyValue::Scalar { value, dims },
+        ..density(value, name, stated())
+    }
+}
+
+#[test]
+fn g0_a_property_answers_under_every_accepted_spelling() {
+    const W_M_K: Dims = Dims([1, 1, -3, -1, 0, 0]);
+    const OHM_M: Dims = Dims([3, 1, -3, 0, -2, 0]);
+    const J_KG: Dims = Dims([2, 0, -2, 0, 0, 0]);
+    for (card, asked, dims) in [
+        ("thermal-conductivity", "thermal_conductivity", W_M_K),
+        ("thermal_conductivity", "thermal-conductivity", W_M_K),
+        ("electrical-resistivity", "electrical_resistivity", OHM_M),
+        ("volume-resistivity", "electrical_resistivity", OHM_M),
+        ("latent-heat-fusion", "latent_heat_of_fusion", J_KG),
+    ] {
+        let mut set = ClaimSet::new();
+        let id = set.insert_claim(published(card, dims, 42.0)).unwrap();
+        let key = PropertyKey::new(asked, dims);
+        let answer = set
+            .query_typed(&key, &room(), SelectionPolicy::SingleClaimOnly)
+            .unwrap_or_else(|error| panic!("{asked} on a card that says {card}: {error}"));
+        assert_eq!(answer.evidence.value.value, 42.0);
+        assert_eq!(answer.receipt.selected, id);
+        set.verify_receipt(&answer.receipt).unwrap();
+        assert_eq!(set.claims_for(asked)[0].1.key.name(), card);
+        // Units still decide: a synonym cannot carry another quantity in.
+        assert!(matches!(
+            set.query_typed(
+                &PropertyKey::new(asked, DENSITY_DIMS),
+                &room(),
+                SelectionPolicy::SingleClaimOnly
+            ),
+            Err(MatDbError::QuantityMismatch { .. })
+        ));
+    }
+}
+
+#[test]
+fn g0_different_quantities_never_answer_for_each_other() {
+    const W_M_K: Dims = Dims([1, 1, -3, -1, 0, 0]);
+    for (card, asked) in [
+        ("apparent-thermal-conductivity", "thermal_conductivity"),
+        ("design-thermal-conductivity", "thermal_conductivity"),
+        ("thermal-conductivity-transverse", "thermal_conductivity"),
+        ("thermal-conductivity-upper-limit", "thermal_conductivity"),
+        ("bulk-density", "density"),
+        // Neither says which quantity it is.
+        ("latent-heat-fusion", "latent-heat"),
+        ("dielectric-loss-tangent", "loss-tangent"),
+        ("intrinsic-coercive-field-strength", "coercivity"),
+    ] {
+        let mut set = ClaimSet::new();
+        set.insert_claim(published(card, W_M_K, 1.0)).unwrap();
+        assert!(set.claims_for(asked).is_empty(), "{asked} found {card}");
+        assert!(set.registered_quantity(asked).is_none());
+    }
+}
+
+#[test]
+fn g0_two_spellings_on_one_card_are_one_property_in_conflict() {
+    const W_M_K: Dims = Dims([1, 1, -3, -1, 0, 0]);
+    let mut set = ClaimSet::new();
+    let first = set
+        .insert_claim(published("thermal-conductivity", W_M_K, 60.0))
+        .unwrap();
+    let second = set
+        .insert_claim(published("thermal_conductivity", W_M_K, 70.0))
+        .unwrap();
+    for asked in ["thermal-conductivity", "thermal_conductivity"] {
+        assert!(matches!(
+            set.query(asked, &room(), SelectionPolicy::SingleClaimOnly),
+            Err(MatDbError::AmbiguousSelection { candidates, .. })
+                if candidates == [first, second]
+        ));
+        let pinned = set.query_pinned(asked, &room(), second).unwrap();
+        assert_eq!(pinned.evidence.value.value, 70.0);
+    }
+}
+
 #[test]
 fn fusion_is_explicit_and_ambiguity_refuses() {
     let mut set = ClaimSet::new();

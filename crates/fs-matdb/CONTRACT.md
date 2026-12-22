@@ -297,7 +297,16 @@ It applies no balance correction, extrapolation, standby or cycling model.
 - `ClaimSet` — the PR-1 append-only container. `register_observation`
   and `insert_claim` are the ONLY mutations; both are fail-closed and
   idempotent by content identity. `claims_for(name)` returns EVERY
-  claim for a name in insertion order — conflicting observations stay
+  claim for a property in insertion order, whichever accepted spelling the
+  caller or the claim uses. `canonical_property_name` decides that: a hyphen
+  equals an underscore, and other synonyms must be listed in
+  `data/matdb/PROPERTY_NAMES.tsv`, only when both names mean one quantity.
+  `apparent-thermal-conductivity`, `bulk-density` and `latent-heat` therefore
+  never answer for `thermal_conductivity`, `density` or `latent-heat-fusion`.
+  Every query uses this lookup, so solvers name a property once. Claims,
+  hashes and receipts keep the published spelling, and dimensions and kinds
+  are still checked. Two spellings on one card are two claims on one property:
+  a single-claim query refuses them as ambiguous. Conflicting observations stay
   separate `PropertyClaim`s, and fusion is an explicit query-time
   policy (PR-4), never a map overwrite that invents a canonical value.
   Selection is either a named `SelectionPolicy` (`query`) or an exact
@@ -1432,7 +1441,8 @@ migration equivalence lives in fs-dcontact's battery.
   and the block's numbers remain pack-admitted data, not a certified
   enclosure.
   `query_joint_typed` distinguishes complete keys: different tensor coefficients
-  or test contexts may share a property name. Repeated complete keys refuse.
+  or test contexts may share a property name. Repeated complete keys refuse, and
+  so do two spellings that select one claim.
   Receipt replay recovers those contexts from selected content-pinned claims;
   swapping same-name coefficients without their receipts/covariance refuses.
   G3 `g3_same_name_tensor_components_retain_joint_covariance_and_replay` checks

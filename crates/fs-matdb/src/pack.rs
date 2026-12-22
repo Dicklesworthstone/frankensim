@@ -2814,6 +2814,12 @@ impl NormalizedPack {
             .iter()
             .map(|answer| answer.receipt.selected)
             .collect();
+        // Two spellings of one property are distinct keys but the same claim.
+        if (1..selected.len()).any(|index| selected[..index].contains(&selected[index])) {
+            return Err(MatDbError::UnsupportedEvaluation {
+                reason: "a joint query's properties must be distinct; two of these name one claim",
+            });
+        }
         let member_receipts: Vec<ContentHash> = members
             .iter()
             .map(|answer| answer.receipt.content_hash())
@@ -2827,7 +2833,10 @@ impl NormalizedPack {
                 2
             },
             pack: self.content_hash(),
-            properties: properties.iter().map(|p| p.name().to_owned()).collect(),
+            properties: members
+                .iter()
+                .map(|answer| answer.receipt.property.clone())
+                .collect(),
             query_point: point
                 .axes()
                 .iter()

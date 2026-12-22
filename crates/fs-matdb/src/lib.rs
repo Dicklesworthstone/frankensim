@@ -38,6 +38,7 @@ mod interface;
 mod interface_pack;
 mod material_pack;
 mod model_pack;
+mod names;
 pub mod nuclear;
 mod pack;
 mod pcb;
@@ -77,6 +78,7 @@ pub use model_pack::{
     MODEL_PACK_SCHEMA_VERSION, MODEL_PACK_TARGET_BASIS, ModelNormalizationReceipt,
     ModelNormalizationTarget, NormalizedModelPack,
 };
+pub use names::canonical_property_name;
 pub use pack::{
     CorrelationUnknownReason, JOINT_USAGE_RECEIPT_IDENTITY_DOMAIN,
     JOINT_USAGE_RECEIPT_SCHEMA_VERSION, JointAnswer, JointCorrelation, JointStatistics,
@@ -1047,6 +1049,14 @@ pub struct PropertyClaim {
 }
 
 impl PropertyClaim {
+    /// Whether the source says anything about condition `axis`: it bounds the
+    /// axis or tabulates its value over it. A query may carry axes a claim never
+    /// mentions; the value is then not shown to hold under that condition.
+    #[must_use]
+    pub fn declares_axis(&self, axis: &str) -> bool {
+        self.validity.bounds().contains_key(axis) || self.value.axes().any(|(name, _)| name == axis)
+    }
+
     /// Canonical content identity over every semantic field.
     #[must_use]
     pub fn content_hash(&self) -> ContentHash {
@@ -1197,8 +1207,10 @@ pub(crate) fn dims_bytes(dims: Dims) -> Vec<u8> {
 pub struct ClaimSet {
     observations: BTreeMap<ObservationId, ObservationDataset>,
     claims: BTreeMap<ClaimId, PropertyClaim>,
+    /// By published spelling.
     key_specs: BTreeMap<String, QuantitySpec>,
-    by_key: BTreeMap<String, Vec<ClaimId>>,
+    /// By [`canonical_property_name`], so no spelling hides a claim.
+    by_property: BTreeMap<String, Vec<ClaimId>>,
 }
 
 impl ClaimSet {
@@ -1249,7 +1261,7 @@ impl ClaimSet {
             bytes +=
                 core::mem::size_of_val(key) + core::mem::size_of_val(quantity) + key.capacity();
         }
-        for (key, claims) in &self.by_key {
+        for (key, claims) in &self.by_property {
             bytes += core::mem::size_of_val(key)
                 + core::mem::size_of_val(claims)
                 + key.capacity()
@@ -1403,10 +1415,10 @@ impl ClaimSet {
         let id = ClaimId(claim.content_hash());
         self.key_specs
             .insert(claim.key.name().to_string(), claim.key.quantity());
-        let name = claim.key.name().to_string();
+        let name = canonical_property_name(claim.key.name()).into_owned();
         if let std::collections::btree_map::Entry::Vacant(slot) = self.claims.entry(id) {
             slot.insert(claim);
-            self.by_key.entry(name).or_default().push(id);
+            self.by_property.entry(name).or_default().push(id);
         }
         Ok(id)
     }
@@ -1423,13 +1435,14 @@ impl ClaimSet {
         self.claims.get(&id)
     }
 
-    /// EVERY claim for a property name, in insertion order. Conflicting
-    /// observations stay separate — this is the anti-laundering surface
-    /// the PR-4 fusion policies will consume.
+    /// EVERY claim for a property, in insertion order, whichever accepted
+    /// spelling `name` or the claim uses ([`canonical_property_name`]).
+    /// Conflicting observations stay separate — this is the anti-laundering
+    /// surface the PR-4 fusion policies will consume.
     #[must_use]
     pub fn claims_for(&self, name: &str) -> Vec<(ClaimId, &PropertyClaim)> {
-        self.by_key
-            .get(name)
+        self.by_property
+            .get(canonical_property_name(name).as_ref())
             .into_iter()
             .flatten()
             .filter_map(|id| self.claims.get(id).map(|claim| (*id, claim)))
@@ -1442,10 +1455,18 @@ impl ClaimSet {
         self.registered_quantity(name).map(QuantitySpec::dims)
     }
 
-    /// Exact schema registered for a property; no kind is inferred from its name.
+    /// Exact schema registered for a property; no kind is inferred from its
+    /// name. The spelling as published wins; otherwise the first claim that
+    /// [`Self::claims_for`] finds states it.
     #[must_use]
     pub fn registered_quantity(&self, name: &str) -> Option<QuantitySpec> {
-        self.key_specs.get(name).copied()
+        self.key_specs.get(name).copied().or_else(|| {
+            let id = self
+                .by_property
+                .get(canonical_property_name(name).as_ref())?
+                .first()?;
+            Some(self.claims.get(id)?.key.quantity())
+        })
     }
 
     /// Number of stored claims.

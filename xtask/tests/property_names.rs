@@ -203,6 +203,59 @@ fn names_list_is_consistent_and_complete() {
     verdict("lint-clean", defects.is_empty(), &format!("{defects:?}"));
 }
 
+/// Solvers ask for a property by the name in this list. No source package may
+/// publish one property under two spellings, or that question has two answers.
+#[test]
+fn every_source_package_publishes_a_property_under_one_name() {
+    let mut clashes = Vec::new();
+    let (mut packages, mut conductors) = (0, 0);
+    for set in std::fs::read_dir(repo().join("data/matdb"))
+        .unwrap()
+        .flatten()
+    {
+        let Ok(sources) = std::fs::read_dir(set.path()) else {
+            continue;
+        };
+        for source in sources.flatten() {
+            let Ok(text) = std::fs::read_to_string(source.path().join("manifest.tsv")) else {
+                continue;
+            };
+            packages += 1;
+            let mut published: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+            for name in text
+                .lines()
+                .filter_map(|line| line.strip_prefix("property\t")?.split('\t').nth(1))
+            {
+                published
+                    .entry(fs_matdb::canonical_property_name(name).into_owned())
+                    .or_default()
+                    .insert(name);
+            }
+            conductors += usize::from(
+                published.contains_key("thermal_conductivity")
+                    && published.contains_key("electrical_resistivity"),
+            );
+            clashes.extend(
+                published
+                    .into_values()
+                    .filter(|names| names.len() > 1)
+                    .map(|names| format!("{}: {names:?}", source.path().display())),
+            );
+        }
+    }
+    verdict(
+        "one-name-per-property",
+        packages > 900 && clashes.is_empty(),
+        &format!("{packages} packages; {clashes:?}"),
+    );
+    // What `frankensim electrothermal` needs from a card.
+    verdict(
+        "electrothermal-materials",
+        conductors >= 38,
+        &format!("{conductors} packages state both conductivity and resistivity"),
+    );
+}
+
 #[test]
 fn header_records_acknowledgement_or_dated_fallback() {
     let text = list_text();

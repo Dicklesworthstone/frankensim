@@ -515,7 +515,8 @@ pub struct PropertySample {
 pub struct PropertyUsageReceipt {
     /// Portable schema: frozen v2 for legacy coordinates, v3 for typed axes.
     pub schema_version: u32,
-    /// The property name queried.
+    /// The property as the selected claim publishes it. The query may have used
+    /// another accepted spelling ([`crate::canonical_property_name`]).
     pub property: String,
     /// The query point (named axes, canonical order).
     pub query_point: Vec<(String, f64)>,
@@ -1908,7 +1909,7 @@ impl ClaimSet {
             } else {
                 3
             },
-            property: property.to_string(),
+            property: claim.key.name().to_owned(),
             query_point: point
                 .axes()
                 .iter()

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	spruce-norway-merhar2025-shell
+redistribution	permitted	Published measurements with attribution and derived coefficients. No figures or article text reproduced. Retain attribution to Merhar and Moutou Pitti (CC BY 4.0) for the damped bending modes, converted here to directional loss factors.
+citation	Merhar M., Đukić I., Kržišnik D., Gornik Bučar D. (2025), BioResources 20(4) 9857-9876, Tables 1-3, doi:10.15376/biores.20.4.9857-9876. Merhar M. and Moutou Pitti R. (2025), The Influence of Thermal Modification, Moisture Content, Frequency, and Vibration Direction Plane on the Damping of Spruce Wood (Picea abies) as Determined by the Wavelet Transform Method, Forests 16, 1055, Tables 1-2, doi:10.3390/f16071055, https://creativecommons.org/licenses/by/4.0/. Viala R., Placet V., Cogan S. (2020), J. Cult. Herit. 42:108-116, doi:10.1016/j.culher.2019.09.004. USDA Forest Products Laboratory (2021), Wood Handbook FPL-GTR-282, Table 5-2.
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1

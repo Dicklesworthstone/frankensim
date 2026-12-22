@@ -608,6 +608,15 @@ fn degenerate_joint_requests_refuse_and_member_refusals_propagate() {
         ),
         Err(MatDbError::UnsupportedEvaluation { .. })
     ));
+    // Nor may two spellings count one claim twice.
+    assert!(matches!(
+        pack.query_joint(
+            &["thermal-conductivity", "thermal_conductivity"],
+            &room(),
+            SelectionPolicy::SingleClaimOnly
+        ),
+        Err(MatDbError::UnsupportedEvaluation { .. })
+    ));
     // A member refusal (unknown property) propagates unchanged.
     assert!(matches!(
         pack.query_joint(
