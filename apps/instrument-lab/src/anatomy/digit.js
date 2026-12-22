@@ -11,6 +11,27 @@ export function spanLimits(d,model,left=false){
   return [hypot(l+m*cos(a)+n*cos(a*(1+q)),m*sin(a)+n*sin(a*(1+q))),l+m+n];
 }
 
+// The first bisections visit the same angles for every link length.
+// Store their exact cosines in tree order, rounding each midpoint as
+// in the live search. Twelve levels cost 96 KiB per flexion ratio.
+const levels=12;
+function cosineTree(d){
+  const [ratio,limit]=flexion(d,true);
+  const tree=new Float64Array(3*(1<<levels));
+  function fill(i,lo,hi){
+    if(i>=1<<levels)return;
+    const a=(lo+hi)/2;
+    tree[3*i]=cos(a);
+    tree[3*i+1]=cos(a*ratio);
+    tree[3*i+2]=cos(a*(1+ratio));
+    fill(2*i,lo,a);
+    fill(2*i+1,a,hi);
+  }
+  fill(1,0,limit);
+  return tree;
+}
+const fingers=cosineTree(1),opposingThumb=cosineTree(0);
+
 // In a flexion plane, the squared distance between the two ends of
 // this chain decreases monotonically over the admitted range.
 export function articulate(base,tip,d,left,model,twist,elastic){
@@ -23,8 +44,17 @@ export function articulate(base,tip,d,left,model,twist,elastic){
   // reaches forward, with most of the bend at its MCP joint. Let the
   // IP joint contribute when reaching back across the palm.
   const ratio=d||left?coupling:.24+.42*Math.min(1,Math.max(0,(.91-reach/open)/.20));
-  let lo=0,hi=limit;
-  for(let i=0;i<24;i++){
+  let lo=0,hi=limit,i=0;
+  if(d||left){
+    const tree=d?fingers:opposingThumb;
+    for(let j=1;i<levels;i++){
+      const a=(lo+hi)/2,k=3*j;
+      const h=l*l+m*m+n*n+2*(l*m*tree[k]+m*n*tree[k+1]+l*n*tree[k+2]);
+      if(h>reach*reach){lo=a;j=2*j+1;}
+      else{hi=a;j=2*j;}
+    }
+  }
+  for(;i<24;i++){
     const a=(lo+hi)/2;
     const h=l*l+m*m+n*n+2*(l*m*cos(a)+m*n*cos(a*ratio)+l*n*cos(a*(1+ratio)));
     if(h>reach*reach)lo=a;
