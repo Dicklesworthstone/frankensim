@@ -365,7 +365,8 @@ const joined=(blocks:Asset[],type:string,header?:Asset,skip=0)=>"./assets/joined
   [...(header?[header.sha+"-0-"+header.size]:[]),
     ...blocks.map((b,i)=>b.sha+"-"+(i?0:skip)+"-"+b.size)].join()+"."+type;
 // Load the recording into the player and return an address to save it from.
-export async function recording(index:number,seat:number,m:Meta,player:HTMLAudioElement,signal:AbortSignal){
+export async function recording(index:number,seat:number,m:Meta,player:HTMLAudioElement,signal:AbortSignal,
+  onSource?:()=>void){
   const blocks=catalog[index]!.blocks[seat]!,{header,skip}=catalog[index]!.seek[seat]!;
   // AVFoundation can report the seek target itself as the new duration
   // in the last bars of a long raw FLAC. Keep one shared copy of the frames.
@@ -386,7 +387,7 @@ export async function recording(index:number,seat:number,m:Meta,player:HTMLAudio
     file=URL.createObjectURL(flac);
   }
   signal.throwIfAborted();
-  player.preload="auto";
+  player.preload=matchMedia("(pointer: coarse)").matches?"metadata":"auto";
   await new Promise<void>((resolve,reject)=>{
     signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
     player.onloadedmetadata=()=>Number.isFinite(player.duration)&&player.duration>0?
@@ -395,6 +396,9 @@ export async function recording(index:number,seat:number,m:Meta,player:HTMLAudio
     const at=player.currentTime;
     player.src=source!;
     if(at)player.currentTime=at;
+    // The source and FLAC clock are verified. A phone in Low Data Mode
+    // can defer even metadata until play() runs inside a tap.
+    onSource?.();
   });
   player.onerror=player.onloadedmetadata=null;
   return file;

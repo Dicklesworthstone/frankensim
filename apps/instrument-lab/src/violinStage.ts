@@ -1,7 +1,7 @@
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
-import {plate, varnish, bowModel, bridgeMap, recitalStage} from "./luthier";
+import {plate, varnishRows, bowModel, bridgeMap, recitalStage} from "./luthier";
 import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
 import {film} from "./clarinet/toscaOptics";
@@ -208,12 +208,25 @@ function batch(group:T.Group,movable:T.Mesh[]=[]){
 }
 
 type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source"|"graduation">&{hand?:HandStudy};
-function violin(m:Meta|Setup){
+async function finishPlate(maple:boolean){
+  const pass=varnishRows(maple);
+  let start=performance.now();
+  for(;;){
+    const next=pass.next();
+    if(next.done)return next.value;
+    if(performance.now()-start>15){
+      await new Promise(resolve=>setTimeout(resolve,0));
+      start=performance.now();
+    }
+  }
+}
+
+async function violin(m:Meta|Setup){
   const group=new T.Group(),front=new T.Group(),back=new T.Group(), fittings=new T.Group();
   const structure=new T.Group();group.add(structure);
   const map=new T.Group(), stick=new T.Group(), wires=new T.Group();
   group.add(front,back,fittings,map,wires,stick);
-  const parts=scan(),spruce=varnish(),maple=varnish(true);
+  const parts=scan(),spruce=await finishPlate(false),maple=await finishPlate(true);
   spruce.color.setHex(0xecdbcb);spruce.clearcoatRoughness=.46;
   // Use the luthier's bevels at violin scale. The input and output
   // midsurface coordinates coincide after this uniform unit conversion.
@@ -678,14 +691,7 @@ type GPU=CanvasRenderer & {init():Promise<void>;renderAsync(s:T.Scene,c:T.Camera
 type RendererAPI={createWebGPURendererClass(t:typeof import("three/webgpu"),opt:object):new(opt:object)=>GPU};
 const [load]=Object.values(import.meta.glob<RendererAPI>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
-export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTMLElement,refresh:()=>void){
-  const interactive=!("vertices" in meta);
-  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
-  const initialAdapter=requestAdapter();
-  const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
-  const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
-  const insets=handStudies(canvas,scene,group,strings);
+function auditorium(meta:Meta|Setup){
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -718,7 +724,21 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   ceiling.position.set(width/2-sx!,height-sz!,length/2-sy!);
   ceiling.rotation.x=Math.PI/2;ceiling.castShadow=false;
   batch(room);
-  scene.add(room);
+  return room;
+}
+
+export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTMLElement,refresh:()=>void){
+  const interactive=!("vertices" in meta);
+  const portable=matchMedia("(pointer: coarse)").matches;
+  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
+  const initialAdapter=requestAdapter();
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
+  const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=await violin(meta);scene.add(group);
+  const insets=handStudies(canvas,scene,group,strings);
+  // Neither hand camera nor the anatomical view sees the hall. Don't
+  // paint its large floor and wall textures until they enter the shot.
+  let room:T.Group|undefined;
   const hud=document.querySelector<HTMLCanvasElement>("#hud")!;
   const miniature=document.querySelector<HTMLCanvasElement>("#miniature")?.getContext("2d");
   const ctx=hud?.getContext("2d");
@@ -729,7 +749,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     if(x<0){
       light.castShadow=true;
       Object.assign(light.shadow.camera,{left:-.43,right:.43,top:.43,bottom:-.43,near:.01,far:2});
-      light.shadow.mapSize.set(2048,2048);light.shadow.bias=-.00008;
+      light.shadow.mapSize.setScalar(portable?1024:2048);light.shadow.bias=-.00008;
       light.shadow.normalBias=.00024;
     }
     scene.add(light);
@@ -739,8 +759,9 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   controls.zoomToCursor=true;
   let renderer:CanvasRenderer, cinematic:GPU|undefined;
   let present:ReturnType<typeof film>|undefined;
-  let busy=false,queued=false,poseWaiting=false,current=0,dead=false,still=0,pending=0,recovering=false;
-  let displayHeight=1,revision=0;
+  let source:HTMLCanvasElement|undefined,webgl:T.WebGLRenderer|undefined;
+  let busy=false,queued=false,poseWaiting=false,current=-1,dead=false,still=0,pending=0,recovering=false;
+  let displayHeight=0,revision=0;
   // The displayed transform and take define the filter history. A seek,
   // camera cut or material change must never inherit the previous image.
   const lastCamera=new T.Matrix4();
@@ -749,7 +770,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line)objects++});
   // Size per-pipeline storage from the entire scene, counting even
   // mutually exclusive objects. Keep room for back faces and passes.
-  const capacity=2**Math.ceil(Math.log2(2*(objects+3))); // three dynamic anatomy surfaces
+  const capacity=2**Math.ceil(Math.log2(2*(objects+9))); // three dynamic anatomy surfaces, six room planes
   canvas.dataset.drawBudget=objects+"/"+capacity;
   async function install(adapter:unknown){
     const [api,web]=await Promise.all([load!(),import("three/webgpu")]);
@@ -759,12 +780,15 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     const Cinema=api.createWebGPURendererClass(web,{visualPreset:"cinematic",visualStaging:"none",
       autoIbl:"studio-softbox",agxLook:"punchy",idleRefine:true,idleMaxSamples:24,maxDraws:capacity,
       firstAdapter:{gpu,adapter}});
-    const source=document.createElement("canvas");
-    const device=new Cinema({canvas:source,alpha:true,antialias:true});
+    const input=document.createElement("canvas");
+    const device=new Cinema({canvas:input,alpha:true,antialias:true});
     device.toneMappingExposure=.90;
-    await device.init();
+    try{await device.init()}catch(e){device.dispose();throw e}
     if(dead){device.dispose();return}
-    present=film(device.backend.device,source,canvas);
+    // Claim the visible canvas only after a successful first frame.
+    // WebKit can offer an adapter that fails at device or pipeline creation.
+    source=input;
+    present=undefined;
     device.shadowMap.enabled=true;
     device.shadowMap.type=T.PCFShadowMap;
     device.onDeviceLost=()=>{
@@ -787,21 +811,23 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     renderer=cinematic=device;
     status.textContent="Preparing WebGPU scene…";
   }
-  const adapter=await initialAdapter;
-  if(adapter&&load){
-    await install(adapter);
-  }else{
+  function fallbackStage(){
     scene.environment=galleryLight();scene.environmentIntensity=.43;
     const fallback=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
     fallback.toneMapping=T.ACESFilmicToneMapping;
     fallback.shadowMap.enabled=true;
     fallback.shadowMap.type=T.PCFShadowMap;
-    fallback.outputColorSpace=T.SRGBColorSpace;fallback.toneMappingExposure=1.15;renderer=fallback;
+    fallback.outputColorSpace=T.SRGBColorSpace;fallback.toneMappingExposure=1.15;renderer=webgl=fallback;
     status.textContent="WebGL fallback · WebGPU unavailable";
   }
+  const adapter=await initialAdapter;
+  if(adapter&&load){
+    try{await install(adapter)}
+    catch(e){console.warn("WebGPU startup failed",e);fallbackStage()}
+  }else fallbackStage();
   let drawOverlay=()=>{};
   async function draw(refine=false){
-    if(dead||recovering)return;
+    if(dead||recovering||!displayHeight||current<0)return;
     if(!refine){
       revision++;
       still=0;cancelAnimationFrame(pending);
@@ -812,13 +838,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // Fit the shadow cascades to the specimen in the analytical views.
       // Otherwise the smallest cascade covers metres of empty auditorium.
       const distance=camera.position.length();
-      const far=room.visible?28:distance+.9;
+      const far=room?.visible?28:distance+.9;
       const near=Math.max(.004,distance-.9);
       if(camera.near!==near||camera.far!==far){
         camera.near=near;camera.far=far;camera.updateProjectionMatrix();
       }
       if(study())resolveStrings(0);
-      insets.draw(study(),tissue());
+      insets.draw(study(),tissue(),webgl);
       resolveStrings(2*controls.getDistance()/(camera.projectionMatrix.elements[5]*displayHeight));
       drawOverlay();
     }
@@ -827,8 +853,18 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     try{
       if(cinematic){
         const device=cinematic,frame=revision;
-        await device.renderAsync(scene,camera);
+        try{await device.renderAsync(scene,camera)}
+        catch(e){
+          if(present||recovering||dead||device!==cinematic)throw e;
+          console.warn("WebGPU first frame failed",e);
+          cinematic=source=undefined;
+          device.dispose();
+          fallbackStage();
+          resize();
+          return;
+        }
         if(device!==cinematic||recovering||dead)return;
+        present??=film(device.backend.device,source!,canvas);
         const {idle,visualPreset,sessionDiagnostics}=device.info.f3d;
         if(frame!==revision)return;
         // Average the jittered exposures of a still. During normal playback
@@ -874,7 +910,9 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
-    room.visible=portrait||view===5;
+    const hall=portrait||view===5;
+    if(hall&&!room){room=auditorium(meta);scene.add(room)}
+    if(room)room.visible=hall;
     group.rotation.set(0,0,portrait?(narrow?-.66:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49);
     controls.target.set(0,portrait?-.021:close?-.08:-.09,close?.046:.013).applyEuler(group.rotation);
     let size=portrait?(narrow?Math.max(.64,.54/camera.aspect):Math.max(.43,.729/camera.aspect)):close?.112:.464;
@@ -923,12 +961,14 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         // Keep one consistent sweep through the phrase. Wide stages
         // put the close views beside it, tall ones under the scroll.
         size=side?Math.max(.951,1.84/camera.aspect):Math.max(1.49,1.22/camera.aspect);
+        const phone=!side&&canvas.clientWidth<600;
+        if(phone)size=Math.max(1.24,1.13/camera.aspect);
         if(side){
           controls.target.x+=size*camera.aspect*.12;
           controls.target.y-=.031;
         }else{
           controls.target.x-=.052;
-          controls.target.y-=size*(interactive?.183:.202);
+          controls.target.y-=size*(phone?.174:interactive?.183:.202);
         }
       }
       direction=new V(0,0,1);
@@ -973,11 +1013,14 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w || !h)return;
     const dpr=Math.max(1,window.devicePixelRatio);
-    const density=Math.min(present?Math.max(3,2*dpr):Math.max(2,dpr),
-      Math.sqrt((w<600?3100000:5100000)/(w*h)),4096/Math.max(w,h));
+    // A 3x phone otherwise asks for 6x shading on every HDR, depth and
+    // history target. Bound the total through rotation and fullscreen.
+    const budget=portable?900000:w<600?3100000:5100000;
+    const density=Math.min(portable?2.5:cinematic?Math.max(3,2*dpr):Math.max(2,dpr),
+      Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
     lastMs=-1;
     displayHeight=Math.round(h*Math.min(dpr,density));
-    if(present){
+    if(cinematic){
       canvas.width=Math.round(w*Math.min(dpr,density));
       canvas.height=displayHeight;
     }
@@ -991,7 +1034,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       ctx.setTransform(hud.width/w,0,0,hud.height/h,0,0);
       ctx.lineJoin=ctx.lineCap="round";
     }
-    camera.aspect=w/h;camera.updateProjectionMatrix();reset();
+    camera.aspect=w/h;camera.updateProjectionMatrix();
+    if(current>=0)reset();
   }
   controls.addEventListener("change",()=>void draw());
   // ResizeObserver sends an initial size. A second synchronous resize

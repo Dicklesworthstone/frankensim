@@ -319,12 +319,13 @@ main:has(#expand[aria-pressed=true]) #lab{grid-column:2;grid-row:1/5}
   #waterfall{inset:8% 2%}
   nav button{padding:0;font-size:clamp(10px,2.85vw,12px);min-height:39px}
   .stage{height:clamp(300px,calc(.42 * var(--screen)),490px)}
+  #scene:has(#views button:nth-child(9)[aria-pressed=true]) .stage{height:clamp(342px,90vw,450px)}
   .lens{top:6px;right:6px}.lens button{min-height:39px;width:39px}
   #inset{left:6px;top:60px;width:78px;font-size:10px;padding:3px}
   #strain{font-size:9px}
   #angle{right:6px;bottom:6px}#angle button{padding:0 8px}
   #anatomy{right:6px;bottom:6px}#anatomy button{padding:0 6px;font-size:11px}
-  #stagePlay{top:7px;left:7px;padding:0 11px;min-height:37px;font-size:12px}
+  #stagePlay{top:7px;left:7px;padding:0 11px;min-height:42px;font-size:12px;font-variant-emoji:text}
   nav:has(button:nth-child(9):not([hidden])){grid-template-columns:repeat(12,minmax(0,1fr))}
   #views:has(button:nth-child(9):not([hidden])) button{grid-column:span 3}
   #views:has(button:nth-child(9):not([hidden])) button:nth-child(n+9){grid-column:span 4}

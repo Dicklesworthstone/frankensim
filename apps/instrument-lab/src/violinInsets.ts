@@ -39,7 +39,7 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
   let layer:Layer="tendons";
   let failed=false;
 
-  function draw(body:Posture|undefined,tissue:Layer=layer){
+  function draw(body:Posture|undefined,tissue:Layer=layer,stage?:T.WebGLRenderer){
     if(tissue!==layer){layer=tissue;last=undefined}
     current=body;
     if(!body||failed){
@@ -47,7 +47,7 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
       last=undefined;
       return;
     }
-    if(!render){
+    if(!render&&!stage){
       const buffer=document.createElement("canvas");
       const context=buffer.getContext("webgl2",{alpha:true,antialias:true});
       if(!context){failed=true;return}
@@ -59,10 +59,11 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
     if(strip.hidden)strip.hidden=false;
     const w=bow.image.clientWidth,h=bow.image.clientHeight;
     if(!w||!h)return;
-    const density=Math.min(Math.max(1.6,devicePixelRatio),2.5,920/w);
+    const density=Math.min(Math.max(1.6,devicePixelRatio),2.5,920/w,
+      stage?canvas.width/w:Infinity,stage?canvas.height/h:Infinity);
     const cols=Math.round(w*density),rows=Math.round(h*density);
     if(cols!==bow.image.width||rows!==bow.image.height){
-      render.setSize(cols,rows,false);
+      if(!stage)render!.setSize(cols,rows,false);
       for(const p of [bow,left]){p.image.width=cols;p.image.height=rows}
       lens.aspect=cols/rows;lens.updateProjectionMatrix();
     }else if(body===last)return;
@@ -76,9 +77,27 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
       lens.up.crossVectors(normal,east.transformDirection(group.matrixWorld)).normalize();
       lens.position.copy(target).addScaledVector(normal,distance);
       lens.lookAt(target);
-      render!.render(scene,lens);
       p.ctx.clearRect(0,0,cols,rows);
-      p.ctx.drawImage(render!.domElement,0,0);
+      if(stage){
+        // Draw into the lower left before the main pass. On a WebGL phone
+        // this shares all the original vertex buffers, textures and shaders.
+        const viewport=stage.getViewport(new T.Vector4()),ratio=stage.getPixelRatio();
+        const exposure=stage.toneMappingExposure,shadows=stage.shadowMap.enabled;
+        try{
+          stage.setViewport(0,0,cols/ratio,rows/ratio);
+          stage.toneMappingExposure=.61;
+          stage.shadowMap.enabled=false;
+          stage.render(scene,lens);
+          p.ctx.drawImage(canvas,0,canvas.height-rows,cols,rows,0,0,cols,rows);
+        }finally{
+          stage.setViewport(viewport);
+          stage.toneMappingExposure=exposure;
+          stage.shadowMap.enabled=shadows;
+        }
+      }else{
+        render!.render(scene,lens);
+        p.ctx.drawImage(render!.domElement,0,0);
+      }
     };
     const {dorsal,across,forward}=palm(right);
     const frame=wristFrame(right);

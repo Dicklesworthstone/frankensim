@@ -201,13 +201,22 @@ const time=(t:number)=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,
 // The same audio element holds the requested offset until metadata lands.
 // Never let a stale download set the active seat, clock or download link.
 const prepared=new WeakMap<HTMLAudioElement,string>();
+const sourced=new WeakSet<HTMLAudioElement>();
 const reading=new WeakMap<HTMLAudioElement,{stop:AbortController;done:Promise<void>}>();
 function prepare({variant,mic,meta,player}:Take){
   if(prepared.has(player))return Promise.resolve();
   const pending=reading.get(player);
   if(pending)return pending.done;
   const stop=new AbortController();
-  const done=recording(variant,mic,meta,player,stop.signal).then(file=>{
+  const done=recording(variant,mic,meta,player,stop.signal,()=>{
+    if(stop.signal.aborted||closed)return;
+    sourced.add(player);
+    if(player===take.player){
+      symbol();
+      play.disabled=stagePlay.disabled=false;
+      play.setAttribute("aria-busy","false");
+    }
+  }).then(file=>{
     stop.signal.throwIfAborted();
     prepared.set(player,file);
     // A streamed recording can lose its connection long after it started.
@@ -221,15 +230,16 @@ function prepare({variant,mic,meta,player}:Take){
       if(at)player.currentTime=at;
     }
     throw e;
-  }).finally(()=>reading.delete(player));
+  }).finally(()=>{reading.delete(player);sourced.delete(player)});
   reading.set(player,{stop,done});
   return done;
 }
 function arm(){
   const {player,variant,mic}=take,ready=prepared.has(player);
   play.disabled=stagePlay.disabled=!ready;
-  if(!ready)stagePlay.textContent="Loading audio…";
-  play.setAttribute("aria-busy",String(!ready));
+  if(!ready&&sourced.has(player))play.disabled=stagePlay.disabled=false;
+  if(play.disabled)stagePlay.textContent="Loading audio…";
+  play.setAttribute("aria-busy",String(play.disabled));
   el<HTMLButtonElement>("hear").disabled=woodLoop.disabled=goldLoop.disabled=!ready||swapping;
   save.hidden=!ready;
   if(ready){
@@ -896,7 +906,7 @@ async function main(){
     };
   }
   stagePlay.onclick=play.onclick=()=>{
-    if(!prepared.has(take.player)){arm();return}
+    if(!prepared.has(take.player)&&!sourced.has(take.player)){arm();return}
     audition=undefined;take.player.paused?playTake():take.player.pause();
   };
   const pause=()=>{audition=undefined;stopSlow();take.player.pause()};

@@ -93,6 +93,15 @@ export function recitalStage(room:{size:[number,number,number];source:[number,nu
 // Optical finish only. The growth rings and the split maple figure share
 // book-matched coordinates across both halves, including on the recurve.
 export function varnish(maple=false) {
+  const pass=varnishRows(maple);
+  let next=pass.next();
+  while(!next.done)next=pass.next();
+  return next.value;
+}
+
+// Let a touch instrument service the transport between batches. Splitting
+// rows preserves the grain, pore sequence and the six full-size maps.
+export function* varnishRows(maple=false) {
   const w=1536, h=1024;
   const dye=new Uint8Array(w*h*4), grain=new Uint8Array(dye.length), relief=new Uint8Array(dye.length);
   let state=9217;
@@ -108,6 +117,7 @@ export function varnish(maple=false) {
   }
   const pores=rings.map(()=>random());
   for(let j=0;j<h;j++){
+    if(j&&j%32===0)yield;
     const drift=.82*sin(j*.013)+.27*cos(j*.049), ripple=sin(j*.021);
     const fold=j*.32+.93*sin(j*.107)+1.5*sin(j*.043);
     for(let i=0;i<w;i++){

@@ -19,7 +19,7 @@
 }
 @media(max-width:700px){
   .handStudies{bottom:48px;height:32%}
-  #picture:has(#instrument:not([hidden])):has(.handStudies:not([hidden])){min-height:310px}
+  #stageLeft:has([data-view="7"][aria-pressed=true]) #picture{min-height:clamp(310px,86vw,412px)}
 }
 .handStudies.side,#picture .handStudies.side{inset:3% 1.5% 3% auto;width:31%;height:auto;flex-direction:column}
 .stage .handStudies.side{bottom:60px}
