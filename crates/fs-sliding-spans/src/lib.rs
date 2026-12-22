@@ -16,6 +16,7 @@ pub mod moving_span;
 mod player;
 #[path = "../../fs-vfit/src/quadratic_loss.rs"]
 pub mod quadratic_loss;
+pub mod rebound;
 #[path = "../../fs-tribo/src/rosin_thermal/finite_memory.rs"]
 pub mod rosin;
 #[path = "../../fs-vfit/src/waveguide/section.rs"]
@@ -48,6 +49,7 @@ pub struct SpanNetwork {
     shell: ModalJunction<8>,
     pivot: PivotBar,
     ribbon: [moving_span::MovingSpan; 2],
+    rocking: Option<usize>,
     strings: Vec<StringState>,
     law: Law,
     step: usize,
@@ -164,6 +166,7 @@ impl SpanNetwork {
                 strip.press_contacts([OPEN; 4]);
                 strip
             }),
+            rocking: None,
             assembly,
             law: Law::prepare(RATE, coating).ok_or(Invalid::Singular)?,
             step: 0,
@@ -201,7 +204,9 @@ impl SpanNetwork {
             s.drive(position_m, speed_m_s, load).ok_or(Invalid::Drive)?;
             s.reactions = [0.; 2];
         }
-        let (force_n, velocity_m_s) = self.solve(Some([1.; 4]), false).ok_or(Invalid::Singular)?;
+        let (force_n, velocity_m_s) = self
+            .solve(Some([1.; 4]), false, None)
+            .ok_or(Invalid::Singular)?;
         let mut result = Response {
             force_n,
             velocity_m_s,
@@ -221,6 +226,7 @@ impl SpanNetwork {
     /// Clear mechanical and thermal storage without rebuilding the modal basis.
     pub fn reset(&mut self) -> Result<(), Invalid> {
         self.step = 0;
+        self.rocking = None;
         self.shell.clear();
         for strip in &mut self.ribbon {
             strip.clear();
@@ -291,7 +297,16 @@ impl LiveControl {
                 crossing = hand.crossing_rate(position);
             }
             let draw = stroke / (count.max(1) as f64).sqrt();
-            if self.player.enabled && self.player.step(stroke, self.pressure, crossing).is_none() {
+            let descending = self
+                .grip
+                .as_ref()
+                .is_some_and(|h| h.launch || h.flight.as_ref().is_some_and(|f| !f.touched));
+            if self.player.enabled
+                && self
+                    .player
+                    .step(stroke, self.pressure, crossing, descending)
+                    .is_none()
+            {
                 return false;
             }
             // Independent draws can give the top voice more speed.
@@ -326,8 +341,8 @@ impl LiveControl {
             let requested = grips.iter().sum::<f64>();
             let effort = (requested / self.system.assembly.supports.load).max(1.);
             if let Some(hand) = self.grip.as_mut().filter(|_| self.player.enabled) {
+                let (position, roll, opposite) = self.player.contact();
                 if step.is_multiple_of(96) {
-                    let (position, roll, opposite) = self.player.contact();
                     let preparation = self.player.prepare_grip();
                     if hand
                         .advance(
@@ -341,12 +356,24 @@ impl LiveControl {
                     {
                         return false;
                     }
+                } else {
+                    hand.track(position[0]);
                 }
                 // Retain the player's roll as contacts come and go within
                 // a motor frame. A lifted handle never loads a free span.
-                for (s, grip) in self.system.strings.iter_mut().zip(grips) {
+                for (i, (s, grip)) in self.system.strings.iter_mut().zip(grips).enumerate() {
                     let share = if requested > 0. { grip / requested } else { 0. };
-                    s.load(hand.load() * share, dt);
+                    if let Some(f) = &hand.flight {
+                        // Already averaged over a muscle interval. A
+                        // second follower here would smear the lift.
+                        s.pressure = if i == f.station && f.touched {
+                            hand.load()
+                        } else {
+                            0.
+                        };
+                    } else {
+                        s.load(hand.load() * share, dt);
+                    }
                 }
             } else {
                 for (s, grip) in self.system.strings.iter_mut().zip(grips) {
@@ -356,9 +383,17 @@ impl LiveControl {
         }
         let engagement = self.player.enabled.then(|| self.player.contact_weights());
         let free = self.pending == 0 && self.ring_frames.is_some();
-        let Some((loads, _)) = self.system.solve(engagement, free) else {
+        let mut flight = self.grip.as_mut().and_then(|hand| hand.flight.as_mut());
+        let catch = flight.as_ref().is_some_and(|f| !f.returned);
+        let Some((loads, _)) = self.system.solve(engagement, free, flight.as_deref_mut()) else {
             return false;
         };
+        if catch
+            && flight.is_some_and(|f| f.returned)
+            && self.grip.as_ref().is_some_and(|h| !h.launch)
+        {
+            self.player.catch();
+        }
         self.filter[step & 15] = loads;
         if self.player.enabled {
             for s in &self.system.strings {
@@ -370,7 +405,12 @@ impl LiveControl {
 }
 
 impl SpanNetwork {
-    fn solve(&mut self, engagement: Option<[f64; 4]>, free: bool) -> Option<(Ports, Ports)> {
+    fn solve(
+        &mut self,
+        engagement: Option<[f64; 4]>,
+        free: bool,
+        flight: Option<&mut rebound::Throw>,
+    ) -> Option<(Ports, Ports)> {
         let head = self.step & (string::HISTORY - 1);
         if !self.pivot.step(&mut self.strings, head) {
             return None;
@@ -392,7 +432,19 @@ impl SpanNetwork {
                 s.contact_ports(head, engagement.map_or(0., |e| e[i]), free)
             })
         });
-        let reactions: [_; 2] = if engagement.is_some() {
+        let rocking = flight.as_ref().map(|f| f.station);
+        let reactions: [_; 2] = if self.rocking != rocking {
+            // Crossing to a different support or leaving the moving
+            // pivot. Release every seat for one step, preserving all
+            // free strip motion but no gap from an unrelated crossing.
+            self.rocking = rocking;
+            [
+                self.ribbon[0].try_press([OPEN; 4], None)?,
+                self.ribbon[1].try_press([OPEN; 4], None)?,
+            ]
+        } else if let Some(f) = flight {
+            f.step(&mut self.ribbon, ports)?
+        } else if engagement.is_some() {
             [
                 self.ribbon[0].try_press(ports.map(|p| p[0]), None)?,
                 self.ribbon[1].try_press(ports.map(|p| p[1]), None)?,
@@ -623,6 +675,9 @@ pub extern "C" fn pose() -> *const f32 {
         ENGINE.with_borrow(|v| {
             if let Some(v) = v {
                 v.player.read(out);
+                if let Some(hand) = &v.grip {
+                    out[6] = hand.contact(out[6] as u8) as f32;
+                }
             }
         });
         out.as_ptr()
@@ -630,11 +685,19 @@ pub extern "C" fn pose() -> *const f32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn bowed() -> u8 {
-    ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.sounding()))
+    contact_mask(player::Player::sounding)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn landed() -> u8 {
-    ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.landed()))
+    contact_mask(player::Player::landed)
+}
+fn contact_mask(read: fn(&player::Player) -> u8) -> u8 {
+    ENGINE.with_borrow(|v| {
+        v.as_ref().map_or(0, |v| {
+            let mask = read(&v.player);
+            v.grip.as_ref().map_or(mask, |g| g.contact(mask))
+        })
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn card() -> *mut f64 {
@@ -707,12 +770,100 @@ pub extern "C" fn musician(firmness: f64) {
                     }
                 }
                 v.player.enabled = firmness > 0.;
+                if !v.player.enabled
+                    && let Some(hand) = &mut v.grip
+                {
+                    hand.flight = None;
+                    hand.launch = false;
+                }
             }
             if firmness > 0. {
                 v.player.firmness = firmness.clamp(0.1, 2.);
             }
         }
     });
+}
+/// Mount a handle with rotational inertia about the opposing thumb
+/// (kg m²), lift in m, return time in s, mass in kg, supported
+/// midpoint stiffness in N/m and dimensionless modal Q. At rest only.
+#[unsafe(no_mangle)]
+pub extern "C" fn suspension(
+    inertia: f64,
+    lift: f64,
+    response: f64,
+    mass: f64,
+    midspan_n_m: f64,
+    quality: f64,
+) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        let Some(hand) = v.grip.as_mut().filter(|h| h.from_handle) else {
+            return false;
+        };
+        if !(0.001..=0.05).contains(&inertia)
+            || !(0.0001..=0.006).contains(&lift)
+            || !(0.018..=0.1).contains(&response)
+            || !(0.005..=0.5).contains(&mass)
+        {
+            return false;
+        }
+        let strip = v.system.assembly.strip;
+        let carrier = rebound::Carrier {
+            mass,
+            balance_arm: hand.balance,
+            web_mass: 2. * strip.mass,
+            length: strip.length,
+            overhang: hand.thumb,
+            midspan_n_m,
+            quality,
+        };
+        let Some(guide) =
+            rebound::RockingGuide::new(inertia, 0., 0.).and_then(|g| g.flexible(carrier))
+        else {
+            return false;
+        };
+        hand.suspension = Some(rebound::Suspension {
+            guide,
+            lift,
+            response,
+            mass,
+            thumb: hand.thumb,
+            length: strip.length,
+        });
+        true
+    })
+}
+fn read_flight(rest: f64, read: fn(&rebound::Throw, &rebound::Suspension) -> f64) -> f64 {
+    ENGINE.with_borrow(|v| {
+        v.as_ref()
+            .and_then(|v| v.grip.as_ref())
+            .and_then(|h| h.flight.as_ref().zip(h.suspension.as_ref()))
+            .map_or(rest, |(f, c)| read(f, c))
+    })
+}
+
+/// Normal clearance at the moving bearing in metres. A negative value
+/// selects the ordinary supported draw and its prescribed resting gap.
+#[unsafe(no_mangle)]
+pub extern "C" fn clearance() -> f64 {
+    read_flight(-1., rebound::Throw::lift)
+}
+/// Signed inclination of the handle above the contact plane, radians.
+#[unsafe(no_mangle)]
+pub extern "C" fn inclination() -> f64 {
+    read_flight(0., |f, _| f.angle())
+}
+/// Elastic tip motion from the balanced posture, in m.
+#[unsafe(no_mangle)]
+pub extern "C" fn tip_flex() -> f64 {
+    read_flight(0., |f, _| f.deflection())
+}
+/// Distance along the strip to the moving support, in m.
+#[unsafe(no_mangle)]
+pub extern "C" fn crossing_m() -> f64 {
+    read_flight(0., |f, c| f.arm + c.thumb)
 }
 /// Select the next draw. Slurs carry the current plan unless explicitly
 /// returning to ordinary motion from a short or alternating stroke.
@@ -728,6 +879,7 @@ pub extern "C" fn articulation(kind: u32) -> i32 {
             3 => Attack::Staccato,
             4 => Attack::Portato,
             5 => Attack::Tremolo,
+            6 if v.grip.as_ref().is_some_and(|h| h.suspension.is_some()) => Attack::Spiccato,
             _ => return -1,
         };
         v.player.attack.preparation()
@@ -837,7 +989,20 @@ fn change(i: usize, stop: f64, weight: f64, slide: bool, stroke: Stroke) {
             let w = weight.clamp(0., 1.);
             let stop = stop.clamp(0., v.player.stop_limit());
             if v.player.enabled {
+                if !v.active && w > 0. && v.player.attack == Attack::Spiccato {
+                    v.player.lift_at_middle();
+                }
                 v.player.request(i, stop, w > 0., slide, stroke);
+                if let Some(hand) = &mut v.grip
+                    && w > 0.
+                {
+                    if !v.player.bouncing() {
+                        hand.launch = false;
+                        hand.flight = None;
+                    } else if stroke != Stroke::Slur && !slide {
+                        hand.launch = true;
+                    }
+                }
             }
             let joined = stroke == Stroke::Slur && v.player.enabled;
             v.system.strings[i].stop(stop, w, slide || joined);

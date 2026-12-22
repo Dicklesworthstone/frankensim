@@ -453,7 +453,7 @@ export function carvedBridge(parent:T.Group, notches:T.Vector3[], feet:T.Vector3
 
 // Bow-local X is distance along the ribbon. The frog remains the zero
 // station so the same recorded travel works with both ribbon lengths.
-export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Material) {
+export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Material,pivot?:number) {
   const cane=new T.MeshPhysicalMaterial({color:0x782810,roughness:.32,clearcoat:.52,clearcoatRoughness:.21});
   const ivory=new T.MeshStandardMaterial({color:0xf7deb0,roughness:.52});
   const pearl=new T.MeshPhysicalMaterial({color:0xb6d3ca,roughness:.24,iridescence:.6});
@@ -461,6 +461,7 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
   // cross sections catch the light individually at close range.
   const hair=ivory.clone();hair.vertexColors=true;
   const ribbon=new T.BufferGeometry(), strands=48;
+  const stations=pivot===undefined?[-.65,0]:[-.65,-.325,0];
   const pos:number[]=[],colors:number[]=[],indices:number[]=[];
   for(let i=0;i<strands;i++){
     const u=(i+.5)/strands-.5;
@@ -468,21 +469,25 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
     const radius=width/(2*strands);
     for(let j=0;j<8;j++){
       const t=PI*j/4;
-      for(const x of [-.65,0]){
+      for(const x of stations){
         pos.push(x,width*u+radius*cos(t),.00075+.00021*sin(t)+.00006*sin(173*u));
         colors.push(base,base,base*.91);
       }
-      const a=16*i+2*j,b=16*i+2*((j+1)%8);
-      indices.push(a,b,a+1,b,b+1,a+1);
+      for(let k=0;k<stations.length-1;k++){
+        const a=(8*i+j)*stations.length+k,b=(8*i+(j+1)%8)*stations.length+k;
+        indices.push(a,b,a+1,b,b+1,a+1);
+      }
     }
   }
   ribbon.setAttribute("position",new T.Float32BufferAttribute(pos,3));
   ribbon.setAttribute("color",new T.Float32BufferAttribute(colors,3));
   ribbon.setIndex(indices);
   ribbon.computeVertexNormals();
-  model(group,ribbon,hair);
-  const camber=new T.CatmullRomCurve3([new V(-.65,0,.018),new V(-.46,0,.011),
-    new V(-.19,0,.012),new V(-.05,0,.020),new V(.051,0,.024)]);
+  const bundle=model(group,ribbon,hair);
+  // The tensioned study stick has about 7.5 mm of camber. Leave
+  // the original fixed mesh intact for the other mountings.
+  const camber=new T.CatmullRomCurve3([new V(-.65,0,.018),new V(-.46,0,pivot===undefined?.011:.013),
+    new V(-.19,0,pivot===undefined?.012:.0146),new V(-.05,0,.020),new V(.051,0,.024)]);
   const shaft=new T.TubeGeometry(camber,96,.0043,12);
   const points=shaft.getAttribute("position");
   for(let i=0;i<points.count;i++){
@@ -490,12 +495,13 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
     const pt=new V().fromBufferAttribute(points,i).lerp(camber.getPointAt(t),.35*(1-t));
     points.setXYZ(i,pt.x,pt.y,pt.z);
   }
-  model(group,shaft,cane);
+  const stick=model(group,shaft,cane);
   const solid=(path:T.Shape,depth:number,material:T.Material)=>{
     const g=new T.ExtrudeGeometry(path,{depth,bevelThickness:.00032,bevelSize:.00032,bevelSegments:3});
     const m=model(group,g,material);
     m.rotation.x=PI/2;
     m.position.y=depth/2;
+    return m;
   };
   const tip=new T.Shape();
   tip.moveTo(-.658,.001);
@@ -503,8 +509,9 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
   tip.lineTo(-.633,.019);
   tip.bezierCurveTo(-.642,.016,-.647,.006,-.639,.001);
   tip.closePath();
-  solid(tip,.009,cane);
-  model(group,new T.BoxGeometry(.020,.010,.0013),ivory).position.set(-.649,0,.0004);
+  const head=solid(tip,.009,cane);
+  const plate=model(group,new T.BoxGeometry(.020,.010,.0013),ivory);
+  plate.position.set(-.649,0,.0004);
   const frog=new T.Shape();
   frog.moveTo(.001,.001);
   frog.lineTo(.035,.001);
@@ -534,4 +541,33 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
   wrap(.055,.024,.005,.016,silver);
   wrap(.055,.024,.0052,.007,ebony);
   for(const x of [.048,.062]) wrap(x,.024,.0054,.0018,silver);
+  if(pivot===undefined)return;
+  const rest=points.clone(),normals=shaft.getAttribute("normal"),faces=normals.clone();
+  const band=ribbon.getAttribute("position");
+  let bent=false;
+  return {movable:[stick,bundle,head,plate],flex(q:number,x:number,angle:number,gap:number){
+    if(!x&&!bent)return;
+    bent=!!x;
+    if(!x){x=.325;gap=0}
+    // Same cubic tip shape as the carrier. Rotate the surface normals
+    // by the local slope. The grip is the zero of both displacement and slope.
+    const length=.65-pivot;
+    for(let i=0;i<points.count;i++){
+      const s=Math.max(0,(-rest.getX(i)-pivot)/length);
+      const a=1.5*q*s*(2-s)/length,c=cos(a),d=sin(a);
+      points.setZ(i,rest.getZ(i)+.5*q*s*s*(3-s));
+      normals.setXYZ(i,c*faces.getX(i)+d*faces.getZ(i),faces.getY(i),c*faces.getZ(i)-d*faces.getX(i));
+    }
+    head.position.z=q;plate.position.z=.0004+q;
+    // Two straight segments meet at the wire. The gap is measured
+    // in the world frame, while these vertices move with the grip.
+    const at=gap-angle*(x-pivot);
+    for(let i=0;i<band.count;i+=3){
+      band.setZ(i,pos[3*i+2]!+q);
+      band.setX(i+1,-x);
+      band.setZ(i+1,pos[3*i+5]!+at);
+    }
+    points.needsUpdate=normals.needsUpdate=band.needsUpdate=true;
+    ribbon.computeVertexNormals();
+  }};
 }

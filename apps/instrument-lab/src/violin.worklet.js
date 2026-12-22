@@ -1,7 +1,7 @@
 // A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
 class MovingContactProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions: {module,card,ringFrames=0,grip,crossing}}){
+  constructor({processorOptions: {module,card,ringFrames=0,grip,crossing,suspension}}){
     super()
     if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
     const v=this.v=new WebAssembly.Instance(module).exports
@@ -12,6 +12,7 @@ class MovingContactProcessor extends AudioWorkletProcessor {
       new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
       if(!v.grasp(grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid bow hold')
       if(!v.crossing_speed(...crossing))throw Error('Invalid wrist sweep')
+      if(suspension&&!v.suspension(...suspension))throw Error('Invalid bow suspension')
     }
     if(ringFrames){
       if(!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
@@ -30,8 +31,13 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     // while the browser is drawing the previous packet.
     this.path=new Float32Array(2*375)
     this.cursor=0
-    this.packet=new Float32Array(152+this.path.length)
+    // A short contact can fall between display frames. Retain the
+    // first 320 ms of each throw at one sample per 128 audio frames.
+    this.bounce=new Float32Array(1+2*120)
+    this.nextProbe=Infinity
+    this.packet=new Float32Array(152+this.path.length+this.bounce.length)
     this.human=false
+    this.suspended=!!grip&&!!suspension
     this.stroke='legato'
     this.activeStroke=0
     v.tremolo_rate(8)
@@ -99,12 +105,13 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     // packet, slide or return to the key below a trill.
     const fresh=!m.motion&&!m.restore&&(m.restrike||m.attack||!m.slide)
     const kind=m.solo&&this.human&&fresh?(
+      this.stroke==='spiccato'&&this.suspended?6:
       this.stroke==='portato'?4:this.stroke==='tremolo'?5:
       this.stroke==='martele'?2:this.stroke==='staccato'?3:this.stroke==='detache'||m.restrike?1:0):0
     // A slur carries the current arm motion. The first long draw after
     // short bows or tremolo has to start its own stroke. The next finger
     // can then join it. A bend of the current key never starts that draw.
-    const newDraw=fresh&&!kind&&(this.activeStroke===2||this.activeStroke===3||this.activeStroke===5)
+    const newDraw=fresh&&!kind&&(this.activeStroke===2||this.activeStroke===3||this.activeStroke===5||this.activeStroke===6)
     const join=!newDraw&&this.running&&(m.motion||m.restore||!this.release)
     // Do the handover on one audio tick. A release from a short tap
     // must never turn the next melody note into a double stop.
@@ -115,6 +122,8 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     if(fresh||!join){
       this.activeStroke=kind
       this.preparation[i]=this.v.articulation(kind)
+      this.bounce[0]=0
+      this.nextProbe=kind===6?this.clock+128:Infinity
     }
     else if(!(this.running&bit))this.preparation[i]=0
     if(m.solo&&this.human)this.v.melody(i,m.stop,slide,!kind&&join)
@@ -189,6 +198,17 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         this.path[this.cursor++]=load
         if(this.cursor===this.path.length)this.cursor=0
       }
+      if(this.clock>=this.nextProbe){
+        const gap=this.v.clearance(),k=1+2*this.bounce[0]
+        if(gap>=0){
+          let force=0
+          for(let i=4*135+128;i<8*135;i+=135)force+=this.output[i]+this.output[i+1]
+          this.bounce[k]=gap
+          this.bounce[k+1]=force
+          this.bounce[0]++
+        }
+        this.nextProbe=k+2===this.bounce.length||(gap<0&&k>1)?Infinity:this.nextProbe+128
+      }
       // The solver reports segment means. Integrate them over the
       // whole host block so even a final lift keeps its preceding load.
       if(this.packet)for(let i=0;i<4;i++){
@@ -221,7 +241,14 @@ class MovingContactProcessor extends AudioWorkletProcessor {
       this.v.limbs()
       this.packet.set(this.limbs,84)
       this.packet[79]=this.cursor
+      if(this.suspended){
+        this.packet[80]=this.v.clearance()
+        this.packet[81]=this.v.inclination()
+        this.packet[82]=this.v.tip_flex()
+        this.packet[83]=this.v.crossing_m()
+      }
       this.packet.set(this.path,152)
+      this.packet.set(this.bounce,152+this.path.length)
       this.port.postMessage(this.packet,[this.packet.buffer])
       this.packet=null
       this.countdown=1600

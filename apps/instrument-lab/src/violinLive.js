@@ -21,6 +21,7 @@ const hints={
   detache:'Each fresh note has its own bow.',
   martele:'The hair catches, then the arm accelerates.',
   staccato:'A short stroke, even when you hold a key.',
+  spiccato:'One bounce per note. Repeat a key to alternate bows.',
   portato:'Overlap notes for gentle accents on one bow.',
   tremolo:'Hold a note for rapid changes of bow.'
 }
@@ -425,7 +426,7 @@ async function boot(ctx){
   if(ctx!==context)return
   const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,
     outputChannelCount:Array(8).fill(1),
-    processorOptions:{module,card,ringFrames:setup.ringFrames,grip:setup.grip,crossing:setup.crossing}})
+    processorOptions:{module,card,ringFrames:setup.ringFrames,grip:setup.grip,crossing:setup.crossing,suspension:setup.suspension}})
   const mix=ctx.createGain()
   mix.gain.value=.5
   const kernels=new Float32Array(model.buffer,setup.cardBytes)
@@ -572,7 +573,7 @@ function drawStrokes(data){
   g.fillRect(0,h/2-1,w,2)
   for(let i=1;i<4;i++)g.fillRect(i*w/4,6,2,h-12)
   if(!data)return
-  const path=data.subarray(152),step=2*w/path.length
+  const path=data.subarray(152,902),step=2*w/path.length
   for(let x=0,j=data[79];x<w;x+=step,j=(j+2)%path.length){
     const speed=path[j],load=path[j+1]
     if(load<.01)continue
@@ -580,6 +581,36 @@ function drawStrokes(data){
     g.fillStyle=speed>=0?mint:gold
     g.fillRect(x,h/2-54*speed-size/2,step,size)
   }
+  if(!$('flightStudy').hidden)drawFlight(data.subarray(902))
+}
+function drawFlight(samples){
+  const c=$('flightPlot'),g=c.getContext('2d'),h=c.height,w=c.width
+  g.clearRect(0,0,w,h)
+  g.fillStyle='#304954'
+  g.fillRect(0,h/2-1,w,2)
+  for(let i=1;i<8;i++)g.fillRect(i*w/8-1,6,2,h-12)
+  const count=samples?.[0]||0
+  let air=0,peak=0,dwell=0,up=false
+  for(let i=0;i<count;i++){
+    const gap=samples[i*2+1],force=samples[i*2+2]
+    air=Math.max(air,gap)
+    peak=Math.max(peak,force)
+    if(force>0)dwell++
+    else if(dwell&&gap>0)up=true
+  }
+  // Separate scales, common zero. Keep both fixed until a peak
+  // exceeds the range. The measurements below give their SI values.
+  const step=w/120
+  for(let i=0;i<count;i++){
+    g.fillStyle=mint
+    g.fillRect(i*step,h/2,step,-.46*h*samples[2*i+1]/Math.max(.005,air))
+    g.fillStyle=gold
+    g.fillRect(i*step,h/2,step,.46*h*samples[2*i+2]/Math.max(2.3,peak))
+  }
+  $('airPeak').textContent=count?(air*1000).toFixed(1)+' mm':'—'
+  $('impact').textContent=count?peak.toFixed(2)+' N':'—'
+  $('dwell').textContent=count?Math.round(dwell*128/48)+' ms':'—'
+  $('rebound').textContent=up?'Rebounded':dwell?'On string':count?'In flight':'Tap a note'
 }
 function placeBow(p,lane){
   // Travel measures the distance from the frog to the string. As it
@@ -600,8 +631,9 @@ function probes(p){
   const lane=bowed&&!(bowed&(1<<latest))?31-Math.clz32(bowed):latest
   const k=7*lane
   const active=p[k+2]>.001
-  $('bowWay').textContent=!active?'Bow speed':Math.abs(p[k+1])<.01?'On string':p[k+1]>0?'To tip':'To frog'
-  $('speed').textContent=(active?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
+  const lifted=physical&&p[80]>0
+  $('bowWay').textContent=lifted?'In flight':!active?'Bow speed':Math.abs(p[k+1])<.01?'On string':p[k+1]>0?'To tip':'To frog'
+  $('speed').textContent=(active||lifted?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
   $('load').textContent=p[k+2].toFixed(2)+' N'
   $('heat').textContent=p[k+5].toFixed(1)+' K'
   let stops=0
@@ -726,6 +758,8 @@ function readyMessage(){
 function instructions(){
   $('articulation').hidden=!melody||!physical
   tremoloRate.parentElement.hidden=!melody||!physical||stroke!=='tremolo'
+  $('flightStudy').hidden=!melody||!physical||stroke!=='spiccato'
+  if(!$('flightStudy').hidden)drawFlight()
   $('strokeHint').textContent=(physical?hints[stroke]:'Independent draws.')+' Play any note to take over.'
   $('handGuide').hidden=!physical
   $('soloGuide').hidden=!melody
@@ -853,6 +887,7 @@ rest.set(JSON.parse($('anatomy').dataset.rest),28)
 rest.set(setup.limbs,84)
 rest[3]=.122
 rest[4]=.026
+rest[80]=-1
 // The worklet reuses its one transferable buffer. Copy the tiny pose and
 // draw only the newest one, never blocking a packet on the renderer.
 const instrument=$('instrument'),state3d=$('renderState'),pose3d=rest.slice()
@@ -1056,11 +1091,13 @@ function armView(p){
   for(const joint of [shoulder,elbow,wrist]){
     spot(joint,12,mint);spot(joint,8,'#1b3436')
   }
-  const at=x+395*p[3]
-  path([[x-20,y-7],[x+130,y-3],[x+248,y-8]],'#cd8052',4)
-  path([[x,y+4],[x+247,y+4]],ink,3)
+  const pivot=setup.hand.posture.thumbAt,tilt=Math.sin(p[81]),tip=395*p[82]
+  const at=x+395*((p[83]||p[3])-pivot),end=395*(.65-pivot)
+  const seat=p[83]?y+4-395*p[80]:y+4
+  path([[x-20,y-7+20*tilt],[x+end/2,y-3-end/2*tilt-.3125*tip],[x+end,y-8-end*tilt-tip]],'#cd8052',4)
+  path([[x,y+4],[at,seat],[x+end,y+4-end*tilt-tip]],ink,3)
   spot(hand,11,gold)
-  spot([at,y+4],6,p[34]?mint:quiet)
+  spot([at,seat],6,p[34]?mint:quiet)
   label('Grip',x-45,y-11,gold)
   label('Elbow',elbow[0]-67,elbow[1]-14)
   label('Shoulder',240,196)
@@ -1069,7 +1106,8 @@ function armView(p){
   // Transverse projection of the shared ribbon over the curved bridge.
   const u=365+43*p[33],v=116+5.6*(p[33]-1.5)**2
   const slope=11.2*(p[33]-1.5)/43
-  path([[343,v+(343-u)*slope-8],[516,v+(516-u)*slope-8]],gold,4)
+  const gap=Math.max(0,p[80])*3700
+  path([[343,v+(343-u)*slope-8-gap],[516,v+(516-u)*slope-8-gap]],gold,4)
   for(let i=0;i<4;i++){
     const x=365+i*43,c=p[34]&(1<<i)?mint:quiet
     spot([x,116+5.6*(i-1.5)**2],8-i,c)
@@ -1091,7 +1129,7 @@ function study(p){
   // During substitution two pads can touch, but only one sets the stop.
   const state=p[k+6]>0?(p[k]?lanes(p[k]):'in contact'):(p[k]?'approaching '+lanes(p[k]):'lifted')
   $('digits').textContent=fingerNames[id]+' · '+state
-  $('onHair').textContent=mask?lanes(mask):!p[35]?'At rest':Math.abs(p[28]-p[29])>.0005?'Shifting':'Approach'
+  $('onHair').textContent=mask?lanes(mask):p[80]>0?(1000*p[80]).toFixed(1)+' mm above':!p[35]?'At rest':Math.abs(p[28]-p[29])>.0005?'Shifting':'Approach'
   $('nearHair').textContent=p[76].toFixed(2)+' N'
   $('farHair').textContent=p[77].toFixed(2)+' N'
   $('bowIndex').textContent=p[105].toFixed(2)+' N'

@@ -1,6 +1,7 @@
 //! One handle shared by up to four crossings. Geometry and recruitment
 //! come from the host. The fingers continue moving when the handle lifts.
 use crate::assembly::Assembly;
+use crate::rebound::{Suspension, Throw};
 use fs_biomech::press::grasp::Handle;
 use fs_biomech::press::{Finger, HAND_MM, Mechanics, Motion};
 
@@ -60,7 +61,10 @@ pub struct Grip {
     sites: [Site; 6],
     preload: [f64; 4],
     weight: f64,
-    balance: f64,
+    pub balance: f64,
+    pub thumb: f64,
+    length: f64,
+    tension: f64,
     arm: [f64; 4],
     pub from_handle: bool,
     pub anticipate: bool,
@@ -73,6 +77,9 @@ pub struct Grip {
     budget: f64,
     initial: Hold,
     hold: Hold,
+    pub suspension: Option<Suspension>,
+    pub flight: Option<Throw>,
+    pub launch: bool,
 }
 
 impl Grip {
@@ -116,6 +123,9 @@ impl Grip {
             preload,
             weight,
             balance,
+            thumb,
+            length,
+            tension: 2. * assembly.strip.tension,
             arm: assembly.wires.map(|w| {
                 if from_handle {
                     w.offset - thumb
@@ -132,6 +142,9 @@ impl Grip {
             budget: assembly.supports.load,
             initial: Hold::default(),
             hold: Hold::default(),
+            suspension: None,
+            flight: None,
+            launch: false,
         };
         // Pick up and balance the handle before the first attack.
         for _ in 0..160 {
@@ -143,6 +156,8 @@ impl Grip {
 
     pub fn reset(&mut self) {
         self.hold.clone_from(&self.initial);
+        self.flight = None;
+        self.launch = false;
     }
 
     fn bearing(&self, i: usize, position: f64) -> f64 {
@@ -219,11 +234,38 @@ impl Grip {
         // reaction must balance torque at the actual contact point.
         let torque = |at| (0..4).map(|i| demand[i] * self.bearing(i, at)).sum::<f64>();
         let current = torque(position);
-        let wanted = if self.anticipate {
+        let mut wanted = if self.anticipate {
             torque(future)
         } else {
             current
         };
+        // One release per separate stroke. Wait for the stopping
+        // hand and the crossing plane, including on an open cable.
+        if self.launch
+            && requested > 0.
+            && self
+                .flight
+                .as_ref()
+                .is_none_or(|f| !f.touched || f.returned)
+        {
+            let i = goals.iter().position(|&x| x > 0.)?;
+            if let Some(f) = &mut self.flight {
+                f.repeat(i);
+            } else {
+                self.flight = Some(Throw::release(
+                    self.suspension.as_ref()?,
+                    i,
+                    self.bearing(i, position),
+                )?);
+            }
+            self.launch = false;
+        }
+        self.track(position);
+        if let Some(f) = &mut self.flight {
+            let x = f.arm + self.thumb;
+            let compliance = x * (self.length - x) / (self.tension * self.length);
+            wanted = f.target(self.suspension.as_ref()?, requested, compliance);
+        }
         let h = &mut self.hold;
         h.requested = requested;
         let drive = self
@@ -231,7 +273,17 @@ impl Grip {
             .recruit(wanted - moment, self.preload, self.limit);
         let grip = self.handle.advance(&mut h.digits, drive);
         let total = grip.pads.iter().map(|p| p.force).sum::<f64>() + weight;
-        h.applied = if h.requested > 0. {
+        let mut inertia_load = 0.;
+        h.applied = if let Some(f) = &mut self.flight {
+            // Angular inertia carries the moment imbalance. Do not
+            // enforce static equilibrium at a moving bearing.
+            f.drive = grip.moment_nm + moment;
+            // Use the previous motor interval's net torque and the
+            // actual moving mass, not its projected weight.
+            let (force, reaction) = f.last_load(self.suspension.as_ref()?.mass * self.balance);
+            inertia_load = reaction;
+            force
+        } else if h.requested > 0. {
             let arm = current / h.requested;
             if arm <= 0. {
                 return None;
@@ -241,10 +293,11 @@ impl Grip {
             0.
         };
         let [rest, share] = self.opposition;
+        let support = (total - h.applied + inertia_load).max(0.);
         for (i, pad) in grip.pads.iter().enumerate() {
             h.channels[1 + i] = self.sites[1 + i].readout(&h.digits[i], pad.force)?;
         }
-        for (j, (i, load)) in [(0, rest + share * opposite), (5, total - h.applied)]
+        for (j, (i, load)) in [(0, rest + share * opposite), (5, support)]
             .into_iter()
             .enumerate()
         {
@@ -256,6 +309,23 @@ impl Grip {
 
     pub fn load(&self) -> f64 {
         self.hold.applied
+    }
+
+    pub fn track(&mut self, position: f64) {
+        if let Some(f) = &mut self.flight {
+            f.arm = self.arm[f.station] + position;
+        }
+    }
+
+    pub fn contact(&self, mask: u8) -> u8 {
+        if self.launch {
+            return 0;
+        }
+        match &self.flight {
+            Some(f) if f.touched && !f.returned => mask & (1 << f.station),
+            Some(_) => 0,
+            None => mask,
+        }
     }
 
     pub fn readout(&self, out: &mut [f32; 68]) {

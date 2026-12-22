@@ -106,6 +106,8 @@ const setup={
 // A curved middle phalanx bears on the stick. Use the same adult hand,
 // posture and thumb supports as the offline finger solver.
 const hold=desc.hold
+setup.suspension=[hold.bounce.inertia_kg_m2,hold.bounce.lift_m,hold.bounce.return_s,
+  hold.mass_kg,hold.bounce.midspan_n_m,hold.bounce.held_q]
 setup.crossing=[hold.sweep_speed_mps,hold.wrist_extension_m]
 const digits=JSON.parse(read('../../data/anatomy/human/press.json'))
 const posture=read('../../data/instruments/descriptions/players/cello-hand.tsv')
@@ -143,6 +145,8 @@ setup.hand={nut:desc.nut,bridge:desc.bridge,radii:desc.radii,
 new Float64Array(v.memory.buffer,v.card(),setup.grip.length).set(setup.grip)
 if(!v.grasp(setup.grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid violin grip')
 if(!v.crossing_speed?.(...setup.crossing))throw Error('Invalid wrist sweep or outdated motor')
+if(!v.suspension?.(...setup.suspension)||v.articulation(6)!==0||v.articulation(0)!==0)
+  throw Error('Rebuild fs-sliding-spans or check the pivot inertia and return gesture')
 v.musician(1)
 setup.limbs=[...new Float32Array(v.memory.buffer,v.limbs(),68)]
 for(const [i,nut] of setup.nut.entries()){

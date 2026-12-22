@@ -27,11 +27,12 @@ function violin(held=true){
   new Uint8Array(v.memory.buffer,v.card(),cardBytes).set(model.subarray(0,cardBytes))
   assert(v.init(cardBytes))
   if(held){
-    const {grip,crossing}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
+    const {grip,crossing,suspension}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
     new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
     assert(v.grasp(grip.length*8,1))
     assert(v.anticipate_grip())
     assert(v.crossing_speed(...crossing))
+    if(suspension)assert(v.suspension(...suspension))
   }
   v.controls(.58,0,1)
   const block=new Float32Array(v.memory.buffer,v.buffer(),1080)
@@ -101,7 +102,7 @@ test('G0 refuse unresolved or incomplete assemblies without replaying the last b
   assert(block.every(x=>x===0))
 })
 
-function processor(page=html,ringFrames,held=true){
+function processor(page=html,ringFrames,held=true,mounted=true){
   // Run the embedded worklet and solver on a deterministic audio clock.
   const binary=page===html?module:new WebAssembly.Module(bytes('wasm',page))
   const input=page===html?model:bytes('model',page)
@@ -110,9 +111,9 @@ function processor(page=html,ringFrames,held=true){
     sampleRate:48000,AudioWorkletProcessor:class {port={postMessage(){}}},
     registerProcessor:(_,type)=>{Processor=type}
   })
-  const {grip,crossing,ringFrames:budget}=held?JSON.parse(page.split("data-setup='")[1].split("'")[0]):{}
+  const {grip,crossing,suspension,ringFrames:budget}=held?JSON.parse(page.split("data-setup='")[1].split("'")[0]):{}
   ringFrames??=budget
-  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames,grip,crossing}})
+  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames,grip,crossing,suspension:mounted?suspension:undefined}})
   const outputs=Array.from({length:8},()=>[new Float32Array(128)])
   const send=data=>p.port.onmessage({data})
   const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
@@ -148,6 +149,23 @@ if(process.env.VIOLIN_REFERENCE_PAGE)test('G5 without the new grip the reference
     }
   }
   assert(Number.isFinite(peak)&&peak>0)
+})
+
+test('G5 a spring mounting at rest leaves an ordinary held draw unchanged',()=>{
+  const hosts=[processor(html,undefined,true,false),processor()]
+  let peak=0
+  for(const host of hosts){
+    host.send({type:'player',firmness:1})
+    host.send({type:'note',string:1,stop:2,effort:1,solo:true})
+  }
+  for(let i=0;i<150;i++){
+    for(const host of hosts)host.advance(1)
+    const [a,b]=hosts
+    assert(Buffer.from(a.p.output.buffer,a.p.output.byteOffset,a.p.output.byteLength).equals(
+      Buffer.from(b.p.output.buffer,b.p.output.byteOffset,b.p.output.byteLength)))
+    peak=Math.max(peak,b.p.output[4*135+135+128])
+  }
+  assert(peak>0)
 })
 
 test('G3 a tap over a held key reaches the string before it returns',()=>{
@@ -476,11 +494,60 @@ test('G3 changing tremolo speed finishes the part of the stroke still to travel'
   assert(Math.abs(delta-28*128*(1-5/13))<300,String(delta))
 })
 
-test('G5 tremolo keeps the same bridge forces across audio callback sizes',()=>{
+test('G3 spiccato lands once per strike, rebounds and leaves the pad seated',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const controls={type:'controls',level:.58,vibrato:.64,pressure:1,stroke:'spiccato'}
+  send(controls)
+  const note={type:'note',string:1,stop:2,solo:true,effort:1,attack:true}
+  const j=5*135+128
+  const normal=()=>p.output[j]+p.output[j+1]
+  const drop=()=>{
+    send(note)
+    let air=false,landed=false,up=false,draw=0
+    for(let t=0;t<160;t++){
+      advance(1)
+      const gap=p.v.clearance()
+      if(!landed&&gap>0){
+        air=true
+        assert(p.v.crossing_m()>0&&Number.isFinite(p.v.inclination()))
+        assert.equal(p.v.landed(),0)
+      }
+      if(p.v.landed()){
+        assert(air&&!up)
+        assert.equal(p.v.landed(),2)
+        landed=true
+      }
+      if(normal()>0){
+        assert(!up)
+        draw+=normal()*p.output[135+129]
+      }
+      if(landed&&gap>0&&normal()===0)up=true
+    }
+    assert(up&&Math.abs(draw)>.1)
+    assert.equal(p.v.bowed(),0)
+    assert.equal(normal(),0)
+    assert(p.output[135+128]<.94,'the finger must stay on D')
+    assert.equal(p.v.suspension(.0053,.001,.03,.06,770,8),0,'remounting in flight')
+    return draw
+  }
+  const first=drop()
+  send({...note,attack:false,stop:2.4,motion:true,slide:true})
+  advance(35)
+  assert.equal(normal(),0,'bending must not throw again')
+  assert(first*drop()<0)
+  send({...controls,stroke:'legato'})
+  send({...note,stop:0,string:0})
+  advance(95)
+  assert.equal(p.v.landed(),1)
+  assert(p.v.clearance()<0&&p.output[4*135+128]+p.output[4*135+129]>0)
+})
+
+for(const stroke of ['tremolo','spiccato'])test('G5 '+stroke+' keeps the same bridge forces across audio callback sizes',()=>{
   const draw=sizes=>{
     const {p,send}=processor()
     send({type:'player',firmness:1})
-    send({type:'controls',level:.58,vibrato:.6,pressure:1,stroke:'tremolo'})
+    send({type:'controls',level:.58,vibrato:.6,pressure:1,stroke})
     send({type:'note',string:0,stop:4,effort:1,solo:true})
     const out=Array.from({length:8},()=>new Float32Array(25800))
     for(let i=0,j=0;i<out[0].length;j++){
@@ -697,9 +764,29 @@ test('G5 the last two seconds of strokes survive a delayed display packet',()=>{
     advance(1)
     actual.push(p.output[135+129],p.output[135+130])
   }
-  const trace=reading.subarray(152),i=reading[79]
+  const trace=reading.subarray(152,902),i=reading[79]
   assert.equal(trace.length,750)
   assert.deepEqual([...trace.slice(i),...trace.slice(0,i)],actual.slice(-750))
+})
+
+test('G5 the last bounce retains measured forces and clearance even if display misses contact',()=>{
+  const {p,send,advance}=processor()
+  let reading
+  p.port.postMessage=m=>{if(m.length)reading=m}
+  send({type:'player',firmness:1})
+  send({type:'controls',level:.58,vibrato:0,pressure:1,stroke:'spiccato'})
+  send({type:'note',string:1,stop:2,effort:1,solo:true})
+  const observed=[],base=5*135+128
+  for(let i=0;i<220;i++){
+    advance(1)
+    if(p.v.clearance()>=0)observed.push(Math.fround(p.v.clearance()),Math.fround(p.output[base]+p.output[base+1]))
+  }
+  assert(observed.length>=240)
+  assert(observed.some((f,j)=>j%2&&f>.1))
+  send(reading)
+  advance(1)
+  assert.equal(reading[902],120)
+  assert.deepEqual([...reading.slice(903)],observed.slice(0,240))
 })
 
 test('G5 phrase forces agree through a short rest inside one host quantum',()=>{

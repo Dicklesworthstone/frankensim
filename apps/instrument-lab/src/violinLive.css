@@ -29,6 +29,9 @@ button:hover{border-color:var(--sun)}
 .study{background:#111e23;border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
 .study canvas{display:block;width:100%;height:auto;aspect-ratio:540/224;margin:9px 0;background:radial-gradient(ellipse at center,#152b30,#0d181e);border-radius:8px}
 .study output{color:var(--sea);font:14px var(--mono)}
+#flightPlot{aspect-ratio:5}
+#flightStudy{margin-bottom:14px}
+#impact{color:var(--sun)}
 .study label{display:block;font-size:14px;margin-top:11px}
 .study label output{float:right;color:var(--sun)}
 #watch{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:11px}
@@ -105,6 +108,7 @@ button:hover{border-color:var(--sun)}
 #articulation svg{height:11px;width:38px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
 #articulation button[aria-pressed=true]{background:var(--sun);border-color:var(--sun);color:#301d0a}
 #articulation button:focus-visible{outline:2px solid var(--sea);outline-offset:2px}
+#articulation button:last-child{grid-column:1/-1;flex-direction:row;gap:7px}
 #controls label,#controls .row:last-child{font-size:14px}
 #controls label[for=tremoloRate]{grid-column:1/-1}
 #controls output{float:right;color:var(--sun);font:13px/1.5 var(--mono)}

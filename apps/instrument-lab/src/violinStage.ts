@@ -482,7 +482,9 @@ function violin(m:Meta|Setup){
     group.add(arrow);
     return {arrow,shaft,head,material};
   });
-  bowModel(stick,m.hair,ebony,silver);batch(stick);
+  const thumb="hand" in m?m.hand?.posture.thumbAt:undefined;
+  const movingBow=bowModel(stick,m.hair,ebony,silver,thumb);
+  batch(stick,movingBow?.movable);
   // Keep the pearl highlight in the same franken_threed scene path.
   stick.traverse(child=>{
     if(child instanceof T.Mesh&&child.material instanceof T.MeshPhysicalMaterial)
@@ -608,7 +610,7 @@ function violin(m:Meta|Setup){
     }
     return {strain:result,air:radiation.reading(),pad};
   }
-  function bow(index:number,pair:boolean,travel:number,clearance:number,centred:boolean){
+  function bow(index:number,pair:boolean,travel:number,clearance:number,centred:boolean,tilt=0){
     const lo=Math.min(2,Math.floor(index)),frac=index-lo;
     const pt=contact[lo]!.clone().lerp(contact[lo+1]!,frac);
     const axis=pair?pairs[lo]!:axes[lo]!.clone().lerp(axes[lo+1]!,frac).normalize();
@@ -618,6 +620,9 @@ function violin(m:Meta|Setup){
     for(let i=0;i<4;i++)surface=Math.max(surface,normal.dot(contact[i]!)+installed!.radii[i]!);
     const underside=.00075-.00021-.00006;
     pt.addScaledVector(normal,surface-normal.dot(pt)-underside+clearance);
+    // The bow points along -X from the grip. Pitch it up towards the
+    // tip while keeping the measured height over the active string.
+    if(tilt)axis.multiplyScalar(Math.cos(tilt)).addScaledVector(normal,-Math.sin(tilt));
     stick.quaternion.setFromUnitVectors(new V(1,0,0),axis);
     // The studio and the shared live arm report travel at bridge
     // centre. Only Independent measures at the individual string.
@@ -632,7 +637,11 @@ function violin(m:Meta|Setup){
     // actually pressed back during the audio block.
     const touched=shared?p[78]!:p[78]!&(1<<lane);
     ribbon(m,p[k+4]!);
-    bow(index,!!(mask&(mask>>1)),p[k+3]!,mask?0:.004,shared);
+    const flight=shared&&p[83]!>0;
+    const tilt=flight?p[81]!:0;
+    const height=flight?tilt*(p[83]!-(thumb??0)):(mask?0:.004);
+    movingBow?.flex(p[82]!,flight?p[83]!:0,tilt,p[80]!);
+    bow(index,!!(mask&(mask>>1)),p[k+3]!,height,shared,tilt);
     const body=musician(view,layer,shared&&view>=7?perform?.(p):undefined);
     for(let i=0;i<4;i++){
       flow[i]!.arrow.visible=false;

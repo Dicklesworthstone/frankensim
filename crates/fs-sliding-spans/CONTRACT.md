@@ -59,7 +59,10 @@ scales it. Aftertouch adds load, CC 67 removes some, CC 1 adds vibrato. Pitch
 bend moves the fingertip along its string and takes the string below when it
 passes an open one. CC 74 sets the contact point between 20 and 42 mm from the
 bridge through `station`. Sustain and sostenuto hold keys. The newest key's
-controllers set the one shared bow. `src/violinMidi.ts` holds these choices,
+controllers set the one shared bow. Melody and Solo use the selected
+stroke. CC 92 values 1 to 127 request tremolo at 5 to 13 strokes/s.
+CC 68 takes priority and requests legato. A wheel change alone keeps
+the active stroke. `src/violinMidi.ts` holds these choices,
 which are estimates about playing and are not fitted to a recording.
 
 ## Build in apps/instrument-lab
@@ -195,7 +198,7 @@ the finger directly. These gestures are choices for the interactive player.
 time in 48 kHz output frames after reaching contact, or −1 for an unknown
 kind or uninitialized engine. Slides and slurs retain the active draw.
 Explicitly selecting 0 for a new connected group ends the alternation
-of tremolo or starts a new draw after a short stroke. The six plans
+of tremolo or starts a new draw after a short stroke. The seven plans
 are uncalibrated playing choices.
 
 | kind | draw | preparation | hand action |
@@ -206,6 +209,7 @@ are uncalibrated playing choices.
 | 3 | Staccato | 432 | Gather up to 0.36 N extra for a 9 ms preparation and stop within 52 mm. Several bites can share one direction. |
 | 4 | Portato | 864 | Check a continuing stroke, ease the load request to 55% for 18 ms and lean back in. Reverse if there is less than 160 ms of nominal hair travel plus 8 mm. |
 | 5 | Tremolo | 0 | Brake and accelerate through alternating short draws under a held finger. |
+| 6 | Spiccato | 0 | Drop a pivoted handle, start drawing on impact and catch it on the rebound. Requires `suspension`. |
 
 `tremolo_rate(strokes_per_s)` accepts 5 to 13 individual strokes/s
 (default 9). Changing it preserves the fraction of the stroke already
@@ -218,6 +222,26 @@ the hair. The finger stays in place. Duration depends on actual travel
 under the arm and frictional reaction. The preparatory squeeze is shared
 across the engaged wires and the assembly's load limit still applies.
 G3 checks slower travel, release and retained finger contact.
+
+In spiccato the hand plans the drop from the elastic work of the
+requested bearing load on a tensioned strip. It anticipates the two
+muscle activation lags. The actual finger moment about the thumb, weight
+and normal reactions of the two moving strips drive the handle. The
+arm can reverse on the next attack while the carrier still has angular
+momentum. The grip takes the load back on ascent. A bend or a held key
+does not launch another stroke. Time in contact and peak force emerge.
+
+`rebound::RockingGuide` takes two strip contacts, the distance to
+their seat in m and the net pressing moment in N m. It returns their
+two normal forces in N at 96 kHz. The small-angle pivot has stops at
+±0.15 rad. An optional `Carrier` splits the supplied mass moments among
+the strips, a uniform shaft, a point head and a mass at the pivot. One
+cubic bending coordinate for the shaft and straight interpolation of
+its tip displacement on the web share a diagonalized inertia with the
+pivot. Local strip vibration neglects cross inertia. Deflection is
+relative to the balanced shape. The two tensioned strips already supply
+the normal compliance. The controller's work estimate adds no spring.
+G1 checks in `tests/rebound.rs` cover a pivoted guide outside music.
 
 Each string carries two transverse polarizations on both sides of the
 contact and through the bridge to the tailpiece. Another pair of waves
@@ -418,6 +442,25 @@ the next draw in proportion to achievable speed below 0.40 m/s, keeping
 at least 15 mm for release. G1 checks the handle's force balance.
 G3 checks repeated separation with the stop still seated on each body.
 
+After a handle-origin grasp, while idle, `suspension(inertia, lift,
+response, mass, midspan_n_m, quality)` installs a carrier. Units are
+kg m² about the thumb, m of ready clearance, s of return time, kg
+including the web, N/m at the centre of a simply supported shaft and
+dimensionless held Q. The study combines measurements on different
+bows with choices of posture and damping documented in the live card.
+It predicts neither the properties of a historical bow nor those of a
+particular player's grip.
+
+The violin worklet places `clearance` (m, −1 outside a throw),
+`inclination` (rad), `tip_flex` (m) and `crossing_m` (m from the
+frog) at offsets 80–83. Its two-second trace is followed by up to
+120 pairs of clearance and summed bearing reaction, sampled at the
+first solved segment end at or after each 128-frame mark during the
+throw. The force averages the last segment. Peaks and time on the
+string in that display are sampled estimates. G3 checks release and
+reattack. G5 checks the retained readings after a delayed packet and
+identical ordinary draws in one binary with the mounting on and off.
+
 The Castelbarco uses 610 mm of hair and shares up to 6 N. The worklet
 sends the 28 probes, 48 pose values, eight mean forces ordered as two
 edges per string and the 68 values of `limbs()`. The latter start with
@@ -455,8 +498,8 @@ The stage is rotated −90° about Z and viewed from +Z, orthographic
 at 4 pixels/mm over [−293, 338] × [−125, 125] mm. The wood, fittings
 and afterlengths are in the image. The live drawing projects the four
 speaking lengths, the bow and the fingers over it from the probes.
-The three interactive franken_threed views use the same probes to
-place the ribbon, string contacts and stops on the assembly. Neither
+The interactive franken_threed views use the same probes to
+place the ribbon, string contacts, stops and hands on the assembly. Neither
 display reconstructs plate deformation.
 
 The Rust tests check wave energy in the changing allpass sections and

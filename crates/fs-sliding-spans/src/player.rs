@@ -63,6 +63,7 @@ pub enum Attack {
     Staccato,
     Portato,
     Tremolo,
+    Spiccato,
 }
 
 impl Attack {
@@ -301,6 +302,7 @@ impl Arm {
                 let run = match attack {
                     Attack::Martele => 1.26 * ease(age / 0.032),
                     Attack::Staccato => ease(age / 0.028),
+                    Attack::Spiccato => ease(age / STUDY_ARM.response),
                     Attack::Portato if self.continuing => {
                         0.16 + (0.64 + 0.18 * span) * ease(age / 0.046)
                     }
@@ -368,6 +370,7 @@ pub struct Player {
     supports: Supports,
     lengths: [f64; 4],
     tension: [f64; 4],
+    bounce_station: [f64; 4],
     stops: [f64; 4],
     target: [f64; 4],
     down: u8,
@@ -442,6 +445,16 @@ impl Player {
         }
     }
 
+    pub fn bouncing(&self) -> bool {
+        self.arm.attack == Attack::Spiccato
+    }
+
+    // Stop the draw on the upward return of the carrier. The elastic
+    // strip and the string determine how long the stroke lasted.
+    pub fn catch(&mut self) {
+        self.arm.length = self.arm.drawn;
+    }
+
     pub fn sounding(&self) -> u8 {
         self.gesture
             .iter()
@@ -476,6 +489,12 @@ impl Player {
                 .advance(0., 1., false, None)
                 .expect("the mirrored opening posture is within reach");
         }
+    }
+
+    // A short rebound is played near the middle of the strip. Choose
+    // this grip at pickup only, never relocate a moving handle.
+    pub fn lift_at_middle(&mut self) {
+        self.arm.position = self.arm.centre;
     }
 
     pub fn contact(&self) -> ([f64; 2], f64, f64) {
@@ -534,10 +553,21 @@ impl Player {
 
     pub fn new(assembly: &Assembly) -> Self {
         let digits = std::array::from_fn(Digit::new);
+        // Start at 12% on the span with largest Z (Guettler, sec. 4.4).
+        // For the other spans preserve Z / beta, the open-string
+        // resistance used by the grip. Keep one lane per wire so
+        // each new finger needn't also move the whole drawing arm.
+        let z = assembly
+            .wires
+            .map(|w| (w.propagation[1] * w.propagation[2]).sqrt());
+        let peak = z.into_iter().fold(0., f64::max);
+        let bounce_station =
+            std::array::from_fn(|i| 0.12 * assembly.wires[i].propagation[0] * (z[i] / peak));
         Self {
             supports: assembly.supports,
             lengths: assembly.wires.map(|w| w.propagation[0]),
             tension: assembly.wires.map(|w| w.propagation[1]),
+            bounce_station,
             stops: [0.; 4],
             target: [0.; 4],
             down: 0,
@@ -585,7 +615,7 @@ impl Player {
                 // must not inherit its next turn or a spent bite.
                 if self.arm.attack == Attack::Tremolo {
                     self.arm.attack = Attack::Ordinary;
-                } else if self.arm.attack.length().is_finite() {
+                } else if self.arm.attack.length().is_finite() || self.bouncing() {
                     self.arm.start(Attack::Ordinary);
                 }
             } else if !slur
@@ -765,7 +795,13 @@ impl Player {
             .effort(load, 1. / self.sounding().count_ones() as f64)
     }
 
-    pub fn step(&mut self, draw: f64, pressure: f64, crossing: f64) -> Option<()> {
+    pub fn step(
+        &mut self,
+        draw: f64,
+        pressure: f64,
+        crossing: f64,
+        descending: bool,
+    ) -> Option<()> {
         let reach = self.reach();
         // Let the open spans ring, then lay one finger on each. Leave
         // the arm unloaded. The partial stop still transmits to the nut.
@@ -973,9 +1009,27 @@ impl Player {
                 Attack::Tremolo => self.arm.age > 0.,
                 _ => false,
             };
-        let ahead = self
-            .arm
-            .advance(draw, pressure, engaged != 0 || moving, self.station_m)?;
+        // Approach almost normally. The index prepares the intended
+        // attack in flight. Begin the tangential stroke at the actual
+        // impact, whatever the drop time at this bearing.
+        let station = self.station_m.or_else(|| {
+            if !self.bouncing() {
+                return None;
+            }
+            if self.focus == 0 {
+                return Some(self.arm.station);
+            }
+            let x = self.bounce_station[self.focus.trailing_zeros() as usize];
+            Some(
+                (x + 0.020 * (1. - pressure)).clamp(0.020 * self.arm.scale, 0.042 * self.arm.scale),
+            )
+        });
+        let ahead = self.arm.advance(
+            draw,
+            pressure,
+            !descending && (engaged != 0 || moving),
+            station,
+        )?;
         for (i, g) in self.gesture.iter_mut().enumerate() {
             let id = boundary[i];
             if id == UP {
@@ -987,7 +1041,11 @@ impl Player {
                 slur,
                 position: self.arm.position,
                 speed: self.arm.speed,
-                recruit: self.arm.forecast.unwrap_or(self.arm.speed.abs()),
+                recruit: if descending {
+                    draw
+                } else {
+                    self.arm.forecast.unwrap_or(self.arm.speed.abs())
+                },
                 ahead,
                 station: self.arm.station,
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },
@@ -1006,6 +1064,11 @@ impl Player {
                 pad_twist: self.pad_twist,
                 contact_time: if id == UP {
                     0.
+                } else if self.arm.attack == Attack::Spiccato {
+                    // Plant the finger through the drop. Let vibrato
+                    // grow from the start of the loaded draw, even if
+                    // the finger has stayed down over several strokes.
+                    self.digits[id].body.contact_time.min(self.arm.age)
                 } else {
                     self.digits[id].body.contact_time
                 },

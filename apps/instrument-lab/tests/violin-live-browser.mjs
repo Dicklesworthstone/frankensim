@@ -111,7 +111,23 @@ try{
       await page.keyboard.up('KeyN')
       await loadAt(false)
     }
+    await page.click('[data-stroke=spiccato]')
+    if(phone)await page.keyboard.down('KeyN')
+    else await page.evaluate(()=>midi('Keys',0x90,64,85))
+    // A complete bounce can fall between animation frames. The trace
+    // retains the load while the held finger and lifted bow settle.
+    await page.waitForFunction(()=>document.querySelector('#rebound').textContent==='Rebounded'
+      &&parseFloat(document.querySelector('#onHair').textContent)>0)
+    assert.equal(await text('#heard'),'E4')
+    assert(parseFloat(await text('#impact'))>.1)
+    assert(parseFloat(await text('#dwell'))>0)
+    assert(parseFloat(await text('#airPeak'))>0)
+    await loadAt(false)
+    await page.locator('#flightStudy').screenshot({path:prefix+'-bounce.png'})
+    if(phone)await page.keyboard.up('KeyN')
+    else await page.evaluate(()=>midi('Keys',0x80,64,0))
     await page.click('[data-stroke=staccato]')
+    assert(await page.isHidden('#flightStudy'))
     await page.click('#example')
     await loadAt(true)
     await page.screenshot({path:prefix+'-stroke.png'})

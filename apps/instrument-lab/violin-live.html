@@ -92,6 +92,7 @@
 <button data-stroke="staccato" aria-pressed="false" title="Brake the hand and lift the bow after a short draw"><svg viewBox="0 0 38 12" aria-hidden="true"><path stroke-width="4" d="M6 6h.01M19 6h.01M32 6h.01"/></svg>Staccato</button>
 <button data-stroke="portato" aria-pressed="false" title="Swell each note on the same bow"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M3 6Q19 -3 35 6M5 10H11M16 10H22M27 10H33"/></svg>Portato</button>
 <button data-stroke="tremolo" aria-pressed="false" title="Alternate short up and down strokes on a held note"><svg viewBox="0 0 38 12" aria-hidden="true"><path stroke-width="3" d="M7 10L15 2M15 10L23 2M23 10L31 2"/></svg>Tremolo</button>
+<button data-stroke="spiccato" aria-pressed="false" title="Let the bow bounce off the string once per note"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M1 2Q4 3 6 10Q12 -7 19 10Q26 -7 32 10Q34 3 37 2"/><path stroke-width="3" d="M6 10h.01M19 10h.01M32 10h.01"/></svg>Spiccato</button>
 </div>
 <label for="tremoloRate" hidden>Bow changes <output id="tremoloValue"></output><input id="tremoloRate" type="range" min="5" max="13" step="0.5" value="8"></label>
 <label for="dynamic">Dynamics <output id="dval"></output><input id="dynamic" type="range" value="58"></label>
@@ -136,6 +137,12 @@
 <div class="study">
 <div class="row"><small>Bow arm</small><output id="onHair"></output></div>
 <canvas id="armStudy" width="1080" height="448" aria-label="Arm and bow in the plane of the stroke with a separate view of contact across the strings"></canvas>
+<div id="flightStudy" hidden>
+<div class="row"><small>Spiccato · 320 ms</small><output id="rebound">Tap a note</output></div>
+<canvas id="flightPlot" width="960" height="192" aria-label="Hair clearance above the line and force on the string below it. Each division spans 40 milliseconds."></canvas>
+<div class="row readings"><span>Highest gap <output id="airPeak">—</output></span><span>Peak force <output id="impact">—</output></span><span>On string <output id="dwell">—</output></span></div>
+<p>Each division spans 40 ms. Mint follows the gap above the string. Gold shows the force as the hair bends. The peaks and contact time use samples about 2.7 ms apart. Try the same note with a heavier hand.</p>
+</div>
 <div class="row readings"><span>Shoulder <output id="shoulder"></output></span><span>Elbow <output id="elbow"></output></span><span>Wrist <output id="wrist"></output></span></div>
 <div class="row readings"><span>Bridge side <output id="nearHair"></output></span><span>Fingerboard side <output id="farHair"></output></span></div>
 <div class="row readings"><span>Bow index <output id="bowIndex"></output></span><span>Bow thumb <output id="bowThumb"></output></span><span>Neck thumb <output id="neckThumb"></output></span></div>
@@ -149,6 +156,7 @@
 <details><summary>Inside the live violin</summary>
 <p>Melody plays the last note you hold. Select Solo on the fingerboard or piano to play the same strokes over the full range. In One bow, choose Legato and overlap keys to change fingers without changing bow. Strike a held pitch again for a new stroke, even with the sustain pedal down. Slide asks the same finger to travel between stops when it can reach.</p>
 <p>Try the same phrase with each stroke. Détaché changes bow on each fresh note. In martelé the hand first stops the hair under extra weight, then releases the weight as it accelerates. Staccato brakes the hand and unloads the hair even if the finger stays down. Watch the bow direction and load.</p>
+<p>Compare staccato with spiccato on a held D. In spiccato the thumb acts as a pivot. The index tips the bow down, the hair stretches against the string and the bow springs back. In Bow arm, watch the gap close and the two sides of the ribbon take the load. Tap again to reverse the draw.</p>
 <p>For portato, overlap notes to feel the bow hand lean into each one along the same draw. For tremolo, hold a single note and watch the arm alternate short strokes. Adjust Bow changes as you play. Eight strokes a second gives sixteenth notes at 120 beats per minute. Change the pressure or slide a fingertip while the bow keeps moving.</p>
 <p>In Melody or Solo with One bow, send CC 92 before a note for tremolo. Values 1–127 move from 5 to 13 strokes a second. Vary the rate while holding the note. Zero returns the next attack to the panel setting. The legato pedal (CC 68) takes priority on new attacks. Bending a pitch or returning to a key underneath keeps the stroke.</p>
 <p>Compare Portato and Détaché on the same repeated note. Watch the two-second trace under the violin. Height shows speed and the line gets thicker as the bow bears down. A reversal crosses the centre line. A lift leaves a gap. Hold one note in Tremolo and count the reversals between the half-second marks.</p>
