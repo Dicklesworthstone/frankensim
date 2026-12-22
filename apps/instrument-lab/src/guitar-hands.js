@@ -18,10 +18,18 @@ const contours=nails.digits.map(nail=>{
 // Height in mm in the same moving contact frame as Finger::strike.
 // The wire rolls across the pad during a brush. A single stroke
 // instead transfers from the pulp to the underside of the free edge.
-function relief(bone,brush){
+function relief(bone,brush,rest){
   const lap=1000*bone[13],radius=1700*bone[17];
-  return brush?y=>radius-Math.sqrt(Math.max(0,radius**2-(y+2*lap)**2)):
-    y=>.9*(1-Math.cos(Math.PI*Math.max(0,Math.min(1,1-(lap-y)/(1.15*lap)))));
+  if(brush)return y=>radius-Math.sqrt(Math.max(0,radius**2-(y+2*lap)**2));
+  const edge=y=>.9*(1-Math.cos(Math.PI*Math.max(0,Math.min(1,1-(lap-y)/(1.15*lap)))));
+  if(!rest)return edge;
+  // Round the local contact into the rest of the pulp. Ease back
+  // to the free contour as the wire leaves the approach clearance.
+  return y=>{
+    const h=radius-Math.sqrt(Math.max(0,radius**2-y**2));
+    const w=rest*Math.max(0,1-(y/radius)**2)**2;
+    return w*h+(1-w)*edge(y);
+  };
 }
 
 // The local contact law acts at one station. The skin and plate have
@@ -94,7 +102,15 @@ export function makeHands(parent,assembly){
       p.shortNail=p.left;
       if(p.id===5)p.nailRoll=.58;
       if(p.nailEdge){
-        p.nailEdge.relief=relief(p.bone,p.nailEdge.brush);
+        const pad=p.active&&d.row[p.k+11]===9?
+          Math.max(0,Math.min(1,1+d.section[SURFACE+p.id*TIP+4]/.0035)):0;
+        p.nailEdge.relief=relief(p.bone,p.nailEdge.brush,pad);
+        if(pad){
+          // The wire lies in the pulp. Keep the nail clear of the
+          // flattened pad while the finger rests against its side.
+          const edge=p.nailEdge;
+          edge.offset=edge.offset.map((x,j)=>x+p.indent*edge.normal[j]);
+        }
         if(p.active&&!p.nailEdge.brush)p.nailEdge.bearing=bearing(d,p);
       }
       if(p.left)p.nailBend=0;

@@ -270,6 +270,62 @@ test("G3. Pedalboard slurs and soft strokes cross ports, keyboard pedals stay lo
   two.send(176,64,0);assert.equal(player.voices.length,0);
 });
 
+test("G3/G5. A rest stroke catches the ringing neighbour after the nail escapes",()=>{
+  const play=(cc,block)=>{
+    const {live,port,player,advance,attacks,commands}=keyboard("ten-wood");
+    const keys=port("keys"),foot=port("foot");
+    keys.send(144,59,88);player.flush();advance(11022);
+    foot.send(176,80,cc);keys.send(144,64,90);
+    foot.send(176,121,0);player.flush(); // a pending attack keeps its gesture
+    const move=commands.findLast(e=>e.move).move;
+    assert.equal(move.rest?.s,cc>=64?4:undefined);
+    let release=0,touch=0,peak=0,energy=0;
+    const samples=[];
+    for(let i=0;i<14500;i+=block)advance(Math.min(block,14500-i),(t,r,n)=>{
+      for(let j=0;j<n;j++){
+        const k=j*STRIDE,p=k+FINGERS+8*TIP;
+        samples.push(r[k+HALL]);
+        if(r[k+31+50])release=t+j;
+        if(r[p+11]===9&&r[p+7]>0){
+          touch||=t+j;
+          peak=Math.max(peak,r[p+7]);
+          assert.ok(r[k+22+40+2]>=r[p+7]-1e-6);
+        }
+        if(t+j>21000)energy+=r[k+22+40+7];
+      }
+    });
+    assert.deepEqual(attacks,[59,64]);
+    assert.ok(release>11022);
+    if(cc>=64){
+      assert.ok(touch>release&&peak>0);
+      assert.equal(live.plan.fingers[3].off-live.plan.fingers[3].on,125*48);
+    }else assert.equal(touch,0);
+    keys.send(144,64,90);player.flush();
+    assert.equal(commands.findLast(e=>e.move).move.rest,undefined);
+    keys.reset();foot.reset();
+    return {samples:Float32Array.from(samples),energy};
+  };
+  const free=play(63,109),rest=play(127,109);
+  assert.ok(rest.energy<free.energy*.5);
+  assert.deepEqual(play(127,14500),rest);
+});
+
+test("G3. The thumb crosses from VII to VI and yields to the next attack or mute",()=>{
+  const {live,advance,attacks}=keyboard("ten-gold"),{digits}=instrument(a,"ten-gold").player;
+  const shape=grasp(digits,"Open",0,6,live.wires);
+  const play=s=>live.command({shape,move:motion(digits,shape,s,110,1.4,0,1,live.wires,undefined,85)});
+  play(6);advance(3200);
+  const pad=live.plan.fingers[0];
+  assert.equal(pad.s,0);assert.ok(pad.plant&&pad.on<live.now&&pad.off>live.now);
+  play(0);
+  assert.ok(live.queue.find(e=>e.op==="pluck").time>=pad.off);
+  advance(5300);assert.equal(attacks.length,2);
+  live.command({hush:true});advance(4000);
+  assert.ok(!live.plan.fingers[0].plant);
+  assert.equal(live.queue.length,0);
+  assert.equal(attacks.length,2);
+});
+
 test("G3/G5. Tremolo rotates three real nails over the bass and cancels the reach on key-up",()=>{
   const run=block=>{
     const {live,player,port,advance,attacks}=keyboard("ten-wood");

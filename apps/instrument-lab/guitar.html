@@ -138,13 +138,16 @@
 <section id="pad" aria-label="Play by hand" tabindex="-1" hidden>
  <div id="midiLine">
   <button id="legato" aria-pressed="false" aria-describedby="legatoHint">Legato</button>
+  <button id="apoyando" aria-pressed="false" aria-controls="restControl" aria-describedby="restHint">Rest stroke</button>
   <button id="tremolo" aria-pressed="false" aria-controls="rotationControl">Tremolo</button>
+  <label id="restControl" hidden>Landing <input type="range" id="restTime" aria-label="Rest stroke landing time in milliseconds" min="55" max="125" step="5" value="85"><output id="restDuration">85 ms</output></label>
   <label id="rotationControl" hidden>Hold F, G or H <input type="range" id="rotation" aria-label="Tremolo strokes per second" min="5" max="13" step=".5" value="10"><output id="tempo">10/s</output></label>
   <button id="midi" aria-describedby="midiPorts">Connect MIDI</button>
   <span id="midiPorts" role="status"></span>
   <span id="midiVoice"></span>
  </div>
  <p id="legatoHint" hidden>Hold one string in Open and move Solo fret or press ← →. On MIDI, overlap two keys on the same channel.</p>
+ <p id="restHint" hidden>Hold G, let it ring, then play H. The ring finger lands on the B string. Listen for the B to fade.</p>
  <div id="chords" aria-label="Chord shape"></div>
  <p id="hints">Hold A–H to pluck. Release to damp. Strum with ↓ or ↑. Space mutes all.</p>
  <div id="keys"></div>
@@ -190,6 +193,7 @@
  <p>Loop B1 bar 28. The middle and ring fingers move toward the sound hole to pluck high E and D. Switch to Fretting and watch the little finger hold a lower D while C falls to B on the first string.</p>
  <p>All six main strings use properties from the same <a href="https://euphonics.org/wp-content/uploads/2022/03/Guitar_II.pdf#page=2">set studied by Jim Woodhouse</a>. A thin coat of spirit varnish adds mass, stiffness and loss to the wooden plates. Its thickness and recipe are assumptions.</p>
  <h3>Bring a keyboard</h3>
+ <p>Try a rest stroke, or <i>apoyando</i>. In Open, hold B3 and add E4. The ring finger plucks E and comes to rest against B. The thumb travels the other way. Compare with the free stroke, <i>tirando</i>, where the finger curls clear. MIDI CC 80 from 64 to 127 asks for a 55 to 125 ms landing. Lower values leave it to the screen control. A chord, a quick change of position or a string out of reach can keep the finger from landing.</p>
  <p>Try the modulation wheel on a held C. The fretting finger rocks along the neck. On an open string the wheel moves a tensioner instead.</p>
  <p>Release one key of a chord. Watch the finger lift while its neighbours stay planted. On keyboards that send release velocity, easing the key up slowly lets a fretted note linger longer. Hold the sustain pedal to postpone the lift.</p>
  <p>For a trill, turn on Legato or send MIDI CC 68. Hold middle C and tap the D above it. The lower finger stays on the string while the other strikes and rolls off. To move on to D, release C first. A chord played together still uses separate strings. If the new stop is beyond reach or the hand is still arriving, the player can pluck again.</p>

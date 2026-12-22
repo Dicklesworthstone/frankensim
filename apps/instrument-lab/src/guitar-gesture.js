@@ -137,9 +137,10 @@ export function fingerAt(track,t,d){
   if(t<on){
     const u=unit((t-start)/(on-start));
     const tip=mix(from,touch,track.brush?glide(u):ease(u));
-    tip[2]+=16*(u*(1-u))**2*min(6,(on-start)/430);
+    if(!track.plant)tip[2]+=16*(u*(1-u))**2*min(6,(on-start)/430);
     return tip;
   }
+  if(track.plant&&t<=off)return mix(touch,track.press,ease(unit(min(t-on,off-t)/(.020*RATE))));
   if(t<=off)return mix(touch,leave,(t-on)/max(1,off-on));
   const u=unit((t-off)/3600),roll=6.75*u*(1-u)**2;
   const tip=mix(leave,rest,ease(u));
@@ -180,6 +181,21 @@ export function retract(plan,d,t,now){
   if(!p||p.off<=t)return;
   const leave=fingerAt(p,t,d);
   plan.fingers[d]={start:t,on:t,off:t,from:leave,leave,touch:leave,dir:0,previous:before(p,t,now)};
+}
+
+// A measured separation starts the last part of a rest stroke. Keep
+// the wrist, carry the pulp to the near side of the next wire and
+// return along its normal. Loaded motion comes from the contact port.
+export function settle(plan,wires,{s,params},t,now){
+  const d=params[0],x=1000*params[8],angle=params[11];
+  const [r,v]=rightAt(plan,t),from=fingerAt(plan.fingers[d],t,d);
+  const press=[r-x,wireY(s,-x,wires.length)-v,wireZ(wires[s],-x,params[9])];
+  const touch=press.slice();
+  approach(touch,angle,.0035);
+  approach(press,angle,-params[6]);
+  const on=t+max(360,travel(distance(from,touch),1350)),off=on+Math.round(params[7]*RATE);
+  return plan.fingers[d]={start:t,on,off,from,touch,press,leave:touch,s,dir:0,plant:true,angle,
+    previous:before(plan.fingers[d],t,now)};
 }
 
 export function reach(plan,move,wires,digits,t,ready,palmClear,now=t){

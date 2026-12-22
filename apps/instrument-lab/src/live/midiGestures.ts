@@ -29,6 +29,7 @@ interface Channel {
   bend: number;
   legato: boolean;
   tremolo: number;
+  general: number[];
   rpn: number;
   /** Most significant byte and least significant byte of controllers 0 to 31. */
   msb: number[];
@@ -39,6 +40,7 @@ interface Channel {
 
 const fresh = (bendRange: number): Channel => ({
   bendRange, bend: 0, legato: false, tremolo: 0, rpn: NULL_PARAMETER,
+  general: [0, 0, 0, 0],
   msb: new Array(32).fill(0), lsb: new Array(32).fill(0), wide: new Array(32).fill(false), notes: new Set(),
 });
 
@@ -90,6 +92,13 @@ export class MidiGestures {
    * strokes. Keep the stronger of the member and zone requests. */
   tremolo(channel: number): number {
     return Math.max(this.channels[channel]!.tremolo, this.channels[this.manager(channel)]!.tremolo);
+  }
+
+  /** General-purpose controls 5–8. As with legato, allow a foot
+   * switch on the zone manager to affect each member's next attack. */
+  general(channel: number, cc: 80 | 81 | 82 | 83): number {
+    const i = cc - 80;
+    return Math.max(this.channels[channel]!.general[i]!, this.channels[this.manager(channel)]!.general[i]!);
   }
 
   private scope(channel: number, state: Channel): number | null {
@@ -176,6 +185,7 @@ export class MidiGestures {
       case 67: this.emit({ kind: "pedal", channel, pedal: "soft", value: value / 127 }, timeStamp); return;
       case 68: state.legato = value >= 64; return;
       case 74: this.emit({ kind: "timbre", channel, note, value: value / 127 }, timeStamp); return;
+      case 80: case 81: case 82: case 83: state.general[number - 80] = value / 127; return;
       case 92: state.tremolo = value / 127; return;
       case 101: state.rpn = (value << 7) | (state.rpn & 0x7f); return;
       case 100: state.rpn = (state.rpn & 0x3f80) | value; return;
@@ -217,6 +227,7 @@ export class MidiGestures {
     state.bend = 0;
     state.legato = false;
     state.tremolo = 0;
+    state.general.fill(0);
     state.msb.fill(0);
     state.lsb.fill(0);
     state.wide.fill(false);

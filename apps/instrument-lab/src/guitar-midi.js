@@ -243,7 +243,7 @@ export class MidiPlayer {
     return [mm*(this.build==="bridge"?.51:1),weight];
   }
   stroke(v,grip){
-    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires);
+    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires,undefined,v.restMs);
   }
   refresh(){
     // The upper line gets the three rotating fingers. Sustain holds
@@ -302,7 +302,9 @@ export class MidiPlayer {
         this.refresh();
       }
       const legato=this.settings().legato||[...this.controllers({device})].some(p=>p.gestures.legato(channel));
-      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato};
+      const amount=max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,80)));
+      const restMs=amount>=.5?55+Math.round(70*(amount*127-64)/63):this.settings().restMs;
+      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs};
       if(!this.player.tuning.some(open=>note>=open&&note<=open+12)){
         this.report(device.name+" · Note "+note+" is outside the first twelve frets.");
         return;

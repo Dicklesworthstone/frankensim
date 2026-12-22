@@ -174,6 +174,24 @@ allows 2.7 m/s at the wrist and 2.98 m/s at a fretting fingertip,
 including its arc above the wire. The 24 ms minimum change of finger
 position and the speed limits are player assumptions.
 
+For a rest stroke (*apoyando*), the finger goes on to the next bass
+string. The thumb goes toward the trebles, including across VII to VI.
+The direction matters even before release. Compare the plucking paths
+in [Pavlidou and Richardson, Fig. 5](https://www.ioa.org.uk/system/files/proceedings/m_pavlidou_and_be_richardson_the_string-finger_interaction_in_the_classical_guitar_theoretical_model_and_exper.pdf#page=5).
+Here the intended drop during the stroke cancels the climb over the
+free margin. The normal makes an angle of atan(depth/overlap) with
+the downward vertical. The string still slips free under load.
+
+In Play by hand the sample of that escape starts the reach to the
+near side of the next wire. Keep the wrist in place. The pulp descends
+one mm for every four mm across and aims one sixth of a pad depth past
+the wire. The nail stays clear. The pad can bounce, slip or damp the
+wire. The angles, stance, 7.5 ms minimum flight and landing times are
+playing choices. A held B3 will usually fade when E4 is played this
+way. Playing both together protects the chord. Another stroke on the
+same finger, a wrist shift or an unreachable neighbour can take priority.
+Strums and the rotating strokes of a tremolo have their own paths.
+
 A hammer uses the same pad and crown as an ordinary stop. Retain the
 lower stop through the approach and the first 6 ms of the higher note
 so the wire has a firm support until the higher finger lands. For an
@@ -378,6 +396,7 @@ an input sends notes its pedals apply only to its own keys.
 | CC 66 sostenuto | Catch only the keys down at the instant the pedal goes down. |
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
 | CC 68 legato or the Legato button | Overlap single notes on one device and channel to hammer or pull on the same string. Hold the first key and release the second to return. A released lower key leaves the sequence. |
+| CC 80 or Rest stroke | At note-on, 64–127 sets the landing time from 55 to 125 ms, including 20 ms on approach and 20 ms to withdraw. Below 64 use the screen control. |
 | CC 92 tremolo or the Tremolo button | Rotate ring, middle and index on the highest held treble on strings 1–3. The thumb can play a separate bass line. CC 92 sets 5–13 strokes/s, with zero returning control to the button. |
 | Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
 | CC 1 and 33 modulation | Rock the fretting finger at 5.5 Hz by up to ±1.65 mm. On open strings the ideal tensioner oscillates at that rate by up to ±1.3% of the original load. |

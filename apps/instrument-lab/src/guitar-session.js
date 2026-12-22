@@ -1,7 +1,7 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
 import {Guitar,RATE,STRIDE,LIFT,stringName,hammer,draw} from "./guitar-engine.js";
-import {shift,reach,release,retract,withdraw} from "./guitar-gesture.js";
+import {shift,reach,release,retract,withdraw,settle} from "./guitar-gesture.js";
 import {homeWrist} from "./guitar-posture.js";
 
 const SEAT=739;
@@ -91,6 +91,19 @@ export class Session {
         if(!b.box_touch(s,1,...params))return false;
         this.digits[s]=params[0];
         return true;
+      case "land": {
+        // The adjacent string may have changed fret while the hand
+        // was approaching. If so, come clear without a forced re-seat.
+        if(!b.box_touch(s,8,...params)){
+          const d=params[0];
+          if(this.plan.fingers[d]===e.track){
+            retract(this.plan,d,e.time,this.now);
+            this.busy[d]=e.time;
+            this.changed=true;
+          }
+        }
+        return true;
+      }
       case "sweep":
         this.playing[params[3]]=e;
         return b.box_sweep(...params);
@@ -236,9 +249,36 @@ export class Session {
     this.busy[m.d]=at+1184;
     this.changed=true;
   }
+  clearAt(s){
+    let until=0;
+    for(let track of this.plan.fingers){
+      while(track){
+        if(track.plant&&track.s===s)until=Math.max(until,track.off);
+        if(track.start<=this.now)break;
+        track=track.previous;
+      }
+    }
+    return until;
+  }
   place(move,t,due=t){
+    // A pad already damping this wire must leave it before a new
+    // attack, even when the incoming digit is a different one.
+    if(!move.direction)due=Math.max(due,this.clearAt(move.s));
     return reach(this.plan,move,this.wires,this.models,t,Math.max(due,this.ready,this.busy[move.d]),
       Math.max(...this.busy),this.now);
+  }
+  follow(e,d){
+    const {rest,track}=e;
+    if(!rest||this.plan.fingers[d]!==track||this.plan.arm!==e.wrist)return;
+    const {s,params}=rest;
+    // Leave the partner of a chord alone. A second hand position, a
+    // strum or a prepared attack has priority over follow-through.
+    if(this.last[s]&&track.off-this.last[s].time<.060*RATE||
+      this.queue.some(q=>q.op==="sweep"||q.op==="silence"||
+        q.s===s&&["pluck","finger","stop","lift","seat","damp"].includes(q.op)))return;
+    const path=settle(this.plan,this.wires,rest,track.off,this.now);
+    this.busy[d]=path.off;
+    this.add(path.on,"land",s,params,path);
   }
   command(e,stamp=this.now){
     let t=Math.max(this.now,Math.floor(stamp));
@@ -367,12 +407,13 @@ export class Session {
         this.release.fill(0);
       }else{
         this.queue=this.queue.filter(c=>!(c.s===s&&c.op==="damp"));
-        this.add(at,"pluck",s,params,this.plan.fingers[d]);
+        const attack=this.add(at,"pluck",s,params,this.plan.fingers[d]);
+        if(m.rest){attack.rest=m.rest;attack.wrist=this.plan.arm;}
         this.busy[d]=at+1184;
         this.release[s]=at+3520;
       }
     }else if(e.up!=null&&this.release[e.up]){
-      this.add(Math.max(t+(e.dwell??0),this.release[e.up]),"damp",e.up,e.lift);
+      this.add(Math.max(t+(e.dwell??0),this.release[e.up],this.clearAt(e.up)),"damp",e.up,e.lift);
       this.release[e.up]=0;
     }
   }
@@ -400,6 +441,7 @@ export class Session {
         for(let j=0;j<count;j++)if(row[j*STRIDE+31+10*e.s]){
           e.track.off=this.now+j;
           if(e.arm)e.arm.off=e.track.off;
+          this.follow(e,d);
           this.playing[d]=null;
           this.changed=true;
           break;

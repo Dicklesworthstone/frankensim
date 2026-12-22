@@ -37,7 +37,7 @@ function locate(list,t,byTouch=false){
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
-let chord="Open",shape,legato=false,rotating=false;
+let chord="Open",shape,legato=false,rotating=false,apoyando=false;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false,bones=false;
 let flow=false,orbit=false;
@@ -163,7 +163,8 @@ function render(){
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
     hands:palm?"Wrist "+(section[PALM]*1000).toFixed(2)+" mm  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
-      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing","Lifting","Damping"][row[FINGERS+digit*TIP+11]],
+      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing","Lifting",
+        section[SURFACE+digit*TIP+3]?"Rest stroke":"Damping"][row[FINGERS+digit*TIP+11]],
     release:(pad?"Soft pad":"Nail section")+"  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"11 braces · 4 bars  /  String "+stringName(selected)+"  /  ΔT "+row[PULL+selected].toFixed(3)+" N",
     air:airMap?"Inside top  ·  16 modes  /  ±12 Pa":"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
@@ -176,6 +177,7 @@ function render(){
     title("lens",cut&&bones?"Inside the grip":palm?"Damping a chord":damping?"Quieting one string":lens);
     title("lead",cut&&bones?"Follow the arc of each fingertip. Four fingers bend at three knuckles. The thumb has two phalanges and turns at the base of the palm.":
       palm?"The wires push the wrist above its resting target. Step back 10 ms at a time. Which string touches first? Anatomy shows the two contact patches on each wire.":
+      damping&&section[SURFACE+digit*TIP+3]?"After the nail lets go, the same finger lands on the string beside it. Watch the pressure rise as the wire moves into the soft pad.":
       damping?"The ring finger returns as the middle finger plays the string beside it. Step back 1 ms at a time. Watch the wire bounce against the soft pad before it settles.":lead);
   }else if(view==="release"){
     const [sub,lens,lead]=description(view);
@@ -212,7 +214,7 @@ function render(){
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
   const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
-    pad?fingers[pad]+" · damping":
+    pad?fingers[pad]+(section[SURFACE+pad*TIP+3]?" · rest stroke":" · damping"):
     event.pending||event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
       "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle";
   if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
@@ -437,7 +439,7 @@ function startMidi(){
       if(follow)selected=s;
     }
     tr.send(e);
-  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),legato,hz:rotationRate()}));
+  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),legato,restMs:restTime(),hz:rotationRate()}));
   midiPermission().then(state=>{
     if(source===midi&&state==="granted"&&!disconnected)connectMidi();
   });
@@ -473,6 +475,9 @@ function mark(s,move,join){
   const event=hand[s]=[transport.liveTime+LEAD,s,shape.frets[s],Infinity,move.depth,move.x,move.d,0,0];
   if(join)event.pending=move.id=++linkId;
 }
+function restTime(){
+  return apoyando?Number($("restTime").value):0;
+}
 function rotationRate(){
   return rotating?Number($("rotation").value):0;
 }
@@ -490,7 +495,7 @@ function playHand(s,dir=0,step){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
-  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires());
+  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires(),undefined,restTime());
   for(let i=0;i<strings.length;i++){
     if(dir?shape.frets[i]<0:i!==s)continue;
     mark(i,move,step?.join);
@@ -746,12 +751,17 @@ function setup(){
     legato=!legato;press("legato",legato);
     $("legatoHint").hidden=!legato;
   };
+  $("apoyando").onclick=()=>{
+    apoyando=!apoyando;press("apoyando",apoyando);
+    $("restControl").hidden=!apoyando;
+    $("restHint").hidden=!apoyando;
+  };
   $("tremolo").onclick=()=>{
     rotating=!rotating;press("tremolo",rotating);
     $("rotationControl").hidden=!rotating;
     rotateHeld();
   };
-  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"],["rotation","tempo","/s"]]){
+  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"],["rotation","tempo","/s"],["restTime","restDuration"," ms"]]){
     $(id).oninput=()=>{
       title(out,$(id).value+unit);
       if(id==="fret"&&!solo())choose("Open");
