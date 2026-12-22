@@ -8,6 +8,16 @@ export {midiPermission}
 export type Bow = {level: number, pressure: number, vibrato: number}
 const limit = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x))
 
+/** CC 92 requests the same 5–13 bows/s as the live cello. CC 68 wins
+ * on a fresh strike. The rate stays continuous on an existing stroke. */
+export function bowStroke(stroke: string, rate: number, m?: Expression) {
+  const depth = m?.tremolo
+  return {
+    stroke: m?.legato ? 'legato' : depth ? 'tremolo' : stroke,
+    rate: depth ? 5 + 8 * limit((127 * depth - 1) / 126) : rate
+  }
+}
+
 /** What a MIDI player asks of the bow arm and the left wrist. The sliders give
  * the resting hand, reached at velocity 64. The string decides the sound.
  *
@@ -57,8 +67,9 @@ export function violinHands(player: Player) {
   const fingers = new Map<string, {key: Held, id: string}>()
   let serial = 0
   let lead: Held | undefined
-  return monophonicMidi(held, {
+  const attach = monophonicMidi(held, {
     available: player.available,
+    cancelZone: true,
     supports: note => note >= 55 && note <= 88,
     outside: player.outside,
     changed(_attack, release, cancel) {
@@ -70,7 +81,10 @@ export function violinHands(player: Player) {
         // including partial sustain. A slow release takes up to 30 ms to
         // lift the hair. Cancellation always interrupts contact immediately.
         const frames = key === lead && release !== undefined ? Math.round(1440 * (1 - limit(release))) : 0
-        player.lift(id, cancel !== undefined && token.startsWith(cancel), frames)
+        // A manager can cancel several member channels on the same port.
+        // Removing a separate pedalboard only releases its sustain.
+        const interrupted = cancel !== undefined && token.split('/')[1] === cancel.split('/')[1]
+        player.lift(id, interrupted, frames)
       }
       lead = newest
       for (const [token, key] of held) {
@@ -85,7 +99,18 @@ export function violinHands(player: Player) {
       }
     }
   })
+  const silence = attach.clear
+  return Object.assign(attach, {clear() {
+    silence()
+    fingers.clear()
+    lead = undefined
+  }})
 }
 
-export const connect = (player: Player, report: Parameters<typeof listenToMidi>[1]) =>
-  listenToMidi(violinHands(player), report)
+export function connect(player: Player, report: Parameters<typeof listenToMidi>[1]) {
+  const hands = violinHands(player)
+  const ports = listenToMidi(hands, report)
+  // Escape, focus changes and switching surfaces end the current notes.
+  // Only losing a port should discard its negotiated MPE zone and ranges.
+  return {reset: hands.clear, dispose: ports.dispose}
+}

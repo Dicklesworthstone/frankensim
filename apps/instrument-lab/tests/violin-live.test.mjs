@@ -5,7 +5,7 @@ import {test as run} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
 import {decodeMidiExpression} from '../src/live/midiInput.ts'
-import {bowGesture,violinHands} from '../src/violinMidi.ts'
+import {bowGesture,bowStroke,violinHands} from '../src/violinMidi.ts'
 
 const path=process.env.VIOLIN_LIVE_PAGE
 const test=(name,body)=>run(name,{skip:path?false:'Set VIOLIN_LIVE_PAGE to a built Play-Violin.html'},body)
@@ -1067,6 +1067,60 @@ test('G3 the hardest key is at least 12 dB above the softest, and both keep the 
     const range=10*Math.log10(power[1]/power[0])
     assert(range>12,'GDAE'[string]+' stop '+stop+' gave '+range+' dB')
   }
+})
+
+run('G3 MPE bow rate follows the player. All off ends notes and keeps the bend range.',()=>{
+  const strikes=[],strokes=[]
+  const hands=violinHands({
+    available:()=>true,outside:assert.fail,
+    bow:m=>strokes.push(bowStroke('staccato',8,m)),
+    press:(_id,note,bend,again)=>strikes.push({note,bend,again}),
+    bend(){},lift(){}
+  })
+  const keyboard=hands('k','Keys'), pedal=hands('p','Pedal')
+  const send=(input,...bytes)=>input.accept(decodeMidiExpression(bytes),0)
+  send(pedal,0xb0,92,1)
+  send(keyboard,0x91,62,64)
+  assert.deepEqual(strokes.at(-1),{stroke:'tremolo',rate:5})
+  send(keyboard,0xb1,92,64)
+  assert.deepEqual(strokes.at(-1),{stroke:'tremolo',rate:9})
+  send(pedal,0xb0,92,127)
+  assert.deepEqual(strokes.at(-1),{stroke:'tremolo',rate:13})
+  send(keyboard,0xb0,68,127)
+  assert.equal(strokes.at(-1).stroke,'legato')
+  pedal.reset()
+  send(keyboard,0xb0,68,0)
+  assert.deepEqual(strokes.at(-1),{stroke:'tremolo',rate:9})
+  send(keyboard,0xb1,121,0)
+  assert.deepEqual(strokes.at(-1),{stroke:'staccato',rate:8})
+  for(const [cc,value] of [[101,0],[100,0],[6,12]])send(keyboard,0xb1,cc,value)
+  assert.equal(strikes.length,1)
+  hands.clear()
+  send(keyboard,0xe1,0,96)
+  send(keyboard,0x91,62,64)
+  assert.deepEqual(strikes[1],{note:62,bend:6,again:undefined})
+})
+
+run('G0 a manager ends its own MPE zone without cutting the other hand or controller',()=>{
+  const lifted=[]
+  const hands=violinHands({
+    available:()=>true,outside:assert.fail,bow(){},bend(){},press(){},
+    lift:(id,cancelled)=>lifted.push([id.split('#')[1],cancelled])
+  })
+  const keys=hands('k/1','Keys'),other=hands('k','Other')
+  const send=(input,...bytes)=>input.accept(decodeMidiExpression(bytes),0)
+  for(const [cc,n] of [[101,0],[100,6],[6,2]])send(keys,0xb0,cc,n)
+  send(keys,0x91,62,77)
+  send(other,0x91,62,77)
+  send(keys,0x93,70,77)
+  send(keys,0x92,65,77)
+  send(keys,0xb0,64,127)
+  send(keys,0x81,62,64)
+  send(keys,0xb0,120,0)
+  assert.deepEqual(lifted,[['1',true],['4',true]])
+  send(keys,0x83,70,64)
+  send(other,0xb0,123,0)
+  assert.deepEqual(lifted.slice(2),[['3',false],['2',true]])
 })
 
 run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{

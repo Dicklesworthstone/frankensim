@@ -218,6 +218,31 @@ try{
     assert.equal(await text('#performer'),'Keys · Ch 1')
     await midi('Keys',0x80,64,0)
     assert(await page.isHidden('#performer'))
+    // The shared CC 92 request overrides the selected short stop. Count
+    // actual changes of direction in the solved probes, even during a bend.
+    await midi('Keys',0xb0,92,64)
+    await midi('Keys',0x91,64,90)
+    await loadAt(true)
+    assert.match(await text('#performer'),/Keys · Ch 2 · Tremolo 9\.0\/s/)
+    await midi('Keys',0xb1,92,127)
+    await midi('Keys',0xe1,0,65)
+    assert.match(await text('#performer'),/Tremolo 13\.0\/s/)
+    const turns=await page.evaluate(async()=>{
+      const directions=new Set()
+      for(let i=0;i<42;i++){
+        const label=document.querySelector('#bowWay').textContent
+        if(label.startsWith('To '))directions.add(label)
+        if(directions.size===2)break
+        await new Promise(res=>setTimeout(res,25))
+      }
+      return Array.from(directions).sort()
+    })
+    assert.deepEqual(turns,['To frog','To tip'])
+    await midi('Keys',0xb0,123,0)
+    assert.equal(await text('#heard'),'—')
+    await midi('Keys',0xb1,121,0)
+    await midi('Keys',0xb0,92,0)
+    await loadAt(false)
     await page.click('#reset')
     // Two controllers share the hand. Unplugging one leaves the other playing.
     await page.click('#showKeys')
@@ -240,16 +265,18 @@ try{
     assert.equal(await text('#heard'),'—')
     await page.setViewportSize({width:390,height:844})
     await page.screenshot({path:prefix+'-narrow.png'})
-    // First play asks once. A refused grant or explicit unplug leaves
-    // the instrument playable and never causes repeated prompts.
+    // The first note must not surprise a player with a MIDI prompt.
+    // An explicit connection can be declined, then retried.
     await page.goto(page.url().split('#')[0]+'#first-play')
     await page.reload()
     assert.equal(await page.evaluate(()=>requests),0)
     await page.keyboard.down('KeyX')
     await loadAt(true)
-    assert.match(await text('#ports'),/denied/)
+    assert.equal(await page.evaluate(()=>requests),0)
     assert.equal(await text('#heard'),'A3')
     await page.keyboard.up('KeyX')
+    await page.click('#midi')
+    await page.waitForFunction(()=>document.querySelector('#ports').textContent.includes('denied'))
     await page.keyboard.press('KeyZ')
     assert.equal(await page.evaluate(()=>requests),1)
     await page.click('#midi')
@@ -261,6 +288,36 @@ try{
     await page.keyboard.press('KeyZ')
     assert.equal(await page.evaluate(()=>requests),2)
   }
+  await page.click('#showKeys')
+  await page.click('#solo')
+  assert(await page.isVisible('#articulation'))
+  await page.click('[data-stroke=legato]')
+  await page.locator('#keys').scrollIntoViewIfNeeded()
+  // Each natural has a playable part past the sharps, including both
+  // sides of the B4/C5 split on a narrow screen.
+  const targets=await page.locator('#keys button').evaluateAll(keys=>keys.map(b=>{
+    const r=b.getBoundingClientRect()
+    const pick=document.elementFromPoint(r.x+.5*r.width,r.y+.8*r.height)
+    return Number(pick?.closest('button')?.dataset.midi)
+  }))
+  assert.deepEqual(targets,Array.from({length:34},(_,i)=>55+i))
+  await page.keyboard.down('BracketRight')
+  assert.equal(await text('#heard'),'D6')
+  await page.keyboard.down('Backslash')
+  assert.equal(await text('#heard'),'E6')
+  await loadAt(true)
+  await settle(860)
+  const high=await page.evaluate(()=>pitchNear(440*2**(19/12)))
+  console.log('E6',high)
+  assert(high.r>.9&&Math.abs(1200*Math.log2(high.hz/440)-1900)<25)
+  await page.keyboard.up('Backslash')
+  assert.equal(await text('#heard'),'D6')
+  await page.keyboard.up('BracketRight')
+  await page.screenshot({path:prefix+'-compass.png'})
+  await page.click('#showStrings')
+  assert(await page.isVisible('#articulation'))
+  await page.click('#chords')
+  assert(await page.isHidden('#articulation'))
   assert.equal(await wide(),false,'the page scrolls sideways')
   await page.screenshot({path:prefix+'-end.png'})
   assert.deepEqual(errors,[])

@@ -3,8 +3,9 @@ const $=id=>document.getElementById(id)
 const names=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
 const label=midi=>names[midi%12]+(Math.floor(midi/12)-1)
 const roots=[55,62,69,76]
-const codes=['Z','S','X','D','C','V','G','B','H','N','M','K',',','Q','2','W','3','E','R','5','T','6','Y','U','8','I']
-const map=new Map(codes.map((key,index)=>[key===','?'Comma':(/^\d$/.test(key)?'Digit':'Key')+key,55+index-(index>12?1:0)]))
+const codes=['Z','S','X','D','C','V','G','B','H','N','M','K',',','Q','2','W','3','E','R','5','T','6','Y','U','8','I','9','O','0','P','[','-',']','=','\\']
+const symbols={',':'Comma','[':'BracketLeft',']':'BracketRight','-':'Minus','=':'Equal','\\':'Backslash'}
+const map=new Map(codes.map((key,index)=>[symbols[key]??(/^\d$/.test(key)?'Digit':'Key')+key,55+index-(index>12?1:0)]))
 const held=new Map(), buttons=[], strings=[], dots=[], numbers=[]
 const stringKeys=roots.map(()=>[]), pianoKeys=[], pads=[]
 const swipes=new Map()
@@ -82,12 +83,18 @@ for(let i=3;i>=0;i--){
   }
 }
 let white=0
-for(let i=0;i<=24;i++){
+for(let i=0;i<=33;i++){
   const b=makeKey('keys',55+i)
-  if(b.classList.contains('sharp'))b.style.left=100*white/15+'%'
+  // Twenty naturals. On a phone fold between B4 and C5, where
+  // no black key straddles the split. Keep tab order ascending.
+  if(white>=10)b.classList.add('upper')
+  if(b.classList.contains('sharp')){
+    b.style.setProperty('--column',white)
+    b.style.setProperty('--half',white%10)
+  }
   else white++
   const k=document.createElement('kbd')
-  k.textContent=i===12?', Q':codes[i+(i>12?1:0)]
+  k.textContent=i===12?',Q':codes[i+(i>12?1:0)]
   b.append(k)
 }
 for(const octave of [1,0]){
@@ -119,8 +126,14 @@ let shownDynamics,shownPressure,shownVibrato
 function bowCommand(){
   const [level,pressure,vibrato]=sliders.map(s=>Number(s.value)/100)
   const bow={level,pressure,vibrato}
-  return {type:'controls',station:0,stroke:player?.legato?'legato':stroke,rate:Number(tremoloRate.value),
+  return {type:'controls',station:0,...violinMidi.bowStroke(stroke,Number(tremoloRate.value),player),
     ...player?violinMidi.bowGesture(bow,player):bow}
+}
+function showPerformer(){
+  const request=melody&&physical&&player
+  const gesture=request?.legato?' · Legato':request?.tremolo?
+    ' · Tremolo '+bowCommand().rate.toFixed(1)+'/s':''
+  $('performer').textContent=midiDevice+gesture
 }
 function options(){
   const [d,p,v]=sliders.map(s=>Number(s.value))
@@ -147,7 +160,7 @@ function showNotes(){
     notes.push(label(midi))
     const stop=stringKeys[string][midi]
     if(stop!==undefined)next.add(stop)
-    // Two strings can sound the same key, and the board extends above the keyboard.
+    // Two strings can sound the same key.
     if(pianoKeys[midi]!==undefined)next.add(pianoKeys[midi])
     if(pads[midi])for(const id of pads[midi])next.add(id)
   }
@@ -191,7 +204,7 @@ function sync(interruptedString,returning=false,restrike,moving,releaseFrames=0)
   // The next key or an explicit stop will supply the next bow command.
   if(lead&&conductor!==player){player=conductor;if(!melody)options()}
   $('performer').hidden=!lead||!player||!midiDevice
-  if(lead&&player&&midiDevice)$('performer').textContent=midiDevice+(player.legato?' · Legato':'')
+  if(lead&&player&&midiDevice)showPerformer()
   for(let i=0;i<4;i++){
     const old=playing.get(i),h=next.get(i)
     if(h===old)continue
@@ -360,7 +373,7 @@ function listen(){
       midiDevice=device
       if(player&&held.size&&!changingKey){
         player=expression
-        $('performer').textContent=device+(player.legato?' · Legato':'')
+        showPerformer()
         options()
       }
     },
@@ -481,9 +494,8 @@ async function boot(ctx){
 }
 function enable(){
   checkClosed()
-  // Start permission from the same user gesture as audio. Neither
-  // waiting for the prompt nor declining it can block keys or touch.
-  if(offerMidi)listen()
+  // A permission prompt can steal the first key-up. Only the Connect
+  // MIDI button may request a grant. Existing grants reconnect at load.
   if(opening){
     if(context.state!=='running')context.resume().catch(()=>{})
     return opening
@@ -731,16 +743,25 @@ for(const button of strokes)button.onclick=()=>articulation(button.dataset.strok
 function toggle(view){
   stop()
   const keyboard=view==='keys'
-  melody=view==='melody'
+  const pads=view==='melody'
+  $('voices').hidden=pads
+  melody=pads||$('solo').getAttribute('aria-pressed')==='true'
   $('showStrings').setAttribute('aria-pressed',String(view==='board'))
   $('showKeys').setAttribute('aria-pressed',String(keyboard))
-  $('showMelody').setAttribute('aria-pressed',String(melody))
+  $('showMelody').setAttribute('aria-pressed',String(pads))
   $('board').hidden=view!=='board'
   $('keys').hidden=!keyboard
-  $('melody').hidden=$('lesson').hidden=!melody
-  $('layoutName').textContent=melody?'G major':keyboard?'Keyboard':'Fingerboard'
-  $('tip').textContent=melody?'Slide across a row to play. Drag up for a faster bow, down for a slower one.':keyboard?'Play with both hands. White keys follow the letter rows, black keys the rows above.':'Hold a note, then drag along its string. Touch two strings together to play a pair.'
+  $('melody').hidden=$('lesson').hidden=!pads
+  $('layoutName').textContent=pads?'G major':keyboard?'Keyboard':'Fingerboard'
+  const surface=keyboard?'White keys follow the letter rows.':'Hold a note and drag along its string.'
+  const playing=melody?'Overlap notes to play one line.':'Hold two notes to play a pair.'
+  $('tip').textContent=pads?'Slide across a row to play. Drag up for a faster bow, down for a slower one.':surface+' '+playing
   instructions()
+}
+for(const button of $('voices').children)button.onclick=()=>{
+  if(button.getAttribute('aria-pressed')==='true')return
+  for(const b of $('voices').children)b.setAttribute('aria-pressed',String(b===button))
+  toggle($('keys').hidden?'board':'keys')
 }
 $('showStrings').onclick=()=>toggle('board')
 $('showKeys').onclick=()=>toggle('keys')

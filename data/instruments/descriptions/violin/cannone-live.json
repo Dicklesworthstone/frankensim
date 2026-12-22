@@ -44,7 +44,8 @@
     "CC67": "Reduce weight continuously by up to 35 percent.",
     "CC68": "Request a connected bow while the pedal is down.",
     "CC74": "Choose the ribbon station from 42 to 20 mm from the bridge. The neutral value returns control to the arm.",
-    "MPE": "Shared MIDI zones supply member and manager controls. The latest key directs the single bow. A port that plays no notes can supply pedals or breath."
+    "CC92": "In Melody or Solo with One bow, 1–127 requests 5–13 strokes per second on the next attack. Change the rate during tremolo. Zero restores the panel choice. CC 68 takes priority on a new strike.",
+    "MPE": "Shared MIDI zones supply member and manager controls. The latest key directs the single bow. A port that plays no notes can supply pedals or breath. CC 120 or CC 123 on a manager ends the zone. All off keeps the negotiated zones and bend ranges."
   },
   "player": {
     "source": "Authored motor commands for a study player, with assumed reach and grip, not measurements of Paganini or Perlman. References describe the gestures. Durations, travel and forces are playing choices in fs-sliding-spans, not fitted audio.",
