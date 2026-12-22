@@ -1,12 +1,15 @@
 //! Artifact G12: 4-Level Galaxy-Brain Progressive-Disclosure [`DecisionCard`]
-//! (beads `frankensim-rc-1109-root-3gc12.28.34` and `.28.40`).
+//! (beads `frankensim-rc-1109-root-3gc12.28.34`, `.28.40`, and `.29.1`).
 //!
 //! Renders any FrankenSim decision assessment across four progressive
 //! disclosure levels (`--explain-level 0..3`):
-//! - **Level 0 (Executive Verdict):** projected verdict, margin + SI unit,
-//!   authority color, and recommended action (`<= 512` bytes).
+//! - **Level 0 (Executive Verdict):** engine-decided verdict, margin + SI unit
+//!   (only when computed by the engine), authority color, unmeasured terms (when
+//!   indeterminate) or completion progress (when incomplete), and recommended
+//!   action (`<= 512` bytes).
 //! - **Level 1 (Diagnostic Attribution):** Level 0 + ranked dominant
-//!   uncertainty contributors and explicit non-waivable `no_claim` boundary.
+//!   uncertainty contributors, unmeasured terms, and explicit non-waivable
+//!   `no_claim` boundary.
 //! - **Level 2 (Math & Provenance Witness):** Level 1 + FrankenSuite Artifact
 //!   Graph IDs (`claim_id -> evidence_id -> policy_id -> trace_id`),
 //!   `ProvenanceSemiring` why-provenance sets, `fs-bisect::ldfi` minimal
@@ -17,14 +20,16 @@
 //!   BLAKE3 Merkle root, `fs-bisect::hdd` minimal reproducer command, and
 //!   linked `apps/<app>/demo.yaml` identifier.
 //!
-//! **Projection-consistency invariant:** The Level-0 verdict is NEVER an
-//! independent mutable string; it is deterministically projected from the
-//! underlying Level-2/Level-3 witness fields (`project_verdict()`). Mutating
-//! any witness (e.g. demoting `Verified -> Estimated` when certification is
-//! required, incrementing `false_acceptance_count`, violating Krawczyk
-//! contraction `>= 1.0`, or crossing `sos_barrier_margin < 0.0`) immediately
-//! flips the projected Level-0 verdict. Unpopulated optional witness fields
-//! render explicit `NO-DATA` slots — never silent zeros or blank strings.
+//! **Engine-outcome authority invariant (`.29.1`):** Cards, JSON, and HTML ONLY
+//! display the [`DecisionOutcome`] computed by the engine; a display layer NEVER
+//! infers `SATISFIED` from a positive `nominal_margin` when the engine concluded
+//! `Indeterminate`, `NotAssessed`, or `RunIncomplete`. Witness violations
+//! (`false_acceptance_count > 0`, unmeasured terms,
+//! non-contracting Krawczyk ratio `>= 1.0`, or insufficient authority when
+//! certification is required) may only demote or fail-close — never upgrade —
+//! the engine's verdict. `sos_barrier_margin` is shown but decides nothing: no
+//! barrier rule cites a sourced limit yet. Unpopulated optional witness fields render explicit
+//! `NO-DATA` slots — never silent zeros or blank strings.
 
 #![forbid(unsafe_code)]
 
@@ -71,16 +76,110 @@ impl ExplainLevel {
     }
 }
 
-/// Projected Level-0 executive verdict computed deterministically from Level-2/3
-/// witness fields.
+/// Canonical engine-level decision outcome (bead `frankensim-rc-1109-root-3gc12.29.1`).
+///
+/// Written by the solver/engine layer and required on every [`DecisionCardWitness`].
+/// Display layers (`DecisionCard`, JSON, HTML) project this outcome and NEVER
+/// fabricate a pass/fail verdict from the sign of a nominal margin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecisionOutcome {
+    /// Every evaluated requirement is satisfied within its full uncertainty budget.
+    Satisfied,
+    /// At least one requirement or hard safety gate is violated.
+    Violated,
+    /// At least one requirement cannot be decided (unmeasured uncertainty terms,
+    /// insufficient authority, or no engine decision available).
+    Indeterminate,
+    /// The run completed without evaluating a compliance requirement.
+    NotAssessed,
+    /// The run stopped before completing (budget limit, cancellation, or partial stages).
+    RunIncomplete,
+}
+
+impl DecisionOutcome {
+    /// Stable lowercase engine spelling written to receipts and JSON.
+    #[must_use]
+    pub const fn as_engine_str(self) -> &'static str {
+        match self {
+            Self::Satisfied => "satisfied",
+            Self::Violated => "violated",
+            Self::Indeterminate => "indeterminate",
+            Self::NotAssessed => "not-assessed",
+            Self::RunIncomplete => "run-incomplete",
+        }
+    }
+
+    /// Stable uppercase display label matching [`ProjectedVerdict::as_str`].
+    #[must_use]
+    pub const fn as_card_str(self) -> &'static str {
+        match self {
+            Self::Satisfied => "SATISFIED",
+            Self::Violated => "VIOLATED",
+            Self::Indeterminate => "INDETERMINATE",
+            Self::NotAssessed => "NOT ASSESSED",
+            Self::RunIncomplete => "RUN INCOMPLETE",
+        }
+    }
+
+    /// Parse a stored engine outcome string into [`DecisionOutcome`].
+    #[must_use]
+    pub fn parse_engine_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "satisfied" | "pass" => Some(Self::Satisfied),
+            "violated" | "fail" => Some(Self::Violated),
+            "indeterminate" => Some(Self::Indeterminate),
+            "not-assessed" | "not_assessed" | "not assessed" => Some(Self::NotAssessed),
+            "run-incomplete" | "run_incomplete" | "run incomplete" | "budget-exceeded"
+            | "budget_exceeded" | "paused" | "cancelled" | "canceled" | "incomplete" => {
+                Some(Self::RunIncomplete)
+            }
+            _ => None,
+        }
+    }
+
+    /// Conservatively compose multiple requirement outcomes from one run.
+    ///
+    /// Precedence (strictest first): `RunIncomplete > Violated > Indeterminate > Satisfied > NotAssessed`.
+    #[must_use]
+    pub fn compose(outcomes: impl IntoIterator<Item = Self>) -> Self {
+        let mut saw_satisfied = false;
+        let mut saw_indeterminate = false;
+        let mut saw_violated = false;
+        for outcome in outcomes {
+            match outcome {
+                Self::RunIncomplete => return Self::RunIncomplete,
+                Self::Violated => saw_violated = true,
+                Self::Indeterminate => saw_indeterminate = true,
+                Self::Satisfied => saw_satisfied = true,
+                Self::NotAssessed => {}
+            }
+        }
+        if saw_violated {
+            Self::Violated
+        } else if saw_indeterminate {
+            Self::Indeterminate
+        } else if saw_satisfied {
+            Self::Satisfied
+        } else {
+            Self::NotAssessed
+        }
+    }
+}
+
+/// Projected Level-0 executive verdict displayed from the engine's
+/// [`DecisionOutcome`] and Level-2/3 witness checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectedVerdict {
-    /// Margin is non-negative and all active certification/safety witnesses hold.
-    Compliant,
-    /// Physical margin or SOS safety barrier is violated (`< 0`), or false-acceptance tripped.
-    NonCompliant,
-    /// Margin cannot be certified (insufficient authority, Krawczyk contraction >= 1, or missing margin).
+    /// Engine concluded every declared requirement is satisfied and all active witnesses hold.
+    Satisfied,
+    /// Engine concluded a requirement is violated, or a hard safety/adversarial witness tripped.
+    Violated,
+    /// Engine concluded indeterminate, unmeasured uncertainty terms remain, or certification gates failed.
     Indeterminate,
+    /// Run completed with no compliance requirement assessed.
+    NotAssessed,
+    /// Run stopped before completing (budget exhaustion, cancellation, or partial stages).
+    RunIncomplete,
     /// Witness inputs contain invalid/non-finite data (fail-closed).
     Refused,
 }
@@ -90,9 +189,11 @@ impl ProjectedVerdict {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Compliant => "COMPLIANT",
-            Self::NonCompliant => "NON-COMPLIANT",
+            Self::Satisfied => "SATISFIED",
+            Self::Violated => "VIOLATED",
             Self::Indeterminate => "INDETERMINATE",
+            Self::NotAssessed => "NOT ASSESSED",
+            Self::RunIncomplete => "RUN INCOMPLETE",
             Self::Refused => "REFUSED",
         }
     }
@@ -105,9 +206,15 @@ pub struct DecisionCardWitness {
     pub title: String,
     /// Subject assembly, run ID, or study identifier.
     pub subject: String,
-    /// Whether `COMPLIANT` demands `ColorRank::Verified` (if `true`, `Estimated` demotes to `INDETERMINATE`).
+    /// Engine-decided outcome (REQUIRED; display layers never invent compliance without it).
+    pub engine_outcome: DecisionOutcome,
+    /// Budget terms with no measured magnitude (`no-data`), named on Level 0 when indeterminate.
+    pub unmeasured_terms: Vec<String>,
+    /// Optional concise engine explanation (e.g. why indeterminate or how many iterations completed).
+    pub outcome_detail: Option<String>,
+    /// Whether `SATISFIED` demands `ColorRank::Verified` (if `true`, `Estimated` demotes to `INDETERMINATE`).
     pub requires_certified: bool,
-    /// Nominal compliance margin (`>= 0` means inside requirement; `None` -> `NO-DATA`).
+    /// Engine-computed compliance margin (`None` -> `NO-DATA`; never scraped or synthesized).
     pub nominal_margin: Option<f64>,
     /// Explicit SI unit for `nominal_margin` (e.g. `"K"`, `"W"`, `"m/s"`).
     pub margin_unit: String,
@@ -141,7 +248,7 @@ pub struct DecisionCardWitness {
     pub false_acceptance_count: Option<u64>,
     /// Posterior-centered Wasserstein DRO CVaR upper bound (if computed).
     pub dro_cvar_upper_bound: Option<f64>,
-    /// Offline-compiled Putinar SOS barrier margin `h(x)` (`< 0` means unsafe).
+    /// Offline-compiled Putinar SOS barrier margin `h(x)`; shown, never read as a verdict.
     pub sos_barrier_margin: Option<f64>,
     /// Format-9 `fs-package` BLAKE3 Merkle root (hex).
     pub package_merkle_root: Option<String>,
@@ -216,8 +323,12 @@ impl DecisionCard {
         Self { witness }
     }
 
-    /// Deterministically project the Level-0 executive verdict from the
-    /// underlying Level-2 / Level-3 witness state.
+    /// Deterministically project the Level-0 executive verdict from the engine's
+    /// [`DecisionOutcome`] and the underlying Level-2 / Level-3 witness state.
+    ///
+    /// Display layers NEVER upgrade an `Indeterminate`, `NotAssessed`,
+    /// `RunIncomplete`, or `Violated` engine outcome to `Satisfied` based on
+    /// the sign of `nominal_margin`.
     #[must_use]
     pub fn project_verdict(&self) -> ProjectedVerdict {
         let w = &self.witness;
@@ -238,19 +349,29 @@ impl DecisionCard {
             }
         }
 
-        // 2. Hard safety / adversarial violations force NON-COMPLIANT.
-        if w.false_acceptance_count.is_some_and(|c| c > 0) {
-            return ProjectedVerdict::NonCompliant;
-        }
-        if w.sos_barrier_margin.is_some_and(|m| m < 0.0) {
-            return ProjectedVerdict::NonCompliant;
-        }
-        if w.nominal_margin.is_some_and(|m| m < 0.0) {
-            return ProjectedVerdict::NonCompliant;
+        // 2. Incomplete runs always report RUN INCOMPLETE — never NON-COMPLIANT or SATISFIED.
+        if w.engine_outcome == DecisionOutcome::RunIncomplete {
+            return ProjectedVerdict::RunIncomplete;
         }
 
-        // 3. Uncertified / uncontracted / missing-margin states force INDETERMINATE.
-        if w.nominal_margin.is_none() {
+        // 3. Engine violation or hard safety / adversarial failure forces VIOLATED.
+        if w.engine_outcome == DecisionOutcome::Violated
+            || w.false_acceptance_count.is_some_and(|c| c > 0)
+        {
+            return ProjectedVerdict::Violated;
+        }
+
+        // 4. Engine not-assessed / indeterminate cannot be upgraded by a positive nominal margin.
+        match w.engine_outcome {
+            DecisionOutcome::NotAssessed => return ProjectedVerdict::NotAssessed,
+            DecisionOutcome::Indeterminate => return ProjectedVerdict::Indeterminate,
+            DecisionOutcome::Satisfied => {}
+            DecisionOutcome::Violated | DecisionOutcome::RunIncomplete => unreachable!(),
+        }
+
+        // 5. Even when the engine reports Satisfied, demote if any unmeasured term or
+        //    certification/contraction gate contradicts a satisfied conclusion.
+        if !w.unmeasured_terms.is_empty() {
             return ProjectedVerdict::Indeterminate;
         }
         if w.krawczyk_contraction_ratio.is_some_and(|r| r >= 1.0) {
@@ -260,7 +381,7 @@ impl DecisionCard {
             return ProjectedVerdict::Indeterminate;
         }
 
-        ProjectedVerdict::Compliant
+        ProjectedVerdict::Satisfied
     }
 
     /// Render the card as deterministic Markdown at progressive disclosure
@@ -276,15 +397,35 @@ impl DecisionCard {
         let action_str = opt_str(w.recommended_action.as_deref());
 
         let mut out = String::new();
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "**[L0 {}]** `{}` | margin={} | authority={} | next={}",
+            "**[L0 {}]** `{}` | margin={} | authority={}",
             verdict.as_str(),
             w.subject,
             margin_str,
             color_label(w.authority_color),
-            action_str,
         );
+        if verdict == ProjectedVerdict::Indeterminate {
+            if !w.unmeasured_terms.is_empty() {
+                let _ = write!(out, " | unmeasured=[{}]", w.unmeasured_terms.join(","));
+            } else if let Some(detail) = w
+                .outcome_detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = write!(out, " | why={detail}");
+            }
+        } else if verdict == ProjectedVerdict::RunIncomplete
+            && let Some(detail) = w
+                .outcome_detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let _ = write!(out, " | progress={detail}");
+        }
+        let _ = writeln!(out, " | next={action_str}");
         if level == ExplainLevel::Level0Executive {
             if out.len() > MAX_LEVEL0_BYTES {
                 out.truncate(MAX_LEVEL0_BYTES.saturating_sub(4));
@@ -295,6 +436,22 @@ impl DecisionCard {
 
         // Level 1: Diagnostic attribution + no-claim boundary.
         let _ = writeln!(out, "\n### L1 Diagnostic Attribution ({})", w.title);
+        let _ = writeln!(out, "- Engine outcome: {}", w.engine_outcome.as_engine_str());
+        if !w.unmeasured_terms.is_empty() {
+            let _ = writeln!(
+                out,
+                "- Unmeasured uncertainty terms: {}",
+                w.unmeasured_terms.join(", ")
+            );
+        }
+        if let Some(detail) = w
+            .outcome_detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = writeln!(out, "- Outcome detail: {detail}");
+        }
         if w.dominant_uncertainties.is_empty() {
             let _ = writeln!(out, "- Dominant uncertainties: NO-DATA");
         } else {
@@ -412,8 +569,9 @@ impl DecisionCard {
         let w = &self.witness;
         let verdict = self.project_verdict();
         let mut out = format!(
-            "{{\"schema\":\"frankensim.report.decision-card.v1\",\"explain_level\":{},\"verdict\":{},\"subject\":{},\"authority\":{},\"margin\":{},\"margin_unit\":{}",
+            "{{\"schema\":\"frankensim.report.decision-card.v1\",\"explain_level\":{},\"engine_outcome\":{},\"verdict\":{},\"subject\":{},\"authority\":{},\"margin\":{},\"margin_unit\":{},\"unmeasured_terms\":",
             level.as_u8(),
+            escape_json(w.engine_outcome.as_engine_str()),
             escape_json(verdict.as_str()),
             escape_json(&w.subject),
             escape_json(color_label(w.authority_color)),
@@ -421,6 +579,12 @@ impl DecisionCard {
                 .filter(|x| x.is_finite())
                 .map_or_else(|| "\"NO-DATA\"".into(), |x| format!("{x:.17e}")),
             escape_json(&w.margin_unit),
+        );
+        write_string_array(&mut out, &w.unmeasured_terms);
+        let _ = write!(
+            out,
+            ",\"outcome_detail\":{}",
+            escape_json(opt_str(w.outcome_detail.as_deref())),
         );
         if level >= ExplainLevel::Level1Diagnostic {
             let _ = write!(
@@ -464,20 +628,24 @@ impl DecisionCard {
     }
 }
 
+fn write_string_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&escape_json(item));
+    }
+    out.push(']');
+}
+
 fn write_nested_string_arrays(out: &mut String, sets: &[Vec<String>]) {
     out.push('[');
     for (i, set) in sets.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push('[');
-        for (j, item) in set.iter().enumerate() {
-            if j > 0 {
-                out.push(',');
-            }
-            out.push_str(&escape_json(item));
-        }
-        out.push(']');
+        write_string_array(out, set);
     }
     out.push(']');
 }
@@ -490,6 +658,9 @@ mod tests {
         DecisionCardWitness {
             title: "Heated 316L Bar Compliance".into(),
             subject: "steel316_heated_bar.fsim".into(),
+            engine_outcome: DecisionOutcome::Satisfied,
+            unmeasured_terms: Vec::new(),
+            outcome_detail: None,
             requires_certified: true,
             nominal_margin: Some(18.5),
             margin_unit: "K".into(),
@@ -520,14 +691,101 @@ mod tests {
     }
 
     #[test]
+    fn every_engine_outcome_projects_verbatim_including_positive_margin_indeterminate() {
+        // 1. Satisfied -> SATISFIED.
+        let mut w_sat = certified_witness();
+        w_sat.requires_certified = false;
+        w_sat.authority_color = ColorRank::Estimated;
+        let card_sat = DecisionCard::new(w_sat);
+        assert_eq!(card_sat.project_verdict(), ProjectedVerdict::Satisfied);
+        assert!(
+            card_sat
+                .render_markdown(ExplainLevel::Level0Executive)
+                .contains("[L0 SATISFIED]")
+        );
+        assert!(
+            card_sat
+                .render_json(ExplainLevel::Level0Executive)
+                .contains("\"engine_outcome\":\"satisfied\",\"verdict\":\"SATISFIED\"")
+        );
+
+        // 2. Violated -> VIOLATED.
+        let mut w_vio = certified_witness();
+        w_vio.engine_outcome = DecisionOutcome::Violated;
+        w_vio.nominal_margin = Some(-4.2);
+        let card_vio = DecisionCard::new(w_vio);
+        assert_eq!(card_vio.project_verdict(), ProjectedVerdict::Violated);
+        assert!(
+            card_vio
+                .render_markdown(ExplainLevel::Level0Executive)
+                .contains("[L0 VIOLATED]")
+        );
+
+        // 3. Indeterminate WITH POSITIVE MARGIN -> MUST STAY INDETERMINATE AND NAME UNMEASURED TERMS ON L0!
+        let mut w_ind = certified_witness();
+        w_ind.requires_certified = false;
+        w_ind.engine_outcome = DecisionOutcome::Indeterminate;
+        w_ind.nominal_margin = Some(4.6643);
+        w_ind.unmeasured_terms = vec![
+            "geometry".into(),
+            "parameters".into(),
+            "boundary-conditions".into(),
+            "model-form".into(),
+            "measurement".into(),
+        ];
+        let card_ind = DecisionCard::new(w_ind);
+        assert_eq!(card_ind.project_verdict(), ProjectedVerdict::Indeterminate);
+        let l0_ind = card_ind.render_markdown(ExplainLevel::Level0Executive);
+        assert!(l0_ind.contains("[L0 INDETERMINATE]"), "{l0_ind}");
+        assert!(l0_ind.contains("margin=4.6643 K"), "{l0_ind}");
+        assert!(
+            l0_ind.contains("unmeasured=[geometry,parameters,boundary-conditions,model-form,measurement]"),
+            "L0 must name unmeasured terms: {l0_ind}"
+        );
+        assert!(l0_ind.len() <= MAX_LEVEL0_BYTES);
+        let j0_ind = card_ind.render_json(ExplainLevel::Level0Executive);
+        assert!(
+            j0_ind.contains("\"engine_outcome\":\"indeterminate\",\"verdict\":\"INDETERMINATE\""),
+            "{j0_ind}"
+        );
+
+        // 4. NotAssessed -> NOT ASSESSED (even with positive or absent margin).
+        let mut w_na = certified_witness();
+        w_na.engine_outcome = DecisionOutcome::NotAssessed;
+        w_na.nominal_margin = None;
+        let card_na = DecisionCard::new(w_na);
+        assert_eq!(card_na.project_verdict(), ProjectedVerdict::NotAssessed);
+        assert!(
+            card_na
+                .render_markdown(ExplainLevel::Level0Executive)
+                .contains("[L0 NOT ASSESSED]")
+        );
+
+        // 5. RunIncomplete -> RUN INCOMPLETE with progress and resume hint (never VIOLATED / -1.0!).
+        let mut w_inc = certified_witness();
+        w_inc.engine_outcome = DecisionOutcome::RunIncomplete;
+        w_inc.nominal_margin = None;
+        w_inc.outcome_detail = Some("completed 1/8 iterations".into());
+        w_inc.recommended_action = Some("frankensim study --resume study-abc ledger.db".into());
+        let card_inc = DecisionCard::new(w_inc);
+        assert_eq!(card_inc.project_verdict(), ProjectedVerdict::RunIncomplete);
+        let l0_inc = card_inc.render_markdown(ExplainLevel::Level0Executive);
+        assert!(l0_inc.contains("[L0 RUN INCOMPLETE]"), "{l0_inc}");
+        assert!(l0_inc.contains("margin=NO-DATA"), "{l0_inc}");
+        assert!(l0_inc.contains("progress=completed 1/8 iterations"), "{l0_inc}");
+        assert!(l0_inc.contains("study --resume"), "{l0_inc}");
+        assert!(l0_inc.len() <= MAX_LEVEL0_BYTES);
+    }
+
+    #[test]
     fn l0_verdict_is_strictly_projected_from_l2_witness_mutations() {
         let base = DecisionCard::new(certified_witness());
-        assert_eq!(base.project_verdict(), ProjectedVerdict::Compliant);
+        assert_eq!(base.project_verdict(), ProjectedVerdict::Satisfied);
         let l0 = base.render_markdown(ExplainLevel::Level0Executive);
-        assert!(l0.contains("[L0 COMPLIANT]"));
+        assert!(l0.contains("[L0 SATISFIED]"));
         assert!(l0.len() <= MAX_LEVEL0_BYTES);
 
-        // Mutation 1: Demote authority Certified -> Estimated MUST flip L0 COMPLIANT -> INDETERMINATE!
+        // Mutation 1: Demote authority Certified -> Estimated MUST flip L0 SATISFIED -> INDETERMINATE!
         let mut w_est = certified_witness();
         w_est.authority_color = ColorRank::Estimated;
         assert_eq!(
@@ -535,12 +793,12 @@ mod tests {
             ProjectedVerdict::Indeterminate
         );
 
-        // Mutation 2: Increment false_acceptance_count 0 -> 1 MUST flip L0 -> NON-COMPLIANT!
+        // Mutation 2: Increment false_acceptance_count 0 -> 1 MUST flip L0 -> VIOLATED!
         let mut w_fa = certified_witness();
         w_fa.false_acceptance_count = Some(1);
         assert_eq!(
             DecisionCard::new(w_fa).project_verdict(),
-            ProjectedVerdict::NonCompliant
+            ProjectedVerdict::Violated
         );
 
         // Mutation 3: Krawczyk contraction >= 1.0 MUST flip L0 -> INDETERMINATE!
@@ -551,13 +809,11 @@ mod tests {
             ProjectedVerdict::Indeterminate
         );
 
-        // Mutation 4: SOS barrier margin < 0.0 MUST flip L0 -> NON-COMPLIANT!
+        // Mutation 4: an SOS barrier margin decides nothing until its rule cites a limit.
         let mut w_sos = certified_witness();
+        let without = DecisionCard::new(w_sos.clone()).project_verdict();
         w_sos.sos_barrier_margin = Some(-0.02);
-        assert_eq!(
-            DecisionCard::new(w_sos).project_verdict(),
-            ProjectedVerdict::NonCompliant
-        );
+        assert_eq!(DecisionCard::new(w_sos).project_verdict(), without);
 
         // Mutation 5: NaN witness MUST fail closed as REFUSED!
         let mut w_nan = certified_witness();
@@ -566,6 +822,14 @@ mod tests {
             DecisionCard::new(w_nan).project_verdict(),
             ProjectedVerdict::Refused
         );
+
+        // Mutation 6: Non-empty unmeasured_terms contradicts Satisfied -> demotes to INDETERMINATE!
+        let mut w_unm = certified_witness();
+        w_unm.unmeasured_terms = vec!["model-form".into()];
+        assert_eq!(
+            DecisionCard::new(w_unm).project_verdict(),
+            ProjectedVerdict::Indeterminate
+        );
     }
 
     #[test]
@@ -573,6 +837,9 @@ mod tests {
         let empty = DecisionCardWitness {
             title: "Unpopulated Study".into(),
             subject: "study.fsim".into(),
+            engine_outcome: DecisionOutcome::Indeterminate,
+            unmeasured_terms: Vec::new(),
+            outcome_detail: Some("no engine outcome recorded".into()),
             requires_certified: false,
             nominal_margin: None,
             margin_unit: "K".into(),
@@ -599,6 +866,8 @@ mod tests {
         };
         let card = DecisionCard::new(empty);
         assert_eq!(card.project_verdict(), ProjectedVerdict::Indeterminate);
+        let l0 = card.render_markdown(ExplainLevel::Level0Executive);
+        assert!(l0.contains("why=no engine outcome recorded"), "{l0}");
         let md3 = card.render_markdown(ExplainLevel::Level3CryptographicReplay);
         assert!(md3.contains("Dominant uncertainties: NO-DATA"));
         assert!(md3.contains("Krawczyk contraction ratio: NO-DATA"));
@@ -641,5 +910,45 @@ mod tests {
         assert!(json3.contains("\"why_provenance_sets\":[[\"card:steel316\",\"bc:robin\"]]"));
         assert_eq!(ExplainLevel::parse("3"), Some(ExplainLevel::Level3CryptographicReplay));
         assert_eq!(ExplainLevel::parse("9"), None);
+    }
+
+    #[test]
+    fn decision_outcome_compose_and_parse_cover_all_variants() {
+        assert_eq!(DecisionOutcome::compose([]), DecisionOutcome::NotAssessed);
+        assert_eq!(
+            DecisionOutcome::compose([DecisionOutcome::Satisfied, DecisionOutcome::Satisfied]),
+            DecisionOutcome::Satisfied
+        );
+        assert_eq!(
+            DecisionOutcome::compose([DecisionOutcome::Satisfied, DecisionOutcome::Indeterminate]),
+            DecisionOutcome::Indeterminate
+        );
+        assert_eq!(
+            DecisionOutcome::compose([
+                DecisionOutcome::Satisfied,
+                DecisionOutcome::Indeterminate,
+                DecisionOutcome::Violated,
+            ]),
+            DecisionOutcome::Violated
+        );
+        assert_eq!(
+            DecisionOutcome::compose([
+                DecisionOutcome::Violated,
+                DecisionOutcome::RunIncomplete,
+            ]),
+            DecisionOutcome::RunIncomplete
+        );
+        for outcome in [
+            DecisionOutcome::Satisfied,
+            DecisionOutcome::Violated,
+            DecisionOutcome::Indeterminate,
+            DecisionOutcome::NotAssessed,
+            DecisionOutcome::RunIncomplete,
+        ] {
+            assert_eq!(
+                DecisionOutcome::parse_engine_str(outcome.as_engine_str()),
+                Some(outcome)
+            );
+        }
     }
 }

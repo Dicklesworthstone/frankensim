@@ -1052,9 +1052,28 @@ fn describe_command_for_card(cmd: &Command) -> (&'static str, String, Option<Str
             project.to_string_lossy().into_owned(),
             Some(ledger.to_string_lossy().into_owned()),
         ),
+        Command::Program {
+            program, ledger, ..
+        } => (
+            "run",
+            program.to_string_lossy().into_owned(),
+            Some(ledger.to_string_lossy().into_owned()),
+        ),
+        Command::SolveProject {
+            project, ledger, ..
+        } => (
+            "solve",
+            project.to_string_lossy().into_owned(),
+            Some(ledger.to_string_lossy().into_owned()),
+        ),
         Command::Study { study, ledger, .. } => (
             "study",
             study.to_string_lossy().into_owned(),
+            Some(ledger.to_string_lossy().into_owned()),
+        ),
+        Command::StudyResume { run, ledger, .. } => (
+            "study",
+            run.clone(),
             Some(ledger.to_string_lossy().into_owned()),
         ),
         Command::CoolingCht(args) => (
@@ -1069,6 +1088,13 @@ fn describe_command_for_card(cmd: &Command) -> (&'static str, String, Option<Str
             args.first()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "kitchen-run".into()),
+            extract_ledger_os(args),
+        ),
+        Command::System(args) => (
+            "system",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "system".into()),
             extract_ledger_os(args),
         ),
         Command::VvHarvest(args) => (

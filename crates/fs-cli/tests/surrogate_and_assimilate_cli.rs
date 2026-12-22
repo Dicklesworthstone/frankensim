@@ -151,8 +151,8 @@ fn cli_surrogate_govern_admits_healthy_demotes_false_safe_and_blocks_taint() {
     ]);
     assert_eq!(bad_out.exit_code, 4, "false-safe must fail closed with exit 4");
     assert!(
-        bad_out.stdout.contains("\"verdict\":\"NON-COMPLIANT\""),
-        "false-safe DecisionCard must project NON-COMPLIANT: {}",
+        bad_out.stdout.contains("\"verdict\":\"VIOLATED\""),
+        "false-safe DecisionCard must project VIOLATED: {}",
         bad_out.stdout
     );
     assert!(

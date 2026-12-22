@@ -507,6 +507,423 @@ fn render_explanation(run_id: &str, exp: &super::AssemblyExplanation, mode: Outp
     }
 }
 
+/// Retained `solve` run explanation parsed from the sealed `report` stage
+/// artifacts (`CompletedRunExport`) so `frankensim explain` and `--explain-level`
+/// accept runs from `solve` and FrankenScript in addition to `run <assembly>`.
+#[derive(Debug)]
+pub(crate) struct SolveRunExplanation {
+    pub(crate) run: String,
+    pub(crate) program_run: Option<String>,
+    pub(crate) project_hash: String,
+    pub(crate) stages: Vec<(&'static str, i64, String)>,
+    pub(crate) report_content_hash: Option<String>,
+    pub(crate) package_root: Option<String>,
+    pub(crate) report_json_str: String,
+    pub(crate) requirements: Vec<fs_report::RequirementReportItem>,
+    pub(crate) terms: Vec<fs_report::BudgetTermItem>,
+}
+
+/// Unified run explanation returned by [`load_explained_run`].
+#[derive(Debug)]
+pub(crate) enum ExplainedRun {
+    Assembly {
+        explanation: super::AssemblyExplanation,
+        program_run: Option<String>,
+    },
+    Solve(SolveRunExplanation),
+    ProgramIncomplete {
+        program_id: String,
+        stages_committed: usize,
+        detail: String,
+    },
+}
+
+fn parse_solve_requirements_and_terms(
+    report_json_str: &str,
+) -> (
+    Vec<fs_report::RequirementReportItem>,
+    Vec<fs_report::BudgetTermItem>,
+) {
+    let Ok(root) = JsonValue::parse(report_json_str) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut requirements = Vec::new();
+    for r in root
+        .get("requirements")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let unmeasured_terms = r
+            .get("unmeasured_terms")
+            .and_then(JsonValue::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        requirements.push(fs_report::RequirementReportItem {
+            id: r.str_field("id").unwrap_or("").to_string(),
+            qoi: r.str_field("qoi").unwrap_or("").to_string(),
+            region: r.str_field("region").unwrap_or("").to_string(),
+            effective_limit: r.f64_field("effective_limit").unwrap_or(f64::NAN),
+            required_margin: r.f64_field("required_margin").unwrap_or(0.0),
+            nominal_margin: r.f64_field("nominal_margin").unwrap_or(f64::NAN),
+            unit: r.str_field("unit").unwrap_or("SI").to_string(),
+            outcome: r.str_field("outcome").unwrap_or("indeterminate").to_string(),
+            unmeasured_terms,
+            decision_headroom: r.f64_field("decision_headroom"),
+        });
+    }
+    let mut terms = Vec::new();
+    for t in root
+        .get("budget_terms")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+    {
+        terms.push(fs_report::BudgetTermItem {
+            qoi: t.str_field("qoi").unwrap_or("").to_string(),
+            kind: t.str_field("kind").unwrap_or("").to_string(),
+            state: t.str_field("state").unwrap_or("no-data").to_string(),
+            value: t.f64_field("value"),
+            reason: t.str_field("reason").unwrap_or("").to_string(),
+            owner: t.str_field("owner").unwrap_or("").to_string(),
+        });
+    }
+    (requirements, terms)
+}
+
+fn load_solve_explanation(
+    ledger: &Ledger,
+    run_id: &str,
+    program_run: Option<String>,
+) -> Result<SolveRunExplanation, SolveRefusal> {
+    let export = crate::solve::load_completed_run(ledger, run_id)?;
+    let report_json_str = String::from_utf8(export.report_json).map_err(|_| {
+        SolveRefusal::plain(
+            "cli-explain-report-utf8",
+            "retained solve report JSON is not valid UTF-8",
+            "rerun or restore the ledger",
+        )
+    })?;
+    let receipt_val = JsonValue::parse(&export.report_receipt).ok();
+    let report_content_hash = receipt_val
+        .as_ref()
+        .and_then(|v| v.str_field("report_content_hash"))
+        .map(str::to_string);
+    let package_root = receipt_val
+        .as_ref()
+        .and_then(|v| v.str_field("package_root"))
+        .map(str::to_string);
+    let (requirements, terms) = parse_solve_requirements_and_terms(&report_json_str);
+    Ok(SolveRunExplanation {
+        run: export.run,
+        program_run,
+        project_hash: export.project_hash,
+        stages: export.stages,
+        report_content_hash,
+        package_root,
+        report_json_str,
+        requirements,
+        terms,
+    })
+}
+
+fn extract_child_run_id_from_stage_stdout(stdout: &str) -> Option<String> {
+    if let Ok(val) = JsonValue::parse(stdout) {
+        for key in ["run", "run_id"] {
+            if let Some(s) = val.str_field(key)
+                && SolveRunId::parse_hex(s).is_some()
+            {
+                return Some(s.to_string());
+            }
+        }
+    }
+    for line in stdout.lines() {
+        for prefix in ["run=", "run_id="] {
+            if let Some(rest) = line.trim().strip_prefix(prefix) {
+                let candidate = rest.trim();
+                if SolveRunId::parse_hex(candidate).is_some() {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn load_program_explanation(ledger: &Ledger, program_id: &str) -> Result<ExplainedRun, SolveRefusal> {
+    const PROGRAM_VERBS: &[&str] = &[
+        "cooling.solve",
+        "cooling.run",
+        "assembly.run",
+        "cooling.import",
+        "cooling.study",
+        "study.run",
+        "ascent.optimize",
+    ];
+    let Some(plan_hex) = program_id.strip_prefix("program-") else {
+        return Err(SolveRefusal::plain(
+            "cli-explain-run-id",
+            format!("invalid program run id `{program_id}`"),
+            "pass a 64-character hex run id or `program-<64-hex>` id",
+        ));
+    };
+    let Some(plan_hash) = ContentHash::from_hex(plan_hex) else {
+        return Err(SolveRefusal::plain(
+            "cli-explain-run-id",
+            format!("invalid program run id `{program_id}`"),
+            "pass `program-` followed by a 64-character lowercase hex digest",
+        ));
+    };
+    let info = ledger
+        .artifact_info(&plan_hash)
+        .map_err(|e| SolveRefusal::plain("cli-explain-ledger", e.to_string(), "check ledger"))?;
+    if !info.is_some_and(|i| i.kind == "frankenscript-program-plan-v1") {
+        return Err(SolveRefusal::plain(
+            "cli-explain-unknown-run",
+            format!("program `{program_id}` was not found in this ledger"),
+            "pass the ledger written by `frankensim run <program.fs> <ledger.db>`",
+        ));
+    }
+
+    let mut committed_stages = 0usize;
+    let mut last_child_run: Option<String> = None;
+    let mut failed_detail: Option<String> = None;
+
+    for index in 0..64usize {
+        let mut matched_op: Option<(i64, ContentHash, &str)> = None;
+        for &verb in PROGRAM_VERBS {
+            let mut claim = format!(
+                "{{\"schema\":\"frankensim.frankenscript.stage-claim.v1\",\"program\":",
+            );
+            push_json_string(&mut claim, program_id);
+            let _ = write!(claim, ",\"index\":{index},\"verb\":");
+            push_json_string(&mut claim, verb);
+            claim.push('}');
+            let claim_hash = hash_bytes(claim.as_bytes());
+            if let Ok(Some(op)) = ledger.artifact_output_seal(&claim_hash) {
+                matched_op = Some((op, claim_hash, verb));
+                break;
+            }
+        }
+        let Some((op, claim_hash, verb)) = matched_op else {
+            break;
+        };
+        let row = ledger
+            .op(op)
+            .map_err(|e| SolveRefusal::plain("cli-explain-ledger", e.to_string(), "check ledger"))?
+            .ok_or_else(|| {
+                SolveRefusal::plain(
+                    "cli-explain-ledger",
+                    "program stage claim has no operation",
+                    "check ledger integrity",
+                )
+            })?;
+        if row.outcome.is_none() || row.t_end.is_none() {
+            return Ok(ExplainedRun::ProgramIncomplete {
+                program_id: program_id.to_string(),
+                stages_committed: committed_stages,
+                detail: format!("stage {index} (`{verb}`) did not finish"),
+            });
+        }
+        committed_stages += 1;
+        if let Ok(edges) = ledger.op_artifact_edges_bounded(op, 8)
+            && let Some(res_edge) = edges
+                .edges
+                .iter()
+                .find(|e| e.role == fs_ledger::EdgeRole::Out && e.artifact != claim_hash)
+            && let Ok(Some(bytes)) = ledger.get_artifact(&res_edge.artifact)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(val) = JsonValue::parse(text)
+        {
+            let exit_code = val
+                .get("exit")
+                .and_then(JsonValue::number_raw)
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(0);
+            if exit_code != exit::SUCCESS {
+                failed_detail = Some(format!("stage {index} (`{verb}`) exited with code {exit_code}"));
+            }
+            if let Some(stdout) = val.str_field("stdout")
+                && let Some(child_id) = extract_child_run_id_from_stage_stdout(stdout)
+            {
+                last_child_run = Some(child_id);
+            }
+        }
+    }
+
+    if let Some(detail) = failed_detail {
+        return Ok(ExplainedRun::ProgramIncomplete {
+            program_id: program_id.to_string(),
+            stages_committed: committed_stages,
+            detail,
+        });
+    }
+
+    if let Some(child_hex) = last_child_run
+        && let Some(parsed_child) = SolveRunId::parse_hex(&child_hex)
+    {
+        if let Ok(exp) = explain_assembly_run(ledger, parsed_child) {
+            return Ok(ExplainedRun::Assembly {
+                explanation: exp,
+                program_run: Some(program_id.to_string()),
+            });
+        }
+        if let Ok(solve_exp) =
+            load_solve_explanation(ledger, &child_hex, Some(program_id.to_string()))
+        {
+            return Ok(ExplainedRun::Solve(solve_exp));
+        }
+    }
+
+    Ok(ExplainedRun::ProgramIncomplete {
+        program_id: program_id.to_string(),
+        stages_committed: committed_stages,
+        detail: format!(
+            "program has {committed_stages} committed stage(s) and no completed solve/assembly run"
+        ),
+    })
+}
+
+/// Load a retained run explanation from `ledger` for an assembly `run`, a
+/// `solve` run (e.g. `heatsink-fan-ladder.fsim`), or a FrankenScript `program-*` run.
+pub(crate) fn load_explained_run(ledger: &Ledger, run_id: &str) -> Result<ExplainedRun, SolveRefusal> {
+    if run_id.starts_with("program-") {
+        return load_program_explanation(ledger, run_id);
+    }
+    let Some(parsed) = SolveRunId::parse_hex(run_id) else {
+        return Err(SolveRefusal::plain(
+            "cli-explain-run-id",
+            format!("invalid run id `{run_id}`"),
+            "pass a 64-character lowercase hex run id (from `run` or `solve`) or `program-<64-hex>`",
+        ));
+    };
+    match explain_assembly_run(ledger, parsed) {
+        Ok(explanation) => Ok(ExplainedRun::Assembly {
+            explanation,
+            program_run: None,
+        }),
+        Err(asm_err) => {
+            if let Ok(solve_exp) = load_solve_explanation(ledger, run_id, None) {
+                return Ok(ExplainedRun::Solve(solve_exp));
+            }
+            Err(asm_err)
+        }
+    }
+}
+
+fn render_solve_explanation(run_id: &str, exp: &SolveRunExplanation, mode: OutputMode) -> String {
+    match mode {
+        OutputMode::Json => {
+            let mut out = String::from("{\"schema\":");
+            push_json_string(&mut out, RESULT_SCHEMA);
+            push_kv(&mut out, "command", "explain");
+            push_kv(&mut out, "kind", "solve");
+            push_kv(&mut out, "status", "ok");
+            push_kv(&mut out, "subject", run_id);
+            push_kv(&mut out, "run", &exp.run);
+            if let Some(prog) = &exp.program_run {
+                push_kv(&mut out, "program_run", prog);
+            }
+            push_kv(&mut out, "project_hash", &exp.project_hash);
+            let _ = write!(out, ",\"stages_completed\":{}", exp.stages.len());
+            if let Some(rh) = &exp.report_content_hash {
+                push_kv(&mut out, "report_content_hash", rh);
+            }
+            if let Some(pr) = &exp.package_root {
+                push_kv(&mut out, "package_root", pr);
+            }
+            let _ = write!(out, ",\"report\":{},\"stages\":[", exp.report_json_str.trim());
+            for (i, (stage, op_id, receipt)) in exp.stages.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"stage\":");
+                push_json_string(&mut out, stage);
+                let _ = write!(out, ",\"op_id\":{op_id}");
+                push_kv(&mut out, "receipt", receipt);
+                out.push('}');
+            }
+            out.push_str("]}\n");
+            out
+        }
+        OutputMode::Text => {
+            let mut out = format!(
+                "status=ok\ncommand=explain\nkind=solve\nsubject={}\nrun={}\nstages_completed={}\n",
+                escape_text(run_id),
+                exp.run,
+                exp.stages.len(),
+            );
+            if let Some(prog) = &exp.program_run {
+                let _ = writeln!(out, "program_run={prog}");
+            }
+            if let Some(rh) = &exp.report_content_hash {
+                let _ = writeln!(out, "report_content_hash={rh}");
+            }
+            if let Some(pr) = &exp.package_root {
+                let _ = writeln!(out, "package_root={pr}");
+            }
+            for r in &exp.requirements {
+                let unm = r.unmeasured_terms.join(",");
+                let _ = writeln!(
+                    out,
+                    "requirement={} qoi={} outcome={} limit={:.6e} margin={:.6e} unit={} unmeasured=[{unm}]",
+                    r.id, r.qoi, r.outcome, r.effective_limit, r.nominal_margin, r.unit
+                );
+            }
+            for t in &exp.terms {
+                let val = t
+                    .value
+                    .map_or_else(|| "NO-DATA".into(), |v| format!("{v:.6e}"));
+                let _ = writeln!(
+                    out,
+                    "budget_term qoi={} kind={} state={} value={val} reason={}",
+                    t.qoi,
+                    t.kind,
+                    t.state,
+                    escape_text(&t.reason)
+                );
+            }
+            for (stage, op_id, receipt) in &exp.stages {
+                let _ = writeln!(out, "stage={stage} op_id={op_id} receipt={receipt}");
+            }
+            out
+        }
+    }
+}
+
+fn render_program_incomplete_explanation(
+    program_id: &str,
+    stages_committed: usize,
+    detail: &str,
+    mode: OutputMode,
+) -> String {
+    match mode {
+        OutputMode::Json => {
+            let mut out = String::from("{\"schema\":");
+            push_json_string(&mut out, RESULT_SCHEMA);
+            push_kv(&mut out, "command", "explain");
+            push_kv(&mut out, "kind", "program");
+            push_kv(&mut out, "status", "run-incomplete");
+            push_kv(&mut out, "subject", program_id);
+            push_kv(&mut out, "run", program_id);
+            let _ = write!(out, ",\"stages_completed\":{stages_committed}");
+            push_kv(&mut out, "detail", detail);
+            out.push_str("}\n");
+            out
+        }
+        OutputMode::Text => format!(
+            "status=run-incomplete\ncommand=explain\nkind=program\nsubject={}\nrun={}\nstages_completed={stages_committed}\ndetail={}\n",
+            escape_text(program_id),
+            escape_text(program_id),
+            escape_text(detail),
+        ),
+    }
+}
+
 /// Execute `frankensim explain <run-id> [<ledger.db>]`.
 pub(crate) fn explain_assembly_path(
     run_id: &str,
@@ -536,30 +953,48 @@ pub(crate) fn explain_assembly_path(
             "cli-explain-ledger-missing",
             exit::INPUT,
             format!("ledger `{}` does not exist", path.display()),
-            "pass an existing ledger file written by `frankensim run`",
+            "pass an existing ledger file written by `frankensim run` or `frankensim solve`",
             0,
         );
     }
-    let Some(parsed) = SolveRunId::parse_hex(run_id) else {
+    if !run_id.starts_with("program-") && SolveRunId::parse_hex(run_id).is_none() {
         return err_out(
             "cli-explain-run-id",
             exit::USAGE,
-            format!("invalid assembly run id `{run_id}`"),
-            "pass a 64-character lowercase hex run id",
+            format!("invalid run id `{run_id}`"),
+            "pass a 64-character lowercase hex run id or `program-<64-hex>`",
             1,
         );
-    };
+    }
     let ledger = match open_solve_ledger(path, run_id, mode) {
         Ok(l) => l,
         Err(out) => return out,
     };
-    let exp = match explain_assembly_run(&ledger, parsed) {
-        Ok(e) => e,
-        Err(err) => return render_assembly_refusal("explain", mode, run_id, &err),
-    };
-    CommandOutput {
-        exit_code: exit::SUCCESS,
-        stdout: render_explanation(run_id, &exp, mode),
-        stderr: String::new(),
+    match load_explained_run(&ledger, run_id) {
+        Ok(ExplainedRun::Assembly { explanation, .. }) => CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: render_explanation(run_id, &explanation, mode),
+            stderr: String::new(),
+        },
+        Ok(ExplainedRun::Solve(solve_exp)) => CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: render_solve_explanation(run_id, &solve_exp, mode),
+            stderr: String::new(),
+        },
+        Ok(ExplainedRun::ProgramIncomplete {
+            program_id,
+            stages_committed,
+            detail,
+        }) => CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: render_program_incomplete_explanation(
+                &program_id,
+                stages_committed,
+                &detail,
+                mode,
+            ),
+            stderr: String::new(),
+        },
+        Err(err) => render_assembly_refusal("explain", mode, run_id, &err),
     }
 }

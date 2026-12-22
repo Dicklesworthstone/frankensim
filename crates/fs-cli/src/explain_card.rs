@@ -5,11 +5,11 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use fs_blake3::hash_bytes;
+use fs_blake3::{ContentHash, hash_bytes};
 use fs_evidence::ColorRank;
 use fs_evidence::uncertainty::EngineeringUncertaintyKind as Uk;
 use fs_ledger::Ledger;
-use fs_report::{DecisionCard, DecisionCardWitness, ExplainLevel};
+use fs_report::{DecisionCard, DecisionCardWitness, DecisionOutcome, ExplainLevel};
 
 use crate::assembly_run::adaptive::{
     ActionCostModel, BudgetRefinementState, RefinementAction, RefinementLossMatrix,
@@ -17,7 +17,7 @@ use crate::assembly_run::adaptive::{
 };
 use crate::assembly_run::budget::EvaluatedQoiBudget;
 use crate::assembly_run::certified_enclosure::EnclosureAuthority;
-use crate::assembly_run::explain_assembly_run;
+use crate::assembly_run::cli::{ExplainedRun, load_explained_run};
 use crate::assembly_run::ldfi_hdd::analyze_explained_run_ldfi_cutsets;
 use crate::cli_output::{CommandOutput, Diagnostic, OutputMode, exit, refusal};
 use crate::json_read::JsonValue;
@@ -92,9 +92,117 @@ pub(crate) fn strip_explain_level_flag(
     Ok((explain_level, rest))
 }
 
+fn summarize_requirements<'a>(
+    requirements: &'a [fs_report::RequirementReportItem],
+    terms: &[fs_report::BudgetTermItem],
+) -> (
+    DecisionOutcome,
+    Option<f64>,
+    String,
+    Vec<String>,
+    Option<String>,
+    Vec<(String, f64)>,
+    Option<&'a fs_report::RequirementReportItem>,
+) {
+    if requirements.is_empty() {
+        return (
+            DecisionOutcome::NotAssessed,
+            None,
+            "SI".to_string(),
+            Vec::new(),
+            Some("no requirements declared in run".to_string()),
+            Vec::new(),
+            None,
+        );
+    }
+
+    let parsed: Vec<(DecisionOutcome, &fs_report::RequirementReportItem)> = requirements
+        .iter()
+        .map(|r| {
+            let outcome =
+                DecisionOutcome::parse_engine_str(&r.outcome).unwrap_or(DecisionOutcome::Indeterminate);
+            (outcome, r)
+        })
+        .collect();
+    let composed = DecisionOutcome::compose(parsed.iter().map(|(o, _)| *o));
+
+    // Collect every unique unmeasured uncertainty term across indeterminate requirements.
+    let mut unmeasured_terms = Vec::new();
+    for (outcome, req) in &parsed {
+        if *outcome == DecisionOutcome::Indeterminate {
+            for u in &req.unmeasured_terms {
+                if !u.trim().is_empty() && !unmeasured_terms.contains(u) {
+                    unmeasured_terms.push(u.clone());
+                }
+            }
+            if req.unmeasured_terms.is_empty() {
+                for t in terms
+                    .iter()
+                    .filter(|t| t.qoi == req.qoi && t.state.eq_ignore_ascii_case("no-data"))
+                {
+                    if !t.kind.trim().is_empty() && !unmeasured_terms.contains(&t.kind) {
+                        unmeasured_terms.push(t.kind.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Pick the governing requirement matching the composed severity.
+    let governing = parsed
+        .iter()
+        .filter(|(o, _)| *o == composed)
+        .map(|(_, r)| *r)
+        .filter(|r| r.nominal_margin.is_finite())
+        .min_by(|a, b| a.nominal_margin.total_cmp(&b.nominal_margin))
+        .or_else(|| parsed.iter().find(|(o, _)| *o == composed).map(|(_, r)| *r))
+        .or_else(|| requirements.first());
+
+    let mut nominal_margin = None;
+    let mut margin_unit = "SI".to_string();
+    let mut dominant_uncertainties = Vec::new();
+    if let Some(req) = governing {
+        if req.nominal_margin.is_finite() {
+            nominal_margin = Some(req.nominal_margin);
+        }
+        if !req.unit.trim().is_empty() {
+            margin_unit = req.unit.clone();
+        }
+        let total_mag: f64 = terms
+            .iter()
+            .filter(|t| t.qoi == req.qoi)
+            .filter_map(|t| t.value.filter(|v| v.is_finite()).map(f64::abs))
+            .sum();
+        if total_mag > 0.0 {
+            for t in terms.iter().filter(|t| t.qoi == req.qoi) {
+                if let Some(v) = t.value.filter(|v| v.is_finite()) {
+                    dominant_uncertainties.push((t.kind.clone(), v.abs() / total_mag));
+                }
+            }
+        }
+    }
+
+    let outcome_detail = if composed == DecisionOutcome::Indeterminate && unmeasured_terms.is_empty()
+    {
+        Some("engine recorded indeterminate outcome".to_string())
+    } else {
+        None
+    };
+
+    (
+        composed,
+        nominal_margin,
+        margin_unit,
+        unmeasured_terms,
+        outcome_detail,
+        dominant_uncertainties,
+        governing,
+    )
+}
+
 /// Build a [`DecisionCard`] directly from a retained `frankensim explain <run-id> <ledger.db>`
-/// record, incorporating real `EvaluatedQoiBudget` margins/terms and
-/// `fs-ledger::explain_why_provenance` sets.
+/// record (assembly `run`, `solve`, or FrankenScript `program-*`), strictly projecting the
+/// engine's stored requirement outcome without inferring compliance from margin sign.
 pub(crate) fn render_explain_decision_card(
     run_id: &str,
     ledger_path: Option<&Path>,
@@ -111,16 +219,16 @@ pub(crate) fn render_explain_decision_card(
         .with_subject(run_id);
         return refusal(mode, exit::INPUT, &d, None);
     };
-    let Some(parsed) = SolveRunId::parse_hex(run_id) else {
+    if !run_id.starts_with("program-") && SolveRunId::parse_hex(run_id).is_none() {
         let d = Diagnostic::new(
             "explain",
             "cli-explain-run-id",
-            format!("invalid assembly run id `{run_id}`"),
-            "pass a 64-character lowercase hex run id",
+            format!("invalid run id `{run_id}`"),
+            "pass a 64-character lowercase hex run id or `program-<64-hex>`",
         )
         .with_subject(run_id);
         return refusal(mode, exit::USAGE, &d, None);
-    };
+    }
     let Some(path_str) = path.to_str() else {
         let d = Diagnostic::new(
             "explain",
@@ -138,13 +246,13 @@ pub(crate) fn render_explain_decision_card(
                 "explain",
                 "cli-explain-ledger-open",
                 format!("failed to open ledger `{}`: {err}", path.display()),
-                "pass an existing ledger written by `frankensim run`",
+                "pass an existing ledger written by `frankensim run` or `frankensim solve`",
             )
             .with_subject(run_id);
             return refusal(mode, exit::INPUT, &d, None);
         }
     };
-    let exp = match explain_assembly_run(&ledger, parsed) {
+    let explained = match load_explained_run(&ledger, run_id) {
         Ok(e) => e,
         Err(err) => {
             let d = Diagnostic::new(
@@ -158,109 +266,214 @@ pub(crate) fn render_explain_decision_card(
         }
     };
 
-    let mut nominal_margin = None;
-    let mut margin_unit = "dimensionless".to_string();
-    let mut dominant_uncertainties: Vec<(String, f64)> = Vec::new();
-    let mut has_unmeasured = false;
-    let mut voi_action: Option<String> = None;
-    let mut krawczyk_contraction_ratio: Option<f64> = None;
+    let short_run = &run_id[..run_id.len().min(16)];
+    let witness = match explained {
+        ExplainedRun::Assembly {
+            explanation: exp, ..
+        } => {
+            let mut engine_outcome = DecisionOutcome::NotAssessed;
+            let mut nominal_margin = None;
+            let mut margin_unit = "SI".to_string();
+            let mut unmeasured_terms = Vec::new();
+            let mut outcome_detail = Some("no QoI budget retained for run".to_string());
+            let mut dominant_uncertainties: Vec<(String, f64)> = Vec::new();
+            let mut voi_action: Option<String> = None;
+            let mut krawczyk_contraction_ratio: Option<f64> = None;
 
-    if let Some(raw_qb) = &exp.qoi_budget_json
-        && let Ok(qb) = EvaluatedQoiBudget::from_json(raw_qb)
-    {
-        krawczyk_contraction_ratio = qb.krawczyk_contraction_ratio;
-        if let Some(req) = qb
-            .requirements
-            .iter()
-            .filter(|r| r.nominal_margin.is_finite())
-            .min_by(|a, b| a.nominal_margin.total_cmp(&b.nominal_margin))
-            .or_else(|| qb.requirements.first())
-        {
-            nominal_margin = Some(req.nominal_margin);
-            if !req.unit.trim().is_empty() {
-                margin_unit = req.unit.clone();
-            }
-            has_unmeasured = !req.unmeasured_terms.is_empty();
-            voi_action = recommend_voi_refinement_action(&qb, req);
-            let total_mag: f64 = qb
-                .terms
-                .iter()
-                .filter(|t| t.qoi == req.qoi)
-                .filter_map(|t| t.value.filter(|v| v.is_finite()).map(f64::abs))
-                .sum();
-            if total_mag > 0.0 {
-                for t in qb.terms.iter().filter(|t| t.qoi == req.qoi) {
-                    if let Some(v) = t.value.filter(|v| v.is_finite()) {
-                        dominant_uncertainties.push((t.kind.clone(), v.abs() / total_mag));
-                    }
+            if let Some(raw_qb) = &exp.qoi_budget_json
+                && let Ok(qb) = EvaluatedQoiBudget::from_json(raw_qb)
+            {
+                krawczyk_contraction_ratio = qb.krawczyk_contraction_ratio;
+                let (
+                    composed,
+                    margin,
+                    unit,
+                    unm,
+                    detail,
+                    dom,
+                    governing,
+                ) = summarize_requirements(&qb.requirements, &qb.terms);
+                engine_outcome = composed;
+                nominal_margin = margin;
+                margin_unit = unit;
+                unmeasured_terms = unm;
+                outcome_detail = detail;
+                dominant_uncertainties = dom;
+                if let Some(req) = governing {
+                    voi_action = recommend_voi_refinement_action(&qb, req);
                 }
             }
+
+            let mut why_provenance_sets: Vec<Vec<String>> = Vec::new();
+            let mut last_receipt_hash: Option<String> = None;
+            if let Some((_, _, receipt_hex)) = exp.stages.last() {
+                last_receipt_hash = Some(receipt_hex.clone());
+                if let Some(h) = ContentHash::from_hex(receipt_hex)
+                    && let Ok(Some(why)) = ledger.explain_why_provenance(&h, 8)
+                {
+                    why_provenance_sets = why.minimal_input_sets;
+                }
+            }
+
+            let ldfi_cutsets: Vec<Vec<String>> = analyze_explained_run_ldfi_cutsets(&ledger, &exp)
+                .filter(|rep| !rep.minimal_cutset_names.is_empty())
+                .map(|rep| vec![rep.minimal_cutset_names])
+                .unwrap_or_default();
+
+            DecisionCardWitness {
+                title: "FrankenSim Assembly Explain Decision Card".into(),
+                subject: run_id.to_string(),
+                engine_outcome,
+                unmeasured_terms,
+                outcome_detail,
+                requires_certified: false,
+                nominal_margin,
+                margin_unit,
+                authority_color: ColorRank::Estimated,
+                claim_id: Some(format!("claim:assembly:{short_run}")),
+                evidence_id: last_receipt_hash.clone().or_else(|| exp.plan_hash.clone()),
+                policy_id: Some("policy:frankensim-assembly-v1".into()),
+                trace_id: Some(format!("trace:run:{run_id}")),
+                dominant_uncertainties,
+                recommended_action: voi_action.or_else(|| {
+                    Some(format!(
+                        "verify retained ledger offline via `frankensim replay-audit {} {}`",
+                        path.display(),
+                        path.display()
+                    ))
+                }),
+                no_claim: "Assembly explain card displays the retained engine outcome only; unmeasured uncertainty terms render on L0/L1 and never upgrade authority.".into(),
+                why_provenance_sets,
+                ldfi_cutsets,
+                krawczyk_contraction_ratio,
+                mondrian_coverage: None,
+                ville_e_value: None,
+                false_acceptance_count: None,
+                dro_cvar_upper_bound: None,
+                sos_barrier_margin: None,
+                package_merkle_root: last_receipt_hash,
+                offline_checker_cmd: Some(format!(
+                    "frankensim replay-audit {} {}",
+                    path.display(),
+                    path.display()
+                )),
+                hdd_reproducer_cmd: Some(format!(
+                    "frankensim run <assembly.fsim> {} --shrink-counterexample",
+                    path.display()
+                )),
+                demo_id: Some("observatory".into()),
+            }
         }
-    }
+        ExplainedRun::Solve(solve_exp) => {
+            let (
+                engine_outcome,
+                nominal_margin,
+                margin_unit,
+                unmeasured_terms,
+                outcome_detail,
+                dominant_uncertainties,
+                governing,
+            ) = summarize_requirements(&solve_exp.requirements, &solve_exp.terms);
 
-    // Collect real ProvenanceSemiring why-provenance sets from the last stage artifact.
-    let mut why_provenance_sets: Vec<Vec<String>> = Vec::new();
-    let mut last_receipt_hash: Option<String> = None;
-    if let Some((_, _, receipt_hex)) = exp.stages.last() {
-        last_receipt_hash = Some(receipt_hex.clone());
-        if let Some(h) = fs_blake3::ContentHash::from_hex(receipt_hex)
-            && let Ok(Some(why)) = ledger.explain_why_provenance(&h, 8)
-        {
-            why_provenance_sets = why.minimal_input_sets;
+            let qb = EvaluatedQoiBudget {
+                requirements: solve_exp.requirements.clone(),
+                terms: solve_exp.terms.clone(),
+                krawczyk_contraction_ratio: None,
+            };
+            let voi_action = governing.and_then(|req| recommend_voi_refinement_action(&qb, req));
+
+            let mut why_provenance_sets: Vec<Vec<String>> = Vec::new();
+            let last_receipt_hash = solve_exp.stages.last().map(|(_, _, h)| h.clone());
+            if let Some(receipt_hex) = &last_receipt_hash
+                && let Some(h) = ContentHash::from_hex(receipt_hex)
+                && let Ok(Some(why)) = ledger.explain_why_provenance(&h, 8)
+            {
+                why_provenance_sets = why.minimal_input_sets;
+            }
+
+            DecisionCardWitness {
+                title: "FrankenSim Solve Explain Decision Card".into(),
+                subject: run_id.to_string(),
+                engine_outcome,
+                unmeasured_terms,
+                outcome_detail,
+                requires_certified: false,
+                nominal_margin,
+                margin_unit,
+                authority_color: ColorRank::Estimated,
+                claim_id: Some(format!("claim:solve:{short_run}")),
+                evidence_id: solve_exp
+                    .report_content_hash
+                    .clone()
+                    .or_else(|| last_receipt_hash.clone()),
+                policy_id: Some("policy:frankensim-solve-v1".into()),
+                trace_id: Some(format!("trace:solve:{}", solve_exp.run)),
+                dominant_uncertainties,
+                recommended_action: voi_action.or_else(|| {
+                    Some(format!(
+                        "verify retained package offline via `frankensim package {} {}`",
+                        solve_exp.run,
+                        path.display()
+                    ))
+                }),
+                no_claim: "Solve explain card displays the retained qoi/report engine outcome only; Estimated authority is preserved and checker pass proves package integrity only.".into(),
+                why_provenance_sets,
+                ldfi_cutsets: Vec::new(),
+                krawczyk_contraction_ratio: None,
+                mondrian_coverage: None,
+                ville_e_value: None,
+                false_acceptance_count: None,
+                dro_cvar_upper_bound: None,
+                sos_barrier_margin: None,
+                package_merkle_root: solve_exp.package_root.clone(),
+                offline_checker_cmd: Some(format!(
+                    "frankensim package {} {}",
+                    solve_exp.run,
+                    path.display()
+                )),
+                hdd_reproducer_cmd: None,
+                demo_id: Some("observatory".into()),
+            }
         }
-    }
-
-    // Collect real LDFI minimal failure cut-sets directly from the retained budget + ledger DAG.
-    let ldfi_cutsets: Vec<Vec<String>> = analyze_explained_run_ldfi_cutsets(&ledger, &exp)
-        .filter(|rep| !rep.minimal_cutset_names.is_empty())
-        .map(|rep| vec![rep.minimal_cutset_names])
-        .unwrap_or_default();
-
-    let authority_color = if exp.stages_completed >= 6 && !has_unmeasured {
-        ColorRank::Verified
-    } else {
-        ColorRank::Estimated
-    };
-    let short_run = &run_id[..run_id.len().min(16)];
-    let witness = DecisionCardWitness {
-        title: "FrankenSim Assembly Explain Decision Card".into(),
-        subject: run_id.to_string(),
-        requires_certified: false,
-        nominal_margin,
-        margin_unit,
-        authority_color,
-        claim_id: Some(format!("claim:assembly:{short_run}")),
-        evidence_id: last_receipt_hash.clone().or_else(|| exp.plan_hash.clone()),
-        policy_id: Some("policy:frankensim-assembly-v1".into()),
-        trace_id: Some(format!("trace:run:{run_id}")),
-        dominant_uncertainties,
-        recommended_action: voi_action.or_else(|| {
-            Some(format!(
-                "verify retained ledger offline via `frankensim replay-audit {} {}`",
-                path.display(),
+        ExplainedRun::ProgramIncomplete {
+            program_id,
+            stages_committed,
+            detail,
+        } => DecisionCardWitness {
+            title: "FrankenSim Program Explain Decision Card".into(),
+            subject: program_id.clone(),
+            engine_outcome: DecisionOutcome::RunIncomplete,
+            unmeasured_terms: Vec::new(),
+            outcome_detail: Some(format!(
+                "completed {stages_committed} stage(s); {detail}"
+            )),
+            requires_certified: false,
+            nominal_margin: None,
+            margin_unit: "SI".into(),
+            authority_color: ColorRank::Estimated,
+            claim_id: Some(format!("claim:program:{short_run}")),
+            evidence_id: None,
+            policy_id: Some("policy:frankensim-program-v1".into()),
+            trace_id: Some(format!("trace:program:{program_id}")),
+            dominant_uncertainties: Vec::new(),
+            recommended_action: Some(format!(
+                "resume with `frankensim run <program.fs> {} --resume {program_id}`",
                 path.display()
-            ))
-        }),
-        no_claim: "Assembly explain card projects retained ledger artifacts only; unmeasured uncertainty terms render NO-DATA and never upgrade authority.".into(),
-        why_provenance_sets,
-        ldfi_cutsets,
-        krawczyk_contraction_ratio,
-        mondrian_coverage: None,
-        ville_e_value: None,
-        false_acceptance_count: None,
-        dro_cvar_upper_bound: None,
-        sos_barrier_margin: None,
-        package_merkle_root: last_receipt_hash,
-        offline_checker_cmd: Some(format!(
-            "frankensim replay-audit {} {}",
-            path.display(),
-            path.display()
-        )),
-        hdd_reproducer_cmd: Some(format!(
-            "frankensim run <assembly.fsim> {} --shrink-counterexample",
-            path.display()
-        )),
-        demo_id: Some("observatory".into()),
+            )),
+            no_claim: "FrankenScript program has not completed; no compliance margin is claimed.".into(),
+            why_provenance_sets: Vec::new(),
+            ldfi_cutsets: Vec::new(),
+            krawczyk_contraction_ratio: None,
+            mondrian_coverage: None,
+            ville_e_value: None,
+            false_acceptance_count: None,
+            dro_cvar_upper_bound: None,
+            sos_barrier_margin: None,
+            package_merkle_root: None,
+            offline_checker_cmd: None,
+            hdd_reproducer_cmd: None,
+            demo_id: Some("observatory".into()),
+        },
     };
 
     render_card_output(DecisionCard::new(witness), level, mode, exit::SUCCESS)
@@ -427,11 +640,32 @@ pub(crate) fn run_vv_scorecard_command(
     } else {
         Some("re-verify scorecard integrity via `cargo run -p xtask -- check-vv-scorecard`".into())
     };
+    let (engine_outcome, outcome_detail) = if ledgered_runs == 0 {
+        (
+            DecisionOutcome::Indeterminate,
+            Some("0 ledgered runs in scorecard".into()),
+        )
+    } else if false_accepts.is_some_and(|c| c > 0) {
+        (
+            DecisionOutcome::Violated,
+            Some("non-zero false acceptances on retained adversarial challenges".into()),
+        )
+    } else if e_process_rejected || conformal_recalibrating {
+        (
+            DecisionOutcome::Indeterminate,
+            Some("e-process drift alarm or conformal recalibration active".into()),
+        )
+    } else {
+        (DecisionOutcome::Satisfied, None)
+    };
     let digest_hex = hash_bytes(raw.as_bytes()).to_hex();
 
     let witness = DecisionCardWitness {
         title: "FrankenSim V&V Empirical Scorecard Decision Card".into(),
         subject: scorecard_path.to_string(),
+        engine_outcome,
+        unmeasured_terms: Vec::new(),
+        outcome_detail,
         requires_certified: false,
         nominal_margin,
         margin_unit: "ledgered_runs".into(),
@@ -461,9 +695,44 @@ pub(crate) fn run_vv_scorecard_command(
     render_card_output(DecisionCard::new(witness), level, mode, exit::SUCCESS)
 }
 
-/// Project any executed CLI verb's [`CommandOutput`] (`run`, `study`,
+/// Inspect a retained `study-<64hex>` receipt artifact in `ledger_path` to extract
+/// `(iterations_completed, target_iterations)` when wrapping a text-mode study output.
+fn read_study_progress_from_ledger(
+    run_id: &str,
+    ledger_path: &str,
+) -> (Option<u64>, Option<u64>) {
+    let Some(hex) = run_id.strip_prefix("study-") else {
+        return (None, None);
+    };
+    let Some(hash) = ContentHash::from_hex(hex) else {
+        return (None, None);
+    };
+    let Ok(ledger) = Ledger::open(ledger_path) else {
+        return (None, None);
+    };
+    let Ok(Some(bytes)) = ledger.get_artifact(&hash) else {
+        return (None, None);
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return (None, None);
+    };
+    let Ok(val) = JsonValue::parse(text) else {
+        return (None, None);
+    };
+    let done = json_get(&val, "iterations_completed").and_then(json_as_u64);
+    let target = json_get(&val, "target_iterations").and_then(json_as_u64);
+    (done, target)
+}
+
+/// Project any executed CLI verb's [`CommandOutput`] (`run`, `solve`, `study`,
 /// `cooling-cht`, `kitchen-run`, etc.) into a Galaxy-Brain [`DecisionCard`]
 /// rendered at `level` (`0..=3`) when `--explain-level` was requested.
+///
+/// Strictly honors `.29.1`:
+/// - Never scrapes arbitrary `"margin"` / `"safety_margin"` / `"sos_barrier_margin"` into `nominal_margin`.
+/// - Never fabricates `-1.0` on non-zero exit codes.
+/// - Never upgrades authority to `Verified` from `checker=pass`.
+/// - Reports `RUN INCOMPLETE` with completed iteration count and resume hint when budget-paused/cancelled.
 pub(crate) fn wrap_command_output_as_decision_card(
     verb: &str,
     subject: &str,
@@ -485,15 +754,14 @@ pub(crate) fn wrap_command_output_as_decision_card(
         .or_else(|| extract_kv_line(raw, "run"))
         .or_else(|| extract_kv_line(raw, "run_id"));
 
-    // For a completed assembly `run`, upgrade directly to the real ledger-backed
-    // explain DecisionCard so `--explain-level` surfaces true QoI margins,
-    // VOI next actions, why-provenance sets, and LDFI minimal failure cut-sets.
-    if verb == "run"
+    // For a completed `run` (assembly or FrankenScript) or `solve`, upgrade directly
+    // to the real ledger-backed explain DecisionCard so `--explain-level` displays the
+    // exact retained engine outcome, unmeasured terms, VOI actions, and provenance.
+    if matches!(verb, "run" | "solve")
         && output.exit_code == exit::SUCCESS
         && let (Some(rid), Some(lpath)) = (&run_id, ledger_hint)
-        && let Some(parsed) = SolveRunId::parse_hex(rid)
         && let Ok(ledger) = Ledger::open(lpath)
-        && explain_assembly_run(&ledger, parsed).is_ok()
+        && load_explained_run(&ledger, rid).is_ok()
     {
         return render_explain_decision_card(rid, Some(Path::new(lpath)), level, mode);
     }
@@ -533,11 +801,108 @@ pub(crate) fn wrap_command_output_as_decision_card(
         .or_else(|| extract_kv_line(raw, "package_merkle_root"))
         .or_else(|| extract_kv_line(raw, "package_root"));
 
-    let checker_pass = parsed_json
+    let status_str = parsed_json
         .as_ref()
-        .and_then(|v| json_find_str(v, "checker"))
-        .or_else(|| extract_kv_line(raw, "checker"))
-        .is_some_and(|s| s.eq_ignore_ascii_case("pass"));
+        .and_then(|v| json_find_str(v, "status"))
+        .or_else(|| extract_kv_line(raw, "status"));
+
+    let explicit_outcome_str = parsed_json
+        .as_ref()
+        .and_then(|v| json_find_str(v, "outcome").or_else(|| json_find_str(v, "verdict")))
+        .or_else(|| extract_kv_line(raw, "outcome"))
+        .or_else(|| extract_kv_line(raw, "verdict"));
+
+    let is_incomplete = output.exit_code == exit::BUDGET
+        || output.exit_code == exit::CANCELLED
+        || status_str.as_deref().is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "budget-exceeded" | "budget_exceeded" | "paused" | "cancelled" | "canceled"
+            )
+        });
+
+    let (engine_outcome, outcome_detail, recommended_action) = if is_incomplete {
+        let mut done = parsed_json
+            .as_ref()
+            .and_then(|v| json_find_f64(v, "iterations_completed"))
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(|n| n as u64);
+        let mut target = parsed_json
+            .as_ref()
+            .and_then(|v| json_find_f64(v, "target_iterations"))
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(|n| n as u64);
+        if done.is_none()
+            && let (Some(rid), Some(lpath)) = (&run_id, ledger_hint)
+        {
+            let (d, t) = read_study_progress_from_ledger(rid, lpath);
+            done = d;
+            target = target.or(t);
+        }
+        let detail = match (done, target) {
+            (Some(d), Some(t)) => format!("completed {d}/{t} iterations"),
+            (Some(d), None) => format!("completed {d} iteration(s)"),
+            _ => format!("`{verb}` stopped before completion (exit {})", output.exit_code),
+        };
+        let resume_action = match (&run_id, ledger_hint) {
+            (Some(rid), Some(lpath)) if verb == "study" => {
+                format!("resume with `frankensim study --resume {rid} {lpath}`")
+            }
+            (Some(rid), Some(lpath)) if verb == "run" => {
+                format!("resume with `frankensim run --resume {rid} {lpath}`")
+            }
+            (Some(rid), Some(lpath)) if verb == "solve" => {
+                format!("resume with `frankensim solve --resume {rid} {lpath}`")
+            }
+            _ => format!("raise budget and resume `{verb}`"),
+        };
+        (
+            DecisionOutcome::RunIncomplete,
+            Some(detail),
+            Some(resume_action),
+        )
+    } else if false_acceptance_count.is_some_and(|c| c > 0)
+        || explicit_outcome_str
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("unsafe"))
+    {
+        (
+            DecisionOutcome::Violated,
+            Some(format!("`{verb}` reported a safety or false-acceptance violation")),
+            Some(format!("inspect `{verb}` violation details before proceeding")),
+        )
+    } else if let Some(parsed_outcome) = explicit_outcome_str
+        .as_deref()
+        .and_then(DecisionOutcome::parse_engine_str)
+    {
+        let detail = (parsed_outcome == DecisionOutcome::Indeterminate)
+            .then(|| format!("`{verb}` reported indeterminate outcome"));
+        (parsed_outcome, detail, None)
+    } else if explicit_outcome_str
+        .as_deref()
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "safe" | "warning"))
+    {
+        (
+            DecisionOutcome::NotAssessed,
+            Some(format!("`{verb}` evaluated a point/trajectory barrier, not a full compliance budget")),
+            None,
+        )
+    } else if output.exit_code != exit::SUCCESS {
+        (
+            DecisionOutcome::Indeterminate,
+            Some(format!(
+                "`{verb}` exited with code {} without a compliance decision",
+                output.exit_code
+            )),
+            Some(format!("inspect `{verb}` refusal diagnostics")),
+        )
+    } else {
+        (
+            DecisionOutcome::Indeterminate,
+            Some(format!("no engine compliance outcome recorded by `{verb}`")),
+            None,
+        )
+    };
 
     let claim_id = parsed_json
         .as_ref()
@@ -558,30 +923,19 @@ pub(crate) fn wrap_command_output_as_decision_card(
         .or_else(|| run_id.as_ref().map(|r| format!("trace:{verb}:{r}")))
         .or_else(|| Some(format!("trace:{verb}:{}", short_digest(raw))));
 
-    let nominal_margin = parsed_json
-        .as_ref()
-        .and_then(|v| {
-            json_find_f64(v, "nominal_margin")
-                .or_else(|| json_find_f64(v, "sos_barrier_margin"))
-                .or_else(|| json_find_f64(v, "margin"))
-                .or_else(|| json_find_f64(v, "safety_margin"))
-        })
-        .or_else(|| {
-            if output.exit_code == exit::SUCCESS {
-                // Keep margin honestly NO-DATA unless a numeric margin was actually computed!
-                None
-            } else {
-                Some(-1.0)
-            }
-        });
-
-    let authority_color = if output.exit_code == exit::SUCCESS && checker_pass {
-        ColorRank::Verified
-    } else if output.exit_code == exit::SUCCESS && package_root.is_some() {
-        ColorRank::Validated
+    // Only surface `nominal_margin` when the engine explicitly recorded a requirement
+    // `nominal_margin` AND the run is not incomplete. Never scrape arbitrary `margin`
+    // or `sos_barrier_margin` fields, and never fabricate `-1.0`.
+    let nominal_margin = if is_incomplete {
+        None
     } else {
-        ColorRank::Estimated
+        parsed_json
+            .as_ref()
+            .and_then(|v| json_find_f64(v, "nominal_margin"))
     };
+
+    // Checker pass proves package integrity only — never promote authority to `Verified`.
+    let authority_color = ColorRank::Estimated;
 
     let demo_id = infer_demo_id(verb, subject);
     let offline_checker_cmd = match (&run_id, ledger_hint) {
@@ -608,6 +962,9 @@ pub(crate) fn wrap_command_output_as_decision_card(
     let witness = DecisionCardWitness {
         title: format!("FrankenSim `{verb}` Decision Card"),
         subject: subject.to_string(),
+        engine_outcome,
+        unmeasured_terms: Vec::new(),
+        outcome_detail,
         requires_certified: false,
         nominal_margin,
         margin_unit: "SI".into(),
@@ -617,19 +974,18 @@ pub(crate) fn wrap_command_output_as_decision_card(
         policy_id,
         trace_id,
         dominant_uncertainties: Vec::new(),
-        recommended_action: if output.exit_code != exit::SUCCESS {
-            Some(format!(
-                "inspect `{verb}` refusal diagnostics and shrink counterexample with `--shrink-counterexample`"
-            ))
-        } else if let Some(cmd) = &offline_checker_cmd {
-            Some(format!("verify sealed witness offline via `{cmd}`"))
-        } else {
-            Some(format!(
-                "pass `--ledger <path.db>` to seal a format-9 fs-package verifiable offline by fs-checker"
-            ))
-        },
+        recommended_action: recommended_action.or_else(|| {
+            if let Some(cmd) = &offline_checker_cmd {
+                Some(format!("verify sealed witness offline via `{cmd}`"))
+            } else {
+                Some(
+                    "pass `--ledger <path.db>` to seal a format-9 fs-package verifiable offline by fs-checker"
+                        .to_string(),
+                )
+            }
+        }),
         no_claim: format!(
-            "DecisionCard projects the real `{verb}` execution witness only; any uncomputed L2 metric renders explicit NO-DATA."
+            "DecisionCard projects the real `{verb}` execution witness only; checker pass proves package integrity only, and uncomputed metrics render explicit NO-DATA."
         ),
         why_provenance_sets: why_sets,
         ldfi_cutsets: Vec::new(),
@@ -1163,8 +1519,8 @@ mod tests {
         ]);
         assert_eq!(real_out.exit_code, exit::SUCCESS, "stderr={}", real_out.stderr);
         assert!(
-            real_out.stdout.contains("\"verdict\":\"COMPLIANT\""),
-            "live vv-scorecard must project COMPLIANT: {}",
+            real_out.stdout.contains("\"verdict\":\"SATISFIED\""),
+            "live vv-scorecard must project SATISFIED: {}",
             real_out.stdout
         );
         assert!(
@@ -1248,30 +1604,87 @@ mod tests {
     }
 
     #[test]
-    fn krawczyk_contraction_ratio_roundtrips_budget_json_and_gates_decision_card() {
-        use crate::assembly_run::certified_enclosure::certify_conductance_equilibrium_krawczyk;
+    fn engine_verdict_honesty_enforces_indeterminate_steel316_and_run_incomplete_study() {
         use fs_report::ProjectedVerdict;
 
-        let ratio = certify_conductance_equilibrium_krawczyk(250.0, 2.5, 1.0, 0.5)
-            .expect("1-D conductance equilibrium must certify via fs-ivl::newton");
+        // 1. Live `steel316_heated_bar.fsim` has 6 unmeasured uncertainty terms and engine outcome
+        //    `indeterminate` — MUST render `[L0 INDETERMINATE]` naming unmeasured terms (NEVER COMPLIANT!).
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let tmp = std::env::temp_dir().join(format!("fs_29_1_honesty_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let ledger = tmp.join("steel316.db");
+        let assembly = root.join("examples/assemblies/steel316_heated_bar.fsim");
+        let mat_pack = root.join("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+
+        let run_l0 = crate::run([
+            "--explain-level".into(),
+            "0".into(),
+            "run".into(),
+            assembly.to_string_lossy().into_owned(),
+            ledger.to_string_lossy().into_owned(),
+            "--materials".into(),
+            mat_pack.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(run_l0.exit_code, exit::SUCCESS, "stderr={}", run_l0.stderr);
         assert!(
-            ratio >= 0.0 && ratio < 1.0,
-            "certified contraction ratio must lie in [0, 1), got {ratio}"
+            run_l0.stdout.contains("[L0 INDETERMINATE]"),
+            "steel316_heated_bar must render INDETERMINATE on L0: {}",
+            run_l0.stdout
+        );
+        assert!(
+            run_l0.stdout.contains("unmeasured=["),
+            "steel316_heated_bar L0 must name unmeasured terms: {}",
+            run_l0.stdout
         );
 
-        let raw_contracting = format!(
-            "{{\"schema\":\"frankensim.cli.assembly-qoi-budget.v1\",\"requirements\":[],\"krawczyk_contraction_ratio\":{ratio:.17e},\"extra_runs\":[]}}"
+        // 2. Budget-interrupted study (exit 6) MUST render `[L0 RUN INCOMPLETE]` with
+        //    `margin=NO-DATA` (NEVER `NON-COMPLIANT` or `-1.0000 SI`) and a resume command!
+        let paused_study = CommandOutput {
+            exit_code: exit::BUDGET,
+            stdout: r#"{"command":"study","status":"budget-exceeded","run":"study-abc123","receipt":{"iterations_completed":1,"target_iterations":8}}"#
+                .into(),
+            stderr: String::new(),
+        };
+        let paused_l0 = wrap_command_output_as_decision_card(
+            "study",
+            "examples/marquee/bracket-2d.fsim",
+            Some("/tmp/bracket.db"),
+            paused_study,
+            ExplainLevel::Level0Executive,
+            OutputMode::Text,
         );
-        let parsed = EvaluatedQoiBudget::from_json(&raw_contracting).expect("parse budget");
-        assert_eq!(parsed.krawczyk_contraction_ratio, Some(ratio));
+        assert_eq!(paused_l0.exit_code, exit::BUDGET);
+        assert!(
+            paused_l0.stdout.contains("[L0 RUN INCOMPLETE]"),
+            "interrupted study must say RUN INCOMPLETE: {}",
+            paused_l0.stdout
+        );
+        assert!(
+            paused_l0.stdout.contains("margin=NO-DATA")
+                && !paused_l0.stdout.contains("-1.0000"),
+            "interrupted study must never fabricate -1.0 margin: {}",
+            paused_l0.stdout
+        );
+        assert!(
+            paused_l0.stdout.contains("completed 1/8 iterations")
+                && paused_l0.stdout.contains("frankensim study --resume study-abc123 /tmp/bracket.db"),
+            "interrupted study must show completed iterations and resume hint: {}",
+            paused_l0.stdout
+        );
 
+        // 3. Non-contracting Krawczyk witness (r >= 1.0) still demotes a Satisfied card to INDETERMINATE.
         let card_ok = DecisionCard::new(DecisionCardWitness {
-            title: "Krawczyk Certified Test".into(),
+            title: "Krawczyk Gate Test".into(),
             subject: "cond-1d".into(),
+            engine_outcome: DecisionOutcome::Satisfied,
+            unmeasured_terms: Vec::new(),
+            outcome_detail: None,
             requires_certified: false,
             nominal_margin: Some(10.0),
             margin_unit: "W".into(),
-            authority_color: ColorRank::Verified,
+            authority_color: ColorRank::Estimated,
             claim_id: None,
             evidence_id: None,
             policy_id: None,
@@ -1281,7 +1694,7 @@ mod tests {
             no_claim: "test".into(),
             why_provenance_sets: Vec::new(),
             ldfi_cutsets: Vec::new(),
-            krawczyk_contraction_ratio: parsed.krawczyk_contraction_ratio,
+            krawczyk_contraction_ratio: Some(0.25),
             mondrian_coverage: None,
             ville_e_value: None,
             false_acceptance_count: None,
@@ -1292,18 +1705,12 @@ mod tests {
             hdd_reproducer_cmd: None,
             demo_id: None,
         });
-        assert_eq!(card_ok.project_verdict(), ProjectedVerdict::Compliant);
-        let json_ok = card_ok.render_json(ExplainLevel::Level2MathWitness);
-        assert!(
-            json_ok.contains("\"krawczyk_ratio\":\"")
-                && !json_ok.contains("\"krawczyk_ratio\":\"NO-DATA\""),
-            "live Krawczyk contraction ratio must populate L2 JSON: {json_ok}"
-        );
-
-        // Non-contracting Krawczyk witness (r >= 1.0) MUST demote to INDETERMINATE.
+        assert_eq!(card_ok.project_verdict(), ProjectedVerdict::Satisfied);
         let mut w_bad = card_ok.witness;
         w_bad.krawczyk_contraction_ratio = Some(1.0);
-        let card_bad = DecisionCard::new(w_bad);
-        assert_eq!(card_bad.project_verdict(), ProjectedVerdict::Indeterminate);
+        assert_eq!(
+            DecisionCard::new(w_bad).project_verdict(),
+            ProjectedVerdict::Indeterminate
+        );
     }
 }

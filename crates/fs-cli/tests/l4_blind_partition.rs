@@ -421,7 +421,7 @@ fn preregistered_blind_ceremony_honesty_exam_and_drift_refusal() {
 }
 
 #[test]
-fn srm1453_live_explain_card_populates_real_krawczyk_contraction_ratio() {
+fn srm1453_live_explain_card_matches_indeterminate_engine_outcome_and_omits_fake_krawczyk() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
@@ -474,15 +474,17 @@ fn srm1453_live_explain_card_populates_real_krawczyk_contraction_ratio() {
         explain_out.stdout, explain_out.stderr
     );
     assert!(
-        explain_out.stdout.contains("\"krawczyk_ratio\":\""),
-        "L2 DecisionCard JSON missing krawczyk_ratio: {}",
+        explain_out
+            .stdout
+            .contains("\"engine_outcome\":\"indeterminate\",\"verdict\":\"INDETERMINATE\""),
+        "srm1453 has unmeasured uncertainty terms and MUST project INDETERMINATE: {}",
         explain_out.stdout
     );
     assert!(
-        !explain_out
+        explain_out
             .stdout
             .contains("\"krawczyk_ratio\":\"NO-DATA\""),
-        "live 1-D conductance run MUST populate a real fs-ivl Krawczyk contraction ratio, not NO-DATA: {}",
+        "bogus q - q0 = 0 Krawczyk ratio must not appear on srm1453 card: {}",
         explain_out.stdout
     );
 }

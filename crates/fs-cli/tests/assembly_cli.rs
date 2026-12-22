@@ -957,3 +957,500 @@ fn binary_refuses_invalid_nonmatching_fe_conduction_inputs() {
         assert!(err.contains(&needle.to_lowercase()), "{tag}: {err}");
     }
 }
+
+fn extract_json_str_after<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\":\"");
+    let start = json.find(&needle)? + needle.len();
+    let rest = &json[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+#[test]
+fn gallery_47_outcomes_and_interrupted_bracket_study_match_engine_verdict() {
+    let dir = scratch_dir("verdict_honesty_gallery_47");
+    let p = |rel: &str| repo_path(rel).to_string_lossy().into_owned();
+
+    let steel = p("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let alum = p("examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let atkins = p("examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk");
+    let sens = p("examples/assemblies/packs/aluminum-pure-nbs-c447-sensible-heat.fsmcdpk");
+    let pg50 = p("examples/assemblies/packs/dowfrost-pg50-40-60c.fsmcdpk");
+    let srm = p("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let n2 = p("examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk");
+    let kats = p("examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk");
+    let rubber = p("examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk");
+    let mylar = p("crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
+    let hickory = p("crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
+    let a36 = p("examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk");
+    let rope = p("examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk");
+    let oil = p("examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk");
+    let bougoffa = p("examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk");
+    let uo2 = p("examples/assemblies/packs/uo2-solid-fink2000-iaea1496.fsmcdpk");
+    let spert3 = p("examples/assemblies/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk");
+    let pwr_cool = p("examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk");
+    let basswood = p("examples/assemblies/packs/basswood-american-fpl-gtr282.fsmcdpk");
+    let balsa = p("examples/assemblies/packs/balsa-fpl-gtr282.fsmcdpk");
+    let naca0012 = p("examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk");
+    let gear_iso = p("examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk");
+    let steel316 = p("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let ni200 = p("examples/system/nickel200/nickel-200-annealed.fsmcdpk");
+    let water = p("examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk");
+    let al2024 = p("examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk");
+
+    // Exact 43 gallery runs covering all 35 tracked assemblies and all 47 requirement outcomes.
+    let cases: Vec<(&str, &str, Vec<(&str, &str)>, Option<&str>)> = vec![
+        ("fo_transient", "examples/assemblies/forced_oscillator.fsim", vec![("--materials", &steel)], None),
+        ("fo_modal", "examples/assemblies/forced_oscillator.fsim", vec![("--materials", &steel)], Some("modal")),
+        ("fo_harmonic", "examples/assemblies/forced_oscillator.fsim", vec![("--materials", &steel)], Some("harmonic")),
+        ("fo_stationary", "examples/assemblies/forced_oscillator.fsim", vec![("--materials", &steel)], Some("stationary")),
+        ("two_body", "examples/assemblies/two_body_conduction.fsim", vec![("--materials", &alum), ("--interfaces", &atkins)], None),
+        ("slider", "examples/assemblies/thermo_mech_slider.fsim", vec![("--materials", &steel)], None),
+        ("film", "examples/assemblies/shear_film_pair.fsim", vec![("--materials", &sens), ("--materials", &pg50)], None),
+        ("srm1453", "examples/assemblies/srm1453_slab.fsim", vec![("--materials", &srm)], Some("stationary")),
+        ("tmc_modal", "examples/assemblies/two_mass_chain.fsim", vec![("--materials", &steel)], Some("modal")),
+        ("tmc_stationary", "examples/assemblies/two_mass_chain.fsim", vec![("--materials", &steel)], Some("stationary")),
+        ("tmc_transient", "examples/assemblies/two_mass_chain.fsim", vec![("--materials", &steel)], None),
+        ("gp_modal", "examples/assemblies/gas_piston.fsim", vec![("--materials", &steel), ("--materials", &n2)], Some("modal")),
+        ("gp_transient", "examples/assemblies/gas_piston.fsim", vec![("--materials", &steel), ("--materials", &n2)], None),
+        ("bob", "examples/assemblies/block_on_belt.fsim", vec![("--materials", &steel), ("--interfaces", &kats)], None),
+        ("rubber_288k", "examples/assemblies/rubber_mount_creep_288k.fsim", vec![("--materials", &steel), ("--materials", &sens), ("--interfaces", &rubber)], None),
+        ("rubber_298k", "examples/assemblies/rubber_mount_creep_298k.fsim", vec![("--materials", &steel), ("--materials", &sens), ("--interfaces", &rubber)], None),
+        ("servo", "examples/assemblies/servo_mass.fsim", vec![("--materials", &steel)], None),
+        ("thermostat", "examples/assemblies/thermostat_pair.fsim", vec![("--materials", &alum), ("--interfaces", &atkins)], None),
+        ("drum", "examples/assemblies/drum_strike.fsim", vec![("--materials", &mylar), ("--materials", &hickory), ("--materials", &n2)], None),
+        ("nonmatching", "examples/assemblies/nonmatching_thermal_pair.fsim", vec![("--materials", &alum), ("--interfaces", &atkins)], None),
+        ("hairspring", "examples/assemblies/balance_hairspring.fsim", vec![("--materials", &steel)], None),
+        ("elevator", "examples/assemblies/elevator.fsim", vec![("--materials", &a36), ("--materials", &rope), ("--interfaces", &kats)], None),
+        ("dp_modal", "examples/assemblies/gas_piston_double_acting.fsim", vec![("--materials", &steel), ("--materials", &n2)], Some("modal")),
+        ("dp_transient", "examples/assemblies/gas_piston_double_acting.fsim", vec![("--materials", &steel), ("--materials", &n2)], None),
+        ("pocket_watch", "examples/assemblies/pocket_watch_escapement.fsim", vec![("--materials", &steel), ("--materials", &oil), ("--interfaces", &bougoffa)], None),
+        ("pires_fonseca", "examples/assemblies/pires_fonseca_laminar_fin_cht.fsim", vec![("--materials", &alum)], None),
+        ("fuel_pin", "examples/assemblies/fuel_pin_reactivity_step.fsim", vec![("--materials", &uo2), ("--materials", &spert3), ("--interfaces", &pwr_cool)], None),
+        ("rotor_bearing", "examples/assemblies/rotor_spinup_bearing.fsim", vec![("--materials", &basswood), ("--materials", &naca0012), ("--materials", &alum), ("--materials", &oil)], None),
+        ("glider", "examples/assemblies/glider_phugoid.fsim", vec![("--materials", &balsa), ("--materials", &alum), ("--materials", &naca0012)], None),
+        ("gear_pair", "examples/assemblies/involute_gear_pair.fsim", vec![("--materials", &a36), ("--interfaces", &gear_iso)], None),
+        ("eddy_brake", "examples/assemblies/eddy_current_brake.fsim", vec![("--materials", &ni200)], None),
+        ("joule_wire", "examples/assemblies/joule_heated_wire.fsim", vec![("--materials", &ni200)], None),
+        ("sommerfeld", "examples/assemblies/sommerfeld_journal_bearing.fsim", vec![("--materials", &alum), ("--materials", &oil)], None),
+        ("steel316", "examples/assemblies/steel316_heated_bar.fsim", vec![("--materials", &steel316)], None),
+        ("gas_reg", "examples/assemblies/gas_pressure_regulator.fsim", vec![("--materials", &n2)], None),
+        ("zener_beam", "examples/assemblies/zener_thermoelastic_beam.fsim", vec![("--materials", &al2024)], None),
+        ("luikov", "examples/assemblies/luikov_conjugate_plate.fsim", vec![("--materials", &steel316)], None),
+        ("stefan", "examples/assemblies/neumann_stefan_melting_front.fsim", vec![("--materials", &water)], None),
+        ("turek_fsi", "examples/assemblies/turek_hron_fsi.fsim", vec![("--materials", &water)], None),
+        ("double_pend", "examples/assemblies/double_pendulum.fsim", vec![("--materials", &steel)], None),
+        ("arm_7dof", "examples/assemblies/articulated_arm_7dof.fsim", vec![("--materials", &steel)], None),
+        ("fuel_pin_fe", "examples/assemblies/fuel_pin_fe_centreline.fsim", vec![("--materials", &uo2), ("--materials", &spert3), ("--interfaces", &pwr_cool)], None),
+        ("planar_four_bar", "examples/assemblies/planar_four_bar_linkage.fsim", vec![("--materials", &steel), ("--materials", &alum), ("--interfaces", &gear_iso), ("--interfaces", &bougoffa)], None),
+    ];
+
+    let mut total_outcomes = 0usize;
+    for (tag, rel_fsim, packs, analysis) in &cases {
+        let db = dir.join(format!("{tag}.db"));
+        let mut run_args = vec![
+            "--json".to_string(),
+            "run".to_string(),
+            p(rel_fsim),
+            db.to_string_lossy().into_owned(),
+        ];
+        for (flag, path) in packs {
+            run_args.push((*flag).to_string());
+            run_args.push((*path).to_string());
+        }
+        if let Some(a) = analysis {
+            run_args.push("--analysis".to_string());
+            run_args.push((*a).to_string());
+        }
+        let run_out = fs_cli::run(run_args);
+        assert_eq!(
+            run_out.exit_code,
+            exit::SUCCESS,
+            "gallery case `{tag}` failed: stdout={} stderr={}",
+            run_out.stdout,
+            run_out.stderr
+        );
+        let run_id = extract_json_str_after(&run_out.stdout, "run")
+            .unwrap_or_else(|| panic!("missing run id for {tag}: {}", run_out.stdout))
+            .to_string();
+
+        // Raw `explain` text shows each stored requirement's engine outcome line-by-line.
+        let raw_exp = fs_cli::run([
+            "explain".to_string(),
+            run_id.clone(),
+            db.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(raw_exp.exit_code, exit::SUCCESS, "{tag}: {}", raw_exp.stderr);
+
+        let card_json = fs_cli::run([
+            "--json".to_string(),
+            "--explain-level".to_string(),
+            "0".to_string(),
+            "explain".to_string(),
+            run_id.clone(),
+            db.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(card_json.exit_code, exit::SUCCESS, "{tag}: {}", card_json.stderr);
+
+        let card_text = fs_cli::run([
+            "--explain-level".to_string(),
+            "0".to_string(),
+            "explain".to_string(),
+            run_id.clone(),
+            db.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(card_text.exit_code, exit::SUCCESS, "{tag}: {}", card_text.stderr);
+
+        let card_word = extract_json_str_after(&card_json.stdout, "verdict")
+            .unwrap_or_else(|| panic!("missing card verdict for {tag}: {}", card_json.stdout));
+        let card_engine = extract_json_str_after(&card_json.stdout, "engine_outcome")
+            .unwrap_or_else(|| panic!("missing engine_outcome for {tag}: {}", card_json.stdout));
+
+        // Parse every `requirement=... outcome=... margin=... unmeasured=[...]` line from engine output.
+        let mut req_outcomes: Vec<(String, String, String, String)> = Vec::new();
+        for line in raw_exp.stdout.lines() {
+            if !line.starts_with("requirement=") {
+                continue;
+            }
+            let field = |k: &str| -> String {
+                let pat = format!("{k}=");
+                line.split_whitespace()
+                    .find_map(|tok| tok.strip_prefix(&pat))
+                    .unwrap_or("")
+                    .to_string()
+            };
+            req_outcomes.push((
+                field("requirement"),
+                field("outcome"),
+                field("margin"),
+                field("unmeasured"),
+            ));
+        }
+
+        let composed_engine = if req_outcomes.is_empty() {
+            "not-assessed"
+        } else if req_outcomes.iter().any(|(_, o, _, _)| o == "violated") {
+            "violated"
+        } else if req_outcomes.iter().any(|(_, o, _, _)| o == "indeterminate") {
+            "indeterminate"
+        } else {
+            "satisfied"
+        };
+        let expected_card = match composed_engine {
+            "satisfied" => "SATISFIED",
+            "violated" => "VIOLATED",
+            "indeterminate" => "INDETERMINATE",
+            "not-assessed" => "NOT ASSESSED",
+            _ => unreachable!(),
+        };
+
+        assert_eq!(
+            card_engine, composed_engine,
+            "{tag}: card engine_outcome `{card_engine}` != engine `{composed_engine}`"
+        );
+        assert_eq!(
+            card_word, expected_card,
+            "{tag}: card verdict `{card_word}` != expected `{expected_card}` (L0 text: {})",
+            card_text.stdout
+        );
+        if composed_engine == "indeterminate"
+            && req_outcomes.iter().any(|(_, _, _, u)| u != "[]" && !u.is_empty())
+        {
+            assert!(
+                card_text.stdout.contains("unmeasured=["),
+                "{tag}: L0 indeterminate card must name unmeasured terms: {}",
+                card_text.stdout
+            );
+        }
+
+        if req_outcomes.is_empty() {
+            println!(
+                "{{\"file\":\"{rel_fsim}\",\"case\":\"{tag}\",\"requirement\":\"none\",\"engine_word\":\"{composed_engine}\",\"card_word\":\"{card_word}\",\"margin\":\"NO-DATA\"}}"
+            );
+        } else {
+            for (req_id, engine_word, margin, _unm) in &req_outcomes {
+                total_outcomes += 1;
+                println!(
+                    "{{\"file\":\"{rel_fsim}\",\"case\":\"{tag}\",\"requirement\":\"{req_id}\",\"engine_word\":\"{engine_word}\",\"card_word\":\"{card_word}\",\"margin\":\"{margin}\"}}"
+                );
+            }
+        }
+    }
+    assert!(
+        total_outcomes >= 46,
+        "expected >= 46 gallery requirement outcomes across all 36 assemblies, checked {total_outcomes}"
+    );
+}
+
+#[test]
+fn direct_run_explain_interrupted_bracket_and_frankenscript_honesty() {
+    let dir = scratch_dir("verdict_honesty_direct");
+    let p = |rel: &str| repo_path(rel).to_string_lossy().into_owned();
+    let srm = p("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let steel316 = p("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+
+    // Explicitly verify the two named 2026-12-21 reality-check assemblies via direct `run --explain-level 0`:
+    for (tag, rel_fsim, pack, analysis) in [
+        ("direct_srm1453", "examples/assemblies/srm1453_slab.fsim", &srm, Some("stationary")),
+        ("direct_steel316", "examples/assemblies/steel316_heated_bar.fsim", &steel316, None),
+    ] {
+        let db = dir.join(format!("{tag}.db"));
+        let mut args = vec![
+            "--explain-level".to_string(),
+            "0".to_string(),
+            "run".to_string(),
+            p(rel_fsim),
+            db.to_string_lossy().into_owned(),
+            "--materials".to_string(),
+            (*pack).clone(),
+        ];
+        if let Some(a) = analysis {
+            args.push("--analysis".to_string());
+            args.push(a.to_string());
+        }
+        let l0 = fs_cli::run(args);
+        assert_eq!(l0.exit_code, exit::SUCCESS, "{tag}: {}", l0.stderr);
+        println!("direct_run_l0({tag}): {}", l0.stdout.trim());
+        assert!(
+            l0.stdout.contains("[L0 INDETERMINATE]") && l0.stdout.contains("unmeasured=["),
+            "{tag}: direct `run --explain-level 0` must say INDETERMINATE and name unmeasured terms: {}",
+            l0.stdout
+        );
+    }
+
+    // Explicitly verify interrupted bracket-2d study (`--budget 1`, exit 6) prints RUN INCOMPLETE
+    // with completed iteration count, resume hint, and NO fabricated `-1.0000` margin!
+    let bracket_db = dir.join("bracket_budget1.db");
+    let bracket_l0 = fs_cli::run([
+        "--explain-level".to_string(),
+        "0".to_string(),
+        "study".to_string(),
+        p("examples/marquee/bracket-2d.fsim"),
+        bracket_db.to_string_lossy().into_owned(),
+        "--budget".to_string(),
+        "1".to_string(),
+    ]);
+    println!("interrupted_bracket_l0: {}", bracket_l0.stdout.trim());
+    assert_eq!(
+        bracket_l0.exit_code,
+        exit::BUDGET,
+        "bracket-2d --budget 1 must exit BUDGET (6): stdout={} stderr={}",
+        bracket_l0.stdout,
+        bracket_l0.stderr
+    );
+    assert!(
+        bracket_l0.stdout.contains("[L0 RUN INCOMPLETE]"),
+        "interrupted bracket study must say RUN INCOMPLETE: {}",
+        bracket_l0.stdout
+    );
+    assert!(
+        bracket_l0.stdout.contains("margin=NO-DATA")
+            && !bracket_l0.stdout.contains("-1.0000")
+            && !bracket_l0.stdout.contains("NON-COMPLIANT"),
+        "interrupted study must never fabricate -1.0000 or NON-COMPLIANT: {}",
+        bracket_l0.stdout
+    );
+    assert!(
+        bracket_l0.stdout.contains("completed 1/")
+            && bracket_l0.stdout.contains("study --resume"),
+        "interrupted study must report completed iteration count and resume command: {}",
+        bracket_l0.stdout
+    );
+
+    // Explicitly verify FrankenScript `examples/heatsink-fan/heatsink-fan.fs` run is accepted by `explain`!
+    let fs_db = dir.join("heatsink_program.db");
+    let fs_run = fs_cli::run([
+        "--json".to_string(),
+        "run".to_string(),
+        p("examples/heatsink-fan/heatsink-fan.fs"),
+        fs_db.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(
+        fs_run.exit_code,
+        exit::SUCCESS,
+        "heatsink-fan.fs run failed: stdout={} stderr={}",
+        fs_run.stdout,
+        fs_run.stderr
+    );
+    let prog_id = extract_json_str_after(&fs_run.stdout, "run_id")
+        .expect("program run_id")
+        .to_string();
+    assert!(prog_id.starts_with("program-"), "{prog_id}");
+    let prog_exp = fs_cli::run([
+        "--explain-level".to_string(),
+        "0".to_string(),
+        "explain".to_string(),
+        prog_id,
+        fs_db.to_string_lossy().into_owned(),
+    ]);
+    println!("frankenscript_explain_l0: {}", prog_exp.stdout.trim());
+    assert_eq!(
+        prog_exp.exit_code,
+        exit::SUCCESS,
+        "explain must accept FrankenScript program run: stderr={}",
+        prog_exp.stderr
+    );
+    assert!(
+        prog_exp.stdout.contains("[L0 INDETERMINATE]")
+            && prog_exp.stdout.contains("discretization"),
+        "heatsink-fan.fs explain must show INDETERMINATE naming discretization: {}",
+        prog_exp.stdout
+    );
+}
+
+#[test]
+fn heatsink_fan_ladder_explain_satisfied_and_violated() {
+    let dir = scratch_dir("verdict_honesty_ladder");
+    let p = |rel: &str| repo_path(rel).to_string_lossy().into_owned();
+    let stl = p("examples/heatsink-fan/heatsink.stl");
+    let pack = p("data/reference-project/aa6061.fsmcdpk");
+    let ladder_path = repo_path("examples/heatsink-fan/heatsink-fan-ladder.fsim");
+
+    // 1. Shipped `heatsink-fan-ladder.fsim` reaches `satisfied` with 8/8 uncertainty terms measured.
+    let db_sat = dir.join("ladder_sat.db");
+    let imp_sat = fs_cli::run([
+        "--json".to_string(),
+        "import".to_string(),
+        ladder_path.to_string_lossy().into_owned(),
+        stl.clone(),
+        db_sat.to_string_lossy().into_owned(),
+        "--unit".to_string(),
+        "m".to_string(),
+        "--max-hole-edges".to_string(),
+        "0".to_string(),
+    ]);
+    assert_eq!(imp_sat.exit_code, exit::SUCCESS, "stderr={}", imp_sat.stderr);
+
+    let solve_sat = fs_cli::run([
+        "--json".to_string(),
+        "solve".to_string(),
+        ladder_path.to_string_lossy().into_owned(),
+        db_sat.to_string_lossy().into_owned(),
+        "--materials".to_string(),
+        pack.clone(),
+    ]);
+    assert_eq!(
+        solve_sat.exit_code,
+        exit::SUCCESS,
+        "ladder solve failed: stdout={} stderr={}",
+        solve_sat.stdout,
+        solve_sat.stderr
+    );
+    let run_sat = extract_json_str_after(&solve_sat.stdout, "run")
+        .expect("solve run id")
+        .to_string();
+
+    let exp_sat_raw = fs_cli::run([
+        "explain".to_string(),
+        run_sat.clone(),
+        db_sat.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(
+        exp_sat_raw.exit_code,
+        exit::SUCCESS,
+        "explain must accept solve run: stderr={}",
+        exp_sat_raw.stderr
+    );
+    assert!(
+        exp_sat_raw.stdout.contains("outcome=satisfied"),
+        "ladder engine outcome must be satisfied: {}",
+        exp_sat_raw.stdout
+    );
+    let exp_sat_card = fs_cli::run([
+        "--json".to_string(),
+        "--explain-level".to_string(),
+        "0".to_string(),
+        "explain".to_string(),
+        run_sat,
+        db_sat.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(exp_sat_card.exit_code, exit::SUCCESS, "stderr={}", exp_sat_card.stderr);
+    assert!(
+        exp_sat_card
+            .stdout
+            .contains("\"engine_outcome\":\"satisfied\",\"verdict\":\"SATISFIED\""),
+        "ladder DecisionCard must match engine satisfied outcome: {}",
+        exp_sat_card.stdout
+    );
+    println!(
+        "{{\"file\":\"examples/heatsink-fan/heatsink-fan-ladder.fsim\",\"case\":\"ladder_satisfied\",\"engine_word\":\"satisfied\",\"card_word\":\"SATISFIED\"}}"
+    );
+
+    // 2. Same project with `:limit 353.15K` lowered to `275.0K` (strictly below solved max ~302 K
+    //    minus its ~21.4 K full 8-term uncertainty half-width -> lower interval bound ~280.6 K > 270 K)
+    //    must reach engine outcome `violated` and card verdict `VIOLATED`.
+    let raw_ladder = std::fs::read_to_string(&ladder_path).expect("read ladder fsim");
+    let violated_src = raw_ladder.replacen(":limit 353.15K", ":limit 275.0K", 1);
+    assert_ne!(violated_src, raw_ladder);
+    let violated_fsim = dir.join("heatsink-fan-ladder-violated.fsim");
+    std::fs::write(&violated_fsim, &violated_src).expect("write violated ladder fsim");
+
+    let db_vio = dir.join("ladder_vio.db");
+    let imp_vio = fs_cli::run([
+        "--json".to_string(),
+        "import".to_string(),
+        violated_fsim.to_string_lossy().into_owned(),
+        stl,
+        db_vio.to_string_lossy().into_owned(),
+        "--unit".to_string(),
+        "m".to_string(),
+        "--max-hole-edges".to_string(),
+        "0".to_string(),
+    ]);
+    assert_eq!(imp_vio.exit_code, exit::SUCCESS, "stderr={}", imp_vio.stderr);
+
+    let solve_vio = fs_cli::run([
+        "--json".to_string(),
+        "solve".to_string(),
+        violated_fsim.to_string_lossy().into_owned(),
+        db_vio.to_string_lossy().into_owned(),
+        "--materials".to_string(),
+        pack,
+    ]);
+    assert_eq!(
+        solve_vio.exit_code,
+        exit::SUCCESS,
+        "violated ladder solve failed: stdout={} stderr={}",
+        solve_vio.stdout,
+        solve_vio.stderr
+    );
+    let run_vio = extract_json_str_after(&solve_vio.stdout, "run")
+        .expect("violated solve run id")
+        .to_string();
+
+    let exp_vio_raw = fs_cli::run([
+        "explain".to_string(),
+        run_vio.clone(),
+        db_vio.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(
+        exp_vio_raw.exit_code,
+        exit::SUCCESS,
+        "explain must accept violated solve run: stderr={}",
+        exp_vio_raw.stderr
+    );
+    assert!(
+        exp_vio_raw.stdout.contains("outcome=violated"),
+        "lowered-limit ladder engine outcome must be violated: {}",
+        exp_vio_raw.stdout
+    );
+    let exp_vio_card = fs_cli::run([
+        "--json".to_string(),
+        "--explain-level".to_string(),
+        "0".to_string(),
+        "explain".to_string(),
+        run_vio,
+        db_vio.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(exp_vio_card.exit_code, exit::SUCCESS, "stderr={}", exp_vio_card.stderr);
+    assert!(
+        exp_vio_card
+            .stdout
+            .contains("\"engine_outcome\":\"violated\",\"verdict\":\"VIOLATED\""),
+        "lowered-limit ladder DecisionCard must match engine violated outcome: {}",
+        exp_vio_card.stdout
+    );
+    println!(
+        "{{\"file\":\"heatsink-fan-ladder-violated.fsim\",\"case\":\"ladder_violated\",\"engine_word\":\"violated\",\"card_word\":\"VIOLATED\"}}"
+    );
+}

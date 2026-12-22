@@ -56,8 +56,8 @@ pub mod evidence_scalar;
 pub use fs_ladder::{ConvergenceResult, ConvergenceStatus, MeshRung};
 
 pub use decision_card::{
-    DecisionCard, DecisionCardWitness, ExplainLevel, MAX_LEVEL0_BYTES, MAX_LEVEL3_BYTES,
-    ProjectedVerdict,
+    DecisionCard, DecisionCardWitness, DecisionOutcome, ExplainLevel, MAX_LEVEL0_BYTES,
+    MAX_LEVEL3_BYTES, ProjectedVerdict,
 };
 pub use evidence_scalar::{
     DominantBudgetTerm, EvidenceScalar, NakedScalarError, NakedScalarViolation, ScalarVerdict,

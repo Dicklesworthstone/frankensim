@@ -1497,7 +1497,7 @@ where
         Vec::with_capacity(reqs.len()),
         Vec::with_capacity(reqs.len() * 8),
     );
-    let mut worst_krawczyk_ratio: Option<f64> = None;
+    let worst_krawczyk_ratio: Option<f64> = None;
     let mut json = format!(
         "{{\"schema\":{},\"wall_budget_s\":{:.17e},\"requirements\":[",
         js(QOI_BUDGET_SCHEMA),
@@ -1668,14 +1668,6 @@ where
             && let (Ok((pv, _)), Ok((gv, _)), Ok((bv, _))) = (&param, &geom, &bc)
         {
             if let Some((gw, bw)) = conductance_widths(*nom, pv[i], gv[i], bv[i]) {
-                if let Some(ratio) = certified_enclosure::certify_conductance_equilibrium_krawczyk(
-                    *nom, pv[i], gw, bw,
-                ) {
-                    worst_krawczyk_ratio = Some(match worst_krawczyk_ratio {
-                        Some(prev) => prev.max(ratio),
-                        None => ratio,
-                    });
-                }
                 par.1 = par.1.replace(
                     "omits O(eps^2) cross-category terms",
                     "fs-ivl outward-rounded conductance enclosure; interactions charged to geometry and face inputs",
