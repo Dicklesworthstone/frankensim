@@ -5,6 +5,7 @@ use super::airway::{Joint, Lip};
 
 const HINGE: f64 = 4.8;
 const ATTACHMENT: f64 = 65.;
+const TIP_STIFFNESS: f64 = 850.; // N/m
 
 // Backward Euler with an implicit, one-sided stop. First solve for free
 // motion. If it penetrates, include the stop in the *same* solve. The
@@ -88,6 +89,12 @@ impl Pinch {
         load
     }
 
+    /// Compression of the anterior tongue against the stop, in metres.
+    /// A command before contact has no effect on this displacement.
+    pub fn indentation(&self) -> f64 {
+        self.load / TIP_STIFFNESS
+    }
+
     /// Supply the unloaded jaw angle (rad), active lip forces and
     /// intended tip load (N), and retreats of the three bearing surfaces
     /// from their unloaded positions (m). A positive retreat increases
@@ -122,12 +129,20 @@ impl Pinch {
         // Two springs in series at rest. A moving surface or an
         // interrupted stroke changes the delivered reaction.
         let goal = if touch > 0. {
-            self.reach + touch * (1. / 540. + 1. / 850.)
+            self.reach + touch * (1. / 540. + 1. / TIP_STIFFNESS)
         } else {
             0.
         };
         let edge = self.reach + retreat[2] - 0.28 * r * self.jaw.x;
-        self.load = loaded(&mut self.tongue, dt, goal, 0.0015, 540., edge, 850.);
+        self.load = loaded(
+            &mut self.tongue,
+            dt,
+            goal,
+            0.0015,
+            540.,
+            edge,
+            TIP_STIFFNESS,
+        );
         self.clearance = (edge - self.tongue.x).max(0.);
     }
 }
@@ -180,6 +195,7 @@ mod tests {
             }
             let expected = (0.3 - x / (1. / 540. + 1. / 850.)).max(0.);
             assert!((p.load - expected).abs() < 1e-9);
+            assert!((p.indentation() - (p.tongue.x - p.reach - x).max(0.)).abs() < 1e-12);
             assert!((p.upper.force - 0.1).abs() < 1e-8);
             assert!((p.lower.force - 0.2).abs() < 1e-8);
         }
@@ -187,6 +203,7 @@ mod tests {
             p.advance(0.00025, 0., [0.; 2], 0., [0.; 3]);
         }
         assert_eq!(p.load, 0.);
+        assert_eq!(p.indentation(), 0.);
         assert!((p.clearance - 0.0055).abs() < 1e-9);
     }
 

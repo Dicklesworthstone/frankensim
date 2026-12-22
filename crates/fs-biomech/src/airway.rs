@@ -21,6 +21,8 @@ pub struct AdultAirway {
     pub chest: Chest,
     pub mandible_lever_m: f64,
     pub tongue_rest_gap_m: f64,
+    /// Transverse span of the mobile tongue in metres.
+    pub tongue_width_m: f64,
     pub corner_width_m: f64,
 }
 
@@ -54,6 +56,7 @@ impl AdultAirway {
             chest,
             mandible_lever_m: scalar("mandible_lever_m")?,
             tongue_rest_gap_m: scalar("tongue_rest_gap_m")?,
+            tongue_width_m: scalar("tongue_width_m")?,
             corner_width_m: scalar("corner_width_m")?,
         })
     }
