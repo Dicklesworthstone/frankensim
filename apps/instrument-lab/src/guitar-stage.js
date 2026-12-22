@@ -639,6 +639,7 @@ export async function makeStage(canvas,a,report) {
       const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
       const GPU=createWebGPURendererClass(three,{
         firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:1024,
+        scene:{batchDisjointViews:true},
         visualPreset:"studio",visualStaging:"none",autoIbl:"studio-softbox",
         agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
         dof:{focusDistance:1.2,fStop:14,focalLengthMm:55,maxCocPx:2}
