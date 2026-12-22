@@ -61,6 +61,18 @@ elasticity and dynamics (`fs-mbd` depends on `fs-kinematics`, never the reverse)
    rolling family with certified slip/loss-of-contact branch-switch transitions.
 7. **Frames, Dual AD & Planar Poses (`lib`):** `KinematicsFrameSpec`,
    `LengthUnit`, `Dual`, `Se2Pose`, and `KinematicsError`.
+8. **Four-bar linkages from target positions (`synthesis`):**
+   `synthesize_four_bar(positions, limits, goal, cancelled)` takes three to five
+   `BodyPosition`s of a body and returns the four-bar linkages whose coupler
+   carries it through all of them in the order given (Burmester's problem).
+   `LinkageLimits` says where the pivots may be, how long the links may be and
+   the smallest transmission angle; `LinkageGoal` is the smallest linkage or the
+   best transmission angle. `LinkageSynthesis` holds at most eight
+   `SynthesizedLinkage`s, best first and for three or four positions no two
+   with all pivots within a tenth of their size, each a `PlanarFourBar` with its branch,
+   its pivots, its crank angle at every position and `body_at`, and says why
+   the others were discarded: too long or short, to be taken apart on the way
+   (`Discard`), another order, or jammed.
 
 ## Invariants
 
@@ -78,6 +90,17 @@ elasticity and dynamics (`fs-mbd` depends on `fs-kinematics`, never the reverse)
 - Nonholonomic Pfaffian constraints stamp `PfaffianWorkConvention::LagrangeDAlembert`
   (zero virtual work on `ker A(q)`) and strictly refuse positional reduction
   whenever Lie-bracket curvature is nonzero (`dim D_1 > dim D_0`).
+- A linkage is returned only if one turn of the crank in one direction passes
+  every position in order, on one branch, with the transmission angle above the
+  limit all the way. `position_error_m` and `angle_error_rad` are measured by
+  closing the finished linkage at each crank angle, not taken from the solver.
+- `LinkageVerdict` keeps four answers apart. `Impossible` is a proof: for five
+  positions interval Newton has isolated every real root of the quartic that
+  gives the pivots; for three or four positions interval arithmetic has
+  excluded every piece of the permitted region. `NoneUsable` (five positions):
+  all linkages are known and each is discarded with its reason. `NoneFound`
+  (three or four positions): a search of the stated spacing found nothing,
+  which proves nothing. `Found`: the linkages.
 - Hard resource bounds: `MAX_BODIES = 128`, `MAX_JOINTS = 256`, `MAX_LOOPS = 64`,
   `MAX_CONTINUATION_STEPS = 4_096`, `MAX_PFAFFIAN_DIM = 12`.
 
@@ -126,7 +149,28 @@ UTIL of the Franken-only dependency graph.
   `global_mobility_certified = false`), permutation-invariant BLAKE3 replay,
   cancellation, frame/unit mismatch refusal, and capacity bound enforcement.
 
+`src/synthesis/tests.rs` verifies the linkage synthesis:
+- G0: the same task moved, turned and scaled has the same linkages; every
+  reason for discarding is seen again when the linkage is walked through.
+- G1: five positions of a known linkage give that linkage back.
+- G2: the pivots printed by Al-Widyan, Angeles and Cervantes-Sánchez, "The
+  Burmester problem for four-bar linkages", Trans. CSME 32(2), 2008. One pair
+  printed there misses its own fourth position by 0.088 mm; the test holds the
+  pair proven here.
+- Positions without any pivot pair are called impossible by both proofs.
+
 ## No-claim boundaries
+
+- **NO best linkage for three or four positions:** those are sampled, and the
+  best samples are improved step by step. The first linkage returned is good,
+  not proven best. The later ones are the best others the samples hold. For
+  five positions the list is complete.
+- **NO exactness beyond the numbers given:** with five positions the pivots are
+  proven for the positions exactly as written. Rounding a position by a
+  micrometre can move a pivot much further, or remove it.
+- **NO linkages with sliders, no gears, no clearance, no forces:** only four
+  revolute joints. `sliders` counts straight-line solutions that were found and
+  not used.
 
 - **NO elasticity:** `fs-kinematics` never solves stress, strain, deformation,
   or flexible-body equations and never depends on `fs-solid` or `fs-material`.

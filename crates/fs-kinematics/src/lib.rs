@@ -16,6 +16,7 @@ pub mod graph;
 pub mod joints;
 pub mod nonholonomic;
 pub mod rigidity;
+pub mod synthesis;
 pub mod trochoid;
 
 use core::fmt;
