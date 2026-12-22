@@ -1,4 +1,5 @@
-import {start} from "./violinStage";
+import type {start} from "./violinStage";
+import {openPerformance} from "./openPerformance";
 import type {Layer} from "./celloHands";
 import type {Gesture} from "./celloPlayer";
 import {barEnd,catalog,field,recording,palette,names,transferTime,volumeFlow,type Field,type Cycle,type Meta} from "./violinReplay";
@@ -277,7 +278,7 @@ async function load(i:number,mic:number):Promise<Take>{
     player=new Audio();
     if(!take){
       f.scope.focus(0);
-      void start(canvas,f.meta,el("renderer"),()=>paint(true)).then(model=>{
+      void import("./violinStage").then(({start})=>start(canvas,f.meta,el("renderer"),()=>paint(true))).then(model=>{
         if(closed){model.dispose();return}
         stage=model;paint(true);
       }).catch(e=>{
@@ -719,6 +720,18 @@ async function main(){
       "The outline is Guarneri’s. Plate thickness ranges and densities come from CT scans of the 1704 Betts Stradivari. ":"")+
       "The cavity includes air modes through "+catalog[3].cavityHz!/1000+" kHz.";
   }
+  const source=catalog[initialVariant];
+  if(source){
+    // The fallback downloads the entire front recording. Each probe reader
+    // opens the current page and its neighbour. Use uncompressed probe sizes.
+    const opening=[...source.blocks[0]!,source.field,...source.pages.slice(0,2),
+      ...source.detail.slice(0,2),...(source.hands?.parts.slice(0,2)??[])];
+    // Allow about 3 MB for the on-demand 3D stage. Round up to 5 MB.
+    const bytes=opening.reduce((n,b)=>n+(b.size??b.length??0),3_000_000);
+    await openPerformance("Bach · Chaconne in D minor",
+      "Listen to the Chaconne and follow the bow across four strings. To play the violin without downloading the performance, choose “Play live”.",
+      String(5*Math.ceil(bytes/5e6)));
+  }
   setup.value=String(initialVariant===2?1:initialVariant);
   bandMaterial.hidden=gold.hidden=!catalog[2];
   bandMaterial.onclick=()=>gold.click();
@@ -733,7 +746,7 @@ async function main(){
   const lens=query.get("view")??(meta.concert?"player":"violin");
   if(first.hands)view=lens==="player"?8:lens==="grip"?9:lens==="hand"?10:0;
   lesson=tour(meta,(b,v)=>{chooseView(v);seekTo(take.meta.bars[b-1]!/1000);canvas.scrollIntoView({block:"center"})});
-  el("calibration").textContent=String(meta.scale);
+  el("calibration").textContent=" of "+meta.scale+" Pa at full scale";
   for(let i=1;i<meta.bars.length;i++)measureNo.add(new Option("Bar "+i,String(i)));
   el("compareD").onclick=()=>el("unison").scrollIntoView({block:"center"});
   select(first);
