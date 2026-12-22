@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Grade single notes exactly as a public instrument page plays them, against recordings of a real instrument.
+
+  export PLAYWRIGHT_MODULE=.../playwright/index.mjs
+  uv run --with numpy --with scipy --with matplotlib --with pillow python3 tools/page_grades.py flute oboe --library DIR --work DIR
+  python3 tools/page_grades.py --show            the current grades
+  python3 tools/page_grades.py --check flute     exit 1 if the page now runs another engine than the one graded
+
+page_note.mjs records the notes from the live page, without sound. instrgrade grades them. One row per note goes into
+data/instruments/page-grades.jsonl, in the grade ledger's format, with the SHA-256 of the page's engine and of the audio.
+The left channel is graded. DIR of --library holds grade/library.json and real/wav48, as instrgrade/buildlib.py writes them.
+A note set aside in held-out-notes.json is refused without --open-set-aside REASON.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+sys.path.insert(0, str(HERE / "instrgrade"))
+import grade_ledger as gl  # noqa: E402
+
+LEDGER = REPO / "data" / "instruments" / "page-grades.jsonl"
+SITE = "https://frankensim.org/"
+# The notes are ones the grade ledger already used for tuning, so a grade here spends no new note.
+PAGES = {
+    "violin": dict(url="violin/live/", notes=["G3", "A4", "E5"]),
+    "cello": dict(url="cello/play/", notes=["C2", "D3", "A3"]),
+    "flute": dict(url="flute/play/", notes=["D4", "G4"]),
+    "clarinet": dict(url="clarinet/?play", notes=["D3", "A4", "G5"]),
+    "oboe": dict(url="oboe/oboe-live", notes=["D4", "Bb4", "G5"]),
+    "guitar": dict(url="classical-guitar/", notes=["E2", "B3", "E4"], options=["--press", "Play by hand", "--rest", "6"]),
+}
+# In words a listener can use. The grader's own labels are in each row's measures.
+WORDS = {
+    "spec_db": "overall tone colour", "env_db": "tone colour of the partials", "harm_db": "strength of the partials",
+    "stft_lsd_db": "spectrum over time", "cwt_lsd_db": "spectrum over time, by octave", "cepstral_env_db": "resonances",
+    "partial_traj_db": "how the partials swell and fade", "partial_freq_cents": "tuning of the partials", "f0_cents": "pitch",
+    "inharmonicity_B": "stretch of the partials", "odd_even_db": "odd against even partials", "hnr_db": "tone against noise",
+    "attack_log2": "speed of the attack", "centroid_st": "brightness", "flux_db": "steadiness",
+    "tail_db": "how the sound dies away", "t60_log2": "ringing time",
+}
+
+
+def record(family, out, notes=None):
+    page = PAGES[family]
+    command = ["node", str(HERE / "page_note.mjs"), SITE + page["url"], str(out), *(notes or page["notes"]), *page.get("options", [])]
+    subprocess.run(command, check=True, timeout=900)
+    return json.loads((out / "notes.json").read_text())
+
+
+def engine_id(session):
+    digests = sorted(session["engines"].values())
+    if not digests:
+        raise SystemExit(f"{session['page']} loaded no WebAssembly engine")
+    return "sha256:" + (digests[0] if len(digests) == 1 else hashlib.sha256("".join(digests).encode()).hexdigest())
+
+
+def rows_of(ledger):
+    return [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()] if ledger.exists() else []
+
+
+def current(ledger):
+    return [r for r in rows_of(ledger) if r["variant_status"] == "kept"]
+
+
+def show(rows):
+    for r in rows:
+        tally, worst = r["tally"], []
+        for m in r["measures"]:
+            if m.get("inside_loose") is False:
+                worst.append((m["gap"] / max(m["ruler_values"]), WORDS.get(m["id"], m["id"])))
+        far = ", ".join(f"{name} ({ratio:.1f} times the spread)" for ratio, name in sorted(worst, reverse=True)[:3])
+        print(f"{r['family']} {r['note']}: {tally['loose']['inside']} of {tally['loose']['inside'] + tally['loose']['outside']} measures within the spread of real notes"
+              + (f"; furthest out: {far}" if far else ""))
+
+
+def grade(family, a):
+    import decompose as dc
+
+    work = a.work / family
+    session = record(family, work / "page", a.notes)
+    engine = engine_id(session)
+    dc._init(str(a.library / "grade" / "library.json"), str(a.library / "real" / "wav48"), str(REPO / "data/instruments/references.json"))
+    rows = []
+    for played in session["notes"]:
+        if played.get("silent"):
+            raise SystemExit(f"{family} {played['note']}: the page does not play this note")
+        c = dict(family=family, note=played["note"], dyn="mf", wav=played["file"], git_sha="not stated by the page",
+                 observer="the page's output, left channel", recipe=session["page"], open_set_aside=a.open_set_aside)
+        result = dc._batch_job((c, str(work / "analysis")))
+        if not result["ok"]:
+            raise SystemExit(f"{family} {played['note']}: {result['error']}")
+        pair = json.loads((work / "analysis" / family / played["note"] / "pair.json").read_text())
+        if pair["ours"]["raw_wav_sha256"] != played["sha256"]:
+            raise SystemExit(f"{family} {played['note']}: the graded audio is not what the page played")
+        row = gl.ledger_row_from_pair(family, played["note"], pair, split="tuned", variant_status="kept", variant_id="current",
+                                      graded_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), binary_id=engine)
+        row["rendered_utc"] = session["recorded_utc"]
+        row["page"] = dict(url=session["page"], engines=session["engines"], programs=session["programs"], browser=session["browser"],
+                           velocity=played["velocity"], hold_s=played["hold_s"])
+        rows.append(gl.append_or_supersede_row(a.ledger, row))
+    return rows
+
+
+def check(family, a):
+    graded = {r["binary_id"] for r in current(a.ledger) if r["family"] == family}
+    if not graded:
+        print(f"{family}: not graded yet")
+        return False
+    now = engine_id(record(family, a.work / family / "check", PAGES[family]["notes"][:1]))
+    print(f"{family}: " + ("the page runs the graded engine" if graded == {now} else f"the grades are stale; the page now runs {now}"))
+    return graded == {now}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("families", nargs="*", choices=[*PAGES, []], metavar="INSTRUMENT", help=", ".join(PAGES))
+    ap.add_argument("--library", type=Path)
+    ap.add_argument("--work", type=Path, help="where recordings and figures go")
+    ap.add_argument("--notes", nargs="+", help="other notes than the usual ones, for one instrument")
+    ap.add_argument("--open-set-aside", metavar="REASON")
+    ap.add_argument("--ledger", type=Path, default=LEDGER)
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--show", action="store_true")
+    a = ap.parse_args()
+    if a.show:
+        show([r for r in current(a.ledger) if not a.families or r["family"] in a.families])
+        return
+    if not a.families or not a.work or not (a.check or a.library) or (a.notes and len(a.families) > 1):
+        ap.error("name an instrument, --work, and --library unless --check; --notes takes one instrument")
+    if a.check:
+        raise SystemExit(0 if all([check(f, a) for f in a.families]) else 1)
+    for family in a.families:
+        show(grade(family, a))
+
+
+if __name__ == "__main__":
+    main()
