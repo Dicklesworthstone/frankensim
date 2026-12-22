@@ -115,6 +115,20 @@ pub fn hypergeom_mann(z: f64) -> Result<f64, Refusal> {
     }
 }
 
+/// How far the mean shear turns an eddy of `kl = |k| L` over within its own
+/// lifetime: Mann's `beta = (dU/dz) tau(k)`, with `tau` from the energy of all
+/// smaller eddies.
+///
+/// # Errors
+/// `hypergeom-did-not-converge` (term cap).
+pub(crate) fn lifetime_distortion(p: &MannParams, kl: f64) -> Result<f64, Refusal> {
+    if p.gamma == 0.0 {
+        return Ok(0.0);
+    }
+    let f = hypergeom_mann(-1.0 / (kl * kl))?;
+    Ok(p.gamma * det::pow(kl, -2.0 / 3.0) / det::sqrt(f))
+}
+
 /// The von Kármán energy spectrum E(k).
 #[must_use]
 pub fn energy_spectrum(p: &MannParams, k: f64) -> f64 {
@@ -160,12 +174,7 @@ pub fn mann_tensor(p: &MannParams, k: [f64; 3]) -> Result<[[f64; 3]; 3], Refusal
         });
     }
     // Eddy-lifetime shear parameter.
-    let beta = if p.gamma == 0.0 {
-        0.0
-    } else {
-        let f = hypergeom_mann(-1.0 / (kl * kl))?;
-        p.gamma * det::pow(kl, -2.0 / 3.0) / det::sqrt(f)
-    };
+    let beta = lifetime_distortion(p, kl)?;
     let (k1, k2c, k3) = (k[0], k[1], k[2]);
     let k30 = k3 + beta * k1;
     let k0sq = k1 * k1 + k2c * k2c + k30 * k30;

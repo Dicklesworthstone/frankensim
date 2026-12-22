@@ -34,6 +34,14 @@ FetchAdjustedMassConsistent mode.
   imposing constant scenario thermodynamics. L3/L4 material compositions
   attach their own coherent gas/profile; no upward dependency is introduced.
   Original air-state sampling delegates to this same flow evaluation.
+- `canopy::CanopyWind::settled(open, height, drag_index)` is the neutral mean
+  wind over and inside a wide, even stand (Harman and Finnigan 2007), with its
+  friction velocity, displacement and roughness following from the plants' drag.
+  `canopy::winds_among(open, plants)` gives each plant of an uneven stand its own
+  wind along `+x`, sheltered by those upwind. The wind's recovery behind plants
+  is fitted to published windbreak speeds; against wind-tunnel loads behind a
+  forest edge the model is within 0.15 rms of the edge's load. Slopes, stratified
+  air and the speed-up over an edge are not covered.
 - `evolving::EvolvingTurbulenceField::at_anchor(basis, seed, times)` —
   opt-in space–time field with one declared OU correlation time per spatial
   mode. Two independent OU quadratures per mode multiply the vector potential
@@ -78,6 +86,11 @@ FetchAdjustedMassConsistent mode.
   original homogeneous observation has no wall condition; z = 0 is an ordinary
   plane. The explicit plane-blocked observation below adds its own boundary
   treatment without changing the retained model or quadratures.
+- `MannSpectralModel::eddy_lifetimes_s(dU/dz)` returns Mann's eddy lifetime for
+  each wavevector, the one that shears its tensor, divided by the wind shear.
+  They serve as the decorrelation times of a `HomogeneousMannField`, which then
+  needs no fitted ones. An isotropic model and a shear that is not positive are
+  refused.
 - `mann_field::fixed_step::FixedStepMannField` starts from a retained homogeneous
   snapshot and evolves its four quadratures at an explicitly supplied physical
   time step. Each mode uses the exact OU transition

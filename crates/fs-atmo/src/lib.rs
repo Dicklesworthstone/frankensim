@@ -32,6 +32,7 @@
 use fs_math::det;
 use fs_rand::StreamKey;
 
+pub mod canopy;
 pub mod evolving;
 pub mod fetch_mass_consistent;
 pub mod fit;

@@ -19,6 +19,50 @@ fn model(gamma: f64, count: usize) -> MannSpectralModel {
     .unwrap()
 }
 
+/// Mann's definition: an eddy lasts in proportion to its size over the speed of
+/// all smaller eddies, `tau ~ 1 / (k sqrt(int_k^inf E dp))`. The closed form in
+/// use never sees that integral, so it is worked out here.
+#[test]
+fn eddy_lifetimes_follow_the_energy_of_smaller_eddies() {
+    let model = model(3.9, 24);
+    let shear = 0.7;
+    let lifetimes = model.eddy_lifetimes_s(shear).unwrap();
+    assert_eq!(lifetimes.len(), model.mode_count());
+    let smaller = |k: f64| {
+        // Midpoint rule in log(p), far past where E falls as p^(-5/3), and that law's own tail.
+        let (n, span) = (20_000, 14.0);
+        let sum: f64 = (0..n)
+            .map(|i| {
+                let p = k * (span * (f64::from(i) + 0.5) / f64::from(n)).exp();
+                crate::mann::energy_spectrum(&model.parameters, p) * p * span / f64::from(n)
+            })
+            .sum();
+        let end = k * span.exp();
+        sum + 1.5 * end * crate::mann::energy_spectrum(&model.parameters, end)
+    };
+    let shares: Vec<f64> = model
+        .modes
+        .iter()
+        .zip(&lifetimes)
+        .map(|(mode, tau)| {
+            let k = dot(mode.k, mode.k).sqrt();
+            tau * k * smaller(k).sqrt()
+        })
+        .collect();
+    for share in &shares {
+        assert!((share / shares[0] - 1.0).abs() < 1e-3, "{shares:?}");
+    }
+    // Twice the shear, half the time; and nothing to say without shear.
+    let twice = model.eddy_lifetimes_s(2.0 * shear).unwrap();
+    for (a, b) in lifetimes.iter().zip(&twice) {
+        assert!((a / b - 2.0).abs() < 1e-12);
+    }
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(model.eddy_lifetimes_s(bad).is_err());
+    }
+    assert!(self::model(0.0, 24).eddy_lifetimes_s(shear).is_err());
+}
+
 #[test]
 fn energy_scale_band_builds_a_sampleable_solenoidal_field() {
     // All modes in this band used to exhaust the inverse hypergeometric

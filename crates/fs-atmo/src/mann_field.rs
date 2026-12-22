@@ -24,7 +24,7 @@
 //! *Wind field simulation*, Probabilistic Engineering Mechanics 13 (1998),
 //! 269–282, <https://doi.org/10.1016/S0266-8920(97)00036-2>.
 
-use crate::mann::{MIN_KL, MannParams, mann_tensor};
+use crate::mann::{MIN_KL, MannParams, lifetime_distortion, mann_tensor};
 use crate::ou::{MAX_ADVANCE_TICKS, OuCheckpoint, OuMode, StationaryOuPath};
 use crate::{FlowSample, MAX_MODES, Refusal, TICK_HZ, refuse};
 use fs_math::det;
@@ -320,6 +320,36 @@ impl MannSpectralModel {
     #[must_use]
     pub fn mode_count(&self) -> usize {
         self.modes.len()
+    }
+
+    /// Mann's own eddy lifetime `tau(k) = beta(k) / (dU/dz)` for every
+    /// wavevector [s], given the mean shear `dU/dz` that distorts the tensor
+    /// [1/s]. These are the correlation times for [`HomogeneousMannField`]
+    /// under which an eddy lasts as long as the spatial model lets the shear
+    /// work on it. Callers with measured decorrelation times pass those.
+    ///
+    /// # Errors
+    /// `mann-field-invalid` for a shear that is not positive and finite, or an
+    /// isotropic model (`gamma = 0`), whose tensor names no lifetime.
+    pub fn eddy_lifetimes_s(&self, mean_shear_per_s: f64) -> Result<Vec<f64>, Refusal> {
+        if !(mean_shear_per_s.is_finite() && mean_shear_per_s > 0.0) || self.parameters.gamma == 0.0
+        {
+            return Err(invalid(
+                "eddy lifetimes need a positive mean shear and a sheared tensor",
+            ));
+        }
+        self.modes
+            .iter()
+            .map(|mode| {
+                let kl = det::sqrt(dot(mode.k, mode.k)) * self.parameters.length_m;
+                let tau = lifetime_distortion(&self.parameters, kl)? / mean_shear_per_s;
+                if tau.is_finite() && tau > 0.0 {
+                    Ok(tau)
+                } else {
+                    Err(invalid("eddy lifetime is not representable"))
+                }
+            })
+            .collect()
     }
 
     /// Explicit resolved band and quadrature size. No variance correction
