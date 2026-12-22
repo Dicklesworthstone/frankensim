@@ -56,10 +56,23 @@ try {
   // must not inherit the striking finger's pressure or force trace.
   await click("view-touch");await painted("touch",peak);
   assert.equal((await options("finger")).length,11);
+  await tool("Pad close-up");
+  await page.waitForFunction(()=>document.querySelector("#metrics").textContent.includes(" kPa"));
+  await painted("touch",peak);
+  const contact=await page.innerText("#metrics");
+  const area=Number(/Contact area\s+([\d.]+) mm²/i.exec(contact)?.[1]);
+  const pressure=Number(/Mean pressure\s+([\d.]+) kPa/i.exec(contact)?.[1]);
+  const load=Number.parseFloat(await page.innerText("#plotValue"));
+  // G0. Recover the actual force from independently rounded readouts.
+  assert.ok(area>0&&pressure>0&&Math.abs(area*pressure/1000-load)<.051+.00005*(area+pressure),contact);
   await page.selectOption("#finger","-2");
   await page.waitForFunction(()=>document.querySelector("#legend").textContent==="Left index · Lifted");
   assert.equal(await page.innerText("#plotName"),"Finger lifted");
   assert.equal(Number.parseFloat(await page.innerText("#plotValue")),0);
+  assert.match(await page.innerText("#metrics"),/Mean pressure\s+—/i);
+  await tool("Whole hand");
+  await page.waitForFunction(()=>document.querySelector("#metrics").textContent.includes("Key travel"));
+  await painted("touch",peak);
   await page.selectOption("#finger","5");
   await page.waitForFunction(()=>document.querySelector("#legend").textContent==="Right little · G5");
   assert.ok(Number.parseFloat(await page.innerText("#plotValue"))>0);

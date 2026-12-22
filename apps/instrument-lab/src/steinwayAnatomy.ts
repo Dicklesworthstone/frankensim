@@ -37,6 +37,15 @@ function close(a:number,b:number,c:number,ratio:number,max:number,x:number,h:num
 export const pitch=(digit:number)=>["thumb","index","middle","ring","little"][Math.abs(digit)-1]!;
 export const handName=(digit:number)=>(digit<0?"Left ":"Right ")+pitch(digit);
 
+// The press solves area, not outline. The skin, exposed pulp and
+// contact section share this equal-area ellipse in the lever plane.
+export function padBearing(key:number,u:Float32Array):Bearing|undefined{
+  if(!(u[4]!>0&&u[7]!>0))return;
+  const area=u[7]!/Math.PI;
+  const width=Math.min(Math.sqrt(area),black(key)?.005225:.01131);
+  return {width,length:area/width,skin:u[5]!,pulp:u[6]!};
+}
+
 function palm(meta:Palette,f:Frame,hand:number){
   const s=hand===0?-1:1;
   const a=f.palm[hand*4]!,h=f.palm[hand*4+1]!,b=f.palm[hand*4+2]!;
@@ -112,15 +121,7 @@ function palm(meta:Palette,f:Frame,hand:number){
       probe:{angles,depth,force:u?.[4]??0,pulls:[u?.[8]??0,0,u?.[9]??0,0],
              yaw,travel:u?.[0]??0,mask:(u?.[4]??0)>0?1:0}
     };
-    // The press solves area, not outline. Represent the loaded patch by
-    // an equal-area ellipse in the key plane, narrower on the raised keys.
-    // Keep the two layers separate even when the area has saturated.
-    let bearing:Bearing|undefined;
-    if(press&&u&&u[4]!>0&&u[7]!>0){
-      const area=u[7]!/Math.PI;
-      const width=Math.min(Math.sqrt(area),black(press.note.key)?.005225:.01131);
-      bearing={width,length:area/width,skin:u[5]!,pulp:u[6]!};
-    }
+    const bearing=press&&padBearing(press.note.key,press.u);
     return {chain,centre,bearing};
   }
   const rays=[1,2,3,4,0].map(joint);

@@ -207,6 +207,7 @@ function tools(){
     add("Skin",()=>shift({layer:"skin",barefoot:foot||display.barefoot}),layer==="skin"&&(!foot||!!display.barefoot));
     for(const [v,label] of [["tendons","Tendons"],["bones","Bones"]] as const)
       add(label,()=>shift({layer:v}),layer===v);
+    if(lens==="touch")add(zoom?"Whole hand":"Pad close-up",()=>shift({zoom:!zoom}),zoom);
     add("Labels",()=>shift({labels:display.labels===false}),display.labels!==false);
     if(!foot){
       const track=document.createElement("select");

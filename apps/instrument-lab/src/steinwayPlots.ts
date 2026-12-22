@@ -3,7 +3,7 @@ import type {Recital} from "./steinwayAudio";
 import type {Display,Stage} from "./steinwayStage";
 import {near} from "./steinwayCabinet";
 import {v} from "./steinwayCraft";
-import {handName} from "./steinwayAnatomy";
+import {handName,padBearing} from "./steinwayAnatomy";
 import {tendonPoints} from "./steinwaySkin";
 import {actionPoints,hammerTip} from "./steinwayAction";
 
@@ -302,7 +302,11 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
       const press=f.key.get(n.key);
       const u=press?.note===n?press.u:undefined;
       linePlot(free?"Finger lifted":d.layer==="tendons"?"Flexor · extensor":"Finger force",force(q?.[4]??0),trace,(s-a)/(z-a));
-      if(d.layer==="tendons")metrics(["Flexor",force(q?.[8]??0)],["Extensor",force(q?.[9]??0)],["Pad compression",mm((q?.[5]??0)+(q?.[6]??0))],["Ligament",fmt(q?.[10]??0,3)+" N·m"]);
+      if(d.lens==="touch"&&d.zoom){
+        const area=q&&padBearing(n.key,q)?q[7]!:0;
+        metrics(["Contact area",fmt(area*1e6,1)+" mm²"],["Mean pressure",q&&area?fmt(q[4]!/area/1000,1)+" kPa":"—"],
+          ["Skin compression",mm(q?.[5]??0)],["Pulp compression",mm(q?.[6]??0)]);
+      }else if(d.layer==="tendons")metrics(["Flexor",force(q?.[8]??0)],["Extensor",force(q?.[9]??0)],["Pad compression",mm((q?.[5]??0)+(q?.[6]??0))],["Ligament",fmt(q?.[10]??0,3)+" N·m"]);
       else metrics(["Player",handName(n.digit)],["Key travel",mm(u?.[2]??0)],["Skin",mm(q?.[5]??0)],["Pulp",mm(q?.[6]??0)]);
       break;
     }
@@ -418,8 +422,29 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
       }
     }
     const loaded=f.contacting.get(n.digit);
-    if(loaded&&chain.probe.force>0)mark(chain.contact,keyName(loaded.note.key)+" · "+force(chain.probe.force),dir*79-35,64,honey);
-    else if(d.finger!==undefined)mark(chain.tip,handName(n.digit),dir*79-35,56,honey);
+    const patch=loaded&&loaded.note===n&&padBearing(n.key,loaded.u);
+    if(patch){
+      // Tangent along the key towards its balance pin. In the wide
+      // view attach the label to the key, clear of the fingertip.
+      const along=v(0,-chain.normal.z,chain.normal.y);
+      const close=d.lens==="touch"&&d.zoom;
+      if(close){
+        c.beginPath();
+        for(let i=0;i<=48;i++){
+          const t=i*Math.PI/24;
+          const p=chain.contact.clone().addScaledVector(along,patch.length*Math.cos(t));
+          p.x+=patch.width*Math.sin(t);
+          const a=stage.project(p);
+          if(a.z< -1||a.z>1)return;
+          if(i)c.lineTo(a.x,a.y);else c.moveTo(a.x,a.y);
+        }
+        c.closePath();c.fillStyle="#e4973647";c.fill();
+        c.lineWidth=3;c.strokeStyle="#492804c2";c.stroke();
+        c.lineWidth=1.5;c.strokeStyle=ivory;c.stroke();
+      }
+      const anchor=chain.contact.clone().addScaledVector(along,close?patch.length:.012);
+      mark(anchor,keyName(n.key)+" · "+force(chain.probe.force),dir*79-35,close?44:54,honey);
+    }else if(d.finger!==undefined)mark(chain.tip,handName(n.digit),dir*79-35,56,honey);
   }else if(d.lens==="strings"){
     mark(key.crown,"Strike · "+keyName(key.key),-56,-67,honey);
     mark(key.end,"Bridge",12,69);

@@ -160,11 +160,25 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         focus.set(clamp(x*.58,-.23,.23),.027,-.031);
         span=.423;width=1.044;yaw=-.052;tilt=1.393;angle=32;break;
       case "touch":{
+        const digit=d.finger!==undefined&&d.pin===undefined?d.finger:f.note.digit;
+        const point=piano.player.digit(digit);
+        if(d.zoom&&point){
+          // The same landmark persists through compression and unloading.
+          // Look from the tail so the palm cannot hide the pad.
+          focus.copy(point.contact);focus.y+=.012;
+          // Look inwards from the free edge of a stopped hand. During
+          // a passage keep a steady angle as the selected digit changes.
+          const edge=Math.abs(digit)===1?-1:Math.abs(digit)===5?1:0;
+          width=playing?.133:.082;span=.057;angle=24;
+          yaw=Math.PI-(playing?0:edge*Math.sign(digit)*.45);
+          tilt=playing||!edge?.81:.65;
+          break;
+        }
         const i=f.note.digit<0?0:4;
         const cx=f.palm[i]!*(i?.001:-.001);
         // Keep the wrist, thumb web and striking key in one frame.
         // Look down the key gaps from the front even on a handoff.
-        const pad=d.finger!==undefined&&d.pin===undefined?piano.player.digit(d.finger)?.contact:undefined;
+        const pad=d.finger!==undefined&&d.pin===undefined?point?.contact:undefined;
         const x=d.pin===undefined?.69*cx+.31*(pad?.x??current.x):current.x;
         const depth=d.pin===undefined?.62*f.palm[i+2]!+.38*(pad?-1000*pad.z:f.note.z):(current.ebony?72:30);
         focus.set(x,.032,-.001*depth);
@@ -219,7 +233,7 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
       target.lerp(focus,1-Math.exp(-dt/(d.lens==="touch"?52:153)));
     else target.copy(focus);
     lastTime=now;
-    if(d.lens==="touch"&&playing&&d.pin===undefined)width=Math.max(width,.449);
+    if(d.lens==="touch"&&!d.zoom&&playing&&d.pin===undefined)width=Math.max(width,.449);
     const centre=focus.copy(target).add(pan);
     const height=scale*Math.max(span,width/aspect);
     const radius=height/(2*Math.tan(angle*Math.PI/360));
@@ -293,7 +307,7 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
       }
       // The camera needs this sample's fingertip before the scene update.
       // The hand caches the pose by sample and layer.
-      if(d.lens==="touch"&&d.finger!==undefined)piano.player.update(f,d.layer,true);
+      if(d.lens==="touch"&&(d.finger!==undefined||d.zoom))piano.player.update(f,d.layer,true);
       layout();pose();
       piano.animate(d,f,playing,selected.meta.kind==="dry",camera.position);
       function finish(){
