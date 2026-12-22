@@ -300,9 +300,15 @@ function render(){
     for(let s=0;s<player.tuning.length;s++)right+=row[24+s*10];
     const curves=contactHistory(tr.at,t,tr.traceSpan);
     const peakHold=manual||tr.playing&&!tr.slow;
-    for(const [i,force] of [left,d.wrist.total,right].entries()){
+    // Each trace flexes beside its own label in a fixed grid column.
+    // Measure and draw all three before changing any label's width.
+    const loads=[left,d.wrist.total,right];
+    for(let i=0;i<loads.length;i++){
       const peak=contactTrace(studies[i].querySelector("canvas"),curves[i]);
-      const text=peakHold?"peak "+peak.toFixed(2):force.toFixed(2);
+      if(peakHold)loads[i]=peak;
+    }
+    for(const [i,force] of loads.entries()){
+      const text=(peakHold?"peak ":"")+force.toFixed(2);
       setText(studies[i].lastElementChild,text+" N");
     }
     const labels={pads:"Left · fingertip contact",wrist:palmar?"Right · flexors · palm side":"Right · extensors · back of hand",nails:"Right · nail and pad"};
