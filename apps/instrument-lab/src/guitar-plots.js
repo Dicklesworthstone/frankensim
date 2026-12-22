@@ -53,7 +53,7 @@ export function score(canvas,{events,samples,bars,tuning}){
 
 // The score clock is the horizontal axis. Holds are the written
 // durations. The separate energy readout shows what actually rings.
-export function tablature(canvas,player,t,s,open,first){
+export function tablature(canvas,player,t,s,open,first,chosen=-1){
   const [c,w,h]=panel(canvas),n=player.tuning.length;
   const spacing=h/n,start=30,cursor=start+.28*(w-start);
   const left=cursor-start,right=w-cursor,step=max(210,(w-start)/1.12)/RATE;
@@ -78,7 +78,7 @@ export function tablature(canvas,player,t,s,open,first){
     if((when-t)*step>right+10)break;
     if((off-t)*step< -left-10)continue;
     const x=X(when),y=Y(wire),end=X(off),hue=change?teal:amber;
-    const active=when<=t&&t<off;
+    const active=i===chosen||when<=t&&t<off;
     c.globalAlpha=off<t?.48:1;
     line(c,x,y,end,y,hue,active?2.6:1.2);
     if(x<start-8)continue;

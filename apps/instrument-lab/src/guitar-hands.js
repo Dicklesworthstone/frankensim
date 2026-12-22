@@ -136,6 +136,9 @@ export function makeHands(parent,assembly){
       for(const {material} of study.children)if(material.side===FrontSide)material.visible=!expose;
       if(expose)wrists??=makeWristView(study);
       wrists?.(grip,expose);
+      // Permit an underside view of the flexors through the soundbox.
+      // Other cameras still see the strings in front of the palm.
+      if(d.study)for(const child of study.children)child.layers.enable(1);
     }
     previous={frame:d,grip};
     return grip;

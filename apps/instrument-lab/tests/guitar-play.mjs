@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial,Raycaster,Vector3} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
-import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
+import {at,moment,solvePage,peakTouch,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {bridgePower} from "../src/guitar-plots.js";
 import {grasp,motion} from "../src/guitar-technique.js";
@@ -912,29 +912,31 @@ test("G3/G5. The opening F sharp lifts into a ringing A without a damper at the 
   assert.deepEqual(copy.save(),bank.save());
 });
 
-test("G3. The opening D rings under three attacks on one rolling stop",()=>{
+test("G3. The opening D stays planted under a hammer, a pull and a second nail stroke",()=>{
   const part=instrument(a,"ten-wood");
-  const notes=part.player.events.filter(e=>e[8]===0&&e[1]===4&&e[2]===3);
-  assert.equal(notes.length,3);
-  const [first,second,third]=notes;
+  const notes=part.player.events.filter(e=>e[8]===0&&e[1]===4).slice(0,4);
+  const [first,high,second,third]=notes;
+  assert.deepEqual(notes.map(e=>[e[2],e[10]]),[[3,0],[5,1],[3,-1],[3,0]]);
   const digit=part.player.seats[first[9]][4];
-  for(const [p,q] of [[first,second],[second,third]]){
-    assert.equal(p[9],q[9]);
-    assert.equal(p[3],q[0]);
-  }
+  assert.equal(first[9],second[9]);
+  assert.equal(second[9],third[9]);
+  for(const [p,q] of [[first,high],[high,second],[second,third]])assert.equal(p[3],q[0]);
   function play(wood){
     const g=new Guitar(module,{...part,wood},"wood");
     let travel=0,attacks=0;
+    const crowns=[];
     g.solve(third[0]+1200,(t,r,n)=>{
       for(let j=0;j<n;j++){
         const b=j*STRIDE;
         if(t+j<first[0]-480)continue;
-        assert.equal(r[b+STOP+4],first[2]);
+        const fret=r[b+STOP+4];
+        if(crowns.at(-1)!==fret)crowns.push(fret);
         travel=Math.max(travel,Math.abs(r[b+FINGERS+digit*TIP+10]));
         if(r[b+22+40+9])attacks++;
       }
     });
-    assert.equal(attacks,3);
+    assert.deepEqual(crowns,[3,5,3]);
+    assert.equal(attacks,2);
     return travel;
   }
   assert.ok(play(part.wood)>0);
@@ -944,7 +946,7 @@ test("G3. The opening D rings under three attacks on one rolling stop",()=>{
 test("G3/G5. The opening rest stroke catches D after E escapes and survives a seek under load",()=>{
   const m=instrument(a,"ten-wood"),{player}=m;
   const across=rests(player,false,m.wood.wires);
-  assert.equal(across.length,20);
+  assert.equal(across.length,16);
   const {e,on,off,s}=across[0],id=5+e[6],k=FINGERS+id*TIP;
   assert.equal(s,4);
   assert.equal(e[1],5);
@@ -975,15 +977,16 @@ test("G3/G5. The opening rest stroke catches D after E escapes and survives a se
   assert.ok(b.row[22+10*s+7]<free.row[22+10*s+7]/2);
 });
 
-test("G3/G5. Returning the ring finger quiets the open E without another nail stroke",()=>{
+test("G3/G5. Returning the ring finger quiets the open B without another nail stroke",()=>{
   const m=instrument(a,"ten-wood"),{player}=m;
   const returns=plants(player).filter(p=>p.e[6]===3);
-  assert.equal(returns.length,10);
+  assert.equal(returns.length,6);
   const {e,on,off}=returns[0],s=e[1],id=e[6]+5;
+  assert.deepEqual(e.slice(1,3),[4,0]);
   const hand=FINGERS+id*TIP,wire=22+s*10;
   const g=new Guitar(module,m,"wood");
   g.solve(on,()=>{});
-  // Keep the upper note through the answering D in the control.
+  // Keep the upper note through the answering A in the control.
   const ring=structuredClone(m);
   const [index]=ring.player.plants.shift();
   ring.player.events[index][3]=player.events.find(n=>n[1]===s&&n[0]>off)[0];
@@ -1378,7 +1381,8 @@ test("G3. An incoming hammer and a departing pull-off meet the loaded wire conti
   const ten=instrument(a,"ten-wood"),bank=new Guitar(module,ten,"wood"),poseAt=movements(ten);
   const events=ten.player.events;
   const i=events.findIndex((e,i)=>e[10]>0&&events[i+1][10]<0);
-  const [on]=ten.player.seats[events[i-1][9]],id=ten.player.seats[events[i][9]][4];
+  const lower=events.slice(0,i).findLast(e=>e[1]===events[i][1]);
+  const [on]=ten.player.seats[lower[9]],id=ten.player.seats[events[i][9]][4];
   bank.seek(on,bank.save());
   for(const n of [i,i+1]){
     const t=events[n][0];
@@ -1513,6 +1517,29 @@ test("G1. The signed saddle power integrates all samples across a page boundary"
   assert.equal(bridgePower({...d,at:(i,ch)=>i===next-1?NaN:sample(i,ch)}),null);
 });
 
+test("G3. Tablature finds the picking nail, hammer and departing finger in the opening D E D",async()=>{
+  for(const version of ["wood","ten-wood"]){
+    const card=instrument(a,version),bank=new Guitar(module,card,"wood");
+    const {player}=card,start=2*RATE;
+    bank.solve(start,()=>{});
+    const page=solvePage(bank,RATE);
+    const request=index=>index===2?page:null;
+    for(const [i,digit] of [[0,7],[3,4],[4,4]]){
+      const e=player.events[i];
+      const touch=await peakTouch(bank,request,player,i);
+      assert.equal(touch.digit,digit);
+      assert.ok(touch.load>0&&touch.sample>=onset(e));
+      if(e[10]<=0)assert.ok(touch.sample<e[0]);
+      const row=moment(bank,page,touch.sample,false).row;
+      assert.equal(row[e[10]?FINGERS+TIP*digit+7:24+10*e[1]],touch.load);
+      if(!e[10]){
+        assert.equal(row[31+10*e[1]],0);
+        assert.ok(touch.load>at(page,e[0],24+10*e[1]));
+      }
+    }
+  }
+});
+
 test("G5. Seek during contact, including a random single sample and the first release",()=>{
   const b=new Guitar(module,a,"wood"),direct=new Guitar(module,a,"wood");
   const base=Math.floor(a.player.events[0][0]/RATE)*RATE;
@@ -1612,7 +1639,9 @@ test("G5. A page asked for before its checkpoint arrives is solved from it once 
 
 test("G3. The palm stops the open D more completely between nodes than at the sixth partial node",()=>{
   for(const model of [a,instrument(a,"ten-wood")]){
-    const {player}=model, [on]=player.covers[1];
+    const {player}=model;
+    const [close]=player.bars.find(([,section,,kind])=>section==="A1"&&kind==="close");
+    const [on]=player.covers.find(([t])=>t>=close);
     const attack=player.events.findLast(e=>e[0]<on)[0];
     function ripple(covers){
       const b=new Guitar(module,{...model,player:{...player,covers}},"wood");

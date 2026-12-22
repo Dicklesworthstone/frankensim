@@ -18,7 +18,7 @@ use the same line mass, bending stiffness, scale and sample clock.
 Read each token as pairs of decimal digits in sounding MIDI pitch. For
 example, `555962` asks for G3, B3 and D4 together. A leading `~` asks the
 fretting hand to change pitch on the same wire. The 1,476 pitches include
-1,162 plucks, 178 hammer-ons and 136 pull-offs. The clock locates a
+1,154 plucks, 182 hammer-ons and 140 pull-offs. The clock locates a
 gesture. Individual notes can fall to either side of it, and the nail
 can only leave when the string slips free.
 
@@ -27,24 +27,31 @@ can only leave when the string slips free.
 [The player](../../../apps/instrument-lab/tools/guitar_player.py) chooses
 strings, shading, attack order and articulation. Compare the spread of the
 opening chords on their return. The wrist shifts the plucking position,
-and the thumb and three nails approach at different angles. Eight pauses
+and the thumb and three nails approach at different angles. Ten pauses
 and endings bring the little-finger side of the hand across the strings.
 These are playable interpretations. The recording does not identify every
 finger, contact point or force.
 
-In the opening turn, leave the index planted on D while the middle
-finger of the other hand comes back twice to the still vibrating string.
-Play the inner C with a light brush, keep it under the passing D and
-take it again under E. The ring finger returns to the first E just
-as the middle finger plays D. The second E rings on. In D major
-the same gesture quiets the open B over A. This is a fingering
-inferred from the falling upper partials, with no corresponding
-return in B7 where the left hand plays the ornaments. The unloaded
-pad aims 1 mm below the resting line and takes 20 ms each way.
+In bars 1 and 3 of A, sound the opening D, E and D on string II
+with one nail stroke. Keep the index planted on the third fret.
+The little finger strikes the fifth fret, rolls across the string,
+then lifts. Brush the inner C and let it ring under the next D.
+Take C again with the open E. Let the ring finger rest against D.
 
-In the ten turns with that return, play both upper neighbours with a
-rest stroke. Keep the approach and nail angle of the original attack.
-After each E, carry the finger across to D. After B, carry it to A.
+In bar 2 of each A, lean lightly into the low G. Start the edge
+of the hand toward the strings 104 and 99 ms later respectively.
+In the repeat let the thumb give a little less weight to the note
+and roll onto the edge closer to the soundhole. Keep the approach
+0.24 and 0.40 mm shallower than the full stroke. The hand has
+163 and 168 ms to turn back before the next chord.
+These are choices of gesture. The arm inertia and the individual
+wire loads determine when each string begins to quiet.
+
+In the six D major turns with a right-hand return, play both upper
+neighbours with a rest stroke. Keep the approach and nail angle of
+the original attack. After B, carry the finger across to A.
+Return to quiet the open B with the pad aiming 1 mm below the
+resting line, taking 20 ms each way. B7 uses left-hand slurs.
 The first landing leaves the finger time to come back to its own
 string. On the second, let the upper note ring. The score starts the
 reach into the next wire 10 ms after the beat, with 45–62 ms for both

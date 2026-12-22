@@ -1,6 +1,6 @@
 import "./guitar.css";
 import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants,rests} from "./guitar-engine.js";
-import {PERIOD} from "./guitar-pages.js";
+import {PERIOD,peakTouch} from "./guitar-pages.js";
 import {grips,grasp,harmonic,nodes,link,motion as command,tremolo} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -43,10 +43,10 @@ let closeUp="left",playerOn=true,cut=false,bones=false;
 let flow=false,orbit=false;
 const instrumentViews=["anatomy","full","recital","body","neck"];
 const studies=[...document.querySelectorAll("[data-camera]")];
-let instrumentFrame="anatomy",detailPlayer=false,enlarged="";
-let tabEnabled=true,tabHits=[],longest=0,chosen=-1;
+let instrumentFrame="anatomy",detailPlayer=false,enlarged="",palmar=true;
+let tabEnabled=true,tabHits=[],longest=0,chosen;
 function tabIndex(t){
-  return player.events[chosen]?.[0]===t?chosen:locate(player.events,t);
+  return chosen?.revision===transport.revision&&t===chosen.sample?chosen.i:locate(player.events,t);
 }
 const showingPlayer=()=>$("detail").value?detailPlayer:playerOn;
 const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
@@ -206,17 +206,20 @@ function render(){
     title("play",tr.playing?"Pause":t>=tr.limit-1?"Replay":"Play");
   }
   const gold=tr.name==="gold";
+  const touch=!manual&&chosen?.revision===tr.revision&&chosen.sample===t&&chosen.digit?chosen:null;
+  if(touch)touch.load=row[touch.digit<5?FINGERS+TIP*touch.digit+7:24+10*player.events[touch.i][1]];
   if(!$("tablature").hidden){
     const open=player.tuning.map(n=>pitch(n-(gold?12:0)));
     // Look back far enough for the tail of the longest written note.
     const first=Math.max(0,locate(player.events,t-longest-RATE));
-    tabHits=tablature($("staff"),player,t,selected,open,first);
+    tabHits=tablature($("staff"),player,t,selected,open,first,touch?.i);
     const index=tabIndex(t),e=player.events[Math.max(0,index)];
     const name=pitch(player.tuning[e[1]]+e[2]-(gold?12:0));
     const stroke=e[10]>0?"hammer-on":e[10]<0?"pull-off":["thumb","index","middle","ring"][e[6]];
     const staff=$("staff");
     staff.setAttribute("aria-valuenow",Math.max(1,index+1));
-    staff.setAttribute("aria-valuetext",name+", string "+stringName(e[1])+", fret "+e[2]+", "+stroke);
+    const force=touch?", "+touch.load.toFixed(2)+" N":"";
+    staff.setAttribute("aria-valuetext",name+", string "+stringName(e[1])+", fret "+e[2]+", "+stroke+force);
     title("strokeName",index<0?"Frets · 0 open":t>=e[3]?"String "+stringName(e[1]):name+" · "+stroke);
   }
   const card=gold?assembly.gold:assembly.wood;
@@ -237,7 +240,7 @@ function render(){
   const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,decay,
     power,average:Number($("average").value),orbit,partial,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
-    showHands,study,enlarged,cut:study||view==="hands"&&cut,bones:!study&&bones,digit,palm,
+    showHands,study,enlarged,touch,palmar,cut:study||view==="hands"&&cut,bones:!study&&bones,digit,palm,
     trimSleeves:study||view==="hands"&&gripView()!=="hands",
     focus:view==="hands"&&Number($("digit").value)>=0,
     moving:tr.playing||manual,manual,ear:tr.ear,band:tr.band,isolate:tr.isolate,player,plan:tr.plan,section};
@@ -276,15 +279,17 @@ function render(){
     for(let i=1;i<10;i++){
       const k=FINGERS+i*TIP;
       if(i<5)left+=row[k+7];
-      else{
-        right+=row[k+7];
-        flexors+=row[k+3]+row[k+4];
-      }
+      else flexors+=row[k+3]+row[k+4];
     }
+    for(let s=0;s<player.tuning.length;s++)right+=row[24+s*10];
     for(const [i,force] of [left,flexors,right].entries())
       setText(studies[i].lastElementChild,force.toFixed(2)+" N");
-    const labels={pads:"Left · fingertip contact",wrist:"Right · wrist and tendons",nails:"Right · nail and pad"};
+    const labels={pads:"Left · fingertip contact",wrist:palmar?"Right · flexors · palm side":"Right · extensors · back of hand",nails:"Right · nail and pad"};
     captions.whole=labels[enlarged]||captions.whole;
+    if(touch&&enlarged!=="wrist"){
+      const [,s]=player.events[touch.i];
+      captions.whole=(touch.digit<5?"Left":"Right")+" · "+fingers[touch.digit]+" · String "+stringName(s)+" · "+touch.load.toFixed(2)+" N";
+    }
   }
   title("caption",captions[view]);
   if(!$("liveLine").hidden){
@@ -353,6 +358,7 @@ function show(name){
   $("field").hidden=power||!["whole","plate"].includes(view);
   const study=view==="whole"&&instrumentFrame==="anatomy";
   $("studies").hidden=!study;
+  $("palmar").hidden=!study||enlarged!=="wrist";
   $("window").classList.toggle("studying",study);
   for(const id of [...instrumentViews,"detail"])$(id).hidden=view!=="whole";
   $("player").hidden=view!=="whole"||study;
@@ -383,9 +389,9 @@ function description(view){
     "Compare the energy left after the thumb came back. The white line marks the first push against the pad. Try your own stroke with Staccato below."];
   if(view==="hands"&&lesson){
     const study={
-      slur:["Hammer and pull","Follow the second string. A fingertip strikes the third fret, then draws the wire sideways. Listen for both changes of pitch after one pluck."],
+      slur:["Hammer and pull","Follow string II. The index holds D at the third fret. The little finger strikes the fifth fret for E, then draws the wire sideways to sound D again."],
       thumb:["Catch the bass","Follow the thumb back to the open A string. The pad takes energy out of the bass while the two upper voices keep ringing."],
-      rest:["Apoyando","Follow the ring finger. It plucks the open E, then lands on the string beside it. The middle finger brings that D back."],
+      rest:["Apoyando","Follow the ring finger at the end of the turn. It plucks the open E and lands on the D beside it. Listen for the E ringing alone above C."],
       short:["Long and short","Listen to two pairs of notes. The thumb lets the first one ring. On the second it returns to the same string and stops it with the soft pad."],
       rock:["Rock the pad","Listen to the high F♯. The left hand rocks along the string and changes the pull at the saddle. Watch the pad grip and slip."],
       chime:["One string, four notes","Listen to the open A, then follow the middle finger to XII, VII and V. Each time, it touches the wire lightly and lifts away."],
@@ -738,12 +744,17 @@ function setup(){
   const tr=transport;
   $("tabToggle").onclick=()=>{tabEnabled=!tabEnabled;showTab();redraw();};
   const staff=$("staff");
-  function pauseAt(i){
+  async function pauseAt(i){
     if(opening||loading||tr.manual||!player.events[i])return;
-    const [t,s]=player.events[i];
-    chosen=i;
-    select(s,false);
-    go(t,false);
+    tr.stop();
+    const token=tr.revision;
+    chosen={i,sample:tr.current(),revision:token};
+    const touch=await peakTouch(tr.pages.replay,k=>tr.pages.request(k),player,i);
+    if(!touch||tr.revision!==token||opening||loading||tr.manual)return;
+    select(player.events[i][1],false);
+    stepSize(1);
+    go(touch.sample,false);
+    chosen=touch.load?{i,...touch,revision:tr.revision}:null;
   }
   staff.onclick=e=>{
     const {left,top}=staff.getBoundingClientRect();
@@ -752,14 +763,14 @@ function setup(){
       const gap=Math.hypot(e.clientX-left-x,e.clientY-top-y);
       if(gap<dist){dist=gap;best=i;}
     }
-    if(best!=null)pauseAt(best);
+    if(best!=null)pauseAt(best).catch(fail);
   };
   staff.onkeydown=e=>{
     const i=tabIndex(tr.current()),last=player.events.length-1;
     const next={ArrowLeft:i-1,ArrowRight:i+1,ArrowDown:i-1,ArrowUp:i+1,Home:0,End:last,Enter:i}[e.key];
     if(!Number.isInteger(next))return;
     e.preventDefault();e.stopPropagation();
-    pauseAt(Math.min(last,Math.max(0,next)));
+    pauseAt(Math.min(last,Math.max(0,next))).catch(fail);
   };
   const tune=$("tune"),plot=$("plot");
   function band(on){
@@ -812,8 +823,15 @@ function setup(){
     else go(tr.current());
   };
   $("build").onchange=$("courses").onchange=()=>change();
-  $("before").onclick=()=>go(tr.current()-Number($("step").value),false);
-  $("after").onclick=()=>go(tr.current()+Number($("step").value),false);
+  function step(direction){
+    const t=tr.current()+direction*Number($("step").value);
+    const keep=chosen?.digit&&chosen.revision===tr.revision&&
+      Math.abs(t-player.events[chosen.i][0])<LEAD+480;
+    go(t,false);
+    if(keep){chosen.sample=tr.t;chosen.revision=tr.revision;}
+  }
+  $("before").onclick=()=>step(-1);
+  $("after").onclick=()=>step(1);
   $("step").onchange=()=>stepSize(Number($("step").value));
   $("catch").onclick=()=>catchRelease().catch(fail);
   $("gesture").onchange=()=>{
@@ -972,8 +990,15 @@ function setup(){
   };
   function enlarge(key){
     enlarged=key;
+    $("palmar").hidden=key!=="wrist";
     for(const b of studies)b.setAttribute("aria-pressed",String(b.dataset.camera===enlarged));
   }
+  $("palmar").onclick=()=>{
+    palmar=!palmar;
+    press("palmar",palmar);
+    stage?.frame("anatomy");
+    redraw();
+  };
   for(const b of studies)b.onclick=()=>{
     enlarge(enlarged===b.dataset.camera?"":b.dataset.camera);
     stage?.frame("anatomy");
@@ -1058,7 +1083,7 @@ function setup(){
 
 function stringControls(source){
   player=source;
-  chosen=-1;
+  chosen=null;
   $("staff").setAttribute("aria-valuemax",player.events.length);
   longest=player.events.reduce((n,e)=>Math.max(n,e[3]-e[0]),0);
   tabHits=[];

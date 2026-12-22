@@ -1,7 +1,7 @@
 // Keep the pressure, plotted loads and edge crossings at 48 kHz.
 // Under way, draw at the last 1/240 s boundary. At rest, reconstruct
 // even the 1-sample steps from short, exact physical checkpoints.
-import {INTERVAL,STRIDE,SECTION,STUDIO,HALL,CAPACITY,FINGERS,TIP} from "./guitar-engine.js";
+import {INTERVAL,STRIDE,SECTION,STUDIO,HALL,CAPACITY,FINGERS,TIP,onset} from "./guitar-engine.js";
 export const PERIOD=200;
 const SHORT=1600;
 const channels=[0,1,2,3,4,STUDIO,HALL,FINGERS+2*TIP+7];
@@ -51,6 +51,44 @@ export function solvePage(bank,length){
 
 export function at(page,t,ch){
   return traceAt(page.traces,t%INTERVAL,ch);
+}
+
+// A score mark can follow the actual escape. Find the loaded sample of
+// this stroke, even across a page boundary. On a pull-off the outgoing
+// finger does the work, not the one that stays on the lower fret.
+export async function peakTouch(bank,request,player,i){
+  const e=player.events[i],[t,s]=e,slur=e[10];
+  const stop=slur<0?player.events.findLast(q=>q[1]===s&&q[0]<t):e;
+  const digit=slur?player.seats[stop[9]][4]:5+e[6];
+  const channel=slur?FINGERS+TIP*digit+7:24+s*10;
+  const touch={sample:t,digit,load:0};
+  const end=Math.min(player.samples,slur<0?t:t+480);
+  for(let from=onset(e);from<end;){
+    const index=Math.floor(from/INTERVAL);
+    const page=await request(index);
+    if(!page)return null;
+    const until=Math.min(end,(index+1)*INTERVAL);
+    if(!slur){
+      // Wire reaction includes both pulp and nail. Ignore a later plant.
+      for(let j=from;j<until;j++){
+        if(at(page,j,31+s*10)===1)return touch;
+        const load=at(page,j,channel);
+        if(load>touch.load){touch.load=load;touch.sample=j;}
+      }
+    }else{
+      // The full-rate per-finger loads live in the physical replay.
+      const k=Math.floor(from%INTERVAL/SHORT),n=bank.state.length;
+      bank.seek(index*INTERVAL+k*SHORT,page.checkpoints.subarray(k*n,k*n+n));
+      bank.solve(until-bank.sample,(start,row,count)=>{
+        for(let j=Math.max(0,from-start);j<count;j++){
+          const load=row[j*STRIDE+channel];
+          if(load>touch.load){touch.load=load;touch.sample=start+j;}
+        }
+      });
+    }
+    from=until;
+  }
+  return touch;
 }
 
 export function moment(bank,page,t,moving){

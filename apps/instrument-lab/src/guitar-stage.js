@@ -121,8 +121,55 @@ export async function makeStage(canvas,a,report) {
   const views=new T.ArrayCamera([camera,...closeUps.map(()=>camera.clone())]);
   for(const c of views.cameras)c.viewport=new T.Vector4();
   const lens=new T.Quaternion(),rotation=new T.Euler();
+  let bearing;
+  // Pick a clear sight line when the score freezes on a contact. The
+  // guarding fingers can hide the very tip we are trying to inspect.
+  // Keep the same orbit and centre when stepping through the release.
+  function inspection(grip,touch){
+    if(bearing?.touch===touch)return bearing;
+    const finger=grip.poses[touch.digit],tip=v(...finger.joints[3]);
+    const samples=[];
+    for(const other of grip.poses){
+      if(other.left!==finger.left||other.id===0)continue;
+      const joints=other.joints.map(p=>v(...p).sub(tip));
+      for(let j=1;j<4;j++)for(let k=1;k<=4;k++){
+        const p=joints[j-1].clone().lerp(joints[j],k/4);
+        if(other!==finger||p.length()>9)samples.push(p);
+      }
+    }
+    let best=-Infinity;
+    const ray=v(),q=new T.Quaternion();
+    // Stay across the strings from the wrist. A line between the
+    // fingers on the near side can still run straight into the palm.
+    for(const az of [0,.38,-.38,.74,-.74,1.08,-1.08]){
+      for(const el of (finger.left?[-.51,-.83,-1.16]:[.87,1.18,.6])){
+        q.setFromEuler(rotation.set(el,-az,0,"ZXY")).invert();
+        ray.set(0,0,1).applyQuaternion(q);
+        if(ray.z<.25)continue;
+        let gap=14;
+        for(const p of samples){
+          const along=p.dot(ray);
+          if(along>0)gap=min(gap,Math.sqrt(max(0,p.lengthSq()-along*along)));
+        }
+        const merit=gap-.75*Math.abs(az)-1.6*ray.z;
+        if(merit>best){
+          // A rake across a neighbour can otherwise spin the strings
+          // upright. Keep the neck to the right in every close-up.
+          const up=ray.clone().cross(v(-1,0,0)).normalize();
+          const right=up.clone().cross(ray);
+          const orientation=q.setFromRotationMatrix(new T.Matrix4().makeBasis(right,up,ray));
+          bearing={touch,tip,orientation:orientation.clone()};
+          best=merit;
+        }
+      }
+    }
+    return bearing;
+  }
   function closeCamera(c,kind,grip,aspect,main){
     let x,y,z,across,tall,az,el,roll;
+    const palm=kind==="wrist"&&main&&latest.palmar;
+    const touch=latest.touch;
+    const detail=main&&touch&&kind===(touch.digit<5?"pads":"nails");
     if(kind==="pads"){
       x=grip.wrist[0];y=grip.wrist[1]-51;z=12;
       across=.127;tall=.076;az=-.27;el=.27;roll=PI-.08;
@@ -138,7 +185,25 @@ export async function makeStage(canvas,a,report) {
     const aim=v(a.saddle+x*.001,y*.001,z*.001).applyQuaternion(stand.quaternion);
     lens.setFromEuler(rotation.set(el,-az,-roll,"ZXY")).invert().premultiply(stand.quaternion);
     let size=max(tall,across/aspect);
-    if(kind!=="wrist"){
+    if(palm){
+      const {proximal,dorsal}=grip.carpus;
+      const forward=proximal.clone().negate(),up=dorsal.clone().negate().cross(forward).normalize();
+      lens.setFromRotationMatrix(new T.Matrix4().makeBasis(forward,up,forward.clone().cross(up)))
+        .premultiply(stand.quaternion);
+      aim.copy(grip.arms[1].wrist).addScaledVector(proximal,34).multiplyScalar(.001);
+      aim.x+=a.saddle;
+      aim.applyQuaternion(stand.quaternion);
+      c.layers.set(1);
+    }else if(detail){
+      // The enlarged camera can look between the neighbours. Leave
+      // the lower inset wide enough to see the rest of the grip.
+      const {orientation,tip}=inspection(grip,touch);
+      lens.copy(orientation).premultiply(stand.quaternion);
+      aim.copy(tip).multiplyScalar(.001);
+      aim.x+=a.saddle;
+      aim.applyQuaternion(stand.quaternion);
+      size=max(.045,.078/aspect);
+    }else if(kind!=="wrist"){
       // Reserve room for the nails and the caption. Keep a steady
       // window through small strokes, but allow an extended thumb
       // or a wide grip to displace the framing when necessary.
@@ -255,6 +320,7 @@ export async function makeStage(canvas,a,report) {
       renderer.setDrawingBufferSize(w,h,scale);
     }
     const upper=latest.study?Math.round(h*.64):h;
+    camera.layers.set(0);
     camera.aspect=w/upper;
     if(framing==="head"||framing==="machines"){
       const ten=latest.card.wires.length===10;
@@ -325,18 +391,24 @@ export async function makeStage(canvas,a,report) {
       const text=(pose.d?"PIP ":"MCP ")+bend(1)+(pose.d?"  ·  DIP ":"  ·  IP ")+bend(2);
       if(angles.textContent!==text)angles.textContent=text;
     }
-    ring.hidden=!d.focus;
-    if(!d.focus)return;
-    const pose=grip.poses[d.digit];
+    const stroke=d.study?d.touch:null;
+    ring.hidden=!d.focus&&!stroke;
+    if(ring.hidden)return;
+    const pose=grip.poses[stroke?.digit??d.digit];
+    const panel=stroke?(stroke.digit<5?1:3):0;
+    const inset=panel&&closeUps[panel-1]!==d.enlarged;
     pad.fromArray(pose.joints[3]).multiplyScalar(.001);
     pad.x+=a.saddle;
-    pad.applyQuaternion(stand.quaternion).project(camera);
+    pad.applyQuaternion(stand.quaternion).project(inset?views.cameras[panel]:camera);
     if(Math.max(Math.abs(pad.x),Math.abs(pad.y),Math.abs(pad.z))>1){
       ring.hidden=true;return;
     }
-    ring.style.left=(50+50*pad.x)+"%";
-    ring.style.top=(50-50*pad.y)+"%";
-    ring.classList.toggle("loaded",pose.pressure>0);
+    const x=(1+pad.x)/2,y=(1-pad.y)/2;
+    const top=d.study?Math.round(height*.64)/height:1;
+    ring.style.left=100*(inset?(panel-1+x)/3:x)+"%";
+    ring.style.top=100*(inset?top+(1-top)*y:top*y)+"%";
+    ring.classList.toggle("loaded",stroke?stroke.load>0:pose.pressure>0);
+    ring.classList.toggle("inset",!!inset);
   }
   const configure=()=>{
     width=height=0;

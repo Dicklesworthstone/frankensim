@@ -58,7 +58,7 @@ SHADE = [
 # is often crossed with a different string, even when the next note
 # would fit under the same finger. The four-note slurs have a single
 # stopping string. Each reading can choose another position on return.
-G_TURN = "432 1 2 3 2 31 42"
+G_TURN = "432 2 2 3 2 31 42"
 D_TURN = "543 2 3 4 3 42 42"
 G_FALL = "4 1 2 3 4 3 4 5 6"
 D_FALL = "5 2 3 4 5 4 5 6 6"
@@ -232,6 +232,9 @@ def descent(take,bar,i,low,d,gap,ts):
             x=(42,53,47,39)[take]+(6,0,-2,-5)[d]-2*(i-6)
         if i in (1,6):
             angle=.50 if i==1 else .64
+        if take<2 and bar==2 and i==8:
+            # The thumb has to leave the bass to turn onto the edge.
+            w,angle=((.93,.93),(.84,.87))[take]
     elif top=="B":
         # Two upper voices in VII. Let the lower G yield to the high one.
         w=(.78 if low else 1.72,leap,1.36,1.28,.87,1.15,.84,1.05,1.01)[i]
@@ -369,7 +372,7 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
             k=2*take+bar//2
             if i==0:
                 if voice==2:
-                    return (1.01,.88,.99,.91)[k],.55,TURN_SPREAD[take][bar]
+                    return (.75,.68,.79,.69)[k],.55,TURN_SPREAD[take][bar]
                 return (1.40,.62)[voice], (.41 if low else gap), TURN_SPREAD[take][bar]
             if i==3:
                 return (.54,.50,.58,.46)[k],1.8*gap,5
@@ -384,7 +387,7 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
             # VII until the hand actually needs IV for the descent.
             spread=(-3,3)[take]
             if low:
-                return (1.24,1.26,1.17,1.30)[k],gap-.025,spread
+                return (.84,.86,.88,.80)[k],gap-.025,spread
             return (1.76 if bar==1 else 1.93),(.207,.174,.209,.182)[k],spread
         if i == 0:
             return (.91 if low else 1.22), (.41 if low else .175 if slurred else gap), TURN_SPREAD[take][bar]
@@ -562,7 +565,7 @@ def preparations(events, bars):
     the two slurred figures on one string instead. In the replies
     put the thumb back on V or VI, with room to reach the next note.
     """
-    after = {"A1": {1:4,3:7,7:10}, "A2": {1:7,3:4,7:7},
+    after = {"A1": {7:10}, "A2": {7:7},
              "B1": {1:12,3:7}, "B2": {1:10,3:14}}
     plants = []
     for bar,(_,section,number,kind) in enumerate(bars):
@@ -584,31 +587,36 @@ def preparations(events, bars):
         if e[2] or e[6]!=3 or answer[1]!=e[1]-1 or answer[6]==3:
             raise ValueError(f"Expected a free ring finger at {section} bar {number}")
         e[3] = answer[0] + 48*after[section][number]
-        # The same finger crosses onto the next wire early at A2/3.
-        hold = 65 if (section, number)==("A2",3) else 85
+        hold = 85
         if any(n[6]==3 and not n[7] and n[0]<e[3]+48*hold for n in events[i+1:]):
             raise ValueError(f"Ring finger still occupied at {section} bar {number}")
         plants.append([i, hold*48, 1.0])
     return plants
 
 
-def apoyando(events, bars, plants):
+def apoyando(events, bars):
     """Carry each upper neighbour onto the string immediately below it.
 
     The first touch is brief. Leave time to cross back onto the open
     wire as the following note speaks. Stay longer after the return.
     Durations are the player's choices in ms, including both ramps.
     """
-    lengths = {"A1": {1:(48,61),3:(48,56),7:(52,55)},
-               "A2": {1:(45,60),3:(47,47),7:(47,54)},
+    # The first upper neighbour of the opening G turns is now a
+    # hammer-on. Only the second E uses the ring finger on string I.
+    lengths = {"A1": {1:(0,61),3:(0,56),7:(52,55)},
+               "A2": {1:(0,60),3:(0,47),7:(47,54)},
                "B1": {1:(51,60),3:(46,58)}, "B2": {1:(53,62),3:(50,55)}}
     rests = []
-    for i,_,_ in plants:
-        if events[i][6]==0:
+    for bar,(_,section,number,kind) in enumerate(bars):
+        if kind!="turn" or number not in lengths[section]:
             continue
-        _,section,number,_ = bars[events[i][8]]
-        for j,ms in zip((i,i+5),lengths[section][number]):
+        start=next(i for i,e in enumerate(events) if e[8]==bar)
+        for j,ms in zip((start+3,start+8),lengths[section][number]):
             e = events[j]
+            if not ms:
+                if not e[7]:
+                    raise ValueError(f"Missing left hand turn in {section} bar {number}")
+                continue
             held = next(p for p in reversed(events[:j]) if p[1]==e[1]-1)
             # Start in the gap after the nail escape. The contact
             # port finds the actual first load on the vibrating wire.
@@ -686,6 +694,12 @@ def performance(extended=False):
             start = attacks[0]
             length = strain[j+1][0][0]-start if j+1<len(strain) else 1.
             bars.append([round(start*48000), 'AB'[take//2]+str(1+take%2), j+1,kind])
+            if take<2 and j==1:
+                # Break after the low G. Let the thumb leave, turn
+                # the hand, then recover before the next rolling chord.
+                turn,hold,station,clearance=((104,198,96,.24),(99,193,105,.40))[take]
+                on=round(attacks[-1]*48000)+turn*48
+                covers.append([on,hold*48,station,53*48,clearance])
             if kind in STILL:
                 # Anticipate the arm by three velocity response times.
                 # This is a reach cue. Actual touch depends on wire motion.
@@ -889,4 +903,4 @@ def performance(extended=False):
                 # Normal loss in s/m from the shared normal_load.rs HAND tissue.
                 supportRate=.75,nailDensity=hand["nail_density_kg_m3"],nailFriction=.20,covers=covers,plants=plants,
                 wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning),
-                lifts=lifts,rests=apoyando(events,bars,plants))
+                lifts=lifts,rests=apoyando(events,bars))

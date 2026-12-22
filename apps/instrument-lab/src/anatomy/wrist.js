@@ -47,7 +47,7 @@ function bundles(parent){
       c.copy(base).lerp(end,s);
       // Fall into shadow at the proximal boundary of this dissection.
       // A solid edge here reads as a muscle cut off in mid-air.
-      const light=min(1,p.distanceTo(endPoint)/152);
+      const light=min(1,max(0,p.distanceTo(endPoint)-24)/145);
       c.multiplyScalar(light**3*(4-3*light));
       const first=offset/3;
       for(let k=0;k<count;k++){
@@ -175,6 +175,7 @@ function arm(sweep,rays,{wrist,elbow}){
       line(points,1.7,.71,j===0||j===3?silk:sheath,distal);
     }
   }
+  return {dorsal,proximal};
 }
 
 export function makeWristView(parent){
@@ -184,7 +185,8 @@ export function makeWristView(parent){
     if(!show)return;
     for(let i=0;i<2;i++){
       endPoint.copy(grip.arms[i].elbow);
-      arm(sweep,grip.poses.slice(5*i,5*i+5),grip.arms[i]);
+      const frame=arm(sweep,grip.poses.slice(5*i,5*i+5),grip.arms[i]);
+      if(i===1)grip.carpus=frame;
     }
     finish();
   };

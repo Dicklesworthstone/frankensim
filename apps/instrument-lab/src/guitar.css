@@ -86,6 +86,7 @@ nav button{background:transparent;border-color:transparent;color:var(--muted)}
 #angles{position:absolute;top:40px;left:20px;pointer-events:none;color:var(--aqua);text-shadow:0 1px 5px #000,0 0 3px #000}
 #fingertip{pointer-events:none;position:absolute;transform:translate(-50%,-50%);width:35px;height:35px;border-radius:50%;border:1.5px dashed var(--aqua);filter:drop-shadow(0 1px 1px #0b1010)}
 #fingertip.loaded{border:2px solid var(--amber)}
+#fingertip.inset{width:clamp(13px,3.3cqw,30px);height:clamp(13px,3.3cqw,30px)}
 #liveLine{font:clamp(10px,2.65cqw,12px)/1.45 var(--mono);color:var(--aqua);margin:auto}
 #plot{background:#101716;cursor:default;touch-action:pan-y!important}
 #plot.tuning{cursor:crosshair}
@@ -309,5 +310,6 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
 }
 @container (max-width:400px){
  #stageTools:has(#bones:not([hidden]))+#renderer{bottom:45px;max-width:90%}
+ #stageTools:has(#palmar:not([hidden]))+#renderer{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
