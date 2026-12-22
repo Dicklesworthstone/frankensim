@@ -51,7 +51,7 @@ fn derivative_keeps_the_highest_mode_si_gain_and_all_prepared_histories() {
         &surface,count,128_000,32_000,[0.0,0.0,1.005],medium()).unwrap();
     assert_eq!(a.filter_delay_samples(),84.0);
     assert_eq!(a.interpolation_delay_samples(),32);
-    let pointers = (a.history.as_ptr(),a.acceleration.as_ptr(),a.previous_velocity.as_ptr());
+    let pointers = (a.history.as_ptr(),a.previous_velocity.as_ptr());
     let gain = 1.2*0.1/(TAU*1.005);
     let mut trace = vec![0.0;4*count];
     let mut components = vec![0.0;count];
@@ -67,7 +67,7 @@ fn derivative_keeps_the_highest_mode_si_gain_and_all_prepared_histories() {
         assert!(components[..count-1].iter().all(|v| *v==0.0));
         if frame>350 { assert!((pressure/gain-1.0).abs()<1e-9); }
     }
-    assert_eq!(pointers,(a.history.as_ptr(),a.acceleration.as_ptr(),a.previous_velocity.as_ptr()));
+    assert_eq!(pointers,(a.history.as_ptr(),a.previous_velocity.as_ptr()));
 }
 
 #[test]

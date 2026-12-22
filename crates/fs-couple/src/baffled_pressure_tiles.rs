@@ -98,7 +98,7 @@ fn values_after(receiver: &BaffledPressure, extra: usize) -> Result<(usize, usiz
     let ring = frames.checked_mul(receiver.kernels.len()).filter(|&n| n <= MAX_TAP_RING);
     let mut histories = add(history, ring.unwrap_or(0))?;
     for count in [
-        receiver.previous_velocity.len(), receiver.acceleration.len(),
+        receiver.previous_velocity.len(),
         receiver.decimator.retained_values(),
         receiver.pressure_derivative.as_ref().map_or(0, |filter| filter.retained_values()),
     ] { histories = add(histories, count)?; }

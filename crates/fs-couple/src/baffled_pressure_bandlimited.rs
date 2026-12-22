@@ -168,7 +168,7 @@ mod tests {
             [0.0, 0.0, 1.005], medium()).unwrap();
         assert_eq!(a.filter_delay_samples(), 76.0);
         assert_eq!(a.interpolation_delay_samples(), 32);
-        let pointers = (a.history.as_ptr(), a.acceleration.as_ptr(), a.previous_velocity.as_ptr());
+        let pointers = (a.history.as_ptr(), a.previous_velocity.as_ptr());
         let mut contributions = [0.0; 2];
         let mut heard = false;
         for frame in 0..700 {
@@ -186,7 +186,7 @@ mod tests {
             heard |= p.abs() > 1e-5;
         }
         assert!(heard);
-        assert_eq!(pointers, (a.history.as_ptr(), a.acceleration.as_ptr(), a.previous_velocity.as_ptr()));
+        assert_eq!(pointers, (a.history.as_ptr(), a.previous_velocity.as_ptr()));
     }
     #[test]
     fn wider_kernels_are_included_in_history_admission() {

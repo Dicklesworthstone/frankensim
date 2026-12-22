@@ -375,15 +375,55 @@ impl Decimator {
         if input.len() != self.ratio * self.channels {
             return Err("decimator input must contain every finite mechanics frame");
         }
+        self.buffers[0].copy_from_slice(input);
+        self.filter_input()
+    }
+
+    /// Observe interval-average rates from a prior frame and interleaved
+    /// endpoints. `input_hz` is the clock of the endpoints before filtering.
+    /// The first difference uses the last accepted frame of the preceding
+    /// block. Keep that frame until the entire observation is accepted.
+    ///
+    /// Use [`Self::new`] for a single derivative. Backward differences are
+    /// centred half an input interval before their endpoints.
+    ///
+    /// # Errors
+    /// Incomplete frames, invalid clocks and unrepresentable rates invalidate
+    /// the candidate without advancing any delay line.
+    pub fn preview_interval_rates(
+        &mut self,
+        previous: &[f64],
+        endpoints: &[f64],
+        input_hz: f64,
+    ) -> Result<&[f64], &'static str> {
+        self.pending = false;
+        let input = &mut self.buffers[0];
+        if previous.len() != self.channels || endpoints.len() != input.len() {
+            return Err("rate observation needs one preceding frame and every input frame");
+        }
+        if !input_hz.is_finite() || input_hz <= 0.0 {
+            return Err("rate observation needs a positive finite input clock");
+        }
+        // Prepending one frame aligns each channel with its own predecessor.
+        let starts = previous.iter().chain(endpoints);
+        for ((dst, end), start) in input.iter_mut().zip(endpoints).zip(starts) {
+            *dst = (end - start) * input_hz;
+        }
+        self.filter_input()
+    }
+
+    fn filter_input(&mut self) -> Result<&[f64], &'static str> {
         let admitted = -self.maximum_input_abs..=self.maximum_input_abs;
-        if let Some(value) = input.iter().find(|value| !admitted.contains(*value)) {
+        if let Some(value) = self.buffers[0]
+            .iter()
+            .find(|value| !admitted.contains(*value))
+        {
             return Err(if value.is_finite() {
                 "decimator input would exceed the finite history bound"
             } else {
                 "decimator input must contain every finite mechanics frame"
             });
         }
-        self.buffers[0].copy_from_slice(input);
         for (i, stage) in self.stages.iter().enumerate() {
             let (before, after) = self.buffers.split_at_mut(i + 1);
             stage.preview(&before[i], &mut after[0]);
@@ -437,6 +477,70 @@ impl Decimator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G1/G4. Independent charge ramps at two terminals give signed currents.
+    /// Abandoned blocks must leave the preceding endpoint and filter phase intact.
+    #[test]
+    fn interval_rates_preserve_charge_current_and_retry_phase() {
+        for ratio in 1..=16 {
+            let mut sensor = Decimator::new(ratio, 2).unwrap();
+            let mut reference = sensor.clone();
+            let buffers: Vec<_> = sensor.buffers.iter().map(Vec::as_ptr).collect();
+            let mut charge = [0.25, -0.5];
+            let mut endpoints = vec![0.0; ratio * 2];
+            let mut currents = endpoints.clone();
+            for block in 0..240 {
+                let mut next = charge;
+                for i in 0..ratio {
+                    let amps = [((block + i) % 7) as f64 - 3.0, -2.0];
+                    for j in 0..2 {
+                        next[j] += amps[j] / 1024.0;
+                        endpoints[2 * i + j] = next[j];
+                        currents[2 * i + j] = amps[j];
+                    }
+                }
+                sensor
+                    .preview_interval_rates(&charge, &endpoints, 512.0)
+                    .unwrap();
+                assert!(
+                    sensor
+                        .preview_interval_rates(&charge, &endpoints, f64::NAN)
+                        .is_err()
+                );
+                assert!(sensor.candidate().is_none());
+                assert_eq!(
+                    sensor
+                        .preview_interval_rates(&charge, &endpoints, 1024.0)
+                        .unwrap(),
+                    reference.preview(&currents).unwrap()
+                );
+                sensor.commit();
+                reference.commit();
+                charge = next;
+            }
+            assert!(
+                sensor
+                    .preview_interval_rates(&charge[..1], &endpoints, 1024.)
+                    .is_err()
+            );
+            assert!(
+                sensor
+                    .preview_interval_rates(&charge, &endpoints[1..], 1024.)
+                    .is_err()
+            );
+            endpoints[0] = f64::MAX;
+            assert!(
+                sensor
+                    .preview_interval_rates(&charge, &endpoints, 1024.)
+                    .is_err()
+            );
+            assert!(sensor.candidate().is_none());
+            assert_eq!(
+                buffers,
+                sensor.buffers.iter().map(Vec::as_ptr).collect::<Vec<_>>()
+            );
+        }
+    }
     fn full_taps(s: &Stage) -> Vec<f64> {
         let mut h = vec![0.0; 2 * s.half + 1];
         h[s.half] = s.center;

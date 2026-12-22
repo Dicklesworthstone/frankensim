@@ -240,7 +240,7 @@ fn first_order_tiles_beyond_the_modal_cap_match_the_complete_compressed_surface(
 fn first_order_storage_counts_and_admits_every_reactive_buffer_and_kernel() {
     fn retained(receiver: &BaffledPressure, reactive: bool) -> (usize, usize) {
         let mut history = receiver.history.len() + receiver.taps.len()
-            + receiver.previous_velocity.len() + receiver.acceleration.len()
+            + receiver.previous_velocity.len()
             + receiver.decimator.retained_values()
             + receiver.pressure_derivative.as_ref().map_or(0, |filter| filter.retained_values());
         let mut kernels = receiver.kernels.iter().map(|(_, row)| row.len()).sum::<usize>()

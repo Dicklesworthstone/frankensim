@@ -20,6 +20,15 @@ derivative in input units per second. Both report their filter delay in
 output frames. Propagation delay, geometry and modal forces belong to the
 caller. Neither path changes the simulated state.
 
+`preview_interval_rates` differences each channel's successive endpoints
+at the supplied input rate directly into the filter's input buffer. With
+the ordinary low pass, this observes interval averages such as current
+from charge or acceleration from velocity. Each rate is centred half an
+input interval before its endpoint, in addition to the reported filter
+delay. Keep the previous endpoint until the entire observation succeeds.
+G1/G4 compare two charge ramps to independently supplied signed currents
+at all sixteen ratios, including retries.
+
 Storage is prepared at construction. A preview replaces the candidate only.
 A rejected block (wrong length, non-finite value or unsafe magnitude)
 invalidates the candidate and leaves the committed history untouched.

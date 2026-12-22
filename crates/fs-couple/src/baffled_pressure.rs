@@ -189,7 +189,6 @@ pub struct BaffledPressure {
     /// allocation while the old one is alive), so a stale ring is never used.
     tap_history: usize,
     previous_velocity: Vec<f64>,
-    acceleration: Vec<f64>,
     decimator: antialias::Decimator,
     /// Cold choice: the prepared filter consumes velocity, not finite differences.
     differentiate_velocity: bool,
@@ -221,7 +220,7 @@ impl Clone for BaffledPressure {
             directional_velocity:self.directional_velocity.clone(),
             history_frames:self.history_frames,taps:self.taps.clone(),
             packed_weights:self.packed_weights.clone(),tap_offsets:self.tap_offsets.clone(),tap_history:0,
-            previous_velocity:self.previous_velocity.clone(),acceleration:self.acceleration.clone(),
+            previous_velocity:self.previous_velocity.clone(),
             decimator:self.decimator.clone(),differentiate_velocity:self.differentiate_velocity,
             pressure_derivative:self.pressure_derivative.clone(),
             interpolation_delay:self.interpolation_delay,material_path_delay:self.material_path_delay,
@@ -350,7 +349,6 @@ impl BaffledPressure {
         self.decimator = if self.differentiate_velocity {
             antialias::Decimator::new_differentiating(ratio, self.modes, self.rate as u32)?
         } else { antialias::Decimator::new(ratio, self.modes)? };
-        self.acceleration = vec![0.0; ratio * self.modes];
         Ok(())
     }
     /// Anti-alias, derivative and interpolation latency, excluding physical travel.
@@ -401,7 +399,7 @@ impl BaffledPressure {
         let mut receiver = Self { kernels, history: vec![0.0;samples],history_frames,
             directional_velocity:None,fft:None,
             taps:Vec::new(),packed_weights:Vec::new(),tap_offsets:Vec::new(),tap_history:0,
-            previous_velocity:vec![0.0;modes],acceleration:vec![0.0;modes],head:0,modes,rate:f64::from(rate),
+            previous_velocity:vec![0.0;modes],head:0,modes,rate:f64::from(rate),
             decimator:antialias::Decimator::new(1,modes)?,differentiate_velocity:false,pressure_derivative:None,interpolation_delay:0,
             material_path_delay:0,started:false,
             position_m,delay_samples:(first,last) };
@@ -518,19 +516,15 @@ impl BaffledPressure {
     // Preview changes only pending filter buffers; all histories wait until
     // every piece and their physical pressure sum have been admitted.
     fn preview_trace(&mut self, velocity: &[f64])->Result<f64,String> {
-        if velocity.len()!=self.acceleration.len() || velocity.iter().any(|v|!v.is_finite()) {
+        let ratio=self.decimator.input_frames();
+        if velocity.len()!=ratio*self.modes || velocity.iter().any(|v|!v.is_finite()) {
             return Err("microphone needs the complete finite substep velocity trace".into());
         }
-        let ratio=self.decimator.input_frames();
         if self.differentiate_velocity {
             self.decimator.preview(velocity)?;
         } else {
             let mechanics_rate=self.rate*ratio as f64;
-            for s in 0..ratio { for i in 0..self.modes {
-                let previous=if s==0 {self.previous_velocity[i]} else {velocity[(s-1)*self.modes+i]};
-                self.acceleration[s*self.modes+i]=(velocity[s*self.modes+i]-previous)*mechanics_rate;
-            }}
-            self.decimator.preview(&self.acceleration)?;
+            self.decimator.preview_interval_rates(&self.previous_velocity,velocity,mechanics_rate)?;
         }
         let mut pressure=0.0;
         let transposed=self.tap_history==self.history.as_ptr() as usize;
@@ -834,7 +828,7 @@ mod tests {
             let mut mic=BaffledPressure::from_loaded(&[sample],modes,32_000,[0.,0.,1.],medium()).unwrap();
             assert_eq!(mic.history.len(),mic.history_frames*modes);
             assert!(mic.kernels.iter().all(|(_,row)|row.len()==modes));
-            let pointers=(mic.history.as_ptr(),mic.acceleration.as_ptr(),mic.previous_velocity.as_ptr());
+            let pointers=(mic.history.as_ptr(),mic.previous_velocity.as_ptr());
             let mut velocity=vec![0.0;modes];
             let gain=1.2*0.1/(2.0*std::f64::consts::PI);
             for n in 0..600 {
@@ -842,7 +836,7 @@ mod tests {
                 let p=mic.step(&velocity).unwrap();
                 if n<100 {assert_eq!(p,0.0);}else{assert!((p/gain-1.0).abs()<1e-11);}
             }
-            assert_eq!(pointers,(mic.history.as_ptr(),mic.acceleration.as_ptr(),mic.previous_velocity.as_ptr()));
+            assert_eq!(pointers,(mic.history.as_ptr(),mic.previous_velocity.as_ptr()));
         }
         let too_many=SurfaceSample{position_m:[0.,0.,0.],area_m2:0.1,mode_shape:vec![1.;MAX_RAYLEIGH_INPUTS+1]};
         assert!(BaffledPressure::from_loaded(&[too_many],MAX_RAYLEIGH_INPUTS+1,32_000,[0.,0.,1.],medium()).is_err());
