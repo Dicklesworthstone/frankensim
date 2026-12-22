@@ -1,3 +1,19 @@
+## Rolling on compressible ground
+
+`compressible_ground` models independent vertical columns under a smooth or
+lugged drum. Probe forces with `load` at integration stages, call `commit` for
+each drum only on an accepted step, then call `finish_step` once. The caller
+owns cancellation between steps. The grid admits at most 2²⁰ columns.
+
+Only compression up to the solids limit changes the unloaded height.
+Additional intrusion gives a reversible reaction. The receipt separates
+irreversible compaction from sliding work at the accepted endpoint. It
+does not account for rate damping, stored energy or integration error.
+The projected area approximation limits steep contact slopes. Resolve
+lug footprints on the grid and keep the axle away from vertical.
+`tests/compressible_ground.rs` checks force, moment, unloading and work.
+There is no lateral soil flow or claim of field calibration.
+
 ## Studio/RL telemetry, branching history, and real-time step pacemaker (`telemetry`)
 
 `telemetry` provides backend- and clock-agnostic `#![forbid(unsafe_code)]`, zero-FMA

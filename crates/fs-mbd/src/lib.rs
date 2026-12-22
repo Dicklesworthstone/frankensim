@@ -36,6 +36,8 @@ pub mod channel_ports;
 /// Replay-to-native cinematic trajectory export and content-addressed manifest.
 pub mod cinematic_export;
 pub mod component;
+/// Confined compression and interface shear of compressible ground under a lugged drum.
+pub mod compressible_ground;
 /// Crossover-class human-in-the-loop neuromuscular/remanent pilot controller.
 pub mod crossover_pilot;
 pub mod daimler;
