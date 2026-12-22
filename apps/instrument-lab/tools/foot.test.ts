@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {Vector3} from "three";
-import {metatarsalRays,toeAxis} from "../src/anatomy/foot.ts";
+import {metatarsalRays,toeAxis,toeDorsum} from "../src/anatomy/foot.ts";
 
 // G0. Independent projected lengths in millimetres from Table/Fig 3,
 // https://www.jcdr.net/ReadXMLFile.aspx?id=10589. Include articular gaps
@@ -37,5 +37,19 @@ test("opposite feet have mirrored arches and keep the lever's ball station",()=>
       assert.ok(q.distanceTo(new Vector3(-p.x,p.y,p.z-.005))<1e-12);
     }
     if(i)assert.ok(ray.points.at(-1)!.z>r[i-1]!.points.at(-1)!.z);
+  }
+});
+
+// G0. No displacement of the loaded pad. The first crease moves with
+// the IP joint, including when the bone proportions change.
+test("dorsal folds follow the phalanges and leave the sole alone",()=>{
+  for(const {points,padRadius} of metatarsalRays(.185,true)){
+    const {relief}=toeDorsum(points,padRadius);
+    const arc=points.slice(1).map((p,j)=>p.distanceTo(points[j]!));
+    const s=arc[0]!/arc.reduce((a,b)=>a+b);
+    assert.ok(relief(s,0,1).height<relief(s-.044,0,1).height);
+    for(let i=0;i<=112;i++){
+      assert.equal(Math.abs(relief(.01*i,.6,-.8).height),0);
+    }
   }
 });

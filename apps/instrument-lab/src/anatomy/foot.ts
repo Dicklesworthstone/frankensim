@@ -37,28 +37,28 @@ export function ankleContour(p:Vector3,right:boolean,contraction:number){
   if(y<-.055||y>.38||z<-.079)return 0;
   const side=right?1:-1,lateral=x*side>0;
   const flank=ramp(Math.abs(x),.009,.025);
-  const prominence=flank*bell((y-(lateral?-.007:.004))/.015)
-    *bell((z-(lateral?.006:-.002))/.014);
-  const hollow=flank*bell((y-.026)/.032)*bell((z-.016)/.021);
+  const prominence=flank*bell((y-(lateral?-.008:.004))/.014)
+    *bell((z-(lateral?.006:-.002))/.012);
+  const hollow=flank*bell((y-.021)/.029)*bell((z-.016)/.019);
   const back=ramp(z,.004,.028)*bell((y-.045)/.074);
   const cord=bell(x/.008);
   const anterior=ramp(-z,.012,.029)*(1-ramp(-z,.044,.078));
   const front=anterior*bell((y-.024)/.092);
   const dorsiflexor=front*bell((x*side+.004-.095*y)/.006);
-  const level=y+.006-x*side*.14;
-  const fold=front*(bell(level/.0028)+.51*bell((level-.009)/.0021));
+  const level=y+.006-x*side*.14+z*.075;
+  const fold=front*(bell(level/.0038)+.54*bell((level-.009)/.0024));
   // Tibial crest, the muscle just lateral to it, and the two bellies
   // of gastrocnemius. The medial belly extends farther distally.
   const shin=anterior*ramp(y,.02,.105)*(1-ramp(y,.27,.365));
   const ridge=bell((x*side+.007)/.009);
   const calf=bell((y-(lateral?.26:.22))/.083);
   const belly=ramp(z,.015,.047)*calf*bell((Math.abs(x)-.019)/.017);
-  p.x+=Math.sign(x)*(.0074*prominence-.0033*hollow-.002*back*flank
+  p.x+=Math.sign(x)*(.008*prominence-.004*hollow-.002*back*flank
     +.003*calf*flank*(lateral?.53:1));
   p.z+=back*((.0032+.0015*contraction)*cord-.0023*(1-cord))
     -.0021*dorsiflexor+.0011*fold+(.0034+.001*contraction)*belly
     -shin*(.0026*ridge+.0038*bell((x*side-.013)/.012));
-  return .38*prominence+.25*hollow+.45*fold+.068*shin*(1-ridge);
+  return .32*prominence+.43*hollow+.58*fold+.068*shin*(1-ridge);
 }
 
 /** Dorsal extensor paths diverge across the metatarsals from the
@@ -76,13 +76,48 @@ export function dorsalContours(heads:readonly Vector3[]){
       const at=(p.x-x)/(i===0?.004:.003);
       const end=1-ramp(t,.90,1.08);
       relief+=end*bell(at)*(i===0?.00185:.0012);
+      // Between rays the thin dorsal layer dips either side of the
+      // extensor cord. Keep those furrows away from the ball and sole.
+      const trough=bell((Math.abs(at)-1.58)/.91)*end;
+      relief-=.00044*trough;
       const joint=bell((z+q.z)/.011)*bell(at*.42);
       relief+=.0023*joint;
-      fold+=joint;
+      fold+=joint+.45*trough;
     }
     p.y+=weight*relief;
     return weight*fold;
   };
+}
+
+/** Dorsal relief of the toe. Place the joint folds by arc length on
+ * the flexed chain, not halfway down every toe. Only one IP joint
+ * on the hallux. The two smaller phalanges of each other toe share
+ * a low mound, with a shallow secondary crease before the nail bed.
+ * Coordinates are the axial fraction and unit cross-section. */
+export function toeDorsum(points:readonly Vector3[],radius:number){
+  const lengths=points.slice(1).map((p,i)=>p.distanceTo(points[i]!));
+  const length=lengths.reduce((a,b)=>a+b,0);
+  const hallux=lengths.length===2;
+  const first=lengths[0]!/length,last=1-lengths.at(-1)!/length;
+  const edge=1.041,bed=hallux?.30:.207;
+  const start=edge-bed;
+  return {edge,bed,relief(s:number,u:number,d:number){
+    const top=Math.max(0,d)**2;
+    const crease=(s-first-.032*u*u+.013*u)*length;
+    const bend=(s-last-.018*u*u-.006*u)*length;
+    const joint=bell(crease/.0054)+(hallux?0:.53*bell(bend/.0038));
+    const fold=bell(crease/.00099)+.62*bell((crease-.0026)/.00082)
+      +(hallux?0:.47*bell((bend+.0011)/.00091));
+    // Proximal and lateral folds surround the recessed nail plate.
+    const root=(s-start-.07*u*u)*length;
+    const side=(Math.abs(u)-.68)*radius;
+    const rim=bell(root/.0014)*bell(u/.62)
+      +bell(side/.0013)*ramp(root,-.001,.003)*(1-ramp(s,.975,edge));
+    const groove=bell((root-.0013)/.00068)*bell(u/.62);
+    const height=top*(.00105*joint-.00079*fold+.00066*rim-.0003*groove);
+    const tint=top*(.27*fold+.23*groove+.11*rim);
+    return {height,tint,joint};
+  }};
 }
 
 /** Line of the phalanges through each joint. Hermite interpolation
