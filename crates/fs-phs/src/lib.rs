@@ -3569,6 +3569,67 @@ pub fn mass_spring_damper(m: f64, k: f64, c: f64) -> Result<PortHamiltonian, Phs
     PortHamiltonian::new(2, 1, j, r, g, storage)
 }
 
+/// Two mass-spring-dampers coupled by a spring. The state is interleaved
+/// `[q1, p1, q2, p2]` (metres, kg m/s), each force input [N] acts on its
+/// own momentum, and the outputs are the two velocities [m/s]. The spring
+/// adds `kc * (q1 - q2)^2 / 2` joules to the two independent stores.
+///
+/// # Errors
+/// Reject nonpositive masses [kg], negative stiffnesses [N/m] or damping
+/// coefficients [N s/m], and nonfinite parameters or matrix entries.
+pub fn coupled_mass_spring_damper(
+    m1: f64,
+    k1: f64,
+    c1: f64,
+    m2: f64,
+    k2: f64,
+    c2: f64,
+    kc: f64,
+) -> Result<PortHamiltonian, PhsError> {
+    if [m1, m2].iter().any(|&m| !m.is_finite() || m <= 0.0)
+        || [k1, c1, k2, c2, kc]
+            .iter()
+            .any(|&x| !x.is_finite() || x < 0.0)
+        || [k1 + kc, k2 + kc, 1.0 / m1, 1.0 / m2]
+            .iter()
+            .any(|x| !x.is_finite())
+    {
+        return Err(PhsError::Unadmitted {
+            what: "coupled msd parameters",
+        });
+    }
+    #[rustfmt::skip]
+    let q = vec![
+        k1 + kc, 0.0,      -kc,     0.0,
+        0.0,     1.0 / m1, 0.0,     0.0,
+        -kc,     0.0,      k2 + kc, 0.0,
+        0.0,     0.0,      0.0,     1.0 / m2,
+    ];
+    let storage = Box::new(QuadraticStorage::new(q, 4)?);
+    #[rustfmt::skip]
+    let j = vec![
+        0.0, 1.0, 0.0, 0.0,
+       -1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0,-1.0, 0.0,
+    ];
+    #[rustfmt::skip]
+    let r = vec![
+        0.0, 0.0, 0.0, 0.0,
+        0.0, c1,  0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, c2,
+    ];
+    #[rustfmt::skip]
+    let g = vec![
+        0.0, 0.0,
+        1.0, 0.0,
+        0.0, 0.0,
+        0.0, 1.0,
+    ];
+    PortHamiltonian::new(4, 2, j, r, g, storage)
+}
+
 /// Declared terminations of a Helmholtz neck (DEF-09). The inner end opens
 /// into the cavity, the outer end into the exterior; a wall around either
 /// opening is a baffle. Each end's correction is derived from the reactance
@@ -6573,6 +6634,57 @@ pub mod device;
 #[cfg(test)]
 mod valve_ports {
     use super::{bernoulli_volume_flow, quasistatic_aperture_opening};
+
+    #[test]
+    fn g0_coupled_msd_refuses_invalid_parameters_and_overflow() {
+        use super::coupled_mass_spring_damper;
+
+        for (m, k, c, kc) in [
+            (0.0, 1.0, 0.0, 0.0),
+            (f64::INFINITY, 1.0, 0.0, 0.0),
+            (f64::from_bits(1), 1.0, 0.0, 0.0),
+            (1.0, -1.0, 0.0, 0.0),
+            (1.0, 1.0, f64::NAN, 0.0),
+            (1.0, 1.0, 0.0, -1.0),
+            (1.0, f64::MAX, 0.0, f64::MAX),
+        ] {
+            assert!(coupled_mass_spring_damper(m, k, c, 1.0, 2.0, 0.1, kc).is_err());
+            assert!(coupled_mass_spring_damper(1.0, 2.0, 0.1, m, k, c, kc).is_err());
+        }
+    }
+
+    #[test]
+    fn g0_coupled_msd_accounts_for_relative_displacement_and_both_ports() {
+        use super::{coupled_mass_spring_damper, step};
+
+        let pair = coupled_mass_spring_damper(0.125e-3, 80.0, 0.02, 0.025e-3, 8.0, 0.003, 25.0)
+            .expect("two-mass valve");
+        let mut x = vec![1.0e-4, 0.0, -0.5e-4, 0.0];
+        let expected = 0.5 * (80.0 * 1.0e-8 + 8.0 * 0.25e-8 + 25.0 * 2.25e-8);
+        assert!((pair.hamiltonian(&x) - expected).abs() < 1.0e-20);
+        for _ in 0..32 {
+            let rec = step(&pair, &x, &[0.05, -0.02], 1.0e-4).expect("coupled step");
+            assert!(rec.balance_residual().abs() < 1.0e-14);
+            assert!(rec.supply_defect() <= 1.0e-14);
+            x = rec.x;
+        }
+    }
+
+    #[test]
+    fn g3_zero_coupling_matches_two_independent_oscillators() {
+        use super::{coupled_mass_spring_damper, mass_spring_damper, step};
+
+        let pair = coupled_mass_spring_damper(0.5, 40.0, 0.2, 0.25, 15.0, 0.1, 0.0).expect("kc=0");
+        let first = mass_spring_damper(0.5, 40.0, 0.2).expect("first");
+        let second = mass_spring_damper(0.25, 15.0, 0.1).expect("second");
+        let x = [0.01, 0.02, -0.005, 0.01];
+        let both = step(&pair, &x, &[0.3, -0.1], 1.0e-3).expect("pair step");
+        let a = step(&first, &x[..2], &[0.3], 1.0e-3).expect("first step");
+        let b = step(&second, &x[2..], &[-0.1], 1.0e-3).expect("second step");
+        for (actual, expected) in both.x.iter().zip(a.x.iter().chain(&b.x)) {
+            assert!((actual - expected).abs() < 1.0e-15);
+        }
+    }
 
     #[test]
     fn bernoulli_jet_is_odd_dissipative_and_scales_as_sqrt_dp() {

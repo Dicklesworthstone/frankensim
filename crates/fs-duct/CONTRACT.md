@@ -1247,6 +1247,14 @@ fit and cannot call this L3 owner; no default consumer is migrated here.
 - `input_impedance` / `impedance_sweep` / `impedance_peaks` —
   `Z_in = p/U` at the inlet with per-solve diagnostics (minimum shear
   number, mouth `ka`).
+- `Duct::from_area_sections` converts inlet-first area and length pairs
+  (m², m) to circular cylinders. `impedance_resonance_peaks` scans a
+  half-open frequency grid in Hz and queries the chosen load in rad/s.
+  It estimates strict interior peaks by fitting three log magnitudes.
+  A zero flank leaves the peak at the sampled centre. Resolution limits
+  what the scan can find. It makes no claim about linewidth or hidden
+  peaks. G0 covers invalid input and early termination. G1 compares
+  the first three peaks of a viscothermal pipe to its ideal quarter waves.
 - `resonance::refine_response_resonance` — frequency, original complex
   response and half-power bandwidth of one caller-isolated finite magnitude
   peak. The callback evaluates the original duct, prepared multimodal or driven

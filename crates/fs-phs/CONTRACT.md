@@ -1917,6 +1917,11 @@ inventoried and measured in fs-couple `tests/integrator_warping_audit.rs`.
   automatically and are re-admitted anyway. v1 requires quadratic
   storage (probed and refused otherwise); the reduced energy deficit
   at t = 0 equals the energy outside the basis exactly.
+- `coupled_mass_spring_damper` stores the inter-stage spring energy
+  `kc (q1 - q2)^2 / 2` in the four-state Hamiltonian. State order is
+  `[q1, p1, q2, p2]`, with two force inputs and velocity outputs.
+  G0 checks parameter admission and the discrete energy balance. At zero
+  coupling, G3 compares the step with two independent oscillators.
 - Zoo: `mass_spring_damper`, `helmholtz_resonator` (pressure-driven
   lumped acoustic 1-DOF with unflanged neck correction),
   `helmholtz_resonator_flow` (dual port: injected volume velocity

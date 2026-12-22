@@ -478,6 +478,33 @@ pub struct Duct {
     pub segments: Vec<Segment>,
 }
 
+impl Duct {
+    /// Build a cylindrical chain from inlet-first `(area_m2, length_m)` pairs.
+    ///
+    /// # Errors
+    /// An empty chain, nonpositive or nonfinite dimensions, or an area too
+    /// small to represent its squared radius.
+    pub fn from_area_sections(sections: &[(f64, f64)]) -> Result<Self, DuctError> {
+        if sections.is_empty() {
+            return Err(DuctError::EmptyDuct);
+        }
+        let mut segments = Vec::with_capacity(sections.len());
+        for &(area, length) in sections {
+            let radius_sq = area / core::f64::consts::PI;
+            if !(radius_sq.is_finite() && radius_sq > 0.0 && length.is_finite() && length > 0.0) {
+                return Err(DuctError::BadParameter {
+                    what: "area sections need a positive finite squared radius and length",
+                });
+            }
+            segments.push(Segment::Cylinder {
+                radius: det::sqrt(radius_sq),
+                length,
+            });
+        }
+        Ok(Self { segments })
+    }
+}
+
 /// The complex wavenumber and characteristic impedance of a segment at
 /// one frequency, with the validity diagnostic that admitted them.
 #[derive(Debug, Clone, Copy)]
@@ -2219,6 +2246,79 @@ pub fn impedance_peaks(sweep: &[DuctResponse]) -> Vec<usize> {
     peaks
 }
 
+/// Estimate the first `max_peaks` strict interior maxima of |Z| in Hz.
+/// The grid is `[lo_hz, hi_hz)`. The callback receives radians per second
+/// so it can use the original wall and termination, including tabulated loads.
+/// Interpolate three log magnitudes, keeping the grid centre at a zero flank.
+/// This scan can miss narrow peaks. For a linewidth use
+/// [`resonance::refine_response_resonance`] on an isolated peak.
+///
+/// # Errors
+/// Reject invalid or non-advancing grids, nonfinite magnitudes and scans
+/// exceeding [`resonance::MAX_RESONANCE_EVALUATIONS`]. Propagate load errors.
+pub fn impedance_resonance_peaks(
+    lo_hz: f64,
+    hi_hz: f64,
+    step_hz: f64,
+    max_peaks: usize,
+    mut impedance_at: impl FnMut(f64) -> Result<C64, DuctError>,
+) -> Result<Vec<f64>, DuctError> {
+    use core::f64::consts::TAU;
+    if !(lo_hz > 0.0
+        && hi_hz > lo_hz
+        && (TAU * hi_hz).is_finite()
+        && step_hz > 0.0
+        && step_hz.is_finite()
+        && lo_hz + step_hz > lo_hz)
+    {
+        return Err(DuctError::BadParameter {
+            what: "resonance scan needs increasing positive frequencies and a finite step",
+        });
+    }
+    let mut peaks = Vec::new();
+    let (mut left, mut centre, mut centre_hz) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut i = 0;
+    while peaks.len() < max_peaks {
+        let hz = lo_hz + i as f64 * step_hz;
+        if hz >= hi_hz {
+            break;
+        }
+        if hz <= centre_hz {
+            return Err(DuctError::BadParameter {
+                what: "resonance grid stopped advancing",
+            });
+        }
+        if i == resonance::MAX_RESONANCE_EVALUATIONS {
+            return Err(DuctError::BadParameter {
+                what: "resonance scan exceeds the evaluation budget",
+            });
+        }
+        let right = impedance_at(TAU * hz)?.abs();
+        if !right.is_finite() {
+            return Err(DuctError::BadParameter {
+                what: "nonfinite impedance magnitude",
+            });
+        }
+        if i >= 2 && centre > left && centre > right {
+            let shift = if left > 0.0 && right > 0.0 {
+                let (a, b, c) = (det::ln(left), det::ln(centre), det::ln(right));
+                let curvature = a - 2.0 * b + c;
+                if curvature < -1e-12 {
+                    0.5 * (a - c) / curvature
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            peaks.push(centre_hz + shift * step_hz);
+        }
+        (left, centre, centre_hz) = (centre, right, hz);
+        i += 1;
+    }
+    Ok(peaks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2230,6 +2330,68 @@ mod tests {
 
     fn cot(x: f64) -> f64 {
         det::cos(x) / det::sin(x)
+    }
+
+    #[test]
+    fn g1_area_sections_recover_the_quarter_wave_ladder() {
+        let gas = air();
+        let length = 0.175;
+        let area = core::f64::consts::PI * 0.01 * 0.01;
+        let duct = Duct::from_area_sections(&[(area, length / 2.0); 2]).unwrap();
+        let peaks = impedance_resonance_peaks(80.0, 3200.0, 2.0, 3, |omega| {
+            input_impedance_wall(
+                &duct,
+                &gas,
+                omega,
+                LossModel::Bessel,
+                Termination::IdealOpen,
+                None,
+            )
+            .map(|response| response.impedance)
+        })
+        .unwrap();
+        assert_eq!(peaks.len(), 3);
+        for (i, peak) in peaks.into_iter().enumerate() {
+            let ideal = (2 * i + 1) as f64 * gas.sound_speed / (4.0 * length);
+            assert!((peak / ideal - 1.0).abs() < 0.02, "{peak} Hz vs {ideal} Hz");
+        }
+    }
+
+    #[test]
+    fn g1_resonance_scan_locates_a_peak_between_samples() {
+        // An exact parabola in log magnitude peaks between 82 and 84 Hz.
+        let peaks = impedance_resonance_peaks(80.0, 88.0, 2.0, 1, |omega| {
+            let offset = omega / core::f64::consts::TAU - 83.375;
+            Ok(C64::from_re(det::exp(-offset * offset)))
+        })
+        .unwrap();
+        assert_eq!(peaks.len(), 1);
+        assert!((peaks[0] - 83.375).abs() < 1e-12);
+    }
+
+    #[test]
+    fn g0_resonance_scan_refuses_bad_grids_and_stops_at_the_requested_peak() {
+        assert!(matches!(
+            Duct::from_area_sections(&[]),
+            Err(DuctError::EmptyDuct)
+        ));
+        for section in [(0.0, 0.1), (0.1, f64::NAN), (f64::from_bits(1), 0.1)] {
+            assert!(Duct::from_area_sections(&[section]).is_err());
+        }
+        for step in [0.0, f64::EPSILON, f64::INFINITY, f64::NAN] {
+            assert!(impedance_resonance_peaks(80.0, 90.0, step, 1, |_| unreachable!()).is_err());
+        }
+        let mut samples = [0.0, 2.0, 0.0].into_iter();
+        let peaks = impedance_resonance_peaks(80.0, 90.0, 2.0, 1, |_| {
+            Ok(C64::from_re(
+                samples.next().expect("stop after the falling flank"),
+            ))
+        })
+        .unwrap();
+        assert_eq!(peaks, [82.0]);
+        assert!(
+            impedance_resonance_peaks(80.0, 90.0, 2.0, 1, |_| Ok(C64::from_re(f64::NAN))).is_err()
+        );
     }
 
     #[test]
