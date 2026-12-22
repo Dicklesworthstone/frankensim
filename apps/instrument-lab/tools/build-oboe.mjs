@@ -140,6 +140,9 @@ const stride = mic * 6 + (4 * 253 * 132 + 3000 + 4 * 289) * 4;
 // for each page. Each record holds the 240 signed gaps, mean jet flow,
 // and six receiver RMS levels over the same 20 ms.
 const cuts = [data.takes[0], data.takes[2], data.takes[3]];
+data.movingWall = !!data.takes[0].wall;
+for (const take of data.takes.slice(0,4))
+  assert.equal(!!take.wall, data.movingWall, "Material studies must use the same wall law");
 const microscope = existsSync(resolve(pages, "../breath.dbr.tip"));
 function tip(dir, gas, raw) {
   const trace = readFileSync(resolve(dir, "..", gas + ".dbr.tip"));
@@ -158,8 +161,8 @@ function tip(dir, gas, raw) {
   return save(gzipSync(trace));
 }
 const comparisons = [];
-function compare(raw, seconds, index, cut) {
-  const record = 247;
+function compare(raw, seconds, index, cut, motion) {
+  const record = motion ? 311 : 247;
   const result = comparisons[index] ??= new Float32Array(3 * seconds * 4 * record);
   for (let q = 0; q < seconds * 4; q++) {
     const dest = (3 * q + cut) * record;
@@ -172,6 +175,10 @@ function compare(raw, seconds, index, cut) {
       sum += raw.readFloatLE(row + 12);
     }
     result[dest + 240] = sum / 240;
+    if (motion) {
+      const firstTap = (index * data.step * 4 + q) * 64;
+      result.set(motion.subarray(firstTap, firstTap + 64), dest + 247);
+    }
     for (let channel = 0; channel < 6; channel++) {
       let square = 0;
       const at = offset + channel * mic + 4 * (4800 + 12000 * (q % 4));
@@ -180,12 +187,12 @@ function compare(raw, seconds, index, cut) {
     }
   }
 }
-function stream(raw, seconds, start, size, level = 2) {
+function stream(raw, seconds, start, size, level = 2, row = stride) {
   const count = seconds * size / 4;
   const planes = Buffer.allocUnsafe(count * 4);
   let j = 0;
   for (let s = 0; s < seconds; s++) {
-    const offset = s * stride + start;
+    const offset = s * row + start;
     for (let k = offset; k < offset + size; k += 4, j++) {
       planes[j] = raw[k];
       planes[count + j] = raw[k + 1];
@@ -224,10 +231,15 @@ function lessonCues(notes, take) {
     if (tongue > 0) onset ??= at;
     else if (onset !== undefined) {
       if (high && open === 6 && onset <= high[0] && at > high[0]) release = at;
-      if (at - onset === 5 * ms && at <= sharp && sharp - onset <= 30 * ms &&
-          Math.floor(onset / tick) * tick < onset && at < Math.ceil(onset / tick) * tick)
+      // The muscular player starts moving the tongue before contact. Its
+      // command can straddle a field sample even if the contact misses it.
+      const lead = take.contacts ? 10 * ms : 0;
+      if (at - onset === 5 * ms + lead && at <= sharp && sharp - onset <= 30 * ms &&
+          (lead || at < Math.ceil(onset / tick) * tick)) {
         cues.sharpTouch = (onset + at) / 2;
-      if (at === low && at - onset === 125 * ms) cues.windReturn = at - 55 * ms;
+        cues.sharpMs = (at - onset) / ms;
+      }
+      if (at === low && at - onset === 125 * ms + lead) cues.windReturn = at - 55 * ms;
       onset = undefined;
     }
     // Last field tick strictly before the closing command, including
@@ -268,7 +280,9 @@ function player(dir, take, seconds) {
     row.forEach((x, j) => {
       const word = Math.round(x * scale[j]);
       assert(Number.isFinite(x) && word / scale[j] === x, "Gesture cannot be stored exactly");
-      words.writeUInt32LE(word, 4 * (j * rows.length + i));
+      const at = 4 * (j * rows.length + i);
+      if (j === 2) words.writeInt32LE(word, at);
+      else words.writeUInt32LE(word, at);
     });
   });
   assert.equal(frames, seconds * data.rate);
@@ -282,18 +296,32 @@ for (const take of [...data.takes, ...data.studies]) {
     assert.equal(series.length, data.studies.includes(take) ? 200 : data.notes.length);
   const dir = sources.get(take) ?? pages;
   const duration = data.studies.includes(take) ? 4 : data.seconds;
+  if (take.contacts !== undefined) {
+    assert.equal(take.contacts, take.breaths ? 63 : 61);
+    assert.equal(take.player, "phrased");
+  }
+  const row = stride + (take.contacts ?? 0) * 4 * 253 * 4;
   assert.equal(take.pages.length, Math.ceil(duration / data.step));
   take.commands = player(dir, take, duration);
+  let motion;
+  if (take.wall) {
+    const bytes = readFileSync(resolve(dir, take.wall + ".bin"));
+    assert.equal(digest(bytes), take.wall);
+    const values = gunzipSync(bytes);
+    assert.equal(values.length, duration * 4 * 64 * 4);
+    motion = new Float32Array(values.buffer, values.byteOffset, values.length / 4);
+    assert(motion.every(Number.isFinite) && motion.some(x => x !== 0));
+  }
   take.pages = take.pages.map((hash, index) => {
     const bytes = readFileSync(resolve(dir, hash + ".bin"));
     assert.equal(digest(bytes), hash);
     const raw = gunzipSync(bytes);
     const seconds = Math.min(data.step, duration - index * data.step);
-    assert.equal(raw.length, seconds * stride);
+    assert.equal(raw.length, seconds * row);
     if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.gas, raw);
-    if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take));
-    return [stream(raw, seconds, mic * 6, stride - mic * 6),
-      ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic))];
+    if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take), motion);
+    return [stream(raw, seconds, mic * 6, row - mic * 6, 2, row),
+      ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic, 2, row))];
   });
 }
 data.format = 4;

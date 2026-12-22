@@ -140,6 +140,8 @@ try {
   const alt = line && JSON.parse(readFileSync(resolve(line, "pages/index.json")));
   const secondReading = alt && gunzipSync(readFileSync(resolve(line, "pages", alt.takes[0].pages[0] + ".bin")));
   const trial = soaked && JSON.parse(readFileSync(resolve(soaked, "pages/index.json")));
+  const contacts = trial?.takes[0].contacts ?? 0;
+  const playedStride = stride + 4 * 253 * contacts;
   const opening = trial
     ? gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].pages[0] + ".bin")))
     : secondReading || raw;
@@ -170,6 +172,43 @@ try {
     await page.locator("#seek").fill("0");
     await page.waitForFunction(() => !document.querySelector("#load").textContent &&
       parseFloat(document.querySelector("#stamp").textContent) === 0);
+    if (contacts === 63) {
+      const track = trial.takes[0];
+      assert(track.breaths.length && track.strokes.length);
+      await page.click("#bodyTab");
+      await page.selectOption("#grip", "8");
+      await page.waitForSelector('#oboe[data-ready="hands"]');
+      assert.match(await page.textContent("#bodyReading"), /Hole 3 .*Stroke .*Flexor /s);
+      await page.click('[data-body="lips"]');
+      await page.click("#findBreath");
+      // Compare with the actual chamber and mouth observations saved
+      // at this attack-free frame, including a seek across page edges.
+      const f = track.breaths[0];
+      const native = gunzipSync(readFileSync(resolve(soaked, "pages", track.pages[Math.floor(f / 192000)] + ".bin")));
+      const times = Array.from({length: 48000}, (_, i) => i).filter(i => i % 800 === 0 ||
+        (i % 12000 >= 4800 && i % 12000 < 5760 && i % 4 === 0));
+      const at = times.indexOf(f % 48000);
+      assert(at >= 0 && f % 800 === 0);
+      const pose = (Math.floor(f / 48000) % 4) * playedStride + stride + at * contacts;
+      const read = (field) => native.readFloatLE(4 * (pose + field));
+      const inflow = "Inhale " + (1000 * read(61)).toFixed(2) + " L/s";
+      await page.waitForFunction(() => !document.querySelector("#load").textContent &&
+        document.querySelector("#bodyReading").textContent.startsWith("Inhale "));
+      assert.equal(await page.textContent("#bodyReading"), inflow + "\nLip corners " + (1000 * read(62)).toFixed(2) + " mm");
+      await page.click('[data-body="chest"]');
+      await page.waitForSelector('#oboe[data-ready="chest"]');
+      assert.equal(await page.textContent("#bodyReading"), inflow + "\nLungs " + Math.round(1e6 * (read(55) + read(56))) + " mL");
+      await page.click('[data-body="mouth"]');
+      await page.click("#findStroke");
+      await page.click('[data-stroke-frame="2"]');
+      assert.match(await page.textContent("#bodyReading"), /^Tongue load /);
+      await page.click('[data-stroke-frame="3"]');
+      assert.match(await page.textContent("#bodyReading"), /^Tongue clearance /);
+      await page.click('[data-view="instrument"]');
+      await page.locator("#seek").fill("0");
+      await page.waitForFunction(() => !document.querySelector("#load").textContent &&
+        parseFloat(document.querySelector("#stamp").textContent) === 0);
+    }
     await page.click('[data-gas="0"]');
     await page.waitForSelector('#oboe[data-variant="breath"][data-ready="instrument"]');
     await page.selectOption("#room", { index: 4 });
@@ -475,6 +514,16 @@ try {
     // Independent 1 µm axial quadrature of the unperforated profile
     // gives 3.70269 kg at the card density, before fitting the keywork.
     assert.match(await page.textContent("#cutFoot"), /3\.70 kg .*Static wall at 328 mm/);
+    if (index.takes[0].wall) {
+      // The comparison opens at 0.600 s even when looking at a later
+      // instant in the aperture. Read tap 32 from the native solve.
+      for (const [dir, stock, cut] of [[folder, "breath", 0], [gold, "gold", 2], [foil, "foil", 3]]) {
+        const rings = readFileSync(resolve(dir, stock + ".dbr.wall"));
+        const pm = rings.readFloatLE(4 + 4 * (36 * 64 + 32)) * 1e12;
+        assert.equal(await page.textContent('[data-cut="' + cut + '"] .movement'),
+          (pm > 0 ? "+" : "") + pm.toFixed(1) + " pm");
+      }
+    }
     await page.click('[data-view="bore"]');
     await page.locator("#station").fill("0");
     assert.match(await page.textContent("#cutFoot"), /Tap before the body/);
@@ -517,7 +566,10 @@ try {
     await page.click("#magnify");
     await page.waitForSelector("#substep");
     assert.equal(await page.inputValue("#substep"), "163");
-    assert.equal(await page.textContent("#openness"), "98.8% open");
+    // The wall and column exchange a little volume before impact.
+    // On the compliant bore the first partially seated width is
+    // 0.99046654. The contact and release steps stay unchanged.
+    assert.equal(await page.textContent("#openness"), index.takes[0].wall ? "99.0% open" : "98.8% open");
     await page.click("#less");
     assert.equal(await page.textContent("#openness"), "100.0% open");
     await page.click("#enlarge");
@@ -569,7 +621,7 @@ try {
             pageId = hash;
             raw = gunzipSync(readFileSync(resolve(soaked, "pages", hash + ".bin")));
           }
-          return raw.readFloatLE(4 * ((sec % trial.step) * stride + frame % 48000)) *
+          return raw.readFloatLE(4 * ((sec % trial.step) * playedStride + frame % 48000)) *
             (hann ? 0.5 - 0.5 * Math.cos(2 * Math.PI * i / length) : 1);
         });
       }
@@ -946,7 +998,7 @@ try {
           for (let f = t - 2400; f < t + 2400; f += 480) {
             let square = 0;
             for (let i = f; i < f + 480; i++)
-              square += opening.readFloatLE(4 * (Math.floor(i / 48000) * stride + i % 48000)) ** 2;
+              square += opening.readFloatLE(4 * (Math.floor(i / 48000) * playedStride + i % 48000)) ** 2;
             floor = Math.min(floor, Math.sqrt(square / 480));
           }
           return floor;
@@ -958,7 +1010,7 @@ try {
         const bass = trial.notes.find(([, , m]) => m === 69);
         const start = bass[0] + 480;
         const attackA = Float64Array.from({ length: 1680 }, (_, i) =>
-          opening.readFloatLE(4 * (Math.floor(start / 48000) * stride + start % 48000 + i)) *
+          opening.readFloatLE(4 * (Math.floor(start / 48000) * playedStride + start % 48000 + i)) *
           (0.5 - 0.5 * Math.cos(2 * Math.PI * i / 1680)));
         const competing = power(770, 840, attackA), fundamental = power(410, 480, attackA);
         assert(fundamental > competing, "Opening A4 is split at the attack");
@@ -986,7 +1038,7 @@ try {
         // G3. Late in the same A (309.80–309.95 s), over the keys.
         // The low component should survive even as the pressure recedes.
         assert.deepEqual(pcm, Array.from({ length: 7200 }, (_, i) =>
-          Math.fround(phrase.readFloatLE(4 * (stride + 38400 + i)) / 20)));
+          Math.fround(phrase.readFloatLE(4 * ((take === trial ? playedStride : stride) + 38400 + i)) / 20)));
         const windowed = pcm.map((v, i) => v * (1 - Math.cos(2 * Math.PI * i / (pcm.length - 1))) / 2);
         const band = (lo, hi) => {
           let power = 0;
@@ -1116,7 +1168,8 @@ try {
             assert.equal(Math.round((await page.evaluate(i => buffers[i].args[1], n)) * 48000), t % 192000);
             await page.click("#play");
           }
-          // The centre is in contact before low E, but the bevel still passes air.
+          // The loaded tongue seals the soaked slit. A bevel without
+          // that full seal can still pass air around the central contact.
           await page.click("#windReturn");
           const pickup = trial.notes.find(n => n[4] === 2 && n[3] === 35)[0];
           await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
@@ -1128,14 +1181,24 @@ try {
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
           assert.equal(await page.getAttribute('[data-span=".2"]', "aria-pressed"), "true");
           assert(parseFloat(await page.textContent("#slit")) < 0);
-          assert(parseFloat((await page.textContent("#flow")).split(" ")[1]) > 0);
+          const jet = async () => parseFloat((await page.textContent("#flow")).split(" ")[1]);
+          if (contacts === 63) assert.equal(await jet(), 0);
+          else assert(await jet() > 0);
           await snap("wind-return");
+          await page.click("#windRelease");
+          await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
+            ((Math.floor(pickup / 800) + 1) / 60).toFixed(5) + " s");
+          assert.equal(await page.textContent("#score .written"), "E4");
+          assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+          assert(parseFloat(await page.textContent("#slit")) > 0);
+          assert(await jet() > 0);
           await page.setViewportSize({ width: 320, height: 650 });
           await page.click("#sharpTouch");
           const gSharp = trial.notes.find(n => n[4] === 3 && n[3] === 1 && n[2] === 68)[0];
           await page.waitForFunction(() => document.activeElement.id === "player"
             && document.querySelector("#score .written").textContent === "E5");
-          assert(Math.abs(Number(await page.inputValue("#seek")) - (gSharp / 48000 - 0.0175)) <= 0.0005);
+          assert.equal(await page.textContent("#sharpMs"), contacts ? "15" : "5");
+          assert(Math.abs(Number(await page.inputValue("#seek")) - (gSharp / 48000 - (contacts ? 0.0225 : 0.0175))) <= 0.0005);
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
           assert(await page.locator("#player").evaluate(e => e.getBoundingClientRect().bottom <= innerHeight + 1));
           await snap("sharp-touch");
@@ -1156,7 +1219,13 @@ try {
           const vent = page.locator("#ventSteps button");
           const highA = trial.notes.findIndex(n => n[4] === 1 && n[3] === 47 && n[2] === 93);
           const levels = [];
-          for (const [i, time] of ["175.55000", "175.56667", "175.66667"].entries()) {
+          // The player taking air at the corners releases the tongue
+          // 70 ms into A6 and starts closing the vent at 94 ms. Keep
+          // the earlier player's 160/230 ms comparison reproducible.
+          const ventTimes = contacts === 63
+            ? ["175.41667", "175.43333", "175.53333"]
+            : ["175.55000", "175.56667", "175.66667"];
+          for (const [i, time] of ventTimes.entries()) {
             if (i) await vent.nth(i).click();
             await page.waitForFunction(t => document.querySelector("#stamp").textContent === t + " s", time);
             await page.waitForSelector('#oboe[data-ready="octave"]');
@@ -1178,7 +1247,7 @@ try {
           await page.setViewportSize({ width: 390, height: 844 });
           await page.click('[data-mode="wave"]');
           await vent.first().click();
-          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "175.55000 s");
+          await page.waitForFunction(t => document.querySelector("#stamp").textContent === t + " s", ventTimes[0]);
           assert.equal(await page.textContent("#ventLevel"), "Mic " + levels[0].toFixed(2) + " mPa");
           // Same camera name, different experiment and key.
           await page.click("#study");
@@ -1208,8 +1277,10 @@ try {
             await snap("trill-" + i);
           }
           console.log("PASS one written E, hole 16 closed, open and closed again in Hz", pitches);
+          const sharpHole = contacts ? 2 : 3;
+          assert.equal(await page.textContent("#sharpVent"), String(sharpHole));
           for (const [id, name, lift, hole, view] of [
-            ["upperSharp", "G♯5", 100, 3, "octave"], ["lowerSharp", "G♯4", 0, 3, "octave"],
+            ["upperSharp", "G♯5", 100, sharpHole, "octave"], ["lowerSharp", "G♯4", 0, sharpHole, "octave"],
             ["bassD", "D4", 100, 19, "keys"], ["bassC", "C4", 0, 19, "keys"],
           ]) {
             await page.click("#" + id);

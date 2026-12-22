@@ -1,7 +1,9 @@
 import "./oboe.css";
 // @ts-expect-error Shared post-solve autocorrelation in the Partita packer.
 import { frequency } from "../tools/oboe-pitch.mjs";
-import { createOboeStage } from "./oboeStage";
+import { createOboeStage, fingerPorts } from "./oboeStage";
+import { oralValve } from "./anatomy/valve";
+import { contactForce } from "./windAnatomy";
 import { createScore } from "./oboeScore";
 import { tipStudy } from "./oboeTip";
 import {
@@ -26,9 +28,12 @@ import {
 
 type Note = [number, number, number, number, number, boolean];
 type Take = {
+  contacts?: number;
+  breaths?: number[];
+  strokes?: [quarter: number, touch: number, peak: number, lift: number][];
   gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][];
   tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][];
-  cues?: { ventBefore?: number; sharpTouch?: number; windReturn?: number; trill?: number[] };
+  cues?: { ventBefore?: number; sharpTouch?: number; sharpMs?: number; windReturn?: number; trill?: number[] };
 };
 type Index = {
   rate: number;
@@ -41,6 +46,7 @@ type Index = {
   takes: Take[];
   studies: Take[];
   comparisons: string[];
+  movingWall?: boolean;
   alloy?: { radius: number; thickness: number; young: number; poisson: number; density: number };
 };
 const host = window.frameElement as HTMLIFrameElement | null;
@@ -85,9 +91,25 @@ const pressed = (button: HTMLElement, yes: boolean) => button.setAttribute("aria
 const names = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B"];
 const pitchName = (midi: number) => names[midi % 12] + String(Math.floor(midi / 12) - 1);
 const labels: Record<string, [string, string]> = {
+  hands: [
+    "Finger pressure",
+    "Follow a finger from tendon to key. The pad moves against its spring. The left thumb presses up to open the register vent.",
+  ],
+  lips: [
+    "Embouchure",
+    "The lips roll in over the teeth and seal the sides of the cane. Watch them yield as the jaw moves. Between phrases the player can draw air in at the corners.",
+  ],
+  mouth: [
+    "Tongue and lips",
+    "Watch the tongue leave the blades. The lips keep pressing as the reed starts to vibrate. Use Inspect to step through a stroke.",
+  ],
+  chest: [
+    "Breath",
+    "The two lungs empty at different rates. Watch the diaphragm return between phrases. Choose Rib cage to see the ribs lift as the player draws breath.",
+  ],
   player: [
     "Player inputs",
-    "Click to seek. White markers track the simulated response. Rose marks a partly covered key. Watch the pressure rise behind the tongue before the first note.",
+    "Click to seek. White markers track the simulated response. Rose marks a partly covered key. A dip below zero asks for a breath through the lip corners.",
   ],
   instrument: [
     "The instrument",
@@ -200,7 +222,7 @@ function barIndex(time: number) {
 }
 const score = createScore(el("score"), notes, (t) => void start(t, true), (i) => take().joined?.[i]);
 const bench = createBench(geometry.holes, geometry.bore.at(-1)![0]!, (k) => {
-  if (view === "player") choose(k === 23 ? "instrument" : "keys");
+  if (view === "player" || anatomy(view)) choose(k === 23 ? "instrument" : "keys");
   pin = pin === k ? -1 : k;
   if (k === 23 && view !== "field" && view !== "bore") stage?.reset();
   paint();
@@ -233,26 +255,42 @@ function loadProbes(hash: string) {
 }
 // Lossless inverse of build-oboe's byte planes. The clock uses fixed
 // offsets even on a seat change partway through the last, short page.
-async function fetchPage(hashes: string[], size: number, seat: number) {
+// The main take carries one anatomical observation per acoustic row.
+// Keep it with that verified page, independent of the current camera.
+const poses = new WeakMap<Float32Array, Float32Array>();
+const bodyWords = 61;
+async function fetchPage(hashes: string[], size: number, seat: number, contacts = 0) {
   const [fields, audio] = await Promise.all([loadProbes(hashes[0]!), unpack(hashes[seat + 1]!)]);
+  if (contacts !== 0 && contacts !== bodyWords && contacts !== bodyWords + 2)
+    throw Error("Unexpected contact layout");
   const values = new Float32Array(size * stride);
   const out = new Uint8Array(values.buffer);
-  function write(buffer: ArrayBuffer, start: number, width: number) {
+  function write(buffer: ArrayBuffer, start: number, width: number, extra = 0) {
     const bytes = new Uint8Array(buffer);
-    const n = size * width;
+    const n = size * (width + extra);
     if (bytes.length !== 4 * n) throw Error("Damaged performance data");
+    const body = extra ? new Float32Array(size * extra) : undefined;
+    const tail = body && new Uint8Array(body.buffer);
     let j = 0;
-    for (let s = 0; s < size; s++) {
-      const a = 4 * (s * stride + start);
-      for (let i = a; i < a + 4 * width; i += 4, j++) {
-        out[i] = bytes[j]!;
-        out[i+1] = bytes[n+j]!;
-        out[i+2] = bytes[2*n+j]!;
-        out[i+3] = bytes[3*n+j]!;
+    function copy(dest: Uint8Array, a: number, count: number) {
+      for (let i = a; i < a + 4 * count; i += 4, j++) {
+        dest[i] = bytes[j]!;
+        dest[i+1] = bytes[n+j]!;
+        dest[i+2] = bytes[2*n+j]!;
+        dest[i+3] = bytes[3*n+j]!;
       }
     }
+    for (let s = 0; s < size; s++) {
+      copy(out, 4 * (s * stride + start), width);
+      if (tail) copy(tail, 4 * s * extra, extra);
+    }
+    if (body) {
+      for (let i = 0; i < body.length; i++)
+        if (!Number.isFinite(body[i])) throw Error("Invalid contact reading");
+      poses.set(values, body);
+    }
   }
-  write(fields, 2 * rate, stride - 2 * rate);
+  write(fields, 2 * rate, stride - 2 * rate, contacts * 4 * 253);
   write(audio, 0, (seat === 4 ? 2 : 1) * rate);
   // Nearly a million floats per page. Keep the integrity check in the
   // typed loop instead of invoking a callback for every sample.
@@ -285,7 +323,7 @@ function load(page: number) {
   const hash = hashes[0]! + hashes[room + 1]!;
   if (!cache.has(hash)) {
     if (cache.size >= 6) cache.delete(cache.keys().next().value!);
-    const request = fetchPage(hashes, Math.min(step, seconds - page * step), room)
+    const request = fetchPage(hashes, Math.min(step, seconds - page * step), room, take().contacts)
       .catch((e) => {
         if (cache.get(hash) === request) cache.delete(hash);
         throw e;
@@ -514,10 +552,78 @@ function toggle() {
     paint();
   } else void start(position >= seconds ? 0 : position, true);
 }
+const grip = el<HTMLSelectElement>("grip"), section = el("bodySection");
+const strokeSteps = buttons("stroke-frame");
+const anatomy = (name: string) => name === "hands" || name === "mouth" || name === "lips" || name === "chest";
+const bodyRow = new Float32Array(119 + bodyWords + 2);
+function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
+  const source = poses.get(page);
+  if (!source) throw Error("Missing player observation");
+  const count = take().contacts!;
+  const row = source.subarray(field * count, (field + 1) * count);
+  // The shared player views read 119 acoustic fields, then the nine
+  // presses, tongue, jaw, lips, teeth and respiratory compartments.
+  bodyRow.set(probe.subarray(0, 119));
+  bodyRow.set(row, 119);
+  const quarter = onPage * step * 4 + Math.floor(field / 253);
+  const stroke = view === "mouth" && inspecting
+    ? take().strokes?.find(s => s[0] === quarter) : undefined;
+  el("tongueSteps").hidden = !stroke;
+  el("findStroke").textContent = stroke ? "Next stroke" : "Inspect stroke";
+  if (stroke) {
+    for (const button of strokeSteps) {
+      const sample = stroke[Number(button.dataset.strokeFrame)]!;
+      pressed(button, slowFrame === sample);
+      button.onclick = () => freeze(sample);
+    }
+    el("strokeTime").textContent = ((stroke[3] - stroke[1]) / 12).toFixed(2) + " ms in contact";
+  }
+  const digit = view === "hands" ? Number(grip.value) : -1;
+  const port = fingerPorts[digit] ?? -1;
+  const readout = el("bodyReading");
+  const mm = (i: number) => (1000 * row[i]!).toFixed(2) + " mm";
+  if ((view === "chest" || view === "lips") && row[61]! > 0) {
+    readout.textContent = "Inhale " + (row[61]! * 1000).toFixed(2) + " L/s"
+      + (view === "chest" ? "\nLungs " + Math.round(1e6 * (row[55]! + row[56]!)) + " mL"
+        : "\nLip corners " + mm(62));
+  } else if (view === "chest") {
+    readout.textContent = "Lungs " + Math.round(1e6 * (row[55]! + row[56]!)) + " mL · Limit "
+      + (row[59]! / 1000).toFixed(1) + " kPa\nDiaphragm travel " + mm(57);
+  } else if (view === "lips") {
+    readout.textContent = "Upper " + mm(51) + " · " + contactForce(row[49]!)
+      + "\nLower " + mm(52) + " · " + contactForce(row[50]!);
+  } else if (view === "mouth") {
+    readout.textContent = (row[45]! > 0 ? "Tongue load " + contactForce(row[45]!) : "Tongue clearance " + mm(46))
+      + "\nLips " + contactForce(row[49]!) + " / " + contactForce(row[50]!);
+  } else if (digit >= 0) {
+    const j = 5 * digit;
+    readout.textContent = "Hole " + (port + 1) + " · Stroke " + mm(j + 1)
+      + "\nContact " + contactForce(row[j + 2]!) + " · Flexor " + contactForce(row[j + 3]!);
+  } else {
+    let load = 0;
+    for (let i = 2; i < 45; i += 5) load += row[i]!;
+    readout.textContent = "Total key load " + contactForce(load);
+  }
+  stage?.draw(view, bodyRow.subarray(0, 119 + count), variant(), {
+    port, inside: section.getAttribute("aria-pressed") === "true",
+  });
+}
 function choose(name: string, port = view === name ? pin : -1) {
+  const body = anatomy(name);
+  if (body && !take().contacts) return;
   pin = port;
   view = name;
-  buttons("view").forEach((b) => pressed(b, b.dataset.view === name));
+  buttons("view").forEach((b) => pressed(b, b.dataset.view === (body ? "hands" : name)));
+  buttons("body").forEach((b) => pressed(b, b.dataset.body === name));
+  el("bodyTab").hidden = !take().contacts;
+  el("bodyInfo").hidden = !body;
+  el("keystrip").hidden = body || name === "reed" || name === "waves";
+  grip.hidden = view !== "hands";
+  el("findBreath").hidden = !(name === "lips" || name === "chest") || !take().breaths?.length;
+  el("findStroke").hidden = name !== "mouth" || !take().strokes?.length;
+  section.textContent = view === "mouth" ? "Inside" : view === "lips" ? "Seal"
+    : view === "chest" ? "Rib cage" : "Bones";
+  pressed(section, false);
   const [topic, caption] = labels[name]!;
   el("topic").textContent = topic;
   el("caption").textContent = caption;
@@ -527,7 +633,7 @@ function choose(name: string, port = view === name ? pin : -1) {
   el("tags").hidden = view !== "instrument";
   el("tip").hidden = view !== "reed";
   if (view !== "instrument") el("atReed").hidden = el("atBell").hidden = true;
-  el("overlay").hidden = view === "waves" || view === "player" || view === "instrument";
+  el("overlay").hidden = body || view === "waves" || view === "player" || view === "instrument";
   el("player").hidden = el("scale").hidden = view !== "player";
   if (view === "player") preparePlayer();
   el("slitView").hidden = view !== "reed";
@@ -700,7 +806,7 @@ let lastT = -1,
   lastSlow = -1;
 const showLabels = () => view === "instrument" && pin < 0 && el("tags").getAttribute("aria-pressed") === "true";
 function overlay() {
-  if (!stage || view === "field" || view === "waves" || view === "player") return;
+  if (!stage || view === "field" || view === "waves" || view === "player" || anatomy(view)) return;
   if (showLabels()) {
     endpoints(stage.axisPoint(0), stage.axisPoint(geometry.bore.at(-1)![0]!));
     return;
@@ -718,6 +824,7 @@ const specimens = buttons("cut");
 function comparisonAt(t: number, row: Float32Array) {
   if (!comparing || study) return;
   const page = onPage;
+  const record = recital.movingWall ? 311 : 247;
   if (requested !== page) {
     comparison = undefined;
     requested = page;
@@ -726,7 +833,7 @@ function comparisonAt(t: number, row: Float32Array) {
     void unpack(recital.comparisons[page]!).then((bytes) => {
       if (requested !== page) return;
       const values = new Float32Array(bytes);
-      if (values.length !== Math.min(step,recital.seconds-step*page)*4*3*247)
+      if (values.length !== Math.min(step,recital.seconds-step*page)*4*3*record)
         throw Error("Incomplete cut comparison");
       comparison = values;
       lastCut = "";
@@ -745,12 +852,15 @@ function comparisonAt(t: number, row: Float32Array) {
   }
   if (!comparison) return;
   const q = Math.floor(4 * t) - 4 * step * page;
-  const key = [q,room,gas,inspecting ? slowFrame : -1,innerWidth].join("/");
+  const station = view === "bore" || view === "waves" ? tap : 32;
+  const x = stage?.rings[station]?.x;
+  const elastic = recital.movingWall && x !== undefined && x >= 72 && station < 63;
+  const key = [q,room,gas,inspecting ? slowFrame : -1,innerWidth,station,elastic].join("/");
   if (lastCut !== key) {
     lastCut = key;
     const data = comparison;
     specimens.forEach((button,i) => {
-      const offset = 247 * (3*q + i);
+      const offset = record * (3*q + i);
       const {ctx:c,w,h} = drawing(button.querySelector("canvas")!);
       const y = (gap:number) => h * (.91 - gap * 1600);
       c.strokeStyle = "#f1d9ab55";
@@ -772,21 +882,29 @@ function comparisonAt(t: number, row: Float32Array) {
       flow.textContent=(Math.abs(mean)<.05 ? 0 : mean).toFixed(1)+" mL/s";
       sound.textContent=rms.toFixed(rms<10 ? 2 : 0)+" mPa";
       small.replaceChildren(flow,"  ",sound);
+      if (elastic) {
+        const motion = document.createElement("span");
+        motion.className = "movement";
+        const pm = data[offset+247+station]! * 1e12;
+        motion.textContent = (pm > 0 ? "+" : "") + pm.toFixed(1) + " pm";
+        small.append(motion);
+      }
     });
   }
   let wall = "";
   if ((gas === 2 || gas === 3) && recital.alloy && stage) {
     const {density, young, poisson} = recital.alloy;
-    const i = view === "bore" || view === "waves" ? tap : 32;
-    const ring = stage.rings[i];
+    const ring = stage.rings[station];
     wall = " · 14K body before drilling " + (stage.blankVolume * density).toFixed(2) + " kg";
     if (ring) {
       // Static open-ended Lamé ring under the pressure at this exact tap.
       const {x, inner: r, outer: R} = ring;
-      const u = row[51+i]! * r * ((R*R+r*r)/(R*R-r*r)+poisson) / young;
+      const u = row[51+station]! * r * ((R*R+r*r)/(R*R-r*r)+poisson) / young;
       wall += " · Static wall at " + Math.round(x) + " mm  " + (u*1e12).toFixed(1) + " pm";
     } else wall += " · Tap before the body";
   }
+  if (elastic) wall += " · Wall at " + Math.round(x) + " mm when the window opens (+ out)";
+  else if (recital.movingWall && x !== undefined) wall += " · Fixed " + (station === 63 ? "radiation plane" : "socket");
   el("cutFoot").textContent = "20 ms from "+(Math.floor(4*t)/4+.1).toFixed(3)+
     " s · centre gap, same scale · mean jet · "+(room===4 ? "left " : "")+"mic RMS"+wall;
 }
@@ -836,6 +954,7 @@ function paint() {
     }
   }
   if (view === "player") chart.render(commands.get(take().commands), p, cursorTime, t, seconds, span);
+  else if (anatomy(view)) showAnatomy(display, frame.fieldIndex, p);
   else if (view === "bore") {
     stage?.draw(view, p, variant(), { tap, window: inspecting && peaks ? frame.window : undefined });
     el("extremes").textContent = inspecting ? "20 ms peaks" : "Inspect peaks";
@@ -909,6 +1028,8 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
     bars = barSchedules[gas]!;
     score.follow(notes);
   }
+  el("bodyTab").hidden = !take().contacts;
+  if (anatomy(view) && !take().contacts) choose("instrument");
   seconds = study ? 4 : recital.seconds;
   el("total").textContent = study ? "4 s" : stamp(seconds);
   for (const k of ["dances", "score", "gas", "focus", "bars"]) el(k).hidden = study;
@@ -916,6 +1037,8 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   buttons("take").forEach((b, i) => pressed(b, i === trial));
   buttons("gas").forEach((b) => pressed(b, Number(b.dataset.gas) === gas));
   el("material").hidden = study || !recital.alloy;
+  el("wallLaw").hidden = !recital.movingWall;
+  el("rigidBore").hidden = !!recital.movingWall;
   pressed(el("material"), comparing);
   el("atelier").hidden = study || !comparing;
   specimens.forEach((b) => pressed(b, Number(b.dataset.cut)===gas));
@@ -1029,6 +1152,7 @@ function init() {
           }
           const sarabande = schedules[5]!.filter(n => n[4] === 3 && n[3] === 1);
           if (sharpTouch !== undefined) {
+            el("sharpMs").textContent = String(takes[5].cues?.sharpMs ?? 5);
             el("answerSharp").onclick = listen(sarabande[0]!);
             el("sharpTouch").onclick = freezePlayer(sharpTouch);
             el("sharpGuide").hidden = false;
@@ -1054,10 +1178,13 @@ function init() {
             // Read both instants on the oboe clock, even when the visitor
             // comes from a different player, a loop or the vent experiment.
             const corrente = schedules[5]!.filter(n => n[4] === 2);
+            // The player with loaded fingers changes the G♯ octave fingering.
+            const sharpVent = takes[5].contacts ? 1 : 2;
+            el("sharpVent").textContent = String(sharpVent + 1);
             const octaveCue = (note: Note, play: boolean) => () => {
               comparing = false;
               const frame = note[0] + (play ? 0 : Math.floor(note[1] / 2));
-              playPassage(frame / rate, "octave", "tone", 5, play);
+              playPassage(frame / rate, "octave", "tone", 5, play, sharpVent);
               stage?.reset();
             };
             el("octaves").onclick = octaveCue(corrente.find(n => n[3] === 14)!, true);
@@ -1075,8 +1202,11 @@ function init() {
               el("breathGap").textContent = Math.round((pickup[0] - start - length) * 1000 / rate) + " ms";
               el("fallRest").onclick = listen(corrente.find(n => n[3] === 34)!);
               el("fallLeap").onclick = listen(corrente.find(n => n[3] === 40)!);
-              // Fit the 125 ms tongue hold and its release in the 200 ms window.
+              // Fit the approach, tongue hold and release in the 200 ms window.
               el("windReturn").onclick = freezePlayer(windReturn);
+              // First field frame strictly after the tongue command ends.
+              const tick = rate / 60;
+              el("windRelease").onclick = freezePlayer((Math.floor(pickup[0] / tick) + 1) * tick);
               el("twoFalls").hidden = false;
             }
             el("bassLine").onclick = listen(line.find((n) => n[4] === 4 && n[3] === 48)!);
@@ -1459,6 +1589,30 @@ function init() {
     el("dances").append(b);
   });
   buttons("view").forEach((b) => (b.onclick = () => choose(b.dataset.view!)));
+  buttons("body").forEach((b) => (b.onclick = () => choose(b.dataset.body!)));
+  grip.onchange = () => paint();
+  el("findBreath").onclick = () => {
+    const breaths = take().breaths;
+    if (!breaths?.length) return;
+    const here = Math.round(now() * rate);
+    const frame = breaths.find(f => f > here) ?? breaths[0]!;
+    setRepeat(false);
+    void start(frame / rate, false);
+  };
+  el("findStroke").onclick = () => {
+    const strokes = take().strokes;
+    if (view !== "mouth" || !strokes?.length) return;
+    const here = Math.floor(now() * 4);
+    const [quarter, first] = strokes.find(s => s[0] > here) ?? strokes[0]!;
+    setRepeat(false);
+    pressed(section, true);
+    scope("force");
+    void start(quarter / 4 + 0.1, false, first);
+  };
+  section.onclick = () => {
+    pressed(section, section.getAttribute("aria-pressed") !== "true");
+    paint();
+  };
   buttons("mode").forEach((b) => (b.onclick = () => scope(b.dataset.mode!)));
   venue.selectedIndex = room;
   venue.onchange = () => {
@@ -1585,7 +1739,8 @@ void start(position, false);
 play.disabled = false;
 setInterval(() => void ahead(), 100);
 requestAnimationFrame(loop);
-createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore })
+createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore },
+  takes.some((t) => t.contacts) ? oralValve : undefined)
   .then((result) => {
     stage = result;
     paint();

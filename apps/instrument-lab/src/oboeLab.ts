@@ -21,6 +21,7 @@ export function capture(page: Float32Array, second: number, tick: number, slow: 
   return {
     page,
     second,
+    fieldIndex: (4 * second + t) * 253 + row,
     mic,
     p: page.subarray(base + row * width, base + (row + 1) * width),
     window: page.subarray(base + 6 * width, base + 246 * width),
@@ -357,7 +358,6 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       );
     if (view === "reed") slit(p);
     if (view === "waves") waves(frame, tap);
-    el("keystrip").hidden = view === "reed" || view === "waves";
     const { ctx: c, w, h } = drawing(el("plot"));
     if (!w || !h) return k;
     const third = h / 3;
@@ -918,8 +918,8 @@ function waveMap(holes: number[][], length: number) {
 // Reconstitute command start times from their integer frame counts.
 // Retain short tongue strokes and key changes between 60 Hz samples.
 export function gestures(source: ArrayBuffer, seconds: number) {
-  // Eight unsigned columns in four byte planes. Decode directly into
-  // chart order, preserving the solver's original decimal units.
+  // Eight columns in four byte planes. Only the respiratory command
+  // is signed. Negative pascals request air through the lip corners.
   if (!source.byteLength || source.byteLength % 32) throw Error("Damaged gesture table");
   const bytes = new Uint8Array(source);
   const rows = bytes.length / 32, plane = rows * 8;
@@ -932,7 +932,7 @@ export function gestures(source: ArrayBuffer, seconds: number) {
     const frames = read(i);
     if (!frames) throw Error("Invalid gesture clock");
     table[offset] = at / rate;
-    table[offset + 1] = read(2 * rows + i);
+    table[offset + 1] = read(2 * rows + i) | 0;
     table[offset + 2] = (read(3 * rows + i) / 1e9) * 1e6;
     table[offset + 3] = read(5 * rows + i) / 1e5;
     table[offset + 4] = read(4 * rows + i) / 1e5;
@@ -1001,19 +1001,20 @@ export function performanceChart() {
       const [label, max, scale, units, color, marker] = lanes[j]!;
       const top = first + j * dy,
         base = top + dy - 5;
-      const y = (v: number) => base - (v / max) * (dy - 29);
+      const min = j === 0 ? -1.5 : 0;
+      const y = (v: number) => base - ((v - min) / (max - min)) * (dy - 29);
       const value = table[now + j + 1]! / scale;
       const readout =
         j === 2 && value > 1
           ? "firm + " + (value - 1).toFixed(2) + " mm"
           : value.toFixed(j === 1 ? 0 : 2) + " " + units;
-      text(c, 14, top + 15, label, pale, w < 440 ? 15 : 18, "left", true);
+      text(c, 14, top + 15, j === 0 && value < 0 ? "Inhale" : label, pale, w < 440 ? 15 : 18, "left", true);
       text(c, w - 14, top + 15, readout, color, 12, "right");
       for (let k = 0; k <= 8; k++) {
         const a = x(left + (k * span) / 8);
         rule(c, a, top + 21, a, base, "#20353d");
       }
-      rule(c, 14, base, w - 14, base);
+      rule(c, 14, y(0), w - 14, y(0));
       c.beginPath();
       // The fermata can put dozens of commands in one physical pixel.
       // Keep the first, both extrema in time order and the final held
@@ -1039,8 +1040,8 @@ export function performanceChart() {
       c.strokeStyle = color;
       c.lineWidth = 1.5;
       c.stroke();
-      c.lineTo(w - 14, base);
-      c.lineTo(14, base);
+      c.lineTo(w - 14, y(0));
+      c.lineTo(14, y(0));
       c.closePath();
       c.fillStyle = color + "1e";
       c.fill();

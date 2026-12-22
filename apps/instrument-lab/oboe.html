@@ -91,6 +91,7 @@
         <div id="views" class="tabs" role="group" aria-label="View">
           <button data-view="instrument" aria-pressed="true">Oboe</button>
           <button data-view="player">Player</button>
+          <button data-view="hands" id="bodyTab" hidden title="Hands, tongue, lips and lungs">Body</button>
           <button data-view="reed">Reed</button>
           <button data-view="keys">Keys</button>
           <button data-view="octave">Octave</button>
@@ -125,6 +126,36 @@
           <div id="overlay"><span id="cue"></span><strong id="gauge"></strong></div>
           <div id="partials" hidden><select id="harmonic" aria-label="Harmonic"></select><button id="solo" aria-pressed="false">Isolate outlet</button><button id="amplitude" aria-pressed="false">Peak map</button></div>
           <div id="probe" hidden><span id="probeRange"></span><strong id="probePeak"></strong><span id="cancel"></span></div>
+        </div>
+        <div id="bodyInfo" hidden>
+          <div id="bodyViews" class="swap" role="group" aria-label="Player anatomy">
+            <button data-body="hands">Hands</button>
+            <button data-body="lips">Lips</button>
+            <button data-body="mouth">Mouth</button>
+            <button data-body="chest">Breath</button>
+          </div>
+          <div id="bodyTools">
+              <select id="grip" aria-label="Inspect a finger">
+                <option value="-1">Both hands</option>
+                <option value="0">Left index</option><option value="1">Left middle</option>
+                <option value="2">Left ring</option><option value="6">Left little</option>
+                <option value="8">Left thumb</option>
+                <option value="3">Right index</option><option value="4">Right middle</option>
+                <option value="5">Right ring</option><option value="7">Right little</option>
+              </select>
+              <button id="bodySection" aria-pressed="false">Inside</button>
+              <button id="findBreath" hidden>Next breath</button>
+              <button id="findStroke" hidden>Inspect stroke</button>
+          </div>
+          <span id="bodyReading"></span>
+          <div id="tongueSteps" hidden>
+            <div class="swap" role="group" aria-label="Tongue contact">
+              <button data-stroke-frame="1">Touch</button>
+              <button data-stroke-frame="2">Peak</button>
+              <button data-stroke-frame="3">Lift</button>
+            </div>
+            <output id="strokeTime"></output>
+          </div>
         </div>
         <div id="boreTools" hidden>
           <label for="station">Pressure tap</label>
@@ -248,7 +279,7 @@
         </div>
         <div id="sharpGuide" hidden>
           <h3>How short is a tongue stroke?</h3>
-          <p>Listen for the drop from E to G♯ in the Sarabande. Freeze while the score still shows E. The pink step is a 5 ms tongue command that falls between two frames of the simulated response. Press play to hear the G♯ swell into A.</p>
+          <p>Listen for the drop from E to G♯ in the Sarabande. Freeze while the score still shows E. The pink step lasts <span id="sharpMs"></span> ms. It shows when the player asks the tongue to move. A stroke this short can touch the blades between two frames. Press play to hear the G♯ swell into A.</p>
           <button id="answerSharp">▶ Hear the descent</button>
           <button id="sharpTouch">Freeze on the stroke</button>
         </div>
@@ -278,7 +309,7 @@
             <button id="turn">▶ Hear the trill</button>
             <div id="registers" hidden>
               <h3>Two G♯s, one vent</h3>
-              <p>In bar 15 of the Corrente, listen for the high G♯ after two Cs. A low G♯ answers just after the low D. Freeze each note and compare hole 3. The other 22 pads have the same positions. The player also changes wind and lip support. How far apart are the two pitches at the microphone?</p>
+              <p>In bar 15 of the Corrente, listen for the high G♯ after two Cs. A low G♯ answers just after the low D. Freeze each note and compare hole <span id="sharpVent"></span>. The other 22 pads have the same positions. The player also changes wind and lip support. How far apart are the two pitches at the microphone?</p>
               <button id="octaves">▶ Hear both G♯s</button>
               <button id="upperSharp">Freeze high G♯</button>
               <button id="lowerSharp">Freeze low G♯</button>
@@ -287,11 +318,12 @@
                 <p>Follow A–G–F down twice in the Corrente. The fingers change while the pink tongue trace stays flat. In bar 34 the player leaves <span id="breathGap"></span> between F and low E. The second descent crosses into bar 41 and leaps straight from F to high E.</p>
                 <button id="fallRest">▶ Bar 34 · F and a breath</button>
                 <button id="fallLeap">▶ Bar 40 · F into the leap</button>
-                <p>Why is it still quiet when the breath pressure rises? Freeze just before low E, then switch to Reed. The tongue presses the blades together at the centre while a little air still slips through one side.</p>
+                <p>Why is it still quiet when the breath pressure rises? Compare the centre gap and jet flow on either side of the tongue release. Switch to Reed to see where the blades touch.</p>
                 <button id="windReturn">Freeze before low E</button>
+                <button id="windRelease">Freeze as low E speaks</button>
               </div>
               <h3 id="bassGuide">Follow the bass</h3>
-              <p>Listen for low D in bar 48 of the Bourrée and its C answer two bars later. Freeze each note. Which way does the pitch move when hole 19 closes? Holes 21–23 stay open near the bell.</p>
+              <p>Listen for low D in bar 48 of the Bourrée and its C answer two bars later. Freeze each note and watch hole 19 close. Follow the keys down to the bell. Holes 21 and 23 stay open as 22 closes.</p>
               <button id="bassLine">▶ D and its low C answer</button>
               <button id="bassD">Freeze low D</button>
               <button id="bassC">Freeze low C</button>
@@ -319,7 +351,9 @@
       <p>Choose Tone and inspect the first E. Compare the same instant on cane, solid gold and foil. The top trace follows the player's breath. The middle shows how much power the reed passes into the air column. The bottom measures pressure at your seat. Notice how a breath can carry on even as the sound collapses. Each trace uses its own scale. Compare the numbers at the white line.</p>
       <p>The original cut in 14K gold barely speaks. Take a look at the slit. Air still flows, but the pressure cannot bend the curved blade very far. A steady jet makes a poor source of musical sound. Compare the three gap traces above the player at the first E. The air supply and fingers are identical in all three.</p>
       <p>Try the foil cut. We thin the gold until it weighs as much as the wet cane, then flatten its arch until the spring stiffness matches too. The material still loses less energy inside each bend and the jet crosses a shorter channel. Listen for changes on the leaps. Nothing adjusts the volume when you switch.</p>
-      <p>All solid parts are shown in 14K. How much would you have to hold? The mass below the traces is for the hollow body before drilling holes or adding keys. Choose Cutaway and move the pressure tap to see how far the gold wall would move under that pressure in a static ring calculation. Only the two blades flex in the sound calculation. Keys follow imposed motions, pad seals are ideal and the gas sees a rigid bore. The calculations use PX 0314 density and estimated elastic and loss properties. They cannot establish that the foil would survive playing.</p>
+      <p>All solid parts are shown in 14K. How much would you have to hold? The mass below the traces is for the hollow body before drilling holes or adding keys. The calculations use PX 0314 density and estimated elastic and loss properties. They cannot establish that the foil would survive playing.</p>
+      <p id="wallLaw" hidden>Choose Cutaway and move the pressure tap along the bore. Each card gives the inner wall’s displacement in picometres at the start of the 20 ms window. Positive means the bore expanded. Each ring pushes back on the air as it moves. The static gold reading below uses the current pressure and ignores inertia. In a separate opening trial, swapping just the barrel under the cane reed made little audible difference. The blade made the striking change. This model leaves out lengthwise bending, radiation from the outside of the wall, flexing keys and imperfect pad seals.</p>
+      <p id="rigidBore">Choose Cutaway and move the pressure tap to see how far the gold wall would move under that pressure in a static ring calculation. Only the two blades flex in this comparison. Keys follow imposed motions, pad seals are ideal and the gas sees a rigid bore.</p>
     </details>
     <details open><summary>What makes the reed sing?</summary>
       <p>Air accelerates through the slit between two pieces of cane. A greater pressure drop draws the blades together, pinching off the jet. The spring of the cane opens the slit again. Downstream, some of the pressure wave travels back up the cone. Its arrival changes the pressure drop driving the blades. That feedback can sustain a tone.</p>

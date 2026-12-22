@@ -61,6 +61,8 @@ h3{font-size:23px}
 .specimens button:hover,.specimens button[aria-pressed=true]{color:#ffe3a9;border-color:#e3ac5a;background:#47341e}
 .specimens canvas{display:block;width:100%;height:42px;margin:4px 0}
 .specimens small,#cutFoot{display:block;font:11px/1.4 var(--mono);white-space:normal;color:#e2d6bc}
+.specimens .movement{display:block;color:#f4cb87;font-variant-numeric:tabular-nums}
+.specimens [data-cut="0"] .movement{color:#78e8d2}
 #cutFoot{margin-top:6px}
 #atelier[aria-busy=true] :is(canvas,small){visibility:hidden}
 #console[data-loading] :is(.desk,.summary,#score,.timeline,#stamp,.specimens canvas,.specimens small,#cutFoot){visibility:hidden}
@@ -108,7 +110,8 @@ aside{border-left:1px solid var(--rule);background:#141c1e}
 #oboe,#field,#leaders{width:100%;height:100%;display:block;position:absolute;inset:0}
 #oboe{touch-action:none}
 #oboe[aria-busy=true]:not([hidden]),
-#oboe[aria-busy=true]:not([hidden]) ~ :is(#leaders,.callout,#slitView,#overlay){visibility:hidden}
+#oboe[aria-busy=true]:not([hidden]) ~ :is(#leaders,.callout,#slitView,#overlay),
+.window:has(#oboe[aria-busy=true]:not([hidden])) + #bodyInfo #bodyReading{visibility:hidden}
 #leaders{pointer-events:none}
 .callout{position:absolute;padding:8px 11px;text-align:left;background:#081725ee;border:1px solid #91adbb68;border-radius:10px;box-shadow:0 4px 18px #030b1b38}
 .callout span{display:block;color:var(--gold);font-size:12px}
@@ -141,6 +144,17 @@ aside .tabs button{padding-inline:4px;font-size:12px}
 }
 #overlay,#keystrip,#partials{padding:8px 11px;border-radius:10px;backdrop-filter:blur(5px)}
 #overlay{left:13px;bottom:14px;pointer-events:none}
+#bodyInfo{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:6px 10px;background:#121c20;border-top:1px solid var(--rule)}
+#bodyTools{display:flex;gap:5px}
+#tongueSteps{display:flex;align-items:center;gap:8px;flex-basis:100%;flex-wrap:wrap}
+#strokeTime{color:var(--sub);font:11px var(--mono)}
+#bodyInfo :is(button,select){padding:4px 7px;min-height:34px;font-size:12px}
+#bodyInfo button[aria-pressed=true]{background:#23605b}
+#bodyReading{white-space:pre-line;font:11px/1.5 var(--mono);color:var(--aqua);margin-left:auto}
+@media(max-width:600px){
+  #bodyInfo{justify-content:space-between;padding:6px;column-gap:4px}
+  #bodyReading{flex-basis:100%;min-height:3em}
+}
 #cue{display:block;font-size:11px;font-weight:600;color:var(--gold)}
 #gauge{font-size:15px}
 #partials{left:12px;top:12px;gap:7px;padding:4px}
@@ -336,6 +350,8 @@ summary{font-size:16px;cursor:pointer;font-weight:550}
 }
 @media(max-width:570px){
   #views{display:grid;grid-template-columns:repeat(5,1fr);gap:0}
+  #views:has(#bodyTab:not([hidden])){grid-template-columns:repeat(5,1fr) 30px}
+  #views:has(#bodyTab:not([hidden])) #expand{grid-column:6;grid-row:1/3}
   #views button{padding-inline:1px}
   /* Holes 1–12 on the upper joint, 13–23 and the bell below. */
   #ports{grid-template-columns:repeat(12,1fr);row-gap:3px}
