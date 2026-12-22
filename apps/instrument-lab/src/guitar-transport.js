@@ -171,8 +171,17 @@ export class Transport {
   current(){
     if(!this.playing)return this.t;
     if(this.slow){
-      const {from,start}=this.slow;
-      const tick=from+Math.floor((performance.now()-start)*this.rate*RATE/1000);
+      const {from,start,inspection}=this.slow;
+      const rate=inspection?.speed??this.rate;
+      const tick=from+Math.floor((performance.now()-start)*rate*RATE/1000);
+      // A silent, one-shot excursion has its own bounds. It can straddle
+      // a bar line without changing the listener's loop or playback rate.
+      if(inspection){
+        if(tick<inspection.end)return this.t=tick;
+        this.playing=false;
+        this.slow=null;
+        return this.t=inspection.peak;
+      }
       const [lo,hi]=this.loop??[0,this.limit];
       this.t=tick<hi?tick:this.loop?lo+(tick-hi)%(hi-lo):hi-1;
       if(!this.loop&&tick>=hi){
@@ -210,17 +219,19 @@ export class Transport {
     if(t%INTERVAL<4096)this.pages.request(index-1);
     if(t%INTERVAL>INTERVAL/4)this.pages.request(index+1);
   }
-  async move(t,play){
+  async move(t,play,inspection){
     this.stop();
     this.t=Math.max(0,Math.min(this.limit-1,Math.floor(t)));
     if(!play){await this.warm(this.t);this.redraw();return;}
     const token=this.revision;
     // At 1/400 speed advance the inspection cursor by 120 original
     // samples per second. There is no resampled audio at this speed.
-    if(this.rate===.0025){
+    if(inspection||this.rate===.0025){
       await this.warm(this.t);
+      if(inspection&&token===this.revision&&Math.floor((inspection.end-1)/INTERVAL)!==Math.floor(this.t/INTERVAL))
+        await this.warm(inspection.end-1);
       if(token!==this.revision)return;
-      this.slow={from:this.t,start:performance.now()};
+      this.slow={from:this.t,start:performance.now(),inspection};
       this.playing=true;
       this.redraw();
       return;
@@ -348,7 +359,7 @@ export class Transport {
     // and the next two: the music moves on meanwhile, and move() may need one more.
     const index=Math.floor(this.current()/INTERVAL);
     if(this.playing)await Promise.all([0,1,2].map(n=>this.pages.request(index+n)));
-    const replay=this.playing;
+    const replay=this.playing&&!this.slow?.inspection;
     this.stop();
     this.name=baseName(version);
     this.a=a;

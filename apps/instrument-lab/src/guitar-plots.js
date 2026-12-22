@@ -407,6 +407,29 @@ export function probes(d){
     label("Long flexors",total.toFixed(2)+" N","Tendons · N","Ligaments · mN·m");
     return;
   }
+  if(d.study&&d.touch){
+    const {curve,start,first,escape,load,digit,i}=d.touch;
+    const peak=Math.max(...curve);
+    const end=escape??(start+curve.length-1);
+    const lo=Math.max(start,first-48),hi=Math.min(end+48,start+curve.length-1);
+    const x=t=>5+(w-10)*(t-lo)/Math.max(1,hi-lo);
+    const y=f=>h-8-(h-28)*f/peak;
+    const mode=d.player.events[i][10];
+    const state=mode>0?"Hammer-on":mode<0?"Pull-off":d.t>=escape?"Released":
+      load>0?d.row[FINGERS+digit*TIP+7]>0?"Fingertip":"Nail":"Approach";
+    line(c,5,y(0),w-5,y(0),"#ffffff30");
+    path(c,hi-lo,j=>[x(lo+j),y(curve[lo+j-start])],teal);
+    if(escape)line(c,x(escape),18,x(escape),h-4,faint);
+    print(c,"Peak "+peak.toFixed(2)+" N",5,10,paper);
+    if(escape)print(c,"Escape",w-5,10,faint,"right");
+    if(d.t>=lo&&d.t<=hi){
+      line(c,x(d.t),18,x(d.t),h-4,amber);
+      c.fillStyle=amber;c.beginPath();c.arc(x(d.t),y(load),3.3,0,2*PI);c.fill();
+    }
+    const ms=(d.t-first)*1000/RATE;
+    label(state,load.toFixed(3)+" N",mode<0?"From pull":"From contact",(ms>0?"+":"")+ms.toFixed(2)+" ms");
+    return;
+  }
   if(d.view==="hands"&&d.decay){
     // A common linear scale in microjoules keeps the quiet tail quiet.
     const {peak,curves}=d.decay;

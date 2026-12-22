@@ -126,6 +126,8 @@ aside{display:flex;flex-direction:column;border-left:1px solid var(--border);bac
 #panelHead{position:relative;display:flex;align-items:center;margin:0 0 9px}
 #tag{color:var(--aqua)}
 #tabToggle{position:absolute;right:0;padding:3px 7px;min-height:25px;font-size:11px}
+#layers:has(#slowStroke:not([hidden])){flex-wrap:wrap}
+#slowStroke{color:var(--aqua);background:#8cd8c70c;border-color:#8cd8c755}
 #tablature{margin:10px 0 12px}
 #staff{display:block;width:100%;height:120px;cursor:pointer;touch-action:pan-y;outline-offset:1px}
 #tablature .meter{margin-top:4px;gap:6px;font-size:10px}

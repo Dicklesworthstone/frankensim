@@ -1583,11 +1583,16 @@ test("G3. Tablature finds the picking nail, hammer and departing finger in the o
       const touch=await peakTouch(bank,request,player,i);
       assert.equal(touch.digit,digit);
       assert.ok(touch.load>0&&touch.sample>=onset(e));
+      assert.equal(touch.first,touch.start+touch.curve.findIndex(v=>v>0));
+      assert.equal(touch.curve[touch.sample-touch.start],Math.fround(touch.load));
+      assert.equal(Math.max(...touch.curve),Math.fround(touch.load));
       if(e[10]<=0)assert.ok(touch.sample<e[0]);
       const row=moment(bank,page,touch.sample,false).row;
       assert.equal(row[e[10]?FINGERS+TIP*digit+7:24+10*e[1]],touch.load);
       if(!e[10]){
         assert.equal(row[31+10*e[1]],0);
+        assert.ok(touch.escape>touch.sample);
+        assert.equal(at(page,touch.escape,31+10*e[1]),1);
         assert.ok(touch.load>at(page,e[0],24+10*e[1]));
       }
     }

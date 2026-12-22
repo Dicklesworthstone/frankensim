@@ -55,6 +55,9 @@ function bearing({row,section,card},{s,joints,contour,nailEdge}){
     return [normal[1]*dy+normal[2]*dz,tangent[1]*dy+tangent[2]*dz];
   };
   const mid=sample(x),left=sample(x-half),right=sample(x+half);
+  // The finger endpoint travels past the wire as the nail rolls.
+  // Retain the actual centre of the vibrating wire at this station.
+  nailEdge.wire=[x,y+normal[1]*mid[0]+tangent[1]*mid[1],z+normal[2]*mid[0]+tangent[2]*mid[1]];
   return (dx,t)=>{
     const w=Math.min(1,Math.abs(dx)/half),p=dx<0?left:right;
     const n=mid[0]+w*(p[0]-mid[0]),dt=t-mid[1]-w*(p[1]-mid[1]);

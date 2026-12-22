@@ -61,8 +61,18 @@ export async function peakTouch(bank,request,player,i){
   const stop=slur<0?player.events.findLast(q=>q[1]===s&&q[0]<t):e;
   const digit=slur?player.seats[stop[9]][4]:5+e[6];
   const channel=slur?FINGERS+TIP*digit+7:24+s*10;
-  const touch={sample:t,digit,load:0};
+  const touch={sample:t,digit,load:0,first:Infinity};
   const end=Math.min(player.samples,slur<0?t:t+480);
+  // Keep the same per-sample loads for inspection. A pull-off may
+  // finish between any two of the coarser display checkpoints.
+  const start=onset(e);
+  touch.start=start;
+  touch.curve=new Float32Array(end-start);
+  function record(j,load){
+    if(load>0&&touch.first===Infinity)touch.first=j;
+    touch.curve[j-start]=load;
+    if(load>touch.load){touch.load=load;touch.sample=j;}
+  }
   for(let from=onset(e);from<end;){
     const index=Math.floor(from/INTERVAL);
     const page=await request(index);
@@ -71,9 +81,8 @@ export async function peakTouch(bank,request,player,i){
     if(!slur){
       // Wire reaction includes both pulp and nail. Ignore a later plant.
       for(let j=from;j<until;j++){
-        if(at(page,j,31+s*10)===1)return touch;
-        const load=at(page,j,channel);
-        if(load>touch.load){touch.load=load;touch.sample=j;}
+        if(at(page,j,31+s*10)===1)return {...touch,escape:j};
+        record(j,at(page,j,channel));
       }
     }else{
       // The full-rate per-finger loads live in the physical replay.
@@ -81,8 +90,7 @@ export async function peakTouch(bank,request,player,i){
       bank.seek(index*INTERVAL+k*SHORT,page.checkpoints.subarray(k*n,k*n+n));
       bank.solve(until-bank.sample,(start,row,count)=>{
         for(let j=Math.max(0,from-start);j<count;j++){
-          const load=row[j*STRIDE+channel];
-          if(load>touch.load){touch.load=load;touch.sample=start+j;}
+          record(start+j,row[j*STRIDE+channel]);
         }
       });
     }

@@ -127,7 +127,7 @@ export async function makeStage(canvas,a,report) {
   // Keep the same orbit and centre when stepping through the release.
   function inspection(grip,touch){
     if(bearing?.touch===touch)return bearing;
-    const finger=grip.poses[touch.digit],tip=v(...finger.joints[3]);
+    const finger=grip.poses[touch.digit],tip=v(...(finger.nailEdge?.wire??finger.joints[3]));
     const samples=[];
     for(const other of grip.poses){
       if(other.left!==finger.left||other.id===0)continue;
@@ -202,7 +202,7 @@ export async function makeStage(canvas,a,report) {
       aim.copy(tip).multiplyScalar(.001);
       aim.x+=a.saddle;
       aim.applyQuaternion(stand.quaternion);
-      size=max(.045,.078/aspect);
+      size=max(.034,.060/aspect);
     }else if(kind!=="wrist"){
       // Reserve room for the nails and the caption. Keep a steady
       // window through small strokes, but allow an extended thumb
@@ -397,7 +397,8 @@ export async function makeStage(canvas,a,report) {
     const pose=grip.poses[stroke?.digit??d.digit];
     const panel=stroke?(stroke.digit<5?1:3):0;
     const inset=panel&&closeUps[panel-1]!==d.enlarged;
-    pad.fromArray(pose.joints[3]).multiplyScalar(.001);
+    const wire=pose.nailEdge?.wire;
+    pad.fromArray(stroke?.load&&wire?wire:pose.joints[3]).multiplyScalar(.001);
     pad.x+=a.saddle;
     pad.applyQuaternion(stand.quaternion).project(inset?views.cameras[panel]:camera);
     if(Math.max(Math.abs(pad.x),Math.abs(pad.y),Math.abs(pad.z))>1){

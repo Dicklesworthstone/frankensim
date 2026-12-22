@@ -46,7 +46,10 @@ const studies=[...document.querySelectorAll("[data-camera]")];
 let instrumentFrame="anatomy",detailPlayer=false,enlarged="",palmar=true;
 let tabEnabled=true,tabHits=[],longest=0,chosen;
 function tabIndex(t){
-  return chosen?.revision===transport.revision&&t===chosen.sample?chosen.i:locate(player.events,t);
+  return inspecting(t)?chosen.i:locate(player.events,t);
+}
+function inspecting(t){
+  return chosen?.revision===transport.revision&&(t===chosen.sample||transport.slow?.inspection);
 }
 const showingPlayer=()=>$("detail").value?detailPlayer:playerOn;
 const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
@@ -207,7 +210,9 @@ function render(){
     title("play",tr.playing?"Pause":t>=tr.limit-1?"Replay":"Play");
   }
   const gold=tr.name==="gold";
-  const touch=!manual&&chosen?.revision===tr.revision&&chosen.sample===t&&chosen.digit?chosen:null;
+  const touch=!manual&&inspecting(t)&&chosen.digit?chosen:null;
+  const replay=tr.slow?.inspection;
+  title("slowStroke",replay?"Hold stroke":"▷ Slow stroke");
   if(touch)touch.load=row[touch.digit<5?FINGERS+TIP*touch.digit+7:24+10*player.events[touch.i][1]];
   if(!$("tablature").hidden){
     const open=player.tuning.map(n=>pitch(n-(gold?12:0)));
@@ -288,6 +293,7 @@ function render(){
       const [,s]=player.events[touch.i];
       captions.whole=(touch.digit<5?"Left":"Right")+" · "+fingers[touch.digit]+" · String "+stringName(s)+" · "+touch.load.toFixed(2)+" N";
     }
+    if(replay)captions.whole+=" · 1/400× silent";
   }
   title("caption",captions[view]);
   if(!$("liveLine").hidden){
@@ -331,6 +337,7 @@ function render(){
 function showTab(){
   const available=view==="whole"&&["anatomy","recital"].includes(instrumentFrame)&&!transport.manual;
   $("tabToggle").hidden=!available;
+  $("slowStroke").hidden=!(available&&instrumentFrame==="anatomy");
   press("tabToggle",tabEnabled);
   $("lead").hidden=available&&tabEnabled;
   $("tablature").hidden=!$("lead").hidden;
@@ -430,6 +437,7 @@ function cameraView(){
   return view==="whole"?instrumentFrame:view==="hands"?gripView():view;
 }
 function lock(disabled){
+  $("slowStroke").disabled=disabled;
   for(const b of demonstrations)b.disabled=disabled;
   for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","hammer","pull","plant","gesture","manual","build","courses"])
     $(id).disabled=disabled;
@@ -749,7 +757,7 @@ function setup(){
   const tr=transport;
   $("tabToggle").onclick=()=>{tabEnabled=!tabEnabled;showTab();redraw();};
   const staff=$("staff");
-  async function pauseAt(i){
+  async function pauseAt(i,slow=false){
     if(opening||loading||tr.manual||!player.events[i])return;
     tr.stop();
     const token=tr.revision;
@@ -758,9 +766,30 @@ function setup(){
     if(!touch||tr.revision!==token||opening||loading||tr.manual)return;
     select(player.events[i][1],false);
     stepSize(1);
+    if(slow&&touch.load&&view==="whole"&&instrumentFrame==="anatomy"){
+      const [time]=player.events[i];
+      const peak=touch.sample;
+      // Include the run-up, the pressure maximum and the actual escape.
+      // For a hammer the force remains on the fret after the impact.
+      const start=Math.max(0,Math.min(peak-120,touch.first-48));
+      const end=Math.min(tr.limit,Math.max(peak+144,(touch.escape??time)+96));
+      if(enlarged!=="wrist")enlarge(touch.digit<5?"pads":"nails");
+      stage?.frame("anatomy");
+      const moving=tr.move(start,true,{peak,end,speed:1/400});
+      chosen={i,...touch,revision:tr.revision};
+      await moving;
+      return;
+    }
     go(touch.sample,false);
     chosen=touch.load?{i,...touch,revision:tr.revision}:null;
   }
+  $("slowStroke").onclick=()=>{
+    if(tr.slow?.inspection)step(0);
+    else{
+      $("window").scrollIntoView({block:"nearest"});
+      pauseAt(Math.max(0,tabIndex(tr.current())),true).catch(fail);
+    }
+  };
   staff.onclick=e=>{
     const {left,top}=staff.getBoundingClientRect();
     let best,dist=19;
@@ -812,7 +841,10 @@ function setup(){
   $("seek").onchange=()=>{go(Number($("seek").value),seeking);seeking=undefined;};
   $("prev").onclick=()=>toBar(barAt(tr.current())-1);$("next").onclick=()=>toBar(barAt(tr.current())+1);
   $("bars").onchange=()=>toBar(Number($("bars").value));
-  $("play").onclick=()=>go(tr.current()>=tr.limit-1?0:tr.t,!tr.playing);
+  $("play").onclick=()=>{
+    if(tr.slow?.inspection)step(0);
+    else go(tr.current()>=tr.limit-1?0:tr.t,!tr.playing);
+  };
   $("loop").onclick=()=>{
     tr.loop=tr.loop?null:loopAt(barAt(tr.current()));
     press("loop",!!tr.loop);
