@@ -28,6 +28,14 @@ def bridge_depth(source, y, area, nominal):
     return t*(nominal*area.sum()/(area @ t))
 
 
+def bridge_sections(source, nodes, tri, nominal):
+    """Use the seated feet for both the shell area and the drawing."""
+    points = nodes[tri, :2]
+    edges = points[:, 1:]-points[:, :1]
+    area = abs(np.linalg.det(edges))/2
+    return edges, area, bridge_depth(source, points[:, :, 1].mean(axis=1), area, nominal)
+
+
 class Fittings:
     def __init__(self, source, *, rim=True, held=True, metal=None, recoil=False, densities=None):
         self.source = source
@@ -64,10 +72,7 @@ class Fittings:
             raise ValueError("Missing bridge")
         nominal = next(float(s.split()[3]) for s in source.decode().splitlines()
                        if s.startswith("component\tbridge\t"))
-        points = nodes[tri, :2]
-        edges = points[:, 1:]-points[:, :1]
-        area = abs(np.linalg.det(edges))/2
-        depth = bridge_depth(self.source, points[:, :, 1].mean(axis=1), area, nominal)
+        edges, area, depth = bridge_sections(self.source, nodes, tri, nominal)
         dv = area*(depth-nominal)
         # The signed volume change redistributes the maple of the
         # original shell basis. The neck has a separate material card.

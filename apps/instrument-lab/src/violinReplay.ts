@@ -3,6 +3,7 @@ import {readPlayer,type Gesture} from "./celloPlayer.ts";
 // length: bytes after decompression. size: bytes of an uncompressed part.
 type Asset={url:string;sha:string;length?:number;size?:number};
 type Source={field:Asset;detail:Asset[];blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[];
+  cavityHz?:number;plates?:"Betts"|"Guarneri";
   hands?:{hash:string;ms:number;parts:(Asset & {player:string})[]};
   seek:{skip:number;header:Asset}[];lowest:number;joules:number;peaks:number[];energy:number[]};
 declare const __VIOLIN__:Source[];
@@ -27,7 +28,7 @@ export type Meta={material?:"gold-14k-px0314";tuning?:number[];density?:number;p
   gallery:string;box:string;cycles:[number,number][];notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
   directions:number[][];hull:number[][];watts:number[];frequencies:number[];radiated:number;work:number;
   source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean;player?:string;
-  graduation?:{scan:string;nodes:Record<string,number[]>};
+  graduation?:{scan:string;nodes:Record<string,number[]>;bridgeDepth?:number[]};
   sleeve?:{string:number;distance:number;mass:number};
   front?:"ortf";capsules?:{point:number[];axis:number[]}[]};
 type Detail={first:number;frames:Float32Array;slip:Int8Array;q:Int8Array;levels:Uint8Array};

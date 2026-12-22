@@ -16,7 +16,7 @@
     "sweep_speed_mps": 2.25, "wrist_extension_m": 0.04,
     "sites_m": [0.055,0.026,0.004,-0.023],
     "contact": "Fingers 1 to 3 curl over the cane. The little fingertip balances the handle on top of the stick. See Simon Fischer on the first finger (https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/145bow_hold.pdf) and the little finger (https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/musicians_hand_chapter-2.pdf#page=11). Span, height, lever arms, angles and preloads are playing choices.",
-    "base_degrees": [0,-2,-2], "bearing_degrees": [24,31,33,0],
+    "base_degrees": [-4,-6,-5], "bearing_degrees": [33,41,44,0],
     "little_span_drop_m": [0.051,0.020],
     "cane_height_m": [0.0195,0.0212,0.0223,0.0233],
     "cane_radius_m": [0.0049,0.0052,0.0052,0.0042],

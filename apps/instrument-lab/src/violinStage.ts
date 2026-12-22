@@ -50,14 +50,17 @@ function rod(parent:T.Object3D,a:T.Vector3,b:T.Vector3,r:number,m:T.Material,r2=
   piece.quaternion.setFromUnitVectors(new V(0,1,0),b.clone().sub(a).normalize());
   return piece;
 }
-function solid(p:Part){
+function solid(p:Part,depth?:number[]){
   const v=p.vertices.map(a=>a.clone()), ix=p.faces.slice();
   if(p.name==="bridge" || p.name==="bass-bar"){
     const n=v.length, borders=new Map<string,[number,number]>();
+    if(depth&&(depth.length!==n||!depth.every(t=>t>0&&Number.isFinite(t))))
+      throw Error("Invalid section depths for "+p.name);
     p.vertices.forEach((point,i)=>{
       const normal=p.name==="bridge"?new V(0,1,0):p.normals[i]!;
-      v[i]!.addScaledVector(normal,p.thickness/2);
-      v.push(point.clone().addScaledVector(normal,-p.thickness/2));
+      const half=(depth?.[i]??p.thickness)/2;
+      v[i]!.addScaledVector(normal,half);
+      v.push(point.clone().addScaledVector(normal,-half));
     });
     for(let j=0;j<p.faces.length;j+=3){
       const tri=p.faces.slice(j,j+3);
@@ -418,7 +421,7 @@ function violin(m:Meta|Setup){
           if(xyz?.length!==3*vertices.length||!xyz.every(Number.isFinite))
             throw Error("Incomplete seating of "+name);
           vertices.forEach((v,i)=>v.set(xyz[3*i]!,xyz[3*i+2]!,-xyz[3*i+1]!));
-          s.mesh.geometry=s.light??=solid(s.piece);
+          s.mesh.geometry=s.light??=solid(s.piece,name==="bridge"?meta.graduation.bridgeDepth:undefined);
         }else vertices.forEach((v,i)=>v.copy(s.rest[i]!));
       }
     }
@@ -879,7 +882,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       group.rotation.z=view===8?3.24:-1.14;
       controls.target.copy(hand).applyEuler(group.rotation);
       size=Math.max(view===8?.184:.157,.197/camera.aspect);
-      direction=view===8?new V(.33,-.5,.85):new V(-.36,.62,1.12);
+      // Look along the cane far enough to see the curl around the stick.
+      direction=view===8?new V(.77,-.45,.45):new V(-.36,.62,1.12);
     }
     if(focus){
       const scroll=focus==="scroll",side=focus==="side";

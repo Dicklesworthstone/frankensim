@@ -113,11 +113,27 @@ def table(source):
 
 def seating(plates):
     """Retain attachment coordinates in SI for the viewer and strain probe."""
-    from violin import MESH, digest
-    nodes = {name: xyz[:, :3].ravel().tolist()
-             for name, _, _, xyz, _, _ in components(plates.read_bytes())
-             if name in ("rib", "soundpost", "bridge", "bass-bar")}
-    return dict(scan=digest(MESH.table), nodes=nodes)
+    from violin import G, MESH, digest
+    from violin_frame import bridge_sections
+    nodes = {}
+    taper = None
+    for name, _, gauge, xyz, tri, _ in components(plates.read_bytes()):
+        if name in ("rib", "soundpost", "bridge", "bass-bar"):
+            nodes[name] = xyz[:, :3].ravel().tolist()
+        if name == "bridge":
+            _, area, depth = bridge_sections(G, xyz, tri, gauge)
+            # Average over incident faces. Each linear vertex contributes
+            # one third of a triangle's area, so this keeps the volume.
+            def incident(values):
+                return np.bincount(tri.ravel(), np.repeat(values, 3), minlength=len(xyz))
+
+            support = incident(area)
+            if not np.all(support > 0.):
+                raise ValueError("Detached bridge vertex")
+            taper = incident(area*depth)/support
+    if taper is None:
+        raise ValueError("Missing bridge in graduated assembly")
+    return dict(scan=digest(MESH.table), nodes=nodes, bridgeDepth=taper.tolist())
 
 
 def prepare(directory):
