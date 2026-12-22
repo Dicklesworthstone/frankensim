@@ -203,6 +203,30 @@ function stream(raw, seconds, start, size, level = 2, row = stride) {
   assert.equal(j, count);
   return save(gzipSync(planes, { level }));
 }
+// A longer tongue contact can straddle either edge of the 20 ms
+// microscope. Keep the observed part of that stroke. A null endpoint
+// means the corresponding transition was outside this window.
+function contactWindows(raw, seconds, start, row, words, strokes) {
+  for (let q = 0; q < 4 * seconds; q++) {
+    const pose = Math.floor(q / 4) * row + stride + 4 * ((253 * (q % 4) + 6) * words + 45);
+    const load = i => raw.readFloatLE(pose + 4 * i * words);
+    const quarter = start * 4 + q;
+    if (strokes.has(quarter)) continue;
+    let touch = null, peak = -1;
+    for (let i = 0; i < 240; i++) {
+      const force = load(i);
+      if (force > 0) {
+        if (peak < 0 && i > 0) touch = i;
+        if (peak < 0 || force > load(peak)) peak = i;
+      } else if (peak >= 0) {
+        strokes.set(quarter, [quarter, touch, peak, i]);
+        break;
+      }
+    }
+    if (touch !== null && !strokes.has(quarter))
+      strokes.set(quarter, [quarter, touch, peak, null]);
+  }
+}
 // Two performances can share a score and still use different venting
 // and articulation. Only teach gestures present in this command archive.
 function lessonCues(notes, take) {
@@ -297,10 +321,11 @@ for (const take of [...data.takes, ...data.studies]) {
   const dir = sources.get(take) ?? pages;
   const duration = data.studies.includes(take) ? 4 : data.seconds;
   if (take.contacts !== undefined) {
-    assert.equal(take.contacts, take.breaths ? 63 : 61);
+    assert(take.contacts === 67 || take.contacts === (take.breaths ? 63 : 61));
     assert.equal(take.player, "phrased");
   }
   const row = stride + (take.contacts ?? 0) * 4 * 253 * 4;
+  const strokes = new Map(take.strokes?.map(s => [s[0], s]));
   assert.equal(take.pages.length, Math.ceil(duration / data.step));
   take.commands = player(dir, take, duration);
   let motion;
@@ -318,11 +343,13 @@ for (const take of [...data.takes, ...data.studies]) {
     const raw = gunzipSync(bytes);
     const seconds = Math.min(data.step, duration - index * data.step);
     assert.equal(raw.length, seconds * row);
+    if (take.contacts) contactWindows(raw, seconds, index * data.step, row, take.contacts, strokes);
     if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.gas, raw);
     if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take), motion);
     return [stream(raw, seconds, mic * 6, row - mic * 6, 2, row),
       ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic, 2, row))];
   });
+  if (strokes.size) take.strokes = Array.from(strokes.values()).sort((a, b) => a[0] - b[0]);
 }
 data.format = 4;
 data.comparisons = comparisons.map((v) => save(gzipSync(Buffer.from(v.buffer))));

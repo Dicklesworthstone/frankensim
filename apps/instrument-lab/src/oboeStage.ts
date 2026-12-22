@@ -1583,7 +1583,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       if(name==="hands" || pinch || name==="chest") {
         const hand=name==="hands";
         const grip=hand ? probe.subarray(119,164) : probe.subarray(164);
-        if((hand ? grip.length!==45 : grip.length!==16 && grip.length!==18) || !grip.every(Number.isFinite))
+        if((hand ? grip.length!==45 : grip.length!==16 && grip.length!==18 && grip.length!==22) || !grip.every(Number.isFinite))
           throw new Error("Missing contact readings");
         if(inside!==anatomy || !contacts || contacts.length!==grip.length || grip.some((x,i)=>x!==contacts![i])) {
           contacts=grip.slice();

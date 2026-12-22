@@ -110,10 +110,11 @@ async function pack(gas, commands, seconds, study = false) {
   const body = existsSync(file + ".body") ? openSync(file + ".body", "r") : undefined;
   assert(channels === 24 || (channels === 25 && body !== undefined), "Unexpected volume sources");
   const intake = channels === 25;
-  const bodyWords = 9 * 5 + 16 + (intake ? 2 : 0);
-  if (body !== undefined) {
-    assert.equal(statSync(file + ".body").size, seconds * times.length * bodyWords * 4);
-  }
+  // Preserve the contact-only and corner-intake takes. A player with
+  // a poised tongue writes the corners and four respiratory readings.
+  const bodyWords = body === undefined ? 0 : statSync(file + ".body").size / (seconds * times.length * 4);
+  if (body !== undefined)
+    assert(bodyWords === (intake ? 63 : 61) || bodyWords === 67, "Unexpected player layout");
   const raw = openSync(file, "r"),
     sources = openSync(flux, "r");
   const header = read(raw, headerBytes);
@@ -210,6 +211,10 @@ async function pack(gas, commands, seconds, study = false) {
         if (pose) {
           const sensor = (k) => pose.readFloatLE(4 * (j * bodyWords + k));
           assert(sensor(45) === -field(124) && sensor(60) === field(128), "Mismatched mouth at " + frame);
+          if (bodyWords === 67) {
+            for (let k = 61; k < 67; k++)
+              assert(Number.isFinite(sensor(k)), "Invalid respiratory reading at " + frame);
+          }
           if (intake) {
             // Stop at an actual incoming flow on the ordinary 60 Hz
             // animation clock. A rest alone need not refill the lungs.

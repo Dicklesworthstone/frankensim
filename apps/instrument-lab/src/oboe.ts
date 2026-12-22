@@ -31,7 +31,7 @@ type Note = [number, number, number, number, number, boolean];
 type Take = {
   contacts?: number;
   breaths?: number[];
-  strokes?: [quarter: number, touch: number, peak: number, lift: number][];
+  strokes?: [quarter: number, touch: number | null, peak: number, lift: number | null][];
   gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][];
   tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][];
   cues?: { ventBefore?: number; sharpTouch?: number; sharpMs?: number; windReturn?: number; trill?: number[] };
@@ -262,7 +262,7 @@ const poses = new WeakMap<Float32Array, Float32Array>();
 const bodyWords = 61;
 async function fetchPage(hashes: string[], size: number, seat: number, contacts = 0) {
   const [fields, audio] = await Promise.all([loadProbes(hashes[0]!), unpack(hashes[seat + 1]!)]);
-  if (contacts !== 0 && contacts !== bodyWords && contacts !== bodyWords + 2)
+  if (![0, bodyWords, bodyWords + 2, bodyWords + 6].includes(contacts))
     throw Error("Unexpected contact layout");
   const values = new Float32Array(size * stride);
   const out = new Uint8Array(values.buffer);
@@ -556,7 +556,7 @@ function toggle() {
 const grip = el<HTMLSelectElement>("grip"), section = el("bodySection");
 const strokeSteps = buttons("stroke-frame");
 const anatomy = (name: string) => name === "hands" || name === "mouth" || name === "lips" || name === "chest";
-const bodyRow = new Float32Array(119 + bodyWords + 2);
+const bodyRow = new Float32Array(119 + bodyWords + 6);
 function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
   const source = poses.get(page);
   if (!source) throw Error("Missing player observation");
@@ -573,11 +573,16 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
   el("findStroke").textContent = stroke ? "Next stroke" : "Inspect stroke";
   if (stroke) {
     for (const button of strokeSteps) {
-      const sample = stroke[Number(button.dataset.strokeFrame)]!;
+      const sample = stroke[Number(button.dataset.strokeFrame)];
+      if (button.dataset.strokeFrame === "2")
+        button.textContent = stroke.includes(null) ? "Window peak" : "Peak";
+      button.disabled = sample == null;
       pressed(button, slowFrame === sample);
-      button.onclick = () => freeze(sample);
+      button.onclick = sample == null ? null : () => freeze(sample);
     }
-    el("strokeTime").textContent = ((stroke[3] - stroke[1]) / 12).toFixed(2) + " ms in contact";
+    el("strokeTime").textContent = stroke[1] === null ? "Already touching at the start"
+      : stroke[3] === null ? "Still touching at the end"
+      : ((stroke[3] - stroke[1]) / 12).toFixed(2) + " ms in contact";
   }
   const digit = view === "hands" ? Number(grip.value) : -1;
   const port = fingerPorts[digit] ?? -1;
@@ -587,12 +592,16 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
     readout.textContent = "Inhale " + (row[61]! * 1000).toFixed(2) + " L/s"
       + (view === "chest" ? "\nLungs " + Math.round(1e6 * (row[55]! + row[56]!)) + " mL"
         : "\nLip corners " + mm(62));
+  } else if (view === "chest" && count === 67 && section.getAttribute("aria-pressed") === "true") {
+    readout.textContent = "Muscles " + (row[58]! / 1000).toFixed(2) + " · Recoil " + (row[65]! / 1000).toFixed(2)
+      + " kPa\nFlow " + Math.round(row[64]! * 1e6) + " mL/s · Δp " + Math.round(row[66]!) + " Pa";
   } else if (view === "chest") {
     readout.textContent = "Lungs " + Math.round(1e6 * (row[55]! + row[56]!)) + " mL · Limit "
       + (row[59]! / 1000).toFixed(1) + " kPa\nDiaphragm travel " + mm(57);
   } else if (view === "lips") {
     readout.textContent = "Upper " + mm(51) + " · " + contactForce(row[49]!)
-      + "\nLower " + mm(52) + " · " + contactForce(row[50]!);
+      + "\nLower " + mm(52) + " · " + contactForce(row[50]!)
+      + (count === 67 ? " · Cheek " + mm(63) : "");
   } else if (view === "mouth") {
     readout.textContent = (row[45]! > 0 ? "Tongue load " + contactForce(row[45]!) : "Tongue clearance " + mm(46))
       + "\nLips " + contactForce(row[49]!) + " / " + contactForce(row[50]!);
@@ -1608,11 +1617,11 @@ function init() {
     const strokes = take().strokes;
     if (view !== "mouth" || !strokes?.length) return;
     const here = Math.floor(now() * 4);
-    const [quarter, first] = strokes.find(s => s[0] > here) ?? strokes[0]!;
+    const [quarter, first, peak] = strokes.find(s => s[0] > here) ?? strokes[0]!;
     setRepeat(false);
     pressed(section, true);
     scope("force");
-    void start(quarter / 4 + 0.1, false, first);
+    void start(quarter / 4 + 0.1, false, first ?? peak);
   };
   section.onclick = () => {
     pressed(section, section.getAttribute("aria-pressed") !== "true");

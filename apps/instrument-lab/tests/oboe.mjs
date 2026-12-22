@@ -1,6 +1,7 @@
 // Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR [CANTABILE_DIR [SOAKED_DIR]]]
 // Set PLAYWRIGHT_MODULE to the installed Playwright entry point if needed.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { silenceSpeakers } from "./silent-speakers.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -74,6 +75,9 @@ try {
       const ctx = this.context;
       window.buffers.push({
         args,
+        hz: this.buffer.sampleRate,
+        speed: this.playbackRate.value,
+        cents: this.detune.value,
         samples: this.buffer.getChannelData(0).slice(),
         right: this.buffer.numberOfChannels === 2 ? this.buffer.getChannelData(1).slice() : null,
       });
@@ -145,6 +149,27 @@ try {
   const opening = trial
     ? gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].pages[0] + ".bin")))
     : secondReading || raw;
+  if (trial) {
+    // Both pages of the opening must reach the default player in order,
+    // at concert speed, including the four-second change of buffer.
+    const scheduled = await page.evaluate(async () => {
+      const pair = buffers.slice(0, 2);
+      const pcm = new Float32Array(8 * 48000);
+      for (const [i, part] of pair.entries()) pcm.set(part.samples, i * 4 * 48000);
+      return {
+        clocks: pair.map(x => [x.hz, x.speed, x.cents, x.samples.length, x.args[1] ?? 0]),
+        digest: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", pcm))),
+      };
+    });
+    assert.deepEqual(scheduled.clocks, Array(2).fill([48000, 1, 0, 4 * 48000, 0]));
+    const second = gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].pages[1] + ".bin")));
+    const expected = Float32Array.from({ length: 8 * 48000 }, (_, i) => {
+      const record = i < 4 * 48000 ? opening : second;
+      const sec = Math.floor(i / 48000) % 4;
+      return record.readFloatLE(4 * (sec * playedStride + i % 48000)) / 20;
+    });
+    assert.deepEqual(scheduled.digest, Array.from(createHash("sha256").update(expected).digest()));
+  }
   const played = await page.evaluate(() => Array.from(buffers[0].samples.slice(40000, 42000)));
   assert.deepEqual(
     played,
@@ -172,9 +197,9 @@ try {
     await page.locator("#seek").fill("0");
     await page.waitForFunction(() => !document.querySelector("#load").textContent &&
       parseFloat(document.querySelector("#stamp").textContent) === 0);
-    if (contacts === 63) {
+    if (contacts === 63 || contacts === 67) {
       const track = trial.takes[0];
-      assert(track.breaths.length && track.strokes.length);
+      assert(track.breaths.length);
       await page.click("#bodyTab");
       await page.selectOption("#grip", "8");
       await page.waitForSelector('#oboe[data-ready="hands"]');
@@ -209,11 +234,46 @@ try {
       await page.waitForSelector('#oboe[data-ready="chest"]');
       assert.equal(await page.textContent("#bodyReading"), inflow + "\nLungs " + Math.round(1e6 * (read(55) + read(56))) + " mL");
       await page.click('[data-body="mouth"]');
-      await page.click("#findStroke");
-      await page.click('[data-stroke-frame="2"]');
-      assert.match(await page.textContent("#bodyReading"), /^Tongue load /);
-      await page.click('[data-stroke-frame="3"]');
-      assert.match(await page.textContent("#bodyReading"), /^Tongue clearance /);
+      // A poised tongue can stay on the blades for more than 20 ms.
+      // Verify both edges against actual 12 kHz contact observations,
+      // even when they are seen in different microscope windows.
+      let touched = false, lifted = false;
+      for (let k = 0; k < 8 && !(touched && lifted); k++) {
+        const previous = await page.textContent("#stamp");
+        await page.click("#findStroke");
+        await page.waitForFunction(stamp => !document.querySelector("#load").textContent &&
+          !document.querySelector("#tongueSteps").hidden && document.querySelector("#stamp").textContent !== stamp,
+        previous);
+        const q = Math.floor(4 * parseFloat(await page.textContent("#stamp")));
+        const hash = track.pages[Math.floor(q / 16)];
+        const bytes = gunzipSync(readFileSync(resolve(soaked, "pages", hash + ".bin")));
+        const row = Math.floor(q / 4) % 4 * playedStride + stride + (253 * (q % 4) + 6) * contacts;
+        const loadAt = i => bytes.readFloatLE(4 * (row + contacts * i + 45));
+        const step = async id => {
+          await page.click('[data-stroke-frame="' + id + '"]');
+          return Number(await page.inputValue("#scrub"));
+        };
+        const peak = await step(2);
+        assert.match(await page.textContent("#bodyReading"), /^Tongue load /);
+        assert(loadAt(peak) > 0);
+        let first = peak, last = peak;
+        while (first > 0 && loadAt(first - 1) > 0) first--;
+        while (last < 239 && loadAt(last + 1) > 0) last++;
+        for (let j = first; j <= last; j++) assert(loadAt(j) <= loadAt(peak));
+        assert.equal(await page.isEnabled('[data-stroke-frame="1"]'), first > 0);
+        assert.equal(await page.isEnabled('[data-stroke-frame="3"]'), last < 239);
+        if (first > 0) {
+          assert.equal(await step(1), first);
+          assert.match(await page.textContent("#bodyReading"), /^Tongue load /);
+          touched = true;
+        }
+        if (last < 239) {
+          assert.equal(await step(3), last + 1);
+          assert.match(await page.textContent("#bodyReading"), /^Tongue clearance /);
+          lifted = true;
+        }
+      }
+      assert(touched && lifted, "Missing observed tongue contact or lift");
       await page.click('[data-view="instrument"]');
       await page.locator("#seek").fill("0");
       await page.waitForFunction(() => !document.querySelector("#load").textContent &&
@@ -743,6 +803,34 @@ try {
             assert(power60(i, late) > 2 * power60(i, 60), "No swell into the reply in Sarabande bar " + bar);
           }
           console.log("PASS five rising G sharps in the Sarabande");
+          // G3. Check the whole first statement and answer, including
+          // the change of register after F. A pitch near the centre of
+          // each note missed a B flat before G sharp and both high As
+          // falling a semitone early. Search for the period without
+          // telling the detector what the next note ought to be.
+          const openingLine = [76, 81, 80, 81, 84, 81, 76, 69, 76, 81, 80, 81, 84, 81, 76, 69, 72, 76, 77, 68];
+          const phrase = trial.notes.slice(0, openingLine.length);
+          assert.deepEqual(phrase.map(n => n[2]), openingLine);
+          const last = phrase.at(-1);
+          const lineStart = phrase[0][0];
+          const samples = windowAt(0, 0, last[0] + last[1] - lineStart, false);
+          let windows = 0, worst = 0;
+          for (const [i, [start, duration, midi]] of phrase.entries()) {
+            const expected = 440 * 2 ** ((midi - 69) / 12);
+            // A 20 ms window every 5 ms, starting 10 ms into the
+            // attack and reaching to within 6–11 ms of the next key.
+            assert(duration >= 36 * 48);
+            for (let ms = 20; ms * 48 <= duration - 16 * 48; ms += 5) {
+              const frame = start - lineStart + ms * 48;
+              const hz = frequency(samples.subarray(frame - 480, frame + 480), { liveMic: true });
+              const cents = 1200 * Math.log2(hz / expected);
+              assert(hz && Math.abs(cents) < 40,
+                `Opening note ${i + 1} at +${ms} ms, expected MIDI ${midi}, heard ${hz} Hz (${Math.round(cents)} cents)`);
+              worst = Math.max(worst, Math.abs(cents));
+              windows++;
+            }
+          }
+          console.log("PASS opening intonation", windows, "windows, worst", worst.toFixed(1), "cents");
           // G3. The first E should speak softly and grow before the leap.
           // Compare the two slurred As at the same age, well before G sharp.
           const swell = 10 * Math.log10(power60(0, 280) / power60(0, 90));
@@ -1102,14 +1190,18 @@ try {
         // The first soaked player got the pitch right but sounded like
         // repeated attacks. Compare consecutive 30 ms RMS values inside
         // the held A, excluding its attack and release, against Cantabile.
-        const pulse = (samples) => {
+        const rmsWindows = (samples) => {
           const rms = [];
           for (let i = 0; i < samples.length; i += 1440) {
             let sum = 0;
             for (let j = i; j < i + 1440; j++) sum += samples[j] ** 2;
             rms.push(Math.sqrt(sum / 1440));
           }
-          const mean = rms.reduce((a, b) => a + b) / rms.length;
+          return rms;
+        };
+        const average = (values) => values.reduce((a, b) => a + b) / values.length;
+        const variationOf = (rms) => {
+          const mean = average(rms);
           return Math.sqrt(rms.reduce((a, b) => a + (b - mean) ** 2, 0) / rms.length) / mean;
         };
         const held = await page.evaluate((i) =>
@@ -1119,14 +1211,27 @@ try {
         const prior = Array.from({ length: 115200 }, (_, i) =>
           cane.readFloatLE(4 * (Math.floor((14400 + i) / 48000) * stride + (14400 + i) % 48000)) / 20);
         assert.equal(held.length, prior.length);
-        assert(pulse(held) < pulse(prior), "Excessive pulsing on sustained A4");
-        console.log("PASS 460.3–462.7 s RMS variation", pulse(prior).toFixed(3), "→", pulse(held).toFixed(3));
+        // A crescendo and diminuendo across 2.4 s raise the whole-note
+        // deviation. Check *every* 270 ms (at least one 4–6 Hz breath
+        // cycle) for chatter, and independently require a rise and fall.
+        const cycles = (rms) => rms.slice(8).map((_, i) => variationOf(rms.slice(i, i + 9)));
+        const current = rmsWindows(held), previous = rmsWindows(prior);
+        const local = cycles(current), before = cycles(previous);
+        assert(Math.max(...local) < Math.max(...before) && Math.max(...local) < variationOf(previous)
+          && average(local) < average(before), "Excessive pulsing on sustained A4");
+        if (contacts === 67) {
+          const crest = average(current.slice(14, 22));
+          assert(crest > 1.25 * Math.max(average(current.slice(0, 8)), average(current.slice(-8))),
+            "Missing breath arch on the final Sarabande A");
+        }
+        console.log("PASS 460.3–462.7 s peak local RMS variation",
+          Math.max(...before).toFixed(3), "→", Math.max(...local).toFixed(3));
         if (trial.reading === "phrased") {
           // G3. The two breath oscillations made the held D in bar 4
           // sound repeatedly struck. Measure half a second of raw RMS.
           const d = trial.notes.findIndex(n => n[4] === 3 && n[3] === 4 && n[2] === 74);
           assert(d >= 0 && trial.notes[d][1] >= 0.61 * 48000);
-          const variation = pulse(windowAt(d, 100, 17 * 1440, false));
+          const variation = variationOf(rmsWindows(windowAt(d, 100, 17 * 1440, false)));
           assert(variation < 0.2, "Pulsing D5 at the start of Sarabande bar 4");
           console.log("PASS sustained D5 RMS variation", variation.toFixed(3));
         }
@@ -1192,7 +1297,7 @@ try {
           assert.equal(await page.getAttribute('[data-span=".2"]', "aria-pressed"), "true");
           assert(parseFloat(await page.textContent("#slit")) < 0);
           const jet = async () => parseFloat((await page.textContent("#flow")).split(" ")[1]);
-          if (contacts === 63) assert.equal(await jet(), 0);
+          if (contacts === 63 || contacts === 67) assert.equal(await jet(), 0);
           else assert(await jet() > 0);
           await snap("wind-return");
           await page.click("#windRelease");
@@ -1232,7 +1337,7 @@ try {
           // The player taking air at the corners releases the tongue
           // 70 ms into A6 and starts closing the vent at 94 ms. Keep
           // the earlier player's 160/230 ms comparison reproducible.
-          const ventTimes = contacts === 63
+          const ventTimes = contacts === 63 || contacts === 67
             ? ["175.41667", "175.43333", "175.53333"]
             : ["175.55000", "175.56667", "175.66667"];
           for (const [i, time] of ventTimes.entries()) {
