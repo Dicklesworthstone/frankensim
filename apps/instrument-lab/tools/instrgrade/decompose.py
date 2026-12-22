@@ -54,7 +54,7 @@ from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, d
                         matches_condition, midi_of, name_of, performance_matches, restore_conditions, rms_gap, same_condition, spectrum,
                         third_octave_bands, write_wav)
 
-DECOMPOSE_VERSION = "decompose-6"
+DECOMPOSE_VERSION = "decompose-7"
 PREROLL_S = 0.010  # both signals are cut this long before the detected onset
 MAX_S = 3.0
 ALIGN_TOL_MS = 1.5
@@ -613,7 +613,7 @@ class Note:
             self.pfreq_t = [np.full(self.frames, m) for m in modes]
             self.decay = np.array([_decay_db_s(self.t, p) for p in self.pl]) if self.kind == "decaying" else None
             self.strong = np.ones(len(modes), bool)
-            self.B = float(d["inharmonicity_B"])
+            self.B, self.B_fitted = float(d["inharmonicity_B"]), True
             return
         t0, t1 = d["windows"]["sustain"]
         ps = track_partials(self.y, self.f0, kmax=min(40, int(15000 // self.f0)), fit_inharmonicity=True, t_window=(t0, t1), f0_fixed=self.f0)
@@ -630,9 +630,11 @@ class Note:
         # partials has "partials" 4-12 at -60 to -90 dB), and a stiff-string fit or a frequency gap built on them is
         # an artifact. B is fitted on the strong partials only, with f0 free: a note whose pitch has not settled has
         # every partial offset together from the measured f0, and a fit that holds f0 would call that stiffness.
-        # It is 0 with fewer than three strong partials.
+        # With fewer than three strong partials there is nothing to fit: B stays 0 for the callers that need a number, and
+        # B_fitted is False, so no comparison takes that 0 for a measurement.
         self.strong = self.pmean > self.pmean.max() - STRONG_DB if len(self.pmean) else np.zeros(0, bool)
-        if self.strong.sum() >= 3:
+        self.B_fitted = bool(self.strong.sum() >= 3)
+        if self.B_fitted:
             w = 10 ** ((self.pmean[self.strong] - self.pmean.max()) / 20.0)
             self.B = float(fit_stiff_string_law(self.pk[self.strong].astype(float), self.pf[self.strong], w)[1])
         else:
@@ -652,7 +654,7 @@ class Note:
 
     def scalars(self):
         d = self.desc
-        out = dict(f0_hz=self.f0, inharmonicity_B=self.B, odd_even_db=d["odd_even_db"], hnr_db=d["hnr_db"],
+        out = dict(f0_hz=self.f0, inharmonicity_B=self.B if self.B_fitted else None, odd_even_db=d["odd_even_db"], hnr_db=d["hnr_db"],
                    attack_ms=d["attack_ms"], centroid_rel=d["centroid_rel"], hi_share_db=d["hi_share_db"],
                    f0_sd_cents=d["f0_sd_cents"], level_db=self.level_db, duration_s=self.dur,
                    mean_centroid_hz=float(np.nanmean(self.centroid_hz)) if self.sound.any() else None,
@@ -757,7 +759,7 @@ METRICS = OrderedDict([
     ("partial_traj_db", _m("Partial level trajectories", "dB", "dB", "Median over the first eight partials of the RMS difference of their level-versus-time curves with the mean removed.")),
     ("partial_freq_cents", _m("Partial frequencies", "cents", "cents", "RMS over partials of the difference in frequency deviation from the harmonic series (stretch, inharmonicity).")),
     ("f0_cents", _m("Fundamental frequency", "Hz", "cents", "Distance in cents between the two fitted fundamentals.", SAME_NOTE, "f0_hz")),
-    ("inharmonicity_B", _m("Inharmonicity B", "B x 1e-4", "B x 1e-4", "Stiff-string law f_k = k f0 sqrt(1 + B k^2) fitted to the tracked partials; shown in units of 1e-4.", ALL_CATS, "inharmonicity_B", 1e4)),
+    ("inharmonicity_B", _m("Inharmonicity B", "B x 1e-4", "B x 1e-4", "Stiff-string law f_k = k f0 sqrt(1 + B k^2) fitted to the partials within 40 dB of the strongest; shown in units of 1e-4. Not measured with fewer than three of them.", ALL_CATS, "inharmonicity_B", 1e4)),
     ("odd_even_db", _m("Odd/even balance", "dB", "dB", "Level of the odd partials (3, 5, 7, 9) against the even ones (2-10).", ALL_CATS, "odd_even_db")),
     ("hnr_db", _m("Harmonics-to-noise", "dB", "dB", "Energy within 14 Hz of every harmonic against the energy between them, 80 Hz to 10 kHz, with the pitch held steady first, so vibrato and drift count as the tone.", ALL_CATS, "hnr_db")),
     ("attack_log2", _m("Attack time 10-90%", "ms", "octaves of time", "Time for the 5 ms RMS envelope to rise from 10% to 90% of its steady (or peak) level; the gap is log2 of the ratio.", ALL_CATS, "attack_ms")),
@@ -850,7 +852,7 @@ def compare(a: Note, b: Note):
     g["partial_freq_cents"] = (float(np.sqrt(np.mean(np.square(cents)))) if cents else None, float(np.mean(cents)) if cents else None)
     sc = 1200 * math.log2(a.f0 / b.f0)
     g["f0_cents"] = (abs(sc), sc)
-    g["inharmonicity_B"] = (abs(a.B - b.B), a.B - b.B)
+    g["inharmonicity_B"] = (abs(a.B - b.B), a.B - b.B) if a.B_fitted and b.B_fitted else (None, None)
     for k in ("odd_even_db", "hnr_db"):
         g[k] = (abs(a.desc[k] - b.desc[k]), a.desc[k] - b.desc[k])
     r = math.log2(max(a.desc["attack_ms"], 0.02) / max(b.desc["attack_ms"], 0.02))

@@ -449,6 +449,18 @@ class PartialGateTests(unittest.TestCase):
         self.assertLess(noisy.B, 2e-5)
         self.assertEqual(int(noisy.strong.sum()), 3)  # exactly the three real partials count
 
+    def test_two_partials_give_no_stiffness_to_compare(self):
+        tt = np.arange(int(2.6 * SR)) / SR
+        env = 0.5 - 0.5 * np.cos(np.pi * np.clip((tt - 0.3) / 0.05, 0, 1))
+        def stiff(levels):
+            x = sum(a * np.sin(2 * np.pi * 220 * k * math.sqrt(1 + 2.5e-3 * k * k) * tt) for k, a in enumerate(levels, 1))
+            return note_of(0.2 * x / np.abs(x).max() * env, max_cents=1200.0)
+        full, thin = stiff((1.0, 0.5, 0.3, 0.2)), stiff((1.0, 0.5, 1e-3, 1e-3))  # the same string; the upper partials are 60 dB down
+        self.assertGreater(full.B, 1e-3)
+        self.assertEqual(int(thin.strong.sum()), 2)
+        self.assertEqual(dc.compare(thin, full)["inharmonicity_B"], (None, None))
+        self.assertIsNone(thin.scalars()["inharmonicity_B"])
+
 
 class GlideTests(unittest.TestCase):
     def test_a_note_whose_partials_are_all_offset_together_has_no_stiffness(self):
