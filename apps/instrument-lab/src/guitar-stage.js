@@ -381,7 +381,20 @@ export async function makeStage(canvas,a,report) {
     routes.hidden=!d.study||d.enlarged!=="wrist"||!d.names;
     if(routes.hidden)return;
     const top=Math.round(height*.64);
-    const sites=grip.carpus.landmarks(d.palmar);
+    // Stay with the last plucking digit between attacks. A stopped
+    // score or slow replay can select one voice inside a chord.
+    let digit=2,last=-1;
+    for(const e of d.hands){
+      if(e&&e[0]>last&&e[0]<=d.t&&!e[7]&&e[6]>=0&&e[6]<5){
+        digit=e[6];last=e[0];
+      }
+    }
+    if(d.touch?.digit>=5)digit=d.touch.digit-5;
+    const sites=grip.carpus.landmarks(d.palmar,digit);
+    const tendon=leaders[1].lastElementChild;
+    const name=width>490?["Thumb","Index","Middle","Ring","Little"][digit]+" tendon · ":"pimac"[digit]+" ";
+    const text=d.palmar?name+grip.carpus.slips[digit].travel.toFixed(1)+" mm":"Tendon";
+    if(tendon.textContent!==text)tendon.textContent=text;
     for(const [i,p] of sites.entries()){
       const g=leaders[i],[line,dot,label]=g.children;
       p.multiplyScalar(.001);

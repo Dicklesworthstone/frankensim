@@ -15,6 +15,18 @@ const cross=(a,b)=>v().crossVectors(a,b).normalize();
 const bone=tint(0xffdfaa),silk=tint(0xefdcc0),sheath=tint(0xdeb67d);
 const belly=tint(0xac3b31),dark=tint(0x74212a),stria=tint(0xe28162);
 const cord=tint(0x932e34),pull=tint(0xff5c43),band=tint(0x128c8e),taut=tint(0x70fbd5);
+const thread=tint(0xffefbd);
+
+// Excursion from straight in the rendered pose, in mm. With the constant
+// moment arms in the shared digit card, dE/dθ = r on each crossed joint.
+// Add the elastic rotations to the three relative angles, as in
+// fs-biomech/src/digit.rs. This shows the digital contribution alone.
+// https://pmc.ncbi.nlm.nih.gov/articles/PMC3124620/
+export function flexorTravel(p,shallow){
+  const [a,b,c]=p.angles,[x,y,z]=p.flexion??[0,0,0];
+  const k=shallow?9:6,palm=p.left&&p.d?1.2:0;
+  return 1000*(p.bone[k]*(palm-a+x)+p.bone[k+1]*(a-b+y)+p.bone[k+2]*(b-c+z));
+}
 
 // Smooth elliptical sections on a moving centre line. Use one indexed
 // surface for all the bundles on both arms. Parallel transport avoids
@@ -143,6 +155,7 @@ function arm(sweep,rays,{wrist,elbow,shoulder}){
   // longus. Four superficial, four deep and one long thumb tendon.
   // The colour encodes tension at the distal end in the same 0..15 N
   // range as the digital slips. Belly size is an anatomical estimate.
+  const slips=[];
   for(const [d,p] of rays.entries()){
     const x=[14,6,2,-2,-6][d],base=bases[d];
     const root=d?at([0,14,3,-7,-16][d],[0,26,25,24,22][d],1.6-Math.abs(d-2)*.91)
@@ -159,11 +172,24 @@ function arm(sweep,rays,{wrist,elbow,shoulder}){
       const toPalm=length.clone().addScaledVector(normal,shallow?-7:-5);
       const bodyX=d?x*1.66:17;
       const head=shallow?joint(-25,12,2):insertion(d?ulna:radius,52,6);
+      // Draw an inextensible guide through the tunnel. Track a pale
+      // fibre on it. Shorten the belly toward its own origin, scaling
+      // both radii to preserve sectional volume under axial shortening.
+      const travel=flexorTravel(p,shallow);
+      const start=-head.clone().sub(wrist).dot(proximal);
+      const stretch=1-travel/(y0-start),bulge=1/Math.sqrt(stretch);
+      const bellyAt=(y,h,r,depth,col)=>part(bodyX,start+(y-start)*stretch,h,r*bulge,depth*bulge,col);
+      const midBelly=bellyAt(-142,shallow?-20:-11,5,6.6,belly);
+      const mark=-23-travel;
+      const glint=part(dx,mark,z,1.59,1.48,thread);
+      // On the palmar side the superficial bundle lies over the deep
+      // one. Only the long flexor passes through here for the thumb.
+      slips[d]={travel,belly:midBelly[0],marker:glint[0]};
       sweep(span,[[head,2.4,2.7,dark],
-        part(bodyX,-197,shallow?-19:-11,5.2,shallow?8:6,belly),
-        part(bodyX,-142,shallow?-20:-11,5,6.6,belly),
-        part(dx*1.2,y0-22,z,3,4,stria),part(dx,y0,z,1.72,1.54,silk),
-        part(dx,-40,z,1.6,1.53,silk),part(dx,-12,z,1.51,1.37,color),
+        bellyAt(-197,shallow?-19:-11,5.2,shallow?8:6,belly),midBelly,
+        part(dx*1.2,y0-travel-22*stretch,z,3,4,stria),part(dx,y0-travel,z,1.72,1.54,silk),
+        part(dx,mark-15,z,1.64,1.53,color),part(dx,mark-6,z,1.61,1.51,color),
+        glint,part(dx,mark+6,z,1.56,1.44,color),part(dx,-10,z,1.51,1.37,color),
         part(dx,5,z,1.46,1.32,color),part(dx,19,z,1.4,1.29,color),
         [toPalm,1.25,1.22,color]],7);
     }
@@ -211,11 +237,11 @@ function arm(sweep,rays,{wrist,elbow,shoulder}){
       line(points,1.7,.71,j===0||j===3?silk:sheath,distal);
     }
   }
-  // Points on the middle ray and on the two transverse retaining bands.
-  const landmarks=palm=>palm
-    ?[at(3.32,-128,-20),at(2,-35,-15),at(0,10,-18.7)]
+  // The leader for the flexor travels with the marked fibre.
+  const landmarks=(palm,d=2)=>palm
+    ?[slips[d].belly.clone().addScaledVector(dorsal,-5),slips[d].marker.clone(),at(0,10,-18.7)]
     :[at(3.6,-132,16),at(2,-35,13),at(0,-7,16.4)];
-  return {dorsal,proximal,landmarks};
+  return {dorsal,proximal,landmarks,slips};
 }
 
 export function makeWristView(parent){

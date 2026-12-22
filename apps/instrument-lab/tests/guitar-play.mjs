@@ -7,6 +7,7 @@ import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDI
 import {at,moment,solvePage,peakTouch,copyTraces,traceAt,contactHistory,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {bridgePower,wristLoads} from "../src/guitar-plots.js";
+import {flexorTravel} from "../src/anatomy/wrist.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
 import {fingerAt,rightAt} from "../src/guitar-gesture.js";
@@ -1367,6 +1368,21 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   // retaining bands must be on opposite faces at the same sample.
   const flexors=closing.carpus.landmarks(true),extensors=closing.carpus.landmarks(false);
   assert.ok([...flexors,...extensors].every(near));
+  // G1. A single distal rotation pulls only the deep flexor. Give
+  // the same card a known proximal rotation under contact and verify
+  // the marked tendon tracks its actual excursion along the forearm.
+  const middle=closing.poses[7],straight={...middle,angles:[0,0,0],flexion:[0,0,.5]};
+  assert.equal(flexorTravel(straight,true),0);
+  assert.ok(Math.abs(flexorTravel(straight,false)-500*middle.bone[8])<1e-9);
+  straight.flexion=[0,.5,0];
+  assert.ok(Math.abs(flexorTravel(straight,true)-500*middle.bone[10])<1e-9);
+  for(const [i,slip] of closing.carpus.slips.entries()){
+    const finger=closing.poses[5+i];
+    assert.equal(slip.travel,flexorTravel(finger,i!==0));
+    const along=slip.marker.clone().sub(closing.arms[1].wrist).dot(closing.carpus.proximal);
+    assert.ok(Math.abs(along-23-slip.travel)<1e-7);
+    assert.ok(closing.carpus.landmarks(true,i).every(near));
+  }
   assert.ok(extensors[2].clone().sub(flexors[2]).dot(closing.carpus.dorsal)>20);
   for(let i=0;i<2;i++){
     assert.ok(near(closing.arms[i].elbow));
