@@ -1,5 +1,5 @@
 import * as T from "three";
-import {palm} from "./celloHands";
+import {palm,wristFrame,type Layer} from "./celloHands";
 import type {Posture} from "./celloAnatomy";
 
 // Two views into the same deformed geometry. An independent camera pair
@@ -34,9 +34,11 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
   const lens=new T.PerspectiveCamera(25,1,.006,.68);
   let render:T.WebGLRenderer|undefined;
   let last:Posture|undefined,current:Posture|undefined;
+  let layer:Layer="tendons";
   let failed=false;
 
-  function draw(body:Posture|undefined){
+  function draw(body:Posture|undefined,tissue:Layer=layer){
+    if(tissue!==layer){layer=tissue;last=undefined}
     current=body;
     if(!body||failed){
       if(!strip.hidden)strip.hidden=true;
@@ -49,7 +51,7 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
       if(!context){failed=true;return}
       render=new T.WebGLRenderer({canvas:buffer,context,alpha:true,antialias:true});
       render.toneMapping=T.ACESFilmicToneMapping;
-      render.toneMappingExposure=.72;
+      render.toneMappingExposure=.61;
       buffer.addEventListener("webglcontextrestored",()=>{last=undefined;draw(current)});
     }
     if(strip.hidden)strip.hidden=false;
@@ -77,18 +79,50 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
       p.ctx.drawImage(render!.domElement,0,0);
     };
     const {dorsal,across,forward}=palm(right);
-    const arm=right.wrist.clone().sub(right.elbow).normalize();
-    const back=dorsal.clone().projectOnPlane(arm).normalize();
-    const centre=right.wrist.clone().addScaledVector(arm,-.040);
-    camera(bow,centre,back.lerp(dorsal,.42).addScaledVector(across,-.73),
-      arm.clone().lerp(forward,.19).addScaledVector(across,-.18),.207,.086);
+    const frame=wristFrame(right);
+    const arm=frame.shaft.clone().negate();
+    const centre=frame.arm(42,0,4);
+    camera(bow,centre,frame.back.clone().lerp(dorsal,.34).addScaledVector(across,-.41),
+      arm.lerp(forward,.17).addScaledVector(across,-.09),.168,.083);
+    // These leaders project real, moving landmarks. Keep the type
+    // steady even as the hand rolls over the bridge between strings.
+    if(w>=140 && h>=78){
+      function locate(name:string,point:T.Vector3,top:boolean){
+        const c=bow.ctx;
+        const at=point.applyMatrix4(group.matrixWorld).project(lens);
+        const x=(1+at.x)*cols/2,y=(1-at.y)*rows/2;
+        const size=Math.min(13,Math.max(10,w*.043))*density;
+        c.save();
+        c.font="550 "+size+"px system-ui,sans-serif";
+        const length=c.measureText(name).width;
+        const start=top?cols-length-size*.7:size*.7;
+        const base=top?size*1.42:rows-size*.64;
+        const end=top?base+size*.36:base-size*1.25;
+        const elbow=top?start+.68*length:start+length*.36;
+        c.lineJoin="round";
+        c.beginPath();c.moveTo(x,y);c.lineTo(elbow,end+.32*(y-end));c.lineTo(elbow,end);
+        c.strokeStyle="#0a171bbc";c.lineWidth=2.5*density;c.stroke();
+        c.strokeStyle="#ffe4ae";c.lineWidth=density;c.stroke();
+        c.beginPath();c.arc(x,y,2.3*density,0,2*Math.PI);c.fillStyle="#ffe4ae";c.fill();
+        c.strokeStyle="#321b10";c.stroke();
+        c.lineWidth=3*density;c.strokeStyle="#071319e0";c.strokeText(name,start,base);
+        c.fillStyle="#fff0d1";c.fillText(name,start,base);c.restore();
+      }
+      if(layer==="tendons"){
+        locate("Extensors",frame.arm(98,-13,16),false);
+        locate("Retinaculum",frame.roof(-.3),true);
+      }else{
+        locate("Radius",frame.arm(69,-11,0),false);
+        locate("Ulna",frame.arm(27,14,0),true);
+      }
+    }
     const grip=right.digits.slice(0,4).reduce((sum,d)=>sum+d.probe.force,0);
     bow.number.textContent=grip.toFixed(1)+" N";
     const pads=body.left.digits.slice(0,4);
     const mid=pads[0]!.contact.clone().lerp(pads[3]!.contact,.5).addScaledVector(body.up,.008);
     const extent=pads[0]!.contact.distanceTo(pads[3]!.contact);
-    camera(left,mid,new V(-1,-.32,1.15),along.clone().negate().addScaledVector(body.up,.295),
-      Math.max(.103,extent+.032),.056);
+    camera(left,mid,new V(-1,-.26,1.01),along.clone().negate().addScaledVector(body.up,.23),
+      Math.max(.097,extent+.037),.054);
     const labels:string[]=[];
     for(const [i,pad] of pads.entries()){
       if(!pad.probe.mask||pad.probe.force<=0)continue;

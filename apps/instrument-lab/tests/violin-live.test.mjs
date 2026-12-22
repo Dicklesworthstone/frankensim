@@ -545,12 +545,13 @@ test('G3 spiccato lands once per strike, rebounds and leaves the pad seated',()=
   const normal=()=>p.output[j]+p.output[j+1]
   const drop=()=>{
     send(note)
-    let air=false,landed=false,up=false,draw=0
+    let air=false,landed=false,up=false,draw=0,sweep=0
     for(let t=0;t<160;t++){
       advance(1)
       const gap=p.v.clearance()
       if(!landed&&gap>0){
         air=true
+        if(normal()===0)sweep=p.output[135+129]
         assert(p.v.crossing_m()>0&&Number.isFinite(p.v.inclination()))
         assert.equal(p.v.landed(),0)
       }
@@ -566,6 +567,7 @@ test('G3 spiccato lands once per strike, rebounds and leaves the pad seated',()=
       if(landed&&gap>0&&normal()===0)up=true
     }
     assert(up&&Math.abs(draw)>.1)
+    assert(Math.abs(sweep)>.015&&sweep*draw>0,'draw into contact in the direction of the stroke')
     assert.equal(p.v.bowed(),0)
     assert.equal(normal(),0)
     assert(p.output[135+128]<.94,'the finger must stay on D')
@@ -746,7 +748,7 @@ test('G3 seven strokes study loads each written string and lets the last D ring 
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})
   send({type:'phrase',serial:1,notes})
-  const loaded=new Set(),kinds=new Set()
+  const loaded=new Set(),kinds=new Set(),pairs=new Set()
   const end=notes.reduce((frames,n)=>frames+n.frames,0)
   let finalDraw
   while(p.clock<end){
@@ -757,6 +759,10 @@ test('G3 seven strokes study loads each written string and lets the last D ring 
     if(p.output[j]+p.output[j+1]<=.05)continue
     loaded.add(i)
     kinds.add(p.activeStroke)
+    if(note.pair){
+      const other=note.pair.string,k=135*(4+other)+128
+      if((p.v.landed()&(1<<other))&&p.output[k]+p.output[k+1]>.05)pairs.add(i)
+    }
     const speed=p.output[note.string*135+129]
     if(i===notes.length-1&&Math.abs(speed)>.05){
       finalDraw??=Math.sign(speed)
@@ -765,6 +771,7 @@ test('G3 seven strokes study loads each written string and lets the last D ring 
   }
   advance(1)
   assert.equal(loaded.size,notes.filter(n=>n.midi).length)
+  assert.equal(pairs.size,4,'the hair bears on both strings in every double stop')
   assert.deepEqual(kinds,new Set([0,1,2,3,4,5,6]))
   assert(finalDraw)
   assert.equal(p.running,0)

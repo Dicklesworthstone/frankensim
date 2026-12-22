@@ -25,7 +25,7 @@
 .stage .handStudies.side{bottom:60px}
 .handStudies.side button{flex:1;min-height:0;width:100%}
 .stage:has(.handStudies.side:not([hidden])) .lens{left:12px;right:auto;top:68px}
-#picture:has(#instrument:not([hidden])):has(.handStudies.side:not([hidden])) :is(#heard,#where){right:34.5%}
+#picture:has(#instrument:not([hidden])):has(.handStudies.side:not([hidden])) :is(#heard,#where){right:44%}
 @container (min-width:222px){
   .handStudies.side span{font-size:12px;line-height:26px;padding:0 8px}
   .handStudies.side b{font-size:11px}

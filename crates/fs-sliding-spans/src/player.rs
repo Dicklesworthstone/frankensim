@@ -302,7 +302,9 @@ impl Arm {
                 let run = match attack {
                     Attack::Martele => 1.26 * ease(age / 0.032),
                     Attack::Staccato => ease(age / 0.028),
-                    Attack::Spiccato => ease(age / STUDY_ARM.response),
+                    // Keep the détaché approach while dropping the bow.
+                    // The hand is still accelerating when the hair lands.
+                    Attack::Spiccato => ease(age / 0.056),
                     Attack::Portato if self.continuing => {
                         0.16 + (0.64 + 0.18 * span) * ease(age / 0.046)
                     }
@@ -1019,9 +1021,9 @@ impl Player {
                 Attack::Tremolo => self.arm.age > 0.,
                 _ => false,
             };
-        // Approach almost normally. The index prepares the intended
-        // attack in flight. Begin the tangential stroke at the actual
-        // impact, whatever the drop time at this bearing.
+        // Sweep while dropping the hand. Wait for the stop and the
+        // crossing, then accelerate along the hair during the fall.
+        // The carrier still needs contact to transmit any traction.
         let station = self.station_m.or_else(|| {
             if !self.bouncing() {
                 return None;
@@ -1034,12 +1036,9 @@ impl Player {
                 (x + 0.020 * (1. - pressure)).clamp(0.020 * self.arm.scale, 0.042 * self.arm.scale),
             )
         });
-        let ahead = self.arm.advance(
-            draw,
-            pressure,
-            !descending && (engaged != 0 || moving),
-            station,
-        )?;
+        let ahead = self
+            .arm
+            .advance(draw, pressure, engaged != 0 || moving, station)?;
         for (i, g) in self.gesture.iter_mut().enumerate() {
             let id = boundary[i];
             if id == UP {

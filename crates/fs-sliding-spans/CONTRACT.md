@@ -209,7 +209,7 @@ are uncalibrated playing choices.
 | 3 | Staccato | 432 | Gather up to 0.36 N extra for a 9 ms preparation and stop within 52 mm. Several bites can share one direction. |
 | 4 | Portato | 864 | Check a continuing stroke, ease the load request to 55% for 18 ms and lean back in. Reverse if there is less than 160 ms of nominal hair travel plus 8 mm. |
 | 5 | Tremolo | 0 | Brake and accelerate through alternating short draws under a held finger. |
-| 6 | Spiccato | 0 | Drop a pivoted handle, start drawing on impact and catch it on the rebound. Requires `suspension`. |
+| 6 | Spiccato | 0 | Drop a pivoted handle, draw into contact and catch it on the rebound. Requires `suspension`. |
 
 `tremolo_rate(strokes_per_s)` accepts 5 to 13 individual strokes/s
 (default 9). Changing it preserves the fraction of the stroke already
@@ -225,7 +225,9 @@ G3 checks slower travel, release and retained finger contact.
 
 In spiccato the hand plans the drop from the elastic work of the
 requested bearing load on a tensioned strip. It anticipates the two
-muscle activation lags. The actual finger moment about the thumb, weight
+muscle activation lags. Once the stop and crossing are ready, the arm
+accelerates during the fall on the same 56 ms ramp as détaché.
+The actual finger moment about the thumb, weight
 and normal reactions of the two moving strips drive the handle. The
 arm can reverse on the next attack while the carrier still has angular
 momentum. The grip takes the load back on ascent. A bend or a held key
@@ -281,7 +283,7 @@ that immediate response, rejecting the block if the two tractions fail
 to agree within 64 iterations. Rosin rise uses the commanded load split.
 A symmetric three-tap filter and end reflection factors approximate string
 losses. Tangential and normal bridge loads and velocities are simultaneous
-at all four notches, using an 8 by 8 inverse and 178 modal histories.
+at all four notches, using an 8 by 8 inverse and one history per mode.
 A half-band filter decimates the loads. Eight unnormalized stereo Web Audio
 convolvers map these loads to pressure at an ORTF pair on the high stand
 1.6 m from the violin. This placement comes from the Concert microphone
@@ -291,7 +293,9 @@ at one second omits less than three parts per million of its energy per channel.
 Playback uses 2 Pa full scale. It has no automatic gain control.
 
 The studio coefficient file begins with 4 by 10 little-endian doubles from
-`violin.instrument(True)` and 178 by 10 from the assembled modes. The
+`violin.instrument(True)` and ten per assembled mode (178 for the original
+body and 276 for the graduated plates). With `--seated` the mode solve
+includes the estimated contact compliance at the jaw and shoulder. The
 remaining data is eight stereo paths of 48 kHz floats, channel-major.
 The page builder joins these coefficients to the mechanical description.
 The worklet copies only the mechanical part into Wasm, checks `capacity()`

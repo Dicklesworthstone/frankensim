@@ -167,8 +167,11 @@ class MovingContactProcessor extends AudioWorkletProcessor {
       while(this.phrase&&this.clock>=this.next){
         const index=this.step++,event=this.phrase.notes[index]
         this.port.postMessage({type:'phraseStep',serial:this.phrase.serial,index})
-        if(event?.midi)this.play(event)
-        else for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
+        if(event?.midi){
+          this.play(event)
+          // Both stops reach the common bow before the first sample.
+          if(event.pair)this.play(event.pair)
+        }else for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
         if(event)this.next+=event.frames
         else this.phrase=null
         this.countdown=0

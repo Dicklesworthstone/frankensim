@@ -522,8 +522,10 @@ function violin(m:Meta|Setup){
     });
   }
   let study:ReturnType<typeof player>|undefined;
+  let tissue:Layer="tendons";
   function musician(view:number,layer:Layer="tendons",g?:Gesture){
     study=undefined;
+    tissue=layer;
     if(view<7||!g){
       coat?.();
       if(dress){dress(undefined,layer);seatStrings()}
@@ -664,7 +666,7 @@ function violin(m:Meta|Setup){
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,live,release,resolveStrings,study:()=>study,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
+  return {group,pose,live,release,resolveStrings,study:()=>study,tissue:()=>tissue,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
@@ -682,7 +684,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
   const initialAdapter=requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
-  const {group,pose,live,release,resolveStrings,study,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const {group,pose,live,release,resolveStrings,study,tissue,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
   const insets=handStudies(canvas,scene,group);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
@@ -816,7 +818,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         camera.near=near;camera.far=far;camera.updateProjectionMatrix();
       }
       if(study())resolveStrings(0);
-      insets.draw(study());
+      insets.draw(study(),tissue());
       resolveStrings(2*controls.getDistance()/(camera.projectionMatrix.elements[5]*displayHeight));
       drawOverlay();
     }
@@ -901,11 +903,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // through crossings so the violin stays still under the hands.
       // The live arm starts near the frog on G. Look over the hand
       // there so the bow clears the cheek and the top plate stays visible.
-      const up=(dissection?new V(-.19,-.235,.95):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
-      const front=(dissection?new V(.815,.36,.47):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
+      // In dissection look down on the bridge so the bow on G
+      // projects across the fingerboard instead of along its edge.
+      const up=(dissection?new V(-.381,-.659,.649):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
+      const front=(dissection?new V(.739,.206,.642):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
-      if(interactive){
+      if(interactive&&!dissection){
         controls.target.set(.077,-.164,-.001);
         size=Math.max(.861,1.41/camera.aspect);
       }else{
@@ -918,9 +922,14 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         insets.layout(side);
         // Keep one consistent sweep through the phrase. Wide stages
         // put the close views beside it, tall ones under the scroll.
-        size=side?Math.max(.94,1.86/camera.aspect):Math.max(1.43,1.26/camera.aspect);
-        if(side)controls.target.x+=size*camera.aspect*.162;
-        else controls.target.y-=size*(interactive?.184:.212);
+        size=side?Math.max(.943,1.89/camera.aspect):Math.max(1.55,1.23/camera.aspect);
+        if(side){
+          controls.target.x+=size*camera.aspect*.117;
+          controls.target.y-=.027;
+        }else{
+          controls.target.x-=.052;
+          controls.target.y-=size*(interactive?.183:.202);
+        }
       }
       direction=new V(0,0,1);
     }

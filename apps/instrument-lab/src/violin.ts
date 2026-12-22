@@ -75,7 +75,7 @@ const views=[
   ["The left hand","Speaking length","A shorter length between finger and bridge raises the note. Watch a stop rock along the string during vibrato.","Speaking length · mm"],
   ["128 directions","Where sound goes","Longer rays carry more power. A gold dot marks the strongest direction. Turn the violin or choose a single resonance to see where its sound travels. Open Cycle study to follow a wave.","Bridge power · mW"],
   ["From low to high","Resonances","One row per body mode, one column per 10 ms. Click a band to see how that mode radiates in space. The complete instrument stays audible.","Bridge power · mW"],
-  ["Two hands · one bow","The player","Watch the bow wrist turn as the fingers press and release. A ring marks each loaded fingertip. G·1 means index finger on G. Select either close-up to follow a hand.","Bow force · N"],
+  ["Two hands · one bow","The player","Follow the tendons beneath the band at the wrist, the extensor retinaculum. A ring marks each loaded fingertip. G·1 means index finger on G. Select either close-up to follow a hand.","Bow force · N"],
   ["Pressure and leverage","Bow grip","Compare the index and little finger at opposite ends of a stroke. Farther from the frog the hand needs more torque to apply the same pressure.","Bow force · N"],
   ["Skin · tendon · bone","Left hand","Watch a new finger land before its neighbour lifts. One pad can stop two strings at once. Rocking the hand varies their pitch together.","Bow force · N"],
 ];

@@ -110,6 +110,23 @@ def supported_patches(xyz, flux, contacts, shear, density, poisson):
         yield trace/(np.pi*radius**2), stiffness, damping
 
 
+def wave_supports(xyz, flux, contacts, density, poisson):
+    """Footings on different materials specified by local shear wave speeds.
+
+    Each (centre in m, radius in m, bulk shear speed in m/s) samples a
+    homogeneous isotropic half-space. The shear-wave equation gives
+    G = rho c_s^2. The same local modulus governs both force responses.
+    Useful for a machine on soil, a resilient floor or a bearing on rubber.
+    """
+    if not (np.isfinite(density) and density > 0):
+        raise ValueError("Expected a positive support density in kg/m^3")
+    for centre, radius, speed in contacts:
+        if not (np.isfinite(speed) and speed > 0):
+            raise ValueError("Expected a positive shear speed in m/s")
+        shear = density*speed*speed
+        yield from supported_patches(xyz, flux, [(centre, radius)], shear, density, poisson)
+
+
 def section_directions(start, end, station, spans):
     """In-plane tangents along a row of guides at physical stations.
 

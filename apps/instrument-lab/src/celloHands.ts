@@ -652,7 +652,7 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
 // A partial dissection in the actual moving wrist frame. Shapes and
 // attachments are illustrative. Only the digit tendons in anatomyLayer
 // carry simulated tensions. The straps here are passive landmarks.
-function armStudy(s:Surface,hand:Hand,tendons:boolean){
+export function wristFrame(hand:Hand){
   const {wrist,elbow}=hand;
   const {forward,across,dorsal}=palm(hand);
   const shaft=axis(wrist,elbow);
@@ -663,12 +663,19 @@ function armStudy(s:Surface,hand:Hand,tendons:boolean){
     width,.001*x),back,.001*y);
   const handAt=(mm:number,x:number,y:number)=>offset(offset(offset(wrist,forward,.001*mm),
     across,.001*x),dorsal,.001*y);
+  const roof=(a:number)=>arm(15-6*Math.sin(a),24*Math.sin(a),4+13*Math.cos(a));
+  return {arm,handAt,roof,shaft,width,back,forward};
+}
+
+function armStudy(s:Surface,hand:Hand,tendons:boolean){
   if(!tendons)return;
+  const {arm,handAt,roof,shaft,width,back,forward}=wristFrame(hand);
 
   // The radiocarpal and intercarpal ligaments meet at the triquetrum.
   // Keep their V visible between the paths of the digital extensors.
   const strap=(points:V[],side:V,w:number,color=LIGAMENT)=>
-    s.tube(points.map((p,i)=>[p,w*(i===0||i===points.length-1 ? .66 : 1),.00065]),side,color,10);
+    s.tube(points.map((p,i)=>[p,w*(i===0||i===points.length-1 ? .66 : 1),.00065,
+      .72+.28*Math.sin(pi*i/(points.length-1))]),side,color,10);
   const apex=handAt(6,9,6);
   strap([arm(9,-12,7),arm(4,-6,9.4),handAt(3,2,9),apex],forward,.0031);
   strap([apex,handAt(10,1,9),handAt(13,-7,8.6),handAt(9,-18,6)],forward,.0027);
@@ -681,8 +688,20 @@ function armStudy(s:Surface,hand:Hand,tendons:boolean){
     const ring=(t:number,r:number,l=1):Ring=>[
       arm(start+(244-start)*t,x*(1-t)+root*t,y*(1-.58*t)+Math.sign(y)*6*Math.sin(t*pi)),
       .001*w*r,.00078*w*r,l];
-    s.tube([ring(0,.12,.79),ring(.12,.36),ring(.35,.72),ring(.54,.96),
-      ring(.66,1),ring(.81,.88),ring(.93,.55),ring(1,.16,.71)],width,colour,18);
+    // Blend the fascia into the tendon. Break the smooth highlight
+    // along the muscle with shallow, converging longitudinal fibres.
+    const wall=[ring(0,.12,1.5),ring(.07,.24,1.14),ring(.18,.43,.9),
+      ring(.35,.72),ring(.54,.96),ring(.66,1),ring(.81,.88,.89),
+      ring(.93,.55,.82),ring(1,.16,.63)];
+    s.tube(wall,width,colour,24);
+    for(const f of [-.56,-.23,.13,.49]){
+      const face=Math.sign(y)*Math.sqrt(1-f*f);
+      const fibres=wall.slice(1,-1).map(([p,w,h],i):Ring=>{
+        const strand=.00034*Math.sin((i+1)*pi/8);
+        return [offset(offset(p,width,w*f),back,h!*face),strand,.62*strand,.78+.25*Math.abs(f)];
+      });
+      s.tube(fibres,width,0xe6825c,5);
+    }
   }
   for(const sign of [-1,1]){
     belly(0,sign*14,83,13,-11*sign,0xa83e34);
@@ -701,10 +720,14 @@ function armStudy(s:Surface,hand:Hand,tendons:boolean){
   // Oblique extensor retinaculum and the roof of the carpal tunnel.
   const arch=(d:number)=>Array.from({length:17},(_,i)=>{
     const a=pi*(i/16-.5);
-    return d>0?arm(15-6*Math.sin(a),24*Math.sin(a),4+13*Math.cos(a)):
+    return d>0?roof(a):
       handAt(12,21*Math.sin(a),-8-9*Math.cos(a));
   });
-  strap(arch(1),shaft,.0068,0xe9bb8a);
+  const dorsal=arch(1);
+  strap(dorsal,shaft,.0068,0xd7a775);
+  for(const shift of [-.0048,-.002,.0015,.0045]){
+    strap(dorsal.map(p=>offset(offset(p,shaft,shift),back,.00057)),shaft,.00044,0xf5d8a6);
+  }
   strap(arch(-1),forward,.0072,0xe9bb8a);
 }
 

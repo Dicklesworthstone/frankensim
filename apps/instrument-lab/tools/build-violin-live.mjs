@@ -158,7 +158,8 @@ for(const [i,nut] of setup.nut.entries()){
 const vars={
   MODES:modes,
   ORIGIN:study?'Il Cannone · lighter plates':'Guarneri del Gesù, 1743',
-  PLATES:study?'This study keeps the outline of Guarneri’s 1743 Il Cannone. It uses the wood densities and plate thickness ranges reported for the 1704 Betts Stradivari. The shape of each thickness zone follows the Guarneri scan. ':'',
+  PLATES:study?'This study keeps the outline of Guarneri’s 1743 Il Cannone. It uses the wood densities and plate thickness ranges reported for the 1704 Betts Stradivari. The shape of each thickness zone follows the Guarneri scan. '+
+    (study.seated?'The body vibrates against two yielding supports, estimates of the player’s jaw and shoulder. ':''):'',
   STAGE:gzipSync(chunk.code).toString('base64'),SETUP:JSON.stringify(setup),
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
   BONES:JSON.stringify(bones),

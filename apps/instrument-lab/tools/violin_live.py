@@ -13,12 +13,12 @@ def live_pair():
     return crossed_pair(v.SOURCE, [-.22, .76, .65], 1.6, spacing=.17, opening=np.deg2rad(110.))
 
 
-def export(basis, target, *, plates=None):
+def export(basis, target, *, plates=None, seated=False):
     # Keep the live player's 26 mm neutral contact and reproject the
     # eight directions there, including the paths to both microphones.
     wires = v.instrument(True)[0]
     model = v.assembly(basis, wires, Path(os.environ["BEAM_ELEMENTS"]), {}, concert=True,
-                       recoil=plates is not None, plates=plates)
+                       recoil=plates is not None, plates=plates, seated=seated)
     # rad/s, loss/s, four tangential then four normal notch velocities.
     card = json.loads((v.DATA/"instruments/descriptions/violin/cannone-live.json").read_text())
     if plates is not None:
@@ -42,7 +42,7 @@ def export(basis, target, *, plates=None):
         h.astype("<f4").tofile(file)
     if plates is not None:
         with Path(str(target)+".json").open("x") as file:
-            json.dump(dict(model=v.digest(target), graduation=seating(plates)), file)
+            json.dump(dict(model=v.digest(target), graduation=seating(plates), seated=seated), file)
 
 
 if __name__ == "__main__":
@@ -50,4 +50,5 @@ if __name__ == "__main__":
     parser.add_argument("basis", type=Path)
     parser.add_argument("target", type=Path)
     parser.add_argument("--plates", type=Path, help="Seated, graduated plate assembly")
+    parser.add_argument("--seated", action="store_true", help="Load the body at the player's jaw and shoulder")
     export(**vars(parser.parse_args()))

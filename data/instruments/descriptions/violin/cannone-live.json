@@ -9,6 +9,12 @@
   "clearance_slope": 0.014,
   "tailpiece": {"length_m": 0.105, "volume_m3": 0.0000137065, "density_kg_m3": 1210},
   "max_normal_load_n": 2.3,
+  "supports": {
+    "source": "Jaw and shoulder contact centres from the posed study in scan axes. The specimen has no player or chin rest. Assumed circular footprints, bulk density and Poisson ratio. Parallel shear wave speeds for masseter and trapezius in healthy volunteers from https://pmc.ncbi.nlm.nih.gov/articles/PMC5886310/ serve as proxies in a passive isotropic half-space. They do not measure the assembled support through skin or clothing.",
+    "density_kg_m3": 1000, "poisson": 0.49,
+    "jaw": {"centre_m": [-0.0344,-0.0149,-0.2235], "radius_m": 0.016, "speed_m_s": 2.45},
+    "shoulder": {"centre_m": [0.0217,0.0324,-0.2132], "radius_m": 0.024, "speed_m_s": 3.20}
+  },
   "hold": {
     "source": "Ablitzer et al., Table III, bow B1 https://dael.euracoustics.org/bin/EAA/aaua_dl?document_id=65217#page=8. Mass and balance only. The mounting, grip and opposition describe a study posture. The heel and winding dimensions follow the bow in luthier.ts.",
     "mass_kg": 0.06079, "balance_m": 0.253, "heel_m": 0.051,
@@ -59,7 +65,7 @@
     "detache": "Alternate strokes within the available ribbon. Schoonderwaldt, bowing gestures, https://viennatalk.mdw.ac.at/papers/Pap_01_11_Schoonderwaldt.pdf",
     "martele": "Catch at rest, relax the index as the grip accelerates and brake after the draw. Simon Fischer, Martele, https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/156_martel%C3%A9.pdf",
     "staccato": "A sequence of short stopped strokes in the same direction until the next one needs more room.",
-    "spiccato": "Release the bow from above the string on each fresh note. Reverse the draw between notes. The grip balances the bow on contact and catches it on the way back up. The tensioned hair and string supply the reaction.",
+    "spiccato": "Release the bow from above the string on each fresh note. Reverse between notes and draw into contact during the drop. The grip balances the bow on contact and catches it on the way back up. The tensioned hair and string supply the reaction.",
     "tremolo": "Measured bowed tremolo, five to thirteen short draws per second of playing time. The left finger holds while the arm turns. Starts at eight, equivalent to sixteenth notes at 120 bpm.",
     "portato": "A small pulse of the bow hand for each fresh finger while drawing in one direction until the available hair runs out. For portato and measured bowed tremolo see https://www.vsl.co.at/academy/strings/violin.",
     "release": "After the last key in One bow, keep the stopping finger down for the first 165 ms of the bow lift. Ease the flexor load off over 190 ms. After 3 s of rest bring the fingers back with 0.15 N of load. A new note interrupts the gesture. These timings and forces are playing choices. The supports and the moving pads determine how the strings decay within the twelve-second budget."

@@ -185,7 +185,8 @@ function showNotes(){
     if(pianoKeys[midi]!==undefined)next.add(pianoKeys[midi])
     if(pads[midi])for(const id of pads[midi])next.add(id)
   }
-  $('heard').textContent=notes.length?notes.join(' · '):'—'
+  const unison=notes.length===2&&notes[0]===notes[1]
+  $('heard').textContent=unison?notes[0]+' × 2':notes.length?notes.join(' · '):'—'
   // Initialize aria-pressed on first display, then paint only changes in DOM order.
   const changed=[]
   if(pressed){
@@ -199,7 +200,9 @@ function showNotes(){
     b.setAttribute('aria-pressed',String(active))
   }
   pressed=next
-  $('where').textContent=notes.length?label(roots[latest])+' string · '+(playing.get(latest).stop.toFixed(1))+' st':'Four strings · G D A E'
+  $('where').textContent=notes.length===2?
+    [...playing.keys()].sort().map(i=>'GDAE'[i]).join(' + ')+' · '+(unison?'Unison':'Double stop'):
+    notes.length?label(roots[latest])+' string · '+playing.get(latest).stop.toFixed(1)+' st':'Four strings · G D A E'
   const changedStrings=litStrings===undefined?0b1111:litStrings^mask
   for(let i=0;i<4;i++){
     const bit=1<<i
@@ -293,23 +296,30 @@ function checkClosed(){
 }
 // D minor. Each attack uses the same finger and bow commands as the keys.
 const soloStudy=[
-  // A rise on D, a catch on A, then a quieter answer.
-  [62,375,0,'detache',.50],[65,417,1,'detache',.49],[69,578,1,'detache',.68],
-  [0,62],[74,355,2,'martele',.55],[73,329,2,'detache',.57],[74,749,2,'legato',.58],
-  [0,120],[72,330,2,'detache',.48],[70,306,2,'portato',.49],
-  [69,321,2,'portato',.51],[67,617,1,'detache',.46],[0,89],
+  // D minor. Start further from the bridge, then carry A towards the bridge.
+  // MIDI note, ms, lane, stroke, draw, pressure, wrist, contact (mm).
+  // A double stop adds the other pitch and its string to the same stroke.
+  [62,425,0,'detache',.62,.98,.78,32,65,1],[65,387,1,'detache',.56,.94,.69,29],
+  [69,560,1,'detache',.73,1,.91,24,69,2],[0,67],
+  [74,352,2,'martele',.67,1.06,.51,23],[73,275,2,'detache',.54,1,.54,25],
+  [74,629,2,'legato',.58,.95,.87,28],[0,114],
+  // A gentler answering pair on a continuing bow.
+  [72,345,2,'detache',.42,.92,.47,35],[70,310,2,'portato',.51,1,.87,30],
+  [69,290,2,'portato',.56,.95,.67,30],[67,540,1,'detache',.41,.87,.69,34],[0,121],
   // Three stopped bows and four rebounds on the same string.
-  [65,267,1,'staccato',.64],[69,258,1,'staccato',.54],[67,260,1,'staccato',.6],
-  [0,86],[65,212,1,'spiccato',.58],[64,209,1,'spiccato',.54],
-  [65,215,1,'spiccato',.61],[67,207,1,'spiccato',.64],[0,84],
-  // The tremolo holds the leading tone. Resolve it in a long draw.
-  [69,313,1,'martele',.65],[0,52],[73,986,2,'tremolo',.65],
-  [74,645,2,'detache',.58],[69,363,2,'legato',.51],[65,394,1,'legato',.44],
-  [0,77],[62,875,0,'detache',.38]
-].map(([midi,ms,string=0,stroke,level])=>({
+  [65,282,1,'staccato',.66,1,.58],[69,241,1,'staccato',.52,.91,.37],
+  [67,262,1,'staccato',.60,1,.48],[0,86],
+  [65,226,1,'spiccato',.61,1.17,.32,28],[64,192,1,'spiccato',.50,1.21,.3,28],
+  [65,196,1,'spiccato',.56,1.24,.3,28],[67,223,1,'spiccato',.68,1.12,.39,27],[0,83],
+  // Tremolo on the leading note, a long resolution, then a D low on G.
+  [69,281,1,'martele',.55,1.07,.59,25],[0,48],[73,961,2,'tremolo',.67,1,.64,25],
+  [74,549,2,'legato',.49,1.03,.92,24,65,1],[69,354,2,'detache',.48,.98,.55,27],
+  [65,423,1,'legato',.43,.96,.77,29],[0,97],[62,923,0,'detache',.39,.91,.8,33,62,1]
+].map(([midi,ms,string=0,stroke,level,pressure,vibrato,mm=0,other,lane])=>({
   midi,frames:ms*48,string,stop:midi?midi-roots[string]:0,
   effort:1,solo:true,attack:true,slide:false,
-  bow:midi?{stroke,level,pressure:1,vibrato:.68,rate:9}:undefined
+  pair:other?{midi:other,string:lane,stop:other-roots[lane],effort:1,motion:true}:undefined,
+  bow:midi?{stroke,level,pressure,vibrato,station:mm/1000,rate:9}:undefined
 }))
 // MIDI pitch, milliseconds, optional string index. Take D on G and
 // A on D so the player can rock a fingertip on both sustained notes.
@@ -331,6 +341,7 @@ function finishPhrase(){
   button.textContent=tour?'▶ Hear seven strokes':'Play a phrase'
   button.setAttribute('aria-pressed','false')
   if(tour){
+    options()
     $('guide').hidden=false
     $('nowBowing').hidden=true
     for(const b of strokes)b.setAttribute('aria-pressed',String(b.dataset.stroke===stroke))
@@ -349,6 +360,7 @@ function showStep(index){
   else if(note.midi){
     latest=note.string
     playing.set(latest,note)
+    if(note.pair)playing.set(note.pair.string,note.pair)
     if(note.bow){
       const caption=$('nowBowing')
       for(const b of strokes){
@@ -356,7 +368,8 @@ function showStep(index){
         b.setAttribute('aria-pressed',String(active))
         if(active){
           const detail=document.createElement('small')
-          detail.textContent=['G','D','A','E'][latest]+' string · '+Math.round(100*note.bow.level)+'% draw'
+          const lanes=note.pair?'GDAE'[latest]+' + '+'GDAE'[note.pair.string]:'GDAE'[latest]+' string'
+          detail.textContent=lanes+' · '+Math.round(100*note.bow.level)+'% draw'
           caption.replaceChildren(b.textContent,detail)
         }
       }

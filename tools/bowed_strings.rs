@@ -18,14 +18,19 @@ fs-math = { path = "../crates/fs-math" }
 //! unsplit round trips keep their original transfer.
 //! Use `--pivot-clear SECONDS` instead of `--roll` with the same three geometric
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
+//! Follow those offsets with `--incline` to turn the hand through the
+//! differential settlement of a loaded pair before leaving the plane.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
 pub mod causal_transit;
 #[path = "../crates/fs-sliding-spans/src/cycle_loss.rs"]
 mod cycle_loss;
 #[path = "../crates/fs-sliding-spans/src/rolling.rs"]
 mod rolling;
+#[path = "../crates/fs-sliding-spans/src/traverse.rs"]
+mod traverse;
 pub use fs_biomech::press as finger_contact;
 use fs_biomech::press::grasp::Handle;
+use traverse::Traverse;
 #[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
 pub mod guide_span;
 #[path = "../crates/fs-vfit/src/impedance.rs"]
@@ -813,18 +818,11 @@ struct SharedBow {
     last_speed: f64,
 }
 
-// Each strip spans all the strings. It can lose the departing string
-// while its neighbour is still compressed against both strings.
+// One history per edge. They can leave a support at different times.
 #[derive(Clone)]
 struct BowStrip {
     span: MovingSpan,
-    roll: [f64; 3],
-    pivot_steps: Option<u32>,
-    previous_drive: [f64; 4],
-    cut_at_zero: bool,
-    bearing: [bool; 4],
-    roll_steps: u32,
-    follow_steps: u32,
+    traverse: Traverse,
 }
 
 impl SharedBow {
@@ -866,67 +864,13 @@ impl SharedBow {
 
 impl BowStrip {
     fn press(&mut self, mut ports: [Contact; 4], hand_share: f64) -> [f64; 4] {
-        // Keep the unloaded neighbour only through the first loss of
-        // compression. A retake, a full lift or a new pair clears it.
-        let mut driven = (0..4).filter(|&i| ports[i].drive > 0.);
-        let pair = (driven.next(), driven.next());
-        let departing = match pair {
-            (Some(i), None) if !self.cut_at_zero && self.previous_drive[i] > 0. => {
-                (0..4).find(|&j| i.abs_diff(j) == 1 && self.bearing[j])
-            }
-            _ => None,
-        };
-        // The player's pressure share follows the roll across the bridge.
-        // In the rotating frame the two strings have opposite normal
-        // velocities. A lifted bow or a held double stop adds no motion.
-        for i in 0..3 {
-            let j = i + 1;
-            let before = self.previous_drive[i] + self.previous_drive[j];
-            let paired = ports[i].drive > 0. && ports[j].drive > 0.;
-            let finishing = (departing == Some(i) && ports[j].drive > 0.)
-                || (departing == Some(j) && ports[i].drive > 0.);
-            // A strip lying across both supports can redistribute force
-            // without rotating. Do not prescribe a second displacement
-            // from the changing force ratio in that case.
-            if self.pivot_steps.is_none() && before > 0. && (paired || finishing) {
-                let share = ports[j].drive / (ports[i].drive + ports[j].drive);
-                let speed = self.roll[i] * RATE * (share - self.previous_drive[j] / before);
-                ports[i].free += speed;
-                ports[j].free -= speed;
-            }
-        }
-        // If the outgoing string is still compressed at the end of the
-        // gesture, pivot about the incoming support until separation.
-        // A pressure-driven roll repeats the observed transfer duration.
-        // For a seated pair use the player's crossing time instead, since
-        // both supports may carry weight for an arbitrarily long time.
-        if let (Some(i), Some(j)) = pair {
-            if self.previous_drive[i] == 0. || self.previous_drive[j] == 0. {
-                self.roll_steps = 0;
-            }
-            self.roll_steps += 1;
-            self.follow_steps = 0;
-        } else if let (Some(i), Some(j)) = (pair.0, departing) {
-            let steps = self.pivot_steps.unwrap_or(self.roll_steps + 1);
-            if self.previous_drive[j] == 0. && self.follow_steps < steps {
-                let step = PI / f64::from(steps);
-                let angle = step * f64::from(self.follow_steps);
-                // From the common secant to the remaining tangent is
-                // half the tangent-to-tangent angle, at full spacing.
-                let arm = self.roll[i.min(j)] * if self.pivot_steps.is_some() { 0.5 } else { 1. };
-                ports[j].free += arm * RATE * (angle.cos() - (angle + step).cos());
-                self.follow_steps += 1;
-            }
-        }
-        self.previous_drive = ports.map(|p| p.drive);
-        // Compute the roll from the same full hand motion on both strips.
-        // Tilt apportions the imposed load only. Reactions are unilateral.
+        let drive = ports.map(|p| p.drive);
         for p in &mut ports {
             p.drive *= hand_share;
         }
-        let reactions = self.span.press_unloading(ports, departing);
-        self.bearing = reactions.map(|n| n > 0.);
-        reactions
+        self.traverse
+            .advance(&mut self.span, ports, drive)
+            .expect("unresolved span contact")
     }
 }
 
@@ -1303,16 +1247,16 @@ fn main() -> io::Result<()> {
             } else {
                 [0.; 3]
             };
-            assert!(roll.iter().all(|x| x.is_finite() && *x >= 0.));
+            let incline = pivot_steps.is_some() && args.next_if(|a| a == "--incline").is_some();
+            let cut = args.next_if(|a| a == "--cut-at-zero").is_some();
+            let mut traverse = Traverse::new(roll, pivot_steps, cut)
+                .ok_or_else(|| io::Error::other("invalid roll geometry"))?;
+            if incline && !traverse.incline(rows.map(|r| [r[0], r[1], r[6]])) {
+                return Err(io::Error::other("invalid supports for the inclined grip"));
+            }
             let strip = BowStrip {
                 span: normal,
-                roll,
-                pivot_steps,
-                previous_drive: [0.; 4],
-                cut_at_zero: args.next_if(|a| a == "--cut-at-zero").is_some(),
-                bearing: [false; 4],
-                roll_steps: 0,
-                follow_steps: 0,
+                traverse,
             };
             shared = Some(SharedBow {
                 board: args.next_if(|a| a == "--board").is_some(),
@@ -2295,16 +2239,48 @@ mod tests {
     }
 
     #[test]
+    fn g1_rollers_settling_under_a_transfer_tip_both_edges_of_a_belt() {
+        // Two supports centred on 160 mm cables under 100 and 200 N.
+        // Transfer 0.2 N in 20 ms. From the two vertical components of
+        // tension, the first rises 80 µm and the second drops 40 µm.
+        // Removing translation leaves 60 µm per side, or 3 mm/s.
+        let belt = BowStrip {
+            span: MovingSpan::new(RATE, 0.6, 0.006, 70., 0., 20., 32),
+            traverse: Traverse::new([0.; 3], Some(32 * BLOCK as u32), false).unwrap(),
+        };
+        let mut cables = [[0.16, 100., 0.08]; 4];
+        cables[2][1] = 200.;
+        for edge in [0.25, 0.75] {
+            let mut tilted = belt.clone();
+            let mut level = belt.clone();
+            assert!(tilted.traverse.incline(cables));
+            // Equal initial sag. The tilt begins with the transfer.
+            for n in 0..=20 * BLOCK {
+                let transfer = 10. * n as f64 / RATE;
+                let mut rollers = [0., 0.4 - transfer, 0.8 + transfer, 0.].map(|drive| Contact {
+                    fraction: 0.48,
+                    drive,
+                    free: 0.,
+                    mobility: 0.3,
+                });
+                rollers[2].fraction = 0.52;
+                let a = tilted.press(rollers, edge);
+                if n > 0 {
+                    rollers[1].free = 0.003;
+                    rollers[2].free = -0.003;
+                }
+                let b = level.press(rollers, edge);
+                assert!(a[1] + a[2] > 0.);
+                assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-10));
+            }
+        }
+    }
+
+    #[test]
     fn g3_crossing_releases_at_separation_and_does_not_recatch_the_unloaded_string() {
         let mut bow = BowStrip {
             span: MovingSpan::new(RATE, 0.61, 0.0062, 70., 2.108e-4, 20., 64),
-            roll: [0.001, 0.0014, 0.0016],
-            pivot_steps: None,
-            previous_drive: [0.; 4],
-            cut_at_zero: false,
-            bearing: [false; 4],
-            roll_steps: 0,
-            follow_steps: 0,
+            traverse: Traverse::new([0.001, 0.0014, 0.0016], None, false).unwrap(),
         };
         let mut ports = [0.024, 0.008, -0.008, -0.024].map(|x| Contact {
             fraction: (0.3 + x) / 0.61,
@@ -2319,9 +2295,9 @@ mod tests {
         // A force shift on a seated pair adds no kinematic sweep.
         // After the shift, lift the outgoing support by the half angle.
         let mut pivot = bow.clone();
-        pivot.pivot_steps = Some(32 * BLOCK as u32);
+        pivot.traverse.pivot_steps = Some(32 * BLOCK as u32);
         let mut level = bow.clone();
-        level.roll = [0.; 3];
+        level.traverse.roll = [0.; 3];
         let mut shift = ports;
         shift[1].drive = 0.4;
         shift[2].drive = 0.6;
@@ -2341,12 +2317,12 @@ mod tests {
             let b = level.press(moving, 1.);
             assert!((a[1] - b[1]).abs() < 1e-10 && (a[2] - b[2]).abs() < 1e-10);
         }
-        assert!(pivot.bearing[1]);
-        bow.roll_steps = 36 * BLOCK as u32 - 1;
+        assert!(pivot.traverse.bearing[1]);
+        bow.traverse.roll_steps = 36 * BLOCK as u32 - 1;
         assert!(initial[1] > 0. && initial[2] > 0.);
         ports[1].drive = 0.;
         let mut cut = bow.clone();
-        cut.cut_at_zero = true;
+        cut.traverse.cut_at_zero = true;
         let previous = cut.press(ports, 1.);
         let next = bow.press(ports, 1.);
         assert_eq!(previous[1], 0.);
@@ -2370,9 +2346,9 @@ mod tests {
         // Keep the former string moving toward the bow. Without a
         // follow-through it would continue to press on the hair.
         let mut stopped = bow.clone();
-        stopped.roll = [0.; 3];
+        stopped.traverse.roll = [0.; 3];
         let mut separated = false;
-        for _ in 0..=bow.roll_steps {
+        for _ in 0..=bow.traverse.roll_steps {
             let held = stopped.press(ports, 1.);
             if bow.press(ports, 1.)[1] == 0. {
                 assert!(held[1] > 0.);

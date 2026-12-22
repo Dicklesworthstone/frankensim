@@ -4,7 +4,7 @@ import numpy as np
 from radiating_surface import geometry
 from elastic_alloy import properties
 from elastic_attachment import (Frame, arm, longitudinal_section as timber, rectangle,
-                                supported_patches)
+                                supported_patches, wave_supports)
 from section_variation import vary_thickness
 
 # Two spruce blocks. The scan separates the lower but not the upper
@@ -37,8 +37,10 @@ def bridge_sections(source, nodes, tri, nominal):
 
 
 class Fittings:
-    def __init__(self, source, *, rim=True, held=True, metal=None, recoil=False, densities=None):
+    def __init__(self, source, *, rim=True, held=True, metal=None, recoil=False, densities=None,
+                 supports=None):
         self.source = source
+        self.contacts = supports
         self.densities = densities
         self.areal_mass = {} if recoil else None
         self.rim, self.held = rim, held
@@ -192,8 +194,14 @@ class Fittings:
         return volume
 
     def supports(self, xyz, flux):
-        # Assumed distributed jaw and shoulder contact, fixed footprints.
-        # The CT specimen contains neither a player nor a chin rest.
-        if self.held:
+        if not self.held:
+            return
+        if self.contacts is None:
+            # Keep the matched material studies on the original support.
             footprints = [([-.040, -.014, -.229], .016), ([.022, .030, -.216], .024)]
             yield from supported_patches(xyz, flux, footprints, 1000., 1000., .49)
+            return
+        sites = (self.contacts["jaw"], self.contacts["shoulder"])
+        patches = ((s["centre_m"], s["radius_m"], s["speed_m_s"]) for s in sites)
+        yield from wave_supports(xyz, flux, patches, self.contacts["density_kg_m3"],
+                                 self.contacts["poisson"])

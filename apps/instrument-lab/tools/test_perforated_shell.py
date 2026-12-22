@@ -3,11 +3,28 @@ import unittest
 
 import numpy as np
 
-from elastic_attachment import section_directions, supported_patches, transverse_ports
+from elastic_attachment import section_directions, supported_patches, transverse_ports, wave_supports
 from perforated_shell import interior, join, openings, project
 
 
 class VentedCase(unittest.TestCase):
+    def test_g1_machine_on_two_soils(self):
+        # Circular 0.2 m feet on sands. At 1800 kg/m³, shear speeds of
+        # 100 and 200 m/s correspond to shear moduli of 18 and 72 MPa.
+        # A static 9600 N on the first foot sinks it 1 mm (Boussinesq).
+        xyz = np.array([[0., 0., 0.], [1., 0., 0.]])
+        flux = np.pi*.1**2 * np.eye(2)
+        feet = [(xyz[0], .1, 100.), (xyz[1], .1, 200.)]
+        (a, k, d), (b, k2, d2) = wave_supports(xyz, flux, feet, 1800., .25)
+        np.testing.assert_allclose([a, b], np.eye(2))
+        self.assertAlmostEqual(9600/k, .001)
+        self.assertAlmostEqual(d, 8160.)
+        self.assertAlmostEqual(k2/k, 4.)
+        self.assertAlmostEqual(d2/d, 2.)
+        for speed in (-100., 0., np.nan, np.inf):
+            with self.assertRaises(ValueError):
+                next(wave_supports(xyz, flux, [(xyz[0], .1, speed)], 1800., .25))
+
     def test_g1_tapered_plenum_and_rectangular_ports(self):
         # Two 20 mm square openings each surrounded by a 10 mm flange.
         square = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])

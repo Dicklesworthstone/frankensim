@@ -222,11 +222,11 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     observation = {}
     metal = yellow_gold() if gold else None
     wires, _, sections = instrument(steel, metal=metal, concert=concert)
+    hands = np.load(src/"hands.npz")
     model = assembly(basis, wires, elements, observation, metal, concert=concert, recoil=recoil,
-                     plates=plates)
+                     plates=plates, seated=bool(hands.get("seated", False)))
     mesh = replace(MESH, table=plates) if plates is not None else MESH
     body, _, flux, neck, _ = model
-    hands = np.load(src/"hands.npz")
     for name in ("returns.f64","player.bin"):
         if (name in hands) != bool(performer) or (src/name).is_file() != bool(performer):
             raise ValueError("--performer must match the mechanical take")
@@ -359,6 +359,9 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
                 hair=bow(wires)[1][0], radii=[s[1] for s in sections], steel=steel, order=order)
     if performer:
         meta.update(player=str(hands["player.bin"]),returns=str(hands["returns.f64"]))
+    if hands.get("seated", False):
+        from violin_hands import CARD
+        meta["supports"] = CARD["supports"]
     if concert:
         pair = front_pair()
         meta.update(concert=True, sleeve=dict(string=sleeve[0], distance=sleeve[1], mass=sleeve[2]),
