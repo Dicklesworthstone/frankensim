@@ -13,7 +13,8 @@ export const AUDIO_DISCLAIMER_LABEL =
   "Synthesized sound design (WebAudio/BPF/4-cyl model), not an acoustic simulation claim";
 
 /** Propeller blade passage frequency [Hz]: BPF = blade_count · RPM / 60 = blade_count · (omega / 2π).
- * For the 1903 Flyer with twin 2-blade props, bladeCount = 2.
+ * For the 1903 Flyer with twin 2-blade props, bladeCount = 2. One engine drives both propellers through
+ * chains, and the model gives them one shaft speed, so they sound one tone and never beat.
  */
 export function propBpfHz(propOmegaRadS: number, bladeCount = 2): number {
   if (propOmegaRadS <= 0 || bladeCount <= 0) {
@@ -23,29 +24,11 @@ export function propBpfHz(propOmegaRadS: number, bladeCount = 2): number {
   return rps * bladeCount;
 }
 
-/** Twin-propeller partially-coherent BPF frequencies [Hz].
- * The Flyer had two counter-rotating 2-blade propellers driven by crossed/uncrossed
- * chains at a 23:8 engine-to-prop reduction. Slight blade pitch/inflow discrepancies
- * and chain elasticity produce a slight beat frequency (~0.3-0.5 Hz) between the two
- * props, creating characteristic twin-rotor beating.
- */
-export function twinPropBpfHz(
-  propOmegaRadS: number,
-  bladeCount = 2,
-  inflowAsymmetry01 = 0.038,
-): { readonly bpfLeftHz: number; readonly bpfRightHz: number; readonly beatHz: number } {
-  const nominal = propBpfHz(propOmegaRadS, bladeCount);
-  if (nominal <= 0) {
-    return { bpfLeftHz: 0, bpfRightHz: 0, beatHz: 0 };
-  }
-  const delta = nominal * Math.min(0.1, Math.max(0, inflowAsymmetry01));
-  const left = Math.max(0, nominal - delta * 0.5);
-  const right = Math.max(0, nominal + delta * 0.5);
-  return {
-    bpfLeftHz: left,
-    bpfRightHz: right,
-    beatHz: right - left,
-  };
+/** How hard a gust works the airframe, in [0, 1]: how far the engine's wind (along the flight line, and toward the
+ * aircraft's right) stands from the launch's mean headwind, full at 4 m/s. It sets how often the wood creaks; a
+ * choice of sound, not a load. */
+export function gust01(windAlongMps: number, windRightMps: number, headwindMps: number): number {
+  return Math.min(1, Math.hypot(windAlongMps + headwindMps, windRightMps) / 4);
 }
 
 /** Airframe turbulence / wire noise gain [0, 0.35].
@@ -222,7 +205,7 @@ export class FlightAudio {
     // Wire whistling: high bandpass for rigging whistling in the wind.
     this.wireGain = mkNoise(1600, "bandpass", 0);
 
-    // Twin counter-rotating propeller blade passage nodes
+    // Blade passage of the two propellers, which turn at one speed.
     const pGain = ctx.createGain();
     pGain.gain.value = 0;
     const pFilter = ctx.createBiquadFilter();
@@ -231,27 +214,19 @@ export class FlightAudio {
     pGain.connect(pFilter);
     pFilter.connect(master);
 
-    const propL = ctx.createOscillator();
-    propL.type = "sine";
-    propL.frequency.value = 12;
-    propL.connect(pGain);
-    propL.start();
+    const prop = ctx.createOscillator();
+    prop.type = "sine";
+    prop.frequency.value = 12;
+    prop.connect(pGain);
+    prop.start();
 
-    const propR = ctx.createOscillator();
-    propR.type = "sine";
-    propR.frequency.value = 12.4;
-    propR.connect(pGain);
-    propR.start();
-
-    this.propBeatingGain = pGain;
-    this.propBeatingOscL = propL;
-    this.propBeatingOscR = propR;
+    this.propGain = pGain;
+    this.propOsc = prop;
   }
 
   private wireGain: GainNode | null = null;
-  private propBeatingOscL: OscillatorNode | null = null;
-  private propBeatingOscR: OscillatorNode | null = null;
-  private propBeatingGain: GainNode | null = null;
+  private propOsc: OscillatorNode | null = null;
+  private propGain: GainNode | null = null;
 
   /** Per-frame mix update (cheap: AudioParams only). Optional fields:
    * gust01 drives structural creaks; surfFacing01 (camera dot toward
@@ -277,21 +252,15 @@ export class FlightAudio {
     );
     const t = this.ctx.currentTime;
     const engFreq = engineFreqHz(state.propOmegaRadS);
-    const twinBpf = twinPropBpfHz(state.propOmegaRadS, 2);
 
     this.engineGain.gain.setTargetAtTime(this.muted ? 0 : mix.engine * 0.52, t, 0.08);
     this.engineOsc.frequency.setTargetAtTime(engFreq, t, 0.06);
     if (this.engineSub !== null) {
       this.engineSub.frequency.setTargetAtTime(engFreq / 2, t, 0.06);
     }
-    if (
-      this.propBeatingGain !== null &&
-      this.propBeatingOscL !== null &&
-      this.propBeatingOscR !== null
-    ) {
-      this.propBeatingGain.gain.setTargetAtTime(this.muted ? 0 : mix.engine * 0.28, t, 0.08);
-      this.propBeatingOscL.frequency.setTargetAtTime(Math.max(4, twinBpf.bpfLeftHz), t, 0.06);
-      this.propBeatingOscR.frequency.setTargetAtTime(Math.max(4, twinBpf.bpfRightHz), t, 0.06);
+    if (this.propGain !== null && this.propOsc !== null) {
+      this.propGain.gain.setTargetAtTime(this.muted ? 0 : mix.engine * 0.4, t, 0.08);
+      this.propOsc.frequency.setTargetAtTime(Math.max(4, propBpfHz(state.propOmegaRadS)), t, 0.06);
     }
     if (this.windGain !== null) {
       // Wind bed + square-law rush layered under one clamp.

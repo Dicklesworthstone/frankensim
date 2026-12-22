@@ -143,6 +143,19 @@ test("the view copies the engine's control and state readings", () => {
   assert.deepEqual([v.onRail, v.railReleased, v.skidInContact], [true, false, false]);
 });
 
+test("the view carries the engine's wind, and a gust reaches it over about a step", () => {
+  const steady = viewFromSnapshot(snapshot({ [K.windX]: -12, [K.alpha]: 0.1 }), LAUNCH);
+  assert.deepEqual(steady.windMps, [-12, 0]);
+  assert.equal(steady.alphaRad, 0.1);
+  const gust = viewFromSnapshot(snapshot({ [K.windX]: -15, [K.windY]: 2, [K.windZ]: 9 }), LAUNCH);
+  assert.deepEqual(gust.windMps, [-15, 2], "along the flight line and toward the right; the vertical part is not scenery");
+  const mid = smoothView(steady, gust, 1 / 60, 0.05);
+  assert.ok(mid.windMps[0] < -12 && mid.windMps[0] > -15 && mid.windMps[1] > 0 && mid.windMps[1] < 2);
+  const done = smoothView(steady, gust, 10, 0.05);
+  near(done.windMps[0], -15, 1e-6);
+  near(done.windMps[1], 2, 1e-6);
+});
+
 test("smoothing moves the view toward the engine without overshooting and takes the flags", () => {
   const from = viewFromSnapshot(snapshot({ [K.timeS]: 0, [K.posX]: 0, [K.canardApplied]: 0 }), LAUNCH);
   const to = viewFromSnapshot(snapshot({ [K.timeS]: 1, [K.posX]: 3, [K.canardApplied]: 0.3, [K.onRail]: 0, [K.skidInContact]: 1 }), LAUNCH);

@@ -5,10 +5,10 @@ import {
   AUDIO_DISCLAIMER_LABEL,
   airframeNoiseGain,
   engineFreqHz,
+  gust01,
   mixLevels,
   propBpfHz,
   rpm01FromOmega,
-  twinPropBpfHz,
   windRushGain,
 } from "../src/audio.ts";
 
@@ -42,30 +42,14 @@ test("propBpfHz satisfies exact BPF math = blade_count * RPM / 60", () => {
   assert.equal(propBpfHz(propOmegaTrim, -1), 0, "negative blade count produces zero BPF");
 });
 
-test("twinPropBpfHz generates partially-coherent left/right BPF with bounded beat frequency", () => {
-  const propOmegaTrim = ((1025 * (8 / 23)) / 60) * 2 * Math.PI;
-  const nominal = propBpfHz(propOmegaTrim, 2);
-  const twin = twinPropBpfHz(propOmegaTrim, 2, 0.04);
-
-  assert.ok(twin.bpfLeftHz > 0 && twin.bpfRightHz > 0, "both rotor BPFs positive");
-  assert.ok(
-    Math.abs((twin.bpfLeftHz + twin.bpfRightHz) / 2 - nominal) < 1e-6,
-    "average of twin BPFs equals nominal BPF",
-  );
-  assert.ok(
-    Math.abs(twin.beatHz - (twin.bpfRightHz - twin.bpfLeftHz)) < 1e-6,
-    "beat frequency equals difference between right and left",
-  );
-  assert.ok(
-    twin.beatHz > 0.2 && twin.beatHz < 1.0,
-    `beat frequency ${twin.beatHz} Hz in expected acoustic envelope`,
-  );
-
-  // At zero speed, twin returns zero frequencies
-  const zeroTwin = twinPropBpfHz(0, 2);
-  assert.equal(zeroTwin.bpfLeftHz, 0);
-  assert.equal(zeroTwin.bpfRightHz, 0);
-  assert.equal(zeroTwin.beatHz, 0);
+test("a gust is a departure from the launch's mean headwind: a steady wind of any strength is none", () => {
+  for (const headwind of [0, 5, 12.07]) {
+    assert.equal(gust01(-headwind, 0, headwind), 0, `steady ${headwind} m/s`);
+  }
+  assert.equal(gust01(-14, 0, 12), 0.5, "2 m/s stronger along the line");
+  assert.equal(gust01(-10, 0, 12), 0.5, "a lull works the frame as a gust does");
+  assert.equal(gust01(-12, 3, 12), 0.75, "a side gust counts");
+  assert.equal(gust01(-30, 0, 12), 1, "and it is bounded");
 });
 
 test("airframeNoiseGain models airspeed scaling and separation / stall buffet boost", () => {
@@ -175,7 +159,6 @@ test("scripted flight fixture tracks parameters across flight stages", () => {
   for (const frame of flightStages) {
     const engF = engineFreqHz(frame.propOmega);
     const bpf = propBpfHz(frame.propOmega, 2);
-    const twin = twinPropBpfHz(frame.propOmega, 2);
     const mix = mixLevels(
       rpm01FromOmega(frame.propOmega),
       frame.airspeed,
@@ -186,7 +169,6 @@ test("scripted flight fixture tracks parameters across flight stages", () => {
 
     assert.ok(engF >= 8 && engF <= 40, `engine freq ${engF} valid at t=${frame.timeS}`);
     assert.ok(bpf >= 0 && bpf <= 15, `bpf ${bpf} valid at t=${frame.timeS}`);
-    assert.ok(twin.bpfLeftHz <= twin.bpfRightHz, `twin order valid at t=${frame.timeS}`);
     assert.ok(mix.engine >= 0 && mix.engine <= 0.5, `mix.engine valid at t=${frame.timeS}`);
     assert.ok(wireNoise >= 0 && wireNoise <= 0.35, `wireNoise valid at t=${frame.timeS}`);
     if (frame.onRail) {

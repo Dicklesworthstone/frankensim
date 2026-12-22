@@ -21,6 +21,10 @@ export interface FlightView {
   airspeedMps: number;
   /** Ground speed [m/s]. */
   groundSpeedMps: number;
+  /** Angle of attack [rad]. */
+  alphaRad: number;
+  /** The engine's wind over the ground at the aircraft, gusts included [m/s]: along the flight line, and toward the aircraft's right. */
+  windMps: [number, number];
   /** Simulated time [s]. */
   timeS: number;
   onRail: boolean;
@@ -146,6 +150,8 @@ export function viewFromSnapshot(s: FlightSnapshot, launch: Vec3): FlightView {
     omegaPropRadS: s.omegaProp,
     airspeedMps: s.airspeed,
     groundSpeedMps: Math.hypot(s.velNed[0], s.velNed[1], s.velNed[2]),
+    alphaRad: s.alpha,
+    windMps: [s.windNed[0], s.windNed[1]],
     timeS: s.timeS,
     onRail: s.onRail,
     railReleased: s.railReleased,
@@ -184,6 +190,11 @@ export function smoothView(prev: FlightView, target: FlightView, dtS: number, ta
     omegaPropRadS: prev.omegaPropRadS + (target.omegaPropRadS - prev.omegaPropRadS) * t,
     airspeedMps: prev.airspeedMps + (target.airspeedMps - prev.airspeedMps) * t,
     groundSpeedMps: prev.groundSpeedMps + (target.groundSpeedMps - prev.groundSpeedMps) * t,
+    alphaRad: prev.alphaRad + (target.alphaRad - prev.alphaRad) * t,
+    windMps: [
+      prev.windMps[0] + (target.windMps[0] - prev.windMps[0]) * t,
+      prev.windMps[1] + (target.windMps[1] - prev.windMps[1]) * t,
+    ],
     timeS: Math.max(prev.timeS, target.timeS),
     // A release, a touch or a rest changes the scene in the frame the engine reports it. Eased with the
     // pose they never changed: frame by frame the share is never complete, so the pose stays about one

@@ -7,7 +7,9 @@ Worker steps it, and the page draws what the engine reports. The page computes n
 physics of its own.
 
 Live at `https://frankensim.org/wright-flyer/`, served the way the chronometer is
-served at `/chronometer`.
+served at `/chronometer`. The page served there was built on 2026-11-27
+(`/wright-flyer/build.json`), before ground effect and gusts reached the engine
+(2026-11-29): what this file says of either holds for a local build only.
 
 ## Running it
 
@@ -136,8 +138,11 @@ restart, `M` sound, `Esc` closes panels.
 | Derrick catapult, 1904 | `FlyerDynamicCard::huffman_1904_catapult`: the 1,400 lb derrick weight, a 30 m rail and a near-calm 2 m/s wind, on the conditions the registered `huffman_scenario` declares (summer air at 1.17 kg/m³, estimated) |
 | Already flying | `FlyerDynamicCard::airborne_trim_cruise`: the design's trim point, 15 m up, at the trim airspeed in whatever wind the link gives |
 
-The headwind is steady and blows along the rail; the page passes it to the engine
-and the engine owns it.
+The mean headwind blows along the rail; the page passes it to the engine and the
+engine owns it. With a gust seed the engine adds its gusts, and every snapshot
+carries the wind at the aircraft. The flag, sand, grass, smoke, far birds and sea
+are drawn from that wind, and the airframe's creaks from its departure from the mean.
+In calm air the flag hangs and the smoke rises straight.
 
 ## The assist
 
@@ -210,7 +215,16 @@ close with zero refusals; only the unassisted 40 mph gale catapult at `17.9 m/s`
 above the page's 35 mph wind slider cap, still hits a coupled-step
 non-convergence at `t = 4.01 s`).
 
+In a browser the calm 1903 launch does not finish: with the assist on, the engine
+package of 2026-12-03 stops at 4.67 s with a coupled-step non-convergence, and the
+page says so (`frankensim-rc-1109-root-3gc12.29.49`).
+
 ## The page
+
+Every number on the page is Estimated, and the result card, the Lab and About say
+so. When the engine's card reports where its wing sections begin to stall
+(`stall_start_rad`), the page warns while the aircraft flies past that angle and the
+result repeats it.
 
 The invitation names the launch and says what the model's numbers give for it.
 The bar holds five readouts with their units, the state of the flight, and the
@@ -248,6 +262,7 @@ falsifier failed, 5 the setup was refused.
 | `conditions` | the catapult launch chosen on the panel is built, named and flown |
 | `keyboard` | `S` pulls, the lever stays, `Space` recentres, and a focused slider keeps its arrows |
 | `mobile` | by touch, upright and on its side: a bar that leaves the view to the scene, a named menu, Conditions in reach |
+| `instruments` | About names nothing the page lacks, and every control its table names is on the page |
 
 One row: `node e2e/page.mjs --row=recorded`. The falsifier alone:
 `npm run test:e2e:falsifier`.
@@ -279,10 +294,8 @@ The classes match the other demos:
 | Mean wind and opt-in seeded gusts | Mean wind declared in `FlyerControls::wind_world_mps`; opt-in gusts **core solve** via 120 Hz exact-discrete Ornstein-Uhlenbeck (`fs_atmo::ou::StationaryOuPath`, `FlyerGustSpec::kitty_hawk_dec17_estimated` declared Estimated) | `system.rs`, `FlyerDynamicAircraft::set_gusts` | `fs-atmo` |
 | Assist | **scripted**: a pitch damper with hand-tuned gains | `PitchDamper` | — |
 | Air density with altitude, two-way wing-to-disk downwash feedback, zero-airspeed bluff drag, high-induction vortex-ring wake (`a > 0.4`), engine compression/clutch braking torque, added mass, structural impact, wingtip or canard strike | not modelled (`V_air = 0` and `a > 0.4` wake reversal return typed refusals) | — | — |
-| Eigenmodes tile: poles | core solve: fs-flyer's augmented linearization (rigid u, w, q, θ; canard angle and rate; common prop speed; no pilot) at the canonical trim, with structural mode-family attribution, computed once by the wasm export `flyer_modes_json`. The poles belong to the trim, not the live state | `fs-flyer` `augmented.rs` (`canard_control_column`, `build_engine`, `attribute_modes`), `fs-flyer-wasm` `modes_json` | fs-flyer |
-| Field instruments: force overlay, tracers, porpoising, the eigenmodes tile's live-state projection, field glyphs, sweeps, lateral view | scripted. Each of these readouts is made up in the page from the live state, and its first line says so ("ILLUSTRATION" or "APPROX"). Example: the glyph field is the aircraft's velocity with a 2 % shear. fs-flyer's field service is not called | `src/instruments.ts` | — |
 | Readouts, Lab panel, flight card | **display only**: every number is a snapshot field or a fact read off snapshots | `src/hud.ts`, `src/kernel/engineClient.ts` | — |
-| Diorama, airframe, sound, cameras | **display only**. The wind-made-visible systems are driven at a fixed 10.7 m/s; the engine's wind is not given to them | `src/flyerScene.ts`, `src/dressing3d.ts`, `src/audio.ts` | — |
+| Diorama, airframe, sound, cameras | **display only**. The flag, sand, grass, smoke, far birds and sea take the engine's wind at the aircraft; how far each one moves in it is an illustration. The two propellers share the engine's one shaft speed, so they sound one tone with no beat | `src/flyerScene.ts`, `src/dressing3d.ts`, `src/audio.ts` | — |
 | The five men | **display only**. The kitchen lab's people system: skinned bodies with two-bone IK, drawn procedurally until each cohort's detailed body has loaded, dressed for 1903 in `src/people.ts`. Orville's stride places his feet by `src/gait.ts`; where he goes and when he lets go come from `src/dressing.ts`; the pilot's hands follow the canard deflection and the warp the engine applied | `src/people.ts`, `src/gait.ts` | `apps/kitchen-web/src/three/models/people.ts` |
 
 ## Not modelled, and what the page does about it

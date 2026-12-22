@@ -239,15 +239,10 @@ test("RC0b source falsifier: instruments.ts and menu.ts contain zero fabricated 
   assert.equal(/evidenced-pass/.test(instSrc), false);
   assert.equal(/["'][0-9a-f]{64}["']/i.test(menuSrc), false);
 
-  const badgeRow = ORIGIN_ROWS.find((r) => r.part.includes("Evidence badges"));
-  assert.ok(badgeRow, "origin table must disclose Evidence badges & scorecard");
-  assert.equal(badgeRow.origin, "unavailable");
-  assert.match(badgeRow.detail, /NO_RECEIPT_SOURCE/);
-
-  const instRow = ORIGIN_ROWS.find((r) => r.part.includes("Field instruments"));
-  assert.ok(instRow, "origin table must disclose Field instruments");
-  assert.equal(instRow.origin, "scripted");
-  assert.match(instRow.detail, /ILLUSTRATION/);
+  // The page does not load instruments.ts, so its About table must not list the badges or the field instruments.
+  const mainSrc = ["main.ts", "hud.ts", "flyerScene.ts"].map((f) => readFileSync(path.join(srcRoot, f), "utf8")).join("\n");
+  assert.equal(/instruments\.ts/.test(mainSrc), false);
+  assert.equal(ORIGIN_ROWS.some((r) => /badge|scorecard|instrument/i.test(r.part)), false);
 });
 
 test("RC0b .15.1: evidence tiles emit NO_RECEIPT_SOURCE only and real builders reject forged passes/digests", async () => {

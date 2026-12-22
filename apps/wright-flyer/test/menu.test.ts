@@ -148,19 +148,21 @@ test("journey stages chain watch -> assist -> authentic -> porpoises with honest
   jlog("journey-chain", `"stages":${JOURNEY_STAGES.length}`);
 });
 
-test("origin table labels core, scripted, display-only, and unavailable subsystems honestly", () => {
+test("origin table labels core, in-app, scripted and display-only parts, and names only what the page has", () => {
   const classes = new Set(ORIGIN_ROWS.map((r) => r.origin));
-  for (const required of ["core solve", "scripted", "display only", "unavailable"] as const) {
+  for (const required of ["core solve", "in-app model", "scripted", "display only"] as const) {
     assert.ok(classes.has(required), `origin table covers ${required}`);
   }
   assert.match(NOT_MODELLED_NOTE, /added mass/i);
   assert.match(NOT_MODELLED_NOTE, /structural impact/i);
   assert.match(NOT_MODELLED_NOTE, /zero-airspeed/i);
-  assert.ok(
-    ORIGIN_ROWS.some(
-      (r) => /attract|demo=1/i.test(r.part) && r.origin === "scripted" && /kinematic illustration/i.test(r.detail),
-    ),
-    "origin table must explicitly disclose the attract / ?demo=1 kinematic illustration",
+  const scenery = ORIGIN_ROWS.find((r) => /^Flag, sand/.test(r.part));
+  assert.equal(scenery?.origin, "display only", "scenery that follows the engine's wind is still not a solve");
+  assert.match(scenery?.detail ?? "", /illustration/);
+  // What each row offers the pilot is checked against the built page's own controls in e2e/page.mjs.
+  assert.deepEqual(
+    ORIGIN_ROWS.flatMap((r) => (r.control === undefined ? [] : [r.control])),
+    ["Lab", "Conditions", "Assist", "Canard", "Sound"],
   );
   jlog("origin-table", `"rows":${ORIGIN_ROWS.length}`);
 });

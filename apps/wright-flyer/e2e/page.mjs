@@ -13,12 +13,13 @@
 //   conditions   the catapult launch is chosen on the panel and flown
 //   keyboard     the keys move the controls, Space recentres them, a focused slider keeps its arrows
 //   mobile       a phone's bar, menu and panel work by touch, upright and on its side
-//   instruments  About origin disclosures and built bundle never fabricate evidence badges/digests
+//   instruments  About names only what the page has, and the bundle fabricates no evidence digests
 //
 // Exit: 0 pass · 3 a check failed · 4 the falsifier failed · 5 setup refusal.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
+import { ORIGIN_ROWS } from "../src/menu.ts";
 import { makeArtifactDir, startVitePreview } from "./serve.mjs";
 
 const SUITE = "wf-page-e2e";
@@ -98,7 +99,7 @@ class Boot {
     const browser = await puppeteer.launch({
       executablePath: chromeBin,
       headless: true,
-      args: ["--disable-dev-shm-usage", "--window-size=1400,1000"],
+      args: ["--disable-dev-shm-usage", "--mute-audio", "--window-size=1400,1000"],
       defaultViewport: { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, isMobile: viewport.touch === true, hasTouch: viewport.touch === true },
     });
     const boot = new Boot(browser);
@@ -519,23 +520,24 @@ async function rowInstruments(baseUrl, chromeBin) {
     const aboutOpen = await boot.until((s) => s.panels.includes("About this model"), 5000);
     check("instruments: About panel opens on the built page", aboutOpen.ok, { panels: aboutOpen.state?.panels ?? [] });
 
-    const domAudit = await boot.page.evaluate(() => {
+    const domAudit = await boot.page.evaluate((controls) => {
       const panel = document.querySelector("aside.panel[aria-label='About this model']");
       const details = panel?.querySelector("details");
       if (details) details.open = true;
       const panelText = panel?.textContent ?? "";
       const fullText = document.body.textContent ?? "";
+      const names = [...document.querySelectorAll("button, [role='slider']")].map((el) => el.getAttribute("aria-label") ?? "");
       return {
-        panelText,
-        hasNoReceiptSource: panelText.includes("NO_RECEIPT_SOURCE"),
-        hasUnavailableBadges: panelText.includes("Evidence badges & scorecard") && panelText.includes("unavailable"),
-        hasIllustrationDisclosure: panelText.includes("Field instruments") && panelText.includes("ILLUSTRATION"),
+        namesWhatIsAbsent: ["tracers", "eigenmodes", "demo=1", "badges", "scorecard"].filter((word) => panelText.includes(word)),
+        saysEstimated: panelText.includes("Every number here is Estimated"),
+        rowsWithoutControl: controls.filter((control) => !names.some((name) => name.startsWith(control))),
         hasSyntheticA64: fullText.includes("a".repeat(64)),
         hasSyntheticB64: fullText.includes("b".repeat(64)),
       };
-    });
-    check("instruments: About panel discloses Evidence badges & scorecard as unavailable (NO_RECEIPT_SOURCE)", domAudit.hasNoReceiptSource && domAudit.hasUnavailableBadges, domAudit, { falsifier: true });
-    check("instruments: About panel discloses Field instruments as ILLUSTRATION", domAudit.hasIllustrationDisclosure, domAudit, { falsifier: true });
+    }, ORIGIN_ROWS.flatMap((row) => (row.control === undefined ? [] : [row.control])));
+    check("instruments: About names nothing the page lacks", domAudit.namesWhatIsAbsent.length === 0, domAudit, { falsifier: true });
+    check("instruments: every control the About table names is on the page", domAudit.rowsWithoutControl.length === 0, domAudit, { falsifier: true });
+    check("instruments: About says every number is Estimated", domAudit.saysEstimated, domAudit, { falsifier: true });
     check("instruments: live DOM contains zero fabricated 64-hex digests", !domAudit.hasSyntheticA64 && !domAudit.hasSyntheticB64, domAudit, { falsifier: true });
     await boot.shot("instruments-01-about-disclosures");
     check("instruments: nothing went wrong in Chrome", boot.problems.length === 0, { problems: boot.problems });

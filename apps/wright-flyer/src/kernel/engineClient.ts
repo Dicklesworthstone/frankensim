@@ -24,6 +24,8 @@ export interface RunFacts {
   sustainedFlight: boolean;
   /** Largest lift while off the rail and off the sand [N]. */
   peakLiftAirborneN: number;
+  /** Largest angle of attack, either way, while off the rail and off the sand [rad]. */
+  peakAlphaAirborneRad: number;
   last: FlightSnapshot | null;
   /** How the run ended, when it has. */
   ended:
@@ -45,6 +47,7 @@ export function emptyFacts(): RunFacts {
     farthestM: 0,
     sustainedFlight: false,
     peakLiftAirborneN: 0,
+    peakAlphaAirborneRad: 0,
     last: null,
     ended: null,
   };
@@ -62,6 +65,8 @@ export interface CardInfo {
   catapult: boolean;
   /** Null when an older engine card omits its ground-effect switch. */
   groundEffect: boolean | null;
+  /** Angle of attack where the wing sections' attached flow begins to give way [rad]. Null when an older engine card omits it. */
+  stallStartRad: number | null;
 }
 
 export interface ReadyInfo {
@@ -125,7 +130,8 @@ export function parseCard(json: string): CardInfo {
   if (groundEffect !== undefined && typeof groundEffect !== "boolean") {
     throw new RangeError("card field ground_effect is not a boolean");
   }
-  return { ...numeric, catapult, groundEffect: groundEffect ?? null };
+  const stallStartRad = raw.stall_start_rad === undefined ? null : num("stall_start_rad");
+  return { ...numeric, catapult, groundEffect: groundEffect ?? null, stallStartRad };
 }
 
 /**
@@ -172,6 +178,8 @@ export function accumulate(facts: RunFacts, s: FlightSnapshot): RunFacts {
     farthestM: Math.max(facts.farthestM, s.posNed[0]),
     peakLiftAirborneN:
       s.outcome === "airborne" ? Math.max(facts.peakLiftAirborneN, s.lift) : facts.peakLiftAirborneN,
+    peakAlphaAirborneRad:
+      s.outcome === "airborne" ? Math.max(facts.peakAlphaAirborneRad, Math.abs(s.alpha)) : facts.peakAlphaAirborneRad,
     sustainedFlight: facts.sustainedFlight || (s.outcome === "airborne" && s.lift >= s.weight),
     ended: null,
   };

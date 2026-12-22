@@ -18,7 +18,8 @@ import {
   speedFov,
 } from "./camera.ts";
 import { flashPulse, releaseKick } from "./ceremony.ts";
-import { orvilleReachableX } from "./dressing.ts";
+import { gust01 } from "./audio.ts";
+import { orvilleReachableX, sceneWind } from "./dressing.ts";
 import {
   buildDressing,
   buildTakeoffDolly,
@@ -48,8 +49,8 @@ export type CameraMode = "arrival" | "chase" | "pilot" | "ground";
 export interface FlyerScene {
   /** Rail head in scene axes [m]. */
   readonly launch: readonly [number, number, number];
-  /** Draw one frame. `view` is null until the engine's first state arrives. */
-  render(dtS: number, view: FlightView | null): void;
+  /** Draw one frame. `view` is null until the engine's first state arrives; the scenery then takes the launch's mean headwind [m/s], and afterwards the wind the engine reports. */
+  render(dtS: number, view: FlightView | null, headwindMps: number): void;
   /** Start over, as a new run does: the dolly is back under the machine, and nothing has been released, landed or flashed. */
   reset(): void;
   /** The flight is over (true) or about to start again (false). Over, the camera settles into a slow look round the machine where it stopped, until the pilot picks a camera. */
@@ -202,7 +203,6 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     baseY,
     (xRel: number, zRel: number) =>
       heightAt(grid, launch[0] + xRel + half, -(launch[2] + zRel) + half) - launch[1] + siteRelief(xRel, zRel),
-    10.7,
   );
   scene.add(dressing.group);
   // The takeoff dolly rides the rail under the machine until the engine lifts it off,
@@ -333,7 +333,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     setReducedMotion(on: boolean): void {
       reducedMotion = on;
     },
-    render(dtS: number, view: FlightView | null): void {
+    render(dtS: number, view: FlightView | null, headwindMps: number): void {
       elapsedS += dtS;
       if (view !== null && !ended && lastEngineT !== null && view.timeS >= lastEngineT) {
         // In flight: both clocks follow the engine.
@@ -456,7 +456,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           landedT = storyT;
           AUDIO.sandCrunch();
         }
-        dressing.animate(storyT, worldT, {
+        dressing.animate(storyT, worldT, sceneWind(view.windMps[0], view.windMps[1]), {
           onRail: view.onRail,
           aircraftX,
           aircraftY: view.position[1] - launch[1],
@@ -467,7 +467,6 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           machine: {
             x: aircraftX,
             rpm01: Math.min(1, Math.max(0, view.omegaPropRadS / TRIM_PROP_OMEGA)),
-            gust01: 0, // the engine's wind is steady: no gust to show
             dustT: landedT ?? undefined,
           },
         });
@@ -477,6 +476,8 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           onRail: view.onRail,
           groundSpeedMps: view.onRail ? view.groundSpeedMps : 0,
           nowS: view.timeS,
+          gust01: gust01(view.windMps[0], view.windMps[1], headwindMps),
+          alphaDeg: (view.alphaRad * 180) / Math.PI,
           surfFacing01: surfFacing01(),
         });
       } else {
@@ -504,7 +505,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         camState = easeCameraToward(camState, cam, dtS);
         camera.position.set(camState.pos[0], camState.pos[1], camState.pos[2]);
         camera.lookAt(camState.look[0], camState.look[1], camState.look[2]);
-        const fovIdle = speedFov(BASE_FOV_DEG, 10.7);
+        const fovIdle = speedFov(BASE_FOV_DEG, headwindMps);
         if (Math.abs(fovIdle - camera.fov) > 0.01) {
           camera.fov = fovIdle;
           camera.updateProjectionMatrix();
@@ -517,7 +518,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           airframe,
           computePose({ canardDeg: 0, warpDeg: 0, rudderDeg: 0, coupled: true, propAngleRad: 0 }),
         );
-        dressing.animate(storyT, worldT, { onRail: true, aircraftX: 0, releaseX: null, releaseT: null });
+        dressing.animate(storyT, worldT, sceneWind(-headwindMps, 0), { onRail: true, aircraftX: 0, releaseX: null, releaseT: null });
         AUDIO.update({
           propOmegaRadS: 0,
           airspeedMps: 0,

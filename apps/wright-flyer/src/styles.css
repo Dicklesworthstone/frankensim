@@ -184,6 +184,11 @@ body {
   background: var(--muted);
 }
 
+/* The flight has left the range the wing model was written for. */
+.range {
+  color: var(--danger);
+}
+
 .rate {
   color: var(--muted);
   font-variant-numeric: tabular-nums;

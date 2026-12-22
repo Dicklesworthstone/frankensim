@@ -7,11 +7,13 @@ import { NOT_MODELLED_NOTE, ORIGIN_ROWS } from "../src/menu.ts";
 import {
   ABOUT_HTML,
   CANARD_OFFSET_FULL_RAD,
+  ESTIMATED_NOTE,
   NEUTRAL_CONTROLS,
   WARP_FULL_RAD,
   describeRun,
   engineInput,
   outcomeLabel,
+  rangeWarning,
   rateLabel,
   stepControls,
   valueTexts,
@@ -44,6 +46,7 @@ const CARD: CardInfo = {
   canardStopRad: Math.PI / 6,
   catapult: false,
   groundEffect: true,
+  stallStartRad: 0.3,
 };
 
 test("a touched pad owns its axis and clamps to its travel", () => {
@@ -155,11 +158,25 @@ test("a card the engine did not fully send is refused", () => {
   );
   assert.equal(card.railLengthM, 18.288);
   assert.equal(card.catapult, false);
+  assert.equal(card.stallStartRad, null, "an engine that does not report the angle leaves it unknown");
   assert.throws(() => parseCard('{"mass_kg":"340"}'), /mass_kg is not a finite number/);
   assert.throws(
     () => parseCard('{"mass_kg":340.2,"ixx_kg_m2":802.8,"iyy_kg_m2":392,"izz_kg_m2":1040,"rho_kg_m3":1.294,"rail_length_m":18.288,"rail_cg_height_m":2.4,"canard_stop_rad":0.5236,"catapult":"no"}'),
     /catapult is not a boolean/,
   );
+});
+
+test("past the engine's own stall angle the page warns, in the air only, and the result says so", () => {
+  const at = (alpha: number, outcome = 1): FlightSnapshot => snapshot({ [K.timeS]: 2, [K.alpha]: alpha, [K.lift]: 3400, [K.railReleased]: 1, [K.outcome]: outcome });
+  assert.equal(rangeWarning(at(0.29), CARD), "");
+  assert.match(rangeWarning(at(0.31), CARD), /Past 17° of attack: a rough estimate/);
+  assert.match(rangeWarning(at(-0.31), CARD), /Past 17°/, "nose down is as far outside");
+  assert.equal(rangeWarning(at(0.31, 0), CARD), "", "on the rail the launch attitude is the rail's");
+  assert.equal(rangeWarning(at(0.31), { ...CARD, stallStartRad: null }), "", "no limit reported, no claim made");
+  const stalled = accumulate(accumulate(emptyFacts(), at(0.4)), at(0.1));
+  assert.match(describeRun(stalled, CARD, "airborneTrim").lines.join(" "), /met the air at up to 23°\. Past 17°/);
+  const within = accumulate(emptyFacts(), at(0.2));
+  assert.equal(/Past 17°/.test(describeRun(within, CARD, "airborneTrim").lines.join(" ")), false);
 });
 
 test("a run that never leaves the ground says so with the measured shortfall", () => {
@@ -293,6 +310,11 @@ test("About copy reflects composed 6-DOF loads, ground effect, domain boundaries
     assert.ok(ABOUT_HTML.includes(row.origin), `About renders origin class: ${row.origin}`);
   }
   assert.ok(ABOUT_HTML.includes(NOT_MODELLED_NOTE), "About renders NOT_MODELLED_NOTE");
+  assert.match(ABOUT_HTML, /Every number here is Estimated/);
+  assert.match(ESTIMATED_NOTE, /^Estimated/);
+  for (const absent of ["tracers", "eigenmodes", "glyphs", "demo=1", "badges", "scorecard", "V_air = 0"]) {
+    assert.equal(ABOUT_HTML.includes(absent), false, `About must not name what the page lacks: ${absent}`);
+  }
   for (const stale of [
     "side force, roll from wing warp and its damping, and every yaw term",
     "−42 N·m/rad",

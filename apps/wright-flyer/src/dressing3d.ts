@@ -7,7 +7,7 @@
 import * as THREE from "three";
 import {
   campLayout,
-  DEFAULT_HEADWIND_MPS,
+  type SceneWind,
   emberAt,
   exhaustPuff,
   type FlybyPath,
@@ -1121,8 +1121,9 @@ function buildGull(path: GullPath): GullRig {
 
 /* --------------------- atmosphere & life systems -------------------- */
 
-/** Shared sway clock for vegetation (advanced by animateDressing). */
-export const SWAY_TIME: { value: number } = { value: 0 };
+/** Shared sway of the vegetation (advanced by `animate`): its phase [rad] and its reach per metre of height. */
+const SWAY_PHASE: { value: number } = { value: 0 };
+const SWAY_REACH: { value: number } = { value: 0 };
 
 function softDotTexture(inner: string, outer: string): THREE.CanvasTexture {
   return canvasTexture(64, (ctx, s) => {
@@ -1182,7 +1183,7 @@ function makeSpritePool(n: number, tex: THREE.CanvasTexture, baseScale: number):
 
 /** Deterministic scrub field meshes (T1.3): instanced tufts/bushes/
  * pines seated on the sampled terrain, tufts and bushes swaying with
- * SWAY_TIME (presentation-only vertex bend). */
+ * the wind (presentation-only vertex bend). */
 function buildVegetation(
   scrub: readonly {
     x: number;
@@ -1208,9 +1209,10 @@ function buildVegetation(
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4c3a24, roughness: 1 });
   const addSway = (mat: THREE.MeshStandardMaterial): void => {
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms["uSway"] = SWAY_TIME;
+      shader.uniforms["uSway"] = SWAY_PHASE;
+      shader.uniforms["uReach"] = SWAY_REACH;
       shader.vertexShader =
-        "uniform float uSway;\n" +
+        "uniform float uSway;\nuniform float uReach;\n" +
         shader.vertexShader.replace(
           "#include <begin_vertex>",
           [
@@ -1218,7 +1220,7 @@ function buildVegetation(
             "#ifdef USE_INSTANCING",
             // Bend proportional to local height; phase varies per instance.
             "float ph = instanceMatrix[3][0] * 0.53 + instanceMatrix[3][2] * 0.41;",
-            "transformed.x += sin(uSway * 1.8 + ph) * 0.06 * max(transformed.y, 0.0);",
+            "transformed.x += sin(uSway + ph) * uReach * max(transformed.y, 0.0);",
             "#endif",
           ].join("\n"),
         );
@@ -1440,12 +1442,14 @@ export interface Dressing {
    * Advance every animated element. `flightT` is the story's clock, the aircraft's own timeline: the engine's
    * time while a flight runs, and wall time after it ends, so Orville finishes his run to the machine. It clocks
    * Orville's run and Daniels' flash. `worldT` is the world's clock, wall time whenever no flight runs: the sea,
-   * the clouds, the birds, the fire and the smoke. `machine` is supplied while an aircraft state exists (without
-   * it there are no plumes); rpm01/gust01 are clamped [0,1].
+   * the clouds, the birds, the fire and the smoke. `wind` is the engine's wind at the aircraft: the flag, the
+   * sand, the grass, the smoke, the far birds and the ripples on the sea follow it. `machine` is supplied while an
+   * aircraft state exists (without it there are no plumes); rpm01 is clamped [0,1].
    */
   animate(
     flightT: number,
     worldT: number,
+    wind: SceneWind,
     orville: {
       onRail: boolean;
       aircraftX: number;
@@ -1457,7 +1461,7 @@ export interface Dressing {
       landedX?: number | null;
       /** When it touched down [s]: his run to it starts there. */
       landedT?: number | null;
-      machine?: { x: number; rpm01: number; gust01: number; dustT?: number };
+      machine?: { x: number; rpm01: number; dustT?: number };
     },
   ): void;
   /** QoS presentation budget (T0.6): 0 = full, 1 = secondary plumes
@@ -1485,7 +1489,7 @@ export interface Dressing {
 /** Named contract for the camp flagpole rig. */
 export interface Flagpole {
   group: THREE.Group;
-  writeFlag: (pts: readonly { x: number; y: number; z: number }[]) => void;
+  writeFlag: (pts: readonly ReturnType<typeof flagPoint>[]) => void;
 }
 
 /** Camp flagpole: 6 m pole, truck ball, and a cream weathered flag
@@ -1499,7 +1503,7 @@ function buildFlagpole(): Flagpole {
   const truck = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), IRON);
   truck.position.y = 6.03;
   group.add(truck);
-  // Cloth hangs from just under the truck, streaming downwind (-x).
+  // Cloth hangs from just under the truck; the group's turn points it downwind.
   const segs = 8;
   const geo = new THREE.BufferGeometry();
   const positions = new Float32Array((segs + 1) * 2 * 3);
@@ -1527,21 +1531,21 @@ function buildFlagpole(): Flagpole {
       for (let s = 0; s <= segs; s += 1) {
         const p = pts[Math.min(s, pts.length - 1)]!;
         const o = s * 6;
-        positions[o] = p.x;
-        positions[o + 1] = 5.9 + p.y;
-        positions[o + 2] = p.z - 0.28;
-        positions[o + 3] = p.x;
-        positions[o + 4] = 5.9 + p.y;
-        positions[o + 5] = p.z + 0.28;
+        positions[o] = p.top.x;
+        positions[o + 1] = 5.95 + p.top.y;
+        positions[o + 2] = p.top.z;
+        positions[o + 3] = p.foot.x;
+        positions[o + 4] = 5.95 + p.foot.y;
+        positions[o + 5] = p.foot.z;
       }
       (geo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+      geo.computeVertexNormals();
     },
   };
 }
 /** Build the full diorama around the launch point. `groundY` samples
  * terrain height for prop placement (launch-relative x/z in metres).
- * `windMps` is the scenario headwind driving every wind-made-visible
- * system; `withLife` gates the vegetation/particle systems for the QoS
+ * `withLife` gates the vegetation/particle systems for the QoS
  * Critical tier and headless tests. */
 export function buildDressing(
   launch: readonly [number, number, number],
@@ -1550,7 +1554,6 @@ export function buildDressing(
   withOcean: boolean,
   baseY: number,
   groundY: (xRel: number, zRel: number) => number,
-  windMps: number = DEFAULT_HEADWIND_MPS,
   withLife: boolean = true,
 ): Dressing {
   const group = new THREE.Group();
@@ -1734,14 +1737,23 @@ export function buildDressing(
   let dustWorldT = 0;
   // QoS particle tier witness (set by setParticleLevel, read by animate):
   let plumesHidden = false;
+  // Lengths of air that have gone past since the scene was built [m], and the world's time they were counted to.
+  let airRunM = 0;
+  let seaRunM = 0;
+  let windCountedToT: number | null = null;
   return {
     group,
-    animate(flightT, worldT, orville): void {
+    animate(flightT, worldT, wind, orville): void {
       // Two clocks. The story (`flightT`) is the aircraft's own timeline: Orville's run and Daniels' flash read it.
       // Everything else reads the world's (`t`), which ran before the flight and runs on after it: the sea, the
       // clouds, the birds, the fire and the smoke neither freeze when the engine is paused nor jump when a flight
       // begins.
       const t = worldT;
+      const windDt = windCountedToT === null ? 0 : Math.max(0, t - windCountedToT);
+      windCountedToT = t;
+      airRunM += wind.speedMps * windDt;
+      // A calm day still has a swell from elsewhere, so the sea's ripples never stop.
+      seaRunM += Math.max(2, wind.speedMps) * windDt;
       // The sea hangs off ONE wall-clock t (frame rate never changes
       // the ocean): swell phase, shoreward normal scroll, and the
       // breathing surf-foam line below.
@@ -1750,10 +1762,9 @@ export function buildDressing(
         // Wind (from the east) drives waves shoreward (-x): scroll the
         // normal field against it; the slow cross term breaks the
         // symmetry so the sparkle is not a conveyor belt.
-        const drift = Math.max(2, windMps);
         waterNrm.offset.set(
-          (((-t * 0.016 * drift) % 1) + 1) % 1,
-          (((t * 0.005 * drift) % 1) + 1) % 1,
+          (((-seaRunM * 0.016) % 1) + 1) % 1,
+          (((seaRunM * 0.005) % 1) + 1) % 1,
         );
       }
       if (foamMesh !== undefined) {
@@ -1851,20 +1862,21 @@ export function buildDressing(
         fb.mesh.leftWing.rotation.x = fp.flapRad;
         fb.mesh.rightWing.rotation.x = -fp.flapRad;
       }
-      // --- wind-made-visible + fire + machine plumes (pure in t) ---
-      SWAY_TIME.value = t;
+      // --- wind-made-visible + fire + machine plumes ---
+      SWAY_PHASE.value = airRunM * 0.164;
+      SWAY_REACH.value = 0.0055 * wind.speedMps;
       // Sand streamers: ribbons rewrite every frame from the pure law.
       // QoS Critical hides them — fold the tier in HERE, or this
       // per-frame visible write would resurrect what setParticleLevel hid.
       for (const [i, r] of streamers) {
-        const show = withLife && windMps > 3 && !plumesHidden;
+        const show = withLife && wind.speedMps > 3 && !plumesHidden;
         r.mesh.visible = show;
         if (!show) {
           continue;
         }
         const pts: { x: number; y: number; z: number }[] = [];
         for (let s = 0; s <= STREAMER_SEGS; s += 1) {
-          const p = streamerPoint(i, s, STREAMER_SEGS, t, windMps);
+          const p = streamerPoint(i, s, STREAMER_SEGS, airRunM, wind);
           // Ride the terrain along the whole ribbon (the anchors run
           // past the launch flat, where dune relief is nonzero).
           const py = groundY(p.x, p.z);
@@ -1878,11 +1890,12 @@ export function buildDressing(
       }
       // Camp flag cloth.
       if (flagpole !== null && withLife) {
-        const pts: { x: number; y: number; z: number }[] = [];
+        const pts: ReturnType<typeof flagPoint>[] = [];
         for (let s = 0; s <= 8; s += 1) {
-          pts.push(flagPoint(s, 8, t, windMps));
+          pts.push(flagPoint(s, 8, airRunM, wind.speedMps));
         }
         flagpole.writeFlag(pts);
+        flagpole.group.rotation.y = wind.turnRad;
       }
       // Fire smoke + embers (strength breathes with the flame flicker).
       const strength = 0.55 + 0.45 * flick;
@@ -1890,9 +1903,10 @@ export function buildDressing(
         if (!withLife) {
           break;
         }
-        const p = smokePuff(i, t, windMps, strength);
+        const p = smokePuff(i, t, wind.speedMps, strength);
         smoke.set(i, p.x, p.y, p.z, p.scale * 1.15, p.opacity);
       }
+      smoke.group.rotation.y = wind.turnRad;
       for (let i = 0; i < 10; i += 1) {
         if (!withLife) {
           break;
@@ -1967,7 +1981,7 @@ export function buildDressing(
           const fs = spr.userData["fs"] as number;
           spr.position.set(
             launch[0] +
-              ((((fx - windMps * 0.35 * t * fs + span / 2) % span) + span) % span) -
+              ((((fx - airRunM * 0.35 * fs + span / 2) % span) + span) % span) -
               span / 2,
             launch[1] + (spr.userData["fy"] as number) + 2.2 * Math.sin(t * 0.21 * fs + fs),
             launch[2] + (spr.userData["fz"] as number),

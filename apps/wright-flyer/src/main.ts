@@ -245,7 +245,7 @@ function main(): void {
       // The pose is one engine step old when it lands: ease toward it over about a step.
       view = view === null ? target : smoothView(view, target, dtS, 1.2 * (engineStepMs / 1000));
     }
-    scene.render(dtS, view);
+    scene.render(dtS, view, launch.headwindMps);
     requestAnimationFrame(frame);
   };
 

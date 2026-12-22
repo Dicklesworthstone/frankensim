@@ -11,6 +11,8 @@ import { test } from "node:test";
 
 import {
   campLayout,
+  FLAG_LENGTH_M,
+  flagAngleRad,
   flagPoint,
   GULL_HEIGHT_MAX,
   GULL_HEIGHT_MIN,
@@ -24,6 +26,7 @@ import {
   orvillePose,
   RAIL_CLEAR_HALF_WIDTH_M,
   railTies,
+  sceneWind,
   SCRUB_FLAT_RADIUS_M,
   scrubField,
   smokePuff,
@@ -169,22 +172,65 @@ test("scrub field is deterministic and honors the clearing laws", () => {
   assert.throws(() => scrubField({ tufts: 2000, bushes: 0, pines: 0 }, 1), RangeError);
 });
 
-test("streamers, flag, and smoke all advect DOWNWIND (-x)", () => {
+test("a headwind carries streamers, flag and smoke down the flight line (-x)", () => {
+  const headwind = sceneWind(-11, 0);
+  assert.deepEqual([headwind.speedMps, Math.abs(headwind.turnRad)], [11, 0]);
   for (let i = 0; i < 6; i++) {
+    const root = streamerPoint(i, 0, 8, 36, headwind);
+    const tip = streamerPoint(i, 8, 8, 36, headwind);
+    assert.ok(tip.x < root.x - 1, "a streamer trails toward -x");
     for (let seg = 0; seg <= 8; seg++) {
-      const sp = streamerPoint(i, seg, 8, 3.3, 11);
+      const sp = streamerPoint(i, seg, 8, 36, headwind);
       assert.ok(sp.y >= 0 && sp.y < 1.2, `streamer low at seg ${seg}`);
-      const fp = flagPoint(seg, 8, 2.5, 11);
-      assert.ok(fp.x <= 0.001, "flag streams toward -x");
       const smoke = smokePuff(i, 9.7, 11, 1);
       assert.ok(smoke.x <= 0.31, "smoke bends downwind");
       assert.ok(smoke.opacity >= 0 && smoke.opacity <= 0.35);
     }
   }
-  // Stronger wind stretches the flag farther from the pole.
-  const calm = flagPoint(8, 8, 1.0, 2);
-  const windy = flagPoint(8, 8, 1.0, 16);
-  assert.ok(windy.x < calm.x, "more wind, longer reach");
+});
+
+test("in calm air the flag hangs and the smoke rises straight; at 11 m/s both stream", () => {
+  assert.equal(flagAngleRad(0), 0, "no wind, no angle");
+  for (let run = 0; run < 50; run += 7) {
+    const tip = flagPoint(8, 8, run, 0).top;
+    assert.deepEqual([Math.abs(tip.x), Math.abs(tip.z)], [0, 0], "the fly hangs straight below the pole top");
+    assert.equal(tip.y, -FLAG_LENGTH_M);
+  }
+  const windy = flagPoint(8, 8, 3, 11).top;
+  assert.ok(windy.x < -0.98 * FLAG_LENGTH_M, `at 11 m/s the flag flies nearly level: ${windy.x}`);
+  assert.ok(windy.y > -0.2 * FLAG_LENGTH_M);
+  // The hoist never leaves the pole, whatever the wind.
+  for (const wind of [0, 4, 11, 20]) {
+    const hoist = flagPoint(0, 8, 3, wind);
+    assert.ok(Math.abs(hoist.top.x) + Math.abs(hoist.foot.x) < 1e-12 && hoist.foot.y < -0.5, `laced at ${wind} m/s`);
+  }
+  let last = -1;
+  for (let wind = 0; wind <= 16; wind += 1) {
+    const angle = flagAngleRad(wind);
+    assert.ok(angle > last && angle < Math.PI / 2, "more wind lifts it further, never past level");
+    last = angle;
+  }
+  const spread = (wind: number): number => {
+    const xs = Array.from({ length: 14 }, (_, i) => smokePuff(i, 9.7, wind, 1).x);
+    return Math.min(...xs);
+  };
+  assert.ok(spread(0) > -0.5, `calm smoke keeps over the fire: ${spread(0)}`);
+  assert.ok(spread(11) < spread(0) - 1, "wind bends it over");
+});
+
+test("a side wind turns the scenery, and a gust moves it without a jump", () => {
+  const fromLeft = sceneWind(0, 6);
+  assert.equal(fromLeft.speedMps, 6);
+  const root = streamerPoint(2, 0, 8, 10, fromLeft);
+  const tip = streamerPoint(2, 8, 8, 10, fromLeft);
+  assert.ok(tip.z > root.z + 1, "carried toward the aircraft's right");
+  assert.ok(Math.abs(tip.x - root.x) < 0.25 * (tip.z - root.z), "and not down the line, but for its flutter");
+  assert.ok(flagAngleRad(14) > flagAngleRad(11) && smokePuff(3, 9.7, 14, 1).x < smokePuff(3, 9.7, 11, 1).x);
+  // Late in a run a small change of wind must be a small change of picture: the ripple's phase is the air that
+  // went past, so it does not depend on how long the run has been.
+  const before = flagPoint(8, 8, 660, 11).top;
+  const after = flagPoint(8, 8, 660, 11.2).top;
+  assert.ok(Math.hypot(before.x - after.x, before.y - after.y, before.z - after.z) < 0.02);
 });
 
 test("Orville runs to the machine after a landing; dust bursts once", () => {

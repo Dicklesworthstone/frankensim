@@ -176,6 +176,17 @@ export function rateLabel(rate: number): string {
   return rate < 0.97 ? `Running at ${rate.toFixed(2)}× real time on this device` : "";
 }
 
+/** The evidence level of every number on the page, as `demo.yaml` declares it. */
+export const ESTIMATED_NOTE = "Estimated: a computed flight, not a measurement of the 1903 machine.";
+
+/** Said while the aircraft flies past the angle of attack where the engine's own wing sections begin to stall; empty inside it, off the air, and for an engine that does not report the angle. */
+export function rangeWarning(s: FlightSnapshot, card: CardInfo | null): string {
+  const limit = card?.stallStartRad ?? null;
+  return limit !== null && s.outcome === "airborne" && Math.abs(s.alpha) > limit
+    ? `Past ${degrees(limit).toFixed(0)}° of attack: a rough estimate`
+    : "";
+}
+
 /** How a finished run reads: engine facts only, with the record of 17 December 1903 for context. */
 export interface RunDescription {
   title: string;
@@ -202,6 +213,12 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
     ["Air time", `${airS.toFixed(1)} s`],
   ];
   const onRail = facts.railExitTimeS !== null;
+  const range =
+    card.stallStartRad !== null && facts.peakAlphaAirborneRad > card.stallStartRad
+      ? [
+          `The wing met the air at up to ${degrees(facts.peakAlphaAirborneRad).toFixed(0)}°. Past ${degrees(card.stallStartRad).toFixed(0)}° its flow begins to separate in this model, and the numbers are a rougher estimate.`,
+        ]
+      : [];
   const context =
     scenario === "kittyHawkDec17"
       ? "The four flights of 17 December 1903 covered 120, 175, 200 and 852 ft; the anemometers that morning read between 20 and 27 mph."
@@ -214,7 +231,8 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
       lines: [
         `At ${end.timeS.toFixed(1)} s, ${ft(last.posNed[0])} out and ${ft(-last.posNed[2])} up at ${mph(last.airspeed).toFixed(0)} mph, the coupled step stopped closing:`,
         end.refusal.replace(/^after \d+ steps: /, ""),
-        "The model left the range where its step converges. Fly again and keep the nose nearer the airflow.",
+        "The model left the range where its step converges. Fly again, or change the wind under Conditions.",
+        ...range,
       ],
     };
   }
@@ -225,6 +243,7 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
       stats,
       lines: [
         `${ft(facts.farthestM)} from the rail head and ${ft(facts.peakAltitudeM)} at the highest, still flying at ${mph(last.airspeed).toFixed(0)} mph when it left the ground this page covers.`,
+        ...range,
         `Energy ledger residual after ${last.steps} steps: ${last.ledgerResidual.toExponential(1)} J.`,
       ],
     };
@@ -250,6 +269,7 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
           : onRail
             ? `Its skids came down ${ft(Math.max(0, touchdown.xM - card.railLengthM))} past the rail, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`
             : `Its skids came down ${ft(touchdown.xM)} out, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`,
+        ...range,
         "Change the mean headwind or try a repeatable gust sequence under Conditions to compare launches.",
         context,
       ].filter((line) => line !== ""),
@@ -275,6 +295,7 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
       hard
         ? "That is a hard arrival. The 1903 skids had no shock travel beyond the wing's give, and this model does not check the structure."
         : "",
+      ...range,
       `Energy ledger residual after ${last.steps} steps: ${last.ledgerResidual.toExponential(1)} J.`,
       context,
     ].filter((line) => line !== ""),
@@ -343,9 +364,10 @@ const ORIGIN_TABLE_HTML = `<details><summary><b>Subsystem origin table</b></summ
 export const ABOUT_HTML = `
 <p><b>How to fly.</b> <kbd>S</kbd> or <kbd>↓</kbd> pull the canard and raise the nose; <kbd>W</kbd> or <kbd>↑</kbd> push. <kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd> warp the wing, which banks and turns. The controls stay where you leave them; <kbd>Space</kbd> brings both back to the middle. The pads can be dragged with a finger or a mouse. <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch the camera, <kbd>P</kbd> pauses, <kbd>R</kbd> restarts, <kbd>M</kbd> mutes.</p>
 <p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd), lifting surfaces with aeroelastic warp, linked twin-rudder and 3-D Kutta–Joukowski induced drag &amp; adverse yaw (fs-wing), two dynamic-inflow propellers (fs-airscrew) with one-way slipstream wash onto the wings, thermodynamic moist-air density and viscosity (fs-material), plus launch-rail/sand contact and airframe parasite drag composed into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
-<p><b>Declared in the card, not computed:</b> ambient temperature, barometric pressure and humidity, the inertia tensor, rail and sand stiffness and friction, the steady wind, and the propeller-shaft inertia.</p>
-<p><b>Domain boundaries (no fitted low-speed blend):</b> stopped rotors in forward flow windmill natively via the exact axial blade-element limit, while dead-calm zero-airspeed starts (V_air = 0) and high-induction wake reversal near rest (a &gt; 0.4) return honest typed refusals instead of switching to a fitted low-speed closure.</p>
-<p><b>Near the sand</b> the vortex lattice includes dynamic world-frame ground effect when enabled by the engine card (increasing lift and reducing induced drag). Conditions can add repeatable gusts using an estimated coastal wind model (fs-atmo). The Lab shows the applied wind in all three directions.</p>
+<p><b>Declared in the card, not computed:</b> ambient temperature, barometric pressure and humidity, the inertia tensor, rail and sand stiffness and friction, the mean wind, and the propeller-shaft inertia.</p>
+<p><b>Every number here is Estimated:</b> it comes from this model of the 1903 machine, not from a measurement of it.</p>
+<p><b>Where the engine stops.</b> Launches in calm air, and some gust seeds, stop partway because the engine's step no longer converges. The propeller model also stops near rest when the flow through the disk would reverse (induction above 0.4). The page then says that the engine stopped, and draws nothing past that point.</p>
+<p><b>Near the sand</b> the vortex lattice includes dynamic world-frame ground effect when enabled by the engine card (increasing lift and reducing induced drag). Conditions can add repeatable gusts using an estimated coastal wind model (fs-atmo). The Lab shows the applied wind in all three directions, and the flag, sand, grass, smoke and sea are drawn from it.</p>
 <p><b>Model limits.</b> Added mass, altitude density lapse, two-way wing-to-disk downwash feedback, and structural impact are omitted. An arrival on the canard or a wingtip is not caught.</p>
 <p><b>The assist</b> is a pitch damper whose gains were tuned by hand for this model. It holds the nose once the machine is off the launch rail; it does not fly the launch for you, and it is not a historical pilot.</p>
 ${ORIGIN_TABLE_HTML}`;
@@ -427,7 +449,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   const engine = readout("Engine", "rpm");
   const readouts = h(
     "dl",
-    { class: "chip readouts" },
+    { class: "chip readouts", title: ESTIMATED_NOTE },
     airspeed.el,
     height.el,
     distance.el,
@@ -436,12 +458,14 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   );
   const statusText = h("span", {}, "Ready");
   const rateText = h("span", { class: "rate" }, "");
+  const rangeText = h("span", { class: "range" }, "");
   // Announced as it changes: the outcome is the one line a pilot who cannot see the scene needs.
   const status = h(
     "div",
     { class: "chip status", role: "status", "data-outcome": "on-rail" },
     h("span", { class: "dot" }),
     statusText,
+    rangeText,
     rateText,
   );
 
@@ -575,7 +599,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   const result = h(
     "section",
     { class: "card", "aria-label": "Flight over" },
-    h("div", { class: "card-body" }, resultTitle, resultStats, resultLines),
+    h("div", { class: "card-body" }, resultTitle, resultStats, h("p", { class: "sub" }, ESTIMATED_NOTE), resultLines),
     h("div", { class: "row" }, resultAgain, resultConditions),
   );
   result.hidden = true;
@@ -690,7 +714,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     "aside",
     { class: "panel", hidden: true, "aria-label": "Engine probes" },
     h("h3", {}, "Lab · engine probes"),
-    h("p", {}, "Every line is a probe of the coupled system (fs-system) at its last accepted step."),
+    h("p", {}, `Every line is a probe of the coupled system (fs-system) at its last accepted step. ${ESTIMATED_NOTE}`),
     labList,
   );
   panels.push(lab);
@@ -971,6 +995,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
         status.dataset.outcome = s.outcome;
         put(statusText, outcomeLabel(s.outcome));
       }
+      put(rangeText, phase === "over" ? "" : rangeWarning(s, card));
       // A frame that lands after the flight is over says nothing about how fast the engine ran.
       if (phase !== "over") {
         // The step the engine accepted against the time it took. Smoothed and read
@@ -1074,6 +1099,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       // The engine is paused with the flight: nothing is running at any rate.
       lastRateText = "";
       put(rateText, "");
+      put(rangeText, "");
       resultAgain.focus({ preventScroll: true });
     },
     showFatal(message) {
