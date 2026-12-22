@@ -70,7 +70,16 @@ L6. Consumers: the P4 frame flagship (AISC catalogs), fs-fab.
   the fs-rep-mesh repair suite, re-censuses, and either yields
   `Evidence<Soup>` (exact numerics, receipt-chained provenance) plus the
   `trust: promoted` receipt JSON, or a `PromotionRefusal` with blocking
-  defects, ACTIONABLE fixes, and a `trust: refused` receipt.
+  defects, localized `fault_edges` (exact count and 3-D positions whenever
+  topology blocks), ACTIONABLE fixes, and a `trust: refused` receipt.
+  `promote_bodies` (bead `frankensim-a1etx`) extends quarantine promotion to
+  multi-solid and touching-shell STL/OBJ/PLY files: a single closed shell
+  delegates verbatim to `promote` (bit-identical output); separate shells and
+  shells touching along resolvable even-valence edges decompose via
+  `fs_rep_mesh::decompose_closed_shells` into independent watertight,
+  vertex-manifold, outward-oriented `Evidence<Soup>` bodies with zero invented
+  thermal/mechanical joints; unresolvable non-manifold or crossing edges refuse
+  with exact `fault_edges` counts and 3-D endpoint positions.
   `census_with_policy`/`promote_with_policy` are the tolerance-aware path:
   callers declare a positive model tolerance, cancellation stride, and either
   an exhaustive raw triangle-pair budget or an evenly spaced deterministic

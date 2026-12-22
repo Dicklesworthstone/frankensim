@@ -270,6 +270,7 @@ struct PreparedImport {
     raw_bytes: Vec<u8>,
     receipt_json: String,
     promoted_mesh_bytes: Vec<u8>,
+    named_groups: Vec<NamedFaceGroup>,
 }
 
 struct RefusalEvidence<'a> {
@@ -364,7 +365,7 @@ pub fn import_project_geometry(
     let project_json = fs_project::print_json(project).map_err(project_codec_refusal)?;
     let canonical = fs_project::print_sexpr(project).map_err(project_codec_refusal)?;
     let project_hash = fs_project::canonical_hash(canonical.as_bytes());
-    let import_request_ir = import_ir(&project_json, geometry, raw, limits)?;
+    let import_request_ir = import_ir(&project_json, geometry, raw, limits, None)?;
     let mut total_bytes = 0usize;
     let mut mesh_library = ImportedMeshLibrary::new();
     let mut prepared = Vec::with_capacity(geometry.len());
@@ -398,6 +399,7 @@ pub fn import_project_geometry(
                 length_unit,
                 *max_hole_edges,
                 named_groups,
+                limits.assignment,
                 &mut mesh_library,
                 cx,
             )?,
@@ -424,6 +426,18 @@ pub fn import_project_geometry(
         };
         prepared.push(input);
     }
+
+    let effective_groups: Vec<&[NamedFaceGroup]> = prepared
+        .iter()
+        .map(|item| item.named_groups.as_slice())
+        .collect();
+    let import_request_ir = import_ir(
+        &project_json,
+        geometry,
+        raw,
+        limits,
+        Some(&effective_groups),
+    )?;
 
     let resolution = resolve_geometry_assignments(project, &mesh_library, limits.assignment, cx);
     if !resolution.admissible() {
@@ -496,6 +510,7 @@ fn prepare_mesh_source(
     length_unit: &str,
     max_hole_edges: usize,
     named_groups: &[NamedFaceGroup],
+    assignment_limits: AssignmentLimits,
     mesh_library: &mut ImportedMeshLibrary,
     cx: &Cx<'_>,
 ) -> Result<PreparedImport, GeometryImportRefusal> {
@@ -597,7 +612,7 @@ fn prepare_mesh_source(
             .any(|defect| matches!(defect.class, "duplicate-face" | "degenerate-face"));
 
     checkpoint(cx, "cli-import-cancelled", "geometry-import-promotion")?;
-    let (promoted, receipt_json) = match fs_io::promote(quarantined, max_hole_edges) {
+    let promoted = match fs_io::promote_bodies(quarantined, max_hole_edges) {
         Ok(promoted) => promoted,
         Err(promotion) => {
             let error = refusal(
@@ -619,12 +634,14 @@ fn prepare_mesh_source(
         }
     };
     checkpoint(cx, "cli-import-cancelled", "geometry-import-post-promotion")?;
-    if face_ordinals_will_move {
+    let receipt_json = promoted.receipt_json;
+    let is_multi_body = promoted.bodies.len() > 1;
+    if face_ordinals_will_move || (is_multi_body && !named_groups.is_empty()) {
         let error = refusal(
             "cli-import-group-remap-unavailable",
             Some(&artifact.role),
-            "promotion removed duplicate or degenerate faces, so pre-repair named-group ordinals no longer identify the promoted soup",
-            "re-export stable named groups against the promoted mesh, omit the groups and use geometric selectors, or supply an adapter with an explicit repair remap",
+            "promotion removed duplicate or degenerate faces or decomposed multiple closed shells, so pre-repair named-group ordinals no longer identify the promoted soup",
+            "re-export stable named groups against the promoted mesh, omit the groups and use geometric or `body:N` selectors, or supply an adapter with an explicit repair remap",
         );
         return Err(record_or_ledger_refusal(
             ledger,
@@ -638,13 +655,104 @@ fn prepare_mesh_source(
         ));
     }
 
-    let soup = promoted.value;
+    let (soup, effective_named_groups) = if promoted.bodies.len() == 1 {
+        // Single-shell path: exact bit-for-bit parity with legacy `fs_io::promote`.
+        let single = promoted.bodies.into_iter().next().expect("single body");
+        (single.value, named_groups.to_vec())
+    } else {
+        // Multi-solid / touching-shell decomposition (`frankensim-a1etx`):
+        // keep every closed body's vertex indices disjoint so each shell stays
+        // an independent watertight manifold, and expose canonical `body:0`,
+        // `body:1`, ... named face groups when they fit the assignment caps.
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        let mut body_groups = Vec::with_capacity(promoted.bodies.len());
+        for (body_index, body) in promoted.bodies.into_iter().enumerate() {
+            let Ok(v_offset) = u32::try_from(positions.len()) else {
+                let error = refusal(
+                    "cli-import-resource-bound",
+                    Some(&artifact.role),
+                    "decomposed multi-body mesh exceeds u32 vertex index space",
+                    "split the source mesh before import",
+                );
+                return Err(record_or_ledger_refusal(
+                    ledger,
+                    project,
+                    import_request_ir,
+                    project_hash,
+                    artifact,
+                    source,
+                    Some(&receipt_json),
+                    error,
+                ));
+            };
+            let Ok(f_start) = u32::try_from(triangles.len()) else {
+                let error = refusal(
+                    "cli-import-resource-bound",
+                    Some(&artifact.role),
+                    "decomposed multi-body mesh exceeds u32 face index space",
+                    "split the source mesh before import",
+                );
+                return Err(record_or_ledger_refusal(
+                    ledger,
+                    project,
+                    import_request_ir,
+                    project_hash,
+                    artifact,
+                    source,
+                    Some(&receipt_json),
+                    error,
+                ));
+            };
+            positions.extend(body.value.positions);
+            for [a, b, c] in body.value.triangles {
+                triangles.push([a + v_offset, b + v_offset, c + v_offset]);
+            }
+            let Ok(f_end) = u32::try_from(triangles.len()) else {
+                let error = refusal(
+                    "cli-import-resource-bound",
+                    Some(&artifact.role),
+                    "decomposed multi-body mesh exceeds u32 face index space",
+                    "split the source mesh before import",
+                );
+                return Err(record_or_ledger_refusal(
+                    ledger,
+                    project,
+                    import_request_ir,
+                    project_hash,
+                    artifact,
+                    source,
+                    Some(&receipt_json),
+                    error,
+                ));
+            };
+            body_groups.push(NamedFaceGroup {
+                name: format!("body:{body_index}"),
+                faces: (f_start..f_end).collect(),
+            });
+        }
+        let groups = if body_groups.len() <= assignment_limits.max_named_groups
+            && triangles.len() <= assignment_limits.max_group_faces
+        {
+            body_groups
+        } else {
+            Vec::new()
+        };
+        (
+            fs_rep_mesh::Soup {
+                positions,
+                triangles,
+            },
+            groups,
+        )
+    };
+
     let promoted_mesh_bytes = fs_io::ply::write_ply(&soup).into_bytes();
     mesh_library.insert(
         artifact,
         soup,
         length_unit.to_string(),
-        named_groups.to_vec(),
+        effective_named_groups.clone(),
     );
     Ok(PreparedImport {
         role: artifact.role.clone(),
@@ -653,6 +761,7 @@ fn prepare_mesh_source(
         raw_bytes: source.bytes.clone(),
         receipt_json,
         promoted_mesh_bytes,
+        named_groups: effective_named_groups,
     })
 }
 
@@ -912,6 +1021,7 @@ fn prepare_faceted_step_source(
         raw_bytes: source.bytes.clone(),
         receipt_json,
         promoted_mesh_bytes,
+        named_groups: named_groups.to_vec(),
     })
 }
 
@@ -1494,6 +1604,7 @@ fn import_ir(
     geometry: &[GeometryArtifact],
     raw: &RawGeometryLibrary,
     limits: GeometryImportLimits,
+    effective_groups: Option<&[&[NamedFaceGroup]]>,
 ) -> Result<String, GeometryImportRefusal> {
     let assignment = limits.assignment;
     let mut out = format!(
@@ -1540,13 +1651,16 @@ fn import_ir(
                 max_hole_edges,
                 named_groups,
             } => {
+                let groups = effective_groups
+                    .and_then(|all| all.get(index).copied())
+                    .unwrap_or(named_groups.as_slice());
                 let _ = write!(
                     out,
                     "{{\"kind\":\"mesh\",\"length_unit\":{},\"max_hole_edges\":{},\"named_groups\":",
                     json_string(length_unit),
                     max_hole_edges,
                 );
-                push_named_groups_json(&mut out, named_groups);
+                push_named_groups_json(&mut out, groups);
                 out.push('}');
             }
             RawGeometryPolicy::FacetedStep {
@@ -1555,6 +1669,9 @@ fn import_ir(
                 target_h,
                 named_groups,
             } => {
+                let groups = effective_groups
+                    .and_then(|all| all.get(index).copied())
+                    .unwrap_or(named_groups.as_slice());
                 let _ = write!(
                     out,
                     "{{\"kind\":\"faceted-step\",\"root_id\":{},\"length_unit\":{},\"target_h_bits\":{},\"named_groups\":",
@@ -1562,7 +1679,7 @@ fn import_ir(
                     json_string(length_unit),
                     json_string(&format!("{:016x}", target_h.to_bits())),
                 );
-                push_named_groups_json(&mut out, named_groups);
+                push_named_groups_json(&mut out, groups);
                 out.push('}');
             }
         }

@@ -40,6 +40,9 @@ mod polygon;
 mod repair;
 pub mod sah_bvh;
 pub mod shapes;
+/// Closed-shell decomposition and dihedral-angle splitting for multi-solid or
+/// touching-shell polygon soups (`frankensim-a1etx`).
+pub mod shells;
 /// Bounded diffuse enclosure geometry with opaque visibility and explicit
 /// sampling/projection diagnostics; estimates, not topology certificates.
 pub mod view_factors;
@@ -96,6 +99,10 @@ pub use voronoi_cut::{
     VoronoiCutConfig, VoronoiCutError, VoronoiCutReceipt, VoronoiCutResult, VoronoiPiece,
     VoronoiSites, build_voronoi_cell, clip_mesh_by_plane, split_mesh_by_plane,
     subtract_convex_polyhedron, voronoi_cut, voronoi_cut_tagged,
+};
+pub use shells::{
+    NonManifoldEdgeDiagnostic, NonManifoldEdgeReason, ShellDecomposition,
+    ShellDecompositionRefusal, decompose_closed_shells, signed_enclosed_volume,
 };
 pub use winding::{Soup, WindingOctree, triangle_winding, winding_exact};
 

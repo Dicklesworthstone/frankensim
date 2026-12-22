@@ -81,6 +81,19 @@ fs-exec, fs-evidence, fs-alloc, fs-obs.
   so only the receipt text of its one inward body changed).
 - `shapes` (PUBLIC fixture vocabulary): `cube`, `icosphere`,
   deterministic `corrupt` (dups/degens/flips/hole).
+- `shells::decompose_closed_shells(soup)` (bead `frankensim-a1etx`):
+  deterministically decomposes a polygon soup carrying multiple disjoint solids
+  or touching shells into independent, vertex-compacted, closed,
+  vertex-manifold (`HalfEdgeMesh::from_triangles`), outward-oriented `Soup`
+  bodies. Degenerate faces and same-orientation duplicates are removed while
+  opposite-winding shared walls between touching solids are preserved; shared
+  edges of even valence >= 4 are split by cyclic dihedral-angle pairing around
+  the edge axis (clustering coplanar back-to-back faces within 1e-4 rad with
+  `+` before `-` and requiring strict cyclic `(-, +)` alternation). Any open
+  boundary, odd-valence edge, unbalanced orientation, coplanar same-sign
+  overlap, crossing sector, pinch vertex, or non-positive shell volume fails
+  closed with `ShellDecompositionRefusal` naming the exact count and 3-D
+  endpoint positions (`NonManifoldEdgeDiagnostic`) of every edge at fault.
 - `dual_contour` / `dual_contour_clipped` / `DcOptions` /
   `bracket_certificate` — the SDF→mesh
   converter (plan §7.3 edge 2): uniform-grid dual contouring with

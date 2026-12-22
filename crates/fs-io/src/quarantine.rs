@@ -11,7 +11,10 @@ use fs_evidence::{
 };
 use fs_exec::Cx;
 use fs_geom::Point3;
-use fs_rep_mesh::{HalfEdgeMesh, Soup, repair};
+use fs_rep_mesh::{
+    HalfEdgeMesh, NonManifoldEdgeDiagnostic, Soup, decompose_closed_shells, repair,
+    signed_enclosed_volume,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -562,6 +565,24 @@ pub struct PromotionRefusal {
     /// Actionable guidance.
     pub fixes: Vec<String>,
     /// The post-repair receipt JSON (for the ledger row, trust=refused).
+    pub receipt_json: String,
+    /// Exact non-manifold / open / crossing edges at fault (with 3-D positions),
+    /// when topology blocked promotion.
+    pub fault_edges: Vec<NonManifoldEdgeDiagnostic>,
+}
+
+/// Result of promoting a mesh that may hold one or several closed solid bodies
+/// (disjoint or touching along resolvable 4-facet edges, bead `frankensim-a1etx`).
+#[derive(Debug)]
+pub struct PromotedBodies {
+    /// One independent, watertight, vertex-manifold, outward-oriented body per
+    /// closed shell. For a single-shell input this has length 1 and matches
+    /// [`promote`] bit-for-bit.
+    pub bodies: Vec<Evidence<Soup>>,
+    /// Number of touching-shell edges (valence >= 4) cleanly split.
+    pub split_edges: usize,
+    /// Canonical promotion receipt JSON recording body counts, split edges, and
+    /// per-body geometry statistics.
     pub receipt_json: String,
 }
 
@@ -1286,40 +1307,126 @@ pub fn quarantine(soup: Soup, format: &'static str, source: &[u8]) -> Quarantine
     }
 }
 
+fn append_fault_edges_json(output: &mut String, fault_edges: &[NonManifoldEdgeDiagnostic]) {
+    output.push('[');
+    for (idx, edge) in fault_edges.iter().enumerate() {
+        if idx > 0 {
+            output.push(',');
+        }
+        output.push_str(&edge.to_json());
+    }
+    output.push(']');
+}
+
+fn format_fault_edge_preview(fault_edges: &[NonManifoldEdgeDiagnostic], max_listed: usize) -> String {
+    if fault_edges.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(" ({} edge(s) at fault: ", fault_edges.len());
+    let shown = fault_edges.len().min(max_listed);
+    for (i, diag) in fault_edges.iter().take(shown).enumerate() {
+        if i > 0 {
+            out.push_str("; ");
+        }
+        let _ = write!(out, "{diag}");
+    }
+    if fault_edges.len() > shown {
+        let _ = write!(out, "; ... +{} more", fault_edges.len() - shown);
+    }
+    out.push(')');
+    out
+}
+
+fn receipt_with_fault_edges(base_receipt_json: &str, fault_edges: &[NonManifoldEdgeDiagnostic]) -> String {
+    if fault_edges.is_empty() || !base_receipt_json.ends_with('}') {
+        return base_receipt_json.to_string();
+    }
+    let mut out = String::with_capacity(base_receipt_json.len() + fault_edges.len() * 140 + 32);
+    out.push_str(&base_receipt_json[..base_receipt_json.len() - 1]);
+    let _ = write!(out, ",\"fault_edge_count\":{},\"fault_edges\":", fault_edges.len());
+    append_fault_edges_json(&mut out, fault_edges);
+    out.push('}');
+    out
+}
+
 /// Promote a quarantined mesh: run the fs-rep-mesh repair suite, re-run
 /// the validity census, and REFUSE if blocking defects remain. On
 /// success the value becomes `Evidence<Soup>` with the full receipt in
 /// its provenance chain.
 ///
 /// # Errors
-/// [`PromotionRefusal`] with blocking defects + actionable fixes.
+/// [`PromotionRefusal`] with blocking defects, localized fault-edge positions
+/// (when topology blocks), and actionable fixes.
 pub fn promote(
     q: Quarantined<Soup>,
     max_hole_edges: usize,
 ) -> Result<(Evidence<Soup>, String), Box<PromotionRefusal>> {
+    // Preserve raw topology when non-manifold edges are present so a refusal
+    // reports the true fault edges before `repair`'s single-shell orientation
+    // pass and orientation-blind deduplication distort touching shells.
+    let raw_for_diagnostics = if q
+        .defects
+        .iter()
+        .any(|d| d.class == "non-manifold-or-open")
+    {
+        Some(q.raw.clone())
+    } else {
+        None
+    };
     let outcome = repair(q.raw, max_hole_edges);
     let post = census(&outcome.soup);
-    let blocking: Vec<String> = post
+    let blocking_classes: Vec<&'static str> = post
         .iter()
         .filter(|d| d.class != "unreferenced-vertex") // cosmetic, repair keeps welded verts
-        .map(|d| format!("{} x{}", d.class, d.count))
+        .map(|d| d.class)
         .collect();
-    if !blocking.is_empty() {
-        let receipt_json = q.source_receipt.to_json(&post, "refused");
+    if !blocking_classes.is_empty() {
+        let fault_edges = if blocking_classes.contains(&"non-manifold-or-open") {
+            let diag_soup = raw_for_diagnostics.as_ref().unwrap_or(&outcome.soup);
+            decompose_closed_shells(diag_soup)
+                .err()
+                .map_or_else(
+                    || {
+                        decompose_closed_shells(&outcome.soup)
+                            .err()
+                            .map_or_else(Vec::new, |refusal| refusal.fault_edges)
+                    },
+                    |refusal| refusal.fault_edges,
+                )
+        } else {
+            Vec::new()
+        };
+        let preview = format_fault_edge_preview(&fault_edges, 8);
+        let blocking: Vec<String> = post
+            .iter()
+            .filter(|d| d.class != "unreferenced-vertex")
+            .map(|d| {
+                if d.class == "non-manifold-or-open" && !preview.is_empty() {
+                    format!("{} x{}{preview}", d.class, d.count)
+                } else {
+                    format!("{} x{}", d.class, d.count)
+                }
+            })
+            .collect();
+        let base_receipt = q.source_receipt.to_json(&post, "refused");
+        let receipt_json = receipt_with_fault_edges(&base_receipt, &fault_edges);
         return Err(Box::new(PromotionRefusal {
             fixes: post
                 .iter()
                 .map(|d| match d.class {
                     "non-manifold-or-open" => format!(
-                        "{} unrepaired: increase max_hole_edges (currently {max_hole_edges}) \
-                         or route through the SDF re-mesh pipeline",
-                        d.class
+                        "{} unrepaired: increase max_hole_edges (currently {max_hole_edges}), \
+                         use multi-body promotion (`promote_bodies`) for separate or touching \
+                         solids, or repair the {} fault edge(s)",
+                        d.class,
+                        fault_edges.len().max(d.count),
                     ),
                     other => format!("{other} survived repair: report a repair-suite gap"),
                 })
                 .collect(),
             blocking,
             receipt_json,
+            fault_edges,
         }));
     }
     // Trusted: exact numerics (the mesh IS the value), receipt-chained
@@ -1344,6 +1451,200 @@ pub fn promote(
         },
         receipt_json,
     ))
+}
+
+/// Canonical cyclic rotation of an oriented triangle (preserves winding).
+fn canonical_oriented_tri(tri: [u32; 3]) -> [u32; 3] {
+    if tri[0] <= tri[1] && tri[0] <= tri[2] {
+        tri
+    } else if tri[1] <= tri[0] && tri[1] <= tri[2] {
+        [tri[1], tri[2], tri[0]]
+    } else {
+        [tri[2], tri[0], tri[1]]
+    }
+}
+
+/// Inspect raw edge topology to decide whether `promote_bodies` can take the
+/// exact legacy single-shell path without changing single-shell bits.
+fn is_single_shell_candidate(soup: &Soup) -> bool {
+    let mut edge_faces: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    let mut seen_oriented: BTreeSet<[u32; 3]> = BTreeSet::new();
+    let mut unique_tris: Vec<[u32; 3]> = Vec::with_capacity(soup.triangles.len());
+    for &tri in &soup.triangles {
+        if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+            continue;
+        }
+        if tri.iter().any(|&v| v as usize >= soup.positions.len()) {
+            return true;
+        }
+        // Ignore exact same-orientation duplicate triangles so a single-shell
+        // mesh with duplicate faces still routes through legacy `promote()`.
+        // Opposite-winding faces on a flush shared wall remain distinct and
+        // raise edge valence to >= 4, routing to multi-shell decomposition.
+        if !seen_oriented.insert(canonical_oriented_tri(tri)) {
+            continue;
+        }
+        let fi = unique_tris.len();
+        unique_tris.push(tri);
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let key = (a.min(b), a.max(b));
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    if unique_tris.is_empty() {
+        return true;
+    }
+    if edge_faces.values().any(|inc| inc.len() > 2) {
+        return false;
+    }
+    // Count edge-connected components of valid unique oriented faces.
+    let mut visited = vec![false; unique_tris.len()];
+    let mut comps = 0usize;
+    for seed in 0..unique_tris.len() {
+        if visited[seed] {
+            continue;
+        }
+        comps += 1;
+        if comps > 1 {
+            return false;
+        }
+        let mut stack = vec![seed];
+        visited[seed] = true;
+        while let Some(f) = stack.pop() {
+            let t = unique_tris[f];
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if let Some(inc) = edge_faces.get(&(a.min(b), a.max(b))) {
+                    for &g in inc {
+                        if !visited[g] {
+                            visited[g] = true;
+                            stack.push(g);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    comps <= 1
+}
+
+/// Promote a quarantined mesh that may contain one solid, several disjoint
+/// solids, or touching solids sharing resolvable 4-facet edges (bead
+/// `frankensim-a1etx`).
+///
+/// - A single-shell body delegates directly to [`promote`] and returns the
+///   exact same `Evidence<Soup>` and receipt JSON as before.
+/// - Separate or touching closed shells are decomposed via
+///   [`fs_rep_mesh::decompose_closed_shells`] into independent, watertight,
+///   vertex-manifold, positively-oriented bodies without inventing any thermal
+///   or mechanical joint between them.
+/// - Unresolvable non-manifold / open / crossing shells are refused with the
+///   exact count and 3-D positions of every edge at fault.
+///
+/// # Errors
+/// [`PromotionRefusal`] carrying `fault_edges` (count + 3-D positions),
+/// blocking diagnostics, fixes, and a `trust: refused` receipt JSON.
+pub fn promote_bodies(
+    q: Quarantined<Soup>,
+    max_hole_edges: usize,
+) -> Result<PromotedBodies, Box<PromotionRefusal>> {
+    if is_single_shell_candidate(&q.raw) {
+        let (body, receipt_json) = promote(q, max_hole_edges)?;
+        return Ok(PromotedBodies {
+            bodies: vec![body],
+            split_edges: 0,
+            receipt_json,
+        });
+    }
+
+    let decomp = match decompose_closed_shells(&q.raw) {
+        Ok(decomp) => decomp,
+        Err(refusal) => {
+            let preview = format_fault_edge_preview(&refusal.fault_edges, 8);
+            let blocking = vec![format!(
+                "non-manifold-or-open x{}{preview}",
+                refusal.fault_edges.len().max(1)
+            )];
+            let fixes = vec![format!(
+                "repair the {} unresolved edge(s) in the source CAD/STL export, or split overlapping solids before import",
+                refusal.fault_edges.len().max(1)
+            )];
+            let base_receipt = q.source_receipt.to_json(&q.defects, "refused");
+            let receipt_json = receipt_with_fault_edges(&base_receipt, &refusal.fault_edges);
+            return Err(Box::new(PromotionRefusal {
+                blocking,
+                fixes,
+                receipt_json,
+                fault_edges: refusal.fault_edges,
+            }));
+        }
+    };
+
+    let mut bodies = Vec::with_capacity(decomp.shells.len());
+    let mut body_summaries = String::from("[");
+    for (idx, shell) in decomp.shells.into_iter().enumerate() {
+        let post = census(&shell);
+        let blocking: Vec<String> = post
+            .iter()
+            .filter(|d| d.class != "unreferenced-vertex")
+            .map(|d| format!("body[{idx}] {} x{}", d.class, d.count))
+            .collect();
+        if !blocking.is_empty() {
+            let receipt_json = q.source_receipt.to_json(&post, "refused");
+            return Err(Box::new(PromotionRefusal {
+                blocking,
+                fixes: vec![format!(
+                    "separated body {idx} failed watertight manifold verification; inspect source mesh"
+                )],
+                receipt_json,
+                fault_edges: Vec::new(),
+            }));
+        }
+        let n_verts = shell.positions.len();
+        let n_tris = shell.triangles.len();
+        let vol = signed_enclosed_volume(&shell.positions, &shell.triangles);
+        if idx > 0 {
+            body_summaries.push(',');
+        }
+        let _ = write!(
+            body_summaries,
+            "{{\"body_index\":{idx},\"vertices\":{n_verts},\"triangles\":{n_tris},\"signed_volume\":{vol:.17e}}}"
+        );
+        let body_canon = format!(
+            "multi-body;source={:016x};body={idx};verts={n_verts};tris={n_tris};split_edges={}",
+            q.source_receipt.source_hash, decomp.split_edges
+        );
+        let provenance = ProvenanceHash::of_bytes(body_canon.as_bytes());
+        #[allow(clippy::cast_precision_loss)]
+        let qoi = n_tris as f64;
+        bodies.push(Evidence {
+            value: shell,
+            qoi,
+            numerical: NumericalCertificate::exact(qoi),
+            statistical: StatisticalCertificate::None,
+            model: ModelEvidence::none(),
+            sensitivity: SensitivitySummary::default(),
+            provenance,
+            adjoint_ref: None,
+        });
+    }
+    body_summaries.push(']');
+
+    let base = q.source_receipt.to_json(&q.defects, "promoted");
+    let receipt_json = if let Some(prefix) = base.strip_suffix('}') {
+        format!(
+            "{prefix},\"body_count\":{},\"split_edges\":{},\"bodies\":{body_summaries}}}",
+            bodies.len(),
+            decomp.split_edges
+        )
+    } else {
+        base
+    };
+
+    Ok(PromotedBodies {
+        bodies,
+        split_edges: decomp.split_edges,
+        receipt_json,
+    })
 }
 
 /// Promote under an explicit tolerance, intersection-cost, cancellation, and
@@ -1386,6 +1687,7 @@ pub fn promote_with_policy(
                     .to_string(),
             ],
             receipt_json,
+            fault_edges: Vec::new(),
         })));
     }
 
@@ -1441,10 +1743,21 @@ pub fn promote_with_policy(
     };
     let receipt_json = receipt.to_json();
     if !blocking.is_empty() {
+        let fault_edges = if receipt.after.count("non-manifold-or-open")
+            > policy.thresholds.maximum_for("non-manifold-or-open")
+        {
+            decompose_closed_shells(&outcome.soup)
+                .err()
+                .map_or_else(Vec::new, |refusal| refusal.fault_edges)
+        } else {
+            Vec::new()
+        };
+        let receipt_json = receipt_with_fault_edges(&receipt_json, &fault_edges);
         return Err(ImportPromotionError::Refused(Box::new(PromotionRefusal {
             blocking,
             fixes,
             receipt_json,
+            fault_edges,
         })));
     }
 

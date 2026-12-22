@@ -77,8 +77,8 @@ pub use quarantine::{
     CensusRefusal, IMPORT_CENSUS_SEMANTICS_VERSION, ImportCensusPolicy, ImportCensusReport,
     ImportDefect, ImportGeometryBudgetInput, ImportPromotionError, ImportPromotionPolicy,
     ImportPromotionReceipt, ImportReceipt, ImportRefusalThresholds, IntersectionCensusEvidence,
-    IntersectionInspection, PromotionRefusal, Quarantined, census_with_policy, promote,
-    promote_with_policy,
+    IntersectionInspection, PromotedBodies, PromotionRefusal, Quarantined, census_with_policy,
+    promote, promote_bodies, promote_with_policy,
 };
 pub use representation::{
     DeclaredLoop, FRAME_TOLERANCE, Frame, LengthUnit, MAX_DECLARED_LOOPS, MAX_PARTS, MatchedLoop,

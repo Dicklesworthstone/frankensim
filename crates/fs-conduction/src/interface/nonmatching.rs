@@ -53,6 +53,7 @@ pub struct NonmatchingSurface {
     pub(super) side_b: Vec<usize>,
     resistances: ResistanceField,
     options: NonmatchingOptions,
+    pub(super) allow_partial_overlap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +101,31 @@ impl NonmatchingSurface {
         if !density.is_finite() || density <= 0.0 {
             return Err(error(&name, "contact conductance density is not representable"));
         }
-        Ok(Self { name, side_a, side_b, resistances: ResistanceField::Uniform(resistance), options })
+        Ok(Self { name, side_a, side_b, resistances: ResistanceField::Uniform(resistance), options, allow_partial_overlap: false })
+    }
+
+    /// Declare a planar resistive contact between two opposing coplanar traces
+    /// whose footprints overlap partially (for example, a smaller package or
+    /// display mounted flush on a larger PCB or housing face).
+    ///
+    /// Keeps every coplanarity, opposing-normal, distinct-node, same-side
+    /// disjointness, and single-coverage (`overlap <= face.area * (1 + tol)`)
+    /// check of [`Self::new`], and refuses zero total overlap. Common-refinement
+    /// quadrature integrates `(T_a - T_b)(v_a - v_b) / R''` strictly over the
+    /// exact triangle-triangle overlap polygons, preserving matrix symmetry,
+    /// constant null mode, and exact heat conservation `Q_a + Q_b = 0`.
+    /// Uncovered portions of partially overlapping faces remain adiabatic (no
+    /// unstated external boundary law is invented).
+    pub fn new_partial_overlap(
+        name: impl Into<String>,
+        side_a: Vec<usize>,
+        side_b: Vec<usize>,
+        resistance: InterfaceResistance,
+        options: NonmatchingOptions,
+    ) -> Result<Self, ConductionError> {
+        let mut surface = Self::new(name, side_a, side_b, resistance, options)?;
+        surface.allow_partial_overlap = true;
+        Ok(surface)
     }
 
     /// Bind one source-backed resistance to every explicitly named A face.
@@ -233,6 +258,7 @@ impl Bound {
             &a,
             &b,
             &surface.options,
+            surface.allow_partial_overlap,
             &|index| surface.resistances.at(index).value_m2_k_per_w(),
             &|key| exact.contains(&key),
         )?;
@@ -281,6 +307,7 @@ impl Bound {
         a: &[Face],
         b: &[Face],
         options: &NonmatchingOptions,
+        allow_partial_overlap: bool,
         resistance_at: &dyn Fn(usize) -> f64,
         delegated: &dyn Fn((usize, usize)) -> bool,
     ) -> Result<Vec<Stencil>, ConductionError> {
@@ -372,10 +399,31 @@ impl Bound {
                     resistance_index, basis, weight_m2, delegated:delegated(key) });
             }
         } }
-        for face in a.iter().chain(b) {
-            let area = coverage.get(&face.slot).copied().unwrap_or(0.0);
-            if (area-face.area).abs() > tolerance*face.area {
-                return Err(error(name,format!("contact face {} is not completely and singly covered: overlap {area}, face {} m2",face.slot,face.area)));
+        if allow_partial_overlap {
+            if stencils.is_empty() {
+                return Err(error(
+                    name,
+                    "partial-overlap contact sides have zero positive overlap area",
+                ));
+            }
+            for face in a.iter().chain(b) {
+                let area = coverage.get(&face.slot).copied().unwrap_or(0.0);
+                if area > face.area * (1.0 + tolerance) {
+                    return Err(error(
+                        name,
+                        format!(
+                            "contact face {} is multiply covered: overlap {area}, face {} m2",
+                            face.slot, face.area
+                        ),
+                    ));
+                }
+            }
+        } else {
+            for face in a.iter().chain(b) {
+                let area = coverage.get(&face.slot).copied().unwrap_or(0.0);
+                if (area-face.area).abs() > tolerance*face.area {
+                    return Err(error(name,format!("contact face {} is not completely and singly covered: overlap {area}, face {} m2",face.slot,face.area)));
+                }
             }
         }
         poll(cx,at)?;
@@ -595,7 +643,7 @@ pub(crate) fn trace_overlaps(
             .collect()
     };
     let (faces_a, faces_b) = (faces(a, 0), faces(b, a.len()));
-    let stencils = Bound::refine(cx, name, &faces_a, &faces_b, options, &|_| 1.0, &|_| false)?;
+    let stencils = Bound::refine(cx, name, &faces_a, &faces_b, options, false, &|_| 1.0, &|_| false)?;
     let mut points = Vec::with_capacity(3 * stencils.len());
     for stencil in &stencils {
         for row in &stencil.basis {
