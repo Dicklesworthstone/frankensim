@@ -11,6 +11,7 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     if(grip){
       new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
       if(!v.grasp(grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid bow hold')
+      if(!v.recruit())throw Error('Invalid stopping hand')
       if(!v.crossing_speed(...crossing))throw Error('Invalid wrist sweep')
       if(suspension&&!v.suspension(...suspension))throw Error('Invalid bow suspension')
     }
@@ -26,7 +27,7 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     this.ringFrames=ringFrames||96000
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
-    this.limbs=new Float32Array(v.memory.buffer,v.limbs(),68)
+    this.limbs=new Float32Array(v.memory.buffer,v.limbs(),84)
     // Two seconds at one reading per 256 audio frames. Keep recording
     // while the browser is drawing the previous packet.
     this.path=new Float32Array(2*375)
@@ -35,7 +36,13 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     // first 320 ms of each throw at one sample per 128 audio frames.
     this.bounce=new Float32Array(1+2*120)
     this.nextProbe=Infinity
-    this.packet=new Float32Array(152+this.path.length+this.bounce.length)
+    // Preserve the last release through free decay. Keep the time base
+    // rolling so the next press shows the actual gap, including silence.
+    this.pulls=new Float32Array(16*375)
+    this.held=new Float32Array(this.pulls.length)
+    this.heldAt=0
+    this.holdAfter=Infinity
+    this.packet=new Float32Array(168+this.path.length+this.bounce.length+1+this.pulls.length)
     this.human=false
     this.suspended=!!grip&&!!suspension
     this.stroke='legato'
@@ -194,9 +201,20 @@ class MovingContactProcessor extends AudioWorkletProcessor {
           load+=this.output[i+1]
           if(this.output[i+1]>0)speed=this.output[i]
         }
+        this.v.limbs()
+        for(let j=0;j<16;j++){
+          const t=this.limbs[68+j]
+          this.pulls[8*this.cursor+j]=t
+          if(t>.01)this.holdAfter=this.clock+6144
+        }
         this.path[this.cursor++]=speed
         this.path[this.cursor++]=load
         if(this.cursor===this.path.length)this.cursor=0
+        if(this.clock>=this.holdAfter&&this.holdAfter){
+          this.held.set(this.pulls)
+          this.heldAt=this.cursor*8
+          this.holdAfter=0
+        }
       }
       if(this.clock>=this.nextProbe){
         const gap=this.v.clearance(),k=1+2*this.bounce[0]
@@ -247,8 +265,11 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         this.packet[82]=this.v.tip_flex()
         this.packet[83]=this.v.crossing_m()
       }
-      this.packet.set(this.path,152)
-      this.packet.set(this.bounce,152+this.path.length)
+      this.packet.set(this.path,168)
+      this.packet.set(this.bounce,168+this.path.length)
+      const k=168+this.path.length+this.bounce.length
+      this.packet[k]=this.holdAfter?this.cursor*8:this.heldAt
+      this.packet.set(this.holdAfter?this.pulls:this.held,k+1)
       this.port.postMessage(this.packet,[this.packet.buffer])
       this.packet=null
       this.countdown=1600

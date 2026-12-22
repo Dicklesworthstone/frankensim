@@ -5,7 +5,7 @@ import type { Assembly } from "./celloLiveStage.ts";
 const {clamp,lerp}=MathUtils;
 const point=([x,y,z]:[number,number,number])=>new V(x,z,-y);
 type Support=Pick<Assembly,"posture"|"nut"|"bridge"|"board"|"spacing"|"radii"|"slope"|"hair"> &
-  {wires:{length:number}[]};
+  {wires:{length:number}[],fingerTensions?:boolean};
 
 // The real-time flexor works in a local section of the fingerboard.
 // Mount its distal tangent and loaded pad in the seated player's frame.
@@ -77,8 +77,12 @@ export function liveHands(body:Support){
       const travel=p[k+5]!*body.slope*x, depth=p[k+8]!+p[k+9]!;
       const down=h-at.dot(basis[2]!)-r+travel+depth-p[148+i]!;
       const tip=p[k+2]!+p[k+3]!+p[k+4]!;
+      const j0=152+4*i;
+      const pulls:Digit["pulls"]=body.fingerTensions
+        ? [p[j0]!,p[j0+1]!,p[j0+2]!,p[j0+3]!]
+        : [p[k+7]!,0,0,0];
       return {angles:bend(card.bones[i]!,Math.hypot(across,along),down,tip),
-        depth,travel,force:p[k+6]!,pulls:[p[k+7]!,0,0,0],mask:p[k]!,yaw:Math.atan2(along,across)};
+        depth,travel,force:p[k+6]!,pulls,mask:p[k]!,yaw:Math.atan2(along,across)};
     });
     left.push(grip(92));
     const right=[101,110,119,128,137].map(grip);

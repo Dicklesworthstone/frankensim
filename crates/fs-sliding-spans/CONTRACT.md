@@ -356,10 +356,18 @@ Each ten-float finger record contains the mask of strings whose vibrating
 length this finger determines, position in metres, three joint angles in
 radians, seating fraction, pad and tendon forces in newtons and skin and
 pulp compression in metres. A second finger can exert force before taking
-over the stop. The violin worklet appends the pose to 28 string probes. The
-last three floats of the 79-float packet give the two edge forces
+over the stop. The violin worklet appends the pose to 28 string probes.
+Values 76 through 78 of this packet give the two edge forces
 summed over the strings and averaged over the audio block, then the
 mask of strings that made contact at any time during that block.
+Value 79 indexes the bow trace. Values 80 through 83 give lift in m,
+inclination in radians, tip flex and crossing position in m. The 84
+values of `limbs()` begin at 84. Bow speed and load pairs start at 168,
+the retained rebound count and pairs at 918. The last part starts at
+1159 with a cursor followed by two seconds of stopping tensions, 16
+per 256 audio frames. After all tensions fall below 0.01 N, this last
+display holds 128 ms later. A new press resumes with the intervening
+history. These sampled peaks can miss maxima between observations.
 
 ### Longer spans and separate hand controls
 
@@ -461,9 +469,9 @@ string in that display are sampled estimates. G3 checks release and
 reattack. G5 checks the retained readings after a delayed packet and
 identical ordinary draws in one binary with the mounting on and off.
 
-The Castelbarco uses 610 mm of hair and shares up to 6 N. The worklet
+The Castelbarco uses 610 mm of hair and shares up to 6 N. Its worklet
 sends the 28 probes, 48 pose values, eight mean forces ordered as two
-edges per string and the 68 values of `limbs()`. The latter start with
+edges per string and the first 68 values of `limbs()`. These start with
 four lane offsets and four spreads in m. Six rows follow for the
 stopping thumb, four gripping fingers and supporting thumb. Each gives
 three joint angles in radians, indentation in m, normal force and four
@@ -472,6 +480,23 @@ stopping clearances in m complete the packet. The seated drawing
 projects the reduced flexor onto the pad-inclusive bones while keeping
 the knuckles together. This is a kinematic reconstruction. Timings and
 contact forces can differ from the full-performance solve.
+
+At rest, `recruit()` selects the four tensile paths of
+`fs_biomech::press::Flexor` for each stopping digit. It survives tail
+decay and refuses changes during a draw. Il Cannone uses this option.
+The reduced posture still has one curl coordinate per digit. Tendons
+share the required moment by minimizing squared tension before the
+activation lag. The signed excursions and series springs determine
+actual pulls, including extensor recoil on release. One finger covering
+two strings carries both reactions. This is a study of force sharing,
+without measured muscle activation or independent joint commands.
+
+`limbs()` appends 16 tensions in N at offsets 68 through 83. For each
+finger from index to little they are deep flexor, superficial flexor,
+extensor and lumbrical. The old per-digit pose value is the deep flexor
+tension. The default single-cable model leaves the three other channels
+at zero. G3 on the live Wasm checks a fifth against a single stop, lift
+and release, and passes the pulls through the drawn anatomy.
 
 ## Limits and checks
 

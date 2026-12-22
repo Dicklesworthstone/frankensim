@@ -555,6 +555,9 @@ impl LiveControl {
                     return false;
                 }
                 let mut fresh = player::Player::new(&self.system.assembly);
+                if self.player.recruited {
+                    fresh.recruit();
+                }
                 fresh.enabled = self.player.enabled;
                 fresh.pad_twist = self.player.pad_twist;
                 fresh.firmness = self.player.firmness;
@@ -586,7 +589,7 @@ const OPEN: moving_span::Contact = moving_span::Contact {
 // probes. The next four carry normal forces with the same channel stride.
 thread_local! {
     static POSE:RefCell<[f32;48]>=const {RefCell::new([0.;48])};
-    static LIMBS:RefCell<[f32;68]>=const {RefCell::new([0.;68])};
+    static LIMBS:RefCell<[f32;84]>=const {RefCell::new([0.;84])};
     static CARD:RefCell<[f64;CAPACITY]>=const {RefCell::new([0.;CAPACITY])};
     static ENGINE:RefCell<Option<LiveControl>>=const {RefCell::new(None)};
     static BLOCK:RefCell<[f32;CHANNEL*8]>=const {RefCell::new([0.;CHANNEL*8])};
@@ -648,11 +651,26 @@ pub extern "C" fn crossing_speed(speed: f64, reach: f64) -> bool {
     })
 }
 
-/// 68 floats. Lanes and spreads in metres, then (with grasp enabled)
+/// Select the four-path drive for the stopping hand before playing.
+/// The one-cable drive remains the default for existing hosts.
+#[unsafe(no_mangle)]
+pub extern "C" fn recruit() -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        v.player.recruit();
+        true
+    })
+}
+
+/// 84 floats. Lanes and spreads in metres, then (with grasp enabled)
 /// six digits (opposed pad, four pressing digits, opposed pad), requested
 /// and delivered load in N, then four stopping pad clearances in metres.
 /// Each digit has three angles in radians, indentation in m, normal force
-/// in N and four tendon tensions in N.
+/// in N and four tendon tensions in N. The last 16 floats are the stopping
+/// fingers' deep, superficial, extensor and intrinsic tensions in N, in
+/// index-to-little order. The original 68 floats keep their offsets.
 #[unsafe(no_mangle)]
 pub extern "C" fn limbs() -> *const f32 {
     LIMBS.with_borrow_mut(|out| {
@@ -661,7 +679,7 @@ pub extern "C" fn limbs() -> *const f32 {
             if let Some(v) = engine.as_ref().filter(|v| v.player.enabled) {
                 v.player.lanes(out);
                 if let Some(hand) = &v.grip {
-                    hand.readout(out);
+                    hand.readout(out.first_chunk_mut().unwrap());
                 }
             }
         });

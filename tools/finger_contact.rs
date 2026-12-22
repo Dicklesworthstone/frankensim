@@ -45,6 +45,44 @@ fn g1_flexor_holds_a_spring_button_then_releases_it() {
 }
 
 #[test]
+fn g1_one_fingertip_operates_two_spring_contacts_and_lifts() {
+    let mut finger = Flexor::recruited(0, 0.048);
+    let rest = finger.angles();
+    let dt = 1. / 12000.;
+    // Two 300 N/m springs in parallel. At half stroke each carries
+    // 0.3 N. At full stroke each carries 0.6 N plus the backing load.
+    for goal in [0.30, 1.10] {
+        for _ in 0..2400 {
+            finger.touch(600., 0.002, goal, 2., dt);
+        }
+        assert!((finger.force - goal).abs() < 1e-6);
+        assert!((finger.seated - (goal / 0.6).min(1.)).abs() < 1e-6);
+        let curl = finger.angles()[0] - rest[0];
+        let first = 0.03918 * rest[0].cos();
+        let second = first + 0.02134 * (rest[0] + rest[1]).cos();
+        let normal = 0.048 + 0.42 * (0.048 - first) + 0.21 * (0.048 - second);
+        let joint = curl * (0.058 + 0.036 * 0.42_f64.powi(2) + 0.020 * 0.21_f64.powi(2));
+        let [deep, superficial, extensor, intrinsic] = finger.tensions();
+        let a = 0.01548 + 0.42 * 0.01071 + 0.21 * 0.00771;
+        let b = 0.01678 + 0.42 * 0.00907;
+        let c = 0.010 - 0.42 * 0.004 - 0.21 * 0.002;
+        let torque = deep * a + superficial * b + intrinsic * c;
+        assert_eq!(deep, finger.tension());
+        assert!(deep > 0. && superficial > 0. && intrinsic > 0. && extensor < 1e-6);
+        assert!((deep / superficial - a / b).abs() < 1e-6);
+        assert!((torque - joint - 2. * goal * normal).abs() < 1e-7);
+    }
+    let mut lift = 0.0_f64;
+    for _ in 0..2400 {
+        finger.touch(600., 0.002, 0., 2., dt);
+        assert!(finger.tensions().iter().all(|&x| x >= 0.));
+        lift = lift.max(finger.tensions()[2]);
+    }
+    assert!(lift > 0.1 && finger.force == 0.);
+    assert!(finger.tensions().iter().all(|&x| x < 1e-5));
+}
+
+#[test]
 fn g1_offset_cord_bears_the_load_until_the_fixture_takes_over() {
     let contact = Surface {
         gap: 0.001,

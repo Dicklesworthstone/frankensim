@@ -487,7 +487,7 @@ async function boot(ctx){
     try{
       if(ctx.state==='running'){
         if(physical)drawStrokes(data)
-        probes(data.subarray(0,152))
+        probes(data.subarray(0,168))
       }
     }
     finally{unit.port.postMessage(data,[data.buffer])}
@@ -567,13 +567,20 @@ function resetMeters(){
   trace(false)
 }
 function drawStrokes(data){
+  if(data){
+    pulls.set(data.subarray(1160))
+    pullStart=data[1159]
+  }else{
+    pulls.fill(0)
+    pullStart=0
+  }
   const c=$('draws'),g=c.getContext('2d'),h=c.height,w=c.width
   g.clearRect(0,0,w,h)
   g.fillStyle='#294048'
   g.fillRect(0,h/2-1,w,2)
   for(let i=1;i<4;i++)g.fillRect(i*w/4,6,2,h-12)
   if(!data)return
-  const path=data.subarray(152,902),step=2*w/path.length
+  const path=data.subarray(168,918),step=2*w/path.length
   for(let x=0,j=data[79];x<w;x+=step,j=(j+2)%path.length){
     const speed=path[j],load=path[j+1]
     if(load<.01)continue
@@ -581,7 +588,7 @@ function drawStrokes(data){
     g.fillStyle=speed>=0?mint:gold
     g.fillRect(x,h/2-54*speed-size/2,step,size)
   }
-  if(!$('flightStudy').hidden)drawFlight(data.subarray(902))
+  if(!$('flightStudy').hidden)drawFlight(data.subarray(918,1159))
 }
 function drawFlight(samples){
   const c=$('flightPlot'),g=c.getContext('2d'),h=c.height,w=c.width
@@ -882,7 +889,7 @@ window.addEventListener('resize',()=>{measureTrace();trace()})
 // The worklet provides all joint angles, forces and contact states. Draw
 // planar sections, with enlarged tendon and ligament widths for legibility.
 let physical=true
-const rest=new Float32Array(152)
+const rest=new Float32Array(168)
 rest.set(JSON.parse($('anatomy').dataset.rest),28)
 rest.set(setup.limbs,84)
 rest[3]=.122
@@ -896,7 +903,7 @@ const layers=document.querySelectorAll('#tissue button')
 const transmissions=document.querySelectorAll('#pulls span')
 $('digit').onchange=()=>requestStage()
 // Follow the same loaded pad as the recital. On a stopped double
-// string the pad readout is per wire and the tendon carries both.
+// string the pad readout is per wire. Both loads act on one digit.
 function inspectDigit(p){
   const left=view===9
   const force=i=>p[left?(i===4?96:42+10*i):105+9*i]
@@ -913,11 +920,11 @@ function inspectDigit(p){
   $('pulls').hidden=layer!=='tendons'
   if(layer==='tendons'){
     const labels=thumb?['Long','Short','Extend','Oppose']:['Deep','Superf.','Extend','Lumbr.']
-    const first=stop?43+10*digit:left?97:106+9*digit
+    const first=stop?152+4*digit:left?97:106+9*digit
     transmissions.forEach((span,j)=>{
       const text=labels[j]+' '
       if(span.firstChild.data!==text)span.firstChild.data=text
-      const value=idle||stop&&j?'—':p[first+j].toFixed(1)+' N'
+      const value=idle?'—':p[first+j].toFixed(1)+' N'
       if(span.lastChild.textContent!==value)span.lastChild.textContent=value
     })
   }
@@ -992,6 +999,8 @@ window.addEventListener('pagehide',e=>{if(!e.persisted)renderer?.dispose()})
 const bones=JSON.parse($('anatomy').dataset.bones)
 const fingerNames=['Index','Middle','Ring','Little']
 let watching=-1
+let followed=0,pullStart=0
+const pulls=new Float32Array(16*375)
 const seenPose=new Float32Array(rest.length)
 const selectors=['Auto',...fingerNames].map((name,i)=>{
   const button=document.createElement('button')
@@ -1008,10 +1017,10 @@ const selectors=['Auto',...fingerNames].map((name,i)=>{
 })
 const ink='#ffeacc',mint='#86e0cd',gold='#ffc17b',coral='#ff8a77',quiet='#a9bec2'
 const reach=([x,y],r,t)=>[x+r*Math.cos(t),y+r*Math.sin(t)]
-function section(id){
+function section(id,h=224,font=16){
   const g=$(id).getContext('2d')
-  g.setTransform(g.canvas.width/540,0,0,g.canvas.height/224,0,0)
-  g.clearRect(0,0,540,224)
+  g.setTransform(g.canvas.width/540,0,0,g.canvas.height/h,0,0)
+  g.clearRect(0,0,540,h)
   g.lineCap=g.lineJoin='round'
   const path=(points,colour,width)=>{
     g.beginPath()
@@ -1022,10 +1031,37 @@ function section(id){
     g.fillStyle=c;g.beginPath();g.ellipse(x,y,r,ry,0,0,2*Math.PI);g.fill()
   }
   const label=(s,x,y,c=quiet)=>{
-    g.font='16px ui-monospace, monospace'
+    g.font=font+'px ui-monospace, monospace'
     g.fillStyle=c;g.fillText(s,x,y)
   }
   return {g,path,spot,label}
+}
+function pullHistory(id){
+  const {g,label}=section('pullHistory',148,20)
+  const peaks=[0,0,0,0],n=pulls.length/16
+  for(let i=4*id;i<pulls.length;i+=16){
+    for(let k=0;k<4;k++)peaks[k]=Math.max(peaks[k],pulls[i+k])
+  }
+  const full=Math.max(2,2*Math.ceil(Math.max(...peaks)/2))
+  $('pullScale').textContent=fingerNames[id]+' · 0–'+full+' N'
+  const names=['Deep','Superf.','Extend','Lumbr.'],tones=[coral,gold,mint,'#edafc2']
+  const left=106,right=422
+  g.fillStyle='#28434b'
+  for(let i=0;i<=4;i++)g.fillRect(left+(right-left)*i/4,7,1,134)
+  for(let k=0;k<4;k++){
+    const y=35+34*k
+    label(names[k],10,y-6,tones[k])
+    label(peaks[k].toFixed(2)+' N',434,y-6,ink)
+    g.beginPath()
+    for(let x=0,j=pullStart+4*id+k;x<n;x++,j=(j+16)%pulls.length)
+      g.lineTo(left+(right-left)*x/(n-1),y-28*pulls[j]/full)
+    g.strokeStyle=tones[k]
+    g.lineWidth=2
+    g.stroke()
+    g.lineTo(right,y);g.lineTo(left,y);g.closePath()
+    g.fillStyle=tones[k]+'38'
+    g.fill()
+  }
 }
 function fingerView(p,id,k){
   const {g,path,spot,label}=section('fingerStudy')
@@ -1038,14 +1074,15 @@ function fingerView(p,id,k){
     const normal=a+Math.PI/2
     tendon.push(reach(joints[j],21-j*3,normal),reach(joints[j+1],18-j*3,normal))
   }
-  const [x,y]=joints[3]
+  const [x]=joints[3]
   const deform=(p[k+8]+p[k+9])*3250
-  const board=104+3.25*(31+14*p[k+1])
-  const touch=board-(1-p[k+5])*3.25*14*p[k+1]
+  const open=104+3.25*31,drop=3250*setup.hand.slope*p[k+1]
+  const board=open+drop
+  const touch=open+drop*p[k+5]
   path([[0,board+5],[338,board+5]],'#6b5142',8)
-  path([[0,205],[x,touch],[338,205]],p[k+6]?gold:quiet,2.5)
+  path([[0,open],[x,touch],[338,open]],p[k+6]?gold:quiet,2.5)
   const skin=[[-27,123],...joints]
-  const bottom=p[k+6]?touch-1:Math.min(y+16,touch-2)
+  const bottom=touch-1-3250*p[148+id]
   g.save()
   g.beginPath()
   g.rect(0,0,340,bottom)
@@ -1122,8 +1159,8 @@ function study(p){
   const mask=p[34]
   let id=fingerNames.findIndex((_,i)=>p[36+10*i]&(1<<latest))
   if(id<0)id=fingerNames.findIndex((_,i)=>p[36+10*i])
-  if(watching>=0)id=watching
-  if(id<0)id=0
+  if(id>=0)followed=id
+  id=watching>=0?watching:followed
   for(let i=0;i<4;i++)selectors[i+1].classList.toggle('contact',p[42+10*i]>.001)
   const k=36+10*id
   // During substitution two pads can touch, but only one sets the stop.
@@ -1141,6 +1178,7 @@ function study(p){
   $('layers').textContent='Skin '+(1000*p[k+8]).toFixed(2)+' mm · Fat '+(1000*p[k+9]).toFixed(2)+' mm'
   for(const [j,id] of ['shoulder','elbow','wrist'].entries())$(id).textContent=Math.round(p[30+j]*180/Math.PI)+'°'
   fingerView(p,id,k)
+  pullHistory(id)
   armView(p)
 }
 function playerOptions(){
@@ -1164,7 +1202,7 @@ $('firm').oninput=playerOptions
 toggle(location.hash==='#strings'?'board':location.hash==='#piano'?'keys':'melody')
 playerOptions()
 study(rest)
-// Match both diagrams to the actual display. Shrinking the desktop buffer
+// Match the diagrams to the actual display. Shrinking the desktop buffer
 // threefold on a phone drops thin details on the ligaments and lettering.
 if(typeof ResizeObserver==='function'){
   const diagrams=new ResizeObserver(entries=>{
@@ -1177,6 +1215,7 @@ if(typeof ResizeObserver==='function'){
     if(physical)study(seenPose)
   })
   diagrams.observe($('fingerStudy'))
+  diagrams.observe($('pullHistory'))
   diagrams.observe($('armStudy'))
 }
 placeBow(rest,0)

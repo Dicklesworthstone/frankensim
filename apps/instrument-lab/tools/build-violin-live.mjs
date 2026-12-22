@@ -136,7 +136,7 @@ const origin=centre(desc.nut)
 const [,dy,dz]=centre(desc.bridge).map((v,i)=>v-origin[i])
 const span=Math.hypot(dy,dz)
 const basis=[[1,0,0],[0,dy/span,dz/span],[0,dz/span,-dy/span]]
-setup.hand={nut:desc.nut,bridge:desc.bridge,radii:desc.radii,
+setup.hand={nut:desc.nut,bridge:desc.bridge,radii:desc.radii,fingerTensions:true,
   board:desc.board_m,spacing:desc.nut_spacing_m,slope:desc.clearance_slope,
   wires:[0,10,20,30].map(i=>({length:card[i]})),
   posture:{origin,basis,knuckles:posture.map(r=>r.slice(0,3)),
@@ -144,11 +144,12 @@ setup.hand={nut:desc.nut,bridge:desc.bridge,radii:desc.radii,
     bones:digits.map(r=>[r[0],r[1],r[2],r[8]].map(x=>x*.001))}}
 new Float64Array(v.memory.buffer,v.card(),setup.grip.length).set(setup.grip)
 if(!v.grasp(setup.grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid violin grip')
+if(!v.recruit?.())throw Error('Rebuild fs-sliding-spans for the four stopping tendons')
 if(!v.crossing_speed?.(...setup.crossing))throw Error('Invalid wrist sweep or outdated motor')
 if(!v.suspension?.(...setup.suspension)||v.articulation(6)!==0||v.articulation(0)!==0)
   throw Error('Rebuild fs-sliding-spans or check the pivot inertia and return gesture')
 v.musician(1)
-setup.limbs=[...new Float32Array(v.memory.buffer,v.limbs(),68)]
+setup.limbs=[...new Float32Array(v.memory.buffer,v.limbs(),84)]
 for(const [i,nut] of setup.nut.entries()){
   if(Math.abs(Math.hypot(...nut.map((x,j)=>x-setup.bridge[i][j]))-card[10*i])>1e-7)
     throw Error('Speaking length does not match Concert string '+i)

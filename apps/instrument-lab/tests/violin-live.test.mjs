@@ -31,6 +31,7 @@ function violin(held=true){
     new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
     assert(v.grasp(grip.length*8,1))
     assert(v.anticipate_grip())
+    assert(v.recruit())
     assert(v.crossing_speed(...crossing))
     if(suspension)assert(v.suspension(...suspension))
   }
@@ -279,12 +280,17 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
   for(const [string,stop] of [[0,2],[3,12]]){
     send({type:'note',string,stop,effort:1,solo:true,slide:false})
     let packet
-    p.port.postMessage=x=>{if(x?.length>=152)packet=x}
+    p.port.postMessage=x=>{if(x?.length>=168)packet=x}
     p.countdown=120*128
     advance(120)
     const frame=finger(packet)
     const pose=mount(frame)
-    assert(pose.left.digits.slice(0,4).some(d=>d.probe.force>0&&(d.probe.mask&(1<<string))))
+    const i=pose.left.digits.slice(0,4).findIndex(d=>d.probe.force>0&&(d.probe.mask&(1<<string)))
+    assert(i>=0)
+    const pulls=pose.left.digits[i].probe.pulls
+    assert.deepEqual(pulls,[...packet.slice(152+4*i,156+4*i)])
+    assert.equal(pulls[0],packet[43+10*i])
+    assert(pulls[0]>0&&pulls[1]>0&&pulls[3]>0)
     const before=draw(pose)
     const points=position.array.slice(0,before.length)
     for(const d of pose.right.digits.filter(d=>d.cane)){
@@ -750,7 +756,7 @@ test('G0 the edge meters include contact before a mid-block lift',()=>{
   assert.equal(reading[78],1,'G had contact during this block')
 })
 
-test('G5 the last two seconds of strokes survive a delayed display packet',()=>{
+test('G5 two seconds of strokes and tendon pulls survive a delayed display packet',()=>{
   const {p,send,advance}=processor()
   let reading
   p.port.postMessage=m=>{if(m.length)reading=m}
@@ -758,15 +764,33 @@ test('G5 the last two seconds of strokes survive a delayed display packet',()=>{
   send({type:'controls',level:.58,vibrato:0,pressure:1,stroke:'tremolo'})
   send({type:'note',string:1,stop:2,effort:1,solo:true})
   const actual=[]
+  const forces=[]
   for(let i=0;i<400;i++){
     advance(1)
     if(i===399)send(reading)
     advance(1)
     actual.push(p.output[135+129],p.output[135+130])
+    forces.push(...new Float32Array(p.v.memory.buffer,p.v.limbs(),84).slice(68))
   }
-  const trace=reading.subarray(152,902),i=reading[79]
+  const trace=reading.subarray(168,918),i=reading[79]
   assert.equal(trace.length,750)
   assert.deepEqual([...trace.slice(i),...trace.slice(0,i)],actual.slice(-750))
+  const history=()=>{
+    const j=reading[1159],ring=reading.slice(1160)
+    return [...ring.slice(j),...ring.slice(0,j)]
+  }
+  assert.deepEqual(history(),forces.slice(-16*375))
+  send({type:'note',string:1,stop:2,effort:0,solo:true})
+  advance(380)
+  send(reading)
+  advance(20)
+  const released=history()
+  assert(released.some((f,i)=>i%16===2&&f>1),'missing extension on release')
+  assert(released.slice(-16).every(t=>t<.01))
+  advance(600)
+  send(reading)
+  advance(20)
+  assert.deepEqual(history(),released)
 })
 
 test('G5 the last bounce retains measured forces and clearance even if display misses contact',()=>{
@@ -785,8 +809,8 @@ test('G5 the last bounce retains measured forces and clearance even if display m
   assert(observed.some((f,j)=>j%2&&f>.1))
   send(reading)
   advance(1)
-  assert.equal(reading[902],120)
-  assert.deepEqual([...reading.slice(903)],observed.slice(0,240))
+  assert.equal(reading[918],120)
+  assert.deepEqual([...reading.slice(919,1159)],observed.slice(0,240))
 })
 
 test('G5 phrase forces agree through a short rest inside one host quantum',()=>{
@@ -923,6 +947,30 @@ test('G0 one arm rolls four strings, splits a wide stretch and can stop a fifth'
   assert.equal(fifth.pose[8],3)
   // The little finger must clear the outer lane even at the lightest setting.
   assert.deepEqual(chord([0,0,0,7]).sequence,[3,2,6,4,12])
+})
+
+test('G3 the same four tendons carry a single stop and a fifth, then lift the pad',()=>{
+  function press(count){
+    const {v,play}=violin()
+    v.musician(1)
+    for(let i=0;i<count;i++)v.note(i,2,1,0)
+    play(9600)
+    assert.equal(v.recruit(),0,'cannot replace a loaded digit')
+    const read=()=>new Float32Array(v.memory.buffer,v.limbs(),84).slice(68,72)
+    const down=read()
+    assert(down[0]>0&&down[1]>0&&down[3]>0)
+    for(let i=0;i<count;i++)v.note(i,2,0,0)
+    let peak=0
+    for(let i=0;i<160;i++){
+      assert(v.render(128))
+      peak=Math.max(peak,read()[2])
+    }
+    assert(peak>down[2]&&peak>.01,'extensor takes up slack')
+    assert(read().every(t=>t>=0&&t<.01))
+    return down
+  }
+  const one=press(1),pair=press(2)
+  for(const j of [0,1,3])assert(pair[j]>one[j])
 })
 
 test('G5 same gestures, including stops and vibrato, across block boundaries',()=>{

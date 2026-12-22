@@ -47,19 +47,20 @@ pub fn pad_return_loss(force: f64, line: f64) -> f64 {
     2. * line / (line + pad_impedance(force))
 }
 
-/// One flexor and a passive return, for sliding along a surface under
+/// Coupled finger joints and a two-layer pad for sliding along a surface under
 /// load. The controller supplies the instantaneous contact geometry.
 /// Use one state per digit even when a pad bears on two supports.
 #[derive(Clone, Copy)]
 pub struct Flexor {
     angle: [f64; 3],
-    lever: f64,
+    arms: [f64; 4],
     radius: f64,
     inertia: f64,
     curl: f64,
     speed: f64,
-    pull: f64,
-    extension: f64,
+    pull: [f64; 4],
+    loads: [f64; 4],
+    recruited: bool,
     pub force: f64,
     pub seated: f64,
     pub contact_time: f64,
@@ -71,19 +72,31 @@ impl Flexor {
     pub fn new(i: usize, reach: f64) -> Self {
         let mut state = Self {
             angle: [0.; 3],
-            lever: 0.,
+            arms: [0.; 4],
             radius: 0.,
             inertia: 0.,
             curl: 0.,
             speed: 0.,
-            pull: 0.,
-            extension: 0.,
+            pull: [0.; 4],
+            loads: [0.; 4],
+            recruited: false,
             force: 0.,
             seated: 0.,
             contact_time: 0.,
         };
         state.configure(i, reach);
         state
+    }
+
+    /// Short-contact model using the four paths of [Finger]. A spring
+    /// switch, parallel belt guides and the triggers of a hand tool can
+    /// all use this drive. Positive excursion shortens a resting tendon.
+    /// The default [Self::new] uses one flexible cable and a passive return.
+    pub fn recruited(i: usize, reach: f64) -> Self {
+        Self {
+            recruited: true,
+            ..Self::new(i, reach)
+        }
     }
 
     /// Change the unloaded posture without resetting activation or speed.
@@ -102,11 +115,12 @@ impl Flexor {
         self.angle = [base, pip, tip - base - pip];
         let joints = [0., a * base.cos(), a * base.cos() + b * (base + pip).cos()];
         self.radius = 0.;
-        self.lever = 0.;
+        let finger = Finger::from_card(std::array::from_fn(|j| HAND_MM[i][j] * 0.001), None, false)
+            .expect("finger measurements in metres");
+        self.arms = finger.excursions(CURL);
         self.inertia = 0.;
         let mut rate = 0.;
         for j in 0..3 {
-            self.lever += HAND_MM[i][3 + j] * 0.001 * CURL[j];
             self.radius += (r - joints[j]) * CURL[j];
             rate += CURL[j];
             let centre = (joints[j] + joints.get(j + 1).copied().unwrap_or(r)) * 0.5;
@@ -121,8 +135,14 @@ impl Flexor {
         std::array::from_fn(|j| self.angle[j] + self.curl * CURL[j])
     }
 
+    /// Deep flexor tension in N.
     pub fn tension(&self) -> f64 {
-        TENDON * self.extension
+        self.loads[0]
+    }
+
+    /// Tensile loads in N, ordered deep, superficial, extensor, intrinsic.
+    pub fn tensions(&self) -> [f64; 4] {
+        self.loads
     }
 
     /// Gap above the unloaded surface in metres. Use the same projected
@@ -150,23 +170,39 @@ impl Flexor {
         let [skin, pulp] = PAD.layers(goal);
         let travel = gap.min(goal * pads / stiffness);
         let bend = (REST + travel + (skin + pulp)) / self.radius;
-        let target = if goal > 0. {
-            bend * self.lever + (goal * pads * self.radius + 0.066 * bend) / (TENDON * self.lever)
+        let mut torque = if self.recruited {
+            // The normal reaction and each tendon have the same moment
+            // arm for work as for excursion. On release the relaxing
+            // extensor takes up its slack while the digit is still bent.
+            let target = if goal > 0. {
+                let needed = goal * pads * self.radius + self.restraint(bend);
+                recruitment(self.arms, bend, needed)
+            } else {
+                [0.; 4]
+            };
+            let mut torque = 0.;
+            for j in 0..4 {
+                self.pull[j] += (target[j] - self.pull[j]) * (dt / 0.004);
+                self.loads[j] = SERIES[j] * (self.pull[j] - self.curl * self.arms[j]).max(0.);
+                torque += self.loads[j] * self.arms[j];
+            }
+            torque
         } else {
-            0.
+            let lever = self.arms[0];
+            let target = if goal > 0. {
+                bend * lever + (goal * pads * self.radius + 0.066 * bend) / (TENDON * lever)
+            } else {
+                0.
+            };
+            self.pull[0] += (target - self.pull[0]) * (dt / 0.004);
+            self.loads[0] = TENDON * (self.pull[0] - self.curl * lever).max(0.);
+            let mut torque = self.loads[0] * lever;
+            if goal == 0. {
+                torque -= 1.2 * self.curl;
+            }
+            torque
         };
-        self.pull += (target - self.pull) * (dt / 0.004);
-        self.extension = (self.pull - self.curl * self.lever).max(0.);
-        let mut torque = self.tension() * self.lever;
-        if goal == 0. {
-            torque -= 1.2 * self.curl;
-        }
-        for (j, ratio) in CURL.into_iter().enumerate() {
-            let d = self.curl * ratio;
-            let q = self.angle[j] + d;
-            let over = q - q.clamp([-0.68, 0., -0.25][j], [1.55, 1.98, 1.48][j]);
-            torque -= ratio * ([0.058, 0.036, 0.020][j] * d + 3.0 * over);
-        }
+        torque = self.after_restraint(torque, self.curl);
         let x = (self.curl * self.radius - REST).max(0.);
         let floating = PAD.force(x, pads / stiffness);
         self.force = if floating * pads <= seat {
@@ -193,6 +229,20 @@ impl Flexor {
             };
         self.speed = (self.inertia * self.speed + dt * torque) / (self.inertia + dt * drag);
         self.curl += dt * self.speed;
+    }
+
+    fn restraint(&self, curl: f64) -> f64 {
+        -self.after_restraint(0., curl)
+    }
+
+    fn after_restraint(&self, mut torque: f64, curl: f64) -> f64 {
+        for (j, ratio) in CURL.into_iter().enumerate() {
+            let d = curl * ratio;
+            let q = self.angle[j] + d;
+            let over = q - q.clamp([-0.68, 0., -0.25][j], [1.55, 1.98, 1.48][j]);
+            torque -= ratio * ([0.058, 0.036, 0.020][j] * d + 3.0 * over);
+        }
+        torque
     }
 }
 
@@ -282,6 +332,23 @@ impl Finger {
         Some([base, pip, COUPLING * pip])
     }
 
+    fn excursions(&self, derivative: [f64; 3]) -> [f64; 4] {
+        // Thumb extension and opposition arms from the same Table III
+        // as the two thumb flexors on the hand card.
+        let (extensor, intrinsic) = if self.thumb {
+            ([-0.0081, -0.0089, -0.0041], [0.0129, 0., 0.])
+        } else {
+            ([-0.0086, -0.0026, -0.0019], [0.010, -0.004, -0.002])
+        };
+        let moment = [
+            self.deep,
+            [self.superficial[0], self.superficial[1], 0.],
+            extensor,
+            intrinsic,
+        ];
+        moment.map(|r| (0..3).map(|j| r[j] * derivative[j]).sum::<f64>())
+    }
+
     /// Linearise the linkage in the direction of travel, with the
     /// transverse position set by the arm. Joint rates follow from the
     /// inverse 2×2 contact Jacobian. Project segment inertia, ligament
@@ -328,20 +395,7 @@ impl Finger {
         }
         debug_assert!((-down * derivative[0] + dx * derivative[1]).abs() < 1e-6);
         debug_assert!((across * derivative[0] + dy * derivative[1] - 1.).abs() < 1e-6);
-        // Thumb extension and opposition arms from the same Table III
-        // as the two thumb flexors on the hand card.
-        let (extensor, intrinsic) = if self.thumb {
-            ([-0.0081, -0.0089, -0.0041], [0.0129, 0., 0.])
-        } else {
-            ([-0.0086, -0.0026, -0.0019], [0.010, -0.004, -0.002])
-        };
-        let moment = [
-            self.deep,
-            [self.superficial[0], self.superficial[1], 0.],
-            extensor,
-            intrinsic,
-        ];
-        let excursion = moment.map(|r| (0..3).map(|j| r[j] * derivative[j]).sum::<f64>());
+        let excursion = self.excursions(derivative);
         // Tensile drives alone must be able to press in this posture.
         if !excursion.iter().any(|&r| r > 0.) {
             return None;
@@ -470,16 +524,22 @@ impl Mechanics {
         let depth = self.pad.indentation(goal, None, self.pad.limit_m, 22);
         let position = surface.gap + surface.travel(goal) + depth;
         let needed = self.restraint(position) + goal;
-        let norm: f64 = self.excursion.map(|r| r.max(0.).powi(2)).iter().sum();
-        assert!(norm > 0.);
-        std::array::from_fn(|j| {
-            let r = self.excursion[j];
-            let pull = r.max(0.) * needed / norm;
-            // Take up slack in the antagonists as the active side
-            // shortens. Negative commands lengthen the resting path.
-            r * position + pull / SERIES[j]
-        })
+        recruitment(self.excursion, position, needed)
     }
+}
+
+// Least squared tendon tensions subject to balance and tensile force.
+// Each excursion is per unit of the same coordinate as position, so
+// needed is force for normal travel or torque for coupled rotation.
+fn recruitment(excursion: [f64; 4], position: f64, needed: f64) -> [f64; 4] {
+    let active = excursion.map(|r| if needed < 0. { r.min(0.) } else { r.max(0.) });
+    let norm: f64 = active.map(|r| r.powi(2)).iter().sum();
+    assert!(norm > 0.);
+    std::array::from_fn(|j| {
+        let pull = active[j] * needed / norm;
+        // Negative commands lengthen the resting path of antagonists.
+        excursion[j] * position + pull / SERIES[j]
+    })
 }
 
 #[derive(Clone, Default)]

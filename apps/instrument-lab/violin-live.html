@@ -128,11 +128,14 @@
 <div class="study">
 <div class="row"><small>Stopping hand</small><output id="digits"></output></div>
 <div id="watch" role="group" aria-label="Follow a finger"></div>
-<canvas id="fingerStudy" width="1080" height="448" aria-label="Selected finger, side view with skin, cushion, bones, tendon and joint ligaments"></canvas>
-<div class="row readings"><span>Pad <output id="pad"></output></span><span>Tendon <output id="tension"></output></span><span>Indent <output id="indent"></output></span></div>
+<canvas id="fingerStudy" width="1080" height="448" aria-label="Selected finger in section with skin, cushion, bones, tendon and joint ligaments"></canvas>
+<div class="row readings"><span>Pad <output id="pad"></output></span><span>Deep pull <output id="tension"></output></span><span>Indent <output id="indent"></output></span></div>
 <label for="firm">Finger pressure <output id="firmValue"></output></label>
 <input id="firm" type="range" min="20" max="180" value="100">
 <p id="layers"></p>
+<div class="row" id="history"><small>Tendon pull · 2 s</small><output id="pullScale"></output></div>
+<canvas id="pullHistory" width="1080" height="296" aria-label="Deep flexor, superficial flexor, extensor and lumbrical tension over two seconds"></canvas>
+<p>Try a trill with <kbd>X</kbd> and <kbd>C</kbd>. Select Index, then Middle. Each line shows one tendon. The highest pull in the two-second window appears at right. The plot holds the last lift until another finger moves.</p>
 </div>
 <div class="study">
 <div class="row"><small>Bow arm</small><output id="onHair"></output></div>
@@ -147,7 +150,8 @@
 <div class="row readings"><span>Bridge side <output id="nearHair"></output></span><span>Fingerboard side <output id="farHair"></output></span></div>
 <div class="row readings"><span>Bow index <output id="bowIndex"></output></span><span>Bow thumb <output id="bowThumb"></output></span><span>Neck thumb <output id="neckThumb"></output></span></div>
 <p>Try Bow grip and choose Tendons. Follow load marks the hardest pressing finger. Choose Thumb to see what supports it. The first three fingers curl around the stick and press with their middle segments. The little finger balances on its tip.</p>
-<p>In red, the deep flexor passes between the two gold slips of the superficial flexor. On the back of the finger the teal extensor splits, then rejoins near the tip. Pink shows the lumbrical joining the hood. The thumb has its own long and short flexors, extensor and opposing muscle. The live stopping fingers use a single flexor drive. A dash means no separate measurement.</p>
+<p>In red, the deep flexor passes between the two gold slips of the superficial flexor. On the back of the finger the teal extensor splits, then rejoins near the tip. Pink shows the lumbrical joining the hood. The thumb has its own long and short flexors, extensor and opposing muscle.</p>
+<p>Switch to Left hand. Play a stopped note and select the finger that presses it. Watch how the deep and superficial flexors share the pull. When you lift, the extensor takes up slack as the pad leaves the string. Follow load shows dashes while the fingers are clear.</p>
 <p>Choose Strings and hold <kbd>Z</kbd> <kbd>B</kbd> <kbd>W</kbd> <kbd>Y</kbd> together. Follow the bow from G across the bridge to the upper pair.</p>
 <p>In Strings, hold <kbd>X</kbd> and <kbd>K</kbd>. Select Index or Middle to compare the two loads. Auto follows the last active finger.</p>
 </div>
@@ -165,7 +169,7 @@
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A quick tap requests 60 ms at the new note. Another press or All off can interrupt it.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
 <p>Play uses a fixed view of the Il Cannone model. Choose 3D violin, Bow or Fingers to explore the same assembly in franken_threed. Drag to turn, pinch or scroll to zoom, and choose the view again to reset. The light dots on the strings show bow contact. Coloured dots show stops. The numbered dots in Play identify the stopping fingers. Independent mode shows the bow on the most recent string. The side views are schematic. The trace shows the left microphone.</p>
-<p>In One bow a flexor tendon pulls three linked finger bones against joint resistance. The skin and fatty pad compress together. The bow waits for the string to reach the board. The orange line under a finger name shows contact. When one pad covers two strings, Pad shows the force per string. Tendon shows the total pull. The player uses simplified joint mechanics. The measurements describe the model.</p>
+<p>In One bow, four tendons act on three linked finger bones against joint resistance. The skin and fatty pad compress together. The bow waits for the string to reach the board. The orange line under a finger name shows contact. When one pad covers two strings, Pad shows the force per string. Deep pull shows the tension in the red tendon for the whole finger. The player uses simplified joint mechanics. The measurements describe the model.</p>
 <p>The bow arm works against the friction of all the strings it touches. The highlighted strings show where the hand aims the bow. Bridge side and Fingerboard side show how hard each side of the hair actually presses across all strings, averaged over the latest audio block. Watch the balance change as you increase pressure. One side can lift while the other still grips.</p>
 <p>One bow shares up to 2.3 N between adjacent strings. It rolls wider chords and shifts when a pair exceeds the hand’s reach. The keys show requests. The arm view shows which strings the bow has reached. Switch to Independent for the previous four separate draws. Switching releases the notes.</p>
 <p>Player, Bow grip and Left hand follow the same live hand forces. The instrument responds to the moment of the fingers about the bow thumb and to the indentation of each stopping pad. The 3D arms show one possible posture. The angles in the diagram belong to the stroke plane. The hands are a study of adult anatomy, with enlarged tendons for visibility.</p>

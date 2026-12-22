@@ -38,6 +38,8 @@ button:hover{border-color:var(--sun)}
 #watch button{font-size:13px;padding:4px 0;min-height:33px}
 #watch button.contact{border-color:var(--sun);box-shadow:inset 0 -3px var(--sun)}
 #layers{font-variant-numeric:tabular-nums}
+#history{padding-top:14px;margin-top:12px;border-top:1px solid var(--line)}
+#pullHistory{aspect-ratio:540/148}
 .study input{width:100%;accent-color:var(--sun);margin:8px 0 0}
 .readings{font-size:13px;gap:4px;padding-bottom:11px;border-bottom:1px solid var(--line)}
 .readings output{display:block;font-size:15px;margin-top:3px}

@@ -389,6 +389,7 @@ pub struct Player {
     idle_steps: usize,
     pub firmness: f64,
     pub enabled: bool,
+    pub recruited: bool,
     pub pad_twist: bool,
     pub station_m: Option<f64>,
     connected: [bool; 4],
@@ -507,11 +508,19 @@ impl Player {
         ([now, future], self.arm.roll, load)
     }
 
-    pub fn lanes(&self, out: &mut [f32; 68]) {
+    pub fn recruit(&mut self) {
+        for (i, digit) in self.digits.iter_mut().enumerate() {
+            digit.body = Flexor::recruited(i, ACROSS[i]);
+        }
+        self.recruited = true;
+    }
+
+    pub fn lanes(&self, out: &mut [f32; 84]) {
         for (i, digit) in self.digits.iter().enumerate() {
             out[i] = digit.lane as f32;
             out[4 + i] = digit.spread as f32;
             out[64 + i] = digit.body.clearance() as f32;
+            out[68 + i * 4..72 + i * 4].copy_from_slice(&digit.body.tensions().map(|t| t as f32));
         }
     }
 
@@ -586,6 +595,7 @@ impl Player {
             idle_steps: 0,
             firmness: 1.,
             enabled: false,
+            recruited: false,
             pad_twist: false,
             station_m: None,
             connected: [false; 4],
