@@ -851,7 +851,7 @@ test("G3/G5. The opening rest stroke catches D after E escapes and survives a se
 
 test("G3/G5. Returning the ring finger quiets the open E without another nail stroke",()=>{
   const m=instrument(a,"ten-wood"),{player}=m;
-  const returns=plants(player);
+  const returns=plants(player).filter(p=>p.e[6]===3);
   assert.equal(returns.length,10);
   const {e,on,off}=returns[0],s=e[1],id=e[6]+5;
   const hand=FINGERS+id*TIP,wire=22+s*10;
@@ -889,6 +889,44 @@ test("G3/G5. Returning the ring finger quiets the open E without another nail st
   for(const b of [g,free])b.solve(1,()=>{},()=>0);
   assert.equal(g.section[SURFACE+id*TIP],0);
   assert.ok(g.row[wire+7]<free.row[wire+7]/10);
+});
+
+test("G3. The thumb takes back the answering bass before it has to play again",()=>{
+  for(const name of ["wood","ten-wood"]){
+    const part=instrument(a,name),{player}=part;
+    const basses=plants(player).filter(p=>p.e[6]===0);
+    assert.equal(basses.length,12);
+    const bank=new Guitar(module,part,"wood");
+    for(const {e,off,on} of basses){
+      const next=player.events.find(n=>n[0]>e[0]&&!n[7]&&n[6]===0);
+      assert.ok(off<onset(next));
+      assert.ok(!bank.events.some(([t,c,s])=>!c&&t>=on&&t<off&&s===e[1]));
+    }
+    // Isolate the actual open A commands in bar 19. The control
+    // receives just the nail stroke. No other fingers or palm.
+    const {e,off}=basses[1],s=e[1],wire=22+10*s;
+    assert.deepEqual(e.slice(1,3),[1,0]);
+    const commands=bank.events.filter(([t,,i])=>i===s&&t>=onset(e)&&t<off);
+    assert.deepEqual(commands.map(c=>c[1]),[5,10]);
+    function ring(events){
+      const g=new Guitar(module,{...part,commands:events},"wood");
+      g.seek(onset(e),g.save());
+      let pressure=0,escapes=0;
+      g.solve(off-g.sample,(_,row,n)=>{
+        for(let i=0;i<n*STRIDE;i+=STRIDE){
+          const k=i+FINGERS+5*TIP;
+          if(row[k+11]===9)pressure=Math.max(pressure,row[k+7]);
+          if(row[i+wire+9])escapes++;
+        }
+      });
+      assert.equal(escapes,1);
+      g.solve(1,()=>{});
+      return {pressure,energy:g.row[wire+7]};
+    }
+    const held=ring(commands),open=ring(commands.slice(0,1));
+    assert.ok(held.pressure>0&&open.pressure===0);
+    assert.ok(held.energy<open.energy/2);
+  }
 });
 
 test("G3/G5. A receiver delay translates its whole wavefront and leaves the mechanics alone",()=>{

@@ -178,6 +178,7 @@ function render(){
     title("lead",cut&&bones?"Follow the arc of each fingertip. Four fingers bend at three knuckles. The thumb has two phalanges and turns at the base of the palm.":
       palm?"The wires push the wrist above its resting target. Step back 10 ms at a time. Which string touches first? Anatomy shows the two contact patches on each wire.":
       damping&&section[SURFACE+digit*TIP+3]?"After the nail lets go, the same finger lands on the string beside it. Watch the pressure rise as the wire moves into the soft pad.":
+      damping&&digit===5?"The thumb returns to the bass it just played. Step through the landing to see the open string push back against the pad. Listen for how long the other two notes ring.":
       damping?"The ring finger returns as the middle finger plays the string beside it. Step back 1 ms at a time. Watch the wire bounce against the soft pad before it settles.":lead);
   }else if(view==="release"){
     const [sub,lens,lead]=description(view);

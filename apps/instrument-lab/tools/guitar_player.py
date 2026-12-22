@@ -114,14 +114,13 @@ TURN_SPREAD = [
 # Each pair is travel relative to the phrase and the fraction of the
 # usual angle from the normal. These are playing choices for p i m a.
 TURN_TOUCH = [(.82,1.), (.66,1.), (1.18,.68), (1.45,.38)]
-# Duration of upper dyads relative to available space, with the thumb
-# independent. A quick release at the head of a reply makes space for
-# the second voice. Third occurrence carries straight into the cadence.
+# Dwell as a fraction of the beat. The upper replies in A die away
+# between strokes. The lower pairs in B carry through the next shift.
 ANSWERS = [
-    [(.50,.58,.54), (.54,.61,.60), (.79,.83,.94)],
-    [(.66,.54,.58), (.74,.59,.51), (.67,.88,.92)],
-    [(.58,.68,.72), (.69,.76,.61), (.73,.78,.86)],
-    [(.53,.57,.66), (.55,.66,.54), (.72,.82,.90)],
+    [(.51,.46,.59), (.50,.55,.57), (.60,.80,.70)],
+    [(.59,.47,.51), (.51,.39,.54), (.71,.82,.53)],
+    [(.61,.84,.81), (.83,.75,.69), (.82,.87,.83)],
+    [(.80,.78,.82), (.87,.55,.63), (.82,.85,.65)],
 ]
 # Top note, right-hand depth at the leap relative to the phrase and
 # plucking station in mm. An octave leap need not be an accent.
@@ -131,11 +130,34 @@ DESCENTS = [
     (("D",1.21,89),("F#",1.49,90),("A",.76,77),("A",.63,77),("G",1.20,76)),
     (("D",.90,94),("F#",1.45,88),("A",.91,77),("A",.96,77),("G",1.20,85)),
 ]
-# Time between consecutive attacks in a chord, ms. Open out the last
-# reply on the return to the basses. Don't repeat the same roll.
+# The answers to the little four-note slurs. Each row gives three
+# travels for the melody, three for the accompanying line, then the
+# thumb stroke on the bass. Multipliers on the wrist's depth in mm.
+# A1 leans on the inside voice in the third reply. On the return,
+# delay the weight of the second until its middle pair. Turn the hand
+# out in B, letting the lower member of the pair lead on the wound D.
+REPLY_TOUCH = [
+    [((1.72,1.51,1.08),(1.33,.94,.78),.48),
+     ((1.16,1.58,1.13),(1.57,1.16,.91),.43),
+     ((1.41,1.22,1.64),(1.92,1.68,1.32),.50)],
+    [((1.78,1.56,1.07),(1.30,1.07,.74),.53),
+     ((.92,1.88,1.22),(1.31,1.17,.78),.46),
+     ((1.25,1.17,1.57),(1.67,1.53,1.25),.49)],
+    [((.63,.78,.83),(.94,.75,.70),.65),
+     ((1.20,.55,.61),(.75,.72,.55),.78),
+     ((1.37,1.10,.64),(.67,.69,.82),.75)],
+    [((.58,.82,.94),(.88,.73,.74),.60),
+     ((1.12,.62,.74),(.81,.74,.69),.68),
+     ((1.22,1.04,.56),(.77,.67,.88),.82)],
+]
+# Starts in ms from each beat, melody first in the table. The bass
+# has its own attack. In the second A at 73.31 let the thumb lead,
+# then take the upper pair together. At 73.78 bring that pair out.
 REPLIES = [
-    [(10,-3,5),(4,1,3),(9,5,1)], [(3,4,1),(7,0,-5),(4,3,2)],
-    [(6,1,-2),(2,4,5),(10,6,4)], [(10,-5,5),(3,0,1),(8,7,6)],
+    [((14,2,-7),(3,-1),(7,0)), ((6,3,-3),(11,4),(6,-5)), ((10,9,-4),(8,7),(13,1))],
+    [((8,1,-4),(5,3),(8,2)), ((35,33,-6),(10,1),(8,0)), ((9,4,-7),(5,-4),(10,1))],
+    [((12,1,-6),(3,5),(5,3)), ((4,5,-2),(3,6),(4,1)), ((8,7,-4),(3,4),(7,1))],
+    [((10,4,-6),(1,3),(5,-3)), ((4,8,-3),(7,0),(1,6)), ((10,6,0),(5,4),(8,3))],
 ]
 # Each pair of motions in the dance has a different weight. These
 # change finger travel only. The string and the nail decide the force.
@@ -292,8 +314,8 @@ def approach(take,bar,kind,i,finger,s):
     if kind=="calls":
         row=(bar-17-home)//2
         if home:
-            return (-5,-8,-11)[row], (1.,.88,.65,.58)[finger]
-        return (22,17,14)[row], (.93,1.,.83,.71)[finger]
+            return (-18,-26,-21)[row], (1.04,.93,.90,.69)[finger]
+        return (-6,-13,-5)[row], (1.04,.69,.54,.43)[finger]
     if kind=="climb" and bar in (25+home,29+home) and i==8:
         return 0,.65
     # A single 140 mm wrist station for the high E and D, with
@@ -311,6 +333,24 @@ def approach(take,bar,kind,i,finger,s):
     if kind=="close":
         return (0,.74) if not home else (18,.85)
     return 0,1.
+
+
+def reply(take, bar, i, voice, gap):
+    """Individual depth, dwell and start offset in a three-beat reply."""
+    answer=(bar-(17 if take<2 else 19))//2
+    melody,inside,thumb=REPLY_TOUCH[take][answer]
+    offset=REPLIES[take][answer][i][voice]
+    if voice==2:
+        # Take back the open A with the release of the pair in
+        # A19. In the third reply let it sound past the next beat.
+        bass=((.69,.52,1.66),(.62,.56,1.10),(.57,.67,1.65),(.65,.63,1.63))
+        return thumb, gap*bass[take][answer], offset
+    duty=ANSWERS[take][answer][i]
+    if voice and take<2 and answer==0:
+        duty=(.78,.87,.54)[i]
+    if take==2 and answer==1 and i==2:
+        duty=.91
+    return (inside if voice else melody)[i], gap*duty, offset
 
 
 def articulation(take, bar, kind, i, voice, gap, span, attacks):
@@ -419,21 +459,6 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
             return (accent*crest[2]*(1.,.8,1.,.92)[i-8],
                     (.172,.13,.268,.19)[i-8],0)
         return accent*crest[i//4], (gap*.72 if i%4==3 else gap), 0
-    if kind == "calls":
-        answer = (bar-17-home)//2
-        spread=REPLIES[take][answer][i]
-        if voice==2:
-            return (.79,.75,.84)[answer], gap*(.83,1.04,2.15)[answer], spread
-        if low:
-            weight=((1.04,.86,.78),(.83,.82,.63),(.96,.87,.85))[answer][i]
-        else:
-            weight=((1.42,1.06,.95),(1.13,1.11,.80),(1.30,1.12,1.07))[answer][i]
-        duty=ANSWERS[take][answer][i]
-        if take==0 and answer==0 and low:
-            duty=(.78,.91,.54)[i]
-        if take==2 and answer==1 and i==2:
-            duty=.91
-        return weight, gap*duty, spread
     if kind == "hold":
         if low and i == 1:
             return .99, span-gap, 75 if take == 3 else (24,41,14)[take]
@@ -529,17 +554,28 @@ def settle(events, sustain=(), connected=()):
 
 
 def preparations(events, bars):
-    """Return the ring finger to the open neighbour during a turn.
+    """Return a free finger to a ringing string.
 
     The left hand keeps its lower stop. Let the higher note overlap
     the answering stroke briefly, then take it with the soft pad.
     These are player choices in ms relative to the answer. B7 has
-    the two slurred figures on one string instead.
+    the two slurred figures on one string instead. In the replies
+    put the thumb back on V or VI, with room to reach the next note.
     """
     after = {"A1": {1:4,3:7,7:10}, "A2": {1:7,3:4,7:7},
              "B1": {1:12,3:7}, "B2": {1:10,3:14}}
     plants = []
     for bar,(_,section,number,kind) in enumerate(bars):
+        if kind=="calls":
+            i=next(i for i,e in enumerate(events) if e[8]==bar and e[6]==0)
+            e=events[i]
+            following=next(n for n in events[i+1:] if n[6]==0 and not n[7])
+            # Leave 65 ms for the thumb to cross after withdrawing.
+            hold=min(120,(following[0]-e[3])//48-65)
+            if e[2] or e[1] not in (0,1) or hold<60:
+                raise ValueError(f"Cannot take back the bass in {section} bar {number}")
+            plants.append([i,hold*48,.51 if e[1]==1 else .85])
+            continue
         if kind != "turn" or number not in after[section]:
             continue
         ids = [i for i,e in enumerate(events) if e[8]==bar]
@@ -568,6 +604,8 @@ def apoyando(events, bars, plants):
                "B1": {1:(51,60),3:(46,58)}, "B2": {1:(53,62),3:(50,55)}}
     rests = []
     for i,_,_ in plants:
+        if events[i][6]==0:
+            continue
         _,section,number,_ = bars[events[i][8]]
         for j,ms in zip((i,i+5),lengths[section][number]):
             e = events[j]
@@ -716,9 +754,12 @@ def performance(extended=False):
                     voice=len(strings)-1-k
                     if kind=="fall":
                         weight,hold,touch,angle=descent(take,j+1,i,voice>0,finger,gap,attacks)
-                        spread=2
+                        offset=-voice*2
+                    elif kind=="calls":
+                        weight,hold,offset=reply(take,j+1,i,voice,gap)
                     else:
                         weight,hold,spread=articulation(take,j+1,kind,i,voice,gap,length,attacks)
+                        offset=-voice*spread
                     if kind=="turn" and (voice or finger!=1):
                         weight *= TURN_TOUCH[finger][0]
                     if cross and i==7:
@@ -728,7 +769,7 @@ def performance(extended=False):
                         weight*=.88
                     if fan and i==0 and voice:
                         hold = .90*length
-                    t = when - voice*spread*.001
+                    t=when+offset*.001
                     if slur:
                         finger = events[-1][6]
                     else:

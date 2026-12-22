@@ -51,6 +51,18 @@ reach into the next wire 10 ms after the beat, with 45–62 ms for both
 ramps and the hold. These are reconstructed movements. The loaded
 part of each stroke depends on the motion of both finger and wire.
 
+In bars 17, 19 and 21 of A and 19, 21 and 23 of B, listen for the
+three replies to the climbing slurs. Give each voice its own start,
+reach and release. In the second A at 73.31 seconds, let the thumb
+lead the pair by 39 and 41 ms. Turn the hand toward the bridge in B
+and give the lower member of the pair more room to ring. Take back
+the open bass with the thumb in all twelve replies. In the third of
+each set, wait until after the next beat. Aim about a tenth of a pad
+depth into the A (0.51 mm), a sixth into the dropped D (0.85 mm).
+Allow at least 65 ms to get to the next thumb stroke. These are
+performance choices. How much of the bass survives the touch depends
+on the moving string and the yielding pad.
+
 At the end of bars 1 and 3 in both A sections, shift to VII. Take
 A on IV and F♯ on II. The right index and middle fingers move toward
 the sound hole. Lift F♯ after about a fifth of a second. Listen for
