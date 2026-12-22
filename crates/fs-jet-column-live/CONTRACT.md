@@ -52,6 +52,18 @@ opening fractions of 16 vents. The host writes 1–128 frames and reads
 stereo pressure at 48 kHz, at 2 Pa per full scale. A failed setup or
 render invalidates the output. The browser has no recording dependency.
 
+The flat device description may append two lengths after the final
+branch, a common disk radius and a nonnegative annular land width in metres.
+The disk radius must exceed every port radius.
+The browser writes that same pair to buffer 14 before setup. Leaving the
+buffer zeroed replays the original device without the extra load.
+Both routes use `BranchedDuct::set_vent_covers`. A partially lifted valve
+accelerates the air between its face and seat. Each branch retains its
+own port radius and uses its opening as a curtain area fraction. At
+either stop the extra loading has no effect on a stationary fingering.
+G3 checks this limit and a small lift on the pressurised tube. The common
+disk models neither the changing tilt of individual cups nor pad leakage.
+
 The native script and this binding include the same jet, moving duct and
 wall code. Each frame advances the 128-cell bore four times. The live
 player chooses two lip positions per fingering from the offline player.
@@ -93,6 +105,16 @@ difference between pad advance and stroke is compression. The last
 axis is the second lever under the left thumb. The right thumb is a
 stationary support in the illustration and has no solved force.
 
+Buffer 15 reports three float32 positions in touchpiece spacings.
+Right middle and ring travel from 0 on the main button to 1 on the
+neighbouring trill lever. Right little travels from its usual lever
+at 0 to three progressively linked rollers and a fourth lever which
+seats the last cup alone. Each switch waits for the finger and key
+to unload, then uses bounded lateral travel before the next press.
+This is a kinematic path along the row. The normal press uses the
+same digit, tendon tension and contact state throughout. Tangential
+friction and the mass of the extra linkages are omitted.
+
 Buffer 9 takes the 16 doubles of a `FreeBreath` card. Buffer 11 takes
 tract length (m), throat (m²) and 45 nodal areas (m²). A pair of zero
 cards permits replay of previously solved inlet motion. With a body,
@@ -119,12 +141,21 @@ A sounding D5 or E♭5 falling directly to D4 gets 50 ms. The player
 remembers a previous B4 or higher for 96 ms through intervening keys.
 Other drops from there to D4, or drops of at least nine semitones
 to E♭4 through F♯4, get 16–18 ms allowing for preparation already
-spent on a slide (22 ms without a recent upper note). A second tap
-before the tongue opens continues the same attack. These are playing
-choices.
-Vertical drags move the breath relative to the slider.
-MIDI inputs select fingerings 62–86. Velocity, breath, expression and
-pressure set the player's support. CC68 requests legato in Auto.
+spent on a slide (22 ms without a recent upper note). For a descent of
+22 semitones or more to D4 through F♯4, keep the tongue closed for
+66 ms to let the old mode decay. A second tap before the tongue opens
+continues the same attack. On the B foot and alternating trill levers
+the player can wait longer, until the key has seated. These times are
+playing choices.
+
+Vertical drags move the breath relative to the slider. MIDI inputs
+select fingerings 59–96 (B3 through C7). Velocity, breath, expression
+and pressure set the player's support. CC68 requests legato in Auto.
+CC92 repeats a firm or brushed consonant at up to eight strokes per
+second. The player can also hold or release the blade independently.
+Neither gesture restarts vibrato or resets the air column, even on
+a repeated note. A firm stroke can leave pressure behind the tongue
+while the outlet pressure falls to zero.
 Breath can taper down to zero.
 Pitch bend and MPE slide change lip reach and aim. The full uncalibrated
 mapping is in `data/instruments/phrases/flute-allemande.md`.

@@ -31,7 +31,7 @@
     <div id="workbench">
       <div id="stage"><canvas aria-label="Interactive 3D flute. Drag to orbit."></canvas></div>
       <canvas id="overlay" aria-hidden="true"></canvas>
-      <div id="renderer"></div><div id="scene-error"></div>
+      <div id="renderer">Preparing the 3D view…</div><div id="scene-error"></div>
         <div id="hand-view" role="group" aria-label="Show the player" hidden>
           <button aria-pressed="false" title="Follow the fingers as they press and release the keys">Hands</button>
           <button aria-pressed="false" title="Look inside the hand at joints, tendons and soft pads">Anatomy</button>
@@ -46,12 +46,19 @@
     </div>
     <div class="controls">
       <div class="register" role="group" aria-label="Register">
-        <button id="low" aria-pressed="true">Low</button><button id="upper" aria-pressed="false">High</button>
+        <button id="foot" aria-pressed="false" title="B3 to B4 · foot joint">Foot</button>
+        <button id="low" aria-pressed="true" title="D4 to D5">Low</button>
+        <button id="upper" aria-pressed="false" title="D5 to D6">High</button>
+        <button id="top" aria-pressed="false" title="C6 to C7">Top</button>
       </div>
-      <div id="articulation" role="group" aria-label="Articulation" aria-describedby="technique">
-        <button value="auto" aria-pressed="true" title="Slur overlapping notes">Auto</button>
-        <button value="legato" aria-pressed="false" title="Carry the breath between quick taps">Legato</button>
-        <button value="tongued" aria-pressed="false" title="Separate notes even when keys overlap">Tongued</button>
+      <div class="strokes">
+        <div id="articulation" role="group" aria-label="Articulation" aria-describedby="technique">
+          <button value="auto" aria-pressed="true" title="Slur overlapping notes">Auto</button>
+          <button value="legato" aria-pressed="false" title="Carry the breath between quick taps">Legato</button>
+          <button value="tongued" aria-pressed="false" title="Separate notes even when keys overlap">Tongued</button>
+        </div>
+        <button id="tongue" aria-pressed="false" aria-keyshortcuts="V" aria-describedby="tongue-help"
+                title="Hold to stop the air. Release to sound the same note again.">Tongue <kbd>V</kbd></button>
       </div>
       <label for="breath">Breath <input type="range" min="86" max="110" value="100" id="breath"><output id="breath-value">100%</output></label>
       <label for="vibrato">Vibrato <input type="range" min="0" max="100" value="50" id="vibrato"><output id="vibrato-value">50%</output></label>
@@ -81,7 +88,7 @@
     <span id="midi-status" role="status"></span><span id="midi-playing"></span>
   </div>
   <div class="hint"><span>Try Bach’s opening in High <strong>S G T G J G S</strong></span>
-    <span>Hold <kbd>Shift</kbd> to change register. Release to return.</span></div>
+    <span>Change register with <kbd>[</kbd> <kbd>]</kbd> or hold <kbd>Shift</kbd> to switch briefly.</span></div>
   <details id="phrasing">
     <summary>Shape a note · tongue, air, lips &amp; release</summary>
     <div class="expression">
@@ -97,9 +104,15 @@
     <div class="phrasing-actions">
       <button id="hold" aria-pressed="false">Hold note</button>
       <button id="brush" aria-pressed="false">Soft tongue · da</button>
+      <label for="strokes">Repeat <input type="range" id="strokes" min="0" max="8" value="0" step=".5">
+        <output id="strokes-value">Off</output></label>
       <button id="neutral">Reset gestures</button>
     </div>
-    <p>Turn on Hold note and tap G twice. In Mouth, watch the tongue stop the air for a crisp <i>ta</i>. Choose Soft tongue and try a gentler <i>da</i> on the same note. The player still seals the air for wide leaps.</p>
+    <p id="tongue-help">Turn on Hold note, tap G and choose Mouth. Hold the Tongue button or <kbd>V</kbd> to stop the air, then let go for a crisp <i>ta</i>. Choose Soft tongue and try a gentler <i>da</i>. You can tap out a rhythm over a single held MIDI note, too.</p>
+    <p>Move Repeat to play up to eight tongue strokes per second. Hold V to interrupt them. A MIDI controller can set the pace with CC 92. Zero stops the strokes.</p>
+    <div class="lips"><span>Behind the tongue <b id="upstream">—</b></span>
+      <span>At the lips <b id="downstream">—</b></span>
+      <span>Tongue against ridge <b id="contact">—</b></span></div>
     <p>Choose <b>Lungs</b> and keep holding. As the chest returns to its resting volume, the player takes a breath. Change keys during the intake to hear the new fingering on the next breath.</p>
     <p>Move the lips toward the edge with a shorter reach, then shift the jet by a fraction of the opening height. Listen for the change in tone. Bring Air supply down to zero to stop blowing. Press Escape or turn off Hold note to let go.</p>
     <p>Hold note and Release apply to the screen and typing keys. Air and lip adjustments also work with MIDI. The player eases the lip movements in after the attack and uses a shorter reach adjustment below B♭4. See the actual distance under Fingertip forces &amp; embouchure.</p>
@@ -117,18 +130,20 @@
   </details>
   <details>
     <summary>Play with a MIDI controller</summary>
-    <p>Choose MIDI to allow access. All connected inputs can play D4–D6 on any channel. If the browser already has permission, choose Enable MIDI sound or play an on-screen key first. Press MIDI again to disconnect.</p>
-    <p>A light touch brushes the tongue. A firm strike stops the air between notes. In Auto, the legato pedal (CC 68) joins quick taps. A breath controller can take over from key speed while each strike still shapes the consonant.</p>
+    <p>Choose MIDI to allow access. All connected inputs can play B3–C7 on any channel. If the browser already has permission, choose Enable MIDI sound or play an on-screen key first. Press MIDI again to disconnect.</p>
+    <p>A light touch brushes the tongue. A firm strike stops the air between notes. In Auto, the legato pedal (CC 68) joins quick taps. Use a breath controller (CC 2) to blow while you finger the notes on a MIDI keyboard, the screen or the typing keys.</p>
     <p>Press into a key for more air. Ease off with the expression pedal or use the modulation wheel for vibrato. Pitch bend moves the lips and the air together for a small inflection. Slide on an MPE key to change the jet’s aim. The pitch still comes from the air column.</p>
     <p>Sustain holds a fingering, sostenuto catches only fingers already down, and the soft pedal eases the breath. Releasing faster shortens the tongue closure. Press Escape to lift all fingers.</p>
   </details>
   <details>
     <summary>How does it make sound?</summary>
     <p>In High, play G T G for A–G♯–A. In Auto, keep G down as you tap T to slur the turn. Legato also joins notes up to a fifth apart with gaps of up to 60 ms between fingers. Tongued gives each change a new attack. Repeated notes, wide leaps and some low D landings still call for the tongue.</p>
+    <p>Choose Hands and Foot. Play A S E slowly to slide the right little finger along the rollers for B3, C4 and C♯4. In Top, play U J K. The middle and ring fingers reach for the trill keys, then the little finger closes the last cup for C7. Listen for the time the player takes to change levers under the tongue.</p>
     <p>The browser tests how quickly it can play a short phrase. Direct mode computes each block on the audio thread. Buffered mode works a little ahead to prevent crackling on busy devices. <a id="audio-mode"></a> (reloads the instrument).</p>
     <p>Each key moves the pads and shapes a breath. The air jet drives a column of warm air inside a silver tube. The pressure returning to the lip changes where the jet splits. That feedback produces the note, including the occasional register jump. A flute plays one note at a time. Hold one key, tap another and release it to return.</p>
+    <p>Hold a note and bring up Vibrato. The breath and lips follow the rise and fall of a flutist’s measured blowing pressure. Three cycles repeat on a long note. Try tonguing without moving your fingers and watch the pressure on each side of the tongue.</p>
     <p>Rust runs in WebAssembly at 192,000 steps per second. Web Audio carries the result in stereo at 48 kHz. No sound files are loaded. The 3D view reads the same simulation, including the instantaneous jet and bore pressure.</p>
-    <p>The recital and keyboard share the 128-cell bore, 16 vents and flexible silver wall. The live player uses shorter gestures, a faster Gaussian noise generator and no inhalation model. The two microphones hear all 18 openings directly. Gallery adds reflections from four groups of openings through order 16, without the recital’s atmospheric absorption.</p>
+    <p>The recital and keyboard share a 128-cell bore, 16 covered vents and the same breathing model. The live player uses shorter gestures, a flexible silver wall and a faster Gaussian noise generator. The microphones hear all 18 flute openings and the player’s intake of breath. Gallery adds reflections from four source groups through order 16, without the recital’s atmospheric absorption.</p>
   </details>
 </main>
 <script type="module" src="./src/fluteLive.ts"></script>

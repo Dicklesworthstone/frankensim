@@ -65,7 +65,7 @@ pub struct Voice {
 
 impl Voice {
     pub fn new(device: &[f64], sheet: &[f64]) -> Result<Self, &'static str> {
-        if device.len() != DEVICE || device[..3] != [128., 4., 16.] {
+        if ![DEVICE, DEVICE + 2].contains(&device.len()) || device[..3] != [128., 4., 16.] {
             return Err("geometry does not fit the 128-cell, 16-vent browser packet");
         }
         let pipe = JetColumn::experiment(device, Some(sheet), "shear")?;
@@ -131,9 +131,11 @@ impl Voice {
 const PROBES: usize = 129 + 13 + N;
 struct Buffers {
     config: [f64; DEVICE + 5],
+    cover: [f64; 2],
     pose: Drive,
     loads: [f32; 9],
     posture: [f32; 50],
+    travel: [f32; 3],
     body: [f64; 16],
     breath: [f32; 16],
     tract: [f64; 47],
@@ -151,7 +153,8 @@ struct Buffers {
 
 thread_local! {
     static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
-        config: [0.; DEVICE + 5], pose: [0.; 21], loads: [0.; 9], posture: [0.; 50],
+        config: [0.; DEVICE + 5], cover: [0.; 2],
+        pose: [0.; 21], loads: [0.; 9], posture: [0.; 50], travel: [0.; 3],
         body: [0.; 16], breath: [0.; 16],
         tract: [0.; 47], suction_pa: 0., lips: [0.; RATE / 1000], inspired: [0.; BLOCK],
         control: [[0.; 21]; BLOCK],
@@ -188,6 +191,8 @@ pub extern "C" fn buffer(which: u32) -> usize {
         11 => b.tract.as_mut_ptr() as usize,
         12 => b.lips.as_ptr() as usize,
         13 => b.inspired.as_mut_ptr() as usize,
+        14 => b.cover.as_mut_ptr() as usize,
+        15 => b.travel.as_ptr() as usize,
         _ => 0,
     })
 }
@@ -195,7 +200,17 @@ pub extern "C" fn buffer(which: u32) -> usize {
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn setup() -> bool {
     PLAYER.set(None);
-    let voice = BUFFERS.with_borrow(|b| Voice::new(&b.config[..DEVICE], &b.config[DEVICE..]).ok());
+    let voice = BUFFERS.with_borrow(|b| {
+        // Keep the original device + sheet packet intact for replay.
+        let (device, sheet) = b.config.split_at(DEVICE);
+        if b.cover == [0.; 2] {
+            return Voice::new(device, sheet).ok();
+        }
+        let mut covered = [0.; DEVICE + 2];
+        covered[..DEVICE].copy_from_slice(device);
+        covered[DEVICE..].copy_from_slice(&b.cover);
+        Voice::new(&covered, sheet).ok()
+    });
     let ok = BUFFERS.with_borrow_mut(|b| {
         BODY.set(None);
         b.previous.fill(0.);
@@ -267,6 +282,7 @@ pub extern "C" fn touch() -> bool {
             let moving = player.step(&mut b.pose, commands);
             b.loads = player.loads();
             b.posture = player.posture();
+            b.travel = player.travel();
             moving
         })
     })

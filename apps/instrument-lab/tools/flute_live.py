@@ -6,7 +6,8 @@ import sys
 
 import numpy as np
 
-from flute_allemande import AIRWAY, device, metal_card, performance, player, respiratory_card, score, sheet_text
+from flute_allemande import (AIRWAY, device, metal_card, pads, performance, player, pressure_gesture,
+                             respiratory_card, score, sheet_text)
 
 
 def card():
@@ -15,14 +16,26 @@ def card():
     # Sample our player's setup for an isolated breath. The live player
     # determines every attack time, pressure ramp and release from input.
     positions = []
-    for key in range(62, 87):
-        controls = player([[100, 1800, key, 1]], positions_only=True)
-        positions.append(dict(pads=controls[100, 5:].tolist(),
+    for key in range(59, 97):
+        anchor = max(62, min(93, key))
+        controls = player([[100, 1800, anchor, 1]], positions_only=True)
+        # Extend the player's flight-time rule past the measured
+        # table. Slow the jet for the foot. Above A6 keep pressure
+        # and bring both lips forward, preserving reach/height.
+        if key < anchor:
+            controls[:, 0] *= 2**((key-anchor)/6)
+        elif key > anchor:
+            controls[:, 1:3] *= 2**((anchor-key)/12)
+        positions.append(dict(pads=pads(key),
                               attack=controls[115, :5].tolist(),
                               sustain=controls[260, :5].tolist()))
+    # The browser has a separate pair of words for the moving covers.
+    pipe = dimensions.split()[:-2]
+    pulse, depth, first, last = pressure_gesture()
     return dict(geometry={**geometry, "metal": metal},
-                device=list(map(float, (dimensions+" "+sheet_text(metal)).split())),
-                positions=positions, body=respiratory_card(), tract=AIRWAY)
+                device=list(map(float, [*pipe, *sheet_text(metal).split()])),
+                pulse=dict(start=first, end=last, knots=(pulse/depth).tolist()),
+                first=59, positions=positions, body=respiratory_card(), tract=AIRWAY)
 
 
 def contacts(expected):

@@ -326,7 +326,10 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       if(a<0||a>w||b<0||b>h)return;
       c.font='600 11px Inter';
       const tw=c.measureText(label).width+23;
-      const x=right?w-18-tw:18, y=top?(right?61:45):h-(hands?.region?85:56);
+      // On a narrow keyboard the player selector reaches under the
+      // vent reading. Keep the whole label above the row of buttons.
+      const bottom=hands?.region?85:w<480&&mode<2?72:56;
+      const x=right?w-18-tw:18, y=top?(right?61:45):h-bottom;
       const joint=right?x:x+tw;
       c.strokeStyle=tone;
       c.fillStyle=tone;
@@ -439,10 +442,13 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
         const i=active===4?0:vents.indexOf(active);
         if(i>=0&&h>170){
           const {at,force,advance,stroke}=model.contacts(hands.state)[i]!;
-          const digit=['L thumb','L index','L middle','L ring','L little','','R index','R middle','R ring','R little'][i];
+          const digit=['L thumb','L index','L middle','L ring','L little','','R index','R middle','R ring','R little'][i]!;
+          const move=hands.travel?.[i-7]??0;
+          const lever=move%1?'moving':i===9?['','C♯','C','B','Gizmo'][move]:
+            move?(i===7?'D trill':'D♯ trill'):'';
           const gap=1000*(advance-stroke);
           const label=force.toFixed(2)+' N'+(w<530?'':'  ·  '+Math.abs(gap).toFixed(2)+' mm '+(gap<0?'clear':'compression'));
-          tag(project(at[0],at[2],-at[1]),digit+'  ·  '+label,true,false,mint);
+          tag(project(at[0],at[2],-at[1]),digit+(lever?'  ·  '+lever:'')+'  ·  '+label,true,false,mint);
         }
         return;
       }

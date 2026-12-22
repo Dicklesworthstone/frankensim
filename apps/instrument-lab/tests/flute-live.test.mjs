@@ -21,15 +21,20 @@ const voice=()=>new Flutist(module,card);
 if(process.env.FLUTE_REFERENCE_WASM && process.env.FLUTE_RECITAL){
   test('G5. Replay the complete archived performance through both engines',()=>{
     const read=name=>readFileSync(join(process.env.FLUTE_RECITAL,name));
-    const values=['device.txt','sheet.txt'].flatMap(name=>read(name).toString().trim().split(/\s+/).map(Number));
+    const [device,sheet]=['device.txt','sheet.txt'].map(name=>read(name).toString().trim().split(/\s+/).map(Number));
     const data=read('controls.f32');
     const control=new Float32Array(data.buffer,data.byteOffset,data.length/4);
-    assert.equal(values.length,208);
+    assert.ok(device.length===203||device.length===205);
+    assert.equal(sheet.length,5);
     assert.ok(data.length>84 && data.length%84===0);
     const reference=new WebAssembly.Module(readFileSync(process.env.FLUTE_REFERENCE_WASM));
     function bind(binary){
       const x=new WebAssembly.Instance(binary).exports;
-      new Float64Array(x.memory.buffer,x.buffer(0),208).set(values);
+      new Float64Array(x.memory.buffer,x.buffer(0),208).set([...device.slice(0,203),...sheet]);
+      if(device.length===205){
+        assert.ok(x.buffer(14));
+        new Float64Array(x.memory.buffer,x.buffer(14),2).set(device.slice(203));
+      }
       assert.ok(x.live_noise() && x.setup());
       const bits=(which,n)=>new Uint32Array(x.memory.buffer,x.buffer(which),n);
       return {x,input:new Float64Array(x.memory.buffer,x.buffer(1),128*21),
@@ -122,7 +127,8 @@ test('G5. The last live exposure belongs to the final audio block, even between 
     if(packet[949]){
       assert.deepEqual(packet.subarray(951,960),new Float32Array(reference.x.memory.buffer,reference.x.buffer(7),9));
       assert.deepEqual(packet.subarray(960,1010),new Float32Array(reference.x.memory.buffer,reference.x.buffer(8),50));
-      assert.deepEqual(packet.subarray(1010),reference.oral);
+      assert.deepEqual(packet.subarray(1010,1026),reference.oral);
+      assert.deepEqual(packet.subarray(1026),new Float32Array(reference.x.memory.buffer,reference.x.buffer(15),3));
       assert.equal(packet[951],Math.fround(packet[967]+packet[1007])); // both thumb levers
       assert.equal(packet[952],packet[962]);
     }
@@ -226,13 +232,13 @@ test('G3. A trill reversal preserves momentum and the ring finger reloads its ke
 function frequency(p,refine=false){
   function correlation(lag){
     let ab=0,aa=0,bb=0;
-    for(let i=0;i<p.length-185;i++){
+    for(let i=0;i<p.length-211;i++){
       ab+=p[i]*p[i+lag];aa+=p[i]**2;bb+=p[i+lag]**2;
     }
     return ab/Math.sqrt(aa*bb);
   }
   let best=0,period=0;
-  for(let lag=30;lag<=185;lag++){
+  for(let lag=21;lag<=210;lag++){
     const c=correlation(lag);
     if(c>best){best=c;period=lag;}
     else if(best>.85)break;
@@ -274,18 +280,59 @@ test('G2. Light and firm MIDI strikes and both bend limits at the receiver',()=>
   }
 });
 
-test('G2. All 25 fingerings speak in their intended register on a continuous scale',()=>{
+test('G2. All 38 fingerings speak in their intended register on a continuous scale',()=>{
   const p=voice(), left=new Float32Array(118*128);
-  for(let key=62;key<=86;key++){
+  for(let key=59;key<=96;key++){
     p.gesture(key,1,.55);
     for(let i=0;i<118;i++){
       p.render(128,i%6===0);
       for(let j=0;j<128;j++)left[i*128+j]=p.audio[j*2];
     }
     assert.ok(left.every(x=>Math.abs(x)<1));
-    assert.deepEqual([...p.next.subarray(5)],card.positions[key-62].pads,'settled fingering '+key);
-    const hz=frequency(left.subarray(3900));
+    assert.deepEqual([...p.next.subarray(5)],card.positions[key-card.first].pads,'settled fingering '+key);
+    // Half a sample at the upper end can exceed 30 cents.
+    const hz=frequency(left.subarray(3900),true);
     assert.ok(Math.abs(1200*Math.log2(hz/440)-100*(key-69))<50,key+' at '+hz+' Hz');
+  }
+});
+
+test('G3. Trills and the B foot move a finger between levers without moving its knuckle',async()=>{
+  const {fluteModel,placement}=await import('../src/fluteModel.ts');
+  const {buttonGrip}=await import('../src/anatomy/buttonGrip.js');
+  const p=new LiveVoice(module,card),packet=new Float32Array(packetSize);
+  const model=fluteModel(card.geometry),fit=buttonGrip(placement);
+  let bases;
+  for(const [key,axis,stop] of [[59,2,3],[60,2,2],[61,2,1],[94,0,1],[95,1,1],[96,2,4]]){
+    p.play({key,breath:1,vibrato:0});
+    let sealed=false,crossed=false;
+    for(let i=0;i<64;i++){
+      p.fill(packet);
+      if(!packet[949])continue;
+      const state=packet.subarray(960,1026),travel=packet.subarray(1026);
+      if(state[54]>0)sealed=true;
+      if(travel[axis]%1){
+        assert.equal(state[5*(6+axis)+2],0,'finger is unloaded during the crossing');
+        // An already lifted finger can start moving during the
+        // last few ms of the old note. Once seated the blade stays put.
+        if(sealed){
+          crossed=true;
+          assert.equal(state[51],0,'premature release during the crossing');
+        }
+      }
+      const f={keys:packet.subarray(773,789),reach:packet[769],span:packet[771],
+        height:packet[770],offset:packet[772],speed:0,wave:packet.subarray(789,918),
+        jet:packet.subarray(918,931),flow:packet.subarray(931,949)};
+      model.update(f,1,false,false,{state,travel,cut:false});
+      const {poses}=fit(model.contacts(state));
+      const knuckles=poses.map(p=>p.joints[0]);
+      bases??=knuckles;
+      assert.deepEqual(knuckles,bases);
+      assert.ok(poses[7+axis].error<.001);
+    }
+    assert.ok(crossed,'missing movement on '+key);
+    assert.equal(p.travel[axis],stop);
+    assert.ok(p.posture[5*(6+axis)+2]>0,'missing fingertip contact on '+key);
+    assert.deepEqual([...p.next.subarray(5)],card.positions[key-card.first].pads);
   }
 });
 
@@ -395,11 +442,150 @@ test('G3. A da brushes the air path and a ta seals it on the same fingering',()=
   }
 });
 
+test('G3. The tongue stops and restarts a continuous breath without a second key strike',()=>{
+  const p=new LiveVoice(module,card);
+  const key={key:69,breath:1,vibrato:0,articulation:'legato'};
+  const hold=ms=>{for(let i=0;i<ms;i++)p.render(48,false);};
+  p.play(key);
+  hold(320);
+  const pads=p.next.slice(5);
+  p.play({...key,tongue:'ta'});
+  hold(40);
+  assert.ok(p.oral[4]>0&&p.oral[0]>0);
+  assert.equal(p.oral[1],0);
+  const lung=p.oral[8];
+  p.play({...key,tongue:'ta',breath:.92});
+  hold(100);
+  assert.equal(p.oral[8],lung);
+  assert.deepEqual(p.next.slice(5),pads);
+  p.play(key);
+  hold(35);
+  assert.ok(p.oral[1]>0&&p.oral[8]<lung);
+  assert.equal(p.airAge,495);
+  // A fleeting gesture can arrive entirely between audio blocks.
+  for(const tongue of ['da','ta']){
+    p.play({...key,tongue});
+    p.play(key);
+    hold(16);
+    assert.equal(p.oral[4]>0,tongue==='ta');
+    assert.equal(p.oral[1]===0,tongue==='ta');
+    assert.ok(p.oral[1]<.35*p.oral[0]);
+    hold(42);
+    assert.ok(p.oral[1]>.85*p.oral[0]);
+  }
+});
+
+test('G3. A stopped note cannot lend a stale tongue seal to a fresh da',()=>{
+  const p=new LiveVoice(module,card);
+  const key={key:69,breath:1,vibrato:0};
+  p.play({...key,tongue:'ta'});
+  for(let ms=0;ms<180;ms++)p.render(48,false);
+  p.play({...key,key:0,tongue:'ta'});
+  for(let ms=0;ms<300;ms++){
+    p.render(48,false);
+    assert.equal(p.oral[1],0,'no chirp on key-up under the tongue');
+  }
+  p.play({...key,tongue:'da'});
+  for(let ms=0;ms<110;ms++)p.render(48,false);
+  assert.equal(p.oral[4],0);
+  assert.ok(p.oral[1]>0&&p.oral[1]<.35*p.oral[0]);
+});
+
+test('G2. A brush between stops keeps the foot, middle and high fingerings in register',()=>{
+  for(const [key,breath] of [[59,1],[62,1.1],[76,1.1],[90,.86],[94,.86],[96,.86]]){
+    const p=new LiveVoice(module,card),note={key,breath,vibrato:.5};
+    const play=(ms,tongue)=>{
+      p.play({...note,tongue});
+      const air=new Float32Array(48*ms);
+      for(let i=0;i<ms;i++){
+        p.render(48,false);
+        air.set(p.inlet.subarray(0,48),48*i);
+      }
+      return air;
+    };
+    play(330);
+    const target=440*2**((key-69)/12);
+    for(const [ms,tongue] of [[135,'ta'],[85,'da'],[24,'ta']]){
+      play(ms,tongue);
+      assert.equal(p.oral[4]>0,tongue==='ta');
+      const y=play(255);
+      for(const [a,b] of [[54,125],[146,233]]){
+        const hz=frequency(y.subarray(48*a,48*b));
+        assert.ok(Math.abs(hz/target-1)<.04,`key ${key} after ${tongue} at ${a} ms, ${hz} Hz`);
+      }
+    }
+  }
+});
+
+test('G3. CC 92 repeats the tongue, with member, zone and accessory ownership',()=>{
+  const held=new Map(),p=new LiveVoice(module,card);
+  const attach=monophonicMidi(held,{omniAccessories:true,available:()=>true,
+    supports:()=>true,outside:assert.fail,changed:()=>{}});
+  const keys=attach('keys','Keys'), pedal=attach('foot','Foot');
+  const send=(port,...bytes)=>port.accept(decodeMidiExpression(bytes),0);
+  const update=()=>{
+    const {level,...expression}=fluteExpression([...held.values()].at(-1).read());
+    p.play({key:69,breath:level/100,...expression});
+    return expression.strokeRate;
+  };
+  send(keys,0x91,69,92);
+  send(keys,0xb2,92,127);
+  assert.equal(update(),0);
+  send(keys,0xb0,92,42);
+  const group=update();
+  assert.ok(group>3&&group<4);
+  send(keys,0xb1,92,60);
+  assert.ok(update()>group);
+  send(pedal,0xbf,92,127);
+  assert.equal(update(),8);
+  let count=0,closed=false;
+  for(let i=0;i<980;i++){
+    if(i===405)update();
+    p.render(48,false);
+    if(i>80&&!closed&&p.oral[4]>0)count++;
+    closed=p.oral[4]>0;
+  }
+  assert.equal(count,7);
+  assert.equal(p.airAge,980);
+  pedal.reset();
+  send(keys,0xb1,121,0);
+  assert.equal(update(),group);
+  send(keys,0xb0,92,0);
+  assert.equal(update(),0);
+  for(let i=0;i<300;i++){
+    p.render(48,false);
+    assert.equal(p.oral[4],0);
+  }
+});
+
+test('G3. Repeated stops on high C admit full pressure, bend and slide together',()=>{
+  const p=new LiveVoice(module,card);
+  p.play({key:96,breath:1.1,vibrato:1,bend:1,roll:1,strokeRate:8});
+  // Start the count on the first flow, after the finger has crossed
+  // the rollers. Its travel time is part of the physical attack.
+  let first,flow=0;
+  const seals=[];
+  for(let ms=0;ms<(first??120)+420;ms++){
+    p.render(48,false);
+    assert.ok(p.oral[0]>=0&&p.oral[0]<=2500);
+    if(first===undefined&&p.oral[1]>0)first=ms;
+    if(p.oral[4]>0){
+      assert.equal(p.oral[1],0);
+      if(flow>0)seals.push(ms);
+      flow=0;
+    }else flow+=p.oral[1];
+  }
+  assert.ok(first<=120);
+  assert.equal(seals.length,3);
+  for(let i=0;i<3;i++)assert.ok(Math.abs(seals[i]-first-125*(i+1))<=8);
+  assert.ok(flow>0);
+});
+
 test('G3. MPE shapes a held jet, including a breath cut and a half-pedal release',()=>{
   const held=new Map(),v=new LiveVoice(module,card);
   let lift;
   const attach=monophonicMidi(held,{
-    available:()=>true,supports:n=>n>=62&&n<=86,outside:assert.fail,
+    available:()=>true,supports:n=>n>=card.first&&n<card.first+card.positions.length,outside:assert.fail,
     omniAccessories:true,
     changed:(_,velocity)=>{lift=velocity;},
   });
@@ -489,7 +675,7 @@ test('G3. Sliding on to A leaves the F sharp to G clutch in flight',()=>{
   // It is still returning after 32 ms including the unloading delay.
   assert.ok(b.next[11]>.9&&b.next[11]<1);
   b.render(96,false);
-  assert.deepEqual([...b.next.subarray(5)],card.positions[69-62].pads);
+  assert.deepEqual([...b.next.subarray(5)],card.positions[69-card.first].pads);
 });
 
 test('G2. Low D survives a second tap under the tongue and interrupted slides',()=>{
@@ -568,11 +754,11 @@ test('G2. The long tube is seated on an isolated low E flat or E',()=>{
 });
 
 test('G2. Wide descents settle in the bass register at the mouth and receiver',()=>{
-  for(const [top,bass] of [[74,64],[86,63]]){
+  for(const [top,bass,level=1] of [[74,64],[86,63],[87,62,1.1],[94,62,1.1]]){
     const p=voice();
-    p.gesture(top,1,.5);
+    p.gesture(top,level,.5);
     for(let i=0;i<202;i++)p.render(48,false);
-    p.gesture(bass,1,.5,true);
+    p.gesture(bass,level,.5,true);
     for(let i=0;i<150;i++)p.render(48,false);
     const left=new Float32Array(48*100), air=left.slice();
     for(let i=0;i<100;i++){

@@ -60,8 +60,8 @@ export async function buildKeyboard(outDir){
   // The first touch-enabled engine returned zero for unknown buffers.
   // A Float32Array at that address would silently read unrelated memory.
   const engine=new WebAssembly.Instance(module).exports;
-  if(![7,8,9,10,11,12,13].every(id=>engine.buffer(id)))
-    throw Error('Rebuild the live flute engine with finger and breath buffers');
+  if(![7,8,9,10,11,12,13,14,15].every(id=>engine.buffer(id)))
+    throw Error('Rebuild the live flute engine with finger travel, breath and cover buffers');
   const wasm='flute-'+createHash('sha256').update(bytes).digest('hex').slice(0,16)+'.wasm';
   const card=JSON.parse(execFileSync('python3',[resolve(root,'tools/flute_live.py')],{encoding:'utf8'}));
   card.packetSize=packetSize;

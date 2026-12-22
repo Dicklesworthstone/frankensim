@@ -494,6 +494,8 @@ impl JetColumn {
 
     /// Construct from the flat geometry interchange. The first three
     /// entries give the spatial cells, steps per sample and valve count.
+    /// After the last port an optional pair gives the cover radius and
+    /// annular land width in metres for all the side valves.
     pub fn new(spec: &[f64], sheet: Option<&[f64]>) -> Result<Self, &'static str> {
         column(spec, sheet, "transport")
     }
@@ -652,13 +654,17 @@ fn column(spec: &[f64], sheet: Option<&[f64]>, mode: &str) -> Result<JetColumn, 
         prandtl: 0.71,
         gamma: 1.4,
     };
-    if !(8..=512).contains(&cells)
-        || !(2..=12).contains(&sub)
-        || count > 32
-        || spec.len() != 11 + cells + 4 * count
-    {
+    if !(8..=512).contains(&cells) || !(2..=12).contains(&sub) || count > 32 {
         return Err("invalid grid, substep count or branch dimensions");
     }
+    let cover = match spec.get(11 + cells + 4 * count..) {
+        Some([]) => None,
+        Some(&[radius_m, rim_width_m]) if count > 0 => Some(VentCover {
+            radius_m,
+            rim_width_m,
+        }),
+        _ => return Err("invalid grid, substep count or branch dimensions"),
+    };
     let areas: Vec<_> = (0..=cells).map(|_| PI * get().powi(2)).collect();
     let ports: Vec<_> = (0..count)
         .map(|_| SideBranchPortSpec {
@@ -701,7 +707,7 @@ fn column(spec: &[f64], sheet: Option<&[f64]>, mode: &str) -> Result<JetColumn, 
     };
     // Legacy geometry interchange for the instrument description. The
     // original fixed cut and plate dimensions live only in this adapter.
-    assemble(
+    let mut pipe = assemble(
         ColumnSpec {
             duct: geometry,
             sheet,
@@ -717,7 +723,11 @@ fn column(spec: &[f64], sheet: Option<&[f64]>, mode: &str) -> Result<JetColumn, 
             seed: 14,
         },
         mode,
-    )
+    )?;
+    if let Some(cover) = cover {
+        pipe.bore.set_vent_covers(cover)?;
+    }
+    Ok(pipe)
 }
 
 fn assemble(spec: ColumnSpec, mode: &str) -> Result<JetColumn, &'static str> {

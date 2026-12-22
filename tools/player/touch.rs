@@ -89,6 +89,25 @@ fn shape(lips: &mut Opening, u: &mut [f64; 21]) {
 pub struct Player {
     digits: [Press; 10],
     lips: Opening,
+    // Lateral position (m) and velocity (m/s) of the last three fingers.
+    slides: [[f64; 2]; 3],
+}
+
+// Distance between adjacent touchpieces. The middle and ring fingers
+// can reach the two trill levers. The little finger moves along the
+// foot rollers. The last stop is the short lever above the low keys.
+const SPACING: [f64; 3] = [0.014, 0.014, 0.010];
+
+fn buttons(u: &[f64; 21]) -> [u8; 3] {
+    let p = &u[5..];
+    let foot = match (p[13] < 0.5, p[14] < 0.5, p[15] < 0.5) {
+        (true, true, true) => 3,
+        (true, true, false) => 2,
+        (true, false, _) => 1,
+        (false, _, true) => 4,
+        _ => 0,
+    };
+    [u8::from(p[1] >= 0.5), u8::from(p[0] >= 0.5), foot]
 }
 
 pub fn commands(u: &[f64; 21]) -> [bool; 10] {
@@ -101,14 +120,19 @@ pub fn commands(u: &[f64; 21]) -> [bool; 10] {
         held(6),
         held(6) && !held(7),
         held(9),
-        held(10),
-        held(11),
-        !held(12),
+        held(10) || !held(1),
+        held(11) || !held(0),
+        !held(12) || held(13) || held(15),
         held(4) && !held(5) && !held(9),
     ]
 }
 
 impl Player {
+    /// Travel in touchpiece spacings, including a crossing in progress.
+    pub fn travel(&self) -> [f32; 3] {
+        std::array::from_fn(|i| (self.slides[i][0] / SPACING[i]) as f32)
+    }
+
     // Ten axes in ACTION order, including thumb roll. The unloaded
     // surface of the fingertip can move beyond the slider (compression)
     // or above it (separation). Force is the last applied reaction.
@@ -147,8 +171,10 @@ impl Player {
             }
             d
         });
+        let selected = buttons(u);
         Self {
             digits,
+            slides: std::array::from_fn(|i| [f64::from(selected[i]) * SPACING[i], 0.]),
             lips: Opening {
                 position: [u[1], 0.5 * u[2], 0.5 * u[3], u[4]],
                 velocity: [0.; 4],
@@ -156,9 +182,30 @@ impl Player {
         }
     }
 
-    pub fn step(&mut self, u: &mut [f64; 21], down: [bool; 10]) -> bool {
+    pub fn step(&mut self, u: &mut [f64; 21], mut down: [bool; 10]) -> bool {
         shape(&mut self.lips, u);
         let mut motion = false;
+        for (j, stop) in buttons(u).into_iter().enumerate() {
+            let [x, speed] = &mut self.slides[j];
+            let target = f64::from(stop) * SPACING[j];
+            if (*x - target).abs() < 1e-12 && speed.abs() < 1e-9 {
+                continue;
+            }
+            // Unload the old lever before changing contact. Use the
+            // same tendon, joint and pad on the far side of the gap.
+            motion = true;
+            down[6 + j] = false;
+            let state = &self.digits[6 + j].state;
+            if state.contact_n == 0. && state.slider_m == 0. {
+                TravelLimits {
+                    lower_m: 0.,
+                    upper_m: SPACING[j] * if j == 2 { 4. } else { 1. },
+                    speed_m_s: 1.,
+                    speed_increment_m_s: 0.12,
+                }
+                .track(x, speed, target, 1000.);
+            }
+        }
         let mut keys = [0.; 10];
         for (i, d) in self.digits.iter_mut().enumerate() {
             stroke(d, i, down[i]);
@@ -180,12 +227,22 @@ impl Player {
             foot,
             roll,
         ] = keys;
+        let [d, ds, roller] = self.travel().map(|x| x.round() as u8);
+        let (trill_d, second) = if d == 1 { (second, 0.) } else { (0., second) };
+        let (trill_ds, third) = if ds == 1 { (third, 0.) } else { (0., third) };
         let flat = middle.max(first).max(thumb.min(roll));
         let lower_g = (1. - ring.max(second)).max(pinky);
         let sharp = first.max(second).max(third);
+        let linked = |rank| {
+            if roller >= rank && roller <= 3 {
+                1. - foot
+            } else {
+                1.
+            }
+        };
         u[5..].copy_from_slice(&[
-            0.,
-            0.,
+            trill_ds,
+            trill_d,
             1. - index,
             1. - thumb,
             1. - flat,
@@ -196,10 +253,10 @@ impl Player {
             1. - first,
             1. - second,
             1. - third,
-            foot,
-            1.,
-            1.,
-            1.,
+            if roller == 0 { foot } else { 0. },
+            linked(1),
+            linked(2),
+            if roller >= 3 { 1. - foot } else { 1. },
         ]);
         motion
     }
@@ -234,6 +291,41 @@ mod tests {
         }
         assert_eq!(normal.state.contact_n, 0.);
         assert_eq!(normal.state.slider_m, 0.);
+    }
+
+    #[test]
+    fn g3_cross_the_rollers_without_dragging_one_press_into_another() {
+        let mut pose = [0.; 21];
+        pose[1..5].copy_from_slice(&[0.005, 0.001, 0.006, 0.0001]);
+        pose[17..].fill(1.);
+        let mut player = Player::new(&pose);
+        let mut old = player.travel()[2];
+        for (goal, row) in [
+            (3., [0., 0., 0., 0.]),
+            (1., [0., 0., 1., 1.]),
+            (2., [0., 0., 0., 1.]),
+            (4., [0., 1., 1., 0.]),
+            (0., [1.; 4]),
+        ] {
+            pose[17..].copy_from_slice(&row);
+            let mut actual = pose;
+            let mut crossed = false;
+            for _ in 0..140 {
+                actual = pose;
+                player.step(&mut actual, commands(&pose));
+                let x = player.travel()[2];
+                if x != old {
+                    assert!((x - old).abs() <= 0.100_001);
+                    assert_eq!(player.loads()[8], 0.);
+                    assert_eq!(actual[17..], [0., 1., 1., 1.]);
+                    crossed = true;
+                }
+                old = x;
+            }
+            assert!(crossed && player.loads()[8] > 0.);
+            assert_eq!(old, goal);
+            assert_eq!(actual[17..], row);
+        }
     }
 
     #[test]

@@ -135,7 +135,7 @@ class Performance(unittest.TestCase):
         out.mkdir()
         geo, spec = device(128, 4, False)
         values = spec.split()
-        values[-4] = str(geo["length"]+.01)
+        values[11+geo["cells"]+4*(PORTS-1)] = str(geo["length"]+.01)
         (out/"device.txt").write_text(" ".join(values))
         (out/"sheet.txt").write_text(sheet_text(metal_card("gold",geo)))
         register_study()[:10].tofile(out/"controls.f32")
@@ -361,11 +361,18 @@ class Performance(unittest.TestCase):
         # The open mouth follows a profile, not the old straight line.
         self.assertEqual(len(AIRWAY), 47)
         self.assertGreater(max(AIRWAY[2:]), 3*min(AIRWAY[2:]))
+        # The acoustic termination is the two fully open mouth corners.
+        self.assertAlmostEqual(AIRWAY[-1], motion[:,13].max(), delta=2e-6)
         # Two phases of a single, longer intake before the written repeat.
         a,b = next((p[1],q[0]) for p,q in zip(notes,notes[1:]) if q[0]-p[1]>1000)
         flow = motion[a:b,6]
-        self.assertGreater(np.count_nonzero(flow), 610)
-        self.assertLess(flow[-300], min(flow[-490],flow[-195]))
+        active = flow[flow>0]
+        self.assertGreater(len(active), 900)
+        self.assertEqual(len(active), np.ptp(np.flatnonzero(flow))+1)
+        first, middle, last = np.array_split(active, 3)
+        peak = min(first.max(), last.max())
+        self.assertLess(middle.min(), .96*peak)
+        self.assertGreater(middle.min(), .8*peak)
         # Independently integrate the prescribed outflow and the mean
         # flow recovered from the head at the acoustic restriction.
         card = json.loads(BODY.read_text())

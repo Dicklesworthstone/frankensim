@@ -10,11 +10,29 @@ const joinMs = 60;
 // fingers can prepare the next note throughout this turnaround.
 const turnMs = 22;
 const easeOffMs = 44;
+// B to C sharp on the foot, the two trill levers and the gizmo
+// require an actual move between buttons by one or more digits.
+const sideKey = key => key<62||key>=94;
+
+// Support a short broad jet over the upper vents, bringing both
+// lips forward. A stationary fingering needs a little more roll.
+function advanceJet(u,amount,roll){
+  u[0]*=(1+.12*amount)**2;
+  u[1]*=1-.20*amount;
+  u[2]*=1+.06*amount;
+  u[3]*=1+.30*amount;
+  u[4]*=1-roll*amount;
+}
 
 export class Flutist {
   constructor(module, card) {
     const x=this.x=new WebAssembly.Instance(module).exports;
     new Float64Array(x.memory.buffer,x.buffer(0),208).set(card.device);
+    if(card.geometry.ventCover){
+      const address=x.buffer(14);
+      if(!address)throw Error('Rebuild the flute engine for the moving vent covers');
+      new Float64Array(x.memory.buffer,address,2).set(card.geometry.ventCover);
+    }
     new Float64Array(x.memory.buffer,x.buffer(9),16).set(card.body);
     new Float64Array(x.memory.buffer,x.buffer(11),47).set(card.tract);
     if(!x.setup()) throw Error('Flute geometry refused');
@@ -36,20 +54,30 @@ export class Flutist {
     this.head=0;
     this.pause=0;
     this.positions=card.positions;
+    this.first=card.first;
     this.key=69;
     this.down=false;
     this.releaseAt=Infinity;
     this.time=0;
     this.age=1000;
     this.airAge=0;
+    this.pulse=card.pulse;
     this.upperUntil=0;
     this.level=this.breath=1;
     this.vibrato=this.depth=.5;
     this.brush=0;
+    this.tongueHeld=false;
+    this.stroke=0;
+    this.strokeUntil=0;
+    this.relaxAt=0;
+    this.strokeRate=0;
+    this.strokePhase=0;
+    this.strokeBrush=0;
+    this.lifted=-Infinity;
     this.air=this.airGoal=1;
     this.bend=this.bendGoal=this.roll=this.rollGoal=0;
     this.releaseMs=easeOffMs;
-    const p=this.positions[this.key-62];
+    const p=this.positions[this.key-this.first];
     this.next=new Float64Array(x.memory.buffer,x.buffer(6),21);
     this.next.set(p.attack);
     this.next.set(p.pads,5);
@@ -88,8 +116,12 @@ export class Flutist {
     const legato=articulation==='legato';
     const connect=legato ? this.age<=this.releaseAt :
       articulation==='auto'&&overlap&&this.releaseAt===Infinity;
-    this.slur=connect&&this.down&&this.next[0]>0&&key!==this.key&&
-      (key!==62||(legato&&this.time>=this.upperUntil))&&Math.abs(this.key-key)<=(legato?7:5);
+    // A second change of mind need not involve a side key itself.
+    // A finger can still be on its way back from the previous one.
+    this.exchange=key!==this.key&&(sideKey(key)||sideKey(this.key)||
+      (this.moving&&this.exchange&&this.age<=this.lead));
+    this.slur=connect&&this.down&&this.next[0]>0&&key!==this.key&&!this.exchange&&
+      (key>62||(legato&&this.time>=this.upperUntil))&&Math.abs(this.key-key)<=(legato?7:5);
     if(key!==this.key)this.moving=true;
     // The tongue can interrupt a sustained air supply without resetting
     // the embouchure or the phase of the player's diaphragm.
@@ -101,19 +133,23 @@ export class Flutist {
     this.from[0]=this.head;
     this.from[2]=this.opening;
     this.age=0;
+    this.strokePhase=0;
+    this.lifted=-Infinity;
     this.down=true;
     const blowing=this.from[0]>0;
     this.leap=blowing&&Math.abs(this.key-key)>5;
+    this.deepDrop=blowing&&key>=62&&key<=66&&this.key-key>=22;
+    this.footAttack=key<62||(key===62&&this.exchange)||this.deepDrop;
     // A light da grazes the ridge. Keep the complete seal when
     // clearing a distant register, even after a very gentle strike.
-    this.brush=this.leap?0:brush;
+    this.brush=this.leap||this.exchange?0:brush;
     // An intervening key during a slide does not instantly silence
     // the high mode. Allow one minimum tap for the lower note to settle.
     if(blowing&&this.key>=71)this.upperUntil=this.time+tapMs*48;
     const dropping=this.time<this.upperUntil;
     // A wide drop into the bottom five notes can trap a higher mode
     // before the next note, even when the bass is only a passing tone.
-    const bottom=key===62, drop=this.key-key;
+    const bottom=key<=62, drop=this.key-key;
     this.land=bottom ? !this.repeat&&(!blowing||dropping) :
       blowing ? key<=66&&drop>=9 : key<=64;
     this.octave=this.land&&blowing&&(drop===12||(bottom&&drop===13));
@@ -129,13 +165,16 @@ export class Flutist {
     // Off C the index is already down. Off D, start closing the
     // index vent before the tongue opens or the right hand lifts.
     this.risingG=blowing&&key===79&&(this.key===72||this.key===74);
-    if(this.risingG&&!this.slur)this.lead=this.key===72?8:24;
+    if(this.risingG&&!this.slur)this.lead=this.key===72?8:20;
     this.vent=this.rise&&(key===76||key===77);
     if(this.land){
       // A slide through a low fingering already started clearing the
       // upper mode. Still allow a full key stroke on the way to D4.
       this.lead=bottom&&this.octave ? 50 : dropping ? Math.max(16,18-prepared) : 22;
     }
+    // A third-register oscillation can survive even after the
+    // pads have seated. Leave it time to decay under the tongue.
+    if(this.deepDrop)this.lead=66;
     if(!this.breathBreak&&(this.refill||this.turn)){
       if(this.refill){
         this.refill=false;
@@ -150,7 +189,7 @@ export class Flutist {
   knot(){
     // On a low D landing the tongue may still be closed for the
     // first 50 ms. Count the minimum tap from when it opens.
-    if(this.age>=this.releaseAt&&(this.breathBreak||this.age>=tapMs+(this.land?this.lead:0))){
+    if(this.age>=this.releaseAt&&(this.breathBreak||this.age>=tapMs+(this.land||this.exchange?this.lead:0))){
       this.releaseAt=Infinity;
       this.down=false;
       this.breathBreak=0;
@@ -184,15 +223,21 @@ export class Flutist {
       u[2]=this.opening;
       return;
     }
-    const p=this.positions[this.key-62], a=t-this.lead;
-    // Delay vibrato until the note speaks. This modulates muscle pressure
-    // and lip position only. The pitch of the column is never prescribed.
+    // Wait for the previous button to unload and the new one to
+    // seat, even if MIDI sent the note off in the same quantum.
+    if(this.exchange&&this.moving&&t===Math.max(1,this.lead))this.lead=t+1;
+    const p=this.positions[this.key-this.first], a=t-this.lead;
+    // The recital's measured pressure gesture develops over the first
+    // second. Carry its three uneven cycles through slurs and strokes,
+    // joining at falling zero crossings. The slider sets the excursion
+    // of the muscles and lips. The column still determines the pitch.
     const air=++this.airAge;
-    const phase=air*.00535+.085*Math.sin(.004*air);
-    const pulse=this.vibrato*ease((air-140)/230)*Math.sin(Math.PI*2*phase);
-    // Only bottom D needs the gentler sustained setting. The other
+    const {start,end,knots}=this.pulse;
+    const at=(air<end?air:start+(air-end)%(end-start))/10, i=Math.floor(at);
+    const pulse=this.vibrato*ease((air-110)/160)*mix(knots[i],knots[i+1],at-i);
+    // Low D and the foot use the gentler sustained setting. The other
     // bass notes meet their ordinary fingering at the end of the attack.
-    const bottom=this.key===62;
+    const bottom=this.key<=62;
     if(this.land&&(bottom||a<100)){
       // Close the long tube under the tongue, including a first attack
       // on E flat or E from silence. Clear it with the lips
@@ -206,7 +251,7 @@ export class Flutist {
       const set=ease(t/this.lead), settle=fresh?ease((a-30)/70):ease((a-15)/85);
       const level=this.level, relax=bottom?ease((a-18)/68):0;
       const blow=mix(p.attack[0]*.64**2,p.sustain[0]*(bottom ? .95**2 : 1),settle)*
-          (level*(1-.04*relax))**2*(1+.058*pulse);
+          (level*(1-.04*relax))**2*(1+.10*pulse);
       u[0]=mix(this.from[0],blow,set);
       const distance=mix(p.attack[1]*(this.octave ? .72 : fresh ? .61 : .64),p.sustain[1],settle);
       u[1]=mix(this.from[1],Math.min(.009874,level*distance*(1+.015*relax)*(1-.009*pulse)),set);
@@ -223,6 +268,32 @@ export class Flutist {
         u[4]*=aspect;
         u[0]*=(1+.04*focus)**2;
       }
+      if(this.footAttack){
+        // For a long tube, part the lips as the blade comes away.
+        // The opening and the width still have to travel through
+        // their mechanical bounds before the air reaches the edge.
+        const vowel=ease((a+13)/14)*ease((40-a)/21);
+        u[2]*=1+.51*vowel;
+        u[3]=Math.min(.0118488,u[3]*(1+.4*vowel));
+      }
+      if(this.deepDrop)u[2]*=1+.46*set*ease((90-a)/56);
+      if(this.deepDrop&&bottom){
+        // A D after two octaves of descent needs a closer, more
+        // open vowel to carry the fundamental over the fifth partial.
+        const close=ease((a-32)/64);
+        u[1]*=1-.14*close;
+        u[2]*=1+.10*close;
+        u[4]*=1+.10*close;
+      }else if(this.key<62){
+        // Once the long tube is speaking, draw the lips together
+        // and roll out. A centred sheet can keep a high partial
+        // ringing after a large downward leap.
+        const close=ease((a-(this.key===59?61:33))/64);
+        u[0]*=(1-.05*close)**2;
+        u[1]*=1-(this.key===59?.11:.19)*close;
+        u[2]*=1-.17*close;
+        u[4]=u[4]*(1-.17*close)+.18*u[2]*close;
+      }
       return;
     }
     // Support a wide leap gently while the previous mode decays.
@@ -233,7 +304,7 @@ export class Flutist {
       : this.level;
     if(this.risingG)support=mix(support,Math.max(support,1),ease(t/13)*ease((125-t)/72));
     const reach=support*(1-.009*pulse);
-    const pressure=mix(p.attack[0],p.sustain[0],body)*support**2*(1+.058*pulse);
+    const pressure=mix(p.attack[0],p.sustain[0],body)*support**2*(1+.10*pulse);
     const move=ease(t/(this.lead+6));
     for(let j=1;j<5;j++){
       let d=mix(p.attack[j],p.sustain[j],body)*reach;
@@ -292,14 +363,28 @@ export class Flutist {
       u[0]*=(1-.04*rise)**2;
       u[1]*=1-.02*rise;
     }
+    if(this.key>=94&&!this.repeat){
+      // A short, broad jet catches the upper mode before the
+      // longer one takes the stream. Time the retreat from the
+      // release, since a trill lever can take longer than a cup.
+      advanceJet(u,ease(t/14)*ease((90-a)/56),.40);
+    }
     // Centre the jet on the edge as the tongue lifts, then return to
     // the sustained angle. A fresh air column has little initial motion.
     if(a>0&&!this.repeat)u[4]*=1-.7*ease(a/7)*ease(1-a/72);
-    if(this.key===62&&a>0){
+    if(this.key<=62&&a>0){
       u[0]*=(.86+.09*ease((a-50)/100))**2;
       u[2]*=1-.14*ease(a/16);
       u[4]*=1-.3*ease(a/16);
     }
+  }
+
+  articulate(brush){
+    // To interrupt a narrow upper slot with a da, leave less clearance
+    // under the blade. The tongue still has to travel to the ridge.
+    this.stroke=1-(.022-.0087*ease((this.key-64)/8))*brush;
+    this.strokeUntil=this.time+18*48;
+    this.relaxAt=this.strokeUntil;
   }
 
   breathe(){
@@ -318,8 +403,15 @@ export class Flutist {
     }
     if(blowing){
       const early=this.risingG&&this.departing===74?3:0;
-      const lift=this.slur?1:ease((this.age-this.lead+early)/(8+5*this.brush));
-      blade=mix(this.land?1:1-.022*this.brush,.63,lift);
+      if(this.footAttack&&!this.slur&&!this.brush){
+        // Release the drive sharply, then return to the ordinary
+        // vowel. Tissue relaxation opens the airway.
+        const a=this.age-this.lead;
+        blade=1-ease(a/2)+.63*ease((a-29)/16);
+      }else{
+        const lift=this.slur?1:ease((this.age-this.lead+early)/(8+5*this.brush));
+        blade=mix(this.land?1:1-.022*this.brush,.63,lift);
+      }
     }else if(u[0]>0){
       // Let the blade approach the ridge as support falls away.
       // Release velocity determines both motions.
@@ -355,6 +447,46 @@ export class Flutist {
         this.effort=u[0];
       }
     }
+    // An independent consonant can interrupt a held fingering. Keep
+    // pressure behind the tongue and let the blade solve the closure.
+    // Never oppose the jaw during an intake or its turnaround.
+    if(!this.down&&u[0]<=0){
+      // Keep the seal through the decay. After that a new stroke owns
+      // its own strength, even if the old finger came up before V did.
+      this.tongueHeld=false;
+      this.stroke=0;
+    }
+    // A repeated consonant is the same blade movement as a tap. Start
+    // afresh after a deliberate stop or a breath. Changing the rate
+    // during a phrase must not reset the phase or restrike a key.
+    if(!this.strokeRate||this.tongueHeld||this.releaseAt!==Infinity||
+       (this.exchange&&this.age<=this.lead)||
+       !blowing||this.turn||this.refill||u[0]<=0){
+      this.strokePhase=0;
+    }else{
+      this.strokePhase+=this.strokeRate;
+      if(this.strokePhase>=1000){
+        this.strokePhase-=1000;
+        this.articulate(this.strokeBrush);
+      }
+    }
+    if(this.stroke&&u[0]>0&&!this.turn&&!this.refill){
+      const opening=this.tongueHeld?0:ease((this.time-this.strokeUntil)/(8*48));
+      if(opening===1)this.stroke=0;
+      else{
+        // Relax a sustained brush after its consonant. A thin stream
+        // held too long can start the lower resonance of a shared tube.
+        // Keep that position at lift. Pressing back down on release
+        // would make a second, unintended consonant.
+        const relax=ease((this.time-this.relaxAt)/(18*48));
+        const rest=this.key>=76?.966:.978;
+        const touch=this.stroke===1?1:mix(this.stroke,rest,relax);
+        blade=Math.max(blade,mix(touch,.63,opening));
+      }
+    }
+    // Forte, modulation and a raised pitch wheel can together ask
+    // for more effort than FreeBreath's 2.5 kPa expiratory limit.
+    u[0]=Math.min(2500,u[0]);
     this.head=Math.max(0,u[0]);
     if(!this.x.breathe(blade))throw Error('Invalid breath or lip contact');
   }
@@ -373,7 +505,20 @@ export class Flutist {
           // jet travel time nearly constant by moving back as speed
           // increases. Spread and lower the jet a little on a forte.
           // All five commands are new each knot, before lip recoil.
-          const weight=ease((this.age-this.lead-58)/123)*(this.level-1)*(this.level<1?1.68:1);
+          let weight=ease((this.age-this.lead-58)/123)*(this.level-1)*(this.level<1?1.68:1);
+          // At piano the upper resonances need the same supported
+          // attack after a tongue stop as after a finger change.
+          if(this.key>=87){
+            if(this.stroke)this.lifted=this.tongueHeld?this.time:this.strokeUntil;
+            const since=(this.time-this.lifted)/48;
+            const reset=ease((since+18)/18)*ease((145-since)/85);
+            if(this.level<1)weight=mix(weight,1/this.level-1,reset);
+            if(this.key===96){
+              // Without a finger change this fingering can fall all
+              // the way back to C5. Bring the jet forward as on entry.
+              advanceJet(u,reset,.50);
+            }
+          }
           const scale=1+weight;
           u[0]*=scale*scale;
           u[1]=Math.min(.009874,u[1]*scale);
@@ -404,7 +549,7 @@ export class Flutist {
         // tendon, fingertip, key or lip velocities in the Wasm player.
         const closeIndex=this.down&&this.risingG&&this.departing===74&&this.slur&&this.age<=7;
         const fingers=closeIndex?this.departing:this.key;
-        this.next.set(this.positions[fingers-62].pads,5);
+        this.next.set(this.positions[fingers-this.first].pads,5);
         if(closeIndex)this.next[7]=0;
         // E and F share the lower octave's fingering. Briefly release
         // the left index near the second mode's pressure node to bleed
@@ -431,27 +576,37 @@ export class Flutist {
 
 // Both transports run exactly the same voice, including its free decay.
 // A packet carries stereo, four room sends and an occasional exposure.
-export const packetSize=951+9+50+16; // fingertip loads, ten levers, free breath
+export const packetSize=951+9+50+16+3; // loads, ten levers, free breath, lateral travel
 export class LiveVoice extends Flutist {
   constructor(module,card){
     super(module,card);
     this.sources=new Float32Array(this.x.memory.buffer,this.x.buffer(5),512);
     this.loads=new Float32Array(this.x.memory.buffer,this.x.buffer(7),9);
     this.posture=new Float32Array(this.x.memory.buffer,this.x.buffer(8),50);
+    this.travel=new Float32Array(this.x.memory.buffer,this.x.buffer(15),3);
     this.controls=this.input.subarray(127*21);
     this.resting=true;
     this.remaining=0;
     this.block=0;
   }
-  play({key,breath,vibrato,overlap,articulation,restrike,brush=0,bend=0,roll=0,air=1,releaseMs=44}){
+  play({key,breath,vibrato,overlap,articulation,restrike,brush=0,bend=0,roll=0,air=1,releaseMs=44,tongue,strokeRate=0}){
+    if(key&&!this.down)this.air=air;
+    if(!key&&this.down&&this.releaseAt===Infinity)this.releaseMs=releaseMs;
+    this.gesture(key,breath,vibrato,overlap,articulation,restrike,brush);
     if(key){
-      if(!this.down)this.air=air;
+      this.strokeRate=strokeRate;
+      this.strokeBrush=brush;
+      // A press and release may arrive together. Give even a tap the
+      // same travel time as a repeated note, on the solver clock.
+      if(tongue&&!this.tongueHeld){
+        this.articulate(tongue==='da'?1:0);
+      }else if(!tongue&&this.tongueHeld){
+        this.strokeUntil=Math.max(this.strokeUntil,this.time);
+      }
+      this.tongueHeld=!!tongue;
       this.bendGoal=bend;
       this.rollGoal=roll;
       this.airGoal=air;
-    }else if(this.down&&this.releaseAt===Infinity)this.releaseMs=releaseMs;
-    this.gesture(key,breath,vibrato,overlap,articulation,restrike,brush);
-    if(key){
       this.resting=false;
       this.remaining=128*94;
     }
@@ -476,6 +631,7 @@ export class LiveVoice extends Flutist {
       packet.set(this.loads,951);
       packet.set(this.posture,960);
       packet.set(this.oral,1010);
+      packet.set(this.travel,1026);
       packet[949]=this.time;
     }else packet[949]=0;
     packet[950]=Number(this.resting);

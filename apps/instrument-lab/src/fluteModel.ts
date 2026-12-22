@@ -7,7 +7,7 @@ import { airVectors, bellyRows, engraving, lipPlate, plateRows, pressureSlice, s
 
 // Work in millimetres in the workshop. Transform to metres once on exit.
 const pi=Math.PI, v=(x:number,y:number,z:number)=>new T.Vector3(x,y,z);
-export type Hands={state:Float32Array;cut:boolean;region?:'mouth'|'lips'|'lungs'|undefined};
+export type Hands={state:Float32Array;travel?:Float32Array|undefined;cut:boolean;region?:'mouth'|'lips'|'lungs'|undefined};
 // Player placement in the handle frame, mm. The left palm is almost
 // vertical behind the tube. The right approaches from the player side.
 // The origins are fixed relative to their wrist, twists in radians.
@@ -306,20 +306,11 @@ export function fluteModel(meta:FluteGeometry) {
       }
     }
   }
-  // Short cylindrical rollers on the foot joint, beside the spatulas.
-  for(const [i,z] of [9,14].entries()) {
-    rod(silver,v(520,14,z),v(542,14,z),2.24);
-    for(const x of [519,543]) {
-      bead(silver,v(x,14,z),2.46);
-      rod(silver,v(x,14,z),v(x+3,9,11.5),1.36);
-    }
-    ball(satin,518-i*4,14,z,2.7,1.89,2.75);
-  }
   finish(action);
   // Leave the near-side thumb mechanism off the section, where it would
   // obscure both the gas and the location of the vents.
   const posts=action.children.slice();
-  // Five offset touchpieces have their own motion. An open lower G
+  // Offset touchpieces have their own motion. An open lower G
   // vent alone, for instance, cannot tell us if the little finger
   // depressed its lever. The shanks slide inside the adjacent sockets.
   const buttons=[
@@ -328,7 +319,16 @@ export function fluteModel(meta:FluteGeometry) {
     {axis:9,x:291,y:-16.5,z:6,pin:300,rail:11.5},
     {axis:4,x:355,y:16,z:-21,pin:362,rail:-11.7},
     {axis:8,x:493,y:16,z:18,pin:495,rail:11.5},
-  ].map(({axis,x,y,z,pin,rail})=>{
+    // Right middle and ring move off their cups onto the two short
+    // levers. The little finger crosses three rollers and can reach
+    // the separate B closer from the player side of the foot.
+    {axis:6,x:426,y:17,z:6,pin:424,rail:11.5},
+    {axis:7,x:455,y:17,z:6,pin:453,rail:11.5},
+    {axis:8,x:503,y:16,z:18,pin:504,rail:11.5},
+    {axis:8,x:513,y:16,z:18,pin:514,rail:11.5},
+    {axis:8,x:523,y:16,z:18,pin:524,rail:11.5},
+    {axis:8,x:518,y:19,z:26,pin:531,rail:11.5},
+  ].map(({axis,x,y,z,pin,rail},i)=>{
     const group=new T.Group(),thumb=y<0,sign=Math.sign(y);
     const dy=thumb?-5:11;
     rod(satin,v(pin,7.8,rail),v(pin,dy,rail),1.66);
@@ -338,10 +338,20 @@ export function fluteModel(meta:FluteGeometry) {
     posts.push(socket);
     rod(silver,v(pin,dy-sign*4,rail),v(pin,y-sign*2,rail),1.12);
     bridge(silver,[v(pin,y-sign*2,rail),v((pin+x)/2,y-sign,rail),v(x,y,z)],1.25);
-    ball(silver,x,y,z,thumb?7.3:8.25,1.55,axis===0?7.5:5.7);
+    const roller=i>=7&&i<=9;
+    if(roller){
+      rod(silver,v(x,y,z-5),v(x,y,z+5),2.35);
+      for(const side of [-1,1]){
+        const end=v(x,y,z+5.35*side);
+        bead(satin,end,1.85);
+        rod(silver,v(x,y-2.15,z),end,1.21);
+      }
+    }else{
+      ball(silver,x,y,z,thumb?7.3:i<4?8.25:4.85,1.55,axis===0?7.5:i===10?3.4:5.7);
+    }
     finish(group);
     action.add(group);
-    return {axis,x,y:y+sign*1.55,z,group,sign};
+    return {axis,x,y:y+sign*(roller?2.35:1.55),z,group,sign};
   });
   const cups=holes.map(({x,r,h},i)=>{
     const pivot=new T.Group();
@@ -538,6 +548,7 @@ export function fluteModel(meta:FluteGeometry) {
   let paint:ReturnType<typeof drawButtons>|undefined;
   // Convert from tube coordinates to the horizontal plane of the
   // hand renderer. Rotate the actual cup contact about its own barrel.
+  let travel:Float32Array|undefined;
   function contacts(state:Float32Array){
     const contact=(axis:number,at:ButtonContact['at']):ButtonContact=>{
       const j=axis*5;
@@ -550,8 +561,19 @@ export function fluteModel(meta:FluteGeometry) {
       const a=pivot.rotation.x;
       return contact(axis,[x,z*(Math.cos(a)-1)-r*Math.sin(a),7.8+r*Math.cos(a)+z*Math.sin(a)]);
     };
-    const [index,main,aux,little,foot]=buttons.map(({axis,x,y,z,sign})=>
-      contact(axis,[x,-z,y-sign*1000*state[axis*5+1]!]));
+    const button=(i:number)=>{
+      const {axis,x,y,z,group}=buttons[i]!;
+      return contact(axis,[x,-z,y+group.position.y]);
+    };
+    const across=(a:ButtonContact,b:ButtonContact,s:number)=>{
+      for(let j=0;j<3;j++)a.at[j]=a.at[j]!+s*(b.at[j]!-a.at[j]!);
+      return a;
+    };
+    const index=button(0),main=button(1),aux=button(2),little=button(3);
+    const middle=across(key(6,10),button(5),travel?.[0]??0);
+    const ring=across(key(7,11),button(6),travel?.[1]??0);
+    const pos=travel?.[2]??0,stop=Math.min(3,Math.floor(pos));
+    const foot=across(button(stop?6+stop:4),button(7+stop),pos-stop);
     const thumb=main!,roll=aux!;
     // The two contact points share one thumb. Bias the pad toward
     // the second lever as it rolls over, adding their reactions.
@@ -560,7 +582,7 @@ export function fluteModel(meta:FluteGeometry) {
     thumb.force+=roll.force;
     return [thumb,index!,key(2,5),key(3,6),little!,
       {at:[428,0,-bore(428)-wall],advance:0,stroke:0,force:0,tension:0,resistance:0} as ButtonContact,
-      key(5,9),key(6,10),key(7,11),foot!];
+      key(5,9),middle,ring,foot];
   }
   function update(f:Exposure,mode:number,section=false,air=true,hands?:Hands){
     cups.forEach(({pivot,z},i)=>{pivot.rotation.x=Math.sign(z)*.31*f.keys[i]!;});
@@ -570,10 +592,15 @@ export function fluteModel(meta:FluteGeometry) {
     breathe(region,hands?.state,{exit:head.position.z-slot.z,centre:slot.y-head.position.y,
       span:f.span*1000,incline,floor});
     // With the player hidden use the observable linkages only.
-    const inferred=[1-f.keys[2]!,1-f.keys[3]!,0,Math.min(1-f.keys[6]!,f.keys[7]!),f.keys[12]!];
+    travel=hands?.travel;
+    const inferred=[1-f.keys[2]!,1-f.keys[3]!,0,Math.min(1-f.keys[6]!,f.keys[7]!),
+      f.keys[12]!,f.keys[1]!,f.keys[0]!,1-f.keys[13]!,1-f.keys[14]!,
+      1-Math.max(f.keys[14]!,f.keys[15]!),1-f.keys[15]!];
     buttons.forEach(({axis,group,sign},i)=>{
       group.visible=!cut;
-      group.position.y=-sign*(hands?1000*hands.state[axis*5+1]!:3*inferred[i]!);
+      // A single digit may be above any of several touchpieces.
+      // Follow that lever's linkage, never all the finger's keys.
+      group.position.y=-sign*(hands&&i<4?1000*hands.state[axis*5+1]!:3*inferred[i]!);
     });
     player.visible=!!hands&&!region&&mode<2;
     if(player.visible&&hands){

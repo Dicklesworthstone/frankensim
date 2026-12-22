@@ -13,6 +13,7 @@ header a:hover{text-decoration:underline}
 .instrument{border-radius:16px;border:1px solid #a6c8ce38;overflow:hidden;background:#101e26;box-shadow:0 22px 42px #0003}
 .toolbar{padding:7px 14px;border-bottom:1px solid var(--line)}
 #lenses,.register{gap:4px}
+.controls .register button{padding-inline:9px}
 #lenses button{border-color:transparent;background:transparent;color:#c2d1d9}
 #lenses button[aria-pressed=true],#lenses button:hover{color:var(--gold);border-color:#ffbf754f;background:#edb87616}
 .meter{font:14px ui-monospace,monospace;color:var(--fog);gap:16px}
@@ -22,7 +23,10 @@ header a:hover{text-decoration:underline}
 .camera-controls button{padding:6px 9px;font-size:11px;background:#0a151bbb}
 #home{padding:3px 9px;font-size:18px}
 .controls{gap:clamp(10px,1.8vw,30px);padding:14px 20px;border-top:1px solid var(--line)}
-#articulation{display:flex;gap:4px}
+.strokes,#articulation{display:flex;gap:4px}
+.strokes{gap:10px;white-space:nowrap}
+#tongue{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;border-color:#ffbf7573;color:var(--gold)}
+#tongue[aria-pressed=true]{background:var(--gold);color:#081520}
 .controls label{flex:1;gap:12px;font-size:13px;color:#dae6eb}
 .controls input[type=range]{flex:1;width:100%;min-width:45px;accent-color:var(--mint);height:24px;margin:0}
 .controls output{font:12px ui-monospace,monospace;color:var(--mint);width:4ch;text-align:right}
@@ -55,7 +59,10 @@ details+details{margin-top:12px}
 .expression label{display:grid;grid-template-columns:auto 1fr;align-items:center;color:#d3dfe5}
 .expression output{color:var(--mint);text-align:right;font:12px ui-monospace,monospace}
 .expression input{grid-column:1/-1;min-width:0;width:100%;height:28px;margin:0;accent-color:var(--mint)}
-.phrasing-actions{display:flex;flex-wrap:wrap;gap:8px}
+.phrasing-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.phrasing-actions label{display:flex;gap:8px;align-items:center;font-size:13px}
+#strokes{width:clamp(105px,17vw,190px);margin:0;accent-color:var(--mint);height:28px}
+#strokes-value{color:var(--mint);font:12px ui-monospace,monospace;min-width:6ch}
 .phrasing-actions [aria-pressed=true]{color:#081520;background:var(--mint)}
 @media(max-width:740px){.expression{grid-template-columns:1fr 1fr;gap:6px 16px}}
 @media(max-width:380px){.expression{font-size:12px}.expression output{font-size:11px}}
@@ -66,21 +73,25 @@ details+details{margin-top:12px}
 .hands b,.lips b{display:block;font:14px/1.8 ui-monospace,monospace;color:var(--mint)}
 .hands b{padding-bottom:4px;background:linear-gradient(to right,var(--mint) var(--load,0%),var(--line) 0) bottom/100% 3px no-repeat}
 .lips{border-block:1px solid var(--line);padding:10px 0}
+#phrasing .lips{grid-template-columns:repeat(3,1fr);align-items:end}
 @media(max-width:820px){.hands{grid-template-columns:1fr}.lips{grid-template-columns:auto 1fr;column-gap:12px}}
 @media(max-width:380px){.hands>div{gap:3px;font-size:11px}.hands b,.lips b{font-size:12px}}
-@media(max-width:1110px){
+@media(max-width:1300px){
  .controls{display:grid;grid-template-columns:1fr 1fr;padding:10px 12px;gap:7px 18px}
  .register{grid-area:1/1;justify-self:start}
  .options{grid-area:1/2;justify-self:end}
- #articulation{grid-area:1/1/2/3;justify-self:center}
+ .strokes{grid-area:1/1/2/3;justify-self:center}
  .controls label{grid-row:2;min-width:0;gap:6px;font-size:12px}
  .options button{white-space:nowrap}
  #keyboard{margin:0 9px 10px}
  .hint{margin:12px 0;gap:5px;font-size:12px}
 }
-@media(max-width:600px){
- #articulation{grid-row:3;justify-self:stretch}
+@media(max-width:860px){
+ .strokes{grid-row:3;justify-self:stretch}
+ #articulation{flex:1}
  #articulation button{flex:1}
+}
+@media(max-width:600px){
  .intro{flex-wrap:wrap;position:relative}
  .intro h1{font-size:38px}
  .intro p{font-size:12px;line-height:1.45;margin:7px 0 0}
@@ -105,7 +116,12 @@ details+details{margin-top:12px}
 @media(max-width:365px){
  .meter span{display:none}
  .intro h1{font-size:31px}
- .controls .options button{padding:8px 6px}
+ .controls .options button,.controls .strokes button{padding:8px 6px}
+ .controls{column-gap:7px}
+ .controls .register button{padding-inline:5px}
+ .strokes{gap:6px}
+ #tongue kbd{display:none}
+ #phrasing .lips{font-size:11px;column-gap:5px}
  #keyboard .sharp{width:10%}
  #keyboard .sharp span{font-size:10px}
 }
@@ -113,6 +129,13 @@ details+details{margin-top:12px}
  #workbench{height:clamp(85px,100svh - 260px,147px)}.intro,header{display:none}
  #keyboard{height:112px}.controls{padding:7px 12px}.controls label{display:flex}
  .controls output{display:none}
+}
+@media(min-width:601px) and (max-width:860px) and (max-height:520px) and (orientation:landscape){
+ .controls button{font-size:12px;padding:7px 8px}
+ .controls .register button{padding-inline:5px}
+ .strokes{grid-row:1;justify-self:center;gap:6px}
+ #tongue kbd{display:none}
+ #articulation button{flex:auto}
 }
 @media(max-width:600px) and (max-height:520px) and (orientation:landscape){
  #workbench{height:clamp(70px,100svh - 275px,147px)}

@@ -79,22 +79,26 @@ the sound leaving the instrument.
 
 | Input | Movement of the player |
 | --- | --- |
-| Note on, 62–86 (D4–D6) | Choose the fingering and lip targets. The last press wins, including touch and typing. Return to the most recent held finger on release. Repeat the same note to tongue it. |
+| Note on, 59–96 (B3–C7) | Choose the fingering and lip targets. The last press wins, including touch and typing. Return to the most recent held finger on release. Repeat the same note to tongue it. |
 | Velocity, CC 2/34 breath | Velocity asks for 86–110% support. A breath controller takes over that range and tapers the pressure to zero in the lowest eighth of its travel. Below 65% of full strike speed the tongue progressively lightens, even under breath control. |
 | Channel or key pressure, CC 11/43 expression, CC 67 soft | Pressure adds up to eight percentage points to support. Expression can take off 16 points and the soft pedal 12. Keep the resulting support between 86% and 110% before the breath taper. Pressure in pascals scales with the square of the speed request. |
 | CC 1/33 modulation | Depth of the player’s pulse in pressure, lip reach and jet aim. |
 | Pitch bend, RPN 0 | Shorten the lip-to-edge distance for upward travel, lengthen it for downward travel. Use tanh of half the bend in semitones. The limits are 4.3% below B♭4 and 6.5% above that boundary, including B♭4. The resulting bend can be just a few cents. |
 | CC 74, MPE slide | Shift the aim by up to 14% of slot height to change how much of the jet falls on each side of the edge. |
 | CC 68 legato | In Auto let a gap up to 60 ms and an interval up to a fifth share the breath. Tongued overrides the pedal. Repetitions still take a new consonant. |
+| CC 92 tremolo | Zero stops the repeated consonants. A positive value requests 2 + 6 × value/127 strokes per second. The strongest request from the member, zone and attached pedals wins. Each stroke moves the blade of the tongue while the fingers stay down. |
 | Note off, CC 64 sustain, CC 66 sostenuto | A fast release asks for a 24 ms withdrawal, a slow one 44 ms. The blade approaches the ridge in the first 55% of that time. Half-pedal travel progressively slows the gesture. From 64 upwards sustain holds the fingering. Sostenuto catches just the keys held as the pedal goes down. |
-| CC 120, 123, 121 | The first two clear the channel’s keys, even under the pedal. The third releases the pedals and returns controls to rest. |
+| CC 120, 123, 121 | The first two clear the channel’s keys, even under the pedal. On a zone manager they also clear that zone’s members. The third releases the channel’s pedals and returns controls to rest. |
 
 CC pairs use 14 bits when the fine value arrives. RPN 6 configures the
 MPE zones. The default lower zone uses channel 1 for common gestures
 and channels 2–16 for individual notes, with bend ranges of 2 and 48
 semitones respectively. A separate pedalboard or breath box can supply
 controls until it starts sending notes of its own. On disconnect the
-player lets go of that input’s keys and pedals.
+player lets go of that input’s keys and pedals. A player with only a
+breath controller can finger notes on the screen or typing keys. Those
+keys take the most recent CC 2, reverting to the preceding controller
+on unplug. A MIDI note keeps its own channel and zone.
 
 On the screen and typing keyboard, **Hold note** keeps one local
 fingering until another press or a release. **Escape** also drops
@@ -106,6 +110,39 @@ the requested jet speed from zero to one before the pressure solve.
 Release sets the local withdrawal from 24 to 44 ms. Compare pressing the
 same key twice with and without **Soft tongue · da**. This changes the
 movement of the tongue even on a typing keyboard.
+
+**Foot**, **Low**, **High** and **Top** start on B3, D4, D5 and C6.
+Use the brackets to change rows. In **Foot** try A S E. The right
+little finger moves from the B roller to C and C♯. In **Top** try
+U J K. The middle finger reaches for the D trill lever on B♭6, the
+ring finger takes the D♯ trill lever on B6 and the little finger
+closes just the B cup for C7. The
+[key diagram](https://www.wfg.woodwind.org/flute/fl_fing.html),
+[first octave](https://www.wfg.woodwind.org/flute/fl_bas_1.html) and
+[third octave](https://www.wfg.woodwind.org/flute/fl_bas_3.html)
+in the Woodwind Fingering Guide describe these positions.
+
+The finger unloads before crossing. The normal motion uses the same
+muscle, tendon, joint and pad at both ends. Lateral motion follows
+a bounded path between touchpieces, with estimated spacings of
+14 mm to the trill levers and 10 mm along the foot. The tongue
+waits for the new contact. On a C7 from rest that can take about
+100 ms. These are estimated movements on this layout. The extended
+registers use an extrapolation of the player's pressure and reach.
+Below D4 the player slows the jet at fixed reach. Above A6 the player
+shortens the reach and reduces the opening at fixed pressure.
+The air column determines whether the desired mode speaks.
+
+Try **Hold note**, G, **Mouth**, then hold **V** or **Tongue**. The
+tongue presses against the ridge behind the upper teeth. Watch the
+pressure fall in front of the tongue and persist behind it. Let go
+and listen to the new attack. With **Soft tongue** a narrow air path
+remains. **Repeat** uses the same gesture on the audio clock, up to
+eight times per second. A manual stroke or an intake interrupts it.
+The declared minimum gesture is 18 ms, followed by an 8 ms release.
+For a brush the peak activation increases from 0.978 to 0.9867 as
+the lip slot narrows up the scale. A longer brush relaxes over 18 ms
+so the weak stream has less time to start a lower mode.
 
 At each 1 ms knot, a repeated key allows 17–20 ms to interrupt the
 oscillation. Blade activation falls from 1 (0.978 for the lightest
@@ -169,6 +206,16 @@ returns volume to the gas and dissipates only the specified modal damping
 (assumed Q = 1,000 in both). G0 tests that local energy identity with
 changing coverage. The split step has no global conservation certificate.
 
+As a pad leaves its seat, the stream has to turn and run under the pad.
+For each vent of radius b, an exposed fraction F describes a side gap
+of height Fb/2 by equal area. The moving disk in `fs-duct` adds the
+excess acoustic length over the fully open position (Dalmont and
+Nederveen, Eq. 48). Newly entrained air starts at rest. A seated
+pad seals the branch. The common 8.52 mm face radius approximates
+the largest cup, including 0.82 mm overhang. The rolled seat is
+0.45 mm wide. Both dimensions are estimates. This change particularly
+affects the first instant of the F pad lift on the way from E6 to C6.
+
 The tube, upstream stub, blind end, chimneys and sixteen covers share
 the stock. All visible fittings change finish. The model prescribes key
 travel and ideal seals. It omits feedback of key loads, frame bending,
@@ -212,7 +259,11 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   upward skips there and narrows the slot up high. The pressure bounds,
   48 ms lip transitions, tongue, air pulses, lip aim, breaths,
   phrase arches and tempo map are performance choices. The pressure
-  fluctuation for the long holds uses Vauthrin Fig. 8.10. Its associated
+  fluctuation for the long holds uses Vauthrin Fig. 8.10. In both
+  players the three developed A5 cycles run between descending zero
+  crossings at 464.07 and 1051.76 ms. Their equivalent sinusoidal
+  amplitude is 35.91 Pa. The live wheel sets a fractional pressure
+  excursion of up to 10% times this normalized trace. The associated
   reach and angle changes are hypotheses. The recorded flautists and
   instruments differ. The score sets the pitch objective for the player.
   Stronger support for 94 ms at the register crossing, a 6 ms tongue
@@ -295,17 +346,24 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
 - In the recital, the integral of the Bickley jet at an assumed supply
   density of 1.18 kg/m³ draws from the two lung compartments of
   `fs-biomech`. The player starts 4 L above residual with a 5 L capacity.
-  A breath is an effort of up to 1.5 kPa for up to 520 ms. The jaw opens
+  The 29 breaths vary with the available pause and the direction of
+  the next leap. Peak inspiratory effort reaches 1.77 kPa. At the
+  repeat the player takes two pulls within 920 ms. The jaw opens
   and the tongue lowers. Flow depends on the losses at the corners of
   the mouth, tongue and glottis and in the two bronchial paths. The
   player can carry a deficit across pauses. Insufficient reserve stops
-  the run. Effort and timing are playing choices.
+  the run. Effort and timing are playing choices. Across this reading
+  21.21 L enter and 23.22 L leave. The minimum reserve is 1.55 L.
 - The fixed glottal area of 221 mm² comes from rapid inhalation in
   [Scheinherr et al., Table 3, M-all](https://orbi.uliege.be/bitstream/2268/312778/1/Scheinherr2015.pdf#page=7).
   The discharge coefficient of 0.65 is assumed. The velocity head of
-  that flow drives a separate 44-cell acoustic tract. Story's 2008 vowel
-  tract supplies only the length of 170.72 mm. The open area is an
-  estimated 4.7 cm². A continuing impedance and Bernoulli loss load
+  that flow drives a separate 44-cell acoustic tract. Story's 2008
+  [ɑ] profile supplies the 170.72 mm length and the interior areas.
+  Assume a pharynx at least as open as the glottis. Taper the last
+  three cells to the two corners of the mouth at 0.105 radians of
+  jaw opening, 239 mm² together. This acoustic outlet stays fixed.
+  The respiratory calculation uses the moving gaps. A continuing
+  impedance and Bernoulli loss load
   the upstream end. The flanged mouth radiates 8 mm upstream of the
   embouchure. It interacts with the flute through the exterior alone.
   Acoustic fluctuations do not feed back into the chest.

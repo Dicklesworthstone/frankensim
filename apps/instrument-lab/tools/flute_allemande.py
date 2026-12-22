@@ -59,10 +59,15 @@ def device(cells, sub, cold):
     nu = 1.716e-5 * (temperature/273.15)**1.5 * 384.15 / (temperature+111) / rho
     gas = [rho, 1.4*101325, nu]
     stub = sections[2][0]
+    # Approximate the family of cups by the largest sealing face.
+    # The pictured leather projects 0.82 mm outside the port and the
+    # rolled seat is 0.45 mm across. Use the actual radius of each
+    # vent in the duct's moving-disk load. Both dimensions are estimates.
+    cover = [max(radii)+.00082, .00045]
     spec = [cells, sub, PORTS, length, stub, .00009, .005 + .43*np.sqrt(.00009),
-            *gas, *bore, *np.ravel(holes)]
+            *gas, *bore, *np.ravel(holes), *cover]
     return dict(length=length, stub=stub, holes=holes, bore=bore.tolist(), gas=gas,
-                cells=cells, sub=sub, cold=cold), " ".join(map(str, spec))
+                cells=cells, sub=sub, cold=cold, ventCover=cover), " ".join(map(str, spec))
 
 
 def pads(midi):
@@ -74,10 +79,28 @@ def pads(midi):
         opened.add(3)
     if midi == 86:
         opened = {3, *range(9, 17)}
+    # Woodwind Fingering Guide, basic third octave, on this B foot.
+    # These are open holes, including linked cups, in bore order.
+    if midi == 87:
+        opened = {8, *range(13, 17)}
     if midi == 88:
         opened = {7, *range(12, 17)}  # split E closes the lower G cup
+    if midi == 89:
+        opened = {6, *range(11, 17)}
+    if midi == 90:
+        opened = {5, 6, 10, 11, *range(13, 17)}
+    if midi == 91:
+        opened = {4, *range(9, 17)}
+    if midi == 92:
+        opened = {3, 4, *range(8, 17)}
     if midi == 93:
         opened = {3, 7, 8, *range(11, 17)}
+    if midi == 94:
+        opened = {2, 3, 6, 7, 8, 11, 12, 14, 15, 16}  # D trill
+    if midi == 95:
+        opened = {1, 5, 6, 9, 10, 11, 12, 14, 15, 16}  # D sharp trill
+    if midi == 96:
+        opened = {4, 8, 11, 12, 14, 15}  # gizmo closes just the B
     return [float(i in opened) for i in range(1, 17)]
 
 
@@ -159,6 +182,20 @@ def score():
                 lead += 42
             if i and key == 64 and notes[i-1][2]-key >= 9:
                 lead = 10  # the hands already anticipate the leap
+            # On the step down to B, the vented D was starting well
+            # before the pulse and making the B sound late. Keep that
+            # head start on the quicker D in bar 36. Likewise let E
+            # ring a little longer going to the B flat in the high calls.
+            answer = notes[i][0] >= 76
+            if key == 74 and notes[i+1][2] == 71:
+                if bar in (12, 34, 38, 45):
+                    lead -= 34
+                elif bar in (8, 43):
+                    lead -= 16
+            if key == 82 and (bar in (6, 11) or (bar == 10 and i-idx == 6 and answer)):
+                lead -= 22
+            if key == 79 and bar == 10 and i-idx == 15 and answer:
+                lead += 30
             if i in pauses:
                 lead = {67: 35, 69: 48, 75: 60, 79: 40}.get(key, 15)
                 if key in (64,65):
@@ -166,6 +203,14 @@ def score():
                 if bar in (26,29):
                     lead = 15
             release = 10*t-25
+            if not i:
+                # Give the first pickup a little air before the E.
+                # There is no previous fingering to release here.
+                lead = -30
+            if key == 72 and i and notes[i-1][2] == 79:
+                # The lower C takes longer to speak coming off the G.
+                # Leave room for the short G in the first group.
+                lead = min(lead+34, release-starts[-1]-114)
             if last_beat is not None:
                 gap = pauses.get(i,0)
                 if release-last_beat-gap < 80:
@@ -175,7 +220,7 @@ def score():
             starts.append(release-lead)
     if len(starts) != len(notes):
         raise ValueError("Incomplete performance clock")
-    starts.append(216580)  # let the last A go
+    starts.append(216205)  # let the last A go
     for i,note in enumerate(notes):
         note[:2] = starts[i], starts[i+1]-pauses.get(i+1,0)
         if note[1]-note[0] < 80:
@@ -293,8 +338,11 @@ def syllables(notes):
         # Step off the first E, carry A–G sharp–A, brush C. The second
         # turn starts another pulse on A and separates at the crest.
         1: 't--d--dtt-dt--t',  2: '-d-td---s--sd---',  3: 'ds-st--ds--st---',
-        4: '---s-ttd--dsd---', 5: 's--td--sts--d---',  6: '--t--dst---d----',
-        7: 's--d-s--t--d--st', 8: '--t--ds--dt--tss',  9: 'st--dtdtdt--st--',
+        # A short complete seal before the top E, as on its return.
+        # A brush leaves enough air for the lower mode of the split
+        # fingering to speak first.
+        4: '---s-ttd--dsd---', 5: 's--td--sts--d---',  6: '--t--tst---d----',
+        7: 's--d-s--t--d--st', 8: '--t--ds--dt--tss',  9: 'st--ttdtdt--st--',
         10:'td--ss--tt--st-d',11:'dt--dtttt------s',  12: 's---d--s---t---d',
         13:'sd--t---st--d---',14: '---ts--d---tt--s', 15: '--dtt--tss-dt---',
         16:'s--tt--td--dt---',17: 'sd-st--tt--dt--d', 18: 's---d--t---ts---',
@@ -319,7 +367,7 @@ def syllables(notes):
         # the repeat leaves no time for the first pass's full lift.
         1: 's--td--td----s-',  2: 'dt-tt--dtd-sd--t',  3: '--dtt---t--st---',
         4: 's--sd--d--dsd--d', 5: 's--sd--st--d---d',  6: '-dt--tt---sd---d',
-        7: 's---tdt--dt---ss', 8: '-dd--tsd--d--ts-',  9: 'st--ddsst---t-st',
+        7: 's---tdt--dt---ss', 8: '-dd--tsd--d--ts-',  9: 'st--tdsst---t-st',
         10:'d---st--td--dtsd',11: 'tt--dtts---d---s', 12: 'ss--d---dt----dt',
         13:'sd--t--td---ts--',14: 'st-std-t---td--s', 15: '--sdt--tss-dt--s',
         16:'t--tt--st--dt--s',17: 'st-tt--tt--dt--d', 18: 's--td---d--sst--',
@@ -353,6 +401,20 @@ def syllables(notes):
                 attack = 'd'
         yield j, repeat, attack
         j += 1
+
+
+@functools.cache
+def pressure_gesture():
+    """Vauthrin's measured A5 pressure deviations, one knot per 10 ms."""
+    source = DATA/"descriptions/players/flute-a5-vauthrin-fig8-10-pressure.txt"
+    pulse = np.fromstring(' '.join(r for r in source.read_text().splitlines()
+                                    if not r.startswith('#')), sep=' ')
+    # Equivalent sinusoidal amplitude over three developed cycles.
+    depth = np.sqrt(2*np.mean(pulse[46:106]**2))
+    # Descending zero crossings, interpolated in milliseconds.
+    def crossing(i):
+        return 10*(i+pulse[i]/(pulse[i]-pulse[i+1]))
+    return pulse, depth, crossing(46), crossing(105)
 
 
 def gestures(notes):
@@ -410,7 +472,7 @@ def gestures(notes):
     energy = np.interp(t/1000,
         [0,2,4,6,7,10,14,16,20,26,31,36,39,44,48,55,59,62,63,67,70,77,83,88,
          94,101,110,117,121,125,129,137,141,143,150,154,160,164,168,174,181,187,
-         191,194,199,203,207,210,213,216.58],
+         191,194,199,203,207,210,213,216.205],
         [.96,1.05,1.0,1.04,.95,.98,.94,1.04,.96,1.03,1.02,.98,.92,1.04,.97,
          1.06,1.,.85,.92,.99,.94,1.,1.03,.95,1.,.97,1.03,1.04,1.,.90,.94,
          1.06,.97,.93,1.05,.99,1.02,.93,1.04,1.,1.07,.96,1.01,1.05,.95,1.05,
@@ -421,14 +483,9 @@ def gestures(notes):
     energy *= 1+sustain*(breathing_line(notes,t)-1)
     # The pressure trace captures the change of depth and rate as
     # a sustained note opens up. Use its Pa deviations on long holds.
-    source = DATA/"descriptions/players/flute-a5-vauthrin-fig8-10-pressure.txt"
-    pulse = np.fromstring(' '.join(r for r in source.read_text().splitlines()
-                                    if not r.startswith('#')), sep=' ')
-    # Equivalent sinusoidal amplitude over the three developed cycles
-    # in the source gesture. Fletcher (1975), §V, measured a pressure
-    # excursion around a tenth of the mean. Use that *fraction* on
-    # sustained vowels, keeping Vauthrin's uneven cycle and build-up.
-    pulse_depth = np.sqrt(2*np.mean(pulse[46:106]**2))
+    # Fletcher (1975), §V, measured a pressure excursion around a tenth
+    # of the mean. Use that fraction on sustained vowels.
+    pulse, pulse_depth, cycle_start, cycle_end = pressure_gesture()
     supported = np.zeros_like(t,dtype=float)
     wave = np.zeros_like(t,dtype=float)
     # Carry a single air stream through groups. Read deviations about the
@@ -558,8 +615,8 @@ def gestures(notes):
             # The upper neighbour takes time from the preceding C. Hold
             # it, then make successively lighter taps. Settle on F sharp
             # sooner on the return, leaving room for the bass response.
-            turns = ([(4,190),(306,79),(480,53),(598,39),(690,31)]
-                     if bar==19 else [(4,188),(318,74),(493,45)])
+            turns = ([(4,179),(280,75),(449,55),(566,47),(667,33)]
+                     if bar==19 else [(4,184),(332,57),(483,40)])
             for delay_ms, dwell in turns:
                 # Release and re-press the right ring finger. The spring
                 # and shared F sharp bar carry their own state through the turn.
@@ -573,17 +630,22 @@ def gestures(notes):
             # Carry the oscillation through the long fermata without
             # restarting the quiet beginning of the source gesture.
             rate = 1+.12*np.sin(np.pi*progress)-.18*progress**2
+            if key==93:
+                # Let the fermata settle before opening out the pulse.
+                # Hasten into the two swells, broaden on the release.
+                rate = np.interp(progress,[0,.11,.26,.39,.54,.69,.82,1],
+                                 [.65,.75,1.15,.96,1.12,.91,1.04,.76])
             clock = np.cumsum(rate) + (200 if answering_a else 0)
             # Repeat at a pair of descending zero crossings. Ease back
             # to the stream of the next figure before leaving the hold.
-            phase = np.where(clock<1066,clock,463+(clock-1066)%603)
+            phase = np.where(clock<cycle_end,clock,cycle_start+(clock-cycle_end)%(cycle_end-cycle_start))
             weight = ease(u/36)*ease((b-a-u)/62)
             wave[sl] += weight*(np.interp(phase,10*np.arange(len(pulse)),pulse)-wave[sl])
             if key==93:
                 # Release the abdominal pulse before the pressure
                 # falls through the oscillation threshold. Carrying
                 # it to the end can sound a second, tiny attack.
-                wave[sl] *= ease((b-a-u-105)/305)
+                wave[sl] *= ease((u-90)/460)*ease((b-a-u-105)/305)
             energy[sl] *= 1+.045*np.sin(np.pi*progress)-.045*progress**3
             if (len(notes)>1 and key in (64,76,93)) or answering_a:
                 supported[sl] = weight*wave[sl]
@@ -860,7 +922,135 @@ def gestures(notes):
             controls[sl,2] *= 1+.086*w
             controls[sl,3] = np.minimum(.0118488,controls[sl,3]*(1+(.30 if pickup else .185)*w))
             controls[sl,4] *= 1-.35*w
+        opening(notes, t, controls)
+        crossings(notes, t, controls, marks, blade)
     return controls.astype("<f4"), blade
+
+
+def opening(notes, t, controls):
+    """Two answers in one breath, with a lift inside each slurred turn."""
+    for i,(a,b,key,_) in enumerate(notes[:16]):
+        x = t[a:b]-a
+        beat = x/(b-a)
+        body = ease((x-13)/49)*ease((b-a-x)/41)
+        pressure, distance, h, span, offset = controls[a:b,:5].T
+        # A quiet pickup and two different paths back to the bass.
+        # The low A must leave room for the second, shorter E.
+        if key==76:
+            effort = {0:-.138, 6:-.20, 8:-.012, 14:-.095}[i]
+            aim = .30 if not i else .258 if i==8 else .375
+            aspect = .91 if i in (6,14) else 1.07 if i==8 else 1.
+        elif key==69:
+            effort = .085 if i==15 else -.04*ease((x-87)/49)
+            aim, aspect = .155, 1.13
+        elif key==84:
+            effort = .15 if i==4 else .20
+            aim, aspect = .245, 1.18
+        elif key==80:
+            effort = np.interp(beat,[0,.33,.53,.86,1],[-.16,-.21,-.04,.04,0])
+            aim, aspect = .31+.06*ease(beat/.57), 1.05
+        else:  # the upper A leans into the next semiquaver
+            effort = np.interp(beat,[0,.26,.39,.64,.82,1],[-.1,-.21,-.15,.24,.18,0])
+            if i==9:
+                effort = .10
+            elif i in (3,5,13):
+                effort *= .66
+            aim, aspect = .08+.07*ease(beat/.65), 1.12
+        speed = 1+effort*body
+        shape = 1+(aspect-1)*body
+        pressure *= speed**2
+        distance[:] = np.minimum(.009874,distance*speed)
+        h *= speed*shape
+        span[:] = np.minimum(.0118488,span*speed/shape)
+        offset *= speed*shape
+        offset += body*(aim*h-offset)
+        if i in (2,3,10,11):
+            # A little articulation from the air alone. The tongue
+            # stays down and the bore keeps sounding across the join.
+            u = t[a-56:a+62]-a
+            lean = 1-.15*ease((u+56)/46)*ease((62-u)/65)
+            controls[a-56:a+62,0] *= lean**2
+            controls[a-56:a+62,1:5] *= lean[:,None]
+
+
+def crossings(notes, t, controls, marks, blade):
+    """Coordinate the player at exposed entries, before any contact solve."""
+    def lips(before, after, *, reach=0., height=0., width=0., aim=0., support=0.):
+        sl = slice(a-before,min(b,a+after))
+        x = t[sl]-a
+        q = ease((x+before)/30)*ease((x[-1]-x)/55)
+        p, w, h, span, offset = controls[sl,:5].T
+        p *= (1+support*q)**2
+        w[:] = np.minimum(.009874,w*(1+reach*q))
+        h *= 1+height*q
+        span[:] = np.minimum(.0118488,span*(1+width*q))
+        offset[:] = np.clip(offset+aim*q*h,-.01*h,.49*h)
+
+    def lead(ms, fingers=0, lip_ms=0):
+        # Move the player's targets, never a pad position or the jet.
+        if fingers:
+            controls[a-75:a,5:] = controls[a-75+fingers:a+fingers,5:]
+        if ms:
+            sl = slice(a-82,min(b,a+122))
+            x = t[sl]-a
+            shape = ease((x+82)/45)*ease((x[-1]-x)/75)
+            blade[sl] = np.interp(x+ms*shape,x,blade[sl])
+            if lip_ms:
+                for col in controls[sl,:5].T:
+                    col[:] = np.interp(x+lip_ms*shape,x,col)
+
+    for i,(a,b,key,bar) in enumerate(notes):
+        if not i or not bar or a<82:
+            continue
+        old = notes[i-1][2]
+        _, repeat, attack = marks[i]
+        if bar==7 and key==65 and a>notes[i-1][1]:
+            # On both F pickups, part the lips while the jaw is
+            # returning. Bring the tongue off just ahead of the jet.
+            lead(17, lip_ms=12)
+            lips(39,137,height=.24,width=.22,support=.08,aim=-.065)
+        elif (old,key)==(79,62):
+            # Prepare the long D under the descending G. Give this
+            # leap a larger opening than the bass after an intake.
+            lead(32, lip_ms=12)
+            lips(41,139,height=.36,width=.48,support=.14,reach=.10,aim=-.145)
+        elif marks[i][0]==1 and a-notes[i-1][1]>=350 and key in (64,69,74):
+            # The bass replies after a long breath need an open vowel
+            # before the pitch has settled. Bring the tongue off early.
+            lead(15)
+            lips(41,139,height=.12,width=.30,support=.095,reach=.10,aim=-.08)
+        elif (old,key)==(81,64) and ((bar==3 and not repeat) or bar==44):
+            # Seat the bass before releasing the air. The last descent
+            # through G needs this head start on the long E tube too.
+            lead(0, fingers=12)
+            lips(48,121,height=.12,reach=.03,support=-.016,aim=.07)
+        elif (old,key)==(78,67) and bar==14 and repeat:
+            # A wider, softer stream for the short low answer. Release
+            # as the last fingers settle to catch the start of the G.
+            lead(6)
+            lips(56,115,height=.12,reach=-.02,width=.12,support=-.075,aim=-.065)
+        elif key==76:
+            if old==72 and bar==6 and not repeat:
+                lips(42,112,reach=.072)
+            elif old==69 and bar==14 and attack=='s':
+                lips(43,115,reach=.022,height=-.13,width=.155)
+            elif old==71 and bar==5 and repeat:
+                lips(45,109,reach=-.033,height=.095,width=-.06)
+        elif key==77 and repeat:
+            # The D4 to F5 leap already moves the lips and fingers
+            # together in gestures(). Advancing the fingers a second
+            # time lets the lower register persist in cold air.
+            if (old,bar) in ((68,16),(67,31)):
+                # Start closing the vent under the tongue. Keep the
+                # slot tall while crossing the shared F fingering.
+                lead(0, fingers=6)
+                lips(37,110,height=.115,width=-.08,aim=-.02)
+            elif old==86 and bar==8:
+                lips(35,133,width=.24,aim=-.18,support=.05)
+        elif (old,key)==(72,79) and bar==9 and repeat:
+            # Anticipate the G that launches the slur to high C.
+            lead(12, fingers=12, lip_ms=12)
+            lips(44,114,reach=.018,height=.085,width=.12)
 
 
 def player(notes, *, positions_only=False):
@@ -1046,6 +1236,10 @@ def phrase(notes, t, controls, joined, wave, blade):
             controls[attack,2] *= 1-.18*open_lip
             controls[attack,3] *= 1+.18*open_lip
             controls[attack,4] *= 1-.70*open_lip
+        if bar in (19,20) and key==76 and i and pitches[i-1]==78:
+            # The first E resolves the turn. Leave the weight for
+            # the rearticulation on unchanged keys.
+            reach *= 1-.178*ease(u/61)*ease((b-a-u)/83)
         answer = key==81 and bar==44 and b-a>360
         if answer or (key in (64,76,93) and b-a>600):
             # Four different endings. Keep the launch, then move the
@@ -1058,7 +1252,8 @@ def phrase(notes, t, controls, joined, wave, blade):
             if answer:
                 # Let the G sharp resolve through a little hesitation.
                 reach *= 1+.19*ease((u+20)/147)*ease((b-a+20-u)/131)
-                reach *= 1+.19*ease((u-137)/109)*ease((1-phase)/.23)-.065*ease((u-55)/44)*ease((.54-phase)/.20)
+                reach *= np.interp(u,[0,55,90,155,245,317,354,b-a],
+                                    [1,1.16,1.08,.86,1.15,1.30,1.19,1])
                 roll = ease((u-12)/65)*ease((1-phase)/.25)
                 aim = .38-.20*ease((phase-.44)/.22)+.115*beat
                 advance, narrow = .18, 0.
@@ -1075,9 +1270,8 @@ def phrase(notes, t, controls, joined, wave, blade):
                     aim, advance, narrow = .24-.06*beat, 0., .12
                 else:  # Save the strongest breath for the last third.
                     roll = ease((u-95)/325)*ease((1-phase)/.12)
-                    reach *= (1-.10*roll*ease((.52-phase)/.33)
-                              +.123*ease((phase-.52)/.27)*ease((.975-phase)/.14)
-                              -.23*ease((phase-.865)/.12))
+                    reach *= np.interp(phase,[0,.073,.16,.27,.37,.52,.66,.76,.87,.93,1],
+                                        [1,.87,.97,.8,.87,1,.95,.98,1.07,.90,.67])
                     # Open the corners as the note grows, then let
                     # the breath fall while the lips stay in position.
                     spread = np.interp(phase,[.03,.22,.47,.60,.84,.98],
@@ -1303,7 +1497,8 @@ def inflect(notes, t, controls, marks, joined):
         u = t[a:b]-a
         p, _, h, span, offset = controls[a:b,:5].T
         turn = np.sin(np.pi*(u/(b-a)-.43))
-        body = freedom[a:b]*ease((u-17)/48)*ease((b-a-u-18)/48)
+        vowel = ease((u-17)/48)*ease((b-a-u-18)/48)
+        body = freedom[a:b]*vowel
         if key<=70:
             # Spread the lower voice across the edge, keeping the
             # long reach. Open the corners slightly on the bass pivot.
@@ -1321,8 +1516,6 @@ def inflect(notes, t, controls, marks, joined):
             weight = freedom[a:b]*strength
             flex = body*strength
             if key==72:
-                # Through middle C widen the gap and centre the jet.
-                # A narrow, off-centre slot feeds the fourth harmonic.
                 weight *= .60
                 flex = body
                 aim, ratio = .02+.025*turn, 1+.08*flex
@@ -1361,6 +1554,16 @@ def inflect(notes, t, controls, marks, joined):
             roll[a:b] = weight*relax*.36
         # A different height at the same area changes the growth of
         # disturbances along the jet. Set aim in units of slot height.
+        # Keep the jet centred over C as the tongue approaches the
+        # palate. Preparing E needs an early change of support, but
+        # rolling out with it feeds the fourth harmonic of C.
+        if key==72:
+            flex = vowel
+        elif key>=86:
+            # Centre the sheet over the edge as the high call opens.
+            # A large offset here leaves a piercing octave above it.
+            flex = ease((u-2)/36)*ease((b-a-u)/56)
+            aim = .025 if key==88 else .075
         offset += flex*(np.minimum(.49,aim)*h-offset)
         h *= ratio
         offset *= ratio
@@ -1384,7 +1587,19 @@ def inflect(notes, t, controls, marks, joined):
         # the third mode can take hold. On C down to E the danger is
         # the opposite, staying on the low E of the same fingering.
         retreat = 0.
-        if key==79:
+        if key==84 and old==88:
+            # Let the high E taper into C. Ease the support and close
+            # the lips together while the cups lift, keeping a little
+            # extra flight length against the third mode on the slur.
+            sl = slice(a-110,a+92)
+            u = t[sl]-a
+            taper = .23*ease((u+110)/91)*ease((92-u)/86)
+            p[sl] *= (1-taper)**2
+            w[sl] *= 1-.55*taper
+            controls[sl,2:5] *= 1-taper[:,None]
+            if joined[i]:
+                retreat = .18
+        elif key==79:
             if old==62 and a>notes[i-1][1]:
                 retreat = .13
             elif (bar,old) in ((10,72),(11,73)) and not joined[i]:
@@ -1488,6 +1703,9 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+BODY = ROOT / "data/anatomy/human/airway.json"
+
+
 def open_tract():
     """Length (m), effective throat and 45 nodal areas (m²)."""
     # Story (2008), Table I. Borrow the open oral cavity of [ɑ].
@@ -1502,11 +1720,19 @@ def open_tract():
     section = [max(glottis, float(next(rows)[col])*1e-4) for _ in range(44)]
     length = float(next(rows)[col])*.01*44
     interior = [(a+b)/2 for a,b in zip(section, section[1:])]
-    return length, .65*glottis, section[0], *interior, section[-1]
+    profile = [section[0], *interior, section[-1]]
+    # The centre of the mouth is still set for playing. Taper the
+    # final centimetre to the two corners at the fully open jaw angle
+    # of OralSeal. This is a fixed acoustic approximation. The actual
+    # gaps and the pressure drop change throughout every breath.
+    card = json.loads(BODY.read_text())
+    drop = card["mandible_lever_m"]*np.sin(.105)
+    corners = 2*card["corner_width_m"]*drop
+    profile[-4:] = np.linspace(profile[-4],corners,4)
+    return length, .65*glottis, *profile
 
 
 AIRWAY = open_tract()
-BODY = ROOT / "data/anatomy/human/airway.json"
 
 
 def respiratory_card():
@@ -1521,24 +1747,47 @@ def performance(notes, *, contacts=False):
     acted = perform(intent, score_timing=True, contacts=contacts)
     controls, hands = (acted[0].copy(), acted[1]) if contacts else (acted, None)
     pressure = controls[:,0].astype(float)
-    for (_,end,_,_), (begin,_,_,_) in zip(notes,notes[1:]):
+    for (_,end,key,bar), (begin,_,following,_) in zip(notes,notes[1:]):
         # Leave time to release the jet and re-form the embouchure.
         # Rest before a long intake. Let short catches turn around
         # before reaching the full effort of the longer ones.
-        span = min(820,begin-end-28)
+        gap = begin-end
+        span = min(860,gap-28)
         if span < 32:
             continue
+        if gap>1000:
+            # Leave the E ringing, then take one long breath with a
+            # slight easing of effort in the middle. Effort in Pa.
+            span = min(1140,gap-28)
+            pressure[begin-span-22:begin-22] = -np.interp(
+                (np.arange(span)+.5)/span,
+                [0,.21,.32,.41,.55,.67,.85,1],
+                [0,328,870,895,785,920,680,0])
+            continue
         t = np.arange(span)+.5
-        rise = t/max(40., .23*span)
-        fall = (span-t)/max(50., .32*span)
-        effort = 1500.
-        if span>520:
-            # A slower refill at the two cadences and before the bass
-            # sequence. Take a second small sip before the repeat.
-            effort = 1500.*520/span
-            if begin-end>1000:
-                effort *= 1-.57*ease((t/span-.47)/.2)*ease((.81-t/span)/.14)
-        pressure[begin-span-16:begin-16] = -effort*np.sin(
+        phase = t/span
+        # Take air through more of the available rest at a lower
+        # peak effort after the two low A's and the sustained E.
+        broad = bar in (5,7,21)
+        rise = t/max(40., (.15 if broad else .23)*span)
+        fall = (span-t)/max(50., (.22 if broad else .32)*span)
+        # A slower arch at cadences. Let the shorter catches lean
+        # into an upward leap or relax ahead of a lower answer.
+        if bar==21 and span>520:
+            effort = (.94-.18*(2*phase-1)**2)*520/span
+        elif span>520:
+            effort = (1.21-.58*(2*phase-1)**2)*520/span
+        elif span>360:
+            effort = 1.18-.68*(2*phase-1)**2
+        elif following>key:
+            effort = .85+.30*phase
+        else:
+            effort = 1.14-.38*phase
+        if bar==7:
+            effort *= .69
+        elif bar==44:
+            effort *= .79
+        pressure[begin-span-16:begin-16] = -1500*effort*np.sin(
             .5*np.pi*np.minimum(1., np.minimum(rise, fall)))**2
     blade *= ease(1+pressure/600.)
     motion = free_breath(touch_binary(), respiratory_card(), pressure,

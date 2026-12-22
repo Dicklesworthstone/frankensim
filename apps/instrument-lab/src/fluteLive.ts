@@ -3,7 +3,7 @@ import './fluteLive.css';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 import { handView, stage } from './fluteStage';
 import { gallery } from './fluteRoom';
-import { fluteExpression, tongueRelease } from './fluteMidi';
+import { fluteBreath, fluteExpression, tongueRelease } from './fluteMidi';
 import { monophonicMidi, type Held } from './live/monophonicMidi';
 import { listenToMidi } from './live/midiPorts';
 import { midiPermission } from './live/midiInput';
@@ -11,6 +11,7 @@ import worklet from './fluteAudio.worklet.js?worker&url';
 
 declare const __FLUTE_INSTRUMENT__:{
   packetSize:number;
+  first:number;
   posture:number[];
   device:number[];
   geometry:FluteGeometry;
@@ -25,21 +26,31 @@ const breath=el<HTMLInputElement>('breath'),vibrato=el<HTMLInputElement>('vibrat
 const room=el<HTMLButtonElement>('room');
 const hold=el<HTMLButtonElement>('hold');
 const brush=el<HTMLButtonElement>('brush');
+const tongue=el<HTMLButtonElement>('tongue');
+const strokes=new Set<string>();
+const pace=el<HTMLInputElement>('strokes');
+let localRate=0;
 const supply=el<HTMLInputElement>('supply'),closure=el<HTMLInputElement>('closure');
 const reach=el<HTMLInputElement>('reach'),aim=el<HTMLInputElement>('aim');
 const set=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',String(on));
-const noteNames=['D','D♯','E','F','F♯','G','G♯','A','A♯','B','C','C♯','D'];
-const codes='AWSDRFTGYHJIK';
+const noteNames=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const banks=[59,62,74,84];
+const register=['foot','low','upper','top'].map(id=>el(id));
+let codes='';
 const keys=Array.from(keyboard.querySelectorAll('button'));
 // Local fingers hold a slot in the switchable row. MIDI is absolute.
-type Finger=Held & {breath?:number; vibrato?:number; x?:number; y?:number};
+type Finger=Held & {bank?:number; breath?:number; vibrato?:number; rate?:number; x?:number; y?:number};
 const held=new Map<string,Finger>();
-let high=false,shift=false,key=0,shown=0,selected=-1;
+let bank=1,shift=false,key=0,shown=0,selected=-1;
 let lastLift='',activeId='';
 let active:Finger|undefined;
-const base=()=>active?.read?(active.note>74?74:62):high!==shift?74:62;
+function base(){
+  if(active?.read)return active.note<62?59:active.note>86?84:active.note>74?74:62;
+  return active?.bank??banks[shift?(bank<2?bank+1:bank-1):bank]!;
+}
 function note(index:number){
-  return noteNames[index]!+Math.floor((base()+index)/12-1);
+  const pitch=base()+index;
+  return noteNames[pitch%12]!+Math.floor(pitch/12-1);
 }
 
 let worker:Worker|undefined, context:AudioContext|undefined, wet:GainNode|undefined;
@@ -58,7 +69,7 @@ function problem(message:string){
   keys.forEach(k=>k.disabled=true);
 }
 
-const neutral=card.positions[7]!;
+const neutral=card.positions[69-card.first]!;
 let frame:Exposure={
   index:0,pressure:0,reach:neutral.attack[1]!,height:neutral.attack[2]!,
   span:neutral.attack[3]!,offset:neutral.attack[4]!,speed:0,keys:neutral.pads,
@@ -68,6 +79,7 @@ let frame:Exposure={
 let draw:Awaited<ReturnType<typeof stage>>|undefined, view=0,vent=6,painting=false;
 let latest:Float32Array|null=null;
 const player=el<HTMLDetailsElement>('player');
+const phrasing=el<HTMLDetailsElement>('phrasing');
 const loads=['left','right'].flatMap(hand=>{
   const names=['Index','Middle','Ring','Little'];
   if(hand==='left')names.unshift('Thumb');
@@ -80,9 +92,15 @@ const loads=['left','right'].flatMap(hand=>{
   });
 });
 function showPlayer(){
-  if(!player.open||!latest)return;
+  if(!latest)return;
   // The exposure starts after the 768 audio samples in a packet.
   const v=latest;
+  if(phrasing.open){
+    el('upstream').textContent=Math.round(v[242]!)+' Pa';
+    el('downstream').textContent=Math.round(v[243]!)+' Pa';
+    el('contact').textContent=v[246]!.toFixed(3)+' N';
+  }
+  if(!player.open)return;
   loads.forEach((cell,i)=>{
     const force=v[183+i]!;
     cell.textContent=force.toFixed(2);
@@ -92,12 +110,19 @@ function showPlayer(){
   el('lip-size').textContent=mm(v[2]!)+' × '+mm(v[3]!)+' mm';
   el('lip-reach').textContent=mm(v[1]!)+' mm';
 }
-player.ontoggle=showPlayer;
-const grip=handView(()=>repaint());
+player.ontoggle=phrasing.ontoggle=showPlayer;
+const grip=handView(()=>{followReach();repaint();});
+function followReach(){
+  if(!latest||!grip.active||grip.region)return;
+  if(latest[260])vent=12;
+  else if(latest[259])vent=11;
+  else if(latest[258])vent=10;
+}
 const initial=new Float32Array(card.posture);
 function repaint(reset=false){
   grip.show(view<2);
-  const hands=grip.active?{state:latest?.subarray(192,258)??initial,cut:grip.cut,region:grip.region}:undefined;
+  const hands=grip.active?{state:latest?.subarray(192,258)??initial,
+    travel:latest?.subarray(258,261),cut:grip.cut,region:grip.region}:undefined;
   draw?.(frame,view,vent,reset,1,undefined,undefined,geo.metal.card,0,!hands,true,frame.pressure>0,
     undefined,undefined,hands);
 }
@@ -109,7 +134,7 @@ function exposure(){
   frame={...frame,index:v[181]!,pressure:v[0]!,reach:v[1]!,height:v[2]!,span:v[3]!,
     offset:v[4]!,speed:Math.sqrt(2*v[0]!/geo.gas[0]!),keys:Array.from(v.subarray(5,21)),
     wave:Array.from(v.subarray(21,150)),jet,jetPeak:Math.max(...jet.map(Math.abs)),
-    flow:Array.from(v.subarray(163,181))};
+    flow:Array.from(v.subarray(163,181)),intake:v[248]!*1000};
   el('pressure').textContent=Math.round(frame.pressure)+' Pa';
   showPlayer();
   repaint();
@@ -143,21 +168,28 @@ for(const touch of touches)touch.onclick=()=>{
   if(!key)send(); // End a pending legato hold when leaving that mode.
 };
 let expression:ReturnType<typeof fluteExpression>|undefined;
+let localWind:ReturnType<typeof fluteBreath>|undefined;
 const trim=(x:number)=>Math.min(1,Math.max(-1,x));
 function send(overlap=false,style=articulation,restrike=false,releaseMs=44){
   expression=active?.read?fluteExpression(active.read()):undefined;
-  const level=active?.breath??expression?.level??breath.valueAsNumber;
+  const wind=active&&!active.read?localWind:undefined;
+  const level=active?.breath??expression?.level??wind?.support??breath.valueAsNumber;
   const depth=active?.vibrato??expression?.vibrato??vibrato.valueAsNumber/100;
-  const air=(expression?.air??1)*supply.valueAsNumber/100;
+  const air=(expression?.air??wind?.air??1)*supply.valueAsNumber/100;
+  const strokeRate=active?.rate??expression?.strokeRate??localRate;
+  pace.value=String(strokeRate);
+  el('strokes-value').textContent=strokeRate?+strokeRate.toFixed(1)+'/s':'Off';
   const bend=trim((expression?.bend??0)-reach.valueAsNumber/6.5);
   const roll=trim((expression?.roll??0)+aim.valueAsNumber/14);
   // resume() can lose the race with a newly opened controller. Keep
   // only the current fingering, never a queue of taps to play later.
   deferred=!!active&&context?.state!=='running';
   if(ready&&!failed&&!deferred){
+    const soft=brush.getAttribute('aria-pressed')==='true';
     if(pending)Atomics.add(pending,1,1);
     input.postMessage({key,breath:level/100,vibrato:depth,overlap,articulation:style,restrike,
-      bend,roll,air,releaseMs,brush:brush.getAttribute('aria-pressed')==='true'?1:expression?.brush});
+      bend,roll,air,releaseMs,strokeRate,brush:soft?1:expression?.brush,
+      tongue:strokes.size?(soft?'da':'ta'):undefined});
   }
   el('breath-value').textContent=Math.round(level*air)+'%';
   el('vibrato-value').textContent=Math.round(depth*100)+'%';
@@ -187,13 +219,22 @@ function display(action:'change'|'press'|'stop'='change',release?:number){
   }
   if(shown!==base()){
     shown=base();
+    keyboard.setAttribute('aria-label','Playable keys from '+note(0)+' to '+note(12));
+    codes='';
+    let white=0;
     keys.forEach((button,i)=>{
+      // The lower typing row follows the eight white keys. Place a
+      // sharp between its neighbours on both rows, even across B–C.
+      const sharp=note(i).includes('♯');
+      button.classList.toggle('sharp',sharp);
+      button.style.setProperty('--slot',String(white));
+      codes+=sharp?'WERTYUI'[white-1]!:'ASDFGHJK'[white++]!;
       button.querySelector('span')!.textContent=note(i);
+      button.querySelector('kbd')!.textContent=codes[i]!;
       button.setAttribute('aria-label',note(i)+' · '+codes[i]);
       set(button,index===i);
     });
-    set(el('low'),shown===62);
-    set(el('upper'),shown===74);
+    register.forEach((button,i)=>set(button,banks[i]===shown));
   }else if(selected!==index){
     if(selected>=0)set(keys[selected]!,false);
     if(index>=0)set(keys[index]!,true);
@@ -243,7 +284,9 @@ async function connect(){
       status.textContent='Audio interrupted · close busy tabs to free CPU';
       return;
     }
+    const moved=!latest||latest[258]!==data[258]||latest[259]!==data[259]||latest[260]!==data[260];
     latest=data;
+    if(moved)followReach();
     if(!painting){painting=true;requestAnimationFrame(exposure);}
   };
   output.connect(ctx.destination,0);
@@ -283,6 +326,9 @@ function press(id:string,index:number,finger:Finger={note:index}){
   // Send one command on a repeated pitch. A separate release would
   // let the buffered worker play ahead before seeing the second tap.
   const slide=held.get(id)===finger;
+  // A local key follows the row the player can see, including while
+  // a MIDI note is showing a different register. Leave older keys alone.
+  if(!slide&&(active?.read||active?.bank!==undefined))finger.bank=shown;
   held.delete('hold');
   held.delete(id);
   held.set(id,finger);
@@ -301,6 +347,8 @@ function releaseAll(){
   silenceMidi(false);
   lastLift='';
   held.clear();
+  strokes.clear();
+  set(tongue,false);
   set(hold,false);
   shift=false;
   display('stop');
@@ -315,7 +363,42 @@ hold.onclick=()=>{
   set(hold,on);
   if(!on)release('hold',false);
 };
-brush.onclick=()=>set(brush,brush.getAttribute('aria-pressed')!=='true');
+brush.onclick=()=>{
+  set(brush,brush.getAttribute('aria-pressed')!=='true');
+  if(active)send();
+};
+pace.oninput=()=>{
+  if(active?.read)active.rate=pace.valueAsNumber;
+  else localRate=pace.valueAsNumber;
+  send();
+};
+// The tongue has its own owners. Releasing one touch must not lift
+// another or disturb finger priority, the pedal or an auto-legato gap.
+function stroke(id:string,down:boolean){
+  const activeBefore=!!strokes.size;
+  if(down)strokes.add(id);
+  else strokes.delete(id);
+  if(activeBefore===!!strokes.size)return;
+  set(tongue,!!strokes.size);
+  if(key)send();
+}
+tongue.onpointerdown=e=>{
+  if(e.button!==0)return;
+  e.preventDefault();
+  tongue.setPointerCapture(e.pointerId);
+  stroke('p'+e.pointerId,true);
+};
+tongue.onpointerup=tongue.onpointercancel=tongue.onlostpointercapture=e=>stroke('p'+e.pointerId,false);
+tongue.onpointermove=e=>{
+  if(e.pointerType!=='touch'&&!(e.buttons&1))stroke('p'+e.pointerId,false);
+};
+tongue.oncontextmenu=e=>e.preventDefault();
+tongue.onclick=e=>{
+  // An assistive activation without a corresponding down/up pair.
+  if(e.detail||strokes.size)return;
+  stroke('tap',true);
+  stroke('tap',false);
+};
 const adjustments=[supply,reach,aim,closure];
 function showGesture(slider:HTMLInputElement){
   // Show the requested excursion for the active fingering. The solved
@@ -330,6 +413,10 @@ for(const slider of adjustments)slider.oninput=()=>{
 };
 el('neutral').onclick=()=>{
   set(brush,false);
+  localRate=0;
+  if(active?.read)active.rate=0;
+  strokes.clear();
+  set(tongue,false);
   for(const slider of adjustments){
     slider.value=slider.defaultValue;
     showGesture(slider);
@@ -338,14 +425,20 @@ el('neutral').onclick=()=>{
 };
 for(const slider of [breath,vibrato]){
   slider.oninput=()=>{
-    if(slider===breath&&active)active.breath=active.read?breath.valueAsNumber:undefined;
+    if(slider===breath&&active)active.breath=active.read||localWind?breath.valueAsNumber:undefined;
     if(slider===vibrato&&active?.read)active.vibrato=vibrato.valueAsNumber/100;
     el(slider.id+'-value').textContent=slider.value+'%';
     send();
   };
 }
-el('low').onclick=()=>{high=false;display();};
-el('upper').onclick=()=>{high=true;display();};
+function changeBank(index:number,transpose:boolean){
+  bank=index;
+  shift=transpose;
+  for(const finger of held.values())if(!finger.read)delete finger.bank;
+  display();
+}
+// An explicit register choice ends the temporary Shift transpose.
+register.forEach((button,i)=>{button.onclick=()=>changeBank(i,false);});
 // Ask only on the MIDI button. A returning player can have permission
 // before the browser allows sound. Never replay notes from that interval.
 const midi=el<HTMLButtonElement>('midi'),midiStatus=el('midi-status');
@@ -355,7 +448,16 @@ let manual=false,resetting=false;
 let inputs='';
 let breathOverrideReleased=false;
 const attach=monophonicMidi(held,{
-  omniAccessories:true,
+  omniAccessories:true,cancelZone:true,
+  // With no MIDI key the last connected breath strip can accompany
+  // typing or touch. A MIDI key always reads its own channel and zone.
+  lastBreath(value){
+    localWind=value===undefined?undefined:fluteBreath(value);
+    if(active&&!active.read){
+      active.breath=undefined;
+      if(!resetting)send();
+    }
+  },
   breathChanged(finger:Finger){
     if(finger===active&&finger.breath!==undefined)breathOverrideReleased=true;
     finger.breath=undefined;
@@ -367,14 +469,14 @@ const attach=monophonicMidi(held,{
     midiStatus.textContent=inputs;
     return true;
   },
-  supports:note=>note>=62&&note<=86,
-  outside:name=>{midiStatus.textContent=name+' · This flute plays D4 to D6.';},
+  supports:note=>note>=card.first&&note<card.first+card.positions.length,
+  outside:name=>{midiStatus.textContent=name+' · This flute plays B3 to C7.';},
   changed(restrike,release,stop){
     const takeover=breathOverrideReleased;
     breathOverrideReleased=false;
     if(resetting)return;
     const previous=active;
-    if(stop&&!held.size&&(previous?activeId:lastLift).startsWith(stop)){
+    if(stop&&!held.size&&(previous?.read||lastLift.startsWith(stop))){
       lastLift='';
       display('stop');
       return;
@@ -387,7 +489,8 @@ const attach=monophonicMidi(held,{
     const u=fluteExpression(active.read());
     if(u.level!==expression.level)active.breath=undefined;
     if(u.vibrato!==expression.vibrato)active.vibrato=undefined;
-    if(takeover||u.level!==expression.level||u.vibrato!==expression.vibrato||
+    if(u.strokeRate!==expression.strokeRate)active.rate=undefined;
+    if(takeover||u.level!==expression.level||u.vibrato!==expression.vibrato||u.strokeRate!==expression.strokeRate||
        u.bend!==expression.bend||u.roll!==expression.roll||u.air!==expression.air)send();
   },
 });
@@ -422,6 +525,7 @@ midi.onclick=()=>{
     return;
   }
   silenceMidi(true);
+  if(active&&!active.read)send();
   if(!held.size&&(active?.read||lastLift.startsWith('m/'))){
     lastLift='';
     display('stop');
@@ -490,7 +594,20 @@ window.addEventListener('keydown',e=>{
   if(!e.repeat)playingKeys.delete(e.code); // Key-up may have gone to another window.
   if(e.code==='Escape'){releaseAll();return;}
   if(e.ctrlKey||e.altKey||e.metaKey)return;
-  if(e.key==='Shift'){shift=true;display();return;}
+  if(e.key==='Shift'){if(!e.repeat)changeBank(bank,true);return;}
+  if(e.code==='BracketLeft'||e.code==='BracketRight'){
+    e.preventDefault();
+    if(!e.repeat)changeBank(Math.max(0,Math.min(3,banks.indexOf(shown)+(e.code==='BracketLeft'?-1:1))),false);
+    return;
+  }
+  if(e.code==='KeyV'||(e.target===tongue&&activationCodes.includes(e.code))){
+    e.preventDefault();
+    if(!e.repeat){
+      playingKeys.add(e.code);
+      stroke(e.code,true);
+    }
+    return;
+  }
   const i=targetKey(e);
   if(i<0)return;
   e.preventDefault();
@@ -500,15 +617,15 @@ window.addEventListener('keydown',e=>{
   }
 });
 window.addEventListener('keyup',e=>{
-  if(e.key==='Shift'){shift=e.shiftKey;display();}
+  if(e.key==='Shift')changeBank(bank,e.shiftKey);
   if(playingKeys.delete(e.code))e.preventDefault();
+  stroke(e.code,false);
   release(e.code);
 });
 window.addEventListener('blur',releaseAll);
 window.addEventListener('pagehide',releaseAll);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseAll();});
 keys.forEach((k,i)=>{
-  k.querySelector('kbd')!.textContent=codes[i]!;
   // Assistive technology can activate a button without a keydown.
   k.onclick=e=>{
     // Ignore a duplicate activation only on the button already held.
@@ -521,5 +638,6 @@ keys.forEach((k,i)=>{
 display();
 connect().catch(e=>problem(e.message));
 stage(bench,geo,frame).then(scene=>{draw=scene;repaint(true);}).catch(()=>{
+  el('renderer').textContent='';
   el('scene-error').textContent='3D unavailable here. The keyboard still works.';
 });

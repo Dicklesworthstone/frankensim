@@ -152,8 +152,8 @@ fn observing_does_not_drive_the_flute() {
             "-c",
             "from flute_live import card
 c = card()
-a = c['positions'][7]
-print(*c['device'], *a['sustain'], *a['pads'])",
+a = c['positions'][69 - c['first']]
+print(*c['device'], *c['geometry']['ventCover'], *a['sustain'], *a['pads'])",
         ])
         .output()
         .unwrap();
@@ -167,14 +167,30 @@ print(*c['device'], *a['sustain'], *a['pads'])",
         .split_whitespace()
         .map(|s| s.parse().unwrap())
         .collect();
-    let drive = values[208..].try_into().unwrap();
-    let make = || Voice::new(&values[..203], &values[203..208]).unwrap();
+    let mut drive: [f64; 21] = values[210..].try_into().unwrap();
+    let mut device = values[..203].to_vec();
+    let sheet = &values[203..208];
+    let mut bare = Voice::new(&device, sheet).unwrap();
+    device.extend_from_slice(&values[208..210]);
+    assert!(Voice::new(&device[..204], sheet).is_err());
+    let make = || Voice::new(&device, sheet).unwrap();
     let (mut view, mut dry) = (make(), make());
     let mut peak = 0.0_f32;
     for i in 0..6000 {
         let (stereo, flux) = view.sample(&drive, i % 128 == 127).unwrap();
         assert_eq!((stereo, flux), dry.sample(&drive, false).unwrap());
+        // The excess moving load vanishes at both stops.
+        assert_eq!((stereo, flux), bare.sample(&drive, false).unwrap());
         peak = peak.max(stereo[0].abs());
     }
     assert!((0.001..1.).contains(&peak));
+    // G3. Crack a closed valve. The extra inertia of the narrow
+    // curtain must reach the receivers, even without a new jet drive.
+    assert_eq!(drive[9], 0.);
+    drive[9] = 0.015;
+    assert!((0..512).any(|_| {
+        view.sample(&drive, false).unwrap().0 != bare.sample(&drive, false).unwrap().0
+    }));
+    device[203] = 0.001;
+    assert!(Voice::new(&device, sheet).is_err());
 }

@@ -9,12 +9,12 @@ export const editionFor=(gas:Gas,gold:boolean):Edition=>gold?({warm:'gold',cold:
 declare const __FLUTE__: Record<Edition,Binding>;
 export type Event = [number,number,number,number];
 // The live stage needs only the physical instrument, without a take.
-export type FluteGeometry = Pick<Metadata,'length'|'stub'|'holes'|'bore'|'cells'|'gas'> & {
+export type FluteGeometry = Pick<Metadata,'length'|'stub'|'holes'|'bore'|'cells'|'gas'|'ventCover'> & {
   metal:Pick<Metadata['metal'],'card'|'gauge'>;
 };
 export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
   notes:Event[]; articulation?:string; length:number; stub:number; holes:number[][]; bore:number[];
-  cells:number; frames:number; samples:number; rate:number; hz:number;
+  cells:number; frames:number; samples:number; rate:number; hz:number; ventCover?:[number,number];
   gas:number[]; scale:number[]; playback:number[]; cold:boolean; room:string; study:boolean;
   windows:number[]; pitch?:number[]; fullScale:number;
   axial:string; flight:string; substeps:number; intake?:string; suction?:string; jetLaw:string;
@@ -38,7 +38,7 @@ export function splitWave(p:number,v:number,impedance:number){
 export function compatible(x:Metadata,y:Metadata){
   if(x.room!==y.room||x.length!==y.length||x.stub!==y.stub||x.metal.gauge!==y.metal.gauge||
      x.fullScale!==y.fullScale||JSON.stringify([x.holes,x.bore])!==JSON.stringify([y.holes,y.bore])||
-     x.jetLaw!==y.jetLaw||
+     x.jetLaw!==y.jetLaw||JSON.stringify(x.ventCover)!==JSON.stringify(y.ventCover)||
      (x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||x.intake!==y.intake||x.suction!==y.suction||
        x.articulation!==y.articulation||JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows)))||
      (x.cold===y.cold&&JSON.stringify(x.gas)!==JSON.stringify(y.gas)))

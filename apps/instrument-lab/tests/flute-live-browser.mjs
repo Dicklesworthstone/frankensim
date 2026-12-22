@@ -225,7 +225,22 @@ try{
   await page.click('#neutral');
   assert.equal(await page.getAttribute('#brush','aria-pressed'),'false');
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  // Hold V over a latched A. The second owner keeps the tongue down
+  // after key-up. No key strike is needed to restart the air.
+  await page.keyboard.down('v');
+  await page.waitForFunction(()=>parseFloat(document.querySelector('#contact').textContent)>0&&
+    parseInt(document.querySelector('#upstream').textContent)>0&&document.querySelector('#downstream').textContent==='0 Pa');
+  await page.hover('#tongue');
+  await page.mouse.down();
+  await page.keyboard.up('v');
+  assert.equal(await page.getAttribute('#tongue','aria-pressed'),'true');
+  await page.mouse.up();
+  await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  assert.equal(await page.textContent('#note'),'A5');
+  await page.keyboard.down('v');
   await page.keyboard.press('Escape');
+  await page.keyboard.up('v');
+  assert.equal(await page.getAttribute('#tongue','aria-pressed'),'false');
   assert.equal(await page.getAttribute('#hold','aria-pressed'),'false');
   assert.equal(await page.textContent('#note'),'—');
   await page.click('#phrasing summary');
@@ -263,6 +278,15 @@ try{
   await page.click('#articulation [value=auto]');
   await page.evaluate(()=>midi(0xb0,68,127));
   assert.match(await page.textContent('#technique'),/MIDI legato/);
+  await page.evaluate(()=>midi(0xb0,92,127));
+  assert.equal(await page.textContent('#strokes-value'),'8/s');
+  await page.evaluate(()=>midi(0xb0,92,0));
+  assert.equal(await page.textContent('#strokes-value'),'Off');
+  await page.keyboard.down('v');
+  await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  assert.equal(await page.textContent('#note'),'A5');
+  await page.keyboard.up('v');
+  await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
   await page.click('#articulation [value=tongued]');
   assert.doesNotMatch(await page.textContent('#technique'),/legato/);
   await page.click('#articulation [value=auto]');
@@ -273,7 +297,56 @@ try{
   await page.evaluate(()=>midi(0xb0,66,0));
   assert.equal(await page.textContent('#note'),'—');
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  // Stop the whole MPE zone, including a sustained member playing
+  // repeated strokes. A panic on a sibling must leave it alone.
+  await page.evaluate(()=>{
+    midi(0xb0,92,127);midi(0xb0,64,127);
+    midi(0x91,81,100);midi(0x81,81,64);midi(0xb2,120,0);
+  });
+  assert.equal(await page.textContent('#note'),'A5');
+  await page.evaluate(()=>midi(0xb0,120,0));
+  assert.equal(await page.textContent('#note'),'—');
+  await page.evaluate(()=>midi(0xb0,121,0));
+  // Range changes follow the labels, including a local press while
+  // absolute MIDI is showing a different row. An out-of-range note
+  // leaves the current fingering alone.
+  await page.evaluate(()=>midi(0x9f,59,92));
+  assert.equal(await page.textContent('#note'),'B3');
+  assert.equal(await page.getAttribute('#foot','aria-pressed'),'true');
+  assert.equal(await page.locator('#keyboard .sharp').count(),5);
+  await page.keyboard.down('e');
+  assert.equal(await page.textContent('#note'),'C♯4');
+  await page.keyboard.up('e');
+  assert.equal(await page.textContent('#note'),'B3');
+  await page.evaluate(()=>{midi(0x90,96,96);midi(0x90,97,124);});
+  assert.equal(await page.textContent('#note'),'C7');
+  assert.match(await page.textContent('#midi-status'),/B3 to C7/);
+  assert.equal(await page.getAttribute('#top','aria-pressed'),'true');
+  await page.evaluate(()=>{midi(0x80,96,0);midi(0x8f,59,0);});
+  assert.equal(await page.textContent('#note'),'—');
+  await page.click('#top');
+  await page.keyboard.down('u');
+  assert.equal(await page.textContent('#note'),'A♯6');
+  await page.keyboard.up('u');
+  await page.keyboard.down('Shift');
+  await page.click('#foot');
+  assert.equal(await page.getAttribute('#foot','aria-pressed'),'true');
+  await page.keyboard.up('Shift');
+  await page.click('#top');
+  await page.keyboard.press('[');
+  assert.equal(await page.getAttribute('#upper','aria-pressed'),'true');
+  // A player with only a breath controller uses typing for the keys.
+  await page.evaluate(()=>midi(0xbf,2,0));
+  await page.keyboard.down('g');
+  assert.equal(await page.textContent('#breath-value'),'0%');
+  await page.evaluate(()=>midi(0xbf,2,127));
+  assert.equal(await page.textContent('#breath-value'),'110%');
+  await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  await page.evaluate(()=>midi(0xbf,2,0));
+  await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
   await page.click('#midi');
+  assert.notEqual(await page.textContent('#breath-value'),'0%');
+  await page.keyboard.up('g');
   assert.equal(await page.getAttribute('#state','data-underruns'),'0');
   // A short tail after a stall cannot reach the usual six-block prefill.
   // Run the actual worklet with one published terminal block.
