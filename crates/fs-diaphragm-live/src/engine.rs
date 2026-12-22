@@ -707,32 +707,53 @@ impl Voice {
     /// are exact zeros: silence, never a held or faded sample.
     ///
     /// # Errors
-    /// The refusal that halted the voice (also retained in `halted()`).
-    pub fn render_pa(&mut self, inst: &Instrument, batter: &mut [f64], resonant: &mut [f64]) -> Result<(), Refusal> {
-        let frames = batter.len().min(resonant.len());
+    /// Unequal lengths return silence without stepping. A solver refusal
+    /// halts the voice and is also retained in `halted()`.
+    pub fn render_pa(
+        &mut self,
+        inst: &Instrument,
+        batter: &mut [f64],
+        resonant: &mut [f64],
+    ) -> Result<(), Refusal> {
+        batter.fill(0.0);
+        resonant.fill(0.0);
+        if batter.len() != resonant.len() {
+            return Err(Refusal::new(
+                "channel_length",
+                "microphone buffers must have equal lengths",
+            ));
+        }
+        self.render_block(inst, batter.len(), |i, [a, b]| {
+            batter[i] = a;
+            resonant[i] = b;
+            Ok(())
+        })
+    }
+
+    /// Both sinks start silent. Meter each accepted pressure pair before
+    /// converting it, and publish both channels together or neither.
+    pub(crate) fn render_block(
+        &mut self,
+        inst: &Instrument,
+        frames: usize,
+        mut write: impl FnMut(usize, [f64; 2]) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
         if self.halted.is_some() {
-            batter.fill(0.0);
-            resonant.fill(0.0);
             return Ok(());
         }
         let full_scale = inst.params.full_scale_pa;
         for frame in 0..frames {
-            match self.render_frame(inst) {
-                Ok([a, b]) => {
-                    batter[frame] = a;
-                    resonant[frame] = b;
-                    self.peak_pa[0] = self.peak_pa[0].max(a.abs());
-                    self.peak_pa[1] = self.peak_pa[1].max(b.abs());
-                    if a.abs() > full_scale || b.abs() > full_scale {
-                        self.clipped += 1;
-                    }
+            let result = self.render_frame(inst).and_then(|[a, b]| {
+                self.peak_pa[0] = self.peak_pa[0].max(a.abs());
+                self.peak_pa[1] = self.peak_pa[1].max(b.abs());
+                if a.abs() > full_scale || b.abs() > full_scale {
+                    self.clipped += 1;
                 }
-                Err(refusal) => {
-                    batter[frame..].fill(0.0);
-                    resonant[frame..].fill(0.0);
-                    self.halted = Some(refusal.clone());
-                    return Err(refusal);
-                }
+                write(frame, [a, b])
+            });
+            if let Err(refusal) = result {
+                self.halted = Some(refusal.clone());
+                return Err(refusal);
             }
         }
         Ok(())

@@ -448,6 +448,9 @@ impl DiaphragmParams {
         self.atmosphere.state().validate_coherence()
             .map_err(|e| Refusal::new("gas_refused", e.to_string()))?;
         positive("full_scale_pa", self.full_scale_pa)?;
+        if !self.full_scale_pa.recip().is_finite() {
+            return Err(bad("full_scale_pa must have a finite reciprocal"));
+        }
         self.striker.resolve()?;
         for (name, mic) in [("mic_batter_m", self.mic_batter_m), ("mic_resonant_m", self.mic_resonant_m)] {
             if mic.iter().any(|v| !v.is_finite()) || mic[2] < 0.05 || mic.iter().any(|v| v.abs() > 20.0) {

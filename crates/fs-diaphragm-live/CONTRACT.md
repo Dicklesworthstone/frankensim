@@ -15,7 +15,11 @@ or supply a cell description to `LiveDiaphragms::from_params`.
   velocity and area at each moving node. `BaffledPressure` observes that
   surface at the declared receiver. Both clocks are integer multiples of
   48 kHz. The audio boundary only scales the two pressures by a declared
-  full scale and counts overs.
+  full scale and counts overs. Unequal raw channel lengths return silence
+  without advancing time. A nonfinite reciprocal scale refuses the build.
+  If either scaled sample exceeds the finite f32 range the physical frame
+  has advanced, both audio tails start with silence at that frame, and the
+  voice halts until reset. Representable overs remain unclamped.
 - `surface::sphere_contact` supplies the impact solver's 256-coordinate
   budget, zero clearance and optional normal loss to `fs_dcontact`.
   `Trace::relative_row` subtracts the two displacement traces even when

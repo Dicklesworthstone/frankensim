@@ -159,13 +159,26 @@ impl LiveDiaphragms {
 
     /// Planar float audio `[batter mic (frames) | resonant mic (frames)]`,
     /// each sample = pressure / full_scale_pa. No limiter and no clamp: the
-    /// overs are counted in the snapshot, not hidden.
+    /// snapshot counts overs. Float32 overflow halts at the first missing pair.
     pub fn render_f32(&mut self, frames: usize) -> Vec<f32> {
         let scale = 1.0 / self.inst.params.full_scale_pa;
-        let (batter, resonant) = self.render_pa(frames);
-        let mut out = Vec::with_capacity(2 * frames);
-        out.extend(batter.iter().map(|p| (p * scale) as f32));
-        out.extend(resonant.iter().map(|p| (p * scale) as f32));
+        let mut out = vec![0.0; 2 * frames];
+        let (first, second) = out.split_at_mut(frames);
+        let result = self.voice.render_block(&self.inst, frames, |i, pair| {
+            let [a, b] = pair.map(|p| (p * scale) as f32);
+            if !a.is_finite() || !b.is_finite() {
+                return Err(Refusal::new(
+                    "audio_overflow",
+                    "pressure exceeds finite f32 audio range",
+                ));
+            }
+            first[i] = a;
+            second[i] = b;
+            Ok(())
+        });
+        if let Err(refusal) = result {
+            self.refusal = Some(refusal);
+        }
         out
     }
 

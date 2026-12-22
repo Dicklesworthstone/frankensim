@@ -157,12 +157,38 @@ fn g3_a_different_surface_basis_cannot_replace_an_admitted_stroke() {
     let mut voice = fs_diaphragm_live::engine::Voice::new(&full, 4).unwrap();
     let station = [0.06, 0.01];
     voice.strike(&full, station, 2.0).unwrap();
+    let (mut left, mut right) = ([1.0; 1], [2.0; 2]);
+    let error = voice.render_pa(&full, &mut left, &mut right).unwrap_err();
+    assert_eq!(error.code, "channel_length");
+    assert_eq!((left, right), ([0.0], [0.0; 2]));
+    assert_eq!(voice.snapshot(&full).mechanical_steps, 0);
     let error = voice.strike(&narrow, [0.01, 0.02], 1.0).unwrap_err();
     assert_eq!(error.code, "mechanics_refused");
     voice.render_pa(&full, &mut [0.0], &mut [0.0]).unwrap();
     let accepted = voice.snapshot(&full);
     assert_eq!(accepted.stick_xy_m, station);
     assert_eq!(accepted.strikes_launched, 1);
+}
+
+#[test]
+fn g3_scaled_audio_keeps_finite_overs_and_stops_both_channels_at_overflow() {
+    let mut drum = LiveDrumCore::new(r#"{"substeps":2,"full_scale_pa":1e-42}"#).unwrap();
+    drum.strike(0.06, 0.01, 2.0).unwrap();
+    let block = drum.render_f32(576);
+    let steps = drum.snapshot().mechanical_steps;
+    let stop = (steps / 2) as usize - 1;
+    assert!(stop > 0 && stop < 575);
+    assert!(block.iter().all(|v| v.is_finite()));
+    assert!(block.iter().any(|v| v.abs() > 1.0));
+    for channel in block.chunks_exact(576) {
+        assert!(channel[stop..].iter().all(|&v| v == 0.0));
+    }
+    assert!(drum.render_f32(128).iter().all(|&v| v == 0.0));
+    assert_eq!(drum.snapshot().mechanical_steps, steps);
+    assert_eq!(drum.take_refusal().unwrap().code, "audio_overflow");
+    assert!(drum.take_refusal().is_none());
+    drum.reset().unwrap();
+    assert!(drum.voice().halted().is_none());
 }
 
 #[test]
@@ -246,6 +272,12 @@ fn typed_refusals_leave_the_running_instrument_untouched() {
     assert_eq!(drum.strike(f64::NAN, 0.0, 1.0).unwrap_err().code, "strike_outside_head");
     assert_eq!(drum.rebuild("{\"batter_tension_n_m\":-1}").unwrap_err().code, "bad_parameter");
     assert_eq!(drum.rebuild("{\"pitch\":440}").unwrap_err().code, "unknown_parameter");
+    assert_eq!(
+        drum.rebuild(r#"{"full_scale_pa":1e-320}"#)
+            .unwrap_err()
+            .code,
+        "bad_parameter"
+    );
     assert_eq!(drum.rebuild(r#"{"gas":"293.15 -1 0"}"#).unwrap_err().code, "gas_refused");
     assert_eq!(drum.rebuild("{\"band_low_hz\":5,\"band_high_hz\":20}").unwrap_err().code, "empty_band");
     // Far over budget: refused by the Weyl estimate before any eigen-solve.
