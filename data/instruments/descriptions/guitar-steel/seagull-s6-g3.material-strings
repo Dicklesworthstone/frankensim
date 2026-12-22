@@ -8,7 +8,7 @@ string ej16-strings.fsmatpk 0.655936 0.0003048 tension 127.61 48 0 0.96188652551
 section measured 1 temperature_known 0 scale_length diameter_g3 tension_g3 linear_density_g3 bending_stiffness_g3 loss-factors loss_coefficient_friction_g3 loss_coefficient_bending_g3 speaking-length
 polarizations two 0.7071067811865476 0.7071067811865476 1 0
 translational-bridges 1
-translational-bridge 0 0.9618865255146843 0 1 4 triangle 31 0 0.34808378699838566 0.6519162130016143 0 -1 0 0 0 0 100000 0 0
+translational-bridge 0 0.9618865255146843 0 1 4 triangle 31 0 0.34808378699838566 0.6519162130016143 0 -1 0 -0.008942275058 0 0.001931793674 100000 0 0
 prepared-linear 512 4294967296 1000000000000000
 residual-flexibility exact-static-green
 cavity physical-neck 0.016404606 0.050000 0.002750 flanged flanged 1.524

@@ -10,4 +10,4 @@ pack rosewood guitar-rosewood-brazilian-fpl-gtr282-bremaud2011-shell.fsmatpk
 bridge-component bridge
 bridge-direction 0 0 1
 # Saddle edge at y = -16.2 mm. Same point for both transverse directions.
-bridge-triangle bridge 27 0 0.9561334860133298 0.043866513986670186 0 0 1 0 0 0
+bridge-triangle bridge 27 0 0.9561334860133298 0.043866513986670186 0 0 1 -0.008952595421 0 0.001944158781

@@ -19,12 +19,61 @@ CARDS = REPO / "data/instruments/descriptions/violin"
 
 
 class MaterialPreparation(unittest.TestCase):
+    def test_steel_string_guitar_string_tension_consistency(self):
+        # G1. Use the pitches as the tension chart prints them. A4-based
+        # unrounded pitches give different tensions even on the same scale.
+        guitar = CARDS.parent / "guitar-steel"
+        table = (guitar / "ej16-strings.tsv").read_text().splitlines()
+        values = {r[3]: float(r[4]) for line in table if (r := line.split("\t"))[0] == "scalar"}
+        pitches = (82.4, 110, 146.8, 196, 246.9, 329.6)
+        chart_lb = (26.0, 29.9, 30.5, 30.2, 23.3, 23.3)  # Tension Chart 13934, 25.5 inches
+        notes = ("e2", "a2", "d3", "g3", "b3", "e4")
+        for note, hz, printed in zip(notes, pitches, chart_lb, strict=True):
+            mu = values["linear_density_" + note]
+            force = mu * (2 * values["scale_length"] * hz) ** 2
+            # This checks the card's SI conversion, not a specimen. The
+            # maker gives no sigma and the wound core sizes are estimates.
+            self.assertAlmostEqual(force, values["tension_" + note], delta=0.005)
+            weight = mu * 0.0254 / 0.45359237
+            chart = weight * (2 * 25.5 * hz) ** 2 / 386.4
+            print(f"EJ16 {note} {hz:g} Hz, 24.84 in {force:.4f} N, 25.5 in {chart:.3f} vs {printed:.1f} lb")
+
+    def test_steel_string_guitar_fret_positions_reported(self):
+        # G1. Each fret spans a distinct width of the tapered fingerboard.
+        folder = REPO / "data/instruments/geometry/guitar-steel-seagull-2008"
+        obj = (folder / "guitar-steel-seagull-2008.obj").read_text()
+        vertices = [tuple(map(float, r.split()[1:])) for r in obj.splitlines() if r.startswith("v ")]
+
+        def group(name):
+            faces = obj.split(f"\ng {name}\n")[1].split("\ng ")[0].splitlines()
+            return {vertices[int(i) - 1] for r in faces if r.startswith("f ") for i in r.split()[1:]}
+
+        rows = (folder / "dimensions.tsv").read_text().splitlines()[2:]
+        dims = {r[2]: float(r[3]) for r in (line.split("\t") for line in rows)
+                if r[1] == "print-2008" or r[0] == "bridge"}
+        # The pin heads share the saddle group. Only the saddle spans the full width.
+        block = group("saddle_tusq_white")
+        half_width = max(abs(y) for _, y, _ in block)
+        edge = [(x, z) for x, y, z in block if abs(y) == half_width]
+        self.assertEqual(max(z for _, z in edge), dims["saddle-top"])
+        self.assertLessEqual(min(x for x, _ in edge), dims["saddle-line"])
+        self.assertGreaterEqual(max(x for x, _ in edge), dims["saddle-line"])
+        frets = {}
+        for x, y, _ in group("silver_frets"):
+            frets.setdefault(abs(y), []).append(x)
+        centres = sorted((min(xs) + max(xs)) / 2 for xs in frets.values())
+        self.assertEqual(len(centres), 20)
+        # Report deviations only. A compensated fret need not lie on the ideal line.
+        errors = [x - (dims["saddle-line"] - dims["scale-length"] * 2 ** (-i / 12))
+                  for i, x in enumerate(centres, 1)]
+        print("Fret 1–20 minus 12-TET (µm)", [round(e * 1e6, 3) for e in errors])
+
     def test_g1_saddle_spacing_and_polarization_on_the_steel_guitar_mesh(self):
         guitar = CARDS.parent / "guitar-steel"
         mesh = REPO / "data/instruments/geometry/guitar-steel-seagull-2008/shell-assembly-dreadnought.tsv"
         part = mesh.read_text().split("\ncomponent\t")[5].splitlines()
         self.assertEqual(part[0].split()[0], "bridge")
-        y = [float(r.split()[2]) for r in part if r.startswith("node\t")]
+        nodes = [tuple(map(float, r.split()[1:4])) for r in part if r.startswith("node\t")]
         triangles = [list(map(int, r.split()[1:4])) for r in part if r.startswith("tri\t")]
 
         def rows(name, ext, key):
@@ -33,17 +82,34 @@ class MaterialPreparation(unittest.TestCase):
 
         bank = rows("six-string", "assembly", "bridge-triangle")
         self.assertEqual(len(bank), 6)
+        # The body starts at fret 14. The mesh represents the centre of
+        # the bridge, not the contact line of the nominal straight saddle.
+        table = (guitar / "ej16-strings.tsv").read_text().splitlines()
+        scale, = (float(r.split("\t")[4]) for r in table if r.startswith("scalar\tscale-length\t"))
+        saddle = scale * 2 ** (-14 / 12)
+        dimensions = {r[2]: float(r[3]) for line in (mesh.parent / "dimensions.tsv").read_text().splitlines()
+                      if (r := line.split("\t"))[0] == "bridge"}
+        self.assertAlmostEqual(saddle, dimensions["saddle-line"], delta=1e-9)
         for i, note in enumerate(("e2", "a2", "d3", "g3", "b3", "e4")):
             self.assertEqual(rows(note, "assembly", "bridge-triangle"), [bank[i]])
             self.assertEqual(bank[i][1], "bridge")
-            nodes = triangles[int(bank[i][2])]
+            triangle = triangles[int(bank[i][2])]
             weights = list(map(float, bank[i][3:6]))
-            self.assertAlmostEqual(sum(y[n] * w for n, w in zip(nodes, weights)), (i - 2.5) * 0.0108)
-            self.assertEqual(bank[i][6:], "0 0 1 0 0 0".split())
+            arm = bank[i][9:12]
+            x, y, z = [sum(nodes[n][axis] * w for n, w in zip(triangle, weights)) + float(offset)
+                       for axis, offset in enumerate(arm)]
+            self.assertAlmostEqual(x, saddle, delta=1e-9)
+            self.assertAlmostEqual(y, (i - 2.5) * 0.0108, delta=1e-9)
+            self.assertEqual(bank[i][6:9], ["0", "0", "1"])
+            self.assertAlmostEqual(z, dimensions["saddle-top"], delta=1e-9)
+            self.assertEqual(arm[1], "0")
             for card, j in ((note, 0), ("strum-open", i), ("arpeggio-open", i)):
                 lateral = rows(card, "material-strings", "translational-bridge")[j]
+                wire = rows(card, "material-strings", "string")[j]
                 self.assertEqual(int(lateral[1]), j)
-                self.assertEqual(lateral[5:17], ["4", "triangle", *bank[i][2:6], *"0 -1 0 0 0 0".split()])
+                self.assertEqual(wire[8], lateral[2])
+                self.assertAlmostEqual(float(wire[2]) * float(wire[8]), scale, delta=1e-12)
+                self.assertEqual(lateral[5:17], ["4", "triangle", *bank[i][2:6], "0", "-1", "0", *arm])
 
     def test_g1_captured_bow_on_a_material_string(self):
         desc = CARDS.parent
