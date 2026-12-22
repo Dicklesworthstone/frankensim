@@ -102,6 +102,7 @@ fn config(sample_rate: u32, course_mode_budget: usize, max_dynamic_modes: usize,
     // (Config::felt_pack_hammers) stay a native option: the owner preferred the estimated
     // card by ear, in the offline Satie and in the plugin (2026-11-25).
     cfg.rt0425_string_damping = true;
+    cfg.damper_guide = Some(crate::concert_guide());
     // The silent strings move: every partial to 600 Hz of every string not sounding
     // (671 partials; frankensim-ie2zx). The board and mode cap are timed with them.
     cfg.silent_bank_hz = 600.0;
@@ -390,13 +391,61 @@ impl PianoEngine {
     pub fn note_on(&mut self, midi: u8, hammer_velocity_m_s: f64) -> bool {
         self.piano.note_on(midi, hammer_velocity_m_s).is_ok()
     }
+    /// A controller press goes through the same hand and lever as a
+    /// score strike. A refusal returns an empty observation and never
+    /// substitutes the nominal MIDI speed for the result.
+    #[wasm_bindgen(js_name = pressKey)]
+    pub fn press_key(&mut self, midi: u8, digit: u8, effort: f64) -> Vec<f64> {
+        let mut observation = self.articulate(midi, digit, effort, 0);
+        observation.truncate(8);
+        observation
+    }
+    /// 0 natural, 1 pressed, 2 struck. Adds the fingertip arrival speed
+    /// to the original eight observations supplied by pressKey.
+    pub fn articulate(&mut self, midi: u8, digit: u8, effort: f64, kind: u8) -> Vec<f64> {
+        use crate::touch::Approach;
+        let approach = match kind {
+            0 => Approach::Natural,
+            1 => Approach::Pressed,
+            2 => Approach::Struck,
+            _ => return Vec::new(),
+        };
+        let solved = match &mut self.piano {
+            Playback::Single(p) => p.articulate(midi, digit.into(), effort, approach),
+            Playback::Multirate(a) => a.articulate(midi, digit.into(), effort, approach),
+        };
+        let Ok(t) = solved else { return Vec::new(); };
+        vec![t.hammer_m_s, t.elapsed_s, t.motor_m_s, t.peak_normal_n,
+            t.peak_flexor_n, t.peak_extensor_n, t.peak_compression_m, t.depth_m, t.approach_m_s]
+    }
     /// Hold a key down without striking it: its dampers lift and its strings, attached
     /// from rest, ring along with what the board drives into them. False when refused.
     #[wasm_bindgen(js_name = silentKeyDown)]
     pub fn silent_key_down(&mut self, midi: u8) -> bool { self.piano.silent_key_down(midi).is_ok() }
     #[wasm_bindgen(js_name = noteOff)]
     pub fn note_off(&mut self, midi: u8) { self.piano.note_off(midi); }
-    /// Sustain pedal travel in [0,1]; damper drag scales with (1-travel)^2.
+    /// Release speed in m/s at the sliding head.
+    #[wasm_bindgen(js_name = releaseKey)]
+    pub fn release_key(&mut self, midi: u8, speed_m_s: f64) -> bool {
+        match &mut self.piano {
+            Playback::Single(p) => p.release_key(midi, speed_m_s),
+            Playback::Multirate(a) => a.release_key(midi, speed_m_s),
+        }.is_ok()
+    }
+    /// Upward displacement in metres, indexed from MIDI 21. A bare
+    /// string has no head and reports zero displacement.
+    #[wasm_bindgen(js_name = damperHeights)]
+    pub fn damper_heights(&self) -> Vec<f32> {
+        let p = self.piano.piano();
+        (21..=108).map(|k| p.damper_height_m(k).unwrap_or(0.0) as f32).collect()
+    }
+    /// Lever travel at the reference touch point [m], in pitch order.
+    #[wasm_bindgen(js_name = keyDips)]
+    pub fn key_dips(&self) -> Vec<f32> {
+        let p = self.piano.piano();
+        (21..=108).map(|k| p.key_dip_m(k).unwrap_or(0.0) as f32).collect()
+    }
+    /// Travel of the lifting rail after lost motion, in [0,1].
     pub fn sustain(&mut self, value: f64) -> bool { self.piano.set_sustain(value).is_ok() }
     /// Sostenuto pedal: pressing it latches the dampers of the keys held down then
     /// (and of all keys while the sustain pedal is fully down); releasing it drops them.

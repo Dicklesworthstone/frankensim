@@ -30,6 +30,9 @@ bench = false
 layer = "L6"
 
 [dependencies]
+fs-biomech = { path = "../fs-biomech" }
+fs-mbd = { path = "../fs-mbd" }
+fs-time = { path = "../fs-time" }
 fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }
 fs-qty = { path = "../fs-qty" }

@@ -3,8 +3,12 @@
 //! the same zero-based 48 kHz clock and little endian floats, in SI units.
 //!
 //! steinway BOARD.bin PERFORMANCE.csv SECONDS NEW_DIRECTORY [options]
-//!     --felt-pack | --rt-contact, --tune, --axial, --una-corda, --dry
+//!     --felt-pack | --rt-contact | --voiced | --elastic-impact
+//!     --tune, --axial, --una-corda, --dry
 //!     --bank HZ, --modes N, --scale FILE.csv, --sound-only, --wire-packs DIR
+//!     --lateral HZ, --band HZ, --axial [--longitudinal HZ] [--wake RATIO]
+//!     --guided uses the concert guide and accepts sampled support events
+//!       (fraction of full stroke) and rail travel after lost motion.
 //!     --shank FILE with area, second moment, density, Young and shear
 //!       moduli, shear factor and damping ratio, space separated in SI.
 //!
@@ -37,13 +41,14 @@ struct Observation {
     board: BufWriter<fs::File>,
     contacts: BufWriter<fs::File>,
     frames: BufWriter<fs::File>,
+    guides: Option<BufWriter<fs::File>>,
     velocity: Vec<f64>,
     snapshot: Vec<f32>,
     flight: Vec<u8>,
 }
 
 impl Observation {
-    fn open(dir: &Path, desc: &Description) -> Result<Self, Failure> {
+    fn open(dir: &Path, desc: &Description, guided: bool) -> Result<Self, Failure> {
         // Quadrature rows of x,y,z,area, followed by the mode shapes. The
         // velocity file is in precisely THIS basis, including Ritz modes.
         let mut surface = stream(dir, "surface.f32")?;
@@ -63,6 +68,7 @@ impl Observation {
             board: stream(dir, "velocity.f32")?,
             contacts: stream(dir, "strikes.raw")?,
             frames: stream(dir, "strings.f32")?,
+            guides: guided.then(|| stream(dir, "guides.f32")).transpose()?,
             velocity: vec![0.; desc.board.len()],
             snapshot: Vec::new(),
             flight: Vec::new(),
@@ -73,6 +79,12 @@ impl Observation {
         piano.board_velocities(&mut self.velocity)?;
         fields(&mut self.board, &self.velocity)?;
         if n.is_multiple_of(INTERVAL) {
+            if let Some(out) = &mut self.guides {
+                for key in 21..=108 {
+                    let h = piano.damper_height_m(key).unwrap_or(0.) as f32;
+                    out.write_all(&h.to_le_bytes())?;
+                }
+            }
             piano.snapshot(&mut self.snapshot);
             for &x in &self.snapshot {
                 self.frames.write_all(&x.to_le_bytes())?;
@@ -108,6 +120,7 @@ impl Observation {
     fn finish(mut self) -> std::io::Result<()> {
         self.board.flush()?;
         self.contacts.flush()?;
+        if let Some(mut guides) = self.guides { guides.flush()?; }
         self.frames.flush()
     }
 }
@@ -133,11 +146,23 @@ fn main() -> Result<(), Failure> {
     cfg.active_coefficients = true;
     cfg.partitioned_receiver = true;
     let (mut tune, mut axial, mut shift, mut dry, mut observe) = (false, false, false, false, true);
+    let (mut longitudinal, mut wake) = (None, None);
     let mut scale = None;
     let mut wire = None;
     let mut flags = args[4..].iter();
     while let Some(flag) = flags.next() {
         match flag.as_str() {
+            "--guided" => cfg.damper_guide = Some(fs_impact_strings::concert_guide()),
+            "--voiced" | "--elastic-impact" => {
+                if cfg.compression_series.is_some() {
+                    return Err("select one felt law".into());
+                }
+                cfg.compression_series = Some(if flag == "--voiced" {
+                    fs_impact_strings::voiced_felt()
+                } else {
+                    include!("../../../data/instruments/descriptions/piano/elastic-impact.rs")
+                });
+            }
             "--felt-pack" => cfg.felt_pack_hammers = true,
             "--rt-contact" => {
                 cfg.rt0425_hammer_stiffness = true;
@@ -145,6 +170,14 @@ fn main() -> Result<(), Failure> {
             }
             "--tune" => tune = true,
             "--axial" => axial = true,
+            "--longitudinal" => {
+                longitudinal = Some(flags.next().ok_or("missing longitudinal frequency")?.parse()?)
+            }
+            "--wake" => wake = Some(flags.next().ok_or("missing wake ratio")?.parse()?),
+            "--band" => cfg.partial_band_hz = flags.next().ok_or("missing partial band")?.parse()?,
+            "--lateral" => {
+                cfg.lateral_bank_hz = flags.next().ok_or("missing lateral band")?.parse()?
+            }
             "--una-corda" => shift = true,
             "--dry" => dry = true,
             "--sound-only" => observe = false,
@@ -211,9 +244,11 @@ fn main() -> Result<(), Failure> {
     if cfg.rt0425_hammer_stiffness && cfg.felt_pack_hammers {
         return Err("select one felt law".into());
     }
-    let courses =
-        geometry::read_scale(scale.as_deref().unwrap_or(fs_impact_strings::kernel::SCALE_CSV))?;
+    let courses = geometry::read_scale(fs_impact_strings::kernel::SCALE_CSV)?;
     let mut desc = Description::from_board_bytes(courses, &fs::read(&args[0])?)?;
+    if !axial && (longitudinal.is_some() || wake.is_some()) {
+        return Err("--longitudinal and --wake require --axial".into());
+    }
     if wire.is_some() && (axial || scale.is_some()) {
         return Err(
             "this wire construction requires the original scale and transverse formulation".into(),
@@ -229,16 +264,17 @@ fn main() -> Result<(), Failure> {
     } else {
         None
     };
-    let prep = preparation::prepare_with_materials(&mut desc, None, tuning, wire.as_deref())?;
+    let prep =
+        preparation::prepare_with_materials(&mut desc, scale.as_deref(), tuning, wire.as_deref())?;
     println!("{}", prep.json());
     if axial {
         cfg.string_stretching = Some(stretch::plain_steel_waves_spec(
             &desc.courses,
-            10_000.,
+            longitudinal.unwrap_or(10_000.),
             0.01,
             0.05,
         ));
-        cfg.stretch_dormancy_ratio = 1e-6;
+        cfg.stretch_dormancy_ratio = wake.unwrap_or(1e-6);
     }
     let mut piano = if let Some(wire) = wire {
         let mut words =
@@ -272,7 +308,8 @@ fn main() -> Result<(), Failure> {
     fs::create_dir(dir)?;
     writeln!(stream(dir, "model.json")?, "{description}")?;
     let mut mic = stream(dir, "mic.f32")?;
-    let mut obs = observe.then(|| Observation::open(dir, &desc)).transpose()?;
+    let guide = piano.config().damper_guide;
+    let mut obs = observe.then(|| Observation::open(dir, &desc, guide.is_some())).transpose()?;
     let mut events = events.into_iter().peekable();
     let mut maximum = 0;
     let start = Instant::now();
@@ -291,6 +328,11 @@ fn main() -> Result<(), Failure> {
                     }
                 }
                 "lift" => piano.silent_key_down(key)?,
+                "support" => {
+                    let h = guide.ok_or("support event requires --guided")?.stroke_m() * value;
+                    piano.set_key_support(key, Some(h))?;
+                }
+                "release" => piano.release_key(key, value)?,
                 "note_off" => piano.note_off(key),
                 "sustain" if dry => (),
                 "sustain" => piano.set_sustain(value)?,

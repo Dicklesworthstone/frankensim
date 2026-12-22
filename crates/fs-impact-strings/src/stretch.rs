@@ -56,7 +56,7 @@ pub const STEEL_DENSITY_KG_M3: f64 = 7850.0;
 /// (`EI = E pi d^4/64`) within `tolerance`; then `EA = E pi d^2/4`. A wound string's
 /// density is several times its core's, and its axial rigidity is not in the scale,
 /// so it stays linear. The other columns are the graded A3 file's: slope bound 0.2,
-/// the axial band, a mode cap of 8, axial damping ratio `zeta` (an assumption there
+/// the axial band, up to 32 modes, axial damping ratio `zeta` (an assumption there
 /// too) and a strain bound of 0.01.
 pub fn plain_steel_waves_spec(courses: &[crate::refmods::geometry::Course], band_hz: f64, zeta: f64, tolerance: f64) -> String {
     use std::fmt::Write;
@@ -66,7 +66,7 @@ pub fn plain_steel_waves_spec(courses: &[crate::refmods::geometry::Course], band
         let area = 0.25 * std::f64::consts::PI * det::sqrt(d4);
         let implied = STEEL_DENSITY_KG_M3 * area;
         if (implied / c.linear_density_kg_m - 1.0).abs() <= tolerance {
-            let _ = writeln!(text, "waves,{},{:e},0.2,{band_hz:e},8,{zeta:e},0.01", c.midi, STEEL_YOUNG_PA * area);
+            let _ = writeln!(text, "waves,{},{:e},0.2,{band_hz:e},32,{zeta:e},0.01", c.midi, STEEL_YOUNG_PA * area);
         } else {
             let _ = writeln!(text, "linear,{}", c.midi);
         }
@@ -467,13 +467,21 @@ impl Stretch {
         self.potential = potential;
         let mut retired = 0.0;
         if sleep_ratio > 0.0 && !out_of_domain {
+            // At a transverse zero crossing the slope energy vanishes
+            // while modal velocity peaks. In unit-mass coordinates the
+            // tension energy at fixed ends is T L mean. Adding kinetic
+            // energy bounds the free string's maximum geometric shift
+            // (bending stiffness only reduces the resulting amplitude).
             let ratio = self.ea_over_t * mean;
-            if ratio < sleep_ratio {
+            if ratio < sleep_ratio && ratio + 0.5 * self.ea_over_t
+                * v.iter().map(|x| x * x).sum::<f64>() / (self.rest_tension * self.length) < sleep_ratio {
                 let axial_kin: f64 = 0.5 * self.w.iter().map(|x| x * x).sum::<f64>();
                 let axial_energy = axial_kin + axial_own;
                 let sleep_energy = 0.5 * (self.rest_tension * self.rest_tension * self.length / self.ea)
                     * sleep_ratio * sleep_ratio;
-                if axial_energy <= sleep_energy {
+                // Keep the support's elastic load, including when there
+                // are no in-band axial modes and axial_energy is zero.
+                if axial_energy <= sleep_energy && total + axial_kin <= sleep_energy {
                     retired = total + axial_kin;
                     self.set_dormant_from_rest();
                 }

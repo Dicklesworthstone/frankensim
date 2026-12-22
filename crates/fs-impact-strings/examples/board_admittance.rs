@@ -291,9 +291,20 @@ fn main() -> Result<(), String> {
         println!("source slice: {} modes to {:.0} Hz, {} surface points, {} microphone(s) ({:.1} s)", source.modes.len(),
             source.modes.last().map_or(0.0, |m| m.frequency_hz), source.surface.len(), mics.len(), start.elapsed().as_secs_f64());
     }
-    drop(source); // Release the full quadrature-by-mode field before preparing another slice.
+    // Normal impact reduction uses the very same source slice as the reference.
+    let source = specs.iter().any(|s| s.starts_with("impulse-pod,")).then_some(source);
     // Rows are labelled #spec-number/coordinates.
     let reduced: Vec<(String, Board)> = specs.iter().enumerate().map(|(s, spec)| {
+        use fs_impact_strings::impact_basis;
+        if let Some((r, keep)) = impact_basis::request(spec)? {
+            let basis = impact_basis::project(source.as_ref().ok_or("missing source slice")?, r, keep)?;
+            let n = basis.modes.len();
+            if !transfer_mode {
+                println!("#{} {spec}: {n} normal impact coordinates ({keep} protected)", s + 1);
+            }
+            return Ok((format!("#{}/{n}", s + 1), Board::new(&basis.modes,
+                Some(&basis.damping), &basis.surface, &mics, &hz)));
+        }
         let options = board_geometry::ritz::RitzOptions::parse(spec)?;
         let prepared = geometry.prepare_reduced(&all, band, false, false, false, false, &options)?;
         let damping = prepared.physical_damping.as_deref().ok_or("reduced soundboard requires its full projected material damping")?;

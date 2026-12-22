@@ -12,6 +12,7 @@ fn fixture() -> (Description, Config) {
     let desc = Description {
         courses: vec![Course { duplex_length_m: 0.0, ..course }], board,
         // Independent signed axial motion of this manufactured one-mode board.
+        bridge_lateral_rows: Default::default(),
         bridge_axial_rows: [(69, vec![-0.07])].into(),
         damping: None, surface: vec![SurfaceSample {
             position_m: [0.0, 0.0, 0.0], area_m2: 0.02, mode_shape: vec![1.0],

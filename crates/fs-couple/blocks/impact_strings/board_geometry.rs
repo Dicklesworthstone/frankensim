@@ -34,6 +34,7 @@ pub(super) mod acoustic_quadrature;
 #[path = "board_loss.rs"]
 pub mod loss;
 use acoustic_quadrature::triangle_weights as acoustic_triangle_weights;
+pub use acoustic_quadrature::{AcousticRefinement, area_points};
 
 pub const HEADER: &str = "frankensim-board-geometry-si-v1";
 // Use the SAME retention budget as modal import, bridge mechanics and radiation.
@@ -97,7 +98,7 @@ pub struct BoardGeometry {
     /// Per triangle: E_L, E_R, nu_LR, G_LR [Pa], thickness [m], grain [rad].
     panel_laws: Vec<[f64; 6]>,
     /// Acoustic integration only; the structural mesh and eigensolve stay fixed.
-    acoustic_refinement_levels: usize,
+    acoustic_refinement: AcousticRefinement,
 }
 
 /// One degree-two triangle or subtriangle quadrature point for the declared
@@ -360,7 +361,7 @@ impl BoardGeometry {
                 pretension: pretension.ok_or("missing explicit pretension (use zero for none)")?,
             },
             bridge_sites: sites, damping_ratio: damping.ok_or("missing explicit damping ratio")?,
-            acoustic_refinement_levels: 0,
+            acoustic_refinement: AcousticRefinement::Uniform(0),
         })
     }
 
@@ -374,15 +375,20 @@ impl BoardGeometry {
         Ok(self)
     }
 
-    /// Uniformly subdivide each flat radiating triangle into 4^levels cells,
-    /// with the existing positive degree-two rule on every cell. This changes
-    /// observation quadrature alone, not the structural mesh or modal basis.
+    /// Subdivide flat radiating triangles uniformly (integer levels) or
+    /// by maximum area (P1). Loss and observation use the same samples.
     /// The unchanged shared receiver admits at most 120,000 surface samples.
     /// Each sample evaluates the original P1 or edge-cubic displacement field,
     /// including the cubic slope coordinates. Crowned boards remain separate.
-    pub fn with_acoustic_refinement(mut self, levels: usize) -> Result<Self, String> {
-        acoustic_quadrature::validate_refinement(self.chart.mesh.tris.len(), levels)?;
-        self.acoustic_refinement_levels = levels;
+    pub fn with_acoustic_refinement(mut self, rule: impl Into<AcousticRefinement>) -> Result<Self, String> {
+        self.acoustic_refinement = rule.into();
+        match self.acoustic_refinement {
+            AcousticRefinement::Uniform(levels) =>
+                acoustic_quadrature::validate_refinement(self.chart.mesh.tris.len(), levels)?,
+            AcousticRefinement::MaxPointAreaM2(a) if !a.is_finite() || a <= 0. =>
+                return Err("expected positive finite acoustic source area".into()),
+            _ => {}
+        }
         Ok(self)
     }
 
@@ -684,6 +690,25 @@ impl BoardGeometry {
         if self.axial_reduction_ports.iter().any(|port| !seen.contains(&port.midi)) {
             return Err("axial reduction key is absent from the admitted scale".into());
         }
+        let mesh = &self.chart.mesh;
+        let quadrature = match self.acoustic_refinement {
+            AcousticRefinement::Uniform(levels) =>
+                vec![acoustic_triangle_weights(levels); mesh.tris.len()],
+            AcousticRefinement::MaxPointAreaM2(max) => {
+                if edge_cubic_transverse_mass {
+                    return Err("area-based sampling requires a P1 displacement field".into());
+                }
+                let mut budget = if self.total_loss { 65_536 } else { 120_000 };
+                let mut rules = Vec::with_capacity(mesh.tris.len());
+                for &tri in &mesh.tris {
+                    let rule = area_points(tri.map(|i| mesh.nodes[i]), max, budget)?;
+                    budget -= rule.len();
+                    rules.push(rule);
+                }
+                rules
+            }
+        };
+        let cell_count = quadrature.iter().map(Vec::len).sum::<usize>();
         let transverse_mass = if edge_cubic_transverse_mass {
             TransverseMass::EdgeCubic
         } else if consistent_transverse_mass {
@@ -717,7 +742,6 @@ impl BoardGeometry {
         }
         // A damping,material or damping,total board resolves its loss once, on
         // the complete source slice; an authored board keeps its one ratio on every mode.
-        let quadrature = acoustic_triangle_weights(self.acoustic_refinement_levels);
         let material = match &self.material_loss {
             None => None,
             Some(declaration) => {
@@ -726,16 +750,14 @@ impl BoardGeometry {
                 let parts = loss::BoardParts { mesh: &self.chart.mesh, panel: &self.panel_laws,
                     stiffeners: &self.stiffeners };
                 if self.total_loss {
-                    let mesh = &self.chart.mesh;
-                    let cell_count = quadrature.len() * mesh.tris.len();
                     let mut positions_m = Vec::with_capacity(cell_count);
                     let mut areas_m2 = Vec::with_capacity(cell_count);
                     let mut shapes: Vec<Vec<f64>> = (0..report.modes.len())
                         .map(|_| Vec::with_capacity(cell_count))
                         .collect();
-                    for tri in &mesh.tris {
+                    for (tri, quadrature) in mesh.tris.iter().zip(&quadrature) {
                         let area = triangle_area(mesh, *tri) / quadrature.len() as f64;
-                        for &weights in &quadrature {
+                        for &weights in quadrature {
                             let mut pos = [0.0; 2];
                             for i in 0..3 {
                                 pos[0] += weights[i] * mesh.nodes[tri[i]].0;
@@ -857,10 +879,10 @@ impl BoardGeometry {
         // The chosen symmetric cubic interior rule makes this positive
         // three-point rule reproduce its exact area mean; fs-plate proves
         // that identity for every local displacement DOF.
-        let mut surface = Vec::with_capacity(quadrature.len() * mesh.tris.len());
-        for tri in &mesh.tris {
+        let mut surface = Vec::with_capacity(cell_count);
+        for (tri, quadrature) in mesh.tris.iter().zip(&quadrature) {
             let area = triangle_area(mesh, *tri) / quadrature.len() as f64;
-            for &weights in &quadrature {
+            for &weights in quadrature {
                 let mut position = [0.0; 3];
                 for i in 0..3 {
                     position[0] += weights[i] * mesh.nodes[tri[i]].0;
@@ -928,10 +950,14 @@ impl BoardGeometry {
         if mass_equilibrated {
             provenance.push_str("; mass-diagonal solver equilibration");
         }
-        if self.acoustic_refinement_levels != 0 {
-            let field=if edge_cubic_transverse_mass {"edge-cubic"}else{"P1"};
-            provenance.push_str(&format!("; {field} acoustic-only refinement level {} ({} surface samples)",
-                self.acoustic_refinement_levels, surface.len()));
+        match self.acoustic_refinement {
+            AcousticRefinement::Uniform(0) => {}
+            AcousticRefinement::Uniform(levels) => {
+                let field=if edge_cubic_transverse_mass {"edge-cubic"}else{"P1"};
+                provenance.push_str(&format!("; {field} acoustic-only refinement level {levels} ({cell_count} surface samples)"));
+            }
+            AcousticRefinement::MaxPointAreaM2(a) =>
+                provenance.push_str(&format!("; P1 acoustic point area <= {a} m^2 ({cell_count} surface samples)")),
         }
         if let Some((_, receipt)) = &material {
             let shares_summary = receipt.shares.iter().map(|(name, share)| match share {

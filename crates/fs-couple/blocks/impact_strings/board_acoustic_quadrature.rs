@@ -1,5 +1,71 @@
 //! Equal-area integration of flat-panel and projected shell radiation.
 
+/// Integration of flat surfaces such as a vibrating floor, a vehicle
+/// door or a compressor cover. The structural mesh stays unchanged.
+#[derive(Clone, Copy, Debug)]
+pub enum AcousticRefinement {
+    /// Subdivide every facet into 4^level triangles.
+    Uniform(usize),
+    /// Upper bound on the area [m²] carried by one acoustic source.
+    /// For linear displacement fields only.
+    MaxPointAreaM2(f64),
+}
+
+impl From<usize> for AcousticRefinement {
+    fn from(level: usize) -> Self {
+        Self::Uniform(level)
+    }
+}
+
+/// Positive, equal-weight degree-two rule on one counterclockwise
+/// triangle. Split its longest side in proportion to the two child
+/// counts so every leaf has the same area, even for odd counts. This
+/// limits equivalent-disc diameter, not error on an elongated panel.
+pub fn area_points(
+    v: [(f64, f64); 3],
+    max_m2: f64,
+    budget: usize,
+) -> Result<Vec<[f64; 3]>, String> {
+    let [a, b, c] = v;
+    let area = 0.5 * ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0));
+    if !area.is_finite() || area <= 0.0 || !max_m2.is_finite() || max_m2 <= 0.0 {
+        return Err("expected positive facet and acoustic point areas".into());
+    }
+    let count = (area / max_m2 / 3.0).ceil().max(1.0) as usize;
+    if count > budget.min(120_000) / 3 {
+        return Err("acoustic point area requires more than the available budget".into());
+    }
+    let mut points = Vec::with_capacity(3 * count);
+    let mut stack = vec![([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], count)];
+    while let Some((cell, n)) = stack.pop() {
+        if n == 1 {
+            for i in 0..3 {
+                points.push(std::array::from_fn(|j| {
+                    (4. * cell[i][j] + cell[(i + 1) % 3][j] + cell[(i + 2) % 3][j]) / 6.
+                }));
+            }
+            continue;
+        }
+        let lengths: [f64; 3] = std::array::from_fn(|i| {
+            let (mut dx, mut dy) = (0., 0.);
+            for (j, (x, y)) in v.iter().enumerate() {
+                let d = cell[(i + 1) % 3][j] - cell[i][j];
+                dx += x * d;
+                dy += y * d;
+            }
+            dx * dx + dy * dy
+        });
+        let i = (0..3).max_by(|&l, &r| lengths[l].total_cmp(&lengths[r])).unwrap();
+        let (p, q, r) = (cell[i], cell[(i + 1) % 3], cell[(i + 2) % 3]);
+        let m = n / 2;
+        let t = m as f64 / n as f64;
+        let mid = std::array::from_fn(|j| p[j] + (q[j] - p[j]) * t);
+        stack.push(([mid, q, r], n - m));
+        stack.push(([p, mid, r], m));
+    }
+    Ok(points)
+}
+
 pub(crate) fn validate_refinement(facets: usize, levels: usize) -> Result<(), String> {
     if levels > 3 || facets > 120_000 / (3 * 4usize.pow(levels as u32)) {
         return Err("acoustic refinement exceeds level 3 or the 120000-point receiver budget".into());

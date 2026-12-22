@@ -46,6 +46,7 @@ use crate::refmods::{
     relaxation, shank, steinway_d, steinway_scale,
 };
 use crate::stretch::Stretch;
+use crate::guided_stop::{Follower, Guide};
 use fs_couple::modal_acoustic_time::{
     ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel,
 };
@@ -93,6 +94,10 @@ pub struct Config {
     /// one physical `pad` or explicit `free` row for every course. Both active
     /// and silent strings use it. `None` selects the shared owner's estimates.
     pub damper_specification: Option<String>,
+    /// Opt-in guided returns. The sustain input is then the fractional
+    /// travel of the lifting rail after lost motion. None keeps the original
+    /// instantaneous pads and their normalized unloading control.
+    pub damper_guide: Option<Guide>,
     /// Simulate the duplex (aliquot) segments of sounding keys.
     pub duplex: bool,
     /// Keep every non-sounding string attached quasi-statically.
@@ -137,8 +142,12 @@ pub struct Config {
     /// Hammers from the felt pack (`hammer_felt.rs`): Stulov's 88 measured Abel
     /// hammers, each the whole hammer's K u^p + R d(u^p)/dt shared by its unison,
     /// with the hammer mass from the same pack. It takes precedence over the
-    /// RT-0425 and legacy felt cards. The browser plays it.
+    /// RT-0425 and legacy felt cards.
     pub felt_pack_hammers: bool,
+    /// Whole-face force coupons at stations of the scale. This choice is
+    /// exclusive of the RT-0425 and hereditary pack overrides. Each
+    /// independent throw starts with a recovered facing.
+    pub compression_series: Option<crate::compression::CompressionSeries>,
     /// Optional beam stock for the whole action, in SI. The head
     /// mass still comes from the prepared scale or selected felt pack.
     pub hammer_shank: Option<shank::Geometry>,
@@ -148,6 +157,12 @@ pub struct Config {
     /// bridge solve as the sounding strings. Material/gas losses and physical pad
     /// stations act on the same retained state, including their bridge reactions.
     pub silent_bank_hz: f64,
+    /// Second transverse polarization, driven only by support motion.
+    /// Retain its partials through this band on *every* span. Zero omits it.
+    pub lateral_bank_hz: f64,
+    /// Tangential / normal viscous resistance of the same pad. A ratio
+    /// of one assumes an isotropic pad, zero a freely sliding face.
+    pub lateral_drag_ratio: f64,
     /// Geometric string extension: the reference's complete `--string-stretching` file
     /// (`linear`, `stretch` or `waves` per key of the scale; see `crate::stretch`). It acts
     /// on each physical string's retained active/bank union through symmetric exact
@@ -159,7 +174,8 @@ pub struct Config {
     /// segments. When positive (e.g. `1e-6` in the browser engine), quiet and
     /// sympathetic segments below this ratio stay dormant (zero nonlinear
     /// subflow work), waking when `dT / T >= gate` and sleeping again below
-    /// `0.25 * gate` once axial modal energy decays below the matching floor.
+    /// `0.25 * gate` once transverse motion, axial modes and total stored
+    /// extension energy (including the support) fall below their floors.
     /// Sleep and wake energies are booked in `Ledger::retired_j` / `coupling_j`.
     /// `0.0` (default) disables dormancy.
     pub stretch_dormancy_ratio: f64,
@@ -195,6 +211,9 @@ struct BankSeg {
 #[derive(Clone, Debug)]
 struct BankCourse {
     ci: usize,
+    /// Row of the reciprocal support map. Only primary rows (port == ci)
+    /// can hand their coordinates over to a directly driven voice.
+    port: usize,
     segs: Vec<BankSeg>,
     gl_norm2: f64,
     hsd: Vec<f64>,
@@ -220,6 +239,7 @@ impl Config {
             max_dynamic_modes: 2400,
             damper_points: 4,
             damper_specification: None,
+            damper_guide: None,
             duplex: true,
             static_attachment: true,
             microphone_m: [0.675, 1.0, 1.0],
@@ -233,8 +253,11 @@ impl Config {
             rt0425_hammer_stiffness: false,
             rt0425_hammer_dissipation: false,
             felt_pack_hammers: false,
+            compression_series: None,
             hammer_shank: None,
             silent_bank_hz: 0.0,
+            lateral_bank_hz: 0.0,
+            lateral_drag_ratio: 1.0,
             string_stretching: None,
             stretch_dormancy_ratio: 0.0,
         }
@@ -249,6 +272,8 @@ pub struct Description {
     /// keyed by MIDI note. A missing row means the geometry is unavailable;
     /// an explicitly present zero row means there is no axial bridge motion.
     pub bridge_axial_rows: std::collections::BTreeMap<u8, Vec<f64>>,
+    /// Projection along axis cross strike direction in that same basis.
+    pub bridge_lateral_rows: std::collections::BTreeMap<u8, Vec<f64>>,
     /// Full viscous matrix [1/s] in the board coordinates (row-major), when the
     /// board is a bridge-informed reduction; `None` = per-mode damping ratios.
     pub damping: Option<Vec<f64>>,
@@ -276,13 +301,14 @@ pub struct Description {
 pub const BOARD_BIN: &[u8] = include_bytes!("../../../apps/instrument-lab/engine-piano/data/model-d-board-2400-r32.bin");
 const BOARD_MAGIC: &[u8; 8] = b"FSLPBRD1";
 const BOARD_AXIAL_MAGIC: &[u8; 8] = b"FSLPBRD2";
+const BOARD_FRAME_MAGIC: &[u8; 8] = b"FSLPBRD3";
 
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.at.checked_add(n).filter(|e| *e <= self.bytes.len()).ok_or("board data is truncated")?;
         let slice = &self.bytes[self.at..end];
         self.at = end;
@@ -335,11 +361,14 @@ impl Description {
     /// (zeros when the board is unreduced); per surface point x, y, area (f64)
     /// then its r mode shapes (f32). Version 2 appends the number of axial
     /// termination rows, then each MIDI key (u32) and its r coefficients (f64).
-    /// Boards without those rows retain version 1 and cannot admit `waves`.
+    /// Version 3 follows the axial table with its lateral counterpart.
+    /// Earlier boards keep their bytes and cannot admit lateral motion.
     pub fn board_bytes(&self) -> Vec<u8> {
         let r = self.board.len();
         let mut out = Vec::new();
-        out.extend_from_slice(if self.bridge_axial_rows.is_empty() { BOARD_MAGIC } else { BOARD_AXIAL_MAGIC });
+        let magic = if !self.bridge_lateral_rows.is_empty() { BOARD_FRAME_MAGIC }
+            else if !self.bridge_axial_rows.is_empty() { BOARD_AXIAL_MAGIC } else { BOARD_MAGIC };
+        out.extend_from_slice(magic);
         for value in [r, 88, self.surface.len(), self.exact_low_modes, usize::from(self.damping.is_some())] {
             out.extend_from_slice(&(value as u32).to_le_bytes());
         }
@@ -370,9 +399,10 @@ impl Description {
                 out.extend_from_slice(&(*value as f32).to_le_bytes());
             }
         }
-        if !self.bridge_axial_rows.is_empty() {
-            out.extend_from_slice(&(self.bridge_axial_rows.len() as u32).to_le_bytes());
-            for (&key, row) in &self.bridge_axial_rows {
+        for rows in [&self.bridge_axial_rows, &self.bridge_lateral_rows] {
+            if rows.is_empty() && magic != BOARD_FRAME_MAGIC { continue; }
+            out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+            for (&key, row) in rows {
                 out.extend_from_slice(&u32::from(key).to_le_bytes());
                 for value in row {
                     out.extend_from_slice(&value.to_le_bytes());
@@ -386,8 +416,7 @@ impl Description {
     pub fn from_board_bytes(courses: Vec<Course>, bytes: &[u8]) -> Result<Self, String> {
         let mut input = Reader { bytes, at: 0 };
         let magic = input.take(8)?;
-        let has_axial_rows = magic == BOARD_AXIAL_MAGIC;
-        if magic != BOARD_MAGIC && !has_axial_rows {
+        if magic != BOARD_MAGIC && magic != BOARD_AXIAL_MAGIC && magic != BOARD_FRAME_MAGIC {
             return Err("not a live-piano board file".into());
         }
         let (r, keys, points, exact, has_damping) = (input.u32()?, input.u32()?, input.u32()?, input.u32()?, input.u32()?);
@@ -425,29 +454,31 @@ impl Description {
             surface.push(board_geometry::SurfaceSample { position_m: [x, y, 0.0], area_m2, mode_shape });
         }
         let mut bridge_axial_rows = std::collections::BTreeMap::new();
-        if has_axial_rows {
+        let mut bridge_lateral_rows = std::collections::BTreeMap::new();
+        for (lateral, rows) in [(false, &mut bridge_axial_rows), (true, &mut bridge_lateral_rows)] {
+            if magic == BOARD_MAGIC || (lateral && magic != BOARD_FRAME_MAGIC) { break; }
             let count = input.u32()?;
-            if !(1..=88).contains(&count) {
-                return Err("board axial row count is out of range".into());
+            if count > 88 || (count == 0 && (lateral || magic == BOARD_AXIAL_MAGIC)) {
+                return Err("board port row count is out of range".into());
             }
             for _ in 0..count {
                 let key = input.u32()?;
                 if !(21..=108).contains(&key) {
-                    return Err("board axial row MIDI key is out of range".into());
+                    return Err("board port row MIDI key is out of range".into());
                 }
                 let mut row = Vec::with_capacity(r);
                 for _ in 0..r {
                     row.push(input.f64()?);
                 }
-                if bridge_axial_rows.insert(key as u8, row).is_some() {
-                    return Err("board contains duplicate axial rows".into());
+                if rows.insert(key as u8, row).is_some() {
+                    return Err("board contains duplicate port rows".into());
                 }
             }
         }
         if input.at != bytes.len() {
             return Err("board file has trailing bytes".into());
         }
-        Ok(Self { courses, board, bridge_axial_rows, damping, surface, board_provenance: provenance, board_mass_kg: mass, board_area_m2: area, exact_low_modes: exact })
+        Ok(Self { courses, board, bridge_axial_rows, bridge_lateral_rows, damping, surface, board_provenance: provenance, board_mass_kg: mass, board_area_m2: area, exact_low_modes: exact })
     }
 
     /// Keep only the first `count` coordinates. Legal only inside the exact
@@ -459,7 +490,7 @@ impl Description {
             return Err(format!("only the {} exact low modes may be kept on their own", self.exact_low_modes));
         }
         self.board.truncate(count);
-        for row in self.bridge_axial_rows.values_mut() {
+        for row in self.bridge_axial_rows.values_mut().chain(self.bridge_lateral_rows.values_mut()) {
             row.truncate(count);
         }
         for p in &mut self.surface {
@@ -502,10 +533,12 @@ impl Description {
         let geometry = board_geometry::BoardGeometry::read(&preset.geometry)?;
         let prepared = geometry.prepare_with_motion(&keys, board_band_hz)?;
         let bridge_axial_rows = Self::axial_rows(&geometry, &prepared, &keys)?;
+        let bridge_lateral_rows = Self::lateral_rows(&geometry, &prepared, &keys)?;
         Ok(Self {
             courses,
             board: prepared.modes,
             bridge_axial_rows,
+            bridge_lateral_rows,
             damping: prepared.physical_damping,
             surface: prepared.surface,
             board_provenance: prepared.provenance,
@@ -529,6 +562,16 @@ impl Description {
         let motion = prepared.motion.as_ref().ok_or("axial bridge rows require the retained board motion")?;
         geometry.bridge_attachments(keys)?.into_iter()
             .map(|attachment| Ok((attachment.midi, attachment.axial_row(motion)?))).collect()
+    }
+    fn lateral_rows(geometry: &board_geometry::BoardGeometry,
+        prepared: &board_geometry::PreparedBoard, keys: &[u8])
+        -> Result<std::collections::BTreeMap<u8, Vec<f64>>, String> {
+        let motion = prepared.motion.as_ref().ok_or("lateral bridge rows require retained motion")?;
+        geometry.bridge_attachments(keys)?.into_iter().map(|a| {
+            let side = [a.axis_out[1], -a.axis_out[0], 0.0];
+            let (row, _) = motion.project_at(a.triangle, a.weights, a.arm_m, side)?;
+            Ok((a.midi, row))
+        }).collect()
     }
     /// The same total-loss Model D board through the reference's explicit
     /// bridge-informed reduction (`--board-reduction max,keep_low,Hz,...` or
@@ -564,7 +607,7 @@ impl Description {
     /// Select acoustic subdivision for both the radiation resistance and
     /// the receiver on the same mesh. The mechanical FE slice is unchanged.
     pub fn prepare_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64,
-        spec: &str, retain_axial: bool, acoustic_levels: usize) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
+        spec: &str, retain_axial: bool, acoustic_levels: impl Into<board_geometry::AcousticRefinement>) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
         let options = board_geometry::ritz::RitzOptions::parse(spec)?;
         let keys: Vec<u8> = courses.iter().map(|c| c.midi).collect();
         let geometry = board_geometry::BoardGeometry::read(&preset.geometry)?
@@ -596,6 +639,8 @@ impl Description {
         )?;
         let bridge_axial_rows = if retain_axial { Self::axial_rows(&geometry, &prepared, &keys)? }
             else { Default::default() };
+        let bridge_lateral_rows = if retain_axial { Self::lateral_rows(&geometry, &prepared, &keys)? }
+            else { Default::default() };
         if prepared.physical_damping.is_none() {
             return Err("reduced soundboard requires its full projected damping".into());
         }
@@ -609,6 +654,7 @@ impl Description {
                 courses,
                 board: prepared.modes,
                 bridge_axial_rows,
+                bridge_lateral_rows,
                 damping: prepared.physical_damping,
                 surface: prepared.surface,
                 board_provenance: format!("{}{mesh}; bridge-informed reduction {spec} of the (0,{source_band_hz}] Hz FE slice", prepared.provenance),
@@ -1067,6 +1113,16 @@ struct Seg {
     length_m: f64,
     modal_mass_kg: f64,
     strike_fraction: f64,
+}
+
+impl Seg {
+    /// The flat support's axial row points out of the driven span. A shift
+    /// along that row lengthens this span and shortens its continuation.
+    /// The transpose maps the axial force back with the very same sign.
+    #[inline]
+    fn orient_axial(&self, value: f64) -> f64 {
+        if self.duplex { -value } else { value }
+    }
 }
 
 /// Everything the pre half-flow loop of `step` reads per mode, packed into one
@@ -1590,6 +1646,14 @@ struct Strike {
 struct Key {
     midi: u8,
     held: bool,
+    follower: Follower,
+    /// Prescribed position of the underlever, or a descending support
+    /// inferred from the speed of a release, both measured at the head.
+    driver_m: Option<f64>,
+    finger: Option<crate::touch::LeverMotion>,
+    return_m_s: f64,
+    engagement: f64,
+    pad_changed: bool,
     /// Caught by the sostenuto rod: its dampers stay lifted until the pedal rises.
     latched: bool,
     /// Pressed without a strike (engine.rs `silent_key_down`): its strings stay dynamic,
@@ -1757,6 +1821,7 @@ pub struct ImpactAssembly {
     sostenuto: bool,
     una_corda: bool,
     engagement_cached: f64,
+    guides_moving: bool,
     mic: BaffledPressure,
     pub ledger: Ledger,
     pub counters: Counters,
@@ -1868,6 +1933,7 @@ impl Clone for ImpactAssembly {
             sostenuto: self.sostenuto,
             una_corda: self.una_corda,
             engagement_cached: self.engagement_cached,
+            guides_moving: self.guides_moving,
             mic: self.mic.clone(),
             ledger: self.ledger,
             counters: self.counters,
@@ -2010,7 +2076,7 @@ impl ImpactAssembly {
             cfg.max_partials, true, None, cfg.rt0425_string_damping)?;
         let (material_losses, _) = crate::refmods::bank_string_losses(&bank);
         let mut losses = material_losses.to_vec();
-        let n_total = bank.modes.len();
+        let mut n_total = bank.modes.len();
         let mut string_gas_drag_rates = Vec::new();
         if let Some(materials) = &string_materials {
             string_gas_drag_rates.resize(n_total, 0.0);
@@ -2133,10 +2199,23 @@ impl ImpactAssembly {
         if !cfg.silent_bank_hz.is_finite() || cfg.silent_bank_hz < 0.0 || cfg.silent_bank_hz > cfg.partial_band_hz {
             return Err("silent bank band must lie in [0, partial band]".into());
         }
+        let lateral = cfg.lateral_bank_hz > 0.0;
+        if !cfg.lateral_bank_hz.is_finite() || cfg.lateral_bank_hz < 0.0 || cfg.lateral_bank_hz > cfg.partial_band_hz
+            || !cfg.lateral_drag_ratio.is_finite() || cfg.lateral_drag_ratio < 0.0 {
+            return Err("lateral bank requires a band in [0, partial band] and finite nonnegative pad drag ratio".into());
+        }
+        if lateral {
+            for c in &courses {
+                if !desc.bridge_lateral_rows.get(&c.midi).is_some_and(|row| row.len() == r && row.iter().all(|v| v.is_finite())) {
+                    return Err(format!("key {}: lateral motion requires a finite lateral bridge row; regenerate the board with gen_board", c.midi));
+                }
+            }
+        }
         let mut bank_modes: Vec<BankMode> = Vec::new();
         let mut bank_courses: Vec<BankCourse> = Vec::new();
-        if cfg.silent_bank_hz > 0.0 {
-            let top = TAU * cfg.silent_bank_hz;
+        for (plane, band) in [cfg.silent_bank_hz, cfg.lateral_bank_hz].into_iter().enumerate() {
+            if band == 0.0 { continue; }
+            let top = TAU * band;
             for (ci, c) in courses.iter().enumerate() {
                 let mut course_segs = Vec::new();
                 for &si in &key_segs[ci] {
@@ -2164,7 +2243,10 @@ impl ImpactAssembly {
                         let flow = ModalFlow { c1: p.c1, c2: p.c2, c3: p.c3,
                             qq: p.qq, qv: p.qv, vq: p.vq, vv: p.vv, ha: p.ha,
                             bqa: f.bqa, bva: f.bva, cross: f.cross };
-                        bank_modes.push(BankMode { k, w2: m.w2[k], beta: m.beta[k], flow });
+                        // Same circular wire, independent generalized coordinates.
+                        // Only the normal component transfers to a striker.
+                        let state = if plane == 0 { k } else { n_total += 1; n_total - 1 };
+                        bank_modes.push(BankMode { k: state, w2: m.w2[k], beta: m.beta[k], flow });
                     }
                     if bank_modes.len() > first {
                         let n = bank_modes.len() - first;
@@ -2176,11 +2258,11 @@ impl ImpactAssembly {
                             PadPoint { shape, lift, norm_string, coef: 0.0, norm: 0.0 }
                         }).collect());
                         course_segs.push(BankSeg { seg: si, start: first, end: bank_modes.len(), taken: 0, pad: points });
-                        segs[si].bank_n = n;
+                        if plane == 0 { segs[si].bank_n = n; }
                     }
                 }
                 if !course_segs.is_empty() {
-                    bank_courses.push(BankCourse { ci, segs: course_segs, gl_norm2: 0.0, hsd: vec![0.0; r],
+                    bank_courses.push(BankCourse { ci, port: ci + plane * courses.len(), segs: course_segs, gl_norm2: 0.0, hsd: vec![0.0; r],
                         modes: 0, w_schur: 0.0, loss_w: 0.0, sum_c4: 0.0, endpoint_drag: 0.0,
                         b0: 0.0, bm: 0.0, src: 0.0 });
                 }
@@ -2209,17 +2291,25 @@ impl ImpactAssembly {
                 g_bare[ci * r + j] = b.bridge[usize::from(c.midi - 21)];
             }
         }
+        if lateral {
+            for c in &courses {
+                g_bare.extend_from_slice(&desc.bridge_lateral_rows[&c.midi]);
+            }
+        }
         let mut m_stat = identity(r);
         let mut k_stat = vec![0.0; r * r];
         for (i, b) in board.iter().enumerate() {
             k_stat[i * r + i] = (TAU * b.frequency_hz).powi(2);
         }
-        for seg in &segs {
-            let g = &g_bare[seg.course * r..(seg.course + 1) * r];
-            for i in 0..r {
-                for j in 0..r {
-                    m_stat[i * r + j] += seg.endpoint_mass * g[i] * g[j];
-                    k_stat[i * r + j] += seg.t_over_l * g[i] * g[j];
+        for plane in 0..=usize::from(lateral) {
+            for seg in &segs {
+                let start = (plane * courses.len() + seg.course) * r;
+                let g = &g_bare[start..start + r];
+                for i in 0..r {
+                    for j in 0..r {
+                        m_stat[i * r + j] += seg.endpoint_mass * g[i] * g[j];
+                        k_stat[i * r + j] += seg.t_over_l * g[i] * g[j];
+                    }
                 }
             }
         }
@@ -2235,12 +2325,12 @@ impl ImpactAssembly {
                 phi_s[i * r + j] = e.phi[i];
             }
         }
-        let mut g_st = vec![0.0; courses.len() * r];
+        let mut g_st = vec![0.0; g_bare.len()];
         let mut a_st = vec![0.0; courses.len() * r];
-        for ci in 0..courses.len() {
+        for ci in 0..g_bare.len() / r {
             for j in 0..r {
                 g_st[ci * r + j] = (0..r).map(|i| g_bare[ci * r + i] * phi_s[i * r + j]).sum();
-                if let Some(row) = desc.bridge_axial_rows.get(&courses[ci].midi) {
+                if ci < courses.len() && let Some(row) = desc.bridge_axial_rows.get(&courses[ci].midi) {
                     a_st[ci * r + j] = (0..r).map(|i| row[i] * phi_s[i * r + j]).sum();
                 }
             }
@@ -2275,6 +2365,9 @@ impl ImpactAssembly {
         }
         // Hammers: the reference preset's shank geometry and per-key felt cards.
         let geometry = cfg.hammer_shank.unwrap_or_else(steinway_scale::link_geometry);
+        if cfg.compression_series.is_some() && (cfg.felt_pack_hammers || cfg.rt0425_hammer_stiffness) {
+            return Err("compression series cannot be combined with another felt card".into());
+        }
         if cfg.rt0425_hammer_dissipation && !cfg.rt0425_hammer_stiffness {
             return Err("hammer dissipation R_H requires RT-0425's per-string stiffness K_H".into());
         }
@@ -2282,7 +2375,9 @@ impl ImpactAssembly {
         let mut keys = Vec::with_capacity(courses.len());
         for (ci, c) in courses.iter().enumerate() {
             let pack_hammer = felt_pack.as_ref().map(|card| card.hammer(c.midi)).transpose()?;
-            let (law, prony) = if let Some(h) = &pack_hammer { h.material(c) }
+            let (law, prony) = if let Some(series) = cfg.compression_series {
+                series.material(c.midi, c.felt_thickness_m, c.felt_area_m2)
+            } else if let Some(h) = &pack_hammer { h.material(c) }
                 else if cfg.rt0425_hammer_dissipation { steinway_scale::hammer_material_rt0425_damped(c) }
                 else if cfg.rt0425_hammer_stiffness { steinway_scale::hammer_material_rt0425(c) }
                 else { steinway_scale::hammer_material(c) }?;
@@ -2304,6 +2399,12 @@ impl ImpactAssembly {
             keys.push(Key {
                 midi: c.midi,
                 held: false,
+                follower: Follower::default(),
+                driver_m: None,
+                finger: None,
+                return_m_s: 0.0,
+                engagement: 1.0,
+                pad_changed: false,
                 latched: false,
                 silent: false,
                 slot: None,
@@ -2404,6 +2505,7 @@ impl ImpactAssembly {
             sostenuto: false,
             una_corda: false,
             engagement_cached: f64::NAN,
+            guides_moving: false,
             mic,
             ledger: Ledger::default(),
             counters: Counters::default(),
@@ -2524,6 +2626,7 @@ impl ImpactAssembly {
             }
         }
         self.sostenuto = on;
+        self.guides_moving = true;
     }
     pub fn sostenuto(&self) -> bool { self.sostenuto }
     /// With una corda down, subsequent note-ons strike max(unison - 1, 1) strings.
@@ -2705,6 +2808,7 @@ impl ImpactAssembly {
         // Where each segment's partials sit in the silent-string bank, if anywhere.
         let mut bank_of: Vec<Option<(usize, usize)>> = vec![None; self.segs.len()];
         for (bi, course) in self.bank_courses.iter().enumerate() {
+            if course.port != course.ci { continue; }
             for (j, seg) in course.segs.iter().enumerate() {
                 bank_of[seg.seg] = Some((bi, j));
             }
@@ -2745,7 +2849,7 @@ impl ImpactAssembly {
                     && self.segs[s.seg].bank_n != st.transverse_modes() {
                     let retained = s.off..s.off + st.transverse_modes();
                     projected_extension[s.seg] = Some((st.stored(&self.q[retained.clone()],
-                        &self.m.beta[retained], b, axial_bridge), linear_removed));
+                        &self.m.beta[retained], b, self.segs[s.seg].orient_axial(axial_bridge)), linear_removed));
                 } else {
                     self.ledger.retired_j += linear_removed;
                 }
@@ -2831,7 +2935,7 @@ impl ImpactAssembly {
                     continue;
                 }
                 let b = dot(&self.g_st[seg.course * r..(seg.course + 1) * r], &qs);
-                let axial = dot(&self.a_st[seg.course * r..(seg.course + 1) * r], &qs);
+                let axial = seg.orient_axial(dot(&self.a_st[seg.course * r..(seg.course + 1) * r], &qs));
                 let before = projected_extension[si].map(|(energy, _)| energy).unwrap_or_else(|| old.map_or(0.0, |st| {
                     let range = seg.off..seg.off + old_n;
                     st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial)
@@ -2934,13 +3038,14 @@ impl ImpactAssembly {
             course.sum_c4 = 0.0;
             course.endpoint_drag = 0.0;
             for seg in &course.segs {
-                for m in &self.bank[seg.start + seg.taken..seg.end] {
+                for (j, m) in self.bank[seg.start..seg.end].iter().enumerate().skip(seg.taken) {
                     beta2 += m.beta * m.beta;
                     mek += m.w2 * m.beta * m.beta;
-                    let a = 2.0 * self.m.ha[m.k];
-                    course.w_schur += 0.25 * a * a * self.m.bq[m.k];
-                    course.loss_w += self.m.lw[m.k];
-                    course.sum_c4 += self.m.c4[m.k];
+                    let k = self.segs[seg.seg].off + j;
+                    let a = 2.0 * self.m.ha[k];
+                    course.w_schur += 0.25 * a * a * self.m.bq[k];
+                    course.loss_w += self.m.lw[k];
+                    course.sum_c4 += self.m.c4[k];
                     course.modes += 1;
                 }
                 if seg.taken == 0 {
@@ -2957,7 +3062,7 @@ impl ImpactAssembly {
             if beta2 == 0.0 {
                 continue;
             }
-            let g = &self.g_st[course.ci * r..(course.ci + 1) * r];
+            let g = &self.g_st[course.port * r..(course.port + 1) * r];
             for i in 0..r {
                 for j in 0..r {
                     mass[i * r + j] -= beta2 * g[i] * g[j];
@@ -2983,7 +3088,7 @@ impl ImpactAssembly {
             }
         }
         for (bi, course) in self.bank_courses.iter_mut().enumerate() {
-            let g = &self.g_st[course.ci * r..(course.ci + 1) * r];
+            let g = &self.g_st[course.port * r..(course.port + 1) * r];
             for j in 0..r {
                 self.bank_gl[bi * r + j] = (0..r).map(|i| g[i] * self.phi[i * r + j]).sum();
             }
@@ -3159,7 +3264,7 @@ impl ImpactAssembly {
             let ci = self.segs[s.seg].course;
             let axial = dot(&self.stretch_al[ci * self.r..(ci + 1) * self.r], &self.bq);
             let range = s.off..s.off + st.transverse_modes();
-            e += st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial);
+            e += st.stored(&self.q[range.clone()], &self.m.beta[range], b, self.segs[s.seg].orient_axial(axial));
         }
         e
     }
@@ -3177,10 +3282,39 @@ impl ImpactAssembly {
     /// The key or a pedal holds this course's dampers up (whether or not it has any).
     fn lifted(&self, ci: usize) -> bool {
         let key = &self.keys[ci];
+        if self.cfg.damper_guide.is_some() && key.damper.is_some() {
+            return key.engagement == 0.0;
+        }
         key.held || key.latched || self.sustain >= 1.0
     }
 
-    /// Post-escapement hammer velocity [m/s]. Returns false when refused.
+    /// A live contraction. Keep the lever and fingertip state after let-off
+    /// so that an early release can intercept the descending key.
+    pub fn press_key(&mut self, midi: u8, digit: usize, effort: f64) -> Result<crate::touch::Throw, String> {
+        self.articulate(midi, digit, effort, crate::touch::Approach::Natural)
+    }
+
+    /// Start at the key surface with the chosen fingertip momentum.
+    /// Actual key-up remains independent and can interrupt this motion.
+    pub fn articulate(&mut self, midi: u8, digit: usize, effort: f64, approach: crate::touch::Approach)
+        -> Result<crate::touch::Throw, String> {
+        self.cfg.damper_guide.ok_or("a physical press needs guided returns")?;
+        let ci = self.key_index(midi).ok_or("key is not present in the scale")?;
+        let (blow, motion) = crate::touch::LeverMotion::down(
+            midi, digit, effort, self.courses[ci].hammer_mass_kg, approach)?;
+        self.note_on(midi, blow.hammer_m_s)?;
+        self.keys[ci].finger = Some(motion);
+        Ok(blow)
+    }
+
+    /// Reference-point travel of an interactive lever. A raw hammer
+    /// command or silent hold specifies only the two limiting positions.
+    pub fn key_dip_m(&self, midi: u8) -> Option<f64> {
+        let k = &self.keys[self.key_index(midi)?];
+        Some(k.finger.as_ref().map_or(if k.held { 0.010 } else { 0. }, |f| f.dip()))
+    }
+
+    /// Post-escapement hammer velocity [m/s].
     pub fn note_on(&mut self, midi: u8, hammer_velocity_m_s: f64) -> Result<(), String> {
         if !hammer_velocity_m_s.is_finite() || hammer_velocity_m_s <= 0.0 || hammer_velocity_m_s > 8.0 {
             self.counters.refused_note_ons += 1;
@@ -3191,6 +3325,7 @@ impl ImpactAssembly {
             return Err("key is not present in the scale".into());
         };
         self.keys[ci].held = true;
+        self.lift_support(ci);
         self.keys[ci].silent = false;
         // Strikes received between two samples start together: one cold
         // voice-set change serves the whole chord (see `apply_pending_notes`).
@@ -3212,6 +3347,7 @@ impl ImpactAssembly {
             self.counters.refused_note_ons += 1;
             return Err("key is not present in the scale".into());
         };
+        self.lift_support(ci);
         let key = &mut self.keys[ci];
         key.held = true;
         if !self.pending_on.iter().any(|(k, _)| *k == ci) {
@@ -3283,6 +3419,7 @@ impl ImpactAssembly {
                         .map(|&si| if self.segs[si].duplex { d } else { n }).sum::<usize>();
                     keys -= usize::from(slot.is_none());
                     self.keys[ci].held = false;
+                    self.keys[ci].finger = None;
                     self.keys[ci].silent = false;
                     self.keys[ci].refused = true;
                     self.counters.refused_note_ons += 1;
@@ -3333,6 +3470,16 @@ impl ImpactAssembly {
 
     fn launch(&mut self, ci: usize, strike: Strike) {
         let Some(slot) = self.keys[ci].slot else { return; };
+        if self.cfg.compression_series.is_some() {
+            // A new throw can start only after separation. The assumed
+            // recovered face has zero stored work, just like the released
+            // face. Keep its history across *all* rebounds within a blow.
+            let key = &mut self.keys[ci];
+            for c in &mut key.contacts {
+                debug_assert_eq!(c.stored_j, 0.0);
+                c.state = key.law.initial_state();
+            }
+        }
         let ac = &self.active[slot];
         // engine.rs `arm`: keep 2 mm clearance below the lowest felt face it will meet.
         // Una corda selects physical strings: the shifted hammer misses the last one.
@@ -3373,14 +3520,86 @@ impl ImpactAssembly {
 
     pub fn note_off(&mut self, midi: u8) {
         if let Some(ci) = self.key_index(midi) {
+            if self.keys[ci].finger.is_some() && let Some(guide) = self.cfg.damper_guide {
+                if let Err(e) = self.release_key(midi, guide.stroke_m() / 0.0355) {
+                    self.last_error = Some(e);
+                }
+                return;
+            }
             self.keys[ci].held = false;
+            self.guides_moving = true;
         }
+    }
+
+    fn lift_support(&mut self, ci: usize) {
+        let key = &mut self.keys[ci];
+        key.finger = None;
+        if key.return_m_s > 0.0 {
+            key.driver_m = None;
+            key.return_m_s = 0.0;
+        }
+        self.guides_moving = true;
+    }
+
+    /// Lower the key support at the given speed referred to the sliding
+    /// head. The support cannot pull the head down through a gap. Releasing
+    /// a key which has already risen cannot start a second return.
+    pub fn release_key(&mut self, midi: u8, speed_m_s: f64) -> Result<(), String> {
+        let guide = self.cfg.damper_guide.ok_or("release speed requires a guided pad")?;
+        let ci = self.key_index(midi).ok_or("key is not present in the scale")?;
+        if !speed_m_s.is_finite() || speed_m_s <= 0.0 {
+            return Err("expected a positive finite return speed".into());
+        }
+        let key = &mut self.keys[ci];
+        if key.held {
+            if let Some(finger) = &mut key.finger {
+                // At neutral controller release, 24 ms contraction withdrawal
+                // gave a 35.5 ms median descent to spoon release over 4848
+                // full action solves. The resulting speed is an observation.
+                let return_time = guide.stroke_m() / speed_m_s;
+                finger.withdraw((0.024 * return_time / 0.0355).clamp(0.012, 0.096))?;
+                key.held = false;
+                self.guides_moving = true;
+                return Ok(());
+            }
+            key.held = false;
+            key.driver_m = Some(key.driver_m.unwrap_or(guide.stroke_m()));
+            key.return_m_s = speed_m_s;
+            self.guides_moving = true;
+        }
+        Ok(())
+    }
+
+    /// Prescribe a sampled key-tail trajectory independently of note events.
+    /// This replaces velocity inference until the driver is disconnected.
+    pub fn set_key_support(&mut self, midi: u8, height_m: Option<f64>) -> Result<(), String> {
+        let guide = self.cfg.damper_guide.ok_or("support travel requires a guided pad")?;
+        let ci = self.key_index(midi).ok_or("key is not present in the scale")?;
+        if height_m.is_some_and(|h| !(0.0..=guide.stroke_m()).contains(&h)) {
+            return Err("key support outside guide".into());
+        }
+        self.keys[ci].driver_m = height_m;
+        self.keys[ci].finger = None;
+        self.keys[ci].return_m_s = 0.0;
+        self.guides_moving = true;
+        Ok(())
+    }
+
+    /// Signed by convention upward, zero when seated. Free strings and
+    /// unguided configurations have no resolved stop displacement.
+    pub fn damper_height_m(&self, midi: u8) -> Option<f64> {
+        self.cfg.damper_guide?;
+        let key = &self.keys[self.key_index(midi)?];
+        key.damper.as_ref().map(|_| key.follower.height_m())
     }
 
     pub fn all_notes_off(&mut self) {
         self.pending_on.clear();
         for key in &mut self.keys {
             key.held = false;
+            key.driver_m = None;
+            key.finger = None;
+            key.return_m_s = 0.0;
             key.silent = false;
             key.pending_strike = None;
         }
@@ -3389,14 +3608,62 @@ impl ImpactAssembly {
         self.una_corda = false;
     }
 
+    // Move even inaudible pads. A later strike, half catch or bank
+    // activation has to see the actual position reached in the meantime.
+    fn step_guides(&mut self, guide: Guide) -> bool {
+        let rail = guide.stroke_m() * self.sustain;
+        self.guides_moving = false;
+        let mut changed = false;
+        for key in &mut self.keys {
+            // Even the bare treble keys must finish travelling.
+            let lever = key.finger.as_mut().map(|finger| {
+                let (fraction, moving) = finger.advance(self.dt);
+                self.guides_moving |= moving;
+                fraction * guide.stroke_m()
+            });
+            if key.damper.is_none() { continue; }
+            if key.return_m_s > 0.0 {
+                let next = key.driver_m.unwrap_or_default() - self.dt * key.return_m_s;
+                if next > 0.0 {
+                    key.driver_m = Some(next);
+                    self.guides_moving = true;
+                } else {
+                    key.driver_m = None;
+                    key.return_m_s = 0.0;
+                }
+            }
+            let tail = lever.or(key.driver_m).unwrap_or(if key.held { guide.stroke_m() } else { 0.0 });
+            let support = if key.latched { guide.stroke_m() } else { rail.max(tail) };
+            key.follower.advance(guide, support, self.dt);
+            self.guides_moving |= key.follower.is_moving();
+            let load = key.follower.engagement(guide);
+            key.pad_changed = key.engagement != load;
+            changed |= key.pad_changed;
+            key.engagement = load;
+        }
+        changed
+    }
+
     fn refresh_pads(&mut self) {
         let engagement = (1.0 - self.sustain).powi(2);
-        if engagement == self.engagement_cached {
+        let guided = self.cfg.damper_guide;
+        // Rebuilding the Schur complement changes every normalized
+        // contact vector. Otherwise a single returning follower should
+        // only refresh the stations it actually loads.
+        let all = guided.is_none() || self.engagement_cached.is_nan();
+        if let Some(guide) = guided {
+            if !self.guides_moving && self.engagement_cached == self.sustain { return; }
+            self.engagement_cached = self.sustain;
+            if !self.step_guides(guide) && !all { return; }
+        } else if engagement == self.engagement_cached {
             return;
+        } else {
+            self.engagement_cached = engagement;
         }
-        self.engagement_cached = engagement;
         let half_dt = 0.5 * self.dt;
         for ac in &mut self.active {
+            if !all && !self.keys[ac.ci].pad_changed { continue; }
+            let engagement = if guided.is_some() { self.keys[ac.ci].engagement } else { engagement };
             let drag_ns_m = self.keys[ac.ci].damper.as_ref().map_or(0.0, |pad| pad.drag_ns_m);
             for s in &mut ac.segs {
                 let count = s.pad.len() as f64;
@@ -3408,7 +3675,10 @@ impl ImpactAssembly {
             }
         }
         for course in &mut self.bank_courses {
-            let drag_ns_m = self.keys[course.ci].damper.as_ref().map_or(0.0, |pad| pad.drag_ns_m);
+            if !all && !self.keys[course.ci].pad_changed { continue; }
+            let engagement = if guided.is_some() { self.keys[course.ci].engagement } else { engagement };
+            let ratio = if course.port == course.ci { 1.0 } else { self.cfg.lateral_drag_ratio };
+            let drag_ns_m = self.keys[course.ci].damper.as_ref().map_or(0.0, |pad| pad.drag_ns_m) * ratio;
             for seg in &mut course.segs {
                 if seg.taken == seg.end - seg.start || seg.pad.is_empty() {
                     continue;
@@ -3537,7 +3807,7 @@ impl ImpactAssembly {
                 if seg.taken == seg.end - seg.start || seg.pad.is_empty() {
                     continue;
                 }
-                let off = self.segs[seg.seg].off;
+                let off = self.bank[seg.start].k;
                 // Active and bank coordinates now share one contiguous table.
                 // This is the same complete retained station as before.
                 let velocity = &mut self.v[off..off + seg.end - seg.start];
@@ -4249,7 +4519,7 @@ impl ImpactAssembly {
                     if st.strain_ratio(&self.q[range.clone()], &self.m.beta[range.clone()], b) < gate {
                         continue;
                     }
-                    match st.wake(&self.q[range.clone()], &self.m.beta[range.clone()], b, axial_bridge) {
+                    match st.wake(&self.q[range.clone()], &self.m.beta[range.clone()], b, self.segs[si].orient_axial(axial_bridge)) {
                         Ok(wake_energy) => {
                             self.ledger.coupling_j += wake_energy;
                         }
@@ -4277,7 +4547,7 @@ impl ImpactAssembly {
                     &self.q[range.clone()],
                     &self.m.beta[range.clone()],
                     b,
-                    axial_bridge,
+                    self.segs[si].orient_axial(axial_bridge),
                     dt,
                     &mut self.v[range],
                     reuse_geometry,
@@ -4290,7 +4560,7 @@ impl ImpactAssembly {
                     }
                 };
                 reaction += kick.reaction;
-                axial_reaction += kick.axial_reaction;
+                axial_reaction += self.segs[si].orient_axial(kick.axial_reaction);
                 work += kick.work;
                 loss += kick.loss;
                 if kick.retired != 0.0 {
@@ -4360,7 +4630,7 @@ impl ImpactAssembly {
             self.stretches[si].as_deref().map(|st| {
                 let off = self.segs[si].off;
                 let range = off..off + st.transverse_modes();
-                st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial)
+                st.stored(&self.q[range.clone()], &self.m.beta[range], b, self.segs[si].orient_axial(axial))
             })
         }).sum()
     }

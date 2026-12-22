@@ -18,3 +18,69 @@ G0 and G3 tests cover contact force, energy, material substitutions and
 pressure decimation. G5 checks replay and copying within a single build.
 No cross-ISA bit identity, measured specimen accuracy, perceptual grade,
 or universal real-time rate is claimed.
+
+## Guided returns
+
+An optional gravity follower uses metres, seconds and positive closing
+acceleration in m/s². A rising driver lifts the sliding weight. On release
+the weight follows a slower driver or falls freely until caught. The seat
+and moving catches are perfectly inelastic. Prescribed support motion has
+no reciprocal force port and the guide has no prescribed mass. Its lifting
+work and impact heat are outside the vibrating system's ledger. The squared
+fraction of remaining compression scales its existing passive pad drag.
+The active and sympathetic coordinates share the same moving pad. The
+unguided setting retains the normalized instantaneous unloading law.
+
+`tests/guided_return.rs` checks a gravity brake against the ballistic
+solution (G1), separation, release speed, recapture and ledger closure (G3),
+and cloned continuation during a fall (G5). Discrete guide travel is a
+reduced boundary condition. There is no prediction of guide noise, bounce,
+friction, or individual regulation errors.
+
+## Motion of a tensioned span at a moving support
+
+Guy wires on a mast, overhead conductors on a crossarm and the two runs
+of a tensioned belt all return forces to a moving support. Positive axial
+motion lengthens the front span and shortens the opposing span. The same
+sign acts on the returned impulse. FSLPBRD3 carries the signed projections
+of both axial and sideways motion at the offset attachment. Earlier
+tables retain their interpretation and cannot supply a missing direction.
+
+An optional second transverse band (Hz, zero to disable) loads the same
+structure with its own chord mass, tension stiffness and partials. It
+shares isotropic wire constants, pad location and lift. The lateral to
+normal viscous drag ratio defaults to one. The excitation is normal.
+Only the support transfers energy across the two polarizations. Nonlinear
+extension currently includes only the normal transverse slope. No torsion,
+sliding at the support or measured directional loss is claimed.
+
+G1/G3 in `tests/string_stretching.rs` compare opposing guys on a moving
+mast with their symmetry prediction and independent orthogonal spans,
+including partial braking and energy closure. G5 exercises continuation
+through a change of active set.
+
+At a cable's zero crossing, a low instantaneous slope alone does not
+admit dormancy. The gate includes transverse kinetic energy and checks
+total extension storage at the moving support, including when the
+longitudinal band retains no resonances. G0/G3 in
+`tests/string_stretching.rs` exercise a moving and a statically
+extended guy cable. The gate is an approximation. It does not certify
+inaudibility or bound the force from an externally driven support.
+
+## Finger and lever
+
+Live touch selects a finger arriving from rest, a mixed approach, or a
+strike from above. The same muscle command acts on all three and the
+resulting motion sets the launch. The arrival speed of the raised
+finger is an estimate scaled from Furuya et al. (2010), Table 1.
+MIDI velocity is an effort control. It is insufficient to infer the
+performer's posture or a unique trajectory. G3 in `tests/touch.rs`
+compares pressure at fixed effort, keeping actual release independent.
+The command accelerates through a nominal dip. The nominal time ranges
+from 160 to 25 ms using the playing tempos summarized by Goebl, Bresin
+and Galembo (2005, p. 1154). The actual release of the jack is the
+rising crossing of the escapement position. A note message timestamps
+that crossing. No second approach delay is added to the audio. Each
+attack starts on a resting lever. A release can interrupt the subsequent
+finger motion. A repeated attack does not reconstruct the prior jack
+position or any transverse motion of the hand.

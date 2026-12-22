@@ -9,12 +9,17 @@
 //! with a FIXED declared full scale. There is no sample, no assigned pitch,
 //! no normalization, no AGC, no EQ and no reverb anywhere in this crate.
 pub mod audio;
+pub mod compression;
+pub mod guided_stop;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod impact_basis;
 pub use fs_modal::small_dense as dense;
 pub use fs_couple::fiber_pad::prepared as fastfelt;
 pub mod kernel;
 pub mod preparation;
 pub mod refmods;
 pub mod stretch;
+pub mod touch;
 // The reference engine's radiation module names the bank as `crate::linear`.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
@@ -31,6 +36,27 @@ mod wasm;
 /// MIDI velocity 127 maps to this POST-ESCAPEMENT hammer speed [m/s]; the map
 /// is linear and explicitly UNCALIBRATED, exactly as `blocks/impact_strings/midi.rs`.
 pub const MIDI_MAXIMUM_VELOCITY_M_S: f64 = 4.5;
+
+/// Fitted from independent force-transducer measurements on voiced
+/// concert hammers. The card records the estimated unload law and fit.
+pub fn voiced_felt() -> compression::CompressionSeries {
+    compression::CompressionSeries {
+        samples: include!("../../../data/instruments/descriptions/piano/voiced-felt.rs"),
+        indentation_m: 0.001,
+        crush_fraction: 0.25,
+        unload_excess: 0.7,
+        densification_strain: 0.8,
+    }
+}
+
+/// Estimated concert-action description in SI. The Schimmel regulation
+/// range quoted by the Piano Technicians Guild is 3.5–4 mm. Use 4 mm of
+/// travel here. The pedal has 1/6 free play and first separation at 1/3
+/// (Spirio contact point), hence 1/5 of active travel under compression.
+/// See data/instruments/descriptions/piano/damper-return.md.
+pub fn concert_guide() -> guided_stop::Guide {
+    guided_stop::Guide::new(0.004, 0.004 / 5.0, 9.80665).expect("fixed SI description")
+}
 
 /// Uncalibrated linear MIDI-velocity -> hammer-speed map of the reference.
 pub fn midi_velocity_to_m_s(velocity: u8) -> f64 {
@@ -57,6 +83,10 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
     let gas = piano.acoustic_gas();
     let rate = f64::from(output_rate);
     let freqs = piano.board_frequencies_hz();
+    let guide = c.damper_guide.map_or_else(|| "null".to_owned(), |g| {
+        format!("{{\"strokeM\":{},\"compressionM\":{},\"accelerationMS2\":{}}}",
+            g.stroke_m(), g.compression_m(), g.acceleration_m_s2())
+    });
     let provenance: String = piano.board_provenance().chars()
         .map(|ch| if ch == '"' || ch == '\\' { '\'' } else if ch.is_control() { ' ' } else { ch }).collect();
     let propagation = piano.atmospheric_propagation().map_or_else(|| "null".into(), |report| {
@@ -87,8 +117,9 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
             "\"microphoneM\":[{},{},{}],\"microphoneTravelSamples\":{},\"microphoneFilterDelaySamples\":{},",
             "\"microphoneLatencyMs\":{:.3},\"microphoneMultipliesPerSample\":{},",
             "\"fullScalePa\":{},\"midiMaxVelocityMS\":{},\"stations\":{},",
+            "\"lateralBankHz\":{},\"lateralDragRatio\":{},",
             "\"silentBankHz\":{},\"silentBankModes\":{},\"stringStretchingSelected\":{},\"stretchDormancyRatio\":{:e},\"stretchWavesKeys\":{},\"stretchLinearKeys\":{},\"damperSpecificationSelected\":{},",
-            "\"retireRingingJ\":{:e},\"retireDampedJ\":{:e},\"stringDamping\":\"{}\",\"hammerLaw\":\"{}\",",
+            "\"damperGuide\":{},\"retireRingingJ\":{:e},\"retireDampedJ\":{:e},\"stringDamping\":\"{}\",\"hammerLaw\":\"{}\",",
             "\"stringGasLoading\":\"{}\",\"stringMaterials\":{},\"atmosphericPropagation\":{}}}"
         ),
         output_rate, c.sample_rate, substeps, piano.courses().len(), piano.total_strings(), piano.table_modes(),
@@ -100,10 +131,11 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
         c.microphone_m[0], c.microphone_m[1], c.microphone_m[2], travel, filter,
         (travel + filter) / rate * 1000.0, microphone_work,
         c.full_scale_pa, MIDI_MAXIMUM_VELOCITY_M_S, LivePiano::stations(),
+        c.lateral_bank_hz, c.lateral_drag_ratio,
         c.silent_bank_hz, piano.bank_modes(), c.string_stretching.is_some(), c.stretch_dormancy_ratio,
         piano.stretch_waves_keys(), piano.courses().len().saturating_sub(piano.stretch_waves_keys()),
         c.damper_specification.is_some(),
-        c.retire_ringing_j, c.retire_damped_j,
+        guide, c.retire_ringing_j, c.retire_damped_j,
         if let Some(materials) = piano.string_materials() {
             match materials.bending_loss_law() {
                 crate::preparation::materials::BendingLossLaw::KelvinVoigt => "source-kelvin-voigt",
@@ -112,7 +144,8 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
             }
         }
             else if c.rt0425_string_damping { "rt0425" } else { "authored" },
-        if c.felt_pack_hammers { "Stulov Abel felt pack" }
+        if c.compression_series.is_some() { "whole-face compression series" }
+            else if c.felt_pack_hammers { "Stulov Abel felt pack" }
             else if c.rt0425_hammer_dissipation { "rt0425 K_H and R_H" }
             else if c.rt0425_hammer_stiffness { "rt0425 K_H, estimated Prony" } else { "legacy" },
         if piano.string_materials().is_some() { "sampled-cylinder-retained-modes" }

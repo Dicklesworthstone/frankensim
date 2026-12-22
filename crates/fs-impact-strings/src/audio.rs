@@ -127,11 +127,24 @@ impl PressureStream {
         self.healthy()?;
         self.assembly.note_on(midi, velocity_m_s)
     }
+    pub fn press_key(&mut self, midi: u8, digit: usize, effort: f64) -> Result<crate::touch::Throw, String> {
+        self.healthy()?;
+        self.assembly.press_key(midi, digit, effort)
+    }
+    pub fn articulate(&mut self, midi: u8, digit: usize, effort: f64, approach: crate::touch::Approach)
+        -> Result<crate::touch::Throw, String> {
+        self.healthy()?;
+        self.assembly.articulate(midi, digit, effort, approach)
+    }
     pub fn silent_key_down(&mut self, midi: u8) -> Result<(), String> {
         self.healthy()?;
         self.assembly.silent_key_down(midi)
     }
     pub fn note_off(&mut self, midi: u8) { self.assembly.note_off(midi); }
+    pub fn release_key(&mut self, midi: u8, speed_m_s: f64) -> Result<(), String> {
+        self.healthy()?;
+        self.assembly.release_key(midi, speed_m_s)
+    }
     pub fn all_notes_off(&mut self) { self.assembly.all_notes_off(); }
     pub fn set_sustain(&mut self, value: f64) -> Result<(), String> {
         self.healthy()?;

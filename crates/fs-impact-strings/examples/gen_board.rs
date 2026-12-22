@@ -9,6 +9,7 @@
 //!
 //! usage: gen_board OUT.bin [source_band_hz=2400] [spec=pod,32,16,16,8000] [mesh=16,0.03] [damping=total] [gas_record=reference] [acoustic_levels=0]
 //! Each level splits the cells used for radiation loss and microphone integration into four.
+//! For P1 fields use `area:M2` instead of a level to cap the area per point.
 //! Append `--export DIR` for just the declared mesh, or `--geometry FILE.fsb`
 //! to solve a material substitution in that mesh. A supplied FSB owns all
 //! support, loss and gas records and must cover the scale's bridge points.
@@ -18,6 +19,9 @@
 //! in radiated pressure and 7-17x in bridge conductance than the pivoted
 //! `N,N/2,200,400,800,1600,2300` boards did, and improve steadily with N
 //! (examples/board_admittance.rs; grand_piano/BOARD_REDUCTION.md).
+//! For normal impact alone, `impulse-pod,N,KEEP` allocates the remaining
+//! coordinates by integrated dissipation after a unit impulse at each port.
+//! This projection has no axial rows and cannot drive longitudinal waves.
 //! `mesh` is DIVISIONS,RIB_NORMAL_STEP_M of `steinway_d::build_resolved*` (the board the graded
 //! offline renders use: piano_geometry --divisions 16 --rib-normal-step-m 0.03), or `preset` for
 //! the unrefined `steinway_d::build*(8)`.
@@ -66,7 +70,13 @@ fn main() {
         .filter(|s| s.as_str() != "reference")
         .cloned()
         .unwrap_or_else(|| steinway_d::ENVIRONMENT_RECORD.trim().to_owned());
-    let levels = args.get(7).map_or(0, |s| s.parse().expect("acoustic_levels must be an integer"));
+    use fs_impact_strings::refmods::board_geometry::AcousticRefinement;
+    let levels = match args.get(7).map(String::as_str).unwrap_or("0") {
+        s if s.starts_with("area:") => AcousticRefinement::MaxPointAreaM2(
+            s[5..].parse().expect("expected acoustic point area in square metres"),
+        ),
+        s => AcousticRefinement::Uniform(s.parse().expect("expected a level or area:M2")),
+    };
     let material_policy = steinway_d::LossPolicy {
         extrapolate_frequency: true,
         sugar_pine_loss_unknown: true,
@@ -137,9 +147,37 @@ fn main() {
     };
     let courses = geometry::read_scale(fs_impact_strings::kernel::SCALE_CSV).expect("embedded scale");
     let start = std::time::Instant::now();
-    let (desc, receipt) =
+    use fs_impact_strings::{impact_basis, refmods::board_geometry::BoardGeometry};
+    let (desc, receipt) = if let Some((budget, keep)) =
+        impact_basis::request(&spec).expect("impact projection")
+    {
+        let keys: Vec<_> = courses.iter().map(|c| c.midi).collect();
+        let geometry = BoardGeometry::read(&preset.geometry)
+            .and_then(|g| g.with_acoustic_refinement(levels)).expect("board geometry");
+        let full = geometry.prepare_source_slice(&keys, band).expect("FE source slice");
+        let sub = impact_basis::project(&full, budget, keep).expect("impact subspace");
+        let mesh = preset.geometry.lines().find(|s| s.starts_with("# mechanical mesh:")).unwrap_or("");
+        let source = format!("{}; {mesh}; {} source modes in (0,{band}] Hz; normal impacts, third-octave dissipation POD {spec}, no axial rows",
+            full.provenance, full.modes.len());
+        for key in keys {
+            let p = usize::from(key - 21);
+            let inverse = |m: &[fs_impact_strings::refmods::linear::BoardMode]| {
+                m.iter().map(|mode| mode.bridge[p].powi(2)).sum::<f64>()
+            };
+            println!("station {key} inverse mass [1/kg] full {:.6} projected {:.6}",
+                inverse(&full.modes), inverse(&sub.modes));
+        }
+        (Description {
+            courses: courses.clone(), board: sub.modes, surface: sub.surface,
+            damping: Some(sub.damping), bridge_axial_rows: Default::default(),
+            bridge_lateral_rows: Default::default(),
+            board_area_m2: full.area_m2, board_mass_kg: full.mass_kg,
+            board_provenance: source, exact_low_modes: sub.exact,
+        }, None)
+    } else {
         Description::prepare_reduction_on(&preset, courses.clone(), band, &spec, true, levels)
-            .expect("reduced board with axial bridge rows");
+            .expect("reduced board with axial bridge rows")
+    };
     println!(
         "prepared in {:.3} s: {} coordinates ({} exact low modes), {} surface points, {:.6} kg, {:.6} m^2",
         start.elapsed().as_secs_f64(),
@@ -215,6 +253,7 @@ fn main() {
     }
     assert_eq!(back.damping, desc.damping);
     assert_eq!(back.bridge_axial_rows, desc.bridge_axial_rows);
+    assert_eq!(back.bridge_lateral_rows, desc.bridge_lateral_rows);
     let worst = back
         .surface
         .iter()

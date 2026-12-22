@@ -530,6 +530,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-biomech"
+version = "0.1.0"
+
+[[package]]
 name = "fs-blake3"
 version = "0.0.1"
 
@@ -879,6 +883,7 @@ version = "0.0.1"
 dependencies = [
  "asupersync",
  "fs-bem",
+ "fs-biomech",
  "fs-blake3",
  "fs-couple",
  "fs-evidence",
@@ -886,12 +891,14 @@ dependencies = [
  "fs-matdb",
  "fs-material",
  "fs-math",
+ "fs-mbd",
  "fs-modal",
  "fs-nlmodal",
  "fs-phs",
  "fs-plate",
  "fs-qty",
  "fs-thermochem",
+ "fs-time",
  "getrandom 0.4.3",
  "wasm-bindgen",
 ]

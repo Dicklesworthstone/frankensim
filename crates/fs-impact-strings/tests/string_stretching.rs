@@ -364,6 +364,101 @@ fn sympathetic_fixture(bank_band: f64) -> (Description, Config) {
     (desc, cfg)
 }
 
+/// G1/G3. Two equal guy wires on opposite sides of a mast pull equally
+/// when a separate cable shakes the head vertically. Only the fourth
+/// support coordinate admits horizontal motion. Breaking symmetry by
+/// shortening one guy must excite it.
+#[test]
+fn opposite_spans_cancel_their_axial_reactions_at_a_symmetric_support() {
+    let peak = |ratio: f64| {
+        let (mut desc, mut cfg) = sympathetic_fixture(2400.0);
+        cfg.duplex = true;
+        desc.damping = None;
+        desc.board[3].bridge.fill(0.0);
+        desc.bridge_axial_rows.insert(57, vec![0.0; 4]);
+        desc.bridge_axial_rows.insert(69, vec![0.0, 0.0, 0.0, 0.2]);
+        let guys = &mut desc.courses[1];
+        guys.duplex_length_m = ratio * guys.length_m;
+        let mut system = LivePiano::new(&desc, cfg).unwrap();
+        system.set_sustain(1.0).unwrap();
+        system.note_on(57, 3.0).unwrap();
+        let mut horizontal = 0.0_f64;
+        let mut q = [0.0; 4];
+        for _ in 0..2400 {
+            system.step();
+            system.board_coordinates(&mut q);
+            horizontal = horizontal.max(q[3].abs());
+        }
+        assert!(system.take_error().is_none());
+        assert!(system.string_extension_energy_j(69).unwrap() > 0.0);
+        let ledger = system.close_ledger();
+        assert!(ledger.residual_j.abs() < 1e-10 * ledger.input_j);
+        horizontal
+    };
+    let symmetric = peak(1.0);
+    let asymmetric = peak(0.75);
+    assert!(asymmetric > 1e-16);
+    assert!(symmetric < asymmetric * 1e-8, "{symmetric:e} vs {asymmetric:e}");
+}
+
+/// G1/G3. A round guy on a flexible mast contributes two orthogonal,
+/// independent scalar wave impedances. Replace its sideways component
+/// by a third, separate guy projected on that axis. The head motion must
+/// agree, including after an isotropic brake is applied.
+#[test]
+fn lateral_guy_equals_a_separate_transverse_span() {
+    let (mut desc, mut cfg) = sympathetic_fixture(2400.0);
+    cfg.string_stretching = None;
+    cfg.lateral_bank_hz = 2400.0;
+    assert!(LivePiano::new(&desc, cfg.clone()).err().unwrap().contains("lateral bridge row"));
+    let side = [0.3, -0.2, 0.4, 0.9];
+    desc.bridge_lateral_rows.insert(57, vec![0.0; 4]);
+    desc.bridge_lateral_rows.insert(69, side.to_vec());
+    let bytes = desc.board_bytes();
+    assert_eq!(&bytes[..8], b"FSLPBRD3");
+    let back = Description::from_board_bytes(desc.courses.clone(), &bytes).unwrap();
+    assert_eq!(back.board_bytes(), bytes);
+    assert_eq!(back.truncated(2).unwrap().bridge_lateral_rows[&69], side[..2]);
+    let mut pair = LivePiano::new(&desc, cfg.clone()).unwrap();
+    cfg.lateral_bank_hz = 0.0;
+    let mut scalar = LivePiano::new(&desc, cfg.clone()).unwrap();
+    let mut cross = desc.courses[1];
+    cross.midi = 70;
+    desc.courses.push(cross);
+    for (mode, projection) in desc.board.iter_mut().zip(side) {
+        mode.bridge[70 - 21] = projection;
+    }
+    let mut separate = LivePiano::new(&desc, cfg).unwrap();
+    for system in [&mut pair, &mut separate, &mut scalar] {
+        system.set_sustain(1.0).unwrap();
+        system.note_on(57, 3.0).unwrap();
+    }
+    let (mut signal, mut error, mut effect) = (0.0, 0.0, 0.0);
+    for tick in 0..2400 {
+        if tick == 1200 {
+            for system in [&mut pair, &mut separate, &mut scalar] {
+                system.set_sustain(0.35).unwrap();
+            }
+        }
+        let pressure = pair.step();
+        error += (pressure - separate.step()).powi(2);
+        effect += (pressure - scalar.step()).powi(2);
+        signal += pressure.powi(2);
+    }
+    assert!(signal > 0.0 && effect > 1e-9 * signal);
+    assert!(error < 1e-12 * signal, "{error:e} / {signal:e}");
+    for system in [&mut pair, &mut separate, &mut scalar] {
+        assert!(system.take_error().is_none());
+        let ledger = system.close_ledger();
+        assert!(ledger.residual_j.abs() < 1e-10 * ledger.input_j);
+    }
+    // G5. Rebuild while both transverse components are in motion.
+    let mut copy = pair.clone();
+    for system in [&mut pair, &mut copy] { system.note_on(69, 1.5).unwrap(); }
+    for _ in 0..512 { assert_eq!(pair.step().to_bits(), copy.step().to_bits()); }
+    assert!(pair.take_error().is_none());
+}
+
 fn compare_ringing(a: &mut LivePiano, b: &mut LivePiano, samples: usize) {
     let (mut difference, mut signal) = (0.0, 0.0);
     for _ in 0..samples {
@@ -469,6 +564,32 @@ fn a_refused_prefix_expansion_preserves_the_ringing_nonlinear_bank() {
     for _ in 0..4096 {
         assert_eq!(piano.step().to_bits(), reference.step().to_bits());
     }
+}
+
+/// G0/G3. A guy cable between an anchor and a moving support. At the
+/// zero crossing the transverse energy is kinetic. At zero transverse
+/// amplitude a moving anchor can still load the EA/L spring even if no
+/// axial resonance falls in band. Neither is a quiescent cable.
+#[test]
+fn moving_or_stretched_cable_does_not_sleep_at_zero_deflection() {
+    use refmods::linear::string_stretching::{Material, WaveMaterial};
+    let mut span = stretch_adapter::Stretch::new(
+        Material { axial_rigidity_n: 100_000., maximum_slope: 0.1 },
+        Some(WaveMaterial { bandwidth_hz: 100., mode_cap: 1, damping_ratio: 0.01, maximum_strain: 0.01 }),
+        1., 0.01, 100., 1, RATE,
+    ).unwrap();
+    assert_eq!(span.axial_modes(), 0);
+    let dt = 0.5 / f64::from(RATE);
+    for (speed, extension) in [(0.002, 0.), (0., 1e-6), (0., -1e-6)] {
+        let mut moving = span.clone();
+        let kick = moving.step_gated(&[0.], &[0.], 0., extension, dt, &mut [speed], false, 1e-6).unwrap();
+        assert!(!moving.is_dormant(), "v={speed}, extension={extension}");
+        assert_eq!(kick.retired, 0.);
+        let stored = moving.stored(&[0.], &[0.], 0., extension);
+        assert!((stored - 50_000. * extension * extension).abs() < 1e-18);
+    }
+    span.step_gated(&[0.], &[0.], 0., 0., dt, &mut [0.], false, 1e-6).unwrap();
+    assert!(span.is_dormant());
 }
 
 /// G0/G3/G5: amplitude-gated dormancy (`stretch_dormancy_ratio = 1e-6`) holds

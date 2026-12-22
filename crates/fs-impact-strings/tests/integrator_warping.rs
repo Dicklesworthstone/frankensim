@@ -52,6 +52,7 @@ fn fixture() -> (Description, Config, [f64; 2]) {
     let desc = Description {
         courses: vec![course],
         board: vec![board],
+        bridge_lateral_rows: Default::default(),
         bridge_axial_rows: Default::default(),
         damping: None,
         surface: vec![SurfaceSample {
