@@ -511,7 +511,6 @@ pub(crate) struct Tract {
     half_density: f64,
     bulk: f64,
     outlet_gain: f64,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
     pairs: Option<lanes::AirwayPairs>,
     cells: Vec<Storage>,
     paths: Vec<Storage>,
@@ -712,8 +711,9 @@ impl Tract {
             half_density: air.density * 0.5,
             bulk: air.bulk,
             outlet_gain: 0.,
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
-            pairs: tree.then(|| lanes::AirwayPairs::pack(&paths, &cells, &skins, dt)),
+            pairs: tree
+                .then(|| lanes::AirwayPairs::pack(&paths, &cells, &skins, dt))
+                .filter(|bank| !bank.p.is_empty()),
             cells,
             paths,
             skins,
@@ -758,7 +758,6 @@ impl Tract {
     }
 
     fn cell_pressure(&self, i: usize) -> f64 {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(p) = self.pairs.as_ref().and_then(|bank| bank.p.get(i)) {
             return *p;
         }
@@ -766,7 +765,6 @@ impl Tract {
     }
 
     fn path_flow(&self, i: usize) -> f64 {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(bank) = &self.pairs && i < bank.p.len() {
             return bank.q[i];
         }
@@ -779,17 +777,14 @@ impl Tract {
         let seal = self.pocket.as_ref().map_or(cheeks::Seal::OPEN, |c| {
             cheeks::Seal::new(self.glottis_edge + 14, self.areas[14] * 1e-4, self.half_density, c.closure)
         });
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         let start = if let Some(bank) = &mut self.pairs {
             // Only the MRI load has a compliant lung and zero fitted
             // series resistance. Its glottis lies before the scalar tail.
             bank.flow(&self.paths, upstream, self.glottis_edge,
-                self.glottis, &mut self.glottis_flow,seal);
+                self.glottis, &mut self.glottis_flow, seal);
             upstream = bank.p[bank.p.len() - 1];
             bank.p.len()
-        } else {0};
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid")))]
-        let start = 0;
+        } else { 0 };
         for (j, (q, p)) in self.paths.iter_mut().zip(&self.cells).enumerate().skip(start) {
             let mut delta = q.gain * (upstream - p.y) + q.loss();
             if j == self.glottis_edge {
@@ -818,7 +813,6 @@ impl Tract {
             self.lung_pressure +=
                 (self.lung_gain * net - self.vent * self.lung_pressure) / (1. + 0.5 * self.vent);
         }
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(bank) = &mut self.pairs {
             bank.pressure(self.paths[start].y, dt);
         }
@@ -869,7 +863,6 @@ impl Tract {
         self.pocket = None;
         self.pocket_bias = 0.;
         self.tension_n = None;
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(bank) = &mut self.pairs {
             bank.rest();
         }
@@ -1054,15 +1047,16 @@ impl Airways {
 
 // Adjacent cells have independent wall memories during each staggered
 // half-step. Vectorise across cells, never across poles. This keeps the
-// order of the dot product and the full eight relaxation times per cell.
-#[cfg(all(
-    target_arch = "wasm32",
-    target_feature = "simd128",
-    feature = "fine-grid"
-))]
+// order of the dot product and the full eight relaxation times per cell,
+// bit-for-bit identical to scalar `Storage::loss` + `Storage::advance` while
+// folding the previous midpoint update into the loss pass (one memory walk
+// per step instead of two).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod lanes {
     use super::{POLES, Storage, Skin, quadratic};
     use std::arch::wasm32::*;
+
+    pub(super) const W: usize = 2;
 
     // Adjacent path fluxes and then adjacent pressures can be advanced
     // together. Store their values contiguously, as in Column. The scalar
@@ -1259,24 +1253,247 @@ mod lanes {
     }
 }
 
+// Native 4-wide safe SIMD kernel (strict mode, bit-for-bit identical to
+// scalar `Storage::loss` + `Storage::advance`). Four adjacent independent
+// cells advance together so two 128-bit NEON / one 256-bit AVX register hide
+// the 8-pole serial sum latency without reassociating any cell's pole sum.
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+mod lanes {
+    use super::{POLES, Skin, Storage, quadratic};
+
+    pub(super) const W: usize = 4;
+
+    pub(super) struct AirwayPairs {
+        pub(super) p: Vec<f64>,
+        pub(super) q: Vec<f64>,
+        flux: Vec<Pair>,
+        pressure: Vec<Pair>,
+        walls: Vec<Wall>,
+    }
+
+    #[repr(align(32))]
+    struct Wall {
+        area: [f64; W],
+        dt_m: [f64; W],
+        resistance: [f64; W],
+        spring: [f64; W],
+        speed: [f64; W],
+        position: [f64; W],
+    }
+
+    impl AirwayPairs {
+        pub(super) fn pack(q: &[Storage], p: &[Storage], skins: &[Skin], dt: f64) -> Self {
+            let n = (p.len() - 1) / W * W;
+            let walls = skins[..n]
+                .chunks_exact(W)
+                .map(|s| Wall {
+                    area: std::array::from_fn(|k| s[k].area),
+                    dt_m: std::array::from_fn(|k| dt / s[k].mass),
+                    resistance: std::array::from_fn(|k| s[k].resistance),
+                    spring: std::array::from_fn(|k| s[k].spring),
+                    position: [0.; W],
+                    speed: [0.; W],
+                })
+                .collect();
+            Self {
+                p: vec![0.; n],
+                q: vec![0.; n + 1],
+                flux: Pair::pack(&q[..n]),
+                pressure: Pair::pack(&p[..n]),
+                walls,
+            }
+        }
+
+        pub(super) fn rest(&mut self) {
+            self.p.fill(0.);
+            self.q.fill(0.);
+            for p in self.flux.iter_mut().chain(&mut self.pressure) {
+                p.memory = [[0.; W]; POLES];
+                p.midpoint = [0.; W];
+            }
+            for w in &mut self.walls {
+                w.position = [0.; W];
+                w.speed = [0.; W];
+            }
+        }
+
+        pub(super) fn flow(
+            &mut self,
+            paths: &[Storage],
+            mut upstream: f64,
+            index: usize,
+            glottis: f64,
+            sample: &mut f64,
+            seal: super::cheeks::Seal,
+        ) {
+            for (j, ((pair, q), p)) in self
+                .flux
+                .iter_mut()
+                .zip(self.q.as_chunks_mut::<W>().0)
+                .zip(self.p.as_chunks::<W>().0)
+                .enumerate()
+            {
+                let y = *q;
+                let d = [upstream - p[0], p[0] - p[1], p[1] - p[2], p[2] - p[3]];
+                let loss = pair.loss(y);
+                let mut delta = std::array::from_fn(|k| pair.gain[k] * d[k] + loss[k]);
+                if j == index / W {
+                    let k = index % W;
+                    *sample = quadratic(
+                        y[k] + 0.5 * (delta[k] + 0.0),
+                        1.0,
+                        0.5 * paths[index].gain * glottis,
+                    );
+                    delta[k] = 2.0 * (*sample - y[k]);
+                }
+                if j == seal.index / W {
+                    let k = seal.index % W;
+                    delta[k] = seal.change(y[k], paths[seal.index].gain, delta[k]);
+                }
+                pair.advance(q, y, delta);
+                upstream = p[W - 1];
+            }
+        }
+
+        pub(super) fn pressure(&mut self, downstream: f64, dt: f64) {
+            self.q[self.p.len()] = downstream;
+            for (((pair, w), p), q) in self
+                .pressure
+                .iter_mut()
+                .zip(&mut self.walls)
+                .zip(self.p.as_chunks_mut::<W>().0)
+                .zip(self.q.windows(W + 1).step_by(W))
+            {
+                let y = *p;
+                let loss = pair.loss(y);
+                let mut delta = [0.0; W];
+                for k in 0..W {
+                    let load = y[k] - w.spring[k] * w.position[k] - w.resistance[k] * w.speed[k];
+                    w.speed[k] += w.dt_m[k] * load;
+                    w.position[k] += dt * w.speed[k];
+                    let free = loss[k] + pair.gain[k] * (q[k] - w.area[k] * w.speed[k]);
+                    delta[k] = free - pair.gain[k] * q[k + 1];
+                }
+                pair.advance(p, y, delta);
+            }
+        }
+    }
+
+    #[repr(align(32))]
+    struct Spectrum {
+        weights: [[f64; W]; POLES],
+        rate: [[f64; W]; POLES],
+    }
+
+    #[repr(align(32))]
+    pub(super) struct Pair {
+        gain: [f64; W],
+        drag: [f64; W],
+        spectrum: Spectrum,
+        memory: [[f64; W]; POLES],
+        midpoint: [f64; W],
+    }
+
+    impl Pair {
+        #[inline(always)]
+        fn loss(&mut self, y: [f64; W]) -> [f64; W] {
+            let mut v = [0.0; W];
+            let mid = self.midpoint;
+            for j in 0..POLES {
+                let m = self.memory[j];
+                let r = self.spectrum.rate[j];
+                let w = self.spectrum.weights[j];
+                let next = std::array::from_fn(|k| m[k] + r[k] * (mid[k] - m[k]));
+                self.memory[j] = next;
+                for k in 0..W {
+                    v[k] += w[k] * next[k];
+                }
+            }
+            std::array::from_fn(|k| v[k] - self.drag[k] * y[k])
+        }
+
+        #[inline(always)]
+        fn integrate(&mut self, y: [f64; W], dy: [f64; W]) -> [f64; W] {
+            self.midpoint = std::array::from_fn(|k| y[k] + 0.5 * dy[k]);
+            std::array::from_fn(|k| y[k] + dy[k])
+        }
+
+        #[inline(always)]
+        fn advance(&mut self, values: &mut [f64; W], y: [f64; W], dy: [f64; W]) {
+            *values = self.integrate(y, dy);
+        }
+
+        pub(super) fn pack(cells: &[Storage]) -> Vec<Self> {
+            cells
+                .chunks_exact(W)
+                .map(|c| {
+                    let spectrum = Spectrum {
+                        weights: std::array::from_fn(|j| std::array::from_fn(|k| c[k].weights[j])),
+                        rate: std::array::from_fn(|j| std::array::from_fn(|k| c[k].rate[j])),
+                    };
+                    Self {
+                        gain: std::array::from_fn(|k| c[k].gain),
+                        drag: std::array::from_fn(|k| c[k].drag),
+                        spectrum,
+                        memory: [[0.0; W]; POLES],
+                        midpoint: [0.0; W],
+                    }
+                })
+                .collect()
+        }
+
+        #[inline(always)]
+        pub(super) fn sweep<const SERIES: bool>(
+            pairs: &mut [Self],
+            cells: &mut [f64],
+            other: &[f64],
+            load: &[f64],
+        ) {
+            let left = other.as_chunks::<W>().0;
+            let right = other[1..].as_chunks::<W>().0;
+            for ((((pair, cell), l), r), h) in pairs
+                .iter_mut()
+                .zip(cells.as_chunks_mut::<W>().0)
+                .zip(left)
+                .zip(right)
+                .zip(load.as_chunks::<W>().0)
+            {
+                pair.step::<SERIES>(cell, l, r, h);
+            }
+        }
+
+        #[inline(always)]
+        fn step<const SERIES: bool>(
+            &mut self,
+            cells: &mut [f64; W],
+            left: &[f64; W],
+            right: &[f64; W],
+            load: &[f64; W],
+        ) {
+            let y = *cells;
+            let loss = self.loss(y);
+            let mut dy = std::array::from_fn(|k| {
+                let d = left[k] - right[k];
+                let force = if SERIES {
+                    d - load[k] * y[k]
+                } else {
+                    d - load[k]
+                };
+                self.gain[k] * force + loss[k]
+            });
+            if SERIES && load.iter().any(|&h| h.to_bits() != 0) {
+                for k in 0..W {
+                    dy[k] /= 1.0 + 0.5 * self.gain[k] * load[k];
+                }
+            }
+            *cells = self.integrate(y, dy);
+        }
+    }
+}
+
 pub(crate) struct Column {
-    #[cfg(all(
-        target_arch = "wasm32",
-        target_feature = "simd128",
-        feature = "fine-grid"
-    ))]
     paired: [Vec<lanes::Pair>; 2],
-    #[cfg(all(
-        target_arch = "wasm32",
-        target_feature = "simd128",
-        feature = "fine-grid"
-    ))]
     p: Vec<f64>,
-    #[cfg(all(
-        target_arch = "wasm32",
-        target_feature = "simd128",
-        feature = "fine-grid"
-    ))]
     q: Vec<f64>,
     nodes: Vec<Storage>,
     edges: Vec<Storage>,
@@ -1364,26 +1581,11 @@ impl Column {
             vec![1.]
         };
         Self {
-            #[cfg(all(
-                target_arch = "wasm32",
-                target_feature = "simd128",
-                feature = "fine-grid"
-            ))]
             paired: [
                 lanes::Pair::pack(&edges),
                 lanes::Pair::pack(&nodes[drive.len()..cells]),
             ],
-            #[cfg(all(
-                target_arch = "wasm32",
-                target_feature = "simd128",
-                feature = "fine-grid"
-            ))]
             p: vec![0.; cells + 1],
-            #[cfg(all(
-                target_arch = "wasm32",
-                target_feature = "simd128",
-                feature = "fine-grid"
-            ))]
             q: vec![0.; cells],
             nodes,
             edges,
@@ -1401,38 +1603,32 @@ impl Column {
         }
     }
 
-    pub fn pressure(&self, index: usize) -> f64 {
-        #[cfg(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        ))]
+    #[inline(always)]
+    fn use_paired(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            self.p[index]
+            self.rings.is_empty()
         }
-        #[cfg(not(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        )))]
-        self.nodes[index].y
+        #[cfg(target_arch = "wasm32")]
+        {
+            true
+        }
+    }
+
+    pub fn pressure(&self, index: usize) -> f64 {
+        if self.use_paired() {
+            self.p[index]
+        } else {
+            self.nodes[index].y
+        }
     }
 
     pub fn axial_flow(&self, edge: usize) -> f64 {
-        #[cfg(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        ))]
-        {
+        if self.use_paired() {
             self.q[edge]
+        } else {
+            self.edges[edge].y
         }
-        #[cfg(not(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        )))]
-        self.edges[edge].y
     }
 
     pub fn flow(&self, index: usize) -> f64 {
@@ -1464,31 +1660,29 @@ impl Column {
             self.shunt[i] += half;
             self.shunt[i + 1] += half * t;
         }
-        #[cfg(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        ))]
-        {
-            // Fine-grid voice has an even edge count, a single driven
-            // node and two scalar boundaries.
-            debug_assert_eq!(self.q.len(), 2 * self.paired[0].len());
+        let paired = self.use_paired();
+        if paired {
             lanes::Pair::sweep::<true>(&mut self.paired[0], &mut self.q, &self.p, &self.shunt);
-        }
-        #[cfg(not(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        )))]
-        for ((edge, pair), &load) in self
-            .edges
-            .iter_mut()
-            .zip(self.nodes.windows(2))
-            .zip(&self.shunt)
-        {
-            let delta = (edge.gain * (pair[0].y - pair[1].y - load * edge.y) + edge.loss())
-                / (1.0 + 0.5 * edge.gain * load);
-            edge.advance(delta);
+            let e_tail = lanes::W * self.paired[0].len();
+            for i in e_tail..self.edges.len() {
+                let edge = &mut self.edges[i];
+                let load = self.shunt[i];
+                let delta = (edge.gain * (self.p[i] - self.p[i + 1] - load * edge.y) + edge.loss())
+                    / (1.0 + 0.5 * edge.gain * load);
+                edge.advance(delta);
+                self.q[i] = edge.y;
+            }
+        } else {
+            for ((edge, pair), &load) in self
+                .edges
+                .iter_mut()
+                .zip(self.nodes.windows(2))
+                .zip(&self.shunt)
+            {
+                let delta = (edge.gain * (pair[0].y - pair[1].y - load * edge.y) + edge.loss())
+                    / (1.0 + 0.5 * edge.gain * load);
+                edge.advance(delta);
+            }
         }
         self.shunt.fill(0.0);
         let radiation = self
@@ -1498,18 +1692,11 @@ impl Column {
         let mut flows = [0.; HOLES];
         for (j, (hole, &lift)) in self.branches.iter_mut().zip(lifts).enumerate() {
             let (i, t) = (hole.node, hole.fraction);
-            #[cfg(all(
-                target_arch = "wasm32",
-                target_feature = "simd128",
-                feature = "fine-grid"
-            ))]
-            let p = (1.0 - t) * self.p[i] + t * self.p[i + 1];
-            #[cfg(not(all(
-                target_arch = "wasm32",
-                target_feature = "simd128",
-                feature = "fine-grid"
-            )))]
-            let p = (1.0 - t) * self.nodes[i].y + t * self.nodes[i + 1].y;
+            let p = if paired {
+                (1.0 - t) * self.p[i] + t * self.p[i + 1]
+            } else {
+                (1.0 - t) * self.nodes[i].y + t * self.nodes[i + 1].y
+            };
             let (mut incoming, mut emitted) = (0., 0.);
             for _ in 0..hole.substeps {
                 flows[j] = hole.step(p, lift, self.memory / hole.substeps as f64, radiation[j]);
@@ -1546,64 +1733,47 @@ impl Column {
             let dp = self.shunt[i] + node.gain * a * q;
             source += a * (node.y + 0.5 * dp);
             node.advance(dp);
-            #[cfg(all(
-                target_arch = "wasm32",
-                target_feature = "simd128",
-                feature = "fine-grid"
-            ))]
-            {
+            if paired {
                 self.p[i] = node.y;
             }
         }
         let n = self.drive.len();
-        #[cfg(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        ))]
-        {
+        if paired {
             lanes::Pair::sweep::<false>(
                 &mut self.paired[1],
                 &mut self.p[n..],
                 &self.q[n - 1..],
                 &self.shunt[n..],
             );
-            let i = n + 2 * self.paired[1].len();
-            if i < self.q.len() {
+            let tail_start = n + lanes::W * self.paired[1].len();
+            for i in tail_start..self.edges.len() {
                 let c = &mut self.nodes[i];
                 c.advance(c.gain * (self.q[i - 1] - self.q[i] - self.shunt[i]) + c.loss());
                 self.p[i] = c.y;
             }
-        }
-        // An optional compliant lining occupies the tail of the
-        // interior nodes. Keep the rigid sweep branch-free.
-        #[cfg(not(target_arch = "wasm32"))]
-        let rigid_end = self.edges.len() - self.rings.len();
-        #[cfg(all(
-            target_arch = "wasm32",
-            not(all(target_feature = "simd128", feature = "fine-grid"))
-        ))]
-        let rigid_end = self.edges.len();
-        #[cfg(not(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        )))]
-        for ((cell, edges), hole) in self.nodes[n..rigid_end]
-            .iter_mut()
-            .zip(self.edges[n - 1..].windows(2))
-            .zip(&self.shunt[n..])
-        {
-            let dp = cell.gain * (edges[0].y - edges[1].y - hole) + cell.loss();
-            cell.advance(dp);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        for (j, ring) in self.rings.iter_mut().enumerate() {
-            let i = rigid_end + j;
-            let cell = &mut self.nodes[i];
-            let net = self.edges[i - 1].y - self.edges[i].y - self.shunt[i];
-            let dp = cell.gain * net + cell.loss();
-            cell.advance(ring.load(cell.y, dp));
+        } else {
+            // An optional compliant lining occupies the tail of the
+            // interior nodes. Keep the rigid sweep branch-free.
+            #[cfg(not(target_arch = "wasm32"))]
+            let rigid_end = self.edges.len() - self.rings.len();
+            #[cfg(target_arch = "wasm32")]
+            let rigid_end = self.edges.len();
+            for ((cell, edges), hole) in self.nodes[n..rigid_end]
+                .iter_mut()
+                .zip(self.edges[n - 1..].windows(2))
+                .zip(&self.shunt[n..])
+            {
+                let dp = cell.gain * (edges[0].y - edges[1].y - hole) + cell.loss();
+                cell.advance(dp);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            for (j, ring) in self.rings.iter_mut().enumerate() {
+                let i = rigid_end + j;
+                let cell = &mut self.nodes[i];
+                let net = self.edges[i - 1].y - self.edges[i].y - self.shunt[i];
+                let dp = cell.gain * net + cell.loss();
+                cell.advance(ring.load(cell.y, dp));
+            }
         }
         let incoming = self.axial_flow(self.edges.len() - 1);
         let end = self.nodes.last_mut().unwrap();
@@ -1622,14 +1792,132 @@ impl Column {
         // Twice the incident plane wave expressed as volume flow.
         self.bell_incident = self.bell_flow + self.bell.characteristic * (end.y + 0.5 * dp);
         end.advance(dp);
-        #[cfg(all(
-            target_arch = "wasm32",
-            target_feature = "simd128",
-            feature = "fine-grid"
-        ))]
-        {
+        if paired {
             *self.p.last_mut().unwrap() = end.y;
         }
         Some(source)
+    }
+}
+
+#[cfg(test)]
+mod fused_diffusive_lane_tests {
+    use super::*;
+
+    fn next_rand(state: &mut u64) -> f64 {
+        *state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((z ^ (z >> 31)) as f64 / u64::MAX as f64) * 2.0 - 1.0
+    }
+
+    #[test]
+    fn fused_paired_column_sweeps_match_scalar_storage_bitwise_on_1000_random_inputs() {
+        let gas = Gas::room();
+        let dt = 1.0 / (48_000.0 * 6.0);
+        let n_cells = 16;
+        let mut scalar_edges: Vec<Storage> = (0..n_cells)
+            .map(|i| {
+                let r = 0.004 + 0.0005 * i as f64;
+                let area = PI * r * r;
+                Storage::series(gas.density * 0.002 / area, r, gas, dt, 0.95)
+            })
+            .collect();
+        let mut scalar_nodes: Vec<Storage> = (0..n_cells)
+            .map(|i| {
+                let r = 0.004 + 0.0005 * i as f64;
+                let vol = PI * r * r * 0.002;
+                Storage::shunt(vol / gas.bulk, r, gas, dt, 1.0)
+            })
+            .collect();
+        let mut paired_edges = lanes::Pair::pack(&scalar_edges);
+        let mut paired_nodes = lanes::Pair::pack(&scalar_nodes);
+        let mut q = vec![0.0; n_cells];
+        let mut p = vec![0.0; n_cells + 1];
+        let mut seed = 0x243f_6a88_85a3_08d3_u64;
+
+        for step in 0..1_000 {
+            let p_in: Vec<f64> = (0..=n_cells).map(|_| 500.0 * next_rand(&mut seed)).collect();
+            let series_load: Vec<f64> = (0..n_cells)
+                .map(|i| {
+                    if (step + i) % 5 == 0 {
+                        1.0e5 * (next_rand(&mut seed) + 1.0)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let shunt_load: Vec<f64> = (0..n_cells)
+                .map(|_| 1.0e-5 * next_rand(&mut seed))
+                .collect();
+
+            // Scalar reference: series edges
+            for i in 0..n_cells {
+                let load = series_load[i];
+                let e = &mut scalar_edges[i];
+                let delta = (e.gain * (p_in[i] - p_in[i + 1] - load * e.y) + e.loss())
+                    / (1.0 + 0.5 * e.gain * load);
+                e.advance(delta);
+            }
+            // Fused lane sweep: series edges
+            lanes::Pair::sweep::<true>(&mut paired_edges, &mut q, &p_in, &series_load);
+            for i in 0..n_cells {
+                assert_eq!(
+                    q[i].to_bits(),
+                    scalar_edges[i].y.to_bits(),
+                    "series edge mismatch at step {step} cell {i}"
+                );
+            }
+
+            // Scalar reference: shunt nodes
+            let q_in: Vec<f64> = (0..=n_cells).map(|_| 1.0e-4 * next_rand(&mut seed)).collect();
+            for i in 0..n_cells {
+                let c = &mut scalar_nodes[i];
+                let dp = c.gain * (q_in[i] - q_in[i + 1] - shunt_load[i]) + c.loss();
+                c.advance(dp);
+            }
+            // Fused lane sweep: shunt nodes
+            lanes::Pair::sweep::<false>(&mut paired_nodes, &mut p[..n_cells], &q_in, &shunt_load);
+            for i in 0..n_cells {
+                assert_eq!(
+                    p[i].to_bits(),
+                    scalar_nodes[i].y.to_bits(),
+                    "shunt node mismatch at step {step} cell {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fused_airway_pairs_match_scalar_tract_bitwise_on_1000_random_inputs() {
+        let gas = Gas::room();
+        let dt = 1.0 / (48_000.0 * 6.0);
+        let mut fused = Tract::new(gas, dt, Voicing::Open, true).expect("mri tract");
+        let mut scalar = Tract::new(gas, dt, Voicing::Open, true).expect("mri tract");
+        assert!(fused.pairs.is_some());
+        scalar.pairs = None;
+
+        let mut seed = 0x1319_8a2e_0370_7344_u64;
+        for step in 0..1_000 {
+            let (p_f, z_f) = fused.prepare(dt);
+            let (p_s, z_s) = scalar.prepare(dt);
+            assert_eq!(p_f.to_bits(), p_s.to_bits(), "tract pressure mismatch at step {step}");
+            assert_eq!(z_f.to_bits(), z_s.to_bits(), "tract impedance mismatch at step {step}");
+            let flow = 2.0e-4 * next_rand(&mut seed);
+            fused.accept(flow);
+            scalar.accept(flow);
+            for i in 0..scalar.cells.len() {
+                assert_eq!(
+                    fused.cell_pressure(i).to_bits(),
+                    scalar.cell_pressure(i).to_bits(),
+                    "cell pressure mismatch at step {step} cell {i}"
+                );
+                assert_eq!(
+                    fused.path_flow(i).to_bits(),
+                    scalar.path_flow(i).to_bits(),
+                    "path flow mismatch at step {step} edge {i}"
+                );
+            }
+        }
     }
 }
