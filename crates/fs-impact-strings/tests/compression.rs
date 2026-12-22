@@ -98,3 +98,63 @@ fn separated_throws_keep_the_unison_and_moving_substrate_passive() {
     cfg.felt_pack_hammers = true;
     assert!(LivePiano::new(&desc, cfg).is_err());
 }
+
+#[test]
+fn recessed_sites_meet_the_same_head_in_geometric_order() {
+    // G1/G3. A plane platen crossing three parallel stops. With no
+    // creep, measured compression must be exactly the positive part
+    // of advance minus support motion minus the installed gap.
+    let mut cfg = Config::live(48_000);
+    cfg.rt0425_hammer_stiffness = true;
+    cfg.rt0425_hammer_dissipation = true;
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let mut p = LivePiano::new(&desc, cfg).unwrap();
+    let gaps = [0.00024, 0., 0.00012];
+    p.seat_contacts(69, &gaps).unwrap();
+    for bad in [[0., 0., f64::NAN], [0., -0.001, 0.], [0., 0., 0.01], [1e-6; 3]] {
+        assert!(p.seat_contacts(69, &bad).is_err());
+    }
+    assert!(p.seat_contacts(69, &gaps[..2]).is_err());
+    assert!(p.seat_contacts(0, &gaps).is_err());
+    assert!(fs_impact_strings::describe(&p).contains("\"69\":[0.00024, 0.0, 0.00012]"));
+    p.note_on(69, 3.).unwrap();
+    assert!(p.seat_contacts(69, &[0.; 3]).is_err());
+    let mut start = [None; 3];
+    for i in 0..600 {
+        assert!(p.step().is_finite());
+        let s = p.strike_probe(69).unwrap();
+        if !s.flying { continue; }
+        for m in 0..3 {
+            let travel = s.crown_m - s.wire_m[m] - gaps[m];
+            assert!((s.elastic_m[m] - travel.max(0.)).abs() < 1e-12);
+            if s.force_n[m] > 0. { start[m].get_or_insert(i); }
+        }
+    }
+    assert!(start.iter().all(Option::is_some));
+    assert!(start[1] < start[2] && start[2] < start[0], "{start:?}");
+    assert!(p.take_error().is_none());
+    assert!(p.close_ledger().residual_j.abs() < 1e-9);
+}
+
+#[test]
+fn a_flush_face_is_the_same_throw_and_a_shift_still_misses_the_last_member() {
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let mut a = LivePiano::new(&desc, Config::live(48_000)).unwrap();
+    let mut b = a.clone();
+    b.seat_contacts(84, &[0.; 3]).unwrap();
+    let mut shift = a.clone();
+    shift.seat_contacts(84, &[0.00015, 0.00005, 0.]).unwrap();
+    shift.set_una_corda(true);
+    for p in [&mut a, &mut b, &mut shift] { p.note_on(84, 3.).unwrap(); }
+    let mut load = 0.;
+    for _ in 0..1200 {
+        assert_eq!(a.step().to_bits(), b.step().to_bits());
+        assert!(shift.step().is_finite());
+        let forces = shift.strike_probe(84).unwrap().force_n;
+        assert_eq!(forces[2], 0.);
+        load += forces[0] + forces[1];
+    }
+    assert!(load > 0.);
+    assert!(shift.take_error().is_none());
+    assert!(shift.close_ledger().residual_j.abs() < 1e-9);
+}

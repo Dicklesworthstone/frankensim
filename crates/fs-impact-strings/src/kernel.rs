@@ -1623,6 +1623,8 @@ struct ACourse {
 
 #[derive(Clone, Debug)]
 struct Contact {
+    /// Undeformed surface behind the reference crown, along the drive [m].
+    recession_m: f64,
     state: felt::State,
     memory: relaxation::Memory,
     overlap: f64,
@@ -2394,7 +2396,7 @@ impl ImpactAssembly {
             let rest = model.rest(CATCH_DISTANCE);
             let rest_energy = model.energy(&rest, CATCH_DISTANCE);
             let contacts = (0..c.unison)
-                .map(|_| Contact { state: law.initial_state(), memory: relaxation::Memory::default(), overlap: -CATCH_DISTANCE, force: 0.0, stored_j: 0.0, enabled: true })
+                .map(|_| Contact { recession_m: 0., state: law.initial_state(), memory: relaxation::Memory::default(), overlap: -CATCH_DISTANCE, force: 0.0, stored_j: 0.0, enabled: true })
                 .collect();
             keys.push(Key {
                 midi: c.midi,
@@ -2545,6 +2547,34 @@ impl ImpactAssembly {
     }
 
     pub fn config(&self) -> &Config { &self.cfg }
+
+    /// Set the initial clearances between a common striker and the individual
+    /// spans it meets. SI metres along the direction of impact. One face
+    /// must be flush with the crown. Recessions move the entire compliant
+    /// column and leave its thickness, force law and lever arm unchanged.
+    /// Only allowed before the first blow or step, never under load.
+    pub fn seat_contacts(&mut self, midi: u8, recessions_m: &[f64]) -> Result<(), String> {
+        let ci = self.key_index(midi).ok_or("contact key outside assembly")?;
+        let key = &mut self.keys[ci];
+        if self.counters.samples != 0 || self.counters.note_ons != 0 || !self.pending_on.is_empty()
+            || key.active || key.pending_strike.is_some() {
+            return Err("contact seating requires an unplayed assembly".into());
+        }
+        if recessions_m.len() != key.contacts.len() || !recessions_m.contains(&0.)
+            || recessions_m.iter().any(|&x| !(0.0..key.thickness).contains(&x)) {
+            return Err("supply one gap per member below column thickness and a flush face".into());
+        }
+        for (site, &gap) in key.contacts.iter_mut().zip(recessions_m) {
+            site.recession_m = gap;
+            site.overlap = -CATCH_DISTANCE - gap;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn contact_seating(&self) -> impl Iterator<Item = (u8, Vec<f64>)> + '_ {
+        self.keys.iter().filter(|k| k.contacts.iter().any(|c| c.recession_m != 0.))
+            .map(|k| (k.midi, k.contacts.iter().map(|c| c.recession_m).collect()))
+    }
 
     /// The actual receiver path; close-microphone configurations can refuse
     /// the requested FFT partition and retain direct convolution.
@@ -3496,7 +3526,7 @@ impl ImpactAssembly {
             let key = &self.keys[ci];
             let c = &key.contacts[s.member];
             let free = key.law.eps_residual(&c.state) * key.thickness + key.creep.deformation(&c.memory);
-            launch = launch.min(x + free - LAUNCH_CLEARANCE);
+            launch = launch.min(x + c.recession_m + free - LAUNCH_CLEARANCE);
         }
         let key = &mut self.keys[ci];
         for (member, c) in key.contacts.iter_mut().enumerate() {
@@ -3508,7 +3538,7 @@ impl ImpactAssembly {
         key.relaxing = false;
         let y = key.model.position(&key.motion);
         for (member, c) in key.contacts.iter_mut().enumerate() {
-            c.overlap = y - positions[member];
+            c.overlap = y - positions[member] - c.recession_m;
             c.force = 0.0;
             c.stored_j = 0.0;
         }
@@ -4208,13 +4238,14 @@ impl ImpactAssembly {
                 // return 0 at its first residual. Such sites need no solve.
                 let face = key.law.eps_residual(&old.state) * key.thickness;
                 let start = old.overlap - key.creep.deformation(&old.memory);
-                let end = free - position - key.creep.free_deformation(&old.memory);
+                let gap = free - position - old.recession_m;
+                let end = gap - key.creep.free_deformation(&old.memory);
                 if old.force == 0.0 && start <= face && end <= face && start <= 0.0 && end <= 0.0 {
                     continue;
                 }
                 self.c_key.push(ci);
                 self.c_member.push(s.member);
-                self.c_gap.push(free - position);
+                self.c_gap.push(gap);
                 self.c_force.push(old.force);
                 self.c_lift.push(s.lift_total);
             }
@@ -4334,7 +4365,7 @@ impl ImpactAssembly {
             key.pending_strike = None;
             for c in &mut key.contacts {
                 c.memory = relaxation::Memory::default();
-                c.overlap = -CATCH_DISTANCE;
+                c.overlap = -CATCH_DISTANCE - c.recession_m;
                 c.force = 0.0;
                 c.stored_j = 0.0;
             }
@@ -4395,7 +4426,7 @@ impl ImpactAssembly {
                 let (memory, viscous) = key.creep.advance(&old.memory, force);
                 felt_loss += viscous;
                 if key.active {
-                    let end = y - positions[member];
+                    let end = y - positions[member] - old.recession_m;
                     if old.enabled {
                         let start_elastic = old.overlap - key.creep.deformation(&old.memory);
                         let end_elastic = end - key.creep.deformation(&memory);
@@ -4424,7 +4455,7 @@ impl ImpactAssembly {
                     key.relaxing = true;
                     key.last_force = 0.0;
                     for c in &mut key.contacts {
-                        c.overlap = -CATCH_DISTANCE;
+                        c.overlap = -CATCH_DISTANCE - c.recession_m;
                         c.force = 0.0;
                         c.stored_j = 0.0;
                     }

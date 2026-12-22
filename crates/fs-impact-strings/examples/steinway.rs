@@ -5,6 +5,7 @@
 //! steinway BOARD.bin PERFORMANCE.csv SECONDS NEW_DIRECTORY [options]
 //!     --felt-pack | --rt-contact | --voiced | --elastic-impact
 //!     --tune, --axial, --una-corda, --dry
+//!     --seat FILE.csv  optional rows of key, gap for each member [m], no header
 //!     --bank HZ, --modes N, --scale FILE.csv, --sound-only, --wire-packs DIR
 //!     --lateral HZ, --band HZ, --axial [--longitudinal HZ] [--wake RATIO]
 //!     --guided uses the concert guide and accepts sampled support events
@@ -148,10 +149,12 @@ fn main() -> Result<(), Failure> {
     let (mut tune, mut axial, mut shift, mut dry, mut observe) = (false, false, false, false, true);
     let (mut longitudinal, mut wake) = (None, None);
     let mut scale = None;
+    let mut seat = None;
     let mut wire = None;
     let mut flags = args[4..].iter();
     while let Some(flag) = flags.next() {
         match flag.as_str() {
+            "--seat" if seat.is_none() => seat = Some(flags.next().ok_or("missing seat file")?),
             "--guided" => cfg.damper_guide = Some(fs_impact_strings::concert_guide()),
             "--voiced" | "--elastic-impact" => {
                 if cfg.compression_series.is_some() {
@@ -285,6 +288,17 @@ fn main() -> Result<(), Failure> {
     } else {
         LivePiano::new(&desc, cfg)?
     };
+    if let Some(path) = seat {
+        let mut seen = std::collections::BTreeSet::new();
+        for line in fs::read_to_string(path)?.lines() {
+            let mut fields = line.split(',');
+            let key: u8 = fields.next().ok_or("missing key")?.parse()?;
+            if !seen.insert(key) { return Err(format!("duplicate seat {key}").into()); }
+            let gaps = fields.map(str::parse).collect::<Result<Vec<f64>, _>>()?;
+            piano.seat_contacts(key, &gaps)?;
+        }
+        if seen.is_empty() { return Err("empty seat file".into()); }
+    }
     piano.set_una_corda(shift);
     let description = fs_impact_strings::describe(&piano);
     println!("{description}");

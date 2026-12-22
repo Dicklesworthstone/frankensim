@@ -83,6 +83,14 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
     let gas = piano.acoustic_gas();
     let rate = f64::from(output_rate);
     let freqs = piano.board_frequencies_hz();
+    let mut seats = String::new();
+    for (key, gaps) in piano.contact_seating() {
+        if !seats.is_empty() { seats.push(','); }
+        seats.push_str(&format!("\"{key}\":{gaps:?}"));
+    }
+    if !seats.is_empty() {
+        seats = format!("\"siteRecessionsM\":{{{seats}}},");
+    }
     let guide = c.damper_guide.map_or_else(|| "null".to_owned(), |g| {
         format!("{{\"strokeM\":{},\"compressionM\":{},\"accelerationMS2\":{}}}",
             g.stroke_m(), g.compression_m(), g.acceleration_m_s2())
@@ -119,7 +127,7 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
             "\"fullScalePa\":{},\"midiMaxVelocityMS\":{},\"stations\":{},",
             "\"lateralBankHz\":{},\"lateralDragRatio\":{},",
             "\"silentBankHz\":{},\"silentBankModes\":{},\"stringStretchingSelected\":{},\"stretchDormancyRatio\":{:e},\"stretchWavesKeys\":{},\"stretchLinearKeys\":{},\"damperSpecificationSelected\":{},",
-            "\"damperGuide\":{},\"retireRingingJ\":{:e},\"retireDampedJ\":{:e},\"stringDamping\":\"{}\",\"hammerLaw\":\"{}\",",
+            "{}\"damperGuide\":{},\"retireRingingJ\":{:e},\"retireDampedJ\":{:e},\"stringDamping\":\"{}\",\"hammerLaw\":\"{}\",",
             "\"stringGasLoading\":\"{}\",\"stringMaterials\":{},\"atmosphericPropagation\":{}}}"
         ),
         output_rate, c.sample_rate, substeps, piano.courses().len(), piano.total_strings(), piano.table_modes(),
@@ -135,7 +143,7 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
         c.silent_bank_hz, piano.bank_modes(), c.string_stretching.is_some(), c.stretch_dormancy_ratio,
         piano.stretch_waves_keys(), piano.courses().len().saturating_sub(piano.stretch_waves_keys()),
         c.damper_specification.is_some(),
-        guide, c.retire_ringing_j, c.retire_damped_j,
+        seats, guide, c.retire_ringing_j, c.retire_damped_j,
         if let Some(materials) = piano.string_materials() {
             match materials.bending_loss_law() {
                 crate::preparation::materials::BendingLossLaw::KelvinVoigt => "source-kelvin-voigt",

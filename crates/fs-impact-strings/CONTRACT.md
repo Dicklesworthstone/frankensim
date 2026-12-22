@@ -84,3 +84,16 @@ that crossing. No second approach delay is added to the audio. Each
 attack starts on a resting lever. A release can interrupt the subsequent
 finger motion. A repeated attack does not reconstruct the prior jack
 position or any transverse motion of the hand.
+
+## Contact seating
+
+Before the first strike or step, `seat_contacts` accepts one normal
+recession per member in metres. At least one is flush. Each is finite,
+nonnegative and smaller than the initial facing thickness. The head
+still has one trajectory. Each contact subtracts its own gap from the
+advance relative to the moving support, including on relaunch. A gap
+adds no initial preload or energy. The baseline is a level face.
+`tests/compression.rs` checks the independent geometric overlap, order
+of first load, ledger closure, shift and zero-gap pressure identity
+(G1, G3, G5). Gaps describe an installation. The model does not
+infer wear, crown tilt or offsets from a recording.
