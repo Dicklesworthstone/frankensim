@@ -77,6 +77,22 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     materials: [PACKS.mylar, PACKS.hickory, PACKS.n2],
     summary: 'Hickory tip Hertz strike on Mylar heads coupled across sealed N₂ cavity with baffled-pressure microphones.',
   }),
+  item('diaphragm_pressure_step', 'Pressure step on a taut diaphragm', {
+    materials: [PACKS.mylar],
+    summary: 'Compare arrivals at 0.75 m and 1.5 m after a 1 Pa pressure step excites the fundamental mode of a PET film.',
+  }),
+  item('diaphragm_pickups', 'Directional diaphragm pickups', {
+    materials: [PACKS.mylar],
+    summary: 'Compare five microphone responses at one point, including cardioids facing toward and away from the film.',
+  }),
+  item('diaphragm_gas_spring', 'Diaphragm over sealed nitrogen', {
+    materials: [PACKS.mylar, PACKS.n2],
+    summary: 'Track chamber pressure and volume alongside the near and far microphones as the diaphragm compresses the gas.',
+  }),
+  item('pneumatic_coupling', 'Two diaphragms coupled through nitrogen', {
+    materials: [PACKS.mylar, PACKS.n2],
+    summary: 'Drive opposite ends of a sealed cell and compare the two acoustic signals with the gas pressure and volume.',
+  }),
   item('gas_piston', 'Single-acting N₂ gas piston', {
     materials: [PACKS.steel, PACKS.n2],
     analyses: ['transient', 'modal'],
