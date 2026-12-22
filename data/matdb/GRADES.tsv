@@ -1,0 +1,29 @@
+# Which material names mean the same alloy, compound or product (frankensim-rc-1109-root-3gc12.29.32).
+# A joint card was measured between two particular surfaces. This list says when a body's material is one of them.
+# name: the exact chemistry text of a joint card's surface, or the exact name a material card declares.
+# grade: alloy and temper as the source states them. Without a temper, the source does not state one.
+# basis: the words in the source that support the row.
+# Rule: a name is listed only when its own source states the grade. Names not listed here match only themselves.
+# Rule: a different temper is a different grade. A coated surface is not its substrate.
+# Not listed on purpose: stainless-304a-nasa-cr-71699, whose source gives no basis for equating it with another 304.
+grade	name	basis
+6061-T6	6061-T6 aluminum alloy	Atkins 1964, Table I samples
+6061-T6	aluminum-6061-t6-cryogenic	NIST: Aluminum 6061-T6 (UNS A96061)
+AISI 304	Type 304 stainless steel (SS304)	Atkins 1964, Smuda 1968, Chang 2026; temper unstated
+AISI 304	stainless-304-nist-cryogenic	NIST: 304 Stainless (UNS S30400); temper unstated
+AISI 316	stainless-316-nist-cryogenic	NIST: 316 Stainless (UNS S31600); temper unstated
+AISI 316	stainless-316-20c-engineering-reference	316 stainless steel (UNS S31600); temper unstated
+AISI 316	stainless-316-nasa-tp216435	generic 316 stainless steel
+AISI 316L	Type 316L austenitic stainless steel	Mi 2023; temper unstated
+AISI 316L	stainless-14404-thyssenkrupp-reference	316L / EN 1.4404 producer reference
+AZ31B	AZ31B magnesium alloy	Atkins 1964; temper unstated
+AZ31B	magnesium-az31b-luxfer-2018	Elektron Spec Grade AZ31B rolled sheet, plate and coil
+OFHC copper	OFHC copper (oxygen-free high-conductivity, electrical grade)	Atkins 1964; temper unstated
+OFHC copper	ofhc-copper-rrr100	NIST: OFHC Copper (UNS C10100/C10200)
+AISI 52100	AISI 52100 chrome bearing steel	NASA 52100 friction tests
+AISI 52100	SAE 52100 source-Table-1 composition	NASA 52100 friction tests
+AISI 52100	aisi-52100-cvm-hot-hardness	NASA-TN-D-6632: AISI 52100, consumable vacuum melted
+UO2	UO2	VERA 17x17 pellet outer surface
+UO2	uo2-solid-fink2000-iaea1496	Fink 2000: unirradiated stoichiometric solid UO2
+water	H2O	liquid pressurized-water-reactor coolant
+water	water-liquid-iapws-sr6-08	IAPWS SR6-08: ordinary water, stable liquid

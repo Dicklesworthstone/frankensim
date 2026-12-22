@@ -33,6 +33,7 @@ use fs_qty::{Dims, QuantitySpec};
 pub mod airfoil;
 mod cards;
 mod contact_pack;
+mod grades;
 mod hardness;
 mod interface;
 mod interface_pack;
@@ -65,6 +66,7 @@ pub use cards::{
     LawParameter, MATDB_SCHEMA_VERSION, MaterialCard, MaterialStateId,
 };
 pub use contact_pack::{ContactLawCard, ContactPackError, ContactReceipt};
+pub use grades::same_material;
 pub use hardness::{HardnessLoadStep, HardnessTestContext};
 pub use interface::{InterfaceSystemCard, SurfaceSpec, SystemContext};
 pub use interface_pack::{
