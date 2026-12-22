@@ -214,9 +214,7 @@ function render(){
   }
   if(!manual){
     bar=barAt(t);
-    $("seek").value=t;
     if($("bars").selectedIndex!==bar)$("bars").selectedIndex=bar;
-    $("marker").style.left=100*t/tr.limit+"%";
     setText($("time").firstChild,elapsed(t)+" ");
     title("play",tr.playing?"Pause":t>=tr.limit-1?"Replay":"Play");
     title("widePlay",$("play").textContent);
@@ -349,6 +347,12 @@ function render(){
     }
   }
   if(!study)probes(d);
+  // Move the scrubber after the tablature and charts have measured
+  // their canvases. The cursor's changing position invalidates layout.
+  if(!manual){
+    $("seek").value=t;
+    $("marker").style.left=100*t/tr.limit+"%";
+  }
   stage?.render(d);
   const event=hands[selected];
   const message=manual?"Playing by hand · "+(shape?.name??chord):tr.name==="gold"?"14K gold · solid wires tuned one octave down":
