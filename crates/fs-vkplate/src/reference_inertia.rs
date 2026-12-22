@@ -57,7 +57,7 @@ impl Body {
         s: &PlateSpec<'_>,
         density: PlateReferenceDensity<'_>,
     ) -> Result<Self, String> {
-        Self::plate_impl(name, s, None, false, Some(density))
+        Self::plate_impl(name, s, None, false, Some(density), &[])
     }
 
     /// The same original reference inventory with a sourced plane-stress
@@ -78,7 +78,7 @@ impl Body {
         if !s.bending {
             return Err("bending viscosity requires the plate bending operator".into());
         }
-        Self::plate_impl(name, s, Some((source, angle_rad)), false, Some(density))
+        Self::plate_impl(name, s, Some((source, angle_rad)), false, Some(density), &[])
     }
 }
 

@@ -253,19 +253,40 @@ enum FilmLoss<'a> {
     NoSurfaceLoss,
 }
 
-fn head_body(name: &str, r: f64, grid: f64, hd: Head, muffle: Option<(f64, f64, f64, f64)>, elastic: (f64, f64, f64), loss: FilmLoss) -> Result<Body, String> {
+fn head_body(
+    name: &str,
+    drum: &DrumSpec,
+    hd: Head,
+    elastic: (f64, f64, f64),
+    loss: FilmLoss,
+    cutouts: &[CircularCutout],
+) -> Result<Body, String> {
     let t = hd.thickness;
     let th = move |_r: f64| t;
     let z = |_r: f64| 0.0;
     let spec = PlateSpec {
-        radius: r, hole: 0.0, grid, edge: Edge::Clamped, thickness: &th, rest_height: &z,
-        young: elastic.0, poisson: elastic.1, density: elastic.2, tension: hd.tension, bending: true,
-        nonlinear: Nonlinear::Berger, t60: hd.t60, support: None, muffle,
+        radius: drum.radius,
+        hole: 0.0,
+        grid: drum.grid,
+        edge: Edge::Clamped,
+        thickness: &th,
+        rest_height: &z,
+        young: elastic.0,
+        poisson: elastic.1,
+        density: elastic.2,
+        tension: hd.tension,
+        bending: true,
+        nonlinear: Nonlinear::Berger,
+        t60: hd.t60,
+        support: None,
+        muffle: drum.muffle,
     };
     match loss {
-        FilmLoss::FittedT60 => Body::plate(name, &spec),
-        FilmLoss::Sourced(law, angle) => Body::plate_with_viscosity(name, &spec, law, angle),
-        FilmLoss::NoSurfaceLoss => Body::plate_without_surface_loss(name, &spec),
+        FilmLoss::FittedT60 => Body::perforated_plate(name, &spec, cutouts),
+        FilmLoss::Sourced(law, angle) => {
+            Body::plate_impl(name, &spec, Some((law, angle)), false, None, cutouts)
+        }
+        FilmLoss::NoSurfaceLoss => Body::plate_impl(name, &spec, None, false, None, cutouts),
     }
 }
 
@@ -334,7 +355,7 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
     if !s.port_flow_loss.is_finite() || s.port_flow_loss < 0.0 || (s.port.is_none() && s.port_flow_loss != 0.0) {
         return Err("drum vent loss needs a vent and a finite nonnegative coefficient K".into());
     }
-    if s.port.is_some_and(|radius| !radius.is_finite() || radius <= 0.0 || radius > 0.4 * s.radius) {
+    if s.port.is_some_and(|radius| !radius.is_finite() || radius <= 0.0 || radius >= 0.4 * s.radius) {
         return Err("drum vent radius must be positive and fit at the declared off-center opening".into());
     }
     if s.pillow.is_some() && s.muffle.is_some() {
@@ -369,13 +390,36 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
         notes.extend(m.head_reduction_notes());
         notes.push(if preset_striker { KICK_BEATER_PRESET_RECEIPT.into() } else { m.striker_tip_note() });
     }
-    let mut batter = head_body(&format!("{} batter", s.name), s.radius, s.grid, s.batter, s.muffle, primary, batter_loss)?;
+    let mut batter = head_body(
+        &format!("{} batter", s.name),
+        s,
+        s.batter,
+        primary,
+        batter_loss,
+        &[],
+    )?;
     batter.origin = [0.0, 0.0, 0.0];
     batter.facing = 1.0;
-    let mut reso = head_body(&format!("{} resonant", s.name), s.radius, s.grid, s.reso, s.muffle, secondary, reso_loss)?;
+    // The vent replaces film. Its geometry also locates the air plug below.
+    let opening = s.port.map(|radius| CircularCutout {
+        center: [0.0, -0.6 * s.radius],
+        radius,
+    });
+    let mut reso = head_body(
+        &format!("{} resonant", s.name),
+        s,
+        s.reso,
+        secondary,
+        reso_loss,
+        opening.as_slice(),
+    )?;
     reso.origin = [0.0, 0.0, -s.depth];
     reso.facing = -1.0;
-    notes.push(format!("heads: {} nodes each at {:.1} mm; (0,1) in vacuo {:.0} / {:.0} Hz", batter.n, s.grid * 1e3, f01(s.radius, s.batter, primary.2), f01(s.radius, s.reso, secondary.2)));
+    if opening.is_some() {
+        notes.push(format!("heads: {} batter and {} resonant nodes at {:.1} mm, free vent rim. The added-mass and radiation models retain the full-disc approximation.", batter.n, reso.n, s.grid * 1e3));
+    } else {
+        notes.push(format!("heads: {} nodes each at {:.1} mm; (0,1) in vacuo {:.0} / {:.0} Hz", batter.n, s.grid * 1e3, f01(s.radius, s.batter, primary.2), f01(s.radius, s.reso, secondary.2)));
+    }
     // outside air on each head's volume motion: a baffled piston's radiation mass, 8 rho a^3 / 3
     batter.air_mass = 8.0 * gas.density * s.radius.powi(3) / 3.0;
     reso.air_mass = batter.air_mass;
@@ -446,8 +490,9 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
     }
     let bi = ins.add(batter);
     let ri = ins.add(reso);
-    let port = s.port.map(|pr| -> Result<Port, String> {
-        let mut q = Port::new(pr, s.reso.thickness, [0.0, -0.6 * s.radius, -s.depth], -1.0);
+    let port = opening.map(|cut| -> Result<Port, String> {
+        let pr = cut.radius;
+        let mut q = Port::new(pr, s.reso.thickness, [cut.center[0], cut.center[1], -s.depth], -1.0);
         // small-ka radiation resistance at the Helmholtz frequency of cavity plus port
         let v = PI * s.radius * s.radius * s.depth;
         let fh = gas.sound_speed / (2.0 * PI) * (q.area / (v * q.length)).sqrt();
@@ -1514,6 +1559,169 @@ pub fn attach_viscoelastic_wires(p: &mut Piece, spec: &DrumSpec) -> Result<Strin
         "snare wire contact loss (opt-in, ALL-IN; .372 rulings 14513): viscoelastic Hertz F = K (d^1.5 + 1.5 A d^0.5 d') on all {count} wire contacts, replacing the declared Hunt-Crossley 2 s/m; A = {a:.4e} s = tan delta {tan_contact:.5} / (2 pi {f_ref:.1} Hz): the film card's {tan_film:.4} at its band edge {band_hi:.0} Hz (the read lies above the band) times the film's {share:.4} share of the contact compliance (steel E {:.4e} Pa, nu {nu_s} assumed; film E {:.4e} Pa, nu {}), read at the half-period of one turn ({m_turn:.4e} kg, K {k_turn:.4e} N/m^1.5) on a rigid film at the declared v_ref {v_ref} m/s (the log-centre of 0.01-1 m/s; a decade in v_ref moves A by 1.58x); one retardation time for shear and bulk is an assumption (lossless bulk: Brilliantov Eq. 4 gives 0.19 tau_E, the E* correspondence 0.89 tau_E); the model's contacts (a turn against one free head node) last about half as long, so they carry about twice the loss a read at their own duration would give",
         steel.young_modulus_pa(), film.0, film.1
     ))
+}
+
+// Even mono float32 data has to fit the 32-bit RIFF length after the header.
+const MAX_WAV_SAMPLES: usize = (u32::MAX as usize - 36) / 4;
+
+fn checked_duration(seconds: f64) -> Result<f64, String> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err("seconds must be finite and positive".into());
+    }
+    if seconds * OUT_RATE > MAX_WAV_SAMPLES as f64 {
+        return Err("duration exceeds the float32 WAV size limit".into());
+    }
+    Ok(seconds)
+}
+
+/// Parse the output duration in seconds before building an offline kit.
+pub fn parse_duration(text: &str) -> Result<f64, String> {
+    checked_duration(text.parse().map_err(|_| "expected seconds")?)
+}
+
+/// Admit a complete `time_s,speed_m_s` score. Both the CPU and the device
+/// cursor must see every stroke in the order in which it was written.
+pub fn parse_score(text: &str, seconds: f64) -> Result<Vec<(f64, f64)>, String> {
+    checked_duration(seconds)?;
+    let mut hits = Vec::new();
+    let mut first = true;
+    for (line, row) in text.lines().enumerate() {
+        if row.trim().is_empty() {
+            continue;
+        }
+        let error = || {
+            format!(
+                "hits line {}: expected time_s,speed_m_s with strictly increasing times in [0, {seconds}) and finite positive speeds",
+                line + 1
+            )
+        };
+        let (time, speed) = row.split_once(',').ok_or_else(error)?;
+        let (time, speed) = (time.trim(), speed.trim());
+        let header = first && time == "time_s" && speed == "speed_m_s";
+        first = false;
+        if header {
+            continue;
+        }
+        let t = time.parse::<f64>().map_err(|_| error())?;
+        let v = speed.parse::<f64>().map_err(|_| error())?;
+        if !(0.0..seconds).contains(&t)
+            || !v.is_finite()
+            || v <= 0.0
+            || hits.last().is_some_and(|&(previous, _)| t <= previous)
+        {
+            return Err(error());
+        }
+        hits.push((t, v));
+    }
+    if hits.is_empty() {
+        return Err("hits must contain at least one stroke".into());
+    }
+    Ok(hits)
+}
+
+/// Check the rendered channels before opening a WAV and return peak pressure [Pa].
+pub fn validate_pcm(channels: &[Vec<f64>]) -> Result<f64, String> {
+    let frames = channels.first().map_or(0, Vec::len);
+    if frames == 0 || channels.iter().any(|c| c.len() != frames) {
+        return Err("expected nonempty, equal-length pressure channels".into());
+    }
+    if channels.len() > u16::MAX as usize / 4 || frames > MAX_WAV_SAMPLES / channels.len() {
+        return Err("pressure channels exceed the float32 WAV size limit".into());
+    }
+    let mut peak = 0.0_f64;
+    for (channel, samples) in channels.iter().enumerate() {
+        for (frame, &sample) in samples.iter().enumerate() {
+            // f64::max ignores NaN, and a finite f64 can overflow in the WAV.
+            if !(sample as f32).is_finite() {
+                return Err(format!(
+                    "invalid float32 output at channel {channel}, frame {frame}"
+                ));
+            }
+            peak = peak.max(sample.abs());
+        }
+    }
+    Ok(peak)
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::*;
+
+    #[test]
+    fn g0_score_retains_every_stroke_with_or_without_a_header() {
+        for score in [
+            "0,2.5\n0.075,1.25\n0.2,4.5",
+            "\n time_s, speed_m_s \r\n0,2.5\n\n0.075,1.25\n0.2,4.5\n",
+        ] {
+            assert_eq!(
+                parse_score(score, 0.3).unwrap(),
+                [(0.0, 2.5), (0.075, 1.25), (0.2, 4.5)]
+            );
+        }
+    }
+
+    #[test]
+    fn g0_invalid_strokes_refuse_the_whole_score_at_the_source_line() {
+        for invalid in [
+            "typo,4",
+            "0.1",
+            "0.1,2,extra",
+            "0.1,-2",
+            "0.1,0",
+            "0.1,NaN",
+            "0.1,inf",
+            "NaN,2",
+            "inf,2",
+            "-0.1,2",
+            "0,2",
+            "0.005,2",
+            "1,2",
+            "time_s,speed_m_s",
+        ] {
+            let error =
+                parse_score(&format!("time_s,speed_m_s\n0.005,2\n{invalid}"), 1.0).unwrap_err();
+            assert!(error.contains("line 3"), "{invalid}: {error}");
+        }
+        for empty in ["", "\n", "time_s,speed_m_s\n"] {
+            assert!(
+                parse_score(empty, 1.0)
+                    .unwrap_err()
+                    .contains("at least one stroke")
+            );
+        }
+    }
+
+    #[test]
+    fn g0_duration_must_fit_a_finite_render() {
+        assert_eq!(parse_duration("0.3").unwrap(), 0.3);
+        for invalid in ["0", "-1", "NaN", "inf", "seconds", "1e300"] {
+            assert!(parse_duration(invalid).is_err(), "{invalid}");
+        }
+        for seconds in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert!(parse_score("0.005,2", seconds).is_err());
+        }
+    }
+
+    #[test]
+    fn g0_pcm_checks_every_sample_before_writing() {
+        assert_eq!(
+            validate_pcm(&[vec![0.0, -1.0, f32::MAX as f64]]).unwrap(),
+            f32::MAX as f64
+        );
+        for invalid in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            -f64::MAX,
+        ] {
+            let error = validate_pcm(&[vec![0.0, 1.0], vec![-0.5, invalid]]).unwrap_err();
+            assert!(error.contains("channel 1, frame 1"));
+        }
+        assert!(validate_pcm(&[]).is_err());
+        assert!(validate_pcm(&[vec![]]).is_err());
+        assert!(validate_pcm(&[vec![1.0], vec![1.0, 2.0]]).is_err());
+    }
 }
 
 /// Run a piece for `seconds` of output after its settling time; returns 48 kHz pressure [Pa].
@@ -2914,7 +3122,21 @@ mod head_dipole_tests {
 
     /// Two identical heads of the card's build (Berger stretch, no surface loss) on a small drum, so these run in seconds.
     fn head(name: &str) -> Body {
-        head_body(name, RADIUS, GRID, tom(12.0).batter, None, kit_card::shipped().mylar, FilmLoss::NoSurfaceLoss).unwrap()
+        let spec = DrumSpec {
+            radius: RADIUS,
+            grid: GRID,
+            muffle: None,
+            ..tom(12.0)
+        };
+        head_body(
+            name,
+            &spec,
+            spec.batter,
+            kit_card::shipped().mylar,
+            FilmLoss::NoSurfaceLoss,
+            &[],
+        )
+        .unwrap()
     }
 
     /// Start a head at rest in the (0,1) shape, `outward` metres per unit of the shape, outward positive.

@@ -11,6 +11,12 @@ decimated pressure to a floating-point WAV.
 
 ## Admission
 
+`render-gpu` checks every score with `fs_vkplate::kit::parse_score` before
+batch padding. It validates pressure samples before writing each WAV. Chunk
+joins retain the decimation filter's support across the fade. G3 compares
+full-history chunks against one continuous CPU run. Shorter pre-roll can
+omit ringing from earlier strokes and has no equivalence guarantee.
+
 `Batch::prepare` packs unstepped states. Each assembly needs the same
 material, atmosphere, clock, grid operators, links, applied force program,
 contacts, cavity operators and receiver taps. Initial motion and scheduled

@@ -10,7 +10,7 @@ range on one NVIDIA device. Their callbacks receive pressures in step,
 state, receiver order. The library tests include a driven calibration piston.
 
 The `render-gpu` command supplies the kit descriptions. It still accepts
-kick, snare, toms, hi-hat, crash and ride. Automatic selection falls back to
+kick, snare, toms, hi-hat, splash, crash and ride. Automatic selection falls back to
 the CPU if device preparation refuses a physical operator. Explicit devices
 and `--check` report refusal. A calculation that has started on a device
 never silently retries on the CPU.
@@ -40,7 +40,10 @@ render-gpu --check PIECE SECONDS [--airy f64|f32]                    # CPU vs GP
 render-gpu --precompile sm_89                                        # fill the kernel cache, no GPU needed
 ```
 
-`PIECE` and `HITS.csv` are those of fs-vkplate's `perform` example.
+`PIECE` and `HITS.csv` follow fs-vkplate's [`perform` example](../fs-vkplate/README.md#usage).
+Each file must have at least one `time_s,speed_m_s` row. Times must increase
+strictly within [0, SECONDS) and speeds must be finite and positive. The
+header and blank lines are optional. A bad row stops the whole batch before rendering.
 
 **Drums need `--preset-heads`.** Drum pieces (kick, snare, snare-off, tom-12,
 tom-14) refuse by default. Their only card-free heads are the presets, whose T60
@@ -56,7 +59,7 @@ and the device kernels hold a load constant.
 
 - `--device all` splits a batch, or a chunked render, over every GPU (one host thread each).
 - `--exact-friction-order` requests the CPU ordering of exported rows. Nonzero friction requires the CPU independently of this option.
-- `--grid-scale S` multiplies the hi-hat/crash/ride mesh spacing (default `1`, resource-bounded to `0.5..=8`). Values below one refine the same physical model for convergence studies; the library still chooses and checks the integration clock and can refuse a mesh within that range. Material, contact, support and microphone parameters stay fixed. This applies to CPU, CUDA, batches, chunks and `--check`. Drum-head pieces refuse a non-default scale. A coarser grid is not evidence of equivalent sound quality.
+- `--grid-scale S` multiplies the hi-hat/splash/crash/ride mesh spacing (default `1`, resource-bounded to `0.5..=8`). Values below one refine the same physical model for convergence studies. The library still chooses and checks the integration clock and can refuse a mesh within that range. Material, contact, support and microphone parameters stay fixed. This applies to CPU, CUDA, batches, chunks and `--check`. Drum-head pieces refuse a non-default scale. A coarser grid is not evidence of equivalent sound quality.
 
 For an isolated time-refinement diagnostic, run `cargo run --release --example shell_energy_probe` from this workspace. It compares a lossless curved annulus at four time resolutions, with both initial velocity and a force pulse from rest. It reports energy drift and mass-weighted displacement error against the finest clock for linear and von Karman mechanics. This separates initialization and integration effects; it is not an instrument sound-quality test.
 

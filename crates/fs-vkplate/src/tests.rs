@@ -483,6 +483,229 @@ fn crossings_hz(x: &[f64], rate: f64) -> f64 {
 
 const NO_LOSS: [(f64, f64); 2] = [(100.0, 1e12), (1000.0, 1e12)];
 
+fn aperture_spec() -> PlateSpec<'static> {
+    PlateSpec {
+        radius: 0.1,
+        hole: 0.0,
+        grid: 0.01,
+        edge: Edge::Clamped,
+        thickness: &|_| 0.001,
+        rest_height: &|_| 0.0,
+        young: 1e11,
+        poisson: 0.33,
+        density: 8600.0,
+        tension: 1000.0,
+        bending: true,
+        nonlinear: Nonlinear::None,
+        t60: NO_LOSS,
+        support: None,
+        muffle: None,
+    }
+}
+
+#[test]
+fn g0_circular_cutout_keeps_a_free_rim_inside_a_clamped_plate() {
+    // G0: a free aperture must not acquire Dirichlet tension or bending
+    // springs to the missing material. Affine bending and constant membrane
+    // fields exert no local force there, while the outer clamp still reacts.
+    let cutout = CircularCutout {
+        center: [0.04, -0.02],
+        radius: 0.035,
+    };
+    for edge in [Edge::Clamped, Edge::Free] {
+        let spec = PlateSpec {
+            radius: 0.18,
+            grid: 0.006,
+            edge,
+            ..aperture_spec()
+        };
+        let b = Body::perforated_plate("perforated plate", &spec, &[cutout]).unwrap();
+        assert!(
+            b.xy.iter()
+                .all(|p| (p[0] - 0.04).hypot(p[1] + 0.02) >= 0.035)
+        );
+        let affine: Vec<_> =
+            b.xy.iter()
+                .map(|p| 1e-4 + 2e-4 * p[0] - 3e-4 * p[1])
+                .collect();
+        let mut bend = vec![0.0; b.n];
+        b.stiff.mul_add(&affine, 1.0, &mut bend);
+        let mut membrane = vec![0.0; b.n];
+        b.lap.mul_add(&vec![1e-4; b.n], b.tension, &mut membrane);
+        let mut rim_nodes = 0;
+        for (i, p) in b.xy.iter().enumerate() {
+            if (p[0] - 0.04).hypot(p[1] + 0.02) < cutout.radius + 2.0 * b.h {
+                rim_nodes += 1;
+                assert!(
+                    bend[i].abs() < 1e-10,
+                    "{edge:?}: aperture clamped in bending: {} N",
+                    bend[i]
+                );
+                assert!(
+                    membrane[i].abs() < 1e-10,
+                    "{edge:?}: aperture clamped in tension: {} N",
+                    membrane[i]
+                );
+            }
+        }
+        assert!(rim_nodes > 8);
+        if edge == Edge::Clamped {
+            assert!(
+                bend.iter().any(|f| f.abs() > 1e-3),
+                "outer clamp lost bending reaction"
+            );
+            assert!(
+                membrane.iter().any(|f| f.abs() > 1e-3),
+                "outer clamp lost tension reaction"
+            );
+        }
+        let area = PI * (spec.radius.powi(2) - cutout.radius.powi(2));
+        assert!((b.area - area).abs() < 1e-14);
+        // Independent continuum mass, bounded by an O(h) boundary strip;
+        // sampled area is not a certificate of exact circular geometry.
+        let mass: f64 = b.mass.iter().sum();
+        let boundary_area = 2.0 * PI * (spec.radius + cutout.radius) * 2.0_f64.sqrt() * b.h;
+        assert!((mass - 8600.0 * 0.001 * area).abs() < 8600.0 * 0.001 * boundary_area);
+    }
+}
+
+#[test]
+fn g1_circular_cutout_membrane_matches_the_annular_static_solution() {
+    // -T Lap w = p, w(R)=0 and dw/dr(a)=0. The exact radial solution is
+    // p/T [(R²-r²)/4 + a² log(r/R)/2]; clamping the inner rim fails this check.
+    let (radius, aperture, tension) = (0.1_f64, 0.03_f64, 10.0);
+    let mut errors = Vec::new();
+    for (intervals, limit) in [(10, 0.3), (20, 0.15), (40, 0.08)] {
+        let spec = PlateSpec {
+            radius,
+            grid: radius / intervals as f64,
+            tension,
+            bending: false,
+            ..aperture_spec()
+        };
+        let b = Body::perforated_plate(
+            "annular membrane",
+            &spec,
+            &[CircularCutout {
+                center: [0.0, 0.0],
+                radius: aperture,
+            }],
+        )
+        .unwrap();
+        let rows: Vec<_> = (0..b.n)
+            .map(|i| {
+                (b.lap.ptr[i]..b.lap.ptr[i + 1])
+                    .map(|q| (b.lap.col[q], tension * b.lap.val[q]))
+                    .collect()
+            })
+            .collect();
+        let mut displacement = vec![b.h * b.h; b.n]; // pressure = 1 Pa
+        Band::factor(&rows).unwrap().solve(&mut displacement);
+        let scale = ((radius * radius - aperture * aperture) / 4.0
+            + 0.5 * aperture * aperture * (aperture / radius).ln())
+            / tension;
+        let error = (displacement
+            .iter()
+            .zip(&b.xy)
+            .map(|(w, p)| {
+                let r = p[0].hypot(p[1]);
+                let exact = ((radius * radius - r * r) / 4.0
+                    + 0.5 * aperture * aperture * (r / radius).ln())
+                    / tension;
+                (w - exact).powi(2)
+            })
+            .sum::<f64>()
+            / b.n as f64)
+            .sqrt()
+            / scale;
+        eprintln!("free aperture R/h={intervals}: relative field error {error}");
+        assert!(
+            error < limit,
+            "annular membrane error {error} at R/h={intervals}"
+        );
+        errors.push(error);
+    }
+    assert!(
+        errors.windows(2).all(|e| e[1] < e[0]),
+        "aperture refinement did not converge: {errors:?}"
+    );
+}
+
+#[test]
+fn g0_circular_cutouts_refuse_invalid_or_unresolved_geometry() {
+    let spec = aperture_spec();
+    for (center, radius) in [
+        ([0.0, 0.0], 0.0),
+        ([0.0, 0.0], -0.01),
+        ([0.0, 0.0], f64::NAN),
+        ([f64::INFINITY, 0.0], 0.01),
+        ([0.09, 0.0], 0.02),
+        ([0.005, 0.005], 0.001),
+    ] {
+        assert!(
+            Body::perforated_plate(
+                "invalid aperture",
+                &spec,
+                &[CircularCutout { center, radius }]
+            )
+            .is_err()
+        );
+    }
+    let a = CircularCutout {
+        center: [-0.02, 0.0],
+        radius: 0.025,
+    };
+    let b = CircularCutout {
+        center: [0.02, 0.0],
+        radius: 0.025,
+    };
+    assert!(Body::perforated_plate("overlap", &spec, &[a, b]).is_err());
+    let b = CircularCutout {
+        center: [0.04, 0.0],
+        radius: 0.01,
+    };
+    assert!(Body::perforated_plate("two holes", &spec, &[a, b]).is_ok());
+    let annular = PlateSpec { hole: 0.03, ..spec };
+    assert!(Body::perforated_plate("touches centre hole", &annular, &[a]).is_err());
+    let shell = PlateSpec {
+        edge: Edge::Free,
+        nonlinear: Nonlinear::VonKarman,
+        ..annular
+    };
+    assert!(
+        Body::perforated_plate(
+            "unmodelled shell",
+            &shell,
+            &[CircularCutout {
+                center: [0.05, 0.0],
+                radius: 0.01,
+            }]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn g0_ported_drum_front_head_has_the_air_plugs_aperture() {
+    let mut spec = kit::kick();
+    spec.grid *= 5.0;
+    let sealed = kit::drum(&spec, &[]).unwrap().instrument;
+    spec.port = Some(0.045);
+    let vented = kit::drum(&spec, &[]).unwrap().instrument;
+    let port = vented.cavities[0].port.as_ref().unwrap();
+    let head = &vented.bodies[1];
+    let radius = (port.area / PI).sqrt();
+    let inside = |p: &[f64; 2]| (p[0] - port.pos[0]).hypot(p[1] - port.pos[1]) < radius;
+    let removed = sealed.bodies[1].xy.iter().filter(|p| inside(p)).count();
+    assert!(removed > 0);
+    assert_eq!(head.n + removed, sealed.bodies[1].n);
+    assert!(!head.xy.iter().any(inside), "film still spans the air plug");
+    assert!(head.node_at(0.0, 0.0).is_some());
+    assert!((head.area + port.area - sealed.bodies[1].area).abs() < 1e-14);
+    assert_eq!(vented.bodies[0].mass, sealed.bodies[0].mass);
+    assert_eq!(vented.bodies[0].stiff.val, sealed.bodies[0].stiff.val);
+}
+
 fn point_contact_plate() -> Body {
     Body::plate("contact", &PlateSpec {
         radius: 0.1, hole: 0.0, grid: 0.02, edge: Edge::Free,

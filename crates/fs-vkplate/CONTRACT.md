@@ -89,6 +89,7 @@ remains a separate surface law.
 
 ## Invariants
 
+- `Body::perforated_plate` removes nodal mass, membrane links and bending stencils at each free circular opening. The outer edge keeps its prescribed condition. The exact remaining area enters the mean-stretch law, while sampled rim geometry has O(grid) error. G0 checks local force and mass, and G1 compares a clamped membrane with a free central aperture against the radial static solution. Extra openings refuse von Karman stress. A vented drum uses the same opening for the air plug and resonant film. Exterior loading retains a full-disc approximation. No claim covers rim reinforcement or resolved through-flow.
 - Discrete spatial operators derive from discrete quadratic and quartic energies so linear stiffness operators are symmetric and nonlinear von Karman forces equal the exact gradient of the discrete potential.
 - Physical inventory admission (`Body::plate`, `Body::plate_with_reference_density`) requires positive finite thickness, density, and representable positive nodal mass; no silent mass floor is applied.
 - Rest-state explicit stability admission (`stability()`) applies the actual assembled stiffness and damping operators in the retained mass metric; unrepresentable operator images return an infinite refusal-sized rate after restoring state.
@@ -103,6 +104,7 @@ remains a separate surface law.
 
 ## Error model
 
+- Offline kit scores require a finite positive duration, strictly increasing stroke times in [0, duration) and finite positive speeds. The G0 `score_tests` cover rejection of the entire malformed score and checks for nonempty, equal-length, float32-representable pressure channels before WAV output.
 - Construction, attachment, and parameter admission return typed `Result<_, ...>` errors refusing non-finite, non-positive, non-reciprocal, or out-of-budget inputs (e.g. non-PSD mutual resistance, ports > 128, aperture paths > 4096 coefficients or > 1,048,576 delay samples, overlapping radiation loads).
 - Per-sample contact and joint friction solves return typed `ContactSolveError` / `FrictionSolveError` via `try_step`, naming the refusal site (`ContactRefusalSite`). Because earlier prediction stages inside a sample can advance other histories, a failed `try_step` requires restoring from a pre-step clone or rebuilding.
 

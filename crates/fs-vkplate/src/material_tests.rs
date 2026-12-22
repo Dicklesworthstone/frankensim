@@ -947,6 +947,33 @@ fn g0_source_viscosity_participates_in_the_real_kit_clock_admission() {
 }
 
 #[test]
+fn g3_ported_drum_keeps_the_same_opening_across_film_loss_laws() {
+    let film = pack("declared film", 1390.0, 4e9, Some(0.38));
+    let stick = pack("declared striker", 800.0, 12e9, Some(0.3));
+    let viscous = pack_with_viscosity(
+        "film with bending loss",
+        1390.0,
+        4e9,
+        Some(0.38),
+        Some(([1.0, 1.0, 0.4, 0.2, 0.0, 0.0], (0.0, 1e7), false)),
+    );
+    let mut spec = kit::kick();
+    spec.grid *= 6.0;
+    spec.port = Some(0.045);
+    let reference = kit::drum(&spec, &[]).unwrap();
+    for cards in [binding(&film, &film, &stick), viscous_binding(&viscous, 0.0)] {
+        let mut piece = kit::drum_with_materials(&spec, &[], standard_gas(), &cards).unwrap();
+        let head = &piece.instrument.bodies[1];
+        let port = piece.instrument.cavities[0].port.as_ref().unwrap();
+        assert!(head.node_at(port.pos[0], port.pos[1]).is_none());
+        assert_eq!(head.xy, reference.instrument.bodies[1].xy);
+        assert!(head.head_radiation.is_some());
+        let mut output = vec![0.0; piece.instrument.mics.len()];
+        piece.instrument.try_step(&mut output).unwrap();
+    }
+}
+
+#[test]
 fn g0_imported_head_films_without_a_loss_claim_refuse_by_name_instead_of_keeping_the_fitted_t60() {
     let film = pack("film card without loss", 1390.0, 4e9, Some(0.38)).to_bytes();
     let stick = pack("striker card", 800.0, 12e9, Some(0.3)).to_bytes();

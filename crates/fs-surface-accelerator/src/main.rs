@@ -38,7 +38,7 @@ fn piece(name: &str, hits: &[(f64, f64)], preset_heads: bool, grid_scale: f64) -
     let grid = |mut spec: kit::CymbalSpec| { spec.grid *= grid_scale; spec };
     let drum = |spec: kit::DrumSpec| {
         if grid_scale != 1.0 {
-            return Err("--grid-scale currently supports hi-hat, crash and ride only".into());
+            return Err("--grid-scale currently supports hi-hat, splash, crash and ride only".into());
         }
         if !preset_heads {
             return Err(PRESET_HEADS_REFUSAL.to_string());
@@ -55,28 +55,16 @@ fn piece(name: &str, hits: &[(f64, f64)], preset_heads: bool, grid_scale: f64) -
         "tom-14" => drum(kit::tom(14.0)),
         "hihat-closed" => kit::hihat_scaled(0.0, 80.0, hits, grid_scale),
         "hihat-open" => kit::hihat_scaled(0.002, 0.0, hits, grid_scale),
+        "splash" => kit::cymbal(&grid(kit::splash()), &cym(0.78, 0.005)),
         "crash" => kit::cymbal(&grid(kit::crash()), &cym(0.95, 0.008)),
         "ride" => kit::cymbal(&grid(kit::ride()), &cym(0.6, 0.004)),
         other => Err(format!("unknown piece {other}")),
     }
 }
 
-/// `time_s,speed_m_s` lines (a header and malformed lines are skipped), in time order: the GPU fires strokes
-/// from a cursor, and a stroke list out of order would fire differently there and on the CPU.
-fn read_hits(path: &str) -> Vec<(f64, f64)> {
+fn read_hits(path: &str, seconds: f64) -> Vec<(f64, f64)> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-    let mut hits: Vec<(f64, f64)> = text
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.split(',').map(|s| s.trim().parse::<f64>());
-            match (it.next(), it.next()) {
-                (Some(Ok(t)), Some(Ok(v))) if t >= 0.0 && v > 0.0 => Some((t, v)),
-                _ => None,
-            }
-        })
-        .collect();
-    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-    hits
+    kit::parse_score(&text, seconds).unwrap_or_else(|e| die(&format!("{path}: {e}")))
 }
 
 fn die(msg: &str) -> ! {
@@ -396,15 +384,13 @@ fn raws(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
 /// Half-width of the raised-cosine crossfade at each chunk boundary.
 const XF: f64 = 0.002;
 
-/// A long performance as `n` overlapping simulations stepped together (tools/strandbar's chunks.py,
-/// validated against continuous renders within 0.06-0.3 dB per octave): each chunk starts `preroll`
-/// seconds before its window with the real strokes of that pre-roll, so it enters the window already
-/// ringing; cuts sit 10 ms before a stroke, and windows meet in a 4 ms raised-cosine crossfade. The joins
-/// are not sample-exact: a cymbal pair is chaotic, so a restarted run decorrelates sample by sample while
-/// keeping its spectrum and decay.
-fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<Vec<f64>> {
-    let n = o.chunks;
-    let sr = kit::OUT_RATE;
+fn chunk_cuts(hits: &[(f64, f64)], secs: f64, n: usize) -> Result<Vec<f64>, &'static str> {
+    if !secs.is_finite() || secs <= 0.0 {
+        return Err("chunk duration must be finite and positive");
+    }
+    if n == 0 || 4.0 * XF * n.saturating_sub(1) as f64 >= secs {
+        return Err("too many chunks for this duration, reduce --chunks");
+    }
     let mut cuts = vec![0.0];
     for c in 1..n {
         let (lo, hi) = (secs * c as f64 / n as f64, secs * (c + 1) as f64 / n as f64);
@@ -413,16 +399,41 @@ fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<V
         cuts.push(cut.max(cuts[c - 1] + 4.0 * XF));
     }
     cuts.push(secs);
+    if cuts.windows(2).any(|p| p[1] <= p[0]) {
+        return Err("stroke-aligned cuts leave no final chunk, reduce --chunks");
+    }
+    Ok(cuts)
+}
+
+/// First frame and exclusive end time. Even zero pre-roll needs the full fade
+/// and both sides of the centered filter. Keep the final fractional frame.
+fn chunk_window(cuts: &[f64], c: usize, preroll: f64) -> (usize, f64) {
+    let sr = kit::OUT_RATE;
+    let margin = (XF * sr).round() as usize + fs_vkplate::DECIMATION_RADIUS_FRAMES;
+    let join = (cuts[c] * sr).round() as usize;
+    let requested = ((cuts[c] - preroll).max(0.0) * sr).floor() as usize;
+    let start = requested.min(join.saturating_sub(margin));
+    let end = ((cuts[c + 1] * sr).round() + margin as f64) / sr;
+    (start, end.min(cuts[cuts.len() - 1]))
+}
+
+/// The chunks replay the strokes leading into their windows and meet in a 4 ms
+/// raised-cosine crossfade. A restart omits motion preceding the pre-roll, so
+/// waveform and spectrum agreement depend on the assembly and retained history.
+fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<Vec<f64>> {
+    let n = o.chunks;
+    let sr = kit::OUT_RATE;
+    let cuts = chunk_cuts(hits, secs, n).unwrap_or_else(|e| die(e));
     let mut pieces = vec![];
-    let mut starts = vec![];
+    let mut windows = vec![];
     let mut longest = 0.0f64;
     let mut lists = vec![];
     for c in 0..n {
-        // whole output samples, so every stroke keeps its step relative to the output grid
-        let s = ((cuts[c] - o.preroll).max(0.0) * sr).floor() / sr;
-        let end = cuts[c + 1] + if c + 1 < n { XF } else { 0.0 };
-        lists.push(hits.iter().filter(|&&(t, _)| t >= cuts[c] - o.preroll && t < cuts[c + 1] && t >= s).map(|&(t, v)| (t - s, v)).collect::<Vec<_>>());
-        starts.push(s);
+        let (start, end) = chunk_window(&cuts, c, o.preroll);
+        let s = start as f64 / sr;
+        // Strokes in the overlap must sound in both simulations.
+        lists.push(hits.iter().filter(|&&(t, _)| t >= s && t < end).map(|&(t, v)| (t - s, v)).collect::<Vec<_>>());
+        windows.push((start, end));
         longest = longest.max(end - s);
     }
     // every chunk gets the same number of strokes (a hi-hat adds a stick contact per stroke, and the batch
@@ -432,18 +443,27 @@ fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<V
     for l in lists.iter_mut() {
         l.resize(most, (longest + o.preroll + 10.0, 1.0));
     }
-    // building an instrument factors its operators: the chunks' builds run side by side
-    std::thread::scope(|sc| {
-        let hs: Vec<_> = lists.iter().map(|l| sc.spawn(move || piece(name, l, o.preset_heads, o.grid_scale).unwrap_or_else(|e| die(&e)))).collect();
-        pieces.extend(hs.into_iter().map(|h| h.join().unwrap_or_else(|_| die("a build panicked"))));
-    });
+    // Factor at most as many instruments at once as we step on the CPU.
+    for group in lists.chunks(threads()) {
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = group.iter().map(|l| sc.spawn(move || piece(name, l, o.preset_heads, o.grid_scale).unwrap_or_else(|e| die(&e)))).collect();
+            pieces.extend(hs.into_iter().map(|h| h.join().unwrap_or_else(|_| die("a build panicked"))));
+        });
+    }
     let rate = pieces[0].instrument.rate;
-    let total = ((longest + pieces[0].settle) * rate).round() as usize;
-    let skip = (pieces[0].settle * rate).round() as usize;
+    let settle = pieces[0].settle;
+    let factor = pieces[0].oversample;
+    let skip = (settle * rate).round() as usize;
+    // Round on the mechanical clock exactly as kit::render does, then remove
+    // the whole-frame offset. Batch padding must not enter the trailing FIR.
+    let steps: Vec<_> = windows.iter().map(|&(start, end)| {
+        ((end + settle) * rate).round() as usize - start * factor
+    }).collect();
+    let total = *steps.iter().max().unwrap();
     eprintln!("{n} chunks of at most {longest:.2} s (pre-roll {:.2} s) for {secs} s", o.preroll);
     let raw = raws(&mut pieces, total, o);
     let nm = raw[0].len();
-    let len = (secs * sr).round() as usize + 1;
+    let len = (((secs + settle) * rate).round() as usize - skip) / factor;
     let mut y = vec![vec![0.0; len]; nm];
     // joins on whole output samples: chunk c owns [join_c - h, join_{c+1} + h), fading in over the first 2h
     // samples and out over the last 2h; the ramps are sampled at half-sample offsets so the two that meet
@@ -454,9 +474,9 @@ fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<V
     for c in 0..n {
         let i0 = if c > 0 { join[c].saturating_sub(h) } else { 0 };
         let i1 = if c + 1 < n { (join[c + 1] + h).min(len) } else { len };
-        let start = (starts[c] * sr).round() as usize;
+        let start = windows[c].0;
         for m in 0..nm {
-            let x = fs_vkplate::decimate_from(&raw[c][m], pieces[c].oversample, skip);
+            let x = fs_vkplate::decimate_from(&raw[c][m][..steps[c]], factor, skip);
             for (g, yi) in y[m].iter_mut().enumerate().take(i1).skip(i0) {
                 let mut w = 1.0;
                 if c > 0 && g < join[c] + h {
@@ -465,7 +485,7 @@ fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<V
                 if c + 1 < n && g + h >= join[c + 1] {
                     w *= ramp[2 * h - 1 - (g + h - join[c + 1])];
                 }
-                *yi += g.checked_sub(start).and_then(|i| x.get(i)).copied().unwrap_or(0.0) * w;
+                *yi += x[g - start] * w;
             }
         }
     }
@@ -473,17 +493,7 @@ fn render_chunked(name: &str, hits: &[(f64, f64)], secs: f64, o: &Opts) -> Vec<V
 }
 
 fn encode_audio(channels: &[Vec<f64>]) -> Result<(Vec<u8>, f64), String> {
-    let mut peak = 0.0_f64;
-    for (channel, samples) in channels.iter().enumerate() {
-        for (frame, &sample) in samples.iter().enumerate() {
-            // f64::max ignores NaN. Validate each sample, including its WAV
-            // conversion, before encoding or opening the destination file.
-            if !(sample as f32).is_finite() {
-                return Err(format!("invalid float32 output at channel {channel}, frame {frame}"));
-            }
-            peak = peak.max(sample.abs());
-        }
-    }
+    let peak = kit::validate_pcm(channels)?;
     Ok((fs_vkplate::wav_f32(channels, kit::OUT_RATE as u32), peak))
 }
 
@@ -501,7 +511,55 @@ fn finish(p: &Piece, raw: &[Vec<f64>], skip: usize, out: &str) {
 
 #[cfg(test)]
 mod audio_output_tests {
-    use super::encode_audio;
+    use super::*;
+
+    #[test]
+    fn g0_chunk_windows_cover_both_fades_and_filter_support() {
+        let sr = kit::OUT_RATE;
+        let cuts = chunk_cuts(&[(0.025003, 2.0)], 0.05, 2).unwrap();
+        assert!((cuts[1] - 0.015003).abs() < 1e-15);
+        let join = (cuts[1] * sr).round() as usize;
+        let margin = (XF * sr).round() as usize + fs_vkplate::DECIMATION_RADIUS_FRAMES;
+        let (first, end) = chunk_window(&cuts, 0, 0.0);
+        assert_eq!(first, 0);
+        assert!(end * sr >= (join + margin) as f64 - 1e-12);
+        for preroll in [0.0, 0.001, 0.007131, 0.1] {
+            let (start, end) = chunk_window(&cuts, 1, preroll);
+            assert!(start + margin <= join);
+            assert!(start as f64 <= (cuts[1] - preroll).max(0.0) * sr);
+            assert_eq!(end, 0.05);
+        }
+        for (secs, n) in [(0.005, 2), (0.05, 0), (0.05, usize::MAX), (f64::NAN, 2)] {
+            assert!(chunk_cuts(&[], secs, n).is_err());
+        }
+    }
+
+    // G3: a strike lands exactly on the 16 ms cut. With full history, a
+    // continuous run in this binary is an oracle even across dense joins.
+    #[test]
+    fn full_history_chunks_match_continuous_audio() {
+        let hits = [(0.001, 3.0), (0.0126, 2.0), (0.016, 4.0), (0.01805, 2.0),
+                    (0.02501, 2.0), (0.03751, 3.0)];
+        let opts = Opts {
+            backend: Backend::Cpu, state: StatePrecision::Auto, airy_f32: None,
+            device: 0, all_devices: false, launch_s: 0.25, chunks: 4,
+            preroll: 0.1, exact_friction: false, preset_heads: false, grid_scale: 8.0,
+        };
+        let seconds = 0.05 + 0.7 / kit::OUT_RATE;
+        let mut p = piece("hihat-open", &hits, opts.preset_heads, opts.grid_scale).unwrap();
+        let continuous = kit::render(&mut p, seconds, |_| {});
+        let chunked = render_chunked("hihat-open", &hits, seconds, &opts);
+        assert_eq!(chunked.len(), continuous.len());
+        assert!(!continuous.is_empty());
+        for (a, b) in chunked.iter().zip(&continuous) {
+            assert_eq!(a.len(), b.len());
+            let scale = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+            assert!(scale.is_finite() && scale > 0.0);
+            for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
+                assert!((x - y).abs() <= 1e-12 * scale, "frame {i}: {x} != {y}");
+            }
+        }
+    }
 
     // G0: reject invalid output in any channel before WAV conversion can
     // hide a NaN in the peak reduction or overflow a finite f64 sample.
@@ -687,16 +745,13 @@ fn comparison_pieces(name: &str, hits: &[(f64, f64)], preset_heads: bool, grid_s
 }
 
 fn check(name: &str, secs: f64, o: &Opts) {
-    if !secs.is_finite() || secs <= 0.0 {
-        die("--check SECONDS must be finite and positive");
-    }
     // the CPU's own friction order, so any difference is the arithmetic's.
     // Single-cymbal kits allocate one contact per hit on the same SAV shell,
     // which triggers fs-vkplate's static multi-contact export guard on 2 hits;
-    // use one strike for cymbals so `--check crash` / `--check ride` run cleanly.
+    // use one strike for these cymbals in `--check`.
     let o = &Opts { exact_friction: true, ..*o };
     let hits: Vec<(f64, f64)> = match name {
-        "crash" | "ride" => vec![(0.002, 3.0)],
+        "splash" | "crash" | "ride" => vec![(0.002, 3.0)],
         _ => vec![(0.002, 3.0), (secs * 0.5, 2.0)],
     };
     let started = Instant::now();
@@ -715,7 +770,7 @@ fn check(name: &str, secs: f64, o: &Opts) {
     let c = cpu_raw(&mut cpu, total);
     let wc = tc.elapsed().as_secs_f64();
     println!("{name}: {total} steps at {rate:.0} Hz; CPU {wc:.2} s, GPU {wg:.2} s (incl. setup) -> {:.1}x", wc / wg);
-    let is_cymbal = matches!(name, "crash" | "ride" | "hihat-open" | "hihat-closed");
+    let is_cymbal = matches!(name, "splash" | "crash" | "ride" | "hihat-open" | "hihat-closed");
     let airy_f32 = o.airy_f32.unwrap_or(true);
     let (rel_rms_limit, max_db_limit) = if is_cymbal {
         if airy_f32 { (None, Some(0.3)) } else { (Some(1e-3), Some(0.3)) }
@@ -847,7 +902,9 @@ fn main() {
             },
             "--launch-seconds" => o.launch_s = a.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| die("--launch-seconds S")),
             "--chunks" => o.chunks = a.next().and_then(|s| s.parse().ok()).filter(|&n| n >= 1).unwrap_or_else(|| die("--chunks N")),
-            "--preroll" => o.preroll = a.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| die("--preroll SECONDS")),
+            "--preroll" => o.preroll = a.next().and_then(|s| s.parse::<f64>().ok())
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .unwrap_or_else(|| die("--preroll requires finite nonnegative seconds")),
             #[cfg(all(feature = "cuda", not(target_os = "macos")))]
             "--precompile" => {
                 let arch = a.next().unwrap_or_else(|| die("--precompile sm_XY"));
@@ -869,15 +926,16 @@ fn main() {
         if pos.len() != 2 {
             die(usage);
         }
-        check(&pos[0], pos[1].parse().unwrap_or_else(|_| die("SECONDS")), &o);
+        let secs = kit::parse_duration(&pos[1]).unwrap_or_else(|e| die(&e));
+        check(&pos[0], secs, &o);
         return;
     }
     if batch {
         if pos.len() < 4 {
             die(usage);
         }
-        let secs: f64 = pos[1].parse().unwrap_or_else(|_| die("SECONDS"));
-        let mut lists: Vec<Vec<(f64, f64)>> = pos[3..].iter().map(|h| read_hits(h)).collect();
+        let secs = kit::parse_duration(&pos[1]).unwrap_or_else(|e| die(&e));
+        let mut lists: Vec<Vec<(f64, f64)>> = pos[3..].iter().map(|h| read_hits(h, secs)).collect();
         let most = lists.iter().map(|l| l.len()).max().unwrap_or(0);
         for l in lists.iter_mut() {
             l.resize(most, (secs + 10.0, 1.0)); // same stroke count for every member (see render_chunked)
@@ -895,8 +953,8 @@ fn main() {
     if pos.len() != 4 {
         die(usage);
     }
-    let hits = read_hits(&pos[1]);
-    let secs: f64 = pos[3].parse().unwrap_or_else(|_| die("SECONDS"));
+    let secs = kit::parse_duration(&pos[3]).unwrap_or_else(|e| die(&e));
+    let hits = read_hits(&pos[1], secs);
     let mut p = piece(&pos[0], &hits, o.preset_heads, o.grid_scale).unwrap_or_else(|e| die(&e));
     for n in &p.notes {
         eprintln!("{n}");

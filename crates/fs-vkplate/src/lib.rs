@@ -625,6 +625,21 @@ pub enum Nonlinear {
     VonKarman,
 }
 
+/// Circular opening with a free rim, independent of the outer edge.
+#[derive(Clone, Copy, Debug)]
+pub struct CircularCutout {
+    /// Position in the reference plane [m], relative to the plate centre.
+    pub center: [f64; 2],
+    /// Opening radius [m].
+    pub radius: f64,
+}
+
+impl CircularCutout {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        (x - self.center[0]).hypot(y - self.center[1]) < self.radius
+    }
+}
+
 /// A circular plate or membrane. Thickness and rest height are functions of radius.
 pub struct PlateSpec<'a> {
     pub radius: f64,
@@ -810,14 +825,26 @@ fn sigmas(t60: [(f64, f64); 2], beta2: &dyn Fn(f64) -> f64) -> (f64, f64) {
 
 impl Body {
     pub fn plate(name: &str, s: &PlateSpec) -> Result<Body, String> {
-        Self::plate_impl(name, s, None, true, None)
+        Self::plate_impl(name, s, None, true, None, &[])
+    }
+
+    /// Plate or membrane with disjoint, strictly internal free openings.
+    /// The sampled rims have O(grid) geometry error. This models neither
+    /// rim reinforcement nor air flow through the openings. The von Karman
+    /// stress solve only supports the original disc and concentric annulus.
+    pub fn perforated_plate(
+        name: &str,
+        s: &PlateSpec,
+        cutouts: &[CircularCutout],
+    ) -> Result<Body, String> {
+        Self::plate_impl(name, s, None, true, None, cutouts)
     }
 
     /// Same operators with no surface loss at all: `s.t60` is ignored, and
     /// support and muffle dashpots remain. For a surface whose loss the caller
     /// declares a stated unknown entered as zero.
     pub fn plate_without_surface_loss(name: &str, s: &PlateSpec) -> Result<Body, String> {
-        Self::plate_impl(name, s, None, false, None)
+        Self::plate_impl(name, s, None, false, None, &[])
     }
 
     /// Same elastic/geometry operators with a sourced reduced plane-stress
@@ -827,16 +854,57 @@ impl Body {
     pub fn plate_with_viscosity(name: &str, s: &PlateSpec,
         source: &PlaneStressViscosity, angle_rad: f64) -> Result<Body, String> {
         if !s.bending { return Err("bending viscosity requires the plate bending operator".into()); }
-        Self::plate_impl(name, s, Some((source, angle_rad)), false, None)
+        Self::plate_impl(name, s, Some((source, angle_rad)), false, None, &[])
     }
 
-    fn plate_impl(name: &str, s: &PlateSpec,
-        viscosity: Option<(&PlaneStressViscosity, f64)>, t60_loss: bool,
-        reference_density: Option<PlateReferenceDensity<'_>>) -> Result<Body, String> {
+    fn plate_impl(
+        name: &str,
+        s: &PlateSpec,
+        viscosity: Option<(&PlaneStressViscosity, f64)>,
+        t60_loss: bool,
+        reference_density: Option<PlateReferenceDensity<'_>>,
+        cutouts: &[CircularCutout],
+    ) -> Result<Body, String> {
         reference_inertia::validate_grid(s)?;
         let h = s.grid;
+        if !cutouts.is_empty() && s.nonlinear == Nonlinear::VonKarman {
+            return Err(format!(
+                "{name}: von Karman stress does not support extra free openings"
+            ));
+        }
+        for (i, c) in cutouts.iter().enumerate() {
+            let [x, y] = c.center;
+            let distance = x.hypot(y);
+            if !(c.radius > 0.0
+                && distance + c.radius < s.radius
+                && (s.hole == 0.0 || distance - c.radius > s.hole))
+            {
+                return Err(format!(
+                    "{name}: cutout {i} must lie strictly inside the plate material"
+                ));
+            }
+            if cutouts[..i].iter().any(|other| {
+                (x - other.center[0]).hypot(y - other.center[1]) <= c.radius + other.radius
+            }) {
+                return Err(format!(
+                    "{name}: circular cutouts must not touch or overlap"
+                ));
+            }
+            // The nearest grid point minimizes distance to the centre.
+            if !c.contains((x / h).round() * h, (y / h).round() * h) {
+                return Err(format!("{name}: grid {h} m does not resolve cutout {i}"));
+            }
+        }
+        let removed = |i: i64, j: i64| {
+            cutouts
+                .iter()
+                .any(|c| c.contains(i as f64 * h, j as f64 * h))
+        };
         let m = (s.radius / h).ceil() as i64 + 3;
         let inside = |i: i64, j: i64| {
+            if removed(i, j) {
+                return false;
+            }
             let r = ((i * i + j * j) as f64).sqrt() * h;
             match s.edge {
                 Edge::Clamped => r < s.radius - 1e-9 && r >= s.hole,
@@ -898,7 +966,7 @@ impl Body {
                         }
                     }
                     None => {
-                        if s.edge == Edge::Clamped {
+                        if s.edge == Edge::Clamped && !removed(i + di, j + dj) {
                             add(&mut lrows, a, a, 1.0);
                         }
                     }
@@ -910,6 +978,13 @@ impl Body {
         let mut krows = vec![BTreeMap::new(); n];
         let nu = s.poisson;
         let curv_pts: Vec<(i64, i64)> = match s.edge {
+            // An aperture is missing material, not a zero-displacement
+            // support. Omit all quarter-cell energies that would use it.
+            Edge::Clamped if !cutouts.is_empty() => grid_index
+                .keys()
+                .copied()
+                .filter(|&(i, j)| (-1..=1).all(|dj| (-1..=1).all(|di| !removed(i + di, j + dj))))
+                .collect(),
             Edge::Clamped => grid_index.keys().copied().collect(),
             Edge::Free => core.clone(),
         };
@@ -1036,7 +1111,11 @@ impl Body {
             sigmas(s.t60, &beta2)
         } else { (0.0, 0.0) };
         let s0v: Vec<f64> = (0..n).map(|k| s0 + s0_extra[k]).collect();
-        let area = PI * (s.radius * s.radius - s.hole * s.hole);
+        let area = PI * (s.radius * s.radius - s.hole * s.hole)
+            - cutouts
+                .iter()
+                .map(|c| PI * c.radius * c.radius)
+                .sum::<f64>();
         let t_mean = thick.iter().sum::<f64>() / n as f64;
         let berger = if s.nonlinear == Nonlinear::Berger { s.young * t_mean / (2.0 * area * (1.0 - nu)) } else { 0.0 };
         let rest_z: Vec<f64> = xy.iter().map(|&p| (s.rest_height)(r_of(p))).collect();
@@ -5162,7 +5241,8 @@ impl Body {
 }
 
 // --------------------------------------------------------------------- decimation
-const DECIMATION_RADIUS_FRAMES: usize = 32;
+/// Output frames of physical history and lookahead required by the centered decimator.
+pub const DECIMATION_RADIUS_FRAMES: usize = 32;
 
 fn decimation_kernel(factor: usize) -> Vec<f64> {
     let taps = 2 * DECIMATION_RADIUS_FRAMES * factor + 1;
