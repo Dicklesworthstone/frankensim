@@ -5,11 +5,12 @@ use super::{
     DT, Leaf, PI, cushion,
     digit::{self, Digit},
     rounded::Strip,
-    span::{Grip, Patch, Span, Traction},
+    span::{Grip, Patch, Span, Tail, Traction},
 };
 
 pub const PROBES: usize = 12;
 pub const WIDTH: usize = 11;
+const PATCH: f64 = 0.0024;
 pub const STATE: usize = WIDTH + digit::DOF + 12;
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -101,7 +102,13 @@ impl Finger {
             *x = y as f32;
         }
     }
-    pub fn setup(&mut self, hand: &[f64], action: Action, pose: [f64; WIDTH], span: &Span) -> bool {
+    pub fn setup(
+        &mut self,
+        hand: &[f64],
+        action: Action,
+        mut pose: [f64; WIDTH],
+        span: &Span,
+    ) -> bool {
         // A checkpoint during release can include up to 1 mm of squeeze.
         let rolling = matches!(action, Action::Draw | Action::Peel);
         let limit = if rolling { 0.010 } else { 0.009 };
@@ -125,6 +132,9 @@ impl Finger {
             if !(0.001..=width).contains(&point) || pose[9] == 0. {
                 return false;
             }
+            // Keep the same contact station through landing, hold and
+            // release, including when the next pin is several frets away.
+            pose[8] = point.min(0.68 * width);
         } else if !(0.010..=0.20).contains(&point) || point >= span.length_at(pose[9]) {
             return false;
         }
@@ -480,8 +490,12 @@ impl Finger {
 
     pub fn prepare(&self, span: &Span) -> Patch {
         let x = span.length_at(self.fret());
-        let inset = self.pose[8].min((span.length - x) * 0.68);
-        span.patch(x + inset, 0.0024)
+        if x >= span.length {
+            return Patch::default();
+        }
+        let inset = self.pose[8];
+        let near = span.length_at(self.fret() - 1.) - x;
+        span.patch(x + inset, PATCH.min(inset).min(near - inset))
     }
 
     pub fn plan(
@@ -532,14 +546,9 @@ impl Finger {
         squeeze: f64,
         probe: &mut [f32],
     ) -> bool {
-        let pressing = self.fret() > span.fret;
         let delta = self.model.offset(&self.joints);
         let stroke = self.advance_to_fret(squeeze);
-        let v = if pressing {
-            span.observe(pad)
-        } else {
-            [-self.start, 0.]
-        };
+        let v = span.observe(pad);
         let compression = stroke + v[0] - delta[0];
         let y = delta[1] - v[1];
         let [n, t] = self
@@ -558,12 +567,6 @@ impl Finger {
             self.age,
         ];
         self.respond([n, -t], compression, probe);
-        if !pressing {
-            if self.age >= self.landing {
-                self.action = Action::Pressed;
-            }
-            return true;
-        }
         span.push(pad, [-n, t]);
         if n > 0. && span.observe(crown)[0] <= -self.start {
             if !span.restop(self.fret(), [0.; 2]) {
@@ -595,11 +598,17 @@ impl Finger {
     }
 
     fn rolling(&self) -> (f64, f64) {
-        let travel = self.pose[7] * ease(self.age / 0.010);
-        let r = self.model.radius();
-        let rise = r - (r * r - travel * travel).max(0.).sqrt();
-        let depth = self.pose[6] - (self.pose[6] + 0.001) * ease(self.age / 0.010) - rise;
+        // Curve the stroke towards the next wire before lifting clear.
+        // A quadratic path starts tangent to the board.
+        let u = ease(self.age / 0.010);
+        let travel = self.pose[7] * u;
+        let depth = self.pose[6] - (self.pose[6] + 0.001) * u * u;
         (travel, depth)
+    }
+
+    fn rim(&self, relative: f64) -> f64 {
+        let r = self.model.radius();
+        r - (r * r - relative * relative).max(0.).sqrt()
     }
 
     /// The wire has risen off the fret but may still be touching flesh.
@@ -611,15 +620,16 @@ impl Finger {
         let clearance = span.clearance(span.fret, x).max(0.);
         let offset = self.model.offset(&self.joints);
         let v = span.observe(pad);
-        let compression = depth + clearance + v[0] - offset[0];
         let slip = travel + offset[1] - v[1];
+        let reach = slip - self.tip[0];
+        let compression = depth + clearance + v[0] - offset[0] - self.rim(reach);
         let [n, t] = self
             .model
             .pad(DT, &mut self.joints, compression, slip - self.last);
         self.last = slip;
         self.side = v[1];
         self.surface = [-depth, travel, -n, t, v[0], v[1], clearance, self.age];
-        if n <= 0. || slip >= self.model.edge(compression) {
+        if n <= 0. || reach >= self.model.edge(compression) {
             self.action = Action::Clear;
             self.pressure = 0.;
             self.respond([0.; 2], 0., probe);
@@ -639,80 +649,131 @@ impl Finger {
         span: &mut Span,
         next_fret: f64,
         squeeze: f64,
+        lift: [f64; 2],
         probe: Option<&mut [f32]>,
     ) -> bool {
         let drawing = self.action == Action::Draw;
+        let rising = self.action == Action::Rising;
+        let rise = if rising { lift[1] } else { 0. };
         let offset = self.model.offset(&self.joints);
         // Roll up the curved rim of the fingertip. Unloading the
         // pulp reduces both the friction cone and the contact patch.
         let (travel, depth) = if drawing {
             self.rolling()
+        } else if rising {
+            (0., self.last * (1. - lift[0]))
         } else {
             (0., self.advance_to_fret(squeeze) - self.start)
         };
-        let compression = depth - offset[0];
+        let x = span.length_at(self.fret());
+        let gap = span.length_at(next_fret) - x;
+        let near = span.length_at(self.fret() - 1.) - x;
+        if gap <= 0. || near <= 0. || drawing && span.fret != self.fret() {
+            return false;
+        }
+        let end = if next_fret == 0. { span.card[8] } else { 0. };
+        let tension = span.card[1];
+        let tail = Tail::new(gap, near, self.pose[8], PATCH, [rise, end], tension);
         let y = travel + offset[1];
+        let stretch = self.joints[7];
+        let mut approach = depth - offset[0];
+        if drawing {
+            // The string follows the finger until it slips. Measure
+            // travel over the curved pad relative to that moving string,
+            // starting at the seated contact, even on a recoiling digit.
+            let wire = tail.share * self.side + tail.compliance * self.model.shear() * stretch;
+            if self.age == 0. {
+                self.tip[0] = y - wire;
+            }
+            approach -= self.rim(y - wire - self.tip[0]);
+        }
+        let indent = |leg: Tail| {
+            self.model
+                .indentation(&self.joints, approach + leg.height, leg.compliance)
+        };
+        let mut bearing = tail;
+        let mut compression = indent(tail);
+        let sag = approach + tail.height - compression;
+        if tail.reaction(sag / tail.compliance) > 0. {
+            bearing = tail.supported(rise, tension);
+            compression = indent(bearing);
+        }
         let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
         self.pressure = n;
         let mut shear = 0.;
+        let mut lateral = self.side;
         if drawing {
-            let l = span.length;
-            let other = span.length_at(next_fret);
-            if other <= l {
-                return false;
-            }
+            // The short leg yields in series with the skin. A shift of
+            // the guide carries the pad by share times that distance.
+            // The transpose gives the fraction of shear on the guide.
             let skin = self.model.shear();
-            let demand = skin * (self.joints[7] + y - self.last);
+            let share = tail.share;
+            let series = skin / (1. + skin * tail.compliance);
+            let demand = skin * stretch + series * (y - self.last);
             let bound = self.model.grip(n);
-            shear = span.slide(other - l, &mut self.side, skin, demand, bound);
+            shear = span.slide(
+                gap,
+                &mut self.side,
+                series * share * share,
+                demand * share,
+                bound * share,
+            ) / share;
+            lateral = share * self.side + tail.compliance * shear;
             self.joints[7] = shear / skin;
             self.last = y;
             // The obstacle clips the pad footprint. Roll the outside
             // of the callus over the string, then lift the digit clear.
-            let dz = -span.clearance(next_fret, l);
-            let clear = y - self.side >= self.model.edge(compression);
-            if clear || n <= span.support(other - l, -dz) {
-                if !span.restop(next_fret, [dz, self.side]) {
+            let dz = -span.clearance(next_fret, span.length);
+            let clear = y - lateral - self.tip[0] >= self.model.edge(compression);
+            let drop = if bearing.gap < gap {
+                span.clearance(self.fret() - 1., x)
+            } else {
+                -dz
+            };
+            if clear || n * bearing.share <= span.support(bearing.gap, drop) {
+                if !span.unpin(next_fret, [dz, self.side], tail, [-n, shear]) {
                     return false;
                 }
-                self.last = y - self.side;
+                self.last = y - lateral;
                 self.action = if clear { Action::Clear } else { Action::Peel };
             }
-        } else if self.fret() == span.fret {
+        } else if !rising && self.fret() == span.fret {
             span.roll(self.pose[8], &mut self.side);
         } else {
             self.side = 0.;
         }
         self.surface = [
-            -depth, travel, -n, shear, 0., self.side, self.start, self.age,
+            -depth,
+            travel,
+            -n,
+            shear,
+            bearing.height - bearing.compliance * n,
+            if drawing { lateral } else { self.side },
+            self.start,
+            self.age,
         ];
         if let Some(p) = probe {
             self.respond([n, -shear], compression, p);
+            if matches!(self.action, Action::Seat | Action::Hammer) && self.age >= self.landing {
+                self.action = Action::Pressed;
+            }
         }
         true
     }
 
+    /// Withdraw over the same stroke that carries the released line.
+    /// Keep the yielding support in bear() until the grip lets go.
     pub fn lift(&mut self, squeeze: f64) {
         self.last = self.advance_to_fret(squeeze) - self.start;
         self.action = Action::Rising;
     }
 
-    /// Withdraw over the same stroke that carries the released line.
-    /// The motor relaxes, but the pad and joints still carry residual
-    /// shear until the shrinking friction limit lets the line slip.
-    pub fn relax(&mut self, fraction: f64) {
-        let depth = self.last * (1. - fraction);
-        let compression = depth - self.model.offset(&self.joints)[0];
-        let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
-        self.pressure = n;
-        self.surface = [-depth, 0., -n, 0., 0., 0., self.start, self.age];
-    }
-
     /// Wait for the return of the grip shear. The contact force, its
     /// moment on the finger and the wire impulse use one configuration.
     pub fn carry(&mut self, axial: f64, rise: f64, probe: &mut [f32]) {
-        let compression = -self.surface[0] - self.model.offset(&self.joints)[0];
+        let compression = self.surface[4] - self.surface[0] - self.model.offset(&self.joints)[0];
         self.surface[0] += rise;
+        self.surface[4] += rise;
         self.load_tip([self.pressure, 0., axial], compression, probe);
     }
 }

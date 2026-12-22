@@ -28,6 +28,63 @@ pub(super) struct Guide {
     compliance: f64,
 }
 
+/// Quasistatic part of a tensioned line behind a sliding stop. A jaw
+/// acts between that stop and the following guide. Intermediate guides
+/// on the same plane transmit only compression, never lateral force.
+#[derive(Clone, Copy)]
+pub(super) struct Tail {
+    pub gap: f64,
+    pub inset: f64,
+    pub width: f64,
+    pub share: f64,
+    pub compliance: f64,
+    pub height: f64,
+    backup: f64,
+    threshold: f64,
+}
+
+impl Tail {
+    /// Uniform patch of half-width a centred a distance u along a span
+    /// of length L. Averaging min(x,y) - x y / L over both the load and
+    /// observation gives u(1-u/L) - a/3. Units m/N after division by T.
+    pub fn new(gap: f64, near: f64, inset: f64, width: f64, ends: [f64; 2], tension: f64) -> Self {
+        let [rise, end] = ends;
+        let share = 1. - inset / gap;
+        let width = width.min(inset).min(near - inset);
+        Self {
+            gap,
+            inset,
+            width,
+            share,
+            compliance: (inset * share - width / 3.) / tension,
+            height: (end - rise) * (inset / gap),
+            backup: near,
+            threshold: if near < gap {
+                tension * (end / (gap - near) + rise / near)
+            } else {
+                f64::INFINITY
+            },
+        }
+    }
+
+    /// Reaction at a nearer guide if the line bears on it. This guide
+    /// carries the jaw's share less the uplift from the far anchor.
+    pub fn reaction(self, load: f64) -> f64 {
+        (load * (self.inset / self.backup) - self.threshold).max(0.)
+    }
+
+    pub fn supported(self, rise: f64, tension: f64) -> Self {
+        Self::new(
+            self.backup,
+            self.backup,
+            self.inset,
+            self.width,
+            [rise, 0.],
+            tension,
+        )
+    }
+}
+
 /// Axial grip on the far side of a smooth guide. A tow passing a
 /// sheave, a belt feeding a drum or a hand hauling a line. The jaw
 /// moves toward the far pin for positive travel. Slip stays in metres.
@@ -192,6 +249,7 @@ impl Default for Patch {
 #[derive(Clone)]
 pub(super) struct Span {
     pub card: [f64; 10],
+    stations: [f64; 20],
     nominal: f64,
     axial: f64,
     wave: Extension,
@@ -211,6 +269,7 @@ impl Span {
     pub fn new(card: [f64; 10]) -> Self {
         Self {
             card,
+            stations: core::array::from_fn(|i| card[0] * 2f64.powf(-(i as f64) / 12.)),
             nominal: card[1],
             axial: 0.,
             wave: Extension::default(),
@@ -224,7 +283,12 @@ impl Span {
     }
 
     pub fn length_at(&self, fret: f64) -> f64 {
-        self.card[0] * 2f64.powf(-fret / 12.)
+        let index = fret as usize;
+        if index < self.stations.len() && index as f64 == fret {
+            self.stations[index]
+        } else {
+            self.card[0] * 2f64.powf(-fret / 12.)
+        }
     }
 
     /// Height of the underside above the fret crown. The saddle and
@@ -695,6 +759,33 @@ impl Span {
         force
     }
 
+    /// Free a guide while a jaw still presses on the short leg behind
+    /// it. Its taut static profile is a triangle, zero at both pins.
+    /// Subtract the part of the jaw load carried by the old guide, as
+    /// restop already includes the displacement there. Integrating the
+    /// two linear pieces against the longer span gives this sine pair.
+    pub fn unpin(&mut self, fret: f64, apex: [f64; 2], tail: Tail, load: [f64; 2]) -> bool {
+        let pin = self.length;
+        let gap = self.length_at(fret) - pin;
+        if gap != tail.gap || !self.restop(fret, apex) {
+            return false;
+        }
+        let backup = tail.reaction(-load[0]);
+        let scale = (2. * self.card[2] / self.length).sqrt() / self.card[1];
+        for h in &mut self.terms[..self.count] {
+            let old = (h.k * pin).sin();
+            let pair = (h.k * (pin + tail.inset)).sin() * sinc(h.k * tail.width) - tail.share * old;
+            let d = h.w * scale * pair / h.k.powi(2);
+            h.motion[0][0] += load[0] * d;
+            h.motion[1][0] += load[1] * d;
+            if backup > 0. {
+                let back = (h.k * (pin + tail.backup)).sin() - (1. - tail.backup / gap) * old;
+                h.motion[0][0] += h.w * scale * back * backup / h.k.powi(2);
+            }
+        }
+        true
+    }
+
     /// Viscous contact against an arrested object. Implicit in velocity.
     /// This removes work, including across a modal node when the neighbouring
     /// patch of the fingertip touches the span.
@@ -1098,6 +1189,36 @@ mod tests {
         assert!((after - before - work).abs() < 1e-15);
         let _ = s.slide(gap, &mut side, 500., 0., 0.);
         assert!(energy(&s) + 0.5 * k * side * side <= after);
+    }
+
+    #[test]
+    fn g1_remove_guide_under_distributed_cable_load() {
+        // Hold a cable at midspan with the displacement it would have
+        // under the load alone. Removing that guide must leave exactly
+        // the static solution of the longer cable, mode by mode.
+        for near in [0.325, 0.13] {
+            let mut s = line();
+            assert!(s.tune(12.));
+            let x = s.length;
+            let tension = 60.;
+            let load = [-1.2, 0.4];
+            let tail = Tail::new(x, near, 0.065, 0.0024, [0., 0.], tension);
+            // Optional lower rail at twice the load distance receives
+            // half the normal load. There is no lateral reaction there.
+            let rail = if near < x { 0.6 } else { 0. };
+            let slope = 2. * tension / x;
+            let apex = [(0.8 * load[0] + 0.6 * rail) / slope, 0.8 * load[1] / slope];
+            assert!(s.unpin(0., apex, tail, load));
+            let p = s.patch(x + 0.065, 0.0024);
+            let r = s.patch(x + near, 0.);
+            for (j, h) in s.terms[..s.count].iter().enumerate() {
+                for (a, force) in load.into_iter().enumerate() {
+                    let expected = force * p.q[j] + if a == 0 { rail * r.q[j] } else { 0. };
+                    assert!((h.motion[a][0] - expected).abs() < 1e-14);
+                    assert_eq!(h.motion[a][1], 0.);
+                }
+            }
+        }
     }
 
     #[test]

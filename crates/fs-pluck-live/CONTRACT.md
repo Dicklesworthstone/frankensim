@@ -236,6 +236,26 @@ and string clearance. A lateral draw (kind 3) starts from the current
 press, including extra squeeze. Further changes of squeeze affect
 fingers bearing down, leaving the releasing finger free to roll off.
 
+The stopping pad presses behind the crown. The centre stays within
+68% of the distance to the following crown, at the same station from
+landing through release. The patch has a half-width of at most 2.4 mm,
+clipped at the crowns. For tension T and distance u along the short
+leg of length L, its static compliance in m/N is
+(u (1 − u/L) − half-width/3) / T. The pulp and line share the normal
+approach even during a quiet lift. An intervening crown can support the
+line from below. The lateral force has no such support. Only the share
+1 − u/L of the pad load reaches the sliding pin on that axis.
+
+On a draw the motor sweeps sideways and lifts on a quadratic arc.
+The relative displacement of pad and wire sets the rise over the
+rounded fingertip. When the normal reaction vanishes the longer span
+inherits the old waves, the displaced pin and the sag of the loaded
+short leg. Its sine projection includes both the distributed load and
+any supporting reaction. G1 checks this against a statically loaded
+cable with and without a lower rail. The short leg neglects inertia,
+bending and propagating transverse waves until release. Projection
+onto the retained modes can lose short-wavelength motion.
+
 `box_pull` sets an ideal axial tensioner (0.78 to 1.28 times the
 wire card load, in N) and extra fretting-pad travel (0 to 1 mm, in m).
 On each load change, the same modes retain their physical displacement

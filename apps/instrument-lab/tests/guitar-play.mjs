@@ -58,7 +58,8 @@ test("G3. CC 68 returns a trill to the loaded finger, with just one nail release
     const s=player.voices[0].s,lower=live.digits[s];
     assert.equal(s,4);
     const frets=[],touches=new Set();
-    let together=0;
+    let together=0,draws=0;
+    const state=new Array(5),pressure=new Array(5);
     function inspect(t,r,count){
       for(let j=0;j<count;j++){
         const k=j*STRIDE,h=r[k+STOP+s];
@@ -66,6 +67,13 @@ test("G3. CC 68 returns a trill to the loaded finger, with just one nail release
         let load=0;
         for(let d=1;d<=4;d++){
           const p=k+FINGERS+d*TIP;
+          if(state[d]===4&&r[p+11]===5){
+            // The first rolling sample still has zero motor travel.
+            // A change of support law here used to drop a newton.
+            assert.ok(Math.abs(pressure[d]-r[p+7])<.01,variant+" pressure step");
+            draws++;
+          }
+          state[d]=r[p+11];pressure[d]=r[p+7];
           if(d!==lower&&r[p+7]>0)load+=r[p+7];
           if(d!==lower)touches.add(r[p+11]);
         }
@@ -80,6 +88,7 @@ test("G3. CC 68 returns a trill to the loaded finger, with just one nail release
     send(128,60,90);advance(5000);
     assert.deepEqual(frets,[1,3,1,3,1],variant);
     assert.deepEqual(attacks,[60],variant);
+    assert.equal(draws,2,variant);
     assert.ok(touches.has(3)&&touches.has(5)&&together>0,variant);
     assert.equal(player.voices.length,0);
   }
@@ -118,6 +127,13 @@ function hammerHistory(mode){
 
   play(10800);
   send(128,66,80);
+  if(mode==="resume"){
+    // Resume while the fingertip is still drawing the string sideways.
+    play(live.plan.slur.onset+72-live.now);
+    const fresh=new Session(module,instrument(a,"ten-wood"),"wood");
+    fresh.guitar.seek(live.now,live.guitar.save());
+    live.guitar=fresh.guitar;
+  }
   play(sound.length-live.now);
   assert.deepEqual(frets,[0,2,0]);
   assert.deepEqual(attacks,mode==="rest"?[]:[64]);
@@ -336,16 +352,21 @@ test("G3/G5. Unloading the short guide finger sends a lengthwise wave through IV
   copy.seek(until,drag.save());
   const rise=g=>{
     const force=[],load=[];
+    let held;
     g.solve(1400,(t,r,n)=>{
       for(let i=0;i<n;i++){
         const j=i*STRIDE;
-        if(t+i===off-on-1)assert.equal(r[j+STOP+s],f);
+        if(t+i===off-on-1){
+          assert.equal(r[j+STOP+s],f);
+          held=r[j+FINGERS+digit*TIP+7];
+        }
         if(t+i>=off-on){
           force.push(r[j+PULL+s]);
           load.push(r[j+FINGERS+digit*TIP+7]);
         }
       }
     });
+    assert.ok(Math.abs(held-load[0])<.01,"support changed at quiet lift");
     assert.ok(load[0]>load[120]&&load[120]>0);
     assert.equal(load[480],0);
     return force;

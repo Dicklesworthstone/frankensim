@@ -473,15 +473,10 @@ impl StringPort {
             let p = &mut probe[(j + 1) * PROBES..][..PROBES];
             match self.left[j].action {
                 Action::Clear => (),
-                Action::Rising => {
-                    if self.return_at == 0 || self.left[j].fret() != self.span.fret {
-                        self.left[j].action = Action::Clear;
-                    } else {
-                        self.left[j].relax(lift);
-                        held = Some(j);
-                    }
+                Action::Rising if self.return_at == 0 || self.left[j].fret() != self.span.fret => {
+                    self.left[j].action = Action::Clear;
                 }
-                Action::Seat | Action::Hammer => {
+                Action::Seat | Action::Hammer if self.left[j].fret() > self.span.fret => {
                     if !self.left[j].land(
                         &mut self.span,
                         &self.pad[j],
@@ -492,16 +487,13 @@ impl StringPort {
                         return None;
                     }
                 }
-                Action::Pressed | Action::Draw => {
-                    let next = if self.left[j].action == Action::Draw {
-                        self.highest(self.span.fret)
-                    } else {
-                        0.
-                    };
-                    let pending = self.span.longitudinal()
-                        && self.left[j].action == Action::Pressed
-                        && self.left[j].fret() == self.span.fret
-                        && held.is_none();
+                Action::Seat | Action::Hammer | Action::Pressed | Action::Draw | Action::Rising => {
+                    let next = self.highest(self.left[j].fret());
+                    let pending = self.left[j].action == Action::Rising
+                        || (self.span.longitudinal()
+                            && self.left[j].action == Action::Pressed
+                            && self.left[j].fret() == self.span.fret
+                            && held.is_none());
                     if pending {
                         held = Some(j);
                     }
@@ -509,6 +501,7 @@ impl StringPort {
                         &mut self.span,
                         next,
                         self.squeeze,
+                        [lift, rise],
                         (!pending).then_some(p),
                     ) {
                         return None;

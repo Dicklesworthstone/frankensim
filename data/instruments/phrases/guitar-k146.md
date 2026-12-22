@@ -123,10 +123,17 @@ A hammer uses the same pad and crown as an ordinary stop. For an
 accent of 0.4 to 2.1 on the stroke control, the player aims for
 2.24 to 3.26 mm of travel beyond the string clearance in 5.76 to
 3.04 ms. The hand can ask for more travel to support a high fret.
-On a pull-off, the finger rolls over its rounded edge as it lifts.
-Travel depends on stroke depth and digit. Normal load, friction and
-the two vibrating lengths determine when the wire leaves the fret.
-These are player assumptions. In Hands, Next hammer and Next pull
+On a pull-off, the player starts across the fingerboard towards the
+next string, then lifts. This is the intermediate stroke described by
+[Bradford Werner](https://www.thisisclassicalguitar.com/muting-sustaining-slurs/).
+We assume a 10 ms quadratic arc. Travel depends on stroke depth and
+digit. The pad sinks into the short length behind the fret. The
+nearer the pad is to the next fret, the less load reaches the one
+under the sounding string. As that string rolls and slips, its motion
+relative to the fingertip determines which part of the pad bears on it.
+When the string comes off the fret, the bend under the fingertip
+becomes part of the new vibration. The finger can still touch the
+wire for a few milliseconds. In Hands, Next hammer and Next pull
 pause one sample into the gesture. At 1/400 speed the page advances
 120 samples a second in silence.
 
