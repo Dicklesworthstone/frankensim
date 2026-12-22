@@ -132,7 +132,7 @@ let context,node,opening,analyser,samples,roomTimer,ready=false,sliding=false,la
 const playing=new Map()
 const message=(s,fail=false)=>{$('message').textContent=s;$('message').classList.toggle('error',fail)}
 const touch=matchMedia('(pointer: coarse)')
-if(touch.matches)message('Tap “Hear seven strokes” or play the notes below. Start at a comfortable volume.')
+if(touch.matches)message('Tap a note or hear all seven strokes. Start at low volume.')
 function bytes(id){
   const encoded=$(id).textContent.trim()
   if(Uint8Array.fromBase64)return Uint8Array.fromBase64(encoded)
@@ -1065,7 +1065,7 @@ async function openStage(){
 function showStage(){
   const visible=view>=0&&!!renderer
   instrument.hidden=!visible
-  $('guide').textContent=visible?'Drag to orbit · pinch or scroll to zoom':guide
+  $('guide').textContent=visible?(touch.matches?'Swipe ↔ to turn · pinch to zoom':'Drag to orbit · scroll to zoom'):guide
   surface.title=visible?'Select the view again to reset the camera':tooltip
   state3d.hidden=view<0
   $('tissue').hidden=!visible||view<7

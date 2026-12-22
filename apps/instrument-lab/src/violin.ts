@@ -536,7 +536,7 @@ function chooseView(i:number,redraw=true){
   partial.hidden=i<6||i>7||!!take.scope.cycle;el("waterfall").hidden=i!==7;
   el("forces").hidden=i>=5;
   el("forces").textContent=i===2?"Velocity arrows":i===3?"Power flow":i===4?"Load vectors":"Forces & stops";
-  el("explain").textContent=[matchMedia("(pointer: coarse)").matches?"Drag to turn · Pinch to zoom":"Drag to turn · Wheel to zoom · Right drag to pan",
+  el("explain").textContent=[matchMedia("(pointer: coarse)").matches?"Swipe ↔ to turn · Pinch to zoom":"Drag to turn · Wheel to zoom · Right drag to pan",
     "Amber · bridge side     Blue · nut side","Orange · outward     Mint · inward",
     "Mint · into bridge     Amber · back to string","","Coloured dots mark stopped strings","",
     "Select a band to inspect its radiation"][i]??"";

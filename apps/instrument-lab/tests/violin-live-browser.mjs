@@ -101,6 +101,9 @@ try{
         assert(w*h<=900000&&w>350&&h>300,buffer)
         const keys=await page.locator('#melody').boundingBox()
         assert(keys.y<(await page.locator('#controls').boundingBox()).y)
+        const surface=await page.locator('#instrument').boundingBox()
+        assert(keys.y+keys.height-surface.y<page.viewportSize().height)
+        assert.equal(await page.locator('#instrument').evaluate(c=>getComputedStyle(c).touchAction),'pan-y')
       }
       await page.keyboard.down('KeyX')
       await page.waitForFunction(()=>document.querySelector('.handStudies button:last-child b')?.textContent==='G·1')

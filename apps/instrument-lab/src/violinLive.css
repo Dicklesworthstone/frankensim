@@ -86,6 +86,11 @@ button:hover{border-color:var(--sun)}
  #renderState:not(:empty){width:100%;padding-top:4px;font-size:10px;text-align:center}
  #picture:has(#instrument:not([hidden])){height:clamp(218px,67vw,340px)}
 }
+@media(min-width:382px) and (max-width:620px){
+ #angles{grid-template-columns:repeat(7,auto);gap:3px 2px}
+ #angles button,#angles button:nth-child(n+5){grid-column:span 1;line-height:1.1;font-size:clamp(11px,2.72vw,13px)}
+ #renderState:not(:empty){padding:2px 0}
+}
 #picture{position:relative;height:clamp(200px,29vh,316px);background:radial-gradient(ellipse at 40% 45%,#58342370,transparent 62%),linear-gradient(116deg,#151919,#0a1418 78%)}
 #picture{touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;overflow:hidden}
 #picture svg{width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 9px 9px #0008)}
@@ -196,19 +201,24 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  /* Keep the touch keyboard next to the two hands. A player can see
     each new contact while holding a key on the same phone screen. */
  main{display:flex;flex-direction:column}
- #stage{display:contents}
- #stageLeft,#controls{background:#101c21;border:1px solid var(--line);border-radius:14px;overflow:hidden}
- #controls{order:1}
- #player,main>details,main>footer{order:2}
+ #stage,#stageLeft{display:contents}
+ #controls,#angles,#meter,#bowTrail{background:#101c21;border:1px solid var(--line)}
+ #angles,#meter{border-radius:13px 13px 0 0}
+ #picture,#bowTrail{border-radius:0 0 13px 13px}
+ #meter,#bowTrail{order:1}
+ #meter{margin-top:14px}#bowTrail{border-top:0}
+ #controls{order:2;border-radius:13px;margin-top:12px}
+ #player,main>details,main>footer{order:3}
  #stageLeft:has(#instrument:not([hidden])) #picture{touch-action:pan-y}
- header{height:45px}header a span,#stop kbd,.hints,.caption{display:none}
- #heading{margin:15px 0 8px;flex-wrap:wrap;gap:8px}
- h1{font-size:33px}.eyebrow{font-size:10px}
+ header{height:40px}header a span,#stop kbd,.hints,.caption{display:none}
+ #heading{margin:9px 0 6px;flex-wrap:wrap;gap:8px}
+ h1{font-size:29px}.eyebrow{font-size:10px;margin-bottom:3px}
  button{padding:7px 11px}#transport{font-size:13px;gap:8px}
  #transport button{min-height:35px}
  #transport{display:grid;grid-template-columns:auto 1fr auto;width:100%}
- #transport:has(#midi[hidden]){grid-template-columns:1fr 1fr}
  #tour{grid-column:1/-1}
+ #transport:has(#midi[hidden]){grid-template-columns:1fr auto auto;gap:5px}
+ #transport:has(#midi[hidden]) button{grid-column:auto;min-width:0;padding:6px;font-size:clamp(11px,3.16vw,14px);min-height:40px}
  #midi{padding-inline:6px;font-size:12px}
  #nowBowing{font-size:17px;left:8px;top:7px}
  #nowBowing small{font-size:9px;letter-spacing:0}
@@ -233,7 +243,11 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #contactControl>div{gap:6px}
  #articulation svg{width:28px}
  #controls output{font-size:11px}#controls input{margin:0}
- #play{margin-top:12px}h2{font-size:22px}
+ #play{margin-top:8px}h2{font-size:22px}
+ #play:has(#showMelody[aria-pressed=true]){display:flex;flex-direction:column}
+ #melody{order:-1;margin-bottom:8px}
+ #melody button{min-height:clamp(43px,5.8svh,54px);gap:0}
+ #melody button kbd{display:none}
  #toggle{font-size:12px}#toggle button{padding:6px 10px}
  #board{overflow-x:auto;grid-template-columns:repeat(13,minmax(0,1fr))}
  #board span,#board .sharp span{font-size:11px;padding:2px}#board .open span{font-size:12px}
@@ -251,8 +265,16 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #board span,#board .sharp span{font-size:11px;padding:1px}
  #meter{grid-template-columns:minmax(0,1fr) repeat(3,auto)}
 }
+@media(min-width:382px) and (max-width:620px) and (pointer:coarse){
+ /* Both rows of notes clear Safari's bottom toolbar in portrait. */
+ #stageLeft:has([data-view="7"][aria-pressed=true]) #picture:has(.handStudies:not([hidden])){
+   min-height:clamp(298px,calc(100svh - 436px),min(86vw,412px))
+ }
+}
 @media(max-width:370px){
- #guide{top:auto;bottom:6px}
+ #picture:has(#instrument[hidden]) #guide{top:auto;bottom:6px}
+ #transport:has(#midi[hidden]){grid-template-columns:1fr 1fr}
+ #transport:has(#midi[hidden]) #tour{grid-column:1/-1}
  #controls .row:last-child span{font-size:0}
  #controls .row:last-child span:after{content:"Slide";font-size:12px}
  #board span,#board .sharp span{font-size:10px}

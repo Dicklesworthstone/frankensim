@@ -755,6 +755,10 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     scene.add(light);
   }
   const controls=new OrbitControls(camera,canvas);
+  // OrbitControls sets an inline touch-action:none. That also blocks
+  // page scrolling when a thumb starts on the instrument. Let Safari
+  // claim vertical pans. Horizontal drags still turn the instrument.
+  if(portable)canvas.style.touchAction="pan-y";
   controls.minDistance=.024;controls.maxDistance=2.3;
   controls.zoomToCursor=true;
   let renderer:CanvasRenderer, cinematic:GPU|undefined;
