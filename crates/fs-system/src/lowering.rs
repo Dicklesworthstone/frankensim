@@ -831,6 +831,12 @@ pub struct GearMeshLoweringReceipt {
     pub card_family: String,
     /// Kinematic transmission ratio applied.
     pub ratio: f64,
+    /// Named involute geometric checks passed (`equal_base_pitch`, `contact_ratio_gt_1`, `no_interference`).
+    pub geometry_checks_passed: Vec<String>,
+    /// Status of validating the stiffness card against declared gear geometry.
+    pub card_geometry_status: String,
+    /// Non-fatal warnings recorded during gear-mesh lowering (e.g., rack undercut, unchecked card).
+    pub warnings: Vec<String>,
     /// Names of kernel nodes created.
     pub created_nodes: Vec<String>,
     /// All `fs-matdb` [`PropertyUsageReceipt`]s consumed.
@@ -2442,6 +2448,12 @@ pub struct GearMeshLoweringContext<'a> {
 pub struct LoweredGearMeshOutput {
     /// Kinematic transmission ratio applied.
     pub ratio: f64,
+    /// Named involute geometric checks passed.
+    pub geometry_checks_passed: Vec<String>,
+    /// Status of validating the stiffness card against declared gear geometry.
+    pub card_geometry_status: String,
+    /// Non-fatal warnings recorded during gear-mesh lowering.
+    pub warnings: Vec<String>,
     /// Names of kernel nodes created.
     pub created_nodes: Vec<String>,
     /// All `fs-matdb` property receipts consumed.

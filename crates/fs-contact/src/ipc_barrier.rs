@@ -2345,7 +2345,7 @@ pub fn step_ipc_barrier(
                 conservative_candidate_set: candidate_set_complete,
                 ccd_limited_steps_accepted: cfg.enable_ccd_filter,
                 optimization_converged: true,
-                post_step_interval_verified: true,
+                post_step_interval_verified: false, // filled in by verifier
             },
             cx,
         )?;

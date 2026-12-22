@@ -240,6 +240,12 @@ fn push_json_gear_meshes(out: &mut String, gear_meshes: &[GearMeshLoweringReceip
         push_json_str(out, &g.card_family);
         out.push_str(",\"ratio\":");
         push_json_f64(out, g.ratio);
+        out.push_str(",\"geometry_checks_passed\":");
+        push_json_str_slice(out, &g.geometry_checks_passed);
+        out.push_str(",\"card_geometry_status\":");
+        push_json_str(out, &g.card_geometry_status);
+        out.push_str(",\"warnings\":");
+        push_json_str_slice(out, &g.warnings);
         out.push_str(",\"created_nodes\":");
         push_json_str_slice(out, &g.created_nodes);
         out.push_str(",\"property_receipts\":");

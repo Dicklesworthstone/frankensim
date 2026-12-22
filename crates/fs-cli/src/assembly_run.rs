@@ -1434,6 +1434,27 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         })
                         .collect(),
                 };
+                let mut lowering_notes: Vec<(String, String, String)> = Vec::new();
+                if let Some(l) = ctx.lowered.as_ref() {
+                    for gm in &l.receipt.gear_meshes {
+                        lowering_notes.push((
+                            format!("gear-mesh:{}", gm.mesh_name),
+                            "Checked".to_string(),
+                            format!(
+                                "geometric checks passed=[{}]; card={}",
+                                gm.geometry_checks_passed.join(", "),
+                                gm.card_geometry_status
+                            ),
+                        ));
+                        for w in &gm.warnings {
+                            lowering_notes.push((
+                                format!("gear-mesh:{}:warning", gm.mesh_name),
+                                "Warning".to_string(),
+                                w.clone(),
+                            ));
+                        }
+                    }
+                }
                 let (receipt_json, side_artifacts) =
                     build_assembly_report(&AssemblyReportInputs {
                         run: self.run,
@@ -1447,6 +1468,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         analysis: self.analysis.as_str(),
                         precision: self.admitted.precision.as_str(),
                         chosen_rungs: &chosen_rungs,
+                        lowering_notes: &lowering_notes,
                         lowering_hash: ctx
                             .lowering_hash
                             .ok_or_else(|| resume_identity("missing lowering hash"))?,

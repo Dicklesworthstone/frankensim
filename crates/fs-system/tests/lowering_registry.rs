@@ -3725,23 +3725,295 @@ fn involute_gear_mesh_refuses_bad_damping_and_backlash_underflow() {
         "{err:?}"
     );
 
-    let (d_uf, c_uf) = two_gear_draft_opts(
-        z,
-        10.0,
-        Some(f64::from_bits(1)),
-        500.0,
-        None,
-        [None, None],
-        10.0,
-    );
+    // Large valid meshing gears (z=20/40, m=0.1m, a=3.0m -> r_w1=1.0m, 2*r_w1=2.0m > 1.0)
+    // so `f64::from_bits(1) / (2 * r_w1)` genuinely underflows angular half-gap to 0.0
+    // after passing involute meshing checks.
+    let (mut d_uf_in, c_uf) = {
+        let mut cards = CardStore::new();
+        let steel = cards.insert_material(steel_card());
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(scalar_claim("mesh_stiffness", 500.0, TORSIONAL_STIFFNESS, "test-mesh-k"))
+            .unwrap();
+        let mesh_card = cards
+            .insert_interface("involute-gear-mesh", interface_card(claims, "oil-film"))
+            .unwrap();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog.declare(EntityDeclaration::assembly("gear_uf")).unwrap();
+        let ids = ["pinion", "wheel"]
+            .map(|n| catalog.declare(EntityDeclaration::part(root, n)).unwrap());
+        let q = QtyAny::new;
+        let vel = Dims([1, 0, -1, 0, 0, 0]);
+        let part = |i: usize, bore: f64, w: f64| DraftPartDecl {
+            name: ["pinion", "wheel"][i].to_owned(),
+            entity: ids[i],
+            kind: DraftPartKind::RigidBody,
+            geometry: DraftGeometrySource::Gear(GearGenerator {
+                teeth: z[i],
+                module: q(0.1, LENGTH),
+                face_width: q(0.015, LENGTH),
+                pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+                profile_shift: 0.0,
+                bore_radius: q(bore, LENGTH),
+            }),
+            materials: vec![mat_ref(steel)],
+            physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [q(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [q(0.0, vel); 3],
+                angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(w, FREQUENCY)],
+                temperature: None,
+                fission_power: None,
+            }),
+            nuclear_data: None,
+            gravcomp: None,
+        };
+        let input = DraftAssemblyInput {
+            name: "gear_uf".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(0.2, 1.0e-4),
+            parts: vec![part(0, 0.1, 10.0), part(1, 0.1, 0.0)],
+            joints: Vec::new(),
+            gear_meshes: vec![GearMeshDecl {
+                name: "m".to_owned(),
+                driver: ids[0],
+                driven: ids[1],
+                teeth_driver: z[0],
+                teeth_driven: z[1],
+                pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+                center_distance: q(3.0, LENGTH),
+                backlash: Some(q(f64::from_bits(1), LENGTH)),
+                mesh_card,
+            }],
+            interfaces: Vec::new(),
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        (DraftAssembly::admit(input, &base_scenario("gear_uf")).unwrap(), cards)
+    };
+    let _ = &mut d_uf_in;
     let err = LoweringRegistry::with_kernel_defaults()
-        .lower(&d_uf, &c_uf)
+        .lower(&d_uf_in, &c_uf)
         .err()
         .expect("underflowing backlash half-gap must be refused");
     assert!(
         matches!(err, LoweringError::Invalid { ref item, ref detail }
             if item == "gear_mesh:m" && detail.contains("angular half-gap")),
         "{err:?}"
+    );
+}
+
+/// Bead frankensim-rc-1109-root-3gc12.29.21:
+/// - Wrong pressure angle (25 deg vs 20 deg), wrong module (3 mm vs 2 mm), and
+///   shafts too far apart (70 mm vs 60 mm) are each refused with reason and numbers.
+/// - A 41-tooth wheel at its valid center distance of 61 mm is refused when the
+///   stiffness card declares 20/40 teeth.
+/// - 15/45 teeth at 60 mm runs with an explicit undercut warning recorded.
+/// - 15/45 teeth at 70 mm is refused because the teeth do not reach each other
+///   (undercut does not short-circuit center-distance checks).
+/// - A stiffness card without geometry fields lowers with `"not checked against these gears"`.
+#[test]
+fn involute_gear_mesh_refuses_non_meshing_pairs_and_card_mismatches_and_warns_on_undercut() {
+    let build = |z: [u32; 2],
+                 modules: [f64; 2],
+                 angles_deg: [f64; 2],
+                 face_widths: [f64; 2],
+                 center_distance_m: f64,
+                 with_card_geom: Option<[f64; 5]>|
+     -> (DraftAssembly, CardStore) {
+        let mut cards = CardStore::new();
+        let steel = cards.insert_material(steel_card());
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(scalar_claim(
+                "mesh_stiffness",
+                105_962.66658713869,
+                TORSIONAL_STIFFNESS,
+                "iso1996-k",
+            ))
+            .unwrap();
+        if let Some([cz1, cz2, cm, ca_deg, cb]) = with_card_geom {
+            claims
+                .insert_claim(scalar_claim("gear_teeth_driver", cz1, Dims::NONE, "card-z1"))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim("gear_teeth_driven", cz2, Dims::NONE, "card-z2"))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim("gear_module", cm, LENGTH, "card-m"))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim(
+                    "gear_pressure_angle",
+                    ca_deg.to_radians(),
+                    Dims::NONE,
+                    "card-a",
+                ))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim("gear_face_width", cb, LENGTH, "card-b"))
+                .unwrap();
+        }
+        let mesh_card = cards
+            .insert_interface("involute-gear-mesh", interface_card(claims, "oil-film"))
+            .unwrap();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("gear_29_21"))
+            .unwrap();
+        let ids = ["pinion", "wheel"]
+            .map(|n| catalog.declare(EntityDeclaration::part(root, n)).unwrap());
+        let q = QtyAny::new;
+        let vel = Dims([1, 0, -1, 0, 0, 0]);
+        let part = |i: usize, bore: f64, w: f64| DraftPartDecl {
+            name: ["pinion", "wheel"][i].to_owned(),
+            entity: ids[i],
+            kind: DraftPartKind::RigidBody,
+            geometry: DraftGeometrySource::Gear(GearGenerator {
+                teeth: z[i],
+                module: q(modules[i], LENGTH),
+                face_width: q(face_widths[i], LENGTH),
+                pressure_angle: QtyAny::dimensionless(angles_deg[i].to_radians()),
+                profile_shift: 0.0,
+                bore_radius: q(bore, LENGTH),
+            }),
+            materials: vec![mat_ref(steel)],
+            physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [q(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [q(0.0, vel); 3],
+                angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(w, FREQUENCY)],
+                temperature: None,
+                fission_power: None,
+            }),
+            nuclear_data: None,
+            gravcomp: None,
+        };
+        let input = DraftAssemblyInput {
+            name: "gear_29_21".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(0.001, 2.0e-6),
+            parts: vec![part(0, 0.004, 20.0), part(1, 0.006, 0.0)],
+            joints: Vec::new(),
+            gear_meshes: vec![GearMeshDecl {
+                name: "mesh".to_owned(),
+                driver: ids[0],
+                driven: ids[1],
+                teeth_driver: z[0],
+                teeth_driven: z[1],
+                pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+                center_distance: q(center_distance_m, LENGTH),
+                backlash: None,
+                mesh_card,
+            }],
+            interfaces: Vec::new(),
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        let draft = DraftAssembly::admit(input, &base_scenario("gear_29_21")).unwrap();
+        (draft, cards)
+    };
+
+    let card_20_40 = Some([20.0, 40.0, 0.002, 20.0, 0.015]);
+
+    // 0. Good 20T/40T pair with matching 20/40 card lowers cleanly with named checks passed:
+    let (d_ok, c_ok) = build([20, 40], [0.002, 0.002], [20.0, 20.0], [0.015, 0.015], 0.060, card_20_40);
+    let lowered_ok = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_ok, &c_ok)
+        .expect("valid 20/40 pair lowers");
+    let gm_ok = &lowered_ok.receipt.gear_meshes[0];
+    assert_eq!(
+        gm_ok.geometry_checks_passed,
+        vec!["equal_base_pitch", "contact_ratio_gt_1", "no_interference"]
+    );
+    assert_eq!(gm_ok.card_geometry_status, "checked against declared gear geometry");
+    assert!(gm_ok.warnings.is_empty(), "{:?}", gm_ok.warnings);
+
+    // 1. Wheel at 25 deg instead of 20 deg -> refused with base_pitch_mismatch + numbers:
+    let (d_ang, c_ang) = build([20, 40], [0.002, 0.002], [20.0, 25.0], [0.015, 0.015], 0.060, card_20_40);
+    let err_ang = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_ang, &c_ang)
+        .err()
+        .expect("25deg wheel must be refused");
+    assert!(
+        matches!(err_ang, LoweringError::Invalid { ref detail, .. }
+            if detail.contains("base_pitch_mismatch") && detail.contains("25.000deg")),
+        "expected base_pitch_mismatch for 25deg wheel, got {err_ang:?}"
+    );
+
+    // 2. Wheel at module 3 mm instead of 2 mm -> refused with base_pitch_mismatch + numbers:
+    let (d_mod, c_mod) = build([20, 40], [0.002, 0.003], [20.0, 20.0], [0.015, 0.015], 0.060, card_20_40);
+    let err_mod = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_mod, &c_mod)
+        .err()
+        .expect("3mm wheel must be refused");
+    assert!(
+        matches!(err_mod, LoweringError::Invalid { ref detail, .. }
+            if detail.contains("base_pitch_mismatch") && detail.contains("0.003000m")),
+        "expected base_pitch_mismatch for 3mm wheel, got {err_mod:?}"
+    );
+
+    // 3. Shafts 70 mm apart instead of 60 mm -> refused with "the teeth do not reach each other":
+    let (d_far, c_far) = build([20, 40], [0.002, 0.002], [20.0, 20.0], [0.015, 0.015], 0.070, card_20_40);
+    let err_far = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_far, &c_far)
+        .err()
+        .expect("70mm center distance must be refused");
+    assert!(
+        matches!(err_far, LoweringError::Invalid { ref detail, .. }
+            if detail.contains("the teeth do not reach each other") && detail.contains("0.070000m")),
+        "expected teeth-do-not-reach refusal at 70mm, got {err_far:?}"
+    );
+
+    // 4. 41-tooth wheel at its valid center distance of 61 mm -> refused because card is for 20/40:
+    let (d_41, c_41) = build([20, 41], [0.002, 0.002], [20.0, 20.0], [0.015, 0.015], 0.061, card_20_40);
+    let err_41 = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_41, &c_41)
+        .err()
+        .expect("41T wheel with 20/40 card must be refused");
+    assert!(
+        matches!(err_41, LoweringError::Invalid { ref detail, .. }
+            if detail.contains("gear_teeth_driven=40") && detail.contains("41 teeth")),
+        "expected stiffness card mismatch refusal for 41T wheel, got {err_41:?}"
+    );
+
+    // 5. 15/45 teeth at 60 mm (without card geometry fields) runs with undercut warning + unchecked card note:
+    let (d_15, c_15) = build([15, 45], [0.002, 0.002], [20.0, 20.0], [0.015, 0.015], 0.060, None);
+    let lowered_15 = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_15, &c_15)
+        .expect("15/45 pair at 60mm must lower with undercut warning");
+    let gm_15 = &lowered_15.receipt.gear_meshes[0];
+    assert_eq!(gm_15.card_geometry_status, "not checked against these gears");
+    assert!(
+        gm_15.warnings.iter().any(|w| w.contains("undercut warning")),
+        "expected undercut warning, got {:?}",
+        gm_15.warnings
+    );
+
+    // 6. 15/45 teeth with shafts 70 mm apart -> undercut does NOT short-circuit; refused because teeth do not reach:
+    let (d_15_far, c_15_far) = build([15, 45], [0.002, 0.002], [20.0, 20.0], [0.015, 0.015], 0.070, None);
+    let err_15_far = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_15_far, &c_15_far)
+        .err()
+        .expect("15/45 at 70mm must be refused");
+    assert!(
+        matches!(err_15_far, LoweringError::Invalid { ref detail, .. }
+            if detail.contains("the teeth do not reach each other")),
+        "expected 15/45 at 70mm to refuse with teeth-do-not-reach, got {err_15_far:?}"
     );
 }
 

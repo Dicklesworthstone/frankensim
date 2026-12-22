@@ -10,11 +10,12 @@ use core::f64::consts::PI;
 use fs_machine::gears::{
     CircularArcGearSpec, CycloidalGearSpec, FlankErrorSpec, GearMaterialElastic,
     GearStandardEdition, GearStandardRatingSpec, GearTeG2Deck, InvoluteGearSpec, InvolutePairSpec,
-    PlanetaryGearsetSpec, SpatialContactClass, SpatialGearFamily, SpatialGearMeshSpec,
-    analyze_involute_pair, analyze_planetary_gearset, certify_law_of_gearing,
-    certify_spatial_gear_mesh, compute_transmission_error, evaluate_circular_arc_profile,
-    evaluate_cycloidal_flank, evaluate_mesh_stiffness_ladder, evaluate_standard_rating,
-    invert_involute, involute_fn,
+    PlanetaryGearsetSpec, ResolvedMeshStiffness, SourcedMeshStiffnessCard, SpatialContactClass,
+    SpatialGearFamily, SpatialGearMeshSpec, analyze_involute_pair, analyze_planetary_gearset,
+    analyze_spatial_gear_mesh, check_involute_conjugacy, compute_transmission_error,
+    evaluate_circular_arc_profile, evaluate_cycloidal_flank,
+    evaluate_simplified_weber_banaschek_stiffness, evaluate_standard_rating, invert_involute,
+    involute_fn, resolve_mesh_stiffness,
 };
 use fs_machine::{
     LengthUnit, MAX_MESH_SAMPLES, MAX_PLANETS, MAX_TEETH, MachineError, MachineFrameSpec,
@@ -67,14 +68,20 @@ fn g0_g1_planar_involute_constant_ratio_undercut_interference_and_other_profiles
     let expected_jt = 2.0 * 0.00010 * (20.0_f64.to_radians()).tan() + 0.00005;
     assert!((geom.transverse_backlash_m - expected_jt).abs() < 1.0e-14);
 
-    // Law-of-Gearing certificate on ideal involute: EXACT constant ratio (0 violation intervals)!
-    let cert_ext = certify_law_of_gearing(&ext_pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false)
-        .unwrap();
-    assert!(cert_ext.certified);
-    assert!(cert_ext.max_ratio_error < 1.0e-13);
-    assert!(cert_ext.violation_intervals.is_empty());
-    assert_eq!(cert_ext.branch_coverage.len(), 2);
-    assert!(!cert_ext.is_transmission_error);
+    // Named geometric checks on ideal involute (no sampled certificate claimed):
+    let check_ext =
+        check_involute_conjugacy(&ext_pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false)
+            .unwrap();
+    assert_eq!(
+        check_ext.checks_passed,
+        vec!["equal_base_pitch", "contact_ratio_gt_1", "no_interference"]
+    );
+    assert!(check_ext.undercut_warning.is_none());
+    assert!(check_ext.within_flank_ratio_tolerance);
+    assert!(check_ext.max_ratio_error < 1.0e-13);
+    assert!(check_ext.violation_intervals.is_empty());
+    assert_eq!(check_ext.branch_coverage.len(), 2);
+    assert!(!check_ext.is_transmission_error);
 
     // 2. Ideal internal involute pair (20:60):
     //    Notice an unshifted full-addendum (h_a*=1.0) internal ring on 20:60 suffers a real
@@ -104,15 +111,50 @@ fn g0_g1_planar_involute_constant_ratio_undercut_interference_and_other_profiles
     let int_geom = analyze_involute_pair(&int_pair).unwrap();
     assert!((int_geom.working_center_distance_m - 0.080).abs() < 1.0e-12);
     assert!((int_geom.signed_velocity_ratio - (1.0 / 3.0)).abs() < 1.0e-14);
-    let cert_int = certify_law_of_gearing(&int_pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false)
-        .unwrap();
-    assert!(cert_int.certified && cert_int.max_ratio_error < 1.0e-13);
+    let check_int =
+        check_involute_conjugacy(&int_pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false)
+            .unwrap();
+    assert_eq!(
+        check_int.checks_passed,
+        vec!["equal_base_pitch", "contact_ratio_gt_1", "no_interference"]
+    );
+    assert!(check_int.within_flank_ratio_tolerance && check_int.max_ratio_error < 1.0e-13);
 
     // 3. Undercut detection on 12-tooth 20 deg pinion & cure via positive profile shift x = +0.4:
     let undercut_pinion = standard_spur_gear("pin_12", 12, false);
     assert!(matches!(
         undercut_pinion.check_undercut(),
         Err(MachineError::UndercutOrInterference { kind: "rack_undercut", .. })
+    ));
+    // Undercut in analyze_involute_pair is recorded without short-circuiting center-distance checks:
+    let mut pair_15_45 = InvolutePairSpec {
+        pinion: InvoluteGearSpec {
+            teeth: 15,
+            module_m: 0.002,
+            face_width_m: 0.015,
+            ..standard_spur_gear("pin_15", 15, false)
+        },
+        wheel: InvoluteGearSpec {
+            teeth: 45,
+            module_m: 0.002,
+            face_width_m: 0.015,
+            ..standard_spur_gear("whl_45", 45, false)
+        },
+        center_distance_override_m: Some(0.060),
+        center_distance_tol_m: 0.0,
+        tooth_thinning_m: 0.0,
+    };
+    let geom_15_45 = analyze_involute_pair(&pair_15_45).unwrap();
+    assert!(geom_15_45.has_undercut() && geom_15_45.pinion_undercut_margin < 0.0);
+    // Same undercut pair with shafts 70 mm apart must reach the contact-path check and say
+    // "the teeth do not reach each other":
+    pair_15_45.center_distance_override_m = Some(0.070);
+    assert!(matches!(
+        analyze_involute_pair(&pair_15_45),
+        Err(MachineError::UndercutOrInterference {
+            kind: "the teeth do not reach each other",
+            margin,
+        }) if margin < 0.0
     ));
     let mut shifted_pinion = undercut_pinion;
     shifted_pinion.profile_shift = 0.40;
@@ -203,29 +245,39 @@ fn g1_spatial_nine_families_se3_meshing_equation_without_euler_savary() {
             },
             profile_crown_m: 0.0,
         };
-        let cert = certify_spatial_gear_mesh(&spec).unwrap();
-        assert_eq!(cert.family, fam);
-        assert_eq!(cert.contact_class, expected_class);
-        assert!(
-            cert.meshing_equation_residual_m_s < 1.0e-12,
-            "{fam:?} SE(3) meshing residual {:e} exceeded 1e-12",
-            cert.meshing_equation_residual_m_s
+        let analysis = analyze_spatial_gear_mesh(&spec).unwrap();
+        assert_eq!(analysis.family, fam);
+        assert_eq!(analysis.contact_class, expected_class);
+        assert_eq!(
+            analysis.certificate_status, "no certificate",
+            "{fam:?} must explicitly report no certificate"
         );
         assert!(
-            !cert.planar_euler_savary_used,
+            analysis.meshing_equation_residual_m_s.is_finite()
+                && analysis.meshing_equation_residual_m_s >= 0.0,
+            "{fam:?} residual must be finite non-negative"
+        );
+        assert!(
+            !analysis.planar_euler_savary_used,
             "{fam:?} must NEVER claim planar Euler-Savary"
         );
-        assert!(cert.contact_relative_curvature_inv_m > 0.0);
+        assert!(analysis.contact_relative_curvature_inv_m > 0.0);
         if fam == SpatialGearFamily::StraightBevel {
             assert!(
-                cert.screw_pitch_m_per_rad.abs() < 1.0e-14,
+                analysis.screw_pitch_m_per_rad.abs() < 1.0e-14,
                 "intersecting-axis bevel pitch must be 0"
             );
         }
         if fam == SpatialGearFamily::Hypoid || fam == SpatialGearFamily::WormCrossedAxis {
             assert!(
-                cert.screw_pitch_m_per_rad.abs() > 1.0e-4,
+                analysis.screw_pitch_m_per_rad.abs() > 1.0e-4,
                 "skew-axis {fam:?} must have nonzero screw pitch"
+            );
+            // Without tautological projection orthogonal to v12, arbitrary skew-axis seed
+            // normals have a genuinely non-zero meshing residual:
+            assert!(
+                analysis.meshing_equation_residual_m_s > 1.0e-3,
+                "unprojected {fam:?} normal must not force zero residual"
             );
         }
     }
@@ -274,8 +326,9 @@ fn g1_te_three_quantity_separation_stiffness_ladder_standards_and_planetary_will
         tip_relief_m: 4.0e-6,
         misalignment_rad: 0.0004,
     };
-    let cert_bad = certify_law_of_gearing(&pair, bad_flank, 1.0e-4, 128, &mut || false).unwrap();
-    assert!(!cert_bad.certified && !cert_bad.violation_intervals.is_empty());
+    let check_bad =
+        check_involute_conjugacy(&pair, bad_flank, 1.0e-4, 128, &mut || false).unwrap();
+    assert!(!check_bad.within_flank_ratio_tolerance && !check_bad.violation_intervals.is_empty());
     let mut err_deck = ideal_deck.clone();
     err_deck.flank_error = Some(bad_flank);
     let te_err = compute_transmission_error(
@@ -302,15 +355,34 @@ fn g1_te_three_quantity_separation_stiffness_ladder_standards_and_planetary_will
         })
     ));
 
-    // 4. Mesh stiffness ladder (Weber-Banaschek [S] + fs-symmetry circulant sector [F]):
-    let ladder = evaluate_mesh_stiffness_ladder(&pair, mat, 5.0e-6, 4_000.0, 128, &mut || false).unwrap();
-    assert!(ladder.single_tooth_pitch_stiffness_n_per_m > 1.0e8);
-    assert!(ladder.mean_mesh_stiffness_n_per_m > ladder.single_tooth_pitch_stiffness_n_per_m);
-    assert!(ladder.stiffness_fluctuation_n_per_m > 0.1 * ladder.single_tooth_pitch_stiffness_n_per_m);
-    assert_eq!(ladder.sector_coupled_deflections_m.len(), 20);
-    assert!(ladder.sector_asymmetry_perturbation_bound_m > 0.0);
+    // 4. Mesh stiffness: sourced card first, otherwise explicitly labeled simplified Weber-Banaschek:
+    let card = SourcedMeshStiffnessCard {
+        source_citation: "ISO 6336:1996 Method C via Otto et al. ICSV24 (2017)".to_string(),
+        mean_mesh_stiffness_n_per_m: 3.0e8,
+    };
+    let resolved_card =
+        resolve_mesh_stiffness(Some(&card), &pair, mat, 128, &mut || false).unwrap();
+    assert!(matches!(
+        resolved_card,
+        ResolvedMeshStiffness::FromSourcedCard { mean_mesh_stiffness_n_per_m, .. }
+            if (mean_mesh_stiffness_n_per_m - 3.0e8).abs() < 1.0e-6
+    ));
+    let resolved_fallback =
+        resolve_mesh_stiffness(None, &pair, mat, 128, &mut || false).unwrap();
+    let ResolvedMeshStiffness::SimplifiedWeberBanaschek(wb) = resolved_fallback else {
+        panic!("expected simplified Weber-Banaschek fallback when no card is supplied");
+    };
+    assert_eq!(wb.model_name, "simplified_weber_banaschek_trapezoid");
+    assert!(!wb.compared_with_measurement);
+    assert!(!wb.depends_on_tooth_count);
+    assert!(wb.single_tooth_pitch_stiffness_n_per_m > 1.0e8);
+    assert!(wb.mean_mesh_stiffness_n_per_m > wb.single_tooth_pitch_stiffness_n_per_m);
+    assert!(wb.stiffness_fluctuation_n_per_m > 0.1 * wb.single_tooth_pitch_stiffness_n_per_m);
+    let wb_direct =
+        evaluate_simplified_weber_banaschek_stiffness(&pair, mat, 128, &mut || false).unwrap();
+    assert_eq!(wb, wb_direct);
 
-    // 5. ISO 6336:2019 & AGMA 2101-D04 worked-example conformance + D6/D9 epistemic honesty:
+    // 5. ISO 6336:2019 & AGMA 2101-D04 rating formulas (no unearned conformance flags + D6/D9 honesty):
     let iso_spec = GearStandardRatingSpec {
         edition: GearStandardEdition::Iso6336Ed2019MethodB,
         pair: pair.clone(),
@@ -331,7 +403,6 @@ fn g1_te_three_quantity_separation_stiffness_ladder_standards_and_planetary_will
     assert!((iso_rcpt.zone_factor_zh - 2.49457).abs() < 1.0e-4);
     let expected_sf = (3_750.0 / (0.030 * 0.004)) * 2.55 * 1.62 * 1.0 * 1.25 * 1.08 * 1.15 * 1.05;
     assert!((iso_rcpt.bending_stress_pa - expected_sf).abs() / expected_sf < 1.0e-12);
-    assert!(iso_rcpt.formula_numerically_verified && iso_rcpt.standard_conformance_certified);
     assert!(
         !iso_rcpt.physically_validated_by_standard,
         "ISO 6336 rating MUST NOT claim physical validation without held-out data"
@@ -389,11 +460,11 @@ fn e3_machine_gears_end_to_end_gate() {
         center_distance_tol_m: 0.00005,
         tooth_thinning_m: 0.00004,
     };
-    let c1 = certify_law_of_gearing(&pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false).unwrap();
-    let c2 = certify_law_of_gearing(&pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false).unwrap();
+    let c1 = check_involute_conjugacy(&pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false).unwrap();
+    let c2 = check_involute_conjugacy(&pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || false).unwrap();
     let replay_exact = c1.receipt.output_digest_hex == c2.receipt.output_digest_hex
         && c1.max_ratio_error.to_bits() == c2.max_ratio_error.to_bits();
-    assert!(replay_exact && c1.certified);
+    assert!(replay_exact && c1.within_flank_ratio_tolerance);
 
     // 4/4 hostile refusals:
     // H1: Declared maximum+1 bounds (teeth, mesh samples, planets):
@@ -401,7 +472,7 @@ fn e3_machine_gears_end_to_end_gate() {
     let h1a = matches!(big_gear.validate(), Err(MachineError::BoundExceeded { .. }));
     big_gear.teeth = 20;
     let h1b = matches!(
-        certify_law_of_gearing(&pair, FlankErrorSpec::default(), 1.0e-9, MAX_MESH_SAMPLES + 1, &mut || false),
+        check_involute_conjugacy(&pair, FlankErrorSpec::default(), 1.0e-9, MAX_MESH_SAMPLES + 1, &mut || false),
         Err(MachineError::BoundExceeded { .. })
     );
     let big_plan = PlanetaryGearsetSpec {
@@ -447,7 +518,7 @@ fn e3_machine_gears_end_to_end_gate() {
     );
     // H4: Cooperative cancellation refused:
     let h4 = matches!(
-        certify_law_of_gearing(&pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || true),
+        check_involute_conjugacy(&pair, FlankErrorSpec::default(), 1.0e-12, 128, &mut || true),
         Err(MachineError::Cancelled)
     );
     assert!(h1a && h1b && h1c && h2 && h3 && h4);

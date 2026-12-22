@@ -1454,3 +1454,113 @@ fn heatsink_fan_ladder_explain_satisfied_and_violated() {
         "{{\"file\":\"heatsink-fan-ladder-violated.fsim\",\"case\":\"ladder_violated\",\"engine_word\":\"violated\",\"card_word\":\"VIOLATED\"}}"
     );
 }
+
+/// Bead frankensim-rc-1109-root-3gc12.29.21 end-to-end CLI test on
+/// `examples/assemblies/involute_gear_pair.fsim`:
+/// - Shipped file completes with geometric checks passed + card geometry checked
+///   and preserves exact probe numbers.
+/// - Wheel at 25 deg (instead of 20 deg) is refused with `base_pitch_mismatch`.
+/// - Wheel at module 3 mm (instead of 2 mm) is refused with `base_pitch_mismatch`.
+/// - Shafts 70 mm apart (instead of 60 mm) are refused with `the teeth do not reach each other`.
+/// - 41-tooth wheel at its valid center distance 61 mm is refused because the card is for 20/40 teeth.
+#[test]
+fn involute_gear_pair_cli_refuses_non_meshing_pairs_and_card_mismatches() {
+    let dir = scratch_dir("gear_29_21");
+    let base_fsim =
+        std::fs::read_to_string(repo_path("examples/assemblies/involute_gear_pair.fsim")).unwrap();
+    let a36 = repo_path("examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk")
+        .to_string_lossy()
+        .into_owned();
+    let gear_iso = repo_path("examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk")
+        .to_string_lossy()
+        .into_owned();
+
+    let run_variant = |tag: &str, fsim_src: &str| {
+        let fsim_path = dir.join(format!("{tag}.fsim"));
+        let db_path = dir.join(format!("{tag}.db"));
+        std::fs::write(&fsim_path, fsim_src).unwrap();
+        let out = fs_cli::run([
+            "--json".to_string(),
+            "run".to_string(),
+            fsim_path.to_string_lossy().into_owned(),
+            db_path.to_string_lossy().into_owned(),
+            "--materials".to_string(),
+            a36.clone(),
+            "--interfaces".to_string(),
+            gear_iso.clone(),
+        ]);
+        (out, db_path)
+    };
+
+    // 1. Shipped file runs and reports checked gear geometry in lowering receipt:
+    let (ok_out, ok_db) = run_variant("valid_20_40", &base_fsim);
+    assert_eq!(ok_out.exit_code, exit::SUCCESS, "stderr={}", ok_out.stderr);
+    let run_id = extract_json_str_after(&ok_out.stdout, "run")
+        .expect("run id")
+        .to_string();
+    let exp = fs_cli::run([
+        "--json".to_string(),
+        "explain".to_string(),
+        run_id,
+        ok_db.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(exp.exit_code, exit::SUCCESS, "stderr={}", exp.stderr);
+    assert!(
+        exp.stdout.contains("equal_base_pitch")
+            && exp.stdout.contains("contact_ratio_gt_1")
+            && exp.stdout.contains("no_interference")
+            && exp.stdout.contains("checked against declared gear geometry"),
+        "expected named checks and card check in explain output: {}",
+        exp.stdout
+    );
+
+    let replace_on_wheel = |needle: &str, with: &str| {
+        let idx = base_fsim.find("(part \"wheel\"").expect("wheel part");
+        format!(
+            "{}{}",
+            &base_fsim[..idx],
+            base_fsim[idx..].replacen(needle, with, 1)
+        )
+    };
+
+    // 2. Wheel at 25 deg -> refused with base_pitch_mismatch:
+    let (r_ang, _) = run_variant("wheel_25deg", &replace_on_wheel(":pressure-angle 20deg", ":pressure-angle 25deg"));
+    assert_ne!(r_ang.exit_code, exit::SUCCESS, "25deg wheel must be refused");
+    assert!(
+        r_ang.stderr.contains("base_pitch_mismatch"),
+        "expected base_pitch_mismatch in stderr: {}",
+        r_ang.stderr
+    );
+
+    // 3. Wheel at module 3 mm -> refused with base_pitch_mismatch:
+    let (r_mod, _) = run_variant("wheel_3mm", &replace_on_wheel(":module 0.002m", ":module 0.003m"));
+    assert_ne!(r_mod.exit_code, exit::SUCCESS, "3mm wheel must be refused");
+    assert!(
+        r_mod.stderr.contains("base_pitch_mismatch"),
+        "expected base_pitch_mismatch in stderr: {}",
+        r_mod.stderr
+    );
+
+    // 4. Shafts 70 mm apart -> refused with "the teeth do not reach each other":
+    let (r_70, _) = run_variant(
+        "shafts_70mm",
+        &base_fsim.replacen(":center-distance 0.06m", ":center-distance 0.07m", 1),
+    );
+    assert_ne!(r_70.exit_code, exit::SUCCESS, "70mm center distance must be refused");
+    assert!(
+        r_70.stderr.contains("the teeth do not reach each other"),
+        "expected teeth-do-not-reach in stderr: {}",
+        r_70.stderr
+    );
+
+    // 5. 41-tooth wheel at its valid distance of 61 mm -> refused because card is for 20/40:
+    let fsim_41 = replace_on_wheel(":teeth 40", ":teeth 41")
+        .replacen(":center-distance 0.06m", ":center-distance 0.061m", 1);
+    let (r_41, _) = run_variant("wheel_41t_61mm", &fsim_41);
+    assert_ne!(r_41.exit_code, exit::SUCCESS, "41T wheel with 20/40 card must be refused");
+    assert!(
+        r_41.stderr.contains("gear_teeth_driven=40") && r_41.stderr.contains("41 teeth"),
+        "expected stiffness card tooth-count mismatch in stderr: {}",
+        r_41.stderr
+    );
+}

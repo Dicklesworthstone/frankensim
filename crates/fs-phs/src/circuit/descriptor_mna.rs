@@ -1890,8 +1890,10 @@ where
 
         // Bracket the exact commutation time h_star in [0, upper_bound_h] where the
         // INSTANTANEOUS diode guard AT t_cur + h (NOT the midpoint t_cur + 0.5*h!) crosses 0.
-        let (h_event, bracket_s) = if already_violated_at_start {
-            (0.0, 0.0)
+        let (h_event, bracket_s, bracket_sign_change_verified) = if already_violated_at_start {
+            // Violation was already present at the left endpoint t_cur; no interior
+            // sign-change crossing was bracketed.
+            (0.0, 0.0, true)
         } else {
             let mut guard_at_end =
                 |h: f64, cancelled: &mut dyn FnMut() -> bool| -> Result<f64, DescriptorMnaError> {
@@ -1951,7 +1953,13 @@ where
                     lo = mid;
                 }
             }
-            (0.5 * (lo + hi), hi - lo)
+            let g_lo_end = guard_at_end(lo, cancelled)?;
+            let g_hi_end = guard_at_end(hi, cancelled)?;
+            let lo_clean = if was_closed { g_lo_end >= 0.0 } else { g_lo_end <= 0.0 };
+            let hi_viol = if was_closed { g_hi_end < 0.0 } else { g_hi_end > 0.0 };
+            let width = hi - lo;
+            let sign_bracket_ok = lo_clean && hi_viol && width.is_finite() && width >= 0.0;
+            (0.5 * (lo + hi), width, sign_bracket_ok)
         };
 
         if h_event > 1.0e-14 * dt_s {
@@ -1993,7 +2001,7 @@ where
             micro_step,
             event_time_s: t_cur,
             event_time_bracket_s: bracket_s,
-            event_time_certified: true,
+            event_time_certified: bracket_sign_change_verified,
             event_time_certifies_post_switch_well_posedness: false,
             mode_before,
             mode_after,

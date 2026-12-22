@@ -147,10 +147,18 @@ pub struct CosimEscalationReceipt {
     pub monolithic_iterations: usize,
     /// Final coupled residual norm `||r(x*)||_2`.
     pub final_residual_norm: f64,
-    /// Empirical partitioned contraction ratio (`||r_last|| / ||r_prev||`, `< 1.0` contractive).
+    /// Worst (maximum) empirical contraction ratio `max_k ||r_k|| / ||r_{k-1}||`
+    /// observed across the measured iterations (`NaN` if zero ratios were measured;
+    /// `< 1.0` indicates every observed step contracted).
     pub empirical_contraction_factor: f64,
-    /// Whether contraction/monolithic Newton stability gate passed.
-    pub stability_certified: bool,
+    /// Number of consecutive residual ratios `||r_k|| / ||r_{k-1}||` on which
+    /// `empirical_contraction_factor` rests.
+    pub contraction_observations: usize,
+    /// True iff at least one consecutive residual ratio was observed AND every
+    /// observed ratio satisfied `||r_k|| / ||r_{k-1}|| < 1.0` (never a stability
+    /// certificate; turns false on any growing step, escalation from a diverging
+    /// partitioned loop, or zero-observation 1-step exit).
+    pub contractive_within_observed_iterations: bool,
     /// Always FALSE: interface iteration convergence NEVER certifies physical correctness alone.
     pub iteration_convergence_certifies_physics: bool,
     /// Per-iteration partitioned residual trace.
@@ -273,7 +281,8 @@ where
     let mut secants: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
     let mut trace = Vec::with_capacity(max_iters);
     let mut last_res = f64::INFINITY;
-    let mut contraction = 1.0_f64;
+    let mut max_contraction = 0.0_f64;
+    let mut contraction_obs = 0usize;
 
     for iter in 1..=max_iters {
         if cancelled() {
@@ -307,7 +316,13 @@ where
             });
         }
         if last_res.is_finite() && last_res > 0.0 {
-            contraction = rn / last_res;
+            let ratio = rn / last_res;
+            max_contraction = if contraction_obs == 0 {
+                ratio
+            } else {
+                max_contraction.max(ratio)
+            };
+            contraction_obs += 1;
         }
         last_res = rn;
 
@@ -317,6 +332,14 @@ where
                 residual_norm: rn,
                 used_secant_columns: 0,
             });
+            let empirical_contraction_factor = if contraction_obs > 0 {
+                max_contraction
+            } else {
+                f64::NAN
+            };
+            let contractive_within_observed_iterations = contraction_obs >= 1
+                && empirical_contraction_factor.is_finite()
+                && empirical_contraction_factor < 1.0;
             // Return `x` (the exact point where ||G(x) - x||_2 == rn <= tol was measured);
             // returning `g = G(x)` can amplify error by ||G'|| > 1 on unstable added-mass maps.
             return Ok(CosimEscalationReceipt {
@@ -328,8 +351,9 @@ where
                 partitioned_iterations: iter,
                 monolithic_iterations: 0,
                 final_residual_norm: rn,
-                empirical_contraction_factor: contraction,
-                stability_certified: true,
+                empirical_contraction_factor,
+                contraction_observations: contraction_obs,
+                contractive_within_observed_iterations,
                 iteration_convergence_certifies_physics: false,
                 trace,
             });
@@ -456,7 +480,11 @@ where
     Err(CosimError::PartitionedDiverged {
         iterations: max_iters,
         final_residual_norm: last_res,
-        contraction_factor: contraction,
+        contraction_factor: if contraction_obs > 0 {
+            max_contraction
+        } else {
+            f64::NAN
+        },
     })
 }
 
@@ -497,7 +525,8 @@ where
     }
 
     let mut part_iters = 0usize;
-    let mut part_contraction = 1.0_f64;
+    let mut part_contraction = f64::NAN;
+    let mut part_obs = 0usize;
     let mut escalation_reason: Option<&'static str> = None;
 
     if lane != CosimLane::MonolithicBlockNewton {
@@ -519,7 +548,8 @@ where
             }) => {
                 part_iters = iterations;
                 part_contraction = contraction_factor;
-                escalation_reason = Some(if contraction_factor >= 1.0 {
+                part_obs = iterations.saturating_sub(1);
+                escalation_reason = Some(if contraction_factor >= 1.0 || !contraction_factor.is_finite() {
                     "partitioned_unstable_contraction_escalated_to_monolithic"
                 } else {
                     "partitioned_budget_exhausted_escalated_to_monolithic"
@@ -533,6 +563,9 @@ where
     // Allow up to `max_monolithic_iters` Newton steps plus post-step residual check so
     // exact 1-step linear convergence succeeds even when `max_monolithic_iters == 1`.
     let mut x = x0.to_vec();
+    let mut newton_last_res = f64::INFINITY;
+    let mut newton_max_contraction = 0.0_f64;
+    let mut newton_obs = 0usize;
     for steps_taken in 0..=max_monolithic_iters {
         if cancelled() {
             return Err(CosimError::Cancelled);
@@ -549,18 +582,41 @@ where
                 "monolithic residual norm overflowed finite range",
             ));
         }
+        if newton_last_res.is_finite() && newton_last_res > 0.0 {
+            let ratio = rn / newton_last_res;
+            newton_max_contraction = if newton_obs == 0 {
+                ratio
+            } else {
+                newton_max_contraction.max(ratio)
+            };
+            newton_obs += 1;
+        }
+        newton_last_res = rn;
         if rn <= tol {
+            let escalated = escalation_reason.is_some();
+            let (empirical_contraction_factor, contraction_observations) = if escalated {
+                (part_contraction, part_obs)
+            } else if newton_obs > 0 {
+                (newton_max_contraction, newton_obs)
+            } else {
+                (f64::NAN, 0)
+            };
+            let contractive_within_observed_iterations = !escalated
+                && contraction_observations >= 1
+                && empirical_contraction_factor.is_finite()
+                && empirical_contraction_factor < 1.0;
             return Ok(CosimEscalationReceipt {
                 lane_requested: lane,
                 lane_executed: CosimLane::MonolithicBlockNewton,
-                escalated_to_monolithic: escalation_reason.is_some(),
+                escalated_to_monolithic: escalated,
                 escalation_reason,
                 solution: x,
                 partitioned_iterations: part_iters,
                 monolithic_iterations: steps_taken,
                 final_residual_norm: rn,
-                empirical_contraction_factor: part_contraction,
-                stability_certified: true,
+                empirical_contraction_factor,
+                contraction_observations,
+                contractive_within_observed_iterations,
                 iteration_convergence_certifies_physics: false,
                 trace: Vec::new(),
             });

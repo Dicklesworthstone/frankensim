@@ -52,8 +52,14 @@ fn webgpu_experiment_runs_and_evaluates_promotion_criteria() {
     assert_eq!(receipt.backend_evaluated, FieldBackendId::WebGpuExperiment);
     assert_eq!(receipt.points_sampled, 8 * 8 * 4);
     assert!(receipt.parity_verified);
-    assert!(receipt.measured_speedup >= 2.0);
-    assert!(receipt.promoted);
+    assert!(
+        !receipt.device_loss_fallback_verified,
+        "device_loss_fallback_verified must stay false when simulate_device_loss is false"
+    );
+    assert!(
+        !receipt.promoted,
+        "CPU f32 emulation must not promote as a WebGPU hardware speedup"
+    );
     assert!(receipt.no_physics_consumer_asserted);
     assert!(!receipt.receipt_digest.is_empty());
 }

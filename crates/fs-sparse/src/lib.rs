@@ -40,8 +40,8 @@ pub mod supernodal_ata;
 pub use accelerator_pilot::{
     ACCELERATOR_RUN_AUTHORITY, ACCELERATOR_RUN_NO_CLAIM, ACCELERATOR_RUN_SCHEMA,
     AcceleratorCompilerIdentity, AcceleratorDeviceIdentity, AcceleratorNotExecutedReceipt,
-    AcceleratorReductionPolicy, AcceleratorRunReceipt, NumericalEnvelopeReport,
-    run_accelerator_spmv_pilot,
+    AcceleratorReductionPolicy, AcceleratorRunReceipt, CancellationDrainReport,
+    NumericalEnvelopeReport, run_accelerator_spmv_pilot,
 };
 pub use bsr::Bsr;
 pub use checked_apply::{APPLY_CHECKPOINT_WORK, SparseApplyError};

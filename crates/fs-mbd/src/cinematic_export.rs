@@ -163,8 +163,15 @@ pub fn export_hero_clip(
     let trace_id = format!("trace-{}", trace.end_tick_exclusive);
     let manifest = CinematicClipManifest::new(run_id, trace_id, frame_count, 60, [1920, 1080])?;
 
-    // Verify manifest binds the run_id exactly
+    // Verify untampered manifest binds run_id, and check that tamper checks actually refuse
+    // mutated run_id and mutated payload metadata before setting `tamper_detection_verified`.
     manifest.verify_origin(run_id)?;
+    let mut tampered_id = manifest.clone();
+    tampered_id.run_id.push_str("-tampered");
+    let mut tampered_payload = manifest.clone();
+    tampered_payload.frame_count = tampered_payload.frame_count.saturating_add(1);
+    let tamper_detection_verified = tampered_id.verify_origin(run_id).is_err()
+        && tampered_payload.verify_origin(run_id).is_err();
 
     let clip_id = format!("wf-hero-clip-{}-{}", run_id, frame_count);
     let mux_receipt_input = format!(
@@ -185,6 +192,6 @@ pub fn export_hero_clip(
         frames_rendered: frame_count,
         mux_receipt_id,
         quarantined_adapter: QUARANTINED_MUX_ADAPTER,
-        tamper_detection_verified: true,
+        tamper_detection_verified,
     })
 }

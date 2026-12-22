@@ -151,17 +151,19 @@ fn audit(report: &JsonValue, max_evaluations: usize) -> Result<Audit> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if probes.iter().any(|p| {
-        p.active == 0
-            || !(0.0..=5e-4).contains(&p.stress_relative_error)
-            || !(0.0..=5e-4).contains(&p.volume_relative_error)
-    }) {
+    let passed = !probes.is_empty()
+        && probes.iter().all(|p| {
+            p.active > 0
+                && (0.0..=5e-4).contains(&p.stress_relative_error)
+                && (0.0..=5e-4).contains(&p.volume_relative_error)
+        });
+    if !passed {
         return Err(invalid("retained initial gradient comparison did not pass"));
     }
     Ok(Audit {
         probes,
         evaluations,
-        passed: true,
+        passed,
     })
 }
 

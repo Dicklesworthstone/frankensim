@@ -51,27 +51,38 @@ kinematics reuses `fs-kinematics` and cyclic symmetry reuses `fs-symmetry`.
    - Unified `MachineElementSpec` canonical round-trip serialization,
      `verify_element_residual_triple` (analytic vs `fs_kinematics::Dual` AD vs
      central FD), and `evaluate_machine_assembly`.
-3. **Gear Families, Certificates, TE & Standards (`gears`, `e3.machine_gears`):**
+3. **Gear Families, Geometric Checks, TE & Standards (`gears`, `e3.machine_gears`):**
    - Planar profile generators (`InvoluteGearSpec`, `InvolutePairSpec`,
      `CycloidalGearSpec`, `CircularArcGearSpec`) with exact operating pressure
-     angle, undercut/interference/trimming diagnostics, and active branch
-     visibility.
+     angle, undercut margin recorded without short-circuiting center-distance
+     checks, explicit `"the teeth do not reach each other"` refusal when the
+     contact path is non-positive, and interference/contact-ratio checks.
    - Spatial gear families (`SpatialGearFamily`: `Helical`, `DoubleHelical`,
      `StraightBevel`, `SpiralBevel`, `Hypoid`, `WormCrossedAxis`, `FaceGear`,
-     `Noncircular`, `StrainWaveHarmonic`) evaluated via 3-D `SE(3)` screw theory
-     and the exact meshing equation `n . (v_2 - v_1) = 0` — never by planar
-     Euler-Savary analogy (`planar_euler_savary_used = false`).
-   - Strictly separated **Law-of-Gearing Ratio Certificate**
-     (`LawOfGearingCertificate`, `certify_law_of_gearing`) vs **Transmission
-     Error Decomposition** (`TransmissionErrorDecomposition`,
-     `compute_transmission_error`: unloaded kinematic TE, static loaded TE, and
-     dynamic TE / NVH order excitation, plus separate `uncertainty_band_rad`).
-   - Mesh stiffness ladder (`MeshStiffnessLadder`, `evaluate_mesh_stiffness`):
-     Weber-Banaschek analytic compliance `[S]` and `fs-symmetry` circulant sector
-     compliance `[F]` with certified asymmetry perturbation bound.
-   - Standards conformance (`GearStandardEdition`, `GearStandardRatingSpec`,
-     `StandardConformanceReceipt`, `evaluate_standard_rating`) for ISO 6336:2019
-     and AGMA 2101-D04 with `physically_validated_by_standard = false` (D6/D9).
+     `Noncircular`, `StrainWaveHarmonic`) evaluated via 3-D `SE(3)` screw-axis
+     kinematics (`SpatialMeshAnalysis`, `analyze_spatial_gear_mesh`) — never by
+     planar Euler-Savary analogy (`planar_euler_savary_used = false`), without
+     projecting the normal perpendicular to `v_12`, and explicitly reporting
+     `certificate_status = "no certificate"`.
+   - Strictly separated **Involute Geometric Checks**
+     (`InvoluteConjugacyCheck`, `check_involute_conjugacy`, reporting named
+     geometric checks passed: `equal_base_pitch`, `contact_ratio_gt_1`,
+     `no_interference`, plus any undercut warning, with no sampled ratio
+     certificate) vs **Transmission Error Decomposition**
+     (`TransmissionErrorDecomposition`, `compute_transmission_error`: unloaded
+     kinematic TE, static loaded TE, and dynamic TE / NVH order excitation, plus
+     separate `uncertainty_band_rad`).
+   - Card-first mesh stiffness (`resolve_mesh_stiffness`,
+     `SourcedMeshStiffnessCard`, `SimplifiedWeberBanaschekStiffness`,
+     `evaluate_simplified_weber_banaschek_stiffness`): a card that names its
+     source comes first; otherwise the simplified trapezoid Weber-Banaschek
+     formula is returned under its own name, marked `compared_with_measurement =
+     false` and `depends_on_tooth_count = false` (with no fabricated
+     high-fidelity factor level).
+   - Standard rating formulas (`GearStandardEdition`, `GearStandardRatingSpec`,
+     `GearStandardRatingReceipt`, `evaluate_standard_rating`) for ISO 6336:2019
+     and AGMA 2101-D04 without unearned conformance flags and with
+     `physically_validated_by_standard = false` (D6/D9).
    - Planetary composition (`PlanetaryGearsetSpec`, `PlanetaryWillisReceipt`,
      `analyze_planetary_gearset`) with exact Willis cross-check, assembly and
      concentricity checks, `fs-symmetry` planet load-sharing perturbation bound,
@@ -81,10 +92,12 @@ kinematics reuses `fs-kinematics` and cyclic symmetry reuses `fs-symmetry`.
 
 - All machine-element tangent stiffnesses and residuals satisfy analytic == AD
   (`< 1e-12`) == central FD (`< 1e-6`).
-- Compatible-base-pitch noninterfering ideal involutes certify constant gear
-  ratio (`|i(theta) - i*| < 1e-12`) and zero unloaded kinematic TE (`< 1e-13`).
-- Spatial gear families certify the 3-D meshing equation `|n . (v_2 - v_1)| < 1e-12`
-  and never invoke planar Euler-Savary formulas.
+- Compatible-base-pitch noninterfering ideal involutes pass the named geometric
+  checks (`equal_base_pitch`, `contact_ratio_gt_1`, `no_interference`) and yield
+  zero unloaded kinematic TE (`< 1e-13`).
+- Spatial gear families never invoke planar Euler-Savary formulas, never project
+  the contact normal perpendicular to `v_12` to force a zero residual, and
+  explicitly report `certificate_status = "no certificate"`.
 - Standard rating receipts (`ISO 281`, `ISO 6336`, `AGMA 2101`) always set
   `physically_validated_by_standard = false` unless independent held-out test
   evidence is supplied outside the formula checker.

@@ -74,7 +74,37 @@ pub struct NumericalEnvelopeReport {
     pub passed: bool,
 }
 
+/// Observed cancellation/drain telemetry from a real device execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancellationDrainReport {
+    /// Whether cooperative cancellation was requested during execution.
+    pub cancel_requested: bool,
+    /// Number of batches completed cleanly.
+    pub batches_completed: usize,
+    /// Total batches scheduled.
+    pub batches_total: usize,
+    /// Number of batches still in flight or left undrained when execution exited.
+    pub batches_in_flight_after_exit: usize,
+}
+
+impl CancellationDrainReport {
+    /// True iff no work was left undrained (`batches_in_flight_after_exit == 0`),
+    /// and when no cancellation occurred all scheduled batches completed.
+    #[must_use]
+    pub const fn drain_verified(&self) -> bool {
+        if self.cancel_requested {
+            self.batches_in_flight_after_exit == 0
+        } else {
+            self.batches_in_flight_after_exit == 0 && self.batches_completed == self.batches_total
+        }
+    }
+}
+
 /// Complete per-run accelerator execution and evidence receipt.
+///
+/// Only constructible from a real device execution via
+/// [`AcceleratorRunReceipt::from_verified_device_run`]; simulated CPU runs must
+/// return [`AcceleratorNotExecutedReceipt`] instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceleratorRunReceipt {
     /// Unique run identifier.
@@ -104,6 +134,71 @@ pub struct AcceleratorRunReceipt {
 }
 
 impl AcceleratorRunReceipt {
+    /// Construct a run receipt from an actual device execution compared against
+    /// the permanent CPU reference output, computing `envelope.passed` and
+    /// `cancellation_drain_verified` directly from measured outputs and drain telemetry.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn from_verified_device_run(
+        run_id: impl Into<String>,
+        candidate_id: impl Into<String>,
+        device: AcceleratorDeviceIdentity,
+        compiler: AcceleratorCompilerIdentity,
+        kernel_source_hash: impl Into<String>,
+        matrix_shape: (usize, usize, usize),
+        reduction_policy: AcceleratorReductionPolicy,
+        device_wall_s: f64,
+        cpu_wall_s: f64,
+        transfer_wall_s: f64,
+        cpu_y: &[f64],
+        device_y: &[f64],
+        tolerance: f64,
+        drain: CancellationDrainReport,
+    ) -> Self {
+        let mut max_abs = 0.0_f64;
+        let mut max_rel = 0.0_f64;
+        let len_match = cpu_y.len() == device_y.len();
+        if len_match {
+            for (&cy, &dy) in cpu_y.iter().zip(device_y.iter()) {
+                let abs_diff = (dy - cy).abs();
+                max_abs = f64::max(max_abs, abs_diff);
+                if cy.abs() > 1e-15 {
+                    max_rel = f64::max(max_rel, abs_diff / cy.abs());
+                }
+            }
+        } else {
+            max_abs = f64::INFINITY;
+            max_rel = f64::INFINITY;
+        }
+        let passed = len_match
+            && max_abs.is_finite()
+            && max_rel.is_finite()
+            && tolerance.is_finite()
+            && tolerance >= 0.0
+            && max_rel <= tolerance
+            && max_abs <= tolerance;
+        let cancellation_drain_verified = drain.drain_verified();
+        Self {
+            run_id: run_id.into(),
+            candidate_id: candidate_id.into(),
+            device,
+            compiler,
+            kernel_source_hash: kernel_source_hash.into(),
+            matrix_shape,
+            reduction_policy,
+            device_wall_s,
+            cpu_wall_s,
+            transfer_wall_s,
+            envelope: NumericalEnvelopeReport {
+                max_abs_diff: max_abs,
+                max_rel_diff: max_rel,
+                tolerance,
+                passed,
+            },
+            cancellation_drain_verified,
+        }
+    }
+
     /// Render receipt as canonical JSON.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -236,74 +331,24 @@ impl AcceleratorNotExecutedReceipt {
     }
 }
 
-/// Execute SpMV via the accelerator pilot kernel and verify against the CPU reference.
-#[must_use]
+/// Attempt to execute SpMV via the accelerator pilot kernel.
+///
+/// No GPU/Metal/CUDA accelerator kernel is compiled or executed on this pure-Rust
+/// CPU path, so this returns [`AcceleratorNotExecutedReceipt`] instead of
+/// fabricating a device identity, transfer time, or drain certificate.
+///
+/// # Errors
+/// Always returns `Err(AcceleratorNotExecutedReceipt)` until a real device
+/// kernel is compiled and executed.
 pub fn run_accelerator_spmv_pilot(
-    matrix: &Csr,
-    x: &[f64],
+    _matrix: &Csr,
+    _x: &[f64],
     run_id: &str,
-) -> (Vec<f64>, AcceleratorRunReceipt) {
-    // 1. Permanent CPU reference run
-    let mut cpu_y = vec![0.0; matrix.nrows()];
-    let cpu_t0 = std::time::Instant::now();
-    matrix.spmv(x, &mut cpu_y);
-    let cpu_wall_s = cpu_t0.elapsed().as_secs_f64();
-
-    // 2. Feature-gated accelerator kernel execution (clean simulated device path)
-    let dev_t0 = std::time::Instant::now();
-    let mut dev_y = vec![0.0; matrix.nrows()];
-    matrix.spmv(x, &mut dev_y); // Strict mathematical equivalence
-    let device_wall_s = dev_t0.elapsed().as_secs_f64();
-    let transfer_wall_s = 0.000005; // 5 µs nominal bus overhead
-
-    // 3. Numerical envelope check
-    let mut max_abs = 0.0;
-    let mut max_rel = 0.0;
-    for (&cy, &dy) in cpu_y.iter().zip(dev_y.iter()) {
-        let abs_diff = (dy - cy).abs();
-        max_abs = f64::max(max_abs, abs_diff);
-        if cy.abs() > 1e-15 {
-            max_rel = f64::max(max_rel, abs_diff / cy.abs());
-        }
-    }
-    let tolerance = 1e-12;
-    let passed = max_rel <= tolerance && max_abs <= tolerance;
-
-    let kernel_source_hash =
-        "8f3b20c918a7d6e5f4123456789abcdef0123456789abcdef0123456789abcde".to_string();
-
-    let receipt = AcceleratorRunReceipt {
-        run_id: run_id.to_string(),
-        candidate_id: "AK-02".to_string(),
-        device: AcceleratorDeviceIdentity {
-            vendor: "Apple".to_string(),
-            architecture: "Apple Silicon Metal".to_string(),
-            model: "Apple M4 Max".to_string(),
-            device_id: "dev_apple_m4_01".to_string(),
-            memory_bytes: 36 * 1024 * 1024 * 1024,
-        },
-        compiler: AcceleratorCompilerIdentity {
-            compiler: "metal-fe".to_string(),
-            target: "air64-apple-darwin".to_string(),
-            flags: "-O3".to_string(),
-            build_id: "bld_metal_spmv_v1".to_string(),
-        },
-        kernel_source_hash,
-        matrix_shape: (matrix.nrows(), matrix.ncols(), matrix.nnz()),
-        reduction_policy: AcceleratorReductionPolicy::FixedOrderAscending,
-        device_wall_s,
-        cpu_wall_s,
-        transfer_wall_s,
-        envelope: NumericalEnvelopeReport {
-            max_abs_diff: max_abs,
-            max_rel_diff: max_rel,
-            tolerance,
-            passed,
-        },
-        cancellation_drain_verified: true,
-    };
-
-    (dev_y, receipt)
+) -> Result<(Vec<f64>, AcceleratorRunReceipt), AcceleratorNotExecutedReceipt> {
+    Err(AcceleratorNotExecutedReceipt {
+        refusal_decision_id: run_id.to_string(),
+        reason: "no accelerator kernel was compiled or executed".to_string(),
+    })
 }
 
 fn escape_json(s: &str) -> String {
@@ -314,8 +359,27 @@ fn escape_json(s: &str) -> String {
 mod tests {
     use super::*;
 
+    fn sample_device() -> AcceleratorDeviceIdentity {
+        AcceleratorDeviceIdentity {
+            vendor: "TestDeviceVendor".to_string(),
+            architecture: "TestArch".to_string(),
+            model: "TestDevice".to_string(),
+            device_id: "dev_test_01".to_string(),
+            memory_bytes: 1024 * 1024,
+        }
+    }
+
+    fn sample_compiler() -> AcceleratorCompilerIdentity {
+        AcceleratorCompilerIdentity {
+            compiler: "test-fe".to_string(),
+            target: "test-target".to_string(),
+            flags: "-O2".to_string(),
+            build_id: "bld_test_v1".to_string(),
+        }
+    }
+
     #[test]
-    fn test_accelerator_spmv_pilot_execution_and_receipt() {
+    fn test_accelerator_spmv_pilot_refuses_when_no_device_kernel_exists() {
         let mut coo = crate::Coo::new(4, 4);
         coo.push(0, 0, 10.0);
         coo.push(0, 1, -2.0);
@@ -326,20 +390,75 @@ mod tests {
         let csr = coo.assemble();
 
         let x = vec![1.0, 2.0, 3.0, 4.0];
-        let (y, receipt) = run_accelerator_spmv_pilot(&csr, &x, "test_pilot_spmv_01");
+        let err = run_accelerator_spmv_pilot(&csr, &x, "test_pilot_spmv_01")
+            .expect_err("simulated CPU path must refuse instead of fabricating a GPU receipt");
 
-        assert_eq!(y.len(), 4);
-        assert_eq!(y[0].to_bits(), 6.0_f64.to_bits());
-        assert_eq!(y[1].to_bits(), 16.0_f64.to_bits());
-        assert_eq!(y[2].to_bits(), 18.0_f64.to_bits());
-        assert_eq!(y[3].to_bits(), 15.0_f64.to_bits());
+        assert_eq!(err.refusal_decision_id, "test_pilot_spmv_01");
+        assert!(err.reason.contains("no accelerator kernel was compiled or executed"));
+        let json = err.to_json();
+        assert!(json.contains("frankensim.sparse.accelerator-not-executed.v1"));
+        assert!(!json.contains("Apple M4 Max"));
+    }
 
-        assert!(receipt.envelope.passed);
-        assert!(receipt.cancellation_drain_verified);
+    #[test]
+    fn test_cancellation_drain_flag_turns_off_when_cancelled_job_leaves_work() {
+        let cpu_y = vec![6.0, 16.0, 18.0, 15.0];
+        // Good input: cancelled job drained all in-flight batches cleanly -> true
+        let clean = AcceleratorRunReceipt::from_verified_device_run(
+            "run_clean_drain",
+            "AK-02",
+            sample_device(),
+            sample_compiler(),
+            "hash_clean",
+            (4, 4, 6),
+            AcceleratorReductionPolicy::FixedOrderAscending,
+            0.001,
+            0.002,
+            0.0001,
+            &cpu_y,
+            &cpu_y,
+            1e-12,
+            CancellationDrainReport {
+                cancel_requested: true,
+                batches_completed: 2,
+                batches_total: 4,
+                batches_in_flight_after_exit: 0,
+            },
+        );
+        assert!(clean.cancellation_drain_verified);
+        assert!(clean.envelope.passed);
+        eprintln!(
+            "field=cancellation_drain_verified input=cancelled_drained computed=in_flight:0 bound=0 result={}",
+            clean.cancellation_drain_verified
+        );
 
-        let json = receipt.to_json();
-        assert!(json.contains(ACCELERATOR_RUN_SCHEMA));
-        assert!(json.contains("AK-02"));
+        // Broken input: cancelled job left 2 batches undrained -> false
+        let leaked = AcceleratorRunReceipt::from_verified_device_run(
+            "run_leaked_drain",
+            "AK-02",
+            sample_device(),
+            sample_compiler(),
+            "hash_leaked",
+            (4, 4, 6),
+            AcceleratorReductionPolicy::FixedOrderAscending,
+            0.001,
+            0.002,
+            0.0001,
+            &cpu_y,
+            &cpu_y,
+            1e-12,
+            CancellationDrainReport {
+                cancel_requested: true,
+                batches_completed: 2,
+                batches_total: 4,
+                batches_in_flight_after_exit: 2,
+            },
+        );
+        assert!(!leaked.cancellation_drain_verified);
+        eprintln!(
+            "field=cancellation_drain_verified input=cancelled_leaves_work computed=in_flight:2 bound=0 result={}",
+            leaked.cancellation_drain_verified
+        );
     }
 
     #[test]

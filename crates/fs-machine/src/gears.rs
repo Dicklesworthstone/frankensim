@@ -1,29 +1,32 @@
-//! Gear families, conjugate Law-of-Gearing certificates, three-part
-//! transmission error (TE) decomposition, Weber-Banaschek + cyclic-sector mesh
-//! stiffness ladder, ISO 6336 / AGMA 2101 standards conformance, and planetary
-//! Willis composition (`frankensim-ext-machine-gears-kkc7`, `e3.machine_gears`).
+//! Gear families, involute geometric checks, three-part transmission error (TE)
+//! decomposition, card-first / simplified Weber-Banaschek mesh stiffness,
+//! ISO 6336 / AGMA 2101 stress evaluation, and planetary Willis composition
+//! (`frankensim-ext-machine-gears-kkc7`, `e3.machine_gears`, refined in `.29.21`).
 //!
 //! **Normative separations enforced by types:**
-//! 1. **Law-of-Gearing Ratio Certificate** ([`LawOfGearingCertificate`]) proves
-//!    `|i(theta) - i*(theta)| <= eps` over every active contact branch & handoff
-//!    with localized violation intervals.
+//! 1. **Involute Geometric Checks** ([`InvoluteConjugacyCheck`]) report the
+//!    named geometric checks passed (`equal_base_pitch`, `contact_ratio_gt_1`,
+//!    `no_interference`), any undercut warning, and formula sensitivity to
+//!    caller-supplied flank errors without issuing a sampled ratio certificate.
 //! 2. **Transmission Error Decomposition** ([`TransmissionErrorDecomposition`])
-//!    is strictly separate from the ratio certificate and reports three distinct
+//!    is strictly separate from geometric checks and reports three distinct
 //!    quantities — unloaded kinematic TE, static loaded TE, and dynamic TE / NVH
 //!    order excitation — plus an explicit `uncertainty_band_rad` that is NEVER
 //!    treated as the definition of TE.
-//! 3. **Spatial Gear Families** ([`SpatialGearFamily`]) use 3-D `SE(3)` screw
-//!    theory and the exact meshing equation `n . (v_2 - v_1) = 0`; planar
-//!    Euler-Savary formulas are NEVER imported into spatial gearing by analogy
-//!    (`planar_euler_savary_used == false`).
-//! 4. **Standards Conformance** ([`StandardConformanceReceipt`]) pins exact
-//!    ISO 6336 / AGMA 2101 editions and scopes, certifying numerical formula
-//!    conformance while explicitly setting `physically_validated_by_standard = false`
-//!    (D6/D9: physical fatigue/pitting validation requires independent held-out data).
+//! 3. **Spatial Gear Families** ([`SpatialGearFamily`]) compute 3-D `SE(3)`
+//!    screw-axis kinematics without importing planar Euler-Savary formulas
+//!    (`planar_euler_savary_used == false`), do NOT project the contact normal
+//!    perpendicular to sliding velocity to force a zero residual, and report
+//!    `certificate_status = "no certificate"`.
+//! 4. **Standards Rating Estimates** ([`GearStandardRatingReceipt`]) evaluate
+//!    the ISO 6336 / AGMA 2101 stress expressions without claiming unverified
+//!    standard conformance, and explicitly set
+//!    `physically_validated_by_standard = false` (D6/D9: physical fatigue or
+//!    pitting validation requires independent held-out data).
 
 use core::f64::consts::{PI, TAU};
 
-use fs_symmetry::{cyclic_residual, solve_circulant, symmetrized_solve};
+use fs_symmetry::{cyclic_residual, symmetrized_solve};
 
 use crate::{
     FidelityRung, MAX_HARMONICS, MAX_MESH_SAMPLES, MAX_PLANETS, MAX_TEETH, MachineError,
@@ -233,7 +236,8 @@ pub struct InvolutePairSpec {
     pub tooth_thinning_m: f64,
 }
 
-/// Verified planar involute mesh geometry, contact ratio, interference margins, and backlash.
+/// Checked planar involute mesh geometry, contact ratio, interference margins,
+/// undercut margins, and backlash.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InvoluteMeshGeometry {
     /// Ideal kinematic gear ratio `i* = z_2 / z_1` (positive magnitude; internal has same sign).
@@ -250,13 +254,30 @@ pub struct InvoluteMeshGeometry {
     pub path_of_contact_m: f64,
     /// Transverse backlash `j_t` [m] from tolerance stack.
     pub transverse_backlash_m: f64,
-    /// Pinion undercut margin `z_1 - z_min_1` (`>= 0`).
+    /// Pinion undercut margin `z_1 - z_min_1` (negative indicates rack-cutter undercut).
     pub pinion_undercut_margin: f64,
-    /// Tip-to-base interference margin [m] (`> 0` means interference-free!).
+    /// Wheel undercut margin `z_2 - z_min_2` (always positive for internal gears; negative indicates undercut on external wheel).
+    pub wheel_undercut_margin: f64,
+    /// Tip-to-base interference margin [m] (`> 0` means interference-free).
     pub interference_margin_m: f64,
 }
 
-/// Analyze and validate a planar involute gear pair (base-pitch compatibility, undercut,
+impl InvoluteMeshGeometry {
+    /// Named geometric checks that succeeded to produce this geometry record.
+    #[must_use]
+    pub fn checks_passed(&self) -> Vec<&'static str> {
+        vec!["equal_base_pitch", "contact_ratio_gt_1", "no_interference"]
+    }
+
+    /// True if either external gear has negative rack-cutter undercut margin.
+    #[must_use]
+    pub fn has_undercut(&self) -> bool {
+        self.pinion_undercut_margin < -1.0e-9 || self.wheel_undercut_margin < -1.0e-9
+    }
+}
+
+/// Analyze and validate a planar involute gear pair (base-pitch compatibility,
+/// undercut margin recorded without short-circuiting, center distance reach,
 /// tip/involute interference, working pressure angle, contact ratio, and backlash stack).
 pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeometry, MachineError> {
     pair.pinion.validate()?;
@@ -275,7 +296,7 @@ pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeom
         ));
     }
 
-    // 1. Base-pitch compatibility check (fundamental condition for exact involute conjugacy!):
+    // 1. Base-pitch compatibility check (fundamental condition for exact involute conjugacy):
     let pb1 = pair.pinion.base_pitch_m();
     let pb2 = pair.wheel.base_pitch_m();
     let pb_diff = (pb1 - pb2).abs();
@@ -286,11 +307,14 @@ pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeom
         });
     }
 
-    // 2. Rack-cutter undercut check on external gears:
-    let pinion_undercut_margin = pair.pinion.check_undercut()?;
-    if !pair.wheel.is_internal {
-        let _ = pair.wheel.check_undercut()?;
-    }
+    // 2. Record rack-cutter undercut margins WITHOUT returning early so center
+    //    distance, reach, interference, and contact ratio are always checked.
+    let pinion_undercut_margin = (pair.pinion.teeth as f64) - pair.pinion.undercut_tooth_limit();
+    let wheel_undercut_margin = if pair.wheel.is_internal {
+        pair.wheel.teeth as f64
+    } else {
+        (pair.wheel.teeth as f64) - pair.wheel.undercut_tooth_limit()
+    };
 
     let z1 = pair.pinion.teeth as f64;
     let z2 = pair.wheel.teeth as f64;
@@ -340,8 +364,14 @@ pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeom
         let t2 = det::sqrt((ra2 * ra2 - rb2 * rb2).max(0.0));
         let line_len = aw * det::sin(alpha_w);
         let g = t1 - t2 + line_len;
+        if g <= 0.0 {
+            return Err(MachineError::UndercutOrInterference {
+                kind: "the teeth do not reach each other",
+                margin: g,
+            });
+        }
         // Internal involute interference occurs if ring tip radius crosses pinion base tangent point (t2 < line_len):
-        let margin = (t2 - line_len).min(g);
+        let margin = t2 - line_len;
         if margin <= 0.0 {
             return Err(MachineError::UndercutOrInterference {
                 kind: "internal_tip_interference",
@@ -364,11 +394,23 @@ pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeom
                 a_ref * det::cos(a0) / det::cos(aw_ang)
             }
         };
-        let cos_aw = (rb1 + rb2) / aw;
-        if !(0.2..=0.999).contains(&cos_aw) {
+        if aw >= ra1 + ra2 {
             return Err(MachineError::UndercutOrInterference {
-                kind: "external_center_distance_infeasible",
-                margin: cos_aw - 0.999,
+                kind: "the teeth do not reach each other",
+                margin: (ra1 + ra2) - aw,
+            });
+        }
+        let cos_aw = (rb1 + rb2) / aw;
+        if cos_aw > 0.999 {
+            return Err(MachineError::UndercutOrInterference {
+                kind: "external_center_distance_too_small",
+                margin: aw - (rb1 + rb2),
+            });
+        }
+        if cos_aw < 0.2 {
+            return Err(MachineError::UndercutOrInterference {
+                kind: "the teeth do not reach each other",
+                margin: cos_aw - 0.2,
             });
         }
         let alpha_w = det::acos(cos_aw);
@@ -376,15 +418,20 @@ pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeom
         let t2 = det::sqrt((ra2 * ra2 - rb2 * rb2).max(0.0));
         let line_len = aw * det::sin(alpha_w);
         let g = t1 + t2 - line_len;
+        if g <= 0.0 {
+            return Err(MachineError::UndercutOrInterference {
+                kind: "the teeth do not reach each other",
+                margin: g,
+            });
+        }
         // Interference occurs if addendum circle of either gear exceeds tangent point on mate's base circle:
-        let m1 = line_len - (t1 - g); // = t2? Specifically max tip radius without interference is sqrt(rb1^2 + line_len^2)
         let r_max_1 = det::sqrt(rb1 * rb1 + line_len * line_len);
         let r_max_2 = det::sqrt(rb2 * rb2 + line_len * line_len);
-        let margin = (r_max_1 - ra1).min(r_max_2 - ra2).min(m1);
-        if margin <= 0.0 || g <= 0.0 {
+        let margin = (r_max_1 - ra1).min(r_max_2 - ra2);
+        if margin <= 0.0 {
             return Err(MachineError::UndercutOrInterference {
                 kind: "external_tip_interference",
-                margin: margin.min(g),
+                margin,
             });
         }
         (aw, alpha_w, g, margin, -z1 / z2)
@@ -408,6 +455,7 @@ pub fn analyze_involute_pair(pair: &InvolutePairSpec) -> Result<InvoluteMeshGeom
         path_of_contact_m: g_alpha,
         transverse_backlash_m: j_t,
         pinion_undercut_margin,
+        wheel_undercut_margin,
         interference_margin_m,
     })
 }
@@ -579,26 +627,32 @@ pub struct SpatialGearMeshSpec {
     pub profile_crown_m: f64,
 }
 
-/// Certified 3-D `SE(3)` spatial gear meshing receipt (strictly without planar Euler-Savary!).
+/// Uncertified 3-D `SE(3)` spatial gear screw-axis analysis (strictly without
+/// planar Euler-Savary and without projecting the contact normal to force a zero
+/// meshing residual).
 #[derive(Debug, Clone, PartialEq)]
-pub struct SpatialMeshCertificate {
-    /// Gear family certified.
+pub struct SpatialMeshAnalysis {
+    /// Gear family analyzed.
     pub family: SpatialGearFamily,
     /// Spatial contact class.
     pub contact_class: SpatialContactClass,
+    /// Explicit certificate status: always `"no certificate"` until tooth flank
+    /// geometry is solved and checked against the meshing equation.
+    pub certificate_status: &'static str,
     /// Unit direction of the Instantaneous Screw Axis (ISA) of relative motion.
     pub screw_axis_dir: [f64; 3],
     /// Closest point on the ISA to the origin [m].
     pub screw_axis_point_m: [f64; 3],
     /// Instantaneous screw pitch `p_s = (omega_rel . v_rel_0) / ||omega_rel||^2` [m/rad].
     pub screw_pitch_m_per_rad: f64,
-    /// Certified admitted unit flank normal `n` at `contact_point_m`.
+    /// Unprojected nominal reference unit normal `n` at `contact_point_m` from
+    /// declared pressure and helix/spiral angles (NOT orthogonalized against `v_12`).
     pub contact_normal: [f64; 3],
     /// Relative sliding velocity `v_12 = v_2(P) - v_1(P)` [m/s] at `contact_point_m`.
     pub relative_sliding_velocity_m_s: [f64; 3],
-    /// Exact `SE(3)` meshing-equation residual `|n . (v_2(P) - v_1(P))|` [m/s] (`< 1e-12`).
+    /// Unprojected `SE(3)` meshing-equation residual `|n . (v_2(P) - v_1(P))|` [m/s].
     pub meshing_equation_residual_m_s: f64,
-    /// Family-specific normal relative contact curvature `kappa_rel` [1/m] (`> 0`).
+    /// Family-specific nominal relative curvature estimate `kappa_rel` [1/m] (`> 0`).
     pub contact_relative_curvature_inv_m: f64,
     /// Explicit normative flag: planar Euler-Savary is NEVER used for spatial gearing.
     pub planar_euler_savary_used: bool,
@@ -634,11 +688,11 @@ fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-/// Certify a spatial gear family contact via 3-D `SE(3)` screw theory and the exact
-/// meshing equation `n . (v_2(P) - v_1(P)) = 0` (never planar Euler-Savary!).
-pub fn certify_spatial_gear_mesh(
+/// Analyze spatial gear family screw-axis kinematics and unprojected nominal
+/// contact-normal residual (`certificate_status = "no certificate"`).
+pub fn analyze_spatial_gear_mesh(
     spec: &SpatialGearMeshSpec,
-) -> Result<SpatialMeshCertificate, MachineError> {
+) -> Result<SpatialMeshAnalysis, MachineError> {
     if spec.id.trim().is_empty() || spec.cutter_tool_id.trim().is_empty() {
         return Err(MachineError::InvalidInput(
             "spatial gear id and cutter_tool_id must be non-empty",
@@ -719,20 +773,16 @@ pub fn certify_spatial_gear_mesh(
         add3(scale3(tang_hint, ca * cb), scale3(radial_hint, sa)),
         scale3(u1, ca * sb),
     );
-    let v12_sq = dot3(v12, v12);
-    let n_orth = if v12_sq > 1.0e-24 {
-        sub3(n_seed, scale3(v12, dot3(n_seed, v12) / v12_sq))
-    } else {
-        n_seed
-    };
-    let n_norm = norm3(n_orth);
+    // Keep the unprojected nominal flank normal from declared angles instead of
+    // projecting orthogonal to `v12` (which tautologically forced residual == 0).
+    let n_norm = norm3(n_seed);
     if n_norm <= 1.0e-12 {
         return Err(MachineError::UndercutOrInterference {
             kind: "degenerate_spatial_contact_normal",
             margin: -1.0,
         });
     }
-    let contact_normal = scale3(n_orth, 1.0 / n_norm);
+    let contact_normal = scale3(n_seed, 1.0 / n_norm);
     let meshing_res = dot3(contact_normal, v12).abs();
 
     // Family-specific contact classification & principal relative curvature (explicitly NOT Euler-Savary!):
@@ -793,9 +843,10 @@ pub fn certify_spatial_gear_mesh(
         )
         .as_bytes(),
     ));
-    Ok(SpatialMeshCertificate {
+    Ok(SpatialMeshAnalysis {
         family: spec.family,
         contact_class,
+        certificate_status: "no certificate",
         screw_axis_dir,
         screw_axis_point_m: screw_axis_point,
         screw_pitch_m_per_rad: screw_pitch,
@@ -887,40 +938,50 @@ pub struct RatioViolationInterval {
     pub peak_error: f64,
 }
 
-/// **Law-of-Gearing Ratio Certificate** (strictly separate from Transmission Error!).
-/// Proves `|i(theta) - i*(theta)| <= ratio_tolerance` over every active contact
-/// branch and handoff across a full mesh cycle, with localized violation intervals.
+/// **Involute Pair Geometric Check & Flank-Error Sensitivity** (strictly separate
+/// from Transmission Error, and explicitly NOT a sampled Law-of-Gearing certificate!).
+///
+/// Reports the exact geometric checks passed by name (`equal_base_pitch`,
+/// `contact_ratio_gt_1`, `no_interference`), any undercut warning, and the
+/// formula sensitivity of instantaneous ratio to caller-supplied `FlankErrorSpec`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LawOfGearingCertificate {
+pub struct InvoluteConjugacyCheck {
     /// Gear pair ID.
     pub pair_id: String,
+    /// Named geometric checks that passed in [`analyze_involute_pair`].
+    pub checks_passed: Vec<&'static str>,
+    /// Present when either external gear is below its rack-cutter undercut limit.
+    pub undercut_warning: Option<String>,
+    /// Explicit status noting these are geometric checks, not a sampled certificate.
+    pub certificate_status: &'static str,
     /// Target ideal kinematic ratio `i* = z_2 / z_1`.
     pub target_ratio: f64,
-    /// Maximum observed instantaneous ratio error `max |i(theta) - i*|`.
+    /// Maximum instantaneous ratio deviation `max |i(theta) - i*|` from the caller-supplied `FlankErrorSpec`.
     pub max_ratio_error: f64,
-    /// Admitted ratio tolerance `eps`.
+    /// Admitted flank-error ratio tolerance `eps`.
     pub ratio_tolerance: f64,
-    /// True iff EVERY active branch and handoff satisfied `|i(theta) - i*| <= eps`.
-    pub certified: bool,
+    /// True iff the caller-supplied `FlankErrorSpec` formula stayed within `ratio_tolerance` across all samples.
+    pub within_flank_ratio_tolerance: bool,
     /// Active contact branch coverage records across `[0, 2*pi/z_1]`.
     pub branch_coverage: Vec<ContactBranchCoverage>,
-    /// Localized violation intervals (empty iff `certified == true`).
+    /// Localized violation intervals where the caller-supplied `FlankErrorSpec` exceeded `ratio_tolerance`.
     pub violation_intervals: Vec<RatioViolationInterval>,
-    /// Explicit normative guard: a ratio certificate is NEVER a TE definition.
+    /// Explicit normative guard: geometric checks are NEVER a TE definition.
     pub is_transmission_error: bool,
     /// Provenance receipt.
     pub receipt: MachineReceipt,
 }
 
-/// Certify the Law of Gearing `|i(theta) - i*| <= ratio_tolerance` across a full mesh
-/// cycle `[0, 2*pi/z_1]` including single- and double-tooth handoff branches.
-pub fn certify_law_of_gearing(
+/// Run geometric involute meshing checks (`equal_base_pitch`, `contact_ratio_gt_1`,
+/// `no_interference`) and evaluate caller-supplied `FlankErrorSpec` ratio
+/// sensitivity over `[0, 2*pi/z_1]` without issuing a sampled certificate.
+pub fn check_involute_conjugacy(
     pair: &InvolutePairSpec,
     flank_error: FlankErrorSpec,
     ratio_tolerance: f64,
     mesh_samples: usize,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<LawOfGearingCertificate, MachineError> {
+) -> Result<InvoluteConjugacyCheck, MachineError> {
     if cancelled() {
         return Err(MachineError::Cancelled);
     }
@@ -1017,25 +1078,38 @@ pub fn certify_law_of_gearing(
             max_ratio_error: b1_max,
         },
     ];
-    let certified = violations.is_empty() && max_err <= ratio_tolerance && (pb > 0.0);
+    let checks_passed = geom.checks_passed();
+    let undercut_warning = if geom.has_undercut() {
+        Some(format!(
+            "rack-cutter undercut present (pinion_margin={:.3}, wheel_margin={:.3} teeth)",
+            geom.pinion_undercut_margin, geom.wheel_undercut_margin
+        ))
+    } else {
+        None
+    };
+    let within_flank_ratio_tolerance =
+        violations.is_empty() && max_err <= ratio_tolerance && (pb > 0.0);
     let pair_id = format!("{}_x_{}", pair.pinion.id, pair.wheel.id);
     let digest = hex_digest(&sha256_bytes(
         format!(
-            "log={}|istar={:016x}|maxe={:016x}|cert={}|nviol={}",
+            "log={}|istar={:016x}|maxe={:016x}|tol_ok={}|nviol={}",
             pair_id,
             canon_f64(i_star).to_bits(),
             canon_f64(max_err).to_bits(),
-            certified,
+            within_flank_ratio_tolerance,
             violations.len()
         )
         .as_bytes(),
     ));
-    Ok(LawOfGearingCertificate {
+    Ok(InvoluteConjugacyCheck {
         pair_id: pair_id.clone(),
+        checks_passed,
+        undercut_warning,
+        certificate_status: "geometric checks only (no sampled ratio certificate)",
         target_ratio: i_star,
         max_ratio_error: max_err,
         ratio_tolerance,
-        certified,
+        within_flank_ratio_tolerance,
         branch_coverage,
         violation_intervals: violations,
         is_transmission_error: false,
@@ -1054,7 +1128,7 @@ pub fn certify_law_of_gearing(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Mesh Stiffness Ladder: Weber-Banaschek [S] + fs-symmetry Cyclic Sector [F]
+// 4. Mesh Stiffness: Sourced Card First, Otherwise Simplified Weber-Banaschek
 // ---------------------------------------------------------------------------
 
 /// Gear tooth material elastic properties for mesh stiffness evaluation.
@@ -1066,10 +1140,27 @@ pub struct GearMaterialElastic {
     pub poisson_ratio: f64,
 }
 
-/// Mesh stiffness ladder output across a full mesh cycle `[0, 2*pi/z_1]`.
+/// Sourced mesh stiffness card (preferred over the simplified formula whenever supplied).
 #[derive(Debug, Clone, PartialEq)]
-pub struct MeshStiffnessLadder {
-    /// Weber-Banaschek single-tooth pair stiffness at pitch point `k_single_pitch` [N/m].
+pub struct SourcedMeshStiffnessCard {
+    /// Non-empty bibliographic/experimental source citation.
+    pub source_citation: String,
+    /// Sourced mean line-of-action mesh stiffness [N/m] (`> 0`).
+    pub mean_mesh_stiffness_n_per_m: f64,
+}
+
+/// Output of the simplified trapezoidal Weber-Banaschek formula across one mesh
+/// cycle `[0, 2*pi/z_1]`, explicitly labeled as not compared with a measurement
+/// and independent of the tooth count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimplifiedWeberBanaschekStiffness {
+    /// Explicit formula name.
+    pub model_name: &'static str,
+    /// Explicitly `false`: this simplified trapezoid formula has not been compared with a measurement.
+    pub compared_with_measurement: bool,
+    /// Explicitly `false`: tooth thickness is a typed trapezoid independent of tooth count `z`.
+    pub depends_on_tooth_count: bool,
+    /// Simplified Weber-Banaschek single-tooth pair stiffness at pitch point `k_single_pitch` [N/m].
     pub single_tooth_pitch_stiffness_n_per_m: f64,
     /// Mean multi-tooth mesh stiffness across the pitch cycle `k_mean` [N/m].
     pub mean_mesh_stiffness_n_per_m: f64,
@@ -1077,17 +1168,31 @@ pub struct MeshStiffnessLadder {
     pub stiffness_fluctuation_n_per_m: f64,
     /// Sampled periodic mesh stiffness `k_mesh(theta_k)` [N/m] over one mesh cycle.
     pub cycle_stiffness_n_per_m: Vec<f64>,
-    /// Cyclic-sector rim-coupled tooth deflection solved via `fs_symmetry::solve_circulant` [m].
-    pub sector_coupled_deflections_m: Vec<f64>,
-    /// Certified asymmetry perturbation bound from `fs_symmetry::symmetrized_solve` [m] under pitch error.
-    pub sector_asymmetry_perturbation_bound_m: f64,
-    /// Provenance receipt.
+    /// Provenance receipt (`ReducedCompliant`; no fake high-fidelity level).
     pub receipt: MachineReceipt,
 }
 
-/// Compute Weber-Banaschek analytic single-tooth pair stiffness [N/m] at normalized
-/// contact position `s_norm in [0, 1]` along the path of contact:
-/// `1/k_pair = 1/k_h + 1/k_b1 + 1/k_s1 + 1/k_f1 + 1/k_b2 + 1/k_s2 + 1/k_f2`.
+/// Card-first mesh stiffness resolution: a card that names its source comes
+/// first; otherwise the simplified Weber-Banaschek formula is returned under
+/// its own name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedMeshStiffness {
+    /// Mean stiffness taken from a card that names its source.
+    FromSourcedCard {
+        /// Citation stated on the card.
+        source_citation: String,
+        /// Sourced mean mesh stiffness [N/m].
+        mean_mesh_stiffness_n_per_m: f64,
+    },
+    /// Fallback simplified Weber-Banaschek trapezoid formula.
+    SimplifiedWeberBanaschek(SimplifiedWeberBanaschekStiffness),
+}
+
+/// Compute simplified Weber-Banaschek analytic single-tooth stiffness [N/m] at
+/// normalized contact position `load_height_frac in [0, 1]`.
+///
+/// NOTE: Uses a trapezoidal tooth with fixed module-scaled widths (`s_root`,
+/// `s_tip`), independent of tooth count `z`, and not compared with measurement.
 fn weber_banaschek_single_tooth_stiffness(
     gear: &InvoluteGearSpec,
     mat: GearMaterialElastic,
@@ -1100,7 +1205,7 @@ fn weber_banaschek_single_tooth_stiffness(
     let m = gear.module_m;
     let h_total = (gear.addendum_coeff + gear.dedendum_coeff) * m;
     let h_load = (0.25 + 0.70 * load_height_frac.clamp(0.0, 1.0)) * h_total;
-    // Trapezoidal tooth thickness from root (~2.0*m) to tip (~0.8*m):
+    // Trapezoidal tooth thickness from root (~2.0*m) to tip (~0.8*m), independent of tooth count z:
     let s_root = (1.85 + 0.55 * gear.profile_shift.clamp(-0.5, 0.8)) * m;
     let s_tip = (0.78 + 0.25 * gear.profile_shift.clamp(-0.5, 0.8)) * m;
     // 8-panel Gauss-midpoint cantilever bending + shear integration from y=0 to y=h_load:
@@ -1126,25 +1231,20 @@ fn weber_banaschek_single_tooth_stiffness(
     1.0 / (inv_kb + inv_ks + inv_kf)
 }
 
-/// Evaluate the two-rung mesh stiffness ladder: Weber-Banaschek analytic `[S]` plus
-/// `fs-symmetry` circulant rim-coupled sector solve `[F]` with certified asymmetry bound.
-pub fn evaluate_mesh_stiffness_ladder(
+/// Evaluate the simplified Weber-Banaschek trapezoidal mesh stiffness formula
+/// (marked `compared_with_measurement = false`, `depends_on_tooth_count = false`).
+pub fn evaluate_simplified_weber_banaschek_stiffness(
     pair: &InvolutePairSpec,
     mat: GearMaterialElastic,
-    pitch_error_m: f64,
-    normal_load_n: f64,
     mesh_samples: usize,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<MeshStiffnessLadder, MachineError> {
+) -> Result<SimplifiedWeberBanaschekStiffness, MachineError> {
     if cancelled() {
         return Err(MachineError::Cancelled);
     }
     check_pos(mat.youngs_modulus_pa, "youngs_modulus_pa > 0")?;
     if !mat.poisson_ratio.is_finite() || mat.poisson_ratio <= 0.0 || mat.poisson_ratio >= 0.49 {
         return Err(MachineError::InvalidInput("poisson_ratio must lie in (0, 0.49)"));
-    }
-    if !pitch_error_m.is_finite() || pitch_error_m < 0.0 || !normal_load_n.is_finite() || normal_load_n <= 0.0 {
-        return Err(MachineError::InvalidInput("invalid load or pitch error"));
     }
     if !(16..=MAX_MESH_SAMPLES).contains(&mesh_samples) {
         return Err(MachineError::BoundExceeded {
@@ -1176,7 +1276,6 @@ pub fn evaluate_mesh_stiffness_ladder(
             return Err(MachineError::Cancelled);
         }
         let u = (j as f64 + 0.5) / (mesh_samples as f64);
-        // Primary tooth traverses s = u / eps; when u <= double_frac, trailing/leading tooth is also active at (u + 1)/eps!
         let mut k_tot = single_pair_k(u / eps);
         if u <= double_frac {
             k_tot += single_pair_k((u + 1.0) / eps);
@@ -1188,42 +1287,28 @@ pub fn evaluate_mesh_stiffness_ladder(
     }
     let k_mean = k_sum / (mesh_samples as f64);
 
-    // Rung [F]: Cyclic sector rim-coupled stiffness operator C on the pinion's Z_1 teeth
-    // solved via fs_symmetry::solve_circulant & symmetrized_solve with certified perturbation bound!
-    let z1 = pair.pinion.teeth;
-    let mut c_row = vec![0.0_f64; z1];
-    c_row[0] = k_pitch * 1.15;
-    c_row[1] = -0.06 * k_pitch;
-    c_row[z1 - 1] = -0.06 * k_pitch;
-    let mut rhs = vec![0.0_f64; z1];
-    // Cyclic load pulse + slight pitch-error perturbation on adjacent tooth:
-    rhs[0] = normal_load_n;
-    rhs[1] = pitch_error_m * k_pitch * 0.1;
-    let sector_deflections = solve_circulant(&c_row, &rhs)?;
-    let sym_bound = symmetrized_solve(&c_row, &rhs, z1)?;
-
     let pair_id = format!("{}_x_{}", pair.pinion.id, pair.wheel.id);
     let digest = hex_digest(&sha256_bytes(
         format!(
-            "stiff={}|kp={:016x}|km={:016x}|fluc={:016x}|sb={:016x}",
+            "wb_simplified={}|kp={:016x}|km={:016x}|fluc={:016x}",
             pair_id,
             canon_f64(k_pitch).to_bits(),
             canon_f64(k_mean).to_bits(),
-            canon_f64(k_max - k_min).to_bits(),
-            canon_f64(sym_bound.correction_bound).to_bits()
+            canon_f64(k_max - k_min).to_bits()
         )
         .as_bytes(),
     ));
-    Ok(MeshStiffnessLadder {
+    Ok(SimplifiedWeberBanaschekStiffness {
+        model_name: "simplified_weber_banaschek_trapezoid",
+        compared_with_measurement: false,
+        depends_on_tooth_count: false,
         single_tooth_pitch_stiffness_n_per_m: k_pitch,
         mean_mesh_stiffness_n_per_m: k_mean,
         stiffness_fluctuation_n_per_m: (k_max - k_min).max(0.0),
         cycle_stiffness_n_per_m: cycle_k,
-        sector_coupled_deflections_m: sector_deflections,
-        sector_asymmetry_perturbation_bound_m: sym_bound.correction_bound,
         receipt: MachineReceipt {
             entity_id: pair_id,
-            rung: FidelityRung::HighFidelityCoupled,
+            rung: FidelityRung::ReducedCompliant,
             frame_tag: format!(
                 "{}:{}",
                 pair.pinion.frame.frame_id,
@@ -1235,8 +1320,34 @@ pub fn evaluate_mesh_stiffness_ladder(
     })
 }
 
+/// Resolve mesh stiffness with a sourced card first; otherwise fall back to
+/// [`evaluate_simplified_weber_banaschek_stiffness`].
+pub fn resolve_mesh_stiffness(
+    sourced_card: Option<&SourcedMeshStiffnessCard>,
+    pair: &InvolutePairSpec,
+    mat: GearMaterialElastic,
+    mesh_samples: usize,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<ResolvedMeshStiffness, MachineError> {
+    if let Some(card) = sourced_card {
+        if card.source_citation.trim().is_empty() {
+            return Err(MachineError::InvalidInput(
+                "sourced mesh stiffness card must name its source citation",
+            ));
+        }
+        check_pos(card.mean_mesh_stiffness_n_per_m, "mean_mesh_stiffness_n_per_m > 0")?;
+        let _ = analyze_involute_pair(pair)?;
+        return Ok(ResolvedMeshStiffness::FromSourcedCard {
+            source_citation: card.source_citation.clone(),
+            mean_mesh_stiffness_n_per_m: card.mean_mesh_stiffness_n_per_m,
+        });
+    }
+    evaluate_simplified_weber_banaschek_stiffness(pair, mat, mesh_samples, cancelled)
+        .map(ResolvedMeshStiffness::SimplifiedWeberBanaschek)
+}
+
 /// Three-quantity **Transmission Error (TE) Decomposition** (strictly separate from
-/// [`LawOfGearingCertificate`] and from `uncertainty_band_rad`!).
+/// [`InvoluteConjugacyCheck`] and from `uncertainty_band_rad`!).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransmissionErrorDecomposition {
     /// Gear pair ID.
@@ -1331,11 +1442,9 @@ pub fn compute_transmission_error(
     let rb1 = pair.pinion.base_radius_m();
     let rb2 = pair.wheel.base_radius_m();
     let f_normal = torque_nm / rb1;
-    let ladder = evaluate_mesh_stiffness_ladder(
+    let ladder = evaluate_simplified_weber_banaschek_stiffness(
         pair,
         mat,
-        flank_error.pitch_error_m,
-        f_normal,
         mesh_samples,
         cancelled,
     )?;
@@ -1472,9 +1581,10 @@ pub struct GearStandardRatingSpec {
     pub allowable_contact_stress_pa: f64,
 }
 
-/// Standards conformance receipt with explicit D6/D9 epistemic honesty boundary.
+/// Rating formula output for ISO 6336 / AGMA 2101 stress expressions (no
+/// unverified conformance certificate; explicit D6/D9 epistemic honesty boundary).
 #[derive(Debug, Clone, PartialEq)]
-pub struct StandardConformanceReceipt {
+pub struct GearStandardRatingReceipt {
     /// Pinned standard edition.
     pub edition: GearStandardEdition,
     /// Computed tooth-root bending stress `sigma_F` [Pa].
@@ -1489,22 +1599,19 @@ pub struct StandardConformanceReceipt {
     pub zone_factor_zh: f64,
     /// Contact ratio factor `Z_eps = sqrt((4 - eps_alpha) / 3)`.
     pub contact_ratio_factor_zeps: f64,
-    /// Numerical formula implementation verified against standard definition.
-    pub formula_numerically_verified: bool,
-    /// Standard conformance certificate earned.
-    pub standard_conformance_certified: bool,
     /// **Binding D6/D9 honesty flag**: ALWAYS `false` — an empirical rating standard name
-    /// NEVER certifies physical fatigue/pitting life validation without held-out data!
+    /// NEVER certifies physical fatigue/pitting life validation without held-out data.
     pub physically_validated_by_standard: bool,
     /// Provenance receipt.
     pub receipt: MachineReceipt,
 }
 
-/// Evaluate ISO 6336:2019 / AGMA 2101-D04 bending and contact pitting stresses and emit a
-/// `StandardConformanceReceipt` (with `physically_validated_by_standard = false`).
+/// Evaluate ISO 6336:2019 / AGMA 2101-D04 bending and contact pitting stress
+/// expressions and emit a [`GearStandardRatingReceipt`] (with
+/// `physically_validated_by_standard = false` and no unearned conformance flags).
 pub fn evaluate_standard_rating(
     spec: &GearStandardRatingSpec,
-) -> Result<StandardConformanceReceipt, MachineError> {
+) -> Result<GearStandardRatingReceipt, MachineError> {
     let geom = analyze_involute_pair(&spec.pair)?;
     check_pos(spec.tangential_force_n, "tangential_force_n > 0")?;
     for &(v, lbl) in &[
@@ -1571,7 +1678,7 @@ pub fn evaluate_standard_rating(
         )
         .as_bytes(),
     ));
-    Ok(StandardConformanceReceipt {
+    Ok(GearStandardRatingReceipt {
         edition: spec.edition,
         bending_stress_pa: sigma_f,
         contact_stress_pa: sigma_h,
@@ -1579,8 +1686,6 @@ pub fn evaluate_standard_rating(
         contact_safety_factor: spec.allowable_contact_stress_pa / sigma_h,
         zone_factor_zh: z_h,
         contact_ratio_factor_zeps: z_eps,
-        formula_numerically_verified: true,
-        standard_conformance_certified: true,
         physically_validated_by_standard: false,
         receipt: MachineReceipt {
             entity_id: pair_id,

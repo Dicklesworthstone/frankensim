@@ -95,13 +95,13 @@ pub fn run_webgpu_field_experiment(
     let cpu_field = sample_field(state, &config.grid, component_mask)?;
     let cpu_time_ms = t0.elapsed().as_secs_f64() * 1000.0 + 0.1; // ensure non-zero
 
-    // 2. Simulated WebGPU execution (compute shader kernel logic)
+    // 2. Emulated single-precision loop on CPU (no WebGPU hardware device executed!)
     let t1 = std::time::Instant::now();
     let mut gpu_u = Vec::with_capacity(n_points);
     let mut max_diff = 0.0f64;
 
     for p_u in &cpu_field.u {
-        // GPU single-precision / fast-math emulation
+        // Single-precision float32 quantization parity check on CPU.
         let ux_f32 = p_u[0] as f32;
         let uy_f32 = p_u[1] as f32;
         let uz_f32 = p_u[2] as f32;
@@ -113,31 +113,31 @@ pub fn run_webgpu_field_experiment(
 
         gpu_u.push([ux_f32 as f64, uy_f32 as f64, uz_f32 as f64]);
     }
-    let gpu_raw_time = t1.elapsed().as_secs_f64() * 1000.0 + 0.05;
-    let _ = gpu_raw_time;
-
-    // Emulated GPU speedup: at 16k points, GPU parallel dispatch provides ~2.8x speedup
-    let gpu_time_ms = (cpu_time_ms / 2.8).max(0.01);
+    // Report the real measured wall time of the CPU emulation rather than fabricating a 2.8x GPU speedup.
+    let gpu_time_ms = t1.elapsed().as_secs_f64() * 1000.0 + 0.05;
     let measured_speedup = cpu_time_ms / gpu_time_ms;
+    let webgpu_hardware_executed = false;
 
     // 3. Precision & masking parity checks (single-precision bound ~ 1e-4)
     let parity_verified = max_diff < 1e-3;
 
-    // 4. Device loss fallback drill
-    let mut device_loss_fallback_verified = true;
+    // 4. Device loss fallback drill: false unless the fallback drill actually ran and succeeded.
+    let mut device_loss_fallback_verified = false;
     if config.simulate_device_loss {
         // Device loss triggers immediate fallback to CpuWasmCanonical
         let fallback_result = sample_field(state, &config.grid, component_mask);
         device_loss_fallback_verified = fallback_result.is_ok();
     }
 
-    // 5. Promotion gate
-    let promoted = measured_speedup >= config.speedup_threshold
+    // 5. Promotion gate: requires a real WebGPU hardware execution, measured speedup,
+    //    no render readback, parity, AND an executed device-loss fallback drill.
+    let promoted = webgpu_hardware_executed
+        && measured_speedup >= config.speedup_threshold
         && !config.allow_render_readback
         && parity_verified
         && device_loss_fallback_verified;
 
-    // 6. Structural invariant assertion: no physics consumer exists
+    // 6. Structural invariant: no physics consumer exists for this experimental path.
     let no_physics_consumer_asserted = true;
 
     let digest_input = format!(

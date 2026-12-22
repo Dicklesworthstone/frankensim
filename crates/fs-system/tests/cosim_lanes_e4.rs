@@ -433,3 +433,98 @@ fn pass1_regressions_residual_consistent_solution_1step_newton_overflow_escalati
         Err(CosimError::InvalidInput(_))
     ));
 }
+
+/// Bead frankensim-rc-1109-root-3gc12.29.21:
+/// `contractive_within_observed_iterations` replaces the constant `stability_certified: true`
+/// and must be true on a genuinely contracting coupled loop and FALSE on a growing coupled
+/// loop (both escalated and non-monotone) and on a zero-observation lucky 1-step solve.
+#[test]
+fn cosim_contraction_flag_turns_off_on_growing_coupled_loop() {
+    // Good input: contractive coupled loop G(x) = 0.25 * x + 1.0 (spectral radius 0.25 < 1.0)
+    let good_rcpt = solve_partitioned_interface(
+        &[0.0],
+        CosimLane::PartitionedPicard,
+        IqnIlsConfig::default(),
+        1.0e-10,
+        32,
+        |x| Ok(vec![0.25 * x[0] + 1.0]),
+        &mut || false,
+    )
+    .expect("contractive coupled loop converges");
+    assert!(good_rcpt.contraction_observations >= 5);
+    assert!(good_rcpt.empirical_contraction_factor < 0.30);
+    assert!(good_rcpt.contractive_within_observed_iterations);
+    eprintln!(
+        "field=contractive_within_observed_iterations input=contracting_rho_0.25 computed={:.6} obs={} bound=<1.0 result={}",
+        good_rcpt.empirical_contraction_factor,
+        good_rcpt.contraction_observations,
+        good_rcpt.contractive_within_observed_iterations
+    );
+
+    // Broken input 1: growing coupled loop G(x) = -3.0 * x + 1.0 (rho = 3.0 > 1.0) escalated to monolithic
+    let growing_escalated = solve_cosim_with_monolithic_escalation(
+        &[0.0],
+        CosimLane::PartitionedPicard,
+        IqnIlsConfig::default(),
+        1.0e-12,
+        4,
+        10,
+        |x| Ok(vec![-3.0 * x[0] + 1.0]),
+        |x| Ok((vec![4.0 * x[0] - 1.0], vec![4.0])),
+        &mut || false,
+    )
+    .expect("monolithic escalation resolves fixed point");
+    assert!(growing_escalated.escalated_to_monolithic);
+    assert!(growing_escalated.empirical_contraction_factor >= 1.0);
+    assert!(!growing_escalated.contractive_within_observed_iterations);
+    eprintln!(
+        "field=contractive_within_observed_iterations input=growing_escalated_rho_3.0 computed={:.6} obs={} bound=<1.0 result={}",
+        growing_escalated.empirical_contraction_factor,
+        growing_escalated.contraction_observations,
+        growing_escalated.contractive_within_observed_iterations
+    );
+
+    // Broken input 2: non-monotone coupled loop whose residual grows (r1=0.1 -> r2=0.5 -> r3=0.0)
+    // before accidentally meeting tol -> worst ratio = 5.0 >= 1.0 -> flag MUST be false!
+    let mut call_idx = 0usize;
+    let growing_partitioned = solve_partitioned_interface(
+        &[0.0],
+        CosimLane::PartitionedPicard,
+        IqnIlsConfig::default(),
+        1.0e-9,
+        10,
+        |x| {
+            call_idx += 1;
+            let r = match call_idx {
+                1 => 0.1,
+                2 => 0.5, // residual GREW by 5x!
+                _ => 0.0, // landed on fixed point on iteration 3
+            };
+            Ok(vec![x[0] + r])
+        },
+        &mut || false,
+    )
+    .expect("lands within tol on iter 3");
+    assert!(growing_partitioned.empirical_contraction_factor >= 4.9);
+    assert!(!growing_partitioned.contractive_within_observed_iterations);
+    eprintln!(
+        "field=contractive_within_observed_iterations input=growing_then_hit_tol computed={:.6} obs={} bound=<1.0 result={}",
+        growing_partitioned.empirical_contraction_factor,
+        growing_partitioned.contraction_observations,
+        growing_partitioned.contractive_within_observed_iterations
+    );
+
+    // Broken input 3: zero-observation 1-step lucky initial guess (no contraction ratio measured) -> false!
+    let one_step = solve_partitioned_interface(
+        &[1.0],
+        CosimLane::PartitionedPicard,
+        IqnIlsConfig::default(),
+        1.0e-12,
+        10,
+        |x| Ok(vec![x[0]]),
+        &mut || false,
+    )
+    .expect("initial guess already at fixed point");
+    assert_eq!(one_step.contraction_observations, 0);
+    assert!(!one_step.contractive_within_observed_iterations);
+}

@@ -44,7 +44,7 @@ nuclear-slices = ["slices", "dep:fs-nuclear"]
 # Owner slice for aerodynamics: 6-DOF flight bodies (RigidBody + LiftingSurfaceComponent) and axial rotors (RotorComponent).
 aero-slices = ["slices", "mbd-slices", "dep:fs-wing", "dep:fs-airscrew", "dep:fs-airfoil"]
 # Owner slice for L3 kinematic linkages/cams (fs-kinematics) and rotating-machinery diagnostics (fs-machine).
-machine-slices = ["dep:fs-kinematics", "dep:fs-machine"]
+machine-slices = ["dep:fs-kinematics"]
 # Passivity-checked Loewner MOR component adapter wrapping fs-vfit::loewner (L3 -> L3).
 loewner-mor = ["dep:fs-vfit"]
 # Exact 128-bit rational simulation clock schedule builder and stepping on MultiratePlan.
@@ -68,7 +68,7 @@ fs-geom = { path = "../fs-geom", optional = true }
 fs-kinematics = { path = "../fs-kinematics", optional = true }
 fs-la = { path = "../fs-la" }
 fs-lbm = { path = "../fs-lbm", features = ["component"], optional = true }
-fs-machine = { path = "../fs-machine", optional = true }
+fs-machine = { path = "../fs-machine" }
 fs-matdb = { path = "../fs-matdb" }
 fs-material = { path = "../fs-material", features = ["component"], optional = true }
 fs-math = { path = "../fs-math" }

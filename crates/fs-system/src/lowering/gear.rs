@@ -643,6 +643,297 @@ pub(super) fn lower_involute_gear_mesh(
 ) -> Result<LoweredGearMeshOutput, LoweringError> {
     let scope = format!("gear_mesh:{}", ctx.mesh.name);
     let mut recorder = ProvenanceRecorder::default();
+    let mut warnings = Vec::new();
+
+    // 1. Validate involute meshing geometry using each gear's own module,
+    //    pressure angle, tooth count, profile shift, face width, and the
+    //    declared centre distance via `fs_machine::gears::analyze_involute_pair`.
+    let lookup_gear = |entity: EntityId, role: &str| -> Result<(&str, &fs_scenario::assembly::draft::GearGenerator), LoweringError> {
+        let part = ctx
+            .draft
+            .input()
+            .parts
+            .iter()
+            .find(|p| p.entity == entity)
+            .ok_or_else(|| LoweringError::Invalid {
+                item: scope.clone(),
+                detail: format!("{role} entity `{}` not found in assembly parts", entity.token()),
+            })?;
+        match &part.geometry {
+            DraftGeometrySource::Gear(g) => Ok((part.name.as_str(), g)),
+            _ => Err(LoweringError::Invalid {
+                item: scope.clone(),
+                detail: format!(
+                    "{role} part `{}` must declare involute gear geometry",
+                    part.name
+                ),
+            }),
+        }
+    };
+    let (driver_name, driver_gear) = lookup_gear(ctx.mesh.driver, "driver")?;
+    let (driven_name, driven_gear) = lookup_gear(ctx.mesh.driven, "driven")?;
+    if ctx.mesh.teeth_driver != driver_gear.teeth || ctx.mesh.teeth_driven != driven_gear.teeth {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "gear-mesh tooth counts ({}/{}) disagree with part geometries (`{driver_name}`={}, `{driven_name}`={})",
+                ctx.mesh.teeth_driver,
+                ctx.mesh.teeth_driven,
+                driver_gear.teeth,
+                driven_gear.teeth
+            ),
+        });
+    }
+
+    let make_gear_spec = |name: &str, g: &fs_scenario::assembly::draft::GearGenerator| {
+        fs_machine::gears::InvoluteGearSpec {
+            id: name.to_owned(),
+            frame: fs_machine::MachineFrameSpec::default(),
+            teeth: g.teeth as usize,
+            module_m: g.module.value,
+            pressure_angle_rad: g.pressure_angle.value,
+            profile_shift: g.profile_shift,
+            addendum_coeff: 1.0,
+            dedendum_coeff: 1.25,
+            face_width_m: g.face_width.value,
+            is_internal: false,
+        }
+    };
+    let pair_spec = fs_machine::gears::InvolutePairSpec {
+        pinion: make_gear_spec(driver_name, driver_gear),
+        wheel: make_gear_spec(driven_name, driven_gear),
+        center_distance_override_m: Some(ctx.mesh.center_distance.value),
+        center_distance_tol_m: 0.0,
+        tooth_thinning_m: 0.0,
+    };
+    let geom = fs_machine::gears::analyze_involute_pair(&pair_spec).map_err(|err| {
+        let a_std = 0.5
+            * driver_gear.module.value
+            * f64::from(driver_gear.teeth + driven_gear.teeth);
+        let detail = match err {
+            fs_machine::MachineError::UndercutOrInterference { kind, margin } => match kind {
+                "base_pitch_mismatch" => format!(
+                    "gears `{driver_name}` and `{driven_name}` cannot mesh ({kind}): \
+                     driver(z={}, m={:.6}m, alpha={:.3}deg, p_b={:.6}m) vs \
+                     driven(z={}, m={:.6}m, alpha={:.3}deg, p_b={:.6}m), diff={:.6e}m",
+                    driver_gear.teeth,
+                    driver_gear.module.value,
+                    driver_gear.pressure_angle.value.to_degrees(),
+                    pair_spec.pinion.base_pitch_m(),
+                    driven_gear.teeth,
+                    driven_gear.module.value,
+                    driven_gear.pressure_angle.value.to_degrees(),
+                    pair_spec.wheel.base_pitch_m(),
+                    -margin
+                ),
+                "the teeth do not reach each other" => format!(
+                    "gears `{driver_name}` (z={}) and `{driven_name}` (z={}) cannot mesh: \
+                     the teeth do not reach each other at center_distance={:.6}m \
+                     (margin={margin:.6}m <= 0; standard center distance={a_std:.6}m)",
+                    driver_gear.teeth,
+                    driven_gear.teeth,
+                    ctx.mesh.center_distance.value
+                ),
+                other => format!(
+                    "gears `{driver_name}` (z={}, m={:.6}m, alpha={:.3}deg) and \
+                     `{driven_name}` (z={}, m={:.6}m, alpha={:.3}deg) cannot mesh at \
+                     center_distance={:.6}m ({other}, margin={margin:.6})",
+                    driver_gear.teeth,
+                    driver_gear.module.value,
+                    driver_gear.pressure_angle.value.to_degrees(),
+                    driven_gear.teeth,
+                    driven_gear.module.value,
+                    driven_gear.pressure_angle.value.to_degrees(),
+                    ctx.mesh.center_distance.value
+                ),
+            },
+            other => format!(
+                "gears `{driver_name}` and `{driven_name}` failed involute geometry validation: {other}"
+            ),
+        };
+        LoweringError::Invalid {
+            item: scope.clone(),
+            detail,
+        }
+    })?;
+
+    // Check gear-mesh's own stated pressure angle against the reference/working angles.
+    let mesh_alpha = ctx.mesh.pressure_angle.value;
+    let alpha_ref = driver_gear.pressure_angle.value;
+    let alpha_work = geom.working_pressure_angle_rad;
+    if (mesh_alpha - alpha_ref).abs() > 1.0e-5 && (mesh_alpha - alpha_work).abs() > 1.0e-4 {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "gear-mesh pressure_angle ({:.3}deg) matches neither the gear reference angle \
+                 ({:.3}deg) nor the working pressure angle ({:.3}deg) at center_distance={:.6}m",
+                mesh_alpha.to_degrees(),
+                alpha_ref.to_degrees(),
+                alpha_work.to_degrees(),
+                ctx.mesh.center_distance.value
+            ),
+        });
+    }
+
+    let geometry_checks_passed: Vec<String> = geom
+        .checks_passed()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if geom.pinion_undercut_margin < -1.0e-9 {
+        warnings.push(format!(
+            "undercut warning on driver `{driver_name}`: z={} < z_min={:.3} \
+             (profile_shift={:.3}, margin={:.3} teeth)",
+            driver_gear.teeth,
+            pair_spec.pinion.undercut_tooth_limit(),
+            driver_gear.profile_shift,
+            geom.pinion_undercut_margin
+        ));
+    }
+    if geom.wheel_undercut_margin < -1.0e-9 {
+        warnings.push(format!(
+            "undercut warning on driven `{driven_name}`: z={} < z_min={:.3} \
+             (profile_shift={:.3}, margin={:.3} teeth)",
+            driven_gear.teeth,
+            pair_spec.wheel.undercut_tooth_limit(),
+            driven_gear.profile_shift,
+            geom.wheel_undercut_margin
+        ));
+    }
+
+    // 2. Validate stiffness card declared gear geometry fields (teeth, module,
+    //    pressure angle, face width) when present; otherwise mark explicitly
+    //    "not checked against these gears".
+    let card_scalar = |prop: &str, expected_dims: Dims| -> Result<Option<f64>, LoweringError> {
+        let claims = ctx.card.card.claims().claims_for(prop);
+        if claims.is_empty() {
+            return Ok(None);
+        }
+        let (_, claim) = claims[0];
+        match &claim.value {
+            fs_matdb::PropertyValue::Scalar { value, dims } => {
+                if *dims != expected_dims || !value.is_finite() {
+                    return Err(LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: format!(
+                            "stiffness card field `{prop}` has invalid value {value} or dims {:?} \
+                             (expected {:?})",
+                            dims, expected_dims
+                        ),
+                    });
+                }
+                Ok(Some(*value))
+            }
+            _ => Err(LoweringError::Invalid {
+                item: scope.clone(),
+                detail: format!("stiffness card field `{prop}` must be a scalar"),
+            }),
+        }
+    };
+    let card_z1 = card_scalar("gear_teeth_driver", Dims::NONE)?;
+    let card_z2 = card_scalar("gear_teeth_driven", Dims::NONE)?;
+    let card_m = card_scalar("gear_module", LENGTH_DIMS)?;
+    let card_alpha = card_scalar("gear_pressure_angle", Dims::NONE)?;
+    let card_b = card_scalar("gear_face_width", LENGTH_DIMS)?;
+    let declared_count = [card_z1, card_z2, card_m, card_alpha, card_b]
+        .iter()
+        .filter(|v| v.is_some())
+        .count();
+    let card_geometry_status = if declared_count == 0 {
+        let status = "not checked against these gears".to_owned();
+        warnings.push(format!(
+            "stiffness card omits gear geometry fields (teeth, module, pressure angle, face width): {status}"
+        ));
+        status
+    } else {
+        if let Some(cz1) = card_z1
+            && (cz1 - f64::from(driver_gear.teeth)).abs() > 1.0e-9
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "stiffness card is for gear_teeth_driver={cz1}, but driver `{driver_name}` has {} teeth",
+                    driver_gear.teeth
+                ),
+            });
+        }
+        if let Some(cz2) = card_z2
+            && (cz2 - f64::from(driven_gear.teeth)).abs() > 1.0e-9
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "stiffness card is for gear_teeth_driven={cz2}, but driven `{driven_name}` has {} teeth",
+                    driven_gear.teeth
+                ),
+            });
+        }
+        if let Some(cm) = card_m
+            && ((cm - driver_gear.module.value).abs() > 1.0e-9 * cm.max(1.0e-6)
+                || (cm - driven_gear.module.value).abs() > 1.0e-9 * cm.max(1.0e-6))
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "stiffness card is for gear_module={cm:.6}m, but gears have driver={:.6}m, driven={:.6}m",
+                    driver_gear.module.value, driven_gear.module.value
+                ),
+            });
+        }
+        if let Some(ca) = card_alpha
+            && ((ca - driver_gear.pressure_angle.value).abs() > 1.0e-5
+                || (ca - driven_gear.pressure_angle.value).abs() > 1.0e-5)
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "stiffness card is for gear_pressure_angle={:.3}deg, but gears have driver={:.3}deg, driven={:.3}deg",
+                    ca.to_degrees(),
+                    driver_gear.pressure_angle.value.to_degrees(),
+                    driven_gear.pressure_angle.value.to_degrees()
+                ),
+            });
+        }
+        if let Some(cb) = card_b
+            && ((cb - driver_gear.face_width.value).abs() > 1.0e-9 * cb.max(1.0e-6)
+                || (cb - driven_gear.face_width.value).abs() > 1.0e-9 * cb.max(1.0e-6))
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "stiffness card is for gear_face_width={cb:.6}m, but gears have driver={:.6}m, driven={:.6}m",
+                    driver_gear.face_width.value, driven_gear.face_width.value
+                ),
+            });
+        }
+        let mut missing = Vec::new();
+        if card_z1.is_none() {
+            missing.push("gear_teeth_driver");
+        }
+        if card_z2.is_none() {
+            missing.push("gear_teeth_driven");
+        }
+        if card_m.is_none() {
+            missing.push("gear_module");
+        }
+        if card_alpha.is_none() {
+            missing.push("gear_pressure_angle");
+        }
+        if card_b.is_none() {
+            missing.push("gear_face_width");
+        }
+        if missing.is_empty() {
+            "checked against declared gear geometry".to_owned()
+        } else {
+            let status = format!(
+                "partially checked against declared gear geometry; missing {}",
+                missing.join(", ")
+            );
+            warnings.push(format!("stiffness card: {status}"));
+            status
+        }
+    };
+
     let z_driver = f64::from(ctx.mesh.teeth_driver);
     let z_driven = f64::from(ctx.mesh.teeth_driven);
     let ratio = -(z_driver / z_driven);
@@ -893,6 +1184,9 @@ pub(super) fn lower_involute_gear_mesh(
     let (property_receipts, parameter_sources) = recorder.finish();
     Ok(LoweredGearMeshOutput {
         ratio,
+        geometry_checks_passed,
+        card_geometry_status,
+        warnings,
         created_nodes: vec![name],
         property_receipts,
         parameter_sources,

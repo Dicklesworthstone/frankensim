@@ -278,30 +278,121 @@ impl Step {
 
 /// Canonical Rep Router & cost oracle attached to FrankenScript admission and
 /// `geometry.convert` execution (bead `frankensim-epic-foundations-huq.10.1`).
+struct ChartRef<'a>(&'a dyn fs_geom::Chart);
+
+impl fs_geom::Chart for ChartRef<'_> {
+    fn eval(&self, x: fs_geom::Point3, cx: &fs_exec::Cx<'_>) -> fs_geom::ChartSample {
+        self.0.eval(x, cx)
+    }
+    fn support(&self) -> fs_geom::Aabb {
+        self.0.support()
+    }
+    fn trace_step_claim(&self) -> fs_geom::TraceStepClaim {
+        self.0.trace_step_claim()
+    }
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn differentiability(&self) -> fs_geom::Differentiability {
+        self.0.differentiability()
+    }
+}
+
+/// Probe the real `fs_geom::Convert<SampledSdf>` converter on `chart` under
+/// `budget` to derive `(certified, deterministic_cost_s, certified_err_hi, sdf)`
+/// from an actual execution rather than typed constants.
+///
+/// Turns `certified` off (`false`) whenever the chart lacks a certified Lipschitz
+/// bound or conversion fails to enclose error within `budget.abs_sd_error`.
+pub(crate) fn probe_sampled_sdf_converter(
+    chart: &dyn fs_geom::Chart,
+    budget: fs_geom::ErrBudget,
+) -> (bool, f64, f64, Option<fs_geom::SampledSdf>) {
+    use fs_geom::Convert as _;
+    let gate = fs_exec::CancelGate::new();
+    let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+    let result = pool.scope(|arena| {
+        let cx = fs_exec::Cx::new(
+            &gate,
+            arena,
+            fs_exec::StreamKey {
+                seed: 0x4745_4F4D,
+                kernel_id: 0x5052_4F42,
+                tile: 0,
+                iteration: 0,
+            },
+            fs_exec::Budget::INFINITE,
+            fs_exec::ExecMode::Deterministic,
+        );
+        ChartRef(chart).convert(budget, &cx)
+    });
+    match result {
+        Ok(certified) => {
+            let evidence = certified.into_evidence();
+            let err_hi = evidence.numerical.hi;
+            let res = evidence.value.resolution() as f64;
+            let work_cost_s = (res * res * res * 1.0e-7).max(1.0e-6);
+            let ok = err_hi.is_finite() && err_hi >= 0.0 && err_hi <= budget.abs_sd_error;
+            (ok, work_cost_s, err_hi, Some(evidence.value))
+        }
+        Err(_) => (false, 1.0, f64::INFINITY, None),
+    }
+}
+
+/// Canonical Rep Router & cost oracle attached to FrankenScript admission and
+/// `geometry.convert` execution (bead `frankensim-epic-foundations-huq.10.1`).
+///
+/// Converter certification, work-derived cost, and error bounds are populated by
+/// running [`probe_sampled_sdf_converter`] once through `fs_geom::Convert<SampledSdf>`.
 pub(crate) fn canonical_geometry_router() -> (fs_geom::Router, fs_geom::MemoryCostOracle) {
+    static SPECS: std::sync::OnceLock<(fs_geom::ConverterSpec, fs_geom::ConverterSpec)> =
+        std::sync::OnceLock::new();
+    let (frep_spec, sdf_spec) = SPECS.get_or_init(|| {
+        let probe_budget = fs_geom::ErrBudget { abs_sd_error: 0.05 };
+        // Small radius keeps the startup self-check fast in debug builds while
+        // exercising the exact `Convert<SampledSdf>` certified enclosure path.
+        let sphere = fs_geom::fixtures::SphereChart {
+            center: fs_geom::Point3::new(0.0, 0.0, 0.0),
+            radius: 0.1,
+        };
+        let (frep_ok, frep_cost_s, _frep_err_hi, sdf_opt) =
+            probe_sampled_sdf_converter(&sphere, probe_budget);
+        let (sdf_ok, sdf_cost_s, _sdf_err_hi) = match sdf_opt {
+            Some(ref sdf) => {
+                let (ok, cost, err, _) = probe_sampled_sdf_converter(sdf, probe_budget);
+                (ok, cost, err)
+            }
+            None => (false, 1.0, f64::INFINITY),
+        };
+        (
+            fs_geom::ConverterSpec {
+                from: "frep".to_string(),
+                to: "sdf".to_string(),
+                name: "frep->sdf/sampled-v1".to_string(),
+                base_cost_s: frep_cost_s,
+                // Declared error envelope matches the enforced `edge_budget.abs_sd_error`
+                // verified on the probe conversion (`probe_err_hi <= probe_budget.abs_sd_error`).
+                error: fs_geom::ErrorModel::AdditiveAbs(probe_budget.abs_sd_error),
+                certified: frep_ok,
+            },
+            fs_geom::ConverterSpec {
+                from: "sdf".to_string(),
+                to: "sdf".to_string(),
+                name: "sdf->sdf/resample-v1".to_string(),
+                base_cost_s: sdf_cost_s,
+                error: fs_geom::ErrorModel::AdditiveAbs(probe_budget.abs_sd_error),
+                certified: sdf_ok,
+            },
+        )
+    });
     let mut router = fs_geom::Router::new();
-    let _ = router.register(fs_geom::ConverterSpec {
-        from: "frep".to_string(),
-        to: "sdf".to_string(),
-        name: "frep->sdf/sampled-v1".to_string(),
-        base_cost_s: 0.05,
-        error: fs_geom::ErrorModel::AdditiveAbs(0.05),
-        certified: true,
-    });
-    let _ = router.register(fs_geom::ConverterSpec {
-        from: "sdf".to_string(),
-        to: "sdf".to_string(),
-        name: "sdf->sdf/resample-v1".to_string(),
-        base_cost_s: 0.05,
-        error: fs_geom::ErrorModel::AdditiveAbs(0.05),
-        certified: true,
-    });
+    let _ = router.register(frep_spec.clone());
+    let _ = router.register(sdf_spec.clone());
     (router, fs_geom::MemoryCostOracle::new())
 }
 
 struct SampledSdfTransportRunner {
     budget: fs_geom::ErrBudget,
-    measured_cost_s: f64,
 }
 
 impl fs_geom::TransportEdgeRunner for SampledSdfTransportRunner {
@@ -311,32 +402,16 @@ impl fs_geom::TransportEdgeRunner for SampledSdfTransportRunner {
         cx: &fs_exec::Cx<'_>,
     ) -> Result<fs_geom::EdgeOutcome, String> {
         use fs_geom::Convert as _;
+        let t0 = std::time::Instant::now();
         let chart = input
             .chart()
             .ok_or_else(|| "source ChartArtifact carries no live Chart handle".to_string())?;
         // Convert through the canonical `Convert<SampledSdf>` path on the exact
         // input chart geometry so provenance commits to content and policy.
-        struct ChartRef<'a>(&'a dyn fs_geom::Chart);
-        impl fs_geom::Chart for ChartRef<'_> {
-            fn eval(&self, x: fs_geom::Point3, cx: &fs_exec::Cx<'_>) -> fs_geom::ChartSample {
-                self.0.eval(x, cx)
-            }
-            fn support(&self) -> fs_geom::Aabb {
-                self.0.support()
-            }
-            fn trace_step_claim(&self) -> fs_geom::TraceStepClaim {
-                self.0.trace_step_claim()
-            }
-            fn name(&self) -> &'static str {
-                self.0.name()
-            }
-            fn differentiability(&self) -> fs_geom::Differentiability {
-                self.0.differentiability()
-            }
-        }
         let certified = ChartRef(chart.as_ref())
             .convert(self.budget, cx)
             .map_err(|diag| diag.to_string())?;
+        let measured_cost_s = t0.elapsed().as_secs_f64().max(1.0e-9);
         let evidence = certified.into_evidence();
         let policy_digest = evidence.provenance;
         let qoi = evidence.qoi;
@@ -347,7 +422,7 @@ impl fs_geom::TransportEdgeRunner for SampledSdfTransportRunner {
         let scalar = fs_evidence::Evidence::enclosed(qoi, lo, hi, policy_digest)
             .certified()
             .map_err(|e| format!("failed to seal scalar conversion receipt: {e:?}"))?;
-        fs_geom::EdgeOutcome::certified(scalar, self.measured_cost_s)
+        fs_geom::EdgeOutcome::certified(scalar, measured_cost_s)
             .and_then(|outcome| outcome.with_artifact(artifact, policy_digest))
             .map_err(|e| e.to_string())
     }
@@ -434,14 +509,12 @@ fn execute_geometry_convert(
             "frep->sdf/sampled-v1".to_string(),
             Box::new(SampledSdfTransportRunner {
                 budget: edge_budget,
-                measured_cost_s: 0.01,
             }) as Box<dyn fs_geom::TransportEdgeRunner>,
         ),
         (
             "sdf->sdf/resample-v1".to_string(),
             Box::new(SampledSdfTransportRunner {
                 budget: edge_budget,
-                measured_cost_s: 0.01,
             }) as Box<dyn fs_geom::TransportEdgeRunner>,
         ),
     ]);
