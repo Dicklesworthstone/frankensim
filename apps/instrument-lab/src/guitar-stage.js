@@ -171,7 +171,7 @@ export async function makeStage(canvas,a,report) {
     c.layers.set(0);
     c.layers.enable(kind==="wrist"?1:2);
     let x,y,z,across,tall,az,el,roll;
-    const palm=kind==="wrist"&&main&&latest.palmar;
+    const palm=kind==="wrist"&&latest.palmar;
     const touch=latest.touch;
     const detail=main&&touch&&kind===(touch.digit<5?"pads":"nails");
     if(kind==="pads"){
@@ -194,7 +194,10 @@ export async function makeStage(canvas,a,report) {
       const forward=proximal.clone().negate(),up=dorsal.clone().negate().cross(forward).normalize();
       lens.setFromRotationMatrix(new T.Matrix4().makeBasis(forward,up,forward.clone().cross(up)))
         .premultiply(stand.quaternion);
-      aim.copy(grip.arms[1].wrist).addScaledVector(proximal,34).multiplyScalar(.001);
+      // Keep muscle, exposed tendon and the tunnel together in the
+      // small panel. In the large view include the distal insertions.
+      if(!main)size=max(.083,.217/aspect);
+      aim.copy(grip.arms[1].wrist).addScaledVector(proximal,main?34:50).multiplyScalar(.001);
       aim.x+=a.saddle;
       aim.applyQuaternion(stand.quaternion);
       c.layers.set(1);
