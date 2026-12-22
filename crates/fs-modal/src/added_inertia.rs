@@ -73,6 +73,10 @@ fn add_gram(
 }
 
 impl<'a> Projection<'a> {
+    pub(crate) fn dimension(&self) -> usize {
+        self.basis.len()
+    }
+
     /// Project symmetric physical stiffness and positive mass onto the
     /// supplied shapes. The caller owns positivity of the original mass.
     /// Only the shape vectors of the unloaded modes enter this projection.

@@ -141,9 +141,11 @@ output changes.
 - The optional `air_finite_tail_hz` band above the live cavity cutoff uses
   `fs_modal::residual_flexibility`. The cavity supplies the overlap integrals
   and pressure normalization. Its retained oscillators and the static inertia
-  of the remaining groups share the head's coordinates. For each group
-  treated as inertia, the signed coupling divided by angular frequency
-  supplies the load rows to `fs_modal::added_inertia::Projection`. Only
+  of the remaining groups share the head's coordinates. `BandResolution`
+  keeps the exterior load dynamic and groups adjacent pressure frequencies
+  within 0.1%. The phase and coupling limits are 0.9π rad and 0.25 per
+  mechanical step. The signed coupling divided by angular frequency
+  supplies each inertial row to `fs_modal::added_inertia::Projection`. Only
   after the physical modes and the remapped loads are ready does the film
   take the updated mass. One G3 check adds the 300–1200 Hz band at fixed low
   modes and tests the change in motion and total energy balance. A second

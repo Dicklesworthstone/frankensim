@@ -42,6 +42,22 @@ on dynamic error near resonance and no model for rigid motion or loss.
 G1 compares the displacement and mass norm of three spring mounts under
 common and opposing loads. G3 covers dependent, silent and weak ports.
 
+For velocity coupling b, the reciprocal reaction of a lossless mode of
+angular frequency ω is `s bᵀb / (s² + ω²)`. `BandResolution::resolve`
+keeps the leading inertia `bᵀb / ω²` of modes it cannot resolve. It tries
+frequency groups in descending order of the trace of the next coefficient,
+breaking ties in input order. Mandatory loads always stay dynamic. Their
+damping and other state data stay with the caller. Returning a load requires
+both the phase advance and the largest absolute coupling row or column sum
+times the step to be strictly below their respective limits.
+
+Within relative squared-frequency separation 1e-8, four sweeps of pairwise
+rotations try to lower that coupling bound. The physical residual check
+still applies after rotation. Neither the greedy choice nor the clock
+screen certifies accuracy in the discarded band. G1 checks series LC
+reaction on a moving actuator at two clocks. G3 checks a two-axis frame
+whose diagonal drive pair must stay together across a basis rotation.
+
 ## Inertial loads in a retained basis
 
 `added_inertia::Projection` reuses the dry stiffness and mass images for
