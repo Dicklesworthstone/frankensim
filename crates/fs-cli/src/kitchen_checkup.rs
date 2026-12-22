@@ -3021,7 +3021,8 @@ pub fn parse_checkup(
             }
             let m = obj_of(v, p)?;
             refuse_fry_h(m, p)?;
-            let mut cards: BTreeMap<String, FoodCard> = BTreeMap::new();
+            let mut cards: crate::json_read::SmallMap<String, FoodCard> =
+                crate::json_read::SmallMap::new();
             Some(FoodLoad {
                 at_s: 0.0,
                 duration_s: num_in(m, "duration_s", p, 1.0, 3_600.0)?,

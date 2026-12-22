@@ -15,10 +15,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet};
 
 use fs_blake3::hash_bytes;
 use fs_convection::CorrelationId;
@@ -173,7 +175,7 @@ impl WallCard {
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| format!("material card {id}: {name} has `{s}`, not a number"))
         };
-        let mut laws: BTreeMap<String, (Law, String)> = BTreeMap::new();
+        let mut laws: SmallMap<String, (Law, String)> = SmallMap::new();
         for line in lines {
             let c: Vec<&str> = line.split('\t').collect();
             match c.as_slice() {
@@ -509,7 +511,7 @@ fn c_to_k(c: f64) -> f64 {
 fn id_in(
     m: &BTreeMap<String, JsonValue>,
     p: &str,
-    seen: &mut BTreeSet<String>,
+    seen: &mut SmallSet<String>,
 ) -> Result<String, String> {
     let id = str_in(m, "id", p)?;
     if id.is_empty()
@@ -586,7 +588,7 @@ fn parse_item(
     v: &JsonValue,
     p: &str,
     starts: &[&Path],
-    seen: &mut BTreeSet<String>,
+    seen: &mut SmallSet<String>,
 ) -> Result<Item, String> {
     let m = obj_of(v, p)?;
     let id = id_in(m, p, seen)?;
@@ -669,13 +671,13 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
     if site.pack_s >= site.horizon_s {
         return Err("trip.pack_min must end before trip.horizon_min".to_owned());
     }
-    let mut seen = BTreeSet::new();
+    let mut seen = SmallSet::new();
     let items = array_of(m, "items", 16)?
         .iter()
         .enumerate()
         .map(|(i, v)| parse_item(v, &format!("items[{i}]"), &starts, &mut seen))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut seen = BTreeSet::new();
+    let mut seen = SmallSet::new();
     let containers = array_of(m, "containers", 16)?
         .iter()
         .enumerate()

@@ -889,6 +889,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-kinematics"
+version = "0.0.1"
+dependencies = [
+ "fs-evidence",
+ "fs-exec",
+ "fs-ga",
+ "fs-ivl",
+ "fs-motion",
+ "fs-obs",
+ "fs-qty",
+ "fs-query",
+ "fs-solver",
+ "fs-spectral",
+]
+
+[[package]]
 name = "fs-kitchen-run-wasm"
 version = "0.1.0"
 dependencies = [
@@ -958,6 +974,18 @@ dependencies = [
  "fs-sparse",
  "fs-thermal",
  "fs-time",
+]
+
+[[package]]
+name = "fs-machine"
+version = "0.0.1"
+dependencies = [
+ "fs-evidence",
+ "fs-exec",
+ "fs-kinematics",
+ "fs-obs",
+ "fs-qty",
+ "fs-symmetry",
 ]
 
 [[package]]
@@ -1426,6 +1454,7 @@ dependencies = [
  "fs-exec",
  "fs-gas",
  "fs-la",
+ "fs-machine",
  "fs-matdb",
  "fs-material",
  "fs-math",

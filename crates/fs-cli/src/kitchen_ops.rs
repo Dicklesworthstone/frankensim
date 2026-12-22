@@ -39,8 +39,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet, sort_slice_by, sort_usize_by};
 
 use fs_multiphase::OilCardV1;
 use fs_ports::component::{Component, Proposal};
@@ -161,9 +163,9 @@ pub struct DayType {
     /// Days of this type in a month.
     pub days_per_month: f64,
     /// The day of each modelled appliance that runs on this day type.
-    pub days: BTreeMap<String, OperatingDay>,
+    pub(crate) days: SmallMap<String, OperatingDay>,
     /// Typed duties of fixtures without a model.
-    pub typed: BTreeMap<String, TypedDuty>,
+    pub(crate) typed: SmallMap<String, TypedDuty>,
 }
 
 /// A parsed `operation.schedule`.
@@ -176,9 +178,9 @@ pub struct Schedule {
     /// Site pressure [Pa].
     pub p_pa: f64,
     /// Appliance models by fixture id.
-    pub models: BTreeMap<String, Model>,
+    pub(crate) models: SmallMap<String, Model>,
     /// Day types by name.
-    pub day_types: BTreeMap<String, DayType>,
+    pub(crate) day_types: SmallMap<String, DayType>,
     /// Powered fixtures with neither a model nor a typed duty: not in the bill.
     pub not_computed: Vec<String>,
 }
@@ -284,7 +286,7 @@ impl Tariff {
                 return Err(format!("tariff {name} must be finite and non-negative"));
             }
         }
-        let mut names = BTreeSet::new();
+        let mut names = SmallSet::new();
         for p in &self.tou {
             if p.name.is_empty() || !names.insert(p.name.as_str()) {
                 return Err(format!(
@@ -382,7 +384,7 @@ pub struct StartupRequest {
     /// Earliest switch-on [s after midnight]; the baseline switches everything on then.
     pub staff_arrive_s: f64,
     /// Ready-by time of each appliance [s after midnight].
-    pub ready_by: BTreeMap<String, f64>,
+    pub(crate) ready_by: SmallMap<String, f64>,
 }
 
 /// What an idle setback does to an appliance.
@@ -400,13 +402,14 @@ pub struct SetbackRequest {
     /// Idle gaps shorter than this are left alone [s].
     pub min_gap_s: f64,
     /// Setback by fixture id.
-    pub appliances: BTreeMap<String, Setback>,
+    pub(crate) appliances: SmallMap<String, Setback>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------------------------
 
+#[inline(never)]
 pub(crate) fn req<'a>(
     m: &'a BTreeMap<String, JsonValue>,
     key: &str,
@@ -415,6 +418,7 @@ pub(crate) fn req<'a>(
     field(m, key).ok_or_else(|| format!("{path}.{key} is required"))
 }
 
+#[inline(never)]
 pub(crate) fn str_in<'a>(
     m: &'a BTreeMap<String, JsonValue>,
     key: &str,
@@ -426,6 +430,7 @@ pub(crate) fn str_in<'a>(
     }
 }
 
+#[inline(never)]
 pub(crate) fn whole_in(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -441,6 +446,7 @@ pub(crate) fn whole_in(
     }
 }
 
+#[inline(never)]
 fn bool_in(m: &BTreeMap<String, JsonValue>, key: &str, path: &str) -> Result<bool, String> {
     match req(m, key, path)? {
         JsonValue::Bool(b) => Ok(*b),
@@ -965,7 +971,7 @@ fn parse_pan(
 pub(crate) fn parse_food(
     v: &JsonValue,
     fp: &str,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
 ) -> Result<FoodSpec, String> {
     let fp = fp.to_owned();
@@ -1013,7 +1019,7 @@ pub(crate) fn parse_food(
 fn parse_load(
     v: &JsonValue,
     p: &str,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
 ) -> Result<FoodLoad, String> {
     parse_load_into(v, p, cards, card_dir, LoadPlace::Basket)
@@ -1035,7 +1041,7 @@ enum LoadPlace {
 fn parse_load_into(
     v: &JsonValue,
     p: &str,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
     place: LoadPlace,
 ) -> Result<FoodLoad, String> {
@@ -1095,7 +1101,7 @@ struct DayContext<'a> {
     step_s: f64,
     room_k: f64,
     p_pa: f64,
-    cards: &'a mut BTreeMap<String, FoodCard>,
+    cards: &'a mut SmallMap<String, FoodCard>,
     card_dir: &'a Path,
 }
 
@@ -1168,9 +1174,9 @@ fn parse_typed(
     v: &JsonValue,
     p: &str,
     step_s: f64,
-    fixtures: &BTreeMap<&str, &FixtureInstance>,
-    models: &BTreeMap<String, Model>,
-) -> Result<BTreeMap<String, TypedDuty>, String> {
+    fixtures: &SmallMap<&str, &FixtureInstance>,
+    models: &SmallMap<String, Model>,
+) -> Result<SmallMap<String, TypedDuty>, String> {
     let m = obj_of(v, p)?;
     let typed_step = whole_in(m, "step_s", p, step_s, DAY_S)?;
     let ratio = typed_step / step_s;
@@ -1180,7 +1186,7 @@ fn parse_typed(
         ));
     }
     let n = (DAY_S / typed_step).round() as usize;
-    let mut out = BTreeMap::new();
+    let mut out = SmallMap::new();
     for (id, series) in obj_of(req(m, "fixtures", p)?, &format!("{p}.fixtures"))? {
         let fp = format!("{p}.fixtures.{id}");
         let fx = fixtures
@@ -1249,12 +1255,12 @@ pub fn parse_schedule(
     let elevation_m = num_in(m, "site_elevation_m", p, -500.0, 9_000.0)?;
     let p_pa =
         barometric_pressure_pa(elevation_m).map_err(|e| format!("{p}.site_elevation_m: {e}"))?;
-    let fixtures: BTreeMap<&str, &FixtureInstance> = assembly
+    let fixtures: SmallMap<&str, &FixtureInstance> = assembly
         .fixtures
         .iter()
         .map(|f| (f.fixture_id.as_str(), f))
         .collect();
-    let mut models = BTreeMap::new();
+    let mut models = SmallMap::new();
     if let Some(ms) = field(m, "models") {
         for (id, mv) in obj_of(ms, &format!("{p}.models"))? {
             let fx = fixtures
@@ -1270,12 +1276,12 @@ pub fn parse_schedule(
     if dts.is_empty() {
         return Err(format!("{p}.day_types must name at least one day type"));
     }
-    let mut cards = BTreeMap::new();
-    let mut day_types = BTreeMap::new();
+    let mut cards = SmallMap::new();
+    let mut day_types = SmallMap::new();
     for (name, dv) in dts {
         let dp = format!("{p}.day_types.{name}");
         let d = obj_of(dv, &dp)?;
-        let mut days = BTreeMap::new();
+        let mut days = SmallMap::new();
         if let Some(apps) = field(d, "appliances") {
             for (id, day) in obj_of(apps, &format!("{dp}.appliances"))? {
                 let ap = format!("{dp}.appliances.{id}");
@@ -1294,7 +1300,7 @@ pub fn parse_schedule(
         }
         let typed = match field(d, "typed_duty") {
             Some(t) => parse_typed(t, &format!("{dp}.typed_duty"), step_s, &fixtures, &models)?,
-            None => BTreeMap::new(),
+            None => SmallMap::new(),
         };
         day_types.insert(
             name.clone(),
@@ -1305,7 +1311,7 @@ pub fn parse_schedule(
             },
         );
     }
-    let typed_ids: BTreeSet<&str> = day_types
+    let typed_ids: SmallSet<&str> = day_types
         .values()
         .flat_map(|d: &DayType| d.typed.keys().map(String::as_str))
         .collect();
@@ -1405,7 +1411,7 @@ fn parse_startup(v: &JsonValue, schedule: &Schedule) -> Result<StartupRequest, S
             "{p}.staff_arrive_s must lie on the schedule's step grid"
         ));
     }
-    let mut ready_by = BTreeMap::new();
+    let mut ready_by = SmallMap::new();
     for (id, t) in obj_of(req(m, "ready_by", p)?, &format!("{p}.ready_by"))? {
         match t {
             JsonValue::Number(t) if *t > staff_arrive_s && *t <= DAY_S => {
@@ -1432,7 +1438,7 @@ fn parse_setback(v: &JsonValue, schedule: &Schedule) -> Result<SetbackRequest, S
     let p = "operation.setback";
     let m = obj_of(v, p)?;
     let min_gap_s = num_in(m, "min_gap_s", p, 60.0, DAY_S)?;
-    let mut appliances = BTreeMap::new();
+    let mut appliances = SmallMap::new();
     for (id, sv) in obj_of(req(m, "appliances", p)?, &format!("{p}.appliances"))? {
         let ap = format!("{p}.appliances.{id}");
         let model = schedule
@@ -2079,7 +2085,7 @@ pub fn startup_card(
             model_series(&u.id, u.model, &day, t, n)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let card_ids: BTreeSet<&str> = units.iter().map(|u| u.id.as_str()).collect();
+    let card_ids: SmallSet<&str> = units.iter().map(|u| u.id.as_str()).collect();
     // Everything but the card's appliances before their ready-by times.
     let mut fixed_w: Vec<f64> = (0..n)
         .map(|k| {
@@ -2125,7 +2131,9 @@ pub fn startup_card(
     // Seeds: all on at arrival; each as late as it can be; one after another, latest last.
     let just_in_time: Vec<f64> = units.iter().map(|u| u.latest).collect();
     let mut order: Vec<usize> = (0..units.len()).collect();
-    order.sort_by(|&a, &b| units[a].latest.total_cmp(&units[b].latest).then(a.cmp(&b)));
+    sort_usize_by(&mut order, &mut |a, b| {
+        units[a].latest.total_cmp(&units[b].latest).then(a.cmp(&b))
+    });
     let mut in_turn = vec![arrive; units.len()];
     let mut next_start = f64::INFINITY;
     for &i in order.iter().rev() {
@@ -2205,7 +2213,7 @@ pub fn startup_card(
             preheat_s: u.preheat_s,
         });
     }
-    rows.sort_by(|a, b| {
+    sort_slice_by(&mut rows, |a, b| {
         a.switch_on_s
             .total_cmp(&b.switch_on_s)
             .then_with(|| a.fixture_id.cmp(&b.fixture_id))
@@ -2345,7 +2353,7 @@ fn hold_in_gaps(
         out.push((a, value));
         out.push((b, value_at(schedule, b).unwrap_or(outside)));
     }
-    out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    sort_slice_by(&mut out, |x, y| x.0.total_cmp(&y.0));
     out.dedup_by(|later, earlier| later.0 == earlier.0);
     out
 }
@@ -2662,7 +2670,7 @@ pub fn setback_advice(
     }
     let kwh_equivalent =
         |a: &Alternative| a.kwh_saved_per_year + a.therm_saved_per_year * THERM_J / 3.6e6;
-    advice.alternatives.sort_by(|a, b| {
+    sort_slice_by(&mut advice.alternatives, |a, b| {
         let (ka, kb) = match (a.cost_saved_per_year, b.cost_saved_per_year) {
             (Some(x), Some(y)) => (x, y),
             _ => (kwh_equivalent(a), kwh_equivalent(b)),
@@ -3382,7 +3390,7 @@ pub fn oil_life(week: &[Option<OilDay>], p: &OilPractice) -> Result<OilLife, Str
     bought[0] = p.fill_kg;
     let (mut tpm, mut kg, mut ran) = (p.fresh_tpm_pct, p.fill_kg, 0usize);
     let mut ffa = fresh_ffa_pct;
-    let mut seen = BTreeMap::from([((0usize, 0usize), 0usize)]);
+    let mut seen = SmallMap::from([((0usize, 0usize), 0usize)]);
     let mut starts = vec![0usize];
     let (mut first, mut cycle) = (None, None);
     let mut rows = Vec::new();
@@ -3483,7 +3491,7 @@ struct OilRequest {
     /// `(currency, per kg)` of fresh oil.
     price: Option<(String, f64)>,
     /// Each fryer's practice.
-    fryers: BTreeMap<String, OilPractice>,
+    fryers: SmallMap<String, OilPractice>,
 }
 
 fn parse_oil(v: &JsonValue, schedule: &Schedule) -> Result<OilRequest, String> {
@@ -3517,7 +3525,7 @@ fn parse_oil(v: &JsonValue, schedule: &Schedule) -> Result<OilRequest, String> {
             ))
         }
     };
-    let mut fryers = BTreeMap::new();
+    let mut fryers = SmallMap::new();
     for (id, fv) in obj_of(req(m, "fryers", p)?, &format!("{p}.fryers"))? {
         let fp = format!("{p}.fryers.{id}");
         let Some(Model {
@@ -3729,7 +3737,7 @@ pub fn oil_section(
             Ok((oil_day, trace.totals.oil_film_kg))
         };
         let follow = |action: Option<&str>| -> Result<(Vec<JsonValue>, OilLife), String> {
-            let (mut types, mut listed, mut week) = (Vec::new(), BTreeSet::new(), Vec::new());
+            let (mut types, mut listed, mut week) = (Vec::new(), SmallSet::new(), Vec::new());
             for d in &r.week {
                 let Some(dt) = d else {
                     week.push(None);
@@ -3853,7 +3861,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        let err = parse_load(&load, "loads[0]", &mut BTreeMap::new(), Path::new("."))
+        let err = parse_load(&load, "loads[0]", &mut SmallMap::new(), Path::new("."))
             .expect_err("a load with h_w_m2_k");
         assert!(
             err.starts_with("loads[0].h_w_m2_k: ") && err.contains("frankensim-jm0o9.2.8"),
@@ -3959,7 +3967,7 @@ mod tests {
         let req = StartupRequest {
             day_type: "weekday".to_owned(),
             staff_arrive_s: 5.0 * 3_600.0,
-            ready_by: BTreeMap::from([("oven".to_owned(), 6.0 * 3_600.0)]),
+            ready_by: SmallMap::from([("oven".to_owned(), 6.0 * 3_600.0)]),
         };
         let card = startup_card(&s, &req, &run, None).expect("card");
         let row = &card.rows[0];
@@ -3984,7 +3992,7 @@ mod tests {
         let e = parse_load_into(
             &basket,
             "loads[0]",
-            &mut BTreeMap::new(),
+            &mut SmallMap::new(),
             Path::new("."),
             LoadPlace::Racks,
         )
@@ -4117,7 +4125,7 @@ mod tests {
         let req = StartupRequest {
             day_type: "weekday".to_owned(),
             staff_arrive_s: 5.0 * 3_600.0,
-            ready_by: BTreeMap::from([("griddle".to_owned(), 6.5 * 3_600.0)]),
+            ready_by: SmallMap::from([("griddle".to_owned(), 6.5 * 3_600.0)]),
         };
         let card = startup_card(&s, &req, &run, None).expect("card");
         let row = &card.rows[0];
@@ -4137,7 +4145,7 @@ mod tests {
         let e = parse_load_into(
             &basket,
             "loads[0]",
-            &mut BTreeMap::new(),
+            &mut SmallMap::new(),
             Path::new("."),
             LoadPlace::Plate,
         )
@@ -4266,7 +4274,7 @@ mod tests {
         let req = StartupRequest {
             day_type: "weekday".to_owned(),
             staff_arrive_s: 5.0 * 3_600.0,
-            ready_by: BTreeMap::from([("cabinet".to_owned(), 6.5 * 3_600.0)]),
+            ready_by: SmallMap::from([("cabinet".to_owned(), 6.5 * 3_600.0)]),
         };
         let card = startup_card(&s, &req, &run, None).expect("card");
         let row = &card.rows[0];
@@ -4501,8 +4509,8 @@ mod tests {
     }
 
     fn schedule(models: Vec<(&str, Model, OperatingDay)>) -> Schedule {
-        let mut ms = BTreeMap::new();
-        let mut days = BTreeMap::new();
+        let mut ms = SmallMap::new();
+        let mut days = SmallMap::new();
         for (id, m, d) in models {
             ms.insert(id.to_owned(), m);
             days.insert(id.to_owned(), d);
@@ -4512,12 +4520,12 @@ mod tests {
             room_k: f_to_k(75.0),
             p_pa: 101_325.0,
             models: ms,
-            day_types: BTreeMap::from([(
+            day_types: SmallMap::from([(
                 "weekday".to_owned(),
                 DayType {
                     days_per_month: 22.0,
                     days,
-                    typed: BTreeMap::new(),
+                    typed: SmallMap::new(),
                 },
             )]),
             not_computed: Vec::new(),
@@ -4683,7 +4691,7 @@ mod tests {
         let req = StartupRequest {
             day_type: "weekday".to_owned(),
             staff_arrive_s: 6.0 * 3_600.0,
-            ready_by: BTreeMap::from([
+            ready_by: SmallMap::from([
                 ("fry-a".to_owned(), 7.0 * 3_600.0),
                 ("fry-b".to_owned(), 7.0 * 3_600.0),
             ]),
@@ -4731,7 +4739,7 @@ mod tests {
         let req = StartupRequest {
             day_type: "weekday".to_owned(),
             staff_arrive_s: 6.0 * 3_600.0,
-            ready_by: BTreeMap::from([("fry-a".to_owned(), 6.0 * 3_600.0 + 120.0)]),
+            ready_by: SmallMap::from([("fry-a".to_owned(), 6.0 * 3_600.0 + 120.0)]),
         };
         let err = startup_card(&s, &req, &base, None).unwrap_err();
         assert!(err.contains("earliest it can be ready is 06:"), "{err}");
@@ -4757,7 +4765,7 @@ mod tests {
         let runs = vec![run_day_type(s, "weekday", None).expect("day")];
         let req = SetbackRequest {
             min_gap_s,
-            appliances: BTreeMap::from([("fry".to_owned(), Setback::Setpoint(f_to_k(250.0)))]),
+            appliances: SmallMap::from([("fry".to_owned(), Setback::Setpoint(f_to_k(250.0)))]),
         };
         let a = setback_advice(s, &req, &runs, Some(&tariff()), None).expect("advice");
         for x in &a.alternatives {

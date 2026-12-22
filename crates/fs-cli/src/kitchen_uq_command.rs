@@ -159,7 +159,8 @@ pub fn kitchen_uq_report(spec_text: &str, card_dir: &Path) -> Result<JsonValue, 
             let l = obj_of(req(m, "standard_load", "spec")?, p)?;
             refuse_fry_h(l, p)?;
             only(l, &["food", "mass_kg", "t0_k", "duration_s"], p)?;
-            let mut cards: BTreeMap<String, FoodCard> = BTreeMap::new();
+            let mut cards: crate::json_read::SmallMap<String, FoodCard> =
+                crate::json_read::SmallMap::new();
             let load = FoodLoad {
                 at_s: 0.0,
                 duration_s: num_in(l, "duration_s", p, 1.0, 3_600.0)?,

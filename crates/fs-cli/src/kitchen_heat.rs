@@ -39,8 +39,10 @@
 //!   temperature is at least 5 F (2.778 K) above the air. Other jurisdictions differ, so these
 //!   are inputs; the flags are a screen, never a certification.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet};
 
 use fs_airflow::wbgt::{STEFAN_BOLTZMANN_W_M2_K4, WbgtInputs, solve_indoor_wbgt};
 use fs_math::det;
@@ -95,8 +97,8 @@ pub(crate) struct Kitchen<'a> {
     /// Powered overhead fixtures (not placed: their height above the floor is not given).
     pub(crate) overhead: &'a [String],
     /// Fixtures that cook behind a front door.
-    pub(crate) doors: &'a BTreeSet<String>,
-    pub(crate) typed: &'a BTreeMap<String, (f64, f64)>,
+    pub(crate) doors: &'a SmallSet<String>,
+    pub(crate) typed: &'a SmallMap<String, (f64, f64)>,
     pub(crate) site: &'a Site,
 }
 
@@ -171,7 +173,7 @@ struct HeatRequest {
     shift: Shift,
     makeup: Option<AirState>,
     transfer: Option<AirState>,
-    shields: BTreeMap<String, Shield>,
+    shields: SmallMap<String, Shield>,
     thresholds: Option<Thresholds>,
 }
 
@@ -228,7 +230,7 @@ fn parse(v: &JsonValue, site: &Site) -> Result<HeatRequest, String> {
             "{hp}.to_h must come after from_h (a shift within one day)"
         ));
     }
-    let mut shields = BTreeMap::new();
+    let mut shields = SmallMap::new();
     if let Some(s) = field(m, "shields") {
         let shp = format!("{p}.shields");
         for (id, e) in obj_of(s, &shp)? {
@@ -810,7 +812,7 @@ fn day_of(
     room: &RoomHeat,
     request: &HeatRequest,
     makeup: &[AirState; HOURS],
-    doors: &BTreeSet<String>,
+    doors: &SmallSet<String>,
 ) -> Result<Day, String> {
     let per_hour = room.steps / HOURS;
     if per_hour == 0 || per_hour * HOURS != room.steps {
@@ -1325,7 +1327,7 @@ mod tests {
     #[test]
     fn with_no_appliances_on_every_station_is_the_room() {
         let r = room(vec![griddle(0.0, 0.0, HOURS, (0, 0))]);
-        let day = day_of(&r, &request(&[]), &makeup(297.15), &BTreeSet::new()).expect("day");
+        let day = day_of(&r, &request(&[]), &makeup(297.15), &SmallSet::new()).expect("day");
         for (i, hours) in day.stations.iter().enumerate() {
             for (h, s) in hours.iter().enumerate() {
                 assert!(
@@ -1352,12 +1354,12 @@ mod tests {
     #[test]
     fn a_planted_radiant_shield_lowers_the_globe_temperature() {
         let r = room(vec![griddle(3_000.0, 800.0, HOURS, (10, 14))]);
-        let bare = day_of(&r, &request(&[]), &makeup(297.15), &BTreeSet::new()).expect("bare");
+        let bare = day_of(&r, &request(&[]), &makeup(297.15), &SmallSet::new()).expect("bare");
         let shielded = day_of(
             &r,
             &request(&[("griddle-1", 0.2)]),
             &makeup(297.15),
-            &BTreeSet::new(),
+            &SmallSet::new(),
         )
         .expect("shielded");
         let (b, s) = (bare.stations[0][12], shielded.stations[0][12]);
@@ -1381,7 +1383,7 @@ mod tests {
         // The far prep station barely sees the griddle.
         assert!(bare.stations[1][12].globe_k < b.globe_k - 0.5);
         // A door appliance radiates through its front instead: the line sees more of it.
-        let doors: BTreeSet<String> = ["griddle-1".to_owned()].into();
+        let doors: SmallSet<String> = ["griddle-1".to_owned()].into();
         let door = day_of(&r, &request(&[]), &makeup(297.15), &doors).expect("door");
         assert!(door.stations[0][12].mrt_k > b.mrt_k);
     }
@@ -1391,7 +1393,7 @@ mod tests {
         // 12 kW of radiant and spilled heat from 11:00 to 14:00 into 1 kg/s of supply at 296 K.
         let r = room(vec![griddle(4_000.0, 8_000.0, HOURS, (11, 14))]);
         let req = request(&[]);
-        let day = day_of(&r, &req, &makeup(296.0), &BTreeSet::new()).expect("day");
+        let day = day_of(&r, &req, &makeup(296.0), &SmallSet::new()).expect("day");
         let json = day_json("weekday", &r, &req, &day);
         let JsonValue::Object(m) = &json else {
             panic!("object")
@@ -1435,7 +1437,7 @@ mod tests {
         }
         // Off shift nothing is screened even when hot: move the heat to 22:00-24:00.
         let late = room(vec![griddle(4_000.0, 8_000.0, HOURS, (22, 24))]);
-        let d = day_of(&late, &req, &makeup(296.0), &BTreeSet::new()).expect("late");
+        let d = day_of(&late, &req, &makeup(296.0), &SmallSet::new()).expect("late");
         let j = day_json("weekday", &late, &req, &d);
         let JsonValue::Object(m) = &j else {
             panic!("object")
@@ -1456,14 +1458,14 @@ mod tests {
     fn the_map_is_deterministic_and_transfer_air_is_required_when_the_make_up_air_falls_short() {
         let r = room(vec![griddle(3_000.0, 800.0, HOURS, (10, 14))]);
         let req = request(&[]);
-        let a = day_of(&r, &req, &makeup(297.15), &BTreeSet::new()).expect("a");
-        let b = day_of(&r, &req, &makeup(297.15), &BTreeSet::new()).expect("b");
+        let a = day_of(&r, &req, &makeup(297.15), &SmallSet::new()).expect("a");
+        let b = day_of(&r, &req, &makeup(297.15), &SmallSet::new()).expect("b");
         assert_eq!(a, b);
         let short = RoomHeat {
             makeup_dry_kg_s: 0.85,
             ..r.clone()
         };
-        let err = day_of(&short, &req, &makeup(297.15), &BTreeSet::new()).expect_err("short");
+        let err = day_of(&short, &req, &makeup(297.15), &SmallSet::new()).expect_err("short");
         assert!(err.contains("transfer_air"), "{err}");
         let with = HeatRequest {
             transfer: Some(AirState {
@@ -1472,14 +1474,14 @@ mod tests {
             }),
             ..req
         };
-        let mixed = day_of(&short, &with, &makeup(297.15), &BTreeSet::new()).expect("mixed");
+        let mixed = day_of(&short, &with, &makeup(297.15), &SmallSet::new()).expect("mixed");
         assert!((mixed.supply_k[0] - (0.85 * 297.15 + 0.15 * 299.15)).abs() < 1e-9);
         let none = RoomHeat {
             exhaust_dry_kg_s: 0.0,
             makeup_dry_kg_s: 0.0,
             ..r
         };
-        let err = day_of(&none, &with, &makeup(297.15), &BTreeSet::new()).expect_err("none");
+        let err = day_of(&none, &with, &makeup(297.15), &SmallSet::new()).expect_err("none");
         assert!(err.contains("no hood exhausts"), "{err}");
     }
 

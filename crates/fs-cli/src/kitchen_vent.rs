@@ -62,12 +62,14 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet, sort_slice_by, sort_usize_asc, sort_usize_by};
 
 use fs_airflow::compartment::mechanical::MAX_FAN_POINTS;
 use fs_airflow::component::{
-    FanDuctComponent, FanDuctConfig, FanDuctState, fan_duct_ports as port,
+    AirflowComponentError, FanDuctComponent, FanDuctConfig, FanDuctState, fan_duct_ports as port,
     kitchen_gas_stream_effort, kitchen_moist_air_wire_fractions,
 };
 use fs_airflow::hood_plume::{
@@ -310,7 +312,7 @@ const NO_CHANGE: Canopy = Canopy {
 struct HoodRequest {
     fan: Option<ExhaustFan>,
     floor: Floor,
-    fixed: BTreeSet<String>,
+    fixed: SmallSet<String>,
     apart: Vec<(String, String)>,
     panels: Vec<f64>,
     canopies: Vec<Canopy>,
@@ -435,7 +437,12 @@ impl ExhaustFan {
         let JsonValue::Bool(in_air) = req(m, "motor_in_airstream", p)? else {
             return Err(format!("{p}.motor_in_airstream must be boolean"));
         };
-        let err = |e| format!("{p}: {e:?}");
+        // Unwrap `Fan(fe)` explicitly so `-Zfmt-debug=shallow` in WASM still preserves
+        // `Fan(NoOperatingPoint...)` for the browser fan-editor refusal matcher.
+        let err = |e: AirflowComponentError| match e {
+            AirflowComponentError::Fan(fe) => format!("{p}: Fan({fe:?})"),
+            other => format!("{p}: {other:?}"),
+        };
         let mut cfg = FanDuctConfig::new(
             curve,
             1,
@@ -526,7 +533,7 @@ struct Plant {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VentRequest {
     air: Air,
-    hoods: BTreeMap<String, HoodRequest>,
+    hoods: SmallMap<String, HoodRequest>,
     plant: Option<Plant>,
 }
 
@@ -806,7 +813,7 @@ fn parse_request(v: &JsonValue, dir: &Path, air: Air, rh: f64) -> Result<VentReq
     let p = "operation.ventilation";
     let m = obj_of(v, p)?;
     let hp = format!("{p}.hoods");
-    let mut hoods = BTreeMap::new();
+    let mut hoods = SmallMap::new();
     for (id, e) in obj_of(req(m, "hoods", p)?, &hp)? {
         hoods.insert(id.clone(), parse_hood(e, &format!("{hp}.{id}"), air, rh)?);
     }
@@ -911,7 +918,7 @@ struct Source {
 fn source(
     id: &str,
     month: &OperatingMonth,
-    typed: &BTreeMap<String, (f64, f64)>,
+    typed: &SmallMap<String, (f64, f64)>,
 ) -> Result<Source, String> {
     let modelled = month.schedule.models.contains_key(id);
     let mut s = Source {
@@ -1055,7 +1062,7 @@ struct Line {
     day_types: Vec<String>,
     days_per_month: Vec<f64>,
     units: Vec<Unit>,
-    apart: BTreeSet<(usize, usize)>,
+    apart: SmallSet<(usize, usize)>,
     exhaust_m3_s: f64,
     makeup_air_fraction: f64,
 }
@@ -1075,11 +1082,11 @@ impl From<String> for Why {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn build_line(
     h: &HoodLine,
-    (fixed, kept_apart): (&BTreeSet<String>, &[(String, String)]),
+    (fixed, kept_apart): (&SmallSet<String>, &[(String, String)]),
     crossdraft_m_s: f64,
     panel_now: f64,
     month: &OperatingMonth,
-    typed: &BTreeMap<String, (f64, f64)>,
+    typed: &SmallMap<String, (f64, f64)>,
     site: &Site,
     air: Air,
 ) -> Result<(Line, Vec<SourceRow>), Why> {
@@ -1196,7 +1203,7 @@ fn build_line(
         }
     }
     let index = |id: &str| units.iter().position(|u| u.id == id);
-    let mut apart = BTreeSet::new();
+    let mut apart = SmallSet::new();
     for (a, b) in kept_apart {
         if let (Some(i), Some(j)) = (index(a), index(b)) {
             apart.insert((i.min(j), i.max(j)));
@@ -1273,7 +1280,9 @@ struct Model<'a> {
 /// Rows of a line: units whose cross-hood extents overlap, each in along-hood order.
 fn rows_of(units: &[Unit]) -> Vec<Vec<usize>> {
     let mut by_v: Vec<usize> = (0..units.len()).collect();
-    by_v.sort_by(|&a, &b| units[a].v.0.total_cmp(&units[b].v.0).then(a.cmp(&b)));
+    sort_usize_by(&mut by_v, &mut |a, b| {
+        units[a].v.0.total_cmp(&units[b].v.0).then(a.cmp(&b))
+    });
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut reach = f64::NEG_INFINITY;
     for i in by_v {
@@ -1290,7 +1299,9 @@ fn rows_of(units: &[Unit]) -> Vec<Vec<usize>> {
         }
     }
     for g in &mut groups {
-        g.sort_by(|&a, &b| units[a].u.0.total_cmp(&units[b].u.0).then(a.cmp(&b)));
+        sort_usize_by(g, &mut |a, b| {
+            units[a].u.0.total_cmp(&units[b].u.0).then(a.cmp(&b))
+        });
     }
     groups
 }
@@ -1568,7 +1579,7 @@ impl<'a> Model<'a> {
             }
             keys.push((w, key));
         }
-        keys.sort_by(|a, b| {
+        sort_slice_by(&mut keys, |a, b| {
             let sa: f64 = a.1.iter().sum();
             let sb: f64 = b.1.iter().sum();
             sb.total_cmp(&sa).then(a.0.cmp(&b.0))
@@ -1583,7 +1594,7 @@ impl<'a> Model<'a> {
             }
         }
         let mut out: Vec<usize> = kept.into_iter().map(|(w, _)| w).collect();
-        out.sort_unstable();
+        sort_usize_asc(&mut out);
         Ok(out)
     }
 
@@ -1711,7 +1722,7 @@ struct Bnb<'a> {
     widths: Vec<f64>,
     cand: Vec<Vec<usize>>,
     twin: Vec<Option<usize>>,
-    apart: &'a BTreeSet<(usize, usize)>,
+    apart: &'a SmallSet<(usize, usize)>,
     /// `cost[unit][slot][kept window]`; empty where the unit cannot take the slot.
     cost: Vec<Vec<Vec<f64>>>,
     /// `lb[unit][kept window]`: the unit's cheapest slot.
@@ -1750,7 +1761,7 @@ impl Bnb<'_> {
 
     fn run(&mut self, n_kept: usize) {
         let mut rem = vec![0.0; n_kept];
-        let mut placed: BTreeSet<usize> = BTreeSet::new();
+        let mut placed: SmallSet<usize> = SmallSet::new();
         for c in &self.cand {
             placed.extend(c.iter().copied());
         }
@@ -2138,7 +2149,7 @@ fn price(
         .iter()
         .map(|days| days.iter().map(|f| hourly(f, line.step_s)).collect())
         .collect();
-    let mut months: BTreeMap<u32, Vec<&ClimateDay>> = BTreeMap::new();
+    let mut months: SmallMap<u32, Vec<&ClimateDay>> = SmallMap::new();
     for d in &plant.days {
         months.entry(d.month).or_default().push(d);
     }
@@ -2777,7 +2788,7 @@ pub fn rig_capture(rig: &HoodRig) -> Result<RigCapture, String> {
         day_types: vec!["test".to_owned()],
         days_per_month: vec![1.0],
         units: vec![unit],
-        apart: BTreeSet::new(),
+        apart: SmallSet::new(),
         exhaust_m3_s: 0.0,
         makeup_air_fraction: 0.0,
     };
@@ -2864,7 +2875,7 @@ pub(crate) struct RoomHeat {
 fn sources_of(
     m: &Member,
     month: &OperatingMonth,
-    typed: &BTreeMap<String, (f64, f64)>,
+    typed: &SmallMap<String, (f64, f64)>,
     missing: &mut Vec<String>,
 ) -> Vec<(String, Source)> {
     let mut ids: Vec<&str> = m.riders.iter().map(String::as_str).collect();
@@ -2939,7 +2950,7 @@ fn appliance_heat(
 pub(crate) fn room_heat(
     lines: &[HoodLine],
     free: &[Member],
-    typed: &BTreeMap<String, (f64, f64)>,
+    typed: &SmallMap<String, (f64, f64)>,
     month: &OperatingMonth,
     site: &Site,
     day: usize,
@@ -2990,7 +3001,7 @@ pub(crate) fn room_heat(
                 h.hood_id
             ));
         };
-        let none = BTreeSet::new();
+        let none = SmallSet::new();
         let line = match build_line(
             &kept,
             (&none, &[]),
@@ -3091,7 +3102,7 @@ pub(crate) fn prepare(
 pub(crate) fn section(
     request: Option<&VentRequest>,
     lines: &[HoodLine],
-    typed: &BTreeMap<String, (f64, f64)>,
+    typed: &SmallMap<String, (f64, f64)>,
     month: Option<&OperatingMonth>,
     site: &Site,
 ) -> Result<Option<JsonValue>, String> {
@@ -3366,7 +3377,7 @@ mod tests {
             day_types: vec!["weekday".to_owned()],
             days_per_month: vec![30.0],
             units,
-            apart: BTreeSet::new(),
+            apart: SmallSet::new(),
             exhaust_m3_s: 3_000.0 * CFM_TO_M3_S,
             makeup_air_fraction: 0.85,
         }
@@ -3379,7 +3390,7 @@ mod tests {
                 cfm: floor_cfm,
                 basis: "test listing".to_owned(),
             },
-            fixed: BTreeSet::new(),
+            fixed: SmallSet::new(),
             apart: Vec::new(),
             panels: Vec::new(),
             canopies: Vec::new(),

@@ -20,6 +20,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[allow(dead_code)]
+#[path = "src/json_read.rs"]
+mod json_read;
+
+mod kitchen_tables_build;
+
 fn main() {
     println!("cargo:rerun-if-env-changed=FRANKENSIM_BUILD_COMMIT");
     println!("cargo:rerun-if-env-changed=FRANKENSIM_BUILD_DIRTY");
@@ -31,6 +37,14 @@ fn main() {
         .parent()
         .and_then(Path::parent)
         .map(Path::to_path_buf);
+
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    kitchen_tables_build::generate_kitchen_tables(
+        workspace_root
+            .as_deref()
+            .expect("fs-cli sits two directories below repo root"),
+        &out_dir,
+    );
 
     let (commit, dirty, source_provenance) = resolve_source_identity(workspace_root.as_deref());
     let toolchain = resolve_rustc_version();

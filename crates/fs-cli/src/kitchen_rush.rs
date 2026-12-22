@@ -43,10 +43,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet, sort_f64_asc, sort_slice_by, sort_usize_by};
 
 use fs_blake3::hash_bytes;
 use fs_scenario::kitchen::{
@@ -162,9 +164,9 @@ struct StationRules {
 #[derive(Debug, Clone, PartialEq)]
 struct Routes {
     columns: Columns,
-    stations: BTreeMap<String, StationRules>,
-    items: BTreeMap<String, Vec<Step>>,
-    ignore: BTreeSet<String>,
+    stations: SmallMap<String, StationRules>,
+    items: SmallMap<String, Vec<Step>>,
+    ignore: SmallSet<String>,
 }
 
 fn opt<T>(
@@ -184,7 +186,7 @@ fn parse_cook(
     sq: &str,
     station: &str,
     rules: &StationRules,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
 ) -> Result<Cook, String> {
     let food = parse_food(req(s, "food", sq)?, &format!("{sq}.food"), cards, card_dir)?;
@@ -242,14 +244,14 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
         covers: opt(c, "covers", || col("covers"))?,
     };
     let sp = format!("{p}.stations");
-    let mut stations = BTreeMap::new();
+    let mut stations = SmallMap::new();
     for (id, v) in obj_of(req(m, "stations", p)?, &sp)? {
         let q = format!("{sp}.{id}");
         let s = obj_of(v, &q)?;
         let fixtures = match field(s, "fixtures") {
             None => vec![id.clone()],
             Some(JsonValue::Array(a)) if !a.is_empty() => {
-                let mut seen = BTreeSet::new();
+                let mut seen = SmallSet::new();
                 a.iter()
                     .map(|x| match x {
                         JsonValue::String(f) if !f.is_empty() && seen.insert(f.clone()) => {
@@ -280,8 +282,8 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
         );
     }
     let ip = format!("{p}.items");
-    let mut cards = BTreeMap::new();
-    let mut items = BTreeMap::new();
+    let mut cards = SmallMap::new();
+    let mut items = SmallMap::new();
     for (name, v) in obj_of(req(m, "items", p)?, &ip)? {
         let q = format!("{ip}.{name}");
         let JsonValue::Array(steps) = req(obj_of(v, &q)?, "steps", &q)? else {
@@ -319,7 +321,7 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
         }
         items.insert(name.clone(), out);
     }
-    let mut ignore = BTreeSet::new();
+    let mut ignore = SmallSet::new();
     match field(m, "ignore") {
         None => {}
         Some(JsonValue::Array(a)) => {
@@ -354,10 +356,10 @@ struct Rush {
     on_s: f64,
     end_s: f64,
     p90_target_s: Option<f64>,
-    models: BTreeMap<String, Model>,
-    cooks: BTreeMap<String, usize>,
+    models: SmallMap<String, Model>,
+    cooks: SmallMap<String, usize>,
     /// Fixture ids of the assembly.
-    fixtures: BTreeSet<String>,
+    fixtures: SmallSet<String>,
 }
 
 fn parse_rush(request: &str) -> Result<Rush, String> {
@@ -379,12 +381,12 @@ fn parse_rush(request: &str) -> Result<Rush, String> {
     if end_s <= on_s {
         return Err(format!("{p}.end_s must come after stations_on_s"));
     }
-    let fixtures: BTreeMap<&str, _> = assembly
+    let fixtures: SmallMap<&str, _> = assembly
         .fixtures
         .iter()
         .map(|f| (f.fixture_id.as_str(), f))
         .collect();
-    let mut models = BTreeMap::new();
+    let mut models = SmallMap::new();
     if let Some(ms) = field(m, "models") {
         for (id, mv) in obj_of(ms, &format!("{p}.models"))? {
             let fx = fixtures
@@ -398,7 +400,7 @@ fn parse_rush(request: &str) -> Result<Rush, String> {
     }
     let cp = format!("{p}.cooks");
     let cm = obj_of(req(m, "cooks", p)?, &cp)?;
-    let mut cooks = BTreeMap::new();
+    let mut cooks = SmallMap::new();
     for group in cm.keys() {
         cooks.insert(group.clone(), whole_in(cm, group, &cp, 1.0, 64.0)? as usize);
     }
@@ -447,7 +449,7 @@ struct Tickets {
     lines: Vec<Line>,
     rows: usize,
     rows_out_of_order: usize,
-    ignored: BTreeMap<String, u64>,
+    ignored: SmallMap<String, u64>,
     /// Tickets whose every line is an ignored item.
     without_kitchen_items: usize,
     date: Option<String>,
@@ -584,8 +586,8 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
     let mut rows = Vec::new();
     let mut date: Option<(String, usize)> = None;
     let (mut out_of_order, mut last_t, mut n_rows) = (0usize, f64::NEG_INFINITY, 0usize);
-    let mut ignored: BTreeMap<String, u64> = BTreeMap::new();
-    let mut has_kitchen_item = BTreeMap::<String, bool>::new();
+    let mut ignored: SmallMap<String, u64> = SmallMap::new();
+    let mut has_kitchen_item = SmallMap::<String, bool>::new();
     for (i, line) in lines {
         let n = i + 1;
         n_rows += 1;
@@ -663,8 +665,8 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
             covers,
         });
     }
-    rows.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.n.cmp(&b.n)));
-    let mut index: BTreeMap<String, usize> = BTreeMap::new();
+    sort_slice_by(&mut rows, |a, b| a.t.total_cmp(&b.t).then(a.n.cmp(&b.n)));
+    let mut index: SmallMap<String, usize> = SmallMap::new();
     let mut list: Vec<Ticket> = Vec::new();
     let mut ticket_lines = Vec::with_capacity(rows.len());
     for r in &rows {
@@ -753,18 +755,18 @@ impl Station {
 struct Inputs {
     rush: Rush,
     stations: Vec<Station>,
-    station_ix: BTreeMap<String, usize>,
+    station_ix: SmallMap<String, usize>,
     /// Each routed item's steps, by item index.
     items: Vec<(String, Vec<Step>)>,
-    item_ix: BTreeMap<String, usize>,
+    item_ix: SmallMap<String, usize>,
     tickets: Tickets,
     has_covers: bool,
 }
 
 fn prepare(rush: Rush, routes: Routes, tickets: Tickets) -> Result<Inputs, String> {
     let mut stations = Vec::new();
-    let mut station_ix = BTreeMap::new();
-    let mut worked_by: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut station_ix = SmallMap::new();
+    let mut worked_by: SmallMap<&str, &str> = SmallMap::new();
     for (id, rules) in &routes.stations {
         let q = format!("menu_routes.stations.{id}");
         if !rush.cooks.contains_key(&rules.group) {
@@ -891,7 +893,7 @@ struct StationOut {
     /// Per vat, the fry-zone oil every [`TRACE_EVERY_S`] from switch-on [K].
     oil_trace_k: Vec<Vec<f64>>,
     /// Coldest fry-zone oil of the station's vats per arrival interval [K].
-    oil_low_k: BTreeMap<i64, f64>,
+    oil_low_k: SmallMap<i64, f64>,
     baskets: usize,
 }
 
@@ -901,7 +903,7 @@ struct Outcome {
     waiting_at: Vec<Option<String>>,
     waits: Vec<Wait>,
     stations: Vec<StationOut>,
-    cook_busy_s: BTreeMap<String, f64>,
+    cook_busy_s: SmallMap<String, f64>,
     until_s: f64,
 }
 
@@ -912,7 +914,7 @@ impl Outcome {
             .filter(|&i| pick(i))
             .map(|i| self.done_s[i].map_or(f64::INFINITY, |d| d - self.arrival_s[i]))
             .collect();
-        v.sort_by(f64::total_cmp);
+        sort_f64_asc(&mut v);
         v
     }
 }
@@ -996,7 +998,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
             }
         }
     }
-    let mut free: BTreeMap<&str, usize> =
+    let mut free: SmallMap<&str, usize> =
         rush.cooks.iter().map(|(g, &c)| (g.as_str(), c)).collect();
     let mut jobs: Vec<Job> = Vec::new();
     let mut open = vec![0usize; n];
@@ -1010,7 +1012,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
     // Portions each hands station holds (against its slots).
     let mut held = vec![0usize; inp.stations.len()];
     // Load id -> (station, portions, drop time).
-    let mut batches: BTreeMap<usize, (usize, Vec<usize>, f64)> = BTreeMap::new();
+    let mut batches: SmallMap<usize, (usize, Vec<usize>, f64)> = SmallMap::new();
     let (mut next_load, mut next_line, mut done_tickets) = (0usize, 0usize, 0usize);
     let mut t = rush.on_s;
     with_cx(SEED, |cx| -> Result<(), String> {
@@ -1085,7 +1087,9 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
             if (next_line == nl && done_tickets == n) || t >= horizon - EPS_S {
                 return Ok(());
             }
-            waiting.sort_by(|&a, &b| jobs[a].ready_s.total_cmp(&jobs[b].ready_s).then(a.cmp(&b)));
+            sort_usize_by(&mut waiting, &mut |a, b| {
+                jobs[a].ready_s.total_cmp(&jobs[b].ready_s).then(a.cmp(&b))
+            });
             // Dispatch, oldest first: a hands step takes a free cook of its group and a free
             // slot of its station; a cook step drops a basket of the waiting portions of the same
             // step into a vat that can take it, with a free cook of the group there to drop it.
@@ -1192,7 +1196,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
             let dt = t_end - t;
             let sample = ((t_end - rush.on_s) / TRACE_EVERY_S).fract().abs() < EPS_S;
             let interval = interval_of(t_end, base);
-            let mut vat_no: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut vat_no: SmallMap<usize, usize> = SmallMap::new();
             for v in &mut vats {
                 let so = &mut out.stations[v.station];
                 so.basket_busy_s += v.run.loads_in() as f64 * dt;
@@ -1290,14 +1294,14 @@ fn times_json(sorted: &[f64]) -> Vec<(&'static str, JsonValue)> {
 
 /// The binding station of each arrival interval: the most portion-seconds waiting for it, by the
 /// interval in which the portions became ready.
-fn binding(o: &Outcome, base: f64) -> BTreeMap<i64, (usize, f64)> {
-    let mut sums: BTreeMap<(i64, usize), f64> = BTreeMap::new();
+fn binding(o: &Outcome, base: f64) -> SmallMap<i64, (usize, f64)> {
+    let mut sums: SmallMap<(i64, usize), f64> = SmallMap::new();
     for w in &o.waits {
         *sums
             .entry((interval_of(w.ready_s, base), w.station))
             .or_insert(0.0) += w.wait_s;
     }
-    let mut best: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
+    let mut best: SmallMap<i64, (usize, f64)> = SmallMap::new();
     for ((i, si), s) in sums {
         if s <= 0.0 {
             continue;
@@ -1474,19 +1478,15 @@ fn interval_rows(inp: &Inputs, o: &Outcome, base: f64) -> Vec<JsonValue> {
         });
         fields.push(("binding_station", station));
         fields.push(("binding_wait_min", num(round3(wait / 60.0))));
-        let lows: BTreeMap<String, JsonValue> = inp
-            .stations
-            .iter()
-            .zip(&o.stations)
-            .filter_map(|(st, so)| {
-                so.oil_low_k.get(&i).map(|&k| {
-                    (
-                        st.id.clone(),
-                        object(vec![("k", num(round3(k))), ("f", num(round3(k_to_f(k))))]),
-                    )
-                })
-            })
-            .collect();
+        let mut lows: BTreeMap<String, JsonValue> = BTreeMap::new();
+        for (st, so) in inp.stations.iter().zip(&o.stations) {
+            if let Some(&k) = so.oil_low_k.get(&i) {
+                lows.insert(
+                    st.id.clone(),
+                    object(vec![("k", num(round3(k))), ("f", num(round3(k_to_f(k))))]),
+                );
+            }
+        }
         fields.push(("oil_low", JsonValue::Object(lows)));
         rows.push(object(fields));
     }
@@ -1659,12 +1659,13 @@ fn report(inp: &Inputs, o: &Outcome, digests: [String; 3]) -> Result<JsonValue, 
                 ("rows_out_of_order", num(t.rows_out_of_order as f64)),
                 (
                     "ignored_items",
-                    JsonValue::Object(
-                        t.ignored
-                            .iter()
-                            .map(|(k, &v)| (k.clone(), num(v as f64)))
-                            .collect(),
-                    ),
+                    {
+                        let mut ignored_obj = BTreeMap::new();
+                        for (k, &v) in &t.ignored {
+                            ignored_obj.insert(k.clone(), num(v as f64));
+                        }
+                        JsonValue::Object(ignored_obj)
+                    },
                 ),
                 (
                     "tickets_without_kitchen_items",

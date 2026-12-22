@@ -20,8 +20,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use crate::json_read::SmallMap;
 
 use fs_exec::Cx;
 use fs_material::gas::{GasSpec, GasState};
@@ -81,8 +82,8 @@ const PROXIMATE_KEYS: [&str; 18] = [
 pub struct FoodCard {
     /// Card id (the pack directory name, e.g. `potato-russet-fry-cut`).
     pub id: String,
-    params: BTreeMap<(String, String), f64>,
-    validity: BTreeMap<(String, String), (f64, f64)>,
+    params: SmallMap<(String, String), f64>,
+    validity: SmallMap<(String, String), (f64, f64)>,
 }
 
 impl FoodCard {
@@ -91,8 +92,8 @@ impl FoodCard {
     /// # Errors
     /// A malformed row, a missing proximate parameter or a missing sorption model.
     pub fn parse(id: &str, text: &str) -> FoodResult<Self> {
-        let mut params = BTreeMap::new();
-        let mut validity = BTreeMap::new();
+        let mut params = SmallMap::new();
+        let mut validity = SmallMap::new();
         let mut lines = text.lines();
         if lines.next() != Some("frankensim.constitutive-source.v1") {
             return Err(format!(

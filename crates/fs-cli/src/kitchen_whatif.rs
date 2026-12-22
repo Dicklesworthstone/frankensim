@@ -85,12 +85,14 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet, sort_slice_by, sort_strings, sort_usize_by};
 
 use fs_blake3::hash_bytes;
 use fs_scenario::kitchen::{
@@ -210,8 +212,8 @@ pub enum ChangeOp {
         voltage_v: f64,
         /// Phases of the new branch circuits.
         phases: ElectricalPhase,
-        /// The counterparts, by the id of the gas appliance they replace.
-        fixtures: BTreeMap<String, Counterpart>,
+        /// The counterparts, by the id of the gas appliance they replace (in ascending id order).
+        fixtures: Vec<(String, Counterpart)>,
     },
 }
 
@@ -479,14 +481,11 @@ impl ChangeOp {
                 if raw.is_empty() {
                     return Err("fixtures must name at least one gas appliance".to_owned());
                 }
-                let fixtures = raw
-                    .iter()
-                    .map(|(id, v)| {
-                        Counterpart::parse(v)
-                            .map(|c| (id.clone(), c))
-                            .map_err(|e| format!("fixtures.{id}: {e}"))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, _>>()?;
+                let mut fixtures = Vec::with_capacity(raw.len());
+                for (id, v) in &raw {
+                    let c = Counterpart::parse(v).map_err(|e| format!("fixtures.{id}: {e}"))?;
+                    fixtures.push((id.clone(), c));
+                }
                 Ok(Self::Electrify {
                     voltage_v,
                     phases,
@@ -722,7 +721,7 @@ impl ChangeOp {
                         None => drop.push(k.clone()),
                     }
                 }
-                drop.sort();
+                sort_strings(&mut drop);
                 drop.dedup();
                 Ok(Self::SwapFixture {
                     fixture_id: fixture_id.clone(),
@@ -1148,6 +1147,7 @@ fn electrify_operation(
     Ok(changed)
 }
 
+#[inline(never)]
 fn obj_of<'a>(v: &'a JsonValue, what: &str) -> Result<&'a Obj, String> {
     match v {
         JsonValue::Object(m) => Ok(m),
@@ -1155,6 +1155,7 @@ fn obj_of<'a>(v: &'a JsonValue, what: &str) -> Result<&'a Obj, String> {
     }
 }
 
+#[inline(never)]
 fn get_str(m: &Obj, k: &str) -> Result<String, String> {
     match m.get(k) {
         Some(JsonValue::String(s)) if !s.is_empty() => Ok(s.clone()),
@@ -1162,6 +1163,7 @@ fn get_str(m: &Obj, k: &str) -> Result<String, String> {
     }
 }
 
+#[inline(never)]
 fn get_num(m: &Obj, k: &str) -> Result<f64, String> {
     match m.get(k) {
         Some(JsonValue::Number(n)) => Ok(*n),
@@ -1169,6 +1171,7 @@ fn get_num(m: &Obj, k: &str) -> Result<f64, String> {
     }
 }
 
+#[inline(never)]
 fn get_obj(m: &Obj, k: &str) -> Result<Option<Obj>, String> {
     match m.get(k) {
         None | Some(JsonValue::Null) => Ok(None),
@@ -1177,6 +1180,7 @@ fn get_obj(m: &Obj, k: &str) -> Result<Option<Obj>, String> {
     }
 }
 
+#[inline(never)]
 fn get_strs(m: &Obj, k: &str) -> Result<Vec<String>, String> {
     match m.get(k) {
         None | Some(JsonValue::Null) => Ok(Vec::new()),
@@ -1191,6 +1195,7 @@ fn get_strs(m: &Obj, k: &str) -> Result<Vec<String>, String> {
     }
 }
 
+#[inline(never)]
 fn only(m: &Obj, allowed: &[&str]) -> Result<(), String> {
     match m.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(k) => Err(format!(
@@ -1296,7 +1301,7 @@ impl ChangeSet {
         if raw.is_empty() || raw.len() > MAX_OPTIONS {
             return Err(format!("options must name 1 to {MAX_OPTIONS} options"));
         }
-        let mut names = BTreeSet::new();
+        let mut names = SmallSet::new();
         let mut options = Vec::with_capacity(raw.len());
         let mut refusals = Vec::new();
         for (i, v) in raw.iter().enumerate() {
@@ -1315,7 +1320,7 @@ impl ChangeSet {
 fn parse_option(
     i: usize,
     v: &JsonValue,
-    names: &mut BTreeSet<String>,
+    names: &mut SmallSet<String>,
 ) -> Result<ChangeOption, String> {
     let o = obj_of(v, "an option").map_err(|e| format!("options[{i}]: {e}"))?;
     only(o, &["name", "ops"]).map_err(|e| format!("options[{i}]: {e}"))?;
@@ -1352,7 +1357,7 @@ fn parse_option(
 /// # Errors
 /// A fixture with no pose, or a yaw that is not a quarter turn.
 pub fn facings_from_scene3d(assembly: &mut JsonValue, scene3d: &JsonValue) -> Result<(), String> {
-    let mut yaw = BTreeMap::new();
+    let mut yaw = SmallMap::new();
     let JsonValue::Object(scene) = scene3d else {
         return Err("scene3d must be an object".to_owned());
     };
@@ -1482,12 +1487,12 @@ impl Diff {
 }
 
 /// `not_computed` entries keyed by the analysis they name (the text before `: `).
-fn not_computed(report: &JsonValue) -> BTreeMap<String, String> {
+fn not_computed(report: &JsonValue) -> SmallMap<String, String> {
     let JsonValue::Object(m) = report else {
-        return BTreeMap::new();
+        return SmallMap::new();
     };
     let Some(JsonValue::Array(items)) = m.get("not_computed") else {
-        return BTreeMap::new();
+        return SmallMap::new();
     };
     items
         .iter()
@@ -1502,9 +1507,9 @@ fn not_computed(report: &JsonValue) -> BTreeMap<String, String> {
 #[must_use]
 pub fn diff_reports(base: &JsonValue, option: &JsonValue) -> Diff {
     let (before, after) = (report_metrics(base), report_metrics(option));
-    let after_by_path: BTreeMap<&str, &Metric> =
+    let after_by_path: SmallMap<&str, &Metric> =
         after.iter().map(|m| (m.path.as_str(), m)).collect();
-    let before_paths: BTreeSet<&str> = before.iter().map(|m| m.path.as_str()).collect();
+    let before_paths: SmallSet<&str> = before.iter().map(|m| m.path.as_str()).collect();
     let change = |m: &Metric, before: Option<f64>, after: Option<f64>| MetricChange {
         path: m.path.clone(),
         unit: m.unit,
@@ -1515,7 +1520,7 @@ pub fn diff_reports(base: &JsonValue, option: &JsonValue) -> Diff {
         after,
     };
     let mut metrics = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = SmallSet::new();
     for b in &before {
         if !seen.insert(b.path.as_str()) {
             continue;
@@ -1531,7 +1536,7 @@ pub fn diff_reports(base: &JsonValue, option: &JsonValue) -> Diff {
             metrics.push(change(a, None, Some(a.value)));
         }
     }
-    let (fb, fa): (BTreeSet<Flag>, BTreeSet<Flag>) = (
+    let (fb, fa): (SmallSet<Flag>, SmallSet<Flag>) = (
         report_flags(base).into_iter().collect(),
         report_flags(option).into_iter().collect(),
     );
@@ -1689,7 +1694,9 @@ impl WhatIf {
     #[must_use]
     pub fn ranking(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.options.len()).collect();
-        order.sort_by_key(|&i| self.options[i].rank);
+        sort_usize_by(&mut order, &mut |a, b| {
+            self.options[a].rank.cmp(&self.options[b].rank)
+        });
         order
     }
 }
@@ -1816,7 +1823,7 @@ pub fn whatif_rush(
         })
         .collect();
     let mut order: Vec<usize> = (0..options.len()).collect();
-    order.sort_by(|&a, &b| {
+    sort_usize_by(&mut order, &mut |a, b| {
         let key = |i: usize| options[i].objective.and_then(|(_, after)| after);
         let by_value = match (key(a), key(b)) {
             (Some(x), Some(y)) => {
@@ -1952,17 +1959,18 @@ fn screen_option(
     Ok((text, report, Some(routes_text), electrified))
 }
 
+#[inline(never)]
 fn jn(v: Option<f64>) -> JsonValue {
     v.filter(|x| x.is_finite())
         .map_or(JsonValue::Null, JsonValue::Number)
 }
 
 fn js(s: &str) -> JsonValue {
-    JsonValue::String(s.to_owned())
+    crate::kitchen_run::text(s)
 }
 
 fn jo(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    crate::kitchen_run::object(pairs)
 }
 
 fn flags_json(flags: &[Flag]) -> JsonValue {
@@ -2316,7 +2324,7 @@ fn headline(o: &OptionRun) -> String {
         .filter(|c| c.better != Better::None)
         .filter_map(|c| c.rel_delta().map(|r| (c, r)))
         .collect();
-    scored.sort_by(|a, b| {
+    sort_slice_by(&mut scored, |a, b| {
         b.1.abs()
             .total_cmp(&a.1.abs())
             .then_with(|| a.0.path.cmp(&b.0.path))

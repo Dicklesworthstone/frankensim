@@ -21,7 +21,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use fs_blake3::{ContentHash, hash_domain};
@@ -1807,13 +1807,110 @@ fn build_time_signals(
 // Validation Implementation
 // ===========================================================================
 
+#[inline(never)]
+fn bsearch_str_keys(
+    len: usize,
+    cmp: &mut dyn FnMut(usize) -> std::cmp::Ordering,
+) -> Result<usize, usize> {
+    let mut lo = 0usize;
+    let mut hi = len;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match cmp(mid) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return Ok(mid),
+        }
+    }
+    Err(lo)
+}
+
+/// Compact sorted-vector string map matching `BTreeMap<&str, V>` ascending order
+/// without monomorphizing B-tree node rebalancing per validation type.
+struct SmallStrMap<'a, V> {
+    entries: Vec<(&'a str, V)>,
+}
+
+impl<'a, V> SmallStrMap<'a, V> {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn find(&self, key: &str) -> Result<usize, usize> {
+        bsearch_str_keys(self.entries.len(), &mut |i| self.entries[i].0.cmp(key))
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.find(key).is_ok()
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.find(key).ok().map(|i| &self.entries[i].1)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.find(key).ok().map(|i| &mut self.entries[i].1)
+    }
+
+    fn insert(&mut self, key: &'a str, val: V) -> Option<V> {
+        match self.find(key) {
+            Ok(i) => Some(std::mem::replace(&mut self.entries[i].1, val)),
+            Err(i) => {
+                self.entries.insert(i, (key, val));
+                None
+            }
+        }
+    }
+
+    fn get_or_insert_with(&mut self, key: &'a str, f: impl FnOnce() -> V) -> &mut V {
+        let idx = match self.find(key) {
+            Ok(i) => i,
+            Err(i) => {
+                self.entries.insert(i, (key, f()));
+                i
+            }
+        };
+        &mut self.entries[idx].1
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&'a str, &V)> {
+        self.entries.iter().map(|(k, v)| (*k, v))
+    }
+}
+
+struct SmallStrSet<'a> {
+    keys: Vec<&'a str>,
+}
+
+impl<'a> SmallStrSet<'a> {
+    fn new() -> Self {
+        Self { keys: Vec::new() }
+    }
+
+    fn insert(&mut self, key: &'a str) -> bool {
+        match bsearch_str_keys(self.keys.len(), &mut |i| self.keys[i].cmp(key)) {
+            Ok(_) => false,
+            Err(i) => {
+                self.keys.insert(i, key);
+                true
+            }
+        }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, &'a str> {
+        self.keys.iter()
+    }
+}
+
 struct ValidationIndex<'a> {
-    circuits: BTreeMap<&'a str, &'a ElectricalCircuitSpec>,
-    headers: BTreeMap<&'a str, &'a GasHeaderSpec>,
-    fixtures: BTreeMap<&'a str, &'a FixtureInstance>,
-    carriers: BTreeMap<&'a str, &'a CarrierTransitBatchInput>,
-    vessels: BTreeMap<&'a str, &'a CookwareVessel>,
-    batches: BTreeMap<&'a str, &'a InitialFoodBatch>,
+    circuits: SmallStrMap<'a, &'a ElectricalCircuitSpec>,
+    headers: SmallStrMap<'a, &'a GasHeaderSpec>,
+    fixtures: SmallStrMap<'a, &'a FixtureInstance>,
+    carriers: SmallStrMap<'a, &'a CarrierTransitBatchInput>,
+    vessels: SmallStrMap<'a, &'a CookwareVessel>,
+    batches: SmallStrMap<'a, &'a InitialFoodBatch>,
 }
 
 impl KitchenAssembly {
@@ -1912,7 +2009,7 @@ impl KitchenAssembly {
         &self,
         diags: &mut Vec<KitchenCompileDiagnostic>,
     ) -> ValidationIndex<'_> {
-        let mut circuits = BTreeMap::new();
+        let mut circuits = SmallStrMap::new();
         for (i, c) in self.circuits.iter().enumerate() {
             let p = format!("$.circuits[{i}]");
             if !c.voltage_v.is_finite()
@@ -1942,7 +2039,7 @@ impl KitchenAssembly {
                 ));
             }
         }
-        let mut headers = BTreeMap::new();
+        let mut headers = SmallStrMap::new();
         for (i, h) in self.gas_headers.iter().enumerate() {
             let p = format!("$.gas_headers[{i}]");
             if !h.manifold_pressure_pa.is_finite()
@@ -1977,13 +2074,13 @@ impl KitchenAssembly {
 
     fn validate_fixtures<'a>(
         &'a self,
-        circuits: &BTreeMap<&'a str, &'a ElectricalCircuitSpec>,
-        headers: &BTreeMap<&'a str, &'a GasHeaderSpec>,
+        circuits: &SmallStrMap<'a, &'a ElectricalCircuitSpec>,
+        headers: &SmallStrMap<'a, &'a GasHeaderSpec>,
         diags: &mut Vec<KitchenCompileDiagnostic>,
-    ) -> BTreeMap<&'a str, &'a FixtureInstance> {
-        let mut fixtures = BTreeMap::new();
-        let mut circuit_loads: BTreeMap<&str, f64> = BTreeMap::new();
-        let mut header_loads: BTreeMap<&str, f64> = BTreeMap::new();
+    ) -> SmallStrMap<'a, &'a FixtureInstance> {
+        let mut fixtures = SmallStrMap::new();
+        let mut circuit_loads: SmallStrMap<'_, f64> = SmallStrMap::new();
+        let mut header_loads: SmallStrMap<'_, f64> = SmallStrMap::new();
 
         for (i, fx) in self.fixtures.iter().enumerate() {
             let p = format!("$.fixtures[{i}]");
@@ -2024,7 +2121,7 @@ impl KitchenAssembly {
             }
             if let Some(cid) = &fx.circuit_id {
                 if circuits.contains_key(cid.as_str()) {
-                    *circuit_loads.entry(cid.as_str()).or_insert(0.0) += fx.rated_power_w;
+                    *circuit_loads.get_or_insert_with(cid.as_str(), || 0.0) += fx.rated_power_w;
                 } else {
                     diags.push(KitchenCompileDiagnostic::error(
                         "UNKNOWN_CIRCUIT_REF",
@@ -2039,7 +2136,7 @@ impl KitchenAssembly {
             }
             if let Some(hid) = &fx.gas_header_id {
                 if headers.contains_key(hid.as_str()) {
-                    *header_loads.entry(hid.as_str()).or_insert(0.0) += fx.rated_power_w;
+                    *header_loads.get_or_insert_with(hid.as_str(), || 0.0) += fx.rated_power_w;
                 } else {
                     diags.push(KitchenCompileDiagnostic::error(
                         "UNKNOWN_GAS_HEADER_REF",
@@ -2061,10 +2158,10 @@ impl KitchenAssembly {
 
     fn validate_carriers_and_walkins<'a>(
         &'a self,
-        fixtures: &BTreeMap<&'a str, &'a FixtureInstance>,
+        fixtures: &SmallStrMap<'a, &'a FixtureInstance>,
         diags: &mut Vec<KitchenCompileDiagnostic>,
-    ) -> BTreeMap<&'a str, &'a CarrierTransitBatchInput> {
-        let mut carriers = BTreeMap::new();
+    ) -> SmallStrMap<'a, &'a CarrierTransitBatchInput> {
+        let mut carriers = SmallStrMap::new();
         for (i, car) in self.carriers.iter().enumerate() {
             let p = format!("$.carriers[{i}]");
             if !is_valid_generic_archetype_id(&car.archetype_id) {
@@ -2127,8 +2224,8 @@ impl KitchenAssembly {
     fn validate_vessels<'a>(
         &'a self,
         diags: &mut Vec<KitchenCompileDiagnostic>,
-    ) -> BTreeMap<&'a str, &'a CookwareVessel> {
-        let mut vessels = BTreeMap::new();
+    ) -> SmallStrMap<'a, &'a CookwareVessel> {
+        let mut vessels = SmallStrMap::new();
         for (i, v) in self.vessels.iter().enumerate() {
             let p = format!("$.vessels[{i}]");
             if !v.diameter_or_width_mm.is_finite()
@@ -2157,10 +2254,10 @@ impl KitchenAssembly {
 
     fn validate_batches<'a>(
         &'a self,
-        vessels: &BTreeMap<&'a str, &'a CookwareVessel>,
+        vessels: &SmallStrMap<'a, &'a CookwareVessel>,
         diags: &mut Vec<KitchenCompileDiagnostic>,
-    ) -> BTreeMap<&'a str, &'a InitialFoodBatch> {
-        let mut batches = BTreeMap::new();
+    ) -> SmallStrMap<'a, &'a InitialFoodBatch> {
+        let mut batches = SmallStrMap::new();
         for (i, b) in self.batches.iter().enumerate() {
             let p = format!("$.batches[{i}]");
             if !vessels.contains_key(b.vessel_id.as_str()) {
@@ -2206,9 +2303,9 @@ impl KitchenAssembly {
         ctx: &ValidationIndex<'_>,
         diags: &mut Vec<KitchenCompileDiagnostic>,
     ) {
-        let mut seen_gestures: BTreeSet<&str> = BTreeSet::new();
-        let mut fixture_vessels: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        let mut fixture_max_setpoint: BTreeMap<&str, (f64, String)> = BTreeMap::new();
+        let mut seen_gestures: SmallStrSet<'_> = SmallStrSet::new();
+        let mut fixture_vessels: SmallStrMap<'_, SmallStrSet<'_>> = SmallStrMap::new();
+        let mut fixture_max_setpoint: SmallStrMap<'_, (f64, String)> = SmallStrMap::new();
 
         for (i, g) in self.gestures.iter().enumerate() {
             let p = format!("$.gestures[{i}]");
@@ -2236,13 +2333,13 @@ impl KitchenAssembly {
 }
 
 fn check_utility_load_limits(
-    circuits: &BTreeMap<&str, &ElectricalCircuitSpec>,
-    circuit_loads: &BTreeMap<&str, f64>,
-    headers: &BTreeMap<&str, &GasHeaderSpec>,
-    header_loads: &BTreeMap<&str, f64>,
+    circuits: &SmallStrMap<'_, &ElectricalCircuitSpec>,
+    circuit_loads: &SmallStrMap<'_, f64>,
+    headers: &SmallStrMap<'_, &GasHeaderSpec>,
+    header_loads: &SmallStrMap<'_, f64>,
     diags: &mut Vec<KitchenCompileDiagnostic>,
 ) {
-    for (&cid, &total_w) in circuit_loads {
+    for (cid, &total_w) in circuit_loads.iter() {
         if let Some(c) = circuits.get(cid) {
             let limit_w = c.max_continuous_watts();
             if total_w > limit_w + 1e-6 {
@@ -2265,7 +2362,7 @@ fn check_utility_load_limits(
             }
         }
     }
-    for (&hid, &total_w) in header_loads {
+    for (hid, &total_w) in header_loads.iter() {
         if let Some(h) = headers.get(hid)
             && total_w > h.max_thermal_watts + 1e-6
         {
@@ -2286,8 +2383,8 @@ fn validate_gesture_kind<'a>(
     kind: &'a CulinaryGestureKind,
     p: &str,
     ctx: &ValidationIndex<'a>,
-    fixture_vessels: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
-    fixture_max_setpoint: &mut BTreeMap<&'a str, (f64, String)>,
+    fixture_vessels: &mut SmallStrMap<'a, SmallStrSet<'a>>,
+    fixture_max_setpoint: &mut SmallStrMap<'a, (f64, String)>,
     diags: &mut Vec<KitchenCompileDiagnostic>,
 ) {
     match kind {
@@ -2381,7 +2478,7 @@ fn validate_thermal_gesture<'a>(
     kind: &'a CulinaryGestureKind,
     p: &str,
     ctx: &ValidationIndex<'a>,
-    fixture_max_setpoint: &mut BTreeMap<&'a str, (f64, String)>,
+    fixture_max_setpoint: &mut SmallStrMap<'a, (f64, String)>,
     diags: &mut Vec<KitchenCompileDiagnostic>,
 ) {
     match kind {
@@ -2467,16 +2564,16 @@ fn validate_thermal_gesture<'a>(
 }
 
 fn validate_ptfe_thermal_limits(
-    fixture_vessels: &BTreeMap<&str, BTreeSet<&str>>,
-    fixture_max_setpoint: &BTreeMap<&str, (f64, String)>,
+    fixture_vessels: &SmallStrMap<'_, SmallStrSet<'_>>,
+    fixture_max_setpoint: &SmallStrMap<'_, (f64, String)>,
     ctx: &ValidationIndex<'_>,
     diags: &mut Vec<KitchenCompileDiagnostic>,
 ) {
-    for (&fid, vids) in fixture_vessels {
+    for (fid, vids) in fixture_vessels.iter() {
         if let Some((max_k, path)) = fixture_max_setpoint.get(fid)
             && *max_k > PTFE_MAX_SETPOINT_K
         {
-            for &vid in vids {
+            for &vid in vids.iter() {
                 if let Some(v) = ctx.vessels.get(vid)
                     && v.material.is_ptfe_coated()
                 {
@@ -2503,7 +2600,7 @@ fn record_fixture_setpoint<'a>(
     fixture_id: &'a str,
     setpoint_k: f64,
     path: String,
-    map: &mut BTreeMap<&'a str, (f64, String)>,
+    map: &mut SmallStrMap<'a, (f64, String)>,
 ) {
     if !setpoint_k.is_finite() {
         return;
@@ -2592,7 +2689,7 @@ fn check_vessel_fixture_compat<'a>(
     fixture_id: &'a str,
     path: &str,
     ctx: &ValidationIndex<'a>,
-    fixture_vessels: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+    fixture_vessels: &mut SmallStrMap<'a, SmallStrSet<'a>>,
     diags: &mut Vec<KitchenCompileDiagnostic>,
 ) {
     let Some(vessel) = ctx.vessels.get(vessel_id) else {
@@ -2614,8 +2711,7 @@ fn check_vessel_fixture_compat<'a>(
         return;
     };
     fixture_vessels
-        .entry(fx.fixture_id.as_str())
-        .or_default()
+        .get_or_insert_with(fx.fixture_id.as_str(), SmallStrSet::new)
         .insert(vessel.vessel_id.as_str());
 
     if fx.heating_source == HeatingSourceKind::InductionCoil && !vessel.material.is_ferromagnetic()
@@ -2706,6 +2802,7 @@ fn check_vessel_cavity_fit(
 // Canonical JSON Serialization & Deserialization
 // ===========================================================================
 
+#[inline(never)]
 fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
     let mut map = BTreeMap::new();
     for (k, v) in pairs {
@@ -2722,6 +2819,7 @@ fn opt_f64(v: Option<f64>) -> JsonValue {
     v.map_or(JsonValue::Null, JsonValue::Number)
 }
 
+#[inline(never)]
 fn as_obj<'a>(
     v: &'a JsonValue,
     path: &str,
@@ -2735,6 +2833,7 @@ fn as_obj<'a>(
     }
 }
 
+#[inline(never)]
 fn req<'a>(
     m: &'a BTreeMap<String, JsonValue>,
     key: &str,
@@ -2746,6 +2845,7 @@ fn req<'a>(
     })
 }
 
+#[inline(never)]
 fn req_str(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -2760,6 +2860,7 @@ fn req_str(
     }
 }
 
+#[inline(never)]
 fn opt_str_field(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -2775,6 +2876,7 @@ fn opt_str_field(
     }
 }
 
+#[inline(never)]
 fn req_f64(m: &BTreeMap<String, JsonValue>, key: &str, path: &str) -> Result<f64, KitchenIrError> {
     match req(m, key, path)? {
         JsonValue::Number(v) if v.is_finite() => Ok(*v),
@@ -2785,6 +2887,7 @@ fn req_f64(m: &BTreeMap<String, JsonValue>, key: &str, path: &str) -> Result<f64
     }
 }
 
+#[inline(never)]
 fn opt_f64_field(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -2800,6 +2903,7 @@ fn opt_f64_field(
     }
 }
 
+#[inline(never)]
 fn req_bool(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -2814,6 +2918,7 @@ fn req_bool(
     }
 }
 
+#[inline(never)]
 fn req_u32(m: &BTreeMap<String, JsonValue>, key: &str, path: &str) -> Result<u32, KitchenIrError> {
     let v = req_f64(m, key, path)?;
     if v < 0.0 || v > f64::from(u32::MAX) || (v - v.trunc()).abs() > 0.0 {
@@ -2825,6 +2930,7 @@ fn req_u32(m: &BTreeMap<String, JsonValue>, key: &str, path: &str) -> Result<u32
     Ok(v as u32)
 }
 
+#[inline(never)]
 fn req_arr<'a>(
     m: &'a BTreeMap<String, JsonValue>,
     key: &str,
@@ -3224,16 +3330,14 @@ fn decode_gas_header(v: &JsonValue, p: &str) -> Result<GasHeaderSpec, KitchenIrE
 }
 
 fn encode_fixture(fx: &FixtureInstance) -> JsonValue {
-    let digests: BTreeMap<String, JsonValue> = fx
-        .matdb_card_digests
-        .iter()
-        .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
-        .collect();
-    let si: BTreeMap<String, JsonValue> = fx
-        .si_parameters
-        .iter()
-        .map(|(k, &v)| (k.clone(), JsonValue::Number(v)))
-        .collect();
+    let mut digests = BTreeMap::new();
+    for (k, v) in &fx.matdb_card_digests {
+        digests.insert(k.clone(), JsonValue::String(v.clone()));
+    }
+    let mut si = BTreeMap::new();
+    for (k, &v) in &fx.si_parameters {
+        si.insert(k.clone(), JsonValue::Number(v));
+    }
     let mut pairs = vec![
         ("fixture_id", JsonValue::String(fx.fixture_id.clone())),
         ("archetype_id", JsonValue::String(fx.archetype_id.clone())),

@@ -29,6 +29,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::json_read::{SmallMap, SmallSet};
+
 use fs_airflow::component::LumpedCoolingCoilCard;
 use fs_airflow::opening::MoistAirState;
 use fs_convection::{
@@ -448,7 +450,7 @@ fn index_of<'a>(
 }
 
 fn unique<'a>(ids: impl Iterator<Item = &'a str>, p: &str) -> Result<(), String> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = SmallSet::new();
     for id in ids {
         if !seen.insert(id) {
             return Err(format!("{p}: id {id:?} appears twice"));
@@ -477,7 +479,7 @@ fn parse_rule(v: &JsonValue, p: &str) -> Result<Rule, String> {
 fn parse_product(
     v: &JsonValue,
     p: &str,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     dir: &Path,
 ) -> Result<Product, String> {
     let m = obj_of(v, p)?;
@@ -804,7 +806,7 @@ fn parse_request(v: &JsonValue, dir: &Path) -> Result<Request, String> {
     let p = "operation.cooling";
     let m = obj_of(v, p)?;
     let rule = parse_rule(req(m, "rule", p)?, &format!("{p}.rule"))?;
-    let mut cards = BTreeMap::new();
+    let mut cards = SmallMap::new();
     let mut products = Vec::new();
     for (i, x) in array(m, "products", p)?.iter().enumerate() {
         products.push(parse_product(
@@ -2058,7 +2060,7 @@ fn holder_envelope_point(holder: &Holder, draw_w: Option<f64>) -> EnvelopePoint 
 /// A device's air ready to load, or `None` when its room is not computed.
 fn medium<'a>(
     r: &'a Request,
-    rooms: &'a BTreeMap<usize, (RoomModel<'a>, [f64; 24])>,
+    rooms: &'a SmallMap<usize, (RoomModel<'a>, [f64; 24])>,
     site: &Site,
     i: usize,
 ) -> Option<Medium<'a>> {
@@ -2175,7 +2177,7 @@ pub fn pan_trace(
         pans: 1,
     };
     let di = index_of(r.devices.iter().map(|x| x.id.as_str()), device, "device", p)?;
-    let rooms = BTreeMap::new();
+    let rooms = SmallMap::new();
     let m = medium(&r, &rooms, &site, di).ok_or_else(|| {
         format!("{p}: device {device} is a walk-in, which needs the assembly's cold rooms")
     })?;
@@ -2219,7 +2221,7 @@ pub fn pan_trace(
 pub(crate) fn section(
     operation: Option<&JsonValue>,
     assembly: &KitchenAssembly,
-    doors: &BTreeMap<String, Door>,
+    doors: &SmallMap<String, Door>,
     month: Option<&OperatingMonth>,
     dir: &Path,
 ) -> Result<Option<JsonValue>, String> {
@@ -2237,7 +2239,7 @@ pub(crate) fn section(
         fusion_j_kg: ChoiOkosTable::ashrae_1986().latent_heat_fusion(0.0),
     };
     let mut not_computed = Vec::new();
-    let mut rooms = BTreeMap::new();
+    let mut rooms = SmallMap::new();
     for (i, d) in r.devices.iter().enumerate() {
         if let Kind::WalkIn { room_id } = &d.kind {
             let built = room_model(operation, assembly, doors, month, dir, room_id)
@@ -2559,7 +2561,7 @@ mod tests {
 
     /// The worst point's stages of `loads` in device 0, and the air's peak [K].
     fn cool(r: &Request, loads: &[Load]) -> (Vec<Stages>, f64) {
-        let rooms = BTreeMap::new();
+        let rooms = SmallMap::new();
         with_cx(SEED, |cx| {
             let m = medium(r, &rooms, &site(), 0).expect("medium");
             let run = run_device(r, &site(), r.devices[0].air_speed_m_s, m, loads, true, cx)
@@ -2658,7 +2660,7 @@ mod tests {
             around: None,
         };
         let r = request(vec![pan("two", 2.0, 2.5, false)], vec![d]);
-        let rooms = BTreeMap::new();
+        let rooms = SmallMap::new();
         let run = with_cx(SEED, |cx| {
             let m = medium(&r, &rooms, &site(), 0).expect("medium");
             run_device(&r, &site(), 0.2, m, &[one(0, 1)], true, cx).expect("run")

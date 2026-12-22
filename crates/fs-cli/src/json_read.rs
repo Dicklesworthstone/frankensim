@@ -456,6 +456,528 @@ pub fn compact(text: &str) -> String {
     out
 }
 
+/// Non-generic binary search over `0..len` using a dynamic comparator.
+///
+/// Keeping the search loop non-generic avoids monomorphizing `BTreeMap` /
+/// `slice::binary_search_by` across dozens of key/value types in the browser
+/// WASM build (`frankensim-hzfis.17`).
+#[inline(never)]
+pub(crate) fn bsearch_by(
+    len: usize,
+    cmp: &mut dyn FnMut(usize) -> core::cmp::Ordering,
+) -> Result<usize, usize> {
+    let (mut lo, mut hi) = (0usize, len);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match cmp(mid) {
+            core::cmp::Ordering::Less => lo = mid + 1,
+            core::cmp::Ordering::Greater => hi = mid,
+            core::cmp::Ordering::Equal => return Ok(mid),
+        }
+    }
+    Err(lo)
+}
+
+/// Non-generic O(n log n) stable bottom-up merge sort for `usize` slices.
+///
+/// One monomorphic copy replaces hundreds of `core::slice::sort` closure
+/// instantiations in the WASM bundle while preserving exact `slice::sort_by`
+/// stability and deterministic ordering.
+#[inline(never)]
+pub(crate) fn sort_usize_by(
+    xs: &mut [usize],
+    cmp: &mut dyn FnMut(usize, usize) -> core::cmp::Ordering,
+) {
+    let n = xs.len();
+    if n < 2 {
+        return;
+    }
+    let mut buf = vec![0usize; n];
+    let mut width = 1usize;
+    while width < n {
+        let mut i = 0;
+        while i < n {
+            let mid = (i + width).min(n);
+            let end = (i + 2 * width).min(n);
+            let (mut l, mut r, mut k) = (i, mid, i);
+            while l < mid && r < end {
+                if cmp(xs[l], xs[r]) != core::cmp::Ordering::Greater {
+                    buf[k] = xs[l];
+                    l += 1;
+                } else {
+                    buf[k] = xs[r];
+                    r += 1;
+                }
+                k += 1;
+            }
+            while l < mid {
+                buf[k] = xs[l];
+                l += 1;
+                k += 1;
+            }
+            while r < end {
+                buf[k] = xs[r];
+                r += 1;
+                k += 1;
+            }
+            i += 2 * width;
+        }
+        xs.copy_from_slice(&buf);
+        width *= 2;
+    }
+}
+
+/// Compute the stable ascending index permutation of `0..n` under `cmp`.
+#[inline(never)]
+pub(crate) fn sort_indices_by(
+    n: usize,
+    cmp: &mut dyn FnMut(usize, usize) -> core::cmp::Ordering,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).collect();
+    sort_usize_by(&mut order, cmp);
+    order
+}
+
+fn permute_by_order<T>(xs: &mut [T], order: &mut [usize]) {
+    for i in 0..xs.len() {
+        let mut cur = i;
+        loop {
+            let src = order[cur];
+            order[cur] = cur;
+            if src == i {
+                break;
+            }
+            xs.swap(cur, src);
+            cur = src;
+        }
+    }
+}
+
+/// Stable O(n log n) slice sort routed through the single non-generic index
+/// merge sort above, avoiding per-closure `core::slice::sort` code bloat.
+pub(crate) fn sort_slice_by<T>(
+    xs: &mut [T],
+    mut cmp: impl FnMut(&T, &T) -> core::cmp::Ordering,
+) {
+    let n = xs.len();
+    if n < 2 {
+        return;
+    }
+    let mut order = sort_indices_by(n, &mut |a, b| cmp(&xs[a], &xs[b]));
+    permute_by_order(xs, &mut order);
+}
+
+#[inline(never)]
+pub(crate) fn sort_f64_asc(xs: &mut [f64]) {
+    sort_slice_by(xs, f64::total_cmp);
+}
+
+#[inline(never)]
+pub(crate) fn sort_f64_desc(xs: &mut [f64]) {
+    sort_slice_by(xs, |a, b| b.total_cmp(a));
+}
+
+#[inline(never)]
+pub(crate) fn sort_strings(xs: &mut [String]) {
+    sort_slice_by(xs, String::cmp);
+}
+
+#[inline(never)]
+pub(crate) fn sort_usize_asc(xs: &mut [usize]) {
+    sort_usize_by(xs, &mut |a, b| a.cmp(&b));
+}
+
+/// Compact sorted-vector ordered map sharing [`bsearch_by`] instead of
+/// monomorphizing `alloc::collections::btree` for every small `(K, V)` map.
+/// Preserves exact `BTreeMap` ascending key order and semantics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SmallMap<K, V> {
+    entries: Vec<(K, V)>,
+}
+
+impl<K, V> Default for SmallMap<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// Entry handle matching `BTreeMap::entry` ergonomics for [`SmallMap`].
+pub(crate) enum SmallEntry<'a, K, V> {
+    Occupied(&'a mut V),
+    Vacant {
+        entries: &'a mut Vec<(K, V)>,
+        index: usize,
+        key: K,
+    },
+}
+
+impl<'a, K, V> SmallEntry<'a, K, V> {
+    pub(crate) fn or_insert(self, default: V) -> &'a mut V {
+        match self {
+            Self::Occupied(v) => v,
+            Self::Vacant {
+                entries,
+                index,
+                key,
+            } => {
+                entries.insert(index, (key, default));
+                &mut entries[index].1
+            }
+        }
+    }
+
+    pub(crate) fn or_insert_with<F: FnOnce() -> V>(self, default: F) -> &'a mut V {
+        match self {
+            Self::Occupied(v) => v,
+            Self::Vacant {
+                entries,
+                index,
+                key,
+            } => {
+                entries.insert(index, (key, default()));
+                &mut entries[index].1
+            }
+        }
+    }
+
+    pub(crate) fn or_default(self) -> &'a mut V
+    where
+        V: Default,
+    {
+        self.or_insert_with(V::default)
+    }
+
+    pub(crate) fn and_modify<F: FnOnce(&mut V)>(mut self, f: F) -> Self {
+        if let Self::Occupied(ref mut v) = self {
+            f(v);
+        }
+        self
+    }
+}
+
+impl<K, V> SmallMap<K, V> {
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn pos<Q: Ord + ?Sized>(&self, key: &Q) -> Result<usize, usize>
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        bsearch_by(self.entries.len(), &mut |i| {
+            self.entries[i].0.borrow().cmp(key)
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        self.pos(key).is_ok()
+    }
+
+    #[must_use]
+    pub(crate) fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        self.pos(key).ok().map(|i| &self.entries[i].1)
+    }
+
+    #[must_use]
+    pub(crate) fn get_mut<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        self.pos(key).ok().map(|i| &mut self.entries[i].1)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Ord,
+    {
+        match self.pos(&key) {
+            Ok(i) => Some(core::mem::replace(&mut self.entries[i].1, value)),
+            Err(i) => {
+                self.entries.insert(i, (key, value));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn remove<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<V>
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        self.pos(key).ok().map(|i| self.entries.remove(i).1)
+    }
+
+    pub(crate) fn entry(&mut self, key: K) -> SmallEntry<'_, K, V>
+    where
+        K: Ord,
+    {
+        match self.pos(&key) {
+            Ok(i) => SmallEntry::Occupied(&mut self.entries[i].1),
+            Err(index) => SmallEntry::Vacant {
+                entries: &mut self.entries,
+                index,
+                key,
+            },
+        }
+    }
+
+    pub(crate) fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
+        self.entries.retain_mut(|(k, v)| f(k, v));
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = (&K, &V)> + DoubleEndedIterator + Clone {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (&K, &mut V)> + DoubleEndedIterator {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+
+    pub(crate) fn keys(&self) -> impl ExactSizeIterator<Item = &K> + DoubleEndedIterator + Clone {
+        self.entries.iter().map(|(k, _)| k)
+    }
+
+    pub(crate) fn values(&self) -> impl ExactSizeIterator<Item = &V> + DoubleEndedIterator + Clone {
+        self.entries.iter().map(|(_, v)| v)
+    }
+
+    pub(crate) fn values_mut(&mut self) -> impl ExactSizeIterator<Item = &mut V> + DoubleEndedIterator {
+        self.entries.iter_mut().map(|(_, v)| v)
+    }
+
+    pub(crate) fn into_values(self) -> impl ExactSizeIterator<Item = V> + DoubleEndedIterator {
+        self.entries.into_iter().map(|(_, v)| v)
+    }
+}
+
+impl<K: Ord, V> FromIterator<(K, V)> for SmallMap<K, V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        let mut out = Self::new();
+        for (k, v) in iter {
+            out.insert(k, v);
+        }
+        out
+    }
+}
+
+impl<K: Ord, V> Extend<(K, V)> for SmallMap<K, V> {
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
+    }
+}
+
+impl<K: Ord, V, const N: usize> From<[(K, V); N]> for SmallMap<K, V> {
+    fn from(arr: [(K, V); N]) -> Self {
+        arr.into_iter().collect()
+    }
+}
+
+impl<K, V, Q: Ord + ?Sized> core::ops::Index<&Q> for SmallMap<K, V>
+where
+    K: core::borrow::Borrow<Q>,
+{
+    type Output = V;
+
+    fn index(&self, key: &Q) -> &Self::Output {
+        self.get(key).expect("no entry found for key")
+    }
+}
+
+impl<K, V> IntoIterator for SmallMap<K, V> {
+    type Item = (K, V);
+    type IntoIter = std::vec::IntoIter<(K, V)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a SmallMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = core::iter::Map<core::slice::Iter<'a, (K, V)>, fn(&'a (K, V)) -> (&'a K, &'a V)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        fn pair<K, V>((k, v): &(K, V)) -> (&K, &V) {
+            (k, v)
+        }
+        self.entries.iter().map(pair)
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a mut SmallMap<K, V> {
+    type Item = (&'a K, &'a mut V);
+    type IntoIter =
+        core::iter::Map<core::slice::IterMut<'a, (K, V)>, fn(&'a mut (K, V)) -> (&'a K, &'a mut V)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        fn pair_mut<K, V>((k, v): &mut (K, V)) -> (&K, &mut V) {
+            (&*k, v)
+        }
+        self.entries.iter_mut().map(pair_mut)
+    }
+}
+
+/// Compact sorted-vector ordered set sharing [`bsearch_by`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SmallSet<K> {
+    items: Vec<K>,
+}
+
+impl<K> Default for SmallSet<K> {
+    fn default() -> Self {
+        Self { items: Vec::new() }
+    }
+}
+
+impl<K> SmallSet<K> {
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn pos<Q: Ord + ?Sized>(&self, key: &Q) -> Result<usize, usize>
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        bsearch_by(self.items.len(), &mut |i| self.items[i].borrow().cmp(key))
+    }
+
+    #[must_use]
+    pub(crate) fn contains<Q: Ord + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        self.pos(key).is_ok()
+    }
+
+    pub(crate) fn insert(&mut self, value: K) -> bool
+    where
+        K: Ord,
+    {
+        match self.pos(&value) {
+            Ok(_) => false,
+            Err(i) => {
+                self.items.insert(i, value);
+                true
+            }
+        }
+    }
+
+    pub(crate) fn remove<Q: Ord + ?Sized>(&mut self, key: &Q) -> bool
+    where
+        K: core::borrow::Borrow<Q>,
+    {
+        match self.pos(key) {
+            Ok(i) => {
+                self.items.remove(i);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn retain<F: FnMut(&K) -> bool>(&mut self, f: F) {
+        self.items.retain(f);
+    }
+
+    pub(crate) fn iter(&self) -> core::slice::Iter<'_, K> {
+        self.items.iter()
+    }
+
+    pub(crate) fn difference<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a K>
+    where
+        K: Ord,
+    {
+        self.items.iter().filter(move |k| !other.contains(*k))
+    }
+
+    pub(crate) fn intersection<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a K>
+    where
+        K: Ord,
+    {
+        self.items.iter().filter(move |k| other.contains(*k))
+    }
+}
+
+impl<K: Ord> FromIterator<K> for SmallSet<K> {
+    fn from_iter<I: IntoIterator<Item = K>>(iter: I) -> Self {
+        let mut out = Self::new();
+        for k in iter {
+            out.insert(k);
+        }
+        out
+    }
+}
+
+impl<K: Ord> Extend<K> for SmallSet<K> {
+    fn extend<I: IntoIterator<Item = K>>(&mut self, iter: I) {
+        for k in iter {
+            self.insert(k);
+        }
+    }
+}
+
+impl<K: Ord, const N: usize> From<[K; N]> for SmallSet<K> {
+    fn from(arr: [K; N]) -> Self {
+        arr.into_iter().collect()
+    }
+}
+
+impl<K> IntoIterator for SmallSet<K> {
+    type Item = K;
+    type IntoIter = std::vec::IntoIter<K>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
+impl<'a, K> IntoIterator for &'a SmallSet<K> {
+    type Item = &'a K;
+    type IntoIter = core::slice::Iter<'a, K>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -547,5 +1069,53 @@ mod tests {
         let items = parsed.as_array().expect("array");
         assert_eq!(items.len(), 25_000);
         assert_eq!(items[24_999].str_field("probe"), Some("platform.position"));
+    }
+
+    #[test]
+    fn small_map_set_and_stable_sort_match_std_semantics() {
+        // Stable sort preserves original order on equal keys.
+        let mut pairs = vec![(2, 'a'), (1, 'b'), (2, 'c'), (0, 'd'), (1, 'e'), (2, 'f')];
+        sort_slice_by(&mut pairs, |x, y| x.0.cmp(&y.0));
+        assert_eq!(
+            pairs,
+            vec![(0, 'd'), (1, 'b'), (1, 'e'), (2, 'a'), (2, 'c'), (2, 'f')]
+        );
+
+        let mut nums = vec![3.5_f64, -1.0, 0.0, -0.0, 2.0];
+        sort_f64_asc(&mut nums);
+        assert_eq!(
+            nums.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            vec![
+                (-1.0_f64).to_bits(),
+                (-0.0_f64).to_bits(),
+                0.0_f64.to_bits(),
+                2.0_f64.to_bits(),
+                3.5_f64.to_bits()
+            ]
+        );
+        sort_f64_desc(&mut nums);
+        assert_eq!(nums[0], 3.5);
+        assert_eq!(nums[4], -1.0);
+
+        let mut map: SmallMap<String, i32> = SmallMap::new();
+        assert_eq!(map.insert("b".to_owned(), 2), None);
+        assert_eq!(map.insert("a".to_owned(), 1), None);
+        assert_eq!(map.insert("b".to_owned(), 20), Some(2));
+        *map.entry("c".to_owned()).or_insert(0) += 3;
+        *map.entry("a".to_owned()).and_modify(|v| *v += 9).or_insert(0) += 1;
+        assert_eq!(
+            map.iter().map(|(k, &v)| (k.as_str(), v)).collect::<Vec<_>>(),
+            vec![("a", 11), ("b", 20), ("c", 3)]
+        );
+        assert_eq!(map.get("b"), Some(&20));
+        assert_eq!(map.remove("b"), Some(20));
+        map.retain(|k, _| k != "c");
+        assert_eq!(map.len(), 1);
+
+        let a: SmallSet<&str> = ["b", "a", "c", "a"].into_iter().collect();
+        let b: SmallSet<&str> = ["c", "d"].into_iter().collect();
+        assert_eq!(a.iter().copied().collect::<Vec<_>>(), vec!["a", "b", "c"]);
+        assert_eq!(a.difference(&b).copied().collect::<Vec<_>>(), vec!["a", "b"]);
+        assert_eq!(a.intersection(&b).copied().collect::<Vec<_>>(), vec!["c"]);
     }
 }

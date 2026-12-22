@@ -16,13 +16,16 @@ use fs_blake3::hash_bytes;
 use fs_scenario::kitchen::{JsonValue, write_canonical_json};
 
 use crate::kitchen_run::{
-    EQUIPMENT_DIMENSIONS_TSV, KITCHEN_RUN_AUTHORITY, KITCHEN_RUN_REPORT_FILE,
-    KITCHEN_RUN_REPORT_SCHEMA, read_bounded_utf8, screen_request_in,
+    KITCHEN_RUN_AUTHORITY, KITCHEN_RUN_REPORT_FILE, KITCHEN_RUN_REPORT_SCHEMA, read_bounded_utf8,
+    screen_request_in,
 };
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
 };
+
+const EQUIPMENT_DIMENSIONS_TSV: &str =
+    include_str!("../../../assets/kitchens/specs/equipment_dimensions.tsv");
 
 const KITCHEN_RUN_USAGE: &str =
     "frankensim [--json] kitchen-run <request.json|request.fsim> <out_dir> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]";

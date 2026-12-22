@@ -58,9 +58,11 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # module. IEEE arithmetic is the same at every level, so the reports stay byte-identical.
 opt-level = "z"
 # A panic in the browser aborts without a message either way (panic = "abort"): drop the source
-# paths and line numbers its location would carry. That also keeps the build machine's paths
+# paths, line numbers, and derived `#[derive(Debug)]` field recursion its panics/internal errors
+# would carry (`shallow` keeps `{:?}` on `&str`/`String`/scalars and all refusal messages intact
+# while shrinking 390+ derived error `Debug` impls). That also keeps the build machine's paths
 # out of the module, so its bytes do not depend on where it was built.
-rustflags = ["-Zlocation-detail=none"]
+rustflags = ["-Zlocation-detail=none", "-Zfmt-debug=shallow"]
 lto = "fat"
 codegen-units = 1
 panic = "abort"

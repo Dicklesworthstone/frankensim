@@ -41,9 +41,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
-use std::sync::OnceLock;
+
+use crate::json_read::{SmallSet, sort_usize_by};
 
 use fs_airflow::opening::{
     DoorwaySpec, MoistAirState, evaluate_moist_air, saturation_vapor_pressure_moist_air_pa,
@@ -393,11 +394,6 @@ pub fn basis(family: &str) -> String {
     }
 }
 
-/// The grade-envelope declaration (frankensim-jm0o9.1.6), compiled in so built binaries (WASM
-/// included) label their outputs without repository access.
-const GRADE_ENVELOPES_JSON: &str =
-    include_str!("../../../data/kitchens/references/grade_envelopes.json");
-
 /// Where one appliance sits, for the grade-envelope label: numeric axes in SI units and
 /// categories, named as in `data/kitchens/references/grade_envelopes.json`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -425,87 +421,23 @@ impl EnvelopePoint {
 }
 
 /// One graded reference's envelope: its numeric box and the categories its test covered.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct GradeEnvelope {
-    reference: String,
-    family: String,
-    metric: String,
-    bounds: Vec<(String, f64, f64)>,
-    categories: Vec<(String, Vec<String>)>,
+    reference: &'static str,
+    family: &'static str,
+    metric: &'static str,
+    bounds: &'static [(&'static str, f64, f64)],
+    categories: &'static [(&'static str, &'static [&'static str])],
 }
 
-/// The compiled-in envelopes, parsed once; a declaration that does not parse labels every output
-/// it would have graded `ungraded`, with the reason.
+// The grade-envelope declaration (frankensim-jm0o9.1.6), extracted at build time from
+// `data/kitchens/references/grade_envelopes.json` so built binaries (WASM included) label their
+// outputs without repository access or embedding the full annotated JSON prose.
+include!(concat!(env!("OUT_DIR"), "/kitchen_grade_envelopes.rs"));
+
+/// The compiled-in envelopes.
 fn grade_envelopes() -> Result<&'static [GradeEnvelope], &'static str> {
-    static PARSED: OnceLock<Result<Vec<GradeEnvelope>, String>> = OnceLock::new();
-    PARSED
-        .get_or_init(|| parse_grade_envelopes(GRADE_ENVELOPES_JSON))
-        .as_deref()
-        .map_err(String::as_str)
-}
-
-fn parse_grade_envelopes(text: &str) -> Result<Vec<GradeEnvelope>, String> {
-    use fs_scenario::kitchen::{JsonValue, parse_canonical_json};
-    fn get<'a>(v: &'a JsonValue, k: &str) -> Option<&'a JsonValue> {
-        match v {
-            JsonValue::Object(m) => m.get(k),
-            _ => None,
-        }
-    }
-    fn string(v: &JsonValue, k: &str, at: &str) -> Result<String, String> {
-        match get(v, k) {
-            Some(JsonValue::String(s)) => Ok(s.clone()),
-            _ => Err(format!("{at}: no {k}")),
-        }
-    }
-    let doc = parse_canonical_json(text).map_err(|e| format!("{e:?}"))?;
-    let Some(JsonValue::Array(list)) = get(&doc, "envelopes") else {
-        return Err("no envelopes".to_owned());
-    };
-    let mut out = Vec::with_capacity(list.len());
-    for e in list {
-        let reference = string(e, "reference", "an envelope")?;
-        let family = string(e, "family", &reference)?;
-        let metric = string(e, "metric", &reference)?;
-        let Some(JsonValue::Array(axes)) = get(e, "axes") else {
-            return Err(format!("{reference}: no axes"));
-        };
-        let mut bounds = Vec::with_capacity(axes.len());
-        for a in axes {
-            let name = string(a, "axis", &reference)?;
-            let (Some(JsonValue::Number(lo)), Some(JsonValue::Number(hi))) =
-                (get(a, "lo"), get(a, "hi"))
-            else {
-                return Err(format!("{reference}: axis {name} has no lo and hi"));
-            };
-            bounds.push((name, *lo, *hi));
-        }
-        let Some(JsonValue::Object(cats)) = get(e, "categories") else {
-            return Err(format!("{reference}: no categories"));
-        };
-        let mut categories = Vec::with_capacity(cats.len());
-        for (name, values) in cats {
-            let JsonValue::Array(values) = values else {
-                return Err(format!("{reference}: category {name} is not a list"));
-            };
-            let values = values
-                .iter()
-                .map(|v| match v {
-                    JsonValue::String(s) => Ok(s.clone()),
-                    _ => Err(format!("{reference}: category {name} holds a non-string")),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            categories.push((name.clone(), values));
-        }
-        out.push(GradeEnvelope {
-            reference,
-            family,
-            metric,
-            bounds,
-            categories,
-        });
-    }
-    Ok(out)
+    Ok(KITCHEN_GRADE_ENVELOPES)
 }
 
 /// Why `point` is outside `envelope`, or `None` when it is inside. Axes and categories every
@@ -515,13 +447,13 @@ fn parse_grade_envelopes(text: &str) -> Result<Vec<GradeEnvelope>, String> {
 fn envelope_miss(
     envelope: &GradeEnvelope,
     point: &EnvelopePoint,
-    common_axes: &BTreeSet<&str>,
-    common_categories: &BTreeSet<&str>,
+    common_axes: &SmallSet<&str>,
+    common_categories: &SmallSet<&str>,
 ) -> Option<String> {
-    let checked: Vec<&(String, f64, f64)> = envelope
+    let checked: Vec<&(&'static str, f64, f64)> = envelope
         .bounds
         .iter()
-        .filter(|(name, ..)| common_axes.contains(name.as_str()) || point.axes.contains_key(name))
+        .filter(|(name, ..)| common_axes.contains(*name) || point.axes.contains_key(*name))
         .collect();
     if checked.is_empty() {
         // An empty domain holds no point; say why rather than "outside".
@@ -530,11 +462,11 @@ fn envelope_miss(
     let domain = checked
         .iter()
         .fold(ValidityDomain::unconstrained(), |d, (name, lo, hi)| {
-            d.with(name.clone(), *lo, *hi)
+            d.with((*name).to_owned(), *lo, *hi)
         });
     if !domain.contains(&point.axes) {
         for (name, lo, hi) in &checked {
-            match point.axes.get(name) {
+            match point.axes.get(*name) {
                 None => return Some(format!("{name} not given")),
                 Some(v) if !(*lo..=*hi).contains(v) => {
                     return Some(format!("{name} {v:.3} not in [{lo:.3}, {hi:.3}]"));
@@ -544,13 +476,13 @@ fn envelope_miss(
         }
         return Some("outside its box".to_owned());
     }
-    for (name, values) in &envelope.categories {
-        if !common_categories.contains(name.as_str()) && !point.categories.contains_key(name) {
+    for (name, values) in envelope.categories {
+        if !common_categories.contains(*name) && !point.categories.contains_key(*name) {
             continue;
         }
-        match point.categories.get(name) {
+        match point.categories.get(*name) {
             None => return Some(format!("{name} not given")),
-            Some(v) if !values.contains(v) => {
+            Some(v) if !values.iter().any(|allowed| *allowed == v.as_str()) => {
                 return Some(format!("{name} {v} is not {}", values.join(" or ")));
             }
             Some(_) => {}
@@ -567,10 +499,10 @@ fn envelope_label(family: &str, envelopes: &[&GradeEnvelope], points: &[Envelope
     fn common<'a>(
         envelopes: &[&'a GradeEnvelope],
         names: impl Fn(&'a GradeEnvelope) -> Vec<&'a str>,
-    ) -> BTreeSet<&'a str> {
+    ) -> SmallSet<&'a str> {
         let mut sets = envelopes
             .iter()
-            .map(|&e| names(e).into_iter().collect::<BTreeSet<_>>());
+            .map(|&e| names(e).into_iter().collect::<SmallSet<_>>());
         let first = sets.next().unwrap_or_default();
         sets.fold(first, |a, b| a.intersection(&b).copied().collect())
     }
@@ -578,21 +510,21 @@ fn envelope_label(family: &str, envelopes: &[&GradeEnvelope], points: &[Envelope
         return "ungraded (no appliance inside a graded envelope)".to_owned();
     }
     let common_axes = common(envelopes, |e| {
-        e.bounds.iter().map(|(n, ..)| n.as_str()).collect()
+        e.bounds.iter().map(|(n, ..)| *n).collect()
     });
     let common_categories = common(envelopes, |e| {
-        e.categories.iter().map(|(n, _)| n.as_str()).collect()
+        e.categories.iter().map(|(n, _)| *n).collect()
     });
     // Each (reference, metric) envelope is its own card: inside any one lends that grade.
-    let mut inside = BTreeSet::new();
-    let mut misses = BTreeSet::new();
+    let mut inside = SmallSet::new();
+    let mut misses = SmallSet::new();
     for e in envelopes {
         match points
             .iter()
             .find_map(|p| envelope_miss(e, p, &common_axes, &common_categories))
         {
             None => {
-                inside.insert((e.reference.as_str(), e.metric.as_str()));
+                inside.insert((e.reference, e.metric));
             }
             Some(why) => {
                 misses.insert(format!("{}: {why}", e.reference));
@@ -749,7 +681,7 @@ pub fn cabinet_envelope_point(spec: &CabinetSpec, rh_set: Option<f64>) -> Envelo
 #[must_use]
 pub fn griddle_food(loads: &[FoodLoad]) -> Option<String> {
     const QUARTER_POUND_KG: f64 = 0.25 * LB_KG;
-    let foods: BTreeSet<String> = loads
+    let foods: SmallSet<String> = loads
         .iter()
         .map(|l| {
             let piece_kg = match l.food.geometry {
@@ -8531,7 +8463,9 @@ fn run_fryer_day(spec: &FryerSpec, day: &OperatingDay, cx: &Cx<'_>) -> Appliance
         run.check_load(i, l)?;
     }
     let mut order: Vec<usize> = (0..day.loads.len()).collect();
-    order.sort_by(|&a, &b| day.loads[a].at_s.total_cmp(&day.loads[b].at_s));
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
     let mut next_load = 0usize;
     while run.t_s() < day.horizon_s - 1.0e-9 {
         let t = run.t_s();
@@ -8880,7 +8814,9 @@ fn run_oven_day(
     };
     let room_pv_pa = room_rh * saturation_vapor_pressure_water_pa(day.room_k);
     let mut order: Vec<usize> = (0..day.loads.len()).collect();
-    order.sort_by(|&a, &b| day.loads[a].at_s.total_cmp(&day.loads[b].at_s));
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
     let mut next_load = 0usize;
     let mut racks: Vec<OnRack> = Vec::new();
     let mut recovery: Option<LoadPull> = None;
@@ -9171,7 +9107,9 @@ fn run_griddle_day(
         sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value()
     };
     let mut order: Vec<usize> = (0..day.loads.len()).collect();
-    order.sort_by(|&a, &b| day.loads[a].at_s.total_cmp(&day.loads[b].at_s));
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
     let mut next_load = 0usize;
     let mut plate: Vec<OnPlate> = Vec::new();
     let mut recovery: Option<LoadPull> = None;
@@ -10542,13 +10480,16 @@ mod tests {
         assert!(zone(wide).contains("pan_base_diameter a 280 mm base is not"));
     }
 
-    fn envelope(reference: &str, lo: f64, hi: f64) -> GradeEnvelope {
+    fn envelope(
+        reference: &'static str,
+        bounds: &'static [(&'static str, f64, f64)],
+    ) -> GradeEnvelope {
         GradeEnvelope {
-            reference: reference.to_owned(),
-            family: "cold-chain-walkins-blast-chillers-and-ice-machines".to_owned(),
-            metric: "fpt-2013-pan-cooling".to_owned(),
-            bounds: vec![("x".to_owned(), lo, hi)],
-            categories: vec![("medium".to_owned(), vec!["any".to_owned()])],
+            reference,
+            family: "cold-chain-walkins-blast-chillers-and-ice-machines",
+            metric: "fpt-2013-pan-cooling",
+            bounds,
+            categories: &[("medium", &["any"])],
         }
     }
 
@@ -10571,7 +10512,10 @@ mod tests {
             envelope_label(family, &refs, &[at(x)])
         };
 
-        let disjoint = [envelope(freezer, 0.0, 1.0), envelope(bath, 2.0, 3.0)];
+        let disjoint = [
+            envelope(freezer, &[("x", 0.0, 1.0)]),
+            envelope(bath, &[("x", 2.0, 3.0)]),
+        ];
         let first = label(&disjoint, 0.5);
         let second = label(&disjoint, 2.5);
         let neither = label(&disjoint, 1.5);
@@ -10593,7 +10537,10 @@ mod tests {
         assert!(envelope_label(family, &refs, &[at(0.5), at(2.5)]).starts_with("ungraded"));
         assert!(envelope_label(family, &refs, &[]).starts_with("ungraded"));
 
-        let overlap = [envelope(freezer, 0.0, 2.0), envelope(bath, 1.0, 3.0)];
+        let overlap = [
+            envelope(freezer, &[("x", 0.0, 2.0)]),
+            envelope(bath, &[("x", 1.0, 3.0)]),
+        ];
         let both = label(&overlap, 1.5);
         let reversed = label(&[overlap[1].clone(), overlap[0].clone()], 1.5);
         println!("case=grade-envelope-overlap both={both}");

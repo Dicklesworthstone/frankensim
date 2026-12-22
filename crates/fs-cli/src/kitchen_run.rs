@@ -65,10 +65,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
+
+use crate::json_read::{SmallMap, SmallSet, bsearch_by, sort_f64_desc, sort_slice_by};
 
 use fs_airflow::hood_plume::{
     HeskestadPlumeInputs, HoodGeometry, HoodOperatingPoint, evaluate_hood_capture,
@@ -96,11 +98,7 @@ pub const KITCHEN_RUN_REPORT_FILE: &str = "kitchen_run.json";
 pub const KITCHEN_RUN_AUTHORITY: &str = "PreOperationalDesignScreen/NoRegulatoryCertification";
 /// IMC 507.4.1 minimum canopy overhang beyond an appliance's open sides [mm].
 pub const IMC_CANOPY_OVERHANG_MM: f64 = 152.4;
-/// Generic equipment table whose `utility_ports` column (`exhaust:TypeI`)
-/// says which archetypes need a Type I (grease) hood.
-pub(crate) const EQUIPMENT_DIMENSIONS_TSV: &str =
-    include_str!("../../../assets/kitchens/specs/equipment_dimensions.tsv");
-/// Fallback archetype tokens for ids absent from that table: grease- or
+/// Fallback archetype tokens for ids absent from the equipment table: grease- or
 /// smoke-producing appliances that need a Type I hood.
 pub const TYPE1_FALLBACK_TOKENS: [&str; 11] = [
     "FRYER",
@@ -195,7 +193,7 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
     let (free, overhead) = screen.unhooded();
     let doors = screen.door_fixtures();
     let mut report = screen.report(&digest.to_string(), &load_findings)?;
-    let typed: BTreeMap<String, (f64, f64)> = operation
+    let typed: SmallMap<String, (f64, f64)> = operation
         .heat_release
         .iter()
         .map(|(id, h)| (id.clone(), (h.plume_fraction, h.radiant_fraction)))
@@ -288,7 +286,7 @@ fn load_findings(assembly: &KitchenAssembly) -> Result<Vec<String>, String> {
 }
 
 /// The walk-in doors of `operation.walk_in_doors`, as the cold rooms take them.
-fn walk_in_doors(operation: &Operation) -> BTreeMap<String, crate::kitchen_cold::Door> {
+fn walk_in_doors(operation: &Operation) -> SmallMap<String, crate::kitchen_cold::Door> {
     operation
         .walk_in_doors
         .iter()
@@ -335,7 +333,7 @@ pub const fn nec_220_56_factor(units: usize) -> f64 {
 /// The two largest of `loads_w`, summed.
 fn two_largest_w(loads_w: &[f64]) -> f64 {
     let mut sorted = loads_w.to_vec();
-    sorted.sort_by(|a, b| b.total_cmp(a));
+    sort_f64_desc(&mut sorted);
     sorted.iter().take(2).sum()
 }
 
@@ -453,7 +451,7 @@ fn service_section(
 /// operating month (when the request has a schedule).
 pub(crate) type ColdParts = (
     KitchenAssembly,
-    BTreeMap<String, crate::kitchen_cold::Door>,
+    SmallMap<String, crate::kitchen_cold::Door>,
     Option<crate::kitchen_ops::OperatingMonth>,
 );
 
@@ -512,18 +510,19 @@ struct WalkInDoorOp {
 #[derive(Debug)]
 struct DutyProfile {
     step_s: f64,
-    fixtures: BTreeMap<String, Vec<f64>>,
+    fixtures: SmallMap<String, Vec<f64>>,
 }
 
 #[derive(Debug, Default)]
 struct Operation {
     min_aisle_mm: Option<f64>,
-    heat_release: BTreeMap<String, HeatRelease>,
-    hoods: BTreeMap<String, HoodOp>,
-    walk_in_doors: BTreeMap<String, WalkInDoorOp>,
+    heat_release: SmallMap<String, HeatRelease>,
+    hoods: SmallMap<String, HoodOp>,
+    walk_in_doors: SmallMap<String, WalkInDoorOp>,
     duty: Option<DutyProfile>,
 }
 
+#[inline(never)]
 pub(crate) fn field<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a JsonValue> {
     match m.get(key) {
         None | Some(JsonValue::Null) => None,
@@ -531,6 +530,7 @@ pub(crate) fn field<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str) -> Option
     }
 }
 
+#[inline(never)]
 pub(crate) fn obj_of<'a>(
     v: &'a JsonValue,
     path: &str,
@@ -541,6 +541,7 @@ pub(crate) fn obj_of<'a>(
     }
 }
 
+#[inline(never)]
 pub(crate) fn num_in(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -555,6 +556,7 @@ pub(crate) fn num_in(
     }
 }
 
+#[inline(never)]
 pub(crate) fn opt_num_in(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -682,7 +684,7 @@ impl Operation {
         if let Some(duty) = field(m, "duty_profile") {
             let d = obj_of(duty, "operation.duty_profile")?;
             let step_s = num_in(d, "step_s", "operation.duty_profile", 1.0, 3_600.0)?;
-            let mut fixtures = BTreeMap::new();
+            let mut fixtures = SmallMap::new();
             let mut len = None;
             for (id, series) in obj_of(
                 field(d, "fixtures").ok_or("operation.duty_profile.fixtures is required")?,
@@ -776,24 +778,9 @@ fn is_overhead(fx: &FixtureInstance) -> bool {
             .any(|k| k.starts_with("mount_height"))
 }
 
-/// Archetype id -> whether its utility ports call for a Type I hood.
-fn type1_table() -> &'static BTreeMap<&'static str, bool> {
-    static TABLE: std::sync::OnceLock<BTreeMap<&'static str, bool>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        EQUIPMENT_DIMENSIONS_TSV
-            .lines()
-            .skip(1)
-            .filter_map(|line| {
-                let cols: Vec<&str> = line.split('\t').collect();
-                let ports = cols.get(10)?;
-                let type1 = ports
-                    .split(';')
-                    .any(|p| p == "exhaust:TypeI" || p.starts_with("exhaust:TypeI:"));
-                Some((cols[0], type1))
-            })
-            .collect()
-    })
-}
+// Sorted `(archetype_id, needs_type1)` extracted at build time from
+// `assets/kitchens/specs/equipment_dimensions.tsv`.
+include!(concat!(env!("OUT_DIR"), "/kitchen_type1_table.rs"));
 
 /// Whether the appliance needs a Type I hood: from the equipment table when
 /// the archetype is listed, else from its id tokens.
@@ -801,13 +788,15 @@ fn needs_type1(fx: &FixtureInstance) -> bool {
     if is_overhead(fx) {
         return false;
     }
-    type1_table()
-        .get(fx.archetype_id.as_str())
-        .copied()
-        .unwrap_or_else(|| {
-            // A plain skillet is cookware; a tilt skillet is a floor appliance.
-            tokens(&fx.archetype_id).any(|t| TYPE1_FALLBACK_TOKENS.contains(&t))
-        })
+    bsearch_by(KITCHEN_TYPE1_TABLE.len(), &mut |i| {
+        KITCHEN_TYPE1_TABLE[i].0.cmp(fx.archetype_id.as_str())
+    })
+    .ok()
+    .map(|i| KITCHEN_TYPE1_TABLE[i].1)
+    .unwrap_or_else(|| {
+        // A plain skillet is cookware; a tilt skillet is a floor appliance.
+        tokens(&fx.archetype_id).any(|t| TYPE1_FALLBACK_TOKENS.contains(&t))
+    })
 }
 
 fn is_powered_electric(fx: &FixtureInstance) -> bool {
@@ -822,18 +811,26 @@ fn is_powered_electric(fx: &FixtureInstance) -> bool {
 // Report construction
 // ---------------------------------------------------------------------------
 
+#[inline(never)]
 pub(crate) fn num(v: f64) -> JsonValue {
     JsonValue::Number(if v.is_finite() { v } else { 0.0 })
 }
+#[inline(never)]
 pub(crate) fn text(v: &str) -> JsonValue {
     JsonValue::String(v.to_owned())
 }
 pub(crate) fn strings<'a>(items: impl IntoIterator<Item = &'a str>) -> JsonValue {
     JsonValue::Array(items.into_iter().map(text).collect())
 }
+#[inline(never)]
 pub(crate) fn object(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    let mut map = BTreeMap::new();
+    for (k, v) in pairs {
+        map.insert(k.to_owned(), v);
+    }
+    JsonValue::Object(map)
 }
+#[inline(never)]
 pub(crate) fn round3(v: f64) -> f64 {
     (v * 1_000.0).round() / 1_000.0
 }
@@ -985,7 +982,7 @@ impl<'a> Screen<'a> {
             }
         }
         let mut aisles = self.aisles();
-        aisles.sort_by(|a, b| {
+        sort_slice_by(&mut aisles, |a, b| {
             a.2.total_cmp(&b.2)
                 .then_with(|| a.0.cmp(&b.0))
                 .then_with(|| a.1.cmp(&b.1))
@@ -1277,7 +1274,7 @@ impl<'a> Screen<'a> {
 
     /// Fixtures that cook behind a front door (ovens, steamers): their radiant heat leaves by
     /// the door; an open fryer vat, a skillet or an open top radiates upward.
-    fn door_fixtures(&self) -> BTreeSet<String> {
+    fn door_fixtures(&self) -> SmallSet<String> {
         self.assembly
             .fixtures
             .iter()
@@ -1356,7 +1353,7 @@ impl<'a> Screen<'a> {
 
     fn hoods(&mut self) -> Result<(JsonValue, JsonValue), String> {
         let mut rows = Vec::new();
-        let mut hooded_grease = BTreeSet::new();
+        let mut hooded_grease = SmallSet::new();
         let mut not_computed = Vec::new();
         for hood in &self.assembly.hoods {
             let h = Rect {
@@ -1690,7 +1687,7 @@ impl<'a> Screen<'a> {
     }
 
     fn demand(&mut self) -> Result<JsonValue, String> {
-        let electric: BTreeMap<&str, f64> = self
+        let electric: SmallMap<&str, f64> = self
             .assembly
             .fixtures
             .iter()
@@ -2723,7 +2720,7 @@ pub fn report_flags(report: &JsonValue) -> Vec<Flag> {
     for analysis in &ANALYSES {
         (analysis.flags)(report, &mut out);
     }
-    out.sort();
+    sort_slice_by(&mut out, Ord::cmp);
     out.dedup();
     out
 }

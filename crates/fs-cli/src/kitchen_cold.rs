@@ -54,6 +54,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::path::Path;
 
+use crate::json_read::{SmallMap, sort_usize_by};
+
 use fs_airflow::opening::{
     DoorwaySpec, GosneyOlamaSolution, MoistAirState, solve_gosney_olama_infiltration,
 };
@@ -231,7 +233,7 @@ struct ColdRequest {
     horizon_h: f64,
     day_type: Option<String>,
     climate: Option<(String, Vec<ClimateDay>)>,
-    rooms: BTreeMap<String, RoomRequest>,
+    rooms: SmallMap<String, RoomRequest>,
     ice: Option<(String, IceRequest)>,
 }
 
@@ -320,7 +322,7 @@ impl Plant {
 
     /// The duty at each hour's condenser ambient, each distinct ambient solved once.
     fn duties(&self, ambient: &[f64; 24]) -> Result<[Duty; 24], String> {
-        let mut solved: BTreeMap<u64, Duty> = BTreeMap::new();
+        let mut solved: SmallMap<u64, Duty> = SmallMap::new();
         let mut out = [Duty::default(); 24];
         for (slot, &t) in out.iter_mut().zip(ambient) {
             *slot = match solved.get(&t.to_bits()) {
@@ -528,7 +530,7 @@ fn parse_box(v: &JsonValue, p: &str) -> Result<BoxSpec, String> {
 fn parse_product(
     v: &JsonValue,
     p: &str,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     dir: &Path,
 ) -> Result<Product, String> {
     let m = obj_of(v, p)?;
@@ -552,7 +554,7 @@ fn parse_product(
 fn parse_room(
     v: &JsonValue,
     p: &str,
-    cards: &mut BTreeMap<String, FoodCard>,
+    cards: &mut SmallMap<String, FoodCard>,
     dir: &Path,
 ) -> Result<RoomRequest, String> {
     let m = obj_of(v, p)?;
@@ -619,8 +621,8 @@ fn parse_request(v: &JsonValue, dir: &Path) -> Result<ColdRequest, String> {
         return Err(format!("{p}.step_s must divide the hour"));
     }
     let rp = format!("{p}.rooms");
-    let mut cards = BTreeMap::new();
-    let mut rooms = BTreeMap::new();
+    let mut cards = SmallMap::new();
+    let mut rooms = SmallMap::new();
     for (id, e) in obj_of(req(m, "rooms", p)?, &rp)? {
         rooms.insert(
             id.clone(),
@@ -670,7 +672,7 @@ fn resolve(
     id: &str,
     rr: &RoomRequest,
     assembly: &KitchenAssembly,
-    doors: &BTreeMap<String, Door>,
+    doors: &SmallMap<String, Door>,
     p_pa: f64,
 ) -> Result<Room, Why> {
     let p = format!("operation.cold_rooms.rooms.{id}");
@@ -1429,7 +1431,7 @@ fn outage_json(
     )?;
     let mut order: Vec<usize> = (0..rr.products.len()).collect();
     let value = |i: usize| rr.products[i].mass_kg * rr.products[i].value_per_kg;
-    order.sort_by(|&a, &b| {
+    sort_usize_by(&mut order, &mut |a, b| {
         let ta = planned.core_s[a].unwrap_or(f64::INFINITY);
         let tb = planned.core_s[b].unwrap_or(f64::INFINITY);
         ta.total_cmp(&tb).then(value(b).total_cmp(&value(a)))
@@ -1745,7 +1747,7 @@ fn ice_json(
 pub(crate) fn section(
     operation: Option<&JsonValue>,
     assembly: &KitchenAssembly,
-    doors: &BTreeMap<String, Door>,
+    doors: &SmallMap<String, Door>,
     month: Option<&OperatingMonth>,
     dir: &Path,
 ) -> Result<Option<JsonValue>, String> {
@@ -1908,7 +1910,7 @@ pub(crate) struct RoomModel<'a> {
 pub(crate) fn room_model<'a>(
     operation: Option<&JsonValue>,
     assembly: &KitchenAssembly,
-    doors: &BTreeMap<String, Door>,
+    doors: &SmallMap<String, Door>,
     month: Option<&'a OperatingMonth>,
     dir: &Path,
     id: &str,
