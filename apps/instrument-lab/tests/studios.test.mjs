@@ -5,6 +5,7 @@ import {existsSync,mkdtempSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import worker,{shareTags} from "../cloudflare/studios.mjs";
+import drumKit from "../cloudflare/drum-kit.mjs";
 import {build} from "../tools/studios-build.mjs";
 
 const site="https://frankensim.org";
@@ -12,6 +13,19 @@ const seen=[];
 const bind=name=>({fetch:async request=>{seen.push([name,new URL(request.url).pathname]);return new Response(name);}});
 const env={SITE:bind("site"),EXPLORER:bind("explorer"),ASSETS:bind("assets")};
 const get=path=>worker.fetch(new Request(site+path),env);
+
+test("the drum kit owns its directory and redirects only old page URLs",async()=>{
+  const kit=path=>drumKit.fetch(new Request(site+path),env);
+  for(const page of ["/drum-kit","/instrument-tests/drum-kit","/instrument-tests/drum-kit/","/instrument-tests/drum-kit/index.html"]){
+    const response=await kit(page+"?play&embed");
+    assert.equal(response.status,307);
+    assert.equal(response.headers.get("location"),site+"/drum-kit/?play&embed");
+  }
+  for(const [path,owner] of [["/drum-kit/","assets"],["/drum-kit/live/kit/worker.js","assets"],
+    ["/drum-kits","site"],["/instrument-tests/drum-kit/assets/old.js","explorer"],["/instrument-tests/drum-kits","explorer"]])
+    assert.equal(await (await kit(path)).text(),owner);
+  assert.equal((await drumKit.fetch(new Request("https://example.com/drum-kit/"),env)).status,404);
+});
 
 test("every old studio page opens the instrument's own address and keeps its query",async()=>{
   for(const name of ["violin","oboe","cello","flute","organ","harpsichord","tin-whistle","classical-guitar"])

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Play the drum kit · FrankenSim</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23d9a94f'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23201c1c' stroke-width='2'/%3E%3C/svg%3E">
+  <style>
+    #studio { max-width:1220px; margin:auto; padding:0 clamp(12px,3vw,40px) 60px; --ivory-3:#b1ac9e }
+    #studio .brand { align-items:center; padding:18px 0; border-bottom:1px solid var(--line-strong) }
+    header svg { width:30px; stroke:var(--brass); stroke-width:2; fill:none }
+    #studio .brand span { display:block; margin-left:auto; color:var(--brass) }
+    .intro { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:24px 0 }
+    #studio h1 { font-size:clamp(48px,6vw,84px) }
+    .intro p { max-width:48ch; color:var(--ivory-2); line-height:1.45 }
+    #studio .kit-overlay { justify-content:flex-end; background:linear-gradient(transparent 60%,#08090cef); padding-bottom:4% }
+    #studio .kit-overlay p { color:var(--ivory); text-shadow:0 1px 3px black }
+    #studio .kit-controls select { display:block; min-height:40px; padding:8px; border-radius:8px; background:var(--ink-3); font-size:14px }
+    #studio .kit-hud [data-slow] { color:#ffd699; font:500 14px/1.5 var(--font-body); margin:8px 0 }
+    #studio details { padding-top:12px; margin-top:12px; border-top:1px solid var(--line) }
+    #studio summary { cursor:pointer; color:var(--ivory-2) }
+    #studio details p { margin:10px 0; max-width:80ch }
+    #studio fieldset { min-width:0 }
+    @media(min-width:960px) {
+      #studio .kit-live { display:grid; grid-template-columns:minmax(0,1fr) 285px; column-gap:24px }
+      #studio .kit-live > * { grid-column:1/-1 }
+      #studio .kit-stage { grid-column:1 }
+      #studio .kit-bar { display:contents }
+      #studio .kit-controls { grid-column:2; grid-row:1/3; align-content:center }
+      #studio .kit-keys { justify-content:center; margin-top:14px }
+      #studio .kit-controls label, #studio .kit-controls select { width:100% }
+      #studio .kit-dyn input { flex:1; min-width:0 }
+      #studio .kit-controls .seg:not(.detail-choice) { width:100% }
+      #studio .kit-controls .seg button { flex:1; text-align:center; padding:8px }
+    }
+    @media(max-width:780px) {
+      .intro { align-items:start; flex-direction:column; gap:8px; margin:16px 0; font-size:14px }
+      #studio .kit-controls { gap:10px }
+      #studio .kit-key { min-height:44px }
+    }
+  </style>
+</head>
+<body>
+  <main id="studio">
+    <header>
+      <a class="brand" href="https://frankensim.org/#studios">
+        <svg aria-hidden="true" viewBox="0 0 36 24"><path d="M1 21V3l6 4v14M12 21V7l6-4v18M23 21V3l6 4v14M4 6v8m11-8v8m11-8v8"/></svg>
+        <b>FrankenSim</b><span>All instruments ↗</span>
+      </a>
+      <div class="intro">
+        <h1>Drum kit</h1>
+        <p>Tap the small red tom in the centre, then near its rim. Listen for the change in tone. Orange shows the head moving up, teal shows it moving down.</p>
+      </div>
+    </header>
+    <div id="live-kit"><noscript>Enable JavaScript to play the drum kit.</noscript></div>
+  </main>
+  <script type="module">
+    import "@fontsource-variable/fraunces/full.css";
+    import "@fontsource-variable/inter";
+    import "@fontsource/jetbrains-mono/500.css";
+    import "./src/styles.css";
+    import { mountLiveKit } from "./src/live/kitStage";
+    mountLiveKit(document.getElementById("live-kit"));
+  </script>
+</body>
+</html>

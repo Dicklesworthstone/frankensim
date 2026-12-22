@@ -32,7 +32,8 @@
 //       benchMs      the speed is measured over this much of one stroke (default 112 ms). A piece that costs
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
-//   {type:'strike', x, y, speed, frame?}   x, y metres from the centre; speed m/s
+//   {type:'strike', x, y, speed, frame?, takeId?}   x, y metres from the centre, speed m/s
+//       takeId       a positive id to capture this live stroke until the next strike, rest or 0.5 s
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
 //   {type:'sequence', startFrame, loopFrames, events:[{offset, ...action}]}
 //   {type:'score', events:[{frame, ...action}]}   a fixed score, played once
@@ -56,6 +57,7 @@
 //   {type:'progress', frame, epoch, busyMs} computed up to frame `frame`, about every 0.1 s; `busyMs`: the wall
 //                                           time that took since the last resync
 //   {type:'stats', realtime, renderedFrames, skippedFrames, lateEvents, asleep}
+//   {type:'take', id, samples:Float32Array}   consecutive 48 kHz samples from the current stroke
 //   {type:'error', message}
 import init, { KitPiece } from './engine.js';
 import { createLane } from '../lane.js';
@@ -304,6 +306,9 @@ self.onmessage = async (event) => {
         && (m.piece !== 'snare' || table.snarePreloadSettled === true);
       fix = calibrated ? levelFix(table, m.piece, pick.scale, gain) : 1;
       gain *= fix;
+      // Keep the first half-second in solver time, before the live lane can skip
+      // a late delivery. A new strike replaces the unfinished take on this piece.
+      let take = null;
       const engine = {
         idle: () => piece.asleep(),
         apply: (e) => {
@@ -312,6 +317,8 @@ self.onmessage = async (event) => {
             burst = null;
           } else {
             piece.strike(e.x, e.y, e.speed);
+            take = !handOver && e.takeId > 0
+              ? { id: e.takeId, at: 0, samples: take?.samples ?? new Float32Array(24000) } : null;
             if (bursts && (fieldEvery !== Infinity || fieldFrames > 0)) burst = { frames: [], since: 0, frame: lane ? lane.frame : 0 };
           }
           if (fieldFrames > 0) fieldDue = 0; // show the mechanical command's first moment
@@ -341,6 +348,16 @@ self.onmessage = async (event) => {
               }
             }
           } else out = piece.render(n, gain);
+          if (take) {
+            const count = Math.min(out.length, take.samples.length - take.at);
+            take.samples.set(out.subarray(0, count), take.at);
+            take.at += count;
+            if (take.at === take.samples.length || piece.asleep()) {
+              const samples = take.at === take.samples.length ? take.samples : take.samples.slice(0, take.at);
+              post({ type: 'take', id: take.id, samples }, [samples.buffer]);
+              take = null;
+            }
+          }
           forceMax = Math.max(forceMax, piece.force());
           const now = performance.now();
           let fieldNow = false;
@@ -378,7 +395,7 @@ self.onmessage = async (event) => {
     } else if (!piece || !lane) {
       return;
     } else if (m.type === 'strike') {
-      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed });
+      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed, takeId: m.takeId });
     } else if (m.type === 'pedal') {
       lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, pedalForceN: m.forceN, transitionSeconds: m.transitionSeconds });
     } else if (m.type === 'sequence') {
