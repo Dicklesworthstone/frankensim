@@ -9,7 +9,7 @@ const map=new Map(codes.map((key,index)=>[symbols[key]??(/^\d$/.test(key)?'Digit
 const held=new Map(), buttons=[], strings=[], dots=[], numbers=[]
 const stringKeys=roots.map(()=>[]), pianoKeys=[], pads=[]
 const swipes=new Map()
-let melody=true, phraseId=0, demonstrating=false
+let melody=true, phraseId=0, demonstrating
 // The newest MIDI key's controllers. They bend the slider settings, never move them.
 let player, ports, midiPlayer, midiDevice
 let offerMidi=typeof navigator.requestMIDIAccess==='function'
@@ -271,6 +271,26 @@ function checkClosed(){
   // A new gesture can arrive before the old context's statechange event.
   if(context?.state==='closed')fail(Error('Audio closed. Play a note to restart.'))
 }
+// D minor. Each attack uses the same finger and bow commands as the keys.
+const soloStudy=[
+  // A rise on D, a catch on A, then a quieter answer.
+  [62,375,0,'detache',.50],[65,417,1,'detache',.49],[69,578,1,'detache',.68],
+  [0,62],[74,355,2,'martele',.55],[73,329,2,'detache',.57],[74,749,2,'legato',.58],
+  [0,120],[72,330,2,'detache',.48],[70,306,2,'portato',.49],
+  [69,321,2,'portato',.51],[67,617,1,'detache',.46],[0,89],
+  // Three stopped bows and four rebounds on the same string.
+  [65,267,1,'staccato',.64],[69,258,1,'staccato',.54],[67,260,1,'staccato',.6],
+  [0,86],[65,212,1,'spiccato',.58],[64,209,1,'spiccato',.54],
+  [65,215,1,'spiccato',.61],[67,207,1,'spiccato',.64],[0,84],
+  // The tremolo holds the leading tone. Resolve it in a long draw.
+  [69,313,1,'martele',.65],[0,52],[73,986,2,'tremolo',.65],
+  [74,645,2,'detache',.58],[69,363,2,'legato',.51],[65,394,1,'legato',.44],
+  [0,77],[62,875,0,'detache',.38]
+].map(([midi,ms,string=0,stroke,level])=>({
+  midi,frames:ms*48,string,stop:midi?midi-roots[string]:0,
+  effort:1,solo:true,attack:true,slide:false,
+  bow:midi?{stroke,level,pressure:1,vibrato:.68,rate:9}:undefined
+}))
 // MIDI pitch, milliseconds, optional string index. Take D on G and
 // A on D so the player can rock a fingertip on both sustained notes.
 // Give the arm a lift before each new draw, preserving the beat.
@@ -285,9 +305,16 @@ const exercise=[
 })
 function finishPhrase(){
   if(!demonstrating)return
-  demonstrating=false
-  $('example').textContent='Play a phrase'
-  $('example').setAttribute('aria-pressed','false')
+  const tour=demonstrating===soloStudy
+  const button=tour?$('tour'):$('example')
+  demonstrating=undefined
+  button.textContent=tour?'▶ Hear seven strokes':'Play a phrase'
+  button.setAttribute('aria-pressed','false')
+  if(tour){
+    $('guide').hidden=false
+    $('nowBowing').hidden=true
+    for(const b of strokes)b.setAttribute('aria-pressed',String(b.dataset.stroke===stroke))
+  }
 }
 function stopPhrase(){
   finishPhrase()
@@ -296,26 +323,42 @@ function stopPhrase(){
   showNotes()
 }
 function showStep(index){
-  const note=exercise[index]
+  const note=demonstrating[index]
   playing.clear()
   if(!note)finishPhrase()
   else if(note.midi){
     latest=note.string
     playing.set(latest,note)
+    if(note.bow){
+      const caption=$('nowBowing')
+      for(const b of strokes){
+        const active=b.dataset.stroke===note.bow.stroke
+        b.setAttribute('aria-pressed',String(active))
+        if(active){
+          const detail=document.createElement('small')
+          detail.textContent=['G','D','A','E'][latest]+' string · '+Math.round(100*note.bow.level)+'% draw'
+          caption.replaceChildren(b.textContent,detail)
+        }
+      }
+      $('guide').hidden=true
+      caption.hidden=false
+    }
   }
   showNotes()
 }
-$('example').onclick=async()=>{
+async function playStudy(notes,button){
   checkClosed()
-  if(demonstrating){stop();return}
+  if(demonstrating===notes){stop();return}
   stop()
   const serial=++phraseId
-  demonstrating=true
-  $('example').textContent='Stop phrase'
-  $('example').setAttribute('aria-pressed','true')
+  demonstrating=notes
+  button.textContent=notes===soloStudy?'■ Stop study':'Stop phrase'
+  button.setAttribute('aria-pressed','true')
   await enable()
-  if(serial===phraseId&&demonstrating&&ready)post({type:'phrase',serial,notes:exercise})
+  if(serial===phraseId&&demonstrating&&ready)post({type:'phrase',serial,notes})
 }
+$('example').onclick=()=>playStudy(exercise,$('example'))
+$('tour').onclick=()=>playStudy(soloStudy,$('tour'))
 function fingering(id,midi,lower=false){
   const allowed=[3,2,1,0].filter(i=>midi>=roots[i]&&midi<=roots[i]+12)
   if(lower)allowed.reverse()
@@ -763,6 +806,7 @@ function readyMessage(){
   message(melody?'Ready · Play Z X C V B N K then comma.'+join:'Ready · Try Z and B together for an open fifth.')
 }
 function instructions(){
+  $('tour').hidden=!melody||!physical
   $('articulation').hidden=!melody||!physical
   tremoloRate.parentElement.hidden=!melody||!physical||stroke!=='tremolo'
   $('flightStudy').hidden=!melody||!physical||stroke!=='spiccato'
@@ -775,6 +819,7 @@ function instructions(){
   if(ready)readyMessage()
 }
 function articulation(name){
+  if(demonstrating===soloStudy)stopPhrase()
   stroke=name
   for(const button of strokes)button.setAttribute('aria-pressed',String(button.dataset.stroke===name))
   instructions()

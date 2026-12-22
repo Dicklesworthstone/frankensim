@@ -729,6 +729,36 @@ test('G0 a tapped slide gets 60 ms at the new stop before returning',()=>{
   assert(Math.abs(p.output[128]-2**(-1/12))<.001)
 })
 
+test('G3 seven strokes study loads each written string and lets the last D ring without a rebow',()=>{
+  const notes=runInNewContext(html.split('const soloStudy=')[1].split('const exercise=')[0],
+    {roots:[55,62,69,76]})
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  send({type:'phrase',serial:1,notes})
+  const loaded=new Set(),kinds=new Set()
+  const end=notes.reduce((frames,n)=>frames+n.frames,0)
+  let finalDraw
+  while(p.clock<end){
+    advance(1)
+    const i=p.step-1,note=notes[i]
+    if(!note?.midi||!(p.v.landed()&(1<<note.string)))continue
+    const j=135*(4+note.string)+128
+    if(p.output[j]+p.output[j+1]<=.05)continue
+    loaded.add(i)
+    kinds.add(p.activeStroke)
+    const speed=p.output[note.string*135+129]
+    if(i===notes.length-1&&Math.abs(speed)>.05){
+      finalDraw??=Math.sign(speed)
+      assert.equal(Math.sign(speed),finalDraw)
+    }
+  }
+  advance(1)
+  assert.equal(loaded.size,notes.filter(n=>n.midi).length)
+  assert.deepEqual(kinds,new Set([0,1,2,3,4,5,6]))
+  assert(finalDraw)
+  assert.equal(p.running,0)
+})
+
 test('G0 exercise runs on the audio clock and stop cancels future notes',()=>{
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})

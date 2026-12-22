@@ -13,6 +13,7 @@
 <div><div class="eyebrow">Live violin · @@ORIGIN@@</div>
 <h1>Play <em>Il Cannone</em></h1></div>
 <div id="transport">
+<button id="tour" aria-pressed="false">▶ Hear seven strokes</button>
 <button id="midi" hidden>Connect MIDI</button><button id="start">Enable sound</button><button id="stop" title="Release all notes (Escape)">All off <kbd>Esc</kbd></button>
 </div>
 </div>
@@ -72,7 +73,7 @@
 </svg>
 <canvas id="hud" aria-hidden="true"></canvas>
 <span id="heard">—</span><span class="caption" id="where">Four strings · G D A E</span>
-<span id="guide">Drag ↔ dynamics &nbsp; ↕ pressure</span><i id="gesture" hidden></i>
+<span id="guide">Drag ↔ dynamics &nbsp; ↕ pressure</span><span id="nowBowing" hidden></span><i id="gesture" hidden></i>
 </div>
 <div id="meter"><canvas id="trace" aria-label="Stereo mix, left pressure waveform"></canvas>
 <div><small id="bowWay">Bow speed</small><output id="speed">0.00 m/s</output></div>
@@ -159,7 +160,8 @@
 </section>
 <details><summary>Inside the live violin</summary>
 <p>Melody plays the last note you hold. Select Solo on the fingerboard or piano to play the same strokes over the full range. In One bow, choose Legato and overlap keys to change fingers without changing bow. Strike a held pitch again for a new stroke, even with the sustain pedal down. Slide asks the same finger to travel between stops when it can reach.</p>
-<p>Try the same phrase with each stroke. Détaché changes bow on each fresh note. In martelé the hand first stops the hair under extra weight, then releases the weight as it accelerates. Staccato brakes the hand and unloads the hair even if the finger stays down. Watch the bow direction and load.</p>
+<p>Hear seven strokes plays a short study in D minor. Follow the bow changes on the picture. Listen for three short strokes, four bounces and the tremolo on C♯. Play any note to take over. For a comparison on the same melody, select a stroke and use Play a phrase.</p>
+<p>Détaché changes bow on each fresh note. In martelé the hand first stops the hair under extra weight, then releases the weight as it accelerates. Staccato brakes the hand and unloads the hair even if the finger stays down. Watch the bow direction and load.</p>
 <p>Compare staccato with spiccato on a held D. In spiccato the thumb acts as a pivot. The index tips the bow down, the hair stretches against the string and the bow springs back. In Bow arm, watch the gap close and the two sides of the ribbon take the load. Tap again to reverse the draw.</p>
 <p>For portato, overlap notes to feel the bow hand lean into each one along the same draw. For tremolo, hold a single note and watch the arm alternate short strokes. Adjust Bow changes as you play. Eight strokes a second gives sixteenth notes at 120 beats per minute. Change the pressure or slide a fingertip while the bow keeps moving.</p>
 <p>In Melody or Solo with One bow, send CC 92 before a note for tremolo. Values 1–127 move from 5 to 13 strokes a second. Vary the rate while holding the note. Zero returns the next attack to the panel setting. The legato pedal (CC 68) takes priority on new attacks. Bending a pitch or returning to a key underneath keeps the stroke.</p>

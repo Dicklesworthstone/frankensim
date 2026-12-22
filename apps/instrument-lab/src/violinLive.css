@@ -14,7 +14,11 @@ h1,h2,#heard{font:normal 46px/1.13 Georgia,serif;letter-spacing:-.035em}
 h1 em{color:var(--sun)}h2{font-size:26px}
 .eyebrow,.caption,small{letter-spacing:.09em;text-transform:uppercase;font:11px/1.4 var(--mono);color:var(--mute)}
 .eyebrow{margin-bottom:6px;color:var(--sea)}
-#heading{margin:22px 0 7px}
+#heading{margin:22px 0 7px;flex-wrap:wrap}
+#transport{flex-wrap:wrap;justify-content:flex-start}
+#tour{background:var(--sun);border-color:var(--sun);color:#2a1608;font-weight:640;min-width:12em}
+#tour:hover{background:#ffdaae}
+#tour[aria-pressed=true]{background:#50301a;color:var(--sun)}
 button,select{background:#17252b;border:1px solid #49575b;color:var(--cream);border-radius:8px;padding:.59em 1em;font:inherit;cursor:pointer;min-height:41px;touch-action:manipulation}
 button:hover{border-color:var(--sun)}
 :focus-visible{outline:3px solid var(--sea);outline-offset:3px}
@@ -85,6 +89,8 @@ button:hover{border-color:var(--sun)}
 #fingers circle:not([cx]){visibility:hidden}
 #gesture{position:absolute;width:25px;height:25px;border-radius:50%;transform:translate(-50%,-50%);border:2px solid var(--sea);box-shadow:0 0 12px #70ffee80;pointer-events:none}
 #guide{position:absolute;top:10px;left:12px;pointer-events:none;color:#d6d6c6;font:12px/1.4 system-ui,sans-serif;text-shadow:0 1px 4px black}
+#nowBowing{position:absolute;top:9px;left:12px;pointer-events:none;color:var(--sun);font:22px/1.15 Georgia,serif;text-shadow:0 1px 5px #081520}
+#nowBowing small{display:block;color:var(--cream);margin-top:4px}
 #heard,.caption{position:absolute;right:16px;pointer-events:none}
 #heard{top:10px;font-size:32px;color:var(--sea)}
 .caption{bottom:14px}
@@ -179,8 +185,15 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  h1{font-size:33px}.eyebrow{font-size:10px}
  button{padding:7px 11px}#transport{font-size:13px;gap:8px}
  #transport button{min-height:35px}
+ #transport{display:grid;grid-template-columns:auto 1fr auto;width:100%}
+ #transport:has(#midi[hidden]){grid-template-columns:1fr 1fr}
+ #tour{grid-column:1/-1}
+ #midi{padding-inline:6px;font-size:12px}
+ #nowBowing{font-size:17px;left:8px;top:7px}
+ #nowBowing small{font-size:9px;letter-spacing:0}
  /* Keep the fingerboard under the first touch as sound starts. */
- #start{width:9.5em}
+ #transport button{white-space:nowrap}
+ #transport:has(#midi:not([hidden])) button{padding-inline:5px;font-size:12px}
  #message,#tip,.back,footer{font-size:12px}
  #message{margin-bottom:9px}#heard{font-size:19px;top:6px;right:9px}
  #guide{font-size:10px;left:8px;top:6px}

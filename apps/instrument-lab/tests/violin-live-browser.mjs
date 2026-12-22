@@ -13,7 +13,7 @@ const server=url?null:await preview({configFile:false,publicDir:false,logLevel:'
 let browser
 try{
   browser=await pw[engine].launch({headless:true,executablePath:phone?process.env.WEBKIT_BIN:process.env.CHROME_BIN,
-    args:phone?[]:['--mute-audio']})
+    args:phone?[]:['--mute-audio',...process.env.VIOLIN_METAL?['--enable-unsafe-webgpu','--use-angle=metal']:[]]})
   const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1320,height:910},hasTouch:true,
     userAgent:'frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)'})
   const errors=[]
@@ -134,6 +134,20 @@ try{
     await page.keyboard.press('Escape')
     assert.equal(await text('#heard'),'—')
     await loadAt(false)
+    await page.click('#tour')
+    await page.waitForFunction(()=>document.getElementById('nowBowing').textContent.includes('Détaché'))
+    await loadAt(true)
+    assert.equal(await page.getAttribute('#tour','aria-pressed'),'true')
+    assert(!await wide())
+    if(phone)await page.keyboard.down('KeyZ')
+    else await page.evaluate(()=>midi('Keys',0x90,55,90))
+    assert.equal(await text('#heard'),'G3')
+    assert.equal(await page.getAttribute('#tour','aria-pressed'),'false')
+    assert(await page.isHidden('#nowBowing'))
+    assert.equal(await page.getAttribute('[data-stroke=staccato]','aria-pressed'),'true')
+    await loadAt(false)
+    if(phone)await page.keyboard.up('KeyZ')
+    else await page.evaluate(()=>midi('Keys',0x80,55,0))
     await page.click('#reset')
     assert.equal(await page.getAttribute('[data-stroke=legato]','aria-pressed'),'true')
     assert.equal(await page.inputValue('#tremoloRate'),'8')
