@@ -179,6 +179,24 @@ traction. A canted belt guide, cable shoe or textile gripper uses this
 same law. G1 checks the sliding impulse on a warp thread at a known
 slope from both directions.
 
+Kind 9 brings a second, independent soft pad to the unpinned span.
+Use finger 1–4 of the supporting hand, a zero stop number and the
+absolute station in metres from the driven end, at least 10 mm from
+either end. Depth and duration follow kind 6. Allow 20 ms each way
+for travel to the unloaded line. Ease into and out of compression
+over 30 ms each way, or half the remaining time if shorter. The
+drive can still strike elsewhere. Action 10 reports this pad, with
+load in N on the finger. A lift reverses the approach or starts the
+withdrawal. No guide is engaged by command. A guide already
+occupied, a pending lift or a second supporting digit on this span
+excludes the touch. An early mute clears it.
+
+The normal and friction impulses act through the same finite patch
+as for a yarn guide, a padded belt idler or a cable brake. G1 checks
+the sine integral across a patch centred on a standing wave node
+of a warp thread. Simultaneous drive, moving supports, other contacts
+and residual motion can still excite waves outside that family.
+
 After the pressure paths, three groups of ten entries give torsional
 rigidity GJ in N m², axial rigidity EA in N and the dimensionless
 longitudinal loss factor, indexed by wire.

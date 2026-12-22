@@ -720,6 +720,7 @@ mod abi {
                 5 => port.attack(hand, pose, true, bank.card[APPROACH]),
                 6 => port.rest(hand, pose, 0.),
                 8 => port.rest(hand, pose, inclination),
+                9 => port.touch(hand, pose),
                 // Deliberate quiet return. 'a' is the travel time in
                 // samples, including the motion after contact is lost.
                 7 if d.fract() == 0. && a.fract() == 0. => port.lift(d as usize, Some(a as usize)),

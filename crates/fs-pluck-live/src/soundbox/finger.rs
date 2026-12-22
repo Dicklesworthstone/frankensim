@@ -27,6 +27,8 @@ pub enum Action {
     // 7 in the hand probe is the opposed support.
     Rising = 8,
     Rest,
+    // A transient pad on an unpinned span, independent of the drive.
+    Touch,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -48,8 +50,8 @@ pub struct Finger {
     last: f64,
     pub(super) side: f64,
     pub(super) pressure: f64,
-    // Landing time in seconds on the left. For a resting right
-    // digit this slot carries the pad inclination in radians.
+    // Landing time in seconds for a stop. For a transient pad on
+    // either hand this slot carries the inclination in radians.
     pub(super) landing: f64,
     // Observer only, refreshed at each contact, never checkpointed.
     surface: [f64; 8],
@@ -148,7 +150,7 @@ impl Finger {
         out[0] = (s + 1) as f32;
         out[1] = self.pose[8] as f32;
         out[2] = self.pose[9] as f32;
-        out[3] = if self.action == Action::Rest {
+        out[3] = if matches!(self.action, Action::Rest | Action::Touch) {
             self.landing as f32
         } else {
             self.pose[7] as f32
@@ -170,7 +172,7 @@ impl Finger {
     ) {
         let id = self.id() + if right { 5 } else { 0 };
         let p = &hand[id * PROBES..];
-        let angle = if self.action == Action::Rest {
+        let angle = if matches!(self.action, Action::Rest | Action::Touch) {
             self.landing
         } else {
             self.pose[7]
@@ -208,7 +210,7 @@ impl Finger {
             || !(0.0..=limit).contains(&pose[6])
             || pose[7].abs() > PI
             || (action == Action::Hammer && pose[7] != 0. && !(0.003..=0.008).contains(&pose[7]))
-            || (action == Action::Rest
+            || (matches!(action, Action::Rest | Action::Touch)
                 && (!(0.045..=0.3).contains(&pose[7]) || !(0.0001..=0.002).contains(&pose[6])))
             || !(0.0..=19.).contains(&pose[9])
             || pose[9].fract() != 0.
@@ -217,7 +219,15 @@ impl Finger {
         }
         let left = !matches!(action, Action::Stroke | Action::Rest);
         let point = pose[8];
-        if left {
+        if action == Action::Touch {
+            if pose[0] == 0.
+                || pose[9] != 0.
+                || span.fret != 0.
+                || !(0.010..=span.length - 0.010).contains(&point)
+            {
+                return false;
+            }
+        } else if left {
             let width = span.length_at(pose[9] - 1.) - span.length_at(pose[9]);
             if !(0.001..=width).contains(&point) || pose[9] == 0. || pose[0] == 0. {
                 return false;
@@ -248,7 +258,7 @@ impl Finger {
             }
         }
         let x = span.length_at(pose[9]);
-        let start = if left {
+        let start = if left && action != Action::Touch {
             span.clearance(span.fret, x).max(0.)
         } else {
             0.
@@ -289,9 +299,13 @@ impl Finger {
                 6. => Action::Peel,
                 8. => Action::Rising,
                 9. => Action::Rest,
+                10. => Action::Touch,
                 _ => return false,
             };
             if a == Action::Rest && h[6].abs() > std::f64::consts::FRAC_PI_2 {
+                return false;
+            }
+            if a == Action::Touch && (h[6] != 0. || !(0.0..=p[7]).contains(&h[1])) {
                 return false;
             }
             if !self.setup(hand, a, (&*p).try_into().unwrap(), span) {
@@ -546,6 +560,12 @@ impl Finger {
         Some(force)
     }
 
+    pub fn withdraw(&mut self) {
+        // Reverse the approach at its current depth. There is no
+        // fixed end to raise and no basis to transfer.
+        self.age = self.age.max(self.pose[7] - self.age.min(0.050));
+    }
+
     /// Bring the soft pad back to a vibrating span and withdraw along
     /// the same normal. Each joint responds to both components of the
     /// contact reaction. The resting pad has no sweep onto the nail.
@@ -560,7 +580,16 @@ impl Finger {
             self.start = (toward - cushion::CLEAR).max(0.);
         }
         let motor = |t: f64| {
-            let u = ease(t.min(self.pose[7] - t) / 0.020);
+            let reach = t.min(self.pose[7] - t);
+            if self.action == Action::Touch {
+                // Decelerate to the unloaded line, then transfer the
+                // weight gently. Snapping a loaded pad off the span
+                // would itself excite a substantial transverse wave.
+                let settle = 0.030_f64.min(0.5 * self.pose[7] - 0.020);
+                return self.pose[6] * ease((reach - 0.020) / settle)
+                    - cushion::CLEAR * (1. - ease(reach / 0.020));
+            }
+            let u = ease(reach / 0.020);
             (self.pose[6] + cushion::CLEAR) * u - cushion::CLEAR - self.start * (1. - u)
         };
         let advance = motor(self.age);
@@ -595,6 +624,9 @@ impl Finger {
     }
 
     pub fn prepare(&self, span: &Span) -> Patch {
+        if self.action == Action::Touch {
+            return span.patch(self.pose[8], cushion::HALF);
+        }
         let x = span.length_at(self.fret());
         if x >= span.length {
             return Patch::default();

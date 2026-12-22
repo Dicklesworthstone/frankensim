@@ -1369,6 +1369,28 @@ mod tests {
     }
 
     #[test]
+    fn g1_guide_on_a_warp_thread_spares_waves_with_a_node_under_the_pad() {
+        // The integral of sin(n pi x/L) over a patch symmetric
+        // about L/k vanishes for every multiple of k. A closing
+        // fundamental in the same thread must still lose energy.
+        for k in 2..=4 {
+            let mut s = line();
+            let p = s.patch(s.length / k as f64, 0.00325);
+            s.terms[0].motion[0][1] = 0.01;
+            for i in [k - 1, 2 * k - 1] {
+                s.terms[i].motion[0][1] = -0.02;
+            }
+            let before = energy(&s);
+            let [force, _] = s.press(&p, 0., [0.; 2], [0.3, 0.6], 0.25, [1., 0.]);
+            assert!(force > 0. && energy(&s) < before);
+            assert!(s.terms[0].motion[0][1] < 0.01);
+            for i in [k - 1, 2 * k - 1] {
+                assert!((s.terms[i].motion[0][1] + 0.02).abs() < 1e-16);
+            }
+        }
+    }
+
+    #[test]
     fn g1_half_span_maps_second_mode_to_fundamental() {
         let mut s = line();
         s.terms[1].motion[0] = [0.07, 0.13];

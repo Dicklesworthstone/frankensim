@@ -141,7 +141,9 @@ impl StringPort {
             self.span.patch(self.point + 0.0035, 0.0016),
         ];
         for (d, f) in self.left.iter().enumerate() {
-            if matches!(f.action, Action::Seat | Action::Hammer | Action::Peel) {
+            if f.action == Action::Touch {
+                self.pad[d] = f.prepare(&self.span);
+            } else if matches!(f.action, Action::Seat | Action::Hammer | Action::Peel) {
                 self.pad[d] = f.prepare(&self.span);
                 self.crown[d] = self.span.patch(self.span.length_at(f.fret()), 0.);
             }
@@ -206,7 +208,9 @@ impl StringPort {
         if !finger.setup(hand, Action::Stroke, pose, &self.span) {
             return false;
         }
-        if self.span.fret != pose[9] && (!free || !self.span.restop(pose[9], [0.; 2])) {
+        if self.span.fret != pose[9]
+            && (!free || self.touching() || !self.span.restop(pose[9], [0.; 2]))
+        {
             return false;
         }
         finger.start = -clearance;
@@ -228,6 +232,27 @@ impl StringPort {
         self.point = pose[8];
         self.damping = 0;
         self.locate();
+        true
+    }
+
+    fn touching(&self) -> bool {
+        self.left.iter().any(|f| f.action == Action::Touch)
+    }
+
+    /// Load a free line without changing either support or excluding
+    /// a simultaneous drive elsewhere along it. Station in metres.
+    pub fn touch(&mut self, hand: &[f64], pose: [f64; finger::WIDTH]) -> bool {
+        if self.return_at != 0
+            || self.left.iter().any(|f| f.action != Action::Clear)
+            || !(1.0..=4.0).contains(&pose[0])
+        {
+            return false;
+        }
+        let d = pose[0] as usize - 1;
+        if !self.left[d].setup(hand, Action::Touch, pose, &self.span) {
+            return false;
+        }
+        self.pad[d] = self.left[d].prepare(&self.span);
         true
     }
 
@@ -268,7 +293,7 @@ impl StringPort {
     }
 
     pub fn place(&mut self, hand: &[f64], pose: [f64; finger::WIDTH], hammer: bool) -> bool {
-        if !(1.0..=4.0).contains(&pose[0]) {
+        if !(1.0..=4.0).contains(&pose[0]) || self.touching() {
             return false;
         }
         let d = pose[0] as usize - 1;
@@ -337,6 +362,10 @@ impl StringPort {
         if f.action == Action::Rising {
             return true;
         }
+        if f.action == Action::Touch {
+            f.withdraw();
+            return true;
+        }
         if f.action != Action::Clear && f.fret() == self.span.fret {
             // Quiet lift. Let the relaxed pad absorb the moving part of
             // the old length before opening the span under the next finger.
@@ -354,6 +383,11 @@ impl StringPort {
     pub fn mute(&mut self) {
         self.damping = 1280;
         self.right.action = Action::Clear;
+        for f in &mut self.left {
+            if f.action == Action::Touch {
+                f.action = Action::Clear;
+            }
+        }
     }
 
     pub fn pressure(&self) -> f64 {
@@ -481,6 +515,15 @@ impl StringPort {
             }
         }
         if restore {
+            if self.right.action == Action::Touch {
+                return false;
+            }
+            if let Some(j) = self.left.iter().position(|f| f.action == Action::Touch) {
+                let active = self.left.iter().filter(|f| f.action != Action::Clear);
+                if self.return_at != 0 || self.left[j].id() != j + 1 || active.count() != 1 {
+                    return false;
+                }
+            }
             self.locate();
         }
         true
@@ -533,6 +576,9 @@ impl StringPort {
             let p = &mut probe[(j + 1) * PROBES..][..PROBES];
             match self.left[j].action {
                 Action::Clear => (),
+                Action::Touch => {
+                    self.left[j].rest(&mut self.span, &self.pad[j], p);
+                }
                 Action::Rising if self.return_at == 0 || self.left[j].fret() != self.span.fret => {
                     self.left[j].action = Action::Clear;
                 }
