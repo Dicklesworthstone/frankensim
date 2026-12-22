@@ -8,9 +8,8 @@ same change.
 
 ## DSR is the CI source of truth
 
-GitHub Actions is unavailable/throttled for this account, so FrankenSim uses
-DSR as the primary CI and release runner. Agents should use DSR instead of
-waiting on or citing GitHub Actions:
+FrankenSim uses DSR for all CI and release builds. Run the following commands
+from the canonical checkout on `main`.
 
 ```bash
 dsr repos info frankensim
@@ -18,19 +17,12 @@ dsr quality --tool frankensim
 dsr build frankensim --target darwin/arm64
 ```
 
-The GitHub workflow files remain in the repo as manual executable specs for the
-gate shape and as historical documentation. They are not automatic push/PR
-criteria.
-
-## Workflows
+## DSR commands
 
 | Workflow | Trigger | What it proves |
 | --- | --- | --- |
 | `dsr quality --tool frankensim` | manual DSR command | configured fmt, clippy `-D warnings`, workspace unit + conformance tests, xtask policy gates, constellation drift, required quality lanes, x86 cross-check; see the external-wrapper limitations below |
 | `dsr build frankensim --target darwin/arm64` | manual DSR command | native release artifact build for the configured Apple Silicon lane |
-| `ci.yml` | manual GitHub dispatch only | archived/manual version of the fmt, clippy, test, policy, and constellation gate shape |
-| `nightly.yml` | manual GitHub dispatch only | archived/manual version of the full dev/release suites and retained fs-ledger run record |
-| `ci-self-test.yml` | manual | meta-tests: injected failures demonstrably turn the gates red |
 
 ### ASCENT conformance profiles
 
@@ -789,34 +781,30 @@ not yet an evidence-complete aggregate. As of this revision, external DSR:
 Its separately configured top-level Cargo checks/build also need `--locked`.
 Until those external issues are fixed, a bare "DSR 8/8" line is not sufficient
 evidence by itself. Cite the exact repo-local `verdicts.jsonl`, full-log paths,
-before/after snapshot, HEAD, and lock identities emitted by these scripts. DSR
-remains the required orchestrator; this is an explicit no-claim boundary on its
-current aggregate receipt, not permission to substitute GitHub Actions.
+before/after snapshot, HEAD, and lock identities emitted by these scripts.
+Run all repository gates through DSR.
 
 ## Decalogue mapping (plan patch Rev 25)
 
 | Principle | Gate | Status |
 | --- | --- | --- |
-| P1 pure Rust, Franken-only | `xtask check-deps` + `check-unsafe` capsule registry lint | **live** (`ci.yml`) |
+| P1 pure Rust, Franken-only | `xtask check-deps` + `check-unsafe` capsule registry lint | **live** (`check-all`) |
 | P2 determinism | G5 audit: bit-identical re-run of seeded suites across thread counts | **deferred** — owning bead: determinism audit harness; unit-level determinism asserted in crate suites today |
 | P3 differentiable-or-certifiable | gradient-check merge gate (adjoint vs dual/FD; a solver without a passing check cannot merge, §8.7) | **deferred** — wired when fs-ad adjoint infra + first solver land; fs-vskeleton already self-gates its adjoint in-run |
 | P4 budgets first | Five-Explicits lint on ledger ops | **live in fs-ledger API** (structured rejection); IR-level admission lint deferred to fs-ir |
 | P5 structure preservation | exact-sequence / conservation G0 law suites | **partial** — review-checklist status; suites land with fs-feec |
 | P6 roofline-honest | perf-regression bands vs ledgered baselines (§14.4) | **partial** — fs-roofline harness + regress statistics live (fz2.4/fz2.4.1); per-crate `#[ignore]`d perf lanes ledger attainment with anti-collapse floors; TARGET certification requires a quiet reference machine (shared-workbench noise swings axes ±15%+, measured), so gates report targets and assert floors until then |
-| P7 cancellation-correct | G4 storm gate (kill/cancel batteries, leak accounting) | **partial** — fs-ledger kill -9 battery runs in `ci.yml` today; executor-wide storms land with fs-exec |
+| P7 cancellation-correct | G4 storm gate (kill/cancel batteries, leak accounting) | **partial** — fs-ledger kill -9 battery runs in the workspace tests today; executor-wide storms land with fs-exec |
 | P8 one data model | conformance suites over shared complex/cochain types | **deferred** — with fs-geom/fs-feec |
 | P9 provenance-complete | golden-ledger replay + integrity re-hash; constellation drift + golden-coupling gates | **partial** — integrity, drift, `check-goldens` coupling discipline, and bootstrap fetch-provenance live; replay gate lands with fs-ledger time travel |
 | P10 agent-first | JSONL verdicts from every suite retained as artifacts; structured-error schema validation | **partial** — repo-local quality/x86 verdict and full-log retention live; external DSR aggregation limitations are named above; catalog no-drift gate lands with fs-ir |
 
-## Gate meta-tests (are the gates real?)
+## How a release is gated
 
-`ci-self-test.yml` proves the wiring by injection:
+The release operator runs `dsr quality --tool frankensim`, reviews the
+results and uses `dsr build` to produce the binaries.
 
-1. `FS_CI_INJECT_FAILURE=1` arms a deliberately failing xtask test → the test
-   gate must go red (asserted by inverting the step's exit code).
-2. A seeded formatting violation → `cargo fmt --check` must go red.
-3. The xtask unit battery seeds layer/dependency/contract/unsafe violations
-   and asserts each is caught (`cargo test -p xtask -- seeded`).
-
-A green `ci-self-test` run is the evidence that a red gate blocks; run it
-after any change to the workflows or to xtask's checks.
+To check the policy tests directly, run
+`cargo test -p xtask -- seeded_layer_violation seeded_forbidden_external_dependency contracts_lint unsafe_check_end_to_end`.
+These tests exercise the layer, dependency, contract and unsafe-code checks
+against fixtures with known violations.
