@@ -119,14 +119,16 @@ body.expanded{overflow:hidden}
 #caption,#renderer,#stageTools{position:absolute;z-index:2}
 #renderer,#caption{pointer-events:none;text-shadow:0 1px 3px #101010,0 1px 6px black;max-width:calc(100% - 170px)}
 #caption{top:16px;left:20px;color:var(--white);letter-spacing:.04em}
-#renderer{bottom:15px;left:20px;color:#b8c2b6;letter-spacing:0;font-size:10px}
+#renderer{bottom:11px;left:15px;min-height:30px;padding:4px 8px;color:#d4ddd1;background:#101414b3;font:10px/1.4 var(--mono);white-space:normal}
+#renderer:enabled{pointer-events:auto}
+#renderer:enabled::after{content:"⇄";color:var(--aqua);margin-left:7px;font:15px/1 system-ui;vertical-align:middle}
+#renderer:disabled{opacity:1;border-color:transparent;background:transparent}
 #stageTools{bottom:11px;right:15px;gap:5px}
 #stageTools button{background:#101414b3;min-width:32px;padding:4px 8px;min-height:30px}
 #stageTools button:hover{background:#161917}
 #stageTools #deepLayer[aria-pressed=true]{background:#ff9387;color:var(--ink)}
 #window.studying{--strip:36%}
-#window.studying #renderer{bottom:calc(var(--strip) + 10px)}
-#window.studying #stageTools{bottom:calc(var(--strip) + 7px)}
+#window.studying :is(#renderer,#stageTools){bottom:calc(var(--strip) + 7px)}
 #studies{position:absolute;inset:auto 0 0;height:var(--strip);display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 #studies button{border:0;border-top:3px solid #0d1413;border-radius:0;position:relative;display:flex;align-items:end;justify-content:space-between;padding:9px 12px;background:linear-gradient(transparent 72%,#091311ed);font-weight:550;text-shadow:0 1px 3px black;outline-offset:-3px}
 #studies button+button{border-left:3px solid #0d1413}
@@ -259,7 +261,7 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  main{display:flex;flex-direction:column}
  .stage{overflow:hidden;border:1px solid var(--border);border-radius:12px 12px 0 0}
  #window{height:clamp(288px,70vw,410px);min-height:0}
- #renderer{font-size:9px;bottom:12px;left:12px}
+ #renderer{font-size:9px;bottom:7px;left:8px;padding-inline:5px}
  #caption{max-width:92%;top:10px;left:12px;font-size:10px}
  #angles{top:30px;left:12px;font-size:10px}
  #stageTools{bottom:7px;right:8px}

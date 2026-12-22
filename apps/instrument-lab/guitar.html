@@ -80,7 +80,7 @@
     <button id="bones" aria-pressed="false" hidden>Bones only</button>
     <button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button>
    </div>
-   <small id="renderer">Preparing the instrument…</small>
+   <button id="renderer" type="button" disabled>Preparing the instrument…</button>
    <div id="studies" hidden role="group" aria-label="Enlarge a live view. Press again for the whole instrument.">
     <button data-camera="pads" aria-pressed="false" aria-label="Fretting fingertips"><span>Fretting</span><canvas aria-hidden="true"></canvas><small></small></button>
     <button data-camera="wrist" aria-pressed="false" aria-label="Picking wrist and tendons"><span>Wrist</span><canvas aria-hidden="true"></canvas><small></small></button>
@@ -283,6 +283,7 @@
  <p>In Spectrum, listen one metre from the saddle. The ticks mark the direct sound and the first 24 reflected paths in the opening 60 ms. Each part of the guitar reaches the microphone at a slightly different time. The studio follows up to 18 wall reflections per path and the recital hall up to 20. Both rooms are imagined. The walls absorb sound according to the angle of arrival, and the air takes more energy from high frequencies. Select Direct to hear the guitar alone.</p>
  <p>Space plays or pauses. While paused, use the sample buttons for an exact instant. Slower playback also lowers pitch. In Hands, select a finger and zoom in to follow its tip. Tap a string to hold its measurements on screen.</p>
  <p>Drag to orbit. Shift-drag or slide two fingers to pan. Pinch or scroll to zoom. To use the keyboard, Tab to the model. The arrow keys turn it, Shift and arrows pan, + and − zoom, and Home resets the view.</p>
+ <p>The instrument opens in WebGL 2 for smooth playback with all three close-ups. If your device supports WebGPU, press the renderer name at the lower left to try FrankenThreeD’s studio lighting. Press it again to switch back. You can change the lighting while a note is playing or paused.</p>
 </dialog>
 <script type="module" src="./src/guitar.js"></script>
 </body></html>

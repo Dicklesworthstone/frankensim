@@ -73,7 +73,6 @@ function recital(parent,saddle){
 }
 
 export async function makeStage(canvas,a,report) {
-  const adapter=loadRenderer&&navigator.gpu?.requestAdapter?.().catch(()=>null);
   const scene=new T.Scene();
   scene.environment=lightProbe();
   scene.environmentIntensity=.245;
@@ -485,24 +484,57 @@ export async function makeStage(canvas,a,report) {
     ring.classList.toggle("loaded",stroke?stroke.load>0:pose.pressure>0);
     ring.classList.toggle("inset",!!inset);
   }
-  const configure=()=>{
-    width=height=0;
+  // A canvas can only host one kind of context. Keep the original WebGL
+  // canvas drawing while FrankenThreeD loads, and reuse both on later swaps.
+  const glShadow=key.shadow,gpuShadow=glShadow.clone();
+  let gl,gpu,loading=false,returning=false;
+  let canGPU=!!(loadRenderer&&navigator.gpu?.requestAdapter);
+  function describe(){
+    const active=canvas.dataset.renderer,other=device?"WebGL 2":"FrankenThreeD · WebGPU";
+    const busy=loading?"Loading FrankenThreeD…":returning?"Switching to WebGL 2…":
+      !device&&lost?"Restoring WebGL 2…":"";
+    name.disabled=!!busy||(device?!gl||lost:!canGPU);
+    name.textContent=busy||active;
+    name.title=busy||active+" · "+(name.disabled?other+" unavailable":"Switch to "+other);
+    name.setAttribute("aria-label",name.title);
+  }
+  function activate(next){
+    renderer=next;
+    device=next!==gl;
+    const target=next.domElement;
+    if(target!==canvas){
+      target.hidden=canvas.hidden;
+      delete target.dataset.ready;
+      delete target.dataset.build;
+      delete target.dataset.idle;
+      canvas.replaceWith(target);canvas=target;
+    }
+    width=height=delayed=lastFrame=0;
+    // Native camera capture changes the clip convention on the parent and
+    // its children. Restore it before layout projects the first overlay.
+    key.shadow=device?gpuShadow:glShadow;
+    for(const c of [views,...views.cameras,key.shadow.camera]){
+      c.coordinateSystem=renderer.coordinateSystem;
+      c.updateProjectionMatrix();
+    }
     renderer.shadowMap.enabled=true;
     renderer.shadowMap.type=T.PCFShadowMap;
-  };
+    attach();describe();draw();
+  }
   function webgl(){
-    renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:"high-performance"});
-    renderer.toneMapping=T.AgXToneMapping;
-    renderer.toneMappingExposure=1.14;
+    gl=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:"high-performance"});
+    gl.toneMapping=T.AgXToneMapping;
+    gl.toneMappingExposure=1.14;
     canvas.addEventListener("webglcontextlost",event=>{
       event.preventDefault();lost=true;
-      name.textContent="Restoring WebGL 2…";
+      describe();
     });
     canvas.addEventListener("webglcontextrestored",()=>{
-      lost=false;configure();name.textContent=canvas.dataset.renderer;draw();
+      lost=false;
+      if(device)describe();else activate(gl);
     });
-    configure();
-    canvas.dataset.renderer="WebGL 2 · fallback";
+    canvas.dataset.renderer="WebGL 2 · Fast";
+    activate(gl);
   }
   function attach(){
     // Screen-plane motion in metres. Use the same units for a pinch,
@@ -573,19 +605,29 @@ export async function makeStage(canvas,a,report) {
     document.querySelector("#away").onclick=()=>adjust(.82);
     document.querySelector("#near").onclick=()=>adjust(1/.82);
   }
-  function fallback(){
-    if(!device)return;
-    device=false;
-    renderer?.dispose?.();
-    const copy=canvas.cloneNode(false);
-    delete copy.dataset.ready;
-    canvas.replaceWith(copy);canvas=copy;
-    webgl();attach();
+  function backToGL(){
+    // The native draw may still own the shared scene until its promise settles.
+    if(running){returning=true;describe();}
+    else activate(gl);
+  }
+  function failedGPU(e){
+    if(!gpu)return;
+    console.warn("FrankenThreeD unavailable",e);
+    gpu.dispose();
+    gpu=null;canGPU=false;
+    if(!device)describe();
+    else if(gl)backToGL();
+    else {
+      renderer=null;
+      name.disabled=true;
+      name.title=name.textContent="3D unavailable";
+      name.setAttribute("aria-label",name.title);
+    }
   }
   async function draw(refinements=48) {
     clearTimeout(settle);
     if(running){pending=true;return;}
-    if(!renderer||!latest||lost||canvas.hidden)return;
+    if(!renderer||!latest||(!device&&lost)||canvas.hidden)return;
     running=true;
     const d=latest;
     try {
@@ -608,34 +650,34 @@ export async function makeStage(canvas,a,report) {
         const scale=delayed===6&&!d.study?.78:1;
         if(renderer.getRenderScale()!==scale)renderer.setRenderScale(scale);
         await renderer.renderAsync(scene,d.study?views:camera);
+        if(!gpu||returning)return;
       }else{
         // ArrayCamera leaves the WebGL viewport at the last inset.
         if(!d.study)renderer.setViewport(0,0,width,height);
         renderer.render(scene,d.study?views:camera);
       }
       if(device)canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
-      if(name.textContent!==canvas.dataset.renderer)name.textContent=canvas.dataset.renderer;
       canvas.dataset.ready=d.view;
       canvas.dataset.build=d.build;
     } catch(e){
       if(!device){report(e);lost=true;}
-      else {
-        console.warn("FrankenThreeD unavailable",e);
-        fallback();pending=true;
-      }
+      else failedGPU(e);
     } finally {
       running=false;
-      if(pending){pending=false;draw();}
-      else if(device&&refinements&&!d.moving&&!d.study&&canvas.dataset.idle!=="converged-reuse"){
+      if(returning){returning=pending=false;activate(gl);}
+      else if(pending){pending=false;draw();}
+      else if(device&&gpu&&refinements&&!d.moving&&!d.study&&canvas.dataset.idle!=="converged-reuse"){
         settle=setTimeout(()=>draw(refinements-1),24);
       }
     }
   }
-  reframe("full");
-  const first=await adapter;
-  if(first){
-    device=true;
+  async function webgpu(){
+    if(gpu){activate(gpu);return;}
+    loading=true;describe();
+    let next;
     try {
+      const first=await navigator.gpu.requestAdapter();
+      if(!first)throw new Error("No WebGPU adapter");
       const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
       const GPU=createWebGPURendererClass(three,{
         firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:1024,
@@ -644,17 +686,27 @@ export async function makeStage(canvas,a,report) {
         agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
         dof:{focusDistance:1.2,fStop:14,focalLengthMm:55,maxCocPx:2}
       });
-      renderer=new GPU({canvas,alpha:true,antialias:true});
-      await renderer.init();
-      configure();
-      canvas.dataset.renderer="FrankenThreeD · WebGPU";
-      renderer.onDeviceLost=()=>{fallback();draw();};
+      next=new GPU({canvas:canvas.cloneNode(false),alpha:true,antialias:true});
+      await next.init();
     } catch(e){
+      next?.dispose();
+      loading=canGPU=false;
+      if(!gl)throw e;
       console.warn("Could not initialize FrankenThreeD",e);
-      fallback();
+      describe();return;
     }
-  } else webgl();
-  attach();
+    loading=false;gpu=next;
+    gpu.domElement.dataset.renderer="FrankenThreeD · WebGPU";
+    gpu.onDeviceLost=failedGPU;
+    activate(gpu);
+  }
+  reframe("full");
+  try {webgl();}
+  catch(e){
+    if(!canGPU)throw e;
+    await webgpu();
+  }
+  name.onclick=()=>device?backToGL():webgpu();
   new ResizeObserver(()=>draw()).observe(canvas.parentElement);
   return {frame:reframe,render(d){
     latest=d;
