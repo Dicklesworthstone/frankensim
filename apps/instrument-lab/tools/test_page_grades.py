@@ -36,7 +36,9 @@ class PageGradesTests(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             pair = dict(note=c["note"], dynamic="mf", ours=dict(git_sha=c["git_sha"], raw_wav_sha256=graded_audio), real={},
                         metrics=[dict(id="spec_db", unit="dB", gap=3.0, ruler=[dict(value=2.0)], ruler_strict=[dict(value=2.0)],
-                                      inside_loose=False, inside_strict=False)])
+                                      inside_loose=False, inside_strict=False),
+                                 dict(id="f0_cents", unit="cents", gap=1.0, real=294.0, ours=293.8, ruler=[dict(value=2.0)],
+                                      ruler_strict=[dict(value=2.0)], inside_loose=True, inside_strict=True)])
             (folder / "pair.json").write_text(json.dumps(pair))
             return dict(ok=True)
 
@@ -66,10 +68,11 @@ class PageGradesTests(unittest.TestCase):
     def test_committed_grades_are_complete_and_use_no_untouched_note(self):
         splits = json.loads(pg.gl.SPLITS_PATH.read_text())["families"]
         rows = pg.rows_of(pg.LEDGER)
-        self.assertGreaterEqual(len({r["family"] for r in rows}), 6)
+        self.assertEqual({r["family"] for r in rows}, set(pg.PAGES))
         for r in rows:
             self.assertEqual(pg.gl.verify_row(r), [], r["row_id"])
             self.assertEqual(r["binary_id"], pg.engine_id(dict(r["page"], page=r["page"]["url"])))
+            self.assertGreater(min(r["pitch_hz"].values()), 20.0)
             self.assertIn(r["note"], splits[r["family"]]["tuned"])
 
 

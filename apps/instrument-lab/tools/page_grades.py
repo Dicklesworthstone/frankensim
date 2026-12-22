@@ -8,7 +8,8 @@
 
 page_note.mjs records the notes from the live page, without sound. instrgrade grades them. One row per note goes into
 data/instruments/page-grades.jsonl, in the grade ledger's format, with the SHA-256 of the page's engine and of the audio.
-The left channel is graded. DIR of --library holds grade/library.json and real/wav48, as instrgrade/buildlib.py writes them.
+The left channel is graded. DIR of --library holds grade/library.json and real/wav48, as instrgrade/buildlib.py writes them,
+and for an instrument with a `set` below SET/library.json, SET/references.json and SET/wav, from instrgrade/build_screened_lib.py.
 A note set aside in held-out-notes.json is refused without --open-set-aside REASON.
 """
 from __future__ import annotations
@@ -36,6 +37,15 @@ PAGES = {
     "clarinet": dict(url="clarinet/?play", notes=["D3", "A4", "G5"]),
     "oboe": dict(url="oboe/oboe-live", notes=["D4", "Bb4", "G5"]),
     "guitar": dict(url="classical-guitar/", notes=["E2", "B3", "E4"], options=["--press", "Play by hand", "--rest", "6"]),
+    "piano": dict(url="music/", notes=["A3", "C6"], options=["--press", "Start the live piano", "--rest", "6"], set="piano-uiowa"),
+    # The recorded notes are short, so the page plays short ones.
+    "tin-whistle": dict(url="tin-whistle/?live", notes=["D5", "A5", "D6"], options=["--hold", "0.35"], set="tin-whistle-waltons",
+                        conditions=dict(release="short")),
+}
+MISSING = {
+    "organ": "the usable recordings are three notes set aside for a later check and one rank of 16 foot pipes",
+    "duduk": "no recorded note was clean enough to measure",
+    "harpsichord": "the reference set has no recording of one",
 }
 # In words a listener can use. The grader's own labels are in each row's measures.
 WORDS = {
@@ -44,7 +54,7 @@ WORDS = {
     "partial_traj_db": "how the partials swell and fade", "partial_freq_cents": "tuning of the partials", "f0_cents": "pitch",
     "inharmonicity_B": "stretch of the partials", "odd_even_db": "odd against even partials", "hnr_db": "tone against noise",
     "attack_log2": "speed of the attack", "centroid_st": "brightness", "flux_db": "steadiness",
-    "tail_db": "how the sound dies away", "t60_log2": "ringing time",
+    "tail_db": "early decay", "decay_db_s": "decay of the partials",
 }
 
 
@@ -74,11 +84,17 @@ def show(rows):
     for r in rows:
         tally, worst = r["tally"], []
         for m in r["measures"]:
-            if m.get("inside_loose") is False:
+            # A pitch gap is mostly how the recorded instrument was tuned, so it counts in the tally but both pitches are printed.
+            if m.get("inside_loose") is False and m["id"] != "f0_cents":
                 worst.append((m["gap"] / max(m["ruler_values"]), WORDS.get(m["id"], m["id"])))
         far = ", ".join(f"{name} ({ratio:.1f} times the spread)" for ratio, name in sorted(worst, reverse=True)[:3])
         print(f"{r['family']} {r['note']}: {tally['loose']['inside']} of {tally['loose']['inside'] + tally['loose']['outside']} measures within the spread of real notes"
-              + (f"; furthest out: {far}" if far else ""))
+              + (f"; furthest out: {far}" if far else "") + "; {page:.1f} Hz against {recording:.1f} Hz recorded".format(**r["pitch_hz"]))
+
+
+def pitches(pair):
+    f0 = next(m for m in pair["metrics"] if m["id"] == "f0_cents")
+    return dict(page=round(f0["ours"], 3), recording=round(f0["real"], 3))
 
 
 def grade(family, a):
@@ -87,13 +103,17 @@ def grade(family, a):
     work = a.work / family
     session = record(family, work / "page", a.notes)
     engine = engine_id(session)
-    dc._init(str(a.library / "grade" / "library.json"), str(a.library / "real" / "wav48"), str(REPO / "data/instruments/references.json"))
+    own = a.library / PAGES[family].get("set", "")
+    library = (own / "library.json", own / "wav", own / "references.json") if own != a.library else (
+        own / "grade" / "library.json", own / "real" / "wav48", REPO / "data/instruments/references.json")
+    dc._init(*map(str, library))
     rows = []
     for played in session["notes"]:
         if played.get("silent"):
             raise SystemExit(f"{family} {played['note']}: the page does not play this note")
         c = dict(family=family, note=played["note"], dyn="mf", wav=played["file"], git_sha="not stated by the page",
-                 observer="the page's output, left channel", recipe=session["page"], open_set_aside=a.open_set_aside)
+                 observer="the page's output, left channel", recipe=session["page"], open_set_aside=a.open_set_aside,
+                 **PAGES[family].get("conditions", {}))
         result = dc._batch_job((c, str(work / "analysis")))
         if not result["ok"]:
             raise SystemExit(f"{family} {played['note']}: {result['error']}")
@@ -105,6 +125,7 @@ def grade(family, a):
         row["rendered_utc"] = session["recorded_utc"]
         row["page"] = dict(url=session["page"], engines=session["engines"], programs=session["programs"], browser=session["browser"],
                            velocity=played["velocity"], hold_s=played["hold_s"])
+        row["pitch_hz"] = pitches(pair)
         rows.append(gl.append_or_supersede_row(a.ledger, row))
     return rows
 
@@ -132,6 +153,9 @@ def main():
     a = ap.parse_args()
     if a.show:
         show([r for r in current(a.ledger) if not a.families or r["family"] in a.families])
+        for family, why in MISSING.items():
+            if not a.families:
+                print(f"{family}: not graded; {why}")
         return
     if not a.families or not a.work or not (a.check or a.library) or (a.notes and len(a.families) > 1):
         ap.error("name an instrument, --work, and --library unless --check; --notes takes one instrument")
