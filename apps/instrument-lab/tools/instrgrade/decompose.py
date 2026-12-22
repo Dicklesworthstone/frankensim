@@ -54,7 +54,7 @@ from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, d
                         matches_condition, midi_of, name_of, performance_matches, restore_conditions, rms_gap, same_condition, spectrum,
                         third_octave_bands, write_wav)
 
-DECOMPOSE_VERSION = "decompose-7"
+DECOMPOSE_VERSION = "decompose-8"
 PREROLL_S = 0.010  # both signals are cut this long before the detected onset
 MAX_S = 3.0
 ALIGN_TOL_MS = 1.5
@@ -655,7 +655,7 @@ class Note:
     def scalars(self):
         d = self.desc
         out = dict(f0_hz=self.f0, inharmonicity_B=self.B if self.B_fitted else None, odd_even_db=d["odd_even_db"], hnr_db=d["hnr_db"],
-                   attack_ms=d["attack_ms"], centroid_rel=d["centroid_rel"], hi_share_db=d["hi_share_db"],
+                   attack_ms=_attack_ms(d), centroid_rel=d["centroid_rel"], hi_share_db=d["hi_share_db"],
                    f0_sd_cents=d["f0_sd_cents"], level_db=self.level_db, duration_s=self.dur,
                    mean_centroid_hz=float(np.nanmean(self.centroid_hz)) if self.sound.any() else None,
                    mean_flux_db=float(np.mean(self.flux_db[self.sound])) if self.sound.any() else None)
@@ -762,7 +762,7 @@ METRICS = OrderedDict([
     ("inharmonicity_B", _m("Inharmonicity B", "B x 1e-4", "B x 1e-4", "Stiff-string law f_k = k f0 sqrt(1 + B k^2) fitted to the partials within 40 dB of the strongest; shown in units of 1e-4. Not measured with fewer than three of them.", ALL_CATS, "inharmonicity_B", 1e4)),
     ("odd_even_db", _m("Odd/even balance", "dB", "dB", "Level of the odd partials (3, 5, 7, 9) against the even ones (2-10).", ALL_CATS, "odd_even_db")),
     ("hnr_db", _m("Harmonics-to-noise", "dB", "dB", "Energy within 14 Hz of every harmonic against the energy between them, 80 Hz to 10 kHz, with the pitch held steady first, so vibrato and drift count as the tone.", ALL_CATS, "hnr_db")),
-    ("attack_log2", _m("Attack time 10-90%", "ms", "octaves of time", "Time for the 5 ms RMS envelope to rise from 10% to 90% of its steady (or peak) level; the gap is log2 of the ratio.", ALL_CATS, "attack_ms")),
+    ("attack_log2", _m("Attack time 10-90%", "ms", "octaves of time", "Time for the 5 ms RMS envelope to rise from 10% to 90% of its steady (or peak) level; the gap is log2 of the ratio. Not measured when the segment starts past the 90% point.", ALL_CATS, "attack_ms")),
     ("decay_db_s", _m("Partial decay rate", "dB/s", "dB/s", "Median over the first partials of the level slope after each partial's peak (decaying notes only).", ALL_CATS, "decay_med_db_s")),
     ("tail_db", _m("Level at 300–350 ms", "dB", "dB", "RMS relative to the loudest of the first seven aligned 50 ms blocks. "
                    "A block within 3 dB of the noise floor gives only a limit.", SAME_NOTE, "tail_db")),
@@ -816,6 +816,12 @@ def _partial_match(a, b):
     return [(i, kb[int(k)]) for i, k in enumerate(a.pk) if int(k) in kb]
 
 
+def _attack_ms(desc):
+    """The 10-90% attack, or None when the sound is already past 90% of its level where the segment starts: describe() then
+    finds both crossings at the first sample and returns 0, which is no attack time (the 5 ms window alone takes 4 ms to rise)."""
+    return desc["attack_ms"] if desc["attack_ms"] > 0 else None
+
+
 def compare(a: Note, b: Note):
     """Gaps between candidate `a` and reference `b` for every metric: {id: (gap >= 0 | None, signed a - b | None)}.
 
@@ -855,8 +861,9 @@ def compare(a: Note, b: Note):
     g["inharmonicity_B"] = (abs(a.B - b.B), a.B - b.B) if a.B_fitted and b.B_fitted else (None, None)
     for k in ("odd_even_db", "hnr_db"):
         g[k] = (abs(a.desc[k] - b.desc[k]), a.desc[k] - b.desc[k])
-    r = math.log2(max(a.desc["attack_ms"], 0.02) / max(b.desc["attack_ms"], 0.02))
-    g["attack_log2"] = (abs(r), r)
+    ta, tb = _attack_ms(a.desc), _attack_ms(b.desc)
+    r = math.log2(ta / tb) if ta and tb else None
+    g["attack_log2"] = (abs(r) if r is not None else None, r)
     dd = ([a.decay[i] - b.decay[j] for i, j in pairs[:6] if np.isfinite(a.decay[i]) and np.isfinite(b.decay[j])]
           if a.decay is not None and b.decay is not None else [])
     g["decay_db_s"] = (float(np.median(np.abs(dd))), float(np.median(dd))) if dd else (None, None)

@@ -461,6 +461,13 @@ class PartialGateTests(unittest.TestCase):
         self.assertEqual(dc.compare(thin, full)["inharmonicity_B"], (None, None))
         self.assertIsNone(thin.scalars()["inharmonicity_B"])
 
+    def test_a_sound_that_starts_past_its_attack_has_no_attack_to_compare(self):
+        a, b = note_of(tone()), note_of(tone(attack=0.08))
+        self.assertGreater(dc.compare(a, b)["attack_log2"][0], 0.5)
+        b.desc["attack_ms"] = 0.0  # what describe() returns when the first sample is already past the 90% point
+        self.assertEqual(dc.compare(a, b)["attack_log2"], (None, None))
+        self.assertIsNone(b.scalars()["attack_ms"])
+
 
 class GlideTests(unittest.TestCase):
     def test_a_note_whose_partials_are_all_offset_together_has_no_stiffness(self):
