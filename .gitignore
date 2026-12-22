@@ -123,10 +123,12 @@ frankensim_illustration.png
 /.wrangler/
 /apps/instrument-lab/cloudflare/.wrangler/tmp/
 
-# Compiler crash reports and the output of the compact-board cooling example.
+# Compiler crash reports and generated grids from the cooling examples.
 /rustc-ice-*.txt
 /crates/*/rustc-ice-*.txt
 /examples/cooling-cht/board.vtr
+/examples/cooling-cht/sgs-fields.vtr
+/examples/cooling-cht/vreman-graded-fields.vtr
 
 # === multi-repo ephemeral cleanup 2026-08-03 ===
 # Beads SQLite repair/backup snapshots (dotted suffix, distinct from

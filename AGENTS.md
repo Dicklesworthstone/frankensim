@@ -182,11 +182,13 @@ When this directory is a git repository, the default branch is `main`.
 
 ## RULE 2: NO GIT BRANCHES. NO GIT WORKTREES. EVER.
 
-**Never create, attach, or use any additional Git worktree for any reason.**
-Use only `/Users/jemanuel/projects/frankensim` on `main`. This permanent rule
-applies to every agent and tool, including detached worktrees, temporary
-builds, tests, reviews, recovery, and automated landing. If a tool creates
-another checkout, disable that behavior or choose a different tool.
+**Never create, attach, reuse, or work in a linked Git worktree for any reason.**
+The only permitted checkout is `/Users/jemanuel/projects/frankensim` on `main`.
+This rule is permanent and covers every agent, script, and tool, including
+detached or temporary worktrees for builds, tests, reviews, recovery, and
+automated landing. Before starting a tool that manages checkouts, disable
+automatic worktree creation. If it cannot run in the canonical checkout,
+choose a different tool. Never substitute a scratch clone.
 Inspect other revisions with `git show` and `git diff` from this checkout.
 The legacy mirror is read-only except for explicit fast-forwards from `main`.
 
