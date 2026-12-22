@@ -115,6 +115,75 @@ export async function makeStage(canvas,a,report) {
   }
   const backdrop=salon(scene);
   const camera=new T.PerspectiveCamera(27,1,.062,12);
+  // All four views share one evaluated hand, string surface and
+  // sample. Only the main camera takes orbit and zoom gestures.
+  const closeUps=["pads","wrist","nails"];
+  const views=new T.ArrayCamera([camera,...closeUps.map(()=>camera.clone())]);
+  for(const c of views.cameras)c.viewport=new T.Vector4();
+  const lens=new T.Quaternion(),rotation=new T.Euler();
+  function closeCamera(c,kind,grip,aspect,main){
+    let x,y,z,across,tall,az,el,roll;
+    if(kind==="pads"){
+      x=grip.wrist[0];y=grip.wrist[1]-51;z=12;
+      across=.127;tall=.076;az=-.27;el=.27;roll=PI-.08;
+    }else if(kind==="nails"){
+      x=-grip.wrist[2]*(latest.build==="bridge"&&!latest.manual?.51:1)-19;
+      y=grip.wrist[3]+34;z=16;
+      across=.122;tall=.068;az=-.48;el=.76;roll=PI+.74;
+    }else{
+      ({x,y,z}=grip.arms[1].wrist);
+      y-=24;
+      across=.219;tall=.102;az=.59;el=-.075;roll=PI/2-.11;
+    }
+    const aim=v(a.saddle+x*.001,y*.001,z*.001).applyQuaternion(stand.quaternion);
+    lens.setFromEuler(rotation.set(el,-az,-roll,"ZXY")).invert().premultiply(stand.quaternion);
+    let size=max(tall,across/aspect);
+    if(kind!=="wrist"){
+      // Reserve room for the nails and the caption. Keep a steady
+      // window through small strokes, but allow an extended thumb
+      // or a wide grip to displace the framing when necessary.
+      const u=v(1,0,0).applyQuaternion(lens),w=v(0,1,0).applyQuaternion(lens);
+      let x0=1,x1=-1,y0=1,y1=-1;
+      const first=kind==="pads"?1:5;
+      for(let j=first;j<first+4;j++){
+        const p=v(...grip.poses[j].joints[3]).multiplyScalar(.001);
+        p.x+=a.saddle;p.applyQuaternion(stand.quaternion).sub(aim);
+        const k=1.2/(1.2-p.dot(v(0,0,1).applyQuaternion(lens)));
+        const x=k*p.dot(u),y=k*p.dot(w);
+        x0=min(x0,x);x1=max(x1,x);y0=min(y0,y);y1=max(y1,y);
+      }
+      size=max(size,(x1-x0+.028)/aspect,(y1-y0+.025)/.76);
+      const dx=size*aspect*.5-.014;
+      aim.addScaledVector(u,max(x1-dx,0)+min(x0+dx,0))
+        .addScaledVector(w,max(y1+.012-size*.47,0)+min(y0-.013+size*.29,0));
+    }
+    if(main){
+      aim.add(pan);
+      lens.multiply(new T.Quaternion().setFromEuler(rotation.set(-pitch,yaw,0,"YXZ")));
+      pixel=size/main;
+    }
+    c.aspect=aspect;
+    c.position.set(0,0,1.2).applyQuaternion(lens).add(aim);
+    c.quaternion.copy(lens);
+    c.fov=360/PI*Math.atan(size/(main?zoom:1)/2.4);
+    c.updateProjectionMatrix();c.updateMatrixWorld();
+  }
+  function layoutViews(grip,w,h,upper){
+    // Native WebGPU addresses logical pixels from the top. WebGL
+    // addresses physical pixels from the bottom of the drawing buffer.
+    const ratio=device?1:renderer.getPixelRatio();
+    const H=Math.floor(h*ratio),W=Math.floor(w*ratio),top=Math.floor(upper*ratio);
+    camera.viewport.set(0,device?0:H-top,W,top);
+    for(const [i,key] of closeUps.entries()){
+      const c=views.cameras[i+1],u=Math.floor(i*W/3),end=Math.floor((i+1)*W/3);
+      c.viewport.set(u,device?top:0,end-u,H-top);
+      closeCamera(c,key,grip,(end-u)/(H-top),0);
+    }
+    // Keep the parent frustum wide enough to include both hands
+    // when the main camera is looking at only one fingertip.
+    views.position.set(0,0,1.5);views.fov=76;views.aspect=1;
+    views.updateProjectionMatrix();views.updateMatrixWorld();
+  }
   const target=v(0,0,0);
   // Perspective fit in the starting orbit. Include peg buttons, back
   // and heel, so varying the tilt on a phone never crops a bout.
@@ -151,6 +220,7 @@ export async function makeStage(canvas,a,report) {
   function reframe(name) {
     framing=name;zoom=1;pan.set(0,0,0);
     const pose={
+      anatomy:[.019,.028,.01,1.109,.427,-.095,.115,PI-.085],
       recital:[.02,-.136,-.138,1.36,1.08,.015,-.08,PI-.45],
       full:[.044,.056,-.024,1.06,.54,-.17,.22,PI-.246],
       neck:[-.176,0,0,.623,.223,-.1,.39,PI-.11],
@@ -184,7 +254,8 @@ export async function makeStage(canvas,a,report) {
       const scale=min(2.6,max(2,window.devicePixelRatio),Math.sqrt(2600000/(w*h)));
       renderer.setDrawingBufferSize(w,h,scale);
     }
-    camera.aspect=w/h;
+    const upper=latest.study?Math.round(h*.64):h;
+    camera.aspect=w/upper;
     if(framing==="head"||framing==="machines"){
       const ten=latest.card.wires.length===10;
       target.x=ten?-.426:-.394;
@@ -209,6 +280,14 @@ export async function makeStage(canvas,a,report) {
       }
     }
     stand.rotation.set(basePitch,-baseYaw,-tilt+.37*compact,"ZXY");
+    if(latest.study){
+      layoutViews(grip,w,h,upper);
+      if(latest.enlarged){
+        closeCamera(camera,latest.enlarged,grip,camera.aspect,upper);
+        return true;
+      }
+    }
+    camera.up.set(0,1,0);
     const aim=target.clone();
     // A fixed choice can be followed through a fast shift. Keep the
     // overview steady when the automatic choice changes between notes.
@@ -219,8 +298,8 @@ export async function makeStage(canvas,a,report) {
     }
     aim.applyQuaternion(stand.quaternion);
     const distance=1.2;
-    const size=framing==="full"?fit(aim,distance):max(span/camera.aspect,vertical);
-    pixel=size/h;
+    const size=framing==="full"||latest.study?fit(aim,distance):max(span/camera.aspect,vertical);
+    pixel=size/upper;
     aim.add(pan);
     camera.fov=360/PI*Math.atan(size/(zoom*2*distance));
     camera.position.set(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch)).multiplyScalar(distance).add(aim);
@@ -232,8 +311,8 @@ export async function makeStage(canvas,a,report) {
   const ring=document.querySelector("#fingertip"),angles=document.querySelector("#angles");
   const pad=new T.Vector3(),proximal=new T.Vector3(),distal=new T.Vector3();
   function mark(grip,d){
-    angles.hidden=!d.cut;
-    if(d.cut){
+    angles.hidden=!d.cut||d.study;
+    if(!angles.hidden){
       const pose=grip.poses[d.digit],bones=pose.joints;
       // Include deflection under load. The thumb's first link is its
       // metacarpal, so these joints have different anatomical names.
@@ -291,7 +370,7 @@ export async function makeStage(canvas,a,report) {
         // keep the point under the cursor or pinch centre in place.
         const change=latest?.focus?0:1/before-1/zoom;
         shift((x-box.left-box.width/2)*change-dx/before,
-          (y-box.top-box.height/2)*change-dy/before);
+          (y-box.top-box.height*(latest?.study?.32:.5))*change-dy/before);
       }
       draw();
     }
@@ -365,7 +444,7 @@ export async function makeStage(canvas,a,report) {
     try {
       const model=setup(d.card.wires.length);
       const grip=model.player(d);
-      dress(d.view==="whole"?grip:null,d);
+      dress(d.view==="whole"&&!d.study?grip:null,d);
       if(!layout(grip))return;
       mark(grip,d);
       model.guitar(d);
@@ -378,10 +457,14 @@ export async function makeStage(canvas,a,report) {
         if(!d.moving)delayed=0;
         else if(delayed<6)delayed=lastFrame&&now-lastFrame>38?delayed+1:0;
         lastFrame=d.moving?now:0;
-        const scale=delayed===6?.78:1;
+        const scale=delayed===6&&!d.study?.78:1;
         if(renderer.getRenderScale()!==scale)renderer.setRenderScale(scale);
-        await renderer.renderAsync(scene,camera);
-      }else renderer.render(scene,camera);
+        await renderer.renderAsync(scene,d.study?views:camera);
+      }else{
+        // ArrayCamera leaves the WebGL viewport at the last inset.
+        if(!d.study)renderer.setViewport(0,0,width,height);
+        renderer.render(scene,d.study?views:camera);
+      }
       if(device)canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
       if(name.textContent!==canvas.dataset.renderer)name.textContent=canvas.dataset.renderer;
       canvas.dataset.ready=d.view;
@@ -395,7 +478,7 @@ export async function makeStage(canvas,a,report) {
     } finally {
       running=false;
       if(pending){pending=false;draw();}
-      else if(device&&refinements&&!d.moving&&canvas.dataset.idle!=="converged-reuse"){
+      else if(device&&refinements&&!d.moving&&!d.study&&canvas.dataset.idle!=="converged-reuse"){
         settle=setTimeout(()=>draw(refinements-1),24);
       }
     }
@@ -407,7 +490,7 @@ export async function makeStage(canvas,a,report) {
     try {
       const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
       const GPU=createWebGPURendererClass(three,{
-        firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:256,
+        firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:1024,
         visualPreset:"studio",visualStaging:"none",autoIbl:"studio-softbox",
         agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
         dof:{focusDistance:1.2,fStop:14,focalLengthMm:55,maxCocPx:2}

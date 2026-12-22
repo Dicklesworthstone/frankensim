@@ -5,7 +5,7 @@ import {grips,grasp,harmonic,nodes,link,motion as command,tremolo} from "./guita
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
-import {score,probes,bandHz} from "./guitar-plots.js";
+import {score,probes,bandHz,tablature} from "./guitar-plots.js";
 import {MidiPlayer} from "./guitar-midi.js";
 import {listenToMidi} from "./live/midiPorts.ts";
 import {midiPermission} from "./live/midiInput.ts";
@@ -41,7 +41,13 @@ let chord="Open",shape,legato=false,rotating=false,apoyando=false,staccato=false
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false,bones=false;
 let flow=false,orbit=false;
-let instrumentFrame="recital",detailPlayer=false;
+const instrumentViews=["anatomy","full","recital","body","neck"];
+const studies=[...document.querySelectorAll("[data-camera]")];
+let instrumentFrame="anatomy",detailPlayer=false,enlarged="";
+let tabEnabled=true,tabHits=[],longest=0,chosen=-1;
+function tabIndex(t){
+  return player.events[chosen]?.[0]===t?chosen:locate(player.events,t);
+}
 const showingPlayer=()=>$("detail").value?detailPlayer:playerOn;
 const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
 function identify(section,row,event){
@@ -200,6 +206,19 @@ function render(){
     title("play",tr.playing?"Pause":t>=tr.limit-1?"Replay":"Play");
   }
   const gold=tr.name==="gold";
+  if(!$("tablature").hidden){
+    const open=player.tuning.map(n=>pitch(n-(gold?12:0)));
+    // Look back far enough for the tail of the longest written note.
+    const first=Math.max(0,locate(player.events,t-longest-RATE));
+    tabHits=tablature($("staff"),player,t,selected,open,first);
+    const index=tabIndex(t),e=player.events[Math.max(0,index)];
+    const name=pitch(player.tuning[e[1]]+e[2]-(gold?12:0));
+    const stroke=e[10]>0?"hammer-on":e[10]<0?"pull-off":["thumb","index","middle","ring"][e[6]];
+    const staff=$("staff");
+    staff.setAttribute("aria-valuenow",Math.max(1,index+1));
+    staff.setAttribute("aria-valuetext",name+", string "+stringName(e[1])+", fret "+e[2]+", "+stroke);
+    title("strokeName",index<0?"Frets · 0 open":t>=e[3]?"String "+stringName(e[1]):name+" · "+stroke);
+  }
   const card=gold?assembly.gold:assembly.wood;
   const resting=!manual&&player.covers.some(([on,n])=>on<=t&&t<on+n);
   const palm=resting&&view==="hands"&&closeUp!=="left"&&["-1","9"].includes($("digit").value);
@@ -210,6 +229,7 @@ function render(){
   for(let i=5;i<10;i++){
     if(section[SURFACE+i*TIP]===selected+1&&row[FINGERS+i*TIP+11]===9)pad=i;
   }
+  const study=view==="whole"&&instrumentFrame==="anatomy";
   const showHands=view==="hands"||(view==="whole"&&showingPlayer());
   const airMap=view==="air"&&pressure;
   const power=view==="plate"&&flow;
@@ -217,8 +237,8 @@ function render(){
   const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,decay,
     power,average:Number($("average").value),orbit,partial,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
-    showHands,cut:view==="hands"&&cut,bones,digit,palm,
-    trimSleeves:view==="hands"&&gripView()!=="hands",
+    showHands,study,enlarged,cut:study||view==="hands"&&cut,bones:!study&&bones,digit,palm,
+    trimSleeves:study||view==="hands"&&gripView()!=="hands",
     focus:view==="hands"&&Number($("digit").value)>=0,
     moving:tr.playing||manual,manual,ear:tr.ear,band:tr.band,isolate:tr.isolate,player,plan:tr.plan,section};
   const captions={
@@ -248,6 +268,23 @@ function render(){
     title("tag","03   /   "+(pad?"Damping":sub));
     title("lens",pad?"A returning fingertip":lens);
     title("lead",pad?"The vertical mark shows where the pad meets the string. Step back to the first bump in the force trace. Does the string lose contact again?":lead);
+  }
+  if(study){
+    // Sum simultaneous contacts, including a planted finger. The
+    // wrist readout reports the combined long flexor load in the hand.
+    let left=0,right=0,flexors=0;
+    for(let i=1;i<10;i++){
+      const k=FINGERS+i*TIP;
+      if(i<5)left+=row[k+7];
+      else{
+        right+=row[k+7];
+        flexors+=row[k+3]+row[k+4];
+      }
+    }
+    for(const [i,force] of [left,flexors,right].entries())
+      setText(studies[i].lastElementChild,force.toFixed(2)+" N");
+    const labels={pads:"Left · fingertip contact",wrist:"Right · wrist and tendons",nails:"Right · nail and pad"};
+    captions.whole=labels[enlarged]||captions.whole;
   }
   title("caption",captions[view]);
   if(!$("liveLine").hidden){
@@ -288,8 +325,17 @@ function render(){
   if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
 }
 
+function showTab(){
+  const available=view==="whole"&&["anatomy","recital"].includes(instrumentFrame)&&!transport.manual;
+  $("tabToggle").hidden=!available;
+  press("tabToggle",tabEnabled);
+  $("lead").hidden=available&&tabEnabled;
+  $("tablature").hidden=!$("lead").hidden;
+  if($("tablature").hidden)tabHits=[];
+}
 function show(name){
   view=name;
+  showTab();
   for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-pressed",String(b.dataset.view===view));
   const [sub,lens,lead]=description(view);
   const index=Object.keys(views).indexOf(view)+1;
@@ -305,8 +351,12 @@ function show(name){
   $("orbit").hidden=view!=="inside";
   $("mesh").hidden=power||(!["whole","plate","modes"].includes(view)&&!(view==="air"&&pressure));
   $("field").hidden=power||!["whole","plate"].includes(view);
-  for(const id of ["recital","full","body","neck","detail","player"])$(id).hidden=view!=="whole";
-  for(const id of ["recital","full","body","neck"])press(id,instrumentFrame===id);
+  const study=view==="whole"&&instrumentFrame==="anatomy";
+  $("studies").hidden=!study;
+  $("window").classList.toggle("studying",study);
+  for(const id of [...instrumentViews,"detail"])$(id).hidden=view!=="whole";
+  $("player").hidden=view!=="whole"||study;
+  for(const id of instrumentViews)press(id,instrumentFrame===id);
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
   $("bones").hidden=view!=="hands"||!cut;
   for(const id of ["rest","hammer","pull","plant","gesture"])$(id).hidden=view!=="hands"||transport.manual;
@@ -327,6 +377,8 @@ const details={
   soundhole:["A ring of inlay","Two rows of angled strips frame a mosaic around the soundhole. Zoom past the strings to read the label on the back of the instrument."],
 };
 function description(view){
+  if(view==="whole"&&instrumentFrame==="anatomy")return ["Anatomy","Touch & release",
+    "Enlarge a close-up to follow the stroke. The outer readings add up fingertip forces on each hand. The middle one tracks the pull of the right hand’s long flexor tendons. Watch the pale cords warm under load."];
   if(view==="hands"&&decay&&!lesson)return ["The player","What stopped the A?",
     "Compare the energy left after the thumb came back. The white line marks the first push against the pad. Try your own stroke with Staccato below."];
   if(view==="hands"&&lesson){
@@ -684,6 +736,31 @@ async function manual(){
 }
 function setup(){
   const tr=transport;
+  $("tabToggle").onclick=()=>{tabEnabled=!tabEnabled;showTab();redraw();};
+  const staff=$("staff");
+  function pauseAt(i){
+    if(opening||loading||tr.manual||!player.events[i])return;
+    const [t,s]=player.events[i];
+    chosen=i;
+    select(s,false);
+    go(t,false);
+  }
+  staff.onclick=e=>{
+    const {left,top}=staff.getBoundingClientRect();
+    let best,dist=19;
+    for(const {x,y,i} of tabHits){
+      const gap=Math.hypot(e.clientX-left-x,e.clientY-top-y);
+      if(gap<dist){dist=gap;best=i;}
+    }
+    if(best!=null)pauseAt(best);
+  };
+  staff.onkeydown=e=>{
+    const i=tabIndex(tr.current()),last=player.events.length-1;
+    const next={ArrowLeft:i-1,ArrowRight:i+1,ArrowDown:i-1,ArrowUp:i+1,Home:0,End:last,Enter:i}[e.key];
+    if(!Number.isInteger(next))return;
+    e.preventDefault();e.stopPropagation();
+    pauseAt(Math.min(last,Math.max(0,next)));
+  };
   const tune=$("tune"),plot=$("plot");
   function band(on){
     const hz=bandHz(tune.valueAsNumber/1000),label=Math.round(hz)+" Hz";
@@ -893,8 +970,18 @@ function setup(){
     press("player",showingPlayer());
     show("whole");
   };
-  for(const id of ["recital","full","body","neck"])$(id).onclick=()=>{
-    if(id==="recital")playerOn=true;
+  function enlarge(key){
+    enlarged=key;
+    for(const b of studies)b.setAttribute("aria-pressed",String(b.dataset.camera===enlarged));
+  }
+  for(const b of studies)b.onclick=()=>{
+    enlarge(enlarged===b.dataset.camera?"":b.dataset.camera);
+    stage?.frame("anatomy");
+    redraw();
+  };
+  for(const id of instrumentViews)$(id).onclick=()=>{
+    if(id==="recital"||id==="anatomy")playerOn=true;
+    enlarge("");
     $("detail").value="";inspect(id);
   };
   $("detail").onchange=()=>inspect($("detail").value||"full");
@@ -971,6 +1058,10 @@ function setup(){
 
 function stringControls(source){
   player=source;
+  chosen=-1;
+  $("staff").setAttribute("aria-valuemax",player.events.length);
+  longest=player.events.reduce((n,e)=>Math.max(n,e[3]-e[0]),0);
+  tabHits=[];
   const n=player.tuning.length;
   if(selected>=n)selected=0;
   ordered=player.events.slice().sort((a,b)=>onset(a)-onset(b));

@@ -1,9 +1,10 @@
 // Map the solved joint, nail and grip channels into the shared hand view.
-import {Group,Vector3} from "three";
+import {FrontSide,Group,Vector3} from "three";
 import {armPose} from "./anatomy/arm.js";
 import {neckBack,rightShoulder,wireY,wireZ,spanAt} from "./guitar-posture.js";
 import {FINGERS,HARMONICS,PIN,STOP,SURFACE,TIP} from "./guitar-engine.js";
 import {makeHandView} from "./anatomy/hand.js";
+import {makeWristView} from "./anatomy/wrist.js";
 import {movements,pluckingWrist} from "./guitar-movement.js";
 import nails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
 
@@ -91,10 +92,10 @@ export function makeHands(parent,assembly){
     group.position.x=assembly.saddle;
     parent.add(group);
   }
-  let close,full;
+  let close,full,wrists;
   let previous;
   return d=>{
-    concert.visible=d.showHands&&d.view==="whole";
+    concert.visible=d.showHands&&d.view==="whole"&&!d.study;
     study.visible=d.showHands&&!concert.visible;
     if(!d.showHands)return null;
     if(previous?.frame===d)return previous.grip;
@@ -128,6 +129,14 @@ export function makeHands(parent,assembly){
       ?full??=makeHandView(concert,{fullSleeve:true,closeSkin:true})
       :close??=makeHandView(study,{solidForearm:true,closeSkin:true});
     draw(grip,d.cut,d.cut&&d.bones);
+    if(study.visible){
+      const expose=d.cut&&!d.bones;
+      // Only the woven sleeve layers are single-sided. Leave the
+      // pad and nail surfaces intact in the cutaway.
+      for(const {material} of study.children)if(material.side===FrontSide)material.visible=!expose;
+      if(expose)wrists??=makeWristView(study);
+      wrists?.(grip,expose);
+    }
     previous={frame:d,grip};
     return grip;
   };

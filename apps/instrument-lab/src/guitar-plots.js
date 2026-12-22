@@ -51,6 +51,47 @@ export function score(canvas,{events,samples,bars,tuning}){
   }
 }
 
+// The score clock is the horizontal axis. Holds are the written
+// durations. The separate energy readout shows what actually rings.
+export function tablature(canvas,player,t,s,open,first){
+  const [c,w,h]=panel(canvas),n=player.tuning.length;
+  const spacing=h/n,start=30,cursor=start+.28*(w-start);
+  const left=cursor-start,right=w-cursor,step=max(210,(w-start)/1.12)/RATE;
+  const X=time=>cursor+(time-t)*step;
+  const Y=wire=>(stringName(wire)-.5)*spacing;
+  c.font="10px "+mono;
+  for(let i=0;i<n;i++){
+    const y=Y(i);
+    print(c,open[i],0,y,i===s?amber:faint);
+    line(c,start,y,w,y,i===s?"#ffca805e":i>=6?"#defee91c":"#defee934");
+  }
+  c.save();
+  c.beginPath();c.rect(start,0,w-start,h);c.clip();
+  for(const [when] of player.bars)if(X(when)>=start&&X(when)<w)
+    line(c,X(when),0,X(when),h,"#e9c79355");
+  line(c,cursor,0,cursor,h,paper,1.2);
+  const hits=[];
+  c.font="bold 11px "+mono;
+  // Include already sounding notes even if the onset has scrolled away.
+  for(let i=first;i<player.events.length;i++){
+    const e=player.events[i],[when,wire,fret,off]=e,change=e[10];
+    if((when-t)*step>right+10)break;
+    if((off-t)*step< -left-10)continue;
+    const x=X(when),y=Y(wire),end=X(off),hue=change?teal:amber;
+    const active=when<=t&&t<off;
+    c.globalAlpha=off<t?.48:1;
+    line(c,x,y,end,y,hue,active?2.6:1.2);
+    if(x<start-8)continue;
+    const radius=fret>9?8:5.5;
+    c.fillStyle=active?hue:ink;
+    c.beginPath();c.roundRect(x-radius,y-5.6,radius*2,11.2,3);c.fill();
+    print(c,String(fret),x,y,active?ink:hue,"center");
+    hits.push({x,y,i});
+  }
+  c.restore();
+  return hits;
+}
+
 // Pressing left or flying free. Show both travelling coordinates
 // on the actual speaking span while no nail is at the selected wire.
 function flight(c,w,h,d,pad){

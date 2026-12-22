@@ -55,17 +55,22 @@
   <div id="window">
    <canvas id="model" tabindex="0" aria-label="Guitar in 3D. Drag or use arrow keys to orbit. Add Shift to pan. Pinch, scroll or use plus and minus to zoom. Home resets the view."></canvas><canvas id="plot" hidden></canvas>
    <picture id="preview">
-    <source media="(max-width: 620px)" srcset="./share/classical-guitar/stage-narrow-v4.jpg">
-    <img src="./share/classical-guitar/stage-v4.jpg" fetchpriority="high" alt="Seated guitarist with the ten-string guitar in the opening position">
+    <source media="(max-width: 620px)" srcset="./share/classical-guitar/stage-narrow-v5.jpg">
+    <img src="./share/classical-guitar/stage-v5.jpg" fetchpriority="high" alt="Ten-string guitar with both hands and close-ups of the fingertips and wrist">
    </picture>
    <span id="fingertip" aria-hidden="true" hidden></span>
    <div class="readout" id="caption"></div>
    <small id="angles" hidden></small>
    <div id="stageTools"><button id="bones" aria-pressed="false" hidden>Bones only</button><button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button></div>
    <small id="renderer">Preparing the instrument…</small>
+   <div id="studies" hidden role="group" aria-label="Enlarge a live view. Press again for the whole instrument.">
+    <button data-camera="pads" aria-pressed="false" aria-label="Fretting fingertips"><span>Fretting</span><small></small></button>
+    <button data-camera="wrist" aria-pressed="false" aria-label="Picking wrist and tendons"><span>Wrist</span><small></small></button>
+    <button data-camera="nails" aria-pressed="false" aria-label="Picking fingertips and nails"><span>Picking</span><small></small></button>
+   </div>
   </div>
   <div id="layers">
-   <button id="recital">Recital</button><button id="full">Full</button><button id="body">Body</button><button id="neck">Neck</button>
+   <button id="anatomy" aria-pressed="true">Anatomy</button><button id="full">Full</button><button id="recital">Recital</button><button id="body">Body</button><button id="neck">Neck</button>
    <select id="detail" aria-label="Inspect construction">
     <option value="">Details</option><option value="head">Headstock</option><option value="machines">Tuners</option>
     <option value="heel">Heel</option><option value="back">Back</option>
@@ -115,8 +120,14 @@
   </div>
  </div>
  <aside>
-  <small id="tag">01 &nbsp; / &nbsp; The instrument</small>
+  <div id="panelHead"><small id="tag">01 &nbsp; / &nbsp; The instrument</small>
+   <button id="tabToggle" aria-pressed="true" aria-controls="tablature" hidden>Tablature</button>
+  </div>
   <h2 id="lens">Ten strings, one body</h2><p id="lead"></p>
+  <div id="tablature" hidden>
+   <canvas id="staff" tabindex="0" role="slider" aria-label="Note in tablature" aria-valuemin="1" aria-valuenow="1" aria-describedby="tabHelp"></canvas>
+   <div class="meter"><span id="strokeName"></span><span id="tabHelp">Pick a fret to pause</span></div>
+  </div>
   <div class="meter"><span id="quantity">String energy</span><span id="value"></span></div>
   <canvas id="trace" aria-label="Measured trace"></canvas>
   <div class="meter"><span id="axis"></span><span id="end"></span></div>
@@ -192,6 +203,9 @@
  <p>Try “Catch a release” during a run. Step back until you see the bent nail pushing on the string. Move forward a sample at a time. How far does the nail spring back before the string breaks contact? Follow the energy into the top, then look at the other strings.</p>
  <p>After the first pluck, choose Top and Power flow. Step forward by 10 ms. Above the line, a string drives the top. Below it, the bridge drives the string. Compare the other wires with the one you plucked. Each row fills its own scale. The numbers on the right use the same unit, milliwatts. In Bracing, try Force loop to see the two transverse pulls on one saddle slot.</p>
  <h3>Follow a finger</h3>
+ <p>In Anatomy, press Fretting, Wrist or Picking to enlarge that view. Press again to return. The outer readings sum the forces at the fingertips on each hand. The middle reading sums the long flexor loads in the picking hand. Drag the enlarged wrist to trace the cream extensors across the back of the hand and the deep red and teal flexors on the palm side.</p>
+ <p>The muscle shapes, tendon paths and supporting bands around the wrist illustrate the anatomy. The loads come from the finger model. The forearm muscles have no separate dynamics. See the <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3558235/">carpal tunnel anatomy</a> and the <a href="https://www.ncbi.nlm.nih.gov/books/NBK534805/">wrist extensors</a>.</p>
+ <p>In Anatomy and Recital, read the tablature from left to right. The highest string is at the top. The numbers name frets, with zero for an open string. Gold marks a pluck and teal a left-hand slur. The line marks the score time. Choose a number to pause on that note, or focus the staff and use the arrow keys. Click Tablature to return to the description.</p>
  <p>In Hands, try “Next hammer” and “Next pull”. On a small screen, use “Find a touch”. Watch the fretting hand change pitch without another pluck. Turn on Anatomy, choose 1/400× and press Play. At this silent speed a millisecond of contact lasts four tenths of a second. The graph follows the load on the moving finger.</p>
  <p>Choose a finger to follow its tip. The dashed ring turns amber when the pad bears a load. Anatomy gives the bend between each pair of bones, starting at the middle knuckle. For the thumb it starts at the joint above the base of the palm. A straight joint reads 0°. Choose Bones only and watch A2 bar 14. The little finger comes off the bass just as the ring finger reaches the second string.</p>
  <p>In Hands, choose “Next damp” three times from the start. The ring finger plucks E and comes to rest against the string playing D. It returns to quiet E as the middle finger plays D again. The next E rings on while the fingertip catches D. Switch to Nail and step back in 1 ms intervals to see when each wire pushes back.</p>
