@@ -6,11 +6,11 @@
 pub mod decimate;
 
 use std::collections::BTreeMap;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 use fs_material::gas::GasState;
-use fs_math::{dd::Dd, det};
 use fs_modal::time::ModalAcousticState;
+use fs_plate::radiation::{MAX_PATCHES, Patch, RayleighReceiver};
 use fs_qty::Dims;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftAssemblyInput, DraftEnvironment, MicrophonePattern, ProbeDecl, ProbeKind,
@@ -24,8 +24,6 @@ use crate::lowering::{
 };
 use crate::{NodeId, System};
 
-const MAX_PATCHES: usize = 120_000;
-const MAX_HISTORY: usize = 32_768;
 const DENSITY_DIMS: Dims = Dims([-3, 1, 0, 0, 0, 0]);
 const LENGTH_DIMS: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const FREQUENCY_DIMS: Dims = Dims([0, 0, -1, 0, 0, 0]);
@@ -75,52 +73,24 @@ pub struct AcousticMicrophone {
     last_pa: f64,
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
 fn build_kernels(
     s: &RadiatingModalSurface,
-    pos: [f64; 3],
-    rate: u32,
+    position_m: [f64; 3],
+    rate_hz: u32,
     gas: &GasState,
 ) -> Result<Vec<(usize, Vec<f64>)>, String> {
-    let mut bins: BTreeMap<usize, Vec<Dd>> = BTreeMap::new();
-    for p in &s.samples {
-        if !(p.area_m2.is_finite() && p.area_m2 > 0.0) || p.shapes.len() != s.mode_count {
-            return Err("invalid radiating surface patch".into());
-        }
-        let r =
-            det::sqrt((pos[0] - p.xy_m[0]).powi(2) + (pos[1] - p.xy_m[1]).powi(2) + pos[2].powi(2));
-        let delay = r * f64::from(rate) / gas.sound_speed;
-        if !(delay.is_finite() && delay >= 1.0 && delay < (MAX_HISTORY - 2) as f64) {
-            return Err("microphone propagation delay exceeds causal history budget".into());
-        }
-        let (first, frac, gain) = (
-            delay.floor() as usize,
-            delay - delay.floor(),
-            gas.density * p.area_m2 / (2.0 * PI * r),
-        );
-        for (d, w) in [(first, 1.0 - frac), (first + 1, frac)] {
-            let sc = Dd::from_f64(gain) * Dd::from_f64(w);
-            let row = bins
-                .entry(d)
-                .or_insert_with(|| vec![Dd::ZERO; s.mode_count]);
-            for (acc, &sh) in row.iter_mut().zip(&p.shapes) {
-                *acc = *acc + sc * Dd::from_f64(sh);
-            }
-        }
-    }
-    bins.into_iter()
-        .map(|(d, row)| {
-            row.into_iter()
-                .map(|v| (v.hi.is_finite() && v.lo.is_finite()).then(|| v.to_f64()))
-                .collect::<Option<Vec<_>>>()
-                .map(|ws| (d, ws))
-                .ok_or_else(|| "Rayleigh radiation kernel overflow".into())
-        })
-        .collect()
+    let receiver = RayleighReceiver {
+        position_m,
+        rate_hz,
+        density_kg_m3: gas.density,
+        sound_speed_m_s: gas.sound_speed,
+    };
+    let patches = s.samples.iter().map(|p| Patch {
+        position_m: [p.xy_m[0], p.xy_m[1], 0.0],
+        area_m2: p.area_m2,
+        shapes: &p.shapes,
+    });
+    receiver.acceleration_kernel(s.mode_count, patches, || false)
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -254,6 +224,13 @@ impl AcousticMicrophone {
         let st = system
             .state::<Vec<ModalAcousticState>>(self.node)
             .ok_or("microphone target state missing")?;
+        self.advance_modal_step(st)
+    }
+
+    fn advance_modal_step(
+        &mut self,
+        st: &[ModalAcousticState],
+    ) -> Result<Option<f64>, &'static str> {
         if st.len() != self.modes {
             return Err("microphone target modal state length mismatch");
         }
@@ -264,20 +241,26 @@ impl AcousticMicrophone {
             }
             *dst = m.velocity_m_sqrt_kg_per_s;
         }
-        self.sub_idx += 1;
-        if self.sub_idx < self.decimator.ratio() {
+        if self.sub_idx + 1 < self.decimator.ratio() {
+            self.sub_idx += 1;
             return Ok(None);
         }
-        self.sub_idx = 0;
+        // A rejected last endpoint can be retried. Keep the accepted
+        // prefix and its phase until both filter and pressure succeed.
         let p = self.eval_block()?;
+        self.sub_idx = 0;
         self.last_pa = p;
         Ok(Some(p))
     }
 
     /// Directly advance one complete `decimation_ratio() * modes` velocity block.
     /// # Errors
-    /// Length mismatch, non-finite velocity, or filter/pressure overflow.
+    /// Partial block from [Self::advance], length mismatch, non-finite
+    /// velocity, or filter/pressure overflow.
     pub fn step_velocities(&mut self, vel: &[f64]) -> Result<f64, &'static str> {
+        if self.sub_idx != 0 {
+            return Err("complete the pending microphone block before submitting a full trace");
+        }
         if vel.len() != self.sub_vel.len() || vel.iter().any(|v| !v.is_finite()) {
             return Err("microphone needs complete finite substep velocity trace");
         }
@@ -342,6 +325,48 @@ impl AcousticMicrophone {
     #[must_use]
     pub const fn mechanics_dt_s(&self) -> f64 {
         self.mechanics_dt_s
+    }
+}
+
+#[test]
+fn g4_retry_of_a_refused_endpoint_keeps_the_microphone_phase() {
+    let mut mic = AcousticMicrophone {
+        node: NodeId(0),
+        modes: 1,
+        output_rate: 48_000.0,
+        mechanics_dt_s: 1.0 / 96_000.0,
+        kernels: vec![(1, vec![1.0])],
+        history: vec![0.0; 2],
+        history_frames: 2,
+        head: 0,
+        decimator: Decimator::new(2, 1).unwrap(),
+        sub_vel: vec![0.0; 2],
+        sub_idx: 0,
+        prev_vel: vec![0.0],
+        accel: vec![0.0; 2],
+        last_pa: 0.0,
+    };
+    let mut reference = mic.clone();
+    let state = |velocity| {
+        [ModalAcousticState {
+            displacement_m_sqrt_kg: 0.0,
+            velocity_m_sqrt_kg_per_s: velocity,
+        }]
+    };
+    assert_eq!(mic.advance_modal_step(&state(0.01)), Ok(None));
+    assert!(mic.step_velocities(&[0.1, 0.2]).is_err());
+    let extreme = 0.5 * f64::MAX / 96_000.0;
+    assert!(mic.advance_modal_step(&state(extreme)).is_err());
+    assert_eq!(
+        mic.advance_modal_step(&state(0.025)).unwrap(),
+        Some(reference.step_velocities(&[0.01, 0.025]).unwrap())
+    );
+    for _ in 0..180 {
+        let block = [0.03, 0.03];
+        assert_eq!(
+            mic.step_velocities(&block).unwrap().to_bits(),
+            reference.step_velocities(&block).unwrap().to_bits()
+        );
     }
 }
 

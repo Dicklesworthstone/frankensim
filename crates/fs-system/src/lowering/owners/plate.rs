@@ -252,22 +252,8 @@ fn bend_shares(f: &TensionedDisk, ms: &[ModePair], it: &Scoped) -> Result<Vec<f6
     };
     let bend = assemble(&f.mesh, &f.section, f.outer_nodes(), &[], &opts)
         .map_err(|e| it.invalid(format!("zero-prestress bending assembly refused: {e}")))?;
-    if bend.free != f.model.free || bend.dof_map != f.model.dof_map {
-        return Err(it.invalid("bending-only assembly changed reduced coordinates"));
-    }
-    let (mut prod, mut out) = (vec![0.0; bend.free], Vec::with_capacity(ms.len()));
-    for m in ms {
-        if m.phi.len() != bend.free || !m.lambda.is_finite() || m.lambda <= 0.0 {
-            return Err(it.invalid("non-positive or mismatched modal eigenpair"));
-        }
-        bend.k.spmv(&m.phi, &mut prod);
-        let sh = m.phi.iter().zip(&prod).map(|(a, b)| a * b).sum::<f64>() / m.lambda;
-        if !(sh.is_finite() && (0.0..=1.0).contains(&sh)) {
-            return Err(it.invalid(format!("bending share {sh} outside [0, 1]")));
-        }
-        out.push(sh);
-    }
-    Ok(out)
+    fs_plate::modal_stiffness_shares(&f.model, &bend, ms)
+        .map_err(|e| it.invalid(format!("modal bending share refused: {e}")))
 }
 
 fn loss_tan(
@@ -480,7 +466,7 @@ fn lower_modal_plate(
     for (k, (mode, share)) in modes.iter().zip(shares).enumerate() {
         let omega = mode.lambda.sqrt();
         let eta = loss_tan(pol, (temp_k, omega / TAU), &mut it)?;
-        let zeta = 0.5 * eta * share;
+        let zeta = fs_material::visco::loss_factor_to_zeta(eta) * share;
         let mut rec = |n, v, f| it.r.record_declared_field(n, v, Dims::NONE, &it.item, f);
         rec(format!("bending_share[{k}]"), share, s_note);
         rec(format!("modal_damping_ratio[{k}]"), zeta, z_note);
@@ -553,17 +539,10 @@ fn radiating_surface(
         sign = Some(s);
     }
     let outward_sign = sign.unwrap_or(1.0);
-    let mut nodal_area = vec![0.0; film.mesh.nodes.len()];
-    for tri in &film.mesh.tris {
-        let [a, b, c] = tri.map(|i| film.mesh.nodes[i]);
-        let area = 0.5 * ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1));
-        if !(area.is_finite() && area > 0.0) {
-            return Err(it.invalid("disk mesh has non-positive facet"));
-        }
-        for &ni in tri {
-            nodal_area[ni] += area / 3.0;
-        }
-    }
+    let nodal_area = film
+        .mesh
+        .nodal_areas_m2()
+        .map_err(|e| it.invalid(format!("radiating surface quadrature refused: {e}")))?;
     let samples = film
         .mesh
         .nodes
@@ -614,6 +593,12 @@ mod tests {
         let ms = select_non_splitting_modes(&film, 3, 1.0e7, &it).unwrap();
         let sh = bend_shares(&film, &ms, &it).unwrap();
         assert!(sh.len() == 3 && sh[0] > 0.0 && sh[0] < 1.0e-3);
+        // G0. A rescaled vector is no longer a mass-normalized mode.
+        let mut unnormalized = ms[0].clone();
+        for v in &mut unnormalized.phi {
+            *v *= 2.0;
+        }
+        assert!(bend_shares(&film, &[unnormalized], &it).is_err());
         let a0 = film.modal_area(&ms[0].phi).unwrap();
         let a1 = film.modal_area(&ms[1].phi).unwrap();
         assert!(a0.abs() > 0.1 && a1.abs() < 1.0e-12);

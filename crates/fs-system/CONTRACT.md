@@ -6125,6 +6125,22 @@ signs). `acoustic::AcousticMicrophone` observes modal velocities into acoustic
 pressure [Pa] matching `fs_couple::pcm_wav::baffled::BaffledPressure`
 (`new_multirate`, double-double fractional-delay Rayleigh kernel and
 Blackman-Harris cascade `Decimator`, ratio `1..=16`, zero hot-path allocation).
+The loader uses `PlateMesh::nodal_areas_m2` before omitting the fixed rim.
+The bending share uses `fs_plate::modal_stiffness_shares`, which checks
+that the modes have unit mass in the full assembly and that the isolated
+stiffness has the same reduced coordinates. Only the bending share receives
+the material loss from the queried card.
+The two paths share `fs_plate::radiation::RayleighReceiver`. Each free node
+contributes its lumped area and signed shape in the same baffle frame.
+Both use the same `fs_modal::time::decimate` filter. The assembly adapter
+previews exactly one complete finite input block. Invalid length, nonfinite
+samples or unsafe history magnitude invalidate the candidate. Calling
+`commit` without a current candidate leaves the history unchanged. G4 checks
+that retries and duplicate commits match an uninterrupted stream. The
+microphone still differences velocities before the ordinary low-pass cascade.
+If an endpoint is refused, retry that endpoint at the same phase. A complete
+trace can start only between blocks. It cannot replace a partially accepted
+sequence of individual mechanical endpoints.
 Lowering records moist-air `exterior_air_density` and
 `exterior_air_sound_speed` from `GasState::try_new_moist_air` on
 `LoweringReceipt::acoustic_members`, and refuses missing or non-radiating

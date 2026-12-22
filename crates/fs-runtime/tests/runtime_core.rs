@@ -1995,6 +1995,67 @@ fn a_latch_refuses_by_name() {
     assert!(why.contains("a latch takes no card or state"), "{why}");
 }
 
+/// G1. A pressure step on a taut circular diaphragm, with no impact or cavity.
+/// For the first axisymmetric shape J0(j r/R), the squared area integral
+/// divided by the modal mass and the disk area is 4/(j² ρ h). A uniform
+/// resultant F therefore gives volume acceleration 4F/(j² ρ h) at rest.
+#[test]
+fn diaphragm_pressure_step_predicts_frequency_and_axial_pressure() {
+    const MODEL: &[u8] =
+        include_bytes!("../../../examples/assemblies/diaphragm_pressure_step.fsim");
+    const J: f64 = 2.404_825_557_695_773;
+    const R: f64 = 0.1;
+    const MASS_PER_AREA: f64 = 1390.0 * 0.0001;
+    const RATE: f64 = 48_000.0;
+    let f0 = J * (800.0 / MASS_PER_AREA).sqrt() / (std::f64::consts::TAU * R);
+    let force = std::f64::consts::PI * R * R; // 1 Pa
+    let volume_accel = 4.0 * force / (J * J * MASS_PER_AREA);
+
+    let mut rt = AssemblyRuntime::load(MODEL, &[MYLAR_PACK], None).unwrap();
+    let offsets = ["near", "far"].map(|name| {
+        let p = rt.probes().probes.iter().find(|p| p.name == name).unwrap();
+        assert_eq!((p.kind.as_str(), p.unit.as_str()), ("microphone", "Pa"));
+        p.offset
+    });
+    let mut buf = vec![0.0; rt.snapshot_len()];
+    let mut pressures = [[0.0; 1536]; 2];
+    for i in 0..1536 {
+        for _ in 0..4 {
+            rt.step(1.0 / (4.0 * RATE)).unwrap();
+        }
+        rt.read_probes(&mut buf).unwrap();
+        for (row, offset) in pressures.iter_mut().zip(offsets) {
+            row[i] = buf[offset];
+        }
+    }
+    // Dry air at 293.15 K and one atmosphere. The thin membrane and
+    // far-field limits omit bending, polygonal boundary and aperture errors.
+    for (p, distance) in pressures.iter().zip([0.75, 1.5]) {
+        let arrival = p.iter().position(|&x| x != 0.0).unwrap();
+        assert!((arrival as f64 - distance * RATE / 343.2).abs() < 1.0);
+        // The positive step drives the face toward the microphones. Allow
+        // 44 frames of filter delay and sample inside the first quarter cycle.
+        assert!(p[arrival + 44 + 12] > 0.0);
+        // Exclude flight time and the anti-alias filter's startup transient.
+        let tail = &p[480..];
+        let crossings: Vec<_> = tail
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, w)| (w[0] <= 0.0 && w[1] > 0.0).then_some(i))
+            .collect();
+        assert!(crossings.len() >= 4);
+        let span = crossings.last().unwrap() - crossings[0];
+        let hz = RATE * (crossings.len() - 1) as f64 / span as f64;
+        let peak = tail.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let expected_pa = 1.204 * volume_accel / (std::f64::consts::TAU * distance);
+        assert!((hz / f0 - 1.0).abs() < 0.03, "{distance} m, {hz} Hz");
+        assert!(
+            (peak / expected_pa - 1.0).abs() < 0.05,
+            "{distance} m, {peak} Pa"
+        );
+    }
+}
+
 #[test]
 fn drum_strike_matches_cli_registry_and_audio_block_parity() {
     let packs: &[&[u8]] = &[MYLAR_PACK, HICKORY_PACK, N2_PACK];
