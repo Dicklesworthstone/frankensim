@@ -52,6 +52,8 @@ pub mod pinned_span;
 pub mod wave_ports;
 /// Static-response-preserving reduction of a band of lossless modes.
 pub mod residual_flexibility;
+/// Project and recover modes under positive inertial attachments.
+pub mod added_inertia;
 
 /// Physical displacement/momentum transfer between source modal bases.
 pub mod transfer;

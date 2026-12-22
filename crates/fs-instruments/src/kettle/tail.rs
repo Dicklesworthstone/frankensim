@@ -2,10 +2,8 @@
 use super::Error;
 use fs_couple::{render::plate::impact::radiation::{MAX_JOINT_STATES, Model, Pole}, vibroacoustic::CavityModes};
 use fs_exec::CancelGate;
-use fs_la::factor::cholesky_cancellable;
-use fs_modal::residual_flexibility;
+use fs_modal::{added_inertia::Projection, residual_flexibility};
 use fs_plate::{ModePair, PlateModel};
-use fs_sparse::Csr;
 use std::f64::consts::{PI, TAU};
 
 pub(super) struct PreparedTail {
@@ -113,28 +111,12 @@ struct Selection {
 }
 
 fn candidate(
-    k: &[f64], n: usize, exterior: &[Pole], poles: &[Pole], active: &[bool], gate: &CancelGate,
+    space: &Projection<'_>, exterior: &[Pole], poles: &[Pole], active: &[bool], gate: &CancelGate,
 ) -> Result<Selection, Error> {
     let static_roots: Vec<Vec<_>> = poles.iter().zip(active).filter(|(_, retain)| !**retain)
         .map(|(pole, _)| pole.coupling.iter().map(|value| value / pole.omega).collect()).collect();
-    let mut mass = vec![0.0; n * n];
-    for i in 0..n {
-        for j in 0..=i {
-            let addition: f64 = static_roots.iter().map(|root| root[i] * root[j]).sum();
-            let value = if i == j { 1.0 + addition } else { addition };
-            mass[i * n + j] = value;
-            mass[j * n + i] = value;
-        }
-    }
-    if k.iter().chain(&mass).any(|value| !value.is_finite()) {
-        return Err("nonfinite cavity-loaded head pencil".into());
-    }
-    poll(gate)?;
-    let modes = fs_modal::eigh_gen_dense(k, &mass, n)?;
-    if modes.iter().any(|mode| !mode.lambda.is_finite() || mode.lambda <= 0.0
-        || !mode.residual.is_finite() || mode.residual > 1e-8 * mode.lambda) {
-        return Err("cavity-loaded head has invalid modal stiffness".into());
-    }
+    let modes = space.trial(&static_roots, gate)?;
+    let n = modes.len();
     let values: Vec<_> = modes.iter().map(|mode| mode.lambda).collect();
     let mut axes: Vec<_> = modes.into_iter().map(|mode| mode.phi).collect();
     let load: Vec<_> = exterior.iter().cloned().chain(
@@ -145,64 +127,6 @@ fn candidate(
     let frequency_floor = load.iter().map(|pole| pole.omega / (0.9 * PI)).fold(0.0, f64::max);
     let clock_floor = frequency_floor.max(coupling_norm(&mapped, n) / 0.25);
     Ok(Selection { axes, static_roots, load, clock_floor })
-}
-
-fn enrich_head(
-    model: &mut PlateModel, dry: &[ModePair], mass_modes: &[Vec<f64>], selection: &mut Selection,
-    gate: &CancelGate,
-) -> Result<Vec<ModePair>, Error> {
-    let dofs = model.free;
-    let physical_roots: Vec<Vec<f64>> = selection.static_roots.iter().map(|weights|
-        (0..dofs).map(|i| mass_modes.iter().zip(weights)
-            .map(|(column, weight)| column[i] * weight).sum()).collect()).collect();
-    let mut mass = model.m.to_dense();
-    for i in 0..dofs {
-        poll(gate)?;
-        for j in 0..=i {
-            let value = mass[i * dofs + j] + physical_roots.iter().map(|root| root[i] * root[j]).sum::<f64>();
-            if !value.is_finite() || mass[i * dofs + j] != mass[j * dofs + i] {
-                return Err("invalid augmented head mass".into());
-            }
-            mass[i * dofs + j] = value;
-            mass[j * dofs + i] = value;
-        }
-    }
-    let factor = cholesky_cancellable(&mass, dofs, &mut || gate.is_requested())
-        .map_err(|error| format!("cavity-loaded head mass factorization failed: {error:?}"))?;
-    let (mut starts, mut columns, mut coefficients) = (vec![0], Vec::new(), Vec::new());
-    for row in mass.chunks_exact(dofs) {
-        poll(gate)?;
-        for (i, &value) in row.iter().enumerate() {
-            if value != 0.0 { columns.push(i); coefficients.push(value); }
-        }
-        starts.push(columns.len());
-    }
-    let mass = Csr::from_parts(dofs, dofs, starts, columns, coefficients);
-    let mut modes: Vec<ModePair> = Vec::with_capacity(dry.len());
-    for axis in &mut selection.axes {
-        poll(gate)?;
-        let mut phi: Vec<f64> = (0..dofs).map(|i|
-            dry.iter().zip(&*axis).map(|(mode, &value)| mode.phi[i] * value).sum()).collect();
-        let (mut m_phi, mut k_phi) = (vec![0.0; dofs], vec![0.0; dofs]);
-        mass.spmv(&phi, &mut m_phi);
-        let scale = dot(&phi, &m_phi).sqrt();
-        if !scale.is_finite() || scale <= 0.0 { return Err("cavity head mode has invalid mass".into()); }
-        for value in &mut phi { *value /= scale; }
-        for value in axis { *value /= scale; }
-        mass.spmv(&phi, &mut m_phi);
-        model.k.spmv(&phi, &mut k_phi);
-        let lambda = dot(&phi, &k_phi);
-        let residual: Vec<_> = k_phi.iter().zip(&m_phi).map(|(&k, &m)| lambda.mul_add(-m, k)).collect();
-        let mut weighted = residual.clone();
-        factor.solve(&mut weighted);
-        let bound = dot(&residual, &weighted).sqrt();
-        if !lambda.is_finite() || lambda <= 0.0 || !bound.is_finite() || bound > 1e-6 * lambda
-            || modes.iter().any(|mode| dot(&mode.phi, &m_phi).abs() > 1e-8)
-        { return Err("cavity-loaded head failed its original pencil check".into()); }
-        modes.push(ModePair { lambda, phi, residual: bound, interval: (lambda - bound, lambda + bound) });
-    }
-    model.m = mass;
-    Ok(modes)
 }
 
 pub(super) fn prepare(
@@ -221,21 +145,7 @@ pub(super) fn prepare(
     let exterior = exterior.map_or_else(Vec::new, |load| load.poles);
     if exterior.len() > MAX_JOINT_STATES / 2 { return Err("exterior load exceeds the impact pole budget".into()); }
     let poles = ritz_poles(pressure, overlaps, n, cutoff_hz, gate)?;
-    let mut k = vec![0.0; n * n];
-    let mut mass_modes = Vec::with_capacity(n);
-    for (i, mode) in dry.iter().enumerate() {
-        poll(gate)?;
-        let mut physical_mass = vec![0.0; model.free];
-        let mut physical_stiffness = vec![0.0; model.free];
-        model.m.spmv(&mode.phi, &mut physical_mass);
-        model.k.spmv(&mode.phi, &mut physical_stiffness);
-        for j in 0..=i {
-            let value = dot(&dry[j].phi, &physical_stiffness);
-            k[i * n + j] = value;
-            k[j * n + i] = value;
-        }
-        mass_modes.push(physical_mass);
-    }
+    let space = Projection::new(&model.k, &model.m, dry, gate)?;
     let mut groups = Vec::new();
     for (i, pole) in poles.iter().enumerate() {
         if i == 0 || pole.omega - poles[i - 1].omega > 0.001 * poles[i - 1].omega {
@@ -251,19 +161,21 @@ pub(super) fn prepare(
     for group in &groups {
         poll(gate)?;
         for &i in group { active[i] = true; }
-        if candidate(&k, n, &exterior, &poles, &active, gate)?.clock_floor >= f64::from(clock_hz) {
+        if candidate(&space, &exterior, &poles, &active, gate)?.clock_floor >= f64::from(clock_hz) {
             for &i in group { active[i] = false; }
         }
     }
-    let mut selection = candidate(&k, n, &exterior, &poles, &active, gate)?;
+    let mut selection = candidate(&space, &exterior, &poles, &active, gate)?;
     if selection.clock_floor >= f64::from(clock_hz) {
         return Err("finite cavity tail exceeds the radiation clock guard".into());
     }
-    let modes = enrich_head(model, dry, &mass_modes, &mut selection, gate)?;
+    let loaded = space.lift(&selection.static_roots, selection.axes, gate)?;
     for pole in &mut selection.load {
-        pole.coupling = selection.axes.iter().map(|axis| dot(axis, &pole.coupling)).collect();
+        pole.coupling = loaded.axes.iter().map(|axis| dot(axis, &pole.coupling)).collect();
     }
     let load = (!selection.load.is_empty()).then_some(Model { ports: n, poles: selection.load });
+    if let Some(mapped) = &load { mapped.validate()?; }
     poll(gate)?;
-    Ok(PreparedTail { modes, axes: selection.axes, load })
+    model.m = loaded.mass;
+    Ok(PreparedTail { modes: loaded.modes, axes: loaded.axes, load })
 }

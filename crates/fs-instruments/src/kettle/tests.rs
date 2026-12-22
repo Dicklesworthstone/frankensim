@@ -128,6 +128,40 @@ fn g3_finite_pressure_band_changes_the_motion_and_accounts_for_its_energy() {
     assert!((loaded.mechanics.stored_energy_j() + loss - initial).abs() < 1e-9 * initial);
 }
 
+/// G3. The first antisymmetric pair sweeps no net volume. Here the clock
+/// places the finite pressure band entirely in the inertial load. At fixed
+/// sound speed every overlap is unchanged and added mass scales with density.
+#[test]
+fn g3_dense_fluid_added_mass_tracks_density_on_the_physical_mesh() {
+    let gate = CancelGate::new_clock_free();
+    let mut s = uniform();
+    s.head_band_hz = [170., 190.];
+    s.head_damping_ratio = 0.;
+    s.air_mesh = [2, 1];
+    s.air_maximum_hz = 300.;
+    s.rate_hz = 96_000;
+    s.air = [998., 1482., 0.];
+    let base = Model::new(&s, 256, &gate).unwrap();
+    assert_eq!(base.modes.len(), 2);
+    s.air_finite_tail_hz = Some(3500.);
+    let loaded = Model::new(&s, 256, &gate).unwrap();
+    s.air[0] *= 2.;
+    let doubled = Model::new(&s, 256, &gate).unwrap();
+    for m in [&loaded, &doubled] {
+        assert_eq!(m.mechanics.state().len(), base.mechanics.state().len());
+        assert_eq!(m.film.model.k, base.film.model.k);
+    }
+    assert!(doubled.modes[0].lambda < loaded.modes[0].lambda);
+    assert!(loaded.modes[0].lambda < base.modes[0].lambda);
+    let (mut peak, mut defect) = (0.0_f64, 0.0_f64);
+    for ((a,b),c) in base.film.model.m.to_dense().into_iter()
+        .zip(loaded.film.model.m.to_dense()).zip(doubled.film.model.m.to_dense()) {
+        peak = peak.max((b-a).abs());
+        defect = defect.max(((c-a) - 2.*(b-a)).abs());
+    }
+    assert!(peak > 0. && defect <= 1e-10*peak, "added mass {peak}, defect {defect}");
+}
+
 #[test]
 fn nonlinear_head_air_and_felt_preserve_history_on_cancel_and_force_refusal() {
     let s=uniform(); let gate=CancelGate::new_clock_free();

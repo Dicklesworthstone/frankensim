@@ -141,10 +141,16 @@ output changes.
 - The optional `air_finite_tail_hz` band above the live cavity cutoff uses
   `fs_modal::residual_flexibility`. The cavity supplies the overlap integrals
   and pressure normalization. Its retained oscillators and the static inertia
-  of the remaining groups share the head's coordinates. The G3 comparison
-  adds the 300–1200 Hz band at fixed low modes and tests the change in motion
-  and total energy balance. This is a finite lossless band, with no estimate
-  for the contribution above its upper edge.
+  of the remaining groups share the head's coordinates. For each group
+  treated as inertia, the signed coupling divided by angular frequency
+  supplies the load rows to `fs_modal::added_inertia::Projection`. Only
+  after the physical modes and the remapped loads are ready does the film
+  take the updated mass. One G3 check adds the 300–1200 Hz band at fixed low
+  modes and tests the change in motion and total energy balance. A second
+  isolates an antisymmetric pair and doubles the density at fixed sound
+  speed. With no extra dynamic states, the added mass on the physical mesh
+  must double. These are finite lossless bands with no estimate above the
+  upper edge or validation against a measured fluid-filled vessel.
 - A kettle card may repeat `mallet_force,sample,force_n` in strictly increasing
   zero-based mechanical sample order. The hand force starts at zero and holds
   until changed. Positive pushes the mallet toward the head, negative pulls it

@@ -42,6 +42,24 @@ on dynamic error near resonance and no model for rigid motion or loss.
 G1 compares the displacement and mass norm of three spring mounts under
 common and opposing loads. G3 covers dependent, silent and weak ports.
 
+## Inertial loads in a retained basis
+
+`added_inertia::Projection` reuses the dry stiffness and mass images for
+trials with different attachments. For mass-orthonormal columns Φ, a row
+of R maps modal velocities to a scalar whose square is twice the added
+kinetic energy in joules. The reduced mass is `I + RᵀR`. Lifting adds
+`(MΦRᵀ)(MΦRᵀ)ᵀ` to M, leaving its orthogonal complement unloaded. An
+actual point mass may also load unresolved directions. The caller owns
+that approximation and positive definiteness of the dry mass.
+
+Up to 32 rows and 32 shapes on at most 2048 physical DOFs are admitted.
+The full mass is factored only at lift. The physical modes
+and axis rows share the final normalization. The loaded mass Gram defect
+must be at most 1e-8 per entry and the physical inverse-mass residual at
+most 1e-6 times the eigenvalue. These checks do not bound truncation error.
+G1 verifies a differential flywheel's two frequencies and kinetic energy.
+G0 rejects incompatible trial axes, duplicate modes and cancellation.
+
 ## Pinned beams and mobile supports
 
 `pinned_span` owns the linear Euler–Bernoulli dispersion for axial preload
