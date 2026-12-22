@@ -17,7 +17,7 @@ function pair(list,t){
     const m=(lo+hi)>>>1;
     if(list[m].on<=t)lo=m+1;else hi=m;
   }
-  return [list[lo-1],list[lo]];
+  return [lo?list[lo-1]:undefined,lo<list.length?list[lo]:undefined];
 }
 
 function flight(t,rest,prev,next,mcp,open,left,d) {
