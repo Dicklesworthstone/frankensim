@@ -1650,6 +1650,20 @@ coefficient); and the NASA TP-3287 aluminum crystal heat-capacity rows at
 and the name keeps the handbook's EC-H19 designation rather than a modern 1350
 specification.
 
+Two trial cards carry conductor metals past those spans, for a cold-conductor
+corner and for heating toward a short-circuit temperature (FE bead
+B-W1-MPSRC-01). `copper-rrr100-conductor-nbsir84-3007` is NBSIR 84-3007's
+resistivity equation at a residual resistivity ratio of 100, over −40 to
+300 °C, with Bureau of Standards Scientific Paper 410's expansion and the
+TP-3287 heat capacity. `aluminum-kahlbaum-conductor-nbs-c346` is NBS Circular 346's
+printed resistivity table from −50 to 400 °C, with Scientific Paper 497's
+expansion from 20 °C up. Neither metal is a conductor of a stated grade: the
+cards show that the sources compile and drive the wire heater scene over the
+longer span, and each records how far it lies from the handbook card over their
+common range. NBSIR 84-3007 also prints an aluminum resistivity equation. It
+gives 22.2 nΩ·m at 273 K where the same report uses 24.8, so no card is built
+from it.
+
 The `fs-material::conductor` adapter resolves the selected claim and its receipt
 to uniform DC resistance using caller-supplied **actual geometry at the queried
 state**, `R = rho_e L/A`. It supplies resistance to the existing circuit owner;
