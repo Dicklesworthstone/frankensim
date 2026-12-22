@@ -297,6 +297,7 @@ fn render_assembly_outcome(
                 push_kv(&mut out, "package_root", pr);
                 push_kv(&mut out, "checker", "pass");
             }
+            crate::recompute_fork::push_recompute_json_fields(&mut out, &outcome.recompute);
             out.push_str("}\n");
             out
         }
@@ -318,6 +319,9 @@ fn render_assembly_outcome(
             if let Some(pr) = &pkg_root {
                 let _ = writeln!(out, "package_root={pr}\nchecker=pass");
             }
+            out.push_str(&crate::recompute_fork::format_recompute_log_text(
+                &outcome.recompute,
+            ));
             out
         }
     };
@@ -361,6 +365,29 @@ pub(crate) fn run_assembly_bytes_with_settle(
     declared_cards: &[(CardPackKind, PathBuf)],
     analysis: AssemblyAnalysisMode,
     settle: crate::voi_settle::SettleOptions,
+    mode: OutputMode,
+) -> CommandOutput {
+    run_assembly_bytes_with_options(
+        path,
+        bytes,
+        ledger_path,
+        declared_cards,
+        analysis,
+        settle,
+        crate::recompute_fork::RecomputeOptions::default(),
+        mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_assembly_bytes_with_options(
+    path: &Path,
+    bytes: &[u8],
+    ledger_path: &Path,
+    declared_cards: &[(CardPackKind, PathBuf)],
+    analysis: AssemblyAnalysisMode,
+    settle: crate::voi_settle::SettleOptions,
+    recompute_opts: crate::recompute_fork::RecomputeOptions,
     mode: OutputMode,
 ) -> CommandOutput {
     let packs = match admit_card_packs(declared_cards, mode) {
@@ -433,13 +460,14 @@ pub(crate) fn run_assembly_bytes_with_settle(
 
     let started = std::time::Instant::now();
     let mut clock = move || started.elapsed().as_secs_f64();
-    match run_assembly(
+    match super::run_assembly_with_options(
         &ledger,
         &eff_bytes,
         &packs,
         analysis,
         &mut clock,
         AssemblyCancelPlan::default(),
+        recompute_opts,
     ) {
         Ok((outcome, progress)) => {
             let mut out = render_assembly_outcome(

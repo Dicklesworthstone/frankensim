@@ -63,6 +63,7 @@ mod package;
 pub mod partition_ledger;
 pub mod preflight_budget;
 pub mod preflight_cli;
+mod recompute_fork;
 mod report;
 mod rs205;
 mod solve;
@@ -124,7 +125,7 @@ use cli_output::{
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
-const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
+const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | fork <run-id> [<ledger.db>] --set <name>=<value>... [--materials <pack>]... [--interfaces <pack>]... [--branch <name>] [--force-reuse <stage>]... [--force-slack-reuse] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
 const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
@@ -197,6 +198,7 @@ enum Command {
         /// set, so this order does not reach the run or the stage receipt.
         cards: Vec<(CardPackKind, PathBuf)>,
         settle: voi_settle::SettleOptions,
+        recompute: recompute_fork::RecomputeOptions,
     },
     Resume {
         run_id: String,
@@ -242,6 +244,7 @@ enum Command {
         ldfi_cutsets: bool,
         shrink_counterexample: bool,
         settle: voi_settle::SettleOptions,
+        recompute: recompute_fork::RecomputeOptions,
     },
     RunResume {
         run_id: String,
@@ -251,6 +254,16 @@ enum Command {
         run_id: String,
         ledger: Option<PathBuf>,
     },
+    ForkHelp,
+    Fork {
+        run_id: String,
+        ledger: Option<PathBuf>,
+        overrides: Vec<(String, String)>,
+        cards: Vec<(CardPackKind, PathBuf)>,
+        branch: Option<String>,
+        recompute: recompute_fork::RecomputeOptions,
+    },
+    MergeOmitted,
     Compare {
         left: String,
         right: String,
@@ -495,7 +508,8 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ledger,
             cards,
             settle,
-        } => solve_path_with_settle(&project, &ledger, &cards, settle, mode),
+            recompute,
+        } => solve_path_with_settle_and_recompute(&project, &ledger, &cards, settle, recompute, mode),
         Command::Resume { run_id, ledger } => resume_path(&run_id, &ledger, mode),
         Command::Report { run_id, ledger } => report::report_path(&run_id, ledger.as_deref(), mode),
         Command::Package {
@@ -540,6 +554,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ldfi_cutsets,
             shrink_counterexample,
             settle,
+            recompute,
         } => dispatch_run(
             &project,
             &ledger,
@@ -548,6 +563,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ldfi_cutsets,
             shrink_counterexample,
             settle,
+            recompute,
             mode,
         ),
         Command::RunResume { run_id, ledger } => {
@@ -556,6 +572,42 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::Explain { run_id, ledger } => {
             assembly_run::cli::explain_assembly_path(&run_id, ledger.as_deref(), mode)
         }
+        Command::ForkHelp => {
+            let usage = recompute_fork::FORK_HELP;
+            let stdout = match mode {
+                OutputMode::Text => format!("{usage}\n"),
+                OutputMode::Json => {
+                    let mut out = String::from("{\"schema\":");
+                    push_json_string(&mut out, RESULT_SCHEMA);
+                    out.push_str(",\"command\":\"fork\",\"status\":\"ok\",\"usage\":");
+                    push_json_string(&mut out, usage);
+                    out.push_str("}\n");
+                    out
+                }
+            };
+            CommandOutput {
+                exit_code: exit::SUCCESS,
+                stdout,
+                stderr: String::new(),
+            }
+        }
+        Command::Fork {
+            run_id,
+            ledger,
+            overrides,
+            cards,
+            branch,
+            recompute,
+        } => recompute_fork::fork_run_path(
+            &run_id,
+            ledger.as_deref(),
+            &overrides,
+            &cards,
+            branch.as_deref(),
+            recompute,
+            mode,
+        ),
+        Command::MergeOmitted => recompute_fork::merge_omitted_refusal(mode),
         Command::Compare {
             left,
             right,
@@ -624,6 +676,7 @@ fn dispatch_run(
     ldfi_cutsets: bool,
     shrink_counterexample: bool,
     settle: voi_settle::SettleOptions,
+    recompute: recompute_fork::RecomputeOptions,
     mode: OutputMode,
 ) -> CommandOutput {
     if frankenscript::is_program(project) {
@@ -644,13 +697,14 @@ fn dispatch_run(
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
     if let Some(bytes) = assembly_run::cli::read_run_assembly(project, mode) {
-        let mut out = assembly_run::cli::run_assembly_bytes_with_settle(
+        let mut out = assembly_run::cli::run_assembly_bytes_with_options(
             project,
             &bytes,
             ledger,
             cards,
             analysis.unwrap_or(AssemblyAnalysisMode::Transient),
             settle,
+            recompute,
             mode,
         );
         if shrink_counterexample
@@ -739,7 +793,7 @@ fn dispatch_run(
         );
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
-    run_workflow_path_with_settle(project, ledger, cards, settle, mode)
+    run_workflow_path_with_settle_and_recompute(project, ledger, cards, settle, recompute, mode)
 }
 
 /// Splice a single key/raw-JSON-value pair into the top-level JSON object in `doc`.
@@ -1311,13 +1365,14 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "solve" && is_operand(project) && is_operand(ledger) =>
         {
-            let (cards, settle) =
+            let (cards, settle, recompute) =
                 parse_solve_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::SolveProject {
                 project: PathBuf::from(project),
                 ledger: PathBuf::from(ledger),
                 cards,
                 settle,
+                recompute,
             }
         }
         [verb, run_id] if verb == "report" && is_operand(run_id) => Command::Report {
@@ -1414,7 +1469,7 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "run" && is_operand(project) && is_operand(ledger) =>
         {
-            let (cards, analysis, ldfi_cutsets, shrink_counterexample, settle) =
+            let (cards, analysis, ldfi_cutsets, shrink_counterexample, settle, recompute) =
                 parse_run_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Run {
                 project: PathBuf::from(project),
@@ -1424,8 +1479,17 @@ fn parse_args(
                 ldfi_cutsets,
                 shrink_counterexample,
                 settle,
+                recompute,
             }
         }
+        [verb] if verb == "fork" => Command::ForkHelp,
+        [verb, flag] if verb == "fork" && matches!(flag.as_str(), "--help" | "-h" | "help") => {
+            Command::ForkHelp
+        }
+        [verb, run_id, rest @ ..] if verb == "fork" && is_operand(run_id) => {
+            parse_fork_args(run_id, rest).map_err(|diagnostic| (mode, diagnostic))?
+        }
+        [verb, ..] if verb == "merge" => Command::MergeOmitted,
         [verb, run_id] if verb == "explain" && is_operand(run_id) => Command::Explain {
             run_id: run_id.clone(),
             ledger: None,
@@ -1614,18 +1678,44 @@ fn parse_study_budget_args(args: &[String]) -> Result<StudyFlags, Diagnostic> {
     })
 }
 
-/// Parse the solve verb's card-pack and `--until-decided` / `--within` / `--memory` flags.
+/// Parse the solve verb's card-pack, `--until-decided`, and recompute flags.
 fn parse_solve_args(
     args: &[String],
-) -> Result<(Vec<(CardPackKind, PathBuf)>, voi_settle::SettleOptions), Diagnostic> {
+) -> Result<
+    (
+        Vec<(CardPackKind, PathBuf)>,
+        voi_settle::SettleOptions,
+        recompute_fork::RecomputeOptions,
+    ),
+    Diagnostic,
+> {
     let mut cards = Vec::new();
     let mut settle = voi_settle::SettleOptions::default();
+    let mut recompute = recompute_fork::RecomputeOptions::default();
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
             "--until-decided" => {
                 settle.until_decided = true;
                 index += 1;
+                continue;
+            }
+            "--force-slack-reuse" => {
+                recompute.force_slack_reuse = true;
+                index += 1;
+                continue;
+            }
+            "--force-reuse" | "--require-reuse" => {
+                let Some(stage) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "solve",
+                        "cli-solve-usage",
+                        "`--force-reuse` requires a stage name (e.g. conduction, flow-network)",
+                        USAGE,
+                    ));
+                };
+                recompute.force_reuse_stages.insert(stage.clone());
+                index += 2;
                 continue;
             }
             "--within" => {
@@ -1702,14 +1792,14 @@ fn parse_solve_args(
             _ => return Err(solve_usage_diagnostic()),
         }
     }
-    Ok((cards, settle))
+    Ok((cards, settle, recompute))
 }
 
 fn solve_usage_diagnostic() -> Diagnostic {
     Diagnostic::new(
         "solve",
         "cli-solve-usage",
-        "solve flags must be `--materials <pack>`, `--interfaces <pack>`, `--until-decided`, `--within <time>`, `--memory <size>`, or `--what-would-change`",
+        "solve flags must be `--materials <pack>`, `--interfaces <pack>`, `--until-decided`, `--within <time>`, `--memory <size>`, `--force-reuse <stage>`, `--force-slack-reuse`, or `--what-would-change`",
         USAGE,
     )
 }
@@ -1720,6 +1810,7 @@ type RunArgs = (
     bool,
     bool,
     voi_settle::SettleOptions,
+    recompute_fork::RecomputeOptions,
 );
 
 fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
@@ -1728,6 +1819,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
     let mut ldfi_cutsets = false;
     let mut shrink_counterexample = false;
     let mut settle = voi_settle::SettleOptions::default();
+    let mut recompute = recompute_fork::RecomputeOptions::default();
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
@@ -1744,6 +1836,24 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
             "--until-decided" => {
                 settle.until_decided = true;
                 index += 1;
+                continue;
+            }
+            "--force-slack-reuse" => {
+                recompute.force_slack_reuse = true;
+                index += 1;
+                continue;
+            }
+            "--force-reuse" | "--require-reuse" => {
+                let Some(stage) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-usage",
+                        "`--force-reuse` requires a stage name (e.g. conduction, run, plan)",
+                        USAGE,
+                    ));
+                };
+                recompute.force_reuse_stages.insert(stage.clone());
+                index += 2;
                 continue;
             }
             "--within" => {
@@ -1842,7 +1952,118 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
         }
         index += 2;
     }
-    Ok((cards, analysis, ldfi_cutsets, shrink_counterexample, settle))
+    Ok((cards, analysis, ldfi_cutsets, shrink_counterexample, settle, recompute))
+}
+
+fn parse_fork_args(run_id: &str, args: &[String]) -> Result<Command, Diagnostic> {
+    let mut ledger: Option<PathBuf> = None;
+    let mut overrides = Vec::new();
+    let mut cards = Vec::new();
+    let mut branch = None;
+    let mut recompute = recompute_fork::RecomputeOptions::default();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--help" | "-h" => return Ok(Command::ForkHelp),
+            "--set" => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err(Diagnostic::new(
+                        "fork",
+                        "cli-fork-usage",
+                        "`--set` requires `<name>=<value>`",
+                        recompute_fork::FORK_USAGE,
+                    ));
+                };
+                overrides.push(recompute_fork::parse_set_override(val)?);
+                idx += 2;
+            }
+            "--ledger" => {
+                let Some(path) = args.get(idx + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "fork",
+                        "cli-fork-usage",
+                        "`--ledger` requires a ledger path",
+                        recompute_fork::FORK_USAGE,
+                    ));
+                };
+                if ledger.is_some() {
+                    return Err(Diagnostic::new(
+                        "fork",
+                        "cli-fork-usage",
+                        "ledger path may be stated at most once",
+                        recompute_fork::FORK_USAGE,
+                    ));
+                }
+                ledger = Some(PathBuf::from(path));
+                idx += 2;
+            }
+            "--branch" => {
+                let Some(name) = args.get(idx + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "fork",
+                        "cli-fork-usage",
+                        "`--branch` requires a branch name",
+                        recompute_fork::FORK_USAGE,
+                    ));
+                };
+                branch = Some(name.clone());
+                idx += 2;
+            }
+            "--materials" | "--interfaces" => {
+                let kind = if args[idx] == "--materials" {
+                    CardPackKind::Material
+                } else {
+                    CardPackKind::Interface
+                };
+                let Some(path) = args.get(idx + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "fork",
+                        "cli-fork-usage",
+                        "`--materials`/`--interfaces` requires a card pack path",
+                        recompute_fork::FORK_USAGE,
+                    ));
+                };
+                cards.push((kind, PathBuf::from(path)));
+                idx += 2;
+            }
+            "--force-slack-reuse" => {
+                recompute.force_slack_reuse = true;
+                idx += 1;
+            }
+            "--force-reuse" | "--require-reuse" => {
+                let Some(stage) = args.get(idx + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "fork",
+                        "cli-fork-usage",
+                        "`--force-reuse` requires a stage name",
+                        recompute_fork::FORK_USAGE,
+                    ));
+                };
+                recompute.force_reuse_stages.insert(stage.clone());
+                idx += 2;
+            }
+            other if is_operand(other) && ledger.is_none() => {
+                ledger = Some(PathBuf::from(other));
+                idx += 1;
+            }
+            other => {
+                return Err(Diagnostic::new(
+                    "fork",
+                    "cli-fork-usage",
+                    format!("unexpected argument `{other}` in fork"),
+                    recompute_fork::FORK_USAGE,
+                ));
+            }
+        }
+    }
+    Ok(Command::Fork {
+        run_id: run_id.to_string(),
+        ledger,
+        overrides,
+        cards,
+        branch,
+        recompute,
+    })
 }
 
 fn parse_import_args(args: &[String]) -> Result<ImportCommand, Diagnostic> {
@@ -1937,7 +2158,9 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let usage = format!(
-        "{USAGE}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        recompute_fork::FORK_USAGE,
+        recompute_fork::MERGE_OMITTED_NOTE,
         chiller_map::USAGE,
         fan_map::USAGE,
         moist_air::USAGE,
@@ -2334,8 +2557,12 @@ fn solve_path_with_run(
     project: &Path,
     ledger_path: &Path,
     declared_cards: &[(CardPackKind, PathBuf)],
+    recompute: recompute_fork::RecomputeOptions,
     mode: OutputMode,
-) -> (CommandOutput, Option<(String, usize)>) {
+) -> (
+    CommandOutput,
+    Option<(String, usize, Vec<recompute_fork::StageRecomputeRecord>)>,
+) {
     let decoded = match read_project_for_solve(project, mode) {
         Ok(decoded) => decoded,
         Err(output) => return (output, None),
@@ -2344,7 +2571,7 @@ fn solve_path_with_run(
         Ok(cards) => cards,
         Err(output) => return (output, None),
     };
-    solve_prepared(project, ledger_path, &decoded, &cards, mode)
+    solve_prepared_with_recompute(project, ledger_path, &decoded, &cards, recompute, mode)
 }
 
 fn solve_prepared(
@@ -2354,6 +2581,28 @@ fn solve_prepared(
     cards: &CardPackSet,
     mode: OutputMode,
 ) -> (CommandOutput, Option<(String, usize)>) {
+    let (out, completed) = solve_prepared_with_recompute(
+        project,
+        ledger_path,
+        decoded,
+        cards,
+        recompute_fork::RecomputeOptions::default(),
+        mode,
+    );
+    (out, completed.map(|(r, s, _)| (r, s)))
+}
+
+fn solve_prepared_with_recompute(
+    project: &Path,
+    ledger_path: &Path,
+    decoded: &fs_project::DecodedProject,
+    cards: &CardPackSet,
+    recompute: recompute_fork::RecomputeOptions,
+    mode: OutputMode,
+) -> (
+    CommandOutput,
+    Option<(String, usize, Vec<recompute_fork::StageRecomputeRecord>)>,
+) {
     let project_label = project.to_string_lossy();
     let findings = decoded.findings();
     if !findings.is_empty() {
@@ -2388,15 +2637,14 @@ fn solve_prepared(
         Ok(ledger) => ledger,
         Err(output) => return (output, None),
     };
-    let gate = fs_exec::CancelGate::new_clock_free();
-    let started = std::time::Instant::now();
-    let mut clock = move || started.elapsed().as_secs_f64();
     let mut progress = Vec::new();
-    let result = run_solve(&ledger, &gate, &mut clock, decoded, cards, &mut progress);
+    let result =
+        solve::solve_project_with_recompute(decoded, cards, &ledger, recompute, &mut progress);
     let completed = match &result {
         Ok(outcome) if matches!(outcome.status, SolveRunStatus::Completed) => Some((
             outcome.run.clone(),
             outcome.prior_stages as usize + outcome.stages.len(),
+            outcome.recompute.clone(),
         )),
         _ => None,
     };
@@ -2482,30 +2730,41 @@ fn resume_path(run_id: &str, ledger_path: &Path, mode: OutputMode) -> CommandOut
     render_solve_result(mode, run_id, result, &progress)
 }
 
-fn solve_path_with_settle(
+fn solve_path_with_settle_and_recompute(
     project: &Path,
     ledger_path: &Path,
     declared_cards: &[(CardPackKind, PathBuf)],
     settle: voi_settle::SettleOptions,
+    recompute: recompute_fork::RecomputeOptions,
     mode: OutputMode,
 ) -> CommandOutput {
-    let (out, _) =
-        solve_path_with_settle_inner("solve", project, ledger_path, declared_cards, settle, mode);
+    let (out, _) = solve_path_with_settle_inner(
+        "solve",
+        project,
+        ledger_path,
+        declared_cards,
+        settle,
+        recompute,
+        mode,
+    );
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn solve_path_with_settle_inner(
     verb: &'static str,
     project: &Path,
     ledger_path: &Path,
     declared_cards: &[(CardPackKind, PathBuf)],
     settle: voi_settle::SettleOptions,
+    recompute: recompute_fork::RecomputeOptions,
     mode: OutputMode,
 ) -> (
     CommandOutput,
     Option<(
         String,
         usize,
+        Vec<recompute_fork::StageRecomputeRecord>,
         Option<voi_settle::CoarseAnswer>,
         Vec<voi_settle::SettleStepLog>,
         Option<&'static str>,
@@ -2522,8 +2781,9 @@ fn solve_path_with_settle_inner(
         None,
     );
     if !settle.until_decided && settle.within_s.is_none() && settle.memory_bytes.is_none() {
-        let (mut out, completed) = solve_path_with_run(project, ledger_path, declared_cards, mode);
-        if let Some((ref run_id, stages_completed)) = completed
+        let (mut out, completed) =
+            solve_path_with_run(project, ledger_path, declared_cards, recompute, mode);
+        if let Some((ref run_id, stages_completed, ref rec_log)) = completed
             && let Ok(ledger) = open_solve_ledger(ledger_path, &project_label, mode)
             && let Ok(decoded) = read_project_for_solve(project, mode)
             && let Some((_, advice, next_cmd, _)) = voi_settle::inspect_completed_cooling_run(
@@ -2550,6 +2810,7 @@ fn solve_path_with_settle_inner(
                 Some((
                     run_id.clone(),
                     stages_completed,
+                    rec_log.clone(),
                     None,
                     Vec::new(),
                     None,
@@ -2560,7 +2821,7 @@ fn solve_path_with_settle_inner(
         }
         return (
             out,
-            completed.map(|(r, s)| (r, s, None, Vec::new(), None, None, None)),
+            completed.map(|(r, s, rec)| (r, s, rec, None, Vec::new(), None, None, None)),
         );
     }
 
@@ -2647,6 +2908,7 @@ fn solve_path_with_settle_inner(
                 (
                     r,
                     s,
+                    Vec::new(),
                     settled.coarse,
                     settled.steps,
                     Some(settled.stop_reason),
@@ -2687,20 +2949,19 @@ fn solve_path_with_settle_inner(
             None,
         );
     }
-    let gate = fs_exec::CancelGate::new_clock_free();
-    let started = std::time::Instant::now();
-    let mut clock = move || started.elapsed().as_secs_f64();
     let mut progress = Vec::new();
-    let result = run_solve(&ledger, &gate, &mut clock, &overridden, &cards, &mut progress);
+    let result =
+        solve::solve_project_with_recompute(&overridden, &cards, &ledger, recompute, &mut progress);
     let completed = match &result {
         Ok(outcome) if matches!(outcome.status, SolveRunStatus::Completed) => Some((
             outcome.run.clone(),
             outcome.prior_stages as usize + outcome.stages.len(),
+            outcome.recompute.clone(),
         )),
         _ => None,
     };
     let mut out = render_solve_result(mode, &project_label, result, &progress);
-    let advice_pair = completed.as_ref().and_then(|(run_id, _)| {
+    let advice_pair = completed.as_ref().and_then(|(run_id, _, _)| {
         voi_settle::inspect_completed_cooling_run(
             &ledger,
             run_id,
@@ -2724,7 +2985,7 @@ fn solve_path_with_settle_inner(
     }
     (
         out,
-        completed.map(|(r, s)| (r, s, None, Vec::new(), None, advice, next_cmd)),
+        completed.map(|(r, s, rec)| (r, s, rec, None, Vec::new(), None, advice, next_cmd)),
     )
 }
 
@@ -2735,20 +2996,22 @@ fn run_workflow_path(
     cards: &[(CardPackKind, PathBuf)],
     mode: OutputMode,
 ) -> CommandOutput {
-    run_workflow_path_with_settle(
+    run_workflow_path_with_settle_and_recompute(
         project,
         ledger,
         cards,
         voi_settle::SettleOptions::default(),
+        recompute_fork::RecomputeOptions::default(),
         mode,
     )
 }
 
-fn run_workflow_path_with_settle(
+fn run_workflow_path_with_settle_and_recompute(
     project: &Path,
     ledger: &Path,
     cards: &[(CardPackKind, PathBuf)],
     settle: voi_settle::SettleOptions,
+    recompute: recompute_fork::RecomputeOptions,
     mode: OutputMode,
 ) -> CommandOutput {
     // 1. Validate
@@ -2757,18 +3020,20 @@ fn run_workflow_path_with_settle(
         return val_out;
     }
 
-    // 2. Solve (with optional --until-decided escalation loop).
+    // 2. Solve (with optional --until-decided escalation loop and selective recompute).
     let (solve_out, completed) =
-        solve_path_with_settle_inner("run", project, ledger, cards, settle, mode);
-    let Some((run, stages_completed, coarse, steps, stop_reason, advice, next_cmd)) = completed
+        solve_path_with_settle_inner("run", project, ledger, cards, settle, recompute, mode);
+    let Some((run, stages_completed, rec_log, coarse, steps, stop_reason, advice, next_cmd)) =
+        completed
     else {
         return solve_out;
     };
-    let mut out = finish_workflow(
+    let mut out = finish_workflow_with_recompute(
         project,
         ledger,
         solve_out,
         Some((run, stages_completed)),
+        &rec_log,
         mode,
     );
     if out.exit_code == exit::SUCCESS
@@ -2792,6 +3057,17 @@ fn finish_workflow(
     ledger: &Path,
     solve_out: CommandOutput,
     completed: Option<(String, usize)>,
+    mode: OutputMode,
+) -> CommandOutput {
+    finish_workflow_with_recompute(project, ledger, solve_out, completed, &[], mode)
+}
+
+fn finish_workflow_with_recompute(
+    project: &Path,
+    ledger: &Path,
+    solve_out: CommandOutput,
+    completed: Option<(String, usize)>,
+    recompute_log: &[recompute_fork::StageRecomputeRecord],
     mode: OutputMode,
 ) -> CommandOutput {
     let project_label = project.to_string_lossy();
@@ -2846,19 +3122,25 @@ fn finish_workflow(
             push_json_string(&mut out, &package.path.to_string_lossy());
             out.push_str(",\"package_root\":");
             push_json_string(&mut out, &package.merkle_root);
-            out.push_str(",\"checker\":\"pass\"}\n");
+            out.push_str(",\"checker\":\"pass\"");
+            recompute_fork::push_recompute_json_fields(&mut out, recompute_log);
+            out.push_str("}\n");
             out
         }
-        OutputMode::Text => format!(
-            "status=completed\ncommand=run\nsubject={}\nrun={run}\nstages_completed={stages_completed}\nreport_html={}\nreport_json={}\nreport_content_hash={}\nverdict={}\npackage={}\npackage_root={}\nchecker=pass\n",
-            escape_text(&project_label),
-            escape_text(&report.html_path.to_string_lossy()),
-            escape_text(&report.json_path.to_string_lossy()),
-            report.content_hash,
-            escape_text(&report.verdict),
-            escape_text(&package.path.to_string_lossy()),
-            package.merkle_root,
-        ),
+        OutputMode::Text => {
+            let mut out = format!(
+                "status=completed\ncommand=run\nsubject={}\nrun={run}\nstages_completed={stages_completed}\nreport_html={}\nreport_json={}\nreport_content_hash={}\nverdict={}\npackage={}\npackage_root={}\nchecker=pass\n",
+                escape_text(&project_label),
+                escape_text(&report.html_path.to_string_lossy()),
+                escape_text(&report.json_path.to_string_lossy()),
+                report.content_hash,
+                escape_text(&report.verdict),
+                escape_text(&package.path.to_string_lossy()),
+                package.merkle_root,
+            );
+            out.push_str(&recompute_fork::format_recompute_log_text(recompute_log));
+            out
+        }
     };
     CommandOutput {
         exit_code: exit::SUCCESS,
@@ -3069,6 +3351,7 @@ fn render_solve_success(
                         out.push_str(",\"run_receipt\":");
                         push_json_string(&mut out, receipt);
                     }
+                    recompute_fork::push_recompute_json_fields(&mut out, &outcome.recompute);
                     out.push_str("}\n");
                     out
                 }
@@ -3081,6 +3364,7 @@ fn render_solve_success(
                     if let Some(receipt) = &outcome.run_receipt {
                         let _ = writeln!(out, "run_receipt={receipt}");
                     }
+                    out.push_str(&recompute_fork::format_recompute_log_text(&outcome.recompute));
                     out
                 }
             };

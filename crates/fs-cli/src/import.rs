@@ -34,7 +34,7 @@ use fs_project::{
     geometry_source_identity, resolve_geometry_assignments,
 };
 
-const IMPORT_IR_SCHEMA: &str = "frankensim.cli.geometry-import.v1";
+pub(crate) const IMPORT_IR_SCHEMA: &str = "frankensim.cli.geometry-import.v1";
 const IMPORT_SUMMARY_SCHEMA: &str = "frankensim.cli.geometry-import-receipt.v1";
 const IMPORT_REFUSAL_SCHEMA: &str = "frankensim.cli.geometry-import-refusal.v1";
 const STEP_IMPORT_RECEIPT_SCHEMA: &str = "frankensim.cli.faceted-step-import-receipt.v1";
@@ -1046,6 +1046,191 @@ fn persist_success(
             artifacts: retained,
             assignment_table,
         })
+    })();
+    finish_owned_transaction(ledger, result)
+}
+
+/// Metadata required to bind already-verified geometry import artifacts onto a
+/// forked/modified project whose geometry, assignments, units, and seeds match.
+#[derive(Debug, Clone)]
+pub(crate) struct ReusedImportBinding {
+    pub(crate) role: String,
+    pub(crate) source_label: String,
+    pub(crate) source_identity: String,
+    pub(crate) raw_source: ContentHash,
+    pub(crate) promotion_receipt: ContentHash,
+    pub(crate) promoted_mesh: ContentHash,
+    pub(crate) assignment_report: ContentHash,
+    pub(crate) length_unit: String,
+    pub(crate) named_groups: Vec<NamedFaceGroup>,
+    pub(crate) max_hole_edges: Option<usize>,
+    pub(crate) step_policy: Option<(u64, f64)>,
+}
+
+/// Bind an already-verified set of geometry import artifacts onto a new
+/// `project_hash` by content hash — zero STL re-parsing, zero re-promotion,
+/// and zero duplicated mesh bytes — while preserving the exact canonical import
+/// op shape verified by `load_completed_run`, `report`, `package`, and `compare`.
+pub(crate) fn link_reused_import_for_project(
+    ledger: &Ledger,
+    project: &ProjectSpec,
+    project_hash: ContentHash,
+    limits: GeometryImportLimits,
+    bindings: &[ReusedImportBinding],
+    assignment_table: &str,
+) -> Result<(i64, ContentHash), GeometryImportRefusal> {
+    let project_json = fs_project::print_json(project).map_err(|error| {
+        refusal(
+            "cli-import-project-invalid",
+            None,
+            format!("cannot render canonical project JSON for reused import: {error}"),
+            "validate the project before linking reused geometry artifacts",
+        )
+    })?;
+    let geometry = project.geometry.as_deref().unwrap_or(&[]);
+    if geometry.len() != bindings.len() {
+        return Err(refusal(
+            "cli-import-reuse-cardinality",
+            None,
+            format!(
+                "reused import binding count ({}) differs from project geometry count ({})",
+                bindings.len(),
+                geometry.len()
+            ),
+            "re-run geometry import for the updated geometry declaration",
+        ));
+    }
+    let assignment = limits.assignment;
+    let mut ir = format!(
+        "{{\"schema\":{},\"project\":{project_json},\"limits\":{{\
+         \"max_sources\":{},\"max_source_bytes\":{},\"max_total_source_bytes\":{},\
+         \"assignment\":{{\"max_mesh_vertices\":{},\"max_mesh_faces\":{},\
+         \"max_requests\":{},\"max_named_groups\":{},\"max_group_faces\":{},\
+         \"max_selected_faces\":{},\"max_predicate_tests\":{},\"max_label_bytes\":{}}}}},\
+         \"sources\":[",
+        json_string(IMPORT_IR_SCHEMA),
+        limits.max_sources,
+        limits.max_source_bytes,
+        limits.max_total_source_bytes,
+        assignment.max_mesh_vertices,
+        assignment.max_mesh_faces,
+        assignment.max_requests,
+        assignment.max_named_groups,
+        assignment.max_group_faces,
+        assignment.max_selected_faces,
+        assignment.max_predicate_tests,
+        assignment.max_label_bytes,
+    );
+    for (index, (artifact, binding)) in geometry.iter().zip(bindings).enumerate() {
+        if index > 0 {
+            ir.push(',');
+        }
+        let source_identity = geometry_source_identity(artifact);
+        let _ = write!(
+            ir,
+            "{{\"source_identity\":{},\"policy\":",
+            json_string(&source_identity)
+        );
+        if let Some((root_id, target_h)) = binding.step_policy {
+            let _ = write!(
+                ir,
+                "{{\"kind\":\"faceted-step\",\"root_id\":{root_id},\"length_unit\":{},\"target_h_bits\":{},\"named_groups\":",
+                json_string(&binding.length_unit),
+                json_string(&format!("{:016x}", target_h.to_bits())),
+            );
+            push_named_groups_json(&mut ir, &binding.named_groups);
+            ir.push('}');
+        } else {
+            let _ = write!(
+                ir,
+                "{{\"kind\":\"mesh\",\"length_unit\":{},\"max_hole_edges\":{},\"named_groups\":",
+                json_string(&binding.length_unit),
+                binding.max_hole_edges.unwrap_or(0),
+            );
+            push_named_groups_json(&mut ir, &binding.named_groups);
+            ir.push('}');
+        }
+        ir.push('}');
+    }
+    ir.push_str("]}");
+
+    let (versions, budget, capability, seed) = explicits(project)?;
+    // Verify every promotion receipt can be read intact before opening the txn.
+    let mut receipt_texts = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        for hash in [
+            binding.raw_source,
+            binding.promotion_receipt,
+            binding.promoted_mesh,
+            binding.assignment_report,
+        ] {
+            let bytes = ledger
+                .get_artifact(&hash)
+                .map_err(ledger_refusal)?
+                .ok_or_else(|| {
+                    refusal(
+                        "cli-import-reuse-missing",
+                        Some(&binding.role),
+                        format!("retained import artifact {} is missing", hash.to_hex()),
+                        "re-run `frankensim import` to restore the missing artifact",
+                    )
+                })?;
+            if hash == binding.promotion_receipt {
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    refusal(
+                        "cli-import-reuse-corrupt",
+                        Some(&binding.role),
+                        "retained promotion receipt is not valid UTF-8",
+                        "re-run `frankensim import`",
+                    )
+                })?;
+                receipt_texts.push(text);
+            }
+        }
+    }
+
+    ledger.begin().map_err(ledger_refusal)?;
+    let result = (|| -> Result<(i64, ContentHash), LedgerError> {
+        let op = ledger.begin_op(
+            None,
+            &ir,
+            &FiveExplicits {
+                seed: &seed,
+                versions: &versions,
+                budget: &budget,
+                capability: &capability,
+            },
+            0,
+        )?;
+        let mut retained = Vec::with_capacity(bindings.len());
+        for (binding, receipt_json) in bindings.iter().zip(&receipt_texts) {
+            ledger.link(op, &binding.raw_source, EdgeRole::In)?;
+            for hash in [
+                binding.promotion_receipt,
+                binding.promoted_mesh,
+                binding.assignment_report,
+            ] {
+                ledger.link(op, &hash, EdgeRole::Out)?;
+            }
+            let import_record = import_record_name(&project_hash, &binding.source_identity);
+            ledger.put_extension(ExtensionTable::Imports, &import_record, receipt_json)?;
+            retained.push(RetainedGeometryImport {
+                role: binding.role.clone(),
+                source_label: binding.source_label.clone(),
+                source_identity: binding.source_identity.clone(),
+                raw_source: binding.raw_source,
+                promotion_receipt: binding.promotion_receipt,
+                promoted_mesh: binding.promoted_mesh,
+                assignment_report: binding.assignment_report,
+                import_record,
+            });
+        }
+        let summary = summary_json(project_hash, &retained, assignment_table);
+        let summary_artifact =
+            ledger.put_artifact("geometry-import-run-receipt", summary.as_bytes(), None)?;
+        ledger.link(op, &summary_artifact.hash, EdgeRole::Out)?;
+        ledger.finish_op(op, OpOutcome::Ok, None, 1)?;
+        Ok((op, summary_artifact.hash))
     })();
     finish_owned_transaction(ledger, result)
 }

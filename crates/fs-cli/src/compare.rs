@@ -17,6 +17,7 @@ use fs_ledger::Ledger;
 use crate::assembly_run::budget::EvaluatedQoiBudget;
 use crate::assembly_run::{AssemblyExplanation, explain_assembly_run};
 use crate::json_read::JsonValue;
+use crate::recompute_fork::{ForkRelation, lookup_fork_lineage};
 use crate::report::{LoadedExport, load_export_from, open_export_ledger, refuse};
 use crate::solve::SolveRunId;
 use crate::{CommandOutput, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string};
@@ -314,6 +315,7 @@ struct Comparison {
     solver_path: SolverPathDiff,
     warnings: WarningsDiff,
     next_actions: Vec<NextAction>,
+    fork_relation: Option<ForkRelation>,
 }
 
 impl Comparison {
@@ -336,11 +338,23 @@ impl Comparison {
         if !self.changed() {
             return "identical runs: no differences in any retained receipt".to_string();
         }
-        let mut parts = vec![format!(
+        let mut parts = Vec::new();
+        if let Some(fork) = &self.fork_relation
+            && !fork.changed_inputs.is_empty()
+        {
+            let inputs = fork
+                .changed_inputs
+                .iter()
+                .map(|c| format!("{} {} -> {}", c.name, c.old_value, c.new_value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("changed inputs: {inputs}"));
+        }
+        parts.push(format!(
             "{} of {} stages changed",
             self.stages.iter().filter(|stage| stage.changed()).count(),
             self.stages.len()
-        )];
+        ));
         if !self.same_project() {
             parts.push(format!(
                 "project hash {} -> {}",
@@ -1029,6 +1043,7 @@ fn build(
         solver_path,
         warnings,
         next_actions,
+        fork_relation: lookup_fork_lineage(ledger, &left.export.run, &right.export.run),
     })
 }
 
@@ -1063,6 +1078,28 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
         comparison.changed()
     );
     push_json_string(&mut out, &comparison.summary());
+    if let Some(fork) = &comparison.fork_relation {
+        out.push_str(",\"fork\":{\"parent_run\":");
+        push_json_string(&mut out, &fork.parent_run);
+        out.push_str(",\"fork_run\":");
+        push_json_string(&mut out, &fork.fork_run);
+        out.push_str(",\"branch_name\":");
+        push_json_string(&mut out, &fork.branch_name);
+        let _ = write!(out, ",\"left_is_parent\":{}}},\"changed_inputs\":[", fork.left_is_parent);
+        for (i, ch) in fork.changed_inputs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":");
+            push_json_string(&mut out, &ch.name);
+            out.push_str(",\"left\":");
+            push_json_string(&mut out, &ch.old_value);
+            out.push_str(",\"right\":");
+            push_json_string(&mut out, &ch.new_value);
+            out.push('}');
+        }
+        out.push(']');
+    }
     let _ = write!(
         out,
         ",\"qoi_count\":{},\"qoi_diffs\":[",
@@ -1326,7 +1363,7 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
 
 fn render_text(c: &Comparison, subject: &str) -> String {
     let mut out = format!(
-        "status=ok\ncommand=compare\nsubject={}\nleft_run={}\nright_run={}\nproject_hash_left={}\nproject_hash_right={}\nsame_project={}\nchanged={}\nsummary={}\nqoi_count={}\n",
+        "status=ok\ncommand=compare\nsubject={}\nleft_run={}\nright_run={}\nproject_hash_left={}\nproject_hash_right={}\nsame_project={}\nchanged={}\n",
         escape_text(subject),
         c.left_run,
         c.right_run,
@@ -1334,6 +1371,28 @@ fn render_text(c: &Comparison, subject: &str) -> String {
         c.project_hash_right,
         c.same_project(),
         c.changed(),
+    );
+    if let Some(fork) = &c.fork_relation {
+        let _ = writeln!(
+            out,
+            "fork_parent={}\nfork_run={}\nfork_branch={}",
+            fork.parent_run,
+            fork.fork_run,
+            escape_text(&fork.branch_name),
+        );
+        for (i, ch) in fork.changed_inputs.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "changed_input.{i}={} {} -> {}",
+                escape_text(&ch.name),
+                escape_text(&ch.old_value),
+                escape_text(&ch.new_value),
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "summary={}\nqoi_count={}",
         escape_text(&c.summary()),
         c.qoi.len()
     );
@@ -1490,7 +1549,7 @@ pub fn compare_path(
         .and_then(|id| explain_assembly_run(&ledger, id).ok());
     match (left_asm, right_asm) {
         (Some(l), Some(r)) => {
-            let comparison = match build_from_assembly_explanations(&l, &r) {
+            let mut comparison = match build_from_assembly_explanations(&l, &r) {
                 Ok(v) => v,
                 Err(BuildError::Shape(why)) => return shape_refusal(mode, &subject, why),
                 Err(BuildError::Incomparable(why)) => {
@@ -1508,6 +1567,7 @@ pub fn compare_path(
                     );
                 }
             };
+            comparison.fork_relation = lookup_fork_lineage(&ledger, &l.run, &r.run);
             let stdout = match mode {
                 OutputMode::Json => render_json(&comparison, &subject),
                 OutputMode::Text => render_text(&comparison, &subject),
@@ -1859,6 +1919,7 @@ fn build_from_assembly_explanations(
         solver_path,
         warnings,
         next_actions,
+        fork_relation: None,
     })
 }
 
@@ -1909,6 +1970,7 @@ mod tests {
             solver_path,
             warnings,
             next_actions,
+            fork_relation: None,
         }
     }
 
@@ -2207,6 +2269,7 @@ mod tests {
             solver_path,
             warnings,
             next_actions: actions,
+            fork_relation: None,
         };
         let json = render_json(&comp, "a..b");
         assert!(JsonValue::parse(&json).is_ok(), "{json}");

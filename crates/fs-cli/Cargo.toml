@@ -68,6 +68,7 @@ fs-ports = { path = "../fs-ports" }
 fs-project = { path = "../fs-project" }
 fs-qty = { path = "../fs-qty" }
 fs-race = { path = "../fs-race" }
+fs-recompute = { path = "../fs-recompute", features = ["tolerance-invalidation"] }
 fs-render = { path = "../fs-render" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-report = { path = "../fs-report" }

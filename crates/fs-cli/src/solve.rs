@@ -364,7 +364,7 @@ const MATERIAL_RESOLVE_RECEIPT_SCHEMA: &str = "frankensim.cli.solve-material-res
 const IMPORT_IR_SCHEMA: &str = "frankensim.cli.geometry-import.v1";
 const IMPORT_SUMMARY_SCHEMA: &str = "frankensim.cli.geometry-import-receipt.v1";
 
-const PROJECT_SOURCE_KIND: &str = "solve-project-source";
+pub(crate) const PROJECT_SOURCE_KIND: &str = "solve-project-source";
 const STAGE_STATE_KIND: &str = "solve-stage-state";
 const STAGE_RECEIPT_KIND: &str = "solve-stage-receipt";
 const RUN_RECEIPT_KIND: &str = "solve-run-receipt";
@@ -403,6 +403,11 @@ mod mean_bound;
 mod natural;
 mod nominal_adjoint;
 mod radiation;
+mod recompute_cache;
+pub(crate) use recompute_cache::{
+    ExtractedSolveInputs, extract_solve_inputs_from_ledger, reimport_retained_geometry_for_fork,
+    solve_project_with_recompute,
+};
 mod report_stage;
 mod transient;
 pub(crate) use report_stage::{CompletedRunExport, load_completed_run};
@@ -1491,6 +1496,8 @@ pub struct SolveOutcome {
     pub prior_stages: u32,
     /// Terminal run-receipt artifact hash (hex), when one was written.
     pub run_receipt: Option<String>,
+    /// Per-stage selective recompute/reuse log (empty when resumed without new stages).
+    pub recompute: Vec<crate::recompute_fork::StageRecomputeRecord>,
 }
 
 /// In-memory context threaded between stages; reconstructible from retained
@@ -2681,6 +2688,8 @@ struct ThermalSolvePipeline<'a> {
     project_hash: ContentHash,
     run: SolveRunId,
     wall_budget_s: f64,
+    recompute_opts: crate::recompute_fork::RecomputeOptions,
+    recompute_state: recompute_cache::ThermalRecomputeState,
 }
 
 #[derive(Default)]
@@ -2765,6 +2774,29 @@ fn run_solve_inner<'a>(
     progress_sink: &mut Vec<String>,
     plan: Option<&'a SolveCancellationPlan>,
 ) -> Result<SolveOutcome, SolveRefusal> {
+    run_solve_inner_with_recompute(
+        ledger,
+        gate,
+        clock,
+        project,
+        cards,
+        progress_sink,
+        plan,
+        crate::recompute_fork::RecomputeOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_solve_inner_with_recompute<'a>(
+    ledger: &'a Ledger,
+    gate: &'a CancelGate,
+    clock: &'a mut dyn FnMut() -> f64,
+    project: &'a DecodedProject,
+    cards: &'a CardPackSet,
+    progress_sink: &mut Vec<String>,
+    plan: Option<&'a SolveCancellationPlan>,
+    recompute_opts: crate::recompute_fork::RecomputeOptions,
+) -> Result<SolveOutcome, SolveRefusal> {
     let invocation = InvocationWorkLedger::default();
     let work = EvidenceWork::new(gate, plan, &invocation);
     work.checkpoint(SolveEvidencePhase::ProjectValidation, None, 0)
@@ -2827,6 +2859,7 @@ fn run_solve_inner<'a>(
             stages: Vec::new(),
             prior_stages: u32::try_from(retained.state.completed.len()).unwrap_or(u32::MAX),
             run_receipt: retained_receipt.then(|| receipt.to_hex()),
+            recompute: Vec::new(),
         });
     }
     let (mut session, wall_budget_s) =
@@ -2841,6 +2874,8 @@ fn run_solve_inner<'a>(
         project_hash,
         run,
         wall_budget_s,
+        recompute_opts,
+        recompute_state: recompute_cache::ThermalRecomputeState::default(),
     };
     let state = SolveDriverState {
         run: *run.as_bytes(),
@@ -2952,6 +2987,8 @@ fn resume_solve_inner<'a>(
         project_hash,
         run,
         wall_budget_s,
+        recompute_opts: crate::recompute_fork::RecomputeOptions::default(),
+        recompute_state: recompute_cache::ThermalRecomputeState::default(),
     };
     let outcome = session.drive(&mut pipeline, state, context, Some(state_artifact));
     session.drain_progress(progress_sink);
@@ -3073,63 +3110,17 @@ impl StagePipeline for ThermalSolvePipeline<'_> {
         state: &SolveDriverState,
         context: &mut Self::Context,
     ) -> Result<StageExecution<Self::StageCommit>, SolveRefusal> {
-        match stage {
-            SolveStage::ImportVerify => {
-                self.stage_import_verify(session, context)
-                    .map(|receipt| StageExecution {
-                        receipt_json: receipt,
-                        side_artifacts: Vec::new(),
-                        on_commit: ThermalStageCommit::default(),
-                    })
-            }
-            SolveStage::Assign => self.stage_assign(context).map(|receipt| StageExecution {
-                receipt_json: receipt,
-                side_artifacts: Vec::new(),
-                on_commit: ThermalStageCommit::default(),
-            }),
-            SolveStage::MaterialResolve => {
-                self.stage_material_resolve()
-                    .map(|(receipt, side_artifacts)| StageExecution {
-                        receipt_json: receipt,
-                        side_artifacts,
-                        on_commit: ThermalStageCommit::default(),
-                    })
-            }
-            SolveStage::FlowNetwork => {
-                self.stage_flow_network(context)
-                    .map(|receipt| StageExecution {
-                        receipt_json: receipt,
-                        side_artifacts: Vec::new(),
-                        on_commit: ThermalStageCommit::default(),
-                    })
-            }
-            SolveStage::Conduction => {
-                self.stage_conduction(context, state)
-                    .map(|product| StageExecution {
-                        receipt_json: product.receipt,
-                        side_artifacts: product.artifacts,
-                        on_commit: ThermalStageCommit {
-                            qoi_inputs: Some(product.qoi_inputs),
-                            qoi_progress: None,
-                        },
-                    })
-            }
-            SolveStage::Qoi => self
-                .stage_qoi(context, state)
-                .map(|product| StageExecution {
-                    receipt_json: product.receipt,
-                    side_artifacts: Vec::new(),
-                    on_commit: ThermalStageCommit {
-                        qoi_inputs: None,
-                        qoi_progress: Some(product.progress),
-                    },
-                }),
-            SolveStage::Report => self.stage_report(state).map(|product| StageExecution {
-                receipt_json: product.receipt,
-                side_artifacts: product.artifacts,
-                on_commit: ThermalStageCommit::default(),
-            }),
-        }
+        recompute_cache::execute_or_reuse_stage(self, stage, session, state, context)
+    }
+
+    fn note_stage_elapsed(&mut self, _stage: Self::Stage, elapsed_s: f64) {
+        let run_hex = self.run.to_hex();
+        self.recompute_state
+            .flush_pending(self.ledger, &run_hex, elapsed_s);
+    }
+
+    fn take_recompute_records(&mut self) -> Vec<crate::recompute_fork::StageRecomputeRecord> {
+        std::mem::take(&mut self.recompute_state.records)
     }
 
     fn format_stage_progress(
@@ -6306,12 +6297,14 @@ fn bind_thermal_interfaces(
 /// complex a fresh call would build; a requested cancellation is still
 /// honoured before the cached complex is returned.
 fn volumetricize_memo(
+    ledger: &Ledger,
+    run: SolveRunId,
     positions: Vec<[f64; 3]>,
     regions: Vec<fs_mesh::RegionSpec>,
     policy: fs_mesh::VolumetricPolicy,
     cx: &fs_exec::Cx<'_>,
 ) -> Result<fs_mesh::AuditedLabeledTetComplex, fs_mesh::VolumetricError> {
-    type Memo = Option<(ContentHash, fs_mesh::AuditedLabeledTetComplex)>;
+    type Memo = Option<(SolveRunId, ContentHash, fs_mesh::AuditedLabeledTetComplex)>;
     thread_local! {
         static MEMO: std::cell::RefCell<Memo> = const { std::cell::RefCell::new(None) };
     }
@@ -6319,17 +6312,18 @@ fn volumetricize_memo(
     let hit = MEMO.with(|memo| {
         memo.borrow()
             .as_ref()
-            .filter(|(cached, _)| *cached == key)
-            .map(|(_, audited)| audited.clone())
+            .filter(|(cached_run, cached_key, _)| *cached_run == run && *cached_key == key)
+            .map(|(_, _, audited)| audited.clone())
     });
     if let Some(audited) = hit {
         cx.checkpoint()
             .map_err(|_| fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled))?;
         return Ok(audited);
     }
-    let audited =
-        fs_mesh::volumetricize(fs_mesh::UnverifiedPlc::new(positions, regions), policy, cx)?;
-    MEMO.with(|memo| *memo.borrow_mut() = Some((key, audited.clone())));
+    let audited = recompute_cache::volumetricize_with_ledger_cache(
+        ledger, run, key, positions, regions, policy, cx,
+    )?;
+    MEMO.with(|memo| *memo.borrow_mut() = Some((run, key, audited.clone())));
     Ok(audited)
 }
 
@@ -6563,7 +6557,7 @@ fn conduction_solve_receipt(
             max_tets,
             refinement,
         };
-        let audited = volumetricize_memo(positions, regions.clone(), policy, &cx)
+        let audited = volumetricize_memo(ledger, run, positions, regions.clone(), policy, &cx)
         .map_err(|error| match error {
             fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled) => cancelled(),
             other => conduction_error(

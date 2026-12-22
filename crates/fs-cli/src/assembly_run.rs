@@ -9,7 +9,11 @@ pub(crate) mod budget;
 pub(crate) mod certified_enclosure;
 pub(crate) mod cli;
 pub(crate) mod ldfi_hdd;
+mod recompute_cache;
 pub(crate) mod report;
+pub(crate) use recompute_cache::{
+    ExtractedAssemblyInputs, extract_assembly_inputs_from_ledger, run_assembly_with_recompute,
+};
 
 use adaptive::AdaptiveRun;
 use budget::{
@@ -399,7 +403,7 @@ struct AssemblyCtx {
 enum StageCommit {
     Admit,
     Lower {
-        lowered: Box<LoweredSystem>,
+        lowered: Option<Box<LoweredSystem>>,
         receipt_hash: ContentHash,
     },
     Plan {
@@ -478,12 +482,15 @@ pub(crate) fn with_wall_limit<T>(gate: &CancelGate, seconds: f64, run: impl FnOn
 }
 
 struct AssemblyPipeline<'a> {
+    ledger: Option<&'a Ledger>,
     admitted: &'a AdmittedAssembly,
     packs: &'a CardPackSet,
     analysis: AssemblyAnalysisMode,
     run: SolveRunId,
     gate: &'a CancelGate,
     cancel_plan: AssemblyCancelPlan,
+    recompute_opts: crate::recompute_fork::RecomputeOptions,
+    recompute_state: recompute_cache::AssemblyRecomputeState,
 }
 
 impl AssemblyPipeline<'_> {
@@ -1057,8 +1064,11 @@ impl StagePipeline for AssemblyPipeline<'_> {
         ctx: &mut Self::Context,
     ) -> Result<StageExecution<Self::StageCommit>, SolveRefusal> {
         ctx.pending_metrics.clear();
-        // On resume, reconstruct only after restoring the cumulative grant.
-        // This puts the work inside the stage clock, never in attestation.
+        if let Some(reused) = recompute_cache::try_reuse_assembly_stage(self, stage, ctx)? {
+            return Ok(reused);
+        }
+        // On resume or after a reused Lower stage, reconstruct only when a
+        // freshly executing downstream stage needs the live LoweredSystem.
         if ctx.lowered.is_none()
             && (matches!(stage, AssemblyStage::Plan | AssemblyStage::Run)
                 || (stage == AssemblyStage::Probe && !self.admitted.requirements.is_empty()))
@@ -1074,7 +1084,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
             }
             ctx.lowered = Some(lowered);
         }
-        match stage {
+        let exec = match stage {
             AssemblyStage::Admit => {
                 let bytes = self.analysis.as_str().as_bytes().to_vec();
                 let artifact = hash_bytes(&bytes);
@@ -1187,7 +1197,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         bytes,
                     }],
                     on_commit: StageCommit::Lower {
-                        lowered: Box::new(lowered),
+                        lowered: Some(Box::new(lowered)),
                         receipt_hash,
                     },
                 })
@@ -1494,7 +1504,21 @@ impl StagePipeline for AssemblyPipeline<'_> {
                     on_commit: StageCommit::Report,
                 })
             }
+        }?;
+        recompute_cache::record_fresh_assembly_stage(self, stage, &exec);
+        Ok(exec)
+    }
+
+    fn note_stage_elapsed(&mut self, _stage: Self::Stage, elapsed_s: f64) {
+        if let Some(ledger) = self.ledger {
+            let run_hex = self.run.to_hex();
+            self.recompute_state
+                .flush_pending(ledger, &run_hex, elapsed_s);
         }
+    }
+
+    fn take_recompute_records(&mut self) -> Vec<crate::recompute_fork::StageRecomputeRecord> {
+        std::mem::take(&mut self.recompute_state.records)
     }
 
     fn commit_stage(&mut self, ctx: &mut Self::Context, commit: Self::StageCommit) {
@@ -1504,7 +1528,9 @@ impl StagePipeline for AssemblyPipeline<'_> {
                 lowered,
                 receipt_hash,
             } => {
-                ctx.lowered = Some(*lowered);
+                if let Some(l) = lowered {
+                    ctx.lowered = Some(*l);
+                }
                 ctx.lowering_hash = Some(receipt_hash);
                 AssemblyStage::Lower
             }
@@ -1985,6 +2011,26 @@ pub fn run_assembly(
     clock: &mut dyn FnMut() -> f64,
     cancel_plan: AssemblyCancelPlan,
 ) -> Result<(SolveOutcome, Vec<String>), SolveRefusal> {
+    run_assembly_with_options(
+        ledger,
+        source,
+        packs,
+        analysis,
+        clock,
+        cancel_plan,
+        crate::recompute_fork::RecomputeOptions::default(),
+    )
+}
+
+pub(crate) fn run_assembly_with_options(
+    ledger: &Ledger,
+    source: &[u8],
+    packs: &CardPackSet,
+    analysis: AssemblyAnalysisMode,
+    clock: &mut dyn FnMut() -> f64,
+    cancel_plan: AssemblyCancelPlan,
+    recompute_opts: crate::recompute_fork::RecomputeOptions,
+) -> Result<(SolveOutcome, Vec<String>), SolveRefusal> {
     let admitted = admit_assembly_source(source, packs)?;
     let _preflight = crate::preflight_budget::check_assembly_preflight(&admitted, analysis)?;
     let run = assembly_run_id(&admitted, packs, analysis);
@@ -1998,12 +2044,19 @@ pub fn run_assembly(
     };
     let gate = CancelGate::new_clock_free();
     let mut pipe = AssemblyPipeline {
+        ledger: Some(ledger),
         admitted: &admitted,
         packs,
         analysis,
         run,
         gate: &gate,
         cancel_plan,
+        recompute_opts,
+        recompute_state: recompute_cache::AssemblyRecomputeState::new(
+            &admitted.canonical_source,
+            packs,
+            analysis,
+        ),
     };
     let res = run_before_deadline(&admitted, &gate, admitted.wall_budget_s, || {
         sess.drive(&mut pipe, state, AssemblyCtx::default(), None)
@@ -2033,12 +2086,19 @@ pub fn resume_assembly(
     let mut sess = open_session(ledger, clock, &v.admitted, &v.packs, v.analysis, run)?;
     sess.restore_budget(&v.state, v.state_artifact)?;
     let mut pipe = AssemblyPipeline {
+        ledger: Some(ledger),
         admitted: &v.admitted,
         packs: &v.packs,
         analysis: v.analysis,
         run,
         gate: &gate,
         cancel_plan,
+        recompute_opts: crate::recompute_fork::RecomputeOptions::default(),
+        recompute_state: recompute_cache::AssemblyRecomputeState::new(
+            &v.admitted.canonical_source,
+            &v.packs,
+            v.analysis,
+        ),
     };
     let remaining = v.admitted.wall_budget_s - v.state.consumed_wall_s;
     let res = run_before_deadline(&v.admitted, &gate, remaining, || {
@@ -2329,6 +2389,7 @@ pub(crate) fn evaluate_admitted_assembly(
     })?;
     let empty_packs = CardPackSet::empty();
     let pipe = AssemblyPipeline {
+        ledger: None,
         admitted,
         packs: &empty_packs,
         analysis,
@@ -2336,6 +2397,8 @@ pub(crate) fn evaluate_admitted_assembly(
             .expect("content hash is valid 64-hex run id"),
         gate,
         cancel_plan: AssemblyCancelPlan::default(),
+        recompute_opts: crate::recompute_fork::RecomputeOptions::default(),
+        recompute_state: recompute_cache::AssemblyRecomputeState::disabled(),
     };
     let (trace, energy_residual_j, largest_energy_defect_j) =
         if analysis == AssemblyAnalysisMode::Transient {
@@ -2392,6 +2455,7 @@ pub(crate) fn assess_admitted_optimum_budget(
     }
     let empty_packs = CardPackSet::empty();
     let pipe = AssemblyPipeline {
+        ledger: None,
         admitted,
         packs: &empty_packs,
         analysis,
@@ -2399,6 +2463,8 @@ pub(crate) fn assess_admitted_optimum_budget(
             .expect("content hash is valid 64-hex run id"),
         gate: &eval.gate,
         cancel_plan: AssemblyCancelPlan::default(),
+        recompute_opts: crate::recompute_fork::RecomputeOptions::default(),
+        recompute_state: recompute_cache::AssemblyRecomputeState::disabled(),
     };
     let defect = eval
         .energy_residual_j

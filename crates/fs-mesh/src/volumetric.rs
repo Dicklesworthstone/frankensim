@@ -2116,6 +2116,307 @@ impl AuditedLabeledTetComplex {
     pub const fn witness(&self) -> &VolumeConservationWitness {
         &self.witness
     }
+
+    /// Lossless bit-exact binary encoding for content-addressed mesh reuse across runs.
+    #[must_use]
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        const MAGIC: &[u8; 8] = b"FSAMV1\0\0";
+        fn put_u32(out: &mut Vec<u8>, v: u32) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        fn put_u64(out: &mut Vec<u8>, v: u64) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        fn put_f64(out: &mut Vec<u8>, v: f64) {
+            put_u64(out, v.to_bits());
+        }
+        fn put_str(out: &mut Vec<u8>, s: &str) {
+            put_u64(out, s.len() as u64);
+            out.extend_from_slice(s.as_bytes());
+        }
+        let mut out = Vec::with_capacity(
+            64 + self.labeled.positions.len() * 24 + self.labeled.tets.len() * 20,
+        );
+        out.extend_from_slice(MAGIC);
+        put_u64(&mut out, self.labeled.positions.len() as u64);
+        for p in &self.labeled.positions {
+            put_f64(&mut out, p[0]);
+            put_f64(&mut out, p[1]);
+            put_f64(&mut out, p[2]);
+        }
+        put_u64(&mut out, self.labeled.tets.len() as u64);
+        for t in &self.labeled.tets {
+            for &idx in t {
+                put_u32(&mut out, idx);
+            }
+        }
+        put_u64(&mut out, self.labeled.region_of_tet.len() as u64);
+        for r in &self.labeled.region_of_tet {
+            put_u32(&mut out, r.0);
+        }
+        put_u64(&mut out, self.labeled.source_faces.len() as u64);
+        for (tri, owner) in &self.labeled.source_faces {
+            put_u32(&mut out, tri[0]);
+            put_u32(&mut out, tri[1]);
+            put_u32(&mut out, tri[2]);
+            put_u32(&mut out, *owner);
+        }
+        put_str(&mut out, &self.labeled.length_unit);
+
+        let r = &self.labeled.recovery;
+        put_u32(&mut out, r.refinement.rounds);
+        put_u32(&mut out, r.refinement.steiner_inserted);
+        put_u64(&mut out, r.refinement.recovery_steiner);
+        put_f64(&mut out, r.refinement.worst_before);
+        put_f64(&mut out, r.refinement.worst_after);
+        put_u32(&mut out, r.refinement.offenders_remaining);
+        put_u32(&mut out, r.refinement.skipped_outside);
+        put_u32(&mut out, r.refinement.protected_by_policy);
+        put_u32(&mut out, r.refinement.walls_split);
+        put_u32(&mut out, r.refinement.encroach_skipped);
+        put_str(&mut out, r.refinement.stop);
+        put_u32(&mut out, r.options.max_depth);
+        put_u32(&mut out, r.options.max_steiner);
+        put_u64(&mut out, r.segments.segments_in);
+        put_u64(&mut out, r.segments.recovered);
+        put_u64(&mut out, r.segments.unrecovered);
+        put_u64(&mut out, r.segments.steiner_inserted);
+        put_u32(&mut out, r.segments.max_depth_used);
+        put_u64(&mut out, r.segments.sub_edges);
+        put_u64(&mut out, r.facets.facets_in);
+        put_u64(&mut out, r.facets.recovered);
+        put_u64(&mut out, r.facets.unrecovered);
+        put_u64(&mut out, r.facets.steiner_inserted);
+        put_u32(&mut out, r.facets.rounds_used);
+        put_u64(&mut out, r.facets.sub_faces);
+
+        let f = &self.labeled.flat_repair;
+        put_u32(&mut out, f.found);
+        put_u32(&mut out, f.repaired);
+        put_u32(&mut out, f.unrepaired);
+        put_u32(&mut out, f.rounds);
+        put_u32(&mut out, f.perturbation_rounds);
+
+        let w = &self.witness;
+        out.push(match w.method {
+            VolumeMethod::ExactDyadic => 0,
+            VolumeMethod::MeasuredF64 => 1,
+        });
+        put_str(&mut out, &w.length_unit);
+        put_str(&mut out, &w.cubic_unit);
+        for list in [
+            &w.per_region_producer,
+            &w.per_region_auditor,
+            &w.per_region_surface,
+        ] {
+            put_u64(&mut out, list.len() as u64);
+            for (rid, vol) in list {
+                put_u32(&mut out, rid.0);
+                put_f64(&mut out, *vol);
+            }
+        }
+        put_f64(&mut out, w.excluded_cavity);
+        put_f64(&mut out, w.excluded_exterior);
+        out
+    }
+
+    /// Decode a binary payload emitted by [`Self::encode_bytes`].
+    ///
+    /// # Errors
+    /// Returns a human-readable error if the magic header, lengths, enum tags,
+    /// or UTF-8 fields are truncated or invalid.
+    pub fn decode_bytes(bytes: &[u8]) -> Result<Self, String> {
+        const MAGIC: &[u8; 8] = b"FSAMV1\0\0";
+        if bytes.len() < 8 || &bytes[..8] != MAGIC {
+            return Err("invalid audited mesh binary header".to_string());
+        }
+        let mut cursor = &bytes[8..];
+        fn take<'a>(c: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+            if c.len() < n {
+                return Err("truncated audited mesh payload".to_string());
+            }
+            let (head, tail) = c.split_at(n);
+            *c = tail;
+            Ok(head)
+        }
+        let get_u32 = |c: &mut &[u8]| -> Result<u32, String> {
+            let b = take(c, 4)?;
+            Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let get_u64 = |c: &mut &[u8]| -> Result<u64, String> {
+            let b = take(c, 8)?;
+            Ok(u64::from_le_bytes([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ]))
+        };
+        let get_f64 = |c: &mut &[u8]| -> Result<f64, String> { Ok(f64::from_bits(get_u64(c)?)) };
+        let get_len = |c: &mut &[u8], cap: usize| -> Result<usize, String> {
+            let n = usize::try_from(get_u64(c)?).map_err(|_| "length overflow".to_string())?;
+            if n > cap {
+                return Err(format!("decoded length {n} exceeds cap {cap}"));
+            }
+            Ok(n)
+        };
+        let get_str = |c: &mut &[u8]| -> Result<String, String> {
+            let n = get_len(c, 4096)?;
+            let b = take(c, n)?;
+            std::str::from_utf8(b)
+                .map(str::to_string)
+                .map_err(|_| "invalid UTF-8 in audited mesh payload".to_string())
+        };
+
+        let n_pos = get_len(&mut cursor, 4_000_000)?;
+        let mut positions = Vec::with_capacity(n_pos);
+        for _ in 0..n_pos {
+            positions.push([
+                get_f64(&mut cursor)?,
+                get_f64(&mut cursor)?,
+                get_f64(&mut cursor)?,
+            ]);
+        }
+        let n_tets = get_len(&mut cursor, 8_000_000)?;
+        let mut tets = Vec::with_capacity(n_tets);
+        for _ in 0..n_tets {
+            tets.push([
+                get_u32(&mut cursor)?,
+                get_u32(&mut cursor)?,
+                get_u32(&mut cursor)?,
+                get_u32(&mut cursor)?,
+            ]);
+        }
+        let n_reg = get_len(&mut cursor, 8_000_000)?;
+        if n_reg != n_tets {
+            return Err("region_of_tet length mismatch".to_string());
+        }
+        let mut region_of_tet = Vec::with_capacity(n_reg);
+        for _ in 0..n_reg {
+            region_of_tet.push(RegionId(get_u32(&mut cursor)?));
+        }
+        let n_faces = get_len(&mut cursor, 8_000_000)?;
+        let mut source_faces = Vec::with_capacity(n_faces);
+        for _ in 0..n_faces {
+            let tri = [
+                get_u32(&mut cursor)?,
+                get_u32(&mut cursor)?,
+                get_u32(&mut cursor)?,
+            ];
+            let owner = get_u32(&mut cursor)?;
+            source_faces.push((tri, owner));
+        }
+        let length_unit = get_str(&mut cursor)?;
+
+        let rounds = get_u32(&mut cursor)?;
+        let steiner_inserted = get_u32(&mut cursor)?;
+        let recovery_steiner = get_u64(&mut cursor)?;
+        let worst_before = get_f64(&mut cursor)?;
+        let worst_after = get_f64(&mut cursor)?;
+        let offenders_remaining = get_u32(&mut cursor)?;
+        let skipped_outside = get_u32(&mut cursor)?;
+        let protected_by_policy = get_u32(&mut cursor)?;
+        let walls_split = get_u32(&mut cursor)?;
+        let encroach_skipped = get_u32(&mut cursor)?;
+        let stop_raw = get_str(&mut cursor)?;
+        let stop: &'static str = match stop_raw.as_str() {
+            "off" => "off",
+            "converged" => "converged",
+            "round-cap" => "round-cap",
+            "steiner-budget" => "steiner-budget",
+            "tet-cap" => "tet-cap",
+            "no-progress" => "no-progress",
+            other => return Err(format!("unknown refinement stop label `{other}`")),
+        };
+        let options = RecoveryOptions {
+            max_depth: get_u32(&mut cursor)?,
+            max_steiner: get_u32(&mut cursor)?,
+        };
+        let segments = RecoveryStats {
+            segments_in: get_u64(&mut cursor)?,
+            recovered: get_u64(&mut cursor)?,
+            unrecovered: get_u64(&mut cursor)?,
+            steiner_inserted: get_u64(&mut cursor)?,
+            max_depth_used: get_u32(&mut cursor)?,
+            sub_edges: get_u64(&mut cursor)?,
+        };
+        let facets = FacetRecoveryStats {
+            facets_in: get_u64(&mut cursor)?,
+            recovered: get_u64(&mut cursor)?,
+            unrecovered: get_u64(&mut cursor)?,
+            steiner_inserted: get_u64(&mut cursor)?,
+            rounds_used: get_u32(&mut cursor)?,
+            sub_faces: get_u64(&mut cursor)?,
+        };
+        let recovery = RecoveryEvidence {
+            refinement: RefinementEvidence {
+                rounds,
+                steiner_inserted,
+                recovery_steiner,
+                worst_before,
+                worst_after,
+                offenders_remaining,
+                skipped_outside,
+                protected_by_policy,
+                walls_split,
+                encroach_skipped,
+                stop,
+            },
+            options,
+            segments,
+            facets,
+        };
+        let flat_repair = FlatTetRepair {
+            found: get_u32(&mut cursor)?,
+            repaired: get_u32(&mut cursor)?,
+            unrepaired: get_u32(&mut cursor)?,
+            rounds: get_u32(&mut cursor)?,
+            perturbation_rounds: get_u32(&mut cursor)?,
+        };
+
+        let method_tag = take(&mut cursor, 1)?[0];
+        let method = match method_tag {
+            0 => VolumeMethod::ExactDyadic,
+            1 => VolumeMethod::MeasuredF64,
+            other => return Err(format!("invalid VolumeMethod tag {other}")),
+        };
+        let w_length_unit = get_str(&mut cursor)?;
+        let w_cubic_unit = get_str(&mut cursor)?;
+        let read_vols = |c: &mut &[u8]| -> Result<Vec<(RegionId, f64)>, String> {
+            let n = get_len(c, 65_536)?;
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                v.push((RegionId(get_u32(c)?), get_f64(c)?));
+            }
+            Ok(v)
+        };
+        let per_region_producer = read_vols(&mut cursor)?;
+        let per_region_auditor = read_vols(&mut cursor)?;
+        let per_region_surface = read_vols(&mut cursor)?;
+        let excluded_cavity = get_f64(&mut cursor)?;
+        let excluded_exterior = get_f64(&mut cursor)?;
+        if !cursor.is_empty() {
+            return Err("trailing bytes in audited mesh payload".to_string());
+        }
+        Ok(Self {
+            labeled: LabeledTetComplex {
+                positions,
+                tets,
+                region_of_tet,
+                source_faces,
+                length_unit,
+                recovery,
+                flat_repair,
+            },
+            witness: VolumeConservationWitness {
+                method,
+                length_unit: w_length_unit,
+                cubic_unit: w_cubic_unit,
+                per_region_producer,
+                per_region_auditor,
+                per_region_surface,
+                excluded_cavity,
+                excluded_exterior,
+            },
+        })
+    }
 }
 
 /// One-shot type-state pipeline.

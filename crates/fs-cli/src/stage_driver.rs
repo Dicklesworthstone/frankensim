@@ -159,6 +159,13 @@ pub(crate) trait StagePipeline {
         Ok(None)
     }
     fn commit_stage(&mut self, context: &mut Self::Context, commit: Self::StageCommit);
+    /// Record measured stage wall time after execution (used to populate
+    /// durable recompute-cache cost telemetry without altering receipt identity).
+    fn note_stage_elapsed(&mut self, _stage: Self::Stage, _elapsed_s: f64) {}
+    /// Drain per-stage recompute/reuse records accumulated during `drive`.
+    fn take_recompute_records(&mut self) -> Vec<crate::recompute_fork::StageRecomputeRecord> {
+        Vec::new()
+    }
     fn link_initial_extra_inputs(&self, _ledger: &Ledger, _op: i64) -> Result<(), LedgerError> {
         Ok(())
     }
@@ -456,6 +463,7 @@ impl<'a> DurableStageSession<'a> {
                 )
                 .map_err(|error| ledger_refusal(self.run, stage.name(), &error))?;
             pipeline.commit_stage(&mut context, execution.on_commit);
+            pipeline.note_stage_elapsed(stage, elapsed);
             state.completed.push(CompletedStage {
                 ordinal: stage.ordinal(),
                 op_id,
@@ -519,6 +527,7 @@ impl<'a> DurableStageSession<'a> {
                         stages: summaries,
                         prior_stages,
                         run_receipt: Some(receipt.to_hex()),
+                        recompute: pipeline.take_recompute_records(),
                     });
                 }
             }
@@ -535,6 +544,7 @@ impl<'a> DurableStageSession<'a> {
             stages: summaries,
             prior_stages,
             run_receipt: Some(receipt.to_hex()),
+            recompute: pipeline.take_recompute_records(),
         })
     }
 
