@@ -129,14 +129,23 @@ impl Intake {
         // A 45 mm oral cavity vents into a matched posterior airway Y.
         // Midpoint solve of M du/dt = jet - R u - p, C dp/dt = u - Y p.
         let rho = self.air.density;
-        let m = rho * (0.005 + 1.7 * (area / (2. * PI)).sqrt()) / area;
-        let r = rho * self.flow / jet.powi(2);
         let c = ORAL * 0.045 / self.air.bulk;
         let y = ORAL / (rho * self.air.c());
-        let source = self.jet.pressure(self.flow / jet, jet);
         let z = 1. / (2. * c / H + y);
-        let u = (source + 2. * m / H * self.perturbation - z * 2. * c / H * self.pressure)
-            / (2. * m / H + r + z);
+        let u = if area == 0. {
+            // Fully closed at the end of the step. Use the midpoint
+            // flux for the final displacement. The cavity continues
+            // to vent posteriorly and the turbulence clock keeps time.
+            debug_assert_eq!(flow, 0.);
+            self.jet.pressure(0., 0.);
+            0.5 * self.perturbation
+        } else {
+            let m = rho * (0.005 + 1.7 * (area / (2. * PI)).sqrt()) / area;
+            let r = rho * self.flow / jet.powi(2);
+            let source = self.jet.pressure(self.flow / jet, jet);
+            (source + 2. * m / H * self.perturbation - z * 2. * c / H * self.pressure)
+                / (2. * m / H + r + z)
+        };
         let p = z * (u + 2. * c / H * self.pressure);
         // A compact bellows expands by the mean volume drawn through its
         // inlet. At wavelengths long compared to the body these monopoles
@@ -163,6 +172,23 @@ impl Intake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_closed_bellows_neck_vents_only_through_the_load() {
+        let mut b = Intake::new();
+        b.perturbation = 1e-5;
+        b.radiate(0., 0., true);
+        assert_eq!(b.acoustic_flow(), 0.);
+        assert!(b.pressure > 0.);
+        // A matched tube gives dp/dt = -c p / length after closure.
+        let initial = b.pressure;
+        let k = b.air.c() * H / (2. * 0.045);
+        for _ in 0..24 {
+            b.radiate(0., 0., true);
+            assert_eq!(b.acoustic_flow(), 0.);
+        }
+        assert!((b.pressure / initial - ((1. - k) / (1. + k)).powi(24)).abs() < 1e-14);
+    }
 
     #[test]
     fn g1_compact_bellows_has_no_net_monopole() {

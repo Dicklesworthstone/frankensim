@@ -62,6 +62,7 @@ impl AdultAirway {
     }
 }
 
+#[derive(Clone)]
 pub struct Thorax {
     card: Chest,
     resistance: f64,

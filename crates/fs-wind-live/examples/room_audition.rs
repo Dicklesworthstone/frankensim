@@ -1,5 +1,5 @@
 //! One-way audition of bandlimited volume sources. No microphone input.
-//! Usage: room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32
+//! Usage: room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32 [--intake]
 #![deny(unsafe_code)]
 // Reuse the standalone radix-2 plan without importing the native executor.
 #[path = "../../fs-fft/src/toroidal_conv2d.rs"]
@@ -39,17 +39,19 @@ impl Spectrum {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() != 4 {
+    let intake = args.len() == 5 && args[4] == "--intake";
+    if args.len() != 4 && !intake {
         return Err(io::Error::other(
-            "room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32",
+            "room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32 [--intake]",
         ));
     }
+    let channels = PORTS + usize::from(intake);
     let mut input = File::open(&args[2])?;
     let bytes = input.metadata()?.len() as usize;
-    if bytes == 0 || !bytes.is_multiple_of(PORTS * 4 * SAMPLE_RATE) {
-        return Err(io::Error::other(
-            "expected whole seconds of 24 interleaved 48 kHz fluxes",
-        ));
+    if bytes == 0 || !bytes.is_multiple_of(channels * 4 * SAMPLE_RATE) {
+        return Err(io::Error::other(format!(
+            "expected whole seconds of {channels} interleaved 48 kHz fluxes"
+        )));
     }
     let mut room = RoomSpec::small_club();
     room.scatter_sigma = 0.;
@@ -93,11 +95,11 @@ fn main() -> io::Result<()> {
     };
     let plan = Radix2Plan::new(N);
     let mut paths = Vec::new();
-    for i in 0..PORTS {
-        let [x, y, z] = if i == p.ports {
-            [p.length, 0., 0.]
-        } else {
-            p.holes[i].centre()
+    for i in 0..channels {
+        let [x, y, z] = match i {
+            PORTS => [0.; 3], // lip corners at the inlet
+            _ if i == p.ports => [p.length, 0., 0.],
+            _ => p.holes[i].centre(),
         };
         // Horizontal bore, bell at (2.4, 2.75, 1.05) m. Individual monopoles.
         let source = SourcePlacement {
@@ -124,8 +126,8 @@ fn main() -> io::Result<()> {
         paths.push(path);
     }
     let mut out = io::BufWriter::new(File::create_new(&args[3])?);
-    let mut buffer = vec![0; BLOCK * PORTS * 4];
-    let mut previous = [0.; PORTS];
+    let mut buffer = vec![0; BLOCK * channels * 4];
+    let mut previous = [0.; PORTS + 1];
     let mut carry = vec![0.; BLOCK];
     let mut src = Spectrum::empty();
     let mut sum = Spectrum::empty();
@@ -134,14 +136,14 @@ fn main() -> io::Result<()> {
     for start in (0..bytes).step_by(buffer.len()) {
         let length = buffer.len().min(bytes - start);
         input.read_exact(&mut buffer[..length])?;
-        let count = length / (4 * PORTS);
+        let count = length / (4 * channels);
         sum.real.fill(0.);
         sum.imag.fill(0.);
         for (i, path) in paths.iter().enumerate() {
             for (q, frame) in src
                 .real
                 .iter_mut()
-                .zip(buffer[..length].as_chunks::<{ 4 * PORTS }>().0)
+                .zip(buffer[..length].chunks_exact(4 * channels))
             {
                 let flow = f32::from_le_bytes(frame[i * 4..i * 4 + 4].try_into().unwrap()) as f64;
                 *q = (flow - previous[i])

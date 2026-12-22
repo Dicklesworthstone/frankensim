@@ -23,8 +23,20 @@ struct Player {
     packet: [f32; BLOCK + AIRWAY + respiratory::SENSORS],
     keys: Option<keybank::KeyBank<DIGITS>>,
     pump: Option<respiratory::Boundary>,
+    recovery: respiratory::Recovery,
     strength: f64,
     ramp: Option<(Drive, u32)>,
+}
+
+impl Player {
+    fn at_rest(&self) -> bool {
+        // A midpoint pressure can retain a diminishing f64 remainder.
+        // Check the completed command as well as the host's precision.
+        self.voice.pressure as f32 == 0.
+            && self
+                .ramp
+                .is_some_and(|(d, i)| i >= d.period && d.pressure[1] == 0.)
+    }
 }
 thread_local! {
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
@@ -85,6 +97,7 @@ pub extern "C" fn init() -> *const f32 {
             packet,
             keys: None,
             pump: None,
+            recovery: [[0.; 7]; 200],
             strength: 0.5,
             ramp: None,
         })
@@ -148,17 +161,10 @@ pub extern "C" fn touch(strength: f64) -> bool {
 pub extern "C" fn breath(quiet_frames: u32) -> bool {
     PLAYER.with_borrow_mut(|slot| {
         let Some(p) = slot else { return false };
+        if p.pump.is_some() && !p.at_rest() {
+            return false;
+        }
         if let Some(pump) = &mut p.pump {
-            // The final acoustic substep is at its midpoint. A completed
-            // zero drive leaves a diminishing f64 remainder even after a
-            // long rest. Require both a finished release to zero and a
-            // silent pressure on the same scale as the host probes.
-            if p.voice.pressure as f32 != 0.
-                || p.ramp
-                    .is_none_or(|(d, i)| i < d.period || d.pressure[1] != 0.)
-            {
-                return false;
-            }
             pump.inhale(quiet_frames);
             return true;
         }
@@ -168,6 +174,25 @@ pub extern "C" fn breath(quiet_frames: u32) -> bool {
         let card = include!("../../../data/instruments/descriptions/oboe/embouchure.rs");
         p.pump = respiratory::Boundary::new(&p.voice, card);
         p.pump.is_some()
+    })
+}
+
+/// Project four seconds of quiet recovery for the observer. Only
+/// oboe_breath charges the skipped interval to the live player.
+#[unsafe(export_name = "oboe_recovery")]
+pub extern "C" fn recovery() -> *const f32 {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(p) = slot else {
+            return std::ptr::null();
+        };
+        let Some(pump) = &p.pump else {
+            return std::ptr::null();
+        };
+        if !p.at_rest() {
+            return std::ptr::null();
+        }
+        pump.recovery(&mut p.recovery);
+        p.recovery.as_flattened().as_ptr()
     })
 }
 

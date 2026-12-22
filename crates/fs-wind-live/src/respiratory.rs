@@ -9,6 +9,10 @@ use fs_biomech::{
 };
 
 pub(super) const SENSORS: usize = 16;
+// A sleeping audio stream can still show the recovery between gestures.
+// Twenty milliseconds per display row, sampled from the same 1 ms steps.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) type Recovery = [[f32; 7]; 200];
 const DT: f64 = 1. / SAMPLE_RATE as f64;
 
 pub(super) struct Grip {
@@ -27,6 +31,10 @@ pub(super) struct Boundary {
     tip_radius: f64,
     lungs: Thorax,
     inhalation_area: f64,
+    suction: f64,
+    corners: f64,
+    aperture: f64,
+    inward: f64,
     reserve: f64,
     lever: f64,
     free: f64,
@@ -63,6 +71,10 @@ impl Boundary {
             k,
             // Two 3 mm corner openings while drawing breath at rest.
             inhalation_area: 2. * adult.corner_width_m * 0.003,
+            suction: 800.,
+            corners: 1.,
+            aperture: 0.,
+            inward: 0.,
             touch: 0.,
             mean: rest,
             opening: rest,
@@ -121,12 +133,48 @@ impl Boundary {
         }
     }
 
-    fn exchange(&mut self, dt: f64, out: f64, head: f64, inhale: bool) {
-        let l = &mut self.lungs;
-        let area = if inhale { self.inhalation_area } else { 0. };
+    fn supply(&self, l: &Thorax, dt: f64, area: f64) -> f64 {
         let missing = self.reserve - (l.left + l.right);
-        let flow = l.inspiration(800., area).min(missing.max(0.) / dt);
-        l.advance(dt, out, flow, head, area);
+        l.inspiration(self.suction, area).min(missing.max(0.) / dt)
+    }
+
+    // Project only the chest. No voice, oral contact, or event time is
+    // advanced by the observer. A new note can interrupt at any sample.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn recovery(&self, rows: &mut Recovery) {
+        let mut l = self.lungs.clone();
+        let dt = 48. * DT;
+        let area = self.corners * self.inhalation_area;
+        for row in rows {
+            let mut flow = 0.;
+            for _ in 0..20 {
+                let incoming = self.supply(&l, dt, area);
+                l.advance(dt, 0., incoming, 0., area);
+                flow += incoming;
+            }
+            let gap = if flow > 1e-10 {
+                0.003 * self.corners
+            } else {
+                0.
+            };
+            *row = [
+                l.left,
+                l.right,
+                l.descent(),
+                l.muscle,
+                l.limit(),
+                flow / 20.,
+                gap,
+            ]
+            .map(|x| x as f32);
+        }
+    }
+
+    fn exchange(&mut self, dt: f64, out: f64, head: f64, inhale: bool) {
+        self.aperture = if inhale { self.corners } else { 0. };
+        let area = self.aperture * self.inhalation_area;
+        self.inward = self.supply(&self.lungs, dt, area);
+        self.lungs.advance(dt, out, self.inward, head, area);
     }
 
     /// Advance one audio sample. Charge both the jet and displaced gas
@@ -224,6 +272,7 @@ impl Boundary {
 pub struct Performer {
     hands: super::keybank::KeyBank<9>,
     airway: Boundary,
+    intake: super::intake::Intake,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -239,6 +288,7 @@ impl Performer {
         Some(Self {
             hands: super::keybank::KeyBank::new(v, keys),
             airway: Boundary::new(v, grip)?,
+            intake: super::intake::Intake::new(),
         })
     }
 
@@ -247,6 +297,20 @@ impl Performer {
     pub fn command(&mut self, v: &Voice) {
         self.hands.command(v.pads, v.shade, 0.5);
         self.airway.command(v.tongue_target);
+    }
+
+    /// Net inspiratory effort (Pa) and fraction of the available lip
+    /// opening. Neither takes effect until the outward head is zero.
+    pub fn inhale(&mut self, suction: f64, corners: f64) -> Result<(), Refusal> {
+        if !(0.0..=5000.).contains(&suction) {
+            return Err(Refusal::Pressure);
+        }
+        if !(0.0..=1.).contains(&corners) {
+            return Err(Refusal::Opening);
+        }
+        self.airway.suction = suction;
+        self.airway.corners = corners;
+        Ok(())
     }
 
     /// Advance the contacts, acoustic state and reservoir by one frame.
@@ -259,7 +323,25 @@ impl Performer {
             return Err(Refusal::NonConvergent);
         }
         self.hands.advance(v);
-        self.airway.couple::<true>(v, None, observe)
+        let sample = self.airway.couple::<true>(v, None, observe)?;
+        // Use the actual air returned to the reservoir, including the
+        // last partial draw. Advance the oral compliance through closure.
+        let b = &self.airway;
+        self.intake
+            .radiate(b.inward, b.aperture * b.inhalation_area, true);
+        Ok(sample)
+    }
+
+    /// Mean inward flow (m³/s) and height of each open corner (m).
+    pub fn corners(&self) -> [f64; 2] {
+        [self.airway.inward, 0.003 * self.airway.aperture]
+    }
+
+    /// Outward equivalent free-field flow at the lip corners (m³/s).
+    /// The chest expands by the mean volume drawn in. Only fluctuations
+    /// radiate, into a half-space in front of the face.
+    pub fn corner_source(&self) -> f64 {
+        2. * self.intake.acoustic_flow()
     }
 
     /// Same 45 finger channels and 16 oral and respiratory channels
@@ -316,6 +398,8 @@ fn continuous_grip_survives_command_boundaries() {
         assert_eq!(p.observe(&v)[45], 0.);
         assert!((v.lifts()[10] - 0.7).abs() < 0.05);
         assert!(spent > 0. && (start - volume(&p) - spent).abs() < 1e-12);
+        assert_eq!(p.corners(), [0.; 2]);
+        assert_eq!(p.corner_source(), 0.);
         frames
     };
     let left = play(false);
@@ -323,6 +407,39 @@ fn continuous_grip_survives_command_boundaries() {
     for (a, b) in left.iter().zip(&right) {
         assert_eq!(a, b);
     }
+}
+
+// G3. Hold the same valve at rest. A pause can be silent, even with
+// a partly depleted reservoir. Only the explicit draw replaces gas.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn inspiration_requires_an_open_path_and_a_pressure_drop() {
+    let mut v = Voice::build::<false>(super::Setup {
+        description: super::profile::CONSERVATOIRE_SOAKED,
+        tapered_reed: false,
+        ..super::Setup::default()
+    })
+    .unwrap();
+    let mut p = Performer::conservatoire(&v).unwrap();
+    p.airway.lungs.left -= 0.0001;
+    let initial = p.airway.lungs.left + p.airway.lungs.right;
+    let mut returned = 0.;
+    for (pressure, lift) in [(0., 1.), (1500., 0.), (1500., 0.5), (0., 0.)] {
+        p.inhale(pressure, lift).unwrap();
+        assert!(p.inhale(f64::NAN, 1.).is_err());
+        assert!(p.inhale(800., 2.).is_err());
+        let mut radiated = false;
+        for _ in 0..480 {
+            p.sample(&mut v, |_, _, _| {}).unwrap();
+            let [flow, height] = p.corners();
+            assert_eq!(height, 0.003 * lift);
+            assert_eq!(flow > 0., pressure * lift > 0.);
+            returned += flow * DT;
+            radiated |= p.corner_source() != 0.;
+        }
+        assert_eq!(radiated, pressure * lift > 0.);
+    }
+    assert!((p.airway.lungs.left + p.airway.lungs.right - initial - returned).abs() < 1e-12);
 }
 
 // G1/G3. A respiratory trainer held on a fixed bite plate. Start with
@@ -376,7 +493,17 @@ fn fixed_surface_and_reservoir_recovery() {
     }
     let low = volume(&b);
     assert!((b.reserve - low - 0.00025).abs() < 1e-12);
-    b.inhale(SAMPLE_RATE as u32 / 40);
+    let mut rows = [[0.; 7]; 200];
+    b.recovery(&mut rows);
+    assert_eq!(low, volume(&b));
+    b.inhale(SAMPLE_RATE as u32 / 50);
+    assert_eq!(rows[0][0], b.lungs.left as f32);
+    assert_eq!(rows[0][1], b.lungs.right as f32);
+    assert_eq!(rows[0][4], b.lungs.limit() as f32);
+    assert_eq!(rows[0][6], 0.003);
+    assert_eq!(rows[199][6], 0.);
+    assert!((rows.iter().map(|r| r[5] as f64 * 0.02).sum::<f64>() - 0.00025).abs() < 1e-10);
+    b.inhale(SAMPLE_RATE as u32 / 200);
     let q = (volume(&b) - low) / 0.025;
     let pressure_drop =
         q / (1. / 300000. + 1. / 250000.) + 0.5 * 1.204 * (q / (0.65 * 2. * 0.012 * 0.003)).powi(2);

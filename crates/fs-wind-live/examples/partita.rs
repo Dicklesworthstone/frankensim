@@ -2,6 +2,8 @@
 //! are sample counts, open-port bits, pascals, metres, newtons and an
 //! optional embouchure load and optional shaded key (index and stroke). There
 //! is no pitch or note input. Carry every state across gesture boundaries.
+//! With --player --intake only, negative Pa request a breath at the
+//! corners of the mouth. The drive at the valve never runs backwards.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Setup, Voice, profile};
 use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -19,10 +21,12 @@ fn write_row(out: &mut impl Write, row: &[f64]) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let contacts = args.len() == 4 && args[3] == "--player" && !cfg!(target_arch = "wasm32");
+    let corners = args.len() == 5 && args[4] == "--intake";
+    let contacts =
+        (args.len() == 4 || corners) && args[3] == "--player" && !cfg!(target_arch = "wasm32");
     if (!contacts && args.len() != 3) || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player] < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player [--intake]] < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -80,6 +84,10 @@ fn main() -> io::Result<()> {
         None
     };
     voice.observe_outlets();
+    // The lip-corner source runs at 48 kHz. Match the 60 substeps of
+    // group delay in the sampling aperture of the other 24 sources.
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    let mut corner_delay = [0.; 10];
     let p = &voice.geometry;
     out.write_all(b"DBR2")?;
     let stations = u8::try_from(p.pieces.len() + 1).map_err(io::Error::other)?;
@@ -111,7 +119,7 @@ fn main() -> io::Result<()> {
         let mut read = || {
             values
                 .next()
-                .and_then(|v| v.parse().ok())
+                .and_then(|v| v.parse::<f64>().ok())
                 .ok_or_else(invalid)
         };
         let (pressure, gap, tongue) = (read()?, read()?, read()?);
@@ -139,6 +147,18 @@ fn main() -> io::Result<()> {
         {
             return Err(invalid());
         }
+        #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+        let pressure = if corners {
+            // Part the lips while starting to draw breath. The corners
+            // reach their full stroke halfway to the quick breath effort.
+            let suction = if pressure < 0. { -pressure } else { 0. };
+            let (body, _) = player.as_mut().unwrap();
+            body.inhale(suction, (suction / 750.).min(1.))
+                .map_err(|_| invalid())?;
+            if pressure < 0. { 0. } else { pressure }
+        } else {
+            pressure
+        };
         voice
             .gesture(pads, pressure, gap, tongue)
             .and_then(|_| voice.lip_support(support))
@@ -183,6 +203,12 @@ fn main() -> io::Result<()> {
             let mut ports = [0.; 24];
             voice.sources(&mut ports);
             write_row(&mut flux, &ports)?;
+            #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+            if corners {
+                let slot = frame % corner_delay.len();
+                write_row(&mut flux, &corner_delay[slot..=slot])?;
+                corner_delay[slot] = player.as_ref().unwrap().0.corner_source();
+            }
             second.extend([
                 s.microphone,
                 s.broadside,
@@ -215,6 +241,9 @@ fn main() -> io::Result<()> {
                             return Err(io::Error::other("non-finite player probe"));
                         }
                         track.write_all(&value.to_le_bytes())?;
+                    }
+                    if corners {
+                        write_row(track, &body.corners())?;
                     }
                 }
                 fields.extend([s.mouth, s.inlet, s.reed.gap, s.reed.jet, s.bell_flow]);

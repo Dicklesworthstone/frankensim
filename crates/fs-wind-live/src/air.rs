@@ -1051,8 +1051,6 @@ impl Airways {
 mod lanes {
     use super::{POLES, Storage, Skin, quadratic};
     use std::arch::wasm32::*;
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
 
     // Adjacent path fluxes and then adjacent pressures can be advanced
     // together. Store their values contiguously, as in Column. The scalar
@@ -1139,8 +1137,9 @@ mod lanes {
         }
     }
 
-    // Most neighbouring cylindrical cells have identical spectra. Share
-    // those exact coefficients to leave room for the histories in L1.
+    // Adjacent cells in a taper need different coefficients. Keep
+    // them inline beside the eight histories. Both sweeps then walk
+    // a contiguous array, even when every section is different.
     struct Spectrum {
         weights: [v128; POLES],
         rate: [v128; POLES],
@@ -1149,7 +1148,7 @@ mod lanes {
     pub(super) struct Pair {
         gain: v128,
         drag: v128,
-        spectrum: Rc<Spectrum>,
+        spectrum: Spectrum,
         memory: [v128; POLES],
         midpoint: v128,
     }
@@ -1181,22 +1180,20 @@ mod lanes {
             values[1]=f64x2_extract_lane::<1>(next);
         }
         pub(super) fn pack(cells: &[Storage]) -> Vec<Self> {
-            let mut spectra=BTreeMap::new();
             cells
                 .chunks_exact(2)
                 .map(|c| {
-                 let key = [c[0].weights,c[1].weights,c[0].rate,c[1].rate].map(|a|a.map(f64::to_bits));
-                 let spectrum=spectra.entry(key).or_insert_with(||Rc::new(Spectrum{
-                    weights: std::array::from_fn(|j| f64x2(c[0].weights[j], c[1].weights[j])),
-                    rate: std::array::from_fn(|j| f64x2(c[0].rate[j], c[1].rate[j])),
-                 }));
-                 Self {
-                    gain: f64x2(c[0].gain, c[1].gain),
-                    drag: f64x2(c[0].drag, c[1].drag),
-                    spectrum:Rc::clone(spectrum),
-                    memory: [f64x2_splat(0.); POLES],
-                    midpoint:f64x2_splat(0.),
-                 }
+                    let spectrum = Spectrum {
+                        weights: std::array::from_fn(|j| f64x2(c[0].weights[j], c[1].weights[j])),
+                        rate: std::array::from_fn(|j| f64x2(c[0].rate[j], c[1].rate[j])),
+                    };
+                    Self {
+                        gain: f64x2(c[0].gain, c[1].gain),
+                        drag: f64x2(c[0].drag, c[1].drag),
+                        spectrum,
+                        memory: [f64x2_splat(0.); POLES],
+                        midpoint: f64x2_splat(0.),
+                    }
                 })
                 .collect()
         }

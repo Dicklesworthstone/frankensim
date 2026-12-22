@@ -217,7 +217,14 @@ their reaction sets the opening. The reed card retains fast tissue loading.
 Tongue contact acts on the moving tips. Jet and swept flow debit a finite
 thoracic supply that limits pressure. At rest `oboe_breath(frames)`
 accounts for up to four seconds of inspiration skipped by a sleeping
-host. The lip support split and corner area are estimates.
+host. At a completed release, `oboe_recovery()` projects that interval
+on a copy of the chest. Its 200 rows give left and right volumes above
+residual (m³), descent (m), effort and pressure limit (Pa), mean inflow
+(m³/s) and the corner gap while drawing air (m). The first row ends
+at 20 ms. The next gesture charges only the elapsed samples. G3/G5
+check that observing the full recovery cannot change the next attack,
+including a 1 ms interruption. The lip support split and corner area
+are estimates. In the live player inspiration is silent.
 
 On the native fine grid, `partita soaked NEW_FILE --player` starts the
 same nine presses, jaw, opposed lips, tongue and respiratory reservoir
@@ -228,6 +235,19 @@ delivered breath are both zero the player inhales through the mouth
 corners. The `.body` stream holds 61 little-endian f32 values at every
 field instant, in the order of the two optional packet groups below.
 There is no interpolation between recorded poses in this file.
+
+With `--player --intake`, negative Pa instead request inspiratory effort
+at the mouth corners. The outward drive stops at zero. The player opens
+the two corners linearly up to 3 mm at 750 Pa, an assumed gesture. The
+reservoir limits the actual return flow to the volume spent. The last
+two fields of the 63-value body row are this inward flow (m³/s) and the
+height of each opening (m). A 25th channel in `.flux` carries the shared
+intake duct's fluctuating outward flow, doubled for radiation into a
+half-space and delayed ten frames to match the other sources. Pass
+`--intake` after the destination in `room_audition` to hear it from the
+mouth through the same room. The mean draw cancels chest expansion in
+the compact limit. This model omits scattering and any feedback of the
+incoming jet on the blades (G1 closed neck, G3 finite refill).
 
 The geometry from `oboe_init` continues after the port triples with the
 number of receivers, room sound speed (m/s), receiver pairs (m along
