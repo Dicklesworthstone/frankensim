@@ -74,6 +74,7 @@ mod system_command;
 mod system_ledger;
 mod uq_command;
 pub mod version_info;
+mod voi_settle;
 pub mod vv_harvest;
 pub mod workflow_fsim_lowering;
 mod workflow_ledger;
@@ -123,7 +124,7 @@ use cli_output::{
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
-const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
+const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
 const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
@@ -195,6 +196,7 @@ enum Command {
         /// Declared card packs in caller order. Admission canonicalizes the
         /// set, so this order does not reach the run or the stage receipt.
         cards: Vec<(CardPackKind, PathBuf)>,
+        settle: voi_settle::SettleOptions,
     },
     Resume {
         run_id: String,
@@ -239,6 +241,7 @@ enum Command {
         analysis: Option<AssemblyAnalysisMode>,
         ldfi_cutsets: bool,
         shrink_counterexample: bool,
+        settle: voi_settle::SettleOptions,
     },
     RunResume {
         run_id: String,
@@ -491,7 +494,8 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             project,
             ledger,
             cards,
-        } => solve_path(&project, &ledger, &cards, mode),
+            settle,
+        } => solve_path_with_settle(&project, &ledger, &cards, settle, mode),
         Command::Resume { run_id, ledger } => resume_path(&run_id, &ledger, mode),
         Command::Report { run_id, ledger } => report::report_path(&run_id, ledger.as_deref(), mode),
         Command::Package {
@@ -535,6 +539,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             analysis,
             ldfi_cutsets,
             shrink_counterexample,
+            settle,
         } => dispatch_run(
             &project,
             &ledger,
@@ -542,6 +547,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             analysis,
             ldfi_cutsets,
             shrink_counterexample,
+            settle,
             mode,
         ),
         Command::RunResume { run_id, ledger } => {
@@ -609,6 +615,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_run(
     project: &Path,
     ledger: &Path,
@@ -616,27 +623,34 @@ fn dispatch_run(
     analysis: Option<AssemblyAnalysisMode>,
     ldfi_cutsets: bool,
     shrink_counterexample: bool,
+    settle: voi_settle::SettleOptions,
     mode: OutputMode,
 ) -> CommandOutput {
     if frankenscript::is_program(project) {
-        if cards.is_empty() && analysis.is_none() {
+        if cards.is_empty()
+            && analysis.is_none()
+            && !settle.until_decided
+            && settle.within_s.is_none()
+            && settle.memory_bytes.is_none()
+        {
             return frankenscript::run_program_path(project, ledger, mode);
         }
         let diagnostic = Diagnostic::new(
             "run",
             "cli-run-program-cards",
-            "a FrankenScript program declares its card packs and analysis options itself",
+            "a FrankenScript program declares its card packs, budgets, and analysis options itself",
             "move :materials, :interfaces, and :analysis into the program clauses",
         );
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
     if let Some(bytes) = assembly_run::cli::read_run_assembly(project, mode) {
-        let mut out = assembly_run::cli::run_assembly_bytes(
+        let mut out = assembly_run::cli::run_assembly_bytes_with_settle(
             project,
             &bytes,
             ledger,
             cards,
             analysis.unwrap_or(AssemblyAnalysisMode::Transient),
+            settle,
             mode,
         );
         if shrink_counterexample
@@ -725,7 +739,7 @@ fn dispatch_run(
         );
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
-    run_workflow_path(project, ledger, cards, mode)
+    run_workflow_path_with_settle(project, ledger, cards, settle, mode)
 }
 
 /// Splice a single key/raw-JSON-value pair into the top-level JSON object in `doc`.
@@ -1297,10 +1311,13 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "solve" && is_operand(project) && is_operand(ledger) =>
         {
+            let (cards, settle) =
+                parse_solve_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::SolveProject {
                 project: PathBuf::from(project),
                 ledger: PathBuf::from(ledger),
-                cards: parse_solve_card_args(rest).map_err(|diagnostic| (mode, diagnostic))?,
+                cards,
+                settle,
             }
         }
         [verb, run_id] if verb == "report" && is_operand(run_id) => Command::Report {
@@ -1397,7 +1414,7 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "run" && is_operand(project) && is_operand(ledger) =>
         {
-            let (cards, analysis, ldfi_cutsets, shrink_counterexample) =
+            let (cards, analysis, ldfi_cutsets, shrink_counterexample, settle) =
                 parse_run_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Run {
                 project: PathBuf::from(project),
@@ -1406,6 +1423,7 @@ fn parse_args(
                 analysis,
                 ldfi_cutsets,
                 shrink_counterexample,
+                settle,
             }
         }
         [verb, run_id] if verb == "explain" && is_operand(run_id) => Command::Explain {
@@ -1596,47 +1614,102 @@ fn parse_study_budget_args(args: &[String]) -> Result<StudyFlags, Diagnostic> {
     })
 }
 
-/// Parse the solve verb's repeatable card-pack flags.
-///
-/// Repetition is the point: a project binds one card per region and
-/// interface, and each card arrives in its own normalized pack. Caller order
-/// is not semantic — [`CardPackSet`] canonicalizes by content — so a repeated
-/// path is admitted here and collapses at admission rather than being
-/// rejected as a duplicate flag.
-fn parse_solve_card_args(args: &[String]) -> Result<Vec<(CardPackKind, PathBuf)>, Diagnostic> {
+/// Parse the solve verb's card-pack and `--until-decided` / `--within` / `--memory` flags.
+fn parse_solve_args(
+    args: &[String],
+) -> Result<(Vec<(CardPackKind, PathBuf)>, voi_settle::SettleOptions), Diagnostic> {
     let mut cards = Vec::new();
+    let mut settle = voi_settle::SettleOptions::default();
     let mut index = 0usize;
     while index < args.len() {
-        let kind = match args[index].as_str() {
-            "--materials" => CardPackKind::Material,
-            "--interfaces" => CardPackKind::Interface,
+        match args[index].as_str() {
+            "--until-decided" => {
+                settle.until_decided = true;
+                index += 1;
+                continue;
+            }
+            "--within" => {
+                if settle.within_s.is_some() {
+                    return Err(Diagnostic::new(
+                        "solve",
+                        "cli-solve-usage",
+                        "`--within` may be stated at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "solve",
+                        "cli-solve-usage",
+                        "`--within` requires a duration such as 60s, 5m, or 10m",
+                        USAGE,
+                    ));
+                };
+                let secs = voi_settle::parse_duration_secs(value).map_err(|msg| {
+                    Diagnostic::new("solve", "cli-solve-argument", msg, USAGE)
+                })?;
+                settle.within_s = Some(secs);
+                index += 2;
+                continue;
+            }
+            "--memory" => {
+                if settle.memory_bytes.is_some() {
+                    return Err(Diagnostic::new(
+                        "solve",
+                        "cli-solve-usage",
+                        "`--memory` may be stated at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "solve",
+                        "cli-solve-usage",
+                        "`--memory` requires a size such as 64MiB, 256MiB, or 1GiB",
+                        USAGE,
+                    ));
+                };
+                let bytes = voi_settle::parse_memory_bytes(value).map_err(|msg| {
+                    Diagnostic::new("solve", "cli-solve-argument", msg, USAGE)
+                })?;
+                settle.memory_bytes = Some(bytes);
+                index += 2;
+                continue;
+            }
+            "--materials" | "--interfaces" => {
+                let kind = if args[index] == "--materials" {
+                    CardPackKind::Material
+                } else {
+                    CardPackKind::Interface
+                };
+                let Some(value) = args.get(index + 1) else {
+                    return Err(solve_usage_diagnostic());
+                };
+                if !is_operand(value) {
+                    return Err(solve_usage_diagnostic());
+                }
+                if cards.len() >= MAX_CARD_PACKS {
+                    return Err(Diagnostic::new(
+                        "solve",
+                        "cli-solve-card-pack-count",
+                        format!("the invocation declares more than {MAX_CARD_PACKS} card packs"),
+                        "reduce the pack set to the cards the project actually binds",
+                    ));
+                }
+                cards.push((kind, PathBuf::from(value)));
+                index += 2;
+            }
             _ => return Err(solve_usage_diagnostic()),
-        };
-        let Some(value) = args.get(index + 1) else {
-            return Err(solve_usage_diagnostic());
-        };
-        if !is_operand(value) {
-            return Err(solve_usage_diagnostic());
         }
-        if cards.len() >= MAX_CARD_PACKS {
-            return Err(Diagnostic::new(
-                "solve",
-                "cli-solve-card-pack-count",
-                format!("the invocation declares more than {MAX_CARD_PACKS} card packs"),
-                "reduce the pack set to the cards the project actually binds",
-            ));
-        }
-        cards.push((kind, PathBuf::from(value)));
-        index += 2;
     }
-    Ok(cards)
+    Ok((cards, settle))
 }
 
 fn solve_usage_diagnostic() -> Diagnostic {
     Diagnostic::new(
         "solve",
         "cli-solve-usage",
-        "solve card-pack flags must be `--materials <pack>` or `--interfaces <pack>` pairs",
+        "solve flags must be `--materials <pack>`, `--interfaces <pack>`, `--until-decided`, `--within <time>`, `--memory <size>`, or `--what-would-change`",
         USAGE,
     )
 }
@@ -1646,6 +1719,7 @@ type RunArgs = (
     Option<AssemblyAnalysisMode>,
     bool,
     bool,
+    voi_settle::SettleOptions,
 );
 
 fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
@@ -1653,6 +1727,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
     let mut analysis = None;
     let mut ldfi_cutsets = false;
     let mut shrink_counterexample = false;
+    let mut settle = voi_settle::SettleOptions::default();
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
@@ -1664,6 +1739,57 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
             "--shrink-counterexample" => {
                 shrink_counterexample = true;
                 index += 1;
+                continue;
+            }
+            "--until-decided" => {
+                settle.until_decided = true;
+                index += 1;
+                continue;
+            }
+            "--within" => {
+                if settle.within_s.is_some() {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-usage",
+                        "`--within` may be stated at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-usage",
+                        "`--within` requires a duration such as 60s, 5m, or 10m",
+                        USAGE,
+                    ));
+                };
+                let secs = voi_settle::parse_duration_secs(value)
+                    .map_err(|msg| Diagnostic::new("run", "cli-run-argument", msg, USAGE))?;
+                settle.within_s = Some(secs);
+                index += 2;
+                continue;
+            }
+            "--memory" => {
+                if settle.memory_bytes.is_some() {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-usage",
+                        "`--memory` may be stated at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-usage",
+                        "`--memory` requires a size such as 64MiB, 256MiB, or 1GiB",
+                        USAGE,
+                    ));
+                };
+                let bytes = voi_settle::parse_memory_bytes(value)
+                    .map_err(|msg| Diagnostic::new("run", "cli-run-argument", msg, USAGE))?;
+                settle.memory_bytes = Some(bytes);
+                index += 2;
                 continue;
             }
             "--materials" | "--interfaces" => {
@@ -1716,7 +1842,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
         }
         index += 2;
     }
-    Ok((cards, analysis, ldfi_cutsets, shrink_counterexample))
+    Ok((cards, analysis, ldfi_cutsets, shrink_counterexample, settle))
 }
 
 fn parse_import_args(args: &[String]) -> Result<ImportCommand, Diagnostic> {
@@ -2280,13 +2406,67 @@ fn solve_prepared(
     )
 }
 
-fn solve_path(
-    project: &Path,
-    ledger_path: &Path,
-    declared_cards: &[(CardPackKind, PathBuf)],
+pub(crate) fn append_settle_summary(
+    out: &mut CommandOutput,
     mode: OutputMode,
-) -> CommandOutput {
-    solve_path_with_run(project, ledger_path, declared_cards, mode).0
+    coarse: Option<&voi_settle::CoarseAnswer>,
+    steps: &[voi_settle::SettleStepLog],
+    stop_reason: Option<&str>,
+    advice: Option<&str>,
+    next_command: Option<&str>,
+) {
+    match mode {
+        OutputMode::Text => {
+            if let Some(c) = coarse {
+                let _ = writeln!(out.stdout, "coarse_answer={}", escape_text(&c.format_line()));
+            }
+            for step in steps {
+                let _ = writeln!(out.stderr, "{}", step.format_line());
+            }
+            if let Some(reason) = stop_reason {
+                let _ = writeln!(out.stdout, "stop_reason={}", escape_text(reason));
+            }
+            if let Some(adv) = advice {
+                let _ = writeln!(out.stdout, "advice={}", escape_text(adv));
+            }
+            if let Some(cmd) = next_command {
+                let _ = writeln!(out.stdout, "next_command={}", escape_text(cmd));
+            }
+        }
+        OutputMode::Json => {
+            if let Some(c) = coarse {
+                inject_json_field(&mut out.stdout, "coarse_answer", &c.to_json());
+            }
+            if !steps.is_empty() {
+                let mut arr = String::from("[");
+                for (i, step) in steps.iter().enumerate() {
+                    if i > 0 {
+                        arr.push(',');
+                    }
+                    arr.push_str(&step.to_json());
+                }
+                arr.push(']');
+                inject_json_field(&mut out.stdout, "settle_steps", &arr);
+            }
+            if let Some(reason) = stop_reason {
+                inject_json_field(
+                    &mut out.stdout,
+                    "stop_reason",
+                    &crate::import::json_string(reason),
+                );
+            }
+            if let Some(adv) = advice {
+                inject_json_field(&mut out.stdout, "advice", &crate::import::json_string(adv));
+            }
+            if let Some(cmd) = next_command {
+                inject_json_field(
+                    &mut out.stdout,
+                    "next_command",
+                    &crate::import::json_string(cmd),
+                );
+            }
+        }
+    }
 }
 
 fn resume_path(run_id: &str, ledger_path: &Path, mode: OutputMode) -> CommandOutput {
@@ -2302,10 +2482,273 @@ fn resume_path(run_id: &str, ledger_path: &Path, mode: OutputMode) -> CommandOut
     render_solve_result(mode, run_id, result, &progress)
 }
 
+fn solve_path_with_settle(
+    project: &Path,
+    ledger_path: &Path,
+    declared_cards: &[(CardPackKind, PathBuf)],
+    settle: voi_settle::SettleOptions,
+    mode: OutputMode,
+) -> CommandOutput {
+    let (out, _) =
+        solve_path_with_settle_inner("solve", project, ledger_path, declared_cards, settle, mode);
+    out
+}
+
+fn solve_path_with_settle_inner(
+    verb: &'static str,
+    project: &Path,
+    ledger_path: &Path,
+    declared_cards: &[(CardPackKind, PathBuf)],
+    settle: voi_settle::SettleOptions,
+    mode: OutputMode,
+) -> (
+    CommandOutput,
+    Option<(
+        String,
+        usize,
+        Option<voi_settle::CoarseAnswer>,
+        Vec<voi_settle::SettleStepLog>,
+        Option<&'static str>,
+        Option<String>,
+        Option<String>,
+    )>,
+) {
+    let project_label = project.to_string_lossy();
+    let template = voi_settle::CommandTemplate::from_cli(
+        verb,
+        project,
+        ledger_path,
+        declared_cards,
+        None,
+    );
+    if !settle.until_decided && settle.within_s.is_none() && settle.memory_bytes.is_none() {
+        let (mut out, completed) = solve_path_with_run(project, ledger_path, declared_cards, mode);
+        if let Some((ref run_id, stages_completed)) = completed
+            && let Ok(ledger) = open_solve_ledger(ledger_path, &project_label, mode)
+            && let Ok(decoded) = read_project_for_solve(project, mode)
+            && let Some((_, advice, next_cmd, _)) = voi_settle::inspect_completed_cooling_run(
+                &ledger,
+                run_id,
+                Some(&decoded.spec),
+                None,
+                Some(&template),
+            )
+        {
+            if verb == "solve" && advice.is_some() {
+                append_settle_summary(
+                    &mut out,
+                    mode,
+                    None,
+                    &[],
+                    None,
+                    advice.as_deref(),
+                    next_cmd.as_deref(),
+                );
+            }
+            return (
+                out,
+                Some((
+                    run_id.clone(),
+                    stages_completed,
+                    None,
+                    Vec::new(),
+                    None,
+                    advice,
+                    next_cmd,
+                )),
+            );
+        }
+        return (
+            out,
+            completed.map(|(r, s)| (r, s, None, Vec::new(), None, None, None)),
+        );
+    }
+
+    let decoded = match read_project_for_solve(project, mode) {
+        Ok(d) => d,
+        Err(out) => return (out, None),
+    };
+    let cards = match admit_card_packs(declared_cards, mode) {
+        Ok(c) => c,
+        Err(out) => return (out, None),
+    };
+    let findings = decoded.findings();
+    if !findings.is_empty() {
+        let mut stderr = String::new();
+        for finding in &findings {
+            let diagnostic = Diagnostic::new(
+                verb,
+                finding.code,
+                finding.what.clone(),
+                finding.fix.clone(),
+            )
+            .with_subject(project_label.to_string());
+            stderr.push_str(&format_diagnostic(mode, &diagnostic));
+        }
+        return (
+            CommandOutput {
+                exit_code: exit::REFUSED,
+                stdout: format_result(mode, verb, "refused", &project_label, None, findings.len()),
+                stderr,
+            },
+            None,
+        );
+    }
+    let ledger = match open_solve_ledger(ledger_path, &project_label, mode) {
+        Ok(l) => l,
+        Err(out) => return (out, None),
+    };
+
+    if settle.until_decided {
+        let settled = match voi_settle::run_cooling_until_decided(
+            &ledger,
+            &decoded,
+            &cards,
+            settle,
+            &template,
+            mode == OutputMode::Text,
+        ) {
+            Ok(s) => s,
+            Err(refusal) => {
+                return (
+                    render_solve_result(mode, &project_label, Err(refusal), &[]),
+                    None,
+                );
+            }
+        };
+        let completed = matches!(settled.final_outcome.status, SolveRunStatus::Completed)
+            .then(|| {
+                (
+                    settled.final_outcome.run.clone(),
+                    settled.final_outcome.prior_stages as usize
+                        + settled.final_outcome.stages.len(),
+                )
+            });
+        let mut out = render_solve_result(
+            mode,
+            &project_label,
+            Ok(settled.final_outcome),
+            &settled.final_progress,
+        );
+        if verb == "solve" || completed.is_none() {
+            append_settle_summary(
+                &mut out,
+                mode,
+                settled.coarse.as_ref(),
+                &settled.steps,
+                Some(settled.stop_reason),
+                settled.advice.as_deref(),
+                settled.next_command.as_deref(),
+            );
+        }
+        return (
+            out,
+            completed.map(|(r, s)| {
+                (
+                    r,
+                    s,
+                    settled.coarse,
+                    settled.steps,
+                    Some(settled.stop_reason),
+                    settled.advice,
+                    settled.next_command,
+                )
+            }),
+        );
+    }
+
+    // Plain `--within` and/or `--memory` override without `--until-decided`.
+    let file_wall_s = decoded
+        .spec
+        .budgets
+        .as_ref()
+        .map_or(60.0, |b| b.solve_time.value);
+    let file_mem = decoded
+        .spec
+        .budgets
+        .as_ref()
+        .map_or(64 * 1024 * 1024, |b| b.memory_bytes);
+    let eff_wall = settle.within_s.unwrap_or(file_wall_s);
+    let eff_mem = settle.memory_bytes.unwrap_or(file_mem);
+    let overridden = match voi_settle::escalate_cooling_project(&decoded, None, eff_wall, eff_mem) {
+        Ok(p) => p,
+        Err(refusal) => {
+            return (
+                render_solve_result(mode, &project_label, Err(refusal), &[]),
+                None,
+            );
+        }
+    };
+    if let Err(refusal) =
+        voi_settle::reimport_for_overridden_project(&ledger, decoded.hash(), &overridden)
+    {
+        return (
+            render_solve_result(mode, &project_label, Err(refusal), &[]),
+            None,
+        );
+    }
+    let gate = fs_exec::CancelGate::new_clock_free();
+    let started = std::time::Instant::now();
+    let mut clock = move || started.elapsed().as_secs_f64();
+    let mut progress = Vec::new();
+    let result = run_solve(&ledger, &gate, &mut clock, &overridden, &cards, &mut progress);
+    let completed = match &result {
+        Ok(outcome) if matches!(outcome.status, SolveRunStatus::Completed) => Some((
+            outcome.run.clone(),
+            outcome.prior_stages as usize + outcome.stages.len(),
+        )),
+        _ => None,
+    };
+    let mut out = render_solve_result(mode, &project_label, result, &progress);
+    let advice_pair = completed.as_ref().and_then(|(run_id, _)| {
+        voi_settle::inspect_completed_cooling_run(
+            &ledger,
+            run_id,
+            Some(&overridden.spec),
+            None,
+            Some(&template),
+        )
+        .map(|(_, a, c, _)| (a, c))
+    });
+    let (advice, next_cmd) = advice_pair.unwrap_or((None, None));
+    if verb == "solve" && advice.is_some() {
+        append_settle_summary(
+            &mut out,
+            mode,
+            None,
+            &[],
+            None,
+            advice.as_deref(),
+            next_cmd.as_deref(),
+        );
+    }
+    (
+        out,
+        completed.map(|(r, s)| (r, s, None, Vec::new(), None, advice, next_cmd)),
+    )
+}
+
+#[cfg(test)]
 fn run_workflow_path(
     project: &Path,
     ledger: &Path,
     cards: &[(CardPackKind, PathBuf)],
+    mode: OutputMode,
+) -> CommandOutput {
+    run_workflow_path_with_settle(
+        project,
+        ledger,
+        cards,
+        voi_settle::SettleOptions::default(),
+        mode,
+    )
+}
+
+fn run_workflow_path_with_settle(
+    project: &Path,
+    ledger: &Path,
+    cards: &[(CardPackKind, PathBuf)],
+    settle: voi_settle::SettleOptions,
     mode: OutputMode,
 ) -> CommandOutput {
     // 1. Validate
@@ -2314,9 +2757,34 @@ fn run_workflow_path(
         return val_out;
     }
 
-    // 2. Solve (all seven stages, including the ledgered report stage).
-    let (solve_out, completed) = solve_path_with_run(project, ledger, cards, mode);
-    finish_workflow(project, ledger, solve_out, completed, mode)
+    // 2. Solve (with optional --until-decided escalation loop).
+    let (solve_out, completed) =
+        solve_path_with_settle_inner("run", project, ledger, cards, settle, mode);
+    let Some((run, stages_completed, coarse, steps, stop_reason, advice, next_cmd)) = completed
+    else {
+        return solve_out;
+    };
+    let mut out = finish_workflow(
+        project,
+        ledger,
+        solve_out,
+        Some((run, stages_completed)),
+        mode,
+    );
+    if out.exit_code == exit::SUCCESS
+        && (settle.until_decided || advice.is_some() || next_cmd.is_some())
+    {
+        append_settle_summary(
+            &mut out,
+            mode,
+            coarse.as_ref(),
+            &steps,
+            stop_reason,
+            advice.as_deref(),
+            next_cmd.as_deref(),
+        );
+    }
+    out
 }
 
 fn finish_workflow(

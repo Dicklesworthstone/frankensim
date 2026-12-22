@@ -300,7 +300,23 @@ pub(crate) fn render_explain_decision_card(
                 outcome_detail = detail;
                 dominant_uncertainties = dom;
                 if let Some(req) = governing {
-                    voi_action = recommend_voi_refinement_action(&qb, req);
+                    let asm_advice = if !unmeasured_terms.is_empty() {
+                        crate::voi_settle::inspect_completed_assembly_run(
+                            &ledger,
+                            run_id,
+                            None,
+                            "transient",
+                            60.0,
+                            64 * 1024 * 1024,
+                            None,
+                            None,
+                        )
+                        .and_then(|(_, adv, _, _)| adv)
+                    } else {
+                        None
+                    };
+                    voi_action =
+                        asm_advice.or_else(|| recommend_voi_refinement_action(&qb, req));
                 }
             }
 
@@ -380,7 +396,21 @@ pub(crate) fn render_explain_decision_card(
                 terms: solve_exp.terms.clone(),
                 krawczyk_contraction_ratio: None,
             };
-            let voi_action = governing.and_then(|req| recommend_voi_refinement_action(&qb, req));
+            let voi_action = governing.and_then(|req| {
+                let cooling_advice = if !unmeasured_terms.is_empty() {
+                    crate::voi_settle::inspect_completed_cooling_run(
+                        &ledger,
+                        &solve_exp.run,
+                        None,
+                        None,
+                        None,
+                    )
+                    .and_then(|(_, adv, _, _)| adv)
+                } else {
+                    None
+                };
+                cooling_advice.or_else(|| recommend_voi_refinement_action(&qb, req))
+            });
 
             let mut why_provenance_sets: Vec<Vec<String>> = Vec::new();
             let last_receipt_hash = solve_exp.stages.last().map(|(_, _, h)| h.clone());
@@ -1472,7 +1502,8 @@ mod tests {
             run_card.stdout
         );
         assert!(
-            run_card.stdout.contains("irreducible uncertainty certificate")
+            run_card.stdout.contains("Cannot tell yet:")
+                || run_card.stdout.contains("irreducible uncertainty certificate")
                 || run_card.stdout.contains("expected-loss VOI next action")
                 || run_card.stdout.contains("frankensim replay-audit"),
             "missing VOI/replay recommendation: {}",

@@ -4643,7 +4643,28 @@ fn qoi_receipt(
                 "repair the engineering uncertainty budget or requirement units",
             )
         })?;
-    let _voi_recommendations = fs_voi::recommend_unknown_resolutions(&compliance_verdict, &[]);
+    let voi_cost_ctx = crate::voi_settle::RunCostContext::Cooling {
+        base_tets: inputs.mesh.complex().tets.len().max(1),
+        fidelity: spec
+            .solver
+            .as_ref()
+            .map_or_else(|| "auto".to_string(), |s| s.fidelity.clone()),
+        tolerance_rel: spec.solver.as_ref().map_or(1e-6, |s| s.tolerance_rel),
+        file_wall_budget_s: spec
+            .budgets
+            .as_ref()
+            .map_or(60.0, |b| b.solve_time.value),
+        file_memory_bytes: spec
+            .budgets
+            .as_ref()
+            .map_or(64 * 1024 * 1024, |b| b.memory_bytes),
+        is_transient: transient::requested(spec),
+        roundoff_supported: !transient::requested(spec),
+    };
+    let voi_candidates =
+        crate::voi_settle::build_voi_candidates(&compliance_verdict, &voi_cost_ctx, None);
+    let _voi_recommendations =
+        fs_voi::recommend_unknown_resolutions(&compliance_verdict, &voi_candidates);
     let mut terms = Vec::with_capacity(EngineeringUncertaintyKind::ALL.len());
     let mut measured_terms = 0usize;
     let kelvin = |name: &str, value: f64| {

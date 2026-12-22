@@ -1564,3 +1564,369 @@ fn involute_gear_pair_cli_refuses_non_meshing_pairs_and_card_mismatches() {
         r_41.stderr
     );
 }
+
+/// Bead `frankensim-rc-1109-root-3gc12.29.64` end-to-end tests:
+/// - Physical-only missing term (`srm1453_slab.fsim`, `model-form`) stops immediately,
+///   names the quantity, required accuracy, and physical test with NO fabricated price.
+/// - `cooling-reference.fsim` and `contact-pair.fsim` auto-escalate under `--until-decided`,
+///   log step/candidate/predicted/actual/verdict, predict time within a factor of 2, and
+///   stop honestly once only physical uncertainties remain.
+/// - A missing term with a plausibility bound smaller than headroom settles the verdict
+///   and is NOT recommended.
+#[test]
+fn voi_settle_physical_stop_small_bound_and_fast_examples_within_2x() {
+    // 1. Physical measurement missing term (`srm1453_slab.fsim` without its declared
+    //    measurement envelope, so physical uncertainty is unmeasured on every build):
+    //    stops at once, unpriced, naming quantity, required accuracy, and bench test.
+    let dir = scratch_dir("voi_29_64_fast");
+    let srm_raw =
+        std::fs::read_to_string(repo_path("examples/assemblies/srm1453_slab.fsim")).unwrap();
+    let srm_phys_gap: String = srm_raw
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("(envelope measurement"))
+        .collect();
+    assert_ne!(srm_phys_gap, srm_raw);
+    let srm_gap_file = dir.join("srm1453_physical_gap.fsim");
+    std::fs::write(&srm_gap_file, srm_phys_gap).unwrap();
+    let srm_db = dir.join("srm1453.db");
+    let srm_out = fs_cli::run([
+        "--json".to_string(),
+        "run".to_string(),
+        srm_gap_file.to_string_lossy().into_owned(),
+        srm_db.to_string_lossy().into_owned(),
+        "--analysis".to_string(),
+        "stationary".to_string(),
+        "--materials".to_string(),
+        repo_path("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
+            .to_string_lossy()
+            .into_owned(),
+        "--until-decided".to_string(),
+    ]);
+    assert_eq!(srm_out.exit_code, exit::SUCCESS, "stderr={}", srm_out.stderr);
+    assert!(
+        srm_out
+            .stdout
+            .contains("\"stop_reason\":\"physical-measurement-required\""),
+        "srm1453 must stop immediately on physical missing term: {}",
+        srm_out.stdout
+    );
+    assert!(
+        srm_out.stdout.contains("slab_heat_rate.final")
+            && srm_out.stdout.contains("unpriced")
+            && srm_out.stdout.contains("Physical measurement required")
+            && srm_out.stdout.contains("to within ")
+            && srm_out.stdout.contains(" W via ")
+            && !srm_out.stdout.contains("\"next_command\":"),
+        "physical advice must name quantity, accuracy, and test with no price/command: {}",
+        srm_out.stdout
+    );
+
+    // 2. Fast cooling examples (`cooling-reference` and `contact-pair`):
+    //    auto-escalate to ladder, log predicted vs actual within 2x, stop at physical gap.
+    let aa6061 = repo_path("data/reference-project/aa6061.fsmcdpk")
+        .to_string_lossy()
+        .into_owned();
+    let cold_hot = repo_path("examples/contact-pair/cold-hot.fsintpk")
+        .to_string_lossy()
+        .into_owned();
+
+    let cases: [(&str, &str, Vec<&str>, Vec<(&str, String)>); 2] = [
+        (
+            "cooling_ref",
+            "data/reference-project/cooling-reference.fsim",
+            vec!["data/reference-project/plate.stl"],
+            vec![("--materials", aa6061.clone())],
+        ),
+        (
+            "contact_pair",
+            "examples/contact-pair/contact-pair.fsim",
+            vec![
+                "examples/contact-pair/cold-body.stl",
+                "examples/contact-pair/hot-body.stl",
+            ],
+            vec![
+                ("--materials", aa6061.clone()),
+                ("--interfaces", cold_hot.clone()),
+            ],
+        ),
+    ];
+
+    for (tag, fsim_rel, stls, cards) in cases {
+        let db = dir.join(format!("{tag}.db"));
+        let fsim = repo_path(fsim_rel).to_string_lossy().into_owned();
+        let mut imp_args = vec!["import".to_string(), fsim.clone()];
+        for stl in stls {
+            imp_args.push(repo_path(stl).to_string_lossy().into_owned());
+        }
+        imp_args.extend([
+            db.to_string_lossy().into_owned(),
+            "--unit".to_string(),
+            "m".to_string(),
+            "--max-hole-edges".to_string(),
+            "0".to_string(),
+        ]);
+        let imp = fs_cli::run(imp_args);
+        assert_eq!(imp.exit_code, exit::SUCCESS, "{tag} import: {}", imp.stderr);
+
+        let mut solve_args = vec![
+            "--json".to_string(),
+            "solve".to_string(),
+            fsim,
+            db.to_string_lossy().into_owned(),
+        ];
+        for (flag, val) in cards {
+            solve_args.push(flag.to_string());
+            solve_args.push(val);
+        }
+        solve_args.push("--until-decided".to_string());
+        let out = fs_cli::run(solve_args);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{tag} solve: {}", out.stderr);
+        assert!(
+            out.stdout.contains("\"candidate\":\"refine-mesh-ladder\"")
+                && out.stdout.contains("\"stop_reason\":\"physical-measurement-required\""),
+            "{tag} must escalate to refine-mesh-ladder then stop on physical gap: {}",
+            out.stdout
+        );
+        let parsed = parse_canonical_json(&out.stdout).expect("valid settle json");
+        let JsonValue::Array(steps) = field(&parsed, "settle_steps") else {
+            panic!("{tag}: missing settle_steps array: {}", out.stdout);
+        };
+        assert_eq!(steps.len(), 2, "{tag}: expected coarse + 1 ladder step");
+        let JsonValue::Number(pred) = *field(&steps[1], "predicted_cost_s") else {
+            panic!("{tag}: missing predicted_cost_s");
+        };
+        let JsonValue::Number(act) = *field(&steps[1], "actual_cost_s") else {
+            panic!("{tag}: missing actual_cost_s");
+        };
+        let ratio = pred / act;
+        assert!(
+            (0.5..=2.0).contains(&ratio),
+            "{tag}: predicted {pred:.3}s vs actual {act:.3}s (ratio {ratio:.3} outside [0.5, 2.0])"
+        );
+        println!(
+            "{{\"case\":\"{tag}\",\"step\":1,\"candidate\":\"refine-mesh-ladder\",\"predicted_cost_s\":{pred:.4},\"actual_cost_s\":{act:.4},\"ratio\":{ratio:.3}}}"
+        );
+    }
+
+    // 3. A missing term bounded strictly below headroom is decided and NOT recommended.
+    let h = fs_blake3::hash_bytes(b"29_64_small_missing_term");
+    let prov = |r: &str| fs_evidence::uncertainty::UncertaintyArtifactRef::new(r, h).unwrap();
+    let mk_ivl = |k, hi| {
+        fs_evidence::uncertainty::EngineeringUncertaintyTerm::try_new(
+            k,
+            fs_evidence::uncertainty::TermValue::interval(0.0, hi).unwrap(),
+            prov(k.name()),
+        )
+        .unwrap()
+    };
+    let budget = fs_evidence::uncertainty::EngineeringUncertaintyBudget::try_new(
+        "temperature-max",
+        "kelvin",
+        vec![
+            mk_ivl(fs_evidence::uncertainty::EngineeringUncertaintyKind::Roundoff, 1e-6),
+            mk_ivl(
+                fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic,
+                1e-5,
+            ),
+            fs_evidence::uncertainty::EngineeringUncertaintyTerm::try_new(
+                fs_evidence::uncertainty::EngineeringUncertaintyKind::Discretization,
+                fs_evidence::uncertainty::TermValue::unknown("not yet refined").unwrap(),
+                prov("discretization"),
+            )
+            .unwrap(),
+            mk_ivl(fs_evidence::uncertainty::EngineeringUncertaintyKind::Geometry, 0.05),
+            mk_ivl(
+                fs_evidence::uncertainty::EngineeringUncertaintyKind::Parameters,
+                0.1,
+            ),
+            mk_ivl(
+                fs_evidence::uncertainty::EngineeringUncertaintyKind::BoundaryConditions,
+                5.0,
+            ),
+            mk_ivl(
+                fs_evidence::uncertainty::EngineeringUncertaintyKind::ModelForm,
+                1.0,
+            ),
+            fs_evidence::uncertainty::EngineeringUncertaintyTerm::try_new(
+                fs_evidence::uncertainty::EngineeringUncertaintyKind::Measurement,
+                fs_evidence::uncertainty::TermValue::negligible("no sensor input").unwrap(),
+                prov("measurement"),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let req = fs_evidence::uncertainty::ScalarRequirement::try_new(
+        "t-limit",
+        "temperature-max",
+        "kelvin",
+        fs_evidence::uncertainty::RequirementRelation::AtMost,
+        348.15,
+        prov("req"),
+    )
+    .unwrap();
+    let pb = fs_evidence::uncertainty::UnknownPlausibilityBound::try_new(
+        fs_evidence::uncertainty::EngineeringUncertaintyKind::Discretization,
+        1.5,
+        prov("plausibility"),
+    )
+    .unwrap();
+    let verdict = budget.assess_requirement(302.0, &req, &[pb]).unwrap();
+    assert!(matches!(
+        verdict,
+        fs_evidence::uncertainty::ComplianceVerdict::Compliant { .. }
+    ));
+    assert!(
+        fs_voi::recommend_unknown_resolutions(&verdict, &[]).is_empty(),
+        "bounded small missing term must not be recommended"
+    );
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.29.64` end-to-end heatsink test:
+/// - From undecided `heatsink-fan.fsim` (60 s, 64 MiB), `--until-decided` alone stops,
+///   keeps the coarse answer (`301.99571 K`, `indeterminate`), and prints the exact
+///   runnable command with `--within` and `--memory 256MiB`.
+/// - `explain --explain-level 0` names the priced `discretization` step (not fake
+///   `promote_dd_eft`).
+/// - A budget that is too small (`--within 15s`) stops cleanly with the coarse answer
+///   and explicit budget reason.
+/// - Running the printed command reaches `heatsink-fan-ladder.fsim`'s exact `satisfied`
+///   verdict and temperature (`301.99611 K`), with predicted cost within 2x of actual.
+#[test]
+fn voi_settle_heatsink_until_decided_printed_command_reaches_ladder_verdict() {
+    let dir = scratch_dir("voi_29_64_heatsink");
+    let fsim = repo_path("examples/heatsink-fan/heatsink-fan.fsim")
+        .to_string_lossy()
+        .into_owned();
+    let stl = repo_path("examples/heatsink-fan/heatsink.stl")
+        .to_string_lossy()
+        .into_owned();
+    let pack = repo_path("data/reference-project/aa6061.fsmcdpk")
+        .to_string_lossy()
+        .into_owned();
+    let db = dir.join("heatsink_settle.db");
+
+    let imp = fs_cli::run([
+        "import".to_string(),
+        fsim.clone(),
+        stl,
+        db.to_string_lossy().into_owned(),
+        "--unit".to_string(),
+        "m".to_string(),
+        "--max-hole-edges".to_string(),
+        "0".to_string(),
+    ]);
+    assert_eq!(imp.exit_code, exit::SUCCESS, "import: {}", imp.stderr);
+
+    // 1. `--until-decided` alone stops at file budgets (60s, 64MiB), keeps coarse answer,
+    //    and prints an exact command with `--within` and `--memory 256MiB`.
+    let alone = fs_cli::run([
+        "--json".to_string(),
+        "run".to_string(),
+        fsim.clone(),
+        db.to_string_lossy().into_owned(),
+        "--materials".to_string(),
+        pack.clone(),
+        "--until-decided".to_string(),
+    ]);
+    assert_eq!(alone.exit_code, exit::SUCCESS, "alone: {}", alone.stderr);
+    assert!(
+        alone.stdout.contains("\"verdict\":\"indeterminate\"")
+            && alone
+                .stdout
+                .contains("\"stop_reason\":\"budget-time-and-memory\"")
+            && alone.stdout.contains("The file allows 60 s and 64 MiB"),
+        "alone output: {}",
+        alone.stdout
+    );
+    let coarse_run_id = extract_json_str_after(&alone.stdout, "run")
+        .expect("coarse run id")
+        .to_string();
+    let next_cmd = extract_json_str_after(&alone.stdout, "next_command")
+        .expect("printed next_command")
+        .to_string();
+    assert!(
+        next_cmd.contains("--until-decided")
+            && next_cmd.contains("--within ")
+            && next_cmd.contains("--memory 256MiB"),
+        "printed command must include larger limits: {next_cmd}"
+    );
+
+    // 2. `explain --explain-level 0` names the real priced discretization step (not promote_dd_eft).
+    let exp0 = fs_cli::run([
+        "--explain-level".to_string(),
+        "0".to_string(),
+        "explain".to_string(),
+        coarse_run_id,
+        db.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(exp0.exit_code, exit::SUCCESS, "explain: {}", exp0.stderr);
+    assert!(
+        exp0.stdout.contains("Cannot tell yet:")
+            && exp0.stdout.contains("discretization")
+            && !exp0.stdout.contains("promote_dd_eft"),
+        "explain L0 must name priced discretization advice: {}",
+        exp0.stdout
+    );
+
+    // 3. Budget too small (`--within 15s`) stops cleanly with coarse answer and explicit reason.
+    let small = fs_cli::run([
+        "--json".to_string(),
+        "run".to_string(),
+        fsim,
+        db.to_string_lossy().into_owned(),
+        "--materials".to_string(),
+        pack,
+        "--until-decided".to_string(),
+        "--within".to_string(),
+        "15s".to_string(),
+    ]);
+    assert_eq!(small.exit_code, exit::SUCCESS, "small: {}", small.stderr);
+    assert!(
+        small.stdout.contains("\"verdict\":\"indeterminate\"")
+            && small.stdout.contains("\"stop_reason\":\"budget-"),
+        "small budget must keep coarse answer with budget stop reason: {}",
+        small.stdout
+    );
+
+    // 4. Execute the EXACT printed command from step 1 and verify it reaches ladder's
+    //    exact `satisfied` verdict and temperature (`301.99611 K`).
+    let mut cmd_tokens: Vec<String> = next_cmd.split_whitespace().map(str::to_string).collect();
+    assert_eq!(cmd_tokens.remove(0), "frankensim");
+    let mut replay_args = vec!["--json".to_string()];
+    replay_args.extend(cmd_tokens);
+    let settled = fs_cli::run(replay_args);
+    assert_eq!(settled.exit_code, exit::SUCCESS, "settled: {}", settled.stderr);
+    assert!(
+        settled.stdout.contains("\"verdict\":\"satisfied\"")
+            && settled.stdout.contains("\"stop_reason\":\"decided\""),
+        "printed command must settle to satisfied: {}",
+        settled.stdout
+    );
+    let parsed = parse_canonical_json(&settled.stdout).expect("valid settled json");
+    let JsonValue::Array(steps) = field(&parsed, "settle_steps") else {
+        panic!("missing settle_steps: {}", settled.stdout);
+    };
+    assert_eq!(steps.len(), 2, "expected coarse + ladder escalation step");
+    let JsonValue::Number(t_max) = *field(&steps[1], "qoi_value") else {
+        panic!("missing qoi_value");
+    };
+    assert!(
+        (t_max - 301.99611).abs() < 1e-3,
+        "settled temperature {t_max:.6} K must match heatsink-fan-ladder.fsim (301.99611 K)"
+    );
+    let JsonValue::Number(pred) = *field(&steps[1], "predicted_cost_s") else {
+        panic!("missing predicted_cost_s");
+    };
+    let JsonValue::Number(act) = *field(&steps[1], "actual_cost_s") else {
+        panic!("missing actual_cost_s");
+    };
+    let ratio = pred / act;
+    assert!(
+        (0.5..=2.0).contains(&ratio),
+        "heatsink-fan predicted {pred:.2}s vs actual {act:.2}s (ratio {ratio:.3} outside [0.5, 2.0])"
+    );
+    println!(
+        "{{\"case\":\"heatsink-fan\",\"step\":1,\"candidate\":\"refine-mesh-ladder\",\"predicted_cost_s\":{pred:.2},\"actual_cost_s\":{act:.2},\"ratio\":{ratio:.3},\"verdict\":\"satisfied\",\"qoi_value\":{t_max:.6}}}"
+    );
+}

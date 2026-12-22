@@ -1013,6 +1013,8 @@ pub(crate) struct AssemblyReportInputs<'a> {
     pub(crate) probes: &'a [EvaluatedProbe],
     pub(crate) qoi_budget: Option<(ContentHash, &'a EvaluatedQoiBudget)>,
     pub(crate) stage_receipts: &'a [(&'static str, u32, ContentHash, String)],
+    /// Interfaces whose joint card was measured between other materials.
+    pub(crate) joint_substitutes: &'a BTreeMap<String, String>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1091,6 +1093,84 @@ pub(crate) fn build_assembly_report(
         for t in &qb.terms {
             report = report.with_budget_term(t.clone());
         }
+        let asm_ctx = crate::voi_settle::RunCostContext::Assembly {
+            analysis: inp.analysis.to_string(),
+            dt_s: (inp.analysis == "transient").then_some(1.0),
+            precision: inp.precision.to_string(),
+            file_wall_budget_s: inp.wall_budget_s,
+            file_memory_bytes: inp.mem_budget_bytes,
+            has_higher_fidelity_rung: false,
+        };
+        for r in &qb.requirements {
+            if r.outcome == "indeterminate"
+                && let Some(plan) = crate::voi_settle::analyze_requirement_settlement(
+                    r,
+                    &qb.terms,
+                    None,
+                    fs_evidence::uncertainty::RequirementRelation::AtMost,
+                    &[],
+                    &asm_ctx,
+                    None,
+                )
+            {
+                for act in plan.actions {
+                    let item = match act {
+                        crate::voi_settle::SettlementAction::Computer(step) => {
+                            fs_report::NextActionItem {
+                                unknown: step.unknown.name().to_string(),
+                                required_magnitude: step.required_magnitude,
+                                unit: step.unit,
+                                suggested_action: format!(
+                                    "{} ({}; ~{:.1}x base run work)",
+                                    step.kind.action_id(),
+                                    step.kind.setting_hint(),
+                                    step.work_multiplier,
+                                ),
+                                reason: step.gap_description,
+                            }
+                        }
+                        crate::voi_settle::SettlementAction::Physical(step) => {
+                            let suggested_action = format!(
+                                "Physical step (unpriced): measure `{}` to within {:.4} {} via {}",
+                                step.quantity,
+                                step.required_magnitude,
+                                step.unit,
+                                step.test_description
+                            );
+                            fs_report::NextActionItem {
+                                unknown: step.unknown.name().to_string(),
+                                required_magnitude: step.required_magnitude,
+                                unit: step.unit,
+                                suggested_action,
+                                reason: step.original_reason,
+                            }
+                        }
+                        crate::voi_settle::SettlementAction::UnsupportedSolverGap {
+                            unknown,
+                            required_magnitude,
+                            unit,
+                            reason,
+                            ..
+                        } => fs_report::NextActionItem {
+                            unknown: unknown.name().to_string(),
+                            required_magnitude,
+                            unit,
+                            suggested_action: "No automated CLI refinement step available (unpriced)"
+                                .to_string(),
+                            reason,
+                        },
+                    };
+                    report = report.with_next_action(item);
+                }
+            }
+        }
+    }
+    for (name, why) in inp.joint_substitutes {
+        report = report.with_no_claim(NoClaimItem {
+            component: format!("interface:{name}"),
+            status: "Substitute card".to_string(),
+            statement: why.clone(),
+        });
     }
     let no_claim_stmt = if inp.qoi_budget.is_some() {
         "8-term QoI uncertainty budget evaluated; unmeasured terms remain NO-DATA and authority remains Estimate without external validation"

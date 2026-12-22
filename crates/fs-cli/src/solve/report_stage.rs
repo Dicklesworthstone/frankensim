@@ -872,25 +872,17 @@ pub(super) fn report_receipt(
                     }
                 }
             }
-            for rec in fs_voi::recommend_unknown_resolutions(&compliance_verdict, &[]) {
-                let suggested_action = match &rec.recommended_evidence {
-                    fs_voi::RecommendedEvidence::Priced {
-                        action,
-                        action_kind,
-                        ..
-                    } => format!("{action} ({action_kind:?})"),
-                    fs_voi::RecommendedEvidence::Unpriced { suggested_action } => {
-                        format!("{suggested_action:?}")
-                    }
-                };
-                next_action_items.push(NextActionItem {
-                    unknown: rec.unknown.name().to_string(),
-                    required_magnitude: rec.required_magnitude,
-                    unit: qoi_unit.to_string(),
-                    suggested_action,
-                    reason: rec.reason,
-                });
-            }
+            let cost_ctx = crate::voi_settle::cooling_context_from_json(
+                Some(&conduction.value),
+                Some(spec),
+                None,
+            );
+            next_action_items.extend(crate::voi_settle::build_report_next_actions(
+                &compliance_verdict,
+                qoi_name,
+                qoi_unit,
+                &cost_ctx,
+            ));
         }
     }
     let lineage = qoi

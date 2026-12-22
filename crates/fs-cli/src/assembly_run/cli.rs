@@ -339,11 +339,146 @@ pub(crate) fn run_assembly_bytes(
     analysis: AssemblyAnalysisMode,
     mode: OutputMode,
 ) -> CommandOutput {
+    run_assembly_bytes_with_settle(
+        path,
+        bytes,
+        ledger_path,
+        declared_cards,
+        analysis,
+        crate::voi_settle::SettleOptions::default(),
+        mode,
+    )
+}
+
+/// Execute `frankensim run <assembly> <ledger.db>` with optional
+/// `--until-decided [--within <time>] [--memory <size>]` settlement loop and
+/// live VOI advice when the verdict is indeterminate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_assembly_bytes_with_settle(
+    path: &Path,
+    bytes: &[u8],
+    ledger_path: &Path,
+    declared_cards: &[(CardPackKind, PathBuf)],
+    analysis: AssemblyAnalysisMode,
+    settle: crate::voi_settle::SettleOptions,
+    mode: OutputMode,
+) -> CommandOutput {
     let packs = match admit_card_packs(declared_cards, mode) {
         Ok(p) => p,
         Err(out) => return out,
     };
-    run_assembly_prepared(path, bytes, ledger_path, &packs, analysis, mode)
+    let label = path.to_string_lossy();
+    let ledger = match open_solve_ledger(ledger_path, &label, mode) {
+        Ok(l) => l,
+        Err(out) => return out,
+    };
+    let template = crate::voi_settle::CommandTemplate::from_cli(
+        "run",
+        path,
+        ledger_path,
+        declared_cards,
+        Some(analysis),
+    );
+    if settle.until_decided {
+        match crate::voi_settle::run_assembly_until_decided(
+            &ledger,
+            bytes,
+            &packs,
+            analysis,
+            settle,
+            &template,
+            false,
+        ) {
+            Ok(settled) => {
+                let mut out = render_assembly_outcome(
+                    &ledger,
+                    mode,
+                    &label,
+                    Some(analysis),
+                    &settled.final_outcome,
+                    &settled.final_progress,
+                );
+                crate::append_settle_summary(
+                    &mut out,
+                    mode,
+                    settled.coarse.as_ref(),
+                    &settled.steps,
+                    Some(settled.stop_reason),
+                    settled.advice.as_deref(),
+                    settled.next_command.as_deref(),
+                );
+                return out;
+            }
+            Err(err) => return render_assembly_refusal("run", mode, &label, &err),
+        }
+    }
+
+    let eff_bytes: std::borrow::Cow<'_, [u8]> =
+        if (settle.within_s.is_some() || settle.memory_bytes.is_some())
+            && let Ok(header) = parse_assembly_header(bytes)
+            && let Ok(src) = std::str::from_utf8(bytes)
+            && let Ok(rewritten) = crate::voi_settle::escalate_assembly_source(
+                src,
+                None,
+                settle.within_s.unwrap_or(header.wall_budget_s.unwrap_or(60.0)),
+                settle
+                    .memory_bytes
+                    .unwrap_or(header.mem_budget_bytes.unwrap_or(64 * 1024 * 1024)),
+            )
+        {
+            std::borrow::Cow::Owned(rewritten)
+        } else {
+            std::borrow::Cow::Borrowed(bytes)
+        };
+
+    let started = std::time::Instant::now();
+    let mut clock = move || started.elapsed().as_secs_f64();
+    match run_assembly(
+        &ledger,
+        &eff_bytes,
+        &packs,
+        analysis,
+        &mut clock,
+        AssemblyCancelPlan::default(),
+    ) {
+        Ok((outcome, progress)) => {
+            let mut out = render_assembly_outcome(
+                &ledger,
+                mode,
+                &label,
+                Some(analysis),
+                &outcome,
+                &progress,
+            );
+            if matches!(outcome.status, SolveRunStatus::Completed)
+                && let Ok(header) = parse_assembly_header(&eff_bytes)
+                && let Some((_, advice, next_cmd, _)) =
+                    crate::voi_settle::inspect_completed_assembly_run(
+                        &ledger,
+                        &outcome.run,
+                        std::str::from_utf8(&eff_bytes).ok(),
+                        analysis.as_str(),
+                        header.wall_budget_s.unwrap_or(60.0),
+                        header.mem_budget_bytes.unwrap_or(64 * 1024 * 1024),
+                        Some(&outcome.stages),
+                        Some(&template),
+                    )
+                && advice.is_some()
+            {
+                crate::append_settle_summary(
+                    &mut out,
+                    mode,
+                    None,
+                    &[],
+                    None,
+                    advice.as_deref(),
+                    next_cmd.as_deref(),
+                );
+            }
+            out
+        }
+        Err(err) => render_assembly_refusal("run", mode, &label, &err),
+    }
 }
 
 /// Execute the same producer using the source and card snapshots admitted by
