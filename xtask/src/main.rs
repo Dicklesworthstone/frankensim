@@ -8875,8 +8875,30 @@ fn main() -> ExitCode {
             return emit(&violations, &[], &policy_notes, &checks, 0);
         }
         "producer-merkle" => {
-            let target = std::env::args().nth(2);
-            return match maturity::print_producer_merkle(&root, target.as_deref()) {
+            let mut target: Option<String> = None;
+            let mut commit: Option<String> = None;
+            let mut args = std::env::args().skip(2);
+            while let Some(arg) = args.next() {
+                if arg == "--commit" {
+                    let Some(sha) = args.next() else {
+                        eprintln!("error: --commit requires a git commit SHA");
+                        return ExitCode::FAILURE;
+                    };
+                    commit = Some(sha);
+                } else if let Some(sha) = arg.strip_prefix("--commit=") {
+                    commit = Some(sha.to_string());
+                } else if target.is_none() {
+                    target = Some(arg);
+                } else {
+                    eprintln!("error: unexpected argument {arg:?} to producer-merkle");
+                    return ExitCode::FAILURE;
+                }
+            }
+            return match maturity::print_producer_merkle(
+                &root,
+                target.as_deref(),
+                commit.as_deref(),
+            ) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS

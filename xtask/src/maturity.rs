@@ -1951,22 +1951,68 @@ fn check_level_bars(
                 .and_then(|source| receipt_stage_run(&source, &entry.id, &receipt.stage))
                 .and_then(|run| {
                     let mut verified_files: Option<&BTreeMap<String, String>> = None;
+                    let mut commit_merkle_hex: Option<String> = None;
                     if index >= 2 {
                         let Some(expected) = live_merkle.as_ref() else {
                             return Err("producer_closure could not be hashed for M5 freshness verification".to_string());
                         };
                         let Some(recorded) = run.producer_merkle_root.as_deref() else {
                             return Err(format!(
-                                "receipt lacks required 64-hex \"producer_merkle_root\" (live={}, files={}); \
-                                 re-run the lane and stamp producer_merkle_root via `xtask producer-merkle {}`",
-                                expected.root_hex, expected.file_count, entry.id
+                                "receipt lacks required 64-hex \"producer_merkle_root\" \
+                                 (capability={} commit={} live={} files={}); \
+                                 re-run the lane so it stamps producer_merkle_root from the tree it built",
+                                entry.id, run.head, expected.root_hex, expected.file_count
                             ));
                         };
+                        // When git history is present, recompute the producer Merkle root at
+                        // the exact commit named by the receipt (`run.head`) and refuse any
+                        // mismatch — catching receipts whose hash was re-stamped to match the
+                        // live tree without re-running the lane on a new commit (bead .29.5).
+                        if root.join(".git").exists() {
+                            let at_commit =
+                                crate::producer_merkle::compute_producer_merkle_root_at_commit(
+                                    root,
+                                    &run.head,
+                                    &entry.producer_closure,
+                                )
+                                .map_err(|err| {
+                                    format!(
+                                        "cannot recompute producer_merkle_root at receipt commit \
+                                         (capability={} commit={} recorded={recorded} live={}): {err}",
+                                        entry.id, run.head, expected.root_hex
+                                    )
+                                })?;
+                            if recorded != at_commit.root_hex {
+                                return Err(format!(
+                                    "re-stamped or commit-mismatched producer_merkle_root: \
+                                     capability={} commit={} recorded={recorded} recomputed={} live={} \
+                                     ({} files in {:?}); receipt hash does not match the source at its \
+                                     named commit — re-run cited lane {:?} and retain its receipt",
+                                    entry.id,
+                                    run.head,
+                                    at_commit.root_hex,
+                                    expected.root_hex,
+                                    at_commit.file_count,
+                                    entry.producer_closure,
+                                    run.script
+                                ));
+                            }
+                            commit_merkle_hex = Some(at_commit.root_hex);
+                        }
                         if recorded != expected.root_hex {
+                            let recomputed = commit_merkle_hex
+                                .as_deref()
+                                .unwrap_or("unavailable-gitless");
                             return Err(format!(
-                                "stale producer_merkle_root: receipt recorded {recorded}, live non-test AST closure is {} ({} files in {:?}); \
-                                 re-run cited lane {:?} and refresh receipt",
-                                expected.root_hex, expected.file_count, entry.producer_closure, run.script
+                                "stale producer_merkle_root: capability={} commit={} \
+                                 recorded={recorded} recomputed={recomputed} live={} \
+                                 ({} files in {:?}); re-run cited lane {:?} and refresh receipt",
+                                entry.id,
+                                run.head,
+                                expected.root_hex,
+                                expected.file_count,
+                                entry.producer_closure,
+                                run.script
                             ));
                         }
                         verified_files = Some(&expected.file_hashes);
@@ -1978,20 +2024,28 @@ fn check_level_bars(
                         &entry.lanes,
                         verified_files,
                     )?;
-                    Ok(run)
+                    Ok((run, commit_merkle_hex))
                 });
             match verdict {
-                Ok(run) => {
+                Ok((run, commit_merkle_hex)) => {
                     if let Some(m) = live_merkle.as_ref()
                         && run.producer_merkle_root.as_deref() == Some(m.root_hex.as_str())
                     {
+                        let recomputed = commit_merkle_hex
+                            .as_deref()
+                            .unwrap_or("gitless");
                         decisions.push(note(
                             &entry.id,
                             "producer-merkle-fresh",
                             format!(
-                                "{} receipt={} producer_merkle_root={} files={}",
+                                "{} capability={} receipt={} commit={} recorded={} recomputed={} live={} producer_merkle_root={} files={}",
                                 entry.level,
+                                entry.id,
                                 receipt.path,
+                                run.head,
+                                m.root_hex,
+                                recomputed,
+                                m.root_hex,
                                 &m.root_hex[..16],
                                 m.file_count
                             ),
@@ -2119,7 +2173,13 @@ fn check_transitions(root: &Path, current: &[Entry], decisions: &mut Vec<PolicyN
 
 /// Compute and print canonical non-test producer-AST Merkle roots for
 /// capability entries declaring `producer_closure` (used by `xtask producer-merkle`).
-pub fn print_producer_merkle(root: &Path, target_id: Option<&str>) -> Result<String, String> {
+/// When `commit` is `Some(sha)`, hashes the exact git tree at `sha` instead of
+/// the live working tree.
+pub fn print_producer_merkle(
+    root: &Path,
+    target_id: Option<&str>,
+    commit: Option<&str>,
+) -> Result<String, String> {
     let source = std::fs::read_to_string(root.join(REGISTRY_FILE))
         .map_err(|e| format!("cannot read {REGISTRY_FILE}: {e}"))?;
     let mut violations = Vec::new();
@@ -2144,15 +2204,30 @@ pub fn print_producer_merkle(root: &Path, target_id: Option<&str>) -> Result<Str
             }
             continue;
         }
-        let report = crate::producer_merkle::compute_producer_merkle_root(
-            root,
-            &entry.producer_closure,
-        )?;
-        let _ = writeln!(
-            out,
-            "{{\"capability\":\"{}\",\"level\":\"{}\",\"producer_merkle_root\":\"{}\",\"file_count\":{}}}",
-            entry.id, entry.level, report.root_hex, report.file_count
-        );
+        let report = match commit {
+            Some(sha) => crate::producer_merkle::compute_producer_merkle_root_at_commit(
+                root,
+                sha,
+                &entry.producer_closure,
+            )?,
+            None => crate::producer_merkle::compute_producer_merkle_root(
+                root,
+                &entry.producer_closure,
+            )?,
+        };
+        if let Some(sha) = commit {
+            let _ = writeln!(
+                out,
+                "{{\"capability\":\"{}\",\"level\":\"{}\",\"commit\":\"{}\",\"producer_merkle_root\":\"{}\",\"file_count\":{}}}",
+                entry.id, entry.level, sha, report.root_hex, report.file_count
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{{\"capability\":\"{}\",\"level\":\"{}\",\"producer_merkle_root\":\"{}\",\"file_count\":{}}}",
+                entry.id, entry.level, report.root_hex, report.file_count
+            );
+        }
         matched += 1;
     }
     if matched == 0 {
@@ -3067,6 +3142,149 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restamped_receipt_whose_named_commit_hashes_differently_is_refused() {
+        let repo = std::env::temp_dir().join(format!("fsim-restamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join("crates/fs-demo/src")).unwrap();
+        std::fs::create_dir_all(repo.join("scripts/e2e")).unwrap();
+        std::fs::write(
+            repo.join("crates/fs-demo/src/lib.rs"),
+            "pub fn solve(x: f64) -> f64 { x * 2.0 }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("scripts/e2e/demo.sh"), "#!/bin/sh\necho ok\n").unwrap();
+
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "restamp@example.invalid"]);
+        git(&["config", "user.name", "restamp"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "v1"]);
+        let c1 = git(&["rev-parse", "HEAD"]);
+
+        let closure = vec![
+            "crates/fs-demo/src".to_string(),
+            "scripts/e2e/demo.sh".to_string(),
+        ];
+        let hash_c1 = crate::producer_merkle::compute_producer_merkle_root(&repo, &closure)
+            .unwrap()
+            .root_hex;
+
+        let mut parse_v = Vec::new();
+        let mut entries = parse_registry(
+            &registry(
+                "L3",
+                r#"{"kind":"test","ref":"crates/fs-demo/src/lib.rs::solve"},{"kind":"lane","ref":"scripts/e2e/demo.sh"},{"kind":"receipt","ref":"receipt.json","stage":"solve"}"#,
+            ),
+            "synthetic",
+            &mut parse_v,
+        );
+        assert!(parse_v.is_empty(), "{parse_v:?}");
+        entries[0].producer_closure = closure.clone();
+
+        // 1. Fresh receipt earned at c1 passes and logs capability, commit, recorded, recomputed, live.
+        let write_receipt = |head: &str, hash: &str| {
+            std::fs::write(
+                repo.join("receipt.json"),
+                format!(
+                    r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"head_sha":"{head}","script":"scripts/e2e/demo.sh","producer_merkle_root":"{hash}"}},"stages":[{{"capability":"a.b","stage":"solve","status":"executed"}}]}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write_receipt(&c1, &hash_c1);
+        let (mut v, mut d) = (Vec::new(), Vec::new());
+        check_level_bars(&repo, &entries, &mut v, &mut d);
+        assert!(v.is_empty(), "earned receipt at c1 must pass: {v:?}");
+        assert!(
+            d.iter().any(|n| n.verdict == "producer-merkle-fresh"
+                && n.detail.contains(&format!("commit={c1}"))
+                && n.detail.contains(&format!("recorded={hash_c1}"))
+                && n.detail.contains(&format!("recomputed={hash_c1}"))
+                && n.detail.contains(&format!("live={hash_c1}"))),
+            "fresh note must log capability, commit, recorded, recomputed, live: {d:?}"
+        );
+
+        // 2. Receipt with an edited hash (not matching c1 or live) is refused.
+        let forged_hash = "0".repeat(64);
+        write_receipt(&c1, &forged_hash);
+        let (mut v, mut d) = (Vec::new(), Vec::new());
+        check_level_bars(&repo, &entries, &mut v, &mut d);
+        assert!(
+            v.iter().any(|x| x.detail.contains("re-stamped or commit-mismatched")
+                && x.detail.contains(&format!("recorded={forged_hash}"))
+                && x.detail.contains(&format!("recomputed={hash_c1}"))),
+            "edited hash must be refused with recorded/recomputed hashes: {v:?}"
+        );
+
+        // 3. Comment-only commit c2 leaves receipt from c1 fresh (hash(c1) == hash(c2) == live).
+        std::fs::write(
+            repo.join("crates/fs-demo/src/lib.rs"),
+            "// doc-only edit\npub fn solve(x: f64) -> f64 { x * 2.0 }\n",
+        )
+        .unwrap();
+        git(&["add", "crates/fs-demo/src/lib.rs"]);
+        git(&["commit", "-qm", "v2 comment only"]);
+        write_receipt(&c1, &hash_c1);
+        let (mut v, mut d) = (Vec::new(), Vec::new());
+        check_level_bars(&repo, &entries, &mut v, &mut d);
+        assert!(v.is_empty(), "comment-only source edit must stay fresh: {v:?}");
+
+        // 4. Real non-test source edit in c3 makes c1 receipt stale.
+        std::fs::write(
+            repo.join("crates/fs-demo/src/lib.rs"),
+            "pub fn solve(x: f64) -> f64 { x * 2.5 }\n",
+        )
+        .unwrap();
+        git(&["add", "crates/fs-demo/src/lib.rs"]);
+        git(&["commit", "-qm", "v3 physics change"]);
+        let hash_c3 = crate::producer_merkle::compute_producer_merkle_root(&repo, &closure)
+            .unwrap()
+            .root_hex;
+        assert_ne!(hash_c3, hash_c1);
+        write_receipt(&c1, &hash_c1);
+        let (mut v, mut d) = (Vec::new(), Vec::new());
+        check_level_bars(&repo, &entries, &mut v, &mut d);
+        assert!(
+            v.iter().any(|x| x.detail.contains("stale producer_merkle_root")
+                && x.detail.contains(&format!("commit={c1}"))
+                && x.detail.contains(&format!("recorded={hash_c1}"))
+                && x.detail.contains(&format!("recomputed={hash_c1}"))
+                && x.detail.contains(&format!("live={hash_c3}"))),
+            "real source edit must make receipt stale: {v:?}"
+        );
+
+        // 5. Re-stamping the c1 receipt with hash_c3 (matching live, but NOT c1 — the exact
+        //    commit 2ffa2755c7 defect!) MUST STILL BE REFUSED!
+        write_receipt(&c1, &hash_c3);
+        let (mut v, mut d) = (Vec::new(), Vec::new());
+        check_level_bars(&repo, &entries, &mut v, &mut d);
+        assert!(
+            v.iter().any(|x| x.detail.contains("re-stamped or commit-mismatched")
+                && x.detail.contains("capability=a.b")
+                && x.detail.contains(&format!("commit={c1}"))
+                && x.detail.contains(&format!("recorded={hash_c3}"))
+                && x.detail.contains(&format!("recomputed={hash_c1}"))
+                && x.detail.contains(&format!("live={hash_c3}"))),
+            "re-stamped receipt (recorded==live but recorded!=hash(commit)) MUST be refused: {v:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

@@ -11,11 +11,14 @@ retain_lc = sys.argv[4]
 retain_sp = sys.argv[5]
 head_sha = sys.argv[6]
 binary_provenance = sys.argv[7]
+producer_merkle_root = sys.argv[8] if len(sys.argv) > 8 else ""
 
 if (retain_lc or retain_sp) and not __debug__:
     raise SystemExit("REFUSED: cannot retain Level-C validation under optimized Python (-O / PYTHONOPTIMIZE)")
 if (retain_lc or retain_sp) and binary_provenance != "cargo-build-head":
     raise SystemExit(f"REFUSED: cannot retain Level-C validation with binary_provenance={binary_provenance!r}")
+if retain_sp and (len(producer_merkle_root) != 64 or any(c not in "0123456789abcdef" for c in producer_merkle_root)):
+    raise SystemExit(f"REFUSED: retaining spine receipt requires runtime 64-hex producer_merkle_root, got {producer_merkle_root!r}")
 
 def sha256_file(p: pathlib.Path) -> str:
     h = hashlib.sha256()
@@ -383,6 +386,7 @@ if retain_sp:
             "binary_sha256": bin_sha,
             "head_sha": head_sha,
             "host": f"{platform.system()}-{platform.machine()}",
+            "producer_merkle_root": producer_merkle_root,
             "recorded_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "script": "scripts/e2e/level_c_validation.sh",
         },

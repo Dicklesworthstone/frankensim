@@ -23,7 +23,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// BLAKE3 domain tag separating producer-closure Merkle roots from other hashes.
 pub const PRODUCER_MERKLE_DOMAIN: &str = "org.frankensim.xtask.producer-merkle.v1";
@@ -468,6 +470,49 @@ mod tok_impl {
     }
 }
 
+fn canonicalize_producer_bytes(rel_posix: &str, raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    if rel_posix.ends_with(".rs") {
+        let src = std::str::from_utf8(&raw)
+            .map_err(|e| format!("producer Rust file {rel_posix:?} is not UTF-8: {e}"))?;
+        Ok(strip_nontest_rust_tokens(src))
+    } else {
+        // Normalize CRLF -> LF for non-Rust scripts/cards/TSVs so cross-OS archives match.
+        Ok(raw.into_iter().filter(|&b| b != b'\r').collect())
+    }
+}
+
+fn finalize_merkle_report(file_hashes: BTreeMap<String, String>) -> Result<ProducerMerkleReport, String> {
+    if file_hashes.is_empty() {
+        return Err("producer_closure resolved to zero files".into());
+    }
+    let mut manifest = String::with_capacity(file_hashes.len() * 128 + 64);
+    let _ = writeln!(manifest, "{PRODUCER_MERKLE_DOMAIN}");
+    for (rel, hex) in &file_hashes {
+        let _ = writeln!(manifest, "{rel}:{hex}");
+    }
+    let root_hex = fs_blake3::hash_bytes(manifest.as_bytes()).to_hex();
+    Ok(ProducerMerkleReport {
+        root_hex,
+        file_count: file_hashes.len(),
+        file_hashes,
+    })
+}
+
+fn validate_closure_rel_path(rel: &str) -> Result<String, String> {
+    let trimmed = rel.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_end_matches('/').to_string();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains("..") {
+        return Err(format!(
+            "invalid producer_closure path {rel:?}: must be a clean repo-relative path"
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn is_excluded_dir_component(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "target" | "node_modules" | "tests" | "benches")
+}
+
 /// Compute the deterministic non-test producer-closure BLAKE3 Merkle root across
 /// `closure_paths` relative to `root` (files or directories).
 ///
@@ -484,13 +529,8 @@ pub fn compute_producer_merkle_root(
 
     let mut resolved_files: Vec<(String, PathBuf)> = Vec::new();
     for rel in closure_paths {
-        let trimmed = rel.trim();
-        if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains("..") {
-            return Err(format!(
-                "invalid producer_closure path {rel:?}: must be a clean repo-relative path"
-            ));
-        }
-        let full = root.join(trimmed);
+        let trimmed = validate_closure_rel_path(rel)?;
+        let full = root.join(&trimmed);
         if !full.exists() {
             return Err(format!(
                 "producer_closure path {trimmed:?} does not exist under {}",
@@ -498,7 +538,7 @@ pub fn compute_producer_merkle_root(
             ));
         }
         if full.is_file() {
-            resolved_files.push((trimmed.replace('\\', "/"), full));
+            resolved_files.push((trimmed, full));
         } else if full.is_dir() {
             let before = resolved_files.len();
             collect_producer_dir_files(root, &full, &mut resolved_files)?;
@@ -521,33 +561,226 @@ pub fn compute_producer_merkle_root(
         }
         let raw = std::fs::read(&abs_path)
             .map_err(|e| format!("failed to read producer file {rel_posix:?}: {e}"))?;
-        let canonical = if rel_posix.ends_with(".rs") {
-            let src = std::str::from_utf8(&raw)
-                .map_err(|e| format!("producer Rust file {rel_posix:?} is not UTF-8: {e}"))?;
-            strip_nontest_rust_tokens(src)
-        } else {
-            // Normalize CRLF -> LF for non-Rust scripts/cards/TSVs so cross-OS archives match.
-            raw.into_iter().filter(|&b| b != b'\r').collect()
-        };
+        let canonical = canonicalize_producer_bytes(&rel_posix, raw)?;
         let digest = fs_blake3::hash_bytes(&canonical).to_hex();
         file_hashes.insert(rel_posix, digest);
     }
 
-    if file_hashes.is_empty() {
-        return Err("producer_closure resolved to zero files".into());
+    finalize_merkle_report(file_hashes)
+}
+
+/// Compute the deterministic non-test producer-closure BLAKE3 Merkle root across
+/// `closure_paths` at a specific git commit (`commit_sha`) using `git ls-tree`
+/// and `git cat-file --batch` (zero worktrees, zero working-tree mutation).
+///
+/// Uses the exact same file selection, exclusion rules, Rust token stripping,
+/// CRLF normalization, and manifest format as [`compute_producer_merkle_root`].
+///
+/// # Errors
+/// Fails closed if `closure_paths` is empty, `commit_sha` cannot be resolved,
+/// any declared path resolves to zero producer files at `commit_sha`, or any
+/// git blob cannot be read.
+pub fn compute_producer_merkle_root_at_commit(
+    root: &Path,
+    commit_sha: &str,
+    closure_paths: &[String],
+) -> Result<ProducerMerkleReport, String> {
+    if closure_paths.is_empty() {
+        return Err("producer_closure must list at least one producer file or directory".into());
+    }
+    let commit_trimmed = commit_sha.trim();
+    if commit_trimmed.is_empty() || commit_trimmed.starts_with('-') {
+        return Err(format!("invalid git commit reference {commit_sha:?}"));
+    }
+    let resolved = Command::new("git")
+        .args(["rev-parse", "--verify", &format!("{commit_trimmed}^{{commit}}")])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cannot resolve commit {commit_trimmed:?}: {e}"))?;
+    if !resolved.status.success() {
+        return Err(format!(
+            "cannot resolve commit {commit_trimmed:?}: {}",
+            String::from_utf8_lossy(&resolved.stderr).trim()
+        ));
+    }
+    let resolved_commit = String::from_utf8(resolved.stdout)
+        .map_err(|_| format!("git rev-parse returned non-UTF-8 for {commit_trimmed:?}"))?
+        .trim()
+        .to_string();
+
+    let mut blob_oids: BTreeMap<String, String> = BTreeMap::new();
+    for rel in closure_paths {
+        let trimmed = validate_closure_rel_path(rel)?;
+        let tree_out = Command::new("git")
+            .args(["ls-tree", "-r", "-z", &resolved_commit, "--", &trimmed])
+            .current_dir(root)
+            .output()
+            .map_err(|e| format!("git ls-tree failed for {trimmed:?} at {resolved_commit}: {e}"))?;
+        if !tree_out.status.success() {
+            return Err(format!(
+                "git ls-tree failed for {trimmed:?} at {resolved_commit}: {}",
+                String::from_utf8_lossy(&tree_out.stderr).trim()
+            ));
+        }
+
+        let dir_prefix = format!("{trimmed}/");
+        let mut matched_for_rel = 0usize;
+        for record in tree_out.stdout.split(|&b| b == 0) {
+            if record.is_empty() {
+                continue;
+            }
+            let Some(tab) = record.iter().position(|&b| b == b'\t') else {
+                return Err(format!(
+                    "malformed git ls-tree record at {resolved_commit} for {trimmed:?}"
+                ));
+            };
+            let header = std::str::from_utf8(&record[..tab])
+                .map_err(|_| format!("non-UTF-8 git ls-tree header at {resolved_commit}"))?;
+            let path = std::str::from_utf8(&record[tab + 1..])
+                .map_err(|_| format!("non-UTF-8 git path at {resolved_commit} under {trimmed:?}"))?;
+            let mut parts = header.split_ascii_whitespace();
+            let (_mode, Some(kind), Some(oid)) = (parts.next(), parts.next(), parts.next()) else {
+                return Err(format!(
+                    "malformed git ls-tree header {header:?} at {resolved_commit}"
+                ));
+            };
+            if kind != "blob" {
+                continue;
+            }
+
+            let include = if path == trimmed {
+                true
+            } else if let Some(sub) = path.strip_prefix(&dir_prefix) {
+                let mut components = sub.split('/').peekable();
+                let mut ok = true;
+                let mut file_name = "";
+                while let Some(comp) = components.next() {
+                    if is_excluded_dir_component(comp) {
+                        ok = false;
+                        break;
+                    }
+                    if components.peek().is_none() {
+                        file_name = comp;
+                    }
+                }
+                ok && is_producer_file(file_name)
+            } else {
+                false
+            };
+
+            if include {
+                matched_for_rel += 1;
+                blob_oids
+                    .entry(path.to_string())
+                    .or_insert_with(|| oid.to_string());
+            }
+        }
+        if matched_for_rel == 0 {
+            return Err(format!(
+                "producer_closure path {trimmed:?} resolves to zero producer files at commit {resolved_commit}"
+            ));
+        }
     }
 
-    let mut manifest = String::with_capacity(file_hashes.len() * 128 + 64);
-    let _ = writeln!(manifest, "{PRODUCER_MERKLE_DOMAIN}");
-    for (rel, hex) in &file_hashes {
-        let _ = writeln!(manifest, "{rel}:{hex}");
+    let entries: Vec<(String, String)> = blob_oids.into_iter().collect();
+    let mut child = Command::new("git")
+        .args(["cat-file", "--batch"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn git cat-file --batch: {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "git cat-file --batch stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "git cat-file --batch stdout unavailable".to_string())?;
+
+    let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
+    let entries_ref = &entries;
+    let batch_result: Result<(), String> = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> Result<(), String> {
+            for (_, oid) in entries_ref {
+                stdin
+                    .write_all(oid.as_bytes())
+                    .and_then(|()| stdin.write_all(b"\n"))
+                    .map_err(|e| format!("failed to write oid {oid} to git cat-file: {e}"))?;
+            }
+            stdin
+                .flush()
+                .map_err(|e| format!("failed to flush git cat-file stdin: {e}"))
+        });
+
+        let mut reader = BufReader::new(stdout);
+        let mut header_line = String::new();
+        for (rel_posix, expected_oid) in &entries {
+            header_line.clear();
+            let read = reader
+                .read_line(&mut header_line)
+                .map_err(|e| format!("failed reading git cat-file header for {rel_posix:?}: {e}"))?;
+            if read == 0 {
+                return Err(format!(
+                    "unexpected EOF from git cat-file --batch for {rel_posix:?} ({expected_oid})"
+                ));
+            }
+            let header = header_line.trim_end_matches(['\r', '\n']);
+            let mut parts = header.split_ascii_whitespace();
+            let (Some(oid), Some(kind), size_opt) = (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(format!(
+                    "malformed git cat-file header {header:?} for {rel_posix:?}"
+                ));
+            };
+            if kind != "blob" || oid != expected_oid {
+                return Err(format!(
+                    "git cat-file returned {header:?} instead of blob {expected_oid} for {rel_posix:?}"
+                ));
+            }
+            let size: usize = size_opt
+                .ok_or_else(|| format!("missing blob size in {header:?} for {rel_posix:?}"))?
+                .parse()
+                .map_err(|e| format!("invalid blob size in {header:?} for {rel_posix:?}: {e}"))?;
+            let mut raw = vec![0u8; size];
+            reader
+                .read_exact(&mut raw)
+                .map_err(|e| format!("truncated blob body for {rel_posix:?} at {resolved_commit}: {e}"))?;
+            let mut trailing = [0u8; 1];
+            reader
+                .read_exact(&mut trailing)
+                .map_err(|e| format!("missing trailing newline after blob {rel_posix:?}: {e}"))?;
+            if trailing[0] != b'\n' {
+                return Err(format!(
+                    "expected newline after git cat-file blob {rel_posix:?}, got {:?}",
+                    trailing[0]
+                ));
+            }
+            let canonical = canonicalize_producer_bytes(rel_posix, raw)?;
+            let digest = fs_blake3::hash_bytes(&canonical).to_hex();
+            file_hashes.insert(rel_posix.clone(), digest);
+        }
+
+        writer
+            .join()
+            .map_err(|_| "git cat-file writer thread panicked".to_string())??;
+        Ok(())
+    });
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("failed waiting for git cat-file --batch: {e}"))?;
+    batch_result?;
+    if !status.success() {
+        return Err(format!(
+            "git cat-file --batch exited with status {status} at {resolved_commit}"
+        ));
     }
-    let root_hex = fs_blake3::hash_bytes(manifest.as_bytes()).to_hex();
-    Ok(ProducerMerkleReport {
-        root_hex,
-        file_count: file_hashes.len(),
-        file_hashes,
-    })
+
+    finalize_merkle_report(file_hashes)
 }
 
 fn collect_producer_dir_files(
@@ -565,8 +798,7 @@ fn collect_producer_dir_files(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || matches!(name, "target" | "node_modules" | "tests" | "benches")
-        {
+        if is_excluded_dir_component(name) {
             continue;
         }
         if path.is_dir() {
@@ -705,5 +937,85 @@ fn helper_test_only() {
         let err = compute_producer_merkle_root(&root, &["no/such/file.rs".to_string()])
             .expect_err("missing path must fail closed");
         assert!(err.contains("does not exist"));
+    }
+
+    #[test]
+    fn commit_merkle_matches_live_and_tracks_historical_commits_without_worktrees() {
+        let repo = std::env::temp_dir().join(format!("fs_m5_commit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join("crates/demo/src/tests")).unwrap();
+        std::fs::create_dir_all(repo.join("scripts/e2e")).unwrap();
+        std::fs::write(
+            repo.join("crates/demo/src/lib.rs"),
+            "pub fn flux(x: f64) -> f64 { x * 2.0 }\n#[cfg(test)]\nmod t { fn a() {} }\n",
+        )
+        .unwrap();
+        // Excluded tests directory file must be ignored identically by both live and commit paths.
+        std::fs::write(repo.join("crates/demo/src/tests/ignored.rs"), "pub fn x() {}\n").unwrap();
+        std::fs::write(repo.join("scripts/e2e/run.sh"), "#!/bin/sh\necho v1\n").unwrap();
+
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "m5-commit@example.invalid"]);
+        git(&["config", "user.name", "m5-commit"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "v1"]);
+        let c1 = git(&["rev-parse", "HEAD"]);
+
+        let closure = vec!["crates/demo/src".to_string(), "scripts/e2e/run.sh".to_string()];
+        let live_v1 = compute_producer_merkle_root(&repo, &closure).unwrap();
+        let commit_v1 = compute_producer_merkle_root_at_commit(&repo, &c1, &closure).unwrap();
+        assert_eq!(live_v1, commit_v1, "clean checkout commit hash must match live bit-for-bit");
+        assert_eq!(commit_v1.file_count, 2);
+
+        // Commit v2 changes only comments and #[cfg(test)] -> hash must stay identical to c1!
+        std::fs::write(
+            repo.join("crates/demo/src/lib.rs"),
+            "// comment edit\npub fn flux(x: f64) -> f64 { x * 2.0 }\n#[cfg(test)]\nmod t { fn b() { let _ = 1; } }\n",
+        )
+        .unwrap();
+        git(&["add", "crates/demo/src/lib.rs"]);
+        git(&["commit", "-qm", "v2 comment only"]);
+        let c2 = git(&["rev-parse", "HEAD"]);
+        let commit_v2 = compute_producer_merkle_root_at_commit(&repo, &c2, &closure).unwrap();
+        assert_eq!(commit_v2.root_hex, commit_v1.root_hex);
+
+        // Commit v3 mutates a non-test constant -> c3 differs, while c1 still hashes to live_v1!
+        std::fs::write(
+            repo.join("crates/demo/src/lib.rs"),
+            "pub fn flux(x: f64) -> f64 { x * 2.5 }\n",
+        )
+        .unwrap();
+        git(&["add", "crates/demo/src/lib.rs"]);
+        git(&["commit", "-qm", "v3 physics edit"]);
+        let c3 = git(&["rev-parse", "HEAD"]);
+        let live_v3 = compute_producer_merkle_root(&repo, &closure).unwrap();
+        let commit_v3 = compute_producer_merkle_root_at_commit(&repo, &c3, &closure).unwrap();
+        let commit_v1_later = compute_producer_merkle_root_at_commit(&repo, &c1, &closure).unwrap();
+        assert_eq!(live_v3, commit_v3);
+        assert_ne!(commit_v3.root_hex, commit_v1.root_hex);
+        assert_eq!(commit_v1_later.root_hex, commit_v1.root_hex);
+
+        // Unknown commit fails closed.
+        assert!(compute_producer_merkle_root_at_commit(
+            &repo,
+            "0000000000000000000000000000000000000000",
+            &closure
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

@@ -18,6 +18,7 @@ BIN=""
 RETAIN_LEVEL_C=""
 RETAIN_RECEIPT=""
 HEAD_SHA_OVERRIDE=""
+BUILD_PROFILE="debug"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -26,6 +27,7 @@ while [[ $# -gt 0 ]]; do
     --retain-level-c) RETAIN_LEVEL_C="$2"; shift 2 ;;
     --retain-receipt) RETAIN_RECEIPT="$2"; shift 2 ;;
     --head-sha) HEAD_SHA_OVERRIDE="$2"; shift 2 ;;
+    --release) BUILD_PROFILE="release"; shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -69,9 +71,15 @@ if [[ "$RETAINING" -eq 1 ]]; then
 fi
 
 BINARY_PROVENANCE="prebuilt-unverified"
+CARGO_BUILD_SUB="${FRANKENSIM_CARGO_BUILD_CMD:-lbuild}"
 if [[ -z "$BIN" ]]; then
-  cargo build --locked --offline --jobs 4 -p fs-cli --bin frankensim
-  BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/frankensim"
+  if [[ "$BUILD_PROFILE" == "release" ]]; then
+    cargo "$CARGO_BUILD_SUB" --release --locked --offline --jobs "${CARGO_BUILD_JOBS:-4}" -p fs-cli --bin frankensim
+    BIN="${CARGO_TARGET_DIR:-$ROOT/target}/release/frankensim"
+  else
+    cargo "$CARGO_BUILD_SUB" --locked --offline --jobs "${CARGO_BUILD_JOBS:-4}" -p fs-cli --bin frankensim
+    BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/frankensim"
+  fi
   BINARY_PROVENANCE="cargo-build-head"
 fi
 [[ -x "$BIN" ]] || { echo "missing executable frankensim binary: $BIN" >&2; exit 2; }
@@ -89,5 +97,16 @@ if [[ -z "$HEAD_SHA" ]]; then
   HEAD_SHA="unknown"
 fi
 
+PRODUCER_MERKLE_ROOT=""
+if [[ -n "$RETAIN_RECEIPT" ]]; then
+  XTASK_BIN="${FRANKENSIM_XTASK_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/xtask}"
+  if [[ ! -x "$XTASK_BIN" ]]; then
+    cargo "$CARGO_BUILD_SUB" --offline --jobs "${CARGO_BUILD_JOBS:-4}" -p xtask --bin xtask
+  fi
+  [[ -x "$XTASK_BIN" ]] || { echo "REFUSED: missing xtask binary for runtime producer_merkle_root: $XTASK_BIN" >&2; exit 2; }
+  PRODUCER_MERKLE_JSON="$("$XTASK_BIN" producer-merkle cli.cooling-cht)"
+  PRODUCER_MERKLE_ROOT="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); r=d["producer_merkle_root"]; assert len(r)==64, d; print(r)' "$PRODUCER_MERKLE_JSON")"
+fi
+
 exec python3 "$ROOT/scripts/e2e/level_c_validation.py" \
-  "$ROOT" "$ARTIFACT_DIR" "$BIN" "$RETAIN_LEVEL_C" "$RETAIN_RECEIPT" "$HEAD_SHA" "$BINARY_PROVENANCE"
+  "$ROOT" "$ARTIFACT_DIR" "$BIN" "$RETAIN_LEVEL_C" "$RETAIN_RECEIPT" "$HEAD_SHA" "$BINARY_PROVENANCE" "$PRODUCER_MERKLE_ROOT"
