@@ -1,0 +1,21 @@
+{
+  "description": "Adult forefoot. Local millimetres from heel pivot, lateral, superior, anterior. Forward offsets of the heads are relative to the ball under the second ray.",
+  "sources": {
+    "phalanx_mm": "Male AP projected means, Table/Fig 3, Radiological Biometric Study of Metatarsals and Phalanges, 2017. https://www.jcdr.net/ReadXMLFile.aspx?id=10589",
+    "estimated": "Scale of this larger foot, joint spaces, metatarsal seats, widths and rest angles are illustrative. Projected means give proportions, not a measured 3D pose. Pitch is absolute in the foot frame, positive up. Yaw is positive laterally."
+  },
+  "length_scale": 1.065,
+  "joint_space_mm": 1.25,
+  "rays": [
+    {"base_mm":[-24,9,110], "head_mm":[-32,-9,-3], "bone_radius_mm":8.6, "pad_radius_mm":12.6,
+     "phalanx_mm":[28,22.5], "pitch_deg":[2,-21], "yaw_deg":1.8},
+    {"base_mm":[-8,13,103], "head_mm":[-9,-13,0], "bone_radius_mm":6.5, "pad_radius_mm":8.9,
+     "phalanx_mm":[26.3,11.1,6.9], "pitch_deg":[10,-27,-25], "yaw_deg":0.9},
+    {"base_mm":[6,9,106], "head_mm":[9,-13,-4], "bone_radius_mm":6.1, "pad_radius_mm":8.15,
+     "phalanx_mm":[24.6,9.7,6.3], "pitch_deg":[10,-29,-28], "yaw_deg":-0.5},
+    {"base_mm":[19,3,97], "head_mm":[25.5,-12,-10], "bone_radius_mm":5.9, "pad_radius_mm":7.5,
+     "phalanx_mm":[22.8,7.6,5.6], "pitch_deg":[11,-32,-31], "yaw_deg":-2},
+    {"base_mm":[30,-2,88], "head_mm":[40.5,-10,-18], "bone_radius_mm":5.7, "pad_radius_mm":6.9,
+     "phalanx_mm":[21.3,5.8,5.2], "pitch_deg":[12,-34,-35], "yaw_deg":-4}
+  ]
+}

@@ -2,9 +2,29 @@
 // anterior towards -Z, lateral towards +X on the right. Radii describe
 // an estimated adult envelope. These contours exert no extra forces.
 import {MathUtils, Vector3} from "three";
+import forefoot from "../../../../data/anatomy/human/forefoot.json" with {type:"json"};
 
 const bell=(x:number)=>Math.exp(-x*x);
 const ramp=MathUtils.smoothstep;
+
+/** Metatarsal bases, heads and successive interphalangeal pivots to
+ * the bony tip. The lever owns the ball position. The bones keep their
+ * lengths under heel rotation and share pivots with skin and tendon. */
+export function metatarsalRays(ball:number,right:boolean){
+  const side=right?1:-1,space=forefoot.joint_space_mm*.001;
+  const local=(p:number[])=>new Vector3(side*p[0]!,p[1]!,-p[2]!).multiplyScalar(.001);
+  return forefoot.rays.map(ray=>{
+    const tail=local(ray.base_mm),head=local(ray.head_mm);
+    head.z-=ball;
+    const points=[head],yaw=side*MathUtils.degToRad(ray.yaw_deg);
+    for(const [i,length] of ray.phalanx_mm.entries()){
+      const a=MathUtils.degToRad(ray.pitch_deg[i]!);
+      const axis=new Vector3(Math.sin(yaw)*Math.cos(a),Math.sin(a),-Math.cos(yaw)*Math.cos(a));
+      points.push(points[i]!.clone().addScaledVector(axis,length*.001*forefoot.length_scale+space));
+    }
+    return {tail,head,points,space,r:ray.bone_radius_mm*.001,padRadius:ray.pad_radius_mm*.001};
+  });
+}
 
 /** Relief in the moving tibial frame, centred at the ankle mortise.
  * The lateral malleolus sits lower and farther back than the medial one.
@@ -14,7 +34,7 @@ const ramp=MathUtils.smoothstep;
  * Returns a fractional tint at the folds and bony landmarks. */
 export function ankleContour(p:Vector3,right:boolean,contraction:number){
   const {x,y,z}=p;
-  if(y<-.055||y>.235||z<-.079)return 0;
+  if(y<-.055||y>.38||z<-.079)return 0;
   const side=right?1:-1,lateral=x*side>0;
   const flank=ramp(Math.abs(x),.009,.025);
   const prominence=flank*bell((y-(lateral?-.007:.004))/.015)
@@ -22,13 +42,23 @@ export function ankleContour(p:Vector3,right:boolean,contraction:number){
   const hollow=flank*bell((y-.026)/.032)*bell((z-.016)/.021);
   const back=ramp(z,.004,.028)*bell((y-.045)/.074);
   const cord=bell(x/.008);
-  const front=ramp(-z,.012,.029)*bell((y-.024)/.092);
+  const anterior=ramp(-z,.012,.029)*(1-ramp(-z,.044,.078));
+  const front=anterior*bell((y-.024)/.092);
   const dorsiflexor=front*bell((x*side+.004-.095*y)/.006);
-  const fold=front*bell((y+.006-x*side*.14)/.0028);
-  p.x+=Math.sign(x)*(.0065*prominence-.0028*hollow-.002*back*flank);
+  const level=y+.006-x*side*.14;
+  const fold=front*(bell(level/.0028)+.51*bell((level-.009)/.0021));
+  // Tibial crest, the muscle just lateral to it, and the two bellies
+  // of gastrocnemius. The medial belly extends farther distally.
+  const shin=anterior*ramp(y,.02,.105)*(1-ramp(y,.27,.365));
+  const ridge=bell((x*side+.007)/.009);
+  const calf=bell((y-(lateral?.26:.22))/.083);
+  const belly=ramp(z,.015,.047)*calf*bell((Math.abs(x)-.019)/.017);
+  p.x+=Math.sign(x)*(.0074*prominence-.0033*hollow-.002*back*flank
+    +.003*calf*flank*(lateral?.53:1));
   p.z+=back*((.0032+.0015*contraction)*cord-.0023*(1-cord))
-    -.0021*dorsiflexor+.0011*fold;
-  return .28*prominence+.16*hollow+.38*fold;
+    -.0021*dorsiflexor+.0011*fold+(.0034+.001*contraction)*belly
+    -shin*(.0026*ridge+.0038*bell((x*side-.013)/.012));
+  return .38*prominence+.25*hollow+.45*fold+.068*shin*(1-ridge);
 }
 
 /** Dorsal extensor paths diverge across the metatarsals from the
@@ -38,16 +68,16 @@ export function dorsalContours(heads:readonly Vector3[]){
   return (p:Vector3,dorsal:number)=>{
     const z=-p.z;
     if(z<.05||z>.21||dorsal<=0)return 0;
-    const weight=dorsal*dorsal*ramp(z,.05,.085);
+    const weight=dorsal*dorsal*ramp(z,.05,.085)*(1-ramp(z,.189,.21));
     let relief=0,fold=0;
     for(const [i,q] of heads.entries()){
       const t=(z-.05)/(-q.z-.05);
       const x=MathUtils.lerp((i-2)*.005,q.x,t);
       const at=(p.x-x)/(i===0?.004:.003);
-      const end=1-ramp(t,.82,1.1);
+      const end=1-ramp(t,.90,1.08);
       relief+=end*bell(at)*(i===0?.00185:.0012);
       const joint=bell((z+q.z)/.011)*bell(at*.42);
-      relief+=.0017*joint;
+      relief+=.0023*joint;
       fold+=joint;
     }
     p.y+=weight*relief;
