@@ -55,6 +55,10 @@ output changes.
   the history carry zero load. Empty, off-grid and overlong inputs are refused.
   Keep the strike location fixed when comparing responses.
 - `bar_strike::render::Mallet` names `fs_dcontact::impact::PowerImpactor`.
+  The direct, cavity and tube bodies use `fs_modal::time::ports::ModalPort`
+  to read displacement and distribute the conjugate force through the same
+  signed shape, including rigid motion. An incompatible shape returns an
+  invalid scalar reading and the render refuses before stepping.
   The renderer supplies the projected surface displacement, commits the
   mass step after the bar accepts its force and ends the single stroke
   when the returning mass first clears the surface. Subsequent samples
@@ -95,6 +99,9 @@ output changes.
   specimen equivalence or authenticated authorship.
 - `bar_strike::tube` delegates Doutaut-Matignon-Chaigne wall loss and Levine-Schwinger
   open-end impedance directly to `fs_duct::closed_open`.
+  Both sides of the mutual load start at rest and supply their previous
+  endpoint velocity and acceleration before the next force change.
+  `fs_modal` supplies the physical viscous rates and endpoint accelerations.
 - The elastic band keeps the first passing window count. On the fourth and
   final count `fs_modal::slice_windows_refined` may spend one unused shifted
   solve per over-wide mode on projected inverse iteration. The original
@@ -165,6 +172,12 @@ output changes.
   in both CSV and WAV runs. The CSV adds `mallet_force_n` for driven cards and
   reports total `supplied_work_j` per step across all external ports. The force
   is applied to the mallet, while the felt law determines the impact on the head.
+  The rim and hand use `fs_modal::time::ports::HeldForce` on the same
+  mechanical clock. Each adds to an immutable external load using its
+  own inverse square root mass. G1 checks their combined work against
+  force times travel, including the external bias on each coordinate.
+  The pickup reads only the head's position pairs. A shape mismatch
+  returns a nonfinite displacement.
   The two-impact G1/G3 test uses an illustrative head and prescribed hand forces.
   It makes no claim about a measured roll, bearing losses or player technique.
 - Zero `#[path]` attributes point outside `crates/fs-instruments/`.

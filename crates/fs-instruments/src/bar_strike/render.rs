@@ -11,6 +11,7 @@ use fs_couple::modal_acoustic_time::{
 use fs_material::visco::{ModalLossFactor, RayleighDamping};
 use fs_math::c64::C64;
 use fs_modal::ModePair;
+use fs_modal::time::ports::ModalPort;
 
 /// One finite scalar. Check dimensions of the quantities used by this route.
 pub fn scalar(text: &str, property: &str) -> Result<f64, String> {
@@ -307,9 +308,18 @@ pub fn bar_modes(
     out
 }
 
+// Keep the scalar Body interface for external callers. An invalid reading
+// must reach the render's finite-motion check, never a truncated dot product.
+pub(super) fn station(model: &ModalAcousticTimeModel, projection: &[f64]) -> f64 {
+    ModalPort::new(projection)
+        .and_then(|port| port.displacement(model.states()))
+        .unwrap_or(f64::NAN)
+}
+
 /// What the mallet loop needs of a body: its displacement at the strike node and a held-force step.
 pub trait Body {
     /// Displacement at the strike node along the strike direction, from the retained modal states.
+    /// A nonfinite result refuses the strike.
     fn strike_displacement(&self, projection: &[f64]) -> f64;
     /// One substep with held modal forces (flattened bar-mode order, rigid coordinates last).
     fn step(&mut self, forces: &[f64]) -> Result<(), String>;
@@ -448,12 +458,7 @@ impl Body for DirectBody {
     }
 
     fn strike_displacement(&self, projection: &[f64]) -> f64 {
-        self.body
-            .states()
-            .iter()
-            .zip(projection)
-            .map(|(s, p)| s.displacement_m_sqrt_kg * p)
-            .sum()
+        station(&self.body, projection)
     }
 
     fn step(&mut self, forces: &[f64]) -> Result<(), String> {
@@ -489,6 +494,10 @@ pub fn render(
 ) -> Result<Stroke, String> {
     let substeps = card.substeps;
     let step_hz = step_rate(card)?;
+    let port = ModalPort::new(projection)?;
+    if !body.strike_displacement(projection).is_finite() {
+        return Err("invalid strike projection or initial displacement".into());
+    }
     let h = 1.0 / f64::from(step_hz);
     let (mut mallet, mut force) = match drive {
         Drive::Free(m) => (
@@ -531,9 +540,7 @@ pub fn render(
             }
             let load = force.force_n.get(step).copied().unwrap_or(0.0);
             peak_force = peak_force.max(load);
-            for (f, p) in forces.iter_mut().zip(projection) {
-                *f = p * load;
-            }
+            port.force_into(load, &mut forces)?;
             body.step(&forces)
                 .map_err(|e| format!("{e} at sample {sample}"))?;
             mallet = next;

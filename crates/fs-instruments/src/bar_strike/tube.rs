@@ -49,6 +49,7 @@ use fs_duct::closed_open::{self as duct_column, ClosedOpenColumn};
 use fs_material::gas::GasState;
 use fs_math::c64::C64;
 use fs_modal::time::linear_step::HeldMode;
+use fs_modal::time::ports::coordinate_acceleration;
 use fs_phs::harmonic::impedance::LoadedMode;
 use fs_phs::mechanical::{LinearLoad, MutualLoad, PortMotion};
 
@@ -232,9 +233,6 @@ pub struct TubeBody {
     workspace: ModalAcousticWorkspace,
     tube: Vec<MouthMode>,
     load: MutualLoad,
-    bar_omega: Vec<f64>,
-    bar_decay: Vec<f64>,
-    bar_held: Vec<f64>,
     total: Vec<f64>,
     tube_force: Vec<f64>,
     bar_motion: Vec<PortMotion>,
@@ -271,29 +269,25 @@ impl TubeBody {
         )
         .map_err(|e| format!("modal body: {e:?}"))?;
         let workspace = ModalAcousticWorkspace::new(&body);
-        let bar_omega: Vec<f64> = bar[..elastic]
-            .iter()
-            .map(|m| m.angular_frequency_rad_s)
-            .collect();
-        let bar_decay: Vec<f64> = bar[..elastic]
-            .iter()
-            .map(|m| m.damping_ratio * m.angular_frequency_rad_s)
-            .collect();
         let tube: Vec<MouthMode> = network
             .tube
             .iter()
             .map(|t| MouthMode::new(t[0], t[1], t[2], h))
             .collect::<Result<_, _>>()?;
         let (t, n) = (tube.len(), elastic);
-        let diagonal = |decay: f64| LinearLoad {
+        let diagonal = |resistance| LinearLoad {
             inertance: 1.,
-            resistance: 2. * decay,
+            resistance,
         };
         let load = MutualLoad::prepare(
-            &bar_decay.iter().copied().map(diagonal).collect::<Vec<_>>(),
+            &body.damping_rates_per_s()[..elastic]
+                .iter()
+                .copied()
+                .map(diagonal)
+                .collect::<Vec<_>>(),
             &tube
                 .iter()
-                .map(|mode| diagonal(mode.decay))
+                .map(|mode| diagonal(2. * mode.decay))
                 .collect::<Vec<_>>(),
             &network.inertance,
             &network.resistance,
@@ -306,9 +300,6 @@ impl TubeBody {
             tube_motion: vec![PortMotion::default(); t],
             tube,
             load,
-            bar_omega,
-            bar_decay,
-            bar_held: vec![0.0; n],
             total: vec![0.0; bar.len()],
             bar_motion: vec![PortMotion::default(); n],
             bar_pressure: 0.0,
@@ -335,8 +326,9 @@ impl TubeBody {
     pub fn energy(&self) -> f64 {
         let states = self.body.states();
         let mut e = 0.0;
-        for (k, w) in self.bar_omega.iter().enumerate() {
-            let s = &states[k];
+        let elastic = &self.body.modes()[..self.bar_motion.len()];
+        for (mode, s) in elastic.iter().zip(states) {
+            let w = mode.angular_frequency_rad_s;
             e += 0.5 * s.velocity_m_sqrt_kg_per_s * s.velocity_m_sqrt_kg_per_s;
             e += 0.5 * w * w * s.displacement_m_sqrt_kg * s.displacement_m_sqrt_kg;
         }
@@ -357,9 +349,9 @@ impl TubeBody {
     pub fn dissipation(&self) -> f64 {
         let states = self.body.states();
         let mut p = 0.0;
-        for (k, a) in self.bar_decay.iter().enumerate() {
-            let v = states[k].velocity_m_sqrt_kg_per_s;
-            p += 2.0 * a * v * v;
+        for (k, state) in states.iter().take(self.bar_motion.len()).enumerate() {
+            let v = state.velocity_m_sqrt_kg_per_s;
+            p += self.body.damping_rate_per_s(k) * v * v;
         }
         for (row, o) in self.load.rows().zip(&self.tube) {
             let v = o.motion.velocity();
@@ -383,7 +375,7 @@ impl TubeBody {
         self.body
             .states()
             .iter()
-            .take(self.bar_omega.len())
+            .take(self.bar_motion.len())
             .map(|s| s.velocity_m_sqrt_kg_per_s)
             .collect()
     }
@@ -391,31 +383,12 @@ impl TubeBody {
 
 impl Body for TubeBody {
     fn strike_displacement(&self, projection: &[f64]) -> f64 {
-        self.body
-            .states()
-            .iter()
-            .zip(projection)
-            .map(|(s, p)| s.displacement_m_sqrt_kg * p)
-            .sum()
+        super::render::station(&self.body, projection)
     }
 
     fn step(&mut self, forces: &[f64]) -> Result<(), String> {
         if forces.len() != self.total.len() {
             return Err("force and bar mode counts disagree".into());
-        }
-        {
-            let states = self.body.states();
-            for (k, motion) in self.bar_motion.iter_mut().enumerate() {
-                let (w, s) = (self.bar_omega[k], &states[k]);
-                motion.velocity = s.velocity_m_sqrt_kg_per_s;
-                motion.acceleration = self.bar_held[k]
-                    - 2.0 * self.bar_decay[k] * s.velocity_m_sqrt_kg_per_s
-                    - w * w * s.displacement_m_sqrt_kg;
-            }
-            for (motion, o) in self.tube_motion.iter_mut().zip(&self.tube) {
-                motion.velocity = o.motion.velocity();
-                motion.acceleration = o.motion.acceleration();
-            }
         }
         self.total.copy_from_slice(forces);
         self.tube_force.fill(0.);
@@ -438,10 +411,18 @@ impl Body for TubeBody {
                 .step(&self.total)
                 .map_err(|e| format!("broadband observer step: {e:?}"))?;
         }
-        let n = self.bar_held.len();
-        self.bar_held.copy_from_slice(&self.total[..n]);
-        for (o, f) in self.tube.iter_mut().zip(&self.tube_force) {
-            o.motion.step(*f).ok_or("nonfinite tube motion")?;
+        // Both sides start at rest. Save the endpoint under the forces
+        // just held, before the next substep changes either load.
+        for (k, motion) in self.bar_motion.iter_mut().enumerate() {
+            motion.velocity = self.body.states()[k].velocity_m_sqrt_kg_per_s;
+            motion.acceleration = coordinate_acceleration(&self.body, k, self.total[k])?;
+        }
+        for (k, (o, motion)) in self.tube.iter_mut().zip(&mut self.tube_motion).enumerate() {
+            o.motion
+                .step(self.tube_force[k])
+                .ok_or("nonfinite tube motion")?;
+            motion.velocity = o.motion.velocity();
+            motion.acceleration = o.motion.acceleration();
         }
         Ok(())
     }

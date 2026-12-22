@@ -10,6 +10,7 @@ use fs_couple::{modal_acoustic_time::ModalAcousticState,
     vibroacoustic::{AcousticMedium, CavityModes}};
 use fs_exec::CancelGate;
 use fs_material::fiber::WoolFelt;
+use fs_modal::time::ports::{HeldForce, interleaved_displacement};
 use fs_plate::{ModePair, loading::{PlateLoadBudget, PlatePatchPoint, uniform_disk},
     shell::{head::TensionedDisk, profile::ProfileBudget,
     head::nonlinear::MembraneReductionBudget}};
@@ -28,9 +29,9 @@ pub struct Model {
     #[cfg_attr(not(test), allow(dead_code))]
     pub head_damping_per_s: Vec<f64>,
     head_axes: Option<Vec<Vec<f64>>>,
-    tensioner: Option<super::tuning::Tensioner>,
-    mallet_force: Vec<(u64, f64)>,
-    edge_port: Option<(usize,f64)>,
+    mallet_force: HeldForce,
+    edge: Option<(usize, f64, HeldForce)>,
+    applied: Vec<f64>,
 }
 pub fn rim(film: &TensionedDisk) -> Vec<(usize, usize)> {
     let mut edges = film.mesh.boundary_edges();
@@ -180,41 +181,40 @@ impl Model {
         let edge_port=reference.dilation_force_port(1);
         if tensioner.is_some()!=edge_port.is_some() {return Err("lost edge force coordinate during composition".into());}
         let force = vec![0.0;cavity.total_modes()];
+        let mallet_force = HeldForce::new(spec.mallet_force.clone())?;
+        let edge = edge_port.zip(tensioner).map(|((i, shape), t)| (i, shape, t.events));
+        let applied = if edge.is_some() || !mallet_force.changes().is_empty() { force.clone() } else { Vec::new() };
         let pickup = fs_couple::render::plate::impact::linear::wire::film_shapes(&film,&modes,&[[m[5],m[6]]])?.remove(0);
         Ok(Self { mechanics: execution.prepare(reference)?, cavity, air, film, modes, tip_weight, pickup, force,
-            head_damping_per_s, head_axes, tensioner, edge_port, mallet_force: spec.mallet_force.clone() })
+            head_damping_per_s, head_axes, edge, mallet_force, applied })
     }
     /// Read by accepted tick so cancellation or a refused solve cannot consume an event.
     pub fn mallet_force_n(&self, sample: u64) -> f64 {
-        let end = self.mallet_force.partition_point(|&(at, _)| at <= sample);
-        self.mallet_force[..end].last().map_or(0.0, |&(_, f)| f)
+        self.mallet_force.at(sample)
     }
     /// Exact-sample force assignment enters the SAME accepted mechanical tick.
-    /// Force scratch is restored on both success and refusal; sample/history
-    /// publication remains owned by the shared impact solver, never by a scheduler.
+    /// The external force vector stays intact on success and refusal.
     pub fn step(&mut self,gate:&CancelGate)->Result<fs_couple::render::plate::impact::ImpactFrame,Error> {
-        if self.force.len() != self.cavity.total_modes() {
+        if self.force.len() != self.cavity.total_modes()
+            || (!self.applied.is_empty() && self.applied.len() != self.force.len()) {
             return Err("kettle force vector must cover every mechanical coordinate".into());
         }
-        if self.mallet_force.is_empty() && self.tensioner.is_none() {
+        if self.applied.is_empty() {
             return Ok(self.mechanics.step(&self.force, gate)?);
         }
         let sample = self.mechanics.samples();
-        let hand = self.mallet_force_n(sample);
-        let tip = self.force[0];
-        // The striker owns coordinate zero. F dq/sqrt(m) is the physical hand work.
-        if hand != 0.0 { self.force[0] += hand * self.tip_weight; }
-        let result = if let (Some(t),Some((index,weight)))=(&self.tensioner,self.edge_port) {
-            let previous=self.force[index];
-            self.force[index]=previous+t.force_n(sample)*weight;
-            let result=self.mechanics.step(&self.force,gate);self.force[index]=previous;
-            result
-        } else { self.mechanics.step(&self.force,gate) };
-        self.force[0] = tip;
-        Ok(result?)
+        self.applied.copy_from_slice(&self.force);
+        self.mallet_force.add_to(sample, 0, self.tip_weight, &mut self.applied)?;
+        if let Some((index, shape, force)) = &self.edge {
+            force.add_to(sample, *index, *shape, &mut self.applied)?;
+        }
+        Ok(self.mechanics.step(&self.applied, gate)?)
     }
     pub fn head_displacement(&self) -> f64 {
-        self.pickup.iter().enumerate().map(|(j,b)| b*self.mechanics.state()[2*(j+1)]).sum()
+        // Omit the striker and stop before any edge actuator or cavity coordinates.
+        self.mechanics.state().get(2..2 * (1 + self.modes.len()))
+            .and_then(|head| interleaved_displacement(&self.pickup, head).ok())
+            .unwrap_or(f64::NAN)
     }
 
     /// The exterior observer was baked using the original head directions.

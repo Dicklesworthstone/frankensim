@@ -181,12 +181,7 @@ impl CavityBody {
 
 impl Body for CavityBody {
     fn strike_displacement(&self, projection: &[f64]) -> f64 {
-        self.shared.network().components()[0]
-            .states()
-            .iter()
-            .zip(projection)
-            .map(|(s, p)| s.displacement_m_sqrt_kg * p)
-            .sum()
+        super::render::station(&self.shared.network().components()[0], projection)
     }
 
     fn step(&mut self, forces: &[f64]) -> Result<(), String> {

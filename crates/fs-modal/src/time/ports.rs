@@ -109,6 +109,60 @@ impl<'a> ModalPort<'a> {
     }
 }
 
+/// Physical force [N] held from one assignment until the next. The caller
+/// supplies the accepted mechanical sample number, so retrying a failed step
+/// or changing the number of internal solves cannot consume an assignment.
+#[derive(Debug, Clone)]
+pub struct HeldForce {
+    changes: Vec<(u64, f64)>,
+}
+
+impl HeldForce {
+    /// # Errors
+    /// Rejects duplicate or decreasing sample numbers and nonfinite forces.
+    /// The owner checks its own horizon and effort limits.
+    pub fn new(changes: Vec<(u64, f64)>) -> Result<Self, &'static str> {
+        if changes.windows(2).any(|w| w[0].0 >= w[1].0)
+            || changes.iter().any(|(_, force)| !force.is_finite())
+        {
+            return Err("held force requires ordered samples and finite forces");
+        }
+        Ok(Self { changes })
+    }
+
+    /// Original sample numbers and SI values, for budget checks.
+    pub fn changes(&self) -> &[(u64, f64)] {
+        &self.changes
+    }
+
+    /// Force [N] on this sample, initially zero.
+    pub fn at(&self, sample: u64) -> f64 {
+        let end = self.changes.partition_point(|&(at, _)| at <= sample);
+        self.changes[..end].last().map_or(0.0, |&(_, force)| force)
+    }
+
+    /// Add one signed shape coefficient [1/√kg] times the force to a
+    /// generalized load [N/√kg]. Several drives may act on the same coordinate.
+    ///
+    /// # Errors
+    /// A missing coordinate or nonfinite sum leaves the destination unchanged.
+    pub fn add_to(
+        &self,
+        sample: u64,
+        coordinate: usize,
+        shape: f64,
+        load: &mut [f64],
+    ) -> Result<(), &'static str> {
+        let entry = load.get_mut(coordinate).ok_or("missing drive coordinate")?;
+        let next = *entry + self.at(sample) * shape;
+        if !next.is_finite() {
+            return Err("nonfinite generalized drive force");
+        }
+        *entry = next;
+        Ok(())
+    }
+}
+
 struct Coordinate {
     map: HeldMap,
     q: f64,
@@ -261,6 +315,25 @@ mod tests {
             .collect();
         ModalAcousticTimeModel::try_new(2000, modes, ModalAcousticTimeBudget::audible_reference())
             .unwrap()
+    }
+
+    #[test]
+    fn g0_two_opposed_drives_obey_the_accepted_clock_and_keep_other_loads() {
+        let pull = HeldForce::new(vec![(2, 12.), (6, 0.)]).unwrap();
+        let brake = HeldForce::new(vec![(4, 4.)]).unwrap();
+        // Two opposed rams on the same 4 kg carriage, plus a steady bias.
+        for (sample, expected) in [(1, 1.), (2, 7.), (4, 5.), (4, 5.), (6, -1.), (2, 7.)] {
+            let mut load = [3., 1.];
+            pull.add_to(sample, 1, 0.5, &mut load).unwrap();
+            brake.add_to(sample, 1, -0.5, &mut load).unwrap();
+            assert_eq!(load, [3., expected]);
+        }
+        let mut f = [f64::MAX];
+        assert!(pull.add_to(2, 0, f64::MAX, &mut f).is_err());
+        assert!(pull.add_to(2, 1, 1., &mut f).is_err());
+        assert_eq!(f, [f64::MAX]);
+        assert!(HeldForce::new(vec![(2, 0.), (2, 1.)]).is_err());
+        assert!(HeldForce::new(vec![(1, f64::NAN)]).is_err());
     }
 
     #[test]

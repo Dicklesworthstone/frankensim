@@ -46,6 +46,31 @@ fn real_felt_head_and_air_share_the_tensioner_clock_and_retry() {
     assert!((a.mechanics.stored_energy_j()-initial+loss-work).abs()<1e-6);
 }
 #[test]
+fn g1_simultaneous_hand_and_rim_drives_do_work_on_top_of_the_external_load() {
+    let mut s = spec();
+    s.mallet_force = vec![(0, -3.), (12, 2.)];
+    let gate = CancelGate::new_clock_free();
+    let mut m = Model::with_tensioner(&s, 600, &gate, Some(program()), |_, _| Ok(None)).unwrap();
+    let (edge, weight) = m.mechanics.dilation_force_port(1).unwrap();
+    m.force[0] = m.tip_weight;
+    m.force[edge] = -5. * weight;
+    let original = m.force.clone();
+    for sample in 0..24 {
+        let state = m.mechanics.state();
+        let (tip, rim) = (state[0], state[2 * edge]);
+        let work = m.step(&gate).unwrap().supplied_work_j;
+        let state = m.mechanics.state();
+        let hand = if sample < 12 { -3. } else { 2. };
+        let expected = (hand + 1.) * (state[0] - tip) * m.tip_weight
+            + (80. - 5.) * (state[2 * edge] - rim) * weight;
+        assert!((work - expected).abs() < 1e-12);
+        assert_eq!(m.force, original);
+    }
+    assert!(m.head_displacement().is_finite());
+    m.pickup.push(1.);
+    assert!(!m.head_displacement().is_finite());
+}
+#[test]
 fn exterior_load_uses_only_original_head_sources_not_the_actuator_or_gas() {
     use fs_couple::render::plate::impact::radiation::{Model as Load,Pole};
     let s=spec();let gate=CancelGate::new_clock_free();

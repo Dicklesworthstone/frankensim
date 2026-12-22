@@ -121,6 +121,11 @@ fn bar_decay_partition_free_mallet() {
     for n in [1, 2, 4] {
         card.substeps = n;
         let mut body = render::DirectBody::new(&card, vec![mode], None).unwrap();
+        // A point on another basis must refuse before the first force step.
+        let wrong = [1.0, -1.0];
+        assert!(!body.strike_displacement(&wrong).is_finite());
+        assert!(render::render(&card, &mut body, &wrong, render::Drive::Free(mallet)).is_err());
+        assert_eq!(body.model().states(), &[ModalAcousticState::default()]);
         let stroke = render::render(&card, &mut body, &[1.0], render::Drive::Free(mallet)).unwrap();
         let last = stroke.decay.last().unwrap();
         let contact = last.contact.unwrap();

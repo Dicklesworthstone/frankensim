@@ -96,6 +96,11 @@ the same row directly to position/momentum pairs, ignoring momentum and
 requiring exactly one pair per coefficient. Invalid dimensions and overflow
 refuse before any destination changes. G1 compares a differential actuator's
 work to its force times the change in gap across two beam stations.
+`time::ports::HeldForce` takes strictly ordered samples and forces in
+newtons. Each assignment applies on its named sample until superseded.
+The caller supplies the accepted sample number, the signed coordinate
+weight and the physical limits. G0 superposes opposed drives on a biased
+carriage, retries a sample and checks refusal without writing a bad sum.
 `time::ports::coordinate_acceleration` reads instantaneous acceleration
 under the specified force using the admitted viscous rate. At a load jump
 the caller chooses which side to observe. G1 checks both sides of release

@@ -1,19 +1,19 @@
 //! Exact sample-addressed physical edge forces. No frequency or state reset.
 use super::Error;
 use fs_couple::render::plate::impact::dilation::DilationConfig;
+use fs_modal::time::ports::HeldForce;
 
 #[derive(Clone,Debug)]
 pub struct Tensioner {
     pub config:DilationConfig,
     pub drag_n_s_m:f64,
-    events:Vec<(u64,f64)>,
+    pub(super) events:HeldForce,
 }
 impl Tensioner {
     /// Held physical force before the named mechanical sample. No mutable
     /// cursor: a rejected solve reads the same assignment on exact retry.
     pub fn force_n(&self,sample:u64)->f64 {
-        let end=self.events.partition_point(|e|e.0<=sample);
-        if end==0 {0.0}else{self.events[end-1].1}
+        self.events.at(sample)
     }
     pub fn admit(&self,steps:u64)->Result<(),Error> {
         let c=self.config;
@@ -21,8 +21,8 @@ impl Tensioner {
             || c.effective_mass_kg<=0.0 || c.hardware_stiffness_n_m<0.0 || self.drag_n_s_m<0.0
             || !(0.0<c.maximum_abs_strain && c.maximum_abs_strain<0.05)
             || !(self.drag_n_s_m/c.effective_mass_kg).is_finite()
-            || self.events.len()>65_536 || self.events.windows(2).any(|e|e[1].0<=e[0].0)
-            || self.events.iter().any(|e|e.0>=steps || !e.1.is_finite()
+            || self.events.changes().len()>65_536
+            || self.events.changes().iter().any(|e|e.0>=steps
                 || !(e.1/c.effective_mass_kg.sqrt()).is_finite() || (e.1/c.effective_mass_kg.sqrt()).abs()>1e6) {
             return Err("edge actuation needs positive finite total mass, passive stiffness/drag, a small strain cap and ordered in-budget physical force assignments".into());
         }
@@ -52,7 +52,8 @@ pub fn option(args:&mut Vec<String>,maximum_slope:f64)->Result<Option<Tensioner>
         if !events.is_empty() {return Err("--edge-force requires an explicit --edge-tensioner".into());}
         return Ok(None);
     };
-    let program=Tensioner {config,drag_n_s_m,events};program.admit(u64::MAX)?;*args=rest;Ok(Some(program))
+    let program=Tensioner {config,drag_n_s_m,events:HeldForce::new(events)?};
+    program.admit(u64::MAX)?;*args=rest;Ok(Some(program))
 }
 #[cfg(test)]
 mod tests;
