@@ -426,6 +426,25 @@
             compare both quills at release.
           </button>
         </div>
+        <details id="offlineBank" hidden>
+          <summary>Render the score on the playable instrument</summary>
+          <p>
+            Hear the same two registers through the shared physics kernel and the live keyboard engine.
+            Both use this score’s key timings, 128 board modes and the same microphone scale.
+            The recording above uses a more detailed model. Rendering here can take several minutes.
+          </p>
+          <div class="bankActions">
+            <select id="bankRange" aria-label="Passage to render">
+              <option value="8">Opening · 8 s</option>
+              <option value="all">Whole sonata · about 100 MB per file</option>
+            </select>
+            <button id="bankKernel">Render with shared kernel</button>
+            <button id="bankLive">Render with keyboard engine</button>
+            <button id="bankCancel" hidden>Cancel</button>
+          </div>
+          <p id="bankStatus" role="status"></p>
+          <div id="bankFiles"></div>
+        </details>
         <details>
           <summary>What changes when you swap the wood?</summary>
           <p>

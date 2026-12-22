@@ -13,6 +13,50 @@ use fs_runtime::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Fixed-support, two-register instrument on the shared composition kernel.
+/// The opt-in offline renderer uses the worklet's SI construction packet.
+#[cfg(feature = "performance")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmPluckedBank {
+    inner: fs_runtime::PluckedBank,
+}
+
+#[cfg(feature = "performance")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmPluckedBank {
+    /// Supply 112 rows of 13 SI geometry values and the matching fixed table.
+    pub fn load(geometry: &[f64], ports: &[f32], seed: u64) -> Result<Self, String> {
+        fs_runtime::PluckedBank::load(geometry, ports, seed)
+            .map(|inner| Self { inner })
+            .map_err(|r| r.to_json())
+    }
+
+    /// A velocity of zero releases a key. Key zero releases the whole bank.
+    pub fn key(&self, midi: usize, velocity: f64, ranks: u32) -> Result<(), String> {
+        self.inner
+            .key(midi, velocity, ranks)
+            .map_err(|r| r.to_json())
+    }
+
+    /// Fill 0–128 stereo frames at 48 kHz, 3 Pa per full scale.
+    pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) -> Result<(), String> {
+        self.inner.render(left, right).map_err(|r| r.to_json())
+    }
+
+    /// Number of accepted 48 kHz steps.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.inner.steps()
+    }
+
+    /// Wire and board energy, wire and board work, heat, discarded energy,
+    /// and kernel energy imbalance in joules. Query outside audio callbacks.
+    #[must_use]
+    pub fn energies_j(&self) -> Vec<f64> {
+        self.inner.energies_j().to_vec()
+    }
+}
+
 /// Browser / Node `wasm-bindgen` robotics simulation surface (`WasmRoboticsScene`,
 /// `WasmRoboticsCheckpoint`; opt-in feature `robotics`).
 #[cfg(feature = "robotics")]

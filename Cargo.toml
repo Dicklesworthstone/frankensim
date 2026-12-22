@@ -5,6 +5,8 @@ resolver = "3"
 exclude = [
     # Standalone body models, also used by the fs-mbd contact example.
     "crates/fs-biomech",
+    # The worklet has its own profile. fs-runtime can opt in to its kernel.
+    "crates/fs-pluck-live",
     "tools/bootstrap",
     "tools/constellation-writers",
     "tools/fs-adapter-usd",

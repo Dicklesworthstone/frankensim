@@ -159,6 +159,26 @@ never sets the simulation clock.
 node --test apps/instrument-lab/tests/assembly-explorer-worker.test.mjs
 ```
 
+## Compare the two harpsichord engines
+
+Use a [fixed-support K.208 export](../../data/instruments/phrases/k208.md#reproduce)
+with its `catalog.json` and a `wasm-bindgen --target web` build of
+[`fs-runtime-wasm`](../../crates/fs-runtime-wasm/CONTRACT.md#fixed-support-instrument)
+with the `performance` feature. From the repo root, point `K208_DATA` and
+`K208_BINDING` at those directories and `K208_SITE` at a fresh output path.
+
+```bash
+node apps/instrument-lab/tools/k208_build.mjs "$K208_DATA" "$K208_SITE" --kernel "$K208_BINDING"
+node apps/instrument-lab/tools/k208_build.mjs --play "$K208_SITE"
+```
+
+Open **Render the score on the playable instrument**. Try the first eight
+seconds with each engine. Both follow the same key events on the same pair
+of registers. Switch between the two players or save the stereo WAVs
+(48 kHz, 3 Pa full scale). Changing the wood clears both results. The
+concert recording uses a more detailed model. The live keys still use
+the specialized engine. The comparison runs in a separate worker on demand.
+
 ## Generic assembly drum
 
 To generate a fresh web binding, run this from the repository root with the

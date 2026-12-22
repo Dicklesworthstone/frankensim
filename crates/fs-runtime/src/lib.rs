@@ -14,6 +14,8 @@ pub mod batch;
 pub mod descriptor;
 mod draft;
 pub mod live_source;
+#[cfg(feature = "performance")]
+mod performance;
 mod probes;
 /// Three-level GPU (`f32`) ↔ CPU (`f64`) physics referee parity harness
 /// (stage-by-stage isolation, stiff-actuator & CRB parallel-axis conditioning bounds,
@@ -74,6 +76,8 @@ pub use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp, 
 pub use fs_fsim::{MAX_PACKS, UNIT_DIMS, dims_to_unit};
 pub use fs_system::{BlockPrecision, EventSetConfig, FidelitySelectionPolicy};
 pub use live_source::{LiveInputSpec, LiveSource, RUNTIME_INPUT_FAMILY};
+#[cfg(feature = "performance")]
+pub use performance::PluckedBank;
 pub use runtime::{
     AssemblyRuntime, CustomProbeFn, InputBinding, ProbeBinding, RuntimeCheckpoint, RuntimeConfig,
 };

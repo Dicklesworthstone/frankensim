@@ -2541,6 +2541,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-pluck-live"
+version = "0.1.0"
+dependencies = [
+ "fs-alloc",
+ "fs-biomech",
+ "fs-exec",
+ "fs-math",
+ "fs-ports",
+ "fs-system",
+]
+
+[[package]]
 name = "fs-porous"
 version = "0.0.1"
 dependencies = [
@@ -2867,6 +2879,7 @@ dependencies = [
  "fs-mbd",
  "fs-mbd-material",
  "fs-opt",
+ "fs-pluck-live",
  "fs-ports",
  "fs-qty",
  "fs-query",

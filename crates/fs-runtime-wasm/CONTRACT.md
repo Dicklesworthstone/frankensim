@@ -117,11 +117,32 @@
   history reset), and
   0-ULP `checkpoint`/`restore`.
 
+### Fixed-support instrument
+
+With `performance`, `WasmPluckedBank.load(geometry, ports, seed)` admits the
+112 × 13 SI wire rows and matching fixed-support table through
+`fs_runtime::PluckedBank`. Four components advance the flexural
+detents, spans, bridge projections and 128 board modes on one `fs-system`
+clock. Call `key(midi, velocity, ranks)` before the next sample (36–91,
+0–1, two-bit register mask). Zero velocity releases a key. Key 0 releases all.
+`render(left, right)` accepts equal Float32 channels of up to 128 frames at
+48 kHz with 3 Pa per full scale. `steps()` counts accepted samples.
+
+`energies_j()` returns wire energy, board energy, drive work on each in
+that order, physical dissipation, discarded tails and signed ledger defect.
+The board is a one-way observation driven by an independent source. Support
+losses already enter the span poles. The two work entries cannot be summed
+as a player's work on a closed instrument. This path excludes moving supports,
+finger-operated levers and the enclosed air of the full concert model.
+Admission, command and step failures throw `RuntimeRefusal` JSON strings
+with codes `bank-construction`, `bank-key` and `bank-render`. A cancelled
+browser render terminates its worker and publishes no partial file.
+
 ## Invariants
-Pure Rust (`#![forbid(unsafe_code)]`); delegates all physics, lowering, energy accounting, and admission to `fs-runtime`, `fs-fsim`, and `fs-system`. `slice_packs` validates pack counts (`<= MAX_PACKS = 128`), byte ranges, and exact consumption before forwarding to `AssemblyRuntime::load`.
+Pure Rust (`#![forbid(unsafe_code)]`); delegates physics, lowering, energy accounting, and admission to `fs-runtime`, `fs-fsim`, `fs-system` and the opted-in physics owners. `slice_packs` validates pack counts (`<= MAX_PACKS = 128`), byte ranges, and exact consumption before forwarding to `AssemblyRuntime::load`.
 
 ## Error model
-Refusals cross JS as canonical `RuntimeRefusal::to_json()` strings (`Err(String)` on fallible calls, `take_refusal()` once after `render_f32` halts with exact silence).
+`WasmRuntime` refusals cross JS as canonical `RuntimeRefusal::to_json()` strings (`Err(String)` on fallible calls, `take_refusal()` once after `render_f32` halts with exact silence).
 
 ## Determinism class
 Deterministic (`ExecMode::Deterministic`); `tests/runtime.test.mjs` verifies 0-ULP IEEE-754 parity against native `fs-runtime` on `forced_oscillator.fsim` (50 stepped frames, mid-run `set_input_by_name`, and `render_f32`).
@@ -134,6 +155,9 @@ Delegates to `AssemblyRuntime`'s private `CancelGate::new_clock_free()`; no `Was
 
 ## Feature flags
 - Default (`default = []`): exposes `WasmRuntime` and `WasmCheckpoint` only (zero robotics deps).
+- `performance` enables the offline `WasmPluckedBank` API. To compare the K.208
+  keyboard and kernel, pass `--kernel <wasm-bindgen --target web output directory>`
+  to the instrument lab's `tools/k208_build.mjs` with a fixed-support export.
 - `gallery` enables the existing `fs-runtime` conduction, CHT, nuclear,
   aerodynamics and machine slices for Observatory assemblies. It adds no JavaScript API.
   Each draft still passes through the same kernel admission and refusal paths.

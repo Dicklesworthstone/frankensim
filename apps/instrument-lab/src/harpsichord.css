@@ -807,6 +807,23 @@ summary {
 summary::marker {
   color: var(--gold);
 }
+.bankActions, #bankFiles > div {
+  display: flex;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+#bankFiles > div {
+  margin-top: 12px;
+  font-size: 14px;
+}
+#bankFiles audio {
+  width: min(350px, 100%);
+  height: 40px;
+}
+#bankStatus {
+  font-size: 13px;
+}
 details p,
 dialog p,
 #comparison {

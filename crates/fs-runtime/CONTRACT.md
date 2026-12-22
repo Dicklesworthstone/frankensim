@@ -195,6 +195,13 @@ Each runtime owns a private `CancelGate::new_clock_free()` passed into `Cx` on e
 `#![deny(unsafe_code)]` across the crate. Zero `unsafe` blocks in library code (only the test-only `GlobalAlloc` counter in `tests/no_alloc.rs`).
 
 ## Feature flags
+`performance` exposes `PluckedBank` for fixed-support score playback.
+The plucked-string components accept the same wire rows and bridge table as
+the worklet. Each 48 kHz stereo frame advances one kernel sample. The board
+observes the bridge through a separate ideal drive, so its work is reported
+apart from the string input. No live latency or moving-support claim.
+Construction, key and render refusals identify the load, input and step stages.
+
 The default build enables `fs-system/plate-slices`. Enabling
 `fs-runtime/conduction-slices` also registers spatial finite-element thermal
 solids and mapped trace contacts with the same lowering path as the CLI.

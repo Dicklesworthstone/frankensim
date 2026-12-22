@@ -509,6 +509,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-biomech"
+version = "0.1.0"
+
+[[package]]
 name = "fs-blake3"
 version = "0.0.1"
 
@@ -1018,6 +1022,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-pluck-live"
+version = "0.1.0"
+dependencies = [
+ "fs-alloc",
+ "fs-biomech",
+ "fs-exec",
+ "fs-math",
+ "fs-ports",
+ "fs-system",
+]
+
+[[package]]
 name = "fs-porous"
 version = "0.0.1"
 dependencies = [
@@ -1150,6 +1166,7 @@ dependencies = [
  "fs-math",
  "fs-mbd",
  "fs-mbd-material",
+ "fs-pluck-live",
  "fs-ports",
  "fs-qty",
  "fs-query",

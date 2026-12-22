@@ -13,6 +13,11 @@ const script = fileURLToPath(import.meta.url);
 const [input, folder] = process.argv.slice(2);
 if (!input || !folder) throw Error("Expected exported data directory and a fresh output directory");
 const site = process.argv.includes("--site");
+// --kernel <wasm-bindgen web directory> adds opt-in offline rendering.
+// Default editions still ship only the specialized live instrument.
+const kernel = process.argv.indexOf("--kernel");
+if (kernel >= 0 && (!process.argv[kernel + 1] || process.argv[kernel + 1].startsWith("--")))
+  throw Error("Pass a web binding built with fs-runtime-wasm's performance feature.");
 const pair = process.argv.indexOf("--finger-study");
 if (pair >= 0 && (!site || !process.argv[pair + 1]))
   throw Error("Use --site --finger-study <packed spruce pair>");
@@ -36,8 +41,22 @@ if (input === "--play") {
     await writeFile(join(folder, ".assetsignore"), "**/._*\n**/.DS_Store\n", { flag: "wx" });
   }
   await mkdir(destination);
+  if (kernel >= 0) {
+    const binding = resolve(process.argv[kernel + 1]);
+    const js = await readFile(join(binding, "fs_runtime_wasm.js"));
+    const binary = await readFile(join(binding, "fs_runtime_wasm_bg.wasm"));
+    if (!js.includes("export class WasmPluckedBank") || !WebAssembly.validate(binary))
+      throw Error("Expected the performance WebAssembly web binding.");
+    const dir = join(destination, "kernel");
+    await mkdir(dir);
+    const write = (name, bytes) => writeFile(join(dir, name), bytes, { flag: "wx" });
+    await write("fs_runtime_wasm.js", js);
+    await write("fs_runtime_wasm_bg.wasm", binary);
+    await write("render.mjs", await readFile(join(root, "src/harpsichordRender.mjs")));
+  }
   const product = await build({
     root,
+    define: { "import.meta.env.VITE_K208_KERNEL": JSON.stringify(kernel >= 0 ? "1" : "") },
     configFile: false,
     base: "./",
     publicDir: false,

@@ -10,6 +10,8 @@ mod description;
 #[allow(dead_code)]
 #[path = "../../fs-tribo/src/flexural_detent.rs"]
 mod flexural_detent;
+#[cfg(feature = "kernel")]
+pub mod kernel;
 #[path = "../../fs-aeroac/src/room/lattice.rs"]
 mod lattice;
 #[path = "../../fs-modal/src/time/linear_step.rs"]
@@ -48,6 +50,7 @@ impl Axis {
     }
 }
 
+#[derive(Clone)]
 struct Wire {
     leaf: Leaf,
     modes: Vec<TransverseMode>,
@@ -65,7 +68,7 @@ struct Wire {
 
 // Elastic modal coordinates move relative to the straight chord.
 // The support carries the residual point force and chord stiffness.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Support {
     station: f64,
     residual: f64,
@@ -227,6 +230,13 @@ impl Wire {
 
     #[inline]
     fn step(&mut self, out: &mut [f64; 2]) -> [f64; 2] {
+        let (h, shut) = self.advance_stroke();
+        let pull = self.contact(h, shut, out);
+        self.retire();
+        pull
+    }
+
+    fn advance_stroke(&mut self) -> (f64, f64) {
         self.age += 1;
         self.travel = self.advance_key(self.travel, self.age);
         let h = self.height() * self.lift;
@@ -235,16 +245,14 @@ impl Wire {
         } else {
             0.
         };
-        let pull = self.contact(h, shut, out);
-        self.retire();
-        pull
+        (h, shut)
     }
 
     #[inline]
-    fn contact(&mut self, h: f64, shut: f64, out: &mut [f64; 2]) -> [f64; 2] {
+    fn contact_force(&mut self, h: f64, point: Option<[f64; 2]>) -> [f64; 2] {
         let mut force = [0.; 2];
         if self.loaded && h > self.clearance {
-            let mut pos = transverse::displacement(&self.modes);
+            let mut pos = point.unwrap_or_else(|| transverse::displacement(&self.modes));
             if let Some(end) = &self.end {
                 for (p, h) in pos.iter_mut().zip(end.position) {
                     *p += end.station * h;
@@ -260,6 +268,12 @@ impl Wire {
             }
         }
         self.force = force[0];
+        force
+    }
+
+    #[inline]
+    fn contact(&mut self, h: f64, shut: f64, out: &mut [f64; 2]) -> [f64; 2] {
+        let force = self.contact_force(h, None);
         let pull = transverse::advance(&mut self.modes, force, shut, out);
         match &self.end {
             Some(end) if self.held => end.reaction(pull, force),
@@ -279,6 +293,7 @@ impl Wire {
     }
 }
 
+#[derive(Clone, Copy)]
 struct PlateMode {
     motion: Axis,
     w: f64,
@@ -756,7 +771,7 @@ mod tests {
         }
     }
 
-    const CONSTRUCTION: [f64; WIDTH] = [
+    pub(super) const CONSTRUCTION: [f64; WIDTH] = [
         0.653,
         0.000518508,
         7.18129e-5,

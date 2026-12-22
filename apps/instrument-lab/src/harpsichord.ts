@@ -1,5 +1,6 @@
 import "./harpsichord.css";
 import { manual as liveManual } from "./harpsichordLive";
+import { offlineBank } from "./harpsichordOffline";
 import { contactAt, scoreHands, liveHands, supportAt, type HandMode } from "./harpsichordHands";
 import { createStage, type Layout, type View } from "./harpsichordStage";
 
@@ -116,6 +117,10 @@ const clamp = (x: number, max: number) => Math.min(max, Math.max(0, x));
 // The travel edition carries both materials at one receiver.
 // The full lab serves ordinary files only as each view requests them.
 const concert = document.getElementById("concert") !== null;
+const renders = !concert && import.meta.env.VITE_K208_KERNEL === "1" ? offlineBank(() => {
+  stop();
+  previewUntil = 0;
+}) : undefined;
 async function bytes(path: string) {
   if (concert) {
     const payload = el("music-" + path);
@@ -749,6 +754,7 @@ function stop() {
 }
 function start() {
   if (!ready || !buffer) return;
+  renders?.pause();
   // A speed or microphone change can restart the source after the preview
   // ran out of samples but before the browser delivered its ended event.
   if (previewUntil && position >= previewUntil) return playbackEnded();
@@ -1048,6 +1054,7 @@ async function change(listen = false) {
       stage?.activate(target);
     }
     take = target;
+    renders?.follow(take);
     micro.max = String(strokeLimit());
     describe();
     mode.replaceChildren(
@@ -1595,6 +1602,7 @@ function switchManual() {
   } else {
     previous = inspection();
     stop();
+    renders?.pause();
     previewUntil = 0;
     // Live synthesis uses the last loaded instrument. An abandoned
     // comparison must not replace it, even if a probe failure already
@@ -2052,7 +2060,7 @@ function connect(t: Take) {
       "<small>02 &nbsp; THE SUSPENSION</small><strong>Where does the board move? ↗</strong>Press play and follow the strongest pattern through the suspension. The plate carries several shapes at once.",
     );
     el("experiment").hidden = true;
-    for (const d of document.querySelectorAll<HTMLElement>("#lessons details:nth-of-type(-n+2)"))
+    for (const d of Array.from(document.querySelectorAll<HTMLElement>("#lessons details:not(#offlineBank)")).slice(0, 2))
       d.hidden = true;
     descriptions.case[1] =
       "One key raises two jacks. Compare both force peaks and the energy left ringing in each wire. Visit Pluck to watch them slip in slow motion.";
@@ -2265,6 +2273,7 @@ async function init() {
   // The instrument is playable as soon as its construction is known,
   // even if the separate score assets are still loading or unavailable.
   take = first;
+  renders?.follow(take);
   for (const item of document.querySelectorAll<HTMLElement>("[data-fingers]")) item.hidden = !take.levers;
   for (const item of document.querySelectorAll<HTMLElement>("[data-spring]"))
     item.hidden = (item.dataset.spring === "sprung") !== !!take.action;
@@ -2371,7 +2380,7 @@ async function init() {
     }
     if (live) return;
     if (
-      (e.target instanceof Element && e.target.closest("button, input, select, summary, a[href]")) ||
+      (e.target instanceof Element && e.target.closest("button, input, select, summary, a[href], audio")) ||
       el<HTMLDialogElement>("notes").open
     )
       return;

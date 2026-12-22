@@ -16,6 +16,8 @@ layer = "L6"
 
 [features]
 default = []
+# Offline comparison of fixed-support instruments on the composition kernel.
+performance = ["fs-runtime/performance"]
 # Optional physics owners used by the Observatory transient gallery.
 gallery = [
     "fs-runtime/aero-slices",

@@ -11,6 +11,8 @@ description = "Generic runtime binding over the composition kernel: load, intera
 layer = "L6"
 
 [features]
+# Fixed-support plucked strings and board on the shared sample clock.
+performance = ["dep:fs-pluck-live"]
 # Opt in to spatial FE thermal bodies and nonmatching contact in assembly files.
 conduction-slices = ["fs-system/conduction-slices"]
 # Opt in to voxel CHT and 2-D LBM FSI components in assembly files.
@@ -70,6 +72,7 @@ fs-math = { path = "../fs-math", optional = true }
 fs-mbd = { path = "../fs-mbd", optional = true }
 fs-mbd-material = { path = "../fs-mbd-material", optional = true }
 fs-opt = { path = "../fs-opt", optional = true }
+fs-pluck-live = { path = "../fs-pluck-live", features = ["kernel"], optional = true }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query", optional = true }

@@ -9,6 +9,7 @@ import { midiPermission } from "./live/midiInput";
 import { listenToMidi } from "./live/midiPorts";
 import { MidiGestures } from "./live/midiGestures";
 import { note } from "./harpsichordAtlas";
+import { boardVariant, construction, offsets } from "./harpsichordPacket";
 import type { Take } from "./harpsichord";
 import type { Playing } from "./harpsichordHands";
 
@@ -33,45 +34,13 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => {
   if (activationKeys.delete(e.code)) e.preventDefault();
 }, true);
-const offsets: Record<string, [number, number]> = {
-  "spruce-sitka": [0, 95980],
-  "cedar-western-red": [95980, 95980],
-  "gold-14k-px0314": [191960, 95848],
-};
-function construction(data: ArrayBuffer, take: Take) {
-  if (!take.arm) {
-    const [start, count] = offsets[take.wood]!;
-    return { ports: new Float32Array(data, 4 * start, count), stop: 0 };
-  }
-  // The number of modes below the cutoff changes with the material.
-  // Each construction has a two-word header with both section lengths.
-  const sizes = new Uint32Array(data);
-  let start = 0;
-  for (const [wood, [, expected]] of Object.entries(offsets)) {
-    const count = sizes[start++], stop = sizes[start++];
-    if (count !== expected || !stop || stop % 118 || stop > 127 * 118 ||
-        start + count + stop > sizes.length) break;
-    if (wood === take.wood) return { ports: new Float32Array(data, 4 * start, count + stop), stop };
-    start += count + stop;
-  }
-  throw Error("Missing bridge or stop modes for this construction.");
-}
 async function bytes(url: string, signal: AbortSignal) {
   const r = await fetch(url, { signal });
   if (!r.ok) throw Error("Missing instrument construction");
   return r.arrayBuffer();
 }
-// The bridge changes both the bending modes and the moment arm of each
-// wire. Older catalogs use the original board, including in live play.
-function boardTable({card, arm}: Take) {
-  if (card.section_m) {
-    if (card.section_m[0] === 0.0035 && card.section_m[1] === 0.0025 &&
-      card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return arm ? coupledTable : planedTable;
-    throw Error("No live modes for this board thickness.");
-  }
-  if (card.bridge_height_m === 0.012 && card.bridge_width_m === 0.011) return originalTable;
-  if (card.bridge_height_m === 0.01825 && card.bridge_width_m === 0.01125) return tallTable;
-  throw Error("No live board for this bridge.");
+export function boardTable(take: Take) {
+  return { Live: originalTable, Tall: tallTable, Planed: planedTable, Coupled: coupledTable }[boardVariant(take)];
 }
 let resources: ReturnType<typeof registerProcessor> | undefined;
 async function load(context: AudioContext, table: string, signal: AbortSignal) {
@@ -681,29 +650,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       const { module, data, table } = await load(context, requested, abort.signal);
       if (abort.signal.aborted) return;
       if (table !== requested) throw Error("Mixed bridge constructions in the catalog.");
-      const { ports, stop } = construction(data, take);
+      const { geometry, ports, stop } = construction(data, take);
       const card = take.card;
-      const geometry = new Float64Array(
-        take.wires.flatMap((w) => {
-          const { mu, ei } = w;
-          return [
-            w.length,
-            mu,
-            ei,
-            w.tension,
-            w.pluck,
-            w.diameter,
-            w.overlap,
-            w.lift,
-            w.clearance,
-            card.leaf_length_m,
-            card.leaf_width_m,
-            w.thickness,
-            card.leaf_e,
-          ];
-        }),
-      );
-      if (!geometry.every(Number.isFinite)) throw Error("This construction is missing live wire data.");
       const hand = take.levers && new Float64Array([
         ...bones.flat(), card.stop_allowance_m!,
         ...take.levers.flatMap(row => [...row, card.follower_kg ?? .004]),
