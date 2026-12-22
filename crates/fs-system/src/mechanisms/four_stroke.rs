@@ -10,9 +10,10 @@
 //!    four-stroke ideal-gas cylinder cavity coupled to the exact US 194,047
 //!    slider-crank geometry (`V(theta)`). Uses an exact logarithmic-mean
 //!    discrete-gradient ideal-gas step (`m c_v ΔT = -m R T_mid ln(V1/V0) + Q_comb - Q_loss`)
-//!    with smooth Wiebe combustion heat release near compression TDC (`2π`),
-//!    convective cylinder-wall cooling, and open-valve exhaust blowdown heat
-//!    rejection to ambient (`3π..4π`, `0..π`).
+//!    with heat release near compression TDC (`2π`) along a declared
+//!    [`BurnCurve`], convective cylinder-wall cooling, and heat rejection to
+//!    ambient while the valves are open (`3π..4π`, `0..π`) by a declared
+//!    [`GasExchange`].
 //! 1. `crank_flywheel` ([`SliderCrankFlywheelComponent`], `Class::Smooth` + [`PortTangent`]):
 //!    main crank, slider-crank geometry (verified against `fs_mbd::otto::step_otto_topology`),
 //!    flywheel rotational inertia `I_flywheel`, bearing viscous drag, and
@@ -34,6 +35,7 @@ use core::num::NonZeroUsize;
 use std::rc::Rc;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_mbd::otto::{OttoTopologyParams, step_otto_topology};
 use fs_ports::component::{
@@ -142,6 +144,53 @@ fn ln1p_over_u(u: f64) -> f64 {
     }
 }
 
+/// `-a u^(m + 1)`, by products for the usual shape 2.
+#[inline]
+fn wiebe_exponent(a: f64, m: f64, u: f64) -> f64 {
+    if m == 2.0 {
+        -a * u * u * u
+    } else {
+        -a * u.powf(m + 1.0)
+    }
+}
+
+/// The curve along which one charge releases its heat over the crank angle.
+/// It is a fit or an idealization, never a prediction of the flame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BurnCurve {
+    /// Wiebe's `1 - exp(-a u^(m + 1))`, `u` running from 0 to 1 over the burn,
+    /// divided by its value at `u = 1` so that the whole charge burns.
+    Wiebe {
+        /// How complete the burn is at its end (5 leaves 0.7 % before scaling).
+        a: f64,
+        /// The shape: 0 starts at full rate, larger values start later.
+        m: f64,
+    },
+    /// Heat in proportion to the volume the piston opens from top dead
+    /// centre, at the rate that holds the pressure of a charge compressed
+    /// from the intake state: the ideal diesel cycle. The start and duration
+    /// of the card are not read.
+    ConstantPressure,
+}
+
+/// How the burnt charge gives way to a fresh one while the valves are open.
+/// The gas in the cylinder keeps its mass: what leaves is its excess heat.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GasExchange {
+    /// A conductance to the intake temperature under the valve-lift curve
+    /// [W/K]. The faster the engine turns, the less it exchanges.
+    Conductance {
+        /// Conductance at full lift [W/K].
+        w_per_k: f64,
+    },
+    /// By crank angle, as a piston displaces gas: this share of the excess
+    /// heat is left after the two open strokes, at any speed.
+    Residual {
+        /// Share left, in `(0, 1]`.
+        fraction: f64,
+    },
+}
+
 /// Declared engineering card for the US 194,047 four-stroke Otto gas engine.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OttoEngineCard {
@@ -161,10 +210,12 @@ pub struct OttoEngineCard {
     pub ambient_temp_k: f64,
     /// Cylinder wall convective cooling conductance during closed strokes [W/K].
     pub wall_conductance_w_per_k: f64,
-    /// Exhaust/scavenge thermal relaxation conductance during open strokes [W/K].
-    pub exhaust_conductance_w_per_k: f64,
+    /// How the burnt charge gives way to a fresh one during the open strokes.
+    pub gas_exchange: GasExchange,
     /// Chemical combustion heat released per 4-stroke cycle [J] (`0.0` = fuel cutoff).
     pub fuel_energy_per_cycle_j: f64,
+    /// The curve along which that heat is released.
+    pub burn: BurnCurve,
     /// Crank cycle angle at start of Wiebe combustion [rad] (near `2π` compression TDC).
     pub combustion_start_rad: f64,
     /// Crank angle duration of Wiebe combustion heat release [rad].
@@ -192,8 +243,9 @@ impl OttoEngineCard {
             ambient_pressure_pa: AMBIENT_PRESSURE_PA,
             ambient_temp_k: AMBIENT_TEMP_K,
             wall_conductance_w_per_k: 2.5,
-            exhaust_conductance_w_per_k: 45.0,
+            gas_exchange: GasExchange::Conductance { w_per_k: 45.0 },
             fuel_energy_per_cycle_j: 420.0,
+            burn: BurnCurve::Wiebe { a: 5.0, m: 2.0 },
             combustion_start_rad: TAU - 0.08,
             combustion_duration_rad: 0.36,
             flywheel_inertia_kg_m2: 1.8,
@@ -297,34 +349,93 @@ impl OttoEngineCard {
         }
     }
 
-    /// Cumulative Wiebe combustion burn fraction `x_b(phi)` in `[0, 1]`.
+    /// Volume swept from top dead centre while a [`BurnCurve::ConstantPressure`]
+    /// burn lasts [m^3]: `Q = gamma / (gamma - 1) p2 dV` with `p2` the
+    /// pressure of the intake state compressed without heat.
     #[must_use]
-    pub fn wiebe_burn_fraction(&self, phi_rad: f64) -> f64 {
-        let phi0 = self.combustion_start_rad;
-        let dur = self.combustion_duration_rad;
-        if phi_rad <= phi0 {
-            0.0
-        } else if phi_rad >= phi0 + dur {
-            1.0
-        } else {
-            let u = (phi_rad - phi0) / dur;
-            // Normalized Wiebe (a = 5, m = 2 -> reaches 1.0 cleanly at u = 1)
-            let norm = 1.0 - (-5.0_f64).exp();
-            (1.0 - (-5.0 * u * u * u).exp()) / norm
+    pub fn constant_pressure_burn_volume_m3(&self) -> f64 {
+        let p2 = self.ambient_pressure_pa * self.compression_ratio.powf(self.gamma);
+        self.fuel_energy_per_cycle_j * (self.gamma - 1.0) / (self.gamma * p2)
+    }
+
+    /// Efficiency of the ideal cycle of the declared burn, without losses:
+    /// the Otto cycle for a Wiebe burn (its limit for a short burn at top dead
+    /// centre), the diesel cycle for a burn at constant pressure.
+    #[must_use]
+    pub fn ideal_efficiency(&self) -> f64 {
+        let otto = self.ideal_otto_efficiency();
+        match self.burn {
+            BurnCurve::Wiebe { .. } => otto,
+            BurnCurve::ConstantPressure => {
+                let opened = self.constant_pressure_burn_volume_m3() / self.clearance_volume_m3();
+                if opened <= 0.0 {
+                    return otto;
+                }
+                let cutoff = 1.0 + opened;
+                1.0 - (1.0 - otto) * (cutoff.powf(self.gamma) - 1.0) / (self.gamma * opened)
+            }
+        }
+    }
+
+    /// Burnt share of the charge `x_b(phi)` in `[0, 1]` at cycle angle `phi`.
+    #[must_use]
+    pub fn burn_fraction(&self, phi_rad: f64) -> f64 {
+        match self.burn {
+            BurnCurve::Wiebe { a, m } => {
+                let phi0 = self.combustion_start_rad;
+                let dur = self.combustion_duration_rad;
+                if phi_rad <= phi0 {
+                    0.0
+                } else if phi_rad >= phi0 + dur {
+                    1.0
+                } else {
+                    let u = (phi_rad - phi0) / dur;
+                    let norm = 1.0 - (-a).exp();
+                    (1.0 - wiebe_exponent(a, m, u).exp()) / norm
+                }
+            }
+            BurnCurve::ConstantPressure => {
+                if phi_rad <= TAU {
+                    0.0
+                } else if phi_rad >= 3.0 * PI {
+                    1.0
+                } else {
+                    let opened = self.effective_volume_m3(phi_rad) - self.clearance_volume_m3();
+                    let whole = self.constant_pressure_burn_volume_m3();
+                    if opened >= whole { 1.0 } else { opened / whole }
+                }
+            }
         }
     }
 
     /// Derivative `d(x_b)/d(phi)` [1/rad].
     #[must_use]
-    pub fn dwiebe_dphi(&self, phi_rad: f64) -> f64 {
-        let phi0 = self.combustion_start_rad;
-        let dur = self.combustion_duration_rad;
-        if phi_rad <= phi0 || phi_rad >= phi0 + dur {
-            0.0
-        } else {
-            let u = (phi_rad - phi0) / dur;
-            let norm = 1.0 - (-5.0_f64).exp();
-            (15.0 * u * u * (-5.0 * u * u * u).exp()) / (dur * norm)
+    pub fn burn_rate_per_rad(&self, phi_rad: f64) -> f64 {
+        match self.burn {
+            BurnCurve::Wiebe { a, m } => {
+                let phi0 = self.combustion_start_rad;
+                let dur = self.combustion_duration_rad;
+                if phi_rad <= phi0 || phi_rad >= phi0 + dur {
+                    0.0
+                } else {
+                    let u = (phi_rad - phi0) / dur;
+                    let norm = 1.0 - (-a).exp();
+                    let rise = if m == 2.0 {
+                        a * 3.0 * u * u
+                    } else {
+                        a * (m + 1.0) * u.powf(m)
+                    };
+                    (rise * wiebe_exponent(a, m, u).exp()) / (dur * norm)
+                }
+            }
+            BurnCurve::ConstantPressure => {
+                let burnt = self.burn_fraction(phi_rad);
+                if burnt > 0.0 && burnt < 1.0 {
+                    self.deffective_volume_dtheta(phi_rad) / self.constant_pressure_burn_volume_m3()
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
@@ -363,8 +474,6 @@ impl OttoEngineCard {
             || self.fuel_energy_per_cycle_j < 0.0
             || !self.wall_conductance_w_per_k.is_finite()
             || self.wall_conductance_w_per_k < 0.0
-            || !self.exhaust_conductance_w_per_k.is_finite()
-            || self.exhaust_conductance_w_per_k < 0.0
             || !self.bearing_viscous_nm_s_per_rad.is_finite()
             || self.bearing_viscous_nm_s_per_rad < 0.0
             || !self.prony_brake_torque_nm.is_finite()
@@ -374,6 +483,42 @@ impl OttoEngineCard {
             || self.initial_rpm < 0.0
         {
             return Err(OttoComponentError::InvalidCard("out-of-domain or non-finite parameter"));
+        }
+        match self.gas_exchange {
+            GasExchange::Conductance { w_per_k } if w_per_k.is_finite() && w_per_k >= 0.0 => {}
+            GasExchange::Residual { fraction } if fraction > 0.0 && fraction <= 1.0 => {}
+            GasExchange::Conductance { .. } => {
+                return Err(OttoComponentError::InvalidCard(
+                    "exhaust conductance below zero",
+                ));
+            }
+            GasExchange::Residual { .. } => {
+                return Err(OttoComponentError::InvalidCard(
+                    "residual fraction out of (0, 1]",
+                ));
+            }
+        }
+        match self.burn {
+            BurnCurve::Wiebe { a, m } => {
+                if !(a.is_finite() && a > 0.0 && m.is_finite() && m >= 0.0) {
+                    return Err(OttoComponentError::InvalidCard(
+                        "Wiebe curve needs a > 0, m >= 0",
+                    ));
+                }
+                let end = self.combustion_start_rad + self.combustion_duration_rad;
+                if !(self.combustion_start_rad >= PI && end <= 3.0 * PI) {
+                    return Err(OttoComponentError::InvalidCard(
+                        "the burn must lie between the closing and the opening of the valves",
+                    ));
+                }
+            }
+            BurnCurve::ConstantPressure => {
+                if self.constant_pressure_burn_volume_m3() >= self.swept_volume_m3() {
+                    return Err(OttoComponentError::InvalidCard(
+                        "too much fuel to burn at constant pressure within the stroke",
+                    ));
+                }
+            }
         }
         // Second-Law admissibility: adiabatic peak combustion temperature at nominal charge
         // must remain strictly below the effective combustion flame reservoir temperature.
@@ -402,6 +547,26 @@ impl OttoEngineCard {
 // 0. GasCylinderComponent (ideal-gas 4-stroke cavity + Wiebe combustion)
 // ============================================================================
 
+/// What the cylinder did over one four-stroke cycle, or so far in this one.
+/// `heat_in_j - work_j - wall_j - exhaust_j` is the change of what it stores.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CycleTotals {
+    /// Work on the crank, net of the atmosphere behind the piston [J].
+    pub work_j: f64,
+    /// Heat of the burn [J].
+    pub heat_in_j: f64,
+    /// Heat to the walls while the valves were closed [J].
+    pub wall_j: f64,
+    /// Heat that left while the valves were open [J].
+    pub exhaust_j: f64,
+    /// Highest pressure [Pa].
+    pub peak_pressure_pa: f64,
+    /// Time taken [s].
+    pub time_s: f64,
+    /// Crank angle turned [rad]: `4π`, or less for the cycle a run starts in.
+    pub angle_rad: f64,
+}
+
 /// Accepted state of [`GasCylinderComponent`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GasCylinderState {
@@ -411,14 +576,14 @@ pub struct GasCylinderState {
     pub temp_k: f64,
     /// Last accepted absolute cylinder pressure [Pa].
     pub pressure_pa: f64,
-    /// Indicated work accumulated in the current 4-stroke cycle [J].
-    pub cur_cycle_work_j: f64,
-    /// Combustion heat added in the current 4-stroke cycle [J].
-    pub cur_cycle_heat_in_j: f64,
-    /// Indicated work of the most recently completed 4-stroke cycle [J].
-    pub last_cycle_work_j: f64,
-    /// Combustion heat added in the most recently completed 4-stroke cycle [J].
-    pub last_cycle_heat_in_j: f64,
+    /// The current 4-stroke cycle so far.
+    pub cycle: CycleTotals,
+    /// The most recently completed 4-stroke cycle.
+    pub last_cycle: CycleTotals,
+    /// Temperature of the charge when the valves last closed [K].
+    pub charge_temp_k: f64,
+    /// The most the crank turned in one step [rad].
+    pub largest_step_rad: f64,
     /// Peak cylinder pressure observed over the run [Pa].
     pub peak_pressure_pa: f64,
     /// Peak cylinder gas temperature observed over the run [K].
@@ -437,14 +602,34 @@ impl GasCylinderState {
             theta_rad: PI,
             temp_k: card.ambient_temp_k,
             pressure_pa: card.ambient_pressure_pa,
-            cur_cycle_work_j: 0.0,
-            cur_cycle_heat_in_j: 0.0,
-            last_cycle_work_j: 0.0,
-            last_cycle_heat_in_j: 0.0,
+            cycle: CycleTotals::default(),
+            last_cycle: CycleTotals::default(),
+            charge_temp_k: card.ambient_temp_k,
+            largest_step_rad: 0.0,
             peak_pressure_pa: card.ambient_pressure_pa,
             peak_temp_k: card.ambient_temp_k,
             completed_cycles: 0,
             max_cycle_reached: 0,
+        }
+    }
+
+    /// Start at any crank angle with an unburnt charge: the intake state,
+    /// compressed without heat where the valves are closed. Cylinders that
+    /// share a shaft start at angles apart.
+    #[must_use]
+    pub fn unburnt_at(card: &OttoEngineCard, theta_rad: f64) -> Self {
+        let volume_m3 = card.effective_volume_m3(theta_rad);
+        let temp_k =
+            card.ambient_temp_k * (card.max_volume_m3() / volume_m3).powf(card.gamma - 1.0);
+        let pressure_pa = card.trapped_mass_kg() * AIR_GAS_CONSTANT_J_KG_K * temp_k / volume_m3;
+        Self {
+            theta_rad,
+            temp_k,
+            pressure_pa,
+            peak_pressure_pa: pressure_pa,
+            peak_temp_k: temp_k,
+            max_cycle_reached: (theta_rad / FOUR_STROKE_RAD).floor() as i64,
+            ..Self::fresh_charge_at_bdc(card)
         }
     }
 
@@ -472,6 +657,8 @@ struct GasEval {
     q_loss_w: f64, // negative (leaving component into exhaust/wall sink)
     work_j: f64,
     q_comb_j: f64,
+    q_loss_j: f64,
+    valves_open: bool,
     stored_change_j: f64,
     entropy_gen_j_per_k: f64,
     dtau_df_crank: f64,
@@ -570,15 +757,15 @@ impl GasCylinderComponent {
         let inv_v_log = ln1p_over_u(u_v) / v0;
         let dln_v_df = dv1_df / v1;
 
-        // Smooth Wiebe combustion heat released across [phi0, phi1] (forward crank motion).
+        // Heat released along the burn curve across [phi0, phi1] (forward crank motion).
         let phi1 = phi0 + dtheta; // local unwrapped end angle within step
         let q_fuel_max = self.card.fuel_energy_per_cycle_j * fuel_scale;
         let (q_comb_j, dq_comb_j_df) = if dtheta > 0.0 && q_fuel_max > 0.0 {
-            let xb0 = self.card.wiebe_burn_fraction(phi0);
-            let xb1 = self.card.wiebe_burn_fraction(phi1);
+            let xb0 = self.card.burn_fraction(phi0);
+            let xb1 = self.card.burn_fraction(phi1);
             let dxb = (xb1 - xb0).max(0.0);
             let dxb_dphi1 = if xb1 > xb0 {
-                self.card.dwiebe_dphi(phi1)
+                self.card.burn_rate_per_rad(phi1)
             } else {
                 0.0
             };
@@ -590,19 +777,33 @@ impl GasCylinderComponent {
         // Wall + smooth C^1 cam-lifted exhaust/intake scavenge thermal conductance.
         // Zero with zero slope at BDC valve closing/opening (π and 3π), peaking at 4π/0.
         let phi_mid = (0.5 * (th0 + th1)).rem_euclid(FOUR_STROKE_RAD);
-        let (valve_w, dvalve_dphi) = if (PI..3.0 * PI).contains(&phi_mid) {
+        let valves_open = !(PI..3.0 * PI).contains(&phi_mid);
+        let (valve_w, dvalve_dphi) = if !valves_open {
             (0.0, 0.0)
         } else {
             let u = (phi_mid - 3.0 * PI).rem_euclid(FOUR_STROKE_RAD);
             (0.5 * (1.0 - u.cos()), 0.5 * u.sin())
         };
-        let h_tot = self.card.wall_conductance_w_per_k + self.card.exhaust_conductance_w_per_k * valve_w;
-        let g_dt = h_tot * dt_s;
-        let dg_dt_df = dt_s * self.card.exhaust_conductance_w_per_k * dvalve_dphi * (-0.5 * dt_s);
-
         let m = self.card.trapped_mass_kg();
         let c_cap = m * self.card.cv_j_kg_k();
         let m_r = m * AIR_GAS_CONSTANT_J_KG_K;
+
+        let (g_dt, dg_dt_df) = match self.card.gas_exchange {
+            GasExchange::Conductance { w_per_k } => {
+                let h_tot = self.card.wall_conductance_w_per_k + w_per_k * valve_w;
+                (h_tot * dt_s, dt_s * w_per_k * dvalve_dphi * (-0.5 * dt_s))
+            }
+            GasExchange::Residual { fraction } => {
+                // The lift curve integrates to π over the two open strokes, so
+                // the excess heat falls by exp(ln fraction) over them.
+                let per_rad = -c_cap * fraction.ln() / PI;
+                let g_open = per_rad * valve_w * dtheta.abs();
+                let dg_open = per_rad
+                    * (dvalve_dphi * (-0.5 * dt_s) * dtheta.abs()
+                        - valve_w * dt_s * dtheta.signum());
+                (self.card.wall_conductance_w_per_k * dt_s + g_open, dg_open)
+            }
+        };
 
         // Closed-form exact linear solve for T1:
         // c_cap * (T1 - T0) = -m_r * T_mid * ln(V1/V0) + q_comb_j - g_dt * (T_mid - t_amb)
@@ -701,6 +902,8 @@ impl GasCylinderComponent {
             q_loss_w,
             work_j,
             q_comb_j,
+            q_loss_j,
+            valves_open,
             stored_change_j,
             entropy_gen_j_per_k,
             dtau_df_crank,
@@ -711,9 +914,126 @@ impl GasCylinderComponent {
     }
 }
 
+impl CycleTotals {
+    fn values(&self) -> [f64; 7] {
+        [
+            self.work_j,
+            self.heat_in_j,
+            self.wall_j,
+            self.exhaust_j,
+            self.peak_pressure_pa,
+            self.time_s,
+            self.angle_rad,
+        ]
+    }
+
+    fn from_values(values: [f64; 7]) -> Self {
+        let [
+            work_j,
+            heat_in_j,
+            wall_j,
+            exhaust_j,
+            peak_pressure_pa,
+            time_s,
+            angle_rad,
+        ] = values;
+        Self {
+            work_j,
+            heat_in_j,
+            wall_j,
+            exhaust_j,
+            peak_pressure_pa,
+            time_s,
+            angle_rad,
+        }
+    }
+}
+
 impl Component for GasCylinderComponent {
     type State = GasCylinderState;
     type Error = OttoComponentError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-system::mechanisms::four_stroke::GasCylinderComponent",
+        state_family: "four-stroke cylinder charge and cycle totals",
+        schema_grammar: "f64: theta_rad, temp_k, pressure_pa, charge_temp_k, largest_step_rad, peak_pressure_pa, peak_temp_k, then the current and the last cycle as work_j, heat_in_j, wall_j, exhaust_j, peak_pressure_pa, time_s, angle_rad each; completed_cycles u64; max_cycle_reached i64",
+        codec_grammar: "one u64 word per coordinate in schema order: the f64 bits, the count, the two's complement of the index",
+        codec_version: 1,
+    });
+
+    fn encode_state(&self, state: &GasCylinderState, words: &mut Vec<u64>) -> bool {
+        let own = [
+            state.theta_rad,
+            state.temp_k,
+            state.pressure_pa,
+            state.charge_temp_k,
+            state.largest_step_rad,
+            state.peak_pressure_pa,
+            state.peak_temp_k,
+        ];
+        let values = own
+            .into_iter()
+            .chain(state.cycle.values())
+            .chain(state.last_cycle.values());
+        if !values.clone().all(f64::is_finite) {
+            return false;
+        }
+        words.extend(values.map(f64::to_bits));
+        words.push(state.completed_cycles);
+        words.push(state.max_cycle_reached.cast_unsigned());
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<GasCylinderState> {
+        let words = <&[u64; 23]>::try_from(words).ok()?;
+        let at = |index: usize| f64::from_bits(words[index]);
+        let totals = |from: usize| CycleTotals::from_values(core::array::from_fn(|k| at(from + k)));
+        let state = GasCylinderState {
+            theta_rad: at(0),
+            temp_k: at(1),
+            pressure_pa: at(2),
+            charge_temp_k: at(3),
+            largest_step_rad: at(4),
+            peak_pressure_pa: at(5),
+            peak_temp_k: at(6),
+            cycle: totals(7),
+            last_cycle: totals(14),
+            completed_cycles: words[21],
+            max_cycle_reached: words[22].cast_signed(),
+        };
+        ((0..21).all(|index| at(index).is_finite())
+            && state.temp_k > 0.0
+            && state.pressure_pa > 0.0)
+            .then_some(state)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        let card = &self.card;
+        words.extend(
+            [
+                card.bore_m,
+                card.crank_radius_m,
+                card.connecting_rod_m,
+                card.compression_ratio,
+                card.gamma,
+                card.ambient_pressure_pa,
+                card.ambient_temp_k,
+                card.wall_conductance_w_per_k,
+                card.fuel_energy_per_cycle_j,
+                card.combustion_start_rad,
+                card.combustion_duration_rad,
+            ]
+            .map(f64::to_bits),
+        );
+        match card.gas_exchange {
+            GasExchange::Conductance { w_per_k } => words.extend([0, w_per_k.to_bits()]),
+            GasExchange::Residual { fraction } => words.extend([1, fraction.to_bits()]),
+        }
+        match card.burn {
+            BurnCurve::Wiebe { a, m } => words.extend([0, a.to_bits(), m.to_bits()]),
+            BurnCurve::ConstantPressure => words.push(1),
+        }
+    }
 
     fn ports(&self) -> &[PortSpec] {
         &self.ports
@@ -746,19 +1066,37 @@ impl Component for GasCylinderComponent {
         new.peak_pressure_pa = old.peak_pressure_pa.max(ev.p_end);
         new.peak_temp_k = old.peak_temp_k.max(ev.temp1);
 
+        let turned = ev.theta1 - old.theta_rad;
+        new.largest_step_rad = old.largest_step_rad.max(turned.abs());
+        let closed = |theta: f64| (PI..3.0 * PI).contains(&theta.rem_euclid(FOUR_STROKE_RAD));
+        new.charge_temp_k = if closed(ev.theta1) && !closed(old.theta_rad) && turned > 0.0 {
+            ev.temp1
+        } else {
+            old.charge_temp_k
+        };
+        let (wall_j, exhaust_j) = if ev.valves_open {
+            (0.0, ev.q_loss_j)
+        } else {
+            (ev.q_loss_j, 0.0)
+        };
+        let totals = CycleTotals {
+            work_j: old.cycle.work_j + ev.work_j,
+            heat_in_j: old.cycle.heat_in_j + ev.q_comb_j,
+            wall_j: old.cycle.wall_j + wall_j,
+            exhaust_j: old.cycle.exhaust_j + exhaust_j,
+            peak_pressure_pa: old.cycle.peak_pressure_pa.max(ev.p_end),
+            time_s: old.cycle.time_s + dt_s,
+            angle_rad: old.cycle.angle_rad + turned,
+        };
         if new_cycle > old.max_cycle_reached {
-            new.last_cycle_work_j = old.cur_cycle_work_j + ev.work_j;
-            new.last_cycle_heat_in_j = old.cur_cycle_heat_in_j + ev.q_comb_j;
-            new.cur_cycle_work_j = 0.0;
-            new.cur_cycle_heat_in_j = 0.0;
+            new.last_cycle = totals;
+            new.cycle = CycleTotals::default();
             new.completed_cycles =
                 old.completed_cycles + (new_cycle - old.max_cycle_reached) as u64;
             new.max_cycle_reached = new_cycle;
         } else {
-            new.cur_cycle_work_j = old.cur_cycle_work_j + ev.work_j;
-            new.cur_cycle_heat_in_j = old.cur_cycle_heat_in_j + ev.q_comb_j;
-            new.last_cycle_work_j = old.last_cycle_work_j;
-            new.last_cycle_heat_in_j = old.last_cycle_heat_in_j;
+            new.cycle = totals;
+            new.last_cycle = old.last_cycle;
             new.completed_cycles = old.completed_cycles;
             new.max_cycle_reached = old.max_cycle_reached;
         }
@@ -1348,8 +1686,8 @@ impl OttoFourStrokeSystem {
             .state::<FlywheelState>(self.n_fly)
             .expect("flywheel state");
         let ledger = self.system.ledger();
-        let eta = if gas.last_cycle_heat_in_j > 1.0e-9 {
-            gas.last_cycle_work_j / gas.last_cycle_heat_in_j
+        let eta = if gas.last_cycle.heat_in_j > 1.0e-9 {
+            gas.last_cycle.work_j / gas.last_cycle.heat_in_j
         } else {
             0.0
         };
@@ -1366,8 +1704,8 @@ impl OttoFourStrokeSystem {
             peak_pressure_pa: gas.peak_pressure_pa,
             peak_temp_k: gas.peak_temp_k,
             completed_cycles: gas.completed_cycles,
-            last_cycle_work_j: gas.last_cycle_work_j,
-            last_cycle_heat_in_j: gas.last_cycle_heat_in_j,
+            last_cycle_work_j: gas.last_cycle.work_j,
+            last_cycle_heat_in_j: gas.last_cycle.heat_in_j,
             emergent_thermal_efficiency: eta,
             ledger_energy_residual_j: ledger.energy_residual_j(),
             ledger_entropy_generated_j_per_k: ledger.entropy_generated_j_per_k(),
@@ -1416,14 +1754,9 @@ mod tests {
                     theta_rad,
                     temp_k,
                     pressure_pa,
-                    cur_cycle_work_j: 0.0,
-                    cur_cycle_heat_in_j: 0.0,
-                    last_cycle_work_j: 0.0,
-                    last_cycle_heat_in_j: 0.0,
                     peak_pressure_pa: pressure_pa,
                     peak_temp_k: temp_k,
-                    completed_cycles: 0,
-                    max_cycle_reached: 0,
+                    ..GasCylinderState::fresh_charge_at_bdc(&card)
                 };
                 let gas_in = [f_crank, COMBUSTION_FLAME_TEMP_K, AMBIENT_TEMP_K, 1.0];
                 let gas_case = Case {
@@ -1455,6 +1788,162 @@ mod tests {
             check_port_tangent(&fly, &fly_case, 1.0e-5, 1.0e-7, cx)
                 .expect("SliderCrankFlywheelComponent PortTangent");
         });
+    }
+
+    #[test]
+    fn the_other_burn_and_gas_exchange_pass_conformance_and_tangents() {
+        let mut card = OttoEngineCard::nominal_1877_four_stroke();
+        card.compression_ratio = 16.0;
+        card.burn = BurnCurve::ConstantPressure;
+        card.gas_exchange = GasExchange::Residual { fraction: 0.06 };
+        card.validate().expect("a diesel card");
+        let mut late = card;
+        late.burn = BurnCurve::Wiebe { a: 6.9, m: 0.5 };
+        with_cx(|cx| {
+            for (label, card, theta_rad, temp_k, omega) in [
+                (
+                    "burning at constant pressure",
+                    card,
+                    TAU + 0.2,
+                    1100.0,
+                    150.0,
+                ),
+                (
+                    "a Wiebe burn of another shape",
+                    late,
+                    TAU + 0.05,
+                    1100.0,
+                    150.0,
+                ),
+                ("valves open, turning forward", card, 3.6 * PI, 900.0, 150.0),
+                ("valves open, turning back", card, 0.3 * PI, 900.0, -40.0),
+            ] {
+                let gas = GasCylinderComponent::new(card);
+                let state = GasCylinderState {
+                    temp_k,
+                    ..GasCylinderState::unburnt_at(&card, theta_rad)
+                };
+                let stale = GasCylinderState::fresh_charge_at_bdc(&card);
+                let case = Case {
+                    state: &state,
+                    stale: &stale,
+                    dt_s: 1.0e-4,
+                    inputs: &[-omega, COMBUSTION_FLAME_TEMP_K, AMBIENT_TEMP_K, 1.0],
+                };
+                check_component(&gas, &case, cx).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                check_port_tangent(&gas, &case, 1.0e-5, 1.0e-6, cx)
+                    .unwrap_or_else(|e| panic!("{label}: tangent {e:?}"));
+            }
+        });
+    }
+
+    /// Turns the crank at a fixed speed from a start state; returns the end.
+    fn turned(
+        card: OttoEngineCard,
+        start: GasCylinderState,
+        omega: f64,
+        to_rad: f64,
+        steps: u32,
+    ) -> GasCylinderState {
+        let gas = GasCylinderComponent::new(card);
+        let mut old = start;
+        let dt_s = (to_rad - old.theta_rad) / omega / f64::from(steps);
+        with_cx(|cx| {
+            for _ in 0..steps {
+                let mut new = old.clone();
+                let inputs = [-omega, COMBUSTION_FLAME_TEMP_K, card.ambient_temp_k, 1.0];
+                gas.propose(&old, dt_s, &inputs, &mut new, &mut [0.0; 3], cx)
+                    .expect("step");
+                old = new;
+            }
+        });
+        old
+    }
+
+    #[test]
+    fn gas_exchange_by_crank_angle_leaves_the_same_share_at_any_speed() {
+        let mut card = OttoEngineCard::nominal_1877_four_stroke();
+        card.wall_conductance_w_per_k = 0.0;
+        card.gas_exchange = GasExchange::Residual { fraction: 0.08 };
+        let hot = GasCylinderState {
+            temp_k: 1_300.0,
+            ..GasCylinderState::unburnt_at(&card, 3.0 * PI)
+        };
+        let share = |card: OttoEngineCard, omega: f64| {
+            let end = turned(card, hot.clone(), omega, 5.0 * PI, 2_000);
+            (end.temp_k - card.ambient_temp_k) / (1_300.0 - card.ambient_temp_k)
+        };
+        for omega in [15.0, 300.0] {
+            let left = share(card, omega);
+            assert!((left - 0.08).abs() < 1.0e-5, "{omega} rad/s leaves {left}");
+        }
+        // The conductance of the 1877 card does not: it empties the slow
+        // engine and leaves most of the heat in a fast one.
+        card.gas_exchange = GasExchange::Conductance { w_per_k: 45.0 };
+        let (slow, fast) = (share(card, 15.0), share(card, 300.0));
+        assert!(slow < 0.05 && fast > 0.5, "slow {slow}, fast {fast}");
+    }
+
+    #[test]
+    fn a_cylinder_reads_back_the_state_it_wrote() {
+        let card = OttoEngineCard::nominal_1877_four_stroke();
+        let gas = GasCylinderComponent::new(card);
+        let state = turned(
+            card,
+            GasCylinderState::fresh_charge_at_bdc(&card),
+            40.0,
+            2.4 * FOUR_STROKE_RAD,
+            3_000,
+        );
+        assert_eq!(state.completed_cycles, 2);
+        let mut words = Vec::new();
+        assert!(gas.encode_state(&state, &mut words));
+        assert_eq!(gas.decode_state(&words), Some(state));
+        words[1] = f64::NAN.to_bits();
+        assert_eq!(gas.decode_state(&words), None);
+        assert_eq!(gas.decode_state(&words[1..]), None);
+    }
+
+    #[test]
+    fn a_burn_at_constant_pressure_holds_the_pressure_and_gives_the_diesel_efficiency() {
+        let mut card = OttoEngineCard::nominal_1877_four_stroke();
+        card.compression_ratio = 18.0;
+        card.wall_conductance_w_per_k = 0.0;
+        card.gas_exchange = GasExchange::Residual { fraction: 1.0e-9 };
+        card.burn = BurnCurve::ConstantPressure;
+        card.fuel_energy_per_cycle_j = 1_000.0;
+        card.validate().expect("a diesel card");
+        let start = GasCylinderState::fresh_charge_at_bdc(&card);
+        let compressed = turned(card, start.clone(), 100.0, TAU, 2_000);
+        let burning = turned(card, compressed.clone(), 100.0, TAU + 0.3, 600);
+        assert!(card.burn_fraction(TAU + 0.3) < 1.0, "still burning");
+        let drift = burning.pressure_pa / compressed.pressure_pa - 1.0;
+        assert!(drift.abs() < 1.0e-4, "pressure drifts by {drift}");
+
+        // r^(1 - gamma) (c^gamma - 1) / (gamma (c - 1)), c the cutoff ratio
+        // from the heat: c - 1 = Q / (m cp T2).
+        let t2 = card.ambient_temp_k * 18.0_f64.powf(0.4);
+        let cp = 3.5 * AIR_GAS_CONSTANT_J_KG_K;
+        let c = 1.0 + 1_000.0 / (card.trapped_mass_kg() * cp * t2);
+        let diesel = 1.0 - 18.0_f64.powf(-0.4) * (c.powf(1.4) - 1.0) / (1.4 * (c - 1.0));
+        assert!((card.ideal_efficiency() - diesel).abs() < 1.0e-12);
+        let cycle = turned(card, start, 100.0, FOUR_STROKE_RAD + 0.01, 12_000).last_cycle;
+        let computed = cycle.work_j / cycle.heat_in_j;
+        assert!(
+            (computed - diesel).abs() < 2.0e-4,
+            "{computed}, formula {diesel}"
+        );
+        assert!((cycle.heat_in_j - 1_000.0).abs() < 1.0e-9);
+        // The cycle is counted at top dead centre, in the middle of the gas
+        // exchange, so the square root of the residual share is still inside.
+        let kept = cycle.heat_in_j - cycle.work_j - cycle.wall_j - cycle.exhaust_j;
+        let share = 1.0e-9_f64.sqrt();
+        let inside = cycle.exhaust_j * share / (1.0 - share);
+        // The step that crosses the mark ends up to 8e-4 rad past it.
+        assert!(
+            (kept / inside - 1.0).abs() < 0.01,
+            "{kept} J stayed, {inside} J expected"
+        );
     }
 
     #[test]

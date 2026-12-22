@@ -6787,3 +6787,23 @@ window contraction and discrete energy balance.
 
 - **Scope (`fracture-slices` feature):** Composes `fs_solid::brittle::impact_split` with `fs_mbd::assembly::{RigidAssembly, ejection::release_relative_twists}` cleanly inside `fs-system` without adding any dependency edge between `fs-solid` and `fs-mbd`. Exposes `ImpactFractureBody`, `WorldImpactContact`, `execute_impact_fracture_event`, and `ImpactFractureWorld` for world-frame rigid-body impact splitting, multi-generation re-impact with COM-centered child meshes and preserved `source_face` provenance, atomic rollback on `Cx` cancellation, and coupled First-Law closure verifying `W_inelastic + deficit == W_surf + W_crush + mbd_supplied_work_j + Q_thermal` to `< 1e-10`.
 
+## Four-stroke gas cylinder (`mechanisms::four_stroke`, `frankensim-rc-1109-root-3gc12.29.45`)
+
+`GasCylinderComponent` (feature `mechanism-systems`) is one fixed mass of a perfect gas with constant heat capacities
+behind a slider-crank: a `Smooth` component with exact tangents, whose crank port meets any shaft.
+`OttoFourStrokeSystem` joins it to a flywheel with bearings and a brake. The volume follows from the
+crank angle, the pressure from the gas and the speed from the torque.
+
+- **Declared, not computed:** how the heat comes in (`BurnCurve`: a Wiebe curve, or a burn at constant pressure whose
+  length follows from its heat) and how the burnt charge gives way (`GasExchange`: a conductance under the valve
+  lift, or a share of the excess heat left after the two open strokes at any speed). The gas keeps its mass: what
+  leaves is heat.
+- **Cycle totals:** `CycleTotals` holds the work, heat, wall loss, exhaust heat, highest pressure, time and angle of
+  the last whole cycle and of the one under way. `heat_in_j - work_j - wall_j - exhaust_j` is the change of the
+  energy stored in the gas. They are part of the state, so a run continued from a checkpoint reports the same cycle.
+- **Tested** in the module: port conformance and tangents of both burns and both exchanges; the constant-pressure burn
+  holds its pressure and gives the diesel cycle's efficiency (`ideal_efficiency`); the share left by crank angle is the
+  same at any speed; efficiency rises with the compression ratio and the ledger closes; the engine settles against a
+  brake and coasts down without fuel; the state reads back as written.
+- **No claim:** gas flow through valves, pumping work, pressure waves, heat capacity that rises with temperature,
+  knock, species or emissions; and no measured engine is compared.
