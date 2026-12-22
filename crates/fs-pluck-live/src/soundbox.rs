@@ -703,6 +703,7 @@ mod abi {
         point: f64,
         fret: f64,
         roll: f64,
+        inclination: f64,
     ) -> bool {
         BOX.with_borrow_mut(|bank| {
             if !bank.ready || i >= bank.strings.len() {
@@ -717,7 +718,8 @@ mod abi {
                 3 => port.draw(d as usize, depth),
                 4 => port.lift(d as usize, None),
                 5 => port.attack(hand, pose, true, bank.card[APPROACH]),
-                6 => port.rest(hand, pose),
+                6 => port.rest(hand, pose, 0.),
+                8 => port.rest(hand, pose, inclination),
                 // Deliberate quiet return. 'a' is the travel time in
                 // samples, including the motion after contact is lost.
                 7 if d.fract() == 0. && a.fract() == 0. => port.lift(d as usize, Some(a as usize)),

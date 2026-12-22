@@ -215,14 +215,16 @@ impl StringPort {
         true
     }
 
-    pub fn rest(&mut self, hand: &[f64], pose: [f64; finger::WIDTH]) -> bool {
-        if self.span.fret != pose[9]
+    pub fn rest(&mut self, hand: &[f64], pose: [f64; finger::WIDTH], tilt: f64) -> bool {
+        if !(-std::f64::consts::FRAC_PI_2..=std::f64::consts::FRAC_PI_2).contains(&tilt)
+            || self.span.fret != pose[9]
             || self.right.action != Action::Clear
             || self.return_at != 0
             || !self.right.setup(hand, Action::Rest, pose, &self.span)
         {
             return false;
         }
+        self.right.landing = tilt;
         self.point = pose[8];
         self.damping = 0;
         self.locate();

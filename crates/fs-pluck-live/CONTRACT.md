@@ -166,6 +166,19 @@ traction during a rest. The hand reports action 9, the wire reports
 contact magnitude in N, and there is no nail release. The G1 moving
 nip test checks both reaction components on a driven belt cord.
 
+Kind 8 accepts the same parameters and one extra trailing argument
+to `box_touch`. Only this operation reads the new argument. The pad
+approaches at an inclination in radians from the downward normal
+in the plane across the wire (±π/2 at the sides). A positive angle
+moves toward positive lateral displacement. Apply the impulse in
+the contact frame, including the relative velocity of the two bodies,
+and return the reaction to the joints in the original axes. The angle
+and initial clearance survive a seek. The wire can miss the pad or
+come off it before the finger lifts. This local patch has no axial
+traction. A canted belt guide, cable shoe or textile gripper uses this
+same law. G1 checks the sliding impulse on a warp thread at a known
+slope from both directions.
+
 After the pressure paths, three groups of ten entries give torsional
 rigidity GJ in N m², axial rigidity EA in N and the dimensionless
 longitudinal loss factor, indexed by wire.

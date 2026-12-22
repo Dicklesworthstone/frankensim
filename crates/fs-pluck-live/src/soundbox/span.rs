@@ -743,18 +743,37 @@ impl Span {
         impedance: [f64; 2],
         friction: f64,
     ) -> [f64; 2] {
+        self.press(p, elastic, speed, impedance, friction, [1., 0.])
+    }
+
+    /// A tilted nip can catch a line from either side. Both transverse
+    /// coordinates see the same point mobility. Rotate the *relative*
+    /// velocity to the unit outward normal and its tangent, solve there
+    /// and rotate the reaction back before pushing the line.
+    pub fn press(
+        &mut self,
+        p: &Patch,
+        elastic: f64,
+        speed: [f64; 2],
+        impedance: [f64; 2],
+        friction: f64,
+        [a, b]: [f64; 2],
+    ) -> [f64; 2] {
         let mut v = [-speed[0], -speed[1]];
         for (i, h) in self.terms[..self.count].iter().enumerate() {
             v[0] += p.v[i] * h.motion[0][1];
             v[1] += p.v[i] * h.motion[1][1];
         }
         let [normal, shear] = impedance;
-        let load = ((elastic + v[0] * normal) / (1. + normal * DT * p.mobility)).max(0.);
-        let resist = v[1] * shear / (1. + shear * DT * p.mobility);
+        let closing = a * v[0] + b * v[1];
+        let slip = a * v[1] - b * v[0];
+        let load = ((elastic + closing * normal) / (1. + normal * DT * p.mobility)).max(0.);
+        let resist = slip * shear / (1. + shear * DT * p.mobility);
         let limit = friction * load;
         let shear = resist.clamp(-limit, limit);
-        self.push(p, [-load, -shear]);
-        [load, shear]
+        let reaction = [a * load - b * shear, b * load + a * shear];
+        self.push(p, [-reaction[0], -reaction[1]]);
+        reaction
     }
 
     /// A round cable can roll across a narrow support between two
@@ -1323,6 +1342,30 @@ mod tests {
         assert!(n > 0. && t < 0. && t.abs() < 0.62 * n);
         assert!((rate[0] - n / 0.26 + 0.2).abs() < 1e-12);
         assert!((rate[1] - t / 0.15 - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn g1_canted_guide_brakes_a_sliding_warp_thread_from_either_side() {
+        // A sliding cable shoe or a wire gripper has the same friction
+        // cone. Compare the measured impulse in lab axes to a triangle
+        // of known slope and solve the scalar closing impulse by hand.
+        for side in [-1., 1.] {
+            let mut s = line();
+            let p = s.patch(0.11, 0.00325);
+            s.terms[0].motion[1][1] = side * 0.5 / p.v[0];
+            let before = energy(&s);
+            let f = s.press(&p, 0., [0.; 2], [0.3, 0.6], 0.25, [0.6, 0.8 * side]);
+            let inv_mass: f64 = p.v.iter().map(|v| v * v).sum();
+            let impulse = 0.4 / (inv_mass + 1. / (DT * 0.3));
+            for (axis, expected) in [0.4 * impulse, side * 0.95 * impulse]
+                .into_iter()
+                .enumerate()
+            {
+                assert!((f[axis] * DT - expected).abs() < 1e-16);
+                assert!((s.terms[1].motion[axis][1] + p.v[1] * expected).abs() < 1e-15);
+            }
+            assert!(energy(&s) < before);
+        }
     }
 
     #[test]

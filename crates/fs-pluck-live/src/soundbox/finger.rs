@@ -48,7 +48,9 @@ pub struct Finger {
     last: f64,
     pub(super) side: f64,
     pub(super) pressure: f64,
-    landing: f64,
+    // Landing time in seconds on the left. For a resting right
+    // digit this slot carries the pad inclination in radians.
+    pub(super) landing: f64,
     // Observer only, refreshed at each contact, never checkpointed.
     surface: [f64; 8],
     parting: [f64; 2],
@@ -147,7 +149,7 @@ impl Finger {
         out[1] = self.pose[8] as f32;
         out[2] = self.pose[9] as f32;
         out[3] = if self.action == Action::Rest {
-            0.
+            self.landing as f32
         } else {
             self.pose[7] as f32
         };
@@ -169,7 +171,7 @@ impl Finger {
         let id = self.id() + if right { 5 } else { 0 };
         let p = &hand[id * PROBES..];
         let angle = if self.action == Action::Rest {
-            0.
+            self.landing
         } else {
             self.pose[7]
         };
@@ -289,6 +291,9 @@ impl Finger {
                 9. => Action::Rest,
                 _ => return false,
             };
+            if a == Action::Rest && h[6].abs() > std::f64::consts::FRAC_PI_2 {
+                return false;
+            }
             if !self.setup(hand, a, (&*p).try_into().unwrap(), span) {
                 return false;
             }
@@ -545,28 +550,40 @@ impl Finger {
     /// the same normal. Each joint responds to both components of the
     /// contact reaction. The resting pad has no sweep onto the nail.
     pub fn rest(&mut self, span: &mut Span, p: &Patch, probe: &mut [f32]) -> f64 {
-        let motor = |t: f64| {
-            let u = ease(t.min(self.pose[7] - t) / 0.020);
-            (self.pose[6] + cushion::CLEAR) * u - cushion::CLEAR
-        };
-        let advance = motor(self.age);
+        let (s, c) = self.landing.sin_cos();
         let pos = span.observe(p);
         let [z, y] = self.model.offset(&self.joints);
-        let x = advance + pos[0] - z;
+        let toward = c * (pos[0] - z) - s * (pos[1] - y);
+        if self.age == 0. && self.landing != 0. {
+            // If a moving wire has crossed the approach clearance,
+            // begin an oblique contact outside the wire, unloaded.
+            self.start = (toward - cushion::CLEAR).max(0.);
+        }
+        let motor = |t: f64| {
+            let u = ease(t.min(self.pose[7] - t) / 0.020);
+            (self.pose[6] + cushion::CLEAR) * u - cushion::CLEAR - self.start * (1. - u)
+        };
+        let advance = motor(self.age);
+        let x = if self.landing == 0. {
+            advance + pos[0] - z
+        } else {
+            advance + toward
+        };
         let [elastic, _] = self.model.pad(DT, &mut self.joints, x, 0.);
         let force = if x > 0. {
+            let dz = advance - motor(self.age + DT);
             let speed = [
-                (advance - motor(self.age + DT) + z - self.last) / DT,
-                (y - self.side) / DT,
+                (c * dz + z - self.last) / DT,
+                (-s * dz + y - self.side) / DT,
             ];
             let impedance = cushion::impedance(x, 0.5 * span.card[7]);
-            span.compress(p, elastic, speed, impedance, self.model.grip(1.))
+            span.press(p, elastic, speed, impedance, self.model.grip(1.), [c, -s])
         } else {
             [0.; 2]
         };
         self.last = z;
         self.side = y;
-        self.pressure = force[0];
+        self.pressure = (c * force[0] - s * force[1]).max(0.);
         self.surface = [
             advance, 0., -force[0], -force[1], -pos[0], pos[1], 0., self.age,
         ];
