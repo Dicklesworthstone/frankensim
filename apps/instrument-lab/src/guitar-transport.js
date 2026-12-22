@@ -257,6 +257,21 @@ export class Transport {
     this.playing=true;
     this.redraw();
     let sample=this.t, when=0;
+    const bounds=from=>{
+      const end=Math.min(this.limit,from+INTERVAL-from%INTERVAL,this.loop?.[1]??this.limit);
+      if(from>=end)throw Error("Empty loop interval");
+      return [end,end===this.loop?.[1]?this.loop[0]:end];
+    };
+    // A seek may have a single sample left in the current second.
+    // Solve two successors before committing to an audio start time.
+    // This includes a loop wrap or a jump into a cold network group.
+    const lead=[];
+    for(let t=sample;lead.length<3&&t<this.limit;){
+      lead.push(this.pages.request(Math.floor(t/INTERVAL)));
+      t=bounds(t)[1];
+    }
+    await Promise.all(lead);
+    if(token!==this.revision)return;
     const fill=async()=>{
       // Schedule contiguous buffers ahead on the AudioContext clock.
       // Never depend on a canvas frame or on wall-clock timers for audio.
@@ -264,17 +279,8 @@ export class Transport {
       this.filling=token;
       try {
         while(this.segments.length<4&&sample<this.limit&&token===this.revision){
-          const end=Math.min(this.limit,sample+INTERVAL-sample%INTERVAL,this.loop?.[1]??this.limit);
-          if(sample>=end)throw Error("Empty loop interval");
-          const next=end===this.loop?.[1]?this.loop[0]:end;
-          const request=this.pages.request(Math.floor(sample/INTERVAL));
-          // A seek (including the opening pickup) can leave only a few
-          // samples before the next checkpoint or loop wrap. Have that
-          // page ready before starting the audio clock on a short buffer.
-          if(!when&&end-sample<.75*this.rate*RATE&&next<this.limit){
-            await this.pages.request(Math.floor(next/INTERVAL));
-          }
-          const page=await request;
+          const [end,next]=bounds(sample);
+          const page=await this.pages.request(Math.floor(sample/INTERVAL));
           if(token!==this.revision||!page)return;
           let buffer=page.buffers.get(this.ear);
           if(!buffer){
