@@ -487,7 +487,7 @@ export async function makeStage(canvas,a,report) {
   // A canvas can only host one kind of context. Keep the original WebGL
   // canvas drawing while FrankenThreeD loads, and reuse both on later swaps.
   const glShadow=key.shadow,gpuShadow=glShadow.clone();
-  let gl,gpu,loading=false,returning=false;
+  let gl,gpu,loading=false,returning=false,prepareGL=true;
   let canGPU=!!(loadRenderer&&navigator.gpu?.requestAdapter);
   function describe(){
     const active=canvas.dataset.renderer,other=device?"WebGL 2":"FrankenThreeD · WebGPU";
@@ -530,7 +530,7 @@ export async function makeStage(canvas,a,report) {
       describe();
     });
     canvas.addEventListener("webglcontextrestored",()=>{
-      lost=false;
+      lost=false;prepareGL=true;
       if(device)describe();else activate(gl);
     });
     canvas.dataset.renderer="WebGL 2 · Fast";
@@ -652,6 +652,9 @@ export async function makeStage(canvas,a,report) {
         await renderer.renderAsync(scene,d.study?views:camera);
         if(!gpu||returning)return;
       }else{
+        // Building the filtered light probe changes the WebGL viewport.
+        // Do it before the first camera, also after context restoration.
+        if(prepareGL){renderer.compile(scene,d.study?views:camera);prepareGL=false;}
         // ArrayCamera leaves the WebGL viewport at the last inset.
         if(!d.study)renderer.setViewport(0,0,width,height);
         renderer.render(scene,d.study?views:camera);
