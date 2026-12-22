@@ -28,6 +28,31 @@ export function flexorTravel(p,shallow){
   return 1000*(p.bone[k]*(palm-a+x)+p.bone[k+1]*(a-b+y)+p.bone[k+2]*(b-c+z));
 }
 
+// Three's computeVertexNormals for the bundles' packed XYZ buffers.
+// Keep face order and round each addition back to Float32.
+function bundleNormals(p,index,n){
+  n.fill(0);
+  for(let i=0;i<index.length;i+=3){
+    const a=3*index[i],b=3*index[i+1],c=3*index[i+2];
+    const bx=p[b],by=p[b+1],bz=p[b+2];
+    const x=p[c]-bx,y=p[c+1]-by,z=p[c+2]-bz;
+    const u=p[a]-bx,v=p[a+1]-by,w=p[a+2]-bz;
+    const nx=y*w-z*v,ny=z*u-x*w,nz=x*v-y*u;
+    // Read all corners before writing, even for a repeated index.
+    const ax=n[a]+nx,ay=n[a+1]+ny,az=n[a+2]+nz;
+    const sx=n[b]+nx,sy=n[b+1]+ny,sz=n[b+2]+nz;
+    const cx=n[c]+nx,cy=n[c+1]+ny,cz=n[c+2]+nz;
+    n[a]=ax;n[a+1]=ay;n[a+2]=az;
+    n[b]=sx;n[b+1]=sy;n[b+2]=sz;
+    n[c]=cx;n[c+1]=cy;n[c+2]=cz;
+  }
+  for(let i=0;i<n.length;i+=3){
+    const x=n[i],y=n[i+1],z=n[i+2];
+    const scale=1/(Math.sqrt(x*x+y*y+z*z)||1);
+    n[i]=x*scale;n[i+1]=y*scale;n[i+2]=z*scale;
+  }
+}
+
 // Smooth elliptical sections on a moving centre line. Use one indexed
 // surface for all the bundles on both arms. Parallel transport avoids
 // a sudden roll where a tendon turns through its retinaculum.
@@ -88,9 +113,12 @@ function bundles(parent){
         return attr.array;
       };
       pos=attribute("position",pos);color=attribute("color",color);
+      geometry.setAttribute("normal",new T.BufferAttribute(new Float32Array(pos.length),3));
     }
     geometry.attributes.position.needsUpdate=geometry.attributes.color.needsUpdate=true;
-    geometry.computeVertexNormals();
+    const normal=geometry.attributes.normal;
+    bundleNormals(pos,geometry.index.array,normal.array);
+    normal.needsUpdate=true;
     offset=0;
   }
   return {mesh,sweep,finish,endPoint};
