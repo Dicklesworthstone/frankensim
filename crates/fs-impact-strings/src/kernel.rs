@@ -1847,6 +1847,7 @@ pub struct ImpactAssembly {
     partner: Option<Box<BaffledPressure>>,
     partner_m: Option<[f64; 3]>,
     partner_pa: f64,
+    field: Option<Box<crate::field::FieldPair>>,
     extra_apertures: Vec<BaffledPressure>,
     pub ledger: Ledger,
     pub counters: Counters,
@@ -1966,6 +1967,7 @@ impl Clone for ImpactAssembly {
             partner: self.partner.clone(),
             partner_m: self.partner_m,
             partner_pa: self.partner_pa,
+            field: self.field.clone(),
             extra_apertures: self.extra_apertures.clone(),
             ledger: self.ledger,
             counters: self.counters,
@@ -2587,6 +2589,7 @@ impl ImpactAssembly {
             partner,
             partner_m,
             partner_pa: 0.,
+            field: None,
             extra_apertures,
             ledger: Ledger::default(),
             counters: Counters::default(),
@@ -2658,7 +2661,9 @@ impl ImpactAssembly {
 
     /// The actual receiver path; close-microphone configurations can refuse
     /// the requested FFT partition and retain direct convolution.
-    pub fn uses_partitioned_receiver(&self) -> bool { self.mic.uses_partitioned_fft() }
+    pub fn uses_partitioned_receiver(&self) -> bool {
+        self.field.is_some() || self.mic.uses_partitioned_fft()
+    }
     pub fn board_modes(&self) -> usize { self.r }
     pub fn board_frequencies_hz(&self) -> &[f64] { &self.board_freq_hz }
     pub fn board_provenance(&self) -> &str { &self.board_provenance }
@@ -2690,9 +2695,11 @@ impl ImpactAssembly {
                 * f64::from(self.cfg.sample_rate)).fold(f64::INFINITY, f64::min).floor() as usize
         });
         let first = self.partner.as_ref().map_or(travel, |r| travel.min(r.delay_samples.0));
-        (first, self.mic.filter_delay_samples())
+        (first, self.field.as_ref().map_or_else(|| self.mic.filter_delay_samples(),
+            |f| f.filter_delay()))
     }
     pub fn microphone_multiplies(&self) -> usize {
+        if let Some(f) = &self.field { return f.products(); }
         self.mic.multiply_adds_per_sample()
             + self.partner.as_ref().map_or(0, |r| r.multiply_adds_per_sample())
             + self.extra_apertures.iter().map(BaffledPressure::multiply_adds_per_sample).sum::<usize>()
@@ -4292,13 +4299,19 @@ impl ImpactAssembly {
     fn receive_pressure(&mut self) -> f64 {
         // A mono read also advances the second receiver. Both observe
         // the identical board state before the next mechanical step.
-        let mut reading = Self::observe_pressure(&mut self.mic, &mut self.extra_apertures, &self.st_v);
-        if let Some(second) = &mut self.partner {
-            match second.step_trace(&self.st_v) {
-                Ok(p) => self.partner_pa = p,
-                Err(e) => reading = Err(e),
+        let reading = if let Some(field) = &mut self.field {
+            field.step(&self.st_v).map(|[l, r]| { self.partner_pa = r; l })
+                .map_err(String::from)
+        } else {
+            let mut direct = Self::observe_pressure(&mut self.mic, &mut self.extra_apertures, &self.st_v);
+            if let Some(second) = &mut self.partner {
+                match second.step_trace(&self.st_v) {
+                    Ok(p) => self.partner_pa = p,
+                    Err(e) => direct = Err(e),
+                }
             }
-        }
+            direct
+        };
         let pressure = match reading {
             Ok(p) => p,
             Err(e) => {
@@ -4862,6 +4875,33 @@ impl ImpactAssembly {
 
     /// Second point receiver, if present, in the common baffle frame [m].
     pub fn partner_m(&self) -> Option<[f64; 3]> { self.partner_m }
+
+    /// Replace both free-space integrals before the first step. Require
+    /// identical clock, medium, receiver positions and ordered basis
+    /// frequencies. The producer must use the same signed surface rows.
+    /// The new integral includes the direct rays exactly once.
+    pub fn enclose(&mut self, metadata: &[f64], weights: &[f32]) -> Result<(), &'static str> {
+        let other = self.partner_m.ok_or("the field requires a receiver pair")?;
+        if self.counters.samples != 0 || self.field.is_some() || self.atmospheric_propagation.is_some() {
+            return Err("need a cold pair without a prior field or propagation model");
+        }
+        let gas = self.acoustic_gas;
+        let rates = [self.cfg.sample_rate as f64, gas.density, gas.sound_speed];
+        if metadata.len() != 9 + self.r || metadata[..3] != rates
+            || metadata[3..6] != self.cfg.microphone_m || metadata[6..9] != other
+            || metadata[9..] != self.board_freq_hz
+        {
+            return Err("field clock, gas, geometry or modal basis does not match");
+        }
+        self.field = Some(Box::new(crate::field::FieldPair::new(
+            self.cfg.sample_rate, self.r, weights)?));
+        Ok(())
+    }
+
+    /// Spatial support in mechanical frames, zero for a free-space receiver.
+    pub fn field_support(&self) -> usize {
+        self.field.as_ref().map_or(0, |f| f.support())
+    }
 
     /// Consecutive left and right planes, both pressure divided by the
     /// same fixed scale. Refuse a malformed request before advancing.

@@ -61,6 +61,8 @@ export interface PianoInfo {
   hammerLaw?: string;
   /** The loaded string-loss owner; source sections use source-kelvin-voigt. */
   stringDamping?: string;
+  /** Mechanical frames covered by the enclosed spatial integral, if selected. */
+  fieldFrames?: number;
   /** Actual source-state identities and section integrals installed in every playback clone. */
   stringMaterials?: {
     model: 'bonded-core-kelvin-voigt-helical-wraps';
@@ -369,13 +371,16 @@ export interface LivePianoOptions extends PianoEngineOptions {
   /** Left and right Rayleigh receivers [x,y,z,x,y,z] in metres.
    * Single-rate playback in room air, optionally on an authored scale. */
   receiversM?: readonly [number, number, number, number, number, number];
+  /** Prepared spatial paths in delay, mode, receiver order for this board. */
+  fieldBytes?: ArrayBuffer;
   /** Select the RT-0425 contact card on a spaced pair. */
   publishedFelt?: boolean;
   /** A studio may offer its embedded mono piano on an older binary.
    * Missing outputChannels then identifies the unprepared fallback. */
   allowEmbeddedFallback?: boolean;
   /** During calibration keep this many simultaneous strikes at the
-   * declared detail of each key. Integer from 1 to 10. */
+   * declared detail of each key, including those left ringing by the
+   * pedal. A positive integer within both the key and mode budgets. */
   reserveVoices?: number;
   /** Probe the embedded four-note load after the automatic board test
    * and reduce untouched strings if necessary. Off unless requested. */

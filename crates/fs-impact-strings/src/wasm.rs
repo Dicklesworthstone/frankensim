@@ -270,6 +270,10 @@ impl PianoEngine {
         if board_coordinates > 0 && board_coordinates < desc.board.len() {
             desc = desc.truncated(board_coordinates).map_err(|e| JsError::new(&e))?;
         }
+        // A concert tuning can replace the CSV to set tension, unison
+        // offsets and duplex lengths on the very same speaking wires.
+        // Their published per-key loss must survive that preparation.
+        let original = desc.courses.clone();
         let preparation = if scale_csv.is_empty() { None } else {
             Some(preparation::prepare(&mut desc, Some(scale_csv), None).map_err(|e| JsError::new(&e))?)
         };
@@ -278,11 +282,26 @@ impl PianoEngine {
         cfg.silent_bank_hz = bank_hz;
         cfg.rt0425_hammer_stiffness = published_felt;
         cfg.rt0425_hammer_dissipation = published_felt;
-        cfg.rt0425_string_damping = preparation.is_none();
+        cfg.rt0425_string_damping = original.len() == desc.courses.len()
+            && original.iter().zip(&desc.courses).all(|(a, b)| {
+                a.midi == b.midi && a.unison == b.unison && a.length_m == b.length_m
+                    && a.linear_density_kg_m == b.linear_density_kg_m
+                    && a.flexural_rigidity_nm2 == b.flexural_rigidity_nm2
+            });
         let model = LivePiano::listening_pair(&desc, cfg, [positions[3], positions[4], positions[5]])
             .map_err(|e| JsError::new(&e))?;
         Ok(Self { piano: Playback::Single(model), snap: Vec::with_capacity(4096),
             preparation, atmosphere: None })
+    }
+
+    /// Prepared spatial integral for a pair. Metadata is rate [Hz], air
+    /// density [kg/m³], c [m/s], two positions [m], then basis rates [Hz].
+    /// Weights are ordered by delay, mode, then receiver.
+    pub fn enclose(&mut self, metadata: &[f64], weights: &[f32]) -> Result<(), JsError> {
+        let Playback::Single(p) = &mut self.piano else {
+            return Err(JsError::new("field requires a single mechanical clock"));
+        };
+        p.enclose(metadata, weights).map_err(JsError::new)
     }
 
     /// Original single-rate external-board constructor, unchanged arguments.

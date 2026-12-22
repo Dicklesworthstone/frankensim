@@ -5,11 +5,12 @@
 //! reduction keeps a dynamic subset of these coordinates (see [`kernel`]).
 //!
 //! Inputs are SI: strikes are post-escapement hammer velocities in m/s, the
-//! output is pressure in Pa at a Rayleigh half-space receiver, mapped to float
-//! with a FIXED declared full scale. There is no sample, no assigned pitch,
-//! no normalization, no AGC, no EQ and no reverb anywhere in this crate.
+//! output is pressure in Pa at a Rayleigh receiver (free or enclosed),
+//! mapped to float with a fixed declared full scale. There is no recorded
+//! note, assigned pitch, normalization, AGC or equalizer in the audio path.
 pub mod audio;
 pub mod compression;
+pub mod field;
 pub mod guided_stop;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod impact_basis;
@@ -123,7 +124,7 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
             "\"partialBandHz\":{},\"maxPartialsPerString\":{},\"courseModeBudget\":{},",
             "\"maxSoundingKeys\":{},\"maxDynamicModes\":{},\"damperPoints\":{},\"duplex\":{},\"staticAttachment\":{},",
             "\"microphoneM\":[{},{},{}],\"microphoneTravelSamples\":{},\"microphoneFilterDelaySamples\":{},",
-            "\"microphoneLatencyMs\":{:.3},\"microphoneMultipliesPerSample\":{},",
+            "\"microphoneLatencyMs\":{:.3},\"microphoneMultipliesPerSample\":{},\"fieldFrames\":{},",
             "\"fullScalePa\":{},\"midiMaxVelocityMS\":{},\"stations\":{},",
             "\"lateralBankHz\":{},\"lateralDragRatio\":{},",
             "\"silentBankHz\":{},\"silentBankModes\":{},\"stringStretchingSelected\":{},\"stretchDormancyRatio\":{:e},\"stretchWavesKeys\":{},\"stretchLinearKeys\":{},\"damperSpecificationSelected\":{},",
@@ -137,7 +138,7 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
         c.partial_band_hz, c.max_partials, c.course_mode_budget,
         c.max_courses, c.max_dynamic_modes, c.damper_points, c.duplex, c.static_attachment,
         c.microphone_m[0], c.microphone_m[1], c.microphone_m[2], travel, filter,
-        (travel + filter) / rate * 1000.0, microphone_work,
+        (travel + filter) / rate * 1000.0, microphone_work, piano.field_support(),
         c.full_scale_pa, MIDI_MAXIMUM_VELOCITY_M_S, LivePiano::stations(),
         c.lateral_bank_hz, c.lateral_drag_ratio,
         c.silent_bank_hz, piano.bank_modes(), c.string_stretching.is_some(), c.stretch_dormancy_ratio,

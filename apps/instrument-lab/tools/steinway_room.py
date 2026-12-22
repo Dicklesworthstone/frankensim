@@ -157,6 +157,44 @@ def render(root, out, room, positions, order, action=None, *, diffraction=False)
               "time",round(monotonic()-start,2),"s",flush=True)
 
 
+def live_field(root, board, out, room, order, *, diffraction=False):
+    """Prepare the spatial integral only. No velocity or audio enters it."""
+    import hashlib
+    import json
+    import struct
+    from types import SimpleNamespace
+    raw = board.read_bytes()
+    magic, r, keys, count, _, dense, _, _, size = struct.unpack_from("<8s5I2dI", raw)
+    if (magic != b"FSLPBRD1" or keys != 88 or not 1 <= r <= 128
+            or not 1 <= count <= 65536 or dense > 1):
+        raise ValueError("need a live normal-mode surface")
+    start = 48 + size
+    modes = np.frombuffer(raw, "<f8", 3*r, start).reshape(r, 3)
+    start += 8*r*(3 + keys + r*dense)
+    dt = np.dtype([("area", "<3f8"), ("modes", ("<f4", r))])
+    if len(raw) != start + count * dt.itemsize:
+        raise ValueError("wrong surface extent")
+    points = np.frombuffer(raw, dt, count, start)
+    x, y, area = points["area"].T
+    take = SimpleNamespace(model=json.loads((root/"model.json").read_text()),
+                           surface=np.column_stack([x, y, np.zeros_like(x), area, points["modes"]]))
+    paths = pair(take, "rim", room, order, diffraction=diffraction)
+    frames = max(map(len, paths))
+    if frames * r * 2 > 6_000_000:
+        raise ValueError("live surface exceeds propagation budget")
+    weights = np.zeros((frames, r, 2), dtype="<f4")
+    for channel, path in enumerate(paths):
+        weights[:len(path), :, channel] = path
+    if np.any(weights[:64]) or not np.all(np.isfinite(weights)):
+        raise ValueError("invalid pressure or arrival before the first live partition")
+    meta = np.array([HZ, *air(take), *np.ravel(MICS["rim"]), *modes[:, 0]], dtype="<f8")
+    with out.open("xb") as f:
+        f.write(struct.pack("<8sII", b"FSFIELD1", r, frames))
+        f.write(hashlib.sha256(raw).digest())
+        meta.tofile(f)
+        weights.tofile(f)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("take",type=Path)
@@ -166,5 +204,11 @@ if __name__ == "__main__":
     p.add_argument("--order",type=int,choices=range(0,30),default=10)
     p.add_argument("--action", type=Path, help="concert_action --loads directory for keybed radiation")
     p.add_argument("--diffraction", action="store_true", help="add first-order diffraction around the lid")
+    p.add_argument("--live-board", type=Path, help="write a paired live field for this board using only the take's air state")
     a = p.parse_args()
-    render(a.take,a.out,a.room,a.positions,a.order,a.action,diffraction=a.diffraction)
+    if a.live_board:
+        if a.action or a.positions != list(MICS):
+            p.error("the live field observes the soundboard alone at the rim")
+        live_field(a.take, a.live_board, a.out, a.room, a.order, diffraction=a.diffraction)
+    else:
+        render(a.take,a.out,a.room,a.positions,a.order,a.action,diffraction=a.diffraction)

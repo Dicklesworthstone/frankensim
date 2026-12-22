@@ -80,6 +80,8 @@ for(const [i,dir] of sources.entries()){
 // worker's relative imports and wasm-bindgen's module URL in that set.
 const engine=process.env.FSIM_LIVE_PIANO_ENGINE;
 const concertBoard=process.env.FSIM_LIVE_PIANO_BOARD;
+const field=process.env.FSIM_LIVE_PIANO_FIELD;
+if(field&&!concertBoard)throw Error("A live field requires its matching soundboard");
 const liveFiles=["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
   "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js",
   ...[48,64,96,128].map(n=>"piano/boards/model-d-board-2400-r"+n+".bin")];
@@ -94,6 +96,15 @@ if(concertBoard){
      board.readUInt32LE(12)!==88||!engine)
     throw Error("Concert keyboard needs the 48-coordinate normal board and its live engine");
   live.push(["piano/boards/concert.bin",board]);
+  if(field){
+    const data=readFileSync(field);
+    const r=board.readUInt32LE(8);
+    if(data.toString("ascii",0,8)!=="FSFIELD1"||data.readUInt32LE(8)!==r||
+       !createHash("sha256").update(board).digest().equals(data.subarray(16,48))||
+       data.length!==48+8*(9+r+r*data.readUInt32LE(12))||data.readDoubleLE(48)!==48000)
+      throw Error("The keyboard field must match the signed board modes and clock");
+    live.push(["piano/boards/rim.bin",data]);
+  }
 }
 const address="assets/live-"+hash(Buffer.from(JSON.stringify(live.map(([path,bytes])=>[path,hash(bytes)]))));
 for(const [path,bytes] of live)emit(address+"/"+path,bytes);
@@ -112,7 +123,7 @@ const bundle=await build({
     return html.replace(/<link rel="canonical"[^>]*>\s*<meta name="description"[^>]*>/,shareTags("piano",card));
   }}],
   define:{__STEINWAY__:JSON.stringify(editions),__STEINWAY_LIVE__:JSON.stringify("./"+address),
-    __STEINWAY_BOARD__:JSON.stringify(!!concertBoard)},
+    __STEINWAY_BOARD__:JSON.stringify(!!concertBoard),__STEINWAY_FIELD__:JSON.stringify(!!field)},
   build:{emptyOutDir:false,write:false,rollupOptions:{input:join(root,"steinway.html")}}
 });
 for(const it of bundle.output){

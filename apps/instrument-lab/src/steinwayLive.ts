@@ -11,6 +11,7 @@ import {clamp,course,keyName,RATE,type Frame,type Model} from "./steinwayTrace";
 
 declare const __STEINWAY_LIVE__:string;
 declare const __STEINWAY_BOARD__:boolean;
+declare const __STEINWAY_FIELD__:boolean;
 const liveBase=typeof __STEINWAY_LIVE__==="string"?__STEINWAY_LIVE__:"./live";
 
 // Steps are accepted on an adaptive clock. Never use array index as time.
@@ -353,9 +354,14 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
   const extended=concert&&typeof __STEINWAY_BOARD__==="boolean"&&__STEINWAY_BOARD__;
   async function board(){
     if(extended){
-      const data=await fetch(liveBase+"/piano/boards/concert.bin",{signal});
-      if(!data.ok)throw Error("Unable to load the concert soundboard ("+data.status+")");
-      return {boardBytes:await data.arrayBuffer(),silentBankHz:resonance==="bass"?80:600};
+      const load=async(file:string)=>{
+        const data=await fetch(liveBase+"/piano/boards/"+file+".bin",{signal});
+        if(!data.ok)throw Error("Unable to load "+file+" ("+data.status+")");
+        return data.arrayBuffer();
+      };
+      const field=typeof __STEINWAY_FIELD__==="boolean"&&__STEINWAY_FIELD__;
+      const [boardBytes,fieldBytes]=await Promise.all([load("concert"),field?load("rim"):undefined]);
+      return {boardBytes,...(fieldBytes?{fieldBytes}:{}),silentBankHz:resonance==="bass"?80:600};
     }
     return resonance==="bass"?{boardCoordinates:0,silentBankHz:80}:{boardCoordinates:"auto" as const};
   }
@@ -363,11 +369,12 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     if(signal.aborted)return;
     return LivePianoClient.create(ctx,{
     destination:gain,baseUrl:new URL(liveBase,location.href).href,fullScalePa:32,snapshotHz:20,
-    // The direct component of the very same two positions as the rim
-    // recording. No mixing, delay line, level change or room effect.
+    // The same two observation points as the rim recording. When a
+    // matching field is available it includes the direct path once.
     ...(concert?{receiversM:[1.82,.17,.53,1.82,.75,.53] as const,
       publishedFelt:true,scaleCsv:concertScale,allowEmbeddedFallback:!extended,
-      courseModeBudget:96,reserveVoices:10}:{}),
+      // Allow a pedalled four-note chord to ring under both hands.
+      courseModeBudget:96,reserveVoices:extended?14:10}:{}),
     targetMs:ahead*quantum,...options
     });
   }).then(c=>{
@@ -410,6 +417,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     for(const [note,held] of waiting)strike(note,held.silent,held.speed,held.style,held.digit);
     const response=c.info.silentBankHz;
     waiting.clear();show("Ready · "+(c.info.outputChannels===2?"Concert stereo":"Classic mono")+
+      (c.info.fieldFrames?" · Rim in recital hall":"")+
       " · "+c.info.boardCoordinates+" board coordinates"+
       (response===undefined?"":" · Resonance to "+response+" Hz")+
       (c.limit?" · "+c.info.courseModeBudget+" modes per key":""));

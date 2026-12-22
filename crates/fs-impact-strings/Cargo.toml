@@ -37,6 +37,7 @@ fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }
 fs-qty = { path = "../fs-qty" }
 fs-math = { path = "../fs-math" }
+fs-fft = { path = "../fs-fft" }
 fs-modal = { path = "../fs-modal" }
 fs-plate = { path = "../fs-plate" }
 fs-la = { path = "../fs-la" }

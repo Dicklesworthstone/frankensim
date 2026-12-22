@@ -421,6 +421,18 @@ async function start(message) {
   if (engineOptions.snapshotHz !== undefined) snapshotIntervalMs = engineOptions.snapshotHz > 0 ? 1000 / engineOptions.snapshotHz : 0;
   await init(message.wasmUrl ? { module_or_path: message.wasmUrl } : undefined);
   boardBytes = suppliedBoard(engineOptions);
+  if (engineOptions.fieldBytes !== undefined) {
+    // A sign flip of a mode leaves its frequency unchanged but would
+    // reverse its pressure. Bind the full signed surface, including
+    // for timing probes and resets.
+    const field = engineOptions.fieldBytes;
+    if (!boardBytes || !(field instanceof ArrayBuffer) || field.byteLength < 48)
+      throw new TypeError('a live field requires its explicit board');
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', boardBytes));
+    const expected = new Uint8Array(field, 16, 32);
+    if (!digest.every((v, i) => v === expected[i]))
+      throw new Error('live field and soundboard disagree');
+  }
   if (engineOptions.boardCoordinates === 'auto') {
     if (engineOptions.silentBankHz !== undefined) throw new RangeError('explicit silentBankHz needs the embedded board');
     engineOptions = { ...engineOptions, boardCoordinates: KEYBOARD_BOARD };
@@ -443,9 +455,9 @@ async function start(message) {
     // of each key. The budget for decaying voices may vary, but a faster
     // CPU must not give the same strike a different partial spectrum.
     const reserve = engineOptions.reserveVoices;
-    if (reserve !== undefined && (!Number.isInteger(reserve) || reserve < 1 || reserve > 10
+    if (reserve !== undefined && (!Number.isInteger(reserve) || reserve < 1 || reserve > info.maxSoundingKeys
         || reserve * quality.courseModeBudget > quality.maxDynamicModes))
-      throw new RangeError('reserveVoices must be 1 to 10 keys within the available mode budget');
+      throw new RangeError('reserveVoices must fit both the sounding key and mode budgets');
     limit = liveLimit(engine, sampleRate, reserve === undefined ? undefined : {
       least: reserve * quality.courseModeBudget, share: 0.68,
     });

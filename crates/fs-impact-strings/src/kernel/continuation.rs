@@ -22,6 +22,7 @@ impl Recording {
     /// binary to a recording. The caller hashes these inputs into identity.
     pub fn new(p: &ImpactAssembly, identity: [u8; 32]) -> Result<Self> {
         if p.counters.samples != 0
+            || p.field.is_some()
             || p.mic.delay_samples.1 + 512 > HISTORY
             || p.partner.as_ref().is_some_and(|r| r.delay_samples.1 + 512 > HISTORY)
             || p.atmospheric_propagation.is_some()
@@ -40,6 +41,9 @@ impl Recording {
     /// Record each completed step. A boundary can have sounding, stretched
     /// and partially damped spans. Wait until all impactors are back at rest.
     pub fn observe(&mut self, p: &ImpactAssembly) -> Result<bool> {
+        if p.field.is_some() {
+            return Err("continuation cannot carry an enclosed field".into());
+        }
         if self.frame.checked_add(1) != Some(p.counters.samples)
             || self.history.len() != HISTORY * p.r
         {
@@ -53,6 +57,7 @@ impl Recording {
 
     fn ready(&self, p: &ImpactAssembly) -> bool {
         self.frame == p.counters.samples
+            && p.field.is_none()
             && self.frame > 0
             && self.frame.is_multiple_of(HISTORY as u64)
             && p.busy.is_empty()

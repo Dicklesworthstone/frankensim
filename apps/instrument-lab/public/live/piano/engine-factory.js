@@ -59,9 +59,30 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
       throw new RangeError('paired receivers require an admitted board');
     if (typeof Engine.spaced !== 'function')
       throw new Error('the selected piano WASM does not support two receivers');
-    return Engine.spaced(sampleRate, bytes ?? new Uint8Array(), bytes || coords === 32 ? 0 : coords,
+    const engine = Engine.spaced(sampleRate, bytes ?? new Uint8Array(), bytes || coords === 32 ? 0 : coords,
       ...limits, band, new Float64Array(receiversM), publishedFelt ?? false, scaleCsv ?? '');
+    const field = options.fieldBytes;
+    if (field !== undefined) {
+      try {
+        if (!bytes || !(field instanceof ArrayBuffer) || field.byteLength < 48 ||
+            new TextDecoder().decode(new Uint8Array(field, 0, 8)) !== 'FSFIELD1')
+          throw new TypeError('enclosed pressure needs a board and a prepared modal field');
+        const header = new DataView(field);
+        const modes = header.getUint32(8, true), frames = header.getUint32(12, true);
+        const offset = 48 + 8 * (9 + modes);
+        if (modes < 1 || modes > 128 || frames * modes * 2 > 6000000 ||
+            field.byteLength !== offset + 8 * modes * frames)
+          throw new RangeError('field exceeds the live budget or has the wrong shape');
+        engine.enclose(new Float64Array(field, 48, 9 + modes), new Float32Array(field, offset));
+      } catch (error) {
+        engine.free();
+        throw error;
+      }
+    }
+    return engine;
   }
+  if (options.fieldBytes !== undefined)
+    throw new RangeError('fieldBytes requires paired receivers');
   if (options.publishedFelt !== undefined)
     throw new RangeError('publishedFelt requires the paired receiver constructor');
   if (options.silentBankHz !== undefined) {

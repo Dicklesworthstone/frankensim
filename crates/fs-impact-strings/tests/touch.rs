@@ -54,6 +54,97 @@ fn mass_digit_and_contact_station_reach_the_wire() {
     assert_ne!(energy(thumb.hammer_m_s), energy(index.hammer_m_s));
 }
 
+/// G1/G3. Three compact baffled pistons on a machine enclosure, with
+/// reflected paths on both sides of every partition boundary. Compare
+/// to explicit retarded summation, including an incomplete final block.
+#[test]
+fn retarded_surface_matches_direct_quadrature() {
+    use fs_impact_strings::field::FieldPair;
+    use fs_couple::pcm_wav::decimate::Decimator;
+    let mut d = Decimator::new_differentiating(1, 2, 48_000).unwrap();
+    let arrivals = [64, 123, 511, 512, 663, 2047, 2048, 3185, 8191, 8192, 32767, 32768, 32795];
+    let mut k = vec![0_f32; 6 * 32796];
+    for (i, &lag) in arrivals.iter().enumerate() {
+        // Rayleigh pressure of a compact piston, air rho=1.2, c=340 SI.
+        let range = lag as f64 * 340. / 48_000.;
+        let gain = 1.2 * 0.003_f64.powi(2) / (2. * range);
+        k[6 * lag + 2 * (i % 3) + (i % 2)] = gain as f32;
+    }
+    let mut field = FieldPair::new(48_000, 3, &k).unwrap();
+    let mut history = Vec::new();
+    let mut worst = 0_f64;
+    let mut peak = 0_f64;
+    assert!(field.step(&[0.; 2]).is_err());
+    for t in 0..66_000 {
+        let v = [19, 29, 37].map(|n| (((t+1)*n % 101) as f64-50.) / 500.);
+        history.push(v);
+        let mut sum = [0.; 2];
+        for (i, &lag) in arrivals.iter().enumerate() {
+            if t >= lag {
+                let index = 6 * lag + 2 * (i % 3) + (i % 2);
+                sum[i%2] += k[index] as f64 * history[t-lag][i%3];
+            }
+        }
+        let p = field.step(&v).unwrap();
+        let expected = d.preview(&sum).unwrap();
+        for ear in 0..2 {
+            worst = worst.max((expected[ear]-p[ear]).abs());
+            peak = peak.max(expected[ear].abs());
+        }
+        d.commit();
+    }
+    assert!(peak > 0. && worst < peak * 1e-10, "{worst} at peak {peak}");
+    k[63*6] = 1.;
+    assert!(FieldPair::new(48_000, 3, &k).is_err());
+}
+
+/// G3/G5. The integral must not alter the trajectory or enter a native
+/// continuation without its history, including after time in silence.
+#[test]
+fn enclosed_pair_binds_to_the_surface_before_starting() {
+    use fs_impact_strings::kernel::continuation::Recording;
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let mut cfg = Config::live(48_000);
+    cfg.damper_guide = Some(fs_impact_strings::concert_guide());
+    let second = [1.82, 0.75, 0.53];
+    let mut meta = vec![48_000.];
+    meta.extend(cfg.microphone_m);
+    meta.extend(second);
+    let mut p = LivePiano::listening_pair(&desc, cfg, second).unwrap();
+    let gas = p.acoustic_gas();
+    meta.splice(1..1, [gas.density, gas.sound_speed]);
+    meta.extend(p.board_frequencies_hz());
+    let mut k = vec![0.; 16 * 1000];
+    k[16 * 199] = 0.01;
+    k[16 * 255 + 1] = -0.01;
+    let mut free = p.clone();
+    let mut recording = Recording::new(&free, [0; 32]).unwrap();
+    for i in [0, 1, 3, 8, 10] {
+        let mut wrong = meta.clone();
+        wrong[i] += 1.;
+        assert!(p.enclose(&wrong, &k).is_err());
+    }
+    p.enclose(&meta, &k).unwrap();
+    assert!(Recording::new(&p, [0; 32]).is_err());
+    let mut fresh = p.clone();
+    fresh.step();
+    assert!(recording.observe(&fresh).is_err());
+    free.press_key(55, 3, 3.).unwrap();
+    p.press_key(55, 3, 3.).unwrap();
+    let mut a = vec![0.; 4096];
+    let mut b = a.clone();
+    p.render_pair(&mut a).unwrap();
+    free.render_pair(&mut b).unwrap();
+    assert_eq!(p.stored_energy_j(), free.stored_energy_j());
+    assert_ne!(a, b);
+    assert!(free.enclose(&meta, &k).is_err());
+    assert!(a.iter().any(|&v| v != 0.));
+    for i in 0..2048-56 { assert!((a[i] + a[2048+i+56]).abs() < 1e-8); }
+    p.clone().render_pair(&mut b).unwrap();
+    p.render_pair(&mut a).unwrap();
+    assert_eq!(a, b);
+}
+
 /// G3/G5. One pressure trace per receiver. A second receiver must not
 /// change the force, phase, propagation delay, or level of the first.
 #[test]

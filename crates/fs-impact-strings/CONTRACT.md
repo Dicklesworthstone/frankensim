@@ -40,6 +40,32 @@ and one sample clock. It does not include a room, head or pinnae.
 G3/G5 in `tests/touch.rs` compare both traces to independent observers
 through silent time, key attack, odd block boundaries and a copied state.
 
+### Enclosed surface observation
+
+An optional `field::FieldPair` replaces both free-space integrals before
+motion. The fixed geometry and boundary laws give a signed radiation
+matrix in Pa per unit generalized acceleration, indexed by travel time,
+mode and receiver. Generalized velocities enter on every mechanical step.
+Both sums use the shared bandlimited derivative. The matrix includes the
+direct rays once. Air in the enclosure does not load the surface in return.
+Applications include a machine guard, duct wall or partition in a room.
+
+The first 64 frames must be zero. Later arrivals permit exact block
+partitioning in flight with no extra queue delay. Limits are 128 modes,
+131072 frames and six million coefficients. The product count excludes
+FFT work. Clones share the cold plans and copy the histories. The shorter
+native continuation format refuses a field. Bind the source file and its
+signed mode shapes together at preparation. Matching frequencies alone
+cannot distinguish reflected or sign-flipped bases.
+
+G1/G3 in `tests/touch.rs` check the two acoustic sums of three compact
+pistons against direct summation across every partition boundary and
+verify that changing the observation preserves mechanical energy. These
+tests address the operator. The room shape, absorption, specular paths
+and truncation order remain estimates. On the paired keyboard the original
+per-key wire loss follows a change of tension or unison tuning as long as
+the speaking lengths, wire sections and counts are unchanged.
+
 ## Continuing a native recording
 
 `kernel::continuation::Recording` cuts at complete 2,048-sample blocks
