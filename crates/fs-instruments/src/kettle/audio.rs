@@ -3,11 +3,12 @@
 use super::{boundary::Boundary, model::Model, spec::Spec, Error};
 use fs_bem::{helmholtz::{Medium, Formulation, PreparedCbieGeometry, solve_radiation_batch,
     exterior_pressure_at_points_integrated}, panel3d::SpherePanels};
-use fs_couple::{pcm_wav::{decimate::Decimator, encode_pcm16_wav_interleaved,
+use fs_couple::{pcm_wav::{encode_pcm16_wav_interleaved,
     high_resolution::{Encoding, encode_pressure_wav}},
     render::plate::impact::{audio::ImpactSource, radiation::{self, fit}}};
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
+use fs_modal::time::decimate::Decimator;
 use fs_phs::harmonic::impedance;
 use fs_plate::{ModePair, shell::head::TensionedDisk};
 use fs_vfit::{
@@ -180,8 +181,8 @@ pub fn bake(spec:&Spec,film:&TensionedDisk,modes:&[ModePair],settings:Settings,g
             // Peel only this lower-bound delay and restore it once at playback.
             values[j][index]=phase(pressure,-w*delay_s);
             for (i,row) in boundary.weights.iter().enumerate() {
-                let mut force=C64::ZERO;
-                for ((p,area),b) in solution.pressure.iter().zip(surface.areas()).zip(row) {force=force+p.scale(area*b);}
+                let force=impedance::surface_effort(&solution.pressure,surface.areas(),
+                    row.iter().copied(),||gate.is_requested())?;
                 impedance[index][i*n+j]=force*C64::new(0.0,-w);
             }
         }

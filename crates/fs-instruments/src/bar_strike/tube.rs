@@ -35,6 +35,7 @@ use crate::bar_strike::bar::TAU;
 use crate::bar_strike::card::{Card, Tube};
 use crate::bar_strike::render::{Body, strike_budget};
 use fs_aeroac::room::aperture::{RadiationSpace, VolumeReceiver};
+use fs_bem::helmholtz::bc::incident::ellipse_points;
 use fs_couple::modal_acoustic_time::broadband::{
     BroadbandModalObserver, MAX_MODAL_OBSERVER_DELAY_SAMPLES,
 };
@@ -47,8 +48,8 @@ pub use fs_duct::closed_open::open_end;
 use fs_duct::closed_open::{self as duct_column, ClosedOpenColumn};
 use fs_material::gas::GasState;
 use fs_math::c64::C64;
-use fs_math::det;
 use fs_modal::time::linear_step::HeldMode;
+use fs_phs::harmonic::impedance::LoadedMode;
 use fs_phs::mechanical::{LinearLoad, MutualLoad, PortMotion};
 
 fn column_of(tube: &Tube) -> Result<ClosedOpenColumn, String> {
@@ -93,22 +94,7 @@ pub fn mouth_centre(card: &Card, tube: &Tube) -> [f64; 3] {
 
 /// Nineteen equal-area points across the mouth: 1, then rings of 6 and 12.
 pub fn mouth_points(centre: [f64; 3], radius: f64) -> Vec<[f64; 3]> {
-    let ring = |n: usize, r: f64, start: f64| -> Vec<[f64; 3]> {
-        (0..n)
-            .map(|i| {
-                let t = start + TAU * i as f64 / n as f64;
-                [
-                    centre[0] + r * det::cos(t),
-                    centre[1] + r * det::sin(t),
-                    centre[2],
-                ]
-            })
-            .collect()
-    };
-    let mut points = vec![centre];
-    points.extend(ring(6, radius * (4.0_f64 / 19.0).sqrt(), 0.0));
-    points.extend(ring(12, radius * (13.0_f64 / 19.0).sqrt(), TAU / 24.0));
-    points
+    ellipse_points(centre, [[radius, 0., 0.], [0., radius, 0.]]).to_vec()
 }
 
 /// The numbers the BEM gives one tube mode at that mode's frequency, exp(-iwt).
@@ -185,49 +171,32 @@ impl Network {
             inertance: Vec::with_capacity(modes.len()),
         };
         for (mode, field) in modes.iter().zip(fields) {
-            let w0 = mode.omega_rad_s;
-            let mass0 = duct_column::acoustic_mass(gas, &column, mode);
-            if !(w0.is_finite() && w0 > 0. && mass0.is_finite() && mass0 > 0.)
-                || field
-                    .per_bar_mode
-                    .iter()
-                    .any(|z| !z.re.is_finite() || !z.im.is_finite())
-            {
-                return Err("invalid isolated mode or nonfinite mouth transfer".into());
+            if field.per_bar_mode.len() != bar_omega.len() {
+                return Err(
+                    "the mouth fields and the bar modes disagree on how many bar modes there are"
+                        .into(),
+                );
             }
-            // exp(-iwt): i dU/dt-free reactance X in p = R U + X dU/dt is -Im(Z)/w.
-            let mass = mass0 - field.reflection.im / w0;
-            if !(mass.is_finite() && mass > 0.0) {
-                return Err("the bar's reflection leaves a tube mode no mass".into());
+            let loaded = LoadedMode::new(
+                mode.omega_rad_s,
+                duct_column::acoustic_mass(gas, &column, mode),
+                mode.wall_per_s + mode.radiation_per_s,
+                field.reflection,
+            )
+            .map_err(|e| format!("tube reflection: {e}"))?;
+            out.tube
+                .push([loaded.omega_rad_s, loaded.decay_per_s, loaded.flow_scale()]);
+            let mut r = Vec::with_capacity(bar_omega.len());
+            let mut x = Vec::with_capacity(bar_omega.len());
+            for &transfer in &field.per_bar_mode {
+                let load = loaded
+                    .coupling(transfer)
+                    .map_err(|e| format!("mouth transfer: {e}"))?;
+                r.push(load.resistance);
+                x.push(load.inertance);
             }
-            let w = w0 * (mass0 / mass).sqrt();
-            let decay = ((mode.wall_per_s + mode.radiation_per_s) * 2.0 * mass0
-                + field.reflection.re)
-                / (2.0 * mass);
-            let root = mass.sqrt();
-            if !(w.is_finite() && w > 0. && decay.is_finite()) {
-                return Err("unrepresentable loaded tube mode".into());
-            }
-            out.tube.push([w, decay, 1.0 / root]);
-            out.resistance
-                .push(field.per_bar_mode.iter().map(|g| g.re / root).collect());
-            out.inertance.push(
-                field
-                    .per_bar_mode
-                    .iter()
-                    .map(|g| -g.im / (w0 * root))
-                    .collect(),
-            );
-        }
-        if out
-            .resistance
-            .iter()
-            .any(|row| row.len() != bar_omega.len())
-        {
-            return Err(
-                "the mouth fields and the bar modes disagree on how many bar modes there are"
-                    .into(),
-            );
+            out.resistance.push(r);
+            out.inertance.push(x);
         }
         let nearest: Vec<Option<usize>> = bar_omega
             .iter()

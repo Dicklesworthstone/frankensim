@@ -95,10 +95,23 @@ output changes.
   ambiguous entries and viscosity in Pa s. `fs_material::visco` evaluates
   the modal damping. A fitted loss retains its stated measurement scope.
 - Each air mode uses `fs_modal::time::linear_step::HeldMode`.
+  `fs_phs::harmonic::impedance::LoadedMode` applies the reflected load
+  and normalizes the mouth transfers at the isolated column frequency.
+  The 19-point disk is the circular case of `fs_bem`'s
+  `helmholtz::bc::incident::ellipse_points`. Its `UniformVolumePort`
+  supplies the rigid scattering drive and averages the returning pressure.
   `fs_phs::mechanical::MutualLoad` applies reciprocal forces to the retained
   pairs. Positive mass and resistance forms do not certify the lagged time
   step or the nearest-mode approximation. The cavity uses `PressureQuad`
   with the existing covered fraction and whole-face mean displacement.
+- The bar samples its actual structural nodes through
+  `fs_bem::panel3d::SpherePanels::from_structured_grid`. Strides must divide
+  cell counts. The bar and both kettle boundaries use
+  `fs_phs::mechanical::TriangleTrace` for mean normal motion. The kettle
+  retains its inward coordinate sign and fixed wall. Its pressure reaction
+  uses `fs_phs::harmonic::impedance::surface_effort` on that same shape.
+  The pressure observer converts the complete interleaved acceleration
+  history at the output clock with `fs_modal::time::decimate::Decimator`.
 - `fs_aeroac::room::aperture::VolumeReceiver` observes volume acceleration
   at the output rate in free space (tube) or a rigid half-space (cavity).
   The point source adds no loading, screening or finite-mouth directivity.

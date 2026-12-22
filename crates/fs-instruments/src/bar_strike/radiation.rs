@@ -3,24 +3,26 @@
 //! (or a nested coarser one, `bem_stride`); the vertex displacements of each mode give its normal
 //! velocity on the panels. Rigid coordinates get no transfer here: a zero frequency has no narrow-band
 //! hold. The observer's `observer_rigid_rows` row is the only place they are heard.
-use crate::bar_strike::bar::{Mesh, TAU, hz, mesh as build_mesh};
+use crate::bar_strike::bar::{Mesh, TAU, hz};
 use crate::bar_strike::card::{Card, Tube};
 use crate::bar_strike::tube::{IsolatedMode, MouthField, mouth_centre, mouth_points};
+use fs_bem::helmholtz::bc::incident::UniformVolumePort;
 use fs_bem::helmholtz::{
     Formulation, HelmholtzError, Medium, exterior_pressure_at_points, solve_radiation_batch,
 };
 use fs_bem::panel3d::SpherePanels;
-use fs_math::{c64::C64, det};
+use fs_math::c64::C64;
 use fs_modal::ModePair;
+use fs_phs::mechanical::TriangleTrace;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Outward-oriented boundary triangles of a structured grid, as grid-node index triples. Each grid face
-/// is split along its shorter diagonal: under the cut a side face is sheared, and fs-bem resolves a
-/// wavelength along a panel's longest edge, so the longer diagonal would only lower the floor. A tie
-/// (every rectangular face, so every face of an uncut bar) keeps the a-c split.
+/// Compare every oriented node triple against the former axis-aligned builder.
+#[cfg(test)]
 pub(crate) fn boundary(mesh: &Mesh) -> Vec<[usize; 3]> {
-    split_boundary(mesh, true)
+    let (_, faces) = SpherePanels::from_structured_grid(&mesh.nodes, mesh.counts, [1; 3]).unwrap();
+    assert_eq!(faces, split_boundary(mesh, true));
+    faces
 }
 
 /// The split before the shorter-diagonal rule, every face along a-c, for the tests that compare.
@@ -29,6 +31,7 @@ pub(crate) fn boundary_along_ac(mesh: &Mesh) -> Vec<[usize; 3]> {
     split_boundary(mesh, false)
 }
 
+#[cfg(test)]
 fn split_boundary(mesh: &Mesh, shorter: bool) -> Vec<[usize; 3]> {
     let squared = |u: usize, v: usize| {
         let (p, q) = (mesh.nodes[u], mesh.nodes[v]);
@@ -98,43 +101,29 @@ pub fn surface_and_shapes_at(
     surface_and_fields_at(card, finest, &fields, stride)
 }
 
-/// The same for any fields laid out as a mode's `phi`.
+/// The same for any fields laid out as a mode's `phi`. All geometry comes
+/// from the supplied mesh. The card argument is retained for callers.
 pub fn surface_and_fields_at(
-    card: &Card,
+    _card: &Card,
     finest: &Mesh,
     fields: &[&[f64]],
     stride: [usize; 3],
 ) -> Result<(SpherePanels, Vec<Vec<f64>>), String> {
-    let counts: [usize; 3] = core::array::from_fn(|a| finest.counts[a] / stride[a]);
-    let coarse = build_mesh(card, counts);
-    let faces = boundary(&coarse);
-    let surface =
-        SpherePanels::from_triangles(faces.iter().map(|f| f.map(|v| coarse.nodes[v])).collect())
-            .map_err(|e| format!("BEM surface: {e:?}"))?;
-    let fine = finest.counts;
-    let map: Vec<usize> = (0..coarse.nodes.len())
-        .map(|node| {
-            let k = node % (counts[2] + 1);
-            let j = node / (counts[2] + 1) % (counts[1] + 1);
-            let i = node / ((counts[1] + 1) * (counts[2] + 1));
-            ((i * stride[0]) * (fine[1] + 1) + j * stride[1]) * (fine[2] + 1) + k * stride[2]
-        })
-        .collect();
+    let (surface, faces) = SpherePanels::from_structured_grid(&finest.nodes, finest.counts, stride)
+        .map_err(|e| format!("BEM surface: {e:?}"))?;
     let shapes = fields
         .iter()
         .map(|phi| {
             faces
                 .iter()
                 .zip(surface.normals())
-                .map(|(face, normal)| {
-                    face.iter()
-                        .map(|&v| (0..3).map(|c| phi[3 * map[v] + c] * normal[c]).sum::<f64>())
-                        .sum::<f64>()
-                        / 3.0
+                .map(|(&nodes, &normal)| {
+                    TriangleTrace::Cartesian { nodes, normal }.mean_normal(phi)
                 })
-                .collect()
+                .collect::<Result<Vec<_>, _>>()
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("BEM field: {e}"))?;
     Ok((surface, shapes))
 }
 
@@ -225,25 +214,12 @@ pub fn modal_transfers(
 
 /// Normal velocity on each panel that a rigid bar must answer with, per unit outward volume velocity spread over
 /// `sources`: the negative of the free field's velocity from a source p = -i w rho exp(ikr) / (4 pi r), exp(-iwt).
+/// This compatibility entry returns an empty field on invalid input. The
+/// production solve below propagates the port's diagnostic directly.
 pub fn reflected_velocity(surface: &SpherePanels, sources: &[[f64; 3]], k: f64) -> Vec<C64> {
-    let share = 1.0 / sources.len() as f64;
-    surface
-        .centroids()
-        .iter()
-        .zip(surface.normals())
-        .map(|(x, n)| {
-            let mut sum = C64::ZERO;
-            for s in sources {
-                let d: [f64; 3] = core::array::from_fn(|c| x[c] - s[c]);
-                let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                let cos_n = (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / r;
-                let travel = C64::new(det::cos(k * r), det::sin(k * r));
-                let spread = C64::new(-1.0 / r, k);
-                sum = sum + travel * spread * C64::from_re(cos_n * share / (2.0 * TAU * r));
-            }
-            sum
-        })
-        .collect()
+    UniformVolumePort::new(sources)
+        .and_then(|port| port.rigid_drive(surface, k, || false))
+        .unwrap_or_default()
 }
 
 /// At each tube mode's frequency: the mouth-mean pressure per unit modal velocity of every bar mode, and the
@@ -257,7 +233,7 @@ pub fn mouth_fields(
     isolated: &[IsolatedMode],
 ) -> Result<Vec<MouthField>, String> {
     let points = mouth_points(mouth_centre(card, tube), tube.radius_m);
-    let share = 1.0 / points.len() as f64;
+    let port = UniformVolumePort::new(&points).map_err(|e| format!("mouth: {e:?}"))?;
     let velocities: Vec<Vec<C64>> = shapes
         .iter()
         .map(|shape| shape.iter().map(|&v| C64::from_re(v)).collect())
@@ -279,31 +255,36 @@ pub fn mouth_fields(
                     }
                     let f = isolated[m].omega_rad_s / TAU;
                     let k = isolated[m].omega_rad_s / medium.sound_speed;
-                    let reflected = reflected_velocity(surface, &points, k);
-                    let mut fields: Vec<&[C64]> = velocities.iter().map(Vec::as_slice).collect();
-                    fields.push(&reflected);
-                    let out = solve_radiation_batch(
-                        surface,
-                        k,
-                        medium,
-                        &fields,
-                        Formulation::BurtonMiller,
-                    )
-                    .map_err(|e| format!("tube mode at {f:.1} Hz: BEM solve: {e:?}"))
-                    .and_then(|solved| {
+                    let out = (|| {
+                        let reflected = port
+                            .rigid_drive(surface, k, || false)
+                            .map_err(|e| format!("mouth drive at {f:.1} Hz: {e:?}"))?;
+                        let mut fields: Vec<&[C64]> =
+                            velocities.iter().map(Vec::as_slice).collect();
+                        fields.push(&reflected);
+                        let solved = solve_radiation_batch(
+                            surface,
+                            k,
+                            medium,
+                            &fields,
+                            Formulation::BurtonMiller,
+                        )
+                        .map_err(|e| format!("tube mode at {f:.1} Hz: BEM solve: {e:?}"))?;
                         let mut mean = Vec::with_capacity(solved.len());
                         for s in &solved {
                             let p = exterior_pressure_at_points(surface, s, medium, &points)
                                 .map_err(|e| format!("mouth pressure at {f:.1} Hz: {e:?}"))?;
-                            let sum = p.iter().fold(C64::ZERO, |a, b| a + *b);
-                            mean.push(sum * C64::from_re(share));
+                            mean.push(
+                                port.mean_pressure(&p)
+                                    .map_err(|e| format!("mouth mean at {f:.1} Hz: {e:?}"))?,
+                            );
                         }
                         let reflection = mean.pop().ok_or("no reflection field")?;
                         Ok(MouthField {
                             per_bar_mode: mean,
                             reflection,
                         })
-                    });
+                    })();
                     if let Ok(mut slot) = results[m].lock() {
                         *slot = Some(out);
                     }

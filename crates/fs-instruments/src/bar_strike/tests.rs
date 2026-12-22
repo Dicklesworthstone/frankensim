@@ -20,6 +20,35 @@ fn blank() -> Card {
     Card::load(&path, &root()).expect("the shipped blank card parses")
 }
 
+#[test]
+fn g3_nested_field_uses_the_supplied_geometry_and_its_motion() {
+    let card = blank();
+    let mut mesh = bar::mesh(&card, [2; 3]);
+    for node in &mut mesh.nodes {
+        let [x, y, z] = *node;
+        *node = [1.0 - y, x, z + 0.2 * x];
+    }
+    // Uniform dilation about the origin has normal speed x · n at every face.
+    let field: Vec<_> = mesh.nodes.iter().flatten().copied().collect();
+    let (surface, velocity) =
+        radiation::surface_and_fields_at(&card, &mesh, &[&field], [2, 1, 1]).unwrap();
+    assert_eq!(velocity[0].len(), 32);
+    for ((p, n), speed) in surface
+        .centroids()
+        .iter()
+        .zip(surface.normals())
+        .zip(&velocity[0])
+    {
+        assert!(p[0] > 0.9);
+        let exact = (0..3).map(|k| p[k] * n[k]).sum::<f64>();
+        assert!((speed - exact).abs() < 1e-14);
+    }
+    for stride in [[0, 1, 1], [1, 3, 1]] {
+        assert!(radiation::surface_and_fields_at(&card, &mesh, &[&field], stride).is_err());
+    }
+    assert!(radiation::surface_and_fields_at(&card, &mesh, &[&field[..6]], [1; 3]).is_err());
+}
+
 /// G1/G3. A half-millisecond held pulse followed by exactly 50 damped periods.
 /// Equal phase gives E(t)/E(0) = exp(-2 gamma t) even when the phase is unknown.
 #[test]

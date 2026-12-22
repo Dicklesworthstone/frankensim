@@ -1,6 +1,7 @@
 //! Actual head, rigid bearing annulus and independently supplied closed outer wall.
 //! The pressure basis keeps its INNER wall; this mesh is the EXTERIOR boundary.
 use super::{Error, model::rim, spec::Spec};
+use fs_phs::mechanical::TriangleTrace;
 use fs_plate::{ModePair, shell::head::TensionedDisk};
 use std::collections::BTreeMap;
 
@@ -15,6 +16,8 @@ impl Boundary {
     pub fn new(spec: &Spec, film: &TensionedDisk, modes: &[ModePair]) -> Result<Self, Error> {
         spec.validate_exterior()?;
         if film.spec.radius_m != spec.head.radius_m || modes.is_empty() || modes.len() > 32
+            || film.mesh.nodes.len().checked_mul(3)!=Some(film.model.dof_map.len())
+            || film.mesh.tris.iter().flatten().any(|&i|i>=film.mesh.nodes.len())
             || modes.iter().any(|m| m.phi.len()!=film.model.free || m.phi.iter().any(|p| !p.is_finite()))
         { return Err("exterior requires the same complete head geometry and basis".into()); }
         let edges = rim(film);
@@ -69,9 +72,10 @@ impl Boundary {
             return Err("unrepresentable acoustic bounds".into());
         }
         let mut weights=vec![vec![0.0;panels];modes.len()];
-        for (row,mode) in weights.iter_mut().zip(modes) {
-            for (i,tri) in film.mesh.tris.iter().enumerate() {
-                row[i]=-tri.iter().map(|&node|film.model.dof_map[3*node].map_or(0.0,|j|mode.phi[j])/3.0).sum::<f64>();
+        for (i,tri) in film.mesh.tris.iter().enumerate() {
+            let trace=TriangleTrace::Transverse(tri.map(|node|film.model.dof_map[3*node]));
+            for (row,mode) in weights.iter_mut().zip(modes) {
+                row[i]=-trace.mean_normal(&mode.phi)?;
             }
         }
         Ok(Self {triangles,weights,radius_m:radius_m.next_up(),minimum_box_width_m})

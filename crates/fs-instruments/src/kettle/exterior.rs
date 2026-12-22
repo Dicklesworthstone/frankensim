@@ -4,6 +4,7 @@
 use super::Error;
 use fs_couple::render::plate::impact::cavity::meridian::Station;
 use fs_exec::CancelGate;
+use fs_phs::mechanical::TriangleTrace;
 use fs_plate::{ModePair, shell::head::TensionedDisk};
 use std::collections::BTreeMap;
 
@@ -106,8 +107,9 @@ impl Boundary {
             let t=tri.map(|i|film.mesh.nodes[i]);
             let area2=(t[1].0-t[0].0)*(t[2].1-t[0].1)-(t[2].0-t[0].0)*(t[1].1-t[0].1);
             if !area2.is_finite() || area2<=0.0 {return Err("reversed or degenerate moving head".into());}
-            for (j,m) in modes.iter().enumerate() {
-                weights[j][p]=-tri.iter().map(|&i|film.model.dof_map[3*i].map_or(0.0,|d|m.phi[d])/3.0).sum::<f64>();
+            let trace=TriangleTrace::Transverse(tri.map(|node|film.model.dof_map[3*node]));
+            for (row,mode) in weights.iter_mut().zip(modes) {
+                row[p]=-trace.mean_normal(&mode.phi)?;
             }
         }
         let radius_m=vertices.iter().map(|p|p[0].hypot(p[1]).hypot(p[2])).fold(0.0_f64,f64::max).next_up();
