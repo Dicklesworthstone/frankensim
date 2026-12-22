@@ -126,6 +126,16 @@ contour and its movement over those muscles are inferred. They leave
 the computed thumb force unchanged. In the single-hand views, the
 sleeves fade at the elbows so the pad stays visible from behind.
 
+The [nail card](../../anatomy/human/fingernails.json) uses the distal
+joint breadth and nail curvature from [Jung et al., table 1](https://record.plasticsurgery.or.kr/upload/pdf/aps-42-753.pdf#page=3).
+For each finger scale that breadth by the ratio of proximal to distal
+breadths in [Greiner, dimensions 13–15, 25–27, 37–39 and 49–51](https://dtic.minsky.ai/index/ADA244533/pdf).
+The thumb has a single interphalangeal joint. Where adjacent knuckles
+meet, the drawing shares the available space between the two pads of
+skin. These are estimates for a close view, as are the folds, skin
+relief and optical depth in the studio light. The nail edge and the
+wire follow the same solved motion in both views.
+
 In A2 bar 14 let the thumb recede under the falling melody. The little
 finger leaves low G as the ring finger reaches D on the second string.
 Keeping it down through that turn of the wrist would overextend the

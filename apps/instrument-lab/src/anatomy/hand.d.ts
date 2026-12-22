@@ -8,7 +8,8 @@ type Ray={
   joints:number[][]; along:number[]; bend:number[];
   opposed:boolean; shortNail:boolean; nailRoll?:number; slope?:number;
   palmDown?:boolean;
-  contour?:{radii:number[]; nail:{jointWidth:number; width:number; length:number; radius:number}};
+  contour?:{radii:number[]; nail:{jointWidth:number; width:number; length:number; radius:number};
+    breadth?:number[]|null};
   active:boolean; pressure:number; indent:number; nailBend:number;
   nailEdge?:{offset:number[]; normal:number[]; tangent:number[]; radius:number; weight:number;
     relief:(station:number)=>number; bearing?:(across:number,station:number)=>number};
@@ -16,7 +17,7 @@ type Ray={
   support?:(x:number,y:number)=>number;
   pulp?:(x:number,y:number,z:number,volar:number)=>number;
 };
-export function makeHandView(group:Group,options?:{solidForearm?:boolean}):(grip:{
+export function makeHandView(group:Group,options?:{solidForearm?:boolean;closeSkin?:boolean}):(grip:{
   poses:Ray[];
   conform?:(positions:number[]|Float32Array)=>void;
   arms:{shoulder:Vector3;wrist:Vector3;elbow:Vector3;closeUp?:boolean}[];

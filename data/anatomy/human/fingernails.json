@@ -1,6 +1,8 @@
 {
   "source": "Jung et al. (2015), Fingernail Configuration, Table 1, means for men. doi:10.5999/aps.2015.42.6.753",
   "order": ["thumb", "index", "middle", "ring", "little"],
+  "breadthSource": "Greiner, Hand Anthropometry of U.S. Army Personnel (1991), ADA244533, dimensions 13/15, 25/27, 37/39, 49/51. Male means in mm, proximal then distal interphalangeal breadth. Scale by the ratio within a digit only. The thumb has one IP joint.",
+  "breadth": [null, [23.0,20.1], [22.5,19.8], [21.4,18.5], [19.2,17.4]],
   "digits": [
     {"jointWidth":22.3, "width":15.2, "length":14.7, "radius":11.4},
     {"jointWidth":18.8, "width":12.3, "length":13.0, "radius":8.9},

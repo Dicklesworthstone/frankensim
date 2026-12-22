@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {Group,MeshStandardMaterial} from "three";
+import {Group,MeshStandardMaterial,Raycaster,Vector3} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
 import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
@@ -1048,6 +1048,18 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   checkArms(arms);
   assert.ok(poses[0].active&&poses[0].pressure>0);
   const skin=root.children[0].children[0].geometry;
+  // The first grip leaves space around the left index. Check the two
+  // distinct widths through the actual skin, in mm. Offset slightly
+  // off a mesh vertex to keep a grazing ray off a shared edge.
+  const index=poses[1],side=new Vector3(...index.bend).cross(new Vector3(...index.along)).normalize();
+  const breadth=j=>{
+    const centre=new Vector3(...index.joints[j]).addScaledVector(new Vector3(...index.bend),.01);
+    const sideHit=dir=>new Raycaster(centre,side.clone().multiplyScalar(dir))
+      .intersectObject(root.children[0].children[0],false)[0].distance;
+    return sideHit(1)+sideHit(-1);
+  };
+  assert.ok(Math.abs(breadth(1)-18.8*23/20.1)<.05);
+  assert.ok(Math.abs(breadth(2)-18.8)<.05);
   const edges=new Set(),indices=skin.index.array;
   for(let i=0;i<indices.length;i++){
     const x=indices[i],y=indices[i%3===2?i-2:i+1];

@@ -27,8 +27,9 @@ class Surface {
   constructor(parent,roughness,detail){
     this.g=new T.BufferGeometry();
     this.channels=detail?.transparent?4:3;
-    const material=new T.MeshStandardMaterial({vertexColors:true,roughness,side:T.DoubleSide,...detail});
-    if(detail)this.uv=[];
+    const Material=detail?.thickness||detail?.clearcoat?T.MeshPhysicalMaterial:T.MeshStandardMaterial;
+    const material=new Material({vertexColors:true,roughness,side:T.DoubleSide,...detail});
+    if(detail?.map)this.uv=[];
     this.mesh=new T.Mesh(this.g,material);
     this.mesh.frustumCulled=false;
     this.mesh.castShadow=this.mesh.receiveShadow=true;
@@ -235,7 +236,7 @@ function commissure(g,x,y){
 
 // Fine relief in material coordinates, attached to the same vertices
 // at every sample. The palette and the grain are illustrations.
-function grain(fabric){
+function grain(fabric,close=false){
   const n=256,N=n*n,grain=new Uint8Array(4*N),normal=new Uint8Array(4*N);
   let seed=fabric?49:67;
   const noise=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)-.5;
@@ -257,8 +258,19 @@ function grain(fabric){
     const furrow=abs(sin(12*a+37*b+5*m+4*c))**9;
     const ridge=abs(sin(8*a-23*b+3*m-6*l))**14;
     bump[k]=fabric?.18*weave+.065*noise():.074*noise()+.08*f-.071*furrow-.035*ridge;
-    const light=fabric?215+26*weave+24*c+18*noise():241+9*c+6*m+9*f+5*noise()-7*furrow;
-    grain.set([min(255,light),min(255,light+11*l),min(255,light+14*l),255],4*k);
+    if(close){
+      // In the close view the small intersecting furrows have rounded
+      // banks. A few deeper pores interrupt them. Keep both textures
+      // in the skin's reference coordinates as it stretches.
+      const pore=smooth((f-m*.4-.29)/.16);
+      const valley=(.58*furrow+.42*ridge)*(.7+.64*m);
+      bump[k]+=.12*m-.2*valley-.26*pore;
+      const light=241+16*c+12*m+13*f-32*valley-20*pore;
+      grain.set([min(255,light),min(255,light+22*l+8*c),min(255,light+27*l+5*m),255],4*k);
+    }else{
+      const light=fabric?215+26*weave+24*c+18*noise():241+9*c+6*m+9*f+5*noise()-7*furrow;
+      grain.set([min(255,light),min(255,light+11*l),min(255,light+14*l),255],4*k);
+    }
   }
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
     const i=x+y*n;
@@ -293,6 +305,30 @@ function ridges(f,x){
 const creases=Array.from({length:27},(_,i)=>
   circle(SIDES).map(([x])=>ridges((i-13)/13,x)));
 
+// The measured breadth is for an uncompressed finger. In a tight
+// grip let the facing soft tissue share the intervening space in
+// proportion to the two radii. This is a visual contact estimate.
+// Neither the axes nor the finger / object contacts move.
+function knuckleSpace(rays){
+  for(const g of rays){
+    const profile=g.p.contour,b=profile?.breadth;
+    if(!b)continue;
+    const r=profile.nail.jointWidth*.5;
+    g.head=[null,{r:r*b[0]/b[1],faces:[]},{r,faces:[]}];
+  }
+  for(let i=1;i<4;i++)for(const j of [1,2]){
+    const a=rays[i],b=rays[i+1],p=a.head?.[j],q=b.head?.[j];
+    if(!p||!q)continue;
+    const d=b.pts[j].clone().sub(a.pts[j]),distance=d.length();
+    const u=distance/(p.r+q.r);
+    if(!distance||u>=1.12)continue;
+    d.divideScalar(distance);
+    const weight=smooth((1.12-u)/.12);
+    p.faces.push({n:d,limit:p.r*u,weight});
+    q.faces.push({n:d.clone().negate(),limit:q.r*u,weight});
+  }
+}
+
 // Flexion opens the dorsal knuckle. The palmar folds close into the
 // angle between the links. Interpolating a circular tube there gives a
 // self-intersection long before the phalanges reach full flexion.
@@ -305,6 +341,10 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
   const profile=g.p.contour;
   const curved=profile&&!g.p.palmDown;
   const from=profile&&g.girth[j],to=profile&&g.girth[j+1];
+  const head=g.head?.[j];
+  const faces=head?.faces.map(({n,limit,weight})=>({
+    x:n.dot(g.side),y:n.dot(top),z:n.dot(mid),limit,weight
+  }));
   for(let i=-13;i<=13;i++){
     const f=i/13,t=abs(f),one=1-t;
     const reach=f<0?approach:run;
@@ -312,7 +352,8 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
     // A pair of condyles wider than the shaft, under one continuous
     // sleeve. Scale the distal joint to the supporting finger.
     const articular=profile?(j===1?from:sqrt(.5*profile.nail.jointWidth*from)):0;
-    const width=profile?between(shaft,articular,(j===1?.84:.52)*smooth(one))
+    const width=head?between(shaft,head.r,smooth(one))
+      :profile?between(shaft,articular,(j===1?.84:.52)*smooth(one))
       +(curved?(.44*bell((t-.24)/.21)-.26*bell((f-.58)/.25))*smooth(one):0)
       :r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22))
       *(g.p.palmDown?(j===1?1.12:1.075):1);
@@ -352,6 +393,26 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
       if(detail)colour.lerp(knuckleTint,(curved?.63:.44)*one*dorsal)
         .lerp(crease,(curved?.29:.16)*line+.054*bell((f-.4)/.2)*dorsal)
         .lerp(warm,j===2?.19*smooth(f):0);
+      if(g.close&&dorsal>0){
+        // Split the dorsal folds over the two condyles. They spread
+        // in flexion, leaving a slight rise over the extensor slip.
+        const arc=f+shift+.066*x*x;
+        const fan=(.14+.058*sa)*(.86+.21*x);
+        const folds=(.8*bell((arc+fan)/.058)+bell((arc-fan)/.067)
+          +.59*bell((arc+2.16*fan-.065*x)/.075))*ends*dorsal*(1-.58*sa);
+        const slip=dorsal*bell((x+.08*f)/.26)*bell(f/.68);
+        a[1]+=.19*slip-.16*folds;
+        a[3]*=1-.26*folds;
+        colour.lerp(extensor,.31*slip).lerp(crease,.41*folds);
+      }
+      if(faces?.length)for(const face of faces){
+        const over=face.x*a[0]+face.y*a[1]+face.z*a[2]-face.limit;
+        if(over<=-.4)continue;
+        const press=(over<.4?square(over+.4)/1.6:over)*face.weight*smooth(one);
+        a[0]-=face.x*press;
+        a[1]-=face.y*press;
+        a[2]-=face.z*press;
+      }
     });
   }
 }
@@ -497,6 +558,12 @@ function flesh(sheet,g){
   const distalC=cos(g.phase-roll),distalS=sin(g.phase-roll);
   let pad=false;
   const point=v(),radial=v();
+  // The soft tissue can be much wider than the matrix, especially on
+  // the thumb. Fair the dorsal skin into the proximal nail fold over
+  // the last few mm of shaft. Measure along the rolled nail, since a
+  // row of the bent joint need not be perpendicular to that axis.
+  const matrixAt=g.close&&p.contour&&!opposes(p)?tip.axial(matrix):null;
+  let nearMatrix=false;
   function ring(at,axis,up,profile){
     sheet.ring(n,sheet.cursor===first*3);
     const lat=opposes(p)?perp(up,axis):pad&&roll?tip.side:side;
@@ -528,6 +595,18 @@ function flesh(sheet,g){
           point.addScaledVector(u,commissure(g,x,y)*[.75,.36,.10][line]);
         }
         px=point.x;py=point.y;z=point.z;
+      }
+      if(nearMatrix){
+        point.set(px,py,z).sub(tip.tip);
+        const length=point.dot(tip.axis)-matrixAt;
+        const high=point.dot(tip.up);
+        if(length> -5.6&&length<.7&&high>0){
+          const u=point.dot(tip.side)/tip.half;
+          const weight=smooth((length+5.6)/4.8)*smooth(1-length/.7)
+            *smooth((1.06-abs(u))/.54)*smooth(high/4);
+          const delta=weight*(tip.blade(matrix,u)+.05-.27*length-high);
+          px+=delta*tip.up.x;py+=delta*tip.up.y;z+=delta*tip.up.z;
+        }
       }
       // A contact owner can supply its unloaded pad curvature. Use
       // the same profile on the outer skin and the exposed pulp.
@@ -580,6 +659,7 @@ function flesh(sheet,g){
     for(const f of [.25,.5,.75]){
       shaft(shift(b,w,between(run,span-before,f)),w,back[1],middle*(1-.018*sin(PI*f)));
     }
+    nearMatrix=matrixAt!==null;
     knuckleSkin(ring,g,2,6.75,run2,before);
     for(const f of [.25,.5,.75,1]){
       shaft(shift(c,t,between(run2,end,f)),t,back[2],distal*(1-.012*smooth(f)));
@@ -602,6 +682,7 @@ function flesh(sheet,g){
     [-8.4,6.59,6.44],[-6.9,6.57,6.52],[-5.36,6.38,6.42],[-4.35,6.15,6.19],
     [-3.43,5.79,5.64],[-2.7,5.37,5.11],[-1.94,4.86,4.41],[-1.29,4.19,3.72],
     [-.82,3.54,3.03],[-.43,2.79,2.16],[-.18,1.92,1.42],[-.055,1.05,.76]]){
+    nearMatrix=matrixAt!==null&&z<matrix+1;
     const progress=smooth(1+z/13);
     const origin=tip.at(z,progress);
     ring(origin,tip.axis,tip.up,(x,y,a)=>{
@@ -658,9 +739,13 @@ const nailBeds=[false,true].map(left=>{
       const z=between(matrix,margin(left),f)+round*(1.82-3.83*f)+(left?0:.33*x*f);
       const free=smooth((f-(left?.903:.813)+.048*round)*24);
       const q=alongBlade(z,left);
+      const moon=smooth((.21-.15*x*x-f)/.064)*smooth(f/.071);
+      const rim=bell((f-(left?.887:.811)+.048*round)/.032);
       points.push({z,progress:smooth(1+z/13),lat:4.98*u,height:arch(q,u),flex:q**3,
         bevel:.31*x**8,curve:.57*(1-f)**18,row:i,join:i>0&&j>0,
         tint:bed.clone().lerp(pale,.49*bell((f-.13+.058*x*x)/.08)).lerp(edge,free),
+        natural:bed.clone().lerp(crease,.18*x**4).lerp(edge,.53*moon)
+          .lerp(warm,.23*rim).lerp(edge,free),
         shade:(i>=18?.79:1)-.1*x*x});
     }
   }
@@ -698,7 +783,7 @@ function nail(sheet,g){
         .addScaledVector(normal,height).addScaledVector(tangent,dz),weight);
     }
     if(marginFit)marginFit(point.sub(tip),false).add(tip);
-    const k=sheet.point(point.x,point.y,point.z,q.tint,q.shade);
+    const k=sheet.point(point.x,point.y,point.z,g.close?q.natural:q.tint,q.shade);
     if(sheet.faces&&q.join){
       const a=k-nailSteps-2,b=k-nailSteps-1;
       sheet.faces.push(a,k-1,k,a,k,b);
@@ -1282,9 +1367,16 @@ function interdigit(sheet,rays){
 
 // The caller places the local frame and supplies ten articulated poses.
 // A palm surface and distributed pressure contacts are optional.
-export function makeHandView(group,{solidForearm=false}={}){
+export function makeHandView(group,{solidForearm=false,closeSkin=false}={}){
   const layer=(r,detail)=>new Surface(group,r,detail);
-  const skinLayer=layer(.565,grain(false)),nails=layer(.31);
+  // In a metre-scale scene these assumed optical depths enable the
+  // studio renderer's shadow-thickness and wrapped diffuse lighting.
+  // Leave glass transmission off. In WebGL the relief, roughness and
+  // nail finish also work without the subsurface approximation.
+  const skinLayer=closeSkin?layer(.49,{...grain(false,true),ior:1.4,
+    thickness:.016,attenuationDistance:.0023,attenuationColor:tint(0xa84020)})
+    :layer(.565,grain(false));
+  const nails=closeSkin?layer(.35,{ior:1.51,clearcoat:.38,clearcoatRoughness:.23}):layer(.31);
   // Faded sleeve ends must leave the background depth intact for the
   // WebGPU renderer's screen-space lighting.
   const weave={...grain(true),side:T.FrontSide};
@@ -1302,11 +1394,13 @@ export function makeHandView(group,{solidForearm=false}={}){
     nails.mesh.visible=!bonesOnly;
     fibres.mesh.visible=cushion.mesh.visible=cut&&!bonesOnly;
     const guides=grip.poses.map(guide);
+    if(closeSkin)for(const g of guides)g.close=true;
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
       const rest=start?grip.palm:null,first=skinLayer.cursor;
       const bases=palm(layers,rays,cut,grip.arms[start/5]);
       if(!cut){
+        if(closeSkin)knuckleSpace(rays);
         const end=skinLayer.cursor/3;
         const starts=[];
         for(const ray of rays){

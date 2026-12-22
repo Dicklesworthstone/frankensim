@@ -10,9 +10,9 @@ import nails from "../../../data/anatomy/human/fingernails.json" with {type:"jso
 // Mirror the same adult hand around the two grips. The measured widths
 // describe the plate, not the smaller strip loaded by a single string.
 // Estimate the soft envelopes from the breadth of each distal joint.
-const contours=nails.digits.map(nail=>{
+const contours=nails.digits.map((nail,d)=>{
   const r=nail.jointWidth/2;
-  return {radii:[1.05*r,r,.82*r,.71*r],nail};
+  return {radii:[1.05*r,r,.82*r,.71*r],nail,breadth:nails.breadth[d]};
 });
 
 // Height in mm in the same moving contact frame as Finger::strike.
@@ -87,7 +87,7 @@ export function makeHands(parent,assembly){
   group.scale.setScalar(.001);
   group.position.x=assembly.saddle;
   parent.add(group);
-  const draw=makeHandView(group,{solidForearm:true});
+  const draw=makeHandView(group,{solidForearm:true,closeSkin:true});
   let previous;
   return d=>{
     group.visible=d.showHands;
