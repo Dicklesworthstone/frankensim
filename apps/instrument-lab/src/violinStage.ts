@@ -863,16 +863,17 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       direction=new V(.32,-.63,.8);
     }
     if(view===7){
-      // Look across the player's right shoulder line. The board runs
-      // out towards the left hand, with the E side lower than the G.
-      // Rotate the entire assembly so the bow and fingers stay seated.
-      const up=new V(-.5,.06,Math.sqrt(.75)).normalize();
-      const front=new V(.57,.82,.27).projectOnPlane(up).normalize();
+      // Frame the entire stroke, including the tip at the E-string
+      // frog and the right elbow at full extension on G. The swept
+      // envelope is wider than the instrument. Keep the camera fixed
+      // through crossings so the violin stays still under the hands.
+      const up=new V(-.22,-.51,.83).normalize();
+      const front=new V(.44,.65,.59).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
-      controls.target.set(.038,-.071,-.052).applyEuler(group.rotation);
-      size=Math.max(.65,1.07/camera.aspect);
-      direction=new V(-.12,.40,1);
+      controls.target.set(.112,-.157,-.005).applyEuler(group.rotation);
+      size=Math.max(.82,1.33/camera.aspect);
+      direction=new V(0,0,1);
     }
     if(view===8||view===9){
       group.rotation.z=view===8?3.24:-1.14;
@@ -887,7 +888,9 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       direction=scroll?new V(-1,.25,.52):side?new V(-.79,.42,.24):new V(.18,.12,-1);
     }
     if(camera.aspect<.84&&view===2)size=.50;
-    camera.position.copy(controls.target).addScaledVector(direction.normalize(),size/.574);
+    const distance=size/.574;
+    controls.maxDistance=Math.max(2.3,distance);
+    camera.position.copy(controls.target).addScaledVector(direction.normalize(),distance);
     if(!controls.update())void draw();
   }
   function follow(view:number){
@@ -1128,7 +1131,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   canvas.addEventListener("webglcontextrestored",()=>{dead=false;status.textContent="WebGL fallback";resize()});
   return {reset,history:flexure.history,pinPeak:flexure.pinPeak,zoom(factor:number){
     const d=camera.position.clone().sub(controls.target);
-    camera.position.copy(controls.target).add(d.setLength(T.MathUtils.clamp(d.length()*factor,.024,2.3)));
+    camera.position.copy(controls.target).add(d.setLength(T.MathUtils.clamp(d.length()*factor,controls.minDistance,controls.maxDistance)));
     controls.update();
   },dispose(){
     dead=true;cancelAnimationFrame(pending);observer.disconnect();controls.dispose();renderer.dispose();
