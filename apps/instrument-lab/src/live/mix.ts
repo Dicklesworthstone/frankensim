@@ -1,8 +1,12 @@
 // Client for `fs-live-mix` (public/live/mix-worklet.js): several live engine Workers, each a
-// lane whose audio is stamped with the context frame it plays at, summed in lock-step with the
+// lane whose audio is stamped with the frame it plays at, summed in lock-step with the
 // AudioContext clock. See public/live/lane.js for the Worker side.
+//
+// Frames are frames of the music: the context's own until the music is held, and later by the time
+// it stood still after that. `frame()` converts.
 
 import { LIVE_BASE_URL, LIVE_SAMPLE_RATE, LiveRefusal, loadWorkletModule } from "./liveAudio";
+import type { AheadLane, ClockChange, Progress, ScorePlay } from "./ahead";
 import type { GasSourceOptions, PianoEngineOptions } from "./pianoClient";
 export type { GasSourceOptions } from "./pianoClient";
 
@@ -24,10 +28,20 @@ export interface LiveMix {
   attach(id: string, port: MessagePort): void;
   dropLane(id: string): void;
   /**
-   * Discard queued audio at context frames >= `from` (default: now) of lane `id`, or of every
-   * lane; older-epoch audio still in flight is kept only before `from` (see lane resync).
+   * Stop the music now, with a 5 ms ramp, and discard every lane's audio older than `epoch`. Resolves
+   * with the frame the music then stands at, for the lanes' `resync(epoch, frame, play)`.
    */
-  flush(opts?: { id?: string; from?: number; epoch?: number }): void;
+  cut(epoch: number): Promise<number>;
+  /** Stop the music where it is; `go` plays on from that very sample. */
+  hold(): void;
+  /** Play on a few milliseconds from now; returns that context frame. */
+  go(): number;
+  /** While on, the mixer holds by itself rather than play past what a lane has delivered. */
+  guard(on: boolean): void;
+  /** The music's frame at context frame `at` (default: now), also before the last hold (output latency). */
+  frame(at?: number): number;
+  /** The music stopped at `frame` or left it, at context frame `at`; `short`: the lane that ran out. */
+  onClock(listener: (c: ClockChange) => void): () => void;
   onStats(listener: (frame: number, lanes: Record<string, LaneStats>) => void): () => void;
   dispose(): void;
 }
@@ -42,8 +56,28 @@ export async function createLiveMix(context: AudioContext, destination: AudioNod
   const node = new AudioWorkletNode(context, "fs-live-mix", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [channels] });
   node.connect(destination);
   const listeners = new Set<(frame: number, lanes: Record<string, LaneStats>) => void>();
-  node.port.onmessage = (e: MessageEvent<{ type: string; frame: number; lanes: Record<string, LaneStats> }>) => {
-    if (e.data?.type === "stats") for (const l of listeners) l(e.data.frame, e.data.lanes);
+  const clockListeners = new Set<(c: ClockChange) => void>();
+  const cuts = new Map<number, (frame: number) => void>();
+  // where the music was at the last few changes; a `planned` one is this page's own guess at a coming go
+  let changes: { at: number; frame: number; running: boolean; planned?: boolean }[] = [{ at: 0, frame: 0, running: true }];
+  const contextFrame = () => context.currentTime * context.sampleRate;
+  const frame = (at = contextFrame()): number => {
+    let i = changes.length - 1;
+    while (i > 0 && changes[i]!.at > at) i--;
+    const c = changes[i]!;
+    return c.running ? c.frame + Math.max(0, at - c.at) : c.frame;
+  };
+  node.port.onmessage = (e: MessageEvent<{ type: string; frame: number; lanes: Record<string, LaneStats> } & ClockChange>) => {
+    const m = e.data;
+    if (m?.type === "stats") for (const l of listeners) l(m.frame, m.lanes);
+    else if (m?.type === "clock") {
+      changes = [...changes.filter((c) => !c.planned).slice(-15), { at: m.at, frame: m.frame, running: !m.held }];
+      if (m.cut !== undefined) {
+        cuts.get(m.cut)?.(m.frame);
+        cuts.delete(m.cut);
+      }
+      for (const l of clockListeners) l(m);
+    }
   };
   return {
     context,
@@ -54,8 +88,31 @@ export async function createLiveMix(context: AudioContext, destination: AudioNod
     dropLane(id: string): void {
       node.port.postMessage({ type: "drop", id });
     },
-    flush(opts = {}): void {
-      node.port.postMessage({ type: "flush", ...opts });
+    cut(epoch: number): Promise<number> {
+      return new Promise((resolve) => {
+        cuts.set(epoch, resolve);
+        node.port.postMessage({ type: "cut", epoch });
+      });
+    },
+    hold(): void {
+      node.port.postMessage({ type: "hold" });
+    },
+    go(): number {
+      // ~20 ms, on a quantum: long enough for the message to be there first. If it is not, the music
+      // leaves with the message, and the clock's own report corrects this guess
+      const at = Math.ceil((contextFrame() + 0.02 * context.sampleRate) / 128) * 128;
+      const last = changes[changes.length - 1]!;
+      if (!last.running) changes = [...changes, { at, frame: last.frame, running: true, planned: true }];
+      node.port.postMessage({ type: "go", at });
+      return at;
+    },
+    guard(on: boolean): void {
+      node.port.postMessage({ type: "guard", on });
+    },
+    frame,
+    onClock(listener) {
+      clockListeners.add(listener);
+      return () => clockListeners.delete(listener);
     },
     onStats(listener) {
       listeners.add(listener);
@@ -63,6 +120,9 @@ export async function createLiveMix(context: AudioContext, destination: AudioNod
     },
     dispose(): void {
       listeners.clear();
+      clockListeners.clear();
+      for (const resolve of cuts.values()) resolve(frame());
+      cuts.clear();
       node.port.postMessage({ type: "dispose" }); // the worklet closes every lane port and stops processing
       node.port.onmessage = null;
       node.disconnect();
@@ -230,13 +290,14 @@ export interface KitReady {
   h: number;
   radius: number;
   scale: number;
-  realtime: number;
+  /** The measured speed at this grid; absent for a lane that is computed ahead (`handOver`). */
+  realtime?: number;
   /** Receiver sensitivity [FS/Pa] applied to physical pressure. */
   pressureGain?: number;
   /** Monitor calibration. Common pressure always reports 1 and "none". */
   levelFix?: number;
   levels?: "ok" | "none";
-  /** Grids of the search whose build refused, with the engine's text; empty when none did (absent from an older worker). */
+  /** Grids of the list whose build refused, with the engine's text; empty when none did (absent from an older worker). */
   refused?: { scale: number; message: string }[];
 }
 export interface KitField {
@@ -268,34 +329,33 @@ export interface LaneWorkerStats {
   /** Piano: sounding-string mechanical steps exceeding slope/strain bounds or losing positive tension. */
   stretchOutOfDomain?: number;
   forcedRetirements?: number;
-  /** Piano: the dynamic string mode cap the load governor grants now, and the one asked for. */
-  modeCap?: number;
-  fullModeCap?: number;
-  courseModeBudget?: number;
-  governorDown?: number;
-  governorUp?: number;
 }
 
 /** A mechanical command: either a stick impact or a pedal force, never an audio envelope. */
 export type KitAction = { x: number; y: number; speed: number } | { pedalForceN: number; transitionSeconds: number };
-/** A fixed-score command at an absolute context frame; simultaneous commands retain their order. */
+/** A fixed-score command at an absolute frame of the music; simultaneous commands retain their order. */
 export type KitScoreEvent = { frame: number } & KitAction;
 /** A key or pedal event of a fixed score (one operation per event; silent lifts a key without a strike). */
 export interface PianoScoreEvent { frame: number; on?: number; off?: number; silent?: number; speed?: number; sustain?: number; unaCorda?: boolean; sostenuto?: boolean }
 
 /** One kit piece computed in its own Worker, playing into a lane of the mix. */
-export class KitLane {
+export class KitLane implements AheadLane {
   readonly piece: string;
   readonly ready: Promise<KitReady>;
   onField: ((f: KitField) => void) | null = null;
   onBurst: ((b: KitBurst) => void) | null = null;
   onStats: ((s: LaneWorkerStats) => void) | null = null;
+  /** About every 0.1 s: computed up to `frame`, which took `busyMs` of wall time since the last resync. */
+  onProgress: ((p: Progress) => void) | null = null;
   private readonly lane: LaneWorker<KitReady>;
   private readonly worker: Worker;
 
   /**
    * `chunk`: most frames per audio message (default 128; a score lane far ahead can send larger ones, see lane.js).
-   * `benchMs`: how much of one stroke each grid is timed over (default 112 ms; see kit/worker.js).
+   * `handOver`: play a score that is computed ahead at any speed; audio and fields leave the Worker that
+   * many frames before their time, and nothing is ever skipped (./ahead.ts, lane.js).
+   * `scales`: grid coarsenings, finest first; the first the engine can build plays (./detail.ts).
+   * `benchMs`: how much of one stroke the reported speed is measured over (default 112 ms; see kit/worker.js).
    * `gasRecord`: one canonical gas-state record retained through grid trials and rebuilding; an
    * explicit record requires an engine with material-atmosphere support.
    * `gasSources`: canonical source triples for a thermochemical gas record;
@@ -305,12 +365,13 @@ export class KitLane {
    * `hihatPedal`: settle the shared `hihat` under this force before benchmarking and playing it.
    * The same gas/material sources and cymbal motion are retained through later pedal commands.
    */
-  constructor(mix: LiveMix, piece: string, opts: { gain?: number; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; scales?: number[]; minRealtime?: number; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { gain?: number; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);
       else if (m.type === "burst") this.onBurst?.(m as unknown as KitBurst);
       else if (m.type === "stats") this.onStats?.(m as unknown as LaneWorkerStats);
+      else if (m.type === "progress") this.onProgress?.(m as unknown as Progress);
     });
     this.worker = this.lane.worker;
     this.ready = this.lane.ready;
@@ -333,9 +394,13 @@ export class KitLane {
   stopScore(): void {
     this.worker.postMessage({ type: "stopScore" });
   }
-  /** After `mix.flush({ id: piece, epoch })`: render for the clock as it is now. */
-  resync(epoch: number): void {
-    this.worker.postMessage({ type: "resync", epoch });
+  /** After `mix.cut(epoch)` answered `frame`: start afresh there, from rest, with `play` or silence. */
+  resync(epoch: number, frame: number, play?: ScorePlay): void {
+    this.worker.postMessage({ type: "resync", epoch, frame, play });
+  }
+  /** Compute up to `frames` ahead of the music. */
+  ahead(frames: number): void {
+    this.worker.postMessage({ type: "ahead", frames });
   }
   stop(): void {
     this.worker.postMessage({ type: "stop" });
@@ -348,6 +413,7 @@ export class KitLane {
   dispose(): void {
     this.onField = this.onBurst = null;
     this.onStats = null;
+    this.onProgress = null;
     this.lane.dispose();
   }
 }
@@ -355,29 +421,28 @@ export class KitLane {
 export interface PianoReady {
   info: Record<string, unknown>;
   boardCoordinates: number;
-  /** The startup probe's speed (a sustained, damped workload) at the chosen board and mode cap. */
-  realtime: number;
-  /** The dynamic string mode cap the piano starts with (chosen with the board for that headroom). */
-  modeCap?: number;
   /** Present when snapshots were requested: the board's quadrature points and mode shapes. */
   board?: { xy: Float32Array; shapes: Float32Array; modeHz: Float64Array };
   keyGeometry?: Float64Array;
 }
 
 /** The live piano computed in its own Worker, playing into a lane of the mix. */
-export class PianoLane {
+export class PianoLane implements AheadLane {
   readonly ready: Promise<PianoReady>;
   onStats: ((s: LaneWorkerStats) => void) | null = null;
-  /** engine.snapshot() for the state at context frame `frame` (only with `snapshotHz`), and its lane epoch. */
+  /** As KitLane.onProgress. */
+  onProgress: ((p: Progress) => void) | null = null;
+  /** engine.snapshot() for the state at frame `frame` (only with `snapshotHz`), and its lane epoch. */
   onSnapshot: ((frame: number, data: Float32Array, epoch: number) => void) | null = null;
   private readonly lane: LaneWorker<PianoReady>;
   private readonly worker: Worker;
 
-  /** `chunk`: most frames per audio message (default 128; a score lane far ahead can send larger ones, see lane.js). */
-  constructor(mix: LiveMix, opts: { aheadFrames?: number; chunk?: number; options?: PianoEngineOptions; gain?: number; minRealtime?: number; snapshotHz?: number; governor?: boolean } = {}) {
+  /** `chunk` and `handOver` as KitLane; without options.boardCoordinates the score board of boards.js plays. */
+  constructor(mix: LiveMix, opts: { aheadFrames?: number; chunk?: number; handOver?: number; options?: PianoEngineOptions; gain?: number; snapshotHz?: number } = {}) {
     this.lane = new LaneWorker<PianoReady>(`${LIVE_BASE_URL}/piano/lane-worker.js`, "piano-lane", "the piano engine", mix, "piano", (m) => {
       if (m.type === "snapshot") this.onSnapshot?.(m.frame as number, m.data as Float32Array, (m.epoch as number) ?? 0);
       else if (m.type === "stats") this.onStats?.(m as unknown as LaneWorkerStats);
+      else if (m.type === "progress") this.onProgress?.(m as unknown as Progress);
     });
     this.worker = this.lane.worker;
     this.ready = this.lane.ready;
@@ -394,9 +459,13 @@ export class PianoLane {
   stopScore(): void {
     this.worker.postMessage({ type: "stopScore" });
   }
-  /** After `mix.flush({ id: "piano", epoch })`: render for the clock as it is now. */
-  resync(epoch: number): void {
-    this.worker.postMessage({ type: "resync", epoch });
+  /** After `mix.cut(epoch)` answered `frame`: start afresh there, from rest, with `play` or silence. */
+  resync(epoch: number, frame: number, play?: ScorePlay): void {
+    this.worker.postMessage({ type: "resync", epoch, frame, play });
+  }
+  /** Compute up to `frames` ahead of the music. */
+  ahead(frames: number): void {
+    this.worker.postMessage({ type: "ahead", frames });
   }
   stop(): void {
     this.worker.postMessage({ type: "stop" });
@@ -409,6 +478,7 @@ export class PianoLane {
   dispose(): void {
     this.onSnapshot = null;
     this.onStats = null;
+    this.onProgress = null;
     this.lane.dispose();
   }
 }

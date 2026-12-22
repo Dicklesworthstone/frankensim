@@ -350,7 +350,7 @@ The browser engine sets an amplitude dormancy gate (`stretchDormancyRatio = 1e-6
 on the geometric transverse tension shift $EA\,\overline{u_x^2}/(2T_0)$) so
 silent-bank and decayed plain-steel strings sleep while preserving energy-ledger
 closure on sleep and wake. Even with that gate, measured V8 WASM cost on the
-`FSLPBRD2` total-loss POD boards (`probeSustained`, 600 Hz silent bank) adds
+`FSLPBRD2` total-loss POD boards (a sustained comping pattern, 600 Hz silent bank) adds
 `+42.1` to `+45.8 us/step` (`r32`: `69.0` vs `26.2 us/step`; `r128`: `99.3` vs
 `53.8 us/step`), which is more than stepping the soundboard from `r32` to `r128`
 (`+27.6 us/step`). The browser page therefore leaves longitudinal waves off by
@@ -1380,18 +1380,21 @@ the cymbal-shimmer experiment on the kit's crash.
 ## Larger live soundboards
 
 The live piano embeds a 32-coordinate board; `public/live/piano/boards/` holds 48/64/96/128-coordinate
-boards (not committed, ~17 MB) that the browser fetches only when its timing probe says it can afford
-them (`boards.js`). The score lanes (Strandbar, the player) choose board and mode cap together on a
-sustained probe (`chooseQuality`); the keyboard section chooses the largest board whose 12-key probe runs
-1.4x faster than real time (`chooseBoard`) and leaves the mode budget to its load governor. For the lanes,
-a Chromium desktop (8+ logical cores, `userAgentData.mobile` false, no data saving) starts fetching board 96,
-their usual pick there, while the embedded board is timed, so the fetch is off the start-up path. Each board the probe times is built once: the Worker keeps a copy
-(`PianoEngine.copy()`) from before the timing and plays the chosen board's copy, which renders the same
-samples as a new engine (building board 96 takes ~0.9 s, a copy under a millisecond); an engine that cannot
-copy (a wasm from an older build) builds the chosen board again. On a device too slow for even the
-embedded board at the 700-mode start floor, the piano falls back to its 16 exact low modes, started at
-the mode cap its own timing predicts (not below 700) rather than the full 2,400; the load governor takes
-it lower from there. The boards are the offline
+boards (not committed, ~17 MB) that the browser fetches when a page asks for them (`boards.js`). A page
+plays the same detail on every computer: 48 coordinates under live keys and 96 for a score, or 32 and 48
+when the visitor chooses Light (`src/live/detail.ts`). The speed of the computer never chooses, and nothing
+changes the detail while music plays.
+
+- **A score** is computed ahead. The page measures how fast the lanes run, says how long the wait is, and
+  starts once enough is ready for the music to play to its end without a gap (`src/live/ahead.ts`). No
+  note is skipped or thinned.
+- **Live keys** cannot wait. The Worker measures once, before the first note, how many string modes the
+  computer can keep moving at full detail (`liveLimit`), and the page shows it as a number of notes. When
+  one more key would pass that limit, the quietest note that is dying away ends; every other note keeps
+  all its modes.
+
+The Worker keeps a copy of the engine (`PianoEngine.copy()`) from before that measurement and plays the
+copy, which renders the same samples as a new engine. The boards are the offline
 binary's POD reductions of the same FE slice of the 16-division board the graded renders use
 (`board-rt16.fsb`); generate them natively with the engine's `gen_board` example:
 
@@ -1425,7 +1428,7 @@ decay than with every silent partial to 2.4 kHz moving; a 1200 Hz band (1,473 mo
 1.0 dB and 0 dB/s, but costs up to 25 % more per sample (V8, Strandbar; 14 % on 128 coordinates),
 and it moves the 128-coordinate error only from 0.20 to 0.15 dB. In V8 the 600 Hz bank costs
 1.31-1.36x per sample on the sustained probe on every board (its gather and kick per course are
-board-length); `boards.js`'s cost model includes it.
+board-length).
 
 The browser plays RT-0425's published laws (`wasm.rs`): its string losses, its hammer stiffness K_H on
 each unison string and its rate loss R_H in place of the estimated crush and Prony terms
@@ -1562,21 +1565,13 @@ older WASM refuse instead of substituting air.
 ## The live kit
 
 `../../crates/fs-surface-live/build-wasm.sh` compiles `fs_vkplate::live` (wasm-bindgen) into `public/live/kit/`. Each
-piece gets its own Worker (`public/live/kit/worker.js`), which times a stroke at grid scales 2.5-8
-(the snare's 6-8: its 5x and 4x sound no closer to the 1x grid than 6x; the hats' also 4.5x: on 5x
-they ring a tonal line near 558 Hz, which 4.5x weakens or drops; the kick's 6-8, the rack tom's 5-6
-and the floor tom's 4-6, the grids past which they sound no closer to the 1x grid, so their CPU
-goes to the pieces that do) and keeps the finest that
-runs 1.7x faster than real time on the device. It times from the coarse
-end and stops at the first grid that is too slow, so the costly fine grids are never built. It builds
-each grid once and keeps a copy from before the timing stroke, and the chosen grid's copy plays: a
-snare's or hi-hat's build is almost all its settle (wire preload, pedal; 0.05-0.9 s), a copy takes
-under a millisecond and plays the same samples. An engine that cannot copy (a wasm from an older
-build) gets the chosen grid built again, which plays the same samples. Each
-grid is timed over the first 112 ms of a stroke, the snare's over 450 ms: its wires touch the head
-from ~85 ms on and its steps then cost ~1.6x as much, so the short test promised ~1.5x the speed it
-kept under rapid tapping, and the snare dropped audio. The player (`src/player/`) times its snare
-the same way, at 6x or else 8x, against 1.5 (its lanes render a second ahead). A silent piece is not stepped. Strokes land where the head or cymbal is touched; the Worker sends
+piece gets its own Worker (`public/live/kit/worker.js`), which builds the grid that `src/live/detail.ts`
+declares for the piece: the same one on every computer. The list there also says why. The kick, the
+snare and the rack tom sound no closer to the 1x grid on finer grids than on the declared one, the hats
+skip 5x and 8x because a closed stroke keeps a false tone ringing there, and the cymbals gain at every
+step down to 3x, which only a score computed ahead can afford. Light plays coarser grids. A coarser grid
+is also the fallback when the engine refuses a material or load on the declared one. The Worker times the
+chosen piece once and the page says so if it is too slow to play live; it does not change the grid. A silent piece is not stepped. Strokes land where the head or cymbal is touched; the Worker sends
 the surface velocity at ~45 Hz and, after each stroke, the first 8 ms every 0.25 ms, which the
 page replays 60x slower.
 Levels: one gain per piece, set on the 5x grid: its 50 ms loudness matched to the Salamander
@@ -1677,13 +1672,11 @@ tail onto the loop's start, writes `audio/strandbar-studio.flac` and `data/stran
 same score for the live piano and kit lanes), and gives each live part the RMS of its studio part
 by running the live engines' WebAssembly in Node (`tools/strandbar_live_rms.mjs`, board 32 and the 5x
 grid). One master level serves both versions: the studio loop peaks at -1 dBFS at most and the live
-parts' sum at -2 dBFS, so the boards and grids a device picks stay under full scale.
+parts' sum at -2 dBFS, so every board and grid stays under full scale.
 
-On the page the live lanes render two seconds ahead in 512-frame messages. Each drum keeps the finest
-grid whose timing reaches 1.4x real time (`src/strandbar.ts`): the kick from 2-8x, the hi-hat from
-2.5-4.5x (4.5x drops the 558 Hz line 5x rings), 6x and then 8x; 5x is skipped, where a closed stroke
-keeps a 250 Hz component ringing ~4 s even with the rims' friction. Strandbar does not restart
-a lane on a coarser grid while it plays, so the lists end at 8x for slow devices.
+On the page the live lanes play the declared score detail (`SCORE_BOARDS` and `SCORE_GRIDS` in
+`src/live/detail.ts`) in 512-frame messages. The page computes ahead, shows the wait, and starts when the
+loop can play without a gap.
 
 ## Player piano
 

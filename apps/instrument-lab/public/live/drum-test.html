@@ -38,7 +38,7 @@ to a microphone. No samples, no normalization. This page is the engine's standal
 <div class="row">
   <button id="start">Start audio</button>
   <button id="reset" class="secondary" disabled>Silence (reset)</button>
-  <button id="calibrate" class="secondary" disabled>Re-calibrate</button>
+  <button id="time" class="secondary" disabled>Measure again</button>
   <span id="status">idle</span>
 </div>
 
@@ -100,7 +100,7 @@ const log = (text, isError = false) => {
 
 let context = null, sink = null, worker = null, analyser = null;
 let info = null, mesh = null, lastSnapshot = null, lastStats = null, displacements = null;
-let calibration = null, lastReady = null;
+let timing = null, lastReady = null;
 const waiters = [];
 const once = (predicate, timeoutMs = 30000) => new Promise((resolve, reject) => {
   const entry = { predicate, resolve };
@@ -115,6 +115,7 @@ function onWorkerMessage(event) {
   const m = event.data;
   if (m.type === 'ready') {
     info = m.info; mesh = m.mesh; lastReady = m;
+    if (m.timing) timing = m.timing;
     $('fBatter').textContent = info.heads[0].frequencies_hz.map((f) => f.toFixed(1)).join('  ');
     $('fResonant').textContent = info.heads[1].frequencies_hz.map((f) => f.toFixed(1)).join('  ');
     $('fCoupled').textContent = info.coupled_frequencies_hz.map((f) => f.toFixed(1)).join('  ');
@@ -127,9 +128,9 @@ function onWorkerMessage(event) {
     lastSnapshot = m.state; displacements = m.displacements;
   } else if (m.type === 'stats') {
     lastStats = m;
-  } else if (m.type === 'calibration') {
-    calibration = m;
-    log(`calibration: ${m.results.map((r) => `${r.substeps}:${r.measured ? r.realtimeFactor.toFixed(2) + 'x' : 'skipped'}`).join('  ')}${m.applied === false ? ' (measure only)' : ` -> ${m.chosen}`}`);
+  } else if (m.type === 'timing') {
+    timing = m;
+    log(`timing: ${m.results.map((r) => `${r.substeps}:${r.measured ? r.realtimeFactor.toFixed(2) + 'x' : 'skipped'}`).join('  ')} holds ${m.holds}`);
   } else if (m.type === 'error') {
     log(`refused [${m.code}] ${m.message}`, true);
   }
@@ -152,13 +153,13 @@ async function start(params = {}) {
   worker.onerror = (e) => log(`worker error: ${e.message}`, true);
   const ready = once((m) => m.type === 'ready' || (m.type === 'error' && m.command === 'init'), 60000);
   worker.postMessage({ type: 'init', sampleRate: context.sampleRate, port: channel.port1, params,
-    autoCalibrate: !query.has('nocal'), snapshotHz: 60, monitor: $('monitor').value,
+    timing: query.has('nocal') ? false : undefined, snapshotHz: 60, monitor: $('monitor').value,
     targetMs: query.has('target') ? Number(query.get('target')) : undefined,
     engine: query.get('engine') ?? 'auto' }, [channel.port1]);
   const first = await ready;
   if (first.type === 'error') throw new Error(first.message);
   if (context.state !== 'running') await context.resume();
-  for (const id of ['reset', 'calibrate']) $(id).disabled = false;
+  for (const id of ['reset', 'time']) $(id).disabled = false;
   requestAnimationFrame(draw);
   return first;
 }
@@ -247,10 +248,10 @@ $('speed').addEventListener('input', () => showValue($('speed')));
 $('substeps').addEventListener('change', () => worker && send('setSubsteps', { substeps: Number($('substeps').value) }));
 $('monitor').addEventListener('change', () => worker && send('setMonitor', { mode: $('monitor').value }));
 $('reset').addEventListener('click', () => send('reset'));
-$('calibrate').addEventListener('click', () => send('calibrate'));
+$('time').addEventListener('click', () => send('bench'));
 $('start').addEventListener('click', async () => {
   $('start').disabled = true;
-  $('status').textContent = 'loading WebAssembly, building the drum, calibrating...';
+  $('status').textContent = 'loading WebAssembly, building the drum, timing it...';
   try { await start(); } catch (error) { log(String(error.message ?? error), true); $('start').disabled = false; }
 });
 
@@ -280,15 +281,15 @@ async function autotest() {
     result.modes = [info.heads[0].modes, info.heads[1].modes];
     result.frequenciesHz = [info.heads[0].frequencies_hz, info.heads[1].frequencies_hz];
     result.coupledHz = info.coupled_frequencies_hz;
-    result.calibration = calibration;
-    result.chosenSubsteps = info.substeps;
+    result.timing = timing;
+    result.substeps = info.substeps;
     result.silenceBefore = await listen(300);
 
     // Measure every mechanical rate, including those that are not real time.
-    const all = once((m) => m.type === 'calibration' && m.applied === false, 120000);
+    const all = once((m) => m.type === 'timing', 120000);
     send('bench', { minFactor: 0, frames: 9600 });
     result.benchAll = (await all).results;
-    const single = once((m) => m.type === 'calibration' && m.applied === false, 120000);
+    const single = once((m) => m.type === 'timing', 120000);
     send('bench', { minFactor: 0, frames: 9600, strikeIntervalFrames: 0 });
     result.benchSingle = (await single).results;
     await sleep(300);
@@ -366,7 +367,7 @@ async function soak() {
       wider: { radial_intervals: 12, azimuths: 64, band_low_hz: 60, band_high_hz: 1000 } }[query.get('preset')] ?? {};
     const ready = await start(preset);
     result.buildMs = ready.buildMs;
-    result.calibration = calibration && calibration.results.map((r) => [r.substeps, r.measured ? Number(r.realtimeFactor.toFixed(2)) : null]);
+    result.timing = timing && timing.results.map((r) => [r.substeps, r.measured ? Number(r.realtimeFactor.toFixed(2)) : null]);
     if (query.has('substeps')) {
       const rebuilt = once((m) => m.type === 'ready' && m.rebuilt === true);
       send('setSubsteps', { substeps: Number(query.get('substeps')) });

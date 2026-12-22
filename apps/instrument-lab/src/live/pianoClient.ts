@@ -255,9 +255,20 @@ export interface PianoStats {
   stretchOutOfDomain?: number;
   renderedFrames: number;
   playedFrames: number;
-  /** What the load governor currently grants (equals the requested quality unless it stepped down). */
+  /** The limits in force for keys struck now. */
   quality: PianoQuality;
-  governorSteps: number;
+}
+
+/** How much this computer holds at full detail, measured once before the first key. */
+export interface PianoLimit {
+  /** String modes that may move at once, and about how many notes that is. */
+  modes: number;
+  notes: number;
+  /** Share of real time that the silent piano and each further note cost. */
+  idle: number;
+  perNote: number;
+  /** True when even two notes cost more than this computer has: expect gaps. */
+  short: boolean;
 }
 
 export interface PianoBenchRow {
@@ -309,13 +320,13 @@ export interface PianoEngineOptions {
   /**
    * 0/undefined = the complete embedded board (32 coordinates); 1..16 = that many exact low FE modes only;
    * 48/64/96/128 = that larger reduction of the same FE slice, fetched from `live/piano/boards/`;
-   * 'auto' = the largest board this device computes `minRealtime` (default 1.4) times faster than real time.
+   * 'auto' = the keyboard's standard board, the same on every device.
    */
   boardCoordinates?: number | 'auto';
-  /** Complete gen_board file. Omit boardCoordinates or use 0. Probes and playback use the same board. */
+  /** Complete gen_board file. Omit boardCoordinates or use 0. */
   boardBytes?: ArrayBuffer | Uint8Array;
-  minRealtime?: number;
   courseModeBudget?: number;
+  /** Omitted under live keys: measured once (`LivePianoClient.limit`). */
   maxDynamicModes?: number;
   /** Pressure mapped to 1.0 [Pa] (default 10). */
   fullScalePa?: number;
@@ -352,8 +363,6 @@ export interface LivePianoOptions extends PianoEngineOptions {
   targetMs?: number;
   /** Snapshot cadence [Hz] (default 30; 0 disables). */
   snapshotHz?: number;
-  /** Lower the mode budget automatically when rendering exceeds 80 % of real time (default true). */
-  governor?: boolean;
 }
 
 interface ReadyMessage {
@@ -361,6 +370,7 @@ interface ReadyMessage {
   board: PianoBoard;
   keyGeometry: Float64Array;
   initMs: number;
+  limit?: PianoLimit;
 }
 
 interface Pending {
@@ -430,6 +440,8 @@ export class LivePianoClient {
   readonly keyGeometry: Float64Array;
   /** Time the engine took to assemble the instrument in the worker [ms]. */
   readonly initMs: number;
+  /** Measured at start; absent when `maxDynamicModes` was given. */
+  readonly limit: PianoLimit | undefined;
 
   private readonly worker: Worker;
   private readonly sink: LiveSink;
@@ -448,6 +460,7 @@ export class LivePianoClient {
     this.board = ready.board;
     this.keyGeometry = ready.keyGeometry;
     this.initMs = ready.initMs;
+    this.limit = ready.limit;
     worker.onmessage = (event: MessageEvent) => this.receive(event.data);
     worker.onerror = (event) => this.workerFailed(event);
   }
@@ -468,7 +481,7 @@ export class LivePianoClient {
       worker.onmessage = (event: MessageEvent) => {
         const message = event.data;
         if (message?.type === 'ready') {
-          resolve({ info: message.info, board: message.board, keyGeometry: message.keyGeometry ?? new Float64Array(0), initMs: message.initMs });
+          resolve({ info: message.info, board: message.board, keyGeometry: message.keyGeometry ?? new Float64Array(0), initMs: message.initMs, limit: message.limit });
         }
         else if (message?.type === 'error') rejectStartup(new LiveRefusal(message.code ?? 'worker_error', message.message, message.command));
       };
@@ -605,7 +618,7 @@ export class LivePianoClient {
     this.send('allNotesOff');
   }
 
-  /** Limits for keys struck afterwards. Also resets what the governor grants. */
+  /** Limits for keys struck afterwards; notes already sounding keep their detail. */
   setQuality(quality: Partial<PianoQuality>): void {
     this.send('setQuality', quality);
   }
@@ -616,10 +629,6 @@ export class LivePianoClient {
 
   setSnapshotHz(hz: number): void {
     this.send('setSnapshotHz', hz);
-  }
-
-  setGovernor(on: boolean): void {
-    this.send('setGovernor', on);
   }
 
   /** Stiff-string partial frequencies [Hz] the live model retains for a key. */

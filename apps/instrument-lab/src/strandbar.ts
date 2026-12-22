@@ -4,6 +4,8 @@ import { Switch3D, type SwitchState } from "./switch3d";
 import { asset, el } from "./util";
 import { createLiveAudioContext } from "./live/liveAudio";
 import { createLiveMix, KitLane, PianoLane, type LaneWorkerStats, type LiveMix } from "./live/mix";
+import { aboutTime, ScoreAhead, type Wait } from "./live/ahead";
+import { SCORE_BOARDS, SCORE_GRIDS } from "./live/detail";
 
 interface KitEvent { offset: number; x: number; y: number; speed: number }
 interface PianoEvent { offset: number; on?: number; off?: number; speed?: number }
@@ -26,24 +28,11 @@ interface StrandbarData {
 }
 
 const SR = 48_000;
-/** Look-ahead of the live lanes, frames, and how long after Play both versions start (the lanes fill first). */
-const AHEAD = 96_000;
-/** Most frames per audio message: the lanes run two seconds ahead, so 512 (a quarter of the messages; see public/live/lane.js). */
+/** Audio leaves a lane this long before it is heard, 512 frames a message (public/live/lane.js). */
+const HAND_OVER = SR;
 const CHUNK = 512;
-const LEAD_S = 1.75;
-/**
- * The kit grids each drum may run on, finest first; the Worker keeps the finest whose timing reaches 1.4x
- * real time (kit/worker.js). Strandbar has no restart on a coarser grid while it plays, so the lists go on
- * to 8x for slow devices: with every render 4x slower, the kick and hat on 6x ran 0.92-0.96x real time and
- * lost 2-4 s of 27, while the kick on 7x and the hat on 8x lost nothing. The hat skips 7x: the Worker times
- * the coarse grids first on every device, a hat's build is mostly its pedal settle (8x 50 ms, 7x 0.11 s),
- * and where 6x is too slow 7x was too (it timed under 1.4 at 4x, so 8x played).
- * The hat also tries 4.5x: this loop on 5x rings a 558 Hz line 27 dB above the local spectrum (the studio
- * stem: 14 dB at 550 Hz); on 4.5x the line is gone (5 dB), as on 4x (see kitStage HAT_SCALES). It skips
- * 5x, where a closed stroke keeps a 250 Hz component ringing ~4 s (kitStage HAT_SCALES).
- */
-const KICK_SCALES = [2, 2.5, 3, 3.5, 4, 5, 6, 7, 8];
-const HAT_SCALES = [2.5, 3, 3.5, 4, 4.5, 6, 8];
+/** Both versions start this long after the music's clock [frames]. */
+const LEAD = 4800;
 const IDLE_STATUS = "The live engines start when you press play: a piano and two drum pieces, each in its own Worker.";
 type Phase = "idle" | "loading" | "playing";
 
@@ -137,13 +126,14 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
   let phase: Phase = "idle";
   let ctx: AudioContext | null = null;
   let buffer: AudioBuffer | null = null;
-  let source: AudioBufferSourceNode | null = null;
+  let studio: { source: AudioBufferSourceNode; gain: GainNode; shift: number } | null = null;
   let preGain: GainNode | null = null;
   let liveGain: GainNode | null = null;
   let spec: DualSpectrogram | null = null;
   let mix: LiveMix | null = null;
   let lanes: { piano: PianoLane; kick: KitLane; hihat: KitLane } | null = null;
-  let startFrame = 0;
+  let ahead: ScoreAhead | null = null;
+  let startFrame = Infinity; // the music's frame of the first beat
   let posRaf = 0;
   const laneHealth: Record<string, { late: number; gap: number; rt: number; scale?: number; board?: number }> = {};
 
@@ -162,6 +152,38 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
     idleHint.hidden = p === "playing";
   }
 
+  // the studio render follows the live clock: it stops when the live version waits and goes on with it
+  function stopStudio(): void {
+    if (!ctx || !studio) return;
+    const { source, gain } = studio;
+    studio = null;
+    const t = ctx.currentTime;
+    gain.gain.cancelScheduledValues(t);
+    gain.gain.setValueAtTime(gain.gain.value, t);
+    gain.gain.linearRampToValueAtTime(0, t + 0.005);
+    source.onended = () => gain.disconnect();
+    source.stop(t + 0.006);
+  }
+  function playStudio(into: AudioNode, frame: number, at: number): void {
+    if (!ctx || !buffer) return;
+    const shift = at - frame; // context frames the music has stood still so far
+    if (studio?.shift === shift) return; // as planned
+    stopStudio();
+    const when = Math.max(Math.ceil(ctx.currentTime * SR) + 256, at, startFrame + shift);
+    const into0 = (when - shift - startFrame) / SR;
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    source.buffer = buffer;
+    source.loop = true;
+    source.connect(gain).connect(into);
+    if (into0 > 0) {
+      gain.gain.setValueAtTime(0, when / SR);
+      gain.gain.linearRampToValueAtTime(1, when / SR + 0.005);
+    }
+    source.start(when / SR, into0 % buffer.duration);
+    studio = { source, gain, shift };
+  }
+
   // every start is a session: stop() ends it, and a start still loading finds out at its next await
   let session = 0;
   // the nodes of the session playing now (the two paths and their analysers), disconnected after it stops
@@ -173,15 +195,17 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
     cancelAnimationFrame(posRaf);
     const nodes = graph;
     graph = [];
-    // Both paths fade out now. The live lanes have rendered up to two seconds ahead, so letting the mix
+    // Both paths fade out now. The live lanes have rendered seconds ahead, so letting the mix
     // ring on played the groove's next notes for as long as it rang and then cut them off.
     if (ctx) {
       const t = ctx.currentTime;
       for (const gn of [preGain, liveGain]) if (gn) { gn.gain.cancelScheduledValues(t); gn.gain.setValueAtTime(gn.gain.value, t); gn.gain.linearRampToValueAtTime(0, t + 0.03); }
-      try { source?.stop(t + 0.03); } catch { /* not started */ }
+      studio?.source.stop(t + 0.03);
     }
-    if (source) nodes.push(source);
-    source = null;
+    if (studio) nodes.push(studio.source, studio.gain);
+    studio = null;
+    ahead?.dispose();
+    ahead = null;
     preGain = liveGain = null; // the switch no longer reaches a stopped session
     unStats?.();
     unStats = null;
@@ -241,11 +265,15 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
       spec = new DualSpectrogram(canvas, { studio: aPre, live: aLive }, {
         pxPerSecond: window.matchMedia("(max-width: 720px)").matches ? 60 : 96,
         beatsPerBar: data.beatsPerBar,
-        beatAt: (t) => (t * SR >= startFrame ? (t * SR - startFrame) / beatFrames : null),
+        beatAt: (t) => {
+          const f = mix ? mix.frame(t * SR) - startFrame : -1;
+          return f >= 0 ? f / beatFrames : null;
+        },
       });
       spec.active = heard;
 
-      status.textContent = "Starting the live engines and measuring this device…";
+      startFrame = Infinity;
+      status.textContent = "Starting the live engines…";
       const m = await createLiveMix(c, liveIn);
       if (my !== session) { m.dispose(); return; }
       mix = m;
@@ -259,24 +287,25 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
           h.gap = s.gapFrames;
         }
       });
-      // a fixed score needs no low latency: two seconds of look-ahead ride out CPU contention
-      // (another tab, a busy machine) that an 85 ms buffer turned into dropouts
-      const piano = new PianoLane(m, { aheadFrames: AHEAD, chunk: CHUNK, gain: data.live.piano.gain });
-      const kick = new KitLane(m, "kick", { gain: data.live.kick.gain, aheadFrames: AHEAD, chunk: CHUNK, scales: KICK_SCALES, minRealtime: 1.4, fieldHz: 0 });
-      const hihat = new KitLane(m, "hihat-closed", { gain: data.live.hihat.gain, aheadFrames: AHEAD, chunk: CHUNK, scales: HAT_SCALES, minRealtime: 1.4, fieldHz: 0 });
+      // a fixed score is computed ahead, with the same detail on every computer (src/live/ahead.ts)
+      const lane = { chunk: CHUNK, handOver: HAND_OVER };
+      const piano = new PianoLane(m, { ...lane, gain: data.live.piano.gain, options: { boardCoordinates: SCORE_BOARDS.full } });
+      const kick = new KitLane(m, "kick", { ...lane, gain: data.live.kick.gain, scales: SCORE_GRIDS.full.kick, fieldHz: 0 });
+      const hihat = new KitLane(m, "hihat-closed", { ...lane, gain: data.live.hihat.gain, scales: SCORE_GRIDS.full["hihat-closed"], fieldHz: 0 });
       // held from here, so a stop while they start disposes them
       lanes = { piano, kick, hihat };
       // An engine that fails once it is ready (while the others still start, or mid-loop) has left the mix
       // (mix.ts LaneWorker): the status says so from then on rather than play on without it.
       let failure: string | null = null;
-      const failed = (part: string) => (e: Error): void => {
+      const failed = (part: string, id: string) => (e: Error): void => {
         if (my !== session) return;
+        ahead?.leave(id);
         failure = `The live ${part} stopped (${e.message}). Stop and play again to restart it.`;
         status.textContent = failure;
       };
-      piano.onFailure = failed("piano");
-      kick.onFailure = failed("kick");
-      hihat.onFailure = failed("hi-hat");
+      piano.onFailure = failed("piano", "piano");
+      kick.onFailure = failed("kick", "kick");
+      hihat.onFailure = failed("hi-hat", "hihat-closed");
       const meter = (id: string) => (s: LaneWorkerStats): void => {
         const h = (laneHealth[id] ??= { late: 0, gap: 0, rt: 0 });
         h.rt = s.realtime;
@@ -292,32 +321,30 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
       (laneHealth["hihat-closed"] ??= { late: 0, gap: 0, rt: 0 }).scale = hr.scale;
 
       // one clock for everything: the loop and all three engines start on the same frame
-      startFrame = Math.round((c.currentTime + LEAD_S) * SR);
-      source = c.createBufferSource();
-      source.buffer = buffer;
-      source.loop = true;
-      source.connect(preIn);
-      source.start(startFrame / SR);
-      piano.sequence(startFrame, data.loopFrames, data.piano);
-      kick.sequence(startFrame, data.loopFrames, data.kick);
-      hihat.sequence(startFrame, data.loopFrames, data.hihat);
+      const playingText = `Both versions are playing in step. The live drums run on a grid ${kr.scale}× (kick) and ${hr.scale}× (hi-hat) coarser than the studio render and the live soundboard has ${pr.boardCoordinates} coordinates, on every computer.`;
+      const onWait = (w: Wait | null): void => {
+        if (w?.again) stopStudio();
+        barEl.textContent = w ? "Computing ahead" : "Bar –";
+        const about = w?.seconds ? ` in about ${aboutTime(w.seconds)}` : " in a moment";
+        const line = failure ?? (!w ? playingText
+          : w.again ? `Both versions wait until more of the live one is computed. They go on${about}, from the same note.`
+          : `Computing the live version ahead: both start${about}. Nothing is skipped or thinned.`);
+        if (status.textContent !== line) status.textContent = line;
+      };
+      ahead = new ScoreAhead(m, onWait, (frame, at) => playStudio(preIn, frame, at));
+      const parts = { piano: data.piano, kick: data.kick, "hihat-closed": data.hihat } as Record<string, object[]>;
+      const started = await ahead.start([["piano", piano], ["kick", kick], ["hihat-closed", hihat]], (frame) => {
+        startFrame = frame + LEAD;
+        return { end: Infinity, play: (id) => ({ startFrame, loopFrames: data.loopFrames, events: parts[id]! }) };
+      });
+      if (!started || my !== session) return;
       spec.start();
       setPhase("playing");
-      const playingText = `Both versions are playing in step. The drums run on a grid ${kr.scale}× (kick) and ${hr.scale}× (hi-hat) coarser than the studio render, chosen for this device.`;
-      status.textContent = failure ?? `Pre-buffering 2.0 s of live piano (a ${pr.boardCoordinates}-coordinate soundboard) and kit (${kr.scale}× kick, ${hr.scale}× hi-hat)…`;
-      let announcedPlaying = false;
+      onWait({ seconds: null, lane: null, speed: null, again: false });
       const pos = (): void => {
         posRaf = requestAnimationFrame(pos);
-        const f = c.currentTime * SR - startFrame;
-        if (f < 0) {
-          const pct = Math.max(0, Math.min(99, Math.round((1 + f / (LEAD_S * SR)) * 100)));
-          barEl.textContent = `Buffering ${pct}%`;
-          return;
-        }
-        if (!announcedPlaying) {
-          announcedPlaying = true;
-          status.textContent = failure ?? playingText;
-        }
+        const f = m.frame() - startFrame;
+        if (f < 0 || !studio) return;
         const inLoop = f % data.loopFrames;
         const beat = inLoop / beatFrames;
         const bar = Math.floor(beat / data.beatsPerBar);
@@ -346,12 +373,12 @@ export async function mountStrandbar(root: HTMLElement): Promise<void> {
     const h = laneHealth[id];
     if (!mtr || !h) return;
     const rt = h.rt;
-    // the mixer counts late frames (arrived after they played) and gap frames (skipped by a lane that
-    // fell behind; a drum resting between strokes is not a gap), each frame once: together, the audio lost
+    // the mixer counts late frames (arrived after they played) and gap frames (missing inside a stream).
+    // It stands still before either can happen, so any is a defect, and is shown
     const lost = (h.late + h.gap) / 48;
     const troubled = h.late + h.gap > 0;
     mtr.bar.style.width = `${Math.min(100, (rt / 6) * 100).toFixed(1)}%`;
-    mtr.root.classList.toggle("warn", rt > 0 && rt < 1.15);
+    mtr.root.classList.toggle("warn", rt > 0 && rt < 1);
     mtr.root.classList.toggle("bad", troubled);
     const grid = h.scale ? ` · grid ${h.scale}×` : h.board ? ` · board ${h.board}` : "";
     mtr.value.textContent = rt > 0 ? `${rt.toFixed(1)}× real time${grid}${troubled ? ` · ${lost < 10 ? lost.toFixed(1) + " ms" : lost < 1000 ? Math.round(lost) + " ms" : (lost / 1000).toFixed(1) + " s"} dropped` : ""}` : "—";

@@ -144,7 +144,7 @@ $('start').addEventListener('click', async () => {
       $('stats').textContent = [
         `real-time factor ${s.realtimeFactor ? s.realtimeFactor.toFixed(2) : '-'}x   load ${(s.load * 100).toFixed(0)} %   worst chunk ${s.worstChunkMs.toFixed(2)} ms`,
         `queued ${s.queuedMs.toFixed(1)} ms (target ${s.targetMs.toFixed(0)})   underruns ${s.underruns}   latency estimate ${latency.totalMs.toFixed(1)} ms (queue ${latency.queuedMs.toFixed(1)} + receiver ${latency.receiverMs.toFixed(1)} + output ${latency.outputMs.toFixed(1)})`,
-        `sounding keys ${s.voices}   dynamic strings ${s.dynamicStrings}   dynamic modes ${s.dynamicModes} / ${s.quality.maxDynamicModes}   forced retirements ${s.forcedRetirements}   governor steps ${s.governorSteps}`,
+        `sounding keys ${s.voices}   dynamic strings ${s.dynamicStrings}   dynamic modes ${s.dynamicModes} / ${s.quality.maxDynamicModes}   ended early ${s.forcedRetirements}   holds about ${client.limit ? client.limit.notes : '-'} notes`,
         `peak ${s.peakPa.toFixed(3)} Pa of ${client.info.fullScalePa} Pa full scale   clipped samples ${s.clippedSamples}   contact failures ${s.contactFailures}`,
         l ? `energy: input ${(l.inputJ * 1e3).toFixed(3)} mJ = stored ${(l.storedJ * 1e3).toFixed(3)} + dissipated ${(l.dissipatedJ * 1e3).toFixed(3)} + retired ${(l.retiredJ * 1e3).toFixed(4)} + residual ${l.residualJ.toExponential(1)} J` : '',
       ].join('\n');

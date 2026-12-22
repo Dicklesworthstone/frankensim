@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 // no substitute acoustic model is used as evidence about piano or drum physics.
 const source = readFileSync(new URL('../public/live/lane.js', import.meta.url), 'utf8');
 
-function fixture() {
+function fixture(options = {}, renderMs = 0) {
   let monotonicMs = 0, wallMs = 60000, key = null;
   const tasks = [], audio = [], events = [];
   class Channel {
@@ -25,19 +25,21 @@ function fixture() {
       if (event.on !== undefined) { key = event.on; events.push(['on', key]); }
       else if (event.off !== undefined) { key = null; events.push(['off', event.off]); }
     },
-    render: (n) => new Float32Array(n).fill(key ?? 0),
+    render: (n) => { monotonicMs += renderMs; wallMs += renderMs; return new Float32Array(n).fill(key ?? 0); },
   };
-  const lane = createLane(port, engine, { aheadFrames: 2048 });
+  const lane = createLane(port, engine, { aheadFrames: 2048, ...options });
   return {
     lane, audio, events,
     setTime(mono, wall) { monotonicMs = mono; wallMs = wall; },
-    clock(frame, sentAt = wallMs) {
-      port.onmessage({ data: { type: 'clock', frame, sampleRate: 48000, wallMs: sentAt } });
+    clock(frame, sentAt = wallMs, more = {}) {
+      port.onmessage({ data: { type: 'clock', frame, sampleRate: 48000, wallMs: sentAt, ...more } });
     },
-    drain() {
+    rest() { key = null; },
+    awake() { key = 0; }, // a new instrument, silent but not yet known to be
+    drain(most = 100) {
       let turns = 0;
       while (tasks.length) {
-        assert.ok(turns++ < 100, 'the scheduler must stop at its render horizon');
+        assert.ok(turns++ < most, 'the scheduler must stop at its render horizon');
         tasks.shift()();
       }
     },
@@ -116,4 +118,65 @@ test('an established clock retains its existing wall-clock-jump protection', () 
   assert.equal(f.lane.now(), 4800, 'the authoritative audio frame beats the jumped wall clock');
   assert.ok(f.lane.frame < 4800 + 2048 + 128);
   assert.deepEqual(f.events, [['on', 60]]);
+});
+
+const SCORE = [{ frame: 300, on: 60 }, { frame: 5000, on: 64 }, { frame: 9001, off: 64 }, { frame: 12000, on: 67 }, { frame: 20000, off: 67 }];
+const heard = (f, epoch) => f.audio.filter((m) => m.type === 'audio' && m.epoch === epoch);
+
+test('a score lane gives the same samples however slow its engine is, and skips nothing', () => {
+  const runs = [0, 10].map((ms) => { // 128 frames last 2.7 ms: the second engine is almost four times too slow
+    const f = fixture({ aheadFrames: 24000, handOver: 24000 }, ms);
+    f.clock(0, undefined, { held: true });
+    f.lane.resync(1, 0, { events: SCORE });
+    f.drain(2000);
+    const all = new Float32Array(20000);
+    for (const m of heard(f, 1)) m.channels[0].forEach((v, i) => { if (m.frame + i < all.length) all[m.frame + i] = v; });
+    assert.deepEqual([f.lane.stats.skippedFrames, f.lane.stats.lateEvents], [0, 0]);
+    return all;
+  });
+  assert.deepEqual(runs[1], runs[0]);
+  for (const [frame, key] of [[299, 0], [300, 60], [4999, 60], [5000, 64], [9000, 64], [9001, 0], [12000, 67], [19999, 67]]) {
+    assert.equal(runs[0][frame], key, 'frame ' + frame);
+  }
+});
+
+test('a score lane keeps what it computed and hands it over close to its time', () => {
+  const f = fixture({ aheadFrames: 19000, handOver: 6000 });
+  f.clock(0, undefined, { held: true });
+  f.lane.resync(1, 0, { events: SCORE });
+  f.drain(2000);
+  assert.ok(f.lane.frame >= 19000, 'computed ahead');
+  assert.ok(heard(f, 1).every((m) => m.frame < 6000), 'nothing is handed over earlier than asked');
+  f.clock(8000, undefined, { held: true });
+  f.drain(2000);
+  const last = Math.max(...heard(f, 1).map((m) => m.frame));
+  assert.ok(last > 13500 && last < 14000, `the next audio followed the clock, up to frame ${last}`);
+});
+
+test('a restart takes its next score in the same step: a first note at the very frame of the cut is on time', () => {
+  const f = fixture({ aheadFrames: 4096, handOver: 4096 });
+  f.clock(0, undefined, { held: true });
+  f.lane.resync(1, 0, { events: SCORE });
+  f.drain(2000);
+  f.rest(); // the Worker puts its engine back to rest before it calls resync
+  f.events.length = 0;
+  f.lane.resync(2, 1000, { events: [{ frame: 1000, on: 72 }, { frame: 1500, off: 72 }] });
+  f.clock(3000, undefined, { held: true, cut: 1 }); // a tick from before the cut must not move the lane
+  f.drain(2000);
+  assert.deepEqual(f.events, [['on', 72], ['off', 72]], 'nothing of the old score is left');
+  assert.equal(heard(f, 2)[0].frame, 1000);
+  assert.equal(heard(f, 2)[0].channels[0][0], 72);
+  assert.equal(f.lane.stats.lateEvents, 0);
+});
+
+test('a score lane computes nothing before its first score, however long its new instrument takes to be at rest', () => {
+  const f = fixture({ aheadFrames: 4096, handOver: 4096 }, 10);
+  f.awake();
+  for (let frame = 0; frame < 40960; frame += 256) { f.clock(frame); f.drain(); } // the mixer runs, nothing is played yet
+  assert.deepEqual([f.audio.length, f.lane.stats.renderedFrames], [0, 0], 'audio sent now would come too late and count as lost');
+  f.clock(40960, undefined, { held: true });
+  f.lane.resync(1, 40960, { events: [{ frame: 41000, on: 60 }] });
+  f.drain(2000);
+  assert.equal(heard(f, 1)[0].frame, 40960);
+  assert.equal(f.sample(41000), 60);
 });

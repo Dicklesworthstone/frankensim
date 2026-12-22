@@ -1,14 +1,16 @@
 // The player piano and drum machine: any MIDI file, punched into a roll that drives FrankenSim's
 // live grand piano and drum kit. One AudioContext clock; the piano and every drum piece the file
-// uses are computed in their own Workers a second ahead of what you hear (a fixed score needs no
-// low latency, and a second of look-ahead rides out a busy machine), and every picture on the page
-// is the engines' own state for the moment being heard.
+// uses are computed in their own Workers seconds ahead of what you hear, and every picture on the page
+// is the engines' own state for the moment being heard. Every computer computes the same samples: a
+// slow one starts the music later (src/live/ahead.ts), it never skips or thins anything.
 
 import "./player.css";
 import { claimPlayback, registerPlayer } from "../audio";
 import { asset, el, noteName } from "../util";
 import { createLiveAudioContext } from "../live/liveAudio";
-import { createLiveMix, KitLane, LaneDisposed, PianoLane, type KitReady, type KitScoreEvent, type LaneWorkerStats, type LiveMix, type PianoReady } from "../live/mix";
+import { createLiveMix, KitLane, PianoLane, type KitReady, type KitScoreEvent, type LaneWorkerStats, type LiveMix, type PianoReady } from "../live/mix";
+import { aboutTime, ScoreAhead, type AheadLane, type Wait } from "../live/ahead";
+import { detailChoice, SCORE_BOARDS, SCORE_GRIDS } from "../live/detail";
 import { parsePianoSnapshot } from "../live/pianoClient";
 import { decodeMidi, MAX_MIDI_BYTES } from "../midi/smf";
 import { arrange, gmInstrument, hiHatEventsFrom, hiHatPerformance, pianoEventsFrom, PIECE_NAMES, type Arrangement, type PieceId } from "../midi/arrange";
@@ -19,68 +21,31 @@ import { SoundboardView } from "./soundboard3d";
 import { KitView, fmtJ } from "./kit3d";
 
 const SR = 48_000;
-/** Look-ahead of every lane [frames], and how long after Play the score starts (cold, warm). */
-const AHEAD = 48_000;
+/** Audio and pictures leave a lane this long before they are heard [frames] (public/live/lane.js). */
+const HAND_OVER = SR;
 /**
- * Most frames per audio message from a lane. The score is computed a second ahead, so a lane can send
- * 512 frames at a time: a quarter of the messages into the mixer's realtime thread, every engine call
+ * Most frames per audio message from a lane. A score is computed far ahead, so a lane can send 512
+ * frames at a time: a quarter of the messages into the mixer's realtime thread, every engine call
  * unchanged (public/live/lane.js). The live kit, which plays what is struck now, keeps 128.
  */
 const CHUNK = 512;
-const LEAD_COLD_S = 1.5;
-const LEAD_WARM_S = 0.85;
+/** The first note comes this long after the music starts to run: the hi-hat pedal is set in it. */
+const LEAD_S = 0.25;
+/** What is planned after the last event: its notes ring on. */
+const RING_S = 8;
 /** One fixed playback gain per instrument (see the evidence note). */
 const PIANO_GAIN = 0.8;
 /** Standard stick speeds [m/s] and the live kit's per-piece gains (src/live/kitStage.ts). */
 const STICK: Record<PieceId, number> = { kick: 3.0, snare: 4.5, "snare-off": 4.5, "tom-12": 3.5, "tom-14": 3.5, hihat: 2.5, crash: 6.0, ride: 2.5 };
 const IDLE_DISPOSE_MS = 90_000;
-/**
- * Each piece's grid choice: the grid coarsenings it may use (finest first) and the speed it must
- * reach alone when it measures itself. A coarser grid loses the high end first, and pieces differ
- * in how much they have to lose. Measured on single strokes: a closed hi-hat keeps -18 dB of its
- * energy above 4 kHz at 4x and -91 dB at 6x (a bare click with no shimmer), while a kick has no
- * energy above 4 kHz even at 4x. So cymbals hold on to fine grids and the kick gives way first;
- * a piece that still falls behind while playing is restarted one grid coarser.
- * The crash and ride try 3x and 3.5x as well: their octave balance against the 1x grid improves at
- * every step down from 5x (crash 18.2 / 14.6 / 11.2 / 10.2 dB at 5x / 4x / 3.5x / 3x; ride 19.6 /
- * 12.4 / 10.9 / 7.2), and 5x stays as the fallback for slower devices.
- * The snare is timed over 450 ms of a stroke (`benchMs`), as in the live kit: its wires touch the head
- * from ~85 ms on and its steps then cost ~1.6x as much, so the default 112 ms test read 1.5-1.7x the
- * speed its lane kept at 6x (and was held to 2.2 for it). Over 450 ms it reads 1.03-1.2x the lane, so
- * the snare takes the cymbals' 1.5. Its octave balance against the 1x grid has two plateaus: 4-6x
- * (8.0 / 7.2 / 7.0 dB) and 7-10x (9.4 at 7x, 9.0 at 8x). So it tries 6x, the cheapest of the fine
- * plateau, and else 8x (7x is on the coarse plateau too and costs ~20 % more); each grid timed adds
- * ~0.25-0.5 s of start-up.
- * The hats try 4.5x as on the live kit (kitStage HAT_SCALES) and skip 5x: closed with the pedal down, a
- * stroke there keeps a 250 Hz component ringing for ~4 s (with rim friction or without), where 4x, 4.5x,
- * 6x and 7x put 87-99 % of its energy in its first 50 ms (a real closed hat: 90-93 %).
- * The kick and the rack tom give CPU to the pieces that gain from finer grids. The kick's octave
- * balance against the 1x grid is one plateau from 3x to 8x (14.1 / 14.2 / 13.9 / 13.9 dB at 4x / 5x /
- * 6x / 7x; its 1-2 kHz beater click is gone from 3x on), so it starts at 6x, ~0.7x the work of 5x.
- * The rack tom is no further from the 1x grid at 5x than at 4x (1.3 / 2.0 dB; 6x 2.6, 7x 4.7). The
- * floor tom keeps 4x (5x moves its 63-500 Hz bands 1.0 dB further). Neither goes past 6x.
- * The snare with its wires off (timbale notes) takes the cymbals' 1.5 rather than 2.0, so it reaches
- * 4x (2.0 dB from the 1x grid, against 4.1 at 5x): its 112 ms test reads ~0.9x what its lane keeps.
- */
-const GRID: Record<PieceId, { scales: number[]; minRt: number; benchMs?: number }> = {
-  kick: { scales: [6, 7, 8], minRt: 1.7 },
-  snare: { scales: [6, 8], minRt: 1.5, benchMs: 450 },
-  "snare-off": { scales: [4, 5, 6, 7, 8], minRt: 1.5 },
-  "tom-12": { scales: [5, 6], minRt: 1.8 },
-  "tom-14": { scales: [4, 5, 6], minRt: 1.8 },
-  hihat: { scales: [4, 4.5, 6, 7], minRt: 1.5 },
-  crash: { scales: [3, 3.5, 4, 5, 6], minRt: 1.5 },
-  ride: { scales: [3, 3.5, 4, 5, 6], minRt: 1.5 },
-};
-
 interface Standard {
   id: string; title: string; kicker: string; note: string; provenance: string; groove: string; grooveName: string;
   tempoBpm: number; bars: number; choruses: number; durationS: number; file: string; pianoNotes: number; drumHits: number;
 }
 interface Catalog { source: { repo: string; commit: string }; entries: Standard[] }
 type Phase = "empty" | "loading" | "ready" | "warming" | "playing" | "paused";
-/** late: audio that reached the mixer after its moment; skipped: audio a lane that fell behind never rendered; both are real gaps */
-interface Health { rt: number; late: number; gap: number; base: number; skipBase: number; detail: string; slow: number; scale?: number; stats?: LaneWorkerStats; lastLate?: number; lateAt?: number; lostSeen?: number }
+/** late: audio that reached the mixer after its moment; the lanes and the mixer are built so that none ever does */
+interface Health { rt: number; late: number; base: number; detail: string; scale?: number; stats?: LaneWorkerStats }
 
 const ICON = {
   play: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.6v10.8l8.6-5.4z" fill="currentColor"/></svg>',
@@ -125,6 +90,7 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
   const tempoVal = el("output", { class: "pp-tempo-val num" }, "100%");
   const tempoBpm = el("span", { class: "pp-tempo-bpm num small muted" }, "");
   const tempo = el("div", { class: "pp-tempo", role: "group", "aria-label": "Tempo" }, el("span", { class: "small muted" }, "Tempo"), tempoDown, el("div", { class: "pp-tempo-read" }, tempoVal, tempoBpm), tempoUp);
+  const detail = detailChoice("Detail of the piano and the kit", () => void redetail());
   const status = el("p", { class: "pp-status small", role: "status" }, "");
   const lanesEl = el("div", { class: "pp-lanes", "aria-label": "Engines" });
   const keysHint = el("p", { class: "pp-keys small muted" }, el("kbd", {}, "Space"), " play or pause · ", el("kbd", {}, "←"), el("kbd", {}, "→"), " 5 s · ", el("kbd", {}, "["), el("kbd", {}, "]"), " tempo · drag the paper to scrub");
@@ -134,7 +100,7 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
       el("div", { class: "pp-pos" }, clockEl, barEl),
       seek,
       el("div", { class: "pp-transport" }, rewindBtn, playBtn, tempo)),
-    status, lanesEl, keysHint);
+    status, el("div", { class: "pp-detail" }, el("span", { class: "small muted" }, "Detail"), detail.element), lanesEl, keysHint);
 
   // physics: soundboard and kit
   const boardStage = el("div", { class: "pp-stage" });
@@ -173,7 +139,7 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
   const roll = new RollView(rollHost);
   const board = new SoundboardView(boardStage);
   const kit = new KitView(kitStage);
-  if (import.meta.env.DEV) Object.assign(window, { __pp: { board, kit, roll } });
+  if (import.meta.env.DEV) Object.assign(window, { __pp: { board, kit, roll, get ahead() { return ahead; } } });
 
   // ---------------------------------------------------------------- state
   let phase: Phase = "empty";
@@ -183,18 +149,19 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
   let tempoFactor = 1;
   let ctx: AudioContext | null = null;
   let mix: LiveMix | null = null;
-  let master: GainNode | null = null;
+  let ahead: ScoreAhead | null = null;
+  let waiting = false; // the music stands still until enough of it is computed
   let piano: PianoLane | null = null;
   let pianoReady: PianoReady | null = null;
   const kits = new Map<PieceId, { lane: KitLane; ready: KitReady | null }>();
-  let epoch = 0;
-  let startFrame = 0;
+  let startFrame = Infinity; // the music's frame of `startPos`; not known until the last score was cut
   let startPos = 0;
+  let resumeAt: number | null = null; // paused here with everything computed ahead still in hand
   let idleTimer = 0;
   let claimed = false; // another player took over since the last Play (its short idle timer stands)
   let token = 0;
   const snaps: { frame: number; data: Float32Array }[] = [];
-  // late: audio that reached the mixer after its moment (a real dropout); base: the count when the score last started
+  // base: the late count when the score last started
   const health: Record<string, Health> = {};
   let ledgerPrev: { frame: number; input: number; string: number; board: number; damper: number; hammer: number } | null = null;
   let hitCursor = 0;
@@ -352,6 +319,7 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     arr = a;
     if (meta?.kind === "file" && a.title && a.title !== meta.title) meta.sub = `${a.title !== meta.title ? `“${a.title}” · ` : ""}${meta.file}`;
     position = 0;
+    resumeAt = null;
     tempoFactor = 1;
     showTempo();
     roll.setArrangement(a);
@@ -397,22 +365,16 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     if (my !== token) return false;
     const c = ctx;
     if (!mix) {
-      const g = c.createGain();
-      g.gain.value = 0;
-      const mx = await createLiveMix(c, g);
+      const mx = await createLiveMix(c, c.destination);
       // A slow module load may outlive another player's claim and its idle cleanup.
       // Do not resurrect the mixer or construct Workers for the cancelled start.
       if (my !== token) { mx.dispose(); return false; }
-      g.connect(c.destination);
-      // both assigned together, after the await: an idle disposal meanwhile cannot leave one without the other
-      master = g;
       mix = mx;
+      ahead = new ScoreAhead(mx, onWait);
       mx.onStats((_f, lanes) => {
         for (const [id, s] of Object.entries(lanes)) {
           const h = health[id];
-          if (!h) continue;
-          h.late = s.lateFrames;
-          h.gap = s.gapFrames;
+          if (h) h.late = s.lateFrames;
         }
       });
     }
@@ -432,21 +394,23 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
       const scaleTag = boardView.querySelector(".pp-board-scale");
       if (scaleTag) scaleTag.textContent = "—";
     }
-    let warm = !usesPiano || !!piano;
     const started: Promise<unknown>[] = [];
     if (usesPiano && !piano) {
       hudNums.replaceChildren();
-      const lane = new PianoLane(m, { aheadFrames: AHEAD, chunk: CHUNK, gain: PIANO_GAIN, snapshotHz: 30, minRealtime: 1.3 });
+      const lane = new PianoLane(m, { chunk: CHUNK, handOver: HAND_OVER, gain: PIANO_GAIN, snapshotHz: 30,
+        options: { boardCoordinates: SCORE_BOARDS[detail.value] } });
       piano = lane;
       lane.onStats = (s) => { const h = health["piano"]; if (h) { h.rt = s.realtime; h.stats = s; } };
-      lane.onSnapshot = (frame, data, ep) => { if (ep >= epoch) { snaps.push({ frame, data }); if (snaps.length > 90) snaps.shift(); } };
-      health["piano"] = { rt: 0, late: 0, gap: 0, base: 0, skipBase: 0, detail: "", slow: 0 };
+      lane.onSnapshot = (frame, data, ep) => { if (ep === ahead?.epoch) { snaps.push({ frame, data }); if (snaps.length > 90) snaps.shift(); } };
+      health["piano"] = { rt: 0, late: 0, base: 0, detail: "" };
       lane.onFailure = (e) => {
         // the lane has left the mix; the next Play starts a new piano
         if (piano !== lane) return;
         piano = null;
         pianoReady = null;
+        resumeAt = null;
         delete health["piano"];
+        ahead?.leave("piano");
         say(`The piano engine stopped (${e.message}). Pause and play again to restart it.`, "bad");
         paintLanes();
       };
@@ -462,67 +426,49 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
         if (piano === lane) { lane.dispose(); piano = null; delete health["piano"]; }
         throw e;
       }));
-    } else if (usesPiano && piano && !pianoReady) {
-      warm = false;
-      started.push(piano.ready);
-    }
+    } else if (usesPiano && piano && !pianoReady) started.push(piano.ready);
     for (const [p, k] of kits) if (!a.pieces.includes(p)) { k.lane.dispose(); kits.delete(p); delete health[p]; }
     for (const p of a.pieces) {
       const existing = kits.get(p);
       if (existing) {
         // A sibling's failed startup can leave this lane still initializing.
-        if (!existing.ready) { warm = false; started.push(existing.lane.ready); }
+        if (!existing.ready) started.push(existing.lane.ready);
         continue;
       }
-      warm = false;
-      started.push(startPiece(m, p, GRID[p].scales));
+      started.push(startPiece(m, p));
     }
     if (started.length) {
       const total = started.length;
       let done = 0;
       const n = a.pieces.filter((p) => !kits.get(p)?.ready).length;
       const what = [usesPiano && !pianoReady ? "the piano" : "", n ? `${n} drum piece${n > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
-      say(`Starting ${what}, ${total > 1 ? "each " : ""}in its own Worker, and measuring this device…`);
+      say(`Starting ${what}, ${total > 1 ? "each " : ""}in its own Worker…`);
       started.forEach((p) => void p.then(() => { done++; if (phase === "warming") say(`Starting the engines… ${done} of ${total} ready`); }, () => {}));
       await Promise.all(started);
     }
     paintLanes();
-    return warm;
+    return true;
   }
 
-  /**
-   * One drum piece in its Worker. Each piece measures itself and keeps the finest grid that runs
-   * GRID[p].minRt times faster than real time alone (see GRID). A piece that still falls behind while playing is
-   * restarted one grid coarser (see the stats handler), and the page says so.
-   */
-  function startPiece(m: LiveMix, p: PieceId, scales: number[]): Promise<void> {
-    const from = phase === "playing" ? scoreTime() + LEAD_WARM_S : position;
+  /** One drum piece in its Worker, on the grid the page plays on every computer (src/live/detail.ts). */
+  function startPiece(m: LiveMix, p: PieceId): Promise<void> {
     const hihatPedal = p === "hihat" && arr
-      ? { initialForceN: hiHatEventsFrom(hiHatPerformance(arr.hits, tempoFactor), from).initialForceN }
+      ? { initialForceN: hiHatEventsFrom(hiHatPerformance(arr.hits, tempoFactor), position).initialForceN }
       : undefined;
-    const lane = new KitLane(m, p, { gain: KIT_GAIN[p], hihatPedal, aheadFrames: AHEAD, chunk: CHUNK, minRealtime: GRID[p].minRt, benchMs: GRID[p].benchMs, scales, fieldFrames: SR / 40, bursts: false });
+    const lane = new KitLane(m, p, { gain: KIT_GAIN[p], hihatPedal, chunk: CHUNK, handOver: HAND_OVER, scales: SCORE_GRIDS[detail.value][p], fieldFrames: SR / 40, bursts: false });
     const entry = { lane, ready: null as KitReady | null };
     kits.set(p, entry);
-    const h: Health = { rt: 0, late: 0, gap: 0, base: 0, skipBase: 0, detail: "", slow: 0 };
+    const h: Health = { rt: 0, late: 0, base: 0, detail: "" };
     health[p] = h;
-    lane.onStats = (s) => {
-      if (kits.get(p) !== entry) return;
-      if (!s.asleep) h.rt = s.realtime;
-      h.stats = s;
-      h.slow = phase === "playing" && !s.asleep && s.realtime > 0 && s.realtime < 1.05 ? h.slow + 1 : 0;
-      // audio actually lost (more than 50 ms since the last report) steps the piece down at once:
-      // a gap is worse than a duller cymbal
-      const lost = lostFrames(h);
-      const fresh = lost - (h.lostSeen ?? lost);
-      h.lostSeen = lost;
-      if ((h.slow >= 3 || (phase === "playing" && fresh > 2400)) && (h.scale ?? 8) < 10) void coarsen(p, h.scale ?? 8);
-    };
-    lane.onField = (f) => { if ((f.epoch ?? 0) >= epoch && kits.get(p) === entry) kit.field(p, f); };
+    lane.onStats = (s) => { if (!s.asleep) h.rt = s.realtime; h.stats = s; };
+    lane.onField = (f) => { if (f.epoch === ahead?.epoch && kits.get(p) === entry) kit.field(p, f); };
     lane.onFailure = (e) => {
       // the lane has left the mix; the next Play starts the piece again
       if (kits.get(p) !== entry) return;
       kits.delete(p);
       delete health[p];
+      resumeAt = null;
+      ahead?.leave(p);
       say(`${PIECE_NAMES[p]}: its engine stopped (${e.message}). Pause and play again to restart it.`, "bad");
       paintLanes();
     };
@@ -538,36 +484,11 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     });
   }
 
-  async function coarsen(p: PieceId, scale: number): Promise<void> {
-    const old = kits.get(p);
-    if (!old || !mix) return;
-    const m = mix;
-    const lostBefore = health[p] ? lostFrames(health[p]!) : 0;
-    old.lane.dispose(); // drops its mix lane before the new one joins under the same name
-    kits.delete(p);
-    say(`${PIECE_NAMES[p]}: this device could not compute it in real time, so it restarts on a coarser grid.`, "warn");
-    // the piece's own coarser grids (all have measured levels), then 10x; past its list, whole grids
-    const own = GRID[p].scales.filter((s) => s > scale);
-    const next = (own.length ? [...own, 10] : [Math.floor(scale) + 1, Math.floor(scale) + 2, 10]).filter((s, i, a) => s <= 10 && a.indexOf(s) === i);
-    try {
-      await startPiece(m, p, next);
-    } catch (e) {
-      // the engines were stopped meanwhile (LaneDisposed), or the new Worker failed: nothing to join
-      if (!(e instanceof LaneDisposed) && mix === m) say(`${PIECE_NAMES[p]} could not be restarted: ${(e as Error).message}`, "bad");
-      return;
-    }
-    if (mix !== m) return;
-    const h = health[p];
-    if (h) h.detail += ` (restarted from ${scale}×${lostBefore > 480 ? `, after ${Math.round(lostBefore / 48)} ms were lost` : ""})`;
-    const k = kits.get(p);
-    if (!k || !arr || phase !== "playing") return;
-    // join the score already playing, from a moment the new Worker can still reach
-    k.lane.resync(epoch);
-    if (h) { h.base = h.late; h.skipBase = h.stats?.skippedFrames ?? 0; }
-    k.lane.score(kitScore(p, scoreTime() + LEAD_WARM_S));
-  }
-
   function disposeEngines(): void {
+    resumeAt = null;
+    waiting = false;
+    ahead?.dispose();
+    ahead = null;
     piano?.dispose();
     piano = null;
     pianoReady = null;
@@ -575,12 +496,24 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     kits.clear();
     mix?.dispose();
     mix = null;
-    master?.disconnect();
-    master = null;
     // nothing plays: the audio device rests until the next start resumes it
     if (ctx?.state === "running") void ctx.suspend();
     for (const k of Object.keys(health)) delete health[k];
     paintLanes();
+  }
+
+  /** Full or Light was chosen: the engines are built again, and a roll that plays goes on from here. */
+  async function redetail(): Promise<void> {
+    if (phase === "warming" || phase === "loading") return; // its buttons are off meanwhile
+    const playing = phase === "playing";
+    const here = scoreTime();
+    if (playing) setPhase("paused");
+    position = here;
+    disposeEngines();
+    kit.clear();
+    if (playing) { await play(here); return; }
+    if (arr) say(readyLine(arr));
+    requestDraw();
   }
 
   // ------------------------------------------------------------- transport
@@ -590,6 +523,15 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     clearTimeout(idleTimer);
     claimPlayback(onClaimed);
     claimed = false;
+    if (resumeAt !== null && resumeAt === from && ahead) {
+      // nothing changed since the pause: the music goes on at the very sample it stopped at
+      resumeAt = null;
+      setPhase("playing");
+      say(playingLine());
+      ahead.resume();
+      requestDraw();
+      return;
+    }
     const my = token;
     position = from;
     setPhase("warming");
@@ -601,7 +543,7 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
       if (!claimed && now !== "playing" && now !== "warming") armIdle();
     };
     try {
-      const warm = await ensureEngines(arr);
+      await ensureEngines(arr);
       if (my !== token || !arr) { cancelled(); return; }
       // A ready lane can fail while a sibling is still starting. Its ready
       // promise stays fulfilled, so check the live owners before cueing music.
@@ -611,9 +553,8 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
       ];
       if (missing.length) throw new Error(`${missing.join(", ")} stopped while the other engines were starting. Press Play to retry.`);
       // from `position`, not `from`: the slider or the paper may have been moved while the engines started
-      cue(position >= arr.durationS - 0.05 ? 0 : position, warm ? LEAD_WARM_S : LEAD_COLD_S);
+      cue(position >= arr.durationS - 0.05 ? 0 : position);
       setPhase("playing");
-      say(playingLine());
     } catch (e) {
       if (my !== token) { cancelled(); return; }
       setPhase(arr ? "ready" : "empty");
@@ -622,41 +563,53 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     }
   }
 
-  /** Cut what the lanes rendered ahead and start the score at `from`, `lead` seconds from now. */
-  function cue(from: number, lead: number): void {
-    if (!ctx || !mix || !master || !arr) return;
-    const c = ctx, a = arr;
-    epoch++;
-    silence();
-    const now = c.currentTime;
-    startFrame = Math.round((now + lead) * SR);
-    startPos = from;
-    master.gain.setValueAtTime(0, startFrame / SR - 0.03);
-    master.gain.linearRampToValueAtTime(1, startFrame / SR - 0.005);
-    const at = (t: number): number => startFrame + ((t - from) / tempoFactor) * SR;
-    if (piano) {
-      piano.score(pianoEventsFrom(a.events, from).map(({ t, ...e }) => ({ frame: at(t), ...e })));
-    }
-    for (const [p, k] of kits) k.lane.score(kitScore(p, from));
-    snaps.length = 0;
-    ledgerPrev = null;
-    flow = null;
-    retiredBase = null;
-    kit.clear();
-    hitCursor = lowerBound(a.hits.map((h) => h.t), from);
-    for (const h of Object.values(health)) { h.base = h.late; h.skipBase = h.stats?.skippedFrames ?? 0; }
+  /** Cut what plays and give every lane the score from `from` on; it starts by itself once enough is ready. */
+  function cue(from: number): void {
+    if (!mix || !ahead || !arr) return;
+    const a = arr;
+    position = startPos = from;
+    startFrame = Infinity;
+    resumeAt = null;
+    const clear = (): void => {
+      snaps.length = 0;
+      ledgerPrev = null;
+      flow = null;
+      retiredBase = null;
+      kit.clear();
+      hitCursor = lowerBound(a.hits.map((h) => h.t), from);
+    };
+    clear();
+    const lanes: [string, AheadLane][] = [...(piano ? [["piano", piano] as [string, AheadLane]] : []), ...[...kits].map(([p, k]): [string, AheadLane] => [p, k.lane])];
+    const at = (t: number): number => startFrame + Math.round(((t - from) / tempoFactor) * SR);
+    onWait({ seconds: null, lane: null, speed: null, again: false });
+    void ahead.start(lanes, (frame) => {
+      clear();
+      startFrame = frame + LEAD_S * SR;
+      for (const h of Object.values(health)) h.base = h.late;
+      return {
+        end: at(a.durationS) + RING_S * SR,
+        play: (id) => ({ events: id === "piano" ? pianoEventsFrom(a.events, from).map(({ t, ...e }) => ({ frame: at(t), ...e })) : kitScore(id as PieceId, from, at) }),
+      };
+    });
   }
 
-  /** A piece's physical controls from `from` on, on the current score clock. */
-  function kitScore(p: PieceId, from: number): KitScoreEvent[] {
+  /** The wait before the music starts or goes on, or null once it plays. */
+  function onWait(w: Wait | null): void {
+    waiting = w !== null;
+    panel.classList.toggle("pp-busy", waiting || phase === "warming" || phase === "loading");
+    if (phase === "paused") return;
+    const line = w ? waitLine(w) : playingLine();
+    if (status.textContent !== line) say(line);
+  }
+
+  /** A piece's physical controls from `from` on; `at` gives the frame of a score time. */
+  function kitScore(p: PieceId, from: number, at: (t: number) => number): KitScoreEvent[] {
     if (!arr) return [];
     const R = kits.get(p)?.ready?.radius ?? 0.2;
-    const at = (t: number): number => startFrame + ((t - startPos) / tempoFactor) * SR;
     if (p === "hihat") {
       const resumed = hiHatEventsFrom(hiHatPerformance(arr.hits, tempoFactor), from);
-      // Restore only the old pedal target during the muted lead-in. Warm seeks
-      // keep the existing vibration semantics; no historical stick is replayed.
-      // A cold/rebuilt lane is already prepared at this target by its constructor.
+      // Every start begins with the cymbals at rest, under the pedal load they were built with. Bring
+      // the pedal to where the score has it by now, in the silent lead-in; no earlier stick is replayed.
       return [{ frame: at(from) - (HIHAT_TRANSITION_SECONDS + 0.04) * SR,
         pedalForceN: resumed.initialForceN, transitionSeconds: HIHAT_TRANSITION_SECONDS },
       ...resumed.events.map((e): KitScoreEvent => "pedalForceN" in e
@@ -666,25 +619,10 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     return arr.hits.filter((h) => h.piece === p && h.t >= from).map((h) => ({ frame: at(h.t), x: h.u * R, y: h.v * R, speed: STICK[p] * h.g }));
   }
 
-  /** Mute now, drop everything rendered ahead, release every key; the lanes render for the clock as it is. */
-  function silence(): void {
-    if (!ctx || !mix || !master) return;
-    const now = ctx.currentTime;
-    master.gain.cancelScheduledValues(now);
-    master.gain.setValueAtTime(master.gain.value, now);
-    master.gain.linearRampToValueAtTime(0, now + 0.012);
-    mix.flush({ epoch, from: Math.round((now + 0.014) * SR) });
-    piano?.stopScore();
-    piano?.resync(epoch);
-    for (const k of kits.values()) { k.lane.stopScore(); k.lane.resync(epoch); }
-  }
-
   function pause(): void {
     if (phase !== "playing") return;
-    position = scoreTime();
-    epoch++;
-    silence();
-    kit.clear();
+    position = resumeAt = scoreTime();
+    ahead?.pause(); // stands still at the next quantum; what is computed ahead stays in hand
     setPhase("paused");
     say(`Paused at ${fmtTime(position)}. The engines stay warm for a minute and a half.`);
     armIdle();
@@ -715,10 +653,8 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
   function seekTo(t: number): void {
     if (!arr) return;
     const x = Math.max(0, Math.min(arr.durationS, t));
-    if (phase === "playing") {
-      cue(x, LEAD_WARM_S);
-      say(playingLine());
-    } else {
+    if (phase === "playing") cue(x);
+    else {
       position = x;
       paintPosition(x);
       requestDraw();
@@ -730,8 +666,9 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     if (next === tempoFactor) return;
     const here = scoreTime();
     tempoFactor = next;
+    resumeAt = null;
     showTempo();
-    if (phase === "playing") { cue(here, LEAD_WARM_S); say(playingLine()); }
+    if (phase === "playing") cue(here);
   }
   function showTempo(): void {
     tempoVal.textContent = `${Math.round(tempoFactor * 100)}%`;
@@ -741,9 +678,11 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
   }
 
   function scoreTime(): number {
-    if (phase !== "playing" || !ctx) return position;
-    const heard = ctx.currentTime * SR - latencyFrames();
-    return startPos + (Math.max(0, heard - startFrame) / SR) * tempoFactor;
+    return phase === "playing" ? startPos + (Math.max(0, heardFrame() - startFrame) / SR) * tempoFactor : position;
+  }
+  /** The music's frame that leaves the loudspeaker now. */
+  function heardFrame(): number {
+    return ctx && mix ? mix.frame(ctx.currentTime * SR - latencyFrames()) : 0;
   }
   function latencyFrames(): number {
     if (!ctx) return 0;
@@ -810,7 +749,8 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
     rewindBtn.toggleAttribute("disabled", !arr || p === "warming" || p === "loading");
     panel.classList.toggle("pp-playing", playing);
-    panel.classList.toggle("pp-busy", p === "warming" || p === "loading");
+    panel.classList.toggle("pp-busy", p === "warming" || p === "loading" || (playing && waiting));
+    for (const b of detail.element.children) b.toggleAttribute("disabled", p === "warming" || p === "loading");
     roll.scrubbable = !!arr;
     miniPlay.replaceChildren(svg(playing ? ICON.pause : ICON.play));
     miniPlay.setAttribute("aria-label", playing ? "Pause" : "Play");
@@ -828,7 +768,15 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     return `${a.notes.length.toLocaleString("en-US")} piano notes${a.hits.length ? ` and ${percussion} on ${n} piece${n > 1 ? "s" : ""}` : ""}, ${fmtTime(a.durationS)}. Press Play.`;
   }
   function playingLine(): string {
-    return tempoFactor === 1 ? "Playing. Every note is computed in this tab about a second before you hear it." : `Playing at ${Math.round(tempoFactor * 100)}% of the file's tempo.`;
+    return tempoFactor === 1 ? "Playing. Every note is computed in this tab, seconds before you hear it." : `Playing at ${Math.round(tempoFactor * 100)}% of the file's tempo.`;
+  }
+  function waitLine(w: Wait): string {
+    const who = w.lane === null ? "the engines" : w.lane === "piano" ? "the piano" : `the ${PIECE_NAMES[w.lane as PieceId].toLowerCase()}`;
+    if (w.seconds === null || w.speed === null) return w.again ? "The music waits until more of it is computed." : "Computing the first seconds…";
+    const about = aboutTime(w.seconds);
+    if (w.again) return `The music waits for ${who}: it goes on from this very note in about ${about}. Nothing is skipped.`;
+    if (w.seconds < 2) return "Computing ahead; the music starts in a moment.";
+    return `Computing ahead: the music starts in about ${about}. This computer works out ${who} at ${w.speed.toFixed(2)}× the speed it plays, so part of the roll is computed first. Nothing is skipped or thinned.${detail.value === "full" ? " Light detail waits less." : ""}`;
   }
 
   // ------------------------------------------------------------------ lanes
@@ -838,37 +786,24 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     for (const id of ids) {
       const h = health[id];
       const name = id === "piano" ? "Piano" : PIECE_NAMES[id as PieceId];
-      const lost = h ? lostFrames(h) / 48 : 0;
+      const lost = h ? h.late - h.base : 0;
       const rt = h?.rt ?? 0;
-      const tone = !h || rt === 0 ? "idle" : lost > 10 ? "bad" : rt < 1.1 ? "warn" : "ok";
+      const ready = ahead?.readyBy(id) ?? 0;
+      const tone = !h || rt === 0 ? "idle" : lost ? "bad" : rt < 1 ? "warn" : "ok";
       const meter = el("span", { class: "pp-meter" }, el("i", { style: `width:${Math.min(100, (rt / 4) * 100).toFixed(0)}%` }));
-      const cap = id === "piano" && h?.stats?.modeCap && h.stats.fullModeCap && h.stats.modeCap < h.stats.fullModeCap ? h.stats.modeCap : 0;
-      const grid = h?.scale ? ` · ${h.scale}× grid` : id === "piano" && pianoReady ? ` · board ${pianoReady.boardCoordinates}${cap ? ` · ${cap} string modes` : ""}` : "";
-      const val = !h ? "starts with Play" : rt > 0 ? `${rt.toFixed(1)}×${grid}${lost > 10 ? ` · ${lost < 1000 ? `${Math.round(lost)} ms` : `${(lost / 1000).toFixed(1)} s`} lost` : ""}` : h.stats?.asleep || h.scale ? `resting${grid}` : "measuring…";
-      const row = el("div", { class: `pp-lane ${tone}`, "data-id": id, "data-rt": rt.toFixed(2), "data-late": String(h ? lostFrames(h) : 0), "data-gap": String(h ? h.gap : 0), "data-lost-ms": lost.toFixed(1) },
+      const grid = h?.scale ? ` · ${h.scale}× grid` : id === "piano" && pianoReady ? ` · board ${pianoReady.boardCoordinates}` : "";
+      const val = !h ? "starts with Play" : rt > 0 ? `${rt.toFixed(1)}×${grid}${ready >= 1 ? ` · ${aboutTime(ready)} ready` : ""}${lost ? ` · ${(lost / 48).toFixed(1)} ms lost` : ""}` : h.detail ? `resting${grid}` : "starting…";
+      const row = el("div", { class: `pp-lane ${tone}`, "data-id": id, "data-rt": rt.toFixed(2), "data-ready": ready.toFixed(1), "data-late": String(lost),
+        "data-skipped": String(h?.stats?.skippedFrames ?? 0) },
         el("span", { class: "pp-lane-dot", "aria-hidden": "true" }),
         el("span", { class: "pp-lane-name" }, name),
         meter,
         el("span", { class: "pp-lane-val num" }, val));
-      if (h?.detail) row.title = `${name}: ${h.detail}${cap ? `; string modes held to ${cap} of ${h?.stats?.fullModeCap} so this device keeps up` : ""}; ${rt > 0 ? `${rt.toFixed(2)}× faster than real time` : "not computing (silent pieces are not stepped)"}`;
+      if (h?.detail) row.title = `${name}: ${h.detail}; ${rt > 0 ? `computed at ${rt.toFixed(2)}× the speed it plays, ${ready.toFixed(1)} s ready` : "not computing (silent pieces are not stepped)"}`;
       rows.push(row);
     }
     lanesEl.replaceChildren(el("p", { class: "pp-lanes-head" }, el("span", { class: "tag live" }, "Live · WebAssembly"), el("span", { class: "small muted" }, "× real time, one Worker each")), ...rows);
-    // a slow machine is said out loud, never hidden: audio that arrived too late is a real gap
-    const wall = performance.now();
-    for (const id of ids) { const h = health[id]; if (h && lostFrames(h) > (h.lastLate ?? 0)) { h.lastLate = lostFrames(h); h.lateAt = wall; } }
-    const late = ids.filter((id) => { const h = health[id]; return h && lostFrames(h) / 48 > 20 && wall - (h.lateAt ?? -1e9) < 3000; });
-    if (phase === "playing" && late.length) {
-      const who = late.map((id) => (id === "piano" ? "the piano" : PIECE_NAMES[id as PieceId].toLowerCase())).join(", ");
-      say(`This device computed ${who} too slowly for a moment, so you heard gaps: they are real, not part of the music. ${late.includes("piano") ? "A slower tempo helps." : "A slow drum piece is restarted on a coarser grid."}`, "warn");
-      lateWarned = true;
-    } else if (lateWarned && phase === "playing" && status.dataset.tone === "warn" && late.length === 0) {
-      lateWarned = false;
-      say(playingLine());
-    }
   }
-  let lateWarned = false;
-  const lostFrames = (h: Health): number => Math.max(0, h.late - h.base) + Math.max(0, (h.stats?.skippedFrames ?? 0) - h.skipBase);
   setInterval(() => { if (phase === "playing" || phase === "warming") paintLanes(); }, 500);
 
   // ---------------------------------------------------------------- report
@@ -952,14 +887,15 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
     if (a && phase === "playing" && t >= a.durationS) {
       // the roll ran out: the last notes keep ringing in the engines
       position = 0;
+      resumeAt = null;
       setPhase("ready");
       say(`Finished. ${readyLine(a).replace(/\. Press Play\.$/, "")}. Play to hear it again.`);
       kit.clear();
       armIdle();
     }
-    if (visible) roll.draw(t, wall, phase === "playing");
+    const nowFrame = heardFrame();
+    if (visible) roll.draw(t, wall, phase === "playing" && !waiting);
     if (a && phase === "playing") {
-      const nowFrame = ctx ? ctx.currentTime * SR - latencyFrames() : 0;
       // strokes being heard now: flash the pad and the stick mark
       while (hitCursor < a.hits.length && a.hits[hitCursor]!.t <= t) {
         const h = a.hits[hitCursor++]!;
@@ -976,7 +912,8 @@ export async function mountPlayer(root: HTMLElement): Promise<void> {
       if (!seeking) paintPosition(t);
       board.pulse(pulseLevel, wall);
     } else {
-      kit.frame(Number.POSITIVE_INFINITY, wall, dt, false);
+      // paused: the pictures of what is computed ahead stay where they are, for when it goes on
+      kit.frame(resumeAt !== null ? nowFrame : Number.POSITIVE_INFINITY, wall, dt, false);
     }
     if (views.board) board.frame(wall, dt, phase === "playing");
     updateKitHud();
@@ -1175,6 +1112,11 @@ function upperBound(a: number[], x: number): number {
   return lo;
 }
 
+/** "kick 6×, snare 6×…": the grid each piece plays on. */
+function gridList(d: "full" | "light"): string {
+  return (Object.keys(STICK) as PieceId[]).map((p) => `${PIECE_NAMES[p].toLowerCase()} ${SCORE_GRIDS[d][p][0]}×`).join(", ");
+}
+
 function evidenceBody(): HTMLElement {
   const p = (...c: (string | Node)[]): HTMLElement => el("p", { class: "small" }, ...c);
   return el("div", { class: "pp-ev" },
@@ -1188,7 +1130,8 @@ function evidenceBody(): HTMLElement {
       p("The engines have limits, and the roll keeps within them where it can: a chord of more than ten notes keeps its bass, its top and its loudest notes; no more than sixteen strikes in any quarter second. The piano simulates 24 sounding keys at once; beyond that the quietest strings are retired early.")),
     el("div", {},
       el("h4", {}, "What is computed"),
-      p("The piano uses fs-impact-strings to solve hammer contact, strings, dampers and the soundboard for sounding keys. At startup it selects a soundboard size of 16 to 128 coordinates for this device. Each kit part uses fs-vkplate through fs-surface-live, on a coarser grid chosen separately for that part. Only the pieces a file uses are started."),
+      p(`The piano uses fs-impact-strings to solve hammer contact, strings, dampers and the soundboard for sounding keys, with ${SCORE_BOARDS.full} soundboard coordinates (${SCORE_BOARDS.light} if you choose Light). Each kit part uses fs-vkplate through fs-surface-live, on its own grid, coarser than the offline renders: ${gridList("full")}; with Light, ${gridList("light")}. Only the pieces a file uses are started.`),
+      p("Every computer computes the same samples. The detail is what this page or you choose, fixed before the music starts; how fast the computer is never changes it. The music starts once enough of it is computed to play to the end. A slow computer waits longer first, and the wait is shown. If an engine still falls behind, the music stands still and goes on from the same sample. The pause and those stops have a 5 ms ramp on each side."),
       p(`Levels: one fixed gain per instrument. The piano plays at 0.8 of its engine's full scale (10 Pa at the microphone). Other kit pieces keep the live kit's gains and existing grid-specific level tables. The shared hi-hat uses the declared gain ${KIT_GAIN.hihat}, with no measured grid-specific loudness table yet. Its pedal changes contact mechanics without an audio fade or gain change. Previous kit-balance and mix-headroom measurements used the separate fixed open/closed hats; the shared pedal pair has not yet been remeasured. There is no reverb, no equaliser and no limiter.`),
       p("The roll's library comes from a jazz chord-progression editor: its chord charts, played as choruses through that editor's own bass and comping generators (the same voicings and grooves it plays), with drum parts written for each groove. Uploaded files go through that editor's MIDI salvage pass, which repairs re-struck, orphaned and unterminated notes and says so, and its rules for naming chords and track roles."),
       p("The soundboard view is the engine's modal sum on its own surface points, heights exaggerated by the factor shown. The kit shows each piece's computed surface velocity; each piece's colour scale follows its own motion down as it decays.")));

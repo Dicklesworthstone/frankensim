@@ -6,17 +6,19 @@
 // declared microphone divided by the declared fixed full-scale pressure.
 //
 // Main thread -> worker
-//   {type:'init', sampleRate, port, params?, autoCalibrate?, calibration?, targetMs?,
+//   {type:'init', sampleRate, port, params?, timing?: false | options, targetMs?,
 //    adaptiveTarget?, snapshotHz?, monitor?, engine?: 'auto'|'baseline'}
-//   {type:'cmd', id?, name, args?}   names: configure | strike | setSubsteps | calibrate | bench |
+//   {type:'cmd', id?, name, args?}   names: configure | strike | setSubsteps | bench |
 //                                    reset | setMonitor | setTargetMs | setSnapshotHz | info | dispose
 // Worker -> main thread
 //   {type:'ready', info, mesh:{nodes, triangles}, modeShapes:[batter, resonant], buildMs,
-//    eigenSolved, rebuilt, calibration?}
+//    eigenSolved, rebuilt, timing?}
 //   {type:'snapshot', state:Float64Array, displacements:Float32Array, renderedFrames, aheadMs}
 //   {type:'stats', realtimeFactor, worstChunkMs, queuedMs, targetMs, targetRaises, underruns, underrunFrames,
 //    renderedFrames, playedFrames, substeps, mechanicalRateHz, monitor, engineVariant, halted}
-//   {type:'calibration', results:[{substeps, realtimeFactor, measured, ...}], chosen, minFactor, sustained}
+//   {type:'timing', results:[{substeps, realtimeFactor, measured, ...}], holds, minFactor}
+//      how fast this computer runs each mechanical rate. It is only reported: the rate that plays is the
+//      one in `params` (or `setSubsteps`), the same on every computer.
 //   {type:'strike', id?, outcome:'queued'|'deferred', x, y, speed}
 //   {type:'done', id, name}            acknowledgement of a command that has no other reply
 //   {type:'error', id?, command?, code, message}
@@ -225,7 +227,7 @@ function measure(args = {}) {
   // A short probe at the cheapest admissible rate bounds how long the real
   // measurements can take on a slow device.
   const admissible = candidates.filter((s) => !info || info.params.band_high_hz / (OUTPUT_RATE * s) < 0.45);
-  if (admissible.length === 0) return { results: [], chosen: null, minFactor, sustained: false };
+  if (admissible.length === 0) return { results: [], holds: null, minFactor };
   const cheapest = Math.min(...admissible);
   let perStepMs = null;
   try {
@@ -234,7 +236,7 @@ function measure(args = {}) {
     const r = drum.bench(cheapest, probeFrames, interval > 0 ? Math.min(interval, 1200) : 0, x, y, speed);
     perStepMs = (performance.now() - t0) / r[1];
   } catch (error) {
-    return { results: [{ substeps: cheapest, refused: String(error.message ?? error) }], chosen: null, minFactor, sustained: false };
+    return { results: [{ substeps: cheapest, refused: String(error.message ?? error) }], holds: null, minFactor };
   }
   for (const substeps of admissible.slice().sort((a, b) => b - a)) {
     const predicted = 1000 / OUTPUT_RATE / (perStepMs * substeps);
@@ -256,17 +258,8 @@ function measure(args = {}) {
     }
   }
   const sustaining = results.filter((r) => r.measured && r.realtimeFactor >= minFactor).map((r) => r.substeps);
-  const chosen = sustaining.length > 0 ? Math.max(...sustaining) : cheapest;
-  return { results, chosen, minFactor, sustained: sustaining.length > 0, scenario: { frames, strikeIntervalFrames: interval, x, y, speed } };
-}
-
-function calibrate(args) {
-  const outcome = measure(args);
-  if (outcome.chosen && info && outcome.chosen !== info.substeps) {
-    drum.rebuild(JSON.stringify({ substeps: outcome.chosen }));
-    info = JSON.parse(drum.info());
-  }
-  return outcome;
+  const holds = sustaining.length > 0 ? Math.max(...sustaining) : null;
+  return { results, holds, minFactor, scenario: { frames, strikeIntervalFrames: interval, x, y, speed } };
 }
 
 async function start(message) {
@@ -284,14 +277,10 @@ async function start(message) {
   drum = new engine.LiveDrum(JSON.stringify(message.params ?? {}));
   const buildMs = performance.now() - t0;
   info = JSON.parse(drum.info());
-  let calibration = null;
-  if (message.autoCalibrate !== false) {
-    calibration = calibrate(message.calibration ?? {});
-    post({ type: 'calibration', ...calibration });
-  }
+  const timing = message.timing === false ? null : measure(message.timing ?? {});
   sinkPort.onmessage = onSinkMessage;
   restartStream();
-  publishReady({ buildMs, eigenSolved: true, rebuilt: false, calibration, defaults: JSON.parse(engine.default_params()), scope: JSON.parse(engine.scope()), engineVariant });
+  publishReady({ buildMs, eigenSolved: true, rebuilt: false, timing, defaults: JSON.parse(engine.default_params()), scope: JSON.parse(engine.scope()), engineVariant });
   timer = setInterval(pump, 4);
   pump();
 }
@@ -322,16 +311,9 @@ function command(message) {
       pump();
       break;
     }
-    case 'calibrate': {
-      const outcome = calibrate(args);
-      restartStream();
-      post({ type: 'calibration', id, ...outcome });
-      publishReady({ id, buildMs: 0, eigenSolved: false, rebuilt: true, calibration: outcome });
-      break;
-    }
     case 'bench': {
       // Blocks this worker while it measures; the sink will report underruns.
-      post({ type: 'calibration', id, applied: false, ...measure(args) });
+      post({ type: 'timing', id, ...measure(args) });
       restartStream();
       break;
     }

@@ -23,7 +23,6 @@ test('refill accounts for consumption while rendering without enlarging the queu
     const performance = { now: () => now };
     const engine = { lastError: () => null }, sinkPort = {};
     const snapshotIntervalMs = Infinity, lastSnapshotAt = 0, lastStatsAt = Infinity;
-    const govern = () => {};
     function renderChunk() { now += 3; sentTotal += CHUNK; chunks++; }
     ${body}
     ${pump}
@@ -71,7 +70,6 @@ test('drawing yields under audio load, stays bounded, and resumes without changi
     };
     const engine = { lastError: () => null, snapshot: () => new Float32Array(1),
       damperHeights: () => new Float32Array(88), keyDips: () => new Float32Array(88) };
-    const govern = () => {};
     const renderChunk = () => { throw new Error('already full; must not render more audio'); };
     ${body}
     ${pump}
@@ -85,43 +83,24 @@ test('drawing yields under audio load, stays bounded, and resumes without changi
   assert.deepEqual(run(), { deferred: 0, bounded: 1, resumed: 2, final: 2, sentTotal: 2048, rendered: 2048 });
 });
 
-const governSource = source.slice(source.indexOf('function govern(now) {'), source.indexOf('function pump() {'));
-type Quality = { courseModeBudget: number; partialBandHz: number; maxDynamicModes: number };
-const governorRun = new Function('asked', 'initial', 'loads', 'admit', `
-  let granted = { ...initial }, governor = true, lastGovernorAt = 0, governorSteps = 0, loadAverage = 0;
-  const calls = [];
-  const engine = { setQuality: (...args) => { calls.push(args); return admit; } };
-  ${governSource}
-  let now = 400;
-  for (const load of loads) { loadAverage = load; govern(now); now += 400; }
-  return { granted, governorSteps, calls };
-`) as (asked: Quality, initial: Quality, loads: number[], admit: boolean) => {
-  granted: Quality; governorSteps: number; calls: number[][];
-};
-
-test('governor cannot raise a user-selected low course budget under overload', () => {
-  const requested = { courseModeBudget: 32, partialBandHz: 12000, maxDynamicModes: 900 };
-  const result = governorRun(requested, requested, [1, 1, 1, 1, 1, 1], true);
-  assert.equal(result.granted.courseModeBudget, 32);
-  assert.equal(result.granted.maxDynamicModes, 400);
-  assert.ok(result.calls.every(([modes, , total]) => modes <= 32 && total <= 900));
-});
-
-test('governor commits no state or reduction counter when the engine refuses', () => {
-  const requested = { courseModeBudget: 200, partialBandHz: 12000, maxDynamicModes: 2400 };
-  const reduced = { ...requested, courseModeBudget: 100, maxDynamicModes: 900 };
-  for (const [state, load] of [[requested, 1], [reduced, 0.2]] as const) {
-    const result = governorRun(requested, state, [load], false);
-    assert.deepEqual(result.granted, state);
-    assert.equal(result.governorSteps, 0);
-    assert.equal(result.calls.length, 1);
-  }
-});
-
-test('governor preserves ordinary reduction and recovery decisions', () => {
-  const requested = { courseModeBudget: 200, partialBandHz: 12000, maxDynamicModes: 2400 };
-  const result = governorRun(requested, requested, [1, 0.2, 0.2, 0.2], true);
-  assert.deepEqual(result.calls, [[170, 12000, 1920], [184, 12000, 2112], [199, 12000, 2324], [200, 12000, 2400]]);
-  assert.deepEqual(result.granted, requested);
-  assert.equal(result.governorSteps, 1);
+test('an overloaded keyboard thins no note: the load changes no limit', () => {
+  const pump = source.slice(source.indexOf('function pump() {'), source.indexOf('function onSinkMessage(event) {'));
+  const run = new Function(`
+    const CHUNK = 128, sampleRate = 48000, targetFrames = 864, snapshotIntervalMs = 0, lastSnapshotAt = 0;
+    let now = 0, sentTotal = 0, rendered = 0, loadAverage = 5, lastStatsAt = -1000, windowWallMs = 0, windowAudioMs = 0, worstChunkMs = 0;
+    const level = { at: 1, queuedFrames: 0, receivedFrames: 0, underruns: 0, underrunFrames: 0, playedFrames: 0 };
+    const quality = { courseModeBudget: 200, partialBandHz: 21600, maxDynamicModes: 1500 };
+    const performance = { now: () => now }, sinkPort = {}, seen = [];
+    const post = (m) => seen.push(m.quality);
+    const engine = { lastError: () => null, stats: () => new Float64Array(13),
+      setQuality: () => { throw new Error('the load must never set a limit'); } };
+    const renderChunk = () => { now += 15; sentTotal += CHUNK; rendered += CHUNK; };
+    ${body}
+    ${pump}
+    for (let i = 0; i < 200; i++) { now += 8; level.at = now; level.receivedFrames = sentTotal; pump(); }
+    return seen;
+  `) as () => object[];
+  const seen = run();
+  assert.ok(seen.length > 20);
+  for (const q of seen) assert.deepEqual(q, { courseModeBudget: 200, partialBandHz: 21600, maxDynamicModes: 1500 });
 });

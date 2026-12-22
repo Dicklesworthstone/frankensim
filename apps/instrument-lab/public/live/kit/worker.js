@@ -4,10 +4,10 @@
 // pressure. A supplied mixer fader requests the established listening mix.
 //
 // Main thread -> worker
-//   {type:'init', piece, port, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, scales?, minRealtime?, benchMs?, fieldHz?, fieldFrames?, bursts?}
+//   {type:'init', piece, port, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, handOver?, scales?, benchMs?, fieldHz?, fieldFrames?, bursts?}
 //       gasRecord    shared material record: `T_K P_Pa RH`, or
 //                    `mixture T_K P_Pa mole|mass COUNT SPECIES FRACTION ...`
-//                    Held for every grid trial, clone and fallback construction.
+//                    Held for every construction and copy.
 //       gasSources   explicit species/NASA-9/transport card-pack triples for a
 //                    thermochemical record, plus water identity and phase policy
 //       materials    canonical primary/secondary/striker card-pack bytes and
@@ -18,14 +18,18 @@
 //                    or filmLoss 'stated-unknown' (entered as 0, with a receipt).
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
 //       chunk        most frames per audio message (default 128; lane.js)
+//       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
+//                    audio and fields leave this Worker that long before their time (lane.js)
 //       fieldHz      fields per second of wall time (0: no fields)
 //       fieldFrames  instead: one field every this many AUDIO frames (even spacing however far
-//                    ahead the lane renders; for a score heard a second after it is computed)
+//                    ahead the lane renders; for a score heard long after it is computed). More than
+//                    10 s ahead only every fourth is kept: a field takes far more memory than its audio
 //       bursts       false: no slow-motion burst after each stroke (default true when fields are on)
-//       scales       grid coarsening factors to try, finest first (default [2.5, 3, 3.5, 4, 5, 6, 7, 8])
-//       minRealtime  the finest scale that runs at least this much faster than real time wins (1.7);
-//                    timed from the coarse end (choose)
-//       benchMs      each grid is timed over this much of one stroke (default 112 ms). A piece that costs
+//       scales       grid coarsening factors, finest first (default [5]): the first the engine can build is
+//                    played, on every computer. A refusal is the engine's own physics (a grid that needs
+//                    oversampling at 48 kHz, a pedal load that never settles), so it is the same everywhere.
+//                    The speed of this computer never chooses the grid.
+//       benchMs      the speed is measured over this much of one stroke (default 112 ms). A piece that costs
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
 //   {type:'strike', x, y, speed, frame?}   x, y metres from the centre; speed m/s
@@ -34,18 +38,23 @@
 //   {type:'score', events:[{frame, ...action}]}   a fixed score, played once
 //       action       {x, y, speed} or {pedalForceN, transitionSeconds}
 //   {type:'stopScore'}                      drop the rest of the score (ringing continues)
-//   {type:'resync', epoch}                  render for the clock as it is now (after a mix flush)
+//   {type:'resync', epoch, frame, play?}    start afresh, from rest, at the frame where the mix was cut, with a
+//                                           score {events} or a sequence {startFrame, loopFrames, events}
+//   {type:'ahead', frames}                  compute up to that many frames ahead of the clock
 //   {type:'stop'}                           end the sequence (ringing continues)
 //   {type:'gain', gain}                     a new receiver sensitivity [FS/Pa]
 // Worker -> main thread
 //   {type:'ready', info, gasRecord?, hihatPedal?, xy:Float32Array, h, radius, scale, realtime, levelFix, levels, refused}
 //       pressureGain is the final FS/Pa. Common pressure always has levelFix=1.
-//       refused   [{scale, message}]: each grid of the search whose build refused, with the engine's own
+//       realtime  the measured speed at this grid (absent for a score, which needs none)
+//       refused   [{scale, message}]: each grid of the list whose build refused, with the engine's own
 //                 text (the closed hi-hat's pedal load that never settles, for example); [] when none did
 //   {type:'burst', frame, stepMs, count, v:Float32Array}    the first milliseconds after a stroke: `count`
 //                                                          surface velocities `stepMs` apart, back to back
 //   {type:'field', frame, epoch, v:Float32Array, kinetic, force}   ~fieldHz while the piece moves; force:
 //                                                          the largest stick force since the last field
+//   {type:'progress', frame, epoch, busyMs} computed up to frame `frame`, about every 0.1 s; `busyMs`: the wall
+//                                           time that took since the last resync
 //   {type:'stats', realtime, renderedFrames, skippedFrames, lateEvents, asleep}
 //   {type:'error', message}
 import init, { KitPiece } from './engine.js';
@@ -54,6 +63,7 @@ import { pressureGain, levelFix, settleSnare } from './levels.js';
 import { gasSourcePacket } from '../gas-sources.js';
 
 let piece = null;
+let atRest = null;   // a copy of the new piece: every start of a score begins from it
 let lane = null;
 let gain;
 let fix = 1;
@@ -71,24 +81,22 @@ let burst = null;
 
 const post = (m, t) => self.postMessage(m, t ?? []);
 
-// How fast the grid of `p` (a piece as `new` left it) runs: one stroke, then 128-frame blocks timed from 256
-// frames after it (the first touch of every buffer) until `benchMs` after it (at least 40 blocks: the default
-// 112 ms). The timing stops as soon as the window can no longer reach `minRealtime`, since the rest could only
-// lower its speed. `p` is freed.
-function bench(p, benchMs, minRealtime) {
+// How fast `p` runs: one stroke, then 128-frame blocks until `benchMs` after it, at most 0.4 s of wall time.
+// The first quarter is not timed: the first touch of every buffer, and V8 still optimizing. `p` is freed.
+// The page reports the speed and says what it means for live strokes; no detail depends on it.
+function bench(p, benchMs) {
   try {
     p.strike(0.3 * p.radius(), 0, 3);
-    p.render(256, 1);
-    const blocks = Math.max(40, Math.round((benchMs * 48 - 256) / 128));
-    const most = (blocks * 128) / 48 / minRealtime; // wall ms a passing window may take
-    const t0 = performance.now();
-    let n = 0, ms = 0;
-    while (n < blocks && ms <= most) {
+    const blocks = Math.max(40, Math.round((benchMs * 48) / 128));
+    const start = performance.now();
+    let n = 0, from = 0, t0 = start, t = start;
+    while (n < blocks && (t - start <= 400 || n - from < 4)) {
+      if (4 * n >= blocks && !from) { from = n; t0 = performance.now(); }
       p.render(128, 1);
       n++;
-      ms = performance.now() - t0;
+      t = performance.now();
     }
-    return (n * 128) / 48 / ms;
+    return ((n - from) * 128) / 48 / (t - t0);
   } finally {
     p.free();
   }
@@ -245,54 +253,18 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal) {
   }
 }
 
-// The finest of `scales` (listed finest first) that runs `minRealtime` times faster than real time; if none
-// does, the coarsest. The grids are timed from the coarse end, stepping finer until one falls short. A finer
-// grid has more nodes and never runs faster, so this is the grid a finest-first search picks. But no grid finer
-// than the first one that falls short is built: building is the cost of start-up (the snare takes 0.1 s at 6x,
-// 0.5 s at 2.5x).
-// Keep an unstruck copy for playback when supported. Time the original build first since a
-// copy's contiguous allocation can render 1-3 % faster. Without a copy, rebuild for playback.
-// The first timing in a Worker runs while V8 is still optimizing the engine code, and can read slow. A
-// shortfall there is timed once more before it ends the search. For a loaded hi-hat, retry on a
-// sibling of the playback copy to avoid repeating the entire physical settle.
-// A grid whose build refuses is skipped, and its text goes into `refused` for the page to show.
-let timed = 0;
-function choose(name, scales, minRealtime, benchMs, gasRecord, materials, gasSources, hihatPedal, refused) {
-  let pick = null;
-  for (let i = scales.length - 1; i >= 0; i--) {
-    let kept = null, rt;
+// The first of `scales` that builds, at rest; the grids before it refused, and their text goes into `refused`
+// for the page to show.
+function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refused) {
+  for (const scale of scales) {
     try {
-      const built = makePiece(name, scales[i], gasRecord, materials, gasSources, hihatPedal);
-      kept = copyOf(built);
-      rt = bench(built, benchMs, minRealtime);
-      if (timed++ === 0 && rt < minRealtime) {
-        const loadedHat = name === 'hihat-closed' || (name === 'hihat' && hihatPedal?.initialForceN > 0);
-        // bench strikes and frees its argument. Never pass the retained playback state.
-        const retry = loadedHat && kept ? copyOf(kept) : null;
-        rt = bench(retry ?? makePiece(name, scales[i], gasRecord, materials, gasSources, hihatPedal), benchMs, minRealtime);
-      }
+      const built = makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal);
+      return { scale, piece: name === 'snare' ? settleSnare(built) : built };
     } catch (e) {
-      kept?.free();
-      refused.push({ scale: scales[i], message: e && e.message ? String(e.message) : String(e) });
-      continue; // refused (the grid needs oversampling at 48 kHz, or its initial state never settles) or failed: skip it, as a finest-first search would
+      refused.push({ scale, message: e && e.message ? String(e.message) : String(e) });
     }
-    if (rt < minRealtime) {
-      if (!pick) return { scale: scales[i], realtime: rt, piece: kept };
-      kept?.free();
-      return pick;
-    }
-    pick?.piece?.free();
-    pick = { scale: scales[i], realtime: rt, piece: kept };
   }
-  if (pick) return pick;
-  const built = makePiece(name, 5, gasRecord, materials, gasSources, hihatPedal);
-  const kept = copyOf(built);
-  try {
-    return { scale: 5, realtime: bench(built, benchMs, minRealtime), piece: kept };
-  } catch (e) {
-    kept?.free();
-    throw e;
-  }
+  throw new Error(refused.length ? refused[refused.length - 1].message : 'No grid was asked for.');
 }
 
 self.onmessage = async (event) => {
@@ -314,9 +286,18 @@ self.onmessage = async (event) => {
       const hihatPedal = m.hihatPedal;
       const gasSources = gasSourcePacket(gasRecord, m.gasSources);
       const refused = [];
-      const pick = choose(m.piece, m.scales || [2.5, 3, 3.5, 4, 5, 6, 7, 8], m.minRealtime || 1.7, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112, gasRecord, materials, gasSources, hihatPedal, refused);
-      const selected = pick.piece || makePiece(m.piece, pick.scale, gasRecord, materials, gasSources, hihatPedal);
-      piece = m.piece === 'snare' ? settleSnare(selected) : selected;
+      const from = (scales, notes) => build(m.piece, scales, gasRecord, materials, gasSources, hihatPedal, notes);
+      const pick = from(m.scales || [5], refused);
+      piece = pick.piece;
+      const spare = copyOf(piece);
+      const handOver = m.handOver || 0;
+      // a score begins from rest at every start; live strokes only need the speed, for the page to report
+      if (handOver) atRest = spare;
+      else if (spare) pick.realtime = bench(spare, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112);
+      else {
+        pick.realtime = bench(piece, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112);
+        piece = from([pick.scale], []).piece;
+      }
       const reference = table?.pieces?.[m.piece]?.[table.reference]?.level;
       const calibrated = Number.isFinite(reference) && reference > 0
         && table.refused?.[m.piece]?.[pick.scale] === undefined
@@ -365,14 +346,21 @@ self.onmessage = async (event) => {
           let fieldNow = false;
           if (fieldFrames > 0) {
             fieldDue -= n;
-            if (fieldDue <= 0) { fieldDue += fieldFrames; if (fieldDue <= 0) fieldDue = fieldFrames; fieldNow = !piece.asleep(); }
+            if (fieldDue <= 0) {
+              const every = lane && lane.frame - lane.now() > 480000 ? 4 * fieldFrames : fieldFrames;
+              fieldDue += every;
+              if (fieldDue <= 0) fieldDue = every;
+              fieldNow = !piece.asleep();
+            }
           } else if (!piece.asleep() && now - lastField >= fieldEvery) {
             lastField = now;
             fieldNow = true;
           }
           if (fieldNow) {
             const v = piece.velocity();
-            post({ type: 'field', frame: lane ? lane.frame + n : 0, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax }, [v.buffer]);
+            const message = { type: 'field', frame: lane ? lane.frame + n : 0, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax };
+            const send = () => post(message, [v.buffer]);
+            if (lane) lane.later(message.frame, send); else send();
             forceMax = 0;
           }
           if (now - lastStats >= 500 && lane) {
@@ -383,7 +371,8 @@ self.onmessage = async (event) => {
           return out;
         },
       };
-      lane = createLane(m.port, engine, { aheadFrames: m.aheadFrames || 1024, chunk: m.chunk });
+      lane = createLane(m.port, engine, { aheadFrames: m.aheadFrames || 1024, chunk: m.chunk, handOver,
+        onProgress: (frame, epoch, busyMs) => post({ type: 'progress', frame, epoch, busyMs }) });
       const xy = piece.surfaceXY();
       post({ type: 'ready', info: JSON.parse(piece.info()), gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused }, [xy.buffer]);
     } else if (!piece || !lane) {
@@ -399,7 +388,17 @@ self.onmessage = async (event) => {
     } else if (m.type === 'stopScore') {
       lane.stopScore();
     } else if (m.type === 'resync') {
-      lane.resync(m.epoch);
+      const copy = atRest && copyOf(atRest);
+      if (copy) {
+        piece.free();
+        piece = copy;
+        burst = null;
+        fieldDue = 0;
+        forceMax = 0;
+      }
+      lane.resync(m.epoch, m.frame, m.play);
+    } else if (m.type === 'ahead') {
+      lane.ahead(m.frames);
     } else if (m.type === 'stop') {
       lane.stopSequence();
     } else if (m.type === 'gain') {

@@ -68,7 +68,7 @@ export class PianoClient {
   /**
    * @param {AudioContext} audioContext  running or suspended context (48 kHz recommended)
    * @param {object} [options] {baseUrl='/live/', destination, boardCoordinates, courseModeBudget,
-   *   maxDynamicModes, fullScalePa, targetMs, snapshotHz, governor, sinkUrl, workerUrl}
+   *   maxDynamicModes, fullScalePa, targetMs, snapshotHz, sinkUrl, workerUrl}
    */
   static async create(audioContext, options = {}) {
     const base = new URL(options.baseUrl ?? '/live/', globalThis.location?.href);
@@ -96,6 +96,7 @@ export class PianoClient {
     this.info = null;
     this.board = null;
     this.initMs = 0;
+    this.limit = undefined; // how many notes this computer holds (worker.js)
     this.lastStats = null;
     this._snapshot = new Set();
     this._stats = new Set();
@@ -118,6 +119,7 @@ export class PianoClient {
         this.info = message.info;
         this.board = message.board;
         this.initMs = message.initMs;
+        this.limit = message.limit;
         if (this._ready) { this._ready.resolve(); this._ready = null; }
         break;
       case 'snapshot':
@@ -175,7 +177,6 @@ export class PianoClient {
   setQuality(quality) { this._send('setQuality', quality); }
   setTargetMs(ms) { this._send('setTargetMs', ms); }
   setSnapshotHz(hz) { this._send('setSnapshotHz', hz); }
-  setGovernor(on) { this._send('setGovernor', Boolean(on)); }
   /** Stiff-string partial frequencies [Hz] the live model retains for a key. */
   partials(midi) { return this._request('partials', midi); }
   /** Offline speed test on a separate engine instance: real-time factor vs sounding keys. */

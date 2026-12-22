@@ -14,7 +14,7 @@ const source = (await readFile(url, 'utf8'))
   .replaceAll('import.meta.url', JSON.stringify(url.href));
 
 async function run(gasRecord, { copies = true, slowFirst = false, refuseFine = false, gain, monitorTable,
-  missingWithGas = false, refuseGas = false, scales = [3, 5], materials,
+  missingWithGas = false, refuseGas = false, scales = [3, 5], materials, msPerRead = 1,
   missingWithMaterials = false, refuseMaterials = false,
   missingWithBendingLoss = false, refuseBendingLoss = false, gasSources,
   missingWithEnvironment = false, refuseEnvironment = false,
@@ -121,14 +121,14 @@ async function run(gasRecord, { copies = true, slowFirst = false, refuseFine = f
   runInNewContext(source, { self, KitPiece, init: async () => {}, gasSourcePacket, settleSnare, pressureGain, crypto: webcrypto,
     createLane: () => { attached++; return { frame: 0 }; }, levelFix: () => { correctionCalls++; return 2; },
     Float32Array, Uint8Array, Uint32Array, URL, TextEncoder,
-    performance: { now() { clock += slowFirst && active === 1 ? 10 : 1; return clock; } },
+    performance: { now() { clock += slowFirst && active === 1 ? 10 : msPerRead; return clock; } },
     fetch: async (url) => {
       requests.push(url.pathname.split('/').at(-1));
       return { ok: true, clone() { return this; }, arrayBuffer: async () => new ArrayBuffer(0),
         json: async () => monitorTable };
     },
   });
-  await self.onmessage({ data: { type: 'init', piece: 'snare', gasRecord, gasSources, materials, gain, port: {}, scales, minRealtime: 1.7 } });
+  await self.onmessage({ data: { type: 'init', piece: 'snare', gasRecord, gasSources, materials, gain, port: {}, scales } });
   return { calls, messages, kept, attached, correctionCalls, requests };
 }
 
@@ -152,6 +152,22 @@ test('only a listening mix requests the matching preloaded calibration', async (
   const stale = await run(undefined, { monitorTable: { ...monitorTable, wasmSha256: 'stale' }, gain: 0.0129 });
   assert.equal(stale.correctionCalls, 0);
   assert.equal(stale.messages.at(-1).pressureGain, 0.0129);
+});
+
+// one build plays; without copies another is timed and thrown away; [2, 3, 5] is refused at 2 and at 3
+const builds = ({ copies = true, refuseFine = false }) => 1 + Number(!copies) + 2 * Number(refuseFine);
+
+test('the speed of the computer never chooses the grid', async () => {
+  const seen = [];
+  for (const msPerRead of [0.01, 1, 100]) {
+    const result = await run(undefined, { msPerRead, scales: [3, 5, 8] });
+    const ready = result.messages.at(-1);
+    assert.equal(ready.type, 'ready');
+    assert.equal(ready.scale, 3);
+    assert.deepEqual(result.calls, [['default', 'snare', 3]]);
+    seen.push(ready.realtime);
+  }
+  assert.ok(seen[0] > 10 * seen[1] && seen[1] > 10 * seen[2], `the speed is measured and reported: ${seen}`);
 });
 
 const materialInput = Object.freeze({
@@ -178,10 +194,10 @@ test('each solid environment reaches every loss, gas, grid, retry and copy-fallb
   ]) {
     for (const gasSources of [undefined, sourceInput()]) {
       const record = gasSources ? sourceRecord : '293.15 65000 0.5';
-      for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3] }]) {
+      for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3, 5] }]) {
         const result = await run(record, { ...options, gasSources, materials: { ...materialInput, ...loss, heldEnvironment } });
         assert.equal(result.messages.at(-1).type, 'ready');
-        assert.ok(result.calls.length >= 2);
+        assert.equal(result.calls.length, builds(options));
         for (const call of result.calls) {
           assert.equal(call[0], gasSources ? 'source-environment' : 'environment');
           assert.deepEqual(call.slice(3, 20), [record, materialInput.surfacePack, materialInput.secondaryPack,
@@ -230,11 +246,11 @@ test('canonical gas bytes compose with both solid routes through every grid, ret
     frequencyHz: 1000, primaryAngleRad: 0.3, secondaryAngleRad: -0.7 };
   for (const materials of [undefined, materialInput, { ...materialInput, bendingLoss }]) {
     const expected = materials ? (materials.bendingLoss ? 'source-bending' : 'source-materials') : 'source-gas';
-    for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3] }]) {
+    for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3, 5] }]) {
       const result = await run(sourceRecord, { ...options, materials, gasSources: sourceInput() });
       assert.equal(result.messages.at(-1).type, 'ready');
       assert.equal(result.messages.at(-1).gasRecord, sourceRecord);
-      assert.ok(result.calls.length >= 2);
+      assert.equal(result.calls.length, builds(options));
       for (const call of result.calls) {
         assert.equal(call[0], expected);
         assert.equal(call[3], sourceRecord);
@@ -289,10 +305,10 @@ test('source viscosity selection and orientations reach every actual constructor
   const bendingLoss = { model: 'kelvin-voigt-plane-stress', frequencyAxis: 'frequency',
     frequencyHz: 1000, primaryAngleRad: 0.3, secondaryAngleRad: -0.7 };
   const materials = { ...materialInput, bendingLoss };
-  for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3] },
+  for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3, 5] },
     { missingWithMaterials: true }]) {
     const result = await run(undefined, { ...options, materials });
-    assert.ok(result.calls.length >= 2);
+    assert.equal(result.calls.length, builds(options));
     for (const call of result.calls) {
       assert.equal(call[0], 'bending');
       assert.deepEqual(call.slice(3), ['293.15 101325 0', materialInput.surfacePack,
@@ -327,11 +343,11 @@ test('a stated-unknown head film loss reaches only its own constructors, with or
   const materials = { ...materialInput, filmLoss: 'stated-unknown' };
   for (const [record, gas, expected] of [[undefined, undefined, 'stated-unknown'],
     [sourceRecord, true, 'source-stated-unknown']]) {
-    for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3] },
+    for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3, 5] },
       { missingWithMaterials: true }]) {
       const result = await run(record, { ...options, materials, gasSources: gas && sourceInput() });
       assert.equal(result.messages.at(-1).type, 'ready');
-      assert.ok(result.calls.length >= 2);
+      assert.equal(result.calls.length, builds(options));
       for (const call of result.calls) {
         assert.equal(call[0], expected);
         assert.deepEqual(call.slice(4, 12), [materialInput.surfacePack, materialInput.secondaryPack,
@@ -365,9 +381,9 @@ test('a film-loss declaration never reaches a preset-decay constructor or an old
 
 test('material-card bytes and impactor geometry survive every grid, retry and clone fallback', async () => {
   const gas = 'mixture 300 90000 mole 2 N2 0.8 CO2 0.2';
-  for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3] }]) {
+  for (const options of [{}, { copies: false, slowFirst: true }, { refuseFine: true, scales: [2, 3, 5] }]) {
     const result = await run(gas, { ...options, materials: materialInput });
-    assert.ok(result.calls.length >= 2);
+    assert.equal(result.calls.length, builds(options));
     for (const call of result.calls) {
       assert.equal(call[0], 'materials');
       assert.deepEqual(call.slice(3), [gas, materialInput.surfacePack, materialInput.secondaryPack,
@@ -407,11 +423,12 @@ test('unsupported or refused material data never falls back to preset bronze or 
   }
 });
 
-test('the chosen clone and every automatic grid trial retain the exact mixture', async () => {
+test('the piece and the copy that is timed retain the exact mixture', async () => {
   const record = 'mixture 300 80000 mole 3 N2 0.7 O2 0.2 CO2 0.1';
   const result = await run(record);
-  assert.deepEqual(result.calls, [['gas', 'snare', 5, record], ['gas', 'snare', 3, record]]);
-  assert.ok(result.kept.every(copy => copy.record === record));
+  assert.deepEqual(result.calls, [['gas', 'snare', 3, record]]);
+  assert.equal(result.kept.length, 1);
+  assert.equal(result.kept[0].record, record);
   const ready = result.messages.find(m => m.type === 'ready');
   assert.equal(ready.gasRecord, record);
   assert.equal(ready.info.gasRecord, record);
@@ -419,20 +436,27 @@ test('the chosen clone and every automatic grid trial retain the exact mixture',
   assert.equal(result.attached, 1);
 });
 
-test('warmup retries and old-WASM clone fallbacks use the same gas constructor', async () => {
+test('an old WASM without copies builds the played piece with the same gas constructor', async () => {
   const record = '293.15 65000 0.5';
   const result = await run(record, { copies: false, slowFirst: true });
-  assert.deepEqual(result.calls, [['gas', 'snare', 5, record], ['gas', 'snare', 5, record],
-    ['gas', 'snare', 3, record], ['gas', 'snare', 3, record]]);
+  assert.deepEqual(result.calls, [['gas', 'snare', 3, record], ['gas', 'snare', 3, record]]);
   assert.equal(result.messages.at(-1).gasRecord, record);
 });
 
-test('fallback after every requested grid refuses still retains mass-fraction composition', async () => {
+test('a coarser grid named by the page retains the mass-fraction composition the finer ones refused', async () => {
   const record = 'mixture 295 100000 mass 2 N2 0.8 CO2 0.2';
-  const result = await run(record, { scales: [2, 3], copies: false, refuseFine: true });
-  assert.deepEqual(result.calls, [['gas', 'snare', 3, record], ['gas', 'snare', 2, record],
+  const result = await run(record, { scales: [2, 3, 5], copies: false, refuseFine: true });
+  assert.deepEqual(result.calls, [['gas', 'snare', 2, record], ['gas', 'snare', 3, record],
     ['gas', 'snare', 5, record], ['gas', 'snare', 5, record]]);
   assert.equal(result.messages.at(-1).gasRecord, record);
+});
+
+test('a piece that refuses every grid named by the page does not play, and says why', async () => {
+  const result = await run('293.15 101325 0', { scales: [2, 3], refuseFine: true });
+  assert.deepEqual(result.calls.map(call => call[2]), [2, 3]);
+  assert.equal(result.attached, 0);
+  assert.equal(result.messages.at(-1).type, 'error');
+  assert.match(result.messages.at(-1).message, /another mechanical clock/);
 });
 
 test('missing atmosphere support or rejected material data never silently creates default air', async () => {
@@ -462,20 +486,20 @@ test('a restarted worker adopts its new atmosphere while omitted records keep th
 });
 
 test('a grid whose build refuses is skipped, and ready carries the engine text for the page to show', async () => {
+  const refusal = 'hi-hat initial load did not become quiescent within 8.5 s';
   for (const gasRecord of [undefined, '293.15 101325 0']) {
-    const result = await run(gasRecord, { scales: [3, 5, 8], refuseAt: [8] });
-    const ready = result.messages.at(-1);
-    assert.equal(ready.type, 'ready');
-    assert.notEqual(ready.scale, 8);
-    // the worker runs in its own realm: copy its values into this one, as the tests above do
-    assert.deepEqual([...ready.refused].map(({ scale, message }) => ({ scale, message })), [{ scale: 8, message: 'hi-hat initial load did not become quiescent within 8.5 s' }]);
-    assert.ok(result.calls.some(call => call[2] === 8), 'the refused grid was tried');
+    for (const copies of [true, false]) {
+      const result = await run(gasRecord, { scales: [2.5, 3, 5, 8], refuseAt: [2.5, 3], copies });
+      const ready = result.messages.at(-1);
+      assert.equal(ready.type, 'ready');
+      assert.equal(ready.scale, 5);
+      // the worker runs in its own realm: copy its values into this one, as the tests above do
+      assert.deepEqual([...ready.refused].map(({ scale, message }) => ({ scale, message })),
+        [{ scale: 2.5, message: refusal }, { scale: 3, message: refusal }]);
+      assert.ok(result.calls.every(call => call[2] !== 8), 'no grid past the first that builds is tried');
+    }
   }
-  const both = await run(undefined, { scales: [2.5, 3, 5, 8], refuseAt: [2.5, 8] });
-  // every grid the search tries is fast here, so it reaches 2.5x too: both refusals, in search order (coarse end first)
-  assert.equal(both.messages.at(-1).type, 'ready');
-  assert.equal(both.messages.at(-1).scale, 3);
-  assert.deepEqual([...both.messages.at(-1).refused].map(x => x.scale), [8, 2.5]);
   const clean = await run(undefined, { scales: [3, 5] });
+  assert.equal(clean.messages.at(-1).scale, 3);
   assert.deepEqual([...clean.messages.at(-1).refused], []);
 });

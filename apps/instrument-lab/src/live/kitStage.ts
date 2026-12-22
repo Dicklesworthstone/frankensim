@@ -10,6 +10,7 @@ import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "./hiHat";
 import { LiveMidiInput, type MidiInputState } from "./midiInput";
 import { LiveKitMidi, type LiveKitPieceId as PieceId } from "./kitMidi";
 import { KIT_MONITOR } from "./kitMonitor";
+import { detailChoice, KIT_GRIDS } from "./detail";
 
 /** Slow-motion factor for the replay of each stroke's first milliseconds. */
 const SLOW = 60;
@@ -25,47 +26,23 @@ interface PieceDef {
   /** Finish of a drum shell, or bronze tone of a cymbal. */
   finish?: string;
   /**
-   * How much of one stroke the Worker times each grid over (default 112 ms). The snare's wires touch
-   * the head from ~85 ms after a stroke, and its steps then cost ~1.6x as much, so a 112 ms test
-   * promised ~1.5x the speed it kept under rapid tapping, and it dropped audio. Over 450 ms the
-   * test reads within ~5 % of its speed with a stroke every 0.56 s.
+   * How much of one stroke the Worker times for the speed it reports (default 112 ms). The snare's wires
+   * touch the head from ~85 ms after a stroke, and its steps then cost ~1.6x as much: over 450 ms the
+   * timing reads within ~5 % of its speed with a stroke every 0.56 s.
    */
   benchMs?: number;
-  /**
-   * Grid coarsenings to try, finest first (default 2.5-8). The snare stops at 6x: 5x and 4x sound no
-   * closer to the 1x grid than 6x for 1.2-1.9x the work, and timing 5x only to fail cost 0.4 s of start-up.
-   */
-  scales?: number[];
 }
 
-/**
- * The hats also try 4.5x, between 4x and 5x. On 5x a hat rings a tonal line near 558 Hz (closed
- * standard stroke 33 dB above the local spectrum, against 23 dB at 550 Hz on the 1x grid). 4.5x keeps
- * a weaker one (519 Hz, 28.5 dB) and is closer to the 1x grid than 5x in every measure: octave balance
- * 9.8 against 14.9 dB (soft stroke 16.8 / 21.3, open hat 7.2 / 10.4) and 16.5 against 20.5 dB from
- * the real hat. It costs ~1.3x 5x; 4x stays first (9.3 dB, no line) where it fits.
- * They skip 5x altogether: with the rims rubbing (fs-vkplate Friction), a closed stroke there keeps a
- * 250 Hz component ringing ~4 s, where 2.5-4.5x, 6x and 7x put 80-99 % of its energy in its first 50 ms
- * (8x rings ~6 s too, and stays only as the last resort of a slow device).
- */
-const HAT_SCALES = [2.5, 3, 3.5, 4, 4.5, 6, 7, 8];
+/** A piece timed below this many times real time only just keeps up with its strokes. */
+const KEEPS_UP = 1.3;
 
-/**
- * The kick and toms stop at the grids past which they sound no closer to the 1x grid, so the CPU
- * goes to the pieces that do gain. The kick's octave balance against 1x is one plateau from 3x to 8x
- * (14.1 / 14.2 / 13.9 dB at 4x / 5x / 6x), and 6x is ~0.45x the work of 4x. The rack tom is as close
- * at 5x as at 3-4x (1.3 against 0.8-2.0 dB). The floor tom's 63-500 Hz bands stay within 0.9 dB of
- * 3.5x down to 4x but move 1.9 dB at 5x, so it stops at 4x.
- */
-const DONOR = { kick: [6, 7, 8], rack: [5, 6], floor: [4, 5, 6] };
-
-const SNARE: PieceDef = { id: "snare", name: "Snare", key: "S", speed: 4.5, kind: "drum", finish: "#c9cdd3", benchMs: 450, scales: [6, 7, 8] };
+const SNARE: PieceDef = { id: "snare", name: "Snare", key: "S", speed: 4.5, kind: "drum", finish: "#c9cdd3", benchMs: 450 };
 const PIECES: PieceDef[] = [
-  { id: "kick", name: "Kick", key: "B", speed: 3.0, kind: "kick", finish: "#5c1d1a", scales: DONOR.kick },
+  { id: "kick", name: "Kick", key: "B", speed: 3.0, kind: "kick", finish: "#5c1d1a" },
   SNARE,
-  { id: "tom-12", name: "Rack tom", key: "T", speed: 3.5, kind: "drum", finish: "#5c1d1a", scales: DONOR.rack },
-  { id: "tom-14", name: "Floor tom", key: "F", speed: 3.5, kind: "drum", finish: "#5c1d1a", scales: DONOR.floor },
-  { id: "hihat", name: "Hi-hat", key: "H", speed: 2.5, kind: "hat", scales: HAT_SCALES },
+  { id: "tom-12", name: "Rack tom", key: "T", speed: 3.5, kind: "drum", finish: "#5c1d1a" },
+  { id: "tom-14", name: "Floor tom", key: "F", speed: 3.5, kind: "drum", finish: "#5c1d1a" },
+  { id: "hihat", name: "Hi-hat", key: "H", speed: 2.5, kind: "hat" },
   { id: "crash", name: "Crash", key: "C", speed: 6.0, kind: "cymbal" },
   { id: "ride", name: "Ride", key: "R", speed: 2.5, kind: "cymbal" },
 ];
@@ -152,7 +129,13 @@ export function mountLiveKit(root: HTMLElement): void {
     el("option", { value: "monitor" }, "Listening mix"),
     el("option", { value: "headroom" }, "Listening mix · −3 dB"),
     el("option", { value: "pressure" }, "Common pressure · 200 Pa"));
-  const controls = el("div", { class: "kit-controls" },
+  const detail = detailChoice("Detail of the drum kit", () => {
+    // the pieces are built again on the other grids; a stopped kit takes them at its next start
+    if (!running && !start.disabled) return;
+    stop();
+    void begin();
+  });
+  const controls = el("div", { class: "kit-controls" }, detail.element,
     el("label", {}, el("span", { class: "small muted" }, "Playback "), output),
     el("label", { class: "kit-dyn" }, el("span", { class: "small muted" }, "Stroke"), dyn, dynLabel),
     snareMode,
@@ -391,7 +374,7 @@ export function mountLiveKit(root: HTMLElement): void {
   }
   const evidence = el("details", { class: "evidence" }, el("summary", {}, "What is computed"),
     el("p", { class: "small" }, "Choose Wires on or Wires off, then press S or tap the snare. Each setting has its own simulated drum and can keep ringing while you play the other. The surface shows the last one struck. The buttons do not move wires on a vibrating drum."),
-    el("p", { class: "small" }, "Each piece is the same finite-difference solver as the drum kit above: tensioned Mylar heads with the air between them, von Kármán bronze shells, Hertz stick contacts, a felt beater, snare wires and a pedal-clamped hi-hat whose rims rub with dry friction. Here it runs on a grid several times coarser (picked per piece for this device when you start), so it is cheaper and loses detail above a few kHz. A piece that has gone quiet is not stepped until it is struck again."),
+    el("p", { class: "small" }, "Each piece is the same finite-difference solver as the drum kit above: tensioned Mylar heads with the air between them, von Kármán bronze shells, Hertz stick contacts, a felt beater, snare wires and a pedal-clamped hi-hat whose rims rub with dry friction. Here it runs on a grid several times coarser, so it is cheaper and loses detail above a few kHz. Each piece has one grid, the same on every device; Light is a coarser set that you can choose if yours is too slow. Nothing changes the grid while you play. A piece that has gone quiet is not stepped until it is struck again."),
     el("p", { class: "small" }, "Press H or touch the hi-hat to strike it. O releases the pedal; P presses it. The force slider moves the same pull rod between 0 and 80 N over 120 ms, preserving both cymbals' motion. Closing a ringing hat brings its rims into contact; pedal-only actions add no stick strike. The starting force is settled before playback."),
     el("p", { class: "small muted" }, "The colours show computed transverse surface velocity (warm up, cool down) about 20 ms ahead of the sound. Energy is the kinetic energy of the piece. Force is the peak stick force of the last stroke."),
     el("p", { class: "small muted" }, "Choose playback before starting. Listening mix uses a fixed fader per channel and the available grid calibrations to keep quiet parts audible. Overlapping hits can exceed full scale. The −3 dB option gives the whole mix more headroom. Common pressure maps 200 Pa to full scale on every channel and grid. All three play the same simulated microphone pressures."));
@@ -717,11 +700,11 @@ export function mountLiveKit(root: HTMLElement): void {
     let selectedMaterials: ReturnType<typeof captureMaterials>;
     try { environment = readAtmosphere(); selectedMaterials = captureMaterials(); }
     catch (e) { hud.textContent = (e as Error).message; return; }
-    // Every lane, including grids rebuilt after failed probes, receives this
-    // same immutable record even if controls are edited while startup awaits.
+    // Every lane receives this same immutable record even if controls are edited while startup awaits.
     claimPlayback(onClaimed);
     const my = ++session;
     const initialHatForceN = hatForceN;
+    const grids = KIT_GRIDS[detail.value];
     const monitor = output.value !== "pressure";
     const headroom = output.value === "headroom";
     output.disabled = true;
@@ -751,7 +734,7 @@ export function mountLiveKit(root: HTMLElement): void {
         const lane = new KitLane(m, def.id, { gasRecord: environment.record, gasSources, materials,
           gain: monitor ? KIT_MONITOR[def.id] : undefined,
           ...(def.id === "hihat" ? { hihatPedal: { initialForceN: initialHatForceN } } : {}),
-          aheadFrames: KIT_AHEAD_FRAMES, minRealtime: 1.7, benchMs: def.benchMs, scales: def.scales, fieldHz: 45 });
+          aheadFrames: KIT_AHEAD_FRAMES, benchMs: def.benchMs, scales: [...grids[def.id]], fieldHz: 45 });
         L.lane = lane;
         lane.onField = (f) => {
           L.field = f;
@@ -863,10 +846,21 @@ export function mountLiveKit(root: HTMLElement): void {
   });
 
   function paintHud(): void {
-    hud.replaceChildren(...VOICES.map((p) => {
+    const timed = (from: number, to: number): string[] => VOICES.filter((p) => {
+      const speed = lives.get(p.id)!.ready?.realtime ?? Infinity;
+      return speed >= from && speed < to;
+    }).map((p) => (p.id === "snare" ? "snare with wires on" : p.id === "snare-off" ? "snare with wires off" : p.name.toLowerCase()));
+    const list = (names: string[]): string => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const late = timed(0, 1), tight = timed(1, KEEPS_UP);
+    const words = [
+      late.length > 0 && `This device computes the ${list(late)} slower than real time, so played now ${late.length > 1 ? "their" : "its"} sound breaks up.${detail.value === "full" ? " Light asks less of it." : ""}`,
+      tight.length > 0 && `It only just keeps up with the ${list(tight)}.`,
+    ].filter(Boolean).join(" ");
+    const notice = words ? [el("span", { class: "kit-hud-item", "data-slow": "" }, words)] : [];
+    hud.replaceChildren(...notice, ...VOICES.map((p) => {
       const L = lives.get(p.id)!, r = L.ready!;
       return el("span", { class: "kit-hud-item" }, el("b", {}, p.id === "snare" ? "Snare, wires on" : p.name),
-        L.failure ? ` stopped: ${L.failure}` : ` ${r.info.surfaceNodes} nodes · grid ${r.scale}× · ${r.realtime.toFixed(1)}× real time`
+        L.failure ? ` stopped: ${L.failure}` : ` ${r.info.surfaceNodes} nodes · grid ${r.scale}×${r.realtime === undefined ? "" : ` · runs at ${r.realtime.toFixed(1)}× real-time speed`}`
           + (r.refused ?? []).map((x) => ` · ${x.scale}× refused: ${x.message}`).join(""));
     }));
   }

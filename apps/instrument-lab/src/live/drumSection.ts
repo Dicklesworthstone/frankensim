@@ -11,7 +11,7 @@ import {
   DRUM_PRESETS,
   LiveDrumClient,
   resolveDrumEngineMode,
-  type DrumCalibration,
+  type DrumTiming,
   type DrumInfo,
   type DrumMonitor,
   type DrumParamPatch,
@@ -156,7 +156,7 @@ class LiveDrumSection {
   private starting = false;
   private session = 0;
   private info: DrumInfo | null = null;
-  private calibration: DrumCalibration | null = null;
+  private timing: DrumTiming | null = null;
   private speed = SPEED.initial;
   private aim: [number, number] = [0.06, 0.01];
   private aimVisible = false;
@@ -265,8 +265,8 @@ class LiveDrumSection {
           <span class="tag live">Live engine</span>
           <p class="ld-note-title">A drum solved in your browser, while you play it.</p>
           <p class="small ld-note-text">Starting loads the diaphragm solver, meshes both heads,
-            calculates their vibration modes and measures the fastest mechanical rate this device can
-            sustain. The drum starts silent and at rest.</p>
+            calculates their vibration modes and measures how fast this device runs them. The drum
+            starts silent and at rest, at the same mechanical rate on every device.</p>
           <button type="button" class="btn live ld-start">Start the live drum</button>
           <p class="small ld-note-status" role="status"></p>
         </div>
@@ -345,9 +345,10 @@ class LiveDrumSection {
           <div class="seg live ld-presets" role="group" aria-label="Head model"></div></div>
         <div class="field"><span class="label"><span>Mechanical rate</span><output class="ld-rate-now"></output></span>
           <div class="seg live ld-rates" role="group" aria-label="Mechanical rate"></div>
-          <div class="ld-rate-row"><button type="button" class="btn sm ghost ld-calibrate" disabled>Auto-calibrate</button>
-            <span class="small muted ld-rate-note">Auto picks the highest rate that runs at least 1.6× faster than
-              real time on this device during a 20 Hz roll.</span></div></div>
+          <div class="ld-rate-row"><button type="button" class="btn sm ghost ld-time" disabled>Measure again</button>
+            <span class="small muted ld-rate-note">Each number is how much faster than real time this device ran that
+              rate during a 20 Hz roll. Below about 1.6× the sound may drop out. The rate changes only when you
+              choose another.</span></div></div>
         <div class="field"><span class="label"><span>Microphone</span></span>
           <div class="seg live ld-monitor" role="group" aria-label="Microphone">
             <button type="button" data-monitor="batter" aria-pressed="true">Batter side<small>0.35 m above</small></button>
@@ -594,14 +595,11 @@ class LiveDrumSection {
   private wire(): void {
     q<HTMLButtonElement>(this.root, '.ld-start').addEventListener('click', () => void this.start());
     q<HTMLButtonElement>(this.root, '.ld-strike-btn').addEventListener('click', () => this.strike(this.aim[0], this.aim[1], 'keyboard'));
-    q<HTMLButtonElement>(this.root, '.ld-calibrate').addEventListener('click', () => {
+    q<HTMLButtonElement>(this.root, '.ld-time').addEventListener('click', () => {
       this.enqueue('Measuring this device…', async (client) => {
-        const result = await client.calibrate();
-        this.calibration = result;
+        this.timing = await client.bench();
         this.renderRates();
-        this.status(result.sustained
-          ? `Calibrated: ${result.chosen ? 48 * result.chosen : '?'} kHz runs ${this.factorOf(result.chosen)} real time here.`
-          : `No rate reached ${result.minFactor}× real time here; running the cheapest, ${result.chosen ? 48 * result.chosen : '?'} kHz. Expect dropouts.`);
+        this.status(`Measured: ${this.rateText()} runs ${this.factorOf(this.info?.substeps ?? null)} real time here.${this.advice()}`);
       });
     });
     q<HTMLButtonElement>(this.root, '.ld-reset').addEventListener('click', () => {
@@ -662,11 +660,10 @@ class LiveDrumSection {
         }
         this.enqueue(`Rebuilding with the ${PRESET_TEXT[name].title.toLowerCase()} model, then measuring this device…`, async (client) => {
           const ready = await client.configure({ ...DRUM_PRESETS[name] });
-          const result = await client.calibrate();
-          this.calibration = result;
+          this.timing = await client.bench();
           this.renderRates();
           const modes = ready.info.heads[0].modes + ready.info.heads[1].modes;
-          this.status(`Rebuilt in ${ready.buildMs.toFixed(0)} ms (eigen-solve re-ran): ${modes} modes, calibrated to ${result.chosen ? 48 * result.chosen : '?'} kHz.`);
+          this.status(`Rebuilt in ${ready.buildMs.toFixed(0)} ms (eigen-solve re-ran): ${modes} modes at ${this.rateText()}.${this.advice()}`);
         });
       });
     }
@@ -675,9 +672,7 @@ class LiveDrumSection {
         const substeps = Number(button.dataset.substeps) as 1 | 2 | 4 | 8 | 16;
         this.enqueue('Changing the mechanical rate…', async (client) => {
           const ready = await client.setSubsteps(substeps);
-          const factor = this.measuredFactor(substeps);
-          const slow = factor !== null && factor < 1;
-          this.status(`Now ${this.rateText()} (rebuilt in ${ready.buildMs.toFixed(0)} ms, eigen-solve reused).${slow ? ' This rate measured slower than real time here: expect dropouts.' : ''}`);
+          this.status(`Now ${this.rateText()} (rebuilt in ${ready.buildMs.toFixed(0)} ms, eigen-solve reused).${this.advice()}`);
         });
       });
     }
@@ -797,8 +792,7 @@ class LiveDrumSection {
         return;
       }
       const client = await LiveDrumClient.create(context, {
-        params: { ...this.info?.params, ...this.pending },
-        autoCalibrate: true,
+        params: { ...DRUM_PRESETS.reference, ...this.info?.params, ...this.pending },
         snapshotHz: 60,
         monitor: this.monitor,
         syncSnapshotsToAudio: true,
@@ -806,25 +800,21 @@ class LiveDrumSection {
       if (session !== this.session) { client.dispose(); return; }
       this.pending = {};
       this.client = client;
-      this.calibration = client.ready.calibration ?? null;
+      this.timing = client.ready.timing ?? null;
       client.onReady((ready) => this.applyReady(ready));
       client.onSnapshot((snapshot) => this.onSnapshot(snapshot));
       client.onStats((stats) => this.onStats(stats));
-      client.onCalibration((result) => {
-        this.calibration = result;
-        this.renderRates();
-      });
       client.onError((error) => this.refuse(error, true));
       context.addEventListener('statechange', this.onContextState);
       this.applyReady(client.ready);
       this.buildHonesty(client.ready.info);
       this.stageEl.classList.remove('pan-y');
       q<HTMLElement>(this.root, '.ld-note').hidden = true;
-      for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-strike-btn, .ld-calibrate, [data-substeps]')) b.disabled = false;
+      for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-strike-btn, .ld-time, [data-substeps]')) b.disabled = false;
       this.stage.setStarted(true);
       this.stage.setAim(this.aim[0], this.aim[1], false);
       this.stageEl.focus({ preventScroll: true });
-      this.status(`Built in ${client.ready.buildMs.toFixed(0)} ms: both heads meshed and eigen-solved; running at ${this.rateText()}.`);
+      this.status(`Built in ${client.ready.buildMs.toFixed(0)} ms: both heads meshed and eigen-solved; running at ${this.rateText()}.${this.advice()}`);
       this.announce(`Live drum ready at ${this.rateText()}. Press the head, or Space, to strike.`, true);
     } catch (error) {
       if (session !== this.session) return;
@@ -874,7 +864,7 @@ class LiveDrumSection {
     button.disabled = false;
     button.textContent = 'Start the live drum';
     q<HTMLElement>(this.root, '.ld-note-status').textContent = message;
-    for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-strike-btn, .ld-calibrate, [data-substeps]')) b.disabled = true;
+    for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-strike-btn, .ld-time, [data-substeps]')) b.disabled = true;
   }
 
   private readonly onContextState = (): void => {
@@ -919,7 +909,7 @@ class LiveDrumSection {
       slider.input.disabled = disabled;
     }
     for (const elNode of this.root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
-      '[data-preset], [data-gas], .ld-gas-apply, .ld-calibrate, [data-substeps]',
+      '[data-preset], [data-gas], .ld-gas-apply, .ld-time, [data-substeps]',
     )) {
       elNode.disabled = disabled;
     }
@@ -927,7 +917,7 @@ class LiveDrumSection {
       const comp = this.root.querySelector<HTMLInputElement>('[data-gas="composition"]');
       const hum = this.root.querySelector<HTMLInputElement>('[data-gas="humidity"]');
       if (comp && hum) hum.disabled = comp.value.trim() !== 'air';
-      for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-calibrate, [data-substeps]')) {
+      for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-time, [data-substeps]')) {
         b.disabled = !this.client;
       }
     }
@@ -1084,13 +1074,18 @@ class LiveDrumSection {
     setText(q(this.root, '.ld-rate-now'), info ? this.rateText() : '');
   }
 
-  private measuredFactor(substeps: number | null): number | null {
-    const result = this.calibration?.results.find((r) => r.substeps === substeps);
-    return result?.measured && result.realtimeFactor !== undefined ? result.realtimeFactor : null;
+  /** What a visitor whose computer is too slow for the running rate can do about it; empty when it holds. */
+  private advice(): string {
+    const running = this.info?.substeps;
+    if (!this.timing || running === undefined) return '';
+    const { holds, minFactor } = this.timing;
+    if (holds !== null && holds >= running) return '';
+    return ` This computer runs that rate at ${this.factorOf(running)}, under the ${minFactor}× that is safe, so the sound may drop out. ${
+      holds === null ? 'None of the rates is safe here.' : `It holds ${48 * holds} kHz: choose that rate if you hear gaps.`}`;
   }
 
   private factorOf(substeps: number | null): string {
-    const result = this.calibration?.results.find((r) => r.substeps === substeps);
+    const result = this.timing?.results.find((r) => r.substeps === substeps);
     if (!result) return '–';
     if (result.measured && result.realtimeFactor !== undefined) return `${result.realtimeFactor.toFixed(1)}×`;
     if (result.predictedRealtimeFactor !== undefined) return `<${Math.max(0.1, result.predictedRealtimeFactor * 1.5).toFixed(1)}×`;

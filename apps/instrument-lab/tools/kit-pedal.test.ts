@@ -7,7 +7,7 @@ import { pressureGain, settleSnare } from "../public/live/kit/levels.js";
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
 async function kit(options: Record<string, unknown> = {}, prepare = true,
-  features: { filmCurve?: boolean; copy?: boolean; retryCopyFails?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number } = {}) {
+  features: { filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
   const instances: Piece[] = [];
@@ -41,7 +41,6 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     }
     prepareHiHatPedal(force: number) { this.pedal = force; }
     copy() {
-      if (features.retryCopyFails && this.copiedFrom) throw new Error("retry copy unavailable");
       const p = new Piece(this.name, this.scale);
       p.copiedFrom = this;
       p.preload = this.preload;
@@ -97,7 +96,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
   });
   const send = (m: Record<string, unknown>) => self.onmessage({ data: m });
   await send({ type: "init", piece: "hihat", port, gain: 1, scales: [7],
-    minRealtime: 1, benchMs: 40, bursts: false, fieldHz: 0,
+    benchMs: 40, bursts: false, fieldHz: 0,
     hihatPedal: { initialForceN: 80 }, ...options });
   if (features.expectReady ?? prepare) assert.ok(messages.some(m => m.type === "ready"), JSON.stringify(messages));
   benchmarking = false;
@@ -134,41 +133,35 @@ test("the snare settles before joining the mix and wakes on its first scheduled 
   assert.match(failed.messages[0].message, /preload did not settle/);
 });
 
-test("a slow loaded hi-hat probe settles once and leaves the playback state unstruck", async () => {
+test("a loaded hi-hat settles once; a copy is timed and the settled piece plays unstruck", async () => {
   for (const piece of ["hihat", "hihat-closed"]) {
     const hihatPedal = piece === "hihat" ? { initialForceN: 80 } : undefined;
-    const k = await kit({ piece, hihatPedal, minRealtime: 3 });
-    const [first, saved, retry] = k.instances;
-    assert.equal(k.instances.length, 3);
-    assert.ok(first && saved && retry);
-    assert.equal(saved.copiedFrom, first);
-    assert.equal(retry.copiedFrom, saved);
-    assert.equal(k.live, saved);
-    assert.equal(saved.hits, 0);
-    for (const probe of [first, retry]) {
-      assert.equal(probe.pedal, hihatPedal?.initialForceN ?? 0);
-      assert.equal(probe.hits, 1);
-      assert.ok(probe.freed);
-    }
+    const k = await kit({ piece, hihatPedal });
+    const [built, timed] = k.instances;
+    assert.equal(k.instances.length, 2);
+    assert.ok(built && timed);
+    assert.equal(timed.copiedFrom, built);
+    assert.equal(timed.pedal, hihatPedal?.initialForceN ?? 0);
+    assert.equal(timed.hits, 1);
+    assert.ok(timed.freed);
+    assert.equal(k.live, built);
+    assert.equal(built.hits, 0);
   }
 });
 
-test("a failed retry copy rebuilds from the source and an open hat still times fresh builds", async () => {
+test("without copies the first build is timed and a second one from the same source plays", async () => {
   const gasRecord = "293.15 101325 0";
   for (const initialForceN of [0, 80]) {
-    const k = await kit({ hihatPedal: { initialForceN }, gasRecord, minRealtime: 3 },
-      true, { retryCopyFails: initialForceN > 0 });
-    const [first, saved, retry] = k.instances;
-    assert.equal(k.instances.length, 3);
-    assert.ok(first && saved && retry);
-    assert.equal(saved.copiedFrom, first);
-    assert.equal(saved.hits, 0);
-    assert.equal(k.live, saved);
-    assert.equal(retry.copiedFrom, undefined);
-    assert.deepEqual(retry.inputs, [gasRecord]);
-    assert.equal(retry.pedal, initialForceN);
-    assert.equal(retry.hits, 1);
-    assert.ok(retry.freed);
+    const k = await kit({ hihatPedal: { initialForceN }, gasRecord }, true, { copy: false });
+    const [timed, built] = k.instances;
+    assert.equal(k.instances.length, 2);
+    assert.ok(timed && built);
+    assert.equal(timed.hits, 1);
+    assert.ok(timed.freed);
+    assert.equal(k.live, built);
+    assert.equal(built.hits, 0);
+    assert.deepEqual(built.inputs, [gasRecord]);
+    assert.equal(built.pedal, initialForceN);
   }
 });
 
@@ -229,12 +222,13 @@ const FILM_MATERIALS = { surfacePack: new Uint8Array([1, 2]), secondaryPack: new
 const filmInputs = (gasRecord: string) => [gasRecord, FILM_MATERIALS.surfacePack, FILM_MATERIALS.secondaryPack,
   FILM_MATERIALS.strikerPack, "T", 293.15, 9e-6, 0.005, 0.05, "frequency"];
 
-test("film source selection reaches every grid and retained clone, with native receipts unchanged", async () => {
+test("film source selection reaches the piece and its copy, with native receipts unchanged", async () => {
   const gasRecord = "293.15 98000 0.4";
   const k = await kit({ piece: "tom-12", hihatPedal: undefined, gasRecord,
     materials: FILM_MATERIALS, scales: [6, 7] });
-  assert.ok(k.instances.length > 2, "the search exercised multiple grids and clones");
+  assert.equal(k.instances.length, 2, "the piece that plays and the copy that is timed");
   for (const p of k.instances) {
+    assert.equal(p.scale, 6, "the finest grid asked for is played");
     assert.equal(p.factory, "film-curve");
     assert.deepEqual(p.inputs, filmInputs(gasRecord));
   }
@@ -246,14 +240,13 @@ test("film source selection reaches every grid and retained clone, with native r
   assert.equal(k.corrections, 0);
 });
 
-test("film curves retain the full gas packet on slow-probe retry and rebuild without clone support", async () => {
+test("film curves retain the full gas packet on the rebuild without clone support", async () => {
   const gasRecord = "thermochemical 293.15 80000 mole 1 carbon-dioxide 1";
   const gasSources = [new Uint8Array([7, 8, 9]), new Uint32Array([1, 1, 1]), "water-source", "liquid-water"];
-  // The fixture computes about 2.67x realtime. Requesting 3x exercises the first
-  // timing retry; disabling copies forces another native construction for play.
+  // disabling copies forces a second native construction for play
   const k = await kit({ piece: "snare", hihatPedal: undefined, gasRecord,
-    gasSources, materials: FILM_MATERIALS, minRealtime: 3 }, true, { copy: false });
-  assert.ok(k.instances.length >= 3, "probe, timing retry and final play must all construct from the same sources");
+    gasSources, materials: FILM_MATERIALS }, true, { copy: false });
+  assert.equal(k.instances.length, 2, "the timed piece and the played one both construct from the same sources");
   for (const p of k.instances) {
     assert.equal(p.factory, "film-curve+gas");
     assert.deepEqual(p.inputs, [...filmInputs(gasRecord), ...gasSources]);

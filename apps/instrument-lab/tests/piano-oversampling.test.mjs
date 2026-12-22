@@ -3,27 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createPianoEngine } from '../public/live/piano/engine-factory.js';
-import { chooseBoard, chooseQuality, probeRealtime, probeSustained, resonanceBand } from '../public/live/piano/boards.js';
-
-test('the sympathetic span is selected on disposable copies before playback', () => {
-  for (const [speeds, expected, probes] of [
-    [[1.25], 600, [600]], [[1.1, 1.3], 300, [600, 300]],
-    [[.9, 1], 160, [600, 300]], [[.45, 1.3], 160, [600, 160]], [[.3, .8], 80, [600, 160]],
-  ]) {
-    const freed = [];
-    const make = hz => ({ free() { freed.push(hz); } });
-    const base = { copy: () => make(600), free() { assert.fail('discarded the player'); } };
-    assert.equal(resonanceBand(base, make, 44100, (_, rate) => {
-      assert.equal(rate, 44100);
-      return speeds.shift();
-    }), expected);
-    assert.deepEqual(freed, probes);
-  }
-  let disposed = false;
-  const trial = { noteOn: () => false, free() { disposed = true; } };
-  assert.throws(() => resonanceBand({ copy: () => trial }, null, 48000), /refused/);
-  assert.ok(disposed);
-});
+import { liveLimit, PROBE_KEYS } from '../public/live/piano/boards.js';
 
 test('explicit sympathetic spans cannot replace a scale, a custom board or a missing binding', () => {
   for (const hz of [NaN, Infinity, -1, 601, '600']) {
@@ -36,67 +16,75 @@ test('explicit sympathetic spans cannot replace a scale, a custom board or a mis
   assert.throws(() => createPianoEngine({}, 48000, { silentBankHz: 0 }), /rebuilding/);
 });
 
-// Host-boundary recording only: no string dynamics or acoustic timing oracle.
-function probeKeyboard(keys, report = true) {
-  const events = [], absent = [];
-  let frame = 0;
-  const engine = {
-    keyGeometry: report ? () => Float64Array.from(keys.flatMap(k => [k, 1, 0.1, 1, 440])) : undefined,
-    noteOn(key, speed) { events.push(['on', frame, key, speed]); if (!keys.includes(key)) absent.push(key); return keys.includes(key); },
-    noteOff(key) { events.push(['off', frame, key]); if (!keys.includes(key)) absent.push(key); },
-    render(n) { frame += n; },
-  };
-  return { engine, events, absent, frames: () => frame };
-}
-
-test('the built-in keyboard preserves both existing startup probe performances', () => {
-  const keys = Array.from({ length: 88 }, (_, i) => 21 + i);
-  for (const [probe, frames] of [[probeRealtime, 6656], [probeSustained, 16384]]) {
-    const legacy = probeKeyboard(keys, false), reported = probeKeyboard(keys);
-    probe(legacy.engine); probe(reported.engine);
-    assert.deepEqual(reported.events, legacy.events, 'reported full geometry changes no note, speed or event frame');
-    assert.equal(reported.frames(), frames);
-    assert.deepEqual(reported.absent, []);
-  }
-});
-
-test('startup probes exercise actual imported keys instead of timing absent-note refusals', () => {
-  for (const keys of [[60], [86, 90, 97], [21, 28, 33, 35, 42, 46, 53, 58, 60, 68, 75, 84, 99, 108]]) {
-    for (const [probe, frames] of [[probeRealtime, 6656], [probeSustained, 16384]]) {
-      const f = probeKeyboard(keys);
-      probe(f.engine);
-      assert.deepEqual(f.absent, [], 'every strike and release must name a physical course in this engine');
-      const opening = f.events.filter(e => e[0] === 'on').slice(0, Math.min(12, keys.length));
-      assert.equal(new Set(opening.map(e => e[2])).size, Math.min(12, keys.length));
-      assert.equal(f.frames(), frames, 'the measured audio span is unchanged');
-    }
-  }
-});
-
-test('empty reported key geometry refuses before timing an idle engine', () => {
-  for (const probe of [probeRealtime, probeSustained]) {
-    const f = probeKeyboard([]);
-    assert.throws(() => probe(f.engine), /key geometry/);
-    assert.deepEqual(f.events, []);
-    assert.equal(f.frames(), 0);
-  }
-});
-
-for (const [name, choose] of [['keyboard', chooseBoard], ['scheduled', chooseQuality]]) {
-  test(`${name} timing refusal frees the probe and its unplayed copy`, async () => {
-    const engines = [], refusal = new Error('probe refused');
-    const make = () => {
-      const engine = { freed: 0, copy: () => make(),
-        info: () => JSON.stringify({ maxDynamicModes: 2400 }),
-        free() { this.freed++; } };
-      engines.push(engine);
-      return engine;
+// Host-boundary recording only: no string dynamics or acoustic timing oracle. Every accepted note moves
+// 200 string modes.
+function keyboard(keys, { report = true, most = 16777216 } = {}) {
+  const log = { struck: [], absent: [], open: 0, base: 0 };
+  const engine = (copy) => {
+    let sounding = 0;
+    if (copy) log.open += 1;
+    return {
+      keyGeometry: report ? () => Float64Array.from(keys.flatMap((k) => [k, 1, 0.1, 1, 440])) : undefined,
+      info: () => JSON.stringify({ maxDynamicModes: most }),
+      copy: () => engine(true),
+      noteOn(key, speed) {
+        if (!copy) log.base += 1;
+        if (!keys.includes(key)) { log.absent.push(key); return false; }
+        sounding += 1;
+        log.struck.push([key, speed]);
+        return true;
+      },
+      render() { if (!copy) log.base += 1; },
+      lastError: () => null,
+      stats: () => [0, sounding, 200 * sounding],
+      free() { assert.ok(copy, 'the engine that plays is never discarded'); log.open -= 1; },
     };
-    await assert.rejects(choose({ make, measure: () => { throw refusal; }, target: 1.3, sizes: [] }), e => e === refusal);
-    assert.equal(engines.length, 2);
-    assert.ok(engines.every(e => e.freed === 1), 'neither the failed probe nor its pristine copy can play');
-  });
+  };
+  return { base: engine(false), log };
 }
+const FULL = Array.from({ length: 88 }, (_, i) => 21 + i);
+// a computer that spends `idle` of real time on the silent piano and `perNote` on each note
+const costs = (idle, perNote) => (engine, rate) => { assert.equal(rate, 48000); return idle + (perNote * engine.stats()[2]) / 200; };
+
+test('the note limit is what the measured cost leaves room for', () => {
+  for (const [idle, perNote, notes, short] of [[0.2, 0.049, 12, false], [0.5, 0.049, 6, false], [0.1, 0.0099, 70, false], [0.75, 0.05, 2, true], [0.9, 0.05, 2, true]]) {
+    const { base, log } = keyboard(FULL);
+    const limit = liveLimit(base, 48000, { measure: costs(idle, perNote) });
+    assert.equal(limit.notes, notes, `${idle} + ${perNote} per note`);
+    assert.equal(limit.short, short);
+    assert.ok(limit.modes >= 200 * notes && limit.modes < 200 * (notes + 1));
+    assert.ok(Math.abs(limit.idle - idle) < 1e-12 && Math.abs(limit.perNote - perNote) < 1e-12);
+    assert.deepEqual([log.open, log.base], [0, 0], 'the copies are freed and the engine that plays is untouched');
+    assert.deepEqual(log.struck, PROBE_KEYS.map((k) => [k, 3.5]));
+  }
+  // an engine that allows fewer modes than the computer holds keeps its own limit
+  assert.equal(liveLimit(keyboard(FULL, { most: 900 }).base, 48000, { measure: costs(0.1, 0.01) }).modes, 900);
+});
+
+function probed(keys, report) {
+  const { base, log } = keyboard(keys, { report });
+  liveLimit(base, 48000, { measure: costs(0.2, 0.05) });
+  assert.deepEqual(log.absent, [], 'every strike must name a key of this instrument');
+  assert.equal(log.open, 0);
+  return log.struck.map(([k]) => k);
+}
+test('the note limit is measured on the keys the instrument has', () => {
+  assert.deepEqual(probed(FULL, false), PROBE_KEYS, 'an engine that does not report its keys has the built-in scale');
+  for (const keys of [[60], [86, 90, 97], [21, 28, 33, 35, 42, 46, 53, 58, 60, 68, 75, 84, 99, 108]]) {
+    const struck = probed(keys);
+    assert.equal(struck.length, Math.min(12, keys.length));
+    assert.equal(new Set(struck).size, struck.length);
+  }
+  const none = keyboard([]);
+  assert.throws(() => liveLimit(none.base, 48000, { measure: costs(0.1, 0.01) }), /key geometry/);
+  assert.equal(none.log.open, 0);
+});
+
+test('a failed measurement frees its copy and is passed on', () => {
+  const { base, log } = keyboard(FULL), refusal = new Error('render refused');
+  assert.throws(() => liveLimit(base, 48000, { measure: () => { throw refusal; } }), (e) => e === refusal);
+  assert.equal(log.open, 0);
+});
 
 function recordingEngine() {
   const calls = [];
@@ -171,7 +159,7 @@ test('old deployed WASM is compatible at 1x but cannot silently drop oversamplin
   assert.equal(calls.length, 1);
 });
 
-test('both actual worker factories and their probes forward the selected clock', async () => {
+test('both actual worker factories and the speed test forward the selected clock', async () => {
   // Execute the small factory closures FROM the real workers; do not import
   // their WASM or create a background Worker in this Node selection test.
   const worker = await readFile(new URL('../public/live/piano/worker.js', import.meta.url), 'utf8');
@@ -182,18 +170,15 @@ test('both actual worker factories and their probes forward the selected clock',
   const make = new Function('createPianoEngine', 'PianoEngine', 'sampleRate', 'options', 'bytes', makeBody);
   make(createPianoEngine, Engine, 48000, { substeps: 4 }, null);
   assert.deepEqual(calls.at(-1), ['oversampling', 48000, 0, 0, 0, 0, 4]);
-  const laneBody = lane.match(/const make = \(bytes, coords, cap\) => \{([\s\S]*?)\n      \};/)?.[1];
+  const laneBody = lane.match(/const make = \(bytes\) => (createPianoEngine\([\s\S]*?\));\n/)?.[1];
   assert.ok(laneBody, 'scheduled-lane factory remains inspectable');
-  const makeLane = new Function('createPianoEngine', 'PianoEngine', 'o', 'full', 'atCap', 'bytes', 'coords', 'cap', laneBody);
+  const makeLane = new Function('createPianoEngine', 'PianoEngine', 'o', 'coords', 'bytes', `return ${laneBody};`);
   const board = new Uint8Array([9]);
   for (const substeps of [2, 4]) {
     for (const bytes of [null, board]) {
-      const caps = [];
-      makeLane(createPianoEngine, Engine, { substeps }, {}, (e, cap) => { caps.push(cap); return e; }, bytes, 16, 900);
+      makeLane(createPianoEngine, Engine, { substeps }, 16, bytes);
       assert.deepEqual(calls.at(-1), [bytes ? 'board-oversampling' : 'oversampling', 48000, bytes ?? 16, 0, 0, 0, substeps]);
-      assert.deepEqual(caps, [900]);
     }
   }
   assert.match(worker, /makeEngine\(\{ \.\.\.engineOptions, maxDynamicModes: 1e9 \}\)/);
-  assert.match(lane, /chooseQuality\(\{ make:/);
 });
