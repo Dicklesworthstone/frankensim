@@ -72,7 +72,9 @@ function fail() {
 }
 el("retry").onclick = () => location.reload();
 const route = new URL(location.href);
-const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | null; prime: number }>((resolve, reject) => {
+const ready = new Promise<{
+  impulse: Float32Array; module: WebAssembly.Module | null; prime: number; ring?: SharedArrayBuffer;
+}>((resolve, reject) => {
   worker.onerror = () => {
     reject();
     fail();
@@ -94,6 +96,7 @@ const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | 
     change.href = route.href;
     change.textContent = direct ? "Switch to buffered audio" : "Try direct audio";
     el("engine").textContent = (direct ? "Direct" : "Buffered") + " · 48 kHz";
+    el("engine").dataset.transport = direct ? "direct" : data.ring ? "shared" : "port";
     el("timing").textContent =
       data.ms.toFixed(2) + " ms per 128 frames in the startup test. Audio budget 2.67 ms. "
       + (direct ? "Direct audio follows the keyboard on the audio thread."
@@ -432,9 +435,16 @@ function mix() {
   }
 }
 let midiTime: number | undefined;
+let pendingGestures: Int32Array | undefined;
 function gesture(data: object) {
   if (!failed && connected) {
     const stamp = Math.round((midiTime ?? performance.now()) * 48);
+    // Wake the producer even while the audio bank is full. It yields
+    // to the event queue until every posted stroke has arrived.
+    if (pendingGestures) {
+      Atomics.add(pendingGestures, 1, 1);
+      Atomics.notify(pendingGestures, 0, 1);
+    }
     connected.postMessage({ ...data, stamp });
   }
 }
@@ -499,7 +509,7 @@ el("neutral").onclick = () => {
 mix();
 expression();
 async function connect(ctx: AudioContext) {
-  const [{ impulse: ir, module, prime }] = await Promise.all([
+  const [{ impulse: ir, module, prime, ring }] = await Promise.all([
     ready,
     ctx.audioWorklet.addModule(audioCode),
     ctx.resume(),
@@ -509,11 +519,12 @@ async function connect(ctx: AudioContext) {
   const node = new AudioWorkletNode(ctx, "live-oboe", {
     numberOfInputs: 0,
     outputChannelCount: [1],
-    processorOptions: { module, prime },
+    processorOptions: { module, prime, ring },
   });
   node.onprocessorerror = fail;
-  if (module) {
-    worker.terminate();
+  if (module || ring) {
+    if (ring) pendingGestures = new Int32Array(ring, 0, 2);
+    else worker.terminate();
     bridge.port2.close();
   } else node.port.postMessage(bridge.port2, [bridge.port2]);
   node.port.onmessage = ({ data }) => {

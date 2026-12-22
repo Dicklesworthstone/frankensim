@@ -139,6 +139,9 @@ HEADERS = f"""/{SITE}/data/audio/*
   Cache-Control: public, max-age=300
 /{SITE}/
   Cache-Control: public, max-age=60
+/{SITE}/oboe/oboe-live*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
 """
 
 

@@ -5,6 +5,19 @@ const block = 128,
   probes = 119 + 9 * 5 + 22,
   rate = 48000,
   frames = block + probes;
+// One worker turn. Transfer four solved blocks together. There is no
+// batching of control times or PCM on the sample clock.
+const batch = 4;
+// One writer and one reader, as on the flute. The count protects
+// samples, the matching pose and the optional end-of-breath recovery.
+// Slots are not recycled until the callback has copied all three.
+const recoveryWords = 200 * 7, slotWords = frames + 2 + recoveryWords;
+function audioBank(memory) {
+  const count = new Int32Array(memory, 0, 2);
+  const slots = Array.from({ length: (memory.byteLength - 8) / (4 * slotWords) },
+    (_, i) => new Float32Array(memory, 8 + 4 * slotWords * i, slotWords));
+  return { count, slots, cursor: 0 };
+}
 // A breath up to A, an articulated reply and a quieter echo.
 // Fingering, duration in control intervals, initial and final air effort,
 // and an explicit stroke. Only player commands change during the swell.
@@ -611,7 +624,7 @@ export function instrument(api) {
     recovery() {
       if (tail || score >= 0 || events.length) return;
       const address = api.oboe_recovery();
-      if (address) return new Float32Array(api.memory.buffer, address, 200 * 7);
+      if (address) return new Float32Array(api.memory.buffer, address, recoveryWords);
     },
     // Only the worker looks ahead in a written phrase. The solver has
     // a fixed heap after setup. A checkpoint stays inside this instance
@@ -647,6 +660,7 @@ if (typeof registerProcessor === "function") {
       constructor({ processorOptions }) {
         super();
         this.queue = [];
+        this.returning = [];
         this.prime = processorOptions?.prime ?? 24;
         this.row = 0;
         this.running = false;
@@ -659,16 +673,29 @@ if (typeof registerProcessor === "function") {
           this.port.onmessage = ({ data }) => this.voice.play(data);
           return;
         }
+        if (processorOptions?.ring) {
+          this.bank = audioBank(processorOptions.ring);
+          return;
+        }
         this.port.onmessage = ({ data }) => {
           this.link = data;
           this.link.onmessage = ({ data }) => {
             if (data === "take") {
-              // Finish the group we started. Return every later group to
-              // its checkpoint, including any delivered during this call.
+              // Keep at least one group of runway when the player takes
+              // over a sounding phrase. Otherwise a key just before the
+              // last frame of a group leaves no time for the round trip
+              // and the first new solve. Commit before replying "taken"
+              // so the worker restores the corresponding checkpoint.
               const q = this.queue;
-              while (q.length > Number(this.row > 0) && q.at(-1)?.rows) q.pop();
+              const reserve = q[Number(this.row > 0)];
+              if (this.running && reserve?.rows && !reserve.committed) {
+                reserve.committed = true;
+                this.link.postMessage("started");
+              }
+              while (q.at(-1)?.rows && !q.at(-1).committed) q.pop();
               this.link.postMessage("taken");
-            } else this.queue.push(data);
+            } else if (data.rows) this.queue.push(data);
+            else this.queue.push(...data);
           };
         };
       }
@@ -680,6 +707,22 @@ if (typeof registerProcessor === "function") {
           }
           return true;
         }
+        if (this.bank) {
+          const { count, slots, cursor } = this.bank;
+          const n = Atomics.load(count, 0);
+          if (!this.running && n < this.prime && (!n || slots[(cursor + n - 1) % slots.length][frames])) return true;
+          if (!n) {
+            this.running = false;
+            this.port.postMessage("underrun");
+            return true;
+          }
+          const packet = slots[cursor];
+          this.write(outputs[0][0], packet, packet[frames] === 1, packet[frames + 1]);
+          this.bank.cursor = (cursor + 1) % slots.length;
+          Atomics.sub(count, 0, 1);
+          Atomics.notify(count, 0, 1);
+          return true;
+        }
         const q = this.queue;
         // Allow a short final tail to drain after a delivery stall.
         if (!this.running && q.length < this.prime && !q.at(-1)?.rows && q.at(-1)?.[frames] !== 0) return true;
@@ -689,11 +732,22 @@ if (typeof registerProcessor === "function") {
           return true;
         }
         const rows = q[0].rows;
-        if (rows && !this.row) this.link.postMessage("started");
+        if (rows && !q[0].committed) {
+          q[0].committed = true;
+          this.link.postMessage("started");
+        }
         const packet = rows ? rows[this.row++] : q.shift();
         this.write(outputs[0][0], packet, packet[frames] === 1, packet[frames + 1]);
-        if (!rows) this.link.postMessage(packet, [packet.buffer]);
-        else if (this.row === rows.length) {
+        if (!rows) {
+          // The final block owns a longer recovery trace. It did not come
+          // from the pool, but it must still flush a short last batch.
+          const recycle = this.returning;
+          if (packet.length === frames + 2) recycle.push(packet);
+          if (recycle.length === batch || (!this.running && recycle.length)) {
+            this.link.postMessage(recycle, recycle.map(p => p.buffer));
+            recycle.length = 0;
+          }
+        } else if (this.row === rows.length) {
           q.shift();
           this.row = 0;
         }
@@ -712,7 +766,7 @@ if (typeof registerProcessor === "function") {
           // Keep the recovery with its final block. A queued phrase
           // can still be abandoned right up to its last group.
           const recovery = active ? undefined : this.voice
-            ? this.voice.recovery()?.slice() : packet.slice(frames + 2);
+            ? this.voice.recovery()?.slice() : new Float32Array(packet.subarray(frames + 2));
           this.port.postMessage({ trace: this.trace, rows: this.cursor / block, active, demo,
             recovery, end: currentFrame + block });
           this.cursor = 0;
@@ -750,9 +804,14 @@ if (typeof registerProcessor === "function") {
       // long port-delivery stall during a camera or contact change.
       // Keep the shorter buffer if the solver can catch up quickly.
       const constrained = ms >= (0.625 * block) / 48;
-      const capacityLive = constrained ? 64 : 36;
+      // Message ports can stall behind a long camera draw in WebKit.
+      // On isolated pages pace the worker from the audio clock instead.
+      // Keep the reversible preview path if the score needs a head start.
+      const shared = !direct && ms < block / 48 && self.crossOriginIsolated &&
+        typeof SharedArrayBuffer === "function";
+      const capacityLive = shared ? 24 : constrained ? 64 : 36;
       const options = {
-        prime: constrained ? 52 : 24,
+        prime: shared ? 16 : constrained ? 52 : 24,
         lookahead: Math.ceil(capacityLive * block * 1000 / rate),
         geometry: warm.geometry,
         idle: warm.idle,
@@ -765,6 +824,47 @@ if (typeof registerProcessor === "function") {
         return;
       }
       const voice = instrument(api);
+      if (shared) {
+        link.close();
+        const ring = new SharedArrayBuffer(8 + capacityLive * 4 * slotWords);
+        const { slots, count } = audioBank(ring);
+        let cursor = 0, timer;
+        function produce() {
+          let idle = 0;
+          while (voice.active && !Atomics.load(count, 1)) {
+            if (Atomics.load(count, 0) === slots.length) {
+              // Only this dedicated worker waits. Back off if the audio
+              // context is suspended, without losing a pending note-off.
+              if (++idle > 12) {
+                timer = setTimeout(produce, 30);
+                return;
+              }
+              Atomics.wait(count, 0, slots.length, 16);
+              continue;
+            }
+            idle = 0;
+            const packet = slots[cursor];
+            packet.set(voice.next());
+            packet[frames] = Number(voice.active);
+            packet[frames + 1] = voice.demoKey;
+            if (!voice.active) {
+              const recovery = voice.recovery();
+              if (recovery) packet.set(recovery, frames + 2);
+              else packet.fill(0, frames + 2);
+            }
+            cursor = (cursor + 1) % slots.length;
+            Atomics.add(count, 0, 1);
+          }
+        }
+        self.onmessage = ({ data }) => {
+          clearTimeout(timer);
+          Atomics.sub(count, 1, 1);
+          voice.play(data);
+          produce();
+        };
+        self.postMessage({ ...options, ring }, [impulse.buffer]);
+        return;
+      }
       const pool = Array.from({ length: capacityLive }, () => new Float32Array(frames + 2));
       // A known score can get a head start on a slower worker. Leave
       // time for message delivery and never reserve more than 48 MiB.
@@ -780,9 +880,7 @@ if (typeof registerProcessor === "function") {
       let preview = false, priming = false, began = 0, ahead = 0, sent = 0;
       const wake = new MessageChannel();
       let queued = false;
-      function send(packet) {
-        link.postMessage(packet, [packet.buffer]);
-      }
+      const live = [];
       function schedule() {
         if (takeover.length) return;
         if (preview) {
@@ -819,7 +917,7 @@ if (typeof registerProcessor === "function") {
       };
       function solve() {
         if (takeover.length) return;
-        for (let i = 0; i < 4 && voice.active; i++) {
+        for (let i = 0; i < batch && voice.active; i++) {
           if (preview && (!future.length || future.at(-1).rows.length === group)) {
             if (future.length === ahead) break;
             future.push({ resume: voice.checkpoint(), rows: [] });
@@ -834,7 +932,11 @@ if (typeof registerProcessor === "function") {
           packet[frames] = Number(voice.active);
           packet[frames + 1] = voice.demoKey;
           if (preview) future.at(-1).rows.push(packet);
-          else send(packet);
+          else live.push(packet);
+        }
+        if (live.length) {
+          link.postMessage(live, live.map(p => p.buffer));
+          live.length = 0;
         }
         schedule();
       }
@@ -847,8 +949,8 @@ if (typeof registerProcessor === "function") {
           for (const event of takeover) command(event);
           takeover.length = 0;
         } else {
-          if (data.length === frames + 2) pool.push(data);
-          // A returned block is itself a yield. Refill now instead of
+          pool.push(...data);
+          // A returned batch is itself a yield. Refill now instead of
           // paying another round through the browser's message queue.
           if (!queued && !preview && voice.active) return solve();
         }

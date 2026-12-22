@@ -10,6 +10,9 @@ import { frequency } from "../tools/oboe-pitch.mjs";
 import { Group, MeshStandardMaterial } from "three";
 import { keywork, portLayout } from "../src/oboeMechanism.ts";
 const [, , dir, engine, mode, url] = process.argv;
+// Serve the same headers as the standalone studio. Exercise the fallback
+// used in an unisolated embed separately with OBOE_PORT_ONLY=1.
+const isolated = !process.env.OBOE_PORT_ONLY;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const server = http.createServer((req, res) => {
   const file = resolve(dir, "." + new URL(req.url, "http://localhost").pathname);
@@ -24,7 +27,13 @@ const server = http.createServer((req, res) => {
       ".woff2": "font/woff2",
       ".svg": "image/svg+xml",
     };
-    res.writeHead(200, { "Content-Type": mime[extname(file)] || "application/octet-stream" });
+    res.writeHead(200, {
+      "Content-Type": mime[extname(file)] || "application/octet-stream",
+      ...(isolated && extname(file) === ".html" ? {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "require-corp",
+      } : {}),
+    });
     res.end(data);
   } catch {
     res.writeHead(404).end();
@@ -125,7 +134,13 @@ try {
   const address = url || "http://127.0.0.1:" + server.address().port + "/oboe-live.html";
   await page.goto(address + "?audio=" + mode);
   await page.waitForSelector('#oboe[data-ready="instrument"]');
-  console.log(engine, await page.textContent("#engine"), await page.textContent("#timing"));
+  const timing = await page.textContent("#timing");
+  const transport = await page.locator("#engine").getAttribute("data-transport");
+  console.log(engine, await page.textContent("#engine"), timing, transport);
+  assert.equal(await page.evaluate(() => crossOriginIsolated), isolated);
+  if (mode === "direct") assert.equal(transport, "direct");
+  else if (!isolated || parseFloat(timing) > 2.67) assert.equal(transport, "port");
+  else if (parseFloat(timing) < 2.67) assert.equal(transport, "shared");
   page.on("console", (m) => { if (m.text().startsWith("Audio buffer")) console.log(m.text()); });
   await page.evaluate(() => {
     const status = document.querySelector("#status");
