@@ -11,6 +11,7 @@
 pub mod bar_strike;
 pub mod bell_strike;
 pub use fs_aeroac::jet_noise as breath_noise;
+pub mod chain;
 pub mod kettle;
 pub use fs_duct::termination_networks as mutes;
 pub use fs_aeroac::room;

@@ -1,0 +1,61 @@
+frankensim.instrument-chain.v1
+# Single-coil electric guitar CLEAN phrase (E2 -> G2 -> A2 -> B2 -> E3)
+# Same physical instrument as single-coil-e2-clean.chain; opening E2 rings 1.4 s for grading.
+key	value	unit	status	source
+description_id	electric-guitar-single-coil-phrase-clean	-	authored	bead-3gc12.29.57
+family	electric-guitar	-	authored	composed-existing-owners
+provenance	DAddario EXL110 0.046in E2 steel string + Alnico V single-coil + Koren 12AX7 + 6.5in sealed cabinet (clean phrase)	-	authored-estimate	koren-1996;daddario-exl110;ts-datasheet-class
+audio.sample_rate_hz	48000	Hz	authored	standard-audio-clock
+audio.duration_s	2.2	s	authored	five-note-phrase
+audio.full_scale_pa	-	Pa	derived	1.25x-anechoic-peak
+source.kind	prestressed-string	-	authored	fs-modal::pinned_span
+string.length_m	0.6477	m	published	25.5-inch-fender-scale
+string.tension_n	77.84	N	published	daddario-exl110-046-e2-17.5lb
+string.lin_density_kg_m	6.834e-3	kg/m	derived	T/(4*L^2*f0^2)
+string.bending_stiffness_n_m2	1.8e-4	N*m^2	authored-estimate	steel-hex-core-0.43mm
+string.n_modes	32	-	authored	band-to-2.7kHz
+string.damping_base	1.2e-4	-	authored-estimate	electric-steel-sustain
+string.damping_quad_1khz	1.8e-4	-	authored-estimate	high-partial-internal-eddy-loss
+string.magnetic_mu_r	80.0	-	authored-estimate	nickel-plated-steel-string-permeability
+# Note schedule: note <onset_s> <name> <freq_hz> <station_frac> <pluck_height_m> <strike_vel_m_s> <cutoff_mode> [duration_s]
+note	0.00	E2	82.4069	0.22	1.0e-3	0.0	30.0	0.70
+note	0.72	G2	97.9989	0.22	0.95e-3	0.0	30.0	0.34
+note	1.08	A2	110.0000	0.22	1.0e-3	0.0	30.0	0.34
+note	1.44	B2	123.4708	0.22	1.0e-3	0.0	30.0	0.34
+note	1.80	E3	164.8138	0.22	0.9e-3	0.0	30.0	0.40
+pickup.kind	faraday-magnetostatic	-	authored	fs-couple::pickup::field
+pickup.station_frac	0.87	-	authored	bridge-side-single-coil
+pickup.height_m	0.003	m	authored	3mm-pole-to-string-gap
+pickup.aperture_frac	0.035	-	authored	22mm-raised-cosine-sensing-window
+pickup.magnet_remanence_t	1.0	T	authored-estimate	alnico-v-rod-remanence
+pickup.magnet_recoil_mu_r	3.5	-	authored-estimate	alnico-v-recoil-permeability
+pickup.turns	7600	-	authored-estimate	typical-single-coil-winding
+pickup.pole_width_m	0.005	m	authored	5mm-alnico-polepiece
+pickup.depth_m	0.006	m	authored	planar-slice-thickness
+cable.kind	kirchhoff-dae	-	authored	fs-phs::circuit
+cable.coil_inductance_h	2.2	H	authored-estimate	single-coil-inductance
+cable.coil_resistance_ohm	6200.0	ohm	authored-estimate	single-coil-dc-resistance
+cable.capacitance_f	4.7e-10	F	authored-estimate	4.5m-instrument-cable-470pF
+cable.load_resistance_ohm	200000.0	ohm	authored-estimate	250k-vol-pot-parallel-1M-amp
+cable.tone_pot_ohm	250000.0	ohm	authored	250k-audio-taper-tone-pot
+cable.tone_capacitance_f	2.2e-8	F	authored	22nF-tone-cap
+cable.tone_knob	0.85	-	authored	bright-clean-tone-setting
+amp.kind	triode-12ax7	-	authored	fs-phs::device::TriodeStage
+amp.supply_v	300.0	V	authored	classic-triode-B-plus
+amp.rl_ohm	100000.0	ohm	authored	100k-plate-load
+amp.bias_v	-1.5	V	authored	class-A-grid-bias
+amp.volume	1.0	-	authored	clean-linear-drive
+amp.output_transformer_ratio	0.01	-	authored	100to1-passive-step-down
+speaker.kind	ts-sealed-cabinet	-	authored	fs-couple::speaker::TsDriver
+speaker.box_volume_m3	0.018	m^3	authored	18L-sealed-combo-cabinet
+ambient.temperature_k	293.15	K	authored	20C-room-air
+ambient.pressure_pa	101325.0	Pa	authored	sea-level-air
+room.kind	small-club	-	authored	fs-instruments::room
+room.ir_seconds	0.25	s	authored	compact-club-early-tail
+grade.inst	guitar	-	authored	uiowa-mis-licence-admitted
+grade.note	E2	-	authored	opening-note-of-clean-phrase
+grade.dyn	mf	-	authored	uiowa-mf-dynamic
+grade.kind	decaying	-	authored	instrgrade-decaying-note-kind
+grade.sul	sulE	-	authored	open-6th-string
+grade.t0	0.0	s	authored	opening-E2-start
+grade.t1	0.70	s	authored	opening-E2-end

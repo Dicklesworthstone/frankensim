@@ -1,0 +1,40 @@
+frankensim.instrument-chain.v1
+# Cross-composition example 2 (bead 3gc12.29.57, step 5):
+# A beating cane reed on a cylindrical duct coupled through the port graph directly
+# into an orthotropic Sitka-spruce fs-plate ThinPlate (`certified_radiators` -> `PlateBank`).
+# Zero new Rust code — pure declarative part composition.
+key	value	unit	status	source
+description_id	cross-comp-reed-drives-plate	-	authored	bead-3gc12.29.57
+family	reed-plate-hybrid	-	authored	cross-composition-example
+provenance	Beating cane reed on 0.42 m bore coupled through ReedBoreVoice port graph to Sitka-spruce fs-plate DKT soundboard	-	authored-estimate	fpl-gtr282-sitka-spruce;reed-bore-port-graph
+audio.sample_rate_hz	48000	Hz	authored	standard-audio-clock
+audio.duration_s	1.5	s	authored	sustained-reed-plate-excitation
+audio.full_scale_pa	-	Pa	derived	1.25x-radiated-peak
+source.kind	beating-reed-on-plate	-	authored	fs-couple::render::ReedBoreVoice+fs-plate
+reed_plate.output	radiated	-	authored	exterior-plate-and-jet-radiation
+duct.length_m	0.42	m	authored	cylindrical-air-column
+duct.radius_m	0.0022	m	authored	low-ka-cylindrical-bore-radius
+duct.outlet_radius_m	0.0022	m	authored	cylindrical-outlet
+reed.rest_opening_m	4.0e-4	m	authored-estimate	cane-reed-tip-opening
+reed.width_m	0.013	m	authored-estimate	single-reed-width
+reed.closing_pressure_pa	6000.0	Pa	authored-estimate	reed-closing-threshold
+reed.blowing_pressure_pa	3200.0	Pa	authored-estimate	sustained-self-oscillation-pressure
+reed.attack_s	0.015	s	authored	smooth-breath-attack
+reed.mass_kg	0.0	kg	authored	quasistatic-massless-reed
+reed.stiffness_n_m	0.0	N/m	authored	derived-from-closing-pressure
+reed.damping_ratio	0.35	-	authored-estimate	reed-viscous-damping
+# Driven modal soundboard plate solved via fs-plate DKT FEM + fs-modal eigenpairs
+plate.length_m	0.42	m	authored	spruce-soundboard-panel
+plate.width_m	0.30	m	authored	spruce-soundboard-panel
+plate.thickness_m	0.003	m	authored	3mm-soundboard
+plate.e_x_pa	1.1e10	Pa	published	fpl-gtr282-sitka-spruce-EL
+plate.e_y_pa	8.5e8	Pa	published	fpl-gtr282-sitka-spruce-ER
+plate.g_xy_pa	7.0e8	Pa	published	fpl-gtr282-sitka-spruce-GLR
+plate.nu_xy	0.37	-	published	fpl-gtr282-sitka-spruce-nuLR
+plate.density_kg_m3	420.0	kg/m^3	published	fpl-gtr282-sitka-spruce-density
+plate.damping_ratio	0.015	-	authored-estimate	wood-modal-damping
+plate.support	simply-supported	-	authored	rimmed-soundboard-edges
+plate.n_modes	6	-	authored	six-certified-dkt-modes
+observer.listener_m	1.0	m	authored	1m-anechoic-microphone
+ambient.temperature_k	293.15	K	authored	20C-room-air
+ambient.pressure_pa	101325.0	Pa	authored	sea-level-air

@@ -300,7 +300,7 @@ pub mod axial_impact;
 pub mod fiber_pad;
 /// A driven, hinged elastic link with rotary inertia and an offset end load.
 pub mod flexure_link;
-#[cfg(all(feature = "resolved-spatial", feature = "frozen-audio-unreached"))]
+#[cfg(feature = "resolved-spatial")]
 pub mod pickup;
 /// Source-bound reciprocal longitudinal piezoelectric sensors and actuators.
 #[cfg(feature = "resolved-spatial")]
@@ -376,7 +376,7 @@ pub mod shell_plastic_enthalpy;
 #[cfg(feature = "experimental-shock-loading")]
 #[path = "legacy/shock_loading/mod.rs"]
 pub mod shock_loading;
-#[cfg(all(feature = "resolved-spatial", feature = "frozen-audio-unreached"))]
+#[cfg(feature = "resolved-spatial")]
 pub mod speaker;
 /// Shared enthalpy and material fields driving native three-dimensional solid equilibrium.
 #[cfg(feature = "resolved-spatial")]

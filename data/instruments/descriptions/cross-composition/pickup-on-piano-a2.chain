@@ -1,0 +1,55 @@
+frankensim.instrument-chain.v1
+# Cross-composition example 1 (bead 3gc12.29.57, step 5):
+# The SAME magnetostatic Faraday pickup, Kirchhoff cable/tone DAE, Koren 12AX7 valve,
+# and sealed-cabinet loudspeaker mounted over a hammered concert-piano steel string (A2).
+# Zero new Rust code — pure declarative part composition.
+key	value	unit	status	source
+description_id	cross-comp-pickup-on-piano-a2	-	authored	bead-3gc12.29.57
+family	electric-piano-string	-	authored	cross-composition-example
+provenance	Roslau 1.05mm steel piano string (A2, hammer-struck) + same Alnico V Faraday pickup + Koren 12AX7 + 6.5in cabinet	-	authored-estimate	asensio-fletcher-rossing-piano-wire
+audio.sample_rate_hz	48000	Hz	authored	standard-audio-clock
+audio.duration_s	2.0	s	authored	piano-string-decay
+audio.full_scale_pa	-	Pa	derived	1.25x-anechoic-peak
+source.kind	prestressed-string	-	authored	fs-modal::pinned_span
+string.note	A2	-	authored	concert-piano-tenor-A2
+string.fundamental_hz	110.0	Hz	derived	f0-of-piano-string
+string.length_m	1.12	m	authored-estimate	grand-piano-A2-speaking-length
+string.tension_n	745.0	N	authored-estimate	piano-string-tension
+string.lin_density_kg_m	1.227e-2	kg/m	derived	T/(4*L^2*f0^2)-wound-tenor-A2
+string.bending_stiffness_n_m2	1.25e-2	N*m^2	authored-estimate	stiff-steel-piano-wire-inharmonicity
+string.n_modes	32	-	authored	piano-partial-band
+string.damping_base	0.9e-4	-	authored-estimate	long-piano-sustain
+string.damping_quad_1khz	1.1e-4	-	authored-estimate	piano-high-partial-damping
+string.magnetic_mu_r	90.0	-	authored-estimate	high-carbon-steel-music-wire
+string.pluck_station_frac	0.125	-	authored	1/8-piano-hammer-strike-ratio
+string.pluck_height_m	0.0	m	authored	pure-hammer-velocity-strike
+string.strike_velocity_m_s	1.4	m/s	authored-estimate	mf-piano-hammer-speed
+string.contact_cutoff_mode	7.0	-	authored-estimate	felt-hammer-contact-rolloff
+# Same Faraday pickup mounted near the agraffe/bridge end of the piano string
+pickup.kind	faraday-magnetostatic	-	authored	fs-couple::pickup::field
+pickup.station_frac	0.84	-	authored	pickup-near-piano-bridge
+pickup.height_m	0.003	m	authored	3mm-pole-to-string-gap
+pickup.aperture_frac	0.025	-	authored	28mm-aperture-on-1.12m-string
+pickup.magnet_remanence_t	1.0	T	authored-estimate	same-alnico-v-magnet
+pickup.magnet_recoil_mu_r	3.5	-	authored-estimate	same-alnico-v-recoil
+pickup.turns	7600	-	authored-estimate	same-single-coil-winding
+pickup.pole_width_m	0.005	m	authored	5mm-alnico-polepiece
+pickup.depth_m	0.006	m	authored	planar-slice-thickness
+cable.kind	kirchhoff-dae	-	authored	fs-phs::circuit
+cable.coil_inductance_h	2.2	H	authored-estimate	same-coil-inductance
+cable.coil_resistance_ohm	6200.0	ohm	authored-estimate	same-coil-resistance
+cable.capacitance_f	4.7e-10	F	authored-estimate	470pF-cable
+cable.load_resistance_ohm	200000.0	ohm	authored-estimate	250k-vol-parallel-1M-amp
+cable.tone_pot_ohm	250000.0	ohm	authored	250k-tone-pot
+cable.tone_capacitance_f	2.2e-8	F	authored	22nF-tone-cap
+cable.tone_knob	0.90	-	authored	open-piano-brightness
+amp.kind	triode-12ax7	-	authored	fs-phs::device::TriodeStage
+amp.supply_v	300.0	V	authored	classic-triode-B-plus
+amp.rl_ohm	100000.0	ohm	authored	100k-plate-load
+amp.bias_v	-1.5	V	authored	class-A-grid-bias
+amp.volume	1.0	-	authored	clean-valve-amplification
+amp.output_transformer_ratio	0.01	-	authored	100to1-passive-step-down
+speaker.kind	ts-sealed-cabinet	-	authored	fs-couple::speaker::TsDriver
+speaker.box_volume_m3	0.018	m^3	authored	18L-sealed-cabinet
+ambient.temperature_k	293.15	K	authored	20C-room-air
+ambient.pressure_pa	101325.0	Pa	authored	sea-level-air

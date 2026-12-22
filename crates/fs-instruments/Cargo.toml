@@ -19,7 +19,10 @@ fs-conduction = { path = "../fs-conduction" }
 fs-couple = { path = "../fs-couple" }
 fs-dcontact = { path = "../fs-dcontact" }
 fs-duct = { path = "../fs-duct" }
+fs-em = { path = "../fs-em" }
+fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
+fs-feec = { path = "../fs-feec" }
 fs-la = { path = "../fs-la" }
 fs-matdb = { path = "../fs-matdb" }
 fs-material = { path = "../fs-material" }
@@ -28,8 +31,10 @@ fs-modal = { path = "../fs-modal" }
 fs-phs = { path = "../fs-phs" }
 fs-plate = { path = "../fs-plate" }
 fs-qty = { path = "../fs-qty" }
+fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-scenario = { path = "../fs-scenario" }
 fs-solid = { path = "../fs-solid" }
+fs-solver = { path = "../fs-solver" }
 fs-sparse = { path = "../fs-sparse" }
 fs-vfit = { path = "../fs-vfit" }
 

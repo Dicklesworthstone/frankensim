@@ -32,6 +32,16 @@ output changes.
   loss (`data/matdb/`), `fs-dcontact::impact::PowerImpactor`, and
   `fs-couple::modal_acoustic_time` into a partials table and WAV files
   (bead `frankensim-rc-1109-root-3gc12.29.58`).
+- **`chain`:** declarative composable instrument-chain lowerer and renderer
+  (`ChainDescription`, `ChainOverrides`, `ChainRenderResult`,
+  `ChainEnergyLedger`, `compile_magnetostatic_pickup`, `render_chain`,
+  `write_chain_outputs`, `line_amplitude`, `run_cli(args)`), lowering
+  `frankensim.instrument-chain.v1` files directly onto existing workspace
+  owners (`fs-modal::pinned_span`, `fs-couple::pickup::field::MaterialPickupMap`,
+  `fs-phs::circuit::CircuitDae`, `fs-phs::device::{TriodeStage, DiodeClipper}`,
+  `fs-couple::speaker::TsDriver`, `fs-couple::thin_plate::certified_radiators`,
+  `fs-couple::render::ReedBoreVoice`, and `fs_instruments::room`) without any
+  instrument-specific physics module (bead `frankensim-rc-1109-root-3gc12.29.57`).
 - **`room`:** deterministic 3-D Allen–Berkley image-source room & spaced stereo
   microphone **audition-only** observer (`RoomSpec`, `BellDirectivity`, `MicPolar`,
   `RoomImpulse`, `RoomReceipt`, `compute_room_impulse`, `generate_late_tail`,
