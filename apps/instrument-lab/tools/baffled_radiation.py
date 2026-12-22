@@ -3,8 +3,9 @@
 For a vibrating machine cover, an enclosure hatch or a pressure test panel,
 the signed normal velocities on a plane drive both acoustic half spaces.
 Include the direct image and one specular bounce off an optional rigid
-screen for each unfolded room receiver. No edge diffraction, scattering
-back onto the structure or fit to the sound. The native free-space pressure
+screen for each unfolded room receiver, and optional first-order edge
+diffraction to selected images. No scattering back onto the structure
+or fit to the sound. The native free-space pressure
 from fs_couple::baffled_pressure remains an independent check.
 """
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from functools import lru_cache
 import numpy as np
 from scipy import fft, sparse
 
+from edge_diffraction import diffracted
 from room_boundary import cavity_paths, receiver_images
 
 
@@ -42,6 +44,13 @@ class Screen:
     def normal(self):
         return np.array([-np.sin(self.angle), 0., np.cos(self.angle)])
 
+    def outline(self):
+        """Closed perimeter, counterclockwise when seen from +normal."""
+        uv = np.vstack(([0., self.profile[0, 0]], self.profile[:, ::-1],
+                        [0., self.profile[-1, 0]], [0., self.profile[0, 0]]))
+        frame = [[np.cos(self.angle), 0., np.sin(self.angle)], [0., 1., 0.]]
+        return self.hinge + uv @ frame
+
     def intercept(self, surface, p):
         signed = (p-self.hinge) @ self.normal
         if signed <= 0.:
@@ -49,8 +58,11 @@ class Screen:
         u = surface.clearance/(surface.clearance-signed)
         y = surface.y + u*(p[1]-surface.y) - self.hinge[1]
         x = (surface.x-self.hinge[0]+u*(p[0]-surface.x))/np.cos(self.angle)
-        width = np.interp(y, self.profile[:, 0], self.profile[:, 1], left=-1., right=-1.)
-        return (x >= 0.) & (x <= width)
+        width = np.interp(y, self.profile[:, 0], self.profile[:, 1])
+        # Half weight on a shadow boundary is paired with the symmetric
+        # limit in diffracted(). Corners are outside the wedge approximation.
+        gap = np.minimum.reduce((x, width-x, y-self.profile[0, 0], self.profile[-1, 0]-y))
+        return np.where(abs(gap) <= 16*np.finfo(float).eps, .5, gap > 0.)
 
 
 def image_paths(size, origin, mic, centre, order, walls, gas, screen):
@@ -187,13 +199,13 @@ class BaffledSurface:
         hit = None if free or self.screen is None else self.screen.intercept(self, p)
         if reflected and (hit is None or not hit.any()):
             return None
-        if not reflected and hit is not None and hit.all():
+        if not reflected and hit is not None and np.all(hit == 1.):
             return None
         d = self.distances(p)
         scale = self.side(p)*self.rho/(2*np.pi)
         weight = self.area*scale/d
         if hit is not None:
-            weight[hit != reflected] = 0.
+            weight *= hit if reflected else (1.-hit)
         delays = np.rint(d*(self.rate*sub/self.c)).astype("i")
         start = int(delays.min()//sub)
         if start < 12:
@@ -214,15 +226,60 @@ class BaffledSurface:
         start, m = self.ray(np.asarray(mic), False, free=True, sub=256)
         return np.pad(m, ((start, 0), (0, 0))), 1
 
-    def response(self, mic, dimensions, origin, order, walls, gas):
+    def edge_ray(self, p, *, sub=2):
+        """First-order screen pressure per unit modal acceleration.
+
+        Each edge is illuminated by the upper side, even for a ray
+        leaving the screen toward a receiver image below the baffle.
+        """
+        outline = self.screen.outline()
+        sources = np.column_stack((self.x, self.y, self.z))
+        if np.any(outline[:, 2] <= self.centre[2]) or np.any(self.clearance >= 0):
+            raise ValueError("Expected a screen above the radiating surface")
+        step = self.c/(sub*self.rate)
+        width = np.linalg.norm(np.ptp(np.vstack((sources, outline)), axis=0))
+        last = width + np.linalg.norm(outline-p, axis=1).max()
+        size = int(np.ceil(last/(sub*step))) + 1
+        bins = np.zeros((size*sub, self.shapes.shape[1]))
+        for lo in range(0, len(sources), 384):
+            s = slice(lo, lo+384)
+            index, rows = diffracted(sources[s], p, outline, self.screen.normal, step)
+            weight = self.area[s]*(self.rho/(2*np.pi))
+            bins[index:index+rows.shape[1]] += rows.T @ (weight[:, None]*self.shapes[s])
+        if np.any(bins[:12*sub]):
+            raise ValueError("Flight shorter than the fractional-delay stencil")
+        h = np.zeros((size+24, bins.shape[1]))
+        grouped = bins.reshape(size, sub, -1)
+        for j, col in enumerate(cardinal(sub).T):
+            h[j:j+size] += col@grouped
+        return 0, h[12:]
+
+    def response(self, mic, dimensions, origin, order, walls, gas, *, edge_cells=()):
         result = np.zeros((2048, self.shapes.shape[1]))
         count = 0
-        paths = image_paths(dimensions, origin, mic, self.centre, order, walls, gas, self.screen)
-        for p, refl, h in paths:
-            ray = self.ray(p, refl, sub=32 if np.linalg.norm(p-self.centre) < 15 else 8)
-            if ray is None:
-                continue
-            offset,m = ray
+
+        def arrivals():
+            paths = image_paths(dimensions, origin, mic, self.centre, order, walls, gas, self.screen)
+            for p, refl, h in paths:
+                ray = self.ray(p, refl, sub=32 if np.linalg.norm(p-self.centre) < 15 else 8)
+                if ray is not None:
+                    yield *ray, h
+            if not edge_cells:
+                return
+            path = self.screen.outline()
+            lengths = np.linalg.norm(np.diff(path, axis=0), axis=1)
+            mid = np.average(.5*(path[:-1]+path[1:]), axis=0, weights=lengths)
+            cells, sites = receiver_images(dimensions, origin, np.asarray(origin)+mic, order)
+            for cell, p in zip(cells, sites, strict=True):
+                if tuple(cell) in edge_cells:
+                    # As for image paths, only the wall angle and air
+                    # absorption use a central ray. Include both legs.
+                    d = p-mid
+                    d *= 1 + np.linalg.norm(mid-self.centre)/np.linalg.norm(d)
+                    h = cavity_paths(cell[None], d[None], walls, gas)[0]
+                    yield *self.edge_ray(p), h
+
+        for offset, m, h in arrivals():
             size = len(m)+len(h)-1
             n = fft.next_fast_len(size,real=True)
             transfer = fft.rfft(m,n,axis=0)*fft.rfft(h,n)[:,None]

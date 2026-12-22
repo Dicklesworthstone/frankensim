@@ -218,6 +218,10 @@ def instrument(page, take):
         u[:len(bright),2:] = bright[:,9:]
         strings.append(u)
     page.add("ledger",energy)
+    if take.guides is not None:
+        # Keep the seated part of a pedal change. The first 0.8 mm
+        # unloads the facing. Reserve room for future larger strokes.
+        page.add("guides",take.guides[first:end],scale=.008)
     page.add("energy",np.sqrt(np.maximum(index,0.)),scale=2.)
     page.add("strings",np.array(strings)[:,:,:2])
     motion = np.array(strings)[:,:,2:]

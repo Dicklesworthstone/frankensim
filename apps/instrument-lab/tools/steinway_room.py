@@ -75,7 +75,7 @@ def boundaries(room, rho, c):
     return [(back, end), (back, back), (diffuse_wall(room.floor), top)]
 
 
-def pair(take, name, room, order):
+def pair(take, name, room, order, bed=None, *, diffraction=False):
     rho, c = air(take)
     plate = BaffledSurface(take.surface, rho, c, HZ, centre=CENTRE,
                            screen=Screen(HINGE, OPENING, PROFILE))
@@ -88,24 +88,64 @@ def pair(take, name, room, order):
         if name == "direct":
             kernel, n = plate.free_space(p)
         else:
-            kernel, n = plate.response(p, enclosure.size, enclosure.origin, order, walls, gas)
+            # Include the raised lid's perimeter in the direct and first
+            # floor arrivals. More distant wall images remain specular.
+            kernel, n = plate.response(p, enclosure.size, enclosure.origin, order, walls, gas,
+                                       edge_cells={(0, 0, 0), (0, 0, -1)} if diffraction else ())
+            if bed is not None:
+                lower, paths = bed.surface.response(p, enclosure.size, enclosure.origin, order, walls, gas)
+                n += paths
+                rows = max(len(kernel), len(lower))
+                kernel = np.column_stack([np.pad(k, ((0,rows-len(k)),(0,0))) for k in (kernel,lower)])
         print(room,name,p,n,"rays",len(kernel),"samples",round(monotonic()-t,2),"s",flush=True)
         result.append(kernel)
     return result
 
 
-def render(root, out, room, positions, order):
+class _Motion:
+    """Read only the current observation window of both velocity traces.
+
+    A complete board and keybed take exceeds 16 GiB. Read the backing
+    files directly to avoid faulting both mappings into resident memory.
+    """
+    def __init__(self, board, bed):
+        if len(board) != len(bed):
+            raise ValueError("board and bed have different clocks")
+        self.sources = [(v.filename, v.shape[1]) for v in (board, bed)]
+        self.shape = (len(board), board.shape[1]+bed.shape[1])
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __getitem__(self, span):
+        start, stop, stride = span.indices(len(self))
+        if stride != 1:
+            raise ValueError("expected a continuous velocity interval")
+        return np.column_stack([
+            np.fromfile(path, "<f4", (stop-start)*width, offset=4*start*width).reshape(stop-start,width)
+            for path, width in self.sources
+        ])
+
+
+def render(root, out, room, positions, order, action=None, *, diffraction=False):
     take = BoardTrace(root)
     out.mkdir(parents=True,exist_ok=False)
+    bed, motion = None, take.velocity
+    if action is not None and any(name != "direct" for name in positions):
+        from steinway_keybed import Keybed
+        from steinway_trace import Action
+        bed = Keybed.prepare(*air(take))
+        velocity = bed.solve(Action(action), len(take.velocity), out/"bed.f32")
+        motion = _Motion(take.velocity, velocity)
     # Use one shared source FFT per stereo pair. Its overlap depends on
     # that pair's last arrival. Adding a more distant seat must not move
     # the FFT boundaries of an already recorded pair.
     start = monotonic()
     for name in dict.fromkeys(positions):
-        kernels = pair(take,name,room,order)
+        kernels = pair(take,name,room,order,bed,diffraction=diffraction)
         with (out/(name+".npz")).open("xb") as f:
             np.savez(f,*kernels)
-        pressure = observe(take.velocity, kernels, HZ)
+        pressure = observe(take.velocity if name == "direct" else motion, kernels, HZ)
         if not np.all(np.isfinite(pressure)):
             raise ValueError("nonfinite observer")
         if name == "direct":
@@ -124,5 +164,7 @@ if __name__ == "__main__":
     p.add_argument("room",choices=ROOMS)
     p.add_argument("--positions",nargs="+",choices=MICS,default=list(MICS))
     p.add_argument("--order",type=int,choices=range(0,30),default=10)
+    p.add_argument("--action", type=Path, help="concert_action --loads directory for keybed radiation")
+    p.add_argument("--diffraction", action="store_true", help="add first-order diffraction around the lid")
     a = p.parse_args()
-    render(a.take,a.out,a.room,a.positions,a.order)
+    render(a.take,a.out,a.room,a.positions,a.order,a.action,diffraction=a.diffraction)

@@ -3,6 +3,7 @@
 Offline only. Index memory maps by event and by video frame so neither the
 studio build nor a local contact study needs to load a movement into RAM.
 """
+import csv
 import json
 from pathlib import Path
 
@@ -50,6 +51,55 @@ class Action:
     def times(self, i):
         return (self.index["start"][i] + np.arange(len(self[i])) * LIMB) / HZ
 
+    def key_spans(self):
+        """Half-open sample intervals. A restrike supersedes the returning key."""
+        until = {}
+        rows = sorted(range(len(self.notes)), key=lambda i: self.notes[i]["start"], reverse=True)
+        for i in rows:
+            key, start, end = (int(self.notes[i][k]) for k in ("key", "start", "end"))
+            stop = min(end, until.get(key, end))
+            if not 21 <= key <= 108 or start < 0 or stop <= start:
+                raise ValueError("invalid or simultaneous stroke on one key")
+            until[key] = start
+            yield i, key, start, stop
+
+    def write_guided_performance(self, out):
+        """Send the actual key returns and pedal travel to the guided pads.
+
+        Key dip is the reference front coordinate, including when the finger
+        plays further in. The lever meets its spoon at 4.5 mm and is fully
+        down at 10 mm. The 18 mm pedal has 3 mm of lost travel. Preserve the
+        2 kHz observation clock and the acoustic solver's original launches.
+        """
+        with (self.path/"performance.csv").open(newline="") as stream:
+            reader = csv.reader(stream)
+            header = next(reader)
+            if header != ["sample", "event", "key", "value"]:
+                raise ValueError("unknown performance clock")
+            events = [(int(n), kind, int(key), value) for n, kind, key, value in reader
+                      if not (self.has_foot and kind == "sustain")]
+
+        for i, key, start, stop in self.key_spans():
+            count = (stop - start + LIMB - 1)//LIMB
+            height = self[i][:count, 2].astype(float)
+            if not np.isfinite(height).all():
+                raise ValueError("invalid key trajectory")
+            travel = np.clip((height - .0045)/.0055, 0., 1.)
+            for n in np.flatnonzero(np.r_[True, np.diff(travel) != 0.]):
+                events.append((start + int(n)*LIMB, "support", key, travel[n]))
+        if self.has_foot:
+            height = self[-1][:, 2].astype(float)
+            if not np.isfinite(height).all():
+                raise ValueError("invalid pedal trajectory")
+            travel = np.clip((height - .003)/.015, 0., 1.)
+            for n in np.flatnonzero(np.r_[True, np.diff(travel) != 0.]):
+                events.append((int(self.index[-1]["start"]) + int(n)*LIMB, "sustain", 0, travel[n]))
+        events.sort(key=lambda e: e[0])
+        with Path(out).open("x", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(header)
+            writer.writerows(events)
+
 
 class BoardTrace:
     """Surface and modal velocities of a single projected FE mesh."""
@@ -61,6 +111,11 @@ class BoardTrace:
         self.surface = floats(self.path/"surface.f32", 4 + self.r)
         self.velocity = floats(self.path/"velocity.f32", self.r)
         self.mic = floats(self.path/"mic.f32")
+        self.guides = None
+        if self.model.get("damperGuide") is not None:
+            self.guides = floats(self.path/"guides.f32", 88)
+            if len(self.guides) != (len(self.mic) + STEP - 1)//STEP:
+                raise ValueError("incomplete guide positions")
         if len(self.modes) != self.r or len(self.velocity) != len(self.mic):
             raise ValueError("incomplete receiver")
 
@@ -105,3 +160,13 @@ class Take(BoardTrace):
         groups = np.split(by_key, terminal + 1)
         for index in sorted((g for g in groups if len(g)), key=lambda g: g[0]):
             yield window[index]
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Prepare the guided key and pedal events.")
+    parser.add_argument("action", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    Action(args.action).write_guided_performance(args.out)
