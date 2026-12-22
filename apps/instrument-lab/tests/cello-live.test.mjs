@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import {readFileSync,readdirSync} from "node:fs"
 import {runInNewContext} from "node:vm"
 import {CelloKeys} from "../src/celloLiveKeys.ts"
+import {stoppingMotion} from "../src/celloLiveHands.ts"
 import {decodeMidiExpression} from "../src/live/midiInput.ts"
 
 const bow={speed:.40,force:1,station:59,vibrato:.35,finger:1,articulation:"auto",rate:9}
@@ -155,11 +156,12 @@ function instrument(kind){
 // Only supply the browser's block clock and message port. Exercise the
 // actual processor, card, moving hand, feedback loop and 8 force channels.
 function worklet(processorOptions){
+  let packet
   const clock={sampleRate:48000,currentFrame:0,
-    AudioWorkletProcessor:class{port={postMessage(){}}},
+    AudioWorkletProcessor:class{port={postMessage(data){if(data.length===152)packet=data}}},
     registerProcessor(name,C){assert.equal(name,"castelbarco");clock.unit=new C({processorOptions})}}
   runInNewContext(readFileSync(new URL("../src/celloLive.worklet.js",import.meta.url),"utf8"),clock)
-  return {v:clock.unit.v,send:data=>clock.unit.port.onmessage({data}),render(n){
+  return {v:clock.unit.v,pose:()=>packet,send:data=>clock.unit.port.onmessage({data}),render(n){
     const outs=Array.from({length:8},()=>[new Float32Array(n)])
     assert.equal(clock.unit.process([],outs),true)
     clock.currentFrame+=n
@@ -240,6 +242,28 @@ function checkFundamental(segment,hz){
   }
   assert.ok(2*(re*re+im*im)>.1*segment.length*power,hz+" Hz fundamental")
 }
+
+test("G3 the seated hand rocks by the displacement of the actual reflecting end",page,()=>{
+  const data=instrument("wood"), board=new Float64Array(data.card)[1]
+  for(const depth of [0,.35]){
+    const u=worklet(data), request=keyboard().input("keys").send(0x90,70,95)
+    request.voices[0].vibrato=depth
+    u.send({type:"gesture",frame:0,request})
+    u.render(48*390)
+    const motion=[]
+    for(let i=0;i<15;i++){
+      u.send(u.pose())
+      u.render(1600)
+      const p=u.pose(), {roll,offsets}=stoppingMotion(board,p)
+      const id=offsets.findIndex(x=>x!==undefined)
+      assert.ok(id>=0 && p[36+id*10]===8)
+      assert.ok(Math.abs(p[37+id*10]+roll-board*(1-p[21]))<1e-7)
+      motion.push(roll)
+    }
+    const range=Math.max(...motion)-Math.min(...motion)
+    assert.ok(depth ? range>.001 : range<1e-6,"wrist excursion "+range)
+  }
+})
 
 test("G2 MIDI attacks reach the top of the wooden board and both retuned wires",page,()=>{
   for(const [kind,key,velocity,wire] of [

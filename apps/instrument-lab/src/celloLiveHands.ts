@@ -26,6 +26,30 @@ function bend([a,b,c]:Gesture["card"]["bones"][number],reach:number,down:number,
   return [mcp,pip,tip-pip-mcp];
 }
 
+// The flexor reports the resting pad coordinate. The wave path also
+// includes the rocking of the wrist. Read that displacement back from
+// the speaking length so it follows the actual depth, phase and attack.
+export function stoppingMotion(board:number,p:Float32Array) {
+  let moment=0, load=0;
+  const offsets=Array.from({length:4},(_,i)=>{
+    const k=36+10*i, mask=p[k]! & p[35]!;
+    if(!mask || p[k+5]!<.96 || !(p[k+6]!>0))return;
+    let sum=0,count=0;
+    for(let j=0;j<4;j++)if(mask & (1<<j)){
+      const shift=board*(1-p[7*j]!)-p[k+1]!;
+      // The old reflection can still be in flight when a new digit
+      // lands. Wrist::at permits 6 mm, plus 0.5 mm placement tolerance.
+      if(Math.abs(shift)<=.0065){sum+=shift;count++;}
+    }
+    if(!count)return;
+    const delta=sum/count;
+    moment+=delta*p[k+6]!;
+    load+=p[k+6]!;
+    return delta;
+  });
+  return {roll:load ? moment/load : 0,offsets};
+}
+
 /** Mount the worklet's pose in the same coordinates as a CEL1 frame.
  * Nothing here drives the audio. Both load cells, the two thumbs and
  * all four contacts on the handle come directly from the grip solve. */
@@ -42,13 +66,14 @@ export function liveHands(body:Support){
     // The anchor translates the whole knuckle arch. Each finger can
     // spread and cross strings independently, including a shared stop.
     const station=p[28]!+.0675;
+    const {roll,offsets}=stoppingMotion(body.board,p);
     const side=-(p[84]!+p[85]!+p[86]!+p[87]!)/8;
     const left=card.knuckles.map(([u,s,h],i):Digit=>{
-      const k=36+i*10, x=p[k+1]!, t=x/body.board;
+      const k=36+i*10, x=p[k+1]!, t=(x+(offsets[i]??roll))/body.board;
       const lane=clamp(1.5-p[84+i]!/body.spacing,0,3), j=Math.min(2,Math.floor(lane));
       const at=wire(j,t).lerp(wire(j+1,t),lane-j).sub(origin);
       const r=lerp(body.radii[j]!,body.radii[j+1]!,lane-j);
-      const across=u+side-at.dot(basis[0]!), along=at.dot(basis[1]!)-station-s;
+      const across=u+side-at.dot(basis[0]!), along=at.dot(basis[1]!)-station-roll-s;
       const travel=p[k+5]!*body.slope*x, depth=p[k+8]!+p[k+9]!;
       const down=h-at.dot(basis[2]!)-r+travel+depth-p[148+i]!;
       const tip=p[k+2]!+p[k+3]!+p[k+4]!;
@@ -67,8 +92,8 @@ export function liveHands(body:Support){
     }
     const a=tangent(0),b=tangent(1),c=tangent(2);
     const arc=[a+(a-b)/2,a,(a+b)/2,b,(b+c)/2,c,c+(c-b)/2];
-    const roll=clamp(2*p[33]!,0,6), j=Math.min(5,Math.floor(roll));
-    const angle=lerp(arc[j]!,arc[j+1]!,roll-j);
+    const crossing=clamp(2*p[33]!,0,6), j=Math.min(5,Math.floor(crossing));
+    const angle=lerp(arc[j]!,arc[j+1]!,crossing-j);
     const stick=new V(Math.cos(angle),0,-Math.sin(angle)), out=new V(-stick.z,0,stick.x);
     const centre=points.reduce((sum,q)=>sum.add(q),new V()).multiplyScalar(.25);
     const height=Math.max(...points.map((q,i)=>q.dot(out)+body.radii[i]!));
@@ -77,7 +102,7 @@ export function liveHands(body:Support){
     const frog=centre.clone().addScaledVector(stick,p[3]!-body.hair)
       .addScaledVector(out,height+lift-centre.dot(out));
     return {card:{...card,duration:0,step:0,stride:p.length},
-      frog:frog.toArray(),angle,lift,side,station,roll:0,
+      frog:frog.toArray(),angle,lift,side,station,roll,
       pressure:p[147]!,intention:p[146]!,left,right};
   };
 }
