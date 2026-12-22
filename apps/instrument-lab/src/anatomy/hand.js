@@ -364,6 +364,7 @@ const alongBlade=(z,left)=>clamp((z-matrix)/(margin(left)-matrix));
 const arch=(f,u)=>5.85-.72*square(f-.55)-1.76*u*u-1.3*f**4;
 
 function tipShape(g){
+  if(g.tip)return g.tip;
   const {size,p,pts,axes,back}=g;
   let axis=axes[2],up=back[2],side=g.side;
   // The endpoint is the contact point, on the flat part of the
@@ -404,8 +405,51 @@ function tipShape(g){
   // An extended nail meets the object at its free margin. The bone
   // ends inside the pad. Tilt its bed up from the point of contact.
   const offset=shortNail(p)?0:3.78;
-  const at=(z,u)=>shift(shift(tip,axis,axial(z)),up,-offset*size*u);
-  return {axis,up,side,blade,at,tip,offset,axial,half};
+  const bedShift=up.clone().multiplyScalar(-offset*size);
+  let conform,padShift,marginFit;
+  if(p.nailEdge&&nail){
+    // Register the underside of the filed margin to a solved contact
+    // in the tip frame. Taper the correction through the nail bed and
+    // its supporting pulp together. The matrix stays fixed.
+    const {normal,tangent,offset,radius,weight,relief,bearing}=p.nailEdge;
+    const n=v(...normal).normalize(),t=v(...tangent).normalize();
+    const z=margin(false),depth=blade(z,0)+.12-(perp(n,t).dot(side)<0?0:p.bone[15]*1000);
+    const marginShift=v(...offset).addScaledVector(axis,-axial(z)).addScaledVector(up,-depth);
+    bedShift.lerp(marginShift,weight);
+    const soft=radius+p.indent,point=v();
+    const edge=v(...offset),lip=edge.dot(t),face=edge.dot(n);
+    // On the returning side the free margin is the last part of the
+    // finger the cylinder passes. Round off the distal pulp and file
+    // the wings into that contour. Fade back into the measured bed
+    // before the proximal fold. Preserve the loaded strip itself.
+    marginFit=(p,skin)=>{
+      const h=p.dot(n)-face;
+      const corner=skin?.42:.04;
+      const gap=lip-p.dot(t)-(skin?.32:0)-.06*max(0,h);
+      const push=gap>=corner?0:gap<=-corner?-gap:square(corner-gap)/(4*corner);
+      if(push)p.addScaledVector(t,-weight*push*smooth((13-h)/6));
+      if(bearing){
+        const gap=bearing(p.x,p.dot(t))-p.dot(n);
+        if(gap>0)p.addScaledVector(n,gap);
+      }
+      return p;
+    };
+    padShift=n.clone().multiplyScalar(soft+relief(0));
+    conform=(x,y,z)=>{
+      point.set(x,y,z).sub(tip);
+      marginFit(point,true);
+      const delta=soft+relief(point.dot(t))-point.dot(n);
+      return point.add(tip).addScaledVector(n,weight*max(0,delta));
+    };
+  }
+  const at=(z,u)=>{
+    const a=shift(tip,axis,axial(z));
+    const w=padShift?p.nailEdge.weight*smooth(1+z/3.6):0;
+    a.addScaledVector(bedShift,u*(1-w));
+    if(w)a.addScaledVector(padShift,w);
+    return a;
+  };
+  return g.tip={axis,up,side,blade,at,tip,bedShift,axial,half,conform,marginFit};
 }
 
 // The thumb's opposition and the angle at the MCP are independent.
@@ -476,7 +520,10 @@ function flesh(sheet,g){
       // A contact owner can supply its unloaded pad curvature. Use
       // the same profile on the outer skin and the exposed pulp.
       if(pad&&y<0&&p.pulp)z=p.pulp(px,py,z,-y);
-      if((pad&&(p.active||p.indent>0))||p.support){
+      if(pad&&tip.conform){
+        const p=tip.conform(px,py,z);
+        px=p.x;py=p.y;z=p.z;
+      }else if((pad&&(p.active||p.indent>0))||p.support){
         const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         const gap=(z-limit)*sense;
         // Round the shoulder of the contact over 0.4 mm. The loaded
@@ -571,6 +618,7 @@ function flesh(sheet,g){
     });
   }
   const end=tip.at(0,1);
+  if(tip.conform)end.copy(tip.conform(end.x,end.y,end.z));
   const minZ=p.support&&!opposes(p)?max(end.z,p.support(end.x,end.y)):undefined;
   const k=sheet.point(end.x,end.y,minZ??(p.indent>0&&shortNail(p)&&p.d?d.z+p.indent:end.z),light);
   sheet.weave(0,n,(k-first)/n*.049+p.d,0);
@@ -604,19 +652,37 @@ const nailBeds=[false,true].map(left=>{
 });
 
 function nail(sheet,g){
-  const {axis,up,side,tip,offset,axial,blade,half}=tipShape(g);
+  const {axis,up,side,tip,bedShift,axial,blade,half,marginFit}=tipShape(g);
   const {p,size}=g;
   const thickness=p.bone[15]*1000;
+  const lip=p.nailEdge,point=v();
+  const normal=lip&&v(...lip.normal).normalize(),tangent=lip&&v(...lip.tangent).normalize();
+  const span=p.bone[12]*1000-thickness*.5;
+  const across=lip&&perp(normal,tangent);
+  const direction=lip&&across.dot(side)<0?-1:1;
+  const edge=lip&&v(...lip.offset).add(tip),strip=v();
   // The profile moves with the distal joint. Flex still comes from this
   // particular finger's nail force, including at the filed corners.
   for(const q of nailBeds[shortNail(p)?1:0]){
-    const z=axial(q.z),d=-offset*size*q.progress,lat=p.contour?half*q.lat/4.98:q.lat*size;
+    const z=axial(q.z),lat=p.contour?half*q.lat/4.98:q.lat*size;
     const high=p.contour?blade(q.z,q.lat/4.98):size*q.height-p.nailBend*q.flex;
     const top=high+(p.contour?.12:.17)-q.bevel-q.curve;
     const h=top-(q.row<17?0:q.row===17?.11:q.row===18?thickness*.78:thickness);
-    const k=sheet.point(tip.x+axis.x*z+up.x*d+side.x*lat+up.x*h,
-      tip.y+axis.y*z+up.y*d+side.y*lat+up.y*h,
-      tip.z+axis.z*z+up.z*d+side.z*lat+up.z*h,q.tint,q.shade);
+    point.set(tip.x+axis.x*z+bedShift.x*q.progress+side.x*lat+up.x*h,
+      tip.y+axis.y*z+bedShift.y*q.progress+side.y*lat+up.y*h,
+      tip.z+axis.z*z+bedShift.z*q.progress+side.z*lat+up.z*h);
+    if(lip&&q.z>-5){
+      // The strip load acts on only part of the plate. Use its
+      // tangent and curvature there and blend out to the filed wings.
+      const layer=q.row<17?.5:q.row===17?.25:q.row===18?-.25:-.5;
+      const dz=z-axial(margin(false)),u=clamp(1+dz/span);
+      const height=thickness*(.5+direction*layer)+p.nailBend*(.5*u*u*(3-u)-1);
+      const weight=lip.weight*smooth((q.z+5)/3.6)*smooth((half-abs(lat))/(half-500*p.bone[14]));
+      point.lerp(strip.copy(edge).addScaledVector(across,direction*lat)
+        .addScaledVector(normal,height).addScaledVector(tangent,dz),weight);
+    }
+    if(marginFit)marginFit(point.sub(tip),false).add(tip);
+    const k=sheet.point(point.x,point.y,point.z,q.tint,q.shade);
     if(sheet.faces&&q.join){
       const a=k-nailSteps-2,b=k-nailSteps-1;
       sheet.faces.push(a,k-1,k,a,k,b);
@@ -667,10 +733,13 @@ function pulpSection(sheet,g,tip){
       const roof=blade(z,x/(size*4.98))-.17;
       const bedHeight=between(4.05*size*w,roof,smooth(w*1.7)*lip);
       const y=w<0?w*pad:bedHeight*smooth((-z-1.26)/1.98);
-      const px=a.x+side.x*x+up.x*y,py=a.y+side.y*x+up.y*y;
+      let px=a.x+side.x*x+up.x*y,py=a.y+side.y*x+up.y*y;
       let pz=a.z+side.z*x+up.z*y;
       if(w<0&&p.pulp)pz=p.pulp(px,py,pz,-w);
-      if(p.active||p.support){
+      if(tip.conform){
+        const edge=tip.conform(px,py,pz);
+        px=edge.x;py=edge.y;pz=edge.z;
+      }else if(p.active||p.support){
         const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         pz=limit+sense*max(0,sense*(pz-limit));
       }

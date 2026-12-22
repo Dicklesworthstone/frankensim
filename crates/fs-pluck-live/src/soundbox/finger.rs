@@ -9,6 +9,7 @@ use super::{
 };
 
 pub const PROBES: usize = 12;
+pub const LAST: usize = PROBES + 2;
 pub const WIDTH: usize = 11;
 const PATCH: f64 = 0.0024;
 pub const STATE: usize = WIDTH + digit::DOF + 12;
@@ -50,6 +51,58 @@ pub struct Finger {
     landing: f64,
     // Observer only, refreshed at each contact, never checkpointed.
     surface: [f64; 8],
+    parting: [f64; 2],
+}
+
+/// Free motion of a rectangular strip at a sampled section. Bend (m)
+/// and speed (m/s) are the last values of the rounded follower solve.
+/// For the static tip-load shape, k/m = (3 EI/l³)/(33 ρ A l/140).
+/// The unloaded implicit Euler map on q + i v/ω is 1/(1+i ω dt).
+/// Raise it to the elapsed number of samples without replaying a gap.
+pub fn free_bend(card: &[f64], density: f64, age: u32, [q, v]: [f64; 2]) -> f64 {
+    if density == 0. || (q == 0. && v == 0.) {
+        return 0.;
+    }
+    let h = card[15];
+    let length = card[12] - 0.5 * h;
+    let omega = (35. * card[16] / (33. * density)).sqrt() * h / (length * length);
+    let u = omega * DT;
+    let mut a = 1. / (1. + u * u);
+    let mut b = u * a;
+    let (mut x, mut y) = (q, v / omega);
+    let mut n = age;
+    while n > 0 {
+        if n & 1 != 0 {
+            (x, y) = (a * x + b * y, a * y - b * x);
+        }
+        (a, b) = (a * a - b * b, 2. * a * b);
+        n >>= 1;
+    }
+    x
+}
+
+#[test]
+fn g1_free_relay_blade_matches_each_step_past_a_clear_roller() {
+    use super::rounded::Follower;
+
+    let mut card = [0.; digit::DIM];
+    card[12..17].copy_from_slice(&[0.012, 0.001, 0.005, 0.0006, 2.6e9]);
+    let density = 1200.;
+    let leaf = Leaf::rectangular(card[12], card[13], card[14], card[15], card[16]);
+    let strip = Strip::new(leaf, card[14], card[15], density).unwrap();
+    let roller = Follower {
+        position: [0.003, 0.010],
+        radius: 0.0005,
+        ..Follower::default()
+    };
+    let initial = [0.00042, -0.17];
+    let mut state = [initial[0], initial[1], 0.];
+    for age in 0..=512 {
+        let q = free_bend(&card, density, age, initial);
+        assert!((state[0] - q).abs() < 1e-16);
+        assert_eq!(strip.step(&mut state, DT, roller).unwrap().force, [0.; 2]);
+    }
+    assert_eq!(free_bend(&card, 0., 1, initial), 0.);
 }
 
 fn ease(f: f64) -> f64 {
@@ -111,7 +164,7 @@ impl Finger {
         right: bool,
         support: f64,
         hand: &[f32],
-        last: &mut [[f64; PROBES]; 9],
+        last: &mut [[f64; LAST]; 9],
     ) {
         let id = self.id() + if right { 5 } else { 0 };
         let p = &hand[id * PROBES..];
@@ -133,6 +186,8 @@ impl Finger {
             p[1].into(),
             p[2].into(),
             p[6].into(),
+            self.parting[0],
+            self.parting[1],
         ];
     }
     pub fn setup(
@@ -314,6 +369,7 @@ impl Finger {
         mut pin: super::rounded::Follower,
     ) -> Option<[f64; 2]> {
         let leaf = self.nail?;
+        self.parting = [0.; 2];
         let offset = self.model.offset(&self.joints);
         let dz = [pos[0] - offset[0], pos[1] - offset[1]];
         let (s, c) = self.pose[7].sin_cos();
@@ -474,6 +530,7 @@ impl Finger {
             (tip.station - leaf.length) as f32
         };
         trace[4] = tip.bend as f32;
+        self.parting = [self.tip[0], self.tip[1]];
         if escaped {
             self.tip = [0.; 3];
             trace[9] = 1.;

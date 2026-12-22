@@ -36,6 +36,13 @@ export function wireY(s,x,count=6){
   return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/lengthMM);
 }
 
+// One home posture for the waiting hand and its first reach, on
+// both neck widths. The picking wrist has its own station in play.
+export function homeWrist(count){
+  const middle=wireY(2.5,-585,count);
+  return [-585,55+middle,104,middle-25,0];
+}
+
 // The fifth metacarpal and little finger lie obliquely across the
 // strings. The origin of the moving frame is the little finger MCP.
 export const rightShoulder=[-91,-353,-285],heel=[-12,-81,-4];

@@ -144,6 +144,15 @@ For a stroke, entries 8 and 9 of the zero-based digit section report
 the predicted near face and station offset in the digit frame. Entry
 11 gives signed surface travel from twist. All three are in metres.
 The edge trace measures projected clearance of the two outlines.
+
+The final five section values give the plucking digits' strip bends
+in metres. On separation the observer retains the last tip bend and
+velocity in the checkpoint. A free strip follows the same unloaded
+implicit Euler map as the rounded contact until a new stroke. G1
+compares an escaping relay blade with a roller out of reach. The same
+motion applies to a feed guide and a snap latch. Decay comes from the
+time step alone. The free motion is a probe and does not re-excite the
+string or carry vibration into the next stroke.
 The load can vanish before the outlines clear.
 
 `box_touch` kind 6 returns a pad to a vibrating span. Use the stroke

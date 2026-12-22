@@ -5,8 +5,15 @@ import {boardPoint,wireY,wireZ,crownZ,knuckle,restingTip,spanAt} from "./guitar-
 import {PIN,RATE,approach} from "./guitar-engine.js";
 
 const {min,max,hypot,ceil}=Math;
+// Frames needed to let the last loaded contact relax after release.
+export const RECOVERY=.020*RATE;
 const unit=t=>min(1,max(0,t));
 const ease=t=>t*t*t*(10+t*(-15+6*t));
+// A brush needs a long pickup across the fan. Accelerate for the
+// first quarter and brake for the last, at constant speed in between.
+// Integrate the cubic velocity ramps. Peak speed is 4/3 of the mean.
+const ramp=t=>t*t*t*(1-.5*t)/3;
+const glide=t=>t<.25?ramp(4*t):t>.75?1-ramp(4*(1-t)):(4*t-.5)/3;
 const mix=(a,b,u)=>a.map((x,i)=>x+(b[i]-x)*u);
 const distance=(a,b)=>hypot(...a.map((x,i)=>x-b[i]));
 // Duration for a smooth reach. Peak speed is 1.875 times mean speed.
@@ -28,6 +35,7 @@ function fretting(shape,wires){
 }
 
 export function leftAt(change,t,section){
+  while(change.previous&&t<change.since)change=change.previous;
   const {from,to,start,on}=change;
   if(t>=on)return to;
   // The fret reaction vanishes before the string recovers its full
@@ -71,7 +79,9 @@ export function withdraw(plan,s,t,clear){
 }
 
 function transfer(plan,to,t,clear){
-  const from=plan.change?leftAt(plan.change,t):{wrist:to.wrist,targets:[]};
+  // When a note is already known at sample zero the player can start
+  // in position. A later first note must travel from the waiting pose.
+  const from=plan.change?leftAt(plan.change,t):{wrist:t&&plan.wrist?plan.wrist:to.wrist,targets:[]};
   const mm=distance(from.wrist.slice(0,2),to.wrist.slice(0,2));
   let duration=travel(mm,2700);
   for(let d=1;d<=4;d++){
@@ -89,7 +99,7 @@ function transfer(plan,to,t,clear){
     }
   }
   const start=max(t,clear),on=start+duration;
-  plan.change={from,to,start,on};
+  plan.change={from,to,start,on,since:t,previous:before(plan.change,t,t,"since")};
   return on;
 }
 
@@ -103,7 +113,7 @@ export function rightAt(plan,t,sweepY){
   const {start,on,off,from,to,speed}=a;
   if(t<on){
     const u=unit((t-start)/(on-start));
-    const v=mix(from,to,ease(u));
+    const v=mix(from,to,speed?glide(u):ease(u));
     const wind=min(1080,on-start),p=unit(1-(on-t)/wind);
     v[1]-=speed*wind*p**3*(1-p)*(4-3*p);
     return v;
@@ -126,7 +136,7 @@ export function fingerAt(track,t,d){
   const {start,on,off,from,touch,leave,dir}=track;
   if(t<on){
     const u=unit((t-start)/(on-start));
-    const tip=mix(from,touch,ease(u));
+    const tip=mix(from,touch,track.brush?glide(u):ease(u));
     tip[2]+=16*(u*(1-u))**2*min(6,(on-start)/430);
     return tip;
   }
@@ -139,13 +149,14 @@ export function fingerAt(track,t,d){
 }
 
 // A worklet can receive a command a few frames before it takes effect.
-// Keep the outgoing trajectory for those frames. Drop superseded plans
-// and links that no future frame can visit.
-function before(track,start,now){
-  if(start<=now)return null;
-  while(track&&track.start>=start)track=track.previous;
+// Keep the outgoing trajectory for those frames and for the short
+// release recovery. A new key can arrive while the old pad is rising.
+function before(track,start,now,key="start"){
+  const earliest=now-RECOVERY;
+  if(start<=earliest)return null;
+  while(track&&track[key]>=start)track=track.previous;
   let p=track;
-  while(p&&p.start>now)p=p.previous;
+  while(p&&p[key]>earliest)p=p.previous;
   if(p)p.previous=null;
   return track;
 }
@@ -161,11 +172,14 @@ export function release(plan,t,now=t){
   const previous=before(plan.arm,t,now);
   plan.arm=distance(from,to)>.01||previous?
     {start:t,on:t+8500,from,to,speed:0,home:to,returning:true,previous}:null;
-  plan.fingers=plan.fingers.map((p,d)=>{
-    if(!p||p.off<=t)return p;
-    const leave=fingerAt(p,t,d);
-    return {start:t,on:t,off:t,from:leave,leave,touch:leave,dir:0,previous:before(p,t,now)};
-  });
+  plan.fingers.forEach((_,d)=>retract(plan,d,t,now));
+}
+
+export function retract(plan,d,t,now){
+  const p=plan.fingers[d];
+  if(!p||p.off<=t)return;
+  const leave=fingerAt(p,t,d);
+  plan.fingers[d]={start:t,on:t,off:t,from:leave,leave,touch:leave,dir:0,previous:before(p,t,now)};
 }
 
 export function reach(plan,move,wires,digits,t,ready,palmClear,now=t){
@@ -198,10 +212,18 @@ export function reach(plan,move,wires,digits,t,ready,palmClear,now=t){
   }
   const start=direction?depart:previous?max(t,min(ready,previous.off)):t;
   const origin=fingerAt(previous,start,d);
-  const on=max(ready,depart+transit,start+max(direction?1380:520,travel(distance(origin,touch),2150)),same?plan.arm.on:0);
+  // During the wind-up the wrist and fingertip can move the same
+  // way. Bound their combined excursion in the instrument frame too.
+  const place=(p,w)=>[p[0]-w[0],p[1]+w[1],p[2]];
+  // The reverse component of p³(1−p)(4−3p) in rightAt peaks at
+  // p = .4 with derivative .512. Leave speed for that backswing.
+  const span=max(distance(from,to),distance(place(origin,from),place(touch,to)));
+  const brush=ceil(4/3*RATE*span/max(1000,2680-.512*Math.abs(speed)*RATE));
+  const on=direction?max(ready,depart+max(brush,1380,travel(distance(origin,touch),2150))):
+    max(ready,depart+transit,start+max(520,travel(distance(origin,touch),2150)),same?plan.arm.on:0);
   const off=on+duration;
   if(!same)plan.arm={start:depart,on,off,from,to,speed,first,home:move.home,previous:before(plan.arm,depart,now)};
-  plan.fingers[d]={start,on,off,touch,leave,dir:direction||(d?-1:1),
+  plan.fingers[d]={start,on,off,touch,leave,s,brush:!!direction,angle:params[direction?10:7],dir:direction||(d?-1:1),
     from:origin,previous:before(previous,start,now)};
   return on;
 }

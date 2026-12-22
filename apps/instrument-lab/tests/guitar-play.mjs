@@ -253,6 +253,80 @@ test("G3. Legato respects key-up order, controller isolation and a panic between
   assert.deepEqual(attacks.slice(-2),[60,62]);
 });
 
+test("G3. Pedalboard slurs and soft strokes cross ports, keyboard pedals stay local",()=>{
+  const {player,port,commands,advance,attacks}=keyboard("ten-wood");
+  const one=port("keys"),two=port("keys2"),pedal=port("pedals");
+  two.send(144,38,88);player.flush();advance(6300);
+  two.send(176,64,127);two.send(128,38,0);
+  const normal=commands.find(e=>e.move).move.depth;
+  pedal.send(176,67,127);pedal.send(176,68,127);
+  one.send(145,60,88);player.flush();advance(7900);
+  assert.ok(commands.findLast(e=>e.move).move.depth<normal);
+  one.send(145,62,90);player.flush();advance(6600);
+  assert.ok(commands.some(e=>e.join?.rising));
+  assert.deepEqual(attacks,[38,60]);
+  one.send(129,60,40);one.send(129,62,40);
+  assert.deepEqual(player.voices.map(v=>v.note),[38]);
+  two.send(176,64,0);assert.equal(player.voices.length,0);
+});
+
+test("G3/G5. Tremolo rotates three real nails over the bass and cancels the reach on key-up",()=>{
+  const run=block=>{
+    const {live,player,port,advance,attacks}=keyboard("ten-wood");
+    const keys=port("keyboard"),foot=port("pedals");
+    foot.send(176,92,127);
+    keys.send(144,38,74);keys.send(145,64,85);player.flush();
+    const load=new Set(),line=[],samples=[];
+    const inspect=(t,row,n)=>{
+      for(let i=0;i<n;i++){
+        const k=i*STRIDE;
+        samples.push(row[k+HALL]);
+        for(let d=1;d<=3;d++)if(row[k+FINGERS+(5+d)*TIP+7]>0)load.add(d);
+        if(row[k+31+5*10])line.push([t+i,live.last[5].params[0]]);
+      }
+    };
+    for(let i=0;i<23111;i+=block)advance(Math.min(block,23111-i),inspect);
+    assert.deepEqual([...load],[3,2,1]);
+    assert.deepEqual(line.slice(0,5).map(p=>p[1]),[3,2,1,3,2]);
+    assert.equal(attacks.filter(n=>n===38).length,1);
+    if(!live.cycle.prepared)advance(live.cycle.due-live.now-1500,inspect);
+    assert.ok(live.cycle.prepared);
+    const n=attacks.length;
+    foot.send(176,64,127);keys.send(129,64,0);advance(8700);
+    assert.equal(live.cycle,null);
+    assert.equal(attacks.length,n);
+    foot.reset();keys.reset();advance(5000);
+    assert.equal(live.queue.length,0);
+    return {line,samples:new Float32Array(samples)};
+  };
+  assert.deepEqual(run(113),run(23111));
+});
+
+test("G3. Expression during tremolo keeps the pulse, a pedal reset ends it, mute keeps the MPE zone",()=>{
+  const {player,port,live,advance,attacks,commands}=keyboard("bridge");
+  const keys=port("keyboard"),foot=port("pedals");
+  // Lower zone with one member. Channel 3 stays outside the zone.
+  keys.send(176,101,0);keys.send(176,100,6);keys.send(176,6,1);
+  foot.send(176,92,115);keys.send(145,60,81);player.flush();
+  const first=live.cycle.moves[0].depth;
+  for(let i=0;i<80;i++){
+    foot.send(176,11,127-i);
+    keys.send(209,i);
+    advance(256);
+  }
+  assert.ok(live.cycle.moves[0].depth<first);
+  assert.ok(attacks.length>=4);
+  foot.send(176,1,127);assert.equal(commands.at(-1).pull.rock,.00165);
+  foot.send(176,121,0);assert.equal(live.cycle,null);
+  advance(1400);
+  const count=attacks.length;
+  advance(9500);assert.equal(attacks.length,count);
+  player.silence();live.command({hush:true});advance(6000);
+  assert.equal(player.voices.length,0);
+  keys.send(146,60,82);player.flush();keys.send(226,0,66);
+  assert.equal(commands.at(-1).pull.bend,2**(.0625/6)-1);
+});
+
 test("G3. A second key before the hand arrives gets a nail instead of a phantom slur",()=>{
   const {live,player,port,advance,attacks}=keyboard("ten-wood");
   const {send}=port("keys");
@@ -335,6 +409,26 @@ test("G3. Scheduling a mute leaves the intervening hand frame intact",()=>{
   live.command({hush:true},live.now+151);
   assert.deepEqual(hand(),prior);
   advance(6000);assert.deepEqual(attacks,[]);
+});
+
+test("G3. A new MIDI key cannot move the previous fingertip mid-release",()=>{
+  const {player,port,live,advance}=keyboard("ten-wood"),{send}=port("keys");
+  const model=instrument(a,"ten-wood"),poseAt=movements(model);
+  const sample=()=>{
+    let poses;
+    live.render(1,(t,row)=>{
+      poses=poseAt({t,row,section:live.guitar.section,card:model.wood,
+        manual:true,plan:structuredClone(live.plan),build:"wood"}).poses;
+    },(_,n,b)=>b.box_section(n-1));
+    return poses;
+  };
+  for(const note of [60,61,60,62]){
+    send(144,note,99);player.flush();advance(8640);
+    send(128,note,note%2?127:0);advance(note===62?3359:3360);
+  }
+  const prior=sample();
+  send(144,63,99);player.flush();
+  for(const p of sample())continuous(prior[p.id],p);
 });
 
 test("G3/G5. Paired controllers, pressure and MPE bends reach the hand and survive a string checkpoint",()=>{
@@ -1046,8 +1140,19 @@ test("G3/G5. A loaded nail carries twist through a seek and clears the round wir
     const free=depart();
     assert.ok(loaded.active&&!free.active);
     continuous(loaded,free);
+    // The released nail keeps the bend and velocity it had under
+    // load. Eliminate velocity from implicit Euler for the first step.
+    const [,,width,h,E]=player.digits[d].slice(12);
+    const span=length-h/2,stiffness=E*width*h**3/(4*span**3);
+    const mass=33/140*span*width*h*player.nailDensity;
+    const next=(2*heard.at(-1)[1]-heard.at(-2)[1])/(1+stiffness/(mass*RATE**2));
+    assert.ok(Math.abs(next)>.00001&&Math.abs(free.nailBend-1000*next)<1e-6);
+    assert.ok(free.nailEdge.weight>.999);
     g.seek(edge,cp);
-    assert.deepEqual(depart().joints,free.joints);
+    const repeated=depart();
+    assert.deepEqual(repeated.joints,free.joints);
+    assert.equal(repeated.nailBend,free.nailBend);
+    assert.deepEqual(repeated.nailEdge,free.nailEdge);
     g.seek(at,saved);
     assert.deepEqual(play(),heard);
     assert.ok(heard[0][0]>0&&heard[0][1]>0);
@@ -1331,8 +1436,17 @@ test("G3. Live reaches keep bone lengths and follow queued releases across the f
       live.command({shape,move:motion(digits,shape,s,110,1.4,dir,1,wires)});
     };
     live.render(0,()=>assert.fail("Advanced an empty block"));
+    advance(20); // include the idle posture before the first reach
     for(const f of [1,12,6]){play("Open",2,f);advance(300);}
-    for(const name of ["Em","A7"]){play(name,2);advance(250);}
+    play("Em",2);advance(250);
+    const held=previous.slice(1,5).filter(p=>p.active);
+    assert.equal(held.length,3);
+    for(const [i,p] of held.entries()){
+      const [x,y]=live.plan.change.to.targets[p.d];
+      assert.ok(Math.hypot(p.target[0]-x,p.target[1]-y)<.1);
+      if(i)assert.ok(gap(p.joints[3],held[i-1].joints[3])>13);
+    }
+    play("A7",2);advance(250);
     edges.length=0;
     for(const s of [0,3,4,5])play("D",s);
     advance(250);

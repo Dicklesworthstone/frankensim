@@ -1,14 +1,16 @@
 // Drop D, low to high. A stop gives fret, finger, inset behind the crown
 // (mm). An x on the chart excludes that string from the sweep.
-import {articulate,knuckle,boardPoint,wireY,wireZ,brace,thumbBehind,spanLimits} from "./guitar-posture.js";
-import {stroke} from "./guitar-engine.js";
+import {articulate,knuckle,boardPoint,wireY,wireZ,brace,thumbBehind,spanLimits,homeWrist} from "./guitar-posture.js";
+import {RATE,stroke} from "./guitar-engine.js";
 
 export const grips={
   Open:[0,0,0,0,0,0],
   D:[0,0,0,[2,1,14],[3,3,6],[2,2,4]],
   Dm:[0,0,0,[2,2,5],[3,3,6],[1,1,5]],
   G:[[5,3,15],[5,4,4],0,0,0,[3,1,5]],
-  Em:[[2,1,26],[2,2,15],[2,3,4],0,0,0],
+  // The three bass stops share one fret in drop D. Use the narrower
+  // last three fingers and keep the entire grip in the bearing region.
+  Em:[[2,2,23],[2,3,12],[2,4,2.5],0,0,0],
   A7:[-1,0,[2,1,15],0,[2,2,4],0],
   Am:[-1,0,[2,2,15],[2,3,4],[1,1,6],0],
   C:[-1,[3,3,6],[2,2,6],0,[1,1,5],0],
@@ -36,7 +38,7 @@ export function fingering(digits,name,shape,wires,previous,origin){
   if(origin)seats.push(origin);
   const middle=wireY(2.5,-585,count);
   // An open note does not require the palm to travel back to the nut.
-  let wrist=previous??[-585,55+middle,104,middle-25,0],best=Infinity;
+  let wrist=previous??homeWrist(count),best=Infinity;
   if(seats.length){
     const targets=seats.map(e=>boardPoint(e,wires));
     const [folded,outstretched]=spanLimits(0,digits[0],true);
@@ -118,9 +120,9 @@ export function link(digits,grip,s,f,wires){
 // A single palm carries p-i-m-a. The slider places the hand, leaving
 // room between the four nails. The thumb moves with the wrist to the
 // extended register. In a brush the whole palm crosses the strings.
-export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires){
+export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,finger){
   const brush=direction!==0;
-  const d=brush?(direction===1?0:1):s>=6?0:Math.max(0,s-2);
+  const d=brush?(direction===1?0:1):finger??(s>=6?0:Math.max(0,s-2));
   // Translate the group at the saddle. Clamping an individual nail
   // here would close the gap between the middle and ring fingers.
   const anchor=Math.max(34,centre);
@@ -143,4 +145,13 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires){
   }
   params[6]*=depth/1000;
   return {wrist,d,x,depth,s,direction,params:[...params,x/1000,grip.frets[s],pose.roll]};
+}
+
+// One treble voice alternates ring, middle and index. The thumb
+// remains available for the bass. Keep each finger's own line of pull,
+// nail and station, even on the same string at the same hand position.
+export function tremolo(digits,grip,s,centre,depth,wires,hz){
+  if(!hz||s<3||s>5)return null;
+  const moves=[3,2,1].map(d=>motion(digits,grip,s,centre,depth,0,1,wires,d));
+  return {s,moves,period:Math.round(RATE/Math.min(13,Math.max(5,hz)))};
 }

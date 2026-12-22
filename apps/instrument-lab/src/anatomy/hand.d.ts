@@ -10,6 +10,8 @@ type Ray={
   palmDown?:boolean;
   contour?:{radii:number[]; nail:{jointWidth:number; width:number; length:number; radius:number}};
   active:boolean; pressure:number; indent:number; nailBend:number;
+  nailEdge?:{offset:number[]; normal:number[]; tangent:number[]; radius:number; weight:number;
+    relief:(station:number)=>number; bearing?:(across:number,station:number)=>number};
   deep:number; shallow:number; ligament:number;
   support?:(x:number,y:number)=>number;
   pulp?:(x:number,y:number,z:number,volar:number)=>number;

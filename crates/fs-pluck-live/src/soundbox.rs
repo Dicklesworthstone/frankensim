@@ -36,12 +36,13 @@ const SETBACK: usize = ROUTED + 1;
 const OPPOSE: usize = SETBACK + N;
 const APPROACH: usize = OPPOSE + 1;
 const CARD: usize = APPROACH + 1;
-const MEMORY: usize = 9 * finger::PROBES;
+const MEMORY: usize = 9 * finger::LAST;
 const STATE: usize =
     N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + MEMORY + cushion::GUIDE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
-const SECTION: usize = PALM + 1 + MEMORY;
+const RECOIL: usize = PALM + 1 + 9 * finger::PROBES;
+const SECTION: usize = RECOIL + 5;
 const DT: f64 = 1. / RATE;
 
 #[derive(Default, Clone, Copy)]
@@ -135,7 +136,7 @@ struct BoxBank {
     section: Vec<f32>,
     // Last sampled contact per movable digit. Observer only. Keep it
     // across a seek so free motion can start at the actual separation.
-    departure: [[f64; finger::PROBES]; 9],
+    departure: [[f64; finger::LAST]; 9],
     watch: usize,
     strings: Vec<StringPort>,
     sweep: Option<Sweep>,
@@ -152,7 +153,7 @@ impl BoxBank {
             state: vec![0.; STATE],
             output: vec![0.; CHANNELS * BLOCK],
             section: vec![0.; SECTION],
-            departure: [[0.; finger::PROBES]; 9],
+            departure: [[0.; finger::LAST]; 9],
             watch: BLOCK,
             strings: (0..N).map(|_| StringPort::new()).collect(),
             sweep: None,
@@ -173,7 +174,7 @@ impl BoxBank {
         self.opposition = finger::Opposition::default();
         self.guide = cushion::Guide::default();
         self.state.fill(0.);
-        self.departure.fill([0.; finger::PROBES]);
+        self.departure.fill([0.; finger::LAST]);
         self.strings.resize_with(count, StringPort::new);
         if !(0.0..=30000.).contains(&self.card[DENSITY])
             || !(0.0..=1.).contains(&self.card[FRICTION])
@@ -309,7 +310,7 @@ impl BoxBank {
             return false;
         }
         for x in &mut self.departure {
-            let page = &mut self.state[i..i + finger::PROBES];
+            let page = &mut self.state[i..i + finger::LAST];
             if restore {
                 if !(0.0..=RATE).contains(&page[0])
                     || page[0].fract() != 0.
@@ -322,7 +323,7 @@ impl BoxBank {
             } else {
                 page.copy_from_slice(x);
             }
-            i += finger::PROBES;
+            i += finger::LAST;
         }
         debug_assert_eq!(i + cushion::GUIDE, STATE);
         if !self.guide.checkpoint(&mut self.state[i..], restore) {
@@ -422,11 +423,20 @@ impl BoxBank {
                 reaction += s.cover.load;
             }
             if j == watch {
-                for (to, x) in self.section[PALM + 1..]
-                    .iter_mut()
-                    .zip(self.departure.as_flattened())
-                {
-                    *to = *x as f32;
+                let (slots, _) =
+                    self.section[PALM + 1..RECOIL].as_chunks_mut::<{ finger::PROBES }>();
+                for (slot, last) in slots.iter_mut().zip(&self.departure) {
+                    for (to, x) in slot.iter_mut().zip(last) {
+                        *to = *x as f32;
+                    }
+                }
+                for (d, last) in self.departure[4..].iter().enumerate() {
+                    self.section[RECOIL + d] = finger::free_bend(
+                        &self.card[HAND + d * digit::DIM..],
+                        self.card[DENSITY],
+                        last[0] as u32,
+                        [last[12], last[13]],
+                    ) as f32;
                 }
             }
             if motion.is_some() && !self.guide.advance(reaction) {

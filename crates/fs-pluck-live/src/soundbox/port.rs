@@ -362,7 +362,13 @@ impl StringPort {
             .sum()
     }
 
-    pub fn remember(&self, i: usize, hand: &[f32], last: &mut [[f64; PROBES]; 9], released: bool) {
+    pub fn remember(
+        &self,
+        i: usize,
+        hand: &[f32],
+        last: &mut [[f64; finger::LAST]; 9],
+        released: bool,
+    ) {
         if self.right.action != Action::Clear || released {
             self.right.remember(i, true, self.span.fret, hand, last);
         }

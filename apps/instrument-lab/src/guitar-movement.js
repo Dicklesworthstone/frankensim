@@ -1,9 +1,9 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,DEPARTURE,stroke,draw,plants,approach} from "./guitar-engine.js";
-import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow,spanAt} from "./guitar-posture.js";
-import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
+import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,DEPARTURE,RECOIL,stroke,draw,plants,approach} from "./guitar-engine.js";
+import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow,spanAt,homeWrist} from "./guitar-posture.js";
+import {leftAt,rightAt,fingerAt,RECOVERY} from "./guitar-gesture.js";
 
 const {min,max,sin,cos,abs,hypot}=Math;
 const clamp=(q,l=0,h=1)=>min(h,max(l,q));
@@ -52,7 +52,7 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
     const throwMm=follow*min(d?14:9,span*.004,.68*max(0,room));
     // Free stroke. Flex up towards the palm before sweeping across
     // the neighbouring string. A rest stroke would bear on that wire.
-    target[1]+=prev.dir*throwMm*(.27+.73*ease(u*3));
+    target[1]+=prev.dir*throwMm*(.55+.45*ease(u*3));
     target[2]+=follow*(d?13.5:10);
   }else if(prev&&dt>0&&left){
     // Clear the wire before following the wrist down the neck.
@@ -92,7 +92,7 @@ function sequence(player,wires,near){
     approach(start,angle,player.approach);
     end[1]+=travel*sin(angle)+dir*overlap*cos(angle);
     end[2]+=overlap*abs(sin(angle))-travel*cos(angle);
-    tracks[5+d].push({on:t-LEAD,off:t-96,start,end,dir,s});
+    tracks[5+d].push({on:t-LEAD,off:t-96,start,end,dir,s,angle});
   }
   for(const {e,on,off} of plants(player)){
     const start=nailPoint(e,near,wires);
@@ -149,6 +149,35 @@ function playingTip(frame,s,left,p,departed=false){
     y+=u*a+v*Math.sign(a)*c;
   }
   return [x,y,z];
+}
+
+// The stroke station describes the motion of a pad at the wire axis.
+// The free nail margin is ahead along the tangent and recessed from
+// the pad by 0.45 mm (Finger::strike). Carry the slant through escape.
+function margin(frame,id,s,model,rebound,next){
+  const {section,row,t,card}=frame;
+  const edge=(wire,angle,bend)=>{
+    const a=sin(angle),c=cos(angle),radius=500*card.wires[wire][7];
+    const back=.45+radius+bend;
+    const lap=1000*model[13]-.6*bend*bend/(1000*(model[12]-.5*model[15]));
+    const normal=[0,-a,c],tangent=[0,-Math.sign(a)*c,-abs(a)];
+    return {offset:normal.map((x,i)=>x*back+tangent[i]*lap),normal,tangent,radius};
+  };
+  if(s>=0){
+    const angle=section[SURFACE+id*TIP+3];
+    if(angle)return {...edge(s,angle,1000*row[22+s*10+4]),weight:1};
+    return;
+  }
+  const q=DEPARTURE+(id-1)*TIP,prior=section[q+4];
+  const outgoing=prior?rebound:0;
+  const incoming=next?.angle&&next.on>t?ease(1-(next.on-t)/min(1800,next.on-(next.startTime??-Infinity))):0;
+  if(!outgoing&&!incoming)return;
+  const a=outgoing?edge(section[q+1]-1,prior,1000*section[RECOIL+id-5]):null;
+  const b=incoming?edge(next.s,next.angle,0):null;
+  const weight=outgoing+(1-outgoing)*incoming;
+  if(!a||!b)return {...(a||b),weight};
+  return {offset:mix(a.offset,b.offset,incoming),normal:mix(a.normal,b.normal,incoming),
+    tangent:mix(a.tangent,b.tangent,incoming),radius:a.radius+(b.radius-a.radius)*incoming,weight};
 }
 
 // Roll the whole metacarpal frame, including the flexion planes. The
@@ -224,7 +253,9 @@ function clearNeighbours(goals){
     if(goals[d].active||goals[d].fixed)continue;
     const a=goals[d-1].target,b=goals[d+1].target;
     const space=b[0]-a[0];
-    const u=ease((65-space)/47)*ease((goals[d].target[2]-10)/17);
+    // Respect a live reach already arcing over the board. Only the
+    // freely curling part of that motion can make extra room.
+    const u=ease((65-space)/47)*ease((goals[d].target[2]-10)/17)*(goals[d].manual?goals[d].free:1);
     if(u>0){
       const p=goals[d].target;
       p[0]+=.80*u*((a[0]+b[0])/2-p[0]);
@@ -304,7 +335,7 @@ export function movements(assembly){
     const close=!manual&&frame.build==="bridge";
     const tracks=close?near:full;
     const hold=manual&&plan?.change?leftAt(plan.change,t,section):null;
-    const wrist=manual?(hold?.wrist.slice()||[-585,55,104,-25,0]):wristAt(player,t);
+    const wrist=manual?(hold?.wrist||plan?.wrist||homeWrist(frame.card.wires.length)).slice():wristAt(player,t);
     if(manual&&plan){
       const y=row[SWEEP+1]?1000*row[SWEEP]:undefined;
       [wrist[2],wrist[3]]=rightAt(plan,t,y);
@@ -319,7 +350,7 @@ export function movements(assembly){
       // survive a seek. Carry them through the start of free flight.
       const q=DEPARTURE+(i-1)*TIP,age=section[q],last=section[q+1]-1;
       const departed=i&&!active&&last>=0&&age>0&&age<7200;
-      let target,free=0,rebound=0;
+      let target,free=0,rebound=0,upcoming;
       if(left&&!d){
         // Inverse support. The deformed pad stays on the neck. Its
         // unloaded surface extends beyond that contact by the indentation.
@@ -335,12 +366,29 @@ export function movements(assembly){
         }else{
           const [x,y,z]=fingerAt(plan.fingers[d],t,d);
           target=[x-wrist[2],y+wrist[3],z];
+          const track=plan.fingers[d];
+          if(track?.angle)upcoming={...track,startTime:track.start};
         }
         if(departed){
           const next=left?plan.change?.on:plan.fingers[d]?.on;
-          const window=next>t?min(960,next-(t-age)):960;
+          const window=next>t-age?min(RECOVERY,next-(t-age)):RECOVERY;
           rebound=1-ease(age/window);
-          if(rebound)target=mix(target,playingTip(frame,last,left,q+1,true),rebound);
+          if(rebound){
+            const end=playingTip(frame,last,left,q+1,true);
+            // Decay the discrepancy at departure. Mixing the whole
+            // trajectory back to this point delays the start of the
+            // reach and makes the pad race to catch the moving hand.
+            const at=t-age;
+            let predicted;
+            if(left&&plan.change){
+              const grip=leftAt(plan.change,at);
+              predicted=grip.targets[d]||restingTip(knuckle(grip.wrist,true,d),d,true);
+            }else if(!left){
+              const [r,v]=rightAt(plan,at),[x,y,z]=fingerAt(plan.fingers[d],at,d);
+              predicted=[x-r,y+v,z];
+            }
+            target=target.map((x,j)=>x+rebound*(end[j]-(predicted??target)[j]));
+          }
           free*=1-rebound;
         }
       }
@@ -348,19 +396,20 @@ export function movements(assembly){
         const rest=restingTip(base,d,left);
         const open=(model[0]+model[1]+model[2])*1000;
         let [prev,next]=manual?[]:pair(tracks[i],t);
+        upcoming=next;
         if(departed&&prev?.s===last&&t-age>=prev.on){
           prev={...prev,end:playingTip(frame,last,left,q+1,true),off:t-age};
-          rebound=1-ease(age/min(960,next?next.on-prev.off:960));
+          rebound=1-ease(age/min(RECOVERY,next?next.on-prev.off:RECOVERY));
         }
         target=flight(t,rest,prev,next,base,open,left,d);
         const u=clamp(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/(left?1440:1900));
         free=left?u*u*(3-2*u):ease(u);
       }
-      goals.push({active,s,k,i,d,left,model,target,base,free,rebound,q,fixed:manual&&left&&!free});
+      goals.push({active,s,k,i,d,left,model,target,base,free,rebound,q,manual,upcoming,fixed:manual&&left&&!free});
     }
     clearNeighbours(goals);
     const palm=manual?null:rollHand(player,frame,close,goals);
-    for(const {active,s,k,i,d,left,model,target,base,rebound,q} of goals){
+    for(const {active,s,k,i,d,left,model,target,base,rebound,q,upcoming} of goals){
       const elastic=active?row.subarray(k,k+3):
         rebound?[section[q+8]*rebound,section[q+9]*rebound,section[q+10]*rebound]:null;
       const pose=articulate(base,target,d,left,model,undefined,i===0?null:elastic);
@@ -381,6 +430,16 @@ export function movements(assembly){
       pose.indent=1000*(active||!i?row[k+6]:rebound?section[q+11]*rebound:0);
       pose.flexion=elastic;
       pose.bone=model;
+      if(!left){
+        pose.nailEdge=margin(frame,i,s,model,rebound,upcoming);
+        if(manual&&plan&&pose.nailEdge){
+          let track=plan.fingers[d];
+          const sample=active?t:rebound?t-section[q]:upcoming?.on;
+          while(track?.previous&&sample<track.start)track=track.previous;
+          pose.nailEdge.brush=track?.brush;
+        }
+        pose.nailBend=1000*(active?row[22+s*10+4]:section[RECOIL+d]);
+      }
       poses.push(pose);
     }
     spread(poses,goals);

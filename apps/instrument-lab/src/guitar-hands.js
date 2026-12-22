@@ -1,7 +1,8 @@
 // Map the solved joint, nail and grip channels into the shared hand view.
 import {Group,Vector3} from "three";
 import {armPose} from "./anatomy/arm.js";
-import {neckBack,rightShoulder} from "./guitar-posture.js";
+import {neckBack,rightShoulder,wireY,wireZ,spanAt} from "./guitar-posture.js";
+import {FINGERS,HARMONICS,PIN,STOP,SURFACE,TIP} from "./guitar-engine.js";
 import {makeHandView} from "./anatomy/hand.js";
 import {movements,pluckingWrist} from "./guitar-movement.js";
 import nails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
@@ -13,6 +14,47 @@ const contours=nails.digits.map(nail=>{
   const r=nail.jointWidth/2;
   return {radii:[1.05*r,r,.82*r,.71*r],nail};
 });
+
+// Height in mm in the same moving contact frame as Finger::strike.
+// The wire rolls across the pad during a brush. A single stroke
+// instead transfers from the pulp to the underside of the free edge.
+function relief(bone,brush){
+  const lap=1000*bone[13],radius=1700*bone[17];
+  return brush?y=>radius-Math.sqrt(Math.max(0,radius**2-(y+2*lap)**2)):
+    y=>.9*(1-Math.cos(Math.PI*Math.max(0,Math.min(1,1-(lap-y)/(1.15*lap)))));
+}
+
+// The local contact law acts at one station. The skin and plate have
+// finite width. Sample the vibrating wire at the centre and shoulders
+// of that patch, in the same two coordinates as the nail section.
+function bearing({row,section,card},{s,joints,contour,nailEdge}){
+  const {radius,normal,tangent}=nailEdge,[x,y,z]=joints[3];
+  const half=contour.nail.width/2,w=card.wires[s],f=row[STOP+s];
+  let side=0;
+  for(let j=1;j<=4;j++){
+    const p=SURFACE+j*TIP;
+    if(section[p]===s+1&&section[p+2]===f)side=row[FINGERS+j*TIP+10];
+  }
+  const sample=at=>{
+    const a=-at/(1000*spanAt(f,w));
+    let dy=wireY(s,at,card.wires.length)-y+1000*side*a;
+    let dz=wireZ(w,at,f)-z+1000*section[PIN+s]*a;
+    for(let j=0,k=s*2*HARMONICS;j<HARMONICS;j++){
+      const mode=1000*Math.sin((j+1)*Math.PI*a);
+      dy+=mode*section[k+j+HARMONICS];dz+=mode*section[k+j];
+    }
+    return [normal[1]*dy+normal[2]*dz,tangent[1]*dy+tangent[2]*dz];
+  };
+  const mid=sample(x),left=sample(x-half),right=sample(x+half);
+  return (dx,t)=>{
+    const w=Math.min(1,Math.abs(dx)/half),p=dx<0?left:right;
+    const n=mid[0]+w*(p[0]-mid[0]),dt=t-mid[1]-w*(p[1]-mid[1]);
+    // Tangent continuation at the shoulders keeps the pulp smooth
+    // where the cylinder rolls out from under it.
+    return n+(Math.abs(dt)<.8*radius?Math.sqrt(radius**2-dt**2):
+      .6*radius-(Math.abs(dt)-.8*radius)*4/3);
+  };
+}
 
 // Seated interpretation in the saddle frame, neck raised about 26°.
 // These are posture assumptions. The guide selects the elbow plane,
@@ -49,7 +91,12 @@ export function makeHands(parent,assembly){
     for(const p of grip.poses){
       p.contour=contours[p.d];
       p.shortNail=p.left;
-      p.nailBend=p.left||!p.active?0:d.row[22+10*p.s+4]*1000;
+      if(p.id===5)p.nailRoll=.58;
+      if(p.nailEdge){
+        p.nailEdge.relief=relief(p.bone,p.nailEdge.brush);
+        if(p.active&&!p.nailEdge.brush)p.nailEdge.bearing=bearing(d,p);
+      }
+      if(p.left)p.nailBend=0;
       const measured=p.active||p.id===0;
       p.deep=measured?d.row[p.k+3]:0;
       p.shallow=measured?d.row[p.k+4]:0;

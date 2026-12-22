@@ -1,7 +1,7 @@
 import "./guitar.css";
 import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants} from "./guitar-engine.js";
 import {PERIOD} from "./guitar-pages.js";
-import {grips,grasp,link,motion as command} from "./guitar-technique.js";
+import {grips,grasp,link,motion as command,tremolo} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
@@ -37,7 +37,7 @@ function locate(list,t,byTouch=false){
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
-let chord="Open",shape,legato=false;
+let chord="Open",shape,legato=false,rotating=false;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false,bones=false;
 let flow=false,orbit=false;
@@ -104,6 +104,13 @@ function render(){
   if(!tick?.section)return;
   const {sample:t,row,section}=tick;
   const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,true)]||empty(i));
+  if(manual&&tr.plan?.repeat){
+    const {time,s,d,x,depth}=tr.plan.repeat,e=hands[s];
+    if(e&&e[0]<time&&time<e[3]&&time<=t&&!e.pending){
+      e[0]=time;e[4]=depth;e[5]=x;e[6]=d;e[7]=0;
+      if(follow)selected=s;
+    }
+  }
   // A requested slur may have arrived in the middle of another
   // reach. Show the gesture actually taken on the 48 kHz clock.
   if(manual&&tr.plan?.lastLink){
@@ -429,7 +436,7 @@ function startMidi(){
       if(follow)selected=s;
     }
     tr.send(e);
-  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),legato}));
+  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),legato,hz:rotationRate()}));
   midiPermission().then(state=>{
     if(source===midi&&state==="granted"&&!disconnected)connectMidi();
   });
@@ -439,7 +446,7 @@ function prepare(s=selected){
   const next=grasp(player.digits,chord,fret,s,liveWires());
   if(next.id!==shape?.id){
     if(shape?.name==="MIDI"){
-      ports?.reset();
+      midi?.silence();
       for(const b of $("chords").children)b.setAttribute("aria-pressed",String(b.textContent===chord));
       title("midiVoice","");
     }
@@ -465,6 +472,19 @@ function mark(s,move,join){
   const event=hand[s]=[transport.liveTime+LEAD,s,shape.frets[s],Infinity,move.depth,move.x,move.d,0,0];
   if(join)event.pending=move.id=++linkId;
 }
+function rotationRate(){
+  return rotating?Number($("rotation").value):0;
+}
+function rotateHeld(){
+  if(!transport.live||!shape)return;
+  if(shape.name==="MIDI"){midi?.refresh();return;}
+  const treble=[...active.values()].filter(s=>s>=3&&s<=5);
+  const pitch=s=>player.tuning[s]+shape.frets[s];
+  const [s]=treble.sort((a,b)=>pitch(b)-pitch(a));
+  const x=Number($("point").value)*(transport.name==="bridge"?.51:1);
+  const depth=Number($("depth").value);
+  transport.send({cycle:s==null?null:tremolo(player.digits,shape,s,x,depth,liveWires(),rotationRate())});
+}
 function playHand(s,dir=0,step){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
@@ -475,6 +495,7 @@ function playHand(s,dir=0,step){
     mark(i,move,step?.join);
   }
   tr.send(step?{...step,keep:[],move}:{move});
+  if(rotating&&!dir)rotateHeld();
   if(follow&&!dir)selected=s;
 }
 function solo(){
@@ -505,9 +526,10 @@ function release(id){
   keys[s].classList.remove("held");
   transport.send({up:s});
   hand[s][3]=transport.liveTime;
+  if(rotating)rotateHeld();
 }
 function allUp(){
-  ports?.reset();
+  midi?.silence();
   title("midiVoice","");
   active.clear();
   if(!transport.live)return;
@@ -723,10 +745,16 @@ function setup(){
     legato=!legato;press("legato",legato);
     $("legatoHint").hidden=!legato;
   };
-  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"]]){
+  $("tremolo").onclick=()=>{
+    rotating=!rotating;press("tremolo",rotating);
+    $("rotationControl").hidden=!rotating;
+    rotateHeld();
+  };
+  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"],["rotation","tempo","/s"]]){
     $(id).oninput=()=>{
       title(out,$(id).value+unit);
       if(id==="fret"&&!solo())choose("Open");
+      if(["rotation","point","depth"].includes(id))rotateHeld();
       redraw();
     };
   }

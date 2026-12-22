@@ -165,7 +165,15 @@ export async function makeStage(canvas,a,report) {
       }
     }
     stand.rotation.set(basePitch,-baseYaw,-tilt+.37*compact,"ZXY");
-    const aim=target.clone().applyQuaternion(stand.quaternion);
+    const aim=target.clone();
+    // A fixed choice can be followed through a fast shift. Keep the
+    // overview steady when the automatic choice changes between notes.
+    if(grip&&latest.focus&&zoom>1){
+      pad.fromArray(grip.poses[latest.digit].joints[3]).multiplyScalar(.001);
+      pad.x+=a.saddle;
+      aim.lerp(pad,T.MathUtils.smoothstep(zoom,1,2.15));
+    }
+    aim.applyQuaternion(stand.quaternion);
     const distance=1.2;
     const size=framing==="full"?fit(aim,distance):max(span/camera.aspect,vertical);
     camera.fov=360/PI*Math.atan(size/(zoom*2*distance));

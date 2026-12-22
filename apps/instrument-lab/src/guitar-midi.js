@@ -1,7 +1,7 @@
 // One fretting hand and one shared bridge, even with several controllers.
 // The controls below are player assumptions. See guitar-k146.md.
 import {MidiGestures} from "./live/midiGestures.ts";
-import {fingering,link,motion} from "./guitar-technique.js";
+import {fingering,link,motion,tremolo} from "./guitar-technique.js";
 import {knuckle,spanAt} from "./guitar-posture.js";
 import {RATE,LIFT,stringName} from "./guitar-engine.js";
 
@@ -101,8 +101,7 @@ function controls(v){
   return {pressure,timbre,bend,modulation,strength,soft:max(local.soft,global.soft)};
 }
 
-function pull(v){
-  const {pressure,bend,modulation}=controls(v);
+function pull(v,{pressure,bend,modulation}){
   // An ideal tension lever, limited to one whole step of travel.
   // A bending-stiff wire will deviate from the ideal string ratio.
   // The wheel rocks a loaded stopping finger. An open wire has no
@@ -122,13 +121,15 @@ export class MidiPlayer {
     this.voices=[];
     this.pending=[];
     this.pedals=new Set();
+    this.ports=new Set();
   }
 
   attach(id,name){
-    const device={id,name,channels:Array.from({length:16},defaults)};
+    const device={id,name,channels:Array.from({length:16},defaults),keyboard:false};
     const gestures=device.gestures=new MidiGestures(g=>this.gesture(device,g));
     return {
       accept:(m,t)=>{
+        this.ports.add(device);
         const c=m.channel;
         if(m.kind==="cc"&&[120,123].includes(m.controller)){
           // A panic must also catch pedal-held notes, which the input
@@ -136,25 +137,43 @@ export class MidiPlayer {
           this.stop(device,c);
         }
         if(m.kind==="cc"&&m.controller===121){
+          const wasMoving=device.channels[c].modulation;
           Object.assign(device.channels[c],defaults());
+          if(wasMoving&&!device.keyboard)this.reposition();
           for(const v of this.keys())if(v.device===device&&v.channel===c){
             delete v.pressure;delete v.timbre;
           }
         }
         gestures.accept(m,t);
+        if(m.kind!=="noteon")this.refresh();
       },
       reset:()=>{
         this.stop(device);
+        this.ports.delete(device);
+        if(!device.keyboard&&device.channels.some(c=>c.modulation))this.reposition();
         gestures.reset();
         for(const state of device.channels){
           this.pedals.delete(state);
+          for(const v of this.keys())v.caught.delete(state);
           Object.assign(state,defaults());
         }
         this.liftPedals();
+        this.refresh();
       }
     };
   }
 
+  silence(){
+    // A keyboard may send its MPE setup only once, at power-on.
+    // Clear keys and pedals without disconnecting the zone manager.
+    clearTimeout(this.timer);this.timer=null;
+    for(const port of this.ports)this.stop(port);
+    for(const p of this.ports)for(const [channel,state] of p.channels.entries()){
+      Object.assign(state,defaults());
+      for(const controller of [123,121])p.gestures.accept({kind:"cc",channel,controller,value:0});
+    }
+    this.repeating=null;
+  }
   stop(device,channel){
     const match=v=>v.device===device&&(channel==null||v.channel===channel||
       device.gestures.manager(v.channel)===channel);
@@ -163,7 +182,8 @@ export class MidiPlayer {
   }
 
   applies(v,p){
-    return p.channel===v.channel||p.channel===v.device.gestures.manager(v.channel);
+    return (!p.port?.keyboard||p.port===v.device)&&
+      (p.channel===v.channel||p.channel===v.device.gestures.manager(v.channel));
   }
   sustain(v){
     let value=0;
@@ -173,7 +193,7 @@ export class MidiPlayer {
   liftPedals(){
     for(const v of this.voices.slice()){
       if(!v.released||this.sustain(v)>=.5)continue;
-      if([...v.caught].some(p=>this.pedals.has(p)&&p.sostenuto))continue;
+      if([...v.caught].some(p=>this.applies(v,p)&&this.pedals.has(p)&&p.sostenuto))continue;
       this.end(v);
     }
   }
@@ -196,11 +216,55 @@ export class MidiPlayer {
     }
     yield* this.pending;
   }
-  stroke(v,grip){
-    const {point,depth}=this.settings(),c=controls(v);
+  // An input which sends only controls can accompany a separate
+  // keyboard. Once it sends notes its pedals belong to its own keys.
+  *controllers(v){
+    for(const port of this.ports)if(port===v.device||!port.keyboard)yield port;
+  }
+  expression(v){
+    const c=controls(v);
+    for(const p of this.controllers(v))if(p!==v.device){
+      for(const i of new Set([v.channel,p.gestures.manager(v.channel)])){
+        const other=p.channels[i];
+        c.soft=max(c.soft,other.soft);
+        c.modulation=max(c.modulation,other.modulation);
+        c.strength*=other.breath*other.expression;
+      }
+    }
+    return c;
+  }
+  reposition(){
+    for(const v of this.voices)this.send({pull:pull(v,this.expression(v))});
+  }
+  position(v){
+    const {point,depth}=this.settings(),c=this.expression(v);
     const mm=clamp(point+95*(.5-c.timbre)+18*c.soft,55,175);
     const weight=clamp(depth*(.38+1.03*Math.sqrt(c.strength)+.1*c.pressure)*(1-.42*c.soft),.4,2.1);
-    return motion(this.player.digits,grip,v.s,mm*(this.build==="bridge"?.51:1),weight,0,1,this.wires);
+    return [mm*(this.build==="bridge"?.51:1),weight];
+  }
+  stroke(v,grip){
+    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires);
+  }
+  refresh(){
+    // The upper line gets the three rotating fingers. Sustain holds
+    // the string after key-up without asking for any more strokes.
+    let lead,hz;
+    for(const v of this.voices){
+      if(v.released||v.s<3||v.s>5||v.under?.length||lead&&v.note<=lead.note)continue;
+      let amount=0;
+      for(const p of this.controllers(v))amount=max(amount,p.gestures.tremolo(v.channel));
+      const rate=amount?5+8*amount:this.settings().hz;
+      if(rate){lead=v;hz=rate;}
+    }
+    if(!lead){
+      if(this.repeating)this.send({cycle:null});
+      this.repeating=null;
+      return;
+    }
+    const [mm,depth]=this.position(lead),p=this.repeating;
+    if(p?.lead===lead&&p.hz===hz&&p.mm===mm&&p.depth===depth)return;
+    this.repeating={lead,hz,mm,depth};
+    this.send({cycle:tremolo(this.player.digits,this.grip,lead.s,mm,depth,this.wires,hz)});
   }
   // A pressed key can give the string back to one underneath it.
   // The stack belongs to a single source, channel and course.
@@ -218,7 +282,8 @@ export class MidiPlayer {
     this.voices=held.concat(v);
     this.grip=shape;
     this.send({...step,keep:held.map(q=>q.s),move:this.stroke(v,shape)});
-    this.send({pull:pull(v)});
+    this.send({pull:pull(v,this.expression(v))});
+    this.refresh();
     // The worklet decides whether this overlap can be played as a slur.
     this.report(v.device.name+" · S"+stringName(s)+" f"+f);
     return true;
@@ -230,7 +295,13 @@ export class MidiPlayer {
     const same=v=>v.channel===channel&&v.device===device;
     const matches=v=>same(v)&&v.note===note;
     if(kind==="press"){
-      const legato=this.settings().legato||device.gestures.legato(channel);
+      if(!device.keyboard){
+        device.keyboard=true;
+        this.liftPedals();
+        if(device.channels.some(c=>c.modulation))this.reposition();
+        this.refresh();
+      }
+      const legato=this.settings().legato||[...this.controllers({device})].some(p=>p.gestures.legato(channel));
       const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato};
       if(!this.player.tuning.some(open=>note>=open&&note<=open+12)){
         this.report(device.name+" · Note "+note+" is outside the first twelve frets.");
@@ -258,10 +329,10 @@ export class MidiPlayer {
         this.flush();
         for(const v of this.voices){
           if(!g.value)v.caught.delete(local);
-          else if(!local.sostenuto&&!v.released&&this.applies(v,{channel}))v.caught.add(local);
+          else if(!local.sostenuto&&!v.released&&this.applies(v,{channel,port:device}))v.caught.add(local);
         }
       }
-      local.channel=channel;local[g.pedal]=g.value;
+      local.channel=channel;local.port=device;local[g.pedal]=g.value;
       if(local.sustain||local.sostenuto)this.pedals.add(local);
       else this.pedals.delete(local);
       this.liftPedals();
@@ -270,13 +341,14 @@ export class MidiPlayer {
     const key=g.control??g.pedal??kind;
     const value=g.semitones??g.value;
     if(note==null||kind==="bend")local[key]=value;
+    if(!device.keyboard&&key==="modulation"){this.reposition();return;}
     for(const v of this.keys()){
       if(v.device!==device)continue;
       if(note!=null){
         if(!matches(v))continue;
         if(kind!=="bend")v[key]=value;
       }else if(!this.applies(v,g))continue;
-      if(this.voices.includes(v)&&["bend","pressure","modulation"].includes(key))this.send({pull:pull(v)});
+      if(this.voices.includes(v)&&["bend","pressure","modulation"].includes(key))this.send({pull:pull(v,this.expression(v))});
     }
   }
 
@@ -312,9 +384,10 @@ export class MidiPlayer {
     this.grip=grip;
     this.voices=held.concat(next);
     for(const v of next){
-      this.send({pull:pull(v)});
+      this.send({pull:pull(v,this.expression(v))});
       this.send({move:this.stroke(v,grip)});
     }
+    this.refresh();
     const sources=[...new Set(next.map(v=>v.device.name))];
     const missed=count-next.length;
     this.report(sources.join(" + ")+" · "+next.map(v=>"S"+stringName(v.s)+" f"+v.f).join("   ")+

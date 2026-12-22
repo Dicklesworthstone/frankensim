@@ -10,7 +10,7 @@ export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
 export const SWEEP=STOP+2*CAPACITY, COVER=SWEEP+3, PULL=COVER+CAPACITY, SHIFT=PULL+CAPACITY, STRIDE=SHIFT+CAPACITY;
 export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, PIN=SURFACE+10*TIP;
-export const PALM=PIN+CAPACITY, DEPARTURE=PALM+1, SECTION=DEPARTURE+9*TIP;
+export const PALM=PIN+CAPACITY, DEPARTURE=PALM+1, RECOIL=DEPARTURE+9*TIP, SECTION=RECOIL+5;
 const builds=["wood","bridge","gold"];
 export const variants = [...builds,...builds.map(s=>"ten-"+s)];
 export const baseName=name=>name.startsWith("ten-")?name.slice(4):name;

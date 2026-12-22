@@ -133,6 +133,8 @@ footer span:last-child{white-space:nowrap}
 #midiPorts{flex:1 1 12rem;overflow-wrap:anywhere}
 #midiVoice{font:12px var(--mono);color:var(--amber);overflow-wrap:anywhere}
 #midiVoice:empty{display:none}
+#rotationControl:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#tempo{min-width:4.5ch;color:var(--aqua);font:12px var(--mono)}
 #midi[aria-pressed=true]{color:var(--amber);border-color:#b89567}
 #pad p{font-size:13px;color:var(--muted);margin:5px 0 12px}
 #pad #legatoHint{color:var(--aqua)}

@@ -131,6 +131,14 @@ the direction of the force turns around the wire. The dark mark
 shows rotation inferred from the twisting stiffness on either side
 of the finger. This estimate omits travelling torsion waves. The
 arrow includes force from the soft pad while it remains in contact.
+After escape, the strip keeps its displacement and velocity and
+continues to flex under its own stiffness and inertia. The hand view
+uses the same implicit step to draw this unloaded motion. It carries
+no further force into the wire. In Hands, select a finger and zoom
+in to follow it across a change of position. The skin and the filed
+corners around the loaded strip are estimates. The view samples the
+wire at the middle and both sides of the nail to fit that surface.
+
 The nail density of 1,330 kg/m³ comes from the material table at
 [55% relative humidity](https://en.inrs.fr/dam/jcr%3A67f7facc-350e-4875-a4d9-d301ed3a29c2/19-OTTOSSON-LINDELL-FingertipModel_F.pdf#page=9).
 The effective span includes some give at the nail bed. We assume
@@ -349,7 +357,9 @@ The following map is **uncalibrated**. Each range is a control choice for
 the live player. The browser reads MIDI 1.0 and MPE on all inputs. The
 default lower zone uses channel 1 for the whole zone and channels 2–16
 for individual notes. RPN 6 changes the zones. Each input keeps its own
-channel state. Pedals can also come from a separate controller.
+channel state. A separate pedalboard can operate the pedals, select
+legato or tremolo and control breath, expression and modulation. Once
+an input sends notes its pedals apply only to its own keys.
 
 | Input | What the player does |
 | --- | --- |
@@ -360,6 +370,7 @@ channel state. Pedals can also come from a separate controller.
 | CC 66 sostenuto | Catch only the keys down at the instant the pedal goes down. |
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
 | CC 68 legato or the Legato button | Overlap single notes on one device and channel to hammer or pull on the same string. Hold the first key and release the second to return. A released lower key leaves the sequence. |
+| CC 92 tremolo or the Tremolo button | Rotate ring, middle and index on the highest held treble on strings 1–3. The thumb can play a separate bass line. CC 92 sets 5–13 strokes/s, with zero returning control to the button. |
 | Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
 | CC 1 and 33 modulation | Rock the fretting finger at 5.5 Hz by up to ±1.65 mm. On open strings the ideal tensioner oscillates at that rate by up to ±1.3% of the original load. |
 | Channel and per-key pressure | Add up to 0.65 mm of travel as the fretting finger descends and holds. Pressure at attack also increases stroke depth. |
@@ -374,7 +385,16 @@ successive bass attacks. A new key can replace an unfinished reach.
 When changing the whole grip, the first stroke of a planted hand
 gets time to clear the string. The hand can miss notes in a run that
 exceeds its reach or speed. CC 120 and 123 stop the affected notes. CC 121
-returns continuous controls and pedals to rest. Mute clears all inputs.
+returns continuous controls and pedals to rest. Mute clears all keys
+and pedals while retaining the connected keyboard's MPE zone setup.
+
+In Tremolo hold H, then play the bass on A, S and D. A, M and I in
+the fingering denote ring, middle and index. Each reaches a different
+point along the same wire under a shared wrist. The first stroke uses
+the usual finger for the string. The audio clock sets the next reach
+and the string can respond differently to each finger. Raising the key
+ends the repetitions even while a pedal holds the note. At a slur the
+fretting hand takes over until the lower note returns.
 
 For a slur, both fingertips must be able to reach their stops from
 one wrist position. The hand can stretch past four consecutive frets

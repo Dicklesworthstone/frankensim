@@ -1,9 +1,11 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
 import {Guitar,RATE,STRIDE,LIFT,stringName,hammer,draw} from "./guitar-engine.js";
-import {shift,reach,release,withdraw} from "./guitar-gesture.js";
+import {shift,reach,release,retract,withdraw} from "./guitar-gesture.js";
+import {homeWrist} from "./guitar-posture.js";
 
 const SEAT=739;
+const WINDUP=.05*RATE;
 // Same free stroke duration as Finger::strike. The escape itself
 // still comes from the contact law, independently of this allowance.
 const strokeEnd=e=>e.time+Math.ceil((.0135+.65*e.params[6])*RATE);
@@ -21,17 +23,21 @@ export class Session {
     this.digits=new Int8Array(this.guitar.count);
     this.busy=new Float64Array(4);
     this.playing=Array(4).fill(null);
+    this.last=[];
     this.pulls=new Map();
     this.wires=(build==="gold"?assembly.gold:assembly.wood).concert;
     this.models=assembly.player.digits;
     this.plan={home:[build==="bridge"?50.1:104,-25+5.6*(this.wires.length-6)],fingers:[],
-               approach:assembly.player.approach};
+               wrist:homeWrist(this.wires.length),approach:assembly.player.approach};
+    this.changed=true;
   }
   add(time,op,s,params,track,arm){
     const q=this.queue;
     let i=q.length;
     while(i>0&&q[i-1].time>time)i--;
-    q.splice(i,0,{time,op,s,params,track,arm});
+    const event={time,op,s,params,track,arm};
+    q.splice(i,0,event);
+    return event;
   }
   dispatch(e){
     const {b}=this.guitar;
@@ -88,10 +94,20 @@ export class Session {
       case "sweep":
         this.playing[params[3]]=e;
         return b.box_sweep(...params);
-      case "pluck":
+      case "pluck": {
+        const d=params[0];
+        if(e===this.cycle?.prepared){
+          this.plan.repeat={s,d,time:e.time,x:1000*params[8],depth:e.depth};
+          this.changed=true;
+          this.release[s]=e.time+3520;
+          this.cycle.prepared=null;
+          this.cycle.due=e.time+this.cycle.period;
+        }
+        this.last[s]=e;
         this.playing[params[0]]=e;
         b.box_lift_wrist();
         return b.box_touch(s,0,...params);
+      }
     }
     return false;
   }
@@ -177,9 +193,62 @@ export class Session {
       return c.params[0]!==3;
     });
   }
+  // Plan just the next rotation. It can still be withdrawn until
+  // contact, even if the preceding bass and treble are ringing.
+  cancelCycle(t){
+    const prepared=this.cycle?.prepared;
+    if(prepared){
+      this.queue=this.queue.filter(e=>e!==prepared);
+      const d=prepared.params[0];
+      if(this.plan.fingers[d]===prepared.track){
+        retract(this.plan,d,t,this.now);
+        this.busy[d]=Math.max(t,prepared.busy);
+      }
+    }
+    this.cycle=null;
+  }
+  cycleAt(t,cycle){
+    if(cycle&&this.cycle?.s===cycle.s){
+      // A stream of aftertouch or pedal messages must not restart
+      // the clock on every packet. Finish a reach already underway.
+      const c=this.cycle;
+      if(!c.prepared)c.due=Math.max(t,c.due+cycle.period-c.period);
+      c.moves=cycle.moves;c.period=cycle.period;
+      return;
+    }
+    this.cancelCycle(t);
+    if(!cycle||!this.release[cycle.s])return;
+    const {s,period,moves}=cycle;
+    const prev=this.queue.findLast(e=>e.op==="pluck"&&e.s===s)??this.last[s];
+    const i=moves.findIndex(m=>m.d===prev?.params[0]);
+    const due=Math.max(t+WINDUP,(prev?.time??t)+period,this.ready);
+    this.cycle={s,period,moves,index:(i+1)%moves.length,due};
+  }
+  rotate(){
+    const c=this.cycle,m=c.moves[c.index];
+    c.index=(c.index+1)%c.moves.length;
+    const busy=this.busy[m.d];
+    const at=this.place(m,this.now,c.due);
+    c.prepared=this.add(at,"pluck",m.s,m.params,this.plan.fingers[m.d]);
+    c.prepared.busy=busy;
+    c.prepared.depth=m.depth;
+    c.due=Infinity;
+    this.busy[m.d]=at+1184;
+    this.changed=true;
+  }
+  place(move,t,due=t){
+    return reach(this.plan,move,this.wires,this.models,t,Math.max(due,this.ready,this.busy[move.d]),
+      Math.max(...this.busy),this.now);
+  }
   command(e,stamp=this.now){
     let t=Math.max(this.now,Math.floor(stamp));
     this.changed=true;
+    if(e.cycle!==undefined)return this.cycleAt(t,e.cycle);
+    if(this.cycle){
+      const {s}=this.cycle;
+      if(e.hush||e.up===s||e.move?.direction||e.move?.s===s||
+         e.shape&&!e.keep?.includes(s))this.cancelCycle(t);
+    }
     if(e.shape)this.midi=e.shape.name==="MIDI";
     if(e.hush||e.hard)this.quiet(e.up);
     if(e.join){
@@ -290,7 +359,7 @@ export class Session {
           this.plan.fingers[digit]=this.plan.fingers[digit]?.previous;
         }else release(this.plan,t,this.now);
       }
-      const at=reach(this.plan,m,this.wires,this.models,t,Math.max(t,this.ready,this.busy[d]),Math.max(...this.busy),this.now);
+      const at=this.place(m,t);
       if(m.direction){
         // On reversal a stroke in flight can be lifted early.
         this.queue=this.queue.filter(c=>c.op!=="damp");
@@ -317,8 +386,10 @@ export class Session {
         this.queue.shift();
         event=this.queue[0];
       }
+      const windup=this.cycle?this.cycle.due-WINDUP:Infinity;
+      if(windup<=this.now){this.rotate();continue;}
       if(this.pulls.size&&this.now%48===0)this.adjust();
-      const count=Math.min(this.pulls.size?48-this.now%48:128,end-this.now,(event?event.time:end)-this.now);
+      const count=Math.min(this.pulls.size?48-this.now%48:128,end-this.now,Math.min(event?.time??end,windup)-this.now);
       if(capture)capture(this.now,count,b);
       if(!b.box_render(count))throw Error("String contact left the model at sample "+this.now);
       // Only the stroke is prescribed. Follow-through starts at the

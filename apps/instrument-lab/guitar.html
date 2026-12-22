@@ -138,6 +138,8 @@
 <section id="pad" aria-label="Play by hand" tabindex="-1" hidden>
  <div id="midiLine">
   <button id="legato" aria-pressed="false" aria-describedby="legatoHint">Legato</button>
+  <button id="tremolo" aria-pressed="false" aria-controls="rotationControl">Tremolo</button>
+  <label id="rotationControl" hidden>Hold F, G or H <input type="range" id="rotation" aria-label="Tremolo strokes per second" min="5" max="13" step=".5" value="10"><output id="tempo">10/s</output></label>
   <button id="midi" aria-describedby="midiPorts">Connect MIDI</button>
   <span id="midiPorts" role="status"></span>
   <span id="midiVoice"></span>
@@ -191,6 +193,7 @@
  <p>Try the modulation wheel on a held C. The fretting finger rocks along the neck. On an open string the wheel moves a tensioner instead.</p>
  <p>Release one key of a chord. Watch the finger lift while its neighbours stay planted. On keyboards that send release velocity, easing the key up slowly lets a fretted note linger longer. Hold the sustain pedal to postpone the lift.</p>
  <p>For a trill, turn on Legato or send MIDI CC 68. Hold middle C and tap the D above it. The lower finger stays on the string while the other strikes and rolls off. To move on to D, release C first. A chord played together still uses separate strings. If the new stop is beyond reach or the hand is still arriving, the player can pluck again.</p>
+ <p>Try Tremolo. Hold H and play a bass line with A, S and D. The ring, middle and index fingers take turns plucking the highest held note on strings 1–3. In the Player view you can follow each nail. MIDI CC 92 sets the rate from 5 to 13 strokes a second. At zero the screen control takes over. Lifting the key ends the repetitions even under sustain.</p>
  <p>Choose Play by hand, then Connect MIDI. All connected inputs share one guitar. A pedal on a second device can hold a note. The player looks for a free string within the first twelve frets. On ten strings the lowest key is C₂, on six it is D₂. Both reach E₅. The gold wires sound an octave lower.</p>
  <p>Hold keys together to form a grip. If it is out of reach the player can let an older note go or leave a key unplayed. Velocity changes how far the finger travels into the string. Try the soft pedal or send CC 74 before striking to move the hand. A bend pulls an ideal string tensioner up to a whole tone each way. Pressure adds force under a fretting finger. These controller ranges are estimates. Plucking by hand resumes the selected chord.</p>
  <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond.</p>
@@ -202,7 +205,7 @@
  <p>The top and air maps sum the first sixteen coupled modes at the selected sample. The single-mode view magnifies one shape. String lines show deflection at the hand. In Air, gold means compression just inside the top and teal means expansion. The chart shows the mean across the cavity using all 96 modes. Switch off the pressure map to look through the sound hole.</p>
  <p>The plates flex against a curved rim. Inside, the air can form standing waves. Outside, the moving air adds inertia and carries energy away. The model estimates this loading at each mode’s frequency and extrapolates wood properties above 2 kHz.</p>
  <p>In Spectrum, listen one metre from the saddle. The ticks mark the direct sound and the first 24 reflected paths in the opening 60 ms. Each part of the guitar reaches the microphone at a slightly different time. The studio follows up to 18 wall reflections per path and the recital hall up to 20. Both rooms are imagined. The walls absorb sound according to the angle of arrival, and the air takes more energy from high frequencies. Select Direct to hear the guitar alone.</p>
- <p>Space plays or pauses. While paused, use the sample buttons for an exact instant. Slower playback also lowers pitch. Drag to orbit. Tap a string to hold its measurements on screen.</p>
+ <p>Space plays or pauses. While paused, use the sample buttons for an exact instant. Slower playback also lowers pitch. Drag to orbit. In Hands, select a finger and zoom in to follow its tip. Tap a string to hold its measurements on screen.</p>
 </dialog>
 <script type="module" src="./src/guitar.js"></script>
 </body></html>
