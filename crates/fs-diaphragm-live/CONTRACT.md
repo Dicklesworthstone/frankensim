@@ -14,7 +14,10 @@ or supply a cell description to `LiveDiaphragms::from_params`.
   basis that drives the view. `radiation_samples` maps it to signed normal
   velocity and area at each moving node. `BaffledPressure` observes that
   surface at the declared receiver. Both clocks are integer multiples of
-  48 kHz. The audio boundary only scales the two pressures by a declared
+  48 kHz. Both receivers preview the same output interval. If one refuses,
+  neither commits a pressure history and the voice halts. The mechanical
+  steps that supplied the interval have already advanced.
+  The audio boundary only scales the two pressures by a declared
   full scale and counts overs. Unequal raw channel lengths return silence
   without advancing time. A nonfinite reciprocal scale refuses the build.
   If either scaled sample exceeds the finite f32 range the physical frame

@@ -696,10 +696,11 @@ impl Voice {
                 self.traces[1][step * n1 + i] = state[2 * (lead + n0 + i) + 1];
             }
         }
-        let batter = self.mics[0].step_trace(&self.traces[0]).map_err(|e| Refusal::new("radiation_refused", e))?;
-        let resonant = self.mics[1].step_trace(&self.traces[1]).map_err(|e| Refusal::new("radiation_refused", e))?;
+        let [a, b] = &mut self.mics;
+        let pressure = BaffledPressure::step_group([(a, &self.traces[0]), (b, &self.traces[1])])
+            .map_err(|e| Refusal::new("radiation_refused", e))?;
         self.frames += 1;
-        Ok([batter, resonant])
+        Ok(pressure)
     }
 
     /// Render microphone pressure [Pa] for both microphones (batter side,

@@ -512,6 +512,30 @@ impl BaffledPressure {
         Ok(pressure)
     }
 
+    /// Observe independent surfaces over one common output interval. The
+    /// caller aligns their start times. Each input may have its own modal
+    /// basis, mechanics rate, propagation delay and filter.
+    ///
+    /// # Errors
+    /// An empty group, unequal output clocks or a refused observation
+    /// leaves every receiver's committed history unchanged.
+    pub fn step_group<const N: usize>(
+        mut inputs: [(&mut Self, &[f64]); N],
+    ) -> Result<[f64; N], String> {
+        let rate = inputs.first().ok_or("empty receiver group")?.0.rate;
+        let mut pressure = [0.0; N];
+        for (p, (receiver, trace)) in pressure.iter_mut().zip(&mut inputs) {
+            if receiver.rate != rate {
+                return Err("receiver group needs a common output clock".into());
+            }
+            *p = receiver.preview_trace(trace)?;
+        }
+        for (receiver, trace) in inputs {
+            receiver.accept_trace(trace);
+        }
+        Ok(pressure)
+    }
+
     // A distributed surface may need several original bounded input bases.
     // Preview changes only pending filter buffers; all histories wait until
     // every piece and their physical pressure sum have been admitted.
@@ -656,6 +680,46 @@ mod tests {
             let trace = [(n as f64 * 0.1).sin()];
             assert_eq!(receiver.step(&trace).unwrap().to_bits(), clean.step(&trace).unwrap().to_bits());
         }
+    }
+
+    /// G4. A second surface cannot consume a sample of the first by
+    /// failing at the end of an interval, including at FFT boundaries.
+    #[test]
+    fn refused_group_replays_every_receiver_on_its_original_clock() {
+        let surface = [patch(0.0, 1.0)];
+        let mut a =
+            BaffledPressure::new_differentiating(&surface, 1, 32_000, [0.0, 0.0, 1.0], medium())
+                .unwrap();
+        a.enable_partitioned_fft(32).unwrap();
+        let mut b =
+            BaffledPressure::new_multirate(&surface, 1, 96_000, 32_000, [0.0, 0.0, 0.5], medium())
+                .unwrap();
+        let mut other =
+            BaffledPressure::new(&surface, 1, 48_000, [0.0, 0.0, 0.5], medium()).unwrap();
+        assert!(BaffledPressure::step_group([]).is_err());
+        assert!(BaffledPressure::step_group([(&mut a, &[0.1]), (&mut other, &[0.2])]).is_err());
+        assert!(!a.started && !other.started);
+        let (mut clean_a, mut clean_b) = (a.clone(), b.clone());
+        let mut heard = [false; 2];
+        for i in 0..512 {
+            let v = (f64::from(i) / 11.0).sin();
+            let x = [v];
+            let y = [-v, v * 0.3, v * 0.5];
+            assert!(
+                BaffledPressure::step_group([(&mut a, &[-v]), (&mut b, &[v, v, f64::MAX])])
+                    .is_err()
+            );
+            let p = BaffledPressure::step_group([(&mut a, &x), (&mut b, &y)]).unwrap();
+            let expected = [
+                clean_a.step_trace(&x).unwrap(),
+                clean_b.step_trace(&y).unwrap(),
+            ];
+            assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
+            for (seen, value) in heard.iter_mut().zip(p) {
+                *seen |= value.abs() > 1e-6;
+            }
+        }
+        assert_eq!(heard, [true; 2]);
     }
 
     #[test]
