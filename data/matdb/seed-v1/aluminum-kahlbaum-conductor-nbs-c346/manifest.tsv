@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-kahlbaum-conductor-nbs-c346
+redistribution	permitted	Attributed numerical reference values and derived curves from US Government works: Circular of the Bureau of Standards No. 346 and Scientific Papers of the Bureau of Standards No. 497 (US Government Printing Office), and NASA/TP-3287/REV1 (NTRS declares PUBLIC distribution and GOV_PUBLIC_USE_PERMITTED); retain each source identity, the derivation notes and the composition limits
+citation	Light Metals and Alloys, Aluminum, Magnesium, Circular of the Bureau of Standards No. 346 (1927), Table 23 p.72 (after Niccolai) and p.48; https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular346.pdf. Hidnert, P. (1924), Thermal Expansion of Aluminum and Various Important Aluminum Alloys, Scientific Papers of the Bureau of Standards No. 497, eq. 3 p.706; https://nvlpubs.nist.gov/nistpubs/ScientificPapers/nbsscientificpaper497vol19_A2b.pdf. McBride, B. J., Gordon, S., and Reno, M. A. (2001), Thermodynamic Data for Fifty Reference Elements, NASA/TP-3287/REV1, Table III.2 and Table I p.8; https://ntrs.nasa.gov/citations/20010021116
+license	US-Government-NBS-Publication+NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nbs	properties.tsv	material-tsv-v1
+source	nasa-tp3287	nasa-tp3287.tsv	material-tsv-v1
+axis	temperature	temperature	absolute-temperature
+axis	pressure	pressure	pressure
+axis	source-pressure-known	source-pressure-known	dimensional

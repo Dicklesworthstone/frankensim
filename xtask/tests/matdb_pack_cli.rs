@@ -35,6 +35,9 @@ mod copper_conductor;
 #[path = "matdb_pack_cli/aluminum_conductor.rs"]
 mod aluminum_conductor;
 
+#[path = "matdb_pack_cli/extended_conductor.rs"]
+mod extended_conductor;
+
 #[path = "matdb_pack_cli/line_card_points.rs"]
 mod line_card_points;
 

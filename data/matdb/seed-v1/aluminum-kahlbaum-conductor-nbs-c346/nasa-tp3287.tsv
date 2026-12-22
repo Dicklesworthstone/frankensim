@@ -1,0 +1,6 @@
+frankensim.matdb-source.v1
+observation	tp3287-al-crystal-cp	pure cubic crystalline Al in the thermodynamic standard state at 1 bar; evaluated element, no manufactured specimen or purity assay identified	NASA/TP-3287/REV1 Table III.2 selected thermodynamic functions, crystal rows from 200 to 700 K; Al attribution is CODATA 1989 in Table I	The rows and values of aluminum-solid-nasa-tp3287 from 200 to 700 K, which bracket 20..400 C. Engineering piecewise-linear interpolation of the printed rows, not the separate NASA polynomial fit. An evaluated pure crystal, not the metal of this card's other claims: composing them assumes equal heat capacity. Source uncertainty and interpolation error bounds are unstated.
+curve	cp-200-700k	tp3287-al-crystal-cp	specific_heat_capacity	temperature	K	J/kg/K	200:790.91114854494,298.15:896.90954989632,300:898.16967075155,400:953.80030027197,500:997.38565691156,600:1039.34026891498,700:1087.59548519453	linear
+uncertainty	cp-200-700k	unstated	-	-	-	-
+validity	cp-200-700k	temperature	200	700	K
+validity	cp-200-700k	pressure	100000	100000	Pa

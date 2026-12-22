@@ -10,7 +10,7 @@
 
 use super::common_material_acquisition::{close, compile, point};
 use super::copper_conductor::{
-    AREA_M2, DENSITY, HEAT_CAPACITY, LENGTH_M, RESISTIVITY, T20_K, Table, Wire, check_span,
+    AREA_M2, DENSITY, HEAT_CAPACITY, LENGTH_M, RESISTIVITY, STEP_S, T20_K, Table, Wire, check_span,
     compile_card, curve, heat_wire, linear,
 };
 use super::fixture_dir;
@@ -58,6 +58,9 @@ const MOLAR_MASS_KG_MOL: f64 = 0.026_981_539;
 pub(super) const ALUMINUM: Wire = Wire {
     material: "aluminum",
     span_k: SPAN_K,
+    start_k: T20_K,
+    step_s: STEP_S,
+    step_slack: 0,
     mass_kg: 5.406e-4,
     volts: 0.30,
     oracle_end_k: 361.166_951_044,

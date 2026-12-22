@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	copper-rrr100-conductor-nbsir84-3007
+redistribution	permitted	Attributed numerical reference values and derived curves from US Government works: NBSIR 84-3007 and NIST Monograph 177 (written by NBS and NIST employees, printed by the National Bureau of Standards and the US Government Printing Office), Scientific Papers of the Bureau of Standards No. 410, NBS Handbook 100, and NASA/TP-3287/REV1 (NTRS declares PUBLIC distribution and GOV_PUBLIC_USE_PERMITTED); retain each source identity, the derivation notes and the composition limits
+citation	Hust, J. G., and Lankford, A. B. (1984), Thermal Conductivity of Aluminum, Copper, Iron, and Tungsten for Temperatures from 1 K to the Melting Point, NBSIR 84-3007, National Bureau of Standards, eqs. 1.2.3-1.2.6 p.8 and section 2.3 p.22; https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir84-3007.pdf. Simon, N. J., Drexler, E. S., and Reed, R. P. (1992), Properties of Copper and Copper Alloys at Cryogenic Temperatures, NIST Monograph 177, eq. 8-1 p.8-4; https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf. Hidnert, P. (1922), Thermal Expansion of Copper and Some of Its Important Industrial Alloys, Scientific Papers of the Bureau of Standards No. 410, Table 11 p.108; https://nvlpubs.nist.gov/nistpubs/ScientificPapers/nbsscientificpaper410vol17p91_A2b.pdf. National Bureau of Standards, Copper Wire Tables, Handbook 100 (1966), printed pp.4-5; https://nvlpubs.nist.gov/nistpubs/Legacy/hb/nbshandbook100.pdf. McBride, B. J., Gordon, S., and Reno, M. A. (2001), Thermodynamic Data for Fifty Reference Elements, NASA/TP-3287/REV1, Table III.15 p.35 and Table I p.8; https://ntrs.nasa.gov/citations/20010021116
+license	US-Government-NBS-Publication+NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nbs	properties.tsv	material-tsv-v1
+source	nasa-tp3287	nasa-tp3287.tsv	material-tsv-v1
+axis	temperature	temperature	absolute-temperature
+axis	pressure	pressure	pressure
+axis	source-pressure-known	source-pressure-known	dimensional

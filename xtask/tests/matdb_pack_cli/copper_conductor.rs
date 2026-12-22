@@ -47,14 +47,21 @@ const MOLAR_MASS_KG_MOL: f64 = 0.063_546;
 pub(super) const LENGTH_M: f64 = 1.0;
 pub(super) const AREA_M2: f64 = 2.0e-7;
 const DURATION_S: f64 = 60.0;
-const STEP_S: f64 = 0.5;
+pub(super) const STEP_S: f64 = 0.5;
 
-/// One composed conductor card driving the wire heater scene from 293.15 K.
+/// One composed conductor card driving the wire heater scene.
 pub(super) struct Wire {
     /// The scene's material key; the card is compiled to `{material}.fsmcdpk`.
     pub(super) material: &'static str,
     /// The card's common temperature span [K].
     pub(super) span_k: (f64, f64),
+    /// The body's temperature at the start [K].
+    pub(super) start_k: f64,
+    /// The scene's fixed step.
+    pub(super) step_s: f64,
+    /// Steps by which the 1 V run may leave the span before or after the
+    /// quadrature does: the fixed step's own error.
+    pub(super) step_slack: u64,
     /// The body: the card's 20 C density times the wire's volume.
     pub(super) mass_kg: f64,
     pub(super) volts: f64,
@@ -63,12 +70,15 @@ pub(super) struct Wire {
     pub(super) oracle_end_k: f64,
 }
 
-/// t = integral of m cp(T) R(T) / V^2 dT from 293.15 K over the card's
+/// t = integral of m cp(T) R(T) / V^2 dT from the start over the card's
 /// piecewise-linear tables ends at 362.55 K (89.4 C, a conductor operating
 /// temperature).
 pub(super) const COPPER: Wire = Wire {
     material: "copper",
     span_k: SPAN_K,
+    start_k: T20_K,
+    step_s: STEP_S,
+    step_slack: 0,
     mass_kg: 1.778e-3,
     volts: 0.28,
     oracle_end_k: 362.547_610_252,
@@ -98,7 +108,7 @@ pub(super) fn linear(knots: &[(f64, f64)], kelvin: f64) -> f64 {
     y0 + (y1 - y0) * (kelvin - t0) / (t1 - t0)
 }
 
-/// Seconds for the adiabatic body to go from 293.15 K to `end` at `volts`:
+/// Seconds for the adiabatic body to go from its start to `end` at `volts`:
 /// the integral of m cp(T) R(T) / V^2, by Simpson's rule on every piece
 /// between knots, exact there because the integrand is a product of two
 /// linear functions.
@@ -107,9 +117,9 @@ fn seconds_to(wire: &Wire, rho: &[(f64, f64)], cp: &[(f64, f64)], volts: f64, en
         .iter()
         .chain(cp)
         .map(|&(knot, _)| knot)
-        .filter(|&knot| T20_K < knot && knot < end)
+        .filter(|&knot| wire.start_k < knot && knot < end)
         .collect();
-    breaks.extend([T20_K, end]);
+    breaks.extend([wire.start_k, end]);
     breaks.sort_by(f64::total_cmp);
     breaks.dedup();
     let rate =
@@ -122,7 +132,7 @@ fn seconds_to(wire: &Wire, rho: &[(f64, f64)], cp: &[(f64, f64)], volts: f64, en
 
 /// The end temperature after `seconds`, by bisection of [`seconds_to`].
 fn quadrature_end(wire: &Wire, rho: &[(f64, f64)], cp: &[(f64, f64)], seconds: f64) -> f64 {
-    let (mut lower, mut upper) = (T20_K, wire.span_k.1);
+    let (mut lower, mut upper) = (wire.start_k, wire.span_k.1);
     for _ in 0..200 {
         let middle = 0.5 * (lower + upper);
         if seconds_to(wire, rho, cp, wire.volts, middle) < seconds {
@@ -134,14 +144,14 @@ fn quadrature_end(wire: &Wire, rho: &[(f64, f64)], cp: &[(f64, f64)], seconds: f
     0.5 * (lower + upper)
 }
 
-/// Specific enthalpy gained from 293.15 K to `end` on the linear cp table.
-fn enthalpy_rise(cp: &[(f64, f64)], end: f64) -> f64 {
+/// Specific enthalpy gained from `start` to `end` on the linear cp table.
+fn enthalpy_rise(cp: &[(f64, f64)], start: f64, end: f64) -> f64 {
     let mut breaks: Vec<f64> = cp
         .iter()
         .map(|&(knot, _)| knot)
-        .filter(|&knot| T20_K < knot && knot < end)
+        .filter(|&knot| start < knot && knot < end)
         .collect();
-    breaks.extend([T20_K, end]);
+    breaks.extend([start, end]);
     breaks.sort_by(f64::total_cmp);
     breaks
         .windows(2)
@@ -152,12 +162,12 @@ fn enthalpy_rise(cp: &[(f64, f64)], end: f64) -> f64 {
 /// The `nickel_wire_heater` structure on a composed conductor card.
 fn scene(wire: &Wire, volts: f64, min_k: f64, max_k: f64) -> String {
     let material = wire.material;
-    let mass_kg = wire.mass_kg;
+    let (mass_kg, step_s) = (wire.mass_kg, wire.step_s);
     format!(
         r#"{{
   "schema": "frankensim.system.v0",
   "duration_s": {DURATION_S:?},
-  "step_s": {STEP_S:?},
+  "step_s": {step_s:?},
   "materials": {{
     "{material}": {{
       "pack": "{material}.fsmcdpk",
@@ -375,7 +385,7 @@ fn check_refusals(
     let material = wire.material;
     for (case, min_k, max_k) in [
         ("below the span", wire.span_k.0 - 10.0, wire.span_k.1),
-        ("past the span", T20_K, wire.span_k.1 + 10.0),
+        ("past the span", wire.start_k, wire.span_k.1 + 10.0),
     ] {
         let Err(error) = SystemScene::from_text(&scene(wire, wire.volts, min_k, max_k), scene_path)
         else {
@@ -389,11 +399,11 @@ fn check_refusals(
     }
     let crossing_s = seconds_to(wire, rho, cp, 1.0, wire.span_k.1);
     let mut accepted = 0_u32;
-    while f64::from(accepted + 1) * STEP_S < crossing_s {
+    while f64::from(accepted + 1) * wire.step_s < crossing_s {
         accepted += 1;
     }
     scene_context(|cx| {
-        let text = scene(wire, 1.0, T20_K, wire.span_k.1);
+        let text = scene(wire, 1.0, wire.start_k, wire.span_k.1);
         let mut hot = SystemScene::from_text(&text, scene_path).unwrap();
         let error = loop {
             match hot.advance(f64::MAX, cx) {
@@ -409,12 +419,16 @@ fn check_refusals(
             error.message
         );
         assert_eq!(error.exit_code, fs_cli::exit::REFUSED);
-        assert_eq!(hot.steps(), u64::from(accepted));
+        assert!(
+            hot.steps().abs_diff(u64::from(accepted)) <= wire.step_slack,
+            "{} steps against the quadrature's {accepted}",
+            hot.steps()
+        );
         assert!(probe(&hot, "body.temperature_k") < wire.span_k.1);
     });
 }
 
-/// The scene in process: 120 steps against the quadrature, and the wire's
+/// The scene in process: 60 s against the quadrature, and the wire's
 /// reported resistance, current and stored energy against the card.
 fn run_scene(
     wire: &Wire,
@@ -424,12 +438,19 @@ fn run_scene(
     scene_path: &std::path::Path,
 ) -> f64 {
     let oracle = wire.oracle_end_k;
-    let tolerance = 0.1_f64.max(1e-3 * (oracle - T20_K));
+    let tolerance = 0.1_f64.max(1e-3 * (oracle - wire.start_k));
     let mut end = f64::NAN;
     scene_context(|cx| {
         let mut scene = SystemScene::from_text(text, scene_path).unwrap();
         scene.run(cx).unwrap();
-        assert_eq!(scene.steps(), 120);
+        #[allow(clippy::cast_precision_loss)]
+        let simulated_s = scene.steps() as f64 * wire.step_s;
+        assert!(
+            (simulated_s - DURATION_S).abs() < 0.5 * wire.step_s,
+            "{} steps of {} s",
+            scene.steps(),
+            wire.step_s
+        );
         end = probe(&scene, "body.temperature_k");
         let read = probe(&scene, "wire.temperature_k");
         let resistance = probe(&scene, "wire.resistance_ohm");
@@ -455,7 +476,7 @@ fn run_scene(
             (current * resistance / wire.volts - 1.0).abs() <= 1e-12,
             "{current} A"
         );
-        let gained = wire.mass_kg * enthalpy_rise(cp, end);
+        let gained = wire.mass_kg * enthalpy_rise(cp, wire.start_k, end);
         assert!(
             (stored - gained).abs() <= 1e-7,
             "stored {stored} J against {gained} J"
@@ -485,7 +506,7 @@ pub(super) fn heat_wire(
         "quadrature {oracle} K moved"
     );
     let scene_path = directory.join(format!("{material}_wire_heater.json"));
-    let text = scene(wire, wire.volts, T20_K, wire.span_k.1);
+    let text = scene(wire, wire.volts, wire.start_k, wire.span_k.1);
     std::fs::write(&scene_path, &text).unwrap();
     let end = run_scene(wire, rho, cp, &text, &scene_path);
 
