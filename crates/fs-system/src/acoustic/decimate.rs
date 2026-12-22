@@ -27,6 +27,17 @@ impl Decimator {
         self.0.preview(inp).map(|_| ())
     }
 
+    pub(super) fn preview_interval_rates(
+        &mut self,
+        previous: &[f64],
+        endpoints: &[f64],
+        input_hz: f64,
+    ) -> Result<(), &'static str> {
+        self.0
+            .preview_interval_rates(previous, endpoints, input_hz)
+            .map(|_| ())
+    }
+
     /// The current candidate, empty if there is no uncommitted preview.
     #[must_use]
     pub fn pending(&self) -> &[f64] {

@@ -1,0 +1,26 @@
+(assembly "diaphragm_pickups"
+  (version 1) (units "SI") (seed 0x9)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa :relative-humidity 0)
+  (time-plan :horizon 0.032s :dt 0.000005208333333333333s :sample-rate 192000Hz)
+  ; Same film and pressure step as diaphragm_pressure_step.fsim.
+  (part "membrane" :kind shell
+    :geometry (tensioned-disk :radius 0.1m :thickness 0.0001m
+      :tension 800N/m :radial-intervals 8 :azimuths 32)
+    :material "polyethylene-terephthalate" :query-temp 293.15K
+    :physics (mechanics) :fidelity (modal 1))
+  (source "thrust" :part "membrane" :port "face" :history (constant 0.031415926535897934N))
+  ; All five observe the same point. The front axes face toward and away from the film.
+  (probe "front" :kind microphone :target "membrane" :position (0m 0m 0.75m)
+    :pattern cardioid :direction (0 0 -1) :sample-rate 48000Hz)
+  (probe "rear" :kind microphone :target "membrane" :position (0m 0m 0.75m)
+    :pattern cardioid :direction (0 0 1) :sample-rate 48000Hz)
+  (probe "pressure" :kind microphone :target "membrane" :position (0m 0m 0.75m) :sample-rate 48000Hz)
+  (probe "figure_eight" :kind microphone :target "membrane" :position (0m 0m 0.75m)
+    :pattern figure-eight :direction (0 0 -1) :sample-rate 48000Hz)
+  (probe "supercardioid" :kind microphone :target "membrane" :position (0m 0m 0.75m)
+    :pattern supercardioid :direction (0 0 -1) :sample-rate 48000Hz)
+)

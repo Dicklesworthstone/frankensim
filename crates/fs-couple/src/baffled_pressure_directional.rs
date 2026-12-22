@@ -9,8 +9,10 @@
 use super::path::{HALF, TAPS, KernelBins, taps, window};
 use super::{BaffledPressure, CircularOutletReceiver, MAX_HISTORY, RayleighMedium, SurfaceSample};
 use fs_bem::near_field::FirstOrder;
-use fs_math::{dd::Dd, det};
+use fs_math::dd::Dd;
+use fs_plate::radiation::RayleighReceiver;
 
+#[cfg(test)]
 use std::f64::consts::TAU;
 
 impl BaffledPressure {
@@ -168,17 +170,18 @@ pub(super) fn add_paths(
 ) -> Result<(), String> {
     let alpha = microphone.pressure_fraction();
     let front = microphone.front_axis();
+    let receiver = RayleighReceiver {
+        position_m,
+        rate_hz: output_rate,
+        density_kg_m3: medium.density,
+        sound_speed_m_s: medium.sound_speed,
+    };
     for (index, sample) in surface.iter().enumerate() {
         if index % 64 == 0 && cancelled() {
             return Err("Rayleigh aperture preparation cancelled".into());
         }
-        let delta: [f64; 3] = std::array::from_fn(|i| position_m[i] - sample.position_m[i]);
-        let radius = det::sqrt(delta.iter().map(|x| x * x).sum());
-        let projection = (0..3).map(|i| front[i] * delta[i] / radius).sum::<f64>();
-        let gain = medium.density * sample.area_m2 / (TAU * radius);
-        let acceleration_gain = gain * (alpha - (1.0 - alpha) * projection);
-        let velocity_gain = -gain * (1.0 - alpha) * medium.sound_speed * projection / radius;
-        let travel = radius * f64::from(output_rate) / medium.sound_speed;
+        let (travel, acceleration_gain, velocity_gain) =
+            receiver.first_order_path(sample.position_m, sample.area_m2, alpha, front)?;
         for (bank, delay, weight) in [
             (0, travel, acceleration_gain),
             (1, travel + alignment, velocity_gain),

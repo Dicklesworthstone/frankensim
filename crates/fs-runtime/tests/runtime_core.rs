@@ -1995,6 +1995,115 @@ fn a_latch_refuses_by_name() {
     assert!(why.contains("a latch takes no card or state"), "{why}");
 }
 
+/// G3. Changing the block stride must never silently repeat or skip a pressure frame.
+#[test]
+fn microphone_clock_guards_both_sides_of_the_admitted_stride() {
+    let model = include_bytes!("../../../examples/assemblies/diaphragm_pressure_step.fsim");
+    let mut rt = AssemblyRuntime::load(model, &[MYLAR_PACK], None).unwrap();
+    let (dt, ratio) = rt.microphone_clock(1).unwrap();
+    assert_eq!((dt, ratio), (1.0 / 192_000.0, 4));
+    assert_eq!(rt.microphone_clock(0), Some((dt, ratio)));
+    assert_eq!(rt.microphone_clock(2), None);
+    assert_eq!(bouncing_runtime(1.0, 0.0, 9.81).microphone_clock(0), None);
+    let cold = rt.checkpoint().unwrap();
+    for stride in [1, 8] {
+        let mut out = [1.0_f32; 8];
+        assert_eq!(rt.render_f32(1, dt, stride, &mut out), 0);
+        assert_eq!(rt.steps(), 0);
+        assert_eq!(out, [0.0; 8]);
+        assert_eq!(
+            rt.take_refusal().unwrap().code,
+            "microphone-substeps-mismatch"
+        );
+        assert!(rt.take_refusal().is_none());
+        rt.restore(&cold).unwrap();
+    }
+    let mut out = [0.0_f32; 320];
+    assert_eq!(rt.render_f32(1, dt, ratio, &mut out), out.len());
+    assert!(out.iter().any(|&p| p != 0.0));
+    assert_eq!(rt.steps(), 1280);
+}
+
+/// G1. A baffled point source with linearly growing flow. Even a rear-facing
+/// cardioid has a signal, from radial particle velocity's reactive term alone.
+#[test]
+fn microphone_direction_preserves_reactive_velocity_at_the_retarded_midpoint() {
+    use fs_system::acoustic::{RadiatingPatch, decimate::Decimator};
+    let model = include_str!("../../../examples/assemblies/diaphragm_pressure_step.fsim");
+    let packs = PackCatalog::from_raw_bytes(&[MYLAR_PACK]).unwrap();
+    for (pattern, direction, pressure, velocity) in [
+        ("cardioid", "0 0 2", 0.5, -0.5),
+        ("figure-eight", "0 0 -1", 0.0, 1.0),
+        ("supercardioid", "0 0 -3", 0.37, 0.63),
+        ("figure-eight", "1 0 0", 0.0, 0.0),
+    ] {
+        let source = model.replacen(
+            ":kind microphone",
+            &format!(":kind microphone :pattern {pattern} :direction ({direction})"),
+            1,
+        );
+        let adm = admit_assembly_source(source.as_bytes(), &packs).unwrap();
+        let input = adm.draft.input();
+        let probe = input.probes.iter().find(|p| p.name == "near").unwrap();
+        let lowered = cli_registry().lower(&adm.draft, &adm.card_store).unwrap();
+        let mut surface = lowered.radiating_surfaces.into_values().next().unwrap();
+        surface.samples = vec![RadiatingPatch {
+            xy_m: [0.0; 2],
+            area_m2: 0.01,
+            shapes: vec![1.0],
+        }];
+        let (rate, r) = (48_000.0, 0.75);
+        let dt = 1.0 / (4.0 * rate);
+        let (mut mic, air, ratio) =
+            AcousticMicrophone::from_probe(probe, &input.environment, &surface, dt).unwrap();
+        let lag = Decimator::new(ratio, 1).unwrap().delay_output_frames();
+        let gain = air.density * 0.01 / (std::f64::consts::TAU * r);
+        for frame in 1..=512 {
+            let end = f64::from(frame) / rate;
+            let p = mic
+                .step_velocities(&[end - 3. * dt, end - 2. * dt, end - dt, end])
+                .unwrap();
+            if frame >= 384 {
+                let t = end - lag / rate - r / air.sound_speed - 0.5 * dt;
+                let expected = gain * (pressure + velocity * (1. + air.sound_speed * t / r));
+                assert!(
+                    (p - expected).abs() < 1e-12,
+                    "{pattern} {direction}: {p} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+/// G3. Reversing a cardioid cancels its velocity term in the sum and
+/// cancels pressure in the difference, including during wave arrival.
+#[test]
+fn microphone_pair_recovers_pressure_and_particle_velocity() {
+    let model = include_bytes!("../../../examples/assemblies/diaphragm_pickups.fsim");
+    let mut rt = AssemblyRuntime::load(model, &[MYLAR_PACK], None).unwrap();
+    let (dt, ratio) = rt.microphone_clock(0).unwrap();
+    let offsets = ["front", "rear", "pressure", "figure_eight", "supercardioid"].map(|name| {
+        let p = rt.probes().probes.iter().find(|p| p.name == name).unwrap();
+        assert_eq!((p.kind.as_str(), p.unit.as_str()), ("microphone", "Pa"));
+        p.offset
+    });
+    let mut buf = vec![0.0; rt.snapshot_len()];
+    let mut peak = [0.0_f64; 2];
+    for _ in 0..640 {
+        for _ in 0..ratio {
+            rt.step(dt).unwrap();
+        }
+        rt.read_probes(&mut buf).unwrap();
+        let [front, rear, p, dipole, supercardioid] = offsets.map(|i| buf[i]);
+        assert!((front + rear - p).abs() < 1e-12);
+        assert!((front - rear - dipole).abs() < 1e-12);
+        assert!((0.37 * p + 0.63 * dipole - supercardioid).abs() < 1e-12);
+        peak[0] = peak[0].max(front.abs());
+        peak[1] = peak[1].max(rear.abs());
+    }
+    assert!(peak[0] > peak[1] && peak[1] > 1e-6, "{peak:?}");
+}
+
 /// G1. A pressure step on a taut circular diaphragm, with no impact or cavity.
 /// For the first axisymmetric shape J0(j r/R), the squared area integral
 /// divided by the modal mass and the disk area is 4/(j² ρ h). A uniform

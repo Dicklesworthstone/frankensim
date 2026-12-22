@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 use fs_material::gas::GasState;
 use fs_modal::time::ModalAcousticState;
-use fs_plate::radiation::{MAX_PATCHES, Patch, RayleighReceiver};
+use fs_plate::radiation::{MAX_PATCHES, Patch, RayleighKernels, RayleighReceiver};
 use fs_qty::Dims;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftAssemblyInput, DraftEnvironment, MicrophonePattern, ProbeDecl, ProbeKind,
@@ -63,14 +63,33 @@ pub struct AcousticMicrophone {
     mechanics_dt_s: f64,
     kernels: Vec<(usize, Vec<f64>)>,
     history: Vec<f64>,
+    reactive: Option<Box<Reactive>>,
     history_frames: usize,
     head: usize,
     decimator: Decimator,
     sub_vel: Vec<f64>,
     sub_idx: usize,
     prev_vel: Vec<f64>,
-    accel: Vec<f64>,
     last_pa: f64,
+}
+
+/// Only a directional receiver needs the particle velocity's 1/r² term.
+#[derive(Clone, Debug)]
+struct Reactive {
+    kernels: Vec<(usize, Vec<f64>)>,
+    history: Vec<f64>,
+    midpoint: Vec<f64>,
+    decimator: Decimator,
+}
+
+fn pressure_fraction(pattern: MicrophonePattern) -> f64 {
+    match pattern {
+        MicrophonePattern::Omnidirectional => 1.,
+        MicrophonePattern::Cardioid => 0.5,
+        MicrophonePattern::FigureEight => 0.,
+        // Same 63% directional convention as fs-aeroac's room model.
+        MicrophonePattern::Supercardioid => 0.37,
+    }
 }
 
 fn build_kernels(
@@ -78,7 +97,9 @@ fn build_kernels(
     position_m: [f64; 3],
     rate_hz: u32,
     gas: &GasState,
-) -> Result<Vec<(usize, Vec<f64>)>, String> {
+    pattern: MicrophonePattern,
+    aim: [f64; 3],
+) -> Result<RayleighKernels, String> {
     let receiver = RayleighReceiver {
         position_m,
         rate_hz,
@@ -90,7 +111,19 @@ fn build_kernels(
         area_m2: p.area_m2,
         shapes: &p.shapes,
     });
-    receiver.acceleration_kernel(s.mode_count, patches, || false)
+    let scale = aim.iter().map(|x| x.abs()).fold(0., f64::max);
+    if !scale.is_finite() || scale == 0. || aim.iter().any(|x| !x.is_finite()) {
+        return Err("microphone aim must be finite and nonzero".into());
+    }
+    let axis = aim.map(|x| x / scale);
+    let norm = fs_math::det::sqrt(axis.iter().map(|x| x * x).sum());
+    receiver.first_order_kernel(
+        s.mode_count,
+        patches,
+        pressure_fraction(pattern),
+        axis.map(|x| x / norm),
+        || false,
+    )
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -127,7 +160,7 @@ fn check_clocks(
 impl AcousticMicrophone {
     /// Construct a cold baffled-pressure microphone from a probe declaration and radiating surface.
     /// # Errors
-    /// Pattern, `z <= 0` / `< 0.05 m`, clock/decimation, Nyquist, moist-air, or causal-delay refusal.
+    /// Invalid aim, `z < 0.05 m`, clock/decimation, Nyquist, moist-air or causal-delay refusal.
     pub fn from_probe(
         decl: &ProbeDecl,
         env: &DraftEnvironment,
@@ -135,16 +168,14 @@ impl AcousticMicrophone {
         dt_s: f64,
     ) -> Result<(Self, GasState, usize), String> {
         let ProbeKind::Microphone {
-            position, pattern, ..
+            position,
+            pattern,
+            aim_direction,
+            ..
         } = &decl.kind
         else {
             return Err("expected microphone probe".into());
         };
-        if *pattern != MicrophonePattern::Omnidirectional {
-            return Err(format!(
-                "only omnidirectional microphone is lowered; got {pattern:?}"
-            ));
-        }
         let pos = [position[0].value, position[1].value, position[2].value];
         if pos.iter().any(|v| !v.is_finite()) {
             return Err("microphone position must be finite".into());
@@ -166,13 +197,23 @@ impl AcousticMicrophone {
             env.relative_humidity,
         )
         .map_err(|e| format!("exterior air state refused: {e}"))?;
-        let kernels = build_kernels(s, pos, out_rate, &gas)?;
+        let RayleighKernels {
+            acceleration: kernels,
+            velocity,
+        } = build_kernels(s, pos, out_rate, &gas, *pattern, *aim_direction)?;
         let history_frames = kernels.last().ok_or("empty kernel")?.0 + 1;
         let n_hist = history_frames.checked_mul(m).ok_or("history overflow")?;
         let decimator = Decimator::new(ratio, m).map_err(str::to_owned)?;
+        let reactive = (!velocity.is_empty()).then(|| {
+            Box::new(Reactive {
+                kernels: velocity,
+                history: vec![0.0; n_hist],
+                midpoint: vec![0.0; ratio * m],
+                decimator: decimator.clone(),
+            })
+        });
         let (node, output_rate, mechanics_dt_s) = (s.node, f64::from(out_rate), 1.0 / mech_rate);
         let (history, head, sub_vel, sub_idx) = (vec![0.0; n_hist], 0, vec![0.0; ratio * m], 0);
-        let (prev_vel, accel, last_pa) = (vec![0.0; m], vec![0.0; ratio * m], 0.0);
         Ok((
             Self {
                 node,
@@ -181,14 +222,14 @@ impl AcousticMicrophone {
                 mechanics_dt_s,
                 kernels,
                 history,
+                reactive,
                 history_frames,
                 head,
                 decimator,
                 sub_vel,
                 sub_idx,
-                prev_vel,
-                accel,
-                last_pa,
+                prev_vel: vec![0.0; m],
+                last_pa: 0.0,
             },
             gas,
             ratio,
@@ -274,35 +315,44 @@ impl AcousticMicrophone {
     fn eval_block(&mut self) -> Result<f64, &'static str> {
         let (ratio, m) = (self.decimator.ratio(), self.modes);
         let mech_rate = self.output_rate * ratio as f64;
-        for s in 0..ratio {
-            for i in 0..m {
-                let prev = if s == 0 {
-                    self.prev_vel[i]
+        self.decimator
+            .preview_interval_rates(&self.prev_vel, &self.sub_vel, mech_rate)?;
+        let delayed = |kernels: &[(usize, Vec<f64>)], history: &[f64]| {
+            let mut p = 0.0;
+            for (delay, ws) in kernels {
+                let fr = if self.head >= *delay {
+                    self.head - *delay
                 } else {
-                    self.sub_vel[(s - 1) * m + i]
+                    self.head + self.history_frames - *delay
                 };
-                self.accel[s * m + i] = (self.sub_vel[s * m + i] - prev) * mech_rate;
+                let off = fr * m;
+                p += ws
+                    .iter()
+                    .zip(&history[off..off + m])
+                    .map(|(w, a)| w * a)
+                    .sum::<f64>();
             }
-        }
-        self.decimator.preview(&self.accel)?;
-        let mut p = 0.0;
-        for (delay, ws) in &self.kernels {
-            let fr = if self.head >= *delay {
-                self.head - *delay
-            } else {
-                self.head + self.history_frames - *delay
-            };
-            let off = fr * m;
-            p += ws
-                .iter()
-                .zip(&self.history[off..off + m])
-                .map(|(w, a)| w * a)
-                .sum::<f64>();
+            p
+        };
+        let mut p = delayed(&self.kernels, &self.history);
+        if let Some(v) = &mut self.reactive {
+            // The difference quotient represents the interval midpoint.
+            // Sample velocity there too, before the identical low-pass.
+            let starts = self.prev_vel.iter().chain(&self.sub_vel);
+            for ((mid, start), end) in v.midpoint.iter_mut().zip(starts).zip(&self.sub_vel) {
+                *mid = f64::midpoint(*start, *end);
+            }
+            v.decimator.preview(&v.midpoint)?;
+            p += delayed(&v.kernels, &v.history);
         }
         if !p.is_finite() {
             return Err("radiated pressure overflow");
         }
         let off = self.head * m;
+        if let Some(v) = &mut self.reactive {
+            v.history[off..off + m].copy_from_slice(v.decimator.pending());
+            v.decimator.commit();
+        }
         self.history[off..off + m].copy_from_slice(self.decimator.pending());
         self.prev_vel
             .copy_from_slice(&self.sub_vel[(ratio - 1) * m..]);
@@ -336,6 +386,7 @@ fn g4_retry_of_a_refused_endpoint_keeps_the_microphone_phase() {
         output_rate: 48_000.0,
         mechanics_dt_s: 1.0 / 96_000.0,
         kernels: vec![(1, vec![1.0])],
+        reactive: None,
         history: vec![0.0; 2],
         history_frames: 2,
         head: 0,
@@ -343,7 +394,6 @@ fn g4_retry_of_a_refused_endpoint_keeps_the_microphone_phase() {
         sub_vel: vec![0.0; 2],
         sub_idx: 0,
         prev_vel: vec![0.0],
-        accel: vec![0.0; 2],
         last_pa: 0.0,
     };
     let mut reference = mic.clone();
@@ -378,7 +428,10 @@ pub(crate) fn lower_microphone_receipts(
 ) -> Result<(), LoweringError> {
     for p in &input.probes {
         let ProbeKind::Microphone {
-            target, position, ..
+            target,
+            position,
+            pattern,
+            aim_direction,
         } = &p.kind
         else {
             continue;
@@ -428,6 +481,18 @@ pub(crate) fn lower_microphone_receipts(
             ),
         ] {
             rec.record_declared_field(k, v, d, &scope, s);
+        }
+        if *pattern != MicrophonePattern::Omnidirectional {
+            rec.record_declared_field(
+                "pressure_fraction",
+                pressure_fraction(*pattern),
+                Dims::NONE,
+                &scope,
+                "pattern",
+            );
+            for (name, &v) in ["aim_x", "aim_y", "aim_z"].into_iter().zip(aim_direction) {
+                rec.record_declared_field(name, v, Dims::NONE, &scope, "direction");
+            }
         }
         let (property_receipts, parameter_sources) = rec.finish();
         out.push(AcousticMemberLoweringReceipt {

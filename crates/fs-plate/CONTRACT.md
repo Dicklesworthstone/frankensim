@@ -46,6 +46,13 @@ supplies the acceleration clock, bandwidth and spatial quadrature.
 one coefficient per input and delay. Support is bounded to 32,768 samples,
 128 inputs and 120,000 quadrature points for the Rayleigh receiver.
 
+`first_order_path` projects the radial particle velocity as well as the
+pressure. For a unit front axis pointing toward a source the response is
+α p − (1−α) ρ c (front · u), in equivalent Pa. The travelling contribution
+scales as 1/r and the reactive contribution as 1/r². The assembly and
+bandlimited receivers share these per-patch gains. Each must align its own
+acceleration and velocity histories before summing the delayed contributions.
+
 G1 compares the axial pressure of a submerged piston to the analytic
 integral and checks a cancelling shape. G0 checks invalid dimensions,
 off-plane sources and cancellation. The model omits the reaction on the

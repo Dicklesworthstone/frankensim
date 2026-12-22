@@ -104,7 +104,56 @@ pub struct RayleighReceiver {
     pub rate_hz: u32,
 }
 
+/// Causal weights taking normal patch acceleration and velocity to Pa.
+/// The second bank is empty for a pure pressure observation.
+pub struct RayleighKernels {
+    /// Radiating term, indexed by delay in output frames.
+    pub acceleration: Vec<(usize, Vec<f64>)>,
+    /// Reactive term, on the same clock and spatial basis.
+    pub velocity: Vec<(usize, Vec<f64>)>,
+}
+
 impl RayleighReceiver {
+    /// Delay [frames] and two gains [Pa per m/s², Pa per m/s] for one patch.
+    /// For a unit front axis pointing toward a source, the capsule measures
+    /// α p − (1−α) ρ c (front · u). The radial particle velocity u includes
+    /// both a travelling term and the local 1/r² term.
+    ///
+    /// # Errors
+    /// Refuses an invalid fraction, non-unit axis, singular or nonfinite path.
+    pub fn first_order_path(
+        self,
+        source_m: [f64; 3],
+        area_m2: f64,
+        alpha: f64,
+        front: [f64; 3],
+    ) -> Result<(f64, f64, f64), String> {
+        let delta: [f64; 3] = std::array::from_fn(|i| self.position_m[i] - source_m[i]);
+        let r = det::sqrt(delta.iter().map(|x| x * x).sum());
+        let delay = r * f64::from(self.rate_hz) / self.sound_speed_m_s;
+        let gain = self.density_kg_m3 * area_m2 / (TAU * r);
+        if !(delay.is_finite()
+            && delay > 0.
+            && gain.is_finite()
+            && area_m2 > 0.
+            && self.density_kg_m3 > 0.
+            && (0.0..=1.0).contains(&alpha)
+            && (det::sqrt(front.iter().map(|x| x * x).sum()) - 1.).abs() <= 1e-12)
+        {
+            return Err("invalid first-order Rayleigh path or pickup".into());
+        }
+        if alpha == 1.0 {
+            return Ok((delay, gain, 0.));
+        }
+        let cosine = (0..3).map(|i| front[i] * delta[i] / r).sum::<f64>();
+        let a = gain * (alpha - (1. - alpha) * cosine);
+        let v = -gain * (1. - alpha) * self.sound_speed_m_s * cosine / r;
+        if !a.is_finite() || !v.is_finite() {
+            return Err("first-order Rayleigh gain overflow".into());
+        }
+        Ok((delay, a, v))
+    }
+
     /// Each patch contributes ρ A / (2πr) times the normal acceleration
     /// retarded by r/c. Linear interpolation preserves the sum and first
     /// moment of the impulse. The caller controls spatial resolution,
@@ -118,8 +167,26 @@ impl RayleighReceiver {
         self,
         inputs: usize,
         patches: impl ExactSizeIterator<Item = Patch<'a>>,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<(usize, Vec<f64>)>, String> {
+        self.first_order_kernel(inputs, patches, 1., [0., 0., 1.], cancelled)
+            .map(|k| k.acceleration)
+    }
+
+    /// Project a first-order receiver onto signed patch shapes. Supply both
+    /// acceleration and velocity at the same physical instant.
+    ///
+    /// # Errors
+    /// Applies the geometry and clock limits of [Self::acceleration_kernel]
+    /// and the pickup requirements of [Self::first_order_path].
+    pub fn first_order_kernel<'a>(
+        self,
+        inputs: usize,
+        patches: impl ExactSizeIterator<Item = Patch<'a>>,
+        alpha: f64,
+        front: [f64; 3],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<RayleighKernels, String> {
         if !(1..=MAX_INPUTS).contains(&inputs)
             || !(1..=MAX_PATCHES).contains(&patches.len())
             || self.rate_hz == 0
@@ -133,6 +200,7 @@ impl RayleighReceiver {
             return Err("invalid baffled receiver, fluid or source dimensions".into());
         }
         let mut bins = DelayedProjection::default();
+        let mut velocity = DelayedProjection::default();
         for (index, p) in patches.enumerate() {
             if index % 256 == 0 && cancelled() {
                 return Err("Rayleigh projection cancelled".into());
@@ -148,12 +216,8 @@ impl RayleighReceiver {
                     "Rayleigh sample must be a finite flat-panel area with all modal shapes".into(),
                 );
             }
-            let r = det::sqrt(
-                (0..3)
-                    .map(|i| (self.position_m[i] - p.position_m[i]).powi(2))
-                    .sum(),
-            );
-            let delay = r * f64::from(self.rate_hz) / self.sound_speed_m_s;
+            let (delay, gain, reactive) =
+                self.first_order_path(p.position_m, p.area_m2, alpha, front)?;
             if !delay.is_finite() || delay < 1. || delay >= (MAX_HISTORY - 2) as f64 {
                 return Err(
                     "microphone propagation delay exceeds the causal history budget".into(),
@@ -161,11 +225,21 @@ impl RayleighReceiver {
             }
             let first = delay.floor() as usize;
             let fraction = delay - first as f64;
-            let gain = self.density_kg_m3 * p.area_m2 / (TAU * r);
             bins.add(first, gain, 1. - fraction, p.shapes);
             bins.add(first + 1, gain, fraction, p.shapes);
+            if alpha != 1. {
+                velocity.add(first, reactive, 1. - fraction, p.shapes);
+                velocity.add(first + 1, reactive, fraction, p.shapes);
+            }
         }
-        bins.finish()
+        Ok(RayleighKernels {
+            acceleration: bins.finish()?,
+            velocity: if alpha == 1. {
+                Vec::new()
+            } else {
+                velocity.finish()?
+            },
+        })
     }
 }
 

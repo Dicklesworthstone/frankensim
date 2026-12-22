@@ -363,6 +363,18 @@ impl AssemblyRuntime {
         self.descriptor.to_json()
     }
 
+    /// Accepted mechanical step [s] and steps per pressure frame for a
+    /// lowered microphone. A pressure field or a custom scalar has no such
+    /// clock, even if its descriptor uses the same units.
+    #[must_use]
+    pub fn microphone_clock(&self, probe_index: usize) -> Option<(f64, usize)> {
+        let ProbeTarget::AcousticMic(slot) = &self.probes.get(probe_index)?.target else {
+            return None;
+        };
+        let mic = self.microphones.get(*slot)?;
+        Some((mic.mechanics_dt_s(), mic.decimation_ratio()))
+    }
+
     /// Required length of the flat `f64` buffer passed to [`Self::read_probes`].
     #[must_use]
     pub const fn snapshot_len(&self) -> usize {
@@ -586,6 +598,9 @@ impl AssemblyRuntime {
     /// The smooth runtime path allocates nothing; configured hybrid event
     /// location and resets may allocate inside the kernel.
     ///
+    /// Use [`Self::microphone_clock`] for a microphone. To inspect a held
+    /// reading between pressure frames, use [`Self::step`] and [`Self::read_probes`].
+    ///
     /// On any refusal, halts cleanly, fills remaining frames with `0.0`, and queues
     /// the refusal for [`Self::take_refusal`]. Returns rendered frame count.
     pub fn render_f32(
@@ -608,6 +623,17 @@ impl AssemblyRuntime {
                     format!("dt={dt_s} sub={substeps} p={probe_index}"),
                 );
             }
+            out.fill(0.0);
+            return 0;
+        }
+        if let Some((dt, ratio)) = self.microphone_clock(probe_index)
+            && substeps != ratio
+            && (dt_s - dt).abs() <= 1.0e-9 * dt
+        {
+            self.halt(
+                "microphone-substeps-mismatch",
+                format!("probe {probe_index} needs {ratio} steps per frame, got {substeps}"),
+            );
             out.fill(0.0);
             return 0;
         }

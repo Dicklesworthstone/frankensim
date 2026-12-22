@@ -6141,11 +6141,23 @@ microphone still differences velocities before the ordinary low-pass cascade.
 If an endpoint is refused, retry that endpoint at the same phase. A complete
 trace can start only between blocks. It cannot replace a partially accepted
 sequence of individual mechanical endpoints.
+
+An ideal directional receiver shares the Rayleigh path gains with the
+bandlimited renderer. It projects pressure and particle velocity onto the
+declared front axis, normalized at load time. Pressure fractions are 1
+(omnidirectional), 0.5 (cardioid), 0 (figure-eight) and 0.37 (supercardioid).
+Velocity at each interval midpoint passes through a second copy of the
+same decimator and delay geometry as the acceleration. Both histories
+advance together. A pressure-only probe needs no velocity bank. G1 in
+`fs-runtime` checks a linear flow ramp against the retarded point solution,
+including the reactive rear response. This models no measured capsule,
+preamp response or self-noise.
+
 Lowering records moist-air `exterior_air_density` and
 `exterior_air_sound_speed` from `GasState::try_new_moist_air` on
 `LoweringReceipt::acoustic_members`, and refuses missing or non-radiating
-targets, adaptive step policies, `z <= 0`, `z < 0.05 m`, non-omnidirectional
-patterns, invalid decimation ratios, and modes crossing `0.45 * mechanics_rate`.
+targets, adaptive step policies, `z < 0.05 m`, nonfinite or zero aim vectors,
+invalid decimation ratios, and modes crossing `0.45 * mechanics_rate`.
 No-claim: one-way observation only — no radiation backreaction (fluid loading
 or radiation damping) on the modes, and no diffraction or reflection off the
 drum shell or room.

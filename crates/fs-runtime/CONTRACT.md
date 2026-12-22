@@ -124,6 +124,12 @@ and the next interval's commands as CSV.
   A refused partial interval advances no microphone decimator; the accepted
   mechanical prefix remains inspectable and audio rendering silences the failed
   frame and the rest of its block.
+  `microphone_clock(index)` reports the lowered receiver's step in seconds
+  and intervals per output sample. `render_f32` refuses a different stride
+  before consuming any intervals. Raw `read_probes` still returns the last
+  pressure between emissions. Other scalar probes retain caller-selected
+  strides. A separately configured history channel can hold or delay readings
+  independently of the underlying receiver.
 - Thermocouples with a declared positive time constant start at the actual
   target temperature and advance their first-order lag at every accepted kernel
   step, using the endpoint temperature and elapsed kernel time. This matches the
