@@ -11,18 +11,20 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
-use crate::elastic::CutElasticityOperator;
-use crate::fem::{JacobiPrecond, recomputed_euclidean_residual_claim};
+use crate::elastic::{
+    CutElasticityOperator, solve_cg_to_true_euclidean_gate_controlled,
+};
 use crate::{CutFemError, NodeKey};
-use fs_solver::krylov::{CgState, ResidualClaim};
-use fs_solver::op::LinearOp;
+use fs_solver::krylov::ResidualClaim;
 
 /// Converged coefficients and nodal field from a controlled elasticity solve.
 ///
 /// Construction is private: only an explicitly recomputed Euclidean residual
-/// below the requested tolerance and the original material's elastic-strain
-/// domain admit this value. An attached eigenstrain also enforces its separate
-/// total-strain budget. Interrupted or exhausted solves cannot construct one.
+/// below the requested tolerance (or stalled / budget-exhausted inside the
+/// `b - A x` floating-point rounding floor) and the original material's
+/// elastic-strain domain admit this value. An attached eigenstrain also
+/// enforces its separate total-strain budget. Interrupted or genuinely
+/// unconverged solves cannot construct one.
 #[derive(Debug, Clone)]
 pub struct ControlledElasticitySolution {
     coefficients: Vec<f64>,
@@ -83,11 +85,14 @@ impl CutElasticityOperator {
     ///
     /// # Errors
     /// Refuses invalid controls, numerical failure, exhaustion before the
-    /// *true* Euclidean residual meets `tol`, or a physical tensor-strain domain
-    /// exit, including relaxed thickness strain in plane stress and the cut-cell
-    /// extension. Cancellation is `Ok(Break(_))`,
-    /// distinct from a failed PDE solve. This method does not assemble a mesh or
-    /// promise interruption inside assembly, a sparse apply, or a reduction.
+    /// *true* Euclidean residual meets `tol` (or its `b - A x` rounding floor),
+    /// or a physical tensor-strain domain exit, including relaxed thickness
+    /// strain in plane stress and the cut-cell extension. Cancellation is
+    /// `Ok(Break(_))`, distinct from a failed PDE solve. When accepted at the
+    /// rounding floor, [`ControlledElasticitySolution::residual_claim`] reports
+    /// the actual recomputed Euclidean residual reached. This method does not
+    /// assemble a mesh or promise interruption inside assembly, a sparse apply,
+    /// or a reduction.
     pub fn solve_controlled<B>(
         &self,
         tol: f64,
@@ -100,92 +105,33 @@ impl CutElasticityOperator {
                 what: "controlled solve requires a finite positive tolerance and positive total/poll iteration budgets".into(),
             });
         }
-        if let ControlFlow::Break(reason) = control(0) {
+        let (coefficients, iters, residual_claim) = match solve_cg_to_true_euclidean_gate_controlled(
+            self,
+            tol,
+            max_iters,
+            poll_iters,
+            &mut control,
+        )? {
+            ControlFlow::Continue(solved) => solved,
+            ControlFlow::Break(reason) => return Ok(ControlFlow::Break(reason)),
+        };
+        if let ControlFlow::Break(reason) =
+            self.admit_retained_strain_domain(&coefficients, || control(iters))?
+        {
             return Ok(ControlFlow::Break(reason));
         }
-        let preconditioner = JacobiPrecond::new(self.matrix());
-        let rhs = self.rhs();
-        let mut x = vec![0.0; rhs.len()];
-        let mut total_iters = 0usize;
-
-        loop {
-            if let ControlFlow::Break(reason) = control(total_iters) {
-                return Ok(ControlFlow::Break(reason));
-            }
-            let claim = recomputed_euclidean_residual_claim(self, &x, rhs);
-            let residual = claim.euclidean().expect("explicit Euclidean residual");
-            if let ControlFlow::Break(reason) = control(total_iters) {
-                return Ok(ControlFlow::Break(reason));
-            }
-            if !residual.is_finite() {
-                return Err(CutFemError::SolveNotConverged {
-                    iters: total_iters,
-                    rel_residual: residual,
-                });
-            }
-            if residual < tol {
-                if let ControlFlow::Break(reason) =
-                    self.admit_retained_strain_domain(&x, || control(total_iters))?
-                {
-                    return Ok(ControlFlow::Break(reason));
-                }
-                let compliance = self.algebraic_compliance(&x)?;
-                let nodal = self.nodal_values(&x);
-                if let ControlFlow::Break(reason) = control(total_iters) {
-                    return Ok(ControlFlow::Break(reason));
-                }
-                return Ok(ControlFlow::Continue(ControlledElasticitySolution {
-                    coefficients: x,
-                    nodal,
-                    compliance,
-                    iters: total_iters,
-                    residual_claim: claim,
-                }));
-            }
-            if total_iters >= max_iters {
-                return Err(CutFemError::SolveNotConverged {
-                    iters: total_iters,
-                    rel_residual: residual,
-                });
-            }
-
-            let mut applied = vec![0.0; rhs.len()];
-            self.apply(&x, &mut applied);
-            let correction_rhs: Vec<_> = rhs.iter().zip(applied).map(|(b, ax)| b - ax).collect();
-            let mut correction = CgState::new(self, &preconditioner, &correction_rhs);
-            let remaining = max_iters - total_iters;
-            while correction.iters < remaining && !(correction.rel_residual() < tol) {
-                if let ControlFlow::Break(reason) = control(total_iters + correction.iters) {
-                    return Ok(ControlFlow::Break(reason));
-                }
-                let count = poll_iters.min(remaining - correction.iters);
-                let before = correction.iters;
-                let _ = correction.run(self, &preconditioner, tol, count);
-                if let ControlFlow::Break(reason) = control(total_iters + correction.iters) {
-                    return Ok(ControlFlow::Break(reason));
-                }
-                if correction.iters == before || !correction.rel_residual().is_finite() {
-                    break;
-                }
-            }
-            let completed = correction.iters;
-            total_iters += completed;
-            for (value, delta) in x.iter_mut().zip(correction.x) {
-                *value += delta;
-            }
-            if completed == 0 {
-                // A correction that performs no work cannot improve the
-                // previously unmet explicit residual gate.
-                let claim = recomputed_euclidean_residual_claim(self, &x, rhs);
-                if let ControlFlow::Break(reason) = control(total_iters) {
-                    return Ok(ControlFlow::Break(reason));
-                }
-                return Err(CutFemError::SolveNotConverged {
-                    iters: total_iters,
-                    rel_residual: claim.euclidean().expect("explicit Euclidean residual"),
-                });
-            }
+        let compliance = self.algebraic_compliance(&coefficients)?;
+        let nodal = self.nodal_values(&coefficients);
+        if let ControlFlow::Break(reason) = control(iters) {
+            return Ok(ControlFlow::Break(reason));
         }
+        Ok(ControlFlow::Continue(ControlledElasticitySolution {
+            coefficients,
+            nodal,
+            compliance,
+            iters,
+            residual_claim,
+        }))
     }
 }
 
@@ -286,6 +232,124 @@ mod tests {
             assert_eq!(solution.iters(), 0);
             assert_eq!(solution.compliance(), 0.0);
             assert_eq!(solution.residual_claim().euclidean(), Some(0.0));
+        });
+    }
+
+    #[test]
+    fn stalled_rounding_floor_accepts_attained_residual_without_spending_budget() {
+        use crate::elastic::{FLOOR_STALL_ITERATIONS, residual_floor};
+        use crate::fem::recomputed_euclidean_residual_claim;
+
+        fixture(|base| {
+            let body = |_: f64, _: f64| [0.0, -0.001];
+            let zero = |_: f64, _: f64| [0.0, 0.0];
+            let ordinary = base.solve(&body, &zero).expect("ordinary solve");
+            assert!(ordinary.rel_residual < base.solver_tol);
+
+            let tight = CutElasticity {
+                solver_tol: 1e-30,
+                solver_max_iters: 60_000,
+                ..*base
+            };
+            let canonical = tight.solve(&body, &zero).expect("floor-stalled canonical solve");
+            let operator = tight.assemble(&body, &zero).expect("assembly");
+            let floor = residual_floor(operator.matrix(), operator.rhs(), canonical.coefficients());
+            let recomputed = recomputed_euclidean_residual_claim(
+                &operator,
+                canonical.coefficients(),
+                operator.rhs(),
+            );
+            assert!(
+                canonical.iters < ordinary.iters + 4 * FLOOR_STALL_ITERATIONS,
+                "stalled solve must stop instead of spending budget: {} vs ordinary {}",
+                canonical.iters,
+                ordinary.iters
+            );
+            assert!(canonical.rel_residual > 1e-30, "floor must exceed 1e-30: {:e}", canonical.rel_residual);
+            assert!(
+                canonical.rel_residual <= floor,
+                "attained residual {:e} must lie within floor {:e}",
+                canonical.rel_residual,
+                floor
+            );
+            assert_eq!(canonical.residual_claim(), recomputed);
+
+            let scale = canonical
+                .coefficients()
+                .iter()
+                .fold(0.0f64, |m, v| m.max(v.abs()));
+            let diff = canonical
+                .coefficients()
+                .iter()
+                .zip(ordinary.coefficients())
+                .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+            assert!(diff <= 1e-8 * scale, "diff {diff:e} of scale {scale:e}");
+
+            for batch in [1, 7, 64, usize::MAX] {
+                let ControlFlow::Continue(controlled) = operator
+                    .solve_controlled(1e-30, 60_000, batch, |_| ControlFlow::<()>::Continue(()))
+                    .expect("controlled floor-stalled solve")
+                else {
+                    panic!("unexpected interruption");
+                };
+                assert_eq!(
+                    controlled.coefficients().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    canonical.coefficients().iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                );
+                assert_eq!(controlled.compliance().to_bits(), canonical.compliance().to_bits());
+                assert_eq!(controlled.iters(), canonical.iters);
+                assert_eq!(controlled.residual_claim(), canonical.residual_claim());
+            }
+        });
+    }
+
+    #[test]
+    fn spent_budget_at_rounding_floor_accepts_and_above_floor_refuses() {
+        use crate::elastic::{FLOOR_STALL_ITERATIONS, residual_floor, within_residual_floor};
+
+        fixture(|base| {
+            let body = |_: f64, _: f64| [0.0, -0.001];
+            let zero = |_: f64, _: f64| [0.0, 0.0];
+            let ordinary = base.solve(&body, &zero).expect("ordinary solve");
+            let operator = base.assemble(&body, &zero).expect("assembly");
+            // Budget large enough to reach the floor, smaller than the stall window.
+            let tight_budget = ordinary.iters + 20;
+            assert!(tight_budget < ordinary.iters + FLOOR_STALL_ITERATIONS);
+            let tight = CutElasticity {
+                solver_tol: 1e-30,
+                solver_max_iters: tight_budget,
+                ..*base
+            };
+            let canonical = tight.solve(&body, &zero).expect("spent budget inside floor accepts");
+            let floor = residual_floor(operator.matrix(), operator.rhs(), canonical.coefficients());
+            assert_eq!(canonical.iters, tight_budget);
+            assert!(canonical.rel_residual > 1e-30);
+            assert!(canonical.rel_residual <= floor, "{:e} > {:e}", canonical.rel_residual, floor);
+
+            // Genuine non-convergence above the rounding floor is still refused.
+            let unconverged = CutElasticity {
+                solver_tol: 1e-30,
+                solver_max_iters: 3,
+                ..*base
+            };
+            assert!(matches!(
+                unconverged.solve(&body, &zero),
+                Err(CutFemError::SolveNotConverged { iters: 3, rel_residual })
+                    if rel_residual.is_finite() && rel_residual > 1e-4
+            ));
+            assert!(matches!(
+                operator.solve_controlled(1e-30, 3, 2, |_| ControlFlow::<()>::Continue(())),
+                Err(CutFemError::SolveNotConverged { iters: 3, rel_residual })
+                    if rel_residual.is_finite() && rel_residual > 1e-4
+            ));
+
+            // Non-finite residuals, non-finite iterates, and zero-RHS never receive a floor allowance.
+            let nan_x = vec![f64::NAN; operator.dof_count()];
+            assert!(!within_residual_floor(operator.matrix(), operator.rhs(), &nan_x, 0.0));
+            assert!(!within_residual_floor(operator.matrix(), operator.rhs(), canonical.coefficients(), f64::NAN));
+            assert!(!within_residual_floor(operator.matrix(), operator.rhs(), canonical.coefficients(), f64::INFINITY));
+            let zero_rhs = vec![0.0; operator.dof_count()];
+            assert_eq!(residual_floor(operator.matrix(), &zero_rhs, canonical.coefficients()), 0.0);
         });
     }
 }

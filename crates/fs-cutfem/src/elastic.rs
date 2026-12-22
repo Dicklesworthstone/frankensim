@@ -21,9 +21,11 @@ use crate::quad::{CutRules, cut_cell_rules, tensor_gauss};
 use crate::sdf::CutSdf;
 use fs_material::IsotropicElastic;
 use fs_solver::krylov::{CgState, ResidualClaim};
+use fs_solver::norm2;
 use fs_solver::op::LinearOp;
 use fs_sparse::{Coo, Csr};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 /// Prescribed thermal/manufacturing strain on the original cut trial space.
 pub mod eigenstrain;
@@ -503,31 +505,117 @@ impl LinearOp for CutElasticityOperator {
     }
 }
 
+/// Iterations without halving the true Euclidean residual after which a solve
+/// inside its `b - A x` floating-point rounding floor stops cleanly rather than
+/// burning its remaining budget.
+pub(crate) const FLOOR_STALL_ITERATIONS: usize = 200;
+
+/// Relative size of the rounding uncertainty in evaluating `b - A x` at this
+/// `x`: `eps * || |b| + |A| |x| ||_2 / ||b||_2` with `eps = f64::EPSILON`,
+/// accumulated row by row in canonical index order. Returns `0.0` (never an
+/// allowance) when `||b||_2` is zero/non-finite or the magnitude overflows.
+pub(crate) fn residual_floor(matrix: &Csr, rhs: &[f64], x: &[f64]) -> f64 {
+    let b_norm = norm2(rhs);
+    if !(b_norm.is_finite() && b_norm > 0.0) {
+        return 0.0;
+    }
+    let denominator = b_norm.max(f64::MIN_POSITIVE);
+    let mut sum = 0.0f64;
+    for (row, bi) in rhs.iter().enumerate() {
+        let (columns, values) = matrix.row(row);
+        let magnitude = columns
+            .iter()
+            .zip(values)
+            .fold(bi.abs(), |acc, (&column, value)| {
+                value.abs().mul_add(x[column].abs(), acc)
+            });
+        let scaled = magnitude / denominator;
+        sum = scaled.mul_add(scaled, sum);
+    }
+    let floor = f64::EPSILON * fs_math::det::sqrt(sum);
+    if floor.is_finite() { floor } else { 0.0 }
+}
+
+/// True when `rel_residual` is finite and lies within a positive, finite
+/// floating-point rounding floor of evaluating `b - A x` at `x`.
+pub(crate) fn within_residual_floor(
+    matrix: &Csr,
+    rhs: &[f64],
+    x: &[f64],
+    rel_residual: f64,
+) -> bool {
+    let floor = residual_floor(matrix, rhs, x);
+    rel_residual.is_finite() && floor > 0.0 && rel_residual <= floor
+}
+
 /// Solve with deterministic CG correction passes until an explicitly
-/// recomputed Euclidean residual meets the requested gate.
+/// recomputed Euclidean residual meets the requested gate, or stalls (or
+/// exhausts the budget) inside the floating-point rounding floor of `b - A x`.
 ///
 /// CG's recursively updated residual can drift below the true `b - A x`
 /// residual near a tight tolerance. Each pass therefore solves the latest
 /// true residual as a correction equation. All passes share one aggregate
 /// iteration budget, and only the explicit operator application can establish
-/// convergence.
-fn solve_cg_to_true_euclidean_gate(
+/// convergence. Touching the rounding floor does not immediately stop the
+/// solve: the tolerance gate is checked first, and a solve inside the floor
+/// stops early only after [`FLOOR_STALL_ITERATIONS`] iterations without
+/// halving the recomputed true residual, so solves that meet `tol` retain
+/// their exact bits.
+pub(crate) fn solve_cg_to_true_euclidean_gate_controlled<B>(
     operator: &CutElasticityOperator,
-    preconditioner: &JacobiPrecond,
     tol: f64,
     max_iters: usize,
-) -> (Vec<f64>, usize, ResidualClaim) {
+    poll_iters: usize,
+    mut control: impl FnMut(usize) -> ControlFlow<B>,
+) -> Result<ControlFlow<B, (Vec<f64>, usize, ResidualClaim)>, CutFemError> {
+    if let ControlFlow::Break(reason) = control(0) {
+        return Ok(ControlFlow::Break(reason));
+    }
+    let preconditioner = JacobiPrecond::new(operator.matrix());
     let rhs = operator.rhs();
     let mut x = vec![0.0; rhs.len()];
     let mut total_iters = 0usize;
+    let (mut halved, mut halved_at) = (f64::INFINITY, 0usize);
 
     loop {
+        if let ControlFlow::Break(reason) = control(total_iters) {
+            return Ok(ControlFlow::Break(reason));
+        }
         let residual_claim = recomputed_euclidean_residual_claim(operator, &x, rhs);
         let rel_residual = residual_claim
             .euclidean()
             .expect("the elasticity solve explicitly recomputes its Euclidean residual");
-        if !rel_residual.is_finite() || rel_residual < tol || total_iters >= max_iters {
-            return (x, total_iters, residual_claim);
+        if let ControlFlow::Break(reason) = control(total_iters) {
+            return Ok(ControlFlow::Break(reason));
+        }
+        if !rel_residual.is_finite() {
+            return Err(CutFemError::SolveNotConverged {
+                iters: total_iters,
+                rel_residual,
+            });
+        }
+        if rel_residual < tol {
+            return Ok(ControlFlow::Continue((x, total_iters, residual_claim)));
+        }
+        let stalled_at_floor = if rel_residual <= 0.5 * halved {
+            halved = rel_residual;
+            halved_at = total_iters;
+            false
+        } else {
+            total_iters.saturating_sub(halved_at) >= FLOOR_STALL_ITERATIONS
+                && within_residual_floor(operator.matrix(), rhs, &x, rel_residual)
+        };
+        if stalled_at_floor
+            || (total_iters >= max_iters
+                && within_residual_floor(operator.matrix(), rhs, &x, rel_residual))
+        {
+            return Ok(ControlFlow::Continue((x, total_iters, residual_claim)));
+        }
+        if total_iters >= max_iters {
+            return Err(CutFemError::SolveNotConverged {
+                iters: total_iters,
+                rel_residual,
+            });
         }
 
         let mut applied = vec![0.0; rhs.len()];
@@ -537,10 +625,24 @@ fn solve_cg_to_true_euclidean_gate(
             .zip(applied)
             .map(|(b, ax)| b - ax)
             .collect::<Vec<_>>();
-        let mut correction = CgState::new(operator, preconditioner, &correction_rhs);
+        let mut correction = CgState::new(operator, &preconditioner, &correction_rhs);
         let remaining_iters = max_iters - total_iters;
-        let _ = correction.run(operator, preconditioner, tol, remaining_iters);
-        total_iters += correction.iters;
+        while correction.iters < remaining_iters && !(correction.rel_residual() < tol) {
+            if let ControlFlow::Break(reason) = control(total_iters + correction.iters) {
+                return Ok(ControlFlow::Break(reason));
+            }
+            let count = poll_iters.min(remaining_iters - correction.iters);
+            let before = correction.iters;
+            let _ = correction.run(operator, &preconditioner, tol, count);
+            if let ControlFlow::Break(reason) = control(total_iters + correction.iters) {
+                return Ok(ControlFlow::Break(reason));
+            }
+            if correction.iters == before || !correction.rel_residual().is_finite() {
+                break;
+            }
+        }
+        let completed = correction.iters;
+        total_iters += completed;
         for (value, delta) in x.iter_mut().zip(correction.x) {
             *value += delta;
         }
@@ -548,10 +650,41 @@ fn solve_cg_to_true_euclidean_gate(
         // A finite, nonzero residual starts every correction pass at relative
         // residual one, so zero work here means the requested gate cannot make
         // progress (for example, a tolerance >= 1 that was not already met).
-        if correction.iters == 0 {
+        if completed == 0 {
             let residual_claim = recomputed_euclidean_residual_claim(operator, &x, rhs);
-            return (x, total_iters, residual_claim);
+            let rel_residual = residual_claim
+                .euclidean()
+                .expect("the elasticity solve explicitly recomputes its Euclidean residual");
+            if let ControlFlow::Break(reason) = control(total_iters) {
+                return Ok(ControlFlow::Break(reason));
+            }
+            if within_residual_floor(operator.matrix(), rhs, &x, rel_residual) {
+                return Ok(ControlFlow::Continue((x, total_iters, residual_claim)));
+            }
+            return Err(CutFemError::SolveNotConverged {
+                iters: total_iters,
+                rel_residual,
+            });
         }
+    }
+}
+
+/// Uninterrupted canonical solve using the shared true-Euclidean and
+/// rounding-floor stall gate.
+fn solve_cg_to_true_euclidean_gate(
+    operator: &CutElasticityOperator,
+    tol: f64,
+    max_iters: usize,
+) -> Result<(Vec<f64>, usize, ResidualClaim), CutFemError> {
+    match solve_cg_to_true_euclidean_gate_controlled(
+        operator,
+        tol,
+        max_iters,
+        usize::MAX,
+        |_| ControlFlow::<()>::Continue(()),
+    )? {
+        ControlFlow::Continue(solved) => Ok(solved),
+        ControlFlow::Break(()) => unreachable!("uninterrupted canonical solve never breaks"),
     }
 }
 
@@ -1468,22 +1601,14 @@ impl CutElasticity<'_> {
     ) -> Result<CutElasticitySolution, CutFemError> {
         self.validate_solver()?;
         let operator = self.assemble_impl(plane, f, g, boundary_traction)?;
-        let preconditioner = JacobiPrecond::new(operator.matrix());
         let (coefficients, iters, residual_claim) = solve_cg_to_true_euclidean_gate(
             &operator,
-            &preconditioner,
             self.solver_tol,
             self.solver_max_iters,
-        );
+        )?;
         let rel_residual = residual_claim
             .euclidean()
             .expect("the elasticity solve stores an explicitly recomputed Euclidean residual");
-        if !rel_residual.is_finite() || rel_residual >= self.solver_tol {
-            return Err(CutFemError::SolveNotConverged {
-                iters,
-                rel_residual,
-            });
-        }
         let _ = operator.admit_retained_strain_domain(&coefficients, || {
             std::ops::ControlFlow::<()>::Continue(())
         })?;

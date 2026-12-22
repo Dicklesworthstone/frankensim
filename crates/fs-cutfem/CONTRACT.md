@@ -133,7 +133,17 @@ same certified cuts; its constitutive parameters come from
   If that true residual misses the requested gate after the recursive estimate
   stops, deterministic CG correction passes solve the latest true residual;
   every pass shares the configured aggregate iteration cap, and only a fresh
-  `b - Ax` application can establish success. The legacy public magnitude and
+  `b - Ax` application can establish success. When `tol` lies below the
+  deterministic floating-point rounding floor of evaluating `b - Ax`
+  (`f64::EPSILON * || |b| + |A| |x| ||_2 / ||b||_2`, accumulated row by row in
+  index order with `fs_math::det::sqrt`, failing closed to `0.0` on overflow or
+  zero load), a finite true residual inside that floor is accepted once the
+  solve has stalled there (200 iterations without halving the true residual) or
+  spent its budget there, and `residual_claim()` / `rel_residual` report the
+  exact attained `TrueEuclidean` residual (which then exceeds `tol`). The
+  tolerance gate is checked first, so solves that meet `tol` retain their exact
+  bits, and unconverged or non-finite solves above the floor still refuse with
+  `SolveNotConverged`. The legacy public magnitude and
   the fail-closed `euclidean_rel_residual()` accessor are derived from that
   same claim. On a graded tree, `node_ids()` contains only algebraic terminal
   blocks while `nodal_values()` and solved fields reconstruct all active
