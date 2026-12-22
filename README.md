@@ -39,6 +39,13 @@ contracts and tests. The browser bindings that used to have one crate each are
 now modules of `fs-wasm`, and the end-to-end campaigns are modules of
 `fs-flagship-e2e`.
 
+As of 2026-12-22, 19 of the 165 native crates sit outside the runtime
+dependency graphs of the CLI, standalone crates and app engines, even counting
+optional dependencies. They include `fs-acoustics`, `fs-asbuilt`, `fs-conform`,
+`fs-contract`, `fs-dd`, `fs-diffreal-e2e`, `fs-dimine`, `fs-evidence-runner`,
+`fs-gen`, `fs-geocon`, `fs-iga`, `fs-instruments`, `fs-modalid`, `fs-opdsl`,
+`fs-probe`, `fs-rep-voxel`, `fs-roofline`, `fs-vmanifest` and `fs-vskeleton`.
+
 The inventory numbers in this README are derived from the root workspace
 manifest, each crate's declared layer metadata, and the portable tracked-input
 registry in [`doc-facts-inventory.json`](doc-facts-inventory.json) by
