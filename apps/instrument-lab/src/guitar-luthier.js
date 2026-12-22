@@ -1044,8 +1044,18 @@ export function makeGuitar(scene,a,palette){
   for(const g of [top,back,bars,foot,sides,neck,wires,lining])g.traverse(m=>{
     if(m.isMesh&&!m.material.isMeshBasicMaterial)parts.push([m,m.material]);
   });
+  // Still detached from the rotating stand. Include the pegbox and rail
+  // transforms in the bounds, but never cache the strings or field surface.
+  const fixed=[];
+  instrument.updateMatrixWorld(true);
+  for(const g of [top,back,bars,foot,sides,neck,lining,cavity])g.traverse(m=>{
+    if(m.isMesh&&m.layers.mask===1&&m.frustumCulled){
+      const box=new T.Box3().setFromObject(m).expandByScalar(.0005);
+      fixed.push({mesh:m,box});
+    }
+  });
   let lastGold,previous;
-  return d=>{
+  function update(d){
     if(d===previous)return;
     previous=d;
     const gold=d.build==="gold";
@@ -1065,7 +1075,8 @@ export function makeGuitar(scene,a,palette){
     surface.visible=!open;
     shade(d);
     if(wires.visible)for(const update of guides)update(d);
-  };
+  }
+  return {update,fixed};
 }
 
 // Immutable canvas artwork is uploaded as a DataTexture. This also

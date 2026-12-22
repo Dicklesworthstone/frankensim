@@ -121,6 +121,27 @@ export async function makeStage(canvas,a,report) {
   const views=new T.ArrayCamera([camera,...closeUps.map(()=>camera.clone())]);
   views.layers.enable(1);views.layers.enable(2);
   for(const c of views.cameras)c.viewport=new T.Vector4();
+  // Layer 3 keeps every caster in the parent's shadow pass. Layers 4–7
+  // admit fixed guitar parts to individual views after the union cull.
+  const fixedLayer=3,clip=new T.Matrix4(),frustum=new T.Frustum();
+  views.layers.enable(fixedLayer);
+  function frameGuitar(fixed,study){
+    if(!study){
+      camera.layers.enable(fixedLayer);
+      return;
+    }
+    stand.updateMatrix();
+    for(const part of fixed)part.mesh.layers.set(fixedLayer);
+    for(let i=0;i<views.cameras.length;i++){
+      const c=views.cameras[i];
+      if(!c.layers.isEnabled(0))continue; // Palmar study sees anatomy alone.
+      const layer=fixedLayer+1+i;
+      c.layers.enable(layer);
+      clip.multiplyMatrices(c.projectionMatrix,c.matrixWorldInverse).multiply(stand.matrix);
+      frustum.setFromProjectionMatrix(clip,c.coordinateSystem,c.reversedDepth);
+      for(const part of fixed)if(frustum.intersectsBox(part.box))part.mesh.layers.enable(layer);
+    }
+  }
   const lens=new T.Quaternion(),rotation=new T.Euler();
   let bearing;
   // Pick a clear sight line when the score freezes on a contact. The
@@ -573,7 +594,8 @@ export async function makeStage(canvas,a,report) {
       dress(d.view==="whole"&&!d.study?grip:null,d);
       if(!layout(grip))return;
       mark(grip,d);
-      model.guitar(d);
+      model.guitar.update(d);
+      frameGuitar(model.guitar.fixed,d.study);
       backdrop(d);
       if(device){
         // Preserve the canvas and overlay resolution. Reconstruct from
