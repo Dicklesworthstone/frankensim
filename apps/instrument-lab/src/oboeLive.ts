@@ -2,6 +2,7 @@ import "./oboeLive.css";
 import source from "./oboeLive.worklet.js?raw";
 import wasm from "./oboeLive.wasm?url";
 import { createOboeStage, fingerPorts, type PickupGeometry } from "./oboeStage";
+import { thumbRest } from "./oboeMechanism";
 import { oralValve } from "./anatomy/valve";
 import { contactForce } from "./windAnatomy";
 import { midiPermission } from "./live/midiInput";
@@ -120,6 +121,7 @@ const digits = ["L index", "L middle", "L ring", "R index", "R middle", "R ring"
 const oral = 119 + digits.length * 5, sensors = oral + 16;
 const digit = el("digit") as HTMLSelectElement;
 digits.forEach((name, i) => digit.add(new Option(name, String(i))));
+digit.add(new Option("R thumb", "9"));
 digit.onchange = () => { plotMotion(); draw(); };
 const recent: Float32Array[] = [];
 let motion: Float32Array[] = [], selected = 0, peak = 0, following = 0, captured = 0;
@@ -148,21 +150,24 @@ function plotMotion() {
   const rows = slow?.rows ?? recording();
   const finger = digit.value === "-1" ? slow?.finger ?? lastFinger() : Number(digit.value);
   const j = 120 + 5 * finger;
+  const support = finger === 9;
+  const travel = (row: Float32Array) => support ? thumbRest(row, 119).depth : row[j]!;
   const x = (i: number) => 200 * i / Math.max(1, rows.length - 1);
   if (plotted !== rows || plottedFinger !== finger) {
     plotted = rows;
     plottedFinger = finger;
-    const curve = (channel: number, bottom: number, scale: number) =>
-      rows.map((row, i) => (i ? "L" : "M") + x(i) + " " + (bottom - scale * row[channel]!)).join("");
-    el("tongueCurve").setAttribute("d", curve(oral, 17, 15));
-    el("keyCurve").setAttribute("d", curve(j, 35, 15 / 0.004));
-    el("fingerLabel").textContent = digits[finger] + " · mm";
+    const curve = (value: (row: Float32Array) => number, bottom: number, scale: number) =>
+      rows.map((row, i) => (i ? "L" : "M") + x(i) + " " + (bottom - scale * value(row))).join("");
+    el("tongueCurve").setAttribute("d", curve(row => row[oral]!, 17, 15));
+    el("keyCurve").setAttribute("d", curve(travel, 35, 15 / (support ? 0.006 : 0.004)));
+    el("fingerLabel").textContent = (support ? "R pad" : digits[finger]) + " · mm";
   }
   const i = position.valueAsNumber, row = rows[i];
   el("timeMarker").setAttribute("transform", "translate(" + x(i) + ")");
   if (row) position.setAttribute("aria-valuetext",
     (i * 128 / 48).toFixed(1) + " ms, tongue " + contactForce(row[oral]!) +
-    ", " + digits[finger] + " travel " + (1000 * row[j]!).toFixed(2) + " mm");
+    ", " + (support ? "R thumb estimated compression " : digits[finger] + " travel ") +
+    (1000 * travel(row)).toFixed(2) + " mm");
   else position.removeAttribute("aria-valuetext");
 }
 function timeline() {
@@ -279,17 +284,19 @@ function draw() {
   const tip = row[oral]! > 0 ? contactForce(row[oral]!) : (1000*row[oral+1]!).toFixed(2)+" mm";
   const outside=view === "mouth" && lips.getAttribute("aria-pressed") === "true";
   if (outside && !slow) row = restingPose();
+  const rest = pinned === 9 ? thumbRest(row, 119) : undefined;
   el("contact").textContent = outside
     ? (row[oral+17] ?? 0) > 0 ? "Inhale · " + (1000*row[oral+16]!).toFixed(2) + " L/s\nCorners open "
       + (1000*row[oral+17]!).toFixed(1) + " mm"
       : "Lips · " + reading + "\n" + (1000*row[oral+6]!).toFixed(2) + " / " + (1000*row[oral+7]!).toFixed(2) + " mm"
     : view === "mouth"
     ? "Tip " + tip + " · " + reading + "\nLips " + row[oral+4]!.toFixed(2) + " / " + row[oral+5]!.toFixed(2) + " N"
+    : rest ? "Rest · " + reading + "\n≈" + contactForce(rest.force) + " · " + (1000*rest.depth).toFixed(2) + " mm"
     : (pinned < 0 ? digits[finger] : "Hole " + (fingerPorts[finger]! + 1)) + " · " + reading
       + "\n" + contactForce(row[j+2]!) + " · " + (1000 * row[j + 1]!).toFixed(2) + " mm";
   stage.draw(outside ? "lips" : view, row, "soaked", {
     inside: inside.getAttribute("aria-pressed") === "true",
-    port: fingerPorts[pinned] ?? -1,
+    port: fingerPorts[pinned] ?? -1, rest: !!rest,
   });
 }
 lips.onclick = () => {

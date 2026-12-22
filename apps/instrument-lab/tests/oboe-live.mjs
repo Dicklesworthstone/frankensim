@@ -248,6 +248,26 @@ try {
     }, port);
     await page.keyboard.up(key);
   }
+  await page.selectOption("#digit", "9");
+  await page.keyboard.down("z");
+  const rest = () => page.locator("#contact").evaluate(el => {
+    const [label, values] = el.textContent.split("\n");
+    if (label !== "Rest · Live") throw Error(label);
+    return values.slice(1).split(" · ").map(s => parseFloat(s));
+  });
+  await page.waitForFunction(() => document.querySelector("#contact").textContent.startsWith("Rest · Live"));
+  await page.waitForTimeout(420);
+  const [lowForce, lowDepth] = await rest();
+  await page.keyboard.down("e");
+  await page.keyboard.up("z");
+  await page.waitForTimeout(420);
+  const [highForce, highDepth] = await rest();
+  await page.keyboard.up("e");
+  assert(lowForce > highForce && highForce > 0 && lowDepth > highDepth && highDepth > 0,
+    JSON.stringify({lowForce, highForce, lowDepth, highDepth}));
+  await page.click("#replay");
+  await page.waitForFunction(() => document.querySelector("#contact").textContent.startsWith("Rest · 1/18"));
+  await page.click("#replay");
   await page.selectOption("#digit", "-1");
   await page.click('[data-view="instrument"]');
   assert.equal(api.oboe_block(1 << 23, 5000, 0.0003, 0, 0, 23, 0), 0);

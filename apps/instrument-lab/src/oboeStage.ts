@@ -4,7 +4,7 @@
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { drilled, keywork, portLayout } from "./oboeMechanism";
+import { drilled, keywork, portLayout, thumbRest } from "./oboeMechanism";
 import { drawButtons, type ButtonContact, type HandPlacement } from "./anatomy/buttonGrip.js";
 import { film } from "./clarinet/toscaOptics";
 import turning from "../../../data/instruments/descriptions/oboe/turned.tsv?raw";
@@ -651,12 +651,12 @@ const palms: HandPlacement[] = [
 ];
 
 export const fingerPorts=[5,7,10,12,14,16,21,20,2] as const;
+const restAt:XYZ=[362,0,-21.03]; // underside of the curved thumb cushion, mm
 function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   const player=new T.Group();
   player.rotation.x=-pi/2;
   model.add(player);
   let paint:ReturnType<typeof drawButtons> | undefined;
-  const rest=(at:XYZ):ButtonContact=>({at,tilt:0,advance:0,stroke:0,force:0,tension:0,resistance:0});
   return (row:Float32Array|undefined, cut:boolean)=>{
     player.visible=!!row;
     if(!row) return;
@@ -671,8 +671,10 @@ function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
       return {at:[p.x,-p.z,p.y],tilt,advance:row[j]!,stroke:row[j+1]!,force:row[j+2]!,
         tension:row[j+3]!,resistance:row[j+4]!};
     });
+    const { force, depth }=thumbRest(row);
+    const rest={at:restAt,tilt:0,advance:depth,stroke:0,force,tension:0,resistance:0};
     paint([contacts[8]!,...contacts.slice(0,3),contacts[6]!,
-      rest([362,0,-21]),...contacts.slice(3,6),contacts[7]!],cut);
+      rest,...contacts.slice(3,6),contacts[7]!],cut);
   };
 }
 
@@ -1079,7 +1081,7 @@ function fit(stage:T.Group, camera:T.PerspectiveCamera, detail:boolean) {
 // the same screen axes even in the diagonal full-length composition.
 type FocusPort = ReturnType<typeof keywork>[number];
 function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitControls, view: string,
-  focus?: FocusPort, tip=false, inside=false, mic?:number[]) {
+  focus?: FocusPort, tip=false, inside=false, mic?:number[], rest=false) {
   const aspect = camera.aspect;
   if (view==="sound" && mic) {
     const right=Math.max(.71,.648+mic[0]!+.17);
@@ -1134,7 +1136,7 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   const detail = view === "reed", whole = view === "instrument", hands = view === "hands";
   // The touch of a long lever can be 27 cm from its cup. Frame the
   // player's end at rest so the whole stroke stays visible on replay.
-  const button = hands && focus
+  const button = rest ? vector(restAt[0],restAt[2],-restAt[1]).multiplyScalar(.001) : hands && focus
     ? focus.button.position.clone().add(focus.button.parent!.position).multiplyScalar(.001)
     : undefined;
   // Retain a natural perspective through very wide desktop windows.
@@ -1143,7 +1145,7 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   const angle = hands ? -.14 : close ? (oct ? -.18 : -.36) :
     whole ? -.89*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
   const look = (focus?.angle??0)+(oct ? .81 : .61);
-  const eye = (button ? (button.y<0 ? vector(-.84,-.46,.39) :
+  const eye = (rest ? vector(.54,-.52,-.66) : button ? (button.y<0 ? vector(-.84,-.46,.39) :
       vector(-.22,.48,button.x<.29 ? .93 : -.93)) :
     focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
     hands ? vector(.18,1,.29) : oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
@@ -1278,6 +1280,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   let variant = "", presented = "";
   const cut = () => variant === "foil" ? 3 : variant === "gold" ? 2 : 0;
   let focus: FocusPort | undefined;
+  let atRest=false;
   const listeners = new AbortController();
   const signal = listeners.signal;
   function announce(name: string) {
@@ -1292,7 +1295,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     canvas.setAttribute("aria-busy","true");
     canvas.removeAttribute("data-ready");
     framing=true;
-    frame(stage,camera,controls,view,focus,tip,anatomy,geometry.listening?.seats[station]);
+    frame(stage,camera,controls,view,focus,tip,anatomy,geometry.listening?.seats[station],atRest);
     framing=false;
   }
   function reset() {
@@ -1570,7 +1573,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     get backend(){return backend},
     blankVolume, rings,
     draw(name:string, probe:Float32Array, next:string,
-      {tap=0, window, port=-1, inside=false}: {tap?:number; window?:Float32Array; port?:number; inside?:boolean} = {}) {
+      {tap=0, window, port=-1, inside=false, rest=false}: {tap?:number; window?:Float32Array; port?:number; inside?:boolean; rest?:boolean} = {}) {
       if (disposed) return;
       const count=probe.length>=sample.length ? sample.length : hydraulic;
       const row=probe.length===count ? probe : probe.subarray(0,count);
@@ -1605,7 +1608,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.
       const key = name==="reed" || name==="bore" ? undefined : keys[port];
-      if (view!==name || focus!==key || zoom || moved) {
+      if (view!==name || focus!==key || atRest!==rest || zoom || moved) {
+        atRest=rest;
         focus=key;
         view=name;
         reframe();

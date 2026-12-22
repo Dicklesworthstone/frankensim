@@ -179,6 +179,16 @@ try {
       await page.selectOption("#grip", "8");
       await page.waitForSelector('#oboe[data-ready="hands"]');
       assert.match(await page.textContent("#bodyReading"), /Hole 3 .*Stroke .*Flexor /s);
+      await page.selectOption("#grip", "9");
+      let load = 0.69 * 9.80665 / Math.sqrt(2);
+      for (let i = 0; i < 9; i++) {
+        load += (i === 8 ? -1 : 1) * opening.readFloatLE(4 * (stride + 5*i + 2));
+      }
+      const [rest, pulp] = (await page.textContent("#bodyReading")).split("\n");
+      assert.equal(rest, "Rest ≈ " + load.toFixed(2) + " N");
+      const d = parseFloat(pulp.split("≈ ")[1]) / 1000;
+      assert(Math.abs(220 * d + 1.2e8 * d ** 3 - load) < 0.05, pulp);
+      await page.selectOption("#grip", "8");
       await page.click('[data-body="lips"]');
       await page.click("#findBreath");
       // Compare with the actual chamber and mouth observations saved

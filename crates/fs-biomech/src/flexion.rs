@@ -6,6 +6,10 @@ use crate::pulp::Relaxing;
 // opposed-thumb joint ratios. The numeric table is also a Rust array.
 const INDEX: [[f64; 3]; 7] = include!("../../../data/anatomy/human/flexion.json");
 
+// Relaxed and transient stiffness (N/m), cubic stiffness (N/m³) and
+// relaxation time (s). The static support view uses this same pad.
+const PAD: [f64; 4] = include!("../../../data/anatomy/human/flexion_pad.json");
+
 /// Rotary lever operating a translating, preloaded slider through a
 /// unilateral viscoelastic pad. Stops arrest velocity without rebound.
 #[derive(Clone, Copy)]
@@ -288,6 +292,7 @@ impl Press {
             extensor += scale * ratio[i] * dorsal[i];
         }
         let excursion = if thumb { 0.0039 } else { 0.0032 };
+        let [relaxed_n_m, transient_n_m, cubic_n_m3, relaxation_s] = PAD;
         Self {
             lever: PaddedLever {
                 inertia_kg_m2: inertia,
@@ -298,10 +303,10 @@ impl Press {
                 preload_n,
                 spring_rise_fraction: 0.5,
                 drag_n_s_m: 0.22,
-                relaxation_s: 0.006,
-                relaxed_n_m: 220.,
-                transient_n_m: 420.,
-                cubic_n_m3: 1.2e8,
+                relaxation_s,
+                relaxed_n_m,
+                transient_n_m,
+                cubic_n_m3,
             },
             state: LeverState::default(),
             flexor: Tendon {

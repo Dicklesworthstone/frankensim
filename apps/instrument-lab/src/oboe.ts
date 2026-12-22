@@ -2,6 +2,7 @@ import "./oboe.css";
 // @ts-expect-error Shared post-solve autocorrelation in the Partita packer.
 import { frequency } from "../tools/oboe-pitch.mjs";
 import { createOboeStage, fingerPorts } from "./oboeStage";
+import { thumbRest } from "./oboeMechanism";
 import { oralValve } from "./anatomy/valve";
 import { contactForce } from "./windAnatomy";
 import { createScore } from "./oboeScore";
@@ -595,6 +596,10 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
   } else if (view === "mouth") {
     readout.textContent = (row[45]! > 0 ? "Tongue load " + contactForce(row[45]!) : "Tongue clearance " + mm(46))
       + "\nLips " + contactForce(row[49]!) + " / " + contactForce(row[50]!);
+  } else if (digit === 9) {
+    const { force, depth } = thumbRest(row);
+    readout.textContent = "Rest ≈ " + contactForce(force) + "\nPad compression ≈ " +
+      (1000 * depth).toFixed(2) + " mm";
   } else if (digit >= 0) {
     const j = 5 * digit;
     readout.textContent = "Hole " + (port + 1) + " · Stroke " + mm(j + 1)
@@ -605,7 +610,7 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
     readout.textContent = "Total key load " + contactForce(load);
   }
   stage?.draw(view, bodyRow.subarray(0, 119 + count), variant(), {
-    port, inside: section.getAttribute("aria-pressed") === "true",
+    port, rest: digit === 9, inside: section.getAttribute("aria-pressed") === "true",
   });
 }
 function choose(name: string, port = view === name ? pin : -1) {
