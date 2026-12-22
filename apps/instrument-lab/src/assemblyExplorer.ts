@@ -7,6 +7,7 @@ import contactUrl from "../../../examples/system/atkins1964/al6061t6-lathe-0p30u
 import diaphragmUrl from "../../../examples/assemblies/diaphragm_pressure_step.fsim?url";
 import pickupsUrl from "../../../examples/assemblies/diaphragm_pickups.fsim?url";
 import gasSpringUrl from "../../../examples/assemblies/diaphragm_gas_spring.fsim?url";
+import couplingUrl from "../../../examples/assemblies/pneumatic_coupling.fsim?url";
 import strikeUrl from "../../../examples/assemblies/drum_strike.fsim?url";
 import hickoryUrl from "../../../crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk?url";
 import nitrogenUrl from "../../../examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk?url";
@@ -29,6 +30,10 @@ const examples = new Map<string, { assets: string[]; dtS: number; hint?: string;
   ["gas-spring", {
     assets: [gasSpringUrl, filmUrl, nitrogenUrl], dtS: 1 / 192_000,
     hint: "The same film now seals a nitrogen chamber at 90 kPa. Leave ambient at its balancing force. Run to see how the gas changes the spacing of the peaks, then reset and reverse thrust to compress the gas.",
+  }],
+  ["coupling", {
+    assets: [couplingUrl, filmUrl, nitrogenUrl], dtS: 1 / 192_000,
+    hint: "A drives B through nitrogen alone. Reset before each run and leave both ambient loads unchanged. Set drive_b to 0.03 N to keep the gas pressure steady or −0.03 N to hear a higher pitch. Listen to side_a alone to avoid cancellation on a mono speaker.",
   }],
   ["strike", {
     assets: [strikeUrl, filmUrl, hickoryUrl, nitrogenUrl], dtS: 1 / 48_000, fullScalePa: 500,

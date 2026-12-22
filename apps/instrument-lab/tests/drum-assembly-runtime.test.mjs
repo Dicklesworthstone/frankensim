@@ -152,17 +152,20 @@ test(
   },
 );
 
+function loadCell(name) {
+  const bytes = rel => new Uint8Array(fs.readFileSync(path.join(repoRoot, rel)));
+  return AssemblyRuntimeSession.load(api.WasmRuntime, bytes(`examples/assemblies/${name}.fsim`),
+    [bytes('crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk'),
+      bytes('examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk')]);
+}
+
 // G1. A volume change dV on an insulated gas adds stiffness γ p (dV/dq)² / V.
 // For the fundamental of the circular film, (dV/dq)² = 4 A / (j² ρ h).
 test(
   'the same PET film stiffens against a sealed nitrogen volume under a uniform pressure step',
   { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
   () => {
-    const bytes = rel => new Uint8Array(fs.readFileSync(path.join(repoRoot, rel)));
-    const session = AssemblyRuntimeSession.load(api.WasmRuntime,
-      bytes('examples/assemblies/diaphragm_gas_spring.fsim'),
-      [bytes('crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk'),
-        bytes('examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk')]);
+    const session = loadCell('diaphragm_gas_spring');
     try {
       assert.equal(session.probe('chamber_pressure').unit, 'Pa');
       assert.notEqual(session.probe('chamber_pressure').kind, 'microphone');
@@ -188,6 +191,59 @@ test(
     }
   },
 );
+
+// G1/G3. Volume depends on q_a − q_b, so the gas stiffness has eigenvalues
+// zero and twice the single-face value. Both probes point out of the cell.
+test('a sealed cell transmits a load in either direction without compressing under common motion',
+  { skip: !hasWasmPkg && 'Build fs-runtime-wasm for the lab or Node' }, () => {
+    const s = loadCell('pneumatic_coupling');
+    const force = 0.03, area = Math.PI * 0.1 ** 2, depth = 0.1;
+    const volume = area * depth, pressure = 90000, bulk = 1.4 * pressure;
+    function run(a, b) {
+      s.retrigger();
+      s.setInput('drive_a', a);
+      s.setInput('drive_b', b);
+      const left = [], right = [], rises = [];
+      let drop = 0;
+      for (let i = 0; i < 1536; i++) {
+        for (let k = 0; k < 4; k++) s.step(1 / 192000);
+        const { side_a: x, side_b: y, cell_pressure: p, cell_volume: v } = s.readNamedProbes();
+        // An outward load expands the sealed parcel. Check the signed
+        // small-signal adiabatic law even when the two motions cancel.
+        assert.ok(Math.abs(p - pressure + bulk * (v / volume - 1)) < 0.01);
+        if (a === b) {
+          assert.ok(Math.abs(v / volume - 1) < 1e-12);
+          assert.ok(Math.abs(p - pressure) < 1e-8);
+        }
+        drop = Math.max(drop, pressure - p);
+        if (i >= 480 && left.at(-1) <= 0 && x > 0) rises.push(i);
+        left.push(x);
+        right.push(y);
+      }
+      return { left, right, drop, rises };
+    }
+    try {
+      const j = 2.404825557695773, surfaceMass = 1390 * 0.0001;
+      const spring = 800 * (j / 0.1) ** 2, gas = 8 * bulk / (depth * j ** 2);
+      for (const sign of [1, -1]) {
+        const { left, right, drop, rises } = run(force, sign * force);
+        assert.ok(left.every((x, i) => Math.abs(x + sign * right[i]) < 1e-10));
+        const k = sign === 1 ? 0 : gas;
+        const hz = Math.sqrt((spring + k) / surfaceMass) / (2 * Math.PI);
+        assert.ok(rises.length >= 4);
+        const measured = 48000 * (rises.length - 1) / (rises.at(-1) - rises[0]);
+        assert.ok(Math.abs(measured / hz - 1) < 0.03, `${measured} Hz vs ${hz} Hz`);
+        // The first peak of the lightly damped step is close to twice the static load share.
+        const peak = 2 * force / area * k / (spring + k);
+        assert.ok(Math.abs(drop - peak) < (k ? 0.03 * peak : 1e-8), `${drop} Pa vs ${peak} Pa`);
+      }
+      const forward = run(force, 0).right;
+      assert.ok(forward.some(x => Math.abs(x) > 0.001));
+      assert.deepEqual(run(0, -force).left, forward);
+    } finally {
+      s.dispose();
+    }
+  });
 
 test(
   'drum_strike.fsim runs through apps/instrument-lab AssemblyRuntimeSession matching native Rust bits',

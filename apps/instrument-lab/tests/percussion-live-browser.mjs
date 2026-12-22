@@ -271,6 +271,32 @@ try {
     }
     assert.equal(await page.innerText("#steps"), pausedSteps);
 
+    // The two outside microphones face opposite ways. Equal forces cancel
+    // in mono, while opposite forces expand the gas and the signals add.
+    await page.selectOption("#example", "coupling");
+    await page.click("#load");
+    const drive = page.locator('#inputs input[name="drive_b"]');
+    await drive.waitFor();
+    assert.deepEqual(await page.locator("#monitor option").allTextContents(), ["side_a / side_b", "side_a", "side_b"]);
+    for (const sign of [1, -1]) {
+      assert.equal(await drive.inputValue(), "0");
+      await drive.fill(String(sign * 0.03));
+      await drive.press("Tab");
+      await page.getByText(/Accepted.*next simulation step/).waitFor();
+      await page.click("#run");
+      await page.waitForFunction(() => Number(document.querySelector("#steps").textContent) >= 1280);
+      await page.click("#pause");
+      await page.waitForSelector("#listen:enabled");
+      await page.click("#listen");
+      const [a, b] = await page.evaluate(() => [0, 1].map(i => [...played.getChannelData(i)]));
+      assert.equal(a.length, Number(await page.innerText("#steps")) / 4);
+      assert.ok(a.some(x => Math.abs(x) > 0.01));
+      assert.ok(a.every((x, i) => Math.abs(x + sign * b[i]) < 1e-8));
+      await page.click("#reset");
+      await page.waitForFunction(() => document.querySelector("#steps").textContent === "0");
+      assert.ok(await page.isDisabled("#listen"));
+    }
+
     // The explorer and live panel must hear the same strike, even though
     // one reads accepted trace rows and the other streams stereo blocks.
     await page.selectOption("#example", "strike");

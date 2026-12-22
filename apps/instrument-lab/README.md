@@ -73,7 +73,7 @@ from the same directory. A partial pair fails explicitly. For a checkout
 without either generated pair, build the module below before starting Vite.
 
 Choose the forced oscillator, two-body thermal example, open diaphragm,
-opposing microphones, sealed gas spring or two-head drum. You can also select
+opposing microphones, sealed gas spring, coupled diaphragms or two-head drum. You can also select
 your own `.fsim` file and material or interface packs. Vite bundles the
 examples and their packs. Custom files stay in the browser. Loading uses the same native
 admission, material catalog and lowering path as the generic drum.
@@ -90,6 +90,23 @@ to keep the film at rest. This example retains only the fundamental mode.
 Leave the exterior load at its balancing value and compare the spacing of
 the peaks. The gas now resists the film’s motion. The one-mode film and
 lumped gas omit spatial cavity resonances.
+
+**Two diaphragms coupled by gas** puts [identical films](../../examples/assemblies/pneumatic_coupling.fsim)
+at opposite ends of the nitrogen cell. Only A is driven at first. The second
+microphone hears B through its own motion. Each face radiates into its own
+baffled half-space. Both drive forces use the same positive axis.
+
+Reset between runs, keep `drive_a` at 0.03 N and compare the following.
+
+| `drive_b` | Motion | What to check |
+|---|---|---|
+| 0 N | Gas transfers the load to B | Both microphones respond |
+| 0.03 N | The films move together | `cell_pressure` stays flat and the microphones have opposite signs |
+| −0.03 N | The films move apart and back | Pressure oscillates and both microphones agree |
+
+Choose **side_a** to compare pitch. A mono mix can cancel the equal-drive
+case. Each film retains one mode. The gas has uniform pressure, so this
+example cannot resolve travel time inside the cell.
 
 **Two drumheads and a hickory strike** loads the live panel’s
 [drum assembly](../../examples/assemblies/drum_strike.fsim). The tip drives
