@@ -4,7 +4,9 @@
 use crate::bar_strike::card::Card;
 use fs_exec::Cx;
 use fs_material::OrthotropicElastic;
-use fs_modal::{ModalError, ModePair, SliceOptions, WindowPlan, slice_windows};
+use fs_modal::{
+    ModalError, ModePair, SliceOptions, WindowPlan, slice_windows, slice_windows_refined,
+};
 use fs_solid::linear3::tet10::{
     BoundaryProjection, QuadraticTetProblem, TetQuadrature, promote_p1_to_p2,
 };
@@ -159,7 +161,7 @@ pub fn assemble(
 
 pub(crate) fn slice_options(card: &Card) -> SliceOptions {
     let mut o = SliceOptions {
-        max_lanczos: 2048,
+        max_lanczos: 512,
         max_restarts: 48,
         ritz_tol: 1e-13,
         mass_diagonal_equilibration: true,
@@ -167,7 +169,6 @@ pub(crate) fn slice_options(card: &Card) -> SliceOptions {
     };
     // A window holds a few modes: a bounded Krylov budget per window, and the card's factor cap each
     // (1 GiB unless the row `window_factor_gib` raises it).
-    o.max_lanczos = 512;
     o.ldlt.max_factor_bytes = Some(card.window_factor_bytes);
     o
 }
@@ -179,16 +180,30 @@ pub(crate) fn slice_options(card: &Card) -> SliceOptions {
 /// so the card's count is tried first and then the next three. Each attempt is a complete certified window
 /// plan, so a success is as good as any other. A refused attempt keeps its reason (`refusal`): it goes to
 /// stderr as it happens, so a later count's success does not lose it, and if all four refuse the error
-/// carries all four.
+/// carries all four. Only the last plan may spend a remaining shifted solve per
+/// over-wide mode on refinement. This preserves the first passing plan, including
+/// when a later count already worked without refinement.
 pub fn band_modes(
     card: &Card,
     a: &TetElasticAssembly,
     cx: &Cx<'_>,
 ) -> Result<Vec<ModePair>, String> {
     let mut refused = Vec::with_capacity(4);
-    for n in card.windows..card.windows + 4 {
-        match band_modes_in(card, a, cx, n) {
-            Ok(modes) => return Ok(modes),
+    let last = card.windows + 3;
+    let options = slice_options(card);
+    for n in card.windows..=last {
+        let solve = if n == last {
+            slice_windows_refined
+        } else {
+            slice_windows
+        };
+        let plan = window_plan(card, n);
+        match solve(&a.stiffness, &a.mass, &plan, &options, cx) {
+            Ok(report) => {
+                let mut modes: Vec<_> = report.reports.into_iter().flat_map(|w| w.modes).collect();
+                canonical_phase(&mut modes);
+                return Ok(modes);
+            }
             Err(e) => {
                 let reason = refusal(card, n, &e);
                 eprintln!("bar_strike {}: window plan refused: {reason}", card.name);
@@ -266,19 +281,6 @@ pub(crate) fn window_plan(card: &Card, n: usize) -> WindowPlan {
         maximum_relative_halfwidth: card.maximum_relative_halfwidth,
         coordinates: None,
     }
-}
-
-fn band_modes_in(
-    card: &Card,
-    a: &TetElasticAssembly,
-    cx: &Cx<'_>,
-    n: usize,
-) -> Result<Vec<ModePair>, ModalError> {
-    let plan = window_plan(card, n);
-    let report = slice_windows(&a.stiffness, &a.mass, &plan, &slice_options(card), cx)?;
-    let mut modes: Vec<ModePair> = report.reports.into_iter().flat_map(|w| w.modes).collect();
-    canonical_phase(&mut modes);
-    Ok(modes)
 }
 
 pub fn hz(m: &ModePair) -> f64 {

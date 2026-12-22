@@ -95,6 +95,11 @@ output changes.
   specimen equivalence or authenticated authorship.
 - `bar_strike::tube` delegates Doutaut-Matignon-Chaigne wall loss and Levine-Schwinger
   open-end impedance directly to `fs_duct::closed_open`.
+- The elastic band keeps the first passing window count. On the fourth and
+  final count `fs_modal::slice_windows_refined` may spend one unused shifted
+  solve per over-wide mode on projected inverse iteration. The original
+  pencil, half-width limit, work and factor budgets still apply. This tests
+  the discrete eigensolve only. Mesh error and physical tuning are separate.
 - The load card supplies mass in kg, Rayleigh coefficients in 1/s and s,
   and an optional dimensionless whole-mode loss factor. The reader rejects
   ambiguous entries and viscosity in Pa s. `fs_material::visco` evaluates

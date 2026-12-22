@@ -633,6 +633,31 @@ fn arc_profile_is_flat_in_the_middle_and_full_thickness_outside_the_cut() {
     assert!((p.thickness(l, t, x) - expected).abs() < 1e-15);
 }
 
+/// G2 regression. All four unrefined counts exceeded the residual cap on
+/// this free body. Exercise the published mesh and band, including torsion.
+#[test]
+#[ignore = "full 30,849-DOF TET10 band solve, up to eight workers"]
+fn full_a3_resolves_the_complete_band_at_the_original_limit() {
+    let description = super::description::BarInstrumentDescription::load(
+        &root().join("data/instruments/descriptions/marimba/description.tsv"),
+    )
+    .unwrap();
+    let card = description
+        .lower_card("marimba-a3-hill-tubetuned-rosewood-rubber", &root())
+        .unwrap();
+    assert_eq!(
+        (card.band_hz, card.maximum_relative_halfwidth),
+        (3020., 1e-8)
+    );
+    let s = structure(&card, 1, card.density_kg_m3).unwrap();
+    assert_eq!((s.free_dofs, s.rigid.len(), s.modes.len()), (30_849, 6, 8));
+    assert!(s.modes.windows(2).all(|w| w[0].lambda < w[1].lambda));
+    for mode in &s.modes {
+        assert!((20.0..=card.band_hz).contains(&bar::hz(mode)));
+        assert!((0.0..=card.maximum_relative_halfwidth).contains(&(mode.residual / mode.lambda)));
+    }
+}
+
 /// A refused window plan keeps its reason. With the certificate cap below any residual every count tried
 /// refuses, and the error names all four: the count, the window over the cap (k of n with its span in Hz,
 /// the one holding the passing plan's lowest mode) and the owner's code for that limit.
