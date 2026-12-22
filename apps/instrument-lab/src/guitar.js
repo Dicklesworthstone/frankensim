@@ -1187,6 +1187,20 @@ function setup(){
   window.addEventListener("keyup",e=>release(e.code));
   new ResizeObserver(()=>{score($("roll"),player);redraw();}).observe($("scrub"));
   show("whole");
+  // Resolve a study link against this performance. A sample number
+  // would go stale as soon as a player changed the phrasing.
+  return async function openStudy(params){
+    const name=params.get("view");
+    const key=name==="fretting"?"pads":name==="picking"?"nails":name==="wrist"?"wrist":null;
+    if(!key||view!=="whole"||instrumentFrame!=="anatomy"||tr.manual||tr.playing||!$("error").hidden)return;
+    const i=params.has("note")?Number(params.get("note"))-1:
+      player.events.findIndex(e=>key==="pads"?e[10]>0:!e[7]);
+    if(!Number.isInteger(i)||!player.events[i])return;
+    enlarge(key);
+    stage?.frame("anatomy");
+    await pauseAt(i);
+    redraw();
+  };
 }
 
 function stringControls(source){
@@ -1232,7 +1246,7 @@ async function start(){
   assembly=instrument(collection,$("courses").value+$("build").value);
   stringControls(assembly.player);
   transport=new Transport(module,assembly,redraw,fail);
-  setup();
+  const openStudy=setup();
   const loadingSound=change();
   makeStage($("model"),collection,fail).then(s=>{
     stage=s;
@@ -1243,5 +1257,6 @@ async function start(){
     console.error(e);
   });
   await loadingSound;
+  await openStudy(new URLSearchParams(location.search));
 }
 start().catch(fail);
