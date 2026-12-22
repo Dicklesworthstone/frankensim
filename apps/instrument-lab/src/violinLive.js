@@ -19,9 +19,12 @@ const hints={
   legato:'Overlap notes for one stroke.',
   detache:'Each fresh note has its own bow.',
   martele:'The hair catches, then the arm accelerates.',
-  staccato:'A short stroke, even when you hold a key.'
+  staccato:'A short stroke, even when you hold a key.',
+  portato:'Overlap notes for gentle accents on one bow.',
+  tremolo:'Hold a note for rapid changes of bow.'
 }
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
+const tremoloRate=$('tremoloRate')
 const ns='http://www.w3.org/2000/svg'
 function shape(group,tag,attrs){
   const el=document.createElementNS(ns,tag)
@@ -116,7 +119,7 @@ let shownDynamics,shownPressure,shownVibrato
 function bowCommand(){
   const [level,pressure,vibrato]=sliders.map(s=>Number(s.value)/100)
   const bow={level,pressure,vibrato}
-  return {type:'controls',station:0,stroke:player?.legato?'legato':stroke,
+  return {type:'controls',station:0,stroke:player?.legato?'legato':stroke,rate:Number(tremoloRate.value),
     ...player?violinMidi.bowGesture(bow,player):bow}
 }
 function options(){
@@ -129,6 +132,11 @@ function options(){
   if(p!==shownPressure){$('pval').textContent=p+'%';shownPressure=p}
   if(v!==shownVibrato){$('vval').textContent=v+'%';shownVibrato=v}
   if(ready)post(bowCommand())
+}
+function showRate(){
+  const value=tremoloRate.value
+  $('tremoloValue').textContent=value+' / s'
+  tremoloRate.setAttribute('aria-valuetext',value+' strokes per second')
 }
 let pressed,litStrings
 function showNotes(){
@@ -402,7 +410,9 @@ async function boot(ctx){
   if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
-  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card,ringFrames:setup.ringFrames,grip:setup.grip}})
+  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,
+    outputChannelCount:Array(8).fill(1),
+    processorOptions:{module,card,ringFrames:setup.ringFrames,grip:setup.grip,crossing:setup.crossing}})
   const mix=ctx.createGain()
   mix.gain.value=.5
   const kernels=new Float32Array(model.buffer,setup.cardBytes)
@@ -460,7 +470,12 @@ async function boot(ctx){
     }
     if(!(data instanceof Float32Array))return
     if(roomTimer!==undefined){clearTimeout(roomTimer);roomTimer=undefined}
-    try{if(ctx.state==='running')probes(data)}
+    try{
+      if(ctx.state==='running'){
+        if(physical)drawStrokes(data)
+        probes(data.subarray(0,152))
+      }
+    }
     finally{unit.port.postMessage(data,[data.buffer])}
   }
 }
@@ -520,6 +535,7 @@ function enable(){
   }catch(e){fail(e)}
 }
 function resetMeters(){
+  drawStrokes()
   if(physical)study(rest)
   for(let i=0;i<4;i++){
     dots[i].setAttribute('opacity','0')
@@ -536,6 +552,22 @@ function resetMeters(){
   $('bow').setAttribute('opacity',.66)
   traceSamples=undefined
   trace(false)
+}
+function drawStrokes(data){
+  const c=$('draws'),g=c.getContext('2d'),h=c.height,w=c.width
+  g.clearRect(0,0,w,h)
+  g.fillStyle='#294048'
+  g.fillRect(0,h/2-1,w,2)
+  for(let i=1;i<4;i++)g.fillRect(i*w/4,6,2,h-12)
+  if(!data)return
+  const path=data.subarray(152),step=2*w/path.length
+  for(let x=0,j=data[79];x<w;x+=step,j=(j+2)%path.length){
+    const speed=path[j],load=path[j+1]
+    if(load<.01)continue
+    const size=2+16*load/2.3
+    g.fillStyle=speed>=0?mint:gold
+    g.fillRect(x,h/2-54*speed-size/2,step,size)
+  }
 }
 function placeBow(p,lane){
   // Travel measures the distance from the frog to the string. As it
@@ -681,6 +713,7 @@ function readyMessage(){
 }
 function instructions(){
   $('articulation').hidden=!melody||!physical
+  tremoloRate.parentElement.hidden=!melody||!physical||stroke!=='tremolo'
   $('strokeHint').textContent=(physical?hints[stroke]:'Independent draws.')+' Play any note to take over.'
   $('handGuide').hidden=!physical
   $('soloGuide').hidden=!melody
@@ -744,7 +777,15 @@ surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
   expression=undefined
   $('gesture').hidden=true
 }
-$('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);$('firm').value=$('firm').defaultValue;playerOptions();slide(false);articulation('legato')}
+$('reset').onclick=()=>{
+  for(const s of [...sliders,tremoloRate,$('firm')])s.value=s.defaultValue
+  showRate()
+  playerOptions()
+  slide(false)
+  articulation('legato')
+}
+showRate()
+tremoloRate.oninput=()=>{showRate();options()}
 sliders.forEach(s=>s.oninput=options)
 $('start').onclick=enable
 if(offerMidi){
@@ -1018,6 +1059,7 @@ function playerOptions(){
 $('physical').onclick=()=>{
   stop()
   physical=!physical
+  $('bowTrail').hidden=!physical
   if(!physical&&view>=7)view=0
   showStage()
   $('physical').textContent=physical?'One bow':'Independent'

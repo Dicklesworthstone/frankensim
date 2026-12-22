@@ -68,6 +68,18 @@ button:hover{border-color:var(--sun)}
 #meter{border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(80px,2fr) repeat(3,minmax(86px,1fr));padding:11px 20px;align-items:center;gap:18px}
 #meter div{border-left:1px solid var(--line);padding-left:18px;min-width:0}
 #trace{width:100%;height:45px;display:block}
+#stageLeft{display:flex;min-width:0;flex-direction:column}
+#picture{flex:auto}
+#bowTrail{border-top:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:0 18px;color:var(--mute);font:11px/1 var(--mono)}
+#bowTrail div{display:grid;gap:11px;white-space:nowrap}
+#bowTrail div:last-child{text-align:right}
+#bowTrail div:first-child span:first-child{color:var(--sea)}
+#bowTrail div:first-child span:last-child{color:var(--sun)}
+#draws{display:block;flex:1;min-width:0;height:56px}
+@media(max-width:620px){
+ #bowTrail{padding:0 9px;gap:8px;font-size:10px}
+ #draws{height:44px}
+}
 #meter output{display:block;font:15px/1.5 var(--mono);color:var(--sea)}
 #controls{display:flex;flex-direction:column;justify-content:space-between;gap:12px;border-left:1px solid var(--line);padding:18px 22px}
 #articulation{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;grid-column:1/-1}
@@ -76,6 +88,7 @@ button:hover{border-color:var(--sun)}
 #articulation button[aria-pressed=true]{background:var(--sun);border-color:var(--sun);color:#301d0a}
 #articulation button:focus-visible{outline:2px solid var(--sea);outline-offset:2px}
 #controls label,#controls .row:last-child{font-size:14px}
+#controls label[for=tremoloRate]{grid-column:1/-1}
 #controls output{float:right;color:var(--sun);font:13px/1.5 var(--mono)}
 input{width:100%;accent-color:var(--sun);display:block;cursor:pointer;margin:4px 0 0;height:24px}
 #reset{color:var(--mute);background:transparent;border:0;padding:0;font-size:13px;min-height:32px}
@@ -153,7 +166,7 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #controls{gap:6px 11px;padding:6px 10px;grid-template-columns:repeat(3,minmax(0,1fr))}#controls label,#controls .row:last-child,#reset,.switch{font-size:12px}
  #controls .row:last-child{grid-column:2/4;justify-self:end}
  #controls .row:first-child{grid-row:1;z-index:1;justify-self:start}
- #articulation{grid-template-columns:repeat(4,minmax(0,1fr))}
+ #articulation{grid-template-columns:repeat(3,minmax(0,1fr))}
  #articulation button{font-size:12px;flex-direction:column;gap:3px;min-height:42px}
  #articulation svg{width:28px}
  #controls output{font-size:11px}#controls input{margin:0}

@@ -1,7 +1,7 @@
 // A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
 class MovingContactProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions: {module,card,ringFrames=0,grip}}){
+  constructor({processorOptions: {module,card,ringFrames=0,grip,crossing}}){
     super()
     if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
     const v=this.v=new WebAssembly.Instance(module).exports
@@ -11,15 +11,30 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     if(grip){
       new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
       if(!v.grasp(grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid bow hold')
+      if(!v.crossing_speed(...crossing))throw Error('Invalid wrist sweep')
     }
-    if(ringFrames&&!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
+    if(ringFrames){
+      if(!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
+      // Let the hair leave the string before the stopping finger comes
+      // up. Hold for 165 ms and unload over 190 ms. After three seconds
+      // of rest lay the fingers lightly across the strings. A new note
+      // interrupts either gesture in the shared player.
+      if(grip&&(!v.rest_after(3*sampleRate,.15)||!v.let_go(165*48,190*48)))
+        throw Error('Invalid release gesture')
+    }
     this.ringFrames=ringFrames||96000
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
     this.limbs=new Float32Array(v.memory.buffer,v.limbs(),68)
-    this.packet=new Float32Array(152)
+    // Two seconds at one reading per 256 audio frames. Keep recording
+    // while the browser is drawing the previous packet.
+    this.path=new Float32Array(2*375)
+    this.cursor=0
+    this.packet=new Float32Array(152+this.path.length)
     this.human=false
     this.stroke='legato'
+    this.activeStroke=0
+    v.tremolo_rate(8)
     this.waiting=0
     this.preparation=new Uint32Array(4)
     this.countdown=0
@@ -71,7 +86,8 @@ class MovingContactProcessor extends AudioWorkletProcessor {
   }
   controls(m){
     if(m.stroke)this.stroke=m.stroke
-    if(this.human&&m.speed!==undefined)this.v.draw(m.speed,m.vibrato,m.pressure)
+    if(m.rate!==undefined)this.v.tremolo_rate(m.rate)
+    if(m.speed!==undefined)this.v.draw(m.speed,m.vibrato,m.pressure)
     else this.v.controls(m.level,m.vibrato,m.pressure)
     // Metres from the bridge. Zero lets the arm choose from the load.
     if(m.station!==undefined)this.v.station(m.station)
@@ -83,13 +99,24 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     // packet, slide or return to the key below a trill.
     const fresh=!m.motion&&!m.restore&&(m.restrike||m.attack||!m.slide)
     const kind=m.solo&&this.human&&fresh?(
+      this.stroke==='portato'?4:this.stroke==='tremolo'?5:
       this.stroke==='martele'?2:this.stroke==='staccato'?3:this.stroke==='detache'||m.restrike?1:0):0
-    const join=this.running&&(m.motion||m.restore||!this.release)
+    // A slur carries the current arm motion. The first long draw after
+    // short bows or tremolo has to start its own stroke. The next finger
+    // can then join it. A bend of the current key never starts that draw.
+    const newDraw=fresh&&!kind&&(this.activeStroke===2||this.activeStroke===3||this.activeStroke===5)
+    const join=!newDraw&&this.running&&(m.motion||m.restore||!this.release)
     // Do the handover on one audio tick. A release from a short tap
     // must never turn the next melody note into a double stop.
     if(m.solo)for(let j=0;j<4;j++)if(j!==i&&(this.running&(1<<j)))this.lift(j)
-    const slide=m.slide&&!kind&&!m.restrike
-    if(fresh||!(this.running&bit))this.preparation[i]=this.v.articulation(kind)
+    const slide=m.slide&&!kind&&!m.restrike&&!newDraw
+    // A bend can transfer the same finger across a string boundary. It
+    // carries the existing stroke, without another catch on the new wire.
+    if(fresh||!join){
+      this.activeStroke=kind
+      this.preparation[i]=this.v.articulation(kind)
+    }
+    else if(!(this.running&bit))this.preparation[i]=0
     if(m.solo&&this.human)this.v.melody(i,m.stop,slide,!kind&&join)
     else this.v.note(i,m.stop,m.effort,slide)
     if(m.interrupted){
@@ -149,6 +176,19 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         this.port.postMessage('fault')
         return false
       }
+      // Use the first solved segment end at or after each mark. Never
+      // split the audio clock for a display update. One shared velocity,
+      // hand load summed across both strings of a double stop.
+      if(this.clock%256<block){
+        let load=0,speed=0
+        if(this.human)for(let i=129;i<4*135;i+=135){
+          load+=this.output[i+1]
+          if(this.output[i+1]>0)speed=this.output[i]
+        }
+        this.path[this.cursor++]=speed
+        this.path[this.cursor++]=load
+        if(this.cursor===this.path.length)this.cursor=0
+      }
       // The solver reports segment means. Integrate them over the
       // whole host block so even a final lift keeps its preceding load.
       if(this.packet)for(let i=0;i<4;i++){
@@ -180,6 +220,8 @@ class MovingContactProcessor extends AudioWorkletProcessor {
       this.packet[78]=touched
       this.v.limbs()
       this.packet.set(this.limbs,84)
+      this.packet[79]=this.cursor
+      this.packet.set(this.path,152)
       this.port.postMessage(this.packet,[this.packet.buffer])
       this.packet=null
       this.countdown=1600

@@ -89,15 +89,21 @@ try{
     return loaded?n>.12:n===0
   },loaded)
   const heldStrokes=async()=>{
-    for(const kind of ['detache','martele','staccato']){
+    for(const kind of ['detache','martele','staccato','tremolo','portato']){
       await page.click('[data-stroke='+kind+']')
       await page.keyboard.down('KeyN')
       await loadAt(true)
       const note=await text('#heard')
       assert.equal(note,'E4')
+      if(kind==='tremolo'){
+        assert(await page.isVisible('#tremoloRate'))
+        await page.press('#tremoloRate','End')
+        assert.equal(await page.getAttribute('#tremoloRate','aria-valuetext'),'13 strokes per second')
+      }
       // A new selection is for the next note. It can't interrupt a held draw.
       await page.click('[data-stroke=legato]')
-      if(kind==='detache'){
+      assert(await page.isHidden('#tremoloRate'))
+      if(kind==='detache'||kind==='tremolo'||kind==='portato'){
         await settle(690)
         assert(parseFloat(await text('#load'))>.12)
       }else await loadAt(false)
@@ -114,6 +120,7 @@ try{
     await loadAt(false)
     await page.click('#reset')
     assert.equal(await page.getAttribute('[data-stroke=legato]','aria-pressed'),'true')
+    assert.equal(await page.inputValue('#tremoloRate'),'8')
   }
   if(phone){
     // This engine has no Web MIDI. The page must not offer it, and must still play.
@@ -150,6 +157,14 @@ try{
     assert.equal(await text('#heard'),'A4')
     await pitch(equal(69))
     await page.screenshot({path:prefix+'-playing.png'})
+    // CC 11 can park the arm without releasing the finger. Restore
+    // expression on the same key through the shared MIDI listener.
+    await midi('Keys',0xb0,11,0)
+    await page.waitForFunction(()=>document.querySelector('#speed').textContent==='0.00 m/s')
+    assert.equal(await text('#heard'),'A4')
+    await midi('Keys',0xb0,11,127)
+    await page.waitForFunction(()=>parseFloat(document.querySelector('#speed').textContent)>.1)
+    await pitch(equal(69))
     // The wheel slides the finger, and below the open string takes the next string down.
     await midi('Keys',0xe0,127,127)
     await pitch(equal(71))

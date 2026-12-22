@@ -16,7 +16,15 @@ const v=new WebAssembly.Instance(mod).exports
 for(const name of ['note','melody','articulation','ring_down','controls','draw','capacity','card','buffer','render','init','musician','station','bowed','landed','pose','bones','grasp','limbs'])if(!v[name])throw Error('Missing '+name)
 const desc=JSON.parse(read('../../data/instruments/descriptions/violin/cannone-live.json'))
 const data=fs.readFileSync(dataPath)
-const header=8*(40+desc.body_modes*10)
+const study=fs.existsSync(dataPath+'.json')?JSON.parse(fs.readFileSync(dataPath+'.json','utf8')):null
+if(study){
+  const scan=read('../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv')
+  const digest=x=>createHash('sha256').update(x).digest('hex')
+  if(study.model!==digest(data)||study.graduation?.scan!==digest(scan))
+    throw Error('Live shell and acoustic paths differ')
+}
+const modes=(study?desc.graduated:desc).body_modes
+const header=8*(40+modes*10)
 const length=(data.length-header)/64
 const keep=48000
 if(length<keep||!Number.isInteger(length))throw Error('Expected 8 x 2 complete acoustic paths')
@@ -39,8 +47,12 @@ const assembly=new Float64Array([...rows,...card.subarray(40)])
 if(assembly.byteLength>v.capacity())throw Error('Assembly exceeds the worklet capacity')
 new Float64Array(v.memory.buffer,v.card(),assembly.length).set(assembly)
 if(!v.init(assembly.byteLength))throw Error('Invalid or unresolved mechanical assembly')
+if(v.articulation(4)!==864||v.articulation(5)!==0||v.articulation(0)!==0||!v.tremolo_rate?.(8))
+  throw Error('Rebuild fs-sliding-spans for portato and adjustable bowed tremolo')
 const ringFrames=desc.ring_seconds*48000
-if(!Number.isInteger(ringFrames)||!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
+if(!Number.isInteger(ringFrames)||ringFrames<=3*48000||!v.ring_down(ringFrames))
+  throw Error('Invalid free decay budget')
+if(!v.let_go||!v.rest_after)throw Error('Rebuild fs-sliding-spans for graded finger release')
 const kernels=[]
 for(let k=0;k<16;k++){
   const h=new Float32Array(data.buffer,data.byteOffset+header+4*k*length,length)
@@ -89,11 +101,12 @@ if(midiCode.includes('</script'))throw Error('MIDI code would close its own scri
 const setup={
   bridge:desc.bridge,nut:desc.nut,cardBytes:assembly.byteLength,ringFrames,
   station:[card[6],card[16],card[26],card[36]],hair:band.width_m,radii:desc.radii,
-  sleeve:desc.sleeve,room:[9.6,14.7,6.2],source:[4.3,4.7,1.48]
+  sleeve:desc.sleeve,room:[9.6,14.7,6.2],source:[4.3,4.7,1.48],graduation:study?.graduation
 }
 // A curved middle phalanx bears on the stick. Use the same adult hand,
 // posture and thumb supports as the offline finger solver.
 const hold=desc.hold
+setup.crossing=[hold.sweep_speed_mps,hold.wrist_extension_m]
 const digits=JSON.parse(read('../../data/anatomy/human/press.json'))
 const posture=read('../../data/instruments/descriptions/players/cello-hand.tsv')
   .trim().split('\n').filter(s=>s&&!s.startsWith('#')).map(s=>s.split(/\s+/).slice(1).map(Number))
@@ -129,6 +142,7 @@ setup.hand={nut:desc.nut,bridge:desc.bridge,radii:desc.radii,
     bones:digits.map(r=>[r[0],r[1],r[2],r[8]].map(x=>x*.001))}}
 new Float64Array(v.memory.buffer,v.card(),setup.grip.length).set(setup.grip)
 if(!v.grasp(setup.grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid violin grip')
+if(!v.crossing_speed?.(...setup.crossing))throw Error('Invalid wrist sweep or outdated motor')
 v.musician(1)
 setup.limbs=[...new Float32Array(v.memory.buffer,v.limbs(),68)]
 for(const [i,nut] of setup.nut.entries()){
@@ -137,7 +151,9 @@ for(const [i,nut] of setup.nut.entries()){
 }
 // Show the actual rest pose even before the first audio gesture.
 const vars={
-  MODES:desc.body_modes,
+  MODES:modes,
+  ORIGIN:study?'Il Cannone · lighter plates':'Guarneri del Gesù, 1743',
+  PLATES:study?'This study keeps the outline of Guarneri’s 1743 Il Cannone. It uses the wood densities and plate thickness ranges reported for the 1704 Betts Stradivari. The shape of each thickness zone follows the Guarneri scan. ':'',
   STAGE:gzipSync(chunk.code).toString('base64'),SETUP:JSON.stringify(setup),
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
   BONES:JSON.stringify(bones),
@@ -150,7 +166,7 @@ const vars={
     .replaceAll('&','&amp;').replaceAll('"','&quot;')
 }
 fs.writeFileSync(out,html.replace(/@@([A-Z]+)@@/g,(_,key)=>{
-  if(!vars[key])throw Error(key)
+  if(vars[key]==null||(!vars[key]&&key!=='PLATES'))throw Error(key)
   return vars[key]
 }),{flag:'wx'})
 console.log(out,fs.statSync(out).size)

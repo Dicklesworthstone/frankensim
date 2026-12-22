@@ -1,7 +1,8 @@
 """Build live violin coefficients from the Concert assembly, with no takes or score."""
 from pathlib import Path
+import argparse
+import json
 import os
-import sys
 import numpy as np
 from modal_response import crossed_pair, resample_kernels
 import violin as v
@@ -12,11 +13,21 @@ def live_pair():
     return crossed_pair(v.SOURCE, [-.22, .76, .65], 1.6, spacing=.17, opening=np.deg2rad(110.))
 
 
-def export(basis, target):
+def export(basis, target, *, plates=None):
+    # Keep the live player's 26 mm neutral contact and reproject the
+    # eight directions there, including the paths to both microphones.
     wires = v.instrument(True)[0]
-    model = v.assembly(basis, wires, Path(os.environ["BEAM_ELEMENTS"]), {}, concert=True)
+    model = v.assembly(basis, wires, Path(os.environ["BEAM_ELEMENTS"]), {}, concert=True,
+                       recoil=plates is not None, plates=plates)
     # rad/s, loss/s, four tangential then four normal notch velocities.
-    assert model[0].shape == (178, 10)
+    card = json.loads((v.DATA/"instruments/descriptions/violin/cannone-live.json").read_text())
+    if plates is not None:
+        from violin_plates import BAND, seating
+        card = card["graduated"]
+        if BAND != card["cavity_hz"]:
+            raise ValueError("Wrong cavity band for the live player")
+    if model[0].shape != (card["body_modes"], 10):
+        raise ValueError("Wrong live violin basis")
     modes = model[0]
     # 96 kHz force to 48 kHz receiver. The response of a unit input held
     # constant must retain its sum when the filter is decimated.
@@ -29,7 +40,14 @@ def export(basis, target):
         for x in (wires, modes):
             x.astype("<f8").tofile(file)
         h.astype("<f4").tofile(file)
+    if plates is not None:
+        with Path(str(target)+".json").open("x") as file:
+            json.dump(dict(model=v.digest(target), graduation=seating(plates)), file)
 
 
 if __name__ == "__main__":
-    export(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("basis", type=Path)
+    parser.add_argument("target", type=Path)
+    parser.add_argument("--plates", type=Path, help="Seated, graduated plate assembly")
+    export(**vars(parser.parse_args()))

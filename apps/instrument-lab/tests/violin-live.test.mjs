@@ -24,10 +24,11 @@ function violin(held=true){
   new Uint8Array(v.memory.buffer,v.card(),cardBytes).set(model.subarray(0,cardBytes))
   assert(v.init(cardBytes))
   if(held){
-    const {grip}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
+    const {grip,crossing}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
     new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
     assert(v.grasp(grip.length*8,1))
     assert(v.anticipate_grip())
+    assert(v.crossing_speed(...crossing))
   }
   v.controls(.58,0,1)
   const block=new Float32Array(v.memory.buffer,v.buffer(),1080)
@@ -97,7 +98,7 @@ test('G0 refuse unresolved or incomplete assemblies without replaying the last b
   assert(block.every(x=>x===0))
 })
 
-function processor(page=html,ringFrames=0,held=true){
+function processor(page=html,ringFrames,held=true){
   // Run the embedded worklet and solver on a deterministic audio clock.
   const binary=page===html?module:new WebAssembly.Module(bytes('wasm',page))
   const input=page===html?model:bytes('model',page)
@@ -106,8 +107,9 @@ function processor(page=html,ringFrames=0,held=true){
     sampleRate:48000,AudioWorkletProcessor:class {port={postMessage(){}}},
     registerProcessor:(_,type)=>{Processor=type}
   })
-  const grip=held&&JSON.parse(page.split("data-setup='")[1].split("'")[0]).grip
-  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames,grip}})
+  const {grip,crossing,ringFrames:budget}=held?JSON.parse(page.split("data-setup='")[1].split("'")[0]):{}
+  ringFrames??=budget
+  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames,grip,crossing}})
   const outputs=Array.from({length:8},()=>[new Float32Array(128)])
   const send=data=>p.port.onmessage({data})
   const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
@@ -196,10 +198,41 @@ test('G3 striking the held key again brakes the bow without lifting the stop',()
 test('G0 grip prediction requires a mounted handle at rest',()=>{
   const {v}=violin(false)
   assert.equal(v.anticipate_grip(),0)
+  assert.equal(v.crossing_speed(2,.04),0)
   const {v:held}=violin()
+  for(const bad of [[0,.04],[NaN,.04],[Infinity,.04],[2,-1],[2,NaN]])
+    assert.equal(held.crossing_speed(...bad),0)
   held.musician(1)
   held.melody(0,0,false,false)
   assert.equal(held.anticipate_grip(),0)
+  assert.equal(held.crossing_speed(2,.04),0)
+})
+
+test('G3 a long lever slows the wrist on the way back from the top string',()=>{
+  const {v,play,block}=violin()
+  const {grip,crossing:[speed,reach]}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
+  const step=Math.max(...[6,7,8].map(i=>Math.abs(grip[i+1]-grip[i])))
+  const lane=()=>new Float32Array(v.memory.buffer,v.pose(),48)[5]
+  v.musician(1)
+  const across=string=>{
+    v.melody(string,0,false,false)
+    let frames=0
+    while(v.landed()!==(1<<string)&&frames<12000){
+      const before=lane(),x=block[131]
+      play(48)
+      // The outermost contact can be further away than bridge centre.
+      // The crossing part of the centre motion must still fit the limit.
+      const sweep=Math.abs(lane()-before)*step*(Math.min(block[131],x)+reach)
+      assert(sweep<=speed*.001+1e-6,'swept '+sweep+' m in a millisecond')
+      frames+=48
+    }
+    assert.equal(v.landed(),1<<string)
+    return frames
+  }
+  const near=across(3)
+  play(38400)
+  assert(block[131]>.3,'the bow must have drawn away from the handle')
+  assert(across(0)>near)
 })
 
 test('G3 preparing a catch changes the grip before it loads the string',()=>{
@@ -222,8 +255,8 @@ test('G3 preparing a catch changes the grip before it loads the string',()=>{
   assert(thumb('martele')<thumb('legato'))
 })
 
-test('G3 the same line can continue, turn, catch or stop under the fingers',()=>{
-  for(const stroke of ['legato','detache','martele','staccato']){
+test('G3 the same line can continue, turn, catch, pulse or stop under the fingers',()=>{
+  for(const stroke of ['legato','detache','martele','staccato','portato']){
     const {p,send,advance}=processor()
     send({type:'player',firmness:1})
     send({type:'controls',level:.58,vibrato:0,pressure:1,stroke})
@@ -245,7 +278,7 @@ test('G3 the same line can continue, turn, catch or stop under the fingers',()=>
     advance(54)
     assert.equal(p.v.landed(),2)
     assert(Math.abs(speed())>.25,stroke+' did not speak on the second note')
-    if(stroke==='legato'||stroke==='staccato')assert(speed()*start>0,stroke)
+    if(stroke==='legato'||stroke==='staccato'||stroke==='portato')assert(speed()*start>0,stroke)
     else assert(speed()*start<0,stroke)
     // Keeping a key down while bending its pitch must not fire a second bite.
     const before=speed()
@@ -273,7 +306,7 @@ test('G5 a tapped accent gets the same catch and release in 0, 1, 83 or 128 fram
       const clock=p.clock
       assert(p.process([],out.map(x=>[x.subarray(i,end)])))
       assert.equal(p.clock-clock,end-i)
-      if(!p.running)release??=p.until-96000
+      if(!p.running)release??=p.until-p.ringFrames
       i=end
     }
     assert(release>=2880+1152 && release<14000,'release at '+release)
@@ -281,6 +314,137 @@ test('G5 a tapped accent gets the same catch and release in 0, 1, 83 or 128 fram
     return {out,release}
   }
   assert.deepEqual(tap([0,1,83,128]),tap([128]))
+})
+
+test('G3 portato renews the hand pressure on a repeated note without lifting',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  send({type:'controls',level:.58,vibrato:0,pressure:1,stroke:'portato'})
+  const key={type:'note',string:1,stop:3,effort:1,solo:true}
+  send(key)
+  advance(103)
+  const before=p.output[135+129]
+  const weight=p.output[135+130]
+  send({...key,restrike:true})
+  const load=[]
+  for(let i=0;i<85;i++){
+    advance(1)
+    assert.equal(p.v.landed(),2)
+    assert(p.output[135+129]*before>0,'the arm kept moving in the same direction')
+    load.push(p.output[135+130])
+  }
+  // Portato lightens a continuing bow, then leans back in.
+  const low=Math.min(...load.slice(0,24))
+  assert(Math.min(...load)>.12,'hair lost contact during the check')
+  assert(low<.9*Math.min(weight,load.at(-1)),[weight,low,load.at(-1)].join(','))
+})
+
+test('G3 tremolo turns the bow over a seated finger through a bend and stops on lift',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const controls={type:'controls',level:.58,vibrato:0,pressure:1,stroke:'tremolo'}
+  send(controls)
+  const key={type:'note',string:1,stop:2,effort:1,solo:true}
+  send(key)
+  const turns=[]
+  let last=0
+  for(let i=0;i<390;i++){
+    if(i===112)send({...key,stop:2.25,slide:true,motion:true})
+    if(i===183)send({...controls,stroke:'legato'})
+    advance(1)
+    if(i<30)continue
+    assert.equal(p.v.landed(),2)
+    const speed=p.output[135+129]
+    if(Math.abs(speed)<.12)continue
+    if(speed*last<0)turns.push(p.clock)
+    last=speed
+  }
+  assert(turns.length>=7&&turns.length<=8,turns.join(','))
+  for(let i=1;i<turns.length;i++)assert(Math.abs(turns[i]-turns[i-1]-6000)<700,turns.join(','))
+  // A fresh connected key ends tremolo. No delayed turn can arrive
+  // under the slur, while the instrument rings or on a later attack.
+  send({...key,stop:4,attack:true})
+  advance(32)
+  const forward=p.output[135+129]
+  advance(48)
+  assert(p.output[135+129]*forward>0)
+  send({...key,effort:0})
+  advance(106)
+  assert.equal(p.running,0)
+  assert.equal(p.v.bowed(),0)
+})
+
+test('G3 a finished short bow gives the next slurred group a new draw',()=>{
+  for(const stroke of ['martele','staccato']){
+    const {p,send,advance}=processor()
+    send({type:'player',firmness:1})
+    const key={type:'note',string:1,effort:1,solo:true}
+    const bow={type:'controls',level:.58,vibrato:0,pressure:1,stroke}
+    send(bow)
+    send({...key,stop:2})
+    advance(300)
+    assert.equal(p.v.bowed(),0)
+    send({...bow,stroke:'legato'})
+    send({...key,stop:4,attack:true,slide:true})
+    advance(104)
+    const speed=p.output[135+129]
+    assert(Math.abs(speed)>.1,stroke)
+    send({...key,stop:5,attack:true})
+    advance(44)
+    assert(p.output[135+129]*speed>0,stroke)
+    assert.equal(p.v.landed(),2)
+  }
+})
+
+test('G3 changing tremolo speed finishes the part of the stroke still to travel',()=>{
+  function firstFastTurn(change){
+    const {p,send,advance}=processor()
+    send({type:'player',firmness:1})
+    const command=rate=>send({type:'controls',level:.58,vibrato:0,pressure:1,stroke:'tremolo',rate})
+    command(5)
+    send({type:'note',string:1,stop:0,effort:1,solo:true})
+    const turns=[]
+    let last=0
+    for(let i=0;i<300;i++){
+      if(i===change)command(13)
+      advance(1)
+      const speed=p.output[135+129]
+      if(Math.abs(speed)<.09)continue
+      if(speed*last<0)turns.push(p.clock)
+      last=speed
+    }
+    assert.equal(p.v.tremolo_rate(0),0)
+    assert.equal(p.v.tremolo_rate(NaN),0)
+    assert.equal(p.v.tremolo_rate(14),0)
+    const [a,b,c,d]=turns
+    assert(b<change*128&&c>change*128,turns.join(','))
+    assert(Math.abs((b-a)-48000/5)<300,turns.join(','))
+    assert(Math.abs((d-c)-48000/13)<300,turns.join(','))
+    return c
+  }
+  // Compare two commands within the same stroke to cancel the lag
+  // between muscle drive and bow reversal. A restart would shift the
+  // next turn by all 28 blocks. Retaining phase saves 5/13 of them.
+  const delta=firstFastTurn(203)-firstFastTurn(175)
+  assert(Math.abs(delta-28*128*(1-5/13))<300,String(delta))
+})
+
+test('G5 tremolo keeps the same bridge forces across audio callback sizes',()=>{
+  const draw=sizes=>{
+    const {p,send}=processor()
+    send({type:'player',firmness:1})
+    send({type:'controls',level:.58,vibrato:.6,pressure:1,stroke:'tremolo'})
+    send({type:'note',string:0,stop:4,effort:1,solo:true})
+    const out=Array.from({length:8},()=>new Float32Array(25800))
+    for(let i=0,j=0;i<out[0].length;j++){
+      const end=Math.min(i+sizes[j%sizes.length],out[0].length)
+      assert(p.process([],out.map(x=>[x.subarray(i,end)])))
+      i=end
+    }
+    assert(rms(out[0])>.01)
+    return out
+  }
+  assert.deepEqual(draw([1,83,256,33,127]),draw([128]))
 })
 
 test('G0 a tap on another string finishes before the held melody key returns',()=>{
@@ -452,14 +616,43 @@ test('G0 the edge meters include contact before a mid-block lift',()=>{
   send(reading)
   advance(1)
   assert.equal(reading[34],0,'the hand lifted after 80 frames')
+  assert(v.ring_down(p.ringFrames))
+  assert(v.rest_after(3*48000,.15))
+  assert(v.let_go(165*48,190*48))
   v.musician(1)
   v.melody(0,2,false,false)
   play(3920)
+  // The band still bears on G as it recoils. Use the actual reactions
+  // either side of the lift, even when the commanded load is zero.
+  const edge=135*4+128
+  const before=block.slice(edge,edge+2)
+  v.note(0,0,0,false)
+  play(48)
   for(let k=0;k<2;k++){
-    const expected=block[135*4+128+k]*80/128
+    const expected=(before[k]*80+block[edge+k]*48)/128
+    assert(before[k]>0 && block[edge+k]>0)
     assert(expected>0 && Math.abs(reading[76+k]-expected)<1e-6)
   }
   assert.equal(reading[78],1,'G had contact during this block')
+})
+
+test('G5 the last two seconds of strokes survive a delayed display packet',()=>{
+  const {p,send,advance}=processor()
+  let reading
+  p.port.postMessage=m=>{if(m.length)reading=m}
+  send({type:'player',firmness:1})
+  send({type:'controls',level:.58,vibrato:0,pressure:1,stroke:'tremolo'})
+  send({type:'note',string:1,stop:2,effort:1,solo:true})
+  const actual=[]
+  for(let i=0;i<400;i++){
+    advance(1)
+    if(i===399)send(reading)
+    advance(1)
+    actual.push(p.output[135+129],p.output[135+130])
+  }
+  const trace=reading.subarray(152),i=reading[79]
+  assert.equal(trace.length,750)
+  assert.deepEqual([...trace.slice(i),...trace.slice(0,i)],actual.slice(-750))
 })
 
 test('G5 phrase forces agree through a short rest inside one host quantum',()=>{
@@ -626,6 +819,30 @@ test('G0 vibrato on a fractional stop stays on the fingerboard',()=>{
   }
   assert(max<=1,'vibrato passed the nut')
   assert(min<center&&max>center,'the finger must still oscillate around the stop')
+})
+
+test('G3 the stop outlasts the draw, yields to another key and lifts in a rest',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const key={type:'note',solo:true,string:0,stop:3,effort:1}
+  const release={...key,effort:0}
+  send(key)
+  advance(132)
+  const length=p.output[128]
+  assert(Math.abs(length-2**(-3/12))<.001)
+  send(release)
+  advance(36)
+  assert.equal(p.running,0)
+  assert.equal(p.output[130],0,'bow off')
+  assert(Math.abs(p.output[128]-length)<.001,'pad still seated')
+  send({...key,stop:5})
+  advance(54)
+  assert(Math.abs(p.output[128]-2**(-5/12))<.001,'new stop')
+  assert(p.output[130]>.1,'new draw')
+  send(release)
+  advance(180)
+  assert.equal(p.output[128],1,'finger released the string')
+  assert.equal(p.output[130],0)
 })
 
 test('G3 free G loses its residual normal force before the room is left alone',()=>{
@@ -804,6 +1021,29 @@ test('G3 a bend carries one seated fingertip to the new pitch, and CC 74 moves t
   }
 })
 
+test('G3 a held note can stop and resume under continuous MIDI control',()=>{
+  for(const human of [true,false])for(const control of ['expression','breath']){
+    const {p,advance,send}=processor()
+    if(human)send({type:'player',firmness:1})
+    const move=value=>send({type:'controls',...bowGesture({level:.58,pressure:1,vibrato:0},
+      {velocity:64/127,bend:0,pressure:0,modulation:0,expression:1,timbre:0,soft:0,[control]:value})})
+    move(1)
+    send({type:'note',string:1,stop:2,effort:1,solo:true})
+    const speed=()=>Math.abs(p.output[135+129])
+    advance(110)
+    assert(speed()>.1)
+    move(0)
+    advance(240)
+    assert(speed()<.001,[human,control,speed()].join(','))
+    assert.equal(p.running,2)
+    if(human)assert.equal(p.v.landed(),2)
+    move(1)
+    advance(100)
+    assert(speed()>.1)
+    assert(Math.abs(p.output[135+128]-2**(-2/12))<.001)
+  }
+})
+
 test('G3 the hardest key is at least 12 dB above the softest, and both keep the note',()=>{
   const rest={level:.58,pressure:1,vibrato:0}
   const keys={pressure:0,bend:0,timbre:0,expression:1,modulation:0,soft:0}
@@ -883,8 +1123,9 @@ run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
   assert.equal(speed({breath:0}),0)
   assert.equal(speed({breath:1,velocity:.1}),1)
   assert.equal(speed({expression:.5}),.29)
-  assert.equal(bowGesture(rest,{...m,breath:0}).speed,.075)
-  assert(Math.abs(bowGesture(rest,{...m,expression:.5}).speed-(.075+.13+.47*rest.level)/2)<1e-15)
+  assert.equal(bowGesture(rest,{...m,breath:0}).speed,0)
+  assert.equal(bowGesture(rest,{...m,expression:0}).speed,0)
+  assert(Math.abs(bowGesture(rest,{...m,expression:.5}).speed-(.075/2+.13+.47*rest.level)/2)<1e-15)
   assert.equal(bowGesture(rest,{...m,pressure:1}).pressure,1.5)
   assert.equal(bowGesture(rest,{...m,soft:1}).pressure,.65)
   assert.equal(bowGesture(rest,{...m,modulation:1}).vibrato,1)

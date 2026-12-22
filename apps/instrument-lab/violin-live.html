@@ -10,7 +10,7 @@
 <a href="@@STUDIO@@" class="back">Chaconne studio ↗</a></header>
 <main>
 <div id="heading">
-<div><div class="eyebrow">Live violin · Guarneri del Gesù, 1743</div>
+<div><div class="eyebrow">Live violin · @@ORIGIN@@</div>
 <h1>Play <em>Il Cannone</em></h1></div>
 <div id="transport">
 <button id="midi" hidden>Connect MIDI</button><button id="start">Enable sound</button><button id="stop" title="Release all notes (Escape)">All off <kbd>Esc</kbd></button>
@@ -67,6 +67,11 @@
 <div><small id="bowWay">Bow speed</small><output id="speed">0.00 m/s</output></div>
 <div><small>Hand load</small><output id="load">0.00 N</output></div>
 <div><small>Rosin rise</small><output id="heat">0.0 K</output></div>
+</div>
+<div id="bowTrail">
+<div><span>To tip</span><span>To frog</span></div>
+<canvas id="draws" width="1500" height="112" aria-label="Last two seconds of bowing. Height shows speed, thickness shows load. Gaps indicate a lift."></canvas>
+<div><span>2 sec</span><span>Width = load</span></div>
 </div></div>
 <div id="controls"><div class="row"><h2>Bow hand</h2><button id="reset">Reset</button></div>
 <div id="articulation" role="group" aria-label="Bow stroke" aria-describedby="strokeHint">
@@ -74,7 +79,10 @@
 <button data-stroke="detache" aria-pressed="false" title="Give each new note its own bow"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M4 10V2H15V10M23 2L28.5 10L34 2"/></svg>Détaché</button>
 <button data-stroke="martele" aria-pressed="false" title="Catch with the hair, release the weight and draw"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M6 10L10 2L14 10M24 10L28 2L32 10"/></svg>Martelé</button>
 <button data-stroke="staccato" aria-pressed="false" title="Brake the hand and lift the bow after a short draw"><svg viewBox="0 0 38 12" aria-hidden="true"><path stroke-width="4" d="M6 6h.01M19 6h.01M32 6h.01"/></svg>Staccato</button>
+<button data-stroke="portato" aria-pressed="false" title="Swell each note on the same bow"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M3 6Q19 -3 35 6M5 10H11M16 10H22M27 10H33"/></svg>Portato</button>
+<button data-stroke="tremolo" aria-pressed="false" title="Alternate short up and down strokes on a held note"><svg viewBox="0 0 38 12" aria-hidden="true"><path stroke-width="3" d="M7 10L15 2M15 10L23 2M23 10L31 2"/></svg>Tremolo</button>
 </div>
+<label for="tremoloRate" hidden>Bow changes <output id="tremoloValue"></output><input id="tremoloRate" type="range" min="5" max="13" step="0.5" value="8"></label>
 <label for="dynamic">Dynamics <output id="dval"></output><input id="dynamic" type="range" value="58"></label>
 <label for="pressure">Pressure <output id="pval"></output><input id="pressure" type="range" min="65" max="130" value="100"></label>
 <label for="vibrato">Vibrato <output id="vval"></output><input id="vibrato" type="range" value="64"></label>
@@ -90,7 +98,7 @@
 <div id="board" hidden aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
-<p id="midiHelp" hidden>MIDI plays one line in Melody and up to four strings in Strings or Piano keys. Play harder for a faster, heavier bow. Release gently to linger. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. MPE, breath and pedal controllers need no setup.</p>
+<p id="midiHelp" hidden>MIDI plays one line in Melody and up to four strings in Strings or Piano keys. Play harder for a faster, heavier bow. Release gently to linger. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. Try closing expression (CC 11) or breath (CC 2) to stop the bow under a held key. Open it again to keep playing. CC 74 moves the hair toward or away from the bridge. MPE and pedal controllers need no setup.</p>
 <p id="noMidi" hidden>Web MIDI is unavailable here. Play by touch, mouse or computer keyboard.</p>
 <p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. Use Strings or Piano keys for chords.</p>
 </section>
@@ -126,9 +134,11 @@
 <details><summary>Inside the live violin</summary>
 <p>Melody plays the last note you hold. In One bow, choose Legato and overlap keys to change fingers without changing bow. Strike a held pitch again for a new stroke, even with the sustain pedal down. Slide asks the same finger to travel between stops when it can reach.</p>
 <p>Try the same phrase with each stroke. Détaché changes bow on each fresh note. In martelé the hand first stops the hair under extra weight, then releases the weight as it accelerates. Staccato brakes the hand and unloads the hair even if the finger stays down. Watch the bow direction and load.</p>
+<p>For portato, overlap notes to feel the bow hand lean into each one along the same draw. For tremolo, hold a single note and watch the arm alternate short strokes. Adjust Bow changes as you play. Eight strokes a second gives sixteenth notes at 120 beats per minute. Change the pressure or slide a fingertip while the bow keeps moving.</p>
 <p>Changing stroke takes effect on the next attack. MIDI legato pedal (CC 68) temporarily connects notes. Bending a pitch or returning to a key underneath keeps the stroke.</p>
+<p>Compare Portato and Détaché on the same repeated note. Watch the two-second trace under the violin. Height shows speed and the line gets thicker as the bow bears down. A reversal crosses the centre line. A lift leaves a gap. Hold one note in Tremolo and count the reversals between the half-second marks.</p>
 <p>The phrase plays the live instrument. Try changing pressure or vibrato while it plays, or press a note to take over. Strings and Piano keys use chord bowing. Switch to Melody and One bow to compare solo strokes.</p>
-<p>After you lift, the strings keep moving. Both directions of motion lose energy at the free stop. The solver allows twelve seconds for the strings to settle, then the room finishes ringing.</p>
+<p>Release a stopped note in One bow. The finger holds the pitch as the bow lifts, then eases off. Play again to interrupt the release. After three seconds of rest the player touches the strings lightly to quiet them. The solver allows twelve seconds for the strings to settle, then the room finishes ringing.</p>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A quick tap requests 60 ms at the new note. Another press or All off can interrupt it.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
 <p>Play uses a fixed view of the Il Cannone model. Choose 3D violin, Bow or Fingers to explore the same assembly in franken_threed. Drag to turn, pinch or scroll to zoom, and choose the view again to reset. The light dots on the strings show bow contact. Coloured dots show stops. The numbered dots in Play identify the stopping fingers. Independent mode shows the bow on the most recent string. The side views are schematic. The trace shows the left microphone.</p>
@@ -138,7 +148,7 @@
 <p>Player, Bow grip and Left hand follow the same live hand forces. The instrument responds to the moment of the fingers about the bow thumb and to the indentation of each stopping pad. The 3D arms show one possible posture. The angles in the diagram belong to the stroke plane. The hands are a study of adult anatomy, with enlarged tendons for visibility.</p>
 <p>Try increasing pressure on a sustained note. The player moves closer to the bridge and lays the hair flatter. Two points across the ribbon can grip or slip separately. Rosin rise averages their warming according to how the hand divides its load. When the string springs away from the hair, the force on it can drop to zero even while the hand is pressing.</p>
 <p>In One bow, pressing one string bends the same hair that bears on its neighbour. Behind the bridge the four strings pull on a common swinging tailpiece. The brass sleeve on G moves with the string and changes how the whole bridge responds, even when you play C♯ on A. Its size and position follow the Concert experiment.</p>
-<p>Both the sideways pull and the downward push at each notch drive the same @@MODES@@ body and air modes. Web Audio carries those eight forces to a stereo pair 1.6 m away, using a second of calculated room response. No recorded notes are used. The live model simplifies string losses, hair stretch and tailpiece motion. The studio performance resolves more of the waves along the strings and bow.</p>
+<p>@@PLATES@@Both the sideways pull and the downward push at each notch drive the same @@MODES@@ body and air modes. Web Audio carries those eight forces to a stereo pair 1.6 m away, using a second of calculated room response. No recorded notes are used. The live model simplifies string losses, hair stretch and tailpiece motion. The studio performance resolves more of the waves along the strings and bow.</p>
 </details>
 <footer>FrankenSim · WebAssembly + Web Audio <a href="@@STUDIO@@">Hear Bach’s Chaconne ↗</a></footer>
 </main>

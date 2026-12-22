@@ -12,7 +12,8 @@ const limit = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x))
  * the resting hand, reached at velocity 64. The string decides the sound.
  *
  * Velocity runs from a slow, light draw to a fast, heavy one. A breath
- * controller takes over from velocity and expression scales either. Aftertouch
+ * controller takes over from velocity and expression scales either. A closed
+ * pedal or a breath at zero stops the arm while the key stays down. Aftertouch
  * adds weight, the soft pedal takes some off. The wheel (CC 1) adds vibrato.
  * CC 74 moves the contact point from 42 mm off the bridge to 20 mm. At its
  * centre the arm finds its own place.
@@ -20,6 +21,9 @@ const limit = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x))
 export function bowGesture(rest: Bow, m: Expression) {
   const effort = limit((m.breath ?? m.velocity * 127 / 128) * m.expression)
   const soft = effort < .5
+  // A key attack has a minimum draw, even at velocity 1. Continuous
+  // controls can instead bring the moving bow all the way to rest.
+  const start = m.breath === undefined ? .075 * limit(m.expression) : 0
   const weight = soft ? .6 + .8 * effort : .7 + .6 * effort
   const reach = limit(m.timbre, -1, 1)
   return {
@@ -27,7 +31,7 @@ export function bowGesture(rest: Bow, m: Expression) {
     // The fingers have less leverage at the tip. Leave the force and
     // travel limits intact at forte. For pianissimo let a gentle key
     // draw more slowly than the on-screen slider's 0.13 m/s floor.
-    ...(soft ? {speed: .075 + 2 * effort * (.055 + .47 * rest.level)} : {}),
+    ...(soft ? {speed: start + 2 * effort * (.13 + .47 * rest.level - start)} : {}),
     pressure: limit(rest.pressure * weight * (1 + .5 * limit(m.pressure)) * (1 - .35 * limit(m.soft)), .5, 1.5),
     vibrato: limit(rest.vibrato + m.modulation),
     // The solver refuses a contact outside its range, by however little.
