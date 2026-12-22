@@ -73,7 +73,8 @@ class PageGradesTests(unittest.TestCase):
             self.assertEqual(pg.gl.verify_row(r), [], r["row_id"])
             self.assertEqual(r["binary_id"], pg.engine_id(dict(r["page"], page=r["page"]["url"])))
             self.assertGreater(min(r["pitch_hz"].values()), 20.0)
-            self.assertIn(r["note"], splits[r["family"]]["tuned"])
+            # The piano's list names the dynamic too: A3-mf is tuned, A3-pp is held out.
+            self.assertTrue({r["note"], f"{r['note']}-{r['dynamic']}"} & set(splits[r["family"]]["tuned"]), r["row_id"])
 
 
 if __name__ == "__main__":
