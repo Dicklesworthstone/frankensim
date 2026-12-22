@@ -215,6 +215,9 @@ function oral(root:T.Group, surface:Surface) {
   return (row:Float32Array)=>{
     const angle=row[3]!, jaw=lever*Math.sin(angle);
     hinge.rotation.z=angle;
+    // The section shows the far wall. Both patches of the paired
+    // reservoir move outwards by the same distance.
+    liningMesh.position.z=-1000*(row[18]??0);
     top(row[6]!*1000,0);
     base(row[7]!*1000,jaw);
     tongue(row[1]!*1000,row[2]!*1000,jaw);
@@ -251,9 +254,9 @@ export function oralValve(parent:T.Group, surface:Surface) {
         parent.add(face.root);
       }
       // Compression is displacement relative to the blade surface, in m.
-      // The pressure-braced seal has no separate cheek reservoir.
+      // Earlier takes have a fixed cheek wall.
       const top=1000*row[6]!, base=1000*row[7]!;
-      face.pose({upper:[top,top],lower:[base,base],jaw:lever*Math.sin(row[3]!),cheek:0},
+      face.pose({upper:[top,top],lower:[base,base],jaw:lever*Math.sin(row[3]!),cheek:1000*(row[18]??0)},
         1000*(row[17]??0));
     }
     if (face) face.root.visible=view==="lips" && !!row;
