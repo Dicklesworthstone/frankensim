@@ -5,7 +5,7 @@ import {grips,grasp,harmonic,nodes,link,motion as command,tremolo} from "./guita
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
-import {score,probes,bandHz,tablature} from "./guitar-plots.js";
+import {score,probes,bandHz,tablature,wristLoads} from "./guitar-plots.js";
 import {MidiPlayer} from "./guitar-midi.js";
 import {listenToMidi} from "./live/midiPorts.ts";
 import {midiPermission} from "./live/midiInput.ts";
@@ -18,7 +18,7 @@ const pitch=n=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][
 const elapsed=t=>Math.floor(t/(60*RATE))+":"+String(Math.floor(t/RATE)%60).padStart(2,"0");
 const views={
   whole:["The instrument","Six strings, one body","Watch the quiet strings. A pluck moves the bridge beneath all six, so even a string the player missed can pick up energy."],
-  hands:["The player","Under the fingertip","Find a pull-off, then play at 1/400×. The pad rolls until the string slips free. Turn on Anatomy to see the tendons pull and the pad flatten against the wire."],
+  hands:["The player","Under the fingertip","Find a pull-off, then play at 1/400×. The pad rolls until the string slips free. Watch the tendons pull and the pad flatten against the wire. Toggle Anatomy to see the skin."],
   release:["The attack","Over the edge","Catch a release, then step back a few samples. The dark mark tracks twist in the string. Watch the force arrow turn as the string leaves the rounded tip."],
   plate:["The soundboard","The bridge gives back","Gold and teal mark opposite motions of the top. Below zero, power flows back from the saddle into the selected string. Turn on Motion to lift the surface."],
   inside:["The cutaway","A diagonal in the fan","Eleven supports stiffen the top. Look across the hole at the long diagonal. It ties the two sides together at different distances from the bridge. The deeper bars support the back."],
@@ -39,7 +39,7 @@ const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
 let chord="Open",shape,legato=false,rotating=false,apoyando=false,staccato=false;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
-let closeUp="left",playerOn=true,cut=false,bones=false;
+let closeUp="left",playerOn=true,cut=true,bones=false;
 let flow=false,orbit=false;
 const instrumentViews=["anatomy","full","recital","body","neck"];
 const studies=[...document.querySelectorAll("[data-camera]")];
@@ -175,6 +175,7 @@ function render(){
     const {time,s,d,x,depth}=tr.plan.repeat,e=hands[s];
     if(e&&e[0]<time&&time<e[3]&&time<=t&&!e.pending){
       e[0]=time;e[4]=depth;e[5]=x;e[6]=d;e[7]=0;
+      e.angle=Math.round(Math.abs(tr.plan.repeat.angle)*180/Math.PI);
       if(follow)selected=s;
     }
   }
@@ -275,14 +276,11 @@ function render(){
   if(study){
     // Sum simultaneous contacts, including a planted finger. The
     // wrist readout reports the combined long flexor load in the hand.
-    let left=0,right=0,flexors=0;
-    for(let i=1;i<10;i++){
-      const k=FINGERS+i*TIP;
-      if(i<5)left+=row[k+7];
-      else flexors+=row[k+3]+row[k+4];
-    }
+    d.wrist=wristLoads(row);
+    let left=0,right=0;
+    for(let i=1;i<5;i++)left+=row[FINGERS+i*TIP+7];
     for(let s=0;s<player.tuning.length;s++)right+=row[24+s*10];
-    for(const [i,force] of [left,flexors,right].entries())
+    for(const [i,force] of [left,d.wrist.total,right].entries())
       setText(studies[i].lastElementChild,force.toFixed(2)+" N");
     const labels={pads:"Left · fingertip contact",wrist:palmar?"Right · flexors · palm side":"Right · extensors · back of hand",nails:"Right · nail and pad"};
     captions.whole=labels[enlarged]||captions.whole;
@@ -326,7 +324,7 @@ function render(){
     partial?"Natural harmonic · "+nodes[partial].mark:
     pad?fingers[pad]+(section[SURFACE+pad*TIP+3]?" · rest stroke":" · damping"):
     event.pending||event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
-      "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle";
+      "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle"+(event.angle?" · "+event.angle+"°":"");
   if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
 }
 
@@ -383,6 +381,8 @@ const details={
   soundhole:["A ring of inlay","Two rows of angled strips frame a mosaic around the soundhole. Zoom past the strings to read the label on the back of the instrument."],
 };
 function description(view){
+  if(view==="whole"&&instrumentFrame==="anatomy"&&enlarged==="wrist")
+    return ["Anatomy","Through the wrist","The deep flexor pulls on the last bone. The superficial flexor bends the middle joint. The thumb has just one long flexor. Ochre gives the combined ligament torque in each digit."];
   if(view==="whole"&&instrumentFrame==="anatomy")return ["Anatomy","Touch & release",
     "Enlarge a close-up to follow the stroke. The outer readings add up fingertip forces on each hand. The middle one tracks the pull of the right hand’s long flexor tendons. Watch the pale cords warm under load."];
   if(view==="hands"&&decay&&!lesson)return ["The player","What stopped the A?",
@@ -588,7 +588,7 @@ function startMidi(){
       if(follow)selected=s;
     }
     tr.send(e);
-  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),partial:nodeChoice(),legato,restMs:restTime(),returnMs:returnTime(),hz:rotationRate()}));
+  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),angle:inclination(),partial:nodeChoice(),legato,restMs:restTime(),returnMs:returnTime(),hz:rotationRate()}));
   midiPermission().then(state=>{
     if(source===midi&&state==="granted"&&!disconnected)connectMidi();
   });
@@ -628,6 +628,7 @@ function choose(name,partial=0){
 }
 function mark(s,move,join){
   const event=hand[s]=[transport.liveTime+LEAD,s,shape.frets[s],Infinity,move.depth,move.x,move.d,0,0];
+  if(!move.direction)event.angle=Math.round(Math.abs(move.params[7])*180/Math.PI);
   if(move.touch)event.partial=move.touch.partial;
   if(join)event.pending=move.id=++linkId;
 }
@@ -640,6 +641,10 @@ function returnTime(){
 function rotationRate(){
   return rotating?Number($("rotation").value):0;
 }
+function inclination(){
+  const slider=$("inclination");
+  return slider.value===slider.min?0:slider.valueAsNumber;
+}
 function rotateHeld(){
   if(!transport.live||!shape)return;
   if(shape.name==="MIDI"){midi?.refresh();return;}
@@ -648,14 +653,14 @@ function rotateHeld(){
   const [s]=treble.sort((a,b)=>pitch(b)-pitch(a));
   const x=Number($("point").value)*(transport.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
-  transport.send({cycle:s==null?null:tremolo(player.digits,shape,s,x,depth,liveWires(),rotationRate())});
+  transport.send({cycle:s==null?null:tremolo(player.digits,shape,s,x,depth,liveWires(),rotationRate(),inclination())});
 }
 function playHand(s,dir=0,step){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
   const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires(),undefined,
-    recital?0:restTime(),recital?recital.returnMs:returnTime());
+    recital?0:restTime(),recital?recital.returnMs:returnTime(),recital?0:inclination());
   for(let i=0;i<strings.length;i++){
     if(dir?shape.frets[i]<0:i!==s)continue;
     mark(i,move,step?.join);
@@ -991,6 +996,10 @@ function setup(){
   function enlarge(key){
     enlarged=key;
     $("palmar").hidden=key!=="wrist";
+    if(view==="whole"&&instrumentFrame==="anatomy"){
+      const [,lens,lead]=description(view);
+      title("lens",lens);title("lead",lead);
+    }
     for(const b of studies)b.setAttribute("aria-pressed",String(b.dataset.camera===enlarged));
   }
   $("palmar").onclick=()=>{
@@ -1047,6 +1056,12 @@ function setup(){
     rotating=!rotating;press("tremolo",rotating);
     $("rotationControl").hidden=!rotating;
     rotateHeld();
+  };
+  $("inclination").oninput=()=>{
+    const name=inclination()?inclination()+"°":"Auto";
+    title("degrees",name);$("inclination").setAttribute("aria-valuetext",name);
+    rotateHeld();
+    redraw();
   };
   for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"],["rotation","tempo","/s"],["restTime","restDuration"," ms"],["returnTime","returnDelay"," ms"]]){
     $(id).oninput=()=>{

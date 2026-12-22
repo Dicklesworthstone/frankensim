@@ -254,7 +254,11 @@ export class MidiPlayer {
     return [mm*(this.build==="bridge"?.51:1),weight];
   }
   stroke(v,grip){
-    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires,undefined,v.restMs,v.returnMs);
+    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires,undefined,v.restMs,v.returnMs,v.angle);
+  }
+  inclination(device,channel){
+    const value=max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,83)));
+    return value?17+Math.round(56*(127*value-1)/126):this.settings().angle??0;
   }
   refresh(){
     // The upper line gets the three rotating fingers. Sustain holds
@@ -273,9 +277,10 @@ export class MidiPlayer {
       return;
     }
     const [mm,depth]=this.position(lead),p=this.repeating;
-    if(p?.lead===lead&&p.hz===hz&&p.mm===mm&&p.depth===depth)return;
-    this.repeating={lead,hz,mm,depth};
-    this.send({cycle:tremolo(this.player.digits,this.grip,lead.s,mm,depth,this.wires,hz)});
+    const angle=this.inclination(lead.device,lead.channel);
+    if(p?.lead===lead&&p.hz===hz&&p.mm===mm&&p.depth===depth&&p.angle===angle)return;
+    this.repeating={lead,hz,mm,depth,angle};
+    this.send({cycle:tremolo(this.player.digits,this.grip,lead.s,mm,depth,this.wires,hz,angle)});
   }
   // A pressed key can give the string back to one underneath it.
   // The stack belongs to a single source, channel and course.
@@ -320,7 +325,8 @@ export class MidiPlayer {
       const partial=cc?(cc<=42?2:cc<=84?3:4):this.settings().partial;
       const gate=Math.round(127*max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,82))));
       const returnMs=gate>=64?50+Math.round(190*(gate-64)/63):this.settings().returnMs;
-      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs,partial,returnMs};
+      const angle=this.inclination(device,channel);
+      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs,partial,returnMs,angle};
       if(partial&&!this.player.tuning.includes(note-nodes[partial].interval)){
         const keys=this.player.tuning.map(n=>n+nodes[partial].interval).sort((a,b)=>a-b);
         this.report(device.name+" · "+nodes[partial].mark+" harmonic keys "+keys.join(", "));

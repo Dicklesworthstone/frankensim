@@ -145,7 +145,7 @@ export function link(digits,grip,s,f,wires){
 // A single palm carries p-i-m-a. The slider places the hand, leaving
 // room between the four nails. The thumb moves with the wrist to the
 // extended register. In a brush the whole palm crosses the strings.
-export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,finger,restMs=0,returnMs=0){
+export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,finger,restMs=0,returnMs=0,angle=0){
   const brush=direction!==0;
   const d=brush?(direction===1?0:1):finger??(s>=6?0:Math.max(0,s-2));
   // Translate the group at the saddle. Clamping an individual nail
@@ -172,6 +172,9 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,fing
     ]};
   }
   params[6]*=depth/1000;
+  // Degrees away from the top normal. p travels against i-m-a.
+  // A landing on the next string below determines its own direction.
+  if(angle)params[7]=(d?-1:1)*angle*Math.PI/180;
   const move={wrist,d,x,depth,s,direction,params:[...params,x/1000,grip.frets[s],pose.roll]};
   if(grip.touch?.s===s)move.touch=grip.touch;
   if(returnMs&&!move.touch){
@@ -199,8 +202,8 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,fing
 // One treble voice alternates ring, middle and index. The thumb
 // remains available for the bass. Keep each finger's own line of pull,
 // nail and station, even on the same string at the same hand position.
-export function tremolo(digits,grip,s,centre,depth,wires,hz){
+export function tremolo(digits,grip,s,centre,depth,wires,hz,angle=0){
   if(!hz||s<3||s>5||grip.touch)return null;
-  const moves=[3,2,1].map(d=>motion(digits,grip,s,centre,depth,0,1,wires,d));
+  const moves=[3,2,1].map(d=>motion(digits,grip,s,centre,depth,0,1,wires,d,0,0,angle));
   return {s,moves,period:Math.round(RATE/Math.min(13,Math.max(5,hz)))};
 }

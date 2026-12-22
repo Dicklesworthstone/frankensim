@@ -6,7 +6,7 @@ import {Group,MeshStandardMaterial,Raycaster,Vector3} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
 import {at,moment,solvePage,peakTouch,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
-import {bridgePower} from "../src/guitar-plots.js";
+import {bridgePower,wristLoads} from "../src/guitar-plots.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
 import {fingerAt,rightAt} from "../src/guitar-gesture.js";
@@ -378,6 +378,60 @@ test("G3/G5. A rest stroke catches the ringing neighbour after the nail escapes"
   const free=play(63,109),rest=play(127,109);
   assert.ok(rest.energy<free.energy*.5);
   assert.deepEqual(play(127,14500),rest);
+});
+
+test("G3/G5. CC83 changes the free stroke and the resulting string load at fixed depth",()=>{
+  const play=(value,block)=>{
+    const {commands,player,port,advance,attacks}=keyboard("ten-wood");
+    const pedal=port("floor"),keys=port("keys");
+    pedal.send(176,83,value);
+    keys.send(145,45,90);
+    // Latch at note-on, before the chord aggregation window closes.
+    pedal.send(176,83,0);
+    player.flush();
+    const {params}=commands.find(e=>e.move).move;
+    let escape=0,load=0,thumb=0;
+    const samples=[];
+    for(let i=0;i<7200;i+=block)advance(Math.min(block,7200-i),(t,r,n)=>{
+      for(let j=0;j<n;j++){
+        const k=j*STRIDE;
+        if(r[k+41])escape=t+j;
+        load=Math.max(load,r[k+34]);
+        if(r[k+34]>0){
+          const sample=r.subarray(k,k+STRIDE);
+          const {rows,total}=wristLoads(sample);
+          assert.equal(rows[0][1],0);
+          assert.equal(total,sample[FINGERS+5*TIP+3]);
+          thumb=Math.max(thumb,total);
+        }
+        samples.push(r[k+HALL]);
+      }
+    });
+    assert.deepEqual(attacks,[45]);
+    assert.ok(escape&&load&&thumb);
+    return {escape,load,depth:params[6],angle:params[7],samples};
+  };
+  const down=play(1,127),across=play(127,127);
+  assert.equal(down.depth,across.depth);
+  assert.equal(down.angle,17*Math.PI/180);
+  assert.equal(across.angle,73*Math.PI/180);
+  assert.notEqual(down.load,across.load);
+  assert.notEqual(down.escape,across.escape);
+  assert.notDeepEqual(down.samples,across.samples);
+  assert.deepEqual(play(127,7200),across);
+});
+
+test("G3/G5. A moving CC83 pedal changes the next tremolo stroke and resets on unplug",()=>{
+  const {player,port,commands}=keyboard("ten-wood");
+  const pedal=port("floor"),keys=port("keys");
+  keys.send(176,92,95);keys.send(145,64,88);player.flush();
+  const cycle=()=>commands.findLast(e=>e.cycle).cycle.moves.map(m=>m.params[7]);
+  const original=cycle();
+  pedal.send(176,83,64);
+  assert.deepEqual(cycle(),Array(3).fill(-Math.PI/4));
+  pedal.reset();
+  assert.deepEqual(cycle(),original);
+  keys.reset();
 });
 
 test("G3/G5. Staccato brings the same thumb back after separation and drains the held A",()=>{

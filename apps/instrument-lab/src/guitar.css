@@ -195,7 +195,8 @@ footer span:last-child{white-space:nowrap}
 .strumming input{flex:1}
 #velocity{min-width:68px}
 .touch label{white-space:nowrap}
-.touch{justify-content:space-between;flex-wrap:wrap;margin-top:16px}
+.touch{justify-content:space-between;flex-wrap:wrap;margin-top:16px;gap:6px 12px}
+#pad #angleHint{font-size:12px;margin:8px 0 0}
 output{font:12px var(--mono);color:var(--amber);min-width:45px}
 input[type=range]{width:100%}
 #error{padding:10px 12px;color:#ffd8c0;border:1px solid #f1a37766;background:#61241955;margin:0 0 10px;border-radius:8px}

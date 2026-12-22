@@ -119,7 +119,7 @@ export class Session {
       case "pluck": {
         const d=params[0];
         if(e===this.cycle?.prepared){
-          this.plan.repeat={s,d,time:e.time,x:1000*params[8],depth:e.depth};
+          this.plan.repeat={s,d,time:e.time,x:1000*params[8],depth:e.depth,angle:params[7]};
           this.changed=true;
           this.release[s]=e.time+3520;
           this.cycle.prepared=null;

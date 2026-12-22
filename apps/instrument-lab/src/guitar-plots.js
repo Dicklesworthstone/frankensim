@@ -363,6 +363,21 @@ function powerFlow(canvas,d){
   print(c,"Σ "+fmt(data.net),w-14,h-16,paper,"right");
 }
 
+// One long thumb flexor, two long flexors for each other digit. The thumb
+// card has zero moment arms for the second path. Its resting tension
+// in the common four-path solver is not a load in the carpal tunnel.
+export function wristLoads(row){
+  const rows=[];
+  let total=0;
+  for(let digit=5;digit<10;digit++){
+    const k=FINGERS+TIP*digit;
+    const deep=row[k+3],shallow=digit===5?0:row[k+4];
+    rows.push([deep,shallow,1000*row[k+5]]);
+    total+=deep+shallow;
+  }
+  return {rows,total};
+}
+
 export function probes(d){
   const [c,w,h]=panel($("trace"));
   const k=22+d.s*10,mid=h/2;
@@ -372,6 +387,26 @@ export function probes(d){
       if(node.textContent!==text)node.textContent=text;
     }
   };
+  if(d.study&&d.enlarged==="wrist"){
+    const {rows,total}=d.wrist;
+    const digits=["Thumb","Index","Middle","Ring","Little"];
+    const columns=["Deep","Surface","Ligament"];
+    const inks=["#ff8870",teal,amber];
+    const step=(w-58)/3,dy=h/6;
+    c.font=(dy<16?"10px ":"11px ")+mono;
+    for(let j=0;j<3;j++){
+      const x=58+step*(j+1)-1;
+      print(c,columns[j],x,dy*.5,inks[j],"right");
+      for(let i=0;i<5;i++){
+        const val=rows[i][j],y=dy*(i+1.5);
+        if(!j)print(c,digits[i],0,y,rows[i][0]+rows[i][1]>0?paper:faint);
+        const absent=!i&&j===1;
+        print(c,absent?"–":val.toFixed(2),x,y,val?inks[j]:faint,"right");
+      }
+    }
+    label("Long flexors",total.toFixed(2)+" N","Tendons · N","Ligaments · mN·m");
+    return;
+  }
   if(d.view==="hands"&&d.decay){
     // A common linear scale in microjoules keeps the quiet tail quiet.
     const {peak,curves}=d.decay;

@@ -80,7 +80,7 @@
    <button id="hands" aria-pressed="false" hidden>Both</button>
    <button id="left" aria-pressed="true" hidden>Fretting</button>
    <button id="right" aria-pressed="false" hidden>Plucking</button>
-   <button id="cut" aria-pressed="false" hidden>Anatomy</button>
+   <button id="cut" aria-pressed="true" hidden>Anatomy</button>
    <select id="digit" aria-label="Digit to inspect" hidden>
     <option value="-1">Auto finger</option>
     <optgroup label="Fretting hand"><option value="0">Opposing thumb</option>
@@ -189,7 +189,9 @@
   <label>Solo fret <input id="fret" type="range" min="0" max="12" value="0"><output id="fretNumber">0</output></label>
   <label>Hand position <input type="range" id="point" min="55" max="175" value="110"><output id="mm">110 mm</output></label>
   <label>Stroke <input type="range" id="depth" min="0.4" max="2.1" step=".1" value="1.4"><output id="stroke">1.4 mm</output></label>
+  <label>Pluck angle <input type="range" id="inclination" min="16" max="73" step="1" value="16" aria-valuetext="Auto" aria-describedby="angleHint"><output id="degrees">Auto</output></label>
  </div>
+ <p id="angleHint">Try S at 17° and 73°. A small angle pushes into the soundboard. A larger one sweeps across it. Slide all the way left for Auto. MIDI CC 83 controls the next free stroke.</p>
 </section>
 <footer><span id="status" role="status">Loading the score and the 48 kHz solver…</span><span id="count">FS &nbsp; / &nbsp; Strings · 10</span></footer>
 </main>
@@ -207,12 +209,13 @@
  <p>The muscle shapes, tendon paths and supporting bands around the wrist illustrate the anatomy. The loads come from the finger model. The forearm muscles have no separate dynamics. See the <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3558235/">carpal tunnel anatomy</a> and the <a href="https://www.ncbi.nlm.nih.gov/books/NBK534805/">wrist extensors</a>.</p>
  <p>In Anatomy and Recital, read the tablature from left to right. The highest string is at the top. The numbers name frets, with zero for an open string. Gold marks a pluck and teal a left-hand slur. The line marks the score time. Pick a number to freeze the contact or focus the staff and use the arrow keys. Click Tablature to return to the description.</p>
  <p>In Anatomy, press Home on the staff. The amber ring marks the picking finger as it loads the string. Step right three notes to see the left little finger hammer on, then once more to see it pull off. The caption gives the peak force during that stroke. The picking force includes the nail. A hammer reads the landing finger and a pull reads the departing finger.</p>
- <p>In Hands, try “Next hammer” and “Next pull”. On a small screen, use “Find a touch”. Watch the fretting hand change pitch without another pluck. Turn on Anatomy, choose 1/400× and press Play. At this silent speed a millisecond of contact lasts four tenths of a second. The graph follows the load on the moving finger.</p>
+ <p>With Wrist enlarged, read tendon tension in newtons and ligament torque in millinewton metres. Deep includes the long thumb flexor. Surface shows the superficial flexors of the four fingers. Ligament gives the magnitude of the three joint torques for that digit. The total above the table sums tendon tensions only. Pause on a pluck to catch the peak.</p>
+ <p>In Hands, try “Next hammer” and “Next pull”. On a small screen, use “Find a touch”. Watch the fretting hand change pitch without another pluck. Choose 1/400× and press Play. At this silent speed a millisecond of contact lasts four tenths of a second. The graph follows the load on the moving finger.</p>
  <p>Choose a finger to follow its tip. The dashed ring turns amber when the pad bears a load. Anatomy gives the bend between each pair of bones, starting at the middle knuckle. For the thumb it starts at the joint above the base of the palm. A straight joint reads 0°. Choose Bones only and watch A2 bar 14. The little finger comes off the bass just as the ring finger reaches the second string.</p>
  <p>In Hands, choose “Next damp” from the start. The ring finger plucks the open E and comes to rest against the string playing D. Compare bar 7. The finger lands on A, then returns to quiet the B it just played. Switch to Nail and step back in 1 ms intervals to see when each wire pushes back.</p>
  <p>Choose “Next rest” to see the little-finger side of the hand silence the strings. The page finds the frame with the greatest combined force in the first 160 ms. Step back in 10 ms intervals to watch the hand arrive. Each string pushes back separately. Select a string below the chart to read its force. Anatomy shows two soft contact patches on each wire.</p>
  <p>The wrist height above the picture is measured from the player's intended resting position. The strings can lift the hand against the effort of the arm. At a rest the model solves this motion perpendicular to the guitar top, with a fixed hand angle and an assumed 420 g hand. Other arm movements follow the planned reach.</p>
- <p>In Hands, choose Fretting or Plucking. Select Anatomy. The red tendon draws the last bone towards the palm. It passes between the two teal slips that pull on the middle bone. Cream bands trace the extensors. Ochre bands flank the joints and form pulleys around the flexors. Amber shows the soft fingertip beneath the callus. Try the first run in bar 17 at one twentieth speed. Watch how a fingertip plants before the higher one lifts.</p>
+ <p>In Hands, choose Fretting or Plucking. The red tendon draws the last bone towards the palm. It passes between the two teal slips that pull on the middle bone. Cream bands trace the extensors. Ochre bands flank the joints and form pulleys around the flexors. Amber shows the soft fingertip beneath the callus. Try the first run in bar 17 at one twentieth speed. Watch how a fingertip plants before the higher one lifts. Switch off Anatomy to see the skin.</p>
  <p>Choose “Opposing thumb” to see the other side of the grip. As the fingers press harder, the thumb pad compresses against the neck. Its inertia and the slowly relaxing tissue delay the rebound. The thumb supports the sum of the fretting forces along the local slope of the neck. The wrist takes the remaining side load and torque. This estimate assumes a rigid neck.</p>
  <p>Fingering is reconstructed. A planner chooses grips and sets the unloaded paths. Contact deflects the three-link fingers against elastic tendons and joint limits, compresses the layered pad and bends the nail. The elbows follow each wrist using fixed arm lengths and an assumed seated posture. The skin, tendon routes and sleeves are illustrations. The model has no tracking of the performer’s actual hands.</p>
  <h3>Listen to the geometry</h3>
