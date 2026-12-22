@@ -73,6 +73,16 @@ open D on the wider instrument the thumb reaches across to the
 re-entrant tenth string while the index and middle fingers carry the
 bass. This leaves the low D free to ring.
 
+The repeated G in A2 passes from IV at V to the open third. The thumb
+and index can overlap the two notes. In A8, D goes from V at V to the
+open fourth. Contrast these pairs with the repeated A in B6 and B8,
+where the two fingers pluck the same string. The middle, index and ring
+fingers of the left hand stagger at V to sustain A, E and C under the
+next note. Take the low C on VI at X before the open A. In A6 let the
+thumb brush the open fourth lightly under A. The solo D in A8 gets the
+full stroke. The string choices, overlap and stroke depths are a reading
+of the performance.
+
 Listen to the last four notes of B27 and B31. The fingers alternate
 between the third and second strings so F♯ can sound under G. In the
 next bar the plucking hand moves toward the sound hole. The middle
@@ -146,6 +156,25 @@ Stefan Zimmer and Robert Mores, HAW Hamburg, 2024, under
 six strings. The wider neck and bridge fittings for ten are adaptations.
 The measured resonances provide an independent check on the six-string
 calculation. They do not identify the instrument in the recording.
+
+The [setup](../descriptions/guitar/setup.json) takes the bass action at
+XII (2.6 mm) and the height under VI at the saddle (8 mm above the top)
+from the g20 and g40 entries in Robert Mores’ [2021 archive](https://doi.org/10.5281/zenodo.4604577),
+HAW Hamburg, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+These are two entries for a single 1964 Faustino Conde. Keep the 650 mm
+nominal scale of the drawing. The archive gives a speaking length of
+652 mm. The nut slots, fret plane and fall to 2 mm action on I are
+assumptions. The centre of each wire sets the lever of its transverse
+and axial force relative to the local midplane of the top.
+
+The transmitted-light photographs and bracing drawing suggest a flat
+strip under the bridge and two pieces across the centre joint. The
+model reads the marked heights at the joint and sound hole as totals
+including the plate. It assumes 0.8 mm cross-grain joint strips, a
+30 mm wide, 0.7 mm thick cross-grain backing under the bridge and a
+1.6 mm ring between radii 46 and 63 mm with the grain of the top.
+These spruce parts move with the plate. Their offset from its midplane
+couples bending and stretch. Glue thickness is neglected.
 
 In the construction views, the back follows the lengthwise arch and
 transverse camber used for the shell. The braces follow the surveyed

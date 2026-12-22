@@ -60,8 +60,8 @@ SHADE = [
 # stopping string. Each reading can choose another position on return.
 G_TURN = "432 1 2 3 2 31 42"
 D_TURN = "543 2 3 4 3 42 42"
-G_FALL = "4 1 2 2 3 4 4 5 6"
-D_FALL = "5 2 3 4 4 5 5 6 6"
+G_FALL = "4 1 2 3 4 3 4 5 6"
+D_FALL = "5 2 3 4 5 4 5 6 6"
 D_LEAP = "43 1 2 3 4 4 5 6 6"
 A_SHAKE = "3 3 3 3 2 2 2 2 2 2 2 2"
 D_SHAKE = "5 5 5 5 4 4 4 4 4 4 4 4"
@@ -72,7 +72,7 @@ MIDDLE_STEP = "4 4 4 4 4 4 4 4 3 3 3 3"
 HIGH_STEP = "3 3 3 3 3 3 3 3 3 2 3 2"
 POSITIONS = [
     [
-        G_TURN, G_FALL, G_TURN, "31 1 2 3 2 3 4 5 6",
+        G_TURN, G_FALL, G_TURN, "31 1 2 3 4 3 4 5 6",
         "32 31 32 41 32 1", D_LEAP, D_TURN, D_FALL,
         "43 42 32 41 32 41", "32 31 21 31 21 21", "21 31 31 31 21 32",
         "31 21 21 21 31 31", "31 32 31 31 42 42", "42 51 51 51 61 52",
@@ -86,8 +86,8 @@ POSITIONS = [
         "64 6 5 4 3 2 3 4 5 3 4 5", "6",
     ], [
         D_TURN, D_FALL, D_TURN, "42 1 2 3 4 4 5 6 6", "42 43 42 42 53 53",
-        "5 1 1 2 3 3 4 5 5", "321 1 1 2 1 1 21", "3 1 1 2 3 3 4 5 5",
-        "51 43 42 53 53 54", "6 1 2 2 3 4 4 5 6",
+        "5 1 2 3 4 4 5 6 5", "321 1 1 2 1 1 21", "4 1 2 3 4 4 5 6 5",
+        "51 43 42 53 53 54", "6 1 2 3 4 3 4 5 6",
         "54 63 54 53 54 52", "43 52 43 42 32 43", "42 42 53 42 43 53",
         "42 43 43 43 42 43", "52 54 43 53 53 54", "63 62 62 62 53 63",
         "64 4 4 4 4 54 4 64",
@@ -123,11 +123,13 @@ ANSWERS = [
     [(.58,.68,.72), (.69,.76,.61), (.73,.78,.86)],
     [(.53,.57,.66), (.55,.66,.54), (.72,.82,.90)],
 ]
-# Weight of the upper note in each descent, relative to the wrist stroke.
-# Rows are the four readings, columns the descents in each reading.
-LEAPS = [
-    (.82,1.27,1.28,1.08), (1.20,1.14,1.30,1.18),
-    (1.07,1.25,.94,.78,1.09), (.94,1.21,1.12,1.18,1.09),
+# Top note, right-hand depth at the leap relative to the phrase and
+# plucking station in mm. An octave leap need not be an accent.
+DESCENTS = [
+    (("G",1.25,72),("B",1.35,82),("F#",1.70,85),("D",1.42,80)),
+    (("G",1.83,84),("B",1.21,64),("F#",1.72,101),("D",1.12,99)),
+    (("D",1.21,89),("F#",1.49,90),("A",.76,77),("A",.63,77),("G",1.20,76)),
+    (("D",.90,94),("F#",1.45,88),("A",.91,77),("A",.96,77),("G",1.20,85)),
 ]
 # Time between consecutive attacks in a chord, ms. Open out the last
 # reply on the return to the basses. Don't repeat the same roll.
@@ -179,6 +181,91 @@ def pair_row(take,bar):
     return bar-(9 if take<2 else 11)
 
 
+def descent(take,bar,i,low,d,gap,ts):
+    """Let the upper strings sing through the descent. The next stop,
+    replant or shift can shorten a note. Numbers specify the player's
+    travel and nail approach, never the resulting pressure or spectrum.
+    """
+    top,leap,place=DESCENTS[take][bar//2-1]
+    hold=.35 if i<4 else .41
+    if i==6:
+        hold=ts[8]-ts[6]+.062
+    if i==7:
+        hold=ts[8]-ts[7]+.13
+    if i==8:
+        hold=gap*(.42,.38,.48,.44)[take]
+    if top in ("G","D"):
+        # Drop from IV to open III (V to IV in D). Both occurrences
+        # of the repeated pitch can sound together on different wires.
+        hold=(ts[4]-ts[0],ts[8]-ts[1]+(.10,.07,.053,.067)[take],
+              ts[7]-ts[2]-.06 if top=="G" else ts[8]-ts[2]+.017,
+              ts[5]-ts[3],ts[6]-ts[4],ts[8]-ts[5]+(.113 if top=="G" else .039),
+              .32,.26,hold)[i]
+        angle=(.77,.70,.71,.79,.72,.81,.76,.84,.90)[i]
+    if top=="G":
+        w=(1.41 if take<2 else .93,leap,1.54 if take<2 else 1.13,
+           1.35,1.25,1.24,.45,.99,1.16)[i]
+        x=place+(8,1,-2,-5)[d]-4*min(i,5)
+        if i>=6:
+            x=(42,53,47,39)[take]+(6,0,-2,-5)[d]-2*(i-6)
+        if i in (1,6):
+            angle=.50 if i==1 else .64
+    elif top=="B":
+        # Two upper voices in VII. Let the lower G yield to the high one.
+        w=(.78 if low else 1.72,leap,1.36,1.28,.87,1.15,.84,1.05,1.01)[i]
+        if 1<=i<=3:
+            hold=ts[8]-ts[i]-(.092,.13,.06)[i-1]
+        x=place+(8,1,-2,-5)[d]-5*min(i,7)
+        angle=.72 if i<6 else .90
+    elif top=="A":
+        # The E on II carries the inner line. Roll lightly across C.
+        w=(1.03 if bar==6 else 1.08,leap,1.62,.54,.61,.68,.82,.55,.98)[i]
+        if i==0:
+            hold=ts[6]-ts[0]
+        elif i<=3:
+            hold=ts[8]-ts[i]-.025
+        elif i==5:
+            hold=ts[6]-ts[5]+.016
+        elif i==7:
+            hold=.097
+        x=place+(8,-8,20,-11,5,0,-9,-25,-16)[i]
+        angle=.59 if bar==6 else .77
+        if i==2:
+            angle=.47
+        if i>=6:
+            angle=.90
+    else:
+        x=place+(11,0,-3,-6)[d]-4*min(4,max(0,i-1))
+        if i>=6:
+            x-=10
+        if i==5:
+            x,angle=place-7,.64
+        if top=="D":
+            w=(1.15 if take<2 else 1.30,leap,.99,.925,.775,.84,.835,.89,.98)[i]
+        else:
+            # In A6 the thumb barely brushes IV under the stopped A.
+            # This is a different arrival from the solo D in A8.
+            first=1.36 if take<2 else 1.26
+            if low:
+                first=(.24,.32,.53,.53)[take]
+            w=(first,leap,1.12,1.07,.82 if take<2 else 1.04,.64,.87,.92,.90)[i]
+            angle=.90 if low or i>=4 else .62
+            if i==0 and low and take<2:
+                hold=(.095,.124)[take]
+            if i in (1,2,3):
+                hold=ts[8]-ts[i]+(.06,.01,.03)[i-1]
+            if i==1:
+                x+=9
+                angle=.44 if take<2 else .72
+                if take<2:
+                    hold=ts[7]-ts[i]+.041
+            if i==5:
+                angle=.64
+                if take<2:
+                    hold=.245
+    return w,hold,x,angle
+
+
 def approach(take,bar,kind,i,finger,s):
     """Offset of the wrist in mm and the fraction of the usual nail angle."""
     home = 0 if take<2 else 2
@@ -195,10 +282,6 @@ def approach(take,bar,kind,i,finger,s):
                 angle=(.62,.52)[take]
             return shift,angle
         return ((32,24,20,26)[take] if i==6 else 0), TURN_TOUCH[finger][1]
-    if kind=="fall":
-        row=bar//2-1
-        shift=(11,19,10,17,4)[row]-max(0,i-1)*3 if i<6 else 0
-        return shift, (.83,.72,.59,.77,.67)[row] if 3<=s<6 else (.9 if s in (1,2) else 1.)
     if kind in ("pairs","retreat","cadence"):
         row=pair_row(take,bar)
         if home:
@@ -275,19 +358,6 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         if slurred:
             return 1.14, gap*(.63,.58)[take-2], spread
         return 1.09, gap*(.76,.67,.74,.69)[take], spread
-    if kind == "fall":
-        row=bar//2-1
-        arc = (1.24*(1.05,1.14,1.05,.93,1.05)[row],1.04*LEAPS[take][row],.99,1.03,.93,
-               1.,.87,.99,.98)
-        hold = (.35 if i<4 else .41) if i<8 else gap*(.42,.38,.48,.44)[take]
-        if i in (1,2,3):
-            if row==0 or row==3 and take in (1,2):
-                hold=min(hold,attacks[4]-attacks[i]+(.04 if row==0 else .10))
-        if i==6:
-            hold=attacks[8]-attacks[i]+.062
-        elif i==7:
-            hold=min(hold,attacks[8]-attacks[i]+.13)
-        return arc[i]*(.84 if low else 1), hold, 2
     if kind in ("pairs","retreat"):
         row=pair_row(take,bar)
         # Give the two lines separate inflections. A tie in one voice
@@ -554,6 +624,14 @@ def performance(extended=False):
                 if len(strings)!=len(pitches) or sorted(set(strings))!=strings:
                     raise ValueError((when,token,strings))
                 fingers = grip(strings,when,last)
+                if kind=="fall" and len(strings)==1:
+                    top=DESCENTS[take][(j+1)//2-1][0]
+                    # In A4 the ring finger has just sounded the upper G.
+                    pattern={"G":"pamipipip","B":"pmimpipip","A":"pamipipip",
+                             "D":"pmimpmipi","F#":"pmimpmipi"}[top]
+                    if top=="F#" and take>=2:
+                        pattern="pamipmipi"
+                    fingers=["pima".index(pattern[i])]
                 if take<2 and j in (0,2) and kind=="turn" and i==6:
                     fingers=[1,2]
                 # Free the dropped D to ring under the arpeggio. The
@@ -587,7 +665,11 @@ def performance(extended=False):
                     if not 0<=f<=18:
                         raise ValueError((when,n,s,f))
                     voice=len(strings)-1-k
-                    weight, hold, spread = articulation(take,j+1,kind,i,voice,gap,length,attacks)
+                    if kind=="fall":
+                        weight,hold,touch,angle=descent(take,j+1,i,voice>0,finger,gap,attacks)
+                        spread=2
+                    else:
+                        weight,hold,spread=articulation(take,j+1,kind,i,voice,gap,length,attacks)
                     if kind=="turn" and (voice or finger!=1):
                         weight *= TURN_TOUCH[finger][0]
                     if cross and i==7:
@@ -602,7 +684,8 @@ def performance(extended=False):
                         finger = events[-1][6]
                     else:
                         last[finger] = t
-                    shift,angle=approach(take,j+1,kind,i,finger,s)
+                    if kind!="fall":
+                        shift,angle=approach(take,j+1,kind,i,finger,s)
                     if take>=2 and j==6 and i==0 and s==5:
                         weight*=.77
                         angle=.68
@@ -613,11 +696,16 @@ def performance(extended=False):
                     if s==5 and f==12 and not slur:
                         weight*=.8
                         angle=.8
-                    touch = point + (8,1,-2,-5)[finger] + shift
+                    if kind!="fall":
+                        touch = point + (8,1,-2,-5)[finger] + shift
                     if take<2 and j==32:
                         # Draw the last two groups toward the saddle.
                         tail=strain[j+1][0][0]-when
                         touch-=87*max(0.,1.-tail/.67)
+                        if i==10:
+                            # Keep a bend in the thumb on IV as the
+                            # index moves to V, ahead of the final D.
+                            touch-=12
                     if take<2 and kind=="close":
                         # Thumb 81 mm from the saddle, just before the
                         # first node of the eighth partial on open D.
@@ -637,6 +725,21 @@ def performance(extended=False):
     settle(events,bass,connected)
     plants = preparations(events,bars)
     presses = occupations(events)
+    triads=[]
+    for idx,e in enumerate(events):
+        _,section,bar,_=bars[e[8]]
+        if section.startswith("B") and bar in (6,8) and e[1:3]==[5,5]:
+            # Fifth position, three tips on the same fret. The index
+            # goes behind the other two. The little finger is free for
+            # A on the fourth string. The whole hand then moves to VII.
+            chord=events[idx:idx+3]
+            if [v[1:3] for v in chord]!=[[5,5],[4,5],[3,5]]:
+                raise ValueError("Expected A, E and C at V")
+            for v,d,x in zip(chord,(2,1,3),(3.8,16.8,3.8)):
+                p=presses[v[9]]
+                p.place(x)
+                p.digit=d
+                triads.append((v[9],x))
     for i in bass:
         # Hold D through the attack of A. Guide the middle finger down
         # string II from G to F sharp, avoiding a crossover with the
@@ -651,6 +754,8 @@ def performance(extended=False):
         for p,inset in ((low,12.),(g,16.),(fs,8.5),(e,4.5)):
             p.place(inset)
     seats = arrange(events,presses=presses)
+    for seat,x in triads:
+        seats[seat][5]=x
     # Mark the fingering in both statements. In A15 the index is still
     # holding low E. Bring the ring finger to C sharp, leaving the
     # middle finger room to approach A on the next string. In B29 bring

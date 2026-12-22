@@ -1,7 +1,7 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,stroke,draw,plants} from "./guitar-engine.js";
+import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,stroke,draw,plants} from "./guitar-engine.js";
 import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
@@ -53,8 +53,7 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
     target[1]+=prev.dir*throwMm;
     target[2]+=follow*(d?6:4);
   }else if(prev&&dt>0&&left){
-    // Clear the fret before following the wrist down the neck.
-    // In the first 10 ms the pin also rises in StringPort.
+    // Clear the wire before following the wrist down the neck.
     const u=clamp(dt/min(time,dt+until));
     target[2]+=min(4.6,.002*(dt+until))*ease(dt/820)*(1-ease(u));
   }
@@ -91,15 +90,24 @@ function sequence(player,wires,near){
     start[2]+=3.5; // clearance of the unloaded pad in the contact solver
     tracks[5+e[6]].push({on,off,start,end:start,dir:0,s:e[1]});
   }
+  // StringPort::place ends a quiet lift early on a substitution. A
+  // pull-off has its own path along the wire and no return of the pin.
+  const placements=new Set(player.seats.map(([on,,s],i)=>s+":"+(on-(hammers.has(i)?HAMMER_LEAD:0))));
   player.seats.forEach((seat,i)=>{
     const [on,off,s,f,d]=seat;
     const end=boardPoint(seat,wires),start=end.slice();
     const wire=wires[s];
     start[2]+=Math.max(0,wireZ(wire,-650*2**(-f/12),0)-crownZ(-650*2**(-f/12))-wire[7]*500);
+    let release=off;
     if(drawn.has(i))end[1]+=1000*draw(d,drawn.get(i));
-    // The endpoint rises for 10 ms before the finger is free.
-    end[0]-=departure.get(s+":"+(off+480))??0;
-    tracks[d].push({on:on-(hammers.has(i)?HAMMER_LEAD:0),off,start,end,s});
+    else if(!placements.has(s+":"+off)){
+      // StringPort::RETURN carries the finger back to the unloaded
+      // line in 10 ms. Free flight starts at that height and time.
+      release+=LIFT;
+      end[2]=start[2];
+      end[0]-=departure.get(s+":"+release)??0;
+    }
+    tracks[d].push({on:on-(hammers.has(i)?HAMMER_LEAD:0),off:release,start,end,s});
   });
   for(const list of tracks)list.sort((a,b)=>a.on-b.on);
   return tracks;
@@ -180,7 +188,8 @@ function clearNeighbours(goals){
       // The plucking hand changes station between strokes. Clear the
       // returning nail with the side of the next finger as it curls.
       const crossing=ease((x[1]-y[1]-20)/18);
-      const width=a.left?13.2+4*min(1,a.free+b.free)-.004*min(625,(x[2]-y[2])**2)+10*crossing:15.2;
+      const arch=min(1,abs(x[2]-y[2])/25);
+      const width=a.left?13.2+4*min(1,a.free+b.free)-4*arch*arch+10*crossing:15.2;
       const delta=width+x[0]-y[0];
       if(delta<.02)continue;
       changed=true;
@@ -199,6 +208,9 @@ function clearNeighbours(goals){
     if(u>0){
       const p=goals[d].target;
       p[0]+=.80*u*((a[0]+b[0])/2-p[0]);
+      // Curl toward the palm as the two neighbours close around the
+      // lifted pad. Above a narrow stop it must also clear their DIPs.
+      p[1]+=8*u*ease((42-space)/25);
       p[2]+=u*max(0,(d===2?43:40)-p[2]);
     }
   }
@@ -214,14 +226,52 @@ function clearNeighbours(goals){
     y[0]+=b.free*delta;
   }
   for(let d=1;d<=4;d++){
-    const {active,base,target,model}=goals[d];
+    const {active,base,target,model,free}=goals[d];
     if(active)continue;
     const reach=hypot(...base.map((u,i)=>u-target[i]));
     const open=(model[0]+model[1]+model[2])*1000;
-    if(reach>open*.965){
+    // Make room for flexion in flight, without shortening a nearly
+    // straight reach abruptly on the first sample off the wire.
+    const limit=open*(1-.055*free);
+    if(reach>limit){
       const dx=target[0]-base[0],dz=target[2]-base[2];
-      target[1]=base[1]-Math.sqrt(max(1,(open*.965)**2-dx*dx-dz*dz));
+      target[1]=base[1]-Math.sqrt(max(1,limit**2-dx*dx-dz*dz));
     }
+  }
+}
+
+// At a substitution the tips may clear while a bent finger still
+// crowds its neighbour. Roll a free flexion plane about the MCP–tip
+// line. The derivative of each joint is (joint − MCP) × axis, so the
+// rotation preserves link lengths, fingertip paths and loaded grips.
+function spread(poses,goals){
+  // Limit the assisted turn to 12 degrees. A 3 mm/rad regularizer
+  // suppresses large rotations near full extension.
+  function rotate(p,delta){
+    if(!delta)return;
+    const roll=p.roll+clamp(delta,-.21,.21);
+    Object.assign(p,articulate(p.joints[0],p.target,p.d,true,p.bone,roll));
+  }
+  function lever(p,j,x,y,z){
+    if(j===3)return 0;
+    const [a,b,c]=p.along,[u,v,w]=p.joints[j].map((q,k)=>q-p.joints[0][k]);
+    return (v*c-w*b)*x+(w*a-u*c)*y+(u*b-v*a)*z;
+  }
+  for(let d=1;d<4;d++){
+    const p=poses[d],q=poses[d+1],f=goals[d].free,g=goals[d+1].free;
+    if(!f&&!g)continue;
+    let left=0,right=0;
+    for(let j=1;j<4;j++)for(let k=1;k<4;k++){
+      const a=p.joints[j],b=q.joints[k];
+      const x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2],r=hypot(x,y,z);
+      if(r>=15||!r)continue;
+      const u=lever(p,j,x,y,z)/r,v=-lever(q,k,x,y,z)/r;
+      const turn=(15-r)/(9+f*u*u+g*v*v);
+      left+=f*u*turn;
+      right+=g*v*turn;
+    }
+    rotate(p,left);
+    rotate(q,right);
   }
 }
 
@@ -268,7 +318,8 @@ export function movements(assembly){
         const open=(model[0]+model[1]+model[2])*1000;
         const [prev,next]=manual?[]:pair(tracks[i],t);
         target=flight(t,rest,prev,next,base,open,left,d);
-        free=ease(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/1900);
+        const u=clamp(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/(left?1440:1900));
+        free=left?u*u*(3-2*u):ease(u);
       }
       goals.push({active,s,k,i,d,left,model,target,base,free,fixed:manual&&left&&!free});
     }
@@ -295,6 +346,7 @@ export function movements(assembly){
       pose.bone=model;
       poses.push(pose);
     }
+    spread(poses,goals);
     return {wrist,poses,palm};
   };
 }

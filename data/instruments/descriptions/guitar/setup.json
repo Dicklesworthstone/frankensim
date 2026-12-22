@@ -1,0 +1,25 @@
+{
+  "source": "mores-2021-spanish-guitar-bridge-mobility-archive",
+  "instrument": "g20 / g40, Faustino Conde 1964",
+  "measured_mm": {
+    "bass_action_12": 2.6,
+    "string_over_top": 8.0,
+    "sounding_length": 652
+  },
+  "assumed_mm": {
+    "treble_action_12": 2.0,
+    "bass_nut_clearance": 0.395,
+    "treble_nut_clearance": 0.284,
+    "nut_fret_plane": 7.2
+  },
+  "reinforcement_mm": {
+    "joint_thickness": 0.8,
+    "bridge_start": [335, -103],
+    "bridge_end": [332.8, 101],
+    "bridge_width": 30,
+    "bridge_thickness": 0.7,
+    "ring_inner_radius": 46,
+    "ring_outer_radius": 63,
+    "ring_thickness": 1.6
+  }
+}

@@ -58,6 +58,43 @@ class Sheet:
 
 
 @dataclass(frozen=True)
+class SheetPatch:
+    """Bonded doubler with its own area quadrature in panel axes.
+
+    Suitable for an inspection opening, a flanged tank vent or a
+    reinforcement around a load port. Points must lie over the parent
+    sheet. The patch follows its curvature with no interfacial slip.
+    """
+    sheet: Sheet
+    xy: np.ndarray      # m
+    area: np.ndarray    # m² per point
+    thickness: float    # m
+    sign: int           # outer +1, inner -1
+
+    def __post_init__(self):
+        if (self.sign not in (-1,1) or not np.isfinite(self.thickness)
+                or self.thickness<=0 or self.xy.shape!=(self.area.size,2)
+                or self.area.ndim!=1 or not self.area.size
+                or not np.isfinite(self.xy).all() or not np.isfinite(self.area).all()
+                or np.any(self.area<=0)):
+            raise ValueError("Invalid bonded patch")
+
+    @classmethod
+    def annulus(cls,sheet,centre,inner,outer,thickness,sign,*,radial,segments):
+        if (not np.isfinite([inner,outer]).all() or not 0<=inner<outer
+                or np.shape(centre)!=(2,) or radial<1 or segments<3):
+            raise ValueError("Invalid annulus")
+        u,w=np.polynomial.legendre.leggauss(radial)
+        half=(outer-inner)/2
+        r=u*half+(inner+outer)/2
+        angle=np.arange(segments)*2*np.pi/segments
+        axes=np.stack([np.cos(angle),np.sin(angle)],axis=1)
+        xy=(centre+r[:,None,None]*axes).reshape(-1,2)
+        area=np.repeat(r*w*half*2*np.pi/segments,segments)
+        return cls(sheet,xy,area,thickness,sign)
+
+
+@dataclass(frozen=True)
 class Collar:
     wall: Sheet
     gauge: float
@@ -128,7 +165,7 @@ def gram(x,w,y=None):
 def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
                  centre, radii, degree, membrane, retained,
                  port_xy, lever_y, curvature_y=0., slope_x=None, payload=None, film=None,
-                 height_x=None):
+                 height_x=None, patches=()):
     """Eliminate membrane coordinates at zero in-plane acceleration.
 
     samples contains (x, y, thickness) in metres. The local section is
@@ -137,6 +174,8 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
     film is an optional (Sheet, thickness in m) bonded to the outside,
     as on painted cladding, an enamelled lid or a laminated hatch.
     A zero thickness at a node leaves that patch bare.
+    Patches integrate local layers on either face without snapping
+    their edges to the panel nodes. Each bonds directly to the sheet.
     Optional payload rows (x, y, kg) follow the local transverse motion
     without stiffening the skin. Examples include rivet heads, a sensor
     on a hatch or a loose insert held against a cover under preload.
@@ -175,7 +214,8 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
         # Project the inertia before solving the eigenproblem. These
         # attachments contribute neither panel area nor displaced air.
         mass+=gram(functions(load[:,:2],degree)[0],load[:,2])
-    def bending(ex,ey,coupling,shear,moment=weights*thickness**3/12):
+    def bending(ex,ey,coupling,shear,moment=weights*thickness**3/12,curves=(xx,yy,xy)):
+        xx,yy,xy=curves
         cross=gram(xx,moment,yy)
         return ex*gram(xx,moment)+ey*gram(yy,moment)+coupling*(cross+cross.T)+4*shear*gram(xy,moment)
     stiff=bending(E/den,F/den,nu*F/den,G)
@@ -199,27 +239,36 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
     elastic_sheet=stretch(E/den,F/den,nu*F/den,G)
     cut=elastic_sheet.shape[0]-phi.shape[1]
     viscous_sheet=np.zeros_like(elastic_sheet) if sheet.viscosity is None else stretch(*sheet.viscosity)
-    if film is not None:
-        # Bonded finish on the outer face. Integrate the offset strain
-        # through the coat *before* eliminating in-plane motion. Its own
-        # centroidal moment is additional to the parallel-axis term.
-        coat,height=film
-        h=np.broadcast_to(height,thickness.shape)
-        if not np.isfinite(h).all() or np.any(h<0):
-            raise ValueError("Invalid film thickness")
+    def laminate(coat,h,offset,area,shape,layer,curves):
+        # Integrate strain about the layer's centroid *before*
+        # eliminating membrane motion. Its centroidal moment is
+        # additional to the parallel-axis term in the extension.
+        nonlocal mass
         density,young,transverse,poisson,shear=coat.elastic()
-        mass+=gram(phi,weights*h*density)
-        offset=(thickness+h)*.5
-        layer=[field.copy() for field in (ex,ey,exy)]
+        mass+=gram(shape,area*h*density)
+        xx,yy,xy=curves
         for strain,curve in zip(layer,(xx,yy,2*xy)):
             strain[:,cut:]-=offset[:,None]*curve
         def bond(form, tensor):
-            form+=stretch(*tensor,volume=weights*h,axes=layer)
-            form[cut:,cut:]+=bending(*tensor,moment=weights*h**3/12)
+            form+=stretch(*tensor,volume=area*h,axes=layer)
+            form[cut:,cut:]+=bending(*tensor,moment=area*h**3/12,curves=curves)
         den=1-poisson**2*transverse/young
         bond(elastic_sheet,(young/den,transverse/den,poisson*transverse/den,shear))
         if coat.viscosity is not None:
             bond(viscous_sheet,coat.viscosity)
+    if film is not None:
+        coat,height=film
+        h=np.broadcast_to(height,thickness.shape)
+        if not np.isfinite(h).all() or np.any(h<0):
+            raise ValueError("Invalid film thickness")
+        laminate(coat,h,(thickness+h)*.5,weights,phi,
+                 [field.copy() for field in (ex,ey,exy)],(xx,yy,xy))
+    for patch in patches:
+        points,h=patch.xy,patch.thickness
+        shape,dxx,dyy,dxy,wx,wy=functions(points,degree)
+        offset=(gauge(points)+h)*(.5*patch.sign)
+        laminate(patch.sheet,h,offset,patch.area,shape,
+                 strains(points,wx,wy),(dxx,dyy,dxy))
     # The flexible side wall ends at a fixed hoop.
     edges=np.sort(np.concatenate([faces[:,[i,(i+1)%3]] for i in range(3)]),axis=1)
     e,n=np.unique(edges,axis=0,return_counts=True)

@@ -1,6 +1,6 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
-import {Guitar,RATE,STRIDE,stringName,hammer,draw} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,LIFT,stringName,hammer,draw} from "./guitar-engine.js";
 import {shift,reach,release} from "./guitar-gesture.js";
 
 const SEAT=739;
@@ -63,7 +63,7 @@ export class Session {
       case "lift":
         if(!this.digits[s])return true;
         if(!b.box_touch(s,4,this.digits[s]))return false;
-        this.openAt=this.now+480;
+        this.openAt=this.now+LIFT;
         this.digits[s]=0;
         return true;
       case "seat":
@@ -237,7 +237,7 @@ export class Session {
       for(let i=0;i<this.guitar.count;i++){
         if(this.digits[i]&&!keep.includes(i)){
           this.add(t,"lift",i);
-          planting=Math.max(planting,t+480);
+          planting=Math.max(planting,t+LIFT);
         }
       }
       const open=planting;

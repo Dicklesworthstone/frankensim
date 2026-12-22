@@ -10,7 +10,7 @@ import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
 import {fingerAt,rightAt} from "../src/guitar-gesture.js";
 import {makeHands,playerArms} from "../src/guitar-hands.js";
-import {articulate,contact,wireY,wireZ,neckBack} from "../src/guitar-posture.js";
+import {articulate,contact,wireY,wireZ,neckBack,crownZ} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
 import {MidiPlayer} from "../src/guitar-midi.js";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
@@ -18,6 +18,22 @@ import {decodeMidiExpression} from "../src/live/midiInput.ts";
 const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
+
+test("G2. The drawn seats and fret clearances agree with the six-string setup",()=>{
+  for(const width of [a,a.ten]){
+    for(const model of [width.wood,width.gold]){
+      model.wires.forEach((w,i)=>{
+        const underside=x=>wireZ(w,x,0)-500*w[7];
+        const octave=-500*w[0];
+        const at12=underside(octave)-crownZ(octave);
+        assert.ok(Math.abs(at12-(i<6?2.6-.12*i:2.6))<1e-6);
+        if(!i)assert.ok(Math.abs(underside(0)-8)<1e-6);
+        const [,seat]=width.insert.crest.find(([y])=>Math.abs(y-width.stations[i])<1e-9);
+        assert.ok(Math.abs(1000*seat-underside(0))<1e-6);
+      });
+    }
+  }
+});
 
 test("G5. Every live worklet receives the full concert card and the active hand geometry",()=>{
   for(const variant of variants){
@@ -636,6 +652,31 @@ test("G3. The middle knuckle clears the open courses during both wide G grips",(
   }
 });
 
+test("G3. The fourth finger finishes lifting before the leap to the bass in B6",()=>{
+  const distance=(p,q)=>Math.hypot(...p.map((v,i)=>v-q[i]));
+  for(const build of ["wood","ten-wood"]){
+    const model=instrument(a,build),poseAt=movements(model);
+    for(const strain of ["B1","B2"]){
+      const [start]=model.player.bars.find(([,name,bar])=>name===strain&&bar===6);
+      const [,off]=model.player.seats.find(([on,,s,f,d])=>on>start&&s===2&&f===7&&d===4);
+      const bank=new Guitar(module,model,"wood");
+      bank.seek(start,bank.save());
+      let last;
+      for(let t=off-720;t<=off+720;t+=48){
+        bank.solve(t-bank.sample,()=>{});
+        bank.solve(1,()=>{},()=>0);
+        const row=bank.row.subarray(0,STRIDE);
+        const {poses:p}=poseAt({t,card:model.wood,build:"wood",section:bank.section,row});
+        assert.ok(distance(p[2].joints[2],p[3].joints[3])>13,"ring pad crosses the middle finger");
+        const tip=p[4].joints[3];
+        assert.equal(p[4].active,t<off+480);
+        if(last)assert.ok(distance(last,tip)<2,"little finger jumps at "+t/RATE);
+        last=tip;
+      }
+    }
+  }
+});
+
 test("G1. Finger deflection under load agrees with kinematics, including thumb opposition",()=>{
   const bank=new Guitar(module,a,"wood");
   const poseAt=movements(a);
@@ -1090,9 +1131,9 @@ test("G0/G3. Replanting on a returning wire starts unloaded",()=>{
   const s=1;
   const shape=grasp(digits,"Open",7,s,wires);
   let nearest=0;
-  // The finite edge shifts the phase of the return. Keep the original
-  // trials and include the approach halfway between 40 and 43 ms.
-  for(const interval of [2100,1920,1992]){
+  // The edge and the height of the break both shift the phase of
+  // the return. Include approaches 41.5 and 42 ms after the stroke.
+  for(const interval of [2100,1920,1992,2016]){
     const live=new Session(module,model,"gold");
     for(const depth of [2.1,.4,1.4]){
       const move=motion(digits,shape,s,175,depth,0,1,wires);
@@ -1115,6 +1156,31 @@ test("G0/G3. Replanting on a returning wire starts unloaded",()=>{
   assert.ok(nearest<-.002,"exercise a return through the nominal stroke origin");
 });
 
+test("G3. Both hands can reach every attack and sustain the descending triads",()=>{
+  for(const {player,wood} of [a,a.ten]){
+    const w=wood.wires;
+    for(const e of player.events){
+      if(e[7])continue;
+      for(const near of [false,true])
+        assert.ok(contact(player,e[0],e,false,near,w).error<.01,"missed stroke at "+e[0]/RATE);
+    }
+    for(const seat of player.seats){
+      for(let t=seat[0];t<seat[1];t+=player.wrist.step/2)
+        assert.ok(contact(player,t,seat,true,false,w).error<.01,"missed stop at "+t/RATE);
+    }
+    const grips=player.bars.flatMap(([,section,bar],idx)=>
+      section.startsWith("B")&&(bar===6||bar===8)?[idx]:[]);
+    assert.equal(grips.length,4);
+    for(const idx of grips){
+      const line=player.events.filter(e=>e[8]===idx);
+      const t=line[4][0];
+      const chord=line.slice(1,4);
+      assert.deepEqual(chord.map(e=>player.tuning[e[1]]+e[2]),[69,64,60]);
+      assert.ok(chord.every(e=>e[3]>t&&player.seats[e[9]][1]>t),"treble cut off before A");
+    }
+  }
+});
+
 test("G0/G3. The extended register is reachable, re-entrant and coupled even when unplayed",()=>{
   const ten=instrument(a,"ten-wood"),w=ten.wood.wires;
   const lanes=order(w.length);
@@ -1126,11 +1192,6 @@ test("G0/G3. The extended register is reachable, re-entrant and coupled even whe
       assert.equal(shape.frets[s],f);
       motion(digits,shape,s,55,1.4,0,1,w);
     }
-  }
-  for(const e of ten.player.events){
-    if(e[7])continue;
-    for(const near of [false,true])
-      assert.ok(contact(ten.player,e[0],e,false,near,w).error<.01,"missed stroke at "+e[0]/RATE);
   }
   const b=new Session(module,ten,"wood");
   const shape=grasp(digits,"Open",0,5,w);

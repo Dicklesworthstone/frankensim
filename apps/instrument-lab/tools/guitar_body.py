@@ -2,10 +2,12 @@
 Development-only assembly. Inputs are measured plan, cards and player intentions.
 The browser and offline renderer both advance the Rust bank, including the air.
 """
+from dataclasses import replace
 from pathlib import Path
 import json
 import sys
 import numpy as np
+from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import cKDTree
 from elastic_alloy import axial_load, distributed_mass, yellow_gold
 from elastic_section import circular_torsion, winding_pitch
@@ -14,7 +16,7 @@ from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
 from room_boundary import diffuse_wall, receiver_images
 from modal_arrivals import arrivals, reflected
-from orthotropic_panel import Sheet, Rail, Collar, reduce_panel, section_integral
+from orthotropic_panel import Sheet, SheetPatch, Rail, Collar, reduce_panel, section_integral
 from guitar_player import OPEN, EXTRA, performance
 
 RATE = 48_000
@@ -22,6 +24,12 @@ DATA = Path(__file__).resolve().parents[3]/"data"
 PLAN = DATA/"instruments/geometry/guitar-esteso-1964-zimmer2024"
 MESH = PLAN/"shell-assembly-h12-bridge-plan-drawn.tsv"
 CARDS = DATA/"instruments/descriptions/guitar"
+SETUP = json.loads((CARDS/"setup.json").read_text())
+MEASURED = SETUP["measured_mm"]
+SLOTS = SETUP["assumed_mm"]
+# Extrapolated fret plane at the saddle, referred to the outside of the top.
+DATUM = .001*(MEASURED["string_over_top"]-2*MEASURED["bass_action_12"]
+              +SLOTS["bass_nut_clearance"])
 MOUTH = np.array([.149695,-.000284,0])
 R = .043509214
 AREA = np.pi*R**2
@@ -92,12 +100,12 @@ def wires(gold,extended=False,reference=CONCERT_A):
             eta,loss,drag=METAL.loss,0,0
         else:
             tension=axial_load(length,mu,ei,2*length*frequency)
-        # Setup, not a measurement of this surviving instrument. Specify
-        # the underside of each string at frets 1 and 12, in metres.
+        # Mores g20/g40, underside at the octave. Retain the old nut
+        # slots to the nearest micron. Assume a fall towards I and
+        # carry the VI setup across the four extra basses.
         low=1-i/5 if i<6 else 1.
-        first=.0006+.0002*low
-        octave=.0031+.0009*low
-        nut=octave-(octave-first)/((2**(-1/12)-.5)*2)
+        nut=.001*((1-low)*SLOTS["treble_nut_clearance"]+low*SLOTS["bass_nut_clearance"])
+        octave=.001*((1-low)*SLOTS["treble_action_12"]+low*MEASURED["bass_action_12"])
         result.append([length,tension,mu,ei,eta,loss,drag,diameter,nut,2*octave-nut])
     return result
 
@@ -131,7 +139,7 @@ def saddle_profile(stations):
     radii=rows[:,7]/2
     span=np.ptp(stations)+.0205
     y=np.r_[-span/2,(centres[:,None]+radii[:,None]*np.arange(-9,10)/7).ravel(),span/2]
-    z=.00435+np.interp(y,centres,rows[:,9])
+    z=DATUM+np.interp(y,centres,rows[:,9])
     gap=(y[:,None]-centres)/radii
     groove=radii*(1-np.sqrt(np.maximum(0.,1-gap**2)))
     crest=z+np.minimum(.00012,groove.min(axis=1))
@@ -155,6 +163,27 @@ def saddle_payload(stations,gold):
     h=z[:-1,None]-cap['floor']+a*np.diff(z)[:,None]
     kg=density*section*h*np.diff(y)[:,None]/2
     return np.c_[np.full(nodes.size,SADDLE),nodes.ravel(),kg.ravel()]
+
+
+def backing(sheet,rails):
+    """The transmitted-light photographs show two flat cross-grain
+    seam strips interrupted by the patch that runs under the bridge.
+    Interpret h at the seam as including the thickness of the plate.
+    """
+    dims=SETUP["reinforcement_mm"]
+    def flat(key):
+        h=.001*dims[key]
+        return lambda l,w: section_integral([(l,w*h,w*h**3/12)],.003)
+    v=sheet.viscosity
+    cross=replace(sheet,longitudinal=sheet.transverse,transverse=sheet.longitudinal,
+                  poisson=sheet.poisson*sheet.transverse/sheet.longitudinal,
+                  viscosity=(v[1],v[0],v[2],v[3]) if v is not None else None)
+    for i,member in enumerate(rails):
+        if member.label.startswith("brace-axis-strip"):
+            rails[i]=replace(member,sheet=cross,broad=True,profile=flat("joint_thickness"))
+    xy=.001*np.array([dims["bridge_start"],dims["bridge_end"]])
+    rails.append(Rail("brace-bridge-back",sheet,np.c_[xy,[0.,0.]],None,
+                      .001*dims["bridge_width"],-1,6,True,flat("bridge_thickness")))
 
 
 def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
@@ -186,6 +215,24 @@ def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
                           1 if pad else -1,6 if pad else 3,pad,
                           (lambda l,b: bridge_sections(l,b,stations)) if pad else None,
                           torsion_series=False))
+    ports=np.c_[np.full(len(stations),SADDLE),stations]
+    lever=None
+    patches=[]
+    if front:
+        backing(stock(tag),rails)
+        dims=SETUP["reinforcement_mm"]
+        patches.append(SheetPatch.annulus(stock(tag),MOUTH[:2],
+                                         .001*dims["ring_inner_radius"],
+                                         .001*dims["ring_outer_radius"],
+                                         .001*dims["ring_thickness"],-1,
+                                         radial=6,segments=72))
+        # A transverse or axial force acts at the wire centre, relative
+        # to the plate midsurface. The separate insert affects inertia.
+        gauge=LinearNDInterpolator(samples[:,:2],samples[:,2])(ports)
+        rows=np.array(wires(gold,len(stations)>6))
+        lever=(DATUM+rows[:,9]+.5*(rows[:,7]+gauge))[:,None]
+        if not np.all(np.isfinite(lever)&(lever>0)):
+            raise ValueError("Saddle outside the surveyed thickness field")
     film=None
     if not gold:
         # Stephens (2015), Tables 3–6, applied thickness on spruce
@@ -198,11 +245,11 @@ def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
             footprint=(abs(xyz[:,0]-bridge[0,0])<=.014)&(abs(xyz[:,1])<=np.ptp(bridge[:,1])/2)
             gauge[footprint]=0.
         film=coat,gauge
-    return reduce_panel(xyz,faces,samples,stock(tag),collar,rails,film=film,
+    return reduce_panel(xyz,faces,samples,stock(tag),collar,rails,film=film,patches=patches,
                         payload=saddle_payload(stations,gold) if front else None,
                         centre=(.245,0.),radii=(.246,.185),degree=degree,membrane=membrane,
-                        retained=155,port_xy=np.c_[np.full(len(stations),SADDLE),stations],
-                        lever_y=-.011,height_x=.011 if front else None,
+                        retained=155,port_xy=ports,
+                        lever_y=-lever if front else 0.,height_x=lever,
                         curvature_y=0. if front else .004/.183**2,
                         slope_x=None if front else lambda x: .0555805-.185633*x)
 

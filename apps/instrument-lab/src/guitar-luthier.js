@@ -5,6 +5,7 @@ import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {crownZ,wireY,wireZ,neckSections} from "./guitar-posture.js";
+import setup from "../../../data/instruments/descriptions/guitar/setup.json" with {type:"json"};
 import {HARMONICS,SURFACE,TIP,FINGERS,STOP,PIN,order} from "./guitar-engine.js";
 
 const {PI,cos,sin,pow}=Math;
@@ -491,19 +492,27 @@ function bridge(parent,wood,a){
     for(let i=0;i<p.count;i++)uv.setXY(i,.5+(p.getX(i)+x)/.165,.5+p.getY(i)/.217);
     return part;
   };
-  at(.02794,span,.00263,.0093,.00134);
-  // Two rails either side of the saddle mortise. The strings run down
-  // from the break to ten (or six) holes in the face of the tie block.
-  at(.00353,span,.00618,-.00293,.00556);
-  const rail=at(.00335,span,.006,.00285,.00545);
-  const profile=rail.geometry.attributes.position;
-  for(let i=0;i<profile.count;i++){
-    const dz=.61*(profile.getX(i)+.001675);
-    profile.setZ(i,profile.getZ(i)-dz*eased(profile.getZ(i),-.0026,.0022));
-  }
-  rail.geometry.computeVertexNormals();
+  // One section through the foot and both cheeks of the mortise.
+  // 6 mm is the height at the slot. The 8.7 mm dimension is at the
+  // tie block. Cut down behind the saddle for the falling strings.
   const {width,floor}=a.insert;
-  at(width+.0003,span-.0001,floor-.002655,0,(floor+.002655)/2,rose,.00006);
+  const section=new T.Shape(),lip=width/2+.00005;
+  section.moveTo(-.00464,.00005);
+  section.lineTo(.0232,.00005);
+  section.lineTo(.0232,.00255);
+  section.lineTo(.00453,.00255);
+  section.lineTo(.00453,.00443);
+  section.lineTo(lip,.00595);
+  section.lineTo(lip,floor-.00005);
+  section.lineTo(-lip,floor-.00005);
+  section.lineTo(-lip,.00595);
+  section.bezierCurveTo(-.00366,.00595,-.00464,.0036,-.00464,.00005);
+  section.closePath();
+  const foot=plank(parent,section,0,span-.0001,rose,.00005);
+  foot.rotation.x=PI/2;
+  foot.position.set(X,half-.00005,0);
+  const {position:pos,uv:figure}=foot.geometry.attributes;
+  for(let i=0;i<pos.count;i++)figure.setXY(i,.5+(pos.getX(i)+pos.getY(i))/.165,.5+(half-pos.getZ(i))/.217);
   support(parent,wood,a,false);
   const x0=.0101,x1=.0231;
   const face=new T.Shape();
@@ -712,12 +721,28 @@ function label(cavity,lining,mx,my,print){
   }
 }
 
-function braces(a,bars,back,inBody){
+function braces(a,bars,back,inBody,spruce){
   const blond=enamel(0xe3af6c,.62),heart=enamel(0x9f5630,.55);
+  const layer=setup.reinforcement_mm,[cx,cy]=a.mouth;
+  const annulus=new T.Shape(),hole=new T.Path();
+  annulus.absarc(cx,cy,layer.ring_outer_radius*mm,0,2*PI,false);
+  hole.absarc(cx,cy,layer.ring_inner_radius*mm,0,2*PI,true);
+  annulus.holes.push(hole);
+  const thickness=layer.ring_thickness*mm;
+  plank(bars,annulus,-frontGauge-thickness+.00008,thickness-.00012,spruce,.00008);
   for(const [name,x1,y1,x2,y2,w,h] of a.wood.bars){
     if(name==="bridge")continue;
     const front=name.startsWith("brace"),parent=front?bars:back;
     const length=Math.hypot(x2-x1,y2-y1),dx=(x2-x1)/length,dy=(y2-y1)/length;
+    if(name.startsWith("brace-axis-strip")||name==="brace-bridge-back"){
+      // The centre seam and bridge backing are thin, flat pieces with
+      // grain across the top. Avoid coincident faces at the glue line.
+      const piece=carved(bars,[length,w,h],spruce,[(x1+x2)/2,(y1+y2)/2,-frontGauge-h/2+.00004],.00008);
+      piece.rotation.z=Math.atan2(dy,dx);
+      const {position:p,uv}=piece.geometry.attributes;
+      for(let i=0;i<p.count;i++)uv.setXY(i,.5+(dx*p.getX(i)-dy*p.getY(i))/.38,.5+(dy*p.getX(i)+dx*p.getY(i))/.51);
+      continue;
+    }
     const along=(t,q)=>[x1+t*dx-q*dy,y1+t*dy+q*dx];
     const seat=s=>{
       for(let i=0;i<=40;i++){
@@ -927,7 +952,7 @@ export function makeGuitar(scene,a,palette){
   const lining=group(instrument), cavity=group(instrument);
 
   const inBody=shell(a,wood,top,back,sides,lining,cavity);
-  braces(a,bars,back,inBody);
+  braces(a,bars,back,inBody,wood.spruce);
 
   bridge(foot,wood,a);
   fingerboard(neck,wood,a);

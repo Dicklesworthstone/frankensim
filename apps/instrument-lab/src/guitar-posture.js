@@ -5,6 +5,7 @@
 // one in tight grips. Rust integrates deviations under string force.
 import {articulate} from "./anatomy/digit.js";
 import adult from "../../../data/anatomy/human/arm.json" with {type:"json"};
+import setup from "../../../data/instruments/descriptions/guitar/setup.json" with {type:"json"};
 export {articulate,spanLimits} from "./anatomy/digit.js";
 const {cos,sin}=Math;
 const offsets=[0, -29,-9,10,28];
@@ -38,19 +39,20 @@ export function palmMount(station,near,wires){
     for(let j=0;j<3;j++)y=wireY(s,-wireX(y),count);
     return [wireX(y),y];
   };
-  const nominal=(x,y)=>10.62-.022*y-.005*(x-105)+.08*(count-6);
-  // Roll about string one until the outer bass meets the edge at
-  // least as early. Use open geometry, never the audio or a load.
-  function overlap(s){
+  // Aim the edge relative to the open wires. Intend about half a
+  // millimetre of compression on I and a deeper plant on VI. The
+  // wider grip bears down slightly further across the longer reach.
+  function top(s){
     const [x,y]=crossing(s),w=wires[s];
-    return [y,wireZ(w,-x,0)+500*w[7]-nominal(x,y)];
+    return [y,wireZ(w,-x,0)+500*w[7]];
   }
-  const [first,a]=overlap(5),[last,b]=overlap(count===6?0:count-1);
-  const tilt=Math.max(0,(a-b)/(first-last));
-  const edge=y=>{
-    const x=wireX(y);
-    return [x,nominal(x,y)+tilt*(y-first)];
-  };
+  const [first,a]=top(5),[sixth,b]=top(0),[last,c]=top(count===6?0:count-1);
+  const extra=(count-6)/4;
+  const depth=.52+.18*extra;
+  // Roll about string one until the outer bass meets the edge at
+  // least as early. Solve contact pressure separately in the bank.
+  const tilt=Math.max((a-b+.62+.22*extra)/(first-sixth),(a-c)/(first-last));
+  const edge=y=>[wireX(y),a-depth+tilt*(y-first)];
   const cross=s=>{
     const [x,y]=crossing(s);
     return [x,y,edge(y)[1]];
@@ -58,7 +60,7 @@ export function palmMount(station,near,wires){
   const [x,z]=edge(-7);
   const origin=gap=>[-x,-7,z+6.6+gap];
   const rotation=u=>{
-    const yaw=u*Math.atan(.12),pitch=u*Math.atan((tilt-.0226)/Math.hypot(1,.12)),roll=u*1.56;
+    const yaw=u*Math.atan(.12),pitch=u*Math.atan(tilt/Math.hypot(1,.12)),roll=u*1.56;
     return ([a,b,c])=>{
       const p=a*cos(roll)+c*sin(roll),q=c*cos(roll)-a*sin(roll);
       const r=b*cos(pitch)-q*sin(pitch);
@@ -114,8 +116,10 @@ export function brace(digits,wrist,count){
 
 // Heights in the same frame as the player's bones. Extend the line
 // of the fret crowns to the saddle as the datum for action dimensions.
+const {measured_mm:measured,assumed_mm:assumed}=setup;
+const datum=measured.string_over_top-2*measured.bass_action_12+assumed.bass_nut_clearance;
 export function crownZ(x){
-  return 4.35-2.85*x/650;
+  return datum-(assumed.nut_fret_plane-datum)*x/650;
 }
 export function wireZ(card,x,f){
   const end=card[0]*2**(-f/12);

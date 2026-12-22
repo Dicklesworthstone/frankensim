@@ -4,6 +4,7 @@ export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
 export const LEAD=685, HAMMER_LEAD=48, PULL_LEAD=425;
+export const LIFT=480; // StringPort::RETURN, samples from quiet lift to open wire
 export const onset=e=>e[0]-(e[10]>0?HAMMER_LEAD:e[10]<0?PULL_LEAD:LEAD);
 export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
