@@ -184,6 +184,11 @@ When this directory is a git repository, the default branch is `main`.
 
 **Never create, attach, reuse, or work in a linked Git worktree for any reason.**
 The only permitted checkout is `/Users/jemanuel/projects/frankensim` on `main`.
+Before editing, confirm that `git rev-parse --show-toplevel` resolves to that
+directory, `git branch --show-current` prints `main`, and `git rev-parse
+--git-dir` and `git rev-parse --git-common-dir` resolve to the same directory.
+If a tool opens a linked worktree, leave it untouched and return to the
+canonical checkout. Never use it, even for a read-only investigation.
 This rule is permanent and covers every agent, script, and tool, including
 detached or temporary worktrees for builds, tests, reviews, recovery, and
 automated landing. Before starting a tool that manages checkouts, disable
@@ -199,7 +204,7 @@ The legacy mirror is read-only except for explicit fast-forwards from `main`.
 > any reason whatsoever** (not for builds, verification, experiments, parallel
 > agents, refactors, or automated tooling). Work directly in this single
 > checkout on `main`; when mirroring `master` is explicitly requested by the
-> owner, fast-forward/reset `master` and `origin/master` to match `main` so
+> owner, fast-forward `master` and `origin/master` to match `main` so
 > `main` remains the single canonical source of truth.
 >
 > **Owner re-verification (2026-12-14):** Re-audited `git worktree list`,
@@ -537,7 +542,7 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-12-21:
+As of 2026-12-22:
 
 - `crates/` holds 180 flat `fs-*` crates (165 in the native workspace, 15
   standalone workspaces). Each declares its layer in
@@ -553,6 +558,8 @@ As of 2026-12-21:
   `instrument-explorer`, `instrument-lab`, `kitchen-explorer`, `kitchen-lab`,
   `kitchen-studio`, `kitchen-web` (in-app TypeScript models, no runtime WASM),
   `observatory`, `pocket-watch`, `steam-turbine`, and `wright-flyer`.
+  `apps/landfill` holds the standalone engine for a page in FrankenWaste.
+  Its README identifies the physics owners and the remaining in-app models.
 - `crates/fs-cli` also exposes 14 commercial-kitchen pre-operational design
   verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`,
   `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`,
@@ -566,13 +573,14 @@ As of 2026-12-21:
 - Sibling repositories (the constellation, for example `../asupersync`) are
   path dependencies pinned in `constellation.lock`.
 
-The repository contains three programs that share leaf crates but do not yet
-share a composition layer:
+The repository contains three programs that share physics crates. Declarative
+assemblies use the composition kernel. Some legacy pairings and application
+engines still call the physics owners directly.
 
 | Program | Entry point | Reaches |
 | --- | --- | --- |
 | Evidence and thermal design | `frankensim` (`crates/fs-cli`) | projects, studies, cooling and electrothermal commands, reports, the design ledger |
-| Coupled multiphysics | library API of `fs-couple`, `fs-material` and the physics owners (`fs-mbd`, `fs-thermal`, `fs-gas`, `fs-flux`, `fs-solid`, `fs-em`, `fs-tribo`) | tests and examples only: no `frankensim` command and no assembly file runs a coupled pairing |
+| Coupled multiphysics | `frankensim run <assembly>` and `frankensim study` | registered assemblies lowered by `fs-system` using the `fs-ports` Component contract. Legacy pairings remain accessible through the `fs-couple` library. |
 | Instruments and demos | `music_render` (`crates/fs-couple/src/bin/music_render.rs`) and `apps/` | offline instrument renders graded against recordings; browser demos |
 
 The convergence program joins them: one composition kernel (Component
