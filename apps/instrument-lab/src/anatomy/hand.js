@@ -301,16 +301,28 @@ function grain(fabric,close=false){
 // Expose the same deterministic skin detail to other articulated surfaces.
 export const skinMaps=()=>grain(false);
 
-function ridges(f,x){
-  const t=abs(f);
-  const fold=bell((f+.055*x)/.082)+.46*bell((t-.21-.05*x)/.065);
-  const wrinkle=bell((abs(f+.064*x*x)-.143)/.06)+.46*bell((t-.305)/.078);
-  return {fold,wrinkle};
+function ridges(f,x,dorsal,d,j,detail){
+  const shift=detail?x*(.044*cos(4*x+d)+.034*(j-1.5)):0;
+  const u=f+shift,t=abs(u);
+  const fold=bell((u+.055*x)/.082)+.46*bell((t-.21-.05*x)/.065);
+  const wrinkle=bell((abs(u+.064*x*x)-.143)/.06)+.46*bell((t-.305)/.078);
+  // Across a bent finger the dorsal lines run out before reaching
+  // the sides. Break up their ends over the paired condyles.
+  const ends=detail?(.72+.21*cos(6*x+2*f+d))*dorsal:1;
+  const slip=dorsal>0?dorsal*bell((x+.08*f)/.26)*bell(f/.68):0;
+  return {shift,fold,wrinkle,ends,slip};
 }
-// The four fingers keep a fixed material angle at each vertex. The
-// thumb rolls relative to its base, so evaluate its own folds in motion.
-const creases=Array.from({length:27},(_,i)=>
-  circle(SIDES).map(([x])=>ridges((i-13)/13,x)));
+// The four fingers keep their material angles through both knuckles.
+// Both hands share the eight detailed patterns and one plain pattern.
+// A rotating thumb samples the same functions at its actual angle.
+const creases=[];
+function knuckleCreases(g,j){
+  const d=g.p.d;
+  if(g.phase!==0||!Number.isInteger(d)||d<1||d>4)return null;
+  const key=g.detail?2*(d-1)+j:0;
+  return creases[key]??=Array.from({length:27},(_,i)=>
+    circle(SIDES).map(([x,y])=>ridges((i-13)/13,x,max(0,y),d,j,g.detail)));
+}
 
 // The measured breadth is for an uncompressed finger. In a tight
 // grip let the facing soft tissue share the intervening space in
@@ -341,6 +353,7 @@ function knuckleSpace(rays){
 // self-intersection long before the phalanges reach full flexion.
 function knuckleSkin(ring,g,j,radius,run,approach=run){
   const {pts,axes,back,size,detail}=g;
+  const pattern=knuckleCreases(g,j);
   const next=axes[j],prev=axes[j-1],mid=lerp(prev,next,.5).normalize();
   const top=lerp(back[j-1],back[j],.5).normalize();
   const ca=max(.32,mid.dot(prev)),sa=prev.dot(top);
@@ -364,7 +377,7 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
       +(curved?(.44*bell((t-.24)/.21)-.26*bell((f-.58)/.25))*smooth(one):0)
       :r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22))
       *(g.p.palmDown?(j===1?1.12:1.075):1);
-    const row=creases[i+13],curve=smooth(t);
+    const row=pattern?.[i+13],curve=smooth(t);
     ring(pts[j],mid,top,(x,y,a,k)=>{
       const volar=max(0,-y),dorsal=max(0,y);
       const h=profile?y*shaft*(.923+.04*square(x))-.82*volar*volar
@@ -386,11 +399,7 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
       if(detail)z+=dorsal*((profile?.14:.58)+(profile?.41:.64)*bell((abs(x)-.44)/.24))*bell(f/.58);
       // Flexion flattens and fans the small folds over the condyles.
       // Keep them attached to the meridian, even on a rotating thumb.
-      const shift=detail?x*(.044*cos(4*x+g.p.d)+.034*(j-1.5)):0;
-      const {fold,wrinkle}=detail||g.phase?ridges(f+shift,x):row[k];
-      // Across a bent finger the dorsal lines run out before reaching
-      // the sides. Break up their ends over the paired condyles.
-      const ends=detail?(.72+.21*cos(6*x+2*f+g.p.d))*dorsal:1;
+      const {shift,fold,wrinkle,ends,slip}=row?row[k]:ridges(f,x,dorsal,g.p.d,j,detail);
       const line=volar**3*fold+ends*dorsal**2*wrinkle*(1-.49*sa);
       a[0]=width*x*(1-.015*line);
       a[1]=z+(.58*volar-(profile?.22:.31)*dorsal)*line;
@@ -407,7 +416,6 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
         const fan=(.14+.058*sa)*(.86+.21*x);
         const folds=(.8*bell((arc+fan)/.058)+bell((arc-fan)/.067)
           +.59*bell((arc+2.16*fan-.065*x)/.075))*ends*dorsal*(1-.58*sa);
-        const slip=dorsal*bell((x+.08*f)/.26)*bell(f/.68);
         a[1]+=.19*slip-.16*folds;
         a[3]*=1-.26*folds;
         colour.lerp(extensor,.31*slip).lerp(crease,.41*folds);
