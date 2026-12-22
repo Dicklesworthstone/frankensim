@@ -10,6 +10,22 @@ musical-acoustics program, and any structural-dynamics caller.
 Bead frankensim-fsim-vibration-eig-jw6yq. Since IRP M1.1-W1a the crate also owns the time-domain realization of
 mass-normalized damped modes (`time`, moved from fs-couple under owner decision OD10; it needs only `std` and `fs-math`).
 
+## Streaming observation
+
+`time::decimate::Decimator` maps interleaved observations at an integer
+multiple (1–16) of the output clock to one frame of 1–128 channels.
+`new` leaves the physical units unchanged and copies directly at ratio one.
+`new_differentiating` takes the output clock in Hz and returns the time
+derivative in input units per second. Both report their filter delay in
+output frames. Propagation delay, geometry and modal forces belong to the
+caller. Neither path changes the simulated state.
+
+Storage is prepared at construction. A preview replaces the candidate only.
+A rejected block (wrong length, non-finite value or unsafe magnitude)
+invalidates the candidate and leaves the committed history untouched.
+Commit each accepted block once. G0/G4 tests cover delay, channel order,
+frequency response and replay after a rejected trial.
+
 ## Pinned beams and mobile supports
 
 `pinned_span` owns the linear Euler–Bernoulli dispersion for axial preload

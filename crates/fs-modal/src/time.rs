@@ -32,6 +32,8 @@ use std::sync::Arc;
 
 use fs_math::{c64::C64, det};
 
+/// Causal rate conversion of multichannel measurements, with optional time differentiation.
+pub mod decimate;
 #[path = "time/heat.rs"]
 mod heat;
 use heat::ViscousIntegral;

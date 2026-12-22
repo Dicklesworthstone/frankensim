@@ -26,6 +26,7 @@
 //! Completed coefficients and the audio callback retain their f64 layout.
 use crate::pcm_wav::decimate as antialias;
 use fs_math::det;
+use fs_plate::radiation::{MAX_HISTORY, Patch, RayleighReceiver};
 
 #[path = "baffled_pressure_fft.rs"]
 mod fft;
@@ -78,7 +79,7 @@ pub mod modal;
 pub mod head;
 
 /// Largest retained input basis (the established observer/decimator limit).
-pub const MAX_RAYLEIGH_INPUTS: usize = 128;
+pub const MAX_RAYLEIGH_INPUTS: usize = fs_plate::radiation::MAX_INPUTS;
 
 /// A positive-area quadrature point on the stationary z=0 baffle.
 /// Normal velocity is the dot product of `mode_shape` with the input vector.
@@ -112,7 +113,6 @@ impl From<&fs_material::gas::GasState> for RayleighMedium {
     }
 }
 
-const MAX_HISTORY: usize = 32_768;
 /// Largest transposed tap ring (f64 entries, 16 MiB). Larger kernels keep the
 /// direct form; both forms produce bit-identical pressure.
 const MAX_TAP_RING: usize = 1 << 21;
@@ -381,31 +381,19 @@ impl BaffledPressure {
     fn from_loaded(surface: &[SurfaceSample], modes: usize, rate: u32,
         position_m: [f64; 3], medium: RayleighMedium) -> Result<Self,String> {
         if !(1..=MAX_RAYLEIGH_INPUTS).contains(&modes) || !(8_000..=192_000).contains(&rate)
-            || surface.is_empty() || surface.len()>120_000
+            || surface.is_empty() || surface.len()>fs_plate::radiation::MAX_PATCHES
             || position_m.iter().any(|v|!v.is_finite()) || position_m[2]<0.05
             || !medium.density.is_finite() || medium.density<=0.0
             || !medium.sound_speed.is_finite() || medium.sound_speed<=0.0 {
             return Err("invalid surface/microphone/medium budget; microphone must be >=5 cm above z=0".into());
         }
-        let mut bins=path::KernelBins::default();
-        for p in surface {
-            if !p.area_m2.is_finite() || p.area_m2<=0.0
-                || p.position_m.iter().any(|v|!v.is_finite()) || p.position_m[2]!=0.0
-                || p.mode_shape.len()!=modes || p.mode_shape.iter().any(|v|!v.is_finite()) {
-                return Err("Rayleigh sample must be a finite flat-panel area with all modal shapes".into());
-            }
-            let radius=det::sqrt((0..3).map(|i|(position_m[i]-p.position_m[i]).powi(2)).sum());
-            let delay=radius*f64::from(rate)/medium.sound_speed;
-            if !delay.is_finite() || delay<1.0 || delay>=(MAX_HISTORY-2) as f64 {
-                return Err("microphone propagation delay exceeds the causal history budget".into());
-            }
-            let first=delay.floor() as usize; let fraction=delay-first as f64;
-            let gain=medium.density*p.area_m2/(2.0*std::f64::consts::PI*radius);
-            for (d,weight) in [(first,1.0-fraction),(first+1,fraction)] {
-                bins.add(d,gain,weight,&p.mode_shape);
-            }
-        }
-        let kernels=bins.finish()?;
+        let receiver = RayleighReceiver {
+            position_m, rate_hz: rate, density_kg_m3: medium.density,
+            sound_speed_m_s: medium.sound_speed,
+        };
+        let kernels = receiver.acceleration_kernel(modes, surface.iter().map(|p| Patch {
+            position_m: p.position_m, area_m2: p.area_m2, shapes: &p.mode_shape,
+        }), || false)?;
         let first=kernels.first().ok_or("empty radiation kernel")?.0;
         let last=kernels.last().ok_or("empty radiation kernel")?.0;
         let history_frames=last+1;

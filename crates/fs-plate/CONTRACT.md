@@ -35,6 +35,23 @@ the volume displaced by a reduced mode. Their work agrees up to summation
 roundoff. G1 checks the flow and power of an affine piston. Geometric
 overlap and curved patches are outside this planar quadrature rule.
 
+## One-way observation of a baffled surface
+
+`radiation::RayleighReceiver` converts signed patch accelerations into
+pressure in a homogeneous fluid. Each contribution uses its own physical
+area, distance and travel time in the local baffle frame. Linear delay
+interpolation preserves the zeroth and first time moments. The caller
+supplies the acceleration clock, bandwidth and spatial quadrature.
+`DelayedProjection` sums signed products in double-double before rounding
+one coefficient per input and delay. Support is bounded to 32,768 samples,
+128 inputs and 120,000 quadrature points for the Rayleigh receiver.
+
+G1 compares the axial pressure of a submerged piston to the analytic
+integral and checks a cancelling shape. G0 checks invalid dimensions,
+off-plane sources and cancellation. The model omits the reaction on the
+surface, edge diffraction and reflections. It gives no bound on the
+high-frequency error of linear interpolation.
+
 ## Flat membrane statics
 
 `shell::plane::PreparedMembrane` factors a counterclockwise `PlateMesh`

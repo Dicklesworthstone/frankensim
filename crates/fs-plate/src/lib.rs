@@ -46,6 +46,8 @@
 
 pub mod grid;
 pub mod loading;
+/// One-way pressure observation of a vibrating plane in a homogeneous fluid.
+pub mod radiation;
 /// Tiled parallel shell assembly over `fs_exec::TilePool`.
 pub mod parallel;
 /// Source-bound signed surface stress and streaming fatigue on native DKT plates.
