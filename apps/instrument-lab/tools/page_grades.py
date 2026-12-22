@@ -84,25 +84,24 @@ def current(ledger, name=None):
 
 
 def summary(row):
-    """(words, inside, judged, [(name, ratio)]) for one note: how many measures lie within the spread of real recordings of that
-    note, and what lies furthest outside. With one recording of the note there is no such spread, and its neighbours stand in."""
+    """What the public page and --show say of one note: how many measures lie within the spread of real recordings of that note,
+    and what lies furthest outside. With one recording of the note there is no such spread, and its neighbours stand in."""
     kind = "strict" if row["tally"]["strict"]["inside"] + row["tally"]["strict"]["outside"] else "loose"
-    values = "ruler_strict_values" if kind == "strict" else "ruler_values"
+    values, tally = "ruler_strict_values" if kind == "strict" else "ruler_values", row["tally"][kind]
     # A pitch gap is mostly how the recorded instrument was tuned, so it counts in the tally but is not named as a shortfall.
     far = sorted(((m["gap"] / max(m[values]), WORDS.get(m["id"], m["id"])) for m in row["measures"]
                   if m.get(f"inside_{kind}") is False and m["id"] != "f0_cents"), reverse=True)
-    tally = row["tally"][kind]
-    compared = 1 + max(len(m.get(values) or []) for m in row["measures"])  # the one the page is graded against, and the others
-    return (f"{compared} real recordings of this note" if kind == "strict" else f"{compared} neighbouring real notes", tally["inside"],
-            tally["inside"] + tally["outside"], [(name, ratio) for ratio, name in far])
+    return dict(inside=tally["inside"], judged=tally["inside"] + tally["outside"], against="same note" if kind == "strict" else "neighbouring notes",
+                recordings=1 + max(len(m.get(values) or []) for m in row["measures"]),  # the one graded against, and the others
+                furthest_out=[dict(measure=name, times_the_spread=round(ratio, 1)) for ratio, name in far[:3]])
 
 
 def show(rows):
     for r in rows:
-        words, inside, judged, far = summary(r)
-        print(f"{r['page']['url']} {r['note']}: {inside} of {judged} measures within the spread of {words}"
-              + ("; furthest out: " + ", ".join(f"{n} ({x:.1f} times the spread)" for n, x in far[:3]) if far else "")
-              + "; {page:.1f} Hz against {recording:.1f} Hz recorded".format(**r["pitch_hz"]))
+        s = r["summary"]
+        far = ", ".join(f"{m['measure']} ({m['times_the_spread']} times the spread)" for m in s["furthest_out"])
+        print(f"{r['page']['url']} {r['note']}: {s['inside']} of {s['judged']} measures within the spread of {s['recordings']} real recordings, {s['against']}"
+              + (f"; furthest out: {far}" if far else "") + "; {page:.1f} Hz against {recording:.1f} Hz recorded".format(**r["pitch_hz"]))
 
 
 def pitches(pair):
@@ -138,7 +137,7 @@ def grade(name, a):
         row["rendered_utc"] = session["recorded_utc"]
         row["page"] = dict(url=session["page"], engines=session["engines"], programs=session["programs"], browser=session["browser"],
                            velocity=played["velocity"], hold_s=played["hold_s"])
-        row["pitch_hz"] = pitches(pair)
+        row["pitch_hz"], row["summary"] = pitches(pair), summary(row)
         rows.append(gl.append_or_supersede_row(a.ledger, row))
     return rows
 
