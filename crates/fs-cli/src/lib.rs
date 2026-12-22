@@ -125,7 +125,7 @@ use cli_output::{
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
-const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | fork <run-id> [<ledger.db>] --set <name>=<value>... [--materials <pack>]... [--interfaces <pack>]... [--branch <name>] [--force-reuse <stage>]... [--force-slack-reuse] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
+const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | fork <run-id> [<ledger.db>] --set <name>=<value>... [--materials <pack>]... [--interfaces <pack>]... [--branch <name>] [--force-reuse <stage>]... [--force-slack-reuse] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] [--multifidelity-prune [--audit-prune]] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
 const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
@@ -274,7 +274,7 @@ enum Command {
         ledger: PathBuf,
         budget: Option<String>,
         multifidelity_prune: bool,
-        coarse_study: Option<String>,
+        audit_prune: bool,
         symmetry_quotient: Option<usize>,
     },
     StudyResume {
@@ -618,31 +618,19 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ledger,
             budget,
             multifidelity_prune,
-            coarse_study,
+            audit_prune,
             symmetry_quotient,
         } => {
-            let mut out = study::study_path(&study, &ledger, budget.as_deref(), mode);
-            if multifidelity_prune && out.exit_code == exit::SUCCESS {
-                let receipt_json = run_live_galois_prune_on_study(
-                    &study,
-                    &ledger,
-                    &out.stdout,
-                    mode,
-                    coarse_study.as_deref(),
-                );
-                match mode {
-                    OutputMode::Text => {
-                        let _ = writeln!(out.stdout, "galois_multifidelity_prune={receipt_json}");
-                    }
-                    OutputMode::Json => {
-                        inject_json_field(
-                            &mut out.stdout,
-                            "galois_multifidelity_prune",
-                            &receipt_json,
-                        );
-                    }
-                }
-            }
+            let mut out = study::study_path_with_prune(
+                &study,
+                &ledger,
+                budget.as_deref(),
+                study::assembly::PruneOptions {
+                    enabled: multifidelity_prune,
+                    audit: audit_prune,
+                },
+                mode,
+            );
             if let Some(k_fold) = symmetry_quotient
                 && out.exit_code == exit::SUCCESS
             {
@@ -882,116 +870,6 @@ fn load_retained_study_iterates(
         }
     }
     Some((candidates, values_by_id, sid))
-}
-
-/// Run `study::assembly::galois_symmetry::run_galois_multifidelity_prune` over
-/// the REAL evaluated iterates retained in `ledger` for the just-completed
-/// study. When `--coarse-study <study-hash>` supplies `>= 6` paired coarse
-/// iterates, calibrates a real `fs_plan::fidelity_campaign::FittedCampaign`
-/// and certified `delta_rung` via `calibrate_rung_discrepancy_campaign`;
-/// otherwise disables Rung-0 pruning fail-closed.
-fn run_live_galois_prune_on_study(
-    study: &Path,
-    ledger_path: &Path,
-    stdout: &str,
-    mode: OutputMode,
-    coarse_study_ptr: Option<&str>,
-) -> String {
-    use study::assembly::galois_symmetry::{
-        calibrate_rung_discrepancy_campaign, run_galois_multifidelity_prune,
-    };
-
-    let mut candidates = Vec::new();
-    let mut fine_values = std::collections::BTreeMap::new();
-    let mut corpus_hash = fs_blake3::hash_bytes(study.to_string_lossy().as_bytes());
-    let mut limit = 0.0_f64;
-
-    if let Some(run_ptr) = extract_run_id_from_output(stdout, mode)
-        && let Some((cands, vals, sid)) = load_retained_study_iterates(ledger_path, &run_ptr)
-    {
-        if let Some(s) = sid {
-            corpus_hash = s;
-        }
-        if let Some(max_obj) = vals.values().copied().reduce(f64::max) {
-            limit = max_obj;
-        }
-        candidates = cands;
-        fine_values = vals;
-    }
-
-    let lookup_fine = |params: [f64; 2]| -> f64 {
-        candidates
-            .iter()
-            .find(|c| {
-                c.params[0].to_bits() == params[0].to_bits()
-                    && c.params[1].to_bits() == params[1].to_bits()
-            })
-            .and_then(|c| fine_values.get(&c.id).copied())
-            .unwrap_or(0.0)
-    };
-
-    let mut coarse_by_params: std::collections::BTreeMap<(u64, u64), f64> =
-        std::collections::BTreeMap::new();
-    let mut paired_pts: Vec<[f64; 2]> = Vec::new();
-    if let Some(cptr) = coarse_study_ptr
-        && let Some((c_cands, c_vals, _)) = load_retained_study_iterates(ledger_path, cptr)
-    {
-        for cc in &c_cands {
-            if let Some(&v) = c_vals.get(&cc.id) {
-                coarse_by_params.insert((cc.params[0].to_bits(), cc.params[1].to_bits()), v);
-            }
-        }
-        for fc in &candidates {
-            let key = (fc.params[0].to_bits(), fc.params[1].to_bits());
-            if coarse_by_params.contains_key(&key) {
-                paired_pts.push(fc.params);
-            }
-        }
-    }
-
-    let coarse_id = fs_ladder::ModelId::new(fs_blake3::hash_bytes(b"study:coarse-rung0"));
-    let fine_id = fs_ladder::ModelId::new(fs_blake3::hash_bytes(b"study:fine-rung1"));
-    let mut model_builds = std::collections::BTreeMap::new();
-    model_builds.insert(coarse_id, fs_blake3::hash_bytes(b"fs-cli:study-rung0"));
-    model_builds.insert(fine_id, fs_blake3::hash_bytes(b"fs-cli:study-rung1"));
-    let auth = fs_plan::fidelity_campaign::CampaignAuthority {
-        corpus: corpus_hash,
-        corpus_version: 1,
-        machine_fingerprint: b"live-cli-study".to_vec(),
-        model_builds,
-    };
-
-    let lookup_coarse = |params: [f64; 2]| -> f64 {
-        coarse_by_params
-            .get(&(params[0].to_bits(), params[1].to_bits()))
-            .copied()
-            .unwrap_or_else(|| lookup_fine(params))
-    };
-
-    let calibrated = if paired_pts.len() >= 6 {
-        calibrate_rung_discrepancy_campaign(
-            auth.clone(),
-            coarse_id,
-            fine_id,
-            &paired_pts,
-            lookup_coarse,
-            lookup_fine,
-        )
-        .ok()
-    } else {
-        None
-    };
-
-    let (_, receipt) = run_galois_multifidelity_prune(
-        &candidates,
-        limit,
-        calibrated.as_ref().map(|(c, _)| c),
-        &auth,
-        calibrated.as_ref().map(|(_, d)| *d),
-        lookup_coarse,
-        lookup_fine,
-    );
-    receipt.to_json()
 }
 
 /// Audit cyclic/dihedral `k_fold` equivariance across a completed study's
@@ -1537,7 +1415,7 @@ fn parse_args(
                 ledger: PathBuf::from(ledger),
                 budget: flags.budget,
                 multifidelity_prune: flags.multifidelity_prune,
-                coarse_study: flags.coarse_study,
+                audit_prune: flags.audit_prune,
                 symmetry_quotient: flags.symmetry_quotient,
             }
         }
@@ -1559,14 +1437,14 @@ fn parse_args(
 struct StudyFlags {
     budget: Option<String>,
     multifidelity_prune: bool,
-    coarse_study: Option<String>,
+    audit_prune: bool,
     symmetry_quotient: Option<usize>,
 }
 
 fn parse_study_budget_args(args: &[String]) -> Result<StudyFlags, Diagnostic> {
     let mut budget = None;
     let mut multifidelity_prune = false;
-    let mut coarse_study = None;
+    let mut audit_prune = false;
     let mut symmetry_quotient = None;
     let mut idx = 0usize;
     while idx < args.len() {
@@ -1603,33 +1481,9 @@ fn parse_study_budget_args(args: &[String]) -> Result<StudyFlags, Diagnostic> {
                 multifidelity_prune = true;
                 idx += 1;
             }
-            "--coarse-study" => {
-                if coarse_study.is_some() {
-                    return Err(Diagnostic::new(
-                        "study",
-                        "cli-study-usage",
-                        "`--coarse-study` may be provided at most once",
-                        USAGE,
-                    ));
-                }
-                let Some(value) = args.get(idx + 1) else {
-                    return Err(Diagnostic::new(
-                        "study",
-                        "cli-study-usage",
-                        "`--coarse-study` requires a `study-<hash>` run pointer",
-                        USAGE,
-                    ));
-                };
-                if !is_operand(value) {
-                    return Err(Diagnostic::new(
-                        "study",
-                        "cli-study-argument",
-                        format!("`--coarse-study` requires a `study-<hash>` pointer; got `{value}`"),
-                        USAGE,
-                    ));
-                }
-                coarse_study = Some(value.clone());
-                idx += 2;
+            "--audit-prune" | "--audit" => {
+                audit_prune = true;
+                idx += 1;
             }
             "--symmetry-quotient" => {
                 if symmetry_quotient.is_some() {
@@ -1670,10 +1524,18 @@ fn parse_study_budget_args(args: &[String]) -> Result<StudyFlags, Diagnostic> {
             }
         }
     }
+    if audit_prune && !multifidelity_prune {
+        return Err(Diagnostic::new(
+            "study",
+            "cli-study-usage",
+            "`--audit-prune` requires `--multifidelity-prune`",
+            USAGE,
+        ));
+    }
     Ok(StudyFlags {
         budget,
         multifidelity_prune,
-        coarse_study,
+        audit_prune,
         symmetry_quotient,
     })
 }

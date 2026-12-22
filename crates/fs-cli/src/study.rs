@@ -261,8 +261,36 @@ pub(crate) fn study_path(
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
+    study_path_with_prune(
+        path,
+        ledger_path,
+        override_text,
+        assembly::PruneOptions::default(),
+        mode,
+    )
+}
+
+pub(crate) fn study_path_with_prune(
+    path: &Path,
+    ledger_path: &Path,
+    override_text: Option<&str>,
+    prune: assembly::PruneOptions,
+    mode: OutputMode,
+) -> CommandOutput {
     if assembly::looks_like(path) {
-        assembly::study_path(path, ledger_path, override_text, mode)
+        assembly::study_path_with_prune(path, ledger_path, override_text, prune, mode)
+    } else if prune.enabled {
+        crate::refusal(
+            mode,
+            crate::exit::REFUSED,
+            &crate::Diagnostic::new(
+                "study",
+                "cli-study-multifidelity-unsupported",
+                "live `--multifidelity-prune` is implemented for `(assembly-study ...)` studies with a variable resolution ladder",
+                "run an `(assembly-study ...)` file or omit `--multifidelity-prune`",
+            ),
+            None,
+        )
     } else if uncertainty::looks_like(path) {
         uncertainty::study_path(path, ledger_path, override_text, mode)
     } else if elasticity::looks_like(path) {

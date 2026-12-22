@@ -507,6 +507,16 @@ impl AssemblyPipeline<'_> {
         lowered: &mut LoweredSystem,
         refinement: Option<(f64, &[f64])>,
     ) -> Result<(RunTrace, fs_system::LedgerExport), SolveRefusal> {
+        self.run_transient_with_observer(lowered, refinement, None)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_transient_with_observer(
+        &self,
+        lowered: &mut LoweredSystem,
+        refinement: Option<(f64, &[f64])>,
+        mut observer: Option<&mut dyn FnMut(&[f64], &BTreeMap<String, Vec<EntitySample>>, &CancelGate)>,
+    ) -> Result<(RunTrace, fs_system::LedgerExport), SolveRefusal> {
         let input = self.admitted.draft.input();
         let tp = &input.time_plan;
         let mut adaptive = AdaptiveRun::bind(lowered, tp, &input.probes, refinement)?;
@@ -805,6 +815,9 @@ impl AssemblyPipeline<'_> {
                 sample(&lowered.system, &mut entities);
                 for (_, port, values) in &mut reactions {
                     values.push(lowered.system.last_output(*port)[0]);
+                }
+                if let Some(obs) = observer.as_deref_mut() {
+                    obs(&times_s, &entities, self.gate);
                 }
             }
             Ok(())
@@ -2357,8 +2370,53 @@ pub(crate) struct StudyEvalOutcome {
     pub(crate) energy_residual_j: Option<f64>,
     pub(crate) largest_energy_defect_j: Option<f64>,
     pub(crate) steps: usize,
+    /// Active physical state unknowns counted from the lowered system components.
+    pub(crate) unknowns: usize,
     pub(crate) plan_hash: String,
     pub(crate) receipt: fs_system::LoweringReceipt,
+}
+
+/// Outcome of an interruptible assembly evaluation used by live multifidelity
+/// candidate cancellation (`frankensim-rc-1109-root-3gc12.29.13`).
+pub(crate) enum MidSolveEvalResult {
+    /// The evaluation completed the declared horizon / analysis.
+    Completed(StudyEvalOutcome),
+    /// The evaluation was cancelled through `CancelGate`/`Cx` before or during stepping.
+    Cancelled {
+        /// Accepted kernel steps actually executed before cancellation fired.
+        steps: usize,
+        /// Active physical state unknowns in the lowered system.
+        unknowns: usize,
+        /// Diagnostic detail naming the cancellation boundary.
+        detail: String,
+    },
+}
+
+/// Count active physical state unknowns across all lowered component nodes
+/// (e.g. voxel CHT cell count, mechanical position+velocity DOFs, gas states,
+/// scalar thermal/electrical states, plus torn algebraic loop unknowns).
+fn count_lowered_unknowns(lowered: &LoweredSystem) -> usize {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = 0usize;
+    for &node in lowered.entity_nodes.values().flatten() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if let Some(cht) = lowered
+            .system
+            .state::<fs_lbm::conjugate::component::VoxelChtState>(node)
+        {
+            total = total.saturating_add(cht.temperature_k.len());
+        } else if lowered.system.state::<Motion>(node).is_some() {
+            total = total.saturating_add(2);
+        } else if lowered.system.state::<ClosedGasParcel>(node).is_some() {
+            total = total.saturating_add(3);
+        } else if lowered.system.state::<f64>(node).is_some() {
+            total = total.saturating_add(1);
+        }
+    }
+    total = total.saturating_add(lowered.plan.total_kept_unknowns());
+    total.max(1)
 }
 
 /// Lower, run, and evaluate all declared probes on an already-admitted assembly
@@ -2368,6 +2426,31 @@ pub(crate) fn evaluate_admitted_assembly(
     analysis: AssemblyAnalysisMode,
     gate: &std::sync::Arc<CancelGate>,
 ) -> Result<StudyEvalOutcome, SolveRefusal> {
+    match evaluate_admitted_assembly_interruptible(admitted, analysis, gate, None)? {
+        MidSolveEvalResult::Completed(out) => Ok(out),
+        MidSolveEvalResult::Cancelled { detail, .. } => {
+            Err(SolveRefusal::plain("cli-solve-cancelled", detail, "resume"))
+        }
+    }
+}
+
+/// Lower and evaluate an admitted assembly with an optional per-step observer
+/// that may request `gate` mid-solve via the existing `Cx` checkpoints.
+pub(crate) fn evaluate_admitted_assembly_interruptible(
+    admitted: &AdmittedAssembly,
+    analysis: AssemblyAnalysisMode,
+    gate: &std::sync::Arc<CancelGate>,
+    step_observer: Option<
+        &mut dyn FnMut(&[f64], &BTreeMap<String, Vec<EntitySample>>, &CancelGate),
+    >,
+) -> Result<MidSolveEvalResult, SolveRefusal> {
+    if gate.is_requested() {
+        return Ok(MidSolveEvalResult::Cancelled {
+            steps: 0,
+            unknowns: 0,
+            detail: "cancelled before lowering via Cx gate".to_owned(),
+        });
+    }
     let mut lowered =
         lowering_registry_for(admitted.precision, FidelitySelectionPolicy::FirstRegistered)
             .lower_scoped(&admitted.draft, &admitted.card_store, gate)
@@ -2387,6 +2470,8 @@ pub(crate) fn evaluate_admitted_assembly(
             "verify every lowered parameter carries a card or declaration receipt",
         )
     })?;
+    let unknowns = count_lowered_unknowns(&lowered);
+    let initial_steps = lowered.system.steps();
     let empty_packs = CardPackSet::empty();
     let pipe = AssemblyPipeline {
         ledger: None,
@@ -2402,10 +2487,22 @@ pub(crate) fn evaluate_admitted_assembly(
     };
     let (trace, energy_residual_j, largest_energy_defect_j) =
         if analysis == AssemblyAnalysisMode::Transient {
-            let (tr, _exp) = pipe.run_transient(&mut lowered)?;
-            let defect = lowered.system.ledger().energy_residual_j();
-            let largest = lowered.system.ledger().largest_absolute_energy_defect_j();
-            (tr, Some(defect), Some(largest))
+            match pipe.run_transient_with_observer(&mut lowered, None, step_observer) {
+                Ok((tr, _exp)) => {
+                    let defect = lowered.system.ledger().energy_residual_j();
+                    let largest = lowered.system.ledger().largest_absolute_energy_defect_j();
+                    (tr, Some(defect), Some(largest))
+                }
+                Err(refusal) if refusal.code == "cli-solve-cancelled" => {
+                    let steps = lowered.system.steps().saturating_sub(initial_steps) as usize;
+                    return Ok(MidSolveEvalResult::Cancelled {
+                        steps,
+                        unknowns,
+                        detail: refusal.what,
+                    });
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             let tr = pipe.run_non_transient_with(&mut lowered, 1.0, false)?;
             (tr, None, None)
@@ -2419,16 +2516,17 @@ pub(crate) fn evaluate_admitted_assembly(
     )?;
     let steps = trace.times_s.len().saturating_sub(1);
     let plan_hash = lowered.plan.plan_hash_hex();
-    Ok(StudyEvalOutcome {
+    Ok(MidSolveEvalResult::Completed(StudyEvalOutcome {
         gate: gate.clone(),
         trace,
         probes,
         energy_residual_j,
         largest_energy_defect_j,
         steps,
+        unknowns,
         plan_hash,
         receipt: lowered.receipt,
-    })
+    }))
 }
 
 /// Evaluate the full eight-term QoI uncertainty budget and verdict table on an

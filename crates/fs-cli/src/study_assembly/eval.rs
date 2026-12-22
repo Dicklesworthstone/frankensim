@@ -20,9 +20,10 @@ use super::spec::{
     ProbeStatistic, Result, VarTarget, verify_runtime_unit_matches,
 };
 use crate::assembly_run::budget::BudgetEvalOut;
-use crate::assembly_run::report::{at_declared_rate, plan_step_s};
+use crate::assembly_run::report::{EntitySample, at_declared_rate, plan_step_s};
 use crate::assembly_run::{
-    StudyEvalOutcome, assess_admitted_optimum_budget, evaluate_admitted_assembly,
+    MidSolveEvalResult, StudyEvalOutcome, assess_admitted_optimum_budget,
+    evaluate_admitted_assembly, evaluate_admitted_assembly_interruptible,
 };
 
 /// One uncertain card claim discovered in the base assembly's admitted cards.
@@ -706,7 +707,7 @@ fn shift_material_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Resu
 }
 
 /// Extract a scalar QoI from evaluated probe series.
-fn extract_probe_qoi(
+pub(super) fn extract_probe_qoi(
     asm: &AdmittedAssembly,
     outcome: &StudyEvalOutcome,
     probe_name: &str,
@@ -783,7 +784,7 @@ fn extract_probe_qoi(
 
 /// Estimate oscillation frequency [Hz] from linear-interpolated zero crossings
 /// of a uniformly or monotonically sampled series.
-fn estimate_zero_crossing_frequency(times_s: &[f64], values: &[f64]) -> Result<f64> {
+pub(super) fn estimate_zero_crossing_frequency(times_s: &[f64], values: &[f64]) -> Result<f64> {
     let n = values.len();
     if n < 3 || times_s.len() != n {
         return Err(Failure::refused(
@@ -1082,6 +1083,397 @@ pub(super) fn evaluate_design_point(
         scenario_results: summaries,
     };
     Ok((agg, binding_asm, binding_outcome))
+}
+
+/// Resolution override applied on top of a materialized assembly for
+/// multifidelity coarse-to-fine candidate racing (`3gc12.29.13`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ResolutionOverride {
+    /// Use the study's declared fine resolution verbatim.
+    DeclaredFine,
+    /// Coarsen/override voxel CHT grid counts `(nx, ny-fluid, ny-solid, nz)` and optional `dt_s`.
+    VoxelGrid {
+        nx: usize,
+        ny_fluid: usize,
+        ny_solid: usize,
+        nz: usize,
+        dt_s: Option<f64>,
+    },
+    /// Coarsen/override fixed transient time step `dt_s` (scaling probe sample rates to stay <= 1/dt).
+    TimeStep { dt_s: f64 },
+}
+
+/// Outcome of evaluating one candidate at a chosen resolution rung with live
+/// mid-solve `Cx` cancellation support.
+pub(super) enum ResolutionEvalOutcome {
+    /// Rung evaluation finished cleanly.
+    Completed {
+        point: DesignEvalPoint,
+        artifacts: Option<(AdmittedAssembly, StudyEvalOutcome)>,
+        unknowns: usize,
+    },
+    /// Evaluation was cancelled through `Cx` before or during stepping.
+    Cancelled {
+        steps: usize,
+        unknowns: usize,
+        detail: String,
+    },
+}
+
+/// Clone an [`AdmittedAssembly`] replacing only its admitted `DraftAssembly`.
+pub(super) fn clone_admitted_with_draft(
+    asm: &AdmittedAssembly,
+    draft: DraftAssembly,
+) -> AdmittedAssembly {
+    AdmittedAssembly {
+        canonical_source: asm.canonical_source.clone(),
+        source_hash: asm.source_hash,
+        name: asm.name.clone(),
+        seed: asm.seed,
+        constellation: asm.constellation.clone(),
+        workspace: asm.workspace.clone(),
+        wall_budget_s: asm.wall_budget_s,
+        mem_budget_bytes: asm.mem_budget_bytes,
+        cores: asm.cores,
+        granted_ops: asm.granted_ops.clone(),
+        draft,
+        card_store: asm.card_store.clone(),
+        entity_names: asm.entity_names.clone(),
+        harmonic_frequencies_hz: asm.harmonic_frequencies_hz.clone(),
+        modal_max_modes: asm.modal_max_modes,
+        requirements: asm.requirements.clone(),
+        envelopes: asm.envelopes.clone(),
+        precision: asm.precision,
+        literal_warnings: asm.literal_warnings.clone(),
+        resolved_options: asm.resolved_options.clone(),
+    }
+}
+
+/// Apply a [`ResolutionOverride`] cleanly onto an already-materialized assembly,
+/// re-admitting the mutated `DraftAssembly` so every physics invariant holds.
+pub(super) fn apply_resolution_override(
+    asm: &AdmittedAssembly,
+    override_spec: &ResolutionOverride,
+) -> Result<AdmittedAssembly> {
+    let mut inp = asm.draft.input().clone();
+    let set_dt = |inp: &mut fs_scenario::assembly::draft::DraftAssemblyInput, dt_s: f64| {
+        if let fs_scenario::assembly::draft::StepPolicy::Fixed { dt } = &mut inp.time_plan.step_policy
+        {
+            dt.value = dt_s;
+        }
+        let max_rate = 1.0 / dt_s;
+        if inp.time_plan.default_sample_rate.value > max_rate * (1.0 + 1e-9) {
+            inp.time_plan.default_sample_rate.value = max_rate;
+        }
+        for p in &mut inp.probes {
+            if p.sample_rate.value > max_rate * (1.0 + 1e-9) {
+                p.sample_rate.value = max_rate;
+            }
+        }
+    };
+    match override_spec {
+        ResolutionOverride::DeclaredFine => {}
+        ResolutionOverride::VoxelGrid {
+            nx,
+            ny_fluid,
+            ny_solid,
+            nz,
+            dt_s,
+        } => {
+            for src in &mut inp.sources {
+                let port_name = match &src.target {
+                    fs_scenario::assembly::draft::SourceTarget::Port { port, .. } => port.as_str(),
+                    _ => "",
+                };
+                let target_val = match port_name {
+                    "nx" => Some(*nx as f64),
+                    "ny-fluid" => Some(*ny_fluid as f64),
+                    "ny-solid" => Some(*ny_solid as f64),
+                    "nz" => Some(*nz as f64),
+                    _ => None,
+                };
+                if let Some(v) = target_val
+                    && let TimeHistory::Constant(q) = &mut src.history
+                {
+                    q.value = v;
+                }
+            }
+            if let Some(dt_val) = dt_s {
+                set_dt(&mut inp, *dt_val);
+            }
+        }
+        ResolutionOverride::TimeStep { dt_s } => {
+            set_dt(&mut inp, *dt_s);
+        }
+    }
+    let scen = Scenario::new(&asm.name, asm.seed, inp.environment.base.clone());
+    let draft = DraftAssembly::admit(inp, &scen).map_err(|e| {
+        Failure::refused(
+            "cli-assembly-study-eval",
+            format!("resolution override failed admission: {e}"),
+        )
+    })?;
+    Ok(clone_admitted_with_draft(asm, draft))
+}
+
+/// Evaluate one design point `(x, discrete)` at the specified [`ResolutionOverride`]
+/// with optional per-step mid-solve `Cx` cancellation observer.
+pub(super) fn evaluate_design_at_resolution(
+    study: &AdmittedStudy,
+    x: &[f64],
+    discrete: &[usize],
+    override_spec: &ResolutionOverride,
+    gate: &std::sync::Arc<fs_exec::CancelGate>,
+    mut step_observer: Option<
+        &mut dyn FnMut(&[f64], &BTreeMap<String, Vec<EntitySample>>, &fs_exec::CancelGate),
+    >,
+) -> Result<ResolutionEvalOutcome> {
+    if study.spec.scenarios.is_empty() {
+        let base_asm =
+            materialize_assembly_for_scenario(study, x, discrete, &BTreeMap::new(), None)?;
+        let mut asm = apply_resolution_override(&base_asm, override_spec)?;
+        let outcome = match evaluate_admitted_assembly_interruptible(
+            &asm,
+            study.spec.analysis,
+            gate,
+            step_observer,
+        )
+        .map_err(|e| Failure::refused(e.code, e.what))?
+        {
+            MidSolveEvalResult::Completed(out) => out,
+            MidSolveEvalResult::Cancelled {
+                steps,
+                unknowns,
+                detail,
+            } => {
+                return Ok(ResolutionEvalOutcome::Cancelled {
+                    steps,
+                    unknowns,
+                    detail,
+                });
+            }
+        };
+        let unknowns = outcome.unknowns;
+        let pt = build_design_point_from_outcome(study, &mut asm, &outcome, x, discrete, None)?;
+        return Ok(ResolutionEvalOutcome::Completed {
+            point: pt,
+            artifacts: Some((asm, outcome)),
+            unknowns,
+        });
+    }
+
+    let m = study.spec.constraints.len();
+    let mut worst_c_vals = vec![0.0_f64; m];
+    let mut worst_c_units = Vec::with_capacity(m);
+    let mut worst_c_viols = vec![f64::NEG_INFINITY; m];
+    let mut worst_scalar_obj = f64::NEG_INFINITY;
+    let mut worst_raw_qoi = 0.0_f64;
+    let mut worst_max_viol = 0.0_f64;
+    let mut worst_energy: Option<f64> = None;
+    let mut total_steps = 0usize;
+    let mut max_unknowns = 1usize;
+    let mut summaries = Vec::with_capacity(study.spec.scenarios.len());
+    let mut binding: Option<(String, f64, f64, AdmittedAssembly, StudyEvalOutcome, String)> = None;
+    let mut obj_unit = String::new();
+
+    for sc in &study.spec.scenarios {
+        let base_asm =
+            materialize_assembly_for_scenario(study, x, discrete, &BTreeMap::new(), Some(sc))?;
+        let mut asm = apply_resolution_override(&base_asm, override_spec)?;
+        let obs_opt: Option<
+            &mut dyn FnMut(&[f64], &BTreeMap<String, Vec<EntitySample>>, &fs_exec::CancelGate),
+        > = match step_observer {
+            Some(ref mut f) => Some(&mut **f),
+            None => None,
+        };
+        let outcome = match evaluate_admitted_assembly_interruptible(
+            &asm,
+            study.spec.analysis,
+            gate,
+            obs_opt,
+        )
+        .map_err(|e| Failure::refused(e.code, e.what))?
+        {
+            MidSolveEvalResult::Completed(out) => out,
+            MidSolveEvalResult::Cancelled {
+                steps,
+                unknowns,
+                detail,
+            } => {
+                return Ok(ResolutionEvalOutcome::Cancelled {
+                    steps: total_steps.saturating_add(steps),
+                    unknowns: max_unknowns.max(unknowns),
+                    detail,
+                });
+            }
+        };
+        max_unknowns = max_unknowns.max(outcome.unknowns);
+        let pt =
+            build_design_point_from_outcome(study, &mut asm, &outcome, x, discrete, Some(sc))?;
+        if obj_unit.is_empty() {
+            obj_unit.clone_from(&pt.objective_unit);
+        }
+        if worst_c_units.is_empty() {
+            worst_c_units.clone_from(&pt.constraint_units);
+        }
+        for k in 0..m {
+            if pt.constraint_violations[k] > worst_c_viols[k] {
+                worst_c_viols[k] = pt.constraint_violations[k];
+                worst_c_vals[k] = pt.constraint_values[k];
+            }
+        }
+        if pt.scalar_objective > worst_scalar_obj {
+            worst_scalar_obj = pt.scalar_objective;
+            worst_raw_qoi = pt.raw_objective_qoi;
+        }
+        worst_max_viol = worst_max_viol.max(pt.max_violation);
+        if let Some(e) = pt.energy_residual_j {
+            worst_energy = Some(worst_energy.map_or(e, |prev| prev.max(e)));
+        }
+        total_steps = total_steps.saturating_add(pt.steps);
+        summaries.push(ScenarioEvalSummary {
+            name: sc.name.clone(),
+            raw_objective_qoi: pt.raw_objective_qoi,
+            scalar_objective: pt.scalar_objective,
+            max_violation: pt.max_violation,
+            feasible: pt.feasible,
+        });
+        let replace_binding = match &binding {
+            None => true,
+            Some((_, prev_viol, prev_obj, _, _, _)) => {
+                pt.max_violation > *prev_viol
+                    || (pt.max_violation == *prev_viol && pt.scalar_objective > *prev_obj)
+            }
+        };
+        if replace_binding {
+            binding = Some((
+                sc.name.clone(),
+                pt.max_violation,
+                pt.scalar_objective,
+                asm,
+                outcome,
+                pt.plan_hash,
+            ));
+        }
+    }
+    let (worst_name, _, _, binding_asm, binding_outcome, binding_plan_hash) =
+        binding.expect("non-empty scenarios produced at least one realization");
+    let agg = DesignEvalPoint {
+        x: x.to_vec(),
+        discrete: discrete.to_vec(),
+        raw_objective_qoi: worst_raw_qoi,
+        objective_unit: obj_unit,
+        scalar_objective: worst_scalar_obj,
+        constraint_values: worst_c_vals,
+        constraint_units: worst_c_units,
+        constraint_violations: worst_c_viols,
+        max_violation: worst_max_viol,
+        feasible: worst_max_viol == 0.0,
+        energy_residual_j: worst_energy,
+        steps: total_steps,
+        plan_hash: binding_plan_hash,
+        worst_scenario: Some(worst_name),
+        scenario_results: summaries,
+    };
+    Ok(ResolutionEvalOutcome::Completed {
+        point: agg,
+        artifacts: Some((binding_asm, binding_outcome)),
+        unknowns: max_unknowns,
+    })
+}
+
+fn build_design_point_from_outcome(
+    study: &AdmittedStudy,
+    asm: &mut AdmittedAssembly,
+    outcome: &StudyEvalOutcome,
+    x: &[f64],
+    discrete: &[usize],
+    scenario: Option<&OperatingScenarioSpec>,
+) -> Result<DesignEvalPoint> {
+    let obj = study.spec.objective.as_ref().ok_or_else(|| {
+        Failure::refused("cli-assembly-study-eval", "design study missing objective")
+    })?;
+    let (raw_qoi, obj_unit) = extract_probe_qoi(asm, outcome, &obj.probe, obj.stat)?;
+    verify_runtime_unit_matches(
+        "objective",
+        &obj.probe,
+        obj.stat,
+        &obj.resolved_unit,
+        obj.resolved_dims,
+        &obj_unit,
+    )?;
+    let (scalar_objective, _) = scalarize_objective(obj, raw_qoi);
+    if !scalar_objective.is_finite() {
+        return Err(Failure::refused(
+            "cli-assembly-study-eval",
+            format!(
+                "objective on `{}` is outside the finite numeric range",
+                obj.probe
+            ),
+        ));
+    }
+
+    let mut c_vals = Vec::with_capacity(study.spec.constraints.len());
+    let mut c_units = Vec::with_capacity(study.spec.constraints.len());
+    let mut c_viols = Vec::with_capacity(study.spec.constraints.len());
+    let mut max_viol = 0.0_f64;
+    for c in &study.spec.constraints {
+        let (v, u) = extract_probe_qoi(asm, outcome, &c.probe, c.stat)?;
+        let role = format!("constraint `{}`", c.name);
+        verify_runtime_unit_matches(
+            &role,
+            &c.probe,
+            c.stat,
+            &c.resolved_unit,
+            c.resolved_dims,
+            &u,
+        )?;
+        let g = constraint_residual(c, v);
+        if !g.is_finite() {
+            return Err(Failure::refused(
+                "cli-assembly-study-eval",
+                format!("{role} residual is outside the finite numeric range"),
+            ));
+        }
+        c_vals.push(v);
+        c_units.push(u);
+        c_viols.push(g);
+        max_viol = max_viol.max(g.max(0.0));
+    }
+    let pt = DesignEvalPoint {
+        x: x.to_vec(),
+        discrete: discrete.to_vec(),
+        raw_objective_qoi: raw_qoi,
+        objective_unit: obj_unit,
+        scalar_objective,
+        constraint_values: c_vals,
+        constraint_units: c_units,
+        constraint_violations: c_viols,
+        max_violation: max_viol,
+        feasible: max_viol == 0.0,
+        energy_residual_j: outcome.energy_residual_j,
+        steps: outcome.steps,
+        plan_hash: outcome.plan_hash.clone(),
+        worst_scenario: scenario.map(|s| s.name.clone()),
+        scenario_results: Vec::new(),
+    };
+    for (i, c) in study.spec.constraints.iter().enumerate() {
+        let stat = match c.stat {
+            ProbeStatistic::Final => ProbeStat::Final,
+            ProbeStatistic::Min => ProbeStat::Min,
+            ProbeStatistic::Max => ProbeStat::Max,
+            ProbeStatistic::PeakToPeak | ProbeStatistic::BeatFrequency => continue,
+        };
+        asm.requirements.push(AssemblyRequirement {
+            id: constraint_id(study, i),
+            analysis: Some(study.spec.analysis),
+            probe: c.probe.clone(),
+            stat,
+            relation: c.relation,
+            limit: c.limit,
+        });
+    }
+    Ok(pt)
 }
 
 /// Evaluate the full eight-term QoI uncertainty budget at an optimum assembly.

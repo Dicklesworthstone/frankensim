@@ -276,6 +276,10 @@ struct BudgetGuard<'a, E: StudyEvaluator> {
     wall_budget_s: f64,
     effective_mem_budget_bytes: u64,
     estimated_mem_bytes: u64,
+    total_steps: u64,
+    total_unknown_steps: u64,
+    fine_unit_steps: u64,
+    fine_unit_unknowns: u64,
     wall_elapsed_fn: &'a dyn Fn() -> f64,
 }
 
@@ -302,6 +306,10 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
             wall_budget_s: study.effective_wall_budget_s,
             effective_mem_budget_bytes: study.effective_mem_budget_bytes,
             estimated_mem_bytes: study.estimated_mem_bytes,
+            total_steps: 0,
+            total_unknown_steps: 0,
+            fine_unit_steps: 0,
+            fine_unit_unknowns: 0,
             wall_elapsed_fn,
         }
     }
@@ -407,6 +415,18 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
             self.verification_evals += cost;
         }
         let result = self.eval.evaluate_design(study, x, discrete);
+        if let Ok((ref pt, ref art)) = result {
+            let st = pt.steps.max(1) as u64;
+            let unk = art.as_ref().map_or(1u64, |(_, o)| o.unknowns.max(1) as u64);
+            let mult = cost as u64;
+            let eval_steps = st.saturating_mul(mult);
+            self.total_steps = self.total_steps.saturating_add(eval_steps);
+            self.total_unknown_steps = self
+                .total_unknown_steps
+                .saturating_add(eval_steps.saturating_mul(unk));
+            self.fine_unit_steps = st;
+            self.fine_unit_unknowns = unk;
+        }
         self.finish_eval(result)
     }
 
@@ -530,7 +550,7 @@ pub(super) struct DesignIterate {
 
 /// One paid-for DFO Nelder-Mead evaluation retained for exact zero-re-evaluation
 /// simplex reconstruction across `--resume` boundaries (`3gc12.17.5`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct DfoReplayEntry {
     pub(super) coords: Vec<f64>,
     pub(super) merit: f64,
@@ -577,6 +597,16 @@ pub(super) struct DesignCheckpoint {
     pub(super) best_point: Option<DesignEvalPoint>,
     /// KKT state strictly bound to `best_point` (never borrowed from a different terminal iterate).
     pub(super) incumbent_kkt: Option<KktState>,
+    /// Cumulative solver time-steps executed across all evaluations of this study.
+    pub(super) total_steps: u64,
+    /// Cumulative solver unknown-steps (`sum(steps * unknowns)`) across all evaluations.
+    pub(super) total_unknown_steps: u64,
+    /// Steps taken by one fine-resolution evaluation.
+    pub(super) fine_unit_steps: u64,
+    /// State unknowns per fine-resolution evaluation.
+    pub(super) fine_unit_unknowns: u64,
+    /// Resumable live multifidelity race state (`--multifidelity-prune`, bead `.29.13`).
+    pub(super) multifidelity: Option<super::multifidelity::MultifidelityRaceState>,
 }
 
 /// Resumable state retained across `--budget <N>` / `--resume` invocations for
@@ -616,6 +646,10 @@ pub(super) struct DesignRunOutcome {
     pub(super) budget: BudgetSummary,
     /// Four-step [`fs_opt::GoodhartGuard`] anti-Goodhart assessment on the candidate optimum.
     pub(super) goodhart: GoodhartAssessment,
+    /// Pruning mode label (`"exhaustive"`, `"multifidelity"`, or `"multifidelity-audit"`).
+    pub(super) pruning_mode: &'static str,
+    /// Live multifidelity race report when run under `--multifidelity-prune`.
+    pub(super) multifidelity_report: Option<super::multifidelity::MultifidelityRaceReport>,
 }
 
 /// Complete output of one uncertainty study invocation.
@@ -738,6 +772,12 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         consumed_wall_s,
         wall_elapsed_fn,
     );
+    if let Some(prev) = &resume_from {
+        guard.total_steps = prev.total_steps;
+        guard.total_unknown_steps = prev.total_unknown_steps;
+        guard.fine_unit_steps = prev.fine_unit_steps;
+        guard.fine_unit_unknowns = prev.fine_unit_unknowns;
+    }
 
     if guard.wall_exhausted() {
         let ckpt = resume_from.unwrap_or_else(|| DesignCheckpoint {
@@ -779,6 +819,11 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             iterates: Vec::new(),
             best_point: None,
             incumbent_kkt: None,
+            total_steps: guard.total_steps,
+            total_unknown_steps: guard.total_unknown_steps,
+            fine_unit_steps: guard.fine_unit_steps,
+            fine_unit_unknowns: guard.fine_unit_unknowns,
+            multifidelity: None,
         });
         let budget = guard.summary();
         let goodhart = evaluate_design_goodhart(
@@ -803,6 +848,8 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             incumbent_rebuilt: false,
             budget,
             goodhart,
+            pruning_mode: "exhaustive",
+            multifidelity_report: None,
         });
     }
 
@@ -844,6 +891,11 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                 iterates: Vec::new(),
                 best_point: None,
                 incumbent_kkt: None,
+                total_steps: guard.total_steps,
+                total_unknown_steps: guard.total_unknown_steps,
+                fine_unit_steps: guard.fine_unit_steps,
+                fine_unit_unknowns: guard.fine_unit_unknowns,
+                multifidelity: None,
             },
             SolverSelection::Stopped {
                 status,
@@ -879,6 +931,11 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     iterates: Vec::new(),
                     best_point: None,
                     incumbent_kkt: None,
+                    total_steps: guard.total_steps,
+                    total_unknown_steps: guard.total_unknown_steps,
+                    fine_unit_steps: guard.fine_unit_steps,
+                    fine_unit_unknowns: guard.fine_unit_unknowns,
+                    multifidelity: None,
                 };
                 let budget = guard.summary();
                 let goodhart = evaluate_design_goodhart(
@@ -903,6 +960,8 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     incumbent_rebuilt: false,
                     budget,
                     goodhart,
+                    pruning_mode: "exhaustive",
+                    multifidelity_report: None,
                 });
             }
         }
@@ -982,6 +1041,10 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     ckpt.evals_used = guard.evals_used;
     ckpt.verification_evals = guard.verification_evals;
     ckpt.failed_trial_evals = guard.failed_trial_evals;
+    ckpt.total_steps = guard.total_steps;
+    ckpt.total_unknown_steps = guard.total_unknown_steps;
+    ckpt.fine_unit_steps = guard.fine_unit_steps;
+    ckpt.fine_unit_unknowns = guard.fine_unit_unknowns;
     let optimum_budget_target = optimum_budget.as_ref().map(|_| "accepted-incumbent");
     let budget = guard.summary();
     let (status, stop_reason) = if status == "completed" && budget.wall_remaining_s <= 0.0 {
@@ -1026,6 +1089,8 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         incumbent_rebuilt,
         budget,
         goodhart,
+        pruning_mode: "exhaustive",
+        multifidelity_report: None,
     })
 }
 
@@ -1078,6 +1143,7 @@ pub(super) fn validate_design_checkpoint(
     if ckpt.solver_used != "adjoint-projected-al"
         && ckpt.solver_used != "fs-dfo-nelder-mead"
         && ckpt.solver_used != "fs-uq-lhs-doe"
+        && ckpt.solver_used != super::multifidelity::MULTIFIDELITY_SOLVER_NAME
     {
         return Err(Failure::refused(
             "cli-assembly-study-resume",
@@ -1392,6 +1458,13 @@ pub(super) fn validate_design_checkpoint(
             return Err(Failure::refused(
                 "cli-assembly-study-resume",
                 "adjoint checkpoint with progress is missing `cur_pt` or positive penalty `rho`",
+            ));
+        }
+    } else if ckpt.solver_used == super::multifidelity::MULTIFIDELITY_SOLVER_NAME {
+        if ckpt.multifidelity.is_none() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                "multifidelity checkpoint is missing `multifidelity` race state",
             ));
         }
     } else if ckpt.solver_used == "fs-uq-lhs-doe" {
@@ -2703,7 +2776,7 @@ fn update_best(
 /// Visit the declared starting tuple first, then the remaining options in
 /// declaration order, last variable varying fastest. Admission checked the
 /// full product and every index, so the mixed-radix rank fits in usize.
-fn discrete_combo(study: &AdmittedStudy, cursor: usize) -> Vec<usize> {
+pub(super) fn discrete_combo(study: &AdmittedStudy, cursor: usize) -> Vec<usize> {
     debug_assert!(cursor < study.discrete_combos);
     let vars = &study.spec.discrete_vars;
     let initial = vars
@@ -2799,7 +2872,7 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
 /// [`fs_uq::LhsPlan`] + [`fs_uq::LhsExecution`], pinning any fixed (`lo == hi`)
 /// dimensions and handling `samples_per_combo == 1` (box midpoint) or `n == 0`
 /// (discrete-only sweep) cleanly.
-fn generate_doe_lhs_points(
+pub(super) fn generate_doe_lhs_points(
     study: &AdmittedStudy,
     lo: &[f64],
     hi: &[f64],
@@ -6988,6 +7061,11 @@ mod budget_and_limits_tests {
             iterates: Vec::new(),
             best_point: None,
             incumbent_kkt: None,
+            total_steps: 0,
+            total_unknown_steps: 0,
+            fine_unit_steps: 0,
+            fine_unit_unknowns: 0,
+            multifidelity: None,
         };
         let mut ev_slack = QuadConstrainedEval {
             constraint_grad_scale: 1.0,
@@ -7120,6 +7198,11 @@ mod budget_and_limits_tests {
             iterates: Vec::new(),
             best_point: Some(earlier_best),
             incumbent_kkt: Some(earlier_kkt.clone()),
+            total_steps: 0,
+            total_unknown_steps: 0,
+            fine_unit_steps: 0,
+            fine_unit_unknowns: 0,
+            multifidelity: None,
         };
         let mut ev_diff = QuadConstrainedEval {
             constraint_grad_scale: 1.0,

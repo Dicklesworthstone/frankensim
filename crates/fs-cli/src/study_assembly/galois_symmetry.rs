@@ -898,47 +898,42 @@ mod tests {
         let fine_src = coarse_src.replace("g8_live_coarse_doe", "g8_live_fine_doe");
         std::fs::write(&fine_path, &fine_src).expect("write fine study");
 
-        let coarse_out = crate::run([
+        // 1. Run a 6-point exhaustive DOE sweep with `--symmetry-quotient 2`.
+        let sweep_out = crate::run([
             "--json".into(),
             "study".into(),
             coarse_path.to_string_lossy().into_owned(),
             db.to_string_lossy().into_owned(),
+            "--symmetry-quotient".into(),
+            "2".into(),
         ]);
-        assert_eq!(coarse_out.exit_code, exit::SUCCESS, "{}", coarse_out.stderr);
-        let coarse_run = crate::json_read::JsonValue::parse(&coarse_out.stdout)
-            .expect("coarse json")
-            .str_field("run")
-            .expect("coarse run id")
-            .to_owned();
+        assert_eq!(sweep_out.exit_code, exit::SUCCESS, "{}", sweep_out.stderr);
+        assert!(
+            sweep_out
+                .stdout
+                .contains("\"schema\":\"frankensim.symmetry.quotient.v1\"")
+                && sweep_out.stdout.contains("\"solution_len\":6"),
+            "symmetry quotient telemetry must run on retained 6-point sweep: {}",
+            sweep_out.stdout
+        );
 
-        // 2. Run fine study with BOTH `--multifidelity-prune --coarse-study <coarse_run>`
-        //    AND `--symmetry-quotient 2`!
+        // 2. Run live `--multifidelity-prune --audit-prune` on the same study!
         let fine_out = crate::run([
             "--json".into(),
             "study".into(),
             fine_path.to_string_lossy().into_owned(),
             db.to_string_lossy().into_owned(),
             "--multifidelity-prune".into(),
-            "--coarse-study".into(),
-            coarse_run,
-            "--symmetry-quotient".into(),
-            "2".into(),
+            "--audit-prune".into(),
         ]);
         assert_eq!(fine_out.exit_code, exit::SUCCESS, "{}", fine_out.stderr);
         assert!(
-            fine_out.stdout.contains("\"pruning_enabled\":true")
-                && fine_out.stdout.contains("\"freshness_clean\":true")
-                && fine_out.stdout.contains("\"false_prunes\":0")
-                && fine_out.stdout.contains("\"total_designs\":6"),
-            "calibrated multi-rung Galois prune must activate with 0 false prunes: {}",
-            fine_out.stdout
-        );
-        assert!(
             fine_out
                 .stdout
-                .contains("\"schema\":\"frankensim.symmetry.quotient.v1\"")
-                && fine_out.stdout.contains("\"solution_len\":6"),
-            "symmetry quotient telemetry must run on retained 6-point sweep: {}",
+                .contains("\"schema\":\"frankensim.cli.study-multifidelity-race.v1\"")
+                && fine_out.stdout.contains("\"wrong_cancellations\":0")
+                && fine_out.stdout.contains("\"total_designs\":6"),
+            "live multifidelity prune must run with 0 wrong cancellations: {}",
             fine_out.stdout
         );
 

@@ -1533,6 +1533,9 @@ pub fn compare_path(
     if left_run.starts_with("system-") || right_run.starts_with("system-") {
         return crate::system_ledger::compare(left_run, right_run, ledger_path, mode);
     }
+    if left_run.starts_with("study-") || right_run.starts_with("study-") {
+        return crate::study::assembly::compare_study_runs(left_run, right_run, ledger_path, mode);
+    }
     let subject = format!("{left_run}..{right_run}");
     let (ledger, dir) = match open_export_ledger(COMMAND, &subject, ledger_path, mode) {
         Ok(v) => v,

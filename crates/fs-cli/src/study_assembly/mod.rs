@@ -14,7 +14,10 @@ mod engine;
 mod eval;
 pub(crate) mod galois_symmetry;
 mod goodhart;
+pub(crate) mod multifidelity;
 mod spec;
+
+pub(crate) use self::multifidelity::{PruneOptions, compare_study_runs};
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -266,7 +269,14 @@ impl PreparedStudy {
         override_text: Option<&str>,
         mode: OutputMode,
     ) -> CommandOutput {
-        run_admitted(&self.admitted, ledger_path, override_text, None, mode)
+        run_admitted(
+            &self.admitted,
+            ledger_path,
+            override_text,
+            PruneOptions::default(),
+            None,
+            mode,
+        )
     }
 }
 
@@ -304,14 +314,25 @@ pub(crate) fn owns_run(pointer: &str, ledger_path: &Path) -> bool {
         && val.str_field("driver") == Some(DRIVER)
 }
 
+#[allow(dead_code)]
 pub(crate) fn study_path(
     path: &Path,
     ledger_path: &Path,
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
+    study_path_with_prune(path, ledger_path, override_text, PruneOptions::default(), mode)
+}
+
+pub(crate) fn study_path_with_prune(
+    path: &Path,
+    ledger_path: &Path,
+    override_text: Option<&str>,
+    prune: PruneOptions,
+    mode: OutputMode,
+) -> CommandOutput {
     match load_study_from_path(path, MAX_PROJECT_BYTES) {
-        Ok(admitted) => run_admitted(&admitted, ledger_path, override_text, None, mode),
+        Ok(admitted) => run_admitted(&admitted, ledger_path, override_text, prune, None, mode),
         Err(e) => failure_output("study", mode, e),
     }
 }
@@ -549,7 +570,14 @@ fn read_or_resume(
                             ),
                         ));
                     }
-                    let already_terminal = if parsed.solver_used == "adjoint-projected-al" {
+                    let already_terminal = if parsed.solver_used
+                        == multifidelity::MULTIFIDELITY_SOLVER_NAME
+                    {
+                        parsed
+                            .multifidelity
+                            .as_ref()
+                            .is_some_and(|m| m.phase == multifidelity::RacePhase::Complete)
+                    } else if parsed.solver_used == "adjoint-projected-al" {
                         parsed.completed_iters >= admitted.spec.optimizer.max_iters
                             || parsed
                                 .iterates
@@ -831,10 +859,21 @@ fn read_or_resume(
             }
         };
 
+        let resume_prune = match &payload {
+            ResumePayload::Design(d) => match &d.multifidelity {
+                Some(mf) => PruneOptions {
+                    enabled: true,
+                    audit: mf.audit_enabled,
+                },
+                None => PruneOptions::default(),
+            },
+            ResumePayload::Uncertainty(_) => PruneOptions::default(),
+        };
         Ok(run_admitted(
             admitted,
             ledger_path,
             override_text,
+            resume_prune,
             Some((loaded.hash, prev_wall, payload)),
             mode,
         ))
@@ -948,16 +987,25 @@ fn run_admitted(
     admitted: &AdmittedStudy,
     ledger_path: &Path,
     override_text: Option<&str>,
+    prune: PruneOptions,
     resume_ctx: Option<(ContentHash, f64, ResumePayload)>,
     mode: OutputMode,
 ) -> CommandOutput {
     let res = (|| -> Result<CommandOutput> {
         let step_override = validate_step_override(admitted, override_text)?;
+        if prune.enabled && admitted.spec.kind != StudyKind::Design {
+            return Err(Failure::refused(
+                "cli-study-multifidelity-unsupported",
+                "live `--multifidelity-prune` applies only to design studies, not uncertainty studies",
+            ));
+        }
         let ledger = open_ledger(ledger_path)?;
 
         // Idempotent same-ledger rerun when not resuming and no partial override is set.
         // For uncertainty studies, require matching `UQ_SEMANTICS_VERSION` so legacy v1
         // receipts stay identifiable via `report`/`package` without shadowing v2 reruns.
+        // For design studies, require matching `pruning_mode` so exhaustive and pruned
+        // runs coexist in the same ledger for `frankensim compare`.
         if resume_ctx.is_none() && step_override.is_none() {
             for hash in retained_study_receipts(&ledger, admitted.study_id, RECEIPT_KIND)? {
                 if let Ok(Some(bytes)) = ledger.get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES)
@@ -970,6 +1018,12 @@ fn run_admitted(
                     if admitted.spec.kind == StudyKind::Uncertainty
                         && val.f64_field("uq_semantics_version")
                             != Some(f64::from(UQ_SEMANTICS_VERSION))
+                    {
+                        continue;
+                    }
+                    if admitted.spec.kind == StudyKind::Design
+                        && val.str_field("pruning_mode").unwrap_or("exhaustive")
+                            != prune.mode_label()
                     {
                         continue;
                     }
@@ -1025,8 +1079,30 @@ fn run_admitted(
             .kind
         {
             StudyKind::Design => {
-                let out =
-                    run_design_study(admitted, prev_design, step_override, prev_wall, &elapsed)?;
+                let use_mf = prune.enabled
+                    || prev_design
+                        .as_ref()
+                        .is_some_and(|c| c.multifidelity.is_some());
+                let out = if use_mf {
+                    let eff_prune = PruneOptions {
+                        enabled: true,
+                        audit: prune.audit
+                            || prev_design
+                                .as_ref()
+                                .and_then(|c| c.multifidelity.as_ref())
+                                .is_some_and(|m| m.audit_enabled),
+                    };
+                    multifidelity::run_multifidelity_design_study(
+                        admitted,
+                        eff_prune,
+                        prev_design,
+                        step_override,
+                        prev_wall,
+                        &elapsed,
+                    )?
+                } else {
+                    run_design_study(admitted, prev_design, step_override, prev_wall, &elapsed)?
+                };
                 let total_wall = out.budget.wall_consumed_s.max(prev_wall + elapsed());
                 let (p, r, s) =
                     persist_design_study(admitted, &ledger, predecessor, &out, total_wall)?;
@@ -1260,13 +1336,36 @@ fn persist_design_study(
     let budget_json = serialize_budget_summary(&out.budget);
     let goodhart_json = goodhart::serialize_goodhart_assessment(&out.goodhart);
     let doe_ranking_json = serialize_doe_ranking(ckpt);
+    let solver_work_json = format!(
+        "{{\"steps\":{},\"unknown_steps\":{},\"fine_unit_steps\":{},\"fine_unit_unknowns\":{}}}",
+        ckpt.total_steps,
+        ckpt.total_unknown_steps,
+        ckpt.fine_unit_steps,
+        ckpt.fine_unit_unknowns,
+    );
+    let mf_race_json = out
+        .multifidelity_report
+        .as_ref()
+        .map(multifidelity::MultifidelityRaceReport::to_json);
+    let mf_summary_json = out
+        .multifidelity_report
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), |r| quoted(&r.summary));
+    let mf_prune_json = out
+        .multifidelity_report
+        .as_ref()
+        .map_or_else(
+            || "null".to_owned(),
+            multifidelity::MultifidelityRaceReport::to_summary_json,
+        );
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"pruning_mode\":{},\"solver_work\":{solver_work_json},\"multifidelity_summary\":{mf_summary_json},\"multifidelity_prune\":{mf_prune_json},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
         quoted(&out.stop_reason),
         quoted(&ckpt.solver_used),
+        quoted(out.pruning_mode),
         ckpt.adjoint_refusal_reason
             .as_deref()
             .map_or_else(|| "null".to_owned(), quoted),
@@ -1324,7 +1423,7 @@ fn persist_design_study(
         ));
     }
 
-    let extra_artifacts: Vec<(&str, &str, &[u8])> = vec![
+    let mut extra_artifacts: Vec<(&str, &str, &[u8])> = vec![
         ("iterations", "study-iterations", iters_json.as_bytes()),
         ("checkpoint", "study-checkpoint", ckpt_json.as_bytes()),
         (
@@ -1336,9 +1435,17 @@ fn persist_design_study(
         ("report_json", "study-report-json", report_json.as_bytes()),
         ("package", "study-package", package_json.as_bytes()),
     ];
+    if let Some(race_s) = mf_race_json.as_deref() {
+        extra_artifacts.push((
+            "multifidelity_race",
+            multifidelity::MULTIFIDELITY_RACE_KIND,
+            race_s.as_bytes(),
+        ));
+    }
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"pruning_mode\":{},\"solver_work\":{solver_work_json},\"multifidelity_summary\":{mf_summary_json},\"multifidelity_prune\":{mf_prune_json},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
+        quoted(out.pruning_mode),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
             .as_deref()
@@ -1971,8 +2078,15 @@ fn build_design_html(
     };
     let goodhart_html = goodhart::render_goodhart_html(&out.goodhart);
     let doe_html = render_doe_ranking_html(ckpt);
+    let mf_html = out.multifidelity_report.as_ref().map_or_else(String::new, |rep| {
+        format!(
+            "<h2>Multifidelity pruning ({})</h2><p>{}</p>",
+            escape_html(&rep.axis),
+            escape_html(&rep.summary),
+        )
+    });
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}{goodhart_html}{doe_html}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}{mf_html}{goodhart_html}{doe_html}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
@@ -2292,9 +2406,28 @@ fn format_study_output(
             fmt_f64_json(wall_remaining_s),
         )
     } else {
-        format!(
+        let mut text = format!(
             "command=study\nstatus=ok\nrun={pointer}\ndriver={DRIVER}\nauthority=Estimated\nstudy_status={status}\nwall_consumed_s={wall_consumed_s:.6}\nwall_remaining_s={wall_remaining_s:.6}\n"
-        )
+        );
+        if let Ok(val) = JsonValue::parse(receipt_json) {
+            if let Some(pm) = val.str_field("pruning_mode")
+                && pm != "exhaustive"
+            {
+                let _ = writeln!(text, "pruning_mode={pm}");
+            }
+            if let Some(sw) = val.get("solver_work") {
+                if let Some(st) = sw.f64_field("steps") {
+                    let _ = writeln!(text, "solver_steps={}", st.round() as u64);
+                }
+                if let Some(us) = sw.f64_field("unknown_steps") {
+                    let _ = writeln!(text, "solver_unknown_steps={}", us.round() as u64);
+                }
+            }
+            if let Some(sum) = val.str_field("multifidelity_summary") {
+                let _ = writeln!(text, "multifidelity_summary={}", crate::escape_text(sum));
+            }
+        }
+        text
     };
     let exit_code = if status == "budget-exhausted" {
         exit::BUDGET
@@ -2699,6 +2832,10 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_rejected_trial);
     let dfo_entries = serialize_dfo_entries(&c.dfo_combo_entries);
+    let mf_json = c
+        .multifidelity
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), multifidelity::serialize_race_state);
     let mut iters = String::from("[");
     for (i, r) in c.iterates.iter().enumerate() {
         if i > 0 {
@@ -2708,7 +2845,7 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
     }
     iters.push(']');
     format!(
-        "{{\"schema\":{DESIGN_CHECKPOINT_SCHEMA_V2:?},\"study_id\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"probe_gradient_verifications\":{pgv},\"x_cur\":{},\"discrete_cur\":{},\"cur_pt\":{cur},\"multipliers\":{},\"rho\":{},\"outer_updates\":{},\"prev_outer_kkt\":{},\"prev_x_bits\":{},\"prev_grad_bits\":{},\"cached_al_grad_bits\":{},\"cached_lag_grad_bits\":{},\"dfo_combo_idx\":{},\"dfo_combo_entries\":{dfo_entries},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"rejected_trial_count\":{},\"last_rejected_trial\":{last_rej},\"iterates\":{iters},\"best_point\":{best},\"incumbent_kkt\":{inc_kkt}}}",
+        "{{\"schema\":{DESIGN_CHECKPOINT_SCHEMA_V2:?},\"study_id\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"probe_gradient_verifications\":{pgv},\"x_cur\":{},\"discrete_cur\":{},\"cur_pt\":{cur},\"multipliers\":{},\"rho\":{},\"outer_updates\":{},\"prev_outer_kkt\":{},\"prev_x_bits\":{},\"prev_grad_bits\":{},\"cached_al_grad_bits\":{},\"cached_lag_grad_bits\":{},\"dfo_combo_idx\":{},\"dfo_combo_entries\":{dfo_entries},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"rejected_trial_count\":{},\"last_rejected_trial\":{last_rej},\"iterates\":{iters},\"best_point\":{best},\"incumbent_kkt\":{inc_kkt},\"total_steps\":{},\"total_unknown_steps\":{},\"fine_unit_steps\":{},\"fine_unit_unknowns\":{},\"multifidelity\":{mf_json}}}",
         quoted(&c.study_id),
         quoted(&c.solver_used),
         c.adjoint_refusal_reason
@@ -2730,6 +2867,10 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         c.verification_evals,
         c.failed_trial_evals,
         c.rejected_trial_count,
+        c.total_steps,
+        c.total_unknown_steps,
+        c.fine_unit_steps,
+        c.fine_unit_unknowns,
     )
 }
 
@@ -3002,6 +3143,22 @@ fn parse_design_checkpoint(raw: &str, receipt: &JsonValue) -> Result<DesignCheck
         }),
         _ => None,
     };
+    let total_steps = v
+        .f64_field("total_steps")
+        .map_or(0u64, |n| n.round().max(0.0) as u64);
+    let total_unknown_steps = v
+        .f64_field("total_unknown_steps")
+        .map_or(0u64, |n| n.round().max(0.0) as u64);
+    let fine_unit_steps = v
+        .f64_field("fine_unit_steps")
+        .map_or(0u64, |n| n.round().max(0.0) as u64);
+    let fine_unit_unknowns = v
+        .f64_field("fine_unit_unknowns")
+        .map_or(0u64, |n| n.round().max(0.0) as u64);
+    let multifidelity = match v.get("multifidelity") {
+        Some(mf) if !matches!(mf, JsonValue::Null) => Some(multifidelity::parse_race_state(mf)?),
+        _ => None,
+    };
     Ok(DesignCheckpoint {
         study_id,
         solver_used,
@@ -3030,6 +3187,11 @@ fn parse_design_checkpoint(raw: &str, receipt: &JsonValue) -> Result<DesignCheck
         iterates,
         best_point,
         incumbent_kkt,
+        total_steps,
+        total_unknown_steps,
+        fine_unit_steps,
+        fine_unit_unknowns,
+        multifidelity,
     })
 }
 

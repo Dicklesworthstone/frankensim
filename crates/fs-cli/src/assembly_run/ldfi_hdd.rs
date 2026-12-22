@@ -908,7 +908,8 @@ mod tests {
             out_shrink.stderr
         );
 
-        // 3. Live `study --multifidelity-prune` feeds REAL evaluated iterates (total_designs > 0!).
+        // 3. Live `study --multifidelity-prune` runs the live coarse-to-fine race and
+        //    emits `receipt.multifidelity_prune` (`frankensim.cli.study-multifidelity-race.v1`).
         let study_src = std::fs::read_to_string(root.join("examples/studies/srm1453_slab_adjoint.fsim"))
             .unwrap()
             .replace(
@@ -927,21 +928,19 @@ mod tests {
             study_path.to_str().unwrap(),
             study_db.to_str().unwrap(),
             "--multifidelity-prune",
+            "--audit-prune",
         ]);
         assert_eq!(out_study.exit_code, crate::exit::SUCCESS, "{}", out_study.stderr);
         let study_env = crate::json_read::JsonValue::parse(&out_study.stdout).unwrap();
         let prune = study_env
-            .get("galois_multifidelity_prune")
-            .expect("JSON must include galois_multifidelity_prune");
+            .get("receipt")
+            .and_then(|r| r.get("multifidelity_prune"))
+            .expect("JSON receipt must include multifidelity_prune");
         assert_eq!(
             prune.str_field("schema"),
-            Some("frankensim.galois.multifidelity-prune.v1")
+            Some("frankensim.cli.study-multifidelity-race.v1")
         );
         assert_eq!(prune.f64_field("total_designs"), Some(4.0));
-        assert_eq!(prune.f64_field("evaluated_at_fine"), Some(4.0));
-        assert_eq!(
-            prune.get("pruning_enabled"),
-            Some(&crate::json_read::JsonValue::Bool(false))
-        );
+        assert_eq!(prune.f64_field("wrong_cancellations"), Some(0.0));
     }
 }
