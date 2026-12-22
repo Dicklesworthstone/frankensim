@@ -21,6 +21,7 @@
           <select id="example">
             <option value="oscillator">Forced oscillator</option>
             <option value="thermal">Two bodies exchanging heat</option>
+            <option value="diaphragm">Pressure step on a diaphragm</option>
             <option value="custom">Your assembly and material packs</option>
           </select>
         </label>
@@ -39,6 +40,7 @@
     <section aria-labelledby="run-heading">
       <h2 id="run-heading">Run and inspect</h2>
       <p id="assembly-name">No assembly loaded</p>
+      <p class="hint" id="example-hint" hidden></p>
       <div class="transport">
         <label>Step duration (seconds)<input id="dt" type="number" value="0.001" min="0" step="any" disabled /></label>
         <button id="step" type="button" disabled>Step once</button>

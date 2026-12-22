@@ -72,10 +72,19 @@ at `apps/pocket-watch/public/assembly`. The JavaScript glue and WASM must come
 from the same directory. A partial pair fails explicitly. For a checkout
 without either generated pair, build the module below before starting Vite.
 
-Choose the forced oscillator or two-body thermal example, or select your own
-`.fsim` file and material/interface packs. The example source and packs are
+Choose the forced oscillator, two-body thermal example or pressure-driven
+diaphragm. You can also select your own `.fsim` file and material/interface
+packs. The example source and packs are
 bundled by Vite; custom files stay in the browser. Loading uses the same native
 admission, material catalog and lowering path as the generic drum.
+
+**Pressure step on a diaphragm** loads [the assembly](../../examples/assemblies/diaphragm_pressure_step.fsim)
+and the same PET film pack as the drum. A uniform 1 Pa pressure difference
+over a 10 cm radius gives the default thrust of about 0.03142 N. Run with the
+supplied step duration. The two microphones sample at 48 kHz, once every four
+mechanical steps. Pressure reaches the nearer microphone first. After reset,
+negate the thrust to reverse the pressure at each receiver or set it to zero
+to keep the film at rest. This example retains only the fundamental mode.
 
 **Step once**, **Run**, **Pause** and **Reset** operate on one persistent runtime.
 Run requests eight steps at a time, with only one batch in flight. Pause finishes

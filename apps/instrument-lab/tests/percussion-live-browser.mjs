@@ -28,10 +28,15 @@ try {
   const start = page.locator("#live-drum .ld-start");
   const density = page.locator('input[id$="-striker_density_kg_m3"]');
   const radius = page.locator('input[id$="-tip_radius_m"]');
+  const applyGas = page.locator(".ld-gas-apply");
+  const gasDensity = page.locator('[data-gas="density"]');
+  const soundSpeed = page.locator('[data-gas="speed"]');
+  const pressure = page.locator('[data-gas="pressure"]');
   await toggle.click();
   await start.waitFor();
   assert.equal(bindings.length, 0);
   assert.ok(await density.isDisabled() && await radius.isDisabled());
+  assert.ok(await applyGas.isDisabled());
   await start.click();
   await toggle.click();
   await toggle.click();
@@ -39,13 +44,39 @@ try {
   await page.waitForFunction(() => !document.querySelector(".ld-strike-btn").disabled ||
     document.querySelector(".ld-start").textContent === "Try again", null, { timeout: 60_000 });
   assert.ok(await page.locator(".ld-strike-btn").isEnabled(), await page.innerText(".ld-note-status"));
+  assert.equal(await page.locator('.ld input[id$="-radius_m"]').inputValue(), "0.1703");
   assert.equal(await density.isEnabled(), await radius.isEnabled());
   if (await density.isEnabled()) {
     await density.press("ArrowRight");
     await radius.press("ArrowRight");
     await page.waitForFunction(() => document.querySelector(".ld-status").textContent.includes("Rebuilt"));
     assert.match(await page.innerText(".ld-status"), /eigen-solve reused/);
+  } else {
+    assert.equal(await page.locator('output[for$="-tip_radius_m"]').innerText(), "Unavailable");
   }
+  // Drive the gas inputs the actual engine reported. Both paths must
+  // change the physical spring, with no page-side substitute for its reading.
+  const material = await pressure.isVisible();
+  assert.equal(await gasDensity.isVisible(), !material);
+  assert.equal(await soundSpeed.isVisible(), !material);
+  if (material) {
+    await pressure.fill("100");
+  } else {
+    assert.equal(await gasDensity.inputValue(), "1.2");
+    assert.equal(await soundSpeed.inputValue(), "343");
+    await gasDensity.fill("0");
+    await applyGas.click();
+    assert.match(await page.innerText(".ld-gas-state"), /unchanged/);
+    await gasDensity.fill("1.15");
+    await soundSpeed.fill("351");
+  }
+  await applyGas.click();
+  // Dry air has K = gamma p. With explicit coefficients K = rho c².
+  const bulk = (material ? 1.4 * 100 : 1.15 * 351 ** 2 / 1000).toFixed(2);
+  await page.waitForFunction(value => document.querySelector(".ld-gas-state").textContent.includes(value),
+    `bulk modulus ${bulk} kPa`);
+  assert.match(await page.innerText(".ld-status"), /eigen-solve reused/);
+  console.log(await page.innerText(".ld-gas-state"));
   await page.locator(".ld-stage").press("Space");
   await page.waitForFunction(() => parseFloat(document.querySelector('.ld [data-s="peak"]').textContent) > 0);
   assert.ok(parseFloat(await page.innerText('.ld [data-k="supplied"]')) > 0);
@@ -62,6 +93,10 @@ try {
   await start.click();
   await page.waitForFunction(() => !document.querySelector(".ld-strike-btn").disabled,
     null, { timeout: 60_000 });
+  assert.ok((await page.innerText(".ld-gas-state")).includes(`bulk modulus ${bulk} kPa`));
+  assert.equal(await pressure.isVisible(), material);
+  assert.equal(await (material ? pressure : gasDensity).inputValue(), material ? "100" : "1.15");
+  if (!material) assert.equal(await soundSpeed.inputValue(), "351");
   await page.locator(".ld-strike-btn").click();
   await page.waitForFunction(() => parseFloat(document.querySelector('.ld [data-s="peak"]').textContent) > 0);
   // A linked panel can run the same description through the general assembly
@@ -94,6 +129,47 @@ try {
   }
   assert.equal(bindings.length, before);
   console.log("Assembly", await page.innerText('.ld [data-s="peak"]'), await page.innerText('.ld [data-k="relative"]'));
+
+  // The same runtime and PET pack also drive a pressure actuator. The
+  // nearer microphone must respond before the farther one, in either direction.
+  await page.goto(new URL("assemblies.html", url).href);
+  await page.selectOption("#example", "diaphragm");
+  await page.click("#load");
+  const thrust = page.locator('#inputs input[name="thrust"]');
+  await thrust.waitFor();
+  assert.equal(Number(await page.inputValue("#dt")), 1 / 192_000);
+  assert.ok(Math.abs(Number(await thrust.inputValue()) - Math.PI * 0.1 ** 2) < 1e-15);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  const arrival = ({ sign, name }) => {
+    const p = Object.fromEntries(Array.from(document.querySelectorAll("#probes tr"),
+      row => [row.cells[0].textContent, Number(row.cells[2].textContent)]));
+    return sign * p[name] > 0.01 && (name === "far" || p.far === 0);
+  };
+  for (const direction of [1, -1]) {
+    if (direction < 0) {
+      await thrust.fill(String(-Number(await thrust.inputValue())));
+      await thrust.press("Tab");
+      await page.getByText(/Accepted.*next simulation step/).waitFor();
+    }
+    await page.click("#run");
+    await page.waitForFunction(arrival, { sign: direction, name: "near" });
+    await page.waitForFunction(arrival, { sign: direction, name: "far" });
+    await page.click("#pause");
+    console.log("Diaphragm", direction, await page.innerText("#probes"));
+    await page.click("#reset");
+    await page.waitForFunction(() => document.querySelector("#steps").textContent === "0");
+  }
+  assert.ok(Number(await thrust.inputValue()) > 0);
+  for (const [example, name, dt] of [["oscillator", "forced_oscillator", 0.001], ["thermal", "two_body_conduction", 0.05]]) {
+    await page.selectOption("#example", example);
+    await page.click("#load");
+    await page.waitForFunction(id => document.querySelector("#assembly-name").textContent.startsWith(id), name);
+    assert.equal(Number(await page.inputValue("#dt")), dt);
+    assert.ok(await page.locator("#example-hint").isHidden());
+    await page.click("#step");
+    await page.waitForFunction(() => document.querySelector("#steps").textContent === "1");
+  }
+  assert.equal(bindings.length, before);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

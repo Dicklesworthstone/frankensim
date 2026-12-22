@@ -54,11 +54,11 @@ const DRUM_SLIDERS: SliderSpec[] = [
   { key: 'batter_tension_n_m', label: 'Batter tension', min: 800, max: 6000, step: 25, initial: 3000, format: (v) => `${v.toFixed(0)} N/m` },
   { key: 'resonant_tension_n_m', label: 'Resonant tension', min: 400, max: 4000, step: 25, initial: 1500, format: (v) => `${v.toFixed(0)} N/m` },
   {
-    key: 'radius_m', label: 'Head radius', min: 0.1, max: 0.25, step: 0.0005, initial: 0.1703,
+    key: 'radius_m', label: 'Head radius', min: 0.1, max: 0.25, step: 0.0001, initial: 0.1703,
     format: (v) => `${(v * 1000).toFixed(1)} mm · ${((2 * v) / 0.0254).toFixed(1)} in dia.`,
   },
   {
-    key: 'depth_m', label: 'Shell depth', min: 0.06, max: 0.4, step: 0.001, initial: 0.1651,
+    key: 'depth_m', label: 'Shell depth', min: 0.06, max: 0.4, step: 0.0001, initial: 0.1651,
     format: (v) => `${(v * 1000).toFixed(0)} mm · ${(v / 0.0254).toFixed(1)} in`,
   },
   {
@@ -135,7 +135,7 @@ function paramValue(params: DrumParams, key: SliderSpec['key']): number {
     case 'damping_ratio':
       return params.batter_damping_ratio;
     default:
-      return params[key];
+      return params[key] ?? Number.NaN;
   }
 }
 
@@ -359,18 +359,23 @@ class LiveDrumSection {
 
     <section class="panel" aria-labelledby="${id}-atmosphere">
       <div class="panel-head"><h3 id="${id}-atmosphere">Atmosphere</h3></div>
-      <div class="ld-fields ld-atmosphere">
+      <div class="ld-fields ld-atmosphere ld-gas-material" hidden>
         <div class="field"><label for="${id}-gas-temperature">Temperature · °C</label><input id="${id}-gas-temperature" data-gas="temperature" type="number" value="20" step="1"></div>
         <div class="field"><label for="${id}-gas-pressure">Pressure · kPa</label><input id="${id}-gas-pressure" data-gas="pressure" type="number" value="101.325" min="10" max="200" step="1"></div>
         <div class="field"><label for="${id}-gas-humidity">Relative humidity in air · %</label><input id="${id}-gas-humidity" data-gas="humidity" type="number" value="0" min="0" max="100" step="5"></div>
         <div class="field"><label for="${id}-gas-composition">Gas composition</label><input id="${id}-gas-composition" data-gas="composition" type="text" value="air" spellcheck="false"></div>
         <div class="field"><label for="${id}-gas-basis">Mixture fraction basis</label><select id="${id}-gas-basis" data-gas="basis"><option value="mole">Mole fractions</option><option value="mass">Mass fractions</option></select></div>
       </div>
-      <p class="small muted">Use <code>air</code> with relative humidity, or a mixture such as <code>N2 0.7 O2 0.2 CO2 0.1</code>.
+      <div class="ld-fields ld-atmosphere ld-gas-coefficients" hidden>
+        <div class="field"><label for="${id}-gas-density">Gas density · kg/m³</label><input id="${id}-gas-density" data-gas="density" type="number" min="0" step="any" required></div>
+        <div class="field"><label for="${id}-gas-speed">Speed of sound · m/s</label><input id="${id}-gas-speed" data-gas="speed" type="number" min="0" step="any" required></div>
+      </div>
+      <p class="small muted ld-gas-material" hidden>Use <code>air</code> with relative humidity, or a mixture such as <code>N2 0.7 O2 0.2 CO2 0.1</code>.
         Supported components are N2, O2, Ar, CO2 and H2O; fractions must sum to one. Mixtures are admitted from 0 to 50 °C and 10 to 200 kPa.
         This one atmosphere changes the cavity spring and microphone propagation together.</p>
-      <button type="button" class="btn sm ld-gas-apply">Apply atmosphere</button>
-      <p class="small muted ld-gas-state" role="status">Changing the atmosphere restarts the drum at rest.</p>
+      <p class="small muted ld-gas-coefficients" hidden>This engine uses density and sound speed directly. Both affect the cavity spring. Sound speed also sets the travel time to the microphones.</p>
+      <button type="button" class="btn sm ld-gas-apply" disabled>Apply atmosphere</button>
+      <p class="small muted ld-gas-state" role="status">Start the drum to see its atmosphere settings.</p>
     </section>
 
     <section class="panel" aria-labelledby="${id}-modes">
@@ -413,6 +418,7 @@ class LiveDrumSection {
       field.append(label, input);
       this.sliders.set(spec.key, { spec, input, output });
       this.setSlider(spec.key, spec.initial);
+      if (input.disabled) output.value = 'After start';
       input.addEventListener('input', () => {
         const value = this.sliderValue(spec.key);
         this.paintSlider(spec.key);
@@ -433,6 +439,19 @@ class LiveDrumSection {
       gasInput('humidity').disabled = gasInput('composition').value.trim() !== 'air';
     });
     q<HTMLButtonElement>(this.root, '.ld-gas-apply').addEventListener('click', () => {
+      if (!this.info) return;
+      if (!this.info.atmosphere) {
+        const density = gasInput('density').valueAsNumber;
+        const speed = gasInput('speed').valueAsNumber;
+        if (!(density > 0 && speed > 0 && Number.isFinite(density) && Number.isFinite(speed))) {
+          setText(q(this.root, '.ld-gas-state'), 'Enter a positive density and speed of sound. The drum is unchanged.');
+          return;
+        }
+        this.pending.gas_density_kg_m3 = density;
+        this.pending.gas_sound_speed_m_s = speed;
+        this.scheduleRebuild();
+        return;
+      }
       const temperature = gasInput('temperature').valueAsNumber + 273.15;
       const pressure = gasInput('pressure').valueAsNumber * 1000;
       const composition = gasInput('composition').value.trim();
@@ -514,9 +533,9 @@ class LiveDrumSection {
     lists.append(
       column('In the live model', [
         'Both heads as finite-element films: bending and membrane prestress on the actual mesh.',
-        'Their eigenmodes inside the declared window, solved in the browser on every rebuild.',
+        'The browser solves both heads inside the declared frequency window and reuses those modes when only the impactor or air changes.',
         'The sealed air between the heads as one uniform-pressure spring coupling them.',
-        'A rigid stick with the tip mass of a 5A profile, launched at the speed you set, with Hertz contact.',
+        'A rigid stick with the effective tip mass of a 5A profile, launched at the speed you set, with Hertz contact.',
         'Exact zero-order-hold modal stepping with the contact force solved every mechanical step.',
         'Sound pressure from the time-domain Rayleigh integral over each moving head, at a fixed microphone.',
       ], 'in'),
@@ -544,7 +563,7 @@ class LiveDrumSection {
     body.append(
       el('h4', undefined, 'How much the mechanical rate matters'),
       deviation,
-      el('p', 'small muted', 'Relative RMS difference of the batter-side microphone pressure over 0.5 s after a 2 m/s stroke (reference model), measured against the same engine at 768 kHz, the offline reference rate. These measurements use the original reference atmosphere. The live engine now resolves its declared atmosphere through fs-material; changing it also changes the pressure trace.'),
+      el('p', 'small muted', 'Relative RMS difference of the batter-side microphone pressure over 0.5 s after a 2 m/s stroke, measured against the same engine at 768 kHz. These measurements use the original reference atmosphere. Changing the gas changes the pressure trace.'),
     );
 
     const chips = (title: string, cls: string, items: string[]): HTMLElement => {
@@ -559,7 +578,7 @@ class LiveDrumSection {
       chips('Published dimensions', 'pub', [
         '14 × 6.5 in nominal shell', 'films 0.254 / 0.0762 mm (10 / 3 mil)', '5A stick 406.4 mm × Ø 14.2 mm',
       ]),
-      chips('Estimated inputs', 'est', [
+      chips('Original reference estimates', 'est', [
         'clear radius 170.3 mm', 'tensions 3000 / 1500 N/m', 'film E 4 GPa, ν 0.38, 1390 kg/m³', 'damping ratio 0.001',
         'stick tip mass 7.24 g', 'Hertz tip 0.8 GPa, R 3 mm', 'air 1.2 kg/m³, 343 m/s', 'microphones 0.35 m',
       ]),
@@ -947,15 +966,25 @@ class LiveDrumSection {
     this.stage.setAim(this.aim[0], this.aim[1], this.aimVisible);
     // Controls show the instrument that actually exists.
     for (const spec of DRUM_SLIDERS) {
+      const slider = this.sliders.get(spec.key);
+      if (!slider) continue;
       const value = paramValue(params, spec.key);
-      const input = this.sliders.get(spec.key)!.input;
+      const { input, output } = slider;
       input.disabled = !Number.isFinite(value);
       input.title = input.disabled ? 'This solver version does not expose this input' : '';
+      if (input.disabled) output.value = 'Unavailable';
       if (!input.disabled && !(spec.key in this.pending)) this.setSlider(spec.key, value);
     }
-    if (info.atmosphere) {
+    const material = !!info.atmosphere && typeof params.gas === 'string';
+    const coefficients = !info.atmosphere && Number.isFinite(params.gas_density_kg_m3)
+      && Number.isFinite(params.gas_sound_speed_m_s);
+    for (const part of this.root.querySelectorAll<HTMLElement>('.ld-gas-material')) part.hidden = !material;
+    for (const part of this.root.querySelectorAll<HTMLElement>('.ld-gas-coefficients')) part.hidden = !coefficients;
+    q<HTMLButtonElement>(this.root, '.ld-gas-apply').disabled = !material && !coefficients;
+    const bulk = (info.cavity.bulk_modulus_pa / 1000).toFixed(2);
+    if (info.atmosphere && typeof params.gas === 'string') {
       const gas = info.atmosphere;
-      setText(q(this.root, '.ld-gas-state'), `${gas.density_kg_m3.toFixed(4)} kg/m³ · ${gas.sound_speed_m_s.toFixed(2)} m/s · cavity bulk modulus ${(info.cavity.bulk_modulus_pa / 1000).toFixed(2)} kPa`);
+      setText(q(this.root, '.ld-gas-state'), `${gas.density_kg_m3.toFixed(4)} kg/m³ · ${gas.sound_speed_m_s.toFixed(2)} m/s · cavity bulk modulus ${bulk} kPa`);
       if (!this.pending.gas) {
         const input = (key: string): HTMLInputElement => q(this.root, `[data-gas="${key}"]`);
         const fields = params.gas.split(/\s+/);
@@ -967,6 +996,14 @@ class LiveDrumSection {
         input('composition').value = mixture ? fields.slice(5).join(' ') : 'air';
         q<HTMLSelectElement>(this.root, '[data-gas="basis"]').value = mixture ? fields[3] ?? 'mole' : 'mole';
       }
+    } else if (coefficients) {
+      if (this.pending.gas_density_kg_m3 === undefined) {
+        q<HTMLInputElement>(this.root, '[data-gas="density"]').value = String(params.gas_density_kg_m3);
+        q<HTMLInputElement>(this.root, '[data-gas="speed"]').value = String(params.gas_sound_speed_m_s);
+      }
+      setText(q(this.root, '.ld-gas-state'), `Cavity bulk modulus ${bulk} kPa`);
+    } else {
+      setText(q(this.root, '.ld-gas-state'), 'This engine has no adjustable atmosphere.');
     }
     const preset = presetOf(params);
     for (const button of this.root.querySelectorAll<HTMLElement>('[data-preset]')) {

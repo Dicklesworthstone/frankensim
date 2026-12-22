@@ -4,9 +4,20 @@ import wireUrl from "../../../examples/assemblies/packs/steel-music-wire-heptons
 import thermalUrl from "../../../examples/assemblies/two_body_conduction.fsim?url";
 import aluminumUrl from "../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk?url";
 import contactUrl from "../../../examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk?url";
+import diaphragmUrl from "../../../examples/assemblies/diaphragm_pressure_step.fsim?url";
+import filmUrl from "../../../crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk?url";
 import { LIVE_BASE_URL } from "./live/liveAudio";
 import { mountAssemblyInputs, type AssemblyInputControls } from "./live/assemblyInputs.mjs";
 import type { RuntimeInputDescriptor, RuntimeRefusalInfo, SnapshotDescriptor, WindowLedgerSnapshot } from "./live/assemblyRuntime.mjs";
+
+const examples = new Map<string, { assets: string[]; dtS: number; hint?: string }>([
+  ["oscillator", { assets: [oscillatorUrl, wireUrl], dtS: 0.001 }],
+  ["thermal", { assets: [thermalUrl, aluminumUrl, contactUrl], dtS: 0.05 }],
+  ["diaphragm", {
+    assets: [diaphragmUrl, filmUrl], dtS: 1 / 192_000,
+    hint: "The default thrust spreads 1 Pa over a PET film of radius 10 cm. Run to see the pressure reach the microphones at 0.75 m and 1.5 m. Reset, reverse the sign of the thrust and compare the readings.",
+  }],
+]);
 
 interface State {
   timeS: number;
@@ -177,10 +188,13 @@ async function load(): Promise<void> {
   probeBody.replaceChildren();
   probeRows = [];
   element("assembly-name").textContent = "Loading assembly…";
+  const hint = element("example-hint");
+  hint.hidden = true;
   for (const id of ["time", "steps", "residual", "dissipated", "entropy"]) element(id).textContent = "—";
   buttons();
   say("Loading the assembly and its material packs…");
   const selected = example.value;
+  const preset = examples.get(selected);
   const selectedPrecision = precision.value;
   try {
     let assembly: Uint8Array;
@@ -192,13 +206,13 @@ async function load(): Promise<void> {
       assembly = new Uint8Array(await file.arrayBuffer());
       packs = await Promise.all(files.map(async (pack) => new Uint8Array(await pack.arrayBuffer())));
     } else {
-      const urls = selected === "thermal" ? [thermalUrl, aluminumUrl, contactUrl] : [oscillatorUrl, wireUrl];
-      const loaded = await Promise.all(urls.map(fetchBytes));
+      if (!preset) throw new Error("Choose an assembly.");
+      const loaded = await Promise.all(preset.assets.map(fetchBytes));
       assembly = loaded[0]!;
       packs = loaded.slice(1);
     }
     if (currentGeneration !== generation) return;
-    dt.value = selected === "thermal" ? "0.05" : "0.001";
+    dt.value = String(preset?.dtS ?? 0.001);
     const next = new ExplorerClient(
       (state) => { if (currentGeneration === generation) display(state); },
       (message) => {
@@ -216,6 +230,8 @@ async function load(): Promise<void> {
     ready = loaded;
     rows(loaded.descriptor);
     element("assembly-name").textContent = loaded.descriptor.assembly + " · " + loaded.precision;
+    hint.textContent = preset?.hint ?? "";
+    hint.hidden = !preset?.hint;
     controls = mountAssemblyInputs(inputHost, {
       ready: loaded,
       async setInput(name, value) {
