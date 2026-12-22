@@ -68,6 +68,13 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
       lens.aspect=cols/rows;lens.updateProjectionMatrix();
     }else if(body===last)return;
     last=body;
+    // Three increments its upload frame AFTER collecting the main
+    // draw list, then stamps the shadow casters with that new frame.
+    // The first shadowless lens would reuse the previous arm vertices
+    // with the new wrist camera. At a seek or return to rest the entire
+    // forearm can then be outside the image. Start a fresh upload frame
+    // for the shared WebGL renderer before either study reads the pose.
+    if(stage?.shadowMap.enabled)stage.info.render.frame++;
     const {right,along}=body;
     const V=T.Vector3;
     const camera=(p:typeof bow,centre:T.Vector3,normal:T.Vector3,east:T.Vector3,width:number,height:number)=>{

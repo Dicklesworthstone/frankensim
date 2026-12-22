@@ -78,8 +78,11 @@ button:hover{border-color:var(--sun)}
 #picture:has(#instrument:not([hidden])){height:clamp(260px,39vh,488px);padding:0}
 #picture:has(#instrument:not([hidden])) #heard{text-shadow:0 1px 7px #081520}
 @media(max-width:620px){
- #angles{gap:3px;padding:5px}
- #angles button{font-size:12px;padding:4px 7px}
+ #angles{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;padding:5px}
+ #angles button{grid-column:span 3}
+ #angles button:nth-child(n+5){grid-column:span 4}
+ #angles #renderState{grid-column:1/-1}
+ #angles button{font-size:12px;padding:4px 2px;min-height:38px}
  #renderState:not(:empty){width:100%;padding-top:4px;font-size:10px;text-align:center}
  #picture:has(#instrument:not([hidden])){height:clamp(218px,67vw,340px)}
 }
@@ -190,6 +193,14 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #board span{padding:2px 3px}#board button{min-height:48px}
 }
 @media(max-width:620px){
+ /* Keep the touch keyboard next to the two hands. A player can see
+    each new contact while holding a key on the same phone screen. */
+ main{display:flex;flex-direction:column}
+ #stage{display:contents}
+ #stageLeft,#controls{background:#101c21;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+ #controls{order:1}
+ #player,main>details,main>footer{order:2}
+ #stageLeft:has(#instrument:not([hidden])) #picture{touch-action:pan-y}
  header{height:45px}header a span,#stop kbd,.hints,.caption{display:none}
  #heading{margin:15px 0 8px;flex-wrap:wrap;gap:8px}
  h1{font-size:33px}.eyebrow{font-size:10px}

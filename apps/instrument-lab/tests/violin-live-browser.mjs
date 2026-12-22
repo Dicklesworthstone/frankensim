@@ -15,10 +15,12 @@ try{
   browser=await pw[engine].launch({headless:true,executablePath:phone?process.env.WEBKIT_BIN:process.env.CHROME_BIN,
     args:phone?[]:['--mute-audio',...process.env.VIOLIN_METAL?['--enable-unsafe-webgpu','--use-angle=metal']:[]]})
   const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1320,height:910},hasTouch:true,
+    isMobile:phone,deviceScaleFactor:phone?3:1,
     userAgent:'frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)'})
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.addInitScript(silenceSpeakers)
+  if(process.env.VIOLIN_WEBGL)await page.addInitScript(()=>Object.defineProperty(navigator,'gpu',{value:undefined}))
   await page.addInitScript(fake=>{
     // Read the stereo mix ahead of the silenced speaker.
     window.contexts=0
@@ -93,21 +95,44 @@ try{
       await page.waitForSelector('#instrument[data-ready]',{timeout:55000})
       assert.equal(await page.getAttribute('#angles [aria-pressed=true]','data-view'),'7')
       assert.equal(await page.getAttribute('#tissue [aria-pressed=true]','data-layer'),'tendons')
+      if(phone){
+        const buffer=await page.getAttribute('#instrument','data-buffer')
+        const [w,h]=buffer.split('×').map(Number)
+        assert(w*h<=900000&&w>350&&h>300,buffer)
+        const keys=await page.locator('#melody').boundingBox()
+        assert(keys.y<(await page.locator('#controls').boundingBox()).y)
+      }
       await page.keyboard.down('KeyX')
       await page.waitForFunction(()=>document.querySelector('.handStudies button:last-child b')?.textContent==='G·1')
-      const crops=await page.locator('.handStudies canvas').evaluateAll(images=>images.map(c=>{
+      // A few leader lines and a label on a transparent panel are
+      // insufficient. Both hands occupy a substantial part of the crop.
+      const crops=()=>page.locator('.handStudies canvas').evaluateAll(images=>images.map(c=>{
         const pixels=c.getContext('2d').getImageData(0,0,c.width,c.height).data
-        return pixels.some((v,i)=>i%4===3&&v>0)
+        let solid=0
+        for(let i=3;i<pixels.length;i+=4)if(pixels[i]>128)solid++
+        return solid>c.width*c.height*.2
       }))
-      assert.deepEqual(crops,[true,true])
+      assert.deepEqual(await crops(),[true,true])
       for(const [n,view] of [[1,9],[0,8]]){
-        await page.locator('.handStudies button').nth(n).click()
+        const panel=page.locator('.handStudies button').nth(n)
+        if(phone)await panel.tap()
+        else await panel.click()
         assert.equal(await page.getAttribute('#angles [aria-pressed=true]','data-view'),String(view))
         assert.equal(await text('#heard'),'A3')
         await page.click('[data-view="7"]')
       }
       await page.keyboard.up('KeyX')
       await loadAt(false)
+      if(phone&&process.env.VIOLIN_WEBGL){
+        // After the final D, four fingers damp the strings. Sleep then
+        // returns to the frog in one frame, outside the old wrist crop.
+        await page.tap('#tour')
+        assert.equal(await page.getAttribute('#tour','aria-pressed'),'true')
+        await page.waitForFunction(()=>document.querySelector('#tour').getAttribute('aria-pressed')==='false')
+        await page.waitForFunction(()=>document.querySelector('.handStudies button:last-child b').textContent.includes('E·4'))
+        await page.waitForFunction(()=>document.querySelector('.handStudies button:last-child b').textContent==='Free')
+        assert.deepEqual(await crops(),[true,true])
+      }
     }
     for(const kind of ['detache','martele','staccato','tremolo','portato']){
       await page.click('[data-stroke='+kind+']')
@@ -182,8 +207,15 @@ try{
     assert.equal(await page.isHidden('#midi'),true)
     assert.equal(await page.isHidden('#midiHelp'),true)
     assert.equal(await page.isVisible('#noMidi'),true)
-    await page.click('#start')
+    await page.tap('#start')
     await page.waitForFunction(()=>document.querySelector('#start').textContent==='Sound on')
+    assert.match(await text('#message'),/Hold a note/)
+    // A tap can start and finish between two force readouts. The
+    // analyser keeps 341 ms of the actual output, including the attack.
+    assert.equal(await page.evaluate(()=>level()),0)
+    await page.tap('#melody button[data-midi="57"]')
+    await page.waitForFunction(()=>level()>1e-4)
+    await loadAt(false)
     await page.keyboard.down('KeyB')
     await settle(900)
     assert(await page.evaluate(()=>level())>1e-4)

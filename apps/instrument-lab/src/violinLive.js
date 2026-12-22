@@ -131,6 +131,8 @@ for(const octave of [1,0]){
 let context,node,opening,analyser,samples,roomTimer,ready=false,sliding=false,latest=0
 const playing=new Map()
 const message=(s,fail=false)=>{$('message').textContent=s;$('message').classList.toggle('error',fail)}
+const touch=matchMedia('(pointer: coarse)')
+if(touch.matches)message('Tap “Hear seven strokes” or play the notes below. Start at a comfortable volume.')
 function bytes(id){
   const encoded=$(id).textContent.trim()
   if(Uint8Array.fromBase64)return Uint8Array.fromBase64(encoded)
@@ -586,7 +588,14 @@ function enable(){
     return opening
   }
   try{
-    if(!context)context=new AudioContext({sampleRate:48000,latencyHint:'interactive'})
+    if(!context){
+      // This is music the listener has chosen to play. Ask Safari for
+      // the media channel only on a sound gesture, never on page load.
+      try{
+        if(touch.matches&&navigator.audioSession?.type==='auto')navigator.audioSession.type='playback'
+      }catch{/* The browser may only support its default audio session. */}
+      context=new AudioContext({sampleRate:48000,latencyHint:'interactive'})
+    }
     const ctx=context
     ctx.onstatechange=()=>{
       if(ctx!==context)return
@@ -846,6 +855,10 @@ for(const area of [$('board'),$('keys'),$('melody')]){
 }
 function readyMessage(){
   const join=physical?' '+hints[stroke]:''
+  if(touch.matches){
+    message(melody?'Hold a note below to draw the bow.'+join:'Hold G3 and D4 together for an open fifth.')
+    return
+  }
   message(melody?'Ready · Play Z X C V B N K then comma.'+join:'Ready · Try Z and B together for an open fifth.')
 }
 function instructions(){
@@ -883,7 +896,7 @@ function toggle(view){
   $('keys').hidden=!keyboard
   $('melody').hidden=$('lesson').hidden=!pads
   $('layoutName').textContent=pads?'G major':keyboard?'Keyboard':'Fingerboard'
-  const surface=keyboard?'White keys follow the letter rows.':'Hold a note and drag along its string.'
+  const surface=keyboard?(touch.matches?'Slide across the keys.':'White keys follow the letter rows.'):'Hold a note and drag along its string.'
   const playing=melody?'Overlap notes to play one line.':'Hold two notes to play a pair.'
   $('tip').textContent=pads?'Slide across a row to play. Drag up for a faster bow, down for a slower one.':surface+' '+playing
   instructions()
@@ -1040,8 +1053,9 @@ function updateStage(p,lane,stops){
   requestStage()
 }
 async function openStage(){
-  const bytes=Uint8Array.from(atob($('stageCode').textContent),c=>c.charCodeAt(0))
-  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  // Decode directly into a byte array. Expanding a multi-megabyte string
+  // into individual JS characters needlessly spikes Safari's heap.
+  const stream=new Blob([bytes('stageCode')]).stream().pipeThrough(new DecompressionStream('gzip'))
   const url=URL.createObjectURL(new Blob([await new Response(stream).arrayBuffer()],{type:'text/javascript'}))
   try{
     const module=await import(url)
