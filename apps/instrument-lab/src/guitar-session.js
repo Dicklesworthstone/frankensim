@@ -97,8 +97,11 @@ export class Session {
         if(!b.box_touch(s,1,...params))return false;
         this.digits[s]=params[0];
         return true;
+      case "return":
+        this.follow(params,params.params[0],e.time);
+        return true;
       case "land": {
-        // The adjacent string may have changed fret while the hand
+        // The target string may have changed fret while the hand
         // was approaching. If so, come clear without a forced re-seat.
         if(!b.box_touch(s,8,...params)){
           const d=params[0];
@@ -179,7 +182,8 @@ export class Session {
     // arrives below it. Its free flight only starts after the roll.
     const target=origin?{...shape,seats:[...shape.seats,origin]}:shape;
     const at=anchored||!next?start:shift(this.plan,target,this.wires,start,start);
-    this.queue=this.queue.filter(c=>!(c.s===s&&c.op==="damp"));
+    this.queue=this.queue.filter(c=>c.s!==s||c.op!=="damp"&&c.op!=="return");
+    if(this.last[s]?.rest?.after)this.last[s].rest=null;
     this.add(at,"brace",0,shape.support);
     let end=at;
     if(next&&!anchored){
@@ -273,18 +277,28 @@ export class Session {
     return reach(this.plan,move,this.wires,this.models,t,Math.max(due,this.ready,this.busy[move.d]),
       Math.max(...this.busy),this.now);
   }
-  follow(e,d){
+  follow(e,d,at){
     const {rest,track}=e;
     if(!rest||this.plan.fingers[d]!==track||this.plan.arm!==e.wrist)return;
-    const {s,params}=rest;
+    const {s,params,after}=rest;
+    if(after){
+      // A delayed return earns no reservation. Recheck the wrist,
+      // digit and ownership of this note at the instant of departure.
+      if(this.last[s]!==e||!this.release[s]||this.cycle?.s===s)return;
+      if(at==null){
+        this.add(track.off+after,"return",s,e);
+        return;
+      }
+    }
     // Leave the partner of a chord alone. A second hand position, a
     // strum or a prepared attack has priority over follow-through.
-    if(this.last[s]&&track.off-this.last[s].time<.060*RATE||
+    if(!after&&this.last[s]&&track.off-this.last[s].time<.060*RATE||
       this.queue.some(q=>q.op==="sweep"||q.op==="silence"||
         q.s===s&&["pluck","touch","finger","stop","lift","seat","damp"].includes(q.op)))return;
-    const path=settle(this.plan,this.wires,rest,track.off,this.now);
+    const path=settle(this.plan,this.wires,rest,at??track.off,this.now);
     this.busy[d]=path.off;
     this.add(path.on,"land",s,params,path);
+    this.changed=true;
   }
   command(e,stamp=this.now){
     let t=Math.max(this.now,Math.floor(stamp));
@@ -340,7 +354,7 @@ export class Session {
       return;
     }
     if(e.up!=null&&e.hard){
-      this.queue=this.queue.filter(c=>c.s!==e.up||!["touch","pluck","damp","pull"].includes(c.op));
+      this.queue=this.queue.filter(c=>c.s!==e.up||!["touch","pluck","damp","pull","return","land"].includes(c.op));
       this.add(t,"stop",e.up);
       // Panic and unplug must silence even a nail already in motion.
       // Complete a committed finger transfer before lifting its stop.

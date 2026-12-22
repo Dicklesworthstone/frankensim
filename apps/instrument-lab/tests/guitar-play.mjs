@@ -380,6 +380,62 @@ test("G3/G5. A rest stroke catches the ringing neighbour after the nail escapes"
   assert.deepEqual(play(127,14500),rest);
 });
 
+test("G3/G5. Staccato brings the same thumb back after separation and drains the held A",()=>{
+  const play=(cc,block)=>{
+    const {live,port,player,advance,attacks}=keyboard("ten-wood");
+    const keys=port("keys"),foot=port("foot");
+    foot.send(176,82,cc);
+    keys.send(145,45,90);foot.send(176,121,0);player.flush();
+    let off=0,touch=0,energy=0;
+    const samples=[];
+    for(let i=0;i<19800;i+=block)advance(Math.min(block,19800-i),(t,r,n)=>{
+      for(let j=0;j<n;j++){
+        const k=j*STRIDE,p=k+FINGERS+5*TIP;
+        samples.push(r[k+HALL]);
+        if(r[k+41])off=t+j;
+        if(r[p+11]===9&&r[p+7]>0){
+          touch||=t+j;
+          assert.ok(r[k+34]>=r[p+7]-1e-6);
+        }
+        if(t+j>17000)energy+=r[k+39];
+      }
+    });
+    assert.deepEqual(attacks,[45]);
+    assert.ok(off>0);
+    if(cc>=64){
+      const pad=live.plan.fingers[0];
+      assert.equal(pad.s,1);
+      assert.equal(pad.start-off,(cc===64?50:240)*48);
+      assert.ok(touch>pad.on&&touch<pad.off);
+    }else assert.equal(touch,0);
+    return {samples:Float32Array.from(samples),energy};
+  };
+  const free=play(63,113),early=play(64,113),late=play(127,113);
+  for(const take of [early,late]){
+    assert.deepEqual(take.samples.slice(0,2400),free.samples.slice(0,2400));
+    assert.ok(take.energy<free.energy*.5,[free.energy,take.energy].join(" / "));
+  }
+  assert.deepEqual(play(64,19800),early);
+});
+
+test("G3. A pending staccato yields to the next bass, key-up and unplug",()=>{
+  for(const action of ["bass","up","unplug"]){
+    const {live,port,player,advance,attacks}=keyboard("wood");
+    const keys=port("keys");
+    keys.send(176,82,127);keys.send(144,45,88);player.flush();
+    advance(7800);
+    assert.ok(live.queue.some(e=>e.op==="return"));
+    if(action==="bass"){
+      keys.send(176,82,0);keys.send(144,50,78);player.flush();
+    }else if(action==="up")keys.send(128,45,40);
+    else keys.reset();
+    advance(18200,(t,r,n)=>{
+      for(let j=0;j<n;j++)assert.notEqual(r[j*STRIDE+FINGERS+5*TIP+11],9,action);
+    });
+    assert.equal(attacks.at(-1),action==="bass"?50:45);
+  }
+});
+
 test("G3. The thumb crosses from VII to VI and yields to the next attack or mute",()=>{
   const {live,advance,attacks}=keyboard("ten-gold"),{digits}=instrument(a,"ten-gold").player;
   const shape=grasp(digits,"Open",0,6,live.wires);

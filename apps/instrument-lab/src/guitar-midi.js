@@ -254,7 +254,7 @@ export class MidiPlayer {
     return [mm*(this.build==="bridge"?.51:1),weight];
   }
   stroke(v,grip){
-    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires,undefined,v.restMs);
+    return motion(this.player.digits,grip,v.s,...this.position(v),0,1,this.wires,undefined,v.restMs,v.returnMs);
   }
   refresh(){
     // The upper line gets the three rotating fingers. Sustain holds
@@ -318,7 +318,9 @@ export class MidiPlayer {
       const restMs=amount>=.5?55+Math.round(70*(amount*127-64)/63):this.settings().restMs;
       const cc=Math.round(127*max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,81))));
       const partial=cc?(cc<=42?2:cc<=84?3:4):this.settings().partial;
-      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs,partial};
+      const gate=Math.round(127*max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,82))));
+      const returnMs=gate>=64?50+Math.round(190*(gate-64)/63):this.settings().returnMs;
+      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs,partial,returnMs};
       if(partial&&!this.player.tuning.includes(note-nodes[partial].interval)){
         const keys=this.player.tuning.map(n=>n+nodes[partial].interval).sort((a,b)=>a-b);
         this.report(device.name+" · "+nodes[partial].mark+" harmonic keys "+keys.join(", "));

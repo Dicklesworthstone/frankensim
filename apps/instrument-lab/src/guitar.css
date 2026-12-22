@@ -51,18 +51,17 @@ small,.eyebrow,.meter,footer,#caption{font:11px/1.42 var(--mono);letter-spacing:
 #lesson{font-size:12px;color:var(--muted)}
 #articulation button{display:flex;justify-content:center;align-items:center;gap:9px;min-height:39px;background:#20312d;color:#def6ee;border-color:#8cd8c741}
 #articulation button:before{content:"";width:9px;height:11px;background:var(--aqua);clip-path:polygon(0 0,100% 50%,0 100%)}
-#articulation button:enabled:hover{background:#2d4941}
+#articulation button[aria-pressed=false]:enabled:hover,#articulation button:not([aria-pressed]):enabled:hover{background:#2d4941}
 #articulation button[aria-pressed=true]{color:#10201b;background:var(--aqua)}
 #articulation button[aria-pressed=true]:before{clip-path:none;background:currentColor;height:9px}
 @media(max-width:1000px){
- #articulation{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+ #articulation{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
  #articulation div{grid-column:1/-1;display:flex;align-items:center;gap:10px}
  #articulation button{padding-inline:6px;gap:6px;font-size:12px}
 }
 @media(max-width:630px){
  #articulation{grid-template-columns:repeat(6,1fr);margin-bottom:9px}
  #articulation button{grid-column:span 2;min-height:35px;font-size:clamp(10px,3vw,13px);gap:4px;padding:5px 1px}
- #articulation button:nth-last-child(-n+2){grid-column:span 3}
  #articulation small{font-size:10px}
  #lesson{font-size:11px}
 }
@@ -155,12 +154,12 @@ footer span:last-child{white-space:nowrap}
 #midiPorts{flex:1 1 12rem;overflow-wrap:anywhere}
 #midiVoice{font:12px var(--mono);color:var(--amber);overflow-wrap:anywhere}
 #midiVoice:empty{display:none}
-#midiLine :is(#rotationControl,#restControl):not([hidden]){display:flex;align-items:center;gap:8px;max-width:100%}
-#rotation,#restTime{width:130px;min-width:64px;flex:1 1 130px}
-#tempo,#restDuration{min-width:4.5ch;color:var(--aqua);font:12px var(--mono);white-space:nowrap}
+#midiLine :is(#rotationControl,#restControl,#returnControl):not([hidden]){display:flex;align-items:center;gap:8px;max-width:100%}
+#rotation,#restTime,#returnTime{width:130px;min-width:64px;flex:1 1 130px}
+#tempo,#restDuration,#returnDelay{min-width:4.5ch;color:var(--aqua);font:12px var(--mono);white-space:nowrap}
 #midi[aria-pressed=true]{color:var(--amber);border-color:#b89567}
 #pad p{font-size:13px;color:var(--muted);margin:5px 0 12px}
-#pad :is(#legatoHint,#restHint){color:var(--aqua)}
+#pad :is(#legatoHint,#restHint,#returnHint){color:var(--aqua)}
 #keys button{touch-action:none;user-select:none;-webkit-user-select:none}
 #keys button.held{background:var(--amber);color:var(--ink)}
 #keys button.held span{color:var(--ink)}
@@ -258,7 +257,7 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #piece[hidden]+#settings label{width:100%}
  footer span:last-child{display:none}
  .touch label{width:100%}
- #rotationControl,#restControl{width:100%}
+ #rotationControl,#restControl,#returnControl{width:100%}
  .strumming label{width:100%}
  .strumming button{flex:1}
  #chords button{min-width:20%;padding-inline:4px}

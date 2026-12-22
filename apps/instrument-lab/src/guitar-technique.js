@@ -145,7 +145,7 @@ export function link(digits,grip,s,f,wires){
 // A single palm carries p-i-m-a. The slider places the hand, leaving
 // room between the four nails. The thumb moves with the wrist to the
 // extended register. In a brush the whole palm crosses the strings.
-export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,finger,restMs=0){
+export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,finger,restMs=0,returnMs=0){
   const brush=direction!==0;
   const d=brush?(direction===1?0:1):finger??(s>=6?0:Math.max(0,s-2));
   // Translate the group at the saddle. Clamping an individual nail
@@ -174,7 +174,12 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,fing
   params[6]*=depth/1000;
   const move={wrist,d,x,depth,s,direction,params:[...params,x/1000,grip.frets[s],pose.roll]};
   if(grip.touch?.s===s)move.touch=grip.touch;
-  if(restMs){
+  if(returnMs&&!move.touch){
+    // Use the original hand position and come back normal to the
+    // wire. As in apoyando, ask for one sixth of a pad of indentation.
+    move.rest={s,after:Math.round(returnMs*RATE/1000),
+      params:[...params.slice(0,5),1,digits[d][17]/6,.085,x/1000,grip.frets[s],pose.roll,0]};
+  }else if(restMs){
     const neighbour=nextWire(s,d,wires.length);
     if(neighbour!=null){
       const f=Math.max(0,grip.frets[neighbour]);

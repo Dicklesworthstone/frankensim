@@ -334,6 +334,7 @@ export class Transport {
       this.history.set(d.probes.subarray(0,ROW_AT),i*width);
       this.liveRow.set(d.probes.subarray(ROW_AT,SECTION_AT));
       this.liveTime=d.frame+PACKET-1;
+      this.observe?.(d.frame,this.liveTime,this.liveRow);
       if(d.plan)this.plan=d.plan;
       this.section??=new Float32Array(SECTION);
       this.section.set(d.probes.subarray(SECTION_AT));

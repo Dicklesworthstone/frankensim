@@ -37,7 +37,7 @@ function locate(list,t,byTouch=false){
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
-let chord="Open",shape,legato=false,rotating=false,apoyando=false;
+let chord="Open",shape,legato=false,rotating=false,apoyando=false,staccato=false;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false,bones=false;
 let flow=false,orbit=false;
@@ -64,7 +64,7 @@ let bar=0,scheduled=false,loading=true,opening=false;
 const hand=[],strings=[],keys=[],codes=Array.from("ASDFGHTREW",letter=>"Key"+letter);
 let linkId=0;
 const active=new Map();
-let lesson,recital;
+let lesson,recital,decay;
 const demonstrations=document.querySelectorAll("[data-phrase]");
 function markLesson(key,message="Choose a technique to hear it"){
   lesson=key;
@@ -74,24 +74,56 @@ function markLesson(key,message="Choose a technique to hear it"){
 // Each comparison is a real input on the same AudioWorklet clock.
 // The next stroke waits for a frame of the previous one. No timers
 // survive a stopped worklet, a hidden tab or a visitor taking over.
-function chimes(t){
+function compareStrokes(t){
   if(!recital||t<recital.next)return;
   release("example");
   const n=recital.notes.shift();
-  if(n==null){recital=null;markLesson();return;}
+  if(n==null){transport.observe=null;recital=null;markLesson();return;}
   recital.next=t+RATE*1.25;
+  if(recital.key==="short"){
+    recital.returnMs=n;
+    if(!n)decay={curves:[[],[]],peak:0};
+    const curve=decay.curves[n?1:0],wire=22+10;
+    let off,until;
+    // Collect every delivered packet, including those between two
+    // paints. Align the two curves on the nail leaving string V.
+    transport.observe=(first,last,row)=>{
+      if(off==null){
+        for(let i=first;i<=last;i++)if(transport.at(i,wire+9)){off=i;break;}
+        if(off==null)return;
+      }
+      if(last-off>RATE)return;
+      if(until!=null&&first!==until+1)curve.push([NaN,NaN]);
+      until=last;
+      const energy=row[wire+7]*1e6;
+      decay.peak=Math.max(energy,decay.peak);
+      curve.push([(last-off)/RATE,energy]);
+      if(n&&decay.touch==null){
+        for(let i=Math.max(first,off+n*RATE/1000);i<=last;i++){
+          if(transport.at(i,wire+2)>0){decay.touch=(i-off)/RATE;break;}
+        }
+      }
+    };
+    pluck("example",1);
+    markLesson("short",n?"Short · catch the A":"Long · let the A ring");
+    return;
+  }
   choose("Open",n);
   pluck("example",1);
   const aim=nodes[n];
   markLesson("chime",(aim?"Touch "+aim.mark:"Open string")+" · "+pitch(player.tuning[1]+(aim?.interval??0)-(transport.name==="gold"?12:0)));
 }
-function endChimes(){
+function endComparison(){
+  decay=null;
+  transport.observe=null;
   if(!recital)return;
   recital=null;
   release("example");
   markLesson();
 }
 function fail(e,retry=()=>location.reload()){
+  if(transport)transport.observe=null;
+  decay=null;
   recital=null;markLesson();
   transport?.stop();
   if(transport?.live){
@@ -131,7 +163,7 @@ function render(){
   if(tr.playing)redraw();
   if(!tick?.section)return;
   const {sample:t,row,section}=tick;
-  if(manual&&recital)chimes(t);
+  if(manual&&recital)compareStrokes(t);
   const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,true)]||empty(i));
   if(manual&&tr.plan?.repeat){
     const {time,s,d,x,depth}=tr.plan.repeat,e=hands[s];
@@ -182,7 +214,7 @@ function render(){
   const airMap=view==="air"&&pressure;
   const power=view==="plate"&&flow;
   if(power&&!manual&&t>=INTERVAL&&t%INTERVAL<5760)tr.pages.request(Math.floor(t/INTERVAL)-1);
-  const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,
+  const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,decay,
     power,average:Number($("average").value),orbit,partial,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
     showHands,cut:view==="hands"&&cut,bones,digit,palm,
@@ -208,6 +240,7 @@ function render(){
     title("lead",cut&&bones?"Follow the arc of each fingertip. Four fingers bend at three knuckles. The thumb has two phalanges and turns at the base of the palm.":
       palm?"The wires push the wrist above its resting target. Step back 10 ms at a time. Which string touches first? Anatomy shows the two contact patches on each wire.":
       damping&&section[SURFACE+digit*TIP+3]?"After the nail lets go, the same finger lands on the string beside it. Watch the pressure rise as the wire moves into the soft pad.":
+      damping&&manual?"The finger that plucked this string has come back. Watch the wire push against the pad as its motion dies away.":
       damping&&digit===5?"The thumb returns to the bass it just played. Step through the landing to see the open string push back against the pad. Listen for how long the other two notes ring.":
       damping?"The ring finger returns as the middle finger plays the string beside it. Step back 1 ms at a time. Watch the wire bounce against the soft pad before it settles.":lead);
   }else if(view==="release"){
@@ -294,11 +327,14 @@ const details={
   soundhole:["A ring of inlay","Two rows of angled strips frame a mosaic around the soundhole. Zoom past the strings to read the label on the back of the instrument."],
 };
 function description(view){
+  if(view==="hands"&&decay&&!lesson)return ["The player","What stopped the A?",
+    "Compare the energy left after the thumb came back. The white line marks the first push against the pad. Try your own stroke with Staccato below."];
   if(view==="hands"&&lesson){
     const study={
       slur:["Hammer and pull","Follow the second string. A fingertip strikes the third fret, then draws the wire sideways. Listen for both changes of pitch after one pluck."],
       thumb:["Catch the bass","Follow the thumb back to the open A string. The pad takes energy out of the bass while the two upper voices keep ringing."],
       rest:["Apoyando","Follow the ring finger. It plucks the open E, then lands on the string beside it. The middle finger brings that D back."],
+      short:["Long and short","Listen to two pairs of notes. The thumb lets the first one ring. On the second it returns to the same string and stops it with the soft pad."],
       rock:["Rock the pad","Listen to the high F♯. The left hand rocks along the string and changes the pull at the saddle. Watch the pad grip and slip."],
       chime:["One string, four notes","Listen to the open A, then follow the middle finger to XII, VII and V. Each time, it touches the wire lightly and lifts away."],
     }[lesson];
@@ -476,7 +512,7 @@ function startMidi(){
   title("midiPorts",midiHint);
   const source=midi=new MidiPlayer(assembly,tr.name,e=>{
     if(!tr.live||midi!==source)return;
-    endChimes();
+    endComparison();
     if(e.shape){
       shape=e.shape;
       for(const b of $("chords").children)b.setAttribute("aria-pressed","false");
@@ -494,7 +530,7 @@ function startMidi(){
       if(follow)selected=s;
     }
     tr.send(e);
-  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),partial:nodeChoice(),legato,restMs:restTime(),hz:rotationRate()}));
+  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),partial:nodeChoice(),legato,restMs:restTime(),returnMs:returnTime(),hz:rotationRate()}));
   midiPermission().then(state=>{
     if(source===midi&&state==="granted"&&!disconnected)connectMidi();
   });
@@ -521,7 +557,8 @@ function liveWires(){
 function choose(name,partial=0){
   chord=name;
   $("harmonic").value=String(partial);
-  $("legato").disabled=$("tremolo").disabled=!!partial;
+  $("legato").disabled=$("tremolo").disabled=$("staccato").disabled=!!partial;
+  $("returnControl").hidden=$("returnHint").hidden=!!partial||!staccato;
   $("legatoHint").hidden=partial||!legato;
   $("rotationControl").hidden=partial||!rotating;
   if(partial||chord!=="Open"){$("fret").value="0";title("fretNumber","0");}
@@ -538,6 +575,9 @@ function mark(s,move,join){
 }
 function restTime(){
   return apoyando?Number($("restTime").value):0;
+}
+function returnTime(){
+  return staccato?Number($("returnTime").value):0;
 }
 function rotationRate(){
   return rotating?Number($("rotation").value):0;
@@ -556,7 +596,8 @@ function playHand(s,dir=0,step){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
-  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires(),undefined,restTime());
+  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires(),undefined,
+    recital?0:restTime(),recital?recital.returnMs:returnTime());
   for(let i=0;i<strings.length;i++){
     if(dir?shape.frets[i]<0:i!==s)continue;
     mark(i,move,step?.join);
@@ -579,7 +620,7 @@ function solo(){
 }
 function pluck(id,s){
   if(!transport.live||!shape||active.has(id)||s>=strings.length)return;
-  if(id!=="example")endChimes();
+  if(id!=="example")endComparison();
   prepare(s);
   if(shape.frets[s]<0)return;
   keys[s].classList.add("held");
@@ -597,7 +638,7 @@ function release(id){
   if(rotating)rotateHeld();
 }
 function allUp(){
-  endChimes();
+  endComparison();
   midi?.silence();
   title("midiVoice","");
   active.clear();
@@ -738,23 +779,25 @@ function setup(){
   };
   async function demonstrate(key){
     const stop=key===lesson;
-    endChimes();
+    endComparison();
     markLesson();
     tr.stop();tr.loop=null;press("loop",false);
     if(stop){if(tr.manual)allUp();redraw();return;}
-    if(tr.manual!==(key==="chime"))await manual();
-    if(tr.manual!==(key==="chime")||!$("error").hidden)return;
+    const live=key==="chime"||key==="short";
+    if(tr.manual!==live)await manual();
+    if(tr.manual!==live||!$("error").hidden)return;
     if(tr.manual)allUp();
-    const right=key==="thumb"||key==="rest";
-    $("digit").value="-1";
+    const right=key==="thumb"||key==="rest"||key==="short";
+    $("digit").value=key==="short"?"5":"-1";
     show("hands");frame(right?"right":"left");
     stepSize(48);
-    if(key==="chime"){
+    if(live){
+      $("fret").value="0";title("fretNumber","0");
       choose("Open");
       if(rotating)$("tremolo").click();
       select(1,true);
-      recital={notes:[0,2,3,4],next:tr.liveTime};
-      chimes(tr.liveTime);
+      recital={key,notes:key==="short"?[0,100,0,100]:[0,2,3,4],next:tr.liveTime};
+      compareStrokes(tr.liveTime);
       return;
     }
     const hammer=ordered.find(e=>e[10]===1);
@@ -779,7 +822,7 @@ function setup(){
   }
   for(const b of demonstrations)b.onclick=()=>demonstrate(b.dataset.phrase).catch(fail);
   window.addEventListener("pointerdown",e=>{
-    if(recital&&!e.target.closest?.("#articulation"))endChimes();
+    if((recital||decay)&&!e.target.closest?.("#articulation"))endComparison();
   },true);
   function nextSlur(direction){
     const now=tr.current();
@@ -876,16 +919,24 @@ function setup(){
     $("legatoHint").hidden=!legato;
   };
   $("apoyando").onclick=()=>{
+    if(staccato&&!apoyando)$("staccato").click();
     apoyando=!apoyando;press("apoyando",apoyando);
     $("restControl").hidden=!apoyando;
     $("restHint").hidden=!apoyando;
   };
+  $("staccato").onclick=()=>{
+    if(!staccato&&apoyando)$("apoyando").click();
+    if(!staccato&&rotating)$("tremolo").click();
+    staccato=!staccato;press("staccato",staccato);
+    $("returnControl").hidden=$("returnHint").hidden=!staccato;
+  };
   $("tremolo").onclick=()=>{
+    if(staccato&&!rotating)$("staccato").click();
     rotating=!rotating;press("tremolo",rotating);
     $("rotationControl").hidden=!rotating;
     rotateHeld();
   };
-  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"],["rotation","tempo","/s"],["restTime","restDuration"," ms"]]){
+  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"],["rotation","tempo","/s"],["restTime","restDuration"," ms"],["returnTime","returnDelay"," ms"]]){
     $(id).oninput=()=>{
       title(out,$(id).value+unit);
       if(id==="fret"&&!solo())choose("Open");

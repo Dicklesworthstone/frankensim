@@ -331,6 +331,21 @@ export function probes(d){
       if(node.textContent!==text)node.textContent=text;
     }
   };
+  if(d.view==="hands"&&d.decay){
+    // A common linear scale in microjoules keeps the quiet tail quiet.
+    const {peak,curves}=d.decay;
+    const x=t=>2+t*(w-4),y=e=>h-3-(h-29)*e/max(.01,peak);
+    for(let j=0;j<=4;j++)line(c,x(j/4),22,x(j/4),h-3,"#ffffff19");
+    if(d.decay.touch!=null)line(c,x(d.decay.touch),22,x(d.decay.touch),h-3,paper);
+    curves.forEach((row,i)=>{
+      const hue=i?amber:teal;
+      print(c,i?"Short":"Long",i?w:0,11,hue,i?"right":"left");
+      path(c,row.length-1,j=>[x(row[j][0]),y(row[j][1])],hue,2);
+    });
+    if(d.decay.touch!=null)print(c,"Touch "+Math.round(1000*d.decay.touch)+" ms",w/2,11,paper,"center");
+    label("A string · peak",peak.toFixed(1)+" µJ","Nail release","1 second");
+    return;
+  }
   if(d.view==="hands"&&!d.palm){
     const j=FINGERS+TIP*d.digit,thumb=d.digit===0;
     const active=thumb?d.row[j+7]>0:d.section[SURFACE+TIP*d.digit]>0;

@@ -40,6 +40,7 @@
  <button data-phrase="slur" disabled>Hammer &amp; pull</button>
  <button data-phrase="thumb" disabled>Thumb mute</button>
  <button data-phrase="rest" disabled>Rest stroke</button>
+ <button data-phrase="short" disabled>Staccato</button>
  <button data-phrase="rock" disabled>Vibrato</button>
  <button data-phrase="chime" disabled>Harmonics</button>
 </section>
@@ -147,6 +148,7 @@
  <div id="midiLine">
   <button id="legato" aria-pressed="false" aria-describedby="legatoHint">Legato</button>
   <button id="apoyando" aria-pressed="false" aria-controls="restControl" aria-describedby="restHint">Rest stroke</button>
+  <button id="staccato" aria-pressed="false" aria-controls="returnControl" aria-describedby="returnHint">Staccato</button>
   <button id="tremolo" aria-pressed="false" aria-controls="rotationControl">Tremolo</button>
   <label>Harmonics <select id="harmonic" aria-describedby="hints">
    <option value="0">Off</option>
@@ -155,6 +157,7 @@
    <option value="4">V · two octaves</option>
   </select></label>
   <label id="restControl" hidden>Landing <input type="range" id="restTime" aria-label="Rest stroke landing time in milliseconds" min="55" max="125" step="5" value="85"><output id="restDuration">85 ms</output></label>
+  <label id="returnControl" hidden>Return after <input type="range" id="returnTime" aria-label="Delay before returning the finger in milliseconds" min="50" max="240" step="5" value="100"><output id="returnDelay">100 ms</output></label>
   <label id="rotationControl" hidden>Hold F, G or H <input type="range" id="rotation" aria-label="Tremolo strokes per second" min="5" max="13" step=".5" value="10"><output id="tempo">10/s</output></label>
   <button id="midi" aria-describedby="midiPorts">Connect MIDI</button>
   <span id="midiPorts" role="status"></span>
@@ -162,6 +165,7 @@
  </div>
  <p id="legatoHint" hidden>Hold one string in Open and move Solo fret or press ← →. On MIDI, overlap two keys on the same channel.</p>
  <p id="restHint" hidden>Hold G, let it ring, then play H. The ring finger lands on the B string. Listen for the B to fade.</p>
+ <p id="returnHint" hidden>Hold S. The thumb plucks the A string and comes back to quiet it. Change the delay and pluck again.</p>
  <div id="chords" aria-label="Chord shape"></div>
  <p id="hints">Hold A–H to pluck. Release to damp. Strum with ↓ or ↑. Space mutes all.</p>
  <div id="keys"></div>
@@ -208,6 +212,7 @@
  <p>All six main strings use properties from the same <a href="https://euphonics.org/wp-content/uploads/2022/03/Guitar_II.pdf#page=2">set studied by Jim Woodhouse</a>. A thin coat of spirit varnish adds mass, stiffness and loss to the wooden plates. Its thickness and recipe are assumptions.</p>
  <h3>Bring a keyboard</h3>
  <p>Try a rest stroke, or <i>apoyando</i>. In Open, hold B3 and add E4. The ring finger plucks E and comes to rest against B. The thumb travels the other way. Compare with the free stroke, <i>tirando</i>, where the finger curls clear. MIDI CC 80 from 64 to 127 asks for a 55 to 125 ms landing. Lower values leave it to the screen control. A chord, a quick change of position or a string out of reach can keep the finger from landing.</p>
+ <p>For staccato the finger comes back to the string it just played. Hold a key and listen for the soft landing. CC 82 from 64 to 127 lets the string ring for 50 to 240 ms before the finger starts back. Lower values follow the Staccato button. A new stroke or a change of grip can call the finger away. The returning finger takes priority over a rest stroke and leaves tremolo and harmonics free.</p>
  <h3>How can an open string sound an octave higher?</h3>
  <p>Choose Harmonics and XII. Hold S for a second. Watch the left middle finger in Hands. It touches the A string halfway along, then comes away. Waves moving at that point lose energy to the pad. A wave with a node there can keep ringing. In Nail, count the loops on either side of the mark. Try VII for three loops, then V for four. If the note barely speaks, move the plucking hand closer to the bridge. Plucking close to another node can make that harmonic hard to excite.</p>
  <p>Harmonics use one finger and one string at a time. Pick a chord, change Solo fret or strum to return to regular playing. MIDI keys name the intended upper note. Try 57, 64 and 69 on the A string for XII, VII and V respectively. CC 81 selects XII at 1–42, VII at 43–84 and V at 85–127. Zero returns control to the screen.</p>
