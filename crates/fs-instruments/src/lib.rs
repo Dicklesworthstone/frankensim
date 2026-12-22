@@ -9,6 +9,7 @@
 #![allow(missing_docs)]
 
 pub mod bar_strike;
+pub mod bell_strike;
 pub use fs_aeroac::jet_noise as breath_noise;
 pub mod kettle;
 pub use fs_duct::termination_networks as mutes;

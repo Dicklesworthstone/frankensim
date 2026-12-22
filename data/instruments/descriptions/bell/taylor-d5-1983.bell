@@ -1,0 +1,99 @@
+frankensim.bell-card.v1
+# 214 kg English church bell (John Taylor & Co., Loughborough, nominal D5).
+#
+# Primary sources:
+# - Perrin, R., Charnley, T., & de Pont, J. (1983), "Normal Modes of the Modern
+#   English Church Bell", Journal of Sound and Vibration 90(1):29-49:
+#     * Specimen mass: 214 kg
+#     * Bell bronze elastic constants used in PAFEC FEA: E = 103 GPa,
+#       rho = 8850 kg/m^3, nu = 0.38
+#     * Measured principal musical partials (Hz):
+#         Hum (2,0) = 293 Hz, Prime (2,1) = 586 Hz, Tierce (3,1) = 693 Hz,
+#         Quint (3,1') = 883 Hz, Nominal (4,1) = 1172 Hz
+# - Perrin, R., Guo, Z., Eager, D., & Halkon, B. (2025), "Geometry of an
+#   English Church Bell", Encyclopedia (MDPI):
+#     * Mouth outer radius R = 349 mm (diameter D = 698 mm; 1 brim = D/12 = 58.17 mm)
+#     * Shoulder outer radius r = 192 mm
+#     * Crown height H = 565 mm above mouth; shoulder height h = 484 mm
+#     * Upper morph point (straight waist -> elliptical outer bow): 2.5 brims
+#       (145.4 mm) below shoulder (z = 338.6 mm)
+# - van Houten, M.H., Schoofs, A.J.G., & van Campen, D.H. (1997), ICSV5
+#   (tracked in data/matdb/seed-v1/bronze-bell-eijsbouts-vacuum-loss-vanhouten1997):
+#     * Vacuum material loss factor of bell bronze (Royal Eijsbouts minor-third
+#       Bell A, 261-3000 Hz): eta = 1.4e-4 (zero air share; acoustic radiation
+#       damping is computed separately from 3D Burton-Miller BEM).
+#
+# Disclosure on profile stations:
+# Outer anchor points (R=349 mm, r_shoulder=192 mm, H=565 mm, h_shoulder=484 mm,
+# upper morph z=339 mm) and bronze mass (~214 kg) come from the cited sources.
+# Because Taylor's full millimeter strikle-board contour is proprietary and not
+# tabulated point-by-point in open literature, intermediate midsurface stations
+# and the 1/14.5 soundbow-to-waist thickness taper are reconstructed from those
+# published geometric proportions BEFORE solving and NEVER adjusted to fit the
+# measured partials. All frequency misses are reported honestly in cents.
+
+name	taylor-d5-1983
+source	Perrin, Charnley & de Pont (1983) JSV 90(1):29-49; Perrin, Guo, Eager & Halkon (2025) Encyclopedia; van Houten et al. (1997) ICSV5
+bronze_youngs_pa	103.0e9
+bronze_poisson	0.38
+bronze_density_kg_m3	8850.0
+bronze_loss_pack	data/matdb/seed-v1/bronze-bell-eijsbouts-vacuum-loss-vanhouten1997/properties.tsv
+bronze_loss_property	material_loss_factor_bell_a
+published_mass_kg	214.0
+
+# Meridian profile stations (midsurface = outer contour - (t/2) * n_out) from crown
+# ring (clamped at headstock) to mouth lip, constructed directly from the published
+# outer anchor envelope (R=349 mm, r_shoulder=192 mm, H=565 mm, h_shoulder=484 mm,
+# straight steep upper waist to upper morph M at 2.5 brims below shoulder, outward
+# elliptical flare to soundbow, traditional English 1/13.5 soundbow thickness scaled
+# uniformly to published 214 kg bronze mass). Never adjusted to fit partial frequencies.
+# Columns: station <midsurface_radius_m> <midsurface_height_m> <wall_thickness_m>
+station	0.0432	0.5560	0.0185
+station	0.0922	0.5476	0.0175
+station	0.1396	0.5275	0.0165
+station	0.1845	0.4806	0.0155
+station	0.1890	0.4348	0.0148
+station	0.1930	0.3858	0.0148
+station	0.1976	0.3380	0.0156
+station	0.2104	0.2780	0.0185
+station	0.2306	0.2160	0.0230
+station	0.2577	0.1530	0.0322
+station	0.2869	0.0910	0.0442
+station	0.3095	0.0420	0.0490
+station	0.3318	0.0040	0.0330
+
+# Structural shell and acoustic BEM controls
+azimuths	32
+meridian_subdivide	1
+bem_azimuths	16
+bem_meridian_stride	2
+band_min_hz	80.0
+band_max_hz	2600.0
+rim_zone_max_height_m	0.17
+
+# Air medium at 20 C, 1 atm (dry standard air)
+air_density_kg_m3	1.204
+air_sound_speed_m_s	343.2
+
+# Iron/bronze clapper Hertz impact at inner soundbow (station closest to strike_height_m)
+# Effective Hertz stiffness for R_clapper=0.045 m steel ball on bronze:
+# E* = (1/( (1-0.29^2)/200e9 + (1-0.38^2)/103e9 )) = 7.77e10 Pa, k = (4/3) E* sqrt(R) = 2.20e10 N/m^1.5
+clapper_mass_kg	4.5
+clapper_speed_m_s	1.8
+clapper_k_n_per_m_alpha	2.20e10
+clapper_alpha	1.5
+strike_height_m	0.075
+
+# Listener microphone 2.0 m radial from bell axis at soundbow plane (z = 0.08 m)
+receiver_m	2.0	0.0	0.08
+sample_rate_hz	24000
+substeps	4
+duration_s	2.5
+full_scale_pa	20.0
+
+# Published measured partials for report-only cents comparison (never read by solver)
+reference	hum	2	0	293.0
+reference	prime	2	1	586.0
+reference	tierce	3	1	693.0
+reference	quint	3	2	883.0
+reference	nominal	4	1	1172.0

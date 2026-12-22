@@ -22,6 +22,16 @@ output changes.
 - **`bar_strike`:** struck-bar modal/BEM/tube engine (`bar`, `card`, `description`,
   `observer`, `radiation`, `render`, `resonator`, `tube`, `Structure`, `Strike`,
   `structure`, `strike`, and `run_cli(args)`).
+- **`bell_strike`:** profile-defined struck church bell engine (`BellCard`,
+  `BellStation`, `BellStructure`, `BellRadiation`, `BellStrikeResult`,
+  `solve_bell_modes`, `build_bell_bem_surface`, `radiate_bell_modes`,
+  `strike_bell`, `format_partials_tsv`, `shallow_spherical_panel_s2_frequencies`,
+  `reissner_soedel_shallow_spherical_hz`, and `run_cli(args)`), composing
+  `fs-plate::shell::{profile::revolve, mitc::assemble_mitc3p, modes_shell}`,
+  closed double-walled `fs-bem` Burton-Miller radiation, tracked vacuum bronze
+  loss (`data/matdb/`), `fs-dcontact::impact::PowerImpactor`, and
+  `fs-couple::modal_acoustic_time` into a partials table and WAV files
+  (bead `frankensim-rc-1109-root-3gc12.29.58`).
 - **`room`:** deterministic 3-D Allen–Berkley image-source room & spaced stereo
   microphone **audition-only** observer (`RoomSpec`, `BellDirectivity`, `MicPolar`,
   `RoomImpulse`, `RoomReceipt`, `compute_room_impulse`, `generate_late_tail`,
