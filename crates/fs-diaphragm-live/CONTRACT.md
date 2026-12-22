@@ -30,7 +30,11 @@ or supply a cell description to `LiveDiaphragms::from_params`.
   small-signal frequencies only. A nonpositive or unresolved spectrum
   refuses the rebuild before the previous cell is replaced.
 - The mechanical owner retains at most 63 film coordinates. Launch and catch
-  preserve film states and book input and recovered kinetic energy. A contact
+  preserve film states and book input and recovered kinetic energy. The
+  `fs_modal::time::ports` displacement projection sets the initial gap
+  and reads the same station from every accepted mechanical step. Its
+  row spans only the struck film, excluding the striker and second film.
+  A mismatched strike row is refused before replacing a pending strike. A contact
   defers a further launch until separation. A refused rebuild keeps the
   previous accepted description, mechanics and receiver history.
 

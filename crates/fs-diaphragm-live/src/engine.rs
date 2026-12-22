@@ -32,18 +32,21 @@
 
 use crate::instrument::{HERTZ_ALPHA, Instrument};
 use crate::params::{Mechanics, OUTPUT_RATE_HZ, Refusal};
-use fs_couple::modal_acoustic_time::{ModalAcousticState, ModalAcousticTimeBudget};
 use crate::surface::{Trace, radiation_samples, sphere_contact};
+use fs_couple::modal_acoustic_time::{ModalAcousticState, ModalAcousticTimeBudget};
 use fs_couple::pcm_wav::baffled::{BaffledPressure, RayleighMedium};
 #[cfg(feature = "kernel")]
 use fs_couple::render::plate::impact::graph::ImpactGraph;
-use fs_couple::render::plate::impact::linear::{LinearImpactConfig, LinearImpactSystem, VolumeConnection};
+use fs_couple::render::plate::impact::linear::{
+    LinearImpactConfig, LinearImpactSystem, VolumeConnection,
+};
 use fs_couple::render::plate::impact::{BodyPotential, ImpactBody, VolumeSpring};
 use fs_couple::render::schedule::force::coupled::ModalCouplingConfig;
 use fs_couple::render::schedule::force::coupled::contact::ModalContactConfig;
 use fs_couple::render::schedule::force::coupled::contact::multiple::MultiContactConfig;
 use fs_dcontact::Obstacle;
 use fs_exec::CancelGate;
+use fs_modal::time::ports::{ModalPort, interleaved_displacement};
 
 /// A requested stroke: physical station and launch speed only.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +64,8 @@ pub struct Strike {
 struct Stick {
     position_m: [f64; 2],
     row: Vec<f64>,
+    /// Projection of the last accepted state at the contact station.
+    surface_m: f64,
 }
 
 /// Whole-session energy accounting [J]. Nothing here is corrected or clamped.
@@ -549,8 +554,14 @@ impl Voice {
     /// happens here; the launch happens inside the mechanical clock.
     ///
     /// # Errors
-    /// `strike_outside_head`, `strike_speed`, or `halted`.
-    pub fn strike(&mut self, inst: &Instrument, position_m: [f64; 2], speed_m_s: f64) -> Result<StrikeOutcome, Refusal> {
+    /// `strike_outside_head`, `strike_speed`, `mechanics_refused` for a
+    /// mismatched surface basis, or `halted`.
+    pub fn strike(
+        &mut self,
+        inst: &Instrument,
+        position_m: [f64; 2],
+        speed_m_s: f64,
+    ) -> Result<StrikeOutcome, Refusal> {
         if let Some(refusal) = &self.halted {
             return Err(Refusal::new("halted", format!("the voice stopped on a refusal ({refusal}); reset or rebuild first")));
         }
@@ -560,6 +571,11 @@ impl Voice {
             return Err(Refusal::new("strike_speed", "strike speed must be finite in (0, 20] m/s"));
         }
         let row = inst.batter_shapes_at(position_m)?;
+        if row.len() != self.n0 {
+            return Err(mechanics_refusal(
+                "strike row does not match the active surface",
+            ));
+        }
         let outcome = if self.stick.is_some() && self.closure().0 > 0.0 {
             StrikeOutcome::DeferredUntilSeparation
         } else {
@@ -575,11 +591,7 @@ impl Voice {
         let Some(stick) = &self.stick else { return (0.0, 0.0) };
         let state = self.system.state();
         let tip = state[0] / self.sqrt_mass;
-        let mut membrane = 0.0;
-        for (i, shape) in stick.row.iter().enumerate() {
-            membrane += shape * state[2 * (1 + i)];
-        }
-        (tip - membrane, state[1] / self.sqrt_mass)
+        (tip - stick.surface_m, state[1] / self.sqrt_mass)
     }
 
     fn head_states(&self) -> Vec<ModalAcousticState> {
@@ -613,12 +625,11 @@ impl Voice {
     /// Release at the declared clearance above the current membrane surface.
     fn launch(&mut self, inst: &Instrument, strike: Strike) -> Result<(), Refusal> {
         let heads = self.head_states();
-        let mut membrane = 0.0;
-        for (shape, state) in strike.row.iter().zip(&heads) {
-            membrane += shape * state.displacement_m_sqrt_kg;
-        }
+        let surface_m = ModalPort::new(&strike.row)
+            .and_then(|port| port.displacement(&heads[..self.n0]))
+            .map_err(mechanics_refusal)?;
         let tip = ModalAcousticState {
-            displacement_m_sqrt_kg: (membrane - inst.params.striker.launch_gap_m) * self.sqrt_mass,
+            displacement_m_sqrt_kg: (surface_m - inst.params.striker.launch_gap_m) * self.sqrt_mass,
             velocity_m_sqrt_kg_per_s: strike.speed_m_s * self.sqrt_mass,
         };
         let system = Owner::compile(inst, self.rate_hz, &heads, Some((tip, &strike.row)), &self.gate)?;
@@ -626,7 +637,11 @@ impl Voice {
         self.system = system;
         self.force = vec![0.0; self.system.mode_count()];
         self.last_xy_m = strike.position_m;
-        self.stick = Some(Stick { position_m: strike.position_m, row: strike.row });
+        self.stick = Some(Stick {
+            position_m: strike.position_m,
+            row: strike.row,
+            surface_m,
+        });
         self.strikes += 1;
         self.ledger.stored_j = self.system.stored_energy_j();
         Ok(())
@@ -659,6 +674,12 @@ impl Voice {
         self.ledger.supplied_j += step.supplied_j;
         self.ledger.max_step_residual_j =
             self.ledger.max_step_residual_j.max(step.residual_j.abs());
+        if let Some(stick) = &mut self.stick {
+            // Skip the tip pair and stop at the end of the struck surface.
+            let surface = &self.system.state()[2..2 * (1 + self.n0)];
+            stick.surface_m =
+                interleaved_displacement(&stick.row, surface).map_err(mechanics_refusal)?;
+        }
         Ok(())
     }
 

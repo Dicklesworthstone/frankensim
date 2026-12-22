@@ -89,6 +89,17 @@ omits rotary inertia, shear and post-buckling response.
 
 `PinnedSpan::point_row` resolves a load station in the fixed-end basis
 and sets the projections at both supports to exactly zero.
+`time::ports::ModalPort` borrows a single signed shape on an existing
+modal state. It reads displacement and velocity and writes the complete
+transpose load without advancing time. `interleaved_displacement` applies
+the same row directly to position/momentum pairs, ignoring momentum and
+requiring exactly one pair per coefficient. Invalid dimensions and overflow
+refuse before any destination changes. G1 compares a differential actuator's
+work to its force times the change in gap across two beam stations.
+`time::ports::coordinate_acceleration` reads instantaneous acceleration
+under the specified force using the admitted viscous rate. At a load jump
+the caller chooses which side to observe. G1 checks both sides of release
+for a slider in a viscous guide with zero stiffness.
 `time::ports::ModalPorts` takes arbitrary displacement rows, applies their
 transpose to forces held over the sample and returns mean port accelerations.
 It copies the initial modal motion, then runs independently of the pressure

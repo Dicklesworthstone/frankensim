@@ -132,6 +132,10 @@ fn the_voice_runs_exactly_the_compiled_reference_image_until_the_catch() {
         let s = drum.snapshot();
         if !s.stick_present { break; }
         let state = direct.state();
+        let surface: f64 = (0..n0).map(|i| row[i] * state[2 * (1 + i)]).sum();
+        let approach = state[0] / root - surface;
+        assert_eq!(s.stick_in_contact, approach > 0.0);
+        assert_eq!(s.penetration_m, approach.max(0.0));
         for i in 0..n0 + n1 {
             assert_eq!(s.q[i].to_bits(), state[2 * (1 + i)].to_bits());
             assert_eq!(s.v[i].to_bits(), state[2 * (1 + i) + 1].to_bits());
@@ -139,6 +143,26 @@ fn the_voice_runs_exactly_the_compiled_reference_image_until_the_catch() {
         compared += 1;
     }
     assert!(compared > 20, "the stick must stay in the system through contact ({compared} frames)");
+}
+
+#[test]
+fn g3_a_different_surface_basis_cannot_replace_an_admitted_stroke() {
+    let full = Instrument::build(DrumParams::default()).unwrap();
+    let narrow = Instrument::build(DrumParams {
+        band_high_hz: 300.0,
+        ..DrumParams::default()
+    })
+    .unwrap();
+    assert!(narrow.heads[0].mode_count() < full.heads[0].mode_count());
+    let mut voice = fs_diaphragm_live::engine::Voice::new(&full, 4).unwrap();
+    let station = [0.06, 0.01];
+    voice.strike(&full, station, 2.0).unwrap();
+    let error = voice.strike(&narrow, [0.01, 0.02], 1.0).unwrap_err();
+    assert_eq!(error.code, "mechanics_refused");
+    voice.render_pa(&full, &mut [0.0], &mut [0.0]).unwrap();
+    let accepted = voice.snapshot(&full);
+    assert_eq!(accepted.stick_xy_m, station);
+    assert_eq!(accepted.strikes_launched, 1);
 }
 
 #[test]
