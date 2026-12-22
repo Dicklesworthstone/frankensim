@@ -182,8 +182,11 @@ When this directory is a git repository, the default branch is `main`.
 
 ## RULE 2: NO GIT BRANCHES. NO GIT WORKTREES. EVER.
 
-**Never create, attach, reuse, or work in a linked Git worktree for any reason.**
+**Never create, attach, reuse, or enter a linked Git worktree for any reason.**
 The only permitted checkout is `/Users/jemanuel/projects/frankensim` on `main`.
+Before starting work, run `git worktree list --porcelain` from that directory.
+It must list only this checkout. If another entry appears, report it and
+inspect its commits from here without opening the linked checkout.
 Before editing, confirm that `git rev-parse --show-toplevel` resolves to that
 directory, `git branch --show-current` prints `main`, and `git rev-parse
 --git-dir` and `git rev-parse --git-common-dir` resolve to the same directory.
