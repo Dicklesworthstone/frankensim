@@ -4,6 +4,7 @@
 // Tunnel anatomy and insertions: Presazzi et al., J Ultrasound 2011,
 // https://pmc.ncbi.nlm.nih.gov/articles/PMC3558235/ and
 // https://www.ncbi.nlm.nih.gov/books/NBK534805/ (dorsal compartments).
+// Elbow landmarks and insertions: https://www.ncbi.nlm.nih.gov/books/NBK570155/
 import * as T from "three";
 
 const {PI,sin,cos,min,max}=Math;
@@ -21,7 +22,7 @@ const cord=tint(0x932e34),pull=tint(0xff5c43),band=tint(0x128c8e),taut=tint(0x70
 function bundles(parent){
   const geometry=new T.BufferGeometry();
   const mesh=new T.Mesh(geometry,new T.MeshStandardMaterial({
-    vertexColors:true,roughness:.46,side:T.DoubleSide
+    vertexColors:true,roughness:.46,side:T.DoubleSide,transparent:true,alphaTest:.02
   }));
   mesh.name="Forearm and carpal tunnel";
   mesh.castShadow=mesh.receiveShadow=true;
@@ -29,7 +30,7 @@ function bundles(parent){
   parent.add(mesh);
   let pos=[],color=[],index=[],offset=0;
   const t=v(),u=v(),w=v(),p=v(),a=v(),b=v(),c=tint(0),endPoint=v();
-  function sweep(side,route,flutes=0){
+  function sweep(side,route,flutes=0,upper=false){
     const count=flutes?20:10,steps=3*(route.length-1);
     u.copy(side);
     for(let j=0;j<=steps;j++){
@@ -47,15 +48,17 @@ function bundles(parent){
       c.copy(base).lerp(end,s);
       // Fall into shadow at the proximal boundary of this dissection.
       // A solid edge here reads as a muscle cut off in mid-air.
-      const light=min(1,max(0,p.distanceTo(endPoint)-24)/145);
-      c.multiplyScalar(light**3*(4-3*light));
+      const light=upper?min(1,max(0,p.distanceTo(endPoint)-164)/127):1;
+      const alpha=light**2*(3-2*light);
+      c.multiplyScalar(alpha);
       const first=offset/3;
       for(let k=0;k<count;k++){
         const phi=2*PI*k/count,groove=flutes?cos(flutes*phi+j*.058):0;
         const x=cos(phi)*(r+f*(R-r))*(1+.027*groove),y=sin(phi)*(h+f*(H-h))*(1+.027*groove);
         const shade=.91+.12*groove+.07*sin(phi);
         pos[offset]=p.x+x*u.x+y*w.x;pos[offset+1]=p.y+x*u.y+y*w.y;pos[offset+2]=p.z+x*u.z+y*w.z;
-        color[offset]=c.r*shade;color[offset+1]=c.g*shade;color[offset+2]=c.b*shade;
+        const k4=offset/3*4;
+        color[k4]=c.r*shade;color[k4+1]=c.g*shade;color[k4+2]=c.b*shade;color[k4+3]=alpha;
         if(index&&j){
           const m=first+k,n=first+(k+1)%count;
           index.push(m-count,n-count,m,m,n-count,n);
@@ -68,7 +71,7 @@ function bundles(parent){
     if(index){
       geometry.setIndex(index);index=null;
       const attribute=(key,values)=>{
-        const attr=new T.Float32BufferAttribute(values,3).setUsage(T.DynamicDrawUsage);
+        const attr=new T.Float32BufferAttribute(values,key==="color"?4:3).setUsage(T.DynamicDrawUsage);
         geometry.setAttribute(key,attr);
         return attr.array;
       };
@@ -81,7 +84,7 @@ function bundles(parent){
   return {mesh,sweep,finish,endPoint};
 }
 
-function arm(sweep,rays,{wrist,elbow}){
+function arm(sweep,rays,{wrist,elbow,shoulder}){
   const left=rays[0].left,sign=left?-1:1;
   const bases=rays.map(r=>v(...r.joints[0]));
   const [thumb,index,middle,ring,little]=bases;
@@ -96,12 +99,44 @@ function arm(sweep,rays,{wrist,elbow}){
   const part=(x,y,z,r,h,c)=>[at(x,y,z),r,h,c];
   const line=(path,r,h,col,side=span)=>sweep(side,path.map(p=>[p,r,h,col]));
   const mid=(a,b,f)=>a.clone().lerp(b,f);
-  const reach=wrist.distanceTo(elbow);
-  const origin=(x,z)=>at(x,-reach+9,z);
+  // Orient the epicondyles in the actual elbow hinge. The radial head
+  // stays on the lateral side while the distal radius turns with the
+  // hand. Use this same frame for the shared flexor and extensor origins.
+  const upper=axis(elbow,shoulder),fore=proximal.clone().negate();
+  const radial=cross(fore,upper).multiplyScalar(sign);
+  const front=cross(upper,radial).multiplyScalar(sign);
+  const joint=(x,y,z)=>elbow.clone().addScaledVector(radial,x)
+    .addScaledVector(upper,y).addScaledVector(front,z);
+  const origin=(x,z)=>joint(x,0,-z);
+  const humerus=(x,y,z,r,h,col)=>[joint(x,y,z),r,h,col];
+  const shaft=elbow.distanceTo(shoulder);
+  sweep(radial,[humerus(0,-10,0,4,3,bone),humerus(0,0,0,24,13,bone),
+    humerus(0,13,-2,29,12,bone),humerus(0,41,-2,15,10,bone),
+    humerus(0,shaft*.58,-1,11,10,bone),humerus(0,shaft-25,0,16,15,bone),
+    humerus(0,shaft,0,17,19,bone),humerus(0,shaft+16,0,1,1,bone)],0,true);
+  const radius=origin(15,0),ulna=origin(-10,4);
+  const insertion=(root,t,z)=>root.clone().addScaledVector(fore,t).addScaledVector(front,z);
+  const tip=insertion(ulna,-10,-11);
+  sweep(radial,[[tip,8,8,bone],[insertion(ulna,6,-11),10,8,bone],
+    [insertion(ulna,20,0),9,10,bone]]);
+  // Biceps reaches the radius across the bend. Brachialis attaches to
+  // the ulna, and the triceps runs behind the joint to the olecranon.
+  // The muscle envelopes follow these endpoints without driving them.
+  for(const deep of [true,false]){
+    const x=deep?-6:6,z=deep?15:30;
+    sweep(radial,[humerus(x,shaft-(deep?138:24),z,4,4,dark),
+      humerus(x,shaft*(deep?.37:.61),z,deep?19:22,deep?11:17,belly),
+      humerus(x,82,z,deep?16:12,11,stria),humerus(x,39,z,6,4,silk),
+      [insertion(deep?ulna:radius,deep?22:38,7),5,2.5,silk]],7,true);
+  }
+  sweep(radial,[humerus(0,shaft-32,-14,11,9,dark),
+    humerus(-3,shaft*.56,-19,26,17,belly),humerus(0,74,-17,20,10,stria),
+    humerus(0,37,-16,12,4,silk),[tip,8,3,silk]],8,true);
   // Continue the two shafts inside the last 62 mm drawn by the hand.
   for(const s of [-1,1]){
-    const root=origin(9*s,0);
-    sweep(span,[[root,5,6,bone],part(9*s,-reach+19,0,9,10,bone),
+    const root=s===1?radius:ulna;
+    sweep(span,[[insertion(root,9,0),8,7,bone],[insertion(root,19,0),10,10,bone],
+      [insertion(root,38,0),6,8,bone],
       part(10*s,-142,0,6,6.9,bone),part(10.5*s,-54,0,6.1,6.4,bone)]);
   }
   // Flexor digitorum superficialis and profundus, flexor pollicis
@@ -121,15 +156,16 @@ function arm(sweep,rays,{wrist,elbow}){
       const color=(shallow?band:cord).clone().lerp(shallow?taut:pull,min(1,load/15));
       const z=shallow?-15:-10.8,dx=d?x:10;
       const y0=shallow?-92:-69;
-      const insertion=length.clone().addScaledVector(normal,shallow?-7:-5);
+      const toPalm=length.clone().addScaledVector(normal,shallow?-7:-5);
       const bodyX=d?x*1.66:17;
-      sweep(span,[[origin(shallow?-12:1,-4),2.4,2.7,dark],
+      const head=shallow?joint(-25,12,2):insertion(d?ulna:radius,52,6);
+      sweep(span,[[head,2.4,2.7,dark],
         part(bodyX,-197,shallow?-19:-11,5.2,shallow?8:6,belly),
         part(bodyX,-142,shallow?-20:-11,5,6.6,belly),
         part(dx*1.2,y0-22,z,3,4,stria),part(dx,y0,z,1.72,1.54,silk),
         part(dx,-40,z,1.6,1.53,silk),part(dx,-12,z,1.51,1.37,color),
         part(dx,5,z,1.46,1.32,color),part(dx,19,z,1.4,1.29,color),
-        [insertion,1.25,1.22,color]],7);
+        [toPalm,1.25,1.22,color]],7);
     }
     // Extensor tendons travel over the back of the wrist to the
     // digital hoods. The thumb turns around the dorsal radial tubercle.
@@ -137,7 +173,7 @@ function arm(sweep,rays,{wrist,elbow}){
     const end=base.clone().addScaledVector(normal,6.7);
     const along=mid(root,base,.5).addScaledVector(back,6);
     const ex=d?x:10;
-    sweep(span,[[origin(12,6),3.3,3.5,dark],part(ex*1.35,-207,14,5.4,8,belly),
+    sweep(span,[[joint(24,12,-1),3.3,3.5,dark],part(ex*1.35,-207,14,5.4,8,belly),
       part(ex*1.8,-157,16,5,7.1,belly),part(ex,-109,16,3.3,4.2,stria),
       part(ex,-82,15,2.3,1.5,silk),part(ex,-30,13,1.9,1.4,silk),
       part(ex,-6,14,1.75,1.04,silk),part(d?x:17,12,11,1.61,1.13,silk),
@@ -175,7 +211,11 @@ function arm(sweep,rays,{wrist,elbow}){
       line(points,1.7,.71,j===0||j===3?silk:sheath,distal);
     }
   }
-  return {dorsal,proximal};
+  // Points on the middle ray and on the two transverse retaining bands.
+  const landmarks=palm=>palm
+    ?[at(3.32,-128,-20),at(2,-35,-15),at(0,10,-18.7)]
+    :[at(3.6,-132,16),at(2,-35,13),at(0,-7,16.4)];
+  return {dorsal,proximal,landmarks};
 }
 
 export function makeWristView(parent){
@@ -184,7 +224,7 @@ export function makeWristView(parent){
     mesh.visible=show;
     if(!show)return;
     for(let i=0;i<2;i++){
-      endPoint.copy(grip.arms[i].elbow);
+      endPoint.copy(grip.arms[i].shoulder);
       const frame=arm(sweep,grip.poses.slice(5*i,5*i+5),grip.arms[i]);
       if(i===1)grip.carpus=frame;
     }

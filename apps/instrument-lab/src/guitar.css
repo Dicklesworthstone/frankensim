@@ -74,6 +74,23 @@ h1 i{font-size:.76em;color:#c3b297;font-weight:340;letter-spacing:-.042em;margin
 .stage{display:grid;grid-template-rows:auto 1fr auto;min-width:0;container-type:inline-size;background:linear-gradient(0deg,#0a1011,#161e1d)}
 nav{overflow-x:auto;gap:3px;padding:9px 12px 8px;border-bottom:1px solid #ffffff0d;scrollbar-width:thin}
 nav button{background:transparent;border-color:transparent;color:var(--muted)}
+#expand{margin-left:auto;color:var(--aqua);border-color:var(--border);padding:6px 9px}
+#expand svg{display:block}
+#transportMini{display:flex;align-items:center;gap:4px}
+#transportMini button{min-width:32px;padding:5px 8px}
+#widePlay{background:var(--amber);color:var(--ink);font-weight:650}
+body.expanded{overflow:hidden}
+.expanded .stage{position:fixed;inset:0;z-index:10;border:0;border-radius:0;grid-template-rows:auto minmax(0,1fr) auto}
+.expanded #window{height:auto;min-height:0}
+.expanded #layers{flex-wrap:wrap}
+#routes{position:absolute;inset:0 0 var(--strip);pointer-events:none}
+#routes svg{display:block;font:500 clamp(10px,1.32cqw,16px) var(--mono)}
+#routes g{color:#ff9976}
+#routes g:nth-child(2){color:var(--aqua)}
+#routes g:nth-child(3){color:var(--amber)}
+#routes line{stroke:currentColor;stroke-width:1.25;filter:drop-shadow(0 1px 1px #000)}
+#routes circle{fill:currentColor;stroke:#151a17;stroke-width:1.3}
+#routes text{fill:currentColor;text-anchor:middle;paint-order:stroke;stroke:#101614ec;stroke-linejoin:round;stroke-width:5px}
 #window{position:relative;height:100%;min-height:clamp(338px,43vh,722px);isolation:isolate;overflow:hidden;cursor:grab;background:radial-gradient(ellipse at 61% 34%,#423831,#222623 41%,#101414 79%)}
 #window:active{cursor:grabbing}
 #window canvas{position:absolute;width:100%;height:100%;display:block;inset:0;touch-action:none}
@@ -314,5 +331,14 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
 @container (max-width:400px){
  #stageTools:has(#bones:not([hidden]))+#renderer{bottom:45px;max-width:90%}
  #stageTools:has(#palmar:not([hidden]))+#renderer{display:none}
+}
+@container (max-width:720px){
+ #stageTools:has(#names:not([hidden]))+#renderer{display:none}
+ #stageTools:has(#names:not([hidden])) button{padding:4px 6px;font-size:11px}
+ #expand{margin-left:0}
+}
+@media(max-height:500px){
+ .expanded #views,.expanded #layers:has(#slowStroke){flex-wrap:nowrap;justify-content:start;overflow-x:auto;min-height:0;padding:3px}
+ .expanded #expand{position:sticky;right:0;background:var(--ink)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

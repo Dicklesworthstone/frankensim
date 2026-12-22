@@ -375,8 +375,32 @@ export async function makeStage(canvas,a,report) {
   }
   const name=document.querySelector("#renderer");
   const ring=document.querySelector("#fingertip"),angles=document.querySelector("#angles");
+  const routes=document.querySelector("#routes");
+  const leaders=[...routes.querySelectorAll("g")];
+  function identifyWrist(grip,d){
+    routes.hidden=!d.study||d.enlarged!=="wrist"||!d.names;
+    if(routes.hidden)return;
+    const top=Math.round(height*.64);
+    const sites=grip.carpus.landmarks(d.palmar);
+    for(const [i,p] of sites.entries()){
+      const g=leaders[i],[line,dot,label]=g.children;
+      p.multiplyScalar(.001);
+      p.x+=a.saddle;
+      p.applyQuaternion(stand.quaternion).project(camera);
+      const outside=Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))>1;
+      g.style.display=outside?"none":"";
+      if(outside)continue;
+      const x=width*(1+p.x)/2,y=top*(1-p.y)/2;
+      const u=width*[.15,.41,.76][i],v=top*(d.palmar?min(.81,1-53/top):max(.23,53/top));
+      dot.setAttribute("cx",x);dot.setAttribute("cy",y);
+      line.setAttribute("x1",x);line.setAttribute("y1",y);
+      line.setAttribute("x2",u);line.setAttribute("y2",v);
+      label.setAttribute("x",u);label.setAttribute("y",v+4);
+    }
+  }
   const pad=new T.Vector3(),proximal=new T.Vector3(),distal=new T.Vector3();
   function mark(grip,d){
+    identifyWrist(grip,d);
     angles.hidden=!d.cut||d.study;
     if(!angles.hidden){
       const pose=grip.poses[d.digit],bones=pose.joints;
@@ -583,6 +607,7 @@ export async function makeStage(canvas,a,report) {
   return {frame:reframe,render(d){
     latest=d;
     canvas.hidden=d.power||["spectrum","release"].includes(d.view);
+    if(canvas.hidden)routes.hidden=true;
     if(!canvas.hidden)draw();
   }};
 }

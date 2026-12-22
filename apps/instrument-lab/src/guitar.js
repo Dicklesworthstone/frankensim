@@ -43,7 +43,7 @@ let closeUp="left",playerOn=true,cut=true,bones=false;
 let flow=false,orbit=false;
 const instrumentViews=["anatomy","full","recital","body","neck"];
 const studies=[...document.querySelectorAll("[data-camera]")];
-let instrumentFrame="anatomy",detailPlayer=false,enlarged="",palmar=true;
+let instrumentFrame="anatomy",detailPlayer=false,enlarged="",palmar=true,names=true,expanded=false;
 let tabEnabled=true,tabHits=[],longest=0,chosen;
 function tabIndex(t){
   return inspecting(t)?chosen.i:locate(player.events,t);
@@ -131,6 +131,7 @@ function endComparison(){
   markLesson();
 }
 function fail(e,retry=()=>location.reload()){
+  if(expanded)$("expand").click();
   if(transport)transport.observe=null;
   decay=null;
   recital=null;markLesson();
@@ -208,6 +209,7 @@ function render(){
     $("marker").style.left=100*t/tr.limit+"%";
     setText($("time").firstChild,elapsed(t)+" ");
     title("play",tr.playing?"Pause":t>=tr.limit-1?"Replay":"Play");
+    title("widePlay",$("play").textContent);
   }
   const gold=tr.name==="gold";
   const touch=!manual&&inspecting(t)&&chosen.digit?chosen:null;
@@ -246,7 +248,7 @@ function render(){
   const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,decay,
     power,average:Number($("average").value),orbit,partial,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
-    showHands,study,enlarged,touch,palmar,cut:study||view==="hands"&&cut,bones:!study&&bones,digit,palm,
+    showHands,study,enlarged,touch,palmar,names,cut:study||view==="hands"&&cut,bones:!study&&bones,digit,palm,
     trimSleeves:study||view==="hands"&&gripView()!=="hands",
     focus:view==="hands"&&Number($("digit").value)>=0,
     moving:tr.playing||manual,manual,ear:tr.ear,band:tr.band,isolate:tr.isolate,player,plan:tr.plan,section};
@@ -338,6 +340,8 @@ function showTab(){
   const available=view==="whole"&&["anatomy","recital"].includes(instrumentFrame)&&!transport.manual;
   $("tabToggle").hidden=!available;
   $("slowStroke").hidden=!(available&&instrumentFrame==="anatomy");
+  $("transportMini").hidden=!expanded||transport.manual;
+  $("backNote").hidden=$("nextNote").hidden=$("slowStroke").hidden;
   press("tabToggle",tabEnabled);
   $("lead").hidden=available&&tabEnabled;
   $("tablature").hidden=!$("lead").hidden;
@@ -363,7 +367,7 @@ function show(name){
   $("field").hidden=power||!["whole","plate"].includes(view);
   const study=view==="whole"&&instrumentFrame==="anatomy";
   $("studies").hidden=!study;
-  $("palmar").hidden=!study||enlarged!=="wrist";
+  $("palmar").hidden=$("names").hidden=!study||enlarged!=="wrist";
   $("window").classList.toggle("studying",study);
   for(const id of [...instrumentViews,"detail"])$(id).hidden=view!=="whole";
   $("player").hidden=view!=="whole"||study;
@@ -437,7 +441,7 @@ function cameraView(){
   return view==="whole"?instrumentFrame:view==="hands"?gripView():view;
 }
 function lock(disabled){
-  $("slowStroke").disabled=disabled;
+  for(const id of ["slowStroke","backNote","widePlay","nextNote"])$(id).disabled=disabled;
   for(const b of demonstrations)b.disabled=disabled;
   for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","hammer","pull","plant","gesture","manual","build","courses"])
     $(id).disabled=disabled;
@@ -790,6 +794,27 @@ function setup(){
       pauseAt(Math.max(0,tabIndex(tr.current())),true).catch(fail);
     }
   };
+  $("widePlay").onclick=()=>$("play").click();
+  for(const [id,direction] of [["backNote",-1],["nextNote",1]]){
+    $(id).onclick=()=>{
+      const i=Math.max(0,Math.min(player.events.length-1,tabIndex(tr.current())+direction));
+      pauseAt(i).catch(fail);
+    };
+  }
+  $("expand").onclick=()=>{
+    expanded=!expanded;
+    document.body.classList.toggle("expanded",expanded);
+    for(const e of document.querySelectorAll("main > :not(.workbench), .workbench > aside"))e.inert=expanded;
+    const label=expanded?"Restore stage":"Expand stage";
+    $("expand").setAttribute("aria-label",label);
+    $("expand").title=label;
+    $("expand").querySelector("path").setAttribute("d",expanded?
+      "M3 8h5V3m4 0v5h5m0 4h-5v5m-4 0v-5H3":"M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5");
+    press("expand",expanded);
+    showTab();
+    redraw();
+    if(!expanded)$("expand").focus({preventScroll:true});
+  };
   staff.onclick=e=>{
     const {left,top}=staff.getBoundingClientRect();
     let best,dist=19;
@@ -1027,13 +1052,14 @@ function setup(){
   };
   function enlarge(key){
     enlarged=key;
-    $("palmar").hidden=key!=="wrist";
+    $("palmar").hidden=$("names").hidden=key!=="wrist";
     if(view==="whole"&&instrumentFrame==="anatomy"){
       const [,lens,lead]=description(view);
       title("lens",lens);title("lead",lead);
     }
     for(const b of studies)b.setAttribute("aria-pressed",String(b.dataset.camera===enlarged));
   }
+  $("names").onclick=()=>{names=!names;press("names",names);redraw();};
   $("palmar").onclick=()=>{
     palmar=!palmar;
     press("palmar",palmar);
@@ -1107,6 +1133,7 @@ function setup(){
   document.addEventListener("visibilitychange",()=>{if(document.hidden)allUp();});
   window.addEventListener("keydown",e=>{
     if(e.defaultPrevented||e.repeat||e.altKey||e.metaKey||e.ctrlKey||$("notes").open)return;
+    if(expanded&&e.key==="Escape"){e.preventDefault();$("expand").click();return;}
     if(tr.manual){
       if(!tr.live||!shape)return;
       if(codes.includes(e.code)){e.preventDefault();pluck(e.code,codes.indexOf(e.code));}

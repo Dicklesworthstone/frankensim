@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {Group,MeshStandardMaterial,Raycaster,Vector3} from "three";
+import {Group,MeshStandardMaterial,Raycaster,Triangle,Vector3} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
 import {at,moment,solvePage,peakTouch,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
@@ -1351,7 +1351,25 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   const closing=draw(rest);
   assert.equal(closing.palm.u,1);
   checkArms(closing.arms);
+  const tissue=study.getObjectByName("Forearm and carpal tunnel").geometry;
+  const {position,color}=tissue.attributes,tri=tissue.index.array;
+  const v=new Vector3(),face=new Triangle();
+  const near=centre=>{
+    for(let j=0;j<tri.length;j+=3){
+      const i=tri[j],k=tri[j+1],l=tri[j+2];
+      if(Math.min(color.getW(i),color.getW(k),color.getW(l))<.9)continue;
+      face.setFromAttributeAndIndices(position,i,k,l);
+      if(face.closestPointToPoint(centre,v).distanceTo(centre)<2)return true;
+    }
+    return false;
+  };
+  // Locate the labels on the deformed mesh. In particular the two
+  // retaining bands must be on opposite faces at the same sample.
+  const flexors=closing.carpus.landmarks(true),extensors=closing.carpus.landmarks(false);
+  assert.ok([...flexors,...extensors].every(near));
+  assert.ok(extensors[2].clone().sub(flexors[2]).dot(closing.carpus.dorsal)>20);
   for(let i=0;i<2;i++){
+    assert.ok(near(closing.arms[i].elbow));
     assert.ok(arms[i].shoulder.equals(closing.arms[i].shoulder));
     assert.ok(arms[i].elbow.distanceTo(closing.arms[i].elbow)>1);
   }
