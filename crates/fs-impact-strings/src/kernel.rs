@@ -1842,6 +1842,11 @@ pub struct ImpactAssembly {
     engagement_cached: f64,
     guides_moving: bool,
     mic: BaffledPressure,
+    // Two observers of the same velocity field. Independent propagation
+    // histories, one mechanical clock. The usual mono path owns no pair.
+    partner: Option<Box<BaffledPressure>>,
+    partner_m: Option<[f64; 3]>,
+    partner_pa: f64,
     extra_apertures: Vec<BaffledPressure>,
     pub ledger: Ledger,
     pub counters: Counters,
@@ -1958,6 +1963,9 @@ impl Clone for ImpactAssembly {
             engagement_cached: self.engagement_cached,
             guides_moving: self.guides_moving,
             mic: self.mic.clone(),
+            partner: self.partner.clone(),
+            partner_m: self.partner_m,
+            partner_pa: self.partner_pa,
             extra_apertures: self.extra_apertures.clone(),
             ledger: self.ledger,
             counters: self.counters,
@@ -2017,7 +2025,7 @@ impl ImpactAssembly {
         if cfg.rt0425_string_damping {
             return Err("source-bound string sections require their own material damping".into());
         }
-        Self::build(desc, cfg, gas, Some(materials))
+        Self::build(desc, cfg, gas, Some(materials), None)
     }
 
     /// Original normalized material and resolved-state owners retained by the
@@ -2030,13 +2038,26 @@ impl ImpactAssembly {
     /// (`steinway_d::ENVIRONMENT_RECORD`, 20 C, 101325 Pa, 65 % RH): the same
     /// gas the embedded board's wood moisture was prepared in.
     pub fn new(desc: &Description, cfg: Config) -> Result<Self, String> {
+        Self::build(desc, cfg, Self::reference_gas()?, None, None)
+    }
+
+    /// Spaced free-field receivers on a shared clock. The first position
+    /// is Config::microphone_m. Both positions are in the FE frame [m].
+    pub fn listening_pair(desc: &Description, cfg: Config, second_m: [f64; 3]) -> Result<Self, String> {
+        if desc.board.len() > MAX_RAYLEIGH_INPUTS || cfg.atmospheric_propagation.is_some() {
+            return Err("paired receivers need one aperture and a lossless medium".into());
+        }
+        Self::build(desc, cfg, Self::reference_gas()?, None, Some(second_m))
+    }
+
+    fn reference_gas() -> Result<fs_material::gas::GasState, String> {
         let mut words = steinway_d::ENVIRONMENT_RECORD.split_ascii_whitespace();
         let gas = fs_material::gas_species::input::read_gas_record(&mut words, None, None)
             .map_err(|e| format!("environment record: {e}"))?;
         if words.next().is_some() {
             return Err("environment record has trailing fields".into());
         }
-        Self::new_with_gas(desc, cfg, *gas.state())
+        Ok(*gas.state())
     }
 
     /// Build the identical mechanical piano with an explicitly supplied gas.
@@ -2052,11 +2073,12 @@ impl ImpactAssembly {
         cfg: Config,
         gas: fs_material::gas::GasState,
     ) -> Result<Self, String> {
-        Self::build(desc, cfg, gas, None)
+        Self::build(desc, cfg, gas, None, None)
     }
 
     fn build(desc: &Description, cfg: Config, gas: fs_material::gas::GasState,
-        string_materials: Option<std::sync::Arc<crate::preparation::materials::StringMaterials>>)
+        string_materials: Option<std::sync::Arc<crate::preparation::materials::StringMaterials>>,
+        partner_m: Option<[f64; 3]>)
         -> Result<Self, String> {
         validate_acoustic_gas(&gas)?;
         let rate = cfg.sample_rate;
@@ -2477,7 +2499,7 @@ impl ImpactAssembly {
         // on new_with_gas and never reconstructed from a material name.
         // Rayleigh pressure is linear in velocity. Partition only its input
         // columns, never the mechanical system or the physical aperture.
-        let receiver = |first: usize| -> Result<_, String> {
+        let receiver = |first: usize, position_m| -> Result<_, String> {
             let n = (r - first).min(MAX_RAYLEIGH_INPUTS);
             let surface: Vec<SurfaceSample> = desc.surface.iter().map(|p| {
                 let mut mode_shape = vec![0.0; n];
@@ -2491,20 +2513,23 @@ impl ImpactAssembly {
             let (mut mic, report) = match &cfg.atmospheric_propagation {
                 Some(propagation) => {
                     let (mic, report) = BaffledPressure::new_multirate_gas_differentiating(
-                        &surface, n, rate, rate, cfg.microphone_m, &gas, propagation, &mut || false)?;
+                        &surface, n, rate, rate, position_m, &gas, propagation, &mut || false)?;
                     (mic, Some(std::sync::Arc::new(report)))
                 }
                 None => (BaffledPressure::new_multirate_differentiating(&surface, n, rate, rate,
-                    cfg.microphone_m, RayleighMedium::from(&gas))?, None),
+                    position_m, RayleighMedium::from(&gas))?, None),
             };
             mic.differentiate_pressure()?;
             if cfg.partitioned_receiver { mic.enable_partitioned_fft_fitting(128); }
             Ok((mic, report))
         };
-        let (mic, atmospheric_propagation) = receiver(0)?;
+        let (mic, atmospheric_propagation) = receiver(0, cfg.microphone_m)?;
+        let partner = if let Some(point) = partner_m {
+            Some(Box::new(receiver(0, point)?.0))
+        } else { None };
         let mut extra_apertures = Vec::new();
         for first in (MAX_RAYLEIGH_INPUTS..r).step_by(MAX_RAYLEIGH_INPUTS) {
-            extra_apertures.push(receiver(first)?.0);
+            extra_apertures.push(receiver(first, cfg.microphone_m)?.0);
         }
         let surface_xy = desc.surface.iter().flat_map(|p| [p.position_m[0] as f32, p.position_m[1] as f32]).collect();
         let surface_shapes: Vec<f32> = desc.surface.iter().flat_map(|p| p.mode_shape.iter().map(|x| *x as f32)).collect();
@@ -2559,6 +2584,9 @@ impl ImpactAssembly {
             engagement_cached: f64::NAN,
             guides_moving: false,
             mic,
+            partner,
+            partner_m,
+            partner_pa: 0.,
             extra_apertures,
             ledger: Ledger::default(),
             counters: Counters::default(),
@@ -2661,10 +2689,12 @@ impl ImpactAssembly {
             report.filters.iter().map(|filter| filter.range_m / report.gas.sound_speed
                 * f64::from(self.cfg.sample_rate)).fold(f64::INFINITY, f64::min).floor() as usize
         });
-        (travel, self.mic.filter_delay_samples())
+        let first = self.partner.as_ref().map_or(travel, |r| travel.min(r.delay_samples.0));
+        (first, self.mic.filter_delay_samples())
     }
     pub fn microphone_multiplies(&self) -> usize {
         self.mic.multiply_adds_per_sample()
+            + self.partner.as_ref().map_or(0, |r| r.multiply_adds_per_sample())
             + self.extra_apertures.iter().map(BaffledPressure::multiply_adds_per_sample).sum::<usize>()
     }
     pub fn total_strings(&self) -> usize { self.segs.iter().filter(|s| !s.duplex).count() }
@@ -4260,15 +4290,25 @@ impl ImpactAssembly {
     }
 
     fn receive_pressure(&mut self) -> f64 {
-        let pressure = match Self::observe_pressure(&mut self.mic, &mut self.extra_apertures, &self.st_v) {
+        // A mono read also advances the second receiver. Both observe
+        // the identical board state before the next mechanical step.
+        let mut reading = Self::observe_pressure(&mut self.mic, &mut self.extra_apertures, &self.st_v);
+        if let Some(second) = &mut self.partner {
+            match second.step_trace(&self.st_v) {
+                Ok(p) => self.partner_pa = p,
+                Err(e) => reading = Err(e),
+            }
+        }
+        let pressure = match reading {
             Ok(p) => p,
             Err(e) => {
                 self.last_error = Some(e);
+                self.partner_pa = 0.;
                 0.0
             }
         };
         self.counters.samples += 1;
-        let magnitude = pressure.abs();
+        let magnitude = pressure.abs().max(self.partner_pa.abs());
         if magnitude > self.counters.peak_pa {
             self.counters.peak_pa = magnitude;
         }
@@ -4818,6 +4858,24 @@ impl ImpactAssembly {
         for x in out.iter_mut() {
             *x = (self.step() * scale) as f32;
         }
+    }
+
+    /// Second point receiver, if present, in the common baffle frame [m].
+    pub fn partner_m(&self) -> Option<[f64; 3]> { self.partner_m }
+
+    /// Consecutive left and right planes, both pressure divided by the
+    /// same fixed scale. Refuse a malformed request before advancing.
+    pub fn render_pair(&mut self, out: &mut [f32]) -> Result<(), &'static str> {
+        if self.partner.is_none() || !out.len().is_multiple_of(2) {
+            return Err("need a second receiver and equal channel lengths");
+        }
+        let scale = 1. / self.cfg.full_scale_pa;
+        let (left, right) = out.split_at_mut(out.len()/2);
+        for (l, r) in left.iter_mut().zip(right) {
+            *l = (self.step()*scale) as f32;
+            *r = (self.partner_pa*scale) as f32;
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------

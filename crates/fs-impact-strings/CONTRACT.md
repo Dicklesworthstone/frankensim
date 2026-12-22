@@ -26,6 +26,20 @@ geometry, damping and port decoder. G0 tests cover the separate limits
 and round trips. A larger slice alone certifies neither convergence nor
 the quality of an individual instrument.
 
+## Two listening positions
+
+`listening_pair` observes a single board in the common frame [m] with
+two independent direct Rayleigh apertures. Both consume the current
+surface velocity at every sample, even on a single-channel read.
+`render_pair` writes equal planes of pressure divided by the same fixed
+full-scale pressure. A clipping count describes frames on which either
+pressure reaches the limit. Delay reports the earliest arrival, while
+the work estimate includes both receivers. This path admits a single
+aperture basis (up to 128 modes), room air without atmospheric filtering
+and one sample clock. It does not include a room, head or pinnae.
+G3/G5 in `tests/touch.rs` compare both traces to independent observers
+through silent time, key attack, odd block boundaries and a copied state.
+
 ## Continuing a native recording
 
 `kernel::continuation::Recording` cuts at complete 2,048-sample blocks

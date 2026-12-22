@@ -51,6 +51,52 @@ fn mass_digit_and_contact_station_reach_the_wire() {
     assert_ne!(energy(thumb.hammer_m_s), energy(index.hammer_m_s));
 }
 
+/// G3/G5. One pressure trace per receiver. A second receiver must not
+/// change the force, phase, propagation delay, or level of the first.
+#[test]
+fn listening_pair_matches_two_independent_observers() {
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let points = [[1.82, 0.17, 0.53], [1.82, 0.75, 0.53]];
+    for rate in [44_100, 48_000] {
+        let config = |point| {
+            let mut cfg = Config::live(rate);
+            cfg.damper_guide = Some(fs_impact_strings::concert_guide());
+            cfg.microphone_m = point;
+            cfg.partitioned_receiver = rate == 48_000;
+            cfg
+        };
+        let mut pair = LivePiano::listening_pair(&desc, config(points[0]), points[1]).unwrap();
+        let [mut l, mut r] = points.map(|p| LivePiano::new(&desc, config(p)).unwrap());
+        assert_eq!(pair.partner_m(), Some(points[1]));
+        assert!(l.render_pair(&mut [0.; 2]).is_err());
+        assert!(pair.render_pair(&mut [0.; 3]).is_err());
+        for p in [&mut pair, &mut l, &mut r] {
+            assert_eq!(p.counters.samples, 0);
+            p.render(&mut [0.; 91]);
+            p.press_key(53, 3, 3.0).unwrap();
+        }
+        let mut distinct = false;
+        for n in [1, 17, 256, 511, 0, 127, 2049] {
+            let mut block = vec![0.; n * 2];
+            let mut replay = block.clone();
+            let mut left = vec![0.; n];
+            let mut right = vec![0.; n];
+            pair.clone().render_pair(&mut replay).unwrap();
+            pair.render_pair(&mut block).unwrap();
+            l.render(&mut left);
+            r.render(&mut right);
+            assert_eq!(block, replay);
+            assert_eq!(block.split_at(n), (left.as_slice(), right.as_slice()));
+            distinct |= left != right && left.iter().any(|&p| p != 0.) && right.iter().any(|&p| p != 0.);
+            assert_eq!(pair.step(), l.step());
+            r.step();
+        }
+        assert!(distinct);
+        assert_eq!(pair.counters.peak_pa, l.counters.peak_pa.max(r.counters.peak_pa));
+        assert!(pair.take_error().is_none());
+    }
+}
+
 /// G3. Keep tendon drive, digit, lever inertia and key-up fixed.
 /// Only the fingertip's initial momentum changes. The difference must
 /// propagate through tissue, jack and hammer to wave motion.

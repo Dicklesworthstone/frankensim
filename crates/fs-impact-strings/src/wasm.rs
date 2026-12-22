@@ -250,6 +250,41 @@ impl PianoEngine {
         Ok(Self { piano, snap: Vec::with_capacity(4096), preparation: None, atmosphere: None })
     }
 
+    /// Two direct pressure traces in the board coordinate frame [m].
+    /// One mechanical step drives both observers including during warm-up,
+    /// timing trials, and a switch back to single-channel reading.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spaced(sample_rate: u32, board: &[u8], board_coordinates: usize,
+        course_mode_budget: usize, max_dynamic_modes: usize, full_scale_pa: f64,
+        bank_hz: f64, positions: &[f64], published_felt: bool, scale_csv: &str)
+        -> Result<PianoEngine, JsError> {
+        if !(0.0..=BANK_HZ).contains(&bank_hz) || positions.len() != 6 ||
+            !positions.iter().all(|v| v.is_finite()) {
+            return Err(JsError::new("need two finite receiver positions and a 0–600 Hz silent bank"));
+        }
+        if !board.is_empty() && board_coordinates != 0 {
+            return Err(JsError::new("supplied board requires board_coordinates = 0"));
+        }
+        let mut desc = if board.is_empty() { Description::embedded() }
+            else { Description::from_board(board) }.map_err(|e| JsError::new(&e))?;
+        if board_coordinates > 0 && board_coordinates < desc.board.len() {
+            desc = desc.truncated(board_coordinates).map_err(|e| JsError::new(&e))?;
+        }
+        let preparation = if scale_csv.is_empty() { None } else {
+            Some(preparation::prepare(&mut desc, Some(scale_csv), None).map_err(|e| JsError::new(&e))?)
+        };
+        let mut cfg = config(sample_rate, course_mode_budget, max_dynamic_modes, full_scale_pa);
+        cfg.microphone_m = [positions[0], positions[1], positions[2]];
+        cfg.silent_bank_hz = bank_hz;
+        cfg.rt0425_hammer_stiffness = published_felt;
+        cfg.rt0425_hammer_dissipation = published_felt;
+        cfg.rt0425_string_damping = preparation.is_none();
+        let model = LivePiano::listening_pair(&desc, cfg, [positions[3], positions[4], positions[5]])
+            .map_err(|e| JsError::new(&e))?;
+        Ok(Self { piano: Playback::Single(model), snap: Vec::with_capacity(4096),
+            preparation, atmosphere: None })
+    }
+
     /// Original single-rate external-board constructor, unchanged arguments.
     #[wasm_bindgen(js_name = withBoard)]
     pub fn with_board(sample_rate: u32, board: &[u8], course_mode_budget: usize, max_dynamic_modes: usize,
@@ -385,6 +420,12 @@ impl PianoEngine {
     /// JSON includes output and mechanical rates and total output-frame latency.
     pub fn info(&self) -> String {
         let mut info = self.piano.info();
+        if let Playback::Single(p) = &self.piano {
+            if let Some([x,y,z]) = p.partner_m() {
+                let _ = info.pop();
+                info.push_str(&format!(",\"outputChannels\":2,\"secondMicrophoneM\":[{x},{y},{z}]}}"));
+            }
+        }
         if let Some(report) = &self.preparation {
             // Both existing description owners produce one complete JSON object.
             let _ = info.pop();
@@ -502,6 +543,17 @@ impl PianoEngine {
         let mut out = vec![0.0_f32; frames.min(8192)];
         self.piano.render(&mut out);
         out
+    }
+
+    /// Planar pressure, first the left channel and then the right channel.
+    #[wasm_bindgen(js_name = renderPair)]
+    pub fn render_pair(&mut self, frames: usize) -> Result<Vec<f32>, JsError> {
+        let Playback::Single(p) = &mut self.piano else {
+            return Err(JsError::new("paired output requires a spaced receiver"));
+        };
+        let mut out = vec![0.0_f32; 2 * frames.min(8192)];
+        p.render_pair(&mut out).map_err(JsError::new)?;
+        Ok(out)
     }
 
     /// Flat physical-source display snapshot, not a second audio rendering.

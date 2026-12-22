@@ -23,6 +23,7 @@ impl Recording {
     pub fn new(p: &ImpactAssembly, identity: [u8; 32]) -> Result<Self> {
         if p.counters.samples != 0
             || p.mic.delay_samples.1 + 512 > HISTORY
+            || p.partner.as_ref().is_some_and(|r| r.delay_samples.1 + 512 > HISTORY)
             || p.atmospheric_propagation.is_some()
         {
             return Err(
@@ -104,6 +105,9 @@ impl Recording {
         }
         for v in rec.history.chunks_exact(p.r) {
             ImpactAssembly::observe_pressure(&mut p.mic, &mut p.extra_apertures, v)?;
+            if let Some(other) = &mut p.partner {
+                p.partner_pa = other.step_trace(v)?;
+            }
         }
         p.st_v
             .copy_from_slice(&rec.history[rec.history.len() - p.r..]);
