@@ -44,7 +44,28 @@ small,.eyebrow,.meter,footer,#caption{font:11px/1.42 var(--mono);letter-spacing:
 #manual[aria-pressed=true]{background:var(--amber);color:var(--ink)}
 #about{border-color:transparent;background:transparent;color:var(--muted)}
 #about:hover{color:var(--white)}
-.title{padding:26px 0 23px;align-items:flex-end}
+.title{padding:19px 0 15px;align-items:flex-end}
+#articulation{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 14px}
+#articulation div{margin-right:auto;display:grid;gap:2px}
+#articulation small{color:var(--aqua);text-transform:uppercase;letter-spacing:.14em}
+#lesson{font-size:12px;color:var(--muted)}
+#articulation button{display:flex;justify-content:center;align-items:center;gap:9px;min-height:39px;background:#20312d;color:#def6ee;border-color:#8cd8c741}
+#articulation button:before{content:"";width:9px;height:11px;background:var(--aqua);clip-path:polygon(0 0,100% 50%,0 100%)}
+#articulation button:enabled:hover{background:#2d4941}
+#articulation button[aria-pressed=true]{color:#10201b;background:var(--aqua)}
+#articulation button[aria-pressed=true]:before{clip-path:none;background:currentColor;height:9px}
+@media(max-width:1000px){
+ #articulation{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+ #articulation div{grid-column:1/-1;display:flex;align-items:center;gap:10px}
+ #articulation button{padding-inline:6px;gap:6px;font-size:12px}
+}
+@media(max-width:630px){
+ #articulation{grid-template-columns:repeat(6,1fr);margin-bottom:9px}
+ #articulation button{grid-column:span 2;min-height:35px;font-size:clamp(10px,3vw,13px);gap:4px;padding:5px 1px}
+ #articulation button:nth-last-child(-n+2){grid-column:span 3}
+ #articulation small{font-size:10px}
+ #lesson{font-size:11px}
+}
 .eyebrow{color:var(--amber);margin:0 0 8px;letter-spacing:.165em}
 h1,h2{font:420 clamp(32px,3.45vw,56px)/1.07 var(--serif);letter-spacing:-.039em;margin:0}
 h1 i{font-size:.76em;color:#c3b297;font-weight:340;letter-spacing:-.042em;margin-left:8px}

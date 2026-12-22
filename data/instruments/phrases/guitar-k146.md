@@ -429,6 +429,7 @@ an input sends notes its pedals apply only to its own keys.
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
 | CC 68 legato or the Legato button | Overlap single notes on one device and channel to hammer or pull on the same string. Hold the first key and release the second to return. A released lower key leaves the sequence. |
 | CC 80 or Rest stroke | At note-on, 64–127 sets the landing time from 55 to 125 ms, including 20 ms on approach and 20 ms to withdraw. Below 64 use the screen control. |
+| CC 81 or Harmonics | 1–42 touches near fret XII, 43–84 near VII, 85–127 near V. Zero uses the screen setting. Send a key 12, 19 or 24 semitones above an open course respectively. The gold build retains this mapping. |
 | CC 92 tremolo or the Tremolo button | Rotate ring, middle and index on the highest held treble on strings 1–3. The thumb can play a separate bass line. CC 92 sets 5–13 strokes/s, with zero returning control to the button. |
 | Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
 | CC 1 and 33 modulation | Rock the fretting finger at 5.5 Hz by up to ±1.65 mm. On open strings the ideal tensioner oscillates at that rate by up to ±1.3% of the original load. |
@@ -446,6 +447,20 @@ gets time to clear the string. The hand can miss notes in a run that
 exceeds its reach or speed. CC 120 and 123 stop the affected notes. CC 121
 returns continuous controls and pedals to rest. Mute clears all keys
 and pedals while retaining the connected keyboard's MPE zone setup.
+
+Natural harmonics use a solo grip. The middle fingertip approaches
+the first node from the nut, at 1/2, 1/3 or 1/4 of the full length,
+including saddle compensation. Its supporting hand arrives before the
+stroke. The pad begins moving 34 ms before the nail and aims 1.4 mm
+past the unloaded surface. Each approach and withdrawal takes 50 ms.
+Allow twelve nominal round trips of the wave in between, up to 200 ms.
+For partial n the picking hand uses 2/n of its normal distance beyond
+the 34 mm bridge limit. These are player assumptions. The finite pad
+acts on every mode. Listen for an imperfect chime if the plucking
+finger is near another node or a stiff bass keeps its fundamental.
+The display labels the intended pitch. The two traces in Nail show
+the motion that actually survived. Tremolo and legato resume with
+ordinary grips.
 
 In Tremolo hold H, then play the bass on A, S and D. A, M and I in
 the fingering denote ring, middle and index. Each reaches a different

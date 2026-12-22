@@ -1,7 +1,7 @@
 // One fretting hand and one shared bridge, even with several controllers.
 // The controls below are player assumptions. See guitar-k146.md.
 import {MidiGestures} from "./live/midiGestures.ts";
-import {fingering,link,motion,tremolo} from "./guitar-technique.js";
+import {fingering,harmonic,nodes,link,motion,tremolo} from "./guitar-technique.js";
 import {knuckle,spanAt} from "./guitar-posture.js";
 import {RATE,LIFT,stringName} from "./guitar-engine.js";
 
@@ -14,6 +14,17 @@ const lane=s=>s<6?s:5-s;
 // twelfth position, the same range as the solo fret control.
 function arrange(player,wires,held,proposed,previous){
   if(held.length+proposed.length>wires.length)return null;
+  // A natural harmonic is a solo grip. The key names the intended
+  // sounding note. Keep the wire open even while the pad bears on it.
+  if(held.some(v=>v.partial))return null;
+  if(proposed.some(v=>v.partial)){
+    if(held.length||proposed.length!==1)return null;
+    const [v]=proposed;
+    const s=player.tuning.indexOf(v.note-nodes[v.partial].interval);
+    const shape=harmonic(player.digits,"MIDI",v.partial,s,wires,previous?.wrist);
+    Object.assign(v,{s,f:0,stop:0});
+    return shape;
+  }
   const taken=new Set(held.map(v=>v.s)),options=[];
   const places=proposed.map(v=>player.tuning.flatMap((open,s)=>{
     const f=v.note-open;
@@ -250,7 +261,7 @@ export class MidiPlayer {
     // the string after key-up without asking for any more strokes.
     let lead,hz;
     for(const v of this.voices){
-      if(v.released||v.s<3||v.s>5||v.under?.length||lead&&v.note<=lead.note)continue;
+      if(v.released||v.partial||v.s<3||v.s>5||v.under?.length||lead&&v.note<=lead.note)continue;
       let amount=0;
       for(const p of this.controllers(v))amount=max(amount,p.gestures.tremolo(v.channel));
       const rate=amount?5+8*amount:this.settings().hz;
@@ -269,6 +280,7 @@ export class MidiPlayer {
   // A pressed key can give the string back to one underneath it.
   // The stack belongs to a single source, channel and course.
   connect(old,v,back=false){
+    if(old.partial||v.partial)return false;
     const s=old.s,f=v.note-this.player.tuning[s];
     const step=link(this.player.digits,this.grip,s,f,this.wires);
     if(!step)return false;
@@ -304,8 +316,15 @@ export class MidiPlayer {
       const legato=this.settings().legato||[...this.controllers({device})].some(p=>p.gestures.legato(channel));
       const amount=max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,80)));
       const restMs=amount>=.5?55+Math.round(70*(amount*127-64)/63):this.settings().restMs;
-      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs};
-      if(!this.player.tuning.some(open=>note>=open&&note<=open+12)){
+      const cc=Math.round(127*max(...[...this.controllers({device})].map(p=>p.gestures.general(channel,81))));
+      const partial=cc?(cc<=42?2:cc<=84?3:4):this.settings().partial;
+      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato,restMs,partial};
+      if(partial&&!this.player.tuning.includes(note-nodes[partial].interval)){
+        const keys=this.player.tuning.map(n=>n+nodes[partial].interval).sort((a,b)=>a-b);
+        this.report(device.name+" · "+nodes[partial].mark+" harmonic keys "+keys.join(", "));
+        return;
+      }
+      if(!partial&&!this.player.tuning.some(open=>note>=open&&note<=open+12)){
         this.report(device.name+" · Note "+note+" is outside the first twelve frets.");
         return;
       }
@@ -392,7 +411,8 @@ export class MidiPlayer {
     this.refresh();
     const sources=[...new Set(next.map(v=>v.device.name))];
     const missed=count-next.length;
-    this.report(sources.join(" + ")+" · "+next.map(v=>"S"+stringName(v.s)+" f"+v.f).join("   ")+
+    this.report(sources.join(" + ")+" · "+next.map(v=>"S"+stringName(v.s)+
+      (v.partial?" harmonic "+nodes[v.partial].mark:" f"+v.f)).join("   ")+
       (missed?" · "+missed+" beyond this grip":""));
   }
 }

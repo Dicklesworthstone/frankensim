@@ -6,6 +6,7 @@ import {homeWrist} from "./guitar-posture.js";
 
 const SEAT=739;
 const WINDUP=.05*RATE;
+const CONTACT_LEAD=.034*RATE;
 // Same free stroke duration as Finger::strike. The escape itself
 // still comes from the contact law, independently of this allowance.
 const strokeEnd=e=>e.time+Math.ceil((.0135+.65*e.params[6])*RATE);
@@ -44,6 +45,9 @@ export class Session {
     const {s,params}=e;
     switch(e.op){
       case "finger": return b.box_touch(s,...params);
+      case "touch":
+        this.node={s,d:params[0],off:this.now+Math.ceil(params[7]*RATE)};
+        return b.box_touch(s,9,...params);
       case "relax":
         if(this.grip===params.id){
           shift(this.plan,params,this.wires,this.now,this.now);
@@ -57,6 +61,7 @@ export class Session {
         return true;
       case "stop":
       case "damp":
+        if(this.node?.s===s)this.node=null;
         if(params&&this.digits[s]){
           // A slur may have left a lower finger behind this one.
           // Clear it first so a key-up cannot create a pull-off.
@@ -77,6 +82,7 @@ export class Session {
         return true;
       case "pull": this.pull(s,params);return true;
       case "silence":
+        this.node=null;
         this.playing.fill(null);
         b.box_lift_wrist();
         for(let i=0;i<this.guitar.count;i++){b.box_stop(i);this.pull(i);}
@@ -275,7 +281,7 @@ export class Session {
     // strum or a prepared attack has priority over follow-through.
     if(this.last[s]&&track.off-this.last[s].time<.060*RATE||
       this.queue.some(q=>q.op==="sweep"||q.op==="silence"||
-        q.s===s&&["pluck","finger","stop","lift","seat","damp"].includes(q.op)))return;
+        q.s===s&&["pluck","touch","finger","stop","lift","seat","damp"].includes(q.op)))return;
     const path=settle(this.plan,this.wires,rest,track.off,this.now);
     this.busy[d]=path.off;
     this.add(path.on,"land",s,params,path);
@@ -334,7 +340,7 @@ export class Session {
       return;
     }
     if(e.up!=null&&e.hard){
-      this.queue=this.queue.filter(c=>c.s!==e.up||!["pluck","damp","pull"].includes(c.op));
+      this.queue=this.queue.filter(c=>c.s!==e.up||!["touch","pluck","damp","pull"].includes(c.op));
       this.add(t,"stop",e.up);
       // Panic and unplug must silence even a nail already in motion.
       // Complete a committed finger transfer before lifting its stop.
@@ -382,7 +388,7 @@ export class Session {
       for(const [s,...params] of shape.stops)if(!keep.includes(s))this.add(planting,"seat",s,params);
       // An open course only has to clear the previous fret. The hand
       // can complete its free flight while the other hand plucks.
-      this.ready=shape.stops.length?planting+SEAT:open;
+      this.ready=shape.stops.length?planting+SEAT:shape.touch?planting:open;
       this.grip=shape.id;
     }
     const m=e.move;
@@ -399,7 +405,19 @@ export class Session {
           this.plan.fingers[digit]=this.plan.fingers[digit]?.previous;
         }else release(this.plan,t,this.now);
       }
-      const at=this.place(m,t);
+      let ready=t;
+      if(m.touch){
+        // One supporting finger. A repeated key can catch it on
+        // approach or under load. Cancel an unplayed pair together,
+        // or reverse the active pad and wait for it to come clear.
+        this.queue=this.queue.filter(c=>c.s!==s||!["touch","pluck"].includes(c.op));
+        if(this.node?.s===s&&this.node.off>t){
+          this.add(t,"finger",s,[4,this.node.d]);
+          ready=Math.min(this.node.off,t+.050*RATE);
+        }
+        ready=Math.max(ready,this.ready)+CONTACT_LEAD;
+      }
+      const at=this.place(m,t,ready);
       if(m.direction){
         // On reversal a stroke in flight can be lifted early.
         this.queue=this.queue.filter(c=>c.op!=="damp");
@@ -407,6 +425,7 @@ export class Session {
         this.release.fill(0);
       }else{
         this.queue=this.queue.filter(c=>!(c.s===s&&c.op==="damp"));
+        if(m.touch)this.add(at-CONTACT_LEAD,"touch",s,m.touch.params);
         const attack=this.add(at,"pluck",s,params,this.plan.fingers[d]);
         if(m.rest){attack.rest=m.rest;attack.wrist=this.plan.arm;}
         this.busy[d]=at+1184;

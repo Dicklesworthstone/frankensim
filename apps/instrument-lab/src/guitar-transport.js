@@ -119,7 +119,7 @@ export class Transport {
     this.t=Math.max(0,a.player.bars[0][0]-Math.round(.24*RATE));
     this.rate=1;this.ear=HALL;this.loop=null;
     this.band=440;this.isolate=false;
-    this.playing=false;this.segments=[];this.revision=0;
+    this.manual=false;this.playing=false;this.segments=[];this.revision=0;
     this.redraw=redraw;this.fail=fail;
     this.pages=new Pages(module,a,i=>{
       if(Math.abs(i-Math.floor(this.t/INTERVAL))<=1)redraw();

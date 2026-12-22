@@ -41,7 +41,7 @@ function bearing({row,section,card},{s,joints,contour,nailEdge}){
   let side=0;
   for(let j=1;j<=4;j++){
     const p=SURFACE+j*TIP;
-    if(section[p]===s+1&&section[p+2]===f)side=row[FINGERS+j*TIP+10];
+    if(f&&section[p]===s+1&&section[p+2]===f)side=row[FINGERS+j*TIP+10];
   }
   const sample=at=>{
     const a=-at/(1000*spanAt(f,w));

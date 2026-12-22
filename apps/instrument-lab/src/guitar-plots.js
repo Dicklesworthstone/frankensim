@@ -84,7 +84,7 @@ function flight(c,w,h,d,pad){
     const x=start+1000*pad.station/length*(end-start);
     line(c,x,mid-h*.24,x,mid+h*.24,"#f7bc766e",2);
   }
-  print(c,pad?"SOFT PAD · "+pad.load.toFixed(2)+" N":d.hands[d.s][7]?"LEFT-HAND SLUR":"NAIL CLEAR",18,48,amber);
+  print(c,pad?(pad.node?"NODE":"SOFT PAD")+" · "+pad.load.toFixed(2)+" N":d.hands[d.s][7]?"LEFT-HAND SLUR":"NAIL CLEAR",18,48,amber);
   print(c,length.toFixed(1)+" mm",w-18,48,paper,"right");
   print(c,"Saddle",start,mid+h*.29);
   print(c,fret?"Fret "+fret:"Nut",end,mid+h*.29,faint,"right");
@@ -98,6 +98,14 @@ function flight(c,w,h,d,pad){
 function release(canvas,d){
   const [c,w,h]=panel(canvas);
   const k=22+10*d.s,b=d.section;
+  // Keep the landmark after the fingertip lifts. Each loop of the
+  // trace above comes from the full-span coefficients at this sample.
+  if(d.partial){
+    const p=SURFACE+2*TIP,f=FINGERS+2*TIP;
+    const touching=b[p]===d.s+1&&d.row[f+11]===10;
+    return flight(c,w,h,d,{node:true,load:touching?d.row[f+7]:0,
+      station:touching?b[p+1]:d.card.wires[d.s][0]*(1-1/d.partial)});
+  }
   let id=5;
   while(id<10&&b[SURFACE+id*TIP]!==d.s+1)id++;
   if(id===10)return flight(c,w,h,d);
@@ -380,6 +388,7 @@ export function probes(d){
   if(d.view==="release"){
     release($("plot"),d);
     ch=k+2;name="Contact force";format=p=>p.toFixed(4)+" N";
+    if(d.partial){ch=FINGERS+2*TIP+7;name="Middle pad";}
     const view=d.hands[d.s][0]-LEAD;
     const window=d.manual||d.t>view+1410||d.t<view||d.hands[d.s][7];
     first=window?d.t-1439:view-48;

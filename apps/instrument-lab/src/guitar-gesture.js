@@ -26,9 +26,15 @@ function fretting(shape,wires){
   for(const seat of shape.seats){
     const [,,s,f,d]=seat;
     const point=boardPoint(seat,wires);
-    pins[d]=[s,point[2]];
-    const w=wires[s],x=-1000*spanAt(f,w);
-    point[2]+=wireZ(w,x,0)-crownZ(x)-500*w[7];
+    if(f){
+      pins[d]=[s,point[2]];
+      const w=wires[s],x=-1000*spanAt(f,w);
+      point[2]+=wireZ(w,x,0)-crownZ(x)-500*w[7];
+    }else{
+      // The contact motor takes over at the unloaded pad clearance.
+      point[2]+=3.5;
+      pins[d]=[s,point[2]];
+    }
     targets[d]=point;
   }
   return {wrist:shape.wrist,targets,pins};

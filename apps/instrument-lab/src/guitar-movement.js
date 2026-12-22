@@ -144,11 +144,13 @@ function playingTip(frame,s,left,p,departed=false){
   const {section:b,row:r,card}=frame;
   const wire=card.wires[s], f=b[p+2];
   const support=departed?b[p+6]:r[STOP+s];
-  const roll=left?1000*(departed?support:support===f?r[SHIFT+s]:0):0;
-  const x=-1000*b[p+1]-(left?1000*spanAt(f,wire):0)-roll;
+  const roll=left&&f?1000*(departed?support:support===f?r[SHIFT+s]:0):0;
+  const x=-1000*b[p+1]-(left&&f?1000*spanAt(f,wire):0)-roll;
   let y=wireY(s,x,card.wires.length),z;
   const u=b[p+4]*1000,v=b[p+5]*1000;
-  if(left){
+  if(left&&!f){
+    z=wireZ(wire,x,0)+500*wire[7]-u;
+  }else if(left){
     z=crownZ(x)+wire[7]*1000+u;
     y+=v;
   }else{

@@ -69,6 +69,76 @@ function keyboard(variant){
   return {live,commands,player,port,reports,attacks,advance};
 }
 
+test("G3/G5. A light touch selects a family of waves without fretting or changing the nail",()=>{
+  const model=instrument(a,"ten-wood"),poseAt=movements(model);
+  for(const [cc,n,note] of [[1,2,57],[43,3,64],[85,4,69]]){
+    const {player,port,live,advance,attacks}=keyboard("ten-wood");
+    port("foot").send(176,81,cc);
+    port("keys").send(145,note,78);
+    player.flush();
+    const {s,partial}=player.voices[0];
+    assert.equal(s,1);
+    assert.equal(partial,n);
+    const touch=live.queue.find(e=>e.op==="touch");
+    const centre=model.wood.concert[s][0]*(1-1/n);
+    assert.ok(Math.abs(touch.params[8]-centre)<1e-12);
+    advance(touch.time);
+    const free=new Guitar(module,model,"wood",true),held=new Guitar(module,model,"wood",true);
+    free.seek(live.now,live.guitar.save());
+    const attack=live.queue.find(e=>e.op==="pluck");
+    free.solve(attack.time-live.now,()=>{});
+    assert.ok(free.b.box_touch(s,0,...attack.params));
+    advance(attack.time-live.now+1344);
+    live.render(1,(t,row)=>{
+      const section=live.guitar.section;
+      const finger=poseAt({t,row,section,card:model.wood,manual:true,plan:live.plan,build:"wood"}).poses[2];
+      assert.ok(finger.active&&finger.pressure>0);
+      assert.ok(Math.abs(finger.target[0]+1000*centre)<.001);
+      assert.equal(row[STOP+s],0);
+    },(_,n,b)=>b.box_section(0));
+    const start=live.now;
+    held.seek(start,live.guitar.save());
+    const sound=new Float32Array(14400);
+    advance(sound.length,(t,row,count)=>{
+      for(let j=0;j<count;j++)sound[t-start+j]=row[j*STRIDE+HALL];
+    });
+    assert.deepEqual(attacks,[45]);
+    const ratio=bank=>{
+      const energy=[0,0];
+      bank.solve(live.now-bank.sample,(t,r,count)=>{
+        if(bank===held)for(let j=0;j<count;j++)assert.equal(r[j*STRIDE+HALL],sound[t-start+j]);
+        if(t<live.now-4200)return;
+        assert.equal(r[STOP+s],0);
+        assert.equal(r[FINGERS+2*TIP+11],0);
+        for(let j=1;j<=12;j++)for(const k of [0,HARMONICS])
+          energy[j%n?0:1]+=(j*bank.section[2*s*HARMONICS+k+j-1])**2;
+      },()=>0);
+      return energy[1]/energy[0];
+    };
+    const ringing=ratio(held);
+    assert.ok(ringing>1&&ringing>4*ratio(free),"partial "+n+" dominates after lift");
+    assert.deepEqual(held.save(),live.guitar.save());
+  }
+});
+
+test("G3. Harmonic reach, early panic, repeated key and a return to normal stops",()=>{
+  const {player,port,live,advance,attacks,reports}=keyboard("ten-wood");
+  const {send,reset}=port("keys");
+  send(176,81,42);
+  send(144,61,98);
+  assert.match(reports.at(-1),/harmonic keys/);
+  const play=()=>{send(144,57,97);player.flush();};
+  play();advance(83);reset();advance(8200);
+  assert.deepEqual(attacks,[]);
+  send(176,81,42);
+  play();advance(5200);play();advance(10000);
+  assert.deepEqual(attacks,[45,45]);
+  send(176,121,0);
+  send(144,65,75);player.flush();advance(15000);
+  assert.equal(attacks.at(-1),65);
+  assert.equal(live.node,null);
+});
+
 test("G3. MIDI release velocity unloads one finger while its neighbour holds",()=>{
   const lastContact=[];
   for(const velocity of [0,127]){

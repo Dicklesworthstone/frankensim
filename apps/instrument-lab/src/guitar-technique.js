@@ -16,6 +16,30 @@ export const grips={
   C:[-1,[3,3,6],[2,2,6],0,[1,1,5],0],
 };
 
+// A natural harmonic is a request to touch the first node from the
+// nut. The scale includes saddle compensation. A nearby fret is just
+// a landmark. Its crown never becomes the end of the vibrating span.
+export const nodes={
+  2:{mark:"XII",interval:12},
+  3:{mark:"VII",interval:19},
+  4:{mark:"V",interval:24},
+};
+export function harmonic(digits,name,partial,s,wires,previous){
+  if(!nodes[partial]||!wires[s])throw Error("Unknown harmonic position");
+  const shape=Array(wires.length).fill(0);
+  shape[s]=[0,2,1000*wires[s][0]*(1-1/partial)];
+  const grip=fingering(digits,name,shape,wires,previous);
+  const [seat]=grip.seats,d=seat[4];
+  const p=articulate(knuckle(grip.wrist,true,d),boardPoint(seat,wires),d,true,digits[d]);
+  if(p.error>.02)throw Error("Hand span exceeded");
+  // Give a slower wire more time under the pad. Between two 50 ms
+  // reaches allow twelve round trips, limited by the player's dwell.
+  const [length,tension,density]=wires[s];
+  const duration=Math.min(.30,.10+12*2*length*Math.sqrt(density/tension));
+  grip.touch={s,partial,params:[d,...p.angles,p.yaw,1,.0014,duration,seat[5]/1000,0,p.roll]};
+  return grip;
+}
+
 // Solve the small set of hand shapes once per change. The palm must
 // approach from the treble side while every occupied digit can reach.
 export function grasp(digits,name,fret=0,string=5,wires){
@@ -32,7 +56,7 @@ export function fingering(digits,name,shape,wires,previous,origin){
   const frets=shape.map(f=>typeof f==="number"?f:f[0]);
   const seats=[];
   shape.forEach((stop,s)=>{
-    if(frets[s]>0)seats.push([0,Infinity,s,...stop]);
+    if(Array.isArray(stop))seats.push([0,Infinity,s,...stop]);
   });
   // During a transfer the palm must reach both stops at once.
   if(origin)seats.push(origin);
@@ -67,7 +91,7 @@ export function fingering(digits,name,shape,wires,previous,origin){
     if(!Number.isFinite(best))throw Error("Unsupported chord shape");
   }
   if(origin)seats.pop();
-  const stops=seats.map(seat=>{
+  const stops=seats.filter(seat=>seat[3]>0).map(seat=>{
     const [,,s,f,d,inset]=seat;
     const pose=articulate(knuckle(wrist,true,d),boardPoint(seat,wires),d,true,digits[d]);
     if(pose.error>.02)throw Error("Hand span exceeded");
@@ -80,6 +104,7 @@ export function fingering(digits,name,shape,wires,previous,origin){
 // A left-hand change has to be reachable while the former stop is
 // still bearing on the same string. Leave all other fingers in place.
 export function link(digits,grip,s,f,wires){
+  if(grip.touch)return null;
   const before=grip.frets[s];
   if(before<0||f<0||f>12||f===before)return null;
   const shape=grip.frets.slice(),origin=grip.seats.find(q=>q[2]===s);
@@ -125,7 +150,10 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,fing
   const d=brush?(direction===1?0:1):finger??(s>=6?0:Math.max(0,s-2));
   // Translate the group at the saddle. Clamping an individual nail
   // here would close the gap between the middle and ring fingers.
-  const anchor=Math.max(34,centre);
+  // On higher harmonics bring the hand towards the bridge. The
+  // distance available before the first node shrinks as 1 / partial.
+  const scale=grip.touch?.s===s?2/grip.touch.partial:1;
+  const anchor=scale===1?Math.max(34,centre):34+scale*Math.max(0,centre-34);
   const x=brush?centre:Math.min(199,anchor+[34,8,-6,-21][d]);
   const y=brush?0:wireY(s,-x,wires?.length);
   const wrist=grip.wrist.slice();
@@ -145,6 +173,7 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,fing
   }
   params[6]*=depth/1000;
   const move={wrist,d,x,depth,s,direction,params:[...params,x/1000,grip.frets[s],pose.roll]};
+  if(grip.touch?.s===s)move.touch=grip.touch;
   if(restMs){
     const neighbour=nextWire(s,d,wires.length);
     if(neighbour!=null){
@@ -166,7 +195,7 @@ export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires,fing
 // remains available for the bass. Keep each finger's own line of pull,
 // nail and station, even on the same string at the same hand position.
 export function tremolo(digits,grip,s,centre,depth,wires,hz){
-  if(!hz||s<3||s>5)return null;
+  if(!hz||s<3||s>5||grip.touch)return null;
   const moves=[3,2,1].map(d=>motion(digits,grip,s,centre,depth,0,1,wires,d));
   return {s,moves,period:Math.round(RATE/Math.min(13,Math.max(5,hz)))};
 }

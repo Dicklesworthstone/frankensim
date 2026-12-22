@@ -144,6 +144,11 @@ export function wireZ(card,x,f){
 }
 
 export function boardPoint([,,s,f,,behind],wires){
+  if(!f){
+    // Light contact on the open string, measured from the saddle.
+    const x=-behind,w=wires[s];
+    return [x,wireY(s,x,wires.length),wireZ(w,x,0)+500*w[7]];
+  }
   const x=-1000*spanAt(f,wires?.[s])-behind;
   return [x,wireY(s,x,wires?.length),crownZ(x)+(wires?1000*wires[s][7]:.9)];
 }
