@@ -5,7 +5,9 @@ import {RATE,INTERVAL,STRIDE,SECTION,STUDIO,HALL,CAPACITY,FINGERS,TIP,onset} fro
 export const PERIOD=200;
 const SHORT=1600;
 const channels=[0,1,2,3,4,STUDIO,HALL,FINGERS+2*TIP+7];
-for(let s=0;s<CAPACITY;s++)for(const j of [2,5,6,8,9])channels.push(22+s*10+j);
+const FORCE=2,REACTION=5,POWER=8,ESCAPE=9;
+const prefix=channels.length,probes=[FORCE,REACTION,REACTION+1,POWER,ESCAPE];
+for(let s=0;s<CAPACITY;s++)for(const j of probes)channels.push(22+s*10+j);
 // Three derived loads follow the probe channels in both the worklet
 // packet and the score cache. A nail can load and escape between frames.
 const LOAD=STRIDE;
@@ -19,7 +21,7 @@ const capture=t=>(PERIOD-t%PERIOD)%PERIOD;
 export function copyTraces(traces,at,row,start,n){
   for(let i=0;i<n;i++){
     const base=(at+i)*width,source=(start+i)*STRIDE;
-    for(let j=0;j<channels.length;j++)traces[base+j]=row[source+channels[j]];
+    for(let j=0;j<prefix;j++)traces[base+j]=row[source+channels[j]];
     let left=0,right=0;
     // Each long finger has two flexors. The thumb has only the long one.
     let wrist=row[source+FINGERS+5*TIP+3];
@@ -28,7 +30,17 @@ export function copyTraces(traces,at,row,start,n){
       left+=row[k+7];
       wrist+=row[k+5*TIP+3]+row[k+5*TIP+4];
     }
-    for(let s=0;s<CAPACITY;s++)right+=row[source+24+10*s];
+    // Pack each string while its contact force is in hand for the total.
+    for(let s=0;s<CAPACITY;s++){
+      const k=source+22+10*s,p=base+prefix+probes.length*s;
+      const force=row[k+FORCE];
+      right+=force;
+      traces[p]=force;
+      traces[p+1]=row[k+REACTION];
+      traces[p+2]=row[k+REACTION+1];
+      traces[p+3]=row[k+POWER];
+      traces[p+4]=row[k+ESCAPE];
+    }
     traces[base+channels.length]=left;
     traces[base+channels.length+1]=wrist;
     traces[base+channels.length+2]=right;
