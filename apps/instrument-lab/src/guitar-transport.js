@@ -12,6 +12,7 @@ async function get(name){
   return res;
 }
 export const read=async name=>(await get(name)).arrayBuffer();
+export const readInstruments=()=>read(packaged?"instruments.json":"assembly.json");
 
 // One page = one second of solved acoustic and mechanical samples.
 // Page seeks start from the exact physical state, including wall travel,
@@ -26,10 +27,15 @@ class Pages {
   }
   async open(version,assembly){
     const name=baseName(version);
-    const [res,commands]=await Promise.all([
+    const bank=name==="gold"?assembly.gold:assembly.wood;
+    const [res,commands,room]=await Promise.all([
       get(version+".bin"),
-      packaged?get(version+".json").then(r=>r.json()):null
+      packaged?get(version+".json").then(r=>r.json()):null,
+      typeof bank.arrivals==="string"?get(bank.arrivals).then(r=>r.json()):null
     ]);
+    // Normal and near-bridge share this body. Cache only after a
+    // complete read so a failed switch remains retryable.
+    if(room)bank.arrivals=room;
     if(packaged)assembly={...assembly,commands};
     const stream=packaged?res.body.pipeThrough(new DecompressionStream("gzip")):res.body;
     const body=stream.getReader();

@@ -32,6 +32,16 @@ for(const name of variants) {
 }
 for(const bytes of Object.values(files))hash.update(bytes);
 const key="solve-"+hash.digest("hex").slice(0,16);
+// Keep the complete, content-addressed assembly available. A browser
+// only needs the room paths for the body it is actually playing.
+for(const [prefix,plan] of [["",a],["ten-",a.ten]]){
+  for(const body of ["wood","gold"]){
+    const bank=plan[body],file=prefix+body+".room.json";
+    files[file]=JSON.stringify(bank.arrivals);
+    bank.arrivals=file;
+  }
+}
+files["instruments.json"]=JSON.stringify(a);
 mkdirSync(outDir);
 mkdirSync(resolve(outDir,key));
 for(const [title,bytes] of Object.entries(files))writeFileSync(resolve(outDir,key,title),bytes,{flag:"wx"});

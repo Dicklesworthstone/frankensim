@@ -3,7 +3,7 @@ import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instru
 import {PERIOD,peakTouch,contactHistory} from "./guitar-pages.js";
 import {grips,grasp,harmonic,nodes,link,motion as command,tremolo,pickingStudy} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
-import {read,Transport,channels} from "./guitar-transport.js";
+import {read,readInstruments,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
 import {score,probes,bandHz,tablature,wristLoads,contactTrace} from "./guitar-plots.js";
 import {MidiPlayer} from "./guitar-midi.js";
@@ -1227,7 +1227,7 @@ function stringControls(source){
 async function start(){
   lock(true);
   $("about").onclick=()=>{if(transport?.live)allUp();$("notes").showModal();};
-  const [bytes,module]=await Promise.all([read("assembly.json"),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
+  const [bytes,module]=await Promise.all([readInstruments(),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
   collection=JSON.parse(new TextDecoder().decode(bytes));
   assembly=instrument(collection,$("courses").value+$("build").value);
   stringControls(assembly.player);
