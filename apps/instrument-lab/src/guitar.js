@@ -41,7 +41,7 @@ let chord="Open",shape,legato=false,rotating=false,apoyando=false;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false,bones=false;
 let flow=false,orbit=false;
-let instrumentFrame="full",detailPlayer=false;
+let instrumentFrame="recital",detailPlayer=false;
 const showingPlayer=()=>$("detail").value?detailPlayer:playerOn;
 const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
 function identify(section,row,event){
@@ -272,7 +272,8 @@ function show(name){
   $("orbit").hidden=view!=="inside";
   $("mesh").hidden=power||(!["whole","plate","modes"].includes(view)&&!(view==="air"&&pressure));
   $("field").hidden=power||!["whole","plate"].includes(view);
-  for(const id of ["full","body","neck","detail","player"])$(id).hidden=view!=="whole";
+  for(const id of ["recital","full","body","neck","detail","player"])$(id).hidden=view!=="whole";
+  for(const id of ["recital","full","body","neck"])press(id,instrumentFrame===id);
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
   $("bones").hidden=view!=="hands"||!cut;
   for(const id of ["rest","hammer","pull","plant","gesture"])$(id).hidden=view!=="hands"||transport.manual;
@@ -713,6 +714,7 @@ function setup(){
   $("player").onclick=()=>{
     if($("detail").value)detailPlayer=!detailPlayer;
     else playerOn=!playerOn;
+    if(!playerOn&&instrumentFrame==="recital")return inspect("full");
     press("player",showingPlayer());redraw();
   };
   $("cut").onclick=()=>{
@@ -848,7 +850,8 @@ function setup(){
     press("player",showingPlayer());
     show("whole");
   };
-  for(const id of ["full","body","neck"])$(id).onclick=()=>{
+  for(const id of ["recital","full","body","neck"])$(id).onclick=()=>{
+    if(id==="recital")playerOn=true;
     $("detail").value="";inspect(id);
   };
   $("detail").onchange=()=>inspect($("detail").value||"full");

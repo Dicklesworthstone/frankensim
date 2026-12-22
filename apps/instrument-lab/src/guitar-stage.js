@@ -1,7 +1,9 @@
 import * as T from "three";
 import {makeGuitar,finishes,v} from "./guitar-luthier.js";
 import {makeHands} from "./guitar-hands.js";
-import {HALL,instrument} from "./guitar-engine.js";
+import {seatedPlayer} from "./anatomy/seated";
+import {HALL,instrument,RATE} from "./guitar-engine.js";
+import {wristAt} from "./guitar-posture.js";
 
 const [loadRenderer]=Object.values(import.meta.glob("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 const {PI,cos,sin,exp,min,max}=Math;
@@ -29,6 +31,45 @@ function lightProbe(){
   env.colorSpace=T.LinearSRGBColorSpace;
   env.needsUpdate=true;
   return env;
+}
+
+// The coat and head are a kinematic study. Register the shared portrait
+// to the arm roots (mm relative to the saddle) in the stage frame (m).
+// The guitar back supplies the support plane, with the head turned
+// towards the left hand. Neither enters the force calculation.
+function recital(parent,saddle){
+  const left={shoulder:v()},right={shoulder:v()},pose={left,right};
+  let draw;
+  const focus=v();
+  return (grip,d)=>{
+    if(!grip)return draw?.();
+    for(const [i,side] of [left,right].entries()){
+      side.shoulder.copy(grip.arms[i].shoulder).multiplyScalar(.001);
+      side.shoulder.x+=saddle;
+    }
+    if(!draw){
+      const across=right.shoulder.clone().sub(left.shoulder).normalize();
+      const front=v(0,0,1),up=across.clone().cross(front).normalize();
+      const mid=left.shoulder.clone().lerp(right.shoulder,.5);
+      const offset=(x,y,z)=>v().addScaledVector(across,x).addScaledVector(front,y).addScaledVector(up,z);
+      draw=seatedPlayer(parent,{
+        left:left.shoulder.clone(),right:right.shoulder.clone(),up,
+        jaw:mid.add(offset(-.097,.119,.14)),
+        crown:offset(-.15,.43,.89),look:offset(-.53,.76,-.45),
+        knees:[offset(-.13,.98,.24),offset(.69,.71,-.19)],
+        bearing:{point:v(saddle-.172,-.115,-.103),normal:front}
+      });
+    }
+    // Look through a position change. Sample the same score path
+    // around the playhead so a seek gives the same result as playback.
+    let x=grip.wrist[0];
+    if(!d.manual){
+      let sum=0;
+      for(let i=-5;i<=5;i++)sum+=(6-Math.abs(i))*wristAt(d.player,d.t+i*RATE*.045)[0];
+      x=sum/36;
+    }
+    draw(pose,focus.set(saddle+.001*x,0,.01));
+  };
 }
 
 export async function makeStage(canvas,a,report) {
@@ -60,6 +101,7 @@ export async function makeStage(canvas,a,report) {
   }
   const stand=new T.Group();
   scene.add(stand);
+  const dress=recital(stand,a.saddle);
   const models=new Map(),palette=finishes();
   function setup(n){
     if(!models.has(n)){
@@ -109,6 +151,7 @@ export async function makeStage(canvas,a,report) {
   function reframe(name) {
     framing=name;zoom=1;pan.set(0,0,0);
     const pose={
+      recital:[.02,-.136,-.138,1.36,1.08,.015,-.08,PI-.45],
       full:[.044,.056,-.024,1.06,.54,-.17,.22,PI-.246],
       neck:[-.176,0,0,.623,.223,-.1,.39,PI-.11],
       body:[.249,0,-.016,.628,.462,-.06,.32,PI-.16],
@@ -322,6 +365,7 @@ export async function makeStage(canvas,a,report) {
     try {
       const model=setup(d.card.wires.length);
       const grip=model.player(d);
+      dress(d.view==="whole"?grip:null,d);
       if(!layout(grip))return;
       mark(grip,d);
       model.guitar(d);

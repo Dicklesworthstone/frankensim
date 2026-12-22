@@ -409,6 +409,21 @@ changing the attack between two checkpoints. The browser computes
 the pressure from the state and those movements. In Play by hand,
 your gestures replace the recital commands.
 
+## Following the two hands
+
+Recital opens on the seated player. Full fits the instrument to the
+window. Player hides the musician. Hands moves in close enough to see
+the pad deform and the nail clear the wire. All use the same contact
+and joint samples, even when stepping backwards.
+
+The seated figure is a kinematic illustration around those contacts.
+Arm lengths and limb proportions come from the adult study in
+`data/anatomy/human/arm.json` and its cited Hall Appendix D. The elbow
+plane, lifted left knee, clothing and share of each shift taken up at
+the neck are posture assumptions. The head follows the fretting wrist
+over a short span of score time. The anonymous portrait, clothing and
+lap supply no extra forces or damping to the guitar.
+
 ## Playing from a MIDI controller
 
 The following map is **uncalibrated**. Each range is a control choice for

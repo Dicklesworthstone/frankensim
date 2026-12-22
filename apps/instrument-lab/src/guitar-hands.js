@@ -69,7 +69,7 @@ function bearing({row,section,card},{s,joints,contour,nailEdge}){
 // allowing the elbow to follow part of each hand shift. Only the normal
 // approach during a palm rest is dynamically loaded at the wrist.
 const shoulders=[new Vector3(-427,-190,-284),new Vector3(...rightShoulder)];
-const guides=[new Vector3(-505,120,-633),new Vector3(3,-455,46)];
+const guides=[new Vector3(-385,99,-284),new Vector3(3,-455,46)];
 export function playerArms({poses,palm}){
   const base=i=>new Vector3(...poses[i].joints[0]);
   const left=base(2).lerp(base(3),.45);
@@ -83,15 +83,20 @@ export function playerArms({poses,palm}){
 export function makeHands(parent,assembly){
   const poseAt=movements(assembly);
   const support=(x,y)=>neckBack(x,y,assembly.wood.wires.length).height;
-  const group=new Group();
-  group.scale.setScalar(.001);
-  group.position.x=assembly.saddle;
-  parent.add(group);
-  const draw=makeHandView(group,{solidForearm:true,closeSkin:true});
+  // The same wrist and digit poses drive both scales. Keep the faded
+  // study sleeves for looking back along the forearm at a fingertip.
+  const study=new Group(),concert=new Group();
+  for(const group of [study,concert]){
+    group.scale.setScalar(.001);
+    group.position.x=assembly.saddle;
+    parent.add(group);
+  }
+  let close,full;
   let previous;
   return d=>{
-    group.visible=d.showHands;
-    if(!group.visible)return null;
+    concert.visible=d.showHands&&d.view==="whole";
+    study.visible=d.showHands&&!concert.visible;
+    if(!d.showHands)return null;
     if(previous?.frame===d)return previous.grip;
     const grip=poseAt(d);
     grip.arms=playerArms(grip);
@@ -119,6 +124,9 @@ export function makeHands(parent,assembly){
       p.shallow=measured?d.row[p.k+4]:0;
       p.ligament=measured?d.row[p.k+5]:0;
     }
+    const draw=concert.visible
+      ?full??=makeHandView(concert,{fullSleeve:true,closeSkin:true})
+      :close??=makeHandView(study,{solidForearm:true,closeSkin:true});
     draw(grip,d.cut,d.cut&&d.bones);
     previous={frame:d,grip};
     return grip;

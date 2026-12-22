@@ -1220,6 +1220,17 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   assert.equal(skin.attributes.position.array.findIndex((x,i)=>x!==original[i]),-1);
   draw(frame);
   assert.equal(visibleCloth(),long);
+  const recital=draw({...frame,view:"whole"});
+  checkArms(recital.arms);
+  const [study,concert]=root.children;
+  assert.ok(concert.visible&&!study.visible);
+  assert.deepEqual(concert.children[0].geometry.attributes.position.array,original);
+  for(const obj of concert.children)if(obj.visible)
+    assert.ok(obj.geometry.attributes.position.array.every(Number.isFinite));
+  draw({...frame,showHands:false});
+  assert.ok(!study.visible&&!concert.visible);
+  draw(frame);
+  assert.ok(study.visible&&!concert.visible);
   const [on]=ten.player.covers.at(-1);
   b.seek(on,new Guitar(module,ten,"wood").save());
   b.solve(2400,()=>{});b.solve(1,()=>{},()=>0);
