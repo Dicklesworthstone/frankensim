@@ -340,13 +340,15 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #isolate{min-height:32px;padding:5px 8px}
 }
 @container (max-width:400px){
- #window #stageTools:has(#deepLayer:not([hidden])){gap:3px;right:4px}
- #window #stageTools:has(#deepLayer:not([hidden])) button{padding:4px;min-width:27px}
+ #window #stageTools:has(#names:not([hidden])){gap:3px;right:4px}
+ #window #stageTools:has(#names:not([hidden])) button{padding:4px;min-width:27px}
  #stageTools:has(#bones:not([hidden]))+#renderer{bottom:45px;max-width:90%}
- #stageTools:has(#palmar:not([hidden]))+#renderer{display:none}
+}
+@container (max-width:540px){
+ #stageTools:has(#names:not([hidden]))+#renderer{left:4px;width:28px;padding:0;font-size:0}
+ #stageTools:has(#names:not([hidden]))+#renderer::after{margin:0}
 }
 @container (max-width:720px){
- #stageTools:has(#names:not([hidden]))+#renderer{display:none}
  #stageTools:has(#names:not([hidden])) button{padding:4px 6px;font-size:11px}
  #expand{margin-left:0}
 }
