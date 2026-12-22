@@ -16,6 +16,10 @@ let offerMidi=typeof navigator.requestMIDIAccess==='function'
 let expression
 let stroke='legato'
 const strokes=document.querySelectorAll('#articulation button')
+// Immediately below the open G. These switches pass through the shared
+// MIDI receiver but never enter its held-note or pedal state.
+const firstSwitch=48
+strokes.forEach((b,i)=>b.dataset.key=label(firstSwitch+i))
 const hints={
   legato:'Overlap notes for one stroke.',
   detache:'Each fresh note has its own bow.',
@@ -27,6 +31,20 @@ const hints={
 }
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
 const tremoloRate=$('tremoloRate')
+const contactPoint=$('contactPoint'),autoContact=$('autoContact')
+let automatic=true
+function showDistance(mm){
+  const value=mm.toFixed(1)+' mm'
+  if($('distance').value!==value)$('distance').value=value
+}
+function chooseStation(auto){
+  automatic=auto
+  autoContact.setAttribute('aria-pressed',String(auto))
+  if(auto)contactPoint.value=contactPoint.defaultValue
+  contactPoint.setAttribute('aria-valuetext',auto?'Automatic':contactPoint.value+' millimetres from bridge')
+  if(!playing.size)showDistance(+contactPoint.value)
+  options()
+}
 const ns='http://www.w3.org/2000/svg'
 function shape(group,tag,attrs){
   const el=document.createElementNS(ns,tag)
@@ -127,8 +145,10 @@ let shownDynamics,shownPressure,shownVibrato
 function bowCommand(){
   const [level,pressure,vibrato]=sliders.map(s=>Number(s.value)/100)
   const bow={level,pressure,vibrato}
-  return {type:'controls',station:0,...violinMidi.bowStroke(stroke,Number(tremoloRate.value),player),
-    ...player?violinMidi.bowGesture(bow,player):bow}
+  const gesture=player?violinMidi.bowGesture(bow,player):bow
+  const station=gesture.station||(automatic?0:Number(contactPoint.value)/1000)
+  return {type:'controls',...violinMidi.bowStroke(stroke,Number(tremoloRate.value),player),
+    ...gesture,station:physical?station:0}
 }
 function showPerformer(){
   const request=melody&&physical&&player
@@ -411,7 +431,13 @@ function listen(){
   $('ports').hidden=false
   ports=violinMidi.connect({
     available:awake,
-    outside(device,midi){message(label(midi)+' is outside this violin’s G3 to E6 · '+device)},
+    outside(device,midi){
+      const choice=strokes[midi-firstSwitch]
+      if(physical&&melody&&choice){
+        articulation(choice.dataset.stroke)
+        message(device+' · '+label(midi)+' · '+choice.textContent+' on the next note')
+      }else message(label(midi)+' is outside this violin’s G3 to E6 · '+device)
+    },
     bow(expression,device,changingKey){
       midiPlayer=expression
       midiDevice=device
@@ -436,14 +462,16 @@ function listen(){
       sync(string===h.string?undefined:h.string,false,undefined,id)
     },
     lift:release
-  },(text,denied)=>{
+  },(text,denied,inputs)=>{
     $('ports').textContent='MIDI · '+text
+    $('articulation').toggleAttribute('data-midi',!!inputs?.length)
     if(denied)unplug(text)
   })
 }
 function unplug(text){
   ports?.dispose()
   ports=undefined
+  $('articulation').removeAttribute('data-midi')
   $('midi').textContent='Connect MIDI'
   $('ports').textContent='MIDI · '+text
 }
@@ -592,6 +620,7 @@ function enable(){
 }
 function resetMeters(){
   drawStrokes()
+  showDistance(+contactPoint.value)
   if(physical)study(rest)
   for(let i=0;i<4;i++){
     dots[i].setAttribute('opacity','0')
@@ -682,6 +711,7 @@ function probes(p){
   const k=7*lane
   const active=p[k+2]>.001
   const lifted=physical&&p[80]>0
+  if(physical&&p[k+4]>0&&(active||lifted))showDistance(1000*p[k+4])
   $('bowWay').textContent=lifted?'In flight':!active?'Bow speed':Math.abs(p[k+1])<.01?'On string':p[k+1]>0?'To tip':'To frog'
   $('speed').textContent=(active||lifted?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
   $('load').textContent=p[k+2].toFixed(2)+' N'
@@ -807,6 +837,7 @@ function readyMessage(){
 }
 function instructions(){
   $('tour').hidden=!melody||!physical
+  $('contactControl').hidden=!physical
   $('articulation').hidden=!melody||!physical
   tremoloRate.parentElement.hidden=!melody||!physical||stroke!=='tremolo'
   $('flightStudy').hidden=!melody||!physical||stroke!=='spiccato'
@@ -886,12 +917,15 @@ surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
 }
 $('reset').onclick=()=>{
   for(const s of [...sliders,tremoloRate,$('firm')])s.value=s.defaultValue
+  chooseStation(true)
   showRate()
   playerOptions()
   slide(false)
   articulation('legato')
 }
 showRate()
+contactPoint.oninput=()=>chooseStation(false)
+autoContact.onclick=()=>chooseStation(!automatic)
 tremoloRate.oninput=()=>{showRate();options()}
 sliders.forEach(s=>s.oninput=options)
 $('start').onclick=enable
@@ -1241,11 +1275,13 @@ $('physical').onclick=()=>{
   $('anatomy').hidden=!physical
   instructions()
   playerOptions()
+  options()
   resetMeters()
 }
 $('firm').oninput=playerOptions
 toggle(location.hash==='#strings'?'board':location.hash==='#piano'?'keys':'melody')
 playerOptions()
+chooseStation(true)
 study(rest)
 // Match the diagrams to the actual display. Shrinking the desktop buffer
 // threefold on a phone drops thin details on the ligaments and lettering.

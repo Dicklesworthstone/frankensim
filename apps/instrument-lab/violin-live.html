@@ -99,6 +99,10 @@
 <label for="dynamic">Dynamics <output id="dval"></output><input id="dynamic" type="range" value="58"></label>
 <label for="pressure">Pressure <output id="pval"></output><input id="pressure" type="range" min="65" max="130" value="100"></label>
 <label for="vibrato">Vibrato <output id="vval"></output><input id="vibrato" type="range" value="64"></label>
+<div id="contactControl">
+<div><label for="contactPoint">From bridge</label><output id="distance" for="contactPoint" aria-live="off">26 mm</output><button id="autoContact" aria-pressed="true" title="Follow the natural path of the bow">Auto</button></div>
+<input id="contactPoint" type="range" min="20" max="42" value="26" aria-describedby="pointHelp">
+</div>
 <div class="row"><span>Slide between notes</span><button class="switch" id="glide" aria-label="Slide between notes" aria-pressed="false">Off</button></div>
 </div>
 </section>
@@ -114,7 +118,10 @@
 <div id="board" hidden aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>\</kbd> G4 – E6</span><span>Sharps &nbsp; <kbd>S D G H K</kbd> &nbsp; <kbd>2 3 5 6 8 9 0 - =</kbd></span></div>
-<p id="midiHelp" hidden>MIDI plays one line in Melody or Solo and up to four strings in Chords. Play harder for a faster, heavier bow. Release gently to linger. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. Close expression (CC 11) or breath (CC 2) to stop the bow under a held key. Open it again to keep playing. CC 74 moves the hair toward or away from the bridge. Try CC 92 for tremolo and CC 68 for legato. MPE and pedal controllers need no setup.</p>
+<div id="midiHelp" hidden>
+<p>In Melody or Solo, use the seven keys just below G3 to choose the next stroke. C3 through F♯3 (MIDI 48–54) follow the buttons in reading order. Hold a note and try a change with your other hand. Chords plays up to four strings.</p>
+<p>Play harder for a faster, heavier bow. Release gently to linger. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. Close expression (CC 11) or breath (CC 2) to stop the bow under a held key. Open it again to keep playing. CC 74 moves the hair toward or away from the bridge. Try CC 92 for tremolo and CC 68 for legato. MPE and pedal controllers need no setup.</p>
+</div>
 <p id="noMidi" hidden>Web MIDI is unavailable here. Play by touch, mouse or computer keyboard.</p>
 <p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. Use Strings or Piano keys for chords.</p>
 </section>
@@ -170,6 +177,7 @@
 <p>Release a stopped note in One bow. The finger holds the pitch as the bow lifts, then eases off. Play again to interrupt the release. After three seconds of rest the player touches the strings lightly to quiet them. The solver allows twelve seconds for the strings to settle, then the room finishes ringing.</p>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A quick tap requests 60 ms at the new note. Another press or All off can interrupt it.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
+<p id="pointHelp">Hold an A and move From bridge. The hair travels from 20 mm near the bridge to 42 mm toward the fingerboard. Watch the distance the arm reaches. Auto follows pressure and bow travel. On a MIDI controller, moving CC 74 overrides your choice until you centre it again.</p>
 <p>Play uses a fixed view of the Il Cannone model. Choose 3D violin, Bow or Fingers to explore the same assembly in franken_threed. Drag to turn, pinch or scroll to zoom, and choose the view again to reset. The light dots on the strings show bow contact. Coloured dots show stops. The numbered dots in Play identify the stopping fingers. Independent mode shows the bow on the most recent string. The side views are schematic. The trace shows the left microphone.</p>
 <p>In One bow, four tendons act on three linked finger bones against joint resistance. The skin and fatty pad compress together. The bow waits for the string to reach the board. The orange line under a finger name shows contact. When one pad covers two strings, Pad shows the force per string. Deep pull shows the tension in the red tendon for the whole finger. The player uses simplified joint mechanics. The measurements describe the model.</p>
 <p>The bow arm works against the friction of all the strings it touches. The highlighted strings show where the hand aims the bow. Bridge side and Fingerboard side show how hard each side of the hair actually presses across all strings, averaged over the latest audio block. Watch the balance change as you increase pressure. One side can lift while the other still grips.</p>

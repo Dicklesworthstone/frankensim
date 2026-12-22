@@ -117,6 +117,16 @@ button:hover{border-color:var(--sun)}
 #articulation button[aria-pressed=true]{background:var(--sun);border-color:var(--sun);color:#301d0a}
 #articulation button:focus-visible{outline:2px solid var(--sea);outline-offset:2px}
 #articulation button:last-child{grid-column:1/-1;flex-direction:row;gap:7px}
+#articulation[data-midi] button{gap:4px}
+#articulation[data-midi] svg{width:24px}
+#articulation[data-midi] button::after{content:attr(data-key);font:11px var(--mono);opacity:.87}
+#contactControl{grid-column:1/-1}
+#contactControl>div{display:flex;align-items:center;gap:10px}
+#contactControl label{margin-right:auto}
+#contactControl output{min-width:7ch;text-align:right}
+#autoContact{font-size:12px;min-height:29px;padding:3px 10px;border-radius:16px}
+#autoContact[aria-pressed=true]{background:var(--sea);border-color:var(--sea);color:#082721}
+#midiHelp p+p{margin-top:.4em}
 #controls label,#controls .row:last-child{font-size:14px}
 #controls label[for=tremoloRate]{grid-column:1/-1}
 #controls output{float:right;color:var(--sun);font:13px/1.5 var(--mono)}
@@ -206,6 +216,10 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #controls .row:first-child{grid-row:1;z-index:1;justify-self:start}
  #articulation{grid-template-columns:repeat(3,minmax(0,1fr))}
  #articulation button{font-size:12px;flex-direction:column;gap:3px;min-height:42px}
+ #articulation[data-midi] button{flex-direction:row;gap:4px}
+ #articulation[data-midi] svg{display:none}
+ #contactControl{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+ #contactControl>div{gap:6px}
  #articulation svg{width:28px}
  #controls output{font-size:11px}#controls input{margin:0}
  #play{margin-top:12px}h2{font-size:22px}

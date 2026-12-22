@@ -892,12 +892,20 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // frog and the right elbow at full extension on G. The swept
       // envelope is wider than the instrument. Keep the camera fixed
       // through crossings so the violin stays still under the hands.
-      const up=new V(-.28,-.21,.93).normalize();
-      const front=new V(.52,.6,.805).projectOnPlane(up).normalize();
+      // The live arm starts near the frog on G. Look over the hand
+      // there so the bow clears the cheek and the top plate stays visible.
+      const up=(interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
+      const front=(interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
-      controls.target.set(.094,-.168,-.007).applyEuler(group.rotation);
-      size=Math.max(.961,1.39/camera.aspect);
+      if(interactive){
+        controls.target.set(.077,-.164,-.001);
+        size=Math.max(.861,1.41/camera.aspect);
+      }else{
+        controls.target.set(.094,-.168,-.007);
+        size=Math.max(.961,1.39/camera.aspect);
+      }
+      controls.target.applyEuler(group.rotation);
       direction=new V(0,0,1);
     }
     if(view===8||view===9){

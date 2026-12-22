@@ -111,7 +111,12 @@ try{
       await page.keyboard.up('KeyN')
       await loadAt(false)
     }
-    await page.click('[data-stroke=spiccato]')
+    if(phone)await page.click('[data-stroke=spiccato]')
+    else await page.evaluate(()=>{
+      midi('Pads',0x90,54,127)
+      midi('Pads',0x80,54,0)
+    })
+    assert.equal(await page.getAttribute('[data-stroke=spiccato]','aria-pressed'),'true')
     if(phone)await page.keyboard.down('KeyN')
     else await page.evaluate(()=>midi('Keys',0x90,64,85))
     // A complete bounce can fall between animation frames. The trace
@@ -187,6 +192,33 @@ try{
     assert.equal(await text('#heard'),'A4')
     await pitch(equal(69))
     await page.screenshot({path:prefix+'-playing.png'})
+    // G3. A second controller chooses the next physical stroke. Its
+    // keys do not steal a sustained note, even between attack and lift.
+    assert(await page.isVisible('#articulation[data-midi]'))
+    for(const [i,stroke] of ['legato','detache','martele','staccato','portato','tremolo','spiccato'].entries()){
+      await midi('Pads',0x91,48+i,88)
+      await midi('Pads',0x81,48+i,19)
+      assert.equal(await page.getAttribute('[data-stroke='+stroke+']','aria-pressed'),'true')
+      assert.equal(await text('#heard'),'A4')
+    }
+    await midi('Pads',0x90,48,96)
+    await midi('Pads',0x90,48,0)
+    await loadAt(true)
+    // Read the actual contact point returned by the solver. A centred
+    // MPE slide yields to the hand again without reattacking the A.
+    const station=mm=>page.waitForFunction(mm=>
+      Math.abs(parseFloat(document.querySelector('#distance').value)-mm)<.4,mm)
+    await page.press('#contactPoint','End')
+    assert.equal(await page.getAttribute('#autoContact','aria-pressed'),'false')
+    await station(42)
+    await midi('Keys',0xb0,74,127)
+    await station(20)
+    await midi('Keys',0xb0,74,64)
+    await station(42)
+    await page.click('#autoContact')
+    await page.waitForFunction(()=>parseFloat(document.querySelector('#distance').value)<32)
+    assert.equal(await text('#heard'),'A4')
+    assert.equal(await page.getAttribute('#autoContact','aria-pressed'),'true')
     // CC 11 can park the arm without releasing the finger. Restore
     // expression on the same key through the shared MIDI listener.
     await midi('Keys',0xb0,11,0)
