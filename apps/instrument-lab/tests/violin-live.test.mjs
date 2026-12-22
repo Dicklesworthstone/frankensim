@@ -5,9 +5,9 @@ import {test as run} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
 import {Group,Vector3} from 'three'
-import {Surface,anatomyLayer,seatedHands} from '../src/celloHands.ts'
+import {Surface,anatomyLayer,seatedHands,wristFrame} from '../src/celloHands.ts'
 import nails from '../../../data/anatomy/human/fingernails.json' with {type:'json'}
-import {liveHand,violinist} from '../src/violinHands.ts'
+import {liveHand,violinist,stance} from '../src/violinHands.ts'
 import {decodeMidiExpression} from '../src/live/midiInput.ts'
 import {bowGesture,bowStroke,violinHands} from '../src/violinMidi.ts'
 
@@ -270,7 +270,7 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
   const surface=seatedHands(scene,nails.digits.map(nail=>{
     const r=nail.jointWidth/2
     return {radii:[1.05*r,r,.82*r,.71*r],nail}
-  }),{fullSleeve:true,closeSkin:true},true)
+  }),{fullSleeve:true,closeSkin:true},stance.up)
   const {color,position,normal}=scene.children[0].geometry.attributes
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})
@@ -294,8 +294,13 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
     // and the little finger on the tilted cane, even after a cutaway.
     surface(pose,'bones')
     surface(pose,'tendons')
-    const [,detail,sleeve]=scene.getObjectByName('Cellist').children
+    const [,detail,sleeve,ribs]=scene.getObjectByName('Cellist').children
     assert(!sleeve.visible)
+    assert(ribs.visible)
+    const {arm,ligament,extension}=wristFrame(pose.right)
+    assert(Math.abs(extension)<90)
+    assert(arm(255,0,0).distanceTo(pose.right.elbow)<1e-8)
+    assert(ligament.distanceTo(pose.right.wrist)<.025)
     const tips=detail.geometry.attributes.position
     const point=new Vector3()
     for(const pad of pose.left.digits.filter(d=>d.probe.mask&&d.probe.force>0)){
@@ -305,6 +310,7 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
       assert(gap<.0002,'exposed fingertip misses the loaded string by '+gap+' m')
     }
     surface(pose,'skin')
+    assert(!ribs.visible)
     const [flesh,,coat]=scene.getObjectByName('Hand surface').children
     assert(!coat.material.transparent)
     const vertex=new Vector3(),points3d=flesh.geometry.attributes.position

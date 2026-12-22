@@ -309,7 +309,7 @@ const soloStudy=[
   // Three stopped bows and four rebounds on the same string.
   [65,282,1,'staccato',.66,1,.58],[69,241,1,'staccato',.52,.91,.37],
   [67,262,1,'staccato',.60,1,.48],[0,86],
-  [65,226,1,'spiccato',.61,1.17,.32,28],[64,192,1,'spiccato',.50,1.21,.3,28],
+  [65,226,1,'spiccato',.61,1.17,.32,28],[64,199,1,'spiccato',.68,1.16,.32,27],
   [65,196,1,'spiccato',.56,1.24,.3,28],[67,223,1,'spiccato',.68,1.12,.39,27],[0,83],
   // Tremolo on the leading note, a long resolution, then a D low on G.
   [69,281,1,'martele',.55,1.07,.59,25],[0,48],[73,961,2,'tremolo',.67,1,.64,25],

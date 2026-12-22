@@ -535,7 +535,7 @@ function violin(m:Meta|Setup){
     seatStrings(pose);
     // Keep the shoulder cap and cuff on the very same shoulder,
     // elbow and wrist chain as the tendon and bone views.
-    dress??=seatedHands(group,contours,{fullSleeve:true,closeSkin:true},true);
+    dress??=seatedHands(group,contours,{fullSleeve:true,closeSkin:true},stance.up);
     dress(pose,layer);
     if(view===7&&layer!=="skin")study=pose;
     if(view===7&&layer==="skin"){
@@ -666,7 +666,7 @@ function violin(m:Meta|Setup){
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,live,release,resolveStrings,study:()=>study,tissue:()=>tissue,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
+  return {group,pose,live,release,resolveStrings,strings,study:()=>study,tissue:()=>tissue,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
@@ -684,8 +684,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
   const initialAdapter=requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
-  const {group,pose,live,release,resolveStrings,study,tissue,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
-  const insets=handStudies(canvas,scene,group);
+  const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const insets=handStudies(canvas,scene,group,strings);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -905,8 +905,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // there so the bow clears the cheek and the top plate stays visible.
       // In dissection look down on the bridge so the bow on G
       // projects across the fingerboard instead of along its edge.
-      const up=(dissection?new V(-.381,-.659,.649):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
-      const front=(dissection?new V(.739,.206,.642):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
+      const up=(dissection?new V(-.373,-.533,.758):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
+      const front=(dissection?new V(.74,.22,.638):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
       if(interactive&&!dissection){
@@ -922,10 +922,10 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         insets.layout(side);
         // Keep one consistent sweep through the phrase. Wide stages
         // put the close views beside it, tall ones under the scroll.
-        size=side?Math.max(.943,1.89/camera.aspect):Math.max(1.55,1.23/camera.aspect);
+        size=side?Math.max(.951,1.84/camera.aspect):Math.max(1.49,1.22/camera.aspect);
         if(side){
-          controls.target.x+=size*camera.aspect*.117;
-          controls.target.y-=.027;
+          controls.target.x+=size*camera.aspect*.12;
+          controls.target.y-=.031;
         }else{
           controls.target.x-=.052;
           controls.target.y-=size*(interactive?.183:.202);

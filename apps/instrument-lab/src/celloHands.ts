@@ -24,12 +24,12 @@ function pigment(hex:number){
 // Centred differences follow the deformed surface, including changes
 // in radius and the flattened patch at a loaded fingertip.
 export class Surface {
-  private readonly capacity=40000;
-  private readonly xyz=new Float32Array(3*this.capacity);
+  private readonly capacity:number;
+  private readonly xyz:Float32Array;
   private readonly rgb:Float32Array;
   private readonly channels:number;
-  private readonly normals=new Float32Array(3*this.capacity);
-  private readonly indices=new Uint16Array(6*this.capacity);
+  private readonly normals:Float32Array;
+  private readonly indices:Uint16Array;
   private readonly geo=new T.BufferGeometry();
   private readonly mesh:T.Mesh;
   private vertices=0;
@@ -38,7 +38,11 @@ export class Surface {
   private readonly n=new V();
   private readonly u=new V();
   private readonly v=new V();
-  constructor(parent:T.Group,roughness:number,fade=false,castShadow=true,color=0xffffff){
+  constructor(parent:T.Group,roughness:number,fade=false,castShadow=true,color=0xffffff,capacity=40000){
+    this.capacity=capacity;
+    this.xyz=new Float32Array(3*capacity);
+    this.normals=new Float32Array(3*capacity);
+    this.indices=new Uint16Array(6*capacity);
     this.channels=fade ? 4 : 3;
     this.rgb=new Float32Array(this.channels*this.capacity);
     this.geo.setAttribute("color",new T.BufferAttribute(this.rgb,this.channels).setUsage(T.DynamicDrawUsage));
@@ -489,12 +493,12 @@ function joint(s:Surface,a:V,b:V,c:V,side:V,r:number) {
 // An articulated player can supply its distal bone ends and hinge axes.
 // The bearing normal alone does not define either for an opposed thumb.
 export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
-                             links?:readonly {side:V;end:V}[],pads?:Surface) {
+                             links?:readonly {side:V;end:V}[],pads?:Surface,hinge?:V) {
   const {digits,wrist,elbow}=hand;
   const {across,dorsal,centre}=palm(hand);
   const wristAxis=axis(elbow,wrist);
   for(const sign of [-1,1]){
-    const outer=offset(elbow,across,sign*.013);
+    const outer=offset(elbow,hinge??across,sign*.013);
     const radial=sign<0;
     const inner=offset(wrist,across,sign*(radial ? .010 : .014));
     const u=axis(outer,inner);
@@ -502,7 +506,14 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
     // side the articular disc spans the interval to the triquetrum.
     const width=radial ? .0125 : .007;
     const r=radial ? .0062 : .0058;
-    const shaft=(t:number,w:number,h=w):Ring=>[between(outer,inner,t),w,h];
+    // The radial head stays at the lateral epicondyle while its distal
+    // end sweeps about the ulna. Bow the shafts apart during pronation.
+    const bow=hinge?cross(wristAxis,hinge):undefined;
+    const shaft=(t:number,w:number,h=w):Ring=>{
+      const centre=between(outer,inner,t);
+      if(bow)centre.addScaledVector(bow,sign*.009*Math.sin(pi*t));
+      return [centre,w,h];
+    };
     s.tube([shaft(.002,r*.12),shaft(.024,r*1.4),shaft(.095,r*1.12),
       shaft(.28,r),shaft(.55,r*.88),shaft(.79,r),shaft(.91,.78*width,r*1.15),
       shaft(.967,width,.009),shaft(.983,width,.0085),shaft(.991,width*.19,r*.18)],
@@ -664,12 +675,15 @@ export function wristFrame(hand:Hand){
   const handAt=(mm:number,x:number,y:number)=>offset(offset(offset(wrist,forward,.001*mm),
     across,.001*x),dorsal,.001*y);
   const roof=(a:number)=>arm(15-6*Math.sin(a),24*Math.sin(a),4+13*Math.cos(a));
-  return {arm,handAt,roof,shaft,width,back,forward};
+  const ligament=handAt(13,-7,8.6);
+  // Signed sagittal angle of the reconstructed hand. Remove sideways
+  // deviation before reporting extension (dorsal) or flexion (palmar).
+  const extension=Math.atan2(forward.dot(back),-forward.dot(shaft))*180/pi;
+  return {arm,handAt,roof,ligament,extension,shaft,width,back,forward};
 }
 
 function armStudy(s:Surface,hand:Hand,tendons:boolean){
-  if(!tendons)return;
-  const {arm,handAt,roof,shaft,width,back,forward}=wristFrame(hand);
+  const {arm,handAt,roof,ligament,shaft,width,back,forward}=wristFrame(hand);
 
   // The radiocarpal and intercarpal ligaments meet at the triquetrum.
   // Keep their V visible between the paths of the digital extensors.
@@ -678,7 +692,8 @@ function armStudy(s:Surface,hand:Hand,tendons:boolean){
       .72+.28*Math.sin(pi*i/(points.length-1))]),side,color,10);
   const apex=handAt(6,9,6);
   strap([arm(9,-12,7),arm(4,-6,9.4),handAt(3,2,9),apex],forward,.0031);
-  strap([apex,handAt(10,1,9),handAt(13,-7,8.6),handAt(9,-18,6)],forward,.0027);
+  strap([apex,handAt(10,1,9),ligament,handAt(9,-18,6)],forward,.0027);
+  if(!tendons)return;
 
   // Long muscle bellies narrow into tendons before reaching the wrist.
   // Leave a window over the carpus on the extensor side. The radial
@@ -729,6 +744,103 @@ function armStudy(s:Surface,hand:Hand,tendons:boolean){
     strap(dorsal.map(p=>offset(offset(p,shaft,shift),back,.00057)),shaft,.00044,0xf5d8a6);
   }
   strap(arch(-1),forward,.0072,0xe9bb8a);
+}
+
+// Carry the study back to the moving shoulder girdle. As in the wind
+// study, the elbow plane defines the condyles. The wrist is free to
+// pronate without spinning the upper arm. All landmarks are in metres.
+function upperArm(s:Surface,hand:Hand,left:boolean,tendons:boolean){
+  const {shoulder,elbow,wrist}=hand;
+  const arm=axis(shoulder,elbow),fore=axis(elbow,wrist);
+  const hinge=cross(arm,fore).multiplyScalar(left?1:-1);
+  const front=fore.clone().projectOnPlane(arm).normalize();
+  const at=(t:number,f=0,m=0)=>between(shoulder,elbow,t)
+    .addScaledVector(front,f*.001).addScaledVector(hinge,m*.001);
+  const head=(m:number)=>at(.982,0,m);
+  s.tube([[at(-.067),.001],[at(-.05),.016],[at(0),.023,.022],
+    [at(.055),.019,.017],[at(.15),.013],[at(.42),.011],[at(.71),.0095],
+    [at(.88),.014,.011],[at(.945),.029,.014],[at(.978),.024,.013],[at(1),.001]],
+    hinge,BONE,22);
+  s.oval(at(-.018,0,8),at(0,0,24),arm,.019,.019,CARTILAGE);
+  for(const k of [-1,1]){
+    s.oval(head(k*2),head(k*25),arm,.014,.014,CARTILAGE);
+    s.tube([[at(.92,0,k*21),.002],[head(k*24),.004],
+      [offset(offset(elbow,fore,.026),hinge,k*.014),.0025]],front,LIGAMENT,9);
+  }
+  const tip=at(1,-16,10);
+  s.oval(at(.956,-17,11),offset(offset(elbow,fore,.036),hinge,.013),
+    hinge,.012,.009,BONE,14);
+  if(!tendons)return hinge;
+
+  // Deltoid, the two anterior flexors and the triceps. The biceps
+  // follows the radial tuberosity; the triceps ends on the olecranon.
+  // Thickness follows bend geometrically. No inferred upper-arm force.
+  const bend=1-arm.dot(fore);
+  const tendon=(a:V,b:V,c:V,r:number)=>
+    s.tube([[a,r],[b,r*.74],[c,r*.55]],hinge,0xf3d9b4,10);
+  const radius=offset(offset(elbow,fore,.043),hinge,-.010);
+  const ulna=offset(offset(elbow,fore,.032),hinge,.013);
+  s.oval(at(.28,8,6),at(.96,17,8),hinge,.019,.012,0xa4392b,18);
+  tendon(at(.81,16,9),at(.94,19,8),ulna,.006);
+  const r=.019+.003*bend;
+  const distal=at(.865-.046*bend,24,-3);
+  s.tube([[at(.1,18,-5),.004],[at(.23,18,-4),.012,.009],[at(.39,22,-4),r,.82*r],
+    [at(.55,24,-4),r*1.1,.89*r],[at(.7-.041*bend,25,-3),r*.77,r*.61],
+    [distal,.005,.004]],hinge,0xcd5441,24);
+  tendon(at(.04,14,-3),at(.1,18,-5),at(.24,20,-4),.004);
+  tendon(distal,at(.91,23,-4),radius,.005);
+  for(const k of [-1,1]){
+    const end=at(.86,-21,8*k);
+    s.oval(at(k<0?.14:.02,-14,6*k),end,hinge,.015,.018-.002*bend,
+      k<0?0xac3a32:0x962e2b,20);
+    tendon(at(.72,-23,10*k),end,tip,.008);
+  }
+  s.tube([[at(-.099,0,-7),.003],[at(-.059,0,-10),.029,.032],
+    [at(.03,0,-14),.036,.047],[at(.16,2,-21),.028,.041],
+    [at(.29,3,-23),.017,.028],[at(.46,3,-11),.003]],hinge,0xc75341,24);
+  return hinge;
+}
+
+function clavicles(s:Surface,thorax:Surface,pose:Posture,up:V){
+  const a=pose.left.shoulder,b=pose.right.shoulder;
+  const lateral=axis(a,b),anterior=cross(up,lateral);
+  const sternum=between(a,b,.5).addScaledVector(anterior,.086).addScaledVector(up,-.019);
+  // Let the first ribs recede below the study. The costal cartilages
+  // meet the manubrium and sternal body, never the shoulder caps.
+  const mid=(h:number)=>offset(offset(sternum,up,h),anterior,-.17*h);
+  thorax.tube([[mid(.008),.012,.006,.83,.72],[sternum,.026,.009,.8,.74],
+    [mid(-.033),.018,.007,.76,.58],[mid(-.05),.013,.006,.73,.5],
+    [mid(-.085),.014,.006,.7,.26],[mid(-.127),.013,.005,.65,0]],
+    lateral,BONE,20);
+  for(const end of [a,b]){
+    const side=axis(sternum,end).dot(lateral)<0?-1:1;
+    for(let i=0;i<5;i++){
+      const rib:Ring[]=[];
+      const depth=.073+i*.006;
+      const radius=.064+.076*Math.sin(.36*i);
+      for(let j=0;j<=24;j++){
+        const t=j/24,angle=.19+t*(pi-.37);
+        const h=-.015-.027*i+.032*t-.012*Math.sin(pi*t);
+        const edge=i<2?.014:.009;
+        const width=radius*Math.sin(angle)+(edge-.19*radius)*Math.max(0,1-6*t);
+        const p=mid(h).addScaledVector(lateral,side*width)
+          .addScaledVector(anterior,depth*(Math.cos(angle)-1));
+        const r=(i===0?.008:.0068)*(.72+.28*Math.sin(angle));
+        const fade=1-T.MathUtils.smoothstep(t,.75,1);
+        rib.push([p,r,.004,.7+.1*Math.cos(angle),(.49-.112*i)*(1-.5*t)*fade]);
+      }
+      thorax.tube(rib.slice(0,6),up,CARTILAGE,10);
+      thorax.tube(rib.slice(5),up,BONE,10);
+    }
+    const at=(t:number,f:number,h:number)=>between(sternum,end,t)
+      .addScaledVector(anterior,f*.001).addScaledVector(up,h*.001);
+    s.tube([[at(.065,0,0),.005],[at(.115,3,1),.011],[at(.29,13,5),.008],
+      [at(.56,8,14),.0065],[at(.8,-7,31),.008],[at(.91,0,40),.011,.008],
+      [at(.98,0,43),.005]],up,BONE,18);
+    s.tube([[at(.57,-83,-40),.002],[at(.72,-67,-6),.012,.019],
+      [at(.84,-47,27),.009,.018],[at(.94,-20,44),.009,.012],[at(.98,2,43),.007]],
+      up,BONE,16);
+  }
 }
 
 export function sleeve(s:Surface,hand:Hand){
@@ -841,18 +953,19 @@ function seatedSkin(group:T.Group,contours?:DigitSurface[],options?:SurfaceOptio
   };
 }
 
-export function seatedHands(parent:T.Group,contours?:DigitSurface[],options?:SurfaceOptions,dissectArm=false){
-  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours,options),dissectArm);
+export function seatedHands(parent:T.Group,contours?:DigitSurface[],options?:SurfaceOptions,studyUp?:V){
+  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours,options),studyUp);
 }
 
 export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff,
-                      surface?:(group:T.Group)=>(pose:Posture)=>void,dissectArm=false){
+                      surface?:(group:T.Group)=>(pose:Posture)=>void,studyUp?:V){
   const group=new T.Group();
   group.name=name;
   parent.add(group);
   const tissue=new Surface(group,.61);
   const nacre=new Surface(group,.34);
   const cloth=new Surface(group,.91,true,castSleeveShadow,clothColor);
+  const ribs=studyUp&&new Surface(group,.73,true,false,0xffffff,3000);
   const skin=new T.Group();
   group.add(skin);
   const drawSkin=surface?.(skin);
@@ -862,15 +975,19 @@ export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothC
     if(!posture || (posture===last && layer===mode))return;
     last=posture;
     mode=layer;
-    tissue.begin(); nacre.begin(); cloth.begin();
+    tissue.begin(); nacre.begin(); cloth.begin(); ribs?.begin();
     skin.visible=layer==="skin" && !!drawSkin;
+    if(studyUp&&ribs&&layer!=="skin")clavicles(nacre,ribs,posture,studyUp);
     if(skin.visible)drawSkin!(posture);
     else for(const hand of [posture.left,posture.right]){
       if(layer==="skin")handSkin(tissue,nacre,hand);
-      else anatomyLayer(tissue,hand,layer==="tendons",undefined,dissectArm?nacre:undefined);
-      if(dissectArm&&layer!=="skin")armStudy(nacre,hand,layer==="tendons");
+      else {
+        const hinge=studyUp&&upperArm(nacre,hand,hand===posture.left,layer==="tendons");
+        anatomyLayer(tissue,hand,layer==="tendons",undefined,studyUp?nacre:undefined,hinge);
+      }
+      if(studyUp&&layer!=="skin")armStudy(nacre,hand,layer==="tendons");
       else sleeve(cloth,hand);
     }
-    tissue.finish();nacre.finish();cloth.finish();
+    tissue.finish();nacre.finish();cloth.finish();ribs?.finish();
   };
 }

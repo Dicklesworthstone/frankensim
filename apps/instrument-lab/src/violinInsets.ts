@@ -1,11 +1,12 @@
 import * as T from "three";
 import {palm,wristFrame,type Layer} from "./celloHands";
 import type {Posture} from "./celloAnatomy";
+import {palette} from "./violinReplay";
 
 // Two views into the same deformed geometry. An independent camera pair
 // keeps the contacts readable while the main view orbits or changes scale.
 // One multisampled buffer, no second player, clock or streamed pose.
-export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group){
+export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group,strings:T.Mesh[][]){
   const strip=document.createElement("div");
   strip.className="handStudies";
   strip.hidden=true;
@@ -32,6 +33,7 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
   const bow=panel("Bow wrist",8),left=panel("Fingertips",9);
   canvas.parentElement!.append(strip);
   const lens=new T.PerspectiveCamera(25,1,.006,.68);
+  const ink=palette.map(color=>new T.MeshBasicMaterial({color,toneMapped:false}));
   let render:T.WebGLRenderer|undefined;
   let last:Posture|undefined,current:Posture|undefined;
   let layer:Layer="tendons";
@@ -81,24 +83,24 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
     const {dorsal,across,forward}=palm(right);
     const frame=wristFrame(right);
     const arm=frame.shaft.clone().negate();
-    const centre=frame.arm(42,0,4);
+    const centre=frame.arm(32,0,4);
     camera(bow,centre,frame.back.clone().lerp(dorsal,.34).addScaledVector(across,-.41),
       arm.lerp(forward,.17).addScaledVector(across,-.09),.168,.083);
     // These leaders project real, moving landmarks. Keep the type
     // steady even as the hand rolls over the bridge between strings.
-    if(w>=140 && h>=78){
-      function locate(name:string,point:T.Vector3,top:boolean){
+    if(w>=129 && h>=61){
+      function locate(name:string,point:T.Vector3,top:boolean,endSide=top){
         const c=bow.ctx;
         const at=point.applyMatrix4(group.matrixWorld).project(lens);
         const x=(1+at.x)*cols/2,y=(1-at.y)*rows/2;
-        const size=Math.min(13,Math.max(10,w*.043))*density;
+        const size=Math.min(13,Math.max(w<180?9:10,w*.043))*density;
         c.save();
         c.font="550 "+size+"px system-ui,sans-serif";
         const length=c.measureText(name).width;
-        const start=top?cols-length-size*.7:size*.7;
+        const start=endSide?cols-length-size*.7:size*.7;
         const base=top?size*1.42:rows-size*.64;
         const end=top?base+size*.36:base-size*1.25;
-        const elbow=top?start+.68*length:start+length*.36;
+        const elbow=start+(endSide?.68:.36)*length;
         c.lineJoin="round";
         c.beginPath();c.moveTo(x,y);c.lineTo(elbow,end+.32*(y-end));c.lineTo(elbow,end);
         c.strokeStyle="#0a171bbc";c.lineWidth=2.5*density;c.stroke();
@@ -115,14 +117,33 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
         locate("Radius",frame.arm(69,-11,0),false);
         locate("Ulna",frame.arm(27,14,0),true);
       }
+      locate("Ligaments",frame.ligament.clone(),false,true);
     }
     const grip=right.digits.slice(0,4).reduce((sum,d)=>sum+d.probe.force,0);
-    bow.number.textContent=grip.toFixed(1)+" N";
+    const bend=Math.round(frame.extension);
+    const angle=bend===0?"0°":Math.abs(bend)+"° "+(bend<0?"flex":"ext");
+    bow.number.textContent=(w>=214?angle+" · ":"")+grip.toFixed(1)+" N";
+    bow.button.title="Inspect the bow grip · wrist "+(bend<0?"flexion":"extension")+" "+
+      Math.abs(bend)+"° · sum of four finger loads "+grip.toFixed(1)+" N";
     const pads=body.left.digits.slice(0,4);
     const mid=pads[0]!.contact.clone().lerp(pads[3]!.contact,.5).addScaledVector(body.up,.008);
     const extent=pads[0]!.contact.distanceTo(pads[3]!.contact);
-    camera(left,mid,new V(-1,-.26,1.01),along.clone().negate().addScaledVector(body.up,.23),
-      Math.max(.097,extent+.037),.054);
+    // Light the wire itself, including its bend beneath the pad. A line
+    // painted on the canvas would appear to cut through the fingertip.
+    const held=pads.reduce((mask,p)=>p.probe.force>0?mask|p.probe.mask:mask,0);
+    const saved=new Map<T.Mesh,T.Mesh["material"]>();
+    try{
+      strings.forEach((spans,i)=>{
+        if(held&(1<<i))for(const span of spans)if(span.visible){
+          saved.set(span,span.material);
+          span.material=ink[i]!;
+        }
+      });
+      camera(left,mid,new V(-1,-.26,1.01),along.clone().negate().addScaledVector(body.up,.23),
+        Math.max(.097,extent+.037),.054);
+    }finally{
+      for(const [span,material] of saved)span.material=material;
+    }
     const labels:string[]=[];
     for(const [i,pad] of pads.entries()){
       if(!pad.probe.mask||pad.probe.force<=0)continue;
@@ -136,8 +157,18 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
       c.beginPath();c.arc(x,y,r,0,2*Math.PI);
       c.strokeStyle="#271708df";c.lineWidth=3*density;c.stroke();
       c.strokeStyle="#ffe398";c.lineWidth=1.45*density;c.stroke();
+      const radius=Math.min(r*.55,8*density);
+      const cx=x-.66*r,cy=y-.77*r;
+      c.beginPath();c.arc(cx,cy,radius,0,2*Math.PI);
+      c.fillStyle="#ffe398";c.fill();
+      c.save();
+      c.textAlign="center";c.textBaseline="middle";c.fillStyle="#241309";
+      c.font="700 "+1.52*radius+"px system-ui,sans-serif";
+      c.fillText(String(i+1),cx,cy);c.restore();
     }
     left.number.textContent=labels.join("  ")||"Free";
   }
-  return {draw,layout(side:boolean){strip.classList.toggle("side",side)},dispose(){render?.dispose()}};
+  return {draw,layout(side:boolean){strip.classList.toggle("side",side)},dispose(){
+    ink.forEach(m=>m.dispose());render?.dispose();
+  }};
 }
