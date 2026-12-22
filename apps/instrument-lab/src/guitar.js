@@ -307,6 +307,9 @@ function render(){
       const peak=contactTrace(studies[i].querySelector("canvas"),curves[i]);
       if(peakHold)loads[i]=peak;
     }
+    // The sidebar chart has its own width. Measure it while layout
+    // is still current, before the force labels and string controls change.
+    probes(d);
     for(const [i,force] of loads.entries()){
       const text=(peakHold?"peak ":"")+force.toFixed(2);
       setText(studies[i].lastElementChild,text+" N");
@@ -345,7 +348,7 @@ function render(){
       keys[s].classList.toggle("held",activeHas(s)||!!row[SWEEP+1]&&s===row[SWEEP+2]);
     }
   }
-  probes(d);
+  if(!study)probes(d);
   stage?.render(d);
   const event=hands[selected];
   const message=manual?"Playing by hand · "+(shape?.name??chord):tr.name==="gold"?"14K gold · solid wires tuned one octave down":
