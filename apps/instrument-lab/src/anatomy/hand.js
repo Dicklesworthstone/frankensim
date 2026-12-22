@@ -1369,23 +1369,48 @@ function pressurePads(sheet,{contacts}){
 // neighbours with the moving joint segments. The redder indirect light
 // in a closed web lifts as soon as the fingers spread apart.
 function interdigit(sheet,rays){
-  const p=sheet.positions,c=sheet.colours;
+  const p=sheet.positions,c=sheet.colours,bounds=[],span=3*SIDES*3;
   for(const g of rays){
+    // Bound nearby skin rings together, after web smoothing and pad contact.
+    // Reuse the same bounds for every neighbouring joint.
+    const start=3*g.ring,end=3*g.end;
+    for(let first=start,i=0;first<end;first+=span,i+=6){
+      const limit=min(first+span,end);
+      let x0=p[first],x1=x0,y0=p[first+1],y1=y0,z0=p[first+2],z1=z0;
+      for(let k=first+3;k<limit;k+=3){
+        x0=min(x0,p[k]);x1=max(x1,p[k]);
+        y0=min(y0,p[k+1]);y1=max(y1,p[k+1]);
+        z0=min(z0,p[k+2]);z1=max(z1,p[k+2]);
+      }
+      bounds[i]=x0;bounds[i+1]=x1;bounds[i+2]=y0;
+      bounds[i+3]=y1;bounds[i+4]=z0;bounds[i+5]=z1;
+    }
     for(const neighbour of [rays[g.p.d-1],rays[g.p.d+1]]){
       if(!neighbour)continue;
       for(let j=0;j<3;j++){
         const a=neighbour.pts[j],b=neighbour.pts[j+1],axis=neighbour.axes[j];
         const radius=neighbour.size*[9.6,8.3,6.75][j];
-        const run=a.distanceTo(b),end=3*g.end,dist=radius+13;
+        const run=a.distanceTo(b),dist=radius+13;
         const x0=min(a.x,b.x)-dist,x1=max(a.x,b.x)+dist;
-        for(let k=3*g.ring;k<end;k+=3){
-          if(p[k]<x0||p[k]>x1)continue;
-          const x=p[k]-a.x,y=p[k+1]-a.y,z=p[k+2]-a.z;
-          const l=min(run,max(0,x*axis.x+y*axis.y+z*axis.z));
-          const d2=square(x-l*axis.x)+square(y-l*axis.y)+square(z-l*axis.z);
-          if(d2>=dist*dist)continue;
-          const kappa=smooth((dist-sqrt(d2))/13);
-          c[k]*=1-.21*kappa;c[k+1]*=1-.31*kappa;c[k+2]*=1-.33*kappa;
+        // l lies in [0,run]. Bound each residual using those endpoints,
+        // with the same subtraction order as the exact vertex distance.
+        const dx=run*axis.x,dy=run*axis.y,dz=run*axis.z;
+        for(let first=start,i=0;first<end;first+=span,i+=6){
+          if(bounds[i+1]<x0||bounds[i]>x1)continue;
+          const bx=max(0,bounds[i]-a.x-max(0,dx),min(0,dx)-(bounds[i+1]-a.x));
+          const by=max(0,bounds[i+2]-a.y-max(0,dy),min(0,dy)-(bounds[i+3]-a.y));
+          const bz=max(0,bounds[i+4]-a.z-max(0,dz),min(0,dz)-(bounds[i+5]-a.z));
+          if(square(bx)+square(by)+square(bz)>=dist*dist)continue;
+          const limit=min(first+span,end);
+          for(let k=first;k<limit;k+=3){
+            if(p[k]<x0||p[k]>x1)continue;
+            const x=p[k]-a.x,y=p[k+1]-a.y,z=p[k+2]-a.z;
+            const l=min(run,max(0,x*axis.x+y*axis.y+z*axis.z));
+            const d2=square(x-l*axis.x)+square(y-l*axis.y)+square(z-l*axis.z);
+            if(d2>=dist*dist)continue;
+            const kappa=smooth((dist-sqrt(d2))/13);
+            c[k]*=1-.21*kappa;c[k+1]*=1-.31*kappa;c[k+2]*=1-.33*kappa;
+          }
         }
       }
     }
