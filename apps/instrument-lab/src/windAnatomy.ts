@@ -25,7 +25,7 @@ const flesh=0xd38c70,blood=0x792d34,rose=0xe68972;
 const lean=24*PI/180;
 const material=new T.MeshStandardMaterial({vertexColors:true,roughness:.56,side:T.DoubleSide});
 const bell=(x:number)=>exp(-x*x);
-function polish(mesh:T.Mesh){
+function polish<M extends T.Mesh>(mesh:M){
   mesh.castShadow=mesh.receiveShadow=true;
   return mesh;
 }
@@ -46,9 +46,9 @@ class Part {
     const path=new T.CatmullRomCurve3(points.map(p=>new V(...p)));
     this.add(new T.TubeGeometry(path,steps,r,10,false),colour);
   }
-  section(pts:XY[],colour:number,z=0,depth=12,edge=.45){
+  section(pts:XY[],colour:number,z=0,depth=12,edge=.45,steps=5){
     const curve=new T.CatmullRomCurve3(pts.map(([x,y])=>new V(x,y,0)),true);
-    const shape=new T.Shape(curve.getSpacedPoints(pts.length*5).map(v=>new T.Vector2(v.x,v.y)));
+    const shape=new T.Shape(curve.getSpacedPoints(pts.length*steps).map(v=>new T.Vector2(v.x,v.y)));
     const g=new T.ExtrudeGeometry(shape,{depth,bevelSize:edge,bevelThickness:edge,bevelSegments:3});
     this.add(g.translate(0,0,z-depth-edge),colour);
   }
@@ -115,9 +115,42 @@ function dentition(part:Part,up:number){
     root.push([x,y,z]);
     const a=i<2?2.65:r*.93,b=i<3?r:r*1.04;
     part.oval(x,y+up*2,z,a*.76,8.9,b*.75,bone,-.13*up);
-    part.oval(x,edge+up*(height*.54),z,a,height*.56,b,pearl,-.08*up);
-    if(i<2)part.oval(x+.31,edge+up*1.15,z,1.61,1.15,b*.88,pearl);
-    if(i>2)for(const s of [-1,1])part.oval(x,edge+up*1.75,z+s*b*.44,a*.86,1.84,b*.53,pearl);
+    // One continuous crown from the cutting edge to the neck. The
+    // anterior teeth flatten towards the edge. Premolars and molars
+    // have an occlusal groove between the buccal and lingual cusps.
+    const cols=i<2?56:32, rows=i<2?40:24;
+    const crown=new T.SphereGeometry(1,cols,rows);
+    part.add(crown,pearl);
+    const p=crown.getAttribute("position"), c=crown.getAttribute("color");
+    const neck=new T.Color(0xe9c399), enamel=new T.Color(0xfff6e4), gum=new T.Color(0xd99785);
+    const tone=new T.Color();
+    for(let j=0;j<p.count;j++){
+      const t=(1+up*p.getY(j))/2;
+      const curve=(v:number,n:number)=>Math.sign(v)*pow(abs(v),n);
+      const cut=i<2;
+      const u=curve(p.getX(j),cut?.46:.56),v=curve(p.getZ(j),cut?.46:.57);
+      const depth=cut ? .63+.37*T.MathUtils.smoothstep(t,0,.38) : 1;
+      const labial=cut ? (1-t)*(.65-.25*v*v) : 0;
+      const groove=i<2 ? .32*v*v : i===2 ? .82*(u*u+v*v) :
+        .9*bell(v/.26)+(i>=5?.42*bell(u/.24):0);
+      const h=height*(cut?t**1.18:t)+groove*(1-T.MathUtils.smoothstep(t,.06,.29));
+      p.setXYZ(j,x+labial+a*u*depth,edge+up*h,z+b*v*(1.01-.12*t));
+      tone.copy(enamel).lerp(neck,T.MathUtils.smoothstep(t,.28,.93));
+      // Less light between crowns, warmer reflected light near the gum.
+      const interproximal=cut?v*v:u*u;
+      tone.multiplyScalar(1-.29*interproximal**3-.19*T.MathUtils.smoothstep(t,.18,.66));
+      tone.lerp(gum,.24*T.MathUtils.smoothstep(t,.21,.75));
+      c.setXYZ(j,tone.r,tone.g,tone.b);
+    }
+    crown.computeVertexNormals();
+    // Both sides of the parametric seam describe the same enamel.
+    const normals=crown.getAttribute("normal"), normal=new V(), other=new V();
+    for(let q=0;q<=rows;q++){
+      const first=q*(cols+1), last=first+cols;
+      normal.fromBufferAttribute(normals,first).add(other.fromBufferAttribute(normals,last)).normalize();
+      normals.setXYZ(first,normal.x,normal.y,normal.z);
+      normals.setXYZ(last,normal.x,normal.y,normal.z);
+    }
   });
   part.cord(root,5.45,coral,36);
   // Join the gingival margin to the palate (or the mandibular body)
@@ -409,39 +442,147 @@ function oralSection(g:Float32Array){
 const posterior=-98;
 const expand=(x:number,span:number)=>posterior+(x-posterior)*span;
 function diaphragmHeight(x:number,z:number,delta:number){
-  const dome=pow(Math.max(0,1-((x+23)/100)**2),.64)*Math.max(0,1-pow((abs(z)/141-.45)/.62,2));
-  return -295+(z>0?54:47)*dome-delta*(.55+.45*dome);
+  // The costal attachment rises towards the xiphoid. The right dome
+  // sits higher. Join the domes through a continuous central tendon.
+  const anterior=T.MathUtils.smoothstep(x,-58,65);
+  const dome=pow(Math.max(0,1-((x+30)/95)**2),.64)
+    * Math.max(0,1-pow((Math.hypot(z,12)-55)/79,2));
+  const tendon=1-T.MathUtils.smoothstep(Math.hypot(x+23,z*.5),32,73);
+  return -281+45*anterior+(58+7*T.MathUtils.smoothstep(z,-32,32))*dome
+    -delta*(.36+.64*Math.max(dome,tendon));
 }
-function lung(parent:T.Group,side:number){
-  const right=side>0,rows=105,cols=96;
+// Show the bronchi in situ through the anterior pleura. Segmental
+// territories are anatomical landmarks, not separate air reservoirs.
+// One moving shell still encloses each of the two solved volumes.
+function bronchialTree(tree:Part,right:boolean){
+  const side=right?1:-1;
+  const point=(x:number,y:number,z:number):XYZ=>[x,y,z*side];
+  const tube=(points:XYZ[],r0:number,r1:number,colour:number,rings=0)=>{
+    const path=new T.CatmullRomCurve3(points.map(p=>new V(...p)));
+    const steps=Math.max(7,Math.ceil(path.getLength()/3));
+    const g=new T.TubeGeometry(path,steps,1,10,false);
+    const p=g.attributes.position!,v=new V();
+    for(let j=0;j<=steps;j++){
+      const t=j/steps,c=path.getPointAt(t),r=r0+(r1-r0)*t;
+      const band=rings ? .055*cos(2*PI*rings*t) : 0;
+      for(let i=0;i<=10;i++){
+        const k=j*11+i;
+        v.fromBufferAttribute(p,k).sub(c).multiplyScalar(r*(1+band)).add(c);
+        p.setXYZ(k,v.x,v.y,v.z);
+      }
+    }
+    g.computeVertexNormals();
+    tree.add(g,colour);
+    tree.oval(...points.at(-1)!,r1,r1,r1,colour);
+  };
+  // The right main bronchus is shorter, broader and more vertical.
+  // On the left, the lingula belongs to the superior lobe.
+  const root=point(0,0,0),hilum=right?point(-9,-23,24):point(-12,-20,41);
+  const upper=point(-15,right?-2:-7,49);
+  const middle=point(-2,right?-43:-46,49);
+  const lower=point(-26,-68,57);
+  const split=point(-18,-43,right?39:50);
+  tube([root,point(-6,right?-9:-13,right?12:21),hilum],right?7.2:6.4,right?6.4:5.9,0xd8c0a7,6);
+  tube([hilum,split,lower],5.5,3.7,0xb09b8b,9);
+  tube([hilum,upper],4.6,3.4,0xe6c9a8,4);
+  tube([right?split:upper,middle],3.7,2.7,0xd9b38f,4);
+  // One generation of subsegmental divisions follows each segment.
+  function segment(from:XYZ,to:XYZ){
+    const mid=from.map((n,i)=>.45*n+.55*to[i]!) as XYZ;
+    mid[0]+=4;
+    tube([from,mid,to],2.65,1.72,0xe6c29c);
+    const z=side*to[2];
+    for(const s of [-1,1]){
+      const y=to[1]+clamp((to[1]-from[1])*.37,-12,10);
+      const end=point(to[0]-4+s*6,y+4*s,z+s*9);
+      tube([to,end],1.61,.94,0xd4af91);
+      for(const d of [-1,1])
+        tube([end,point(end[0]+3*d,end[1]+5*d,side*end[2]+s*6)],.87,.46,0xc99e85);
+    }
+  }
+  segment(upper,point(-22,37,49));
+  if(right)segment(upper,point(-46,18,66));
+  segment(upper,point(-7,11,72));
+  segment(middle,point(1,-47,72));
+  segment(middle,point(-1,-71,43));
+  segment(split,point(-58,-41,66));
+  if(right)segment(lower,point(-48,-94,32));
+  segment(lower,point(-11,-101,74));
+  segment(lower,point(-32,-111,81));
+  segment(lower,point(-54,-119,60));
+}
+function lung(parent:T.Group,side:number,reveal:boolean){
+  const right=side>0,rows=reveal?132:105,cols=reveal?112:96;
   const root=new T.Group();
   parent.add(root);
-  const tint=new T.Color(),light=new T.Color(0xef9988),dark=new T.Color(0x913944);
+  const tint=new T.Color(),light=new T.Color(0xf1a28c),dark=new T.Color(0x782937);
   const {g,xyz,rgb,finish}=grid(rows,cols);
+  const wash=reveal?new T.BufferAttribute(new Float32Array(xyz.count*4),4):undefined;
   for(let j=0;j<=rows;j++){
     const t=j/rows;
     for(let k=0;k<cols;k++){
       const a=2*PI*k/cols,u=sin(a),v=cos(a),i=j*cols+k;
-      const radial=t<.86?pow(sin(PI/2*t/.86),.42):sqrt(Math.max(0,1-((t-.86)/.14)**2));
-      const width=radial*(right?49:47);
-      const notch=right?0:18*radial*bell((t-.61)/.17)*clamp(v+.24,0,1);
-      const z=side*(50+12*t+width*u+notch);
-      const fissure=radial*bell((t-.505-.228*v)/.012);
-      const minor=right&&v>-.32?bell((t-.427)/.012):0;
-      const shade=1-.57*fissure-.46*minor;
-      const x=-26+radial*(v>0?46*v:72*v)-3*notch/4-3*fissure-2*minor;
+      // A rounded apex above the first rib and a flared costal surface
+      // ending in a narrow rim. The inferior border is lowest posteriorly.
+      const radial=t<.8 ? pow(sin(PI/2*t/.8),.58)
+        : sqrt(Math.max(0,1-((t-.8)/.2)**2));
+      // The oblique fissure falls anteriorly. The horizontal fissure
+      // only runs as far back as its junction with the oblique one.
+      const oblique=.51+.265*v-.035*u;
+      const fissure=bell((t-oblique)/.014);
+      const minor=right?bell((t-.42-.034*v)/.014)*T.MathUtils.smoothstep(oblique,.4,.44):0;
+      const joint=1-(1-fissure)*(1-minor);
+      const w=radial*(1-.066*joint);
+      const medial=clamp(.22-.68*u+.55*v,0,1);
+      // Indent the left anterior margin above the lingula. Preserve
+      // space for the pericardium without cutting the posterior hilum.
+      const notch=right?0:w*medial*(22*bell((t-.61)/.13)-4*bell((t-.765)/.052));
+      const z=side*(50+9*t+w*(right?53:49)*(u<0?u*(1+.20*(1+u)):u)+notch);
+      const x=-25+w*(v>0?59*v:70*v)-.66*notch;
       const base=diaphragmHeight(x,z,0)+102;
       // Round the costophrenic angle back in toward the dome. The
       // diaphragm and both lungs share the same moving contact surface.
-      const y=Math.max(72-241*t,base+2+5*(1-T.MathUtils.smoothstep(t,.75,.93)));
+      // Keep a small pleural interval between the triangles of the
+      // curved base and the coarser moving diaphragm.
+      const edge=Math.min(1,t/.81);
+      const y=72+(base+.65-72)*edge+6*bell((t-.78)/.045);
       xyz.setXYZ(i,x,y,z);
-      const mottling=.042*sin(27*a+11*t)*sin(57*t+6*a)+.046*cos(11*a-41*t);
-      tint.copy(dark).lerp(light,.48+.34*v+mottling).multiplyScalar(shade);
+      const grain=.064*sin(27*a+11*t)*sin(57*t+6*a)+.058*cos(11*a-41*t);
+      const lobule=sin(42*a+7*sin(26*t))*cos(141*t+4*cos(17*a))+sin(51*a-89*t);
+      tint.copy(dark).lerp(light,.41+.18*v+.12*u+w*(grain+.046*lobule))
+        .multiplyScalar(1-.78*joint*radial);
       rgb.setXYZ(i,tint.r,tint.g,tint.b);
+      if(wash){
+        const front=T.MathUtils.smoothstep(v,-.03,.82);
+        const window=front*T.MathUtils.smoothstep(t,.015,.16)*(1-T.MathUtils.smoothstep(t,.69,.86));
+        wash.setXYZW(i,tint.r,tint.g,tint.b,1-.58*window*(1-.98*joint));
+      }
+    }
+  }
+  if(wash){
+    g.setAttribute("color",wash);
+    // With a translucent anterior wall, draw just the facing surface.
+    if(!right){
+      const ix=g.index!.array;
+      for(let i=0;i<ix.length;i+=3){
+        const j=ix[i]!;ix[i]=ix[i+1]!;ix[i+1]=j;
+      }
     }
   }
   finish();
-  const envelope=polish(new T.Mesh(g,material));
+  const surface=wash?new T.MeshStandardMaterial({
+    vertexColors:true,transparent:true,depthWrite:false,roughness:.47
+  }):material;
+  const envelope=polish(new T.Mesh(g,surface));
+  if(wash){
+    // Show the intrapulmonary branches against the far wall of the
+    // same deforming mesh. Keep the spine and posterior ribs outside.
+    envelope.castShadow=false;
+    const inside=new T.MeshStandardMaterial({
+      vertexColors:true,side:T.BackSide,color:0xb57772,roughness:.68
+    });
+    root.add(new T.Mesh(g,inside));
+  }
   envelope.name=right?"Right lung":"Left lung";
   root.add(envelope);
   const rest=xyz.array.slice();
@@ -463,26 +604,41 @@ function lung(parent:T.Group,side:number){
     perMm+=projected*(dy[a]!+dy[b]!+dy[c]!);
   }
   const tree=new Part();
-  const point=(y:number,z:number,x=20):XYZ=>[x,y,side*z];
-  const fork=point(right?-34:-28,39,19);
-  const stem=[point(1,0,3),point(-11,17,10),fork,point(-54,48),point(-93,58,15)];
-  tree.cord(stem,6.1,cartilage);
-  const path=new T.CatmullRomCurve3(stem.map(a=>new V(...a)));
-  const tips:XY[]=right?[[43,45],[27,76],[-9,84],[-53,90],[-82,42],[-108,86],[-124,70]]:
-    [[43,42],[20,78],[-12,87],[-68,87],[-110,85],[-126,61]];
-  for(const [height,span] of tips){
-    const start=path.getPointAt(clamp(.18-height*.005,.24,.92));
-    const h=start.y,at=abs(start.z);
-    const mid=point(.56*height+.44*h,(span+at)/2,22);
-    const cap=point(height,span,13);
-    tree.cord([start.toArray(),mid,cap],2.55,0xdbbf98);
-    for(const sign of [-1,1]){
-      tree.cord([mid,point(.78*height+.22*h+sign*3,.78*span+.22*at,19),
-        point(height+sign*8,span-sign*10,8)],1.28,cartilage);
+  if(reveal)bronchialTree(tree,right);
+  else {
+    const point=(y:number,z:number,x=20):XYZ=>[x,y,side*z];
+    const fork=point(right?-34:-28,39,19);
+    const stem=[point(1,0,3),point(-11,17,10),fork,point(-54,48),point(-93,58,15)];
+    tree.cord(stem,6.1,cartilage);
+    const path=new T.CatmullRomCurve3(stem.map(a=>new V(...a)));
+    const tips:XY[]=right?[[43,45],[27,76],[-9,84],[-53,90],[-82,42],[-108,86],[-124,70]]:
+      [[43,42],[20,78],[-12,87],[-68,87],[-110,85],[-126,61]];
+    for(const [height,span] of tips){
+      const start=path.getPointAt(clamp(.18-height*.005,.24,.92));
+      const h=start.y,at=abs(start.z);
+      const mid=point(.56*height+.44*h,(span+at)/2,22);
+      const cap=point(height,span,13);
+      tree.cord([start.toArray(),mid,cap],2.55,0xdbbf98);
+      for(const sign of [-1,1]){
+        tree.cord([mid,point(.78*height+.22*h+sign*3,.78*span+.22*at,19),
+          point(height+sign*8,span-sign*10,8)],1.28,cartilage);
+      }
     }
   }
   const branches=tree.build(root);
   const bend=deform(branches),b=branches.geometry.attributes.position!;
+  // The basal segments fan over the domes. Map their last divisions into
+  // the local depth below the hila, keeping both bifurcations and tips
+  // above the pleura even at the end of expiration.
+  const basal=Float32Array.from({length:b.count},(_,i)=>{
+    const floor=diaphragmHeight(b.getX(i),b.getZ(i),0)+102;
+    const depth=Math.max(0,-b.getY(i)-40)/112;
+    return depth*(floor+152);
+  });
+  const travel=Float32Array.from({length:b.count},(_,i)=>{
+    const x=b.getX(i),z=b.getZ(i);
+    return (diaphragmHeight(x,z,1)-diaphragmHeight(x,z,0))*T.MathUtils.smoothstep(-b.getY(i),0,152);
+  });
   return (ml:number,descent:number)=>{
     const portion=right?1-adult.left_fraction:adult.left_fraction;
     const volume=ml+portion*adult.residual_m3*1e6;
@@ -493,15 +649,14 @@ function lung(parent:T.Group,side:number){
     }
     finish();
     bend((x,y,z,i)=>{
-      const f=T.MathUtils.smoothstep(-y,0,152);
       const carry=T.MathUtils.smoothstep(abs(z),6,37);
-      b.setXYZ(i,expand(x,1+(span-1)*carry),y-descent*f*.79,z*(1+(span-1)*carry));
+      b.setXYZ(i,expand(x,1+(span-1)*carry),y+basal[i]!+descent*travel[i]!,z*(1+(span-1)*carry));
     });
     return span;
   };
 }
 
-function chest(){
+function chest(showCage=false){
   const root=new T.Group(),wall=new Part();
   root.rotation.z=lean;
   root.position.set(-80,-62,0);
@@ -517,10 +672,37 @@ function chest(){
   }
   wall.build(root);
   const spine=new Part(),ribs:{joint:T.Group;axis:T.Vector3}[]=[];
-  // The sternum and anterior ends are removed to expose the organs.
+  // A removable anterior wall. The first seven cartilage pairs meet the
+  // breastbone. The next three join the arch above them. The last two
+  // float. Landmarks in mm are illustrative (OpenStax A&P, section 7.4).
+  const front=new T.Group(),links:((rise:number)=>void)[]=[];
+  const margins=new Map<number,{at:T.Vector3;shift:T.Vector3}>();
+  if(showCage){
+    root.add(front);
+    const plate=new Part();
+    plate.section([[61,-40],[69,-37],[79,-80],[88,-154],[88,-184],[83,-188],
+      [77,-159],[69,-83]],bone,10,20,2,12);
+    plate.oval(69,-56,0,8,22,21,bone,-.22);
+    plate.oval(74,-79,0,6.4,3.3,14,0xb7b8a2);
+    plate.oval(86,-193,0,4,17,6,cartilage,.17);
+    for(const s of [-1,1]){
+      plate.oval(66,-42,s*14,8,8,9,bone);
+      plate.cord([[68,-40,s*16],[79,-36,s*41],[74,-29,s*76],
+        [43,-18,s*113],[38,-22,s*145]],6.5,bone,44);
+      plate.oval(38,-22,s*145,10,5.4,9,bone);
+    }
+    const breast=plate.build(front);
+    links.push(rise=>breast.position.y=rise);
+    front.visible=false;
+  }
   for(let j=0;j<12;j++){
-    const r=102+45*sin(PI*(j+.18)/15),top=-33-20*j;
-    const arc=j<9?2.27:[2.05,1.65,1.34][j-9]!;
+    const r=showCage ? [76,91,106,117,126,133,138,140,139,135,134,120][j]!
+      : 102+45*sin(PI*(j+.18)/15);
+    const top=-33-20*j;
+    // The floating ribs follow the posterolateral wall. The shortest
+    // ends by the flank, well behind the anterior costal arch.
+    const arc=j<9?2.27:(showCage?[2.05,1.53,.81]:[2.05,1.65,1.34])[j-9]!;
+    const forward=showCage&&j>=10 ? (j===10?91:75) : 112;
     // The last two pairs have short, free anterior ends. Carrying
     // the full drop to the tip would put them below the costal margin.
     const drop=(34+3*Math.min(j,8))*arc/2.27;
@@ -530,31 +712,87 @@ function chest(){
       root.add(joint);
       const line=Array.from({length:14},(_,k)=>{
         const a=k/13*arc;
-        return [112*(1-cos(a)),-drop*pow(k/13,1.39),s*r*sin(a)] as XYZ;
+        return [forward*(1-cos(a)),-drop*pow(k/13,1.39),s*r*sin(a)] as XYZ;
       });
-      rib.cord(line,4.55,bone,24);
+      if(showCage){
+        // A narrow neck behind the tubercle, then a curved, flattened
+        // shaft. The broad face of the first rib lies almost horizontal.
+        const path=new T.CatmullRomCurve3(line.map(p=>new V(...p)));
+        const shaft=new T.TubeGeometry(path,48,4.5,16,false);
+        const pos=shaft.attributes.position!;
+        for(let k=0;k<=48;k++){
+          const t=k/48,centre=path.getPointAt(t);
+          const neck=1-.24*bell((t-.095)/.07);
+          const flat=T.MathUtils.smoothstep(t,.06,.34);
+          const broad=neck*(1+.46*flat),thin=neck*(1-.35*flat);
+          for(let h=0;h<=16;h++){
+            const i=k*17+h,v=new V().fromBufferAttribute(pos,i).sub(centre);
+            v.multiply(j===0 ? new V(broad,thin,broad) : new V(thin,broad,thin));
+            pos.setXYZ(i,...v.add(centre).toArray());
+          }
+        }
+        shaft.computeVertexNormals();
+        rib.add(shaft,bone);
+        rib.oval(0,0,0,6,5.4,6.3,bone);
+        rib.oval(...line[2]!,5.2,5.4,5.2,bone);
+      }else rib.cord(line,4.55,bone,44);
       rib.oval(...line.at(-1)!,4.56,4.56,4.56,j<10?cartilage:bone);
       rib.build(joint);
       // Upper ribs lift anteriorly. Lower ones swing laterally. Each
       // rotation preserves the length of the rib and its spinal joint.
       ribs.push({joint,axis:new V(-s*(.24+j/15),0,1-j/16).normalize()});
+      if(showCage&&j<10){
+        const cap=new V(...line.at(-1)!),at=cap.clone().add(joint.position);
+        const rim=new Part();
+        // Each false rib joins the preceding cartilage at a knot on
+        // its curve. Carry that knot's actual displacement into the
+        // next strip, in order from the sternum out to the margin.
+        const previous=j>=7 ? margins.get(s)! : undefined;
+        const end=previous?.at??new V(69+3*j,[-53,-79,-102,-126,-146,-164,-181][j]!,s*(j?10:17));
+        const knee=new V(end.x+(j>=7?-4:3),at.y+(j<3?2:-4),end.z+.48*(at.z-end.z));
+        const shift=new V();
+        margins.set(s,{at:knee,shift});
+        rim.cord([at.toArray(),[at.x+10,at.y-3,s*(abs(at.z)-9)],
+          knee.toArray(),end.toArray()],4.45,0xc6d2c3,32);
+        const strap=rim.build(front),warp=deform(strap);
+        const pos=strap.geometry.getAttribute("position"),d=new V(),base=new V();
+        const span=at.clone().sub(end);
+        const blend=(x:number,y:number,z:number)=>T.MathUtils.smoothstep(
+          (x-end.x)*span.x+(y-end.y)*span.y+(z-end.z)*span.z,0,span.lengthSq());
+        links.push(rise=>{
+          d.copy(cap).applyQuaternion(joint.quaternion).sub(cap);
+          if(previous)base.copy(previous.shift);
+          else base.set(0,rise,0);
+          shift.copy(base).lerp(d,blend(knee.x,knee.y,knee.z));
+          d.sub(base);
+          warp((x,y,z,i)=>{
+            const w=blend(x,y,z);
+            pos.setXYZ(i,x+base.x+w*d.x,y+base.y+w*d.y,z+base.z+w*d.z);
+          });
+        });
+      }
     }
     spine.oval(-118,top,0,15,9.7,20,bone);
     spine.oval(-116,top-9.8,0,12,2,16,cartilage);
   }
   spine.build(root);
   const hilum=new T.Group();hilum.position.y=-102;root.add(hilum);
-  const left=lung(hilum,-1),right=lung(hilum,1);
-  const {g,xyz,rgb,finish}=grid(32,80,false);
+  const left=lung(hilum,-1,showCage),right=lung(hilum,1,showCage);
+  const {g,xyz,rgb,finish}=grid(56,96,false);
   const diaphragm=polish(new T.Mesh(g,material));
   root.add(diaphragm);
-  const a=new T.Color(0x8d3331),b=new T.Color(0xf18666),c=new T.Color(0xfadca1),d=new T.Color();
-  for(let j=0;j<=32;j++)for(let k=0;k<=80;k++){
-    const i=j*81+k,x=j/16-1,z=k/40-1;
-    const dome=pow(Math.max(0,1-x*x),.64)*Math.max(0,1-pow((abs(z)-.45)/.62,2));
-    const px=100*x-23,pz=141*z*sqrt(1-.8*x*x);
+  const a=new T.Color(0x75202b),b=new T.Color(0xe58b70),c=new T.Color(0xf2d4ab),d=new T.Color();
+  for(let j=0;j<=56;j++)for(let k=0;k<=96;k++){
+    const i=j*97+k,x=j/28-1,z=k/48-1;
+    // Fit the outer margin inside the costal arch. Round the posterior
+    // recesses around the spine. Fibres converge on three tendon leaves.
+    const pz=118*z*pow(1-.999*abs(x)**2.5,1/2.5);
+    const px=85*x-25+12*bell(pz/24)*T.MathUtils.smoothstep(-x,.66,1);
     xyz.setXYZ(i,px,diaphragmHeight(px,pz,0),pz);
-    d.copy(a).lerp(b,.46+.13*cos(53*Math.atan2(z,x))).lerp(c,T.MathUtils.smoothstep(dome,.77,.95));
+    const leaf=Math.min(Math.hypot((px-5)/23,pz/41),Math.hypot((px+24)/27,(abs(pz)-35)/32));
+    const phi=Math.atan2(pz,px+17);
+    d.copy(a).lerp(b,.43+.13*cos(71*phi+3*x)+.085*sin(38*phi))
+      .lerp(c,1-T.MathUtils.smoothstep(leaf,.83,1.07));
     rgb.setXYZ(i,d.r,d.g,d.b);
   }
   const rest=xyz.array.slice();
@@ -569,6 +807,7 @@ function chest(){
       *1e-3/adult.diaphragm_area_m2;
     const swing=Math.atan2(stroke,230);
     for(const {joint,axis} of ribs)joint.quaternion.setFromAxisAngle(axis,swing);
+    for(const move of links)move(190*sin(swing));
     for(let i=0;i<xyz.count;i++){
       // The solver reports displacement of the central tendon. The ribs
       // move outward, the domes flatten and the attachments move less.
@@ -579,7 +818,7 @@ function chest(){
     finish();
     return true;
   }
-  return {root,poseMl,pose:(p:Float32Array)=>poseMl(p[128]!,p[129]!,p[133]!)};
+  return {root,front,poseMl,pose:(p:Float32Array)=>poseMl(p[128]!,p[129]!,p[133]!)};
 }
 
 // The tube and wrist frames are held fixed. Solve the elbow circle once

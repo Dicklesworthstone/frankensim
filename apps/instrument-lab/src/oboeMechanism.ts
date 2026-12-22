@@ -358,27 +358,41 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
       [0,dy+.59*c,dz+.59*s,1.08,.52],[0,dy+.68*c,dz+center*.54,.27,.12]));
     const touch=touches.get(i);
     const button = new T.Object3D();
+    let relay:((lift:number)=>void)|undefined;
     if(touch) {
       const [tx,ty,tz]=touch;
       const u=tx-x,v=ty-y,w=tz-z,lead=Math.sign(u), hand=Math.sign(tz);
       // Follow the face of the spatula through the actual sleeve arc.
       // The thumb meets the underside, the little fingers the top face.
       button.position.set(u-lead,v+(ty<0 ? -1.25 : 1.25),w);
-      pivot.add(button);
-      // Thin relay past neighbouring cups. The remote levers are an
-      // illustration of the connection, not a measured linkage ratio.
+      // On the three solved indirect keys the finger and pad have
+      // equal throws, but different moment arms. A shared rotation
+      // would more than double the little fingers' displacement.
+      const coupled=i===2||i===20||i===21;
+      const carrier=coupled?new T.Group():pivot;
+      const lever:Batch=coupled?new Map():moving;
+      carrier.add(button);
+      if(coupled){
+        carrier.position.copy(pivot.position);
+        parent.add(carrier);
+        const h=button.position.y, length=hypot(h,w), start=asin(h/length);
+        relay=fraction=>{
+          carrier.rotation.x=-Math.sign(w)*(asin((h+travel*fraction)/length)-start);
+        };
+      }
       const start=Math.abs(u)>24 ? u-lead*15 : lead*3;
       if(Math.abs(start)>4) {
         const rise=i===22 ? 4 : -1.86;
         const out=i===22 ? -4.1 : side*(i===21 ? 5.73 : 3.63);
-        add(moving,silver,chase([offset,0,0,1.53,1.21],[lead*6,rise,out,1.13,.96],
+        add(lever,silver,chase([offset,0,0,1.53,1.21],[lead*6,rise,out,1.13,.96],
           [start*.44,rise,out,1.08,.92],[start,rise,out,1.16,.98],[start+lead,0,0,1.37,1.04]));
       }
       const high=ty<0 ? -3 : v+1;
-      add(moving,silver,chase([start,0,0,1.52,1.14],[start+lead*4,high*.67,w*.5,1.67,.93],
+      add(lever,silver,chase([start,0,0,1.52,1.14],[start+lead*4,high*.67,w*.5,1.67,.93],
         [u-6*lead,v-.62,w-2.1*hand,1.65,.92],[u-lead,v,w,3.74,1.25],
         [u+3*lead,v+.47,w+hand,3.94,1.08],[u+6*lead,v+1.32,w+1.52*hand,2.78,.82],
         [u+7*lead,v+1.65,w+1.75*hand,.13,.14]));
+      if(coupled) join(carrier,lever);
     }
     join(pivot,moving);
     const pin=new T.Object3D();
@@ -387,6 +401,7 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
     const arm=hypot(radial,tangent), rest=asin(radial/arm);
     return {x,seat,angle,body,pin,button:touch ? button : pin,lift:(fraction:number)=>{
       pivot.rotation.x=-Math.sign(tangent)*(asin((radial+travel*fraction)/arm)-rest);
+      relay?.(fraction);
     }};
   });
   join(parent,fixed);

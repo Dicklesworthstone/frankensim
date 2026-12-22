@@ -38,7 +38,19 @@
           <option value="-1">Both hands</option>
         </select>
         <span id="contact"></span>
-        <input id="position" type="range" min="0" max="47" step="1" value="0" disabled aria-label="Inspect captured motion">
+        <div id="timingStrip" title="Drag through the captured attack. Change between Hands and Mouth to inspect the same instant.">
+          <div aria-hidden="true"><span>Tip · N</span><span id="fingerLabel">Key · mm</span></div>
+          <div class="lanes">
+            <svg viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M0 17H200M0 35H200" stroke="#445758"/>
+              <path id="tongueCurve" stroke="#ffbb76"/>
+              <path id="keyCurve" stroke="#73efda"/>
+              <path id="timeMarker" stroke="white" d="M0 0V36"/>
+            </svg>
+            <input id="position" type="range" min="0" max="47" step="1" value="0" disabled aria-label="Inspect captured motion">
+          </div>
+        </div>
+        <button id="lips" aria-pressed="false" title="See both lips close on the blades" hidden>Lips</button>
         <button id="inside" aria-pressed="false" title="See bones and tendons">Anatomy</button>
         <button id="replay" aria-pressed="false" title="See the last change of fingering at 1/18 speed" disabled>Replay</button>
       </div>
@@ -47,13 +59,23 @@
       <div class="read"><b id="note">—</b><div><span class="label">Measured</span><strong id="hz">— Hz</strong></div>
         <div><span class="label">Aperture</span><strong id="gap">— μm</strong></div></div>
       <canvas id="trace" aria-label="Last 21 milliseconds of dry microphone pressure"></canvas>
-      <div class="ends"><span id="pa">0.00 kPa</span><span>21 ms · ±1 Pa</span></div>
+      <div class="ends"><span id="pa">0.00 kPa</span><span id="scale">21 ms · ±1 Pa</span></div>
       <label for="breath">Breath <output id="pressure"></output></label>
       <input type="range" id="breath" min="0" max="108" value="100">
       <label for="vibrato">Vibrato <output id="depth"></output></label>
       <input type="range" id="vibrato" value="45">
       <label for="room">Room <output id="mix"></output></label>
       <input type="range" id="room" value="64">
+      <div class="listening">
+        <label for="mic">Mic</label>
+        <select id="mic">
+          <option value="1">Above keys</option>
+          <option value="3">Close up</option>
+          <option value="2">Beside bell</option>
+          <option value="0">Beyond bell</option>
+        </select>
+        <button id="paths" data-view="sound" aria-pressed="false" title="See the paths from the holes and bell to the microphone">Paths</button>
+      </div>
     </section>
   </div>
   <section class="manual" aria-label="Live keyboard">
@@ -107,14 +129,16 @@
     <p>One wet double reed, one air column. Try holding <kbd>N</kbd> and pressing <kbd>Q</kbd>, then lift <kbd>Q</kbd> to return. Tap Space to interrupt the air with the tongue. The lower row starts at C4, the upper at C5. Use the row above each for sharps. Escape stops the sound.</p>
     <p>The keys choose fingerings and a player’s breath and lip settings. Five pressure solves per sample move the cane and the air in 304 cells, with 23 moving vents. The microphone hears the resulting vibration. Its measured pitch can drift, split or jump a register. The pitch display never corrects it.</p>
     <p>In Hands, play A4 then C5 and choose Replay. The last change of fingering runs 18 times slower while the audio stays live. Watch a finger lift, then see the spring open the key. Choose a finger to see its contact force and key travel. Anatomy exposes the bones and tendons.</p>
+    <p>Drag the white line to compare tongue force in amber with key travel in mint. Each point is one observation, 2.67 ms apart. Switch between Hands and Mouth to follow the same attack. Try overlapping two notes in Slur, then in Detached. Does the tongue touch before the key seats?</p>
     <p>In Mouth, tap Space while holding a key. Choose Zoom to see the tongue meet the lower blade. When the tip drops away, the air sets the blades moving again. Replay or drag through the last attack in steps of 2.67 ms. The readout shows tongue force during contact, then clearance in millimetres. The two lip forces are upper and lower. The waveform, measured pitch and aperture stay live.</p>
     <p>Each lip presses a blade, supported by the teeth. The lower teeth follow the jaw. The tongue meets a moving surface. Only the slower lip load changes the working opening. The reed model includes fast tissue inertia and damping. The shapes illustrate a section through those contacts. They are estimates for an adult player.</p>
-    <p>In Breath, sustain a note and watch the two lungs empty. Their volume above residual limits how much pressure you can produce. The diaphragm rises. Rest between phrases to draw more air. The solver accounts for that rest when the next phrase begins.</p>
+    <p>In Breath, hold a note for several seconds and watch the diaphragm rise. The air left above the residual lung volume limits the pressure you can produce. Release the key. Air enters at the corners of the mouth and the diaphragm descends. The two lungs refill at different rates. A new note interrupts the draw. This quiet interval is silent in live play.</p>
     <p>Press <kbd>Z</kbd> for C4, then <kbd>E</kbd> for E5. On low C, both little fingers move the long levers and the right one shades the opening. On high E, the left thumb opens a register vent. Nine digits act on springs through soft pads. The right thumb rests under the lower joint. The grip and lever geometry are estimates. The springs use flute measurements. The other 14 vents take 10 ms for a full stroke.</p>
-    <p>Breath also changes lip opening. Vibrato grows on sustained notes. Room blends a microphone 50 cm beyond the bell with a spaced pair in a small club, computed from the same signal and a simulated room response. The dry signal uses 20 Pa full scale. The live player and room differ from the Partita. No recorded notes are loaded.</p>
+    <p>Breath also changes lip opening. Vibrato grows on sustained notes. Room blends the selected microphone with a spaced pair in a small club, computed from the same signal and a simulated room response. The dry signal uses 20 Pa full scale. The live player and room differ from the Partita. No recorded notes are loaded.</p>
+    <p>Hold one note, turn Room down and move the mic. Open holes and the bell send sound along different paths. Their waves reinforce or cancel at the capsule. Paths shows the travel times and instantaneous flow at the outlets. Amber flows out and blue flows in. Changing position leaves the reed and fingers alone. The microphones crossfade over 2.7 ms once sound has reached the new one.</p>
     <p>Aperture is the area-equivalent height of the slit. Volume sets one monitor gain for every key, initially 4×. Set it to 1 for the original microphone level.</p>
     <p>The acoustic shape behind the lips stays fixed. The room uses one source at the bell. The Partita also follows the separate outlets along the bore. The player times gestures in samples. A late command waits for the next available point in the same 128-frame cycle. It cannot change sound already in the queue.</p>
-    <p><span id="timing"></span> Direct audio follows the keyboard on the audio thread. Buffered audio lets the solver work up to 96 ms ahead to absorb short delays. <a id="latency"></a></p>
+    <p><span id="timing"></span> <a id="latency"></a></p>
     <p id="renderer"></p>
   </details>
 </main>

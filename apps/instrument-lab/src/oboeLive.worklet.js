@@ -25,7 +25,7 @@ const phrase = [
 const fingers = [
   // Low C with the B pad down, the bell vent open and hole 21 shaded.
   // The weaker attack on three open vents can start two separate modes.
-  [5242880, 6900, 385, 0.18, 20, 0.81],
+  [5242880, 7100, 402, 0.055, 20, 0.965],
   // Keep the right little finger down under C sharp. A fully open
   // lower joint leaves the note very sharp at a strong dynamic.
   [6815744, 5400, 301, 0, 19, 0.74],
@@ -33,25 +33,27 @@ const fingers = [
   [7733248, 5511, 311, 0.03, 17, 0.54],
   [7667712, 6380, 377, 0, 16, 0.6],
   [7634944, 4910, 282, 0],
-  [7675904, 5710, 315, 0.18],
-  [7688192, 6250, 350, 0.14, 12, 0.78],
+  // Fork through F while holding its vent part way. This keeps the
+  // lower mode sounding even on a soft D or a very strong descent.
+  [7708672, 5710, 315, 0.18, 15, 0.32],
+  [7688192, 6440, 375, 0.02, 12, 0.78],
   [7694336, 6400, 343, 0],
   [7627776, 6250, 335, 0.07],
   [7697664, 5800, 317, 0],
   [7697536, 5600, 328, 0],
-  [7697600, 5500, 316, 0],
-  [7699904, 6600, 295, 0.42],
+  [7697600, 5500, 300, 0],
+  [7699904, 6600, 271, 0.42],
   [7602208, 5790, 330, 0],
-  [8126468, 6466, 288, 0],
+  [8126468, 6466, 265, 0],
   [7667716, 7140, 379, 0.06],
-  [7405572, 8180, 313, 0.43],
+  [7405572, 8180, 288, 0.43],
   [7438340, 8970, 330, 0.76],
   [7696388, 8550, 397, 0.43],
-  [7698436, 8750, 383, 0.43],
-  [7697409, 8930, 383, 0.43],
+  [7698436, 8750, 352, 0.43],
+  [7697409, 8930, 352, 0.43],
   [7698441, 10300, 320, 0.51, 3, 0.71],
   [7693441, 9644, 366, 0.76],
-  [7699649, 9300, 337, 0.71],
+  [7699649, 9300, 310, 0.71],
 ];
 
 export function instrument(api) {
@@ -68,12 +70,18 @@ export function instrument(api) {
     });
   }
   const geometry = { bore: rows(31, 2), holes: rows(23, 3) };
+  const [[places, soundSpeed]] = rows(1, 2);
+  if (places !== 4 || !(soundSpeed > 300 && soundSpeed < 400))
+    throw Error("Unexpected microphone geometry");
+  geometry.listening = { soundSpeed, seats: rows(places, 2), outlets: rows(23, 3) };
+  if (!api.oboe_listen(1)) throw Error("Cannot position the microphone");
   if (!api.oboe_touch(64 / 127)) throw Error("Cannot initialise the fingers");
   if (!api.oboe_breath(0)) throw Error("Cannot initialise the airway");
   const rest = api.oboe_block(0, 0, 0.00032, 0, 0, 23, 0);
   if (!rest) throw Error("Cannot seat the pads");
   const idle = new Float32Array(api.memory.buffer, rest + 4 * block, probes).slice();
   let key = 0,
+    from = -1,
     held = false,
     breath = 1,
     vibrato = 0.45,
@@ -104,6 +112,13 @@ export function instrument(api) {
   // may already have computed a block. Preserve the within-block phase
   // of a late event and move subsequent events by the same delay.
   function play(event, frame = clock) {
+    // The observer is independent of the player's sample clock. A mic
+    // switch must not interrupt a ramp or shift the next MIDI timestamp.
+    if ("mic" in event) {
+      if (!Number.isInteger(event.mic) || !api.oboe_listen(event.mic))
+        throw Error("Unknown microphone");
+      return;
+    }
     if (event.stop) {
       events.length = 0;
       if (event.stamp !== undefined) {
@@ -177,18 +192,27 @@ export function instrument(api) {
     const tap = !held || event.tongue || repeat;
     // Allow the right hand to finish its longer closures on the way
     // down. G to E needs the same help as a wider descent to E.
-    const down = held && (event.key === 4 && key >= 7 || event.key === 0 && key >= 5);
+    const down = held && (event.key < 7 && key >= event.key + 2 || event.key === 13 && key >= 21);
     touch = stroke === "detached" && held ? attack + 12 : tap ? attack
       : stroke === "slur" ? 0 : down ? attack + 3
       : crossing || stroke === "portato" ? Math.max(3, attack - 1) : 0;
     // On the forked F sharp the two spring returns are still moving
     // on a quick attack. Keep the tongue seated until the fingers clear.
     if (!held && event.key === 6) touch += 5;
-    load = stroke === "portato" && held ? 0.38 + 0.14 * strength : 0.64 + 0.08 * strength;
+    // The low C extension also needs time for the pads to close,
+    // even when the performer strikes hard. Leave slurs untouched.
+    if (event.key === 0 && touch > 0) touch = Math.max(touch, 5);
+    load = stroke === "portato" ? 0.38 + 0.14 * strength : 0.64 + 0.08 * strength;
+    if (held && event.key === 3 && stroke === "natural") touch = Math.max(touch, 12);
+    if (held && !repeat && event.key === 13 && stroke === "natural") {
+      touch = 6;
+      load = 0.20;
+    }
     if (!held) wind = 0;
     // Leave the keys in place on a repeated note, except on A.
     // The sustained fork can jump register on a second impulse.
     if (!repeat || key === 9) age = 0;
+    from = held ? key : -1;
     key = event.key;
     held = true;
     tail = decay;
@@ -211,9 +235,102 @@ export function instrument(api) {
   }
   function command() {
     let [mask, p, opening, lip, h = 23, lift = 0] = fingers[key];
+    const slur = stroke === "slur";
+    // On a long descent to C, let the left little finger follow the
+    // right. Keep the low B vent free through the attack. Closing both
+    // extensions together can leave the column on its second mode.
+    if (slur && from >= 4 && key === 0 && age < 47) mask |= 1 << 21;
+    if (slur && from >= 4 && key === 0 && age < 24) {
+      const x = Math.min(1, (24 - age) / 10);
+      const a = x * x * (3 - 2 * x);
+      if (age < 8) mask |= 1 << 15;
+      lip -= 0.05 * a;
+      opening *= 1 + 0.04 * a;
+    }
+    // Carry the wind on a descent. The low extensions need travel
+    // time on the right pinky. Let the F vent stand open during the
+    // stroke, then release the low B lever after the ring finger lands.
+    if (slur && from >= 7 && key >= 1 && key <= 3 && age < 86) {
+      const start = Math.min(1, (86 - age) / 48);
+      const w = start * start * (3 - 2 * start);
+      if (key === 1) {
+        p += (6450 - p) * w;
+        opening += (360 - opening) * w;
+      } else {
+        if (age < 38) mask &= ~(1 << 21);
+        p += ((key === 2 ? 6600 : 6760) - p) * w;
+        opening += ((key === 2 ? 361 : 379) - opening) * w;
+        lift += ((key === 2 ? 1 : 0.9) - lift) * w;
+      }
+      const time = key === 3 ? 9 : 13;
+      if (age < time) {
+        mask |= 1 << 15;
+        if (key === 1) lift = 0.95;
+      }
+      const u = Math.max(0, Math.min(1, (time + 7 - age) / 7));
+      const startAir = u * u * (3 - 2 * u);
+      p *= 1 + (key === 1 ? 0.05 : 0.03) * startAir;
+      opening *= 1 + (key === 1 ? 0.03 : 0.015) * startAir;
+    }
+    if (slur && key === 3 && from >= 14 && age < 31) {
+      // As the octave vent closes, let the lower blade drop away
+      // from the lip. Keep the tongue clear through the descent.
+      if (age < 25) mask |= 1 << 21;
+      const u = Math.min(1, (31 - age) / 12);
+      const w = u * u * (3 - 2 * u);
+      opening *= 1 + 0.09 * w;
+      lip -= 0.06 * w;
+    }
+    // The tongue stays clear on these octave drops. Roll the lip
+    // across the reed while the octave key springs back.
+    if (slur && from >= 14 && age < 17) {
+      const u = Math.min(1, (17 - age) / 7);
+      const w = u * u * (3 - 2 * u);
+      if (key === 8) opening *= 1 + 0.16 * w;
+      if (key === 9) {
+        p *= 1 - 0.06 * w;
+        opening *= 1 + 0.02 * w;
+        lip -= 0.05 * w;
+      }
+      if (key >= 4 && key <= 6) {
+        p *= 1 + 0.03 * w;
+        opening *= 1 - 0.055 * w;
+        lip += 0.05 * w;
+      }
+    }
+    if (slur && key === 13 && from >= 20 && age < 21) {
+      const w = Math.min(1, (21 - age) / 10);
+      lip -= 0.26 * w;
+      opening *= 1 + 0.11 * w;
+      p *= 1 - 0.24 * w;
+    }
+    if (slur && key === 13 && age < 23) {
+      const x = Math.min(1, (23 - age) / 11);
+      const a = x * x * (3 - 2 * x);
+      opening *= 1 + 0.11 * a;
+      lip -= 0.19 * a;
+      p *= 1 - 0.01 * a;
+    }
+    if (key === 6 && age > 12)
+      opening *= 1 - 0.05 * Math.min(1, (age - 12) / 20);
+    if (key === 6 && age < 40) {
+      // A slurred descent can leave the long air column vibrating
+      // on its second mode. Let the F vent open while the pads seat
+      // and roll the lip back before closing down to a partial lift.
+      const x = Math.min(1, (40 - age) / 12);
+      const w = x * x * (3 - 2 * x);
+      if (slur && from >= 7) {
+        opening *= 1 + 0.08 * w;
+        lip = Math.max(0, lip - 0.14 * w);
+        lift += (1 - lift) * w;
+      } else if (stroke === "portato") lift += (1 - lift) * w;
+    }
     // Let the right ring finger lift clear before half-holing E4.
     // Asking for the partial stroke from rest tends to overblow the entry.
     if (key === 4 && age < 14) h = 23;
+    // Let the low C spring finish its travel before shading the vent.
+    // The partial opening at release can launch the second register.
+    if (key === 0 && age < 24) h = 23;
     // Let the right index spring return freely on the way to G and
     // A-flat. Seating it on the first stroke can start the upper mode.
     if (key === 7 && age < 14) {
@@ -222,32 +339,42 @@ export function instrument(api) {
     }
     if (key === 8 && age < 24) mask = 7698432;
     if (key === 9) {
-      // A4 can start on the next bore mode. Leave holes 9 and 10
-      // uncovered for 19 ms, then close 13 and 17 as breath and lip
-      // approach the sustained fork. The pads still travel in the solve.
-      if (age < 7) mask = 7698176;
-      else if (age < 44) mask = 7697408;
-      const t = Math.min(1, Math.max(0, (age - 35) / 60));
-      const u = t * t * (3 - 2 * t);
-      p = 5600 + u * (p - 5600);
-      opening = 312 + u * (opening - 312);
-      lip = 0.02 + u * (lip - 0.02);
+      if (age < 15) mask = 7699456;
+      // The first stroke starts on an empty column. A repetition has
+      // air in motion and needs more space while the tongue moves away.
+      const u = Math.max(0, Math.min(1, (32 - age) / 15));
+      const w = u * u * (3 - 2 * u);
+      if (from < 0) {
+        p *= 1 + 0.055 * w;
+        opening *= 1 - 0.025 * w;
+        lip -= 0.06 * w;
+      } else if (from === 9) opening *= 1 + 0.08 * w;
     }
     // Ease the breath for a connected ending. A detached stroke uses
     // the tongue against the moving tips while pressure is still high.
     const stopping = decay - tail;
-    const cutoff = stroke === "detached" ? 0
-      : Math.round(0.55 * (release - 8));
+    // End a connected tone on the breath. After a tongue stop, relax
+    // the muscle over 32 ms while keeping the tip near the blades.
+    // Jumping directly to the resting posture lets the compressed
+    // blades spring apart and pumps another pulse through the bore.
+    const stop = stroke === "detached" || stroke === "portato";
+    const cutoff = stroke === "detached" ? 0 : Math.round(0.55 * (release - 8));
+    const ease = Math.max(0, Math.min(1, (stopping - release + 1) / 12));
     const tongue = held ? (touch > 0 ? load : 0)
-      : stroke === "slur" || stopping < cutoff || stopping >= release + 5 ? 0 : 0.68;
+      : !stop || stopping < cutoff ? 0 : 0.68 * (1 - ease * ease * (3 - 2 * ease));
     const depth = vibrato * Math.min(1, Math.max(0, (wind - 48) / 100));
-    const pulse = depth * Math.sin((2 * Math.PI * 5.3 * clock) / rate);
+    // Continue the player's breath pulse across fingers, as in the
+    // Partita. The slower jaw motion follows the pressure change.
+    const seconds = clock / rate;
+    const phase = 2 * Math.PI * (5.1 * seconds + 0.22 * Math.sin(3 * seconds));
+    const pulse = depth * Math.sin(phase);
     let phraseAir = 1;
     if (score > 0) {
       const [, span, from, to] = phrase[score - 1];
       const u = 1 - left / span;
       phraseAir = from + (to - from) * u * u * (3 - 2 * u);
     }
+
     const effort = breath * phraseAir + 0.038 * pulse * Math.min(1, 4 * breath);
     if (key === 0) {
       // Start the long column against a slightly narrower slit. Move
@@ -270,7 +397,7 @@ export function instrument(api) {
       nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
     // On the forked A a moving lip readily excites the next bore mode.
     // Keep support steady and pulse the breath on that fingering.
-    const support = key === 9 ? lip : Math.max(0, lip + 0.028 * pulse + 0.03 * colour);
+    const support = key === 9 ? lip : Math.max(0, lip + 0.028 * depth * Math.sin(phase - 0.35) + 0.03 * colour);
     // Limit jaw travel on the bottom C and forked A. Release the air
     // without closing the rest opening as the breath controller reaches zero.
     const jaw = key === 0 ? 0.006 * (travel - colour) : key === 9 ? 0.004 * (colour - travel)
@@ -281,6 +408,7 @@ export function instrument(api) {
       || (key === 9 && effort < 1) ? 1 : 0.85;
     // Open the upper B-flat vent a little more as the air increases.
     if (key === 22) lift += Math.max(0, effort - 1);
+    if (key === 2) lift = Math.min(1, lift + 0.88 * Math.max(0, effort - 1));
     const gap = 1 + slope * (Math.max(0.8, effort) - 1) + jaw;
     if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, h, lift, remaining))
       throw Error("Air column refused this gesture");
@@ -326,20 +454,27 @@ export function instrument(api) {
     idle,
     play,
     next,
+    // Read only after the last release. The time charged on a new
+    // attack still comes from the event clock, never from the display.
+    recovery() {
+      if (tail || score >= 0 || events.length) return;
+      const address = api.oboe_recovery();
+      if (address) return new Float32Array(api.memory.buffer, address, 200 * 7);
+    },
     // Only the worker looks ahead in a written phrase. The solver has
     // a fixed heap after setup. A checkpoint stays inside this instance
     // and is valid at a packet boundary, between calls into Wasm.
     checkpoint() {
       const memory = new Uint8Array(api.memory.buffer).slice();
       const pending = events.slice();
-      const state = [key, held, breath, vibrato, attack, articulation, stroke, strength, release,
+      const state = [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
         travel, colour, pressure, age, wind, load, touch, tail, clock, remaining, nextPressure,
         dirty, score, left, epoch, quiet, started];
       return () => {
         new Uint8Array(api.memory.buffer).set(memory);
         events.length = 0;
         events.push(...pending);
-        [key, held, breath, vibrato, attack, articulation, stroke, strength, release,
+        [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
           travel, colour, pressure, age, wind, load, touch, tail, clock, remaining, nextPressure,
           dirty, score, left, epoch, quiet, started] = state;
       };
@@ -360,6 +495,7 @@ if (typeof registerProcessor === "function") {
       constructor({ processorOptions }) {
         super();
         this.queue = [];
+        this.prime = processorOptions?.prime ?? 24;
         this.row = 0;
         this.running = false;
         // Retain each 128-frame contact row for inspecting a press too
@@ -394,7 +530,7 @@ if (typeof registerProcessor === "function") {
         }
         const q = this.queue;
         // Allow a short final tail to drain after a delivery stall.
-        if (!this.running && q.length < 24 && !q.at(-1)?.rows && q.at(-1)?.[frames] !== 0) return true;
+        if (!this.running && q.length < this.prime && !q.at(-1)?.rows && q.at(-1)?.[frames] !== 0) return true;
         if (!q.length) {
           this.running = false;
           this.port.postMessage("underrun");
@@ -421,7 +557,12 @@ if (typeof registerProcessor === "function") {
         this.cursor += block;
         if (this.cursor === 8 * block || !this.running) {
           this.trace.fill(0, this.cursor, 8 * block);
-          this.port.postMessage({ trace: this.trace, rows: this.cursor / block, active, demo });
+          // Keep the recovery with its final block. A queued phrase
+          // can still be abandoned right up to its last group.
+          const recovery = active ? undefined : this.voice
+            ? this.voice.recovery()?.slice() : packet.slice(frames + 2);
+          this.port.postMessage({ trace: this.trace, rows: this.cursor / block, active, demo,
+            recovery, end: currentFrame + block });
           this.cursor = 0;
         }
       }
@@ -453,7 +594,14 @@ if (typeof registerProcessor === "function") {
       // convolver and browser mixer. Slower devices keep the worker queue.
       const ms = (performance.now() - start) / 96;
       const direct = mode === "direct" || (mode !== "buffered" && ms < (0.75 * block) / 48);
+      // The direct path has no queue. On a busy worker, allow one
+      // long port-delivery stall during a camera or contact change.
+      // Keep the shorter buffer if the solver can catch up quickly.
+      const constrained = ms >= (0.625 * block) / 48;
+      const capacityLive = constrained ? 64 : 36;
       const options = {
+        prime: constrained ? 52 : 24,
+        lookahead: Math.ceil(capacityLive * block * 1000 / rate),
         geometry: warm.geometry,
         idle: warm.idle,
         impulse,
@@ -465,9 +613,7 @@ if (typeof registerProcessor === "function") {
         return;
       }
       const voice = instrument(api);
-      // A view change in WebKit can suspend port delivery for several
-      // callbacks. Prime 64 ms and cap the control backlog at 96 ms.
-      const pool = Array.from({ length: 36 }, () => new Float32Array(frames + 2));
+      const pool = Array.from({ length: capacityLive }, () => new Float32Array(frames + 2));
       // A known score can get a head start on a slower worker. Leave
       // time for message delivery and never reserve more than 48 MiB.
       // Transfer whole groups in advance. A return trip per block can
@@ -513,26 +659,33 @@ if (typeof registerProcessor === "function") {
           wake.port1.postMessage(0);
         }
       }
-      // Yield after at most two blocks so incoming fingers take effect even
+      // Yield after at most four blocks so incoming fingers take effect even
       // while filling the buffer. Nothing runs while the instrument rests.
       wake.port2.onmessage = () => {
         queued = false;
+        solve();
+      };
+      function solve() {
         if (takeover.length) return;
-        for (let i = 0; i < 2 && voice.active; i++) {
+        for (let i = 0; i < 4 && voice.active; i++) {
           if (preview && (!future.length || future.at(-1).rows.length === group)) {
             if (future.length === ahead) break;
             future.push({ resume: voice.checkpoint(), rows: [] });
           }
           if (!preview && !pool.length) break;
-          const packet = preview ? new Float32Array(frames + 2) : pool.pop();
-          packet.set(voice.next());
+          const solved = voice.next();
+          const recovery = voice.active ? undefined : voice.recovery();
+          const packet = recovery ? new Float32Array(frames + 2 + recovery.length)
+            : preview ? new Float32Array(frames + 2) : pool.pop();
+          packet.set(solved);
+          if (recovery) packet.set(recovery, frames + 2);
           packet[frames] = Number(voice.active);
           packet[frames + 1] = voice.demoKey;
           if (preview) future.at(-1).rows.push(packet);
           else send(packet);
         }
         schedule();
-      };
+      }
       link.onmessage = ({ data }) => {
         if (data === "started") {
           future.shift();
@@ -541,7 +694,12 @@ if (typeof registerProcessor === "function") {
           sent = 0;
           for (const event of takeover) command(event);
           takeover.length = 0;
-        } else pool.push(data);
+        } else {
+          if (data.length === frames + 2) pool.push(data);
+          // A returned block is itself a yield. Refill now instead of
+          // paying another round through the browser's message queue.
+          if (!queued && !preview && voice.active) return solve();
+        }
         schedule();
       };
       function command(data) {

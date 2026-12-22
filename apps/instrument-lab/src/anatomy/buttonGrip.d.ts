@@ -6,6 +6,8 @@ export type HandPlacement = {
 };
 export type ButtonContact = {
   at:Point; advance:number; stroke:number; force:number; tension:number; resistance:number;
+  /** Signed rotation about the longitudinal axis, radians. */
+  tilt?:number;
 };
 
 export function buttonGrip(palms:HandPlacement[]):(contacts:ButtonContact[])=>{

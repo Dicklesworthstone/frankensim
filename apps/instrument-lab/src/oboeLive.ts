@@ -1,7 +1,7 @@
 import "./oboeLive.css";
 import source from "./oboeLive.worklet.js?raw";
 import wasm from "./oboeLive.wasm?url";
-import { createOboeStage, fingerPorts } from "./oboeStage";
+import { createOboeStage, fingerPorts, type PickupGeometry } from "./oboeStage";
 import { oralValve } from "./anatomy/valve";
 import { contactForce } from "./windAnatomy";
 import { midiPermission } from "./live/midiInput";
@@ -15,6 +15,8 @@ const el = (id: string) => document.getElementById(id)!;
 const input = (id: string) => el(id) as HTMLInputElement;
 const canvas = el("oboe") as HTMLCanvasElement;
 const trace = el("trace") as HTMLCanvasElement;
+const mic = el("mic") as HTMLSelectElement;
+let listening: PickupGeometry | undefined;
 const keyboard = el("keys"),
   status = el("status"),
   demo = el("demo") as HTMLButtonElement;
@@ -40,9 +42,11 @@ let frame = 0,
   last = 0,
   pitchTime = 0;
 let signal = new Float32Array(1024);
+let recovery: { rows: Float32Array; end: number; pose: Float32Array } | undefined;
 
 function clearSignal() {
   playing = false;
+  recovery = undefined;
   signal.fill(0);
   probe = idle;
   el("hz").textContent = "— Hz";
@@ -67,7 +71,7 @@ function fail() {
 }
 el("retry").onclick = () => location.reload();
 const route = new URL(location.href);
-const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | null }>((resolve, reject) => {
+const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | null; prime: number }>((resolve, reject) => {
   worker.onerror = () => {
     reject();
     fail();
@@ -80,6 +84,7 @@ const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | 
       return;
     }
     probe = idle = data.idle;
+    listening = data.geometry.listening;
     repaint();
     resolve(data);
     const direct = !!data.module;
@@ -89,9 +94,11 @@ const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | 
     change.textContent = direct ? "Switch to buffered audio" : "Try direct audio";
     el("engine").textContent = (direct ? "Direct" : "Buffered") + " · 48 kHz";
     el("timing").textContent =
-      data.ms.toFixed(2) + " ms per 128 frames in the startup test. Audio budget 2.67 ms.";
+      data.ms.toFixed(2) + " ms per 128 frames in the startup test. Audio budget 2.67 ms. "
+      + (direct ? "Direct audio follows the keyboard on the audio thread."
+        : "Buffered audio can queue up to " + data.lookahead + " ms of playing. Direct audio responds faster.");
     status.textContent = context ? "Starting audio…" : "Ready · Press a key";
-    void createOboeStage(canvas, data.geometry, oralValve)
+    void createOboeStage(canvas, data.geometry, oralValve, idle)
       .then((result) => {
         stage = result;
         el("renderer").textContent = result.backend;
@@ -106,26 +113,65 @@ const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | 
 void ready.catch(fail);
 
 const inside = el("inside"), replay = el("replay") as HTMLButtonElement;
+const lips = el("lips");
 const position = input("position");
 const digits = ["L index", "L middle", "L ring", "R index", "R middle", "R ring",
   "L little", "R little", "L thumb"];
 const oral = 119 + digits.length * 5, sensors = oral + 16;
 const digit = el("digit") as HTMLSelectElement;
 digits.forEach((name, i) => digit.add(new Option(name, String(i))));
-digit.onchange = () => draw();
+digit.onchange = () => { plotMotion(); draw(); };
 const recent: Float32Array[] = [];
 let motion: Float32Array[] = [], selected = 0, peak = 0, following = 0, captured = 0;
-let stroke: Float32Array[] = [], ringing = 0;
+let stroke: Float32Array[] = [], ringing = 0, strokeFinger = 0;
 type Snapshot = { rows: Float32Array[]; finger: number; start?: number };
 let slow: Snapshot | undefined;
 let replayFrame = 0;
 const recording = () => view === "mouth" ? stroke : motion;
+const lastFinger = () => view === "mouth" ? strokeFinger : captured;
+function movingFinger(rows: Float32Array[]) {
+  // A fast key may have finished moving before this capture began.
+  // Follow the largest measured excursion *within* the displayed span.
+  let best = selected, largest = 0.00005;
+  for (let i = 0; i < digits.length; i++) {
+    const travel = rows.map(row => row[120 + 5 * i]!);
+    const span = Math.max(...travel) - Math.min(...travel);
+    if (span > largest) { best = i; largest = span; }
+  }
+  return best;
+}
+
+// A common x coordinate for both sensors. Use fixed physical scales
+// across gestures, leaving even a small touch at its measured height.
+let plotted: Float32Array[] | undefined, plottedFinger = -1;
+function plotMotion() {
+  const rows = slow?.rows ?? recording();
+  const finger = digit.value === "-1" ? slow?.finger ?? lastFinger() : Number(digit.value);
+  const j = 120 + 5 * finger;
+  const x = (i: number) => 200 * i / Math.max(1, rows.length - 1);
+  if (plotted !== rows || plottedFinger !== finger) {
+    plotted = rows;
+    plottedFinger = finger;
+    const curve = (channel: number, bottom: number, scale: number) =>
+      rows.map((row, i) => (i ? "L" : "M") + x(i) + " " + (bottom - scale * row[channel]!)).join("");
+    el("tongueCurve").setAttribute("d", curve(oral, 17, 15));
+    el("keyCurve").setAttribute("d", curve(j, 35, 15 / 0.004));
+    el("fingerLabel").textContent = digits[finger] + " · mm";
+  }
+  const i = position.valueAsNumber, row = rows[i];
+  el("timeMarker").setAttribute("transform", "translate(" + x(i) + ")");
+  if (row) position.setAttribute("aria-valuetext",
+    (i * 128 / 48).toFixed(1) + " ms, tongue " + contactForce(row[oral]!) +
+    ", " + digits[finger] + " travel " + (1000 * row[j]!).toFixed(2) + " mm");
+  else position.removeAttribute("aria-valuetext");
+}
 function timeline() {
   if (slow) return;
   const rows = recording();
   replay.disabled = position.disabled = rows.length === 0;
   position.max = String(Math.max(0,rows.length-1));
   position.value = position.max;
+  if (view === "mouth" || view === "hands") plotMotion();
 }
 
 function remember(row: Float32Array) {
@@ -147,7 +193,7 @@ function remember(row: Float32Array) {
   }
   if (following && !--following) {
     motion = recent.slice();
-    captured = selected;
+    captured = movingFinger(motion);
     timeline();
   }
   // Keep the release *into* air. The contact at the end of a note
@@ -156,6 +202,7 @@ function remember(row: Float32Array) {
   else if (last[oral]! > 0 && row[118]! > 0 && row[118]! >= last[118]! * .85) ringing = 12;
   if (ringing && !--ringing) {
     stroke = recent.slice(-30);
+    strokeFinger = movingFinger(stroke);
     timeline();
   }
 }
@@ -166,12 +213,51 @@ function livePose() {
   replay.textContent = "Replay";
   timeline();
 }
+// The audio thread sleeps between notes. Follow its last respiratory
+// projection on the audio clock until a new packet supersedes it.
+// Keep this out of the contact history used for slowing down an attack.
+function restingPose() {
+  if (!recovery || !context) return probe;
+  const { rows, end, pose } = recovery;
+  const step = Math.floor((context.currentTime * 48000 - end) / 960);
+  const offset = Math.min(rows.length, step * 7) - 7;
+  if (offset < 0) {
+    if (context.state === "running") repaint();
+    return probe;
+  }
+  pose.set(rows.subarray(offset, offset + 5), oral + 10);
+  pose[oral + 16] = rows[offset + 5]!;
+  pose[oral + 17] = rows[offset + 6]!;
+  // Allow redistribution between the two lungs after the lips close.
+  if (offset + 7 < rows.length && context.state === "running"
+    && (step < 10 || rows[offset - 7 * 9 + 6]! > 0)) repaint();
+  return pose;
+}
 function draw() {
   if (!probe || !stage) return;
+  if (view === "sound" && listening) {
+    const tap = Number(mic.value);
+    const [along, above] = listening.seats[tap]!;
+    const ms = (d: number) => (1000*d/listening!.soundSpeed).toFixed(2);
+    let far = 0, near = Infinity;
+    for (const [x, y, z] of listening.outlets) {
+      const distance = Math.hypot(.648 + along! - x!, y!, above! - z!);
+      far = Math.max(far, distance);
+      near = Math.min(near, distance);
+    }
+    const message = "Bell " + ms(Math.hypot(along!, above!)) + " ms · Holes " + ms(near) + "–" + ms(far)
+      + " ms\nFlow now · Amber out / blue in";
+    if (el("caption").textContent !== message) el("caption").textContent = message;
+    return stage.draw(view, probe, "soaked", { tap });
+  }
   if (view === "chest") {
-    const ml = (i: number) => Math.round(probe[i]! * 1e6);
+    const row = restingPose();
+    const ml = (i: number) => Math.round(row[i]! * 1e6);
+    const intake = row[oral+16] ?? 0;
     el("contact").textContent = "Left " + ml(oral+10) + " · Right " + ml(oral+11) + " mL"
-      + "\nDiaphragm " + (1000*probe[oral+12]!).toFixed(1) + " mm · Limit " + (probe[oral+14]!/1000).toFixed(1) + " kPa";
+      + "\nDiaphragm " + (1000*row[oral+12]!).toFixed(1) + " mm · "
+      + (intake > 1e-8 ? "In " + (1000*intake).toFixed(2) + " L/s" : "Limit " + (row[oral+14]!/1000).toFixed(1) + " kPa");
+    return stage.draw(view, row, "soaked", { inside: inside.getAttribute("aria-pressed") === "true" });
   }
   if (view !== "hands" && view !== "mouth") return stage.draw(view, probe, "soaked");
   let row = probe, finger = selected;
@@ -182,6 +268,7 @@ function draw() {
       row = slow.rows[index]!;
       finger = slow.finger;
       position.value = String(index);
+      plotMotion();
     } else livePose();
   }
   const reading = !slow ? "Live" : slow.start !== undefined ? "1/18 speed"
@@ -190,22 +277,34 @@ function draw() {
   if (pinned >= 0) finger = pinned;
   const j = 119 + finger * 5;
   const tip = row[oral]! > 0 ? contactForce(row[oral]!) : (1000*row[oral+1]!).toFixed(2)+" mm";
-  el("contact").textContent = view === "mouth"
+  const outside=view === "mouth" && lips.getAttribute("aria-pressed") === "true";
+  if (outside && !slow) row = restingPose();
+  el("contact").textContent = outside
+    ? (row[oral+17] ?? 0) > 0 ? "Inhale · " + (1000*row[oral+16]!).toFixed(2) + " L/s\nCorners open "
+      + (1000*row[oral+17]!).toFixed(1) + " mm"
+      : "Lips · " + reading + "\n" + (1000*row[oral+6]!).toFixed(2) + " / " + (1000*row[oral+7]!).toFixed(2) + " mm"
+    : view === "mouth"
     ? "Tip " + tip + " · " + reading + "\nLips " + row[oral+4]!.toFixed(2) + " / " + row[oral+5]!.toFixed(2) + " N"
     : (pinned < 0 ? digits[finger] : "Hole " + (fingerPorts[finger]! + 1)) + " · " + reading
       + "\n" + contactForce(row[j+2]!) + " · " + (1000 * row[j + 1]!).toFixed(2) + " mm";
-  stage.draw(view, row, "soaked", {
+  stage.draw(outside ? "lips" : view, row, "soaked", {
     inside: inside.getAttribute("aria-pressed") === "true",
     port: fingerPorts[pinned] ?? -1,
   });
 }
+lips.onclick = () => {
+  const outside = lips.getAttribute("aria-pressed") !== "true";
+  lips.setAttribute("aria-pressed", String(outside));
+  inside.title = outside ? "Look along the lip seal" : "Look at the contact between tongue and reed";
+  draw();
+};
 inside.onclick = () => {
   inside.setAttribute("aria-pressed", String(inside.getAttribute("aria-pressed") !== "true"));
   draw();
 };
 function inspect(automatic: boolean) {
   cancelAnimationFrame(replayFrame);
-  slow = { rows: slow?.rows ?? recording(), finger: slow?.finger ?? captured,
+  slow = { rows: slow?.rows ?? recording(), finger: slow?.finger ?? lastFinger(),
     start: automatic ? performance.now() : undefined };
   replay.setAttribute("aria-pressed", "true");
   replay.textContent = "Live";
@@ -237,15 +336,25 @@ const captions: Record<string, string> = {
 };
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-view]")) {
   button.onclick = () => {
+    if (view === "sound" && button.id === "paths") {
+      document.querySelector<HTMLButtonElement>('[data-view="instrument"]')!.click();
+      return;
+    }
     document.querySelector('[data-view][aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
     view = button.dataset.view!;
-    livePose();
     const moving = view === "hands" || view === "mouth";
+    // A tongue stroke and a change of fingering need not be the same
+    // event. Carry the exact capture across both cameras while inspecting.
+    if (!moving || !slow) livePose();
     el("grip").hidden = !moving && view !== "chest";
     digit.hidden = view !== "hands";
-    inside.hidden = replay.hidden = position.hidden = !moving;
-    inside.textContent = view === "hands" ? "Anatomy" : "Zoom";
-    inside.title = view === "hands" ? "See bones and tendons" : "Look at the contact between tongue and reed";
+    lips.hidden = view !== "mouth";
+    lips.setAttribute("aria-pressed","false");
+    replay.hidden = el("timingStrip").hidden = !moving;
+    inside.hidden = !moving && view !== "chest";
+    inside.textContent = view === "hands" ? "Anatomy" : view === "chest" ? "Rib cage" : "Zoom";
+    inside.title = view === "hands" ? "See bones and tendons" : view === "chest"
+      ? "Show the front of the rib cage" : "Look at the contact between tongue and reed";
     inside.setAttribute("aria-pressed","false");
     replay.title = "See the last " + (view === "hands" ? "change of fingering" : "tongue stroke") + " at 1/18 speed";
     el("caption").hidden = !el("grip").hidden;
@@ -255,10 +364,14 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-view]")
   };
 }
 el("reset").onclick = () => stage?.reset();
+mic.onchange = () => {
+  gesture({ mic: Number(mic.value) });
+  repaint();
+};
 
 function paint(time: number) {
   frame = 0;
-  if (playing && time - last < 30) {
+  if ((playing || recovery) && time - last < 30) {
     frame = requestAnimationFrame(paint);
     return;
   }
@@ -274,9 +387,12 @@ function paint(time: number) {
   c.clearRect(0, 0, w, h);
   c.lineWidth = d * 1.4;
   c.strokeStyle = "#79ead0";
+  const fullScale = mic.value === "3" ? 3 : mic.value === "0" ? 1 : 2;
+  const range = "21 ms · ±" + fullScale + " Pa";
+  if (el("scale").textContent !== range) el("scale").textContent = range;
   c.beginPath();
   for (let i = 0; i < signal.length; i++)
-    c.lineTo((i * w) / (signal.length - 1), h * (0.5 - 10 * signal[i]!));
+    c.lineTo((i * w) / (signal.length - 1), h * (0.5 - 10 * signal[i]! / fullScale));
   c.stroke();
   if (!probe) return;
   if (time - pitchTime > 80 || !playing) {
@@ -357,7 +473,7 @@ el("neutral").onclick = () => {
 mix();
 expression();
 async function connect(ctx: AudioContext) {
-  const [{ impulse: ir, module }] = await Promise.all([
+  const [{ impulse: ir, module, prime }] = await Promise.all([
     ready,
     ctx.audioWorklet.addModule(audioCode),
     ctx.resume(),
@@ -367,7 +483,7 @@ async function connect(ctx: AudioContext) {
   const node = new AudioWorkletNode(ctx, "live-oboe", {
     numberOfInputs: 0,
     outputChannelCount: [1],
-    processorOptions: { module },
+    processorOptions: { module, prime },
   });
   node.onprocessorerror = fail;
   if (module) {
@@ -388,7 +504,13 @@ async function connect(ctx: AudioContext) {
       remember(probe);
     }
     playing = data.active;
+    recovery = undefined;
     if (!playing) {
+      if (data.recovery?.length) {
+        const pose = new Float32Array(sensors + 2);
+        pose.set(probe);
+        recovery = { rows: data.recovery, end: data.end, pose };
+      }
       recent.length = 0;
       following = ringing = 0;
     }
@@ -425,6 +547,7 @@ async function connect(ctx: AudioContext) {
   // A download or a permission dialog can outlast several taps. Start
   // from the keys still held, without replaying earlier movements.
   active = undefined;
+  gesture({ mic: Number(mic.value) });
   gesture({ articulation });
   update();
   if (audition) gesture({ demo: true });

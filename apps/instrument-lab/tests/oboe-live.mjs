@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { instrument } from "../src/oboeLive.worklet.js";
 import { oboeGesture } from "../src/oboeMidi.ts";
 import { frequency } from "../tools/oboe-pitch.mjs";
+import { Group, MeshStandardMaterial } from "three";
+import { keywork, portLayout } from "../src/oboeMechanism.ts";
 const [, , dir, engine, mode, url] = process.argv;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const server = http.createServer((req, res) => {
@@ -157,6 +159,19 @@ try {
   const wasm = readFileSync(new URL("../src/oboeLive.wasm", import.meta.url));
   const api = new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;
   const voice = instrument(api);
+  // G1. The cup and remote spatula rotate about different arms. Check
+  // travel at the fingertip, including the middle of a partial stroke.
+  const metal = new MeshStandardMaterial();
+  const keys = keywork(new Group(), portLayout(voice.geometry.holes, [[0, 12], [648, 15]]), metal, metal);
+  for (const [i, mm] of [[2, 1.47], [20, 3.9], [21, 3.9]]) {
+    const { button, lift } = keys[i];
+    const height = () => button.position.clone().applyQuaternion(button.parent.quaternion).y;
+    const start = height();
+    for (const fraction of [0.25, 0.5, 0.965, 1, 0]) {
+      lift(fraction);
+      assert(Math.abs(height() - start - mm * fraction) < 1e-8, "Spatula travel at hole " + (i + 1));
+    }
+  }
   voice.play({ demo: true, vibrato: 0 });
   const chunks = [];
   while (voice.active) chunks.push(voice.next().slice(0, 128));
@@ -198,10 +213,30 @@ try {
   const contact = inspection.findIndex((s) => /^Tip .* N · .* ms/.test(s));
   assert(contact >= 0 && inspection.slice(contact).some((s) => /^Tip .* mm · .* ms/.test(s)),
     "The mouth replay must include both touch and lift");
+  // A slur changes fingers without a stroke. Inspect the same contact
+  // on both cameras even if the last two captures differ.
+  await page.locator("#position").evaluate((s, frame) => {
+    s.value = String(frame);
+    s.dispatchEvent(new Event("input"));
+  }, contact);
+  const atTip = await page.getAttribute("#position", "aria-valuetext");
+  assert(atTip?.includes("tongue " + inspection[contact].split(" · ")[0].slice(4)));
+  await page.click('[data-view="hands"]');
+  await page.waitForSelector('#oboe[data-ready="hands"]');
+  assert.equal(await page.getAttribute("#position", "aria-valuetext"), atTip);
+  assert(atTip.endsWith((await page.textContent("#contact")).split(" · ").at(-1)));
+  await page.click('[data-view="mouth"]');
+  await page.waitForSelector('#oboe[data-ready="mouth"]');
+  assert.equal(await page.textContent("#contact"), inspection[contact]);
   await page.click("#replay");
   assert.match(await page.textContent("#contact"), /Live/);
   await page.click('[data-view="chest"]');
   assert.match(await page.textContent("#contact"), /Right .* mL\nDiaphragm/);
+  const full = "Left 1800 · Right 2200 mL";
+  await page.keyboard.down("n");
+  await page.waitForFunction(text => !document.querySelector("#contact").textContent.startsWith(text), full);
+  await page.keyboard.up("n");
+  await page.waitForFunction(text => document.querySelector("#contact").textContent.startsWith(text), full);
   await page.click('[data-view="hands"]');
   for (const [key, digit, port] of [["z", "6", 22], ["z", "7", 21], ["e", "8", 3]]) {
     await page.selectOption("#digit", digit);
@@ -244,6 +279,31 @@ try {
   assert(timed.some((x, i) => i >= 3591 && i < 6809 && x !== plain[i]));
   assert.equal(api.oboe_span(128, 129), 0);
   assert.equal(api.oboe_begin(0, 0, 0.0003, 0, 0, 23, 0, 0), 0);
+
+  // G3. Split an unchanged motor ramp halfway through. A
+  // moving lip can lag its command by tens of micrometres. Resuming
+  // from the displaced grip instead would change the air column.
+  function pressureRamp(split) {
+    assert.ok(api.oboe_init());
+    assert.ok(api.oboe_touch(0.5));
+    assert.ok(api.oboe_breath(0));
+    const pads = 7602176, start = 2 ** -12, end = 3 * 2 ** -13;
+    assert.ok(api.oboe_block(pads, 0, start, 0, 0.6, 23, 0));
+    assert.ok(api.oboe_begin(pads, 6144, end, 0, 0, 23, 0, 128));
+    assert.ok(api.oboe_span(0, 64));
+    if (split) assert.ok(api.oboe_begin(pads, 6144, end, 0, 0, 23, 0, 64));
+    const address = api.oboe_span(64, 128);
+    assert.ok(address);
+    const packets = [new Float32Array(api.memory.buffer, address, 128 + oral + 16).slice()];
+    for (let i = 0; i < 8; i++) {
+      const at = api.oboe_block(pads, 6144, end, 0, 0, 23, 0);
+      assert.ok(at);
+      packets.push(new Float32Array(api.memory.buffer, at, 128 + oral + 16).slice());
+    }
+    return packets;
+  }
+  assert.deepEqual(pressureRamp(true), pressureRamp(false));
+
   // A real key cancels the worker's unsent part of the demo. The
   // moving tongue, breath, future events and microphone must agree
   // with a player that never ran past the interruption.
@@ -281,6 +341,7 @@ try {
     }
     assert(contact(55) > 0);
     assert.equal(api.oboe_breath(48000), 0, "Cannot inhale under pressure");
+    assert.equal(api.oboe_recovery(), 0);
     p.play({ key: 12 });
     const brush = contact(32);
     if (articulation === "natural" || articulation === "slur") assert.equal(brush, 0);
@@ -293,6 +354,22 @@ try {
     let reserve, n = 0;
     while (p.active && ++n <= 90) reserve = lung(p.next());
     assert(!p.active && reserve < 0.004);
+    const restore = p.checkpoint();
+    const rows = p.recovery();
+    assert.equal(rows.length, 200 * 7);
+    assert(rows[5] > 0 && rows[6] > 0);
+    assert(Math.abs(rows.at(-7) + rows.at(-6) - 0.004) < 1e-9);
+    // Looking ahead through a long pause must not spend the whole
+    // breath if the next MIDI gesture interrupts after just 1 ms.
+    const resume = () => {
+      p.play({ key: 7, stamp: 24000 + (154 + n) * 128 + 48 });
+      return p.next().slice();
+    };
+    const observed = resume();
+    assert(lung(observed) > reserve && lung(observed) < 0.004);
+    restore();
+    assert.deepEqual(resume(), observed);
+    restore();
     // Spend a real second at rest on the event clock. The midpoint of
     // the last substep need not be exactly zero in double precision.
     p.play({ key: 7, stamp: 24000 + (154 + n) * 128 + 48000 });
@@ -326,6 +403,29 @@ try {
   // G3. A hard strike plus pressure used to launch low C and E-flat
   // into other bore modes. Check the quiet end on the same fingerings.
   const controls = { breath: 1, vibrato: 0, attack: 64 / 127, bend: 0, lip: 0 };
+  // G3. The second mode can persist well after the low B key closes.
+  // Descend on the moving air, including a quiet attack from B4.
+  for (const [from, velocity] of [[11, 1], [6, 64], [22, 64]]) {
+    const p = instrument(api);
+    const play = (key) => p.play({
+      ...oboeGesture(key, { ...controls, vibrato: 0.45 }, {
+        velocity: velocity / 127, pressure: 0, bend: 0, timbre: 0, expression: 1, modulation: 0, soft: 0,
+      }),
+      articulation: "slur",
+    });
+    play(from);
+    for (let i = 0; i < 89; i++) p.next();
+    play(0);
+    const low = new Float32Array(4096);
+    for (let i = 0; i < 130; i++) {
+      const frame = p.next();
+      assert.equal(frame[128 + oral], 0, "Tongue touched during the slur");
+      if (i >= 98) low.set(frame.subarray(0, 128), (i - 98) * 128);
+    }
+    const hz = frequency(low, { liveMic: true });
+    assert(Math.abs(1200 * Math.log2(hz / 440) + 900) < 50,
+      "MIDI " + (from + 60) + " down to C4 sounded at " + hz + " Hz");
+  }
   for (const key of [0, 3, 4, 5, 7, 9]) for (const hard of [true, false]) {
     const player = instrument(api);
     player.play(oboeGesture(key, controls, {

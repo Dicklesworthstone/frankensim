@@ -22,7 +22,9 @@ export function oboeGesture(
   // Ob2's ascending arpeggios (Fuks & Sundberg, table A6). These are
   // player trials, not measured MIDI velocities or a dynamic envelope.
   const touch = (127 * velocity - 64) / 63;
-  const quiet = finger < 2 ? 0.095 : 0.16;
+  // At very light strikes the fork on F can also lose its lower mode.
+  // Keep breath and expression controllers free to take it to silence.
+  const quiet = finger < 2 || finger === 5 ? 0.095 : 0.16;
   const lean = touch * (touch < 0 ? quiet : 0.075);
   const soften = 0.07 + Math.min(touch, 0) * (finger < 2 ? 0.04 : 0.03);
   const effort = controls.breath * airSupply *

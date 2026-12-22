@@ -28,23 +28,37 @@ nav button{padding-inline:clamp(5px,1vw,12px)}
 #reset{right:16px;top:15px;font-size:18px;padding:2px 9px}
 .caption{left:18px;bottom:13px;color:#c6d6d5;pointer-events:none;font-size:12px;text-shadow:0 1px 3px #000}
 #grip:not([hidden]){position:absolute;bottom:6px;left:10px;right:8px;display:flex;align-items:center;gap:5px}
-#digit{background:#192d2e;color:var(--mint);border:1px solid #557573;border-radius:8px;padding:5px;font:550 12px Inter,sans-serif;min-height:34px;cursor:pointer}
+#digit,#mic{background:#192d2e;color:var(--mint);border:1px solid #557573;border-radius:8px;padding:5px;font:550 12px Inter,sans-serif;min-height:34px;cursor:pointer}
+.listening{display:flex;align-items:center;gap:10px;margin-top:14px}
+.listening label{margin:0}
+#mic{flex:1;min-width:0}
+.stage:has(+ .panel #paths[aria-pressed=true]) #oboe{top:46px;height:calc(100% - 94px)}
+.stage:has(+ .panel #paths[aria-pressed=true]) .caption{line-height:1.4;right:12px;white-space:pre-line;font-family:var(--mono)}
 #contact{margin-right:auto;font:12px/1.4 var(--mono);color:var(--mint);white-space:pre-line;text-shadow:0 1px 2px #000}
-#position{flex:1;min-width:64px;max-width:230px;margin:0 10px;accent-color:var(--mint)}
+#timingStrip{flex:1;min-width:106px;max-width:340px;display:flex;gap:5px;align-items:center;padding:0 5px;margin:0 10px;background:#0c191bcc;border-radius:6px;color:var(--mint);font:10px/18px var(--mono)}
+#timingStrip[hidden]{display:none}
+#timingStrip span{display:block;white-space:nowrap}
+#timingStrip span:first-child{color:#ffbb76}
+#timingStrip:has(:disabled){opacity:.55}
+#timingStrip:has(:focus-visible){outline:2px solid var(--mint)}
+.lanes{position:relative;flex:1;height:36px}
+.lanes svg{width:100%;height:100%;overflow:visible;fill:none;stroke-width:1.45}
+.lanes path{vector-effect:non-scaling-stroke}
+#position{position:absolute;inset:0 -7px;width:calc(100% + 14px);height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
 #position:disabled{cursor:default}
 #replay{min-width:72px}
 .stage:has(#grip:not([hidden])) #oboe{top:48px;height:calc(100% - 96px)}
 @media(max-width:1050px){
   nav button{padding-inline:6px;font-size:12px}
   #contact{font-size:11px}
-  #position{margin-inline:4px}
+  #timingStrip{margin-inline:4px}
 }
 @media(max-width:600px){
   #contact{font-size:10px}
   #grip:not([hidden]){flex-wrap:wrap;row-gap:0}
   #digit{order:-2;min-height:28px;padding:3px;font-size:11px}
-  #position{flex:1 0 60%;max-width:none;order:-1;margin:0}
-  #grip:has(#digit[hidden]) #position{flex-basis:100%}
+  #timingStrip{flex:1 0 56%;max-width:none;order:-1;margin:0;font-size:9px}
+  #grip:has(#digit[hidden]) #timingStrip{flex-basis:100%}
   #grip:has(#digit:not([hidden]))::after{content:"";order:-1;flex-basis:100%;height:0}
   .stage:has(#digit:not([hidden])) #oboe{height:calc(100% - 120px)}
   #inside,#replay{padding-inline:6px;min-width:52px}
@@ -100,6 +114,7 @@ p{max-width:82ch}
   #note{font-size:26px}
   #trace{margin:0;height:40px}
   .ends{display:none}
+  .listening{grid-column:1/-1;grid-row:4;margin-top:2px}
   label{grid-row:2;margin:4px 0 0}
   .bar{flex-wrap:wrap;margin-top:12px}
   .actions{gap:6px}
@@ -159,6 +174,8 @@ dd{margin:0}
   dd{margin-bottom:8px}
 }
 @media(max-width:450px){
+  .stage:has(+ .panel #paths[aria-pressed=true]) #oboe{top:68px;height:calc(100% - 115px)}
+  .stage:has(+ .panel #paths[aria-pressed=true]) .caption{font-size:10px}
   .heading{height:76px}
   h1{font-size:clamp(30px,9.6vw,40px)}
   #demo{min-width:0}

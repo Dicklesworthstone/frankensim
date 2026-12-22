@@ -7,8 +7,10 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { drilled, keywork, portLayout } from "./oboeMechanism";
 import { drawButtons, type ButtonContact, type HandPlacement } from "./anatomy/buttonGrip.js";
 import { film } from "./clarinet/toscaOptics";
+import turning from "../../../data/instruments/descriptions/oboe/turned.tsv?raw";
 
-type Geometry = { bore: number[][]; holes: number[][]; soaked?: number[][]; foil?: { thickness: number; radius: number } };
+export type PickupGeometry = { soundSpeed: number; seats: number[][]; outlets: number[][] };
+type Geometry = { bore: number[][]; holes: number[][]; soaked?: number[][]; foil?: { thickness: number; radius: number }; listening?: PickupGeometry };
 type Point = [number, number];
 type XYZ = [number, number, number];
 type Patches = Map<T.Material, T.BufferGeometry[]>;
@@ -292,11 +294,23 @@ function cane(parent: T.Group, foil?: Geometry["foil"]) {
     positions.needsUpdate = true;
     updateNormals();
   }
-  // Sample the actual outside of the moving blade along the cut plane.
-  // The aperture and the thickness of the scraped wall both matter.
-  function surface(x:number) {
-    const u=clamp(x/25*nx,0,nx),i=Math.min(nx-1,Math.floor(u)),j=i*ring+nz/2;
-    return mix(positions.getY(j),positions.getY(j+ring),u-i);
+  // Read the moving outer skin, including the skew tip and the thickness
+  // of the scrape. Outside the rails, the two lips meet each other.
+  function surface(x:number,z?:number) {
+    const u=clamp(x/25*nx,0,nx),i=Math.min(nx-1,Math.floor(u));
+    const section=(j:number)=>{
+      if (z===undefined) return positions.getY(j+nz/2);
+      if(z<positions.getZ(j) || z>positions.getZ(j+nz)) return 0;
+      let a=j,b=j+nz;
+      while(b-a>1) {
+        const mid=(a+b)>>>1;
+        if(positions.getZ(mid)>z) b=mid;
+        else a=mid;
+      }
+      const w=positions.getZ(b)-positions.getZ(a);
+      return mix(positions.getY(a),positions.getY(b),w>0?(z-positions.getZ(a))/w:0);
+    };
+    return mix(section(i*ring),section((i+1)*ring),u-i);
   }
   return Object.assign(open,{surface});
 }
@@ -642,18 +656,19 @@ function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   player.rotation.x=-pi/2;
   model.add(player);
   let paint:ReturnType<typeof drawButtons> | undefined;
-  const rest=(at:XYZ):ButtonContact=>({at,advance:0,stroke:0,force:0,tension:0,resistance:0});
+  const rest=(at:XYZ):ButtonContact=>({at,tilt:0,advance:0,stroke:0,force:0,tension:0,resistance:0});
   return (row:Float32Array|undefined, cut:boolean)=>{
     player.visible=!!row;
     if(!row) return;
     paint??=drawButtons(player,palms);
     const contacts=fingerPorts.map((hole,i):ButtonContact=>{
-      const {button:pin}=keys[hole]!, pivot=pin.parent!;
+      const key=keys[hole]!, pin=key.button, pivot=pin.parent!;
       // Include the actual lateral arc of the rotating cup as well as
       // its radial travel. A fingertip can leave the crown completely.
       const p=pin.position.clone().applyQuaternion(pivot.quaternion).add(pivot.position);
       const j=5*i;
-      return {at:[p.x,-p.z,p.y],advance:row[j]!,stroke:row[j+1]!,force:row[j+2]!,
+      const tilt=pivot.rotation.x+(pin===key.pin?key.angle:0);
+      return {at:[p.x,-p.z,p.y],tilt,advance:row[j]!,stroke:row[j+1]!,force:row[j+2]!,
         tension:row[j+3]!,resistance:row[j+4]!};
     });
     paint([contacts[8]!,...contacts.slice(0,3),contacts[6]!,
@@ -661,8 +676,85 @@ function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   };
 }
 
-type PlayerSection = (model:T.Group, surface:(x:number)=>number) =>
-  (view:string, sensors?:Float32Array)=>void;
+// These are sight lines from the physical source centres to the capsule.
+// Width and colour show signed outlet flow at the displayed instant. The
+// receiver itself sums pressure with flight times and bell directivity.
+function listeningPaths(model: T.Group, geometry: PickupGeometry, end: number,
+  silver: T.Material, brass: T.Material) {
+  const group = new T.Group(), mic = new T.Group();
+  model.add(group);
+  group.visible = false;
+  group.add(mic);
+  const charcoal = new T.MeshStandardMaterial({color:0x1d2d33,roughness:.44,metalness:.66});
+  const parts: Patches = new Map();
+  // The capsule is at the origin, with the connector along the local +x axis.
+  add(parts,charcoal,lathe([[0,0],[0,8.5],[1,9],[22,9],[24,10],[92,10],[94,8],[101,8],[101,0]],48));
+  for(let i=0;i<10;i++)add(parts,silver,lathe([[2*i,9.1],[2*i+.8,9.1]],32));
+  for(const x of [20,26,84,88])
+    add(parts,brass,lathe([[x,9.2],[x+.5,10.3],[x+1.7,10.3],[x+2,9.2]],40));
+  add(parts,silver,lathe([[95,8.2],[103,8.2],[105,6],[105,0]],36));
+  add(parts,charcoal,wire(2.8,[104,0,0],[125,0,0],[147,-9,0],[151,-30,0],[146,-48,0]));
+  assemble(mic,parts);
+  const ring = mesh(mic,new T.TorusGeometry(18,1.1,8,64),
+    new T.MeshBasicMaterial({color:0x89f1db,toneMapped:false}));
+  ring.rotation.y=.25;
+  const points = geometry.outlets.map(([x,y,z]) => vector(x!*1000,z!*1000,y!*1000));
+  points.push(vector(end,0,0));
+  // Keep one ordinary, dynamic mesh like the pressure section. Introducing
+  // instances only after the instrument has already drawn would switch
+  // attribute ownership on the first change of view in FrankenThreeD.
+  const tube = new T.CylinderGeometry(1,1,1,6,1,true);
+  const unit = tube.getAttribute("position");
+  const paths = mergeGeometries(points.map(() => tube));
+  tube.dispose();
+  const vertices = paths.getAttribute("position");
+  const colors = new T.BufferAttribute(new Float32Array(vertices.count*3),3);
+  paths.setAttribute("color", colors);
+  const rays = mesh(group,paths,new T.MeshBasicMaterial({
+    transparent:true,opacity:.84,toneMapped:false,depthWrite:false,vertexColors:true,
+  }));
+  rays.frustumCulled=false;
+  const vertex = vector(0,0,0);
+  const poses = points.map(() => new T.Object3D());
+  const centre = vector(end*.60,0,0);
+  const colour = new T.Color();
+  const idle = new T.Color(0x597679);
+  let position=-1;
+  return (selected: number, sample: Float32Array) => {
+    group.visible = selected>=0;
+    if (!group.visible) return;
+    if (selected!==position) {
+      const [x,z]=geometry.seats[selected]!;
+      mic.position.set(end+x!*1000,z!*1000,0);
+      mic.quaternion.setFromUnitVectors(vector(1,0,0),mic.position.clone().sub(centre).normalize());
+      position=selected;
+      points.forEach((source,i)=>{
+        const pose=poses[i]!, line=mic.position.clone().sub(source);
+        pose.position.lerpVectors(source,mic.position,.5);
+        pose.scale.y=line.length();
+        pose.quaternion.setFromUnitVectors(vector(0,1,0),line.normalize());
+      });
+    }
+    poses.forEach((pose,i)=>{
+      const q=sample[i===holes?4:flows+i]!;
+      const level=strength(q*1e5,80);
+      pose.scale.x=pose.scale.z=.36+1.25*level;
+      pose.updateMatrix();
+      colour.copy(idle).lerp(q<0?inward:outward,Math.sqrt(level));
+      for(let j=0;j<unit.count;j++){
+        vertex.fromBufferAttribute(unit,j).applyMatrix4(pose.matrix);
+        const k=i*unit.count+j;
+        vertices.setXYZ(k,vertex.x,vertex.y,vertex.z);
+        colors.setXYZ(k,colour.r,colour.g,colour.b);
+      }
+    });
+    vertices.needsUpdate=true;
+    colors.needsUpdate=true;
+  };
+}
+
+type PlayerSection = (model:T.Group, surface:(x:number,z?:number)=>number) =>
+  (view:string, sensors?:Float32Array, cage?:boolean)=>void;
 function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const body = new T.Group(), keyGroup = new T.Group(), field = new T.Group();
   const reed = new T.Group(), ports = new T.Group(), flow = new T.Group();
@@ -675,6 +767,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const silver = new T.MeshStandardMaterial({color:0xe2eaf4,metalness:.98,roughness:.195});
   const bronze = new T.MeshStandardMaterial({color:0xc7ac82,metalness:.96,roughness:.26});
   const gold = new T.MeshStandardMaterial({color:0xd6a251,metalness:.91,roughness:.25});
+  const microphones=geometry.listening && listeningPaths(model,geometry.listening,end,silver,bronze);
   const wood = grenadilla();
   const lining = new T.MeshPhysicalMaterial({color:0x170d0b,roughness:.58,specularIntensity:.14});
   const thread = new T.MeshStandardMaterial({color:0x570d1d,roughness:.82});
@@ -684,7 +777,8 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const classic = new T.Group(), foil = new T.Group();
   reed.add(classic, foil);
   const open = cane(classic), openFoil = geometry.foil ? cane(foil,geometry.foil) : undefined;
-  const showPlayer=player?.(model,open.surface);
+  const showPlayer=player?.(model,(x,z)=>
+    (foil.visible && openFoil ? openFoil : open).surface(x,z));
   foil.visible = false;
   add(parts,gold,lathe([[24.7,1.45],[25,1.87],[42,2.63],[48,2.82],
     [48.35,3],[48.48,2.93],[48.48,interpolate(bore,48.48)],[25,interpolate(bore,25)],[24.7,1.45]]));
@@ -725,20 +819,18 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   }
   assemble(reed,parts);
   // A turned finial around the projecting staple, tenons and concave bell.
-  const outside: Point[] = [[48,3.1],[48,8.6],[48.4,9.5],[49.6,9.8],[51,9.5],[52,10.6],
-    [54,12.6],[56,13.3],[59,13.3],[62,12.55],[63,11.94],[65,11.94],[66,12.1],[69,11.85],
-    [120,11.5],[260,12.1],[284,12.45],[290,12.8],[295,12.8],[300,12.45],
-    [405,13.3],[488,14.15],[530,14.78],[547,15.46],[552,15.63],[555,15.58],
-    [572,15.93],[589,16.53],[604,17.28],[615,18.29],[622,19.48],[627,21.04],
-    [631,23.42],[633,24.62],[635,25.18],[638,25.77],[641,25.86],[643,25.52],
-    [645,24.6],[end-1,22.84],[end,21.3],[end,rim]];
+  const stock = turning.trim().split("\n").slice(1).map((line):Point => {
+    const [x,r] = line.split("\t").map(Number);
+    // Match the rounded Float32 bore station at the rim.
+    return [x! >= 647 ? end + (x! - 648) : x!, r!];
+  });
+  const outside: Point[] = [[48,3.1],...stock,[end,rim]];
   const layout=portLayout(geometry.holes,outside);
   // The turned blank before drilling, fitting rings or installing keys.
   // Partition at every change of slope on either surface. Each interval
   // is exactly the difference of two frusta in the authored profile.
   const sections = [...new Set([...outside, ...bore].map(([x]) => x).filter(x => x >= 48 && x <= end))]
     .sort((a, b) => a - b);
-  const stock = outside.slice(1, -1);
   let blankVolume = 0;
   for (let i = 1; i < sections.length; i++) {
     const x = sections[i - 1]!, y = sections[i]!;
@@ -816,6 +908,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false,
     tap=0, window?:Float32Array, soaked=false, contacts?:Float32Array, anatomy=false) {
     const mouth = view==="mouth", chest = view==="chest";
+    microphones?.(view==="sound" ? tap : -1,sample);
     body.visible = keyGroup.visible = view !== "bore" && view !== "reed" && !mouth && !chest;
     field.visible = view === "bore";
     ports.visible = view === "vents";
@@ -840,7 +933,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
     playKeys(view==="hands" ? contacts : undefined,anatomy);
-    showPlayer?.(view,contacts);
+    showPlayer?.(view,contacts,anatomy);
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
   }
@@ -986,16 +1079,48 @@ function fit(stage:T.Group, camera:T.PerspectiveCamera, detail:boolean) {
 // the same screen axes even in the diagonal full-length composition.
 type FocusPort = ReturnType<typeof keywork>[number];
 function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitControls, view: string,
-  focus?: FocusPort, tip=false, inside=false) {
+  focus?: FocusPort, tip=false, inside=false, mic?:number[]) {
   const aspect = camera.aspect;
-  if (view==="mouth" || view==="chest") {
-    const lungs=view==="chest";
-    const centre=lungs ? vector(-.01,-.170,0) : inside ? vector(.0003,-.0015,0) : vector(-.001,-.001,0);
-    const span=lungs ? .366 : inside ? .018 : .055;
-    const height=lungs ? .410 : inside ? .010 : .032;
+  if (view==="sound" && mic) {
+    const right=Math.max(.71,.648+mic[0]!+.17);
+    const top=mic[1]!+.16;
+    const centre=vector(right*.5,(top-.07)*.5,0);
     stage.getObjectByName("concert")!.visible=true;
     stage.getObjectByName("backdrop")!.visible=false;
-    stage.rotation.set(lungs ? .065 : .04,lungs ? -1.32 : inside ? -.13 : -.09,0);
+    stage.rotation.set(.40,-.18,-.045);
+    stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
+    camera.fov=30;
+    const reach=Math.max(top+.096,(right+.12)/aspect)/2;
+    controls.target.set(0,0,0);
+    camera.position.set(0,0,reach/Math.tan(T.MathUtils.degToRad(15))+.085);
+    camera.zoom=1;
+    camera.updateProjectionMatrix();
+    controls.update();
+    return;
+  }
+  if (view==="lips") {
+    const centre=vector(.016,0,0);
+    stage.getObjectByName("concert")!.visible=true;
+    stage.getObjectByName("backdrop")!.visible=false;
+    stage.rotation.set(.13,inside ? -.58 : -.97,-.14);
+    stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
+    camera.fov=30;
+    const reach=inside ? Math.max(.014,.027/aspect) : Math.max(.039,.057/aspect);
+    controls.target.set(0,0,0);
+    camera.position.set(0,0,reach/Math.tan(T.MathUtils.degToRad(15)));
+    camera.zoom=1;
+    camera.updateProjectionMatrix();
+    controls.update();
+    return;
+  }
+  if (view==="mouth" || view==="chest") {
+    const lungs=view==="chest";
+    const centre=lungs ? vector(-.01,-.157,0) : inside ? vector(.0003,-.0015,0) : vector(-.001,-.001,0);
+    const span=lungs ? .366 : inside ? .018 : .055;
+    const height=lungs ? .392 : inside ? .010 : .032;
+    stage.getObjectByName("concert")!.visible=true;
+    stage.getObjectByName("backdrop")!.visible=false;
+    stage.rotation.set(lungs ? .20 : .04,lungs ? -1.32 : inside ? -.13 : -.09,0);
     stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
     camera.fov=30;
     const reach=Math.max(height,span/aspect)/2;
@@ -1018,7 +1143,7 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   const angle = hands ? -.14 : close ? (oct ? -.18 : -.36) :
     whole ? -.89*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
   const look = (focus?.angle??0)+(oct ? .81 : .61);
-  const eye = (button ? (button.y<0 ? vector(-.4,-.87,.48) :
+  const eye = (button ? (button.y<0 ? vector(-.84,-.46,.39) :
       vector(-.22,.48,button.x<.29 ? .93 : -.93)) :
     focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
     hands ? vector(.18,1,.29) : oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
@@ -1117,7 +1242,8 @@ async function webgpu(canvas: HTMLCanvasElement) {
   }
 }
 
-export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geometry, player?:PlayerSection) {
+export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geometry,
+  player?:PlayerSection, idle?:Float32Array) {
   const invalid = (bore:number[][]) => bore.length<2 ||
     bore[0]![0]!==0 || Math.abs(bore.at(-1)![0]!-.648)>1e-6 ||
     bore.some((row,i)=>!row.every(Number.isFinite) || !(row[1]!>0) ||
@@ -1129,6 +1255,17 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
   const stage = studio(scene), {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
+  // FrankenThreeD keeps prepared draws on the scene. Swapping the skin,
+  // ribs and blade section on one scene made WebKit rebuild them on
+  // every return and blocked audio delivery. Only the empty roots differ.
+  // There is still one instrument, one set of lights and one renderer.
+  const liveViews = idle ? ["hands","mouth","lips","chest"] : [];
+  const roots = new Map(liveViews.map(name=>[name,scene.clone(false)] as const));
+  function sceneFor(name:string) {
+    const root=roots.get(name) ?? scene;
+    if (stage.parent!==root) root.add(stage);
+    return root;
+  }
   const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
@@ -1155,7 +1292,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     canvas.setAttribute("aria-busy","true");
     canvas.removeAttribute("data-ready");
     framing=true;
-    frame(stage,camera,controls,view,focus,tip,anatomy);
+    frame(stage,camera,controls,view,focus,tip,anatomy,geometry.listening?.seats[station]);
     framing=false;
   }
   function reset() {
@@ -1244,7 +1381,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   async function present(active:typeof renderer, refine=false) {
     followCamera(stage,camera,controls.target);
     if ("renderAsync" in active) {
-      await active.renderAsync(scene,camera);
+      await active.renderAsync(sceneFor(view),camera);
       if (disposed || renderer!==active) return;
       const {visualPreset,idle}=active.info.f3d;
       // Keep the film history independent of the renderer's GI sweep.
@@ -1324,6 +1461,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     gl.toneMappingExposure=1.56;
     // WebGL lacks the cinematic renderer's bounce light. A diffuse
     // white card in the reflection rig keeps dark silver faces legible.
+    sceneFor("instrument");
     scene.environment?.dispose();
     scene.environment=softboxes();
     scene.environmentIntensity=.67;
@@ -1388,7 +1526,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     if (renderer instanceof T.WebGLRenderer) renderer.forceContextLoss();
     exchange(0);
     const materials=new Set<T.Material>(alloy);
-    scene.traverse(obj=>{
+    stage.traverse(obj=>{
+      if (obj instanceof T.InstancedMesh) obj.dispose();
       if (obj instanceof T.Mesh) {obj.geometry.dispose();materials.add(obj.material)}
       if (obj instanceof T.DirectionalLight) obj.shadow.dispose();
     });
@@ -1409,6 +1548,15 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   try {
     ({renderer,resolve}=await webgpu(canvas));
     connect();
+    // Prepare the contact views on the private canvas using the solver's
+    // resting pose. The public canvas never shows a rehearsal frame.
+    if (idle) {
+      for (const name of liveViews) {
+        const rest=name==="hands" ? idle.subarray(119,164) : idle.subarray(164);
+        update(name,idle.subarray(0,sample.length),last,true,false,0,undefined,true,rest);
+        await renderer.renderAsync(sceneFor(name),camera);
+      }
+    }
     update(view,sample,last,true);
     await present(renderer);
     watch(renderer);
@@ -1427,11 +1575,13 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       const count=probe.length>=sample.length ? sample.length : hydraulic;
       const row=probe.length===count ? probe : probe.subarray(0,count);
       if (row.length!==count || !row.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
-      const pinch=name==="mouth", zoom=pinch && inside!==anatomy;
+      const pinch=name==="mouth" || name==="lips", zoom=pinch && inside!==anatomy;
+      const moved=name==="sound" && station!==tap;
       if(name==="hands" || pinch || name==="chest") {
         const hand=name==="hands";
-        const grip=hand ? probe.subarray(119,164) : probe.subarray(164,180);
-        if(grip.length!==(hand?45:16) || !grip.every(Number.isFinite)) throw new Error("Missing contact readings");
+        const grip=hand ? probe.subarray(119,164) : probe.subarray(164);
+        if((hand ? grip.length!==45 : grip.length!==16 && grip.length!==18) || !grip.every(Number.isFinite))
+          throw new Error("Missing contact readings");
         if(inside!==anatomy || !contacts || contacts.length!==grip.length || grip.some((x,i)=>x!==contacts![i])) {
           contacts=grip.slice();
           anatomy=inside;
@@ -1455,7 +1605,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.
       const key = name==="reed" || name==="bore" ? undefined : keys[port];
-      if (view!==name || focus!==key || zoom) {
+      if (view!==name || focus!==key || zoom || moved) {
         focus=key;
         view=name;
         reframe();
