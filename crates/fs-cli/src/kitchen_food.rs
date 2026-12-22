@@ -816,13 +816,30 @@ impl FoodBody {
     /// # Errors
     /// The material, skin or geometry is refused, or the mass is not positive.
     pub fn new(spec: &FoodSpec, t0_k: f64, mass_kg: f64) -> FoodResult<Self> {
+        Self::new_with_surface_cell_m(spec, t0_k, mass_kg, SURFACE_CELL_M)
+    }
+
+    /// A load of `mass_kg` of `spec` at uniform `t0_k`, grading the finite-volume grid from
+    /// outer cell thickness `surface_cell_m` [m] inward so crust drying and browning resolve
+    /// the sub-millimetre surface gradient.
+    ///
+    /// # Errors
+    /// The material, skin, surface cell thickness or geometry is refused, or the mass is not
+    /// positive.
+    pub fn new_with_surface_cell_m(
+        spec: &FoodSpec,
+        t0_k: f64,
+        mass_kg: f64,
+        surface_cell_m: f64,
+    ) -> FoodResult<Self> {
         let (material, assumptions) = material(&spec.card, spec.family)?;
-        let mut body = Self::from_material(
+        let mut body = Self::from_material_with_surface_cell_m(
             material,
             spec.geometry,
             spec.n_cells,
             t0_k,
             mass_kg,
+            surface_cell_m,
             assumptions,
         )?;
         body.immersion_fraction = Some(spec.card.get("proximate", "krischer_anisotropy")?);
@@ -851,6 +868,26 @@ impl FoodBody {
         n_cells: usize,
         t0_k: f64,
         mass_kg: f64,
+        assumptions: Vec<String>,
+    ) -> FoodResult<Self> {
+        Self::from_material_with_surface_cell_m(
+            material,
+            geometry,
+            n_cells,
+            t0_k,
+            mass_kg,
+            SURFACE_CELL_M,
+            assumptions,
+        )
+    }
+
+    fn from_material_with_surface_cell_m(
+        material: PorousMaterialSpec,
+        geometry: FoodGeometry,
+        n_cells: usize,
+        t0_k: f64,
+        mass_kg: f64,
+        surface_cell_m: f64,
         assumptions: Vec<String>,
     ) -> FoodResult<Self> {
         if !(mass_kg.is_finite() && mass_kg > 0.0) {
@@ -920,7 +957,7 @@ impl FoodBody {
             },
         )
         .and_then(|s| {
-            s.with_graded_cells(one_sided.then_some(SURFACE_CELL_M), Some(SURFACE_CELL_M))
+            s.with_graded_cells(one_sided.then_some(surface_cell_m), Some(surface_cell_m))
         })
         .map_err(|e| format!("porous solver: {e:?}"))?;
         let state = solver

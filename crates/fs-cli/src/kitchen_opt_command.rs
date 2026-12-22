@@ -286,6 +286,20 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         }
         spec.archetype_id = arch.to_string();
     }
+    let default_half_thickness_m = spec.half_thickness_m;
+    let default_raw_mass_kg = spec.raw_mass_kg;
+    let thickness_mm_field = parse_f64_opt(&root, "thickness_mm", f64::NAN);
+    let half_thickness_m_field = parse_f64_opt(&root, "half_thickness_m", f64::NAN);
+    let product_thickness_mm = root
+        .get("product")
+        .and_then(|p| p.get("size_mm"))
+        .and_then(|s| s.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.number_raw())
+        .and_then(|raw| raw.parse::<f64>().ok())
+        .filter(|x| x.is_finite());
+    let has_explicit_raw_mass = root.get("raw_mass_kg").is_some();
+
     match (
         parse_i64_opt(&root, "raw_cost_cents_per_kg", spec.raw_cost_cents_per_kg),
         parse_i64_opt(
@@ -294,13 +308,39 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             spec.sell_price_cents_per_kg,
         ),
         parse_f64_opt(&root, "maillard_delta_e_min", spec.maillard_delta_e_min),
+        thickness_mm_field,
+        half_thickness_m_field,
+        parse_f64_opt(&root, "raw_mass_kg", spec.raw_mass_kg),
+        parse_f64_opt(&root, "area_m2", spec.area_m2),
     ) {
-        (Ok(rc), Ok(sp), Ok(de)) => {
+        (Ok(rc), Ok(sp), Ok(de), Ok(t_mm), Ok(ht_m), Ok(raw_kg), Ok(area_m2)) => {
             spec.raw_cost_cents_per_kg = rc;
             spec.sell_price_cents_per_kg = sp;
             spec.maillard_delta_e_min = de;
+            spec.area_m2 = area_m2;
+            if ht_m.is_finite() {
+                spec.half_thickness_m = ht_m;
+            } else if t_mm.is_finite() {
+                spec.half_thickness_m = 0.5 * t_mm * 1e-3;
+            } else if let Some(pt_mm) = product_thickness_mm {
+                spec.half_thickness_m = 0.5 * pt_mm * 1e-3;
+            }
+            if has_explicit_raw_mass {
+                spec.raw_mass_kg = raw_kg;
+            } else if (spec.half_thickness_m - default_half_thickness_m).abs() > 1e-12 {
+                // Keep slab face footprint fixed so thermal mass scales linearly with thickness.
+                spec.raw_mass_kg =
+                    (default_raw_mass_kg * (spec.half_thickness_m / default_half_thickness_m))
+                        .max(0.10);
+            }
         }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+        (Err(e), _, _, _, _, _, _)
+        | (_, Err(e), _, _, _, _, _)
+        | (_, _, Err(e), _, _, _, _)
+        | (_, _, _, Err(e), _, _, _)
+        | (_, _, _, _, Err(e), _, _)
+        | (_, _, _, _, _, Err(e), _)
+        | (_, _, _, _, _, _, Err(e)) => {
             let diag =
                 Diagnostic::new("kitchen-opt", "cli-kitchen-opt-field", e, KITCHEN_OPT_USAGE)
                     .with_subject(&subject);
@@ -361,7 +401,10 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             push_json_string(&mut out, &report.haccp_disclaimer);
             let _ = write!(
                 out,
-                ",\"baseline_yield_ppm\":{},\"optimized_yield_ppm\":{},\"cvar_optimized_yield_ppm\":{},\"yield_gain_ppm\":{},\"cogs_savings_bps\":{},\"gross_margin_lift_bps\":{},\"report_path\":",
+                ",\"thickness_mm\":{:.2},\"baseline_cook_min\":{:.2},\"optimized_cook_min\":{:.2},\"baseline_yield_ppm\":{},\"optimized_yield_ppm\":{},\"cvar_optimized_yield_ppm\":{},\"yield_gain_ppm\":{},\"cogs_savings_bps\":{},\"gross_margin_lift_bps\":{},\"report_path\":",
+                2.0 * spec.half_thickness_m * 1e3,
+                report.baseline_cook_min(),
+                report.optimized_cook_min(),
                 report.baseline_cvar.nominal.cook_yield_ppm,
                 report.optimized_cvar.nominal.cook_yield_ppm,
                 report.optimized_cvar.cvar_cook_yield_ppm,
@@ -374,9 +417,12 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             out
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-opt cook-yield\nmodel={LUMPED_MODEL}\narchetype_id={}\nis_commitment=false\nhaccp_disclaimer={}\nyield_gain_ppm={}\ncogs_savings_bps={}\ngross_margin_lift_bps={}\nreport_path={}\n",
+            "status=ok\ncommand=kitchen-opt cook-yield\nmodel={LUMPED_MODEL}\narchetype_id={}\nis_commitment=false\nhaccp_disclaimer={}\nthickness_mm={:.2}\nbaseline_cook_min={:.2}\noptimized_cook_min={:.2}\nyield_gain_ppm={}\ncogs_savings_bps={}\ngross_margin_lift_bps={}\nreport_path={}\n",
             escape_text(&report.archetype_id),
             escape_text(&report.haccp_disclaimer),
+            2.0 * spec.half_thickness_m * 1e3,
+            report.baseline_cook_min(),
+            report.optimized_cook_min(),
             report.yield_gain_ppm,
             report.cogs_savings_bps,
             report.gross_margin_lift_bps,

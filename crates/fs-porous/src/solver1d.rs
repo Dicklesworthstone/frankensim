@@ -29,7 +29,7 @@ use crate::PorousError;
 use crate::kinetics::{
     KineticsPack, KineticsState, MOLAR_MASS_AIR_KG_MOL, MOLAR_MASS_CO2_KG_MOL,
     MOLAR_MASS_ETOH_KG_MOL, MOLAR_MASS_GLUCOSE_KG_MOL, MOLAR_MASS_H2O_KG_MOL,
-    UNIVERSAL_GAS_CONSTANT_J_MOL_K, crust_crispness_margin_k, integrate_kinetics_subcycled,
+    UNIVERSAL_GAS_CONSTANT_J_MOL_K, crust_crispness_margin_k, integrate_kinetics_subcycled_at,
 };
 use core::f64::consts::PI;
 use fs_exec::Cx;
@@ -2347,10 +2347,8 @@ impl PorousSolver1d {
                 .push(c.porosity(rho_s) * c.saturations(rho_s).3 * c.volume_m3);
             scratch.old_temps.push(c.temperature_k);
         }
-        if emit_face_velocities {
-            self.geometry
-                .face_coords_from_volumes_into(&scratch.old_vols, &mut scratch.old_faces);
-        }
+        self.geometry
+            .face_coords_from_volumes_into(&scratch.old_vols, &mut scratch.old_faces);
 
         // Step A: Card-driven stiff kinetics subcycling (single-accounting: H_i unchanged!).
         dst.time_s = old.time_s + dt_s;
@@ -2358,8 +2356,14 @@ impl PorousSolver1d {
         dst.initial_volume_m3 = old.initial_volume_m3;
         dst.cells.clear();
         dst.cells.extend_from_slice(&old.cells);
-        let (tot_sugar_used, tot_etoh_prod, tot_co2_prod) =
-            self.step_kinetics_all_cells(&mut dst.cells, dt_s, &mut scratch.shrink_strains, cx)?;
+        let (tot_sugar_used, tot_etoh_prod, tot_co2_prod) = self.step_kinetics_all_cells(
+            &mut dst.cells,
+            dt_s,
+            bc,
+            &scratch.old_faces,
+            &mut scratch.shrink_strains,
+            cx,
+        )?;
 
         // Step B: Conservative multiphase mass transport + boundary streams + phase evaporation
         // (Strang-split first half-step for Luikov moisture diffusion so coupled T-X_w is O(dt^2)).
@@ -2454,21 +2458,41 @@ impl PorousSolver1d {
         &self,
         cells: &mut [PorousCellState],
         dt_s: f64,
+        bc: BoundaryCondition1d,
+        faces: &[f64],
         shrink_strains: &mut Vec<f64>,
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, f64), PorousError> {
         let mut tot_sugar = 0.0;
         let mut tot_etoh = 0.0;
         let mut tot_co2 = 0.0;
+        let n = cells.len();
         shrink_strains.clear();
-        shrink_strains.reserve(cells.len());
-        for cell in cells.iter_mut() {
+        shrink_strains.reserve(n);
+        for (idx, cell) in cells.iter_mut().enumerate() {
             let aw = self.cell_water_activity(cell);
             let x_w = cell.dry_basis_water();
-            let out = integrate_kinetics_subcycled(
+            // Surface browning occurs at the exposed boundary face rather than half a cell deep.
+            let maillard_temp_k = if idx + 1 == n && !matches!(bc.outer, FaceFluxMode::Insulated) {
+                let area = self.geometry.face_area_m2(faces[n]);
+                let center = self.geometry.node_coord_m(faces[n - 1], faces[n]);
+                let dx = (faces[n] - center).max(1.0e-12);
+                let k_cell = self.cell_thermal_conductivity_w_m_k(cell, cell.temperature_k);
+                reconstruct_face_temp(bc.outer, cell.temperature_k, area, dx, k_cell)
+            } else if idx == 0 && !matches!(bc.inner, FaceFluxMode::Insulated) {
+                let area = self.geometry.face_area_m2(faces[0]);
+                let center = self.geometry.node_coord_m(faces[0], faces[1]);
+                let dx = (center - faces[0]).max(1.0e-12);
+                let k_cell = self.cell_thermal_conductivity_w_m_k(cell, cell.temperature_k);
+                reconstruct_face_temp(bc.inner, cell.temperature_k, area, dx, k_cell)
+            } else {
+                cell.temperature_k
+            };
+            let out = integrate_kinetics_subcycled_at(
                 &self.material.kinetics,
                 &cell.kinetics,
                 cell.temperature_k,
+                maillard_temp_k,
                 aw,
                 x_w,
                 cell.m_s,

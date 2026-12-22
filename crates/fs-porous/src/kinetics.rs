@@ -225,17 +225,24 @@ impl MaillardCard {
     }
 
     /// Water-activity bell modulation `f(a_w) in [0, 1]`.
+    ///
+    /// Maillard condensation (`sugar + amine <-> glycosylamine + H2O`) vanishes at both ends:
+    /// dry-limit reactant immobility (`a_w -> 0`) and wet-limit free-water dilution / mass-action
+    /// inhibition (`a_w -> 1`, so steamed or boiled food in saturated liquid water does not
+    /// brown; Labuza & Saltmarch 1981; van Boekel 2001).
     #[must_use]
     pub fn aw_factor(&self, water_activity: f64) -> f64 {
         let aw = water_activity.clamp(0.0, 1.0);
-        if aw <= 0.0 {
+        if aw <= 0.0 || aw >= 1.0 {
             return 0.0;
         }
         let z = (aw - self.optimal_aw) / self.aw_sigma;
         let bell = exp((-0.5 * z * z).clamp(MIN_EXP_ARG, 0.0));
         // Dry-limit reactant-mobility cutoff: Maillard requires residual moisture.
         let mobility = aw / (aw + 0.05);
-        bell * mobility
+        // Wet-limit dilution / mass-action cutoff: free liquid water suppresses Maillard.
+        let dilution = (1.0 - aw) / ((1.0 - aw) + 0.015);
+        bell * mobility * dilution
     }
 
     /// Water-activity modulation at temperature `T`. At and below the boiling point it is the
@@ -1444,10 +1451,42 @@ pub fn integrate_kinetics_subcycled(
     dt_s: f64,
     cx: &Cx<'_>,
 ) -> Result<KineticsStepOutput, PorousError> {
+    integrate_kinetics_subcycled_at(
+        pack,
+        old,
+        temperature_k,
+        temperature_k,
+        water_activity,
+        moisture_dry_basis,
+        m_solid_kg,
+        m_sugar_kg,
+        dt_s,
+        cx,
+    )
+}
+
+/// Same as [`integrate_kinetics_subcycled`], evaluating surface Maillard browning at
+/// `maillard_temp_k` (the reconstructed exposed face temperature for boundary cells) while
+/// keeping bulk denaturation, starch, microbial pasteurization, and danger-zone kinetics on
+/// cell-center `temperature_k`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn integrate_kinetics_subcycled_at(
+    pack: &KineticsPack,
+    old: &KineticsState,
+    temperature_k: f64,
+    maillard_temp_k: f64,
+    water_activity: f64,
+    moisture_dry_basis: f64,
+    m_solid_kg: f64,
+    m_sugar_kg: f64,
+    dt_s: f64,
+    cx: &Cx<'_>,
+) -> Result<KineticsStepOutput, PorousError> {
     cx.checkpoint()?;
     pack.validate()?;
     old.validate()?;
     check_pos("temperature_k", temperature_k)?;
+    check_pos("maillard_temp_k", maillard_temp_k)?;
     check_finite("water_activity", water_activity)?;
     if !(0.0..=1.0).contains(&water_activity) {
         return Err(PorousError::InvalidScalar {
@@ -1472,7 +1511,13 @@ pub fn integrate_kinetics_subcycled(
         });
     }
 
-    let rates = evaluate_cell_rates(pack, temperature_k, water_activity, moisture_dry_basis);
+    let rates = evaluate_cell_rates(
+        pack,
+        temperature_k,
+        maillard_temp_k,
+        water_activity,
+        moisture_dry_basis,
+    );
     let mut state = *old;
     let mut sugar_rem = m_sugar_kg;
     let km_kg = (pack.fermentation.sugar_km_dry_basis * m_solid_kg).max(1.0e-9);
@@ -1565,6 +1610,7 @@ struct CellRates {
 fn evaluate_cell_rates(
     pack: &KineticsPack,
     temperature_k: f64,
+    maillard_temp_k: f64,
     water_activity: f64,
     moisture_dry_basis: f64,
 ) -> CellRates {
@@ -1591,7 +1637,7 @@ fn evaluate_cell_rates(
     CellRates {
         maillard: pack
             .maillard
-            .effective_rate_per_s(temperature_k, water_activity),
+            .effective_rate_per_s(maillard_temp_k, water_activity),
         caramel: pack.degradation.caramelization.rate_per_s(temperature_k),
         pyrolysis: pack.degradation.pyrolysis.rate_per_s(temperature_k),
         myosin: pack.protein.myosin.rate_per_s(temperature_k),
@@ -1747,6 +1793,9 @@ mod tests {
             assert!(same(m.aw_factor_at(0.95, t), m.aw_factor(0.95)));
         }
         assert!(same(m.aw_factor_at(0.0, 450.0), 0.0));
+        // Saturated free water (steamed/boiled surface at a_w = 1.0) suppresses Maillard.
+        assert!(same(m.aw_factor_at(1.0, 373.15), 0.0));
+        assert!(same(m.aw_factor_at(1.0, 450.0), 0.0));
         // The rate is the Arrhenius rate times that factor: 0.012/s at 150 C with 115 kJ/mol is
         // 0.085/s at 177 C, times the bell's 0.93 at its optimum.
         let k = m.effective_rate_per_s(450.15, 0.01);

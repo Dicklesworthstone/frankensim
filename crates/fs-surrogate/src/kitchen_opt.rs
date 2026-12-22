@@ -317,33 +317,47 @@ impl CombiProteinSpec {
         Ok(())
     }
 
+    /// Smooth thickness-driven duration multiplier (1.0 at the canonical `22 mm` half-thickness
+    /// poultry spec). Mixed convective-conductive heating time scales between `L^1` (low Bi)
+    /// and `L^2` (high Bi); `L^1.5` bridges both regimes smoothly across thin cutlets and thick
+    /// roasts.
+    #[must_use]
+    pub fn thickness_duration_scale(half_thickness_m: f64) -> f64 {
+        let ratio = (half_thickness_m / 0.022).max(0.15);
+        det_exp(1.5 * det_ln(ratio)).clamp(0.15, 6.0)
+    }
+
     /// Canonical naive single-stage dry-roast convection baseline (`205 C / 10% RH` chicken,
-    /// `200 C / 10% RH` beef) used as the commercial reference baseline.
+    /// `200 C / 10% RH` beef) scaled smoothly with `half_thickness_m`, used as the commercial
+    /// reference baseline.
     #[must_use]
     pub fn naive_dry_roast_baseline(&self) -> CombiTrajectory {
-        if self.half_thickness_m <= 0.028 {
+        if self.usda_target_dwell_s > 1_000.0 {
+            let scale = Self::thickness_duration_scale(self.half_thickness_m);
             CombiTrajectory {
                 stage1_temp_c: 205.0,
                 stage1_rh_pct: 10.0,
                 stage1_fan_level: 4,
-                stage1_duration_min: 26.0,
+                stage1_duration_min: (26.0 * scale).clamp(2.0, 240.0),
                 stage2_temp_c: 205.0,
                 stage2_rh_pct: 10.0,
                 stage2_fan_level: 4,
-                stage2_duration_min: 10.0,
+                stage2_duration_min: (10.0 * scale).clamp(1.0, 60.0),
                 pull_core_temp_c: 77.0,
                 rest_duration_min: 10.0,
             }
         } else {
+            let scale = Self::thickness_duration_scale(self.half_thickness_m)
+                / Self::thickness_duration_scale(0.035);
             CombiTrajectory {
                 stage1_temp_c: 200.0,
                 stage1_rh_pct: 10.0,
                 stage1_fan_level: 4,
-                stage1_duration_min: 46.0,
+                stage1_duration_min: (46.0 * scale).clamp(2.0, 240.0),
                 stage2_temp_c: 200.0,
                 stage2_rh_pct: 10.0,
                 stage2_fan_level: 4,
-                stage2_duration_min: 14.0,
+                stage2_duration_min: (14.0 * scale).clamp(1.0, 60.0),
                 pull_core_temp_c: 74.0,
                 rest_duration_min: 15.0,
             }
@@ -360,7 +374,7 @@ pub struct CombiTrajectory {
     pub stage1_rh_pct: f64,
     /// Stage-1 convection fan speed level (`1..=5`).
     pub stage1_fan_level: u8,
-    /// Stage-1 duration `[min]` (`5..=90`).
+    /// Stage-1 duration `[min]` (`2..=240`).
     pub stage1_duration_min: f64,
     /// Stage-2 browning cavity dry-bulb temperature `[degC]` (`130..=250`).
     pub stage2_temp_c: f64,
@@ -368,7 +382,7 @@ pub struct CombiTrajectory {
     pub stage2_rh_pct: f64,
     /// Stage-2 convection fan speed level (`1..=5`).
     pub stage2_fan_level: u8,
-    /// Stage-2 browning duration `[min]` (`2..=35`).
+    /// Stage-2 browning duration `[min]` (`1..=60`).
     pub stage2_duration_min: f64,
     /// Core pull temperature setpoint `[degC]` (`60..=84`).
     pub pull_core_temp_c: f64,
@@ -384,11 +398,11 @@ impl CombiTrajectory {
             stage1_temp_c: self.stage1_temp_c.clamp(85.0, 230.0),
             stage1_rh_pct: self.stage1_rh_pct.clamp(0.0, 100.0),
             stage1_fan_level: self.stage1_fan_level.clamp(1, 5),
-            stage1_duration_min: self.stage1_duration_min.clamp(5.0, 90.0),
+            stage1_duration_min: self.stage1_duration_min.clamp(2.0, 240.0),
             stage2_temp_c: self.stage2_temp_c.clamp(130.0, 250.0),
             stage2_rh_pct: self.stage2_rh_pct.clamp(0.0, 80.0),
             stage2_fan_level: self.stage2_fan_level.clamp(1, 5),
-            stage2_duration_min: self.stage2_duration_min.clamp(2.0, 35.0),
+            stage2_duration_min: self.stage2_duration_min.clamp(1.0, 60.0),
             pull_core_temp_c: self.pull_core_temp_c.clamp(60.0, 84.0),
             rest_duration_min: self.rest_duration_min.clamp(5.0, 25.0),
         }
@@ -842,10 +856,28 @@ impl CombiYieldOptimizationReport {
         self.is_commitment
     }
 
+    /// Nominal in-oven cook duration (excluding carryover rest) for the baseline `[min]`.
+    #[must_use]
+    pub fn baseline_cook_min(&self) -> f64 {
+        (self.baseline_cvar.nominal.total_time_s
+            - self.baseline_trajectory.rest_duration_min * 60.0)
+            .max(0.0)
+            / 60.0
+    }
+
+    /// Nominal in-oven cook duration (excluding carryover rest) for the optimized trajectory `[min]`.
+    #[must_use]
+    pub fn optimized_cook_min(&self) -> f64 {
+        (self.optimized_cvar.nominal.total_time_s
+            - self.optimized_trajectory.rest_duration_min * 60.0)
+            .max(0.0)
+            / 60.0
+    }
+
     /// Render canonical JSON summary (zero `serde`).
     #[must_use]
     pub fn to_canonical_json(&self) -> String {
-        let mut out = String::with_capacity(768);
+        let mut out = String::with_capacity(896);
         out.push_str("{\"schema\":\"fldt.physics.combi_yield_opt.v1\",\"archetype_id\":");
         push_escaped_json_str(&mut out, &self.archetype_id);
         let _ = write!(
@@ -856,7 +888,9 @@ impl CombiYieldOptimizationReport {
         push_escaped_json_str(&mut out, &self.haccp_disclaimer);
         let _ = write!(
             out,
-            ",\"baseline_yield_ppm\":{},\"optimized_yield_ppm\":{},\"cvar_optimized_yield_ppm\":{},\"yield_gain_ppm\":{},\"cvar_yield_gain_ppm\":{},\"edible_mass_gain_mg\":{},\"baseline_edible_cogs_cents_per_kg\":{},\"optimized_edible_cogs_cents_per_kg\":{},\"cogs_savings_bps\":{},\"gross_margin_lift_bps\":{},\"peak_core_decidegf\":{},\"worst_case_lethality_eq_s\":{:.2},\"worst_case_maillard_delta_e\":{:.2},\"g0_max_mass_res\":{:.3e},\"g0_max_energy_res\":{:.3e},\"robust_feasible\":{},\"evaluations_used\":{}}}",
+            ",\"baseline_cook_min\":{:.2},\"optimized_cook_min\":{:.2},\"baseline_yield_ppm\":{},\"optimized_yield_ppm\":{},\"cvar_optimized_yield_ppm\":{},\"yield_gain_ppm\":{},\"cvar_yield_gain_ppm\":{},\"edible_mass_gain_mg\":{},\"baseline_edible_cogs_cents_per_kg\":{},\"optimized_edible_cogs_cents_per_kg\":{},\"cogs_savings_bps\":{},\"gross_margin_lift_bps\":{},\"peak_core_decidegf\":{},\"worst_case_lethality_eq_s\":{:.2},\"worst_case_maillard_delta_e\":{:.2},\"g0_max_mass_res\":{:.3e},\"g0_max_energy_res\":{:.3e},\"robust_feasible\":{},\"evaluations_used\":{}}}",
+            self.baseline_cook_min(),
+            self.optimized_cook_min(),
             self.baseline_cvar.nominal.cook_yield_ppm,
             self.optimized_cvar.nominal.cook_yield_ppm,
             self.optimized_cvar.cvar_cook_yield_ppm,
@@ -898,11 +932,7 @@ pub fn optimize_combi_cook_yield(
     let baseline_traj = spec.naive_dry_roast_baseline();
     let baseline_cvar = evaluate_combi_cvar(spec, baseline_traj)?;
 
-    let dur_scale = if spec.half_thickness_m <= 0.028 {
-        1.0
-    } else {
-        2.1
-    };
+    let dur_scale = CombiProteinSpec::thickness_duration_scale(spec.half_thickness_m);
 
     // Deterministic Stage-A exploration over multi-stage combi regimes.
     let mut best: Option<(CombiTrajectory, CombiCvarMetrics)> = None;
@@ -949,7 +979,7 @@ pub fn optimize_combi_cook_yield(
                         stage2_temp_c: t2,
                         stage2_rh_pct: rh2,
                         stage2_fan_level: fan2,
-                        stage2_duration_min: (d2_b * (0.85 + 0.15 * dur_scale)).min(14.0),
+                        stage2_duration_min: (d2_b * (0.85 + 0.15 * dur_scale)).clamp(2.0, 30.0),
                         pull_core_temp_c: if spec.usda_target_dwell_s > 1_000.0 {
                             68.0
                         } else {

@@ -47,7 +47,7 @@ use fs_thermochem::water::if97::If97SaturationPair;
 use crate::kitchen_appliance::{
     EMISSIVITY_WATER, INCH_M, Oven, OvenFoodFaceSplit, OvenMode, OvenSpec, SteamGenerator,
     basis_for, calibrate_combi_oven, calibrate_convection_oven, cookware_surface_emissivity,
-    f_to_k, oven_food_face_coefficients, with_cx,
+    f_to_k, oven_food_face_coefficients, oven_two_surface_gray_rad_h_w_m2_k, with_cx,
 };
 use crate::kitchen_delivery::{Piece, food_rad_h};
 use crate::kitchen_food::{
@@ -73,22 +73,45 @@ pub const COOK_YIELD_SCHEMA: &str = "frankensim-kitchen-cook-yield-v1";
 const COOK_YIELD_FAMILY: &str = "roast-and-combi-cook-yield";
 /// Seed of the deterministic execution context.
 const SEED: u64 = 16;
-/// Cells across the piece's half-thickness or radius.
-const N_CELLS: usize = 16;
+/// Cells across the piece's half-thickness or radius (graded from 100 um at the exposed crust).
+const N_CELLS: usize = 24;
+/// Outer finite-volume cell thickness [m] for crust drying and Maillard browning convergence.
+const COOK_YIELD_SURFACE_CELL_M: f64 = 1.0e-4;
+/// Stefan-Boltzmann constant [W/(m^2 K^4)].
+const SIGMA_W_M2_K4: f64 = 5.670_374_419e-8;
 /// Spacing of the pull temperatures searched [K].
 const PULL_GRID_K: f64 = 0.5;
 /// The longest preheat before the oven is called broken [s].
 const PREHEAT_LIMIT_S: f64 = 4.0 * 3_600.0;
+/// Default overhead broiler cavity air setpoint [degC] (500 F commercial broiler/salamander).
+const DEFAULT_BROIL_SET_C: f64 = 260.0;
+/// Default net absorbed overhead broiler infrared irradiance [W/m^2] (~700 C element at F ~ 0.18).
+const DEFAULT_BROIL_IRRADIANCE_W_M2: f64 = 9_000.0;
+/// Default short broil finishing duration [min].
+const DEFAULT_BROIL_DURATION_MIN: f64 = 2.0;
+/// Convective air film coefficient beneath an overhead broiler element [W/(m^2 K)].
+const BROIL_CONV_H_W_M2_K: f64 = 20.0;
+/// Default greased sear-plate temperature [degC].
+const DEFAULT_SEAR_PLATE_C: f64 = 225.0;
+/// Default contact conductance on a hot greased sear plate [W/(m^2 K)].
+const DEFAULT_SEAR_CONTACT_H_W_M2_K: f64 = 450.0;
+/// Default short pan/griddle sear finishing duration [min].
+const DEFAULT_SEAR_DURATION_MIN: f64 = 1.5;
+/// Maximum substep duration during high-flux finishing stages (broil or sear) [s].
+const FINISH_SUBSTEP_MAX_S: f64 = 2.0;
+/// Maximum number of closest single-constraint misses highlighted in the report.
+const MAX_NEAR_MISSES: usize = 5;
 
 /// What the model takes as given; printed with every report.
 pub const ASSUMPTIONS: [&str; 9] = [
     "One representative piece stands for the batch: every piece sees the cavity as a lone piece \
      on a rack or perforated pan would, both faces in the cavity gas. Pieces that touch one \
      another or lie on a solid pan heat more slowly on that face than reported.",
-    "The cavity gives the food the request's apparent (convective plus radiative) coefficient. \
-     Dry heat is the cavity air at the room's vapour pressure (the vent clears what the food \
-     gives off); steam is saturated steam at the site's boiling point; combination heat is the \
-     cavity air with steam at the requested fraction of the cavity gas.",
+    "In dry and combination stages, the cavity gives the food the request's convective film \
+     coefficient plus two-surface gray thermal radiation from the cavity's seasoned 304 \
+     stainless walls (or the request's food_face_split when given); only the convective film \
+     drives vapour mass transfer. Steam is saturated steam at the site's boiling point; broil \
+     adds overhead infrared irradiance in dry cavity air; sear finishes on a hot greased plate.",
     "Lethality is the request's FSIS Appendix A Salmonella card integrated at every cell (Simpson's \
      rule over each step) through the cook and the rest. The cold spot is the cell with the \
      least, and the target is the request's.",
@@ -100,12 +123,13 @@ pub const ASSUMPTIONS: [&str; 9] = [
      record's convection idle, convection preheat and steam idle, as the oven grade calibrates \
      them. Pans and racks are not part of the load.",
     "Energy is the oven's electricity from the load to the pull, the oven preheated in the first \
-     stage's mode and idled before the load. The oven model has no combination mode, so a \
-     program with a combination stage carries no energy.",
-    "The rest is still room air at the room's temperature and humidity: natural convection and \
-     radiation from the piece.",
-    "The search takes the lowest pull, on a half-degree grid, at which the rest ends with the \
-     target lethality and browning; a later pull only adds loss, energy and time.",
+     stage's mode and idled before the load. The oven model has no combination mode and does not \
+     meter external sear pans, so a program with a combination or sear stage carries no energy.",
+    "The rest is still room air at the room's temperature and humidity: natural convection drives \
+     both heat and vapour transfer, and radiation to the room cools the surface separately.",
+    "The search takes the lowest pull, on a half-degree grid, at which the rest (after any \
+     finishing step) ends with the target lethality and browning; a later pull only adds loss, \
+     energy and time.",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -121,7 +145,7 @@ struct Site {
     t_sat_k: f64,
 }
 
-/// How the cavity heats during a stage.
+/// How the cavity or finishing station heats during a stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode {
     /// Fan-forced dry heat at a setpoint [K].
@@ -130,6 +154,12 @@ enum Mode {
     Steam,
     /// Hot air at a setpoint [K] carrying steam at a fraction of the cavity gas.
     Combi { set_k: f64, steam_fraction: f64 },
+    /// Overhead infrared broil finish inside the oven cavity at `set_k` [K] and net absorbed
+    /// radiative heat flux `irradiance_w_m2` [W/m^2].
+    Broil { set_k: f64, irradiance_w_m2: f64 },
+    /// Contact sear finish on a hot greased skillet or flat-top plate at `plate_k` [K] with
+    /// contact conductance `h_c_w_m2_k` [W/(m^2 K)].
+    Sear { plate_k: f64, h_c_w_m2_k: f64 },
 }
 
 impl Mode {
@@ -138,6 +168,8 @@ impl Mode {
             Self::Dry { .. } => "dry",
             Self::Steam => "steam",
             Self::Combi { .. } => "combi",
+            Self::Broil { .. } => "broil",
+            Self::Sear { .. } => "sear",
         }
     }
 
@@ -149,23 +181,57 @@ impl Mode {
                 set_k,
                 steam_fraction,
             } => format!("combi{:.0}/{:.0}", set_k - 273.15, 100.0 * steam_fraction),
+            Self::Broil {
+                set_k,
+                irradiance_w_m2,
+            } => {
+                if (irradiance_w_m2 - DEFAULT_BROIL_IRRADIANCE_W_M2).abs() < 1.0 {
+                    format!("broil{:.0}", set_k - 273.15)
+                } else {
+                    format!("broil{:.0}/{:.1}k", set_k - 273.15, irradiance_w_m2 / 1e3)
+                }
+            }
+            Self::Sear {
+                plate_k,
+                h_c_w_m2_k,
+            } => {
+                if (h_c_w_m2_k - DEFAULT_SEAR_CONTACT_H_W_M2_K).abs() < 1.0 {
+                    format!("sear{:.0}", plate_k - 273.15)
+                } else {
+                    format!("sear{:.0}/{:.0}", plate_k - 273.15, h_c_w_m2_k)
+                }
+            }
         }
     }
 
-    /// The cavity temperature the stage holds [K].
+    /// The cavity or plate temperature the stage holds [K].
     const fn set_k(self, t_sat_k: f64) -> f64 {
         match self {
-            Self::Dry { set_k } | Self::Combi { set_k, .. } => set_k,
+            Self::Dry { set_k } | Self::Combi { set_k, .. } | Self::Broil { set_k, .. } => set_k,
             Self::Steam => t_sat_k,
+            Self::Sear { plate_k, .. } => plate_k,
         }
     }
 
     /// The oven's mode for the stage.
     const fn oven_mode(self) -> OvenMode {
         match self {
-            Self::Dry { .. } | Self::Combi { .. } => OvenMode::Convection,
+            Self::Dry { .. }
+            | Self::Combi { .. }
+            | Self::Broil { .. }
+            | Self::Sear { .. } => OvenMode::Convection,
             Self::Steam => OvenMode::Steam,
         }
+    }
+
+    /// Whether the ASTM oven model meters electricity for this stage.
+    const fn uses_oven_energy(self) -> bool {
+        !matches!(self, Self::Combi { .. } | Self::Sear { .. })
+    }
+
+    /// Whether rapid surface heating requires sub-stepping below [`FINISH_SUBSTEP_MAX_S`].
+    const fn needs_fine_substep(self) -> bool {
+        matches!(self, Self::Broil { .. } | Self::Sear { .. })
     }
 
     /// What the food's faces see with the cavity at `cavity_k`, using separated convective and
@@ -174,6 +240,7 @@ impl Mode {
     fn surface(
         self,
         cavity_k: f64,
+        surface_k: f64,
         h_w_m2_k: f64,
         split: Option<(f64, f64)>,
         site: &Site,
@@ -214,24 +281,66 @@ impl Mode {
                 rh: (steam_fraction * site.p_pa / psat).min(1.0),
                 h_w_m2_k,
             },
+            (Self::Broil { irradiance_w_m2, .. }, _) => {
+                // Subtract gray thermal re-emission above boiling so already-dry crusts reach a
+                // physical radiative equilibrium under the overhead broiler element.
+                let back_rad = EMISSIVITY_WATER
+                    * SIGMA_W_M2_K4
+                    * (surface_k.powi(4) - 373.15_f64.powi(4)).max(0.0);
+                Surface::AirWithIrradiance {
+                    t_k: cavity_k,
+                    rh: (site.room_rh * saturation_vapor_pressure_water_pa(site.room_k) / psat)
+                        .min(1.0),
+                    h_w_m2_k: BROIL_CONV_H_W_M2_K,
+                    q_rad_w_m2: (irradiance_w_m2 - back_rad).max(0.0),
+                }
+            }
+            (
+                Self::Sear {
+                    plate_k,
+                    h_c_w_m2_k,
+                },
+                _,
+            ) => Surface::Griddle {
+                t_k: plate_k,
+                h_c_w_m2_k,
+            },
         }
     }
 }
 
-/// One stage: a mode held until the core reaches `until_core_k` (the last stage runs to the
-/// pull).
+/// A short timed finishing step (broil or sear) appended immediately before pulling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Finish {
+    mode: Mode,
+    duration_s: f64,
+}
+
+fn fmt_duration_tag(duration_s: f64) -> String {
+    let min = duration_s / 60.0;
+    if (min - min.round()).abs() < 1e-6 {
+        format!("{:.0}m", min.round())
+    } else {
+        format!("{min:.1}m")
+    }
+}
+
+/// One stage: a mode held until the core reaches `until_core_k`, for a fixed `duration_s`
+/// (finishing step), or until the pull (`None`, `None`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Stage {
     mode: Mode,
     until_core_k: Option<f64>,
+    duration_s: Option<f64>,
 }
 
 fn stages_label(stages: &[Stage]) -> String {
     stages
         .iter()
-        .map(|s| match s.until_core_k {
-            Some(u) => format!("{}@{:.0}", s.mode.label(), u - 273.15),
-            None => s.mode.label(),
+        .map(|s| match (s.until_core_k, s.duration_s) {
+            (_, Some(dur_s)) => format!("{}/{}", s.mode.label(), fmt_duration_tag(dur_s)),
+            (Some(u), None) => format!("{}@{:.0}", s.mode.label(), u - 273.15),
+            (None, None) => s.mode.label(),
         })
         .collect::<Vec<_>>()
         .join(">")
@@ -272,6 +381,7 @@ struct Search {
     first: Vec<Mode>,
     switch_k: Vec<f64>,
     then: Vec<Mode>,
+    finish: Vec<Finish>,
     pull_lo_k: f64,
     pull_hi_k: f64,
     rest_s: Vec<f64>,
@@ -349,8 +459,52 @@ fn parse_mode(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<Mode, String> 
             set_k: c_to_k(num_in(m, "set_c", p, 40.0, 300.0)?),
             steam_fraction: num_in(m, "steam_fraction", p, 0.0, 1.0)?,
         }),
-        other => Err(format!("{p}.mode {other:?} is not dry, steam or combi")),
+        "broil" => Ok(Mode::Broil {
+            set_k: c_to_k(
+                opt_num_in(m, "set_c", p, 180.0, 320.0)?.unwrap_or(DEFAULT_BROIL_SET_C),
+            ),
+            irradiance_w_m2: opt_num_in(m, "irradiance_w_m2", p, 2_000.0, 25_000.0)?
+                .unwrap_or(DEFAULT_BROIL_IRRADIANCE_W_M2),
+        }),
+        "sear" => {
+            let plate_c = if field(m, "plate_c").is_some() {
+                num_in(m, "plate_c", p, 150.0, 280.0)?
+            } else if field(m, "set_c").is_some() {
+                num_in(m, "set_c", p, 150.0, 280.0)?
+            } else {
+                DEFAULT_SEAR_PLATE_C
+            };
+            let h_c_w_m2_k = opt_num_in(m, "h_c_w_m2_k", p, 100.0, 1_500.0)?
+                .unwrap_or(DEFAULT_SEAR_CONTACT_H_W_M2_K);
+            Ok(Mode::Sear {
+                plate_k: c_to_k(plate_c),
+                h_c_w_m2_k,
+            })
+        }
+        other => Err(format!(
+            "{p}.mode {other:?} is not dry, steam, combi, broil or sear"
+        )),
     }
+}
+
+fn parse_finish(v: &JsonValue, p: &str) -> Result<Finish, String> {
+    let m = obj_of(v, p)?;
+    let mode = parse_mode(m, p)?;
+    let default_min = match mode {
+        Mode::Broil { .. } => DEFAULT_BROIL_DURATION_MIN,
+        Mode::Sear { .. } => DEFAULT_SEAR_DURATION_MIN,
+        _ => {
+            return Err(format!(
+                "{p}.mode {:?} is not a finishing mode (use broil or sear)",
+                mode.name()
+            ));
+        }
+    };
+    let dur_min = opt_num_in(m, "duration_min", p, 0.5, 6.0)?.unwrap_or(default_min);
+    Ok(Finish {
+        mode,
+        duration_s: 60.0 * dur_min,
+    })
 }
 
 fn parse_product(v: &JsonValue, starts: &[&Path]) -> Result<Product, String> {
@@ -630,7 +784,11 @@ fn parse_current(v: &JsonValue) -> Result<Current, String> {
             }
             None
         };
-        stages.push(Stage { mode, until_core_k });
+        stages.push(Stage {
+            mode,
+            until_core_k,
+            duration_s: None,
+        });
     }
     Ok(Current {
         stages,
@@ -639,7 +797,7 @@ fn parse_current(v: &JsonValue) -> Result<Current, String> {
     })
 }
 
-fn parse_search(v: &JsonValue) -> Result<Search, String> {
+fn parse_search(v: &JsonValue, browning_min: f64) -> Result<Search, String> {
     let p = "search";
     let m = obj_of(v, p)?;
     let modes = |key: &str| -> Result<Vec<Mode>, String> {
@@ -655,6 +813,23 @@ fn parse_search(v: &JsonValue) -> Result<Search, String> {
     let first = modes("first")?;
     let then = if field(m, "then").is_some() {
         modes("then")?
+    } else {
+        Vec::new()
+    };
+    let finish = if field(m, "finish").is_some() {
+        list_in(m, "finish", p, 0, 4)?
+            .iter()
+            .enumerate()
+            .map(|(i, fv)| parse_finish(fv, &format!("{p}.finish[{i}]")))
+            .collect::<Result<Vec<_>, _>>()?
+    } else if browning_min > 0.0 {
+        vec![Finish {
+            mode: Mode::Broil {
+                set_k: c_to_k(DEFAULT_BROIL_SET_C),
+                irradiance_w_m2: DEFAULT_BROIL_IRRADIANCE_W_M2,
+            },
+            duration_s: 60.0 * DEFAULT_BROIL_DURATION_MIN,
+        }]
     } else {
         Vec::new()
     };
@@ -687,6 +862,7 @@ fn parse_search(v: &JsonValue) -> Result<Search, String> {
         first,
         switch_k,
         then,
+        finish,
         pull_lo_k: c_to_k(lo),
         pull_hi_k: c_to_k(hi),
         rest_s,
@@ -800,8 +976,9 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
     let oven = field(m, "oven")
         .map(|ov| parse_oven(ov, &starts, cavity_h_w_m2_k, food_face_split))
         .transpose()?;
+    let browning_min = num_in(m, "browning_min", "request", 0.0, 1.0)?;
     let current = parse_current(field(m, "current").ok_or("current is required")?)?;
-    let search = parse_search(field(m, "search").ok_or("search is required")?)?;
+    let search = parse_search(field(m, "search").ok_or("search is required")?, browning_min)?;
     let steams = current
         .stages
         .iter()
@@ -820,7 +997,7 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
         card_name,
         card,
         target_log10: num_in(lm, "target_log10", "lethality", 1.0, 12.0)?,
-        browning_min: num_in(m, "browning_min", "request", 0.0, 1.0)?,
+        browning_min,
         cavity_h_w_m2_k,
         food_face_split,
         step_s: num_in(m, "step_s", "request", 1.0, 10.0)?,
@@ -853,15 +1030,19 @@ impl Defects {
     }
 }
 
-/// The batch at a pull: the body, every cell's lethality integral [s at the card's reference
-/// temperature], the time in the oven and in each stage [s], and the oven's electricity so far
-/// (none without an oven model, or once a combination stage has run).
+/// The batch at a pull (or right before a finishing step): the body, every cell's lethality
+/// integral [s at the card's reference temperature], the time in the oven and in each stage [s],
+/// the peak outer-cell temperature so far [K], the oven state for optional finishing steps, and
+/// the oven's electricity so far (none without an oven model, or once a combination/sear stage
+/// has run).
 #[derive(Clone)]
 struct Snapshot {
     body: FoodBody,
     lethal_s: Vec<f64>,
     cook_s: f64,
     stage_s: Vec<f64>,
+    peak_surface_k: f64,
+    oven: Option<Oven>,
     electric_j: Option<f64>,
 }
 
@@ -910,48 +1091,40 @@ fn preheated(plan: &OvenPlan, mode: Mode, r: &Request) -> Result<Oven, String> {
     Ok(oven)
 }
 
-/// Cooks the batch through `stages`, keeping a snapshot the first step its core reaches each of
-/// `pulls_k` (ascending); stops at the last pull or the request's longest cook. Returns the
-/// snapshots, the core temperature reached [K] and the defects.
-fn heat(
+/// Advances the batch (and optional oven) by `dt_s` in `mode`, sub-stepping high-flux
+/// finishing stages (`Broil`, `Sear`) below [`FINISH_SUBSTEP_MAX_S`] for accurate crust heating
+/// and conservation.
+#[allow(clippy::too_many_arguments)]
+fn step_in_mode(
     r: &Request,
-    stages: &[Stage],
-    pulls_k: &[f64],
+    mode: Mode,
+    dt_s: f64,
+    liner_area_m2: f64,
+    default_liner_emissivity: f64,
+    body: &mut FoodBody,
+    temps: &mut Vec<f64>,
+    lethal: &mut [f64],
+    oven: &mut Option<Oven>,
+    energy_valid: &mut bool,
+    electric_j: &mut f64,
+    peak_surface_k: &mut f64,
+    defects: &mut Defects,
     cx: &Cx<'_>,
-) -> Result<(Vec<Snapshot>, f64, Defects), String> {
+) -> Result<(), String> {
     let s = r.site;
     let pid = &r.product.id;
-    let mut body = FoodBody::new(&r.product.spec, r.product.start_k, r.product.batch_kg)
-        .map_err(|e| format!("product {pid}: {e}"))?;
-    let mut temps = body.cell_temperatures_k();
-    let mut lethal = vec![0.0; temps.len()];
-    let first = stages.first().ok_or("a program needs a stage")?.mode;
-    let mut oven = r
-        .oven
-        .as_ref()
-        .map(|plan| preheated(plan, first, r))
-        .transpose()?;
-    let mut combi_ran = false;
-    let mut electric_j = 0.0;
-    let mut stage_s = vec![0.0; stages.len()];
-    let (mut t, mut i, mut next) = (0.0_f64, 0_usize, 0_usize);
-    let mut d = Defects::default();
-    let mut snaps = Vec::with_capacity(pulls_k.len());
-    while next < pulls_k.len() && t < r.max_cook_s - 1e-9 {
-        while i + 1 < stages.len() && stages[i].until_core_k.is_some_and(|u| body.core_k() >= u) {
-            i += 1;
-        }
-        let mode = stages[i].mode;
-        combi_ran |= matches!(mode, Mode::Combi { .. });
-        let dt = r.step_s;
+    *energy_valid &= mode.uses_oven_energy();
+    let n_sub = if mode.needs_fine_substep() {
+        (dt_s / FINISH_SUBSTEP_MAX_S).ceil().max(1.0) as usize
+    } else {
+        1
+    };
+    let sub_dt = dt_s / n_sub as f64;
+    for _ in 0..n_sub {
         let cavity_k = oven
             .as_ref()
             .map_or_else(|| mode.set_k(s.t_sat_k), Oven::cavity_k);
         let split_pair = if let Some(split) = r.food_face_split {
-            let liner_area_m2 = r
-                .oven
-                .as_ref()
-                .map_or(2.0, |plan| plan.spec.cavity_liner_area_m2());
             let coeffs = oven_food_face_coefficients(
                 split,
                 r.product.spec.geometry,
@@ -963,38 +1136,126 @@ fn heat(
             )
             .map_err(|e| format!("product {pid} oven face split: {e}"))?;
             Some((coeffs.h_conv_w_m2_k, coeffs.h_rad_w_m2_k))
+        } else if matches!(mode, Mode::Dry { .. } | Mode::Combi { .. }) {
+            let (h_rad, _) = oven_two_surface_gray_rad_h_w_m2_k(
+                body.surface_k(),
+                cavity_k,
+                body.outer_area_m2(),
+                liner_area_m2,
+                EMISSIVITY_WATER,
+                default_liner_emissivity,
+                1.0,
+            )
+            .map_err(|e| format!("product {pid} oven wall radiation: {e}"))?;
+            Some((r.cavity_h_w_m2_k, h_rad))
         } else {
             None
         };
         let st = body
             .step(
-                dt,
+                sub_dt,
                 Boundary::all(
-                    mode.surface(cavity_k, r.cavity_h_w_m2_k, split_pair, &s),
+                    mode.surface(cavity_k, body.surface_k(), r.cavity_h_w_m2_k, split_pair, &s),
                     s.p_pa,
                 ),
                 cx,
             )
             .map_err(|e| format!("product {pid} in the oven: {e}"))?;
-        d.food_enthalpy = d.food_enthalpy.max(st.enthalpy_defect.abs());
-        d.food_mass = d.food_mass.max(st.mass_defect.abs());
+        defects.food_enthalpy = defects.food_enthalpy.max(st.enthalpy_defect.abs());
+        defects.food_mass = defects.food_mass.max(st.mass_defect.abs());
+        *peak_surface_k = (*peak_surface_k).max(body.surface_k());
         let now = body.cell_temperatures_k();
-        add_lethality(&r.card, &temps, &now, dt, &mut lethal)?;
-        temps = now;
-        if let Some(o) = oven.as_mut() {
+        add_lethality(&r.card, temps, &now, sub_dt, lethal)?;
+        *temps = now;
+        if let Some(o) = oven.as_mut()
+            && mode.uses_oven_energy()
+        {
             let om = mode.oven_mode();
-            // In steam the food's condensation draws on the cavity's steam; in dry heat the
-            // vent carries off what the food gives.
+            // In steam the food's condensation draws on the cavity's steam; in dry heat or
+            // broil the vent carries off what the food gives.
             let condensed = if om == OvenMode::Steam {
                 -st.water_out_kg
             } else {
                 0.0
             };
             let set_k = mode.set_k(o.saturation_k());
-            let os = o.step(om, dt, set_k, s.room_k, st.heat_in_j, condensed, 0.0, false)?;
-            electric_j += os.electric_j;
-            d.oven = d.oven.max(os.defect_rel);
+            let os = o.step(
+                om,
+                sub_dt,
+                set_k,
+                s.room_k,
+                st.heat_in_j,
+                condensed,
+                0.0,
+                false,
+            )?;
+            *electric_j += os.electric_j;
+            defects.oven = defects.oven.max(os.defect_rel);
         }
+    }
+    Ok(())
+}
+
+/// Cooks the batch through `stages`, keeping a snapshot the first step its core reaches each of
+/// `pulls_k` (ascending); stops at the last pull or the request's longest cook. Returns the
+/// snapshots, the core temperature reached [K] and the defects.
+fn heat(
+    r: &Request,
+    stages: &[Stage],
+    pulls_k: &[f64],
+    cx: &Cx<'_>,
+) -> Result<(Vec<Snapshot>, f64, Defects), String> {
+    let pid = &r.product.id;
+    let mut body = FoodBody::new_with_surface_cell_m(
+        &r.product.spec,
+        r.product.start_k,
+        r.product.batch_kg,
+        COOK_YIELD_SURFACE_CELL_M,
+    )
+    .map_err(|e| format!("product {pid}: {e}"))?;
+    let mut temps = body.cell_temperatures_k();
+    let mut lethal = vec![0.0; temps.len()];
+    let first = stages.first().ok_or("a program needs a stage")?.mode;
+    let mut oven = r
+        .oven
+        .as_ref()
+        .map(|plan| preheated(plan, first, r))
+        .transpose()?;
+    let liner_area_m2 = r
+        .oven
+        .as_ref()
+        .map_or(2.0, |plan| plan.spec.cavity_liner_area_m2());
+    let default_liner_emissivity = cookware_surface_emissivity("cookware-ss304", true)
+        .map_err(|e| format!("default oven liner emissivity: {e}"))?;
+    let mut energy_valid = oven.is_some();
+    let mut electric_j = 0.0;
+    let mut peak_surface_k = body.surface_k();
+    let mut stage_s = vec![0.0; stages.len()];
+    let (mut t, mut i, mut next) = (0.0_f64, 0_usize, 0_usize);
+    let mut d = Defects::default();
+    let mut snaps = Vec::with_capacity(pulls_k.len());
+    while next < pulls_k.len() && t < r.max_cook_s - 1e-9 {
+        while i + 1 < stages.len() && stages[i].until_core_k.is_some_and(|u| body.core_k() >= u) {
+            i += 1;
+        }
+        let mode = stages[i].mode;
+        let dt = r.step_s.min(r.max_cook_s - t);
+        step_in_mode(
+            r,
+            mode,
+            dt,
+            liner_area_m2,
+            default_liner_emissivity,
+            &mut body,
+            &mut temps,
+            &mut lethal,
+            &mut oven,
+            &mut energy_valid,
+            &mut electric_j,
+            &mut peak_surface_k,
+            &mut d,
+            cx,
+        )?;
         stage_s[i] += dt;
         t += dt;
         while next < pulls_k.len() && body.core_k() >= pulls_k[next] {
@@ -1003,7 +1264,9 @@ fn heat(
                 lethal_s: lethal.clone(),
                 cook_s: t,
                 stage_s: stage_s.clone(),
-                electric_j: (oven.is_some() && !combi_ran).then_some(electric_j),
+                peak_surface_k,
+                oven: oven.clone(),
+                electric_j: energy_valid.then_some(electric_j),
             });
             next += 1;
         }
@@ -1011,10 +1274,13 @@ fn heat(
     Ok((snaps, body.core_k(), d))
 }
 
-/// The batch after its rest.
+/// The batch after any finishing step and its rest.
 #[derive(Debug, Clone, PartialEq)]
 struct Outcome {
     pull_core_k: f64,
+    pull_surface_k: f64,
+    peak_surface_k: f64,
+    finish_switch_core_k: Option<f64>,
     cook_s: f64,
     stage_s: Vec<f64>,
     rest_s: f64,
@@ -1025,10 +1291,12 @@ struct Outcome {
     electric_j: Option<f64>,
 }
 
-/// Rests the batch pulled at `snap` for `rest_s` in the room's still air.
-fn rest(
+/// Applies an optional timed finishing step (`broil` or `sear`) to `snap`, then rests the batch
+/// for `rest_s` in the room's still air.
+fn finish_and_rest(
     r: &Request,
     snap: &Snapshot,
+    finish: Option<Finish>,
     rest_s: f64,
     cx: &Cx<'_>,
 ) -> Result<(Outcome, Defects), String> {
@@ -1037,23 +1305,66 @@ fn rest(
     let mut body = snap.body.clone();
     let mut lethal = snap.lethal_s.clone();
     let mut temps = body.cell_temperatures_k();
-    let pull_core_k = body.core_k();
-    let mut peak_core_k = pull_core_k;
+    let mut cook_s = snap.cook_s;
+    let mut stage_s = snap.stage_s.clone();
+    let mut peak_surface_k = snap.peak_surface_k;
+    let mut oven = snap.oven.clone();
+    let mut energy_valid = snap.electric_j.is_some();
+    let mut electric_j = snap.electric_j.unwrap_or(0.0);
     let mut d = Defects::default();
+    let mut finish_switch_core_k = None;
+
+    if let Some(fin) = finish {
+        finish_switch_core_k = Some(body.core_k());
+        let liner_area_m2 = r
+            .oven
+            .as_ref()
+            .map_or(2.0, |plan| plan.spec.cavity_liner_area_m2());
+        let default_liner_emissivity = cookware_surface_emissivity("cookware-ss304", true)
+            .map_err(|e| format!("default oven liner emissivity: {e}"))?;
+        let mut elapsed = 0.0;
+        while elapsed < fin.duration_s - 1e-9 {
+            let dt = r.step_s.min(fin.duration_s - elapsed);
+            step_in_mode(
+                r,
+                fin.mode,
+                dt,
+                liner_area_m2,
+                default_liner_emissivity,
+                &mut body,
+                &mut temps,
+                &mut lethal,
+                &mut oven,
+                &mut energy_valid,
+                &mut electric_j,
+                &mut peak_surface_k,
+                &mut d,
+                cx,
+            )?;
+            elapsed += dt;
+        }
+        cook_s += elapsed;
+        stage_s.push(elapsed);
+    }
+
+    let pull_core_k = body.core_k();
+    let pull_surface_k = body.surface_k();
+    let mut peak_core_k = pull_core_k;
+    peak_surface_k = peak_surface_k.max(pull_surface_k);
     let mut t = 0.0;
     while t < rest_s - 1e-9 {
         let dt = r.step_s.min(rest_s - t);
         let ts = body.surface_k();
-        let h = r
+        let h_nat = r
             .product
             .piece
             .natural_h(ts, s.room_k, s.p_pa)
-            .map_err(|e| format!("product {pid} resting: {e}"))?
-            + food_rad_h(ts, s.room_k);
-        let air = Surface::Air {
+            .map_err(|e| format!("product {pid} resting: {e}"))?;
+        let air = Surface::AirWithRadiation {
             t_k: s.room_k,
             rh: s.room_rh,
-            h_w_m2_k: h,
+            h_conv_w_m2_k: h_nat,
+            h_rad_w_m2_k: food_rad_h(ts, s.room_k),
         };
         let st = body
             .step(dt, Boundary::all(air, s.p_pa), cx)
@@ -1064,23 +1375,37 @@ fn rest(
         add_lethality(&r.card, &temps, &now, dt, &mut lethal)?;
         temps = now;
         peak_core_k = peak_core_k.max(body.core_k());
+        peak_surface_k = peak_surface_k.max(body.surface_k());
         t += dt;
     }
     let cold_s = lethal.iter().copied().fold(f64::INFINITY, f64::min);
     Ok((
         Outcome {
             pull_core_k,
-            cook_s: snap.cook_s,
-            stage_s: snap.stage_s.clone(),
+            pull_surface_k,
+            peak_surface_k,
+            finish_switch_core_k,
+            cook_s,
+            stage_s,
             rest_s,
             peak_core_k,
             loss_fraction: body.mass_loss_fraction(),
             log10_reduction: r.card.log10_reduction(cold_s),
             browning: body.surface_browning(),
-            electric_j: snap.electric_j,
+            electric_j: energy_valid.then_some(electric_j),
         },
         d,
     ))
+}
+
+/// Rests the batch pulled at `snap` for `rest_s` in the room's still air.
+fn rest(
+    r: &Request,
+    snap: &Snapshot,
+    rest_s: f64,
+    cx: &Cx<'_>,
+) -> Result<(Outcome, Defects), String> {
+    finish_and_rest(r, snap, None, rest_s, cx)
 }
 
 /// What keeps an outcome from being served: lethality or browning short of the request's.
@@ -1121,8 +1446,81 @@ fn short_of(r: &Request, reached_k: f64, wanted_k: f64) -> String {
     )
 }
 
-/// Every program the search builds from `stages` (one per rest), each at its lowest feasible
-/// pull.
+/// Evaluates one `(stages, finish, rest_s)` combination on precomputed `snaps`, selecting the
+/// lowest feasible snapshot on the pull grid.
+fn evaluate_variant(
+    r: &Request,
+    stages: &[Stage],
+    finish: Option<Finish>,
+    rest_s: f64,
+    snaps: &[Snapshot],
+    pulls_k: &[f64],
+    reached_k: f64,
+    defects: &mut Defects,
+) -> Result<Evaluated, String> {
+    let mut full_stages = stages.to_vec();
+    if let Some(fin) = finish {
+        full_stages.push(Stage {
+            mode: fin.mode,
+            until_core_k: None,
+            duration_s: Some(fin.duration_s),
+        });
+    }
+    let id = format!("{}|rest{:.0}", stages_label(&full_stages), rest_s / 60.0);
+    let extra_s = finish.map_or(0.0, |f| f.duration_s);
+    let eligible_len = snaps.partition_point(|sn| sn.cook_s + extra_s <= r.max_cook_s + 1e-9);
+    let mut memo: BTreeMap<usize, Outcome> = BTreeMap::new();
+    let mut at = |k: usize, defects: &mut Defects| -> Result<Outcome, String> {
+        if let Some(o) = memo.get(&k) {
+            return Ok(o.clone());
+        }
+        let (o, d) = with_cx(SEED, |cx| finish_and_rest(r, &snaps[k], finish, rest_s, cx))?;
+        defects.merge(d);
+        memo.insert(k, o.clone());
+        Ok(o)
+    };
+    // Feasibility rises with the pull: the first feasible snapshot.
+    let (mut lo, mut hi) = (0_usize, eligible_len);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if shortfalls(r, &at(mid, &mut *defects)?).is_empty() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let e = if lo < eligible_len {
+        Evaluated {
+            id,
+            stages: full_stages,
+            rest_s,
+            outcome: Some(at(lo, &mut *defects)?),
+            feasible: true,
+            why_not: Vec::new(),
+        }
+    } else {
+        let outcome = match eligible_len.checked_sub(1) {
+            Some(last) => Some(at(last, &mut *defects)?),
+            None => None,
+        };
+        let mut why_not = outcome.as_ref().map_or_else(Vec::new, |o| shortfalls(r, o));
+        if snaps.len() < pulls_k.len() || eligible_len < snaps.len() {
+            why_not.push(short_of(r, reached_k, r.search.pull_hi_k));
+        }
+        Evaluated {
+            id,
+            stages: full_stages,
+            rest_s,
+            outcome,
+            feasible: false,
+            why_not,
+        }
+    };
+    Ok(e)
+}
+
+/// Every program the search builds from `stages` (each rest alone, and each finishing step plus
+/// rest), each at its lowest feasible pull.
 fn search_stages(
     r: &Request,
     stages: &[Stage],
@@ -1131,58 +1529,35 @@ fn search_stages(
 ) -> Result<Vec<Evaluated>, String> {
     let (snaps, reached_k, d) = with_cx(SEED, |cx| heat(r, stages, pulls_k, cx))?;
     defects.merge(d);
-    let label = stages_label(stages);
-    let mut out = Vec::with_capacity(r.search.rest_s.len());
+    let already_finishes = stages
+        .last()
+        .is_some_and(|s| matches!(s.mode, Mode::Broil { .. } | Mode::Sear { .. }));
+    let finish_variants = if already_finishes {
+        0
+    } else {
+        r.search.finish.len()
+    };
+    let mut out = Vec::with_capacity(r.search.rest_s.len() * (1 + finish_variants));
     for &rest_s in &r.search.rest_s {
-        let id = format!("{label}|rest{:.0}", rest_s / 60.0);
-        let mut memo: BTreeMap<usize, Outcome> = BTreeMap::new();
-        let mut at = |k: usize, defects: &mut Defects| -> Result<Outcome, String> {
-            if let Some(o) = memo.get(&k) {
-                return Ok(o.clone());
-            }
-            let (o, d) = with_cx(SEED, |cx| rest(r, &snaps[k], rest_s, cx))?;
-            defects.merge(d);
-            memo.insert(k, o.clone());
-            Ok(o)
-        };
-        // Feasibility rises with the pull: the first feasible snapshot.
-        let (mut lo, mut hi) = (0_usize, snaps.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if shortfalls(r, &at(mid, &mut *defects)?).is_empty() {
-                hi = mid;
-            } else {
-                lo = mid + 1;
+        out.push(evaluate_variant(
+            r, stages, None, rest_s, &snaps, pulls_k, reached_k, defects,
+        )?);
+    }
+    if !already_finishes {
+        for &fin in &r.search.finish {
+            for &rest_s in &r.search.rest_s {
+                out.push(evaluate_variant(
+                    r,
+                    stages,
+                    Some(fin),
+                    rest_s,
+                    &snaps,
+                    pulls_k,
+                    reached_k,
+                    defects,
+                )?);
             }
         }
-        let e = if lo < snaps.len() {
-            Evaluated {
-                id,
-                stages: stages.to_vec(),
-                rest_s,
-                outcome: Some(at(lo, &mut *defects)?),
-                feasible: true,
-                why_not: Vec::new(),
-            }
-        } else {
-            let outcome = match snaps.len().checked_sub(1) {
-                Some(last) => Some(at(last, &mut *defects)?),
-                None => None,
-            };
-            let mut why_not = outcome.as_ref().map_or_else(Vec::new, |o| shortfalls(r, o));
-            if snaps.len() < pulls_k.len() {
-                why_not.push(short_of(r, reached_k, r.search.pull_hi_k));
-            }
-            Evaluated {
-                id,
-                stages: stages.to_vec(),
-                rest_s,
-                outcome,
-                feasible: false,
-                why_not,
-            }
-        };
-        out.push(e);
     }
     Ok(out)
 }
@@ -1225,6 +1600,7 @@ fn programs(r: &Request) -> Vec<Vec<Stage>> {
         push(vec![Stage {
             mode,
             until_core_k: None,
+            duration_s: None,
         }]);
     }
     for &f in &r.search.first {
@@ -1235,10 +1611,12 @@ fn programs(r: &Request) -> Vec<Vec<Stage>> {
                         Stage {
                             mode: f,
                             until_core_k: Some(sw),
+                            duration_s: None,
                         },
                         Stage {
                             mode: t,
                             until_core_k: None,
+                            duration_s: None,
                         },
                     ]);
                 }
@@ -1280,6 +1658,7 @@ fn opt_num(v: Option<f64>) -> JsonValue {
 }
 
 fn program_json(r: &Request, e: &Evaluated, with_energy: bool) -> JsonValue {
+    let o = e.outcome.as_ref();
     let stages = JsonValue::Array(
         e.stages
             .iter()
@@ -1289,23 +1668,39 @@ fn program_json(r: &Request, e: &Evaluated, with_energy: bool) -> JsonValue {
                     Mode::Combi { steam_fraction, .. } => num(round3(steam_fraction)),
                     _ => JsonValue::Null,
                 };
-                object(vec![
+                let effective_until_k = st.until_core_k.or_else(|| {
+                    if i + 2 == e.stages.len() && e.stages[i + 1].duration_s.is_some() {
+                        o.and_then(|out| out.finish_switch_core_k)
+                    } else {
+                        None
+                    }
+                });
+                let mut fields = vec![
                     ("mode", text(st.mode.name())),
                     (
                         "cavity_c",
                         num(round3(st.mode.set_k(r.site.t_sat_k) - 273.15)),
                     ),
                     ("steam_fraction", fraction),
-                    ("until_core_c", opt_num(st.until_core_k.map(|u| u - 273.15))),
+                    ("until_core_c", opt_num(effective_until_k.map(|u| u - 273.15))),
                     (
                         "min",
-                        opt_num(e.outcome.as_ref().map(|o| o.stage_s[i] / 60.0)),
+                        opt_num(o.and_then(|out| out.stage_s.get(i).map(|s| s / 60.0))),
                     ),
-                ])
+                ];
+                if let Mode::Broil {
+                    irradiance_w_m2, ..
+                } = st.mode
+                {
+                    fields.push(("irradiance_w_m2", num(round3(irradiance_w_m2))));
+                }
+                if let Mode::Sear { h_c_w_m2_k, .. } = st.mode {
+                    fields.push(("h_c_w_m2_k", num(round3(h_c_w_m2_k))));
+                }
+                object(fields)
             })
             .collect(),
     );
-    let o = e.outcome.as_ref();
     let m = o.map(|o| money(r, o));
     object(vec![
         ("id", text(&e.id)),
@@ -1314,6 +1709,14 @@ fn program_json(r: &Request, e: &Evaluated, with_energy: bool) -> JsonValue {
         ("feasible", JsonValue::Bool(e.feasible)),
         ("why_not", strings(e.why_not.iter().map(String::as_str))),
         ("pull_core_c", opt_num(o.map(|o| o.pull_core_k - 273.15))),
+        (
+            "pull_surface_c",
+            opt_num(o.map(|o| o.pull_surface_k - 273.15)),
+        ),
+        (
+            "peak_surface_c",
+            opt_num(o.map(|o| o.peak_surface_k - 273.15)),
+        ),
         ("cook_min", opt_num(o.map(|o| o.cook_s / 60.0))),
         ("peak_core_c", opt_num(o.map(|o| o.peak_core_k - 273.15))),
         (
@@ -1347,6 +1750,90 @@ fn program_json(r: &Request, e: &Evaluated, with_energy: bool) -> JsonValue {
     ])
 }
 
+/// A program that misses exactly one constraint (lethality or browning), ranked by relative
+/// closeness to that constraint and then by lowest cost per batch.
+struct NearMiss<'a> {
+    eval: &'a Evaluated,
+    outcome: &'a Outcome,
+    missed_constraint: &'static str,
+    actual: f64,
+    required: f64,
+    shortfall: f64,
+    rel_shortfall: f64,
+    usd_per_batch: f64,
+}
+
+fn collect_near_misses<'a>(
+    r: &Request,
+    evaluated: &'a [Evaluated],
+    with_energy: bool,
+) -> Vec<NearMiss<'a>> {
+    let mut misses = Vec::new();
+    for e in evaluated {
+        if e.feasible || e.why_not.len() != 1 {
+            continue;
+        }
+        let Some(o) = e.outcome.as_ref() else {
+            continue;
+        };
+        let leth_miss = o.log10_reduction < r.target_log10;
+        let brown_miss = o.browning < r.browning_min;
+        let (missed_constraint, actual, required) = match (leth_miss, brown_miss) {
+            (true, false) => ("lethality", o.log10_reduction, r.target_log10),
+            (false, true) => ("browning", o.browning, r.browning_min),
+            _ => continue,
+        };
+        let shortfall = (required - actual).max(0.0);
+        let rel_shortfall = shortfall / required.max(1e-9);
+        let usd_per_batch = objective(money(r, o), with_energy);
+        misses.push(NearMiss {
+            eval: e,
+            outcome: o,
+            missed_constraint,
+            actual,
+            required,
+            shortfall,
+            rel_shortfall,
+            usd_per_batch,
+        });
+    }
+    misses.sort_by(|a, b| {
+        a.rel_shortfall
+            .total_cmp(&b.rel_shortfall)
+            .then_with(|| a.usd_per_batch.total_cmp(&b.usd_per_batch))
+            .then_with(|| a.eval.id.cmp(&b.eval.id))
+    });
+    misses.truncate(MAX_NEAR_MISSES);
+    misses
+}
+
+fn near_miss_json(m: &NearMiss<'_>, current_cost: Option<f64>) -> JsonValue {
+    let o = m.outcome;
+    object(vec![
+        ("id", text(&m.eval.id)),
+        ("missed_constraint", text(m.missed_constraint)),
+        (
+            "why_not",
+            strings(m.eval.why_not.iter().map(String::as_str)),
+        ),
+        ("actual", num(round3(m.actual))),
+        ("required", num(round3(m.required))),
+        ("shortfall", num(round3(m.shortfall))),
+        ("cook_min", num(round3(o.cook_s / 60.0))),
+        ("pull_core_c", num(round3(o.pull_core_k - 273.15))),
+        ("pull_surface_c", num(round3(o.pull_surface_k - 273.15))),
+        ("peak_surface_c", num(round3(o.peak_surface_k - 273.15))),
+        ("yield_pct", num(round3(100.0 * (1.0 - o.loss_fraction)))),
+        ("lethality_log10", num(round3(o.log10_reduction))),
+        ("browning", num(round3(o.browning))),
+        ("usd_per_batch", num(round3(m.usd_per_batch))),
+        (
+            "delta_usd_vs_current",
+            opt_num(current_cost.map(|c| m.usd_per_batch - c)),
+        ),
+    ])
+}
+
 fn fmt_opt(v: Option<f64>, digits: usize) -> String {
     v.map_or_else(|| "none".to_owned(), |x| format!("{x:.digits$}"))
 }
@@ -1354,11 +1841,13 @@ fn fmt_opt(v: Option<f64>, digits: usize) -> String {
 fn program_line(kind: &str, r: &Request, e: &Evaluated, with_energy: bool) -> String {
     let o = e.outcome.as_ref();
     format!(
-        "{kind} id={} feasible={} pull_c={} cook_min={} yield_pct={} usd_per_batch={} \
-         lethality_margin_log={} browning={}",
+        "{kind} id={} feasible={} pull_c={} surface_c={} peak_surface_c={} cook_min={} \
+         yield_pct={} usd_per_batch={} lethality_margin_log={} browning={}",
         e.id,
         e.feasible,
         fmt_opt(o.map(|o| o.pull_core_k - 273.15), 1),
+        fmt_opt(o.map(|o| o.pull_surface_k - 273.15), 1),
+        fmt_opt(o.map(|o| o.peak_surface_k - 273.15), 1),
         fmt_opt(o.map(|o| o.cook_s / 60.0), 1),
         fmt_opt(o.map(|o| 100.0 * (1.0 - o.loss_fraction)), 2),
         fmt_opt(o.map(|o| objective(money(r, o), with_energy)), 2),
@@ -1397,8 +1886,9 @@ fn cook_yield_report(
         );
     } else if !energy_everywhere {
         not_computed.push(
-            "energy: the oven model has no combination mode, so programs with a combination \
-             stage carry no energy and energy is left out of every program's cost"
+            "energy: the oven model has no combination mode and does not meter external sear \
+             pans, so programs with a combination or sear stage carry no energy and energy is \
+             left out of every program's cost"
                 .to_owned(),
         );
     }
@@ -1424,7 +1914,7 @@ fn cook_yield_report(
                 (objective(money(r, o), with_energy), o.loss_fraction)
             })
     };
-    let best = evaluated
+    let cheapest_feasible = evaluated
         .iter()
         .chain(std::iter::once(&current))
         .filter(|e| e.feasible)
@@ -1432,14 +1922,66 @@ fn cook_yield_report(
             let (sa, sb) = (score(a), score(b));
             sa.0.total_cmp(&sb.0).then(sa.1.total_cmp(&sb.1))
         });
-    if best.is_none() {
-        not_computed.push(
-            "recommendation: no program met both the lethality target and the browning minimum"
-                .to_owned(),
-        );
-    }
-    let gains = best
-        .filter(|_| current.feasible)
+    let current_cost = current
+        .outcome
+        .as_ref()
+        .map(|o| objective(money(r, o), with_energy));
+    let near_misses = collect_near_misses(r, &evaluated, with_energy);
+
+    // Never call a feasible program "recommended" when it costs more per batch than the
+    // operator's current program: state why and offer the closest single-constraint misses.
+    let (recommended, recommendation_status, recommendation_note) = match cheapest_feasible {
+        None => {
+            let note = "no program met both the lethality target and the browning minimum; see \
+                        near_misses for the closest single-constraint misses"
+                .to_owned();
+            not_computed.push(format!("recommendation: {note}"));
+            (None, "no-feasible-program", note)
+        }
+        Some(b) => {
+            let best_usd = score(b).0;
+            if let Some(c_usd) = current_cost
+                && best_usd > c_usd + 1e-6
+            {
+                let note = format!(
+                    "every feasible program costs more than current (cheapest feasible {} costs \
+                     ${best_usd:.2}/batch vs current ${c_usd:.2}/batch, +${:.2}/batch); no \
+                     recommendation made — see near_misses for closer alternatives",
+                    b.id,
+                    best_usd - c_usd
+                );
+                not_computed.push(format!("recommendation: {note}"));
+                (None, "more-expensive-than-current", note)
+            } else if b.id == "current"
+                || (current.feasible && current_cost.is_some_and(|c| (c - best_usd).abs() <= 1e-6))
+            {
+                (
+                    Some(b),
+                    "current-is-best",
+                    format!(
+                        "current program is already the lowest-cost feasible program at \
+                         ${best_usd:.2}/batch"
+                    ),
+                )
+            } else {
+                let note = match current_cost {
+                    Some(c_usd) => format!(
+                        "{} meets lethality and browning at ${best_usd:.2}/batch (saves \
+                         ${:.2}/batch vs current ${c_usd:.2}/batch)",
+                        b.id,
+                        c_usd - best_usd
+                    ),
+                    None => format!(
+                        "{} meets lethality and browning at ${best_usd:.2}/batch",
+                        b.id
+                    ),
+                };
+                (Some(b), "recommended", note)
+            }
+        }
+    };
+
+    let gains = recommended
         .and_then(|b| b.outcome.as_ref().zip(current.outcome.as_ref()))
         .map(|(b, c)| {
             (
@@ -1452,13 +1994,36 @@ fn cook_yield_report(
         .map(|e| program_line("program", r, e, with_energy))
         .collect();
     lines.push(program_line("current", r, &current, with_energy));
-    if let Some(b) = best {
+    if let Some(b) = recommended {
         lines.push(format!(
             "{} savings_usd_per_batch={} yield_gain_points={}",
             program_line("recommended", r, b, with_energy),
             fmt_opt(gains.map(|g| g.0), 2),
             fmt_opt(gains.map(|g| g.1), 2)
         ));
+    } else {
+        lines.push(format!(
+            "recommendation status={recommendation_status} note={}",
+            escape_text(&recommendation_note)
+        ));
+        if let Some(cf) = cheapest_feasible {
+            lines.push(program_line("cheapest_feasible", r, cf, with_energy));
+        }
+        for nm in &near_misses {
+            lines.push(format!(
+                "near_miss id={} missed={} actual={:.3} required={:.3} shortfall={:.3} \
+                 cook_min={:.1} yield_pct={:.2} usd_per_batch={:.2} delta_usd_vs_current={}",
+                nm.eval.id,
+                nm.missed_constraint,
+                nm.actual,
+                nm.required,
+                nm.shortfall,
+                nm.outcome.cook_s / 60.0,
+                100.0 * (1.0 - nm.outcome.loss_fraction),
+                nm.usd_per_batch,
+                fmt_opt(current_cost.map(|c| nm.usd_per_batch - c), 2),
+            ));
+        }
     }
     let p = &r.product;
     let oven = r.oven.as_ref().map_or(JsonValue::Null, |o| {
@@ -1535,9 +2100,24 @@ fn cook_yield_report(
             strings(not_computed.iter().map(String::as_str)),
         ),
         ("current", program_json(r, &current, with_energy)),
+        ("recommendation_status", text(recommendation_status)),
+        ("recommendation_note", text(&recommendation_note)),
         (
             "recommended",
-            best.map_or(JsonValue::Null, |b| program_json(r, b, with_energy)),
+            recommended.map_or(JsonValue::Null, |b| program_json(r, b, with_energy)),
+        ),
+        (
+            "cheapest_feasible",
+            cheapest_feasible.map_or(JsonValue::Null, |b| program_json(r, b, with_energy)),
+        ),
+        (
+            "near_misses",
+            JsonValue::Array(
+                near_misses
+                    .iter()
+                    .map(|nm| near_miss_json(nm, current_cost))
+                    .collect(),
+            ),
         ),
         ("savings_usd_per_batch", opt_num(gains.map(|g| g.0))),
         ("yield_gain_points", opt_num(gains.map(|g| g.1))),
@@ -1729,6 +2309,7 @@ mod tests {
             &[Stage {
                 mode: Mode::Dry { set_k: 463.15 },
                 until_core_k: None,
+                duration_s: None,
             }],
             &[333.15, 338.15, 343.15, 348.15],
             &mut Defects::default(),
@@ -1873,5 +2454,140 @@ mod tests {
         );
         let err = parse_request(&both_src, here()).expect_err("ambiguous cook-yield h");
         assert!(err.contains("not both"), "{err}");
+    }
+
+    #[test]
+    fn surface_temperature_passes_100c_only_after_surface_dries() {
+        for set_c in [190.0_f64, 230.0] {
+            let source = breasts(
+                &format!(
+                    r#"{{"stages":[{{"mode":"dry","set_c":{set_c}}}],"pull_core_c":74,"rest_min":0}}"#
+                ),
+                ONE_DRY,
+                "",
+            );
+            let r = request(&source);
+            let liner_eps =
+                cookware_surface_emissivity("cookware-ss304", true).expect("seasoned ss304");
+            let mut body = FoodBody::new_with_surface_cell_m(
+                &r.product.spec,
+                r.product.start_k,
+                r.product.batch_kg,
+                COOK_YIELD_SURFACE_CELL_M,
+            )
+            .expect("chicken body");
+            let initial_dry_basis = body.surface_moisture_dry_basis();
+            assert!(
+                initial_dry_basis > 2.0,
+                "fresh chicken starts wet (~2.8 kg water/kg dry), got {initial_dry_basis}"
+            );
+            let mut crossed_100c = false;
+            let mut max_wet_surface_c = f64::NEG_INFINITY;
+            let mut dry_basis_at_100c = f64::NAN;
+            with_cx(SEED, |cx| {
+                let mut t = 0.0;
+                while body.core_k() < c_to_k(74.0) && t < 3_600.0 {
+                    let cavity_k = c_to_k(set_c);
+                    let (h_rad, _) = oven_two_surface_gray_rad_h_w_m2_k(
+                        body.surface_k(),
+                        cavity_k,
+                        body.outer_area_m2(),
+                        2.0,
+                        EMISSIVITY_WATER,
+                        liner_eps,
+                        1.0,
+                    )
+                    .expect("gray rad");
+                    let surf = Mode::Dry { set_k: cavity_k }.surface(
+                        cavity_k,
+                        body.surface_k(),
+                        r.cavity_h_w_m2_k,
+                        Some((r.cavity_h_w_m2_k, h_rad)),
+                        &r.site,
+                    );
+                    let st = body
+                        .step(r.step_s, Boundary::all(surf, r.site.p_pa), cx)
+                        .expect("step");
+                    assert!(st.enthalpy_defect.abs() < 1e-6);
+                    assert!(st.mass_defect.abs() < 1e-6);
+                    let ts_c = body.surface_k() - 273.15;
+                    let w_dry = body.surface_moisture_dry_basis();
+                    if w_dry > 0.50 {
+                        max_wet_surface_c = max_wet_surface_c.max(ts_c);
+                    }
+                    if ts_c > 100.0 {
+                        if !crossed_100c {
+                            dry_basis_at_100c = w_dry;
+                            crossed_100c = true;
+                        }
+                        assert!(
+                            w_dry < 0.25,
+                            "dry{set_c:.0}: surface at {ts_c:.1} C still wet (dry-basis water {w_dry:.3})"
+                        );
+                    }
+                    t += r.step_s;
+                }
+                Ok::<(), String>(())
+            })
+            .expect("cook loop");
+            assert!(
+                crossed_100c,
+                "dry{set_c:.0}: surface must dry and pass 100 C during roast"
+            );
+            assert!(
+                max_wet_surface_c < 100.0,
+                "dry{set_c:.0}: wet surface reached {max_wet_surface_c:.2} C (>= 100 C)"
+            );
+            assert!(
+                dry_basis_at_100c < 0.25,
+                "dry{set_c:.0}: surface dry-basis moisture at 100 C crossing was {dry_basis_at_100c:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn sear_and_broil_finishing_steps_brown_without_ruining_yield() {
+        let source = breasts(
+            r#"{"stages":[{"mode":"dry","set_c":190}],"pull_core_c":74,"rest_min":5}"#,
+            r#"{"first":[{"mode":"dry","set_c":200}],"finish":[{"mode":"broil","set_c":260,"duration_min":2.0},{"mode":"sear","plate_c":225,"duration_min":1.5}],"pull_core_c":[55,75],"rest_min":[5]}"#,
+            "",
+        )
+        .replace(r#""browning_min":0.0"#, r#""browning_min":0.15"#);
+        let r = request(&source);
+        let (report, _) = cook_yield_report(&r, "finish-digest").expect("report");
+        let JsonValue::Object(root) = report else {
+            panic!("expected report object");
+        };
+        let JsonValue::Array(progs) = root.get("programs").expect("programs") else {
+            panic!("expected programs array");
+        };
+        let mut saw_broil = false;
+        let mut saw_sear = false;
+        for p in progs {
+            let JsonValue::Object(pm) = p else { continue };
+            let Some(JsonValue::String(id)) = pm.get("id") else {
+                continue;
+            };
+            let feasible = matches!(pm.get("feasible"), Some(JsonValue::Bool(true)));
+            let Some(JsonValue::Number(browning)) = pm.get("browning") else {
+                continue;
+            };
+            let Some(JsonValue::Number(yield_pct)) = pm.get("yield_pct") else {
+                continue;
+            };
+            if id.contains("broil260") {
+                saw_broil = true;
+                assert!(feasible, "{id} should be feasible: {pm:?}");
+                assert!(*browning >= 0.15, "{id} browning={browning}");
+                assert!(*yield_pct >= 84.0, "{id} yield={yield_pct}");
+            }
+            if id.contains("sear225") {
+                saw_sear = true;
+                assert!(feasible, "{id} should be feasible: {pm:?}");
+                assert!(*browning >= 0.15, "{id} browning={browning}");
+                assert!(*yield_pct >= 84.0, "{id} yield={yield_pct}");
+            }
+        }
+        assert!(saw_broil && saw_sear, "both broil and sear finishes run");
     }
 }
