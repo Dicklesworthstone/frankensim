@@ -148,6 +148,24 @@ export function boardPoint([,,s,f,,behind],wires){
   return [x,wireY(s,x,wires?.length),crownZ(x)+(wires?1000*wires[s][7]:.9)];
 }
 
+// The four extra basses are numbered outward from the sixth string.
+export function nextWire(s,d,count){
+  const lane=(s<6?s:5-s)+(d?-1:1);
+  if(lane>5||lane<6-count)return null;
+  return lane<0?5-lane:lane;
+}
+
+export function landing(digits,wires,d,s,f,x,base,duration){
+  const y=wireY(s,-x,wires.length),z=wireZ(wires[s],-x,f);
+  const p=articulate(base,[-x,y,z],d,false,digits[d]);
+  if(p.error>.02)return null;
+  // Drop one mm per four across as the pulp settles onto the side
+  // of the next string. Aim one sixth of a pad depth past first touch.
+  const tilt=(d?-1:1)*Math.atan(4);
+  const depth=digits[d][17]/6;
+  return {s,params:[d,...p.angles,p.yaw,1,depth,duration,x/1000,f,p.roll,tilt]};
+}
+
 export function nailPoint([,s,f,,,point,d],near,wires){
   const x=-stationAt(point,d,near);
   return [x,wireY(s,x,wires?.length),wires?wireZ(wires[s],x,f):11];

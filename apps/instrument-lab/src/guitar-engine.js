@@ -1,5 +1,5 @@
 // One sample clock and event dispatch for the offline and browser solves.
-import {contact,stationAt,brace,crownZ,palmMount,rollWindow,fretScale} from "./guitar-posture.js";
+import {contact,stationAt,brace,crownZ,palmMount,rollWindow,fretScale,wristAt,knuckle,landing,nextWire} from "./guitar-posture.js";
 export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
@@ -105,6 +105,18 @@ export function plants(player){
   });
 }
 
+// A written rest stroke keeps its own nail angle. Follow through at
+// the same station, using the live player's pad and string geometry.
+export function rests(player,near,wires){
+  return (player.rests??[]).map(([i,f,on,n])=>{
+    const e=player.events[i],d=e[6],s=nextWire(e[1],d,wires.length);
+    const x=stationAt(e[5],d,near),base=knuckle(wristAt(player,on),false,d,near);
+    const hand=s!=null&&landing(player.digits,wires,d,s,f,x,base,n/RATE);
+    if(!hand)throw Error("Rest stroke out of reach at "+on/RATE);
+    return {e,on,off:on+n,s,params:hand.params};
+  });
+}
+
 function gestures(player,near,wires){
   const list=[],hammers=new Map(),ties=new Set(),last=[];
   const {step,knots}=player.wrist;
@@ -139,6 +151,7 @@ function gestures(player,near,wires){
     list.push([on,10,s,[d,...angles,yaw,1.,depth/1000,(off-on)/RATE,stationAt(x,d,near)/1000,f,roll]]);
     ties.add(e);
   }
+  for(const {s,on,params} of rests(player,near,wires))list.push([on,11,s,params]);
   for(const [t,n,station,,clearance] of player.covers){
     const mount=palmMount(station,near,wires,clearance);
     list.push([t,8,-1,[...mount.guide(),n,rollWindow]]);
@@ -236,7 +249,7 @@ export class Guitar {
         }else if(cmd===6){
           if(!this.b.box_brace(...args))throw Error("Unsupported grip at "+this.sample);
         }else if(!cmd)this.b.box_stop(s);
-        else if(!cue(this.b,s,cmd===10?6:cmd===1&&args.length>1?7:[0,4,1,3,2,0][cmd],args)){
+        else if(!cue(this.b,s,cmd===11?8:cmd===10?6:cmd===1&&args.length>1?7:[0,4,1,3,2,0][cmd],args)){
           throw Error("Unplayable at "+this.sample/RATE+" s on string "+stringName(s)+" gesture "+cmd+" "+args);
         }
       }

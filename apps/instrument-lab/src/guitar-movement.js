@@ -1,7 +1,7 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,DEPARTURE,RECOIL,stroke,draw,plants,approach} from "./guitar-engine.js";
+import {LEAD,HAMMER_LEAD,LIFT,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,SHIFT,HARMONICS,PIN,DEPARTURE,RECOIL,stroke,draw,plants,rests,approach} from "./guitar-engine.js";
 import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,restingTip,palmMount,heel,rollWindow,spanAt,homeWrist} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt,RECOVERY} from "./guitar-gesture.js";
 
@@ -26,6 +26,9 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
   const dt=prev?t-prev.off:Infinity, until=next?next.on-t:Infinity;
   const time=left?5450:d?5140:5750;
   if(next&&until<=0)return next.start.slice();
+  // Carry the pad directly across after the measured separation.
+  // There is no outward curl until the neighbouring wire is free.
+  if(next?.across&&prev&&dt>0)return mix(prev.end,next.start,ease(dt/(dt+until)));
   let target;
   if(prev&&dt<=0)target=prev.end.slice();
   else if(dt+until<time*1.31){
@@ -50,8 +53,7 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
     // left across it. A long thumb stroke has the opposite constraint.
     const room=d?target[1]-mcp[1]-11:open-hypot(...mcp.map((v,j)=>v-target[j]));
     const throwMm=follow*min(d?14:9,span*.004,.68*max(0,room));
-    // Free stroke. Flex up towards the palm before sweeping across
-    // the neighbouring string. A rest stroke would bear on that wire.
+    // Free stroke. Flex up towards the palm to clear the next string.
     target[1]+=prev.dir*throwMm*(.55+.45*ease(u*3));
     target[2]+=follow*(d?13.5:10);
   }else if(prev&&dt>0&&left){
@@ -93,6 +95,12 @@ function sequence(player,wires,near){
     end[1]+=travel*sin(angle)+dir*overlap*cos(angle);
     end[2]+=overlap*abs(sin(angle))-travel*cos(angle);
     tracks[5+d].push({on:t-LEAD,off:t-96,start,end,dir,s,angle});
+  }
+  for(const {e,s,on,off,params} of rests(player,near,wires)){
+    const d=e[6],angle=params[11],x=-1000*params[8];
+    const start=[x,wireY(s,x,wires.length),wireZ(wires[s],x,params[9])];
+    approach(start,angle,.0035);
+    tracks[5+d].push({on,off,start,end:start,dir:0,s,angle,across:true});
   }
   for(const {e,on,off} of plants(player)){
     const start=nailPoint(e,near,wires);
@@ -330,10 +338,11 @@ export function movements(assembly){
   const {player}=assembly;
   const full=sequence(player,assembly.wood.wires,false);
   const near=sequence(player,assembly.wood.wires,true);
+  const gold=sequence(player,assembly.gold.wires,false);
   return frame=>{
     const {t,row,section,manual,plan}=frame;
     const close=!manual&&frame.build==="bridge";
-    const tracks=close?near:full;
+    const tracks=close?near:frame.build==="gold"?gold:full;
     const hold=manual&&plan?.change?leftAt(plan.change,t,section):null;
     const wrist=manual?(hold?.wrist||plan?.wrist||homeWrist(frame.card.wires.length)).slice():wristAt(player,t);
     if(manual&&plan){
@@ -399,6 +408,7 @@ export function movements(assembly){
         upcoming=next;
         if(departed&&prev?.s===last&&t-age>=prev.on){
           prev={...prev,end:playingTip(frame,last,left,q+1,true),off:t-age};
+          if(next?.across)upcoming={...next,startTime:prev.off};
           rebound=1-ease(age/min(RECOVERY,next?next.on-prev.off:RECOVERY));
         }
         target=flight(t,rest,prev,next,base,open,left,d);

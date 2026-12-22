@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
 import {at,moment,solvePage,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {bridgePower} from "../src/guitar-plots.js";
@@ -815,6 +815,40 @@ test("G3. The opening D rings under three attacks on one rolling stop",()=>{
   assert.equal(play({...part.wood,torsion:Array(10).fill(0)}),0);
 });
 
+test("G3/G5. The opening rest stroke catches D after E escapes and survives a seek under load",()=>{
+  const m=instrument(a,"ten-wood"),{player}=m;
+  const across=rests(player,false,m.wood.wires);
+  assert.equal(across.length,20);
+  const {e,on,off,s}=across[0],id=5+e[6],k=FINGERS+id*TIP;
+  assert.equal(s,4);
+  assert.equal(e[1],5);
+  const b=new Guitar(module,m,"wood");
+  const free=new Guitar(module,{...m,player:{...player,rests:[]}},"wood");
+  let release;
+  b.solve(on,(t,r,n)=>{
+    for(let j=0;j<n;j++)if(r[j*STRIDE+22+10*e[1]+9])release=t+j;
+  });
+  assert.ok(release>onset(e)&&release<on);
+  free.seek(on,b.save());
+  b.solve(1200,()=>{});
+  const again=new Guitar(module,m,"wood");
+  again.seek(b.sample,b.save());
+  for(const bank of [b,again])bank.solve(1,()=>{},()=>0);
+  assert.deepEqual(b.section,again.section);
+  const pad=movements(m)({t:on+1200,row:b.row,section:b.section,build:"wood",card:m.wood}).poses[id];
+  assert.equal(b.row[k+11],9);
+  assert.ok(pad.active&&pad.s===s&&pad.pressure>0&&pad.indent>0);
+  assert.ok(b.section[SURFACE+id*TIP+3]<-1);
+  for(const bank of [b,again,free]){
+    bank.solve(off-bank.sample,(_,r,n)=>{
+      for(let j=0;j<n;j++)assert.equal(r[j*STRIDE+22+10*s+9],0);
+    });
+    bank.solve(1,()=>{},()=>0);
+  }
+  assert.deepEqual(b.save(),again.save());
+  assert.ok(b.row[22+10*s+7]<free.row[22+10*s+7]/2);
+});
+
 test("G3/G5. Returning the ring finger quiets the open E without another nail stroke",()=>{
   const m=instrument(a,"ten-wood"),{player}=m;
   const returns=plants(player);
@@ -1374,7 +1408,7 @@ test("G5. A page asked for before its checkpoint arrives is solved from it once 
     // Reuse the exact motor angles from the machine that saved the
     // checkpoint. Even a page without a local score must match.
     const commands=JSON.parse(JSON.stringify(b.events));
-    const player={...model.player,events:[],seats:[],plants:[]};
+    const player={...model.player,events:[],seats:[],plants:[],rests:[]};
     tell({module,assembly:{...model,player,commands},name:"wood"});
     tell({index:2});tell({index:0});
     assert.equal(pages.length,0);

@@ -556,6 +556,31 @@ def preparations(events, bars):
     return plants
 
 
+def apoyando(events, bars, plants):
+    """Carry each upper neighbour onto the string immediately below it.
+
+    The first touch is brief. Leave time to cross back onto the open
+    wire as the following note speaks. Stay longer after the return.
+    Durations are the player's choices in ms, including both ramps.
+    """
+    lengths = {"A1": {1:(48,61),3:(48,56),7:(52,55)},
+               "A2": {1:(45,60),3:(47,47),7:(47,54)},
+               "B1": {1:(51,60),3:(46,58)}, "B2": {1:(53,62),3:(50,55)}}
+    rests = []
+    for i,_,_ in plants:
+        _,section,number,_ = bars[events[i][8]]
+        for j,ms in zip((i,i+5),lengths[section][number]):
+            e = events[j]
+            held = next(p for p in reversed(events[:j]) if p[1]==e[1]-1)
+            # Start in the gap after the nail escape. The contact
+            # port finds the actual first load on the vibrating wire.
+            on = e[0]+480
+            if e[6]==0 or e[7] or held[3]<on+ms*48:
+                raise ValueError(f"Missing support for {section} bar {number}")
+            rests.append([j,held[2],on,ms*48])
+    return rests
+
+
 def rocking(events, seats, bars, tuning):
     """The stopping finger rocks along the neck. Travel in mm toward the nut.
 
@@ -823,4 +848,4 @@ def performance(extended=False):
                 # Normal loss in s/m from the shared normal_load.rs HAND tissue.
                 supportRate=.75,nailDensity=hand["nail_density_kg_m3"],nailFriction=.20,covers=covers,plants=plants,
                 wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning),
-                lifts=lifts)
+                lifts=lifts,rests=apoyando(events,bars,plants))

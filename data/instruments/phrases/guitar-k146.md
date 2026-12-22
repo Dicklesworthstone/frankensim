@@ -41,6 +41,16 @@ the same gesture quiets the open B over A. This is a fingering
 inferred from the falling upper partials, with no corresponding
 return in B7 where the left hand plays the ornaments. The unloaded
 pad aims 1 mm below the resting line and takes 20 ms each way.
+
+In the ten turns with that return, play both upper neighbours with a
+rest stroke. Keep the approach and nail angle of the original attack.
+After each E, carry the finger across to D. After B, carry it to A.
+The first landing leaves the finger time to come back to its own
+string. On the second, let the upper note ring. The score starts the
+reach into the next wire 10 ms after the beat, with 45–62 ms for both
+ramps and the hold. These are reconstructed movements. The loaded
+part of each stroke depends on the motion of both finger and wire.
+
 At the end of bars 1 and 3 in both A sections, shift to VII. Take
 A on IV and F♯ on II. The right index and middle fingers move toward
 the sound hole. Lift F♯ after about a fifth of a second. Listen for

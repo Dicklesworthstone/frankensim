@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants} from "./guitar-engine.js";
+import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants,rests} from "./guitar-engine.js";
 import {PERIOD} from "./guitar-pages.js";
 import {grips,grasp,link,motion as command,tremolo} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
@@ -684,22 +684,25 @@ function setup(){
   }
   $("hammer").onclick=()=>nextSlur(1);
   $("pull").onclick=()=>nextSlur(-1);
-  $("plant").onclick=()=>{
-    const now=tr.current(),choices=plants(player);
-    const {e,on}=choices.find(p=>p.on>now)??choices[0];
-    $("digit").value=5+e[6];
+  async function nextDamp(){
+    const now=tr.current(),card=tr.name==="gold"?assembly.gold:assembly.wood;
+    const choices=plants(player).concat(rests(player,tr.name==="bridge",card.wires))
+      .sort((a,b)=>a.on-b.on);
+    const {e,on,off,s}=choices.find(p=>p.on>now)??choices[0];
+    const id=5+e[6];
+    const landing=await contactPeak(on,off,id);
+    if(landing==null)return;
+    $("digit").value=id;
     stepSize(48);
-    select(e[1],false);frame("right");
-    go(on+1200,false);
-  };
-  async function nextRest(){
-    const now=tr.current();
-    const [on,n]=player.covers.find(([t])=>t>now)??player.covers[0];
+    select(s??e[1],false);frame("right");
+    go(landing,false);
+  }
+  $("plant").onclick=()=>nextDamp().catch(fail);
+  async function contactPeak(on,end,id){
     tr.stop();
     const revision=tr.revision;
-    // Find the most heavily loaded frame during landing on this build.
-    // The solved load peaks at different times on different wire sets.
-    const end=Math.min(on+n,on+Math.round(.16*RATE),player.samples);
+    // Even during a hold the wire may rebound clear of the skin.
+    // Choose the heaviest sampled contact on this build.
     await tr.warm(on);
     if(revision!==tr.revision)return;
     await tr.pages.request(Math.floor((end-1)/INTERVAL));
@@ -709,9 +712,17 @@ function setup(){
       const frame=tr.pages.moment(t,true);
       if(!frame)return;
       let load=0;
-      for(let s=0;s<strings.length;s++)load+=frame.row[COVER+s];
+      if(id!=null)load=frame.row[FINGERS+id*TIP+7];
+      else for(let s=0;s<strings.length;s++)load+=frame.row[COVER+s];
       if(load>peak){peak=load;landing=t;}
     }
+    return landing;
+  }
+  async function nextRest(){
+    const now=tr.current();
+    const [on,n]=player.covers.find(([t])=>t>now)??player.covers[0];
+    const landing=await contactPeak(on,Math.min(on+n,on+Math.round(.16*RATE),player.samples));
+    if(landing==null)return;
     $("digit").value="-1";frame("right");
     stage?.frame("edge");
     stepSize(480);
