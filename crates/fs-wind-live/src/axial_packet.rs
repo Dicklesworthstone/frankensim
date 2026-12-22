@@ -1,4 +1,4 @@
-//! Axial microphone and final-state projection for a paired blade.
+//! Selectable microphone and final-state projection for a paired blade.
 //! Whole blocks and sample-timed spans use the same control ramps.
 #![allow(unsafe_code)]
 use super::*;
@@ -12,9 +12,12 @@ pub extern "C" fn stereo() -> *const f32 {
 
 const DIGITS: usize = 9;
 const AIRWAY: usize = 119 + 5 * DIGITS;
+// Metres beyond the bell, metres towards the keywork.
+const MICS: [[f64; 2]; 4] = [[0.5, 0.], [-0.22, 0.55], [0., 0.45], [-0.35, 0.20]];
 
 struct Player {
     voice: Voice,
+    positions: receiver::Positions<{ MICS.len() }>,
     // Acoustic row, then nine advances, strokes, reactions, tendon loads
     // and passive torques. The first 119 entries retain their layout.
     packet: [f32; BLOCK + AIRWAY + respiratory::SENSORS],
@@ -29,12 +32,13 @@ thread_local! {
 
 /// [frames/s, quantum, cells, bore stations, holes], then pairs
 /// (axial position, diameter) and triples (position, diameter, height).
+/// Then microphone count, sound speed, axial/radial pairs and XYZ rim centres.
 #[unsafe(export_name = "oboe_init")]
 pub extern "C" fn init() -> *const f32 {
-    // Fixed voicing and integrate::<false> need only the active tract
-    // and the axial microphone. Skip the two off-axis bell patterns.
     let Ok(voice) = Voice::build::<false>(Setup {
-        description: profile::CONSERVATOIRE_SOAKED,
+        description: profile::CONSERVATOIRE_SOAKED.yielding_pair(),
+        pads: crate::PadModel::EqualArea,
+        voicing: profile::CONSERVATOIRE_TRACT,
         tapered_reed: false,
         side_loss: true,
         separated_jet: true,
@@ -42,6 +46,7 @@ pub extern "C" fn init() -> *const f32 {
     }) else {
         return std::ptr::null();
     };
+    let positions = receiver::Positions::new(&voice.geometry, &voice.receiver, MICS);
     let mut packet = [0.; BLOCK + AIRWAY + respiratory::SENSORS];
     let p = &voice.geometry;
     packet[..7].copy_from_slice(&[
@@ -62,9 +67,21 @@ pub extern "C" fn init() -> *const f32 {
         packet[i..i + 3].copy_from_slice(&[h.x as f32, (2. * h.radius) as f32, h.chimney as f32]);
         i += 3;
     }
+    packet[i] = MICS.len() as f32;
+    packet[i + 1] = profile::Gas::room().c() as f32;
+    i += 2;
+    for point in MICS {
+        packet[i..i + 2].copy_from_slice(&point.map(|x| x as f32));
+        i += 2;
+    }
+    for h in &p.holes[..p.ports] {
+        packet[i..i + 3].copy_from_slice(&h.centre().map(|x| x as f32));
+        i += 3;
+    }
     PLAYER.with_borrow_mut(|slot| {
         slot.insert(Player {
             voice,
+            positions,
             packet,
             keys: None,
             pump: None,
@@ -76,7 +93,16 @@ pub extern "C" fn init() -> *const f32 {
     })
 }
 
-/// One 48 kHz block from the on-axis receiver and a final probe row.
+/// Change microphone without touching the reed, grip or control ramp.
+#[unsafe(export_name = "oboe_listen")]
+pub extern "C" fn listen(index: usize) -> bool {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(player) = slot else { return false };
+        player.positions.select(index)
+    })
+}
+
+/// One 48 kHz block from the selected receiver and a final probe row.
 /// Interpolate player controls across the block at the solver rate.
 #[unsafe(export_name = "oboe_block")]
 pub extern "C" fn block(
@@ -145,7 +171,7 @@ pub extern "C" fn breath(quiet_frames: u32) -> bool {
     })
 }
 
-/// Start a fresh interval at the *current* air and lip state. A command
+/// Start a fresh interval at the *current* motor command. A command
 /// can interrupt an unfinished ramp but cannot change any earlier sample.
 #[unsafe(export_name = "oboe_begin")]
 pub extern "C" fn begin(
@@ -186,10 +212,36 @@ pub extern "C" fn begin(
             if let Some(boundary) = pump {
                 boundary.command(tongue);
             }
+            // Commands describe the unloaded grip. Interpolating from
+            // the displaced lips would feed their motion back into the
+            // muscles on every packet. On interruption, use the boundary
+            // between samples, not the last acoustic midpoint.
+            let motor = ramp.filter(|_| pump.is_some());
+            // A key or tongue event can repeat the same breath and
+            // aperture deadline. Keep the original substep clock in
+            // that case. Recomputing a shorter line rounds differently
+            // and also changes where the respiratory limit is applied.
+            if let Some((d, elapsed)) = motor
+                && elapsed + frames as u32 == d.period
+                && d.pressure[1] == pascals
+                && d.opening[1] == opening
+            {
+                return Some(());
+            }
+            let (head, gap) = motor.map_or((v.pressure, v.opening), |(d, elapsed)| {
+                let command = |[a, b]: [f64; 2]| {
+                    if elapsed == d.period {
+                        b
+                    } else {
+                        a + (b - a) * elapsed as f64 / d.period as f64
+                    }
+                };
+                (command(d.pressure), command(d.opening))
+            });
             let drive = Drive {
                 period: frames as u32,
-                pressure: [v.pressure, pascals],
-                opening: [v.opening, opening],
+                pressure: [head, pascals],
+                opening: [gap, opening],
             };
             *ramp = Some((drive, 0));
             Some(())
@@ -208,6 +260,7 @@ pub extern "C" fn span(start: usize, end: usize) -> *const f32 {
         .with_borrow_mut(|slot| {
             let Player {
                 voice: v,
+                positions,
                 packet,
                 ramp,
                 keys,
@@ -219,6 +272,7 @@ pub extern "C" fn span(start: usize, end: usize) -> *const f32 {
                 return None;
             }
             for i in start..end {
+                positions.prepare(&mut v.receiver);
                 let line = Some((*drive, *phase));
                 let s = if let Some(bank) = keys {
                     bank.advance(v);

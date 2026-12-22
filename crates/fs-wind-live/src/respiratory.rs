@@ -12,6 +12,8 @@ pub(super) const SENSORS: usize = 16;
 const DT: f64 = 1. / SAMPLE_RATE as f64;
 
 pub(super) struct Grip {
+    pub mep_pa: f64,
+    pub seal_fraction: f64,
     pub upper: f64,
     pub lower: f64,
     pub arm: f64,
@@ -22,6 +24,7 @@ pub(super) struct Grip {
 pub(super) struct Boundary {
     grip: Grip,
     mouth: Pinch,
+    tip_radius: f64,
     lungs: Thorax,
     inhalation_area: f64,
     reserve: f64,
@@ -32,13 +35,17 @@ pub(super) struct Boundary {
     touch: f64,
     mean: f64,
     opening: f64,
+    gauge_pa: f64,
 }
 
 impl Boundary {
     pub fn new(v: &Voice, grip: Grip) -> Option<Self> {
         let adult = AdultAirway::load()?;
+        if !(adult.tongue_width_m.is_finite() && adult.tongue_width_m > 0.) {
+            return None;
+        }
         let reserve = adult.chest.initial;
-        let lungs = Thorax::new(adult.chest)?;
+        let lungs = Thorax::from_mep(adult.chest, grip.mep_pa)?;
         let lever = adult.mandible_lever_m;
         let mouth = Pinch::new(lever, adult.tongue_rest_gap_m, grip.backing)?;
         let [rest, _, _, _, k, ..] = v.geometry.reed;
@@ -46,6 +53,8 @@ impl Boundary {
         let mut b = Self {
             grip,
             mouth,
+            // Approximate the transverse crown by a circular arc.
+            tip_radius: adult.tongue_width_m / 2.,
             lungs,
             reserve,
             lever,
@@ -57,6 +66,7 @@ impl Boundary {
             touch: 0.,
             mean: rest,
             opening: rest,
+            gauge_pa: 0.,
         };
         // Take up the grip against a static surface. No acoustic pre-roll.
         for _ in 0..800 {
@@ -80,10 +90,14 @@ impl Boundary {
         let demand = self.k * (self.free - opening).max(0.) / grip.arm;
         let share = 2. * demand / (grip.upper + grip.lower);
         let angle = grip.travel * (self.rest - opening) / self.lever;
+        // The exposed lip seal takes the pressure of the last completed
+        // interval. Tissue unloads first. The slower muscular brace catches
+        // up with a sustained pressure. Blade pressure work stays in Reed.
+        let brace = self.grip.seal_fraction * self.mouth.brace(dt, self.gauge_pa);
         self.mouth.advance(
             dt,
             angle,
-            [share * grip.upper, share * grip.lower],
+            [share * grip.upper + brace, share * grip.lower + brace],
             self.touch,
             [surface, surface, tip],
         );
@@ -94,40 +108,84 @@ impl Boundary {
     // The audio thread can sleep between gestures. Charge the elapsed
     // interval once on waking. Inspiration slows as the resting supply
     // returns. There is no instantaneous reset, even after exhaustion.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn inhale(&mut self, frames: u32) {
         let mut left = frames.min(4 * SAMPLE_RATE as u32);
         while left > 0 {
             let n = left.min(48);
             let dt = n as f64 * DT;
-            let l = &mut self.lungs;
-            let missing = self.reserve - (l.left + l.right);
-            let area = self.inhalation_area;
-            let flow = l.inspiration(800., area).min(missing.max(0.) / dt);
-            l.advance(dt, 0., flow, 0., area);
+            self.gauge_pa = 0.;
+            self.mouth.brace(dt, 0.);
+            self.exchange(dt, 0., 0., true);
             left -= n;
         }
     }
 
+    fn exchange(&mut self, dt: f64, out: f64, head: f64, inhale: bool) {
+        let l = &mut self.lungs;
+        let area = if inhale { self.inhalation_area } else { 0. };
+        let missing = self.reserve - (l.left + l.right);
+        let flow = l.inspiration(800., area).min(missing.max(0.) / dt);
+        l.advance(dt, out, flow, head, area);
+    }
+
     /// Advance one audio sample. Charge both the jet and displaced gas
     /// at every internal step to the respiratory reservoir.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn sample(&mut self, v: &mut Voice, drive: Drive, frame: u32) -> Result<Sample, Refusal> {
-        let (_, opening) = drive.at(frame, STEPS / 2);
+        self.couple::<false>(v, Some((drive, frame)), |_, _, _| {})
+    }
+
+    // A continuous score uses force and pressure targets. A streaming
+    // host supplies a piecewise linear command on its own sample clock.
+    fn couple<const EXTRA_MICS: bool>(
+        &mut self,
+        v: &mut Voice,
+        line: Option<(Drive, u32)>,
+        mut observe: impl FnMut(&Voice, super::Reading, f64),
+    ) -> Result<Sample, Refusal> {
+        let target = v.target;
+        let requested = v.target_opening;
+        let tongue = v.tongue_target;
+        let opening = line.map_or(requested, |(d, f)| d.at(f, STEPS / 2).1);
         self.seat(DT, opening, v.reed.gap);
+        v.reed.cover(self.mouth.indentation(), self.tip_radius);
         // The speed of the actual moving tip replaces a prescribed
         // force ramp. Do not delay it by a second 5 ms slew.
         v.tongue = self.mouth.load;
         v.tongue_target = v.tongue;
-        let line = Drive {
-            period: drive.period,
-            pressure: drive.pressure.map(|p| p.min(self.lungs.limit())),
-            opening: [self.opening; 2],
-        };
+        let limit = self.lungs.limit();
+        let drive = line.map(|(d, frame)| {
+            (
+                Drive {
+                    period: d.period,
+                    pressure: d.pressure.map(|p| p.min(limit)),
+                    opening: [self.opening; 2],
+                },
+                frame,
+            )
+        });
+        if line.is_none() {
+            v.target = target.min(limit);
+            v.pressure = v.pressure.min(limit);
+            v.target_opening = self.opening.clamp(v.reed.minimum_rest(), 0.00065);
+        }
         let mut flow = 0.;
-        let s = v.propagate::<false>(Some((line, frame)), |_, r, _| {
+        let result = v.propagate::<EXTRA_MICS>(drive, |voice, r, p| {
             flow += r.jet + r.swept;
-        })?;
-        self.lungs
-            .advance(DT, flow / STEPS as f64, 0., s.breath, 0.);
+            observe(voice, r, p);
+        });
+        if line.is_none() {
+            v.target = target;
+            v.target_opening = requested;
+            v.tongue_target = tongue;
+        }
+        let s = result?;
+        self.gauge_pa = s.mouth;
+        // A streaming host already accounts for sleep via inhale().
+        // In a continuous run, open the corners only at zero head.
+        let inhale = line.is_none() && target == 0. && s.breath == 0.;
+        self.exchange(DT, flow / STEPS as f64, s.breath, inhale);
         Ok(s)
     }
 
@@ -158,6 +216,115 @@ impl Boundary {
     }
 }
 
+/// Hand and oral contacts for uninterrupted fine-grid performances.
+/// Commands are sampled after the voice has accepted the whole gesture,
+/// including a possible partial stroke. Only the actual loads and travel
+/// reach the pressure solve.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Performer {
+    hands: super::keybank::KeyBank<9>,
+    airway: Boundary,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Performer {
+    /// The same nine linkages and opposed grip as the interactive host.
+    pub fn conservatoire(v: &Voice) -> Option<Self> {
+        use super::respiratory;
+        if v.geometry.ports != 23 || v.geometry.recovery.is_none() {
+            return None;
+        }
+        let keys = include!("../../../data/instruments/descriptions/oboe/touch.rs");
+        let grip = include!("../../../data/instruments/descriptions/oboe/embouchure.rs");
+        Some(Self {
+            hands: super::keybank::KeyBank::new(v, keys),
+            airway: Boundary::new(v, grip)?,
+        })
+    }
+
+    /// Read the requested key stops and tongue effort. Repeating this
+    /// call during the approach must not replace effort by contact load.
+    pub fn command(&mut self, v: &Voice) {
+        self.hands.command(v.pads, v.shade, 0.5);
+        self.airway.command(v.tongue_target);
+    }
+
+    /// Advance the contacts, acoustic state and reservoir by one frame.
+    pub fn sample(
+        &mut self,
+        v: &mut Voice,
+        observe: impl FnMut(&Voice, super::Reading, f64),
+    ) -> Result<Sample, Refusal> {
+        if v.failed {
+            return Err(Refusal::NonConvergent);
+        }
+        self.hands.advance(v);
+        self.airway.couple::<true>(v, None, observe)
+    }
+
+    /// Same 45 finger channels and 16 oral and respiratory channels
+    /// as the live packet. All measurements are in SI units.
+    pub fn observe(&self, v: &Voice) -> [f32; 45 + SENSORS] {
+        let mut row = [0.; 45 + SENSORS];
+        self.hands.observe(&mut row[..45]);
+        self.airway.observe(v, &mut row[45..]);
+        row
+    }
+}
+
+// G3/G5. The tip starts clear of the blades. Resending a held command
+// before contact must still seat it and leave the whole trajectory intact.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn continuous_grip_survives_command_boundaries() {
+    use super::{Setup, profile};
+    let play = |repeat| {
+        let mut v = Voice::build::<false>(Setup {
+            description: profile::CONSERVATOIRE_SOAKED,
+            tapered_reed: false,
+            separated_jet: true,
+            ..Setup::default()
+        })
+        .unwrap();
+        let mut p = Performer::conservatoire(&v).unwrap();
+        v.gesture(1 << 10, 6000., 0.00034, 0.5).unwrap();
+        v.shade(10, 0.7).unwrap();
+        p.command(&v);
+        let volume = |p: &Performer| p.airway.lungs.left + p.airway.lungs.right;
+        let start = volume(&p);
+        let mut spent = 0.;
+        let mut frames = Vec::new();
+        for i in 0..4800 {
+            if i == 960 {
+                v.gesture(1 << 10, 6000., 0.00034, 0.).unwrap();
+                v.shade(10, 0.7).unwrap();
+                p.command(&v);
+            } else if repeat && i % 97 == 1 {
+                p.command(&v);
+            }
+            let s = p
+                .sample(&mut v, |_, r, _| spent += (r.jet + r.swept) * super::DT)
+                .unwrap();
+            let sensors = p.observe(&v);
+            if i == 0 {
+                assert_eq!(sensors[45], 0.);
+            } else if i == 959 {
+                assert!(sensors[45] > 0.1);
+            }
+            frames.push((s.inlet.to_bits(), s.stand.0.to_bits(), sensors));
+        }
+        assert_eq!(p.observe(&v)[45], 0.);
+        assert!((v.lifts()[10] - 0.7).abs() < 0.05);
+        assert!(spent > 0. && (start - volume(&p) - spent).abs() < 1e-12);
+        frames
+    };
+    let left = play(false);
+    let right = play(true);
+    for (a, b) in left.iter().zip(&right) {
+        assert_eq!(a, b);
+    }
+}
+
 // G1/G3. A respiratory trainer held on a fixed bite plate. Start with
 // the adult card, displace 250 mL and inhale through the two corners.
 #[cfg(test)]
@@ -180,6 +347,21 @@ fn fixed_surface_and_reservoir_recovery() {
     let backing = b.mouth.teeth.iter().sum::<f64>() / 2.;
     assert!((b.k * (b.rest - b.opening) - b.grip.arm * backing).abs() < 1e-8);
     assert!(b.mouth.clearance > 0. && b.mouth.load == 0.);
+    // G3. Keep the bite plate and motor command fixed. A pressure
+    // step unloads both lips, then sustained bracing restores the gap.
+    let neutral = b.opening;
+    let contact = [b.mouth.upper.force, b.mouth.lower.force];
+    b.gauge_pa = 2_000.;
+    for _ in 0..960 {
+        b.seat(DT, b.rest, b.rest);
+    }
+    assert!(b.mouth.upper.force < contact[0] && b.mouth.lower.force < contact[1]);
+    assert!(b.opening > neutral + 1e-6);
+    for _ in 0..12_000 {
+        b.seat(DT, b.rest, b.rest);
+    }
+    assert!((b.opening - neutral).abs() < 1e-7);
+    b.gauge_pa = 0.;
     for force in [0.5, 0.] {
         b.command(force);
         for _ in 0..2400 {
@@ -207,7 +389,8 @@ fn fixed_surface_and_reservoir_recovery() {
         opening: [b.rest; 2],
     };
     for frame in 0..ramp.period {
-        b.sample(&mut v, ramp, frame).unwrap();
+        let s = b.sample(&mut v, ramp, frame).unwrap();
+        assert_eq!(b.gauge_pa, s.mouth);
     }
     let mut probes = [0.; SENSORS];
     b.observe(&v, &mut probes);

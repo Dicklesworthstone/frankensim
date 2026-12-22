@@ -132,7 +132,7 @@ lateral motion, room reflections or the microphone polar response.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
 - The default Wasm build exports 17 `wind_*` functions for one voice per
   instance through `src/wasm.rs`. The fine-grid build exports `oboe_init`,
-  `oboe_block`, `oboe_begin`, `oboe_span`, `oboe_touch`, `oboe_breath` and
+  `oboe_listen`, `oboe_block`, `oboe_begin`, `oboe_span`, `oboe_touch`, `oboe_breath` and
   `oboe_stereo` through `src/axial_packet.rs`. Both use the room
   observer in `src/audition.rs`.
 - After `wind_player`, `wind_inhale(frames)` requests a breath of 25 ms to
@@ -198,6 +198,10 @@ from the current state. `oboe_span(start, end)` writes exactly that range
 of the packet, excluding end. Splitting an interval without changing
 the controls must preserve the samples and final probes (G5). A new
 gesture can replace the remaining drive between any two frames.
+When the pressure and aperture targets and their deadline stay the
+same, a tongue or key change preserves the original interpolation phase.
+This keeps rounding and the respiratory pressure limit independent of
+the host's choice of packet sizes.
 `oboe_block` is the 128-frame case.
 
 Before the first drive, `oboe_touch` enables nine finger contacts. Drive
@@ -215,7 +219,31 @@ thoracic supply that limits pressure. At rest `oboe_breath(frames)`
 accounts for up to four seconds of inspiration skipped by a sleeping
 host. The lip support split and corner area are estimates.
 
-Each packet starts with 128 axial microphone samples at 20 Pa full scale.
+On the native fine grid, `partita soaked NEW_FILE --player` starts the
+same nine presses, jaw, opposed lips, tongue and respiratory reservoir
+from rest. It advances them through rests as well as notes. A repeated
+command keeps the muscle target separate from the force actually applied
+by the moving tongue (G3/G5 in `respiratory`). While the requested and
+delivered breath are both zero the player inhales through the mouth
+corners. The `.body` stream holds 61 little-endian f32 values at every
+field instant, in the order of the two optional packet groups below.
+There is no interpolation between recorded poses in this file.
+
+The geometry from `oboe_init` continues after the port triples with the
+number of receivers, room sound speed (m/s), receiver pairs (m along
+the axis from the bell, m towards the keys) and each hole centre in
+metres from the reed. The four positions are illustrative choices.
+`oboe_listen(i)` selects one of them without restarting the player.
+Zero retains the original axial reference. The browser starts above
+the keys. Each position uses its own source distances and directional
+bell filter. Its leading window is 1 ms on all clocks (G1 checks the
+38 cm limit). Changes allow 384 frames for propagation and filter
+history and blend over 128 frames. During a transition the latest
+requested position waits. No path is lengthened in flight. Positions
+and delay lines are allocated at setup. Movement between positions
+is a microphone switch, with no Doppler or room feedback claim.
+
+Each packet starts with 128 selected microphone samples at 20 Pa full scale.
 After those come 119 acoustic probes, nine groups of five mechanical
 probes (tip and key travel in m, contact and tendon force in N, passive
 torque in N m), then 16 oral and thoracic readings. Read the optional
@@ -253,6 +281,32 @@ contact contribution relative to the elastic force can only remove work.
 This is a mean aperture model, with no resolved vortices or independently
 moving corners. The pressure iteration uses the implicit response of
 contact, including its changing extent and velocity term.
+
+The fine-grid live player and the native `--player` option take the
+equal-area lift of each cover as its nominal stop (half the hole radius,
+with a minimum travel of 1 mm for small vents). They also call
+`Description::yielding_pair`. For two identical deformable edges in
+series, each carries the full reaction at half the local indentation and
+half the approach speed. In relative coordinates that divides the
+quadratic contact coefficient by four and χ by two. The 60 µm reference
+indentation per edge is an estimate. Neither the free clearance nor the
+pressure area changes. G1 checks the stack against the force balance of
+two opposed valve gaskets, including unloading and separation. The earlier
+unloaded cover and single yielding surface remain available to reproduce
+the other performances.
+
+For a moving tongue, the solved tip load also obstructs the channel.
+Let δ be the tissue indentation from the unilateral contact spring,
+ℓ the channel length and R half the tongue width on the airway card.
+At transverse distance x from the centre, subtract
+max(0, δ − ℓ − x²/(2R)) from the skew slit before taking its positive
+part. Both the mean opening and the fraction still open are integrated
+analytically. The pressure iteration uses the latter as the derivative
+at fixed tongue position. Side leakage can persist after first contact.
+G1 checks these two integrals against midpoint strips on a valve with
+a rounded plunger. The circular tip, its alignment and the distance to
+the channel exit are estimates. This does not resolve the wet contact
+patch, saliva film or tongue shape of a particular player.
 
 Above the second lip load the player may advance the effective clamp by
 up to 1.5 mm along an estimated 11 mm scrape. For remaining length

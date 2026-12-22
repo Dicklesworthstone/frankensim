@@ -364,6 +364,51 @@ impl Stand {
 }
 
 #[test]
+fn g3_selecting_a_prepared_receiver_keeps_a_continuous_history() {
+    let mut v = crate::Voice::new(crate::Setup::default()).unwrap();
+    let mut positions = Positions::new(
+        &v.geometry,
+        &v.receiver,
+        [[0.5, 0.], [0., 0.45], [-0.35, 0.2]],
+    );
+    assert!(!positions.select(3));
+    assert!(positions.select(2));
+    positions.prepare(&mut v.receiver);
+    v.gesture(0, 1800., 0.0004, 0.).unwrap();
+    let mut energy = 0.;
+    for i in 0..4096 {
+        match i {
+            128 | 2800 => assert!(positions.select(1)),
+            172 | 2000 => assert!(positions.select(0)),
+            184 => assert!(positions.select(2)),
+            198 => assert!(positions.select(1)),
+            _ => {}
+        }
+        positions.prepare(&mut v.receiver);
+        let s = v.sample().unwrap();
+        if (640..2000).contains(&i) || i >= 3312 {
+            assert_eq!(s.microphone, s.broadside);
+            energy += s.microphone.powi(2);
+        }
+    }
+    assert!(energy > 0.);
+}
+
+#[test]
+fn g1_first_arrival_at_nearest_directional_receiver() {
+    let profile = crate::profile::CONSERVATOIRE_SOAKED.lower(false);
+    let mut pin = Spot::new(&profile, true);
+    assert!(!pin.place(&profile, 0., 0.379));
+    assert!(pin.place(&profile, 0., 0.38));
+    let path = pin.active.bell;
+    assert!(path.lag > 0);
+    let fraction = path.second / (path.first + path.second);
+    let centre = (path.lag + bell::LEAD) as f64 + fraction;
+    assert!((centre * DT - 0.38 / Gas::room().c()).abs() < 1e-15);
+    assert!((bell::LEAD as f64 * DT - 0.001).abs() < 1e-15);
+}
+
+#[test]
 fn g1_retarded_time_for_a_source_in_uniform_motion() {
     // At t = te + (r0 + v·te)/c a moving monopole has potential
     // ρQ(te)/(4πr(te)(1+v/c)). Compare before decimation or differentiation.
@@ -390,12 +435,12 @@ fn g1_retarded_time_for_a_source_in_uniform_motion() {
     }
 }
 
-// A third channel, independent of the two reference microphones. Build
+// One microphone, independent of all other receivers. Build
 // the new propagation paths before a block, run them for 8 ms (longer
 // than the furthest path plus the filter memory) and crossfade over one
 // block. Moving a pin does not drag an old pressure front to a new place.
 pub(crate) struct Spot {
-    active: Receiver,
+    pub(super) active: Receiver,
     pending: Option<Receiver>,
     remaining: usize,
     started: bool,
@@ -409,37 +454,48 @@ impl Spot {
     }
 
     pub fn new(profile: &Profile, directional: bool) -> Self {
+        Self::at(profile, [0.35, 0.35], directional)
+    }
+
+    pub(super) fn at(profile: &Profile, point: [f64; 2], directional: bool) -> Self {
         Self {
-            active: Receiver::new(profile, 0.35, 0.35, directional),
+            active: Receiver::new(profile, point[0], point[1], directional),
             pending: None,
             remaining: 0,
             started: false,
-            point: [0.35, 0.35],
+            point,
         }
     }
 
-    pub fn place(&mut self, profile: &Profile, x: f64, z: f64) -> bool {
+    pub(super) fn admits(x: f64, z: f64) -> bool {
         // 1 cm field. Keep clear of the keywork and leave enough flight
         // time for the leading half of the plane-mode radiation filter.
-        if !(-1.0..=1.0).contains(&x)
-            || !(-0.25..=0.60).contains(&z)
-            || x.hypot(z) < 0.38
-            || (x < 0. && z.abs() < 0.12)
-        {
+        (-1.0..=1.0).contains(&x)
+            && (-0.25..=0.60).contains(&z)
+            && x.hypot(z) >= 0.38
+            && (x >= 0. || z.abs() >= 0.12)
+    }
+
+    pub fn place(&mut self, profile: &Profile, x: f64, z: f64) -> bool {
+        if !Self::admits(x, z) {
             return false;
         }
         if [x, z] == self.point {
             return true;
         }
         let next = Receiver::new(profile, x, z, self.active.directional);
+        self.move_to(next, [x, z]);
+        true
+    }
+
+    fn move_to(&mut self, next: Receiver, point: [f64; 2]) {
         if !self.started {
-            self.active = next;
+            self.pending = Some(std::mem::replace(&mut self.active, next));
         } else {
             self.pending = Some(next);
             self.remaining = 4 * crate::BLOCK;
         }
-        self.point = [x, z];
-        true
+        self.point = point;
     }
 
     pub fn step(&mut self, column: &Column) {
@@ -470,5 +526,65 @@ impl Spot {
             }
         }
         (total, bell)
+    }
+}
+
+/// Precompute propagation paths and bell directivity before audio starts.
+/// Only the selected receiver runs between switches. Rapid requests wait
+/// for the present crossfade to finish and select the latest position.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "fine-grid")))]
+pub(super) struct Positions<const N: usize> {
+    places: [([f64; 2], Option<Receiver>); N],
+    current: usize,
+    retired: usize,
+    requested: usize,
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "fine-grid")))]
+impl<const N: usize> Positions<N> {
+    pub(super) fn new(profile: &Profile, spot: &Spot, points: [[f64; 2]; N]) -> Self {
+        assert_eq!(points[0], spot.point);
+        let places = std::array::from_fn(|i| {
+            let [x, z] = points[i];
+            assert!(Spot::admits(x, z));
+            let path = (i != 0).then(|| Receiver::new(profile, x, z, spot.active.directional));
+            (points[i], path)
+        });
+        Self {
+            places,
+            current: 0,
+            retired: 0,
+            requested: 0,
+        }
+    }
+
+    pub(super) fn select(&mut self, index: usize) -> bool {
+        if index >= N {
+            return false;
+        }
+        self.requested = index;
+        true
+    }
+
+    pub(super) fn prepare(&mut self, spot: &mut Spot) {
+        if self.current == self.requested || spot.remaining != 0 {
+            return;
+        }
+        if let Some(previous) = spot.pending.take() {
+            self.places[self.retired].1 = Some(previous);
+        }
+        let (point, slot) = &mut self.places[self.requested];
+        let mut next = slot.take().expect("inactive receiver");
+        // Nothing heard at the old visit may reappear on returning.
+        next.base = 0;
+        for channel in [&mut next.chimneys, &mut next.flare] {
+            channel.delay.fill(0.);
+            channel.history.fill(0.);
+            channel.previous = 0.;
+            channel.pos = 0;
+        }
+        spot.move_to(next, *point);
+        self.retired = self.current;
+        self.current = self.requested;
     }
 }

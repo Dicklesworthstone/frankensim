@@ -53,6 +53,11 @@ pub const CONSERVATOIRE_SOAKED: Description = Description {
     ..CONSERVATOIRE_CAST
 };
 
+/// Normal (non-overtone) posture from Kaburagi et al., figure 5.
+/// The long tube identifies the MRI experiment, not an extra bore.
+/// A wind player's proxy, not a measurement of the performer.
+pub const CONSERVATOIRE_TRACT: crate::Voicing = crate::Voicing::BLongLow;
+
 /// Reproduce the earlier noise source using the blade split section
 /// on the same mould. Control for the expansion-area substitution.
 pub const CONSERVATOIRE_SOAKED_SPLIT: Description = Description {
@@ -112,6 +117,7 @@ pub struct Description {
     stock: Option<BladeStock>,
     channel: &'static [(f64, f64)],
     inlet_jet: bool,
+    yielding_pair: bool,
     edge: [f64; 2],
     performance: &'static str,
     lattice: Option<&'static str>,
@@ -124,6 +130,7 @@ pub const ORIGINAL: Description = Description {
     stock: None,
     channel: &[],
     inlet_jet: false,
+    yielding_pair: false,
     edge: [0.; 2],
     performance: CARD,
     lattice: None,
@@ -296,6 +303,15 @@ fn numbers<const N: usize>(line: &str) -> [f64; N] {
 }
 
 impl Description {
+    /// On an opposed valve, treat the indentation and impact coefficients
+    /// as those of each edge against a rigid anvil. A single blade resting
+    /// against a rigid lay is unchanged.
+    #[must_use]
+    pub const fn yielding_pair(mut self) -> Self {
+        self.yielding_pair = true;
+        self
+    }
+
     pub(crate) fn paired(self) -> bool {
         self.performance
             .starts_with("frankensim.wind-description.v1")
@@ -409,12 +425,16 @@ impl Description {
         let rest = value("reed.rest_opening_m");
         let k = value("reed.stiffness_n_m");
         let closing = value("reed.closing_pressure_pa");
-        // Estimated contact: at one tip thickness (60 µm) of compression
-        // the reaction equals the static closing load.
+        // Estimated contact at one tip thickness (60 µm) per yielding
+        // surface. Two identical edges in series carry the same force.
+        // Each sees half the indentation and half the relative velocity,
+        // including during partial contact across the skew edge.
         let force = k * rest;
+        let faces = if self.yielding_pair { 2. } else { 1. };
+        let [skew, loss] = self.edge;
         let mut pair = Profile {
             mould: !self.channel.is_empty(),
-            edge: self.edge,
+            edge: [skew, loss / faces],
             pieces,
             ports,
             holes: holes.try_into().unwrap(),
@@ -438,7 +458,7 @@ impl Description {
                 value("reed.mass_kg"),
                 k,
                 value("reed.damping_ratio"),
-                force / 60e-6_f64.powi(2),
+                force / (faces * 60e-6_f64).powi(2),
                 2.,
                 0.,
                 0.,

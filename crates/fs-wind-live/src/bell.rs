@@ -186,9 +186,10 @@ fn directivity(x: f64, u: f64) -> C64 {
     if u == 0. { even } else { even * odd(x, u) }
 }
 
-// Time on each side of the geometrical arrival. The 38 cm flight time
-// covers the leading samples. The series is prepared outside the step.
-pub(crate) const LEAD: usize = 144 * crate::RESOLUTION;
+// One millisecond on either side of the geometrical arrival. Count
+// integration steps, not cells. On the five-step clock a spatial scale
+// of two would put the leading tap before emission at a 38 cm receiver.
+pub(crate) const LEAD: usize = 48 * crate::STEPS;
 pub(crate) fn pattern(radius: f64, dt: f64, cosine: f64) -> Vec<f64> {
     const SIZE: usize = 1024 * crate::RESOLUTION;
     let mut taps = vec![1.; 2 * LEAD + 1];

@@ -52,6 +52,9 @@ pub(crate) struct Reed {
 
 pub(crate) struct Slit {
     bevel: f64,
+    // Protrusion of a compliant pad beyond the rim and its transverse
+    // sag at the ends of the slot, both in metres.
+    cover: [f64; 2],
     loss: f64,
     recovery: f64,
     tip: Channel,
@@ -220,6 +223,7 @@ impl Reed {
             half_dt: 0.5 * dt,
             slit: Slit {
                 bevel: profile.edge[0],
+                cover: [0.; 2],
                 loss: profile.edge[1],
                 recovery: profile
                     .recovery
@@ -375,6 +379,20 @@ impl Reed {
         // The enclosing simultaneous pressure solve rejects a nonfinite
         // response and does not advance the blade.
         (f64::NAN, 0., 0.)
+    }
+
+    /// A rounded pad meeting the edge from below. The rim must sink
+    /// through its own gauge before tissue can project into the slot.
+    #[cfg(all(
+        feature = "fine-grid",
+        any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
+    ))]
+    pub(crate) fn cover(&mut self, indentation: f64, radius: f64) {
+        let channel = &self.slit.tip;
+        self.slit.cover = [
+            (indentation - channel.length).max(0.),
+            channel.width.powi(2) / (8. * radius),
+        ];
     }
 
     pub(crate) fn section(&self, h: f64) -> [f64; 3] {
@@ -598,11 +616,44 @@ impl Slit {
     fn aperture(&self, h: f64) -> (f64, f64) {
         let a = self.bevel;
         if h <= -a {
-            (0., 0.)
-        } else if h >= a {
+            return (0., 0.);
+        }
+        let (area, width) = if h >= a {
             (h, 1.)
         } else {
             ((h + a) * (h + a) / (4. * a), (h + a) / (2. * a))
+        };
+        let [d, b] = self.cover;
+        if d <= 0. {
+            return (area, width);
+        }
+        // Average [h + a u - (d - b u²)₊]₊ over -1..1. Subtract the
+        // parabolic cap only where the original slit was open. Then
+        // restore any excess where the cap reached the opposite rim.
+        // Only that last interval affects the derivative w.r.t. h.
+        if d >= b + h + a {
+            return (0., 0.);
+        }
+        let cap = (d / b).sqrt().min(1.);
+        let lo = (1. - 2. * width).max(-cap);
+        if lo >= cap {
+            return (area, width);
+        }
+        let integral =
+            |l: f64, r: f64, top: f64| 0.5 * (r - l) * (top - b / 3. * (r * r + r * l + l * l));
+        let open = area - integral(lo, cap, d);
+        let centre = -a / (2. * b);
+        let excess = d - h - centre * a * 0.5;
+        let reach = (excess.max(0.) / b).sqrt();
+        let left = (lo - centre).max(-reach);
+        let right = (cap - centre).min(reach);
+        if left < right {
+            (
+                (open + integral(left, right, excess)).max(0.),
+                (width - 0.5 * (right - left)).max(0.),
+            )
+        } else {
+            (open.max(0.), width)
         }
     }
     pub(super) fn side_weights(&self) -> impl Iterator<Item = (usize, f64)> {
@@ -661,6 +712,67 @@ impl Slit {
             };
         }
         None
+    }
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn g1_rounded_plunger_on_a_skew_valve_slot() {
+    // A compliant dispenser seal, 6 mm wide, 0.1 mm rim, 10 mm
+    // transverse radius. Independent midpoint strips resolve the two
+    // unblocked corners and count the ones exposed to a change of lift.
+    let mut v = crate::Voice::new(crate::Setup::default()).unwrap();
+    let r = &mut v.reed;
+    r.slit.tip.width = 0.006;
+    r.slit.tip.length = 0.0001;
+    let n = 16384;
+    for slope in [0., 0.00008] {
+        r.slit.bevel = slope;
+        for compression in [0., 0.0001, 0.0002, 0.00047, 0.00063, 0.001] {
+            r.cover(compression, 0.010);
+            for h in [-0.000035, 0.00004, 0.00018, 0.0004] {
+                let (mut sum, mut count) = (0., 0.);
+                for i in 0..n {
+                    let x = 0.006 * ((i as f64 + 0.5) / n as f64 - 0.5);
+                    let mask = (compression - 0.0001 - x * x / 0.020).max(0.);
+                    let gap = h + slope * x / 0.003 - mask;
+                    sum += gap.max(0.);
+                    count += f64::from(gap > 0.);
+                }
+                let (mean, tangent) = r.slit.aperture(h);
+                assert!((mean - sum / n as f64).abs() < 1e-11);
+                assert!((tangent - count / n as f64).abs() < 2. / n as f64);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn g1_opposed_valve_gaskets_share_the_approach() {
+    use crate::{Setup, Voice, profile};
+    // Two identical quadratic gaskets squeezed between parallel platens.
+    // A single gasket balancing F0 at compression d must balance the same
+    // load in a stack at total compression 2d. Each gasket sees v/2.
+    let mut v = Voice::new(Setup {
+        description: profile::CONSERVATOIRE_WET.yielding_pair(),
+        tapered_reed: false,
+        ..Setup::default()
+    })
+    .unwrap();
+    let r = &mut v.reed;
+    r.slit.bevel = 0.;
+    let d = 60e-6;
+    let f0 = r.k * r.rest;
+    for speed in [-1., 0., 1., 2.5] {
+        let h = -2. * d;
+        r.gap = h - r.half_dt * speed;
+        let force = f0 * (1. - speed / 2.).max(0.);
+        let spring = 50_000.;
+        let (gap, load, _) = r.seating(h - force / spring, spring);
+        assert!((gap - h).abs() < 1e-12);
+        assert!((load - force).abs() < 1e-9);
+        assert!((load - f0) * speed <= 1e-9);
     }
 }
 

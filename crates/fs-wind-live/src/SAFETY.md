@@ -8,7 +8,8 @@ function. The rest of the crate denies unsafe code.
 ## Invariants
 
 - The default module has unique `wind_*` exports. The fine-grid module
-  exports `oboe_init`, `oboe_block`, `oboe_touch`, `oboe_breath`, `oboe_begin`, `oboe_span`, `oboe_stereo`, `duduk_open`,
+  exports `oboe_init`, `oboe_listen`, `oboe_block`, `oboe_touch`, `oboe_breath`,
+  `oboe_begin`, `oboe_span`, `oboe_stereo`, `duduk_open`,
   `duduk_bridle`, `duduk_rest`, `duduk_span` and `duduk_play`.
 - No export takes a pointer. Every returned pointer comes from a `Vec` or array
   owned by the thread-local `INSTANCE` in `instance.rs`, `PLAYER` in

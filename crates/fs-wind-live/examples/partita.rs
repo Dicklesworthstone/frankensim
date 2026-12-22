@@ -19,9 +19,10 @@ fn write_row(out: &mut impl Write, row: &[f64]) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() != 3 || CELLS != 304 {
+    let contacts = args.len() == 4 && args[3] == "--player" && !cfg!(target_arch = "wasm32");
+    if (!contacts && args.len() != 3) || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player] < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -39,7 +40,21 @@ fn main() -> io::Result<()> {
         }
     };
     let mut voice = Voice::new(Setup {
-        description,
+        description: if contacts {
+            description.yielding_pair()
+        } else {
+            description
+        },
+        pads: if contacts {
+            fs_wind_live::PadModel::EqualArea
+        } else {
+            fs_wind_live::PadModel::Unloaded
+        },
+        voicing: if contacts {
+            profile::CONSERVATOIRE_TRACT
+        } else {
+            fs_wind_live::Voicing::Open
+        },
         room_air: variant == 1,
         tapered_reed: false,
         side_loss: true,
@@ -47,10 +62,23 @@ fn main() -> io::Result<()> {
         ..Setup::default()
     })
     .map_err(|e| io::Error::other(format!("voice refused: {e:?}")))?;
-    let mut out = BufWriter::new(File::create_new(&args[2])?);
-    let mut flux = BufWriter::new(File::create_new(format!("{}.flux", args[2]))?);
+    // A complete performance writes several GiB. Group the 24 individual
+    // outlet values per frame into large sequential writes on removable media.
+    let mut out = BufWriter::with_capacity(512 * 1024, File::create_new(&args[2])?);
+    let mut flux =
+        BufWriter::with_capacity(512 * 1024, File::create_new(format!("{}.flux", args[2]))?);
     #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
     let mut tip = Vec::with_capacity(961 * 6 * 9);
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    let mut player = if contacts {
+        let body = fs_wind_live::Performer::conservatoire(&voice)
+            .ok_or_else(|| io::Error::other("unsupported grasp"))?;
+        let track =
+            BufWriter::with_capacity(512 * 1024, File::create_new(format!("{}.body", args[2]))?);
+        Some((body, track))
+    } else {
+        None
+    };
     voice.observe_outlets();
     let p = &voice.geometry;
     out.write_all(b"DBR2")?;
@@ -116,10 +144,18 @@ fn main() -> io::Result<()> {
             .and_then(|_| voice.lip_support(support))
             .and_then(|_| partial.map_or(Ok(()), |(index, stroke)| voice.shade(index, stroke)))
             .map_err(|e| io::Error::other(format!("{e:?} at frame {frame}")))?;
+        #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+        if let Some((body, _)) = &mut player {
+            body.command(&voice);
+        }
         for _ in 0..count {
             #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
-            let result = if (28800..=29760).contains(&frame) {
-                voice.sample_observed(|v, r, p| {
+            let result = {
+                let capture = (28800..=29760).contains(&frame);
+                let observe = |v: &Voice, r: fs_wind_live::Reading, p| {
+                    if !capture {
+                        return;
+                    }
                     let [_, open, spread, ..] = v.section(r.gap);
                     tip.extend([
                         r.gap,
@@ -132,9 +168,14 @@ fn main() -> io::Result<()> {
                         r.spring,
                         p,
                     ]);
-                })
-            } else {
-                voice.sample()
+                };
+                if let Some((body, _)) = &mut player {
+                    body.sample(&mut voice, observe)
+                } else if capture {
+                    voice.sample_observed(observe)
+                } else {
+                    voice.sample()
+                }
             };
             #[cfg(any(not(feature = "fine-grid"), target_arch = "wasm32"))]
             let result = voice.sample();
@@ -165,6 +206,17 @@ fn main() -> io::Result<()> {
             if pos.is_multiple_of(800)
                 || ((4800..5760).contains(&(pos % 12000)) && pos.is_multiple_of(4))
             {
+                // Keep body and acoustic observations on exactly the same
+                // clock, including the 12 kHz contact inspection windows.
+                #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+                if let Some((body, track)) = &mut player {
+                    for value in body.observe(&voice) {
+                        if !value.is_finite() {
+                            return Err(io::Error::other("non-finite player probe"));
+                        }
+                        track.write_all(&value.to_le_bytes())?;
+                    }
+                }
                 fields.extend([s.mouth, s.inlet, s.reed.gap, s.reed.jet, s.bell_flow]);
                 fields.extend_from_slice(&voice.lifts()[..23]);
                 fields.extend((0..23).map(|j| voice.outlet(j)));
@@ -216,6 +268,9 @@ fn main() -> io::Result<()> {
     flux.flush()?;
     #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
     {
+        if let Some((_, mut track)) = player {
+            track.flush()?;
+        }
         // Frame n observes the final step of its group, not the first.
         // Match the existing 12 kHz capture at exactly 0.600 s.
         assert_eq!(tip.len(), 961 * 6 * 9);

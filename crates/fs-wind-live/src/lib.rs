@@ -20,7 +20,7 @@ mod intake;
 mod jet;
 #[cfg(all(
     feature = "fine-grid",
-    any(test, all(target_arch = "wasm32", not(feature = "direct-contact")))
+    any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
 ))]
 mod keybank;
 mod mutual;
@@ -29,9 +29,11 @@ mod receiver;
 mod reed;
 #[cfg(all(
     feature = "fine-grid",
-    any(test, all(target_arch = "wasm32", not(feature = "direct-contact")))
+    any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
 ))]
 mod respiratory;
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+pub use respiratory::Performer;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod wasm;
 // Share the audition observer without linking the native instrument engine.
@@ -223,7 +225,7 @@ pub struct Voice {
     reed: Reed,
     tract: Airways,
     jet: Option<jet::Jet>,
-    receiver: Receiver,
+    receiver: receiver::Spot,
     sources: Option<receiver::Outlets>,
     broadside: Receiver,
     spot: receiver::Spot,
@@ -310,7 +312,7 @@ impl Voice {
         let jet = setup
             .turbulence
             .then(|| jet::Jet::new(&geometry, gas.density));
-        let receiver = Receiver::new(&geometry, setup.microphone_m, 0., setup.directional);
+        let receiver = receiver::Spot::at(&geometry, [setup.microphone_m, 0.], setup.directional);
         // MIPCAT reports a stand 45 cm away at bell height. A perpendicular
         // axis is an approximation because the instrument's inclination varies.
         let broadside = Receiver::new(&geometry, 0., 0.45, FULL && setup.directional);
@@ -509,7 +511,7 @@ impl Voice {
         self.sources
             .as_ref()
             .expect("call observe_outlets before sampling")
-            .read(&self.receiver, dest);
+            .read(&self.receiver.active, dest);
     }
 
     fn advance(&mut self, line: Option<(Drive, u32)>) -> Result<Sample, Refusal> {
@@ -527,7 +529,7 @@ impl Voice {
         self.integrate::<true>(None, observe)
     }
 
-    // The live oboe listens on axis. Avoid updating unused microphones
+    // A live voice can move its primary receiver. Avoid updating unused microphones
     // at every substep. These are passive receivers outside the pressure solve.
     fn integrate<const EXTRA_MICS: bool>(
         &mut self,
