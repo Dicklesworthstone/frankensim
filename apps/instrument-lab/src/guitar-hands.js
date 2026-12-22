@@ -132,12 +132,12 @@ export function makeHands(parent,assembly){
     const draw=concert.visible
       ?full??=makeHandView(concert,{fullSleeve:true,closeSkin:true})
       :close??=makeHandView(study,{solidForearm:true,closeSkin:true});
+    const expose=d.cut&&!d.bones;
+    // Only the woven sleeves are single-sided. Hide both before posing
+    // the cutaway so the fingertip views alone build the cloth.
+    if(study.visible)for(const child of study.children)if(child.material.side===FrontSide)child.visible=!expose;
     draw(grip,d.cut,d.cut&&d.bones);
     if(study.visible){
-      const expose=d.cut&&!d.bones;
-      // Only the woven sleeve layers are single-sided. Leave the
-      // pad and nail surfaces intact in the cutaway.
-      for(const {material} of study.children)if(material.side===FrontSide)material.visible=!expose;
       if(expose)wrists??=makeWristView(study);
       wrists?.(grip,expose,d.deepLayer);
       // The anatomical overview and the wrist share layer 1. Both

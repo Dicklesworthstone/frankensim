@@ -1234,7 +1234,8 @@ function palm(layers,rays,cut,arm,fullSleeve){
   }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach,carpus);
 
   const thumbPose=rays[0].p;
-  sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm,fullSleeve);
+  if(cloth.mesh.visible||layers.forearm?.mesh.visible)
+    sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm,fullSleeve);
   return roots;
 }
 
