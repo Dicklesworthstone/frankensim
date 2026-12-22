@@ -126,12 +126,13 @@ class Reading:
             times = self.gestures[parent]
             j = times.index(at)
             gap = times[j+1] - at if j+1 < len(times) else 126
-            # The lower auxiliary of the turn gives way to its destination.
-            strength = (1., .77)[j] if j < 2 else (.87, .75)[j % 2]
-            v = (lead if n.hand == "R" else bass) * strength
-            if j+1 == len(times):
-                v = .91 * (lead if n.hand == "R" else bass)
-            return Stroke(event, n.bar, n.hand, key, at, v, at + .92 * gap, "turn")
+            # Each flourish has its own accents, including the lower
+            # auxiliaries. Do not alternate two identical blows for a bar.
+            accents, length = TURNS[parent]
+            if len(accents) != len(times):
+                raise ValueError(f"missing ornamental touch in {parent}")
+            v = (lead if n.hand == "R" else bass) * accents[j]
+            return Stroke(event, n.bar, n.hand, key, at, v, at + length * gap, "turn")
 
         # A connected line, two levels of accompaniment, articulated octave
         # doubles. An exposed bass note can lead even above another voice.
@@ -160,9 +161,6 @@ class Reading:
         if n.bar in (61, 62, 171, 172) and n.length <= 48:
             v *= .75
 
-        # Individual intentions at the two openings, the bass return,
-        # exposed ornaments and very last chords, in post-escapement m/s.
-        v = INDIVIDUAL.get(event, v)
         # Voice the weight of a chord into its singing line. The bass
         # replies marked as a separate solo keep their full weight. The
         # two hands share this balance when the written staves cross.
@@ -181,12 +179,16 @@ class Reading:
         # voicing attenuated the lower notes just as much in fortissimo
         # as in piano. Keep the faster passing notes and individual
         # accents independent of this transfer of weight.
-        if event not in INDIVIDUAL:
+        if event in INDIVIDUAL:
+            # These are already the intended speeds at let-off in m/s.
+            # In particular, the LH thumb can sing above an RH finger.
+            v = INDIVIDUAL[event]
+        else:
             forte = min(1., max(0., (lead-2.5)/1.4))
             if voice=="song":
                 v = min(4.98, v*(1+.1*forte))
             elif voice in ("bass","octave","inner") and (not group or len(pitches)>1):
-                share = .88 if voice=="octave" else .82 if voice=="inner" else .69
+                share = .77 if voice=="octave" else .67 if voice=="inner" else .55
                 v += forte*max(0., lead*share-v)
         # Match the actual next group on this staff when it gives us a
         # release. Else use the written span, detaching the left hand
@@ -201,6 +203,11 @@ class Reading:
             held = (self.time(q + n.length / PPQ) - self.time(q)) * touch
             if n.length <= PPQ and n.hand == "L" and n.bar in CANTABILE:
                 held *= .88
+        # Overlap the fingertip changes of the singing line. Repetitions,
+        # hand shifts and the player's actual finger reuse constrain this
+        # wish again in _play and in the disposition of the hand.
+        if voice == "song" and n.bar in CANTABILE and n.length >= PPQ/2 and touch >= .97:
+            held += min(48., .12*held)
         # Several flourishes are written as tiny grace periods but are
         # beautifully spread in the reading. Preserve their true dwell.
         if event in RELEASE:
@@ -227,37 +234,95 @@ class Reading:
 
 
 CANTABILE = {*range(41, 61), *range(76, 84), *range(151, 171), *range(186, 194)}
+# Pressure of the hand through each ornament relative to the moving phrase,
+# and the share of the gap to hold before lifting. At 52 the B returns with
+# less weight each time. At 55 let the auxiliary take the lead in the middle,
+# then lean through the last E sharp. The return at 165 stretches in two waves.
+TURNS = {
+    "1183": ((1.08, .83, .97, .80, .93, .76, .89, .79, .86, .73, .98), .83),
+    "1258": ((1.03, .90, .99, .80, .91, .78, .84, .76, .82, .79, .75, .87, .81,
+              .91, .85, .95, .88, .83, .94, .80, .90, .78, .85, .82, .89, 1.03), .78),
+    "1305": ((.86,), .96),
+    # One emerges from silence. The other yields to the right-hand octaves.
+    "2163": ((.81, .74, .85, .78, .94, .83, .99, .89, 1.06, .91, .96, .81, .93), .84),
+    "2346": ((1.02, .93, .95, .82, .90, .74, .84, .69, .77, .73, .85, .75,
+              .93, .79, .88, .72, .81), .76),
+    "3380": ((.94, .79, 1.03), .93),
+    "3828": ((.93, .76, .87, .85, .99, .88, .96, .81, .91, .78, 1.07), .87),
+    "3897": ((1.04, .94, .99, .81, .91, .80, .86, .75, .82, .72, .91,
+              .86, .97, .81, .92, .88, .79, .96, 1.08), .82),
+    # Before the coda, carry the bottom note over each gathering group.
+    "4750": ((1.09, .78, .86, .75, .91, .73, .84, .79, .97, .82, .93, .77,
+              .89, .85, 1.02, .87, .95, .75, .86), .74),
+}
+
 INDIVIDUAL = {
-    # Let the hand fall through the fourth finger onto the long F sharp.
-    "0": 4.36, "1": 3.51, "2": 3.42, "3": 3.23, "4": 4.27,
-    "5": 1.83, "6": 2.08, "7": 3.16,
-    "8": 2.22, "9": 2.43, "11": 2.30, "12": 3.72,
-    "17": 1.21, "18": 3.81, "25": 4.18,
-    "56": 2.26, "59": 3.30, "62": 2.91, "63": 4.50,
-    "64": 1.98, "67": 2.87, "68": 2.98, "71": 4.22,
-    "72": 1.50, "77": 1.91, "79": 3.63, "80": 1.78,
-    "84": 2.43, "85": 2.65, "86": 4.11,
-    "87": 2.52, "88": 3.71, "89": 3.12, "90": 3.05, "91": 2.89, "92": 3.36,
+    # Carry the weight of the fifth into the fourth finger at the
+    # semitone, gather on the thumb, then sink into the long F sharp.
+    "0": 4.74, "1": 4.52, "2": 3.55, "3": 4.76, "4": 4.98,
+    # New bass voice. Bring out the upper B under the held F sharp.
+    # Pass the line to the top of the broadening right-hand chords.
+    "5": 1.62, "6": 3.82, "7": 2.82,
+    "8": 1.41, "9": 1.69, "10": 2.46, "11": 3.14, "12": 4.53,
+    "13": 1.49, "14": 1.63, "15": 3.07, "16": 3.12, "17": 2.04, "18": 4.77,
+    "19": 1.63, "20": 1.77, "21": 1.41, "22": 3.39, "23": 3.62, "24": 4.78, "25": 4.96,
+    # Lift after the dominant. Restart from the surface of the keys,
+    # gathering momentum across the offbeats into the first full chord.
+    "26": 1.06, "27": 1.13, "28": 1.10, "29": 1.39, "30": 1.47, "31": 2.55,
+    "32": 1.19, "33": 1.26, "34": 1.71, "35": 2.46, "36": 3.41,
+    "37": 1.28, "38": 1.53, "39": 2.21, "40": 2.52, "41": 3.78,
+    "42": 1.44, "43": 1.65, "44": 2.54, "45": 2.87, "46": 3.23, "47": 4.25,
+    "48": 1.55, "49": 1.51, "50": 1.64, "51": 2.64, "52": 3.38,
+    "53": 2.38, "54": 3.45, "55": 4.56,
+    "56": 1.65, "57": 1.52, "58": 1.57, "59": 3.60, "60": 4.76,
+    "61": 3.71, "62": 3.39, "63": 4.98,
+    # Carry the top across both hands, then yield before the next pickup.
+    "64": 1.56, "65": 1.49, "66": 1.45, "67": 3.29, "68": 3.54,
+    "69": 3.71, "70": 3.41, "71": 4.84,
+    "72": 1.32, "73": 1.26, "74": 1.29, "75": 2.15, "76": 2.59,
+    "77": 2.61, "78": 2.25, "79": 4.17, "80": 1.17, "81": 1.23,
+    "82": 2.37, "83": 4.56, "84": 3.50, "85": 2.56, "86": 4.68,
+    "87": 2.41, "88": 4.05, "89": 3.48, "90": 3.14, "91": 3.25, "92": 3.69,
     # The solitary octave releases the tension before the quiet echo.
-    "168": 2.84, "169": 3.02,
-    "1225": 3.15, "1303": 2.34, "1304": 2.09, "1305": 1.98,
+    "168": 2.33, "169": 3.29,
+    # Two gestures a semitone apart. The first C gives way to the
+    # quiet interjection. Save the fall of the forearm for C sharp.
+    "260": 1.61, "261": 2.96, "262": 1.12, "263": .89, "264": 1.65,
+    "265": 1.01, "266": .84, "267": 1.31,
+    "268": 1.58, "269": 2.29, "270": 1.86, "271": 2.81,
+    "272": 2.25, "273": 3.28, "274": 2.58, "275": 3.71,
+    "276": 2.91, "277": 4.16, "278": 2.99, "279": 4.95,
+    "1225": 3.43, "1303": 2.34, "1304": 2.09, "1305": 1.98,
     # Carry the chromatic ascent of the left hand into the long C sharp.
     # A decisive attack lets the index land after the middle finger lifts.
     "614": 2.36,
-    "1995": 1.52, "1996": 1.35, "1997": 1.29, "1998": 1.56, "1999": 1.95,
-    "4621": 1.73, "4622": 1.52, "4623": 1.45, "4624": 1.61, "4625": 1.97,
+    "1995": 1.66, "1996": 1.47, "1997": 1.41, "1998": 1.70, "1999": 2.13,
+    "4621": 1.89, "4622": 1.66, "4623": 1.45, "4624": 1.75, "4625": 2.15,
     # Without the right hand, the left becomes the singer. The repeated
     # rocking figure changes colour when the upper note turns to A sharp.
-    "2778": 1.44, "2779": 1.68, "2780": 1.43, "2781": 1.32,
-    "2782": 1.19, "2783": 1.59, "2784": 1.42, "2785": 1.31,
-    "2786": 1.24, "2787": 1.84, "2788": 1.51, "2789": 1.40,
-    "2790": 1.35, "2791": 1.68, "2792": 1.58, "2793": 1.47,
-    "2794": 1.32, "2795": 1.87,
+    "2774": 2.38, "2775": 1.90, "2776": 2.09, "2777": 4.11,
+    "2778": 1.36, "2779": 1.98, "2780": 1.47, "2781": 1.25,
+    "2782": 1.12, "2783": 1.84, "2784": 1.38, "2785": 1.20,
+    "2786": 1.16, "2787": 2.26, "2788": 1.49, "2789": 1.27,
+    "2790": 1.21, "2791": 1.93, "2792": 1.48, "2793": 1.30,
+    "2794": 1.23, "2795": 2.44, "2796": 1.55, "2797": 1.38,
+    "2798": 1.24, "2799": 2.06, "2800": 1.59, "2801": 1.36,
+    "2802": 1.21, "2803": 2.18, "2804": 1.39, "2805": 2.59,
 }
 RELEASE = {
+    # Change the pedal under Eb3. Free the fifth finger as the new
+    # pedal catches it so the thumb can cross the nineteenth semitone
+    # to Bb4 without extending its bones to reach the black key.
+    "699": 65128,
     # Release one side of a spread chord to the pedal before changing
     # position (25, 84 and 194), and the octave before the leap (113).
     "566": 54727, "568": 55042, "579": 55964, "2060": 238759, "2221": 263780,
+    # Leave D5 and A5 to the pedal after rolling the ninth in bar 27.
+    # Turn the wrist in time to put the thumb on the lower F sharp.
+    "619": 59216, "620": 59205,
+    # Lift the outer fingers of the last F octave in bar 115 to turn
+    # onto the G. Keep the melody a shade longer than its inner C.
+    "2727": 305532, "2728": 305541,
     "2663": 301878, "2664": 301905, "2669": 302238, "4043": 470058, "4044": 470060,
     "4685": 552318,
     "1303": 141581, "1304": 141813, "1305": 141960, "1994": 227581, "1995": 227842,
@@ -284,13 +349,14 @@ FOOT = [
     (13, 0, 2.38, .87), (14, 0, 2.39, .86),
     (17, 0, 1.57, .9), (17, 2, 1.62, .91), (18, 0, 1.56, .87), (18, 2, 1.68, .93),
     (19, 0, 1.02, 1), (19, 2, 1.42, .82), (20, 0, 1.48, .82), (21, 3, .89, .88),
-    (22, 3, .88, .95), (23, 0, 1.65, .97), (25, 0, 1.72, 1), (25, 2, 1.47, .84),
+    (22, 3, .88, .95),
     # Leave the chromatic runs light. Support the long right-hand
     # notes in separate breaths. Keep F4 until the G bass arrives.
-    (23, 2, .91, .64), (23, 3, .8, .65), (24, 0, 1.48, .65), (24, 2, .97, .63),
-    (24, 3.37, .63, .71), (26, 0, 1.41, .64), (26, 2, 1.57, .68),
-    (27, 0, 1.82, .96), (27, 2, 1.92, .88),
-    (28, 0, 1.98, .81), (28, 2, .85, .68), (28, 3, .84, .67), (29, 0, 1, .99),
+    (23, 0, 1.82, .86), (23, 2, .96, .67), (23, 3, .96, .67),
+    (24, 0, 1.89, .66), (24, 2, 1.29, .67), (24, 3.37, .63, .71),
+    (25, 0, 1.86, .89), (25, 2, 1.89, .92), (26, 0, 1.87, .79), (26, 2, 1.93, .89),
+    (27, 0, 1.94, .96), (27, 2, 1.92, .96),
+    (28, 0, 1.98, .91), (28, 2, .95, .84), (28, 3, .92, .82), (29, 0, 1, .99),
     # Both low E flats have to outlive the little finger. Renew under
     # the next pair of thirds and under the E flat an octave higher.
     (29, 1, 2, .84), (30, 0, 1, .72), (30, 1, 1, .87),
@@ -354,8 +420,19 @@ FOOT = [
 
 
 def pedal_arcs(reading):
+    # Clear the fortissimo before the left hand starts singing alone.
+    # For the trills take only part of the damper weight, then catch the
+    # answering notes with a deeper foot. Entries replace printed spans.
+    changes = {
+        (55, 768): [(2, 1, .305), (3, .75, .84)],
+        (117, 0): [(0, .5, .91), (.5, 1.5, .65), (2, 1, .68), (3, 1, .83)],
+        (162, 768): [(2, 1, .32), (3, .75, .77)],
+        (165, 768): [(2, 1, .33), (3, .75, .31)],
+    }
     pedal = [(int(r["bar"]), int(r["tick"]) / PPQ, int(r["length"]) / PPQ, 1.)
-             for r in table("pedal")]
+             for r in table("pedal") if (int(r["bar"]), int(r["tick"])) not in changes]
+    for (bar, _), steps in changes.items():
+        pedal.extend((bar, q, span, depth) for q, span, depth in steps)
     for first, last, depth in ((31, 33, .81), (57, 60, .83), (119, 121, .8),
                                (167, 170, .84), (184, 184, .89)):
         pedal.extend((bar, q, 1.73, depth) for bar in range(first, last + 1) for q in (0, 2))
@@ -379,6 +456,15 @@ def pedal_arcs(reading):
                  or reading.starts[171] <= start < reading.starts[175])
         if 0 < following-end <= (.51 if carry else .25):
             intervals[i] = start,following,depth
+    # Turn the foot at the thumb's B, while the finger still carries it.
+    # This lets G, F sharp and D clear without damping the B at the
+    # downbeat. Keep the same 14 ms between ankle gestures as below.
+    pickup = next(s.arrival for s in reading.strokes if s.source == "3")
+    # At the leap in bar 30 the little finger has to leave almost
+    # immediately. Clear *into* the Eb, so the returning key passes
+    # the damper to the foot before the thumb takes the high Bb.
+    leap = reading.starts[30] + 1
+    bass = next(s.arrival for s in reading.strokes if s.source == "699")
     for i, (start, end, depth) in enumerate(intervals):
         # Change while the new harmony is held with the fingers. The
         # dampers reach the strings between lifts, even on a quick change.
@@ -389,6 +475,14 @@ def pedal_arcs(reading):
         change = i and intervals[i-1][1] == start
         down = onset + (76 if change else -22)
         stop = reading.time(end) + (62 if follow else 0)
+        if start == reading.starts[0]:
+            stop = pickup + 2
+        elif start == reading.starts[1]:
+            down = pickup + 16
+        if end == leap:
+            stop = bass
+        if start == leap:
+            down = bass + 14
         yield down, stop, depth
 
 

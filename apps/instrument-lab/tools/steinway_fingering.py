@@ -16,7 +16,7 @@ import json
 import math
 from pathlib import Path
 
-from steinway_player import Reading, Stroke, pedal_arcs
+from steinway_player import CANTABILE, Reading, Stroke, pedal_arcs
 
 WHITE = 23.5
 BLACK = frozenset((1, 3, 6, 8, 10))
@@ -31,24 +31,31 @@ TRANSFER = {
           3534, 3545, 3556, 4089, 4174},
     # At bar 139 take E4 with the right thumb under the rising octave.
     # The pedal carries it while the hand moves towards the upper E.
-    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 3070, 3300, 4090, 4175, 4180},
+    # Pass the descending arpeggio at the upper A flat. Waiting for F
+    # puts the right index across the left thumb at 5:22.85.
+    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 2889, 3070, 3300, 4090, 4175, 4180},
 }
 # Chosen fingerings, numbered from each thumb. Pivot over 1 on the B,
 # then land on 4 on the held F# to leave two fingers for the answer.
 FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4,
-          "301": 1, "303": 3, "314": 2, "316": 1, "327": 2, "341": 2,
+          # Cross the middle finger over the thumb after the F sharp
+          # octave. An adjacent 5-4 leap leaves the hand behind the key.
+          "288": 1, "290": 3,
+          "301": 2, "303": 1, "314": 2, "316": 1, "327": 2, "341": 2,
           "456": 1, "459": 2, "462": 3, "465": 4,
-          "550": 5, "554": 4, "602": 5, "605": 2, "606": 4,
+          "550": 5, "554": 4, "602": 5, "605": 2, "606": 4, "621": 1,
           "707": 2, "708": 5, "710": 1, "711": 4,
           "1505": 1, "1506": 5, "1846": 5, "1849": 4, "2599": 1, "2600": 3,
           "2066": 5, "2067": 4, "2070": 3, "2071": 5,
+          "2202": 2, "2204": 4,
           "2631": 5, "2636": 5, "2641": 5,
           "2671": 3, "2672": 5, "2673": 1, "2674": 2,
+          "2889": 5, "2890": 4, "2891": 2, "2892": 1,
           "3328": 1, "3329": 5, "3331": 2, "3332": 4,
           "3361": 3, "3362": 5, "3364": 2, "3365": 4,
           "3422": 1, "3427": 5, "3471": 5, "3472": 2, "3473": 4, "3895": 2,
           "4108": 1, "4109": 5, "4110": 2, "4111": 4, "4112": 1, "4113": 5,
-          "4118": 2, "4471": 5, "4473": 2, "4474": 5,
+          "4118": 2, "4465": 3, "4468": 5, "4471": 5, "4473": 2, "4474": 5,
           # Repeat F4 with the index while the thumb goes up from B
           # to C sharp. Substituting under a held 3 tangles the fingers.
           "4612": 2, "4619": 2}
@@ -250,11 +257,73 @@ def choose(events, side):
         node = node.prior
 
 
+def approach(s):
+    """Op. 58 touch at the key surface, positive down, m/s.
+
+    The pianist can prepare a key in silence or fall on it from above.
+    A lifted attack uses the struck piano and forte peak speeds from
+    Furuya et al. (2010), table 1, doi:10.1186/1471-2202-11-82 as
+    landmarks. Reaching that speed at contact and the intervening
+    shades of touch are interpretations. Escapement is solved later.
+    """
+    if s.source in ("0", "25", "63", "279", "2777"):
+        return .748
+    if s.source in ("1", "2", "3", "4", "7"):
+        return 0.  # Pass the pickup to fingers already touching their keys.
+    if s.source in ("260", "261", "278", "280"):
+        return .578  # The first falling octave reserves weight for the next.
+    if s.voice == "turn" or s.bar == 204:
+        return 0.
+    if s.bar in (8, 29, 63, 64, 115, 116, 136, 137, 173, 174, 195, 202, 203):
+        return .578 + .170 * min(1., max(0., (s.velocity-2.)/2.5))
+    if s.voice in ("song", "reply") and s.bar in CANTABILE:
+        return 0.
+    # Brush the intervening notes, with less clearance for the
+    # continuous accompaniment than for a melodic rebound.
+    return (.578 if s.voice == "song" else .289) * min(1., max(0., (s.velocity-1.)/3.5))
+
+
+def withdrawal(s, dwell):
+    """Duration (ms) of the player's motion back from key bottom.
+
+    For a portato let the lever spring up under a retreating fingertip.
+    In a long cantabile line keep the pad in touch with the returning
+    lever. A hand changing position needs that digit free earlier.
+    The lever, pad and stops decide the instant of separation.
+    """
+    if s.bar == 204:
+        return 56 if s.hand == "L" else 72
+    if s.voice == "turn" and dwell < 135:
+        return 16 if s.hand == "R" else 20
+    if s.bar in (8, 29, 63, 64, 115, 116, 136, 137, 173, 174, 195, 202, 203):
+        return 17 if s.voice in ("bass", "octave") else 22
+    if dwell < 90:
+        return 19 if s.voice != "song" else 24
+    if s.voice in ("song", "reply") and dwell > 175:
+        if s.bar in (1, 4, 20, 27, 34, 38, 39, 65, 75, 118, 129, 149, 175, 185):
+            return 58
+        if 41 <= s.bar <= 60 or 151 <= s.bar <= 170:
+            return 84 if s.velocity < 2.3 else 67
+        if 76 <= s.bar <= 83 or 186 <= s.bar <= 193 or 119 <= s.bar <= 134:
+            return 76
+        return 45
+    if s.voice == "inner" and 40 <= s.bar <= 60:
+        return 39
+    if s.voice == "bass" and s.bar in (13, 14, 17, 23, 24, 94, 117, 130, 131, 141):
+        return 54
+    return 26 if s.velocity >= 2.4 else 34
+
+
 def plan(events):
     strokes = {}
+    reachable = {}
     for side in "LR":
         sign = SIGN[side]
         for node in reversed(list(choose(events, side))):
+            # The wrist was solved for the whole shape, including fingers
+            # still on their keys when this grip arrives. Index by the
+            # first attack in time (node.group is ordered by pitch).
+            reachable[min(f.index for f in node.group)] = {f.index for f in node.placed}
             for i, end in node.lifts:
                 strokes[i]["up"] = min(strokes[i]["up"], end)
             for f in node.group:
@@ -299,8 +368,14 @@ def plan(events):
         active = []
         for group in grips(events, side):
             centre = out[group[0][0]]["centre"]
+            placed = reachable[group[0][0]]
             arrive = min(s.launch - 82/s.velocity for _, s in group)
             for i in active:
+                # A change of wrist centre alone need not release a held
+                # voice. For example, RH 4 holds F# while 1 and 2 take
+                # the lower B and D in bar 1. Reuse and clearance still apply.
+                if i in placed:
+                    continue
                 b = out[i]
                 dx = abs(centre-b["centre"])
                 if dx > 39:
@@ -330,6 +405,8 @@ def plan(events):
     for a, s in zip(out, events):
         if a["up"] - s.launch < 18:
             raise ValueError(f"no dwell at {s.source}, {a['up']-s.launch:.1f} ms")
+        a["withdraw"] = withdrawal(s, a["up"]-s.launch)
+        a["approach"] = approach(s)
     return out
 
 
@@ -344,10 +421,11 @@ def write_plan(out):
     with (out / "intent.csv").open("x") as file:
         csvout = csv.writer(file, lineterminator="\n")
         csvout.writerow(("index", "key", "digit", "launch_s", "release_s", "goal_m_s",
-                         "hammer_kg", "offset_m", "depth_m"))
+                         "hammer_kg", "offset_m", "depth_m", "withdraw_s", "arrival_m_s"))
         for i, (a, s) in enumerate(zip(choices, attacks)):
             csvout.writerow((i, s.key, a["digit"], s.launch*.001, a["up"]*.001, s.velocity,
-                             mass[s.key], SIGN[a["hand"]]*(a["x"]-a["centre"])*.001, a["z"]*.001))
+                             mass[s.key], SIGN[a["hand"]]*(a["x"]-a["centre"])*.001, a["z"]*.001,
+                             a["withdraw"]*.001, a["approach"]))
     with (out / "foot.csv").open("x") as file:
         file.write("begin_s,lift_s,depth\n")
         last = 0.

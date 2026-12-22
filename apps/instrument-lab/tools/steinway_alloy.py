@@ -42,14 +42,16 @@ def unison_spacing():
 
 
 def concert_scale(destination):
-    """Pin C4–B4 to equal temperament and tune outward in 4:2 octaves.
+    """Tune out from an equal-tempered C4–B4 at concert A = 442 Hz.
 
     For a simply supported stiff string, partial k has squared frequency
-    k² (T + k² B) / M with M = 4 L² μ and B = π² EI / L². Match the
-    fourth partial of the lower string to the second of the upper one.
-    These targets are for isolated wires, before loading at the bridge.
+    k² (T + k² B) / M with M = 4 L² μ and B = π² EI / L². In the bass
+    compare partial 4 to partial 2 of the next octave up. In the treble
+    compare partial 1 to partial 2 of the octave below. Using higher
+    partials there would amplify the stiff short wires' inharmonicity.
+    These intervals apply to the centre wire before bridge loading.
     """
-    concert_a = 441.
+    concert_a = 442.
     spacing = unison_spacing()
     with SCALE.open() as file:
         rows = list(csv.DictReader(line for line in file if not line.startswith("#")))
@@ -59,15 +61,17 @@ def concert_scale(destination):
         length = float(row["length_m"])
         constants[key] = (4*length**2*float(row["linear_density_kg_m"]),
                           pi**2*float(row["flexural_rigidity_nm2"])/length**2)
+    if len(rows)!=88 or set(constants)!=set(range(21,109)):
+        raise ValueError("expected A0 through C8 exactly once")
     for key in range(60,72):
         mass, bend = constants[key]
         tension[key] = mass*(concert_a*2**((key-69)/12))**2-bend
-    for keys,step,p,q in ((range(59,20,-1),12,4,2),(range(72,109),-12,2,4)):
+    for keys,step,p,q in ((range(59,20,-1),12,4,2),(range(72,109),-12,1,2)):
         for key in keys:
             mass,bend = constants[key]
             other,stiffness = constants[key+step]
             tension[key] = (q/p)**2*(tension[key+step]+q*q*stiffness)*mass/other-p*p*bend
-    if len(rows)!=88 or not all(isfinite(t) and t>0 for t in tension.values()):
+    if not all(isfinite(t) and t>0 for t in tension.values()):
         raise ValueError("invalid 88-key tension map")
     with destination.open("x") as file:
         file.write(f"# RT-0425 D scale, pinned A4={concert_a}\n")
@@ -272,6 +276,37 @@ def wire_geometry():
     return positions
 
 
+def axial_rigidities(gold=None):
+    """Give the extension solver the load-bearing area of every core.
+
+    RT-0425 supplies the transverse stiffness and TOTAL line mass. Its
+    homogenized density is unsuitable for the area of a wound string.
+    Use the same inferred steel cores as the winding reconstruction
+    (212 GPa in the core pack, 202 GPa in the plain RT-0425 spans).
+    Assume free slip. The close winding travels with the core but carries
+    no axial tension. The gold study replaces both metals at fixed radii.
+
+    """
+    sections = wire_geometry()
+    if sorted(sections) != list(range(21, 109)):
+        raise ValueError("incomplete core sections")
+    for key, (r, d) in sorted(sections.items()):
+        young = gold.young if gold is not None else (212e9 if d else 202e9)
+        yield key, young*pi*r*r
+
+
+def axial_scale(destination, gold=None):
+    """Retain waves through 6 kHz and the strain/slope limits and assumed
+    damping ratio of the plain-steel study. No mode below that band means
+    quasistatic extension, including both moving termination reactions.
+    """
+    with destination.open("x") as out:
+        print("frankensim-piano-string-stretching-v1", file=out)
+        print("# Slipping wraps. Core EA [N], slope limit, Hz, mode cap, zeta, strain limit.", file=out)
+        for key, ea in axial_rigidities(gold):
+            print("waves", key, ea, .2, 6000, 32, .01, .01, sep=",", file=out)
+
+
 def section(metal, radius, wrap, length, f):
     """Slipping single-layer winding adds helical mass, no bending EI."""
     axial_area = pi*radius**2
@@ -291,6 +326,8 @@ def build(mesh,out):
     with (out/"beam.txt").open("x") as f:
         f.write(" ".join(map(str,beam))+"\n")
     sections = wire_geometry()
+    axial_scale(out/"concert.fspx")
+    axial_scale(out/"gold.fspx", gold)
     spacing = unison_spacing()
     over = []
     extremes = []

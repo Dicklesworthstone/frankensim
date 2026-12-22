@@ -381,11 +381,12 @@ def palms_at(knots, ctrl, t, side):
 def rehearse(plan, dest, stop, measured=None, fixed=False):
     choices = json.loads((plan/"fingers.json").read_text())[:stop]
     raw = np.loadtxt(plan/"intent.csv", delimiter=",", skiprows=1, ndmin=2)[:stop]
-    if raw.shape[1] not in (9, 10, 12, 13, 14):
+    if raw.shape[1] not in (9, 10, 11, 13, 14, 15):
         raise ValueError("unknown gesture format")
     # A plan without an individual withdrawal still round-trips through
     # the original thirteen-column articulated action reader.
-    timed = raw.shape[1] in (10, 14)
+    core = 9 if raw.shape[1] < 13 else 13
+    timing = ["withdraw_s", "arrival_m_s"][:raw.shape[1]-core]
     a = raw[:, :9].copy()
     launch = a[:,3]
     begin = launch - (.056/a[:,5] + .017 + a[:,8]*.12)
@@ -400,7 +401,7 @@ def rehearse(plan, dest, stop, measured=None, fixed=False):
         end = begin + np.array([np.flatnonzero(measured[i][:,4]>0.)[-1]+1
                                 for i in range(len(choices))])*LIMB/HZ
     if fixed:
-        if measured is None or raw.shape[1] not in (13,14):
+        if measured is None or core != 13:
             raise ValueError("locked landings need an articulated plan and matching action")
         if np.max(abs(coords(choices)[1] - a[:,8]*1000.)) > 1.e-6:
             raise ValueError("the lever arms have changed since this plan was solved")
@@ -445,9 +446,9 @@ def rehearse(plan, dest, stop, measured=None, fixed=False):
         writer = csv.writer(file,lineterminator="\n")
         writer.writerow(["index","key","digit","launch_s","release_s","goal_m_s",
                          "hammer_kg","offset_m","depth_m","pitch1","pitch2","pitch3","opposition"]
-                        + (["withdraw_s"] if timed else []))
+                        + timing)
         for i,(row,angles,r) in enumerate(zip(a,pitch,roll)):
-            tail = [raw[i,-1]] if timed else []
+            tail = raw[i, core:]
             # Preserve the original joint command and force calculation.
             if fixed:
                 writer.writerow([*map(int,row[:3]),*raw[i,3:13],*tail])
