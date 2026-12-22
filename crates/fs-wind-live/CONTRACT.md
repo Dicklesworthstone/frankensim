@@ -239,15 +239,22 @@ There is no interpolation between recorded poses in this file.
 With `--player --intake`, negative Pa instead request inspiratory effort
 at the mouth corners. The outward drive stops at zero. The player opens
 the two corners linearly up to 3 mm at 750 Pa, an assumed gesture. The
-reservoir limits the actual return flow to the volume spent. The last
+reservoir limits the actual return flow to the volume spent. Flow rises
+at up to one full 1.5 kPa stroke per 45 ms and eases off as the
+reservoir fills. The lips must be free of blowing pressure for the whole
+sample. At each internal step a 5 mm neck with end corrections and the
+local slope of the contraction loss shares the tract pressure with the
+blades. Its oscillating flow enters the tract where the reed draws air.
+G1 checks midpoint work and storage. G3 accounts for both the inlet
+and the net flow through the valve, including its swept volume. The last
 two fields of the 63-value body row are this inward flow (m³/s) and the
 height of each opening (m). A 25th channel in `.flux` carries the shared
 intake duct's fluctuating outward flow, doubled for radiation into a
 half-space and delayed ten frames to match the other sources. Pass
 `--intake` after the destination in `room_audition` to hear it from the
 mouth through the same room. The mean draw cancels chest expansion in
-the compact limit. This model omits scattering and any feedback of the
-incoming jet on the blades (G1 closed neck, G3 finite refill).
+the compact limit. No external scattering, changing glottal geometry
+or reversal of the mean pressure across the blades is modelled.
 
 The geometry from `oboe_init` continues after the port triples with the
 number of receivers, room sound speed (m/s), receiver pairs (m along
@@ -363,8 +370,26 @@ and lip resistance remain, as do the effective pressure area and imposed
 actuator motions. The flat bending and curved shell contributions use
 different wet moduli. The foil cut matches mass and static stiffness,
 without matching loss or channel length. This is a material sensitivity
-study. Rigid walls cannot feed elastic motion back into the air.
+study. The default wall remains rigid.
 There is no claim about yield, manufacturability or a measured gold oboe.
+
+Native `Voice::sleeved` couples an open-ended pressure vessel to the
+interior gas nodes. The orthotropic Lamé shape sets the compliance and
+the inertia referred to the inner face. A lossy radial oscillator per
+band feels the mean pressure over a substep. Its change in swept volume
+enters the same pressure update, including the thermal histories. G1
+checks lossless energy exchange against a sealed charge and isotropic
+static expansion. G3 changes only the vessel material and observes the
+valve and microphone. This is a small-motion estimate. It omits axial
+bending, holes through the rings, external radiation from the solid and
+keywork loading. The first and last pressure boundaries stay fixed.
+
+For `partita`, append `--wall wood` or `--wall gold`. The turned profile
+is shared with the display. The staple holds the first 72 mm rigid.
+The additional `.wall` track starts with the four ASCII bytes of the
+material name, then 64 little-endian float32 radial displacements (m,
+positive outward) at 60 Hz at the ordinary pressure taps, zero at fixed
+taps. The blade choice remains independent of the barrel.
 
 On the native fine grid, `sample_observed` calls a read-only observer
 after every accepted substep. It reports the reed and inlet pressure.

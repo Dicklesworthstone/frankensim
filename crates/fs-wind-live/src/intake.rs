@@ -1,6 +1,6 @@
-//! Air drawn beside the mouthpiece while the player rests. The tongue
-//! isolates this path from the bore. Only the two exterior receivers sum
-//! their pressures. No recorded sample or prescribed acoustic envelope.
+//! Air drawn beside the mouthpiece while the player rests. The continuous
+//! player couples a second inlet to the tract. An independent draw during
+//! sleep instead uses a compact oral volume and a matched posterior load.
 
 use crate::{SAMPLE_RATE, jet::Jet, profile::Gas};
 use std::f64::consts::PI;
@@ -16,6 +16,48 @@ const ORAL: f64 = 0.00035; // m²
 #[cfg(any(not(feature = "fine-grid"), test))]
 const SUCTION: f64 = 1500.; // Pa, maximum effort for a quick breath
 const HISTORY: usize = 768; // over 5 m of flight at room temperature
+
+/// A side inlet on a suction manifold, vented respirator or pump.
+/// Perturbations about the mean flow, positive *into* the manifold.
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+#[derive(Default)]
+pub(super) struct Neck {
+    flow: f64,
+    inertia: f64,
+    source: f64,
+    admittance: f64,
+    pub sum: f64,
+}
+
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+impl Neck {
+    #[cfg(test)]
+    pub fn excited(&self) -> bool {
+        self.source != 0.
+    }
+
+    pub fn open(&self) -> bool {
+        self.admittance > 0.
+    }
+
+    // Eliminate M du/dt + R u = source - p at the same midpoint
+    // as p = free - z (demand - u). Never delay p by an audio frame.
+    fn free(&self) -> f64 {
+        (self.inertia * self.flow + self.source) * self.admittance
+    }
+
+    pub fn load(&self, p: f64, z: f64) -> (f64, f64) {
+        let scale = 1. / (1. + z * self.admittance);
+        ((p + z * self.free()) * scale, z * scale)
+    }
+
+    pub fn accept(&mut self, p: f64) -> f64 {
+        let mid = self.free() - self.admittance * p;
+        self.flow = 2. * mid - self.flow;
+        self.sum += mid;
+        mid
+    }
+}
 
 pub(crate) struct Intake {
     jet: Jet,
@@ -117,6 +159,24 @@ impl Intake {
         -self.perturbation
     }
 
+    // Draw the turbulent pressure once per audio frame, like the main
+    // jet. Use the actual substep for the 5 mm neck and its end masses.
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    pub fn connect(&mut self, port: &mut Neck, flow: f64, area: f64) {
+        let jet = 0.65 * area;
+        if area == 0. {
+            self.jet.pressure(0., 0.);
+            *port = Neck::default();
+            return;
+        }
+        let rho = self.air.density;
+        let m = rho * (0.005 + 1.7 * (area / (2. * PI)).sqrt()) / area;
+        port.inertia = 2. * m / super::DT;
+        port.admittance = 1. / (port.inertia + rho * flow / jet.powi(2));
+        port.source = self.jet.pressure(flow / jet, jet);
+        port.sum = 0.;
+    }
+
     /// Prescribed mean flow from the respiratory solve (m³/s inward),
     /// combined open area of the two corners (m²). Advance through closure
     /// too, so sound already in flight can reach the listener.
@@ -172,6 +232,29 @@ impl Intake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    #[test]
+    fn g1_suction_manifold_balances_both_ports_and_stored_energy() {
+        let mut a = Intake::new();
+        let mut n = Neck::default();
+        let rate = 0.0008;
+        a.connect(&mut n, rate, AREA);
+        let r = a.air.density * rate / JET.powi(2);
+        let m = n.inertia * crate::DT / 2.;
+        let z = 1.2e6;
+        let demand = 2.3e-5;
+        let mut work = 0.;
+        for _ in 0..500 {
+            let (intercept, slope) = n.load(-75., z);
+            let p = intercept - slope * demand;
+            let q = n.accept(p);
+            assert!((p + 75. + z * (demand - q)).abs() < 1e-12);
+            work += (n.source - p - r * q) * q * crate::DT;
+        }
+        assert!(work > 0.);
+        assert!((work - 0.5 * m * n.flow.powi(2)).abs() < 1e-12 * work);
+    }
 
     #[test]
     fn g1_closed_bellows_neck_vents_only_through_the_load() {

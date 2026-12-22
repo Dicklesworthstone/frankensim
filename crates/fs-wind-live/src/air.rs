@@ -8,6 +8,8 @@ use crate::reed::quadratic;
 use fs_biomech::airway::BuccalReservoir;
 use std::f64::consts::{PI, TAU};
 mod cheeks;
+#[cfg(not(target_arch = "wasm32"))]
+mod sleeve;
 // Same disk law as the branched duct. Here the full lift is known,
 // including travel beyond the equal-area opening.
 #[path = "../../fs-duct/src/covered_vent.rs"]
@@ -1270,6 +1272,8 @@ pub(crate) struct Column {
     edges: Vec<Storage>,
     drive: Vec<f64>,
     shunt: Vec<f64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    rings: Vec<sleeve::Ring>,
     memory: f64,
     branches: Vec<Branch>,
     exterior: Option<Exterior>,
@@ -1378,6 +1382,8 @@ impl Column {
             exterior: setup.interaction.then(|| Exterior::new(&profile.holes, dt)),
             memory,
             shunt: vec![0.; cells + 1],
+            #[cfg(not(target_arch = "wasm32"))]
+            rings: Vec::new(),
             bell,
             low_ka,
             bell_flow: 0.0,
@@ -1559,18 +1565,35 @@ impl Column {
                 self.p[i] = c.y;
             }
         }
+        // An optional compliant lining occupies the tail of the
+        // interior nodes. Keep the rigid sweep branch-free.
+        #[cfg(not(target_arch = "wasm32"))]
+        let rigid_end = self.edges.len() - self.rings.len();
+        #[cfg(all(
+            target_arch = "wasm32",
+            not(all(target_feature = "simd128", feature = "fine-grid"))
+        ))]
+        let rigid_end = self.edges.len();
         #[cfg(not(all(
             target_arch = "wasm32",
             target_feature = "simd128",
             feature = "fine-grid"
         )))]
-        for ((cell, edges), hole) in self.nodes[n..]
+        for ((cell, edges), hole) in self.nodes[n..rigid_end]
             .iter_mut()
             .zip(self.edges[n - 1..].windows(2))
             .zip(&self.shunt[n..])
         {
             let dp = cell.gain * (edges[0].y - edges[1].y - hole) + cell.loss();
             cell.advance(dp);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for (j, ring) in self.rings.iter_mut().enumerate() {
+            let i = rigid_end + j;
+            let cell = &mut self.nodes[i];
+            let net = self.edges[i - 1].y - self.edges[i].y - self.shunt[i];
+            let dp = cell.gain * net + cell.loss();
+            cell.advance(ring.load(cell.y, dp));
         }
         let incoming = self.axial_flow(self.edges.len() - 1);
         let end = self.nodes.last_mut().unwrap();

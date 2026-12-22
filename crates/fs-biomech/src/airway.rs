@@ -155,6 +155,24 @@ impl Thorax {
     }
 }
 
+/// Bound a positive draw into a reservoir of remaining volume `missing`
+/// (m³) with acceleration `rate` (m³/s²). A linear ramp from Q to zero
+/// draws Q²/(2a). Use its mean over this step or the remaining volume on
+/// the last step. A narrower passage may always reduce the flow sooner.
+pub fn bounded_draw(request: f64, previous: f64, missing: f64, rate: f64, dt: f64) -> f64 {
+    let q = request.min(previous + rate * dt);
+    if q <= 0. || missing <= 0. {
+        return 0.;
+    }
+    let stop = (2. * rate * missing).sqrt();
+    let limit = if stop > rate * dt {
+        stop - 0.5 * rate * dt
+    } else {
+        missing / dt
+    };
+    q.min(limit)
+}
+
 /// Normal motion against a hard surface. Initial modulus from the
 /// lower-lip aspiration study PMID 25186433. The upper lip is a proxy.
 #[derive(Default)]
@@ -415,21 +433,14 @@ impl BuccalReservoir {
     }
 
     fn exchange(&mut self, inspiration: f64, glottal: f64, dt: f64) {
-        // A newly opened path cannot reach full flow instantaneously.
-        // Leave enough unfilled volume to close at the same rate. A
-        // linear ramp from Q to zero draws Q²/(2a). Use its mean over
-        // this step, or just the remaining volume on the last step.
         let rate = buccal::INSPIRATION * buccal::NOSTRIL_RATE;
-        let mut q = (buccal::INSPIRATION * inspiration).min(self.intake + rate * dt);
-        if q > 0. {
-            let stop = (2. * rate * self.used).sqrt();
-            let limit = if stop > rate * dt {
-                stop - 0.5 * rate * dt
-            } else {
-                self.used / dt
-            };
-            q = q.min(limit);
-        }
+        let q = bounded_draw(
+            buccal::INSPIRATION * inspiration,
+            self.intake,
+            self.used,
+            rate,
+            dt,
+        );
         self.intake = q;
         self.used = (self.used + dt * (glottal - q)).max(0.);
     }

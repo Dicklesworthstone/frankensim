@@ -89,8 +89,8 @@ const REED_MOULD: [(f64, f64); 17] = [
     (69., 14.3),
 ];
 
-/// Same playing geometry and air. Only the blade pair is compliant in
-/// this model. A rigid barrel or key cannot distinguish wall materials.
+/// Same playing geometry and air. This selects the blade stock. The
+/// native column can also load the barrel through `Voice::sleeved`.
 pub const CONSERVATOIRE_GOLD: Description = Description {
     stock: Some(BladeStock::Gold),
     ..CONSERVATOIRE_WET
@@ -102,6 +102,36 @@ pub const CONSERVATOIRE_FOIL: Description = Description {
     stock: Some(BladeStock::Foil),
     ..CONSERVATOIRE_WET
 };
+
+/// Plane-stress material of a cylindrical pressure vessel. The radial
+/// and circumferential axes are principal directions.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub struct RingStock {
+    pub density: f64, // kg/m³
+    pub radial: f64,  // Young's modulus, Pa
+    pub hoop: f64,    // Young's modulus, Pa
+    pub cross: f64,   // reciprocal off-diagonal compliance, 1/Pa
+    pub loss: f64,    // inverse Q at the breathing resonance
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RingStock {
+    pub const GRENADILLA: Self =
+        include!("../../../data/instruments/descriptions/oboe/grenadilla.rs");
+
+    pub fn yellow_gold() -> Result<Self, crate::Refusal> {
+        use crate::blade::alloy::{CARD, scalar};
+        let hoop = scalar(CARD, "young", "Pa")?;
+        Ok(Self {
+            density: scalar(CARD, "density", "kg/m^3")?,
+            radial: hoop,
+            hoop,
+            cross: -scalar(CARD, "nu", "1")? / hoop,
+            loss: scalar(CARD, "loss", "1")?,
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 enum BladeStock {

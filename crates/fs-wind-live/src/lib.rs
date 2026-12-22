@@ -569,6 +569,22 @@ impl Voice {
     fn propagate<const EXTRA_MICS: bool>(
         &mut self,
         line: Option<(Drive, u32)>,
+        observe: impl FnMut(&Self, Reading, f64),
+    ) -> Result<Sample, Refusal> {
+        self.acoustic_step::<EXTRA_MICS>(
+            line,
+            #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+            None,
+            observe,
+        )
+    }
+
+    fn acoustic_step<const EXTRA_MICS: bool>(
+        &mut self,
+        line: Option<(Drive, u32)>,
+        #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))] mut branch: Option<
+            &mut intake::Neck,
+        >,
         mut observe: impl FnMut(&Self, Reading, f64),
     ) -> Result<Sample, Refusal> {
         let mut reed = Reading::default();
@@ -603,6 +619,10 @@ impl Voice {
                 self.geometry.tongue_slew * DT,
             );
             let (p_up, z_up) = self.tract.prepare(DT);
+            #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+            let (p_up, z_up) = branch
+                .as_ref()
+                .map_or((p_up, z_up), |side| side.load(p_up, z_up));
             let solved = self.column.step(&self.lifts, |p, z| {
                 reed = self.reed.step(
                     self.pressure + p_up - p,
@@ -620,6 +640,10 @@ impl Voice {
             inlet = p;
             let flow = reed.jet + reed.swept;
             mouth = self.pressure + p_up - z_up * flow;
+            #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+            let flow = branch
+                .as_mut()
+                .map_or(flow, |side| flow - side.accept(mouth));
             self.tract.accept(flow);
             self.receiver.step(&self.column);
             if let Some(sources) = &mut self.sources {

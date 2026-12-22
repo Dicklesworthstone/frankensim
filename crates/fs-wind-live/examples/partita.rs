@@ -4,6 +4,8 @@
 //! is no pitch or note input. Carry every state across gesture boundaries.
 //! With --player --intake only, negative Pa request a breath at the
 //! corners of the mouth. The drive at the valve never runs backwards.
+//! Append --wall wood or --wall gold to load the turned body independently
+//! of the reed. Leave the socket rigid where the staple lines the bore.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Setup, Voice, profile};
 use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -21,12 +23,16 @@ fn write_row(out: &mut impl Write, row: &[f64]) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
+    let (args, wall) = match args.as_slice() {
+        [args @ .., flag, stock] if flag == "--wall" => (args, Some(stock.as_str())),
+        _ => (args.as_slice(), None),
+    };
     let corners = args.len() == 5 && args[4] == "--intake";
     let contacts =
         (args.len() == 4 || corners) && args[3] == "--player" && !cfg!(target_arch = "wasm32");
     if (!contacts && args.len() != 3) || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player [--intake]] < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player [--intake]] [--wall wood|gold] < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -43,7 +49,7 @@ fn main() -> io::Result<()> {
             ));
         }
     };
-    let mut voice = Voice::new(Setup {
+    let setup = Setup {
         description: if contacts {
             description.yielding_pair()
         } else {
@@ -64,8 +70,38 @@ fn main() -> io::Result<()> {
         side_loss: true,
         separated_jet: true,
         ..Setup::default()
-    })
-    .map_err(|e| io::Error::other(format!("voice refused: {e:?}")))?;
+    };
+    let mut voice = match wall {
+        None => Voice::new(setup).map_err(|e| io::Error::other(format!("voice refused: {e:?}")))?,
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(material @ ("wood" | "gold")) => {
+            let stock = if material == "gold" {
+                profile::RingStock::yellow_gold().map_err(|_| io::Error::other("gold card"))?
+            } else {
+                profile::RingStock::GRENADILLA
+            };
+            let outside: Vec<_> =
+                include_str!("../../../data/instruments/descriptions/oboe/turned.tsv")
+                    .lines()
+                    .skip(1)
+                    .map(|row| {
+                        let (x, r) = row.split_once('\t').expect("two turning dimensions in mm");
+                        [x, r].map(|u| u.parse::<f64>().expect("millimetres") / 1000.)
+                    })
+                    .collect();
+            Voice::sleeved(setup, stock, 0.072, &outside)
+                .ok_or_else(|| io::Error::other("unsupported sleeve"))?
+        }
+        _ => return Err(io::Error::other("native --wall needs wood or gold")),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut jacket = if let Some(material) = wall {
+        let mut record = BufWriter::new(File::create_new(format!("{}.wall", args[2]))?);
+        record.write_all(material.as_bytes())?;
+        Some(record)
+    } else {
+        None
+    };
     // A complete performance writes several GiB. Group the 24 individual
     // outlet values per frame into large sequential writes on removable media.
     let mut out = BufWriter::with_capacity(512 * 1024, File::create_new(&args[2])?);
@@ -218,6 +254,17 @@ fn main() -> io::Result<()> {
                 s.reed.jet,
             ]);
             let pos = frame % SAMPLE_RATE;
+            #[cfg(not(target_arch = "wasm32"))]
+            if pos.is_multiple_of(800)
+                && let Some(record) = &mut jacket
+            {
+                let surface: [f64; 64] = std::array::from_fn(|j| {
+                    voice
+                        .wall_motion((j * CELLS + 31) / 63)
+                        .map_or(0., |m| m[0])
+                });
+                write_row(record, &surface)?;
+            }
             // Average instantaneous products, never products of decimated
             // traces. 288 integration steps contribute to each millisecond.
             for (p, instant) in powers.iter_mut().zip(s.power) {
@@ -306,6 +353,10 @@ fn main() -> io::Result<()> {
         let mut file = BufWriter::new(File::create_new(format!("{}.tip", args[2]))?);
         write_row(&mut file, &tip[5 * 9..(5 + 5760) * 9])?;
         file.flush()?;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(mut record) = jacket {
+        record.flush()?;
     }
     eprintln!("{frame} frames at {SAMPLE_RATE} Hz");
     Ok(())
