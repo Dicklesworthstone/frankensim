@@ -1435,11 +1435,27 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   for(const [i,slip] of closing.carpus.slips.entries()){
     const finger=closing.poses[5+i];
     assert.equal(slip.travel,flexorTravel(finger,i!==0));
+    assert.equal(slip.load,Math.max(0,i?finger.shallow:finger.deep));
     const along=slip.marker.clone().sub(closing.arms[1].wrist).dot(closing.carpus.proximal);
     assert.ok(Math.abs(along-23-slip.travel)<1e-7);
     assert.ok(closing.carpus.landmarks(true,i).every(near));
   }
   assert.ok(extensors[2].clone().sub(flexors[2]).dot(closing.carpus.dorsal)>20);
+  // Uncover the deep row at the same sample. The thumb has one
+  // long flexor. The other four cursors follow a different tendon.
+  const before=color.array.slice(),coords=position.array.slice();
+  const deep=draw({...rest,deepLayer:true});
+  assert.deepEqual(position.array,coords);
+  assert.ok(color.array.some((x,j)=>j%4===3&&x===0&&before[j]===1));
+  for(const [i,slip] of deep.carpus.slips.entries()){
+    const finger=closing.poses[5+i];
+    assert.equal(slip.travel,flexorTravel(finger,false));
+    assert.equal(slip.load,Math.max(0,finger.deep));
+    assert.equal(slip.marker.equals(closing.carpus.slips[i].marker),i===0);
+    assert.ok(deep.carpus.landmarks(true,i).every(near));
+  }
+  draw(rest);
+  assert.deepEqual(color.array,before);
   for(let i=0;i<2;i++){
     assert.ok(near(closing.arms[i].elbow));
     assert.ok(arms[i].shoulder.equals(closing.arms[i].shoulder));

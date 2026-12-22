@@ -197,7 +197,9 @@ export async function makeStage(canvas,a,report) {
       // Keep muscle, exposed tendon and the tunnel together in the
       // small panel. In the large view include the distal insertions.
       if(!main)size=max(.083,.217/aspect);
-      aim.copy(grip.arms[1].wrist).addScaledVector(proximal,main?34:50).multiplyScalar(.001);
+      // Allow for proximal travel of the belly in a tall window too.
+      const centre=main?max(34,181-size*aspect*500):50;
+      aim.copy(grip.arms[1].wrist).addScaledVector(proximal,centre).multiplyScalar(.001);
       aim.x+=a.saddle;
       aim.applyQuaternion(stand.quaternion);
       c.layers.set(1);
@@ -400,8 +402,14 @@ export async function makeStage(canvas,a,report) {
     if(d.touch?.digit>=5)digit=d.touch.digit-5;
     const sites=grip.carpus.landmarks(d.palmar,digit);
     const tendon=leaders[1].lastElementChild;
-    const name=width>490?["Thumb","Index","Middle","Ring","Little"][digit]+" tendon · ":"pimac"[digit]+" ";
-    const text=d.palmar?name+grip.carpus.slips[digit].travel.toFixed(1)+" mm":"Tendon";
+    const {load,travel}=grip.carpus.slips[digit];
+    const name=width>600?["Thumb","Index","Middle","Ring","Little"][digit]+" tendon · ":"pimac"[digit]+" ";
+    const gap=width>490?" · ":" ";
+    const text=d.palmar?name+load.toFixed(2)+" N"+gap+travel.toFixed(1)+" mm":"Tendon";
+    leaders[1].classList.toggle("long",d.palmar&&(d.deepLayer||digit===0));
+    const band=leaders[2].lastElementChild;
+    const label=d.palmar?(width>720?"Transverse carpal ligament":"Ligament"):"Retinaculum";
+    if(band.textContent!==label)band.textContent=label;
     if(tendon.textContent!==text)tendon.textContent=text;
     for(const [i,p] of sites.entries()){
       const g=leaders[i],[line,dot,label]=g.children;
@@ -412,7 +420,7 @@ export async function makeStage(canvas,a,report) {
       g.style.display=outside?"none":"";
       if(outside)continue;
       const x=width*(1+p.x)/2,y=top*(1-p.y)/2;
-      const u=width*[.15,.41,.76][i],v=top*(d.palmar?min(.81,1-53/top):max(.23,53/top));
+      const u=width*[.12,.445,.805][i],v=top*(d.palmar?min(.81,1-53/top):max(.23,53/top));
       dot.setAttribute("cx",x);dot.setAttribute("cy",y);
       line.setAttribute("x1",x);line.setAttribute("y1",y);
       line.setAttribute("x2",u);line.setAttribute("y2",v);

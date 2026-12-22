@@ -139,7 +139,7 @@ export function makeHands(parent,assembly){
       // pad and nail surfaces intact in the cutaway.
       for(const {material} of study.children)if(material.side===FrontSide)material.visible=!expose;
       if(expose)wrists??=makeWristView(study);
-      wrists?.(grip,expose);
+      wrists?.(grip,expose,d.deepLayer);
       // The anatomical overview and the wrist share layer 1. Both
       // fingertip cameras see the same grip clothed in skin on layer 2.
       // Layer 0 holds the instrument, including its vibrating strings.

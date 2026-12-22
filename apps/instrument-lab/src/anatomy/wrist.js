@@ -42,7 +42,7 @@ function bundles(parent){
   parent.add(mesh);
   let pos=[],color=[],index=[],offset=0;
   const t=v(),u=v(),w=v(),p=v(),a=v(),b=v(),c=tint(0),endPoint=v();
-  function sweep(side,route,flutes=0,upper=false){
+  function sweep(side,route,flutes=0,upper=false,visible=true){
     const count=flutes?20:10,steps=3*(route.length-1);
     u.copy(side);
     for(let j=0;j<=steps;j++){
@@ -61,7 +61,7 @@ function bundles(parent){
       // Fall into shadow at the proximal boundary of this dissection.
       // A solid edge here reads as a muscle cut off in mid-air.
       const light=upper?min(1,max(0,p.distanceTo(endPoint)-164)/127):1;
-      const alpha=light**2*(3-2*light);
+      const alpha=visible?light**2*(3-2*light):0;
       c.multiplyScalar(alpha);
       const first=offset/3;
       for(let k=0;k<count;k++){
@@ -96,7 +96,7 @@ function bundles(parent){
   return {mesh,sweep,finish,endPoint};
 }
 
-function arm(sweep,rays,{wrist,elbow,shoulder}){
+function arm(sweep,rays,{wrist,elbow,shoulder},deep){
   const left=rays[0].left,sign=left?-1:1;
   const bases=rays.map(r=>v(...r.joints[0]));
   const [thumb,index,middle,ring,little]=bases;
@@ -167,7 +167,11 @@ function arm(sweep,rays,{wrist,elbow,shoulder}){
     for(const shallow of d?[false,true]:[false]){
       const load=max(0,shallow?p.shallow:p.deep);
       const color=(shallow?band:cord).clone().lerp(shallow?taut:pull,min(1,load/15));
-      const z=shallow?-15:-10.8,dx=d?x:10;
+      // The middle and ring slips of superficialis sit palmward of
+      // the index and little slips, above the deeper row of profundus.
+      // https://pmc.ncbi.nlm.nih.gov/articles/PMC4072815/
+      const outer=d===1||d===4;
+      const z=shallow?(outer?-13:-15.5):d?-9.6:-12,dx=d?x:10;
       const y0=shallow?-92:-69;
       const toPalm=length.clone().addScaledVector(normal,shallow?-7:-5);
       const bodyX=d?x*1.66:17;
@@ -184,14 +188,17 @@ function arm(sweep,rays,{wrist,elbow,shoulder}){
       const glint=part(dx,mark,z,1.59,1.48,thread);
       // On the palmar side the superficial bundle lies over the deep
       // one. Only the long flexor passes through here for the thumb.
-      slips[d]={travel,belly:midBelly[0],marker:glint[0]};
+      // Keep both layers in the same moving mesh. Unroof the forearm
+      // without changing the pose, the long thumb flexor or the hand.
+      const visible=!deep||!shallow;
+      if(visible)slips[d]={load,travel,belly:midBelly[0],marker:glint[0]};
       sweep(span,[[head,2.4,2.7,dark],
         bellyAt(-197,shallow?-19:-11,5.2,shallow?8:6,belly),midBelly,
         part(dx*1.2,y0-travel-22*stretch,z,3,4,stria),part(dx,y0-travel,z,1.72,1.54,silk),
         part(dx,mark-15,z,1.64,1.53,color),part(dx,mark-6,z,1.61,1.51,color),
         glint,part(dx,mark+6,z,1.56,1.44,color),part(dx,-10,z,1.51,1.37,color),
         part(dx,5,z,1.46,1.32,color),part(dx,19,z,1.4,1.29,color),
-        [toPalm,1.25,1.22,color]],7);
+        [toPalm,1.25,1.22,color]],7,false,visible);
     }
     // Extensor tendons travel over the back of the wrist to the
     // digital hoods. The thumb turns around the dorsal radial tubercle.
@@ -246,12 +253,12 @@ function arm(sweep,rays,{wrist,elbow,shoulder}){
 
 export function makeWristView(parent){
   const {mesh,sweep,finish,endPoint}=bundles(parent);
-  return (grip,show)=>{
+  return (grip,show,deep=false)=>{
     mesh.visible=show;
     if(!show)return;
     for(let i=0;i<2;i++){
       endPoint.copy(grip.arms[i].shoulder);
-      const frame=arm(sweep,grip.poses.slice(5*i,5*i+5),grip.arms[i]);
+      const frame=arm(sweep,grip.poses.slice(5*i,5*i+5),grip.arms[i],i===1&&deep);
       if(i===1)grip.carpus=frame;
     }
     finish();

@@ -43,7 +43,7 @@ let closeUp="left",playerOn=true,cut=true,bones=false;
 let flow=false,orbit=false;
 const instrumentViews=["anatomy","full","recital","body","neck"];
 const studies=[...document.querySelectorAll("[data-camera]")];
-let instrumentFrame="anatomy",detailPlayer=false,enlarged="",palmar=true,names=true,expanded=false;
+let instrumentFrame="anatomy",detailPlayer=false,enlarged="",palmar=true,deepLayer=false,names=true,expanded=false;
 let tabEnabled=true,tabHits=[],longest=0,chosen;
 function tabIndex(t){
   return inspecting(t)?chosen.i:locate(player.events,t);
@@ -259,6 +259,7 @@ function render(){
     power,average:Number($("average").value),orbit,partial,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
     showHands,study,enlarged,touch,palmar,names,cut:study||view==="hands"&&cut,bones:!study&&bones,digit,palm,
+    deepLayer:study&&enlarged==="wrist"&&palmar&&deepLayer,
     trimSleeves:study||view==="hands"&&gripView()!=="hands",
     focus:view==="hands"&&Number($("digit").value)>=0,
     moving:tr.playing||manual,manual,ear:tr.ear,band:tr.band,isolate:tr.isolate,player,plan:tr.plan,section};
@@ -305,6 +306,7 @@ function render(){
       setText(studies[i].lastElementChild,text+" N");
     }
     const labels={pads:"Left · fingertip contact",wrist:palmar?"Right · flexors · palm side":"Right · extensors · back of hand",nails:"Right · nail and pad"};
+    if(d.deepLayer)labels.wrist="Right · deep flexors";
     captions.whole=labels[enlarged]||captions.whole;
     if(touch&&enlarged!=="wrist"){
       const [,s]=player.events[touch.i];
@@ -383,6 +385,7 @@ function show(name){
   const study=view==="whole"&&instrumentFrame==="anatomy";
   $("studies").hidden=!study;
   $("palmar").hidden=$("names").hidden=!study||enlarged!=="wrist";
+  $("deepLayer").hidden=$("palmar").hidden||!palmar;
   $("window").classList.toggle("studying",study);
   for(const id of [...instrumentViews,"detail"])$(id).hidden=view!=="whole";
   $("player").hidden=view!=="whole"||study;
@@ -1087,6 +1090,7 @@ function setup(){
   function enlarge(key){
     enlarged=key;
     $("palmar").hidden=$("names").hidden=key!=="wrist";
+    $("deepLayer").hidden=$("palmar").hidden||!palmar;
     if(view==="whole"&&instrumentFrame==="anatomy"){
       const [,lens,lead]=description(view);
       title("lens",lens);title("lead",lead);
@@ -1094,9 +1098,15 @@ function setup(){
     for(const b of studies)b.setAttribute("aria-pressed",String(b.dataset.camera===enlarged));
   }
   $("names").onclick=()=>{names=!names;press("names",names);redraw();};
+  $("deepLayer").onclick=()=>{
+    deepLayer=!deepLayer;
+    press("deepLayer",deepLayer);
+    redraw();
+  };
   $("palmar").onclick=()=>{
     palmar=!palmar;
     press("palmar",palmar);
+    $("deepLayer").hidden=!palmar;
     stage?.frame("anatomy");
     redraw();
   };
@@ -1196,6 +1206,10 @@ function setup(){
     const i=params.has("note")?Number(params.get("note"))-1:
       player.events.findIndex(e=>key==="pads"?e[10]>0:!e[7]);
     if(!Number.isInteger(i)||!player.events[i])return;
+    if(key==="wrist"&&params.get("layer")==="deep"){
+      deepLayer=true;
+      press("deepLayer",true);
+    }
     enlarge(key);
     stage?.frame("anatomy");
     await pauseAt(i);

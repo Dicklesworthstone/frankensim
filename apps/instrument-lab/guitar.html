@@ -73,7 +73,13 @@
    </div>
    <div class="readout" id="caption"></div>
    <small id="angles" hidden></small>
-   <div id="stageTools"><button id="names" aria-pressed="true" hidden>Labels</button><button id="palmar" aria-pressed="true" hidden>Palm side</button><button id="bones" aria-pressed="false" hidden>Bones only</button><button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button></div>
+   <div id="stageTools">
+    <button id="names" aria-pressed="true" hidden>Labels</button>
+    <button id="deepLayer" aria-pressed="false" title="Lift the superficial flexors to see the deep tendons" hidden>Deep</button>
+    <button id="palmar" aria-pressed="true" hidden>Palm side</button>
+    <button id="bones" aria-pressed="false" hidden>Bones only</button>
+    <button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button>
+   </div>
    <small id="renderer">Preparing the instrument…</small>
    <div id="studies" hidden role="group" aria-label="Enlarge a live view. Press again for the whole instrument.">
     <button data-camera="pads" aria-pressed="false" aria-label="Fretting fingertips"><span>Fretting</span><canvas aria-hidden="true"></canvas><small></small></button>
@@ -227,7 +233,8 @@
  <p>In Anatomy, press Fretting, Wrist or Picking to enlarge that view. Press again to return. The outer readings sum the forces at the fingertips on each hand. The middle reading sums the long flexor loads in the picking hand. Enlarge Wrist to look through the guitar at the red and teal flexors beneath the palm. Switch off Palm side to see the cream extensors on the back of the hand.</p>
  <p>The fine lines in the three views show the last 160 milliseconds, with the present at the right edge. Each line fits its own peak. During playback and live playing, the number holds the largest force in that interval so a quick pluck stays visible. Pause or use Slow stroke to read the force at one sample.</p>
  <p>The muscle shapes, tendon paths and supporting bands around the wrist illustrate the anatomy. The loads come from the finger model. The forearm muscles have no separate dynamics. See the <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3558235/">carpal tunnel anatomy</a> and the <a href="https://www.ncbi.nlm.nih.gov/books/NBK534805/">wrist extensors</a>.</p>
- <p>On the palm side, follow the pale mark on a tendon as the finger curls. The label follows the last picking finger. It shows the travel from a straight digit in millimetres, estimated from the joint angles and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3124620/">flexor moment arms</a>. Watch the superficial flexor for each finger and the long flexor for the thumb. The illustration assumes the tendon slides without stretching and excludes wrist rotation.</p>
+ <p>On the palm side, follow the pale mark on the tendon of the last picking finger. Choose <b>Deep</b> to lift the four teal superficial flexors and expose the red tendons that curl the fingertips. The long thumb flexor stays in view. The <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC4072815/">transverse carpal ligament</a> holds both layers in the tunnel.</p>
+ <p>The label pairs the simulated tendon force in newtons with travel from a straight digit in millimetres. The travel estimate uses the joint angles and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3124620/">flexor moment arms</a>. It assumes the tendon slides without stretching and excludes wrist rotation.</p>
  <p>In Anatomy and Recital, read the tablature from left to right. The highest string is at the top. The numbers name frets, with zero for an open string. Gold marks a pluck and teal a left-hand slur. The line marks the score time. Pick a number to freeze the contact or focus the staff and use the arrow keys. Click Tablature to return to the description.</p>
  <p>In Anatomy, press Home on the staff. The amber ring marks the picking finger as it loads the string. Step right three notes to see the left little finger hammer on, then once more to see it pull off. The caption gives the peak force during that stroke. The picking force includes the nail. A hammer reads the landing finger and a pull reads the departing finger.</p>
  <p>Expand the stage with the corner button beside Spectrum. The arrows beside Play move to the previous and next attacks. Escape brings the rest of the page back.</p>
