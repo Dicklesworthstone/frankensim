@@ -121,18 +121,25 @@
     <p>In Action, step by 20.83 µs through hammer contact and rebound. Each wire connects its measured strike point to the two ends with straight segments. Strings and Board show snapshots at 120 Hz, so fast vibrations can appear to reverse.</p>
     <p id="comparisons" hidden><span id="dryStudy">The pedal comparison removes the foot while preserving the strikes. </span><span id="goldStudy">In the gold experiment the panel, bracing, bridges, strings and hollow hammer shanks change. At concert pitch the specified wire would exceed its proof stress, so its nominal A is 220 Hz. Felt and keys stay in place. </span>Each version runs from rest.</p>
     <h4>Try the keyboard</h4>
-    <label>Resonance on next start
-      <select id="resonance">
-        <option value="auto">Automatic</option>
-        <option value="full">Full · 600 Hz</option>
-        <option value="bass">Bass only · 80 Hz</option>
+    <label>Sound on next start
+      <select id="voicing">
+        <option value="concert">Concert · stereo</option>
+        <option value="classic">Classic · mono</option>
       </select>
     </label>
-    <p>Untouched strings respond through the bridge. Automatic tests a chord and can limit that response to lower frequencies to avoid dropouts. The keyboard reports the upper limit. Struck and silently held keys still ring across their range. Return to Chopin and choose Play the piano to apply a change.</p>
+    <p>Concert uses the string scale tuned from A at 442 Hz and a published hammer felt model. Two points 58 cm apart receive sound directly from the moving board. Each key gets up to 96 string modes. The keyboard leaves out the recital’s room reflections and longitudinal string motion. Classic keeps the earlier tuning, felt and single microphone.</p>
+    <label>Resonance on next start
+      <select id="resonance">
+        <option value="full">Full · 600 Hz</option>
+        <option value="bass" selected>Bass only · 80 Hz</option>
+      </select>
+    </label>
+    <p>Untouched strings respond through the bridge. The keyboard starts with bass resonance through 80 Hz to keep up with live chords. Choose Full to include sympathetic motion through 600 Hz on a fast device. Struck and silently held keys still ring across their range in either setting. When more notes ring than the device holds, the quietest one ends. Return to Chopin and choose Play the piano to apply a change.</p>
     <p>Choose Play the piano, then Connect MIDI to allow your controllers. Returning players with permission connect automatically. Every input and channel shares the 88 keys and three pedals. A continuous sustain pedal also works between the stops.</p>
     <p>Velocity and expression set the strength of the next touch. The display also reads bend, pressure, slide, modulation and breath.</p>
-    <p id="fingerMethod" hidden>Tendons pull the selected finger and the compressed pad drives the key. The readout shows peak loads before the hammer escapes. Each strike starts on a resting key, even in chords. The finger can already be touching the key or arrive from above. A sensed release velocity overrides the usual lift for that stroke.</p>
-    <p>The live Rust model runs in WebAssembly and uses its own smaller board, tuning and direct receiver. It treats the key message as the instant of let-off. Touch and MIDI velocity are uncalibrated. Start with low volume.</p>
+    <p id="fingerMethod" hidden>Tendons pull each finger and the compressed pad drives its key. The readout shows peak loads before the hammer escapes. A repeated stroke can catch the returning lever once the jack resets. Release velocity overrides the usual lift for that stroke.</p>
+    <p>In Touch, use Attack to inspect the last stroke before let-off while the sound continues. Follow key shows the moving pads together. Auto picks a starting finger and fits the next notes around the ones you hold. The thumb and little finger play closer to the front edge. MIDI supplies no hand pose. The surrounding hand is a kinematic illustration, with the left hand below middle C. A stretch or a repeated finger that cannot fit still plays.</p>
+    <p>The live Rust model runs in WebAssembly with a smaller board. It treats the key message as the instant of let-off. Touch and MIDI velocity are uncalibrated. Start with low volume.</p>
     <p>Space plays or pauses. The arrow keys step one audio sample. Shift and an arrow jump between strikes. Slow motion is silent. Drag the piano to turn it, hold Shift to pan and double-click to reset.</p>
     <a href="https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/phrases/op58.md" target="_blank" rel="noreferrer">Construction, readings and limits ↗</a>
   </dialog>

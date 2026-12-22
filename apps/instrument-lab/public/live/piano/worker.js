@@ -54,6 +54,13 @@ const CHUNK = 128;
 
 let engine = null;
 let touch;
+// Separate current contacts from the one attack on the inspection
+// slider. Re-striking an occupied key replaces its previous contact.
+const fingers = new Map();
+function forget(key) {
+  fingers.delete(key);
+  if (touch?.midi === key) touch = undefined;
+}
 let sinkPort = null;
 let sampleRate = 48000;
 let info = null;
@@ -89,16 +96,24 @@ function estimateQueue(now) {
   return Math.max(0, level.queuedFrames + inFlight - consumed);
 }
 
+function renderBlock(frames) {
+  if (info.outputChannels !== 2) return [engine.render(frames)];
+  const block = engine.renderPair(frames);
+  if (block.length !== 2 * frames) throw new Error('incomplete pressure pair');
+  return [block.subarray(0, frames), block.subarray(frames)];
+}
+
 function renderChunk() {
   const t0 = performance.now();
-  const samples = engine.render(CHUNK);
+  const channels = renderBlock(CHUNK);
   const elapsed = performance.now() - t0;
   const chunkMs = (CHUNK * 1000) / sampleRate;
   windowWallMs += elapsed;
   windowAudioMs += chunkMs;
   if (elapsed > worstChunkMs) worstChunkMs = elapsed;
   loadAverage += 0.02 * (elapsed / chunkMs - loadAverage);
-  sinkPort.postMessage({ type: 'audio', channels: [samples] }, [samples.buffer]);
+  // The planes share one backing buffer. Transfer it exactly once.
+  sinkPort.postMessage({ type: 'audio', channels }, [channels[0].buffer]);
   sentTotal += CHUNK;
   rendered += CHUNK;
 }
@@ -128,8 +143,36 @@ function pump() {
     const data = engine.snapshot();
     const guides = info.damperGuide ? engine.damperHeights() : undefined;
     const dips = info.damperGuide ? engine.keyDips() : undefined;
-    post({ type: 'snapshot', data, guides, dips, touch, renderedFrames: rendered, aheadMs: (estimateQueue(now) * 1000) / sampleRate },
-      guides ? [data.buffer, guides.buffer, dips.buffer] : [data.buffer]);
+    const transfer = guides ? [data.buffer, guides.buffer, dips.buffer] : [data.buffer];
+    const contacts = [];
+    if (info.touchProbe) {
+      for (const [midi, press] of fingers) {
+        const contact = engine.fingerContact(midi);
+        // The mechanical owner retains the final resting state for
+        // pickup. Once unloaded, a lifted finger no longer occupies a
+        // place in this chord, even with the damper pedal held down.
+        if (press.released && !(contact[4] > 0)) {
+          fingers.delete(midi);
+          continue;
+        }
+        if (contact.length) {
+          contacts.push({ ...press, contact });
+          transfer.push(contact.buffer);
+        } else {
+          fingers.delete(midi);
+        }
+        if (touch?.midi === midi) touch.contact = contact;
+      }
+    }
+    if (touch?.attack) transfer.push(touch.attack.buffer);
+    post({ type: 'snapshot', data, guides, dips, touch, contacts, renderedFrames: rendered, aheadMs: (estimateQueue(now) * 1000) / sampleRate },
+      transfer);
+    // These buffers have moved to the reader. Only the next press
+    // carries a new pre-escapement trajectory, even on the same key.
+    if (touch) {
+      delete touch.attack;
+      delete touch.contact;
+    }
   }
   if (now - lastStatsAt >= 250) {
     lastStatsAt = now;
@@ -196,7 +239,7 @@ function bench(args) {
     const t0 = performance.now();
     for (let c = 0; c < chunks; c++) {
       const tc = performance.now();
-      const out = probe.render(CHUNK);
+      const out = info.outputChannels === 2 ? probe.renderPair(CHUNK) : probe.render(CHUNK);
       worst = Math.max(worst, performance.now() - tc);
       for (let i = 0; i < out.length; i++) { const a = Math.abs(out[i]); if (a > peak) peak = a; }
     }
@@ -227,6 +270,7 @@ function command(message) {
     case 'noteOn': {
       const key = Number(args[0]);
       if (!Number.isInteger(key) || key < 21 || key > 108 || !engine.noteOn(key, Number(args[1]))) fail(`noteOn(${args[0]}, ${args[1]}) refused: key must be 21..108 and hammer velocity in (0, 8] m/s`, { id, command: name, code: 'refused' });
+      else forget(key);
       break;
     }
     case 'pressKey': {
@@ -254,6 +298,13 @@ function command(message) {
       }
       const [hammerMS, elapsedS, motorMS, normalN, flexorN, extensorN, compressionM, depthM] = result;
       touch = { midi, digit, effort, hammerMS, elapsedS, motorMS, normalN, flexorN, extensorN, compressionM, depthM };
+      if (info.touchProbe) {
+        fingers.delete(midi);
+        fingers.set(midi, { ...touch });
+      }
+      if (snapshotIntervalMs > 0 && typeof engine.fingerAttack === 'function') {
+        touch.attack = engine.fingerAttack(midi);
+      }
       if (info.articulation) {
         touch.articulation = ['natural', 'legato', 'detached'][kind];
         touch.approachMS = result[8];
@@ -277,9 +328,15 @@ function command(message) {
       // controllers without release sensing use the central speed.
       const speed = info.damperGuide.strokeM / .0355 * 2 ** (((velocity || 64) - 64) / 63);
       if (!engine.releaseKey(key, speed)) fail('key return refused', { id, command: name, code: 'refused' });
+      else if (fingers.has(key)) fingers.get(key).released = true;
       break;
     }
-    case 'silentKeyDown': if (!engine.silentKeyDown(Number(args[0]))) fail(`silentKeyDown(${args[0]}) refused: key must be 21..108`, { id, command: name, code: 'refused' }); break;
+    case 'silentKeyDown': {
+      const key = Number(args[0]);
+      if (!engine.silentKeyDown(key)) fail(`silentKeyDown(${args[0]}) refused: key must be 21..108`, { id, command: name, code: 'refused' });
+      else forget(key);
+      break;
+    }
     case 'sustain': {
       const depth = Number(args[0]);
       // The first sixth of physical pedal travel takes up lost motion.
@@ -289,7 +346,7 @@ function command(message) {
     }
     case 'sostenuto': if (!engine.sostenuto(Boolean(args[0]))) fail('sostenuto refused', { id, command: name, code: 'refused' }); break;
     case 'unaCorda': if (!engine.unaCorda(Boolean(args[0]))) fail('una corda refused', { id, command: name, code: 'refused' }); break;
-    case 'allNotesOff': engine.allNotesOff(); touch = undefined; break;
+    case 'allNotesOff': engine.allNotesOff(); fingers.clear(); touch = undefined; break;
     case 'setQuality': {
       const q = args[0] ?? {};
       if (typeof q !== 'object' || Array.isArray(q)) {
@@ -354,6 +411,11 @@ async function start(message) {
   const t0 = performance.now();
   sampleRate = Number(message.sampleRate) || 48000;
   engineOptions = message.options || {};
+  if (engineOptions.receiversM && engineOptions.allowEmbeddedFallback === true &&
+      typeof PianoEngine.spaced !== 'function') {
+    const { receiversM, publishedFelt, scaleCsv, ...original } = engineOptions;
+    engineOptions = original;
+  }
   if (engineOptions.targetMs >= 5) targetFrames = Math.round((engineOptions.targetMs * sampleRate) / 1000);
   else targetFrames = Math.round(0.018 * sampleRate);
   if (engineOptions.snapshotHz !== undefined) snapshotIntervalMs = engineOptions.snapshotHz > 0 ? 1000 / engineOptions.snapshotHz : 0;
@@ -372,12 +434,24 @@ async function start(message) {
   // the gestures that this particular binary can solve.
   info.fingerAction = typeof engine.pressKey === 'function';
   info.articulation = info.fingerAction && typeof engine.articulate === 'function';
+  info.touchProbe = info.fingerAction && typeof engine.fingerAttack === 'function'
+    && typeof engine.fingerContact === 'function';
   quality = { courseModeBudget: info.courseModeBudget, partialBandHz: info.partialBandHz, maxDynamicModes: info.maxDynamicModes };
   let limit;
   if (!engineOptions.maxDynamicModes && typeof engine.copy === 'function') {
-    limit = liveLimit(engine, sampleRate);
+    // Reserve the requested simultaneous strikes at the declared detail
+    // of each key. The budget for decaying voices may vary, but a faster
+    // CPU must not give the same strike a different partial spectrum.
+    const reserve = engineOptions.reserveVoices;
+    if (reserve !== undefined && (!Number.isInteger(reserve) || reserve < 1 || reserve > 10
+        || reserve * quality.courseModeBudget > quality.maxDynamicModes))
+      throw new RangeError('reserveVoices must be 1 to 10 keys within the available mode budget');
+    limit = liveLimit(engine, sampleRate, reserve === undefined ? undefined : {
+      least: reserve * quality.courseModeBudget, share: 0.68,
+    });
     if (!engine.setQuality(quality.courseModeBudget, quality.partialBandHz, limit.modes)) throw new Error('the note limit was refused');
     quality.maxDynamicModes = limit.modes;
+    Object.assign(info, quality);
   }
   const xy = engine.boardSurfaceXY();
   const shapes = engine.boardSurfaceShapes();
@@ -394,8 +468,8 @@ async function start(message) {
   // the engine itself), so playback never starts on an empty queue.
   if (sinkPort) {
     const prime = Math.min(8192, Math.ceil(targetFrames / CHUNK) * CHUNK);
-    const samples = engine.render(prime);
-    sinkPort.postMessage({ type: 'audio', channels: [samples] }, [samples.buffer]);
+    const channels = renderBlock(prime);
+    sinkPort.postMessage({ type: 'audio', channels }, [channels[0].buffer]);
     sentTotal += prime;
     rendered += prime;
   }

@@ -153,7 +153,7 @@ function shift(options:Partial<Display>){
   tools();invalidate();
 }
 function liveLens(k:Lens){
-  return k==="grand"||k==="action"||k==="strings"||k==="pedal";
+  return k==="grand"||k==="touch"||k==="action"||k==="strings"||k==="pedal";
 }
 function view(lens:Lens){
   if(!recital||loading)return;
@@ -164,12 +164,15 @@ function view(lens:Lens){
     button("perform").lastChild!.textContent=" Play the piano";
   }
   const finger=lens==="touch"||lens==="hands"?display.finger:undefined;
-  display={...display,lens,zoom:false,jack:false,finger,inspect:undefined,holdKey:undefined};
+  // Keep the recorder's pin for returning to the phrase. The player
+  // keyboard has its own selection and follows the latest stroke.
+  display={...display,lens,zoom:false,jack:false,finger,pin:lens==="live"?undefined:pinned?.key,
+    inspect:undefined,holdKey:undefined};
   if(lens==="live"){
     recital.pause();
     byId("recital").hidden=byId("score").hidden=true;
     byId("keyboard").hidden=false;button("perform").lastChild!.textContent=" Back to Chopin";
-    live=livePiano(frame!,recital.model.meta.stations,midi,f=>{frame=f;invalidate();});
+    live=livePiano(frame!,recital.model,midi,f=>{frame=f;invalidate();});
   }
   listeningControls();
   tools();invalidate();
@@ -177,7 +180,8 @@ function view(lens:Lens){
 function tools(){
   const {lens,layer,mode,mesh,open,zoom}=display;
   for(const [k,b] of viewButtons){
-    b.hidden=lens==="live"?k!=="live"&&!liveLens(k):k==="live";
+    const playable=k==="live"||liveLens(k)&&(k!=="touch"||live?.hasTouch());
+    b.hidden=lens==="live"?!playable:k==="live";
     pressed(b,k===(lens==="live"?display.inspect??"live":lens));
     if(k==="pedal")b.lastChild!.textContent=lens==="live"?"Pedals":views[k][0];
   }
@@ -257,6 +261,15 @@ function tools(){
   eventsAt="";byId("events").replaceChildren();
   if(lens==="live"){
     const {inspect,holdKey}=display;
+    if(inspect==="touch"){
+      write("section","Touch");write("probe","Your last stroke");
+      for(const [v,label] of [["skin","Skin"],["tendons","Tendons"],["bones","Bones"]] as const)
+        add(label,()=>shift({layer:v}),layer===v);
+      add(zoom?"Whole hand":"Pad close-up",()=>shift({zoom:!zoom}),zoom);
+      add("Labels",()=>shift({labels:display.labels===false}),display.labels!==false);
+      write("lesson","Play a chord. Auto assigns fingers, with the left hand below middle C. Attack isolates the last stroke. Follow key returns to all reachable contacts. MIDI gives no hand pose.");
+    }
+    live?.inspect(inspect==="touch");
     if(inspect==="grand")add("Hide lid",()=>shift({open:!open}),open);
     if(inspect==="action"||inspect==="strings"){
       const action=inspect==="action";
@@ -360,7 +373,11 @@ function paint(){
   if(!recital)return;
   if(live){
     live.draw();
-    const legend=display.inspect==="action"||display.inspect==="strings"&&display.zoom?
+    const legend=display.inspect==="touch"?
+      (frame?.contacting.size?handName(frame.note.digit)+" · "+keyName(frame.note.key)+
+        (frame.touchTime!==undefined?" · "+(frame.touchTime*1000).toFixed(2)+" ms":
+          frame.key.size>1?" · "+frame.contacting.size+" of "+frame.key.size+" contacts":""):"Play a key"):
+      display.inspect==="action"||display.inspect==="strings"&&display.zoom?
       (display.holdKey===undefined?"Following ":"Locked on ")+keyName(display.holdKey??frame?.controls?.lastKey??60):
       display.inspect==="strings"?"Wire motion · "+display.wire+"×":"Live · reduced model";
     write("legend",legend);
@@ -467,6 +484,7 @@ byId("roll").onclick=e=>{
   if(n){view("action");void impact(n);}
 };
 byId("plot").onclick=e=>{
+  if(live&&display.inspect==="touch")live.examine(e.offsetX/byId("plot").clientWidth);
   if(live||!frame)return;
   if(display.lens==="board"){
     shift({mode:clamp(Math.floor(e.offsetX/byId("plot").clientWidth*recital.model.meta.rank),0,recital.model.meta.rank-1)});

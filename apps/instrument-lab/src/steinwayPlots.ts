@@ -193,6 +193,24 @@ function linePlot(name:string,value:string,series:ArrayLike<number>[],where?:num
   if(where!==undefined&&where>=0&&where<=1)rule(c,w*where,0,w*where,h,ivory,1.3);
 }
 
+export function strokePlot(history?:Float32Array,scan?:number){
+  const {c,w,h}=surface("plot");
+  write("plotName","Force before let-off");
+  if(!history||history.length<24){write("plotValue","Play a key");return;}
+  const duration=history[history.length-12]!;
+  let max=0;
+  for(let k=5;k<history.length;k+=12)max=Math.max(max,history[k]!);
+  write("plotValue",scan===undefined?force(max)+" peak":fmt(scan*duration*1000,2)+" ms");
+  for(const y of [3,h/2,h-3])rule(c,0,y,w,y,"#344144");
+  c.strokeStyle=honey;c.lineWidth=1.6;c.beginPath();
+  for(let i=0;i<history.length;i+=12){
+    const x=w*history[i]!/duration,y=h-3-(h-6)*history[i+5]!/(max||1);
+    if(i)c.lineTo(x,y);else c.moveTo(x,y);
+  }
+  c.stroke();
+  if(scan!==undefined)rule(c,w*scan,0,w*scan,h,ivory,1.5);
+}
+
 export function bars(name:string,value:string,arr:ArrayLike<number>,index=-1){
   write("plotName",name);write("plotValue",value);
   const {c,w,h}=surface("plot");
@@ -376,6 +394,10 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
     c.fillStyle="#090f15eb";c.beginPath();c.roundRect(a,b-12,width,24,5);c.fill();
     c.fillStyle=col;c.fillText(name,a+8,b+4);
   }
+  if(d.lens==="live"&&d.inspect==="touch"){
+    if(!f.contacting.size)return;
+    d={...d,lens:"touch"};
+  }
   if(d.lens==="action"){
     const p=actionPoints(f,key);
     if(d.jack){
@@ -424,8 +446,7 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
     const loaded=f.contacting.get(n.digit);
     const patch=loaded&&loaded.note===n&&padBearing(n.key,loaded.u);
     if(patch){
-      // Tangent along the key towards its balance pin. In the wide
-      // view attach the label to the key, clear of the fingertip.
+      // Anchor the load at the rim of the solved patch at either scale.
       const along=v(0,-chain.normal.z,chain.normal.y);
       const close=d.lens==="touch"&&d.zoom;
       if(close){
@@ -442,7 +463,7 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
         c.lineWidth=3;c.strokeStyle="#492804c2";c.stroke();
         c.lineWidth=1.5;c.strokeStyle=ivory;c.stroke();
       }
-      const anchor=chain.contact.clone().addScaledVector(along,close?patch.length:.012);
+      const anchor=chain.contact.clone().addScaledVector(along,patch.length);
       mark(anchor,keyName(n.key)+" · "+force(chain.probe.force),dir*79-35,close?44:54,honey);
     }else if(d.finger!==undefined)mark(chain.tip,handName(n.digit),dir*79-35,56,honey);
   }else if(d.lens==="strings"){

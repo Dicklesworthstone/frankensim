@@ -24,7 +24,7 @@ type Source = {
 const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 export type Lens="grand"|"hands"|"touch"|"action"|"strings"|"board"|"pedal"|"room"|"power"|"spectrum"|"live";
 export type Display={
-  inspect?:"grand"|"action"|"strings"|"pedal"; holdKey?:number;
+  inspect?:"grand"|"touch"|"action"|"strings"|"pedal"; holdKey?:number;
   lens:Lens; layer:Layer; barefoot?:boolean; mode:number; mesh:boolean; open:boolean; zoom:boolean; jack?:boolean;
   gain:number; wire:number; pin?:number; finger?:number; probe:"force"|"felt"|"bridge"; labels?:boolean;
 };
@@ -35,7 +35,7 @@ export function initial():Display{
 // Live cameras share the recital geometry, but have no access to a
 // paused recital's selected note, foot pose or fingertip measurements.
 const cameraView=(d:Display)=>d.lens==="live"?d.inspect??"live":d.lens;
-const focusKey=(d:Display,f:Frame)=>clamp((d.lens==="live"?
+const focusKey=(d:Display,f:Frame)=>clamp((d.lens==="live"&&d.inspect!=="touch"?
   d.holdKey??f.controls?.lastKey??60:d.pin??f.note.key)-21,0,87);
 
 function makePiano(parent:T.Group,model:Model) {
@@ -77,7 +77,7 @@ function makePiano(parent:T.Group,model:Model) {
       sound.wire.update(f,d.wire,lens==="strings"||lens==="live",solo);
     } else act.levers.visible=sound.wire.harp.visible=sound.wire.closeup.visible=false;
     sound.board.map(f,plate?d.mode:-2,d.mesh,d.gain,playing);
-    player.update(f,layer,keybed);
+    player.update(f,layer,keybed&&(!f.controls||f.contacting.size>0));
     foot.update(f,layer,d.lens==="pedal"&&!dry,d.barefoot);
   }
   return {g,animate,keys,sound,player,foot};
@@ -119,10 +119,10 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     scene.add(light,light.target);return light;
   }
   const keyLight=v(2.58,2.16,.64);
-  const keyboardLight=v(1.04,3.11,.43);
+  const keyboardLight=v(2.86,1.97,.54);
   const sun=spot(keyLight.x,keyLight.y,keyLight.z,0xffe3c9,2.14);
-  spot(-2.35,1.57,-.81,0xb3cfff,.94);
-  spot(-.84,.72,2.3,0xffdbb8,.53);
+  const fill=spot(-2.35,1.57,-.81,0xb3cfff,.94);
+  const rim=spot(-.84,.72,2.3,0xffdbb8,.53);
   sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
   sun.shadow.bias=-.00013;sun.shadow.normalBias=.00068;
   const target=v(),pan=v(),focus=v(),ray=v();
@@ -160,6 +160,10 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         focus.set(clamp(x*.58,-.23,.23),.027,-.031);
         span=.423;width=1.044;yaw=-.052;tilt=1.393;angle=32;break;
       case "touch":{
+        if(f.controls&&!f.contacting.size){
+          focus.set(0,.025,-.045);
+          span=.291;width=.66;yaw=-.08;tilt=1.26;angle=31;break;
+        }
         const digit=d.finger!==undefined&&d.pin===undefined?d.finger:f.note.digit;
         const point=piano.player.digit(digit);
         if(d.zoom&&point){
@@ -176,6 +180,16 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         }
         const i=f.note.digit<0?0:4;
         const cx=f.palm[i]!*(i?.001:-.001);
+        if(f.controls&&f.contacting.size>1){
+          let l=cx-.086,r=cx+.086;
+          for(const [id,{note}] of f.contacting){
+            const palm=id<0?-.001*f.palm[0]!:.001*f.palm[4]!;
+            l=Math.min(l,palm-.086,.001*note.x-.028);
+            r=Math.max(r,palm+.086,.001*note.x+.028);
+          }
+          focus.set((l+r)*.5,.026,.009);
+          width=Math.max(.34,r-l+.051);span=.244;yaw=-.06;tilt=1.29;angle=32;break;
+        }
         // Keep the wrist, thumb web and striking key in one frame.
         // Look down the key gaps from the front even on a handoff.
         const pad=d.finger!==undefined&&d.pin===undefined?point?.contact:undefined;
@@ -249,12 +263,15 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     if(salon.visible)cutaway(camera.position);
     const r=clamp(height*.89,.3,2.45);
     // Light the foot from below the keybed so the case does not mask it.
-    const hands=d.lens==="hands"||d.lens==="touch";
-    // Light across the keyboard from above. Let the finger, instead
-    // of the music desk, cast the nearest shadow on the playing area.
+    const hands=lens==="hands"||lens==="touch";
+    // Raking light across the tendons and a soft reflection from the
+    // ceiling keep the gaps between the fingers legible above ebony.
     sun.position.copy(centre).add(lens==="pedal"?v(2.6,.64,1.5):hands?keyboardLight:keyLight);
-    sun.intensity=hands?2.43:2.14;
-    sun.shadow.radius=hands?5:1;
+    sun.intensity=hands?3.05:2.14;
+    fill.intensity=hands?.56:.94;
+    rim.intensity=hands?.47:.53;
+    ambience.intensity=hands?.44:.54;
+    sun.shadow.radius=hands?4:1;
     scene.environmentIntensity=hands?.26:.44;
     sun.target.position.copy(centre);
     sun.shadow.normalBias=.00051*r;
@@ -307,7 +324,8 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
       }
       // The camera needs this sample's fingertip before the scene update.
       // The hand caches the pose by sample and layer.
-      if(d.lens==="touch"&&(d.finger!==undefined||d.zoom))piano.player.update(f,d.layer,true);
+      if(cameraView(d)==="touch"&&(d.finger!==undefined||d.zoom))
+        piano.player.update(f,d.layer,!f.controls||f.contacting.size>0);
       layout();pose();
       piano.animate(d,f,playing,selected.meta.kind==="dry",camera.position);
       function finish(){

@@ -124,6 +124,8 @@ export type Frame = ReturnType<Page["at"]>&{
   // A controller reports the switches, not the position of a foot.
   controls?: {lastKey:number;soft:boolean;middle:boolean};
   dips?: Float32Array;
+  /** A measured live pad. A scrubbed attack has its own mechanical clock. */
+  touchTime?: number;
 };
 export type Blow = {
   note:Note; t:number; hit:number; peak:number; clear:number; caught:number; fullEnd:number;

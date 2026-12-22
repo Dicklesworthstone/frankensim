@@ -79,8 +79,8 @@ async function exercise(){
     await wait("midiState","unavailable");
     assert.ok(await page.isHidden("#midi"));
     await page.keyboard.down("a");
-    assert.deepEqual(await last(),driven?["pressKey",60,2,2.6]:["noteOn",60,2.6]);
-    if(driven)await wait("touchReadout","C4 · Index");
+    assert.deepEqual(await last(),driven?["pressKey",60,1,2.6]:["noteOn",60,2.6]);
+    if(driven)await wait("touchReadout","C4 · Thumb");
     await page.keyboard.up("a");
     for(let i=0;i<5;i++)await page.keyboard.press("z");
     await page.keyboard.down("a");assert.deepEqual(await down(),[]);await page.keyboard.up("a");
@@ -110,7 +110,7 @@ async function exercise(){
     // CC 68 belongs to the zone manager on this device. Switching
     // it off before note-off must preserve the release of this stroke.
     await send("Keys",[0xb0,68,64],[0x91,60,127]);
-    assert.deepEqual(await last(),["pressKey",60,2,4.5,1]);
+    assert.deepEqual(await last(),["pressKey",60,1,4.5,1]);
     await wait("touchReadout","legato · 0.00 m/s at contact");
     await send("Keys",[0xb0,68,0],[0x91,60,0]);
     assert.deepEqual(await last(),["noteOff",60,1]);
@@ -128,8 +128,8 @@ async function exercise(){
   }
   await send("Keys",[0xb0,11,64],[0xb0,43,17],[0x91,60,127]);
   const effort=4.5*((64*128+17)/16383);
-  assert.deepEqual(await last(),driven?["pressKey",60,2,effort]:["noteOn",60,effort]);
-  if(driven)await wait("touchReadout","C4 · Index");
+  assert.deepEqual(await last(),driven?["pressKey",60,1,effort]:["noteOn",60,effort]);
+  if(driven)await wait("touchReadout","C4 · Thumb");
   await page.waitForFunction(()=>/Moving strings\s*[1-9]/.test(document.querySelector("#metrics").innerText));
   await send("Keys",[0xb1,101,0],[0xb1,100,0],[0xb1,6,12],[0xe1,0,96]);
   await wait("gesture","C4 bend 6.00");
@@ -142,7 +142,36 @@ async function exercise(){
   // Keep a physical key and a different controller's two pedals held
   // during every camera transition. The recital must stay paused.
   const camera=name=>page.locator("#views,#switches").getByRole("button",{name,exact:true}).click();
-  assert.equal(await page.locator("#views button:visible").count(),5);
+  assert.equal(await page.locator("#views button:visible").count(),driven?6:5);
+  if(driven){
+    await camera("Touch");
+    await wait("legend","C4");
+    await wait("plotValue","peak");
+    const slider=page.locator("#attackTime");
+    assert.ok(await slider.isEnabled());
+    await slider.evaluate(el=>{
+      el.value="500";
+      el.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    await wait("legend","ms");
+    const data=await page.innerText("#metrics");
+    assert.ok(Number(/Contact\s+([\d.]+) N/.exec(data)?.[1])>0,data);
+    await camera("Bones");await camera("Pad close-up");
+    assert.equal(await slider.inputValue(),"500");
+    await camera("Follow key");
+    await wait("plotValue","peak");
+    assert.deepEqual(await down(),[60]);
+    // The worker sees two more strikes on top of a held note. Look for
+    // simultaneous solver contacts, then two lifts under the pedals.
+    await send("Keys",[0x92,64,90],[0x93,67,91]);
+    await wait("legend","3 of 3 contacts");
+    assert.deepEqual(await down(),[60,64,67]);
+    await send("Keys",[0x82,64,58],[0x83,67,71]);
+    await wait("legend","C4");
+    await page.waitForFunction(()=>!document.querySelector("#legend").innerText.includes("contacts"));
+    assert.deepEqual(await down(),[60]);
+    assert.ok(!await page.locator("#stage canvas").getAttribute("data-error"));
+  }
   await camera("Grand");
   await camera("Action");await wait("legend","Following C4");
   await camera("Hammer close-up");await camera("Jack close-up");

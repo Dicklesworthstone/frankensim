@@ -79,6 +79,7 @@ for(const [i,dir] of sources.entries()){
 // deployment may first turn on the keyboard hours later. Keep both the
 // worker's relative imports and wasm-bindgen's module URL in that set.
 const engine=process.env.FSIM_LIVE_PIANO_ENGINE;
+const concertBoard=process.env.FSIM_LIVE_PIANO_BOARD;
 const liveFiles=["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
   "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js",
   ...[48,64,96,128].map(n=>"piano/boards/model-d-board-2400-r"+n+".bin")];
@@ -87,6 +88,13 @@ const live=liveFiles.map(path=>{
     ? join(engine,path.slice(6)):join(root,"public/live",path);
   return [path,readFileSync(from)];
 });
+if(concertBoard){
+  const board=readFileSync(concertBoard);
+  if(board.toString("ascii",0,8)!=="FSLPBRD1"||board.readUInt32LE(8)!==48||
+     board.readUInt32LE(12)!==88||!engine)
+    throw Error("Concert keyboard needs the 48-coordinate normal board and its live engine");
+  live.push(["piano/boards/concert.bin",board]);
+}
 const address="assets/live-"+hash(Buffer.from(JSON.stringify(live.map(([path,bytes])=>[path,hash(bytes)]))));
 for(const [path,bytes] of live)emit(address+"/"+path,bytes);
 const share=join(root,"share","piano");
@@ -103,7 +111,8 @@ const bundle=await build({
   plugins:[{name:"piano-card",transformIndexHtml(html){
     return html.replace(/<link rel="canonical"[^>]*>\s*<meta name="description"[^>]*>/,shareTags("piano",card));
   }}],
-  define:{__STEINWAY__:JSON.stringify(editions),__STEINWAY_LIVE__:JSON.stringify("./"+address)},
+  define:{__STEINWAY__:JSON.stringify(editions),__STEINWAY_LIVE__:JSON.stringify("./"+address),
+    __STEINWAY_BOARD__:JSON.stringify(!!concertBoard)},
   build:{emptyOutDir:false,write:false,rollupOptions:{input:join(root,"steinway.html")}}
 });
 for(const it of bundle.output){

@@ -41,6 +41,29 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
   const limits = [budget(options.courseModeBudget, 'courseModeBudget'),
     budget(options.maxDynamicModes, 'maxDynamicModes'), Number(options.fullScalePa) || 0];
   const coords = Number(options.boardCoordinates) || 0;
+  if (options.receiversM !== undefined) {
+    const { receiversM, scaleCsv, publishedFelt, ...rest } = options;
+    if (substeps !== 1 || hasPreparation(rest))
+      throw new RangeError('paired piano output needs a single-rate board and standard atmosphere and materials');
+    if (!Array.isArray(receiversM) || receiversM.length !== 6 ||
+        !Array.from(receiversM).every(Number.isFinite) ||
+        (publishedFelt !== undefined && typeof publishedFelt !== 'boolean'))
+      throw new TypeError('expected two receiver positions in metres and an optional felt switch');
+    if (scaleCsv !== undefined && (typeof scaleCsv !== 'string' || !scaleCsv.trim()
+        || new TextEncoder().encode(scaleCsv).length > 256 * 1024))
+      throw new RangeError('scaleCsv requires nonempty text of at most 256 KiB');
+    const band = options.silentBankHz === undefined ? 600 : options.silentBankHz;
+    if (!Number.isFinite(band) || band < 0 || band > 600)
+      throw new RangeError('silentBankHz must be in [0, 600] Hz');
+    if (!bytes && (!Number.isInteger(coords) || coords < 0 || (coords > 16 && coords !== 32)))
+      throw new RangeError('paired receivers require an admitted board');
+    if (typeof Engine.spaced !== 'function')
+      throw new Error('the selected piano WASM does not support two receivers');
+    return Engine.spaced(sampleRate, bytes ?? new Uint8Array(), bytes || coords === 32 ? 0 : coords,
+      ...limits, band, new Float64Array(receiversM), publishedFelt ?? false, scaleCsv ?? '');
+  }
+  if (options.publishedFelt !== undefined)
+    throw new RangeError('publishedFelt requires the paired receiver constructor');
   if (options.silentBankHz !== undefined) {
     const hz = options.silentBankHz;
     if (!Number.isFinite(hz) || hz < 0 || hz > 600) {

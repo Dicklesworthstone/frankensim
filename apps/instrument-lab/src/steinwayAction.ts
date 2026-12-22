@@ -63,7 +63,7 @@ export function keyClearance(keys:Course[]){
   });
   return (f:Frame)=>{
     for(const b of caps){
-      b.s=(f.key.get(b.key)?.u[2]??0)/TOUCH;
+      b.s=travel(f,b.key)/TOUCH;
       b.c=Math.sqrt(1-b.s*b.s);
     }
     return (p:Float32Array|number[])=>{
@@ -100,7 +100,7 @@ export function touchShade(parent:T.Group,keys:Course[],radii:number[]){
   const caps=keys.map((key,i)=>({...shoulders(keys,i),...key}));
   return (f:Frame,hands:T.Vector3[][])=>{
     for(const k of caps){
-      const roll=angle(f.key.get(k.key)?.u[2]??0),s=Math.sin(roll),c=Math.cos(roll);
+      const roll=angle(travel(f,k.key)),s=Math.sin(roll),c=Math.cos(roll);
       for(const hand of hands)for(let j=0;j<hand.length;j++){
         const p=hand[j]!,r=.001*radii[(j+1)%5]!;
         if(Math.abs(k.x-p.x)>24*r+.012)continue;
@@ -176,9 +176,11 @@ function drivenHeight(q:number,launchY=-.002){
 // Use the same point for the moving label and the top of the rotating
 // shank. Away from the flight record the jack and backcheck are kinematic.
 function travel(f:Frame,key:number){
+  if(f.touchTime!==undefined&&key===f.note.key)return f.key.get(key)!.u[2]!;
   return f.dips?.[key-21]??f.key.get(key)?.u[2]??(f.live?.get(key)?.held ? .010 : 0);
 }
 function sinceEscape(f:Frame,key:number){
+  if(f.touchTime!==undefined&&key===f.note.key)return f.touchTime*48_000-f.note.launch;
   // MIDI timestamps let-off. Unlike the recital there is no sampled
   // approach in the live frames. Show the released jack, then let
   // the measured dip bring it back under the roller as the key rises.
@@ -187,6 +189,7 @@ function sinceEscape(f:Frame,key:number){
   return press?f.sample-press.note.launch:-Infinity;
 }
 function crownHeight(f:Frame,key:number,q:number,held:boolean){
+  if(f.touchTime!==undefined&&key===f.note.key)return drivenHeight(q);
   // The impact solver parks a caught hammer at -20 mm, even when a
   // pedal keeps the course sounding long after the key is up.
   const height=f.live?.get(key)?.hammerPositionM;

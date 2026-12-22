@@ -1,5 +1,5 @@
 // Soft tissues in the exposed tendon view. The outer skin and nail
-// surfaces share the anatomical mesh in anatomy/hand.js.
+// surfaces share the anatomical mesh in anatomy/handEnvelope.ts.
 import {Vector3 as V} from "three";
 import type {DigitChain,Hand} from "./celloAnatomy";
 import type {Surface} from "./celloHands";
@@ -9,6 +9,10 @@ import {clamp} from "./steinwayTrace";
 const axis=(a:V,b:V)=>b.clone().sub(a).normalize();
 const mix=(a:V,b:V,t:number)=>a.clone().lerp(b,t);
 const cross=(a:V,b:V,s=1)=>v().crossVectors(a,b).normalize().multiplyScalar(s);
+
+// Additional twist of the soft tissues about the phalanx after basal
+// thumb opposition. The nail, sheaths and tendon slips turn together.
+export const skinRoll=(c:DigitChain,i:number)=>i===4?-.22:.064*(i-1.5)*c.probe.angles[1];
 
 function ray(c:DigitChain,s:number,i:number,centre:V,radii:number[],pad:number){
   const {origin:a,pip:b,dip:d}=c;
@@ -21,7 +25,7 @@ function ray(c:DigitChain,s:number,i:number,centre:V,radii:number[],pad:number){
     const u=across.clone();
     // Axial rotation about the thumb. The little finger turns slightly
     // inwards as it closes round a chord.
-    const rotation=thumb?-.95:.024*(i-1.5)*c.probe.angles[1];
+    const rotation=skinRoll(c,i);
     u.applyAxisAngle(dir,s*t*rotation);
     return {u,h:cross(u,dir,s)};
   }

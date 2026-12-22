@@ -26,10 +26,16 @@ export function midiVelocityToMS(velocity: number): number {
 /** Exactly what the live model contains; produced by the engine itself. */
 export interface PianoInfo {
   model: string;
+  outputChannels?: 2;
+  secondMicrophoneM?: [number, number, number];
+  /** Distances from the key front, thumb ... little, white then black. */
+  touchStationsMm?: [number[], number[]];
   /** The loaded worker and binary both support a driven finger. */
   fingerAction?: boolean;
   /** Supports a prescribed fingertip approach as well as effort. */
   articulation?: boolean;
+  /** The engine exposes the pre-escapement trajectory and live contact. */
+  touchProbe?: boolean;
   damperGuide?: { strokeM: number; compressionM: number; accelerationMS2: number } | null;
   sampleRate: number;
   /** Mechanical steps per second (one per audio sample; the offline default is four). */
@@ -186,6 +192,13 @@ export interface PianoTouch {
   midi: number;
   digit: number;
   effort: number;
+  /** Latest digit and key motion [m, m/s, m, m/s], load [N],
+   * skin and pulp indentation [m], area [m²], flexor and extensor
+   * forces [N] and passive torque [N m]. Empty after retirement. */
+  contact?: Float32Array;
+  /** First snapshot of this press only. Each row has time from
+   * pickup [s] followed by the eleven contact fields above. */
+  attack?: Float32Array;
   articulation?: PianoArticulation;
   approachMS?: number;
   hammerMS: number;
@@ -199,6 +212,9 @@ export interface PianoTouch {
 }
 
 export interface PianoSnapshot {
+  /** Pad and lever samples for every moving finger, oldest press first.
+   * Only the most recent attack has a history, carried by touch. */
+  contacts?: PianoTouch[];
   touch?: PianoTouch;
   sustain: number;
   /** Heights above the seated position in metres, indexed from MIDI 21. */
@@ -350,11 +366,22 @@ export interface PianoEngineOptions {
 }
 
 export interface LivePianoOptions extends PianoEngineOptions {
+  /** Left and right Rayleigh receivers [x,y,z,x,y,z] in metres.
+   * Single-rate playback in room air, optionally on an authored scale. */
+  receiversM?: readonly [number, number, number, number, number, number];
+  /** Select the RT-0425 contact card on a spaced pair. */
+  publishedFelt?: boolean;
+  /** A studio may offer its embedded mono piano on an older binary.
+   * Missing outputChannels then identifies the unprepared fallback. */
+  allowEmbeddedFallback?: boolean;
+  /** During calibration keep this many simultaneous strikes at the
+   * declared detail of each key. Integer from 1 to 10. */
+  reserveVoices?: number;
   /** Probe the embedded four-note load after the automatic board test
    * and reduce untouched strings if necessary. Off unless requested. */
   adaptiveResonance?: boolean;
-  /** Explicit undriven span [0,600] Hz. Only for the embedded scale
-   * and board without preparation. Held keys stay dynamic. */
+  /** Explicit undriven span [0,600] Hz. For spaced receivers, or the
+   * unprepared embedded piano. Held keys stay dynamic. */
   silentBankHz?: number;
   /** Defaults to LIVE_BASE_URL (`live/<hash>/` in a build). */
   baseUrl?: string;
@@ -527,6 +554,7 @@ export class LivePianoClient {
           if (message.guides instanceof Float32Array) snapshot.guides = message.guides;
           if (message.dips instanceof Float32Array) snapshot.dips = message.dips;
           if (message.touch) snapshot.touch = message.touch as PianoTouch;
+          if (Array.isArray(message.contacts)) snapshot.contacts = message.contacts as PianoTouch[];
           for (const listener of this.snapshotListeners) listener(snapshot);
         }
         break;
