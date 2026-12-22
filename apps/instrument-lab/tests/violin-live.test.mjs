@@ -834,6 +834,53 @@ test('G0 the edge meters include contact before a mid-block lift',()=>{
   assert.equal(reading[78],1,'G had contact during this block')
 })
 
+test('G3 a spare pad catches a ringing open D without taking the bow off E',()=>{
+  const d={type:'note',string:1,stop:0,effort:1,solo:true,attack:true,
+    bow:{stroke:'legato',level:.58,pressure:1,vibrato:.64,station:0}}
+  const e={...d,string:3,stop:12}
+  function cross(delayed=false){
+    const host=processor(),{send,advance,p}=host
+    if(delayed)assert(p.v.let_go(2*48000,190*48))
+    send({type:'player',firmness:1})
+    send(d);advance(118)
+    send({...d,effort:0});send(e)
+    advance(132);p.v.pose()
+    assert.equal(p.v.landed(),8)
+    if(delayed)assert.equal(p.pose[24],0)
+    else{
+      assert.equal(p.pose[18],2,'middle finger on D')
+      assert(p.pose[24]>.04&&p.pose[23]<.96,'load without seating')
+    }
+    return host
+  }
+  // Compare the same 48 kHz support force after the finger lifts. Move
+  // just the reach later than the measurement for the ringing control.
+  function tail({p,advance,outputs}){
+    let energy=0
+    for(let k=132;k<420;k++){
+      advance(1)
+      assert.equal(p.v.landed(),8)
+      assert.equal(p.output[5*135+128],0,'no bow pressure on D')
+      if(k>280)for(const f of outputs[1][0])energy+=f*f
+    }
+    p.v.pose()
+    assert.equal(p.pose[18],0,'spare finger clear of D')
+    assert(p.pose[43]>.96,'E still stopped')
+    return energy
+  }
+  const caught=tail(cross()),free=tail(cross(true))
+  assert(caught>0&&caught<free/5,{caught,free})
+  for(const solo of [true,false]){
+    const {p,send,advance}=cross()
+    send({...e,effort:0});send({...d,solo})
+    if(!solo)send({...d,solo,string:2,stop:3})
+    advance(65);p.v.pose()
+    assert.equal(p.v.landed(),solo?2:6)
+    assert.equal(p.pose[18],0,'a return to open D cancels the touch')
+    assert(p.output[5*135+128]>0)
+  }
+})
+
 test('G5 two seconds of strokes and tendon pulls survive a delayed display packet',()=>{
   const {p,send,advance}=processor()
   let reading

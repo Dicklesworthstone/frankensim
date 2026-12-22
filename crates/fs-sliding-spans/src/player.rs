@@ -389,6 +389,9 @@ pub struct Player {
     last_load: [f64; 4],
     last_plane: [f64; 4],
     idle_steps: usize,
+    // Released open spans, eligible for a light spare-finger touch
+    // when the next single voice is established.
+    ringing: u8,
     pub firmness: f64,
     pub enabled: bool,
     pub recruited: bool,
@@ -595,6 +598,7 @@ impl Player {
             last_load: [0.; 4],
             last_plane: [0.; 4],
             idle_steps: 0,
+            ringing: 0,
             firmness: 1.,
             enabled: false,
             recruited: false,
@@ -617,6 +621,7 @@ impl Player {
         let carry = self.carry.take();
         let before = self.down;
         if pressed {
+            self.ringing &= !(1 << i);
             self.down |= 1 << i;
             self.target[i] = self.supports.board * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
@@ -637,6 +642,13 @@ impl Player {
                 self.arm.start(self.attack);
             }
         } else {
+            if before & (1 << i) != 0
+                && self.target[i] == 0.
+                && self.gesture[i].load > 0.
+                && self.stroke != Stroke::Standard
+            {
+                self.ringing |= 1 << i;
+            }
             self.down &= !(1 << i);
             self.connected[i] = false;
         }
@@ -807,6 +819,47 @@ impl Player {
             .effort(load, 1. / self.sounding().count_ones() as f64)
     }
 
+    // In a single line, let the old open string ring through the
+    // crossing. Once the new stop has settled, a free finger can take
+    // some of the old string's reaction without seating it. The same
+    // home positions and touch force as at rest. No extra bow contact.
+    fn quiet_open(&mut self, reach: f64) -> Option<f64> {
+        let (_, force) = self.rest?;
+        let (hold, ramp) = self.release?;
+        let age = self.dwell - hold as f64 * DT;
+        if age <= 0.
+            || self.ringing == 0
+            || self.stroke == Stroke::Standard
+            || !self.down.is_power_of_two()
+            || self.carry.is_some()
+        {
+            return None;
+        }
+        let lead = self.down.trailing_zeros() as usize;
+        let playing = self.fingers[lead];
+        let phase = age / (ramp as f64 * DT);
+        for (i, &home) in HOME.iter().enumerate() {
+            if self.ringing & (1 << i) == 0 {
+                continue;
+            }
+            if phase >= 2. && (self.fingers[i] == UP || self.digits[i].body.force == 0.) {
+                self.fingers[i] = UP;
+                self.ringing &= !(1 << i);
+                continue;
+            }
+            let x = self.goal + home;
+            // Don't cross the sounding finger or touch its neighbour
+            // with the edge of the same pad. The hand stays in position.
+            let dx = (x - self.target[lead]) * (i as f64 - playing as f64).signum();
+            if x > reach || playing == i || (playing != UP && dx < 0.011) {
+                continue;
+            }
+            self.fingers[i] = i;
+            self.target[i] = x;
+        }
+        Some(force * ease(phase.min(2. - phase)))
+    }
+
     pub fn step(
         &mut self,
         draw: f64,
@@ -826,6 +879,7 @@ impl Player {
                 release = 1. - ease(self.idle_steps.saturating_sub(hold) as f64 / unload as f64);
             }
             if self.idle_steps >= delay && (self.fingers[0] != UP || self.touch == [UP; 4]) {
+                self.ringing = 0;
                 let elapsed = (self.idle_steps - delay) as f64 * DT;
                 rest = Some(load * ease(elapsed / 0.12));
                 self.goal = self.anchor.min(reach - HOME[self.supports.count - 1]);
@@ -836,6 +890,7 @@ impl Player {
             }
             self.idle_steps += 1;
         }
+        let quiet = self.quiet_open(reach);
         let mut lane = self.arm.roll;
         if self.focus != 0 {
             lane = 0.5 * (self.focus.trailing_zeros() + 7 - self.focus.leading_zeros()) as f64;
@@ -887,6 +942,7 @@ impl Player {
                 continue;
             }
             let x = self.target[i];
+            let spare = quiet.filter(|_| self.focus & (1 << i) == 0);
             let d = &mut self.digits[id];
             if used & (1 << id) == 0 {
                 used |= 1 << id;
@@ -918,7 +974,7 @@ impl Player {
                     |j: usize| self.tension[j] / (self.lengths[j] * fraction * (1. - fraction));
                 let wire = stiffness(i) + if paired { stiffness(i + 1) } else { 0. };
                 let gap = self.supports.slope * at;
-                if let Some(load) = rest {
+                if let Some(load) = rest.or(spare) {
                     d.wire = wire;
                     d.gap = gap;
                     d.pads = pads;
@@ -927,7 +983,7 @@ impl Player {
                 } else {
                     d.step(wire, gap, if grip { self.firmness } else { 0. }, pads);
                 }
-                ready &= grip;
+                ready &= grip || spare.is_some();
             }
             let pad = self.anchor + HOME[id] + d.spread;
             self.stops[i] = if d.body.force == 0. {
@@ -937,7 +993,7 @@ impl Player {
             } else {
                 x
             };
-            ready &= d.body.seated > 0.96;
+            ready &= d.body.seated > 0.96 || spare.is_some();
         }
         // Keep the existing stop under load until the new finger seats.
         // Sound can travel past a partly seated pad to the lower stop.

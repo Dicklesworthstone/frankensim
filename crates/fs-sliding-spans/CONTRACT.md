@@ -349,6 +349,17 @@ Both durations round up separately to four-frame steps at 48 kHz. The
 unload must take at least one step and finish by the scheduled rest.
 A successful `ring_down` or `rest_after` clears this release setting.
 
+The same settings let a free pad quiet an open span after a Solo
+crossing. An open string must have carried bow load. During the next
+single sustained draw the hand waits `hold` frames, ramps the spare
+pad's target up to the rest load and back down over two `unload`
+intervals. The relaxed finger must be in reach, in order and at
+least 11 mm from a stopped lead finger (an assumed pad clearance).
+Slurred substitutions and chords take priority. This is a player
+choice. The string loses energy through the resulting contact. G3
+compares residual support force to a delayed reach and checks the
+bow stays on the sounding span through the touch and release.
+
 Standalone hosts start in Independent. Call `musician(1)` before the
 first note to enable the player. Change effort while playing or pass
 zero with all notes lifted to disable it. `pose()` exposes 48 floats.
