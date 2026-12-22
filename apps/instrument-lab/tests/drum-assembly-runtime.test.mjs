@@ -23,13 +23,20 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
-const pkgDir = process.env.FS_RUNTIME_WASM_PKG
-  ? path.resolve(process.env.FS_RUNTIME_WASM_PKG)
+const selected = process.env.FS_RUNTIME_WASM_WEB || process.env.FS_RUNTIME_WASM_PKG;
+const pkgDir = selected
+  ? path.resolve(selected)
   : path.resolve(repoRoot, 'crates/fs-runtime-wasm/pkg');
 
 const require = createRequire(import.meta.url);
 const wasmJsPath = path.join(pkgDir, 'fs_runtime_wasm.js');
 const hasWasmPkg = fs.existsSync(wasmJsPath);
+// A web build needs explicit initialization. The Node binding initializes itself.
+// A missing explicitly selected build is a test failure, never a skipped check.
+const api = selected || hasWasmPkg ? require(wasmJsPath) : null;
+if (api?.initSync) {
+  api.initSync({ module: fs.readFileSync(path.join(pkgDir, 'fs_runtime_wasm_bg.wasm')) });
+}
 
 function loadDrumAssets() {
   const fsim = new Uint8Array(fs.readFileSync(path.join(repoRoot, DRUM_STRIKE_ASSETS.assembly)));
@@ -64,7 +71,7 @@ test(
   'paired microphones on the pressure actuator agree with both independent native renders at four steps per frame',
   { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
   () => {
-    const { WasmRuntime } = require(wasmJsPath);
+    const { WasmRuntime } = api;
     const bytes = (rel) => new Uint8Array(fs.readFileSync(path.join(repoRoot, rel)));
     const session = AssemblyRuntimeSession.load(WasmRuntime,
       bytes('examples/assemblies/diaphragm_pressure_step.fsim'),
@@ -104,7 +111,7 @@ test(
   'drum_strike.fsim runs through apps/instrument-lab AssemblyRuntimeSession matching native Rust bits',
   { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
   () => {
-    const { WasmRuntime } = require(wasmJsPath);
+    const { WasmRuntime } = api;
     const { fsim, packs } = loadDrumAssets();
     let session;
     let audioSession;

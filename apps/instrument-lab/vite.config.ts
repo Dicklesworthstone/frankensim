@@ -30,14 +30,17 @@ function assemblyFiles(local: string): Map<string, string> {
     files.set(basename(path), resolve(here, "../..", path));
   }
   const shared = matrix.entries.find(e => e.crate_dir === "crates/fs-runtime-wasm" && e.features === "default");
-  const candidates = [local];
-  if (shared) candidates.push(dirname(resolve(here, "../..", shared.output_wasm)));
+  const preview = process.env.FS_RUNTIME_WASM_WEB;
+  const candidates = preview ? [resolve(preview)] : [local];
+  if (!preview && shared) candidates.push(dirname(resolve(here, "../..", shared.output_wasm)));
   const pair = ["fs_runtime_wasm.js", "fs_runtime_wasm_bg.wasm"];
   for (const dir of candidates) {
-    if (!pair.some(name => existsSync(join(dir, name)))) continue;
+    if (!preview && !pair.some(name => existsSync(join(dir, name)))) continue;
     for (const name of pair) {
       const path = join(dir, name);
-      if (!existsSync(path)) throw new Error(`Incomplete assembly binding: missing ${path}. Run bash tools/build-runtime-wasm.sh web`);
+      if (!existsSync(path) || !statSync(path).isFile()) {
+        throw new Error(`Incomplete assembly binding: missing ${path}. Run bash tools/build-runtime-wasm.sh web`);
+      }
       if (dir !== local) files.set(name, path);
     }
     return files;

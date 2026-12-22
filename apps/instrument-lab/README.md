@@ -118,6 +118,14 @@ current sources. The production build includes them and the selected runtime
 in the same content hash as their workers. The standalone development URL
 `live-drum-dev.html?engine=assembly` also remains available.
 
+To preview a new material reader alongside the installed one, set
+`FS_RUNTIME_WASM_WEB` to the absolute path of a separate web build's
+`OUT_DIR`. Both Vite and `tests/drum-assembly-runtime.test.mjs` use the
+`fs_runtime_wasm.js` and `fs_runtime_wasm_bg.wasm` pair from that directory
+with the current assemblies and packs. A missing file stops the preview.
+If a new material tag is refused, rebuild the reader against the current
+source. Keep the material uncertainty intact.
+
 The worker reads microphone offsets and interactive inputs from the runtime's
 descriptors and sends 48 kHz pressure samples to the existing AudioWorklet sink.
 The drum takes one mechanical step per sample. For a faster assembly, supply
