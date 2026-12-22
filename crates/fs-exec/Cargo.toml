@@ -25,7 +25,7 @@ fs-propcheck = { path = "../fs-propcheck" }
 workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-asupersync = { path = "../../../asupersync" }
+asupersync = { version = "0.7.0", path = "../../../asupersync" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-asupersync = { path = "../../../asupersync", default-features = false, features = ["wasm-browser-prod", "runtime-core", "proc-macros", "nightly-outcome-try"] }
+asupersync = { version = "0.7.0", path = "../../../asupersync", default-features = false, features = ["wasm-browser-prod", "runtime-core", "proc-macros", "nightly-outcome-try"] }

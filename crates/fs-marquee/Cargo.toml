@@ -19,7 +19,7 @@ fs-ledger = { path = "../fs-ledger" }
 fs-topols = { path = "../fs-topols" }
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync" }
+asupersync = { version = "0.7.0", path = "../../../asupersync" }
 fs-evidence = { path = "../fs-evidence" }
 fs-adjoint = { path = "../fs-adjoint", features = ["ledger-transpose"] }
 fs-alloc = { path = "../fs-alloc" }

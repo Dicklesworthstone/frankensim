@@ -19,7 +19,7 @@ fs-obs = { path = "../fs-obs" }
 fs-substrate = { path = "../fs-substrate" }
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync" }
+asupersync = { version = "0.7.0", path = "../../../asupersync" }
 
 [lints]
 workspace = true

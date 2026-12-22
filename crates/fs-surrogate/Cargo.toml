@@ -11,7 +11,7 @@ description = "Learned accelerators with guarantees (fs-surrogate): classical re
 layer = "L4"
 
 [dependencies]
-asupersync = { path = "../../../asupersync", optional = true }
+asupersync = { version = "0.7.0", path = "../../../asupersync", optional = true }
 fs-alloc = { path = "../fs-alloc", optional = true }
 fs-blake3 = { path = "../fs-blake3", optional = true }
 fs-cheb = { path = "../fs-cheb" }
@@ -44,7 +44,7 @@ quantized-pack = [
 ]
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync", features = ["test-internals"] }
+asupersync = { version = "0.7.0", path = "../../../asupersync", features = ["test-internals"] }
 
 [lints]
 workspace = true

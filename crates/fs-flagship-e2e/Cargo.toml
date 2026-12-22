@@ -84,7 +84,7 @@ fs-voi = { path = "../fs-voi" }
 fs-vpm = { path = "../fs-vpm" }
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync", features = ["test-internals"] }
+asupersync = { version = "0.7.0", path = "../../../asupersync", features = ["test-internals"] }
 fs-adjoint = { path = "../fs-adjoint", features = ["explanation-objects"] }
 fs-alloc = { path = "../fs-alloc" }
 fs-asbuilt = { path = "../fs-asbuilt" }

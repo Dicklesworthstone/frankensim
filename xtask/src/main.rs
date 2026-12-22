@@ -13008,6 +13008,156 @@ path = "src/h\u0069dden.rs"
         );
     }
 
+    /// Verify that the tracked `constellation.lock` `asupersync` entry matches
+    /// the single `asupersync` package resolved in `Cargo.lock` in both version
+    /// and revision (NFp4-01 / FD-ASUP-01).
+    ///
+    /// Revision resolution policy:
+    /// - When `Cargo.lock` carries a `git+...#<sha>` source for `asupersync`,
+    ///   compare `<sha>` directly against `constellation.lock`'s `git_head`.
+    /// - When `Cargo.lock` resolves `asupersync` by path (`../asupersync`, no
+    ///   `source` field in `Cargo.lock`), verify that `../asupersync/Cargo.toml`
+    ///   declares the same version and, whenever `../asupersync/.git` is
+    ///   present, that the release tag `v<version>` peels to `git_head` and
+    ///   `git show <git_head>:Cargo.toml` declares `<version>`. (Comparing the
+    ///   tagged release commit rather than live `HEAD` keeps the test valid as
+    ///   sibling development advances on `../asupersync` `main`.)
+    #[test]
+    fn constellation_asupersync_matches_cargo_lock() {
+        let tracked_constellation = include_str!("../../constellation.lock");
+        let tracked_cargo_lock = include_str!("../../Cargo.lock");
+
+        let (recorded_hash, rows) =
+            parse_lock_rows(tracked_constellation).expect("tracked constellation.lock is valid");
+        let computed_hash = format!(
+            "{:016x}",
+            fnv1a64(
+                lock_rows_identity(&rows)
+                    .expect("tracked constellation.lock rows are unique")
+                    .as_bytes()
+            )
+        );
+        assert_eq!(recorded_hash, computed_hash);
+
+        let asup_row = rows
+            .iter()
+            .find(|row| row.lib == "asupersync")
+            .expect("constellation.lock must contain an asupersync row");
+        assert_eq!(
+            asup_row.git_head.len(),
+            40,
+            "asupersync git_head must be a 40-hex commit SHA, got {}",
+            asup_row.git_head
+        );
+        assert!(
+            asup_row
+                .git_head
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "asupersync git_head must be lowercase hex, got {}",
+            asup_row.git_head
+        );
+
+        // 1. Version match: Cargo.lock resolves exactly one asupersync matching constellation.lock.
+        assert_eq!(
+            verify_runtime_identity(tracked_cargo_lock, &asup_row.version),
+            Ok(()),
+            "Cargo.lock asupersync must match constellation.lock"
+        );
+
+        // 2. Revision match: inspect optional Cargo.lock `source` and sibling `../asupersync`.
+        let statements = toml_statements(tracked_cargo_lock).expect("parse tracked Cargo.lock");
+        let mut asup_sources: Vec<Option<String>> = Vec::new();
+        for table in statements
+            .chunk_by(|_, next| matches!(next, CasualManifestStatement::Assignment { .. }))
+        {
+            let Some((
+                CasualManifestStatement::Table {
+                    path, array: true, ..
+                },
+                fields,
+            )) = table.split_first()
+            else {
+                continue;
+            };
+            if !casual_manifest_key_is(path, &["package"]) {
+                continue;
+            }
+            let get_str = |key_name: &str| {
+                fields.iter().find_map(|field| match field {
+                    CasualManifestStatement::Assignment { key, value, .. }
+                        if casual_manifest_key_is(key, &[key_name]) =>
+                    {
+                        casual_manifest_string(value).ok()
+                    }
+                    _ => None,
+                })
+            };
+            if get_str("name").as_deref() == Some("asupersync") {
+                asup_sources.push(get_str("source"));
+            }
+        }
+        assert_eq!(
+            asup_sources.len(),
+            1,
+            "expected exactly one asupersync package in Cargo.lock"
+        );
+        if let Some(src) = &asup_sources[0] {
+            if let Some(rev) = src
+                .strip_prefix("git+")
+                .and_then(|rest| rest.rsplit_once('#'))
+                .map(|(_, r)| r)
+            {
+                assert_eq!(
+                    rev, asup_row.git_head,
+                    "Cargo.lock git revision must match constellation.lock git_head"
+                );
+            }
+        } else {
+            let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("xtask sits directly under workspace root");
+            let asup_dir = ws_root
+                .parent()
+                .expect("workspace sits beside sibling directories")
+                .join("asupersync");
+            let sibling_manifest = std::fs::read_to_string(asup_dir.join("Cargo.toml"))
+                .expect("sibling ../asupersync/Cargo.toml must be readable");
+            assert_eq!(
+                first_version_in(&sibling_manifest).as_deref(),
+                Some(asup_row.version.as_str()),
+                "sibling ../asupersync/Cargo.toml version must match constellation.lock"
+            );
+            if asup_dir.join(".git").exists() {
+                let tag_spec = format!("v{}^{{commit}}", asup_row.version);
+                let tag_commit = git_out(&asup_dir, &["rev-parse", &tag_spec])
+                    .expect("release tag v<version> must resolve in ../asupersync");
+                assert_eq!(
+                    tag_commit, asup_row.git_head,
+                    "tag {tag_spec} in ../asupersync must point to constellation.lock git_head"
+                );
+                let pinned_spec = format!("{}:Cargo.toml", asup_row.git_head);
+                let pinned_manifest = git_out(&asup_dir, &["show", &pinned_spec])
+                    .expect("Cargo.toml at constellation.lock git_head must be readable");
+                assert_eq!(
+                    first_version_in(&pinned_manifest).as_deref(),
+                    Some(asup_row.version.as_str()),
+                    "Cargo.toml at constellation.lock git_head must declare {}",
+                    asup_row.version
+                );
+            }
+        }
+
+        // 3. Negative control: historical pre-change mismatch (0.5.0 pin vs 0.6.2 lock) fails.
+        let pre_change_lock = "[[package]]\nname = \"asupersync\"\nversion = \"0.6.2\"\n";
+        let err = verify_runtime_identity(pre_change_lock, "0.5.0")
+            .expect_err("0.5.0 constellation pin against 0.6.2 Cargo.lock must disagree");
+        assert!(
+            err.contains("0.6.2") && err.contains("0.5.0"),
+            "disagreement error must name both versions, got: {err}"
+        );
+    }
+
     #[test]
     fn tracked_constellation_lock_is_self_consistent_and_schema_bound() {
         let tracked = include_str!("../../constellation.lock");

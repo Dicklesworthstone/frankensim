@@ -39,7 +39,7 @@ fs-thermochem = { path = "../fs-thermochem", optional = true }
 fs-viz = { path = "../fs-viz", optional = true }
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync" }
+asupersync = { version = "0.7.0", path = "../../../asupersync" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ga = { path = "../fs-ga" }
 fs-lbm = { path = "../fs-lbm" }

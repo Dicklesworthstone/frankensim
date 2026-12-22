@@ -23,7 +23,7 @@ fs-rand = { path = "../fs-rand" }
 fs-rep-sdf = { path = "../fs-rep-sdf" }
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync" }
+asupersync = { version = "0.7.0", path = "../../../asupersync" }
 
 [lints]
 workspace = true

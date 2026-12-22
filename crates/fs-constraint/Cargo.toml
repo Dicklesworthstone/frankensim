@@ -25,7 +25,7 @@ fs-opt = { path = "../fs-opt" }
 fs-qty = { path = "../fs-qty" }
 
 [dev-dependencies]
-asupersync = { path = "../../../asupersync" }
+asupersync = { version = "0.7.0", path = "../../../asupersync" }
 fs-alloc = { path = "../fs-alloc" }
 
 [lints]
