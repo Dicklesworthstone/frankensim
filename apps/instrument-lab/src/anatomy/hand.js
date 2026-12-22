@@ -49,12 +49,19 @@ class Surface {
   }
   point(x,y,z,col,scale=1,opacity=1){
     const p=this.positions,c=this.colours,k=this.cursor;
-    // On the first draw we are still counting vertices. Use the
-    // same precision before blending as on subsequent GPU updates.
-    p[k]=Math.fround(x);p[k+1]=Math.fround(y);p[k+2]=Math.fround(z);
-    const j=k/3*this.channels;
-    c[j]=col.r*scale;c[j+1]=col.g*scale;c[j+2]=col.b*scale;
-    if(this.channels===4)c[j+3]=opacity;
+    // Grow ordinary arrays only while building topology. Round positions
+    // before blending, but keep first-draw colours at full precision.
+    // Subsequent indexed stores always target the Float32 GPU attributes.
+    if(this.faces){
+      p.push(Math.fround(x),Math.fround(y),Math.fround(z));
+      c.push(col.r*scale,col.g*scale,col.b*scale);
+      if(this.channels===4)c.push(opacity);
+    }else{
+      p[k]=x;p[k+1]=y;p[k+2]=z;
+      const j=k/3*this.channels;
+      c[j]=col.r*scale;c[j+1]=col.g*scale;c[j+2]=col.b*scale;
+      if(this.channels===4)c[j+3]=opacity;
+    }
     this.cursor+=3;
     return k/3;
   }
