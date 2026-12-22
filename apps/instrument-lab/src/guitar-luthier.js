@@ -940,21 +940,39 @@ export function vibratingWire(root,card,index,material){
       }
       uv.needsUpdate=true;
     }
-    for(let i=first;i<=n;i++){
-      const back=i<tail, f=back?0:(n-i)/divisions;
-      let dy=side*f,dz=d.section[PIN+index]*f;
-      if(!back){
-        let a=(n-i)*HARMONICS;
-        for(let j=0;j<HARMONICS;j++){
-          const s=basis[a++];
-          dz+=s*d.section[k+j];dy+=s*d.section[k+j+HARMONICS];
-        }
-      }
+    const section=d.section,pin=section[PIN+index];
+    function ring(i,dy,dz){
       const y=neutralY[i]+scale*dy,z=neutralZ[i]+scale*dz;
       for(let s=3*i*stride;s<3*(i+1)*stride;s+=3){
         xyz[s+1]=y+normal[s+1]*radius;
         xyz[s+2]=z+normal[s+2]*radius;
       }
+    }
+    let i=first;
+    for(;i<tail;i++)ring(i,side*0,pin*0);
+    // Leave a whole number of four-station groups after the first ring.
+    for(;i<=tail+divisions%4;i++){
+      const f=(n-i)/divisions;
+      let dy=side*f,dz=pin*f,a=(n-i)*HARMONICS;
+      for(let j=0;j<HARMONICS;j++){
+        const s=basis[a++];
+        dz+=s*section[k+j];dy+=s*section[k+j+HARMONICS];
+      }
+      ring(i,dy,dz);
+    }
+    // Share the coefficient loads, keeping the sum in mode order at each station.
+    for(;i<=n;i+=4){
+      const t=n-i,f0=t/divisions,f1=(t-1)/divisions,f2=(t-2)/divisions,f3=(t-3)/divisions;
+      let y0=side*f0,z0=pin*f0,y1=side*f1,z1=pin*f1;
+      let y2=side*f2,z2=pin*f2,y3=side*f3,z3=pin*f3;
+      let a=t*HARMONICS;
+      for(let j=0;j<HARMONICS;j++,a++){
+        const z=section[k+j],y=section[k+j+HARMONICS];
+        const s0=basis[a],s1=basis[a-HARMONICS],s2=basis[a-2*HARMONICS],s3=basis[a-3*HARMONICS];
+        z0+=s0*z;y0+=s0*y;z1+=s1*z;y1+=s1*y;
+        z2+=s2*z;y2+=s2*y;z3+=s3*z;y3+=s3*y;
+      }
+      ring(i,y0,z0);ring(i+1,y1,z1);ring(i+2,y2,z2);ring(i+3,y3,z3);
     }
     // Sweep the highlight along the deflected string. Measuring the
     // same azimuth on either side cancels its radius in the tangent.
