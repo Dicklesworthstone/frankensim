@@ -1,10 +1,9 @@
-//! Phase E5 canonical contribution gate for `frankensim-ext-gas-chemistry-ladder-paqh`
-//! (`e5.chemistry`):
+//! Phase E5 chemistry ladder tests (`fs-gas`, cleaned under `frankensim-rc-1109-root-3gc12.29.22`):
 //! 1. Pinned mechanism provenance (`MechanismProvenanceReceipt`) refusing bare
 //!    `"latest"` / unversioned tags and binding Cantera 3.2.0 `h2o2.yaml` exact commit/blob.
-//! 2. Mechanical `CalibrationSplit` anti-validation-laundering enforcement over
-//!    `WiebeCombustionCard` (`Estimated` by default; `ValidatedPerDataset` ONLY on
-//!    disjoint blind validation; calibration-row reuse refused with `ValidationLaundering`).
+//! 2. Synthetic recovery & anti-laundering contract test for `CalibrationSplit`
+//!    over `WiebeCombustionCard` (NO measured CFR engine dataset is present here;
+//!    real empirical validation is gated by `frankensim-rc-1109-root-3gc12.29.62`).
 //! 3. Stiff homogeneous constant-volume H2/O2/N2 autoignition (`IsochoricReactor`)
 //!    audited against the pinned Cantera 3.2.0 reference (`1200 K -> 2490.187 K` in 0.1 ms)
 //!    with `BackwardEuler` vs `Sdirk2` work-precision comparison, exact element/energy
@@ -52,7 +51,7 @@ fn canonical_h2_o2_n2_amounts(
 }
 
 #[test]
-fn g0_mechanism_provenance_and_wiebe_calibration_split_anti_laundering() {
+fn g0_mechanism_provenance_and_wiebe_synthetic_recovery_anti_laundering() {
     // 1. Pinned mechanism provenance succeeds; bare "latest" / unpinned commit strictly refused!
     let (_mech, prov) =
         MechanismProvenanceReceipt::cantera_h2o2_pinned(HydrogenCalorics::ContinuousAt300K)
@@ -87,7 +86,10 @@ fn g0_mechanism_provenance_and_wiebe_calibration_split_anti_laundering() {
         Err(CombustionLadderError::UnpinnedMechanismProvenance(_))
     ));
 
-    // 2. Wiebe card validation split: disjoint blind holdout promotes to ValidatedPerDataset!
+    // 2. Wiebe card synthetic recovery & anti-laundering contract test.
+    //    Synthetic self-perturbed observations test residual computation and
+    //    split-leakage refusal ONLY — NOT real CFR engine validation (real
+    //    validation requires a measured dataset file under .29.62).
     let card = WiebeCombustionCard {
         start_angle_rad: -0.25,
         duration_rad: 1.0,
@@ -97,41 +99,41 @@ fn g0_mechanism_provenance_and_wiebe_calibration_split_anti_laundering() {
         evaporation_cooling_j: 15.0,
         authority: ClosureAuthority::Estimated,
     };
-    let val_obs: Vec<WiebeCycleObservation> = [0.0, 0.25, 0.5, 0.75, 1.0]
+    let synth_obs: Vec<WiebeCycleObservation> = [0.0, 0.25, 0.5, 0.75, 1.0]
         .iter()
         .enumerate()
         .map(|(i, &tau)| {
             let th = card.start_angle_rad + tau * card.duration_rad;
-            // Small synthetic experimental measurement scatter (+/- 0.004):
             let offset = if i % 2 == 0 { 0.003 } else { -0.004 };
             let obs = (card.burn_fraction(th) + offset).clamp(0.0, 1.0);
             WiebeCycleObservation {
-                cycle_id: format!("VAL-{i:02}"),
+                cycle_id: format!("SYNTH-REC-{i:02}"),
                 theta_rad: th,
                 observed_burn_fraction: obs,
             }
         })
         .collect();
     let clean_split = CalibrationSplit {
-        calibration_dataset_ref: "cfr-cal-set-A".into(),
-        validation_dataset_ref: "cfr-blind-set-B".into(),
+        calibration_dataset_ref: "synthetic-cal-fixture-A".into(),
+        validation_dataset_ref: "synthetic-recovery-fixture-B".into(),
         calibration_cycle_ids: vec!["CAL-00".into(), "CAL-01".into(), "CAL-02".into()],
-        validation_observations: val_obs.clone(),
+        validation_observations: synth_obs.clone(),
     };
-    let rcpt = validate_wiebe_calibration_split(&card, &clean_split, 0.01, true, &mut || false)
+    // Verify synthetic residual computation without claiming validated status:
+    let rec = validate_wiebe_calibration_split(&card, &clean_split, 0.01, false, &mut || false)
         .unwrap();
-    assert!(matches!(
-        rcpt.earned_authority,
-        ClosureAuthority::ValidatedPerDataset { .. }
-    ));
-    assert!(rcpt.max_abs_error <= 0.0041 && rcpt.rmse_burn_fraction > 0.0);
+    assert!(
+        (rec.max_abs_error - 0.004).abs() < 1.0e-12 && rec.rmse_burn_fraction > 0.0,
+        "synthetic recovery must recover the planted 0.004 max error, got {}",
+        rec.max_abs_error
+    );
 
-    // Tight accuracy bar without promotion refusal downgrades honestly to Estimated:
+    // Tight accuracy bar downgrades honestly to Estimated:
     let est = validate_wiebe_calibration_split(&card, &clean_split, 0.001, false, &mut || false)
         .unwrap();
     assert_eq!(est.earned_authority, ClosureAuthority::Estimated);
 
-    // Hostile validation-laundering fixture 1: calibration cycle ID scored in validation MUST refuse!
+    // Hostile validation-laundering fixture 1: calibration cycle ID scored in holdout MUST refuse!
     let mut laundered = clean_split.clone();
     laundered.validation_observations[1].cycle_id = "CAL-01".into();
     assert!(matches!(
@@ -139,9 +141,9 @@ fn g0_mechanism_provenance_and_wiebe_calibration_split_anti_laundering() {
         Err(CombustionLadderError::ValidationLaundering { .. })
     ));
 
-    // Hostile validation-laundering fixture 2: identical calibration & validation dataset refs refused!
+    // Hostile validation-laundering fixture 2: identical calibration & holdout dataset refs refused!
     let mut same_ref = clean_split;
-    same_ref.validation_dataset_ref = "cfr-cal-set-A".into();
+    same_ref.validation_dataset_ref = "synthetic-cal-fixture-A".into();
     assert!(matches!(
         validate_wiebe_calibration_split(&card, &same_ref, 0.05, true, &mut || false),
         Err(CombustionLadderError::ValidationLaundering { .. })

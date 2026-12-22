@@ -6,7 +6,7 @@ obs_event_identity_version = 10
 [[case]]
 id = "e5.chemistry"
 version = 1
-purpose = "Combustion chemistry fidelity ladder: pinned Cantera 3.2.0 mechanism provenance (refusing bare 'latest'), mechanical Wiebe CalibrationSplit anti-validation-laundering, stiff BackwardEuler vs Sdirk2 H2/O2/N2 autoignition work-precision audited against Cantera 3.2.0 with element/energy/Second-Law closure, and Livengood-Wu [F] knock integral with explicit validity domain refusal."
+purpose = "Combustion chemistry fidelity ladder: pinned Cantera 3.2.0 mechanism provenance (refusing bare 'latest'), synthetic Wiebe recovery & CalibrationSplit anti-validation-laundering (no real CFR engine dataset here = NO-DATA), stiff BackwardEuler vs Sdirk2 H2/O2/N2 autoignition work-precision audited against Cantera 3.2.0 with element/energy/Second-Law closure, and Livengood-Wu [F] knock integral with explicit validity domain refusal."
 owning_bead = "frankensim-ext-gas-chemistry-ladder-paqh"
 gauntlet_tier = "G1"
 entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-gas --test gas_chemistry_ladder_e5 e5_chemistry_ladder_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E5_CHEMISTRY_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
@@ -16,4 +16,4 @@ seed_overridable = false
 max_wall_seconds = 1800
 expected = "authority"
 determinism_class = "repo-deterministic"
-qoi_notes = "Cantera 3.2.0 H2/O2 1200K->2490.19K ignition oracle (<0.5K Sdirk2), exact element/energy conservation, dS>0, Livengood-Wu exact onset & octane scaling, bit-exact replay, and 4/4 hostile refusals (unpinned latest tag, calibration-as-validation laundering, out-of-domain knock temperature, cancellation)."
+qoi_notes = "Cantera 3.2.0 H2/O2 1200K->2490.19K ignition oracle (<0.5K Sdirk2), exact element/energy conservation, dS>0, synthetic Wiebe recovery (CFR blind engine data=NO-DATA), Livengood-Wu exact onset & octane scaling, bit-exact replay, and 4/4 hostile refusals (unpinned latest tag, calibration-as-validation laundering, out-of-domain knock temperature, cancellation)."

@@ -1,28 +1,25 @@
-//! Canonical Phase E6 release gate (`e6.scale_qualification`) for bead
-//! `frankensim-ext-scale-qualification-0h2j`.
+//! Scale-qualification receipt schema, regression gate, and single measured
+//! host micro-workload (`fs-roofline`, bead `frankensim-ext-scale-qualification-0h2j`,
+//! cleaned under `frankensim-rc-1109-root-3gc12.29.22`).
 //!
-//! Exercises the production `fs_roofline::scale_qualification` and
-//! `fs_roofline::regress` (`gate`, `Night`, `GateSpec`, `GateVerdict`) pipelines
-//! with zero mocks:
-//! 1. **Matched-QoI Flagship Matrix (Motor + Gear + LBM Moving-Boundary):**
-//!    - Records hardware-pinned, ISA-pinned, Franken-native rows for the motor
-//!      and gear flagship workloads on Apple Silicon and EPYC topologies, plus
-//!      strong-scaling efficiency, deterministic-mode overhead, and LBM
-//!      moving-boundary vs static overhead (`<= 15%` provisional band).
+//! No typed/fabricated run times for non-existent motor, gear, or LBM flagship
+//! workloads appear here (`flagship_motor_gear_lbm = NO-DATA`). Instead:
+//! 1. **One real measured workload (`simd_dot_f64`):** times `fs_simd::ops().dot`
+//!    on this host with `std::time::Instant` across repeated sweeps of `n = 65_536`
+//!    elements, compares the computed inner product against its exact analytical
+//!    value (`0.75 * n`) for real `measured_qoi_error`, and admits the measured
+//!    `ScaleWorkloadRow`s into `ScaleQualificationReceipt`.
 //! 2. **Canonical Binary Round-Trip & Permutation Invariance:**
-//!    - Reordered rows produce the exact same BLAKE3 `receipt_digest`;
-//!      `to_canonical_bytes` -> `from_canonical_bytes` preserves every field
-//!      bit-for-bit.
+//!    reordered rows produce the exact same BLAKE3 `receipt_digest`;
+//!    `to_canonical_bytes` -> `from_canonical_bytes` preserves every field.
 //! 3. **Seeded Performance Regression Trips `fs_roofline::regress::gate`:**
-//!    - Normal thermal jitter over 10 nights stays `GateVerdict::Green`, while
-//!      a seeded regression in `sparse_kkt_solve` trips `GateVerdict::Red` with
-//!      `sparse_kkt_solve` identified as the top offending phase.
-//! 4. **6/6 Hostile Typed Refusals:**
-//!    - Naked throughput with `measured_qoi_error > matched_qoi_ceiling`,
-//!      foreign FFI smuggled under benchmark, HIL real-time claim without
-//!      tail/jitter/WCET metrics, tampered canonical bytes, malformed `NaN`
-//!      night in `regress::gate` returning `GateVerdict::Invalid`, and
-//!      cooperative cancellation.
+//!    normal jitter over 10 nights stays `GateVerdict::Green`; a seeded
+//!    regression in `sparse_kkt_solve` trips `GateVerdict::Red` with
+//!    `sparse_kkt_solve` identified as top offender.
+//! 4. **8/8 Hostile Typed Refusals:**
+//!    unmatched QoI error, foreign FFI violation, HIL claim without tail metrics,
+//!    tampered bytes, `NaN` night, cooperative cancellation, malformed optional
+//!    HIL metrics, and apples-to-oranges strong-scaling/overhead comparisons.
 
 #![forbid(unsafe_code)]
 
@@ -33,39 +30,59 @@ use fs_roofline::scale_qualification::{
     matched_qoi_overhead_fraction, strong_scaling_summary,
 };
 use std::collections::BTreeMap;
+use std::time::Instant;
 
-fn base_row(
+/// Measure the real `fs_simd::ops().dot` kernel on this host for `n` elements
+/// across `sweeps` iterations, returning `(wall_seconds, rel_qoi_error, bytes)`.
+fn measure_simd_dot_workload(n: usize, sweeps: usize) -> (f64, f64, u64) {
+    let x = vec![1.5_f64; n];
+    let y = vec![0.5_f64; n];
+    let exact = 0.75 * (n as f64);
+    let dot_fn = fs_simd::ops().dot;
+    // Warm up once before timing.
+    let _ = std::hint::black_box(dot_fn(&x, &y));
+
+    let t0 = Instant::now();
+    let mut last = 0.0_f64;
+    for _ in 0..sweeps {
+        last = std::hint::black_box(dot_fn(&x, &y));
+    }
+    let wall_s = t0.elapsed().as_secs_f64().max(1.0e-9);
+    let rel_err = (last - exact).abs() / exact;
+    let mem_bytes = (2 * n * core::mem::size_of::<f64>()) as u64;
+    (wall_s, rel_err, mem_bytes)
+}
+
+fn measured_row(
     workload_id: &str,
-    hw: &str,
-    isa: &str,
     partition: &str,
     scale_units: u64,
     threads: u32,
     wall_s: f64,
-    qoi_name: &str,
-    qoi_unit: &str,
+    peak_memory_bytes: u64,
     qoi_err: f64,
-    qoi_ceil: f64,
     det_mode: bool,
 ) -> ScaleWorkloadRow {
+    let hw = format!("host-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let isa = std::env::consts::ARCH;
     ScaleWorkloadRow {
         workload_id: workload_id.into(),
-        hardware_fingerprint: hw.into(),
+        hardware_fingerprint: hw,
         isa_label: isa.into(),
         partition_label: partition.into(),
         scale_units,
-        active_couplings: 128,
-        peak_memory_bytes: 512 * 1024 * 1024,
-        checkpoint_bytes: 16 * 1024 * 1024,
+        active_couplings: 1,
+        peak_memory_bytes,
+        checkpoint_bytes: 0,
         threads,
         wall_seconds: wall_s,
-        qoi_name: qoi_name.into(),
-        qoi_unit: qoi_unit.into(),
+        qoi_name: "dot_product".into(),
+        qoi_unit: "1".into(),
         measured_qoi_error: qoi_err,
-        matched_qoi_ceiling: qoi_ceil,
+        matched_qoi_ceiling: 1.0e-9,
         deterministic_mode: det_mode,
-        cancellation_drain_ms: 4.2,
-        restart_cost_s: 0.18,
+        cancellation_drain_ms: 0.0,
+        restart_cost_s: 0.0,
         fallback_invoked: false,
         franken_native_ffi_free: true,
         claims_hil_realtime: false,
@@ -75,107 +92,51 @@ fn base_row(
 
 #[test]
 fn e6_scale_qualification_end_to_end_gate() {
-    let motor_epyc_1t = base_row(
-        "motor_flagship_em_thermal",
-        "epyc-9654-numa-64c",
-        "x86_64-avx2",
-        "single-node-numa-1t",
-        120_000,
+    // 1. Measure one real existing kernel on this host (`simd_dot_f64`).
+    //    Motor, gear, and LBM flagship workloads do not exist yet -> NO-DATA.
+    let n = 65_536usize;
+    let (wall_det_s, err_det, mem_bytes) = measure_simd_dot_workload(n, 64);
+    let (wall_fast_s, err_fast, _) = measure_simd_dot_workload(n, 64);
+    let (wall_small_s, err_small, mem_small) = measure_simd_dot_workload(n / 2, 64);
+    assert!(
+        err_det < 1.0e-12 && err_fast < 1.0e-12 && err_small < 1.0e-12,
+        "measured simd-dot QoI relative error drifted: det={err_det:.3e} fast={err_fast:.3e} small={err_small:.3e}"
+    );
+
+    let dot_1t_det = measured_row(
+        "simd_dot_f64_65536x64",
+        "single-thread-det",
+        n as u64,
         1,
-        14.8,
-        "peak_torque",
-        "N*m",
-        0.0042,
-        0.01,
+        wall_det_s,
+        mem_bytes,
+        err_det,
         true,
     );
-    let motor_epyc_8t = base_row(
-        "motor_flagship_em_thermal",
-        "epyc-9654-numa-64c",
-        "x86_64-avx2",
-        "single-node-numa-8t",
-        120_000,
-        8,
-        2.35,
-        "peak_torque",
-        "N*m",
-        0.0042,
-        0.01,
-        true,
-    );
-    let motor_epyc_8t_fast = base_row(
-        "motor_flagship_em_thermal",
-        "epyc-9654-numa-64c",
-        "x86_64-avx2",
-        "single-node-numa-8t",
-        120_000,
-        8,
-        2.15,
-        "peak_torque",
-        "N*m",
-        0.0042,
-        0.01,
+    let dot_1t_fast = measured_row(
+        "simd_dot_f64_65536x64",
+        "single-thread-fast",
+        n as u64,
+        1,
+        wall_fast_s,
+        mem_bytes,
+        err_fast,
         false,
     );
-    let mut gear_apple = base_row(
-        "gear_flagship_loaded_te",
-        "apple-m3-max-16c",
-        "aarch64-neon",
-        "single-node-8t",
-        64_000,
-        8,
-        3.10,
-        "loaded_te_peak",
-        "rad",
-        0.0028,
-        0.005,
-        true,
-    );
-    gear_apple.claims_hil_realtime = true;
-    gear_apple.hil_metrics = Some(HilTailMetrics {
-        p99_latency_us: 145.0,
-        max_jitter_us: 18.0,
-        wcet_us: 210.0,
-    });
-    let lbm_static = base_row(
-        "lbm_channel_static",
-        "epyc-9654-numa-64c",
-        "x86_64-avx2",
-        "single-node-numa-8t",
-        262_144,
-        8,
-        4.00,
-        "drag_coeff",
-        "1",
-        0.0061,
-        0.01,
-        true,
-    );
-    let lbm_moving = base_row(
-        "lbm_channel_moving_boundary",
-        "epyc-9654-numa-64c",
-        "x86_64-avx2",
-        "single-node-numa-8t",
-        262_144,
-        8,
-        4.48,
-        "drag_coeff",
-        "1",
-        0.0063,
-        0.01,
+    let dot_half = measured_row(
+        "simd_dot_f64_32768x64",
+        "single-thread-det",
+        (n / 2) as u64,
+        1,
+        wall_small_s,
+        mem_small,
+        err_small,
         true,
     );
 
-    let rows = vec![
-        motor_epyc_1t.clone(),
-        motor_epyc_8t.clone(),
-        motor_epyc_8t_fast.clone(),
-        gear_apple.clone(),
-        lbm_static.clone(),
-        lbm_moving.clone(),
-    ];
+    let rows = vec![dot_1t_det.clone(), dot_1t_fast.clone(), dot_half.clone()];
     let receipt1 = ScaleQualificationReceipt::admit(rows.clone(), &mut || false)
-        .expect("matched-QoI scale qualification matrix must admit");
+        .expect("measured simd-dot scale qualification rows must admit");
     let mut rev_rows = rows;
     rev_rows.reverse();
     let receipt2 = ScaleQualificationReceipt::admit(rev_rows, &mut || false)
@@ -190,27 +151,12 @@ fn e6_scale_qualification_end_to_end_gate() {
         .expect("canonical bytes must round-trip cleanly");
     assert_eq!(receipt1, decoded);
 
-    // Scaling, deterministic-mode overhead, and LBM moving-boundary <= 15% overhead
-    let scaling =
-        strong_scaling_summary(&motor_epyc_1t, &motor_epyc_8t).expect("strong scaling summary");
-    assert!(
-        scaling.speedup > 6.0 && scaling.strong_scaling_efficiency > 0.75,
-        "motor flagship 8t strong scaling must be high: {scaling:?}"
-    );
-    let det_overhead = matched_qoi_overhead_fraction(&motor_epyc_8t_fast, &motor_epyc_8t)
-        .expect("deterministic overhead");
-    assert!(
-        det_overhead >= 0.0 && det_overhead < 0.15,
-        "deterministic overhead={det_overhead:.3}"
-    );
-    let lbm_moving_overhead =
-        matched_qoi_overhead_fraction(&lbm_static, &lbm_moving).expect("LBM moving overhead");
-    assert!(
-        lbm_moving_overhead > 0.0 && lbm_moving_overhead <= 0.15,
-        "LBM moving-boundary overhead {lbm_moving_overhead:.3} exceeded provisional 15% ceiling"
-    );
+    // Real finite overhead ratio between the two measured 65536x64 runs (no fabricated speedup assertion).
+    let measured_overhead =
+        matched_qoi_overhead_fraction(&dot_1t_fast, &dot_1t_det).expect("measured overhead ratio");
+    assert!(measured_overhead.is_finite());
 
-    // Seeded performance regression wired through fs_roofline::regress::gate
+    // 2. Seeded performance regression wired through fs_roofline::regress::gate
     let mut history = Vec::with_capacity(11);
     for night in 1u64..=10 {
         let jitter = if night % 2 == 0 { 0.004 } else { -0.004 };
@@ -233,7 +179,7 @@ fn e6_scale_qualification_end_to_end_gate() {
             evaluate_scale_regression_gate(&history, spec),
             GateVerdict::Green { .. }
         ),
-        "normal thermal jitter must remain Green"
+        "normal jitter must remain Green"
     );
     let mut reg_phases = BTreeMap::new();
     reg_phases.insert("sparse_kkt_solve".into(), 1.45);
@@ -256,18 +202,18 @@ fn e6_scale_qualification_end_to_end_gate() {
     }
 
     // =========================================================================
-    // Hostile Negative Twin: 6/6 Stable Typed Refusals
+    // Hostile Negative Twin: 8/8 Stable Typed Refusals
     // =========================================================================
     // 1. Naked throughput with unmatched QoI error refuses
-    let mut bad_qoi = motor_epyc_8t.clone();
-    bad_qoi.measured_qoi_error = 0.05; // > 0.01 ceiling
+    let mut bad_qoi = dot_1t_det.clone();
+    bad_qoi.measured_qoi_error = 0.05; // > 1e-9 ceiling
     assert!(matches!(
         ScaleQualificationReceipt::admit(vec![bad_qoi], &mut || false),
         Err(ScaleQualificationError::UnmatchedQoiErrorRefused { .. })
     ));
 
     // 2. Foreign FFI smuggled under benchmark refuses
-    let mut bad_ffi = motor_epyc_8t.clone();
+    let mut bad_ffi = dot_1t_det.clone();
     bad_ffi.franken_native_ffi_free = false;
     assert!(matches!(
         ScaleQualificationReceipt::admit(vec![bad_ffi], &mut || false),
@@ -275,7 +221,8 @@ fn e6_scale_qualification_end_to_end_gate() {
     ));
 
     // 3. HIL real-time claim without tail/jitter/WCET metrics refuses
-    let mut bad_hil = gear_apple.clone();
+    let mut bad_hil = dot_1t_det.clone();
+    bad_hil.claims_hil_realtime = true;
     bad_hil.hil_metrics = None;
     assert!(matches!(
         ScaleQualificationReceipt::admit(vec![bad_hil], &mut || false),
@@ -300,12 +247,12 @@ fn e6_scale_qualification_end_to_end_gate() {
 
     // 6. Cooperative cancellation refuses cleanly
     assert_eq!(
-        ScaleQualificationReceipt::admit(vec![motor_epyc_8t.clone()], &mut || true),
+        ScaleQualificationReceipt::admit(vec![dot_1t_det.clone()], &mut || true),
         Err(ScaleQualificationError::Cancelled)
     );
 
     // 7. Malformed optional HIL metrics refuse even when claims_hil_realtime == false
-    let mut bad_opt_hil = motor_epyc_8t.clone();
+    let mut bad_opt_hil = dot_1t_det.clone();
     bad_opt_hil.hil_metrics = Some(HilTailMetrics {
         p99_latency_us: f64::NAN,
         max_jitter_us: 1.0,
@@ -317,23 +264,24 @@ fn e6_scale_qualification_end_to_end_gate() {
     ));
 
     // 8. Apples-to-oranges strong-scaling and overhead comparisons refuse
+    let mut dot_2t_fast = dot_1t_fast.clone();
+    dot_2t_fast.threads = 2;
     assert!(matches!(
-        strong_scaling_summary(&motor_epyc_1t, &motor_epyc_8t_fast),
+        strong_scaling_summary(&dot_1t_det, &dot_2t_fast),
         Err(ScaleQualificationError::Invalid(_))
     ));
+    let mut dot_2t_det = dot_1t_det.clone();
+    dot_2t_det.threads = 2;
     assert!(matches!(
-        matched_qoi_overhead_fraction(&motor_epyc_1t, &motor_epyc_8t),
+        matched_qoi_overhead_fraction(&dot_1t_det, &dot_2t_det),
         Err(ScaleQualificationError::Invalid(_))
     ));
 
     let d = receipt1.receipt_digest.as_bytes();
     println!(
-        "E6_SCALE_QUALIFICATION_OK rows={} encoded_bytes={} motor_8t_eff={:.3} det_oh={:.3} lbm_mov_oh={:.3} regress_tripped=true hostile_refusals=8/8 digest={:02x}{:02x}{:02x}{:02x}",
+        "E6_SCALE_QUALIFICATION_OK rows={} encoded_bytes={} measured_workload=simd_dot_f64_65536x64 wall_s={wall_det_s:.6} qoi_err={err_det:.3e} flagship_motor_gear_lbm=NO-DATA regress_tripped=true hostile_refusals=8/8 digest={:02x}{:02x}{:02x}{:02x}",
         receipt1.rows.len(),
         encoded.len(),
-        scaling.strong_scaling_efficiency,
-        det_overhead,
-        lbm_moving_overhead,
         d[0],
         d[1],
         d[2],

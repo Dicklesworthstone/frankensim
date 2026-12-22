@@ -6,7 +6,7 @@ obs_event_identity_version = 10
 [[case]]
 id = "e7.competitive_ledger"
 version = 1
-purpose = "CompetitiveCapabilityLedger and black-box comparison suite (fs-benchmark): exact versioned whole-machine decks (genset, motor drive, gear TE) at matched QoI error, input-permutation invariance, canonical BLAKE3 binary round-trip, explicit no-universal-superiority boundary, and 6/6 hostile typed refusals."
+purpose = "CompetitiveCapabilityLedger schema, serialization, and boundary-refusal contract tests (fs-benchmark): neutral schema fixtures, input-permutation invariance, canonical BLAKE3 binary round-trip, explicit no-universal-superiority boundary, and 6/6 hostile typed refusals. No rival tools measured here (rivals_measured = NO-DATA; real external benchmarks live under frankensim-rc-1109-root-3gc12.29.9)."
 owning_bead = "frankensim-ext-competitive-ledger-9651"
 gauntlet_tier = "G1"
 entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-benchmark --test competitive_ledger_e7 e7_competitive_ledger_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E7_COMPETITIVE_LEDGER_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
@@ -16,4 +16,4 @@ seed_overridable = false
 max_wall_seconds = 1800
 expected = "authority"
 determinism_class = "repo-deterministic"
-qoi_notes = "Whole-machine decks (genset_transient, motor_drive_cycle, gear_transmission_error) pinned to exact tool versions/hardware/settings at matched QoI error bands; permutation-invariant BLAKE3 ledger digest; bit-exact canonical binary round-trip; 6/6 hostile refusals (unversioned tool, license boundary, universal superiority, unmatched QoI/units, byte tamper, cancellation)."
+qoi_notes = "Ledger schema/contract tests on neutral schema.fixture.* rows (rivals_measured=NO-DATA; no invented rivals); permutation-invariant BLAKE3 ledger digest; bit-exact canonical binary round-trip; 6/6 hostile refusals (unversioned tool, license boundary, universal superiority, unmatched QoI/units, byte tamper, cancellation)."

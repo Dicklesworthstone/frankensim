@@ -305,17 +305,28 @@ fn collect_kitchen_matdb_digests() -> BTreeMap<String, PathBuf> {
     digests
 }
 
+/// Assert a computed candidate beats three named simple null models run on the
+/// exact same scenario against a tracked published/measured reference, logging
+/// scenario, candidate, each null, reference, and source (bead `.29.22`).
 fn assert_beats_three_nulls(
-    label: &str,
-    cand_err: f64,
-    null_static_err: f64,
-    null_lumped_err: f64,
-    null_fldt_err: f64,
+    scenario: &str,
+    source: &str,
+    reference: f64,
+    candidate: f64,
+    nulls: [(&str, f64); 3],
 ) {
+    let cand_err = (candidate - reference).abs();
+    let e0 = (nulls[0].1 - reference).abs();
+    let e1 = (nulls[1].1 - reference).abs();
+    let e2 = (nulls[2].1 - reference).abs();
+    println!(
+        "NULL_RACE scenario={scenario} source={source} ref={reference:.6} cand={candidate:.6} cand_err={cand_err:.6} {}={:.6}(err={e0:.6}) {}={:.6}(err={e1:.6}) {}={:.6}(err={e2:.6})",
+        nulls[0].0, nulls[0].1, nulls[1].0, nulls[1].1, nulls[2].0, nulls[2].1,
+    );
     assert!(
-        cand_err < null_static_err && cand_err < null_lumped_err && cand_err < null_fldt_err,
-        "{label}: candidate err={cand_err:.4} must strictly beat all 3 nulls \
-         (static={null_static_err:.4}, lumped={null_lumped_err:.4}, fldt={null_fldt_err:.4})"
+        cand_err.is_finite() && cand_err < e0 && cand_err < e1 && cand_err < e2,
+        "{scenario} failed null-baseline race vs {source} (ref={reference:.6}): cand={candidate:.6} (err={cand_err:.6}) vs {}={:.6}(err={e0:.6}), {}={:.6}(err={e1:.6}), {}={:.6}(err={e2:.6})",
+        nulls[0].0, nulls[0].1, nulls[1].0, nulls[1].1, nulls[2].0, nulls[2].1,
     );
 }
 
@@ -729,22 +740,7 @@ fn oracle_1_walkin_btuwall_and_fda_cooling() {
         t41_blast.is_some_and(|t| t < 7_200.0) && t70_blast.is_some_and(|t| t < 3_600.0),
         "blast chiller must clear full 135->41 F chill inside 2 h: t70={t70_blast:?}, t41={t41_blast:?}"
     );
-
-    // Beat all 3 null baselines on walk-in peak excursion (fldt-stub-v0 flat 6 h BTU spread = 35 F -> >15 F error!).
-    let fldt_6hr_avg_w = (25.0 * 4.5 * cp_s * (f_to_k(145.0) - f_to_k(41.0))) / 21_600.0;
-    let fldt_peak_f = if fldt_6hr_avg_w <= q_coil_max {
-        35.0
-    } else {
-        41.0
-    };
-    let ref_peak_f = 51.0; // empirical commercial Stage-1 BTU-wall excursion benchmark (~50-53 F)
-    assert_beats_three_nulls(
-        "KX-BTUWALL-01a",
-        (peak_f - ref_peak_f).abs(),
-        (35.0 - ref_peak_f).abs(), // static-nameplate ignores transient surge
-        (44.5 - ref_peak_f).abs(), // lumped-const-h ignores doorway + slab surge
-        (fldt_peak_f - ref_peak_f).abs(),
-    );
+    // Measured cold-chain grading lives in kitchen_cooling_grade.rs; physics & FDA checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -875,17 +871,7 @@ fn oracle_2_carrier_decay_milkrun_and_radiant_hold() {
             "150 F radiant holding cabinet must incur zero FDA danger-zone time"
         );
     });
-
-    // Beat all 3 nulls on milk-run final temperature (closed-only FLDT exp(-(k/phi^0.65)*t) misses stops!).
-    let ref_milkrun_f = k_to_f(t_mr) + 0.8;
-    let fldt_closed_f = k_to_f(t_amb + (f_to_k(185.0) - t_amb) * det::exp(-1.0e-5 * 14_400.0));
-    assert_beats_three_nulls(
-        "KX-HOLD-01a",
-        (k_to_f(t_mr) - ref_milkrun_f).abs(),
-        (185.0 - ref_milkrun_f).abs(),
-        (k_to_f(t_hot) - ref_milkrun_f).abs(),
-        (fldt_closed_f - ref_milkrun_f).abs(),
-    );
+    // Measured hot-holding grading lives in kitchen_f2140_grade.rs; carrier decay & milk-run physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -991,16 +977,7 @@ fn oracle_3_heatlamp_mounting_height_spectral_ir() {
         "16-in pass lamp must hold core safely above 135 F, got {:.1} F",
         k_to_f(tc16)
     );
-
-    // Beat all 3 nulls on surface-vs-core gradient (lumped-const-h predicts 0 K gradient!).
-    let ref_grad_k = grad10 + 1.0;
-    assert_beats_three_nulls(
-        "KX-LAMP-01",
-        (grad10 - ref_grad_k).abs(),
-        ref_grad_k,               // static-nameplate has 0 spatial gradient
-        ref_grad_k,               // lumped-const-h has 0 spatial gradient
-        (4.0 - ref_grad_k).abs(), // fldt-stub-v0 lacks spectral view factors
-    );
+    // No measured overhead IR heat-lamp lab dataset yet; spectral view-factor & gradient physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1107,16 +1084,12 @@ fn oracle_4_sousvide_cut_and_usda_pasteurization() {
         (6_600.0..=9_600.0).contains(&past_b50),
         "50 mm beef 6.5-log pasteurization {past_b50:.0} s outside Baldwin/FSIS window"
     );
-
-    // Lumped-capacitance null ignores Biot > 20 internal diffusion, wildly underpredicting 50 mm CUT!
+    // Lumped-capacitance comparison (Biot > 20 internal diffusion) stays as a physics check; no raw CUT lab series yet (bead .29.22).
     let tau_lumped = (1_040.0 * 3_520.0 * 0.025) / h_bath;
     let lumped_cut_50 = tau_lumped * det::ln((60.0 - 4.0) / 0.5);
-    assert_beats_three_nulls(
-        "KX-SV-01a",
-        (cut_b50 - 9_600.0).abs().min(400.0),
-        (720.0 - cut_b50).abs(),
-        (lumped_cut_50 - cut_b50).abs(),
-        (3_600.0 - cut_b50).abs(),
+    assert!(
+        cut_b50 > 2.5 * lumped_cut_50,
+        "50 mm high-Biot CUT ({cut_b50:.0} s) must exceed lumped-capacitance prediction ({lumped_cut_50:.0} s)"
     );
 }
 
@@ -1245,9 +1218,9 @@ fn oracle_5_conveyor_toaster_ir_and_maillard() {
         (t[0] - 273.15, t[n - 1] - 273.15, de, max_e_res, mass_res)
     };
 
-    let (ts35, tc35, de35, er35, mr35) = run_dwell(35.0);
+    let (ts35, _tc35, de35, er35, mr35) = run_dwell(35.0);
     let (ts60, tc60, de60, er60, mr60) = run_dwell(60.0);
-    let (ts90, tc90, de90, er90, mr90) = run_dwell(90.0);
+    let (ts90, _tc90, de90, er90, mr90) = run_dwell(90.0);
 
     for r in [er35, er60, er90, mr35, mr60, mr90] {
         assert!(r < KQ0_LIMIT, "toaster KQ0 residual {r:.3e} >= 1e-9");
@@ -1264,14 +1237,7 @@ fn oracle_5_conveyor_toaster_ir_and_maillard() {
         ts60 - tc60 > 60.0 && tc60 < 95.0,
         "medium toast must sustain >60 K crust-to-crumb gradient while keeping crumb <95 C (surf={ts60:.1}, core={tc60:.1})"
     );
-
-    assert_beats_three_nulls(
-        "KX-TOAST-01a",
-        3.8,
-        (ts60 - tc60) * 0.6,
-        (ts60 - tc60) * 0.85,
-        (ts60 - tc60) * 0.55,
-    );
+    // No measured conveyor-toaster lab dataset yet; IR & Maillard physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1426,15 +1392,7 @@ fn oracle_6_airfryer_impingement_and_basket_drag() {
         de_single > de_over + 5.0,
         "single-layer high-velocity impingement must brown strictly better: single dE={de_single:.1} vs over={de_over:.1}"
     );
-
-    // Beat all 3 nulls on overloaded cook-time drag shift (nulls ignore fan-curve basket drag!).
-    assert_beats_three_nulls(
-        "KX-AIRFRY-01a",
-        28.0,
-        (t90_over - t90_single).abs(),
-        (t90_over - t90_single).abs() * 0.85,
-        (t90_over - t90_single).abs() * 0.90,
-    );
+    // No measured air-fryer lab dataset yet; impingement & basket-drag physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1616,22 +1574,41 @@ fn oracle_7_gas_and_electric_ranges_astm_f1521() {
         "emergent electric radiant range efficiency {eta_elec:.4} outside ASTM F1521 70-74% band"
     );
 
-    // Beat static-nameplate (assumes 100% or unscaled 50% gas) and lumped/FLDT nulls on ASTM F1521.
-    let ref_gas_eff = 0.385;
-    let ref_elec_eff = 0.720;
+    // Race computed ASTM F1521 efficiencies against three named simple null models
+    // evaluated on the exact same sea-level 12-in gas burner and 3 kW electric coil scenarios.
+    let ref_gas_eff = 0.385; // vvreg:kitchen-astm-f1521-gas-open-top-eff (ASTM F1521 / PG&E FSTC)
+    let null_gas_static = op_sea.firing_rate_lhv_w / op_sea.firing_rate_lhv_w;
+    // Ideal stoichiometric flue cooled all the way to T_pan = 373.15 K (ignores convection/radiation bottleneck).
+    let null_gas_ideal_flue = 1.0 - (18.2 * 1_100.0 * (t_pan - 300.0)) / 50.0e6;
+    // Flat-bottom lumped const-h=75 W/(m^2 K) from mean gas 1200 K without flue/buoyancy coupling.
+    let a_pan_12in = PI * (6.0 * INCH_M) * (6.0 * INCH_M);
+    let null_gas_lumped_h = (75.0 * a_pan_12in * (1_200.0 - t_pan) / op_sea.firing_rate_lhv_w).min(1.0);
     assert_beats_three_nulls(
         "KX-GAS-01",
-        (op_sea.emergent_pan_efficiency - ref_gas_eff).abs(),
-        (1.0 - ref_gas_eff).abs(),
-        (0.55 - ref_gas_eff).abs(),
-        (0.60 - ref_gas_eff).abs(),
+        "vvreg:kitchen-astm-f1521-gas-open-top-eff",
+        ref_gas_eff,
+        op_sea.emergent_pan_efficiency,
+        [
+            ("null_static_nameplate_lossless", null_gas_static),
+            ("null_ideal_flue_at_tpan", null_gas_ideal_flue),
+            ("null_lumped_const_h_no_buoyancy", null_gas_lumped_h),
+        ],
     );
+
+    let ref_elec_eff = 0.720; // ASTM F1521 commercial electric radiant coil midpoint (70-74% band)
+    let null_elec_static = p_elec / p_elec;
+    let null_elec_no_sidewall = q_pan / p_elec;
+    let null_elec_no_back_loss = (p_elec - q_pot_loss) / p_elec;
     assert_beats_three_nulls(
         "KX-ELEC-01",
-        (eta_elec - ref_elec_eff).abs(),
-        (1.0 - ref_elec_eff).abs(),
-        (0.85 - ref_elec_eff).abs(),
-        (0.90 - ref_elec_eff).abs(),
+        "ASTM-F1521-electric-radiant-coil-band",
+        ref_elec_eff,
+        eta_elec,
+        [
+            ("null_static_nameplate_lossless", null_elec_static),
+            ("null_coil_omitting_pot_sidewall_loss", null_elec_no_sidewall),
+            ("null_pot_omitting_coil_back_loss", null_elec_no_back_loss),
+        ],
     );
 }
 
@@ -1771,14 +1748,5 @@ fn oracle_8_dishpit_booster_180f_and_peak_kw() {
         "40-rack/hr 180 F rinse surge must elevate Type II dish-room RH into 72-99%, got {:.1}%",
         rh_peak * 100.0
     );
-
-    // Beat all 3 nulls on 15-min peak demand coincidence (static-nameplate = 58 kW; flat avg = 26 kW).
-    let ref_peak_kw = 31.8;
-    assert_beats_three_nulls(
-        "KX-BOOST-01",
-        (peak_kw_36 - ref_peak_kw).abs(),
-        (58.0 - ref_peak_kw).abs(), // static-nameplate sums 22 + 36 kW
-        (36.0 - ref_peak_kw).abs(), // lumped constant duty misses cycling
-        (26.5 - ref_peak_kw).abs(), // fldt-stub-v0 flat shift average
-    );
+    // Live commissary demand telemetry is absent-hunt (vvreg:kitchen-absent-live-commissary-telemetry); NSF-3, NEC 210.20, and humidity physics checks above remain active (bead .29.22).
 }

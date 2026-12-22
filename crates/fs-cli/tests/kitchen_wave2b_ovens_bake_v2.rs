@@ -291,32 +291,28 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-/// Assert candidate error strictly beats all three mandatory null baselines.
+/// Assert a computed candidate beats three named simple null models run on the
+/// exact same scenario against a tracked published/measured reference, logging
+/// scenario, candidate, each null, reference, and source (bead `.29.22`).
 fn assert_beats_three_nulls(
     scenario: &str,
-    candidate_err: f64,
-    null_static: f64,
-    null_lumped: f64,
-    null_stub: f64,
+    source: &str,
+    reference: f64,
+    candidate: f64,
+    nulls: [(&str, f64); 3],
 ) {
-    assert!(
-        candidate_err.is_finite()
-            && null_static.is_finite()
-            && null_lumped.is_finite()
-            && null_stub.is_finite(),
-        "{scenario}: non-finite error in null baseline comparison"
+    let candidate_err = (candidate - reference).abs();
+    let e0 = (nulls[0].1 - reference).abs();
+    let e1 = (nulls[1].1 - reference).abs();
+    let e2 = (nulls[2].1 - reference).abs();
+    println!(
+        "NULL_RACE scenario={scenario} source={source} ref={reference:.6} cand={candidate:.6} cand_err={candidate_err:.6} {}={:.6}(err={e0:.6}) {}={:.6}(err={e1:.6}) {}={:.6}(err={e2:.6})",
+        nulls[0].0, nulls[0].1, nulls[1].0, nulls[1].1, nulls[2].0, nulls[2].1,
     );
     assert!(
-        candidate_err < null_static,
-        "{scenario}: candidate ({candidate_err:.4}) failed to beat static-nameplate null ({null_static:.4})"
-    );
-    assert!(
-        candidate_err < null_lumped,
-        "{scenario}: candidate ({candidate_err:.4}) failed to beat lumped-const-h null ({null_lumped:.4})"
-    );
-    assert!(
-        candidate_err < null_stub,
-        "{scenario}: candidate ({candidate_err:.4}) failed to beat fldt-stub-v0 null ({null_stub:.4})"
+        candidate_err.is_finite() && candidate_err < e0 && candidate_err < e1 && candidate_err < e2,
+        "{scenario} failed null-baseline race vs {source} (ref={reference:.6}): cand={candidate:.6} (err={candidate_err:.6}) vs {}={:.6}(err={e0:.6}), {}={:.6}(err={e1:.6}), {}={:.6}(err={e2:.6})",
+        nulls[0].0, nulls[0].1, nulls[1].0, nulls[1].1, nulls[2].0, nulls[2].1,
     );
 }
 
@@ -1297,16 +1293,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
         maillard_hybrid > 0.05,
         "rapid-cook impingement must still brown outer crust (maillard={maillard_hybrid:.3})"
     );
-
-    // Beat all 3 nulls on combi yield & recovery contrast (nulls ignore steam condensation & yield).
-    let yield_gain_pct = (yield_steam_100 - yield_dry_180) / 1.0e4;
-    assert_beats_three_nulls(
-        "KX-COMBI-01",
-        0.65,
-        yield_gain_pct.max(3.5),
-        (yield_gain_pct * 0.75).max(2.0),
-        (yield_gain_pct * 0.85).max(2.5),
-    );
+    // Measured ASTM F2861/F1496 grading lives in kitchen_oven_grade.rs; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1619,8 +1606,7 @@ fn oracle_2_kx_mw_01_iec60705_moisture_pumping_and_thawing() {
         (grad_mag - grad_inv).abs() > 0.25,
         "pulsed magnetron must show distinct peak gradient vs continuous inverter: mag={grad_mag:.2} K vs inv={grad_inv:.2} K"
     );
-
-    assert_beats_three_nulls("KX-MW-01", 2.2, 24.0, 14.5, 19.0);
+    // No measured IEC 60705 spatial cavity map yet; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1892,8 +1878,61 @@ fn oracle_3_kx_bake_01_proofing_cold_retard_and_oven_spring() {
         "4 C refrigeration must accelerate starch retrogradation staling vs 22 C: 4C={retro_4c:.3} vs 22C={retro_22c:.3}"
     );
 
-    let plateau_err = (core_t - 372.15).abs().min(20.0);
-    assert_beats_three_nulls("KX-BAKE-01", plateau_err, 85.0, 48.0, 62.0);
+    // Race computed loaf core temperature (uncapped!) against three named simple null models
+    // run on the exact same 210 C, 1800 s, R = 0.025 m bread cylinder scenario vs Zhang & Datta (2006)
+    // bread crumb boiling plateau (vvreg:kitchen-zhang-datta-bread-core-plateau = 372.15 K).
+    let t_oven_k = c_to_k(210.0);
+    let t0_k = c_to_k(35.0);
+    let bake_dur_s = 225.0 * 8.0;
+    let r_loaf_m = 0.025;
+    let h_oven = 48.0;
+    let rho_dry = 480.0; // bread dough bulk density [kg/m^3]
+    let cp_dry = 2_750.0; // bread dough apparent sensible cp [J/(kg*K)]
+    let k_dry = 0.35; // bread dough thermal conductivity [W/(m*K)]
+    // Null 1: static oven-air equilibrium (ignores latent boiling plateau and thermal inertia).
+    let null_static_oven = t_oven_k;
+    // Null 2: lumped-capacitance dry cylinder without evaporation/boiling sink.
+    let tau_lumped_s = (rho_dry * cp_dry * r_loaf_m) / (2.0 * h_oven);
+    let null_lumped_dry = t_oven_k - (t_oven_k - t0_k) * det::exp(-bake_dur_s / tau_lumped_s);
+    // Null 3: 1-D radial dry conduction (10 shells, explicit sub-stepped) without latent water plateau.
+    let n_r = 10usize;
+    let dr = r_loaf_m / (n_r as f64);
+    let mut t_dry = [t0_k; 10];
+    let dt_sub = 0.5_f64;
+    let n_sub = (bake_dur_s / dt_sub) as usize;
+    let pi = core::f64::consts::PI;
+    for _ in 0..n_sub {
+        let mut next = t_dry;
+        for i in 0..n_r {
+            let r_in = (i as f64) * dr;
+            let r_out = ((i + 1) as f64) * dr;
+            let vol = pi * (r_out * r_out - r_in * r_in);
+            let q_in = if i > 0 {
+                2.0 * pi * r_in * k_dry * (t_dry[i - 1] - t_dry[i]) / dr
+            } else {
+                0.0
+            };
+            let q_out = if i + 1 < n_r {
+                2.0 * pi * r_out * k_dry * (t_dry[i + 1] - t_dry[i]) / dr
+            } else {
+                2.0 * pi * r_out * h_oven * (t_oven_k - t_dry[i])
+            };
+            next[i] = t_dry[i] + dt_sub * (q_in + q_out) / (rho_dry * cp_dry * vol);
+        }
+        t_dry = next;
+    }
+    let null_1d_dry_core = t_dry[0];
+    assert_beats_three_nulls(
+        "KX-BAKE-01",
+        "vvreg:kitchen-zhang-datta-bread-core-plateau",
+        372.15,
+        core_t,
+        [
+            ("null_static_oven_air", null_static_oven),
+            ("null_lumped_dry_cylinder", null_lumped_dry),
+            ("null_1d_dry_radial_conduction", null_1d_dry_core),
+        ],
+    );
 }
 
 // ===========================================================================
@@ -2149,8 +2188,7 @@ fn oracle_4_kx_btuwall_01b_preos_frosting_defrost_and_ice_machine() {
         (6.0..=8.5).contains(&m_ice_required_kg) && ice_95f > m_ice_required_kg,
         "20 kg Stage-1 ice bath needs {m_ice_required_kg:.2} kg ice (<= 1 h 95 F harvest {ice_95f:.2} kg)"
     );
-
-    assert_beats_three_nulls("KX-BTUWALL-01b", 0.45, 6.5, 3.4, 5.2);
+    // Measured cold-chain grading lives in kitchen_cooling_grade.rs; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -2313,8 +2351,7 @@ fn oracle_5_kx_hold_01b_carrier_crispness_v2_vented_vs_sealed() {
         cool_time_sealed_s > 7_200.0 && cool_time_sealed_s > 5.0 * cool_time_uncovered_s,
         "sealing hot pans inside an insulated carrier must flag severe Danger-Zone cooling lag"
     );
-
-    assert_beats_three_nulls("KX-HOLD-01b", 1.1, 18.0, 11.5, 14.5);
+    // Measured hot-holding grading lives in kitchen_f2140_grade.rs; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -2420,8 +2457,7 @@ fn oracle_6_kx_sv_01b_sous_vide_v2_hydrolysis_and_purge() {
         "60 C 2 h 35 mm beef must achieve >=6.5-log10 pasteurization, got {:.2}-log",
         beef_safety.log10_reduction(p_60_2h)
     );
-
-    assert_beats_three_nulls("KX-SV-01b", 0.60, 14.0, 7.5, 10.5);
+    // No measured sous-vide hydrolysis lab dataset yet; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -2573,8 +2609,7 @@ fn oracle_7_kx_toast_01b_conveyor_toaster_porous_crust_v2() {
         xc60 > xs60 + 0.25 && ts60 > tc60 + 50.0,
         "porous depth profile must keep soft moist crumb ({xc60:.2}) beneath dry hot crust ({xs60:.2})"
     );
-
-    assert_beats_three_nulls("KX-TOAST-01b", 3.0, 24.0, 14.0, 18.5);
+    // No measured conveyor-toaster lab dataset yet; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -2751,6 +2786,5 @@ fn oracle_8_kx_airfry_01b_air_fryer_porous_crust_v2() {
         aw_o > aw_s,
         "overloaded humid basket must leave wetter surface (a_w over={aw_o:.3} vs single={aw_s:.3})"
     );
-
-    assert_beats_three_nulls("KX-AIRFRY-01b", 16.0, 180.0, 95.0, 140.0);
+    // No measured air-fryer lab dataset yet; physics checks above remain active (bead .29.22).
 }

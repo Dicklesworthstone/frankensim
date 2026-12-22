@@ -6,7 +6,7 @@ obs_event_identity_version = 10
 [[case]]
 id = "e7.design_studies"
 version = 1
-purpose = "E7 robust design-optimization synthesis (fs-dfo + fs-robust): adjoint-verified PMSM cogging optimization with NSGA-II colored Pareto atlas, nonsmooth Geneva pin-slot CMA-ES CVaR/DRO minimization, evidence-monotone Gaussian conjugate twin update, canonical BLAKE3 replay, and 7/7 hostile refusals."
+purpose = "Optimizer and UQ contract tests on made-up analytical/piecewise test functions (fs-dfo + fs-robust): smooth harmonic FD gradient + NSGA-II Pareto atlas, piecewise-kinked CMA-ES CVaR/DRO minimization, Gaussian conjugate update, canonical BLAKE3 replay, and 7/7 hostile refusals. Real machine studies (gear efficiency, cogging, engine with knock, Geneva) = NO-DATA; bead uoib stays open and must not close on this test."
 owning_bead = "frankensim-ext-e7-design-studies-uoib"
 gauntlet_tier = "G1"
 entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-dfo --test design_studies_e7 e7_design_studies_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E7_DESIGN_STUDIES_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
@@ -16,4 +16,4 @@ seed_overridable = false
 max_wall_seconds = 1800
 expected = "authority"
 determinism_class = "repo-deterministic"
-qoi_notes = "PMSM D8 FD gradient err < 1e-7, OOS CVaR drop > 40%, DRO drop, Hoeffding LCB >= 0.85, NSGA-II atlas HV > 100; Geneva CMA-ES OOS CVaR drop > 45%; exact conjugate twin std contraction + KL > 0; canonical BLAKE3 round-trip and 7/7 typed refusals."
+qoi_notes = "Synthetic smooth harmonic test fn FD gradient err < 1e-7, OOS CVaR drop > 40%, DRO drop, Hoeffding LCB >= 0.85, NSGA-II atlas HV > 100; synthetic piecewise-kinked test fn CMA-ES OOS CVaR drop > 45%; conjugate std contraction + KL > 0; real_machine_studies=NO-DATA; canonical BLAKE3 round-trip and 7/7 typed refusals."

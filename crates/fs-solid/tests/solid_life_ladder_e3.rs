@@ -11,8 +11,9 @@
 //! 5. PO-24 dependency-aware competing failure-mode system reliability
 //!    (Fréchet--Hoeffding bounds, Genz bivariate copula verified against Sheppard's
 //!    theorem, multivariate Ditlevsen bimodal bounds, unverified independence refusal).
-//! 6. Coupon->Component blind holdout validation ladder with binding NO-CLAIM
-//!    authority (ASTM E466/E647 pin cannot promote, leakage & scope mismatch refused).
+//! 6. Coupon->Component life ladder synthetic recovery and NO-CLAIM boundary
+//!    contract tests (ASTM E466/E647 pin and calibration fit cannot promote,
+//!    leakage & scope mismatch refused; real blind holdout data = NO-DATA).
 //! 7. Conservative internal-state transfer across adaptive remesh with exact
 //!    volume integral conservation and bounds preservation.
 
@@ -297,7 +298,7 @@ fn g1_paris_crack_growth_exact_integral_cohesive_fracture_and_johnson_cook() {
 }
 
 #[test]
-fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder() {
+fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_life_ladder_synthetic_recovery() {
     // 1. Exact Sheppard theorem check on Genz bivariate normal CDF: Phi_2(0, 0; rho) == 1/4 + asin(rho)/(2*pi):
     for &rho in &[-0.99, -0.95, -0.75, -0.3, 0.0, 0.3, 0.75, 0.95, 0.99] {
         let computed = bivariate_normal_cdf(0.0, 0.0, rho).unwrap();
@@ -420,41 +421,65 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
         Err(LifeLadderError::TooManyItems { .. })
     ));
 
-    // 3. Coupon -> Component Blind Holdout Ladder + Binding NO-CLAIM Enforcement:
+    // 3. Coupon -> Component Life Ladder Synthetic Recovery + Binding NO-CLAIM Contract:
+    //    No measured component holdout data exists here (real blind holdout data and
+    //    promotion rules belong to bead frankensim-rc-1109-root-3gc12.29.62).
+    //    Predictions are computed by the real `SnCurve` solver on synthetic stress
+    //    amplitudes rather than typed literals; authority stays non-promoted.
     let cal_ctx = demo_claim_context("coupon-smooth-Kt=1.0", "hcf_axial");
     let comp_ctx = demo_claim_context("notched-shaft-Kt=2.1", "hcf_axial");
-    let cal_ids = ["C01", "C02", "C03", "C04"];
-    let holdout = vec![
+    let cal_ids = ["SYNTH-CAL-01", "SYNTH-CAL-02", "SYNTH-CAL-03", "SYNTH-CAL-04"];
+    let sn_synth = SnCurve::new(
+        demo_scope("E3-synthetic-recovery-SN"),
+        vec![
+            SnPoint { amplitude_pa: 100.0e6, cycles_to_failure: 16.0e6 },
+            SnPoint { amplitude_pa: 200.0e6, cycles_to_failure: 1.0e6 },
+            SnPoint { amplitude_pa: 500.0e6, cycles_to_failure: 25_600.0 },
+        ],
+        None,
+    )
+    .unwrap();
+    let pred_1 = sn_synth.cycles_to_failure(235.0e6).unwrap().unwrap();
+    let pred_2 = sn_synth.cycles_to_failure(340.0e6).unwrap().unwrap();
+    let pred_3 = sn_synth.cycles_to_failure(465.0e6).unwrap().unwrap();
+    // Synthetic recovery targets are fixed deterministic offsets from the analytical
+    // S-N power law N_ref(sigma) = 1e6 * (200e6 / sigma)^4 (not measured experiments):
+    let n_ref = |amp_pa: f64| {
+        let r = 200.0e6 / amp_pa;
+        let r2 = r * r;
+        1.0e6 * r2 * r2
+    };
+    let synth_records = vec![
         LifeObservation {
-            specimen_id: "H01".into(),
-            observed_cycles: 4.8e5,
-            predicted_cycles: 5.2e5,
-            lower_pred_cycles: 3.0e5,
-            upper_pred_cycles: 8.5e5,
+            specimen_id: "SYNTH-REC-01".into(),
+            observed_cycles: n_ref(235.0e6) * 0.92,
+            predicted_cycles: pred_1,
+            lower_pred_cycles: pred_1 * 0.60,
+            upper_pred_cycles: pred_1 * 1.65,
         },
         LifeObservation {
-            specimen_id: "H02".into(),
-            observed_cycles: 1.35e5,
-            predicted_cycles: 1.18e5,
-            lower_pred_cycles: 0.8e5,
-            upper_pred_cycles: 2.0e5,
+            specimen_id: "SYNTH-REC-02".into(),
+            observed_cycles: n_ref(340.0e6) * 1.14,
+            predicted_cycles: pred_2,
+            lower_pred_cycles: pred_2 * 0.60,
+            upper_pred_cycles: pred_2 * 1.65,
         },
         LifeObservation {
-            specimen_id: "H03".into(),
-            observed_cycles: 2.9e4,
-            predicted_cycles: 3.4e4,
-            lower_pred_cycles: 1.8e4,
-            upper_pred_cycles: 5.5e4,
+            specimen_id: "SYNTH-REC-03".into(),
+            observed_cycles: n_ref(465.0e6) * 0.85,
+            predicted_cycles: pred_3,
+            lower_pred_cycles: pred_3 * 0.60,
+            upper_pred_cycles: pred_3 * 1.65,
         },
     ];
-    // ASTM E466/E647 pin earns StandardConformanceOnly and MUST refuse promotion to component-life Validated!
+    // ASTM E466/E647 pin earns StandardConformanceOnly and MUST refuse promotion:
     let astm_pin = evaluate_life_holdout_ladder(
         LifeValidationTier::Coupon,
         LifeEvidenceKind::StandardMethodPin,
         &cal_ctx,
         &cal_ctx,
         &cal_ids,
-        &holdout,
+        &synth_records,
         2.0,
         false,
         &mut || false,
@@ -469,7 +494,7 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
             &cal_ctx,
             &comp_ctx,
             &cal_ids,
-            &holdout,
+            &synth_records,
             2.0,
             true,
             &mut || false,
@@ -477,39 +502,73 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
         Err(LifeLadderError::StandardConformanceCannotPromote)
     );
 
-    // Disjoint blind holdout succeeds honestly with exact predictive error reporting:
-    let blind = evaluate_life_holdout_ladder(
+    // Synthetic recovery evaluated honestly as CalibrationFit (never promoted):
+    let synth_recovery = evaluate_life_holdout_ladder(
         LifeValidationTier::FeatureComponent,
-        LifeEvidenceKind::BlindHoldoutExperiment,
+        LifeEvidenceKind::CalibrationFit,
         &cal_ctx,
         &comp_ctx,
         &cal_ids,
-        &holdout,
+        &synth_records,
         1.5,
-        true,
+        false,
         &mut || false,
     )
     .unwrap();
-    assert_eq!(blind.earned_authority, LifeClaimAuthority::BlindHoldoutValidated);
-    assert!(blind.component_life_validated);
-    assert!(blind.max_life_factor_error < 1.25 && blind.interval_coverage == 1.0);
+    assert_eq!(synth_recovery.earned_authority, LifeClaimAuthority::CalibrationFitOnly);
+    assert!(!synth_recovery.component_life_validated);
+    let expected_max_factor = 1.0 / 0.85;
+    assert!(
+        (synth_recovery.max_life_factor_error - expected_max_factor).abs() < 1.0e-12,
+        "synthetic recovery max_life_factor_error {:.12} vs expected {expected_max_factor:.12}",
+        synth_recovery.max_life_factor_error
+    );
+    assert!((synth_recovery.interval_coverage - 1.0).abs() < 1.0e-15);
+    assert_eq!(
+        evaluate_life_holdout_ladder(
+            LifeValidationTier::FeatureComponent,
+            LifeEvidenceKind::CalibrationFit,
+            &cal_ctx,
+            &comp_ctx,
+            &cal_ids,
+            &synth_records,
+            1.5,
+            true,
+            &mut || false,
+        ),
+        Err(LifeLadderError::CalibrationFitCannotPromote)
+    );
 
-    // Failed blind holdout (tight factor tolerance 1.02) without promotion refusal MUST report Unvalidated:
-    let failed_blind = evaluate_life_holdout_ladder(
+    // Failed accuracy bar (tight factor tolerance 1.02) MUST report Unvalidated (and refuse if promoted):
+    let failed_bar = evaluate_life_holdout_ladder(
         LifeValidationTier::FeatureComponent,
         LifeEvidenceKind::BlindHoldoutExperiment,
         &cal_ctx,
         &comp_ctx,
         &cal_ids,
-        &holdout,
+        &synth_records,
         1.02,
         false,
         &mut || false,
     )
     .unwrap();
-    assert_eq!(failed_blind.earned_authority, LifeClaimAuthority::Unvalidated);
-    assert!(!failed_blind.component_life_validated);
-    // Empty calibration_specimen_ids cannot bypass blind-holdout disjointness audit:
+    assert_eq!(failed_bar.earned_authority, LifeClaimAuthority::Unvalidated);
+    assert!(!failed_bar.component_life_validated);
+    assert!(matches!(
+        evaluate_life_holdout_ladder(
+            LifeValidationTier::FeatureComponent,
+            LifeEvidenceKind::BlindHoldoutExperiment,
+            &cal_ctx,
+            &comp_ctx,
+            &cal_ids,
+            &synth_records,
+            1.02,
+            true,
+            &mut || false,
+        ),
+        Err(LifeLadderError::HoldoutAccuracyFailed { .. })
+    ));
+    // Empty calibration_specimen_ids cannot bypass disjointness audit:
     assert!(matches!(
         evaluate_life_holdout_ladder(
             LifeValidationTier::FeatureComponent,
@@ -517,7 +576,7 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
             &cal_ctx,
             &comp_ctx,
             &[],
-            &holdout,
+            &synth_records,
             1.5,
             true,
             &mut || false,
@@ -525,9 +584,9 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
         Err(LifeLadderError::InvalidInput(_))
     ));
 
-    // Data leakage (specimen "C02" appears in both calibration and holdout!) strictly refused:
-    let mut leaked = holdout.clone();
-    leaked[0].specimen_id = "C02".into();
+    // Data leakage (specimen "SYNTH-CAL-02" appears in both splits!) strictly refused:
+    let mut leaked = synth_records.clone();
+    leaked[0].specimen_id = "SYNTH-CAL-02".into();
     assert!(matches!(
         evaluate_life_holdout_ladder(
             LifeValidationTier::FeatureComponent,
@@ -553,7 +612,7 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
             &cal_ctx,
             &hot_ctx,
             &cal_ids,
-            &holdout,
+            &synth_records,
             1.5,
             true,
             &mut || false,
@@ -592,7 +651,9 @@ fn g1_po24_competing_failure_modes_sheppard_copula_ditlevsen_and_holdout_ladder(
 #[test]
 fn e3_solid_life_holdout_end_to_end_gate() {
     // Positive journey composing Rainflow + Paris crack growth + PO-24 Gaussian copula +
-    // blind holdout ladder + conservative remesh transfer + bit-exact replay + 4/4 hostile refusals!
+    // synthetic recovery & NO-CLAIM contract checks + conservative remesh transfer +
+    // bit-exact replay + 4/4 hostile refusals.
+    // Real measured component blind-holdout data is NO-DATA here (tracked under .29.62).
     let sn = Arc::new(
         SnCurve::new(
             demo_scope("E3-gate-SN"),
@@ -618,6 +679,26 @@ fn e3_solid_life_holdout_end_to_end_gate() {
     };
     let rf1 = run_rf();
     let rf2 = run_rf();
+    // Exact hand-counted ASTM E1049-85 Goodman-corrected Miner damage:
+    // Full: (amp=200 MPa, mean=100 MPa) -> eq = 200 / (1 - 100/1200)
+    // Half: (150,-50->150), (200,-100->200), (400,100->400/(1-1/12)),
+    //       (450,50->450/(1-0.5/12)), (400,0->400), (300,100->300/(1-1/12)).
+    let n_of = |a_mpa: f64| {
+        let r = 200.0 / a_mpa;
+        let r2 = r * r;
+        1.0e6 * r2 * r2
+    };
+    let expected_rf_goodman = 1.0 / n_of(200.0 / (11.0 / 12.0))
+        + 0.5 / n_of(150.0)
+        + 0.5 / n_of(200.0)
+        + 0.5 / n_of(400.0 / (11.0 / 12.0))
+        + 0.5 / n_of(450.0 / (23.0 / 24.0))
+        + 0.5 / n_of(400.0)
+        + 0.5 / n_of(300.0 / (11.0 / 12.0));
+    assert!(
+        (rf1 - expected_rf_goodman).abs() / expected_rf_goodman < 1.0e-12,
+        "rainflow Goodman damage {rf1:.12e} vs exact {expected_rf_goodman:.12e}"
+    );
 
     let paris_law = Arc::new(
         ParisLaw::new(
@@ -645,6 +726,13 @@ fn e3_solid_life_holdout_end_to_end_gate() {
     )
     .unwrap();
     let paris_cycles = crack.cycles_to_length(20.0e6, 180.0e6, 8.0e-3).unwrap().additional_cycles;
+    let k_coeff = 160.0e6 * det::sqrt(core::f64::consts::PI) / 15.0e6;
+    let paris_exact =
+        (2.0 / (1.0e-8 * k_coeff * k_coeff * k_coeff)) * (1.0 / det::sqrt(2.0e-3) - 1.0 / det::sqrt(8.0e-3));
+    assert!(
+        (paris_cycles - paris_exact).abs() / paris_exact < 1.0e-12,
+        "Paris cycles {paris_cycles:.6} vs exact {paris_exact:.6}"
+    );
 
     let modes = vec![
         FailureModeMarginal { mode_id: "hcf_fillet".into(), failure_probability: 0.04 },
@@ -663,38 +751,47 @@ fn e3_solid_life_holdout_end_to_end_gate() {
     )
     .unwrap();
     let copula_psys = rel1.point_failure_prob.unwrap();
+    assert!(copula_psys > 0.04 && copula_psys < 0.04 + 0.03 - 0.04 * 0.03);
 
     let cal_ctx = demo_claim_context("coupon-smooth", "hcf_axial");
     let comp_ctx = demo_claim_context("component-fillet", "hcf_axial");
-    let holdout = vec![
+    let pred_1 = sn.cycles_to_failure(235.0e6).unwrap().unwrap();
+    let pred_2 = sn.cycles_to_failure(340.0e6).unwrap().unwrap();
+    let synth_records = vec![
         LifeObservation {
-            specimen_id: "BLIND-1".into(),
-            observed_cycles: 4.8e5,
-            predicted_cycles: 5.2e5,
-            lower_pred_cycles: 3.0e5,
-            upper_pred_cycles: 8.5e5,
+            specimen_id: "SYNTH-REC-1".into(),
+            observed_cycles: n_of(235.0) * 0.92,
+            predicted_cycles: pred_1,
+            lower_pred_cycles: pred_1 * 0.60,
+            upper_pred_cycles: pred_1 * 1.65,
         },
         LifeObservation {
-            specimen_id: "BLIND-2".into(),
-            observed_cycles: 1.35e5,
-            predicted_cycles: 1.18e5,
-            lower_pred_cycles: 0.8e5,
-            upper_pred_cycles: 2.0e5,
+            specimen_id: "SYNTH-REC-2".into(),
+            observed_cycles: n_of(340.0) * 1.14,
+            predicted_cycles: pred_2,
+            lower_pred_cycles: pred_2 * 0.60,
+            upper_pred_cycles: pred_2 * 1.65,
         },
     ];
-    let blind = evaluate_life_holdout_ladder(
+    let synth_recovery = evaluate_life_holdout_ladder(
         LifeValidationTier::FeatureComponent,
-        LifeEvidenceKind::BlindHoldoutExperiment,
+        LifeEvidenceKind::CalibrationFit,
         &cal_ctx,
         &comp_ctx,
-        &["CAL-1", "CAL-2"],
-        &holdout,
+        &["SYNTH-CAL-1", "SYNTH-CAL-2"],
+        &synth_records,
         1.5,
-        true,
+        false,
         &mut || false,
     )
     .unwrap();
-    assert!(blind.component_life_validated);
+    assert_eq!(synth_recovery.earned_authority, LifeClaimAuthority::CalibrationFitOnly);
+    assert!(!synth_recovery.component_life_validated);
+    assert!(
+        (synth_recovery.max_life_factor_error - 1.14).abs() < 1.0e-12,
+        "synthetic recovery factor error {:.12} vs expected 1.14",
+        synth_recovery.max_life_factor_error
+    );
 
     let xfer = transfer_internal_state_conservative(
         &[1.0, 2.0],
@@ -711,6 +808,7 @@ fn e3_solid_life_holdout_end_to_end_gate() {
         &mut || false,
     )
     .unwrap();
+    assert!(xfer.conservation_defect < 1.0e-14 && xfer.bounds_preserved);
 
     let replay_exact = rf1.to_bits() == rf2.to_bits()
         && copula_psys.to_bits() == rel2.point_failure_prob.unwrap().to_bits();
@@ -733,23 +831,23 @@ fn e3_solid_life_holdout_end_to_end_gate() {
             LifeEvidenceKind::StandardMethodPin,
             &cal_ctx,
             &comp_ctx,
-            &["CAL-1"],
-            &holdout,
+            &["SYNTH-CAL-1"],
+            &synth_records,
             1.5,
             true,
             &mut || false,
         ),
         Err(LifeLadderError::StandardConformanceCannotPromote)
     );
-    // H3: Blind holdout specimen leakage refused!
+    // H3: Specimen leakage across calibration/holdout splits refused!
     let h3 = matches!(
         evaluate_life_holdout_ladder(
             LifeValidationTier::FeatureComponent,
             LifeEvidenceKind::BlindHoldoutExperiment,
             &cal_ctx,
             &comp_ctx,
-            &["BLIND-1"],
-            &holdout,
+            &["SYNTH-REC-1"],
+            &synth_records,
             1.5,
             true,
             &mut || false,
@@ -764,8 +862,8 @@ fn e3_solid_life_holdout_end_to_end_gate() {
     assert!(h1 && h2 && h3 && h4);
 
     println!(
-        "E3_SOLID_LIFE_HOLDOUT_OK case=e3.solid_life_holdout seed=0 rainflow_dmg={rf1:.6e} paris_cycles={paris_cycles:.2} copula_psys={copula_psys:.6} holdout_factor_err={:.4} remesh_defect={:.3e} replay_exact={replay_exact} hostile_refused=4/4",
-        blind.max_life_factor_error, xfer.conservation_defect
+        "E3_SOLID_LIFE_HOLDOUT_OK case=e3.solid_life_holdout seed=0 rainflow_dmg={rf1:.6e} paris_cycles={paris_cycles:.2} copula_psys={copula_psys:.6} synthetic_recovery_factor_err={:.4} blind_validation=NO-DATA_SYNTHETIC_RECOVERY_ONLY remesh_defect={:.3e} replay_exact={replay_exact} hostile_refused=4/4",
+        synth_recovery.max_life_factor_error, xfer.conservation_defect
     );
 }
 

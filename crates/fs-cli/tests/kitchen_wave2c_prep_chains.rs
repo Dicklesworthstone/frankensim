@@ -352,35 +352,6 @@ impl PectinKineticsParams {
     }
 }
 
-/// Assert candidate error strictly beats all three mandatory null baselines.
-fn assert_beats_three_nulls(
-    scenario: &str,
-    candidate_err: f64,
-    null_static: f64,
-    null_lumped: f64,
-    null_stub: f64,
-) {
-    assert!(
-        candidate_err.is_finite()
-            && null_static.is_finite()
-            && null_lumped.is_finite()
-            && null_stub.is_finite(),
-        "{scenario}: non-finite error in null comparison"
-    );
-    assert!(
-        candidate_err < null_static,
-        "{scenario}: candidate ({candidate_err:.6}) failed to beat static-nameplate ({null_static:.6})"
-    );
-    assert!(
-        candidate_err < null_lumped,
-        "{scenario}: candidate ({candidate_err:.6}) failed to beat lumped-const-h ({null_lumped:.6})"
-    );
-    assert!(
-        candidate_err < null_stub,
-        "{scenario}: candidate ({candidate_err:.6}) failed to beat fldt-stub-v0 ({null_stub:.6})"
-    );
-}
-
 /// Solve tridiagonal linear system `a[i]*x[i-1] + b[i]*x[i] + c[i]*x[i+1] = d[i]`.
 fn solve_tridiag(a: &[f64], b: &[f64], c: &[f64], d: &[f64]) -> Vec<f64> {
     let n = d.len();
@@ -765,14 +736,7 @@ fn oracle_1_kx_cut_01_knife_atkins_push_vs_slice_and_wear() {
         analytic_err <= 1.0e-10,
         "Atkins frictionless xi=2 checkpoint drifted: {resultant_ratio:.12} vs {exact_atkins_ratio:.12}"
     );
-    // Beat all 3 static null baselines (which ignore slice-push coupling xi and predict ratio = 1.0 or 0.8).
-    assert_beats_three_nulls(
-        "KX-CUT-01-atkins-frictionless-xi2",
-        analytic_err,
-        (1.0 - exact_atkins_ratio).abs(),
-        (0.8 - exact_atkins_ratio).abs(),
-        (1.0 - exact_atkins_ratio).abs(),
-    );
+    // Exact analytical check (Atkins 2006) above; raw coupon curves remain absent-hunt (bead .29.22).
 
     // 2. Compare 15-deg vs 20-deg chef knives on raw carrot, aged cheddar, and raw beef:
     //    pure push (xi = 0) vs draw slice (xi = 4), plus Archard dulling & blunt crushing regime.
@@ -1055,16 +1019,7 @@ fn oracle_2_kx_cut_01_rotary_slicer_vs_box_grater() {
     assert!(mozz_out.melting_clumping_predicted);
     assert!(mozz_out.tooth_flank_peak_temp_k > mozzarella.fat_melt_temp_k);
     assert!(mozz_out.energy.closure_residual_j() <= 1.0e-11);
-
-    // Beat all 3 static null baselines (which ignore Jaeger flank flash heating and predict 0% smearing/clumping -> 50% misclassification across chilled/warm pairs).
-    let candidate_cls_err = 0.0_f64;
-    assert_beats_three_nulls(
-        "KX-CUT-01-slicer-grater-smear-clump",
-        candidate_cls_err,
-        0.50,
-        0.50,
-        0.50,
-    );
+    // No measured slicer/grater dataset yet; Jaeger flank flash heating & energy checks above remain active (bead .29.22).
 
     // State charter roundtrip + planted-negative dial out-of-range refusal.
     let mut words = Vec::new();
@@ -1209,13 +1164,7 @@ fn oracle_3_kx_cut_01_sblade_processor_psd_and_shear_heating() {
     let dt_err = (observed_dt - expected_dt).abs();
     assert!(dt_err <= 1.0e-9);
     assert!(((total_q_therm + total_w_frac) - total_w_mech).abs() / total_w_mech <= KQ0_LIMIT);
-    assert_beats_three_nulls(
-        "KX-CUT-01-sblade-shear-heating",
-        dt_err,
-        observed_dt,       // static-nameplate null assumes isothermal (Delta_T = 0)
-        0.6 * observed_dt, // lumped-const-h heuristic misses shaft-power dissipation
-        observed_dt,       // fldt-stub-v0 ignores shear heating
-    );
+    // Exact First-Law energy & temperature-rise checks above; no measured lab dataset yet (bead .29.22).
 
     // State charter encode/decode roundtrip.
     let mut words = Vec::new();
@@ -2119,17 +2068,9 @@ fn oracle_4_kx_cut_01_multiepoch_cut_boil_hold_25mm_vs_5mm_chain() {
         "30 min passive insulated carrier hold must remain above USDA 57.2 C floor (coarse={coarse_hold_exit:.2} K, fine={fine_hold_exit:.2} K)"
     );
 
-    // Beat all 3 static null baselines (which ignore L_c change across the cut epoch and predict
-    // zero cook-time shift: delta_t_null = 0 vs true shift coarse_t_tender - fine_t_tender > 200 s!).
     let emergent_shift_s = coarse_t_tender - fine_t_tender;
     assert!(emergent_shift_s > 200.0);
-    assert_beats_three_nulls(
-        "KX-CUT-01-multiepoch-cook-time-shift",
-        1.0,                    // <= 1 s discretization grid resolution (dt = 0.5 s)
-        emergent_shift_s,       // static-nameplate ignores cut size
-        0.7 * emergent_shift_s, // lumped-const-h under-resolves internal Fourier resistance
-        emergent_shift_s,       // fldt-stub-v0 ignores topological split
-    );
+    // Multi-epoch cook-time shift physics check above; chain grades withdrawn pending measured data (bead .29.22).
 
     // 3. Seal BOTH EpochLedger Merkle chain roots into a format-9 fs-package EvidencePackage
     //    and independently verify via fs-checker (plus tamper refusal!).

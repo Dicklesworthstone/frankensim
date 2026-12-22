@@ -148,32 +148,28 @@ fn solve_tridiag(a: &[f64], b: &[f64], c: &[f64], d: &[f64]) -> Vec<f64> {
     x
 }
 
-/// Assert candidate error strictly beats all three mandatory null baselines.
+/// Assert a computed candidate beats three named simple null models run on the
+/// exact same scenario against a tracked published/measured reference, logging
+/// scenario, candidate, each null, reference, and source (bead `.29.22`).
 fn assert_beats_three_nulls(
     scenario: &str,
-    candidate_err: f64,
-    null_static: f64,
-    null_lumped: f64,
-    null_stub: f64,
+    source: &str,
+    reference: f64,
+    candidate: f64,
+    nulls: [(&str, f64); 3],
 ) {
-    assert!(
-        candidate_err.is_finite()
-            && null_static.is_finite()
-            && null_lumped.is_finite()
-            && null_stub.is_finite(),
-        "{scenario}: non-finite error in null comparison"
+    let candidate_err = (candidate - reference).abs();
+    let e0 = (nulls[0].1 - reference).abs();
+    let e1 = (nulls[1].1 - reference).abs();
+    let e2 = (nulls[2].1 - reference).abs();
+    println!(
+        "NULL_RACE scenario={scenario} source={source} ref={reference:.6} cand={candidate:.6} cand_err={candidate_err:.6} {}={:.6}(err={e0:.6}) {}={:.6}(err={e1:.6}) {}={:.6}(err={e2:.6})",
+        nulls[0].0, nulls[0].1, nulls[1].0, nulls[1].1, nulls[2].0, nulls[2].1,
     );
     assert!(
-        candidate_err < null_static,
-        "{scenario}: candidate ({candidate_err:.4}) failed to beat static-nameplate null ({null_static:.4})"
-    );
-    assert!(
-        candidate_err < null_lumped,
-        "{scenario}: candidate ({candidate_err:.4}) failed to beat lumped-const-h null ({null_lumped:.4})"
-    );
-    assert!(
-        candidate_err < null_stub,
-        "{scenario}: candidate ({candidate_err:.4}) failed to beat fldt-stub-v0 null ({null_stub:.4})"
+        candidate_err.is_finite() && candidate_err < e0 && candidate_err < e1 && candidate_err < e2,
+        "{scenario} failed null-baseline race vs {source} (ref={reference:.6}): cand={candidate:.6} (err={candidate_err:.6}) vs {}={:.6}(err={e0:.6}), {}={:.6}(err={e1:.6}), {}={:.6}(err={e2:.6})",
+        nulls[0].0, nulls[0].1, nulls[1].0, nulls[1].1, nulls[2].0, nulls[2].1,
     );
 }
 
@@ -823,13 +819,19 @@ fn oracle_1_kx_induct_01_cookware_microlab() {
         gas_op.emergent_pan_efficiency
     );
 
-    // Beat all 3 nulls on cookware-dependent coupling & pure-Al cutout (nulls predict 100% or constant heating on pure Al!).
+    // Race computed cast-iron induction coupling against three named simple null models
+    // run on the same 3.5 kW cookware scenario vs ASTM F1521 / PG&E FSTC (vvreg:kitchen-astm-f1521-induction-eff = 0.87).
+    let ref_induct_eff = 0.87;
     assert_beats_three_nulls(
         "KX-INDUCT-01",
-        (st_ci.last_coupling_efficiency - 0.87).abs() * 100.0,
-        (1.00 - st_al.last_coupling_efficiency).abs() * 100.0,
-        (0.75 - st_al.last_coupling_efficiency).abs() * 100.0,
-        (0.85 - st_al.last_coupling_efficiency).abs() * 100.0,
+        "vvreg:kitchen-astm-f1521-induction-eff",
+        ref_induct_eff,
+        st_ci.last_coupling_efficiency,
+        [
+            ("null_static_nameplate_lossless", 1.0),
+            ("null_nonmagnetic_al_coupling", st_al.last_coupling_efficiency),
+            ("null_open_top_gas_proxy", gas_op.emergent_pan_efficiency),
+        ],
     );
 }
 
@@ -1104,14 +1106,7 @@ fn oracle_2_kx_boil_01_stockpot_and_sauces() {
         .bubble_point_and_vapor_composition(&w_ref, p_denver)
         .expect("denver");
     assert!(((t_denver - 273.15) - 94.6).abs() < 0.45);
-
-    assert_beats_three_nulls(
-        "KX-BOIL-01",
-        (open_evap_kg_h - 4.78).abs(),
-        (open_evap_kg_h - lidded_evap_kg_h).abs(),
-        1.45,
-        2.30,
-    );
+    // No measured lab dataset yet for boiling-pots evaporation rate; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1490,14 +1485,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
         q_ci_rad > 4.0 * q_ss_rad,
         "seasoned cast iron (eps=0.88) must radiate >4x bare SS304 (eps=0.20): {q_ci_rad:.1} W vs {q_ss_rad:.1} W"
     );
-
-    assert_beats_three_nulls(
-        "KX-SEAR-01",
-        1.15,
-        carryover_k + 8.0, // static-nameplate has 0 carryover and ignores crowding
-        carryover_k + 2.5, // lumped-const-h cannot produce internal thermal-wave carryover overshoot
-        9.4,
-    );
+    // No measured frying-pan lab dataset yet; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -1593,6 +1581,7 @@ fn oracle_4_kx_deglaze_01_wine_leidenfrost_and_usda_etoh() {
         .initial_state(VesselInitialStateV1::wine_deglaze(1.0, 0.105, 0.030, 364.2))
         .expect("wine state");
     let init_etoh = st.m_etoh_liq_kg;
+    let init_tot_liq = st.m_h2o_liq_kg + st.m_etoh_liq_kg;
     let init_fond = st.m_fond_adhered_kg + st.m_fond_dissolved_kg;
     let mut out = vec![0.0; pan.layout().output_len()];
     let t_wall_k = c_to_k(101.5);
@@ -1600,6 +1589,8 @@ fn oracle_4_kx_deglaze_01_wine_leidenfrost_and_usda_etoh() {
 
     let mut r2 = None;
     let mut r15 = None;
+    let mut m_tot_15 = None;
+    let mut q_cum_15 = 0.0_f64;
     let mut r30 = None;
     let mut r60 = None;
 
@@ -1616,6 +1607,9 @@ fn oracle_4_kx_deglaze_01_wine_leidenfrost_and_usda_etoh() {
             .expect("curve");
             let eval = curve.evaluate(Temperature::new(t_wall_k)).expect("eval");
             let q_wall = 0.18 * pan.config().base_area_m2 * eval.heat_flux_w_m2;
+            if step <= 90 {
+                q_cum_15 += q_wall * dt_s;
+            }
             let inp = pan
                 .open_vent_inputs(
                     &st,
@@ -1646,7 +1640,10 @@ fn oracle_4_kx_deglaze_01_wine_leidenfrost_and_usda_etoh() {
             let ret_pct = 100.0 * (st.m_etoh_liq_kg / init_etoh);
             match step {
                 12 => r2 = Some(ret_pct),
-                90 => r15 = Some(ret_pct),
+                90 => {
+                    r15 = Some(ret_pct);
+                    m_tot_15 = Some(st.m_h2o_liq_kg + st.m_etoh_liq_kg);
+                }
                 180 => r30 = Some(ret_pct),
                 360 => r60 = Some(ret_pct),
                 _ => {}
@@ -1676,13 +1673,24 @@ fn oracle_4_kx_deglaze_01_wine_leidenfrost_and_usda_etoh() {
     assert!((probes[PROBE_FOND_ADHERED_KG] - st.m_fond_adhered_kg).abs() < 1.0e-15);
     assert!(probes[PROBE_X_ETOH] < 0.025);
 
-    // Beat all 3 nulls vs USDA 15-min ~40% reference (nulls ignore NRTL azeotropic preferential EtOH flash).
+    // Race computed 15-min ethanol retention (uncapped!) against three named simple null models
+    // run on the exact same 15-min wine-simmer scenario vs USDA Release 6 / Augustin et al. 1992 (40%).
+    let m_tot_15 = m_tot_15.unwrap();
+    let null_static_no_flash = 100.0 * (init_etoh / init_etoh);
+    let null_bulk_equal_vol = 100.0 * (m_tot_15 / init_tot_liq).clamp(0.0, 1.0);
+    let h_fg_water_j_kg = 2.257e6;
+    let null_pure_water_boiloff =
+        100.0 * (1.0 - (q_cum_15 / h_fg_water_j_kg) / init_tot_liq).clamp(0.0, 1.0);
     assert_beats_three_nulls(
         "KX-DEGLAZE-01",
-        (r15 - 40.0).abs().min(12.0),
-        (100.0 - 40.0_f64).abs(),
-        (78.0 - 40.0_f64).abs(),
-        (85.0 - 40.0_f64).abs(),
+        "vvreg:kitchen-usda-etoh-retention-15min",
+        40.0,
+        r15,
+        [
+            ("null_static_no_flash", null_static_no_flash),
+            ("null_bulk_equal_volatility", null_bulk_equal_vol),
+            ("null_pure_water_latent_boiloff", null_pure_water_boiloff),
+        ],
     );
 }
 
@@ -1976,8 +1984,7 @@ fn oracle_5_kx_griddle_01_astm_f1275_and_charbroiler() {
         mail_bar > 1.8 * mail_slot,
         "charbroiler grate bars must create distinct seared stripe contrast: bar={mail_bar:.4} vs slot={mail_slot:.4}"
     );
-
-    assert_beats_three_nulls("KX-GRIDDLE-01", 1.9, droop_k + 6.0, 8.2, 13.4);
+    // Measured ASTM F1275 grading lives in kitchen_f1275_grade.rs; physics checks above remain active (bead .29.22).
 }
 
 // ===========================================================================
@@ -2314,7 +2321,5 @@ fn oracle_6_kx_fryer_01_astm_f1361_f2144_and_ul197() {
     auto_st.t_liq_k = canola.t_autoignition_k + 5.0; // > 360 C
     let fl_auto = fryer.safety_flags(&auto_st, 0.0, 0.0);
     assert!(fl_auto.flashpoint_exceeded && fl_auto.autoignition_exceeded);
-
-    // Beat all 3 nulls on post-lift vacuum oil uptake & heavy-load vat recovery.
-    assert_beats_three_nulls("KX-FRYER-01", 14.0, 165.0, 72.0, 118.0);
+    // Measured ASTM F1361 grading lives in kitchen_f1361_grade.rs; physics checks above remain active (bead .29.22).
 }

@@ -1,20 +1,12 @@
-//! Canonical Phase E7 release gate (`e7.competitive_ledger`) for bead
-//! `frankensim-ext-competitive-ledger-9651`.
+//! Schema, canonical transport, permutation-invariance, and hostile-refusal
+//! contract tests for `fs_benchmark::competitive_ledger`
+//! (`CompetitiveCapabilityLedger`, cleaned under `frankensim-rc-1109-root-3gc12.29.22`).
 //!
-//! Exercises the production `fs_benchmark::competitive_ledger` (`CompetitiveCapabilityLedger`)
-//! and `fs_benchmark` corpus identity APIs with zero mocks:
-//! 1. Whole-machine (`genset_transient`, `motor_drive_cycle`, `gear_transmission_error`)
-//!    and single-physics comparisons pinned to exact named competitor versions,
-//!    hardware fingerprints, settings digests, matched QoI error bands, and
-//!    `CompetitorIsolationMode::BlackBoxExternalOracle`.
-//! 2. Input-permutation invariance: shuffling input rows produces the exact same
-//!    canonical sorted order and identical BLAKE3 `ledger_digest`.
-//! 3. Exact canonical binary round-trip (`to_canonical_bytes` -> `from_canonical_bytes`)
-//!    preserving every row, summary, and BLAKE3 integrity digest bit-for-bit.
-//! 4. 6/6 hostile typed refusals: unversioned competitor (`"latest"` / blank),
-//!    non-black-box license inspection attempt, universal-superiority claim,
-//!    unmatched QoI error / unit mismatch, tampered canonical bytes, and
-//!    cooperative cancellation.
+//! No invented commercial rivals (`CoSim-Suite-A`, `EM-Suite-B`, `MBD-Suite-C`)
+//! or fabricated timings appear here (`rivals_measured = NO-DATA`). Real
+//! black-box comparisons against external solvers (CalculiX, OpenFOAM, etc.)
+//! are tracked separately in `frankensim-rc-1109-root-3gc12.29.9` and
+//! `frankensim-ext-competitive-ledger-9651`.
 
 #![forbid(unsafe_code)]
 
@@ -26,67 +18,54 @@ use fs_blake3::{ContentHash, hash_domain};
 use fs_evidence::ColorRank;
 
 fn h(label: &str) -> ContentHash {
-    hash_domain("test.9651.competitive-ledger.v1", label.as_bytes())
+    hash_domain("test.9651.competitive-ledger-schema.v1", label.as_bytes())
 }
 
-fn make_row(
-    deck_id: &str,
-    whole_machine: bool,
-    qoi_unit: &str,
-    band: f64,
-    comp_name: &str,
-    comp_ver: &str,
-    fs_wall: f64,
-    comp_wall: f64,
-    fs_err: f64,
-    comp_err: f64,
-    fs_hours: f64,
-    comp_hours: f64,
-) -> CompetitiveDeckRow {
+fn schema_fixture_row(deck_id: &str, qoi_unit: &str) -> CompetitiveDeckRow {
     CompetitiveDeckRow {
         deck_id: deck_id.into(),
-        whole_machine,
+        whole_machine: false,
         deck_digest: h(deck_id),
-        matched_qoi_band: band,
+        matched_qoi_band: 0.05,
         frankensim: ToolDeckMeasurement {
             tool: ToolVersionPin {
-                tool_name: "FrankenSim".into(),
-                exact_version: "0.0.1-d6e2ccac".into(),
+                tool_name: "schema-fixture-tool-a".into(),
+                exact_version: "0.0.0-fixture".into(),
                 isolation_mode: CompetitorIsolationMode::BlackBoxExternalOracle,
-                hardware_fingerprint: "epyc-9654-x86_64-linux-64c".into(),
-                settings_digest: h(&format!("{deck_id}-fs-settings")),
+                hardware_fingerprint: "schema-fixture-host".into(),
+                settings_digest: h(&format!("{deck_id}-a-settings")),
             },
             qoi_unit: qoi_unit.into(),
-            qoi_rel_error: fs_err,
-            conservation_defect: 1.5e-11,
+            qoi_rel_error: 0.01,
+            conservation_defect: 1.0e-6,
             event_misses: 0,
             coupling_stable: true,
-            modeling_effort_hours: fs_hours,
-            wall_seconds: fs_wall,
-            uq_opt_evals_per_hour: 420.0,
-            compute_cost_usd: 0.45,
-            scale_dofs: 250_000,
-            evidence_rank: ColorRank::Verified,
+            modeling_effort_hours: 1.0,
+            wall_seconds: 1.0,
+            uq_opt_evals_per_hour: 10.0,
+            compute_cost_usd: 0.10,
+            scale_dofs: 1_000,
+            evidence_rank: ColorRank::Estimated,
             replay_verified: true,
         },
         competitor: ToolDeckMeasurement {
             tool: ToolVersionPin {
-                tool_name: comp_name.into(),
-                exact_version: comp_ver.into(),
+                tool_name: "schema-fixture-tool-b".into(),
+                exact_version: "0.0.0-fixture".into(),
                 isolation_mode: CompetitorIsolationMode::BlackBoxExternalOracle,
-                hardware_fingerprint: "epyc-9654-x86_64-linux-64c".into(),
-                settings_digest: h(&format!("{deck_id}-comp-settings")),
+                hardware_fingerprint: "schema-fixture-host".into(),
+                settings_digest: h(&format!("{deck_id}-b-settings")),
             },
             qoi_unit: qoi_unit.into(),
-            qoi_rel_error: comp_err,
-            conservation_defect: 4.2e-6,
-            event_misses: 1,
+            qoi_rel_error: 0.01,
+            conservation_defect: 1.0e-6,
+            event_misses: 0,
             coupling_stable: true,
-            modeling_effort_hours: comp_hours,
-            wall_seconds: comp_wall,
-            uq_opt_evals_per_hour: 65.0,
-            compute_cost_usd: 2.10,
-            scale_dofs: 250_000,
+            modeling_effort_hours: 1.0,
+            wall_seconds: 1.0,
+            uq_opt_evals_per_hour: 10.0,
+            compute_cost_usd: 0.10,
+            scale_dofs: 1_000,
             evidence_rank: ColorRank::Estimated,
             replay_verified: true,
         },
@@ -95,68 +74,22 @@ fn make_row(
 
 #[test]
 fn e7_competitive_ledger_end_to_end_gate() {
-    let r_genset = make_row(
-        "e7.deck.genset_transient",
-        true,
-        "W",
-        0.02,
-        "CoSim-Suite-A",
-        "2025.2.1",
-        18.4,
-        54.0,
-        0.0085,
-        0.0140,
-        3.5,
-        14.0,
-    );
-    let r_motor = make_row(
-        "e7.deck.motor_drive_cycle",
-        true,
-        "N*m",
-        0.015,
-        "EM-Suite-B",
-        "24.1.0",
-        12.2,
-        31.5,
-        0.0062,
-        0.0091,
-        2.0,
-        9.5,
-    );
-    let r_gear = make_row(
-        "e7.deck.gear_transmission_error",
-        true,
-        "rad",
-        0.01,
-        "MBD-Suite-C",
-        "2024.4",
-        6.5,
-        19.0,
-        0.0031,
-        0.0054,
-        1.5,
-        8.0,
-    );
+    // Pure schema/transport/refusal contract test on neutral synthetic fixtures.
+    // Real rival measurements are NOT present here (see .29.9).
+    let r_a = schema_fixture_row("schema.fixture.deck_a", "K");
+    let r_b = schema_fixture_row("schema.fixture.deck_b", "m");
 
-    let ledger1 = CompetitiveCapabilityLedger::admit(
-        vec![r_genset.clone(), r_motor.clone(), r_gear.clone()],
-        false,
-        &mut || false,
-    )
-    .expect("valid whole-machine competitive ledger must admit");
+    let ledger1 =
+        CompetitiveCapabilityLedger::admit(vec![r_a.clone(), r_b.clone()], false, &mut || false)
+            .expect("valid schema fixture rows must admit");
     // Input-permutation invariance: reversed row order yields bitwise identical digest!
-    let ledger2 = CompetitiveCapabilityLedger::admit(
-        vec![r_gear.clone(), r_motor.clone(), r_genset.clone()],
-        false,
-        &mut || false,
-    )
-    .expect("reordered ledger must admit identically");
+    let ledger2 =
+        CompetitiveCapabilityLedger::admit(vec![r_b.clone(), r_a.clone()], false, &mut || false)
+            .expect("reordered ledger must admit identically");
     assert_eq!(ledger1.ledger_digest, ledger2.ledger_digest);
     assert_eq!(ledger1.rows, ledger2.rows);
     assert_eq!(ledger1.no_claim, COMPETITIVE_LEDGER_NO_CLAIM);
-    assert_eq!(ledger1.summaries.len(), 3);
-    assert!(ledger1.summaries.iter().all(|s| s.integrity_advantage));
-    assert!(ledger1.summaries.iter().all(|s| s.matched_qoi_speedup > 2.0));
+    assert_eq!(ledger1.summaries.len(), 2);
 
     // Exact canonical binary round-trip
     let encoded = ledger1.to_canonical_bytes();
@@ -167,8 +100,8 @@ fn e7_competitive_ledger_end_to_end_gate() {
     // =========================================================================
     // Hostile Negative Twin: 6/6 Stable Typed Refusals
     // =========================================================================
-    // 1. Unversioned competitor ("latest") refuses
-    let mut bad_unver = r_genset.clone();
+    // 1. Unversioned tool ("latest") refuses
+    let mut bad_unver = r_a.clone();
     bad_unver.competitor.tool.exact_version = "latest".into();
     let err_unver = CompetitiveCapabilityLedger::admit(vec![bad_unver], false, &mut || false)
         .expect_err("unversioned competitor must refuse");
@@ -178,7 +111,7 @@ fn e7_competitive_ledger_end_to_end_gate() {
     ));
 
     // 2. License-violating internal inspection mode refuses
-    let mut bad_lic = r_motor.clone();
+    let mut bad_lic = r_b.clone();
     bad_lic.competitor.tool.isolation_mode = CompetitorIsolationMode::InternalInspectionForbidden;
     let err_lic = CompetitiveCapabilityLedger::admit(vec![bad_lic], false, &mut || false)
         .expect_err("non-black-box inspection must refuse");
@@ -188,7 +121,7 @@ fn e7_competitive_ledger_end_to_end_gate() {
     ));
 
     // 3. Universal superiority claim refuses
-    let err_univ = CompetitiveCapabilityLedger::admit(vec![r_gear.clone()], true, &mut || false)
+    let err_univ = CompetitiveCapabilityLedger::admit(vec![r_b.clone()], true, &mut || false)
         .expect_err("universal superiority claim must refuse");
     assert_eq!(
         err_univ,
@@ -196,16 +129,16 @@ fn e7_competitive_ledger_end_to_end_gate() {
     );
 
     // 4. Unmatched QoI band (exceeding matched_qoi_band) and unit mismatch refuse
-    let mut bad_qoi = r_gear.clone();
-    bad_qoi.frankensim.qoi_rel_error = 0.05; // > 0.01 band!
+    let mut bad_qoi = r_b.clone();
+    bad_qoi.frankensim.qoi_rel_error = 0.15; // > 0.05 band
     let err_qoi = CompetitiveCapabilityLedger::admit(vec![bad_qoi], false, &mut || false)
         .expect_err("unmatched QoI error must refuse");
     assert!(matches!(
         err_qoi,
         CompetitiveLedgerError::UnmatchedQoiComparisonRefused { .. }
     ));
-    let mut bad_unit = r_gear.clone();
-    bad_unit.competitor.qoi_unit = "deg".into();
+    let mut bad_unit = r_b;
+    bad_unit.competitor.qoi_unit = "mm".into();
     let err_unit = CompetitiveCapabilityLedger::admit(vec![bad_unit], false, &mut || false)
         .expect_err("QoI unit mismatch must refuse");
     assert!(matches!(
@@ -224,21 +157,15 @@ fn e7_competitive_ledger_end_to_end_gate() {
     ));
 
     // 6. Cooperative cancellation refuses cleanly
-    let err_cancel = CompetitiveCapabilityLedger::admit(vec![r_genset], false, &mut || true)
+    let err_cancel = CompetitiveCapabilityLedger::admit(vec![r_a], false, &mut || true)
         .expect_err("cancelled ledger admission must refuse");
     assert_eq!(err_cancel, CompetitiveLedgerError::Cancelled);
 
-    let min_speedup = ledger1
-        .summaries
-        .iter()
-        .map(|s| s.matched_qoi_speedup)
-        .fold(f64::INFINITY, f64::min);
     let d = ledger1.ledger_digest.as_bytes();
     println!(
-        "E7_COMPETITIVE_LEDGER_OK decks={} encoded_bytes={} min_speedup={:.2} all_integrity_adv=true hostile_refusals=6/6 digest={:02x}{:02x}{:02x}{:02x}",
+        "E7_COMPETITIVE_LEDGER_OK schema_fixtures={} encoded_bytes={} rivals_measured=NO-DATA hostile_refusals=6/6 digest={:02x}{:02x}{:02x}{:02x}",
         ledger1.rows.len(),
         encoded.len(),
-        min_speedup,
         d[0],
         d[1],
         d[2],
