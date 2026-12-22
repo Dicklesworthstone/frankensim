@@ -644,7 +644,7 @@ function renderQualificationTab(doc) {
                     h('td', null, chip(c.gate, c.gate === 'green' ? 'in' : c.gate === 'refused' ? 'out' : 'na')),
                     h('td', null, c.live_default),
                     h('td.mono', null, c.determinism),
-                    h('td.small.mono', null, (c.evidence || []).length ? c.evidence.join('; ') : 'none yet')
+                    h('td.small.mono', null, (c.evidence || []).length ? c.evidence.map((e) => h('div', { style: { minWidth: '18rem', overflowWrap: 'anywhere' } }, `${e.kind}: ${e.ref}`)) : 'none yet')
                   )
                 )
               )
