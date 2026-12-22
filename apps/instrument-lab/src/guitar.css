@@ -127,10 +127,13 @@ body.expanded{overflow:hidden}
 #studies button:hover,#studies button[aria-pressed=true]{color:var(--amber);box-shadow:inset 0 0 0 1px #ffd895bf}
 #studies button::before{content:"↗";position:absolute;top:6px;right:8px;font-size:16px;color:var(--white)}
 #studies button[aria-pressed=true]::before{content:"↙"}
-#studies small{letter-spacing:0;color:var(--aqua)}
+#studies small{letter-spacing:0;color:var(--aqua);white-space:nowrap}
+#window #studies canvas{position:static;min-width:0;flex:1 1 0;height:19px;margin:0 8px;pointer-events:none}
+#studies button{background:linear-gradient(transparent 66%,#091311fa)}
 @container(max-width:585px){
  #studies button{padding:6px 7px;font-size:11px;flex-direction:column;align-items:start;justify-content:end;line-height:1.18}
  #studies small{font-size:9px}
+ #window #studies canvas{position:absolute;inset:auto 6px 30px;flex:none;margin:0;width:calc(100% - 12px);height:12px}
  #studies button::before{font-size:13px}
 }
 #stageTools:has(#bones:not([hidden]))+#renderer{max-width:calc(100% - 260px)}

@@ -366,6 +366,17 @@ function powerFlow(canvas,d){
 // One long thumb flexor, two long flexors for each other digit. The thumb
 // card has zero moment arms for the second path. Its resting tension
 // in the common four-path solver is not a load in the carpal tunnel.
+export function contactTrace(canvas,curve){
+  const [c,w,h]=panel(canvas);
+  let peak=0;
+  for(const force of curve)if(Number.isFinite(force))peak=max(peak,force);
+  const end=curve.length-1,scale=(h-4)/max(.1,peak);
+  const point=i=>[1+(w-2)*i/end,h-2-curve[i]*scale];
+  path(c,end,point,"#0b1414af",3);
+  path(c,end,point,peak>0?amber:teal,1.25);
+  return peak;
+}
+
 export function wristLoads(row){
   const rows=[];
   let total=0;

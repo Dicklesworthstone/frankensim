@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial,Raycaster,Triangle,Vector3} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
-import {at,moment,solvePage,peakTouch,copyTraces,traceAt,PACKET,ROW_AT} from "../src/guitar-pages.js";
+import {at,moment,solvePage,peakTouch,copyTraces,traceAt,contactHistory,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {bridgePower,wristLoads} from "../src/guitar-plots.js";
 import {grasp,motion} from "../src/guitar-technique.js";
@@ -1645,6 +1645,32 @@ test("G5. Seek during contact, including a random single sample and the first re
     }
   }
   assert.ok(Number.isNaN(traceAt(packet,first,FINGERS)));
+  // G0. Let one frame pass after the first escape. The nail pulse must
+  // survive in a peak bin on both packet and score paths, without
+  // reading the upcoming thumb stroke. Sum before finding the peak.
+  const end=PACKET-1;
+  const curves=contactHistory((i,c)=>{
+    assert.ok(i<=end);
+    return i<0?NaN:traceAt(packet,i,c);
+  },end);
+  const score=contactHistory((i,c)=>at(page,i,c),release-first+end);
+  for(let bin=0;bin<Math.floor(PACKET/48);bin++){
+    const peak=[0,0,0];
+    for(let i=end-bin*48;i>end-bin*48-48;i--){
+      const start=(pos-first+i)*STRIDE;
+      const frame=samples.subarray(start,start+STRIDE);
+      let left=0,right=0;
+      for(let d=1;d<5;d++)left+=frame[FINGERS+TIP*d+7];
+      for(let s=0;s<6;s++)right+=frame[24+10*s];
+      [left,wristLoads(frame).total,right].forEach((x,j)=>peak[j]=Math.max(peak[j],Math.fround(x)));
+    }
+    for(let j=0;j<3;j++){
+      assert.equal(curves[j].at(-bin-1),peak[j]);
+      assert.equal(score[j].at(-bin-1),peak[j]);
+    }
+  }
+  assert.ok(Number.isNaN(curves[2][0]));
+  assert.ok(curves[2].some(f=>f>0));
   assert.deepEqual(b.save(),direct.save());
   for(const t of [base+3,base+12561,release-1,release,release+1,base+RATE-1]){
     const k=(t-base)*STRIDE;

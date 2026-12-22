@@ -1,11 +1,11 @@
 import "./guitar.css";
 import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants,rests} from "./guitar-engine.js";
-import {PERIOD,peakTouch} from "./guitar-pages.js";
+import {PERIOD,peakTouch,contactHistory} from "./guitar-pages.js";
 import {grips,grasp,harmonic,nodes,link,motion as command,tremolo} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
-import {score,probes,bandHz,tablature,wristLoads} from "./guitar-plots.js";
+import {score,probes,bandHz,tablature,wristLoads,contactTrace} from "./guitar-plots.js";
 import {MidiPlayer} from "./guitar-midi.js";
 import {listenToMidi} from "./live/midiPorts.ts";
 import {midiPermission} from "./live/midiInput.ts";
@@ -287,8 +287,13 @@ function render(){
     let left=0,right=0;
     for(let i=1;i<5;i++)left+=row[FINGERS+i*TIP+7];
     for(let s=0;s<player.tuning.length;s++)right+=row[24+s*10];
-    for(const [i,force] of [left,d.wrist.total,right].entries())
-      setText(studies[i].lastElementChild,force.toFixed(2)+" N");
+    const curves=contactHistory(tr.at,t);
+    const peakHold=manual||tr.playing&&!tr.slow;
+    for(const [i,force] of [left,d.wrist.total,right].entries()){
+      const peak=contactTrace(studies[i].querySelector("canvas"),curves[i]);
+      const text=peakHold?"peak "+peak.toFixed(2):force.toFixed(2);
+      setText(studies[i].lastElementChild,text+" N");
+    }
     const labels={pads:"Left · fingertip contact",wrist:palmar?"Right · flexors · palm side":"Right · extensors · back of hand",nails:"Right · nail and pad"};
     captions.whole=labels[enlarged]||captions.whole;
     if(touch&&enlarged!=="wrist"){

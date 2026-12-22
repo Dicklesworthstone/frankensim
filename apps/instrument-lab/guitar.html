@@ -74,9 +74,9 @@
    <div id="stageTools"><button id="names" aria-pressed="true" hidden>Labels</button><button id="palmar" aria-pressed="true" hidden>Palm side</button><button id="bones" aria-pressed="false" hidden>Bones only</button><button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button></div>
    <small id="renderer">Preparing the instrument…</small>
    <div id="studies" hidden role="group" aria-label="Enlarge a live view. Press again for the whole instrument.">
-    <button data-camera="pads" aria-pressed="false" aria-label="Fretting fingertips"><span>Fretting</span><small></small></button>
-    <button data-camera="wrist" aria-pressed="false" aria-label="Picking wrist and tendons"><span>Wrist</span><small></small></button>
-    <button data-camera="nails" aria-pressed="false" aria-label="Picking fingertips and nails"><span>Picking</span><small></small></button>
+    <button data-camera="pads" aria-pressed="false" aria-label="Fretting fingertips"><span>Fretting</span><canvas aria-hidden="true"></canvas><small></small></button>
+    <button data-camera="wrist" aria-pressed="false" aria-label="Picking wrist and tendons"><span>Wrist</span><canvas aria-hidden="true"></canvas><small></small></button>
+    <button data-camera="nails" aria-pressed="false" aria-label="Picking fingertips and nails"><span>Picking</span><canvas aria-hidden="true"></canvas><small></small></button>
    </div>
   </div>
   <div id="layers">
@@ -223,6 +223,7 @@
  <p>After the first pluck, choose Top and Power flow. Step forward by 10 ms. Above the line, a string drives the top. Below it, the bridge drives the string. Compare the other wires with the one you plucked. Each row fills its own scale. The numbers on the right use the same unit, milliwatts. In Bracing, try Force loop to see the two transverse pulls on one saddle slot.</p>
  <h3>Follow a finger</h3>
  <p>In Anatomy, press Fretting, Wrist or Picking to enlarge that view. Press again to return. The outer readings sum the forces at the fingertips on each hand. The middle reading sums the long flexor loads in the picking hand. Enlarge Wrist to look through the guitar at the red and teal flexors beneath the palm. Switch off Palm side to see the cream extensors on the back of the hand.</p>
+ <p>The fine lines in the three views show the last 160 milliseconds, with the present at the right edge. Each line fits its own peak. During playback and live playing, the number holds the largest force in that interval so a quick pluck stays visible. Pause or use Slow stroke to read the force at one sample.</p>
  <p>The muscle shapes, tendon paths and supporting bands around the wrist illustrate the anatomy. The loads come from the finger model. The forearm muscles have no separate dynamics. See the <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3558235/">carpal tunnel anatomy</a> and the <a href="https://www.ncbi.nlm.nih.gov/books/NBK534805/">wrist extensors</a>.</p>
  <p>In Anatomy and Recital, read the tablature from left to right. The highest string is at the top. The numbers name frets, with zero for an open string. Gold marks a pluck and teal a left-hand slur. The line marks the score time. Pick a number to freeze the contact or focus the staff and use the arrow keys. Click Tablature to return to the description.</p>
  <p>In Anatomy, press Home on the staff. The amber ring marks the picking finger as it loads the string. Step right three notes to see the left little finger hammer on, then once more to see it pull off. The caption gives the peak force during that stroke. The picking force includes the nail. A hammer reads the landing finger and a pull reads the departing finger.</p>

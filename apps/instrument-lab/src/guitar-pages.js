@@ -1,13 +1,16 @@
 // Keep the pressure, plotted loads and edge crossings at 48 kHz.
 // Under way, draw at the last 1/240 s boundary. At rest, reconstruct
 // even the 1-sample steps from short, exact physical checkpoints.
-import {INTERVAL,STRIDE,SECTION,STUDIO,HALL,CAPACITY,FINGERS,TIP,onset} from "./guitar-engine.js";
+import {RATE,INTERVAL,STRIDE,SECTION,STUDIO,HALL,CAPACITY,FINGERS,TIP,onset} from "./guitar-engine.js";
 export const PERIOD=200;
 const SHORT=1600;
 const channels=[0,1,2,3,4,STUDIO,HALL,FINGERS+2*TIP+7];
 for(let s=0;s<CAPACITY;s++)for(const j of [2,5,6,8,9])channels.push(22+s*10+j);
-const pack=Int16Array.from({length:STRIDE},(_,i)=>channels.indexOf(i));
-export const width=channels.length;
+// Three derived loads follow the probe channels in both the worklet
+// packet and the score cache. A nail can load and escape between frames.
+const LOAD=STRIDE;
+const pack=Int16Array.from({length:STRIDE+3},(_,i)=>i<LOAD?channels.indexOf(i):channels.length+i-LOAD);
+export const width=channels.length+3;
 // One live packet holds 512 of the same full-rate traces followed by
 // the complete row and string section at the last sample of the packet.
 export const PACKET=512, ROW_AT=PACKET*width, SECTION_AT=ROW_AT+STRIDE;
@@ -16,13 +19,44 @@ const capture=t=>(PERIOD-t%PERIOD)%PERIOD;
 export function copyTraces(traces,at,row,start,n){
   for(let i=0;i<n;i++){
     const base=(at+i)*width,source=(start+i)*STRIDE;
-    for(let j=0;j<width;j++)traces[base+j]=row[source+channels[j]];
+    for(let j=0;j<channels.length;j++)traces[base+j]=row[source+channels[j]];
+    let left=0,right=0;
+    // Each long finger has two flexors. The thumb has only the long one.
+    let wrist=row[source+FINGERS+5*TIP+3];
+    for(let d=1;d<=4;d++){
+      const k=source+FINGERS+d*TIP;
+      left+=row[k+7];
+      wrist+=row[k+5*TIP+3]+row[k+5*TIP+4];
+    }
+    for(let s=0;s<CAPACITY;s++)right+=row[source+24+10*s];
+    traces[base+channels.length]=left;
+    traces[base+channels.length+1]=wrist;
+    traces[base+channels.length+2]=right;
   }
 }
 
 export function traceAt(traces,t,ch){
   const i=pack[ch];
   return i>=0?traces[t*width+i]:NaN;
+}
+
+// Each point is the maximum simultaneous load in one millisecond.
+// Keep the most recent sample at the right edge. Never read ahead of
+// playback or fill a missing packet with a fictitious zero.
+export function contactHistory(at,t){
+  const ms=RATE/1000,bins=160;
+  const curves=[new Float32Array(bins),new Float32Array(bins),new Float32Array(bins)];
+  for(let k=0;k<bins;k++){
+    const last=t-(bins-1-k)*ms;
+    let left=-Infinity,wrist=-Infinity,right=-Infinity;
+    for(let j=last-ms+1;j<=last;j++){
+      left=Math.max(left,at(j,LOAD));
+      wrist=Math.max(wrist,at(j,LOAD+1));
+      right=Math.max(right,at(j,LOAD+2));
+    }
+    curves[0][k]=left;curves[1][k]=wrist;curves[2][k]=right;
+  }
+  return curves;
 }
 
 export function solvePage(bank,length){
