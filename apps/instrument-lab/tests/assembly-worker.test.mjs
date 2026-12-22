@@ -36,7 +36,7 @@ function harness(options = {}) {
     probes: [
       { name: 'other', index: 0, kind: 'state', offset: 2, len: 2, unit: 'm' },
       { name: 'mr', index: 1, kind: 'microphone', offset: 1, len: 1, unit: 'Pa' },
-      { name: 'mb', index: 2, kind: 'microphone', offset: 4, len: 1, unit: options.unit ?? 'Pa' },
+      { name: 'mb', index: 2, kind: options.kind ?? 'microphone', offset: 4, len: 1, unit: options.unit ?? 'Pa' },
     ],
   };
   class Runtime {
@@ -60,6 +60,11 @@ function harness(options = {}) {
       return new Runtime(precision);
     }
     probes() { return JSON.stringify(descriptor); }
+    microphone_clock(i) {
+      return i > 0 && options.strides
+        ? JSON.stringify({ dtS: 1 / options.mechanicsHz, substeps: options.strides[i - 1] })
+        : undefined;
+    }
     inputs() { return JSON.stringify([{ name: 'drive', unit: 'Pa', default_value: 3 }]); }
     snapshot_len() { return 5; }
     precision() { return this.format; }
@@ -269,6 +274,22 @@ test('sink pacing is bounded on suspension and ignores stale pre-reset epochs', 
   assert.equal(stats.monitor, 'batter');
 });
 
+test('the two receivers supply the sink clock and conflicting requests refuse before playback', async () => {
+  const good = harness({ mechanicsHz: 192000, strides: [4, 4] });
+  await good.init({ monitor: 'split' });
+  assert.equal(good.messages.find(message => message.type === 'ready').substeps, 4);
+  assert.equal(good.audio()[0].channels[1][0], Math.fround(-4 / 50));
+  good.command('dispose');
+  for (const [strides, substeps] of [[[4, 4], 1], [[2, 4]], [[4, 8]]]) {
+    const bad = harness({ mechanicsHz: 192000, strides });
+    await bad.init({ substeps });
+    assert.equal(bad.errors()[0].code, 'microphone-clock-mismatch');
+    assert.equal(bad.instances[0].count, 0);
+    assert.equal(bad.audio().length, 0);
+    assert.equal(bad.instances[0].freed, 1);
+  }
+});
+
 test('a partial microphone frame emits neither channel when the third substep refuses', async () => {
   const h = harness({ mechanicsHz: 192000, failAfter: 6 });
   await h.init({ substeps: 4, monitor: 'split' });
@@ -338,12 +359,15 @@ test('invalid rate/options and non-pressure probes refuse before audio starts', 
     assert.equal(h.instances.length, 0);
     assert.equal(h.timers.size, 0);
   }
-  const h = harness({ unit: 'm' });
-  await h.init();
-  assert.equal(h.errors()[0].code, 'invalid-audio-probe');
-  assert.equal(h.audio().length, 0);
-  assert.equal(h.instances[0].freed, 1);
-  assert.equal(h.instances[0].checkpointsFreed, 1);
+  // A sealed chamber also reports Pa. Its absolute pressure is not a microphone.
+  for (const probe of [{ unit: 'm' }, { kind: 'field-quantity', unit: 'Pa' }]) {
+    const h = harness(probe);
+    await h.init();
+    assert.equal(h.errors()[0].code, 'invalid-audio-probe');
+    assert.equal(h.audio().length, 0);
+    assert.equal(h.instances[0].freed, 1);
+    assert.equal(h.instances[0].checkpointsFreed, 1);
+  }
 });
 
 test('asset and Wasm loading failures expose stable typed errors', async () => {

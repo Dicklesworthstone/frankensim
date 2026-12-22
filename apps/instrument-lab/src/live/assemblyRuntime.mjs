@@ -178,6 +178,7 @@ export class AssemblyRuntimeSession {
 
     /** @type {Map<string, any>} */
     this._probesByName = new Map();
+    this._clocks = new Map();
     for (const probe of descriptor.probes ?? []) {
       const len = probe.len ?? 1;
       if (
@@ -194,6 +195,21 @@ export class AssemblyRuntimeSession {
         });
       }
       this._probesByName.set(probe.name, probe);
+      // Older bindings have no clock query. Never infer a microphone
+      // from units alone (a gas pressure can occupy the adjacent slot).
+      const raw = runtime.microphone_clock?.(probe.index);
+      if (raw != null) {
+        const { dtS, substeps } = JSON.parse(raw);
+        AssemblyRuntimeSession.microphoneSubsteps(substeps);
+        const sampleRateHz = Math.round(1 / (dtS * substeps));
+        if (!(Number.isFinite(dtS) && dtS > 0 && Number.isSafeInteger(sampleRateHz)
+            && sampleRateHz > 0 && Math.abs(dtS * substeps * sampleRateHz - 1) <= 1e-9)) {
+          throw new AssemblyRuntimeError({
+            code: 'invalid-microphone-clock', stage: 'load', message: 'invalid pressure sample clock',
+          });
+        }
+        this._clocks.set(probe.name, Object.freeze({ dtS, substeps, sampleRateHz }));
+      }
     }
     /** @type {Map<string, any>} */
     this._inputsByName = new Map();
@@ -305,6 +321,12 @@ export class AssemblyRuntimeSession {
       });
     }
     return found;
+  }
+
+  /** Admitted clock, if the probe is a native microphone on a clock-aware binding. */
+  microphoneClock(name) {
+    this._assertAlive();
+    return this._clocks.get(name);
   }
 
   /**
@@ -483,6 +505,20 @@ export class AssemblyRuntimeSession {
       outFirst.fill(0);
       outSecond.fill(0);
       return { frames: 0, peakFirst: 0, peakSecond: 0, refusal: this.takeRefusal() };
+    }
+    // The paired renderer calls step() directly. Match the native mono
+    // stride check, leaving invalid step durations to the solver.
+    for (let channel = 0; channel < 2; channel++) {
+      const probe = channel === 0 ? p1 : p2;
+      const clock = this._clocks.get(probe.name);
+      if (clock && clock.substeps !== substeps && Math.abs(dtS - clock.dtS) <= 1e-9 * clock.dtS) {
+        outFirst.fill(0);
+        outSecond.fill(0);
+        return { frames: 0, peakFirst: 0, peakSecond: 0, refusal: {
+          code: 'microphone-substeps-mismatch', stage: 'render',
+          message: 'probe ' + probe.name + ' needs ' + clock.substeps + ' steps per frame',
+        } };
+      }
     }
     for (let i = 0; i < n; i += 1) {
       try {

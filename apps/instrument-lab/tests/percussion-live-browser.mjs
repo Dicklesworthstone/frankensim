@@ -132,6 +132,13 @@ try {
 
   // The same runtime and PET pack also drive a pressure actuator. The
   // nearer microphone must respond before the farther one, in either direction.
+  await page.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      window.played = this.buffer;
+      return start.apply(this, args);
+    };
+  });
   await page.goto(new URL("assemblies.html", url).href);
   await page.selectOption("#example", "diaphragm");
   await page.click("#load");
@@ -170,10 +177,33 @@ try {
     assert.equal(Number(traces.near), near.pressure);
     assert.equal(Number(traces.far), 0);
     assert.equal(await page.innerText("#steps"), steps);
+    if (await page.isVisible("#listening")) {
+      // Leave one incomplete pressure frame in the decimator.
+      await page.click("#step");
+      await page.waitForSelector("#listen:enabled");
+      const paused = await page.innerText("#status");
+      await page.fill("#scale-pa", "0.000001");
+      await page.click("#listen");
+      assert.match(await page.innerText("#playback"), /avoid clipping/);
+      assert.equal(await page.innerText("#status"), paused);
+      await page.fill("#scale-pa", "1");
+      await page.click("#listen");
+      assert.match(await page.innerText("#playback"), /pressure frames/);
+      const [rate, length, left, right] = await page.evaluate(i =>
+        [played.sampleRate, played.length, played.getChannelData(0)[i], played.getChannelData(1)[i]],
+      Number(near.step) / 4 - 1);
+      assert.equal(rate, 48000);
+      assert.equal(length, Number(steps) / 4);
+      assert.ok(Math.abs(left - near.pressure) < 1e-7);
+      assert.equal(right, 0);
+      assert.equal(await page.innerText("#steps"), String(Number(steps) + 1));
+      console.log("Pressure playback", length, rate, left, right);
+    }
     console.log("Diaphragm", direction, await page.innerText("#probes"));
     await page.click("#reset");
     await page.waitForFunction(() => document.querySelector("#steps").textContent === "0");
     assert.equal(await page.getAttribute("#cursor", "max"), "0");
+    assert.ok(await page.isDisabled("#listen"));
   }
   assert.ok(Number(await thrust.inputValue()) > 0);
   await page.selectOption("#example", "gas-spring");
@@ -187,7 +217,81 @@ try {
     return values.chamber_pressure < 89999 && values.chamber_volume > Math.PI * 0.001;
   });
   await page.click("#pause");
+  await page.waitForSelector("#cursor:enabled");
+  const endpoint = await page.innerText("#trace-time");
+  const count = await page.innerText("#steps");
+  for (const [index, probe] of [["2", "chamber_pressure"], ["3", "chamber_volume"]]) {
+    await page.selectOption("#series", index);
+    const value = await page.locator("#probes tr").filter({ hasText: probe }).locator("td").nth(2).innerText();
+    assert.ok((await page.innerText("#trace-first")).startsWith(probe + " " + value + " "));
+    assert.equal(await page.textContent("#trace-second"), "");
+    assert.equal(await page.innerText("#trace-time"), endpoint);
+  }
+  await page.fill("#cursor", "0");
+  await page.selectOption("#series", "2");
+  assert.equal(await page.innerText("#trace-first"), "chamber_pressure 90000 Pa");
+  await page.selectOption("#series", "0");
+  assert.equal(await page.innerText("#trace-first"), "near 0 Pa");
+  assert.equal(await page.innerText("#steps"), count);
   console.log("Sealed chamber", await page.innerText("#probes"));
+  if (await page.isVisible("#listening")) {
+    assert.deepEqual(await page.locator("#monitor option").allTextContents(), ["near / far", "near", "far"]);
+    await page.selectOption("#example", "pickups");
+    await page.click("#load");
+    await page.waitForFunction(() => document.querySelector("#assembly-name").textContent.startsWith("diaphragm_pickups"));
+    await page.click("#run");
+    await page.waitForFunction(() => Number(document.querySelector("#steps").textContent) >= 1280);
+    await page.click("#pause");
+    await page.waitForSelector("#listen:enabled");
+    await page.click("#listen");
+    assert.match(await page.innerText("#playback"), /pressure frames/);
+    const { values, samples } = await page.evaluate(() => ({
+      values: Object.fromEntries(Array.from(document.querySelectorAll("#probes tr"),
+        row => [row.cells[0].textContent, Number(row.cells[2].textContent)])),
+      samples: [0, 1].map(i => {
+        const channel = played.getChannelData(i);
+        return { last: channel.at(-1), peak: channel.reduce((p, x) => Math.max(p, Math.abs(x)), 0) };
+      }),
+    }));
+    const [front, rear] = samples;
+    assert.ok(front.peak > rear.peak && rear.peak > 1e-6);
+    assert.ok(Math.abs(front.last - values.front) < 1e-7 && Math.abs(rear.last - values.rear) < 1e-7);
+    assert.ok(Math.abs(front.last + rear.last - values.pressure) < 1e-7);
+    assert.ok(Math.abs(front.last - rear.last - values.figure_eight) < 1e-7);
+    assert.ok(Math.abs(values.supercardioid - 0.37 * values.pressure - 0.63 * values.figure_eight) < 1e-7);
+    console.log("Opposed cardioids", samples, values);
+    const pausedSteps = await page.innerText("#steps");
+    for (const label of Object.keys(values)) {
+      await page.selectOption("#monitor", { label });
+      await page.click("#listen");
+      const [channels, last] = await page.evaluate(() =>
+        [played.numberOfChannels, played.getChannelData(0).at(-1)]);
+      assert.equal(channels, 1);
+      assert.ok(Math.abs(last - values[label]) < 1e-7, label);
+    }
+    assert.equal(await page.innerText("#steps"), pausedSteps);
+
+    // The explorer and live panel must hear the same strike, even though
+    // one reads accepted trace rows and the other streams stereo blocks.
+    await page.selectOption("#example", "strike");
+    await page.click("#load");
+    await page.waitForFunction(() => document.querySelector("#assembly-name").textContent.startsWith("drum_strike"));
+    assert.equal(Number(await page.inputValue("#dt")), 1 / 48000);
+    assert.equal(await page.inputValue("#scale-pa"), "500");
+    assert.deepEqual(await page.locator("#monitor option").allTextContents(), ["mb / mr", "mb", "mr"]);
+    await page.click("#run");
+    await page.waitForFunction(() => Number(document.querySelector("#steps").textContent) >= 1024);
+    await page.click("#pause");
+    await page.waitForSelector("#listen:enabled");
+    await page.click("#listen");
+    assert.match(await page.innerText("#playback"), /pressure frames/);
+    const strike = await page.evaluate(() => [played.length, ...[0, 1].map(i =>
+      played.getChannelData(i).reduce((peak, x) => Math.max(peak, Math.abs(x) * 500), 0))]);
+    assert.equal(strike[0], Number(await page.innerText("#steps")));
+    assert.equal(Math.round(strike[1]), rawPeak);
+    assert.ok(strike[2] > 0);
+    console.log("Explorer strike", strike);
+  }
   for (const [example, name, dt] of [["oscillator", "forced_oscillator", 0.001], ["thermal", "two_body_conduction", 0.05]]) {
     await page.selectOption("#example", example);
     await page.click("#load");

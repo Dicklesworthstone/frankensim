@@ -116,6 +116,7 @@ async function initialize(message) {
     const result = {
       inputs: candidate.inputs,
       descriptor: candidate.descriptor,
+      clocks: candidate.descriptor.probes.map(p => candidate.microphoneClock(p.name)),
       precision: candidate.precision(),
       chosenRungs: candidate.chosenRungs(),
       state: state(candidate),
@@ -168,9 +169,9 @@ async function handle(message) {
           throw refusal('invalid-step-count', 'step', 'count must be an integer in 1..128');
         }
         const offsets = message.traceOffsets ?? [];
-        if (!Array.isArray(offsets) || offsets.length > 2 ||
+        if (!Array.isArray(offsets) || offsets.length > 8 ||
             offsets.some(i => !Number.isInteger(i) || i < 0 || i >= session.descriptor.total_len)) {
-          throw refusal('invalid-trace', 'step', 'select up to two declared probe components');
+          throw refusal('invalid-trace', 'step', 'select up to eight declared probe components');
         }
         for (let i = 0; i < count; i += 1) {
           session.step(message.dtS);

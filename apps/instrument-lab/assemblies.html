@@ -11,45 +11,72 @@
     <a class="back" href="./index.html">← Instrument lab</a>
     <header>
       <p class="eyebrow">FrankenSim · Live assemblies</p>
-      <h1>Explore a physical system.</h1>
-      <p>Load an assembly, change its declared inputs, and follow its probes. Each step runs the shared native solver in your browser.</p>
+      <h1>Assembly explorer</h1>
+      <p>Change a load, watch the response and listen to the microphones. The shared solver runs in your browser.</p>
     </header>
     <section aria-labelledby="load-heading">
       <h2 id="load-heading">Choose an assembly</h2>
-      <div class="load-grid">
+      <div class="load-grid presets">
         <label>Example
           <select id="example">
             <option value="oscillator">Forced oscillator</option>
             <option value="thermal">Two bodies exchanging heat</option>
             <option value="diaphragm">Pressure step on a diaphragm</option>
+            <option value="pickups">Two microphones facing opposite ways</option>
             <option value="gas-spring">Diaphragm over sealed nitrogen</option>
+            <option value="strike">Two drumheads and a hickory strike</option>
             <option value="custom">Your assembly and material packs</option>
           </select>
         </label>
         <label>Precision
           <select id="precision"><option value="f64">64-bit</option><option value="f32">32-bit</option><option value="mixed">Mixed</option></select>
         </label>
+        <div id="files" class="load-grid" hidden>
+          <label>Assembly (.fsim)<input id="assembly-file" type="file" accept=".fsim" /></label>
+          <label>Material and interface packs<input id="pack-files" type="file" accept=".fsmatpk,.fsmcdpk,.fsintpk" multiple /></label>
+          <p class="hint">Files stay in this browser. A microphone sets the step duration from its declared clock. Otherwise, choose a suitable duration after loading.</p>
+        </div>
+        <button id="load" type="button">Load assembly</button>
       </div>
-      <div id="files" class="load-grid" hidden>
-        <label>Assembly (.fsim)<input id="assembly-file" type="file" accept=".fsim" /></label>
-        <label>Material and interface packs<input id="pack-files" type="file" accept=".fsmatpk,.fsmcdpk,.fsintpk" multiple /></label>
-        <p class="hint">Files stay in this browser. After loading, set a step duration suitable for your assembly; microphone assemblies require their declared mechanics clock.</p>
-      </div>
-      <button id="load" type="button">Load assembly</button>
       <p id="status" role="status" aria-live="polite">Choose an example or load your own .fsim and its packs.</p>
     </section>
     <section aria-labelledby="run-heading">
-      <h2 id="run-heading">Run and inspect</h2>
-      <p id="assembly-name">No assembly loaded</p>
+      <div class="run-title">
+        <h2 id="run-heading">Run and inspect</h2>
+        <span id="assembly-name">No assembly loaded</span>
+      </div>
       <p class="hint" id="example-hint" hidden></p>
-      <div class="transport">
+      <div class="transport controls">
         <label>Step duration (seconds)<input id="dt" type="number" value="0.001" min="0" step="any" disabled /></label>
         <button id="step" type="button" disabled>Step once</button>
         <button id="run" type="button" disabled>Run</button>
         <button id="pause" type="button" disabled>Pause</button>
         <button id="reset" type="button" disabled>Reset</button>
       </div>
-      <p class="hint">Run advances in small batches. Pause finishes the current batch. Reset restores the initial state and input defaults.</p>
+      <p class="hint">Pause finishes the current batch. Reset restores the starting state and input defaults.</p>
+      <div class="observations">
+        <figure id="history" aria-label="Probe history" hidden>
+          <figcaption>
+            <span id="trace-time"></span>
+            <span id="trace-first"></span>
+            <span id="trace-second"></span>
+          </figcaption>
+          <label id="series-label" hidden>Graph<select id="series"></select></label>
+          <canvas id="trace-plot" role="img" aria-label="Probe readings over simulation time"></canvas>
+          <input id="cursor" type="range" min="0" max="0" value="0" aria-label="Inspect accepted step" />
+          <p class="hint">Pause and move the cursor to inspect the latest 8,192 steps without changing the simulation.</p>
+          <div id="listening" hidden>
+            <div class="transport">
+              <label id="monitor-label" hidden>Listen to<select id="monitor"></select></label>
+              <label>Full scale (Pa)<input id="scale-pa" type="number" min="0" step="any" value="1" /></label>
+              <button id="listen" type="button" disabled>Play microphones</button>
+            </div>
+            <p class="hint" id="recording"></p>
+            <p class="hint" id="playback" role="status"></p>
+          </div>
+        </figure>
+        <div id="inputs"><p class="hint">Inputs appear after loading.</p></div>
+      </div>
       <dl class="metrics">
         <div><dt>Simulation time</dt><dd id="time">—</dd></div>
         <div><dt>Accepted steps</dt><dd id="steps">—</dd></div>
@@ -57,19 +84,7 @@
         <div><dt>Dissipated energy</dt><dd id="dissipated">—</dd></div>
         <div><dt>Generated entropy</dt><dd id="entropy">—</dd></div>
       </dl>
-      <h3>Declared inputs</h3>
-      <div id="inputs"><p class="hint">Inputs appear after loading.</p></div>
       <h3>Physical probes</h3>
-      <figure id="history" hidden>
-        <figcaption>
-          <span id="trace-time"></span>
-          <span id="trace-first"></span>
-          <span id="trace-second"></span>
-        </figcaption>
-        <canvas id="trace-plot" role="img" aria-label="Probe readings over simulation time"></canvas>
-        <input id="cursor" type="range" min="0" max="0" value="0" aria-label="Inspect accepted step" />
-        <p class="hint">Pause to inspect a step. The graph keeps the latest 8,192 readings. Moving the cursor leaves the simulation unchanged.</p>
-      </figure>
       <div class="table-wrap">
         <table><thead><tr><th>Probe</th><th>Target</th><th>Value</th><th>Unit</th></tr></thead><tbody id="probes"></tbody></table>
       </div>

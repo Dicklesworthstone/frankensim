@@ -283,12 +283,21 @@ async function start(message) {
     precision: message.precision, rungIndex: message.rungIndex, seedOverride: message.seedOverride,
   });
   try {
+    let stride = message.substeps;
     for (const name of [batterProbe, resonantProbe]) {
       const probe = candidate.probe(name);
-      if ((probe.len ?? 1) !== 1 || probe.unit !== 'Pa') {
-        throw refusal('invalid-audio-probe', 'audio probe "' + name + '" must be a scalar pressure in Pa');
+      if (probe.kind !== 'microphone' || (probe.len ?? 1) !== 1 || probe.unit !== 'Pa') {
+        throw refusal('invalid-audio-probe', 'audio probe "' + name + '" must be a scalar microphone in Pa');
+      }
+      const clock = candidate.microphoneClock(name);
+      if (!clock) continue;
+      stride ??= clock.substeps;
+      if (clock.sampleRateHz !== RATE || stride !== clock.substeps) {
+        throw refusal('microphone-clock-mismatch', 'probe "' + name + '" requires ' +
+          clock.sampleRateHz + ' Hz and ' + clock.substeps + ' mechanical steps per frame');
       }
     }
+    substeps = stride ?? substeps;
     // This client's strike/reset contract requires reusable native checkpoints.
     candidate.retrigger();
     session = candidate;

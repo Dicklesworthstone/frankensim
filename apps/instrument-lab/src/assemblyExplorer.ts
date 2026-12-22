@@ -5,23 +5,34 @@ import thermalUrl from "../../../examples/assemblies/two_body_conduction.fsim?ur
 import aluminumUrl from "../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk?url";
 import contactUrl from "../../../examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk?url";
 import diaphragmUrl from "../../../examples/assemblies/diaphragm_pressure_step.fsim?url";
+import pickupsUrl from "../../../examples/assemblies/diaphragm_pickups.fsim?url";
 import gasSpringUrl from "../../../examples/assemblies/diaphragm_gas_spring.fsim?url";
+import strikeUrl from "../../../examples/assemblies/drum_strike.fsim?url";
+import hickoryUrl from "../../../crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk?url";
 import nitrogenUrl from "../../../examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk?url";
 import filmUrl from "../../../crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk?url";
 import { LIVE_BASE_URL } from "./live/liveAudio";
 import { mountAssemblyInputs, type AssemblyInputControls } from "./live/assemblyInputs.mjs";
-import type { RuntimeInputDescriptor, RuntimeRefusalInfo, SnapshotDescriptor, WindowLedgerSnapshot } from "./live/assemblyRuntime.mjs";
+import type { MicrophoneClock, RuntimeInputDescriptor, RuntimeRefusalInfo, SnapshotDescriptor, WindowLedgerSnapshot } from "./live/assemblyRuntime.mjs";
 
-const examples = new Map<string, { assets: string[]; dtS: number; hint?: string }>([
+const examples = new Map<string, { assets: string[]; dtS: number; hint?: string; fullScalePa?: number }>([
   ["oscillator", { assets: [oscillatorUrl, wireUrl], dtS: 0.001 }],
   ["thermal", { assets: [thermalUrl, aluminumUrl, contactUrl], dtS: 0.05 }],
   ["diaphragm", {
     assets: [diaphragmUrl, filmUrl], dtS: 1 / 192_000,
     hint: "The default thrust spreads 1 Pa over a PET film of radius 10 cm. Run to see the pressure reach the microphones at 0.75 m and 1.5 m. Reset, reverse the sign of the thrust and compare the readings.",
   }],
+  ["pickups", {
+    assets: [pickupsUrl, filmUrl], dtS: 1 / 192_000,
+    hint: "Two cardioids sit 75 cm above the same film. The left channel faces the film and the right faces away. Pause and compare their sum with pressure and their difference with figure_eight at the same time.",
+  }],
   ["gas-spring", {
     assets: [gasSpringUrl, filmUrl, nitrogenUrl], dtS: 1 / 192_000,
     hint: "The same film now seals a nitrogen chamber at 90 kPa. Leave ambient at its balancing force. Run to see how the gas changes the spacing of the peaks, then reset and reverse thrust to compress the gas.",
+  }],
+  ["strike", {
+    assets: [strikeUrl, filmUrl, hickoryUrl, nitrogenUrl], dtS: 1 / 48_000, fullScalePa: 500,
+    hint: "A hickory tip hits one of two films coupled by sealed nitrogen. Leave the balancing forces unchanged. Run briefly, pause and listen to the struck face (mb) and the other face (mr) separately. Reset to catch the attack again.",
   }],
 ]);
 
@@ -36,6 +47,7 @@ interface State {
 interface Ready {
   inputs: RuntimeInputDescriptor[];
   descriptor: SnapshotDescriptor;
+  clocks: (MicrophoneClock | undefined)[];
   precision: string;
   chosenRungs: Array<{ part: string; rung: string }>;
   state: State;
@@ -66,15 +78,14 @@ class ExplorerClient {
         request.reject(new Error(reply.error ? reply.error.code + ": " + reply.error.message : "The runtime refused this operation."));
       }
     };
-    this.worker.onerror = () => {
-      const message = "The assembly worker could not run. Build the runtime WebAssembly assets, then reload this page.";
-      this.dispose();
+    const fail = (message: string) => {
+      this.dispose(message);
       onFailure(message);
     };
-    this.worker.onmessageerror = () => {
-      this.dispose();
-      onFailure("The assembly worker returned an unreadable message.");
-    };
+    this.worker.onerror = event => fail(event.message
+      ? "The assembly worker stopped. " + event.message
+      : "The assembly worker could not run. Check the runtime WebAssembly assets and reload this page.");
+    this.worker.onmessageerror = () => fail("The assembly worker returned an unreadable message.");
   }
 
   request<T>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
@@ -87,11 +98,11 @@ class ExplorerClient {
     });
   }
 
-  dispose(): void {
+  dispose(reason = "Assembly session closed."): void {
     if (this.closed) return;
     this.closed = true;
     this.worker.terminate();
-    for (const request of this.pending.values()) request.reject(new Error("Assembly session closed."));
+    for (const request of this.pending.values()) request.reject(new Error(reason));
     this.pending.clear();
   }
 }
@@ -130,7 +141,8 @@ function buttons(): void {
   runButton.disabled = !ready || busy || running || halted;
   pauseButton.disabled = !running;
   resetButton.disabled = !ready || busy || running;
-  dt.disabled = !ready || busy || running;
+  dt.disabled = !ready || busy || running || !!clock;
+  listen.disabled = !ready || busy || running || !frames;
   cursor.disabled = running || busy || historyRows.length < 2;
 }
 function number(value: number | undefined): string {
@@ -140,18 +152,126 @@ function number(value: number | undefined): string {
 const graph = element("history");
 const plot = element<HTMLCanvasElement>("trace-plot");
 const cursor = element<HTMLInputElement>("cursor");
+const series = element<HTMLSelectElement>("series");
 const legend = [element("trace-first"), element("trace-second")];
 const historyRows: number[][] = [];
 let channels: SnapshotDescriptor["probes"] = [];
+let tracked: SnapshotDescriptor["probes"] = [];
+const listen = element<HTMLButtonElement>("listen");
+const monitor = element<HTMLSelectElement>("monitor");
+const playback = element<HTMLParagraphElement>("playback");
+let clock: MicrophoneClock | undefined;
+let recording: { column: number; samples: Float64Array }[] = [];
+let phase = 0, frames = 0;
+let speaker: AudioContext | undefined;
+
+function stopListening(): void {
+  if (speaker) void speaker.close();
+  speaker = undefined;
+}
+
+// Each trace row is one accepted mechanics interval. The initial state,
+// input changes and internal solver steps never advance the decimator.
+function record(rows: number[][]): void {
+  if (!clock) return;
+  playback.textContent = "";
+  const { substeps, sampleRateHz } = clock;
+  for (const row of rows) {
+    if (++phase !== substeps) continue;
+    phase = 0;
+    for (const { column, samples } of recording) {
+      samples[frames % sampleRateHz] = row[column]!;
+    }
+    frames++;
+  }
+  const duration = (Math.min(frames, sampleRateHz) / sampleRateHz).toFixed(4);
+  const stride = substeps === 1 ? "1 step" : substeps + " steps";
+  element("recording").textContent = monitor.selectedOptions[0]!.text +
+    " · " + sampleRateHz + " Hz · " + stride + " per sample · " + duration + " s recorded. Pause to play up to the last second.";
+}
+
+monitor.addEventListener("change", () => {
+  stopListening();
+  record([]);
+});
+
+listen.addEventListener("click", () => {
+  if (!clock || !frames || running || busy) return;
+  stopListening();
+  const scale = element<HTMLInputElement>("scale-pa").valueAsNumber;
+  try {
+    if (!(scale > 0 && Number.isFinite(scale))) throw new Error("Enter a positive full scale in pascals.");
+    const rate = clock.sampleRateHz, length = Math.min(frames, rate);
+    const index = monitor.selectedIndex - 1;
+    const tracks = index < 0 ? recording.slice(0, 2) : [recording[index]!];
+    const buffer = new AudioBuffer({ length, sampleRate: rate, numberOfChannels: tracks.length });
+    let peak = 0;
+    tracks.forEach(({ samples }, channel) => {
+      const out = buffer.getChannelData(channel);
+      for (let i = 0; i < length; i++) {
+        const pa = samples[(frames - length + i) % rate]!;
+        peak = Math.max(peak, Math.abs(pa));
+        out[i] = pa / scale;
+      }
+    });
+    if (!Number.isFinite(peak)) throw new Error("The microphone pressure is not finite.");
+    if (peak > scale) throw new Error("Peak pressure is " + number(peak) + " Pa. Raise full scale to avoid clipping.");
+    const context = speaker = new AudioContext({ sampleRate: rate });
+    if (context.sampleRate !== rate) throw new Error("This browser cannot play the microphone rate directly.");
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    source.onended = () => { if (speaker === context) stopListening(); };
+    source.start();
+    playback.dataset.error = "false";
+    playback.textContent = length + " pressure frames · peak " + number(peak) + " Pa.";
+  } catch (error) {
+    stopListening();
+    playback.dataset.error = "true";
+    playback.textContent = error instanceof Error ? error.message : String(error);
+  }
+});
 
 function startTrace(probes: SnapshotDescriptor["probes"], state?: State): void {
-  // Compare like units on a common axis. Vector components use their declared order.
-  channels = probes.filter(p => p.len > 0 && p.unit === probes[0]?.unit).slice(0, 2);
+  stopListening();
+  clock = ready?.clocks.find(c => c !== undefined);
+  // Compare microphones on a common clock, or scalar components in like units.
+  const compatible = probes.filter(p => {
+    if (!clock) return p.len > 0 && p.unit === probes[0]?.unit;
+    const other = ready?.clocks[p.index];
+    return other?.substeps === clock.substeps && other.sampleRateHz === clock.sampleRateHz;
+  });
+  channels = compatible.slice(0, 2);
+  // Keep the audio pair first. Other quantities get their own scale, even
+  // when they have the same units (e.g. absolute chamber pressure).
+  tracked = channels.slice();
+  series.replaceChildren(new Option(channels.map(p => p.name).join(" / "), "0"));
+  for (const probe of probes) {
+    if (tracked.length === 8) break;
+    if (!probe.len || channels.includes(probe)) continue;
+    series.add(new Option(probe.name + (probe.len > 1 ? "[0]" : "") + " · " + probe.unit, String(tracked.length)));
+    tracked.push(probe);
+  }
+  element("series-label").hidden = tracked.length === channels.length;
+  frames = phase = 0;
+  monitor.replaceChildren(new Option(channels.map(p => p.name).join(" / "), "pair"));
+  recording = [];
+  if (clock) {
+    for (const [i, probe] of tracked.entries()) {
+      if (!compatible.includes(probe)) continue;
+      recording.push({ column: i + 1, samples: new Float64Array(clock.sampleRateHz) });
+      monitor.add(new Option(probe.name, String(i)));
+    }
+  }
+  element("monitor-label").hidden = recording.length < 2;
+  element("listening").hidden = !clock;
+  if (clock) dt.value = String(clock.dtS);
+  record([]);
   graph.hidden = !channels.length;
   historyRows.length = 0;
   legend.forEach(label => { label.textContent = ""; });
   if (channels.length && state) {
-    appendTrace([[state.timeS, ...channels.map(p => state.probes[p.offset]!)]]);
+    appendTrace([[state.timeS, ...tracked.map(p => state.probes[p.offset]!)]]);
   }
 }
 
@@ -168,12 +288,15 @@ function drawTrace(): void {
   const width = plot.clientWidth, height = plot.clientHeight;
   if (!historyRows.length || !ctx || !width) return;
   const row = historyRows[cursor.valueAsNumber]!;
+  const first = Number(series.value);
+  const visible = first ? [tracked[first]!] : channels;
   const start = historyRows[0]![0]!, end = historyRows.at(-1)![0]!;
   const time = (t: number) => end < 1 ? number(t * 1e3) + " ms" : number(t) + " s";
   element("trace-time").textContent = time(row[0]!);
-  channels.forEach((probe, i) => {
+  if (visible.length < 2) legend[1]!.textContent = "";
+  visible.forEach((probe, i) => {
     const name = probe.name + (probe.len > 1 ? "[0]" : "");
-    legend[i]!.textContent = name + " " + number(row[i + 1]) + " " + probe.unit;
+    legend[i]!.textContent = name + " " + number(row[first + i + 1]) + " " + probe.unit;
   });
   cursor.setAttribute("aria-valuetext", [time(row[0]!), ...legend.map(label => label.textContent)].join(" "));
   const scale = Math.min(window.devicePixelRatio, 2);
@@ -185,7 +308,7 @@ function drawTrace(): void {
   ctx.clearRect(0, 0, width, height);
   let low = Infinity, high = -Infinity;
   for (const values of historyRows) {
-    for (let i = 1; i < values.length; ++i) {
+    for (let i = first + 1; i <= first + visible.length; ++i) {
       low = Math.min(low, values[i]!);
       high = Math.max(high, values[i]!);
     }
@@ -202,7 +325,8 @@ function drawTrace(): void {
     ctx.beginPath();
     ctx.moveTo(left, y(v)); ctx.lineTo(width, y(v)); ctx.stroke();
     if (v === low || v === high || (y(v) > 26 && y(v) < height - 46)) {
-      ctx.fillText(String(Number(v.toPrecision(4))), left - 8, y(v) + 4, left - 8);
+      const fine = high !== low && high.toPrecision(4) === low.toPrecision(4);
+      ctx.fillText(fine ? number(v) : String(Number(v.toPrecision(4))), left - 8, y(v) + 4, left - 8);
     }
   }
   if (end !== start) ctx.fillText(time(end), width, height - 8, (width - left) / 2);
@@ -211,22 +335,26 @@ function drawTrace(): void {
   ctx.strokeStyle = "#81939d";
   ctx.beginPath();
   ctx.moveTo(x(row[0]!), 6); ctx.lineTo(x(row[0]!), height - 26); ctx.stroke();
-  channels.forEach((_, i) => {
+  visible.forEach((_, i) => {
     ctx.strokeStyle = ctx.fillStyle = getComputedStyle(legend[i]!).color;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    for (const point of historyRows) ctx.lineTo(x(point[0]!), y(point[i + 1]!));
+    for (const point of historyRows) ctx.lineTo(x(point[0]!), y(point[first + i + 1]!));
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(x(row[0]!), y(row[i + 1]!), 3.5, 0, 2 * Math.PI);
+    ctx.arc(x(row[0]!), y(row[first + i + 1]!), 3.5, 0, 2 * Math.PI);
     ctx.fill();
   });
 }
 cursor.addEventListener("input", drawTrace);
+series.addEventListener("change", drawTrace);
 window.addEventListener("resize", drawTrace);
 
 function display(state: State): void {
-  if (state.trace?.length) appendTrace(state.trace);
+  if (state.trace?.length) {
+    record(state.trace);
+    appendTrace(state.trace);
+  }
   halted = state.halted;
   if (halted) running = false;
   element("time").textContent = number(state.timeS) + " s";
@@ -327,6 +455,7 @@ async function load(): Promise<void> {
     const loaded = await next.request<Ready>("init", { assembly, packs, options: { precision: selectedPrecision } });
     if (currentGeneration !== generation) return;
     ready = loaded;
+    element<HTMLInputElement>("scale-pa").value = String(preset?.fullScalePa ?? 1);
     rows(loaded.descriptor);
     startTrace(loaded.descriptor.probes, loaded.state);
     element("assembly-name").textContent = loaded.descriptor.assembly + " · " + loaded.precision;
@@ -358,6 +487,7 @@ async function advance(count: number): Promise<void> {
   const current = client;
   const currentGeneration = generation;
   if (!current || !ready || busy) return;
+  stopListening();
   const dtS = Number(dt.value);
   if (!(Number.isFinite(dtS) && dtS > 0) || !dt.value.trim()) {
     running = false;
@@ -369,7 +499,7 @@ async function advance(count: number): Promise<void> {
   buttons();
   try {
     const state = await current.request<State>("step", {
-      dtS, count, traceOffsets: channels.map(p => p.offset),
+      dtS, count, traceOffsets: tracked.map(p => p.offset),
     });
     if (currentGeneration === generation) {
       display(state);
@@ -393,7 +523,7 @@ runButton.addEventListener("click", () => {
   const current = client;
   void (async () => {
     while (running && current === client && currentRun === runGeneration) {
-      await advance(8);
+      await advance(clock ? 128 : 8);
       if (running && current === client && currentRun === runGeneration) {
         await new Promise((resolve) => setTimeout(resolve, 16));
       }
@@ -417,7 +547,7 @@ resetButton.addEventListener("click", () => void (async () => {
     const state = await current.request<State>("reset");
     if (currentGeneration === generation) {
       controls?.resetToDefaults();
-      startTrace(channels, state);
+      startTrace(ready!.descriptor.probes, state);
       display(state);
       say("Reset to the initial state and input defaults.");
     }
@@ -428,6 +558,7 @@ resetButton.addEventListener("click", () => void (async () => {
   }
 })());
 window.addEventListener("pagehide", () => {
+  stopListening();
   generation += 1;
   runGeneration += 1;
   running = false;

@@ -23,17 +23,22 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
-const selected = process.env.FS_RUNTIME_WASM_WEB || process.env.FS_RUNTIME_WASM_PKG;
-const pkgDir = selected
-  ? path.resolve(selected)
-  : path.resolve(repoRoot, 'crates/fs-runtime-wasm/pkg');
+const nodePkg = path.resolve(repoRoot, 'crates/fs-runtime-wasm/pkg');
+const webPkg = path.resolve(here, '../public/live/assembly');
+// A normal web build should exercise the integration tests even on a
+// checkout without a Node build. A half-installed pair must fail loudly.
+const hasBinding = dir => ['fs_runtime_wasm.js', 'fs_runtime_wasm_bg.wasm']
+  .some(file => fs.existsSync(path.join(dir, file)));
+const selected = process.env.FS_RUNTIME_WASM_WEB || process.env.FS_RUNTIME_WASM_PKG
+  || [nodePkg, webPkg].find(hasBinding);
+const pkgDir = path.resolve(selected || nodePkg);
 
 const require = createRequire(import.meta.url);
 const wasmJsPath = path.join(pkgDir, 'fs_runtime_wasm.js');
-const hasWasmPkg = fs.existsSync(wasmJsPath);
+const hasWasmPkg = Boolean(selected);
 // A web build needs explicit initialization. The Node binding initializes itself.
 // A missing explicitly selected build is a test failure, never a skipped check.
-const api = selected || hasWasmPkg ? require(wasmJsPath) : null;
+const api = hasWasmPkg ? require(wasmJsPath) : null;
 if (api?.initSync) {
   api.initSync({ module: fs.readFileSync(path.join(pkgDir, 'fs_runtime_wasm_bg.wasm')) });
 }
@@ -80,6 +85,19 @@ test(
       const dt = 1 / 192000;
       const planar = new Float32Array(3072);
       const near = planar.subarray(0, 1536), far = planar.subarray(1536);
+      if (typeof WasmRuntime.prototype.microphone_clock === 'function') {
+        const expected = { dtS: dt, substeps: 4, sampleRateHz: 48000 };
+        assert.deepEqual(session.microphoneClock('near'), expected);
+        assert.deepEqual(session.microphoneClock('far'), expected);
+        for (const stride of [1, 8]) {
+          planar.fill(1);
+          const bad = session.renderDualProbeBlock('near', 'far', dt, near, far, 1, stride);
+          assert.equal(bad.refusal?.code, 'microphone-substeps-mismatch');
+          assert.equal(bad.frames, 0);
+          assert.ok(planar.every(p => p === 0));
+          assert.equal(session.steps(), 0n);
+        }
+      }
       assert.throws(() => session.renderDualProbeBlock('near', 'far', dt,
         near, planar.subarray(1, 1537), 1, 4), /overlap/);
       assert.throws(() => session.renderDualProbeBlock('near', 'far', dt,
@@ -146,6 +164,9 @@ test(
       [bytes('crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk'),
         bytes('examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk')]);
     try {
+      assert.equal(session.probe('chamber_pressure').unit, 'Pa');
+      assert.notEqual(session.probe('chamber_pressure').kind, 'microphone');
+      assert.equal(session.microphoneClock('chamber_pressure'), undefined);
       const j = 2.404825557695773, radius = 0.1, depth = 0.1, areaMass = 1390 * 0.0001;
       const bulk = 1.4 * 90000, volume = Math.PI * radius ** 2 * depth;
       const hz = Math.sqrt((800 * (j / radius) ** 2 + 4 * bulk / (depth * j ** 2)) / areaMass) / (2 * Math.PI);

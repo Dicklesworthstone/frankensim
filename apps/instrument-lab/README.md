@@ -72,10 +72,10 @@ at `apps/pocket-watch/public/assembly`. The JavaScript glue and WASM must come
 from the same directory. A partial pair fails explicitly. For a checkout
 without either generated pair, build the module below before starting Vite.
 
-Choose the forced oscillator, two-body thermal example or pressure-driven
-diaphragm. You can also select your own `.fsim` file and material/interface
-packs. The example source and packs are
-bundled by Vite; custom files stay in the browser. Loading uses the same native
+Choose the forced oscillator, two-body thermal example, open diaphragm,
+opposing microphones, sealed gas spring or two-head drum. You can also select
+your own `.fsim` file and material or interface packs. Vite bundles the
+examples and their packs. Custom files stay in the browser. Loading uses the same native
 admission, material catalog and lowering path as the generic drum.
 
 **Pressure step on a diaphragm** loads [the assembly](../../examples/assemblies/diaphragm_pressure_step.fsim)
@@ -86,17 +86,57 @@ mechanical steps. Pressure reaches the nearer microphone first. After reset,
 negate the thrust to reverse the pressure at each receiver or set it to zero
 to keep the film at rest. This example retains only the fundamental mode.
 
+**Gas spring** adds a sealed 10 cm deep nitrogen chamber behind the same film.
+Leave the exterior load at its balancing value and compare the spacing of
+the peaks. The gas now resists the film’s motion. The one-mode film and
+lumped gas omit spatial cavity resonances.
+
+**Two drumheads and a hickory strike** loads the live panel’s
+[drum assembly](../../examples/assemblies/drum_strike.fsim). The tip drives
+one film. Pressure in the sealed gas drives the other. Pause within the
+first simulated second to hear the attack on the struck side (`mb`) and
+the opposite side (`mr`). The clock emits one pressure frame per step.
+
+Pause and move the cursor, then switch **Graph** between the microphones,
+chamber pressure and volume. The cursor stays on the same accepted step.
+The graph retains 8,192 readings for up to eight probes, starting with the
+microphones. For a vector it shows the first component. All declared values
+remain in the table. Only microphone probes feed live audio, even when
+other quantities share their units.
+
+**Two microphones facing opposite ways** uses [five ideal pickups](../../examples/assemblies/diaphragm_pickups.fsim)
+at one point 75 cm above the film. The left cardioid faces the film and
+the right one faces away. Pause and add their signed readings to recover
+`pressure`. Subtract the right reading from the left to recover
+`figure_eight`. Air moving close to the source can produce a signal in
+the rear channel even when an on-axis plane wave would cancel there.
+The supercardioid combines 37% pressure and 63% figure-eight.
+In a custom assembly use `:pattern cardioid :direction (0 0 -1)` to point
+toward the film. The solver normalizes this nonzero vector. Directional
+readings are equivalent Pa for ideal receivers.
+
 **Step once**, **Run**, **Pause** and **Reset** operate on one persistent runtime.
-Run requests eight steps at a time, with only one batch in flight. Pause finishes
-that batch; reset restores the native initial checkpoint and input defaults.
-Set the step duration in seconds for a custom assembly. Microphone assemblies
-require their declared mechanics clock.
+Run requests eight intervals per batch, or 128 with a native microphone clock.
+Pause finishes the pending batch. Reset restores the native initial checkpoint
+and input defaults, and clears the graph and recording. A microphone fixes
+the step duration even on a custom assembly.
+
+**Play microphones** after pausing to hear up to the last second of emitted
+pressure samples. The first two microphones sharing a clock feed left and
+right. Use **Listen to** to hear any graphed microphone on that clock in mono.
+For example, compare the front and rear cardioids separately, then listen
+to the figure-eight from the same take. Full scale starts at 500 Pa for
+the drum and 1 Pa for the other examples.
+Use the same setting for comparisons. Peaks above the chosen scale refuse
+playback. Moving the cursor or playing the recording leaves the solver alone.
+Older bindings without `microphone_clock` can step and plot assemblies
+whose packs they can read. Rebuild for listening and automatic timing.
 
 Input controls come from the native descriptors, and each probe is read using
 its declared offset, width and unit. The page also shows accepted simulation
 time, step count, energy residual, dissipation and generated entropy. A native
-refusal stops the run and displays its accepted endpoint. The explorer uses no
-audio clock or instrument-specific probe assumptions.
+refusal stops the run and displays its accepted endpoint. Browser playback
+never sets the simulation clock.
 
 ```bash
 node --test apps/instrument-lab/tests/assembly-explorer-worker.test.mjs
@@ -123,14 +163,17 @@ To preview a new material reader alongside the installed one, set
 `OUT_DIR`. Both Vite and `tests/drum-assembly-runtime.test.mjs` use the
 `fs_runtime_wasm.js` and `fs_runtime_wasm_bg.wasm` pair from that directory
 with the current assemblies and packs. A missing file stops the preview.
+Without an override the integration test uses `crates/fs-runtime-wasm/pkg`
+if built, then the lab’s own web pair under `public/live/assembly`.
 If a new material tag is refused, rebuild the reader against the current
 source. Keep the material uncertainty intact.
 
 The worker reads microphone offsets and interactive inputs from the runtime's
 descriptors and sends 48 kHz pressure samples to the existing AudioWorklet sink.
-The drum takes one mechanical step per sample. For a faster assembly, supply
-`substeps` to `AssemblyDrumClient.create` using the declared mechanical rate
-divided by 48 kHz. Both selected microphones must emit at 48 kHz. The pressure
+The drum takes one mechanical step per sample. The worker queries each
+receiver and rejects conflicting clocks before playback. For older bindings,
+pass the mechanical rate divided by 48 kHz as `substeps` to
+`AssemblyDrumClient.create`. Both selected microphones must emit at 48 kHz. The pressure
 actuator above uses `substeps: 4` and probes `near` and `far`. The native
 receivers filter the pressure. The worker samples both after the last step
 of each frame and silences both channels if that frame cannot finish.

@@ -31,6 +31,12 @@ export interface RuntimeInputDescriptor {
   default_value: number | null;
 }
 
+export interface MicrophoneClock {
+  readonly dtS: number;
+  readonly substeps: number;
+  readonly sampleRateHz: number;
+}
+
 export interface RuntimeProbeDescriptor {
   index: number;
   name: string;
@@ -121,6 +127,7 @@ export declare class AssemblyRuntimeSession {
   isHalted(): boolean;
   takeRefusal(): RuntimeRefusalInfo | null;
   probe(name: string): RuntimeProbeDescriptor;
+  microphoneClock(name: string): MicrophoneClock | undefined;
   input(name: string): RuntimeInputDescriptor;
   setInput(name: string, value: number): void;
   step(dtS: number): bigint;

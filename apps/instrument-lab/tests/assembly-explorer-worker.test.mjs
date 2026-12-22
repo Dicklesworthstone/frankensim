@@ -163,9 +163,9 @@ test('only an explicit bounded step advances the clock; returned probes remain r
   const h = harness({ stepBase: 9007199254740993n });
   const ready = await h.init();
   assert.equal(ready.result.state.steps, '9007199254740993');
-  const first = await h.send('step', { dtS: 0.125, count: 2, traceOffsets: [2, 1] });
+  const first = await h.send('step', { dtS: 0.125, count: 2, traceOffsets: [2, 1, 0, 3] });
   assert.equal(first.ok, true);
-  assert.deepEqual(first.result.trace, [[0.125, 300.125, -1], [0.25, 300.25, -2]]);
+  assert.deepEqual(first.result.trace, [[0.125, 300.125, -1, 1, 1.25], [0.25, 300.25, -2, 2, 2.5]]);
   assert.equal(first.result.timeS, 0.25);
   assert.equal(first.result.steps, '9007199254740995');
   assert.deepEqual([...first.result.probes], [2, -2, 300.25, 2.5]);
@@ -192,7 +192,7 @@ test('invalid step duration or count is refused before any native step', async (
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'invalid-step-count');
   }
-  for (const traceOffsets of [[-1], [4], [0.5], [0, 1, 2], '0']) {
+  for (const traceOffsets of [[-1], [4], [0.5], Array(9).fill(0), '0']) {
     const reply = await h.send('step', { dtS: 0.1, traceOffsets });
     assert.equal(reply.error.code, 'invalid-trace');
   }

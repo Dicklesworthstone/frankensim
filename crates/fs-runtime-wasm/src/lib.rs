@@ -224,6 +224,15 @@ impl WasmRuntime {
         self.inner.probes_json()
     }
 
+    /// Mechanical step [s] and steps per pressure frame as JSON for a
+    /// microphone, absent for other probes. Query once at load time.
+    #[must_use]
+    pub fn microphone_clock(&self, probe_index: usize) -> Option<String> {
+        self.inner
+            .microphone_clock(probe_index)
+            .map(|(dt, ratio)| format!(r#"{{"dtS":{dt},"substeps":{ratio}}}"#))
+    }
+
     /// Required `Float64Array` length for [`Self::read_probes`].
     #[must_use]
     pub fn snapshot_len(&self) -> usize {
@@ -325,6 +334,29 @@ fn push_json_str(out: &mut String, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_stride_comes_from_the_lowered_receiver() {
+        let film = include_bytes!(
+            "../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk"
+        );
+        let assembly = include_bytes!("../../../examples/assemblies/diaphragm_pressure_step.fsim");
+        let mut rt = WasmRuntime::load(assembly, film, &[film.len() as u32], None).unwrap();
+        let dt = 1.0 / 192_000.0;
+        assert_eq!(
+            rt.microphone_clock(1),
+            Some(format!(r#"{{"dtS":{dt},"substeps":4}}"#))
+        );
+        assert_eq!(rt.microphone_clock(2), None);
+        let mut out = [1.0; 4];
+        assert_eq!(rt.render_f32(1, dt, 2, &mut out), 0);
+        assert_eq!((rt.steps(), out), (0, [0.0; 4]));
+        assert!(
+            rt.take_refusal()
+                .unwrap()
+                .contains("microphone-substeps-mismatch")
+        );
+    }
 
     #[test]
     fn checkpoint_replays_inputs_and_recovers_a_halted_wrapper() {

@@ -11,6 +11,9 @@
   names as `invalid-precision`); `precision()` and `chosen_rungs()` expose the
   active configuration as a string and canonical JSON array.
 - `inputs()`, `set_input()`, `set_input_by_name()`, `probes()`, `snapshot_len()`, `read_probes()`, `step()`, `render_f32()`, `ledger()`, `take_refusal()`, `is_halted()`, `time_s()`, `steps()`.
+- `microphone_clock(probe_index)` exposes the native receiver's `dtS` in seconds
+  and integer `substeps` per pressure sample in a JSON object. It returns
+  `undefined` for other probes. Read this metadata once outside audio callbacks.
 - `checkpoint() -> WasmCheckpoint`, `restore(&checkpoint)`: reusable same-runtime
   rewind of physics, ledger, inputs, sensor history, event limits and halt state.
   `WasmCheckpoint` exposes `time_s()`, `steps()` and `is_halted()`. Foreign images
