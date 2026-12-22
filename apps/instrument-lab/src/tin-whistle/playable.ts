@@ -1,7 +1,6 @@
 import processor from "./playable.worklet.js?raw";
 import {fullScalePa,instrument} from "./take.ts";
-import type {book} from "./studyArchive.ts";
-import liveDevice from "../coveredDuct.wasm?url";
+import {solver,type book} from "./studyArchive.ts";
 import {liveGrip,liveCard,ornament} from "./liveFingers.ts";
 import {present} from "./workshop.ts";
 import {paper,pitch,mint,trace} from "./observatory.ts";
@@ -33,18 +32,13 @@ const rows=[
   ["low-keys","ASDFGHJK",["D5","E5","F♯5","G5","A5","B5","C♯6","D6"]]
 ] as const;
 const transposed:Record<string,string>={D:"E♭","E♭":"E",E:"F",F:"F♯","F♯":"G",G:"A♭","A♭":"A",A:"B♭","B♭":"B",B:"C",C:"C♯","C♯":"D"};
-let compiled:Promise<WebAssembly.Module>|undefined;
-function solver(){
-  return compiled??=fetch(liveDevice).then(async r=>{
-    if(!r.ok)throw Error("Cannot load the live air column.");
-    return WebAssembly.compile(await r.arrayBuffer());
-  }).catch(e=>{compiled=undefined;throw e;});
-}
 
 export function playable(context:()=>AudioContext,restore:()=>void){
   const dialog=get("live") as HTMLDialogElement,show=present(dialog);
   const pressure=get("live-pressure") as HTMLInputElement;
   const roll=get("live-roll") as HTMLInputElement;
+  const vibrato=get("live-vibrato");
+  let pulsate=false;
   const keyboard=get("live-keys"),scope=get("live-wave") as HTMLCanvasElement;
   const help=get("live-help"),reading=get("live-reading");
   const labels=get("live-labels");
@@ -115,7 +109,10 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     const k=selected();
     const input=k?.device?k.device+" · "+midiName(k.note)+" → "+k.key!.dataset.note:"";
     const breath=air===undefined?"":"Breath "+Math.round(100*air)+"%";
-    const text=[input,breath].filter(Boolean).join(" · ")||hint;
+    const grip=k?.key?controls(k):null;
+    const pulse=grip?.vibrato?"Vibrato · "+(grip.pad<0?"breath":rig?
+      digitName(digitAt[5-grip.pad]!,rig):"hole "+(6-grip.pad)):"";
+    const text=[input,breath,pulse].filter(Boolean).join(" · ")||hint;
     if(help.textContent!==text)help.textContent=text;
   }
   function draw(){
@@ -172,8 +169,10 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     const move=x?gesture(x,keys[index]!.name):undefined;
     const demand=pressure.valueAsNumber/100*(move?.effort??1);
     const tilt=roll.valueAsNumber/100+(move?.roll??0);
-    return liveGrip(keys,index,Math.max(-1,Math.min(1,tilt)),
+    const grip=liveGrip(keys,index,Math.max(-1,Math.min(1,tilt)),
       Math.min(1.2,Math.max(0,demand))*(air??1),x?.velocity);
+    const depth=wheel.value==="vibrato"?x?.modulation??0:0;
+    return {...grip,vibrato:Math.max(depth,x?.tremolo??0,pulsate ? .9 : 0)};
   }
   function effort(){
     const current=selected();
@@ -197,7 +196,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   }
   function change(pressed=false,release?:number){
     const current=selected(),key=current?.key;
-    if(current===sounding){effort();return;}
+    if(current===sounding){effort();describe();return;}
     const repeated=key&&sounding?.key?.dataset.index===key.dataset.index;
     sounding=current;
     techniques(key);
@@ -212,6 +211,8 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     describe();
   }
   function silence(){
+    pulsate=false;
+    vibrato.setAttribute("aria-pressed","false");
     if(held.size){held.clear();change();}
     midi?.reset();
     send("silence");
@@ -301,10 +302,11 @@ export function playable(context:()=>AudioContext,restore:()=>void){
       return;
     }
     const b=shortcuts.get(e.code);
-    if(e.code==="KeyI"||e.code==="KeyL"||e.code==="KeyP"){
+    if(e.code==="KeyI"||e.code==="KeyL"||e.code==="KeyP"||e.code==="KeyM"){
       e.preventDefault();
       if(!e.repeat){
         if(e.code==="KeyI")inhale();
+        else if(e.code==="KeyM")vibrato.click();
         else send(e.code==="KeyL"?"tap":"roll");
       }
       return;
@@ -328,6 +330,12 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   get("live-ornament").onclick=()=>send("roll");
   get("live-tongue").onclick=tongue;
   get("live-inhale").onclick=inhale;
+  vibrato.onclick=()=>{
+    pulsate=!pulsate;
+    vibrato.setAttribute("aria-pressed",String(pulsate));
+    effort();describe();
+  };
+  wheel.onchange=()=>{effort();describe();};
   pressure.oninput=()=>{
     get("effort").textContent=pressure.value+"%";
     effort();
@@ -389,7 +397,10 @@ export function playable(context:()=>AudioContext,restore:()=>void){
           change(pressed,release);
         },
         breath:value=>{air=value;describe();effort();},
-        wheel:()=>wheel.value==="tongue"?tongue():send(wheel.value)
+        wheel:()=>{
+          if(wheel.value==="tongue")tongue();
+          else if(wheel.value!=="vibrato")send(wheel.value);
+        }
       });
       connect.disabled=true;
       midi=listenToMidi((id,name)=>{
@@ -458,7 +469,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
       if(navigator.userActivation?.isActive)resume();
       if(!ctx.audioWorklet||ctx.sampleRate!==48000)throw Error("A secure page with 48 kHz AudioWorklet support is required.");
       loaded??=loadProcessor(ctx).catch(e=>{loaded=undefined;throw e});
-      const [module]=await Promise.all([solver(),loaded]);
+      const [module]=await Promise.all([solver(b),loaded]);
       if(current!==epoch)return;
       const card=liveCard(b.near);
       const voice=instrument(module,card,"breath");

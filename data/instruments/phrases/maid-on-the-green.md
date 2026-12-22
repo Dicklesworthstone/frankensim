@@ -23,6 +23,7 @@ play the cut and tap in one roll.
 | ← → or Shade | Roll a finger over the rim. Home returns it to its resting position. |
 | C · L | Lift a pad for a cut or strike a hole for a tap. On D, try two different cuts. On open C♯, try two different strikes. |
 | P | Combine the gestures into a roll. On D5 and D6 play a cran. On open C♯ play two strikes. |
+| M or Vibrato | Rock the second open finger toward the foot. The top two notes and fingerings with fewer than two open holes use breath pulses instead. |
 | Auto · Slur · Du · Tu | Join overlapping notes in Auto. Slur joins a repeated key too. Du brushes the tongue near the palate and Tu closes it firmly. |
 | Space or Tongue | Repeat the held note with the tongue, using the selected stroke |
 | I or Breathe | Release the keys first. Draw a fresh breath through the lip corners. |
@@ -51,9 +52,10 @@ four fingerings from low B♭ through C♯ keep about 94% to sustain the
 register. A firm strike asks for 115%. These fractions describe the
 player's effort before other controls. They do not set the loudness.
 Play the same note twice with CC68 down to join it. CC2 controls the breath
-and CC11 scales effort. Choose one of the three finger gestures or the
-tongue beside **CC1**. A rising wheel crossing halfway plays the gesture
-once. Lower the wheel and raise it again to repeat. Sustain,
+and CC11 scales effort. Set **CC1** to Vibrato for continuous depth, or
+send CC92 from a separate controller to keep the wheel free. For a cut,
+tap, roll or tongue stroke, raising the wheel past halfway plays the
+gesture once. Lower the wheel and raise it again to repeat. Sustain,
 sostenuto and soft pedals work across inputs. Key or channel pressure
 adds effort. CC74 rolls a finger over the rim. Pitch bend moves both
 the pad and the breath. MPE members retain their gestures under the
@@ -263,9 +265,9 @@ same drive the air column has kept two different patterns of vibration.
 
 | Experiment on the warm E♭ | What to listen for |
 | --- | --- |
-| 560 Pa, no tongue stroke | At 1.059 s both windway pressures read 552.74 Pa. The lag estimates are 863 and 1,656 Hz. |
+| 560 Pa, no tongue stroke | At 1.059 s both windway pressures read 552.74 Pa. The lag estimates are 864 and 1,656 Hz. |
 | 260 Pa, no tongue stroke | The higher note falls. By the same instant both readings are near 840 Hz. |
-| 680 Pa, 32 ms, full closure | At the release command the tongue is still in contact. One tick later the gap is about 57 mm². At 0.853 s the estimates are 871 and 1,664 Hz. By 1.059 s both are high. |
+| 680 Pa, 32 ms, full closure | At the release command the tongue is still in contact. One tick later the gap is about 57 mm². At 0.853 s and 1.059 s both estimates round to 1,664 Hz. |
 
 The [player](../../../apps/instrument-lab/src/tin-whistle/rehearsal.ts)
 uses 375 commands per second. The drive rises over 17 ticks to 230 or
@@ -531,10 +533,10 @@ refresh can also make motion appear to run backwards. Step the view to
 study the signs. Spectrum uses the full audio clock and a 2,048-sample
 Hann window.
 
-With playback paused in **Jet** and **Power**, a
-[separate observer](../../../apps/instrument-lab/tools/whistle-microscope.mjs)
-copies every sample before the device reuses its output slot. It requires
-the pinned Wasm binary and an exact match to the expected telemetry loop.
+With playback paused in **Jet** and **Power**, the
+[full-rate observer](../../../apps/instrument-lab/tools/whistle-microscope.mjs)
+reads every sample before the device reuses its output slot. Edition 25
+uses the same WebAssembly binary for live play, the jig and observation.
 The replay test compares its microphone bytes with the original and every
 eighth field with the corresponding 6 kHz row. In reverse order, 372 pages
 gave 17,618,688 full-rate rows. The browser retains one such second per
@@ -679,17 +681,21 @@ peak to count. The estimator receives no score pitches. A second estimator
 uses lag correlation. Only after estimating a frequency do the checks
 compare it with the written note, transposition and A4 = 440 Hz.
 
+The following measurements use the edition 25 solves. Each column
+compares the written notes against one microphone.
+
 | Measurement over 367 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 32.66 | 33.33 | 33.33 |
+| Warm E♭, worst absolute spectral error in cents, either material | 31.68 | 33.33 | 33.33 |
 | Warm D, worst absolute spectral error in cents, either material | 31.70 | 33.45 | 31.70 |
-| Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 69.99 | 71.67 |
-| Warm E♭, raw lag estimates within 45 cents, brass / gold | 364 / 364 | 363 / 363 | 366 / 366 |
+| Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 71.67 | 71.67 |
+| Warm E♭, raw lag estimates within 45 cents, brass / gold | 363 / 363 | 362 / 362 | 365 / 365 |
 | Warm E♭, spectral estimates within 45 cents, each material | 367 | 367 | 367 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. In dry air, 269 left, 276 right and
-274 near spectral centres fall within 45 cents for each material.
+note can dominate the longer lags. In dry air, 238 left and 247 right
+spectral centres fall within 45 cents for each material. The near
+microphone gives 248 for brass and 247 for gold.
 The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
@@ -699,15 +705,15 @@ that position with a central platform and then with more panel coverage
 on the side walls exposed a strong reflection over the short D at
 50.315 s. The lined hall retained the ringing upper notes and resolved
 the D in both ears in that earlier take. In the atrium the first call
-still rings through the intake. The warm E♭ pair peaks at 1.526 Pa
-in the standard build and 1.530 Pa in gold. Over the whole stereo take
-the RMS of the difference is 14.79 dB below the brass signal. The two
-levels differ by about 0.007 dB. Phase contributes to the residual.
+still rings through the intake. The edition 25 warm E♭ pair peaks at 1.532 Pa
+in the standard build and 1.533 Pa in gold. Over the whole stereo take
+the RMS of the difference is 25.07 dB below the brass signal. The two
+levels differ by less than 0.001 dB. Phase contributes to the residual.
 The change in mass is much easier to identify than the change in sound.
 Across all six performances the peak pressure in the final 100 ms is
-below 16 µPa.
+below 17 µPa.
 
-The note comparison paired 295 of 317 detected entries in the recording
+The earlier comparison used edition 24. It paired 295 of 317 entries in the recording
 with the same pitch at the same point in brass, and 296 of 317 in gold.
 The median difference
 between successive onset intervals was 20 ms and the 90th percentile
@@ -721,8 +727,8 @@ in the recording. At the end Bergin continues into another tune.
 
 ## Reproduce the studio
 
-Use the lab dependencies, WABT (wasm2wat and wat2wasm) and the sibling FrankenThreeD checkout. The
-release ran with Node 26.8.1, NumPy 2.5.4 and SciPy 1.18.1. Run in
+Use the lab dependencies and the sibling FrankenThreeD checkout. The
+edition 25 player is already linked in `src/coveredDuct.wasm`. Run in
 `apps/instrument-lab` using a new directory on a volume with several
 GiB free. The performance is independent of the reference file. Keep
 the solve and publication directories outside the checkout.
@@ -744,10 +750,10 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059"
+export WHISTLE_LIBRARY="$CACHE/705b750c3bfa00de51fb70bc0c40c249d421b1dbfff9be97319b2d7694119b7d"
 timeout -k 5s 890s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 timeout -k 5s 380s python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
-timeout -k 5s 620s node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
+timeout -k 5s 1820s node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
 timeout -k 5s 900s node --test --test-concurrency=1 tests/whistle.test.mjs tests/whistle-air.test.mjs tests/whistle-wall.test.mjs tests/whistle-worklet.test.mjs
 bun test tools/whistle-midi.test.ts tools/midi-gestures.test.ts tools/midi-input.test.ts
 node_modules/.bin/tsc --noEmit
@@ -796,6 +802,24 @@ The web builder accepts only the reviewed manifest. A different FFT
 implementation or floating point environment may produce a different
 digest. Investigate that difference before publishing.
 
+### Edition 25 replay identities
+
+These digests identify the checked local solves. A deployed page can
+still be serving an earlier edition.
+
+| Input or result | SHA-256 |
+| --- | --- |
+| Shared device | `bf1a26b8169efb38d6a87a471065a72af1f612298011bca3123e137b0c3bdb37` |
+| Warm E♭ controls | `15ed6a0294db6201407a2f4ec400807fd052d0e1bf0cc118ec956f32e6be93b3` |
+| Warm E♭ performance | `4c25ce01783c6be4004759fc434103a7c4e38ee0def65ef4f2f191a3ed3e050e` |
+| Gold E♭ performance | `f7bbb27bb2c627493531fca742716214a4acf6fa14d7b12c3d3ba7b439526f14` |
+| Standard interleaved stereo float32, Pa / 2.5 | `f3d6b3fba8f0a8a7831e267cf03e76723c4ff8a06da426f2e86abf4398a159f4` |
+| Gold interleaved stereo float32, Pa / 2.5 | `7dadab75fff9c7421ed116a89995d8899c81e7bf337249d2aa8d4921922bcff3` |
+| Web library manifest | `705b750c3bfa00de51fb70bc0c40c249d421b1dbfff9be97319b2d7694119b7d` |
+
+### Earlier edition 24 and the live device build
+
+Edition 24 used Node 26.8.1, NumPy 2.5.4, SciPy 1.18.1 and WABT.
 The [link step](../../../apps/instrument-lab/tools/flue-boundary.mjs)
 accepts one pinned acoustic binary. It replaces the original valve inputs
 with the linked player's solved openings and pressure, returns the duct
@@ -819,9 +843,9 @@ R="$PWD"
 cmp "$OUT/windContact.wasm" apps/instrument-lab/src/windContact.wasm
 ```
 
-The keyboard uses its own [covered duct](../../../apps/instrument-lab/src/coveredDuct.wasm).
+The keyboard uses the [covered duct](../../../apps/instrument-lab/src/coveredDuct.wasm).
 It carries an independent-finger player from `e7ff32ec66`, built as
-above with a separate output directory. The archived performance uses
+above with a separate output directory. The archived edition 24 performance uses
 the original binary so it can restore its saved memory exactly.
 The live pressure build uses the moving disk and jet laws in
 `f419bdbdd7`. Its host interface predates the explicit supply port

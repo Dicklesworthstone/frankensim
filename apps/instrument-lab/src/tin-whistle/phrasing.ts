@@ -14,6 +14,13 @@ const answers=[
   [46,13,3,0],[47,16,-1,0],[55,13,3,0],[63,14,-9,-7],
 ] as const;
 
+// B up to E within a measure.
+// Bar, delay after B in player ticks, light tongue before landing.
+const leaps=[
+  [2,8,true],[6,0,true],[10,6,true],[14,4,true],[23,4,true],[31,12,true],
+  [34,5,false],[38,9,true],[42,4,false],[46,10,false],[55,8,false],[63,0,false],
+] as const;
+
 // Displacements of A G b A G F♯ after the upper B. The little b is a
 // real sounding note. Leave space for the first A, especially after the
 // double attack. The response after the little b is a single slur.
@@ -32,7 +39,7 @@ const bridges=[
 
 function phrase(notes:Note[]){
   // The first call has to speak from rest. The second is a pickup.
-  notes[0]!.end=56;
+  notes[0]!.end=64;
   notes[0]!.pressure*=1.2;
   notes[1]!.end=620;
   function shift(bar:number,beat:number,by:number){
@@ -72,8 +79,20 @@ function phrase(notes:Note[]){
     notes[i+1]!.start=first.start+attack;
   }
   for(const [bar,,b,last] of answers){shift(bar,4,b);shift(bar,5,last);}
+  for(const [bar,delay] of leaps)shift(bar,1,delay);
   for(const j of [1,2,3]){shift(12,j,-5);shift(44,j,-3);}
-  for(const n of notes)if(n.name==="F♯5"&&n.bar!==64)n.end+=n.bar%8===0?13:9;
+  // Stay on B a little longer before the G cut on the return.
+  shift(43,1,12);
+  // Keep blowing through the low replies. Let the last pad land later
+  // on the longer Gs and take the catch under the dying F sharp.
+  // Bar, delay of the change from G, extra time before lifting off.
+  for(const [bar,delay,hold] of [
+    [8,9,25],[12,3,19],[16,0,21],[24,5,21],[32,5,27],
+    [40,10,27],[44,7,20],[48,2,21],[56,6,23],
+  ] as const){
+    shift(bar,bar%8===0?2:0,delay);
+    notes.find(n=>n.bar===bar&&n.name==="F♯5")!.end+=hold;
+  }
   for(const [bar,,e,f,g,second,a,length] of bridges){
     shift(bar,1,e);shift(bar,2,f);shift(bar,3,g);shift(bar,4,second);shift(bar,5,a);
     const i=notes.findIndex(n=>n.bar===bar&&n.beat===4),tap=notes[i]!;
@@ -88,7 +107,7 @@ function phrase(notes:Note[]){
 // before high B retain the piper's quicker reversal. Driving every
 // catch that way leaves no inspiratory reserve by the second circuit.
 const draws:Record<number,[number,number]>={
-  0:[1300,4],1:[1700,2],9:[2250,2],17:[2150,3],33:[2500,1],
+  0:[2150,7],1:[1700,2],9:[2250,2],17:[2150,3],33:[2500,1],
   37:[1800,4],41:[1800,5],45:[1800,4],57:[2250,3],
 };
 
@@ -137,13 +156,13 @@ export function perform(notes:Note[],scale:number):Command[]{
     for(let i=start;i<end;i++)c[i]!.mask=mask;
   }
   // Hold the blade against the ridge for the first 13 ms. Give the
-  // first call its weight at the front, then relax before closing.
+  // first call its weight at the front and sustain the release.
   const end=notes[0]!.end;
   tongue(0,5);
   tongue(end-4,end);
   for(let k=0;k<end;k++){
-    const age=Math.min(1,Math.max(0,(k-8)/34));
-    c[k]!.pa*=.82+.5*(1+Math.cos(Math.PI*age))*(1.45-.82);
+    const age=Math.min(1,Math.max(0,(k-8)/42));
+    c[k]!.pa*=.97+.5*(1+Math.cos(Math.PI*age))*(1.45-.97);
   }
   // Cross the bar line without a tongue. Let the ring finger of the
   // lower hand lift first, briefly exposing E before the B.
@@ -157,6 +176,18 @@ export function perform(notes:Note[],scale:number):Command[]{
     grip(lift,lift+width,1);
     if(n.gesture==="strike")grip(s+4,s+24,n.mask);
     n.gesture=width?"turn":"slur";
+  }
+  // Bring E into the upper register while four fingers come down.
+  // In a slur give the breath more weight. Otherwise touch the ridge
+  // briefly before the pads arrive, then let the pressure fall away.
+  for(const [bar,,touch] of leaps){
+    const e=at(bar,1),s=e.start;
+    if(touch){
+      tongue(s-6,s-2);
+      e.gesture="tongue";
+    }
+    for(let j=-3;j<22;j++)
+      c[s+j]!.pa*=1+(touch?.10:.18)*Math.min(1,(j+3)/6,(22-j)/12);
   }
   for(const [b,width] of answers){
     const n=at(b,4),s=n.start;
@@ -192,7 +223,11 @@ export function perform(notes:Note[],scale:number):Command[]{
   const pickup=at(26,5);
   pickup.name="C7";
   pickup.mask=47;
-  grip(pickup.start+1,pickup.end-30,pickup.mask);
+  grip(pickup.start+1,pickup.end-29,pickup.mask);
+  // Press into the fork while the middle finger stays down. Resume
+  // the B fingering before the separate tongue and finger strokes.
+  for(let k=pickup.start+7;k<pickup.end-19;k++)
+    c[k]!.pa*=1+.15*Math.min(1,(k-pickup.start-7)/11,(pickup.end-19-k)/7);
   // Repeated low Gs take a cut through A. The second circuit holds
   // the finger up longer. The three As use the tongue, then a lift of
   // the left index over a still covered middle finger.

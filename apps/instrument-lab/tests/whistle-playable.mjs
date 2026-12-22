@@ -192,6 +192,14 @@ try{
   await page.keyboard.press("p");
   await page.waitForFunction(()=>window.strokes.lift>.8&&window.strokes.land<.2);
   await page.waitForFunction(()=>window.pose[140]>.95&&window.pose[141]<.05);
+  await page.keyboard.press("m");
+  assert.equal(await page.getAttribute("#live-vibrato","aria-pressed"),"true");
+  assert.match(await page.textContent("#live-help"),/Vibrato · Right middle/);
+  await page.evaluate(()=>window.track());
+  await page.waitForFunction(()=>window.strokes.cuts.join().includes("7,5,7,5,7"));
+  assert.equal(await page.evaluate(()=>window.strokes.load),0);
+  await page.click("#live-vibrato");
+  assert.equal(await page.getAttribute("#live-vibrato","aria-pressed"),"false");
   for(const mode of ["soft","tongue","link"]){
     await page.click("[data-attack="+mode+"]");
     await page.evaluate(()=>window.track());
@@ -314,12 +322,22 @@ try{
     await page.selectOption("#live-wheel","tongue");
     await page.evaluate(()=>{window.track();window.sendBytes("Keys",[0xb0,1,0],[0xb0,1,127]);});
     await page.waitForFunction(()=>window.strokes.load>0);
+    await page.selectOption("#live-wheel","vibrato");
+    await page.evaluate(()=>window.sendBytes("Keys",[0xb0,1,0],[0x90,53,64]));
+    await check("G5",730,830);
+    await page.evaluate(()=>{window.track();window.sendBytes("Keys",[0xb0,1,127]);});
+    await page.waitForFunction(()=>window.strokes.cuts.join().includes("7,5,7,5,7"));
+    await page.evaluate(()=>window.sendBytes("Keys",[0xb0,1,0]));
     await page.selectOption("#live-wheel","cut");
+    await page.evaluate(()=>{window.track();window.sendBytes("Keys",[0xb0,92,127]);});
+    await page.waitForFunction(()=>window.strokes.cuts.join().includes("7,5,7,5,7"));
+    await page.evaluate(()=>window.sendBytes("Keys",[0xb0,92,0],[0x80,53,0]));
+    await check("D5",550,630);
     await page.focus("#live-wheel");
     await page.keyboard.down("f");await check("G5",730,830);
     await page.keyboard.up("f");await check("D5",550,630);
     assert.equal(await page.inputValue("#live-wheel"),"cut");
-    console.log("PASS shared MIDI wheel plays one cran per crossing and can repeat with the tongue");
+    console.log("PASS shared MIDI wheel, cran, tongue and sustained vibrato through CC1 and CC92");
     await page.click("#live-layout");await off();
     await page.evaluate(()=>window.sendBytes("Keys",[0x90,38,64]));
     await check("D5",550,630);

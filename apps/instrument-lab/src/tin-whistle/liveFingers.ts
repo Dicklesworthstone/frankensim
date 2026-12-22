@@ -1,19 +1,29 @@
 import chart from "../../../../data/instruments/descriptions/tin-whistle/live.json" with {type:"json"};
 
-// Keep the recital card immutable. Live play couples the air column to a
-// moving cover and drives jet displacement with the fluctuating flow.
-export function liveCard(source:string){
-  const end=source.lastIndexOf(")");
-  if(end<0||source.split("(duct").length!==2)throw Error("Expected one air column");
+// Fit the same player's pads to both sizes *after* scaling the body.
+// Only the fluctuating part of the flow excites the jet displacement.
+export function playingCard(source:string){
+  if(source.split("(duct").length!==2)throw Error("Expected one air column");
   if(source.split("(jet-edge").length!==2)throw Error("Expected one flue");
+  const duct=`(duct :cover-radius ${chart.coverRadiusMm}mm :rim-width ${chart.rimWidthMm}mm`;
+  const flue="(jet-edge :receptivity oscillatory";
+  if(source.includes(duct)&&source.includes(flue))return source;
+  if(/:(cover-radius|rim-width|receptivity)\b/.test(source))throw Error("Incompatible pad or jet");
+  return source.replace("(duct",duct).replace("(jet-edge",flue);
+}
+
+// The keyboard adds chromatic grips, extends the upper register
+// and uses a different entry pressure for an isolated forked C.
+export function liveCard(card:string){
+  const source=playingCard(card);
+  const end=source.lastIndexOf(")");
+  if(end<0)throw Error("Incomplete card");
   const extra=chart.additional.map(({name,register,mask,effortPa})=>
     `  (preset "${name}" :register ${register} :open-mask ${mask} :drive ${effortPa}Pa)`).join("\n");
   const fork=/(\(preset "C6"\s+[^)]*?:drive\s+)[\d.]+Pa/;
   if(!fork.test(source))throw Error("Missing cross-fingered C");
   const live=source.slice(0,end)
-    .replace(fork,(_,prefix)=>prefix+chart.fork.effortPa+"Pa")
-    .replace("(duct",`(duct :cover-radius ${chart.coverRadiusMm}mm :rim-width ${chart.rimWidthMm}mm`)
-    .replace("(jet-edge","(jet-edge :receptivity oscillatory");
+    .replace(fork,(_,prefix)=>prefix+chart.fork.effortPa+"Pa");
   return live+"\n"+extra+"\n"+source.slice(end);
 }
 
@@ -51,11 +61,21 @@ export function ornament(name:string){
   return name===range.highest?"flick":"roll";
 }
 
+// Leave the first open vent alone. Rock the next open finger, counted
+// towards the foot. On the two highest grips it can change the register.
+// Those notes and grips without a second open vent use the breath.
+export function vibratoPad({name,mask}:{name:string;mask:number}){
+  if(name==="C♯7"||name===range.highest)return -1;
+  let open=0;
+  for(let i=5;i>=0;i--)if((mask&(1<<i))&&++open===2)return i;
+  return -1;
+}
+
 // Use the closed fingering's effort as the ceiling throughout this
 // slide. The ratio changes with the vent, without another attack.
 export function liveGrip(keys:{name:string;mask:number;pressurePa:number}[],index:number,roll:number,effort:number,velocity=.5){
   const key=keys[index]!,strokes=fingerStroke(key,roll);
-  const grip={strokes,ornament:ornament(key.name)};
+  const grip={strokes,ornament:ornament(key.name),pad:vibratoPad(key)};
   if(key.name===chart.entrance.land&&roll===0)return {...grip,value:effort,land:true};
   if(key.name===chart.entrance.support&&velocity<.5){
     // A ratio preserves expression, breath and a fully closed strip.

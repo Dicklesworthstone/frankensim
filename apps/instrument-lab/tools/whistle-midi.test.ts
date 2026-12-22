@@ -26,6 +26,18 @@ function setup(){
     effort:()=>Array.from(held.values(),k=>move(k).effort),air:()=>air,cuts:()=>cuts};
 }
 
+test("CC92 from a separate controller leaves the wheel available for one cut",()=>{
+  const p=setup(),a=p.attach("Keys"),b=p.attach("Feet");
+  a.send(0x91,79,65);
+  const depth=()=>Array.from(p.held.values())[0]!.read!().tremolo??0;
+  b.send(0xb5,92,80);expect(depth()).toBe(80/127);
+  a.send(0xb1,1,90);expect(p.cuts()).toBe(1);
+  a.send(0xb1,92,120);expect(depth()).toBe(120/127);
+  a.send(0xb1,121,0);expect(depth()).toBe(80/127);
+  b.reset();expect(depth()).toBe(0);
+  expect(p.cuts()).toBe(1);
+});
+
 test("an expression pedal on another channel works until its input becomes a second keyboard",()=>{
   const p=setup(),a=p.attach("Keys"),b=p.attach("Feet");
   a.send(0x91,79,65);

@@ -1,4 +1,4 @@
-// Build-time tessellation of just the head-solid region of the device card.
+// Implicit distance to the head-solid region of the device card.
 // These distances follow fs-rep-frep::declarative, in mm. Never infer an
 // acoustic dimension from this display mesh. Reject unfamiliar primitives.
 export function headField(card) {
@@ -49,6 +49,31 @@ export function headField(card) {
   const field=expr();
   if(tokens[at]!==")") throw Error("Extra solid in head");
   return field;
+}
+
+// Lip contact band on the sculpted beak, measured from the intake.
+// Use the same solid as the mesh, including the round-over. As in the
+// display, a uniform scale takes the reference D to the shorter E flat.
+export function lipBearing(card,reference,geometry) {
+  const field=headField(card),scale=geometry[8]/reference[8];
+  const origin=-1000*(reference[18]+reference[19]/2);
+  const centre=-1000*(geometry[25]-geometry[26]);
+  // The two lip seats meet at the sides of the cylindrical stock.
+  const radius=10-field(origin+7,0,10);
+  return {radius:radius*scale,centre,back:6.4*scale,front:7.25*scale,
+    height(sign,x,z){
+      const sample=y=>field(origin+x/scale,sign*y,z/scale);
+      // Walk inward from outside the stock to avoid the second crossing
+      // where the upper lip is directly above the windway.
+      let lo=radius,hi=lo;
+      while(lo>0 && sample(lo)>0){hi=lo;lo=Math.max(0,lo-.2);}
+      if(sample(lo)>1e-6)throw Error("No surface under the lip");
+      for(let i=0;i<18;i++){
+        const y=(lo+hi)/2;
+        if(sample(y)>0)hi=y;else lo=y;
+      }
+      return centre+sign*scale*lo;
+    }};
 }
 
 // Surface nets. Each sign-changing edge contributes the quad between its

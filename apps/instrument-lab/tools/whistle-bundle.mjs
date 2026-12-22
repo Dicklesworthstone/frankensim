@@ -15,7 +15,8 @@ import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {instrument} from "../src/tin-whistle/take.ts";
 import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {poseWidth} from "../src/windBoundary.ts";
-import {deviceBytes} from "./whistle-microscope.mjs";
+import {playingDevice} from "./whistle-microscope.mjs";
+import {playingCard} from "../src/tin-whistle/liveFingers.ts";
 import {sharePage} from "./whistle-share.mjs";
 import {microscopePage} from "../src/tin-whistle/microscope.ts";
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
@@ -23,7 +24,7 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-const reviewed="5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059";
+const reviewed="705b750c3bfa00de51fb70bc0c40c249d421b1dbfff9be97319b2d7694119b7d";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
@@ -53,13 +54,10 @@ const bytes=a=>Buffer.from(a.buffer,a.byteOffset,a.byteLength);
 const json=b=>JSON.parse(b.toString("utf8"));
 
 const common=new Map();
-const rawDevice=readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"));
-const player=readFileSync(resolve(root,"src/windContact.wasm"));
-const wasm=mode==="pack"?deviceBytes(rawDevice,player):null;
+const wasm=mode==="pack"?playingDevice():null;
 const template=readFileSync(resolve(root,"../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"),"utf8");
 const bodies=["concert","clare","cool","sweep"];
-const probe=mode==="pack"?deviceBytes(rawDevice,player,true):null;
-const observer=probe?new WebAssembly.Module(probe):null;
+const device=wasm?new WebAssembly.Module(wasm):null;
 function pack(id) {
   const gold=id.startsWith("gold-"),body=gold?id.slice(5):id;
   const get=f=>read(id+"/"+f);
@@ -83,13 +81,13 @@ function pack(id) {
   if(g.length!==52||frames.length!==n*664||envelope.length!==n*444||direct.length!==n*512)
     throw Error("Wrong clock or layout");
   const live=floats(frames),mic=floats(direct);
-  const base=specimen(template,size,true);
+  const base=playingCard(specimen(template,size,true));
   const wall=assembly(g,inventory(base,g),gold);
   if(JSON.stringify(wall)!==JSON.stringify(src.wall)||card!==loadWall(base,wall.area,body==="cool",wall))
     throw Error("Wrong wall, medium or solid");
   const near=get("near.fsim").toString();
   if(near!==observe(card,centre))throw Error("Wrong observer");
-  const voice=instrument(new WebAssembly.Module(wasm),near,"breath");
+  const voice=instrument(device,near,"breath");
   if(!bytes(voice.geometry).equals(geometry))throw Error("Wrong device geometry");
   const room=body==="sweep"?null:json(get("atrium.json"));
   if(room && room.key!==src.key)throw Error("Mixed listener");
@@ -166,7 +164,7 @@ function pack(id) {
     }
     if(!bytes(replay.mic).equals(livePressure)||!bytes(replay.rows).equals(data))
       throw Error("Checkpoint disagrees with solve "+id+"/"+index);
-    const full=microscopePage(observer,near,state,ticks);
+    const full=microscopePage(device,near,state,ticks);
     if(!bytes(full.mic).equals(livePressure)||!full.rows.every(Number.isFinite))
       throw Error("48 kHz telemetry disagrees with the real instrument");
     for(let i=0;i<ticks*16;i++){
@@ -214,16 +212,13 @@ function pack(id) {
     if(hash(new Uint8Array(meshBytes(compressed.slice(0),true)))!==meshTag)throw Error("Lossy mesh");
     common.set(size,{meshTag,head:asset("mesh",new Uint8Array(compressed),meshTag)});
   }
-  if(!common.has("device")){
-    common.set("device",asset("device",wasm,src.solver));
-    common.set("observer",asset("observer",probe,src.solver));
-  }
+  if(!common.has("device"))common.set("device",asset("device",wasm,src.solver));
   const rays=room?pages.map((_,j)=>asset("rays"+j,Buffer.concat([
     bytes(polar.subarray(j*375*17,(j+1)*375*17)),bytes(boundary.subarray(j*6000*17,(j+1)*6000*17))]))):[];
   const overview=asset("overview",Buffer.concat([bytes(summary),bytes(stats),...room?[]:[direct]]));
   console.log(id,digest,pages.length,"pages");
   return {id,body,digest,n,notes,room,pages,events,geometry:[...g],source:src,...common.get(size),
-    wasm:common.get("device"),observer:common.get("observer"),near,overview,rays,peakPa};
+    wasm:common.get("device"),observer:common.get("device"),near,overview,rays,peakPa};
 }
 if(mode==="pack"){
   const records={};
@@ -240,7 +235,7 @@ if(mode==="pack"){
 }else{
   const manifest=read("library.json");
   // Bind notes, geometry, receiver layout and every file digest to the
-  // heard edition. No implicit substitution of a newer laboratory take.
+  // replay-checked edition. No implicit substitution of a newer laboratory take.
   if(transport==="web" && hash(manifest)!==reviewed)
     throw Error("Unrecognised performance archive");
   const library=json(manifest);
@@ -266,11 +261,8 @@ if(mode==="pack"){
   }
   const result=await build({root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
     define:{__AIR_BOOK__:JSON.stringify(library),__AIR_ROOT__:JSON.stringify(path)},
-    // A file: preview cannot fetch a sibling Wasm URL. Only inline the
-    // live instrument there. A recital visitor need not download it.
     build:{outDir:dest,write:false,emptyOutDir:false,
-      assetsInlineLimit:(path,bytes)=>bytes.length<100000||
-        (transport==="local"&&path.endsWith("/coveredDuct.wasm")),
+      assetsInlineLimit:100000,
       target:"es2022",modulePreload:false,rolldownOptions:{input:resolve(root,"air-study.html"),
         output:{codeSplitting:false,format:"iife"}}}});
   if(!result.output.some(item=>item.type==="chunk" && Object.keys(item.modules)

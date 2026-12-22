@@ -110,6 +110,7 @@ export async function tryRoll(b:Recording,roll:Stroke){
 }
 let observer:Promise<WebAssembly.Module>|undefined;
 function sensorFor(b:Manifest){
+  if(b.observer.sha===b.wasm.sha)return solver(b);
   return observer??=load(b.observer,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
 }
 export async function tryBreath(b:Recording,gesture:Gesture,second:boolean){
@@ -131,7 +132,8 @@ export async function tryBreath(b:Recording,gesture:Gesture,second:boolean){
   });
 }
 export function solver(b:Manifest){
-  return engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
+  return engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes))
+    .catch(e=>{engine=undefined;throw e;});
 }
 async function solve(b:Manifest,k:number,detail=false){
   const p=b.pages[k]!;

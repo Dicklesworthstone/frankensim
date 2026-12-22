@@ -158,7 +158,7 @@ for(const [key,b] of Object.entries(records)){
       }
       if(b.body==="concert"){
         const brass=key==="concert";
-        const times=bar===26?[8,19,40,brass?78:80]:[4,16,37,brass?78:79];
+        const times=bar===26?[8,19,40,brass?80:79]:[4,15,36,brass?76:77];
         assert.deepEqual(marks.map(m=>m.elapsed),times);
       }
       const mid=(a.release-3)*16*poseWidth;
@@ -174,9 +174,9 @@ for(const [key,b] of Object.entries(records)){
       // the local period already differs. The first answer settles on
       // a forked C, the second on B.
       const early={
-        concert:[[1995,2283],[1989,key==="concert"?2261:2265]],
-        clare:[[1866,2174],[1908,2160]],
-        cool:[[1943,2229],[1950,2206]],
+        concert:[[2041,2301],[2056,2317]],
+        clare:[[1944,2181],[1931,2180]],
+        cool:[[1997,2257],[1997,2269]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];

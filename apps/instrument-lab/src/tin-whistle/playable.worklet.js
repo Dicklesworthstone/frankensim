@@ -49,6 +49,8 @@ class WhistlePlayer extends AudioWorkletProcessor {
     this.land = false;
     this.support = this.push = 0;
     this.flick = new Float64Array(6);
+    this.vibrato = this.pulse = 0;
+    this.pad = -1;
     this.breath = 1;
     this.level = 0;
     this.rise = this.fall = this.rate(3);
@@ -87,12 +89,15 @@ class WhistlePlayer extends AudioWorkletProcessor {
         if (!Array.isArray(data.strokes) || data.strokes.length !== 6) return;
         for (const x of data.strokes) if (!Number.isFinite(x) || x<0 || x>1) return;
       }
+      if (data.vibrato !== undefined &&
+          (!Number.isFinite(data.vibrato) || data.vibrato < 0 || data.vibrato > 1)) return;
       if (data.value !== undefined) {
         if (!Number.isFinite(data.value) || data.value < 0 || data.value > 1.2) return;
         this.breath = data.value;
       }
       if (t === "on" || data.strokes) {
         this.strokes = data.strokes ?? null;
+        this.pad = this.strokes && Number.isInteger(data.pad) && data.pad >= 0 && data.pad < 6 ? data.pad : -1;
         this.land = data.land === true;
         this.support = Number.isFinite(data.support) && data.support>0 && data.support<=.2 ? data.support : 0;
         this.shade = 0;
@@ -101,6 +106,7 @@ class WhistlePlayer extends AudioWorkletProcessor {
           if (x > 0 && x < 1) { this.shade = 1<<i; break; }
         }
       }
+      this.vibrato = data.vibrato ?? (t === "on" ? 0 : this.vibrato);
     }
     const velocity = Number.isFinite(data.velocity) && data.velocity >= 0 && data.velocity <= 1 ? data.velocity : .5;
     if (t === "inhale" && this.player && !this.inhale) {
@@ -207,7 +213,18 @@ class WhistlePlayer extends AudioWorkletProcessor {
     const settle = this.accent || this.push ? Math.max(0,Math.min(1,(40-age)/24)) : 0;
     const lift = this.accent ? .28*settle :
       age < 90 ? attack*Math.exp(-age/18) : 0;
-    const effort = this.aim*this.breath*(1+lift)*(1+this.push*settle);
+    // On a sustained note ask for a 64 ms descent, a brief dwell
+    // and a 64 ms return. Only muscle commands change. Let the pad,
+    // vent loading and pressure determine what the microphone hears.
+    let flex = 0;
+    if (this.player && this.vibrato && this.aim && this.breath && !this.releasing &&
+        this.age >= 64*q && !(this.tongue || this.cut || this.tap || this.roll || this.cran)) {
+      const x = Math.max(0,Math.min(1,this.pulse/(24*q),(55*q-this.pulse)/(24*q)));
+      flex = x*x*(3-2*x);
+      if (++this.pulse === 75*q) this.pulse = 0;
+    } else this.pulse = 0;
+    let effort = this.aim*this.breath*(1+lift)*(1+this.push*settle);
+    if (flex && this.pad < 0) effort *= 1-.08*this.vibrato*flex;
     this.level += (effort-this.level)*(this.aim?this.rise:this.fall);
     let mask = this.age < this.lead ? 15 : this.mask;
     let stroke = this.strokes;
@@ -263,6 +280,13 @@ class WhistlePlayer extends AudioWorkletProcessor {
       if (this.phase++ !== 0) {
         if (this.phase === 12) this.phase = 0;
         return;
+      }
+      if (flex && this.pad >= 0 && stroke) {
+        // Take up the free travel above the rim before shading it.
+        const travel = .46*Math.min(1,5*this.vibrato)+.23*this.vibrato;
+        this.flick.set(stroke);
+        this.flick[this.pad] *= 1-travel*flex;
+        stroke = this.flick;
       }
       const s = stroke;
       const valid = s

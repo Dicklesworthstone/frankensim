@@ -245,6 +245,33 @@ test("G3 · a cran on either D lifts three different pads without touching the t
   }
 });
 
+test("G3 · vibrato moves the second open finger or pulses the breath without a tongue stroke",()=>{
+  for(const [name,pad] of [["G5",1],["A5",2],["D5",-1],["C♯7",-1]]){
+    const {send,run,packets}=player("clare",false,live,true);
+    send("on",name);run(104);
+    packets.length=0;
+    send("breath",name,{frame:104*128+41,vibrato:1});
+    const pcm=run(152,[33,121,9,207]);
+    const rows=packets.flatMap(p=>Array.from({length:p[1334]},(_,k)=>p.subarray(1336+k*11,1347+k*11)));
+    const opened=rows[0].slice(2,8);
+    for(const row of rows){
+      assert.ok(row[1]>109&&row[9]===0);
+      for(let i=0;i<6;i++)if(i!==pad)assert.equal(row[7-i],opened[5-i]);
+    }
+    for(const cycle of [0,75]){
+      const dip=cycle+35,rest=cycle+69;
+      if(pad>=0){
+        assert.ok(rows[dip*16][7-pad]<.25&&rows[rest*16][7-pad]>.98);
+        assert.ok(pitch(pcm,128*dip)<pitch(pcm,128*rest)-3);
+      }else{
+        assert.ok(rows[dip*16][0]<.96*rows[rest*16][0]);
+      }
+    }
+    send("breath",name,{vibrato:0});run(96);
+    assert.deepEqual(packets.at(-1).slice(1190+138,1190+144),opened.reverse());
+  }
+});
+
 test("G3 · a quiet top fork keeps its register after a short flick and a full strike",()=>{
   for(const [body,gold] of [["cool",false],["clare",true]]){
     const {send,run,packets}=player(body,gold,live,true);

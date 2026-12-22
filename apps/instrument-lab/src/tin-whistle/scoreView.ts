@@ -2,17 +2,19 @@ import {type Recording} from "./studyArchive.ts";
 import {paper,gold,mint,milk,muted,clamp} from "./observatory.ts";
 import type {Note} from "./jig.ts";
 const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10,C7:10.5,"C♯7":11};
-// 40 ms separates the short lifts between notes from the longer
-// breaks a listener can visit with Next breath.
-const breathTicks=15;
 export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElement){
   const bars=a.notes.filter(n=>n.beat===0||n.downbeat!==undefined)
     .map(n=>({...n,start:n.downbeat??n.start}));
-  // Offer a third of a second of lead-in, so the preceding release and
-  // the attack can be heard together. Skip the two introductory calls.
+  // Use peaks in incoming flow, including very short sips under a
+  // release. A gap in the score alone doesn't mean the player inhaled.
+  const breaths=new Set(a.notes.filter((n,i)=>{
+    const prev=a.notes[i-1];
+    return prev&&n.start>prev.end&&a.events[0]!.some(j=>j>=prev.start*16&&j<n.start*16);
+  }));
+  // Offer a third of a second of lead-in. Skip the introductory calls.
   const rests=a.notes.flatMap((note,i)=>{
     const end=a.notes[i-1]?.end;
-    if(note.bar<2||end===undefined||note.start-end<breathTicks)return [];
+    if(note.bar<2||end===undefined||!breaths.has(note))return [];
     return [{bar:note.bar,entry:note.name,at:end-125,ms:Math.round((note.start-end)/.375)}];
   });
   function nextRest(t:number){
@@ -60,7 +62,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
       const beat=x(n.downbeat??n.start);
       const first=n.beat===0||n.downbeat!==undefined;
       if(first||n.beat===3)p.line(beat,0,beat,p.h,first?"#fff3":"#fff1");
-      if(n.start-previous>=breathTicks){
+      if(breaths.has(n)){
         // The score marks the player's rest. Ringing pressure can
         // continue through it in the physical traces and microphone.
         const start=x(previous);

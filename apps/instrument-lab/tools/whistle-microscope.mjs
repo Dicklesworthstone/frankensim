@@ -10,6 +10,17 @@ import {readFileSync} from "node:fs";
 import {linkDevice} from "../../../tools/aeroacoustic/device.mjs";
 import {connect,packPlayer} from "./flue-boundary.mjs";
 
+// Use one coupled device for the performance, live play and full-rate
+// observations. The supply build can be substituted for a controlled
+// comparison, retaining exactly the embedded player and checkpoint ABI.
+export function playingDevice(){
+  const wasm=readFileSync(new URL("../src/coveredDuct.wasm",import.meta.url));
+  if(!process.env.AEROACOUSTIC_SUPPLY_WASM)return wasm;
+  const players=WebAssembly.Module.customSections(new WebAssembly.Module(wasm),"wind-player");
+  if(players.length!==1)throw Error("Expected one pressure supply player");
+  return deviceBytes(wasm,Buffer.from(players[0]),true);
+}
+
 export function microscope(wasm){
   return deviceBytes(wasm,null,true);
 }

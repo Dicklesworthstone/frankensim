@@ -276,6 +276,7 @@
     <button id="live-tap" title="Strike a hole with a fingertip"><span>Tap</span> <kbd>L</kbd></button>
     <button id="live-ornament" title="Cut, return to the note, then tap"><span>Roll</span> <kbd>P</kbd></button>
     <button id="live-tongue" title="Repeat the held note with the tongue">Tongue <kbd>Space</kbd></button>
+    <button id="live-vibrato" aria-pressed="false" aria-keyshortcuts="M" title="Toggle a moving finger or a pulse of breath on long notes">Vibrato <kbd>M</kbd></button>
     <button id="live-inhale" title="Release the keys and draw breath">Breathe <kbd>I</kbd></button>
   </div>
   <div id="live-attacks" role="group" aria-label="Note attack">
@@ -298,19 +299,21 @@
     <label id="wheel-map">CC1 <select id="live-wheel" aria-label="Modulation wheel gesture">
       <option value="cut">Cut</option><option value="tap">Tap</option>
       <option value="roll">Roll</option><option value="tongue">Tongue</option>
+      <option value="vibrato">Vibrato</option>
     </select></label>
   </div>
   <details id="live-guide">
     <summary>Playing tips <span id="live-range"></span></summary>
     <p>Hold <b>F</b> and play <b>G</b> over it. Try the change under <b>Slur</b>, then <b>Du</b> for a light tongue and <b>Tu</b> for a firm seal. Watch the blade in Mouth. In Auto, overlapping notes connect and a repeated key gets a fresh attack.</p>
     <p>Hold <b>A</b> for the lowest note and press <b>P</b>. Listen for the three cuts of a <b>cran</b> as the right index, middle and ring fingers lift in turn. Try it again on <b>Q</b>, one octave up. The top hole stays open. For single cuts on either note, use <b>C</b> for the middle finger or <b>L</b> for the ring finger.</p>
+    <p>Hold <b>F</b>, switch on <b>Vibrato</b> with <b>M</b> and watch R2 in Strokes. The right middle finger dips into the second open hole while the first stays clear. Try <b>A</b> to feel the difference when the breath does the work. Press <b>M</b> again to stop. A cut or a tongue stroke interrupts the pulse.</p>
     <p>With every hole open, try <b>Pat</b> and <b>Tap</b> for two different left-hand strikes. <b>Double</b> plays both. On the very highest note, try <b>Flick</b> for a short partial lift.</p>
     <p>In <b>Strokes</b>, play a roll. The first three fingers (L1–L3) belong to the head hand and the other three (R1–R3) to the foot hand. The bars show open area. Slot measures the gap under the tongue. Inlet pressure and the peak at the mic use square-root scales so you can see soft attacks. Drag to hold a moment while you keep playing. Step with ← or →, hold Shift for 10 ms, or press End to follow again.</p>
     <p>Hold ↑ or ↓ to change effort. Release all notes before taking a breath. The player also draws air between notes when running low.</p>
     <p>Tap any gold ring to inspect the fingertip over that hole. A filled ring means closed. The twelve dots on the rim turn mint where the pad touches. The last gap can still pass air. Hold a note, then try <b>Cut</b> in the pad view or <b>Tongue</b> in the mouth. Choose the current view again to reset the camera and labels.</p>
     <p id="live-map">Play the notes on the pads at concert pitch or two octaves lower. Other octaves fold into reach. <b>White keys</b> puts the scale on C through B. Play C3 or C5 for the lowest note.</p>
     <p>The short keys use half holes or cross-fingering. Try <b>Z</b> and select the rightmost ring. Slide <b>Shade</b> or hold ← / → to change the lift. Double-click the slider or press Home outside it to centre. At the ends of the range there may be no finger to move.</p>
-    <p id="live-expression">Velocity shapes attacks and releases. Legato (CC68) slurs over a held note, including repeated keys. Breath (CC2) controls air, including from a second device. Pressure, expression and soft pedal change effort. Bend rolls a finger and changes effort. Slide (CC74) rolls the pad. Choose a gesture beside <b>CC1</b>, then move the modulation wheel up through halfway to play it. Sustain holds the last key and sostenuto catches only keys already down. Choose <b>All off</b> to release pedals and centre the roll.</p>
+    <p id="live-expression">Velocity shapes attacks and releases. Legato (CC68) slurs over a held note, including repeated keys. Breath (CC2) controls air, including from a second device. Pressure, expression and soft pedal change effort. Bend rolls a finger and changes effort. Slide (CC74) rolls the pad. Choose a gesture beside <b>CC1</b>. Raise the wheel through halfway for a single stroke. For vibrato, switch off <b>M</b> and use the full wheel for depth. Or send <b>CC92</b> for depth and keep the wheel free for cuts. Sustain holds the last key and sostenuto catches only keys already down. Choose <b>All off</b> to release pedals and centre the roll.</p>
     <p>This is the near microphone in free air. The live model uses the same jet, breathing player, grip and wall compliance as the jig, with an extra estimate for air under a partly raised finger. It leaves out the recital hall and its reflections.</p>
   </details>
 </dialog>

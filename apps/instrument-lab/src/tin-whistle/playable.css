@@ -40,6 +40,7 @@
 #live-controls input {flex:1;width:0;min-width:55px;cursor:ew-resize;accent-color:var(--mint)}
 #live-controls output {min-width:5ch;color:var(--gold);font:13px var(--mono)}
 #live-controls button {touch-action:manipulation;color:var(--mint);padding:0 8px;font-size:13px;white-space:nowrap}
+#live-vibrato[aria-pressed=true] {background:#28544e;border-color:#67cbb5;box-shadow:inset 0 -3px #78e6c8}
 #live-attacks {display:flex;align-items:center;gap:4px;margin:6px 0;color:var(--gold);font-size:13px}
 #live-attacks button {font-size:13px;height:32px;padding:0 12px;min-width:48px}
 #live-attacks button:first-of-type {margin-left:5px}
@@ -72,7 +73,7 @@
   #live-lenses {margin-top:4px}
   #live-scene {margin-top:5px}
 }
-@media(max-width:850px){
+@media(max-width:892px){
   #live-controls button {padding:0 6px;font-size:12px}
   #live-controls kbd {font-size:10px}
 }
@@ -89,7 +90,7 @@
   #live-controls label {min-width:0;flex-basis:45%;font-size:11px;gap:4px}
   #live-controls output {font-size:11px;min-width:4ch;text-align:right}
   #live-controls input {min-width:0;margin:3px 0}
-  #live-controls button {flex:1 1 15%;padding:0 4px}
+  #live-controls button {flex:1 1 auto;padding:0 4px}
   #live-attacks {flex-wrap:wrap;justify-content:center}
   #live-attacks button {flex:1;padding:0 6px}
   #live-technique {flex-basis:100%;text-align:center;margin:0;font-size:11px}
@@ -106,7 +107,8 @@
   #live-keys button {height:clamp(47px,6.3dvh,54px)}
   #live-keys .shade-keys button {height:36px;font-size:12px;gap:0;flex-direction:column}
   #live-scene {height:clamp(166px,calc(69dvh - 386px),275px)}
-  #live-controls button {padding:0 4px;font-size:11px}
+  #live-controls {gap:4px}
+  #live-controls button {padding:0 3px;font-size:11px}
   #live-controls kbd {display:none}
   #live-attacks {font-size:12px}
   #live-attacks button {font-size:12px;min-width:0}
@@ -120,7 +122,7 @@
 }
 @media(max-width:360px){
   #live-lenses button {padding:0;font-size:10px}
-  #live-controls button {padding:0 2px}
+  #live-controls button {flex-basis:30%;padding:0 2px}
   #live-reading {font-size:9px}
 }
 @media(max-width:480px) and (max-height:780px){

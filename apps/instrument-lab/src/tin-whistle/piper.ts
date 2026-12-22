@@ -402,8 +402,8 @@ export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
         // Both the lip corners and the tongue slot restrict a catch.
         // Let the A ring while the player starts to draw. Start earlier
         // on the wider D, which spends more air for the same phrase.
-        const from=firstCall?355:e-(b===0?(scale===1?6:1):scale===1?10:4);
-        const to=next.start-(firstCall?34:b===0?5:next.name==="B6"?13:2);
+        const from=firstCall?341:e-(b===0?(scale===1?6:1):scale===1?10:4);
+        const to=next.start-(firstCall?47:b===0?5:next.name==="B6"?13:2);
         // A slow intake between the calls, then shorter catches. The
         // quick breaths reach full effort before the jaw finishes opening.
         // Just sip after low F sharp when the next G or A offers a
