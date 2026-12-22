@@ -4,7 +4,7 @@
 //! use the same recoil, contact and swept volume coupling.
 use super::{Drive, Refusal, SAMPLE_RATE, STEPS, Sample, Voice};
 use fs_biomech::{
-    airway::{AdultAirway, Thorax},
+    airway::{AdultAirway, Thorax, buccal},
     pinch::Pinch,
 };
 
@@ -46,6 +46,9 @@ pub(super) struct Boundary {
     mean: f64,
     opening: f64,
     gauge_pa: f64,
+    brace_fraction: Option<f64>,
+    response_s: Option<f64>,
+    error_pa: f64,
 }
 
 impl Boundary {
@@ -83,6 +86,9 @@ impl Boundary {
             mean: rest,
             opening: rest,
             gauge_pa: 0.,
+            brace_fraction: None,
+            response_s: None,
+            error_pa: 0.,
         };
         // Take up the grip against a static surface. No acoustic pre-roll.
         for _ in 0..800 {
@@ -93,6 +99,23 @@ impl Boundary {
 
     pub fn command(&mut self, tongue_n: f64) {
         self.touch = tongue_n;
+    }
+
+    pub(super) fn ready(
+        &mut self,
+        clearance_m: f64,
+        brace: Option<f64>,
+        response_s: Option<f64>,
+    ) -> bool {
+        if brace.is_some_and(|b| !(0.0..=1.).contains(&b))
+            || response_s.is_some_and(|s| !s.is_finite() || s < 0.)
+            || !self.mouth.poise(clearance_m)
+        {
+            return false;
+        }
+        self.brace_fraction = brace;
+        self.response_s = response_s;
+        true
     }
 
     // Keep the rapid inertia and damping of the tissue on the acoustic
@@ -197,10 +220,12 @@ impl Boundary {
             head,
             self.aperture * self.inhalation_area,
         );
+        if let Some(tau) = self.response_s {
+            self.error_pa = self.lungs.compensate(dt, tau);
+        }
     }
 
-    /// Advance one audio sample. Charge both the jet and displaced gas
-    /// at every internal step to the respiratory reservoir.
+    /// Advance one audio sample, including gas exchange on each substep.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn sample(&mut self, v: &mut Voice, drive: Drive, frame: u32) -> Result<Sample, Refusal> {
         self.couple::<false>(v, Some((drive, frame)), |_, _, _| {})
@@ -225,28 +250,51 @@ impl Boundary {
         v.tongue = self.mouth.load;
         v.tongue_target = v.tongue;
         let limit = self.lungs.limit();
+        // Recoil and the pressure spent moving air act before the muscles
+        // have balanced the load. Zero commands hold the airway at rest.
+        let head = |p: f64| {
+            if p > 0. {
+                (p + self.error_pa).clamp(0., limit)
+            } else {
+                0.
+            }
+        };
         let drive = line.map(|(d, frame)| {
             (
                 Drive {
                     period: d.period,
-                    pressure: d.pressure.map(|p| p.min(limit)),
+                    pressure: d.pressure.map(head),
                     opening: [self.opening; 2],
                 },
                 frame,
             )
         });
         if line.is_none() {
-            v.target = target.min(limit);
+            v.target = head(target);
             v.pressure = v.pressure.min(limit);
             v.target_opening = self.opening.clamp(v.reed.minimum_rest(), 0.00065);
         }
+        // Brace for the actual supply. The oscillating pressure acts
+        // locally on the wall at every substep of the acoustic solve.
+        let start = self.brace_fraction.map(|fraction| {
+            let head = drive.map_or(v.pressure, |(d, f)| d.at(f, STEPS / 2).0);
+            v.tract.brace(head, fraction)
+        });
+        // At a resolved glottis the actual flow already includes gas
+        // compressed in the tract and taken up by the yielding cheeks.
+        // Use the distal port for the ideal reservoir and legacy player.
+        let glottal = self.response_s.is_some() && v.airway().glottis_area_m2 > 0.;
         let mut flow = 0.;
         let result = v.acoustic_step::<EXTRA_MICS>(
             drive,
             #[cfg(not(target_arch = "wasm32"))]
             self.inlet.as_mut().filter(|side| side.open()),
             |voice, r, p| {
-                flow += r.jet + r.swept;
+                flow += if glottal {
+                    voice.airway().glottis_flow_m3_s
+                } else {
+                    r.jet + r.swept
+                };
                 observe(voice, r, p);
             },
         );
@@ -266,7 +314,12 @@ impl Boundary {
         // A streaming host accounts for sleep via inhale().
         #[cfg(target_arch = "wasm32")]
         self.draw(DT, false);
-        self.exchange(DT, flow / STEPS as f64, s.breath);
+        // With a distal flow measurement also spend the air that stayed
+        // behind the lips, returning it on recoil.
+        let stored = start
+            .filter(|_| !glottal)
+            .map_or(0., |initial| (v.tract.vestibule() - initial) / DT);
+        self.exchange(DT, flow / STEPS as f64 + stored, s.breath);
         Ok(s)
     }
 
@@ -295,6 +348,16 @@ impl Boundary {
             .map(|x| x as f32),
         );
     }
+
+    pub(super) fn respiration(&self, v: &Voice) -> [f32; 4] {
+        [
+            v.tract.vestibule() / buccal::AREA,
+            self.lungs.net,
+            self.lungs.recoil,
+            self.error_pa,
+        ]
+        .map(|x| x as f32)
+    }
 }
 
 /// Hand and oral contacts for uninterrupted fine-grid performances.
@@ -310,6 +373,24 @@ pub struct Performer {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Performer {
+    /// Set tongue clearance (m), optional fraction of the mean pressure
+    /// force opposed by the cheeks, and optional recruitment time (s)
+    /// for breathing through the glottal port. Set before playing.
+    pub fn posture(
+        &mut self,
+        clearance_m: f64,
+        brace: Option<f64>,
+        response_s: Option<f64>,
+    ) -> bool {
+        self.airway.ready(clearance_m, brace, response_s)
+    }
+
+    /// Cheek excursion (m), mean expired flow (m³/s), elastic recoil (Pa)
+    /// and pressure error after respiratory load compensation (Pa).
+    pub fn respiration(&self, v: &Voice) -> [f32; 4] {
+        self.airway.respiration(v)
+    }
+
     /// The same nine linkages and opposed grip as the interactive host.
     pub fn conservatoire(v: &Voice) -> Option<Self> {
         use super::respiratory;
@@ -406,15 +487,24 @@ impl Performer {
 #[test]
 fn continuous_grip_survives_command_boundaries() {
     use super::{Setup, profile};
-    let play = |repeat| {
-        let mut v = Voice::build::<false>(Setup {
+    let play = |repeat, poised, response: Option<f64>| {
+        let mut setup = Setup {
             description: profile::CONSERVATOIRE_SOAKED,
             tapered_reed: false,
             separated_jet: true,
             ..Setup::default()
-        })
-        .unwrap();
+        };
+        if poised {
+            setup.voicing = profile::CONSERVATOIRE_TRACT;
+        }
+        let mut v = Voice::build::<false>(setup).unwrap();
         let mut p = Performer::conservatoire(&v).unwrap();
+        if poised {
+            assert!(p.posture(0.00095, Some(0.985), response));
+            assert!(!p.posture(0., Some(-1.), response));
+            assert!(!p.posture(0., Some(0.), Some(f64::NAN)));
+            assert!(!p.posture(-0.001, None, None));
+        }
         v.gesture(1 << 10, 6000., 0.00034, 0.5).unwrap();
         v.shade(10, 0.7).unwrap();
         p.command(&v);
@@ -422,6 +512,7 @@ fn continuous_grip_survives_command_boundaries() {
         let start = volume(&p);
         let mut spent = 0.;
         let mut frames = Vec::new();
+        let mut variation = 0_f64;
         for i in 0..4800 {
             if i == 960 {
                 v.gesture(1 << 10, 6000., 0.00034, 0.).unwrap();
@@ -431,8 +522,16 @@ fn continuous_grip_survives_command_boundaries() {
                 p.command(&v);
             }
             let s = p
-                .sample(&mut v, |_, r, _| spent += (r.jet + r.swept) * super::DT)
+                .sample(&mut v, |voice, r, _| {
+                    let q = if response.is_some() {
+                        voice.airway().glottis_flow_m3_s
+                    } else {
+                        r.jet + r.swept
+                    };
+                    spent += q * super::DT;
+                })
                 .unwrap();
+            variation = variation.max(p.airway.error_pa.abs());
             let sensors = p.observe(&v);
             if i == 0 {
                 assert_eq!(sensors[45], 0.);
@@ -443,15 +542,25 @@ fn continuous_grip_survives_command_boundaries() {
         }
         assert_eq!(p.observe(&v)[45], 0.);
         assert!((v.lifts()[10] - 0.7).abs() < 0.05);
+        assert_eq!(variation > 0., response.is_some_and(|tau| tau > 0.));
+        if poised {
+            let extra = v.tract.vestibule();
+            assert_ne!(extra, 0.);
+            if response.is_none() {
+                spent += extra;
+            }
+        }
         assert!(spent > 0. && (start - volume(&p) - spent).abs() < 1e-12);
         assert_eq!(p.corners(), [0.; 2]);
         assert_eq!(p.corner_source(), 0.);
         frames
     };
-    let left = play(false);
-    let right = play(true);
-    for (a, b) in left.iter().zip(&right) {
-        assert_eq!(a, b);
+    for (poised, response) in [(false, None), (true, None), (true, Some(0.020))] {
+        let left = play(false, poised, response);
+        let right = play(true, poised, response);
+        for (a, b) in left.iter().zip(&right) {
+            assert_eq!(a, b);
+        }
     }
 }
 

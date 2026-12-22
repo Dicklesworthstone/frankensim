@@ -12,6 +12,9 @@ pub extern "C" fn stereo() -> *const f32 {
 
 const DIGITS: usize = 9;
 const AIRWAY: usize = 119 + 5 * DIGITS;
+// Preserve the full contact layout, including the two fields for the
+// projected inhale at rest. Append the four measured respiratory fields.
+const BREATH: usize = AIRWAY + respiratory::SENSORS + 2;
 // Metres beyond the bell, metres towards the keywork.
 const MICS: [[f64; 2]; 4] = [[0.5, 0.], [-0.22, 0.55], [0., 0.45], [-0.35, 0.20]];
 
@@ -20,7 +23,7 @@ struct Player {
     positions: receiver::Positions<{ MICS.len() }>,
     // Acoustic row, then nine advances, strokes, reactions, tendon loads
     // and passive torques. The first 119 entries retain their layout.
-    packet: [f32; BLOCK + AIRWAY + respiratory::SENSORS],
+    packet: [f32; BLOCK + BREATH + 4],
     keys: Option<keybank::KeyBank<DIGITS>>,
     pump: Option<respiratory::Boundary>,
     recovery: respiratory::Recovery,
@@ -59,7 +62,7 @@ pub extern "C" fn init() -> *const f32 {
         return std::ptr::null();
     };
     let positions = receiver::Positions::new(&voice.geometry, &voice.receiver, MICS);
-    let mut packet = [0.; BLOCK + AIRWAY + respiratory::SENSORS];
+    let mut packet = [0.; BLOCK + BREATH + 4];
     let p = &voice.geometry;
     packet[..7].copy_from_slice(&[
         SAMPLE_RATE as f32,
@@ -174,6 +177,20 @@ pub extern "C" fn breath(quiet_frames: u32) -> bool {
         let card = include!("../../../data/instruments/descriptions/oboe/embouchure.rs");
         p.pump = respiratory::Boundary::new(&p.voice, card);
         p.pump.is_some()
+    })
+}
+
+/// Poise the tongue and recruit the cheeks before the first frame.
+/// Clearance in metres, cheek effort as a fraction of full tension,
+/// and respiratory load compensation time in seconds.
+#[unsafe(export_name = "oboe_posture")]
+pub extern "C" fn posture(clearance_m: f64, brace: f64, response_s: f64) -> bool {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(p) = slot else { return false };
+        p.ramp.is_none()
+            && p.pump
+                .as_mut()
+                .is_some_and(|b| b.ready(clearance_m, Some(brace), Some(response_s)))
     })
 }
 
@@ -330,7 +347,8 @@ pub extern "C" fn span(start: usize, end: usize) -> *const f32 {
                         bank.observe(&mut row[119..AIRWAY]);
                     }
                     if let Some(boundary) = pump {
-                        boundary.observe(v, &mut row[AIRWAY..]);
+                        boundary.observe(v, &mut row[AIRWAY..AIRWAY + respiratory::SENSORS]);
+                        row[BREATH..].copy_from_slice(&boundary.respiration(v));
                     }
                 }
             }

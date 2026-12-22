@@ -4,6 +4,8 @@
 //! is no pitch or note input. Carry every state across gesture boundaries.
 //! With --player --intake only, negative Pa request a breath at the
 //! corners of the mouth. The drive at the valve never runs backwards.
+//! Optional --posture sets tongue clearance (mm), cheek effort (0..1 or
+//! fixed) and respiratory response (ms, or distal to spend air at the reed).
 //! Append --wall wood or --wall gold to load the turned body independently
 //! of the reed. Leave the socket rigid where the staple lines the bore.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Setup, Voice, profile};
@@ -27,12 +29,24 @@ fn main() -> io::Result<()> {
         [args @ .., flag, stock] if flag == "--wall" => (args, Some(stock.as_str())),
         _ => (args.as_slice(), None),
     };
+    let (args, posture) = match args {
+        [args @ .., flag, gap, effort, response] if flag == "--posture" => {
+            let parse = |s: &str| s.parse::<f64>().map_err(io::Error::other);
+            let brace = (effort != "fixed").then(|| parse(effort)).transpose()?;
+            let time = (response != "distal")
+                .then(|| parse(response))
+                .transpose()?
+                .map(|ms| ms * 0.001);
+            (args, Some((parse(gap)? * 0.001, brace, time)))
+        }
+        _ => (args, None),
+    };
     let corners = args.len() == 5 && args[4] == "--intake";
     let contacts =
         (args.len() == 4 || corners) && args[3] == "--player" && !cfg!(target_arch = "wasm32");
-    if (!contacts && args.len() != 3) || CELLS != 304 {
+    if (!contacts && (args.len() != 3 || posture.is_some())) || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player [--intake]] [--wall wood|gold] < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player [--intake] [--posture GAP_MM EFFORT|fixed RESPONSE_MS|distal]] [--wall wood|gold] < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -94,6 +108,21 @@ fn main() -> io::Result<()> {
         }
         _ => return Err(io::Error::other("native --wall needs wood or gold")),
     };
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    let performer = if contacts {
+        let mut body = fs_wind_live::Performer::conservatoire(&voice)
+            .ok_or_else(|| io::Error::other("unsupported grasp"))?;
+        if let Some((gap, brace, response)) = posture
+            && !body.posture(gap, brace, response)
+        {
+            return Err(io::Error::other(
+                "invalid oral posture or respiratory response",
+            ));
+        }
+        Some(body)
+    } else {
+        None
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let mut jacket = if let Some(material) = wall {
         let mut record = BufWriter::new(File::create_new(format!("{}.wall", args[2]))?);
@@ -110,9 +139,7 @@ fn main() -> io::Result<()> {
     #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
     let mut tip = Vec::with_capacity(961 * 6 * 9);
     #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
-    let mut player = if contacts {
-        let body = fs_wind_live::Performer::conservatoire(&voice)
-            .ok_or_else(|| io::Error::other("unsupported grasp"))?;
+    let mut player = if let Some(body) = performer {
         let track =
             BufWriter::with_capacity(512 * 1024, File::create_new(format!("{}.body", args[2]))?);
         Some((body, track))
@@ -289,8 +316,16 @@ fn main() -> io::Result<()> {
                         }
                         track.write_all(&value.to_le_bytes())?;
                     }
-                    if corners {
+                    if corners || posture.is_some() {
                         write_row(track, &body.corners())?;
+                    }
+                    if posture.is_some() {
+                        for value in body.respiration(&voice) {
+                            if !value.is_finite() {
+                                return Err(io::Error::other("non-finite respiratory probe"));
+                            }
+                            track.write_all(&value.to_le_bytes())?;
+                        }
                     }
                 }
                 fields.extend([s.mouth, s.inlet, s.reed.gap, s.reed.jet, s.bell_flow]);

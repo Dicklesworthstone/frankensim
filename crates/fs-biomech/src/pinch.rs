@@ -41,6 +41,7 @@ pub struct Pinch {
     pub clearance: f64,
     lever: f64,
     reach: f64,
+    ready: f64,
     backing: f64,
     brace_pa: f64,
 }
@@ -62,6 +63,17 @@ impl Pinch {
             clearance: reach,
             ..Self::default()
         })
+    }
+
+    /// Set the tongue's muscular target when not pressing, in metres
+    /// behind the unloaded stop. The jaw and a moving load can still
+    /// close this clearance. Changing posture does not teleport the tip.
+    pub fn poise(&mut self, clearance_m: f64) -> bool {
+        if !(0.0..=self.reach).contains(&clearance_m) {
+            return false;
+        }
+        self.ready = self.reach - clearance_m;
+        true
     }
 
     /// Inverse statics at fixed surfaces. Given a seated jaw angle (rad)
@@ -131,7 +143,7 @@ impl Pinch {
         let goal = if touch > 0. {
             self.reach + touch * (1. / 540. + 1. / TIP_STIFFNESS)
         } else {
-            0.
+            self.ready
         };
         let edge = self.reach + retreat[2] - 0.28 * r * self.jaw.x;
         self.load = loaded(
@@ -150,6 +162,31 @@ impl Pinch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_poised_switch_has_a_shorter_approach_but_the_same_static_force() {
+        let press = |clearance| {
+            let mut p = Pinch::new(0.09, 0.005, 0.).unwrap();
+            assert!(p.poise(clearance));
+            assert!(!p.poise(f64::NAN) && !p.poise(0.006));
+            assert_eq!(p.tongue.x, 0.);
+            let dt = 1. / 48_000.;
+            for _ in 0..3600 {
+                p.advance(dt, 0., [0.; 2], 0., [0.; 3]);
+            }
+            assert!((p.clearance - clearance).abs() < 1e-11);
+            let mut first = None;
+            for i in 0..3600 {
+                p.advance(dt, 0., [0.; 2], 0.3, [0.; 3]);
+                if p.load > 0. {
+                    first.get_or_insert(i);
+                }
+            }
+            assert!((p.load - 0.3).abs() < 1e-10);
+            first.unwrap()
+        };
+        assert!(press(0.001) < press(0.005));
+    }
 
     #[test]
     fn g1_preload_and_yield_of_a_bite_valve() {

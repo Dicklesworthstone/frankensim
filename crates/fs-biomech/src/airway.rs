@@ -67,6 +67,7 @@ pub struct Thorax {
     card: Chest,
     resistance: f64,
     expiratory_effort: f64,
+    compensation_pa: f64,
     pub left: f64,
     pub right: f64,
     pub recoil: f64,
@@ -93,6 +94,8 @@ impl Thorax {
             card,
             resistance: rl * rr / (rl + rr),
             expiratory_effort: 8000.,
+            // Begin in balance against the inflated chest.
+            compensation_pa: (card.resting - card.initial) / card.compliance,
             left: card.left_fraction * card.initial,
             right: (1. - card.left_fraction) * card.initial,
             recoil: (card.initial - card.resting) / card.compliance,
@@ -123,6 +126,26 @@ impl Thorax {
     pub fn limit(&self) -> f64 {
         let support = ((self.left + self.right) / 0.001).clamp(0., 1.);
         (self.recoil + self.expiratory_effort * support - self.resistance * self.net).max(0.)
+    }
+
+    /// Pressure error (Pa) on the next expiratory stroke. The reference
+    /// effort is a pressure *in addition* to holding the volume at rest.
+    /// The opposing muscle group adapts to elastic and resistive load:
+    /// tau dc/dt = (R Q - recoil) - c. Backward Euler, once per completed
+    /// flow interval, including while filling. Use seconds, dt > 0 and
+    /// tau >= 0. A zero time constant is ideal pressure control.
+    ///
+    /// Add this signed error to the effort and apply `limit` to the sum.
+    /// The acute pressure loss across any external port belongs to that
+    /// port, not to the two parallel lung resistances here.
+    pub fn compensate(&mut self, dt: f64, tau: f64) -> f64 {
+        let load = self.resistance * self.net - self.recoil;
+        if tau == 0. {
+            self.compensation_pa = load;
+        } else {
+            self.compensation_pa += dt / (tau + dt) * (load - self.compensation_pa);
+        }
+        self.compensation_pa - load
     }
 
     /// Positive root of s = R Q + rho/2 (Q/CdA)^2 for an inspiratory effort
@@ -409,11 +432,7 @@ impl BuccalReservoir {
         self.muscle = brace + (squeeze - brace) * self.closure;
         let damping = DAMPING[0] + DAMPING[1] * self.inflation * (1. - self.closure)
             - DAMPING[2] * self.closure;
-        let drive = preload + AREA * p - elastic - self.muscle;
-        self.speed += dt * (drive - damping * self.speed) / MASS;
-        let dx = (dt * self.speed).clamp(-self.position, STROKE - self.position);
-        self.position += dx;
-        self.speed = dx / dt;
+        let port = self.wall(preload + AREA * p - elastic - self.muscle, damping, dt);
 
         // The nasal path opens during a complete seal or at rest.
         let inspiration = if self.closure >= 1. {
@@ -424,6 +443,26 @@ impl BuccalReservoir {
             0.
         };
         self.exchange(inspiration, glottal, dt);
+        port
+    }
+
+    /// Open throat, closed nasal path. The two vestibular walls receive
+    /// the local gauge pressure (Pa) and a common inward effort (N).
+    /// The caller owns pulmonary exchange. Returns the same displaced
+    /// flow (m³/s) and mid-step volume (m³) as the sealed-mouth path.
+    pub fn distend(&mut self, gauge_pa: f64, tension_n: f64, dt: f64) -> (f64, f64) {
+        use buccal::*;
+        self.muscle = tension_n.max(0.);
+        let drive = AREA * gauge_pa - STIFFNESS * self.position - self.muscle;
+        self.wall(drive, DAMPING[0], dt)
+    }
+
+    fn wall(&mut self, drive: f64, damping: f64, dt: f64) -> (f64, f64) {
+        use buccal::*;
+        self.speed += dt * (drive - damping * self.speed) / MASS;
+        let dx = (dt * self.speed).clamp(-self.position, STROKE - self.position);
+        self.position += dx;
+        self.speed = dx / dt;
         (AREA * self.speed, AREA * (self.position - 0.5 * dx))
     }
 
@@ -467,6 +506,22 @@ mod tests {
         let tau = chest.compliance * 0.45 * 0.55 * 550_000.;
         let expected = (250. / 550. - 0.45) * 0.0005 * tau * (1. - (-1. / tau).exp());
         assert!((deficit - expected).abs() < 5e-12);
+    }
+
+    #[test]
+    fn g1_braced_volume_of_an_oral_pressure_trainer() {
+        use buccal::*;
+        let mut wall = BuccalReservoir::default();
+        let dt = 1. / 48_000.;
+        let mut v = 0.;
+        for _ in 0..48_000 {
+            let (q, mid) = wall.distend(1500., 3., dt);
+            assert!((mid - (v + q * dt / 2.)).abs() < 1e-15);
+            v += q * dt;
+        }
+        let expected = AREA * (1500. * AREA - 3.) / STIFFNESS;
+        assert!((v - expected).abs() < 1e-14);
+        assert_eq!((wall.intake, wall.used), (0., 0.));
     }
 
     #[test]
@@ -561,6 +616,30 @@ mod tests {
         assert!((chest.left + chest.right - 0.003).abs() < 1e-15);
         assert!((chest.descent() - 0.032).abs() < 1e-12);
         assert_eq!(chest.inspiration(500., 0.), 0.);
+    }
+
+    #[test]
+    fn g1_pressure_trainer_after_a_change_of_resistance() {
+        // Pressure trainer, spirometer or demand valve. Impose a step
+        // of mean flow at fixed volume and compare the discrete response
+        // with the geometric decay of the uncompensated pressure loss.
+        let card = AdultAirway::load().unwrap().chest;
+        let [l, r] = card.resistance;
+        let mut chest = Thorax::new(card).unwrap();
+        let (dt, tau) = (0.001, 0.020);
+        let q = 0.0005;
+        assert!(chest.compensate(dt, tau).abs() < 1e-10);
+        chest.net = q;
+        for i in 1..=100 {
+            let error = chest.compensate(dt, tau);
+            let loss = q / (1. / l + 1. / r);
+            assert!((error + loss * (tau / (tau + dt)).powi(i)).abs() < 1e-10);
+        }
+        chest.net = 0.;
+        assert!(chest.compensate(dt, tau) > 0.);
+        assert_eq!(chest.compensate(dt, 0.), 0.);
+        chest.recoil -= 100.;
+        assert!((chest.compensate(dt, tau) + 100. * tau / (tau + dt)).abs() < 1e-10);
     }
 
     #[test]

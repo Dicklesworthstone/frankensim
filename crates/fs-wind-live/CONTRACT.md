@@ -132,7 +132,8 @@ lateral motion, room reflections or the microphone polar response.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
 - The default Wasm build exports 17 `wind_*` functions for one voice per
   instance through `src/wasm.rs`. The fine-grid build exports `oboe_init`,
-  `oboe_listen`, `oboe_block`, `oboe_begin`, `oboe_span`, `oboe_touch`, `oboe_breath` and
+  `oboe_listen`, `oboe_block`, `oboe_begin`, `oboe_span`, `oboe_touch`, `oboe_breath`,
+  `oboe_posture`, `oboe_recovery` and
   `oboe_stereo` through `src/axial_packet.rs`. Both use the room
   observer in `src/audition.rs`.
 - After `wind_player`, `wind_inhale(frames)` requests a breath of 25 ms to
@@ -214,8 +215,8 @@ an individual player's finger geometry or all the key linkages.
 `oboe_breath(0)` seats two compliant lips against the blades. The jaw
 supports the lower lip. The mean blade deflection loads both lips and
 their reaction sets the opening. The reed card retains fast tissue loading.
-Tongue contact acts on the moving tips. Jet and swept flow debit a finite
-thoracic supply that limits pressure. At rest `oboe_breath(frames)`
+Tongue contact acts on the moving tips. By default the jet and swept flow
+debit a finite thoracic supply. At rest `oboe_breath(frames)`
 accounts for up to four seconds of inspiration skipped by a sleeping
 host. At a completed release, `oboe_recovery()` projects that interval
 on a copy of the chest. Its 200 rows give left and right volumes above
@@ -226,6 +227,24 @@ check that observing the full recovery cannot change the next attack,
 including a 1 ms interruption. The lip support split and corner area
 are estimates. In the live player inspiration is silent.
 
+After seating and before the first drive, `oboe_posture` takes the
+unloaded tongue clearance (m), bracing fraction [0, 1] and respiratory
+load compensation time (s, nonnegative). Invalid values or order leave
+the player alone. Muscles oppose the chosen fraction of mean pressure
+across both cheeks. Local acoustic pressure moves the same compliant
+wall used for circular breathing. Both its swept volume and its air
+compliance enter the mouth pressure solve. The glottis stays open.
+
+In this mode the measured glottal flux spends the respiratory reserve
+once, including gas stored in the cheeks and tract. Over each completed
+interval the muscle bias approaches the mean resistive pressure drop
+minus elastic recoil. The unbalanced pressure acts on the next positive
+effort, bounded by the remaining supply. Zero holds at rest. The 20 ms
+response is an assumption on the scale of the existing tract regulator.
+Neither this time nor a particular person's tongue posture was measured.
+G1 checks the response to a flow step in a respiratory trainer. G3/G5
+check integrated volume and repeated commands through the vibrating valve.
+
 On the native fine grid, `partita soaked NEW_FILE --player` starts the
 same nine presses, jaw, opposed lips, tongue and respiratory reservoir
 from rest. It advances them through rests as well as notes. A repeated
@@ -235,6 +254,13 @@ delivered breath are both zero the player inhales through the mouth
 corners. The `.body` stream holds 61 little-endian f32 values at every
 field instant, in the order of the two optional packet groups below.
 There is no interpolation between recorded poses in this file.
+
+Append `--posture GAP_MM FRACTION RESPONSE_MS` before any wall option.
+`fixed` in place of the fraction omits the wall. `distal` in place of
+the response debits the jet, swept flow and wall expansion directly.
+Zero ms keeps the glottal port with ideal compensation. These recordings
+have 67 readings per instant, including the two corner fields even when
+the corner microphone is absent.
 
 With `--player --intake`, negative Pa instead request inspiratory effort
 at the mouth corners. The outward drive stops at zero. The player opens
@@ -273,7 +299,10 @@ is a microphone switch, with no Doppler or room feedback claim.
 Each packet starts with 128 selected microphone samples at 20 Pa full scale.
 After those come 119 acoustic probes, nine groups of five mechanical
 probes (tip and key travel in m, contact and tendon force in N, passive
-torque in N m), then 16 oral and thoracic readings. Read the optional
+torque in N m), then 16 oral and thoracic readings. Two slots follow
+for intake (m³/s) and corner gap (m), zero on the live audio thread.
+The final four report lateral cheek motion (m), mean net expiratory
+flow (m³/s), recoil and pressure error (Pa). Read the optional
 groups only with their corresponding model enabled. Probes describe
 the last frame written. The room is computed once outside the audio
 callback. Device throughput, intonation and freedom from dropouts depend

@@ -56,6 +56,25 @@ pub(super) fn probe(wall: &BuccalReservoir, through: f64) -> [f64; 6] {
 
 #[cfg(feature = "fine-grid")]
 impl super::Airways {
+    /// Brace the cheeks during open-throat breathing. Unlike the nasal
+    /// path, neither a posterior tongue seal nor a second lung account
+    /// participates. Return the added volume at the start of the step.
+    pub(crate) fn brace(&mut self, head_pa: f64, fraction: f64) -> f64 {
+        let Some(m) = &mut self.models[self.current as usize] else {
+            return 0.;
+        };
+        m.pocket_bias = head_pa;
+        m.tension_n = Some(fraction * head_pa * buccal::AREA);
+        buccal::AREA * m.pocket.get_or_insert_default().position
+    }
+
+    pub(crate) fn vestibule(&self) -> f64 {
+        self.models[self.current as usize]
+            .as_ref()
+            .and_then(|m| m.pocket.as_ref())
+            .map_or(0., |c| buccal::AREA * c.position)
+    }
+
     /// A paused, quiet airway has no through flow. Integrate just the
     /// reservoir's resting half-rate nasal intake, up to a full breath.
     pub(crate) fn quiet_intake(&mut self, dt: f64) {

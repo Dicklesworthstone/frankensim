@@ -505,6 +505,9 @@ impl Branch {
 pub(crate) struct Tract {
     pocket: Option<BuccalReservoir>,
     pocket_bias: f64,
+    // A separately supplied wall tension leaves the glottis open.
+    // The pressure bias then carries the steady head, in Pa.
+    tension_n: Option<f64>,
     half_density: f64,
     bulk: f64,
     outlet_gain: f64,
@@ -703,7 +706,10 @@ impl Tract {
         // is the paper's fit. Do not add the nonlinear glottal loss to it.
         let r = 0.0039;
         Some(Self {
-            pocket:None,pocket_bias:0.,half_density:air.density*0.5,
+            pocket: None,
+            pocket_bias: 0.,
+            tension_n: None,
+            half_density: air.density * 0.5,
             bulk: air.bulk,
             outlet_gain: 0.,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
@@ -833,7 +839,10 @@ impl Tract {
         let p = &self.cells[self.outlet];
         self.outlet_gain = p.gain;
         if let Some(c) = &mut self.pocket {
-            let (wall_flow, volume) = c.step(p.y + self.pocket_bias, self.glottis_flow, dt);
+            let (wall_flow, volume) = match self.tension_n {
+                Some(tension) => c.distend(p.y + self.pocket_bias, tension, dt),
+                None => c.step(p.y + self.pocket_bias, self.glottis_flow, dt),
+            };
             // A compact pocket shares the oral pressure. In addition to
             // moving the wall, its air takes V/K * dp/dt of the net flow.
             // Eliminate that term before coupling the reed. The original
@@ -857,8 +866,9 @@ impl Tract {
     }
 
     fn rest(&mut self) {
-        self.pocket=None;
-        self.pocket_bias=0.;
+        self.pocket = None;
+        self.pocket_bias = 0.;
+        self.tension_n = None;
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
         if let Some(bank) = &mut self.pairs {
             bank.rest();
