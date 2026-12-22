@@ -874,9 +874,19 @@ export function vibratingWire(root,card,index,material){
   const k=index*2*HARMONICS;
   const xyz=coords.array,normal=normals.array;
   const neutralY=new Float64Array(n+1),neutralZ=new Float64Array(n+1);
-  let lastFret,lastWire;
+  const rim=new Float64Array(2*stride);
+  let lastFret,lastWire,lastRadius;
   return d=>{
     const fret=d.row[STOP+index],wire=d.card.wires[index],radius=wire[7]/2;
+    // Every ring has the same Float32 YZ normals. Keep their offsets
+    // in double precision until the displaced vertex is stored.
+    if(!Object.is(radius,lastRadius)){
+      for(let j=0;j<stride;j++){
+        rim[2*j]=normal[3*j+1]*radius;
+        rim[2*j+1]=normal[3*j+2]*radius;
+      }
+      lastRadius=radius;
+    }
     const length=spanAt(fret,wire),scale=d.field&&!d.showHands?6:1;
     let side=0,inset=.006;
     const grips=[];
@@ -943,9 +953,8 @@ export function vibratingWire(root,card,index,material){
     const section=d.section,pin=section[PIN+index];
     function ring(i,dy,dz){
       const y=neutralY[i]+scale*dy,z=neutralZ[i]+scale*dz;
-      for(let s=3*i*stride;s<3*(i+1)*stride;s+=3){
-        xyz[s+1]=y+normal[s+1]*radius;
-        xyz[s+2]=z+normal[s+2]*radius;
+      for(let j=0,s=3*i*stride;j<stride;j++,s+=3){
+        xyz[s+1]=y+rim[2*j];xyz[s+2]=z+rim[2*j+1];
       }
     }
     let i=first;
@@ -972,7 +981,19 @@ export function vibratingWire(root,card,index,material){
         z0+=s0*z;y0+=s0*y;z1+=s1*z;y1+=s1*y;
         z2+=s2*z;y2+=s2*y;z3+=s3*z;y3+=s3*y;
       }
-      ring(i,y0,z0);ring(i+1,y1,z1);ring(i+2,y2,z2);ring(i+3,y3,z3);
+      // Apply each radius offset to the four neighbouring rings together.
+      y0=neutralY[i]+scale*y0;z0=neutralZ[i]+scale*z0;
+      y1=neutralY[i+1]+scale*y1;z1=neutralZ[i+1]+scale*z1;
+      y2=neutralY[i+2]+scale*y2;z2=neutralZ[i+2]+scale*z2;
+      y3=neutralY[i+3]+scale*y3;z3=neutralZ[i+3]+scale*z3;
+      const step=3*stride;
+      for(let j=0,s=i*step;j<stride;j++,s+=3){
+        const y=rim[2*j],z=rim[2*j+1];
+        xyz[s+1]=y0+y;xyz[s+2]=z0+z;
+        xyz[s+step+1]=y1+y;xyz[s+step+2]=z1+z;
+        xyz[s+2*step+1]=y2+y;xyz[s+2*step+2]=z2+z;
+        xyz[s+3*step+1]=y3+y;xyz[s+3*step+2]=z3+z;
+      }
     }
     // Sweep the highlight along the deflected string. Measuring the
     // same azimuth on either side cancels its radius in the tangent.
