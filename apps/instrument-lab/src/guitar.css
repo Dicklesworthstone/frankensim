@@ -57,6 +57,7 @@ nav button{background:transparent;border-color:transparent;color:var(--muted)}
 #window{position:relative;height:100%;min-height:clamp(338px,43vh,722px);isolation:isolate;overflow:hidden;cursor:grab;background:radial-gradient(ellipse at 61% 34%,#423831,#222623 41%,#101414 79%)}
 #window:active{cursor:grabbing}
 #window canvas{position:absolute;width:100%;height:100%;display:block;inset:0;touch-action:none}
+#model:focus-visible{outline-offset:-3px}
 #preview{position:absolute;inset:0;background:#111716;pointer-events:none}
 #preview img{width:100%;height:100%;object-fit:contain}
 #model[data-ready]~#preview,#plot:not([hidden])~#preview{display:none}
@@ -133,7 +134,8 @@ footer span:last-child{white-space:nowrap}
 #midiPorts{flex:1 1 12rem;overflow-wrap:anywhere}
 #midiVoice{font:12px var(--mono);color:var(--amber);overflow-wrap:anywhere}
 #midiVoice:empty{display:none}
-#rotationControl:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#rotationControl:not([hidden]){display:flex;align-items:center;gap:8px;max-width:100%}
+#rotation{width:130px;min-width:64px;flex:1 1 130px}
 #tempo{min-width:4.5ch;color:var(--aqua);font:12px var(--mono)}
 #midi[aria-pressed=true]{color:var(--amber);border-color:#b89567}
 #pad p{font-size:13px;color:var(--muted);margin:5px 0 12px}
@@ -235,6 +237,7 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #piece[hidden]+#settings label{width:100%}
  footer span:last-child{display:none}
  .touch label{width:100%}
+ #rotationControl{width:100%}
  .strumming label{width:100%}
  .strumming button{flex:1}
  #chords button{min-width:20%;padding-inline:4px}

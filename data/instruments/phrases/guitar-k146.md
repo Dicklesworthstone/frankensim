@@ -108,6 +108,14 @@ and [extensor bands](https://teachmeanatomy.info/upper-limb/misc/extensor-mechan
 illustrate the paths across the moving joints. Their shapes are inferred.
 The pulleys do not add forces on top of the measured moment arms.
 
+As the thumb closes behind the neck, the skin between the first two
+metacarpals follows the thumb out towards its first knuckle. The
+[first web space](https://issh.org/assets/pdf/monthly_updates/2018-11-First-Web-Contracture.pdf#page=2)
+contains the adductor pollicis and first dorsal interosseous. The web
+contour and its movement over those muscles are inferred. They leave
+the computed thumb force unchanged. In the single-hand views, the
+sleeves fade at the elbows so the pad stays visible from behind.
+
 In A2 bar 14 let the thumb recede under the falling melody. The little
 finger leaves low G as the ring finger reaches D on the second string.
 Keeping it down through that turn of the wrist would overextend the

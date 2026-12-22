@@ -87,6 +87,7 @@ export function makeHands(parent,assembly){
     if(previous?.frame===d)return previous.grip;
     const grip=poseAt(d);
     grip.arms=playerArms(grip);
+    if(d.trimSleeves)for(const arm of grip.arms)arm.closeUp=true;
     grip.poses[0].support=support;
     for(const p of grip.poses){
       p.contour=contours[p.d];

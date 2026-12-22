@@ -104,9 +104,10 @@ export async function makeStage(canvas,a,report) {
   let yaw,pitch,basePitch,baseYaw,tilt,span,vertical,zoom=1,framing;
   let renderer,latest,pending=false,running=false,settle=0,width=0,height=0,device;
   let delayed=0,lastFrame=0;
-  let drag=null,lost=false;
+  let lost=false,pixel=0;
+  const pan=v(0,0,0);
   function reframe(name) {
-    framing=name;zoom=1;
+    framing=name;zoom=1;pan.set(0,0,0);
     const pose={
       full:[.044,.056,-.024,1.06,.54,-.17,.22,PI-.246],
       neck:[-.176,0,0,.623,.223,-.1,.39,PI-.11],
@@ -176,6 +177,8 @@ export async function makeStage(canvas,a,report) {
     aim.applyQuaternion(stand.quaternion);
     const distance=1.2;
     const size=framing==="full"?fit(aim,distance):max(span/camera.aspect,vertical);
+    pixel=size/h;
+    aim.add(pan);
     camera.fov=360/PI*Math.atan(size/(zoom*2*distance));
     camera.position.set(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch)).multiplyScalar(distance).add(aim);
     camera.lookAt(aim);
@@ -233,20 +236,70 @@ export async function makeStage(canvas,a,report) {
     canvas.dataset.renderer="WebGL 2 · fallback";
   }
   function attach(){
-    const adjust=delta=>{zoom=T.MathUtils.clamp(zoom*delta,.35,5);draw();};
+    // Screen-plane motion in metres. Use the same units for a pinch,
+    // a drag and a wheel turn, even between queued renderer frames.
+    const shift=(x,y)=>pan.add(v(x*pixel,-y*pixel,0).applyQuaternion(camera.quaternion));
+    function adjust(delta,x,y,dx=0,dy=0){
+      const before=zoom;
+      zoom=T.MathUtils.clamp(zoom*delta,.35,5);
+      if(x!=null){
+        const box=canvas.getBoundingClientRect();
+        // When following a finger, zoom into its bearing. Otherwise
+        // keep the point under the cursor or pinch centre in place.
+        const change=latest?.focus?0:1/before-1/zoom;
+        shift((x-box.left-box.width/2)*change-dx/before,
+          (y-box.top-box.height/2)*change-dy/before);
+      }
+      draw();
+    }
+    function orbit(dx,dy,move){
+      if(move)shift(-dx/zoom,-dy/zoom);
+      else{
+        yaw-=dx*.008;
+        pitch=T.MathUtils.clamp(pitch+dy*.008,-1.52,1.52);
+      }
+      draw();
+    }
+    const contacts=new Map();
+    canvas.oncontextmenu=e=>e.preventDefault();
     canvas.onpointerdown=e=>{
-      if(drag)return;
-      drag={id:e.pointerId,x:e.clientX,y:e.clientY};
+      if(contacts.size>=2||e.button!==0&&e.button!==2)return;
+      // Keep the playing keys active after a mouse orbit. Tab puts
+      // keyboard focus on the camera explicitly.
+      e.preventDefault();
+      contacts.set(e.pointerId,{x:e.clientX,y:e.clientY,move:e.shiftKey||e.button===2});
       canvas.setPointerCapture(e.pointerId);
     };
     canvas.onpointermove=e=>{
-      if(drag?.id!==e.pointerId)return;
-      yaw-=(e.clientX-drag.x)*.008;
-      pitch=T.MathUtils.clamp(pitch+(e.clientY-drag.y)*.008,-1.52,1.52);
-      drag.x=e.clientX;drag.y=e.clientY;draw();
+      const drag=contacts.get(e.pointerId);
+      if(!drag)return;
+      const x=e.clientX,y=e.clientY,dx=x-drag.x,dy=y-drag.y;
+      if(contacts.size===1)orbit(dx,dy,drag.move);
+      else{
+        const [a,b]=contacts.values(),q=drag===a?b:a;
+        const separation=(x,y)=>max(6,Math.hypot(x-q.x,y-q.y));
+        adjust(separation(x,y)/separation(drag.x,drag.y),
+          .5*(x+q.x),.5*(y+q.y),.5*dx,.5*dy);
+      }
+      drag.x=x;drag.y=y;
     };
-    canvas.onlostpointercapture=()=>{drag=null;};
-    canvas.onwheel=e=>{e.preventDefault();adjust(exp(-e.deltaY*.0015));};
+    canvas.onlostpointercapture=e=>contacts.delete(e.pointerId);
+    canvas.onwheel=e=>{
+      if(e.ctrlKey||e.metaKey||!e.deltaY)return;
+      e.preventDefault();
+      const unit=e.deltaMode===1?16:e.deltaMode===2?height:1;
+      adjust(exp(T.MathUtils.clamp(-e.deltaY*unit*.0015,-.5,.5)),e.clientX,e.clientY);
+    };
+    canvas.onkeydown=e=>{
+      if(e.ctrlKey||e.metaKey||e.altKey)return;
+      const delta={ArrowLeft:[-14,0],ArrowRight:[14,0],ArrowUp:[0,-14],ArrowDown:[0,14]}[e.key];
+      if(delta)orbit(...delta,e.shiftKey);
+      else if(e.key==="Home")reframe(framing);
+      else if(e.key==="+"||e.key==="=")adjust(1/.82);
+      else if(e.key==="-")adjust(.82);
+      else return;
+      e.preventDefault();
+    };
     document.querySelector("#undo").onclick=()=>reframe(framing);
     document.querySelector("#away").onclick=()=>adjust(.82);
     document.querySelector("#near").onclick=()=>adjust(1/.82);

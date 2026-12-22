@@ -995,6 +995,21 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
     rings++;
   }
   assert.equal(rings,2);
+  // In a close-up the sleeve must end before it crosses the view of
+  // the opposing pad. The cuff, joint paths and skin stay in place.
+  const sleeve=root.children[0].children.find(o=>o.material.transparent);
+  const visibleCloth=()=>{
+    const rgba=sleeve.geometry.attributes.color;
+    let total=0;
+    for(let i=0;i<rgba.count;i++)total+=rgba.getW(i);
+    return total;
+  };
+  const long=visibleCloth();
+  draw({...frame,trimSleeves:true});
+  assert.ok(visibleCloth()>0&&visibleCloth()<long);
+  assert.equal(skin.attributes.position.array.findIndex((x,i)=>x!==original[i]),-1);
+  draw(frame);
+  assert.equal(visibleCloth(),long);
   const [on]=ten.player.covers.at(-1);
   b.seek(on,new Guitar(module,ten,"wood").save());
   b.solve(2400,()=>{});b.solve(1,()=>{},()=>0);

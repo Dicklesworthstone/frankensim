@@ -459,7 +459,7 @@ function opposed(section,g,tip){
   const [a,b,c]=g.pts;
   const up=tip.up;
   const betweenEnds=(p,q,r,u)=>lerp(lerp(p,q,u),lerp(q,r,u),u);
-  const high=tip.at(g.girth?-15.2:-12.3,0);
+  const high=g.girth?shift(tip.at(-14.5,0),tip.axis,-.9):tip.at(-12.3,0);
   const entry=lerp(a,b,.562),out=lerp(b,c,.58);
   for(let i=1;i<=22;i++){
     const t=i/22,pt=betweenEnds(entry,b,out,t);
@@ -476,7 +476,13 @@ function opposed(section,g,tip){
     const dist=abs(t-.48);
     const crease=bell((dist-.067)/.03)+.55*bell((dist-.15)/.034);
     const w=8.87-1.04*t+1.34*bell(dist/.24)-.22*crease;
-    section(pt,tangent,dorsal,w/g.size,(w+.41-.5*t)/g.size,.29*crease);
+    // Match both radii to the cuticle. The width of a thumb nail can
+    // be quite different from that of the narrow part of the shaft.
+    const blend=g.girth?smooth((t-.6)/.4):0;
+    const r=blend?between(w,(6.46*g.girth[3]/6.5+.22*g.p.indent)/1.075,blend):w;
+    const h=w+.41-.5*t;
+    const depth=blend?between(h,6.12*between(g.girth[3]/6.5,g.size,.62)-.46,blend):h;
+    section(pt,tangent,dorsal,r/g.size,depth/g.size,.29*crease);
   }
 }
 
@@ -507,6 +513,12 @@ function flesh(sheet,g){
       let px=at.x+lat.x*r+up.x*h+axis.x*l;
       let py=at.y+lat.y*r+up.y*h+axis.y*l;
       let z=at.z+lat.z*r+up.z*h+axis.z*l;
+      if(g.drape&&line<24){
+        radial.copy(lat).multiplyScalar(x).addScaledVector(up,y);
+        point.set(px,py,z);
+        g.drape(point,radial,smooth(1-(line+1)/25));
+        px=point.x;py=point.y;z=point.z;
+      }
       if(g.detail&&line<30&&!opposes(p)){
         point.set(px,py,z);
         if(g.space){
@@ -605,14 +617,18 @@ function flesh(sheet,g){
         const groove=bell((abs(nx)-1)/.09);
         const fold=.37*bell((abs(nx)-1.12)/.154)-.21*groove;
         const root=p.contour?smooth((z+15-.85*nx*nx)/3.2):smooth((z+12.65)/1.1);
-        const fraction=root*smooth((1.10-abs(nx))/.18)*smooth((-z-1.9)/1.95);
+        // Hold the pad under the cropped plate up to its white margin.
+        // An earlier rise lets the skin break through at an oblique view.
+        const lip=p.contour&&shortNail(p)?smooth((-z-1.05)/1.9):smooth((-z-1.9)/1.95);
+        const fraction=root*smooth((1.10-abs(nx))/.18)*lip;
         high=between(high+fold,tip.blade(z,nx)-.14,fraction);
         if(p.contour)high+=.24*bell((z+12.14-1.1*nx*nx)/.59)*y*y;
       }
       const corn=p.left?smooth((z+6)/5):0;
       a[0]=lat;a[1]=high;a[2]=-.15*x*x*progress;
       a[3]=.988-.06*abs(x);
-      colour.copy(skin).lerp(warm,.25+.16*progress).lerp(light,.47*soft);
+      const collar=opposes(p)&&p.contour?smooth((z+14.5)/3):1;
+      colour.copy(skin).lerp(warm,.25*collar+.16*progress).lerp(light,between(.36*soft*soft,.47*soft,collar));
       if(p.contour&&y>0)colour.lerp(crease,.11*y*bell((z+12.05-1.15*nx*nx)/.38));
       colour.lerp(pale,(.27+.33*corn+.4*load)*soft);
     });
@@ -939,6 +955,17 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   for(let i=last;i>first;i--)hole.push(at(i,0));
   const [a,b]=thumb.pts,root=lerp(a,b,.38);
   const along=thumb.axes[0];
+  // The first dorsal interosseous and adductor fill the triangular
+  // interval between metacarpals I and II. The skin follows the free
+  // edge out toward both heads when the thumb opposes the fingers.
+  if(wraps&&thumb.girth){
+    const arch=direction(b,rays[1].pts[0]).projectOnPlane(along).normalize();
+    thumb.drape=(point,radial,u)=>{
+      const web=smooth((radial.dot(arch)+.18)/1.18);
+      point.addScaledVector(normal,-12*web*u);
+      point.addScaledVector(axis,4*web*u);
+    };
+  }
   const side=perp(wraps?tipShape(thumb).up:thumb.back[0],along),up=perp(along,side);
   let c=0,s=0;
   // Sample the complete opening. Its dorsal border extends across
@@ -976,7 +1003,14 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
         // through the knuckle makes a fold during a rest stroke.
         const web=4*t*(1-t)*bell((j-20)/5.4);
         pt.addScaledVector(axis,-8*web).addScaledVector(normal,6*web).addScaledVector(span,3*web);
-      }else pt.lerp(outline[j],1-t);
+      }else{
+        pt.lerp(outline[j],1-t);
+        if(thumb.drape){
+          const radial=side.clone().multiplyScalar(x).addScaledVector(up,y);
+          thumb.drape(pt,radial,smooth(t));
+          pt.addScaledVector(normal,-10*t*(1-t)*smooth(-radial.dot(normal)));
+        }
+      }
       const flesh=max(0,-y);
       colour.copy(skin).lerp(light,.24*flesh).lerp(warm,.17*bell((t-.4)/.35));
       rim.push(sheet.point(pt.x,pt.y,pt.z,colour,.96+.05*y));
@@ -1118,7 +1152,7 @@ function palm(layers,rays,cut,arm){
 // Sleeve rows are indexed by the fixed weave coordinate, even while
 // the elbow moves. Only the pinch follows flexion.
 const ripples=new Map();
-function sleeve(fade,{wrist,elbow,shoulder},reach,span,palmDown,raised,cloth=fade){
+function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,cloth=fade){
   const upper=direction(elbow,shoulder),turn=perp(reach,upper);
   const angle=reach.angleTo(upper);
   const radius=69,run=radius*Math.tan(angle/2);
@@ -1130,9 +1164,9 @@ function sleeve(fade,{wrist,elbow,shoulder},reach,span,palmDown,raised,cloth=fad
   // angle when the viewer first opens or resumes a take.
   let first=true;
   function section(at,z,r,h,mat,rotation=0,fold=0){
-    // In a raised grip the elbow can pass in front of the instrument.
-    // Keep cloth opaque through the turn. Fade only the upper sleeve.
-    const opacity=raised?1-smooth((z-315)/165):1-smooth((z-120)/293);
+    // Looking back along the hand, a ghost of the upper sleeve would
+    // lie across the selected pad. End it at the elbow for a close-up.
+    const opacity=closeUp?1-smooth((z-205)/110):raised?1-smooth((z-315)/165):1-smooth((z-120)/293);
     const xAxis=lateral.clone().applyAxisAngle(turn,rotation);
     const yAxis=outer.clone().applyAxisAngle(turn,rotation);
     const inward=inside.clone().applyAxisAngle(turn,rotation);
@@ -1170,12 +1204,11 @@ function sleeve(fade,{wrist,elbow,shoulder},reach,span,palmDown,raised,cloth=fad
     const t=j/28,a=t*angle,f=sin(PI*t);
     const at=shift(center,inside.clone().applyAxisAngle(turn,a),-radius);
     section(at,205+110*t,48+2*f,45+3*f,coat,a,2.6*f);
-    if(j===28&&cloth!==fade){
-      // Share just the boundary ring. Upper-arm transparency must not
-      // let the strings or tuning machines show through the forearm.
+    if(!j&&cloth!==fade){
+      // Share only the boundary ring. Keep the cuff and forearm opaque.
       cloth=fade;
       first=true;
-      section(at,315,48,45,coat,a);
+      section(at,205,48,45,coat,a);
     }
   }
   const last=shift(elbow,upper,run);

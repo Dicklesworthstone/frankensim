@@ -156,6 +156,7 @@ function render(){
     power,average:Number($("average").value),orbit,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
     showHands,cut:view==="hands"&&cut,bones,digit,palm,
+    trimSleeves:view==="hands"&&gripView()!=="hands",
     focus:view==="hands"&&Number($("digit").value)>=0,
     moving:tr.playing||manual,manual,ear:tr.ear,band:tr.band,isolate:tr.isolate,player,plan:tr.plan,section};
   const captions={
