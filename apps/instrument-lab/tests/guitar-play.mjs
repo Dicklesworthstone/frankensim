@@ -8,7 +8,7 @@ import {at,moment,solvePage,peakTouch,copyTraces,traceAt,contactHistory,PACKET,R
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {bridgePower,wristLoads} from "../src/guitar-plots.js";
 import {flexorTravel} from "../src/anatomy/wrist.js";
-import {grasp,motion} from "../src/guitar-technique.js";
+import {grasp,motion,pickingStudy} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
 import {fingerAt,rightAt} from "../src/guitar-gesture.js";
 import {makeHands,playerArms} from "../src/guitar-hands.js";
@@ -505,6 +505,37 @@ test("G3. The thumb crosses from VII to VI and yields to the next attack or mute
   assert.ok(!live.plan.fingers[0].plant);
   assert.equal(live.queue.length,0);
   assert.equal(attacks.length,2);
+});
+
+test("G3. Changing the D minor picking pattern moves the same fingers onto different strings",()=>{
+  const ten=instrument(a,"ten-wood");
+  for(const repeat of [false,true]){
+    const live=new Session(module,liveAssembly(ten,"wood"),"wood");
+    const shape=grasp(ten.player.digits,"Dm",0,0,live.wires);
+    const cycle=pickingStudy(ten.player.digits,shape,110,1.4,live.wires,repeat);
+    cycle.id=repeat?42:41;
+    live.command({shape});
+    live.command({move:cycle.moves[0]});
+    live.command({cycle});
+    const escapes=[];
+    const until=end=>{
+      while(live.now<end)live.render(Math.min(128,end-live.now),(t,row,n)=>{
+        for(let j=0;j<n;j++)for(let s=0;s<10;s++){
+          if(row[j*STRIDE+31+10*s])escapes.push([s,live.last[s].params[0]]);
+        }
+      });
+    };
+    until(2*RATE+800);
+    assert.ok(live.cycle.prepared);
+    assert.equal(live.plan.repeat.id,cycle.id);
+    assert.equal(live.plan.repeat.s,5);
+    assert.equal(live.plan.repeat.d,repeat?1:3);
+    live.command({hush:true});
+    until(2*RATE+12000);
+    assert.equal(live.cycle,null);
+    const upper=repeat?[[5,3],[5,2],[5,1]]:[[3,1],[4,2],[5,3]];
+    assert.deepEqual(escapes,[0,1,2,1].flatMap(s=>[[s,0],...upper]));
+  }
 });
 
 test("G3/G5. Tremolo rotates three real nails over the bass and cancels the reach on key-up",()=>{

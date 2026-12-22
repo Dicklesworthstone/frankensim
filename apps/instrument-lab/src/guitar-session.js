@@ -119,7 +119,7 @@ export class Session {
       case "pluck": {
         const d=params[0];
         if(e===this.cycle?.prepared){
-          this.plan.repeat={s,d,time:e.time,x:1000*params[8],depth:e.depth,angle:params[7]};
+          this.plan.repeat={s,d,id:this.cycle.id,time:e.time,x:1000*params[8],depth:e.depth,angle:params[7]};
           this.changed=true;
           this.release[s]=e.time+3520;
           this.cycle.prepared=null;
@@ -231,7 +231,7 @@ export class Session {
     this.cycle=null;
   }
   cycleAt(t,cycle){
-    if(cycle&&this.cycle?.s===cycle.s){
+    if(cycle&&this.cycle?.s===cycle.s&&this.cycle.id===cycle.id){
       // A stream of aftertouch or pedal messages must not restart
       // the clock on every packet. Finish a reach already underway.
       const c=this.cycle;
@@ -245,7 +245,7 @@ export class Session {
     const prev=this.queue.findLast(e=>e.op==="pluck"&&e.s===s)??this.last[s];
     const i=moves.findIndex(m=>m.d===prev?.params[0]);
     const due=Math.max(t+WINDUP,(prev?.time??t)+period,this.ready);
-    this.cycle={s,period,moves,index:(i+1)%moves.length,due};
+    this.cycle={s,period,moves,id:cycle.id,index:(i+1)%moves.length,due};
   }
   rotate(){
     const c=this.cycle,m=c.moves[c.index];

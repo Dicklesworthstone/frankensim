@@ -207,3 +207,17 @@ export function tremolo(digits,grip,s,centre,depth,wires,hz,angle=0){
   const moves=[3,2,1].map(d=>motion(digits,grip,s,centre,depth,0,1,wires,d,0,0,angle));
   return {s,moves,period:Math.round(RATE/Math.min(13,Math.max(5,hz)))};
 }
+
+// A pair of right-hand studies over one D minor grip. The same thumb
+// line and pulse accompany both figures. Send intentions to the live
+// rotation queue. It has to reach, load and clear each wire in turn.
+export function pickingStudy(digits,grip,centre,depth,wires,repeat){
+  const stroke=(s,d,weight)=>motion(digits,grip,s,centre,depth*weight,0,1,wires,d);
+  const moves=[];
+  for(const bass of [0,1,2,1]){
+    moves.push(stroke(bass,0,bass===0?.84:.74));
+    if(repeat)moves.push(stroke(5,3,1),stroke(5,2,.96),stroke(5,1,.93));
+    else moves.push(stroke(3,1,.87),stroke(4,2,.92),stroke(5,3,1));
+  }
+  return {s:moves[0].s,moves,period:RATE/8};
+}

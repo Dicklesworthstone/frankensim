@@ -1,7 +1,7 @@
 import "./guitar.css";
 import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instrument,stringName,order,onset,plants,rests} from "./guitar-engine.js";
 import {PERIOD,peakTouch,contactHistory} from "./guitar-pages.js";
-import {grips,grasp,harmonic,nodes,link,motion as command,tremolo} from "./guitar-technique.js";
+import {grips,grasp,harmonic,nodes,link,motion as command,tremolo,pickingStudy} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
@@ -126,8 +126,12 @@ function endComparison(){
   decay=null;
   transport.observe=null;
   if(!recital)return;
+  const pattern=recital.pattern;
   recital=null;
-  release("example");
+  if(pattern){
+    transport.send({hush:true});
+    for(const e of hand)e[3]=transport.liveTime;
+  }else release("example");
   markLesson();
 }
 function fail(e,retry=()=>location.reload()){
@@ -173,12 +177,18 @@ function render(){
   if(tr.playing)redraw();
   if(!tick?.section)return;
   const {sample:t,row,section}=tick;
-  if(manual&&recital)compareStrokes(t);
+  if(manual&&recital&&!recital.pattern)compareStrokes(t);
   const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,true)]||empty(i));
   if(manual&&tr.plan?.repeat){
-    const {time,s,d,x,depth}=tr.plan.repeat,e=hands[s];
-    if(e&&e[0]<time&&time<e[3]&&time<=t&&!e.pending){
+    const {time,s,d,x,depth,id}=tr.plan.repeat,e=hands[s];
+    // The last worklet snapshot can still describe the previous figure
+    // while the new thumb stroke is travelling to the string.
+    if(e&&e[0]<time&&id===recital?.cycle&&(recital?.pattern||time<e[3])&&time<=t&&!e.pending){
       e[0]=time;e[4]=depth;e[5]=x;e[6]=d;e[7]=0;
+      if(recital?.pattern){
+        e[2]=shape.frets[s];e[3]=Infinity;
+        markLesson(recital.key,recital.pattern+" · "+"pima"[d]+" on string "+stringName(s));
+      }
       e.angle=Math.round(Math.abs(tr.plan.repeat.angle)*180/Math.PI);
       if(follow)selected=s;
     }
@@ -945,10 +955,28 @@ function setup(){
     markLesson();
     tr.stop();tr.loop=null;press("loop",false);
     if(stop){if(tr.manual)allUp();redraw();return;}
-    const live=key==="chime"||key==="short";
+    const pattern=key==="roll"?"p i m a":key==="repeat"?"p a m i":"";
+    const live=!!pattern||key==="chime"||key==="short";
     if(tr.manual!==live)await manual();
     if(tr.manual!==live||!$("error").hidden)return;
     if(tr.manual)allUp();
+    if(pattern){
+      if(rotating)$("tremolo").click();
+      choose("Dm");
+      const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
+      const cycle=pickingStudy(player.digits,shape,x,Number($("depth").value),liveWires(),key==="repeat");
+      const first=cycle.moves[0];
+      for(let s=0;s<hand.length;s++)hand[s]=empty(s);
+      select(first.s,true);
+      mark(first.s,first);
+      cycle.id=++linkId;
+      recital={key,pattern,cycle:cycle.id};
+      tr.send({move:first});
+      tr.send({cycle});
+      markLesson(key,pattern+" · p on string "+stringName(first.s));
+      if(instrumentFrame!=="anatomy"||view!=="whole")$("anatomy").click();
+      return;
+    }
     const right=key==="thumb"||key==="rest"||key==="short";
     $("digit").value=key==="short"?"5":"-1";
     show("hands");frame(right?"right":"left");
@@ -984,6 +1012,7 @@ function setup(){
   }
   for(const b of demonstrations)b.onclick=()=>demonstrate(b.dataset.phrase).catch(fail);
   window.addEventListener("pointerdown",e=>{
+    if(recital?.pattern&&e.target.closest?.(".stage"))return;
     if((recital||decay)&&!e.target.closest?.("#articulation"))endComparison();
   },true);
   function nextSlur(direction){

@@ -54,16 +54,20 @@ small,.eyebrow,.meter,footer,#caption{font:11px/1.42 var(--mono);letter-spacing:
 #articulation button[aria-pressed=false]:enabled:hover,#articulation button:not([aria-pressed]):enabled:hover{background:#2d4941}
 #articulation button[aria-pressed=true]{color:#10201b;background:var(--aqua)}
 #articulation button[aria-pressed=true]:before{clip-path:none;background:currentColor;height:9px}
-@media(max-width:1000px){
- #articulation{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
+@media(max-width:1240px){
+ #articulation{display:grid;grid-template-columns:repeat(8,1fr);gap:5px}
  #articulation div{grid-column:1/-1;display:flex;align-items:center;gap:10px}
  #articulation button{padding-inline:6px;gap:6px;font-size:12px}
 }
-@media(max-width:630px){
- #articulation{grid-template-columns:repeat(6,1fr);margin-bottom:9px}
+@media(max-width:810px){
+ #articulation{margin-bottom:9px}
  #articulation button{grid-column:span 2;min-height:35px;font-size:clamp(10px,3vw,13px);gap:4px;padding:5px 1px}
  #articulation small{font-size:10px}
  #lesson{font-size:11px}
+}
+@media(max-width:425px){
+ #articulation button{flex-direction:column;line-height:1.1;min-height:46px;white-space:normal;text-wrap:balance;gap:3px;padding:4px}
+ #articulation button:before{width:7px;height:8px}
 }
 .eyebrow{color:var(--amber);margin:0 0 8px;letter-spacing:.165em}
 h1,h2{font:420 clamp(32px,3.45vw,56px)/1.07 var(--serif);letter-spacing:-.039em;margin:0}
