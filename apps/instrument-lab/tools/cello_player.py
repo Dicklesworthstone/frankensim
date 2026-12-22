@@ -153,17 +153,29 @@ def fingering(notes, strokes, wires, tuning, *, on_string=None, reach=STANDARD):
                     interval=distance[None,:,jx]-d[:,ix,None]
                     pair=(f[:,ix,None]>0)&(digits[None,:,jx]>0)&(separation!=0)
                     pitch_space=np.sign(separation)*interval
-                    crowd=pair & (pitch_space<.018*abs(separation))
+                    spacing=.018*abs(separation)
+                    crowd=pair & (pitch_space<spacing)
                     if reach.stagger:
                         # Sequential stops can share a small space in
                         # high position. A held note was excluded above.
-                        step[crowd]+=3.+60.*np.maximum(0.,-pitch_space[crowd])
+                        # Charge the fraction of the gap the two pads
+                        # must clear. A few tenths of a mm of overlap
+                        # used to cost as much as coincident fingertips,
+                        # encouraging a rushed jump by the same finger.
+                        step[crowd]+=3.*(1.-pitch_space[crowd]/spacing[crowd])
                     else:
                         step[crowd]=np.inf
                     # Crossing the whole board fans out the proximal
                     # bones even if the pads clear each other.
-                    step[pair & (abs(w[:,ix,None]-ids[None,:,jx])>=2)
-                         & (pitch_space<.035*abs(separation))]+=3.
+                    across_board=abs(w[:,ix,None]-ids[None,:,jx])>=2
+                    if reach.sustain_pair:
+                        # A flat finger can pivot around the side still
+                        # in contact. The released side of the fifth no
+                        # longer spans the board to the incoming finger.
+                        for other,h in enumerate(old):
+                            if h in group and h!=i:
+                                across_board[f[:,ix]==f[:,other]]=False
+                    step[pair & across_board & (pitch_space<.035*abs(separation))]+=3.
                     if elapsed < reach.change:
                         across=(abs(w[:,ix,None]-ids[None,:,jx])<=2)&(abs(interval)<reach.fifth)
                         step[repeat&~across] = np.inf
