@@ -321,9 +321,12 @@ PULSE = {
     (2, 2): (26, 26, 68, 60),
     (2, 6): (14, 14, 12, 14, 36, 12, 16, 12, 16, 12, 16),
     (2, 30): (24, 14, 14, 16, 14, 16, 12, 16, 18, 16, 16, 22),
+    # A long and a short G, then the bass comes back to the fore.
+    (2, 31): (21, 19, 22, 12, 18, 18, 12, 16, 13, 18, 15, 14),
     (2, 32): (16, 16, 12, 20, 12, 16, 12, 18, 12, 14, 18, 16),
     (2, 41): (38, 20, 14, 16, 16, 14, 16, 18, 16, 18, 20, 18),
     (2, 43): (26, 16, 16, 18, 14, 14, 12, 16, 40, 28),
+    (2, 45): (18, 14, 16, 16, 14, 18, 10, 16, 22, 14, 18, 18),
     (2, 48): (28, 16, 14, 14, 16, 14, 16, 16, 22, 14, 16, 16),
     (2, 49): (16, 16, 16, 14, 16, 14, 16, 14, 22, 18, 14, 18),
     (2, 55): (12, 16, 16, 16, 14, 14, 14, 18, 14, 16, 14, 16),
@@ -350,13 +353,23 @@ PULSE = {
     (3, 41): (44, 22, 22, 20, 22, 22, 20, 22, 38, 26, 28, 40),
     (3, 43): (44, 24, 24, 18, 28, 20, 20, 24, 30, 22, 22, 28),
     (3, 44): (62, 24, 22, 22, 22, 18, 28, 36, 22, 20, 26),
+    # The run down from high C gives the time back to C–B–A below.
+    (3, 45): (38, 22, 22, 22, 56, 60, 76, 48, 80),
     (4, 16): (12, 14, 26, 12, 50),
+    # Give A its space before C sharp at the cadence and in the
+    # answering arpeggios. The first statement in bar 30 runs on.
+    (4, 24): (12, 14, 14, 12, 38, 28),
+    (4, 27): (10, 18, 27, 15, 14, 26),
+    (4, 32): (12, 14, 12, 12, 16, 14, 14, 12),
+    (4, 47): (12, 14, 32, 18, 10, 32),
     (4, 53): (44, 14, 16, 14, 16, 12, 44),
     (4, 55): (16, 14, 32, 12, 16, 28),
     (4, 60): (16, 14, 34, 46, 14),
     (4, 62): (16, 12, 28, 14, 12, 40),
     (4, 63): (44, 32, 30, 26),
     (4, 65): (40, 16, 12, 14, 14, 14, 14),
+    (4, 67): (14, 14, 14, 14, 16, 9, 16, 15),
+    (4, 68): (15, 11, 14, 14, 15, 13, 34),
 }
 
 # (bar, one-based written attack): (time to next attack, of which air).
@@ -395,14 +408,14 @@ DWELL = {
         (10, 1): (198, 58), (12, 1): (184, 42),
         (15, 6): (80, 0), (16, 1): (480, 207), (20, 4): (136, 43),
         (25, 1): (90, 39), (26, 6): (154, 72),
-        (28, 1): (49, 0), (28, 2): (46, 0), (28, 3): (49, 0),
-        (28, 4): (58, 0), (28, 5): (80, 0), (28, 6): (72, 60),
+        (28, 1): (62, 0), (28, 2): (42, 0), (28, 3): (42, 0),
+        (28, 4): (58, 0), (28, 5): (80, 0), (28, 6): (70, 60),
         (29, 1): (72, 0),
         (31, 1): (118, 54), (34, 1): (186, 0), (34, 3): (334, 171),
         # Resolve the turn a little earlier on its return. Leave a
         # full beat to sing the D without moving the next downbeat.
         (36, 1): (118, 0), (36, 2): (119, 0), (40, 1): (196, 58),
-        (42, 1): (186, 48), (45, 9): (80, 0),
+        (42, 1): (186, 48),
     },
     4: {
         (2, 3): (68, 24), (3, 1): (32, 0), (6, 4): (76, 29),
@@ -412,8 +425,8 @@ DWELL = {
         (42, 1): (26, 0), (46, 3): (94, 55), (48, 4): (50, 18),
         (50, 4): (50, 13), (54, 4): (246, 119), (56, 3): (74, 26),
         (57, 1): (30, 0),
-        (69, 1): (34, 0), (69, 2): (17, 0), (69, 3): (14, 0), (69, 4): (15, 0),
-        (69, 5): (13, 0), (69, 6): (25, 0), (69, 7): (76, 0),
+        (69, 1): (34, 0), (69, 2): (18, 0), (69, 3): (14, 0), (69, 4): (16, 0),
+        (69, 5): (13, 0), (69, 6): (23, 0), (69, 7): (76, 0),
     },
 }
 
@@ -434,7 +447,7 @@ FIGURES = {
     (4, 36, 3): (76, (19, 10, 10)),
     (4, 54, 1): (69, (9, 8, 9, 14)),
     # Turn back to B inside A. Hold G sharp almost to the resolution.
-    (4, 69, 6): (71, (9, 8, 8)),
+    (4, 69, 6): (71, (6, 8, 9)),
     (4, 69, 7): (69, (58, 9, 9)),
 }
 
@@ -546,10 +559,10 @@ def schedule(soaked=False, *, phrased=False):
         cursor += 0.32
         for i, row in enumerate(rows):
             midi, bar = int(row["midi"]), int(row["bar"])
-            # Park drops three answers into the bass. Keep the source
+            # Park drops four answers into the bass. Keep the source
             # edition intact. The new register changes the fingering,
             # lip, wind and approach from the preceding note.
-            if phrased and (j, float(row["start"])) in ((2, 42.25), (2, 44.25), (4, 99.5)):
+            if phrased and (j, float(row["start"])) in ((2, 42.25), (2, 44.25), (4, 25), (4, 99.5)):
                 midi -= 12
             if phrased and j == 2 and float(row["start"]) == 43.5:
                 # Park keeps the first G sharp up with the two high Cs.
@@ -634,6 +647,9 @@ def schedule(soaked=False, *, phrased=False):
             if phrased and midi == 66 and (j, bar, prior) in ((2, 17, 67), (3, 42, 72)):
                 # Carry air into F sharp from G and from the Sarabande's
                 # descending C. Re-tonguing here jumps a register.
+                joined = True
+            if phrased and (j, bar, prior, midi) == (2, 60, 66, 64):
+                # One exhalation through the bottom of the descent.
                 joined = True
             if soaked and prior == 64 and midi == 65 and (not breath or phrased):
                 # Carry the lower mode through the E–F turn without a tongue stop.
@@ -844,6 +860,104 @@ def opening_breath(seconds):
     return OPENING[-1][1]
 
 
+def drop_to_g_sharp(age, pads, pressure, height):
+    """Release the upper register, closing the A key on the way down."""
+    if age >= 0.005:
+        pads &= ~(3 << 8)
+    pads &= ~(1 << 10)
+    arrive = ease((0.068 - age) / 0.047)
+    height *= 1 - 0.012 * arrive
+    pressure *= 1 + 0.043 * arrive
+    shade = " 11 %.4f" % (1 - 0.177 * ease(age / 0.06))
+    return pads, pressure, height, shade
+
+
+def bourree_close(bar, ordinal, pitch, age, span, pressure, height, tongue):
+    """Three pairs of notes on the ascent and a softer impulse on E."""
+    if bar == 68 and pitch == 76:
+        # At 620.96 s the pressure dips and recovers on the same E.
+        # Keep the fingering and brush the reed for the second pulse.
+        weight = ease((age - 0.058) / 0.084)
+        pressure *= 1.199 - 0.231 * weight
+        height *= 1 + 0.199 * 0.78 - (0.199 * 0.78 + 0.032) * weight
+        if 0.122 <= age < 0.142:
+            tongue = 0.166
+    elif (bar, ordinal) in ((67, 4), (67, 8), (68, 4)):
+        release = 0.139 * ease((age - 0.024) / 0.076)
+        pressure *= 1 - release
+        height *= 1 - release * 0.82
+    elif (bar, ordinal) in ((67, 5), (68, 1), (68, 5)):
+        pressure *= 1.071
+        height *= 1 + 0.071 * 0.985
+    elif bar == 68 and pitch == 83:
+        pressure *= 1 - 0.142
+        height *= 1 - 0.142 * 0.78
+    elif bar == 69 and pitch == 68 and span > 0.3:
+        # Lead into the long G sharp without dragging the first A.
+        weight = ease((0.097 - age) / 0.069)
+        pressure *= 1 + 0.062 * weight
+        height *= 1 + 0.017 * weight
+        height *= 1 + 0.025 * ease((age - 0.277) / 0.249)
+    return pressure, height, tongue
+
+
+def sarabande_descent(ordinal, age, remaining, pads, pressure, height, support):
+    """Bar 45. The upper A dies away, E takes over, then connect E–C–B."""
+    change = 0
+    if ordinal == 5:
+        arch = ease((age - 0.091) / 0.349)
+        change = 0.036 - 0.387 * arch * ease(remaining / 0.09)
+        support -= 0.072 * arch
+    elif ordinal == 6:
+        change = 0.208 * ease((0.23 - age) / 0.19) + 0.092 * ease((0.164 - remaining) / 0.126)
+    elif ordinal == 7:
+        change = 0.203 * ease((0.132 - age) / 0.108) - 0.039
+    elif ordinal == 8:
+        change = -0.051 * ease(age / 0.094) * ease(remaining / 0.16)
+        support += 0.015 * ease(age / 0.121) * ease(remaining / 0.126)
+    pressure *= 1 + change
+    height *= 1 + change * 0.965
+    if ordinal == 6:
+        # Prepare the jaw under the E. Start the C fingering
+        # while E still sounds. Keep the tongue off throughout.
+        height *= 1 - 0.034 * ease((0.143 - remaining) / 0.087)
+        if remaining < 0.018:
+            pads = 7697600
+        weight = ease((0.05 - remaining) / 0.039)
+        pressure += (6970 - pressure) * weight
+        height += (307 - height) * weight
+    elif ordinal == 7:
+        weight = ease((0.058 - age) / 0.041)
+        pressure *= 1 + 0.064 * weight
+        height *= 1 + 0.039 * weight
+    elif ordinal == 9:
+        # Soften the first A before tonguing the second.
+        weight = ease((0.26 - remaining) / 0.203)
+        pressure *= 1 - 0.118 * weight
+        height *= 1 - 0.092 * weight
+    return pads, pressure, height, support
+
+
+def high_b_after_leap(age, pressure, height, support):
+    """Unwind the short-note embouchure once a sustained B speaks."""
+    # The initial squeeze helps the upper register start after G or D.
+    # Keeping it through the swell drives B sharp. Carry a little more
+    # air on the first pulse as the pressure and lip load come down.
+    settle = ease((age - 0.006) / 0.045)
+    level = 1 - 0.22 * ease((age - 0.089) / 0.204)
+    pressure *= 1 + settle * (level / 1.08 - 1)
+    height *= 1 + settle * (level / 0.939 - 1)
+    support -= 0.04 * settle
+    swing = math.sin(math.tau * (4.84 * age + 0.30 * age**2 - 0.12))
+    depth = ease(age / 0.052) * ease((0.54 - age) / 0.075)
+    pulse = depth * (0.11 * swing + 0.032 * ease((0.14 - age) / 0.07))
+    pressure *= 1 + pulse
+    height *= 1 + 0.88 * pulse
+    support += 0.015 * swing * depth
+    ease_off = 1 - 0.07 * ease((age - 0.101) / 0.235)
+    return pressure * (1 - 0.21 * ease_off), height * (1 - 0.195 * ease_off), support
+
+
 # Places to take air in the phrased reading, by the bar it leads into.
 # Park's audible catches include the two before the first high ending,
 # the long pause before the Sarabande returns and the pickup in IV.
@@ -930,7 +1044,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 turns[bar] = turn[0], down[0]
     cantabile = cantabile or soaked
     stiffness = soaked_stiffness_ratio() if soaked else 1
-    compliance = unloaded_compliance() / stiffness if soaked else 0
+    free = unloaded_compliance()
+    compliance = free / stiffness if soaked else 0
     # Open-pad masks and the fraction of static closure the player aims
     # to use. The vibrating gap is still solved, including contact.
     low = {
@@ -942,7 +1057,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         71: (7697536, 0.44),
         72: (7697600, 0.44),
     } if soaked else {}
-    opening_per_pa = unloaded_compliance() / 0.46 if cantabile else 0
+    opening_per_pa = free / 0.46 if cantabile else 0
     shading = {63: " 17 0.61", 64: " 16 0.586"}
     if soaked:
         # Leave the bell vent open and shade hole 17 only after E speaks.
@@ -1027,10 +1142,58 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 gap, z = compliance * p / fraction, 0
         return k, p, gap, z
 
+    def vented_f(i):
+        # A fully closed fork too early in these figures leaves the
+        # upper mode sounding for the first part of the low note. Give
+        # the right hand the same cue for key lead and partial closure.
+        _, _, m, b, j, joined = track[i]
+        if not player or joined:
+            return False
+        return (m == 65 and (j, b) in ((2, 3), (2, 29), (4, 13))) or (
+            m == 66 and j == 2 and b in (23, 25, 60)
+        )
+
+    def side_g(i):
+        # The upper hand can leave the side key partway up on these
+        # descents. Keep it seated through the ascending F sharp–G.
+        _, _, m, b, j, joined = track[i]
+        if not player or m != 67:
+            return False
+        if j == 1:
+            return not joined or b in (7, 20, 32)
+        if j == 3:
+            return b in (7, 24) and not joined
+        return j == 4 and b in (7, 8, 9, 10, 18, 35, 42, 49)
+
+    # Depth of the four releases over the returning G pedal.
+    bass_fall = {(29, 9): 1, (30, 1): 0.45, (30, 9): 0.72, (31, 1): 0.52}
+    # In the Bourrée the key can stay down for much longer than
+    # the note sounds. Time of tongue return (s) and initial effort.
+    short_strokes = {
+        (24, 5): (0.106, 0.972), (24, 6): (0.157, 0.906),
+        (47, 3): (0.229, 0.871), (47, 6): (0.250, 1.0),
+    }
+
     def lead(i):
         t, _, m, b, j, joined = track[i]
         if not i or t > track[i - 1][0] + track[i - 1][1]:
             return 6000
+        if not soaked and j == 1 and b <= 3 and joined:
+            # Fingers lead the beat through the first two fourths, the
+            # answer in the bass and its repeat. The tongue stays off.
+            if b == 1 and m == 76:
+                return (14 if track[i - 1][2] == 69 else 12) * (RATE // 1000)
+            if b == 1 and m == 80 and i > 8:
+                return 9 * (RATE // 1000)
+            if b in (2, 3) and m == 72 and track[i - 1][2] == 69:
+                return 17 * (RATE // 1000)
+            if b in (2, 3) and m == 76 and track[i - 1][2] == 72 and track[i - 2][2] == 69:
+                return 11 * (RATE // 1000)
+        if vented_f(i):
+            lead_ms = 18 if track[i - 1][2] == 72 else 15 if b in (23, 25) else 16
+            return lead_ms * (RATE // 1000)
+        if side_g(i):
+            return 16 * (RATE // 1000)
         if phrased and (j, b, m) == (1, 17, 69) and track[i - 1][2] == 70:
             # Briefly touch the reed while the B flat key closes.
             return round(0.005 * RATE)
@@ -1061,6 +1224,9 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         rising = soaked and not rest and track[i + 1][2] - m >= 4
         stop = end if rest else end - lead(i + 1)
         lead_frames = lead(i)
+        fork = vented_f(i)
+        long_g = player and (j, b, m) == (3, 10, 67)
+        roll_g = side_g(i) or long_g
         touch = 0.70 if lead_frames == 6000 or m <= 65 else 0.44 if j in (2, 4) else 0.22
         if m in (65, 67) and j == 2:
             touch = 0.70
@@ -1634,6 +1800,17 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     start = ease((0.25 - elapsed) / 0.13)
                     pressure *= 1 - 0.045 * start
                     height *= 1 - 0.034 * start
+                if j == 3 and b in (29, 42) and m == 68 and not join:
+                    # A fresh draw has cleared the preceding resonance.
+                    # Seat the three release vents on the beat, before
+                    # they can give the attack a short B-flat.
+                    if clock >= t:
+                        pads &= ~(7 << 8)
+                    start = ease((0.068 - elapsed) / 0.043)
+                    yield_air = ease((elapsed - 0.024) / 0.064) * ease((0.232 - elapsed) / 0.139)
+                    pressure *= 1 + 0.124 * start - 0.052 * yield_air
+                    height *= 1 + 0.012 * start - 0.052 * 0.8 * yield_air
+                    support += 0.044 * start
                 if (j, b) == (3, 1) and m == 69 and join and track[i - 1][2] == 68:
                     level = 1 - 0.065 * ease((0.33 - elapsed) / 0.24)
                     pressure *= level
@@ -1783,24 +1960,32 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     # plays B flat before G sharp. Keep the A key (11)
                     # open on A, closed on G sharp, including the lead.
                     drop = m == 68 and not join and track[i - 1][2] in (77, 74)
-                    if opening_bass or drop:
+                    if drop:
+                        pads, pressure, height, shade = drop_to_g_sharp(elapsed, pads, pressure, height)
+                    elif opening_bass:
                         if elapsed >= 0.005:
                             pads &= ~(3 << 8)
                         arrive = ease((0.068 - elapsed) / 0.047)
-                        if opening_bass:
-                            if b == 1:
-                                level = 1 + 0.08 * ease((0.10 - (clock - t) / RATE) / 0.10)
-                                pressure *= level
-                                height *= level
-                            height *= 1 + (0.030 if b == 1 else 0.037) * arrive
-                            pressure *= 1 + (0.083 if b == 1 else 0.129) * arrive
-                        else:
-                            pads &= ~(1 << 10)
-                            height *= 1 - 0.012 * arrive
-                            pressure *= 1 + 0.043 * arrive
-                            shade = " 11 %.4f" % (1 - 0.177 * ease(elapsed / 0.06))
+                        if b == 1:
+                            level = 1 + 0.08 * ease((0.10 - (clock - t) / RATE) / 0.10)
+                            pressure *= level
+                            height *= level
+                        height *= 1 + (0.030 if b == 1 else 0.037) * arrive
+                        pressure *= 1 + (0.083 if b == 1 else 0.129) * arrive
                     if b in (3, 4) and ordinal == 1 and elapsed >= 0.005:
                         pads &= ~(3 << 8)
+                    if b == 4 and ordinal == 1:
+                        # Two unequal pulses on A. Lean as the tongue
+                        # releases, then leave room for the slurred C.
+                        land = ease((0.072 - elapsed) / 0.054)
+                        front = ease((elapsed + 0.016) / 0.056) * ease((0.144 - elapsed) / 0.082)
+                        dip = ease((elapsed - 0.064) / 0.073) * ease((0.224 - elapsed) / 0.060)
+                        swell = ease((elapsed - 0.147) / 0.102) * ease((remaining - 0.022) / 0.109)
+                        close = ease((0.119 - remaining) / 0.106)
+                        shape = 0.102 * front - 0.108 * dip + 0.08 * swell - 0.175 * close
+                        pressure *= 1 + shape + 0.087 * land
+                        height *= 1 + 0.971 * shape + 0.044 * land
+                        support += 0.042 * land
                     if b in (2, 3):
                         # Lead with the upper joint on C–E and keep the
                         # air behind the fork as the hand closes.
@@ -1853,7 +2038,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         if b != 2 and ordinal == 5:
                             # Light contact at the octave drop. Leave
                             # room for the lower voice to swell into A.
-                            tongue = min(tongue, 0.24)
+                            tongue = min(tongue, 0.20 if clock < t else 0.24)
                             dip = ease((elapsed - 0.012) / 0.061) * ease((0.29 - elapsed) / 0.134)
                             pressure *= 1 - 0.032 * dip
                             height *= 1 - 0.028 * dip
@@ -1861,11 +2046,27 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                             onset = ease((elapsed - 0.13) / 0.192)
                             pressure *= 1 + (0.022 * wave - 0.012) * onset
                             height *= 1 + (0.012 * wave - 0.008) * onset
+                            # Bring the air back under the note before
+                            # the reed can stop and speak a second time.
+                            carry_in = ease((elapsed - 0.070) / 0.032) * ease((0.158 - elapsed) / 0.043)
+                            pressure *= 1 + 0.12 * carry_in
+                            height *= 1 + 0.08 * carry_in
+                            support += 0.05 * carry_in
+                            # Hole 12 stays partly open. The quiet answer
+                            # takes less key travel than the two statements.
+                            release = ease((elapsed - 0.090) / 0.090)
                             if b == 5:
-                                shade = " 11 %.5f" % (0.8 - 0.112 * ease((0.181 - elapsed) / 0.147))
+                                lift = 0.8 - 0.112 * ease((0.181 - elapsed) / 0.147)
+                                lift = 0.70 + (lift - 0.70) * release
                                 settle = ease((0.246 - elapsed) / 0.13)
                                 pressure *= 1 - 0.101 * settle
                                 height *= 1 - 0.078 * settle
+                            else:
+                                initial, middle = (0.73, 0.82) if b == 1 else (0.70, 0.86)
+                                early = ease((0.050 - elapsed) / 0.020)
+                                height *= 1 - 0.02 * early
+                                lift = initial * early + (middle + (0.8 - middle) * release) * (1 - early)
+                            shade = f" 11 {lift:.5f}"
                     if m == 69 and join and track[i - 1][2] == 68:
                         pressure *= 1 + 0.037 * carry
                         height *= 1 + 0.037 * carry
@@ -1878,9 +2079,27 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         pressure *= 1 + 0.091 * lift + 0.029 * pulse
                         height *= 1 + 0.091 * lift + 0.041 * pulse
                 if (j, b) == (3, 28):
+                    # Emphasize F, then let C rise before the leap.
+                    if m == 77:
+                        crest = ease((elapsed - 0.02) / 0.25) * ease(remaining / 0.293)
+                        change = -0.065 + 0.335 * crest
+                        pressure *= 1 + change
+                        height *= 1 + change * 0.967
+                        support += 0.109 * crest
+                    elif m == 76:
+                        bend = ease(elapsed / 0.213)
+                        change = 0.111 * ease((0.147 - remaining) / 0.105) - 0.122 * (1 - bend)
+                        pressure *= 1 + change
+                        height *= 1 + change * 0.844
+                    elif m == 72:
+                        fall = ease(elapsed / 0.13)
+                        rise = ease((elapsed - 0.233) / 0.261)
+                        change = 0.098 * (0.966 * rise - fall)
+                        pressure *= 1 + change
+                        height *= 1 + change * 0.95
                     # Keep the G sharp alive down to the last flick of
                     # the finger. The short A shares its falling wind.
-                    if m == 80:
+                    elif m == 80:
                         close = ease((elapsed + 0.02) / 0.085)
                         crest = ease(elapsed / 0.235)
                         retreat = ease((elapsed - 0.24) / 0.68)
@@ -1891,34 +2110,53 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         pressure += close * (wind - pressure)
                         height += close * (gap - height)
                         support += close * (0.475 - 0.079 * retreat - support)
+                        weight = ease((0.195 - elapsed) / 0.164)
+                        pressure *= 1 - 0.078 * weight
+                        height *= 1 - 0.078 * 0.865 * weight
                     elif m == 81:
                         retreat = ease((elapsed + 0.012) / 0.088)
                         pressure *= 1 - 0.24 * retreat
                         height *= 1 - 0.18 * retreat
+                        weight = ease((0.088 - elapsed) / 0.054)
+                        pressure *= 1 + 0.112 * weight
+                        height *= 1 + 0.098 * weight
+                        support += 0.06 * weight
+                if (j, b) == (3, 45):
+                    pads, pressure, height, support = sarabande_descent(
+                        ordinal, elapsed, remaining, pads, pressure, height, support
+                    )
                 if (j, b, m) == (3, 46, 69):
-                    # Settle the jaw as the last A speaks. Keep the
-                    # unloaded gap proportional to the slowly changing
-                    # pressure, then leave it open as the breath ends.
+                    # Start with the side vents open, then roll onto
+                    # the half hole as the supporting lip comes forward.
+                    # This keeps the upper partials in the quiet A.
                     settle = ease((elapsed + 0.025) / 0.091)
-                    rise = ease((elapsed - 0.17) / 0.525)
-                    taper = ease((elapsed - 1.63) / 0.635)
-                    release = ease((remaining - 0.045) / 0.706)
-                    crest = ease((elapsed - 0.26) / 0.565) * ease((1.19 - elapsed) / 0.414)
+                    pressure += (4770 - pressure) * settle
+                    height += (compliance * 4770 / 0.498 - height) * settle
+                    support += (0.048 - support) * settle
+                    start = ease((elapsed - 0.017) / 0.101)
+                    rise = ease((elapsed - 0.20) / 0.565)
+                    taper = ease((elapsed - 0.806) / 1.986)
+                    crest = ease((elapsed - 0.165) / 0.36) * ease((1.40 - elapsed) / 0.49)
                     phase = math.tau * (
                         4.68 * elapsed + 0.119 * elapsed * elapsed - 0.014 * elapsed**3 + 0.058 * math.sin(4 * elapsed)
                     )
-                    depth = ease((elapsed - 0.12) / 0.269) * ease((remaining - 0.37) / 0.468)
+                    depth = ease((elapsed - 0.121) / 0.415) * ease((2.52 - elapsed) / 0.65)
                     pulse = math.sin(phase) * depth
-                    fall = ease(remaining / 0.342)
-                    wind = 4770 + 840 * rise - 1074 * taper + 305 * crest - 226 * (1 - release)
-                    wind *= 1 + 0.049 * pulse
-                    closure = 0.498 + 0.006 * crest + 0.006 * taper
-                    gap = compliance * wind / closure * (1 + 0.017 * depth * math.sin(phase - 0.74))
-                    pressure += (wind * fall - pressure) * settle
-                    height += (gap * (0.72 + 0.28 * fall) - height) * settle
-                    support += (0.048 + 0.015 * pulse - support) * settle
-                    tongue = min(0.164, tongue)
-                    pads = 7627776
+                    wind = (5430 + 480 * rise - 1340 * taper + 80 * crest) * (1 + 0.017 * pulse)
+                    closure = 0.492 + 0.003 * crest + 0.008 * taper
+                    gap = compliance * wind / closure * (1 + 0.003 * depth * math.sin(phase - 0.64))
+                    fall = ease((3.21 - elapsed) / 0.64)
+                    pressure += (wind * fall - pressure) * start
+                    height += (gap * (0.855 + 0.145 * fall) - height) * start
+                    support += (0.074 + 0.006 * pulse + 0.029 * taper - support) * start
+                    pads = 7631872
+                    shade = f" 12 {(0.884 - 0.08 * taper) * start:.4f}"
+                    tongue = 0.22 if clock < t else min(0.164, tongue)
+                    if elapsed < 0.005:
+                        pads |= 3 << 8
+                    weight = ease((0.109 - elapsed) / 0.074)
+                    pressure *= 1 + 0.119 * weight
+                    height *= 1 + 0.037 * weight
                 if (j, b, m) == (3, 18, 76) and span > 1:
                     phase = elapsed / span
                     crest = ease(phase / 0.33) * ease((1 - phase) / 0.70)
@@ -1955,6 +2193,69 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         begin = ease((0.090 - elapsed) / 0.063)
                         height *= 0.952 + 0.084 * (1 - begin)
                         support -= 0.09 * begin
+                if j == 1 and m == 88:
+                    # Keep the lower octave vent barely clear on high E.
+                    # Fully open it weakens the second and third partials.
+                    lean = ease((elapsed + 0.006) / 0.053) * ease((remaining - 0.017) / 0.027)
+                    support += 0.082 * lean
+                    height *= 1 + 0.019 * lean
+                    shade = " 2 0.093"
+                    if b == 9 and ordinal > 8:
+                        # An echo of the first C–B–C–E, including the E.
+                        retreat = ease((elapsed + 0.009) / 0.044) * ease((remaining - 0.014) / 0.045)
+                        pressure *= 1 - 0.142 * retreat
+                        height *= 1 - 0.11 * retreat
+                        support -= 0.028 * retreat
+                        shade = " 2 0.174"
+                    elif b in (10, 11):
+                        # From B flat the lower mode can take over
+                        # completely. Vent while the tongue lifts, then
+                        # roll back as the upper register takes hold.
+                        start = ease((0.042 - elapsed) / 0.0294)
+                        shade = " 2 %.4f" % (0.102 + (0.38 - 0.102) * start)
+                        support += 0.195 * start
+                        height *= 1 + 0.064 * start
+                        pressure *= 1 - 0.044 * start
+                    elif b == 42:
+                        # A new breath here, more time to move the thumb.
+                        start = ease((0.068 - elapsed) / 0.0476)
+                        shade = " 2 %.4f" % (0.104 + (0.535 - 0.104) * start)
+                    if span > 0.4:
+                        # Keep the lip against the cane until the tongue
+                        # takes over. Unloading with the breath bent E flat.
+                        leave = ease((0.189 - remaining) / 0.123)
+                        support = min(2.50, support + 0.27 * leave)
+                        pressure *= 1 + 0.02 * leave
+                if j == 1 and b in (10, 11):
+                    # Ease back on the returning B flat. Keep G and the
+                    # bass in the same gesture until the second answer.
+                    if m == 82 and not join:
+                        part = ease((elapsed + 0.009) / 0.038)
+                        fall = (0.213 if ordinal < 9 and b == 10 else 0.253) * part
+                        pressure *= 1 - fall
+                        height *= 1 - 0.9 * fall
+                        support += 0.034 * part
+                    if (b == 10 and ordinal >= 8) or (b == 11 and ordinal < 9):
+                        back = ease((elapsed + 0.026) / 0.05) * ease(remaining / 0.045)
+                        if m in (79, 73, 72) and ordinal not in (2, 10):
+                            pressure *= 1 - 0.112 * back
+                            height *= 1 - 0.112 * 0.87 * back
+                        if m == 88 and (ordinal > 8 or b == 11):
+                            pressure *= 1 - 0.138 * back
+                            height *= 1 - 0.138 * 0.84 * back
+                    if b == 11 and 2 <= ordinal <= 5:
+                        answer = ease((elapsed + 0.021) / 0.056) * ease(remaining / 0.07)
+                        pressure *= 1 - 0.116 * answer
+                        height *= 1 - 0.116 * 0.868 * answer
+                if m == 93:
+                    # Retain the fork on the high A. A small jaw opening
+                    # and the lip roll follow the breath through the dip.
+                    shade = " 2 0.128"
+                    carry = ease((elapsed - 0.25) / 0.35) * ease((remaining - 0.12) / 0.27)
+                    pulse = math.sin(math.tau * (4.9 * elapsed + 0.11 * elapsed**2) + 0.75)
+                    support = min(2.50, support + (0.137 + 0.158 * pulse) * carry)
+                    height += (pulse - 5) * carry
+                    pressure *= 1 + 0.02 * carry * pulse
                 if j == 2 and b in (12, 13, 31, 32) and m >= 69 and not join and clock < t:
                     # The upper notes answer a longer bass. Use the tip
                     # only, with less travel on a repeated fingering.
@@ -2033,7 +2334,11 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         if j == 2 and clock >= t:
                             # Let the second G speak a little more
                             # quietly and lift before the bass comes in.
-                            tongue = 0.134 if remaining < (0.022 if ordinal == 3 else 0.037) else 0
+                            tongue = 0
+                            if ordinal == 3 and remaining < 0.079:
+                                tongue = 0.23
+                            if ordinal == 4 and remaining < 0.022:
+                                tongue = 0.16
                             level = 1.055 if ordinal == 3 else 1.017
                             pressure *= level
                             height *= level
@@ -2054,12 +2359,318 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         level = 0.949 + 0.044 * ease((clock - t) / d)
                         pressure *= level
                         height *= level
+                if (j, b) == (2, 31):
+                    # The returning E under the second G gets a full
+                    # column of air and a shorter stroke of the tongue.
+                    if ordinal in (1, 5):
+                        crest = ease((elapsed + 0.015) / 0.058) * ease((remaining - 0.017) / 0.068)
+                        air = crest * (0.093 if ordinal == 5 else 0.093 * 0.62)
+                        pressure *= 1 + air
+                        height *= 1 + 1.04 * air
+                        if clock >= t:
+                            tongue = 0.16 if remaining < 0.026 else 0
+                    elif ordinal in (2, 3, 4, 6, 7):
+                        level = 1 - 0.01 * ease((elapsed + 0.007) / 0.043)
+                        pressure *= level
+                        height *= level
+                if (j, b) == (4, 27) and ordinal <= 3:
+                    # Touch C sharp lightly, lean on D and leave a little
+                    # daylight between the two groups as E dies away.
+                    if ordinal == 1:
+                        air = -0.111 * ease((remaining + 0.018) / 0.065)
+                    elif ordinal == 2:
+                        air = 0.126 * ease((elapsed + 0.023) / 0.053) * ease(remaining / 0.062)
+                    else:
+                        air = -0.19 * ease((elapsed - 0.063) / 0.137)
+                        if remaining < 0.051:
+                            tongue = 0.195
+                    pressure *= 1 + air
+                    height *= 1 + 0.97 * air
+                    support += 0.005 * abs(air)
+                if fork:
+                    # The right hand closes hole 17 on F, 15 on F sharp.
+                    # Return the jaw and the wind together after the
+                    # tongue lifts. Times here are rehearsed gestures.
+                    answer = (j, b, ordinal) == (4, 13, 3)
+                    if answer:
+                        # F–C–F, the second F softer and lifted early.
+                        vent, hold, close = 16, 0.042, 0.064
+                        weight = ease((0.114 - elapsed) / 0.085)
+                        # Stop the preceding C firmly. A lighter stroke
+                        # leaves the octave under the first 30 ms of F.
+                        tongue = 0.58 if clock < t else 0.27 if elapsed > 0.110 else 0
+                        pressure += (5100 - pressure) * weight
+                        height += (300 - height) * weight
+                        support += (0.047 - support) * weight
+                    else:
+                        if m == 65:
+                            vent, hold, close = 16, 0.047, 0.075
+                            touch_limit, wind, gap, lip = 0.56, 1.15, 1.20, 0.04
+                        else:
+                            vent, hold, close = 14, 0.027, 0.072
+                            if b == 60:
+                                touch_limit, wind, gap, lip = 0.34, 1.12, 1.13, 0.14
+                            else:
+                                touch_limit, wind, gap, lip = 0.45, 1.11, 1.135, 0.105
+                        weight = ease((0.092 - elapsed) / 0.052)
+                        tongue = min(tongue, touch_limit)
+                        pressure *= 1 + (wind - 1) * weight
+                        height *= 1 + (gap - 1) * weight
+                        support += (lip - support) * weight
+                    if elapsed < close:
+                        pads |= 1 << vent
+                        opening = ease((close - elapsed) / (close - hold))
+                        shade = f" {vent} {max(0.003, opening):.5f}"
+                if (j, b, ordinal) == (2, 60, 5):
+                    # Support the slurred E under the returning F sharp.
+                    weight = ease((0.113 - elapsed) / 0.080)
+                    pressure *= 1 + 0.04 * weight
+                    height *= 1 - 0.02 * weight
+                    support += 0.03 * weight
+                if roll_g:
+                    # Let the left little finger finish closing the
+                    # side key just after the attack. Without a tongue
+                    # stroke the finger needs a little more time.
+                    if long_g:
+                        lift, hold, close = 1.0, 0.021, 0.037
+                        wind, gap = 0.16, 0.135
+                    elif join and b == 32:
+                        # Coming off B flat, roll off the side sooner.
+                        lift, hold, close = 0.69, 0.010, 0.029
+                        wind, gap = 0.115, 0.101
+                    elif join:
+                        lift, hold, close = 0.91, 0.014, 0.034
+                        wind, gap = 0.145, 0.121
+                    else:
+                        lift, hold, close = 0.78, 0.009, 0.026
+                        wind, gap = 0.155, 0.115
+                        if clock < t:
+                            tongue = 0.50
+                    weight = ease((0.077 - elapsed) / 0.053)
+                    pressure *= 1 + wind * weight
+                    height *= 1 + gap * weight
+                    support += 0.006 * weight
+                    if elapsed < close:
+                        pads |= 1 << 11
+                        opening = lift * ease((close - elapsed) / (close - hold))
+                        shade = f" 11 {max(0.002, opening):.5f}"
+                    if j == 1 and (b, ordinal) in bass_fall:
+                        # Four returns to the bass. Give the first
+                        # room to fall away before the soft reply.
+                        fall = ease((elapsed - 0.066) / (0.79 * span - 0.066))
+                        loss = 0.22 * bass_fall[b, ordinal] * fall
+                        pressure *= 1 - loss
+                        height *= 1 - 1.04 * loss
+                    elif j == 3 and b == 24:
+                        enter = ease((elapsed - 0.045) / 0.085)
+                        swell = -0.06 + 0.17 * ease((elapsed - 0.12) / 0.21)
+                        swell -= 0.229 * ease((elapsed - 0.335) / 0.19)
+                        pressure *= 1 + enter * swell
+                        height *= 1 + 1.04 * enter * swell
+                if j == 3 and b == 6 and m == 74 and span > 0.8:
+                    # Let the D recede into the soft G. Catch the tip,
+                    # then bring the following A up on the same breath.
+                    fall = 0.135 + 0.116 * ease((elapsed - 0.428) / 0.568)
+                    fall *= ease((elapsed - 0.014) / 0.18)
+                    pressure *= 1 - fall
+                    height *= 1 - 0.975 * fall
+                    if remaining < 0.075:
+                        tongue = max(tongue, 0.148)
+                if j == 3 and b == 7 and roll_g:
+                    enter = ease((elapsed - 0.048) / 0.196)
+                    fall = 0.061 * enter + 0.036 * ease((elapsed - 0.325) / 0.405)
+                    pressure *= 1 - fall
+                    height *= 1 - 1.05 * fall
+                    support += 0.02 * enter
+                    catch = 0.079 * ease((elapsed - 0.626) / 0.141)
+                    tongue = max(tongue, 0.24 if remaining < 0.081 else catch)
+                if (j, b, ordinal) == (3, 7, 2):
+                    level = 1 - 0.126 * ease((0.28 - elapsed) / 0.21)
+                    pressure *= level
+                    height *= level
+                if long_g:
+                    # Settle into G, lean into the middle of the note
+                    # and ease the jaw before taking the next breath.
+                    enter = ease((elapsed - 0.054) / 0.082)
+                    lean = ease((elapsed - 0.180) / 0.290)
+                    leave = ease((elapsed - 0.470) / 0.380)
+                    amount = enter * (-0.074 + 0.174 * lean - 0.125 * leave)
+                    pressure *= 1 + amount
+                    height *= 1 + 1.02 * amount
+                    support = 0.012 * enter
+                if m == 83 and i and track[i - 1][2] <= 74 and span >= 0.5:
+                    pressure, height, support = high_b_after_leap(elapsed, pressure, height, support)
+                    if j == 4:
+                        # Let go with air, then stop the blades. Restore
+                        # the pressure behind the tongue for G sharp.
+                        fall = ease((0.225 - remaining) / 0.132) * ease((remaining - 0.05) / 0.09)
+                        pressure *= 1 - 0.49 * fall
+                        height *= 1 - 0.195 * fall
+                        if remaining < 0.124:
+                            tongue = max(tongue, 0.40)
+                if j == 4 and b in (22, 23):
+                    if (b, ordinal) in ((22, 3), (23, 3), (23, 4), (23, 5)):
+                        # Lift D before the leap. Answer with three
+                        # short, separately articulated D–F–Es.
+                        release = ease((elapsed - 0.050) / 0.075)
+                        pressure *= 1 - 0.16 * release
+                        height *= 1 - 0.115 * release
+                        if remaining < (0.115 if b == 22 else 0.104):
+                            tongue = 0.14
+                    elif b == 23 and ordinal == 2 and remaining < 0.028:
+                        tongue = 0.135
+                    elif b == 23 and ordinal == 1:
+                        # As in the opening descent, close the two
+                        # side vents promptly to avoid an intervening B.
+                        tongue = 0.40 if clock < t else 0
+                        pads, pressure, height, shade = drop_to_g_sharp(elapsed, pads, pressure, height)
+                if (j, b, ordinal) == (2, 45, 10):
+                    pressure *= 0.91
+                    height *= 0.91
+                    if remaining < 0.035:
+                        tongue = 0.14
+                if j == 4 and (b, ordinal) in short_strokes:
+                    # Ease into each separation and refill behind the
+                    # tongue, ready for the next attack on the same air.
+                    stop_at, level = short_strokes[b, ordinal]
+                    release = ease((elapsed - 0.02) / (stop_at - 0.02)) * ease((remaining - 0.024) / 0.08)
+                    loss = (0.165 if b == 24 else 0.21) * release
+                    pressure *= level * (1 - loss)
+                    height *= level * (1 - 0.80 * loss)
+                    if elapsed > stop_at:
+                        tongue = max(tongue, 0.19 if b == 24 else 0.14)
+                if j == 4 and b == 24:
+                    if ordinal == 4 and remaining < 0.034:
+                        tongue = 0.13
+                    elif ordinal == 5:
+                        # Take the short A on a less open fingering.
+                        if elapsed >= 0.005:
+                            pads = 7627776
+                        weight = ease((0.12 - elapsed) / 0.079)
+                        pressure *= 1 + 0.127 * weight
+                        height *= 1 + 0.056 * weight
+                        support += 0.023
+                    elif ordinal == 6:
+                        weight = ease((0.081 - elapsed) / 0.056)
+                        pressure *= 1 + 0.063 * weight
+                        height *= 1 + 0.029 * weight
+                        if clock < t:
+                            tongue = 0.225
+                if (j, b, m) == (4, 47, 69):
+                    # Close both side vents promptly on the drop from G.
+                    if elapsed >= 0.005:
+                        pads &= ~(3 << 8)
+                    weight = ease((0.072 - elapsed) / 0.042)
+                    pressure *= 1 + 0.03 * weight
+                    height *= 1 + 0.015 * weight
+                    support += 0.013 * weight
+                    if clock < t:
+                        tongue = 0.495
+                if j == 4 and 67 <= b <= 69:
+                    pressure, height, tongue = bourree_close(b, ordinal, m, elapsed, span, pressure, height, tongue)
+                if (j, b, m) == (4, 70, 69):
+                    # Let the reed start freely after the turn. A little
+                    # air under the tongue prevents a scoop up from G sharp.
+                    start = ease((0.095 - elapsed) / 0.051)
+                    pressure *= 1 + 0.129 * start
+                    height *= 1 + 0.037 * start
+                    if clock < t:
+                        tongue = 0.22
+                    if elapsed < 0.005:
+                        pads |= 3 << 8
+                    carry = ease((elapsed - 0.075) / 0.158)
+                    relax = ease((elapsed - 0.352) / 1.342)
+                    pressure *= 1 + carry * (0.151 - 0.267 * relax)
+                    height *= 1 + carry * (0.151 * 0.914 * (1 - relax) - 0.116 * 0.89 * relax)
+                    support += 0.024 * carry
+                    fade = ease((2.034 - elapsed) / 0.548)
+                    pressure *= fade
+                    height *= 0.84 + 0.16 * fade
+            if not soaked and j == 1 and b in (1, 2, 3):
+                # The stiffer comparison blade needs its own grip. Use
+                # exactly the same gesture for wood, dry air and both
+                # walls of gold. Leave the initial material probe alone.
+                age = max(0, (clock - t) / RATE)
+                if opening_bass or (b == 3 and ordinal == 1):
+                    # Fork the three low answers. Close both B-flat keys as
+                    # the tongue leaves, then settle onto the A key. A
+                    # partly seated key at release started a second mode.
+                    pads = 7603200
+                    if clock < t:
+                        pads |= 3 << 8
+                        tongue = 0.222
+                    glide = ease((0.042 - age) / 0.032)
+                    shade = f" 10 {0.78 + 0.215 * glide:.4f}"
+                    lean = ease((0.085 - age) / 0.052)
+                    fraction = 0.456 - 0.009 * lean
+                    pressure = (6620 + 1050 * lean) * (1 + 0.012 * math.sin(math.tau * 5 * age))
+                    pressure *= 1 - (0.09, 0.201, 0.218)[b - 1] * ease((age - 0.028) / 0.092)
+                    height = free * pressure / fraction * (1 + 0.024 * glide)
+                    pressure *= 1 + 0.05 * glide
+                    support = 0.017
+                    roll = ease((age - 0.003) / 0.041)
+                    level = 1 - 0.092 * roll
+                    pressure *= level
+                    height *= level * (1 + 0.014 * roll)
+                elif b == 1:
+                    sec = (clock - track[0][0]) / RATE
+                    if not i and age > 0.095:
+                        arch = ease((age - 0.095) / 0.156)
+                        wind = 6920 + 330 * math.sin(math.tau * (4.8 * age + 0.03 * math.sin(6 * age)))
+                        wind += 440 * ease((age - 0.33) / 0.095)
+                        pressure += arch * (wind - pressure)
+                        height += arch * (free * wind / 0.419 - height)
+                        support *= 1 - arch
+                    if m == 76 and (i or age > 0.095):
+                        sink = 1 if i else ease((age - 0.095) / 0.055)
+                        shade = f" 2 {1 - 0.309 * sink:.4f}"
+                        height *= 1 + 0.035 * sink
+                        pressure *= 1 + 0.035 * sink
+                    # Carry E under the echo. Releasing the wind as much
+                    # as on A above it loses the octave on the way down.
+                    arch = ease((sec - 0.151) / 0.18) * ease((0.47 - sec) / 0.13)
+                    retreat = ease((sec - 2.21) / 0.28)
+                    level = 1 - (0.047 if m == 76 else 0.155) * retreat + 0.11 * arch
+                    pressure *= level
+                    height *= level * (1 + 0.006 * retreat)
+                    if m == 76 and i:
+                        # Vent E on its way out of both registers of A.
+                        lift = ease((0.057 - age) / 0.041)
+                        pressure *= 1 + 0.11 * lift
+                        height *= 1 + 0.059 * lift
+                        shade = " 2 %.4f" % (0.691 + (0.622 - 0.691) * lift)
+                    elif not i and cantabile:
+                        onset = ease((0.147 - age) / 0.078)
+                        pressure *= 1 + 0.036 * onset
+                        height *= 1 - 0.033 * onset
+                elif ordinal == 2 and m == 72:
+                    lift = ease((0.080 - age) / 0.043)
+                    pressure *= 1 - 0.055 * lift
+                    height *= 1 - 0.116 * lift
+                elif ordinal == 3 and m == 76:
+                    lift = ease((0.075 - age) / 0.048)
+                    shade = " 2 %.4f" % (1 - 0.34 * lift)
+                    pressure *= 1 + 0.057 * lift
+                    height *= 1 + 0.033 * lift
+                elif ordinal == 5 and m == 68 and clock >= t:
+                    # Crack the A key as the tongue lifts off G sharp.
+                    # Leaving the key shut lets the foil jump to a
+                    # second resonance halfway through the answer.
+                    pads |= 1 << 10
+                    shade = " 10 %.4f" % (0.075 * ease(age / 0.033))
             if rising_sharp and clock < t:
                 # Break the upper resonance with a 5 ms touch during
-                # the 20 ms key lead. Close holes 9–11 on the beat.
-                # Holding them open past it gives a brief B before G sharp.
+                # the 20 ms key lead. Leaving holes 9–11 clear past
+                # the beat gives a brief B before G sharp.
                 until(clock + RATE // 200, pads, pressure, height, support, tongue, shade)
                 tongue = 0
+                if player and b in (1, 5, 35):
+                    # Let the fingers finish ahead of the beat. The
+                    # quiet repeat loses the low mode if they move as
+                    # early as they do in the two outer statements.
+                    lead_ms = 3 if b == 5 else 7
+                    until(t - lead_ms * (RATE // 1000), pads, pressure, height, support, 0, shade)
+                    pads &= ~(7 << 8)
             until(frame, pads, pressure, height, support, tongue, shade)
 
         if t - lead_frames > clock:
@@ -2154,7 +2765,10 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 elif m in (71, 72):
                     target = min(target, 5400 if m == 71 else 5200)
             if rest:
-                target *= min(1, (end - f) / min(0.31 * RATE, d * 0.4))
+                if long_g:
+                    target *= min(1, max(0, (end - f - 0.022 * RATE) / (0.460 * RATE)))
+                else:
+                    target *= min(1, (end - f) / min(0.31 * RATE, d * 0.4))
             else:
                 dp = 0 if j == 3 and m == 65 and span > 0.43 else other[1] - target
                 ahead = max(0.024, abs(dp) / (29000 if dp < 0 else 79000))
@@ -2165,7 +2779,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 target += dp * max(0, 1 - (end - f) / (RATE * ahead))
             if m in low:
                 # Stop following the wind as the player takes a breath.
-                opening = compliance * max(target, 0.70 * p) / fraction
+                opening = compliance * max(target, (0.83 if long_g else 0.70) * p) / fraction
                 z = 0
                 if m == 65:
                     z = 0.04 * (1 + 0.5 * pulse)

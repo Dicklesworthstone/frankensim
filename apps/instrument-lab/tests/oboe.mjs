@@ -967,6 +967,25 @@ try {
           }
           checkSlur(writtenIndex(2, 34, 9), 20, 1 / 25, "Break before B in Corrente bar 34");
           console.log("PASS both Corrente F attacks, release and pickup");
+          // G3. A bass attack can sound in the upper register and
+          // settle before the first long window. Follow each fork
+          // and the three E–G sharp answers from tongue release.
+          for (const [dance, bar, ordinal, midi] of [
+            [2, 3, 1, 65], [2, 23, 2, 66], [2, 25, 1, 66], [2, 29, 3, 65],
+            [2, 60, 4, 66], [2, 60, 6, 66], [3, 1, 5, 68], [3, 5, 5, 68],
+            [3, 35, 5, 68], [4, 13, 1, 65], [4, 13, 3, 65],
+          ]) {
+            const i = writtenIndex(dance, bar, ordinal);
+            assert.equal(trial.notes[i][2], midi);
+            const sound = windowAt(i, 0, 82 * 48, false);
+            const expected = 440 * 2 ** ((midi - 69) / 12);
+            for (let ms = 20; ms <= 72; ms += 4) {
+              const hz = frequency(sound.subarray((ms - 10) * 48, (ms + 10) * 48), { liveMic: true });
+              assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 50,
+                `Dance ${dance} bar ${bar} note ${ordinal} +${ms} ms, expected MIDI ${midi}, heard ${hz} Hz`);
+            }
+          }
+          console.log("PASS eleven low-register attacks through the first 72 ms");
           // The repeated Cs lead to a high G sharp. The second G sharp
           // answers the low D an octave below the first.
           for (const [ordinal, pitch, expected] of [[5, 80, 831], [8, 62, 294], [9, 68, 415]]) {
@@ -1021,7 +1040,8 @@ try {
           // A–B–A, then hold G sharp until a single late turn.
           const turn = writtenIndex(4, 69, 7);
           for (const [note, ms, midi] of [
-            [turn - 1, 120, 71], [turn, 180, 68], [turn, 360, 68],
+            [turn - 1, 17, 69], [turn - 1, 88, 71], [turn - 1, 157, 69],
+            [turn, 180, 68], [turn, 360, 68],
             [turn, 600, 69], [turn, 680, 68], [turn + 1, 120, 69],
           ]) {
             const hz = frequency(windowAt(note, ms, 1920, false));

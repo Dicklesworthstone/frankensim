@@ -92,16 +92,16 @@ if (extra[3]) {
   if (phrased) {
     take.player = trial.reading;
     phrasedNotes = trial.notes;
-    // Three bass answers, the high G sharp and the F/G exchange in the echo.
+    // Four bass answers, the high G sharp and the F/G exchange in the echo.
     const at = (dance, bar, ordinal) =>
       data.notes.findIndex(n => n[4] === dance && n[3] === bar) + ordinal - 1;
-    const bass = [[at(2, 14, 12), 64], [at(2, 15, 8), 62], [at(4, 50, 4), 60]];
+    const bass = [[at(2, 14, 12), 64], [at(2, 15, 8), 62], [at(4, 13, 3), 65], [at(4, 50, 4), 60]];
     const upper = at(2, 15, 5);
     const echo = [[at(4, 10, 2), 79], [at(4, 10, 8), 77]];
-    assert.deepEqual(bass.map(([i]) => data.notes[i][2]), [76, 74, 72]);
+    assert.deepEqual(bass.map(([i]) => data.notes[i][2]), [76, 74, 77, 72]);
     assert.deepEqual(echo.map(([i]) => data.notes[i][2]), [77, 79]);
     assert.equal(data.notes[upper][2], 68);
-    assert.deepEqual(substitutions, [bass[0], [upper, 80], bass[1], ...echo, bass[2]]);
+    assert.deepEqual(substitutions, [bass[0], [upper, 80], bass[1], ...echo, bass[2], bass[3]]);
     take.substitutions = substitutions;
   }
   take.bore = trial.geometry.bore;

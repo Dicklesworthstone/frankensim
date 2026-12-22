@@ -24,8 +24,13 @@
 .handStudies.side,#picture .handStudies.side{inset:3% 1.5% 3% auto;width:31%;height:auto;flex-direction:column}
 .stage .handStudies.side{bottom:60px}
 .handStudies.side button{flex:1;min-height:0;width:100%}
-.stage:has(.handStudies.side:not([hidden])) .lens{left:12px;right:auto;top:68px}
-#picture:has(#instrument:not([hidden])):has(.handStudies.side:not([hidden])) :is(#heard,#where){right:44%}
+.stage:has(.handStudies:not([hidden])) .lens{grid-auto-flow:column}
+.stage:has(.handStudies:not([hidden])) .lens button+button{border-top:0;border-left:1px solid var(--line)}
+.stage:has(.handStudies.side:not([hidden])) .lens{right:34%}
+@media(max-width:365px){
+  .stage:has(.handStudies:not([hidden])) .lens button{width:34px}
+}
+#picture:has(#instrument:not([hidden])):has(.handStudies.side:not([hidden])) :is(#heard,#where){right:34%}
 @container (min-width:222px){
   .handStudies.side span{font-size:12px;line-height:26px;padding:0 8px}
   .handStudies.side b{font-size:11px}

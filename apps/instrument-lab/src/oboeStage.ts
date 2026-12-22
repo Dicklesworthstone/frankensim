@@ -6,6 +6,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { drilled, keywork, portLayout, thumbRest } from "./oboeMechanism";
 import { drawButtons, type ButtonContact, type HandPlacement } from "./anatomy/buttonGrip.js";
+import { handEnvelope } from "./anatomy/handEnvelope";
 import { film } from "./clarinet/toscaOptics";
 import turning from "../../../data/instruments/descriptions/oboe/turned.tsv?raw";
 
@@ -642,11 +643,11 @@ const bands = [[64,.8],[282,1],[290,3.4],[294,.9],[298,.7],
 // the tube, Z points through the crowns. The right thumb locates the
 // lower hand on its rest. All nine other digits meet moving keys.
 const palms: HandPlacement[] = [
-  {wrist:[213,122,-22],shoulder:[-74,182,-218],elbow:[128,249,-164],
-    origins:[[-36,-38,-9],[-31,-63,51],[-9,-62,54],[13,-61,51],[34,-58,43]],
+  {wrist:[213,113,-30],shoulder:[-74,182,-218],elbow:[128,249,-164],
+    origins:[[-24,-17,12],[-31,-39,57],[-9,-35,60],[13,-37,57],[34,-35,52]],
     twists:[-2.5,-.1,-.04,.1,.21]},
-  {wrist:[347,-122,-30],shoulder:[-69,-182,-218],elbow:[249,-267,-149],
-    origins:[[-21,35,-7],[-34,65,59],[-12,63,60],[10,62,57],[31,60,52]],
+  {wrist:[347,-112,-38],shoulder:[-69,-182,-218],elbow:[249,-267,-149],
+    origins:[[-22,18,12],[-34,38,62],[-12,33,65],[10,36,62],[31,33,57]],
     twists:[2.5,-.12,-.12,-.02,.09]},
 ];
 
@@ -660,7 +661,7 @@ function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   return (row:Float32Array|undefined, cut:boolean)=>{
     player.visible=!!row;
     if(!row) return;
-    paint??=drawButtons(player,palms);
+    paint??=drawButtons(player,palms,handEnvelope);
     const contacts=fingerPorts.map((hole,i):ButtonContact=>{
       const key=keys[hole]!, pin=key.button, pivot=pin.parent!;
       // Include the actual lateral arc of the rotating cup as well as
@@ -1145,7 +1146,8 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   const angle = hands ? -.14 : close ? (oct ? -.18 : -.36) :
     whole ? -.89*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
   const look = (focus?.angle??0)+(oct ? .81 : .61);
-  const eye = (rest ? vector(.54,-.52,-.66) : button ? (button.y<0 ? vector(-.84,-.46,.39) :
+  // Look across the supporting thumb to see the contact with the rest.
+  const eye = (rest ? vector(.80,-.38,.62) : button ? (button.y<0 ? vector(-.84,-.46,.39) :
       vector(-.22,.48,button.x<.29 ? .93 : -.93)) :
     focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
     hands ? vector(.18,1,.29) : oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
@@ -1531,7 +1533,12 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     const materials=new Set<T.Material>(alloy);
     stage.traverse(obj=>{
       if (obj instanceof T.InstancedMesh) obj.dispose();
-      if (obj instanceof T.Mesh) {obj.geometry.dispose();materials.add(obj.material)}
+      if (obj instanceof T.Mesh) {
+        obj.geometry.dispose();
+        // The hand has a welded nail border but two material groups.
+        if (Array.isArray(obj.material)) for (const m of obj.material) materials.add(m);
+        else materials.add(obj.material);
+      }
       if (obj instanceof T.DirectionalLight) obj.shadow.dispose();
     });
     for (const mat of materials) {

@@ -312,7 +312,7 @@ function attach(player:HTMLAudioElement){
 
 function symbol(){
   const paused=take.player.paused;
-  stagePlay.textContent=paused?"▶ Play Chaconne":"Ⅱ Pause";
+  stagePlay.textContent=paused?"▶︎ Play Chaconne":"Ⅱ Pause";
   play.setAttribute("aria-label",paused?"Play":"Pause");
   el("glyph").setAttribute("d",paused?"M7 4v20l17-10z":"M6 4h6v20H6zM16 4h6v20h-6z");
   comparisonLabels();

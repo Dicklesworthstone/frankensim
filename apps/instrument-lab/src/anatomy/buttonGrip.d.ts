@@ -14,4 +14,4 @@ export function buttonGrip(palms:HandPlacement[]):(contacts:ButtonContact[])=>{
   poses:{d:number;joints:number[][];error:number;indent:number;pressure:number}[];
   arms:{wrist:import('three').Vector3;elbow:import('three').Vector3;shoulder:import('three').Vector3}[];
 };
-export function drawButtons(group:Group,palms:HandPlacement[]):(contacts:ButtonContact[],cut:boolean)=>void;
+export function drawButtons(group:Group,palms:HandPlacement[],envelope?:typeof import('./handEnvelope').handEnvelope):(contacts:ButtonContact[],cut:boolean)=>void;

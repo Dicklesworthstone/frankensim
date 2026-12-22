@@ -470,11 +470,13 @@ class Left:
     crossings: list
 
 
-def damp_strings(notes,stops,presses,wrist,tuning):
+def damp_strings(notes,stops,presses,wrist,tuning,*,reach=STANDARD,touches=(),prelude=True):
     """Rest free fingertips on ringing strings, without bowing new notes."""
     damping=[]
 
     def touch(begin,end,wire,digit):
+        if not (0 <= begin < end <= len(wrist) and 0 <= wire < 4 and 1 <= digit <= 4):
+            raise ValueError("Damping touch outside the score or hand")
         row=presses[digit-1]
         # Leave room for the approach and release of both gestures.
         if any(e.end+125>begin and e.begin-125<end for e in row):
@@ -488,7 +490,12 @@ def damp_strings(notes,stops,presses,wrist,tuning):
         # follows the sounding stops in the geometry table only.
         row.append(Press(begin,end,[len(stops)+len(damping)],None))
         row.sort(key=lambda e:e.begin)
-        damping.append(Fingering(wire,digit,position+OFFSETS[digit-1],position))
+        damping.append(Fingering(wire,digit,position+reach.offsets[digit-1],position))
+
+    for gesture in touches:
+        touch(*gesture)
+    if not prelude:
+        return damping
 
     for j,(a,b,_,pitch,bar) in enumerate(notes):
         if bar==49 and pitch==37 and j+1<len(notes):
@@ -529,7 +536,7 @@ def damp_strings(notes,stops,presses,wrist,tuning):
             for i in (1,2,0,3):
                 if any(e.end+125>begin and e.begin-125<end for e in presses[i]):
                     continue
-                pos=wrist[begin]+OFFSETS[i]
+                pos=wrist[begin]+reach.offsets[i]
                 if any((pos-pad.stop)*np.sign(i-k)<.011 for k,pad in held):
                     continue
                 touch(begin,end,wire,i+1)
@@ -595,12 +602,13 @@ def fan(knuckles,aim,mobility):
 
 
 def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
-            reach=STANDARD,placement=contact,final_bar=91,prelude=True):
+            reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=()):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
     wrist,release=shifts(notes,stops,duration,crossings,prelude=prelude)
     presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach)
-    damping=damp_strings(notes,stops,presses,wrist,tuning) if prelude else []
+    damping=damp_strings(notes,stops,presses,wrist,tuning,reach=reach,touches=touches,
+                         prelude=prelude)
     targets=[*stops,*damping]
     points = np.zeros((len(targets),4))
     for j,s in enumerate(targets):

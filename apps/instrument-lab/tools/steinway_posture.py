@@ -53,6 +53,46 @@ def arc(digit, flex):
             l2*np.sin(flex) + l3*np.sin(theta))
 
 
+def bearing_pitch(digit, first, flex, clearance):
+    """Choose a pad orientation on the circle of equal fingertip reach.
+
+    The passive grasp supplies two endpoint coordinates. A three-link
+    chain has another degree of freedom. Extend the terminal link as the
+    finger comes down, as in the S17 example in Goebl & Palmer (2013),
+    doi:10.1371/journal.pone.0050901, figs. 4 & 6. This player's lift and
+    extension are choices, not a fit to a motion capture. The thumb uses
+    its own opposition. Absolute pitches are those sent to the actuator.
+    """
+    a,b,c = LENGTH[digit].T
+    middle = first+flex
+    last = middle + COUPLE[digit]*flex
+    if np.ndim(digit)==0 and digit==0:
+        return first,middle,last
+    x = a*np.cos(first)+b*np.cos(middle)+c*np.cos(last)
+    y = a*np.sin(first)+b*np.sin(middle)+c*np.sin(last)
+    r = np.hypot(x,y)
+    line = np.arctan2(y,x)
+    # Lowest terminal pitch for a straight DIP and for maximum PIP
+    # flexion respectively. The latter is a lower bound on the distance
+    # from the knuckle to the DIP. Both follow by the cosine rule.
+    def limit(d, span2):
+        return line+np.arccos(np.clip((r*r+d*d-span2)/(2*d*r),-1.,1.))
+    straight = limit(b+c,a*a)
+    full = limit(c,a*a+b*b+2*a*b*np.cos(BEND[digit]))
+    rise = np.clip((clearance-12.)/26.,0.,1.)
+    open_angle = np.minimum(last-.17*flex,np.deg2rad(82.))
+    low = np.maximum(straight,full)
+    give = (1-rise*rise*(3-2*rise))*np.maximum(0.,last-np.maximum(low,open_angle))
+    target = last-give
+    # The fingertip has not moved. Solve the proximal pair up to the
+    # new DIP point on the same branch (flexion, not hyperextension).
+    u,v = x-c*np.cos(target),y-c*np.sin(target)
+    q = np.arccos(np.clip((u*u+v*v-a*a-b*b)/(2*a*b),-1.,1.))
+    p = np.arctan2(v,u)-np.arctan2(b*np.sin(q),a+b*np.cos(q))
+    active = (digit!=0)&(give>1.e-9)&(flex>1.e-6)
+    return np.where(active,p,first),np.where(active,p+q,middle),np.where(active,target,last)
+
+
 def solve_angles(digit, dx, down, dz):
     """Invert the closing synergy, leaving all three lengths unchanged."""
     target = np.sqrt(dx*dx + dz*dz + down*down)
@@ -319,6 +359,24 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17, fixed=False):
             turn = (g-(u0*v1-v0*u1)/(u0*u0+v0*v0)) / np.minimum(-660.,u0*u1+v0*v1)
             da = -dy/length**2 + turn*reach
             db = reach/length**2 + turn*dy
+            # Keep the bearing on the soft pad. Reaching the target with
+            # the nail turned under is possible even at a large wrist
+            # radius. A one-sided cost on the terminal inclination lets
+            # the wrist move back and the contacting digit open. Prefer
+            # the side of the thumb and the crown of each finger pad.
+            # This is a playing preference. The joint, key and collision
+            # inequalities must still win in a close chord.
+            tilt = np.where(digit==0,np.deg2rad(58.),np.deg2rad(81.))
+            local(np.maximum(0.,last-tilt),da*dx/reach,db,da*dz/reach,4.)
+            # With the distal phalanx vertical and a straight terminal
+            # joint, the middle and last links stand on the pad. If the
+            # resulting PIP position lies inside the proximal link's
+            # reach circle, a flexed finger would land nail first. Move
+            # the wrist while the other contacts still have slack.
+            lift = dy - l2 - l3
+            span = np.hypot(reach,lift)
+            need = np.where(digit>0,np.minimum(0.,span-LENGTH[digit,0]-2.),0.)
+            local(need,dx/span,lift/span,dz/span,min(.035*weight,.20))
             az = np.arctan2(dx,dz)+wrist[:,3]/ANGLE
             lateral, back = np.sin(az), np.cos(az)
             tip_z = contact_z-l3*np.cos(last)*back
@@ -430,7 +488,7 @@ def rehearse(plan, dest, stop, measured=None, fixed=False):
         aerr = np.rad2deg(abs(angles[:,0]-np.clip(angles[:,0],LOW[d],HIGH[d])))
         max_error = np.maximum(max_error,err)
         if t is launch:
-            pitch = np.cumsum(angles[:,1:],axis=1)
+            pitch = np.column_stack(bearing_pitch(d,angles[:,1],angles[:,2],y-PULP[d]))
             roll = np.where(d==0,opposition(angles[:,0]),0.)
             a[:,7] = (x*side-palms[:,0])*.001
         print("length error mm",np.round(err.max(),3),sum(err>.1),

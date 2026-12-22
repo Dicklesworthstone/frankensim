@@ -582,6 +582,11 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False,
                         accent *= 1.24
                     elif 65 <= b <= 71 and t in (6, 54):
                         accent *= 1.7
+                    elif b == 69:
+                        # Give both stopped Fs enough bow to answer
+                        # the open strings. Save hair on A for the climb
+                        # from B flat into the downbeat of the next bar.
+                        accent *= {24: 2., 36: 2., 42: .8, 48: 1.4}.get(t, 1.)
                     elif b == 68 and t in (0, 24):
                         accent *= 1/1.3 if t == 0 else 1.3
                     elif b in (73, 74) and t in (12, 36, 48):

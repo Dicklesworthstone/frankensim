@@ -1,6 +1,7 @@
 // A kinematic portrait in the same frame as the two arms. The form is
 // illustrative. No head or fabric dynamics enter a contact force.
 import * as T from "three";
+import {Surface} from "../celloHands";
 import study from "../../../../data/anatomy/human/study-head.tsv?raw";
 
 const V=T.Vector3;
@@ -13,7 +14,7 @@ export type Seat={
   jaw:Vec;crown:Vec;look:Vec;
   bearing:{point:Vec;normal:Vec};
 };
-type Shoulders={left:{shoulder:Vec};right:{shoulder:Vec}};
+type Shoulders={left:{shoulder:Vec;elbow:Vec};right:{shoulder:Vec;elbow:Vec}};
 
 function surface(parent:T.Group,name:string,p:number[],c:number[],faces:number[],roughness:number){
   const g=new T.BufferGeometry();
@@ -37,7 +38,7 @@ function portrait(parent:T.Group,{jaw,crown,look}:Seat,frame:T.Matrix4){
   const data=(i:number)=>rows[i]!.split("\t");
   const start=rows.findIndex(r=>r.startsWith("vertices\t"))+1;
   const end=start+Number(data(start-1)[1]);
-  const p:number[]=[],c:number[]=[],faces:number[]=[];
+  const p:number[]=[],c:number[]=[],faces:number[]=[],wash:number[]=[];
   const color=new T.Color();
   const chin=new V(.021,-.112,.151);
   const rotation=new T.Matrix4().makeBasis(left,back,up);
@@ -58,12 +59,29 @@ function portrait(parent:T.Group,{jaw,crown,look}:Seat,frame:T.Matrix4){
     }
     point.toArray(p,p.length);
     color.setHex(parseInt(rgb!,16)).toArray(c,c.length);
+    // Trim the neutral cast where the neck opens to the muscle layer.
+    // Keep the underside of the jaw over the chin rest.
+    const ink=.19+.81*color.r;
+    const edge=step(h,.13,.185);
+    wash.push(.51*ink,.52*ink,.46*ink,edge);
   }
   for(let i=end+1;i<rows.length;i++){
     const f=data(i);
     faces.push(Number(f[0]),Number(f[1]),Number(f[2]));
   }
-  surface(parent,"Portrait",p,c,faces,.59);
+  const face=surface(parent,"Portrait",p,c,faces,.59);
+  const head=new T.BufferGeometry();
+  for(const key of ["position","normal"])head.setAttribute(key,face.geometry.getAttribute(key));
+  head.setIndex(face.geometry.index);
+  head.setAttribute("color",new T.Float32BufferAttribute(wash,4));
+  const outline=new T.Mesh(head,new T.MeshStandardMaterial({
+    roughness:.84,vertexColors:true,alphaTest:.11
+  }));
+  outline.name="Jaw and head contour";
+  parent.add(outline);
+  const landmark=(x:number,y:number,z:number)=>
+    new V(x,y,z).multiplyScalar(.001).sub(chin).applyMatrix4(rotation).add(jaw);
+  return {face,outline,landmark};
 }
 
 export function playerTorso(parent:T.Group,seat:Seat){
@@ -76,7 +94,146 @@ export function playerTorso(parent:T.Group,seat:Seat){
   const front=seat.up.clone().cross(right).normalize();
   const up=right.clone().cross(front);
   const origin=seat.left.clone().lerp(seat.right,.5);
-  portrait(root,seat,new T.Matrix4().makeBasis(right,front,up).setPosition(origin));
+  const {face,outline,landmark}=portrait(root,seat,new T.Matrix4().makeBasis(right,front,up).setPosition(origin));
+  const drawStudy=girdle(root,origin,right,front,up,seat.up,landmark);
+  let dress:ReturnType<typeof tailor>|undefined;
+  return (pose?:Shoulders,layer:"skin"|"bones"|"tendons"="skin")=>{
+    root.visible=!!pose;
+    if(!pose)return;
+    face.visible=layer==="skin";
+    outline.visible=!face.visible;
+    if(face.visible)dress??=tailor(root,seat,origin,right,front,up);
+    dress?.(face.visible?pose:undefined);
+    drawStudy(face.visible?undefined:pose,layer==="tendons");
+  };
+}
+
+// Attach the neck to the same head landmarks used by the outer surface.
+// Origins and insertions follow NBK532881 (sternocleidomastoid), NBK518994
+// (trapezius) and NBK525991 (pectoralis). Thickness, curvature and the
+// exposed extent are illustrative. Loads are only available in the hands.
+function girdle(root:T.Group,origin:Vec,right:Vec,front:Vec,up:Vec,vertical:Vec,
+                head:(x:number,y:number,z:number)=>Vec){
+  const bones=new T.Group();
+  root.add(bones);
+  const s=new Surface(bones,.66,true,false,0xffffff,1950);
+  const tissue=new Surface(root,.61,false,true,0xffffff,3600);
+  const at=(x:number,y:number,z:number)=>origin.clone()
+    .addScaledVector(right,x*.001).addScaledVector(front,y*.001).addScaledVector(up,z*.001);
+  const between=(a:Vec,b:Vec,t:number)=>a.clone().lerp(b,t);
+  const ivory=0xead4b5,disc=0x8fb5b8;
+  const atlas=head(0,2,177);
+  const spine=(t:number)=>between(at(-11,-53,22),atlas,t)
+    .addScaledVector(front,.026*sin(PI*t));
+  const hyoid=head(0,-59,129);
+  {
+    s.begin();
+    // Recess the column behind the anterior neck. The transverse
+    // processes run laterally, the spinous processes posteriorly.
+    for(let j=-5;j<7;j++){
+      const t=j/7,point=(f:number)=>j<0?at(-11,-53+1.7*j,22+24*(j+f)):spine(t+f/7);
+      const a=point(0),b=point(.79),p=point(.4);
+      const w=.016-.00055*j,alpha=.8*step(j,-6,-2);
+      const base=(h:number)=>p.clone().addScaledVector(front,-h);
+      s.tube([[a,w,.012,.73,alpha],[point(.18),w*.89,.01,.65,alpha],
+        [point(.62),w*.91,.01,.74,alpha],[b,w,.013,.81,alpha]],right,ivory,14);
+      if(j<6)s.tube([[b,w*.94,.011,.7,alpha],[point(1),w*.94,.011,.68,alpha]],right,disc,14);
+      s.tube([[base(.007),w*.9,.009,.8,alpha],[base(.021),w*.72,.008,.6,alpha],
+        [base(.043).addScaledVector(up,-.009),.003,.004,.77,alpha]],right,ivory,10);
+      for(const k of [-1,1])s.tube([[base(.012),.009,.009,.55,alpha],
+        [base(.016).addScaledVector(right,k*(w+.012)),.004,.004,.8,alpha]],up,ivory,9);
+    }
+    // The hyoid turns with the jaw. Its greater horns run posteriorly.
+    for(const side of [-1,1])s.tube([[hyoid,.004],[head(-side*12,-57,130),.004],
+      [head(-side*17,-48,131),.0025],[head(-side*18,-31,134),.002]],up,ivory,10);
+    s.finish();
+  }
+  return (pose:Shoulders|undefined,muscle:boolean)=>{
+    bones.visible=!!pose;
+    tissue.begin();
+    if(!pose||!muscle){tissue.finish();return}
+    const lateral=pose.right.shoulder.clone().sub(pose.left.shoulder).normalize();
+    const anterior=vertical.clone().cross(lateral).normalize();
+    const sternum=between(pose.left.shoulder,pose.right.shoulder,.5)
+      .addScaledVector(anterior,.086).addScaledVector(vertical,-.019);
+    for(const side of [-1,1]){
+      const {shoulder,elbow}=side<0?pose.left:pose.right;
+      const clavicle=(f:number)=>between(sternum,shoulder,f)
+        .addScaledVector(vertical,.044*f*f).addScaledVector(anterior,.013*sin(2*PI*f));
+      const mastoid=head(-side*59,-18,199);
+      // Deep to the long strap, the anterior and middle scalenes
+      // spread from the first rib onto the transverse processes
+      // (NBK544222). Match the same ellipse drawn in clavicles().
+      for(const middle of [true,false]){
+        const t=middle?.59:.39;
+        const arc=.19+t*(PI-.37),z=-.015+.032*t-.012*sin(PI*t);
+        const rib=sternum.clone().addScaledVector(lateral,side*.064*sin(arc))
+          .addScaledVector(vertical,z).addScaledVector(anterior,.073*(cos(arc)-1)-.17*z);
+        for(const j of (middle?[0,2,4,6]:[1,2,3,4])){
+          const upper=spine((j+.4)/7).addScaledVector(right,side*(.028-.00055*j))
+            .addScaledVector(front,middle?-.018:-.010);
+          const swell=between(rib,upper,.29).addScaledVector(right,side*.006);
+          tissue.tube([[rib,.006,.004,.69],[swell,.011,.009,.83],
+            [between(swell,upper,.63),.009,.007,.79],[upper,.004,.003,.54]],
+            right,middle?0x90342a:0xab4333,10);
+        }
+      }
+      // The sternohyoid sits either side of midline (NBK539726).
+      const low=sternum.clone().addScaledVector(lateral,side*.013).addScaledVector(anterior,-.008);
+      const high=head(-side*8,-57,129);
+      tissue.tube([[low,.008,.003,.67],[between(low,high,.3),.009,.005,.89],
+        [between(low,high,.72),.008,.005,.82],[high,.006,.002,.66]],lateral,0xac4d3a,12);
+      // Two separated heads become a continuous strap under the ear.
+      for(const lower of [true,false]){
+        const base=clavicle(lower?.093:.27);
+        const along=(t:number)=>between(base,mastoid,t)
+          .addScaledVector(right,side*(lower?.009:.017)*sin(PI*t))
+          .addScaledVector(front,.006*sin(PI*t));
+        const end=lower?.17:.12;
+        tissue.tube([[base,.004,.003,.77],[along(end),lower?.004:.012,.004,.9]],
+          right,ivory,12);
+        tissue.tube([[along(end-.02),lower?.004:.011,.003,.89],
+          [along(.33),.013,.007,.91],[along(.63),.014,.008,1],
+          [along(.89),.009,.005,.87],[mastoid,.005,.003,.8]],
+          right,lower?0xaa4837:0x97362e,18);
+      }
+      // The upper trapezius descends to the lateral clavicle. Blend
+      // the middle fibres into the scapular spine as the arm rises.
+      for(let j=0;j<5;j++){
+        const u=j/4;
+        const from=between(head(-side*19,37,201),at(-9,-99,-57),u);
+        const end=clavicle(.84+.10*sin(PI*u)-.16*u)
+          .addScaledVector(front,-.006-.057*u).addScaledVector(up,-.019*u);
+        const along=(t:number)=>between(from,end,t)
+          .addScaledVector(up,-.043*(1-u)*sin(PI*t))
+          .addScaledVector(front,-.024*sin(PI*t));
+        tissue.tube([[from,.017,.003,.48],[along(.25),.029,.009,.67],
+          [along(.53),.026,.011,.89],[along(.78),.018,.009,.96],
+          [end,.012,.004,.75]],up,j%2?0xa14838:0x92372d,14);
+      }
+      // Fan into the moving humerus. The superior fibres follow
+      // the clavicle, the lower ones come off the costal cartilages.
+      for(let j=0;j<8;j++){
+        const f=j/7;
+        const start=j<2?clavicle(.38-.22*j).addScaledVector(up,-.008)
+          :sternum.clone().addScaledVector(lateral,side*.019).addScaledVector(vertical,-.021*(j-1))
+            .addScaledVector(anterior,.004*(j-1));
+        const end=between(shoulder,elbow,.29-.13*f).addScaledVector(front,.016);
+        const along=(t:number)=>between(start,end,t)
+          .addScaledVector(front,(.025+.016*f)*sin(PI*t))
+          .addScaledVector(up,-.011*sin(PI*t));
+        const a=1-.41*f*f;
+        tissue.tube([[start,.009,.003,.66*a],[along(.16),.015,.007,.83*a],
+          [along(.4),.014,.011,.98*a],[along(.67),.012,.009,.94*a],
+          [along(.84),.006,.005,.77*a]],up,j%2?0xab4939:0x963c31,14);
+        tissue.tube([[along(.82),.006,.004,.86*a],[end,.0035,.002,.74]],up,ivory,10);
+      }
+    }
+    tissue.finish();
+  };
+}
+
+function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
   const p:number[]=[],c:number[]=[],faces:number[]=[],weights:number[]=[];
   const point=new V(),color=new T.Color(),relative=new V();
   const {point:contact,normal}=seat.bearing;
@@ -188,7 +345,7 @@ export function playerTorso(parent:T.Group,seat:Seat){
   const attr=jacket.geometry.getAttribute("position");
   const dl=new V(),dr=new V();
   return (pose?:Shoulders)=>{
-    root.visible=!!pose;
+    jacket.visible=!!pose;
     if(!pose)return;
     if(point.subVectors(pose.left.shoulder,seat.left).equals(dl)
       &&point.subVectors(pose.right.shoulder,seat.right).equals(dr))return;

@@ -2,7 +2,7 @@
 // wrists and the contact geometry in millimetres, +Z up. These are
 // kinematics for display. Reaction, tension and torque come from the
 // mechanics, independently of the camera and of the rendering rate.
-import { Vector3 } from 'three';
+import { Group, Vector3 } from 'three';
 import human from '../../../../data/anatomy/human/hand.json' with {type:'json'};
 import nails from '../../../../data/anatomy/human/fingernails.json' with {type:'json'};
 import { armPose } from './arm.js';
@@ -56,11 +56,40 @@ export function buttonGrip(palms){
   };
 }
 
-export function drawButtons(group,palms){
-  const solve=buttonGrip(palms),draw=makeHandView(group);
+// The grip card measures the last link to the loaded *surface*. The
+// subdivision cage uses the tuft centre. Its crown lies a pad radius
+// farther along the contact normal. This radius includes the bone,
+// unlike hand.json's thickness of soft tissue over the tuft.
+const pulp=nails.digits.map(n=>n.jointWidth*.40);
+function surfaceRay(p,angle){
+  const [a,b,c,end]=p.joints.map(q=>new Vector3(...q));
+  const normal=new Vector3(0,Math.sin(angle),-Math.cos(angle));
+  if(p.opposed)normal.negate();
+  const pad=pulp[p.d];
+  const centre=end.addScaledVector(normal,-pad);
+  const across=p.opposed
+    ?new Vector3(-.21,0,-1).cross(centre.clone().sub(c))
+    :new Vector3(...p.bend).cross(new Vector3(...p.along));
+  across.normalize().multiplyScalar(p.left?1:-1);
+  // Stop the outer pulp at the inclined button face. Excess advance
+  // compresses the pulp, while a lifted finger keeps its full air gap.
+  const fit=p.support?(x,y,z)=>p.opposed?Math.min(z,p.support(x,y)):Math.max(z,p.support(x,y)):undefined;
+  return {joints:[a,b,c,centre],across,pad,normal,pulp:fit};
+}
+
+export function drawButtons(group,palms,envelope){
+  const solve=buttonGrip(palms);
+  const anatomy=envelope?new Group():group;
+  const draw=makeHandView(anatomy);
+  const skin=new Group();
+  const bind=envelope?[envelope(skin,true,pulp),envelope(skin,false,pulp)]:[];
+  if(envelope)group.add(anatomy,skin);
   // The sleeve fades to transparent near the shoulder. The opaque
   // depth pass would otherwise throw a hard shadow from the fade.
-  for(const mesh of group.children)if(mesh.material?.transparent)mesh.castShadow=false;
+  for(const mesh of [...anatomy.children])if(mesh.material?.transparent){
+    mesh.castShadow=false;
+    if(envelope)group.add(mesh);
+  }
   let last,cut;
   return (contacts,section)=>{
     // During holds, sub-micron movements and tiny residual changes of
@@ -73,7 +102,20 @@ export function drawButtons(group,palms){
         Math.abs(p.advance-q.advance)<.00001&&Math.abs(p.stroke-q.stroke)<.00001&&
         p.at.every((x,k)=>Math.abs(x-q.at[k])<.01);
     }))return;
-    draw(solve(contacts),section);
+    const grip=solve(contacts);
+    if(!envelope)draw(grip,section);
+    else {
+      // The arm and carpus are fixed. Build the sleeves once, then
+      // update only the displayed surface when a finger moves.
+      anatomy.visible=section;
+      skin.visible=!section;
+      if(!last||section)draw(grip,true);
+      if(!section)for(const [i,{wrist,elbow}] of grip.arms.entries()){
+        const start=i*5;
+        const rays=grip.poses.slice(start,start+5).map((p,d)=>surfaceRay(p,contacts[start+d].tilt??0));
+        bind[i](wrist,elbow,rays,()=>{});
+      }
+    }
     last=contacts;
     cut=section;
   };

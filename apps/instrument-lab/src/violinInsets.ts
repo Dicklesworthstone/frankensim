@@ -65,7 +65,7 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
     if(cols!==bow.image.width||rows!==bow.image.height){
       if(!stage)render!.setSize(cols,rows,false);
       for(const p of [bow,left]){p.image.width=cols;p.image.height=rows}
-      lens.aspect=cols/rows;lens.updateProjectionMatrix();
+      lens.aspect=cols/rows;
     }else if(body===last)return;
     last=body;
     // Three increments its upload frame AFTER collecting the main
@@ -79,6 +79,12 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
     const V=T.Vector3;
     const camera=(p:typeof bow,centre:T.Vector3,normal:T.Vector3,east:T.Vector3,width:number,height:number)=>{
       const distance=Math.max(width/lens.aspect,height)/(2*Math.tan(lens.fov*Math.PI/360));
+      // Cut a hand-sized slice around the moving joint. The chest can
+      // otherwise pass between the wrist lens and the extensor tendons
+      // when the frog is close to the player's shoulder.
+      lens.near=Math.max(.004,distance-.065);
+      lens.far=distance+.095;
+      lens.updateProjectionMatrix();
       const target=centre.applyMatrix4(group.matrixWorld);
       normal.transformDirection(group.matrixWorld);
       lens.up.crossVectors(normal,east.transformDirection(group.matrixWorld)).normalize();

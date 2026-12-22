@@ -552,9 +552,9 @@ async function violin(m:Meta|Setup){
     dress??=seatedHands(group,contours,{fullSleeve:true,closeSkin:true},stance.up);
     dress(pose,layer);
     if(view===7&&layer!=="skin")study=pose;
-    if(view===7&&layer==="skin"){
+    if(view===7){
       coat??=playerTorso(group,stance);
-      coat(pose);
+      coat(pose,layer);
     }else coat?.();
     // The player reports the hair underside at the frog. Keep the shaft
     // and the pad contact on the same tangent, including in flight.
@@ -746,10 +746,10 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const portable=matchMedia("(pointer: coarse)").matches;
   const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
-  // Keep the recital in a single graphics context on iOS. In addition
-  // to the three views, cinematic rendering holds a second canvas, film
-  // history and its own shadow passes while Safari buffers the music.
-  const compact=portable&&!interactive&&navigator.vendor.startsWith("Apple");
+  // Keep both performances in one graphics context on iOS. Cinematic
+  // rendering holds a second canvas, film history and its own shadow
+  // passes alongside Safari's media buffers or the real-time solver.
+  const compact=portable&&navigator.vendor.startsWith("Apple");
   const initialAdapter=compact?undefined:requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
   const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,wristBasis,post,bar,radiation,axes,panels,probes}=await violin(meta);scene.add(group);
@@ -965,8 +965,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // there so the bow clears the cheek and the top plate stays visible.
       // In dissection look down on the bridge so the bow on G
       // projects across the fingerboard instead of along its edge.
-      const up=(dissection?new V(-.373,-.533,.758):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
-      const front=(dissection?new V(.74,.22,.638):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
+      const up=(dissection?new V(-.2038,-.4831,.8515):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
+      const front=(dissection?new V(.511,.6894,.5134):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
       if(interactive&&!dissection){
@@ -982,14 +982,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         insets.layout(side);
         // Keep one consistent sweep through the phrase. Wide stages
         // put the close views beside it, tall ones under the scroll.
-        size=side?Math.max(.951,1.84/camera.aspect):Math.max(1.49,1.22/camera.aspect);
+        size=side?Math.max(.945,1.93/camera.aspect):Math.max(1.49,1.25/camera.aspect);
         const phone=!side&&canvas.clientWidth<600;
-        if(phone)size=Math.max(1.24,1.13/camera.aspect);
+        if(phone)size=Math.max(1.30,1.23/camera.aspect);
         if(side){
-          controls.target.x+=size*camera.aspect*.12;
-          controls.target.y-=.031;
+          controls.target.x+=size*camera.aspect*.154;
         }else{
-          controls.target.x-=.052;
+          controls.target.x+=.005;
           controls.target.y-=size*(phone?.174:interactive?.183:.202);
         }
       }

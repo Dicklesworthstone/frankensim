@@ -376,24 +376,35 @@ export function handEnvelope(group:T.Group,left:boolean,pulp:readonly number[]){
       // The solved bearing shortens this same skin in compression.
       const c=r.joints[3],n=r.normal;
       const distal=basis[8+3*d]!,axis=distal.y.clone().normalize();
-      const width=nails.digits[d]!.jointWidth*.46;
+      const width=nails.digits[d]!.jointWidth*.407;
+      const {x:lateral,z:dorsal}=distal;
       for(const k of data.pads[d]!){
         let x=p[k]!-c.x,y=p[k+1]!-c.y,z=p[k+2]!-c.z;
-        // Round the free end around the distal tuft, in *finger*
-        // coordinates. The clipped nail lies dorsal to the centre and
-        // has a flatter arc than the softer pulp below it. This cap
-        // travels with the bone even when no key is under the finger.
-        const forward=x*axis.x+y*axis.y+z*axis.z;
-        if(forward>0){
-          const u=(x*distal.x.x+y*distal.x.y+z*distal.x.z)/width;
-          const v=(x*distal.z.x+y*distal.z.y+z*distal.z.z)/r.pad;
-          const a=forward/r.pad;
-          const radius=Math.sqrt(u*u+v*v+a*a);
-          const amount=T.MathUtils.smoothstep(a,0,.65)*(1-.30*T.MathUtils.smoothstep(v,0,.7));
-          const scale=1+amount*(1/Math.max(.75,radius)-1);
-          x*=scale;y*=scale;z*=scale;
+        // Wrap the pad around the tuft. The pulp already swells below the
+        // nail bed before it turns over the end. A cap starting at the
+        // very tip leaves a hollow on the volar side of the distal link.
+        const forward=(x*axis.x+y*axis.y+z*axis.z)/r.pad;
+        if(forward>-1.85){
+          const u=(x*lateral.x+y*lateral.y+z*lateral.z)/width;
+          const v=(x*dorsal.x+y*dorsal.y+z*dorsal.z)/r.pad;
+          const plate=T.MathUtils.smoothstep(v,.12,.78);
+          const along=Math.max(0,forward+.23)/1.23;
+          const depth=v/(1.08-.26*plate);
+          const radius=Math.sqrt(u*u+depth*depth+along*along);
+          // Keep the measured transverse nail arch and blend radially
+          // into the soft sidewalls. The fingertip and nail move with
+          // the distal bone, independently of the support direction.
+          const cap=T.MathUtils.smoothstep(forward,-.12,.86);
+          const ease=T.MathUtils.smoothstep(forward,-1.85,-.14);
+          const amount=ease*(.88-.72*plate+(.12+.68*plate)*cap);
+          const change=amount*(1/Math.max(.72,radius)-1);
+          const origin=Math.min(forward,-.23)*r.pad;
+          x+=(x-origin*axis.x)*change;
+          y+=(y-origin*axis.y)*change;
+          z+=(z-origin*axis.z)*change;
           p[k]=c.x+x;p[k+1]=c.y+y;p[k+2]=c.z+z;
         }
+
         const h=x*n.x+y*n.y+z*n.z;
         if(h<=0)continue;
         const u=(x*x+y*y+z*z-h*h)/(r.pad*r.pad);

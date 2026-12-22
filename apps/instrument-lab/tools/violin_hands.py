@@ -266,9 +266,17 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
             if stops[j].position == stops[j+2].position:
                 until = min(a+RINGING_BASS[bar,pitch]+8,score[j+2,1]-135)
                 seats[j,1] = max(b,until)
+    # Leave the stopped D under the fourth finger. After two seconds
+    # of free decay the spare middle finger comes to rest on open D.
+    # The light touch acts through the pad after the hair has lifted.
+    rests = []
+    rest_at = score[-1,1]+2000
+    if (score[-1,4] == 257 and score[-1,2] == 1 and not stops[-1].finger
+            and rest_at < len(position)):
+        rests.append((rest_at,len(position),1,2))
     left = hand.prepare(seats,stops,len(position)-1,wires,radii,crossings,
                         strokes=strokes,reach=REACH,placement=placement,
-                        final_bar=257,prelude=False)
+                        final_bar=257,prelude=False,touches=rests)
     # Rehearse the crossing at the frog, not just the speed along the
     # hair. A quick turn at the tip can demand too much hand travel.
     # Allow 0.17 m/s for changes in neighbouring draws. Keep the
@@ -349,7 +357,7 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
     thumbs = hand.simulate(solver,folder,"thumbs",hand.THUMB.repeat(2,axis=0),
                            rows,opposition=True)
     player = hand.Performance(left,motion,turn,frog,angle,lift,distance,target,
-                              [stop.wire for stop in stops])
+                              [stop.wire for stop in (*stops,*left.damping)])
     player.save(folder/"player.bin",control,grip[PREPARE:],thumbs[PREPARE:],
                 geometry=geometry)
     return position,control,bars,notes

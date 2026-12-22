@@ -809,7 +809,10 @@ if (typeof registerProcessor === "function") {
       // Keep the reversible preview path if the score needs a head start.
       const shared = !direct && ms < block / 48 && self.crossOriginIsolated &&
         typeof SharedArrayBuffer === "function";
-      const capacityLive = shared ? 24 : constrained ? 64 : 36;
+      // An unisolated WebKit embed can hold returned arrays for a full
+      // camera draw. Allow these extra transfers in flight, without
+      // waiting for them to fill or using them as a playback target.
+      const capacityLive = shared ? 24 : constrained ? 164 : 36;
       const options = {
         prime: shared ? 16 : constrained ? 52 : 24,
         lookahead: Math.ceil(capacityLive * block * 1000 / rate),
@@ -881,6 +884,8 @@ if (typeof registerProcessor === "function") {
       const wake = new MessageChannel();
       let queued = false;
       const live = [];
+      let deadline = 0;
+      const reserveMs = 26 * block * 1000 / rate;
       function schedule() {
         if (takeover.length) return;
         if (preview) {
@@ -906,17 +911,33 @@ if (typeof registerProcessor === "function") {
           ? future.length < ahead || future.at(-1).rows.length < group
           : pool.length)) {
           queued = true;
-          wake.port1.postMessage(0);
+          if (constrained && !preview)
+            setTimeout(resume, Math.max(0, deadline - performance.now() - reserveMs));
+          else wake.port1.postMessage(0);
         }
       }
       // Yield after at most four blocks so incoming fingers take effect even
       // while filling the buffer. Nothing runs while the instrument rests.
-      wake.port2.onmessage = () => {
+      wake.port2.onmessage = resume;
+      function resume() {
         queued = false;
         solve();
-      };
+      }
       function solve() {
         if (takeover.length) return;
+        if (constrained && !preview && voice.active && pool.length) {
+          // Pace only the producer. Arm the next wake *before* solving
+          // so the timer runs alongside the computation. A late return
+          // must not push back every later batch. The finite pool still
+          // stops production if the context is suspended. No clock
+          // estimate here affects the player's sample or event times.
+          const n = Math.min(batch, pool.length);
+          // Recover missed time after a stall, up to one startup
+          // cushion. Do not run a long catch-up burst after suspension.
+          const earliest = performance.now() - options.prime * block * 1000 / rate;
+          deadline = Math.max(earliest, deadline) + n * block * 1000 / rate;
+          if (pool.length > batch) schedule();
+        }
         for (let i = 0; i < batch && voice.active; i++) {
           if (preview && (!future.length || future.at(-1).rows.length === group)) {
             if (future.length === ahead) break;
@@ -966,6 +987,7 @@ if (typeof registerProcessor === "function") {
           began = performance.now();
           ahead = capacity;
         }
+        if (!voice.active) deadline = performance.now();
         voice.play(data);
       }
       self.onmessage = ({ data }) => {

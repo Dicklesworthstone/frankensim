@@ -112,6 +112,13 @@ class Chaconne(unittest.TestCase):
             self.assertEqual(sounding[:,2:4].tolist(), [[1,70],[2,76],[2,74],[2,73]])
             self.assertEqual(sounding[-1,1],low[1])
             self.assertTrue(np.all(control[low[0]+70:low[1]-70,1,3] > 0))
+        # The two stopped Fs answer on the same string as the open
+        # D. Do not spend the entire return on the neighbouring opens.
+        calls = notes[notes[:,4] == 69][5:9]
+        self.assertEqual(calls[:,3].tolist(), [65,62,65,69])
+        travel = np.array([control[a:z,k,2].sum() for a,z,k,_,_ in calls])
+        self.assertTrue(np.all(travel[::2] > -.4*travel[1::2]))
+        self.assertTrue(np.all(travel[1::2] < 0))
         # One extra A in the first sweep of the chorale. The finger
         # reaches F sharp before high D. Both following chords start on F sharp.
         chord = notes[notes[:,4] == 197]
@@ -640,13 +647,27 @@ class Chaconne(unittest.TestCase):
             with (src/"player.bin").open("rb") as f:
                 self.assertEqual(f.read(4), b"CEL1")
                 card = json.loads(f.read(int.from_bytes(f.read(4), "little")))
-                xyz = np.fromfile(f, "<i2").reshape(-1, card["stride"])[:, :3].astype(float)
+                player = np.fromfile(f, "<i2").reshape(-1, card["stride"])
+                xyz = player[:, :3].astype(float)
             end = hands["bars"][-1]+RING_MS
             self.assertEqual(card["duration"], end)
             dt = np.diff(np.r_[np.arange(0, end, card["step"]), end])*.001
             travel_m = np.linalg.norm(np.diff(xyz, axis=0), axis=1)/50000
             self.assertEqual(len(travel_m), len(dt))
             self.assertTrue(np.all(travel_m <= HOLD["sweep_speed_mps"]*dt+np.sqrt(3)/50000))
+            # The tail starts with a freely ringing D. The middle pad
+            # then bears on D while the fourth still holds D on G.
+            # Compare CEL1 forces and masks to the solver's two returns.
+            lift = hands["bars"][-1]
+            early, late = player[(lift+1500)//card["step"]], player[(lift+3000)//card["step"]]
+            self.assertEqual(early[26], 0)
+            self.assertEqual((late[33], late[57]), (2, 1))
+            self.assertTrue(0 < late[26] < late[50])
+            returns = np.memmap(src/"returns.f64", "<f8", "r").reshape(-1, 4, 4)
+            d = returns[-end-1:, 1]
+            self.assertEqual(d[lift+1500, 1], 0.)
+            self.assertTrue(0 < d[lift+3000, 1] < 1)
+            self.assertTrue(0 < d[lift+3000, 3] < d[lift+1500, 3])
         gallery_rate, gallery = wavfile.read(src/"gallery.wav", mmap=True)
         self.assertEqual(gallery_rate, rate)
         self.assertEqual(gallery.shape, pressure.shape)
