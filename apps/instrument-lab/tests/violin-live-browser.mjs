@@ -89,6 +89,26 @@ try{
     return loaded?n>.12:n===0
   },loaded)
   const heldStrokes=async()=>{
+    if(process.env.VIOLIN_METAL){
+      await page.waitForSelector('#instrument[data-ready]',{timeout:55000})
+      assert.equal(await page.getAttribute('#angles [aria-pressed=true]','data-view'),'7')
+      assert.equal(await page.getAttribute('#tissue [aria-pressed=true]','data-layer'),'tendons')
+      await page.keyboard.down('KeyX')
+      await page.waitForFunction(()=>document.querySelector('.handStudies button:last-child b')?.textContent==='G·1')
+      const crops=await page.locator('.handStudies canvas').evaluateAll(images=>images.map(c=>{
+        const pixels=c.getContext('2d').getImageData(0,0,c.width,c.height).data
+        return pixels.some((v,i)=>i%4===3&&v>0)
+      }))
+      assert.deepEqual(crops,[true,true])
+      for(const [n,view] of [[1,9],[0,8]]){
+        await page.locator('.handStudies button').nth(n).click()
+        assert.equal(await page.getAttribute('#angles [aria-pressed=true]','data-view'),String(view))
+        assert.equal(await text('#heard'),'A3')
+        await page.click('[data-view="7"]')
+      }
+      await page.keyboard.up('KeyX')
+      await loadAt(false)
+    }
     for(const kind of ['detache','martele','staccato','tremolo','portato']){
       await page.click('[data-stroke='+kind+']')
       await page.keyboard.down('KeyN')

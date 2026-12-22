@@ -163,7 +163,7 @@ const vars={
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
   BONES:JSON.stringify(bones),
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
-  STYLE:read('src/violinLive.css'), PLAYER:read('src/violinLive.js'),
+  STYLE:read('src/violinLive.css')+read('src/violinInsets.css'), PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'), MIDI:midiCode,
   BODY:fs.readFileSync(resolve(root,'src/violinBody.webp')).toString('base64'),
   WASM:bytes.toString('base64'), MODEL:Buffer.concat([Buffer.from(assembly.buffer),...kernels]).toString('base64'),

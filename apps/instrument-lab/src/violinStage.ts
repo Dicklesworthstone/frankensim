@@ -8,6 +8,7 @@ import {film} from "./clarinet/toscaOptics";
 import {rose,wavefront} from "./violinRadiation";
 import {liveHand,stance,stoppedPath,violinist,type HandStudy} from "./violinHands";
 import {seatedHands,type Layer} from "./celloHands";
+import {handStudies} from "./violinInsets";
 import {playerTorso} from "./anatomy/playerTorso";
 import fingernails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
 import type {Gesture} from "./celloPlayer";
@@ -520,7 +521,9 @@ function violin(m:Meta|Setup){
       });
     });
   }
-  function musician(view:number,layer:Layer="skin",g?:Gesture){
+  let study:ReturnType<typeof player>|undefined;
+  function musician(view:number,layer:Layer="tendons",g?:Gesture){
+    study=undefined;
     if(view<7||!g){
       coat?.();
       if(dress){dress(undefined,layer);seatStrings()}
@@ -530,8 +533,9 @@ function violin(m:Meta|Setup){
     seatStrings(pose);
     // Keep the shoulder cap and cuff on the very same shoulder,
     // elbow and wrist chain as the tendon and bone views.
-    dress??=seatedHands(group,contours,{fullSleeve:true,closeSkin:true});
+    dress??=seatedHands(group,contours,{fullSleeve:true,closeSkin:true},true);
     dress(pose,layer);
+    if(view===7&&layer!=="skin")study=pose;
     if(view===7&&layer==="skin"){
       coat??=playerTorso(group,stance);
       coat(pose);
@@ -660,7 +664,7 @@ function violin(m:Meta|Setup){
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
+  return {group,pose,live,release,resolveStrings,study:()=>study,flexure,bridge,contact,markers,focus,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
@@ -678,7 +682,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
   const initialAdapter=requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
-  const {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const {group,pose,live,release,resolveStrings,study,flexure,bridge,contact,markers,focus:hand,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const insets=handStudies(canvas,scene,group);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -810,6 +815,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       if(camera.near!==near||camera.far!==far){
         camera.near=near;camera.far=far;camera.updateProjectionMatrix();
       }
+      if(study())resolveStrings(0);
+      insets.draw(study());
       resolveStrings(2*controls.getDistance()/(camera.projectionMatrix.elements[5]*displayHeight));
       drawOverlay();
     }
@@ -861,7 +868,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       if(poseWaiting){poseWaiting=false;refresh()}
     }
   }
-  let thumbSide=false;
+  let thumbSide=false,dissection=false;
   function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
@@ -894,8 +901,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // through crossings so the violin stays still under the hands.
       // The live arm starts near the frog on G. Look over the hand
       // there so the bow clears the cheek and the top plate stays visible.
-      const up=(interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
-      const front=(interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
+      const up=(dissection?new V(-.19,-.235,.95):interactive?new V(-.2584,-.5274,.8094):new V(-.28,-.21,.93)).normalize();
+      const front=(dissection?new V(.815,.36,.47):interactive?new V(.3743,.7178,.5871):new V(.52,.6,.805)).projectOnPlane(up).normalize();
       const side=new V().crossVectors(up,front);
       group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
       if(interactive){
@@ -906,6 +913,15 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         size=Math.max(.961,1.39/camera.aspect);
       }
       controls.target.applyEuler(group.rotation);
+      if(dissection){
+        const side=camera.aspect>1.35;
+        insets.layout(side);
+        // Keep one consistent sweep through the phrase. Wide stages
+        // put the close views beside it, tall ones under the scroll.
+        size=side?Math.max(.94,1.86/camera.aspect):Math.max(1.43,1.26/camera.aspect);
+        if(side)controls.target.x+=size*camera.aspect*.162;
+        else controls.target.y-=size*(interactive?.184:.212);
+      }
       direction=new V(0,0,1);
     }
     if(view===8||view===9){
@@ -932,7 +948,9 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     // Look under the stick or neck when the player asks for the
     // opposing thumb. Keep a manual orbit through subsequent notes.
     const underside=(view===8||view===9)&&digit===4;
-    if(current!==view||thumbSide!==underside){thumbSide=underside;reset(view);return}
+    if(current!==view||thumbSide!==underside||dissection!==!!study()){
+      thumbSide=underside;dissection=!!study();reset(view);return;
+    }
     if(view===8||view===9){
       // Follow without disturbing the chosen orbit or magnification.
       const centre=hand.clone().applyEuler(group.rotation);
@@ -1173,12 +1191,12 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     controls.update();
   },dispose(){
     dead=true;cancelAnimationFrame(pending);observer.disconnect();controls.dispose();renderer.dispose();
-    release();scene.environment?.dispose();
+    insets.dispose();release();scene.environment?.dispose();
     scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line){
       child.geometry.dispose();
       for(const mat of [child.material].flat()){mat.map?.dispose();mat.dispose()}
     }});
-  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer="skin",digit?:number){
+  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer="tendons",digit?:number){
     if(!interactive||dead||recovering||document.hidden)return;
     // Poses can arrive faster than the first GPU pipeline compiles.
     // Let this same-camera frame reach the screen, then read the newest

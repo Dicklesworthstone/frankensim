@@ -270,7 +270,7 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
   const surface=seatedHands(scene,nails.digits.map(nail=>{
     const r=nail.jointWidth/2
     return {radii:[1.05*r,r,.82*r,.71*r],nail}
-  }),{fullSleeve:true,closeSkin:true})
+  }),{fullSleeve:true,closeSkin:true},true)
   const {color,position,normal}=scene.children[0].geometry.attributes
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})
@@ -293,6 +293,17 @@ test('G3 the dissection fits both live hands and colours only the loaded tendon 
     // At both extremes keep the loaded pads on the oblique strings
     // and the little finger on the tilted cane, even after a cutaway.
     surface(pose,'bones')
+    surface(pose,'tendons')
+    const [,detail,sleeve]=scene.getObjectByName('Cellist').children
+    assert(!sleeve.visible)
+    const tips=detail.geometry.attributes.position
+    const point=new Vector3()
+    for(const pad of pose.left.digits.filter(d=>d.probe.mask&&d.probe.force>0)){
+      let gap=Infinity
+      for(let j=0;j<tips.updateRanges[0].count/3;j++)
+        gap=Math.min(gap,point.fromBufferAttribute(tips,j).distanceTo(pad.contact))
+      assert(gap<.0002,'exposed fingertip misses the loaded string by '+gap+' m')
+    }
     surface(pose,'skin')
     const [flesh,,coat]=scene.getObjectByName('Hand surface').children
     assert(!coat.material.transparent)

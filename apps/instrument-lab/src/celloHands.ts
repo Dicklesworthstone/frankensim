@@ -209,7 +209,7 @@ export class Surface {
   // The nail bed follows the dorsal surface of the distal phalanx.
   // Sample the actual pad so a change of angle or load cannot detach
   // the corners. Roll the rim back under the paronychial folds.
-  nail(skin:Surface,first:number,phase:number) {
+  nail(skin:Surface,first:number,phase:number,cut=0) {
     const sides=16, start=this.vertices;
     // Ring, angular half-width, plate height, colour at the free edge.
     const rows=[
@@ -225,7 +225,7 @@ export class Surface {
     const c=pigment(NAIL), {point,u,v,n}=this;
     for(let i=0;i<rows.length;i++){
       const [row,arc,h,glow]=rows[i]!;
-      const low=Math.floor(row), t=row-low;
+      const low=Math.floor(row)-cut, t=row-cut-low;
       for(let j=0;j<sides;j++){
         const w=2*j/(sides-1)-1;
         const at=20*((.5*pi+w*arc-phase)/(2*pi)+2);
@@ -277,7 +277,7 @@ function bend(a:V,b:V,c:V,r:number,run:number):Ring[]{
   });
 }
 
-function finger(s:Surface,nails:Surface,c:DigitChain,thumb:boolean,phase:number,opposed:boolean) {
+function finger(s:Surface,nails:Surface,c:DigitChain,thumb:boolean,phase:number,opposed:boolean,distal=false) {
   const {origin:a,pip:b,dip:d,tip:e,radius:r}=c;
   const side=cross(c.across,c.normal);
   const mid=Math.min(b.distanceTo(d)*.46,opposed ? .009 : .013);
@@ -292,13 +292,16 @@ function finger(s:Surface,nails:Surface,c:DigitChain,thumb:boolean,phase:number,
     [between(d,e,.88),.56*r,.52*r],[between(d,e,.96),.36*r,.31*r],
     [e,.00003,.00003]
   ];
-  const first=s.tube(rings,side,SKIN,20,c,phase);
-
-  nails.nail(s,first,phase);
+  // The dissection leaves the last phalanx covered. Close the cut
+  // under the nail fold. Keep the exact loaded tip and nail bed.
+  const cut=distal?14:0;
+  if(distal)rings[cut]=[between(d,e,.09),.28*r,.28*r,.72];
+  const first=s.tube(distal?rings.slice(cut):rings,side,SKIN,20,c,phase);
+  nails.nail(s,first,phase,cut);
   return first;
 }
 
-function palm(hand:Hand){
+export function palm(hand:Hand){
   const {digits,wrist}=hand;
   const a=digits[0]!.origin,d=digits[3]!.origin;
   const across=axis(a,d);
@@ -486,7 +489,7 @@ function joint(s:Surface,a:V,b:V,c:V,side:V,r:number) {
 // An articulated player can supply its distal bone ends and hinge axes.
 // The bearing normal alone does not define either for an opposed thumb.
 export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
-                             links?:readonly {side:V;end:V}[]) {
+                             links?:readonly {side:V;end:V}[],pads?:Surface) {
   const {digits,wrist,elbow}=hand;
   const {across,dorsal,centre}=palm(hand);
   const wristAxis=axis(elbow,wrist);
@@ -552,8 +555,17 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
     const first=(t:number,h:number,y=0)=>guide(between(a,b,t),v1,h,y);
     const second=(t:number,h:number,y=0)=>guide(between(b,d,t),v2,h,y);
     const third=(t:number,h:number)=>guide(between(d,end,t),v3,h);
-    const forearm=(h:number)=>[offset(offset(canal,wristAxis,-.126),dorsal,h*1.4),
-      offset(canal,dorsal,h),offset(root,dorsal,h*.9)];
+    const forearm=(h:number)=>{
+      const start=offset(offset(canal,wristAxis,-.126),dorsal,h*1.4);
+      if(!pads)return [start,offset(canal,dorsal,h),offset(root,dorsal,h*.9)];
+      const back=dorsal.clone().projectOnPlane(wristAxis).normalize();
+      const centre=offset(wrist,wristAxis,-.15);
+      // Slip under the muscle belly instead of crossing its surface
+      // when the hand inclines relative to the radius and ulna.
+      return [offset(offset(centre,back,Math.sign(h)*.016),across,(i-1.5)*.002),
+        offset(offset(canal,wristAxis,-.046),back,h*1.19),
+        offset(canal,dorsal,h),offset(root,dorsal,h*.9)];
+    };
     function band(j:number,w:number,h:number,points:V[]){
       const pull=probe.pulls[j]!, shade=.64+1.45*pull/(pull+3);
       const path:Ring[]=[];
@@ -629,11 +641,71 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
         pulp(.945,.31),pulp(1,.01)],side,FAT,16,c);
       return;
     }
+    if(pads){finger(pads,pads,c,thumb,0,false,true);return}
     const pad=offset(c.contact,c.normal,-.006);
     s.tube([[offset(pad,c.normal,-.006),.0001],[offset(pad,c.normal,-.004),r*.48],
       [pad,r*.69],[offset(pad,c.normal,.003),r*.65],[offset(c.contact,c.normal,-.0002),r*.37],[c.contact,.0001]],
       side,FAT,14,c);
   });
+}
+
+// A partial dissection in the actual moving wrist frame. Shapes and
+// attachments are illustrative. Only the digit tendons in anatomyLayer
+// carry simulated tensions. The straps here are passive landmarks.
+function armStudy(s:Surface,hand:Hand,tendons:boolean){
+  const {wrist,elbow}=hand;
+  const {forward,across,dorsal}=palm(hand);
+  const shaft=axis(wrist,elbow);
+  const width=across.clone().projectOnPlane(shaft).normalize();
+  const back=cross(shaft,width);
+  if(back.dot(dorsal)<0)back.negate();
+  const arm=(mm:number,x:number,y:number)=>offset(offset(offset(wrist,shaft,.001*mm),
+    width,.001*x),back,.001*y);
+  const handAt=(mm:number,x:number,y:number)=>offset(offset(offset(wrist,forward,.001*mm),
+    across,.001*x),dorsal,.001*y);
+  if(!tendons)return;
+
+  // The radiocarpal and intercarpal ligaments meet at the triquetrum.
+  // Keep their V visible between the paths of the digital extensors.
+  const strap=(points:V[],side:V,w:number,color=LIGAMENT)=>
+    s.tube(points.map((p,i)=>[p,w*(i===0||i===points.length-1 ? .66 : 1),.00065]),side,color,10);
+  const apex=handAt(6,9,6);
+  strap([arm(9,-12,7),arm(4,-6,9.4),handAt(3,2,9),apex],forward,.0031);
+  strap([apex,handAt(10,1,9),handAt(13,-7,8.6),handAt(9,-18,6)],forward,.0027);
+
+  // Long muscle bellies narrow into tendons before reaching the wrist.
+  // Leave a window over the carpus on the extensor side. The radial
+  // pair reach MC2/3, the ulnar extensor ends on MC5. Opposite them
+  // the ulnar flexor seats on the pisiform.
+  function belly(x:number,y:number,start:number,w:number,root:number,colour:number){
+    const ring=(t:number,r:number,l=1):Ring=>[
+      arm(start+(244-start)*t,x*(1-t)+root*t,y*(1-.58*t)+Math.sign(y)*6*Math.sin(t*pi)),
+      .001*w*r,.00078*w*r,l];
+    s.tube([ring(0,.12,.79),ring(.12,.36),ring(.35,.72),ring(.54,.96),
+      ring(.66,1),ring(.81,.88),ring(.93,.55),ring(1,.16,.71)],width,colour,18);
+  }
+  for(const sign of [-1,1]){
+    belly(0,sign*14,83,13,-11*sign,0xa83e34);
+    belly(8,sign*13,106,9,4,0xbb4936);
+  }
+  for(const [x,y,start,insert,root] of [
+    [-19,10,63,-18,-19],[-13,13,48,-6,-13],[19,9,57,18,-3],
+    [-18,-10,55,-18,7],[19,-8,33,13,19]
+  ] as const){
+    const d=Math.sign(y);
+    belly(x,y,start,8,root,x>0?0xc75940:0xb84532);
+    const end=x>0&&y<0?handAt(6,13,-10):handAt(24,insert,6*d);
+    strap([arm(start+24,x+(root-x)*24/(244-start),y+d*2),arm(start+10,x,y+d),arm(start,x,y),
+      arm(23,x,y),arm(8,x,y),handAt(3,x,10*d),end],width,.0021,0xf6dfb6);
+  }
+  // Oblique extensor retinaculum and the roof of the carpal tunnel.
+  const arch=(d:number)=>Array.from({length:17},(_,i)=>{
+    const a=pi*(i/16-.5);
+    return d>0?arm(15-6*Math.sin(a),24*Math.sin(a),4+13*Math.cos(a)):
+      handAt(12,21*Math.sin(a),-8-9*Math.cos(a));
+  });
+  strap(arch(1),shaft,.0068,0xe9bb8a);
+  strap(arch(-1),forward,.0072,0xe9bb8a);
 }
 
 export function sleeve(s:Surface,hand:Hand){
@@ -746,12 +818,12 @@ function seatedSkin(group:T.Group,contours?:DigitSurface[],options?:SurfaceOptio
   };
 }
 
-export function seatedHands(parent:T.Group,contours?:DigitSurface[],options?:SurfaceOptions){
-  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours,options));
+export function seatedHands(parent:T.Group,contours?:DigitSurface[],options?:SurfaceOptions,dissectArm=false){
+  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours,options),dissectArm);
 }
 
 export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff,
-                      surface?:(group:T.Group)=>(pose:Posture)=>void){
+                      surface?:(group:T.Group)=>(pose:Posture)=>void,dissectArm=false){
   const group=new T.Group();
   group.name=name;
   parent.add(group);
@@ -772,8 +844,9 @@ export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothC
     if(skin.visible)drawSkin!(posture);
     else for(const hand of [posture.left,posture.right]){
       if(layer==="skin")handSkin(tissue,nacre,hand);
-      else anatomyLayer(tissue,hand,layer==="tendons");
-      sleeve(cloth,hand);
+      else anatomyLayer(tissue,hand,layer==="tendons",undefined,dissectArm?nacre:undefined);
+      if(dissectArm&&layer!=="skin")armStudy(nacre,hand,layer==="tendons");
+      else sleeve(cloth,hand);
     }
     tissue.finish();nacre.finish();cloth.finish();
   };

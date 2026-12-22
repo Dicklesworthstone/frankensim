@@ -1,6 +1,7 @@
 @import "@fontsource-variable/fraunces";
 @import "@fontsource-variable/inter";
 @import "@fontsource/jetbrains-mono/latin-400.css";
+@import "./violinInsets.css";
 #measure,#instant,#sliding .caps{text-transform:none}
 *{box-sizing:border-box}
 [hidden]{display:none!important}

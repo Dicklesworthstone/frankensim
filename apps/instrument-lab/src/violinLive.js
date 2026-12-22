@@ -1009,7 +1009,7 @@ function inspectDigit(p){
   }
   return idle?undefined:digit
 }
-let layer='skin'
+let layer='tendons'
 const guide=$('guide').textContent,tooltip=surface.title
 let view=-1,renderer,preparing,drawFrame=0,lane3d=0,stops3d=0
 function requestStage(){
