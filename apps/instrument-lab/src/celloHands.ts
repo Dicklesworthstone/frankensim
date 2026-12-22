@@ -636,7 +636,9 @@ const nailCards=human.digits.map((digit,i)=>{
   return bone;
 });
 
-function seatedSkin(group:T.Group){
+type DigitSurface=Parameters<ReturnType<typeof makeHandView>>[0]["poses"][number]["contour"];
+
+function seatedSkin(group:T.Group,contours?:DigitSurface[]){
   group.name="Hand surface";
   group.scale.setScalar(.001);
   const draw=makeHandView(group);
@@ -652,7 +654,7 @@ function seatedSkin(group:T.Group){
       return {id:5*i+d,d,left:i===0,bone:nailCards[d]!,
         joints:[ray.origin,ray.pip,ray.dip,ray.tip].map(q=>mm(q).toArray()),
         along:ray.across.toArray(),bend:ray.normal.clone().negate().toArray(),
-        opposed:false,shortNail:true,palmDown:true,
+        opposed:false,shortNail:true,palmDown:true,contour:contours?.[d],
         // Conform in the actual three-dimensional support frames below.
         active:false,pressure:probe.force,indent:1000*probe.depth,nailBend:0,
         deep:probe.pulls[0],shallow:probe.pulls[1],ligament:0};
@@ -699,8 +701,8 @@ function seatedSkin(group:T.Group){
   };
 }
 
-export function seatedHands(parent:T.Group){
-  return hands(parent,"Cellist",false,0xffffff,seatedSkin);
+export function seatedHands(parent:T.Group,contours?:DigitSurface[]){
+  return hands(parent,"Cellist",false,0xffffff,group=>seatedSkin(group,contours));
 }
 
 export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothColor=0xffffff,

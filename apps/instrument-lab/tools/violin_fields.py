@@ -1,6 +1,8 @@
 """Export Chaconne observations from the take's eight force and velocity pairs."""
 import argparse
+from dataclasses import replace
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -23,17 +25,17 @@ FRAME = RATE//100
 MODES = 12
 
 
-def surfaces(flux):
-    parts = patch_fluxes(shell.geometry(MESH.table.read_bytes()), flux[:, :MODES])
+def surfaces(flux, mesh=MESH):
+    parts = patch_fluxes(shell.geometry(mesh.table.read_bytes()), flux[:, :MODES])
     return normal_modes(((n, t, f) for name, n, t, f in parts if name.startswith(("top-", "back-"))),
                         repeated=True)
 
 
-def volume_motion(flux, neck):
-    parts = list(patch_fluxes(shell.geometry(MESH.table.read_bytes()), flux[:, :MODES]))
+def volume_motion(flux, neck, mesh=MESH):
+    parts = list(patch_fluxes(shell.geometry(mesh.table.read_bytes()), flux[:, :MODES]))
     top = [(n, t) for name, n, t, _ in parts if name.startswith("top-")]
     groups = [(name.split("-")[0], f) for name, _, _, f in parts]
-    fields, vents = integrated_flows(groups, shell.apertures(top, mesh=MESH),
+    fields, vents = integrated_flows(groups, shell.apertures(top, mesh=mesh),
                                      flux[:, :MODES], neck[:MODES])
     if len(vents) != 2 or set(fields) != {"top", "back", "rib"}:
         raise ValueError("exterior order mismatch")
@@ -212,16 +214,22 @@ def probes(src, body, samples, microphones, bars, bank=None):
     return frames, slip, q, scope, mean_square, edges, snapshots, histories, checksum.hexdigest()
 
 
-def export(basis, src, dest, steel, elements, gold=False, concert=False, *, recoil=False):
+def export(basis, src, dest, steel, elements, gold=False, concert=False, *, recoil=False,
+           performer=None, plates=None):
     if concert and (gold or not steel):
         raise ValueError("Concert requires the solid E")
     order = 32
     observation = {}
     metal = yellow_gold() if gold else None
     wires, _, sections = instrument(steel, metal=metal, concert=concert)
-    model = assembly(basis, wires, elements, observation, metal, concert=concert, recoil=recoil)
+    model = assembly(basis, wires, elements, observation, metal, concert=concert, recoil=recoil,
+                     plates=plates)
+    mesh = replace(MESH, table=plates) if plates is not None else MESH
     body, _, flux, neck, _ = model
     hands = np.load(src/"hands.npz")
+    for name in ("returns.f64","player.bin"):
+        if (name in hands) != bool(performer) or (src/name).is_file() != bool(performer):
+            raise ValueError("--performer must match the mechanical take")
     if (src/"normal-support.txt").read_text().strip() != "rigid fingerboard":
         raise ValueError("wrong normal support")
     position, control = hands["position"], hands["controls"]
@@ -242,11 +250,23 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     # player revision on the same clock would still play in sync.
     if gold:
         np.testing.assert_array_equal(drive[-11:-7], np.full(4, shielded_effusivity(metal)))
-    x, gestures, clock, events = plan(wires, len(hands["bars"])-1, 1., metal, concert)
+    if performer:
+        dest.mkdir()
+    x, gestures, clock, events = plan(wires, len(hands["bars"])-1, 1., metal, concert,
+                                      performer=performer, folder=dest, trial=hands.get("trial"))
     for actual, expected in zip((position, control, hands["bars"], hands["notes"]),
                                 (x, gestures, clock, events), strict=True):
         np.testing.assert_array_equal(actual, expected)
     del x, gestures
+    if performer:
+        # The waves see the second stop as well as the speaking one.
+        # Neither this boundary nor the ten-digit pose is in drive.bin.
+        for name in ("returns.f64", "player.bin"):
+            expected = str(hands[name])
+            if not hmac.compare_digest(digest(src/name), expected):
+                raise ValueError(f"Changed player file in recorded take ({name})")
+            if not hmac.compare_digest(digest(dest/name), expected):
+                raise ValueError(f"Different player during export ({name})")
     # Re-observe these exact loads. Refuse a stale take even if the clocks
     # agree. A fresh export can start directly from the mechanical solve.
     microphones, files = [], []
@@ -260,7 +280,8 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
         fields = probes(src, body, samples, [left, gallery, box], hands["bars"], bank)
         recordings = [bank.finish()[:2].T, gallery, box]
         del bank
-    dest.mkdir()
+    if not performer:
+        dest.mkdir()
     for seat, name in enumerate(("take", "gallery", "box")):
         wave = src/("room32.wav" if not seat else name+".wav")
         audio = recordings[seat] if concert else listen(src, model, order, seat)
@@ -295,7 +316,7 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     frames[:, 0] = position[:-1:10]
     frames[:, 1] = control[:-1:10, 0, 2]
     frames[:, 2:6] = control[:-1:10, :, 0]
-    shape = surfaces(flux)
+    shape = surfaces(flux, mesh)
     peak = float(abs(slip).max())
     if not (peak > 0 and np.isfinite(peak) and np.isfinite(frames).all()
             and np.isfinite(shape).all() and np.all(frames[:, 6:10] >= 0)):
@@ -322,8 +343,8 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     meta = dict(audio=files[0], gallery=files[1], box=files[2],
                 cycles=cycle_starts(hands["bars"]), windows=digest(dest/"cycles.bin"),
                 unisons=unisons(hands["bars"], cycles),
-                edges=digest(src/"edges.bin"), geometry=digest(MESH.table), basis=digest(basis),
-                board=True, volume=volume_motion(flux, neck),
+                edges=digest(src/"edges.bin"), geometry=digest(mesh.table), basis=digest(basis),
+                board=True, volume=volume_motion(flux, neck, mesh),
                 directions=direction.tolist(), hull=ConvexHull(direction).simplices.tolist(),
                 watts=peak_watts.tolist(), frequencies=(body[:, 0]/(2*np.pi)).tolist(),
                 radiated=energy, work=work,
@@ -336,6 +357,8 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
                 samples=samples, rate=RATE, vertices=len(shape), slipPeak=peak,
                 nut=NUT.tolist(), bridge=BRIDGE.tolist(), station=wires[:, 6].tolist(),
                 hair=bow(wires)[1][0], radii=[s[1] for s in sections], steel=steel, order=order)
+    if performer:
+        meta.update(player=str(hands["player.bin"]),returns=str(hands["returns.f64"]))
     if concert:
         pair = front_pair()
         meta.update(concert=True, sleeve=dict(string=sleeve[0], distance=sleeve[1], mass=sleeve[2]),
@@ -346,6 +369,11 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
                     cavityHz=5000)
         if recoil:
             meta["recoil"] = True
+        if plates is not None:
+            from violin_plates import BAND, seating
+            meta.update(cavityHz=BAND, graduation=seating(plates))
+            with (dest/"plates.tsv").open("xb") as out:
+                out.write(plates.read_bytes())
     if gold:
         # Compare a specific pair of measured volumes. Avoid claiming a
         # mass for unsegmented fittings or treating shell quadrature as CT.
@@ -385,7 +413,9 @@ if __name__ == "__main__":
     p.add_argument("--gold", action="store_true")
     p.add_argument("--concert", action="store_true")
     p.add_argument("--recoil", action="store_true", help="use the same free frame as the solve")
+    p.add_argument("--plates", type=Path, help="use the same graduated shell as the solve")
+    p.add_argument("--performer", type=Path, help="replay the same finger and grip solver as the take")
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
     args = p.parse_args()
     export(args.basis, args.src, args.dest, args.steel, args.elements, args.gold, args.concert,
-           recoil=args.recoil)
+           recoil=args.recoil, performer=args.performer, plates=args.plates)

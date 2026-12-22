@@ -32,6 +32,7 @@ class ShellMesh:
     clearance: float
     contacts: np.ndarray | None = None  # (string, bridge/nut, XYZ) in metres
     cavity_limit: float = CAVITY_LIMIT  # rad/m, also used for plug mass matching
+    upper_hz: float = 5000.  # supported range of the chosen structural basis
 
 
 DEFAULT = ShellMesh(TABLE, SHELL/"top-plate-fhole-conductance-outline-r24.tsv",
@@ -286,7 +287,7 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
 
     return enclosure.project(wet, vectors, parts, vent_layout(top, mesh), rule,
                              volume=volume, depth=depth, ports_at=ports_at, fixtures=fixtures,
-                             elements=elements, upper_hz=5000., cutoff=mesh.cavity_limit if matched else None)
+                             elements=elements, upper_hz=mesh.upper_hz, cutoff=mesh.cavity_limit if matched else None)
 
 
 def exterior(xyz, mesh=DEFAULT):

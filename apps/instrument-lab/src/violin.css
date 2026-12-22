@@ -90,6 +90,9 @@ nav button:hover,.micro button:hover,#angle button:hover,.lens button:hover,#pin
 .lens button+button{border-top:1px solid var(--line)}
 #angle{right:12px;bottom:12px;display:flex}
 #angle button{min-height:35px;padding:0 14px;font-size:12px}
+#anatomy{position:absolute;bottom:12px;right:12px;display:flex;border:1px solid var(--line);background:#081115e8;border-radius:8px;overflow:hidden}
+#anatomy button{min-height:36px;padding:0 12px;font-size:12px}
+#anatomy [aria-pressed=true]{background:var(--cool);color:#091617}
 #inset{left:12px;top:72px;width:clamp(108px,14%,165px);padding:8px}
 #miniature{width:100%}
 #strain{font:12px var(--mono);color:var(--amber)}
@@ -145,6 +148,15 @@ h2{font-size:32px;margin:6px 0 8px}
 #description{font-size:14px;line-height:1.5}
 .meters,#sliding,#scale,#lab{border-top:1px solid var(--line);padding-top:10px}
 .meters p,#sliding p,small{color:var(--cool)}
+#digit{font-size:13px;font-variant-numeric:tabular-nums}
+#digit>label,#digit>div{display:flex;justify-content:space-between;align-items:center;gap:4px}
+#digit select{max-width:45%;height:32px;font-size:13px}
+#padSite{color:var(--cool)}
+#digit>div{margin-top:5px;color:var(--dim)}
+#digit b{font:12px var(--mono);color:#fff}
+#tension>span{width:25%;font:11px var(--mono);background:#203137;border-radius:3px;overflow:hidden;text-align:center;padding:3px 0 0}
+#tension b{display:block;margin:2px 0}
+#tension>span:after{content:"";display:block;height:3px;background:var(--ink);transform-origin:left;transform:scaleX(var(--pull))}
 #strings{margin-top:8px}
 .string{display:grid;grid-template-columns:20px 1fr 70px;align-items:center;gap:10px;min-height:23px;font:13px var(--mono)}
 .string output{text-align:right;font-size:13px}
@@ -297,6 +309,10 @@ main:has(#expand[aria-pressed=true]) #lab{grid-column:2;grid-row:1/5}
   #inset{left:6px;top:60px;width:78px;font-size:10px;padding:3px}
   #strain{font-size:9px}
   #angle{right:6px;bottom:6px}#angle button{padding:0 8px}
+  #anatomy{right:6px;bottom:6px}#anatomy button{padding:0 6px;font-size:11px}
+  nav:has(button:nth-child(9):not([hidden])){grid-template-columns:repeat(12,minmax(0,1fr))}
+  #views:has(button:nth-child(9):not([hidden])) button{grid-column:span 3}
+  #views:has(button:nth-child(9):not([hidden])) button:nth-child(n+9){grid-column:span 4}
   .tools{left:6px;bottom:6px;font-size:9px;max-width:41%}
   #options{padding:6px 0;font-size:11px;gap:6px;min-height:47px;flex-wrap:nowrap}
   #options button{flex:none;padding:0 7px;font-size:12px}

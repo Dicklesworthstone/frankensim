@@ -1,0 +1,335 @@
+"""Chaconne motor plan for the common bowed-string player.
+
+The score gives the pitches, desired wrist roll and bowing. The pads
+determine when a stop speaks, whether it seats and how much of the load
+actually reaches the ribbon. All positions here are SI, times in ms.
+"""
+import json
+
+import numpy as np
+
+import cello_player as hand
+from violin_player import OPEN
+
+
+# The same adult skeleton, with a closer hand frame in high positions.
+# A wide pad can bear across two neighbouring strings. Its two string
+# stations need not coincide, particularly at the shorter G.
+REACH = hand.Reach(np.array([-.040,-.012,.012,.035]),
+                   np.array([.026,.019,.018,.018]),
+                   np.arange(10,37)*.005, fifth=.005, change=.10,
+                   stagger=True, sustain_pair=True)
+PREPARE = 150
+CARD = json.loads((hand.DATA/"instruments/descriptions/violin/cannone-live.json").read_text())
+HOLD = CARD["hold"] | CARD["recital_fingers"]
+
+
+def notation(notes, bars):
+    score = np.asarray(notes, dtype=int).copy()
+    score[:,3] += np.asarray(OPEN)[score[:,2]]
+    return np.column_stack((score, np.searchsorted(bars,score[:,0],side="right")))
+
+
+def board(nut, bridge):
+    """The fingers reach across the board from the treble side."""
+    origin = nut.mean(axis=0)
+    along = bridge.mean(axis=0)-origin
+    along[0] = 0.
+    along /= np.linalg.norm(along)
+    basis = np.array([[1.,0.,0.],along,[0.,along[2],-along[1]]])
+
+    def placement(wires,radii,k,stop):
+        point = nut[k]+(bridge[k]-nut[k])*(stop/wires[k,0])
+        # Same linear string clearance as the interactive fingerboard.
+        return (point-origin)@basis.T+[0.,0.,radii[k]], CARD["clearance_slope"]*stop
+    return origin,basis,placement
+
+
+def wrist(score,stops,left,fingers,control,wires):
+    """One rolling hand, including fifths and held notes under a trill.
+
+    Follow the uppermost seated voice. A finger preparing a new station
+    must not carry a previous one's roll through the shift.
+    """
+    turn = np.zeros(len(control))
+    for (a,b,k,_,_),stop in zip(score,stops,strict=True):
+        if not stop.finger:
+            continue
+        i = stop.finger-1
+        j = left.assigned[a,i]
+        if j < 0:
+            continue
+        seated = ((left.assigned[a:b,i]==j) &
+                  (fingers[a:b,i,3]>=left.rows[a:b,i,3]))
+        ask = (1.-control[a:b,k,0])*wires[k,0]-stop.stop
+        turn[a:b][seated] = ask[seated]
+    # Blend the release of one finger's roll into the next one's pickup.
+    return hand.soften(turn,9)
+
+
+def changes(score,position,control):
+    """Clear a leap on the preceding draw. Preserve the bass attack.
+
+    A three-note roll pivots over its middle string. A leap to a new
+    pair needs flight time instead, longest at the tip of the bow.
+    """
+    def remaining(j,a):
+        start,_,k = score[j,:3]
+        # Two skips can bracket one short note. Count the actual time
+        # left after the first landing, not the original note length.
+        contacts = np.flatnonzero(control[start:a,k,3])
+        reserve = max(43,int(.34*(a-start)))
+        return max(0,a-start-contacts[reserve-1]-1) if len(contacts)>reserve else 0
+
+    def arrival(j,a):
+        _,end,k = score[j,:3]
+        contacts = np.flatnonzero(control[a:end,k,3])
+        # A finger leaving early for a new stop can shorten the
+        # available landing even when the next stroke is still far off.
+        return min(int(.32*(end-a)),max(0,contacts[-43]-1)) if len(contacts)>43 else 0
+
+    groups = list(hand.phrases(score))
+    for (previous,old),(a,new) in zip(groups,groups[1:]):
+        before = {score[i,2]:i for i in old}
+        after = {score[i,2]:i for i in new}
+        common = before.keys() & after.keys()
+        through = bool(set(old) & set(new))
+        # At the crest of the first arpeggio the outside note leads
+        # each stroke. The middle A returns on the very next attack.
+        # Roll off the outside wire towards A. Lifting the whole pair
+        # here can take more than half the middle note away.
+        if (len(before)==2 and len(after)==1 and 110<=score[new[0],4]<=116
+                and 2 in before and before.keys()|after.keys()=={1,2,3}):
+            outside, = before.keys()-{2}
+            n=min(108,remaining(before[outside],a),int(.72*(a-previous)))
+            if n:
+                control[a-n:a,outside,3]*=hand.ease((np.arange(n,0,-1)/n-.58)/.42)
+            continue
+        if common and (through or len(before)+len(after)<4 or len(common)==2):
+            if len(before)==len(after)==2 and len(common)==1:
+                # Use the time on this pair, not the whole duration of
+                # either note. The inner pair of a four-note roll can
+                # last only half as long as the bass. Keep its contact.
+                # Start the first roll at the heel, with little lever
+                # arm. Turn about the D string without a second attack.
+                roll = 58 if previous == 0 and score[old[0],4] == 1 else 108
+                if score[old[0],4] == 176:
+                    # The hand has moved close to the frog for these
+                    # three-note chords. Turn through A without a break.
+                    roll = 60
+                for k in before.keys()-common:
+                    n = min(roll,remaining(before[k],a),int(.72*(a-previous)))
+                    if not n:
+                        continue
+                    control[a-n:a,k,3] *= hand.ease((np.arange(n,0,-1)/n-.58)/.42)
+                for k in after.keys()-common:
+                    n = min(roll,int(.72*(min(score[j,1] for j in new)-a)))
+                    if not n:
+                        continue
+                    control[a:a+n,k,3] *= hand.ease((np.arange(n)/n-.58)/.42)
+            continue
+        gap = min(abs(i-j) for i in before for j in after)
+        travel = max(1,gap)-1+.5*(len(before)+len(after)-2)
+        if travel:
+            # Rest-to-rest sweep at an assumed 45 m/s². Even at the
+            # heel the wrist needs time to roll across a skipped string.
+            dt = max(110,int(np.ceil(1000*np.sqrt(6*.28*travel*(position[a]+.04)/45))))
+            early = min(remaining(j,a) for j in before.values())
+            late = min(arrival(j,a) for j in after.values())
+            free = min(early,dt)
+            wait = min(late,dt-free)
+            for k,j in before.items():
+                t = score[j,0]
+                control[t:a,k,3] *= hand.ease((np.arange(a-t,0,-1)-free)/min(38,max(12,(a-t)//6)))
+            if wait:
+                for k,j in after.items():
+                    n = min(wait+18,score[j,1]-a)
+                    control[a:a+n,k,3] *= hand.ease((np.arange(n)-wait)/18.)
+
+
+def attacks(left,score,control):
+    """An impulse on arrival, then only the squeeze needed for the hold.
+
+    Kinoshita et al. (2009), PMID 19603895, motivate the dependence
+    on tempo, finger and dynamic. Pulse widths and forces here describe
+    a player, not measurements of the soloist.
+    """
+    for i,events in enumerate(left.presses):
+        for event in events:
+            if event.last is None:
+                continue
+            a,b = event.begin,event.end
+            j = event.indexes[0]
+            start,end,k = score[j,:3]
+            effort = min(1.,control[start:end,k,3].max()/1.7)
+            strength = (.72+.48*effort)*(1.,.97,.85,.78)[i]
+            pulse = hand.ease(np.arange(b-a)/9.)*hand.ease((76.-np.arange(b-a))/52.)
+            # Preserve the reaction of the string(s) and the lift planned
+            # by the shared player. Change the excess finger force only.
+            rows = left.rows[a:b,i]
+            action,tension,l,r = rows[:,3:7].T
+            seated = hand.seat_force(tension,action,l,l+r)
+            if j == 0 and score[j,4] == 1 and b > end:
+                # Relax the bass in place before lifting the pad.
+                release = min(130,b-end)
+                rows[-release:,7] *= 1.-hand.ease(np.arange(release)/release)
+            excess = np.maximum(0.,rows[:,7]-seated)
+            rows[:,7] += excess*(strength*(.86+.90*pulse)-1.)
+
+
+def bow_hold(origin,basis):
+    """Three middle links curl around the cane. The little tip rests on top."""
+    geometry = hand.posture(origin,basis)
+    cards = hand.GRIP.copy()
+    cards[3,9:] = 0.
+    # The recital grip curls further around the same bow. The fulcrum
+    # is the inner face of each middle link, offset from the bone. Both
+    # the motor command and the rendered digit need the unloaded reach.
+    angle = np.deg2rad(HOLD["bearing_degrees"])
+    geometry["contact"] = np.column_stack((
+        cards[:,9:],np.array(HOLD["cane_height_m"])-.00054,
+        HOLD["cane_radius_m"],angle)).tolist()
+    for i,base in enumerate(np.deg2rad(HOLD["base_degrees"])):
+        length,s,h = cards[i,[0,9,10]]
+        a = angle[i]
+        geometry["grasp"][i] = [length*np.cos(base)+s*np.cos(a)-h*np.sin(a),
+                                length*np.sin(base)+s*np.sin(a)+h*np.cos(a)]
+    geometry["grasp"][3] = HOLD["little_span_drop_m"]
+    return cards,geometry
+
+
+def grip_drive(target,weight,distance,balance,cards,geometry,*,commands=None,trial=None):
+    """Recruit continuously through each reversal, including the initial hold.
+
+    A trial selects the muscles, never the load delivered by a pad. Let
+    the shared finger solver replay the selection without resetting at
+    a bow change. The four recorded loads are an independent check.
+    """
+    if trial is None and commands is None:
+        return hand.recruitment(target,weight,distance,balance=balance)
+    if trial is not None:
+        if trial.shape != (len(target),5) or not np.isin(trial[:,0],hand.EFFORT).all():
+            raise ValueError("Wrong duration or effort in bow rehearsal")
+        selected = np.empty_like(target)
+    else:
+        choices = np.empty((len(target),len(hand.EFFORT),4))
+    for i,effort in enumerate(hand.EFFORT):
+        if trial is not None and not (trial[:,0]==effort).any():
+            continue
+        drive = hand.recruitment(target*effort,weight,distance,balance=balance)
+        if trial is None:
+            choices[:,i] = drive
+        else:
+            use = trial[:,0]==effort
+            selected[use] = drive[use]
+    if trial is not None:
+        return selected
+    arm,share = hand.bearings(target,distance)
+    with commands.open("xb") as out:
+        for part in (hand.EFFORT,np.column_stack((cards,geometry["grasp"],hand.LEVERS)),
+                     np.column_stack((weight*balance,arm,share,choices.reshape(len(target),-1)))):
+            np.asarray(part,dtype="<f8").tofile(out)
+
+
+def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial=None):
+    """Realise the prepared posture and the entire score without resets."""
+    position,control,bars,notes,strokes,crossings = plan()
+    score = notation(notes,bars)
+    stops = hand.fingering(score,strokes,wires,OPEN,
+                           on_string=dict(enumerate(score[:,2])),reach=REACH)
+    nut,bridge = (p[:,[0,2,1]]*[1,1,-1] for p in (nut,bridge))
+    origin,basis,placement = board(nut,bridge)
+    # Let the low D ring while the bow moves onto F/A. Extend only
+    # the finger's tenure, leaving the end of bow contact in the score.
+    seats = score
+    if (len(score) >= 3 and score[0,4] == 1 and score[0,2] == 0 and score[0,3] == 62
+            and stops[0].position == stops[1].position):
+        seats = score.copy()
+        # The shared player unloads eight ms before the end of a note.
+        seats[0,1] = min(740+8,score[2,1]-135)
+    left = hand.prepare(seats,stops,len(position)-1,wires,radii,crossings,
+                        strokes=strokes,reach=REACH,placement=placement,
+                        final_bar=257,prelude=False)
+    # Rehearse the crossing at the frog, not just the speed along the
+    # hair. A quick turn at the tip can demand too much hand travel.
+    # Shorten the lever at both ends of that stroke, allowing 0.17 m/s
+    # for changes in the neighbouring draws. Keep the same finger plan.
+    limits = np.full(len(position),.595)
+    speed_limit = HOLD["sweep_speed_mps"]
+    for _ in range(6):
+        hand.coordinate(score,control,position,left,prelude=False)
+        changes(score,position,control)
+        frog,angle,lift,distance = hand.right_arm(control,position,wires,radii,
+                                                  nut=nut,bridge=bridge,offsets=offsets)
+        speed = np.linalg.norm(np.diff(frog,axis=0),axis=1)*1000.
+        fast = np.flatnonzero(speed > speed_limit)
+        if not len(fast):
+            break
+        lever = np.minimum(position[fast],position[fast+1])
+        cap = lever*(speed_limit-.17)/speed[fast]
+        limits[fast] = np.minimum(limits[fast],np.maximum(.125,cap))
+        position,control = plan(limits)[:2]
+    else:
+        raise ValueError(f"Bow hand cannot make the crossing at {speed.argmax()} ms")
+    attacks(left,score,control)
+
+    def prepared(x):
+        return np.concatenate([np.repeat(x[:1],PREPARE,axis=0),x])
+
+    fingers = hand.simulate(solver,folder,"stopping",hand.LINKS,prepared(left.rows),
+                            line_impedance=np.sqrt(wires[:,1]*wires[:,2]))
+    motion = fingers[PREPARE:,:,:12]
+    turn = wrist(score,stops,left,motion,control,wires)
+    ends = CARD["return"]
+    losses = np.full(4,-np.log(ends["pad"])/(2*np.pi))
+    _,_,*paths = hand.string_ends(control,score,stops,left,motion,wires,losses,
+                                  roll=turn,pad_loss=fingers[PREPARE:,:,12:],
+                                  nut_return=ends["nut"])
+    with (folder/"returns.f64").open("xb") as out:
+        if commands is not None:
+            # The rehearsal includes the silent time in which the
+            # performer settles the bow hold before the first draw.
+            first = np.stack([path[0] for path in paths],axis=-1)
+            np.repeat(first[None],PREPARE,axis=0).astype("<f8").tofile(out)
+        np.stack(paths,axis=-1).astype("<f8",copy=False).tofile(out)
+    del paths
+
+    # Ablitzer et al. (2012), Table III, B1. Balance measured from
+    # the stick end. The leather starts in front of the 51 mm heel.
+    balance = HOLD["balance_m"]-HOLD["heel_m"]-hand.THUMB_AT
+    target = control[:,:,3].copy()
+    weight = HOLD["mass_kg"]*9.80665*np.cos(np.deg2rad(HOLD["tilt_degrees"]))*np.cos(angle)
+    cards,geometry = bow_hold(origin,basis)
+    drive = grip_drive(prepared(target),prepared(weight),prepared(distance),balance,
+                       cards,geometry,commands=commands,trial=trial)
+    if commands is not None:
+        if np.any(control[0,:,2:]):
+            raise ValueError("Rehearsal must begin at rest")
+        return position,control,bars,notes
+    rows = hand.grip_rows(drive)
+    rows[:,:,:2] = geometry["grasp"]
+    grip = hand.simulate(solver,folder,"grip",cards,rows)
+    reaction = hand.press_bow(control,distance,weight,grip[PREPARE:],rehearsed=True,
+                              balance=balance)
+    if reaction.min()<0.:
+        raise ValueError("The thumb cannot pull on the bow")
+    if trial is not None:
+        if trial[:PREPARE,1:].any():
+            raise ValueError("Unexpected contact before the first draw")
+        different = np.flatnonzero((control[:,:,3] != trial[PREPARE:,1:]).any(axis=1))
+        if different.size:
+            raise ValueError(f"Grip rehearsal differs from fresh replay at {different[0]} ms")
+
+    rows = np.zeros((len(grip),2,8))
+    rows[:,:,:2] = hand.SUPPORT
+    rows[:,:,5:7] = 1.
+    rows[:,0,7] = HOLD["thumb_rest_n"]+HOLD["opposition"]*fingers[:,:,4].sum(axis=1)
+    rows[:PREPARE,1,7] = grip[:PREPARE,:,4].sum(axis=1)+weight[0]
+    rows[PREPARE:,1,7] = reaction
+    thumbs = hand.simulate(solver,folder,"thumbs",hand.THUMB.repeat(2,axis=0),
+                           rows,opposition=True)
+    player = hand.Performance(left,motion,turn,frog,angle,lift,distance,target,
+                              [stop.wire for stop in stops])
+    player.save(folder/"player.bin",control,grip[PREPARE:],thumbs[PREPARE:],
+                geometry=geometry)
+    return position,control,bars,notes

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {Vector3} from "three";
 import {flex} from "../src/violinBridge.ts";
+import {stoppedPath} from "../src/violinHands.ts";
 import {barEnd,checkRecording,Cycle,Probes,PageWindow,detailPage,unpackContact,releases,volumeFlow,pairAngle,transferTime} from "../src/violinReplay.ts";
 
 test("G3. A stereo clock belongs only to the Concert front pair",()=>{
@@ -31,6 +32,21 @@ test("G3. Switch readings at a bar, inside a study and after the final lift",()=
     assert.equal(target,(384000+n)/96000);
     assert.equal(transferTime(b,a,target,0),t);
   }
+});
+
+test("G3. A shared stop bends both sloping wires, never a free neighbour or a lifted span",()=>{
+  const nut=new Vector3(1,0,0),bridge=new Vector3(0,1,.125);
+  const finger=(t,travel,mask)=>({probe:{mask,travel,depth:.002},contact:new Vector3(.8,t,.001)});
+  const digits=[finger(.5,.004,6),finger(.25,.001,4),finger(.5,.003,2),finger(.75,.003,4)];
+  const hand={along:new Vector3(0,1,0),up:new Vector3(0,0,1),left:{digits}};
+  const path=i=>stoppedPath(nut,bridge,i,hand);
+  const open=[nut,bridge],mid=new Vector3(.5,.5,.0625-.004);
+  assert.deepEqual(path(0),open);
+  assert.deepEqual(path(1),[nut,mid,bridge]);
+  assert.deepEqual(path(2),[nut,mid,new Vector3(.25,.75,.09375-.003),bridge]);
+  assert.deepEqual(path(3),open);
+  for(const f of digits)f.probe.travel=0;
+  assert.deepEqual(path(2),open);
 });
 
 test("G1. Both wires in a double stop touch the same hair plane, even with different gauges",()=>{

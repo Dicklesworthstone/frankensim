@@ -6,8 +6,9 @@ import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
 import {film} from "./clarinet/toscaOptics";
 import {rose,wavefront} from "./violinRadiation";
-import {liveHand,violinist,type HandStudy} from "./violinHands";
-import {hands,type Layer} from "./celloHands";
+import {liveHand,stoppedPath,violinist,type HandStudy} from "./violinHands";
+import {seatedHands,type Layer} from "./celloHands";
+import fingernails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
 import type {Gesture} from "./celloPlayer";
 import {type Meta, type Field, names, palette, pairAngle, volumeFlow} from "./violinReplay";
 import table from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv?raw";
@@ -17,7 +18,7 @@ import seams from "../../../data/instruments/geometry/violin-cannone-guarneri-17
 import tailblock from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/tail-block-sections.tsv?raw";
 
 export type Display={arrows:boolean;wire:boolean;axes:boolean;isolate:boolean;gain:number;string:number;sample:number;frame:number;playing:boolean;coordinates?:Float32Array;
-  gesture?:Gesture;layer?:Layer};
+  gesture?:Gesture;layer?:Layer;digit?:number};
 type Part={name:string;vertices:T.Vector3[];normals:T.Vector3[];faces:number[];thickness:number};
 const V=T.Vector3;
 const vec=(p:number[])=>new V(p[0],p[2],-p[1]!);
@@ -201,7 +202,7 @@ function batch(group:T.Group,movable:T.Mesh[]=[]){
   }
 }
 
-type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source">&{hand?:HandStudy};
+type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source"|"graduation">&{hand?:HandStudy};
 function violin(m:Meta|Setup){
   const group=new T.Group(),front=new T.Group(),back=new T.Group(), fittings=new T.Group();
   const structure=new T.Group();group.add(structure);
@@ -240,6 +241,14 @@ function violin(m:Meta|Setup){
   // Pick one actual vertex per 26 mm square on each plate. Shared seams
   // already have the area-weighted velocities of both patches.
   const probes=new Map<string,{i:number;normal:T.Vector3;v:number}>();
+  // The plate midsurfaces are common. Their skins seat the rib, post,
+  // bar and bridge at slightly different points in the lighter build.
+  const seats:{piece:Part;mesh:T.Mesh;rest:T.Vector3[];base:T.BufferGeometry;light?:T.BufferGeometry}[]=[];
+  function attach(piece:Part,material:T.Material){
+    const base=solid(piece),mesh=object(structure,base,material);
+    seats.push({piece,mesh,rest:piece.vertices.map(p=>p.clone()),base});
+    return mesh;
+  }
   for(const p of parts){
     if(p.name.startsWith("top-") || p.name.startsWith("back-")){
       const start=panels.length;
@@ -249,10 +258,10 @@ function violin(m:Meta|Setup){
       });
       panels.push(...p.vertices);
       indices.push(...p.faces.map(i=>i+start));
-    }else if(p!==wooden)object(structure,solid(p),p.name==="rib"?maple:pale);
+    }else if(p!==wooden)attach(p,p.name==="rib"?maple:pale);
   }
   const bridgeWood=new T.MeshStandardMaterial({map:bareMaple,roughness:.62,side:T.DoubleSide});
-  const carved=object(structure,solid(wooden),bridgeWood);
+  const carved=attach(wooden,bridgeWood);
   if("vertices" in m&&panels.length!==m.vertices)throw Error("Plate probe order does not match the violin");
   const skin=new T.BufferGeometry().setFromPoints(panels);
   skin.setIndex(indices);
@@ -323,9 +332,19 @@ function violin(m:Meta|Setup){
     rod(fittings,tail.clone().lerp(b,.015),b.clone().lerp(tail,.68),.00066,new T.MeshStandardMaterial({color:[0x992713,0x472e94,0x294096,0xa27b2a][i]!}));
     const pin=object(fittings,new T.SphereGeometry(.0016),gold);pin.position.copy(tail);
     const ring=object(fittings,new T.TorusGeometry(.0021,.00036,8,32),silver);ring.position.copy(tail);
-    return rod(wires,b,nuts[i]!,m.radii[i]!,silver);
+    // A continuous open wire, or at most five spans under four pads.
+    // Reuse the cylinder and finish. Hidden spans cost no draw calls.
+    const open=rod(wires,nuts[i]!,b,m.radii[i]!,silver);
+    const spans=[open];
+    for(let j=0;j<4;j++){
+      const part=open.clone();
+      part.visible=false;
+      wires.add(part);
+      spans.push(part);
+    }
+    return spans;
   });
-  batch(headstock);batch(fittings,afterlength);batch(inner);batch(structure,[carved]);
+  batch(headstock);batch(fittings,afterlength);batch(inner);
   // Keep this fitting out of the batch. The matched instruments have
   // bare afterlengths. The solver treats the short sleeve as a point mass.
   const sleeve=object(fittings,new T.CylinderGeometry(1,1,1,24),gold);
@@ -372,6 +391,7 @@ function violin(m:Meta|Setup){
     surfaces.push({part,original,alloy,woodGeometry,goldGeometry});
   });
   function release(){
+    for(const s of seats)if(s.light)(s.mesh.geometry===s.base?s.light:s.base).dispose();
     for(const [wood,metal] of finishes){wood.map?.dispose();wood.dispose();metal.dispose()}
     for(const s of surfaces)if(s.woodGeometry!==s.goldGeometry)
       (s.part.geometry===s.woodGeometry?s.goldGeometry:s.woodGeometry).dispose();
@@ -384,11 +404,24 @@ function violin(m:Meta|Setup){
   });
   let installed:Setup|undefined;
   function fit(meta:Setup){
-    if(installed?.material!==meta.material||!installed)
+    if(installed?.material!==meta.material||installed?.graduation!==meta.graduation||!installed){
       for(const {part,original,alloy,woodGeometry,goldGeometry} of surfaces){
         part.material=meta.material?alloy:original;
         part.geometry=meta.material?goldGeometry:woodGeometry;
       }
+      for(const s of seats){
+        const {name,vertices}=s.piece;
+        // The strain view shares these reference vertices. Keep the
+        // coordinates in place through Concert / matched / gold changes.
+        if(meta.graduation){
+          const xyz=meta.graduation.nodes[name];
+          if(xyz?.length!==3*vertices.length||!xyz.every(Number.isFinite))
+            throw Error("Incomplete seating of "+name);
+          vertices.forEach((v,i)=>v.set(xyz[3*i]!,xyz[3*i+2]!,-xyz[3*i+1]!));
+          s.mesh.geometry=s.light??=solid(s.piece);
+        }else vertices.forEach((v,i)=>v.copy(s.rest[i]!));
+      }
+    }
     installed=meta;
     sleeve.visible=!!meta.sleeve;
     if(meta.sleeve){
@@ -430,7 +463,7 @@ function violin(m:Meta|Setup){
     const minimum=Math.min(.00095,pixel*.53);
     for(let i=0;i<4;i++){
       const r=Math.max(radii[i]!,minimum)/m.radii[i]!;
-      strings[i]!.scale.set(r,1,r);
+      for(const span of strings[i]!)span.scale.set(r,span.scale.y,r);
       // Leave clearance for the coloured silk winding.
       const tail=Math.max(radii[i]!,Math.min(.00053,minimum))/m.radii[i]!;
       afterlength[i]!.scale.set(tail,1,tail);
@@ -454,23 +487,51 @@ function violin(m:Meta|Setup){
   });
   const teal=new T.Color(0x2edbc3),amber=new T.Color(0xff8234),zero=new T.Color(0x102332);
   const player=violinist(sections(neck));
+  // Thumb first, millimetres. Estimate the soft envelope from the
+  // measured joint width. Only the solved pads set contact and force.
+  const contours=fingernails.digits.map(nail=>{
+    const r=nail.jointWidth/2;
+    return {radii:[1.05*r,r,.82*r,.71*r],nail};
+  });
   const perform="hand" in m&&m.hand?liveHand(m.hand):undefined;
-  let dress:ReturnType<typeof hands>|undefined;
+  let dress:ReturnType<typeof seatedHands>|undefined;
   const focus=new V();
+  const axisY=new V(0,1,0),direction=new V();
+  function seatStrings(pose?:ReturnType<typeof player>){
+    strings.forEach((spans,i)=>{
+      const nut=nuts[i]!,end=bridge[i]!;
+      const path=pose?stoppedPath(nut,end,i,pose):[nut,end];
+      if(path.length===2&&!spans[1]!.visible)return;
+      spans.forEach((span,j)=>{
+        span.visible=j+1<path.length;
+        if(!span.visible)return;
+        const a=path[j]!,b=path[j+1]!;
+        direction.subVectors(b,a);
+        span.position.copy(a).lerp(b,.5);
+        span.scale.y=direction.length()/nut.distanceTo(end);
+        span.quaternion.setFromUnitVectors(axisY,direction.normalize());
+      });
+    });
+  }
   function musician(view:number,layer:Layer="skin",g?:Gesture){
-    if(view<7||!g){dress?.(undefined,layer);return}
+    if(view<7||!g){
+      if(dress){dress(undefined,layer);seatStrings()}
+      return;
+    }
     const pose=player(g);
+    seatStrings(pose);
     // The sleeve fades at its upper edge. Only opaque anatomy casts
     // onto the instrument in the cinematic shadow pass.
-    dress??=hands(group,"Violinist",false,0x405972);
+    dress??=seatedHands(group,contours);
     dress(pose,layer);
     // The player reports the hair underside at the frog. Keep the shaft
     // and the pad contact on the same tangent, including in flight.
     stick.quaternion.setFromUnitVectors(new V(-1,0,0),pose.stick);
     stick.position.copy(pose.frog).addScaledVector(pose.out,-.00048);
-    if(view===8)focus.copy(pose.frog).addScaledVector(pose.out,.027).addScaledVector(pose.stick,.016);
+    if(view===8)focus.copy(pose.frog).addScaledVector(pose.out,.037).addScaledVector(pose.stick,.016);
     if(view===9)focus.copy(pose.left.digits[1]!.contact).lerp(pose.left.digits[2]!.contact,.5)
       .addScaledVector(pose.up,.019);
+    return pose;
   }
   const tint=new T.Color();
   function pose(field:Field,r:Float32Array,view:number,mode:number,options:Display){
@@ -510,7 +571,8 @@ function violin(m:Meta|Setup){
     const clearance=load?0:.0005*field.carry[at+1]!;
     const lo=Math.min(2,Math.floor(index));
     bow(index,weights[lo]!>0&&weights[lo+1]!>0,r[0]!,clearance,true);
-    musician(view,options.layer,options.gesture);
+    const body=musician(view,options.layer,options.gesture);
+    const pad=body&&options.digit!==undefined?(view===9?body.left:body.right).digits[options.digit]?.contact:undefined;
     for(let i=0;i<4;i++){
       // Signed power, instantaneous in a cycle and averaged in the overview.
       // Positive power points into the body. Length saturates at 40 mm.
@@ -541,7 +603,7 @@ function violin(m:Meta|Setup){
       for(const p of probes.values())p.v=speeds[p.i]!;
       colors.needsUpdate=true;
     }
-    return {strain:result,air:radiation.reading()};
+    return {strain:result,air:radiation.reading(),pad};
   }
   function bow(index:number,pair:boolean,travel:number,clearance:number,centred:boolean){
     const lo=Math.min(2,Math.floor(index)),frac=index-lo;
@@ -778,8 +840,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
-    room.visible=portrait||view===5||view===7;
-    group.rotation.z=portrait?(narrow?-.66:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49;
+    room.visible=portrait||view===5;
+    group.rotation.set(0,0,portrait?(narrow?-.66:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49);
     controls.target.set(0,portrait?-.021:close?-.08:-.09,close?.046:.013).applyEuler(group.rotation);
     let size=portrait?(narrow?Math.max(.64,.54/camera.aspect):Math.max(.43,.729/camera.aspect)):close?.112:.464;
     let direction=portrait?new V(-.07,-.39,1):close?new V(.58,-.70,.86):new V(-.24,-.27,1);
@@ -801,16 +863,22 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       direction=new V(.32,-.63,.8);
     }
     if(view===7){
-      group.rotation.z=narrow?-.93:-.18;
-      controls.target.set(.072,-.088,-.056).applyEuler(group.rotation);
-      size=Math.min(1.29,Math.max(.78,1.25/camera.aspect));
-      direction=new V(-.54,-.29,1);
+      // Look across the player's right shoulder line. The board runs
+      // out towards the left hand, with the E side lower than the G.
+      // Rotate the entire assembly so the bow and fingers stay seated.
+      const up=new V(-.5,.06,Math.sqrt(.75)).normalize();
+      const front=new V(.57,.82,.27).projectOnPlane(up).normalize();
+      const side=new V().crossVectors(up,front);
+      group.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(side,up,front).transpose());
+      controls.target.set(.038,-.071,-.052).applyEuler(group.rotation);
+      size=Math.max(.65,1.07/camera.aspect);
+      direction=new V(-.12,.40,1);
     }
     if(view===8||view===9){
-      group.rotation.z=view===8?.14:-.82;
+      group.rotation.z=view===8?3.24:-1.14;
       controls.target.copy(hand).applyEuler(group.rotation);
-      size=Math.max(.157,.197/camera.aspect);
-      direction=view===8?new V(-.85,-.61,.78):new V(-.83,-.32,.68);
+      size=Math.max(view===8?.184:.157,.197/camera.aspect);
+      direction=view===8?new V(.33,-.5,.85):new V(-.36,.62,1.12);
     }
     if(focus){
       const scroll=focus==="scroll",side=focus==="side";
@@ -861,16 +929,24 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   // ResizeObserver sends an initial size. A second synchronous resize
   // would allocate two sets of full-resolution render targets.
   const observer=new ResizeObserver(resize);observer.observe(canvas);
-  function overlay(ctx:CanvasRenderingContext2D,field:Field,r:Float32Array,opt:Display,mode:number){
+  function overlay(ctx:CanvasRenderingContext2D,field:Field,r:Float32Array,opt:Display,mode:number,pad?:T.Vector3){
     if(!radiation)return;
     const w=canvas.clientWidth,h=canvas.clientHeight;
     ctx.clearRect(0,0,w,h);
-    if(current>=7)return;
-    if(!opt.arrows&&current<4&&current!==2)return;
     const project=(p:T.Vector3)=>{
       const q=p.clone().applyMatrix4(group.matrixWorld).project(camera);
       return [(1+q.x)*w/2,(1-q.y)*h/2] as const;
     };
+    if(current>=7){
+      if(pad){
+        const [x,y]=project(pad);
+        ctx.save();ctx.beginPath();ctx.arc(x,y,8,0,2*Math.PI);
+        ctx.strokeStyle="#0a1317bf";ctx.lineWidth=4;ctx.stroke();
+        ctx.strokeStyle="#ffe1a0";ctx.lineWidth=2;ctx.stroke();ctx.restore();
+      }
+      return;
+    }
+    if(!opt.arrows&&current<4&&current!==2)return;
     const k=opt.string,ink=palette[k]!;
     function arrow(start:T.Vector3,end:T.Vector3,colour:string,width:number){
       const [x,y]=project(start),[u,v]=project(end);
@@ -1072,7 +1148,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     if(canvas.dataset.material!==material)canvas.dataset.material=material;
     const result=pose(field,r,view,mode,opt);
     if(miniature&&(view===0||view===1))flexure.thumbnail(miniature);
-    drawOverlay=()=>{if(ctx)overlay(ctx,field,r,opt,mode)};
+    drawOverlay=()=>{if(ctx)overlay(ctx,field,r,opt,mode,result.pad)};
     follow(view);
     return result;
   }};

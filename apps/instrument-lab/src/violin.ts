@@ -1,4 +1,6 @@
 import {start} from "./violinStage";
+import type {Layer} from "./celloHands";
+import type {Gesture} from "./celloPlayer";
 import {barEnd,catalog,field,recording,palette,names,transferTime,volumeFlow,type Field,type Cycle,type Meta} from "./violinReplay";
 import {bandInspector,compareD,exchange,plan,score,scopes,tour} from "./violinLessons";
 import {resonances,powerText} from "./violinRadiation";
@@ -17,6 +19,40 @@ const compareBar=el<HTMLInputElement>("compareBar");
 const woodLoop=el<HTMLButtonElement>("playWood"),goldLoop=el<HTMLButtonElement>("playGold");
 const measureNo=el<HTMLSelectElement>("measureNo"),span=el<HTMLSelectElement>("span");
 const pin=Array.from(document.querySelectorAll<HTMLButtonElement>("#pin button"));
+const digit=el<HTMLSelectElement>("whichFinger");
+const pulls=["#ff8767","#ffbd72","#6ddac1","#edafc2"].map(ink=>{
+  const span=document.createElement("span"),label=document.createTextNode(""),load=document.createElement("b");
+  span.style.setProperty("--ink",ink);
+  span.append(label,load);el("tension").append(span);
+  return {span,label,load};
+});
+function inspectPad(g:Gesture,left:boolean){
+  const hand=left?g.left:g.right;
+  // The supporting thumb carries the combined reaction. Compare the
+  // other four unless the listener explicitly requests the thumb.
+  let id=Number(digit.value);
+  if(id<0){
+    id=0;
+    for(let i=1;i<4;i++)if(hand[i]!.force>hand[id]!.force)id=i;
+  }
+  const f=hand[id]!,thumb=id===4;
+  const site=left?thumb?"Neck":names.filter((_,i)=>f.mask&(1<<i)).join("+"):"Bow";
+  el("padSite").textContent=digit.options[id+1]!.text+" · "+(f.force>0&&site?site+" ":"")+f.force.toFixed(2)+" N";
+  el("indentation").textContent=(f.depth*1000).toFixed(2)+" mm";
+  el("joints").textContent=thumb?"CMC · MCP · IP":"MCP · PIP · DIP";
+  el("flexion").textContent=f.angles.map(a=>Math.round(a*180/Math.PI)+"°").join(" · ");
+  const labels=thumb?["FPL","FPB","EPL","OP"]:["FDP","FDS","ED","Lumb."];
+  const muscles=thumb?["Flexor pollicis longus","Flexor pollicis brevis","Extensor pollicis longus","Opponens pollicis"]:
+    ["Flexor digitorum profundus","Flexor digitorum superficialis","Extensor digitorum","Lumbrical"];
+  pulls.forEach(({span,label,load},i)=>{
+    const t=f.pulls[i]!;
+    span.title=muscles[i]!;
+    span.style.setProperty("--pull",String(Math.min(1,t/30)));
+    label.data=labels[i]!;
+    load.textContent=t.toFixed(1)+" N";
+  });
+  return digit.value==="-1"&&f.force===0?undefined:id;
+}
 const pressed=(id:string)=>el(id).getAttribute("aria-pressed")==="true";
 const press=(id:string,on:boolean)=>el(id).setAttribute("aria-pressed",String(on));
 const gold=el<HTMLButtonElement>("gold");
@@ -38,10 +74,14 @@ const views=[
   ["The left hand","Speaking length","A shorter length between finger and bridge raises the note. Watch a stop rock along the string during vibrato.","Speaking length · mm"],
   ["128 directions","Where sound goes","Longer rays carry more power. A gold dot marks the strongest direction. Turn the violin or choose a single resonance to see where its sound travels. Open Cycle study to follow a wave.","Bridge power · mW"],
   ["From low to high","Resonances","One row per body mode, one column per 10 ms. Click a band to see how that mode radiates in space. The complete instrument stays audible.","Bridge power · mW"],
+  ["Two hands · one bow","The player","Watch the elbow turn as the bow crosses strings. The fingers drive the contact. The arm pose reconstructs how the player can reach it.","Bow force · N"],
+  ["Pressure and leverage","Bow grip","Compare the index and little finger at opposite ends of a stroke. Farther from the frog the hand needs more torque to apply the same pressure.","Bow force · N"],
+  ["Skin · tendon · bone","Left hand","Watch a new finger land before its neighbour lifts. One pad can stop two strings at once. Rocking the hand varies their pitch together.","Bow force · N"],
 ];
 const chapters:[number,string][]=[[1,"Opening"],[85,"Runs"],[89,"Arpeggio I"],[133,"D major"],
   [201,"Arpeggio II"],[209,"D minor"],[249,"Reprise"],[257,"Cadence"]];
 let take:Take, stage:Awaited<ReturnType<typeof start>>|undefined, view=0, raf=0;
+let layer:Layer="skin";
 let initial=true,stoppedProbe=-1;
 let pendingStudy:{index:number;offset:number}|undefined;
 let audition:{time:number;window:number;offset:number}|undefined;
@@ -350,7 +390,8 @@ function paint(force=false){
     bar=next<0?take.meta.bars.length-1:Math.max(1,next);
     take.scope.focus(t);
     const page=take.detail.focus((bar-1)>>1);
-    if(!page){
+    const gesture=view>=8?take.hands?.at(1000*t):undefined;
+    if(!page||(view>=8&&!gesture)){
       // Don't label the previous frame with a new sample or bar while
       // a random seek is in flight. The page callback resumes painting.
       el("scene").setAttribute("aria-busy","true");
@@ -369,7 +410,9 @@ function paint(force=false){
     const weights=row.subarray(6,10);
     const state=take.scope.contact(at);
     const k=selected>=0?selected:view===1&&state&&state.owner>=0?state.owner:weights.indexOf(Math.max(...weights));
-    const result=view===7?undefined:stage?.show(take,row,view,Number(view===6?partial.value:mode.value),{
+    // Resonances uses a 2D plot. The other cameras share the playable stage.
+    const result=view===7?undefined:stage?.show(take,row,view>=8?view-1:view,Number(view===6?partial.value:mode.value),{
+      layer,gesture,digit:gesture&&view>=9?inspectPad(gesture,view===10):undefined,
       string:k,arrows:pressed("forces"),wire:pressed("mesh"),axes:pressed("axes"),isolate:pressed("isolate"),
       gain:pressed("bend")?100:0,sample,frame:i,playing:!force&&!paused&&!cycle&&!take.player.seeking,coordinates:pose?.q});
     if(result){
@@ -393,6 +436,11 @@ function paint(force=false){
     compareEnergy();
     score(take,bar,t,row[1]!,k,pressed("draw"));
     if(view===7)map.update(take,i,bar,Number(partial.value));
+    if(gesture){
+      el("explain").textContent=view===8?"Bow "+gesture.pressure.toFixed(2)+" N · Lift "+(gesture.lift*1000).toFixed(1)+" mm":
+        view===9?"Aim "+gesture.intention.toFixed(2)+" N · Hair "+gesture.pressure.toFixed(2)+" N":
+        "Hand shift "+(gesture.station*1000).toFixed(1)+" mm · Rock "+(gesture.roll*1000).toFixed(2)+" mm";
+    }
     scopes(take,sample,k,take.mic,view,Number(span.value));
     if(cycle){
       phase.value=String(sample-cycle.start);
@@ -401,11 +449,12 @@ function paint(force=false){
     }
     lines.forEach(({line,fill,number},k)=>{
       const length=Math.hypot(...take.meta.bridge[k]!.map((x,j)=>x-take.meta.nut[k]![j]!));
-      const value=view===0?row[6+k]!:view===1?row[14+k]!:view===5?1000*length*row[2+k]!:1000*row[10+k]!;
+      const force=view===0||view>=8;
+      const value=force?row[6+k]!:view===1?row[14+k]!:view===5?1000*length*row[2+k]!:1000*row[10+k]!;
       number.textContent=value.toFixed(view===1?1:2);
       line.style.color=palette[k]!;
-      fill.style.background=view>=2&&view!==5?(value<0?"var(--amber)":"var(--cool)"):palette[k]!;
-      const ratio=view===5?value/340:Math.tanh(Math.abs(value)/(view===0?1.2:view===1?30:4));
+      fill.style.background=!force&&view>=2&&view!==5?(value<0?"var(--amber)":"var(--cool)"):palette[k]!;
+      const ratio=view===5?value/340:Math.tanh(Math.abs(value)/(force?1.2:view===1?30:4));
       fill.style.transform="scaleX("+ratio+")";
     });
     if(view===2){
@@ -436,6 +485,7 @@ function paint(force=false){
   });
 }
 function chooseView(i:number,redraw=true){
+  if(i>=8&&!take.hands)i=0;
   if(i===7)leaveCycle();
   view=i;buttons.forEach((b,k)=>b.setAttribute("aria-pressed",String(i===k)));
   ["label","title","description","measure"].forEach((id,j)=>el(id).textContent=views[i]![j]!);
@@ -452,6 +502,8 @@ function chooseView(i:number,redraw=true){
   el("compareD").hidden=i!==5||!take.meta.unisons?.length;
   el("breath").hidden=el("scale").hidden=i!==2;
   el("angle").hidden=i!==0;el("inset").hidden=i>1;
+  el("anatomy").hidden=i<8;
+  el("loads").hidden=i>=9;el("digit").hidden=i<9;
   el("axes").hidden=el("isolate").hidden=el("bend").hidden=i!==4;el("mesh").hidden=i!==4&&i!==2;
   el("pinPeak").hidden=i!==4;
   el("patch").hidden=true;
@@ -460,13 +512,13 @@ function chooseView(i:number,redraw=true){
     el("label").textContent="48 directions · outgoing field";
     el("description").textContent="Run at 1/400 speed. Orange crests compress the air, blue troughs rarefy it. Each ring marks another metre out to 3 m. The last edge is at 3.6 m. The hall reflections are absent here.";
   }
-  partial.hidden=i<6||!!take.scope.cycle;el("waterfall").hidden=i!==7;
+  partial.hidden=i<6||i>7||!!take.scope.cycle;el("waterfall").hidden=i!==7;
   el("forces").hidden=i>=5;
   el("forces").textContent=i===2?"Velocity arrows":i===3?"Power flow":i===4?"Load vectors":"Forces & stops";
   el("explain").textContent=[matchMedia("(pointer: coarse)").matches?"Drag to turn · Pinch to zoom":"Drag to turn · Wheel to zoom · Right drag to pan",
     "Amber · bridge side     Blue · nut side","Orange · outward     Mint · inward",
     "Mint · into bridge     Amber · back to string","","Coloured dots mark stopped strings","",
-    "Select a band to inspect its radiation"][i]!;
+    "Select a band to inspect its radiation"][i]??"";
   if(redraw)paint(true);
 }
 function playbackClock(){
@@ -570,6 +622,8 @@ function select(next:Take,cycle?:Cycle){
   el("wallLabel").textContent=metal?"Gold":"Wood";
   setup.parentElement!.hidden=metal;
   if(changed){
+    for(const b of buttons.slice(8))b.hidden=!take.hands;
+    el("fingerLesson").hidden=!take.hands;
     modes(mode,meta.hz);modes(partial,meta.frequencies);
     if(metal){
       el("metalData").textContent=meta.modes+" modes · "+meta.frequencies[0]!.toFixed(1)+" Hz lowest · "+
@@ -720,6 +774,13 @@ async function main(){
   scrub.oninput=()=>seekTo(Number(scrub.value));
   jump.onchange=()=>{if(jump.value)seekTo(Number(jump.value));jump.selectedIndex=0};
   buttons.forEach((b,i)=>b.onclick=()=>chooseView(i));
+  digit.onchange=()=>paint(true);
+  const layers=document.querySelectorAll<HTMLButtonElement>("#anatomy button");
+  for(const b of layers)b.onclick=()=>{
+    layer=b.dataset.layer as Layer;
+    for(const other of layers)other.setAttribute("aria-pressed",String(other===b));
+    paint(true);
+  };
   pin.forEach((b,i)=>b.onclick=()=>{
     selected=i-1;
     pin.forEach((button,j)=>button.setAttribute("aria-pressed",String(j===i)));
@@ -814,7 +875,7 @@ async function main(){
     pause();if(e.persisted)return;
     stage?.dispose();
     closed=true;
-    for(const f of fields.values()){f.scope.dispose();f.detail.dispose()}
+    for(const f of fields.values()){f.scope.dispose();f.detail.dispose();f.hands?.dispose()}
     for(const player of tracks.values())release(player);
   });
   if(window.frameElement){

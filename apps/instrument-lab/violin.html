@@ -38,6 +38,8 @@
     <button aria-pressed="false">Plate motion</button><button aria-pressed="false">Cutaway</button>
     <button aria-pressed="false">Bridge strain</button><button aria-pressed="false">Fingering</button>
     <button aria-pressed="false">Radiation</button><button aria-pressed="false">Resonances</button>
+    <button hidden aria-pressed="false">Player</button><button hidden aria-pressed="false">Bow grip</button>
+    <button hidden aria-pressed="false">Left hand</button>
   </nav>
   <div class="stage">
     <canvas id="model" aria-label="Three dimensional violin. Drag to turn. Scroll to zoom. Right drag to pan."></canvas>
@@ -55,6 +57,11 @@
     <button id="inset" title="Inspect the bridge"><canvas id="miniature" width="240" height="176"></canvas><span id="strain">Bridge strain</span></button>
     <div class="tools"><span id="renderer">Preparing violin…</span></div>
     <div id="angle"><button data-focus="side">Ribs</button><button data-focus="back">Back</button><button data-focus="scroll">Scroll</button></div>
+    <div id="anatomy" role="group" aria-label="Anatomy layer" hidden>
+      <button data-layer="skin" aria-pressed="true">Skin</button>
+      <button data-layer="tendons" aria-pressed="false">Tendons</button>
+      <button data-layer="bones" aria-pressed="false">Bones</button>
+    </div>
   </div>
   <div id="options">
     <button id="focusCycle" aria-pressed="false">Cycle study</button>
@@ -124,7 +131,17 @@
     <div id="pin" role="group" aria-label="Track a string">
       <button aria-pressed="true">Auto</button><button>G</button><button>D</button><button>A</button><button>E</button>
     </div>
-    <div class="meters"><p class="caps" id="measure">Bow force · N</p><div id="strings"></div></div>
+    <div class="meters" id="loads"><p class="caps" id="measure">Bow force · N</p><div id="strings"></div></div>
+    <div class="meters" id="digit" hidden>
+      <label><select id="whichFinger" aria-label="Inspect a finger">
+        <option value="-1">Follow load</option>
+        <option value="0">Index</option><option value="1">Middle</option>
+        <option value="2">Ring</option><option value="3">Little</option><option value="4">Thumb</option>
+      </select><span id="padSite"></span></label>
+      <div><span>Pad compression</span><b id="indentation"></b></div>
+      <div><span id="joints"></span><b id="flexion"></b></div>
+      <div id="tension" aria-label="Tendon tension in newtons"></div>
+    </div>
     <div id="sliding" hidden><p class="caps">Slip · m/s &nbsp; / &nbsp; 10 ms</p><canvas id="trace" width="560" height="120"></canvas>
       <output id="peak"></output><output id="grip"></output>
     </div>
@@ -236,7 +253,8 @@
     <p>Load vectors show sideways force in gold and inward force in cyan at the selected notch. The white arrow shows their sum. The three arrows share a scale that shrinks as the load grows. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the plates. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
   <article><h3>Two clocks</h3>
     <p>Audio runs at 96,000 samples per second. Slow motion pauses the sound and walks the 6,000 probe samples per second at 1/100 speed. Cycle study jumps to the nearest of 21 moments with a 40 ms close-up. Each step there is one solver sample, about 10.4 µs. Run at 1/400 speed to watch the bridge flex and the plate velocity reverse. Curves show instantaneous samples and can miss or alias rapid changes. The room diagram shows direct sound and four side-wall reflections. All three seats hear the full hall calculation.</p>
-    <p>In Cycle study, the bridge strain, plate velocities, edge states, rosin temperatures and notch power follow every sample. The four normal loads hold for 16 samples and the hand pose updates every 10 ms. In the overview, the geometry updates every 10 ms. Force, power and temperature meters average that window. The slip inset keeps the most extreme signed value per ten solver steps. Changing playback speed lowers pitch. Switching seat or string keeps the time and gain.</p></article>
+    <p>In Cycle study, the bridge strain, plate velocities, edge states, rosin temperatures and notch power follow every sample. The four normal loads hold for 16 samples. The instrument geometry updates every 10 ms. Force, power and temperature meters average that window. The slip inset keeps the most extreme signed value per ten solver steps. Changing playback speed lowers pitch. Switching seat or string keeps the time and gain.</p>
+    <p id="fingerLesson" hidden>In Bow grip and Left hand, Follow load finds the most heavily loaded finger, excluding the supporting thumb. Pick a digit to keep tracking it as it lifts. The ring marks its pad. Read flexion from the palm to the tip. The four coloured bars show tendon tension on a 0–30 N scale. Hover for the muscle names. Compare those pulls with the much smaller force at the pad. Joint angles, tendon loads and pad compression interpolate between 5 ms samples. The arm pose reconstructs reach from the hand and an assumed shoulder position.</p></article>
   <article><h3>Where sound goes</h3>
     <p>Think of 128 listeners at equal distances on a sphere. Radiation gives each a point. Longer rays mean more energy heads that way. The brightest ray marks the largest value. The readout compares that direction with the average over the sphere. All modes use one power scale. Selecting a single mode shows its directional pattern relative to its own mean, so even faint modes can be compared. The readout retains the absolute power. At silence the surface disappears.</p>
     <p>Each row of Resonances shows the power radiated by a body mode over 10 ms. The rows rise in frequency. The colour scale runs from dark blue through green to amber, with the same mapping for every bar and material. Select one to inspect its contribution in Radiation. The solver adds the power from individual modes independently. Interference between modes and the reflected sound in the room are absent from these two views. The microphones include both.</p></article>

@@ -1,7 +1,9 @@
 // Read-only views of a paired mechanical and acoustic solve.
+import {readPlayer,type Gesture} from "./celloPlayer.ts";
 // length: bytes after decompression. size: bytes of an uncompressed part.
 type Asset={url:string;sha:string;length?:number;size?:number};
 type Source={field:Asset;detail:Asset[];blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[];
+  hands?:{hash:string;ms:number;parts:(Asset & {player:string})[]};
   seek:{skip:number;header:Asset}[];lowest:number;joules:number;peaks:number[];energy:number[]};
 declare const __VIOLIN__:Source[];
 export const catalog:Source[]=typeof __VIOLIN__==="undefined"?[]:__VIOLIN__;
@@ -24,11 +26,13 @@ export type Meta={material?:"gold-14k-px0314";tuning?:number[];density?:number;p
   samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string;unisons?:Unison[];
   gallery:string;box:string;cycles:[number,number][];notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
   directions:number[][];hull:number[][];watts:number[];frequencies:number[];radiated:number;work:number;
-  source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean;
+  source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean;player?:string;
+  graduation?:{scan:string;nodes:Record<string,number[]>};
   sleeve?:{string:number;distance:number;mass:number};
   front?:"ortf";capsules?:{point:number[];axis:number[]}[]};
 type Detail={first:number;frames:Float32Array;slip:Int8Array;q:Int8Array;levels:Uint8Array};
 export type Field=Detail & {meta:Meta;shape:Float32Array;envelope:Float32Array;detail:PageWindow<Detail>;
+  hands?:{at:(ms:number)=>Gesture|undefined;dispose:()=>void};
   bridge:Float32Array;scope:Probes;directivity:Float32Array;carry:Uint8Array};
 export const noteName=(midi:number)=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][midi%12]!+(Math.floor(midi/12)-1);
 export const decode=(code:number,scale:number)=>code*Math.abs(code)*scale/16129;
@@ -298,6 +302,24 @@ export function detailPage(m:Meta,index:number,data:ArrayBuffer):Detail{
   if(!frames.every(Number.isFinite))throw Error("Invalid hand position");
   return {first,frames,q,slip,levels};
 }
+function hands(m:Meta,source:Source["hands"],ready:()=>void,error:(e:unknown)=>void){
+  if(!source&&!m.player)return;
+  const duration=m.samples*1000/m.rate;
+  if(!source||source.hash!==m.player||source.parts.length!==Math.ceil(duration/source.ms))
+    throw Error("Missing or mismatched player motion");
+  const {ms,parts}=source;
+  const pages=new PageWindow(parts.length,async k=>{
+    const part=parts[k]!;
+    return readPlayer(await bytes(part,true),{player:part.player,count:3*Math.min(ms,duration-k*ms)});
+  },(k,current)=>{if(k===current)ready()},error);
+  return {
+    at(t:number){
+      const k=Math.min(parts.length-1,Math.floor(t/ms));
+      return pages.focus(k)?.at(t-k*ms);
+    },
+    dispose:()=>pages.dispose()
+  };
+}
 export async function field(index:number,ready:()=>void,error:(e:unknown)=>void,bar=1):Promise<Field>{
   const src=catalog[index]!;
   const data=await bytes(src.field),offset=8+new DataView(data).getUint32(4,true);
@@ -315,7 +337,7 @@ export async function field(index:number,ready:()=>void,error:(e:unknown)=>void,
     (k,current)=>{if(k===current)ready()},error);
   const scope=new Probes(src,m,ready,error);
   const page=await detail.prime((bar-1)>>1);
-  return {meta:m,shape,bridge,directivity,envelope,carry,scope,detail,...page};
+  return {meta:m,shape,bridge,directivity,envelope,carry,scope,detail,hands:hands(m,src.hands,ready,error),...page};
 }
 export function checkRecording(header:DataView,m:Meta,seat:number){
   // FLAC STREAMINFO packs sample rate, channels-1, bits-1 and sample count.

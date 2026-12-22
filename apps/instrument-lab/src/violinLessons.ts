@@ -3,7 +3,7 @@ import {barEnd,type Cycle,type Field,type Meta,names,noteName,open,palette} from
 const byId=(id:string)=>document.getElementById(id)!;
 const context=(id:string)=>(byId(id) as HTMLCanvasElement).getContext("2d")!;
 export const lessons:[number,string,string,number][]=[
-  [1,"A chord in motion","Watch F hold on D as the bow rolls from G to A. Concert takes the second A on the open string. Try Matched to hear the fourth finger take that A on D. On gold, both As need a finger.",1],
+  [1,"A chord in motion","Watch F hold on D as the bow rolls from G to open A. In Concert the ring finger takes the answering A on D. In bar two, listen to open A and E, then watch the little finger play E on A. On gold, both As need a finger.",1],
   [20,"How much weight can G take?","In Concert, listen to the long E and G near the end of the bar. Pin the E string. It plays the upper G. Then pin A, which plays the lower E. The player eases the load on the thinner wire to keep the notes in tune together.",1],
   [29,"Eight notes, one draw","The second beat begins a long slur. Follow the changing stops while the bow keeps moving in the same direction. The finger shortens the speaking length to raise the pitch.",5],
   [73,"A trill under one bow","At the end of the bar, a fingertip alternates the main note with its upper neighbour. Pin G to see the short transitions without losing sight of the lower string.",5],
@@ -24,7 +24,7 @@ export const lessons:[number,string,string,number][]=[
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],
   [248,"A lift without a reversal","In Concert, follow the rising scale from G onto open D. Pin D and use Next crossing. The bow keeps moving through the brief lift. Switch to Bow & load and find where the player finally reverses on the high G.",1],
   [249,"The return","After a brief space the opening harmony returns. In the next bar compare the two Matched performances. Both follow the same bow and finger movements.",1],
-  [257,"One last D","Start one bar earlier in Concert. Pin G and listen for the bow to lift and take the same D again. The finger stays down. After the last stroke the open D, body and room continue to ring.",3]
+  [257,"One note on two strings","Start one bar earlier in Concert. The open D and the stopped D on G sound together. Watch the little finger rock on G through the change of bow. After the second stroke, both strings keep moving.",3]
 ];
 
 // Two simultaneous port measurements. All six strips share the same

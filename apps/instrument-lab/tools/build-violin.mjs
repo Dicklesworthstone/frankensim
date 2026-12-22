@@ -42,6 +42,29 @@ function chunks(data, size, zip=false){
   }
   return blocks;
 }
+// Keep each hand page independently readable by the shared CEL1 reader.
+// Include the first frame of the next page for interpolation across a cut.
+function playerPages(folder,m){
+  if(!m.player)return;
+  const data=readFileSync(resolve(folder,"player.bin"));
+  if(!m.concert||data.toString("ascii",0,4)!=="CEL1"||digest(data)!==m.player)
+    throw Error("Hands belong to another take");
+  const base=8+data.readUInt32LE(4),card=JSON.parse(data.toString("utf8",8,base));
+  const {step,stride,duration}=card,ms=12000,parts=[];
+  if(step!==5||stride!==112||duration*96!==m.samples||
+     data.length!==base+2*stride*(1+Math.ceil(duration/step)))
+    throw Error("Invalid player clock");
+  for(let t=0;t<duration;t+=ms){
+    const end=Math.min(duration,t+ms);
+    const header=Buffer.from(JSON.stringify({...card,duration:end-t}));
+    const prefix=Buffer.from(data.subarray(0,8));
+    prefix.writeUInt32LE(header.length,4);
+    const rows=data.subarray(base+2*stride*(t/step),base+2*stride*(Math.ceil(end/step)+1));
+    const page=Buffer.concat([prefix,header,rows]);
+    parts.push({...asset(gzipSync(page,{level:3})),length:page.length,player:digest(page)});
+  }
+  return {hash:m.player,ms,parts};
+}
 // WebKit can end a raw FLAC at a late seek, even with a SEEKTABLE. Ask
 // FFmpeg for a timed container and ship only its index. The media payload
 // must be the very same frames as the downloadable FLAC, byte for byte.
@@ -135,11 +158,39 @@ function split(bytes,m,offset){
 const wood=[55,62,69,76],gold=[55,62,64,66];
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const voices=m=>m.notes.map(([a,b,k,stop])=>[a,b,k,(m.tuning??wood)[k]+stop]);
+function concertLine(study,concert){
+  const line=voices(study).map(v=>v[3]);
+  if(!concert.player)return line;
+  // Bach writes out the first figure, then gives chords. The new
+  // player continues bass, middle, top, middle across the first sign.
+  // Preserve the open-D figures, the unison and four-string sweeps.
+  const at=bar=>study.notes.findIndex(([a])=>a>=study.bars[bar-1]);
+  const first=at(89),end=at(121);
+  if(first<0||end-first!==32*24)throw Error("Missing first arpeggio");
+  for(let j=first;j<end;j+=4){
+    const [mid,low,again,high]=line.slice(j,j+4);
+    if(low<mid&&mid===again&&mid<high)line.splice(j,4,low,mid,high,mid);
+  }
+  // At both closing Ds the stopped G and the open D share one bow.
+  // Check the actual strings and their common duration as well as pitch.
+  if(!same(line.slice(-2),[62,62]))throw Error("Missing written cadence");
+  for(const i of [-4,-2]){
+    const [a,b]=concert.notes.at(i);
+    if(!(a<b)||!same(concert.notes.at(i),[a,b,0,7])||!same(concert.notes.at(i+1),[a,b,1,0]))
+      throw Error("Missing G/D unison");
+  }
+  line.push(62,62);
+  return line;
+}
 let first,steel;
 const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
   const audio=readFileSync(resolve(folder,"take.flac")), bytes=readFileSync(resolve(folder,"field.bin"));
   const offset=8+bytes.readUInt32LE(4);
   const m=JSON.parse(bytes.toString("utf8",8,offset));
+  const graduated=i===3&&!!m.graduation;
+  if(m.graduation&&(!graduated||!m.recoil||m.graduation.scan!==shell||
+    m.geometry!==digest(readFileSync(resolve(folder,"plates.tsv")))||m.geometry===shell||
+    m.basis===steel.basis))throw Error("Mismatched graduated shell");
   const gallery=readFileSync(resolve(folder,"gallery.flac")),scope=readFileSync(resolve(folder,"scope.bin"));
   const box=readFileSync(resolve(folder,"box.flac")),cycles=readFileSync(resolve(folder,"cycles.bin"));
   const windowBytes=(3840*(44+m.modes)+4608*48)*4;
@@ -149,7 +200,7 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
        (n+3840>m.bars[bar]*96 && !(bar===257 && n>=m.bars[257]*96))) ||
      m.board!==true || m.volume?.holes?.length!==2 || digest(audio)!==m.audio || digest(gallery)!==m.gallery ||
      scope.toString("hex",0,32)!==digest(bytes) || scope.length!==32+m.samples/16*16 ||
-     m.geometry!==shell || m.score!==score || m.steel!==(i===1||i===3) || m.rate!==96000 ||
+     (!graduated&&m.geometry!==shell) || m.score!==score || m.steel!==(i===1||i===3) || m.rate!==96000 ||
      !!m.concert!==(i===3) || (i===3 ? m.front!=="ortf" : !!m.front || !!m.sleeve) ||
      (i===2 ? m.material!=="gold-14k-px0314" || !same(m.tuning,gold) ||
        m.stressMPa?.length!==4 || !m.stressMPa.every(p=>p>0&&p<m.proofMPa) ||
@@ -158,7 +209,7 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
      bytes.length!==offset+m.vertices*48+m.nodes*m.modes*12+m.modes*m.directions.length*4+
        (216+2*m.modes)*Math.ceil(m.samples/960))
     throw Error("Invalid or mismatched violin performance");
-  if(first && (["basis","order","scale","room","source","nut","bridge",
+  if(first && ((!graduated&&first.basis!==m.basis) || ["order","scale","room","source","nut","bridge",
     "directions","hull","vertices","nodes","hair"].some(k=>!same(first[k],m[k])) ||
     !same(first.seats.slice(i===3?1:0),m.seats.slice(i===3?1:0)) ||
     ["drive","box","gallery","contacts","audio","ports"].some(k=>first[k]===m[k]) ||
@@ -166,22 +217,23 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
     !m.hands || !first.hands ||
     (i===1 ? m.hands!==first.hands : m.hands===first.hands)))
     throw Error("Incompatible comparison");
-  // Concert uses the same strings and score. Its tapered bridge and
-  // additional internal pressure modes change the eigenfrequencies.
+  // The recital player uses a closer station than the matched pair.
+  // The earlier Concert controls played at the matched station.
   if(i===1)steel=m;
-  if(i===3 && (["radii","station"].some(k=>!same(m[k],steel[k])) ||
+  if(i===3 && (!same(m.radii,steel.radii) ||
+    !same(m.station,[.020,.020,.020,.020]) && (m.player||!same(m.station,steel.station)) ||
     m.bridgeSections!==digest(readFileSync(resolve(geo,"bridge-sections.tsv"))) ||
     m.bridgeSilhouette!==digest(readFileSync(resolve(geo,"bridge-silhouette.tsv"))) ||
-    m.cavityHz!==5000 || m.modes<=steel.modes || m.frequencies.length!==m.modes ||
+    m.cavityHz!==(graduated?6200:5000) || m.modes<=steel.modes || m.frequencies.length!==m.modes ||
     m.sleeve?.string!==0 || !(m.sleeve.distance>0 && m.sleeve.distance<.055 && m.sleeve.mass>0) ||
     m.capsules?.length!==2 || !same(m.seats[0],m.capsules[0].point) ||
     ((audio.readUInt8(20)>>1)&7)!==1 ||
     ["drive","hands","box","gallery","contacts","audio","ports","windows"].some(k=>steel[k]===m[k]) ||
-    !same(voices(steel).map(v=>v[3]),voices(m).map(v=>v[3])) ||
+    !same(concertLine(steel,m),voices(m).map(v=>v[3])) ||
     !same(steel.cycles.map(c=>c[0]),m.cycles.map(c=>c[0]))))
     throw Error("Incompatible concert reading");
   first=m;
-  return {...split(bytes,m,offset),lowest:m.hz[0],joules:m.radiated,peaks:m.limits.slice(12),
+  return {...split(bytes,m,offset),hands:playerPages(folder,m),lowest:m.hz[0],joules:m.radiated,peaks:m.limits.slice(12),
     seek:[seekIndex(folder,"take",audio),seekIndex(folder,"gallery",gallery),seekIndex(folder,"box",box)],
     blocks:[chunks(audio,16<<20),chunks(gallery,16<<20),chunks(box,16<<20)],audio:m.audio,gallery:m.gallery,box:m.box,
     cycles:chunks(cycles,windowBytes,true),pages:chunks(scope.subarray(32),6000*16*8,true)};

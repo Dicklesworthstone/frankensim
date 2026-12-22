@@ -29,8 +29,9 @@ def bridge_depth(source, y, area, nominal):
 
 
 class Fittings:
-    def __init__(self, source, *, rim=True, held=True, metal=None, recoil=False):
+    def __init__(self, source, *, rim=True, held=True, metal=None, recoil=False, densities=None):
         self.source = source
+        self.densities = densities
         self.areal_mass = {} if recoil else None
         self.rim, self.held = rim, held
         self.patches = {(s, z): [] for s in ("top", "back") for z, _, _ in BLOCKS}
@@ -73,6 +74,8 @@ class Fittings:
         get = properties("violin-maple-sycamore-sonderegger2013-shell")
         if self.areal_mass is not None:
             density = {"maple": get("density", "kg/m^3"), "spruce": self.spruce[2]}
+            if self.densities is not None:
+                density.update(self.densities)
             for line in source.decode().splitlines():
                 if line.startswith("component\t"):
                     _, name, tag, gauge, *_ = line.split()

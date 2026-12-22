@@ -79,13 +79,23 @@ def instrument(steel=False, station=None, metal=None, *, concert=False):
     return np.array(wires), fluid, sections
 
 
-def assembly(basis, wires, elements, observation, metal=None, *, concert=False, recoil=False):
+def assembly(basis, wires, elements, observation, metal=None, *, concert=False, recoil=False,
+             plates=None):
     if not elements:
         raise ValueError("Specify --elements or BEAM_ELEMENTS pointing to the fs-plate integrator")
     if recoil and not concert:
         raise ValueError("Recoil requires the Concert section masses")
-    frame = Fittings(G, metal=metal, recoil=recoil)
     mesh = replace(MESH, cavity_limit=2*np.pi*5000/shell.C) if concert else MESH
+    densities = None
+    if plates is not None:
+        import violin_plates as study
+        if not recoil or metal is not None:
+            raise ValueError("Graduated plates require the free Concert frame")
+        if plates.read_bytes() != study.table(MESH.table.read_bytes()):
+            raise ValueError("Graduated plates do not match this outline and seating")
+        mesh = replace(mesh, table=plates, upper_hz=study.BAND, cavity_limit=2*np.pi*study.BAND/shell.C)
+        densities = study.DENSITY
+    frame = Fittings(G, metal=metal, recoil=recoil, densities=densities)
     return shell.modes(basis, wires, elements, metal, matched=True, mesh=mesh,
                        fixtures=frame, observation=observation,
                        section_update=frame.taper if concert else None)
@@ -104,11 +114,28 @@ def bow(wires):
     return axial, [c["violin_bow_ribbon_width"], mass], transverse, arc[-1]/2-arc
 
 
-def hands(wires, bars, pressure, metal, concert=False):
+def hands(wires, bars, pressure, metal, concert=False, *, performer=None, folder=None,
+          commands=None, trial=None):
+    if performer is not None and (not concert or folder is None):
+        raise ValueError("The articulated reading needs Concert and a pose directory")
     if concert:
         if metal is not None:
             raise ValueError("Gold uses the matched bowing")
         # Plan the stroke against the impedance of the actual steel E.
+        if performer is not None:
+            from violin_hands import PREPARE, play
+
+            def strokes(limits=None):
+                return perform(wires, bars, pressure*CONCERT_EFFORT, concert=True,
+                               score_cues=True, limits=limits)
+
+            radii = np.array([r for _,r in instrument(steel=True,concert=True)[2]])
+            x,control,clock,notes = play(performer,folder,wires,radii,NUT,BRIDGE,bow(wires)[3],
+                                         strokes,commands=commands,trial=trial)
+            if commands is not None:
+                x = np.pad(x,(PREPARE,0),mode="edge")
+                control = np.pad(control,((PREPARE,0),(0,0),(0,0)),mode="edge")
+            return x,control,clock,notes
         return perform(wires, bars, pressure*CONCERT_EFFORT, concert=True)
     # The three matched instruments share the wound set's force plan.
     # The gold player's left hand compensates for retuning.
@@ -135,8 +162,13 @@ def wolf_weight(wires):
     return 0, distance, mass
 
 
-def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=False):
-    position, controls, clock, notes = hands(wires, bars, pressure, metal, concert)
+def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=False, *,
+          performer=None, rehearse=False, grip=None):
+    commands = out/"grip-commands.f64" if rehearse else None
+    trial = np.memmap(grip,"<f8","r").reshape(-1,5) if grip is not None else None
+    position, controls, clock, notes = hands(wires, bars, pressure, metal, concert,
+                                             performer=performer, folder=out,
+                                             commands=commands, trial=trial)
     axial, ribbon, transverse, offsets = bow(wires)
     with (out/"drive.bin").open("xb") as f:
         for row in ([len(position)-1, len(body)], axial, [AFTERLENGTH], wires, body,
@@ -147,16 +179,24 @@ def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=F
             np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
         np.array(transverse, dtype="<f8").tofile(f)
     sleeve = wolf_weight(wires) if concert else ()
-    np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes,
-             **({"sleeve": sleeve} if sleeve else {}))
     print(len(notes), "notes", clock[-1]/1000, "s", flush=True)
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
     roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
     tilt = ["--pivot-clear", str(HANDOVER_MS/1000)] if concert else ["--roll"]
-    subprocess.run([binary, out/"drive.bin", out/"ports.bin", *map(str, sleeve),
-                    *(["--short-spans"] if concert else []),
-                    "--shared-bow", *map(str, offsets),
-                    *tilt, *map(str, roll), "--board", "--contact-loads", out/"contact.bin",
+    settings = [*map(str, sleeve), *(["--short-spans"] if concert else []),
+                *(["--fingers", out/"returns.f64"] if performer else []),
+                "--shared-bow", *map(str, offsets), *tilt, *map(str, roll), "--board"]
+    if rehearse:
+        subprocess.run([binary, out/"drive.bin", out/"grip.f64", *settings,
+                        "--rehearse-grip", commands], check=True, timeout=3200)
+        return
+    motion = {name:digest(out/name) for name in ("returns.f64","player.bin")} if performer else {}
+    if trial is not None:
+        motion["trial"] = trial
+    np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes,
+             **motion, **({"sleeve": sleeve} if sleeve else {}))
+    subprocess.run([binary, out/"drive.bin", out/"ports.bin", *settings,
+                    "--contact-loads", out/"contact.bin",
                     "--edge-states", out/"edges.bin"],
                    check=True, timeout=3200)
     if (out/"ports.bin").stat().st_size != (len(position)-1)*96*29*4:
@@ -259,6 +299,11 @@ def main():
     p.add_argument("basis", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--solver", type=Path)
+    p.add_argument("--performer", type=Path, help="shared finger and grip solver for Concert")
+    practice = p.add_mutually_exclusive_group()
+    practice.add_argument("--rehearse-grip", action="store_true",
+                          help="try muscle efforts at bow lifts and write grip.f64")
+    practice.add_argument("--grip", type=Path, help="replay a grip.f64 rehearsal")
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
     p.add_argument("--station", type=float,
                    help="bow station from bridge, m (Concert .020, matched wood .026, gold .028)")
@@ -267,6 +312,7 @@ def main():
     p.add_argument("--steel", action="store_true")
     p.add_argument("--gold", action="store_true")
     p.add_argument("--concert", action="store_true", help="concert reading on the solid E")
+    p.add_argument("--plates", type=Path, help="graduated Concert table used to solve this basis")
     p.add_argument("--recoil", action="store_true", help="balance momentum after attaching the frame (Concert)")
     p.add_argument("--room", type=int, choices=[0, 1, 2, 3, 4, 32])
     args = p.parse_args()
@@ -278,12 +324,20 @@ def main():
         p.error("Expected bars 1–257 and a positive pressure multiplier up to 2")
     if not args.solver and args.room is None:
         p.error("Choose --solver or --room")
+    if args.performer and not (args.solver and args.concert):
+        p.error("--performer needs --solver and --concert")
+    if (args.rehearse_grip or args.grip) and not args.performer:
+        p.error("Grip rehearsal and replay need --performer")
+    if args.rehearse_grip and args.room is not None:
+        p.error("Rehearsal selects efforts only. Run --grip to record.")
     metal = yellow_gold() if args.gold else None
     wires, fluid, sections = instrument(args.steel, args.station, metal, concert=args.concert)
-    model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert, recoil=args.recoil)
+    model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert,
+                     recoil=args.recoil, plates=args.plates)
     if args.solver:
         args.out.mkdir()
-        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert)
+        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert,
+              performer=args.performer, rehearse=args.rehearse_grip, grip=args.grip)
     if args.room is not None:
         wave = listen(args.out, model, args.room, concert=args.concert)
         with (args.out/f"room{args.room}.wav").open("xb") as f:

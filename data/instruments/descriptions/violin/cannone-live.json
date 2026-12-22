@@ -13,6 +13,7 @@
     "source": "Ablitzer et al., Table III, bow B1 https://dael.euracoustics.org/bin/EAA/aaua_dl?document_id=65217#page=8. Mass and balance only. The mounting, grip and opposition describe a study posture. The heel and winding dimensions follow the bow in luthier.ts.",
     "mass_kg": 0.06079, "balance_m": 0.253, "heel_m": 0.051,
     "tilt_degrees": 30, "thumb_m": 0.010, "moment_limit_nm": 0.72,
+    "sweep_speed_mps": 2.25, "wrist_extension_m": 0.04,
     "sites_m": [0.055,0.026,0.004,-0.023],
     "contact": "Fingers 1 to 3 curl over the cane. The little fingertip balances the handle on top of the stick. See Simon Fischer on the first finger (https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/145bow_hold.pdf) and the little finger (https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/musicians_hand_chapter-2.pdf#page=11). Span, height, lever arms, angles and preloads are playing choices.",
     "base_degrees": [0,-2,-2], "bearing_degrees": [24,31,33,0],
@@ -22,6 +23,10 @@
     "preload_n": [0.38,0.78,0.52,0.48],
     "thumb_rest_n": 0.45, "opposition": 0.35,
     "support_m": [[0.076,0.030],[0.080,0.049]]
+  },
+  "recital_fingers": {
+    "base_degrees": [-8,-10,-8], "bearing_degrees": [40,48,51,0],
+    "source": "A more curved hold on the same stick for the planned chord sweeps. The live player starts with a shallower curl for the first low attack."
   },
   "ring_seconds": 12,
   "midi": {
@@ -47,7 +52,9 @@
     "detache": "Alternate strokes within the available ribbon. Schoonderwaldt, bowing gestures, https://viennatalk.mdw.ac.at/papers/Pap_01_11_Schoonderwaldt.pdf",
     "martele": "Catch at rest, relax the index as the grip accelerates and brake after the draw. Simon Fischer, Martele, https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/156_martel%C3%A9.pdf",
     "staccato": "A sequence of short stopped strokes in the same direction until the next one needs more room.",
-    "release": "Budget for unforced vibration after all keys lift. The actual decay follows the support losses of the free spans."
+    "tremolo": "Measured bowed tremolo, five to thirteen short draws per second of playing time. The left finger holds while the arm turns. Starts at eight, equivalent to sixteenth notes at 120 bpm.",
+    "portato": "A small pulse of the bow hand for each fresh finger while drawing in one direction until the available hair runs out. For portato and measured bowed tremolo see https://www.vsl.co.at/academy/strings/violin.",
+    "release": "After the last key in One bow, keep the stopping finger down for the first 165 ms of the bow lift. Ease the flexor load off over 190 ms. After 3 s of rest bring the fingers back with 0.15 N of load. A new note interrupts the gesture. These timings and forces are playing choices. The supports and the moving pads determine how the strings decay within the twelve-second budget."
   },
   "band": {
     "source": "Pitteroff and Woodhouse, Acustica (1998), horsehair card. Each half is a separate unbonded bundle. Viscosity and Q use the Concert reduction.",
@@ -59,5 +66,9 @@
   "afterlength_m": 0.055,
   "sleeve": {"string": 0, "distance": 0.034, "mass": 0.00022015405392517928},
   "return": {"tail": 0.998, "nut": 0.997, "pad": 0.989, "spreading": 0.13},
-  "body_modes": 178
+  "body_modes": 178,
+  "graduated": {
+    "body_modes": 276, "cavity_hz": 6200,
+    "source": "Il Cannone scan, tapered bridge and moving neck. The plate densities and graduation ranges follow the 1704 Betts CT study, with assumed zoning on the Guarneri outline. See data/instruments/phrases/bwv1004.md."
+  }
 }

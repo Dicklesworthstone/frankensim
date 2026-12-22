@@ -11,12 +11,12 @@ export function shoulder(neck:number[][]):Mount {
     arm(w,left){
       const lean=M.smoothstep(w.x,.31,.56);
       // Study posture fitted to reduce wrist flexion and side deviation
-      // over the score. The shoulders start 379 mm apart. Protract the
+      // over the score. The shoulders start 369 mm apart. Protract the
       // bow shoulder gradually as the right hand approaches the tip.
       return left
         ? {shoulder:new V(-.025,-.236,-.179),pole:new V(-.48,-1.03,-1.66)}
-        : {shoulder:new V(.262+.074*lean,-.470+.002*lean,-.100+.082*lean),
-           pole:new V(.79+.55*lean,-.48+.32*lean,-.92-.58*lean)};
+        : {shoulder:new V(.195+.080*lean,-.500+.033*lean,-.045+.076*lean),
+           pole:new V(1.061-.35*lean,.245-.80*lean,-.96+.821*lean)};
     },
     thumb(station,side){
       // The opposed pulp slides on the G side of the same oval section
@@ -44,4 +44,30 @@ export function liveHand(hand:HandStudy){
 export function violinist(neck:number[][]){
   const mount=shoulder(neck);
   return (frame:Gesture)=>anatomy(frame,mount);
+}
+
+// Project the measured pad travel onto each wire in its mask. The
+// tissue indentation is already in the pose. A finger releasing behind
+// another stop cannot pull a wire back up through the intervening span.
+export function stoppedPath(nut:V,bridge:V,lane:number,pose:ReturnType<typeof anatomy>){
+  const {along,up}=pose, start=nut.dot(along),length=bridge.dot(along)-start;
+  const pads:{t:number;down:number}[]=[];
+  for(const {probe,contact} of pose.left.digits){
+    if(!(probe.mask & (1<<lane))||probe.travel<=0)continue;
+    const t=(contact.dot(along)-start)/length;
+    if(t>0&&t<1)pads.push({t,down:probe.travel});
+  }
+  if(!pads.length)return [nut,bridge];
+  pads.sort((a,b)=>a.t-b.t||b.down-a.down);
+  const points=[{t:0,down:0}];
+  for(const c of [...pads,{t:1,down:0}]){
+    if(c.t===points.at(-1)!.t)continue;
+    while(points.length>1){
+      const a=points.at(-2)!,b=points.at(-1)!;
+      if((b.down-a.down)*(c.t-b.t)>(c.down-b.down)*(b.t-a.t))break;
+      points.pop();
+    }
+    points.push(c);
+  }
+  return points.map(({t,down})=>nut.clone().lerp(bridge,t).addScaledVector(up,-down));
 }
