@@ -84,8 +84,33 @@ function bundles(parent){
   mesh.castShadow=mesh.receiveShadow=true;
   mesh.frustumCulled=false;
   parent.add(mesh);
-  let pos=[],color=[],index=[],offset=0;
+  let pos,color,offset=0;
   const t=v(),u=v(),w=v(),p=v(),a=v(),b=v(),c=tint(0),endPoint=v();
+  // Both layers keep every route. Build their shared topology once so
+  // that even the first sweep writes directly into the Float32 buffers.
+  function prepare(grip,deep){
+    const index=[];
+    let vertices=0;
+    function connect(side,route,flutes=0){
+      const count=section(flutes,0).length/4,steps=3*(route.length-1);
+      vertices+=count;
+      for(let j=1;j<=steps;j++,vertices+=count){
+        for(let k=0;k<count;k++){
+          const m=vertices+k,n=vertices+(k+1)%count;
+          index.push(m-count,n-count,m,m,n-count,n);
+        }
+      }
+    }
+    for(let i=0;i<2;i++)arm(connect,grip.poses.slice(5*i,5*i+5),grip.arms[i],i===1&&deep);
+    geometry.setIndex(index);
+    const attribute=(key,size)=>{
+      const attr=new T.Float32BufferAttribute(vertices*size,size).setUsage(T.DynamicDrawUsage);
+      geometry.setAttribute(key,attr);
+      return attr.array;
+    };
+    pos=attribute("position",3);color=attribute("color",4);
+    geometry.setAttribute("normal",new T.BufferAttribute(new Float32Array(pos.length),3));
+  }
   function sweep(side,route,flutes=0,upper=false,visible=true){
     const steps=3*(route.length-1);
     u.copy(side);
@@ -107,7 +132,7 @@ function bundles(parent){
       const light=upper?min(1,max(0,p.distanceTo(endPoint)-164)/127):1;
       const alpha=visible?light**2*(3-2*light):0;
       c.multiplyScalar(alpha);
-      const ring=section(flutes,j),count=ring.length/4,first=offset/3;
+      const ring=section(flutes,j),count=ring.length/4;
       const rx=r+f*(R-r),ry=h+f*(H-h);
       for(let k=0;k<count;k++){
         const scale=ring[4*k+2],shade=ring[4*k+3];
@@ -115,32 +140,18 @@ function bundles(parent){
         pos[offset]=p.x+x*u.x+y*w.x;pos[offset+1]=p.y+x*u.y+y*w.y;pos[offset+2]=p.z+x*u.z+y*w.z;
         const k4=offset/3*4;
         color[k4]=c.r*shade;color[k4+1]=c.g*shade;color[k4+2]=c.b*shade;color[k4+3]=alpha;
-        if(index&&j){
-          const m=first+k,n=first+(k+1)%count;
-          index.push(m-count,n-count,m,m,n-count,n);
-        }
         offset+=3;
       }
     }
   }
   function finish(){
-    if(index){
-      geometry.setIndex(index);index=null;
-      const attribute=(key,values)=>{
-        const attr=new T.Float32BufferAttribute(values,key==="color"?4:3).setUsage(T.DynamicDrawUsage);
-        geometry.setAttribute(key,attr);
-        return attr.array;
-      };
-      pos=attribute("position",pos);color=attribute("color",color);
-      geometry.setAttribute("normal",new T.BufferAttribute(new Float32Array(pos.length),3));
-    }
     geometry.attributes.position.needsUpdate=geometry.attributes.color.needsUpdate=true;
     const normal=geometry.attributes.normal;
     bundleNormals(pos,geometry.index.array,normal.array);
     normal.needsUpdate=true;
     offset=0;
   }
-  return {mesh,sweep,finish,endPoint};
+  return {mesh,prepare,sweep,finish,endPoint};
 }
 
 function arm(sweep,rays,{wrist,elbow,shoulder},deep){
@@ -299,10 +310,11 @@ function arm(sweep,rays,{wrist,elbow,shoulder},deep){
 }
 
 export function makeWristView(parent){
-  const {mesh,sweep,finish,endPoint}=bundles(parent);
+  const {mesh,prepare,sweep,finish,endPoint}=bundles(parent);
   return (grip,show,deep=false)=>{
     mesh.visible=show;
     if(!show)return;
+    if(!mesh.geometry.index)prepare(grip,deep);
     for(let i=0;i<2;i++){
       endPoint.copy(grip.arms[i].shoulder);
       const frame=arm(sweep,grip.poses.slice(5*i,5*i+5),grip.arms[i],i===1&&deep);
