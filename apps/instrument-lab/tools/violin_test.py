@@ -50,6 +50,18 @@ class BoundedTravel(unittest.TestCase):
 
 
 class Chaconne(unittest.TestCase):
+    def test_crossing_inside_stroke(self):
+        """G3. Reversing the stroke leaves the same reach at the crossing."""
+        from violin_hands import crossing_limits
+        x = np.array([.20,.32,.33,.45,.28,.33,.32,.20])
+        # 0.32 m at the start of the crossing, twice the available
+        # angular speed. The two strokes peak 120 and 0 mm beyond it.
+        cap = crossing_limits(x,{0,4},np.full(7,4.16),np.array([1,5]),2.25)
+        np.testing.assert_allclose(cap,[.28,.16])
+        x[4:] = x[:4][::-1]
+        cap = crossing_limits(x,{0,4},np.full(7,4.16),np.array([1,5]),2.25)
+        np.testing.assert_allclose(cap,[.28,.28])
+
     def test_stopped_answers(self):
         """G3. Same pitches, but the opening replies now have a moving stop."""
         from violin_hands import REACH, hand, notation
@@ -81,18 +93,66 @@ class Chaconne(unittest.TestCase):
         self.assertEqual(stops[i].finger,stops[j].finger)
         self.assertGreater(stops[i].finger,0)
         np.testing.assert_array_equal(notes[i,:2],notes[j,:2])
+        # The quiet E in 17 used to whistle, followed by a lost G.
+        echo = notes[notes[:,4] == 17]
+        self.assertEqual(echo[2:7,2:4].tolist(), [[2,76],[3,77],[3,79],[3,81],[3,82]])
+        self.assertEqual([a in starts for a in echo[2:7,0]], [True,True,False,False,True])
+        # The flat first finger can let go on G while it stays on D.
+        # Reusing the next finger for D and C sharp on A ended its
+        # hold before the roll had carried the bow onto that D.
+        turn, = [j for j, (_, _, k, pitch, bar) in enumerate(notes)
+                 if bar == 60 and (k,pitch) == (0,57)]
+        self.assertEqual([s.finger for s in stops[turn:turn+4]], [1,1,3,2])
+        # Keep the written B flat while three different notes above
+        # it pass under the hair. Nothing else shares this bow.
+        for bar in (19, 23):
+            phrase = notes[notes[:,4] == bar]
+            low, = phrase[(phrase[:,3] == 70) & (phrase[:,2] == 1)]
+            sounding = phrase[(phrase[:,0] >= low[0]) & (phrase[:,0] < low[1])]
+            self.assertEqual(sounding[:,2:4].tolist(), [[1,70],[2,76],[2,74],[2,73]])
+            self.assertEqual(sounding[-1,1],low[1])
+            self.assertTrue(np.all(control[low[0]+70:low[1]-70,1,3] > 0))
+        # One extra A in the first sweep of the chorale. The finger
+        # reaches F sharp before high D. Both following chords start on F sharp.
+        chord = notes[notes[:,4] == 197]
+        self.assertEqual(chord[:,3].tolist(), [62,69,78,86]+[62,78,86]*2)
+        self.assertEqual(chord[:4,2].tolist(), [1,2,2,3])
+        self.assertEqual(chord[0,0],chord[1,0])
+        self.assertEqual(chord[1,1],chord[2,0])
+        self.assertLess(chord[2,0],chord[0,1])
+        self.assertEqual(chord[0,1],chord[3,0])
         # Two written attacks, each on a stopped and an open D.
-        self.assertEqual(len(events), 3667+2)
+        self.assertEqual(len(events), 3667+1+2)
         self.assertEqual([(k,p) for _,_,k,p,_ in notes[-4:]], [(0,62),(1,62)]*2)
         for first,second in ((-4,-3),(-2,-1)):
             a,b = notes[first,:2]
             np.testing.assert_array_equal(notes[second,:2],[a,b])
-            self.assertTrue(np.all(control[a+100:b-180,:2,3] > 0))
+            self.assertTrue(np.all(control[a+100:b-30,1,3] > 0))
+            # The stopped D leads both attacks. The last draw pivots
+            # fully onto the open D before the common lift.
+            self.assertGreater(control[a+100,0,3], control[a+100,1,3])
+            if first == -2:
+                trailing = control[a:b,0,3] > 0
+                last = np.flatnonzero(trailing)[-1]
+                self.assertTrue(trailing[100:last+1].all())
+                self.assertTrue(.93 < last/(b-a) < .96)
+            else:
+                self.assertTrue(np.all(control[a+100:b-30,0,3] > 0))
             self.assertGreater(np.ptp(control[a:b,0,0]),.01)
             self.assertTrue(np.all(control[a:b,1,0] == 1))
         turn = notes[-2,0]
         self.assertLess(control[turn-80,0,2]*control[turn+80,0,2], 0.)
         self.assertTrue(np.all(control[b:,0,0] < .7))
+        # The first arpeggio rocks G-D-A-D. The small longitudinal gap
+        # between G and D stops is playable with neighbouring fingers.
+        # Reusing one pad here lifts the bass before half the note.
+        for bar, bass, middle in ((93, 57, 65), (94, 60, 66)):
+            pairs = [j for j, (_, _, k, pitch, b) in enumerate(notes)
+                     if b == bar and k == 0 and pitch == bass]
+            self.assertEqual(len(pairs), 2)
+            for j in pairs:
+                self.assertEqual(notes[j+1, 2:4].tolist(), [1, middle])
+                self.assertNotEqual(stops[j].finger, stops[j+1].finger)
 
     def test_graduated_shell(self):
         """G1/G3. Integrate the back mass and check both skins at the glued seams."""
@@ -158,6 +218,15 @@ class Chaconne(unittest.TestCase):
         self.assertLess(t[y < -.05].mean(), nominal)
         self.assertGreater(t[y > -.03].mean(), nominal)
         self.assertAlmostEqual(area @ t, area.sum()*nominal, places=16)
+        # The two visible faces taper about the same midsurface. Integrate
+        # the piecewise linear drawing independently of the solver's strips.
+        from violin_plates import seating
+        view = seating(MESH.table)
+        depth = np.array(view["bridgeDepth"])
+        self.assertEqual(depth.shape, (len(xyz),))
+        self.assertTrue(np.all(depth > 0.))
+        self.assertLess(depth[xyz[:, 1] < -.05].mean(), depth[xyz[:, 1] > -.03].mean())
+        self.assertAlmostEqual(area @ depth[faces].mean(axis=1), area @ t, places=16)
 
     def test_stereo_arrivals(self):
         """G1. The on-axis centre arrives equally, a side image does not."""
@@ -560,7 +629,7 @@ class Chaconne(unittest.TestCase):
         self.assertEqual(len(pressure), len(load)*16)
         self.assertEqual(len(pressure), (hands["bars"][-1]+RING_MS)*96)
         self.assertTrue(np.all(load[-RING_MS*6:] == 0.))
-        self.assertEqual(len(hands["notes"]), 3669 if "player.bin" in hands else 3667)
+        self.assertEqual(len(hands["notes"]), 3670 if "player.bin" in hands else 3667)
         if "player.bin" in hands:
             # G3. A string change near the tip once required the hand
             # to move at 3.31 m/s despite modest speed along the hair.

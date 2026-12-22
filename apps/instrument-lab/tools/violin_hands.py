@@ -17,7 +17,7 @@ from violin_player import OPEN
 # stations need not coincide, particularly at the shorter G.
 REACH = hand.Reach(np.array([-.040,-.012,.012,.035]),
                    np.array([.026,.019,.018,.018]),
-                   np.arange(10,37)*.005, fifth=.005, change=.10,
+                   np.arange(10,37)*.005, fifth=.005,
                    stagger=True, sustain_pair=True)
 PREPARE = 150
 CARD = json.loads((hand.DATA/"instruments/descriptions/violin/cannone-live.json").read_text())
@@ -160,7 +160,7 @@ def attacks(left,score,control):
                 continue
             a,b = event.begin,event.end
             j = event.indexes[0]
-            start,end,k = score[j,:3]
+            start,end,k,pitch,bar = score[j]
             effort = min(1.,control[start:end,k,3].max()/1.7)
             strength = (.72+.48*effort)*(1.,.97,.85,.78)[i]
             pulse = hand.ease(np.arange(b-a)/9.)*hand.ease((76.-np.arange(b-a))/52.)
@@ -169,7 +169,7 @@ def attacks(left,score,control):
             rows = left.rows[a:b,i]
             action,tension,l,r = rows[:,3:7].T
             seated = hand.seat_force(tension,action,l,l+r)
-            if j == 0 and score[j,4] == 1 and b > end:
+            if k == 0 and (bar,pitch) in RINGING_BASS and b > end:
                 # Relax the bass in place before lifting the pad.
                 release = min(130,b-end)
                 rows[-release:,7] *= 1.-hand.ease(np.arange(release)/release)
@@ -231,6 +231,25 @@ def grip_drive(target,weight,distance,balance,cards,geometry,*,commands=None,tri
             np.asarray(part,dtype="<f8").tofile(out)
 
 
+# Finger tenures in ms, counted from the attack on G. The upper pair
+# can ring under the same hand frame after the bow leaves the bass.
+RINGING_BASS = {(1,62):740, (2,61):600}
+
+
+def crossing_limits(position, turns, speed, fast, speed_limit):
+    """Convert the grip's local lever limit to a bound on each stroke."""
+    starts = np.array(sorted(turns))
+    index = np.searchsorted(starts,fast,side="right")-1
+    peak = np.maximum.reduceat(position,starts)[index]
+    shorter = np.minimum(position[fast],position[fast+1])
+    longer = np.maximum(position[fast],position[fast+1])
+    # The planner bounds the farthest point on the ribbon. During a
+    # crossing we can already be well inside that point. Recover this
+    # distance on either bow direction, then rehearse the new motion.
+    local = shorter*(speed_limit-.17)/speed[fast]
+    return np.maximum(.125,local+(peak-longer))
+
+
 def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial=None):
     """Realise the prepared posture and the entire score without resets."""
     position,control,bars,notes,strokes,crossings = plan()
@@ -239,21 +258,21 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
                            on_string=dict(enumerate(score[:,2])),reach=REACH)
     nut,bridge = (p[:,[0,2,1]]*[1,1,-1] for p in (nut,bridge))
     origin,basis,placement = board(nut,bridge)
-    # Let the low D ring while the bow moves onto F/A. Extend only
-    # the finger's tenure, leaving the end of bow contact in the score.
-    seats = score
-    if (len(score) >= 3 and score[0,4] == 1 and score[0,2] == 0 and score[0,3] == 62
-            and stops[0].position == stops[1].position):
-        seats = score.copy()
-        # The shared player unloads eight ms before the end of a note.
-        seats[0,1] = min(740+8,score[2,1]-135)
+    # Extend only the finger's tenure. Keep the bow on its own clock.
+    # Unloading starts eight ms before the end of the requested hold.
+    seats = score.copy()
+    for j,(a,b,k,pitch,bar) in enumerate(score):
+        if k == 0 and (bar,pitch) in RINGING_BASS and j+2 < len(stops):
+            if stops[j].position == stops[j+2].position:
+                until = min(a+RINGING_BASS[bar,pitch]+8,score[j+2,1]-135)
+                seats[j,1] = max(b,until)
     left = hand.prepare(seats,stops,len(position)-1,wires,radii,crossings,
                         strokes=strokes,reach=REACH,placement=placement,
                         final_bar=257,prelude=False)
     # Rehearse the crossing at the frog, not just the speed along the
     # hair. A quick turn at the tip can demand too much hand travel.
-    # Shorten the lever at both ends of that stroke, allowing 0.17 m/s
-    # for changes in the neighbouring draws. Keep the same finger plan.
+    # Allow 0.17 m/s for changes in neighbouring draws. Keep the
+    # finger plan and recheck the revised grip path every time.
     limits = np.full(len(position),.595)
     speed_limit = HOLD["sweep_speed_mps"]
     for _ in range(6):
@@ -265,9 +284,8 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
         fast = np.flatnonzero(speed > speed_limit)
         if not len(fast):
             break
-        lever = np.minimum(position[fast],position[fast+1])
-        cap = lever*(speed_limit-.17)/speed[fast]
-        limits[fast] = np.minimum(limits[fast],np.maximum(.125,cap))
+        cap = crossing_limits(position,strokes,speed,fast,speed_limit)
+        limits[fast] = np.minimum(limits[fast],cap)
         position,control = plan(limits)[:2]
     else:
         raise ValueError(f"Bow hand cannot make the crossing at {speed.argmax()} ms")
@@ -281,7 +299,9 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
     motion = fingers[PREPARE:,:,:12]
     turn = wrist(score,stops,left,motion,control,wires)
     ends = CARD["return"]
-    losses = np.full(4,-np.log(ends["pad"])/(2*np.pi))
+    # A measured-in-the-solve pad already contributes its resistance on
+    # every return. The constant pad factor belongs to an unmodelled hand.
+    losses = np.zeros(len(wires))
     _,_,*paths = hand.string_ends(control,score,stops,left,motion,wires,losses,
                                   roll=turn,pad_loss=fingers[PREPARE:,:,12:],
                                   nut_return=ends["nut"])
