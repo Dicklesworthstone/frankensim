@@ -90,6 +90,26 @@ speed increment per control tick. Start inside the bounds at rest.
 The motion is kinematic. The same constraints apply to a lip opening,
 a gripper or a variable aperture. The caller supplies the sampling rate.
 
+## Normal load on a moving lever
+
+`normal_press` resolves digit or forefoot motion and lever motion as
+two independent normal coordinates. Positions are in metres, speeds in
+m/s. The caller supplies the cable law, motor command and integration
+clock. A known posture fixes reflected inertia and the tendon Jacobian.
+The two layers of the pad share pressure and can leave the lever. Reject
+an accepted compression at or above 98.5% of combined thickness. The
+finite continuation there is for trial stages only.
+
+The stop law takes a positive arm ratio. Its elastic force in N is a
+monotone cubic in local indentation in m. Preload is specified at the
+lever reference point. The rate factor uses local speed and cannot
+turn repulsion into tension. `support_loads` returns the three changes
+in vertical force on a stationary base in N. This puts the centre of
+mass at the pin. The sum equals the applied normal force even while a
+preloaded stop unloads. G1 tests exercise a punch and treadle. G3 varies
+posture and opposition. The motion is a local estimate with no sliding,
+body balance, three-dimensional muscle recruitment or tissue injury model.
+
 ## Grasp and opposed contact
 
 `press::Finger` takes three lengths, five flexor moment arms and a
