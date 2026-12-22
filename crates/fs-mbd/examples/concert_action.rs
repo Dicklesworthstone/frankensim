@@ -15,7 +15,9 @@
 mod contact;
 #[path = "../../../data/instruments/descriptions/piano/action.rs"]
 mod action;
-use action::{ESCAPE, KEY, LIFT, PEDAL_DIP, RATIO, WHITE_DIP, approach, assemble, cable, posture, reflected_head};
+use action::{ESCAPE, LIFT, PEDAL_DIP, RATIO, REPEAT, WHITE_DIP, approach, assemble, cable, posture, reflected_head};
+#[cfg(test)]
+use action::KEY;
 use contact::{Motion, Samples, ease};
 use fs_biomech::normal_press::{FOREFOOT, Lever, Limb, Mechanism, Stop};
 use fs_time::adaptive::AdaptiveState;
@@ -25,9 +27,6 @@ use std::path::Path;
 
 const CLOCK: f64 = 48_000.;
 const OBSERVE: f64 = 2_000.;
-// Askenfelt & Jansson, Timing in the Action. On a grand the roller
-// can re-engage after the front has risen about a third of its dip.
-const REPEAT: f64 = WHITE_DIP * 2. / 3.;
 type Failure = Box<dyn std::error::Error>;
 
 // Steinway Spirio's one-third actuator Contact Point is the beginning
@@ -83,10 +82,9 @@ fn attack(
     out: Option<&mut Samples>,
 ) -> Result<AdaptiveState, String> {
     let impact = arrival_m_s.unwrap_or_else(|| approach(speed));
-    let pad = m.lever.arm * q;
-    // Plastic pickup of the resting roller. Conserve generalised
-    // momentum, leaving a non-negative loss at the repetition lever.
-    let mut state = AdaptiveState::new(0., &[pad, impact, q, w * KEY / m.lever.mass_kg], 0.00005);
+    let initial = action::pickup(&m, q, w, impact);
+    let pad = initial[0];
+    let mut state = AdaptiveState::new(0., &initial, 0.00005);
     if !m.advance(
         &mut state,
         0.55,

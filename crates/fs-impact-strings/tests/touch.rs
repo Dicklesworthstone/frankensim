@@ -131,3 +131,94 @@ fn g3_live_release_travels_through_the_key_before_the_pad_seats() {
         assert_eq!(m.key_dip_m(60), Some(0.));
     }
 }
+
+#[test]
+fn g3_contact_probe_and_attack_follow_the_sounding_key_without_advancing_it() {
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let guide = fs_impact_strings::concert_guide();
+    let mut cfg = Config::live(48_000);
+    cfg.damper_guide = Some(guide);
+    let mut p = LivePiano::new(&desc, cfg).unwrap();
+    assert!(p.finger_contact(60).is_none() && p.finger_attack(60).is_none());
+    for (key, digit) in [(60, 1), (61, 3), (108, 5)] {
+        let t = p.articulate(key, digit, 3., fs_impact_strings::touch::Approach::Struck).unwrap();
+        let a = p.finger_attack(key).unwrap();
+        assert_eq!(a[0].elapsed_s, 0.);
+        assert_eq!(a[0].state[1], t.approach_m_s);
+        assert!(a.windows(2).all(|pair| pair[0].elapsed_s < pair[1].elapsed_s));
+        let last = a.last().unwrap();
+        assert_eq!(last.elapsed_s, t.elapsed_s);
+        assert_eq!(a.iter().map(|s| s.forces.patch.force).fold(0., f64::max), t.peak_normal_n);
+        let launch = p.finger_contact(key).unwrap();
+        for (u, v) in last.state.iter().zip(launch.state) {
+            assert!((u - v).abs() < 1e-8);
+        }
+        let mut reference = p.clone();
+        for i in 0..6000 {
+            if i == 180 {
+                for piano in [&mut p, &mut reference] {
+                    piano.release_key(key, guide.stroke_m() / 0.0355).unwrap();
+                }
+            }
+            let s = p.finger_contact(key).unwrap();
+            let patch = s.forces.patch;
+            assert_eq!(s.state[2], p.key_dip_m(key).unwrap());
+            let compression = (s.state[0] - (0.246 - t.depth_m) / 0.226 * s.state[2]).max(0.);
+            assert!((compression - patch.skin_m - patch.pulp_m).abs() < 1e-10);
+            assert!(s.fields().iter().all(|v| v.is_finite()));
+            assert_eq!(p.step().to_bits(), reference.step().to_bits());
+        }
+        assert_eq!(p.finger_contact(key).unwrap().forces.patch.force, 0.);
+        p.all_notes_off();
+        assert!(p.finger_attack(key).is_none() && p.finger_contact(key).is_none());
+    }
+}
+
+#[test]
+fn g3_repetition_catches_the_returning_lever_and_changes_the_next_blow() {
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let mut config = Config::live(48_000);
+    let guide = fs_impact_strings::concert_guide();
+    config.damper_guide = Some(guide);
+    let mut p = LivePiano::new(&desc, config).unwrap();
+    let cold = p.press_key(60, 2, 3.).unwrap();
+    assert_eq!((cold.pickup_m, cold.pickup_m_s), (0., 0.));
+    for _ in 0..4800 { p.step(); }
+    p.release_key(60, guide.stroke_m() / 0.0355).unwrap();
+
+    // A controller can send both edges in one packet. The first
+    // admissible reset lies inside the previous release trajectory.
+    let mut fast = p.clone();
+    let early = fast.press_key(60, 2, 3.).unwrap();
+    assert!((early.pickup_m - 0.010 * 2. / 3.).abs() < 1e-10);
+    assert!(early.pickup_m_s < 0.);
+    let mut crossing = None;
+    for _ in 0..5000 {
+        p.step();
+        let q = p.key_dip_m(60).unwrap();
+        if q <= early.pickup_m && crossing.is_none() {
+            crossing = Some(q);
+        }
+        if q <= 0.004 { break; }
+    }
+    assert!((early.pickup_m - crossing.unwrap()).abs() < 0.0001);
+    let dip = p.key_dip_m(60).unwrap();
+    assert!((0.0039..=0.004).contains(&dip));
+    let mut later = p.clone();
+    let mut reference = p.clone();
+    let repeated = p.press_key(60, 2, 3.).unwrap();
+    assert_eq!(repeated.pickup_m, dip);
+    assert!(repeated.pickup_m_s < 0.);
+    assert!(repeated.elapsed_s < cold.elapsed_s);
+    assert_ne!(repeated.hammer_m_s, cold.hammer_m_s);
+    assert_ne!(repeated.hammer_m_s, early.hammer_m_s);
+    // Hold the vibrating wire and all prior events fixed. Drive
+    // the comparison with the isolated stroke's let-off speed.
+    reference.note_on(60, cold.hammer_m_s).unwrap();
+    let mut difference = 0_f64;
+    for _ in 0..2400 { difference += (p.step() - reference.step()).powi(2); }
+    assert!(difference.is_finite() && difference > 0.);
+    assert!(p.take_error().is_none() && reference.take_error().is_none());
+    for _ in 0..15_000 { later.step(); }
+    assert_eq!(later.press_key(60, 2, 3.).unwrap(), cold);
+}

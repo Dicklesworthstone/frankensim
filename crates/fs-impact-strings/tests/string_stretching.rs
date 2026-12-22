@@ -210,6 +210,74 @@ fn a_clone_continues_the_stretching_strings_bit_for_bit() {
     assert_eq!(piano.close_ledger().residual_j.to_bits(), copy.close_ledger().residual_j.to_bits());
 }
 
+/// G0. Large convergence studies cannot quietly raise the playable budget.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn offline_board_preserves_the_live_limit_and_bounds_the_shape_array() {
+    let mut small = Description::embedded().unwrap();
+    let original = small.board_bytes();
+    let loaded = Description::from_offline_board(small.courses.clone(), &original).unwrap();
+    assert_eq!(loaded.board_bytes(), original);
+    small.surface.truncate(2);
+    small.board.resize(129, small.board[0].clone());
+    small.damping = None;
+    for cell in &mut small.surface {
+        cell.mode_shape.resize(129, 0.0);
+    }
+    for row in small.bridge_axial_rows.values_mut().chain(small.bridge_lateral_rows.values_mut()) {
+        row.resize(129, 0.0);
+    }
+    let mut data = small.board_bytes();
+    assert!(Description::from_board(&data).is_err());
+    let large = Description::from_offline_board(small.courses.clone(), &data).unwrap();
+    assert_eq!(large.board_bytes(), data);
+    for (modes, cells) in [(513_u32, 1_u32), (512, 65_537)] {
+        data[8..12].copy_from_slice(&modes.to_le_bytes());
+        data[16..20].copy_from_slice(&cells.to_le_bytes());
+        let err = Description::from_offline_board(small.courses.clone(), &data).err().unwrap();
+        assert!(err.contains("header is out of range"), "{err}");
+    }
+}
+
+/// G3. Padding the board with silent, uncoupled modes leaves the pressure
+/// unchanged, even when the only radiating motion is column 129.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn radiating_last_column_is_neither_dropped_nor_double_counted() {
+    let mut desc = Description::embedded().unwrap();
+    desc.courses.retain(|c| c.midi == 57);
+    desc.surface.truncate(8);
+    desc.board.truncate(1);
+    desc.board[0].frequency_hz = 850.;
+    desc.board[0].bridge[57 - 21] = 0.2;
+    desc.damping = None;
+    desc.bridge_axial_rows.clear();
+    desc.bridge_lateral_rows.clear();
+    for p in &mut desc.surface {
+        p.mode_shape = vec![1.];
+    }
+    let render = |desc: &Description| {
+        let mut live = LivePiano::new(desc, config(None)).unwrap();
+        live.note_on(57, 3.).unwrap();
+        (0..1280).map(|_| live.step()).collect::<Vec<_>>()
+    };
+    let reference = render(&desc);
+    let sole = desc.board[0].clone();
+    desc.board.resize(129, sole);
+    for (i, b) in desc.board[..128].iter_mut().enumerate() {
+        b.frequency_hz = 100. + i as f64 * 4.;
+        b.bridge.fill(0.);
+    }
+    for p in &mut desc.surface {
+        p.mode_shape = vec![0.; 129];
+        p.mode_shape[128] = 1.;
+    }
+    let wide = render(&desc);
+    let peak = reference.iter().copied().map(f64::abs).fold(0., f64::max);
+    let error = reference.iter().zip(&wide).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+    assert!(peak > 1e-12 && error < 1e-8 * peak, "peak {peak:e}, error {error:e}");
+}
+
 /// G0: legacy FSLPBRD1 board files keep their original linear interpretation.
 /// They cannot invent a longitudinal bridge port, while `stretch` needs none.
 #[test]
@@ -362,6 +430,61 @@ fn sympathetic_fixture(bank_band: f64) -> (Description, Config) {
     cfg.retire_damped_j = 0.0;
     cfg.string_stretching = Some(plain_steel_waves_spec(&desc.courses, 10_000.0, 0.01, 0.05));
     (desc, cfg)
+}
+
+/// G5. Stop on a ringing pair with a moving guide. Continue across
+/// braking, a second impact and a change of modal basis.
+#[test]
+fn saved_motion_resumes_the_receiver_and_moving_support_bit_exactly() {
+    use fs_impact_strings::kernel::continuation::Recording;
+    let (desc, mut cfg) = sympathetic_fixture(900.);
+    cfg.damper_guide = Some(fs_impact_strings::concert_guide());
+    cfg.partitioned_receiver = true;
+    cfg.active_coefficients = true;
+    cfg.rt0425_hammer_stiffness = true;
+    cfg.rt0425_hammer_dissipation = true;
+    let fresh = || LivePiano::new(&desc, cfg.clone()).unwrap();
+    let mut p = fresh();
+    let mut rec = Recording::new(&p, [1; 32]).unwrap();
+    p.set_sustain(1.).unwrap();
+    p.note_on(57, 2.7).unwrap();
+    assert!(rec.save(&p).is_err());
+    for n in 0..8192 {
+        if n == 7000 {
+            p.note_off(57);
+        }
+        if n == 8010 {
+            p.set_sustain(0.).unwrap();
+        }
+        p.step();
+        rec.observe(&p).unwrap();
+    }
+    let bytes = rec.save(&p).unwrap();
+    assert!(Recording::resume(fresh(), [2; 32], &bytes).is_err());
+    assert!(Recording::resume(fresh(), [1; 32], &bytes[..bytes.len() - 1]).is_err());
+    let (mut q, mut next) = Recording::resume(fresh(), [1; 32], &bytes).unwrap();
+    let mut peak = 0.0_f64;
+    for n in 0..12288 {
+        for x in [&mut p, &mut q] {
+            match n {
+                2000 => x.note_on(69, 1.8).unwrap(),
+                3600 => x.set_sustain(0.45).unwrap(),
+                4400 => x.note_on(57, 2.1).unwrap(),
+                _ => (),
+            }
+        }
+        let pressure = p.step();
+        if n < 256 {
+            peak = peak.max(pressure.abs());
+        }
+        assert_eq!(pressure.to_bits(), q.step().to_bits(), "frame {n}");
+        assert_eq!(p.damper_height_m(57), q.damper_height_m(57));
+        rec.observe(&p).unwrap();
+        next.observe(&q).unwrap();
+    }
+    assert!(peak > 0.);
+    assert!(p.take_error().is_none() && q.take_error().is_none());
+    assert!(rec.save(&p).unwrap() == next.save(&q).unwrap());
 }
 
 /// G1/G3. Two equal guy wires on opposite sides of a mast pull equally

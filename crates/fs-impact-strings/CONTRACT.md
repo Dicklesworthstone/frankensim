@@ -19,6 +19,30 @@ pressure decimation. G5 checks replay and copying within a single build.
 No cross-ISA bit identity, measured specimen accuracy, perceptual grade,
 or universal real-time rate is claimed.
 
+The playable board reader accepts at most 128 modes. For convergence
+comparisons the native offline reader admits up to 512 modes, with at
+most 33,554,432 mode samples in the surface array. Both use the same
+geometry, damping and port decoder. G0 tests cover the separate limits
+and round trips. A larger slice alone certifies neither convergence nor
+the quality of an individual instrument.
+
+## Continuing a native recording
+
+`kernel::continuation::Recording` cuts at complete 2,048-sample blocks
+with all impactors caught. A guide may be moving and strings may still
+ring. The caller supplies a fresh assembly and the same run identity.
+The native example binds this identity to the executable, prepared
+description, controls and input data and checks the saved bytes on read.
+Save the velocity history in the receiver's static basis before rounding.
+Replaying it restores the finite pressure history including the delay
+and FFT phase. This path refuses atmospheric memory and delay budgets
+that cannot fit that history.
+
+G5 in `tests/string_stretching.rs` compares continued pressure and
+mechanical state with a single run across a guided release and restrike.
+This is a local same-build continuation. It provides no interchange or
+live audio-thread guarantee.
+
 ## Guided returns
 
 An optional gravity follower uses metres, seconds and positive closing
@@ -80,10 +104,25 @@ The command accelerates through a nominal dip. The nominal time ranges
 from 160 to 25 ms using the playing tempos summarized by Goebl, Bresin
 and Galembo (2005, p. 1154). The actual release of the jack is the
 rising crossing of the escapement position. A note message timestamps
-that crossing. No second approach delay is added to the audio. Each
-attack starts on a resting lever. A release can interrupt the subsequent
-finger motion. A repeated attack does not reconstruct the prior jack
-position or any transverse motion of the hand.
+that crossing. No second approach delay is added to the audio. A release
+can interrupt the subsequent finger motion. A repeat during a solved
+return uses the lever's displacement and velocity at the message as an
+estimate of the next finger's starting conditions. If the front has
+risen less than one third of its dip, use the first reset crossing on
+that return. The resting roller takes up its share of momentum there,
+as in the score. An overlapping note-on without key-up, a raw strike
+or a completed return supplies no such trajectory. Those strokes start
+at rest. G3 checks this distinction on the moving lever, the hammer speed
+and the pressure. The live clock cannot recover the precise time of
+physical finger contact, the jack angle or transverse hand motion.
+
+`finger_attack` exposes the accepted approach steps from pickup to
+let-off. `finger_contact` reads the subsequent solved state, including
+a release that interrupts the descent. The two phases use the same
+eleven SI fields as the recital action. The press samples use the
+adaptive solver's times, not successive audio ticks. G3 checks the
+two-layer indentation against lever travel, jack continuity, and
+unchanged pressure when both observations are read.
 
 ## Contact seating
 

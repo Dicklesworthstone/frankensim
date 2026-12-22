@@ -50,7 +50,7 @@ use crate::guided_stop::{Follower, Guide};
 use fs_couple::modal_acoustic_time::{
     ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel,
 };
-use fs_couple::pcm_wav::baffled::{BaffledPressure, RayleighMedium, SurfaceSample};
+use fs_couple::pcm_wav::baffled::{BaffledPressure, MAX_RAYLEIGH_INPUTS, RayleighMedium, SurfaceSample};
 use fs_couple::pcm_wav::baffled::gas::{GasPropagation, GasPropagationReport};
 use fs_material::{Uniaxial, WoolFelt};
 use fs_math::{c64::C64, det};
@@ -58,6 +58,9 @@ use std::f64::consts::{PI, TAU};
 
 use fs_modal::bank_flow::{ModalFlow, MovingSupportDrag};
 use fs_modal::shared_pad::PadPoint;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod continuation;
 
 /// Idealized backcheck/rest gap, as in the reference engine.
 const CATCH_DISTANCE: f64 = 0.020;
@@ -414,13 +417,27 @@ impl Description {
 
     /// Read a board written by `board_bytes`. Strict: no value is repaired.
     pub fn from_board_bytes(courses: Vec<Course>, bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_board(courses, bytes, 128)
+    }
+
+    /// The native concert renderer can compare a reduced support against a
+    /// full finite-element slice. Keep that larger allocation out of every
+    /// streaming, embedded and browser admission path.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_offline_board(courses: Vec<Course>, bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_board(courses, bytes, 512)
+    }
+
+    fn decode_board(courses: Vec<Course>, bytes: &[u8], limit: usize) -> Result<Self, String> {
         let mut input = Reader { bytes, at: 0 };
         let magic = input.take(8)?;
         if magic != BOARD_MAGIC && magic != BOARD_AXIAL_MAGIC && magic != BOARD_FRAME_MAGIC {
             return Err("not a live-piano board file".into());
         }
         let (r, keys, points, exact, has_damping) = (input.u32()?, input.u32()?, input.u32()?, input.u32()?, input.u32()?);
-        if !(1..=128).contains(&r) || keys != 88 || points == 0 || points > 120_000 || exact > r || has_damping > 1 {
+        if !(1..=limit).contains(&r) || keys != 88 || points == 0 || points > 120_000
+            || points * r > 32 * 1024 * 1024 || exact > r || has_damping > 1
+        {
             return Err("board file header is out of range".into());
         }
         let (mass, area) = (input.f64()?, input.f64()?);
@@ -1825,6 +1842,7 @@ pub struct ImpactAssembly {
     engagement_cached: f64,
     guides_moving: bool,
     mic: BaffledPressure,
+    extra_apertures: Vec<BaffledPressure>,
     pub ledger: Ledger,
     pub counters: Counters,
     retire_clock: u32,
@@ -1940,6 +1958,7 @@ impl Clone for ImpactAssembly {
             engagement_cached: self.engagement_cached,
             guides_moving: self.guides_moving,
             mic: self.mic.clone(),
+            extra_apertures: self.extra_apertures.clone(),
             ledger: self.ledger,
             counters: self.counters,
             retire_clock: self.retire_clock,
@@ -2071,6 +2090,13 @@ impl ImpactAssembly {
         }
         let board = &desc.board;
         let r = board.len();
+        let span_limit = crate::refmods::linear::MAX_BOARD_MODES;
+        if r == 0 || r > if cfg!(target_arch = "wasm32") { span_limit } else { 512 }
+            || desc.surface.len().saturating_mul(r) > 32 * 1024 * 1024
+            || desc.surface.iter().any(|p| p.mode_shape.len() != r)
+        {
+            return Err("invalid support or surface dimensions".into());
+        }
         let dt = 1.0 / f64::from(rate);
         if desc.bridge_axial_rows.iter().any(|(&key, row)|
             !(21..=108).contains(&key) || row.len() != r || row.iter().any(|x| !x.is_finite())) {
@@ -2078,7 +2104,18 @@ impl ImpactAssembly {
         }
         // The reference bank is the single source of every per-partial constant
         // (frequency, bridge cross inertia, strike projection, intrinsic loss).
-        let bank = Bank::new_with_string_damping(&courses, board, rate, 0.45 * f64::from(rate),
+        // Those are properties of the spans alone. Discard the reference
+        // bank's support basis, which is limited to a small board. Validate
+        // every additional mode here. The actual loaded pencil below includes
+        // ALL r columns, including every mode outside the reference prefix.
+        let (prefix, tail) = board.split_at(r.min(span_limit));
+        if tail.iter().any(|b| !b.frequency_hz.is_finite() || b.frequency_hz <= 0.0
+            || !b.damping_ratio.is_finite() || b.damping_ratio < 0.0
+            || !b.volume.is_finite() || b.bridge.iter().any(|x| !x.is_finite()))
+        {
+            return Err("invalid mass-normalized soundboard mode".into());
+        }
+        let bank = Bank::new_with_string_damping(&courses, prefix, rate, 0.45 * f64::from(rate),
             cfg.max_partials, true, None, cfg.rt0425_string_damping)?;
         let (material_losses, _) = crate::refmods::bank_string_losses(&bank);
         let mut losses = material_losses.to_vec();
@@ -2438,28 +2475,37 @@ impl ImpactAssembly {
         // static-basis board velocities; the FE surface shapes are projected
         // into that same basis once, here. The acoustic medium is caller-owned
         // on new_with_gas and never reconstructed from a material name.
-        let surface: Vec<SurfaceSample> = desc
-            .surface
-            .iter()
-            .map(|p| SurfaceSample {
-                position_m: p.position_m,
-                area_m2: p.area_m2,
-                mode_shape: (0..r).map(|j| (0..r).map(|i| p.mode_shape[i] * phi_s[i * r + j]).sum()).collect(),
-            })
-            .collect();
-        let (mut mic, atmospheric_propagation) = match &cfg.atmospheric_propagation {
-            Some(propagation) => {
-                let (mic, report) = BaffledPressure::new_multirate_gas_differentiating(
-                    &surface, r, rate, rate, cfg.microphone_m, &gas, propagation, &mut || false)?;
-                (mic, Some(std::sync::Arc::new(report)))
-            }
-            None => (BaffledPressure::new_multirate_differentiating(&surface, r, rate, rate,
-                cfg.microphone_m, RayleighMedium::from(&gas))?, None),
+        // Rayleigh pressure is linear in velocity. Partition only its input
+        // columns, never the mechanical system or the physical aperture.
+        let receiver = |first: usize| -> Result<_, String> {
+            let n = (r - first).min(MAX_RAYLEIGH_INPUTS);
+            let surface: Vec<SurfaceSample> = desc.surface.iter().map(|p| {
+                let mut mode_shape = vec![0.0; n];
+                for (&q, row) in p.mode_shape.iter().zip(phi_s.chunks_exact(r)) {
+                    for (m, &v) in mode_shape.iter_mut().zip(&row[first..first + n]) {
+                        *m += q * v;
+                    }
+                }
+                SurfaceSample { position_m: p.position_m, area_m2: p.area_m2, mode_shape }
+            }).collect();
+            let (mut mic, report) = match &cfg.atmospheric_propagation {
+                Some(propagation) => {
+                    let (mic, report) = BaffledPressure::new_multirate_gas_differentiating(
+                        &surface, n, rate, rate, cfg.microphone_m, &gas, propagation, &mut || false)?;
+                    (mic, Some(std::sync::Arc::new(report)))
+                }
+                None => (BaffledPressure::new_multirate_differentiating(&surface, n, rate, rate,
+                    cfg.microphone_m, RayleighMedium::from(&gas))?, None),
+            };
+            mic.differentiate_pressure()?;
+            if cfg.partitioned_receiver { mic.enable_partitioned_fft_fitting(128); }
+            Ok((mic, report))
         };
-        // The same bandlimited derivative on the summed pressure instead of all r board
-        // coordinates (frankensim-mhrzg): ~3,000 fewer multiply-adds per sample at r32.
-        mic.differentiate_pressure()?;
-        if cfg.partitioned_receiver { mic.enable_partitioned_fft_fitting(128); }
+        let (mic, atmospheric_propagation) = receiver(0)?;
+        let mut extra_apertures = Vec::new();
+        for first in (MAX_RAYLEIGH_INPUTS..r).step_by(MAX_RAYLEIGH_INPUTS) {
+            extra_apertures.push(receiver(first)?.0);
+        }
         let surface_xy = desc.surface.iter().flat_map(|p| [p.position_m[0] as f32, p.position_m[1] as f32]).collect();
         let surface_shapes: Vec<f32> = desc.surface.iter().flat_map(|p| p.mode_shape.iter().map(|x| *x as f32)).collect();
         let n_courses = courses.len();
@@ -2513,6 +2559,7 @@ impl ImpactAssembly {
             engagement_cached: f64::NAN,
             guides_moving: false,
             mic,
+            extra_apertures,
             ledger: Ledger::default(),
             counters: Counters::default(),
             retire_clock: 0,
@@ -2616,7 +2663,10 @@ impl ImpactAssembly {
         });
         (travel, self.mic.filter_delay_samples())
     }
-    pub fn microphone_multiplies(&self) -> usize { self.mic.multiply_adds_per_sample() }
+    pub fn microphone_multiplies(&self) -> usize {
+        self.mic.multiply_adds_per_sample()
+            + self.extra_apertures.iter().map(BaffledPressure::multiply_adds_per_sample).sum::<usize>()
+    }
     pub fn total_strings(&self) -> usize { self.segs.iter().filter(|s| !s.duplex).count() }
     pub fn table_modes(&self) -> usize { self.q.len() }
 
@@ -3335,8 +3385,12 @@ impl ImpactAssembly {
         -> Result<crate::touch::Throw, String> {
         self.cfg.damper_guide.ok_or("a physical press needs guided returns")?;
         let ci = self.key_index(midi).ok_or("key is not present in the scale")?;
+        let key = &self.keys[ci];
+        // A second owner can press a held key without a release packet.
+        // Only a released finger supplies a physical return to intercept.
+        let returning = if key.held { None } else { key.finger.as_ref() };
         let (blow, motion) = crate::touch::LeverMotion::down(
-            midi, digit, effort, self.courses[ci].hammer_mass_kg, approach)?;
+            midi, digit, effort, self.courses[ci].hammer_mass_kg, approach, returning)?;
         self.note_on(midi, blow.hammer_m_s)?;
         self.keys[ci].finger = Some(motion);
         Ok(blow)
@@ -3347,6 +3401,19 @@ impl ImpactAssembly {
     pub fn key_dip_m(&self, midi: u8) -> Option<f64> {
         let k = &self.keys[self.key_index(midi)?];
         Some(k.finger.as_ref().map_or(if k.held { 0.010 } else { 0. }, |f| f.dip()))
+    }
+
+    /// Actual accepted contact steps up to and including jack escape.
+    /// This is the attack that launched the current hammer, not a replay
+    /// computed from the velocity of a subsequently arriving MIDI event.
+    pub fn finger_attack(&self, midi: u8) -> Option<&[crate::touch::TouchSample]> {
+        Some(&self.keys[self.key_index(midi)?].finger.as_ref()?.attack)
+    }
+
+    /// The same moving key that drives the damper, including withdrawal.
+    /// Raw velocity inputs and silent key commands have no digit to report.
+    pub fn finger_contact(&self, midi: u8) -> Option<crate::touch::TouchSample> {
+        Some(self.keys[self.key_index(midi)?].finger.as_ref()?.contact())
     }
 
     /// Post-escapement hammer velocity [m/s].
@@ -4181,8 +4248,19 @@ impl ImpactAssembly {
         self.receive_pressure()
     }
 
+    fn observe_pressure(mic: &mut BaffledPressure, extra: &mut [BaffledPressure], v: &[f64])
+        -> Result<f64, String>
+    {
+        let (first, rest) = v.split_at(v.len().min(MAX_RAYLEIGH_INPUTS));
+        let mut pressure = mic.step_trace(first)?;
+        for (group, velocities) in extra.iter_mut().zip(rest.chunks(MAX_RAYLEIGH_INPUTS)) {
+            pressure += group.step_trace(velocities)?;
+        }
+        Ok(pressure)
+    }
+
     fn receive_pressure(&mut self) -> f64 {
-        let pressure = match self.mic.step_trace(&self.st_v) {
+        let pressure = match Self::observe_pressure(&mut self.mic, &mut self.extra_apertures, &self.st_v) {
             Ok(p) => p,
             Err(e) => {
                 self.last_error = Some(e);

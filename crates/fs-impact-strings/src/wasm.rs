@@ -462,6 +462,23 @@ impl PianoEngine {
         let p = self.piano.piano();
         (21..=108).map(|k| p.key_dip_m(k).unwrap_or(0.0) as f32).collect()
     }
+    /// The loaded pad and key at the snapshot clock, in recital SI layout.
+    #[wasm_bindgen(js_name = fingerContact)]
+    pub fn finger_contact(&self, midi: u8) -> Vec<f32> {
+        self.piano.piano().finger_contact(midi).map(|s| s.fields().to_vec()).unwrap_or_default()
+    }
+    /// Accepted attack steps: seconds after pickup then eleven contact
+    /// fields. Does not step the audio clock or replace a queued stroke.
+    #[wasm_bindgen(js_name = fingerAttack)]
+    pub fn finger_attack(&self, midi: u8) -> Vec<f32> {
+        let samples = self.piano.piano().finger_attack(midi).unwrap_or_default();
+        let mut trace = Vec::with_capacity(12 * samples.len());
+        for s in samples {
+            trace.push(s.elapsed_s as f32);
+            trace.extend(s.fields());
+        }
+        trace
+    }
     /// Travel of the lifting rail after lost motion, in [0,1].
     pub fn sustain(&mut self, value: f64) -> bool { self.piano.set_sustain(value).is_ok() }
     /// Sostenuto pedal: pressing it latches the dampers of the keys held down then

@@ -36,9 +36,9 @@ impl Guide {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Follower {
-    height: f64,
-    support: f64,
-    closing_speed: f64,
+    pub(crate) height: f64,
+    pub(crate) support: f64,
+    pub(crate) closing_speed: f64,
 }
 
 impl Follower {

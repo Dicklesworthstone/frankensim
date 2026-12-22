@@ -7,18 +7,26 @@
 //!     --tune, --axial, --una-corda, --dry
 //!     --seat FILE.csv  optional rows of key, gap for each member [m], no header
 //!     --bank HZ, --modes N, --scale FILE.csv, --sound-only, --wire-packs DIR
-//!     --lateral HZ, --band HZ, --axial [--longitudinal HZ] [--wake RATIO]
+//!       The wire pack permits retuning and afterlengths on the same
+//!       RT-0425 speaking scale. It supplies its own line mass and EI.
+//!     --lateral HZ, --band HZ, --axial [--longitudinal HZ] | --string-stretching FILE
+//!     --wake RATIO  optional dormancy bound for either extension model
+//!     --checkpoint finishes at the next complete, impact-free receiver block
+//!       at or after SECONDS and saves motion.bin. --resume motion.bin
+//!       starts a new directory there. SECONDS is always the absolute end.
 //!     --guided uses the concert guide and accepts sampled support events
 //!       (fraction of full stroke) and rail travel after lost motion.
 //!     --shank FILE with area, second moment, density, Young and shear
 //!       moduli, shear factor and damping ratio, space separated in SI.
+//!       Optionally append length, head offset and drive station in metres.
 //!
 //! See tools/steinway_player.py for event units. Each observation follows step
 //! n, including for n = 0. Never seek the solver to the middle of a phrase.
+use fs_impact_strings::kernel::continuation::Recording;
 use fs_impact_strings::{Config, Description, LivePiano, preparation, refmods::geometry, stretch};
 use std::{
     env, fs,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
     time::Instant,
 };
@@ -148,12 +156,19 @@ fn main() -> Result<(), Failure> {
     cfg.partitioned_receiver = true;
     let (mut tune, mut axial, mut shift, mut dry, mut observe) = (false, false, false, false, true);
     let (mut longitudinal, mut wake) = (None, None);
+    let mut stretching = None;
+    let mut checkpoint = false;
+    let mut resume = None;
     let mut scale = None;
     let mut seat = None;
     let mut wire = None;
     let mut flags = args[4..].iter();
     while let Some(flag) = flags.next() {
         match flag.as_str() {
+            "--checkpoint" => checkpoint = true,
+            "--resume" if resume.is_none() => {
+                resume = Some(flags.next().ok_or("missing motion file")?)
+            }
             "--seat" if seat.is_none() => seat = Some(flags.next().ok_or("missing seat file")?),
             "--guided" => cfg.damper_guide = Some(fs_impact_strings::concert_guide()),
             "--voiced" | "--elastic-impact" => {
@@ -173,6 +188,11 @@ fn main() -> Result<(), Failure> {
             }
             "--tune" => tune = true,
             "--axial" => axial = true,
+            "--string-stretching" if stretching.is_none() => {
+                stretching = Some(fs::read_to_string(
+                    flags.next().ok_or("missing stretching file")?,
+                )?);
+            }
             "--longitudinal" => {
                 longitudinal = Some(flags.next().ok_or("missing longitudinal frequency")?.parse()?)
             }
@@ -191,7 +211,7 @@ fn main() -> Result<(), Failure> {
                 cfg.course_mode_budget = flags.next().ok_or("missing mode count")?.parse()?
             }
             "--scale" => scale = Some(fs::read_to_string(flags.next().ok_or("missing scale")?)?),
-            "--shank" => {
+            "--shank" if cfg.hammer_shank.is_none() => {
                 let spec = fs::read_to_string(flags.next().ok_or("missing shank")?)?;
                 let parts = spec
                     .split_whitespace()
@@ -205,12 +225,13 @@ fn main() -> Result<(), Failure> {
                     shear_pa,
                     shear_factor,
                     damping_ratio,
+                    ref dimensions @ ..,
                 ] = parts[..]
                 else {
-                    return Err("expected seven shank fields".into());
+                    return Err("expected seven or ten shank fields".into());
                 };
                 use fs_impact_strings::refmods::shank::Geometry;
-                cfg.hammer_shank = Some(Geometry {
+                let mut link = Geometry {
                     area_m2,
                     inertia_m4,
                     density_kg_m3,
@@ -219,7 +240,17 @@ fn main() -> Result<(), Failure> {
                     shear_factor,
                     damping_ratio,
                     ..fs_impact_strings::refmods::course_cards::link_geometry()
-                });
+                };
+                match dimensions {
+                    [] => (),
+                    &[length, offset, drive] => {
+                        link.length_m = length;
+                        link.head_offset_m = offset;
+                        link.jack_station_m = drive;
+                    }
+                    _ => return Err("expected all three shank dimensions".into()),
+                }
+                cfg.hammer_shank = Some(link);
             }
             "--wire-packs" => {
                 let root = Path::new(flags.next().ok_or("missing pack directory")?);
@@ -248,14 +279,37 @@ fn main() -> Result<(), Failure> {
         return Err("select one felt law".into());
     }
     let courses = geometry::read_scale(fs_impact_strings::kernel::SCALE_CSV)?;
-    let mut desc = Description::from_board_bytes(courses, &fs::read(&args[0])?)?;
-    if !axial && (longitudinal.is_some() || wake.is_some()) {
-        return Err("--longitudinal and --wake require --axial".into());
+    let mut desc = Description::from_offline_board(courses, &fs::read(&args[0])?)?;
+    if axial && stretching.is_some() {
+        return Err("choose a stretching file or the plain-steel estimate".into());
     }
-    if wire.is_some() && (axial || scale.is_some()) {
+    if !axial && longitudinal.is_some() {
         return Err(
-            "this wire construction requires the original scale and transverse formulation".into(),
+            "--longitudinal requires --axial, a stretching file declares its own band".into(),
         );
+    }
+    let extension = axial || stretching.is_some();
+    if !extension && wake.is_some() {
+        return Err("--wake requires --axial or --string-stretching".into());
+    }
+    if wire.is_some() && extension {
+        return Err("this wire construction requires the transverse formulation".into());
+    }
+    if wire.is_some()
+        && let Some(text) = &scale
+    {
+        let edited = geometry::read_scale(text)?;
+        if edited.len() != desc.courses.len()
+            || edited.iter().zip(&desc.courses).any(|(a, b)| {
+                a.midi != b.midi
+                    || a.unison != b.unison
+                    || a.length_m != b.length_m
+                    || a.linear_density_kg_m != b.linear_density_kg_m
+                    || a.flexural_rigidity_nm2 != b.flexural_rigidity_nm2
+            })
+        {
+            return Err("wire pack core diameters require the RT-0425 speaking scale".into());
+        }
     }
     let tuning = if tune {
         Some(preparation::Tuning::new(
@@ -270,13 +324,15 @@ fn main() -> Result<(), Failure> {
     let prep =
         preparation::prepare_with_materials(&mut desc, scale.as_deref(), tuning, wire.as_deref())?;
     println!("{}", prep.json());
-    if axial {
-        cfg.string_stretching = Some(stretch::plain_steel_waves_spec(
-            &desc.courses,
-            longitudinal.unwrap_or(10_000.),
-            0.01,
-            0.05,
-        ));
+    if extension {
+        cfg.string_stretching = Some(stretching.unwrap_or_else(|| {
+            stretch::plain_steel_waves_spec(
+                &desc.courses,
+                longitudinal.unwrap_or(10_000.),
+                0.01,
+                0.05,
+            )
+        }));
         cfg.stretch_dormancy_ratio = wake.unwrap_or(1e-6);
     }
     let mut piano = if let Some(wire) = wire {
@@ -319,15 +375,65 @@ fn main() -> Result<(), Failure> {
     if events.is_empty() || events.windows(2).any(|w| w[0].0 > w[1].0) {
         return Err("empty or unordered performance".into());
     }
+    // Local continuation requires the same executable, prepared model
+    // and complete score. Only the output path and end time may change.
+    let mut recording = None;
+    if checkpoint || resume.is_some() {
+        let mut hash = fs_blake3::Blake3::new();
+        hash.update(fs_blake3::hash_bytes(&fs::read(env::current_exe()?)?).as_bytes());
+        hash.update(fs_blake3::hash_bytes(&desc.board_bytes()).as_bytes());
+        hash.update(fs_blake3::hash_bytes(text.as_bytes()).as_bytes());
+        hash.update(
+            format!(
+                "{:?}{:?}{description}{dry}{shift}{observe}",
+                desc.courses,
+                piano.config()
+            )
+            .as_bytes(),
+        );
+        let id = *hash.finalize().as_bytes();
+        recording = Some(if let Some(file) = resume {
+            let mut data = Vec::new();
+            const MAX_BYTES: u64 = 32 << 20;
+            fs::File::open(file)?
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut data)?;
+            if data.len() as u64 > MAX_BYTES {
+                return Err("motion exceeds recording budget".into());
+            }
+            let (bytes, check) =
+                data.split_at(data.len().checked_sub(32).ok_or("short motion file")?);
+            if fs_blake3::hash_bytes(bytes).as_bytes() != check {
+                return Err("damaged motion file".into());
+            }
+            let (continued, rec) = Recording::resume(piano, id, bytes)?;
+            piano = continued;
+            rec
+        } else {
+            Recording::new(&piano, id)?
+        });
+    }
+    let first = u32::try_from(piano.counters.samples)?;
+    if first >= count {
+        return Err("end must follow the restored frame".into());
+    }
     fs::create_dir(dir)?;
     writeln!(stream(dir, "model.json")?, "{description}")?;
     let mut mic = stream(dir, "mic.f32")?;
     let guide = piano.config().damper_guide;
-    let mut obs = observe.then(|| Observation::open(dir, &desc, guide.is_some())).transpose()?;
-    let mut events = events.into_iter().peekable();
+    let mut obs = observe
+        .then(|| Observation::open(dir, &desc, guide.is_some()))
+        .transpose()?;
+    let mut events = events.into_iter().skip_while(|e| e.0 < first).peekable();
     let mut maximum = 0;
     let start = Instant::now();
-    for n in 0..count {
+    let mut saved = None;
+    let last = if checkpoint {
+        (count + 4 * HZ).min(600 * HZ)
+    } else {
+        count
+    };
+    for n in first..last {
         while let Some((_, kind, key, value)) = events.next_if(|e| e.0 == n) {
             match kind {
                 "note_on" => {
@@ -365,6 +471,14 @@ fn main() -> Result<(), Failure> {
             o.record(n, &mut piano)?;
         }
         maximum = maximum.max(piano.dynamic_modes());
+        if let Some(rec) = &mut recording
+            && rec.observe(&piano)?
+            && checkpoint
+            && n + 1 >= count
+        {
+            saved = Some(rec.save(&piano)?);
+            break;
+        }
         if (n + 1).is_multiple_of(10 * HZ) {
             println!(
                 "{} s music, {:.2} s wall, {} strikes, {} modes",
@@ -394,5 +508,14 @@ fn main() -> Result<(), Failure> {
     let mut report = stream(dir, "energy.txt")?;
     writeln!(report, "{ledger:?}\n{c:?}")?;
     report.flush()?;
+    if checkpoint {
+        let bytes =
+            saved.ok_or("no complete receiver block between impacts in the next four seconds")?;
+        let mut out = stream(dir, "motion.bin")?;
+        out.write_all(&bytes)?;
+        out.write_all(fs_blake3::hash_bytes(&bytes).as_bytes())?;
+        out.flush()?;
+    }
+    println!("observed [{first}, {}) at {HZ} Hz", c.samples);
     Ok(())
 }

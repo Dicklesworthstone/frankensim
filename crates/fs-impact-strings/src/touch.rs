@@ -1,9 +1,10 @@
 //! A single live press. MIDI and the screen specify an effort. There
 //! is no fingering in conventional MIDI, so the operator specifies the
-//! digit. For chords each key is an independent press from rest. The
+//! digit. Keys in a chord are independent. On repetition a new finger
+//! can meet the same moving lever before it reaches the back rail. The
 //! controller timestamps let-off, as it would with two key sensors.
 //! Do not delay sound by the approach time a second time.
-use fs_biomech::normal_press::{Limb, Mechanism, State};
+use fs_biomech::normal_press::{Forces, Limb, Mechanism, State};
 #[path = "../../fs-biomech/blocks/driven_lever.rs"]
 mod driven_lever;
 use driven_lever::{Motion, Samples, ease};
@@ -34,6 +35,9 @@ pub enum Approach {
 /// compression maxima need not coincide with this instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Throw {
+    /// Lever at finger contact, positive down. Before roller pickup.
+    pub pickup_m: f64,
+    pub pickup_m_s: f64,
     pub approach_m_s: f64,
     pub hammer_m_s: f64,
     pub elapsed_s: f64,
@@ -47,14 +51,36 @@ pub struct Throw {
     pub depth_m: f64,
 }
 
+/// One physical observation. The fields use the same SI layout as the
+/// concert action: bone and lever positions and speeds, pressure-patch
+/// load, skin and pulp compression, area, two cable pulls and ligament
+/// moment. Time is relative to the start of this phase of the stroke.
+#[derive(Clone, Copy, Debug)]
+pub struct TouchSample {
+    pub elapsed_s: f64,
+    pub state: State,
+    pub forces: Forces,
+}
+
+impl TouchSample {
+    pub fn fields(self) -> [f32; 11] {
+        let u = self.state;
+        let f = self.forces;
+        let p = f.patch;
+        [u[0], u[1], u[2], u[3], p.force, p.skin_m, p.pulp_m, p.area_m2,
+            f.flexor, f.extensor, f.ligament_nm].map(|x| x as f32)
+    }
+}
+
 /// Effort uses the linear 0..4.5 m/s controller scale, before transmission
 /// through flesh and the key. No inverse fitting to a desired strike speed.
 /// Return None if the launch cannot be physically realized.
 pub fn press(midi: u8, digit: usize, effort: f64, head_kg: f64) -> Option<Throw> {
-    launch(midi, digit, effort, head_kg, Approach::Natural).map(|(t, _, _)| t)
+    launch(midi, digit, effort, head_kg, Approach::Natural, (0., 0.), None).map(|(t, _, _)| t)
 }
 
-fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach)
+fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach, pickup: (f64, f64),
+    mut attack: Option<&mut Vec<TouchSample>>)
     -> Option<(Throw, Mechanism, State)> {
     if !(21..=108).contains(&midi)
         || !(effort > 0. && effort <= crate::MIDI_MAXIMUM_VELOCITY_M_S)
@@ -76,7 +102,6 @@ fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach)
     let fraction = effort / crate::MIDI_MAXIMUM_VELOCITY_M_S;
     let speed = action::WHITE_DIP * (1. / 0.160 + (1. / 0.025 - 1. / 0.160) * fraction);
     let acceleration = 2. * speed * speed / action::WHITE_DIP;
-    let drive = |t: f64| (0.5 * t * t * acceleration, t * acceleration);
     let approach_m_s = match approach {
         Approach::Natural => action::approach(speed),
         Approach::Pressed => 0.,
@@ -86,7 +111,11 @@ fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach)
         // proportional scaling by controller effort are player estimates.
         Approach::Struck => 0.748 * effort / crate::MIDI_MAXIMUM_VELOCITY_M_S,
     };
-    let initial = [0., approach_m_s, 0., 0.];
+    let initial = action::pickup(&m, pickup.0, pickup.1, approach_m_s);
+    let drive = |t: f64| (initial[0] + 0.5 * t * t * acceleration, t * acceleration);
+    if let Some(trace) = &mut attack {
+        trace.push(TouchSample { elapsed_s: 0., state: initial, forces: m.forces(&initial, drive(0.)) });
+    }
     let mut state = AdaptiveState::new(0., &initial, 0.00005);
     let mut peak = [0_f64; 4];
     let mut u = [0.; 4];
@@ -115,6 +144,9 @@ fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach)
         &mut |step, cut| {
             step.evaluate_into(cut, &mut u)?;
             let f = m.forces(&u, drive(cut));
+            if let Some(trace) = &mut attack {
+                trace.push(TouchSample { elapsed_s: cut, state: u, forces: f });
+            }
             peak[0] = peak[0].max(f.patch.force);
             peak[1] = peak[1].max(f.flexor);
             peak[2] = peak[2].max(f.extensor);
@@ -130,6 +162,8 @@ fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach)
         return None;
     }
     let result = Throw {
+        pickup_m: pickup.0,
+        pickup_m_s: pickup.1,
         approach_m_s,
         hammer_m_s,
         elapsed_s: state.t,
@@ -152,14 +186,41 @@ pub(crate) struct LeverMotion {
     trajectory: Samples,
     position: f64,
     escape_target: f64,
+    drive: (f64, f64, f64),
+    pub(crate) attack: Vec<TouchSample>,
 }
 
 impl LeverMotion {
     const HZ: f64 = 2000.;
 
-    pub(crate) fn down(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach)
+    /// Controller time already denotes let-off. Use the available return
+    /// state as the boundary of the incoming press. If the message outruns
+    /// the jack, take the first reset crossing on that same solved return.
+    /// Never advance the audible clock or lower the intervening dampers here.
+    fn pickup(&self) -> Result<(f64, f64), String> {
+        if self.position >= (self.trajectory.data.len() - 1) as f64 {
+            return Ok((0., 0.));
+        }
+        let mut a = self.state();
+        if a[2] <= action::REPEAT {
+            return Ok((a[2], a[3]));
+        }
+        for (b, _) in &self.trajectory.data[self.position as usize + 1..] {
+            if b[2] <= action::REPEAT {
+                let t = (action::REPEAT - a[2]) / (b[2] - a[2]);
+                return Ok((action::REPEAT, a[3] + t * (b[3] - a[3])));
+            }
+            a = *b;
+        }
+        Err("lever did not clear the repetition jack".into())
+    }
+
+    pub(crate) fn down(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach,
+        returning: Option<&Self>)
         -> Result<(Throw, Self), String> {
-        let (t, mut m, u) = launch(midi, digit, effort, head_kg, approach)
+        let pickup = returning.map(Self::pickup).transpose()?.unwrap_or_default();
+        let mut attack = Vec::with_capacity(128);
+        let (t, mut m, u) = launch(midi, digit, effort, head_kg, approach, pickup, Some(&mut attack))
             .ok_or("press did not reach let-off")?;
         m.lever.mass_kg -= action::reflected_head(head_kg) * action::RATIO * action::RATIO;
         let hold = action::WHITE_DIP * m.lever.arm + 0.0021;
@@ -167,7 +228,9 @@ impl LeverMotion {
             mechanism: m,
             trajectory: Samples { rate: Self::HZ, data: Vec::new() },
             position: 0.,
-            escape_target: (t.motor_m_s * t.elapsed_s).powi(2) / action::WHITE_DIP,
+            drive: (0., 0., 0.),
+            attack,
+            escape_target: m.lever.arm * pickup.0 + (t.motor_m_s * t.elapsed_s).powi(2) / action::WHITE_DIP,
         };
         motion.solve(u, motion.escape_target, hold, 0.012, 0.100)?;
         Ok((t, motion))
@@ -184,6 +247,7 @@ impl LeverMotion {
             return Err("contact beyond soft tissue travel".into());
         }
         self.trajectory = next;
+        self.drive = (from, to, duration);
         self.position = 0.;
         Ok(())
     }
@@ -210,6 +274,14 @@ impl LeverMotion {
     }
 
     pub(crate) fn dip(&self) -> f64 { self.state()[2] }
+
+    pub(crate) fn contact(&self) -> TouchSample {
+        let state = self.state();
+        let elapsed_s = self.position / Self::HZ;
+        let (from, to, duration) = self.drive;
+        let forces = self.mechanism.forces(&state, ease(from, to, elapsed_s, duration));
+        TouchSample { elapsed_s, state, forces }
+    }
 
     pub(crate) fn advance(&mut self, dt: f64) -> (f64, bool) {
         let end = (self.trajectory.data.len() - 1) as f64;

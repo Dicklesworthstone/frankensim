@@ -91,7 +91,7 @@ pub(crate) struct Stretch {
     /// Amplitude-gated dormancy (`Config::stretch_dormancy_ratio`). When true,
     /// nonlinear forces and stored extension energy are zero until strain rises
     /// back to the wake threshold; sleep and wake transitions book exact energy.
-    dormant: bool,
+    pub(crate) dormant: bool,
     /// Cached `(slopes, cached_mean, harmonics)` from the preceding half-step
     /// at identical transverse and bridge coordinates (0-ULP reuse across
     /// adjacent post/pre half-flows when no linear step or rebuild intervened).
@@ -108,13 +108,13 @@ pub(crate) struct Stretch {
     mean_flow: Vec<AxialMean>,
     /// One extension subflow spans half the original mechanical step.
     step_s: f64,
-    u: Vec<f64>,
-    w: Vec<f64>,
+    pub(crate) u: Vec<f64>,
+    pub(crate) w: Vec<f64>,
     /// Rejected axial trials must not advance any accepted coordinate.
     next_u: Vec<f64>,
     next_w: Vec<f64>,
     /// Extension potential less the axial oscillators' own, after the last subflow [J].
-    potential: f64,
+    pub(crate) potential: f64,
     slopes: Vec<f64>,
     slope_gradient: Vec<f64>,
     relative: Vec<f64>,

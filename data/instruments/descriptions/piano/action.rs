@@ -6,6 +6,9 @@ use fs_mbd::articulated::tendon::eval_pull_only_damped_cable;
 pub const ESCAPE: f64 = 0.0088;
 pub const RATIO: f64 = (0.047 - 0.002) / ESCAPE;
 pub const WHITE_DIP: f64 = 0.010;
+// Askenfelt & Jansson, Timing in the Action. In a grand the roller
+// can re-engage after the key front has risen about a third of its dip.
+pub const REPEAT: f64 = WHITE_DIP * 2. / 3.;
 // Fletcher & Rossing §12.2 fig. 12.8. Key referred to the touch
 // point, plus the parts of the action other than the hammer.
 pub const KEY: f64 = 1.7e-3 / (0.226 * 0.226) + 0.0166;
@@ -41,6 +44,13 @@ pub fn approach(speed: f64) -> f64 {
 pub fn reflected_head(head: f64) -> f64 {
     let l = 0.086;
     head * (1. + (0.040_f64 / l).powi(2)) + 560. * (32.38e-6 * l / 3. + 83.44e-12 / l)
+}
+
+/// Place an incoming finger on the moving lever. The resting roller is
+/// picked up inelastically. Generalized momentum at the key front is
+/// conserved and the kinetic energy cannot increase.
+pub fn pickup(m: &Mechanism, dip: f64, velocity: f64, arrival: f64) -> [f64; 4] {
+    [m.lever.arm * dip, arrival, dip, velocity * KEY / m.lever.mass_kg]
 }
 
 pub fn cable(extension: f64, speed: f64, stiffness: f64, damping: f64) -> f64 {
