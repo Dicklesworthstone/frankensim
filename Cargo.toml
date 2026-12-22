@@ -3,6 +3,8 @@ resolver = "3"
 # The clean-machine bootstrap and its repository-local writer library build
 # without resolving this workspace's sibling path dependencies (bead 1t8i).
 exclude = [
+    # Standalone body models, also used by the fs-mbd contact example.
+    "crates/fs-biomech",
     "tools/bootstrap",
     "tools/constellation-writers",
     "tools/fs-adapter-usd",

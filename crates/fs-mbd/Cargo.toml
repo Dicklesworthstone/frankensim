@@ -34,6 +34,7 @@ fs-tribo = { path = "../fs-tribo" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
+fs-biomech = { path = "../fs-biomech" }
 fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }
 fs-qty = { path = "../fs-qty" }
