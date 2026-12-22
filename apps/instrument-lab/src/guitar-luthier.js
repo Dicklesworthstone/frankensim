@@ -1020,8 +1020,10 @@ export function finishes(){
 }
 export function makeGuitar(scene,a,palette){
   const instrument=group(scene);
-  const wood={...palette,
-    string:a.stations.map((_,i)=>i<3||i>=6?enamel(0xe0d6c9,.34,.67):enamel(0xd2c5a4,.28,.22))};
+  // Consolidate the fixed ties by finish. Each moving wound string
+  // still clones its own material for the winding texture and pitch.
+  const wound=enamel(0xe0d6c9,.34,.67),nylon=enamel(0xd2c5a4,.28,.22);
+  const wood={...palette,string:a.stations.map((_,i)=>i<3||i>=6?wound:nylon)};
   const top=group(instrument),back=group(instrument),sides=group(instrument),bars=group(instrument);
   const surface=group(instrument),foot=group(instrument),neck=group(instrument),wires=group(instrument);
   const lining=group(instrument), cavity=group(instrument);
