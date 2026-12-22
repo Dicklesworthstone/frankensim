@@ -4,6 +4,9 @@ import {readFileSync} from 'node:fs'
 import {test as run} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
+import {Group} from 'three'
+import {Surface,anatomyLayer} from '../src/celloHands.ts'
+import {liveHand,violinist} from '../src/violinHands.ts'
 import {decodeMidiExpression} from '../src/live/midiInput.ts'
 import {bowGesture,bowStroke,violinHands} from '../src/violinMidi.ts'
 
@@ -233,6 +236,50 @@ test('G3 a long lever slows the wrist on the way back from the top string',()=>{
   play(38400)
   assert(block[131]>.3,'the bow must have drawn away from the handle')
   assert(across(0)>near)
+})
+
+test('G3 the dissection fits both live hands and colours only the loaded tendon paths',()=>{
+  const {hand}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
+  const neck=readFileSync(new URL('../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/neck-sections.tsv',import.meta.url),'utf8')
+    .trim().split('\n').slice(2).map(row=>{
+      const r=row.split('\t').map(Number)
+      return [r[0],(r[4]+r[5])/2,(r[5]-r[4])/2,-r[7],-r[6]]
+    })
+  const finger=liveHand(hand),mount=violinist(neck)
+  const scene=new Group(),skin=new Surface(scene,.61)
+  const {color,position,normal}=scene.children[0].geometry.attributes
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const draw=pose=>{
+    skin.begin()
+    for(const hand of [pose.left,pose.right])anatomyLayer(skin,hand,true)
+    const n=3*skin.mark().v
+    assert(position.array.subarray(0,n).every(Number.isFinite))
+    assert(normal.array.subarray(0,n).every(Number.isFinite))
+    return color.array.slice(0,n)
+  }
+  for(const [string,stop] of [[0,2],[3,12]]){
+    send({type:'note',string,stop,effort:1,solo:true,slide:false})
+    let packet
+    p.port.postMessage=x=>{if(x?.length>=152)packet=x}
+    p.countdown=120*128
+    advance(120)
+    const frame=finger(packet)
+    const pose=mount(frame)
+    assert(pose.left.digits.slice(0,4).some(d=>d.probe.force>0&&(d.probe.mask&(1<<string))))
+    const before=draw(pose)
+    const points=position.array.slice(0,before.length)
+    for(const d of pose.right.digits.filter(d=>d.cane)){
+      if(d.probe.force>0)assert(Math.abs(d.contact.distanceTo(d.cane.centre)-d.cane.radius)<1e-6)
+    }
+    const thumb=pose.right.digits[4].probe
+    assert(thumb.force>0&&thumb.pulls.some(t=>t>0))
+    thumb.pulls.fill(0)
+    const after=draw(pose)
+    assert.deepEqual(points,position.array.subarray(0,points.length))
+    assert(after.every((t,i)=>t<=before[i])&&after.some((t,i)=>t<before[i]))
+    p.packet=packet
+  }
 })
 
 test('G3 preparing a catch changes the grip before it loads the string',()=>{

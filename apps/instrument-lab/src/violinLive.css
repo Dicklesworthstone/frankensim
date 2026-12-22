@@ -43,10 +43,28 @@ button:hover{border-color:var(--sun)}
 #message{margin-bottom:15px}#devices:has(#ports:not([hidden])){margin:-9px 0 15px;color:var(--sea);font-size:14px;overflow-wrap:anywhere}#performer{margin-left:1em;color:var(--sun)}#midiHelp,#noMidi{margin:14px 0 0;color:var(--mute);font-size:13px;max-width:90ch}#message.error{color:#ffbf9a}
 #stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;overflow:hidden;border-radius:14px;border:1px solid var(--line);background:#101c21}
 #angles{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:6px 9px;border-bottom:1px solid var(--line)}
-#tissue{display:flex;align-items:center;justify-content:center;gap:5px;padding:6px;background:#0e191e}
+#tissue,#followPad{display:flex;align-items:center;justify-content:center;gap:5px}
+#tissue{flex-wrap:wrap;gap:6px 5px;padding:6px;background:#0e191e}
+#followPad{gap:10px;font:12px var(--mono)}
+#digit{padding:5px 8px;font:13px system-ui,sans-serif;min-height:34px}
+#bearing{color:#ffe1a0;min-width:16ch;text-align:center}
+#pulls{flex:0 0 100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));text-align:center;gap:5px;font:12px var(--mono);color:#ff8767}
+#pulls span:nth-child(2){color:#ffbd72}
+#pulls span:nth-child(3){color:#6ddac1}
+#pulls span:nth-child(4){color:#edafc2}
+#pulls b{font-weight:500;color:var(--cream);white-space:nowrap}
+#hud{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}
+#instrument:is([hidden],:not([data-ready]))~#hud{display:none}
+@media(max-width:1050px){
+ #pulls{font-size:11px}
+ #pulls b{display:block;margin-top:2px}
+}
 #angles button,#tissue button{font-size:13px;padding:4px 10px;min-height:34px}
 #renderState{margin-left:auto;color:var(--mute);font:11px var(--mono)}
 #instrument{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+/* Keep the playing surface in view while the first frame compiles. */
+#instrument:not([data-ready]){opacity:0}
+#instrument[data-ready]:not([hidden])+svg{display:none}
 #instrument:active{cursor:grabbing}
 #picture:has(#instrument:not([hidden])){height:clamp(260px,39vh,488px);padding:0}
 #picture:has(#instrument:not([hidden])) #heard{text-shadow:0 1px 7px #081520}

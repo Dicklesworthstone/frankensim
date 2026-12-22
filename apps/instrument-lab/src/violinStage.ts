@@ -624,7 +624,7 @@ function violin(m:Meta|Setup){
     const offset=centred?arc[3]!/2-T.MathUtils.lerp(arc[lo]!,arc[lo+1]!,frac):0;
     stick.position.copy(pt).addScaledVector(axis,travel+offset);
   }
-  function live(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer){
+  function live(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer,digit?:number){
     map.visible=inner.visible=flexure.mesh.visible=false;
     const k=7*lane,index=shared?T.MathUtils.clamp(p[33]!,0,3):lane;
     const mask=shared?p[34]!:p[k+2]!>0?1<<lane:0;
@@ -633,13 +633,14 @@ function violin(m:Meta|Setup){
     const touched=shared?p[78]!:p[78]!&(1<<lane);
     ribbon(m,p[k+4]!);
     bow(index,!!(mask&(mask>>1)),p[k+3]!,mask?0:.004,shared);
-    musician(view,layer,shared&&view>=7?perform?.(p):undefined);
+    const body=musician(view,layer,shared&&view>=7?perform?.(p):undefined);
     for(let i=0;i<4;i++){
       flow[i]!.arrow.visible=false;
       touches[i]!.visible=view<7&&!!(touched&(1<<i));
       markers[i]!.visible=view<7&&!!(stops&(1<<i));
       markers[i]!.position.copy(bridge[i]!).lerp(nuts[i]!,p[7*i]!);
     }
+    if(body&&digit!==undefined)return (view===9?body.left:body.right).digits[digit]?.contact;
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
@@ -715,7 +716,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   controls.zoomToCursor=true;
   let renderer:CanvasRenderer, cinematic:GPU|undefined;
   let present:ReturnType<typeof film>|undefined;
-  let busy=false,queued=false,current=0,dead=false,still=0,pending=0,recovering=false;
+  let busy=false,queued=false,poseWaiting=false,current=0,dead=false,still=0,pending=0,recovering=false;
   let displayHeight=1,revision=0;
   // The displayed transform and take define the filter history. A seek,
   // camera cut or material change must never inherit the previous image.
@@ -838,8 +839,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       if(canvas.dataset.renderer!==status.textContent)canvas.dataset.renderer=status.textContent!;
       if(!canvas.dataset.ready)canvas.dataset.ready="yes";
     }catch(e){status.textContent="3D render failed. Reload to retry.";console.error(e)}
-    finally{busy=false;if(queued){queued=false;void draw()}}
+    finally{
+      busy=false;
+      if(queued){queued=false;void draw()}
+      if(poseWaiting){poseWaiting=false;refresh()}
+    }
   }
+  let thumbSide=false;
   function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
@@ -883,7 +889,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       controls.target.copy(hand).applyEuler(group.rotation);
       size=Math.max(view===8?.184:.157,.197/camera.aspect);
       // Look along the cane far enough to see the curl around the stick.
-      direction=view===8?new V(.77,-.45,.45):new V(-.36,.62,1.12);
+      direction=thumbSide ? (view===8?new V(-.89,.31,-1.02):new V(-.38,.84,-.75))
+        : view===8?new V(.77,-.45,.45):new V(-.36,.62,1.12);
     }
     if(focus){
       const scroll=focus==="scroll",side=focus==="side";
@@ -897,8 +904,11 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     camera.position.copy(controls.target).addScaledVector(direction.normalize(),distance);
     if(!controls.update())void draw();
   }
-  function follow(view:number){
-    if(current!==view){reset(view);return}
+  function follow(view:number,digit?:number){
+    // Look under the stick or neck when the player asks for the
+    // opposing thumb. Keep a manual orbit through subsequent notes.
+    const underside=(view===8||view===9)&&digit===4;
+    if(current!==view||thumbSide!==underside){thumbSide=underside;reset(view);return}
     if(view===8||view===9){
       // Follow without disturbing the chosen orbit or magnification.
       const centre=hand.clone().applyEuler(group.rotation);
@@ -936,23 +946,23 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   // ResizeObserver sends an initial size. A second synchronous resize
   // would allocate two sets of full-resolution render targets.
   const observer=new ResizeObserver(resize);observer.observe(canvas);
+  function project(p:T.Vector3){
+    const q=p.clone().applyMatrix4(group.matrixWorld).project(camera);
+    return [(1+q.x)*canvas.clientWidth/2,(1-q.y)*canvas.clientHeight/2] as const;
+  }
+  function markPad(ctx:CanvasRenderingContext2D,pad?:T.Vector3){
+    ctx.clearRect(0,0,canvas.clientWidth,canvas.clientHeight);
+    if(!pad)return;
+    const [x,y]=project(pad);
+    ctx.save();ctx.beginPath();ctx.arc(x,y,8,0,2*Math.PI);
+    ctx.strokeStyle="#0a1317bf";ctx.lineWidth=4;ctx.stroke();
+    ctx.strokeStyle="#ffe1a0";ctx.lineWidth=2;ctx.stroke();ctx.restore();
+  }
   function overlay(ctx:CanvasRenderingContext2D,field:Field,r:Float32Array,opt:Display,mode:number,pad?:T.Vector3){
     if(!radiation)return;
+    if(current>=7)return markPad(ctx,pad);
     const w=canvas.clientWidth,h=canvas.clientHeight;
     ctx.clearRect(0,0,w,h);
-    const project=(p:T.Vector3)=>{
-      const q=p.clone().applyMatrix4(group.matrixWorld).project(camera);
-      return [(1+q.x)*w/2,(1-q.y)*h/2] as const;
-    };
-    if(current>=7){
-      if(pad){
-        const [x,y]=project(pad);
-        ctx.save();ctx.beginPath();ctx.arc(x,y,8,0,2*Math.PI);
-        ctx.strokeStyle="#0a1317bf";ctx.lineWidth=4;ctx.stroke();
-        ctx.strokeStyle="#ffe1a0";ctx.lineWidth=2;ctx.stroke();ctx.restore();
-      }
-      return;
-    }
     if(!opt.arrows&&current<4&&current!==2)return;
     const k=opt.string,ink=palette[k]!;
     function arrow(start:T.Vector3,end:T.Vector3,colour:string,width:number){
@@ -1144,11 +1154,17 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       child.geometry.dispose();
       for(const mat of [child.material].flat()){mat.map?.dispose();mat.dispose()}
     }});
-  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer="skin"){
+  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number,layer:Layer="skin",digit?:number){
     if(!interactive||dead||recovering||document.hidden)return;
+    // Poses can arrive faster than the first GPU pipeline compiles.
+    // Let this same-camera frame reach the screen, then read the newest
+    // pose. Camera cuts still invalidate a frame from the old view.
+    if(busy&&view===current){poseWaiting=true;return}
     timeMs=performance.now();playing=true;
-    live(p,lane,stops,shared,view,layer);
-    follow(view);
+    const pad=live(p,lane,stops,shared,view,layer,digit);
+    if(hud)hud.hidden=!pad;
+    drawOverlay=()=>{if(ctx&&pad)markPad(ctx,pad)};
+    follow(view,digit);
   },show(field:Field,r:Float32Array,view:number,mode:number,opt:Display){
     timeMs=opt.sample/6;take=field.meta;playing=opt.playing;
     const material=field.meta.material??"wood";
@@ -1156,7 +1172,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     const result=pose(field,r,view,mode,opt);
     if(miniature&&(view===0||view===1))flexure.thumbnail(miniature);
     drawOverlay=()=>{if(ctx)overlay(ctx,field,r,opt,mode,result.pad)};
-    follow(view);
+    follow(view,opt.digit);
     return result;
   }};
 }

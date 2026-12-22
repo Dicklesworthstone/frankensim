@@ -828,7 +828,7 @@ $('stop').onclick=stop
 window.addEventListener('keydown',e=>{
   if(e.code==='Escape')stop()
   if(e.metaKey||e.ctrlKey||e.altKey)return
-  if(held.size&&e.code.startsWith('Arrow')&&e.target.tagName!=='INPUT'){
+  if(held.size&&e.code.startsWith('Arrow')&&!['INPUT','SELECT'].includes(e.target.tagName)){
     e.preventDefault()
     const slide=sliders[e.code==='ArrowLeft'||e.code==='ArrowRight'?0:1]
     slide.value=Number(slide.value)+(e.code==='ArrowUp'||e.code==='ArrowRight'?3:-3)
@@ -858,6 +858,36 @@ rest[4]=.026
 const instrument=$('instrument'),state3d=$('renderState'),pose3d=rest.slice()
 const angles=document.querySelectorAll('#angles button')
 const layers=document.querySelectorAll('#tissue button')
+const transmissions=document.querySelectorAll('#pulls span')
+$('digit').onchange=()=>requestStage()
+// Follow the same loaded pad as the recital. On a stopped double
+// string the pad readout is per wire and the tendon carries both.
+function inspectDigit(p){
+  const left=view===9
+  const force=i=>p[left?(i===4?96:42+10*i):105+9*i]
+  let digit=Number($('digit').value)
+  const auto=digit<0
+  if(auto){
+    digit=0
+    for(let i=1;i<4;i++)if(force(i)>force(digit))digit=i
+  }
+  const thumb=digit===4,stop=left&&!thumb
+  const name=thumb?'Thumb':fingerNames[digit]
+  const idle=auto&&!force(digit)
+  $('bearing').textContent=idle?'No finger load':name+' · '+force(digit).toFixed(2)+' N'
+  $('pulls').hidden=layer!=='tendons'
+  if(layer==='tendons'){
+    const labels=thumb?['Long','Short','Extend','Oppose']:['Deep','Superf.','Extend','Lumbr.']
+    const first=stop?43+10*digit:left?97:106+9*digit
+    transmissions.forEach((span,j)=>{
+      const text=labels[j]+' '
+      if(span.firstChild.data!==text)span.firstChild.data=text
+      const value=idle||stop&&j?'—':p[first+j].toFixed(1)+' N'
+      if(span.lastChild.textContent!==value)span.lastChild.textContent=value
+    })
+  }
+  return idle?undefined:digit
+}
 let layer='skin'
 const guide=$('guide').textContent,tooltip=surface.title
 let view=-1,renderer,preparing,drawFrame=0,lane3d=0,stops3d=0
@@ -865,7 +895,8 @@ function requestStage(){
   if(drawFrame||!renderer||view<0||document.hidden)return
   drawFrame=requestAnimationFrame(()=>{
     drawFrame=0
-    if(view>=0)renderer.play(pose3d,lane3d,stops3d,physical,view,layer)
+    const digit=view>=8?inspectDigit(pose3d):undefined
+    if(view>=0)renderer.play(pose3d,lane3d,stops3d,physical,view,layer,digit)
   })
 }
 function updateStage(p,lane,stops){
@@ -886,11 +917,12 @@ async function openStage(){
 function showStage(){
   const visible=view>=0&&!!renderer
   instrument.hidden=!visible
-  surface.querySelector('svg').style.display=visible?'none':''
   $('guide').textContent=visible?'Drag to orbit · pinch or scroll to zoom':guide
   surface.title=visible?'Select the view again to reset the camera':tooltip
   state3d.hidden=view<0
   $('tissue').hidden=!visible||view<7
+  $('followPad').hidden=view<8
+  $('pulls').hidden=view<8||layer!=='tendons'
   for(const button of angles){
     button.hidden=!physical&&+button.dataset.view>=7
     button.setAttribute('aria-pressed',String(+button.dataset.view===view))

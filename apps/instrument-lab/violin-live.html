@@ -34,6 +34,16 @@
 <button data-layer="skin" aria-pressed="true">Skin</button>
 <button data-layer="tendons" aria-pressed="false">Tendons</button>
 <button data-layer="bones" aria-pressed="false">Bones</button>
+<div id="followPad" hidden>
+<select id="digit" aria-label="Inspect a finger">
+<option value="-1">Follow load</option><option value="0">Index</option><option value="1">Middle</option>
+<option value="2">Ring</option><option value="3">Little</option><option value="4">Thumb</option>
+</select>
+<span id="bearing"></span>
+</div>
+<div id="pulls" role="group" aria-label="Tendon tensions" hidden>
+<span>Deep <b></b></span><span>Short <b></b></span><span>Extend <b></b></span><span>Oppose <b></b></span>
+</div>
 </div>
 <div id="picture" title="Drag right for more bow speed, up for more pressure">
 <canvas id="instrument" hidden aria-label="3D violin. Drag to orbit, scroll or pinch to zoom."></canvas>
@@ -60,6 +70,7 @@
 </g>
 <g id="fingers"></g></g>
 </svg>
+<canvas id="hud" aria-hidden="true"></canvas>
 <span id="heard">—</span><span class="caption" id="where">Four strings · G D A E</span>
 <span id="guide">Drag ↔ dynamics &nbsp; ↕ pressure</span><i id="gesture" hidden></i>
 </div>
@@ -128,7 +139,8 @@
 <div class="row readings"><span>Shoulder <output id="shoulder"></output></span><span>Elbow <output id="elbow"></output></span><span>Wrist <output id="wrist"></output></span></div>
 <div class="row readings"><span>Bridge side <output id="nearHair"></output></span><span>Fingerboard side <output id="farHair"></output></span></div>
 <div class="row readings"><span>Bow index <output id="bowIndex"></output></span><span>Bow thumb <output id="bowThumb"></output></span><span>Neck thumb <output id="neckThumb"></output></span></div>
-<p>Try Bow grip and choose Tendons. Watch the index finger press the stick and the little finger balance it as the thumb supports the bow. Press a stopped note and compare the load at the neck.</p>
+<p>Try Bow grip and choose Tendons. Follow load marks the hardest pressing finger. Choose Thumb to see what supports it. The first three fingers curl around the stick and press with their middle segments. The little finger balances on its tip.</p>
+<p>In red, the deep flexor passes between the two gold slips of the superficial flexor. On the back of the finger the teal extensor splits, then rejoins near the tip. Pink shows the lumbrical joining the hood. The thumb has its own long and short flexors, extensor and opposing muscle. The live stopping fingers use a single flexor drive. A dash means no separate measurement.</p>
 <p>Choose Strings and hold <kbd>Z</kbd> <kbd>B</kbd> <kbd>W</kbd> <kbd>Y</kbd> together. Follow the bow from G across the bridge to the upper pair.</p>
 <p>In Strings, hold <kbd>X</kbd> and <kbd>K</kbd>. Select Index or Middle to compare the two loads. Auto follows the last active finger.</p>
 </div>

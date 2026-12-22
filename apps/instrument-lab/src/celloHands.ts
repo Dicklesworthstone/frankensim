@@ -535,41 +535,74 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
     joint(s,a,b,d,side,r*.47);
     joint(s,b,d,end,side,r*.39);
     if(!tendons)return;
-    // Flexors on the palm side, an extensor hood dorsally and
-    // the intrinsic muscle joining it round the side of the digit.
-    const palmward=[
-      c.normal, cross(side,axis(a,d)), cross(side,axis(b,e)), cross(side,axis(d,e))
-    ];
-    for(let j=0;j<4;j++){
-      const flexor=j<2, deep=j===0;
-      const pull=probe.pulls[j]!;
-      const tension=pull/(pull+3);
-      const w=(.00079+.00054*tension)*(thumb ? 1.18 : 1);
-      const lateral=deep ? -.0013 : j===1 ? .0013 : j===3 ? -.0042 : 0;
-      const sign=flexor ? 1 : -1;
-      const colour=TENDONS[j]!;
+    // A guide is on the flexing bones, even when the pad faces the
+    // neck. The four pulls are the solved drives in fs-biomech. A
+    // branching drive colours all its slips with the same total pull.
+    const v1=cross(side,axis(a,b)), v2=cross(side,axis(b,d)), v3=cross(side,axis(d,end));
+    const bisect=(u:V,v:V)=>between(u,v,.5).normalize();
+    const volar=bisect(c.normal,v1), pip=bisect(v1,v2), dip=bisect(v2,v3);
+    const canal=offset(wrist,across,(thumb ? -2.25 : i-1.5)*.006);
+    const guide=(p:V,n:V,h:number,y=0)=>offset(offset(p,n,h*r),side,y*r);
+    const first=(t:number,h:number,y=0)=>guide(between(a,b,t),v1,h,y);
+    const second=(t:number,h:number,y=0)=>guide(between(b,d,t),v2,h,y);
+    const third=(t:number,h:number)=>guide(between(d,end,t),v3,h);
+    const forearm=(h:number)=>[offset(offset(canal,wristAxis,-.126),dorsal,h*1.4),
+      offset(canal,dorsal,h),offset(root,dorsal,h*.9)];
+    function band(j:number,w:number,h:number,points:V[]){
+      const pull=probe.pulls[j]!, shade=.64+1.45*pull/(pull+3);
       const path:Ring[]=[];
-      const shade=.53+tension*1.38;
-      function guide(x:V,h:V,t:number,q=1) {
-        path.push([offset(offset(x,h,t),side,lateral),q*w,w,shade]);
+      const add=(x:V,k=1)=>path.push([x,r*w*k,r*h,shade]);
+      add(points[0]!);
+      for(let k=1;k<points.length-1;k++){
+        // Round the wrap locally. Limit both tangents to keep a
+        // tight turn over even a short, deeply flexed distal link.
+        const p=points[k]!,prev=points[k-1]!,next=points[k+1]!;
+        const run=Math.min(.85*r,.38*p.distanceTo(prev),.38*p.distanceTo(next));
+        const u=offset(p,axis(p,prev),run),v=offset(p,axis(p,next),run);
+        add(u);add(between(p,between(u,v,.5),.5));add(v);
       }
-      const canal=offset(wrist,across,(thumb ? -2.25 : i-1.5)*.006);
-      if(j!==3){
-        guide(offset(canal,wristAxis,-.126),dorsal,-sign*.015,1.8);
-        guide(canal,dorsal,-sign*.011);
+      add(points.at(-1)!,1.23);
+      s.tube(path,side,TENDONS[j]!,8);
+    }
+    const base=guide(a,volar,.69), hood=guide(a,volar,-.78);
+    // Profundus (pollicis longus on the thumb) inserts at the base
+    // of the terminal phalanx. The short thumb flexor and opponens
+    // arise in the thenar eminence and never span the IP joint.
+    band(0,.17,.105,[...forearm(-.010),base,first(.43,.56),guide(b,pip,.68),
+      second(.52,.56),guide(d,dip,.6),third(.22,.35)]);
+    if(thumb){
+      band(1,.18,.115,[offset(root,dorsal,-.013),guide(a,volar,.83,.25),
+        first(.61,.66,.29),guide(b,pip,.6,.31),second(.12,.34,.29)]);
+      band(3,.25,.16,[offset(root,dorsal,-.009),guide(a,volar,.51,-.44),
+        first(.36,.42,-.49),first(.81,.18,-.47)]);
+      band(2,.19,.074,[...forearm(.012),hood,first(.5,-.61),
+        guide(b,pip,-.73),second(.53,-.5),guide(d,dip,-.58),third(.18,-.36)]);
+    }else{
+      const split=first(.34,.78),join=guide(d,dip,-.58);
+      band(1,.21,.09,[...forearm(-.0125),guide(a,volar,.91),split]);
+      // The superficialis divides at Camper's chiasm. The extensor
+      // hood has a central slip and two lateral bands which reunite
+      // over the DIP. The intrinsic joins it from the palmar side.
+      band(2,.24,.078,[...forearm(.012),hood,first(.48,-.53),
+        guide(b,pip,-.73),second(.16,-.39)]);
+      for(const sign of [-1,1]){
+        band(1,.095,.07,[split,first(.56,.59,.27*sign),guide(b,pip,.48,.42*sign),
+          second(.21,.34,.37*sign),second(.48,.17,.29*sign)]);
+        band(2,.1,.058,[hood,first(.26,-.38,.43*sign),guide(b,pip,-.3,.54*sign),
+          second(.5,-.38,.35*sign),join]);
       }
-      guide(root,dorsal,-sign*.010);
-      guide(a,palmward[0]!,sign*r*.74,flexor ? 1 : 1.6);
-      guide(between(a,b,.46),cross(side,axis(a,b)),r*.58*sign);
-      guide(b,palmward[1]!,r*.69*sign,flexor ? 1 : 1.8);
-      if(j!==3 || !thumb){
-        guide(between(b,d,.58),cross(side,axis(b,d)),r*.56*sign);
-        if(j!==1){
-          guide(d,palmward[2]!,r*.57*sign,flexor ? 1 : 1.35);
-          guide(between(d,end,.68),palmward[3]!,r*.34*sign);
-        }
+      band(2,.17,.075,[second(.76,-.51),join,third(.21,-.35)]);
+      band(3,.14,.09,[offset(root,dorsal,-.005),guide(a,volar,.31,-.67),
+        first(.15,-.12,-.59),first(.26,-.38,-.43)]);
+      // A2 and A4 hold the flexors against the shafts. Leave the
+      // dorsal hood exposed, including through the pulley windows.
+      for(const [p,q,t,w,h] of [[a,b,.37,.34,.91],[b,d,.58,.17,.7]] as const){
+        const along=axis(p,q),n=cross(side,along);
+        s.tube(Array.from({length:11},(_,k):Ring=>{
+          const angle=pi*(k/10-.5);
+          return [guide(between(p,q,t),n,h*Math.cos(angle),.37*Math.sin(angle)),w*r,.04*r];
+        }),along,LIGAMENT,6);
       }
-      s.tube(path,side,colour,8);
     }
     // Keep the distal fat visible in the tendon dissection. Flatten
     // its contact patch by the same indentation as the skin.
@@ -585,7 +618,7 @@ export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean,
         patch(between(from,d,.52),.45,.64),patch(between(from,d,.84),.39,.43),
         patch(d,.28,.06)],side,FAT,18,c);
       const pulp=(t:number,w:number):Ring=>[
-        offset(between(d,e,t),palmward[3]!,.27*w*r),w*r,.89*w*r];
+        offset(between(d,e,t),v3,.27*w*r),w*r,.89*w*r];
       s.tube([pulp(.09,.08),pulp(.34,.44),pulp(.66,.61),pulp(.8,.52),
         pulp(.945,.31),pulp(1,.01)],side,FAT,16,c);
       return;
