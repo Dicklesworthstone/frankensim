@@ -68,7 +68,8 @@ class PageGradesTests(unittest.TestCase):
     def test_committed_grades_are_complete_and_use_no_untouched_note(self):
         splits = json.loads(pg.gl.SPLITS_PATH.read_text())["families"]
         rows = pg.rows_of(pg.LEDGER)
-        self.assertEqual({r["family"] for r in rows}, set(pg.PAGES))
+        for name, page in pg.PAGES.items():
+            self.assertEqual([r["note"] for r in pg.current(pg.LEDGER, name)], page["notes"])
         for r in rows:
             self.assertEqual(pg.gl.verify_row(r), [], r["row_id"])
             self.assertEqual(r["binary_id"], pg.engine_id(dict(r["page"], page=r["page"]["url"])))

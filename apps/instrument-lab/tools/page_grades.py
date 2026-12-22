@@ -37,7 +37,10 @@ PAGES = {
     "clarinet": dict(url="clarinet/?play", notes=["D3", "A4", "G5"]),
     "oboe": dict(url="oboe/oboe-live", notes=["D4", "Bb4", "G5"]),
     "guitar": dict(url="classical-guitar/", notes=["E2", "B3", "E4"], options=["--press", "Play by hand", "--rest", "6"]),
-    "piano": dict(url="music/", notes=["A3", "C6"], options=["--press", "Start the live piano", "--rest", "6"], set="piano-uiowa"),
+    "piano": dict(url="piano/", notes=["A3", "C6"], options=["--press", "Play the piano", "--rest", "6"], set="piano-uiowa"),
+    # Struck, the piano and drums page, has a piano of its own.
+    "struck": dict(url="music/", family="piano", notes=["A3", "C6"], options=["--press", "Start the live piano", "--rest", "6"],
+                   set="piano-uiowa"),
     # The recorded notes are short, so the page plays short ones.
     "tin-whistle": dict(url="tin-whistle/?live", notes=["D5", "A5", "D6"], options=["--hold", "0.35"], set="tin-whistle-waltons",
                         conditions=dict(release="short")),
@@ -58,8 +61,8 @@ WORDS = {
 }
 
 
-def record(family, out, notes=None):
-    page = PAGES[family]
+def record(name, out, notes=None):
+    page = PAGES[name]
     command = ["node", str(HERE / "page_note.mjs"), SITE + page["url"], str(out), *(notes or page["notes"]), *page.get("options", [])]
     subprocess.run(command, check=True, timeout=900)
     return json.loads((out / "notes.json").read_text())
@@ -76,20 +79,30 @@ def rows_of(ledger):
     return [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()] if ledger.exists() else []
 
 
-def current(ledger):
-    return [r for r in rows_of(ledger) if r["variant_status"] == "kept"]
+def current(ledger, name=None):
+    return [r for r in rows_of(ledger) if r["variant_status"] == "kept" and (not name or r["page"]["url"] == SITE + PAGES[name]["url"])]
+
+
+def summary(row):
+    """(words, inside, judged, [(name, ratio)]) for one note: how many measures lie within the spread of real recordings of that
+    note, and what lies furthest outside. With one recording of the note there is no such spread, and its neighbours stand in."""
+    kind = "strict" if row["tally"]["strict"]["inside"] + row["tally"]["strict"]["outside"] else "loose"
+    values = "ruler_strict_values" if kind == "strict" else "ruler_values"
+    # A pitch gap is mostly how the recorded instrument was tuned, so it counts in the tally but is not named as a shortfall.
+    far = sorted(((m["gap"] / max(m[values]), WORDS.get(m["id"], m["id"])) for m in row["measures"]
+                  if m.get(f"inside_{kind}") is False and m["id"] != "f0_cents"), reverse=True)
+    tally = row["tally"][kind]
+    compared = 1 + max(len(m.get(values) or []) for m in row["measures"])  # the one the page is graded against, and the others
+    return (f"{compared} real recordings of this note" if kind == "strict" else f"{compared} neighbouring real notes", tally["inside"],
+            tally["inside"] + tally["outside"], [(name, ratio) for ratio, name in far])
 
 
 def show(rows):
     for r in rows:
-        tally, worst = r["tally"], []
-        for m in r["measures"]:
-            # A pitch gap is mostly how the recorded instrument was tuned, so it counts in the tally but both pitches are printed.
-            if m.get("inside_loose") is False and m["id"] != "f0_cents":
-                worst.append((m["gap"] / max(m["ruler_values"]), WORDS.get(m["id"], m["id"])))
-        far = ", ".join(f"{name} ({ratio:.1f} times the spread)" for ratio, name in sorted(worst, reverse=True)[:3])
-        print(f"{r['family']} {r['note']}: {tally['loose']['inside']} of {tally['loose']['inside'] + tally['loose']['outside']} measures within the spread of real notes"
-              + (f"; furthest out: {far}" if far else "") + "; {page:.1f} Hz against {recording:.1f} Hz recorded".format(**r["pitch_hz"]))
+        words, inside, judged, far = summary(r)
+        print(f"{r['page']['url']} {r['note']}: {inside} of {judged} measures within the spread of {words}"
+              + ("; furthest out: " + ", ".join(f"{n} ({x:.1f} times the spread)" for n, x in far[:3]) if far else "")
+              + "; {page:.1f} Hz against {recording:.1f} Hz recorded".format(**r["pitch_hz"]))
 
 
 def pitches(pair):
@@ -97,30 +110,30 @@ def pitches(pair):
     return dict(page=round(f0["ours"], 3), recording=round(f0["real"], 3))
 
 
-def grade(family, a):
+def grade(name, a):
     import decompose as dc
 
-    work = a.work / family
-    session = record(family, work / "page", a.notes)
+    family, work = PAGES[name].get("family", name), a.work / name
+    session = record(name, work / "page", a.notes)
     engine = engine_id(session)
-    own = a.library / PAGES[family].get("set", "")
+    own = a.library / PAGES[name].get("set", "")
     library = (own / "library.json", own / "wav", own / "references.json") if own != a.library else (
         own / "grade" / "library.json", own / "real" / "wav48", REPO / "data/instruments/references.json")
     dc._init(*map(str, library))
     rows = []
     for played in session["notes"]:
         if played.get("silent"):
-            raise SystemExit(f"{family} {played['note']}: the page does not play this note")
+            raise SystemExit(f"{name} {played['note']}: the page does not play this note")
         c = dict(family=family, note=played["note"], dyn="mf", wav=played["file"], git_sha="not stated by the page",
                  observer="the page's output, left channel", recipe=session["page"], open_set_aside=a.open_set_aside,
-                 **PAGES[family].get("conditions", {}))
+                 **PAGES[name].get("conditions", {}))
         result = dc._batch_job((c, str(work / "analysis")))
         if not result["ok"]:
-            raise SystemExit(f"{family} {played['note']}: {result['error']}")
+            raise SystemExit(f"{name} {played['note']}: {result['error']}")
         pair = json.loads((work / "analysis" / family / played["note"] / "pair.json").read_text())
         if pair["ours"]["raw_wav_sha256"] != played["sha256"]:
-            raise SystemExit(f"{family} {played['note']}: the graded audio is not what the page played")
-        row = gl.ledger_row_from_pair(family, played["note"], pair, split="tuned", variant_status="kept", variant_id="current",
+            raise SystemExit(f"{name} {played['note']}: the graded audio is not what the page played")
+        row = gl.ledger_row_from_pair(family, played["note"] if name == family else f"{name}-{played['note']}", pair, split="tuned", variant_status="kept", variant_id="current",
                                       graded_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), binary_id=engine)
         row["rendered_utc"] = session["recorded_utc"]
         row["page"] = dict(url=session["page"], engines=session["engines"], programs=session["programs"], browser=session["browser"],
@@ -130,13 +143,13 @@ def grade(family, a):
     return rows
 
 
-def check(family, a):
-    graded = {r["binary_id"] for r in current(a.ledger) if r["family"] == family}
+def check(name, a):
+    graded = {r["binary_id"] for r in current(a.ledger, name)}
     if not graded:
-        print(f"{family}: not graded yet")
+        print(f"{name}: not graded yet")
         return False
-    now = engine_id(record(family, a.work / family / "check", PAGES[family]["notes"][:1]))
-    print(f"{family}: " + ("the page runs the graded engine" if graded == {now} else f"the grades are stale; the page now runs {now}"))
+    now = engine_id(record(name, a.work / name / "check", PAGES[name]["notes"][:1]))
+    print(f"{name}: " + ("the page runs the graded engine" if graded == {now} else f"the grades are stale; the page now runs {now}"))
     return graded == {now}
 
 
@@ -152,17 +165,17 @@ def main():
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
     if a.show:
-        show([r for r in current(a.ledger) if not a.families or r["family"] in a.families])
-        for family, why in MISSING.items():
-            if not a.families:
-                print(f"{family}: not graded; {why}")
+        for name in a.families or PAGES:
+            show(current(a.ledger, name))
+        for name, why in ({} if a.families else MISSING).items():
+            print(f"{name}: not graded; {why}")
         return
     if not a.families or not a.work or not (a.check or a.library) or (a.notes and len(a.families) > 1):
         ap.error("name an instrument, --work, and --library unless --check; --notes takes one instrument")
     if a.check:
-        raise SystemExit(0 if all([check(f, a) for f in a.families]) else 1)
-    for family in a.families:
-        show(grade(family, a))
+        raise SystemExit(0 if all([check(n, a) for n in a.families]) else 1)
+    for name in a.families:
+        show(grade(name, a))
 
 
 if __name__ == "__main__":
