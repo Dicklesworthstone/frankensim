@@ -226,19 +226,21 @@ pub fn render(model:&mut Model,bake:&Bake,spec:&Spec,settings:Settings,frames:us
     for _ in 0..frames {
         for frame in block.chunks_exact_mut(count) {
             model.step(gate)?;
-            for (j,(value,previous)) in frame.iter_mut().zip(&mut previous).enumerate() {
-                let v=model.mechanics.state()[2*(j+1)+1];
-                *value=(v-*previous)*f64::from(spec.rate_hz); *previous=v;
+            // The first coordinate belongs to the impactor. Only the film radiates.
+            for (j,value) in frame.iter_mut().enumerate() {
+                *value=model.mechanics.state()[2*(j+1)+1];
             }
         }
-        let acceleration=decimator.preview(&block)?;
+        let acceleration=decimator.preview_interval_rates(&previous,&block,f64::from(spec.rate_hz))?;
         let mut p=0.0;
         for (source, filter) in filters.iter_mut().enumerate() {
             p += filter.step(model.pressure_source(acceleration, source))?;
         }
         if let Some(delay)=&mut delay {p=delay.push(p)?;}
         if !p.is_finite() { return Err("exterior pressure overflow".into()); }
-        decimator.commit(); pressure.push(p);
+        decimator.commit();
+        previous.copy_from_slice(&block[block.len()-count..]);
+        pressure.push(p);
     }
     let wav=if settings.float32 {
         let wav=encode_pressure_wav(&pressure,OUTPUT_RATE,1,settings.full_scale_pa,Encoding::Float32)?;

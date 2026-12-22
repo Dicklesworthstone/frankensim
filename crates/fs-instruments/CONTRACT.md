@@ -145,6 +145,10 @@ output changes.
 - The kettle checks simultaneous port power and the reciprocal projection
   through `fs_phs::harmonic::impedance`. The 2% asymmetry ceiling and the
   resistance bound still apply before a sample can replace the original.
+- The kettle supplies every film velocity endpoint to
+  `fs_modal::time::decimate::Decimator::preview_interval_rates`. The initial
+  velocity history is zero. Each accepted pressure frame retains its final
+  film velocities for the next interval. The impactor is excluded.
 - Both kettle pressure paths call `fs_vfit::observation::fit_interleaved`.
   Even indices include both band endpoints and supply at least 2n + 1
   samples for order n. Odd indices measure the frozen filter at 48 kHz.
