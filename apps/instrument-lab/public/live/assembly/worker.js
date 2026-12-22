@@ -251,8 +251,8 @@ async function start(message) {
   batterProbe = message.batterProbe ?? DRUM_STRIKE_ASSETS.batterProbe;
   resonantProbe = message.resonantProbe ?? DRUM_STRIKE_ASSETS.resonantProbe;
   fullScalePa = message.fullScalePa ?? DRUM_STRIKE_ASSETS.fullScalePa;
-  if (typeof fullScalePa !== 'number' || !Number.isFinite(fullScalePa) || fullScalePa <= 0) {
-    throw refusal('bad_parameter', 'fullScalePa must be finite and positive');
+  if (!Number.isFinite(fullScalePa) || fullScalePa <= 0 || !Number.isFinite(1 / fullScalePa)) {
+    throw refusal('bad_parameter', 'fullScalePa must be finite and positive with a finite reciprocal');
   }
   if (message.targetMs !== undefined) {
     if (!Number.isFinite(message.targetMs) || message.targetMs < 3 || message.targetMs > 500) {

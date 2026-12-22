@@ -105,6 +105,25 @@ export class AssemblyRuntimeError extends Error {
   }
 }
 
+function audioGain(fullScale) {
+  if (!Number.isFinite(fullScale) || fullScale <= 0 || !Number.isFinite(1 / fullScale)) {
+    throw new AssemblyRuntimeError({
+      code: 'invalid-full-scale',
+      stage: 'render',
+      message: `fullScale must be finite and positive with a finite reciprocal, got ${fullScale}`,
+    });
+  }
+  return 1 / fullScale;
+}
+
+function audioOverflow(frame) {
+  return {
+    code: 'non-finite-audio',
+    stage: 'render',
+    message: `audio sample at frame ${frame} exceeds the finite Float32 range`,
+  };
+}
+
 /**
  * High-level session over one `WasmRuntime` instance.
  *
@@ -382,6 +401,8 @@ export class AssemblyRuntimeSession {
 
   /**
    * Render one mono AudioWorklet block of `probeName` via zero-allocation `render_f32`.
+   * On conversion failure, frames counts the finite prefix delivered. The solver
+   * has already stepped the native block, so use steps() for the physics clock.
    *
    * @param {string} probeName
    * @param {number} dtS
@@ -402,22 +423,18 @@ export class AssemblyRuntimeSession {
         message: `substeps must be a positive integer, got ${String(substeps)}`,
       });
     }
-    if (!Number.isFinite(fullScale) || fullScale <= 0) {
-      throw new AssemblyRuntimeError({
-        code: 'invalid-full-scale',
-        stage: 'render',
-        message: `fullScale must be finite and positive, got ${fullScale}`,
-      });
-    }
+    const inv = audioGain(fullScale);
     const p = this.probe(probeName);
     const frames = this._rt.render_f32(p.index, dtS, substeps, out);
-    if (fullScale !== 1 && frames > 0) {
-      const inv = 1 / fullScale;
-      for (let i = 0; i < frames; i += 1) {
-        out[i] *= inv;
-      }
-    }
     const refusal = this.takeRefusal();
+    for (let i = 0; i < frames; i += 1) {
+      const sample = Math.fround(out[i] * inv);
+      if (!Number.isFinite(sample)) {
+        out.fill(0, i);
+        return { frames: i, refusal: audioOverflow(i) };
+      }
+      out[i] = sample;
+    }
     return { frames, refusal };
   }
 
@@ -445,13 +462,11 @@ export class AssemblyRuntimeSession {
     if (outFirst.length !== outSecond.length) {
       throw new RangeError('outFirst and outSecond must have equal length');
     }
-    if (!Number.isFinite(fullScale) || fullScale <= 0) {
-      throw new AssemblyRuntimeError({
-        code: 'invalid-full-scale',
-        stage: 'render',
-        message: `fullScale must be finite and positive, got ${fullScale}`,
-      });
+    if (outFirst.buffer === outSecond.buffer
+        && Math.abs(outFirst.byteOffset - outSecond.byteOffset) < outFirst.byteLength) {
+      throw new RangeError('outFirst and outSecond must not overlap');
     }
+    const inv = audioGain(fullScale);
     const p1 = this.probe(firstProbeName);
     const p2 = this.probe(secondProbeName);
     if ((p1.len ?? 1) !== 1 || (p2.len ?? 1) !== 1) {
@@ -462,7 +477,6 @@ export class AssemblyRuntimeSession {
       });
     }
     const n = outFirst.length;
-    const inv = 1 / fullScale;
     let peakFirst = 0;
     let peakSecond = 0;
     if (this._rt.is_halted()) {
@@ -496,12 +510,19 @@ export class AssemblyRuntimeSession {
           },
         };
       }
+      const first = Math.fround(v1 * inv);
+      const second = Math.fround(v2 * inv);
+      if (!Number.isFinite(first) || !Number.isFinite(second)) {
+        outFirst.fill(0, i);
+        outSecond.fill(0, i);
+        return { frames: i, peakFirst, peakSecond, refusal: audioOverflow(i) };
+      }
       const a1 = Math.abs(v1);
       const a2 = Math.abs(v2);
       if (a1 > peakFirst) peakFirst = a1;
       if (a2 > peakSecond) peakSecond = a2;
-      outFirst[i] = Math.fround(v1 * inv);
-      outSecond[i] = Math.fround(v2 * inv);
+      outFirst[i] = first;
+      outSecond[i] = second;
     }
     return { frames: n, peakFirst, peakSecond, refusal: null };
   }

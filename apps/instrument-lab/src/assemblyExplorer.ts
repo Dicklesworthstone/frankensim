@@ -5,6 +5,8 @@ import thermalUrl from "../../../examples/assemblies/two_body_conduction.fsim?ur
 import aluminumUrl from "../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk?url";
 import contactUrl from "../../../examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk?url";
 import diaphragmUrl from "../../../examples/assemblies/diaphragm_pressure_step.fsim?url";
+import gasSpringUrl from "../../../examples/assemblies/diaphragm_gas_spring.fsim?url";
+import nitrogenUrl from "../../../examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk?url";
 import filmUrl from "../../../crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk?url";
 import { LIVE_BASE_URL } from "./live/liveAudio";
 import { mountAssemblyInputs, type AssemblyInputControls } from "./live/assemblyInputs.mjs";
@@ -17,6 +19,10 @@ const examples = new Map<string, { assets: string[]; dtS: number; hint?: string 
     assets: [diaphragmUrl, filmUrl], dtS: 1 / 192_000,
     hint: "The default thrust spreads 1 Pa over a PET film of radius 10 cm. Run to see the pressure reach the microphones at 0.75 m and 1.5 m. Reset, reverse the sign of the thrust and compare the readings.",
   }],
+  ["gas-spring", {
+    assets: [gasSpringUrl, filmUrl, nitrogenUrl], dtS: 1 / 192_000,
+    hint: "The same film now seals a nitrogen chamber at 90 kPa. Leave ambient at its balancing force. Run to see how the gas changes the spacing of the peaks, then reset and reverse thrust to compress the gas.",
+  }],
 ]);
 
 interface State {
@@ -24,6 +30,7 @@ interface State {
   steps: string;
   halted: boolean;
   probes: Float64Array;
+  trace?: number[][];
   ledger: WindowLedgerSnapshot;
 }
 interface Ready {
@@ -124,11 +131,102 @@ function buttons(): void {
   pauseButton.disabled = !running;
   resetButton.disabled = !ready || busy || running;
   dt.disabled = !ready || busy || running;
+  cursor.disabled = running || busy || historyRows.length < 2;
 }
 function number(value: number | undefined): string {
   return value !== undefined && Number.isFinite(value) ? Number(value.toPrecision(8)).toString() : "—";
 }
+
+const graph = element("history");
+const plot = element<HTMLCanvasElement>("trace-plot");
+const cursor = element<HTMLInputElement>("cursor");
+const legend = [element("trace-first"), element("trace-second")];
+const historyRows: number[][] = [];
+let channels: SnapshotDescriptor["probes"] = [];
+
+function startTrace(probes: SnapshotDescriptor["probes"], state?: State): void {
+  // Compare like units on a common axis. Vector components use their declared order.
+  channels = probes.filter(p => p.len > 0 && p.unit === probes[0]?.unit).slice(0, 2);
+  graph.hidden = !channels.length;
+  historyRows.length = 0;
+  legend.forEach(label => { label.textContent = ""; });
+  if (channels.length && state) {
+    appendTrace([[state.timeS, ...channels.map(p => state.probes[p.offset]!)]]);
+  }
+}
+
+function appendTrace(rows: number[][]): void {
+  historyRows.push(...rows);
+  if (historyRows.length > 8192) historyRows.splice(0, historyRows.length - 8192);
+  cursor.max = String(historyRows.length - 1);
+  cursor.value = cursor.max;
+  drawTrace();
+}
+
+function drawTrace(): void {
+  const ctx = plot.getContext("2d");
+  const width = plot.clientWidth, height = plot.clientHeight;
+  if (!historyRows.length || !ctx || !width) return;
+  const row = historyRows[cursor.valueAsNumber]!;
+  const start = historyRows[0]![0]!, end = historyRows.at(-1)![0]!;
+  const time = (t: number) => end < 1 ? number(t * 1e3) + " ms" : number(t) + " s";
+  element("trace-time").textContent = time(row[0]!);
+  channels.forEach((probe, i) => {
+    const name = probe.name + (probe.len > 1 ? "[0]" : "");
+    legend[i]!.textContent = name + " " + number(row[i + 1]) + " " + probe.unit;
+  });
+  cursor.setAttribute("aria-valuetext", [time(row[0]!), ...legend.map(label => label.textContent)].join(" "));
+  const scale = Math.min(window.devicePixelRatio, 2);
+  if (plot.width !== Math.round(width * scale) || plot.height !== Math.round(height * scale)) {
+    plot.width = Math.round(width * scale);
+    plot.height = Math.round(height * scale);
+  }
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  let low = Infinity, high = -Infinity;
+  for (const values of historyRows) {
+    for (let i = 1; i < values.length; ++i) {
+      low = Math.min(low, values[i]!);
+      high = Math.max(high, values[i]!);
+    }
+  }
+  const left = Math.min(88, width / 3);
+  const x = (t: number) => left + (t - start) / (end - start || 1) * (width - left - 5);
+  const y = (v: number) => 12 + (high === low ? 0.5 : (high - v) / (high - low)) * (height - 44);
+  ctx.font = "12px system-ui";
+  ctx.fillStyle = "#adbcc6";
+  ctx.strokeStyle = "#34434c";
+  ctx.lineWidth = 1;
+  ctx.textAlign = "right";
+  for (const v of new Set([high, low, ...(low < 0 && high > 0 ? [0] : [])])) {
+    ctx.beginPath();
+    ctx.moveTo(left, y(v)); ctx.lineTo(width, y(v)); ctx.stroke();
+    if (v === low || v === high || (y(v) > 26 && y(v) < height - 46)) {
+      ctx.fillText(String(Number(v.toPrecision(4))), left - 8, y(v) + 4, left - 8);
+    }
+  }
+  if (end !== start) ctx.fillText(time(end), width, height - 8, (width - left) / 2);
+  ctx.textAlign = "left";
+  ctx.fillText(time(start), left, height - 8, (width - left) / 2);
+  ctx.strokeStyle = "#81939d";
+  ctx.beginPath();
+  ctx.moveTo(x(row[0]!), 6); ctx.lineTo(x(row[0]!), height - 26); ctx.stroke();
+  channels.forEach((_, i) => {
+    ctx.strokeStyle = ctx.fillStyle = getComputedStyle(legend[i]!).color;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (const point of historyRows) ctx.lineTo(x(point[0]!), y(point[i + 1]!));
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x(row[0]!), y(row[i + 1]!), 3.5, 0, 2 * Math.PI);
+    ctx.fill();
+  });
+}
+cursor.addEventListener("input", drawTrace);
+window.addEventListener("resize", drawTrace);
+
 function display(state: State): void {
+  if (state.trace?.length) appendTrace(state.trace);
   halted = state.halted;
   if (halted) running = false;
   element("time").textContent = number(state.timeS) + " s";
@@ -187,6 +285,7 @@ async function load(): Promise<void> {
   inputHost.inert = true;
   probeBody.replaceChildren();
   probeRows = [];
+  startTrace([]);
   element("assembly-name").textContent = "Loading assembly…";
   const hint = element("example-hint");
   hint.hidden = true;
@@ -229,6 +328,7 @@ async function load(): Promise<void> {
     if (currentGeneration !== generation) return;
     ready = loaded;
     rows(loaded.descriptor);
+    startTrace(loaded.descriptor.probes, loaded.state);
     element("assembly-name").textContent = loaded.descriptor.assembly + " · " + loaded.precision;
     hint.textContent = preset?.hint ?? "";
     hint.hidden = !preset?.hint;
@@ -268,7 +368,9 @@ async function advance(count: number): Promise<void> {
   busy = true;
   buttons();
   try {
-    const state = await current.request<State>("step", { dtS, count });
+    const state = await current.request<State>("step", {
+      dtS, count, traceOffsets: channels.map(p => p.offset),
+    });
     if (currentGeneration === generation) {
       display(state);
       say(running ? "Running. Inputs take effect at the next step." : "Paused at the accepted state.");
@@ -315,6 +417,7 @@ resetButton.addEventListener("click", () => void (async () => {
     const state = await current.request<State>("reset");
     if (currentGeneration === generation) {
       controls?.resetToDefaults();
+      startTrace(channels, state);
       display(state);
       say("Reset to the initial state and input defaults.");
     }

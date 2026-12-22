@@ -78,7 +78,15 @@ test(
       [bytes('crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk')]);
     try {
       const dt = 1 / 192000;
-      const near = new Float32Array(1536), far = new Float32Array(1536);
+      const planar = new Float32Array(3072);
+      const near = planar.subarray(0, 1536), far = planar.subarray(1536);
+      assert.throws(() => session.renderDualProbeBlock('near', 'far', dt,
+        near, planar.subarray(1, 1537), 1, 4), /overlap/);
+      assert.throws(() => session.renderDualProbeBlock('near', 'far', dt,
+        near, far, Number.MIN_VALUE, 4), { code: 'invalid-full-scale' });
+      assert.throws(() => session.renderAudioBlock('near', dt, 4,
+        near, Number.MIN_VALUE), { code: 'invalid-full-scale' });
+      assert.equal(session.steps(), 0n);
       // The drum clock must still refuse this assembly before any motion.
       const wrong = session.renderDualProbeBlock('near', 'far', 1 / 48000, near, far);
       assert.equal(wrong.refusal?.code, 'microphone-dt-mismatch');
@@ -101,6 +109,59 @@ test(
         assert.equal(single.frames, trace.length);
         assert.deepEqual(trace, mono);
       }
+      // A finite gain can still overflow Float32. Keep loud, finite samples
+      // and stop both channels where the first unrepresentable sample occurs.
+      const scale = 1e-42;
+      const stop = near.findIndex(x => !Number.isFinite(Math.fround(x / scale)));
+      assert.ok(stop > near.findIndex(x => x !== 0));
+      for (const paired of [true, false]) {
+        session.retrigger();
+        const a = new Float32Array(320).fill(NaN);
+        const b = new Float32Array(320).fill(NaN);
+        const result = paired
+          ? session.renderDualProbeBlock('far', 'near', dt, b, a, scale, 4)
+          : session.renderAudioBlock('near', dt, 4, a, scale);
+        assert.equal(result.refusal?.code, 'non-finite-audio');
+        assert.equal(result.frames, stop);
+        assert.ok(a.every(Number.isFinite) && Math.abs(a[stop - 1]) > 1);
+        assert.ok(a.subarray(stop).every(x => x === 0));
+        if (paired) assert.ok(b.every(x => x === 0));
+        assert.equal(session.steps(), BigInt(4 * (paired ? stop + 1 : a.length)));
+      }
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
+// G1. A volume change dV on an insulated gas adds stiffness γ p (dV/dq)² / V.
+// For the fundamental of the circular film, (dV/dq)² = 4 A / (j² ρ h).
+test(
+  'the same PET film stiffens against a sealed nitrogen volume under a uniform pressure step',
+  { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
+  () => {
+    const bytes = rel => new Uint8Array(fs.readFileSync(path.join(repoRoot, rel)));
+    const session = AssemblyRuntimeSession.load(api.WasmRuntime,
+      bytes('examples/assemblies/diaphragm_gas_spring.fsim'),
+      [bytes('crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk'),
+        bytes('examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk')]);
+    try {
+      const j = 2.404825557695773, radius = 0.1, depth = 0.1, areaMass = 1390 * 0.0001;
+      const bulk = 1.4 * 90000, volume = Math.PI * radius ** 2 * depth;
+      const hz = Math.sqrt((800 * (j / radius) ** 2 + 4 * bulk / (depth * j ** 2)) / areaMass) / (2 * Math.PI);
+      const crossings = [];
+      let last = 0, drop = 0;
+      for (let i = 0; i < 1536; i++) {
+        for (let k = 0; k < 4; k++) session.step(1 / 192000);
+        const { chamber_pressure: p, chamber_volume: v, near } = session.readNamedProbes();
+        drop = Math.max(drop, 90000 - p);
+        assert.ok(Math.abs(p - 90000 + bulk * (v / volume - 1)) < 0.01);
+        if (i >= 480 && last <= 0 && near > 0) crossings.push(i);
+        last = near;
+      }
+      assert.ok(drop > 1 && drop < 2 && crossings.length >= 4);
+      const measured = 48000 * (crossings.length - 1) / (crossings.at(-1) - crossings[0]);
+      assert.ok(Math.abs(measured / hz - 1) < 0.03, `${measured} Hz vs ${hz} Hz`);
     } finally {
       session.dispose();
     }

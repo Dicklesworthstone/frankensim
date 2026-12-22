@@ -327,7 +327,7 @@ test('invalid commands refuse without replacing the current runtime or its input
 
 test('invalid rate/options and non-pressure probes refuse before audio starts', async () => {
   for (const args of [
-    { sampleRate: 44100 }, { fullScalePa: 0 }, { targetMs: Infinity },
+    { sampleRate: 44100 }, { fullScalePa: 0 }, { fullScalePa: Number.MIN_VALUE }, { targetMs: Infinity },
     { substeps: 0 }, { substeps: 1.5 }, { substeps: 17 },
     { snapshotHz: 0 }, { monitor: 'invented' }, { packUrls: 'bad' },
   ]) {

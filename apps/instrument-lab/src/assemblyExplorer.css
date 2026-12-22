@@ -34,6 +34,13 @@ dd { margin: 8px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywher
 #inputs input { display: block; width: 100%; margin: 8px 0; }
 #inputs small, #inputs output { display: block; font-size: .8rem; color: #adbcc6; }
 .table-wrap { overflow-x: auto; }
+#history { margin: 0 0 12px; padding: 16px; border-radius: 8px; background: #111b21; font-variant-numeric: tabular-nums; }
+#history figcaption { display: flex; gap: 8px 24px; flex-wrap: wrap; font-size: .9rem; overflow-wrap: anywhere; }
+#trace-first { color: #8fdac7; }
+#trace-second { color: #f4cf7f; }
+#trace-plot { width: 100%; height: 190px; display: block; margin-top: 8px; }
+#cursor { display: block; width: 100%; padding: 0; margin: 0; accent-color: #8fdac7; }
+#history .hint { margin: 6px 0 0; }
 table { border-collapse: collapse; width: 100%; text-align: left; }
 th { font-size: .8rem; color: #adbcc6; font-weight: 500; }
 td, th { padding: 12px 14px 12px 0; border-bottom: 1px solid #34434c; }

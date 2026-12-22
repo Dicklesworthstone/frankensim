@@ -143,7 +143,10 @@ try {
   const arrival = ({ sign, name }) => {
     const p = Object.fromEntries(Array.from(document.querySelectorAll("#probes tr"),
       row => [row.cells[0].textContent, Number(row.cells[2].textContent)]));
-    return sign * p[name] > 0.01 && (name === "far" || p.far === 0);
+    if (sign * p[name] > 0.01 && (name === "far" || p.far === 0)) {
+      return { step: document.querySelector("#steps").textContent, pressure: p[name] };
+    }
+    return false;
   };
   for (const direction of [1, -1]) {
     if (direction < 0) {
@@ -152,14 +155,39 @@ try {
       await page.getByText(/Accepted.*next simulation step/).waitFor();
     }
     await page.click("#run");
-    await page.waitForFunction(arrival, { sign: direction, name: "near" });
+    const near = await (await page.waitForFunction(arrival, { sign: direction, name: "near" })).jsonValue();
     await page.waitForFunction(arrival, { sign: direction, name: "far" });
     await page.click("#pause");
+    await page.waitForSelector("#cursor:enabled");
+    const steps = await page.innerText("#steps");
+    assert.equal(await page.getAttribute("#cursor", "max"), steps);
+    // Revisit an intermediate step, then the observed near-only response.
+    await page.fill("#cursor", "468");
+    assert.equal(await page.innerText("#trace-time"), "2.4375 ms");
+    await page.fill("#cursor", near.step);
+    const traces = Object.fromEntries((await page.locator("#trace-first, #trace-second").allTextContents())
+      .map(text => text.split(" ")));
+    assert.equal(Number(traces.near), near.pressure);
+    assert.equal(Number(traces.far), 0);
+    assert.equal(await page.innerText("#steps"), steps);
     console.log("Diaphragm", direction, await page.innerText("#probes"));
     await page.click("#reset");
     await page.waitForFunction(() => document.querySelector("#steps").textContent === "0");
+    assert.equal(await page.getAttribute("#cursor", "max"), "0");
   }
   assert.ok(Number(await thrust.inputValue()) > 0);
+  await page.selectOption("#example", "gas-spring");
+  await page.click("#load");
+  await page.waitForFunction(() => document.querySelector("#assembly-name").textContent.startsWith("diaphragm_gas_spring"));
+  assert.equal(Number(await page.inputValue("#dt")), 1 / 192000);
+  await page.click("#run");
+  await page.waitForFunction(() => {
+    const values = Object.fromEntries(Array.from(document.querySelectorAll("#probes tr"),
+      row => [row.cells[0].textContent, Number(row.cells[2].textContent)]));
+    return values.chamber_pressure < 89999 && values.chamber_volume > Math.PI * 0.001;
+  });
+  await page.click("#pause");
+  console.log("Sealed chamber", await page.innerText("#probes"));
   for (const [example, name, dt] of [["oscillator", "forced_oscillator", 0.001], ["thermal", "two_body_conduction", 0.05]]) {
     await page.selectOption("#example", example);
     await page.click("#load");

@@ -22,6 +22,7 @@
             <option value="oscillator">Forced oscillator</option>
             <option value="thermal">Two bodies exchanging heat</option>
             <option value="diaphragm">Pressure step on a diaphragm</option>
+            <option value="gas-spring">Diaphragm over sealed nitrogen</option>
             <option value="custom">Your assembly and material packs</option>
           </select>
         </label>
@@ -59,6 +60,16 @@
       <h3>Declared inputs</h3>
       <div id="inputs"><p class="hint">Inputs appear after loading.</p></div>
       <h3>Physical probes</h3>
+      <figure id="history" hidden>
+        <figcaption>
+          <span id="trace-time"></span>
+          <span id="trace-first"></span>
+          <span id="trace-second"></span>
+        </figcaption>
+        <canvas id="trace-plot" role="img" aria-label="Probe readings over simulation time"></canvas>
+        <input id="cursor" type="range" min="0" max="0" value="0" aria-label="Inspect accepted step" />
+        <p class="hint">Pause to inspect a step. The graph keeps the latest 8,192 readings. Moving the cursor leaves the simulation unchanged.</p>
+      </figure>
       <div class="table-wrap">
         <table><thead><tr><th>Probe</th><th>Target</th><th>Value</th><th>Unit</th></tr></thead><tbody id="probes"></tbody></table>
       </div>

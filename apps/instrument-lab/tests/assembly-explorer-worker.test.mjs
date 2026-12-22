@@ -163,14 +163,16 @@ test('only an explicit bounded step advances the clock; returned probes remain r
   const h = harness({ stepBase: 9007199254740993n });
   const ready = await h.init();
   assert.equal(ready.result.state.steps, '9007199254740993');
-  const first = await h.send('step', { dtS: 0.125, count: 2 });
+  const first = await h.send('step', { dtS: 0.125, count: 2, traceOffsets: [2, 1] });
   assert.equal(first.ok, true);
+  assert.deepEqual(first.result.trace, [[0.125, 300.125, -1], [0.25, 300.25, -2]]);
   assert.equal(first.result.timeS, 0.25);
   assert.equal(first.result.steps, '9007199254740995');
   assert.deepEqual([...first.result.probes], [2, -2, 300.25, 2.5]);
   assert.equal(first.result.ledger.totals.boundary_energy_in_j, 2.5);
   const second = await h.send('step', { dtS: 0.125, count: 1 });
   assert.equal(second.ok, true);
+  assert.equal(second.result.trace, undefined);
   assert.equal(second.result.timeS, 0.375);
   assert.deepEqual([...first.result.probes], [2, -2, 300.25, 2.5]);
   assert.deepEqual([...ready.result.state.probes], [0, 0, 300, 0]);
@@ -189,6 +191,10 @@ test('invalid step duration or count is refused before any native step', async (
     const reply = await h.send('step', { dtS: 0.1, count });
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'invalid-step-count');
+  }
+  for (const traceOffsets of [[-1], [4], [0.5], [0, 1, 2], '0']) {
+    const reply = await h.send('step', { dtS: 0.1, traceOffsets });
+    assert.equal(reply.error.code, 'invalid-trace');
   }
   assert.equal(h.nativeSteps, 0);
   assert.equal(h.instances[0].time, 0);
@@ -230,8 +236,9 @@ test('live input is staged until stepping and reset restores the native defaults
 test('a refused batch returns its accepted prefix and reset recovers the halted runtime', async () => {
   const h = harness({ failAfter: 3 });
   await h.init();
-  const reply = await h.send('step', { dtS: 0.125, count: 8 });
+  const reply = await h.send('step', { dtS: 0.125, count: 8, traceOffsets: [3] });
   assert.equal(reply.ok, false);
+  assert.deepEqual(reply.state.trace, [[0.125, 1.25], [0.25, 2.5], [0.375, 3.75]]);
   assert.deepEqual(reply.error, { code: 'kernel-step-refused', stage: 'step', message: 'native step refused' });
   assert.equal(reply.state.timeS, 0.375);
   assert.equal(reply.state.steps, '3');
@@ -242,6 +249,7 @@ test('a refused batch returns its accepted prefix and reset recovers the halted 
   const reset = await h.send('reset');
   assert.equal(reset.ok, true);
   assert.equal(reset.result.halted, false);
+  assert.equal(reset.result.trace, undefined);
   assert.equal(reset.result.timeS, 0);
   const next = await h.send('step', { dtS: 0.125, count: 1 });
   assert.equal(next.ok, true);

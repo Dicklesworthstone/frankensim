@@ -126,6 +126,7 @@ export declare class AssemblyRuntimeSession {
   step(dtS: number): bigint;
   readRawProbes(): Float64Array;
   readNamedProbes(): Record<string, number | Float64Array>;
+  /** frames counts finite samples delivered. Read steps() for the native clock. */
   renderAudioBlock(
     probeName: string,
     dtS: number,
@@ -133,6 +134,7 @@ export declare class AssemblyRuntimeSession {
     out: Float32Array,
     fullScale?: number,
   ): { frames: number; refusal: RuntimeRefusalInfo | null };
+  /** Equal-length, disjoint channel views. Peaks are in raw probe units. */
   renderDualProbeBlock(
     firstProbeName: string,
     secondProbeName: string,

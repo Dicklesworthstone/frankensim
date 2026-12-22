@@ -22,8 +22,9 @@ function errorInfo(error, stage) {
   return { ...parsed, stage: parsed.stage === 'runtime' ? stage : parsed.stage };
 }
 
-function state(runtime) {
+function state(runtime, trace) {
   return {
+    ...(trace?.length ? { trace } : {}),
     timeS: runtime.timeS(),
     steps: runtime.steps().toString(),
     halted: runtime.isHalted(),
@@ -39,11 +40,11 @@ function reply(id, result) {
   self.postMessage({ id, ok: true, result }, transfer);
 }
 
-function reject(id, error, stage, includeState = true) {
+function reject(id, error, stage, includeState = true, trace) {
   if (disposed) return;
   let accepted;
   if (includeState && session) {
-    try { accepted = state(session); } catch { /* Keep the original refusal. */ }
+    try { accepted = state(session, trace); } catch { /* Keep the original refusal. */ }
   }
   self.postMessage(
     { id, ok: false, error: errorInfo(error, stage), ...(accepted ? { state: accepted } : {}) },
@@ -154,6 +155,7 @@ async function handle(message) {
     return;
   }
   const stage = message.type === 'setInput' ? 'input' : message.type === 'reset' ? 'restore' : 'step';
+  const trace = [];
   try {
     if (!session || loading) throw refusal('not-ready', stage, 'wait for assembly initialization');
     switch (message.type) {
@@ -165,7 +167,19 @@ async function handle(message) {
         if (!Number.isInteger(count) || count < 1 || count > 128) {
           throw refusal('invalid-step-count', 'step', 'count must be an integer in 1..128');
         }
-        for (let i = 0; i < count; i += 1) session.step(message.dtS);
+        const offsets = message.traceOffsets ?? [];
+        if (!Array.isArray(offsets) || offsets.length > 2 ||
+            offsets.some(i => !Number.isInteger(i) || i < 0 || i >= session.descriptor.total_len)) {
+          throw refusal('invalid-trace', 'step', 'select up to two declared probe components');
+        }
+        for (let i = 0; i < count; i += 1) {
+          session.step(message.dtS);
+          if (offsets.length) {
+            // Preserve the actual time and values even if a later step refuses.
+            const raw = session.readRawProbes();
+            trace.push([session.timeS(), ...offsets.map(i => raw[i])]);
+          }
+        }
         break;
       }
       case 'setInput':
@@ -177,11 +191,11 @@ async function handle(message) {
       default:
         throw refusal('unknown-command', 'request', 'unknown request type "' + String(message.type) + '"');
     }
-    reply(message.id, state(session));
+    reply(message.id, state(session, trace));
   } catch (error) {
     // A failed batch can still contain accepted native steps. Return that exact
     // endpoint and original refusal instead of rolling it back or inventing time.
-    reject(message.id, error, stage);
+    reject(message.id, error, stage, true, trace);
   }
 }
 
