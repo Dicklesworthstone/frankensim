@@ -1,5 +1,4 @@
 import type {start} from "./violinStage";
-import {openPerformance} from "./openPerformance";
 import type {Layer} from "./celloHands";
 import type {Gesture} from "./celloPlayer";
 import {barEnd,catalog,field,recording,palette,names,transferTime,volumeFlow,type Field,type Cycle,type Meta} from "./violinReplay";
@@ -10,7 +9,7 @@ const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById
 const setup=el<HTMLSelectElement>("setup"), jump=el<HTMLSelectElement>("jump");
 const scrub=el<HTMLInputElement>("time"), play=el<HTMLButtonElement>("play");
 const stagePlay=el<HTMLButtonElement>("stagePlay");
-const canvas=el<HTMLCanvasElement>("model"), status=el("status"),save=el<HTMLAnchorElement>("save");
+const canvas=el<HTMLCanvasElement>("model"), status=el("status");
 const seek=el<HTMLCanvasElement>("envelope"), trace=el<HTMLCanvasElement>("trace");
 const buttons=Array.from(document.querySelectorAll<HTMLButtonElement>("#views button"));
 const mode=el<HTMLSelectElement>("mode");
@@ -199,8 +198,8 @@ const time=(t:number)=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,
 
 // Paused exploration needs verified probes, not a complete FLAC.
 // The same audio element holds the requested offset until metadata lands.
-// Never let a stale download set the active seat, clock or download link.
-const prepared=new WeakMap<HTMLAudioElement,string>();
+// Never let a stale request set the active seat or clock.
+const prepared=new WeakSet<HTMLAudioElement>();
 const sourced=new WeakSet<HTMLAudioElement>();
 const reading=new WeakMap<HTMLAudioElement,{stop:AbortController;done:Promise<void>}>();
 function prepare({variant,mic,meta,player}:Take){
@@ -216,9 +215,9 @@ function prepare({variant,mic,meta,player}:Take){
       play.disabled=stagePlay.disabled=false;
       play.setAttribute("aria-busy","false");
     }
-  }).then(file=>{
+  }).then(()=>{
     stop.signal.throwIfAborted();
-    prepared.set(player,file);
+    prepared.add(player);
     // A streamed recording can lose its connection long after it started.
     // Reopen it at the same place and offer Play again.
     player.onerror=()=>{prepared.delete(player);if(player===take.player)arm()};
@@ -235,20 +234,16 @@ function prepare({variant,mic,meta,player}:Take){
   return done;
 }
 function arm(){
-  const {player,variant,mic}=take,ready=prepared.has(player);
+  const {player}=take,ready=prepared.has(player);
   play.disabled=stagePlay.disabled=!ready;
   if(!ready&&sourced.has(player))play.disabled=stagePlay.disabled=false;
   if(play.disabled)stagePlay.textContent="Loading audio…";
   play.setAttribute("aria-busy",String(play.disabled));
   el<HTMLButtonElement>("hear").disabled=woodLoop.disabled=goldLoop.disabled=!ready||swapping;
-  save.hidden=!ready;
   if(ready){
     if(!swapping)status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
-    save.href=prepared.get(player)!;
-    save.download="Chaconne-"+["wound","steel","14K-gold","concert"][variant]+["","-gallery","-box"][mic]+".flac";
     return;
   }
-  save.removeAttribute("href");
   status.textContent="Loading audio · explore the violin while you wait";
   play.setAttribute("aria-label","Loading audio");
   void prepare(take).then(()=>{
@@ -266,8 +261,6 @@ function arm(){
 }
 function release(player:HTMLAudioElement){
   reading.get(player)?.stop.abort();
-  const download=prepared.get(player);
-  if(download)URL.revokeObjectURL(download);
   prepared.delete(player);
   const url=player.src;
   player.onplay=player.onpause=player.onended=player.onseeked=player.onerror=null;
@@ -730,18 +723,8 @@ async function main(){
       "The outline is Guarneri’s. Plate thickness ranges and densities come from CT scans of the 1704 Betts Stradivari. ":"")+
       "The cavity includes air modes through "+catalog[3].cavityHz!/1000+" kHz.";
   }
-  const source=catalog[initialVariant];
-  if(source){
-    // The fallback downloads the entire front recording. Each probe reader
-    // opens the current page and its neighbour. Use uncompressed probe sizes.
-    const opening=[...source.blocks[0]!,source.field,...source.pages.slice(0,2),
-      ...source.detail.slice(0,2),...(source.hands?.parts.slice(0,2)??[])];
-    // Allow about 3 MB for the on-demand 3D stage. Round up to 5 MB.
-    const bytes=opening.reduce((n,b)=>n+(b.size??b.length??0),3_000_000);
-    await openPerformance("Bach · Chaconne in D minor",
-      "Listen to the Chaconne and follow the bow across four strings. To play the violin without downloading the performance, choose “Play live”.",
-      String(5*Math.ceil(bytes/5e6)));
-  }
+  // Enter the studio directly. The stream opens at the current bar and
+  // Safari gets its play() call from the first tap on Play Chaconne.
   setup.value=String(initialVariant===2?1:initialVariant);
   bandMaterial.hidden=gold.hidden=!catalog[2];
   bandMaterial.onclick=()=>gold.click();
@@ -942,4 +925,10 @@ async function main(){
   gold.onclick=()=>void change(take.variant===2?matchedWood():2,take.mic);
   available();
 }
-main().catch(failed);
+main().catch(e=>{
+  failed(e);
+  el("renderer").textContent="The violin couldn’t open.";
+  stagePlay.hidden=stagePlay.disabled=false;
+  stagePlay.textContent="Retry";
+  stagePlay.onclick=()=>location.reload();
+});

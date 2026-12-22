@@ -50,7 +50,7 @@
   <div class="stage">
     <canvas id="model" aria-label="Three dimensional violin. Drag to turn. Scroll to zoom. Right drag to pan."></canvas>
     <canvas id="hud" aria-hidden="true"></canvas>
-    <button id="stagePlay" hidden disabled>Loading audio…</button>
+    <button id="stagePlay" disabled>Preparing Chaconne…</button>
     <div id="waterfall" hidden>
       <p class="caps">Radiated power by mode · this bar</p>
       <canvas id="overtones" width="1600" height="535" aria-label="Mode power by time. Click to inspect and seek."></canvas>
@@ -267,7 +267,7 @@
     <p>Think of 128 listeners at equal distances on a sphere. Radiation gives each a point. Longer rays mean more energy heads that way. The brightest ray marks the largest value. The readout compares that direction with the average over the sphere. All modes use one power scale. Selecting a single mode shows its directional pattern relative to its own mean, so even faint modes can be compared. The readout retains the absolute power. At silence the surface disappears.</p>
     <p>Each row of Resonances shows the power radiated by a body mode over 10 ms. The rows rise in frequency. The colour scale runs from dark blue through green to amber, with the same mapping for every bar and material. Select one to inspect its contribution in Radiation. The solver adds the power from individual modes independently. Interference between modes and the reflected sound in the room are absent from these two views. The microphones include both.</p></article>
 </details>
-<footer><span id="status" role="status">Checking the performance…</span><a href="https://www.youtube.com/watch?v=VfwVim0EybY" target="_blank" rel="noopener">Perlman reference ↗</a><a id="save" download="Chaconne.flac" hidden>Download FLAC ↓</a></footer>
+<footer><span id="status" role="status">Checking the performance…</span><a href="https://www.youtube.com/watch?v=VfwVim0EybY" target="_blank" rel="noopener">Perlman reference ↗</a></footer>
 <dialog id="info">
   <button id="close" aria-label="Close">×</button>
   <p class="caps">Performance notes · 22 December 2026</p>

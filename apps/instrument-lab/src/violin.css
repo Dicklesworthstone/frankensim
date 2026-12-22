@@ -81,6 +81,9 @@ label,footer,.tools,.hint,#scale{color:var(--dim)}
 #partial{max-width:44%;font-size:12px}
 .stage:has(#waterfall:not([hidden])) :is(.lens,.tools,#model,#hud){visibility:hidden}
 #model:active{cursor:grabbing}
+.stage:has(#model:not([data-ready])) .tools{inset:0;display:grid;place-items:center;max-width:none;
+  font-size:14px;color:var(--amber);background:transparent;pointer-events:none}
+.stage:has(#model:not([data-ready])) :is(#inset,.lens,#angle,#anatomy){visibility:hidden}
 .head{padding:21px 0 18px;grid-column:1/3;gap:16px}
 .choices{display:flex;gap:14px}
 .material{display:grid;gap:5px}

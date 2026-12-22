@@ -91,7 +91,9 @@ async function bytes(asset:Asset,retain=false,signal?:AbortSignal){
     }
     if(inline&&!retain)inline.textContent="";
   }else{
-    const response=await fetch(asset.url,{signal});
+    // A dropped radio connection must not leave the opening frame
+    // waiting indefinitely. A local recording uses its own cancellation.
+    const response=await fetch(asset.url,{signal:signal??AbortSignal.timeout(20000)});
     if(!response.ok)throw Error("Missing performance data");
     data=await response.arrayBuffer();
   }
@@ -356,7 +358,8 @@ export function checkRecording(header:DataView,m:Meta,seat:number){
 async function streamed(blocks:Asset[],m:Meta,seat:number,signal:AbortSignal){
   if(!location.protocol.startsWith("http")||!blocks.every(b=>b.size&&b.url.endsWith(".bin")))return;
   const url=joined(blocks,"flac");
-  const start=await fetch(url,{headers:{Range:"bytes=0-41"},signal});
+  const start=await fetch(url,{headers:{Range:"bytes=0-41"},signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  if(!start.ok&&start.status!==404)throw Error("Audio stream unavailable");
   if(start.status!==206){await start.body?.cancel();return}
   checkRecording(new DataView(await start.arrayBuffer()),m,seat);
   return url;
@@ -364,14 +367,15 @@ async function streamed(blocks:Asset[],m:Meta,seat:number,signal:AbortSignal){
 const joined=(blocks:Asset[],type:string,header?:Asset,skip=0)=>"./assets/joined/"+
   [...(header?[header.sha+"-0-"+header.size]:[]),
     ...blocks.map((b,i)=>b.sha+"-"+(i?0:skip)+"-"+b.size)].join()+"."+type;
-// Load the recording into the player and return an address to save it from.
+// Use byte ranges on the hosted studio. Local bundles can assemble a Blob.
 export async function recording(index:number,seat:number,m:Meta,player:HTMLAudioElement,signal:AbortSignal,
   onSource?:()=>void){
   const blocks=catalog[index]!.blocks[seat]!,{header,skip}=catalog[index]!.seek[seat]!;
   // AVFoundation can report the seek target itself as the new duration
   // in the last bars of a long raw FLAC. Keep one shared copy of the frames.
   const timed=navigator.vendor.startsWith("Apple")&&player.canPlayType('audio/mp4; codecs="flac"');
-  let file=await streamed(blocks,m,seat,signal),source=file&&timed?joined(blocks,"mp4",header,skip):file;
+  const file=await streamed(blocks,m,seat,signal);
+  let source=file&&timed?joined(blocks,"mp4",header,skip):file;
   if(!file){
     const chunks:Blob[]=[];
     for(const block of blocks){
@@ -384,7 +388,6 @@ export async function recording(index:number,seat:number,m:Meta,player:HTMLAudio
     signal.throwIfAborted();
     const flac=new Blob(chunks,{type:"audio/flac"});
     source=URL.createObjectURL(prefix?new Blob([prefix,flac.slice(skip)],{type:"audio/mp4"}):flac);
-    file=URL.createObjectURL(flac);
   }
   signal.throwIfAborted();
   player.preload=matchMedia("(pointer: coarse)").matches?"metadata":"auto";
@@ -401,5 +404,4 @@ export async function recording(index:number,seat:number,m:Meta,player:HTMLAudio
     onSource?.();
   });
   player.onerror=player.onloadedmetadata=null;
-  return file;
 }

@@ -746,7 +746,11 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   const portable=matchMedia("(pointer: coarse)").matches;
   const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
-  const initialAdapter=requestAdapter();
+  // Keep the recital in a single graphics context on iOS. In addition
+  // to the three views, cinematic rendering holds a second canvas, film
+  // history and its own shadow passes while Safari buffers the music.
+  const compact=portable&&!interactive&&navigator.vendor.startsWith("Apple");
+  const initialAdapter=compact?undefined:requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
   const {group,pose,live,release,resolveStrings,strings,study,tissue,flexure,bridge,contact,markers,focus:hand,wristBasis,post,bar,radiation,axes,panels,probes}=await violin(meta);scene.add(group);
   const insets=handStudies(canvas,scene,group,strings);
@@ -836,7 +840,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     fallback.shadowMap.enabled=true;
     fallback.shadowMap.type=T.PCFShadowMap;
     fallback.outputColorSpace=T.SRGBColorSpace;fallback.toneMappingExposure=1.15;renderer=webgl=fallback;
-    status.textContent="WebGL fallback · WebGPU unavailable";
+    status.textContent=compact?"WebGL · Mobile":"WebGL fallback · WebGPU unavailable";
   }
   const adapter=await initialAdapter;
   if(adapter&&load){
