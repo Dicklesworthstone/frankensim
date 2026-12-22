@@ -76,6 +76,34 @@ mod tests {
     }
 
     #[test]
+    fn g1_switch_load_balances_pad_stress_and_tissue_acceleration() {
+        let d = index(1.2, true);
+        let dt = 1. / 48000.;
+        let (mut q, mut motion) = ([0.; DOF], [0.; 2]);
+        let area = (0.0046 + 2. * 0.00063) * (0.004 + 3. * 0.00063);
+        let k = area / (0.0042 + 0.00063 / 15.) * 100_000.;
+        let mass = 1000. * area * (0.0042 + 0.00063) / 3.;
+        for i in 0..4800 {
+            let load = if i < 4000 { 3. } else { 0. };
+            let old = motion[1];
+            let memory = q[6];
+            let force = d.support_motion(dt, &mut q, &mut motion, load, 0.75);
+            let [x, v] = motion;
+            if x > 0. {
+                let stress = k * (1.85 * x + 10. * x.powi(3) / 0.0042_f64.powi(2) - 0.85 * memory);
+                assert!((force - stress.max(0.) * (1. + 0.75 * v).max(0.)).abs() < 1e-10);
+                assert!((force + mass * (v - old) / dt - load).abs() < 1e-7);
+            }
+            if i == 3999 {
+                assert!((force - load).abs() < 1e-5);
+            } else if i == 4000 {
+                assert!(x > 0.001 && v < 0.);
+            }
+        }
+        assert_eq!(motion, [0.; 2]);
+    }
+
+    #[test]
     fn g3_bracing_the_flexors_reduces_deflection_and_the_joint_unloads() {
         let mut soft = 0.;
         for tone in [0.75, 1.80] {

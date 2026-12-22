@@ -38,8 +38,12 @@ fn cross([x, y, z]: Vec3, [u, v, w]: Vec3) -> Vec3 {
 }
 
 impl Digit {
+    fn area(&self) -> f64 {
+        (self.width + 2. * self.callus) * (0.004 + 3. * self.callus)
+    }
+
     fn stiffness(&self) -> f64 {
-        let area = (self.width + 2. * self.callus) * (0.004 + 3. * self.callus);
+        let area = self.area();
         let flesh = 100_000. * area / self.pad_depth;
         let skin = 1.5e6 * area / self.callus.max(1e-6);
         1. / (1. / flesh + 1. / skin)
@@ -127,6 +131,57 @@ impl Digit {
         self.pad(dt, state, x, 0.);
         x
     }
+
+    /// Transient inverse support of a tool handle, clamp or pressure
+    /// switch. A nonnegative face load (N) accelerates the tissue relative
+    /// to the backing. Return the load transmitted to the backing in N.
+    /// Save motion [depth in m, speed in m/s] alongside the digit state.
+    /// Use the normal resistance of the contacting pad in s/m.
+    pub fn support_motion(
+        &self,
+        dt: f64,
+        state: &mut [f64],
+        motion: &mut [f64; 2],
+        load: f64,
+        rate_s_m: f64,
+    ) -> f64 {
+        let [depth, speed] = *motion;
+        let k = self.stiffness();
+        let pad = crate::pulp::Relaxing {
+            relaxed: k,
+            transient: 0.85 * k,
+            cubic: 10. * k / self.pad_depth.powi(2),
+            limit_m: f64::INFINITY,
+            floor: 1.,
+            relax_s: 0.009,
+            rate_s_m,
+        };
+        let mass = crate::pulp::layered::column_mass(self.area(), self.pad_depth + self.callus);
+        let compliance = dt * dt / mass;
+        let free = depth + dt * speed + compliance * load;
+        // Backward Euler: x + dt²/m F(x,(x-x0)/dt) = free. The
+        // compressive branch is monotone. Arrest rebound at zero depth.
+        let force = |x| pad.force(x, state[6], (x - depth) / dt);
+        let mut x = free.max(0.);
+        if force(x) > 0. {
+            let mut lo = (x - compliance * force(x)).max(0.);
+            let mut hi = x;
+            for _ in 0..32 {
+                x = (lo + hi) * 0.5;
+                if x + compliance * force(x) < free {
+                    lo = x;
+                } else {
+                    hi = x;
+                }
+            }
+        }
+        let bearing = force(x);
+        *motion = [x, if x > 0. { (x - depth) / dt } else { 0. }];
+        state[6] = pad.relax(state[6], x, dt);
+        state[7] = 0.;
+        bearing
+    }
+
     pub fn radius(&self) -> f64 {
         1.7 * self.pad_depth
     }

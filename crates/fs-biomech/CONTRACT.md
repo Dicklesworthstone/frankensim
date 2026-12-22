@@ -24,6 +24,16 @@ Separate contacts never pull on the surface. Slip bounds shear by the
 friction coefficient times the compressive load. Use `support` for the
 inverse problem when a known opposing force bears on the pad.
 
+For transient opposition use `support_motion`. Supply a nonnegative
+face load in N, a positive time step in s and nonnegative tissue rate
+coefficient in s/m. Save the additional displacement (m) and velocity
+(m/s) of the face, initially zero. Return the load transmitted to the
+backing in N. Linear variation of velocity through the thickness gives
+an effective mass of one third of the tissue column. Backward Euler
+advances the contact, with rebound arrested at zero compression. The
+backing is fixed and tangential slip is absent. G1 checks both stress
+and momentum during loading and release of a 3 N switch.
+
 G0 checks relaxation, separation and slip. G1 checks the reaction and
 creep of the opposing grip under a prescribed load. G3 checks unloading
 and changes in flexor tone. Fixed-order scalar arithmetic, no allocation

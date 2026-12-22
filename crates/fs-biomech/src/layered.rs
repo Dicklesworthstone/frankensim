@@ -9,6 +9,11 @@
 //! the state on inversion. No convergence or patient-specific claim.
 
 include!("../../../data/anatomy/human/contact_patch.rs");
+/// Effective mass (kg) when velocity varies linearly from zero at the
+/// backing to the face velocity. Integral of the squared profile is 1/3.
+pub(crate) fn column_mass(area_m2: f64, thickness_m: f64) -> f64 {
+    DENSITY * area_m2 * thickness_m / 3.
+}
 const HEIGHT: f64 = FAT + SKIN;
 const SUB: usize = 4;
 const H: f64 = 1. / 24000.;
