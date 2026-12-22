@@ -64,6 +64,11 @@ output changes.
   empty in the direct-bar trace. This is a controlled load comparison. Replaying
   a simulated force supplies no independent measurement of the mallet or bar.
   G3 checks exact pressure replay and matching energy at 1, 2 and 4 substeps.
+- The free body uses `fs_modal::transfer::rigid_body_basis` on the assembled
+  mass and all xyz coordinates in node order. The card selects the strike
+  station. Its downward unit load reads the negative z component of each
+  field there, also used to recover displacement in the strike direction.
+  The six fields remain available for normal velocity on the wetted surface.
 - From rest, signed modal work equals elastic kinetic plus strain plus rigid drift
   plus integrated loss plus the reported bar residual (all J). Explicit self-radiation
   is a subset of loss. The remaining loss belongs to the card and can include air.
@@ -133,6 +138,13 @@ output changes.
   samples for order n. Odd indices measure the frozen filter at 48 kHz.
   Peak and RMS complex error relative to the training peak must be at
   most 0.15 and 0.05 respectively. A silent fit requires silent audit rows.
+- The optional `air_finite_tail_hz` band above the live cavity cutoff uses
+  `fs_modal::residual_flexibility`. The cavity supplies the overlap integrals
+  and pressure normalization. Its retained oscillators and the static inertia
+  of the remaining groups share the head's coordinates. The G3 comparison
+  adds the 300–1200 Hz band at fixed low modes and tests the change in motion
+  and total energy balance. This is a finite lossless band, with no estimate
+  for the contribution above its upper edge.
 - A kettle card may repeat `mallet_force,sample,force_n` in strictly increasing
   zero-based mechanical sample order. The hand force starts at zero and holds
   until changed. Positive pushes the mallet toward the head, negative pulls it

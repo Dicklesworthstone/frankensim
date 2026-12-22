@@ -2,7 +2,8 @@
 use super::Error;
 use fs_couple::{render::plate::impact::radiation::{MAX_JOINT_STATES, Model, Pole}, vibroacoustic::CavityModes};
 use fs_exec::CancelGate;
-use fs_la::{eigen::householder_eigh, factor::cholesky_cancellable};
+use fs_la::factor::cholesky_cancellable;
+use fs_modal::residual_flexibility;
 use fs_plate::{ModePair, PlateModel};
 use fs_sparse::Csr;
 use std::f64::consts::{PI, TAU};
@@ -22,10 +23,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn norm(column: &[f64]) -> f64 {
-    column.iter().fold(0.0_f64, |size, value| size.hypot(*value))
-}
-
 fn ritz_poles(
     pressure: &CavityModes, overlaps: &[f64], n: usize, cutoff_hz: f64, gate: &CancelGate,
 ) -> Result<Vec<Pole>, Error> {
@@ -37,64 +34,12 @@ fn ritz_poles(
     let drives: Vec<Vec<f64>> = (0..n).map(|row| omitted.iter().zip(&pressure_scale)
         .map(|(&i, &scale)| overlaps[(row + 1) * count + i] * scale).collect()).collect();
 
-    // The trial space contains K^-1 B. A congruence on that space preserves
-    // the complete static compliance B^T K^-1 B of the omitted oscillators.
-    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(n);
-    for drive in &drives {
-        poll(gate)?;
-        let mut column: Vec<_> = drive.iter().zip(&stiffness).map(|(b, k)| b / k).collect();
-        let size = norm(&column);
-        if !size.is_finite() { return Err("nonfinite cavity tail trial vector".into()); }
-        if size == 0.0 { continue; }
-        for value in &mut column { *value /= size; }
-        for _ in 0..2 {
-            for prior in &basis {
-                let overlap = dot(prior, &column);
-                for (value, prior) in column.iter_mut().zip(prior) { *value -= overlap * prior; }
-            }
-        }
-        let size = norm(&column);
-        if size <= 8.0 * f64::EPSILON * omitted.len() as f64 { continue; }
-        for value in &mut column { *value /= size; }
-        basis.push(column);
-    }
-    let rank = basis.len();
-    if rank == 0 { return Ok(Vec::new()); }
-    let mut matrix = vec![0.0; rank * rank];
-    for i in 0..rank {
-        poll(gate)?;
-        for j in 0..=i {
-            let value = (0..omitted.len()).map(|k| basis[i][k] * stiffness[k] * basis[j][k]).sum();
-            matrix[i * rank + j] = value;
-            matrix[j * rank + i] = value;
-        }
-    }
-    if matrix.iter().any(|value| !value.is_finite()) { return Err("cavity tail stiffness overflow".into()); }
-    let (values, vectors) = householder_eigh(&matrix, rank);
-    if values.iter().any(|value| !value.is_finite() || *value <= 0.0) {
-        return Err("cavity tail failed positive stiffness admission".into());
-    }
-    let projected: Vec<Vec<_>> = drives.iter()
-        .map(|drive| basis.iter().map(|column| dot(drive, column)).collect()).collect();
-    let poles: Vec<_> = values.into_iter().enumerate().map(|(j, value)| Pole {
-        omega: value.sqrt(),
+    let modes = residual_flexibility::reduce(&stiffness, &drives, gate)?;
+    Ok(modes.into_iter().map(|mode| Pole {
+        omega: mode.omega_rad_s,
         zeta: 0.0,
-        coupling: projected.iter().map(|row|
-            (0..rank).map(|i| row[i] * vectors[i * rank + j]).sum()).collect(),
-    }).collect();
-    let mut scale = 0.0_f64;
-    let mut defect = 0.0_f64;
-    for i in 0..n {
-        for j in 0..=i {
-            let original: f64 = (0..omitted.len()).map(|k| drives[i][k] * drives[j][k] / stiffness[k]).sum();
-            let reduced: f64 = poles.iter().map(|p| (p.coupling[i] / p.omega) * (p.coupling[j] / p.omega)).sum();
-            if !original.is_finite() || !reduced.is_finite() { return Err("cavity tail static work overflow".into()); }
-            scale = scale.max(original.abs());
-            defect = defect.max((original - reduced).abs());
-        }
-    }
-    if defect > 1e-10 * scale { return Err("reduced cavity tail lost static pressure work".into()); }
-    Ok(poles)
+        coupling: mode.coupling,
+    }).collect())
 }
 
 fn coupling_norm(rows: &[Vec<f64>], n: usize) -> f64 {

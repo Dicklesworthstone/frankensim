@@ -362,54 +362,22 @@ pub fn rigid_projectors(
     nodes: &[[f64; 3]],
     a: &TetElasticAssembly,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
-    let mut basis: Vec<Vec<f64>> = Vec::new();
-    let mut mass_basis: Vec<Vec<f64>> = Vec::new();
-    let mut scratch = vec![0.0; a.free_dofs.len()];
-    let mut projections = Vec::new();
-    let node = strike_node(card, mesh);
-    for axis in 0..6 {
-        let mut field: Vec<f64> = nodes
-            .iter()
-            .flat_map(|&[x, y, z]| match axis {
-                0 => [1.0, 0.0, 0.0],
-                1 => [0.0, 1.0, 0.0],
-                2 => [0.0, 0.0, 1.0],
-                3 => [0.0, -z, y],
-                4 => [z, 0.0, -x],
-                _ => [-y, x, 0.0],
-            })
-            .collect();
-        for _ in 0..2 {
-            for (b, mb) in basis.iter().zip(&mass_basis) {
-                let dot: f64 = field.iter().zip(mb).map(|(x, y)| x * y).sum();
-                for (x, y) in field.iter_mut().zip(b) {
-                    *x -= dot * y;
-                }
-            }
-        }
-        a.mass.spmv(&field, &mut scratch);
-        let norm = field
-            .iter()
-            .zip(&scratch)
-            .map(|(x, y)| x * y)
-            .sum::<f64>()
-            .sqrt();
-        if !(norm.is_finite() && norm > 0.0) {
-            return Err(format!("rigid coordinate {axis} has no mass norm"));
-        }
-        for x in &mut field {
-            *x /= norm;
-        }
-        a.mass.spmv(&field, &mut scratch);
-        let check: f64 = field.iter().zip(&scratch).map(|(x, y)| x * y).sum();
-        if (check - 1.0).abs() >= 1e-10 {
-            return Err(format!(
-                "rigid coordinate {axis} is not M-orthonormal: {check}"
-            ));
-        }
-        projections.push(-field[3 * node + 2]);
-        basis.push(field);
-        mass_basis.push(scratch.clone());
+    if a.free_dofs.len() != a.mass.nrows() || !a.free_dofs.iter().copied().eq(0..a.mass.nrows()) {
+        return Err("free-body strike needs unconstrained node-major xyz coordinates".into());
     }
+    let node = strike_node(card, mesh);
+    if node >= nodes.len() {
+        return Err("strike station is outside the free body".into());
+    }
+    let basis = with_cx(|cx| {
+        fs_modal::transfer::rigid_body_basis(
+            nodes,
+            &a.mass,
+            TetAssemblyBudget::standard().maximum_free_dofs,
+            cx,
+        )
+    })
+    .map_err(|e| format!("free-body motion: {e}"))?;
+    let projections = basis.iter().map(|field| -field[3 * node + 2]).collect();
     Ok((projections, basis))
 }

@@ -155,6 +155,108 @@ fn apply(a: &Csr, x: &[f64], cx: &Cx<'_>) -> Result<Vec<f64>, ModalTransferError
     if image.iter().all(|x| x.is_finite()) { Ok(image) }
     else { Err(ModalTransferError::Invalid("unrepresentable sparse operator application")) }
 }
+/// Six infinitesimal rigid motions of one free 3D body, mass-orthonormal
+/// in the supplied nodal coordinates. Columns start with the three translations,
+/// then rotations about x, y and z. The rotation columns are orthogonalized
+/// against translations and preceding axes, so the axes need not be principal.
+///
+/// Supply one xyz triple per node and the *full* consistent or lumped mass in
+/// the same order. The caller owns mass positivity, free boundary conditions
+/// and connectivity. These fields describe kinematics. To admit a stiffness
+/// nullspace, use [`transfer_modal_state_with_rigid_modes`].
+///
+/// # Errors
+/// Refuses cancellation, a mismatched or over-budget space, nonfinite data,
+/// unresolved rotation axes or a mass Gram defect of 1e-10 or greater.
+/// Storage for the fields and their mass images is at most 12 vectors.
+pub fn rigid_body_basis(
+    nodes_m: &[[f64; 3]],
+    mass: &Csr,
+    maximum_dofs: usize,
+    cx: &Cx<'_>,
+) -> Result<Vec<Vec<f64>>, ModalTransferError> {
+    poll(cx)?;
+    let n = nodes_m.len().checked_mul(3)
+        .ok_or(ModalTransferError::Invalid("rigid displacement extent overflow"))?;
+    if n > maximum_dofs {
+        return Err(ModalTransferError::Budget {
+            quantity: "rigid displacement DOFs", requested: n, cap: maximum_dofs,
+        });
+    }
+    if nodes_m.len() < 3 || mass.nrows() != n || mass.ncols() != n {
+        return Err(ModalTransferError::Invalid("rigid motion needs a full xyz nodal mass"));
+    }
+    let mut fields: Vec<Vec<f64>> = Vec::with_capacity(6);
+    let mut images: Vec<Vec<f64>> = Vec::with_capacity(6);
+    for axis in 0..6 {
+        let mut field = Vec::with_capacity(n);
+        let mut scale = 0.0_f64;
+        for tile in nodes_m.chunks(256) {
+            poll(cx)?;
+            for &[x, y, z] in tile {
+                let row = match axis {
+                    0 => [1.0, 0.0, 0.0],
+                    1 => [0.0, 1.0, 0.0],
+                    2 => [0.0, 0.0, 1.0],
+                    3 => [0.0, -z, y],
+                    4 => [z, 0.0, -x],
+                    _ => [-y, x, 0.0],
+                };
+                for v in row {
+                    scale = scale.max(v.abs());
+                    field.push(v);
+                }
+            }
+        }
+        // Two sweeps retain the basis order on asymmetric bodies. Keeping
+        // M b avoids another sparse application per Gram-Schmidt projection.
+        for _ in 0..2 {
+            for (b, mb) in fields.iter().zip(&images) {
+                let overlap = dot(&field, mb, cx)?;
+                for (xs, ys) in field.chunks_mut(256).zip(b.chunks(256)) {
+                    poll(cx)?;
+                    for (x, y) in xs.iter_mut().zip(ys) {
+                        *x -= overlap * y;
+                    }
+                }
+            }
+        }
+        let mut residual = 0.0_f64;
+        for tile in field.chunks(256) {
+            poll(cx)?;
+            for v in tile {
+                residual = residual.max(v.abs());
+            }
+        }
+        if residual <= 64.0 * f64::EPSILON * scale {
+            return Err(ModalTransferError::Invalid("unresolved rigid motion direction"));
+        }
+        let norm = dot(&field, &apply(mass, &field, cx)?, cx)?.sqrt();
+        if !norm.is_finite() || norm <= 0.0 {
+            return Err(ModalTransferError::Invalid("nonpositive rigid motion mass norm"));
+        }
+        for tile in field.chunks_mut(256) {
+            poll(cx)?;
+            for x in tile {
+                *x /= norm;
+            }
+        }
+        let image = apply(mass, &field, cx)?;
+        let mut defect = (dot(&field, &image, cx)? - 1.0).abs();
+        for (prior, mp) in fields.iter().zip(&images) {
+            defect = defect.max(dot(prior, &image, cx)?.abs()).max(dot(&field, mp, cx)?.abs());
+        }
+        if defect >= 1e-10 {
+            return Err(ModalTransferError::Limit {
+                quantity: "rigid mass Gram defect", value: defect, limit: 1e-10,
+            });
+        }
+        fields.push(field);
+        images.push(image);
+    }
+    Ok(fields)
+}
+
 fn energy(a: &Csr, x: &[f64], cx: &Cx<'_>) -> Result<f64, ModalTransferError> {
     let value = finite(0.5 * dot(x, &apply(a, x, cx)?, cx)?)?;
     if value >= 0.0 { Ok(value) }

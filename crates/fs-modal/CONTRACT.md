@@ -26,6 +26,22 @@ invalidates the candidate and leaves the committed history untouched.
 Commit each accepted block once. G0/G4 tests cover delay, channel order,
 frequency response and replay after a rejected trial.
 
+## Residual flexibility
+
+`residual_flexibility::reduce` takes the positive diagonal squared frequencies
+of a mass-normalized system and the signed projections of up to 32 loads on
+up to 1024 modes. The trial space spans the independent static deflections.
+It returns positive-frequency lossless modes whose coupling vectors both
+apply forces and read motion. The order of input rows fixes the order of
+orthogonalization. Cancellation is checked between rows of bounded work.
+
+For compliance `C = Bᵀ K⁻¹ B`, the computed static response at each entry
+must agree within `1e-10 sqrt(Cii Cjj)`. This is a numerical check in the
+units of that pair of ports. It gives no interval certificate, no bound
+on dynamic error near resonance and no model for rigid motion or loss.
+G1 compares the displacement and mass norm of three spring mounts under
+common and opposing loads. G3 covers dependent, silent and weak ports.
+
 ## Pinned beams and mobile supports
 
 `pinned_span` owns the linear Euler–Bernoulli dispersion for axial preload
@@ -1984,6 +2000,16 @@ inertia changes in both directions, a dense changed mass with rotated degenerate
 modes, target-mass truncation energy, and malformed/cancelled updates.
 
 ## Rigid and free-motion state transfer
+
+`transfer::rigid_body_basis` constructs the three translations and three
+infinitesimal rotations of one unconstrained 3D body. Supply xyz nodes in
+metres and a positive mass in kg on the same full node-major coordinates.
+The DOF budget bounds the six fields and their six mass images. Two sweeps
+of mass orthogonalization preserve axis order. Unresolved directions and
+any entry of `Zᵀ M Z − I` of magnitude at least 1e-10 refuse. This kinematic
+construction does not establish connectivity or a stiffness nullspace.
+G1/G3 recover the translation and spin from an off-centre impulse on a
+free frame and repeat after shifting the coordinate origin.
 
 `transfer::transfer_modal_state_with_rigid_modes` explicitly admits zero-frequency
 motion alongside oscillatory modes on the same physical coordinate space. The

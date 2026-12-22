@@ -83,21 +83,22 @@ pub struct Structure {
 /// The density is explicit so a test can plant a wrong one; the route passes the card's.
 pub fn structure(card: &Card, rung: usize, density: f64) -> Result<Structure, String> {
     let started = Instant::now();
-    bar::with_cx(|cx| {
-        let mesh = bar::mesh(card, bar::rung_counts(card, rung));
-        let mat = bar::material(card, density)?;
+    let mesh = bar::mesh(card, bar::rung_counts(card, rung));
+    let mat = bar::material(card, density)?;
+    let (nodes, n_tets, a, modes) = bar::with_cx(|cx| -> Result<_, String> {
         let (nodes, n_tets, a) = bar::assemble(card, &mesh, &mat, cx)?;
         let modes = bar::band_modes(card, &a, cx)?;
-        let (rigid, rigid_fields) = bar::rigid_projectors(card, &mesh, &nodes, &a)?;
-        Ok(Structure {
-            n_tets,
-            free_dofs: a.free_dofs.len(),
-            mesh,
-            modes,
-            rigid,
-            rigid_fields,
-            wall_s: started.elapsed().as_secs_f64(),
-        })
+        Ok((nodes, n_tets, a, modes))
+    })?;
+    let (rigid, rigid_fields) = bar::rigid_projectors(card, &mesh, &nodes, &a)?;
+    Ok(Structure {
+        n_tets,
+        free_dofs: a.free_dofs.len(),
+        mesh,
+        modes,
+        rigid,
+        rigid_fields,
+        wall_s: started.elapsed().as_secs_f64(),
     })
 }
 

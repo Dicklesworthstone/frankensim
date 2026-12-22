@@ -50,6 +50,8 @@ pub mod moving_span;
 pub mod pinned_span;
 /// Reciprocal wave-port closure for mass-normalized modes.
 pub mod wave_ports;
+/// Static-response-preserving reduction of a band of lossless modes.
+pub mod residual_flexibility;
 
 /// Physical displacement/momentum transfer between source modal bases.
 pub mod transfer;

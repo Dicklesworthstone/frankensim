@@ -103,6 +103,32 @@ fn uniform_overlap_is_signed_actual_head_area_and_one_bulk_storage() {
     assert!((p[0]-expected).abs()<1e-10*expected.abs().max(1.0));
 }
 #[test]
+fn g3_finite_pressure_band_changes_the_motion_and_accounts_for_its_energy() {
+    let gate = CancelGate::new_clock_free();
+    let mut s = uniform();
+    s.head_damping_ratio = 0.0;
+    s.air_mesh = [2, 1];
+    s.air_maximum_hz = 300.0;
+    s.rate_hz = 384_000;
+    let mut low = Model::new(&s, 4096, &gate).unwrap();
+    s.air_finite_tail_hz = Some(1200.0);
+    let mut loaded = Model::new(&s, 4096, &gate).unwrap();
+    assert_eq!(low.cavity.total_modes(), loaded.cavity.total_modes());
+    assert!(loaded.mechanics.state().len() > low.mechanics.state().len());
+    let initial = loaded.mechanics.stored_energy_j();
+    let mut loss = 0.0;
+    let mut difference = 0.0_f64;
+    for _ in 0..4096 {
+        low.step(&gate).unwrap();
+        let frame = loaded.step(&gate).unwrap();
+        loss += frame.dissipated_energy_j;
+        difference = difference.max((loaded.head_displacement() - low.head_displacement()).abs());
+    }
+    assert!(difference > 1e-9);
+    assert!((loaded.mechanics.stored_energy_j() + loss - initial).abs() < 1e-9 * initial);
+}
+
+#[test]
 fn nonlinear_head_air_and_felt_preserve_history_on_cancel_and_force_refusal() {
     let s=uniform(); let gate=CancelGate::new_clock_free();
     let mut a=Model::new(&s,800,&gate).unwrap(); let mut b=Model::new(&s,800,&gate).unwrap();

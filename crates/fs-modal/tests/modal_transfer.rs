@@ -5,7 +5,7 @@ use fs_modal::ModePair;
 use fs_modal::time::ModalAcousticState;
 use fs_modal::transfer::{
     ModalMassTransferControls, ModalTransferControls, ModalTransferError,
-    transfer_modal_state, transfer_modal_state_with_mass_change,
+    rigid_body_basis, transfer_modal_state, transfer_modal_state_with_mass_change,
 };
 use fs_sparse::{Coo, Csr};
 
@@ -484,6 +484,54 @@ fn changed_mass_refuses_bad_mass_space_source_normalization_and_solve_budget() {
         ));
     });
     assert_eq!(states, [state(2.0, 6.0)]);
+}
+
+/// G1. A free inspection frame with six point masses. A side impulse at
+/// the +x station carries both momentum and a moment about the mass centre.
+#[test]
+fn rigid_frame_impulse_recovers_translation_and_spin_in_a_shifted_frame() {
+    let sites = [[2.,0.,0.],[-2.,0.,0.],[0.,1.,0.],[0.,-1.,0.],[0.,0.,1.],[0.,0.,-1.]];
+    let kg = [1., 1., 2., 2., 3., 3.];
+    let mass = diagonal(&kg.iter().flat_map(|&m| [m; 3]).collect::<Vec<_>>());
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for origin in [[0.,0.,0.], [10.,-3.,5.]] {
+            let nodes = sites.map(|p| std::array::from_fn(|j| p[j] + origin[j]));
+            let basis = rigid_body_basis(&nodes, &mass, 18, cx).unwrap();
+            assert_eq!(basis.len(), 6);
+            // Jy = 3 N s, Lz = 6 N m s. M = 12 kg, Izz = 12 kg m².
+            let mut velocity = [0.0; 18];
+            let mut energy = 0.;
+            for shape in &basis {
+                let rate = 3. * shape[1];
+                energy += 0.5 * rate * rate;
+                for (v, phi) in velocity.iter_mut().zip(shape) {
+                    *v += rate * phi;
+                }
+            }
+            for ([x, y, _], v) in sites.iter().zip(velocity.chunks_exact(3)) {
+                close(v[0], -0.5 * y);
+                close(v[1], 0.25 + 0.5 * x);
+                close(v[2], 0.);
+            }
+            close(energy, 0.5 * (3. * 0.25 + 6. * 0.5));
+        }
+    });
+}
+
+#[test]
+fn rigid_basis_refuses_collapsed_axes_missing_dofs_and_cancellation() {
+    let mass = diagonal(&[1.; 9]);
+    let mut nodes = [[0.,0.,0.],[1.,1.,1.],[2.,2.,2.]];
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        assert!(rigid_body_basis(&nodes, &mass, 9, cx).is_err());
+        nodes[2][2] = 3.;
+        assert!(rigid_body_basis(&nodes, &diagonal(&[1.; 8]), 9, cx).is_err());
+        assert!(matches!(rigid_body_basis(&nodes, &mass, 8, cx), Err(ModalTransferError::Budget{..})));
+        assert_eq!(rigid_body_basis(&nodes, &mass, 9, cx).unwrap().len(), 6);
+        gate.request();
+        assert!(matches!(rigid_body_basis(&nodes, &mass, 9, cx), Err(ModalTransferError::Cancelled)));
+    });
 }
 
 fn rigid_controls() -> fs_modal::transfer::ModalRigidTransferControls {
