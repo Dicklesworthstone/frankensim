@@ -119,6 +119,7 @@ export async function makeStage(canvas,a,report) {
   // sample. Only the main camera takes orbit and zoom gestures.
   const closeUps=["pads","wrist","nails"];
   const views=new T.ArrayCamera([camera,...closeUps.map(()=>camera.clone())]);
+  views.layers.enable(1);views.layers.enable(2);
   for(const c of views.cameras)c.viewport=new T.Vector4();
   const lens=new T.Quaternion(),rotation=new T.Euler();
   let bearing;
@@ -139,19 +140,20 @@ export async function makeStage(canvas,a,report) {
     }
     let best=-Infinity;
     const ray=v(),q=new T.Quaternion();
-    // Stay across the strings from the wrist. A line between the
-    // fingers on the near side can still run straight into the palm.
-    for(const az of [0,.38,-.38,.74,-.74,1.08,-1.08]){
-      for(const el of (finger.left?[-.51,-.83,-1.16]:[.87,1.18,.6])){
+    // Look across the strings from beyond the palm. Run a little
+    // way down a string to see under the rounded pad of a bent tip.
+    for(const az of [0,.36,-.36,.68,-.68,.92,-.92,1.15,-1.15,1.32,-1.32]){
+      for(const step of [.16,.4,.7,.95,1.19,1.36]){
+        const el=finger.left?-step:step;
         q.setFromEuler(rotation.set(el,-az,0,"ZXY")).invert();
         ray.set(0,0,1).applyQuaternion(q);
-        if(ray.z<.25)continue;
+        if(ray.z<.19)continue;
         let gap=14;
         for(const p of samples){
           const along=p.dot(ray);
           if(along>0)gap=min(gap,Math.sqrt(max(0,p.lengthSq()-along*along)));
         }
-        const merit=gap-.75*Math.abs(az)-1.6*ray.z;
+        const merit=gap-.7*Math.abs(az)-Math.abs(ray.z-.255)*4;
         if(merit>best){
           // A rake across a neighbour can otherwise spin the strings
           // upright. Keep the neck to the right in every close-up.
@@ -166,6 +168,8 @@ export async function makeStage(canvas,a,report) {
     return bearing;
   }
   function closeCamera(c,kind,grip,aspect,main){
+    c.layers.set(0);
+    c.layers.enable(kind==="wrist"?1:2);
     let x,y,z,across,tall,az,el,roll;
     const palm=kind==="wrist"&&main&&latest.palmar;
     const touch=latest.touch;
@@ -347,6 +351,7 @@ export async function makeStage(canvas,a,report) {
     }
     stand.rotation.set(basePitch,-baseYaw,-tilt+.37*compact,"ZXY");
     if(latest.study){
+      camera.layers.enable(1);
       layoutViews(grip,w,h,upper);
       if(latest.enlarged){
         closeCamera(camera,latest.enlarged,grip,camera.aspect,upper);

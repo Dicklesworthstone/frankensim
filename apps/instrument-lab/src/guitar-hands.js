@@ -89,17 +89,18 @@ export function makeHands(parent,assembly){
   const support=(x,y)=>neckBack(x,y,assembly.wood.wires.length).height;
   // The same wrist and digit poses drive both scales. Keep the faded
   // study sleeves for looking back along the forearm at a fingertip.
-  const study=new Group(),concert=new Group();
-  for(const group of [study,concert]){
+  const study=new Group(),concert=new Group(),surface=new Group();
+  for(const group of [study,concert,surface]){
     group.scale.setScalar(.001);
     group.position.x=assembly.saddle;
     parent.add(group);
   }
-  let close,full,wrists;
+  let close,full,wrists,skin;
   let previous;
   return d=>{
     concert.visible=d.showHands&&d.view==="whole"&&!d.study;
     study.visible=d.showHands&&!concert.visible;
+    surface.visible=study.visible&&d.study;
     if(!d.showHands)return null;
     if(previous?.frame===d)return previous.grip;
     const grip=poseAt(d);
@@ -139,9 +140,17 @@ export function makeHands(parent,assembly){
       for(const {material} of study.children)if(material.side===FrontSide)material.visible=!expose;
       if(expose)wrists??=makeWristView(study);
       wrists?.(grip,expose);
-      // Permit an underside view of the flexors through the soundbox.
-      // Other cameras still see the strings in front of the palm.
-      if(d.study)for(const child of study.children)child.layers.enable(1);
+      // The anatomical overview and the wrist share layer 1. Both
+      // fingertip cameras see the same grip clothed in skin on layer 2.
+      // Layer 0 holds the instrument, including its vibrating strings.
+      for(const child of study.children)child.layers.set(d.study?1:0);
+      if(surface.visible){
+        if(!skin){
+          skin=makeHandView(surface,{solidForearm:true,closeSkin:true});
+          for(const child of surface.children)child.layers.set(2);
+        }
+        skin(grip,false);
+      }
     }
     previous={frame:d,grip};
     return grip;

@@ -1432,6 +1432,15 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   draw(frame);
   const mismatch=skin.attributes.position.array.findIndex((x,i)=>x!==original[i]);
   assert.equal(mismatch,-1,"skin coordinate changed after seek at "+mismatch);
+  const surface=root.children[2];
+  const simultaneous=draw({...frame,view:"whole",study:true,cut:true});
+  assert.ok(surface.visible&&study.visible&&!concert.visible);
+  assert.ok(study.children.every(m=>m.layers.mask===2));
+  assert.ok(surface.children.every(m=>m.layers.mask===4));
+  assert.deepEqual(surface.children[0].geometry.attributes.position.array,original);
+  assert.equal(simultaneous.poses[0].pressure,poses[0].pressure);
+  draw(frame);
+  assert.ok(!surface.visible&&study.children.every(m=>m.layers.mask===1));
 });
 
 test("G1. Integrating a wire section over the fingertip recovers the measured deflection",()=>{
