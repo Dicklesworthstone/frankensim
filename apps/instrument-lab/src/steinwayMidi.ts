@@ -7,7 +7,7 @@ import {midiVelocityToMS} from "./live/pianoClient";
 import {keyName} from "./steinwayTrace";
 
 type Keys={
-  press:(id:string,key:number,silent:boolean,speed:number)=>void;
+  press:(id:string,key:number,silent:boolean,speed:number,legato:boolean)=>void;
   release:(id:string,velocity?:number)=>void;
   pedal:(id:string,pedal:"sustain"|"middle"|"soft",value:number)=>void;
   off:(prefix:string)=>void;
@@ -42,8 +42,9 @@ export function pianoInput(invite:()=>void){
           const manager=gestures.manager(g.channel);
           const strength=(expression.get(g.channel)??1)*(manager===g.channel?1:expression.get(manager)??1);
           const speed=midiVelocityToMS(g.velocity*127)*strength;
-          keys.press(ch+g.note,g.note,speed===0,speed);
-          show(note+(speed===0?"silent":"touch "+percent(speed/4.5)));
+          const legato=gestures.legato(g.channel);
+          keys.press(ch+g.note,g.note,speed===0,speed,legato);
+          show(note+(speed===0?"silent":(legato?"legato ":"touch ")+percent(speed/4.5)));
           break;
         }
         case "release":
@@ -68,6 +69,8 @@ export function pianoInput(invite:()=>void){
           if(message.controller===121)expression.delete(message.channel);
         }
         gestures.accept(message,time);
+        if(message.kind==="cc"&&message.controller===68&&!document.hidden)
+          keys?.monitor(name+" · Ch "+(message.channel+1)+" · Legato "+(gestures.legato(message.channel)?"on":"off"));
       },
       reset(){
         gestures.reset();expression.clear();

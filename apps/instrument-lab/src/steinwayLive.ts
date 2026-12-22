@@ -1,6 +1,6 @@
 // Each live attack drives one digit through let-off. Never borrow a
 // recital gesture or project the small board onto the recital basis.
-import {LivePianoClient,type PianoSnapshot} from "./live/pianoClient";
+import {LivePianoClient,type PianoSnapshot,type PianoArticulation} from "./live/pianoClient";
 import type {PianoInput} from "./steinwayMidi";
 import {output} from "./steinwayAudio";
 import {black} from "./steinwayAction";
@@ -16,6 +16,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
   host.innerHTML=`<div class="choices">
     <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="0.1" max="4.5" step="0.1" value="2.6"><output id="speedMS">58%</output></label>
     <label hidden>Finger <select id="digit"><option value="1">Thumb</option><option value="2" selected>Index</option><option value="3">Middle</option><option value="4">Ring</option><option value="5">Little</option></select></label>
+    <label hidden>Articulation <select id="articulation"><option value="natural">Natural</option><option value="legato">Legato</option><option value="detached">Detached</option></select></label>
     <button id="silent" aria-pressed="false">Silent key</button>
     <div class="damper"><button id="sustain">Sustain</button>
     <input type="range" id="travel" aria-label="Sustain pedal travel" min="0" max="127" value="0"></div>
@@ -25,12 +26,16 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     <input id="keyRange" type="range" min="0" value="0" aria-label="Scroll the keyboard" hidden></div>
     <p class="controllers"><span id="midiState" role="status"></span> <span id="gesture"></span></p>
     <p id="touchReadout" hidden>Choose a finger and play to measure its stroke.</p>
+    <p id="articulationHelp" hidden>Legato starts on the key and lifts gently. Detached lands from above and lifts quickly. You control the length of each note. MIDI CC 68 selects legato for new notes. Release velocity overrides the lift speed.</p>
     <p>Play A W S E D F T G Y H U J K from middle C. Z and X move an octave. Hold Space for sustain or Shift for a silent key. Drag the pedal slider for half-pedalling. Swipe across the keys to glide.</p>`;
   const keyboard=host.querySelector<HTMLElement>(".keys")!;
   const scroll=keyboard.parentElement!;
   const keys=new Map<number,HTMLButtonElement>();
   const pressed=new Map<string,number>();
-  const waiting=new Map<number,{silent:boolean;speed:number;digit:number}>();
+  const waiting=new Map<number,{silent:boolean;speed:number;digit:number;style:PianoArticulation}>();
+  // The last physical attack owns the key's return, even when multiple
+  // devices hold it. A later controller change cannot alter that attack.
+  const strokes=new Map<number,PianoArticulation>();
   const codes="awsedftgyhujk";
   const pedalMap=new Map<string,[string,number]>();
   let client:LivePianoClient|undefined;
@@ -50,6 +55,8 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
   const speed=byId<HTMLInputElement>("hammer");
   const digit=byId<HTMLSelectElement>("digit");
   digit.onchange=()=>digit.blur();
+  const articulation=byId<HTMLSelectElement>("articulation");
+  articulation.onchange=()=>articulation.blur();
   speed.oninput=()=>write("speedMS",Math.round(Number(speed.value)*100/4.5)+"%");
   const quiet=byId("silent");
   const silent=()=>quiet.getAttribute("aria-pressed")==="true";
@@ -60,25 +67,31 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     pressed.delete(id);
     if(![...pressed.values()].includes(note)){
       waiting.delete(note);
-      client?.noteOff(note,release);keys.get(note)!.classList.remove("down");
+      const style=strokes.get(note);
+      strokes.delete(note);
+      const lift=style==="legato"?1:style==="detached"?127:0;
+      client?.noteOff(note,release||lift);keys.get(note)!.classList.remove("down");
     }
   }
-  function strike(note:number,silent:boolean,v:number,finger=Number(digit.value)){
+  function strike(note:number,silent:boolean,v:number,style:PianoArticulation,finger=Number(digit.value)){
     // A key still held when the worklet starts belongs to this chord.
     // Never replay taps released while the engine was loading.
-    if(!client)waiting.set(note,{silent,speed:v,digit:finger});
-    else if(silent)client.silentKeyDown(note);
-    else if(client.info.fingerAction)client.pressKey(note,finger,v);
+    if(!client){waiting.set(note,{silent,speed:v,digit:finger,style});return;}
+    const attack=client.info.articulation&&!silent?style:"natural";
+    strokes.set(note,attack);
+    if(silent)client.silentKeyDown(note);
+    else if(client.info.fingerAction)client.pressKey(note,finger,v,attack);
     else client.noteOn(note,v);
   }
-  function down(id:string,note:number,silent=false,v=Number(speed.value),repeat=false){
+  function down(id:string,note:number,silent=false,v=Number(speed.value),repeat=false,legato=false){
     if(!keys.has(note))return;
     if(pressed.get(id)!==note)up(id);
     if(ctx.state==="suspended")void ctx.resume().catch(error);
     const overlap=[...pressed.values()].includes(note);
     pressed.set(id,note);
     if(!overlap||repeat&&!silent){
-      strike(note,silent,v);
+      const style=legato||articulation.value==="legato"?"legato":articulation.value==="detached"?"detached":"natural";
+      strike(note,silent,v,style);
       keys.get(note)!.classList.add("down");
     }
   }
@@ -157,7 +170,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
       return;
     }
     if(e.altKey||e.metaKey||e.ctrlKey||byId<HTMLDialogElement>("method").open)return;
-    if(e.target===digit)return;
+    if(e.target===digit||e.target===articulation)return;
     const key=id.startsWith("Key")?codes.indexOf(id.slice(3).toLowerCase()):-1;
     const focused=e.target instanceof HTMLElement?e.target.dataset.key:undefined;
     if(key<0&&!["Space","KeyX","KeyZ"].includes(id)&&!(focused&&(id==="Enter"||id==="NumpadEnter")))return;
@@ -178,7 +191,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
   connect.hidden=!midi.available;
   connect.onclick=midi.toggle;
   midi.bind({
-    press:(id,note,silent,v)=>down(id,note,silent,v,true),
+    press:(id,note,silent,v,legato)=>down(id,note,silent,v,true,legato),
     release:up,off,
     pedal(id,key,value){
       if(value)pedalMap.set(id,[key,value]);else pedalMap.delete(id);
@@ -198,7 +211,9 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     frame.foot[2]=.018*Number(travel.value)/127;
     const t=s.touch;
     write("touchReadout",t?
-      keyName(t.midi)+" · "+digit.options[t.digit-1]!.text+" · "+(t.elapsedS*1000).toFixed(1)+" ms to let-off · "+
+      keyName(t.midi)+" · "+digit.options[t.digit-1]!.text+" · "+
+      (t.approachMS===undefined?"":t.articulation+" · "+t.approachMS.toFixed(2)+" m/s at contact · ")+
+      (t.elapsedS*1000).toFixed(1)+" ms to let-off · "+
       t.hammerMS.toFixed(2)+" m/s hammer · "+(t.compressionM*1000).toFixed(2)+" mm pad compression · "+
       t.normalN.toFixed(1)+" N on key · "+t.flexorN.toFixed(1)+" N flexor · "+t.extensorN.toFixed(1)+" N extensor":
       "Choose a finger and play to measure its stroke.");
@@ -226,6 +241,8 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     // Direct strikes have no finger or tendon measurements.
     for(const el of [digit.parentElement!,byId("touchReadout"),byId("fingerMethod")])
       el.hidden=!c.info.fingerAction;
+    for(const el of [articulation.parentElement!,byId("articulationHelp")])
+      el.hidden=!c.info.articulation;
     c.onStats(s=>{
       underruns=s.underruns;
       const missing=s.underrunFrames-lost,elapsed=s.playedFrames-played;
@@ -247,7 +264,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
       }
     });
     pedals();
-    for(const [note,held] of waiting)strike(note,held.silent,held.speed,held.digit);
+    for(const [note,held] of waiting)strike(note,held.silent,held.speed,held.style,held.digit);
     waiting.clear();show("Ready · "+c.info.boardCoordinates+" board coordinates");
   }).catch(error);
   function dispose(){

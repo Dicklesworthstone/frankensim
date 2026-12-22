@@ -122,7 +122,7 @@
     <h4>Try the keyboard</h4>
     <p>Choose Play the piano, then Connect MIDI to allow your controllers. Returning players with permission connect automatically. Every input and channel shares the 88 keys and three pedals. A continuous sustain pedal also works between the stops.</p>
     <p>Velocity and expression set the strength of the next touch. The display also reads bend, pressure, slide, modulation and breath.</p>
-    <p id="fingerMethod" hidden>Tendons pull the selected finger and the compressed pad drives the key. The readout shows peak loads on the way to let-off. MIDI supplies no fingering, so each attack starts independently from rest, even in chords. Release velocity changes how quickly the key lets its damper fall.</p>
+    <p id="fingerMethod" hidden>Tendons pull the selected finger and the compressed pad drives the key. The readout shows peak loads before the hammer escapes. Each strike starts on a resting key, even in chords. The finger can already be touching the key or arrive from above. A sensed release velocity overrides the usual lift for that stroke.</p>
     <p>The live Rust model runs in WebAssembly and uses its own smaller board, tuning and direct receiver. It treats the key message as the instant of let-off. Touch and MIDI velocity are uncalibrated. Start with low volume.</p>
     <p>Space plays or pauses. The arrow keys step one audio sample. Shift and an arrow jump between strikes. Slow motion is silent. Drag the piano to turn it, hold Shift to pan and double-click to reset.</p>
     <a href="https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/phrases/op58.md" target="_blank" rel="noreferrer">Construction, readings and limits ↗</a>

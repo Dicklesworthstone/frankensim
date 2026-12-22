@@ -28,6 +28,8 @@ export interface PianoInfo {
   model: string;
   /** The loaded worker and binary both support a driven finger. */
   fingerAction?: boolean;
+  /** Supports a prescribed fingertip approach as well as effort. */
+  articulation?: boolean;
   damperGuide?: { strokeM: number; compressionM: number; accelerationMS2: number } | null;
   sampleRate: number;
   /** Mechanical steps per second (one per audio sample; the offline default is four). */
@@ -176,12 +178,16 @@ export interface PianoLedger {
   couplingJ: number;
 }
 
+export type PianoArticulation = 'natural' | 'legato' | 'detached';
+
 /** The most recent finger stroke. Forces and compression are maxima
  * sampled on the accepted steps from initial contact to let-off. */
 export interface PianoTouch {
   midi: number;
   digit: number;
   effort: number;
+  articulation?: PianoArticulation;
+  approachMS?: number;
   hammerMS: number;
   elapsedS: number;
   motorMS: number;
@@ -553,8 +559,9 @@ export class LivePianoClient {
 
   /** A live press through the shared finger and key action. Effort uses
    * the controller scale (0, 4.5], with 1 = thumb and 5 = little finger. */
-  pressKey(midi: number, digit: number, effort: number): void {
-    this.send('pressKey', midi, digit, effort);
+  pressKey(midi: number, digit: number, effort: number, style: PianoArticulation = 'natural'): void {
+    if (style === 'natural') this.send('pressKey', midi, digit, effort);
+    else this.send('pressKey', midi, digit, effort, style === 'legato' ? 1 : 2);
   }
 
   /** Strike with a MIDI velocity through the reference's uncalibrated linear map (127 -> 4.5 m/s). */

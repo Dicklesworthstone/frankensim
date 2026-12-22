@@ -59,6 +59,7 @@ async function exercise(){
   await wait("liveState","Ready");
   assert.equal(await page.isVisible("#digit"),driven);
   assert.equal(await page.isVisible("#touchReadout"),driven);
+  assert.equal(await page.isVisible("#articulation"),driven);
   assert.ok(await page.locator(".keys").evaluate(el=>{
     const rect=el.getBoundingClientRect();
     return rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight;
@@ -94,6 +95,26 @@ async function exercise(){
   await page.evaluate(()=>{window.plug("Pedals");});await wait("midiState","Pedals");
   await send("Keys",[0x90,20,127],[0x90,109,127]);
   assert.deepEqual(await down(),[]);
+  if(driven){
+    // CC 68 belongs to the zone manager on this device. Switching
+    // it off before note-off must preserve the release of this stroke.
+    await send("Keys",[0xb0,68,64],[0x91,60,127]);
+    assert.deepEqual(await last(),["pressKey",60,2,4.5,1]);
+    await wait("touchReadout","legato · 0.00 m/s at contact");
+    await send("Keys",[0xb0,68,0],[0x91,60,0]);
+    assert.deepEqual(await last(),["noteOff",60,1]);
+    await page.selectOption("#articulation","detached");
+    await send("Keys",[0x91,62,127]);
+    assert.deepEqual(await last(),["pressKey",62,2,4.5,2]);
+    await wait("touchReadout","detached · 0.75 m/s at contact");
+    await page.selectOption("#articulation","natural");
+    await send("Keys",[0x81,62,0]);
+    assert.deepEqual(await last(),["noteOff",62,127]);
+    await send("Keys",[0xb1,68,127],[0x91,64,127],[0x81,64,34]);
+    assert.deepEqual(await last(),["noteOff",64,34]);
+    await send("Keys",[0xb1,121,0]);
+    assert.deepEqual(await down(),[]);
+  }
   await send("Keys",[0xb0,11,64],[0xb0,43,17],[0x91,60,127]);
   const effort=4.5*((64*128+17)/16383);
   assert.deepEqual(await last(),driven?["pressKey",60,2,effort]:["noteOn",60,effort]);

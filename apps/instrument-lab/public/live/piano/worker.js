@@ -265,13 +265,24 @@ function command(message) {
         fail('pressKey requires key 21..108, finger 1..5 and effort (0, 4.5]', { id, command: name, code: 'refused' });
         break;
       }
-      const result = engine.pressKey(midi, digit, effort);
+      const kind = args[3] ?? 0;
+      if (![0, 1, 2].includes(kind) || (kind !== 0 && !info.articulation)) {
+        fail('unsupported fingertip approach', { id, command: name, code: 'refused' });
+        break;
+      }
+      const result = info.articulation
+        ? engine.articulate(midi, digit, effort, kind)
+        : engine.pressKey(midi, digit, effort);
       if (!result.length) {
         fail('finger or action could not complete this press', { id, command: name, code: 'refused' });
         break;
       }
       const [hammerMS, elapsedS, motorMS, normalN, flexorN, extensorN, compressionM, depthM] = result;
       touch = { midi, digit, effort, hammerMS, elapsedS, motorMS, normalN, flexorN, extensorN, compressionM, depthM };
+      if (info.articulation) {
+        touch.articulation = ['natural', 'legato', 'detached'][kind];
+        touch.approachMS = result[8];
+      }
       break;
     }
     case 'noteOff': {
@@ -391,6 +402,7 @@ async function start(message) {
   // A still-open studio can load a separately cached engine. Offer only
   // the gestures that this particular binary can solve.
   info.fingerAction = typeof engine.pressKey === 'function';
+  info.articulation = info.fingerAction && typeof engine.articulate === 'function';
   asked = { courseModeBudget: info.courseModeBudget, partialBandHz: info.partialBandHz, maxDynamicModes: info.maxDynamicModes };
   granted = { ...asked };
   const xy = engine.boardSurfaceXY();
