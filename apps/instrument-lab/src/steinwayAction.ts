@@ -175,13 +175,28 @@ function drivenHeight(q:number,launchY=-.002){
 
 // Use the same point for the moving label and the top of the rotating
 // shank. Away from the flight record the jack and backcheck are kinematic.
+function travel(f:Frame,key:number){
+  return f.dips?.[key-21]??f.key.get(key)?.u[2]??(f.live?.get(key)?.held ? .010 : 0);
+}
+function sinceEscape(f:Frame,key:number){
+  // MIDI timestamps let-off. Unlike the recital there is no sampled
+  // approach in the live frames. Show the released jack, then let
+  // the measured dip bring it back under the roller as the key rises.
+  if(f.live)return Infinity;
+  const press=f.key.get(key);
+  return press?f.sample-press.note.launch:-Infinity;
+}
 function crownHeight(f:Frame,key:number,q:number,held:boolean){
-  return f.live?.get(key)?.hammerPositionM??f.hammer.get(key)?.u[0]??
+  // The impact solver parks a caught hammer at -20 mm, even when a
+  // pedal keeps the course sounding long after the key is up.
+  const height=f.live?.get(key)?.hammerPositionM;
+  if(height!==undefined&&height!==Math.fround(-.020))return height;
+  return f.hammer.get(key)?.u[0]??
     (held?-.047+.027*clamp(q/.007,0,1):drivenHeight(q,f.key.get(key)?.launchY));
 }
 export function hammerTip(f:Frame,c:Course){
-  const key=f.key.get(c.key),u=f.hammer.get(c.key)?.u;
-  const y=crownHeight(f,c.key,key?.u[2]??0,!!key&&f.sample>=key.note.launch);
+  const u=f.hammer.get(c.key)?.u;
+  const y=crownHeight(f,c.key,travel(f,c.key),sinceEscape(f,c.key)>=0);
   if(u)for(let i=0;i<c.count;i++){
     if(u[6+i]!>0)return c.crown.clone().add(c.pins[i]!).add(v(0,u[9+i]!));
   }
@@ -391,8 +406,8 @@ function drive(c:Course,q:number,flightSamples:number,launchY?:number){
 
 export function actionPoints(f:Frame,c:Course){
   const p=f.key.get(c.key);
-  const q=p?.u[2]??0;
-  const d=drive(c,q,p?f.sample-p.note.launch:0,p?.launchY);
+  const q=travel(f,c.key);
+  const d=drive(c,q,sinceEscape(f,c.key),p?.launchY);
   const pivot=c.crown.clone().add(v(0,-H,R));
   const tip=pivot.clone().add(v(0,d.tipY-drop,d.tipZ-rear));
   const jack=tip.add(v(0,.017*Math.cos(d.jack),.017*Math.sin(d.jack)));
@@ -720,8 +735,8 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     let n=0,lifted=0;
     for(let i=0;i<88;i++){
       const c=keys[i]!,press=f.key.get(c.key),fly=f.hammer.get(c.key);
-      const q=f.dips?.[i]??press?.u[2]??0;
-      const held=press && f.sample>=press.note.launch;
+      const q=travel(f,c.key);
+      const flight=sinceEscape(f,c.key),held=flight>=0;
       dip[i]=q;
       const live=f.live?.get(c.key);
       light[i]=live?.held?1:clamp((press?.u[4]??0)*.07,0,1);
@@ -744,7 +759,7 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
         lifted++;
       }
       if(cut)continue;
-      const t=crownAngle(crownHeight(f,c.key,q,!!held));
+      const t=crownAngle(crownHeight(f,c.key,q,held));
       const pivot=pivots[i]!;
       heads.put(n,pivot,t);
       if(solo===undefined)faces.put(n,pivot,t);
@@ -752,7 +767,7 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
       if(open){
         lift(c,h?.rod);
         arm.rotation.x=angle(q);
-        const path=drive(c,q,press?f.sample-press.note.launch:0,press?.launchY);
+        const path=drive(c,q,flight,press?.launchY);
         p.copy(pivot).add(v(0,-drop,-rear));
         whip.put(n,p,-path.bend);
         heel.rotation.x=-path.bend;

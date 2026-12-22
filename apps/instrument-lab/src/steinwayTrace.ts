@@ -121,6 +121,8 @@ type Span = {first:number;end:number;start:number;stop:number};
 export type Page = Awaited<ReturnType<typeof readPage>>;
 export type Frame = ReturnType<Page["at"]>&{
   live?: Map<number,{held:boolean;damped:boolean;hammerPositionM:number}>;
+  // A controller reports the switches, not the position of a foot.
+  controls?: {lastKey:number;soft:boolean;middle:boolean};
   dips?: Float32Array;
 };
 export type Blow = {

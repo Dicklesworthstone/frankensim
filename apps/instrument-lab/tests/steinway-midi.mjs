@@ -128,6 +128,24 @@ async function exercise(){
   await wait("gesture","bend 1.00");
   await send("Pedals",[0xb0,66,127],[0xb0,64,48]);
   assert.deepEqual(await last(),["sustain",48/127]);
+  // Keep a physical key and a different controller's two pedals held
+  // during every camera transition. The recital must stay paused.
+  const camera=name=>page.locator("#views,#switches").getByRole("button",{name,exact:true}).click();
+  assert.equal(await page.locator("#views button:visible").count(),5);
+  await camera("Grand");
+  await camera("Action");await wait("legend","Following C4");
+  await camera("Hammer close-up");await camera("Jack close-up");
+  await camera("Lock key");await send("Keys",[0x92,64,80]);
+  await wait("legend","Locked on C4");
+  assert.deepEqual(await down(),[60,64]);
+  await camera("Follow keys");await wait("legend","Following E4");
+  await camera("Strings");await camera("Strike point");await wait("legend","Following E4");
+  await send("Keys",[0x82,64,0]);
+  await camera("Pedals");await camera("Keyboard");
+  assert.deepEqual(await down(),[60]);
+  assert.equal(await page.inputValue("#travel"),"48");
+  assert.equal(await page.getAttribute("#middle","aria-pressed"),"true");
+  assert.deepEqual(await last(),["noteOff",64,0]);
   await page.keyboard.down("a");await send("Keys",[0x99,67,90]);
   await page.evaluate(()=>{window.plug("Keys");});
   await send("stale",[0x90,72,90]);
@@ -153,6 +171,9 @@ async function exercise(){
   await page.keyboard.up("a");
   await page.locator("#travel").press("End");assert.deepEqual(await last(),["sustain",1]);
   await page.click("#allOff");assert.equal(await page.inputValue("#travel"),"0");
+  await page.click("#perform");
+  assert.equal(await page.locator("#views button:visible").count(),10);
+  assert.equal(await page.getAttribute("#view-grand","aria-pressed"),"true");
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);
   console.log(engine,permission,"controller, pedals, held keys, MPE, hotplug and silent key passed");

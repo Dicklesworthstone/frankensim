@@ -49,7 +49,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
   const gain=ctx.createGain();gain.gain.value=.7;gain.connect(ctx.destination);
   const frame:Frame={...base,live:new Map(),key:new Map(),hammer:new Map(),contacting:new Map(),edge:new Map(),
     wire:new Map(),energy:new Float32Array(88),ledger:new Float32Array(19),foot:new Float32Array(11),
-    blow:undefined,press:undefined,guides:undefined,sample:0};
+    controls:{lastKey:60,soft:false,middle:false},blow:undefined,press:undefined,guides:undefined,sample:0};
   const show=(s:string)=>{if(!signal.aborted)write("liveState",s);};
   const error=(e:unknown)=>show(e instanceof Error?e.message:String(e));
   const speed=byId<HTMLInputElement>("hammer");
@@ -74,6 +74,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     }
   }
   function strike(note:number,silent:boolean,v:number,style:PianoArticulation,finger=Number(digit.value)){
+    frame.controls!.lastKey=note;
     // A key still held when the worklet starts belongs to this chord.
     // Never replay taps released while the engine was loading.
     if(!client){waiting.set(note,{silent,speed:v,digit:finger,style});return;}
@@ -109,6 +110,8 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
       // Only the rising edge of sostenuto catches held keys. A change
       // to a different pedal must never capture another set of dampers.
       const position=key==="sustain"?value:Number(value>=.5);
+      if(key==="sustain")frame.foot[2]=.018*position;
+      else frame.controls![key]=!!position;
       if(!client||sent.get(key)===position)continue;
       sent.set(key,position);
       if(key==="sustain")client.sustain(value);
@@ -208,7 +211,6 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     frame.sample=s.renderedFrames;
     frame.guides=s.guides;
     frame.dips=s.dips;
-    frame.foot[2]=.018*Number(travel.value)/127;
     const t=s.touch;
     write("touchReadout",t?
       keyName(t.midi)+" · "+digit.options[t.digit-1]!.text+" · "+

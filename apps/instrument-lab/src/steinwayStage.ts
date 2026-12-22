@@ -24,12 +24,19 @@ type Source = {
 const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 export type Lens="grand"|"hands"|"touch"|"action"|"strings"|"board"|"pedal"|"room"|"power"|"spectrum"|"live";
 export type Display={
+  inspect?:"grand"|"action"|"strings"|"pedal"; holdKey?:number;
   lens:Lens; layer:Layer; barefoot?:boolean; mode:number; mesh:boolean; open:boolean; zoom:boolean; jack?:boolean;
   gain:number; wire:number; pin?:number; finger?:number; probe:"force"|"felt"|"bridge"; labels?:boolean;
 };
 export function initial():Display{
   return {lens:"grand",layer:"skin",mode:-1,mesh:false,open:false,zoom:false,gain:3500,wire:18,probe:"force"};
 }
+
+// Live cameras share the recital geometry, but have no access to a
+// paused recital's selected note, foot pose or fingertip measurements.
+const cameraView=(d:Display)=>d.lens==="live"?d.inspect??"live":d.lens;
+const focusKey=(d:Display,f:Frame)=>clamp((d.lens==="live"?
+  d.holdKey??f.controls?.lastKey??60:d.pin??f.note.key)-21,0,87);
 
 function makePiano(parent:T.Group,model:Model) {
   const g=group(parent),m=finishes();
@@ -40,8 +47,8 @@ function makePiano(parent:T.Group,model:Model) {
   const foot=pedalFoot(g,m);
   const act=action(g,m,keys);
   function animate(d:Display,f:Frame,playing:boolean,dry:boolean,eye?:T.Vector3) {
-    const {lens,layer}=d;
-    const solo=lens==="action"?clamp((d.pin??f.note.key)-21,0,87):undefined;
+    const lens=cameraView(d),layer=d.layer;
+    const solo=lens==="action"?focusKey(d,f):undefined;
     const plate=lens==="board",mechanism=solo!==undefined;
     const keybed=lens==="hands"||lens==="touch";
     const lid=!(plate||mechanism||d.open||lens==="strings"||lens==="power"||lens==="live");
@@ -57,6 +64,9 @@ function makePiano(parent:T.Group,model:Model) {
     casework.housing.visible=lens!=="pedal"||!eye||eye.z>-.319;
     const throughDesk=keybed&&eye!==undefined&&eye.z<-.154;
     casework.desk.visible=!mechanism&&!plate&&!above&&!throughDesk&&lens!=="strings"&&lens!=="power";
+    // Switch pedals use the sustain lever's nominal throw for display.
+    casework.pedals[0]!(f.controls?.soft ? .018 : 0);
+    casework.pedals[1]!(f.controls?.middle ? .018 : 0);
     casework.pedals[2]!(f.foot[2]!);
     sound.frame.visible=!plate&&!mechanism&&!above;
     sound.braces.visible=lens!=="strings"||!d.zoom;
@@ -68,7 +78,7 @@ function makePiano(parent:T.Group,model:Model) {
     } else act.levers.visible=sound.wire.harp.visible=sound.wire.closeup.visible=false;
     sound.board.map(f,plate?d.mode:-2,d.mesh,d.gain,playing);
     player.update(f,layer,keybed);
-    foot.update(f,layer,lens==="pedal"&&!dry,d.barefoot);
+    foot.update(f,layer,d.lens==="pedal"&&!dry,d.barefoot);
   }
   return {g,animate,keys,sound,player,foot};
 }
@@ -137,12 +147,12 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
   // screens. Preserve the orbit and lateral pan when the page resizes.
   function pose(){
     const aspect=camera.aspect;
-    const current=piano.keys[clamp((d.pin??f.note.key)-21,0,87)]!;
+    const lens=cameraView(d),current=piano.keys[focusKey(d,f)]!;
     const x=(f.palm[4]!-f.palm[0]!)*.0005;
     const k=current.crown;
     let span=2.69,width=3.36,yaw=.939,tilt=.304,roll=0,angle=32;
     focus.set(-.107,-.136,-1.116);
-    switch(d.lens){
+    switch(lens){
       case "grand":
         if(d.zoom){focus.set(-.02,.048,-.347);span=.93;width=1.70;yaw=.32;tilt=.494;}
         break;
@@ -196,10 +206,10 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         focus.set(0,.02,-.183);span=.673;width=1.48;yaw=-.17;tilt=1.02;break;
       case "spectrum":break;
     }
-    if(aspect<1.17&&(d.lens==="strings"&&!d.zoom||d.lens==="board"||d.lens==="power")){
+    if(aspect<1.17&&(lens==="strings"&&!d.zoom||lens==="board"||lens==="power")){
       yaw=.16;tilt=1.269;roll=-.06;span=2.78;width=1.81;
     }
-    if(aspect<1.14&&d.lens==="grand"&&!d.zoom){
+    if(aspect<1.14&&lens==="grand"&&!d.zoom){
       yaw=.603;tilt=.405;span=3.08;width=2.70;
     }
     // Pan a moving hand shot softly as the pianist crosses the keyboard.
@@ -221,14 +231,14 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     camera.far=radius+30;
     camera.lookAt(centre);camera.rotateZ(roll);
     camera.updateProjectionMatrix();camera.updateMatrixWorld();
-    salon.visible=d.lens!=="action"&&d.lens!=="board"&&camera.position.y>baseY+.003;
+    salon.visible=lens!=="action"&&lens!=="board"&&camera.position.y>baseY+.003;
     if(salon.visible)cutaway(camera.position);
     const r=clamp(height*.89,.3,2.45);
     // Light the foot from below the keybed so the case does not mask it.
     const hands=d.lens==="hands"||d.lens==="touch";
     // Light across the keyboard from above. Let the finger, instead
     // of the music desk, cast the nearest shadow on the playing area.
-    sun.position.copy(centre).add(d.lens==="pedal"?v(2.6,.64,1.5):hands?keyboardLight:keyLight);
+    sun.position.copy(centre).add(lens==="pedal"?v(2.6,.64,1.5):hands?keyboardLight:keyLight);
     sun.intensity=hands?2.43:2.14;
     sun.shadow.radius=hands?5:1;
     scene.environmentIntensity=hands?.26:.44;
@@ -391,7 +401,7 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
   },{signal,passive:false});
   const resize=new ResizeObserver(()=>draw());resize.observe(canvas);
   function update(next:Display,value:Frame,live:boolean,newModel?:Model){
-    const change=next.lens!==d.lens||next.zoom!==d.zoom||next.jack!==d.jack;
+    const change=next.lens!==d.lens||next.inspect!==d.inspect||next.zoom!==d.zoom||next.jack!==d.jack;
     // A queued layer change must not receive the old layer's labels.
     if(next!==d||newModel){
       revision++;delete canvas.dataset.ready;

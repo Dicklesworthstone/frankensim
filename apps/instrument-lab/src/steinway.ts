@@ -30,7 +30,8 @@ const symbols:Partial<Record<Lens,string>>={
   pedal:"M3 6h18v12H3ZM7 13v7m5-7v7m5-7v7",
   power:"M13 2 4 14h7l-1 8 10-13h-8Z",
   room:"M4 13v-2a8 8 0 0 1 16 0v2M4 12h4v8H6q-2 0-2-2Zm16 0h-4v8h2q2 0 2-2Z",
-  spectrum:"M3 13v-2m4 6V7m5 15V2m5 16V6m4 9V9"
+  spectrum:"M3 13v-2m4 6V7m5 15V2m5 16V6m4 9V9",
+  live:"M2 5h20v14H2ZM7 5v14m5-14v14m5-14v14M6 5h2v7H6Zm10 0h2v7h-2Z"
 };
 const materials={grand:"Concert grand",dry:"Pedal lifted",gold:"14K gold · A220"};
 const positions={hall:"Rim",bench:"Piano bench",row:"Audience",direct:"Direct · mono"};
@@ -151,6 +152,9 @@ function shift(options:Partial<Display>){
   display={...display,...options};
   tools();invalidate();
 }
+function liveLens(k:Lens){
+  return k==="grand"||k==="action"||k==="strings"||k==="pedal";
+}
 function view(lens:Lens){
   if(!recital||loading)return;
   ++request;
@@ -160,7 +164,7 @@ function view(lens:Lens){
     button("perform").lastChild!.textContent=" Play the piano";
   }
   const finger=lens==="touch"||lens==="hands"?display.finger:undefined;
-  display={...display,lens,zoom:false,jack:false,finger};
+  display={...display,lens,zoom:false,jack:false,finger,inspect:undefined,holdKey:undefined};
   if(lens==="live"){
     recital.pause();
     byId("recital").hidden=byId("score").hidden=true;
@@ -172,7 +176,11 @@ function view(lens:Lens){
 }
 function tools(){
   const {lens,layer,mode,mesh,open,zoom}=display;
-  for(const [k,b] of viewButtons)pressed(b,k===lens);
+  for(const [k,b] of viewButtons){
+    b.hidden=lens==="live"?k!=="live"&&!liveLens(k):k==="live";
+    pressed(b,k===(lens==="live"?display.inspect??"live":lens));
+    if(k==="pedal")b.lastChild!.textContent=lens==="live"?"Pedals":views[k][0];
+  }
   const [,label,title,lesson]=views[lens];
   write("section",label);write("probe",title);
   const dry=recital.model.meta.kind==="dry";
@@ -246,7 +254,27 @@ function tools(){
   else if(lens==="pedal"&&editions.dry)
     add(dry?"Bring the foot back":"Lift the foot",()=>void changeEdition(dry?"grand":"dry",recital.mic));
   eventsAt="";byId("events").replaceChildren();
-  if(lens==="live")live?.draw();
+  if(lens==="live"){
+    const {inspect,holdKey}=display;
+    if(inspect==="grand")add("Hide lid",()=>shift({open:!open}),open);
+    if(inspect==="action"||inspect==="strings"){
+      const action=inspect==="action";
+      if(action){
+        add(zoom?"Whole view":"Hammer close-up",()=>shift({zoom:!zoom,jack:false}),zoom);
+        add(display.jack?"Whole view":"Jack close-up",()=>shift({zoom:false,jack:!display.jack}),!!display.jack);
+      }else{
+        add(zoom?"All strings":"Strike point",()=>shift({zoom:!zoom}),zoom);
+        for(const n of [1,18,60])add(n+"×",()=>shift({wire:n}),display.wire===n);
+      }
+      if(action||zoom)add(holdKey===undefined?"Lock key":"Follow keys",
+        ()=>shift({holdKey:holdKey===undefined?frame?.controls?.lastKey:undefined}),holdKey!==undefined);
+      write("lesson",action?
+        "Play any key to follow its lever, hammer and damper. Lock a key to watch it return while you play the next note. The jack follows the measured key dip.":
+        "Hold the sustain pedal and play a low octave. Colour tracks stored energy. The first wire of each sounding group shows its displacement.");
+    }
+    if(inspect==="pedal")write("lesson","From left to right, una corda shifts the strike, sostenuto catches held dampers and sustain lifts all dampers. The two switches show estimated travel.");
+    live?.draw();
+  }
 }
 function events(f:Frame){
   const b=f.blow;
@@ -329,7 +357,13 @@ function draw(f:Frame,p:Page){
 }
 function paint(){
   if(!recital)return;
-  if(live)live.draw();
+  if(live){
+    live.draw();
+    const legend=display.inspect==="action"||display.inspect==="strings"&&display.zoom?
+      (display.holdKey===undefined?"Following ":"Locked on ")+keyName(display.holdKey??frame?.controls?.lastKey??60):
+      display.inspect==="strings"?"Wire motion · "+display.wire+"×":"Live · reduced model";
+    write("legend",legend);
+  }
   else{
     const here=recital;
     const s=recital.position(),i=recital.index(s);
@@ -379,8 +413,12 @@ function enlarge(){
   button("wide").title=wide?"Exit enlarged view":"Enlarge view";
   button("wide").setAttribute("aria-label",button("wide").title);invalidate();
 }
-for(const k of Object.keys(symbols) as Lens[]){
-  const b=control("views",views[k][0],()=>view(k));
+for(const k of ["live",...Object.keys(symbols).filter(k=>k!=="live")] as Lens[]){
+  const b=control("views",views[k][0],()=>{
+    if(!live)view(k);
+    else shift({inspect:liveLens(k)?k:undefined,zoom:false,jack:false});
+  });
+  b.hidden=k==="live";
   b.id="view-"+k;
   b.insertAdjacentHTML("afterbegin",'<svg viewBox="0 0 24 24"><path d="'+symbols[k]+'"/></svg>');
   viewButtons.set(k,b);
