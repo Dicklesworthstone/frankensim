@@ -114,6 +114,11 @@ finger is an estimate scaled from Furuya et al. (2010), Table 1.
 MIDI velocity is an effort control. It is insufficient to infer the
 performer's posture or a unique trajectory. G3 in `tests/touch.rs`
 compares pressure at fixed effort, keeping actual release independent.
+The live hand takes the nominal white and raised contact stations from
+the recital's relaxed fingering plan. Each digit's station determines
+its moment arm about the balance pin. A MIDI controller supplies no
+measurement along the length of the key. The WASM description carries
+the same station table in mm for estimating which finger can reach.
 The command accelerates through a nominal dip. The nominal time ranges
 from 160 to 25 ms using the playing tempos summarized by Goebl, Bresin
 and Galembo (2005, p. 1154). The actual release of the jack is the

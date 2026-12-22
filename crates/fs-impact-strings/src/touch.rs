@@ -79,6 +79,12 @@ pub fn press(midi: u8, digit: usize, effort: f64, head_kg: f64) -> Option<Throw>
     launch(midi, digit, effort, head_kg, Approach::Natural, (0., 0.), None).map(|(t, _, _)| t)
 }
 
+/// Nominal finger stations [mm behind the white key front], ordered
+/// thumb to little on white then raised keys. Same relaxed hand as
+/// steinway_fingering.plan before its score-specific wrist solve.
+/// MIDI has no longitudinal contact coordinate. This is player intent.
+pub const TOUCH_STATIONS_MM: [[u8; 5]; 2] = [[22, 36, 39, 36, 28], [60, 73, 77, 72, 63]];
+
 fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach, pickup: (f64, f64),
     mut attack: Option<&mut Vec<TouchSample>>)
     -> Option<(Throw, Mechanism, State)> {
@@ -89,7 +95,8 @@ fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach,
         return None;
     }
     let black = matches!(midi % 12, 1 | 3 | 6 | 8 | 10);
-    let depth_m = if black { 0.069 } else { 0.020 };
+    let station = TOUCH_STATIONS_MM[usize::from(black)].get(digit.checked_sub(1)?)?;
+    let depth_m = f64::from(*station) * 0.001;
     let limb = Limb::finger(digit, action::posture(digit, 0.), 0.)?;
     let m = action::assemble(limb, depth_m, head_kg, Some(midi))?;
     // Goebl, Bresin & Galembo (JASA 118, 2005), p. 1154, citing

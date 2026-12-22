@@ -33,6 +33,9 @@ fn mass_digit_and_contact_station_reach_the_wire() {
     let index = press(60, 2, 3., kg).unwrap();
     let thumb = press(60, 1, 3., kg).unwrap();
     let near = press(61, 2, 3., kg).unwrap();
+    assert_eq!(index.depth_m, 36. * 0.001);
+    assert!(thumb.depth_m < index.depth_m && index.depth_m < near.depth_m);
+    assert!(press(60, usize::MAX, 3., kg).is_none());
     let heavy = press(60, 2, 3., 1.2 * kg).unwrap();
     assert_eq!(index, press(60, 2, 3., kg).unwrap());
     assert!(heavy.elapsed_s > index.elapsed_s);

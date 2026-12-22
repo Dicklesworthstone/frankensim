@@ -420,6 +420,8 @@ impl PianoEngine {
     /// JSON includes output and mechanical rates and total output-frame latency.
     pub fn info(&self) -> String {
         let mut info = self.piano.info();
+        let _ = info.pop();
+        info.push_str(&format!(",\"touchStationsMm\":{:?}}}", crate::touch::TOUCH_STATIONS_MM));
         if let Playback::Single(p) = &self.piano {
             if let Some([x,y,z]) = p.partner_m() {
                 let _ = info.pop();
