@@ -3237,6 +3237,7 @@
     "crates/fs-cutfem/tests/quad3.rs",
     "crates/fs-cutfem/tests/reference_load3.rs",
     "crates/fs-cutfem/tests/reusable_precondition3.rs",
+    "crates/fs-cutfem/tests/rounding_floor_bracket.rs",
     "crates/fs-cutfem/tests/strain_recovery.rs",
     "crates/fs-cutfem/tests/stress3.rs",
     "crates/fs-cutfem/tests/surface3.rs",
