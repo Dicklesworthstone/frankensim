@@ -45,7 +45,7 @@ use fs_modal::shared_pad::PadPoint;
 use fs_modal::time::ports::ModalPorts;
 use fs_modal::time::supported_span::{Ends, SupportedSpan};
 use fs_modal::time::{ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel};
-use fs_plate::grid::{ClampedGrid, Orthotropic};
+use fs_plate::grid::{ClampedGrid, Footprint, Orthotropic};
 use std::{
     env,
     f64::consts::{PI, TAU},
@@ -566,6 +566,55 @@ impl Rail {
     }
 }
 
+const BOND_PITCH: f64 = 0.044;
+
+// Either a point on the sheet or two sparse rows on the reinforcement.
+// Motion and loading must use exactly the same map, including arm signs.
+enum Landing {
+    Sheet(Footprint),
+    Strip(Vec<(usize, [f64; 2])>),
+}
+
+impl Landing {
+    fn sample(&self, field: &[f64]) -> [f64; 2] {
+        match self {
+            Self::Sheet(pt) => pt.sample(field),
+            Self::Strip(rows) => rows.iter().fold([0.; 2], |[x, y], &(i, [a, b])| {
+                [x + a * field[i], y + b * field[i]]
+            }),
+        }
+    }
+
+    fn load(&self, field: &mut [f64], force: [f64; 2]) {
+        match self {
+            Self::Sheet(pt) => pt.load(field, force),
+            Self::Strip(rows) => {
+                for &(i, [a, b]) in rows {
+                    field[i] += a * force[0] + b * force[1];
+                }
+            }
+        }
+    }
+}
+
+// Match the arc stations and half-open segments in ClampedGrid::bond_strip.
+fn stations(wires: &[[f64; 8]]) -> Vec<[f64; 2]> {
+    let mut points = Vec::new();
+    let mut next = 0.;
+    for pair in wires.windows(2) {
+        let [x, y, ..] = pair[0];
+        let (dx, dy) = (pair[1][0] - x, pair[1][1] - y);
+        let length = dx.hypot(dy);
+        while next < length {
+            points.push([x + dx * next / length, y + dy * next / length]);
+            next += BOND_PITCH;
+        }
+        next -= length;
+    }
+    assert!(points.len() >= 3, "a bending strip needs three stations");
+    points
+}
+
 // Cut the outline, place the bonded strips and collect motion probes.
 // The active-node order also defines the dry matrix and radiation channels.
 struct Grid {
@@ -577,6 +626,61 @@ struct Grid {
 }
 
 impl Grid {
+    // Quadratic B-spline. On each cell its second derivative is exactly
+    // the curvature used by bond_strip. Continue linearly at the free ends.
+    fn strip_port(&self, pts: &[[f64; 2]], s: f64, pin: [f64; 2], arm: f64) -> Landing {
+        let u = s / BOND_PITCH;
+        let j = (u.round() as usize).clamp(1, pts.len() - 2);
+        let r = u - j as f64;
+        let (basis, slope) = if r < -0.5 {
+            ([-r, 1. + r, 0.], [-1., 1., 0.])
+        } else if r > 0.5 {
+            ([0., 1. - r, r], [0., -1., 1.])
+        } else {
+            (
+                [
+                    0.5 * (0.5 - r).powi(2),
+                    0.75 - r * r,
+                    0.5 * (0.5 + r).powi(2),
+                ],
+                [r - 0.5, -2. * r, r + 0.5],
+            )
+        };
+        let points = &pts[j - 1..=j + 1];
+        let sum = |w: [f64; 3]| -> [f64; 2] {
+            std::array::from_fn(|k| (0..3).map(|i| w[i] * points[i][k]).sum())
+        };
+        let [x, y] = sum(basis);
+        let [tx, ty] = sum(slope);
+        let norm2 = tx * tx + ty * ty;
+        assert!(norm2 > 0., "collapsed strip tangent");
+        // The tangent rotation follows the strip. The perpendicular
+        // rotation still comes from the sheet. Transport back to the
+        // physical pin so a rigid tilt is exact even on a curved path.
+        let row = |base: f64, dx: f64, dy: f64| {
+            let along = (dx * tx + dy * ty) / norm2;
+            let across = [dx - along * tx, dy - along * ty];
+            let mut weights = vec![0.; self.f.len()];
+            for i in 0..3 {
+                self.sheet
+                    .footprint(points[i], across)
+                    .expect("supported strip station")
+                    .load(&mut weights, [base * basis[i] + along * slope[i], basis[i]]);
+            }
+            weights
+        };
+        let heave = row(1., pin[0] - x, pin[1] - y);
+        let roll = row(0., arm, 0.);
+        Landing::Strip(
+            heave
+                .into_iter()
+                .zip(roll)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != 0. || b != 0.).then_some((i, [a, b])))
+                .collect(),
+        )
+    }
+
     fn node(&self, x: f64, y: f64) -> usize {
         ((y / self.h).round() as usize + 2) * self.nx + (x / self.h).round() as usize + 2
     }
@@ -618,7 +722,7 @@ impl Grid {
         if wires.len() > 1 {
             let path: Vec<_> = wires.iter().map(|w| [w[0], w[1]]).collect();
             sheet
-                .bond_strip(&path, p[6], ei, 0.044, 4096)
+                .bond_strip(&path, p[6], ei, BOND_PITCH, 4096)
                 .expect("bonded bridge");
         }
         Self {
@@ -1055,7 +1159,21 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     // is requested. Older controls had no trailing rows.
     const COMPLETE: &str =
         "air,mutual,foot,opposed,ribs,tails,voice,fall,pad,rays,probes,rail,gauge";
-    let options = env::args().nth(3).unwrap_or_else(|| {
+    let mut strip = false;
+    let mut pair = None;
+    let mut selection = None;
+    for arg in env::args().skip(3) {
+        if arg == "--strip" {
+            strip = true;
+        } else if let Some(wire) = arg.strip_prefix("--pair=") {
+            let back: usize = wire.parse().expect("zero-based back wire index");
+            assert!(pair.replace(back).is_none(), "select just one pair");
+        } else {
+            assert!(selection.replace(arg).is_none(), "one ablation list");
+        }
+    }
+    let default_solve = selection.is_none();
+    let options = selection.unwrap_or_else(|| {
         if ribs.is_empty() {
             String::new()
         } else {
@@ -1063,7 +1181,7 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         }
     });
     let mut options = options;
-    if geometry.is_some() && env::args().nth(3).is_none() {
+    if geometry.is_some() && default_solve {
         options.push_str(",pivot,side,panel,stretch,stop");
     }
     for token in options.split(',').filter(|s| !s.is_empty()) {
@@ -1084,6 +1202,17 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         "power needs motion at the contact"
     );
     let foot = run("foot");
+    let probes = run("probes");
+    if let Some(i) = pair {
+        assert!(
+            probes && i < n - 1 && !front(&wires[i]) && front(&wires[i + 1]),
+            "--pair needs probes and consecutive back and front wires"
+        );
+    }
+    assert!(
+        !strip || (foot && ei > 0.),
+        "--strip needs a reinforced assembly"
+    );
     let mut followers: Vec<_> = (0..n).map(|_| Follower::default()).collect();
     let fall = run("fall");
     let voiced = run("voice");
@@ -1096,23 +1225,35 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         1440
     };
     assert!(strokes.iter().all(|e| e.off + return_samples < duration));
+    let stations = strip.then(|| stations(&wires));
+    let mut arc = 0.;
     let feet: Vec<_> = wires
         .iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(j, w)| {
             let arm = if front(w) && run("opposed") {
                 -p[3]
             } else {
                 p[3]
             };
-            grid.sheet
-                .footprint([w[0], w[1]], [arm, 0.])
-                .expect("supported bridge foot")
+            if let Some(pts) = &stations {
+                if j > 0 {
+                    arc += (w[0] - wires[j - 1][0]).hypot(w[1] - wires[j - 1][1]);
+                }
+                return grid.strip_port(pts, arc, [w[0], w[1]], arm);
+            }
+            Landing::Sheet(
+                grid.sheet
+                    .footprint([w[0], w[1]], [arm, 0.])
+                    .expect("supported bridge foot"),
+            )
         })
         .collect();
     if run("ribs") {
         grid.reinforce(&ribs, p[7], p[8]);
     }
     if env::args().nth(2).as_deref() == Some("--board") {
+        assert!(pair.is_none(), "--pair needs a performance");
         grid.dry_columns(cx, dir);
         return;
     }
@@ -1239,11 +1380,11 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     let mut incident = file(dir, "contact.f32");
     let mut exchange = file(dir, "exchange.f32");
     let mut cycles = file(dir, "cycles.f32");
+    let mut pins = pair.map(|_| file(dir, "pins.f32"));
     let mut ports = vec![[0.; 2]; n];
     let mut transfer = vec![[0.; 3]; n];
     let mut shapes = file(dir, "shapes.f32");
     let mut launch = vec![None; n];
-    let probes = run("probes");
     let soft = run("pad");
     let leaf = Leaf::rectangular(p[13], p[14], p[15], p[16], p[17]);
     let mounts = mount.map(|row| {
@@ -1619,6 +1760,13 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                 let u = contact.sample(grid.sheet.velocity());
                 let [a, b] = ports[j];
                 let row = &mut transfer[j];
+                // The 60 Hz work meter cannot resolve phase at a string
+                // fundamental. Keep both ports through the whole decay.
+                if let (Some(i), Some(out)) = (pair, &mut pins)
+                    && (i == j || i + 1 == j)
+                {
+                    floats(out, &[a, b, u[0], u[1]]);
+                }
                 if let Some((event, start)) = launch[j] {
                     // End forces on this step, collocated with the two
                     // bridge velocities used in the slower work meter.
@@ -1683,7 +1831,10 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
             assert_eq!(brushed, count);
         }
     }
-    for trace in [backs.as_mut(), balance.as_mut()].into_iter().flatten() {
+    for trace in [backs.as_mut(), balance.as_mut(), pins.as_mut()]
+        .into_iter()
+        .flatten()
+    {
         trace.flush().unwrap();
     }
     if let Some(rays) = rays {
@@ -1888,6 +2039,56 @@ mod battery {
             assert!((power - 0.17 * translation + 0.035 * roll).abs() < 1e-12);
             assert!((power - 0.17 * translation).abs() > 1e-4);
         }
+    }
+    #[test]
+    fn g1_curved_strip_carries_rigid_tilt_and_g3_preserves_port_work() {
+        let (_, mut g, _) = fixture();
+        let mut path = [[0.; 8]; 3];
+        for (w, p) in path
+            .iter_mut()
+            .zip([[0.1, 0.28], [0.18, 0.24], [0.30, 0.20]])
+        {
+            w[..2].copy_from_slice(&p);
+        }
+        let pts = stations(&path);
+        let mut v = vec![0.; g.f.len()];
+        for &i in g.sheet.nodes() {
+            v[i] = 0.4 + g.h * (2. * (i % g.nx - 2) as f64 - 3. * (i / g.nx - 2) as f64);
+        }
+        let bent: Vec<_> = (0..g.f.len()).map(|i| (i as f64).sin()).collect();
+        let mut s = 0.;
+        for (i, &[x, y, ..]) in path.iter().enumerate() {
+            if i > 0 {
+                s += (x - path[i - 1][0]).hypot(y - path[i - 1][1]);
+            }
+            for arm in [-0.012, 0.012] {
+                let pt = g.strip_port(&pts, s, [x, y], arm);
+                let [translation, roll] = pt.sample(&v);
+                assert!((translation - (0.4 + 2. * x - 3. * y)).abs() < 1e-12);
+                assert!((roll - 2. * arm).abs() < 1e-12);
+                let [z, r] = pt.sample(&bent);
+                g.f.fill(0.);
+                pt.load(&mut g.f, [0.17, -0.035]);
+                let power: f64 = bent.iter().zip(&g.f).map(|(v, f)| v * f).sum();
+                assert!((power - 0.17 * z + 0.035 * r).abs() < 1e-12);
+            }
+        }
+    }
+    #[test]
+    fn g1_paired_roll_integrates_the_bonded_curvature() {
+        let (_, g, _) = fixture();
+        let d = BOND_PITCH;
+        let pts: [_; 5] = std::array::from_fn(|i| [0.12 + i as f64 * d, 0.207]);
+        let v: Vec<_> = (0..g.f.len()).map(|i| (i as f64).sin()).collect();
+        let w = pts.map(|p| g.sheet.footprint(p, [0.; 2]).unwrap().sample(&v)[0]);
+        let curvature = (w[1] - 2. * w[2] + w[3]) / d.powi(2);
+        let arm = 0.01825;
+        let roll = |s| g.strip_port(&pts, s, [0.12 + s, 0.207], arm).sample(&v)[1];
+        // Two pins inside one bending interval, separated by less than one mesh pitch.
+        let a = 1.78 * d;
+        let b = a + 0.0055;
+        assert!(curvature.abs() > 1.);
+        assert!((roll(b) - roll(a) - arm * (b - a) * curvature).abs() < 1e-12);
     }
     #[test]
     fn g1_contact_work_and_g3_key_rate() {
