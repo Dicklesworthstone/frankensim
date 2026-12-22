@@ -70,6 +70,13 @@ try {
     // Observe buffers scheduled on the real graph. Keep the speaker silent.
     window.buffers = [];
     window.rendered = [];
+    const records = new WeakMap();
+    const stop = AudioBufferSourceNode.prototype.stop;
+    AudioBufferSourceNode.prototype.stop = function (when = 0) {
+      const record = records.get(this);
+      if (record) record.stop = when;
+      return stop.call(this, when);
+    };
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
       const ctx = this.context;
@@ -81,13 +88,14 @@ try {
         samples: this.buffer.getChannelData(0).slice(),
         right: this.buffer.numberOfChannels === 2 ? this.buffer.getChannelData(1).slice() : null,
       });
+      records.set(this, window.buffers.at(-1));
       this.disconnect();
       if (!window.tap) {
         // Give the test's main-thread recorder time to copy each buffer
         // even while the 3D view is uploading geometry.
         const tap = (window.tap = ctx.createScriptProcessor(16384, 2, 1));
         tap.onaudioprocess = (event) => {
-          if (window.rendered.length < 5)
+          if (window.rendered.length < (window.captureBuffers ?? 5))
             window.rendered.push(event.inputBuffer.getChannelData(0).slice());
           event.outputBuffer.getChannelData(0).fill(0);
         };
@@ -1579,6 +1587,74 @@ try {
       return document.querySelector("#oboe").clientHeight;
     });
     assert.equal(stageHeight, Math.round(height / 2), "Plot stretched the stage at " + height);
+  }
+  if (soaked) {
+    // G3. Hold the new microphone in transit. The old graph and clock
+    // must keep moving until both sources can meet on the same sample.
+    await page.goto(local);
+    await page.evaluate(() => { window.captureBuffers = 14; });
+    await page.click("#play");
+    await page.waitForFunction(() => buffers.length >= 2 && parseFloat(document.querySelector("#stamp").textContent) > 0.1);
+    const holdNext = async () => {
+      let arrived;
+      const waiting = new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(Error("No new performance data requested")), 10000);
+        arrived = route => { clearTimeout(timeout); resolve(route); };
+      });
+      await page.route("**/*.bin", route => arrived(route), { times: 1 });
+      return { waiting };
+    };
+    const delayed = await holdNext();
+    await page.selectOption("#room", { index: 1 });
+    const route = await delayed.waiting;
+    const before = parseFloat(await page.textContent("#stamp"));
+    await page.waitForFunction(s => parseFloat(document.querySelector("#stamp").textContent) > s + 0.2, before);
+    assert.equal(await page.evaluate(() => buffers[0].stop), undefined);
+    assert.match(await page.textContent("#comparison"), /^Over the keys/);
+    await route.continue();
+    await page.waitForFunction(() => document.querySelector("#comparison").textContent.startsWith("Recital hall"));
+    const join = await page.evaluate(() => {
+      const first = buffers[0];
+      const next = buffers.find(b => b.args[0] === first.stop);
+      if (!next) return null;
+      const [when, offset] = next.args;
+      return [when * 128, (when - first.args[0] - offset) * 48000];
+    });
+    assert(join && Number.isInteger(join[0]) && Math.abs(join[1]) < 1e-5,
+      "Discontinuous microphone change " + JSON.stringify(join));
+    await page.waitForFunction(() =>
+      rendered.length * 16384 > (buffers[0].stop - buffers[0].args[0]) * 48000 + 16384);
+    const discontinuity = await page.evaluate(() => {
+      const first = buffers[0], next = buffers.find(b => b.args[0] === first.stop);
+      const pcm = Float32Array.from(rendered.flatMap(chunk => Array.from(chunk)));
+      const sound = v => Math.abs(v) > 0.001;
+      const start = pcm.findIndex(sound) - first.samples.findIndex(sound);
+      const cut = Math.round(next.args[1] * 48000);
+      for (let i = cut - 1024; i < cut + 1024; i++) {
+        if (pcm[start + i] !== (i < cut ? first : next).samples[i]) return i - cut;
+      }
+      return null;
+    });
+    assert.equal(discontinuity, null, "Wrong rendered sample relative to the microphone switch");
+    const lost = await holdNext();
+    await page.click("#material");
+    await (await lost.waiting).abort();
+    await page.waitForFunction(() => document.querySelector("#notice").textContent.includes("Still playing"));
+    assert.equal(await page.getAttribute("#play", "aria-label"), "Pause");
+    assert.equal(await page.getAttribute('[data-gas="5"]', "aria-pressed"), "true");
+    const retry = await holdNext();
+    await page.click("#material");
+    const slow = await retry.waiting;
+    await page.click("#play");
+    await slow.continue();
+    assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+    assert.equal(await page.getAttribute("#material", "aria-pressed"), "false");
+    await page.click("#play");
+    await page.click("#material");
+    await page.waitForSelector('[data-cut="2"][aria-pressed="true"]');
+    assert.equal(await page.getAttribute("#play", "aria-label"), "Pause");
+    await page.click("#play");
+    console.log("PASS same-sample microphone switch, failed comparison, pause and retry");
   }
   swap = true;
   // Keep the corrupted-page challenge local even after exercising production.

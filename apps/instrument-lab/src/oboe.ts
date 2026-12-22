@@ -216,9 +216,9 @@ const barSchedules = schedules.map((notes) => notes
     return { start: (first ? time : n[0]) / rate, label: n[3] ? "Bar " + n[3] : "Pickup", name };
   }));
 let bars = barSchedules[gas]!;
-function barIndex(time: number) {
+function barIndex(time: number, schedule = bars) {
   let i = 0;
-  while (i + 1 < bars.length && bars[i + 1]!.start <= time + 0.000001) i++;
+  while (i + 1 < schedule.length && schedule[i + 1]!.start <= time + 0.000001) i++;
   return i;
 }
 const score = createScore(el("score"), notes, (t) => void start(t, true), (i) => take().joined?.[i]);
@@ -315,16 +315,17 @@ function preparePlayer() {
       if (view === "player" && take().commands === hash) paint();
     })
     .catch((e) => {
-      if (view === "player" && take().commands === hash) fail(e);
+      if (view === "player" && take().commands === hash)
+        notice.textContent = String(e) + " · Gesture chart unavailable. Reopen this view to retry.";
     })
     .finally(() => pending.delete(hash));
 }
-function load(page: number) {
-  const hashes = take().pages[page]!;
-  const hash = hashes[0]! + hashes[room + 1]!;
+function load(page: number, source = take(), seat = room) {
+  const hashes = source.pages[page]!;
+  const hash = hashes[0]! + hashes[seat + 1]!;
   if (!cache.has(hash)) {
     if (cache.size >= 6) cache.delete(cache.keys().next().value!);
-    const request = fetchPage(hashes, Math.min(step, seconds - page * step), room, take().contacts)
+    const request = fetchPage(hashes, Math.min(step, seconds - page * step), seat, source.contacts)
       .catch((e) => {
         if (cache.get(hash) === request) cache.delete(hash);
         throw e;
@@ -345,7 +346,11 @@ type Segment = {
   speed: number;
   page: number;
   data: Float32Array;
+  node: AudioBufferSourceNode;
 };
+type Choice = { index: number; seat: number; gold: boolean };
+let requestedChoice: Choice | undefined, preparingChoice: Choice | undefined;
+let handoff: { choice: Choice; when: number; from: number; to: number } | undefined;
 const queue: Segment[] = [];
 const active = new Set<AudioBufferSourceNode>();
 let repeatFrom = 0,
@@ -357,16 +362,33 @@ function now() {
   const q = queue[0]!;
   display = q.data;
   onPage = q.page;
+  if (handoff && handoff.when <= t) {
+    const { choice, from, to } = handoff;
+    handoff = undefined;
+    repeatFrom = from;
+    limit = to;
+    room = choice.seat;
+    comparing = choice.gold;
+    if (!requestedChoice) loading.textContent = "";
+    selectTake(study, choice.index);
+    if (view === "player") preparePlayer();
+  }
   return Math.min(q.end, q.at + Math.max(0, t - q.when) * q.speed);
 }
 function showPlay(busy: boolean) {
   const name = busy ? "Pause" : "Play";
+  if (play.getAttribute("aria-label") === name) return;
   play.setAttribute("aria-label", name);
   play.querySelector("span")!.textContent = name;
   el("icon").setAttribute("d", busy ? "M5 4H10V20H5ZM14 4H19V20H14Z" : "M6 3L21 12L6 21Z");
 }
 function stop() {
   position = now();
+  if (requestedChoice || handoff) {
+    requestedChoice = handoff = undefined;
+    venue.selectedIndex = room;
+    loading.textContent = "";
+  }
   token++;
   playing = waiting = fetching = false;
   for (const node of active) node.stop();
@@ -385,12 +407,12 @@ function fail(e: unknown) {
 // The decoded page belongs to one seat. Repeated bars and paused/resumed
 // playback can reuse its immutable PCM while each source node stays one-shot.
 const buffers = new WeakMap<Float32Array, AudioBuffer>();
-function enqueue(data: Float32Array, page: number, at: number) {
+function audioPage(data: Float32Array, seat: number) {
   const ctx = context!,
     frames = (rate * data.length) / stride;
   let buffer = buffers.get(data);
   if (!buffer) {
-    buffer = ctx.createBuffer(room === 4 ? 2 : 1, frames, rate);
+    buffer = ctx.createBuffer(seat === 4 ? 2 : 1, frames, rate);
     for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
       const samples = buffer.getChannelData(ch);
       for (let s = 0; s < frames / rate; s++) {
@@ -400,6 +422,10 @@ function enqueue(data: Float32Array, page: number, at: number) {
     }
     buffers.set(data, buffer);
   }
+  return buffer;
+}
+function enqueue(data: Float32Array, page: number, at: number, seat = room, to = limit, startAt?: number) {
+  const ctx = context!, buffer = audioPage(data, seat);
   const node = ctx.createBufferSource();
   node.buffer = buffer;
   node.connect(ctx.destination);
@@ -408,7 +434,7 @@ function enqueue(data: Float32Array, page: number, at: number) {
     node.disconnect();
     active.delete(node);
   };
-  const end = Math.min(limit, page * step + frames / rate);
+  const end = Math.min(to, page * step + buffer.duration);
   const ratio = Number(speed.value);
   node.playbackRate.value = ratio;
   const planned = queue.at(-1)?.until ?? 0;
@@ -416,15 +442,16 @@ function enqueue(data: Float32Array, page: number, at: number) {
   // 48 kHz. Otherwise WebKit can interpolate even a whole-frame start.
   // Align only a fresh start. Rounding queued pages would open gaps.
   const clock = ctx.currentTime;
-  const when = planned > clock ? planned : Math.ceil((clock + 0.055) * 128) / 128;
+  const when = startAt ?? (planned > clock ? planned : Math.ceil((clock + 0.055) * 128) / 128);
   node.start(when, at - page * step, end - at);
-  queue.push({ when, until: when + (end - at) / ratio, at, end, speed: ratio, page, data });
+  queue.push({ when, until: when + (end - at) / ratio, at, end, speed: ratio, page, data, node });
 }
 async function ahead() {
   if (!playing || fetching) return;
   // A background tab can stop receiving animation frames while Web Audio
   // continues. Retire elapsed segments here too, or the queue fills and stalls.
   now();
+  if (handoff) return;
   const own = token;
   fetching = true;
   try {
@@ -1027,13 +1054,7 @@ function loop() {
   }
   requestAnimationFrame(loop);
 }
-function alternate(newStudy: boolean, index: number, at: number, run: boolean, lens?: "keep" | Landmark) {
-  const frame = lens === "keep" ? (inspecting ? slowFrame : -1) : (lens ?? -1),
-    animate = lens === "keep" && looping;
-  stop();
-  onPage = -1;
-  display = undefined;
-  el("console").setAttribute("data-loading","");
+function selectTake(newStudy: boolean, index: number) {
   study = newStudy;
   if (study) trial = index;
   else {
@@ -1066,7 +1087,100 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   pressed(el("study"), study);
   repeat.textContent = study ? "Loop" : "Loop bar";
   summarize();
+}
+function alternate(newStudy: boolean, index: number, at: number, run: boolean, lens?: "keep" | Landmark) {
+  const frame = lens === "keep" ? (inspecting ? slowFrame : -1) : (lens ?? -1),
+    animate = lens === "keep" && looping;
+  stop();
+  onPage = -1;
+  display = undefined;
+  el("console").setAttribute("data-loading","");
+  selectTake(newStudy, index);
   return start(at, run, frame, animate);
+}
+
+// Keep the previous seat audible and its score and probes current until the
+// replacement has passed verification. A second selection can supersede the
+// first during the fetch, or follow it once Web Audio has committed the cut.
+function changeListening(choice: Choice) {
+  const at = now();
+  if (!playing) {
+    room = choice.seat;
+    comparing = choice.gold;
+    void alternate(study, choice.index, at, waiting, "keep");
+    return;
+  }
+  notice.textContent = warning;
+  const target = handoff?.choice ?? { index: study ? trial : gas, seat: room, gold: comparing };
+  if (choice.index === target.index && choice.seat === target.seat && choice.gold === target.gold) {
+    requestedChoice = undefined;
+    loading.textContent = "";
+    return;
+  }
+  requestedChoice = choice;
+  loading.textContent = "Loading comparison…";
+  void switchWhenReady();
+}
+function splicePoint() {
+  const when = Math.ceil((context!.currentTime + 0.055) * 128) / 128;
+  if (!queue.length || queue[0]!.when >= when) return;
+  const current = queue.find(q => q.when <= when && q.until > when);
+  if (!current) return;
+  const at = Math.round((current.at + (when - current.when) * current.speed) * rate) / rate;
+  if (at < current.end) return { when, at, page: pageAt(at) };
+}
+async function switchWhenReady() {
+  const choice = requestedChoice;
+  if (!choice || handoff || preparingChoice === choice) return;
+  const point = splicePoint();
+  if (!point) return;
+  preparingChoice = choice;
+  const { index, seat } = choice;
+  const source = (study ? studies : takes)[index]!;
+  try {
+    const data = await load(point.page, source, seat);
+    if (requestedChoice !== choice) return;
+    audioPage(data, seat);
+    // A slow connection can cross pages, including a loop back to the
+    // preceding bar. Recompute from the audio clock, never the seek slider.
+    const cut = splicePoint();
+    if (!cut || cut.page !== point.page) return;
+    const { at, when, page } = cut;
+    const schedule = study ? bars : barSchedules[index]!;
+    const bar = barIndex(at, schedule);
+    const from = study ? 0 : schedule[bar]!.start;
+    const to = repeatBar && !study ? schedule[bar + 1]?.start ?? seconds : seconds;
+    // Near an edge verify the continuation too. Recheck the clock next tick
+    // if that download took us past the planned start.
+    const edge = Math.min(to, (page + 1) * step);
+    const next = edge < to ? edge : repeatBar ? from : seconds;
+    const following = edge - at < 1 && next < seconds ? await load(pageAt(next), source, seat) : undefined;
+    if (requestedChoice !== choice) return;
+    if (following) audioPage(following, seat);
+    if (context!.currentTime + 0.02 >= when) return;
+    const old = queue.length;
+    enqueue(data, page, at, seat, to, when);
+    // The first segment may last only a few samples. Put its successor
+    // on the audio clock now, before the next prefetch timer can fire.
+    if (following) enqueue(following, pageAt(next), next, seat, to);
+    token++;
+    fetching = false;
+    requestedChoice = undefined;
+    handoff = { choice, when, from, to };
+    for (let i = 0; i < old; i++) {
+      if (queue[i]!.until > when) queue[i]!.node.stop(when);
+    }
+    const first = queue.findIndex(q => q.when >= when);
+    queue.splice(first, old - first);
+  } catch (error) {
+    if (requestedChoice !== choice) return;
+    requestedChoice = undefined;
+    venue.selectedIndex = room;
+    loading.textContent = "";
+    notice.textContent = String(error) + " · Still playing the previous selection. Try again.";
+  } finally {
+    if (preparingChoice === choice) preparingChoice = undefined;
+  }
 }
 function setRepeat(on: boolean) {
   repeatBar = on;
@@ -1260,16 +1374,18 @@ function init() {
   // Keep that control distinct from the take to restore on exit.
   let beforeGold = gas;
   function material(index:number, show:boolean) {
-    const at = now(), run = running();
+    now();
     if (show && !comparing) {
       beforeGold = gas;
       const source = document.querySelector<HTMLButtonElement>(`[data-gas="${gas}"]`)!;
       el("leaveGold").textContent = "Return to " + source.textContent;
     }
-    comparing = show;
-    alternate(false,index,at,run,"keep");
+    changeListening({ index, seat: venue.selectedIndex, gold: show });
   }
-  metal.onclick = () => material(comparing ? beforeGold : 2, !comparing);
+  metal.onclick = () => {
+    const open = requestedChoice?.gold ?? handoff?.choice.gold ?? comparing;
+    material(open ? beforeGold : 2, !open);
+  };
   specimens.forEach((b)=>b.onclick=()=>material(Number(b.dataset.cut),true));
   el("leaveGold").onclick=()=>material(beforeGold,false);
   el("listenGold").onclick=()=>{
@@ -1630,14 +1746,17 @@ function init() {
   buttons("mode").forEach((b) => (b.onclick = () => scope(b.dataset.mode!)));
   venue.selectedIndex = room;
   venue.onchange = () => {
-    const at = now();
-    room = venue.selectedIndex;
-    alternate(study, study ? trial : gas, at, running(), "keep");
+    const choice = requestedChoice ?? handoff?.choice;
+    changeListening({
+      index: choice?.index ?? (study ? trial : gas),
+      seat: venue.selectedIndex,
+      gold: choice?.gold ?? comparing,
+    });
   };
   buttons("gas").forEach((b) => {
     const i = Number(b.dataset.gas);
     b.onclick = () => {
-      if (takes[i] && (gas !== i || comparing)) material(i,false);
+      if (takes[i] && (gas !== i || comparing || requestedChoice || handoff)) material(i,false);
     };
   });
   summarize();
@@ -1751,7 +1870,10 @@ init();
 // the 3D renderer must never start a second seek over a listener's cue.
 void start(position, false);
 play.disabled = false;
-setInterval(() => void ahead(), 100);
+setInterval(() => {
+  void ahead();
+  void switchWhenReady();
+}, 100);
 requestAnimationFrame(loop);
 createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore },
   takes.some((t) => t.contacts) ? oralValve : undefined)

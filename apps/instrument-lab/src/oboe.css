@@ -89,6 +89,8 @@ h3{font-size:23px}
 .player{gap:16px;padding:12px 16px;border-top:none}
 #play{display:flex;align-items:center;justify-content:center;width:102px;min-height:44px;gap:6px;font-size:15px;background:var(--gold);color:#211609;fill:currentColor;border:0}
 #play:hover{background:#ffda9f}
+#play:disabled{opacity:.52;cursor:wait}
+#play>*{pointer-events:none}
 .time,#note,#context,#elapsed,.summary,#comparison,#credit,#portFlow,#gauge,#slice{font:12px/1.55 var(--mono);white-space:nowrap}
 #context{color:var(--sub);margin-right:auto}
 .timeline{flex:1;position:relative;height:40px;min-width:0}
