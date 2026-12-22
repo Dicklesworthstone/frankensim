@@ -97,3 +97,17 @@ adds no initial preload or energy. The baseline is a level face.
 of first load, ledger closure, shift and zero-gap pressure identity
 (G1, G3, G5). Gaps describe an installation. The model does not
 infer wear, crown tilt or offsets from a recording.
+
+## Rest and sympathetic response
+
+Before the first launch, a transverse bank at rest with no active
+courses skips mechanical work. Guide travel, the receiver clock and
+retirement still advance. A strike permanently ends this shortcut.
+Neither a silent key nor resetting telemetry can truncate a decay.
+The embedded WebAssembly constructor accepts an undriven partial band
+in [0, 600] Hz, fixed before play. Zero retains the static loading.
+Held courses keep their dynamic modes. The default remains 600 Hz.
+G3/G5 in `tests/silent_bank.rs` and `piano-materials-wasm.test.mjs`
+check pressure after pedal travel at rest, continuity after release
+and the default pressure at explicit 600 Hz. A narrower band changes
+pressure and makes no guarantee about real-time playback.

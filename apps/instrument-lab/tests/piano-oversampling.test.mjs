@@ -3,7 +3,38 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createPianoEngine } from '../public/live/piano/engine-factory.js';
-import { chooseBoard, chooseQuality, probeRealtime, probeSustained } from '../public/live/piano/boards.js';
+import { chooseBoard, chooseQuality, probeRealtime, probeSustained, resonanceBand } from '../public/live/piano/boards.js';
+
+test('the sympathetic span is selected on disposable copies before playback', () => {
+  for (const [speeds, expected, probes] of [
+    [[1.25], 600, [600]], [[1.1, 1.3], 300, [600, 300]],
+    [[.9, 1], 160, [600, 300]], [[.45, 1.3], 160, [600, 160]], [[.3, .8], 80, [600, 160]],
+  ]) {
+    const freed = [];
+    const make = hz => ({ free() { freed.push(hz); } });
+    const base = { copy: () => make(600), free() { assert.fail('discarded the player'); } };
+    assert.equal(resonanceBand(base, make, 44100, (_, rate) => {
+      assert.equal(rate, 44100);
+      return speeds.shift();
+    }), expected);
+    assert.deepEqual(freed, probes);
+  }
+  let disposed = false;
+  const trial = { noteOn: () => false, free() { disposed = true; } };
+  assert.throws(() => resonanceBand({ copy: () => trial }, null, 48000), /refused/);
+  assert.ok(disposed);
+});
+
+test('explicit sympathetic spans cannot replace a scale, a custom board or a missing binding', () => {
+  for (const hz of [NaN, Infinity, -1, 601, '600']) {
+    assert.throws(() => createPianoEngine({}, 48000, { silentBankHz: hz }), /silentBankHz/);
+  }
+  for (const options of [{ scaleCsv: 'x' }, { gas: 'x' }, { stringMaterials: {} },
+    { boardBytes: new Uint8Array([1]) }, ...['auto', NaN, 1.5, -1, 17, 48].map(boardCoordinates => ({ boardCoordinates }))]) {
+    assert.throws(() => createPianoEngine({}, 48000, { ...options, silentBankHz: 80 }), /unmodified/);
+  }
+  assert.throws(() => createPianoEngine({}, 48000, { silentBankHz: 0 }), /rebuilding/);
+});
 
 // Host-boundary recording only: no string dynamics or acoustic timing oracle.
 function probeKeyboard(keys, report = true) {

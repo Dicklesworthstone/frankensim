@@ -339,6 +339,12 @@ export interface PianoEngineOptions {
 }
 
 export interface LivePianoOptions extends PianoEngineOptions {
+  /** Probe the embedded four-note load after the automatic board test
+   * and reduce untouched strings if necessary. Off unless requested. */
+  adaptiveResonance?: boolean;
+  /** Explicit undriven span [0,600] Hz. Only for the embedded scale
+   * and board without preparation. Held keys stay dynamic. */
+  silentBankHz?: number;
   /** Defaults to LIVE_BASE_URL (`live/<hash>/` in a build). */
   baseUrl?: string;
   destination?: AudioNode;

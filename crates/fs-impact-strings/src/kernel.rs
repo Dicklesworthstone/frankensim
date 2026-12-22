@@ -1828,6 +1828,9 @@ pub struct ImpactAssembly {
     pub ledger: Ledger,
     pub counters: Counters,
     retire_clock: u32,
+    // No external mechanical drive exists before the first launch.
+    // Never infer rest from mutable telemetry, quiet energy or key count.
+    unexcited: bool,
     board_freq_hz: Vec<f64>,
     board_provenance: String,
     exact_low_modes: usize,
@@ -1940,6 +1943,7 @@ impl Clone for ImpactAssembly {
             ledger: self.ledger,
             counters: self.counters,
             retire_clock: self.retire_clock,
+            unexcited: self.unexcited,
             board_freq_hz: self.board_freq_hz.clone(),
             board_provenance: self.board_provenance.clone(),
             exact_low_modes: self.exact_low_modes,
@@ -2512,6 +2516,7 @@ impl ImpactAssembly {
             ledger: Ledger::default(),
             counters: Counters::default(),
             retire_clock: 0,
+            unexcited: true,
             board_freq_hz: board.iter().map(|b| b.frequency_hz).collect(),
             board_provenance: desc.board_provenance.clone(),
             exact_low_modes: desc.exact_low_modes.min(r),
@@ -3500,6 +3505,7 @@ impl ImpactAssembly {
 
     fn launch(&mut self, ci: usize, strike: Strike) {
         let Some(slot) = self.keys[ci].slot else { return; };
+        self.unexcited = false;
         if self.cfg.compression_series.is_some() {
             // A new throw can start only after separation. The assumed
             // recovered face has zero stored work, just like the released
@@ -3864,6 +3870,14 @@ impl ImpactAssembly {
         if !self.pending_on.is_empty() {
             self.apply_pending_notes();
         }
+        // A guide changes load, but cannot do work on a quiescent
+        // transverse span. Keep both its clock and the observer's exact
+        // convolution phase. Even a silent key needs its normal age and
+        // retirement bookkeeping. Never truncate a decaying instrument.
+        if self.unexcited && self.active.is_empty() && !self.stretching {
+            self.refresh_pads();
+            return self.receive_pressure();
+        }
         let r = self.r;
         let dur = 0.5 * self.dt;
         // Exact frozen-geometry extension flows surround the existing coupled
@@ -4164,6 +4178,10 @@ impl ImpactAssembly {
 
         // ---- Rayleigh receiver on the physical (bare) board velocity ----
         matvec(&self.phi, &self.bvel, &mut self.st_v);
+        self.receive_pressure()
+    }
+
+    fn receive_pressure(&mut self) -> f64 {
         let pressure = match self.mic.step_trace(&self.st_v) {
             Ok(p) => p,
             Err(e) => {

@@ -94,6 +94,8 @@ impl Playback {
     }
 }
 
+const BANK_HZ: f64 = 600.0;
+
 fn config(sample_rate: u32, course_mode_budget: usize, max_dynamic_modes: usize,
     full_scale_pa: f64) -> Config {
     let mut cfg = Config::live(sample_rate);
@@ -105,7 +107,7 @@ fn config(sample_rate: u32, course_mode_budget: usize, max_dynamic_modes: usize,
     cfg.damper_guide = Some(crate::concert_guide());
     // The silent strings move: every partial to 600 Hz of every string not sounding
     // (671 partials; frankensim-ie2zx). The board and mode cap are timed with them.
-    cfg.silent_bank_hz = 600.0;
+    cfg.silent_bank_hz = BANK_HZ;
     // Dormancy amplitude gate for plain-steel longitudinal string waves (frankensim-9117h):
     // quiet/sympathetic/decaying segments below dT/T = 1e-6 sleep with exact energy booking.
     cfg.stretch_dormancy_ratio = 1.0e-6;
@@ -224,7 +226,22 @@ impl PianoEngine {
     #[wasm_bindgen(js_name = withOversampling)]
     pub fn with_oversampling(sample_rate: u32, board_coordinates: usize, course_mode_budget: usize,
         max_dynamic_modes: usize, full_scale_pa: f64, substeps: usize) -> Result<PianoEngine, JsError> {
-        let cfg = config(sample_rate, course_mode_budget, max_dynamic_modes, full_scale_pa);
+        Self::embedded(sample_rate, board_coordinates, course_mode_budget, max_dynamic_modes,
+            full_scale_pa, substeps, BANK_HZ)
+    }
+
+    /// Select the explicit frequency span of undriven strings before
+    /// lowering the embedded board. Frequencies in Hz. Zero retains the
+    /// static loading alone. Held keys, including silently depressed ones,
+    /// still have the normal dynamic budget. Never change this basis mid-note.
+    pub fn embedded(sample_rate: u32, board_coordinates: usize, course_mode_budget: usize,
+        max_dynamic_modes: usize, full_scale_pa: f64, substeps: usize, bank_hz: f64)
+        -> Result<PianoEngine, JsError> {
+        if !(0.0..=BANK_HZ).contains(&bank_hz) {
+            return Err(JsError::new("embedded silent bank band must lie in [0, 600] Hz"));
+        }
+        let mut cfg = config(sample_rate, course_mode_budget, max_dynamic_modes, full_scale_pa);
+        cfg.silent_bank_hz = bank_hz;
         let mut desc = Description::embedded().map_err(|e| JsError::new(&e))?;
         if board_coordinates > 0 && board_coordinates < desc.board.len() {
             desc = desc.truncated(board_coordinates).map_err(|e| JsError::new(&e))?;

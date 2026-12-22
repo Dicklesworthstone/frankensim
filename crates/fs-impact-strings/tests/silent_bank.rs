@@ -19,6 +19,39 @@ fn render(p: &mut LivePiano, seconds: f64) -> Vec<f32> {
 }
 
 #[test]
+fn rest_keeps_the_pedal_and_pressure_clocks_and_never_gates_a_tail() {
+    // G3/G5. A non-block-size rest moves the guide even though there
+    // is no load. Compare an actual attack after resetting that pedal.
+    let mut cfg = Config::live(RATE);
+    cfg.silent_bank_hz = 600.;
+    cfg.damper_guide = Some(fs_impact_strings::concert_guide());
+    cfg.partitioned_receiver = true;
+    let mut p = LivePiano::new(&Description::embedded().unwrap(), cfg).unwrap();
+    let mut baseline = p.clone();
+    p.set_sustain(1.).unwrap();
+    for _ in 0..997 { assert_eq!(p.step(), 0.); }
+    assert!(p.damper_height_m(60).unwrap() > 0.);
+    p.set_sustain(0.).unwrap();
+    for _ in 0..4000 { assert_eq!(p.step(), 0.); }
+    assert_eq!(p.counters.samples, 4997);
+    assert_eq!(p.damper_height_m(60), baseline.damper_height_m(60));
+    for engine in [&mut p, &mut baseline] {
+        engine.note_on(60, 2.75).unwrap();
+        engine.apply_pending_notes();
+    }
+    let a = render(&mut p, 0.1);
+    let b = render(&mut baseline, 0.1);
+    assert!(a.iter().any(|x| x.abs() > 1e-5));
+    for (x,y) in a.iter().zip(b) { assert!((*x-y).abs() < 1e-7); }
+    // A statistics reset must never put a ringing instrument to sleep.
+    p.note_off(60);
+    let mut ringing = p.clone();
+    p.counters.note_ons = 0;
+    assert_eq!(render(&mut p, 0.4), render(&mut ringing, 0.4));
+    assert!(p.take_error().is_none());
+}
+
+#[test]
 fn the_bank_sounds_as_the_same_partials_attached_as_strings() {
     let desc = Description::embedded().unwrap();
     let band = 300.0;

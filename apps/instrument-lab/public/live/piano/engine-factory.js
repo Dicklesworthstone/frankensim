@@ -2,6 +2,12 @@
 // This chooses an existing WASM constructor, never a JavaScript audio resampler.
 import { gasSourcePacket } from '../gas-sources.js';
 
+// The embedded bank selector must never replace a prepared instrument.
+export function hasPreparation(options) {
+  return ['scaleCsv', 'stretchTuning', 'gas', 'gasSources', 'stringMaterials',
+    'stringStretching', 'damperSpecification', 'plainSteelWaves'].some(k => options[k] !== undefined);
+}
+
 // Rust reads the board format. Preserve the visible bytes of typed-array subviews.
 export function suppliedBoard(options) {
   if (options.boardBytes === undefined) return null;
@@ -35,6 +41,21 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
   const limits = [budget(options.courseModeBudget, 'courseModeBudget'),
     budget(options.maxDynamicModes, 'maxDynamicModes'), Number(options.fullScalePa) || 0];
   const coords = Number(options.boardCoordinates) || 0;
+  if (options.silentBankHz !== undefined) {
+    const hz = options.silentBankHz;
+    if (!Number.isFinite(hz) || hz < 0 || hz > 600) {
+      throw new RangeError('silentBankHz must be in [0, 600] Hz');
+    }
+    const prefix = options.boardCoordinates === undefined ? 0 : options.boardCoordinates;
+    if (bytes || !Number.isInteger(prefix) || prefix < 0 || (prefix > 16 && prefix !== 32)
+        || hasPreparation(options)) {
+      throw new RangeError('silentBankHz requires the unmodified embedded piano');
+    }
+    if (typeof Engine.embedded !== 'function') {
+      throw new Error('silentBankHz requires rebuilding the piano WASM with embedded bank selection');
+    }
+    return Engine.embedded(sampleRate, prefix === 32 ? 0 : prefix, ...limits, substeps, hz);
+  }
   const specifications = [];
   let stringStretching = options.stringStretching;
   if (options.plainSteelWaves !== undefined) {

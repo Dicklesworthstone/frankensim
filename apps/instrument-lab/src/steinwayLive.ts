@@ -233,9 +233,11 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
       ["Stored",((info?.ledger.storedJ??0)*1000).toFixed(2)+" mJ"],["Underruns",String(underruns)]);
   }
   update(frame);
+  const resonance=byId<HTMLSelectElement>("resonance").value;
   void ctx.resume().then(()=>LivePianoClient.create(ctx,{
     destination:gain,baseUrl:new URL(liveBase,location.href).href,fullScalePa:32,snapshotHz:20,
-    targetMs:ahead*quantum,boardCoordinates:"auto"
+    targetMs:ahead*quantum,...(resonance==="bass"?{boardCoordinates:0,silentBankHz:80}:
+      {boardCoordinates:"auto" as const,adaptiveResonance:resonance==="auto"})
   })).then(c=>{
     if(signal.aborted){c.dispose();return;}
     client=c;c.onSnapshot(receive);c.onError(error);
@@ -267,7 +269,9 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     });
     pedals();
     for(const [note,held] of waiting)strike(note,held.silent,held.speed,held.style,held.digit);
-    waiting.clear();show("Ready · "+c.info.boardCoordinates+" board coordinates");
+    const response=c.info.silentBankHz;
+    waiting.clear();show("Ready · "+c.info.boardCoordinates+" board coordinates"+
+      (response===undefined?"":" · Resonance to "+response+" Hz"));
   }).catch(error);
   function dispose(){
     events.abort();bounds.disconnect();off();midi.bind();

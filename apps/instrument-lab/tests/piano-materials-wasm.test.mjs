@@ -43,6 +43,37 @@ test('G3: a reset carries pedal travel and keeps simultaneous events in score or
   assert.throws(() => restartScore([[0, 'sostenuto', 0, 1], ...rows], 10), /sostenuto/);
 });
 
+test('G3/G5: selecting sympathetic modes keeps the 600 Hz pressure and held keys', { skip }, async () => {
+  const Engine = await engine();
+  for (const hz of [NaN, Infinity, -1, 601]) {
+    assert.match(refusal(() => Engine.embedded(48000, 0, 0, 0, 32, 1, hz)), /silent bank/);
+  }
+  let previous = -1;
+  const sound = hz => {
+    const p = createPianoEngine(Engine, 48000, { fullScalePa: 32, silentBankHz: hz });
+    try {
+      const info = JSON.parse(p.info());
+      assert.equal(info.silentBankHz, hz ?? 600);
+      if (hz !== undefined) {
+        assert.ok(info.silentBankModes > previous);
+        previous = info.silentBankModes;
+      }
+      p.sustain(1);
+      assert.ok(p.render(999).every(x => x === 0));
+      assert.ok(p.silentKeyDown(72));
+      assert.ok(p.noteOn(48, 3.1));
+      const pressure = p.render(4096);
+      assert.ok(pressure.some(x => Math.abs(x) > 1e-6));
+      assert.ok(p.keyDips()[72-21] > .008);
+      assert.ok(!p.lastError());
+      return pressure;
+    } finally { p.free(); }
+  };
+  const original = sound(undefined);
+  for (const hz of [0, 80, 160, 300]) assert.notDeepEqual(sound(hz), original);
+  assert.deepEqual(sound(600), original);
+});
+
 test('G3/G5: a copied ringing piano plays the same E4 across block boundaries', { skip }, async () => {
   const Engine = await engine();
   const score = readFileSync(at('../../../data/instruments/phrases/piano-slur.csv'), 'utf8')

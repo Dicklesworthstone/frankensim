@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {silenceSpeakers} from "./silent-speakers.mjs";
 
-const [url,engine="chromium",permission="granted",action="direct"]=process.argv.slice(2);
+const [url,engine="chromium",permission="granted",action="direct",resonance]=process.argv.slice(2);
 assert.ok(action==="finger"||action==="direct");
 const driven=action==="finger";
 const {chromium,webkit}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||"playwright");
@@ -51,12 +51,23 @@ async function exercise(){
   await page.goto(url);
   await wait("state","Ready");
   assert.ok(await page.evaluate(()=>window.speakersSilenced));
+  if(resonance){
+    await page.click("#guide");
+    await page.selectOption("#resonance",resonance);
+    await page.click("#method button[aria-label='Close']");
+  }
   if(permission==="granted"){
     await send("Keys",[0x90,57,90]);
     await wait("perform","Tap for MIDI");
   }else assert.deepEqual(await page.evaluate(()=>window.requests),[]);
   await page.click("#perform");
   await wait("liveState","Ready");
+  if(resonance){
+    const hz=/Resonance to (\d+) Hz/.exec(await page.innerText("#liveState"));
+    assert.ok(hz,"the engine must report the active band");
+    const allowed=resonance==="full"?[600]:resonance==="bass"?[80]:[80,160,300,600];
+    assert.ok(allowed.includes(Number(hz[1])));
+  }
   assert.equal(await page.isVisible("#digit"),driven);
   assert.equal(await page.isVisible("#touchReadout"),driven);
   assert.equal(await page.isVisible("#articulation"),driven);

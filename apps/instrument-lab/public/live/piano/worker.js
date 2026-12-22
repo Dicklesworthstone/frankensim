@@ -41,8 +41,8 @@
 //   {type:'reply', id, name, value} | {type:'bench', id, results}
 //   {type:'error', code:'refused'|'engine'|'worker_error', message, id?, command?}
 import init, { PianoEngine } from './engine.js';
-import { chooseBoard, fetchBoard } from './boards.js';
-import { createPianoEngine, suppliedBoard } from './engine-factory.js';
+import { chooseBoard, fetchBoard, probeRealtime, resonanceBand } from './boards.js';
+import { createPianoEngine, hasPreparation, suppliedBoard } from './engine-factory.js';
 
 const CHUNK = 128;
 
@@ -388,11 +388,33 @@ async function start(message) {
   await init(message.wasmUrl ? { module_or_path: message.wasmUrl } : undefined);
   let chosen = null; // the pick's copy from before its timing, in a new engine's state (see chooseBoard)
   boardBytes = suppliedBoard(engineOptions);
+  if (engineOptions.silentBankHz !== undefined && engineOptions.boardCoordinates === 'auto') {
+    throw new RangeError('explicit silentBankHz needs the embedded board');
+  }
   if (!boardBytes && engineOptions.boardCoordinates === 'auto') {
     const pick = await chooseBoard({ make: (bytes) => makeEngine({ ...engineOptions, boardCoordinates: 0 }, bytes),
+      measure: trial => probeRealtime(trial, sampleRate),
       target: Number(engineOptions.minRealtime) || 1.4 });
     chosen = pick.engine;
     boardBytes = pick.bytes;
+    // The studio explicitly opts in. Prepared scales and custom physics
+    // retain their own requested construction even on a slow device.
+    if (engineOptions.adaptiveResonance === true && !boardBytes && chosen
+        && pick.realtime < 1.25 && typeof PianoEngine.embedded === 'function'
+        && !hasPreparation(engineOptions)) {
+      const reduced = hz => ({ ...engineOptions, boardCoordinates: 0, silentBankHz: hz });
+      try {
+        const hz = resonanceBand(chosen, h => makeEngine(reduced(h)), sampleRate);
+        if (hz < 600) {
+          engineOptions = reduced(hz);
+          chosen.free();
+          chosen = null;
+        }
+      } catch (error) {
+        chosen?.free();
+        throw error;
+      }
+    }
   } else if (!boardBytes && Number(engineOptions.boardCoordinates) > 32) {
     boardBytes = await fetchBoard(Number(engineOptions.boardCoordinates));
   }

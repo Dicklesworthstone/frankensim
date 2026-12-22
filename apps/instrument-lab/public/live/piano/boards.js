@@ -35,12 +35,44 @@ export const RELATIVE_COST = { 32: 1, 48: 1.12, 64: 1.32, 96: 1.9, 128: 2.4 };
 // moment: 12 sounding keys, ~2400 dynamic string modes), 512 frames to settle, then 48 blocks of
 // 128 frames timed. Returns audio seconds per wall second.
 export const PROBE_KEYS = [38, 45, 50, 54, 56, 57, 59, 61, 63, 64, 66, 73];
-export function probeRealtime(engine) {
+export function probeRealtime(engine, rate = 48000) {
   for (const k of probeNotes(engine).cluster) engine.noteOn(k, 3.5);
   engine.render(512);
   const t0 = performance.now();
   for (let i = 0; i < 48; i++) engine.render(128);
-  return (48 * 128 * 1000) / 48000 / (performance.now() - t0);
+  return (48 * 128 * 1000) / rate / (performance.now() - t0);
+}
+
+// A twelve-key benchmark can miss its target on a machine that plays
+// ordinary chords at full quality. Check four notes on a disposable
+// copy before reducing the unplayed string basis. Use the actual
+// output clock. Only the startup policy for the embedded keyboard
+// calls this, before the first event. Always leave the base untouched.
+function probeChord(engine, rate) {
+  for (const k of [48, 60, 64, 67]) {
+    if (!engine.noteOn(k, 3)) throw new Error('live chord probe refused a key');
+  }
+  engine.render(768);
+  const start = performance.now();
+  for (let i = 0; i < 32; i++) engine.render(128);
+  const elapsed = performance.now() - start;
+  const error = engine.lastError();
+  if (error) throw new Error(error);
+  return (4096 * 1000 / rate) / elapsed;
+}
+
+export function resonanceBand(base, make, rate, measure = probeChord) {
+  function time(trial) {
+    try { return measure(trial, rate); }
+    finally { trial.free(); }
+  }
+  // Aim for the worker governor's 80% load. One intermediate
+  // measurement bounds startup cost. Keep the bass strings moving
+  // even on the slowest device. This cannot guarantee real time.
+  const full = time(base.copy());
+  if (full >= 1.25) return 600;
+  const band = full >= 0.8 ? 300 : 160;
+  return time(make(band)) >= 1.25 ? band : (band === 300 ? 160 : 80);
 }
 
 // The lanes' probe: what the piano costs while music plays. The chord above is held and never damped,
