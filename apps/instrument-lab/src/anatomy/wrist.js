@@ -53,6 +53,25 @@ function bundleNormals(p,index,n){
   }
 }
 
+// Only the fluting and section number set the angular samples. Plain
+// sections share one ring. Keep doubles until the pose and radii are
+// applied, in particular multiplying by the groove scale last.
+const rings=[];
+function section(flutes,j){
+  const rows=rings[flutes]??=[];
+  if(!flutes)j=0;
+  if(rows[j])return rows[j];
+  const count=flutes?20:10,row=new Float64Array(4*count);
+  for(let k=0;k<count;k++){
+    const phi=2*PI*k/count,groove=flutes?cos(flutes*phi+j*.058):0;
+    row[4*k]=cos(phi);row[4*k+1]=sin(phi);
+    row[4*k+2]=1+.027*groove;
+    row[4*k+3]=.91+.12*groove+.07*row[4*k+1];
+  }
+  rows[j]=row;
+  return row;
+}
+
 // Smooth elliptical sections on a moving centre line. Use one indexed
 // surface for all the bundles on both arms. Parallel transport avoids
 // a sudden roll where a tendon turns through its retinaculum.
@@ -68,7 +87,7 @@ function bundles(parent){
   let pos=[],color=[],index=[],offset=0;
   const t=v(),u=v(),w=v(),p=v(),a=v(),b=v(),c=tint(0),endPoint=v();
   function sweep(side,route,flutes=0,upper=false,visible=true){
-    const count=flutes?20:10,steps=3*(route.length-1);
+    const steps=3*(route.length-1);
     u.copy(side);
     for(let j=0;j<=steps;j++){
       const i=min(route.length-2,Math.floor(j/3)),f=j/3-i;
@@ -88,11 +107,11 @@ function bundles(parent){
       const light=upper?min(1,max(0,p.distanceTo(endPoint)-164)/127):1;
       const alpha=visible?light**2*(3-2*light):0;
       c.multiplyScalar(alpha);
-      const first=offset/3;
+      const ring=section(flutes,j),count=ring.length/4,first=offset/3;
+      const rx=r+f*(R-r),ry=h+f*(H-h);
       for(let k=0;k<count;k++){
-        const phi=2*PI*k/count,groove=flutes?cos(flutes*phi+j*.058):0;
-        const x=cos(phi)*(r+f*(R-r))*(1+.027*groove),y=sin(phi)*(h+f*(H-h))*(1+.027*groove);
-        const shade=.91+.12*groove+.07*sin(phi);
+        const scale=ring[4*k+2],shade=ring[4*k+3];
+        const x=ring[4*k]*rx*scale,y=ring[4*k+1]*ry*scale;
         pos[offset]=p.x+x*u.x+y*w.x;pos[offset+1]=p.y+x*u.y+y*w.y;pos[offset+2]=p.z+x*u.z+y*w.z;
         const k4=offset/3*4;
         color[k4]=c.r*shade;color[k4+1]=c.g*shade;color[k4+2]=c.b*shade;color[k4+3]=alpha;
