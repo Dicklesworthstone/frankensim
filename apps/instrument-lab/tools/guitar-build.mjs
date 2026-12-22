@@ -14,6 +14,7 @@ const outDir=resolve(site);
 const files={"assembly.json":readFileSync(json),"guitar.wasm":readFileSync(wasm)};
 const a=JSON.parse(files["assembly.json"]), mod=new WebAssembly.Module(files["guitar.wasm"]);
 const hash=createHash("sha256");
+const pack=8,groups={};
 for(const name of variants) {
   const bytes=readFileSync(resolve(takes,name+".bin"));
   const bank=new Guitar(mod,instrument(a,name),baseName(name));
@@ -23,15 +24,19 @@ for(const name of variants) {
   bank.solve(3*INTERVAL,()=>{});
   if(!Buffer.from(bank.save().buffer).equals(bytes.subarray(3*bank.state.byteLength,4*bank.state.byteLength)))
     throw Error("Solve does not match inputs for "+name);
-  // Keep every double of the seek state. The raw bank exceeds the
-  // asset limit. The browser inflates it as the first pages arrive.
+  // Keep the full bank for replay. Serve independently decodable
+  // groups so a late attack needs no preceding samples over the wire.
   files[name+".bin"]=gzipSync(bytes);
+  const stride=bank.state.byteLength;
+  for(let i=0;i*stride<bytes.length;i+=pack)
+    groups[name+"."+pack+"."+i+".bin"]=gzipSync(bytes.subarray(i*stride,(i+pack)*stride));
   // Resolve joint angles once. Different JS engines can disagree by
   // an ulp in trigonometry, enough to change a sample after contact.
   files[name+".json"]=JSON.stringify(bank.events);
 }
 for(const bytes of Object.values(files))hash.update(bytes);
 const key="solve-"+hash.digest("hex").slice(0,16);
+Object.assign(files,groups);
 // Keep the complete, content-addressed assembly available. A browser
 // only needs the room paths for the body it is actually playing.
 for(const [prefix,plan] of [["",a],["ten-",a.ten]]){
@@ -46,7 +51,7 @@ mkdirSync(outDir);
 mkdirSync(resolve(outDir,key));
 for(const [title,bytes] of Object.entries(files))writeFileSync(resolve(outDir,key,title),bytes,{flag:"wx"});
 await build({configFile:false,root,base:"./",publicDir:false,
-  define:{__GUITAR_BASE__:JSON.stringify("./"+key+"/")},
+  define:{__GUITAR_BASE__:JSON.stringify("./"+key+"/"),__GUITAR_PACK__:String(pack)},
   build:{outDir,emptyOutDir:false,rolldownOptions:{input:resolve(root,"guitar.html")}}});
 // The two link previews show the WebGPU body view and 856 samples of
 // studio pressure at 2.134 s. Crawlers need absolute URLs in the HTML.

@@ -1,8 +1,6 @@
 import {Guitar,INTERVAL} from "./guitar-engine.js";
 import {solvePage} from "./guitar-pages.js";
-let bank, samples, states, generation, have=0, waiting=[];
-// The checkpoints arrive in order. A page ahead of them waits for its own.
-const ready=index=>(index+1)*bank.state.byteLength<=have;
+let bank, samples, states, generation, have, waiting, ready;
 function solve(index){
   const start=index*INTERVAL;
   const off=index*bank.state.length;
@@ -18,16 +16,24 @@ self.onmessage=({data:m})=>{
       bank=new Guitar(m.module,m.assembly,m.name);
       samples=m.assembly.player.samples;
       states=new Float64Array(Math.ceil(samples/INTERVAL)*bank.state.length);
+      have=0;waiting=[];ready=new Uint8Array(Math.ceil(samples/INTERVAL));
       return;
     }
     if(m.generation!==generation)return;
     if(m.piece) {
+      // A seek can put a later group ahead of one still in flight.
+      // Only full states from this group are usable. A zero-filled
+      // gap before it must never count as a solved checkpoint.
+      const size=bank.state.byteLength;
+      if(m.first!==undefined)have=m.first*size;
+      const first=Math.floor(have/size);
       new Uint8Array(states.buffer).set(m.piece,have);
       have+=m.piece.length;
-      const next=waiting.filter(ready);
-      waiting=waiting.filter(index=>!ready(index));
+      ready.fill(1,first,Math.floor(have/size));
+      const next=waiting.filter(index=>ready[index]);
+      waiting=waiting.filter(index=>!ready[index]);
       next.forEach(solve);
-    } else if(ready(m.index))solve(m.index);
+    } else if(ready[m.index])solve(m.index);
     else waiting.push(m.index);
   } catch(e) {postMessage({generation,error:String(e)});}
 };

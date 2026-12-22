@@ -25,11 +25,20 @@ class Pages {
     this.version=0;
     this.notify=notify;this.fail=fail;
   }
-  async open(version,assembly){
+  async open(version,assembly,clock){
     const name=baseName(version);
     const bank=name==="gold"?assembly.gold:assembly.wood;
-    const [res,commands,room]=await Promise.all([
-      get(version+".bin"),
+    const count=Math.ceil(assembly.player.samples/INTERVAL);
+    const pack=packaged?__GUITAR_PACK__:count;
+    const group=i=>Math.floor(i/pack)*pack;
+    const fetchGroup=async first=>{
+      if(!packaged)return read(version+".bin");
+      const res=await get(version+"."+pack+"."+first+".bin");
+      return new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+    };
+    const at=Math.floor(clock.current()/INTERVAL);
+    const [opening,commands,room]=await Promise.all([
+      fetchGroup(group(at)),
       packaged?get(version+".json").then(r=>r.json()):null,
       typeof bank.arrivals==="string"?get(bank.arrivals).then(r=>r.json()):null
     ]);
@@ -37,27 +46,24 @@ class Pages {
     // complete read so a failed switch remains retryable.
     if(room)bank.arrivals=room;
     if(packaged)assembly={...assembly,commands};
-    const stream=packaged?res.body.pipeThrough(new DecompressionStream("gzip")):res.body;
-    const body=stream.getReader();
     const replay=new Guitar(this.module,assembly,name);
     const size=replay.state.byteLength;
-    const total=Math.ceil(assembly.player.samples/INTERVAL)*size;
-    let have=0;
-    const piece=async()=>{
-      const {done,value}=await body.read();
-      have+=value?.length??0;
-      if(done||have>total)throw Error("Incomplete "+version+" checkpoints");
-      return value;
+    const checked=(first,buffer)=>{
+      if(buffer.byteLength!==size*Math.min(pack,count-first))
+        throw Error("Incomplete "+version+" checkpoints at "+first+" s");
+      return new Uint8Array(buffer);
     };
-    // The checkpoints arrive in order, one per second of music, so the first
-    // bank opens on its first one. Keep a previous bank and its seek pages
-    // usable until the next download is complete, in case it fails.
-    const pieces=[],enough=this.worker?total:size;
-    while(have<enough)pieces.push(await piece());
-    const finish=async()=>{
-      if(!(await body.read()).done)throw Error("Excess "+version+" checkpoint data");
-    };
-    if(have===total)await finish();
+    // Keep the old instrument playing until the new cursor and its
+    // immediate neighbours are ready, even if it crossed a group boundary.
+    const primed=new Map([[group(at),checked(group(at),opening)]]);
+    for(;;){
+      const i=Math.floor(clock.current()/INTERVAL);
+      const next=[i,i+1];
+      if(clock.playing)next.push(i+2,i+3,Math.floor((clock.loop?.[0]??-INTERVAL)/INTERVAL));
+      const missing=new Set(next.filter(k=>k>=0&&k<count).map(group).filter(k=>!primed.has(k)));
+      if(!missing.size)break;
+      await Promise.all([...missing].map(async k=>primed.set(k,checked(k,await fetchGroup(k)))));
+    }
     const worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     const generation=++this.version;
     this.worker?.terminate();
@@ -84,14 +90,17 @@ class Pages {
       this.notify(d.index);
     };
     worker.postMessage({module:this.module,assembly:this.a,name,generation});
-    const send=piece=>worker.postMessage({generation,piece},[piece.buffer]);
-    pieces.forEach(send);
-    (async()=>{
-      if(have===total)return;
-      while(have<total&&this.version===generation)send(await piece());
-      if(have<total)await body.cancel();
-      else await finish();
-    })().catch(abort);
+    const sent=new Set();
+    const send=(first,piece)=>{
+      if(this.version===generation)worker.postMessage({generation,first,piece},[piece.buffer]);
+    };
+    for(const [first,piece] of primed){sent.add(first);send(first,piece);}
+    this.provide=index=>{
+      const first=group(index);
+      if(sent.has(first))return;
+      sent.add(first);
+      fetchGroup(first).then(b=>send(first,checked(first,b))).catch(abort);
+    };
   }
   request(index){
     if(!this.worker||index<0||index*INTERVAL>=this.a.player.samples)return null;
@@ -105,6 +114,7 @@ class Pages {
     const promise=new Promise(resolve=>{done=resolve;});
     done.promise=promise;
     this.pending.set(index,done);
+    this.provide(index);
     this.worker.postMessage({generation:this.version,index});
     return promise;
   }

@@ -497,7 +497,7 @@ async function change(){
   const prefix=$("courses").value,build=$("build").value;
   try{
     const version=prefix+build,next=instrument(collection,version);
-    await transport.pages.open(version,next);
+    await transport.pages.open(version,next,transport);
     loading=true;
     await transport.load(version,next);
     if(!transport.pages.worker)return;

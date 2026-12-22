@@ -1834,6 +1834,23 @@ test("G5. A page asked for before its checkpoint arrives is solved from it once 
     tell({piece:states.slice(3*size-1)});
     assert.deepEqual(pages.map(p=>[p.index,p.error]),[[0,undefined],[2,undefined]]);
     assert.deepEqual(pages[1].result.traces,solvePage(b,INTERVAL).traces);
+    // Seek past an absent group. The high-water mark alone cannot
+    // distinguish the gap from a completed, silent checkpoint.
+    tell({module,assembly:{...model,player,commands},name:"wood",generation:8});
+    const latest=m=>tell({...m,generation:8});
+    latest({index:1});latest({index:2});
+    latest({first:2,piece:states.slice(2*size)});
+    assert.equal(pages.length,3);
+    assert.equal(pages[2].index,2);
+    assert.deepEqual(pages[2].result.traces,pages[1].result.traces);
+    tell({first:0,piece:states.slice(0,2*size)});
+    assert.equal(pages.length,3);
+    latest({first:0,piece:states.slice(0,2*size)});
+    assert.equal(pages.length,4);
+    assert.equal(pages[3].index,1);
+    const fresh=new Guitar(module,model,"wood");
+    fresh.solve(INTERVAL,()=>{});
+    assert.deepEqual(pages[3].result.traces,solvePage(fresh,INTERVAL).traces);
   }finally{[globalThis.self,globalThis.postMessage]=scope;}
 });
 
