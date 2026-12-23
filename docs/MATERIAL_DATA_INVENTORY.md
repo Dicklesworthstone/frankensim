@@ -472,6 +472,47 @@ therefore holds geometry fixed and reports each grade at its own reference
 state. `g1_g3_polymer_reference_comparison_reaches_heat` checks all three
 conductances to 10⁻¹⁰ W/K and limits the 100 s transient to PVC-U and HDPE.
 
+### Compare PET machining stock and cast PMMA sheet
+
+The [two-slab assembly](../examples/assemblies/pet_pmma_slabs.fsim) uses the
+same 5 mm thickness and 0.01 m² face area for each grade. It holds each
+conductivity constant and imposes 296.65 K and 295.65 K on opposite faces.
+The model gives the following steady heat rates from `k A ΔT / L`.
+
+| Grade and discovery request | Density (kg/m³) | Specific heat (J/kg·K) | Tensile modulus at 1 mm/min (GPa) | Conductivity (W/m·K) | Heat rate (W) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [TECAPET white](../examples/material-discovery/tecapet-pet-thermal.json) | 1360 | 1200 | 3.1 | 0.31 | 0.62 |
+| [PLEXIGLAS GS 0F00](../examples/material-discovery/plexiglas-gs-0f00-thermal.json) | 1190 | 1470 | 3.3 | 0.19 | 0.38 |
+
+[Ensinger](https://www.ensingerplastics.com/en-sg/thermoplastic-materials/pet-polyester/pet-machining)
+identifies its machining PET as semicrystalline. The [stock-shape data](../data/matdb/seed-v1/ensinger-tecapet-white/properties.tsv)
+leave orientation, crystalline fraction, temperature and moisture unspecified.
+Keep those conditions unknown. The [cast sheet](../data/matdb/seed-v1/plexiglas-gs-clear-reference/properties.tsv)
+uses 23 °C and 50% relative humidity. These are producer comparison values.
+The imposed face temperatures describe an illustrative gradient. Neither card
+establishes a temperature curve, optical performance or properties for PET film.
+
+Run from the repository root with the `xtask` and `frankensim` binaries on
+your path. The assembly needs named cards. For either discovery request,
+compile the same manifest without `--material-state` to a fresh properties pack.
+
+```sh
+out=$(mktemp -d)
+xtask matdb-pack --manifest data/matdb/seed-v1/ensinger-tecapet-white/manifest.tsv \
+  --material-state ensinger-tecapet-white solid "TECAPET white PET stock shapes" 0 \
+  --out "$out/pet.fsmcdpk"
+xtask matdb-pack --manifest data/matdb/seed-v1/plexiglas-gs-clear-reference/manifest.tsv \
+  --material-state plexiglas-gs-clear-reference solid "PLEXIGLAS GS 0F00 cast PMMA sheet" 0 \
+  --out "$out/pmma.fsmcdpk"
+run=$(frankensim --json run examples/assemblies/pet_pmma_slabs.fsim "$out/slabs.db" \
+  --analysis stationary --materials "$out/pet.fsmcdpk" --materials "$out/pmma.fsmcdpk" |
+  jq -er 'select(.checker == "pass") | .run')
+frankensim --json explain "$run" "$out/slabs.db" | jq -e '
+  .probe_series.probes | map({key: .name, value: .final}) | from_entries |
+  select((.pet_heat_rate - 0.62 | fabs) < 1e-12 and
+         (.pmma_heat_rate - 0.38 | fabs) < 1e-12)'
+```
+
 ## Size and populated records
 
 Sizes are logical file-content bytes, not filesystem allocation, Git object size, remote build cache size, or compressed size. MB means 1,000,000 bytes; MiB means 1,048,576 bytes.
