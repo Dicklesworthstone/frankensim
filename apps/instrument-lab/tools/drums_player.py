@@ -38,8 +38,9 @@ TOP_SPEED = {
 # ear. So each gesture was rehearsed on the model alone (its level at every speed of one whole performance,
 # where it stood 6 dB above what still rang), and the speeds are those that give the reading's loudness:
 # (power, speed at loudness 100: as loud as an open stroke on the macho at 4 m/s, itself an estimate, since
-# no measured speed of a bare hand was found).
-REHEARSED = {"finger": (2.92, 4.00), "muted": (2.61, 4.86), "tips": (4.39, 2.54), "thumb": (3.74, 3.05), "low": (1.53, 6.35)}
+# no measured speed of a bare hand was found). The hembra's strokes in a performance are too much alike for that:
+# "low" comes from single strokes from rest at 2.2 to 5.0 m/s, which follow their law within 0.3 dB.
+REHEARSED = {"finger": (2.92, 4.00), "muted": (2.61, 4.86), "tips": (4.39, 2.54), "thumb": (3.74, 3.05), "low": (2.90, 3.96)}
 
 
 def speed(kind, loudness):
