@@ -28,7 +28,8 @@ const head=(p:Piece,span:number,yaw:number,tilt:number):Shot=>({focus:places[p].
 const shots:Record<Framing,Shot>={
   set:shot(-.28,.45,-.12,1.66,4.40,2.86,.235,27),
   kit:shot(.05,.585,-.24,1.50,2.12,2.72,.27,28),
-  seat:shot(.0,.62,-.20,1.16,1.72,-.03,.93,38),
+  // Leave room for all four cymbals to be struck from the seat.
+  seat:shot(.028,.75,-.34,1.48,2.04,-.03,.97,38),
   snare:shot(-.17,.625,.05,.34,.52,.42,.62,26),
   wires:shot(-.17,.515,.06,.27,.46,-.62,-.62,28),
   kick:shot(.10,.26,-.52,.62,.92,2.60,.13,28),

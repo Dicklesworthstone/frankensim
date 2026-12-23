@@ -8,7 +8,7 @@ import choice from "../../../../data/instruments/descriptions/drums/controller.j
 
 export type Station="kit"|"timpani"|"bongos";
 export type Vessel="kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
-export type Voice=Exclude<PieceId,"snare-off">|Vessel;
+export type Voice=Exclude<PieceId,"snare-off">|"splash"|Vessel;
 export type Limb="left"|"right"|"thumb"|"foot";
 export type Attack={piece:Voice;u:number;v:number;speed:number;limb?:Limb;twoPads?:boolean};
 export type Articulation="single"|"flam"|"double"|"roll";
@@ -106,6 +106,11 @@ export class Bearing{
   }
 }
 
+// The shared score player substitutes a crash for GM 55. The live kit
+// has the 8-inch splash itself, at the same fractional strike position.
+const kitNote=(note:number)=>note===55?
+  {...DRUM_MAP[55]!,piece:"splash" as const,g:1,label:"Splash cymbal"}:DRUM_MAP[note];
+
 function midiKey(station:Station,note:number,{firm,thumb}:Actions):Attack{
   if(station!=="kit"){
     const piece=pairs[station][note%2]!;
@@ -115,8 +120,7 @@ function midiKey(station:Station,note:number,{firm,thumb}:Actions):Attack{
     }
     return {piece,u:station==="bongos"?.76:.12,v:station==="bongos"?-.32:-.71,speed:firm(piece)};
   }
-  const n=DRUM_MAP[note]?note:choice.kitKeysFromC[note%12]!;
-  const {piece:voice,u,v,g}=DRUM_MAP[n]!;
+  const {piece:voice,u,v,g}=kitNote(note)??kitNote(choice.kitKeysFromC[note%12]!)!;
   const piece=voice==="snare-off"?"snare":voice;
   return {piece,u,v,speed:firm(piece)*g};
 }
@@ -261,7 +265,7 @@ export function technique(station:Station,actions:Actions){
         const input=midiPad(key);
         // A foot note moves only the lower limb, even with a roll selected.
         if(input.speed)start(id,{input,read:key.read},frame);
-        const mapped=station==="kit"?DRUM_MAP[key.note]:undefined;
+        const mapped=station==="kit"?kitNote(key.note):undefined;
         const label=mapped?.piece==="snare-off"?"Timbale → snare · wires on":mapped?.label??input.piece;
         actions.show(key.device+" · "+key.note+" → "+label);
       }

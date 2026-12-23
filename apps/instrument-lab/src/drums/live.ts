@@ -24,7 +24,7 @@ export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,dec
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
 const cards:Record<KitVoice,{strandLoadPerM?:number;striker?:readonly number[]}>={
-  kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{strandLoadPerM:.09},"tom-12":{},"tom-14":{},hihat:{},crash:{},ride:{},
+  kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{strandLoadPerM:.09},"tom-12":{},"tom-14":{},hihat:{},crash:{},splash:{},ride:{},
 };
 /** Each piece's grid, clock and air for playing, with one stroke's measured distance from the full solution. */
 export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
@@ -41,6 +41,7 @@ export const pads:Record<Station,Pad[]>={kit:[
   {key:"f",label:"Floor tom",piece:"tom-14",u:.3,v:.12,speed:3.5},
   {key:"h",label:"Hi-hat",piece:"hihat",u:.85,v:0,speed:2.5},
   {key:"c",label:"Crash",piece:"crash",u:.85,v:0,speed:6},
+  {key:"x",label:"Splash",piece:"splash",u:.9,v:.05,speed:4},
   {key:"r",label:"Ride",piece:"ride",u:.6,v:0,speed:2.5},
   {key:"e",label:"Ride bell",piece:"ride",u:.12,v:0,speed:3},
 ],timpani:[
@@ -236,7 +237,7 @@ export class LiveSet{
         const ready=await lane.ready;
         if(this.closed)return;
         l.ready=ready;
-        l.map=surfaceMap(ready,/^(hihat|crash|ride)/.test(piece)?.0065:0,RINGS,SPOKES);
+        l.map=surfaceMap(ready,/^(hihat|crash|splash|ride)/.test(piece)?.0065:0,RINGS,SPOKES);
         if(this.ahead!==AHEAD)lane.ahead(this.ahead);
         l.travel=new Float32Array(l.map.length);l.velocity=new Float32Array(l.map.length);
         const force=this.forces.get(piece)?.last;

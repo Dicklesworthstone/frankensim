@@ -90,6 +90,17 @@ test("The outer cymbals and the low bongo have a near hand when both hands are f
   assert.equal(bongo.hits[0].limb,"right");
 });
 
+test("GM 55 plays the splash independently of both crashes",()=>{
+  const {hits,info,m}=player();
+  m(0x99,55,100);
+  assert.equal(hits[0].piece,"splash");
+  assert.equal(hits[0].limb,"right");
+  assert.equal(hits[0].speed,4);
+  assert.match(info.at(-1),/55 → Splash cymbal$/);
+  m(0x99,49,100);m(0x99,57,100);
+  assert.deepEqual(hits.slice(1).map(h=>h.piece),["crash","crash"]);
+});
+
 test("Every live snare velocity makes a different launch, including the quietest ghost notes",()=>{
   const {hits,m}=player();
   let last=0;

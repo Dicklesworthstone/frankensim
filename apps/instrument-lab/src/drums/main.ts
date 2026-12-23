@@ -574,7 +574,7 @@ function perform(station:Station,air=1){
   midi.textContent="MIDI 1.0 and MPE · all inputs";
   const guide=document.createElement("details"),summary=document.createElement("summary"),tips=document.createElement("p");
   summary.textContent="Touch, pedals and MIDI";
-  tips.textContent=(station==="kit"?"General MIDI plays the kit. CC 4 moves the pedal. O opens or closes the hi-hat. The kick pedal strikes just above centre.":
+  tips.textContent=(station==="kit"?"General MIDI plays the kit. Try 49 for the crash and 55 for the smaller splash. CC 4 moves the pedal. O opens or closes the hi-hat. The kick pedal strikes just above centre.":
     (station==="bongos"?"Try 60 and 61 for the two drums. Hold A or 62 to leave the thumb on the macho, then tap S or 64 with two fingertips 2 ms apart.":"A and D play their own kettles. Neighbouring notes alternate drums.")+
     " Press harder after a strike to rest a hand on that head. Choose a drum or both under Damp. Hold O for a touch or use Hand pressure to keep the hand there."+
     (station==="timpani"?" The thumb and index keep the mallet. The other three fingers settle on the head under 5 N. Try damping A while playing D.":""))+
@@ -645,7 +645,7 @@ function hear(station:Station,l:LiveSet){
   desk!.append(canvas,text);
   l.heard=(p,pressure)=>{
     canvas.hidden=false;
-    if(/^(hihat|crash|ride)/.test(p)){
+    if(!hollow(p)){
       drawTone(canvas,{...toneOf(pressure,200,16000,240),peaks:[]});
       text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;
     }
@@ -787,7 +787,7 @@ function wire(){
   byId("stage").addEventListener("pointerdown",e=>{
     if(!live||!scene||e.button)return;
     const at=scene.pick(e.clientX,e.clientY);
-    if(!at||at.piece==="splash"||!live.has(at.piece))return;
+    if(!at||!live.has(at.piece))return;
     e.stopPropagation();e.preventDefault();
     byId("stage").setPointerCapture(e.pointerId);
     live.strike(pointerId(e.pointerId),{piece:at.piece,u:at.x,v:at.y,speed:live.firm(at.piece)*touch*force(e)},e.timeStamp);
