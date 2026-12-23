@@ -123,6 +123,28 @@ function lathedBronze(seed:number,brilliant:number){
   return m;
 }
 
+/** Overlapping shallow dimples, as a round hammer leaves them; the tile repeats without a seam. */
+function beaten(seed:number){
+  const n=512,h=new Float32Array(n*n),r=noise(seed);
+  for(let k=0;k<620;k++){
+    const cx=r()*n,cy=r()*n,w=13+7*r(),deep=.7+.6*r(),reach=Math.ceil(2.2*w);
+    for(let j=-reach;j<=reach;j++)for(let i=-reach;i<=reach;i++){
+      const y=(Math.floor(cy)+j+n)%n,x=(Math.floor(cx)+i+n)%n;
+      h[y*n+x]!-=deep*Math.exp(-(i*i+j*j)/(w*w));
+    }
+  }
+  const map=drawing(n,n,p=>{
+    const d=p.createImageData(n,n);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const gx=2.2*(h[y*n+(x+1)%n]!-h[y*n+(x+n-1)%n]!),gy=2.2*(h[((y+1)%n)*n+x]!-h[((y+n-1)%n)*n+x]!),s=1/Math.hypot(gx,gy,1),k=4*(y*n+x);
+      d.data[k]=127.5-127.5*gx*s;d.data[k+1]=127.5+127.5*gy*s;d.data[k+2]=127.5+127.5*s;d.data[k+3]=255;
+    }
+    p.putImageData(d,0,0);
+  });
+  map.colorSpace=T.NoColorSpace;map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(8,2);
+  return map;
+}
+
 function sparkle(base:number,flake:number,seed:number){
   const r=noise(seed);
   const map=drawing(1024,1024,p=>{
@@ -188,7 +210,7 @@ export function finishes(gold=false){
   const steel=material(0xb9c2c6,.3,.9),rubber=material(0x17181a,.82),felt=material(0x3a3d42,.96);
   const lacquer=sparkle(0x5d0d16,0xffb48a,7),maple=material(0xd2a36c,.5);
   const hoopWood=new T.MeshPhysicalMaterial({color:0x5a0c14,roughness:.28,clearcoat:1,clearcoatRoughness:.07});
-  const copper=new T.MeshPhysicalMaterial({color:0xd98250,metalness:1,roughness:.22,clearcoat:.4,clearcoatRoughness:.1});
+  const copper=new T.MeshPhysicalMaterial({color:0xe39a68,metalness:1,roughness:.2,normalMap:beaten(61),normalScale:new T.Vector2(.13,.13)});
   const frame=material(0x24272b,.4,.65),hickory=material(0xe2bb82,.46),leather=material(0xb9895c,.74);
   const collar=new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide});
   const karat=new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,vertexColors:true});
@@ -361,6 +383,11 @@ function boom(h:T.Group,m:Finishes,at:Place,x:number,z:number,turn:number){
   peg(h,m.steel,knuckle.clone().add(v(-.016,0,0)),knuckle.clone().add(v(.016,0,0)),.013,.013,20);
   const back=knuckle.clone().sub(under).normalize();
   peg(h,m.chrome,knuckle.clone().addScaledVector(back,.13),under.clone().addScaledVector(back,.02),.0062,.0062,16);
+  held(h,m,at);
+}
+/** Felts, sleeve and wing nut that hold a cymbal at its hole. */
+function held(h:T.Group,m:Finishes,at:Place){
+  const n=at.normal,under=at.at.clone().addScaledVector(n,-.012);
   peg(h,m.chrome,under.clone().addScaledVector(n,-.022),at.at.clone().addScaledVector(n,.030),.0032,.0032,12);
   peg(h,m.steel,under.clone().addScaledVector(n,-.024),under.clone().addScaledVector(n,-.008),.0105,.0105,18);
   peg(h,m.felt,under.clone().addScaledVector(n,-.006),at.at.clone().addScaledVector(n,-.0025),.0165,.0165,20);
@@ -459,7 +486,7 @@ export function buildSet(parent:T.Object3D,gold=false){
   const openHat=(gap:number)=>{top.g.position.y=rims[0]+gap;bottom.g.position.y=-rims[1];};
   openHat(.022);
   const stands=assemble(g,h=>{
-    boom(h,m,places.crash,-.60,-.66,.4);boom(h,m,places.ride,.84,-.62,1.1);boom(h,m,places.splash,.36,-.86,.2);
+    boom(h,m,places.crash,-.60,-.66,.4);boom(h,m,places.ride,.84,-.62,1.1);
     const at=places.hihat.at;
     tripod(h,m,at.x,at.z,.62,.255);
     peg(h,m.chrome,v(at.x,.38,at.z),v(at.x,at.y-.055,at.z),.0095,.0095,20);
@@ -479,6 +506,12 @@ export function buildSet(parent:T.Object3D,gold=false){
     const hold=tom.at.clone().addScaledVector(tom.normal,-.10).add(v(.05,0,-geometry.drums["tom-12"].radius-.004));
     peg(h,m.steel,knee.clone().add(v(-.018,0,0)),knee.clone().add(v(.018,0,0)),.017,.017,20);
     peg(h,m.chrome,knee,hold,.0095,.0095,18);
+    // The splash rides on a bent rod clamped to the same post.
+    const clamp=knee.clone().add(v(0,-.075,0)),n=places.splash.normal,seat=places.splash.at.clone().addScaledVector(n,-.024);
+    peg(h,m.steel,clamp.clone().add(v(0,-.014,0)),clamp.clone().add(v(0,.014,0)),.0195,.0195,22);
+    bar(h,m.steel,clamp,clamp.clone().add(v(.040,0,-.016)),.020,.024,.003);
+    line(h,m.chrome,[clamp.clone().add(v(.034,-.022,-.0135)),clamp.clone().add(v(.034,.06,-.0135)),v(.145,.86,-.578),seat.clone().addScaledVector(n,-.10),seat],.0048,28,12);
+    held(h,m,places.splash);
     bar(h,m.chrome,hold.clone().add(v(0,.026,.003)),hold.clone().add(v(0,-.03,.003)),.04,.012,.003);
     for(const s of [-1,1])peg(h,m.chrome,v(kick.x+s*.205,.17,kick.z-.33),v(kick.x+s*.335,.008,kick.z-.45),.0062,.0045,14);
     for(let i=0;i<3;i++){
@@ -519,7 +552,7 @@ export function buildSet(parent:T.Object3D,gold=false){
   const throne=assemble(g,h=>{
     // The drummer sits on the front half of the seat.
     const x=geometry.players.kit[0]!-.03,z=geometry.players.kit[2]!+.09;
-    lathe(h,m.rubber,[[.004,.468],[.12,.468],[.155,.475],[.17,.505],[.165,.54],[.14,.553],[.004,.555]],64).position.set(x,0,z);
+    lathe(h,m.rubber,[[.004,.466],[.14,.466],[.156,.470],[.165,.479],[.170,.492],[.1705,.506],[.168,.520],[.162,.533],[.152,.543],[.138,.550],[.118,.554],[.09,.555],[.05,.553],[.004,.552]],96).position.set(x,0,z);
     tripod(h,m,x,z,.8,.25,.24);peg(h,m.chrome,v(x,.28,z),v(x,.47,z),.0127,.0127,20);
   });
   const faces:Record<Piece,Surface>={kick:drums.kick.batter,snare:drums.snare.batter,"tom-12":drums["tom-12"].batter,"tom-14":drums["tom-14"].batter,

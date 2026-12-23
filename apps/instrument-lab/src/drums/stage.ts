@@ -22,11 +22,11 @@ export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"cy
 type Shot={focus:T.Vector3;span:number;width:number;yaw:number;tilt:number;angle:number};
 const shot=(x:number,y:number,z:number,span:number,width:number,yaw:number,tilt:number,angle=30):Shot=>({focus:v(x,y,z),span,width,yaw,tilt,angle});
 const shots:Record<Framing,Shot>={
-  set:shot(-.28,.60,-.12,1.66,4.55,2.86,.235,27),
-  kit:shot(.03,.63,-.24,1.36,1.98,2.58,.30,29),
+  set:shot(-.28,.45,-.12,1.66,4.40,2.86,.235,27),
+  kit:shot(.05,.585,-.24,1.50,2.12,2.72,.27,28),
   seat:shot(.0,.62,-.20,1.16,1.72,-.03,.93,38),
   snare:shot(-.17,.625,.05,.34,.52,.42,.62,26),
-  wires:shot(-.17,.50,.06,.27,.47,2.66,-.50,28),
+  wires:shot(-.17,.515,.06,.27,.46,-.62,-.62,28),
   kick:shot(.10,.26,-.52,.62,.92,2.60,.13,28),
   toms:shot(.18,.66,-.17,.76,1.02,.52,.66,28),
   hihat:shot(-.555,.84,-.05,.30,.52,.55,.22,25),
@@ -35,20 +35,58 @@ const shots:Record<Framing,Shot>={
   bongos:shot(1.425,.855,.02,.36,.58,2.62,.45,27),
 };
 
-/** What polished metal sees: a long softbox overhead, two tall ones at the sides, a warm floor. */
-function lights(){
+// The room, shared by what is drawn and by what the metal mirrors.
+const hall={w:8.4,d:6.6,h:3.5,centre:v(-.28,0,-.2)};
+const carpet={w:2.5,d:1.95,x:.06,z:-.06};
+
+/** What polished metal sees from the middle of the kit: the lit floor with the rug and the shadows on it, slats and
+ *  lamp strips on dark walls, softboxes overhead, and the dark bodies of the other drums around. A plain gradient
+ *  would leave every upright tube grey, because seen from above it mirrors the floor. */
+function surroundingLight(){
   const w=1024,h=512,a=new Uint16Array(w*h*4);
   const lamps:[number,number,number,number,number,number,number][]=[ // azimuth, elevation, half widths, r g b
-    [.35,1.02,1.15,.17,9,8.2,7.1],[-2.4,.92,.85,.12,6.2,6.1,6.2],[1.75,.42,.17,.46,3.6,4.2,5.2],
-    [-1.35,.40,.20,.50,6.1,4.7,3.3],[2.95,.36,.34,.10,3.0,2.5,2.0],[-.25,.30,.26,.09,2.6,2.3,2.0]];
+    [.35,1.02,1.15,.17,10,9.1,7.9],[-2.4,.92,.85,.12,6.8,6.7,6.8],[1.75,.42,.15,.46,4.4,5.0,6.0],
+    [-1.35,.40,.18,.50,7.2,5.6,4.0],[2.95,.36,.34,.10,3.4,2.8,2.2],[-.25,.30,.26,.09,2.9,2.6,2.2]];
+  const bodies:[number,number,number,number,number,number,number][]=[ // the same for what stands around, radiance r g b
+    [-.35,-.42,.20,.30,.020,.010,.011],[.55,-.30,.09,.42,.012,.012,.014],[1.25,-.38,.24,.26,.034,.014,.014],
+    [2.25,-.26,.13,.38,.010,.011,.014],[-1.05,-.24,.07,.50,.014,.014,.016],[-1.75,-.40,.22,.24,.030,.013,.013],[-2.75,-.30,.12,.40,.010,.010,.012]];
+  const inside=(q:number)=>Math.exp(-(q**8)),{w:rw,d:rd,h:rh,centre}=hall,height=.62;
   for(let y=0;y<h;y++){
-    const el=(y/h-.5)*Math.PI;
+    const el=(y/h-.5)*Math.PI,dy=Math.sin(el),flat=Math.cos(el);
     for(let x=0;x<w;x++){
-      const az=(x/w-.5)*tau,sky=Math.max(0,Math.sin(el)),ground=Math.max(0,-Math.sin(el));
-      let r=.085+.10*sky+.20*ground,g=.092+.115*sky+.13*ground,b=.108+.15*sky+.085*ground;
-      for(const [c,l,s,t,lr,lg,lb] of lamps){
-        const d=Math.atan2(Math.sin(az-c),Math.cos(az-c))/s,q=Math.exp(-(d**8))*Math.exp(-(((el-l)/t)**8));
-        r+=lr*q;g+=lg*q;b+=lb*q;
+      const az=(x/w-.5)*tau,dx=Math.cos(az)*flat,dz=Math.sin(az)*flat;
+      const wallX=(Math.sign(dx)*rw/2+centre.x)/(dx||1e-9),wallZ=(Math.sign(dz)*rd/2+centre.z)/(dz||1e-9),wall=Math.min(wallX,wallZ);
+      const level=dy<0?-height/dy:dy>0?(rh-height)/dy:1e9;
+      let r=.012,g=.013,b=.017;
+      if(level<wall&&dy<0){
+        const px=dx*level,pz=dz*level,far=Math.hypot(px,pz),u=Math.abs(px-carpet.x)/(carpet.w/2),t=Math.abs(pz-carpet.z)/(carpet.d/2);
+        const pool=.30+1.15*Math.exp(-((far/1.9)**2)),shade=1-.78*Math.exp(-(((px-.12)/.42)**2+((pz+.12)/.40)**2));
+        if(Math.max(u,t)<1){
+          const rim=Math.min((1-u)*carpet.w/2,(1-t)*carpet.d/2),gold=Math.abs(rim-.058)<.007||Math.abs(rim-.29)<.008;
+          // The medallion breaks up what a drum over the middle mirrors. Reds are held back: one picture serves the
+          // kettles too, and those stand on bare boards.
+          // Its outline is soft: a hard one would stand on a close shell as if it were painted there.
+          const petal=far/(.50+.035*Math.cos(12*Math.atan2(pz,px))),q=petal<1.2?.5+.5*Math.cos(2.5*Math.PI*petal):0;
+          [r,g,b]=gold?[.32,.23,.11]:rim<.29?[.030,.045,.072]:petal<1.2?[.060+.20*q,.062+.14*q,.074+.08*q]:[.150,.092,.080];
+        }else{
+          const seam=Math.abs((pz/.115)%1)<.05?.35:1;
+          r=.27*seam;g=.165*seam;b=.105*seam;
+        }
+        const f=pool*shade;r*=f;g*=f;b*=f;
+      }else if(level<wall){r=.018;g=.018;b=.021;}
+      else{
+        const up=height+dy*wall,along=wallX<wallZ?dz*wall:dx*wall;
+        const slat=up>.34&&up<3.1&&Math.abs((along/.105)%1)<.5&&Math.floor(Math.abs(along)/.84)%3!==1;
+        if(slat){const f=.55+.6*up/3;r=.115*f;g=.060*f;b=.034*f;}
+        if(Math.abs(up-3.18)<.05&&Math.abs((along/2.52)%1)<.44){r=8;g=5.9;b=3.7;}
+      }
+      for(const [c,l,q,t,...lit] of bodies){
+        const k=inside(Math.atan2(Math.sin(az-c),Math.cos(az-c))/q)*inside((el-l)/t);
+        r+=(lit[0]!-r)*k;g+=(lit[1]!-g)*k;b+=(lit[2]!-b)*k;
+      }
+      for(const [c,l,q,t,...lit] of lamps){
+        const k=inside(Math.atan2(Math.sin(az-c),Math.cos(az-c))/q)*inside((el-l)/t);
+        r+=lit[0]!*k;g+=lit[1]!*k;b+=lit[2]!*k;
       }
       const i=4*(x+w*y);
       a[i]=T.DataUtils.toHalfFloat(r);a[i+1]=T.DataUtils.toHalfFloat(g);a[i+2]=T.DataUtils.toHalfFloat(b);a[i+3]=T.DataUtils.toHalfFloat(1);
@@ -61,10 +99,11 @@ function lights(){
 
 /** A quiet live room: planks, a rug, slatted walls that open towards the camera. */
 function room(parent:T.Group){
-  const w=8.4,d=6.6,h=3.5,centre=v(-.28,0,-.2);
-  const planks=grain(0x3f281a,7,5,.5,true),slat=material(0x5b3a24,.5),wall=material(0x141a22,.86),dark=material(0x0c1015,.92);
+  const {w,d,h,centre}=hall;
+  const reach=2.6,planks=grain(0x46290f,7*reach,5*reach,.68,true),slat=material(0x5b3a24,.5),wall=material(0x141a22,.86),dark=material(0x0c1015,.92);
   planks.envMapIntensity=.32;
-  const floor=mesh(parent,new T.PlaneGeometry(w,d),planks,false);
+  // The boards run on past the walls that stand open, so a tall window never sees their end.
+  const floor=mesh(parent,new T.PlaneGeometry(w*reach,d*reach),planks,false);
   floor.rotation.x=-Math.PI/2;floor.position.copy(centre);
   // A worn hand-knotted rug: a madder field, an indigo border, medallions; colours stay close together.
   const pile=drawing(1536,1200,p=>{
@@ -87,8 +126,8 @@ function room(parent:T.Group){
     }
     p.putImageData(n,0,0);
   });
-  const rug=mesh(parent,new T.BoxGeometry(2.5,.008,1.95),[dark,dark,new T.MeshStandardMaterial({map:pile,roughness:.97}),dark,dark,dark] as unknown as T.Material,false);
-  rug.position.set(.06,.0045,-.06);
+  const rug=mesh(parent,new T.BoxGeometry(carpet.w,.008,carpet.d),[dark,dark,new T.MeshStandardMaterial({map:pile,roughness:.97}),dark,dark,dark] as unknown as T.Material,false);
+  rug.position.set(carpet.x,.0045,carpet.z);
   const ceiling=mesh(parent,new T.PlaneGeometry(w,d),dark,false);
   ceiling.rotation.x=Math.PI/2;ceiling.position.copy(centre);ceiling.position.y=h;
   const lamp=new T.MeshBasicMaterial({color:0xffd9a6});
@@ -154,14 +193,14 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   const adapter=!preferWebGL&&loadRenderer&&gpu?.requestAdapter?.().catch(()=>null);
   const scene=new T.Scene(),world=group(scene),surroundings=group(scene);
   const camera=new T.PerspectiveCamera(30,1,.01,30);
-  const env=lights();
+  const env=surroundingLight();
   scene.environment=env;scene.environmentIntensity=.62;scene.background=new T.Color(0x0b0f14);
   const openWalls=room(surroundings);
   let set=buildSet(world),gold=false;
   const ambience=new T.HemisphereLight(0xd8e6ff,0xc98a58,.38);
   scene.add(ambience);
   const lamp=(c:number,p:number)=>{const l=new T.DirectionalLight(c,p);scene.add(l,l.target);return l;};
-  const key=lamp(0xffe2c2,2.5),fill=lamp(0xa9c8ff,.72),rim=lamp(0xffd0a0,.85);
+  const key=lamp(0xffe2c2,2.5),fill=lamp(0xc4d3f2,.66),rim=lamp(0xffd0a0,.85);
   key.castShadow=true;key.shadow.mapSize.set(2048,2048);key.shadow.bias=-.00016;
   const target=v(),pan=v(),ray=v();
   let azimuth=0,elevation=0,scale=1,w=1,h=1,lastWidth=0,lastHeight=0;
