@@ -14,7 +14,7 @@ if (!takes || basename(out) !== "trumpet" || existsSync(out)) throw Error("Expec
 const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 const put = (from, to) => copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
 
-const score = hash(join(notes, "trumpet-voluntary.tsv")), shared = ["device.txt", "slots.json", "lobes.json"], models = ["silver", "linear"];
+const score = hash(join(notes, "trumpet-voluntary.tsv")), shared = ["device.txt", "slots.json", "lobes.json"], models = ["silver", "gold", "linear"];
 const files = Object.fromEntries([...shared, ...models.map(id => id + "/index.json")].map(name => [name, hash(join(takes, name))]));
 const parts = models.flatMap(id => {
   const take = JSON.parse(readFileSync(join(takes, id, "index.json")));

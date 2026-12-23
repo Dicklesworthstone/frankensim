@@ -55,7 +55,7 @@ test("G1 · soft normals follow a round wall and keep the edge of its cut", () =
 });
 
 const takes = process.env.TRUMPET_TAKES;
-for (const id of ["silver", "linear"]) test(`G2 · every held note of the ${id} take sounds on its written pitch`, { skip: !takes }, () => {
+for (const id of ["silver", "gold", "linear"]) test(`G2 · every held note of the ${id} take sounds on its written pitch`, { skip: !takes }, () => {
   // The player sets the lips' own frequency up to 5 % off the note. The tube decides what sounds.
   const take = JSON.parse(readFileSync(join(takes, id, "index.json"))), { seconds, pages, fields, scale } = take.sample, size = seconds * take.rate;
   const cup = new Float32Array(pages.length * size), k = fields.findIndex(([name]) => name === "cup");
@@ -80,4 +80,32 @@ for (const id of ["silver", "linear"]) test(`G2 · every held note of the ${id} 
     if (Math.abs(cents) > 45) off.push(`${on} s ${name} ${cents.toFixed(0)} cents`);
   }
   assert.ok(held > 60, `${held}`); assert.deepEqual(off, []);
+});
+
+test("G2 · each metal shakes most on the note nearest to the pitch at which its bell rings by itself", { skip: !takes }, () => {
+  // Nobody set how far a rim moves on a note. The ring comes from the weight and stiffness of the metal, the motion from the solve.
+  const most = {};
+  for (const id of ["silver", "gold"]) {
+    const take = JSON.parse(readFileSync(join(takes, id, "index.json"))), { moving, phases, places, step, bell, score } = take;
+    const lips = take.sample.fields.length, fields = lips + bell.modes.length, w = 3 + fields, per = Math.round(moving.seconds / step), sums = {};
+    const pages = moving.pages.map((digest, i) => {
+      const packed = readFileSync(join(takes, id, `m${i}.gz`)); assert.equal(sha(packed), digest);
+      const b = gunzipSync(packed), count = b.readUInt32LE(0), tip = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4) + count * phases * places.length;
+      assert.equal(tip + count * phases * fields, b.byteLength); return { b, tip };
+    });
+    for (const [on, stop, name] of score) if (stop - on > .2) for (let c = Math.ceil((on + .1) / step); c * step < stop - .04; c++) {
+      const { b, tip } = pages[Math.floor(c / per)], row = c % per; let power = 0;
+      for (let j = 0; j < phases; j++) {
+        let rim = 0;
+        for (let m = lips; m < fields; m++) rim += b.readFloatLE(8 + 4 * (row * w + 3 + m)) * b.readInt8(tip + (row * phases + j) * fields + m);
+        power += rim * rim / phases;
+      }
+      (sums[name.replace("'", "")] ??= []).push(Math.sqrt(power));
+    }
+    const pitch = name => { const [, l, flat, o] = /^([A-G])(b?)(\d)/.exec(name); return 440 * 2 ** ((12 * (Number(o) + 1) + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[l] - (flat ? 1 : 0) - 69) / 12); };
+    const mean = Object.entries(sums).map(([name, a]) => [name, a.reduce((x, y) => x + y) / a.length]), away = name => Math.abs(Math.log(pitch(name) / bell.modes[0].hz));
+    most[id] = mean.reduce((a, b) => b[1] > a[1] ? b : a)[0];
+    assert.equal(most[id], mean.map(([name]) => name).reduce((a, b) => away(b) < away(a) ? b : a), JSON.stringify(mean));
+  }
+  assert.notEqual(most.silver, most.gold);
 });

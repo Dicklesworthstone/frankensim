@@ -6,8 +6,13 @@ export type Take={
   moving:{seconds:number;control:number;pages:string[]};
   sample:{seconds:number;fields:[string,string][];scale:number[];pages:string[]};
   body:{step:number;columns:[string,string][];scale:number[];page:string};
+  bell:Bell;
   score:Note[];scoreHash:string;audio:Record<string,string>;
 };
+/** The bell as an elastic shell: places counted in mm back from the rim, and how each mode moves them, along the axis and outwards,
+ *  for one unit of the rim's travel along the axis. */
+export type Bell={metal:string;grams:number;wall_mm:number;young_GPa:number;density:number;from_rim:number[];braces:number[];
+  modes:{hz:number;q:number;along:number[];out:number[]}[]};
 /** Columns of the player's body. Six for each finger follow from `finger`, in the order pad place, piston, pad force, flexor, extensor, curl. */
 export const BODY={left:0,right:1,recoil:2,muscle:3,descent:4,out:5,in:6,jaw:7,blade:8,press:9,corners:10,finger:11} as const;
 /** Order of the quantities stored at the lips. */
@@ -23,6 +28,8 @@ export type Vibration={
   peak:number;
   air(phase:number,place:number):number;
   tip(phase:number,field:number):number;
+  /** How far one mode of the bell moves the rim along the axis, µm. */
+  bell(phase:number,mode:number):number;
 };
 
 export async function bytes(url:string,sha?:string,signal?:AbortSignal):Promise<ArrayBuffer>{
@@ -70,7 +77,7 @@ export class Pages{
   revision=0;
   private moving:Shelf<Moving>;private samples:Shelf<Int16Array[]>;
   constructor(readonly base:string,readonly take:Take,failed:(e:unknown)=>void){
-    const changed=()=>{this.revision++;},n=take.places.length,w=3+take.sample.fields.length;
+    const changed=()=>{this.revision++;},n=take.places.length,w=3+take.sample.fields.length+take.bell.modes.length;
     this.moving=new Shelf(9,take.moving.pages.length,async i=>{
       const b=await opened(await bytes(`${base}m${i}.gz`,take.moving.pages[i]));
       const [count,turns]=new Uint32Array(b,0,2) as unknown as [number,number];
@@ -143,13 +150,14 @@ export class Pages{
   vibration(frame:number):Vibration|undefined{
     const {step,phases,places}=this.take,t=frame/this.take.rate,i=Math.floor(t/this.take.moving.seconds),p=this.moving.get(i);
     if(!p)return;
-    const n=places.length,f=this.take.sample.fields.length,w=3+f,c=Math.min(p.count-1,Math.floor((t-i*this.take.moving.seconds)/step));
+    const n=places.length,lips=this.take.sample.fields.length,f=lips+this.take.bell.modes.length,w=3+f,c=Math.min(p.count-1,Math.floor((t-i*this.take.moving.seconds)/step));
     const h=p.head.subarray(c*w,(c+1)*w),A=c*phases*n,B=c*phases*f;
     const mix=(data:Int8Array,at:number,row:number,k:number,phase:number)=>{
       const q=(phase-Math.floor(phase))*phases,a=Math.floor(q)%phases,b=(a+1)%phases,u=q-Math.floor(q);
       return data[at+a*row+k]!*(1-u)+data[at+b*row+k]!*u;
     };
-    return{start:h[0]!,period:h[1]!,peak:127*h[2]!,air:(phase,k)=>h[2]!*mix(p.air,A,n,k,phase),tip:(phase,k)=>h[3+k]!*mix(p.tip,B,f,k,phase)};
+    return{start:h[0]!,period:h[1]!,peak:127*h[2]!,air:(phase,k)=>h[2]!*mix(p.air,A,n,k,phase),tip:(phase,k)=>h[3+k]!*mix(p.tip,B,f,k,phase),
+      bell:(phase,k)=>h[3+lips+k]!*mix(p.tip,B,f,lips+k,phase)};
   }
   /** One quantity at the lips over `count` frames ending at `end`; undefined while a page is missing. */
   history(field:number,end:number,count:number,out=new Float32Array(count)):Float32Array|undefined{

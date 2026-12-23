@@ -5,13 +5,13 @@
 <meta name="theme-color" content="#f4ecdc">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Ccircle cx='18' cy='18' r='17' fill='%23691c2a'/%3E%3Cpath fill='none' stroke='%23f4ecdc' stroke-width='2.2' stroke-linecap='round' d='M7 18h15c4 0 6-3 7-7v14c-1-4-3-7-7-7M12 14v8M16 14v8M20 14v8'/%3E%3C/svg%3E">
 <title>Trumpet · Trumpet Voluntary — FrankenSim</title>
-<meta name="description" content="Hear Clarke’s Trumpet Voluntary from two simulated lips and 1.39 m of tube. Slow it down 400 times and follow a pressure wave from the mouth to the church.">
+<meta name="description" content="Hear Clarke’s Trumpet Voluntary from two simulated lips and 1.38 m of tube. Slow it down 400 times and follow a pressure wave from the mouth to the church.">
 <link rel="canonical" href="https://frankensim.org/trumpet/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="FrankenSim">
 <meta property="og:url" content="https://frankensim.org/trumpet/">
 <meta property="og:title" content="Trumpet · Trumpet Voluntary — FrankenSim">
-<meta property="og:description" content="Two simulated lips, 1.39 m of tube and a church. Hear the piece, then follow one vibration at a four-hundredth of its speed.">
+<meta property="og:description" content="Two simulated lips, 1.38 m of tube and a church. Hear the piece, then follow one vibration at a four-hundredth of its speed.">
 <meta property="og:image" content="https://frankensim.org/trumpet/trumpet.jpg">
 <meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
@@ -19,7 +19,7 @@
 <meta property="og:image:alt" content="A silver B-flat trumpet cut open to show the pressure wave inside its tube">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Trumpet · Trumpet Voluntary — FrankenSim">
-<meta name="twitter:description" content="Two simulated lips, 1.39 m of tube and a church. Hear the piece, then follow one vibration at a four-hundredth of its speed.">
+<meta name="twitter:description" content="Two simulated lips, 1.38 m of tube and a church. Hear the piece, then follow one vibration at a four-hundredth of its speed.">
 <meta name="twitter:image" content="https://frankensim.org/trumpet/trumpet.jpg">
 <meta name="twitter:image:alt" content="A silver B-flat trumpet cut open to show the pressure wave inside its tube">
 </head>
@@ -33,12 +33,12 @@
   <h1>Trumpet</h1>
   <div class="piece"><h2>Trumpet Voluntary</h2><p>Jeremiah Clarke, about 1700. The trumpet part, solved from breath to church. <button class="text" id="draft">First draft</button></p></div>
   <div class="choose"><label for="model">What is solved</label>
-    <select id="model"><option value="silver">Silver-plated brass</option><option value="linear">Same player, air that cannot steepen</option></select></div>
+    <select id="model"><option value="silver">Silver-plated brass</option><option value="gold">Solid 14-karat gold</option><option value="linear">Same player, air that cannot steepen</option></select></div>
 </div>
 <div class="shell">
   <div class="stage">
     <nav aria-label="Views" id="views">
-      <button data-view="trumpet" aria-pressed="true">Trumpet</button><button data-view="player">Player</button><button data-view="chest">Lungs</button><button data-view="mouth">Mouth</button><button data-view="lips">Lips</button><button data-view="hands">Hands</button><button data-view="valves">Valves</button><button data-view="wave">Tube</button><button data-view="slots">Resonances</button><button data-view="colour">Tone</button><button data-view="air">Air</button><button data-view="power">Power</button>
+      <button data-view="trumpet" aria-pressed="true">Trumpet</button><button data-view="player">Player</button><button data-view="chest">Lungs</button><button data-view="mouth">Mouth</button><button data-view="lips">Lips</button><button data-view="hands">Hands</button><button data-view="valves">Valves</button><button data-view="wave">Tube</button><button data-view="slots">Resonances</button><button data-view="colour">Tone</button><button data-view="wall">Metal</button><button data-view="air">Air</button><button data-view="power">Power</button>
     </nav>
     <div id="scene">
       <canvas id="space" aria-label="Trumpet in three dimensions. Drag to turn, scroll to zoom."></canvas>
@@ -89,11 +89,14 @@
 <p>With the valves up, the tube answers strongly at a ladder of pitches. In <strong>Resonances</strong>, each peak is one rung. The lips pick the rung and the valves move the whole ladder down by one, two or three semitones.</p>
 <h3>Why a loud trumpet is bright</h3>
 <p>The pressure in the cup of a loud trumpet is strong enough to change the air it travels through. A crest is warmer than a trough, so it runs a little faster. Over the length of the tube the front of the wave grows steep, and a steep front is rich in high harmonics. Choose <strong>Same player, air that cannot steepen</strong> to hear the same lips and breath without this effect.</p>
+<h3>A trumpet of solid gold</h3>
+<p>Choose <strong>Solid 14-karat gold</strong> and the piece is solved again with the heavier metal. The bell weighs 295 g and not 185 g, so by itself it rings at 398 Hz and not at 590 Hz. The brass bell therefore shakes most on the D and the gold one on the low F. Open <strong>Metal</strong> on a D: the brass rim moves nine times as far as the gold one. The gold valves are heavier too, and rise a little later.</p>
+<p>The sound changes by very little. On the D, where the two differ most, the brass takes about 1 dB from some of the high harmonics. On most notes the difference stays under half a decibel.</p>
 <h3>The player</h3>
 <p>Muscles turn the finger bones until the pads press the pistons home. The tongue closes the way out of the mouth and the lungs push behind it. <strong>Lungs</strong>, <strong>Mouth</strong> and <strong>Hands</strong> show that body at the moment you hear.</p>
 <h3 id="draftNote">What this first draft is</h3>
 <p>A study program written in Python computed this take. FrankenSim’s own blocks for the lips, the tube and the bell are written from the same equations, but they have not been built yet and took no part in this sound. A take from them will replace this one.</p>
-<p>It does not yet pass for a recording of a trumpet. The low F is about a quarter of a semitone flat, and long notes move less than a player’s do.</p>
+<p>It does not yet pass for a recording of a trumpet. Long notes move less than a player’s do, and the trill sounds more like separate notes than one.</p>
 <h3>How to look around</h3>
 <p>Drag to turn a view and scroll or pinch to zoom. The arrow keys step by one sample, or by a second with Shift. The space bar plays and pauses. At full speed, moving waves are shown about once a second, like a stroboscope. Slowed down, they are exact.</p>
 <p><a href="./method.md">Methods, sources and limits</a></p>

@@ -1,6 +1,6 @@
 // The flat pictures. Each reads the solved take through take.ts and draws it to scale where a scale is named.
 import {radiusAt,smoothRadius,type Bore} from "./model";
-import {DRIVE,TIP,type Take,type Vibration} from "./take";
+import {DRIVE,TIP,type Bell,type Take,type Vibration} from "./take";
 
 const {PI,abs,cos,exp,hypot,log10,max,min,round,sin,sqrt}=Math,TAU=2*PI;
 export const ink={text:"#f3ead8",dim:"#b8ab97",faint:"rgba(243,234,216,.16)",hair:"rgba(243,234,216,.08)",brass:"#f0c36a",high:"#ff7d5e",low:"#62adff",
@@ -332,7 +332,7 @@ function levels(v:Vibration,take:Take,field:number,l?:Lobes){
   }
   return out;
 }
-export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,ghost?:Vibration){
+export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,ghost?:Vibration,versus=""){
   const m={l:w<640?34:58,r:w<640?14:40,t:118,b:52},rows=[levels(v,take,TIP.cup),levels(v,take,TIP.bell,l)],f0=take.rate/v.period,n=rows[0]!.length;
   const X=(k:number)=>m.l+(w-m.l-m.r)*(k+.5)/n,Y=(d:number)=>m.t+(h-m.b-m.t)*max(0,min(1,-d/60)),db=(r:number[])=>{const top=max(...r,1e-30);return r.map(x=>20*log10(max(x,1e-30)/top));};
   for(const d of [0,-20,-40,-60]){line(c,ink.hair,1,()=>{c.moveTo(m.l,Y(d));c.lineTo(w-m.r,Y(d));});text(c,d?`−${-d}`:"0 dB",m.l-8,Y(d),ink.dim,10,"right",MONO);}
@@ -343,8 +343,81 @@ export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,g
   });
   for(let k=0;k<n;k++)if(w>=640||k%2===0)text(c,String(k+1),X(k),h-m.b+15,ink.dim,11,"center",MONO);
   text(c,`Harmonics of ${f0.toFixed(0)} Hz`,m.l,h-14,ink.dim,11);
-  let x=w-m.r;for(const s of [...sets,...(ghost?[{color:ink.ghost,name:"Bell, air that cannot steepen"}]:[])].reverse()){c.font=`11px ${SANS}`;const wide=c.measureText(s.name).width;text(c,s.name,x,h-14,ink.text,11,"right");c.fillStyle=s.color;c.fillRect(x-wide-16,h-18,9,9);x-=wide+32;}
+  let x=w-m.r;for(const s of [...sets,...(ghost?[{color:ink.ghost,name:"Bell: "+versus}]:[])].reverse()){c.font=`11px ${SANS}`;const wide=c.measureText(s.name).width;text(c,s.name,x,h-14,ink.text,11,"right");c.fillStyle=s.color;c.fillRect(x-wide-16,h-18,9,9);x-=wide+32;}
 }
+
+// --- The metal of the bell ----------------------------------------------------------------------------------------------------
+export type Wall={take:Take;v:Vibration;name:string;color:string};
+/** How many times too large the motion of the metal is drawn. The same for every metal, so that two can be compared by eye. */
+export const SWELL=2000;
+/** The bell's outline and mode shapes at places close enough for a smooth line: the solver's places, joined. */
+const fine=new WeakMap<Bell,{from:number[];radius:number[];modes:{along:number[];out:number[]}[]}>();
+function fineBell(bore:Bore,bell:Bell){
+  const have=fine.get(bell);if(have)return have;
+  const wall=smoothRadius(bore.chain),d=bell.from_rim,last=d.length-1,spots:number[]=[];
+  for(let i=0;i<last;i++)for(let j=0;j<4;j++)spots.push(i+j/4);
+  spots.push(last);
+  const at=(a:number[])=>spots.map(s=>{const i=min(last-1,s|0);return a[i]!+(a[i+1]!-a[i]!)*(s-i);}),from=at(d);
+  const made={from,radius:from.map(x=>wall(bore.total-x)),modes:bell.modes.map(e=>({along:at(e.along),out:at(e.out)}))};
+  fine.set(bell,made);return made;
+}
+const rimAt=(q:Wall,phase:number)=>q.take.bell.modes.reduce((a,_,m)=>a+q.v.bell(phase,m),0);
+/** The solved motion of the bell: its section, the rim in time, and the rim's motion at each harmonic beside the metal's own rings. */
+export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,ghost?:Wall){
+  const narrow=w<700,low=narrow?.34*h:.3*h,side=narrow?0:min(330,.3*w),bell=q.take.bell,L=bore.total,reach=bell.from_rim[0]!;
+  // Section, to scale, with the motion enlarged.
+  const m={l:narrow?20:40,r:narrow?34:54,t:112},W=w-side-m.l-m.r,H=h-low-m.t-18,k=min(W/(reach+14),H/134),x1=m.l+W,y0=m.t+H/2,big=SWELL/1000*k;
+  const {from,radius,modes}=fineBell(bore,bell),shape=(p:number)=>{
+    const a=modes.map((_,j)=>q.v.bell(p,j));
+    return radius.map((r,i)=>{let along=0,out=0;modes.forEach((e,j)=>{along+=a[j]!*e.along[i]!;out+=a[j]!*e.out[i]!;});return[x1-from[i]!*k+along*big,r*k+out*big] as const;});
+  };
+  const outline=(p:readonly (readonly [number,number])[],s:number)=>()=>p.forEach(([x,r],i)=>i?c.lineTo(x,y0-s*r):c.moveTo(x,y0-s*r));
+  const still=radius.map((r,i)=>[x1-from[i]!*k,r*k] as const),now=shape(phase);
+  c.beginPath();outline(now,1)();for(let i=now.length-1;i>=0;i--)c.lineTo(now[i]![0],y0+now[i]![1]);c.closePath();c.fillStyle="#241c28";c.fill();
+  for(let j=0;j<24;j++){const p=shape(j/24);for(const s of [1,-1])line(c,css(hex(q.color),.1),2,outline(p,s));}
+  for(const s of [1,-1]){line(c,ink.faint,1.2,outline(still,s),[4,5]);line(c,q.color,narrow?2.6:3.6,outline(now,s));}
+  for(const d of bell.braces){
+    const x=x1-d*k,r=radiusAt(bore.chain,L-d)*k;
+    c.beginPath();c.moveTo(x,y0+r+5);c.lineTo(x-7,y0+r+17);c.lineTo(x+7,y0+r+17);c.closePath();c.fillStyle=ink.dim;c.fill();
+    if(!narrow)text(c,"brace",x,y0+r+28,ink.dim,11,"center");
+  }
+  const peak=(g:Wall)=>{let a=0;for(let j=0;j<24;j++)a=max(a,abs(rimAt(g,j/24)));return a;},mine=peak(q),theirs=ghost?peak(ghost):0;
+  text(c,`Motion drawn ${SWELL.toLocaleString("en-US")} times too large`,m.l,h-low-(narrow?28:8),ink.dim,11);
+  // The rim over two vibrations.
+  const box=narrow?undefined:{x:w-side+18,y:m.t+26,w:side-44,h:min(170,H-100)},most=max(1,mine,theirs)*1.08;
+  if(box){
+    const N=160,mid=box.y+box.h/2,X=(u:number)=>box.x+box.w*u,Y=(a:number)=>mid-box.h/2*a/most,course=(g:Wall)=>()=>{for(let j=0;j<=N;j++){const y=Y(rimAt(g,phase+2*(j/N-1)));if(j)c.lineTo(X(j/N),y);else c.moveTo(X(0),y);}};
+    text(c,"Rim, in and out",box.x,box.y-14,ink.text,12);text(c,`±${mine.toFixed(mine<1?2:1)} µm`,box.x+box.w,box.y-14,ink.text,12,"right",MONO);
+    line(c,ink.faint,1,()=>{c.moveTo(box.x,mid);c.lineTo(box.x+box.w,mid);});
+    if(ghost)line(c,ghost.color,1.5,course(ghost),[5,4]);
+    line(c,q.color,2,course(q));
+    let y=box.y+box.h+22;
+    for(const g of ghost?[q,ghost]:[q]){
+      c.fillStyle=g.color;c.fillRect(box.x,y-4,10,8);text(c,g.name,box.x+18,y,ink.text,12);
+      text(c,`${g.take.bell.grams.toFixed(0)} g`,box.x+box.w,y,ink.dim,11,"right",MONO);y+=20;
+    }
+  }
+  // Each harmonic of the note, as far as it moves the rim. Triangles mark where the metal rings by itself.
+  const f0=q.take.rate/q.v.period,top=4400,base=h-34,crown=h-low+30,X=(f:number)=>m.l+34+(w-m.l-34-(narrow?16:40))*f/top,Y=(a:number)=>base-(base-crown)*max(0,min(1,(log10(max(a,1e-9))+3)/4));
+  for(const [a,name] of [[10,"10 µm"],[1,"1"],[.1,"0.1"],[.01,"0.01"]] as const){line(c,ink.hair,1,()=>{c.moveTo(m.l+34,Y(a));c.lineTo(X(top),Y(a));});text(c,name,m.l+28,Y(a),ink.dim,10,"right",MONO);}
+  for(let f=1000;f<=4000;f+=1000)text(c,f+(f===4000?" Hz":""),X(f),base+15,ink.dim,11,"center");
+  const sticks=(g:Wall,dx:number,width:number)=>{
+    const f=g.take.rate/g.v.period;
+    for(let n=1;n<12&&n*f<=top;n++){
+      let a=0,b=0;for(let j=0;j<24;j++){const r=rimAt(g,j/24)/12;a+=r*cos(TAU*n*j/24);b+=r*sin(TAU*n*j/24);}
+      const s=hypot(a,b);if(s>1e-3)line(c,g.color,width,()=>{c.moveTo(X(n*f)+dx,base);c.lineTo(X(n*f)+dx,Y(s));});
+    }
+  };
+  if(ghost)sticks(ghost,4,2.5);sticks(q,ghost?-3:0,narrow?4:6);
+  for(const g of ghost?[ghost,q]:[q])for(const e of g.take.bell.modes)if(e.hz<top){
+    const x=X(e.hz);c.beginPath();c.moveTo(x,crown-8);c.lineTo(x-6,crown-19);c.lineTo(x+6,crown-19);c.closePath();
+    // A name stands on the side where the other metal has no triangle.
+    const left=e.hz>.75*top||!!ghost?.take.bell.modes.some(o=>o.hz>e.hz&&X(o.hz)-x<90);
+    if(g===q){c.fillStyle=g.color;c.fill();if(!narrow||e===g.take.bell.modes[0]&&!left)text(c,`rings at ${e.hz.toFixed(0)} Hz`,x+(left?-11:11),crown-15,ink.text,11,left?"right":"left");}else line(c,g.color,1.5,()=>{c.moveTo(x,crown-8);c.lineTo(x-6,crown-19);c.lineTo(x+6,crown-19);c.closePath();});
+  }
+  text(c,`How far the rim moves at the harmonics of ${f0.toFixed(0)} Hz`,narrow?m.l:X(top),h-low-8,ink.dim,11,narrow?"left":"right");
+}
+const hex=(s:string)=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16));
 
 // --- Where the breath goes ----------------------------------------------------------------------------------------------------
 export function budget(v:Vibration,take:Take,l:Lobes,lungs:number){

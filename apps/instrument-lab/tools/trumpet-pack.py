@@ -9,9 +9,11 @@ TAKE holds what the solver wrote, sample by sample:
     film.f32    pressure at the places listed in film.json, every `every` frames
     rows.f64    the player's control rows, one a millisecond
     body.f32    the player's lungs, mouth and fingers, columns named in body.json
+    bell.f32    how far each mode of the bell moves its rim along the axis, um;
+                bell.json holds the modes' shapes for one unit of that travel
 
 OUT must be new. It receives index.json, moving pages (ten seconds each: the
-controls, and one whole vibration of the air and the lips every 40 ms), sample
+controls, and one whole vibration of the air, lips and bell every 40 ms), sample
 pages (two seconds each: the lips at every frame), one page with the player's
 body for the whole piece and the microphones as FLAC.
 Nothing is shaped here. Values are only rounded, and each rounding step is
@@ -79,15 +81,21 @@ def main() -> None:
     frames = np.memmap(take / "frames.f32", "<f4", "r").reshape(-1, 9)
     field = np.memmap(take / "film.f32", "<f4", "r").reshape(-1, len(places))
     rows = np.fromfile(take / "rows.f64", "<f8").reshape(-1, 12)
+    bell = json.loads((take / "bell.json").read_text())
+    modes = np.memmap(take / "bell.f32", "<f4", "r").reshape(-1, len(bell["modes"]))
     total = len(frames)
+    if len(modes) != total:
+        raise SystemExit("bell.f32 does not belong to this take")
     seconds = total / RATE
     out.mkdir()
 
     lips = np.sqrt(rows[:, 5] / np.maximum(rows[:, 4], 1e-12)) / (2 * np.pi)
     count = int(np.ceil(seconds / STEP))
-    head = np.zeros((count, 3 + len(TIP)), np.float32)
+    # The lips' columns, then one for each mode of the bell.
+    columns = [(frames, column) for column, _, _ in TIP] + [(modes, m) for m in range(len(bell["modes"]))]
+    head = np.zeros((count, 3 + len(columns)), np.float32)
     air = np.zeros((count, PHASES, len(places)), np.int8)
-    tip = np.zeros((count, PHASES, len(TIP)), np.int8)
+    tip = np.zeros((count, PHASES, len(columns)), np.int8)
     gap = np.array(frames[:, 4])
     for c in range(count):
         at = min(int(c * STEP * RATE), total - 2900)
@@ -102,8 +110,8 @@ def main() -> None:
         head[c, :3] = start, long, peak / 127
         air[c] = np.rint(127 * wave / peak)
         i = np.minimum(t.astype(int), total - 2)
-        for k, (column, _, _) in enumerate(TIP):
-            x = frames[i, column] + (t - i) * (frames[i + 1, column] - frames[i, column])
+        for k, (data, column) in enumerate(columns):
+            x = data[i, column] + (t - i) * (data[i + 1, column] - data[i, column])
             top = float(np.abs(x).max()) + 1e-9
             head[c, 3 + k] = top / 127
             tip[c, :, k] = np.rint(127 * x / top)
@@ -146,6 +154,7 @@ def main() -> None:
         "moving": {"seconds": MOVING, "control": CONTROL / 1000, "pages": moving},
         "sample": {"seconds": SAMPLE, "fields": [[n, u] for _, n, u in TIP], "scale": scale, "pages": sample},
         "body": body,
+        "bell": bell,
         "score": notes(score),
         "scoreHash": digest(score),
         "audio": audio,

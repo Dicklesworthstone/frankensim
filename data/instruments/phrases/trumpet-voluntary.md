@@ -2,9 +2,9 @@
 
 ## What this first draft is
 
-The take on the page was computed by a study program written in Python. FrankenSim's own blocks for the same physics are written: a
+The takes on the page were computed by a study program written in Python. FrankenSim's own blocks for the same physics are written: a
 finite-amplitude wave line, a valve of two flaps, an open end. They have not been compiled, and none of them made this sound. The
-program and the blocks use the same equations and read the same device file. A take from the blocks will replace this one.
+program and the blocks use the same equations and read the same device file. A take from the blocks will replace these.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times and
 how strongly some of them are played. It did not decide tone, loudness or tuning.
@@ -18,23 +18,63 @@ the bell, and the dashed line spreads out.
 **Resonances** shows why one tube gives many notes. The lips pick a peak, and the valves move all of the peaks down. **Tone** compares
 the harmonics inside the bell with those that leave it.
 
+**Metal** shows the bell moving, 2,000 times too large. Stop on a D and tick **Compare with 14K gold**. Then do the same on the low F.
+The two metals trade places.
+
 **Next tongue stroke** in **Mouth** stops where the blade of the tongue meets the ridge behind the teeth. The breath pressure builds
 behind it before the note. **Next breath** in **Lungs** shows how little time the piece leaves: most breaths are over within half a
 second. **Bones and tendons** in **Hands** shows the pull of both tendons of each valve finger, in newtons.
 
 ## The instrument
 
-The bore from the rim of the cup to the bell is the 34-station profile `trumpet-open.head`, taken from the example trumpet of the
-openwind 0.12.4 package. Its maker is not stated there. It stands in for a measured B-flat trumpet. Three departures were made:
+Nobody has published the whole bore of one modern B-flat trumpet with its measured resonances. This bore is a reconstruction:
 
-- The lips reach 2.5 mm into the cup, so the air column starts there. This is a choice.
-- The tuning slide was pushed in until the open tube tunes near A4 = 440 Hz. The air column with all valves up is 1.392 m long. A
+- It starts from the 34-station profile `trumpet-open.head`, the example trumpet of the openwind 0.12.4 package. Its maker is not
+  stated there.
+- The leadpipe is the mean of 13 pipes measured by J. Buick and others, *Distinguishing between similar tubular objects using pulse
+  reflectometry: a study of trumpet and cornet leadpipes*, Meas. Sci. Technol. 13 (2002), figure 8.
+- The radius was then changed smoothly, by a few percent, until the first twelve resonances and their heights agree with those that
+  J.-F. Petiot and others measured on a real B-flat trumpet (2025, figure 6). The sound of a trumpet had no part in this fit.
+- The lips reach 1 mm into the cup, so the air column starts there. This is a choice.
+- The tuning slide was pushed in until the open tube tunes near A4 = 440 Hz. The air column with all valves up is 1.378 m long. A
   player does the same before a concert.
 - The valve loops come from `trumpet-bach-strad37-authored-v1`. That geometry was drawn from photographs and published dimensions and
   was not measured.
 
 A valve opens two holes in the tube while its piston travels 16.5 mm. Part of the way down, the straight path and the loop both leak,
 and the solve carries that state.
+
+## The bell, in brass and in gold
+
+The bell is an elastic shell of revolution, 0.48 mm thick, from the end of its bow to the rim, with a 2.4 mm wire in the rim. Two
+braces hold it, 167 and 388 mm from the rim. Its shapes of vibration were solved first, with stretching, bending and the shell's own
+weight. During the piece the pressure of the air inside pushes on each shape, and the moving wall pushes air back into the tube.
+
+| | Brass | 14-karat gold |
+|---|---|---|
+| Stiffness (Young's modulus) | 110 GPa | 80 GPa |
+| Density | 8,525 kg/m³ | 13,600 kg/m³ |
+| Bell from the bow to the rim | 185 g | 295 g |
+| The bell sliding on its braces | 590 Hz | 398 Hz |
+| Next rings | 3,640 and 6,231 Hz | 2,455 and 4,202 Hz |
+| Rim's travel on D (587 Hz), rms | 4.7 µm | 0.5 µm |
+| Rim's travel on the low F (349 Hz), rms | 1.2 µm | 2.7 µm |
+| Moving mass of a piston | 45 g | 70 g |
+| Piston half way down and half way up after the finger starts | 14 and 20 ms | 16 and 25 ms |
+
+The brass card is C26000 from MIL-HDBK-698A and the gold card is `gold-14k-px0314`, both in `data/matdb`. The wall is Bach's 0.019 inch.
+The rim wire is an estimate. The joints and the hands take energy with a loss factor of 0.1, as in the bells that T. R. Moore and
+others measured (J. Acoust. Soc. Am. 138, 2015). Both metals have the same shape,
+thickness, braces, springs and loss, so that only the numbers of the metal differ.
+
+Measured on steady notes, the metal changes the pitch by less than a cent. On D the brass bell takes up to 1.6 dB from single high
+harmonics and 0.4 dB from the whole sound. On other notes brass changes the whole by 0.4 dB at the most, and gold by 0.1 dB. That is a
+small difference, and it is what these equations give. The page does not enlarge it.
+
+A trumpet of solid gold would weigh about 1.7 kg and not 1.1 kg, an estimate from the drawn parts. The left arm would carry that. The
+silver plating of the brass trumpet is drawn and not solved. How the two metals pass heat and how rough they are changes nothing that
+can be heard here, and that is left out. Only motions that are the same all round the bell are solved. The rim can also bend into an oval,
+and a bell that is not perfectly round would excite that. It is missing.
 
 ## The solve
 
@@ -45,11 +85,7 @@ One run of 80.6 s starts from rest and takes 192,000 steps a second. It holds:
   1200 (1996), doi:10.1121/1.414601;
 - a jet through the slit between them, with viscous drag when the slit is nearly shut and turbulent noise when it flows;
 - waves in both directions along the tube, each travelling at a speed set by its own pressure, with friction and heat loss at the walls;
-- three valves with their loops, and the load of the open air at the bell.
-
-A wall that vibrates is not in the solve yet, so silver, brass and gold would sound the same. There is no 14-karat gold version on
-the page for that reason.
-
+- three valves with their loops, the elastic wall of the bell, and the load of the open air at its mouth.
 ## The player
 
 The note list `trumpet-voluntary.tsv` has 173 notes, read by eye and ear from the recording. Its columns are the onset in seconds, the
@@ -59,8 +95,8 @@ the organ blur them by some hundredths of a second.
 
 | What | Value | Kind |
 |---|---|---|
-| Lung pressure | 13 Pa for each hertz of the note; mostly 5 to 11 kPa, 15.4 kPa at the most | choice; N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest |
-| Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency; 1.3 times that at F4 | choice; the rule is Adachi and Sato's, the mass is larger |
+| Lung pressure | 13 Pa for each hertz of the note, 1.4 times that on the low F; 16.1 kPa at the most | choice; N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The low F is set so that the level climbs with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
+| Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency | choice; the rule is Adachi and Sato's, the mass is larger |
 | Lips' own frequency against the note | 0.95 to 1.02 | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
 | Breath at the start of a tongued note | 45 % above the note's own, gone after 0.14 s | choice, from the shape of the recording's tongued notes |
@@ -80,15 +116,22 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 
 ## The church
 
-The three seats are 2.7, 4.0 and 6.3 m from the bell in a rectangular church of 11 by 24 by 9.5 m. The bell points down the nave, and
-its beam is the field of the solved bell in open air. Sound falls by 60 dB in about 2.4 s at the third row. The walls, floor and vault
-absorb as textbook tables say, and the sources of those tables still have to be entered. Pillars, benches and people are missing.
-Two microphones stand at each seat, 42, 50 and 55 cm apart from front to back. All seats share one gain, so the nave is quieter.
+The three seats are 2.7, 4.0 and 6.3 m from the bell in a church of 11 by 24 by 9.5 m. The bell points down the nave, and its beam is
+the field of the solved bell in open air. The size is a choice. The walls are brick, the floor carries pews with people in them, and
+the ceiling is plaster on lath. Each absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
+hyperphysics.gsu.edu/hbase/Acoustic/revmod.html).
+
+None of the surfaces is flat. Piers stand 25 cm out of the walls, beams 30 cm out of the ceiling, and people sit 45 cm above the
+floor. These depths are choices. A surface of two levels returns two arrivals in the mirror direction and scatters the rest, and the
+church follows both: the mirrored paths one by one, the scattered ones as rays. For the scattered part the energy is computed, and the
+fine detail of the wave is not.
+
+In the first row the sound falls by 60 dB in 3.5 s at 125 Hz, 1.7 s at 1 kHz and 0.9 s at 4 kHz. The sound that comes straight from the
+bell is 0.5 dB weaker than everything that follows it in the first row, 3.4 dB in the third and 7.2 dB down the nave. Two microphones
+stand at each seat, 42, 50 and 55 cm apart from front to back. All seats share one gain, so the nave is quieter.
 
 ## What still differs from a trumpet
 
-- The low F sounds about 25 cents flat.
-- Long notes keep their tone too evenly.
+- Long notes keep their tone too evenly, and several are loudest later than in the recording.
 - The trill sounds more like separate notes than one.
-- The church sounds smaller and harder than the one in the recording.
 - The last listener comparison was made with an earlier take. This take has been compared with the recording by measurement only.

@@ -11,9 +11,9 @@ const press=(b:HTMLElement,on:boolean)=>b.setAttribute("aria-pressed",String(on)
 const put=(id:string,s:string)=>{const e=el(id);if(e.textContent!==s)e.textContent=s;};
 const RATE=48000;
 
-type View="trumpet"|"player"|"chest"|"mouth"|"lips"|"hands"|"valves"|"wave"|"slots"|"colour"|"air"|"power";
+type View="trumpet"|"player"|"chest"|"mouth"|"lips"|"hands"|"valves"|"wave"|"slots"|"colour"|"wall"|"air"|"power";
 const VIEWS:Record<View,{title:string;hint:string;solid?:Focus}>={
-  trumpet:{title:"Trumpet",hint:"With the valves up, the air runs through 1.39 m of tube.",solid:"whole"},
+  trumpet:{title:"Trumpet",hint:"With the valves up, the air runs through 1.38 m of tube.",solid:"whole"},
   player:{title:"Player",hint:"Lips, breath, tongue and three fingers. Each finger moves with its valve.",solid:"player"},
   hands:{title:"Hands",hint:"The right hand plays the valves. The left hand holds the trumpet.",solid:"hands"},
   chest:{title:"Lungs",hint:"Muscles round the ribs and belly press the air out. The diaphragm sinks when the player breathes in.",solid:"chest"},
@@ -23,6 +23,7 @@ const VIEWS:Record<View,{title:string;hint:string;solid?:Focus}>={
   wave:{title:"Pressure along the tube",hint:"Crests run faster than troughs, so the front is still sharp at the bell."},
   slots:{title:"Resonances",hint:"The tube answers at these pitches. The lips choose which one sounds."},
   colour:{title:"Tone",hint:"The bell keeps the low harmonics in and lets the high ones out."},
+  wall:{title:"Metal of the bell",hint:"The sound inside shakes the bell on its braces. It moves most when the note meets the pitch of the metal."},
   air:{title:"Air in front of the bell",hint:"Low harmonics spread in every direction. High ones leave as a beam."},
   power:{title:"Where the breath goes",hint:"Almost all of the breath is spent at the lips and in the tube. Very little leaves as sound."},
 };
@@ -33,7 +34,8 @@ const PHRASES:plot.Phrase[]=[
 ];
 const SEATS:Record<string,{name:string;r:number;angle:number}>={first:{name:"First row",r:2.71,angle:.12},third:{name:"Third row",r:4.02,angle:-.09},nave:{name:"Nave",r:6.3,angle:.035}};
 const MODELS:Record<string,string>={
-  silver:"Silver-plated B-flat trumpet, solved in air that behaves as air does.",
+  silver:"Silver-plated brass, solved in air that behaves as air does.",
+  gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
   linear:"The same lips, breath and fingers in imaginary air where every pressure travels at one speed. The brightness of the loud notes goes.",
 };
 const files=(import.meta.env as Record<string,unknown>).TRUMPET_FILES as Record<string,string>|undefined;
@@ -49,7 +51,13 @@ const pages=()=>kept.get(model);
 const say=(s:string)=>put("notice",s);
 const fail=(e:unknown)=>{console.error(e);say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;};
 const refresh=()=>{shown=-1;};
-const other=()=>model==="linear"?"silver":"linear";
+/** The take a view is compared with. The metal of the bell is compared with the other metal, everything else with the other air. */
+const other=()=>model!=="silver"?"silver":view==="wall"?"gold":"linear";
+const COMPARED:readonly View[]=["wave","colour","wall"];
+const NAMES:Record<string,string>={silver:"Brass",gold:"14K gold",linear:"Brass, air that cannot steepen"};
+const metal=(id:string)=>id==="gold"?"#f2b84b":"#cfd5de";
+const finish=()=>model==="gold"?"gold" as const:"silver" as const;
+function nameCompare(){put("compareName",`Compare with ${model==="linear"?"real air":other()==="linear"?"air that cannot steepen":model==="gold"?"brass":"14K gold"}`);}
 
 async function takeOf(id:string):Promise<Pages>{
   const have=kept.get(id);if(have)return have;
@@ -105,9 +113,8 @@ async function open(){
   btn("retry").hidden=true;say("");wanted=go;ready=false;audio.pause();
   try{
     const p=await takeOf(id);if(mine!==edition)return;
-    if(model!==id){model=id;scene?.build(bore,"silver");}
-    el("caption").textContent=MODELS[id]!;
-    put("compareName",id==="linear"?"Compare with real air":"Compare with air that cannot steepen");
+    if(model!==id){const was=finish();model=id;if(finish()!==was)scene?.build(bore,finish());}
+    el("caption").textContent=MODELS[id]!;nameCompare();
     p.want(cursor,false);refresh();progress();
     const sha=p.take.audio[seat],file=`${id}/${seat}.flac`;
     // The public server checks the file against its digest before it answers a range.
@@ -138,7 +145,8 @@ function change(next:View){
   el("boneLabel").hidden=next!=="hands"||two;
   el("moment").hidden=!limb(next);if(limb(next))put("moment",MOMENT[next as Limbs].text);
   if(next==="hands")showBones();
-  el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!["wave","colour"].includes(next);
+  el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next);
+  nameCompare();if(box("compare").checked&&COMPARED.includes(next)&&bore)void takeOf(other()).then(refresh).catch(fail);
   if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":solid);}
   if(solid&&!scene)put("hint","This view needs WebGL or WebGPU. Every other view works without it.");
 }
@@ -233,7 +241,7 @@ function draw(ms:number){
   if(strobe&&ms-stamp<1000/60-2)return;
   stamp=ms;lastPages=revision();progress();shown=cursor;
   const fine=!strobe;p.want(cursor,fine||view==="lips");
-  const compare=box("compare").checked&&["wave","colour"].includes(view)?kept.get(other()):undefined;compare?.want(cursor,false);
+  const compare=box("compare").checked&&COMPARED.includes(view)?kept.get(other()):undefined;compare?.want(cursor,false);
   const d=p.controls(cursor),v=p.vibration(cursor),shell=document.querySelector<HTMLElement>(".shell")!;
   shell.ariaBusy=String(!d||!v);
   if(!d||!v)return;
@@ -271,7 +279,11 @@ function draw(ms:number){
   else if(view==="wave")plot.tubeView(c,w,h,plot.route(take,bore,down),v,phase,compare?.vibration(cursor));
   else if(view==="air")plot.airView(c,w,h,v,take,lobes,bore,phase,Object.entries(SEATS).map(([id,s])=>({...s,on:id===seat})));
   else if(view==="slots")plot.slotView(c,w,h,slots,slots.z[key]?key:"0",v,take,Math.sqrt(d[DRIVE.stiffness]!/d[DRIVE.mass]!)/(2*Math.PI),sounding);
-  else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,compare?.vibration(cursor));
+  else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,compare?.vibration(cursor),NAMES[other()]);
+  else if(view==="wall"){
+    const wall=(id:string,q:Pages|undefined):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name:NAMES[id]!,color:metal(id)}:undefined;};
+    plot.wallView(c,w,h,bore,wall(model,p)!,phase,wall(other(),compare));
+  }
   else if(view==="power"){
     const past=new Float32Array(160);for(let i=0;i<160;i++){const q=cursor-(159-i)*RATE/40;past[i]=q>0?p.controls(q)?.[DRIVE.lungs]??0:0;}
     plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,d[DRIVE.lungs]!):undefined,d,past);
@@ -303,7 +315,7 @@ function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Pages,q:plot.Li
 function aside(p:Pages,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
   const hz=RATE/v.period,n=plot.pitchName(hz);
   put("noteName",sounding?n.name:"Rest");put("noteHz",sounding?`${hz.toFixed(1)} Hz  ${n.cents>=0?"+":"−"}${Math.abs(n.cents)} cents`:"");
-  put("gap",Math.max(0,2*q.gap).toFixed(2));put("jet",(q.jet*.06).toFixed(0));
+  put("gap",Math.max(0,2*q.gap).toFixed(2));put("jet",String(Math.round(q.jet*.06)||0));
   const [c,w,h]=plot.pen(sheet("detail"));plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
   const [t,tw,th]=plot.pen(sheet("trace"));plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine?strips(p,v,3):undefined)??strobed(v,playing()?performance.now()*.0007:(cursor-v.start)/v.period,3),3*v.period/48);
   [...el("pistons").querySelectorAll("b")].forEach((b,i)=>{b.style.transform=`translateY(${(20*down[i]!).toFixed(2)}px)`;});
@@ -316,7 +328,7 @@ function aside(p:Pages,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:
 async function prepare(){
   try{
     const {stage}=await import("./trumpet/stage"),made=await stage(sheet("space"),el("renderStatus"));
-    if(made){made.build(bore,"silver");scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
+    if(made){made.build(bore,finish());scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
   }catch(e){console.warn("Trumpet view",e);}
   if(!scene)el("renderStatus").textContent="";
   change(view);
@@ -359,7 +371,7 @@ function wire(){
 }
 async function main(){
   wire();change("trumpet");
-  await openPerformance("Trumpet Voluntary","Two simulated lips, 1.39 m of tube and a church. Watch one vibration at a four-hundredth of its speed.","12");
+  await openPerformance("Trumpet Voluntary","Two simulated lips, 1.38 m of tube and a church. Watch one vibration at a four-hundredth of its speed.","12");
   const [device,s,l]=await Promise.all([bytes("./device.txt",files?.["device.txt"]),load<plot.Slots>("slots.json"),load<plot.Lobes>("lobes.json")]);
   bore=readBore(new TextDecoder().decode(device));slots=s;lobes=l;
   void prepare();
