@@ -174,6 +174,24 @@ function coated(seed:number,tone:number){
   return new T.MeshPhysicalMaterial({map,roughness:.74,vertexColors:true,side:T.DoubleSide,sheen:.12});
 }
 
+/** Milky polyester, as kettledrums carry it: clouded like calfskin, with a satin shine and no spray coat. */
+function milky(seed:number){
+  const r=noise(seed);
+  const map=drawing(1024,1024,p=>{
+    p.fillStyle="#e2dac6";p.fillRect(0,0,1024,1024);
+    for(let i=0;i<420;i++){
+      const s=30+190*r()**2,x=r()*1024,y=r()*1024;
+      const g=p.createRadialGradient(x,y,0,x,y,s);
+      g.addColorStop(0,r()>.5?"rgba(150,128,92,.05)":"rgba(255,252,240,.06)");g.addColorStop(1,"rgba(190,170,130,0)");
+      p.fillStyle=g;p.fillRect(x-s,y-s,2*s,2*s);
+    }
+    // The film darkens towards its collar, where no light comes back out of the bowl.
+    const g=p.createRadialGradient(512,512,300,512,512,512);
+    g.addColorStop(0,"rgba(120,96,62,0)");g.addColorStop(1,"rgba(120,96,62,.20)");p.fillStyle=g;p.fillRect(0,0,1024,1024);
+  });
+  return new T.MeshPhysicalMaterial({map,roughness:.40,vertexColors:true,side:T.DoubleSide,clearcoat:.35,clearcoatRoughness:.22});
+}
+
 function hide(seed:number){
   const r=noise(seed);
   const map=drawing(1024,1024,p=>{
@@ -214,13 +232,16 @@ export function finishes(gold=false){
   const frame=material(0x24272b,.4,.65),hickory=material(0xe2bb82,.46),leather=material(0xb9895c,.74);
   const collar=new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide});
   const karat=new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,vertexColors:true});
-  const film=gold?()=>karat:(n:number)=>coated(n,0xf2f0ea);
-  const clear=gold?karat:new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
+  // Rolled foil under tension is satin; a turned cymbal keeps its grooves and hammer marks in any metal.
+  const foil=karat.clone();foil.roughness=.44;
+  const film=gold?()=>foil:(n:number)=>coated(n,0xf2f0ea);
+  const cast=(n:number,brilliant:number)=>{const c=lathedBronze(n,brilliant);c.color.set(0xffcf62);return c;};
+  const clear=gold?foil:new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
     depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04});
   // Walls that have been cut open are seen from both sides.
   const cut=maple.clone();cut.side=T.DoubleSide;
   return {cut,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,
-    skin:gold?()=>karat:hide,bronze:gold?()=>karat:lathedBronze,staves:staves(23),wire:gold?karat:material(0xd3d8da,.26,.9)};
+    skin:gold?()=>foil:hide,milk:gold?()=>foil:milky,bronze:gold?cast:lathedBronze,staves:staves(23),wire:gold?karat:material(0xd3d8da,.26,.9)};
 }
 export type Finishes=ReturnType<typeof finishes>;
 
@@ -300,17 +321,19 @@ function opener(air:Section,walls:T.Object3D[],films:Surface[]){
 }
 
 function front(m:Finishes){
-  const film=m.film(3);
-  if(film.metalness>.5)return film;
+  const film=m.film(3),metal=film.metalness>.5;
+  // Printed on film, etched into gold: an etched line returns less light in the metal's own colour.
+  const [ground,ring,name]=metal?["#ffffff","#8d6a35","#5c431d"]:["#f4f1e8","#7d1721","#1a1c20"];
   const map=drawing(1024,1024,p=>{
-    p.fillStyle="#f4f1e8";p.fillRect(0,0,1024,1024);
-    p.strokeStyle="#7d1721";p.lineWidth=16;p.beginPath();p.arc(512,512,452,0,tau);p.stroke();
+    p.fillStyle=ground!;p.fillRect(0,0,1024,1024);
+    p.strokeStyle=ring!;p.lineWidth=16;p.beginPath();p.arc(512,512,452,0,tau);p.stroke();
     p.lineWidth=4;p.beginPath();p.arc(512,512,430,0,tau);p.stroke();
     p.translate(512,512);p.scale(-1,-1);
-    p.fillStyle="#1a1c20";p.textAlign="center";p.textBaseline="middle";
+    p.fillStyle=name!;p.textAlign="center";p.textBaseline="middle";
     p.font="600 124px Fraunces, Georgia, serif";p.fillText("FrankenSim",0,-8);
-    p.fillStyle="#7d1721";p.font="500 31px Inter, sans-serif";p.fillText("S O L V E D   F R O M   P H Y S I C S",0,92);
+    p.fillStyle=ring!;p.font="500 31px Inter, sans-serif";p.fillText("S O L V E D   F R O M   P H Y S I C S",0,92);
   });
+  if(metal){const etched=film.clone();etched.map=map;return etched;}
   return new T.MeshPhysicalMaterial({map,roughness:.42,vertexColors:true,side:T.DoubleSide,clearcoat:.5,clearcoatRoughness:.16});
 }
 
@@ -408,7 +431,7 @@ function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",se
   for(let i=1;i<=56;i++){const t=Math.sin(i/56*Math.PI/2);profile.push([Math.max(.012,R*(1-t**power)**(1/power)),-skirt-deep*t]);}
   const bowl=lathe(g,m.copper,profile,144);
   bowl.material=(m.copper as T.MeshPhysicalMaterial).clone();(bowl.material as T.Material).side=T.DoubleSide;
-  const batter=surface(g,m.film(seed),R,0,()=>0);
+  const batter=surface(g,m.milk(seed),R,0,()=>0);
   const hardware=assemble(g,h=>{
     lathe(h,m.collar,[[R,0],[R+.004,-.003],[R+.013,-.0135]]);
     lathe(h,m.steel,[[R+.0085,-.013],[R+.021,-.013],[R+.021,-.029],[R+.0085,-.029],[R+.0085,-.013]],128);
