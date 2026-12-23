@@ -1,0 +1,208 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {decodeMidiExpression} from "../src/live/midiInput.ts";
+import {readFileSync} from "node:fs";
+import {driveOf,restPosition,secondPad,technique} from "../src/drums/technique.ts";
+const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
+import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
+
+test("The hand and pedal share a reversible map between motor commands and launch speeds",()=>{
+  for(const kind of ["rod","covered","finger","pair","thumb","pedal"]){
+    let last=-1;
+    for(const effort of [0,.027,.08,.19,.355,.4,.5,.81,1]){
+      const drive=prepare(kind,effort);
+      assert.ok(drive.end.speed>last);
+      last=drive.end.speed;
+      assert.ok(Math.abs(rehearse(kind,last).effort-effort)<1e-10);
+      assert.deepEqual(drive.at(-1),drive.end);
+      assert.equal(drive.at(preparationMs).travel,0);
+      assert.ok(drive.at(13.75).travel<=drive.end.travel);
+    }
+    assert.equal(rehearse(kind,100).effort,1);
+  }
+  const single=prepare("finger",.8).end,pair=prepare("pair",.8).end;
+  assert.ok(pair.motion[2]>single.motion[2]&&pair.pulls[2][0]>single.pulls[2][0]);
+  assert.ok(prepare("thumb",.8).end.motion[0]>pair.motion[0]);
+  assert.ok(prepare("rod",.8).end.pulls[4].some(n=>n>0));
+  const half=pressBoard(40),firm=pressBoard(80);
+  assert.ok(Math.abs(half.support-40)<1e-7);
+  assert.ok(firm.motion[1]>half.motion[1]&&half.motion[1]>0);
+  assert.ok(Math.abs(firm.base-firm.travel-firm.motion[0]-firm.motion[1])<.001);
+});
+
+function player(station="kit"){
+  const hits=[],loads=[],info=[];
+  const p=technique(station,{
+    thumb:{piece:"bongo-macho",u:macho.u,v:macho.v,speed:2.35,limb:"thumb"},
+    available:()=>true,firm:()=>4,clock:t=>t===undefined?0:Math.round(t*48),
+    launch:h=>hits.push(h),load:(piece,n,s,frame)=>loads.push({piece,n,s,frame}),show:s=>info.push(s)
+  });
+  const port=(id)=>{
+    const d=p.input(id,"Pads");
+    return Object.assign((...packet)=>{
+      const m=decodeMidiExpression(packet);
+      if(m)d.accept(m,8.125);
+    },{reset:d.reset});
+  };
+  return {hits,loads,info,p,port,m:port("1")};
+}
+
+test("One action at an exact frame or a pair of distinct impacts",()=>{
+  const {hits,p}=player();
+  const stroke={piece:"snare",u:.25,v:.1,speed:4};
+  p.panel.stroke="flam";p.down("key",stroke,1.25);p.up("key");
+  assert.deepEqual(hits.map(h=>h.frame),[60,1596]);
+  assert.notEqual(hits[0].limb,hits[1].limb);
+  assert.ok(hits[0].speed<hits[1].speed);
+  p.panel.stroke="double";p.down("key",stroke,390);
+  assert.equal(hits[2].limb,hits[3].limb);
+  assert.equal(hits[3].frame-hits[2].frame,3072);
+  assert.notEqual(hits[2].u,hits[3].u);
+});
+
+test("A roll changes hands and effort, stays on the sample clock and never replays a backlog",()=>{
+  const {m,hits,p}=player("timpani");
+  m(0xb0,92,127);m(0x91,50,100);m(0xb1,1,127);
+  const end=Math.round(390+40*48000/17)+1;
+  hits.push(...p.score(390,48000),...p.score(48000,end));
+  assert.equal(hits.length,41);
+  assert.equal(hits[0].piece,"kettle-high");
+  assert.ok(hits[1].speed<hits[0].speed);
+  for(let i=1;i<hits.length;i++){
+    assert.equal(hits[i].frame,Math.round(390+i*48000/17));
+    assert.notEqual(hits[i].limb,hits[i-1].limb);
+  }
+  const after=p.score(490000,492000);
+  assert.ok(after.length<=1&&after.every(h=>h.frame>=490000));
+  m(0x91,50,0);assert.equal(p.rolling,false);
+});
+
+test("General MIDI foot and continuous position on a separate controller, including unplug",()=>{
+  const {m,hits,loads,port}=player();
+  m(0x99,46,110);m(0x99,44,110);
+  assert.equal(hits.length,1);assert.equal(hits[0].piece,"hihat");
+  assert.deepEqual(loads.map(x=>x.n),[0,80]);
+  const foot=port("2");foot(0xb2,4,37);m(0x99,42,110);
+  assert.ok(Math.abs(loads.at(-1).n-80*37/127)<1e-12);
+  foot.reset();assert.equal(loads.at(-1).n,80);
+  m(0x99,60,80);m(0x99,53,80);m(0x99,72,80);
+  assert.deepEqual(hits.slice(-3).map(h=>h.piece),["tom-12","ride","kick"]);
+});
+
+test("A thumb and two fingertips speak separately. Both fingertip centres stay on the head",()=>{
+  const {m,hits}=player("bongos");
+  m(0x99,62,100);m(0x99,64,100);
+  assert.equal(driveOf(hits[0].piece,hits[0].limb),"thumb");
+  assert.deepEqual([hits[0].u,hits[0].v],[macho.u,macho.v]);
+  assert.equal(hits[1].limb,"left");assert.ok(hits[1].twoPads);
+  const r=.0876;
+  for(const [x,y] of [[r*hits[1].u,r*hits[1].v],[0,-.97*r],[.97*r,0],[-.63*r,-.72*r]]){
+    const pad=secondPad(x,y,r,53);
+    assert.equal(pad.frame,149);
+    assert.ok(Math.abs(Math.hypot(pad.x-x,pad.y-y)-.018)<1e-10);
+    assert.ok(Math.hypot(pad.x,pad.y)<r);
+  }
+});
+
+test("The foot pedal keeps both bytes on its own channel and returns to coarse travel on reset",()=>{
+  const {m,loads}=player();
+  m(0xb3,4,49);m(0xb3,36,126);
+  assert.ok(Math.abs(loads.at(-1).n/80-(49*128+126)/16383)<1e-12);
+  m(0xb3,4,50);
+  assert.ok(Math.abs(loads.at(-1).n/80-50*128/16383)<1e-12);
+  m(0xb3,121,0);m(0xb3,4,50);
+  assert.ok(Math.abs(loads.at(-1).n/80-50/127)<1e-12);
+});
+
+test("An accessory can start and end rolls under a held key, including unplug",()=>{
+  const {m,p,port,hits}=player();
+  const pedal=port("other");
+  m(0x91,38,78);pedal(0xb5,92,127);hits.push(...p.score(390,3215));
+  assert.equal(hits.length,2);
+  assert.notEqual(hits[0].limb,hits[1].limb);
+  pedal(0xb5,92,0);assert.ok(!p.rolling);
+  pedal(0xb5,92,90);assert.ok(p.rolling);
+  pedal.reset();assert.ok(!p.rolling);
+});
+
+test("Rolling across overlapping refills keeps sample phase. A pattern change releases only the panel roll",()=>{
+  const {m,p}=player();
+  p.select("roll");p.panel.rate=13.5;
+  m(0x99,38,95);
+  const first=p.score(390,48390),refill=p.score(18390,66390);
+  assert.deepEqual(refill.filter(h=>h.frame<48390),first.filter(h=>h.frame>=18390));
+  const next=refill.at(-1).frame;
+  assert.equal(p.score(next,next+1).length,1);
+  assert.deepEqual(p.score(next+1,next+2),[]);
+  p.select("double");assert.equal(p.rolling,false);
+  m(0xb9,92,75);assert.equal(p.rolling,true);
+  p.select("flam");assert.equal(p.rolling,true);
+  m(0xb9,92,0);assert.equal(p.rolling,false);
+  m(0x99,38,0);
+  assert.deepEqual(p.score(next,next+48000),[]);
+});
+
+test("The resting hands return to slider pressure after the last hold, including changes under the hand",()=>{
+  const {p,loads}=player("timpani");
+  p.press(2.4);p.hold(true);p.press(3.1);p.hold(false);
+  assert.deepEqual(loads.map(l=>l.n),[2.4,2.4,12,12,3.1,3.1]);
+  p.hold(true);p.reset();assert.equal(p.resting,false);
+  assert.deepEqual(loads.slice(-2).map(l=>l.n),[0,0]);
+});
+
+test("An earlier thumb release lifts independently. A second contact can keep it seated",()=>{
+  const {m,p,loads}=player("bongos");
+  m(0x90,62,90);m(0x90,64,70);
+  assert.equal(loads.length,1);
+  assert.equal(loads[0].n,7);
+  m(0x80,62,127);
+  assert.deepEqual(loads.at(-1),{piece:"bongo-macho",n:0,s:.008,frame:390});
+  p.down("a",{piece:"bongo-macho",limb:"thumb",u:-.2,v:0,speed:2});
+  m(0x90,62,90);m(0x80,62,0);assert.equal(loads.at(-1).n,7);
+  p.up("a");assert.equal(loads.at(-1).n,0);
+});
+
+test("A kick pedal cannot wander around the head or turn into a hand",()=>{
+  const {hits,p}=player();
+  p.panel.stroke="flam";p.down("toe",{piece:"kick",u:-.4,v:-.84,speed:2});
+  assert.deepEqual(hits.map(h=>[h.limb,h.u,h.v]),[["foot",0,.02],["foot",0,.02]]);
+});
+
+test("Member pressure places a hand only on the intended skin. A release lifts it",()=>{
+  const {m,loads,hits}=player("bongos");
+  m(0xd1,64);m(0x91,60,100);m(0x92,61,100);
+  assert.deepEqual(hits.map(h=>h.piece),["bongo-macho","bongo-hembra"]);
+  assert.deepEqual(loads.map(x=>x.piece),["bongo-macho"]);
+  m(0xa2,61,127);assert.equal(loads.at(-1).n,7);
+  m(0x82,61,127);
+  assert.deepEqual(loads.at(-1),{piece:"bongo-hembra",n:0,s:.008,frame:390});
+  m(0x81,60,1);assert.ok(loads.at(-1).s>.034);
+});
+
+test("Sostenuto captures only held rolls. Reset and disconnect leave the other port playing",()=>{
+  const {m,p,port,hits}=player("bongos"),other=port("1/extra");
+  p.panel.stroke="roll";
+  m(0x91,60,75);m(0xb0,66,127);m(0x92,61,90);m(0x81,60,64);m(0x82,61,64);
+  hits.push(...p.score(390,4391));assert.equal(hits.length,3);assert.equal(hits.at(-1).piece,"bongo-macho");
+  other(0x92,61,70);m(0xb0,123,0);m.reset();
+  hits.push(...p.score(390,4391));assert.equal(hits.length,5);assert.equal(hits.at(-1).piece,"bongo-hembra");
+  other(0xb0,64,127);other(0x92,61,0);assert.ok(p.rolling);
+  other(0xb0,121,0);assert.ok(!p.rolling);
+});
+
+test("MPE manager, member RPN, 14-bit expression, timbre, soft pedal and channel reset",()=>{
+  const {m,hits}=player();
+  m(0x91,38,100);
+  m(0xb0,101,0);m(0xb0,100,6);m(0xb0,6,1);
+  m(0xb1,101,0);m(0xb1,100,0);m(0xb1,6,6);
+  m(0xe1,0,96);m(0xb1,74,126);m(0xb0,67,64);
+  m(0xb1,11,48);m(0xb1,43,112);m(0x91,38,100);
+  const [base,changed]=hits;
+  const angle=h=>Math.atan2(h.v,h.u);
+  assert.ok(Math.abs(angle(changed)-angle(base)-Math.PI/8)<1e-10);
+  assert.ok(Math.hypot(changed.u,changed.v)>.8);
+  assert.ok(Math.abs(changed.speed/base.speed-(48*128+112)/16383*(1-.55*64/127))<1e-8);
+  m(0xb0,121,0);m(0xb1,121,0);m(0x91,38,100);
+  assert.equal(hits[2].speed,base.speed);assert.equal(hits[2].u,base.u);
+  m(0xb1,2,60);m(0x91,38,100);assert.ok(hits[3].speed<base.speed/2);
+});
