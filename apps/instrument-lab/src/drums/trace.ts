@@ -72,6 +72,7 @@ export class Motion{
   readonly meridians?:Meridians;
   private readonly a:Float64Array;
   private readonly out:Float32Array[];
+  private readonly struckFirst:Float32Array[];
   readonly starts:number[];
   /** Two fingers can share one approach and one force trace. Both landing
    * samples remain addressable for the score and the surface close-up. */
@@ -93,6 +94,10 @@ export class Motion{
       (s,f,i)=>s+f*this.airShapes[k*this.waves.length+i]!*head.scale.airShapes[k]!,0));
     this.a=new Float64Array(head.rank);
     this.out=head.surfaces.map(()=>new Float32Array(head.points));
+    // Both shells have upward displacement. Packs sorted by facing can
+    // put the bottom first on that tie. The stick always meets the top.
+    this.struckFirst=head.piece==="hihat"&&head.surfaces.length===2&&/\btop\b/i.test(head.surfaces[1]!)
+      ?[this.out[1]!,this.out[0]!]:this.out;
     this.starts=strokes.map(s=>Math.round(s.t*RATE));
     this.gestures=strokes.map(first=>({first}));
     if(/^bongo/.test(head.piece))for(let i=1;i<strokes.length;i++){
@@ -178,7 +183,7 @@ export class Motion{
         for(let i=0;i<points;i++)o[i]=o[i]!+f*this.shapes[at+i]!;
       }
     });
-    return this.out;
+    return this.struckFirst;
   }
   /** Displacement [m] per surface, the vibration enlarged `gain` times about the held position. */
   displacement(sample:number,gain=1,only=-1){

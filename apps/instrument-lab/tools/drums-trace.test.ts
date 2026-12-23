@@ -6,18 +6,29 @@ import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,RATE,type Meta,type Stroke} from "../src/drums/trace";
 
 // Two independent shapes. Each moves exactly one point of the surface.
-function trace(strokes=[{n:0,t:200/RATE},{n:1,t:240/RATE}] as Stroke[]){
+function trace(strokes=[{n:0,t:200/RATE},{n:1,t:240/RATE}] as Stroke[],surfaces=["film"]){
   const values:number[]=[];
   const block=(a:number[])=>{const start=2*values.length;values.push(...a);return [start,a.length,1,0];};
   const shapes=block([1,0,0,1]),motion=block(Array.from({length:180},(_,i)=>i%2?i*i:-i));
   const close=block([1,9,2,7,3,5,4,3, 9,1,5,3,1,5,-3,7]);
   const touch=block([0,0,7,1,7,3,2,4, 1,7,2,9,6,8,0,1]),empty=block([]);
-  const head={piece:strokes[0]!.piece,rank:2,points:2,surfaces:["film"],pictures:90,air:{rank:0,waves:[]},
+  const head={piece:strokes[0]!.piece,rank:2,points:2/surfaces.length,surfaces,pictures:90,air:{rank:0,waves:[]},
     at:{shapes,motion,close,touch,slow:empty,airShapes:empty,airMotion:empty,airClose:empty},
     scale:{shapes:[1,1],motion:[1,1],close:[1,1],touch:[.5,1]}} as Meta["pieces"][number];
   const meta={picture_frames:48,samples:4320,close_up_frames:4,touch_frames:4} as Meta;
   return new Motion(head,Int16Array.from(values),meta,strokes);
 }
+
+test("The struck hi-hat is the top shell whichever probe was packed first",()=>{
+  const hits=[{n:0,t:200/RATE,piece:"hihat"},{n:1,t:240/RATE,piece:"hihat"}] as Stroke[];
+  const bottom="hi-hat bottom 14",top="hi-hat top 14";
+  for(const names of [[bottom,top],[top,bottom]]){
+    const m=trace(hits,names),i=names.indexOf(top);
+    assert.deepEqual(m.displacement(200).map(s=>s[0]),i?[9,1]:[1,9]);
+    assert.equal(m.velocity(241)[0]![0],(i?2:-4)*RATE);
+    assert.ok(m.shape(i)[0]![0]!>0);
+  }
+});
 
 test("Isolating one shape also isolates its velocity about the held position",()=>{
   const m=trace(),sample=2028;
