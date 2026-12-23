@@ -27,8 +27,8 @@ const into=(s:Seat,p:V)=>p.clone().sub(s.at).applyQuaternion(s.turn.clone().inve
 const turnInto=(s:Seat,d:V)=>d.clone().applyQuaternion(s.turn.clone().invert());
 
 // The right hand stands over the buttons, a little ahead of the elbow. The left lies along the casings, thumb uppermost.
-const RIGHT=seat(v(240,124,151),v(.28,.02,-.96),v(.05,1,.03));
-const LEFT=seat(v(171,2,-37),v(1,.03,.05),v(.02,.10,-1));
+const RIGHT=seat(v(244,116,145),v(.28,.02,-.96),v(.05,1,.03));
+const LEFT=seat(v(207,-72,-37),v(.707,.707,.05),v(.02,.05,-1));
 
 /** The three casings as one body with round ends: what the left hand closes on, in the trumpet's frame. */
 const casings:Solid=(()=>{
@@ -50,8 +50,8 @@ export function player(horn:Trumpet):Player{
   const on=(d:number,target:V,press:V)=>reaching(d,into(RIGHT,target.clone().addScaledVector(press,-pads[d]!)),turnInto(RIGHT,press));
   const button=(i:number,u:number)=>on(i+1,horn.buttons[i]!.clone().add(v(0,-stroke*u,1.5)),down);
   const thumbAt=v(247.5,37,CASING.radius+1.2),thumbPress=v(0,.25,-1).normalize();
-  const rest=[opposing(into(RIGHT,thumbAt),turnInto(RIGHT,thumbPress)),button(0,0),button(1,0),button(2,0),on(4,v(CASING.x[2]+43,m.y+23,m.z+2),v(-.1,-1,-.25).normalize())];
-  const joint=v(-14,-196,0).add(m);                                     // half way between the shoulders
+  const rest=[opposing(into(RIGHT,thumbAt),turnInto(RIGHT,thumbPress)),button(0,0),button(1,0),button(2,0),on(4,v(CASING.x[2]+30,m.y+23,m.z+2),v(-.1,-1,-.25).normalize())];
+  const joint=v(-95,-196,0).add(m);                                     // half way between the shoulders
   const armR=reachFor(RIGHT.at,joint.clone().add(v(0,0,BREADTH)),v(40,-330,430));
   const right=workingHand(root,false,rest,[0,1,2].map(i=>({d:i+1,at:(u:number)=>button(i,u)})),into(RIGHT,armR.elbow));
   right.group.position.copy(RIGHT.at);right.group.quaternion.copy(RIGHT.turn);
@@ -60,11 +60,11 @@ export function player(horn:Trumpet):Player{
   const flip=(p:V)=>v(-p.x,p.y,p.z);
   const held:Solid={distance:p=>casings.distance(flip(p).applyQuaternion(LEFT.turn).add(LEFT.at)),
     out:p=>flip(turnInto(LEFT,casings.out(flip(p).applyQuaternion(LEFT.turn).add(LEFT.at))))};
-  const closed=closeOn(held,[-.02,-.03,.16,.20],flip(into(LEFT,v(CASING.x[0]-4,26,CASING.radius))),flip(turnInto(LEFT,v(.2,0,-1))));
+  const closed=closeOn(held,[.24,.22,.16,.20],flip(into(LEFT,v(CASING.x[0]-4,26,CASING.radius))),flip(turnInto(LEFT,v(.2,0,-1))));
   // The ring finger goes through the ring on the third slide.
   closed.rays[3]=reaching(3,flip(into(LEFT,horn.ring.clone().add(v(4,0,0)))));
   const grasp=mirrored(closed);
-  const armL=reachFor(LEFT.at,joint.clone().add(v(0,0,-BREADTH)),v(30,-420,-330));
+  const armL=reachFor(LEFT.at,joint.clone().add(v(0,0,-BREADTH)),v(10,-420,-220));
   const left=graspingHand(root,true);
   left.group.position.copy(LEFT.at);left.group.quaternion.copy(LEFT.turn);
   left.pose(grasp,into(LEFT,armL.elbow));

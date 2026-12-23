@@ -403,7 +403,7 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     ring(loop,v(1,0,0),10.8,1.35),rod(v(loop.x,LOW+24,ASIDE-5.6),v(loop.x,LOW+22,ASIDE-9.2),1.9),rod(v(loop.x,LOW+2,ASIDE-5.6),v(loop.x,LOW+4,ASIDE-9.2),1.9),
     tube([v(cx[0]-22,LOW+21,ASIDE-5),v(cx[0]-22,LOW+24,ASIDE-9.5),v(cx[0]-22,LOW+33,ASIDE-13),v(cx[0]-22,LOW+44,ASIDE-13.5),v(cx[0]-22,LOW+52,ASIDE-12)],1.5),
     // Hook for the right little finger, on the leadpipe ahead of the third valve.
-    tube([v(cx[2]+30,lead.y+6.6,lead.z),v(cx[2]+33,lead.y+15,lead.z+1),v(cx[2]+43,lead.y+21,lead.z+2),v(cx[2]+54,lead.y+17.5,lead.z+3),v(cx[2]+57,lead.y+9.5,lead.z+3)],1.7),
+    tube([v(cx[2]+17,lead.y+6.6,lead.z),v(cx[2]+20,lead.y+15,lead.z+1),v(cx[2]+30,lead.y+21,lead.z+2),v(cx[2]+41,lead.y+17.5,lead.z+3),v(cx[2]+44,lead.y+9.5,lead.z+3)],1.7),
   ],m.trim,"Finger rests");
   const brace=(x:number)=>{
     const a=v(x,lead.y,lead.z-6),b=v(x,STEM.y,STEM.z+outer(bore.total-(RIM-x))),mid=a.clone().lerp(b,.5);

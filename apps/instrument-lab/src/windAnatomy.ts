@@ -33,6 +33,8 @@ function polish<M extends T.Mesh>(mesh:M){
 // One draw per rigid or deforming anatomical part. The cut surfaces have
 // a rolled edge so orbiting the section shows the actual depth of a wall.
 class Part {
+  /** `fine`: points along a drawn outline for each one of the usual five. A close view of the cut needs four times as many. */
+  constructor(readonly fine=1){}
   pieces:T.BufferGeometry[]=[];
   add(geometry:T.BufferGeometry,colour:number){
     const g=geometry.index?geometry:geometry.setIndex(Array.from({length:geometry.attributes.position!.count},(_,i)=>i));
@@ -48,7 +50,7 @@ class Part {
   }
   section(pts:XY[],colour:number,z=0,depth=12,edge=.45,steps=5){
     const curve=new T.CatmullRomCurve3(pts.map(([x,y])=>new V(x,y,0)),true);
-    const shape=new T.Shape(curve.getSpacedPoints(pts.length*steps).map(v=>new T.Vector2(v.x,v.y)));
+    const shape=new T.Shape(curve.getSpacedPoints(pts.length*steps*this.fine).map(v=>new T.Vector2(v.x,v.y)));
     const g=new T.ExtrudeGeometry(shape,{depth,bevelSize:edge,bevelThickness:edge,bevelSegments:3});
     this.add(g.translate(0,0,z-depth-edge),colour);
   }
@@ -355,8 +357,8 @@ function headSection(parent:T.Group){
 
 // Median section in mm. The caller places the incisors and lip surfaces
 // relative to its own aperture and supplies the tongue gap and jaw drop.
-export function oralFrame(){
-  const root=new T.Group(),maxilla=new Part(),mandible=new Part();
+export function oralFrame(fine=1){
+  const root=new T.Group(),maxilla=new Part(fine),mandible=new Part(fine);
   // A posterior wall gives depth behind the open median section.
   maxilla.section([[-2,20],[-40,33],[-90,32],[-103,-36],[-95,-56],
     [-58,-47],[-7,-30]],0x4c2028,-32,6);

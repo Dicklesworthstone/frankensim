@@ -29,7 +29,7 @@ const TEETH=7.4,CLOSED=3.4,FREE=3.5;
 /** Mouth, teeth, tongue, lips and the front of the mouthpiece in section. Breath runs towards +x; the rim is at 0. */
 export function airway(bore:Bore){
   const root=new T.Group();root.name="Mouth in section";
-  const frame=oralFrame();frame.root.position.set(-1.2,0,0);root.add(frame.root);
+  const frame=oralFrame(4);frame.root.position.set(-1.2,0,0);root.add(frame.root);
   // The shared sections are extruded face by face: shade them as the round tissue they stand for, with a sharp cut.
   const tongue=frame.root.children.at(-1) as T.Mesh,parts:T.Mesh[]=[];
   frame.root.traverse(o=>{if(o instanceof T.Mesh&&o!==tongue)parts.push(o);});
