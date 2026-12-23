@@ -13,8 +13,9 @@ given an envelope after the solve.
 | Bach, Christmas Oratorio BWV 248, opening chorus, bars 1–33 | [bach-timpani.tsv](drums/bach-timpani.tsv) | two kettledrums, in A and in D |
 | The martillo | [martillo.tsv](drums/martillo.tsv) | macho and hembra |
 
-The page opened on 22 December 2026 with the martillo. The other two pieces
-are read and have a player, and are still being solved.
+The page opened on 22 December 2026 with the martillo. Bach followed on the 23rd,
+and both pieces in 14-karat gold. The shuffle is read and has a player,
+and is still being solved.
 
 ## The readings
 
@@ -78,9 +79,8 @@ every number it uses with a label.
   on the low one. The speeds come from those curves, so that equal loudness
   in the reading gives equal loudness from the drum. The fingertips then
   arrive at 1.6 to 2.6 m/s, the thumb at 2.0 to 2.7, the right hand at 3.3 to
-  4.4 on the high drum and 5.3 to 6.4 on the low one. The first take on the
-  page was solved before this was measured, and its soft fingers are too
-  quiet.
+  4.4 on the high drum and 3.1 to 3.7 on the low one. The timpani stick needs
+  no such curve: twice the speed gives 6 dB on the solved drum.
 - **Place.** The timpani sticks land 10 cm in from the rim on the player's
   side, the distance used by Rhaouti, Chaigne and Joly (1999). The other
   places are estimates.
@@ -91,7 +91,16 @@ every number it uses with a label.
   The leather's stiffness comes from measurements of [sole
   leather](https://nvlpubs.nist.gov/nistpubs/jres/35/jresv35n4p257_A1b.pdf)
   (Weir 1945), pressed between the round side of the head and the film.
-  Deerskin is softer; no curve for it was found.
+  Deerskin is softer; no curve for it was found. Leather that has been worked
+  gives back 56 % of the energy put into it (Liu, Latona, DiMaio and Cooke,
+  [JALCA 102, 2007](https://journals.uc.edu/index.php/JALCA/article/view/1690),
+  Fig. 6, cycles 2 to 5, measured in tension), and the contact loses that
+  share of a stroke at 2.5 m/s. Without a loss the stick chattered on the
+  film, eleven touches in one stroke where there are now two, and each stroke
+  began with a tick at 5 to 8 kHz as strong as the drum. On a grid of 14 mm
+  that band now lies 26 dB under the drum in front of it. It is still too
+  strong: in the first 20 ms the part above 6 kHz is 14 to 22 dB under the
+  whole, and 30 to 50 dB under it in loud strokes on recorded kettledrums.
 - **Scatter.** No two strokes land on one spot at one speed. The spread,
   4 mm and 4 %, is an assumption.
 - **The foot.** The hi-hat pedal is pulled with 120 N for a tight stroke,
@@ -117,6 +126,11 @@ each pitch. The bowl is a cylinder of the same volume, taken as rigid. No
 pitch or partial is entered. Solved on a grid of 24 mm, the drum in A sounds
 at 108.8, 166.9 and 220.6 Hz, near 1 : 1.53 : 2.03. An ideal film without
 air would give 1 : 1.34 : 1.66.
+
+In 14-karat gold the film is 9.8 times as heavy, and the player tunes it to
+the same note. The air then moves it much less. In the solved piece the drum
+in A sounds at 108.3 and 148.6 Hz, 1 : 1.37, close to the film without air:
+the plastic drum has a clear pitch because its film is light.
 
 The bongos use head and shell sizes from a museum catalogue and the
 stiffness of new parchment ([Cucos and Budrugeac

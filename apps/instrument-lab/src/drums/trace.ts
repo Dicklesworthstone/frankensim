@@ -179,15 +179,13 @@ export class Motion{
     const i=2*(stroke*n+Math.floor(after)),s=this.head.scale.touch;
     return{force:this.touch[i]!*s[0]!,at:this.touch[i+1]!*s[1]!};
   }
-  /** 1 kHz readings: 0 inner contact force [N], 1 cavity pressure [Pa], 2 to 6 energies [J]. */
-  reading(column:number,sample:number){
-    const i=clamp(Math.floor(sample/this.meta.picture_frames),0,this.head.pictures-1);
-    return this.slow[i*7+column]!*this.head.scale.slow[column]!;
-  }
+  /** 1 kHz readings: 0 inner contact force [N], 1 cavity pressure [Pa], 2 to 6 energies [J], stored as their roots. */
+  private slowly(i:number,column:number){const x=this.slow[i*7+column]!*this.head.scale.slow[column]!;return column<2?x:x*x;}
+  reading(column:number,sample:number){return this.slowly(clamp(Math.floor(sample/this.meta.picture_frames),0,this.head.pictures-1),column);}
   column(column:number,from:number,out:Float32Array){
     for(let i=0;i<out.length;i++){
       const j=from+i;
-      out[i]=j<0||j>=this.head.pictures?0:this.slow[j*7+column]!*this.head.scale.slow[column]!;
+      out[i]=j<0||j>=this.head.pictures?0:this.slowly(j,column);
     }
     return out;
   }
@@ -200,7 +198,7 @@ export type Take={meta:Meta;motions:Map<Piece,Motion>;
 /** Load a take with its sound at one place. A feature lasts at most three quarters of a minute, so nothing is paged. */
 export async function load(base:string,context:BaseAudioContext,place:number,progress:(done:number,all:number)=>void):Promise<Take>{
   const meta=await (await get(base+"take.json")).json() as Meta;
-  if(meta.schema!=="frankensim.drum-take.v2"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
+  if(meta.schema!=="frankensim.drum-take.v3"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
     throw Error("This take was made for another version of the page.");
   const motions=new Map<Piece,Motion>(),heard=new Map<number,Promise<Sounds>>();
   let done=0;

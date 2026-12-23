@@ -16,7 +16,7 @@ how many values it holds, how many columns it has and how often it was differenc
   motion   int16 [pictures, rank]   1 kHz
   close    int16 [strokes, 288, rank]  48 kHz from each stroke
   touch    int16 [strokes, 720, 2]  stick force and stick position, 48 kHz from each stroke
-  slow     int16 [pictures, 7]      1 kHz: largest inner contact force, mean cavity pressure, five energies
+  slow     int16 [pictures, 7]      1 kHz: largest inner contact force, mean cavity pressure, roots of five energies
   airShapes, airMotion, airClose     the same three for the enclosed air: the pressure amplitudes [Pa] of the
                                      standing waves listed under `air`, the first of which is the uniform pressure
 """
@@ -127,7 +127,8 @@ def pack(piece, folder, strokes, out):
         on = np.flatnonzero(force > 0.005 * max(force.max(), 1e-9))
         strokes[n]["contact_ms"] = round((on[-1] - on[0] + 1) / 48, 3) if len(on) else 0
         strokes[n]["impulse_ns"] = round(float(force.sum()) / RATE, 5)
-    energy = np.fromfile(probes / f"{piece}.energy.f32", "<f4").reshape(-1, 5)[:pictures]
+    # As square roots: a tail ten thousand times weaker than the stroke still keeps two digits in 16 bits.
+    energy = np.sqrt(np.fromfile(probes / f"{piece}.energy.f32", "<f4").reshape(-1, 5)[:pictures].clip(0))
     blocks = trace[:pictures * picture]
     blocks = np.pad(blocks, ((0, pictures * picture - len(blocks)), (0, 0))).reshape(pictures, picture, 4)
     slow = np.column_stack([blocks[:, :, 2].max(1), blocks[:, :, 3].mean(1), energy])
@@ -210,7 +211,7 @@ def main():
     forces.sort(key=lambda s: s["t"])
     first = np.abs(whole[:, :2]).max(1)  # the pair the take opens with
     env = np.pad(first, (0, -len(first) % 480)).reshape(-1, 480).max(1)
-    record = {"schema": "frankensim.drum-take.v2", "id": args.id, "title": args.title, "gold": args.gold, "samples": len(whole),
+    record = {"schema": "frankensim.drum-take.v3", "id": args.id, "title": args.title, "gold": args.gold, "samples": len(whole),
               "rate": RATE, "places": places, "full_scale_pa": full,"peak_pa": take["peak_pa"], "take_sha256": take["samples_sha256"],
               "score_sha256": take["score_sha256"], "solver_sha256": take["solver_sha256"], "rings": 24, "spokes": 72,
               "picture_frames": 48, "close_up_frames": 288, "touch_frames": TOUCH, "pieces": pieces, "strokes": strokes, "forces": forces,

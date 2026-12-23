@@ -31,7 +31,7 @@ const views:Record<View,[string,string,string,string]>={
   wires:["Wires","Under the snare","Twenty steel coils","The wires lie against the thin lower head. When it drops away they are left behind, and when it returns they meet: that rattle is the snare."],
   air:["Air","Inside the shell","The trapped air","The struck head pushes the air, and the air pushes the other head. Follow the pressure inside: it couples the two within a thousandth of a second."],
   pedal:["Pedal","Foot to cymbals","A closing pair","The foot pulls the upper cymbal down onto the lower one. Pressed hard, the pair ticks. Pressed lightly, the edges chatter. Released, both ring."],
-  energy:["Energy","Where the stroke goes","Energy in the drum","The stick pays energy in at once. The surfaces then lose it to the air, to the film and at the rim."],
+  energy:["Energy","Where the stroke goes","Energy in the drum","The stick pays energy in at once. The surfaces then give it to the air as sound and turn the rest into heat."],
   spectrum:["Spectrum","At the microphones","Inside the sound","Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. A kettledrum’s strongest partials stand near 2 : 3 : 4, and nobody tuned them that way: the air around the film did."],
 };
 /** What the player holds, and a drum's name inside a sentence. */
@@ -239,7 +239,7 @@ function readout(sample:number){
     plotted=readingPlot(mo,3,"J",sample,1.2);
     const e=(k:number)=>mo.reading(2+k,sample);
     write("plotName","Energy in the surfaces");write("plotValue",unit(e(1),"J"));
-    facts([["Moving",unit(e(0),"J")],["Radiated so far",unit(e(2),"J")],["Lost in bending",unit(e(3),"J")],["Lost by the film",unit(e(4),"J")]]);
+    facts([["Moving",unit(e(0),"J")],["Radiated so far",unit(e(2),"J")],["Turned to heat in it",unit(e(3),"J")],...e(4)>0?[["Other damping",unit(e(4),"J")] as [string,string]]:[]]);
   }else{
     plotted=strikePlot(mo,s,sample);
     const t=tool(s.piece);
