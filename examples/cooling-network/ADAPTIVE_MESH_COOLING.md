@@ -108,7 +108,7 @@ new marker-adjoint work.
 cargo test -p fs-mesh --test marked_tet
 cargo test -p fs-cli --test cooling_adaptive_mesh
 cargo test -p fs-cli --test cooling_mesh_convergence
-cargo test -p fs-cli --bin frankensim mesh_convergence
+cargo test -p fs-cli --lib mesh_convergence
 ```
 
 Eleven new Rust tests cover edge-star conformity, remote-cell preservation,

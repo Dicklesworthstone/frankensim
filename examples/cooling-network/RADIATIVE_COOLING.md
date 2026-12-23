@@ -148,7 +148,7 @@ and unknown model discrepancy remain the caller's responsibility.
 ```bash
 cargo test -p fs-cli --test cooling_radiation
 cargo test -p fs-cli --test cooling_uq_radiation
-cargo test -p fs-cli --bin frankensim uq_command::model::radiation
+cargo test -p fs-cli --lib uq_command::model::radiation
 ```
 
 Eleven new Rust tests cover independent hot/cold-surroundings slab equilibria,

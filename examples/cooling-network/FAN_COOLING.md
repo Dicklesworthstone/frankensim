@@ -9,7 +9,7 @@ convection uses `fs-convection`; the solid/air coupling remains the same FEM pat
 cargo run -p fs-cli --bin frankensim -- --json cooling-network examples/cooling-network/fan-hotspot.json
 cargo run -p fs-cli --bin frankensim -- --json cooling-network examples/cooling-network/fan-correlated-hotspot.json
 cargo run -p fs-cli --bin frankensim -- --json cooling-network examples/cooling-network/size-fan-hotspot.json
-cargo test -p fs-cli --bin frankensim network_command
+cargo test -p fs-cli --lib network_command
 ```
 
 ## Fan boundary drive

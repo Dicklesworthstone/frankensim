@@ -91,7 +91,7 @@ disk-recovery promise. Existing MC/QMC/Sobol/Shapley/PCE command paths are uncha
 Focused native checks:
 
 ```sh
-cargo test -p fs-cli --bin frankensim uq_command::execute::importance
+cargo test -p fs-cli --lib uq_command::execute::importance
 cargo test -p fs-cli --test cooling_importance_pilot
 ```
 

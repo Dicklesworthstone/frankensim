@@ -3698,7 +3698,7 @@ isolated-control parity, independently reduced driven RC/RLC plate equations,
 separate passive storage/heat, original branch/material identity, continuing
 tapered heterogeneous-field feedback, competing source and clamp refusal, and
 late cancellation/retry. Run with
-`cargo test -p fs-couple --features resolved-electrostatic-circuit-motion --test electrostatic_motion`.
+`cargo test -p fs-couple --features resolved-electrostatic-circuit-motion,frozen-unreached --test legacy_regression electrostatic_motion`.
 
 ## Complete-field finite-opening interior/exterior acoustics
 

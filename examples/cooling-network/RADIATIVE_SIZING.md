@@ -61,7 +61,7 @@ solid mesh. The tests also check the independently differentiated total thermal
 response rather than treating the search's own adjoint as its oracle.
 
 ```bash
-cargo test -p fs-cli --bin frankensim network_command::design::tests
+cargo test -p fs-cli --lib network_command::design::tests
 cargo test -p fs-cli --test cooling_radiative_design
 cargo test -p fs-cli --test cooling_radiation
 ```

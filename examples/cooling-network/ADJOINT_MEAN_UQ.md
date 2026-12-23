@@ -113,7 +113,7 @@ Focused native checks:
 
 ```sh
 cargo test --release -p fs-uq --lib product_control_variate::
-cargo test --release -p fs-cli --bin frankensim uq_command::execute::mean_control::
-cargo test --release -p fs-cli --bin frankensim mean_control_requires_explicit
+cargo test --release -p fs-cli --lib uq_command::execute::mean_control::
+cargo test --release -p fs-cli --lib mean_control_requires_explicit
 cargo test --release -p fs-cli --test cooling_uq_mean_control
 ```

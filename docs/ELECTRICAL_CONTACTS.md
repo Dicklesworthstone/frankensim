@@ -128,7 +128,7 @@ Run the focused tests under the repository's normal execution policy:
 
 ```sh
 cargo test -p fs-lbm --lib conjugate::electric::contact::tests
-cargo test -p fs-cli --bin frankensim electrothermal_command::interface_tests
+cargo test -p fs-cli --lib electrothermal_command::interface_tests
 ```
 
 This is fixed-geometry ohmic conduction with explicitly bound resistive faces.

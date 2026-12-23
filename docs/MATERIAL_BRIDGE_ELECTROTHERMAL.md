@@ -93,8 +93,9 @@ electrical-only source mismatches/domain refusal, and final cancellation/budgets
 They have been authored, not executed, in the editing environment:
 
 ```sh
-rch exec -- cargo test -p fs-couple --test bridge_electrothermal \
-  --test bridge_enthalpy --test bridge_enthalpy_growth --test circuit_enthalpy
+rch exec -- cargo test -p fs-couple --test circuit_enthalpy
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- \
+  bridge_electrothermal bridge_enthalpy
 ```
 
 DSR, its documented fallback, RCH, Cargo and rustc are unavailable locally.

@@ -198,7 +198,7 @@ normal execution policy:
 
 ```sh
 cargo test -p fs-lbm --lib conjugate::energy::material_field::tests
-cargo test -p fs-cli --bin frankensim electrothermal_command::tests
+cargo test -p fs-cli --lib electrothermal_command::tests
 ```
 
 Five additional directional regressions exercise source-only principal

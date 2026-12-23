@@ -719,10 +719,10 @@ cargo test -p fs-duct --features superfluid --test superfluid_channel --test sup
 cargo test -p fs-duct --features superfluid --test superfluid_vinen --test superfluid_vortex_transport
 cargo test -p fs-duct --features superfluid --test superfluid_viscosity
 cargo test -p fs-duct --features superfluid --test superfluid_normal_profile
-cargo test -p fs-couple --features superfluid --test superfluid_counterflow --test superfluid_heat
-cargo test -p fs-couple --features superfluid --test superfluid_counterflow_pair
-cargo test -p fs-couple --features superfluid --test superfluid_transport_dissipation
-cargo test -p fs-couple --features superfluid --test superfluid_caloric
+cargo test -p fs-couple --features superfluid --test legacy_superfluid -- superfluid_counterflow:: superfluid_heat::
+cargo test -p fs-couple --features superfluid --test legacy_superfluid superfluid_counterflow_pair
+cargo test -p fs-couple --features superfluid --test legacy_superfluid superfluid_transport_dissipation
+cargo test -p fs-couple --features superfluid --test legacy_superfluid superfluid_caloric
 ```
 
 The contact tests include independent finite-capacity/two-cell equations,

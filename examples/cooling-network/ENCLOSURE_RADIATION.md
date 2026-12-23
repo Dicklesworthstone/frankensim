@@ -281,7 +281,7 @@ example probability distributions are illustrative, not empirical evidence.
 cargo test -p fs-cli --test cooling_enclosure_radiation
 cargo test -p fs-cli --test cooling_enclosure_transient
 cargo test -p fs-cli --test enclosure_radiosity_adjoint
-cargo test -p fs-cli --bin frankensim uq_command::model::radiation
+cargo test -p fs-cli --lib uq_command::model::radiation
 ```
 
 The geometry submodule in the enclosure forward test target adds G0 count,

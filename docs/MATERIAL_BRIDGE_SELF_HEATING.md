@@ -61,7 +61,7 @@ reference-mass and source-context refusals, and final cancellation.
 
 ```
 rch exec -- cargo test -p fs-solid --test bridge_layer_energy
-rch exec -- cargo test -p fs-couple --test bridge_enthalpy
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression bridge_enthalpy::
 ```
 
 Native compilation/tests were unavailable in the editing environment. Independent
@@ -120,7 +120,7 @@ rollback, cancellation/replay, current-time initialization with passive enthalpy
 and bounded complete registration. Run with:
 
 ```
-rch exec -- cargo test -p fs-couple --test bridge_enthalpy --test bridge_enthalpy_growth
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression bridge_enthalpy
 ```
 
 These Rust tests remain unexecuted here because DSR/RCH/Cargo are unavailable.

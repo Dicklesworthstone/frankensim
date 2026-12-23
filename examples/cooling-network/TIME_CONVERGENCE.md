@@ -107,7 +107,7 @@ physical validation or hardware compliance is inferred from agreement.
 
 ```bash
 cargo test -p fs-cli --test cooling_time_convergence
-cargo test -p fs-cli --bin frankensim time_convergence
+cargo test -p fs-cli --lib time_convergence
 cargo test -p fs-cli --test cooling_transient_radiation
 ```
 

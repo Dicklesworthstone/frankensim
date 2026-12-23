@@ -168,7 +168,7 @@ unsupported.
 ```bash
 cargo test -p fs-conduction --test nonmatching_contact
 cargo test -p fs-cli --test cooling_nonmatching_contact
-cargo test -p fs-cli --bin frankensim contact_transfer
+cargo test -p fs-cli --lib contact_transfer
 cargo test -p fs-cli --test cooling_adaptive_mesh
 cargo test -p fs-cli --test cooling_radiation_mesh
 ```

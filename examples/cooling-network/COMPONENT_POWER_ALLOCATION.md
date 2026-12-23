@@ -131,8 +131,8 @@ Sharing the UQ child runner does not make this a statistical allocation method.
 ## Focused verification
 
 ```bash
-cargo test -p fs-cli --bin frankensim uq_command::component_design
-cargo test -p fs-cli --bin frankensim uq_command::child
+cargo test -p fs-cli --lib uq_command::component_design
+cargo test -p fs-cli --lib uq_command::child
 cargo test -p fs-cli --test cooling_component_design
 ```
 

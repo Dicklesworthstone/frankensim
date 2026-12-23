@@ -2,7 +2,7 @@
 
 ```bash
 cargo run -p fs-cli --bin frankensim -- --json cooling-network examples/cooling-network/mixed-slab.json
-cargo test -p fs-cli --bin frankensim network_command::tests
+cargo test -p fs-cli --lib network_command::tests
 cargo test -p fs-cli --test cooling_network
 ```
 
@@ -245,8 +245,8 @@ at h ≈ 162.459319 W/(m² K). The active vertex changes across the search.
 These are independent reference calculations, **not retained Rust execution**.
 
 ```bash
-cargo test -p fs-cli --bin frankensim network_command::solid_data::tests
-cargo test -p fs-cli --bin frankensim network_command::objective::tests
+cargo test -p fs-cli --lib network_command::solid_data::tests
+cargo test -p fs-cli --lib network_command::objective::tests
 ```
 
 No new runtime dependency is introduced. Constant properties, fixed hydraulics,

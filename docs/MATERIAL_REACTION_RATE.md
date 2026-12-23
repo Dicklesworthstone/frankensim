@@ -82,7 +82,7 @@ the authoring environment: Cargo and rustc are absent. The existing assembly
 regressions can be run with:
 
 ```sh
-cargo test -p fs-couple --test material_exchange -- --test-threads=1
+cargo test -p fs-couple --test modal_coupled material_exchange_network -- --test-threads=1
 ```
 
 An independent Python check exercised 256 manufactured table-rate, reversible

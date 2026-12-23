@@ -174,7 +174,7 @@ selectors, under the normal repository execution policy, are:
 ```sh
 cargo test -p fs-lbm --lib conjugate::energy::material_field::tests
 cargo test -p fs-material --lib heat_capacity_state::tests
-cargo test -p fs-cli --bin frankensim electrothermal_command::
+cargo test -p fs-cli --lib electrothermal_command::
 ```
 
 Independent Python matrix/nonlinear-network calculations were executed. The

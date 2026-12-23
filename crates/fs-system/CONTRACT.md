@@ -3249,7 +3249,7 @@ booked), each failed the declared-exchange test.
 
 Against the hand-written coupling,
 `crates/fs-couple/tests/legacy/rigid_damping_heat/graph.rs` (run with
-`cargo test -p fs-couple --test rigid_damping_heat`): the same graph, built
+`cargo test -p fs-couple --features frozen-unreached --test legacy_regression rigid_damping_heat`): the same graph, built
 from that module's own test fixtures (four bodies, two connectors, both
 routed to both cells, nonlinear calorics, cells on a bed), against
 `fs_couple::rigid_damping_heat::advance_candidate`. In four cases (with and

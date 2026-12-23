@@ -63,7 +63,7 @@ checkpoint replay, initial scheduled activation, passive-body enthalpy, and
 complete/bounded registrations.
 
 ```
-rch exec -- cargo test -p fs-couple --test strip_enthalpy --test strip_enthalpy_growth
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression strip_enthalpy
 ```
 
 Native Rust tests were not executed in the editing environment: RCH, Cargo and

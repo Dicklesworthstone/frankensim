@@ -3,7 +3,7 @@
 ```bash
 cargo run -p fs-cli --bin frankensim -- --json cooling-network \
   examples/cooling-network/repeated-contact-pulse.json
-cargo test -p fs-cli --bin frankensim network_command::transient::repeat
+cargo test -p fs-cli --lib network_command::transient::repeat
 ```
 
 The optional `transient.repeat` object repeats the entire existing interval list:

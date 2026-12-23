@@ -56,8 +56,8 @@ and passive incoming enthalpy without an electrical debit. They use original
 material, circuit, enthalpy, nonlinear and bridge components, not mock steppers.
 
 ```sh
-rch exec -- cargo test -p fs-couple --test bridge_electrical_growth \
-  --test bridge_electrothermal --test bridge_enthalpy_growth
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- \
+  bridge_electrical_growth bridge_electrothermal bridge_enthalpy_growth
 ```
 
 Native execution remains unverified: DSR, its documented fallback, RCH and Cargo

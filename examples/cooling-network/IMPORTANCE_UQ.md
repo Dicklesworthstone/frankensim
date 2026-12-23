@@ -124,7 +124,7 @@ not physics, and does not provide a model-validation or cross-runtime guarantee.
 Focused native checks:
 
 ```sh
-cargo test -p fs-cli --bin frankensim uq_command::execute::importance
+cargo test -p fs-cli --lib uq_command::execute::importance
 cargo test -p fs-cli --test cooling_importance
 cargo test -p fs-uq --test product_importance_checkpoint
 ```

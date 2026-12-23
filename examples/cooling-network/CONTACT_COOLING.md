@@ -8,7 +8,7 @@ approximation. Native `.fsim` and ledger workflows are unchanged.
 ```bash
 cargo run -p fs-cli --bin frankensim -- --json cooling-network examples/cooling-network/size-contact-slab.json
 cargo test -p fs-conduction --lib adjoint::robin::contact_tests
-cargo test -p fs-cli --bin frankensim network_command::contacts
+cargo test -p fs-cli --lib network_command::contacts
 cargo test -p fs-cli --test cooling_contact_controls
 ```
 

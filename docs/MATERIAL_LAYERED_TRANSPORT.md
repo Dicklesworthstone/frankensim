@@ -85,8 +85,8 @@ context mismatch, source-domain refusal, cancellation, electrical-branch refusal
 and a later material birth with explicit conductive topology update.
 
 ```sh
-rch exec -- cargo test -p fs-couple --test strip_material_transport \
-  --test strip_enthalpy --test strip_enthalpy_growth
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- \
+  strip_material_transport strip_enthalpy
 ```
 
 Native Rust compilation and tests were not executed in the editing environment:

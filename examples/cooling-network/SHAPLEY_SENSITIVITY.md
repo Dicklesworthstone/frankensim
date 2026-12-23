@@ -128,7 +128,7 @@ Focused native checks:
 
 ```sh
 cargo test -p fs-uq --test product_shapley_checkpoint
-cargo test -p fs-cli --bin frankensim uq_command::execute::shapley
+cargo test -p fs-cli --lib uq_command::execute::shapley
 cargo test -p fs-cli --test cooling_shapley
 ```
 
@@ -177,6 +177,6 @@ Focused native checks, required before claiming a runtime/bit-parity pass:
 
 ```sh
 cargo test -p fs-uq --test product_shapley_batch
-cargo test -p fs-cli --bin frankensim uq_command::execute::parallel
+cargo test -p fs-cli --lib uq_command::execute::parallel
 cargo test -p fs-cli --test cooling_shapley_parallel
 ```

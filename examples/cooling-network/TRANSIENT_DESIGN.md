@@ -3,7 +3,7 @@
 ```bash
 cargo run -p fs-cli --bin frankensim -- --json cooling-network \
   examples/cooling-network/size-transient-fan.json
-cargo test -p fs-cli --bin frankensim network_command::transient::sizing
+cargo test -p fs-cli --lib network_command::transient::sizing
 ```
 
 The existing steady `fan_speed_design` cannot answer whether a changing workload

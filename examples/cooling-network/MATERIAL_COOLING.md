@@ -142,8 +142,8 @@ uncertain parameters in a steady base model. Transient UQ remains unsupported.
 ## Focused checks
 
 ```bash
-cargo test -p fs-cli --bin frankensim network_command::solid_data
-cargo test -p fs-cli --bin frankensim uq_command::model::material
+cargo test -p fs-cli --lib network_command::solid_data
+cargo test -p fs-cli --lib uq_command::model::material
 cargo test -p fs-cli --test cooling_materials
 cargo test -p fs-conduction --test nonlinear_backward_euler
 cargo test -p fs-cli --test cooling_nonlinear_transient

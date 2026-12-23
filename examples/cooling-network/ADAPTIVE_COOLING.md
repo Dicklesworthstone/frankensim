@@ -8,7 +8,7 @@ workloads, fan schedule and quasi-steady mixed-air transport.
 ```bash
 cargo run -p fs-cli --bin frankensim -- --json cooling-network \
   examples/cooling-network/adaptive-contact-pulse.json
-cargo test -p fs-cli --bin frankensim network_command::transient::adaptive
+cargo test -p fs-cli --lib network_command::transient::adaptive
 ```
 
 Inside the existing `transient` object, add:

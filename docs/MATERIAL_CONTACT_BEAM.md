@@ -54,8 +54,9 @@ unchanged charge; endpoint resistance and owner replay through unloading; and
 source-switch/budget/final-cancellation refusal. Existing bulk tests are unchanged.
 
 ```sh
-rch exec -- cargo test -p fs-couple --test bridge_electrical_contacts \
-  --test bridge_electrothermal --test circuit_electrical_contacts
+rch exec -- cargo test -p fs-couple --test circuit_electrical_contacts
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- \
+  bridge_electrical_contacts bridge_electrothermal
 ```
 
 Native execution was unavailable in the editing environment: DSR, its documented

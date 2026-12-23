@@ -133,7 +133,7 @@ of a supplied independent-germ surrogate; it is not used here.
 
 ```bash
 cargo test -p fs-uq --test product_sensitivity
-cargo test -p fs-cli --bin frankensim uq_command::execute::sensitivity
+cargo test -p fs-cli --lib uq_command::execute::sensitivity
 cargo test -p fs-cli --test cooling_sensitivity
 ```
 

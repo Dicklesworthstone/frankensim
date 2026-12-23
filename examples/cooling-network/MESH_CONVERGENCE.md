@@ -152,7 +152,7 @@ There is no universal rate or efficiency claim from this fixture.
 
 ```bash
 cargo test -p fs-mesh --test tet_refinement
-cargo test -p fs-cli --bin frankensim network_command::mesh_convergence
+cargo test -p fs-cli --lib network_command::mesh_convergence
 cargo test -p fs-cli --test cooling_mesh_convergence
 ```
 

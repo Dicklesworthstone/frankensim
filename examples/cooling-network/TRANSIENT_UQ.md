@@ -119,7 +119,7 @@ runtime profile is required for exact replay.
 ## Focused product regressions
 
 ```bash
-cargo test -p fs-cli --bin frankensim uq_command::model
+cargo test -p fs-cli --lib uq_command::model
 cargo test -p fs-cli --test cooling_transient_uq
 ```
 

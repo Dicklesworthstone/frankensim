@@ -136,7 +136,7 @@ cross-candidate checkpoint/result replay, non-unit candidate scaling, unresolved
 budgets, terminal errors and changed-family refusal:
 
 ```bash
-cargo test -p fs-cli --bin frankensim uq_command
+cargo test -p fs-cli --lib uq_command
 cargo test -p fs-cli --test cooling_uq_design
 ```
 

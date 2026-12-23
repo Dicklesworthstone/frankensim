@@ -122,7 +122,7 @@ Run the focused tests under the repository's normal execution policy:
 
 ```sh
 cargo test -p fs-lbm --test thermal_face_contacts
-cargo test -p fs-cli --bin frankensim electrothermal_command::thermal_interface_tests
+cargo test -p fs-cli --lib electrothermal_command::thermal_interface_tests
 ```
 
 The model remains fixed-geometry with nominal source values. This does not solve

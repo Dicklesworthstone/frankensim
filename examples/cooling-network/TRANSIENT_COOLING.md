@@ -9,7 +9,7 @@ It is not a native `.fsim` project, transient CFD, or a ledger-backed run.
 cargo run -p fs-cli --bin frankensim -- --json cooling-network \
   examples/cooling-network/transient-contact-pulse.json
 cargo test -p fs-conduction --lib transient::backward_euler
-cargo test -p fs-cli --bin frankensim network_command::transient
+cargo test -p fs-cli --lib network_command::transient
 cargo test -p fs-cli --test transient_cooling_network
 ```
 

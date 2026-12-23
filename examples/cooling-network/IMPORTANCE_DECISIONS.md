@@ -108,7 +108,7 @@ codec is introduced by this integration.
 Focused tests (native execution required):
 
 ```sh
-cargo test -p fs-cli --bin frankensim uq_command::execute::importance
+cargo test -p fs-cli --lib uq_command::execute::importance
 cargo test -p fs-cli --test cooling_importance_decision
 cargo test -p fs-cli --test cooling_importance_pilot
 ```

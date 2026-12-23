@@ -10,7 +10,7 @@ reimplemented.
 cargo test -p fs-solid --lib rod::material_field::motion
 cargo test -p fs-solid --test rod_motion_model
 cargo test -p fs-couple --features rod-dynamics --lib rod_motion::inertia::tests
-cargo test -p fs-couple --features rod-dynamics --test rod_motion
+cargo test -p fs-couple --features rod-dynamics,frozen-unreached --test legacy_regression rod_motion::
 cargo run -p fs-couple --features rod-dynamics --example rod_motion
 cargo run -p fs-couple --features rod-dynamics --example rod_motion -- --eccentric --refinement 1
 cargo run -p fs-couple --features rod-dynamics --example rod_motion -- --eccentric --refinement 2

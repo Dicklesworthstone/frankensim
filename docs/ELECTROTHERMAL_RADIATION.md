@@ -105,5 +105,5 @@ outputs from an executed Rust binary or measured materials.
 ```sh
 cargo test -p fs-lbm --lib conjugate::boundary_exchange::tests
 cargo test -p fs-conduction --lib radiation::equilibrium::state::condition_tests
-cargo test -p fs-cli --bin frankensim electrothermal_command::radiation_tests
+cargo test -p fs-cli --lib electrothermal_command::radiation_tests
 ```

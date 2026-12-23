@@ -66,7 +66,7 @@ behavior without `--pce` is unchanged.
 Focused native checks:
 
 ```sh
-cargo test -p fs-cli --bin frankensim uq_command::execute::polynomial
+cargo test -p fs-cli --lib uq_command::execute::polynomial
 cargo test -p fs-cli --test cooling_network_pce
 ```
 

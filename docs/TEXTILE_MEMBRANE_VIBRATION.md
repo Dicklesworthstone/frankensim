@@ -217,7 +217,7 @@ trajectory and temperature accuracy.
 ```sh
 cargo test -p fs-solid --test membrane -- --test-threads=1
 cargo test -p fs-solid --test membrane_viscosity -- --test-threads=1
-cargo test -p fs-couple --test membrane_thermal -- --test-threads=1
+cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- membrane_thermal:: --test-threads=1
 cargo test -p fs-couple --lib membrane_thermal::tests -- --test-threads=1
 cargo test -p fs-thermal --lib interval_source -- --test-threads=1
 cargo test -p fs-couple --example textile_sheet -- --test-threads=1

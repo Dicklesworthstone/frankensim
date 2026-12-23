@@ -77,7 +77,7 @@ Focused native regressions:
 cargo test -p fs-uq --test product_batch
 cargo test -p fs-uq --test product_qmc_batch
 cargo test -p fs-uq --test product_sobol_batch
-cargo test -p fs-cli --bin frankensim uq_command::execute::parallel
+cargo test -p fs-cli --lib uq_command::execute::parallel
 cargo test -p fs-cli --test cooling_parallel
 cargo test -p fs-cli --test cooling_parallel_sobol
 ```

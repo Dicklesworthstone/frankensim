@@ -83,8 +83,8 @@ A passing bracket is not a global minimum-speed or hardware certificate.
 
 ```bash
 cargo test -p fs-airflow --test mixed_network_flow_scale
-cargo test -p fs-cli --bin frankensim network_command::fan_gradient
-cargo test -p fs-cli --bin frankensim network_command::fan_speed
+cargo test -p fs-cli --lib network_command::fan_gradient
+cargo test -p fs-cli --lib network_command::fan_speed
 cargo test -p fs-cli --test cooling_fan_sensitivity
 ```
 

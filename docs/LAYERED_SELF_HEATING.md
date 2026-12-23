@@ -55,7 +55,7 @@ original material-card, structural, thermal and nonlinear implementations.
 
 ```
 rch exec -- cargo test -p fs-solid --test deposition_layer_energy
-rch exec -- cargo test -p fs-couple --test strip_enthalpy
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression strip_enthalpy::
 ```
 
 Native Rust execution is not established by this change. RCH, Cargo and rustc

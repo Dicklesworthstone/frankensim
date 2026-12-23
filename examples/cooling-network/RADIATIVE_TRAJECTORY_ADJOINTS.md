@@ -93,7 +93,7 @@ fixed controls of this transient adjoint.
 ```bash
 cargo test -p fs-cli --test cooling_transient_radiation
 cargo test -p fs-cli --test cooling_radiation adjoint
-cargo test -p fs-cli --bin frankensim radiation
+cargo test -p fs-cli --lib radiation
 ```
 
 Seven new actual-command regressions compare complete perturbed trajectories,

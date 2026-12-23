@@ -42,8 +42,8 @@ contact-only behavior when extra transfer paths are omitted, and joint refusal
 under cancellation/work exhaustion:
 
 ```sh
-rch exec -- cargo test -p fs-couple --test bridge_heat_network \
-  --test bridge_electrical_contacts --test bridge_electrothermal
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- \
+  bridge_heat_network bridge_electrical_contacts bridge_electrothermal
 ```
 
 Native Rust compilation and tests were not executed in the editing environment:
@@ -92,8 +92,8 @@ a late invalid birth after a valid append, and retain passive incoming enthalpy
 without debiting the circuit or adding a beam segment. Run:
 
 ```sh
-rch exec -- cargo test -p fs-couple --test bridge_heat_growth \
-  --test bridge_heat_network --test bridge_electrical_growth
+rch exec -- cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- \
+  bridge_heat_growth bridge_heat_network bridge_electrical_growth
 ```
 
 These additional Rust event tests are authored but unexecuted here. Independent
