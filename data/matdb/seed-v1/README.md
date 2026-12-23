@@ -5031,3 +5031,26 @@ NIST curve in `brass-c26000-nist-cryogenic` 39.8.
 ```bash
 cargo run -p xtask -- matdb-catalog --search brass-70-30-c26000-ho-1978 --property thermal-conductivity --at temperature=323.15
 ```
+
+## Stainless 316 and 316L
+
+[`stainless-316-316l-nasa-cr-54151`](stainless-316-316l-nasa-cr-54151/manifest.tsv)
+holds the conductivity that Battelle measured for NASA on two heats of annealed
+316 from 256 to 1255 K, within 5 percent: 13.8 W/(m K) at 300 K, 15.6 at 400 K.
+Heat capacity and density come from Argonne's evaluation ANL-75-55, from 293 to
+1170 K, without a stated uncertainty.
+
+Argonne gives one set of values for 316 and 316L. A measurement on 316L itself,
+NIST's certified steel SRM 1155a, starts at 500 K: 3 to 5 percent less
+conductivity up to 800 K, 10 percent less at 1250 K. Use the card for hot 316L
+with that in mind. For 316 below 300 K, NIST's cryogenic curve
+(`stainless-316-nist-cryogenic`) lies 10 to 11 percent above this card, 15.3
+W/(m K) at 300 K, where NASA/TP-2010-216435 has 13.5.
+
+The card holds no stiffness (the cryogenic one has Young's modulus up to 294 K)
+and no expansion: Argonne's equation gives 18.6e-6 per K at 300 K, NIST's curve
+15.4e-6 at 20 C.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search stainless-316-316l-nasa-cr-54151 --property thermal-conductivity --at temperature=323.15
+```

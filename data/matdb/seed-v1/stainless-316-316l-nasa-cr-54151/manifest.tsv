@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	stainless-316-316l-nasa-cr-54151
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Conductivity: J. Matolich, Jr., Thermal Conductivity and Electrical Resistivity of Type 316 Stainless Steel from 0 to 1800 F, Battelle Memorial Institute for NASA, NASA CR-54151, 1965, Eqs. 3 and 4, https://ntrs.nasa.gov/citations/19650024830. Heat capacity and density: C. S. Kim, Thermophysical Properties of Stainless Steels, Argonne National Laboratory, ANL-75-55, 1975, Eqs. 7 and 18, https://www.osti.gov/servlets/purl/4152287
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	stainless-316	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+axis	temperature	temperature	absolute-temperature

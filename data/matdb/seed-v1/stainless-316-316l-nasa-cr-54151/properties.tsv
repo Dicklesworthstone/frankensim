@@ -1,0 +1,13 @@
+frankensim.matdb-source.v1
+observation	battelle	Two heats of type 316, 0.063 percent carbon, 2.55 and 2.70 percent molybdenum, hot rolled, annealed and pickled	Steady heat flow along a bar against a known metal, 0 to 1800 F; the report's Equations 3 and 4, fitted to both heats	The report estimates the absolute error at no more than 5 percent, and finds no significant difference between the heats. Its values are 6 to 11 percent above an earlier series of the same laboratory. NIST's cryogenic curve for 316, which ends at 300 K, is 10 to 11 percent above them from 256 K, and NASA/TP-2010-216435 is 2 percent below them at 300 K; neither is an input here. Steady state; annealed bar.
+observation	argonne	Types 316 and 316L in the solid	Evaluation of measured enthalpies up to 1170 K and densities up to 1616 K; Equations 7 and 18	The report covers 300 to 3000 K; the card starts at 293.15 K, 7 K below, on the same equations. No uncertainty is stated. Battelle measured 7950 kg/m3 at 20 C on both heats of the conductivity report.
+observation	low-carbon	Type 316L	Why one card serves 316 and 316L, and how far a measurement on 316L lies from it	ANL-75-55 judges the effect of the lower carbon on all of these properties negligible and gives its values for both. NIST's certified 316L steel SRM 1155a: conductivity (Int. J. Thermophys. 43, 2022, https://doi.org/10.1007/s10765-022-02991-5, Eq. 11, stated within 8 percent) is below this card by 3 to 5 percent from 500 to 800 K, 7 percent at 1000 K and 10 percent at 1250 K, and does not reach room temperature; heat capacity (https://doi.org/10.1007/s10853-019-04261-6, Table 7) is 0.4 to 3.5 percent above it from 473 to 1173 K; density at room temperature is 7904 kg/m3. None of these is an input here.
+curve	conductivity	battelle,low-carbon	thermal_conductivity	temperature	K	W/m/K	256:12.87,273.15:13.24,293.15:13.65,300:13.79,325:14.28,350:14.74,400:15.62,450:16.44,500:17.21,550:17.94,600:18.63,650:19.28,699:19.90,750:20.75,800:21.60,1000:25.04,1255:29.41	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	256	1255	K
+curve	heat-capacity	argonne,low-carbon	specific_heat_capacity	temperature	K	J/kg/K	293.15:497.9,300:498.8,400:512.1,500:525.4,600:538.7,700:551.9,800:565.2,900:578.5,1000:591.8,1100:605.1,1170:614.4	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	293.15	1170	K
+curve	density	argonne,low-carbon	density	temperature	K	kg/m3	293.15:7957.5,300:7954.4,400:7909.6,500:7864.0,600:7817.7,700:7770.5,800:7722.6,900:7673.9,1000:7624.4,1100:7574.1,1170:7538.5	linear
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293.15	1170	K
