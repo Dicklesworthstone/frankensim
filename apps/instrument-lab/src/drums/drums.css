@@ -16,19 +16,30 @@
 #legend{flex-direction:column;align-items:flex-start;gap:3px}
 #legend span{display:flex;align-items:center;gap:9px}
 #legend i{display:inline-block;width:64px;height:7px;border-radius:4px;background:linear-gradient(90deg,#27b8d8,#f3efe5,#ff8a2a)}
-#pads{grid-column:1/-1;padding:12px;border-top:1px solid var(--rule);display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+#pads{margin:10px 0 2px;display:flex;flex-wrap:wrap;gap:7px;align-items:center}
 #pads button{border-color:#3c474a;min-width:92px;min-height:48px;flex-direction:column;gap:0;touch-action:manipulation}
 #pads button kbd{font:11px var(--mono);color:var(--dim)}
 #pads button.hit{background:#382e22;border-color:var(--brass);color:var(--brass)}
-#pads p{flex-basis:100%;font-size:13px;color:var(--dim)}
+#pads button{white-space:normal;line-height:1.2}
 #pads button:disabled{opacity:.4}
 #pads .stations{flex-basis:100%;display:flex;gap:8px}
 #pads .stations button{flex-direction:row;padding:6px 14px}
 #pads label{color:var(--dim);font-size:13px;display:flex;align-items:center;gap:8px}
-#pads #tone{flex-basis:100%;width:100%;height:132px}
-#pads #tone[hidden]{display:none}
+#desk{display:flex;flex-direction:column;gap:10px}
+#desk p,#desk td,#desk th,#desk summary{font-size:13px;color:var(--dim)}
+#desk #ready{color:var(--paper);font-size:14px}
+#desk th{text-align:left;font-weight:500}
+#desk td,#desk th{padding:3px 12px 3px 0}
+#desk #midi:empty{display:none}
+#tone{width:100%;height:150px;flex:none}
 #pads output{font:12px var(--mono);color:var(--brass);min-width:58px}
-body.live #panel,body.live #score,body.live #views,body.live #legend{opacity:.35;pointer-events:none}
+body.live #views{opacity:.35;pointer-events:none}
+body.live :is(#panel>:not(#desk),#score,#legend){display:none}
+/* Over the whole screen the pads take the place of the transport. */
+html:has(body.wide){scrollbar-gutter:auto}
+body.live.wide{--tray:128px}
+body.live.wide .deck{display:none}
+body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;margin:0;padding:10px 14px;background:#101516;overflow-y:auto;align-content:flex-start}
 /* The picture keeps its size whatever stands beside it. */
 @media(min-width:941px){
   #workspace{height:clamp(600px,62vh,760px)}
@@ -37,6 +48,15 @@ body.live #panel,body.live #score,body.live #views,body.live #legend{opacity:.35
 }
 #method h4{margin-top:16px}
 #method li{color:#c8d1d1;line-height:1.6}
+@media(max-width:940px){
+  /* The pads come right under the picture; what they sound like follows. */
+  body.live .instrument{display:flex;flex-direction:column}
+  body.live #workspace{display:contents}
+  body.live .scene{border:1px solid #394143;box-sizing:content-box}
+  body.live.wide{--tray:232px}
+  body.live #pads{order:1}
+  body.live #panel{order:2;display:block}
+}
 @media(max-width:680px){
   #features{flex-direction:column;gap:5px}
   #features button{flex:none;padding:6px 12px}

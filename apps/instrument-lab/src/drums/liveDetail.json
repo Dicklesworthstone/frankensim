@@ -1,0 +1,195 @@
+{
+ "about": "One stroke of 0.4 s on each piece as the page solves it, against the full solution of the same stroke. bandsDb: octave bands within 40 dB of the loudest.",
+ "solverSha256": "cbf87caa51c91f7d21b5530448f4a90a2e26b1bda477c4a133e36b2e01aa54a7",
+ "pieces": {
+  "kick": {
+   "scale": 5,
+   "clockHz": 12000,
+   "airReach": 8,
+   "levelDb": -0.4,
+   "cents": -19,
+   "bandsDb": {
+    "63": -0.2,
+    "125": -0.8,
+    "250": -0.9,
+    "500": 1.2,
+    "1000": 0.4,
+    "2000": -0.3,
+    "4000": -8.4
+   },
+   "goodToHz": 2828
+  },
+  "snare": {
+   "scale": 8,
+   "clockHz": 16000,
+   "airReach": 9,
+   "levelDb": -0.8,
+   "cents": -55,
+   "bandsDb": {
+    "63": 0.7,
+    "125": -0.8,
+    "250": -1.0,
+    "500": 0.1,
+    "1000": 0.9,
+    "2000": 2.5,
+    "4000": -4.0,
+    "8000": -45.1
+   },
+   "goodToHz": 5657
+  },
+  "tom-12": {
+   "scale": 3,
+   "clockHz": 12000,
+   "airReach": 5,
+   "levelDb": -0.0,
+   "cents": -40,
+   "bandsDb": {
+    "63": 0.5,
+    "125": 0.0,
+    "250": -1.5,
+    "500": -0.5,
+    "1000": 0.1,
+    "2000": -0.2
+   },
+   "goodToHz": 2828
+  },
+  "tom-14": {
+   "scale": 3,
+   "clockHz": 12000,
+   "airReach": 5,
+   "levelDb": 0.0,
+   "cents": -32,
+   "bandsDb": {
+    "63": 0.1,
+    "125": -1.0,
+    "250": 0.4,
+    "500": 0.7,
+    "1000": -0.5,
+    "2000": -0.8,
+    "4000": -14.0
+   },
+   "goodToHz": 2828
+  },
+  "hihat": {
+   "scale": 5,
+   "clockHz": 24000,
+   "airReach": null,
+   "levelDb": -3.3,
+   "cents": 71,
+   "bandsDb": {
+    "125": 6.5,
+    "250": 7.3,
+    "500": -2.1,
+    "1000": 0.5,
+    "2000": -1.5,
+    "4000": -5.7,
+    "8000": -14.4
+   },
+   "goodToHz": 2828
+  },
+  "crash": {
+   "scale": 6,
+   "clockHz": 48000,
+   "airReach": null,
+   "levelDb": -3.9,
+   "cents": -196,
+   "bandsDb": {
+    "63": 1.2,
+    "125": 2.6,
+    "250": 5.4,
+    "500": 1.2,
+    "1000": -2.3,
+    "2000": -2.7,
+    "4000": -2.0,
+    "8000": -7.6
+   },
+   "goodToHz": 177
+  },
+  "ride": {
+   "scale": 4.5,
+   "clockHz": 24000,
+   "airReach": null,
+   "levelDb": -8.9,
+   "cents": 68,
+   "bandsDb": {
+    "250": 3.6,
+    "500": 2.1,
+    "1000": 1.2,
+    "2000": -0.1,
+    "4000": -13.4,
+    "8000": -25.2
+   },
+   "goodToHz": 2828
+  },
+  "bongo-macho": {
+   "scale": 2.6,
+   "clockHz": 12000,
+   "airReach": 4000,
+   "levelDb": -0.2,
+   "cents": -27,
+   "bandsDb": {
+    "63": 1.1,
+    "125": 0.9,
+    "250": -0.2,
+    "500": -0.0,
+    "1000": -0.4,
+    "2000": -0.1,
+    "4000": -1.1,
+    "8000": -2.5
+   },
+   "goodToHz": 11314
+  },
+  "bongo-hembra": {
+   "scale": 2.4,
+   "clockHz": 12000,
+   "airReach": 4000,
+   "levelDb": 0.3,
+   "cents": -26,
+   "bandsDb": {
+    "63": 0.4,
+    "125": 0.3,
+    "250": 0.3,
+    "500": -0.2,
+    "1000": 1.5,
+    "2000": -1.1,
+    "4000": -5.0
+   },
+   "goodToHz": 2828
+  },
+  "kettle-low": {
+   "scale": 2,
+   "clockHz": 12000,
+   "airReach": 900,
+   "levelDb": 1.2,
+   "cents": -5,
+   "bandsDb": {
+    "63": 0.4,
+    "125": 0.9,
+    "250": 1.2,
+    "500": 5.5,
+    "1000": 6.0,
+    "2000": -3.5,
+    "8000": -22.3
+   },
+   "goodToHz": 354
+  },
+  "kettle-high": {
+   "scale": 2,
+   "clockHz": 12000,
+   "airReach": 900,
+   "levelDb": 0.9,
+   "cents": -7,
+   "bandsDb": {
+    "63": 0.2,
+    "125": 0.9,
+    "250": 1.6,
+    "500": -1.3,
+    "1000": 4.3,
+    "2000": -0.2,
+    "4000": -0.4,
+    "8000": -28.9
+   },
+   "goodToHz": 707
+  }
+ }
+}

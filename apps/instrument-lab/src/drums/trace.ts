@@ -6,7 +6,9 @@ import {factors,type Meridians,type Wave} from "./air";
 export const RATE=48000;
 /** Which part of the player struck: the score says, the page draws it. */
 export type Limb="left"|"right"|"thumb"|"foot";
-export type Stroke={t:number;piece:Piece;x:number;y:number;v:number;limb:Limb;n:number;peak_n:number;contact_ms:number;impulse_ns:number};
+export type Stroke={t:number;piece:Piece;x:number;y:number;v:number;limb:Limb;n:number;peak_n:number;contact_ms:number;impulse_ns:number;
+  /** Only when the stick is laid across the hoop: how far its shaft is from the hoop when the tip lands [m]. */
+  rim?:number};
 export type Push={t:number;piece:Piece;n:number;ramp:number};
 type Block="shapes"|"motion"|"close"|"touch"|"slow"|"airShapes"|"airMotion"|"airClose"|"meridian";
 type Header={

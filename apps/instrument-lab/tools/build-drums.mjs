@@ -1,6 +1,6 @@
 // node tools/build-drums.mjs FRESH_DIRECTORY KIT_ENGINE TAKES
-// KIT_ENGINE holds engine.js, engine_bg.wasm and engine_levels.json from one measured
-// build, or is "-" for a page of performances without live playing. TAKES holds one folder per performance, as tools/pack_drums.py writes them.
+// KIT_ENGINE holds engine.js and engine_bg.wasm from one build of crates/fs-surface-live, or is "-" for a page of
+// performances without live playing. TAKES holds one folder per performance, as tools/pack_drums.py writes them.
 // A performance without a folder is left off the page.
 import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
@@ -20,12 +20,10 @@ const live=new Map(),playable=engine!=="-";
 if(playable){
 for(const file of ["mix-worklet.js","lane.js","gas-sources.js","kit/levels.js","kit/worker.js"])
   live.set(file,readFileSync(join(root,"public/live",file)));
-for(const file of ["engine.js","engine_bg.wasm","engine_levels.json"])
+for(const file of ["engine.js","engine_bg.wasm"])
   live.set("kit/"+file,readFileSync(join(engine,file)));
-if(JSON.parse(live.get("kit/engine_levels.json").toString()).wasmSha256!==sha(live.get("kit/engine_bg.wasm")))
-  throw Error("Measure the kit with this exact WebAssembly build first.");
-if(!live.get("kit/engine.js").toString().includes("fromDescription"))
-  throw Error("This engine cannot solve the kettledrums and bongos. Build fs-surface-live again.");
+for(const way of ["fromDescription","fromCards"])if(!live.get("kit/engine.js").toString().includes(way))
+  throw Error("This engine lacks "+way+". Build fs-surface-live again.");
 }
 
 const works=["half-time-shuffle","bach-timpani","martillo"],editions=["","-gold"];

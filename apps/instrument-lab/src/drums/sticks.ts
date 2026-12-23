@@ -28,13 +28,22 @@ export const GRIP={stick:.275,mallet:.255};
 /** The side of a head meets the surface: how far that is from its end, and from its axis [m]. */
 const HEAD={stick:[.0055,.0050],mallet:[.0040,.01225]} as const;
 
+/** The lip of a drum's hoop: how far outside the film's edge, and how high above the film [m] (drawn in set.ts); and
+ *  the radius of a shaft that lies on it [m]. */
+const LIP={out:.0066,up:.0146,shaft:.0071};
+/** A stick on its way to the hoop: the direction of the radius it will lie along, how steeply it rises there, and how
+ *  much of that is reached. */
+type Laid={way:T.Vector3;rise:number;share:number};
+
 /** The way from a tip to the butt of its stick. The arm comes from beside the body, the stick lies across the
  *  palm and points 20 degrees further inwards; the hand keeps its height and the tip rises above it before a stroke. */
-function aim(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,height:number,length:number){
+function aim(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,height:number,length:number,laid?:Laid){
   const s=side==="left"?-1:1,back=chest(station).add(v(s*(BREADTH+.06),0,.15)).sub(tip);
   back.y=0;back.normalize().applyAxisAngle(UP,s*.35);
+  if(laid)back.lerp(laid.way,laid.share);
   back.addScaledVector(normal,-back.dot(normal)).normalize();
-  const rise=clamp((.052-.72*height)/length,-.75,.6);
+  const hand=laid?.052+(laid.rise*length-.052)*laid.share:.052;
+  const rise=clamp((hand-.72*height)/length,-.75,.6);
   return back.multiplyScalar(Math.sqrt(1-rise*rise)).addScaledVector(normal,rise);
 }
 
@@ -94,13 +103,22 @@ export class Sticks{
     return{a,b,y,share:share*share*(3-2*share)};
   }
   /** Put a stick or a mallet in the room and say where it is held. */
-  private wield(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,up:number){
+  private wield(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,up:number,laid?:Laid){
     const kind=station==="timpani"?"mallet":"stick",tool=this.tools[side][kind];
-    const back=aim(side,station,tip,normal,up,GRIP[kind]);
+    const back=aim(side,station,tip,normal,up,GRIP[kind],laid);
     const [end,radius]=HEAD[kind],out=normal.clone().addScaledVector(back,-normal.dot(back)).normalize();
     tip.addScaledVector(back,-end).addScaledVector(out,radius);
     tool.position.copy(tip);tool.quaternion.setFromUnitVectors(v(0,0,1),back);tool.visible=true;
     this.hands[side]={tool:kind,tip,back};
+  }
+  /** How a stick lies when tip and hoop are struck in one blow: along the radius through its tip, as it was solved. */
+  private across(now:Stroke,next:Stroke,share:number):Laid|undefined{
+    const s=now.rim===undefined?next:now;
+    if(s.rim===undefined)return;
+    const face=this.set.faces[s.piece],r=Math.hypot(s.x,s.y);
+    const way=v(s.x,0,-s.y).transformDirection(face.mesh.matrixWorld);
+    const run=face.radius+LIP.out-r,rise=Math.atan2(LIP.up+LIP.shaft-HEAD.stick[1],run);
+    return{way,rise:Math.sin(rise),share:(now.rim===undefined?0:1-share)+(next.rim===undefined?0:share)};
   }
   private touch(s:Pick<Stroke,"piece"|"x"|"y">,thumb:boolean):Touch{
     const at=this.place(s,0,v());
@@ -146,7 +164,7 @@ export class Sticks{
       // From drum to drum the hand goes over the rims, not through them.
       const way=Math.min(tip.distanceTo(other),.4);
       tip.lerp(other,h.share).y+=way*h.share*(1-h.share);
-      this.wield(side,this.station,tip,normal.lerp(this.normal,h.share).normalize(),h.y);
+      this.wield(side,this.station,tip,normal.lerp(this.normal,h.share).normalize(),h.y,this.across(now,next,h.share));
     }
     const kicks=this.paths.foot;
     // The beater swings on a radius of 0.2 m about the pedal's axle.

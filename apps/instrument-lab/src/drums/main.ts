@@ -9,7 +9,7 @@ import {byId,choose,clock,fadePlot,fades,names,readingPlot,score,spectrum,strike
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,pads,second,stations,type Station} from "./live";
+import {LiveSet,airs,closeness,pads,second,stations,type Station} from "./live";
 import {drawTone,toneOf,type Tone} from "./tone";
 
 type View="set"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
@@ -25,7 +25,7 @@ const features=works.filter(f=>!solved||solved.includes(f.id)),waiting=works.fil
 /** A build without the engine has performances only. */
 const playable=import.meta.env.VITE_LIVE_VERSION!=="none";
 const views:Record<View,[string,string,string,string]>={
-  set:["Set","The whole set","One player","Every head and cymbal moves as it was solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the rest: each one is a separate solution, and pressures add."],
+  set:["Set","The whole set","One player","Every head and cymbal moves as it was solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the rest: their pressures add. The snare is solved last, with the sound of the bass drum and the toms falling on it, so its wires buzz along with them."],
   head:["Head","Stick to surface","How it moves","A struck surface moves in a few shapes at once, each with its own pitch and its own decay. Choose one to see it alone."],
   strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],
   wires:["Wires","Under the snare","Twenty steel coils","The wires lie against the thin lower head. When it drops away they are left behind, and when it returns they meet: that rattle is the snare."],
@@ -38,14 +38,16 @@ const views:Record<View,[string,string,string,string]>={
 const tool=(p:Piece)=>p==="kick"?"beater":/^bongo/.test(p)?"finger":"stick";
 const said=(p:Piece)=>names[p][0]!.toLowerCase()+names[p].slice(1);
 /** The lesson beside a view, in the terms of the drum it shows: a kettle and a bongo have no second head. */
-function lessonFor(v:View,p:Piece,gold=false){
+function lessonFor(v:View,p:Piece,gold=false,rim=false){
+  if(v==="strike"&&rim)return "A rimshot: the stick lies across the drum. The tip lands on the head, and about a quarter of a millisecond later the shaft lands on the steel hoop. The hoop stops the stick’s swing, the tip leaves early, and the bent stick shakes against both. That is the crack of a backbeat.";
   if(gold&&/^kettle/.test(p)){
     if(v==="head")return "In gold the film weighs ten times as much, and the player has tuned it to the same note. The air can hardly move it now, so its shapes keep nearly the pitches of a film with no air around it, and those do not add up to one note.";
     if(v==="spectrum")return "In plastic the two strongest partials of the low drum stand near 2 : 3, which the ear takes for one note. In gold the second one stands at 1.37 times the first. The air that pulled them into line is still there, but this film is too heavy to follow it.";
   }
   if(gold&&/^bongo/.test(p)&&(v==="head"||v==="spectrum"))return "Gold weighs eleven times as much as this skin and loses far less inside itself. The same finger moves it less, so each stroke is quieter, and what it starts goes on ringing under the strokes that follow.";
+  if(v==="set"&&/^(kettle|bongo)/.test(p))return "Both skins move as they were solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the other alone: their pressures add.";
   if(v==="strike"){
-    if(/^bongo/.test(p))return "A fingertip is soft, so it stays on the skin for several thousandths of a second. The wave it starts runs to the rim and back, and the returning wave throws the finger off. Step one sample at a time.";
+    if(/^bongo/.test(p))return "A finger is soft, so it stays on the skin for several thousandths of a second. The wave it starts runs to the rim and back, and the returning wave throws the finger off. Step one sample at a time.";
     if(/^kettle/.test(p))return "A thin leather over hard wood is how the timpani of Bach’s time were struck. The leather gives only a little, so the force rises quickly and the stick itself is heard at the start of each note. Step one sample at a time.";
   }
   if(v==="air"){
@@ -229,6 +231,8 @@ function readout(sample:number){
   if(!mo||!s){surface("plot");facts([]);return;}
   const f=mo.contact(s.n,sample-mo.starts[s.n]!)?.force??0;
   const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],["Peak force",unit(s.peak_n,"N")],["In contact",s.contact_ms.toFixed(2)+" ms"],["Impulse",unit(s.impulse_ns,"N s")]];
+  if(view==="strike")write("lesson",lessonFor(view,piece,t.take.meta.gold,s.rim!==undefined));
+  if(s.rim!==undefined)stroke.splice(1,0,["Shaft off the hoop",(1000*Math.max(0,s.rim)).toFixed(2)+" mm"]);
   if(view==="wires"||view==="pedal"){
     plotted=readingPlot(mo,0,"N",sample);
     write("plotName",view==="wires"?"Force of the wires on the head":"Force between the cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
@@ -307,61 +311,92 @@ function attend(set:DrumSet,sample:number,eye:Camera,open:number){
 }
 
 // --- playing the set
-let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined;
+let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement|undefined;
 /** Each vessel's latest stroke in ordinary air, to hold the others against. */
 const ordinary=new Map<Piece,Tone>();
 const struck=new Map<string,number>();
+/** What holds the second limb down: the key, or the fingers and the mouse by their number. */
+const holding=new Set<"key"|number>();
 const viewpoint:Record<Station,Framing>={kit:"seat",timpani:"timpani",bongos:"bongos"};
 /** Sit down at one of the three stations; each solves only its own drums. */
 function perform(station:Station,air=1){
   if(live)leave();
   transport?.pause();
-  const l=live=new LiveSet(station,()=>{report();preparing();},text=>write("midi",`MIDI: ${text}`),air);
+  const l=live=new LiveSet(station,()=>{report();preparing();},invalidate,text=>write("midi",`MIDI: ${text}`),air);
   document.body.classList.add("live");pressed(button("perform"),true);
   padBar=document.createElement("div");padBar.id="pads";
   const tabs=document.createElement("div");tabs.className="stations";padBar.append(tabs);
   for(const s of Object.keys(stations) as Station[]){
     const b=document.createElement("button");b.textContent=stations[s];pressed(b,s===station);
-    b.onclick=()=>{if(live?.station!==s)perform(s);};tabs.append(b);
+    b.onclick=()=>{if(live?.station!==s)perform(s);else if(live.problems.size)perform(s,live.air);};tabs.append(b);
   }
   const key=(label:string,k:string,fn:(e:PointerEvent)=>void)=>{
     const b=document.createElement("button"),cap=document.createElement("kbd");
     cap.textContent=k.toUpperCase();b.append(label,cap);b.dataset.key=k;
-    b.onpointerdown=e=>{e.preventDefault();fn(e);};padBar!.append(b);
+    b.onpointerdown=e=>{e.preventDefault();fn(e);};
+    // A click without a pointer: Enter or Space on the focused pad, or a screen reader.
+    b.onclick=e=>{if(!e.detail)fn(e as PointerEvent);};padBar!.append(b);
   };
   for(const p of pads[station])key(p.label,p.key,e=>hit(p.key,force(e)));
-  key(second[station].label,"o",()=>rest(second[station].held||!live!.away));
+  key(second[station].label,"o",e=>{if(second[station].held&&e.type==="pointerdown")hold(e.pointerId);else rest(!live!.away);});
   const label=document.createElement("label"),range=document.createElement("input");
   range.type="range";range.min=".25";range.max="1.8";range.step=".05";range.value=String(touch);range.oninput=()=>{touch=Number(range.value);};
   label.append("Stroke ",range);padBar.append(label);
+  desk=document.createElement("div");desk.id="desk";
+  const mine=document.createElement("div"),title=document.createElement("h3"),note=document.createElement("p"),midi=document.createElement("p");
+  mine.className="small";mine.textContent="Your turn";title.textContent=stations[station];note.id="ready";midi.id="midi";
+  desk.append(mine,title,note,midi);
+  hear(station,l);
   if(station!=="kit")atmosphere(station,l,padBar);
-  const note=document.createElement("p"),line=document.createElement("p"),midi=document.createElement("span");
-  note.id="ready";midi.id="midi";line.append(midi);padBar.append(note,line);
-  byId("workspace").append(padBar);
+  desk.append(compared(station));
+  byId("workspace").after(padBar);byId("panel").append(desk);
   view="set";tools();preparing();
-  void l.start(1.6*(transport?.volume??.7)).then(preparing).catch(e=>{fail(e);leave();});
+  void l.start(1.6*(transport?.volume??.7)).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
+}
+/** What playing in real time costs: the same stroke solved both ways, for each piece of the station. */
+function compared(station:Station){
+  const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
+  title.textContent="How close is this to the performances?";
+  text.textContent="Every stroke is solved while it sounds, on a coarser grid than the performances use, so that it can keep up. One stroke solved both ways shows the difference.";
+  table.innerHTML="<tr><th>Piece<th>Same within 4 dB up to<th>Main tone</tr>";
+  for(const c of closeness(station)){
+    const row=table.insertRow(),top=c.goodToHz;
+    row.insertCell().textContent=names[c.piece];
+    row.insertCell().textContent=top?(top<1000?`${Math.round(top/10)*10} Hz`:`${(top/1000).toFixed(1)} kHz`):"—";
+    row.insertCell().textContent=Math.abs(c.cents)<5?"the same":`${Math.abs(c.cents)} cents ${c.cents<0?"lower":"higher"}`;
+  }
+  box.append(title,text,table);
+  return box;
 }
 /** The gas in and around the vessels is the visitor's to thin or thicken. Another gas is another solve from rest. */
 function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
-  const label=document.createElement("label"),range=document.createElement("input"),out=document.createElement("output");
-  const canvas=document.createElement("canvas"),text=document.createElement("p"),say=()=>{out.textContent=`${airs[Number(range.value)]} atm`;};
+  const label=document.createElement("label"),range=document.createElement("input"),out=document.createElement("output"),say=()=>{out.textContent=`${airs[Number(range.value)]} atm`;};
   range.type="range";range.min="0";range.max=String(airs.length-1);range.step="1";range.value=String(airs.indexOf(l.air));range.setAttribute("aria-label","Air pressure");
   range.oninput=say;range.onchange=()=>perform(station,airs[Number(range.value)]);say();
-  label.append("Air pressure ",range,out);
-  canvas.id="tone";canvas.setAttribute("aria-label","Spectrum of the latest stroke");canvas.hidden=true;
-  text.textContent="A film carries the air it moves. Change the pressure, strike again, and watch its tones shift against each other.";
-  bar.append(label,canvas,text);
+  label.append("Air pressure ",range,out);bar.append(label);
+}
+/** The tones of the latest stroke, from its first half second. */
+function hear(station:Station,l:LiveSet){
+  const canvas=document.createElement("canvas"),text=document.createElement("p");
+  canvas.id="tone";canvas.setAttribute("aria-label","Spectrum of the latest stroke");
+  text.textContent=station==="kit"?"Strike a drum. The first half second of its sound appears here, taken apart into tones."
+    :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
+  desk!.append(canvas,text);
   l.heard=(p,pressure)=>{
-    const tone=station==="timpani"?toneOf(pressure,70,700):toneOf(pressure,150,3000);
+    if(/^(hihat|crash|ride)/.test(p)){
+      drawTone(canvas,{...toneOf(pressure,200,16000,240),peaks:[]});
+      text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;
+    }
+    const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     if(l.air===1)ordinary.set(p,tone);
     const root=tone.peaks[0],before=l.air===1?undefined:ordinary.get(p);
-    canvas.hidden=false;drawTone(canvas,tone,before);
-    if(root)text.textContent=`${names[p]} in ${l.air} atm: ${root.hz.toFixed(0)} Hz, 1 : ${tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : ")}.`
-      +(l.air===1?" Now change the pressure and strike again.":before?" The blue line is the same drum in ordinary air.":"");
+    drawTone(canvas,tone,before);
+    if(root)text.textContent=`${names[p]}${station==="kit"?"":` in ${l.air} atm`}: ${root.hz.toFixed(0)} Hz, 1 : ${tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : ")}.`
+      +(station==="kit"?"":l.air===1?" Now change the pressure and strike again.":before?" The blue line is the same drum in ordinary air.":"");
   };
 }
 function leave(){
-  live?.dispose();live=undefined;padBar?.remove();padBar=undefined;struck.clear();
+  live?.dispose();live=undefined;padBar?.remove();desk?.remove();padBar=desk=undefined;struck.clear();holding.clear();
   document.body.classList.remove("live");pressed(button("perform"),false);tools();report();
 }
 /** A pen or a finger that reports pressure strikes harder when it presses harder. */
@@ -370,13 +405,15 @@ function preparing(){
   if(!live||!padBar)return;
   const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;
   write("ready",[live.prepared+live.problems.size<live.count?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.",
-    bad.length?`${bad.join(" and ")} could not start.`:"",slow.length?`This computer is too slow for: ${slow.join(", ")}.`:""].filter(Boolean).join(" "));
+    bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:""].filter(Boolean).join(" "));
   for(const b of padBar.querySelectorAll<HTMLButtonElement>("button[data-key]")){
     const k=b.dataset.key!,p=pads[live.station].find(q=>q.key===k);
     b.disabled=p?!live.has(p.piece):live.station==="kit"?!live.has("hihat"):!live.prepared;
     b.classList.toggle("hit",performance.now()-(struck.get(k)??-1e9)<130||(k==="o"&&live.away));
   }
 }
+/** The letter on the key as labelled, or on a keyboard of another script the one in that place. */
+const letter=(e:KeyboardEvent)=>e.key.length>1||/[a-z]/i.test(e.key)||!e.code.startsWith("Key")?e.key.toLowerCase():e.code.slice(3).toLowerCase();
 function hit(k:string,g=1){
   const p=live&&pads[live.station].find(q=>q.key===k);
   if(!p||!live)return false;
@@ -385,6 +422,9 @@ function hit(k:string,g=1){
 }
 /** The second limb: `on` moves it away from its rest (hi-hat open, hand on the heads). A hand lifts with the key. */
 function rest(on:boolean){if(live&&live.away!==on){live.toggle();preparing();}}
+function hold(by:"key"|number){holding.add(by);rest(true);}
+/** The hand lifts when the last finger or key that holds it lets go. */
+function release(by:"key"|number){if(holding.delete(by)&&!holding.size)rest(false);}
 function paintLive(l:LiveSet){
   scene?.frame({framing:viewpoint[l.station],gold:false,sectioned:null},l.moving&&!still.matches,(set,eye)=>{
     if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
@@ -450,9 +490,9 @@ function wire(){
   byId("methodText").innerHTML=(waiting.length||!playable?early(waiting.map(f=>f.title),playable):"")+methodText;
   button("perform").hidden=!playable;
   button("perform").onclick=()=>{if(live)leave();else perform(feature?.id==="martillo"?"bongos":feature?.id==="bach-timpani"?"timpani":"kit");};
-  for(const type of ["pointerup","pointercancel"])addEventListener(type,()=>{if(live&&second[live.station].held)rest(false);});
-  addEventListener("keyup",e=>{if(live&&e.key.toLowerCase()==="o"&&second[live.station].held)rest(false);});
-  addEventListener("blur",()=>{if(live&&second[live.station].held)rest(false);});
+  for(const type of ["pointerup","pointercancel"] as const)addEventListener(type,e=>release(e.pointerId));
+  addEventListener("keyup",e=>{if(letter(e)==="o")release("key");});
+  addEventListener("blur",()=>{if(holding.size){holding.clear();rest(false);}});
   byId("stage").addEventListener("pointerdown",e=>{
     if(!live||!scene||e.button)return;
     const at=scene.pick(e.clientX,e.clientY);
@@ -462,11 +502,12 @@ function wire(){
   },{capture:true});
   addEventListener("keydown",e=>{
     const el=e.target as HTMLElement;
-    if(!transport||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
+    if(!transport&&!live||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
     if(live){
-      const k=e.key.toLowerCase();
-      if(e.repeat)return;
-      if(k==="o"){e.preventDefault();rest(second[live.station].held||!live.away);}
+      const k=letter(e);
+      // Holding Enter on a focused pad would strike it again and again.
+      if(e.repeat){if(el.closest?.("#pads button[data-key]"))e.preventDefault();return;}
+      if(k==="o"){e.preventDefault();if(second[live.station].held)hold("key");else rest(!live.away);}
       else if(k==="escape")leave();
       else if(hit(k,e.shiftKey?1.5:1))e.preventDefault();
       return;

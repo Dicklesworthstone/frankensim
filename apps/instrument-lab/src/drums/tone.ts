@@ -40,7 +40,7 @@ export function drawTone(canvas:HTMLCanvasElement,tone:Tone,before?:Tone){
   let top=-Infinity;for(const t of before?[tone,before]:[tone])for(const v of t.db)top=Math.max(top,v);
   const x=(hz:number)=>w*Math.log(hz/lo)/Math.log(hi/lo),y=(db:number)=>20+(h-36)*Math.min(1,(top-db)/60);
   p.font="11px ui-monospace,monospace";p.textAlign="center";
-  for(const f of [50,100,200,500,1000,2000])if(f>lo&&f<hi){
+  for(const f of [50,100,200,500,1000,2000,5000,10000])if(f>lo&&f<hi){
     p.strokeStyle="#253034";p.beginPath();p.moveTo(x(f),14);p.lineTo(x(f),h-15);p.stroke();
     p.fillStyle="#7f8d8e";p.fillText(f<1000?`${f} Hz`:`${f/1000} kHz`,x(f),h-3);
   }

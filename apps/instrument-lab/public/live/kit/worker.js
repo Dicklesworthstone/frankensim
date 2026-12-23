@@ -4,7 +4,7 @@
 // pressure. A supplied mixer fader requests the established listening mix.
 //
 // Main thread -> worker
-//   {type:'init', piece, port, description?, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, handOver?, scales?, benchMs?, fieldHz?, fieldFrames?, bursts?}
+//   {type:'init', piece, port, description?, cards?, reduction?, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, handOver?, scales?, benchMs?, fieldHz?, fieldFrames?, bursts?}
 //       gasRecord    shared material record: `T_K P_Pa RH`, or
 //                    `mixture T_K P_Pa mole|mass COUNT SPECIES FRACTION ...`
 //                    Held for every construction and copy.
@@ -18,6 +18,12 @@
 //                    or filmLoss 'stated-unknown' (entered as 0, with a receipt).
 //       description the text of a struck vessel's description file; `piece` then only names the lane, and
 //                   {type:'pedal'} presses the vessel's pad
+//       cards       {strandLoadPerM?, striker?}: build `piece` from the drum kit's own specimen cards, as a
+//                   performance is solved, with that wire load [N/m] and that striker (mass [kg], K, alpha,
+//                   mu, patch radius [m]); without it the engine's built-in piece is played
+//       reduction   {slowestClockHz?, airReach?}: a coarse grid may step at 12, 16 or 24 kHz and follow the
+//                   standing air waves less far up: for `cards` in waves across the head, for `description`
+//                   in Hz. Only with one of those two; the page states what it costs in accuracy
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
 //       chunk        most frames per audio message (default 128; lane.js)
 //       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
@@ -234,21 +240,29 @@ function buildPiece(name, scale, gasRecord, materials, gasSources) {
 
 // Prepare pedal load on the source-bound instrument before the benchmark copy.
 // The native owner settles the same rod/contact state for every construction route.
-function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description) {
+function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description, cards, reduction = {}) {
   if (description !== undefined) {
-    if (materials !== undefined || gasSources || hihatPedal !== undefined) {
+    if (materials !== undefined || gasSources || hihatPedal !== undefined || cards !== undefined) {
       throw new Error('A described vessel states its own materials and pad.');
     }
     if (typeof KitPiece.fromDescription !== 'function') {
       throw new Error('This kit engine needs rebuilding with described vessels.');
     }
-    return KitPiece.fromDescription(description, scale, gasRecord);
+    return KitPiece.fromDescription(description, scale, gasRecord, reduction.slowestClockHz, reduction.airReach);
   }
   if (hihatPedal !== undefined && (name !== 'hihat' || !hihatPedal
       || !Number.isFinite(hihatPedal.initialForceN) || hihatPedal.initialForceN < 0)) {
     throw new Error('Initial pedal force requires the shared hihat and a finite nonnegative force in newtons.');
   }
-  const built = buildPiece(name, scale, gasRecord, materials, gasSources);
+  if (cards !== undefined && (materials !== undefined || gasSources || gasRecord !== undefined)) {
+    throw new Error('A piece built from its cards states its own materials and air.');
+  }
+  if (cards !== undefined && typeof KitPiece.fromCards !== 'function') {
+    throw new Error('This kit engine needs rebuilding with the kit\'s own cards.');
+  }
+  const built = cards !== undefined
+    ? KitPiece.fromCards(name, scale, cards.strandLoadPerM, cards.striker && Float64Array.from(cards.striker), reduction.slowestClockHz, reduction.airReach)
+    : buildPiece(name, scale, gasRecord, materials, gasSources);
   try {
     if (name === 'hihat' && typeof built.setPedalForce !== 'function') {
       throw new Error('This kit engine needs rebuilding with shared hi-hat pedal support.');
@@ -268,11 +282,12 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
 
 // The first of `scales` that builds, at rest; the grids before it refused, and their text goes into `refused`
 // for the page to show.
-function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refused, description) {
+function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refused, description, cards, reduction) {
   for (const scale of scales) {
     try {
-      const built = makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description);
-      return { scale, piece: name === 'snare' ? settleSnare(built) : built };
+      const built = makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description, cards, reduction);
+      // from its cards the wires' load has already come on when the piece is built
+      return { scale, piece: name === 'snare' && cards === undefined ? settleSnare(built) : built };
     } catch (e) {
       refused.push({ scale, message: e && e.message ? String(e.message) : String(e) });
     }
@@ -299,7 +314,7 @@ self.onmessage = async (event) => {
       const hihatPedal = m.hihatPedal;
       const gasSources = gasSourcePacket(gasRecord, m.gasSources);
       const refused = [];
-      const from = (scales, notes) => build(m.piece, scales, gasRecord, materials, gasSources, hihatPedal, notes, m.description);
+      const from = (scales, notes) => build(m.piece, scales, gasRecord, materials, gasSources, hihatPedal, notes, m.description, m.cards, m.reduction);
       const pick = from(m.scales || [5], refused);
       piece = pick.piece;
       const spare = copyOf(piece);

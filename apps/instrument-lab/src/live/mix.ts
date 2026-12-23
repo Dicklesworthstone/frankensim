@@ -367,8 +367,12 @@ export class KitLane implements AheadLane {
    * The same gas/material sources and cymbal motion are retained through later pedal commands.
    * `description`: the text of a struck vessel's description file (fs_vkplate::vessel). `piece` then only
    * names the lane, `scales` coarsen the described grid, and `pedal` presses the vessel's pad onto its film.
+   * `cards`: build the piece from the kit's own specimen cards, as a performance is solved, with this wire
+   * load [N/m] and striker (mass [kg], K, alpha, mu, patch radius [m]). `reduction`: with `cards` or a
+   * `description`, let a coarse grid step slower than 48 kHz and follow the standing air waves less far up
+   * (`airReach`: waves across the head with `cards`, Hz with a description).
    */
-  constructor(mix: LiveMix, piece: string, opts: { gain?: number; description?: string; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { gain?: number; description?: string; cards?: { strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);

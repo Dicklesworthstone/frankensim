@@ -2,12 +2,13 @@
 // them pass through one gain, so their loudness against each other is the model's own.
 import {createLiveMix,KitLane,type KitField,type KitReady,type LiveMix} from "../live/mix";
 import {createLiveAudioContext} from "../live/liveAudio";
-import {KIT_GRIDS} from "../live/detail";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {LiveKitMidi} from "../live/kitMidi";
 import {listenToMidi} from "../live/midiPorts";
+import {stickFactor} from "../midi/drums";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {names} from "./plots";
+import detail from "./liveDetail.json";
 import kettleLow from "../../../../data/instruments/descriptions/drums/kettle-73cm-a2.tsv?raw";
 import kettleHigh from "../../../../data/instruments/descriptions/drums/kettle-73cm-d3.tsv?raw";
 import macho from "../../../../data/instruments/descriptions/drums/bongo-macho.tsv?raw";
@@ -18,12 +19,14 @@ type Vessel="kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
 type Voice=KitVoice|Vessel;
 export type Station="kit"|"timpani"|"bongos";
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
-/** Coarsenings of each vessel's described grid. Against the fine solve of one stroke the kettle's principal
- * tone stands 14 cents flat on 3 and the macho's 5 cents flat on 2.2; the next steps are 78 and 29 cents. */
-const vessels:Record<Vessel,{text:string;scales:number[]}>={
-  "kettle-low":{text:kettleLow,scales:[3]},"kettle-high":{text:kettleHigh,scales:[3]},
-  "bongo-macho":{text:macho,scales:[2.2]},"bongo-hembra":{text:hembra,scales:[2.2]},
+const vessels:Record<Vessel,string>={"kettle-low":kettleLow,"kettle-high":kettleHigh,"bongo-macho":macho,"bongo-hembra":hembra};
+/** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
+const cards:Record<KitVoice,{strandLoadPerM?:number;striker?:readonly number[]}>={
+  kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{strandLoadPerM:.09},"tom-12":{},"tom-14":{},hihat:{},crash:{},ride:{},
 };
+/** Each piece's grid, clock and air for playing, with one stroke's measured distance from the full solution. */
+export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
+export const closeness=(s:Station)=>cast(s).map(p=>({piece:p as Piece,...detail.pieces[p] as Closeness}));
 const vessel=(v:Voice):v is Vessel=>v in vessels;
 /** A place to play: fractions of the radius, and the speed of a firm stroke there [m/s]. */
 export type Pad={key:string;label:string;piece:Voice;u:number;v:number;speed:number};
@@ -55,11 +58,16 @@ export const second:Record<Station,{label:string;force:number;held:boolean}>={
   timpani:{label:"Hand on the heads",force:12,held:true},
   bongos:{label:"Hand on the heads",force:5,held:true},
 };
+/** On a pair of drums, neighbouring MIDI notes play one drum each: odd notes the low one. General MIDI's bongos (60 and 61)
+ *  and the notes the kettledrums are tuned to (A and D, in any octave) fall where they belong. */
+const deeper:Partial<Record<Station,Vessel>>={timpani:"kettle-low",bongos:"bongo-hembra"};
 const cast=(s:Station)=>[...new Set(pads[s].map(p=>p.piece))];
 const speeds=Object.fromEntries(Object.values(pads).flat().reverse().map(p=>[p.piece,p.speed])) as Record<Voice,number>;
 /** Frames between a command and its sound: the worker's own lead. */
 const AHEAD=1024;
-type Lane={lane:KitLane;ready?:KitReady;field?:Float32Array;map?:Int32Array;peak:number;speed?:number};
+/** How long the panel names a piece whose sound had a gap. */
+const GAP_SHOWN_MS=8000;
+type Lane={lane:KitLane;ready?:KitReady;field?:Float32Array;map?:Int32Array;peak:number;skipped:number;gap:number};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 export type Hit={piece:Piece;x:number;y:number;v:number;at:number};
@@ -77,10 +85,10 @@ export class LiveSet{
   readonly hits:Hit[]=[];
   readonly problems=new Map<Voice,string>();
   private takes=0;
-  /** The first half second of the pressure of a vessel's latest stroke [FS]. */
+  /** The first half second of the pressure of a piece's latest stroke [FS]. */
   heard?:(piece:Piece,pressure:Float32Array)=>void;
   /** `air` is the pressure [atm] of the gas in and around the vessels. */
-  constructor(readonly station:Station,private readonly change:()=>void,private readonly say:(text:string)=>void,readonly air=1){
+  constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly air=1){
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
   }
 
@@ -104,21 +112,36 @@ export class LiveSet{
         pedal:force=>{if(this.station==="kit")this.press(force);},
       });
       player.setChannel(null);
+      const low=deeper[this.station];
+      if(low)return{accept:m=>{
+        if(m.kind!=="noteon"||!m.velocity)return;
+        const p=pads[this.station].find(q=>(q.piece===low)===(m.key%2===1))!;
+        this.strike(p.piece,p.u,p.v,p.speed*stickFactor(m.velocity));
+      },reset:()=>{}};
       return{accept:m=>{if(m.kind==="noteon"||m.kind==="noteoff"||m.kind==="cc")player.receive(m,Math.ceil(c.currentTime*c.sampleRate));},reset:()=>player.reset()};
     },text=>this.say(text));
     await Promise.all(this.voices.map(async piece=>{
       const lane=new KitLane(mix,piece,{aheadFrames:AHEAD,fieldHz:45,bursts:false,
-        ...(vessel(piece)?{description:vessels[piece].text,scales:vessels[piece].scales,...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{scales:[...KIT_GRIDS.full[piece]]}),
+        scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach:detail.pieces[piece].airReach??undefined},
+        ...(vessel(piece)?{description:vessels[piece],...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{cards:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
-      const l:Lane={lane,peak:.05};this.lanes.set(piece,l);
-      lane.onField=(f:KitField)=>{l.field=f.v;for(const x of f.v)l.peak=Math.max(l.peak,Math.abs(x));this.change();};
+      const l:Lane={lane,peak:.05,skipped:-1,gap:-1e9};this.lanes.set(piece,l);
+      lane.onField=(f:KitField)=>{l.field=f.v;for(const x of f.v)l.peak=Math.max(l.peak,Math.abs(x));this.draw();};
       lane.onTake=(_,pressure)=>this.heard?.(piece,pressure);
-      lane.onStats=s=>{if(s.asleep)l.field=undefined;else l.speed=s.realtime;};
+      lane.onStats=s=>{
+        if(s.asleep)l.field=undefined;
+        // What counts is sound that was lost, not how fast the solver ran while others were still being built.
+        if(l.skipped>=0&&s.skippedFrames>l.skipped){
+          l.gap=performance.now();this.change();
+          setTimeout(()=>{if(!this.closed)this.change();},GAP_SHOWN_MS+50);
+        }
+        l.skipped=s.skippedFrames;
+      };
       lane.onFailure=e=>{l.ready=undefined;l.field=undefined;this.problems.set(piece,e.message);this.change();};
       try{
         const ready=await lane.ready;
         if(this.closed)return;
-        l.ready=ready;l.speed=ready.realtime;l.map=nearest(ready);
+        l.ready=ready;l.map=nearest(ready);
         if(vessel(piece)?this.pressed>0:piece==="hihat"&&this.pressed!==HIHAT_CLOSED_FORCE_N)this.press(this.pressed);
       }catch(e){if(!this.closed)this.problems.set(piece,e instanceof Error?e.message:String(e));}
       if(!this.closed)this.change();
@@ -128,8 +151,10 @@ export class LiveSet{
   strike(piece:Piece,u:number,v:number,speed:number){
     const l=this.lanes.get(piece as Voice),r=l?.ready;
     if(!l||!r)return false;
+    // A phone call or another program can stop the sound; the next stroke brings it back.
+    if(this.context?.state!=="running")void this.context?.resume().catch(()=>{});
     const x=u*r.radius,y=v*r.radius;
-    if(vessel(piece as Voice))l.lane.strike(x,y,speed,undefined,++this.takes);else l.lane.strike(x,y,speed);
+    l.lane.strike(x,y,speed,undefined,++this.takes);
     this.hits.push({piece,x,y,v:speed,at:performance.now()});if(this.hits.length>8)this.hits.shift();
     this.change();
     return true;
@@ -144,8 +169,8 @@ export class LiveSet{
   }
   toggle(){const s=second[this.station];this.press(this.away?(this.station==="kit"?HIHAT_CLOSED_FORCE_N:0):s.force);}
   set volume(v:number){this.master?.gain.setTargetAtTime(v,this.context!.currentTime,.02);}
-  /** Pieces that this computer does not solve as fast as they sound. */
-  get slow(){return [...this.lanes].filter(([,l])=>l.ready&&(l.speed??9)<1).map(([p])=>names[p]);}
+  /** Pieces whose sound has just had gaps, because this computer solves them more slowly than they sound. */
+  get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>names[p]);}
   dress(set:DrumSet){
     for(const [piece,l] of this.lanes){
       if(!l.map)continue;
