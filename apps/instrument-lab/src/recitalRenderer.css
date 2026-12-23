@@ -1,0 +1,16 @@
+/* Keep pointer capture and overlays on the original instrument surface. */
+canvas.recital-film { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+canvas.recital-control { opacity:0 }
+.recital-film:has(+ :is([hidden],[aria-busy="true"],[data-lens=spectrum])),
+#organ[data-lens=spectrum] ~ .legend .recital-choice,
+#scene[aria-busy="true"] .recital-film,
+.visual[data-lens=spectrum] .recital-film,
+.stage:has(#waterfall:not([hidden])) .recital-film,
+.no3d .recital-film { visibility:hidden }
+:is(#renderer,#gpu,#renderStatus).recital-choice { pointer-events:auto; cursor:pointer; touch-action:manipulation }
+.recital-choice:where(:not([hidden])) { display:inline-flex; align-items:center; gap:.5em; min-height:24px }
+.recital-choice::after { content:"⇄"; color:#91dbce; font-size:1.25em; line-height:1 }
+.recital-choice[aria-disabled="true"] { cursor:progress }
+.recital-choice[aria-disabled="true"]::after { content:"…" }
+.recital-choice:hover, .recital-choice:focus-visible { color:#fff; text-decoration:underline; text-underline-offset:3px }
+.recital-choice:focus-visible { outline:2px solid #91dbce; outline-offset:-2px }
