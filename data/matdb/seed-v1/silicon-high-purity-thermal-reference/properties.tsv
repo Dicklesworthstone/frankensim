@@ -1,0 +1,16 @@
+frankensim.matdb-source.v1
+observation	ho-1972	high-purity silicon	Ho, Powell and Liley (1972), p. 394, selected values for the solid	Printed in W cm^-1 K^-1; stored times 100. The source calls the rows from 300 K up recommended and accurate to within 5 percent from 300 to 1000 K and 10 percent at the highest temperatures, and the rows below 300 K merely typical. It gives no confidence level, so the stored uncertainty is unstated. Values between rows are straight lines drawn here. Doping lowers the conductivity: source_high_purity = 1 is the user's statement that this does not matter for the part. Thin films and heavily doped layers are not covered.
+observation	nasa-2002	crystalline silicon, cubic	NASA/TP-2002-211556 Appendix D, Si(cr), 200 to 298.15 K and 298.15 to 1690 K	cp/R = a1/T^2 + a3 + a4 T with a1, a3, a4 = -23235.38208, 2.102021680, 0.001809220552 up to 298.15 K and -52325.59740, 2.850169415, 0.0003975166970 above; R = 8.314510 J/(mol K), 28.0855 g/mol. The stored points are evaluations of this formula; the straight lines between them stay within 0.06 percent of it. An independent evaluation (Desai 1986, https://doi.org/10.1063/1.555761, Table 5) is 1.1 percent higher at 298 K and within 0.3 percent from 350 to 1600 K. The source gives no uncertainty.
+observation	density-reference	pure silicon crystal of a reference densimeter	NASA CR-174869 (1986), p. 35, at 25 C	2.32900 g/cm3. One value for all temperatures: the volume measured cold is what a model's mesh describes. The crystal is not the specimen of the other two sources.
+curve	conductivity	ho-1972	thermal_conductivity	temperature	K	W/m/K	250:191.0,273.2:168.0,298.2:149.0,300:148.0,323.2:133.0,350:119.0,373.2:108.0,400:98.9,473.2:81.4,500:76.2,573.2:65.1,600:61.9,673.2:53.6,700:50.8,773.2:44.2,800:42.2,873.2:37.4,900:35.9,973.2:32.3,1000:31.2,1073.2:28.6,1100:27.9,1173.2:26.2,1200:25.7,1273.2:24.7,1300:24.4,1373.2:23.7,1400:23.5,1473.2:22.9,1500:22.7,1573.2:22.3,1600:22.1,1673.2:22.0,1685:22.0	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	250	1685	K
+validity	conductivity	source_high_purity	1	1	1
+curve	heat-capacity	nasa-2002	specific_heat_capacity	temperature	K	J/kg/K	200:557.443034181,210:578.786933996,220:598.000626717,230:615.446401495,240:631.412679645,250:646.131377579,260:659.790688356,270:672.544613036,280:684.520153206,290:695.82279829,298.15:704.598458268,310:719.060857216,325:735.362041555,340:749.782122106,355:762.632211598,370:774.161666564,385:784.572234324,400:794.028558542,425:808.025761756,450:820.2321375,475:831.014585839,500:840.650640635,550:857.288554637,600:871.351811576,650:883.601218448,700:894.535994131,800:913.713604313,900:930.561670131,1000:945.963466994,1200:974.233101886,1400:1000.623489683,1600:1026.012234386,1685:1036.610291353	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	200	1685	K
+validity	heat-capacity	source_high_purity	1	1	1
+scalar	rho	density-reference	density	2329	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	temperature	200	1685	K
+validity	rho	source_high_purity	1	1	1

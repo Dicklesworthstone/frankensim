@@ -1,0 +1,11 @@
+frankensim.matdb-manifest.v3
+pack_id	silicon-high-purity-thermal-reference
+redistribution	permitted	Selected attributed numerical facts, original evaluations of a published formula and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Conductivity: Ho, C. Y., Powell, R. W. and Liley, P. E. (1972), Thermal Conductivity of the Elements, J. Phys. Chem. Ref. Data 1, 279, p. 394, https://doi.org/10.1063/1.3253100, read from https://srd.nist.gov/jpcrdreprint/1.3253100.pdf. Heat capacity: McBride, Zehe and Gordon (2002), NASA/TP-2002-211556, Appendix D, Si(cr), https://ntrs.nasa.gov/citations/20020085330. Density: NASA CR-174869 (1986), p. 35, as in silicon-cubic-25c-nasa-rp1057.
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	silicon-thermal	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_high_purity	source-high-purity	dimensional

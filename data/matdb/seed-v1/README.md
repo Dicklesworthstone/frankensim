@@ -4890,3 +4890,20 @@ interface physics families:
 |---|---|---|---|---|
 | `sandeep-2020-glass-rubber-air-impact-interface/` | Smooth glass sphere (3, 4 mm) / Rubber block (air) | `1.74..2.43` | 3 mm: `0.43, 0.43, 0.43`; 4 mm: `0.46, 0.45, 0.45` | `n=10` trials/point; 2 mm `*`-cited rows excluded |
 | `sandeep-2020-glass-granite-air-impact-interface/` | Smooth glass sphere (3, 4 mm) / Granite block (air) | `1.74..2.43` | 3 mm: `0.95, 0.95, 0.95`; 4 mm: `0.97, 0.97, 0.97` | `n=10` trials/point; 2 mm `*`-cited rows excluded |
+
+## Silicon for chips and heat spreaders
+
+The [silicon card](silicon-high-purity-thermal-reference/manifest.tsv) supplies what a cooling model needs of a die:
+`thermal-conductivity` from 250 to 1685 K, `specific-heat-capacity` from 200 to 1685 K, and `density`. At 300 K they are
+148 W/(m K), 707 J/(kg K) and 2329 kg/m3. The conductivity falls to 98.9 W/(m K) at 400 K, a third less.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search silicon-high-purity \
+  --property thermal-conductivity --at temperature=350 --at source-high-purity=1
+```
+
+The temperature is in kelvin. `source-high-purity=1` is a statement about the part: the source measured
+high-purity crystals, and heavily doped or thin silicon conducts less. The source calls its rows from 300 to 1000 K accurate
+to within 5 percent and the rows below 300 K typical. It gives no confidence level, so the card's uncertainty is unstated
+and a cooling project has to declare its own tolerance. The card has no expansion, stiffness or electrical data; the
+separate `silicon-cubic-25c-nasa-rp1057` and `silicon-nist-thermal-expansion-reference` bundles hold the first two.

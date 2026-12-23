@@ -698,6 +698,7 @@ silicic-acid-component-aqueous-nbs1989	government	permission	NIST data statement
 silicon-carbide-cvd-morgan-2013	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-carbide-hexoloy-sa-2012	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-cubic-25c-nasa-rp1057	government	public-domain	-	https://ntrs.nasa.gov/citations/19800007749	NASA, in the report's NTRS record	-	work of the United States government
+silicon-high-purity-thermal-reference	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; the conductivity comes from a reference table under US government copyright, the heat capacity and density from NASA reports
 silicon-nist-thermal-expansion-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 silicon-nitride-sn240o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-nitride-sn241o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
