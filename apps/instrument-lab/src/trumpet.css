@@ -48,6 +48,9 @@ nav::-webkit-scrollbar{display:none}
 #space:active{cursor:grabbing}
 #ink,#headline,#renderStatus{pointer-events:none}
 #headline{position:absolute;left:22px;top:16px;max-width:min(560px,calc(100% - 44px));text-shadow:0 1px 8px #17121a}
+/* Bright tubes pass behind the caption in the close framings. */
+#headline{isolation:isolate;width:fit-content}
+.stage:has([data-view=trumpet][aria-pressed=true]) #headline::before{content:"";position:absolute;z-index:-1;inset:-8px -14px -10px;border-radius:10px;background:#17121ab8}
 #headline strong{display:block;font:480 23px/1.2 var(--book);letter-spacing:-.015em}
 #hint{margin-top:3px;font-size:13px;color:#d6cab6}
 #renderStatus{position:absolute;right:14px;bottom:10px;font:11px var(--mono);color:var(--stage-dim)}

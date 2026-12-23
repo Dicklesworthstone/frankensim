@@ -6,8 +6,8 @@ The takes on the page were computed by a study program written in Python. Franke
 finite-amplitude wave line, a valve of two flaps, an open end. They have not been compiled, and none of them made this sound. The
 program and the blocks use the same equations and read the same device file. A take from the blocks will replace these.
 
-Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times and
-how strongly some of them are played. It did not decide tone, loudness or tuning.
+Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
+strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning.
 
 ## What to look for
 
@@ -58,7 +58,7 @@ weight. During the piece the pressure of the air inside pushes on each shape, an
 | The bell sliding on its braces | 590 Hz | 398 Hz |
 | Next rings | 3,640 and 6,231 Hz | 2,455 and 4,202 Hz |
 | Rim's travel on D (587 Hz), rms | 4.7 µm | 0.5 µm |
-| Rim's travel on the low F (349 Hz), rms | 1.2 µm | 2.7 µm |
+| Rim's travel on the low F (349 Hz), rms | 1.1 µm | 2.5 µm |
 | Moving mass of a piston | 45 g | 70 g |
 | Piston half way down and half way up after the finger starts | 14 and 20 ms | 16 and 25 ms |
 
@@ -72,7 +72,7 @@ harmonics and 0.4 dB from the whole sound. On other notes brass changes the whol
 small difference, and it is what these equations give. The page does not enlarge it.
 
 A trumpet of solid gold would weigh about 1.7 kg and not 1.1 kg, an estimate from the drawn parts. The left arm would carry that. The
-silver plating of the brass trumpet is drawn and not solved. How the two metals pass heat and how rough they are changes nothing that
+silver plating of the brass trumpet is drawn and not solved, and so are the enamel plate in the tuning slide's brace and the engraving. How the two metals pass heat and how rough they are changes nothing that
 can be heard here, and that is left out. Only motions that are the same all round the bell are solved. The rim can also bend into an oval,
 and a bell that is not perfectly round would excite that. It is missing.
 
@@ -86,12 +86,17 @@ One run of 80.6 s starts from rest and takes 192,000 steps a second. It holds:
 - a jet through the slit between them, with viscous drag when the slit is nearly shut and turbulent noise when it flows;
 - waves in both directions along the tube, each travelling at a speed set by its own pressure, with friction and heat loss at the walls;
 - three valves with their loops, the elastic wall of the bell, and the load of the open air at its mouth.
+
 ## The player
 
 The note list `trumpet-voluntary.tsv` has 173 notes, read by eye and ear from the recording. Its columns are the onset in seconds, the
 note in concert pitch, how it begins (T tongued, S slurred, R trilled with one embouchure), when it stops, its strength in decibels
-against the player's normal breath, and changes of strength inside a long note. The times are measured on the recording. The church and
-the organ blur them by some hundredths of a second.
+against the player's normal breath, changes of strength inside a long note, and how far a note opens under its later strength. The times
+are measured on the recording. The church and the organ blur them by some hundredths of a second.
+
+The three strengths are the player's gestures, read from harmonics 3 to 10 of the recording. Each note is compared only with itself or with
+other notes of the same name, so the recording's tone and tuning do not enter. How many decibels a trumpet gains for one decibel more
+breath was measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each reading into breath.
 
 | What | Value | Kind |
 |---|---|---|
@@ -99,8 +104,9 @@ the organ blur them by some hundredths of a second.
 | Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency | choice; the rule is Adachi and Sato's, the mass is larger |
 | Lips' own frequency against the note | 0.95 to 1.02 | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
-| Breath at the start of a tongued note | 45 % above the note's own, gone after 0.14 s | choice, from the shape of the recording's tongued notes |
-| Vibrato | about 4 a second on notes over 0.45 s, 12 to 15 cents to each side, from the jaw | the rate is read from the recording's long notes; how far the jaw moves is a choice |
+| Breath as the tongue lets go | 35 % above the note's own, gone after 0.04 s | chosen on the model alone; without it the high F speaks 75 ms late |
+| Opening of a held note | grows to full strength in 0.16 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note |
+| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension by 1.2 % and their opening at rest by 35 % | the rate is read from the recording's long notes. The two movements were chosen so that the note is loudest when it is lowest, as in the recording |
 | Tongue against the ridge | as hard as the breath behind it needs | rule |
 | Stroke of a piston | 16.5 mm | from the drawn geometry |
 | Spring under a piston | 2.2 N at rest, 40 % more when down | estimate; no measurement was found |
@@ -132,6 +138,7 @@ stand at each seat, 42, 50 and 55 cm apart from front to back. All seats share o
 
 ## What still differs from a trumpet
 
-- Long notes keep their tone too evenly, and several are loudest later than in the recording.
 - The trill sounds more like separate notes than one.
+- Some long notes on B♭4 are more even than in the recording. Over all long notes the swells differ by 0.9 dB (rms).
+- The strength of a note against others of its name differs from the recording by 1.2 dB (rms). That reading is uncertain by about 1 dB.
 - The last listener comparison was made with an earlier take. This take has been compared with the recording by measurement only.

@@ -165,7 +165,7 @@ export class Pages{
     for(let i=Math.floor(Math.max(0,first)/size);i<=Math.floor(end/size);i++)if(!this.samples.get(i))return;
     for(let j=0;j<count;j++){
       const at=first+j;
-      if(at<0){out[j]=0;continue;}
+      if(at<0){out[j]=s*(this.samples.get(0)![field]![0]??0);continue;} // before the take everything rests where it starts
       const i=Math.floor(at/size);out[j]=s*(this.samples.get(i)![field]![at-i*size]??0);
     }
     return out;

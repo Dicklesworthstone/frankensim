@@ -4,6 +4,7 @@
 // data/instruments/geometry/trumpet-bach-strad37-authored-v1. Braces, caps, springs and the pinky hook are drawn only.
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import {makerPlate} from "../organ/makerPlate";
 
 type V=T.Vector3;
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
@@ -403,7 +404,16 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     return[rod(a,b,1.65),foot(a,b),foot(b,a),turned([[-2.4,1.6],[-1.6,2.5],[0,2.9],[1.6,2.5],[2.4,1.6]],mid,b.clone().sub(a),28)];
   };
   mesh(always,[...brace(152),...brace(372),
-    rod(v(L.slideBow-60,6,1.5),v(L.slideBow-60,lead.y-5.4,lead.z-1.5),1.6),rod(v(L.bellBow+42,5.6,-1.5),v(L.bellBow+42,STEM.y-outer(L.outlet+210),STEM.z+1.5),1.6)],m.trim,"Braces");
+    rod(v(L.bellBow+42,5.6,-1.5),v(L.bellBow+42,STEM.y-outer(L.outlet+210),STEM.z+1.5),1.6)],m.trim,"Braces");
+  // The tuning slide's brace holds the maker's plate, the same on both faces. Decoration: the solve knows nothing of it.
+  {
+    const low=v(L.slideBow-60,6,1.5),high=v(L.slideBow-60,lead.y-5.4,lead.z-1.5),up=high.clone().sub(low).normalize(),ahead=v(1,0,0);
+    const plate=new T.Group(),face=makerPlate(),back=face.clone();back.rotation.y=PI;plate.add(face,back);plate.name="Maker's plate";
+    for(const side of plate.children)side.scale.set(58,58,26);
+    plate.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(ahead,up,ahead.clone().cross(up)));plate.position.copy(low).lerp(high,.5);
+    plate.traverse(o=>{o.castShadow=o.receiveShadow=true;});always.add(plate);
+    mesh(always,[rod(low,plate.position.clone().addScaledVector(up,-9.6),1.6),rod(plate.position.clone().addScaledVector(up,9.6),high,1.6)],m.trim,"Slide brace");
+  }
   // Water keys at the lowest points of the main and third slides.
   const spit=(x:number,y:number,z:number,s:number)=>[
     rod(v(x-24*s,y-6,z),v(x-24*s,y-10,z),1.5),tube([v(x-34*s,y-7.6,z),v(x-24*s,y-10.4,z),v(x-10*s,y-9.7,z),v(x,y-9,z)],1.15,false,40),rod(v(x,y-6.1,z),v(x,y-10.4,z),2.9)];
@@ -448,7 +458,7 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     dispose(){
       const seen=new Set<T.Material>();
       root.traverse(o=>{if(o instanceof T.Mesh){o.geometry.dispose();seen.add(o.material as T.Material);}});
-      for(const q of seen){const p=q as T.MeshPhysicalMaterial;p.normalMap?.dispose();p.alphaMap?.dispose();q.dispose();}
+      for(const q of seen){const p=q as T.MeshPhysicalMaterial;p.map?.dispose();p.normalMap?.dispose();p.alphaMap?.dispose();q.dispose();}
     }};
 }
 export const mouth=()=>v(0,LEAD.y,LEAD.z);

@@ -314,7 +314,10 @@ function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Pages,q:plot.Li
 }
 function aside(p:Pages,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
   const hz=RATE/v.period,n=plot.pitchName(hz);
-  put("noteName",sounding?n.name:"Rest");put("noteHz",sounding?`${hz.toFixed(1)} Hz  ${n.cents>=0?"+":"−"}${Math.abs(n.cents)} cents`:"");
+  put("noteName",sounding?n.name:"Rest");
+  // Lips that are starting or running down have no pitch to compare with a written one.
+  const now=cursor/RATE,edge=note?Math.min(.06,.3*(note[1]-note[0])):0,steady=note&&now>note[0]+edge&&now<note[1]-edge;
+  put("noteHz",sounding&&steady?`${hz.toFixed(1)} Hz  ${n.cents>=0?"+":"−"}${Math.abs(n.cents)} cents`:"");
   put("gap",Math.max(0,2*q.gap).toFixed(2));put("jet",String(Math.round(q.jet*.06)||0));
   const [c,w,h]=plot.pen(sheet("detail"));plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
   const [t,tw,th]=plot.pen(sheet("trace"));plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine?strips(p,v,3):undefined)??strobed(v,playing()?performance.now()*.0007:(cursor-v.start)/v.period,3),3*v.period/48);
