@@ -1,0 +1,15 @@
+specimen_id,qoi_name,unit,predicted_nominal,interval_lo,interval_hi
+P1,average_heat_transfer_coefficient,W/(m2 K),25.3713,23.9699,26.9899
+P1,pressure_drop,Pa,60.9233,56.2348,67.3018
+P2,average_heat_transfer_coefficient,W/(m2 K),27.4639,25.9176,29.7159
+P2,pressure_drop,Pa,72.8991,67.3477,81.1945
+P3,average_heat_transfer_coefficient,W/(m2 K),29.1810,27.5111,32.1636
+P3,pressure_drop,Pa,84.6625,78.2194,95.1915
+P4,average_heat_transfer_coefficient,W/(m2 K),30.7373,28.9516,34.5644
+P4,pressure_drop,Pa,97.1354,89.7087,110.3842
+P5,average_heat_transfer_coefficient,W/(m2 K),32.1619,30.2668,36.9273
+P5,pressure_drop,Pa,110.3116,101.8110,126.7988
+P6,average_heat_transfer_coefficient,W/(m2 K),33.4771,31.4780,39.2597
+P6,pressure_drop,Pa,124.1901,114.5256,144.4666
+P7,average_heat_transfer_coefficient,W/(m2 K),34.5735,32.4856,41.3225
+P7,pressure_drop,Pa,137.1399,126.3620,161.2869
