@@ -15,6 +15,7 @@ const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const {sin,cos,hypot,max,min,abs}=Math;
 // Radius of each distal pad, and how thick the flesh is on the palm side of the first two links.
 const pulp=nails.digits.map(n=>n.jointWidth*.4);
+export {pulp as pads,thumb as opposing};
 const FIRST=9,MIDDLE=7.6;
 // Knuckles (the thumb's root for ray 0) from the wrist: columns 5, 6 and 7 of the card are across, up and
 // along, the last from a line 78 mm in front of the wrist.
@@ -22,14 +23,17 @@ const roots=links.map(m=>v(m[5]!,78+m[7]!,m[6]!));
 
 /** A straight shaft: a point on it, its direction, its radius [mm]. */
 export type Shaft={at:V;along:V;radius:number};
-/** Five rays, thumb first, with the shaft they hold or the pads they strike with. */
-export type Grasp={rays:Ray[];shaft?:Shaft};
+/** Anything a hand closes on: how far a point is outside its surface, and the way out from there [mm, hand's frame]. */
+export type Solid={distance(p:V):number;out(p:V):V};
+/** Five rays, thumb first, with what they hold or the pads they strike with. */
+export type Grasp={rays:Ray[];shaft?:Shaft;solid?:Solid};
 
 const away=(p:V,s:Shaft)=>{const d=p.clone().sub(s.at);return d.addScaledVector(s.along,-d.dot(s.along));};
-/** Smallest distance from a bone to the shaft's axis. */
-function clear(a:V,b:V,s:Shaft){
+const rod=(s:Shaft):Solid=>({distance:p=>away(p,s).length()-s.radius,out:p=>away(p,s).normalize()});
+/** Smallest distance from a bone to the surface. */
+function clear(a:V,b:V,s:Solid){
   let best=Infinity;
-  for(let i=0;i<=6;i++)best=min(best,away(a.clone().lerp(b,i/6),s).length());
+  for(let i=0;i<=6;i++)best=min(best,s.distance(a.clone().lerp(b,i/6)));
   return best;
 }
 
@@ -45,13 +49,23 @@ function finger(d:number,knuckle:number,middle:number,splay:number,support?:V):R
   return{joints:joints as Ray["joints"],across:v(cos(splay),-sin(splay),0),pad:pulp[d]!,normal:support??palmar};
 }
 
-/** Close one finger until its pad and its middle link both meet the shaft. */
-function curl(d:number,s:Shaft,lean:number):Ray{
+/** A finger whose pad centre reaches a point, its two outer joints bending together [mm]. */
+export function reaching(d:number,pad:V,support?:V):Ray{
+  const m=links[d]!,to=pad.clone().sub(roots[d]!),run=hypot(to.x,to.y),far=hypot(run,to.z);
+  const chain=(b:number)=>[m[0]!+m[1]!*cos(b)+m[2]!*cos(1.67*b),m[1]!*sin(b)+m[2]!*sin(1.67*b)] as const;
+  let lo=0,hi=1.9;
+  for(let i=0;i<40;i++){const b=(lo+hi)/2,[x,z]=chain(b);if(hypot(x,z)>far)lo=b;else hi=b;}
+  const [x,z]=chain(lo);
+  return finger(d,Math.atan2(-to.z,run)-Math.atan2(z,x),lo,Math.atan2(to.x,to.y),support);
+}
+
+/** Close one finger until its pad and its middle link both meet the surface. */
+function curl(d:number,s:Solid,lean:number):Ray{
   const cost=([a,b,c]:number[])=>{
-    const f=finger(d,a!,b!,c!),[root,pip,dip,pad]=f.joints,to=away(pad,s),reach=to.length();
+    const f=finger(d,a!,b!,c!),[root,pip,dip,pad]=f.joints;
     const hit=(gap:number,want:number)=>gap<want?6*(want-gap)**2:.12*(gap-want)**2;
-    return(reach-s.radius-f.pad)**2+hit(clear(pip,dip,s),s.radius+MIDDLE)+6*max(0,s.radius+FIRST-clear(root,pip,s))**2
-      +45*(1+f.normal.dot(to)/max(reach,1e-6))+90*(c!-lean)**2+3*max(0,b!-1.8)**2+2*max(0,-a!)**2;
+    return(s.distance(pad)-f.pad)**2+hit(clear(pip,dip,s),MIDDLE)+6*max(0,FIRST-clear(root,pip,s))**2
+      +45*(1+f.normal.dot(s.out(pad)))+90*(c!-lean)**2+3*max(0,b!-1.8)**2+2*max(0,-a!)**2;
   };
   let best=[.6,1,lean],least=Infinity;
   for(let a=0;a<=1.55;a+=.0775)for(let b=.1;b<=1.95;b+=.0925)for(const c of [lean-.12,lean,lean+.12]){
@@ -67,7 +81,7 @@ function curl(d:number,s:Shaft,lean:number):Ray{
     }
   }
   const f=finger(d,best[0]!,best[1]!,best[2]!);
-  f.normal=away(f.joints[3],s).negate().normalize();
+  f.normal=s.out(f.joints[3]).negate();
   return f;
 }
 
@@ -98,8 +112,13 @@ export function holdShaft(radius:number,crossing=.80):Grasp{
   const shaft:Shaft={at:v(-33,97,-27-radius),along,radius};
   // The thumb presses from the palm's side, across from the forefinger's first joint.
   const press=v(cos(crossing),sin(crossing),.12).normalize(),station=shaft.at.clone().addScaledVector(along,2);
-  const rays=[thumb(station.addScaledVector(press,-radius),press),...[1,2,3,4].map(d=>curl(d,shaft,[0,.02,-.02,-.07,-.13][d]!))];
+  const rays=[thumb(station.addScaledVector(press,-radius),press),...[1,2,3,4].map(d=>curl(d,rod(shaft),[0,.02,-.02,-.07,-.13][d]!))];
   return{rays,shaft};
+}
+
+/** Fingers closed round any solid, each with its own sideways lean, while the thumb's pad presses at a point. */
+export function closeOn(solid:Solid,leans:readonly[number,number,number,number],at:V,press:V):Grasp{
+  return{rays:[thumb(at,press.clone().normalize()),...leans.map((lean,i)=>curl(i+1,solid,lean))],solid};
 }
 
 /** An open hand, fingers a little apart and curved, the thumb beside them. */
@@ -112,7 +131,8 @@ const mirror=(p:V)=>v(-p.x,p.y,p.z);
 /** The same grasp for the other hand. */
 export function mirrored(g:Grasp):Grasp{
   return{rays:g.rays.map(r=>({...r,joints:r.joints.map(mirror) as Ray["joints"],across:mirror(r.across),normal:mirror(r.normal)})),
-    shaft:g.shaft&&{at:mirror(g.shaft.at),along:mirror(g.shaft.along),radius:g.shaft.radius}};
+    shaft:g.shaft&&{at:mirror(g.shaft.at),along:mirror(g.shaft.along),radius:g.shaft.radius},
+    solid:g.solid&&{distance:p=>g.solid!.distance(mirror(p)),out:p=>mirror(g.solid!.out(mirror(p)))}};
 }
 
 const STEP=Math.PI/12,FOREARM=278;
@@ -128,8 +148,12 @@ export function graspingHand(parent:T.Object3D,left:boolean){
     if(!known)solved.set(grasp,known=new Map());
     const key=100*i+j,found=known.get(key);
     if(found)return found;
-    const a=i*STEP,b=j*STEP,s=grasp.shaft;
+    const a=i*STEP,b=j*STEP,s=grasp.shaft,body=grasp.solid;
     bind(wrist,v(sin(a)*cos(b),-cos(a)*cos(b),sin(b)).multiplyScalar(FOREARM),grasp.rays,p=>{
+      if(body)for(let k=0;k<p.length;k+=3){
+        const deep=body.distance(point.fromArray(p,k));
+        if(deep<0)point.addScaledVector(body.out(point),-deep).toArray(p,k);
+      }
       if(!s)return;
       // Skin gives way to the shaft: whatever would lie inside it rests on its surface.
       for(let k=0;k<p.length;k+=3){
@@ -163,6 +187,40 @@ export function graspingHand(parent:T.Object3D,left:boolean){
         for(let k=0;k<out.length;k++)out[k]=wa*a[k]!+wb*b[k]!+wc*c[k]!+wd*d[k]!;
         attribute.needsUpdate=true;
       }
+    }};
+}
+
+/** A hand that stays at its place while single fingers travel, as on keys, buttons or valves. `at` gives a finger's ray
+ *  for a travel from 0 to 1. Every finger moves its own part of the skin, so the parts are solved once and added. */
+export function workingHand(parent:T.Object3D,left:boolean,rest:Ray[],moving:{d:number;at:(u:number)=>Ray}[],elbow:V,steps=5){
+  const group=new T.Group();group.name=left?"Left hand":"Right hand";parent.add(group);
+  const bind=handEnvelope(group,left,pulp),{geometry}=group.children[0] as T.Mesh,wrist=v();
+  const copy=(name:string)=>(geometry.getAttribute(name) as T.BufferAttribute).array.slice() as Float32Array;
+  const solve=(rays:Ray[]):Skin=>{bind(wrist,elbow,rays,()=>{});return{p:copy("position"),n:copy("normal")};};
+  const start=rest.slice();for(const m of moving)start[m.d]=m.at(0);
+  const base=solve(start);
+  const parts=moving.map(m=>{
+    const poses=Array.from({length:steps},(_,i)=>{const r=start.slice();r[m.d]=m.at((i+1)/steps);return solve(r);}),index:number[]=[];
+    for(let k=0;k<base.p.length;k++)if(poses.some(q=>abs(q.p[k]!-base.p[k]!)>2e-4||abs(q.n[k]!-base.n[k]!)>2e-4))index.push(k);
+    const change=(name:"p"|"n")=>[new Float32Array(index.length),...poses.map(q=>Float32Array.from(index,k=>q[name][k]!-base[name][k]!))];
+    return{index:Uint32Array.from(index),p:change("p"),n:change("n")};
+  });
+  const position=geometry.getAttribute("position") as T.BufferAttribute,normal=geometry.getAttribute("normal") as T.BufferAttribute;
+  let last:number[]=[];
+  return{group,
+    pose(travel:readonly number[]){
+      if(last.length&&travel.every((u,i)=>abs(u-last[i]!)<.002))return;
+      last=[...travel];
+      const out=position.array,way=normal.array;out.set(base.p);way.set(base.n);
+      parts.forEach((q,i)=>{
+        const u=T.MathUtils.clamp(travel[i]!,0,1)*steps,j=min(steps-1,Math.floor(u)),f=u-j;
+        const a=q.p[j]!,b=q.p[j+1]!,c=q.n[j]!,d=q.n[j+1]!;
+        for(let k=0;k<q.index.length;k++){
+          const at=q.index[k]!;
+          out[at]=out[at]!+a[k]!+f*(b[k]!-a[k]!);way[at]=way[at]!+c[k]!+f*(d[k]!-c[k]!);
+        }
+      });
+      position.needsUpdate=normal.needsUpdate=true;
     }};
 }
 

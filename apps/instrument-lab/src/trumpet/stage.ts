@@ -1,0 +1,245 @@
+// The picture: one scene in millimetres, one camera that orbits a named place, and the two renderers of the lab.
+// Every moving quantity comes from the solve through `Frame`; the stage itself adds only light and the room behind.
+import * as T from "three";
+import {recitalRenderer} from "../recitalRenderer";
+import {trumpet,mouth,type Bore,type Finish,type Trumpet} from "./model";
+import {airway,lungs,NAMES,xray,type Lips} from "./anatomy";
+import {player,type Player} from "./player";
+import {shade} from "./plots";
+import {BODY} from "./take";
+
+type V=T.Vector3;
+const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const {PI,sin,cos,max,min,abs,exp,tan,atan2,hypot}=Math;
+type GPURenderer=T.WebGLRenderer&{init():Promise<void>;renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>;onDeviceLost:(info:{message:string})=>void};
+type Factory={createWebGPURendererClass(lib:typeof import("three/webgpu"),options:object):new(o:T.WebGLRendererParameters)=>GPURenderer};
+const [load]=Object.values(import.meta.glob<Factory>("../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
+
+/** What the solve says at one instant. Pressures are Pa at the solver's own nodes. */
+export type Frame={
+  pistons:readonly[number,number,number];
+  /** Bore distance (mm) to pressure, or undefined when no field is shown. */
+  field?:{chain:(s:number)=>number;loops:((s:number)=>number)[];scale:number};
+  /** How much of the player is shown: the hands, the whole body, the bones of the hands, or the mouth or the chest alone. */
+  player?:"none"|"hands"|"body"|"bones"|"mouth"|"chest";
+  /** The player's body (`BODY` in take.ts) and the lips, needed for the last three. */
+  body?:Float32Array;lips?:Lips;
+  /** Width in pixels at the right that a graph covers: the picture is centred in what is left. */
+  covered?:number;
+};
+export type Focus="player"|"hands"|"face"|"whole"|"valves"|"bell"|"cup"|"slide"|"mark"|"mouth"|"chest"|"bones";
+
+/** Church light for polished metal: tall windows on one side, candles on the other, a dark floor. */
+function reflections(){
+  const W=1024,H=512,data=new Uint16Array(W*H*4);
+  for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+    const x=i/W,y=j/H,box=(u:number,t:number,w:number,h:number,s=8)=>exp(-((abs((x-u)/w))**s+(abs((y-t)/h))**s));
+    let r=.030+.035*y,g=.032+.030*y,b=.040+.024*y;
+    // Two broad windows, cool daylight. A tall polished cylinder shows the whole horizon at once: more windows read as flutes.
+    for(let k=0;k<2;k++){
+      const q=box(.14+.17*k,.60,.042,.18,6);
+      r+=2.9*q;g+=3.4*q;b+=4.2*q;
+    }
+    // One broad soft light over the player and a warm low bank opposite.
+    const top=box(.30,.93,.24,.055,6),warm=box(.74,.60,.075,.12,6),low=box(.90,.38,.05,.05,4);
+    r+=5.2*top+5.0*warm+2.2*low;g+=5.0*top+3.5*warm+1.3*low;b+=4.7*top+1.9*warm+.5*low;
+    // Two dark piers and the dark floor give the metal something to bend.
+    const pier=1-.55*(box(.045,.5,.012,.6,6)+box(.56,.5,.03,.6,6)+box(.985,.5,.02,.6,6)),shade=pier*(y<.44?.5+.5*(y/.44)**2:1),k=4*(j*W+i);
+    data[k]=T.DataUtils.toHalfFloat(r*shade);data[k+1]=T.DataUtils.toHalfFloat(g*shade);data[k+2]=T.DataUtils.toHalfFloat(b*shade);data[k+3]=T.DataUtils.toHalfFloat(1);
+  }
+  const t=new T.DataTexture(data,W,H,T.RGBAFormat,T.HalfFloatType);
+  t.mapping=T.EquirectangularReflectionMapping;t.magFilter=t.minFilter=T.LinearFilter;t.needsUpdate=true;
+  return t;
+}
+
+/** Pressure to colour: blue below the room's pressure, sand at it, red above. */
+const low=new T.Color(0x1756c9),still=new T.Color(0xefe6d2),high=new T.Color(0xd52a16);
+export function tint(p:number,scale:number,out=new T.Color()){
+  const u=T.MathUtils.clamp(p/scale,-1,1),k=abs(u)**.72;
+  return out.copy(still).lerp(u<0?low:high,k);
+}
+
+type View={at:V;r:number;yaw:number;pitch:number;wide?:number};
+export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,4,6000);
+  scene.environment=reflections();scene.environmentIntensity=.92;
+  const lamp=(x:number,y:number,z:number,color:number,power:number)=>{
+    const l=new T.DirectionalLight(color,power);l.position.set(x,y,z).normalize().multiplyScalar(1200);scene.add(l,l.target);return l;
+  };
+  const key=lamp(.35,1,-.75,0xfff0dc,2.5);lamp(-.8,.35,.9,0xa9cdf5,1.25);lamp(.9,-.25,.4,0xffb980,.55);
+  scene.add(new T.HemisphereLight(0xe9eefc,0x3a2c22,.42));
+  key.castShadow=true;key.shadow.mapSize.set(2048,2048);
+  Object.assign(key.shadow.camera,{left:-330,right:330,bottom:-330,top:330,near:300,far:2600});
+  key.shadow.bias=-.0001;key.shadow.normalBias=.35;key.shadow.radius=2.4;
+  const webgl=key.shadow,webgpu=key.shadow.clone();
+
+  let fast:T.WebGLRenderer|undefined,native:GPURenderer|undefined,gpu:GPURenderer|undefined,pending:Promise<void>|undefined;
+  let w=0,h=0,density=0,dirty=true;
+  const api=(navigator as Navigator&{gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const studio="FrankenThreeD · WebGPU",quick="WebGL 2 · Fast";
+  const choice=recitalRenderer(canvas,status,!!(api&&load),studio);
+  function activate(device?:GPURenderer){
+    gpu=device;key.shadow=device?webgpu:webgl;
+    camera.coordinateSystem=key.shadow.camera.coordinateSystem=device?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;
+    key.shadow.camera.updateProjectionMatrix();density=0;dirty=true;
+  }
+  function fallback(error:unknown){
+    console.warn("Trumpet: WebGPU unavailable",error);choice.unavailable();
+    const failed=native;native=pending=undefined;activate();failed?.dispose();
+    if(!fast)status.textContent="3D unavailable · audio and graphs only";
+  }
+  async function install(){
+    if(!api||!load)throw Error("No WebGPU");
+    const [adapter,{createWebGPURendererClass},lib]=await Promise.all([api.requestAdapter(),load(),import("three/webgpu")]);
+    if(!adapter)throw Error("No WebGPU adapter");
+    const GPU=createWebGPURendererClass(lib,{firstAdapter:{gpu:api,adapter},maxDraws:192,visualPreset:"cinematic",visualStaging:"none",
+      autoIbl:"none",agxLook:"punchy",idleRefine:true,idleMaxSamples:20});
+    const r=native=new GPU({canvas:choice.film,alpha:true,antialias:true});
+    await r.init();
+    r.shadowMap.enabled=true;r.shadowMap.type=T.PCFShadowMap;
+    r.onDeviceLost=info=>{if(native===r)fallback(info.message);};
+    return r;
+  }
+  try{
+    fast=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
+    fast.toneMapping=T.AgXToneMapping;fast.toneMappingExposure=1.15;
+    fast.shadowMap.enabled=true;fast.shadowMap.type=T.PCFShadowMap;
+    canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();if(!gpu)status.textContent="Waiting for graphics…";});
+    canvas.addEventListener("webglcontextrestored",()=>{dirty=true;});
+  }catch{if(!api||!load)return;}
+  if(fast){
+    activate();
+    choice.bind(async on=>{
+      try{if(!on)await pending;activate(on?native??await install():undefined);}catch(e){fallback(e);}
+    });
+  }else{
+    try{activate(await install());}catch(e){fallback(e);return;}
+  }
+  const present=(on:boolean)=>{
+    choice.show(on);const label=on?studio:quick;
+    if(status.textContent!==label)status.textContent=label;
+    canvas.dataset.renderer=label;canvas.dataset.ready??="1";
+  };
+
+  let head:ReturnType<typeof airway>|undefined,trunk:ReturnType<typeof lungs>|undefined,skeleton:ReturnType<typeof xray>|undefined;
+  let horn:Trumpet|undefined,who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,shown="",posed="",covered=0;
+  const target=v(),drift=v();
+  const places=():Record<Focus,View>=>{
+    const l=horn!.layout,m=mouth();
+    return{
+      player:{at:v(105,-40,0),r:330,wide:400,yaw:.72,pitch:.06},
+      face:{at:mouth().add(v(4,4,0)),r:62,yaw:.35,pitch:.12},
+      hands:{at:v(238,40,0),r:150,yaw:2.65,pitch:.42},
+      whole:{at:v(l.rim/2+6,28,0),r:112,wide:286,yaw:-.36,pitch:.16},
+      valves:{at:v(262,46,-4),r:116,yaw:-.62,pitch:.24},
+      bell:{at:v(l.rim-72,55,-17),r:98,yaw:.92,pitch:.12},
+      cup:{at:v(22,m.y,m.z),r:34,yaw:-2.05,pitch:.26},
+      slide:{at:v(l.slideBow-32,24,4),r:74,yaw:2.72,pitch:.18},
+      mark:{at:v(l.rim-76,55,-34),r:62,yaw:.06,pitch:.05},
+      // From the player's right, so that the breath runs to the right as it does in the flat views.
+      mouth:{at:v(-17,-3,-8),r:38,wide:50,yaw:PI,pitch:.05},
+      bones:{at:v(212,88,14),r:104,wide:122,yaw:2.42,pitch:.3},
+      chest:{at:v(-20,17,0),r:212,yaw:1.98,pitch:.05},
+    };
+  };
+  function reset(next:Focus=focus){
+    focus=next;if(!horn)return;
+    const p=places()[next];target.copy(p.at);drift.set(0,0,0);zoom=1;yaw=p.yaw;pitch=p.pitch;dirty=true;
+  }
+  function build(bore:Bore,finish:Finish){
+    const kept=horn&&{target:target.clone(),drift:drift.clone(),zoom,yaw,pitch};
+    if(horn){scene.remove(horn.root);horn.dispose();}
+    if(who){scene.remove(who.root);who.dispose();who=undefined;}
+    horn=trumpet(bore,finish);horn.cut(open);scene.add(horn.root);shown=posed="";
+    if(kept){target.copy(kept.target);drift.copy(kept.drift);({zoom,yaw,pitch}=kept);}else reset();
+    dirty=true;
+  }
+
+  // Yaw 0 looks from the player's left, where the maker's mark is, with the bell to the left.
+  const aim=()=>{
+    if(covered)camera.setViewOffset(w,h,covered/2,0,w,h);else if(camera.view)camera.clearViewOffset();
+    const p=places()[focus],r=p.r/zoom,half=camera.fov*PI/360,need=max(r/sin(half),(p.wide??p.r)/zoom/sin(Math.atan(tan(half)*(w-covered)/h))*.985);
+    const d=v(sin(yaw)*cos(pitch),sin(pitch),-cos(yaw)*cos(pitch));
+    camera.position.copy(target).add(drift).addScaledVector(d,need);
+    camera.near=max(1,need-700);camera.far=need+1800;
+    camera.lookAt(target.x+drift.x,target.y+drift.y,target.z+drift.z);camera.updateProjectionMatrix();camera.updateMatrixWorld();
+    // The section and the chest are seen from the other side, so their light comes from there.
+    const from=focus==="mouth"?v(.45,.8,1):focus==="chest"?v(1,.9,.55):focus==="bones"?v(-.2,1,.8):v(.35,1,-.75);
+    key.target.position.copy(target);key.position.copy(target).add(from.normalize().multiplyScalar(1200));
+  };
+  let held:number|undefined,px=0,py=0,pinch=0;
+  const touches=new Map<number,{x:number;y:number}>();
+  canvas.addEventListener("pointerdown",e=>{canvas.setPointerCapture(e.pointerId);touches.set(e.pointerId,{x:e.clientX,y:e.clientY});held=e.pointerId;px=e.clientX;py=e.clientY;pinch=0;});
+  canvas.addEventListener("pointermove",e=>{
+    if(!touches.has(e.pointerId))return;
+    touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(touches.size===2){
+      const [a,b]=[...touches.values()] as [{x:number;y:number},{x:number;y:number}],d=hypot(a.x-b.x,a.y-b.y);
+      if(pinch)zoom=T.MathUtils.clamp(zoom*d/pinch,.5,9);
+      pinch=d;dirty=true;return;
+    }
+    if(e.pointerId!==held)return;
+    const dx=e.clientX-px,dy=e.clientY-py;px=e.clientX;py=e.clientY;
+    if(e.shiftKey||e.buttons===2){
+      const s=2*places()[focus].r/zoom/max(1,h),right=v(1,0,0).applyQuaternion(camera.quaternion),up=v(0,1,0).applyQuaternion(camera.quaternion);
+      drift.addScaledVector(right,-dx*s).addScaledVector(up,dy*s);
+    }else{yaw-=dx*.0075;pitch=T.MathUtils.clamp(pitch+dy*.0065,-1.35,1.35);}
+    dirty=true;
+  });
+  const drop=(e:PointerEvent)=>{touches.delete(e.pointerId);if(held===e.pointerId)held=undefined;pinch=0;};
+  canvas.addEventListener("pointerup",drop);canvas.addEventListener("pointercancel",drop);canvas.addEventListener("lostpointercapture",drop);
+  canvas.addEventListener("contextmenu",e=>e.preventDefault());
+  canvas.addEventListener("wheel",e=>{e.preventDefault();zoom=T.MathUtils.clamp(zoom*exp(-e.deltaY*.0012),.5,9);dirty=true;},{passive:false});
+
+  const colour=new T.Color();
+  function draw(f:Frame,cutaway:boolean){
+    const engine=gpu??fast;
+    if(!horn||!engine)return;
+    if(pending){dirty=true;return;}
+    const key=f.pistons.map(x=>x.toFixed(4)).join();
+    if(key!==shown){horn.press(f.pistons);shown=key;dirty=true;}
+    const show=f.player??"none",body=f.body,inside=show==="mouth"||show==="chest",bones=show==="bones"&&!!body,person=show==="body"||show==="hands"||show==="bones";
+    const pulls=body?[0,1,2].map(i=>({press:body[BODY.finger+6*i+2]!,flexor:body[BODY.finger+6*i+3]!,extensor:body[BODY.finger+6*i+4]!})):[];
+    const near=`${show}${bones}${person?key:""}${bones?pulls.map(p=>`${p.press.toFixed(1)},${p.flexor.toFixed(0)},${p.extensor.toFixed(0)}`).join():""}`;
+    if(near!==posed){
+      if(person&&!who){who=player(horn);scene.add(who.root);}
+      if(who){who.root.visible=person&&!bones;if(person&&!bones)who.pose(f.pistons,show==="body");}
+      if(bones&&!skeleton){skeleton=xray();scene.add(skeleton.root);}
+      if(skeleton){skeleton.root.visible=bones;if(bones)skeleton.pose(...who!.limbs(f.pistons),pulls);}
+      horn.root.visible=!inside;
+      posed=near;dirty=true;
+    }
+    if(show==="mouth"&&!head){head=airway(horn.bore);scene.add(head.root);dirty=true;}
+    if(show==="chest"&&!trunk){trunk=lungs();scene.add(trunk.root);dirty=true;}
+    for(const [part,on] of [[head,show==="mouth"&&!!body&&!!f.lips],[trunk,show==="chest"&&!!body]] as const)if(part&&part.root.visible!==on){part.root.visible=on;dirty=true;}
+    if(head?.root.visible&&head.pose(body!,f.lips!,(p,out)=>{const [r,g,b]=shade(p,16000);return out.setRGB(r/255,g/255,b/255,T.SRGBColorSpace);}))dirty=true;
+    if(trunk?.root.visible&&trunk.pose(body!))dirty=true;
+    if((f.covered??0)!==covered){covered=f.covered??0;dirty=true;}
+    if(cutaway!==open){open=cutaway;horn.cut(open);dirty=true;}
+    if(open&&f.field){
+      const {chain,loops,scale}=f.field;
+      horn.paint(s=>tint(chain(s),scale,colour),loops.map(p=>(s:number)=>tint(p(s),scale,colour)));dirty=true;
+    }
+    const resize=canvas.clientWidth!==w||canvas.clientHeight!==h||density!==devicePixelRatio;
+    if(!dirty&&!resize)return;
+    dirty=false;
+    if(resize){
+      w=max(1,canvas.clientWidth);h=max(1,canvas.clientHeight);density=devicePixelRatio;
+      engine.setDrawingBufferSize(w,h,min(max(density,1.5),2,Math.sqrt(2900000/(w*h))));camera.aspect=w/h;
+    }
+    aim();
+    if(gpu){
+      const device=gpu;
+      pending=device.renderAsync(scene,camera).then(()=>{if(device===gpu)present(true);}).catch(e=>{if(device===gpu)fallback(e);}).finally(()=>{pending=undefined;});
+    }else{engine.render(scene,camera);present(false);}
+  }
+  const project=(p:V)=>{const q=p.clone().project(camera);return{x:(1+q.x)*w/2,y:(1-q.y)*h/2,front:abs(q.z)<=1};};
+  /** The named places of the picture of the mouth or the chest, where the picture has them now. */
+  const names=(of:"mouth"|"chest")=>{
+    const root=(of==="mouth"?head:trunk)?.root;
+    return root?.visible?NAMES[of].map(([name,p,dx,dy])=>[name,p.clone().applyMatrix4(root.matrixWorld),dx,dy] as [string,V,number,number]):[];
+  };
+  return{build,draw,reset,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
+    turn(){yaw+=PI;dirty=true;},view:()=>({yaw,pitch,zoom,heading:atan2(sin(yaw),cos(yaw))}),
+    needsDraw:()=>!!(fast||gpu)&&!pending&&(dirty||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)};
+}
