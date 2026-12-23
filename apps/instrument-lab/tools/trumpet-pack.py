@@ -37,6 +37,7 @@ SAMPLE = 2  # s in a sample page
 CONTROL = 4  # ms between stored control rows
 # Column of frames.f32, name, unit.
 TIP = ((2, "mouth", "Pa"), (1, "cup", "Pa"), (3, "protrusion", "mm"), (4, "half gap", "mm"), (5, "jet", "cm3/s"), (0, "bell", "cm3/s"))
+LATE = {0: 16}  # frames by which a column of frames.f32 trails the others: the solver's low-pass on the flow at the rim
 
 
 def digest(path: Path) -> str:
@@ -93,7 +94,13 @@ def main() -> None:
     count = int(np.ceil(seconds / STEP))
     # The lips' columns, then one for each mode of the bell.
     columns = [(frames, column) for column, _, _ in TIP] + [(modes, m) for m in range(len(bell["modes"]))]
-    head = np.zeros((count, 3 + len(columns)), np.float32)
+    # The largest pressure each place ever has, as a part of the largest anywhere. The rim has a hundredth of the cup's, and
+    # with one scale for both its bytes would hold little but rounding.
+    reach = np.zeros(len(places), np.float32)
+    for k in range(0, len(field), RATE):
+        reach = np.maximum(reach, np.abs(field[k : k + RATE]).max(axis=0))
+    reach = np.maximum(reach / reach.max(), 1e-3)
+    head = np.zeros((count, 4 + len(columns)), np.float32)
     air = np.zeros((count, PHASES, len(places)), np.int8)
     tip = np.zeros((count, PHASES, len(columns)), np.int8)
     gap = np.array(frames[:, 4])
@@ -106,14 +113,15 @@ def main() -> None:
         lo, hi = int(i[0]), int(i[-1]) + 2
         part = np.array(field[lo:hi])
         wave = part[i - lo] + (q - i)[:, None] * (part[i - lo + 1] - part[i - lo])
-        peak = float(np.abs(wave).max()) + 1e-9
-        head[c, :3] = start, long, peak / 127
-        air[c] = np.rint(127 * wave / peak)
-        i = np.minimum(t.astype(int), total - 2)
+        peak = float(np.abs(wave / reach).max()) + 1e-9
+        head[c, :4] = start, long, peak / 127, np.abs(wave).max()
+        air[c] = np.rint(127 * wave / reach / peak)
         for k, (data, column) in enumerate(columns):
-            x = data[i, column] + (t - i) * (data[i + 1, column] - data[i, column])
+            q = t + (LATE.get(column, 0) if data is frames else 0)
+            i = np.minimum(q.astype(int), total - 2)
+            x = data[i, column] + (q - i) * (data[i + 1, column] - data[i, column])
             top = float(np.abs(x).max()) + 1e-9
-            head[c, 3 + k] = top / 127
+            head[c, 4 + k] = top / 127
             tip[c, :, k] = np.rint(127 * x / top)
 
     controls = rows[::CONTROL, 1:].astype(np.float32)
@@ -127,6 +135,9 @@ def main() -> None:
     sample = []
     for k in range(int(np.ceil(seconds / SAMPLE))):
         x = np.array(frames[k * SAMPLE * RATE : (k + 1) * SAMPLE * RATE])
+        for column, late in LATE.items():
+            y = frames[k * SAMPLE * RATE + late : (k + 1) * SAMPLE * RATE + late, column]
+            x[:, column] = np.pad(y, (0, len(x) - len(y)), mode="edge")
         planes = [np.rint(x[:, column] / s).astype("<i2") for (column, _, _), s in zip(TIP, scale)]
         # Differences pack smaller; the page adds them up again.
         sample.append(packed(out / f"s{k}.gz", *[np.diff(p, prepend=np.int16(0)).astype("<i2") for p in planes]))
@@ -149,6 +160,7 @@ def main() -> None:
         "seconds": seconds,
         "rate": RATE,
         "places": places,
+        "reach": [round(float(r), 6) for r in reach],
         "step": STEP,
         "phases": PHASES,
         "moving": {"seconds": MOVING, "control": CONTROL / 1000, "pages": moving},

@@ -4,7 +4,7 @@
 // data/instruments/geometry/trumpet-bach-strad37-authored-v1. Braces, caps, springs and the pinky hook are drawn only.
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import {makerPlate} from "../organ/makerPlate";
+import {makerPlate} from "../organ/makerPlate.ts";
 
 type V=T.Vector3;
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);

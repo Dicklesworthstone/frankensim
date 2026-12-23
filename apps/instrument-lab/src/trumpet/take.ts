@@ -2,7 +2,8 @@
 // 40 ms) and sample pages (the lips at every frame). Every file is named with its digest in index.json and checked on arrival.
 export type Note=readonly[start:number,end:number,name:string,how:string];
 export type Take={
-  id:string;seconds:number;rate:number;places:[string,number][];step:number;phases:number;
+  /** `reach`: the largest pressure a place ever has, as a part of the largest anywhere. Its stored bytes are parts of that. */
+  id:string;seconds:number;rate:number;places:[string,number][];reach:number[];step:number;phases:number;
   moving:{seconds:number;control:number;pages:string[]};
   sample:{seconds:number;fields:[string,string][];scale:number[];pages:string[]};
   body:{step:number;columns:[string,string][];scale:number[];page:string};
@@ -77,14 +78,14 @@ export class Pages{
   revision=0;
   private moving:Shelf<Moving>;private samples:Shelf<Int16Array[]>;
   constructor(readonly base:string,readonly take:Take,failed:(e:unknown)=>void){
-    const changed=()=>{this.revision++;},n=take.places.length,w=3+take.sample.fields.length+take.bell.modes.length;
+    const changed=()=>{this.revision++;},n=take.places.length,w=4+take.sample.fields.length+take.bell.modes.length;
     this.moving=new Shelf(9,take.moving.pages.length,async i=>{
       const b=await opened(await bytes(`${base}m${i}.gz`,take.moving.pages[i]));
       const [count,turns]=new Uint32Array(b,0,2) as unknown as [number,number];
       let at=8;const head=new Float32Array(b,at,count*w);at+=head.byteLength;
       const controls=new Float32Array(b,at,turns*DRIVES);at+=controls.byteLength;
       const air=new Int8Array(b,at,count*take.phases*n);at+=air.byteLength;
-      const tip=new Int8Array(b,at,count*take.phases*(w-3));
+      const tip=new Int8Array(b,at,count*take.phases*(w-4));
       if(at+tip.byteLength!==b.byteLength)throw Error("A page of the take is incomplete");
       return{count,head,controls,air,tip};
     },changed);
@@ -148,17 +149,17 @@ export class Pages{
     return out;
   }
   vibration(frame:number):Vibration|undefined{
-    const {step,phases,places}=this.take,t=frame/this.take.rate,i=Math.floor(t/this.take.moving.seconds),p=this.moving.get(i);
+    const {step,phases,places,reach}=this.take,t=frame/this.take.rate,i=Math.floor(t/this.take.moving.seconds),p=this.moving.get(i);
     if(!p)return;
-    const n=places.length,lips=this.take.sample.fields.length,f=lips+this.take.bell.modes.length,w=3+f,c=Math.min(p.count-1,Math.floor((t-i*this.take.moving.seconds)/step));
+    const n=places.length,lips=this.take.sample.fields.length,f=lips+this.take.bell.modes.length,w=4+f,c=Math.min(p.count-1,Math.floor((t-i*this.take.moving.seconds)/step));
     const h=p.head.subarray(c*w,(c+1)*w),A=c*phases*n,B=c*phases*f;
     const mix=(data:Int8Array,at:number,row:number,k:number,phase:number)=>{
       // A smooth curve through the stored phases, which it meets exactly. A vibration has no corners between them.
       const q=(phase-Math.floor(phase))*phases,i=Math.floor(q),u=q-i,at4=(j:number)=>data[at+(i+j+phases)%phases*row+k]!,a=at4(-1),b=at4(0),c=at4(1),d=at4(2);
       return b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*(b-c)+d-a)));
     };
-    return{start:h[0]!,period:h[1]!,peak:127*h[2]!,air:(phase,k)=>h[2]!*mix(p.air,A,n,k,phase),tip:(phase,k)=>h[3+k]!*mix(p.tip,B,f,k,phase),
-      bell:(phase,k)=>h[3+lips+k]!*mix(p.tip,B,f,lips+k,phase)};
+    return{start:h[0]!,period:h[1]!,peak:h[3]!,air:(phase,k)=>h[2]!*reach[k]!*mix(p.air,A,n,k,phase),tip:(phase,k)=>h[4+k]!*mix(p.tip,B,f,k,phase),
+      bell:(phase,k)=>h[4+lips+k]!*mix(p.tip,B,f,lips+k,phase)};
   }
   /** One quantity at the lips over `count` frames ending at `end`; undefined while a page is missing. */
   history(field:number,end:number,count:number,out=new Float32Array(count)):Float32Array|undefined{

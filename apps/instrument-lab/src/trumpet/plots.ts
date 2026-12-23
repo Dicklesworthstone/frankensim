@@ -1,6 +1,7 @@
 // The flat pictures. Each reads the solved take through take.ts and draws it to scale where a scale is named.
 import {radiusAt,smoothRadius,type Bore} from "./model";
 import {DRIVE,TIP,type Bell,type Take,type Vibration} from "./take";
+import {at,harmonic,size,splitWaves,type Complex} from "../ductWaves";
 
 const {PI,abs,cos,exp,hypot,log10,max,min,round,sin,sqrt}=Math,TAU=2*PI;
 export const ink={text:"#f3ead8",dim:"#b8ab97",faint:"rgba(243,234,216,.16)",hair:"rgba(243,234,216,.08)",brass:"#f0c36a",high:"#ff7d5e",low:"#62adff",
@@ -171,13 +172,31 @@ export function route(take:Take,bore:Bore,down:readonly[number,number,number]):{
   return{path,length:bore.total+shift,loops};
 }
 
-/** Pressure along the whole tube, with the range it covers during one vibration, and its course in time at three places. */
-export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibration,phase:number,ghost?:Vibration){
+const TUBE_AIR={density:1.17,speed:347.5}; // the warm air of the solved tube, on average
+/** The wave that runs to the bell and the one that comes back, harmonic by harmonic. The stored places are up to 21 mm apart, which
+ *  carries this reading to 5 kHz. `kept`: how much of each harmonic's wave the flare sends back, seen where the bell begins to open
+ *  and read from its own stretch of tube, where the pressure is low enough for the air to add up evenly; steady to 3 kHz. */
+export function bothWays(r:ReturnType<typeof route>,v:Vibration,hz:number){
+  const x=r.path.map(p=>p.x/1000),area=r.path.map(p=>PI*(p.radius/1000)**2),out:Complex[][]=[],back:Complex[][]=[],kept:number[]=[];
+  const from=r.path.findIndex(p=>p.x>r.length-420),mouth=r.path.findIndex(p=>p.x>r.length-330)-from;
+  for(let n=1;n<12&&n*hz<5000;n++){
+    const p=r.path.map(q=>harmonic(Array.from({length:24},(_,j)=>v.air(j/24,q.place)),n)),s=splitWaves(x,area,p,n*hz,TUBE_AIR);
+    out.push(s.out);back.push(s.back);
+    if(n*hz<3000){const b=splitWaves(x.slice(from),area.slice(from),p.slice(from),n*hz,TUBE_AIR);kept.push(size(b.back[mouth]!)/max(1e-9,size(b.out[mouth]!)));}
+  }
+  const sum=(z:Complex[][],i:number,phase:number)=>z.reduce((a,q,n)=>a+at(q[i]!,n+1,phase),0);
+  return{kept,out:(i:number,phase:number)=>sum(out,i,phase),back:(i:number,phase:number)=>sum(back,i,phase)};
+}
+/** Pressure along the whole tube, with the range it covers during one vibration, and its course in time at three places. With `ways`
+ *  the two waves stand in the place of the range, and what the bell sends back in the place of the courses. */
+export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibration,phase:number,ghost?:Vibration,ways?:ReturnType<typeof bothWays>){
   const narrow=w<640,m={l:narrow?18:34,r:narrow?16:34,t:92},small=narrow?96:min(150,.27*h),W=w-m.l-m.r;
   const X=(x:number)=>m.l+W*x/r.length,tubeH=min(narrow?46:78,.17*h),ty=m.t+tubeH/2;
   // Tube: radius drawn eight tenths of the strip at the rim. Colour is the pressure now.
   const fat=(radius:number)=>max(3.2,tubeH/2*sqrt(radius/61.5));
-  const scale=max(1500,v.peak),wash=c.createLinearGradient(m.l,0,w-m.r,0);
+  // One scale for the tube alone: the breath behind the lips is several times stronger.
+  const steps=24,hi=r.path.map(p=>{let q=-1e9;for(let i=0;i<steps;i++)q=max(q,v.air(i/steps,p.place));return q;}),lo=r.path.map(p=>{let q=1e9;for(let i=0;i<steps;i++)q=min(q,v.air(i/steps,p.place));return q;});
+  const scale=max(1500,...hi,...lo.map(q=>-q)),wash=c.createLinearGradient(m.l,0,w-m.r,0);
   for(const p of r.path)wash.addColorStop(max(0,min(1,p.x/r.length)),css(shade(v.air(phase,p.place),.62*scale)));
   c.beginPath();r.path.forEach((p,i)=>i?c.lineTo(X(p.x),ty-fat(p.radius)):c.moveTo(X(p.x),ty-fat(p.radius)));
   for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),ty+fat(r.path[i]!.radius));
@@ -191,15 +210,29 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
   // Pressure against distance.
   const top=ty+tubeH/2+(narrow?26:34),bottom=h-small-(narrow?44:58),H=max(60,bottom-top),y0=top+H/2,Y=(p:number)=>y0-H/2*max(-1.05,min(1.05,p/scale));
   for(const u of [1,.5,0,-.5,-1])line(c,u?ink.hair:ink.faint,1,()=>{c.moveTo(m.l,Y(u*scale));c.lineTo(w-m.r,Y(u*scale));});
-  const steps=24,hi=r.path.map(p=>{let q=-1e9;for(let i=0;i<steps;i++)q=max(q,v.air(i/steps,p.place));return q;}),lo=r.path.map(p=>{let q=1e9;for(let i=0;i<steps;i++)q=min(q,v.air(i/steps,p.place));return q;});
-  c.beginPath();r.path.forEach((p,i)=>i?c.lineTo(X(p.x),Y(hi[i]!)):c.moveTo(X(p.x),Y(hi[i]!)));for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),Y(lo[i]!));c.closePath();c.fillStyle="rgba(240,195,106,.11)";c.fill();
+  if(!ways){c.beginPath();r.path.forEach((p,i)=>i?c.lineTo(X(p.x),Y(hi[i]!)):c.moveTo(X(p.x),Y(hi[i]!)));for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),Y(lo[i]!));c.closePath();c.fillStyle="rgba(240,195,106,.11)";c.fill();}
+  else for(const [q,color] of [[ways.back,ink.low],[ways.out,ink.brass]] as const)line(c,color,1.8,()=>r.path.forEach((p,i)=>{const y=Y(q(i,phase));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
   if(ghost)line(c,ink.ghost,1.5,()=>r.path.forEach((p,i)=>{const y=Y(ghost.air(phase,p.place));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}),[5,5]);
   line(c,ink.text,2.2,()=>r.path.forEach((p,i)=>{const y=Y(v.air(phase,p.place));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
   text(c,`+${(scale/1000).toFixed(1)} kPa`,w-m.r,Y(scale)+9,ink.dim,10,"right",MONO);text(c,`−${(scale/1000).toFixed(1)}`,w-m.r,Y(-scale)-9,ink.dim,10,"right",MONO);
+  if(ways){
+    const under=Y(-scale)+12;let x=m.l;
+    for(const [s,color] of [["Pressure",ink.text],["To the bell",ink.brass],["Back to the lips",ink.low]] as const){
+      line(c,color,2.4,()=>{c.moveTo(x,under);c.lineTo(x+14,under);});text(c,s,x+20,under,color,11);x+=34+c.measureText(s).width;
+    }
+    const n=ways.kept.length,base=h-28,tall=small-58,step=min(116,W/n);
+    text(c,narrow?"Sent back by the bell":"How much of each harmonic the bell sends back",m.l,h-small-8,ink.text,narrow?11:12);
+    ways.kept.forEach((k,i)=>{
+      const x=m.l+i*step,u=min(1,k);
+      c.fillStyle="rgba(240,195,106,.16)";c.fillRect(x,base-tall,step-8,tall);c.fillStyle=ink.low;c.fillRect(x,base-tall*u,step-8,tall*u);
+      text(c,`${round(100*u)}${narrow?"":" %"}`,x+(step-8)/2,base-tall-9,ink.text,10,"center",MONO);text(c,String(i+1),x+(step-8)/2,base+11,ink.dim,10,"center",MONO);
+    });
+    return;
+  }
   if(!narrow)text(c,"Shaded: everywhere the pressure goes in one vibration",m.l,Y(-scale)+12,ink.dim,11);
   // The same vibration in time, at the cup, after the valves and at the bell.
-  const at=[["In the cup",4],["After the valves",.45*r.length],["Bell throat",r.length-130]] as const,gapX=narrow?14:30,sw=(W-2*gapX)/3,sy=h-small-14;
-  at.forEach(([name,x],i)=>{
+  const spots=[["In the cup",4],["After the valves",.45*r.length],["Bell throat",r.length-130]] as const,gapX=narrow?14:30,sw=(W-2*gapX)/3,sy=h-small-14;
+  spots.forEach(([name,x],i)=>{
     const q=r.path.reduce((a,b)=>abs(b.x-x)<abs(a.x-x)?b:a),left=m.l+i*(sw+gapX),N=120;let peak=1;
     for(let j=0;j<N;j++)peak=max(peak,abs(v.air(j/N,q.place)),ghost?abs(ghost.air(j/N,q.place)):0);
     // How long the steepest front would take for the whole swing, ms.

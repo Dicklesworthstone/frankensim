@@ -9,6 +9,45 @@ import { gunzipSync } from "node:zlib";
 import * as T from "three";
 import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
+import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
+import { radiusAt, readBore } from "../src/trumpet/model.ts";
+
+test("G1 · an engine's tone in an exhaust pipe is told apart into the wave that leaves and the one that returns", () => {
+  // Any two waves, built from their own formula, in a pipe of 44 mm at 400 C; then the same pressures rounded to 15 Pa.
+  const air = { density: .52, speed: 520 }, hz = 160, k = 2 * Math.PI * hz / air.speed, x = Array.from({ length: 30 }, (_, i) => .05 * i), area = x.map(() => Math.PI * .022 ** 2);
+  for (const [a, b] of [[900, 0], [900, 900], [700, 260]]) {
+    const p = x.map(q => [a * Math.cos(k * q) + b * Math.cos(k * q + 1), -a * Math.sin(k * q) + b * Math.sin(k * q + 1)]);
+    const heard = p.map(([re, im]) => harmonic(Array.from({ length: 24 }, (_, j) => 15 * Math.round((re * Math.cos(2 * Math.PI * j / 24) - im * Math.sin(2 * Math.PI * j / 24)) / 15)), 1));
+    for (const [given, close] of [[p, 1e-6], [heard, 6]]) {
+      const w = splitWaves(x, area, given, hz, air);
+      x.forEach((_, i) => { assert.ok(Math.abs(size(w.out[i]) - a) < close, `out ${i}`); assert.ok(Math.abs(size(w.back[i]) - b) < close, `back ${i}`); });
+    }
+  }
+});
+
+test("G1 · in a loudspeaker's cone the flow is that of a wave spreading from a point", () => {
+  // p = exp(-ikr)/r exactly, whose flow is S p (1 + 1/(ikr)) / (rho c).
+  const air = { density: 1.2, speed: 343 }, hz = 900, k = 2 * Math.PI * hz / air.speed, r = Array.from({ length: 60 }, (_, i) => .1 + .005 * i), area = r.map(q => .3 * q * q);
+  const p = r.map(q => [Math.cos(k * q) / q, -Math.sin(k * q) / q]), { flow } = splitWaves(r, area, p, hz, air);
+  r.forEach((q, i) => {
+    const s = area[i] / (air.density * air.speed), re = s * (p[i][0] + p[i][1] / (k * q)), im = s * (p[i][1] - p[i][0] / (k * q));
+    assert.ok(Math.hypot(flow[i][0] - re, flow[i][1] - im) < .01 * Math.hypot(re, im), `${i}`);
+  });
+});
+
+test("G2 · the flow at the lips and at the rim follows from the stored pressures alone", { skip: !process.env.TRUMPET_TAKES }, () => {
+  const takes = process.env.TRUMPET_TAKES, take = JSON.parse(readFileSync(join(takes, "silver", "index.json"))), { phases, places, reach, step } = take, bore = readBore(readFileSync(join(takes, "device.txt"), "utf8"));
+  const chain = places.map(([part, x], i) => ({ part, x, i })).filter(q => q.part === "chain"), fields = take.sample.fields.length + take.bell.modes.length, w = 4 + fields;
+  const b = gunzipSync(readFileSync(join(takes, "silver", "m0.gz"))), count = b.readUInt32LE(0), air = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4), tip = air + count * phases * places.length;
+  const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2), row = Math.round(7.2 / step), head = k => b.readFloatLE(8 + 4 * (row * w + k));
+  const series = f => Array.from({ length: phases }, (_, j) => f(row * phases + j)), stored = (k, n) => harmonic(series(j => 1e-6 * head(4 + k) * b.readInt8(tip + j * fields + k)), n);
+  // 7.2 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment. The jet leaves out what the lips push themselves.
+  for (let n = 1; n <= 5; n++) {
+    const p = chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)), { flow } = splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 });
+    const rim = stored(5, n), end = flow.at(-1); assert.ok(Math.hypot(end[0] - rim[0], end[1] - rim[1]) < .08 * size(rim), `harmonic ${n}`);
+    if (n === 1) assert.ok(Math.abs(size(flow[0]) / size(stored(4, 1)) - 1) < .15);
+  }
+});
 
 const sha = data => createHash("sha256").update(data).digest("hex");
 const get = (path, env = {}, headers = {}) => worker.fetch(new Request("https://frankensim.org" + path, { headers }), env);
@@ -103,7 +142,7 @@ test("G2 · each metal shakes most on the note nearest to the pitch at which its
   const most = {};
   for (const id of ["silver", "gold"]) {
     const take = JSON.parse(readFileSync(join(takes, id, "index.json"))), { moving, phases, places, step, bell, score } = take;
-    const lips = take.sample.fields.length, fields = lips + bell.modes.length, w = 3 + fields, per = Math.round(moving.seconds / step), sums = {};
+    const lips = take.sample.fields.length, fields = lips + bell.modes.length, w = 4 + fields, per = Math.round(moving.seconds / step), sums = {};
     const pages = moving.pages.map((digest, i) => {
       const packed = readFileSync(join(takes, id, `m${i}.gz`)); assert.equal(sha(packed), digest);
       const b = gunzipSync(packed), count = b.readUInt32LE(0), tip = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4) + count * phases * places.length;
@@ -113,7 +152,7 @@ test("G2 · each metal shakes most on the note nearest to the pitch at which its
       const { b, tip } = pages[Math.floor(c / per)], row = c % per; let power = 0;
       for (let j = 0; j < phases; j++) {
         let rim = 0;
-        for (let m = lips; m < fields; m++) rim += b.readFloatLE(8 + 4 * (row * w + 3 + m)) * b.readInt8(tip + (row * phases + j) * fields + m);
+        for (let m = lips; m < fields; m++) rim += b.readFloatLE(8 + 4 * (row * w + 4 + m)) * b.readInt8(tip + (row * phases + j) * fields + m);
         power += rim * rim / phases;
       }
       (sums[name.replace("'", "")] ??= []).push(Math.sqrt(power));
