@@ -1,13 +1,15 @@
 """G0/G3. String construction and articulation, independent of rendered audio."""
+from collections import defaultdict
 import csv
 import math
+from statistics import median
 import unittest
 from dataclasses import replace
 
 from cello_alloy import yellow_gold
 from steinway_alloy import axial_rigidities
 from steinway_fingering import SCALE, plan
-from steinway_player import INDIVIDUAL, Reading, pedal_arcs
+from steinway_player import ACCOMPANY, INDIVIDUAL, REACH, Reading, pedal_arcs, reach
 
 
 class Construction(unittest.TestCase):
@@ -32,11 +34,49 @@ class Opening(unittest.TestCase):
     def test_written_let_off_speeds_survive_chord_voicing(self):
         strokes = {s.source: s for s in Reading().strokes}
         for source, target in INDIVIDUAL.items():
-            self.assertEqual(strokes[source].velocity, target, source)
+            s = strokes[source]
+            if s.voice in ("song", "turn"):
+                self.assertEqual(s.velocity, reach(target), source)
+            else:
+                self.assertGreaterEqual(s.velocity, reach(target), source)
         # Transfer from the singing left thumb to the right-hand line.
         self.assertGreater(strokes["6"].velocity, strokes["7"].velocity)
         self.assertGreater(strokes["12"].velocity, strokes["6"].velocity)
         self.assertLess(strokes["261"].velocity, strokes["279"].velocity)
+
+    def test_accompaniment_keeps_the_share_measured_on_pianists(self):
+        strokes = Reading().strokes
+        self.assertLessEqual(max(s.velocity for s in strokes), REACH)
+        # G3. Every voice of a full loud bar, on the authored scale.
+        bar = [s for s in strokes if s.bar == 3]
+        lead = median(s.velocity for s in bar if s.voice == "song")
+        for hand, (_, share) in ACCOMPANY.items():
+            part = [s.velocity for s in bar if s.hand == hand and s.voice != "song"]
+            self.assertGreater(median(part)/lead, .93*share, hand)
+            self.assertLess(max(part), lead, hand)
+
+    def test_the_opening_slurs_are_set_down(self):
+        reading = Reading()
+        top = defaultdict(list)
+        for s in reading.strokes:
+            if s.voice == "song":
+                top[s.bar].append(s)
+        # The printed slur leans on the last chord of the bar and ends
+        # on the next downbeat. The climb then passes both.
+        for bar in (2, 6, 10):
+            end = top[bar][0]
+            self.assertLess(end.velocity, .87*top[bar-1][-1].velocity, bar)
+            self.assertLess(top[bar][1].velocity, end.velocity, bar)
+            self.assertGreater(top[bar][-1].velocity, end.velocity, bar)
+        # A rest follows the first of them. No finger and no pedal
+        # bridges it.
+        chord = [s for s in reading.strokes if s.source in map(str, range(19, 26))]
+        climb = next(s for s in reading.strokes if s.source == "26")
+        held, following = list(pedal_arcs(reading))[4:6]
+        self.assertLess(chord[0].arrival, held[0])
+        self.assertLess(held[1], climb.launch - 100.)
+        self.assertGreater(following[0], held[1] + 100.)
+        self.assertLess(max(s.up for s in chord), climb.launch - 100.)
 
     def test_finger_holds_through_the_answer_after_the_pedal_clears(self):
         reading = Reading()

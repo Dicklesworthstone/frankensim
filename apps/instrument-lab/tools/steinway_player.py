@@ -180,8 +180,9 @@ class Reading:
         # as in piano. Keep the faster passing notes and individual
         # accents independent of this transfer of weight.
         if event in INDIVIDUAL:
-            # These are already the intended speeds at let-off in m/s.
+            # Weight of one finger on the authored scale, 0 to 4.98 m/s.
             # In particular, the LH thumb can sing above an RH finger.
+            # _balance may still raise an accompanying note.
             v = INDIVIDUAL[event]
         else:
             forte = min(1., max(0., (lead-2.5)/1.4))
@@ -227,10 +228,58 @@ class Reading:
                     continue
                 if s.arrival - last.arrival < 70:
                     raise ValueError(f"unfinished repetition {last}, {s}")
-                last.up = min(last.up, s.launch - min(66, 22 + .5 * s.travel))
             by_key[s.key] = s
             out.append(s)
+        self._balance(out)
+        by_key.clear()
+        for s in out:
+            last = by_key.get(s.key)
+            if last:
+                last.up = min(last.up, s.launch - min(66, 22 + .5 * s.travel))
+            by_key[s.key] = s
         return out
+
+    def _balance(self, strokes):
+        """Raise a voice that falls below the measured share of the melody.
+
+        Bar by bar for each hand and voice. The shape inside the voice
+        stays. No accompanying note is lowered, and none is lifted past
+        nine tenths of the melody.
+        """
+        bars = defaultdict(list)
+        for s in strokes:
+            bars[s.bar].append(s)
+        for bar in bars.values():
+            melody = [s.velocity for s in bar if s.voice in ("song", "turn")]
+            if len(melody) < 2:
+                continue
+            lead = median(melody)
+            loud = min(1., max(0., (lead-1.05)/(1.73-1.05)))
+            parts = defaultdict(list)
+            for s in bar:
+                if s.voice not in ("song", "turn"):
+                    parts[s.hand, s.voice].append(s)
+            for (hand, _), part in parts.items():
+                low, high = ACCOMPANY[hand]
+                share = low + (high-low)*loud
+                lift = max(1., share*lead/median(s.velocity for s in part))
+                for s in part:
+                    s.velocity = min(s.velocity*lift, max(s.velocity, .9*lead))
+        for s in strokes:
+            s.velocity = reach(s.velocity)
+
+
+# Hammer speeds of 22 pianists on one measured concert grand, read from
+# figure 6 of W. Goebl, J. Acoust. Soc. Am. 110, 563 (2001): the other
+# voices as a share of the melody, where the melody arrives at 1.05 and
+# at 1.73 m/s. By the same paper performers stay below about 4.26 m/s.
+ACCOMPANY = {"R": (.66, .68), "L": (.55, .61)}
+REACH = 4.26
+
+
+def reach(speed):
+    """Bring the loud end of the authored scale into the measured range."""
+    return speed if speed < 2 else 2 + (speed-2) * (REACH-2) / (4.98-2)
 
 
 CANTABILE = {*range(41, 61), *range(76, 84), *range(151, 171), *range(186, 194)}
@@ -264,24 +313,27 @@ INDIVIDUAL = {
     # Pass the line to the top of the broadening right-hand chords.
     "5": 1.62, "6": 3.82, "7": 2.82,
     "8": 1.41, "9": 1.69, "10": 2.46, "11": 3.14, "12": 4.53,
-    "13": 1.49, "14": 1.63, "15": 3.07, "16": 3.12, "17": 2.04, "18": 4.77,
-    "19": 1.63, "20": 1.77, "21": 1.41, "22": 3.39, "23": 3.62, "24": 4.78, "25": 4.96,
-    # Lift after the dominant. Restart from the surface of the keys,
+    # The slur leans on the C sharp and ends on the dominant. Set that
+    # chord down and lift for the rest.
+    "13": 1.49, "14": 1.63, "15": 3.30, "16": 3.36, "17": 2.20, "18": 4.98,
+    "19": 1.30, "20": 1.40, "21": 1.10, "22": 2.50, "23": 2.60, "24": 3.30, "25": 3.42,
+    # Restart from the surface of the keys, where the hairpin opens,
     # gathering momentum across the offbeats into the first full chord.
-    "26": 1.06, "27": 1.13, "28": 1.10, "29": 1.39, "30": 1.47, "31": 2.55,
-    "32": 1.19, "33": 1.26, "34": 1.71, "35": 2.46, "36": 3.41,
-    "37": 1.28, "38": 1.53, "39": 2.21, "40": 2.52, "41": 3.78,
-    "42": 1.44, "43": 1.65, "44": 2.54, "45": 2.87, "46": 3.23, "47": 4.25,
+    "26": .90, "27": .96, "28": .94, "29": 1.18, "30": 1.25, "31": 2.10,
+    "32": 1.05, "33": 1.11, "34": 1.50, "35": 2.16, "36": 2.95,
+    "37": 1.19, "38": 1.42, "39": 2.05, "40": 2.34, "41": 3.46,
+    "42": 1.40, "43": 1.60, "44": 2.46, "45": 2.78, "46": 3.13, "47": 4.10,
     "48": 1.55, "49": 1.51, "50": 1.64, "51": 2.64, "52": 3.38,
-    "53": 2.38, "54": 3.45, "55": 4.56,
+    "53": 2.38, "54": 3.45, "55": 4.70,
     "56": 1.65, "57": 1.52, "58": 1.57, "59": 3.60, "60": 4.76,
     "61": 3.71, "62": 3.39, "63": 4.98,
     # Carry the top across both hands, then yield before the next pickup.
     "64": 1.56, "65": 1.49, "66": 1.45, "67": 3.29, "68": 3.54,
     "69": 3.71, "70": 3.41, "71": 4.84,
     "72": 1.32, "73": 1.26, "74": 1.29, "75": 2.15, "76": 2.59,
-    "77": 2.61, "78": 2.25, "79": 4.17, "80": 1.17, "81": 1.23,
-    "82": 2.37, "83": 4.56, "84": 3.50, "85": 2.56, "86": 4.68,
+    # The slur over bar 3 closes on the chord that begins at 80.
+    "77": 2.61, "78": 2.25, "79": 4.17, "80": 1.00, "81": 1.05,
+    "82": 2.00, "83": 3.70, "84": 2.85, "85": 2.15, "86": 3.80,
     "87": 2.41, "88": 4.05, "89": 3.48, "90": 3.14, "91": 3.25, "92": 3.69,
     # The solitary octave releases the tension before the quiet echo.
     "168": 2.33, "169": 3.29,
@@ -451,7 +503,9 @@ def pedal_arcs(reading):
         # At the two octave calls the printed stars leave a half beat
         # empty. Let the broken bass carry across the high answers,
         # then clear on each new bass instead of damping in the rests.
-        carry = (start < reading.starts[5]
+        # The chord on the second downbeat is a quarter with a rest after
+        # it. Lift there. The room holds it until the climb begins.
+        carry = (start < reading.starts[5] and start != reading.starts[2]
                  or reading.starts[61] <= start < reading.starts[65]
                  or reading.starts[171] <= start < reading.starts[175])
         if 0 < following-end <= (.51 if carry else .25):
