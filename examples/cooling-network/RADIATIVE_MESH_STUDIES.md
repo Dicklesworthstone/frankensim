@@ -14,6 +14,10 @@ contact resistance and a fan-driven split/merge air network. Its physical inputs
 are illustrative, not measured hardware. The 0.5 K mesh-comparison tolerance is
 an explicit example policy, not an accuracy guarantee.
 
+The request asks its linear solves for a relative residual of `1e-11`. At
+`1e-12` this study is refused: a finished temperature field, checked again,
+leaves 1.02e-12.
+
 ## Preserve the model while changing the mesh
 
 Radiation remains the declared mean-temperature patch Robin closure described
