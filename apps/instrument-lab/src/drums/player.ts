@@ -4,7 +4,7 @@
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 import {mirrored,reachFor,suitSleeve,type Grasp} from "../anatomy/graspingArm";
-import {balance,layFingers,looseHand,seatPad,squeeze,strikingHand} from "../anatomy/strikingHand";
+import {PadPlane,balance,layFingers,looseHand,seatPad,squeeze,strikingHand} from "../anatomy/strikingHand";
 import {seatedPlayer} from "../anatomy/seated";
 import {Surface,type Layer} from "../celloHands";
 import {oxford} from "../steinwayOxford";
@@ -127,8 +127,7 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
     if(end.distanceToSquared(ray.joints[3])<1e-6)return ray;
     return seatPad(left,d,end,bearing||planted?down:ray.normal);
   });
-  const up=down.clone().negate();
-  return{at,turn:q,grasp:{rays,solid:{distance:p=>plane-p.dot(down),out:()=>up}}};
+  return{at,turn:q,grasp:{rays,solid:new PadPlane(down,plane)}};
 }
 
 /** Distance between a point's neighbourhood and the line of sight. */

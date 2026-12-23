@@ -15,6 +15,48 @@ const metres=(p:V)=>p.clone().multiplyScalar(.001);
 const flip=(p:V)=>v(-p.x,p.y,p.z);
 const direction=(a:V,b:V)=>b.clone().sub(a).normalize();
 
+/** Bearing plane in the hand's own frame. A positive gap is free air. */
+export class PadPlane{
+  readonly up:V;
+  readonly down:V;
+  readonly offset:number;
+  constructor(down:V,offset:number){
+    this.down=down;this.offset=offset;this.up=down.clone().negate();
+  }
+  distance(p:V){return this.offset-p.dot(this.down);}
+  out(){return this.up;}
+}
+
+// A ringing instrument can outlast the motion by several seconds.
+// Compare in hand space, so moving the hand as a whole can reuse all
+// the skin and nail vertices. Store the numbers, since callers can
+// mutate their vectors. Arbitrary surface and pulp laws may have state.
+function skinChanged(){
+  const previous=new Float64Array(3+5*20+7+4);
+  let valid=false,changed=false,i=0;
+  function scalar(x:number){
+    if(previous[i]!==x)changed=true;
+    previous[i++]=x;
+  }
+  function vector(p:V){scalar(p.x);scalar(p.y);scalar(p.z);}
+  return({rays,shaft,solid}:Grasp,elbow:V)=>{
+    if((solid&&!(solid instanceof PadPlane))||rays.some(ray=>ray.pulp)){
+      valid=false;return true;
+    }
+    i=0;changed=!valid;valid=true;
+    vector(elbow);
+    for(const ray of rays){
+      for(const joint of ray.joints)vector(joint);
+      vector(ray.across);vector(ray.normal);scalar(ray.pad);scalar(ray.roll??0);
+    }
+    scalar(shaft?.radius??0);vector(shaft?.at??zero);vector(shaft?.along??zero);
+    if(solid){scalar(solid.offset);vector(solid.down);}
+    else{scalar(Infinity);vector(zero);}
+    return changed;
+  };
+}
+const zero=v();
+
 /** Rest the long axis of the thumb beside the index rather than folding
  * it into the palm. Hand coordinates below refer to the right hand. */
 export function looseHand(){
@@ -120,7 +162,7 @@ export function strikingHand(parent:T.Group,left:boolean){
   const group=new T.Group(),skin=new T.Group(),inside=new T.Group(),origin=v();
   group.name=left?"Left hand":"Right hand";
   parent.add(group);group.add(skin,inside);inside.scale.setScalar(1000);
-  const bind=handEnvelope(skin,left,pads),point=v();
+  const bind=handEnvelope(skin,left,pads),point=v(),changed=skinChanged();
   let tissue:Surface|undefined;
   return {group,pose(grasp:Grasp,elbow:V,shoulder:V,load:Load|undefined,layer:Layer){
     skin.visible=layer==="skin";inside.visible=!skin.visible;
@@ -129,6 +171,7 @@ export function strikingHand(parent:T.Group,left:boolean){
       tissue.begin();section(tissue,left,grasp,elbow,shoulder,load,layer==="tendons");tissue.finish();
       return;
     }
+    if(!changed(grasp,elbow))return;
     const {shaft,solid}=grasp;
     bind(origin,elbow,grasp.rays,positions=>{
       if(solid)for(let i=0;i<positions.length;i+=3){
