@@ -31,6 +31,7 @@
 #pads .stations{flex-basis:100%;display:flex;gap:8px}
 #pads .stations button{flex-direction:row;padding:6px 14px}
 #pads label{color:var(--dim);font-size:13px;display:flex;align-items:center;gap:8px}
+#dampHead{min-height:38px;max-width:100%;font:inherit;color:var(--paper);background:#151c1e;border:1px solid #3c474a;border-radius:6px;padding:6px 9px}
 #desk{display:flex;flex-direction:column;gap:10px}
 #desk p,#desk td,#desk th,#desk summary{font-size:13px;color:var(--dim)}
 #desk #ready{color:var(--paper);font-size:14px}
@@ -90,6 +91,7 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   #roll{height:112px}
   #pads button{min-width:0;flex:1 1 27%}
   #pads label{flex:1 1 100%}
+  #dampHead{flex:1}
   #pads input[type=range]{flex:1;min-width:58px}
   .bodyTools button,#switches .bodyTools button{padding-inline:8px;min-height:37px}
 }

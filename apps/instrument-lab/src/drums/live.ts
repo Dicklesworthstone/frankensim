@@ -5,9 +5,10 @@ import {createLiveAudioContext} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {driveOf,effort,fingerPair,handLoad,restPosition,secondPad,technique,type Attack,type Contact,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,technique,threeFingers,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
+import {surfaceMap} from "./surface";
 import {names} from "./plots";
 import detail from "./liveDetail.json";
 import kettleLow from "../../../../data/instruments/descriptions/drums/kettle-73cm-a2.tsv?raw";
@@ -18,7 +19,7 @@ import hembra from "../../../../data/instruments/descriptions/drums/bongo-hembra
 type KitVoice=Exclude<Voice,Vessel>;
 export type {Station};
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
-const vessels:Record<Vessel,string>={"kettle-low":kettleLow,"kettle-high":kettleHigh,"bongo-macho":macho,"bongo-hembra":hembra};
+const vessels:Record<Vessel,string>={"kettle-low":threeFingers(kettleLow),"kettle-high":threeFingers(kettleHigh),"bongo-macho":macho,"bongo-hembra":hembra};
 export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
@@ -63,16 +64,18 @@ export const second:Record<Station,{label:string;force:number;held:boolean}>={
 };
 const cast=(s:Station)=>[...new Set(pads[s].map(p=>p.piece))];
 const speeds=Object.fromEntries(Object.values(pads).flat().reverse().map(p=>[p.piece,p.speed])) as Record<Voice,number>;
-/** Frames between a command and its sound: the worker's own lead. */
+/** Normal render lead and the most extra lead we allow a slow device.
+ * All pieces share it so a chord stays together. */
 const AHEAD=1024;
+const MAX_AHEAD=2048;
 /** How long the panel names a piece whose sound had a gap. */
 const GAP_SHOWN_MS=8000;
 type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;
-  map?:Int32Array;travel?:Float32Array;velocity?:Float32Array;peak:number;skipped:number;gap:number};
+  map?:ReturnType<typeof surfaceMap>;travel?:Float32Array;velocity?:Float32Array;peak:number;missed:number;gap:number;clear?:boolean};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 export type Hit={piece:Piece;x:number;y:number;v:number;at:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
-  pair?:{piece:Piece;x:number;y:number;v:number;t:number}};
+  pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
 export class LiveSet{
   private mix?:LiveMix;
@@ -83,9 +86,11 @@ export class LiveSet{
   private permission=0;
   authorized=false;
   private timer=0;
+  private ahead=AHEAD;
+  private gapTimer=0;
   private scoring=new Set<Voice>();
   private readonly player:ReturnType<typeof technique>;
-  private readonly forces=new Map<Voice,{frame:number;span:number;from:number;to:number}>();
+  private readonly forces=new Map<Voice,Bearing>();
   private readonly lanes=new Map<Voice,Lane>();
   private closed=false;
   private pressed:number;
@@ -108,9 +113,7 @@ export class LiveSet{
   get linked(){return !!this.midi;}
   get opening(){return this.station==="kit"?1-this.loadOn("hihat")/HIHAT_CLOSED_FORCE_N:0;}
   loadOn(p:Voice,frame=this.mix?.frame()??0){
-    const ramp=this.forces.get(p);
-    if(!ramp)return p==="hihat"?HIHAT_CLOSED_FORCE_N:0;
-    return ramp.from+(ramp.to-ramp.from)*Math.min(1,Math.max(0,(frame-ramp.frame)/ramp.span));
+    return this.forces.get(p)?.at(frame)??(p==="hihat"?HIHAT_CLOSED_FORCE_N:0);
   }
   /** Permission comes from an explicit MIDI gesture. A previous grant can reconnect silently. */
   autoConnect(){
@@ -166,12 +169,36 @@ export class LiveSet{
     if(this.closed)return;
     const mix=this.mix=await createLiveMix(c,out);
     if(this.closed){mix.dispose();return;}
+    mix.onStats((_,delivered)=>{
+      // Count actual missing samples at the speaker end, including
+      // packets the worker sent but that reached the mixer too late.
+      let lost=0;
+      for(const [name,l] of this.lanes){
+        const stats=delivered[name];
+        if(!stats||!l.ready)continue;
+        const missed=stats.gapFrames+stats.lateFrames;
+        if(missed>l.missed){
+          lost=Math.max(lost,missed-l.missed);
+          l.gap=performance.now();
+        }
+        l.missed=missed;
+      }
+      if(!lost)return;
+      // Buy just the missed lead, in whole audio quanta. Do not
+      // change the grid, integration clock, impact speeds or gain.
+      if(this.ahead<MAX_AHEAD){
+        this.ahead=Math.min(MAX_AHEAD,this.ahead+128*Math.ceil(lost/128));
+        for(const l of this.lanes.values())if(l.ready)l.lane.ahead(this.ahead);
+      }
+      this.change();clearTimeout(this.gapTimer);
+      this.gapTimer=window.setTimeout(()=>this.change(),GAP_SHOWN_MS+50);
+    });
     await Promise.all(this.voices.map(async piece=>{
       const lane=new KitLane(mix,piece,{aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
         scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach:detail.pieces[piece].airReach??undefined},
         ...(vessel(piece)?{description:vessels[piece],...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{cards:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
-      const l:Lane={lane,pending:[],asleep:true,peak:.05,skipped:0,gap:-1e9};this.lanes.set(piece,l);
+      const l:Lane={lane,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};this.lanes.set(piece,l);
       lane.onField=f=>{
         // Fields can arrive ahead of the sound. Do not show the impact
         // until the audio clock reaches it. Bound the queue in a hidden tab.
@@ -188,22 +215,21 @@ export class LiveSet{
       lane.onTake=(_,pressure)=>this.heard?.(piece,pressure);
       lane.onStats=s=>{
         if(s.asleep){l.asleep=true;this.draw();}
-        // What counts is sound that was lost, not how fast the solver ran while others were still being built.
-        if(s.skippedFrames>l.skipped){
-          l.gap=performance.now();this.change();
-          setTimeout(()=>{if(!this.closed)this.change();},GAP_SHOWN_MS+50);
-        }
-        l.skipped=s.skippedFrames;
       };
       lane.onFailure=e=>{l.ready=undefined;l.field=undefined;l.pending.length=0;l.asleep=true;
         this.problems.set(piece,e.message);this.change();this.draw();};
       try{
         const ready=await lane.ready;
         if(this.closed)return;
-        l.ready=ready;l.map=nearest(ready);
+        l.ready=ready;
+        l.map=surfaceMap(ready,/^(hihat|crash|ride)/.test(piece)?.0065:0,RINGS,SPOKES);
+        if(this.ahead!==AHEAD)lane.ahead(this.ahead);
         l.travel=new Float32Array(l.map.length);l.velocity=new Float32Array(l.map.length);
-        const force=this.forces.get(piece);
-        if(force)this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
+        const force=this.forces.get(piece)?.last;
+        if(force){
+          this.forces.delete(piece);
+          this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
+        }
       }catch(e){if(!this.closed)this.problems.set(piece,e instanceof Error?e.message:String(e));}
       if(!this.closed)this.change();
     }));
@@ -211,7 +237,7 @@ export class LiveSet{
   /** Resolve an event once, on the common 48 kHz clock, before sending it to any worker. */
   private frame(stamp?:number){
     const age=stamp?Math.min(5,Math.max(0,performance.now()-stamp)):0;
-    return Math.round((this.mix?.frame()??0)+AHEAD+256-age*48);
+    return Math.round((this.mix?.frame()??0)+this.ahead+256-age*48);
   }
   /** The shared lane owns the sample clock, including during a long
    * render. Replace just its cancellable score, never the initial
@@ -222,7 +248,16 @@ export class LiveSet{
     const now=this.frame(),scores=new Map<Voice,KitScoreEvent[]>();
     for(let i=this.hits.length-1;i>=0;i--){
       const h=this.hits[i]!;
-      if(h.repeat&&h.frame>=now)this.hits.splice(i,1);
+      if(!h.repeat)continue;
+      if(h.frame>=now)this.hits.splice(i,1);
+      else if(h.pair&&h.pair.frame>=now){
+        // A refill bisecting a two-finger stroke must carry the second
+        // tip over the boundary, even if the roll has just ended.
+        const {x,y,frame}=h.pair,p=h.piece as Voice;
+        const carry=scores.get(p)??[];
+        carry.push({x,y,frame,speed:h.v,takeId:++this.takes});
+        scores.set(p,carry);
+      }
     }
     this.trim();
     for(const hit of this.player.score(now,now+48000)){
@@ -230,8 +265,10 @@ export class LiveSet{
       if(!list)scores.set(hit.piece,list=[]);
       this.launch(hit,list);
     }
-    for(const piece of this.scoring)if(!scores.has(piece))this.lanes.get(piece)?.lane.stopScore();
-    for(const [piece,events] of scores)this.lanes.get(piece)?.lane.score(events);
+    // A release has the same latency as a press. Retain everything
+    // already under the hands, including rolls awaiting a worker turn.
+    for(const piece of this.scoring)if(!scores.has(piece))this.lanes.get(piece)?.lane.score([],now);
+    for(const [piece,events] of scores)this.lanes.get(piece)?.lane.score(events,now);
     this.scoring=new Set(scores.keys());
     this.hits.sort((a,b)=>a.frame-b.frame);
     if(this.player.rolling)this.timer=window.setTimeout(()=>this.schedule(),375);
@@ -244,6 +281,7 @@ export class LiveSet{
   release(id:string){this.player.up(id);this.schedule();}
   select(stroke:typeof this.player.panel.stroke){this.player.select(stroke);this.schedule();}
   hold(on:boolean){this.player.hold(on);this.change();}
+  damp(which:Damping){this.player.damp(which);this.change();}
   reset(){
     clearTimeout(this.timer);this.timer=0;
     this.pressed=this.station==="kit"?HIHAT_CLOSED_FORCE_N:0;
@@ -275,7 +313,7 @@ export class LiveSet{
     send(x,y,frame,other?undefined:++this.takes);
     if(other)send(other.x,other.y,other.frame,++this.takes);
     const at=performance.now()+(frame-this.mix!.frame())/48;
-    const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:at*.001+(other.frame-frame)/48000};
+    const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:at*.001+(other.frame-frame)/48000,frame:other.frame};
     this.hits.push({piece,x,y,v:speed,at,frame,repeat:!!score,limb,launch,pair});
     if(score)return;
     // A second arrival of a flam or double can already be waiting
@@ -287,7 +325,9 @@ export class LiveSet{
   /** Each force port acts only on its own rod or resting pad. */
   private load(piece:Voice,force:number,ramp:number,frame:number){
     if(this.closed)return;
-    this.forces.set(piece,{frame,span:Math.max(1,ramp*48000),from:this.loadOn(piece,frame),to:force});
+    let path=this.forces.get(piece);
+    if(!path)this.forces.set(piece,path=new Bearing(piece==="hihat"?HIHAT_CLOSED_FORCE_N:0));
+    frame=path.set(force,ramp,frame,this.mix?.frame()??0);
     const lane=this.lanes.get(piece);
     if(lane?.ready)lane.lane.pedal(force,ramp,frame);
     if(piece==="hihat")this.pressed=force;
@@ -297,7 +337,10 @@ export class LiveSet{
     if(this.station!=="kit")this.pressed=force;
     this.player.press(force);this.change();
   }
-  toggle(){const s=second[this.station];this.press(this.away?(this.station==="kit"?HIHAT_CLOSED_FORCE_N:0):s.force);}
+  toggle(){
+    if(this.station==="kit")this.press(this.away?HIHAT_CLOSED_FORCE_N:0);
+    else this.press(this.away?0:holdLoad(this.station));
+  }
   set volume(v:number){this.master?.gain.setTargetAtTime(v,this.context!.currentTime,.02);}
   /** Pieces whose sound has just had gaps, because this computer solves them more slowly than they sound. */
   get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>names[p]);}
@@ -305,18 +348,17 @@ export class LiveSet{
     const frame=this.mix?.frame()??0;
     for(const [piece,l] of this.lanes){
       const face=set.faces[piece],{map,travel,velocity}=l;
-      if(!map||!travel||!velocity||!l.ready){face.move(null,1);face.colour(null,1);continue;}
       const old=l.field;
       while(l.pending.length&&l.pending[0]!.frame<=frame)l.field=l.pending.shift();
       const f=l.field;
-      if(!f){face.move(null,1);face.colour(null,1);continue;}
-      if(f===old)continue;
-      for(let i=0;i<map.length;i++){
-        const j=map[i]!;
-        velocity[i]=f.v[j]!;
-        travel[i]=f.displacement?.[j]??0;
-        l.peak=Math.max(l.peak,Math.abs(velocity[i]!));
+      if(!map||!travel||!velocity||!l.ready||!f){
+        if(!l.clear){face.move(null,1);face.colour(null,1);l.clear=true;}
+        continue;
       }
+      if(f===old)continue;
+      l.clear=false;
+      l.peak=Math.max(l.peak,map.sample(f.v,velocity));
+      map.sample(f.displacement,travel);
       face.move(travel,1);
       face.colour(velocity,2/l.peak);
     }
@@ -325,29 +367,11 @@ export class LiveSet{
   get moving(){
     const frame=this.mix?.frame()??0;
     return performance.now()-(this.hits.at(-1)?.at??-1e9)<600||[...this.lanes.values()].some(l=>!l.asleep||l.pending.length)
-      ||[...this.forces.values()].some(r=>frame<=r.frame+r.span);
+      ||[...this.forces.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){
-    this.closed=true;clearTimeout(this.timer);this.midi?.ports.dispose();this.player.reset();
+    this.closed=true;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
     for(const l of this.lanes.values())l.lane.dispose();
     this.mix?.dispose();void this.context?.close();
   }
-}
-
-/** The solver's node nearest to each point of the drawn surface. */
-function nearest(r:KitReady){
-  const inner=/^(hihat|crash|ride)/.test(r.info.piece)?.0065:0,count=RINGS*SPOKES+(inner?0:1),out=new Int32Array(count),cells=new Map<number,number>();
-  const key=(x:number,y:number)=>Math.round(x/r.h)*4096+Math.round(y/r.h);
-  for(let i=0;i<r.xy.length/2;i++)cells.set(key(r.xy[2*i]!,r.xy[2*i+1]!),i);
-  for(let k=0;k<count;k++){
-    const j=Math.floor(k/SPOKES),a=2*Math.PI*(k%SPOKES)/SPOKES;
-    const rho=k===RINGS*SPOKES?0:inner?inner+(r.radius-inner)*j/(RINGS-1):r.radius*(j+1)/RINGS,x=rho*Math.cos(a),y=rho*Math.sin(a);
-    let best=cells.get(key(x,y))??-1;
-    if(best<0){
-      let d=Infinity;
-      for(let i=0;i<r.xy.length/2;i++){const q=(r.xy[2*i]!-x)**2+(r.xy[2*i+1]!-y)**2;if(q<d){d=q;best=i;}}
-    }
-    out[k]=best;
-  }
-  return out;
 }

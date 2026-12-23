@@ -2,10 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {driveOf,effort,restPosition,secondPad,technique} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,restPosition,secondPad,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
+import {surfaceMap} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
+
+test("Live probes resolve a sloping field and distinguish a held rim from a free edge",()=>{
+  const xy=[],plane=[];
+  for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++){
+    xy.push(x,y);plane.push(2*x-y);
+  }
+  const grid={xy:new Float32Array(xy),radius:2,h:1};
+  const held=surfaceMap(grid,0,2,8),out=new Float32Array(held.length);
+  held.sample(new Float32Array(plane),out);
+  for(let i=0;i<8;i++){
+    const theta=i*Math.PI/4;
+    assert.ok(Math.abs(out[i]-(2*Math.cos(theta)-Math.sin(theta)))<1e-6);
+  }
+  assert.equal(out[8],0);assert.equal(out.at(-1),0);
+  const free=surfaceMap(grid,.5,2,8),disc=new Float32Array(free.length);
+  free.sample(new Float32Array(9).fill(-2),disc);
+  assert.ok(disc.every(v=>v===-2));
+});
 
 test("The hand and pedal share a reversible map between motor commands and launch speeds",()=>{
   for(const kind of ["rod","covered","finger","pair","thumb","pedal"]){
@@ -92,6 +111,21 @@ test("A roll changes hands and effort, stays on the sample clock and never repla
   m(0x91,50,0);assert.equal(p.rolling,false);
 });
 
+test("A new force command cannot move a hand or pedal before the sound reaches it",()=>{
+  const path=new Bearing(80);
+  path.set(0,.02,1000,0);
+  path.set(70,.01,1480,640);
+  assert.equal(path.at(960),80);
+  assert.equal(path.at(1240),60);
+  assert.equal(path.at(1480),40);
+  assert.equal(path.at(1720),55);
+  assert.equal(path.set(10,.01,1470,700),1480);
+  assert.equal(path.at(1720),25);
+  path.set(60,.01,1960,1600);
+  assert.equal(path.at(1720),25);
+  assert.equal(path.at(2440),60);
+});
+
 test("General MIDI foot and continuous position on a separate controller, including unplug",()=>{
   const {m,hits,loads,port,info}=player();
   m(0x99,46,110);m(0x99,44,110);
@@ -162,9 +196,40 @@ test("Rolling across overlapping refills keeps sample phase. A pattern change re
 test("The resting hands return to slider pressure after the last hold, including changes under the hand",()=>{
   const {p,loads}=player("timpani");
   p.press(2.4);p.hold(true);p.press(3.1);p.hold(false);
-  assert.deepEqual(loads.map(l=>l.n),[2.4,2.4,12,12,3.1,3.1]);
+  assert.deepEqual(loads.map(l=>l.n),[2.4,2.4,5,5,3.1,3.1]);
+  assert.equal(loads[2].s,.125);
   p.hold(true);p.reset();assert.equal(p.resting,false);
   assert.deepEqual(loads.slice(-2).map(l=>l.n),[0,0]);
+});
+
+test("Damp one drum while the other rings. A note can still place its own hand",()=>{
+  for(const [station,left,right] of [["timpani","kettle-low","kettle-high"],["bongos","bongo-macho","bongo-hembra"]]){
+    const {p,m,loads}=player(station);
+    p.damp("left");p.hold(true);
+    assert.deepEqual(loads.map(l=>l.piece),[left]);
+    p.damp("right");
+    assert.equal(loads.findLast(l=>l.piece===left).n,0);
+    assert.ok(loads.findLast(l=>l.piece===right).n>0);
+    const key=station==="timpani"?61:60;
+    m(0x91,key,90);m(0xa1,key,127);
+    assert.equal(loads.at(-1).piece,left);
+    p.hold(false);
+    assert.deepEqual([loads.at(-1).piece,loads.at(-1).n],[right,0]);
+    m(0x81,key,75);
+    assert.deepEqual([loads.at(-1).piece,loads.at(-1).n],[left,0]);
+  }
+});
+
+test("The three fingers free of the fulcrum change the contact patch only",()=>{
+  for(const note of ["a2","d3"]){
+    const raw=readFileSync(new URL(`../../../data/instruments/descriptions/drums/kettle-73cm-${note}.tsv`,import.meta.url),"utf8");
+    const grip=threeFingers(raw);
+    const ordinary=(s)=>s.split("\n").filter(l=>!/^pad\.(mass|radius|contact)\t/.test(l));
+    assert.deepEqual(ordinary(grip),ordinary(raw));
+    assert.match(grip,/^pad.mass\t0.12\t/m);
+    assert.match(grip,/^pad.radius\t0.02625\t/m);
+    assert.match(grip,/^pad.contact\t168000000,2.862,1.5\t/m);
+  }
 });
 
 test("An earlier thumb release lifts independently. A second contact can keep it seated",()=>{

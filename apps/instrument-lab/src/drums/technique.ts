@@ -16,6 +16,27 @@ export type Contact=Attack & {limb:Limb;frame:number};
 export const driveOf=(piece:string,limb:Limb,twoPads=false):Drive=>limb==="foot"?"pedal":limb==="thumb"?"thumb":twoPads?"pair":
   piece.startsWith("bongo")?"finger":piece.startsWith("kettle")?"covered":"rod";
 export const effort=(drive:Drive,speed:number)=>speed/choice.nominalFullEffort[drive];
+/** The visitor holds a mallet between thumb and index. Seat only the
+ * remaining three pads on the vessel's suspension. Keep its supporting
+ * hand mass, position, height, tuning and all the acoustic rows. */
+export function threeFingers(deck:string){
+  const grip=choice.timpaniGrip;
+  const changes=new Map([
+    ["pad.mass",["","hand supporting the three free fingers"]],
+    ["pad.radius",[String(grip.padRadiusM),"three fingertips side by side"]],
+    ["pad.contact",[grip.contact.join(","),"three parallel pulp contacts, player in controller.json"]],
+  ]);
+  const rows=deck.split("\n").map(line=>{
+    const fields=line.split("\t"),key=fields[0]!,patch=changes.get(key);
+    if(!patch)return line;
+    changes.delete(key);
+    if(patch[0])fields[1]=patch[0];
+    fields[4]=patch[1]!;
+    return fields.join("\t");
+  });
+  if(changes.size)throw Error("The kettle is missing "+Array.from(changes.keys()).join(", "));
+  return rows.join("\n");
+}
 /** Place a lasting contact where the same solver deck seats the pad. */
 export function restPosition(description:string){
   const row=(key:string)=>description.split("\n").find(line=>line.startsWith(key+"\t"))?.split("\t")[1];
@@ -52,7 +73,35 @@ const [low,high]=choice.rollPerSecond as [number,number];
 const field=(e?:Expression)=>e?.tremolo ? low+(high-low)*e.tremolo : undefined;
 const hat=HIHAT_CLOSED_FORCE_N;
 export const handLoad=(s:Station)=>s==="bongos"?choice.thumbForceN:choice.restForceN;
+export const holdLoad=(s:Station)=>s==="timpani"?choice.timpaniGrip.holdN:handLoad(s);
+export type Damping="both"|"left"|"right";
 const pairs={bongos:["bongo-macho","bongo-hembra"],timpani:["kettle-high","kettle-low"]} as const;
+
+/** Read the same interrupted linear force commands as ForceActuator,
+ * but on the speaker clock. Several CCs can arrive in the time between
+ * scheduling a motion and hearing its first sample. */
+export class Bearing{
+  private readonly ramps:{frame:number;span:number;from:number;to:number}[]=[];
+  private readonly rest:number;
+  constructor(rest:number){this.rest=rest;}
+  at(frame:number){
+    for(let i=this.ramps.length-1;i>=0;i--){
+      const r=this.ramps[i]!;
+      if(frame>=r.frame)return r.from+(r.to-r.from)*Math.min(1,(frame-r.frame)/r.span);
+    }
+    return this.rest;
+  }
+  get last(){return this.ramps.at(-1);}
+  set(to:number,seconds:number,frame:number,heard:number){
+    // Keep command order across ports even for a late timestamp.
+    frame=Math.max(this.last?.frame??0,frame);
+    const from=this.at(frame);
+    while(this.ramps.length>1&&this.ramps[1]!.frame<=heard)this.ramps.shift();
+    if(this.last?.frame===frame)this.ramps.pop();
+    this.ramps.push({frame,span:Math.max(1,seconds*rate),from,to});
+    return frame;
+  }
+}
 
 function midiKey(station:Station,note:number,{firm,thumb}:Actions):Attack{
   if(station!=="kit"){
@@ -91,7 +140,7 @@ function aim({input,read}:Stroke,limb:Limb,index:number,scale:number,frame:numbe
 }
 
 export function technique(station:Station,actions:Actions){
-  const panel={stroke:"single" as Articulation,rate:12};
+  const panel={stroke:"single" as Articulation,rate:12,damping:"both" as Damping};
   const rolls=new Map<string,Roll>(),held=new Map<string,Held>();
   const pressure=new Map<Voice,number>(),foot=new Map<string,number>();
   const thumbs=new Set<string>(),lifts=new Map<Voice,number>(),firstHand=new Map<string,Limb>();
@@ -167,7 +216,11 @@ export function technique(station:Station,actions:Actions){
   function loads(frame:number){
     const next=new Map<Voice,number>();
     if(station==="kit")next.set("hihat",Array.from(foot.values()).at(-1)??manual);
-    else for(const p of pairs[station])next.set(p,resting?handLoad(station):manual);
+    else for(const p of pairs[station]){
+      const side=p==="bongo-macho"||p==="kettle-low"?"left":"right";
+      const enabled=panel.damping==="both"||panel.damping===side;
+      next.set(p,enabled?Math.max(manual,resting?holdLoad(station):0):0);
+    }
     if(thumbs.size)next.set("bongo-macho",handLoad("bongos"));
     for(const key of held.values()){
       const force=station==="bongos"&&key.note===62?1:clamp(key.read!().pressure);
@@ -179,7 +232,9 @@ export function technique(station:Station,actions:Actions){
       if(value===(pressure.get(p)??(station==="kit"?hat:0)))continue;
       const [a,b]=choice.liftMs as [number,number];
       const release=lifts.get(p);
-      const ramp=p==="hihat"?HIHAT_TRANSITION_SECONDS:value>(pressure.get(p)??0)?(station==="timpani"?choice.lowerMs:choice.bearMs)/1000:
+      const lower=station!=="timpani"?choice.bearMs:
+        resting&&value===holdLoad(station)?choice.timpaniGrip.settleMs:choice.lowerMs;
+      const ramp=p==="hihat"?HIHAT_TRANSITION_SECONDS:value>(pressure.get(p)??0)?lower/1000:
         release===undefined?.015:(a+(b-a)*release)/1000;
       pressure.set(p,value);
       actions.load(p,value,ramp,frame);
@@ -260,6 +315,7 @@ export function technique(station:Station,actions:Actions){
     up(id:string){rolls.delete(id);if(thumbs.delete(id))loads(actions.clock());},
     press(force:number){manual=force;foot.clear();loads(actions.clock());},
     hold(on:boolean){resting=on;loads(actions.clock());},
+    damp(which:Damping){panel.damping=which;loads(actions.clock());},
     get resting(){return resting;},
     reset(){
       rolls.clear();firstHand.clear();thumbs.clear();midi.clear();foot.clear();lifts.clear();

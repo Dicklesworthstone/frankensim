@@ -488,7 +488,7 @@ function perform(station:Station,air=1){
     hit(p.key,force(e),id,e.timeStamp);
     if(id==="activate")l.release(id);
   });
-  key(second[station].label,"o",e=>{if(second[station].held&&e.type==="pointerdown")hold(e.pointerId);else rest(!live!.away);});
+  key(station==="kit"?second[station].label:"Damp", "o",e=>{if(second[station].held&&e.type==="pointerdown")hold(e.pointerId);else rest(!live!.away);});
   const label=document.createElement("label"),range=document.createElement("input");
   range.type="range";range.min=".25";range.max="1.8";range.step=".05";range.value=String(touch);range.oninput=()=>{touch=Number(range.value);};
   label.append("Stroke ",range);padBar.append(label);
@@ -496,7 +496,18 @@ function perform(station:Station,air=1){
   const top=station==="kit"?80:second[station].force;
   Object.assign(bear,{id:"handForce",type:"range",min:0,max:top,step:top/100,value:station==="kit"?top:0});
   out.id="handForceOut";out.htmlFor.add(bear.id);bear.oninput=()=>l.press(bear.valueAsNumber);
-  pressure.append(station==="kit"?"Foot pressure ":"Both hands ",bear,out);padBar.append(pressure);
+  if(station!=="kit"){
+    const label=document.createElement("label"),target=document.createElement("select");
+    target.id="dampHead";
+    const kettles=station==="timpani";
+    for(const [key,text] of [["both","Both drums"],["left",kettles?"Kettle in A":"Macho"],["right",kettles?"Kettle in D":"Hembra"]] as const){
+      const option=new Option(text,key);
+      target.add(option);
+    }
+    target.onchange=()=>l.damp(target.value==="left"?"left":target.value==="right"?"right":"both");
+    label.append("Damp ",target);padBar.append(label);
+  }
+  pressure.append(station==="kit"?"Foot pressure ":"Hand pressure ",bear,out);padBar.append(pressure);
   desk=document.createElement("div");desk.id="desk";
   const mine=document.createElement("div"),title=document.createElement("h3"),note=document.createElement("p"),midi=document.createElement("p");
   mine.className="small";mine.textContent="Your turn";title.textContent=stations[station];note.id="ready";midi.id="midi";
@@ -505,7 +516,8 @@ function perform(station:Station,air=1){
   summary.textContent="Touch, pedals and MIDI";
   tips.textContent=(station==="kit"?"General MIDI plays the kit. CC 4 moves the pedal. O opens or closes the hi-hat. The kick pedal strikes just above centre.":
     (station==="bongos"?"Try 60 and 61 for the two drums. Hold A or 62 to leave the thumb on the macho, then tap S or 64 with two fingertips 2 ms apart.":"A and D play their own kettles. Neighbouring notes alternate drums.")+
-    " Press harder after a strike to rest a hand on that head. Hold O for both.")+
+    " Press harder after a strike to rest a hand on that head. Choose a drum or both under Damp. Hold O for a touch or use Hand pressure to keep the hand there."+
+    (station==="timpani"?" The thumb and index keep the mallet. The other three fingers settle on the head under 5 N. Try damping A while playing D.":""))+
     " Shift accents a stroke. Select Roll and hold a key or pad. A flam leads with a soft grace stroke. A double uses one hand twice. CC 92 sets the roll speed, CC 68 selects doubles, sustain holds a roll, and CC 74 moves from centre to edge. Bend moves around the head. The head moves at true scale. Orange marks motion outwards, blue inwards. The peak in newtons comes from the contact solve.";
   guide.append(summary,tips);
   const pose=document.createElement("div"),played=document.createElement("output");
