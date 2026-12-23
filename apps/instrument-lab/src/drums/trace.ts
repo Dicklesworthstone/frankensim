@@ -73,6 +73,9 @@ export class Motion{
   private readonly a:Float64Array;
   private readonly out:Float32Array[];
   readonly starts:number[];
+  /** Two fingers can share one approach and one force trace. Both landing
+   * samples remain addressable for the score and the surface close-up. */
+  readonly gestures:{first:Stroke;second?:Stroke}[];
   private readonly peaks:number[];
   /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
   readonly fastest:number;
@@ -91,6 +94,13 @@ export class Motion{
     this.a=new Float64Array(head.rank);
     this.out=head.surfaces.map(()=>new Float32Array(head.points));
     this.starts=strokes.map(s=>Math.round(s.t*RATE));
+    this.gestures=strokes.map(first=>({first}));
+    if(/^bongo/.test(head.piece))for(let i=1;i<strokes.length;i++){
+      const first=strokes[i-1]!,second=strokes[i]!,delay=this.starts[i]!-this.starts[i-1]!;
+      if(first.limb!==second.limb||delay<0||delay>=Math.min(.006*RATE,meta.touch_frames))continue;
+      this.gestures[i-1]=this.gestures[i]={first,second};
+      i++;
+    }
     this.peaks=strokes.map((_,stroke)=>{
       const n=meta.touch_frames,base=2*stroke*n;
       let peak=0;
@@ -206,7 +216,8 @@ export class Motion{
     }
     return all?e.map(x=>x/all):e;
   }
-  /** Stick force [N] and stick position [m, positive above the surface at rest], samples after a stroke. */
+  /** Largest striker force [N] and newest tip position [m above the resting
+   * surface]. Concurrent fingers do not have separate force channels. */
   contact(stroke:number,after:number){
     const n=this.meta.touch_frames;
     if(stroke<0||after<0||after>=n)return null;
@@ -217,6 +228,13 @@ export class Motion{
   peakFrame(stroke:number){return this.starts[stroke]!+this.peaks[stroke]!;}
   /** Read the graph's exact ordinate instead of rounding an already rounded score value again. */
   peakForce(stroke:number){return this.contact(stroke,this.peaks[stroke]!)!.force;}
+  /** The two 15 ms recordings overlap. Read the whole gesture from the
+   * first landing, even when the second finger is selected in the score. */
+  impact(stroke:number,sample:number){
+    const {first,second}=this.gestures[stroke]!,start=this.starts[first.n]!;
+    const force=this.contact(first.n,sample-start)?.force??0;
+    return{first,second,start,force,peak:this.peakForce(first.n),peakFrame:this.peakFrame(first.n)};
+  }
   /** 1 kHz readings: 0 inner contact force [N], 1 cavity pressure [Pa], 2 to 6 energies [J], stored as their roots. */
   private slowly(i:number,column:number){const x=this.slow[i*7+column]!*this.head.scale.slow[column]!;return column<2?x:x*x;}
   reading(column:number,sample:number){return this.slowly(clamp(Math.floor(sample/this.meta.picture_frames),0,this.head.pictures-1),column);}

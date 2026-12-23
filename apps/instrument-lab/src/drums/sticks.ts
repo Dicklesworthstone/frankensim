@@ -28,7 +28,7 @@ export type Reach=Work & (
   {tool:"stick"|"mallet";tip:T.Vector3;back:T.Vector3;damper?:Damper}|
   {tool:"hand";from:Touch;to:Touch;share:number;up:number;rest?:Touch;weight:number;support:number;spread:number});
 type Tip=Pick<Stroke,"piece"|"x"|"y"|"t"|"v">&{n?:number};
-type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;pair?:Tip;source?:Stroke};
+type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;pair?:Tip};
 const smooth=(x:number)=>{const u=clamp(x,0,1);return u*u*(3-2*u);};
 const mm=.001,posture=controller.posture;
 const command=new WeakMap<Stroke,Launch>();
@@ -113,16 +113,16 @@ export class Sticks{
     this.liveTime=undefined;
     const strokes=take?.meta.strokes??[];
     for(const s of strokes){
-      const path=this.paths[s.limb==="thumb"?"left":s.limb],last=path.at(-1);
+      const path=this.paths[s.limb==="thumb"?"left":s.limb];
+      const m=take!.motions.get(s.piece)!,{first,second}=m.gestures[s.n]!;
       // Two pads of the same hand arrive separately. Keep both points
       // and contact times without sending the whole hand 18 mm in 2 ms.
-      if(last&&bongo(s.piece)&&last.piece===s.piece&&last.limb===s.limb&&s.t-last.t<.006&&!last.pair){
-        last.pair=s;last.launch=rehearse("pair",last.v);
-        if(last.source)command.set(last.source,last.launch);
-        command.set(s,last.launch);
-        continue;
+      if(s!==first)continue;
+      if(second){
+        const launch=rehearse("pair",first.v);
+        command.set(first,launch);command.set(second,launch);
       }
-      path.push({...s,t:Math.round(s.t*RATE)/RATE,launch:rehearsal(s),source:s});
+      path.push({...s,t:m.starts[s.n]!/RATE,launch:rehearsal(s),pair:second&&{...second,t:m.starts[second.n]!/RATE}});
     }
     if(strokes[0])this.station=stationOf(strokes[0].piece);
   }

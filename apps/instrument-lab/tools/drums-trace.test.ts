@@ -6,17 +6,16 @@ import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,RATE,type Meta,type Stroke} from "../src/drums/trace";
 
 // Two independent shapes. Each moves exactly one point of the surface.
-function trace(){
+function trace(strokes=[{n:0,t:200/RATE},{n:1,t:240/RATE}] as Stroke[]){
   const values:number[]=[];
   const block=(a:number[])=>{const start=2*values.length;values.push(...a);return [start,a.length,1,0];};
   const shapes=block([1,0,0,1]),motion=block(Array.from({length:180},(_,i)=>i%2?i*i:-i));
   const close=block([1,9,2,7,3,5,4,3, 9,1,5,3,1,5,-3,7]);
   const touch=block([0,0,7,1,7,3,2,4, 1,7,2,9,6,8,0,1]),empty=block([]);
-  const head={rank:2,points:2,surfaces:["film"],pictures:90,air:{rank:0,waves:[]},
+  const head={piece:strokes[0]!.piece,rank:2,points:2,surfaces:["film"],pictures:90,air:{rank:0,waves:[]},
     at:{shapes,motion,close,touch,slow:empty,airShapes:empty,airMotion:empty,airClose:empty},
     scale:{shapes:[1,1],motion:[1,1],close:[1,1],touch:[.5,1]}} as Meta["pieces"][number];
   const meta={picture_frames:48,samples:4320,close_up_frames:4,touch_frames:4} as Meta;
-  const strokes=[{t:200/RATE},{t:240/RATE}] as Stroke[];
   return new Motion(head,Int16Array.from(values),meta,strokes);
 }
 
@@ -35,6 +34,17 @@ test("Show peak selects the first maximum in the right strike, ignoring the posi
   const m=trace();
   assert.equal(m.peakFrame(0),201);assert.equal(m.peakForce(0),3.5);
   assert.equal(m.peakFrame(1),242);assert.equal(m.peakForce(1),3);
+});
+
+test("Staggered fingertips share a force graph and peak but keep both landing samples",()=>{
+  const first={n:0,t:200/RATE,limb:"left",piece:"bongo-macho"} as Stroke;
+  const second={...first,n:1,t:202/RATE};
+  const m=trace([first,second]);
+  assert.deepEqual(m.impact(1,201),{first,second,start:200,force:3.5,peak:3.5,peakFrame:201});
+  assert.deepEqual(m.impact(0,202),m.impact(1,202));
+  assert.equal(m.last(201),0);assert.equal(m.last(202),1);
+  assert.equal(trace([first,{...second,limb:"right"}]).impact(1,202).start,202);
+  assert.equal(trace([first,{...second,t:240/RATE}]).impact(1,240).start,240);
 });
 
 test("Leaning for a far strike keeps both arm lengths and the hip pivot",()=>{

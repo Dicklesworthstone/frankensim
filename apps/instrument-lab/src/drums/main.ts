@@ -283,7 +283,7 @@ function tools(){
     add("Show peak",()=>{
       const t=transport!,s=current(t.position());
       if(!s)return;
-      t.pause();picked=s;contact=true;t.seek(motion()!.peakFrame(s.n));tools();invalidate();
+      t.pause();picked=s;contact=true;t.seek(motion()!.impact(s.n,t.position()).peakFrame);tools();invalidate();
     });
   }
   if(view==="player"){
@@ -297,7 +297,7 @@ function tools(){
     const approach=add("Watch approach",()=>{
       const t=transport!,s=current(t.position());if(!s)return;
       t.pause();t.rate=.04;select("speed").value=".04";
-      goTo(s,false,preparationMs*48);t.play();
+      goTo(t.take.motions.get(s.piece)!.gestures[s.n]!.first,false,preparationMs*48);t.play();
     });
     approach.id="approach";approach.hidden=study.detail==="hat";
   }else if(view!=="spectrum"){
@@ -348,10 +348,13 @@ function readout(sample:number){
   const t=transport!,s=current(sample),mo=view==="player"&&s?t.take.motions.get(s.piece):motion();
   plotted=null;
   if(!mo||!s){surface("plot");facts([]);return;}
-  const f=mo.contact(s.n,sample-mo.starts[s.n]!)?.force??0;
-  const peak=unit(mo.peakForce(s.n),"N");
-  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],["Peak force",peak],["In contact",s.contact_ms.toFixed(2)+" ms"],["Impulse",unit(s.impulse_ns,"N s")]];
-  if(view==="strike")write("lesson",lessonFor(view,piece,t.take.meta.gold,s.rim!==undefined));
+  const hit=mo.impact(s.n,sample),{first,second,start,force:f}=hit,peak=unit(hit.peak,"N");
+  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],[second?"Peak at either pad":"Peak force",peak],
+    [second?"Contact span":"In contact",first.contact_ms.toFixed(2)+" ms"],
+    second?["Between pads",((mo.starts[second.n]!-start)/48).toFixed(2)+" ms"]:["Impulse",unit(first.impulse_ns,"N s")]];
+  if(view==="strike")write("lesson",second?
+    "Two fingertips land in succession. The circles mark both landings. The arrow and graph show the larger force at each instant, measured from the first landing.":
+    lessonFor(view,piece,t.take.meta.gold,s.rim!==undefined));
   if(s.rim!==undefined)stroke.splice(1,0,["Shaft off the hoop",(1000*Math.max(0,s.rim)).toFixed(2)+" mm"]);
   if(view==="player"){
     if(study.detail==="hat"){
@@ -361,7 +364,7 @@ function readout(sample:number){
       facts([["Foot on the rod",unit(sole.support,"N")],indentation(sole),["Tendon pull",unit(sole.pulls[0]![0],"N")],["Between cymbals",unit(mo.reading(0,sample),"N")]]);
       return;
     }
-    const drive=rehearsal(s),start=mo.starts[s.n]!,ms=(start-sample)/48,after=Math.max(0,-ms);
+    const drive=rehearsal(first),ms=(start-sample)/48,after=Math.max(0,-ms);
     const n=preparationMs+1,end=drive.end,now=ms>0?drive.at(ms):end;
     const what=s.limb==="foot"?"Beater":s.limb==="thumb"?"Thumb":s.limb==="left"?"Left hand":"Right hand";
     write("plotName",what+" · "+said(s.piece));
@@ -373,7 +376,8 @@ function readout(sample:number){
     const force:[string,string]=s.limb==="foot"?["Foot on board",unit(now.support,"N")]:
       drive.kind==="thumb"||drive.kind==="finger"||drive.kind==="pair"?["Flexor pull",unit(now.pulls[drive.kind==="thumb"?0:drive.kind==="pair"?2:1]![0],"N")]:
       ["Thumb on shaft",unit(now.support,"N")];
-    facts([s.limb==="foot"?indentation(now):lift,force,["Speed at launch",unit(s.v,"m/s")],after>0&&after<=s.contact_ms?["On the surface",unit(f,"N")]:["Peak on the surface",peak]]);
+    facts([s.limb==="foot"?indentation(now):lift,force,["Speed at launch",unit(first.v,"m/s")],
+      f>0||after>0&&after<=first.contact_ms?[second?"Larger pad force":"On the surface",unit(f,"N")]:[second?"Peak at either pad":"Peak on the surface",peak]]);
   }else if(view==="wires"||view==="pedal"){
     plotted=readingPlot(mo,0,"N",sample);
     write("plotName",view==="wires"?"Force of the wires on the head":"Force between the cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
@@ -389,8 +393,8 @@ function readout(sample:number){
     const kept:[string,number][]=[["Radiated so far",e(2)],["Turned to heat in it",e(3)],["Other damping",e(4)]];
     facts([["Moving",unit(e(0),"J")],...kept.filter(([,x])=>x>0).map(([k,x]):[string,string]=>[k,unit(x,"J")])]);
   }else{
-    plotted=strikePlot(mo,s,sample);
-    const t=tool(s.piece);
+    plotted=strikePlot(mo,first,sample);
+    const t=second?"two fingers":s.limb==="thumb"?"thumb":tool(s.piece);
     write("plotName",t[0]!.toUpperCase()+t.slice(1)+" on "+said(s.piece));write("plotValue",unit(f,"N"));facts(stroke);
   }
 }
@@ -445,9 +449,8 @@ function dress(set:DrumSet,eye:Camera){
     if(p===piece&&view==="strike"&&contact){
       const s=current(sample);
       if(s){
-        const f=m.contact(s.n,sample-m.starts[s.n]!)?.force??0;
-        const peak=m.peakForce(s.n);
-        frame.field={face:set.faces[p],tip:{x:s.x,y:s.y,fraction:peak>0?clamp(f/peak,0,1):0}};
+        const {first,second,force,peak}=m.impact(s.n,sample);
+        frame.field={face:set.faces[p],tip:{x:first.x,y:first.y,second,fraction:peak>0?clamp(force/peak,0,1):0}};
       }
     }
     if(view==="air"&&p===piece){
