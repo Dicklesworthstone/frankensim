@@ -96,9 +96,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     if(!api||!load)throw Error("No WebGPU");
     const [adapter,{createWebGPURendererClass},lib]=await Promise.all([api.requestAdapter(),load(),import("three/webgpu")]);
     if(!adapter)throw Error("No WebGPU adapter");
-    const GPU=createWebGPURendererClass(lib,{firstAdapter:{gpu:api,adapter},maxDraws:192,visualPreset:"cinematic",visualStaging:"none",
-      autoIbl:"none",agxLook:"punchy",idleRefine:true,idleMaxSamples:20});
+    const GPU=createWebGPURendererClass(lib,{firstAdapter:{gpu:api,adapter},maxDraws:512,visualPreset:"studio",forwardStudio:true,
+      visualStaging:"none",autoIbl:"none",skinScattering:true});
     const r=native=new GPU({canvas:choice.film,alpha:true,antialias:true});
+    r.toneMapping=T.AgXToneMapping;r.toneMappingExposure=1.15;
     await r.init();
     r.shadowMap.enabled=true;r.shadowMap.type=T.PCFShadowMap;
     r.onDeviceLost=info=>{if(native===r)fallback(info.message);};
