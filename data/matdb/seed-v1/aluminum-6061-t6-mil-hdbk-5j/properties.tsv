@@ -1,0 +1,50 @@
+frankensim.matdb-source.v1
+observation	figure	6061 aluminum alloy; the conductivity curve is marked T6, the other two name no temper	MIL-HDBK-5J Figure 3.6.2.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid; a line is 1.1 points wide, which is 0.6 Btu/(h ft F), or 1 W/(m K), and 0.0014 Btu/(lb F), or 6 J/(kg K). The handbook states no uncertainty. An equation fitted at Argonne to the handbook's 1998 edition, k = 106 + 0.149 T + 8.47e-5 T^2 - 2.14e-7 T^3 (ANL/RTR/TM-17/19 Rev. 1, equation 3.7, https://publications.anl.gov/anlpubs/2020/07/160836.pdf), agrees within 0.4 percent from 293 to 589 K. The NIST cryogenic fit gives 2 percent more at 293 K. Data sheets often state 167 W/(m K) at room temperature, 10 percent more. The handbook does not say how long a part was hot; long heating above about 450 K overages T6.
+observation	expansion	6061 aluminum alloy, no temper named	MIL-HDBK-5J Figure 3.6.2.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature. Read like the other two curves; a line is 0.03e-6 per F wide.
+observation	sheet	6061-T6 and T62 sheet, 0.010 to 0.249 in (0.25 to 6.3 mm) thick	MIL-HDBK-5J Table 3.6.2.0(b1), room temperature; strengths on A basis	A basis: at least 99 percent of the material is stronger, with 95 percent confidence. L is along the rolling direction, LT across it. The moduli, the Poisson ratio and the density are typical values. The table names no temperature; 294 K stands for its room temperature.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	200:133.3,225:139.0,250:144.3,275:148.8,300:152.4,325:155.7,350:158.9,375:162.0,400:165.2,425:168.2,450:170.7,475:172.9,500:174.6,525:176.1,550:177.4,575:178.6,589:179.2	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	200	589	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	200:733,225:778,250:818,275:852,300:880,325:903,350:922,375:939,400:955,425:969,450:980,475:991,500:1003,525:1014,550:1023,575:1030,589:1034	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	200	589	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:22.99e-6,350:23.24e-6,375:23.48e-6,400:23.73e-6,425:23.97e-6,450:24.21e-6,475:24.46e-6,500:24.70e-6,525:24.94e-6,550:25.16e-6,575:25.36e-6,589:25.47e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	589	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	sheet	density	2713	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	sheet	young_modulus	68.3	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	sheet	compression_modulus	69.6	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	sheet	shear_modulus	26.2	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	sheet	tensile_ultimate_l_a_basis	290	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-ultimate-lt	sheet	tensile_ultimate_lt_a_basis	290	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-l	sheet	tensile_yield_l_a_basis	248	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-yield-lt	sheet	tensile_yield_lt_a_basis	241	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K
+scalar	compressive-yield-l	sheet	compressive_yield_l_a_basis	241	MPa	constant
+uncertainty	compressive-yield-l	unstated	-	-	-	-
+validity	compressive-yield-l	temperature	294	294	K
+scalar	compressive-yield-lt	sheet	compressive_yield_lt_a_basis	248	MPa	constant
+uncertainty	compressive-yield-lt	unstated	-	-	-	-
+validity	compressive-yield-lt	temperature	294	294	K
+scalar	shear-ultimate	sheet	shear_ultimate_a_basis	186	MPa	constant
+uncertainty	shear-ultimate	unstated	-	-	-	-
+validity	shear-ultimate	temperature	294	294	K

@@ -1,0 +1,85 @@
+frankensim.matdb-source.v1
+observation	graebner-context	glass-epoxy printed wiring boards	directions, copper and temperature	Direction 1 is through the board and 2 is along it; the source does not say which way of the glass cloth 2 was. Copper planes count only sheets without gaps, inside or outside, and their thickness is the nominal total. surface-parts: 0 none, 1 few conductors, 2 many vias, 3 surface mounts. The article names no temperature and no resin grade. The range 283.15 to 303.15 K is this bundle's reading of a laboratory at room temperature: over it NIST's G-10 CR, a related laminate, changes by 3 percent each way.
+observation	graebner-bare	glass-epoxy of the boards	board PC5, 1.56 mm, no copper, measured along the board; glass-epoxy between the planes of PC1 and PC2, derived by the author from measurements through the board	0.81 W/m/K along (table), 0.59 W/m/K through (text). NIST gives G-10 CR 0.852 and 0.596 at 293.15 K: 5 and 1 percent away.
+observation	graebner-boards	seven boards with continuous copper planes	conductivity of the whole board as if it were one material	PC1 and PC2 through the board, PC6, PC7, PC8, PC11 and PC12 along it. Bulk copper at 398.8 W/m/K times the nominal thickness of the planes, plus 0.81 for the rest, gives 3 to 35 percent more than was measured along the board.
+scalar	laminate-along	graebner-bare,graebner-context	thermal_conductivity	0.81	W/m/K	constant
+uncertainty	laminate-along	unstated	-	-	-	-
+validity	laminate-along	temperature	283.15	303.15	K
+validity	laminate-along	conductivity_direction	2	2	1
+validity	laminate-along	continuous_copper_planes	0	0	1
+validity	laminate-along	copper_plane_thickness_total	0	0	um
+validity	laminate-along	board_thickness	1.43	1.68	mm
+validity	laminate-along	surface_parts	0	0	1
+validity	laminate-along	source_test_temperature_known	0	0	1
+scalar	laminate-through	graebner-bare,graebner-context	thermal_conductivity	0.59	W/m/K	constant
+uncertainty	laminate-through	unstated	-	-	-	-
+validity	laminate-through	temperature	283.15	303.15	K
+validity	laminate-through	conductivity_direction	1	1	1
+validity	laminate-through	continuous_copper_planes	0	0	1
+validity	laminate-through	copper_plane_thickness_total	0	0	um
+validity	laminate-through	board_thickness	1.43	1.68	mm
+validity	laminate-through	surface_parts	0	0	1
+validity	laminate-through	source_test_temperature_known	0	0	1
+scalar	board-pc1	graebner-boards,graebner-context	thermal_conductivity	0.64	W/m/K	constant
+uncertainty	board-pc1	unstated	-	-	-	-
+validity	board-pc1	temperature	283.15	303.15	K
+validity	board-pc1	conductivity_direction	1	1	1
+validity	board-pc1	continuous_copper_planes	2	2	1
+validity	board-pc1	copper_plane_thickness_total	132	132	um
+validity	board-pc1	board_thickness	1.66	1.66	mm
+validity	board-pc1	surface_parts	0	0	1
+validity	board-pc1	source_test_temperature_known	0	0	1
+scalar	board-pc2	graebner-boards,graebner-context	thermal_conductivity	0.71	W/m/K	constant
+uncertainty	board-pc2	unstated	-	-	-	-
+validity	board-pc2	temperature	283.15	303.15	K
+validity	board-pc2	conductivity_direction	1	1	1
+validity	board-pc2	continuous_copper_planes	4	4	1
+validity	board-pc2	copper_plane_thickness_total	264	264	um
+validity	board-pc2	board_thickness	1.68	1.68	mm
+validity	board-pc2	surface_parts	0	0	1
+validity	board-pc2	source_test_temperature_known	0	0	1
+scalar	board-pc6	graebner-boards,graebner-context	thermal_conductivity	15.9	W/m/K	constant
+uncertainty	board-pc6	unstated	-	-	-	-
+validity	board-pc6	temperature	283.15	303.15	K
+validity	board-pc6	conductivity_direction	2	2	1
+validity	board-pc6	continuous_copper_planes	2	2	1
+validity	board-pc6	copper_plane_thickness_total	68	68	um
+validity	board-pc6	board_thickness	1.47	1.47	mm
+validity	board-pc6	surface_parts	0	0	1
+validity	board-pc6	source_test_temperature_known	0	0	1
+scalar	board-pc7	graebner-boards,graebner-context	thermal_conductivity	14.6	W/m/K	constant
+uncertainty	board-pc7	unstated	-	-	-	-
+validity	board-pc7	temperature	283.15	303.15	K
+validity	board-pc7	conductivity_direction	2	2	1
+validity	board-pc7	continuous_copper_planes	2	2	1
+validity	board-pc7	copper_plane_thickness_total	68	68	um
+validity	board-pc7	board_thickness	1.43	1.43	mm
+validity	board-pc7	surface_parts	2	2	1
+validity	board-pc7	source_test_temperature_known	0	0	1
+scalar	board-pc8	graebner-boards,graebner-context	thermal_conductivity	14.5	W/m/K	constant
+uncertainty	board-pc8	unstated	-	-	-	-
+validity	board-pc8	temperature	283.15	303.15	K
+validity	board-pc8	conductivity_direction	2	2	1
+validity	board-pc8	continuous_copper_planes	2	2	1
+validity	board-pc8	copper_plane_thickness_total	68	68	um
+validity	board-pc8	board_thickness	1.46	1.46	mm
+validity	board-pc8	surface_parts	3	3	1
+validity	board-pc8	source_test_temperature_known	0	0	1
+scalar	board-pc11	graebner-boards,graebner-context	thermal_conductivity	9.0	W/m/K	constant
+uncertainty	board-pc11	unstated	-	-	-	-
+validity	board-pc11	temperature	283.15	303.15	K
+validity	board-pc11	conductivity_direction	2	2	1
+validity	board-pc11	continuous_copper_planes	1	1	1
+validity	board-pc11	copper_plane_thickness_total	32	32	um
+validity	board-pc11	board_thickness	1.50	1.50	mm
+validity	board-pc11	surface_parts	0	0	1
+validity	board-pc11	source_test_temperature_known	0	0	1
+scalar	board-pc12	graebner-boards,graebner-context	thermal_conductivity	8.1	W/m/K	constant
+uncertainty	board-pc12	unstated	-	-	-	-
+validity	board-pc12	temperature	283.15	303.15	K
+validity	board-pc12	conductivity_direction	2	2	1
+validity	board-pc12	continuous_copper_planes	1	1	1
+validity	board-pc12	copper_plane_thickness_total	34	34	um
+validity	board-pc12	board_thickness	1.49	1.49	mm
+validity	board-pc12	surface_parts	1	1	1
+validity	board-pc12	source_test_temperature_known	0	0	1

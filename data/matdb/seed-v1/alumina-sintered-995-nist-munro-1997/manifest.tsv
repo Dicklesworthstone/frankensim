@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	alumina-sintered-995-nist-munro-1997
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose or table layout is redistributed
+citation	NIST Property Data Summaries, Standard Reference Database 150, Sintered Alumina, https://srdata.nist.gov/CeramicDataPortal/Pds/Scdaos , DOI 10.18434/T42G62; after Munro, R. G. (1997), Evaluated Material Properties for a Sintered alpha-Alumina, Journal of the American Ceramic Society 80 (8), 1919-1928; form of the conductivity curve: Munro, R. G. (2003), NIST Special Publication 960-11, equation 24
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	sintered-alumina	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	mean_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_sintered_alumina_995	source-sintered-alumina-995	dimensional
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature

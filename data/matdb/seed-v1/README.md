@@ -4907,3 +4907,59 @@ high-purity crystals, and heavily doped or thin silicon conducts less. The sourc
 to within 5 percent and the rows below 300 K typical. It gives no confidence level, so the card's uncertainty is unstated
 and a cooling project has to declare its own tolerance. The card has no expansion, stiffness or electrical data; the
 separate `silicon-cubic-25c-nasa-rp1057` and `silicon-nist-thermal-expansion-reference` bundles hold the first two.
+
+## Printed circuit boards
+
+The [board card](printed-wiring-board-graebner-1995/manifest.tsv) holds nine values of `thermal-conductivity`: the bare
+glass-epoxy with 0.81 W/(m K) along the board and 0.59 through it (worked out from two of the boards), and seven measured
+boards with one to four copper planes, such as 15.9 W/(m K) along a 1.47 mm board with two 34 um planes.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search printed-wiring-board --property thermal-conductivity \
+  --at temperature=293.15 --at source-test-temperature-known=0 --at conductivity-direction=2 \
+  --at continuous-copper-planes=2 --at copper-plane-thickness-total=6.8e-5 --at board-thickness=0.00147 --at surface-parts=0
+```
+
+Lengths are in metres. Direction 1 is through the board, 2 along it. The source names no temperature, and
+`source-test-temperature-known=0` says that the user knows. NIST's G-10 CR (`g10cr-nist-cryogenic`), a related laminate, is within
+5 percent of both bare values at 293 K, and has a heat capacity as well.
+
+A copper plane conducts less than its nominal thickness promises. Bulk copper times that thickness, plus the glass-epoxy, gives
+3 to 35 percent more than was measured along the five boards; the author's own fit counts copper with 350 W/(m K). The card has no
+heat capacity, density, expansion or stiffness, so it serves steady heat flow only.
+
+## Alumina for substrates and packages
+
+The [sintered alumina card](alumina-sintered-995-nist-munro-1997/manifest.tsv) holds NIST's evaluated values for one material:
+at least 99.5 percent alumina, at least 98 percent dense, grains of about 5 um. It has density, moduli, Poisson ratio,
+conductivity, heat capacity and expansion from 20 to 1500 C, where the two CoorsTek cards have one value each.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search alumina-sintered-995 --property thermal-conductivity \
+  --at temperature=373.15 --at source-sintered-alumina-995=1
+```
+
+The conductivity is 33 W/(m K) at 20 C, with a standard uncertainty of 2, and 26.0 at 100 C. NIST's table goes from 20 C
+straight to 500 C (11.4). Between its rows the card follows a curve of the author's form whose four numbers were fitted for
+this card; one straight line would be up to 27 percent too high there. The heat capacity has no value between 20 and 500 C
+for the same reason: use `alumina-alpha-nist-shomate-caloric` there. At 293.15 K exactly the card gives the uncertainty, above
+it none, because the source prints one for 20 C only.
+
+## Aluminum 6061-T6 from 200 to 589 K
+
+The [handbook card](aluminum-6061-t6-mil-hdbk-5j/manifest.tsv) covers the
+temperatures that heatsinks and brackets work at: `thermal-conductivity`,
+`specific-heat-capacity` and the mean expansion from 70 F, read from the vector
+drawing of MIL-HDBK-5J Figure 3.6.2.0, and density, moduli, Poisson ratio and
+A-basis strengths of sheet from its Table 3.6.2.0(b1).
+
+```bash
+cargo run -p xtask -- matdb-catalog --search aluminum-6061-t6-mil-hdbk-5j --property thermal-conductivity --at temperature=348.15
+```
+
+It gives 152.4 W/(m K) at 300 K and 158.7 at 75 C. An equation that Argonne
+fitted to the 1998 edition of the handbook agrees within 0.4 percent from 293 to
+589 K; the NIST curve of `aluminum-6061-t6-cryogenic` is 2 percent higher at 293
+K. Many data sheets state 167 W/(m K), which the handbook's curve reaches at 415
+K only. The handbook states no uncertainty. The curve does not say what a part
+conducts after so long a time at heat that it lost the T6 temper.

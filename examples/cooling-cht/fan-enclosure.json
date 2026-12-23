@@ -3,7 +3,7 @@
  "size_m": [0.1, 0.06, 0.03], "voxel_m": 0.0025,
  "materials": [
   {"name": "abs", "conductivity_w_m_k": 0.2},
-  {"name": "fr4", "conductivity_w_m_k": [20.0, 20.0, 0.3]},
+  {"name": "fr4", "conductivity_w_m_k": [15.0, 15.0, 0.62]},
   {"name": "package", "conductivity_w_m_k": 15.0}
  ],
  "solids": [

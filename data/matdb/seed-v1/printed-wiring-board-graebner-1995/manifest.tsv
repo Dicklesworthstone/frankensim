@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	printed-wiring-board-graebner-1995
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Graebner, J. E. (1995), Thermal Conductivity of Printed Wiring Boards, Technical Brief, Electronics Cooling 1 (2), 27, https://www.electronics-cooling.com/1995/10/thermal-conductivity-of-printed-wiring-boards/
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	printed-wiring-board	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature
+axis	conductivity_direction	conductivity-direction	dimensional
+axis	continuous_copper_planes	continuous-copper-planes	dimensional
+axis	copper_plane_thickness_total	copper-plane-thickness-total	dimensional
+axis	board_thickness	board-thickness	dimensional
+axis	surface_parts	surface-parts	dimensional
+axis	source_test_temperature_known	source-test-temperature-known	dimensional

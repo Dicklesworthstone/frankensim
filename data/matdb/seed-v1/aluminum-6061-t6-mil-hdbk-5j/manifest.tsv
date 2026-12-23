@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-6061-t6-mil-hdbk-5j
+redistribution	permitted	Work of the US Government (Department of Defense Handbook, DISTRIBUTION STATEMENT A: approved for public release, distribution unlimited); retain handbook number, revision, table and figure numbers
+citation	MIL-HDBK-5J, Metallic Materials and Elements for Aerospace Vehicle Structures, Department of Defense Handbook, 31 January 2003, Figure 3.6.2.0 Effect of temperature on the physical properties of 6061 aluminum alloy (page 3-273) and Table 3.6.2.0(b1) Design Mechanical and Physical Properties of 6061 Aluminum Alloy Sheet (page 3-264); https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	mil-hdbk-5j-6061	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	mean_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	compression_modulus	compression-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	tensile_ultimate_l_a_basis	tensile-ultimate-l-a-basis	dimensional
+property	tensile_ultimate_lt_a_basis	tensile-ultimate-lt-a-basis	dimensional
+property	tensile_yield_l_a_basis	tensile-yield-l-a-basis	dimensional
+property	tensile_yield_lt_a_basis	tensile-yield-lt-a-basis	dimensional
+property	compressive_yield_l_a_basis	compressive-yield-l-a-basis	dimensional
+property	compressive_yield_lt_a_basis	compressive-yield-lt-a-basis	dimensional
+property	shear_ultimate_a_basis	shear-ultimate-a-basis	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature

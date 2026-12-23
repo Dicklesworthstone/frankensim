@@ -246,10 +246,18 @@ check, not a validation of the turbulence model.
   voxels: a 50 % perforated vent grille behind the open x- face, an axial
   fan (40 Pa shut-off, 6 l/s free delivery) in an ABS baffle, an orthotropic
   FR4 board with a 3 W and a 2 W package, a porous card array, an open
-  exhaust, and LVEL turbulence. Measured (debug build, 529 s): 420 SIMPLEC
-  iterations, fan operating point 3.65e-3 m^3/s at 19.6 Pa (on its curve),
-  peak eddy viscosity 86 x molecular, packages at 394.3 K and 372.5 K,
-  energy balance 9e-14.
+  exhaust, and LVEL turbulence. Computed (debug build): 378 SIMPLEC
+  iterations, fan operating point 3.64e-3 m^3/s at 19.7 Pa (on its curve),
+  peak eddy viscosity 87 x molecular, packages at 381.0 K and 364.2 K,
+  energy balance 4e-17.
+  The board conducts 15 W/(m K) along and 0.62 W/(m K) through its plane, as
+  boards with two 34 um copper planes do: 14.5 to 15.9 W/(m K) along it was
+  measured on three of them, and 0.62 follows from the same author's formula
+  for the other direction ([card](../../data/matdb/seed-v1/printed-wiring-board-graebner-1995/manifest.tsv)).
+  Those boards were 1.5 mm thick and at room temperature; this one is 2.5 mm
+  thick, because that is one voxel, and at about 348 K. Until 2026-12-23 the
+  scene had 20 and 0.3 without a source, which made the hotter package 13 K
+  hotter.
 - `stl-heatsink-duct.json`: the Journey A body `../heatsink-fan/heatsink.stl`
   (80 x 60 mm base, four 6 mm fins) in a 100 mm duct along its fin channels
   at 2 mm voxels, with a 3 W, 20 x 20 mm die under the middle fins, at
