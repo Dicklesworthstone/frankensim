@@ -47,7 +47,7 @@ function lessonFor(v:View,p:Piece,gold=false,rim=false){
     if(v==="head")return "In gold the film weighs ten times as much, and the player has tuned it to the same note. The air can hardly move it now, so its shapes keep nearly the pitches of a film with no air around it, and those do not add up to one note.";
     if(v==="spectrum")return "In plastic the two strongest partials of the low drum stand near 2 : 3, which the ear takes for one note. In gold the second one stands at 1.37 times the first. The air that pulled them into line is still there, but this film is too heavy to follow it.";
   }
-  if(gold&&/^bongo/.test(p)&&(v==="head"||v==="spectrum"))return "Gold weighs over eleven times as much as this hide and loses far less energy inside itself. The same finger moves it less, so each stroke is quieter, and what it starts goes on ringing under the strokes that follow.";
+  if(gold&&/^bongo/.test(p)&&(v==="head"||v==="spectrum"))return "Gold weighs almost ten times as much as this plastic film, and the player tunes it to the same note. Most strokes stay on the heavy film longer and start far less of the sound above 700 Hz, so the note is darker and purer.";
   if(gold&&v==="head")return p==="hihat"?"Both cymbals are now solid 14K gold. The same pair of discs is heavier and less stiff. Watch where the moving rims meet as the foot closes them.":
     "Both heads have their usual thickness, but the gold weighs nearly ten times as much as the plastic film. The player tightens them to bring the note back up. Listen to how the other tones change.";
   if(gold&&v==="wires")return "The player has kept the size and number of the strands. The wire and the film it bears on are both gold. Look for the wire leaving the head between collisions.";
@@ -72,7 +72,7 @@ const symbols:Record<View,string>={
 const framing:Record<Piece,Framing>={kick:"kick",snare:"snare","tom-12":"toms","tom-14":"toms",hihat:"hihat",crash:"cymbals",ride:"cymbals",splash:"cymbals","kettle-low":"timpani","kettle-high":"timpani","bongo-macho":"bongos","bongo-hembra":"bongos"};
 const base:string=import.meta.env.VITE_DRUM_TAKES??`${import.meta.env.BASE_URL}data/drums/`;
 /** What the drums of a piece are made of. A build names the pieces that were solved in gold too. */
-const madeOf:Record<string,string>={"half-time-shuffle":"Film, steel and bronze","bach-timpani":"Plastic film",martillo:"Dry hide"};
+const madeOf:Record<string,string>={"half-time-shuffle":"Film, steel and bronze","bach-timpani":"Plastic film",martillo:"Plastic film"};
 const golden=new Set<string>((import.meta.env.VITE_DRUM_EDITIONS??"").split(",").filter(Boolean));
 
 const button=(id:string)=>byId<HTMLButtonElement>(id),input=(id:string)=>byId<HTMLInputElement>(id),select=(id:string)=>byId<HTMLSelectElement>(id);

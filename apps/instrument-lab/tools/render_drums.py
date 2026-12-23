@@ -2,7 +2,7 @@
 """Solve one drum reading and add its pieces at the listener.
 
 usage: render_drums.py READING.tsv OUT_DIR --solver PATH/strike_score [--scale S[,PIECE=S...]] [--only PIECE,...]
-                       [--split PIECE=N,...] [--probes] [--gold] [--join] [--program FILE] [--room NAME]
+                       [--split PIECE=N,...] [--probes] [--gold] [--join] [--field] [--program FILE] [--room NAME]
 
 Runs from the repository root. Every piece is one continuous solve from rest in its own process,
 at most four at a time. The files hold pressure in Pa. OUT_DIR/PIECE.field.wav is what the solver
@@ -15,6 +15,7 @@ for each place the score is heard from, in the score's order.
 --probes also records what the page draws in OUT_DIR/probes (the solver only reads its own state for it).
 --gold plays the same strokes on films of 14-karat gold.
 --join adds pieces already solved in OUT_DIR from this same reading, and solves nothing.
+--field stops at the solver's own files; hear() can carry them through the room on another machine.
 --room picks the lining of the room (drums_room.py lists them).
 --program names the solver's own file when --solver is a script that runs it elsewhere: the take records its hash.
 """
@@ -85,6 +86,7 @@ def main():
     args.add_argument("--probes", action="store_true")
     args.add_argument("--gold", action="store_true")
     args.add_argument("--join", action="store_true")
+    args.add_argument("--field", action="store_true")
     args.add_argument("--program", type=Path)
     args.add_argument("--room", default="half", choices=drums_room.ROOMS)
     args = args.parse_args()
@@ -151,6 +153,8 @@ def main():
         for turn in ([p for p in pieces if p not in hears], [p for p in pieces if p in hears]):
             if not args.join and any(pool.map(solve, turn)):
                 raise SystemExit("a piece was refused; no take was written")
+    if args.field:
+        return
     with ProcessPoolExecutor(2) as pool:
         list(pool.map(hear, [(args.out, piece, args.room) for piece in pieces]))
     take = None

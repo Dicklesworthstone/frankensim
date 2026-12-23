@@ -104,15 +104,14 @@ every number it uses with a label.
   plan avoids repeating a hand quickly, crossing the hands and moving more
   than needed. The weights of the three are choices. In the shuffle's fill
   the hands alternate. No hand has to repeat a stroke within 120 ms.
-- **Two hands on the bongos.** Loudness does not follow speed by one rule. In
-  a solved take the level of each gesture was measured against its speed: it
-  grows as the speed to the power 4.4 for the soft fingertips, 3.7 for the
-  thumb, 2.9 and 2.6 for the open and muted strokes on the high drum and 1.5
-  on the low one. The speeds come from those curves, so that equal loudness
-  in the reading gives equal loudness from the drum. The fingertips then
-  arrive at 1.6 to 2.6 m/s, the thumb at 2.0 to 2.7, the right hand at 3.3 to
-  4.4 on the high drum and 3.1 to 3.7 on the low one. The timpani stick needs
-  no such curve: twice the speed gives 6 dB on the solved drum.
+- **Two hands on the bongos.** Flesh stiffens as it is pressed, so a slow blow
+  is also a long and dull one, and loudness does not follow speed by one rule.
+  Each of the five gestures was therefore played on the solved drums alone, at
+  six speeds from 0.6 to 4.6 m/s, and its level was read at the player's ears.
+  The speed of a stroke is the one that gives the loudness in the reading. The
+  fingertips arrive at 1.6 to 4.0 m/s, the thumb at 2.7 to 4.1, the right hand
+  at 3.3 to 4.5 on the high drum and 2.6 to 3.0 on the low one. The timpani
+  stick needs no such curve: twice the speed gives 6 dB on the solved drum.
 - **Place.** The timpani sticks land 10 cm in from the rim on the player's
   side, the distance used by Rhaouti, Chaigne and Joly (1999). The other
   places are estimates.
@@ -141,13 +140,24 @@ every number it uses with a label.
   that touches along 30 mm. Its stiffness is computed from the layers of a
   [measured fingertip](../../../crates/fs-biomech). The tissue under the
   contact must also be set moving at first touch, as water must when a blunt
-  body enters it (Campbell and Weynberg 1980). The length and the mass behind
-  the finger, 30 g, are estimates.
-- **The left hand.** Its two fingertips land 18 mm and 2 ms apart. Its thumb
-  strikes the macho, then presses it with 5 N, stays under the next edge
-  stroke and fingertips, and lifts before an open stroke. The resting hand
-  is a sprung mass with the measured softness of a fingertip. The forces,
-  places and the 2 ms are estimates.
+  body enters it (Campbell and Weynberg 1980). The player of the recorded
+  lesson holds the fingers together, so two or three arrive as one. A finger
+  of [flexion.json](../../anatomy/human/flexion.json) has a moment of inertia
+  of 7.2e-5 kg m² about its knuckle, close to the value that Jindrich and
+  others used ([2003](https://stacks.cdc.gov/view/cdc/214532)). It weighs 11 g
+  where it lands, 80 mm from the knuckle, and two or three weigh 22 to 34 g.
+  The hand is given 30 g, an estimate, and so are the thumb and the
+  fingertips.
+- **The left hand.** The thumb lies at the player's side of the high drum's
+  rim, and the two fingertips land left of its middle, 18 mm and 2 ms apart.
+  These places are read, within about 1 cm, from the still picture of the
+  lesson that the recording belongs to. The thumb strikes, then presses with
+  7 N, stays under the next edge stroke and fingertips, and lifts before an
+  open stroke. A relaxed forearm and hand weigh 9.3 N at the palm of a player
+  of 75 kg ([de Leva 1996](https://doi.org/10.1016/0021-9290(95)00178-6)); the
+  player is taken to carry part of that. The resting hand is a sprung mass
+  with the measured softness of a fingertip. Its force and the 2 ms are
+  estimates.
 
 The timpanist does not damp the drums with a hand. A player would, between
 the entries.
@@ -181,18 +191,20 @@ the same note. The air then moves it much less. In the solved piece the drum
 in A sounds at 108.3 and 148.6 Hz, 1 : 1.37, close to the film without air:
 the plastic drum has a clear pitch because its film is light.
 
-The bongos use head and shell sizes from a museum catalogue and the
-stiffness of new parchment ([Cucos and Budrugeac
-2019](https://ijcs.ro/pub/IJCS-10-02_Cucos.pdf)). Each shell narrows towards
-its open mouth, to 0.83 of the head's width, as a photograph of a pair shows.
-The loss in the hide is an estimate, because no measurement of dry hide was
-found. The hide also gives a little where it bends over the shell. That one
-number is fitted: with it the solved open strokes fade as fast as those of two
-public-domain bongos in the [VCSL library](https://github.com/sgossner/VCSL),
-which are other drums than the pair in the recording. The two losses are the
-largest unknowns of these drums. The tension of a hand drum is its
-player's to choose. Here both hides have the same tension, 12 kN/m. The
-smaller drum's lowest partial then lies near F4, inside the range [one maker
+The bongos use head and shell sizes from a museum catalogue. Each shell
+narrows towards its open mouth, to 0.83 of the head's width, as a photograph
+of a pair shows. Their heads are white moulded plastic, like those of the pair
+in the recorded lesson. One maker prints the makeup of such a head: a film of
+0.25 mm on one of 0.36 mm ([Evans
+Tri-Center](https://www.prestomusic.com/instruments-accessories/products/8812469--evans-tri-center-bongo-drum-head-pack-7-1-4-and-8-5-8-inch)).
+It is solved as one film of 0.61 mm with the measured stiffness, weight and
+loss of polyester, and without the patch at its centre. The film also gives a
+little at its edge. That one number is fitted: with it the solved open strokes
+fade about as fast as those of two public-domain bongos in the [VCSL
+library](https://github.com/sgossner/VCSL), which are other drums than the
+pair in the recording. The tension of a hand drum is its player's to choose.
+Here both heads have the same tension, 10.7 kN/m. The smaller drum's lowest
+partial then lies at 342 Hz, near F4 and inside the range [one maker
 advises](https://www.lpmusic.com/faq/) for it. The recording's pitches were
 not copied.
 

@@ -1,28 +1,28 @@
 frankensim.struck-vessel.v1
-# The smaller drum of a bongo pair: a hide over a shell that is open below.
+# The smaller drum of a bongo pair: a moulded plastic head over a shell that is open below. The drums of the reference recording carry such heads (the lesson's own still picture).
 # key	value	unit	provenance	source
 vessel.radius	0.08763	m	measured	6.9 in head, museum record 1237, Grinnell College Musical Instrument Collection (read from a search excerpt)
 vessel.depth	0.1524	m	measured	6 in shell, the same record
 vessel.far_end	open	-	measured	the shell is open below
 vessel.wall	0:0.0756,0.1524:0.0607	m	estimate	inside of the shell: its mouth is 0.83 of the head's width outside, read from the Commons photograph "Bongos Meinl HB100-NT" (NonTuned, CC BY-SA 4.0), side view, and the staves are 12 mm thick (estimate); straight between
-film.thickness	1e-3	m	estimate	about 1 mm, the printed thickness of an LP Matador hembra hide
-film.young	2.4e9	Pa	measured	tensile storage modulus of new parchment at room temperature and 1 Hz, Cucos and Budrugeac, Int. J. Conserv. Sci. 10-2 (2019)
-film.poisson	0.35	1	estimate	no value for hide was found
-film.density	1200	kg/m^3	estimate	dry hide; no measured value was found
-film.tension	12000	N/m	choice	the player's tuning: one tension for both hides; the smaller drum's lowest partial then lies near F4, inside the D4 to C5 one maker advises for it (https://www.lpmusic.com/faq/); makers and players differ
-film.loss_tangent	20:0.04,20000:0.04	Hz:1	estimate	no measured loss of dry hide was found; the largest unknown of this card
-film.edge_loss	1.8e-8	m^2/N	fitted	the hide's give at its edge, chosen so that the solved open strokes fade as fast as those of two public-domain bongos (VCSL, CC0, BongoH_Hit1 and BongoL_Hit1): median damping 1.2 to 1.4 % at 200-450 Hz and 0.2 to 0.6 % at 450-700 Hz there, 1.1 to 1.4 % and 0.4 % here
-probe.mass	0.030	kg	estimate	effective mass of one struck finger
+film.thickness	6.1e-4	m	measured	a 10 mil film on a 14 mil film, the makeup one maker prints for a bongo head (Evans Tri-Center, https://www.prestomusic.com/instruments-accessories/products/8812469--evans-tri-center-bongo-drum-head-pack-7-1-4-and-8-5-8-inch). Its 57 mm centre patch, of no stated thickness, is left out; two loose films bend more easily than this one, which puts the partials near 1 kHz up to 2 % high
+film.young	4.903325e9	Pa	measured	Mylar 92A, DuPont Teijin H-37232-3, matdb head-film-pet-mylar-dupont-matsuzawa1959
+film.poisson	0.38	1	measured	the same data sheet
+film.density	1390	kg/m^3	measured	the same data sheet
+film.tension	10700	N/m	choice	the player's tuning: one tension for both heads; the smaller drum's lowest partial then lies near F4, inside the D4 to C5 one maker advises for it (https://www.lpmusic.com/faq/); makers and players differ
+film.loss_tangent	20:0.0158,40:0.0165,80:0.0182,160:0.0196,315:0.0213,630:0.0239,1250:0.0266,2500:0.0292,5000:0.0317,10000:0.0343,20000:0.0372	Hz:1	derived	PET film card, loss-tangent-tensile-20c (Hitachi High-Tech DMA brief 9)
+film.edge_loss	0.8e-8	m^2/N	fitted	the head's give at its edge, chosen so that the solved open strokes fade as fast as those of two public-domain bongos (VCSL, CC0, BongoH_Hit1 and BongoL_Hit1; what their heads are made of is not stated): 113 and 105 dB/s at 500-900 and 900-1500 Hz on the small one there, about 105 and 110 here; 79 and 100 on the large one, about 108 and 93 here
+probe.mass	0.030	kg	estimate	the fingers that land on the head, held together as the player of the reference recording holds them (its picture). One finger of 27 g has a moment of inertia of 7.2e-5 kg m^2 about its knuckle (data/anatomy/human/flexion.json; 7.07e-5 is used for a 32 g finger by Jindrich et al., J. Biomech. 36 (2003) 497), so it weighs 11 g where it lands, 80 mm from there. Two or three side by side weigh 22 to 34 g
 probe.contact	2.16e7,2.368,1.5	N/m^a,1,s/m	derived	a finger that lands flat: a cylinder of 8 mm radius and 30 mm length on the tissue layers of crates/fs-biomech pulp::FINGERTIP, as a power law; the loss is an estimate
 probe.entry	1100,0.008,0.03	kg/m^3,m,m	derived	the same finger's tissue set moving at first touch (Campbell and Weynberg 1980, blunt_entry.rs): density of soft tissue, the finger's radius and the length that lands
 probe.face	0.011	m	estimate	a disc of the patch's area, 30 by 13 mm
-pad.mass	0.06	kg	estimate	fingers of the resting hand
-pad.suspension	300,8	N/m,N s/m	estimate	the hand's return to its rest above the hide, near critical damping
-pad.place	-0.045,0	m	choice	half way to the rim, opposite the striking hand
+pad.mass	0.06	kg	estimate	the thumb of the resting hand and the edge of the palm behind it
+pad.suspension	300,8	N/m,N s/m	estimate	the hand's return to its rest above the head, near critical damping
+pad.place	-0.015,-0.063	m	estimate	the left thumb by the player's side of the rim, as the still picture of the reference recording's lesson shows it; read against the head's outline, within about 1 cm
 pad.radius	0.022	m	estimate	two fingers lying flat
 pad.clearance	0.003	m	choice	rest height of the hand
-pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of crates/fs-biomech pulp::FINGERTIP (8 mm pad) as a power law, within 30 % from 1 to 5 mm; the loss is an estimate
+pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of crates/fs-biomech pulp::FINGERTIP (8 mm pad) as a power law, within 30 % from 1 to 5 mm; the loss is an estimate: under 5 to 9 N its damping overtakes its spring at 112 to 90 Hz, and in a fingertip under 0.6 N that was measured at about 100 Hz (Wiertlewski and Hayward, Rev. Sci. Instrum. 83 (2012) 025001)
 receiver	0.3,0.2,0.8	m	choice	a listener's position in front of the pair
-floor	-0.55	m	estimate	hide height of a seated player
+floor	-0.55	m	estimate	height of the heads before a seated player
 numerics.grid	0.004	m	numerical	twenty-two cells across the radius
 numerics.cavity_cutoff	5000	Hz	numerical	standing waves of the short column

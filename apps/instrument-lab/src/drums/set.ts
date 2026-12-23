@@ -501,7 +501,7 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
   const outer=[[foot-.0015,-D],[foot+.001,-D+.004],[inside(.06)+thick+.0012,-.06],[R+.0015,-.018],[R+.0015,-.012],[R-.0012,-.003]];
   const inner=[[R-.0012,-.003],[inside(0)+.002,-.0022],[inside(.004),-.0055],[inside(.05),-.05],[inside(D),-D+.002],[inside(D)+.002,-D],[foot-.0015,-D]];
   const shell=lathe(g,m.staves,outer,96),lining=lathe(g,m.maple,inner,96);
-  const batter=surface(g,m.skin(seed),R,0,()=>0);
+  const batter=surface(g,m.film(seed),R,0,()=>0);
   const hardware=assemble(g,h=>{
     lathe(h,m.collar,[[R,0],[R+.0028,-.003],[R+.0040,-.0125]]);
     lathe(h,m.chrome,[[R+.0044,-.012],[R+.0088,-.0085],[R+.0098,-.0035],[R+.0088,-.0002],[R+.0066,-.0008],[R+.0064,-.0065],[R+.0044,-.012]],96);

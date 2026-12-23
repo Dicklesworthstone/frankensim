@@ -36,22 +36,24 @@ TOP_SPEED = {
 }
 # The flesh of a hand stiffens as it is pressed, so a slower blow is also a longer and duller one, and no single
 # power of the speed gives its level. A drummer judges the blow by ear. So each gesture was rehearsed on the model
-# alone, one stroke at a time from rest at these speeds [m/s], and its level read there: energy from 60 Hz to 20 kHz
-# in the first 56 ms [dB]. The speed asked for is the one whose level the reading's loudness calls for; loudness 100
-# is an open stroke on the macho at 4 m/s, itself an estimate, since no measured speed of a bare hand was found.
+# alone, one stroke at a time from rest at these speeds [m/s], and its level read there, at the player's own ears:
+# energy from 60 Hz to 20 kHz in the first 56 ms [dB]. The speed asked for is the one whose level the reading's
+# loudness calls for. Loudness 100 is an open stroke on the macho at 4 m/s, itself an estimate, since no measured
+# speed of a bare hand was found.
 LADDER_SPEEDS = (0.6, 1.0, 1.6, 2.4, 3.4, 4.6)
-LADDERS = {"finger": (26.7, 38.5, 50.1, 60.7, 67.1, 71.7), "muted": (24.1, 35.3, 46.0, 55.8, 62.0, 66.4),
-           "tips": (32.6, 42.0, 53.4, 61.1, 66.6, 71.5), "thumb": (28.3, 37.5, 46.6, 56.1, 63.0, 67.8),
-           "low": (34.9, 48.4, 59.9, 68.6, 74.2, 78.3)}
+LADDERS = {"finger": (29.8, 38.9, 49.1, 59.5, 65.9, 70.4), "muted": (25, 34.4, 45, 55.4, 61.3, 66.2),
+           "tips": (29, 37.5, 51.8, 60.4, 65.4, 69.1), "thumb": (24.5, 33.4, 42.2, 53.5, 61, 66.1),
+           "low": (32.9, 43.8, 55.3, 64.6, 70.6, 74.9)}
 LOUDEST = ("finger", 4.0)
 # A wooden stick's laws are flatter: level per speed was read stroke by stroke from one solved shuffle, each voice in
 # its own band, as (power, speed at loudness 100). The backbeat is a choice, 5 m/s, inside the measured mf of one
 # professional (3.5-5.2 m/s, Dahl, above): from there down to the ghosts at 1.7 m/s the solve gives the 15 dB the
 # reading asks for. The hats lie 33 dB under the backbeat even at the 4 m/s asked of them here; the recording has them
 # louder, and its sound is strongly limited.
-# The foot, the ghosts and the open hats were moved after the next solve by what was left between the two. The toms play
-# one fill of four strokes, of which the recording shows one clear of the other drums, 11 dB under the solve: moved half.
-REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 8.0), "ghost": (1.21, 8.6), "tom": (1.2, 2.7), "beater": (1.25, 2.46),
+# The foot, the ghosts and the open hats were moved after the next solve by what was left between the two; the foot once
+# more by the 1.3 dB that the lowest shape loses where the beater lands, 7 cm above the middle. So were the
+# toms, twice: their four strokes, from 70 to 250 Hz and against the backbeat, now ask for 7 to 8 m/s at loudness 100.
+REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 8.0), "ghost": (1.21, 8.6), "tom": (1.2, 5.5), "beater": (1.25, 2.77),
              "hat": (1.0, 13.0), "open-hat": (1.0, 12.6)}
 
 
@@ -116,15 +118,18 @@ class Score:
     def __init__(self, pieces, name):
         self.pieces, self.events = pieces, []
         # A repeated stroke never lands twice on one spot at one speed. Assumption: 4 mm and 4 %
-        # standard deviation, from a generator seeded by the reading's name.
+        # standard deviation. Each piece has its own generator, seeded by the reading's name and the piece's, so a
+        # change to one drum's part leaves the strokes of the others as they were.
         self.scatter = random.Random(name)
+        self.own = {piece: random.Random(f"{name}/{piece}") for piece, *_ in pieces}
 
     def strike(self, t, piece, x, y, v, limb, then=None):
         """One blow of one limb. `then` is a second fingertip of the same hand: seconds later, metres across,
         metres away. The solver reads no limb; the page draws the player from it."""
-        x += self.scatter.gauss(0, 0.004)
-        y += self.scatter.gauss(0, 0.004)
-        v *= 1 + self.scatter.gauss(0, 0.04)
+        own = self.own[piece]
+        x += own.gauss(0, 0.004)
+        y += own.gauss(0, 0.004)
+        v *= 1 + own.gauss(0, 0.04)
         self.events.append((t, "strike", piece, f"{x:.4f}\t{y:.4f}\t{v:.3f}\t{limb}"))
         if then:
             self.events.append((t + then[0], "strike", piece, f"{x + then[1]:.4f}\t{y + then[2]:.4f}\t{v:.3f}\t{limb}"))
@@ -134,9 +139,10 @@ class Score:
         while its shaft lands on the hoop, a millimetre later. How exactly a player joins the two was found measured
         nowhere: 1 mm and its spread of half a millimetre are estimates. They decide how much of the drum's own
         note is left in a rimshot, so no two are alike."""
-        x, y = (0.03 * c + self.scatter.gauss(0, 0.004) for c in towards)
-        v *= 1 + self.scatter.gauss(0, 0.04)
-        late = self.scatter.gauss(0.001, 0.0005)
+        own = self.own[piece]
+        x, y = (0.03 * c + own.gauss(0, 0.004) for c in towards)
+        v *= 1 + own.gauss(0, 0.04)
+        late = own.gauss(0.001, 0.0005)
         self.events.append((t, "rim", piece, f"{x:.4f}\t{y:.4f}\t{v:.3f}\t{late:.5f}\t{limb}"))
 
     def force(self, t, piece, newtons, ramp):
@@ -222,10 +228,13 @@ def timpani(rows, score):
 
 
 def bongos(rows, score):
-    """Right hand: the index finger near the edge, on the side its arm comes from. Left hand: two fingertips nearer the centre, a
-    finger's width apart and 2 ms after one another, and the thumb, which strikes, stays on the skin
-    under the next edge stroke and fingertips, and lifts before an open stroke. That is the
-    martillo's technique; the forces, the places and the 2 ms are estimates."""
+    """Right hand: the index finger near the edge, on the side its arm comes from. Left hand: the thumb by the player's side
+    of the rim and two fingertips left of the middle, a finger's width apart and 2 ms after one another. The thumb
+    strikes, stays on the head under the next edge stroke and fingertips, and lifts before an open stroke. That is the
+    martillo's technique; the left hand's places are read, within about 1 cm, from the still picture of the lesson the
+    recording belongs to. The thumb presses with 7 N: a relaxed forearm and hand weigh 9.3 N at the palm (body of
+    75 kg, de Leva, J. Biomech. 29 (1996) 1223) and the player carries part of that (estimate). The 2 ms are an
+    estimate too."""
     drum = {"high": "bongo-macho", "low": "bongo-hembra"}
     radius = {"high": 0.0876, "low": 0.1054}
     thumb_down = False
@@ -233,7 +242,7 @@ def bongos(rows, score):
     def press(t, down):
         nonlocal thumb_down
         if down != thumb_down:
-            score.force(t, "bongo-macho", -5.0 if down else 0.0, 0.004 if down else 0.015)
+            score.force(t, "bongo-macho", -7.0 if down else 0.0, 0.004 if down else 0.015)
             thumb_down = down
 
     for index, (t, voice, gesture, loudness, _) in enumerate(rows):
@@ -247,16 +256,18 @@ def bongos(rows, score):
             press(t - 0.06, False)
             score.strike(t, drum[voice], 0.80 * edge * ax, 0.80 * edge * ay, speed("finger" if voice == "high" else "low", loudness), "right")
         elif gesture == "finger":
-            score.strike(t, drum[voice], -0.10 * edge, 0.35 * edge, speed("tips", loudness), "left", then=(0.002, 0.0, -0.018))
+            score.strike(t, drum[voice], -0.50 * edge, 0.0, speed("tips", loudness), "left", then=(0.002, -0.018, 0.0))
         elif gesture == "thumb":
-            score.strike(t, drum[voice], -0.045, 0.0, speed("thumb", loudness), "thumb")
-            press(t - 0.008, True)  # the hand arrives on the skin behind the blow
+            score.strike(t, drum[voice], -0.015, -0.063, speed("thumb", loudness), "thumb")
+            press(t - 0.008, True)  # the hand arrives on the head behind the blow
 
 
 def kit(rows, score):
     """Right foot on the kick, left foot on the hi-hat, left hand on the snare, right on the hat.
     In a fill the hands take turns, from drum to drum, and fall a little apart on the head. The backbeats outside it
-    are rimshots, as in the recording: the crack of its backbeat is the hoop's."""
+    land 3 cm from the middle on the side the left arm comes from, on the head alone. The recording's are rimshots. The
+    solved hoop does not ring yet, and a rimshot on it was heard as a hollow knock; a reading can still ask for one
+    ("rim")."""
     pedal = {"tight": -120.0, "half": -25.0, "open": 0.0}  # estimate [N]
     near = {piece: towards_player(piece, "kit") for piece in ("hihat", "crash")}
     foot = None
@@ -276,9 +287,13 @@ def kit(rows, score):
             hand = ("left" if hand == "right" and t - last < 0.1 else "right") if fill else "left"
             last = t
         if voice == "kick":
-            score.strike(t, "kick", 0.0, 0.0, speed("beater", loudness), "foot")
-        elif voice == "snare" and gesture == "accent" and not fill:
+            # The axle of a pedal stands about 20 cm above the floor and its beater is about as long, so on a drum of
+            # 18 inches it lands above the middle: 7 cm, an estimate.
+            score.strike(t, "kick", 0.0, 0.07, speed("beater", loudness), "foot")
+        elif voice == "snare" and gesture == "rim":
             score.rim(t, drum, (-0.62, -0.79), speed("rimshot", loudness), hand)  # the way the left stick lies: estimate
+        elif voice == "snare" and gesture == "accent" and not fill:
+            score.strike(t, drum, -0.62 * 0.03, -0.79 * 0.03, speed("backbeat", loudness), hand)
         elif voice == "snare":
             x, y = (0.02, 0.01) if gesture == "accent" else (0.05, -0.05)  # estimate
             score.strike(t, drum, x + (0.03 if hand == "right" else -0.03) * fill, y, speed("backbeat" if gesture == "accent" else "ghost", loudness), hand)
