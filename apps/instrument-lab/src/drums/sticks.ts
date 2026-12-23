@@ -5,7 +5,7 @@ import geometry from "./geometry.json" with {type:"json"};
 import {mallet,stick,type DrumSet,type Piece} from "./set";
 import {RATE,clamp,type Stroke,type Take} from "./trace";
 import {padPlace,type LiveSet,type Station} from "./live";
-import {preparationMs,pressBoard,rehearse,type Launch,type Load} from "../anatomy/impactDrive";
+import {pressBoard,rehearse,type Launch,type Load} from "../anatomy/impactDrive";
 import {driveOf,wristSeconds} from "./technique";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 
@@ -146,7 +146,7 @@ export class Sticks{
     // A live key supplies no advance notice. Use the worker's lead
     // for the last part of the approach, never postpone an impact.
     const gap=a&&b?b.t-a.t-end:1;
-    const run=Math.max(.001,Math.min(take?preparationMs*mm:.022,.52*gap));
+    const run=Math.max(.001,Math.min(take&&b?b.launch.durationMs*mm:.022,.52*gap));
     // Lateral travel continues during the descent. Stopping it before
     // the swing would halve the time available to cross a fast fill.
     const share=a&&b?smooth((after-end)/clamp(gap,.001,.31)):0;

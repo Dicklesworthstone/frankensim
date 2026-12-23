@@ -50,6 +50,20 @@ test("The hand and pedal share a reversible map between motor commands and launc
   assert.ok(Math.abs(firm.base-firm.travel-firm.motion[0]-firm.motion[1])<.001);
 });
 
+test("Fast accents draw from the longer swing, without changing a live stroke or a ghost",()=>{
+  const full=prepare("rod",1),ghost=rehearse("rod",.247);
+  assert.equal(full.durationMs,52);
+  assert.equal(ghost.durationMs,full.durationMs);
+  assert.ok(Math.abs(ghost.end.speed-.247)<1e-9);
+  const fast=rehearse("rod",10.393);
+  assert.equal(fast.effort,1);
+  assert.ok(fast.durationMs>full.durationMs&&fast.durationMs<preparationMs);
+  assert.ok(Math.abs(fast.end.speed-10.393)<1e-9);
+  assert.deepEqual(fast.at(fast.durationMs-full.durationMs),full.end);
+  assert.equal(fast.at(preparationMs).travel,0);
+  assert.equal(rehearse("rod",100).durationMs,preparationMs);
+});
+
 function player(station="kit"){
   const hits=[],loads=[],info=[];
   const p=technique(station,{

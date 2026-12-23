@@ -4,7 +4,7 @@
 //!
 //! Run with `cargo run --release --manifest-path crates/fs-biomech/Cargo.toml
 //! --example impact_drive`. The output table lets a live client interpolate
-//! a prepared movement without doing 52 ms of work on the audio thread.
+//! a prepared movement without solving the approach on the audio thread.
 //! All dimensions SI. The motor commands, posture, support offsets, wrist
 //! inertia and transmission are study assumptions, not individual measurements.
 #![deny(unsafe_code)]
@@ -19,6 +19,9 @@ use fs_biomech::{
 const MS: f64 = 0.001;
 const DURATION: usize = 52;
 const STEP: usize = 4;
+// A longer backswing can let a light rod accelerate past the usual
+// launch point. Keep the same effort, grip, joint limits and inertia.
+const LONG_SWING: usize = DURATION + 3 * STEP;
 const AXES: [Axis; 5] = [
     Axis::THUMB,
     Axis::INDEX,
@@ -64,7 +67,7 @@ fn pad(d: usize) -> Mechanics {
 
 // A slender tool turning about thumb and index. Reflected mass is
 // specified at the striking end, as on the receiving contact card.
-fn swing(effort: f64, arm: f64, mass: f64, reflected: f64) -> Vec<Sample> {
+fn swing(effort: f64, arm: f64, mass: f64, reflected: f64, duration: usize) -> Vec<Sample> {
     let bar = Rocker {
         inertia_kg_m2: reflected * arm * arm,
         return_nm: 0.,
@@ -84,7 +87,7 @@ fn swing(effort: f64, arm: f64, mass: f64, reflected: f64) -> Vec<Sample> {
     let hold = handle.recruit(0., preload, 0.45);
     let goals = handle.recruit(0.45 * effort, preload, 0.45);
     let mut samples = Vec::new();
-    for i in 0..=180 + DURATION {
+    for i in 0..=180 + duration {
         let bearing = handle.advance(&mut digits, if i <= 180 { hold } else { goals });
         let load = bearing.pads.iter().map(|p| p.force).sum();
         thumb.support(support, load, MS);
@@ -262,8 +265,11 @@ fn tread(effort: f64) -> Vec<Sample> {
 
 type Trial = fn(f64) -> Vec<Sample>;
 const TRIALS: [(&str, Trial); 6] = [
-    ("rod", |e| swing(e, 0.275, 0.042, 0.00730108512)),
-    ("covered", |e| swing(e, 0.255, 0.049, 0.015)),
+    ("rod", |e| {
+        let duration = if e == 1. { LONG_SWING } else { DURATION };
+        swing(e, 0.275, 0.042, 0.00730108512, duration)
+    }),
+    ("covered", |e| swing(e, 0.255, 0.049, 0.015, DURATION)),
     ("finger", |e| tap(e, 1)),
     ("pair", |e| tap(e, 2)),
     ("thumb", |e| tap(e, 0)),
@@ -339,8 +345,14 @@ fn stronger_commands_and_a_lighter_tool_give_greater_launch_speed() {
         let mut v = -1.;
         for e in EFFORT {
             let samples = trial(e);
-            let s = samples.last().unwrap();
-            assert_eq!(samples.len(), 1 + DURATION / STEP);
+            let s = samples[DURATION / STEP];
+            let long = name == "rod" && e == 1.;
+            let duration = if long { LONG_SWING } else { DURATION };
+            assert_eq!(samples.len(), 1 + duration / STEP);
+            for pair in samples[DURATION / STEP..].windows(2) {
+                assert!(pair[1].speed > pair[0].speed && pair[1].speed.is_finite());
+                assert!(pair[1].travel > pair[0].travel);
+            }
             assert!(
                 s.speed > v && s.speed.is_finite(),
                 "{name} {e}: {} after {v}",
@@ -349,7 +361,7 @@ fn stronger_commands_and_a_lighter_tool_give_greater_launch_speed() {
             v = s.speed;
         }
     }
-    let heavy = swing(0.5, 0.25, 0.04, 0.02);
-    let light = swing(0.5, 0.25, 0.04, 0.01);
+    let heavy = swing(0.5, 0.25, 0.04, 0.02, DURATION);
+    let light = swing(0.5, 0.25, 0.04, 0.01, DURATION);
     assert!(light.last().unwrap().speed > heavy.last().unwrap().speed);
 }
