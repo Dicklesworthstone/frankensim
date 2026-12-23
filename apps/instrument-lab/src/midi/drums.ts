@@ -8,9 +8,15 @@ export const PIECE_NAMES: Record<PieceId, string> = {
   hihat: "Hi-hat", crash: "Crash", ride: "Ride",
 };
 
-/** MIDI velocity to a factor on a piece's standard stroke: 100 → 1, 64 → 0.68, 127 → 1.24 (clamped 0.25..1.35). */
+/** Continuous velocity response for a player's motor effort, including
+ * very soft ghost notes. A note off has zero effort. */
+export function velocityEffort(velocity: number): number {
+  return Math.min(1.35, (Math.max(0, velocity) / 100) ** 0.88);
+}
+
+/** Score playback keeps its minimum speed for very soft notes. */
 export function stickFactor(velocity: number): number {
-  return Math.max(0.25, Math.min(1.35, (Math.max(1, velocity) / 100) ** 0.88));
+  return Math.max(0.25, velocityEffort(velocity));
 }
 
 export interface DrumRule { piece: PieceId; u: number; v: number; g: number; label?: string }

@@ -1,7 +1,7 @@
 // A score in the visitor's hands. The only outputs are launches at points on
 // moving surfaces and force commands on the rod or on a resting hand.
 import {monophonicMidi,type Held,type Expression} from "../live/monophonicMidi.ts";
-import {DRUM_MAP,stickFactor,type PieceId} from "../midi/drums.ts";
+import {DRUM_MAP,velocityEffort,type PieceId} from "../midi/drums.ts";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat.ts";
 import type {Drive} from "../anatomy/impactDrive.ts";
 import choice from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
@@ -75,7 +75,7 @@ function aim({input,read}:Stroke,limb:Limb,index:number,scale:number,frame:numbe
   const e=read?.(),{piece}=input;
   let {u,v,speed}=input;
   if(e){
-    speed*=stickFactor(127*e.velocity)*e.expression*(e.breath??1)*(1-choice.softReduction*e.soft);
+    speed*=velocityEffort(127*e.velocity)*e.expression*(e.breath??1)*(1-choice.softReduction*e.soft);
     if(!piece.startsWith("bongo")&&!piece.startsWith("kettle"))speed*=1+.3*clamp(e.pressure);
     if(index%2)speed*=1-.55*e.modulation;
     if(piece!=="kick"&&(e.timbre||e.bend)){
@@ -201,7 +201,8 @@ export function technique(station:Station,actions:Actions){
         const input=midiPad(key);
         // A foot note moves only the lower limb, even with a roll selected.
         if(input.speed)start(id,{input,read:key.read},frame);
-        const label=station==="kit"&&DRUM_MAP[key.note]?.piece==="snare-off"?"snare · wires on":input.piece;
+        const mapped=station==="kit"?DRUM_MAP[key.note]:undefined;
+        const label=mapped?.piece==="snare-off"?"Timbale → snare · wires on":mapped?.label??input.piece;
         actions.show(key.device+" · "+key.note+" → "+label);
       }
       // A separate pedalboard can start and finish a roll while the

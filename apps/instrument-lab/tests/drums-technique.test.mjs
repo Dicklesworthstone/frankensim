@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {driveOf,restPosition,secondPad,technique} from "../src/drums/technique.ts";
+import {driveOf,effort,restPosition,secondPad,technique} from "../src/drums/technique.ts";
+import {stickFactor} from "../src/midi/drums.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
 
@@ -47,6 +48,20 @@ function player(station="kit"){
   return {hits,loads,info,p,port,m:port("1")};
 }
 
+test("Every live snare velocity makes a different launch, including the quietest ghost notes",()=>{
+  const {hits,m}=player();
+  let last=0;
+  for(let n=1;n<=127;n++){
+    m(0x99,38,n);m(0x99,38,0);
+    const hit=hits.at(-1),speed=prepare("rod",effort("rod",hit.speed)).end.speed;
+    assert.ok(speed>last);
+    if(n>20)assert.equal(hit.speed,4*stickFactor(n));
+    last=speed;
+  }
+  assert.equal(hits.length,127);
+  assert.equal(stickFactor(1),.25);
+});
+
 test("One action at an exact frame or a pair of distinct impacts",()=>{
   const {hits,p}=player();
   const stroke={piece:"snare",u:.25,v:.1,speed:4};
@@ -78,7 +93,7 @@ test("A roll changes hands and effort, stays on the sample clock and never repla
 });
 
 test("General MIDI foot and continuous position on a separate controller, including unplug",()=>{
-  const {m,hits,loads,port}=player();
+  const {m,hits,loads,port,info}=player();
   m(0x99,46,110);m(0x99,44,110);
   assert.equal(hits.length,1);assert.equal(hits[0].piece,"hihat");
   assert.deepEqual(loads.map(x=>x.n),[0,80]);
@@ -87,6 +102,8 @@ test("General MIDI foot and continuous position on a separate controller, includ
   foot.reset();assert.equal(loads.at(-1).n,80);
   m(0x99,60,80);m(0x99,53,80);m(0x99,72,80);
   assert.deepEqual(hits.slice(-3).map(h=>h.piece),["tom-12","ride","kick"]);
+  assert.match(info.at(-3),/Bongo → rack tom/);
+  m(0x99,65,80);assert.match(info.at(-1),/wires on/);
 });
 
 test("A thumb and two fingertips speak separately. Both fingertip centres stay on the head",()=>{
