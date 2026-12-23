@@ -13,7 +13,8 @@ from time import monotonic
 
 import numpy as np
 from baffled_radiation import BaffledSurface, Screen, observe
-from room_boundary import air_propagation, diffuse_wall, panel_coverage, vented_panel
+from late_reflections import late_response
+from room_boundary import air_propagation, diffuse_wall, panel_coverage, tabulated_wall, vented_panel
 from steinway_trace import HZ, BoardTrace
 
 
@@ -32,11 +33,62 @@ ROOMS = {
     "salon": Room((14.00, 11.00, 6.40), (2.35, 4.10, .77), .12, .08, (.26,.32,.20)),
     "recital": Room((23.40, 16.10, 9.80), (3.90, 6.80, .77), .14, .16, (.36,.51,.29)),
 }
+# Diffuse absorption at 125 Hz to 4 kHz: D. E. Hall, Musical Acoustics,
+# table 15.1, as printed at hyperphysics.gsu.edu/hbase/Acoustic/revmod.html
+FINISHES = {
+    "plaster": (.20,.15,.10,.05,.04,.05),       # on lath
+    "panelling": (.60,.30,.10,.10,.10,.10),     # plywood on studs
+    "platform": (.40,.30,.20,.20,.15,.10),      # wooden floor
+    "audience": (.40,.60,.80,.90,.90,.90),      # occupied upholstered seats
+}
+
+
+@dataclass(frozen=True)
+class Hall:
+    """A shoebox whose size, volume and finishes are published."""
+    size: tuple
+    origin: tuple
+    platform: tuple     # x0, x1, y0, y1
+    panelling: float    # height
+    seated: float       # floor and balcony area under the audience
+
+    def surfaces(self):
+        """Walls and platform of the early paths, and the walls of the late ones.
+
+        Niches, a curved ceiling and people send late sound from each surface
+        to every other. After the resolved reflections each hit therefore
+        meets the mean absorption by area, the assumption of Eyring's formula.
+        Mirror-flat plaster walls would ring between each other for 3.3 s.
+        """
+        x, y, z = self.size
+        wall = {n: tabulated_wall(a, HZ, self.WAVE) for n, a in FINISHES.items()}
+        x0, x1, y0, y1 = self.platform
+        platform = (x1-x0)*(y1-y0)
+        balcony = (self.seated-(x*y-platform))/(y*z)
+        side = panel_coverage(wall["plaster"], self.panelling/z, wall["panelling"])
+        back = panel_coverage(side, balcony, wall["audience"])
+        area = {"plaster": 2*(x+y)*(z-self.panelling)+x*y, "panelling": 2*(x+y)*self.panelling,
+                "platform": platform, "audience": self.seated}
+        mean = sum(np.array(FINISHES[n])*a for n, a in area.items())/sum(area.values())
+        late = tabulated_wall(mean, HZ, self.WAVE)
+        return ([(side, back), (side, side), (wall["audience"], wall["plaster"])],
+                (self.platform, wall["platform"]), [(late, late)]*3)
+
+    WAVE = 8192         # samples of wall memory; the panelling rings on
+    SECONDS = 2.
+
+
+# Wigmore Hall's published plan and volume (22.9 x 12.3 m, 542 seats of 5.3
+# m3; Wulfrank 2006, kahle.be/articles/Wulfrank_Wigmore_Hall_2006.pdf).
+# Platform, panel height and seat area are estimates. Its published decay
+# time was not used: 1.5 s occupied at mid frequencies.
+ROOMS["hall"] = Hall((22.90,12.30,542*5.3/(22.9*12.3)), (2.05,5.05,.77), (0.,4.4,2.6,9.7), 1.8, 270.)
 # Spaced pairs. Left faces the treble from the audience.
 MICS = {
     "rim": ((1.82,.17,.53), (1.82,.75,.53)),
     "bench": ((.56,-.88,.45), (.74,-.88,.45)),
     "row": ((4.90,.70,.58), (4.90,1.01,.58)),
+    "main": ((3.10,.25,1.35), (3.10,.65,1.35)),     # a recital recording's main pair
     "direct": ((.675,1.,1.),),
 }
 HINGE = np.array([-.071,0.,.142])
@@ -80,10 +132,29 @@ def pair(take, name, room, order, bed=None, *, diffraction=False):
     plate = BaffledSurface(take.surface, rho, c, HZ, centre=CENTRE,
                            screen=Screen(HINGE, OPENING, PROFILE))
     enclosure = ROOMS[room]
-    walls = boundaries(enclosure, rho, c)
-    gas = air_propagation(HZ, WAVE, .65)
+    hall = isinstance(enclosure, Hall)
+    floor, mixed = None, None
+    if hall:
+        walls, floor, mixed = enclosure.surfaces()
+    else:
+        walls = boundaries(enclosure, rho, c)
+    gas = air_propagation(HZ, enclosure.WAVE if hall else WAVE, .65)
+    late = {}
+    if hall and name != "direct":
+        for source in [plate]+([bed.surface] if bed is not None else []):
+            late[source] = late_response(source, enclosure.size, enclosure.origin, MICS[name], mixed, gas,
+                                         order=order, seconds=enclosure.SECONDS, jobs=6)
+
+    def complete(kernel, source, i):
+        if source not in late:
+            return kernel
+        first, tail = late[source][i]
+        whole = np.zeros((max(len(kernel), first+len(tail)), kernel.shape[1]), np.float32)
+        whole[:len(kernel)] = kernel
+        whole[first:first+len(tail)] += tail
+        return whole
     result = []
-    for p in MICS[name]:
+    for i, p in enumerate(MICS[name]):
         t = monotonic()
         if name == "direct":
             kernel, n = plate.free_space(p)
@@ -91,9 +162,11 @@ def pair(take, name, room, order, bed=None, *, diffraction=False):
             # Include the raised lid's perimeter in the direct and first
             # floor arrivals. More distant wall images remain specular.
             kernel, n = plate.response(p, enclosure.size, enclosure.origin, order, walls, gas,
-                                       edge_cells={(0, 0, 0), (0, 0, -1)} if diffraction else ())
+                                       edge_cells={(0, 0, 0), (0, 0, -1)} if diffraction else (), floor=floor)
+            kernel = complete(kernel, plate, i)
             if bed is not None:
-                lower, paths = bed.surface.response(p, enclosure.size, enclosure.origin, order, walls, gas)
+                lower, paths = bed.surface.response(p, enclosure.size, enclosure.origin, order, walls, gas, floor=floor)
+                lower = complete(lower, bed.surface, i)
                 n += paths
                 rows = max(len(kernel), len(lower))
                 kernel = np.column_stack([np.pad(k, ((0,rows-len(k)),(0,0))) for k in (kernel,lower)])

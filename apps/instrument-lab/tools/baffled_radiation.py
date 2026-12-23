@@ -15,7 +15,7 @@ import numpy as np
 from scipy import fft, sparse
 
 from edge_diffraction import diffracted
-from room_boundary import cavity_paths, receiver_images
+from room_boundary import cavity_paths, patched_floor_paths, receiver_images
 
 
 def compact_disk(acceleration, radius, density):
@@ -65,8 +65,12 @@ class Screen:
         return np.where(abs(gap) <= 16*np.finfo(float).eps, .5, gap > 0.)
 
 
-def image_paths(size, origin, mic, centre, order, walls, gas, screen):
-    """Each ray carries its own complex wall and air impulse response."""
+def image_paths(size, origin, mic, centre, order, walls, gas, screen, floor=None):
+    """Each ray carries its own complex wall and air impulse response.
+
+    `floor` = (rectangle, admittance) lays another material on part of the
+    enclosure's floor.
+    """
     origin = np.asarray(origin)
     cells, points = receiver_images(size, origin, origin+mic, order)
     rank = np.argsort(np.linalg.norm(points-centre, axis=1))
@@ -84,7 +88,10 @@ def image_paths(size, origin, mic, centre, order, walls, gas, screen):
         delta = sites-source
         for i in range(0, len(sites), 96):
             s = slice(i, i+96)
-            filt = cavity_paths(contacts[s], delta[s], walls, gas)
+            if floor is None:
+                filt = cavity_paths(contacts[s], delta[s], walls, gas)
+            else:
+                filt = patched_floor_paths(contacts[s], origin+source, delta[s], size, walls, gas, *floor)
             if not np.isfinite(filt).all() or abs(filt[:, -16:]).max() > 1.e-7:
                 raise ValueError("Wave memory exceeds transform")
             for p, h in zip(sites[s], filt, strict=True):
@@ -254,12 +261,14 @@ class BaffledSurface:
             h[j:j+size] += col@grouped
         return 0, h[12:]
 
-    def response(self, mic, dimensions, origin, order, walls, gas, *, edge_cells=()):
+    def response(self, mic, dimensions, origin, order, walls, gas, *, edge_cells=(), floor=None):
+        if edge_cells and floor is not None:
+            raise ValueError("Diffracted paths know only one floor material")
         result = np.zeros((2048, self.shapes.shape[1]))
         count = 0
 
         def arrivals():
-            paths = image_paths(dimensions, origin, mic, self.centre, order, walls, gas, self.screen)
+            paths = image_paths(dimensions, origin, mic, self.centre, order, walls, gas, self.screen, floor)
             for p, refl, h in paths:
                 ray = self.ray(p, refl, sub=32 if np.linalg.norm(p-self.centre) < 15 else 8)
                 if ray is not None:

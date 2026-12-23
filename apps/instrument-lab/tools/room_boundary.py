@@ -2,7 +2,7 @@
 from functools import lru_cache
 
 import numpy as np
-from scipy.optimize import brentq
+from scipy.optimize import brentq, least_squares
 from scipy.signal import oaconvolve
 
 
@@ -110,6 +110,64 @@ def diffuse_wall(absorption):
     return brentq(residual, 0., peak)
 
 
+OCTAVES = (125., 250., 500., 1000., 2000., 4000.)
+
+
+def diffuse_absorption(admittance):
+    """Energy fraction that a diffuse field loses at one reflection."""
+    x, w = np.polynomial.legendre.leggauss(48)
+    mu = (x+1)/2
+    return (w*mu) @ (1-abs(reflection(mu[:, None], np.atleast_1d(admittance)))**2)
+
+
+def _wall_elements(s):
+    """Positive-real functions of complex frequency s, one row each.
+
+    A dashpot, then dashpots relieved by a spring or a mass and damped
+    mass-spring panels, tuned an octave apart.
+    """
+    rows = [np.ones_like(s)]
+    for f in 30., 60., 125., 250., 500., 1000., 2000., 4000., 8000.:
+        w = 2*np.pi*f
+        rows += [w/(s+w), s/(s+w), s*w/(s*s+s*w+w*w)]
+    return np.array(rows)
+
+
+@lru_cache(maxsize=64)
+def _wall_weights(absorption, bands):
+    alpha, basis = np.array(absorption), _wall_elements(2j*np.pi*np.array(bands))
+    if alpha.shape != (len(bands),) or not np.all((0 < alpha) & (alpha < .95)):
+        raise ValueError("Expected one diffuse absorption below 0.95 per band")
+
+    ends = _wall_elements(2j*np.pi*np.array([bands[0]/2, 2*bands[-1]]))
+
+    def residual(q):
+        inside, outside = (diffuse_absorption(np.exp(q) @ b) for b in (basis, ends))
+        return np.r_[10*np.log(inside/alpha), .3*np.log(outside/alpha[[0, -1]]), .02*(q+7)]
+    fits = (least_squares(residual, np.full(len(basis), q), max_nfev=200) for q in (-6., -4.))
+    weights = np.exp(min(fits, key=lambda r: r.cost).x)
+    if abs(diffuse_absorption(weights @ basis)-alpha).max() > .1:
+        raise ValueError("No wall of these broad elements comes within 0.1 of the table")
+    return weights
+
+
+def tabulated_wall(absorption, rate, size, *, bands=OCTAVES):
+    """Normalized admittance of a lining known only by its absorption table.
+
+    Identified, not measured: a table says how much energy a diffuse field
+    loses in each band and nothing about phase or a peak between bands. An
+    octave beyond its ends the last band is assumed to continue, with a
+    thousandth of a tabulated value's weight. The weights of the elements
+    above are non-negative, so whatever the fit, the wall is causal and
+    cannot return more energy than it receives at any frequency or angle.
+    """
+    weights = _wall_weights(tuple(map(float, absorption)), tuple(map(float, bands)))
+    z = np.exp(-2j*np.pi*np.fft.rfftfreq(size))
+    y = weights @ _wall_elements(2*rate*(1-z)/(1+z+1e-9))   # bilinear, as in vented_panel
+    y[0], y[-1] = y[0].real, y[-1].real
+    return y
+
+
 def paths(cells, delta, walls):
     """Signed pressure multipliers. Each axis has a low and high face."""
     mu = abs(delta)/np.linalg.norm(delta, axis=1)[:, None]
@@ -180,8 +238,7 @@ def air_propagation(rate, size, humidity):
         (1.84e-11*rate, rate)))
 
 
-def cavity_paths(cells, delta, walls, air):
-    """Each low/high face has its own admittance. Exclude geometric delay."""
+def _transfer(cells, delta, walls, air):
     distance = np.linalg.norm(delta, axis=1)[:, None]
     hits = abs(cells)
     low = (hits+(cells < 0))//2
@@ -194,6 +251,52 @@ def cavity_paths(cells, delta, walls, air):
             n = low[:, axis:axis+1]
             transfer *= reflection(cosine, left)**n
             transfer *= reflection(cosine, right)**(hits[:, axis:axis+1]-n)
+    return transfer
+
+
+def cavity_paths(cells, delta, walls, air):
+    """Each low/high face has its own admittance. Exclude geometric delay."""
+    return np.fft.irfft(_transfer(cells, delta, walls, air), axis=1)
+
+
+def floor_landings(size, start, delta):
+    """Where each unfolded straight path from `start` meets the floor z = 0.
+
+    Cavity coordinates, folded back into it. Returns the path of every
+    landing and its (x, y).
+    """
+    size, start, delta = (np.asarray(v, float) for v in (size, start, delta))
+    rows, points = [np.zeros(0, int)], [np.zeros((0, 2))]
+    for i, d in enumerate(delta):
+        if d[2] == 0:
+            continue
+        # Mirror images of the floor lie at even multiples of the height.
+        ends = np.array([start[2], start[2]+d[2]])/(2*size[2])
+        k = np.arange(np.ceil(ends.min()), np.floor(ends.max())+1)
+        t = (2*size[2]*k-start[2])/d[2]
+        t = t[(t > 0) & (t < 1)]
+        p = np.mod(start[:2]+t[:, None]*d[:2], 2*size[:2])
+        rows.append(np.full(len(t), i))
+        points.append(np.where(p > size[:2], 2*size[:2]-p, p))
+    return np.concatenate(rows), np.concatenate(points)
+
+
+def patched_floor_paths(cells, start, delta, size, walls, air, area, admittance):
+    """`cavity_paths` over a floor of another material inside a rectangle.
+
+    `area` = (x0, x1, y0, y1) in the cavity. At each landing a path meets
+    the material on which its centre ray falls.
+    """
+    rows, points = floor_landings(size, start, delta)
+    x0, x1, y0, y1 = area
+    inside = (points[:, 0] >= x0) & (points[:, 0] <= x1) & (points[:, 1] >= y0) & (points[:, 1] <= y1)
+    on, off = (np.bincount(rows[s], minlength=len(cells))[:, None] for s in (inside, ~inside))
+    if np.any((on+off)[:, 0] != (abs(cells[:, 2])+(cells[:, 2] < 0))//2):
+        raise ValueError("Path geometry and wall counts disagree")
+    floor, ceiling = walls[2]
+    transfer = _transfer(cells, delta, [walls[0], walls[1], (np.zeros_like(floor), ceiling)], air)
+    cosine = (abs(delta[:, 2])/np.linalg.norm(delta, axis=1))[:, None]
+    transfer *= reflection(cosine, admittance)**on * reflection(cosine, floor)**off
     return np.fft.irfft(transfer, axis=1)
 
 
