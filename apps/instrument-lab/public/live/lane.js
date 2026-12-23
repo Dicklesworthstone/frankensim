@@ -148,9 +148,10 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
     startFrame: Math.round(startFrame), loopFrames: Math.round(loopFrames), loop: 0,
     events: events.map((e) => ({ ...e, seq: true })).sort((a, b) => a.offset - b.offset),
   });
-  function scored(events) {
+  function scored(events, from = -Infinity) {
     const sorted = [];
-    for (const e of events) if (Number.isFinite(e.frame)) sorted.push({ ...e, frame: Math.round(e.frame), score: true });
+    for (const e of events) if (Number.isFinite(e.frame) && Math.round(e.frame) >= from)
+      sorted.push({ ...e, frame: Math.round(e.frame), score: true });
     sorted.sort((a, b) => a.frame - b.frame);
     return sorted.length ? { events: sorted, at: 0 } : null;
   }
@@ -321,10 +322,19 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
       seq = null;
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i].seq) queue.splice(i, 1);
     },
-    /** Replace the score: events [{frame, ...}] with absolute context frames, played once. */
-    score(events) {
-      for (let i = queue.length - 1; i >= 0; i--) if (queue[i].score) queue.splice(i, 1);
-      score = scored(events);
+    /** Replace a score, optionally starting at an absolute frame. A live
+     * refill can arrive before the preceding events have been rendered.
+     * They may still be in the score or already in the pending queue. */
+    score(events, fromFrame) {
+      const from = Number.isFinite(fromFrame) ? Math.round(fromFrame) : -Infinity;
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (queue[i].score && queue[i].frame >= from) queue.splice(i, 1);
+      }
+      if (score) {
+        const old = score.events;
+        while (score.at < old.length && old[score.at].frame < from) insert(old[score.at++]);
+      }
+      score = scored(events, from);
       pump();
     },
     stopScore() {

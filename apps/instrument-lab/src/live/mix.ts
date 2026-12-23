@@ -336,7 +336,7 @@ export interface LaneWorkerStats {
 /** A mechanical command: either a stick impact or a pedal force, never an audio envelope. */
 export type KitAction = { x: number; y: number; speed: number } | { pedalForceN: number; transitionSeconds: number };
 /** A fixed-score command at an absolute frame of the music; simultaneous commands retain their order. */
-export type KitScoreEvent = { frame: number } & KitAction;
+export type KitScoreEvent = { frame: number; takeId?: number } & KitAction;
 /** A key or pedal event of a fixed score (one operation per event; silent lifts a key without a strike). */
 export interface PianoScoreEvent { frame: number; on?: number; off?: number; silent?: number; speed?: number; sustain?: number; unaCorda?: boolean; sostenuto?: boolean }
 
@@ -399,9 +399,9 @@ export class KitLane implements AheadLane {
   sequence(startFrame: number, loopFrames: number, events: ({ offset: number } & KitAction)[]): void {
     this.worker.postMessage({ type: "sequence", startFrame, loopFrames, events });
   }
-  /** Replace the fixed score (played once, sorted once in the Worker). */
-  score(events: KitScoreEvent[]): void {
-    this.worker.postMessage({ type: "score", events });
+  /** Replace the fixed score, retaining earlier pending events only if an inclusive boundary is given. */
+  score(events: KitScoreEvent[], fromFrame?: number): void {
+    this.worker.postMessage({ type: "score", events, fromFrame });
   }
   stopScore(): void {
     this.worker.postMessage({ type: "stopScore" });

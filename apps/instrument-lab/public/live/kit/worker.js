@@ -46,7 +46,7 @@
 //       takeId       a positive id to capture this live stroke until the next strike, rest or 0.5 s
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
 //   {type:'sequence', startFrame, loopFrames, events:[{offset, ...action}]}
-//   {type:'score', events:[{frame, ...action}]}   a fixed score, played once
+//   {type:'score', events:[{frame, ...action}], fromFrame?}   replace the score from this frame, or in full
 //       action       {x, y, speed} or {pedalForceN, transitionSeconds}
 //   {type:'stopScore'}                      drop the rest of the score (ringing continues)
 //   {type:'resync', epoch, frame, play?}    start afresh, from rest, at the frame where the mix was cut, with a
@@ -443,7 +443,7 @@ self.onmessage = async (event) => {
     } else if (m.type === 'sequence') {
       lane.sequence(m.startFrame, m.loopFrames, m.events);
     } else if (m.type === 'score') {
-      lane.score(Array.isArray(m.events) ? m.events : []);
+      lane.score(Array.isArray(m.events) ? m.events : [], m.fromFrame);
     } else if (m.type === 'stopScore') {
       lane.stopScore();
     } else if (m.type === 'resync') {

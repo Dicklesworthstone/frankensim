@@ -88,6 +88,24 @@ test('a fixed score retains its exact event frames after a stale startup tick', 
   assert.equal(f.lane.stats.lateEvents, 0);
 });
 
+test('a live score refresh keeps the in-flight strokes and replaces the one on its boundary', () => {
+  const f = fixture();
+  f.clock(0);
+  // 2100 is already queued, 2200 is still in the score. Neither has
+  // sounded when a control change arrives for frame 2048 + 256.
+  f.lane.score([{ frame: 2100, on: 60 }, { frame: 2200, on: 61 }, { frame: 2304, on: 62 }]);
+  f.drain();
+  assert.deepEqual(f.events, []);
+  for (const on of [63, 64]) f.lane.score([{ frame: 2304, on }], 2304);
+  f.clock(512);
+  f.drain();
+  assert.deepEqual(f.events, [['on', 60], ['on', 61], ['on', 64]]);
+  for (const [frame, value] of [[2100, 60], [2199, 60], [2200, 61], [2303, 61], [2304, 64]]) {
+    assert.equal(f.sample(frame), value);
+  }
+  assert.equal(f.lane.stats.lateEvents, 0);
+});
+
 test('bounded first-tick age and later authoritative clock updates still pace normal playback', () => {
   const f = fixture();
   f.clock(256, 59974); // 25 ms of queue age after Date.now() rounding allowance
