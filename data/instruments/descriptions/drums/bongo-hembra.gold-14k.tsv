@@ -3,22 +3,25 @@ frankensim.struck-vessel.v1
 # key	value	unit	provenance	source
 vessel.radius	0.10541	m	measured	8.3 in head, museum record 1237, Grinnell College Musical Instrument Collection (read from a search excerpt)
 vessel.depth	0.1524	m	measured	6 in shell, the same record
-vessel.far_end	open	-	simplification	straight shell open over its whole section; the real shell narrows downwards
+vessel.far_end	open	-	measured	the shell is open below
+vessel.wall	0:0.0934,0.1524:0.0765	m	estimate	inside of the shell: its mouth is 0.84 of the head's width outside, read from the Commons photograph "Bongos Meinl HB100-NT" (NonTuned, CC BY-SA 4.0), side view, and the staves are 12 mm thick (estimate); straight between
 film.thickness	1e-3	m	estimate	about 1 mm, the printed thickness of an LP Matador hembra hide
 film.young	8e10	Pa	proxy	matdb gold-14k-px0314, generic yellow 14 karat alloy
 film.poisson	0.35	1	proxy	matdb gold-14k-px0314, generic yellow 14 karat alloy
 film.density	13600	kg/m^3	measured	matdb gold-14k-px0314, PX 0314 data sheet
 film.tension	91170	N/m	choice	the player's tuning: the note of bongo-hembra.tsv with the heavier film; 91 MPa in the film, against a yield strength of 900 MPa cold-worked (matdb gold-14k-px0314)
 film.loss_tangent	20:0.001,20000:0.001	Hz:1	assumption	matdb gold-14k-px0314: assumed internal friction, Q of 1000; not measured
+film.edge_loss	1.8e-8	m^2/N	fitted	the hide's give at its edge, chosen so that the solved open strokes fade as fast as those of two public-domain bongos (VCSL, CC0, BongoH_Hit1 and BongoL_Hit1): median damping 1.2 to 1.4 % at 200-450 Hz and 0.2 to 0.6 % at 450-700 Hz there, 1.1 to 1.4 % and 0.4 % here
 probe.mass	0.030	kg	estimate	effective mass of one struck finger
-probe.contact	5.6e7,2.862,1.5	N/m^a,1,s/m	derived	crates/fs-biomech pulp::FINGERTIP (8 mm pad) reduced to a power law, within 30 % from 1 to 5 mm; the loss is an estimate
-probe.face	0.008	m	estimate	fingertip pad
+probe.contact	2.16e7,2.368,1.5	N/m^a,1,s/m	derived	a finger that lands flat: a cylinder of 8 mm radius and 30 mm length on the tissue layers of crates/fs-biomech pulp::FINGERTIP, as a power law; the loss is an estimate
+probe.entry	1100,0.008,0.03	kg/m^3,m,m	derived	the same finger's tissue set moving at first touch (Campbell and Weynberg 1980, blunt_entry.rs): density of soft tissue, the finger's radius and the length that lands
+probe.face	0.011	m	estimate	a disc of the patch's area, 30 by 13 mm
 pad.mass	0.06	kg	estimate	fingers of the resting hand
 pad.suspension	300,8	N/m,N s/m	estimate	the hand's return to its rest above the hide, near critical damping
 pad.place	-0.055,0	m	choice	half way to the rim, opposite the striking hand
-pad.radius	0.016	m	estimate	two fingertips
+pad.radius	0.022	m	estimate	two fingers lying flat
 pad.clearance	0.003	m	choice	rest height of the hand
-pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of the law above
+pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of crates/fs-biomech pulp::FINGERTIP (8 mm pad) as a power law, within 30 % from 1 to 5 mm; the loss is an estimate
 receiver	0.1,0.2,0.8	m	choice	the same listener as for the smaller drum, 0.2 m to the side
 floor	-0.55	m	estimate	hide height of a seated player
 numerics.grid	0.0048	m	numerical	twenty-two cells across the radius

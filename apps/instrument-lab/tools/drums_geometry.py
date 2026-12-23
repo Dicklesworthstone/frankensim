@@ -40,7 +40,9 @@ for path in sorted((DATA / "drums").glob("*.tsv")):
         if len(cells) > 1 and not line.startswith("#"):
             card[cells[0]] = cells[1]
     vessels[path.stem] = {"radius": float(card["vessel.radius"]), "depth": float(card["vessel.depth"]),
-                          "open": card["vessel.far_end"] == "open", "tension": float(card["film.tension"])}
+                          "open": card["vessel.far_end"] == "open", "tension": float(card["film.tension"]),
+                          # The inside of the wall, [depth, radius] from the film down.
+                          "wall": [[float(x) for x in station.split(":")] for station in card["vessel.wall"].split(",")]}
 
 point = lambda cell: [float(c) for c in cell.split(",")]
 stage = [line.split("\t") for line in (DATA / "drums/stage/places.tsv").read_text().splitlines()]

@@ -423,15 +423,21 @@ function held(h:T.Group,m:Finishes,at:Place){
   bar(h,m.chrome,nut.clone().add(v(-.0135,.002,0)),nut.clone().add(v(.0135,.002,0)),.003,.009,.001);
 }
 
+/** Radius of a wall given by stations [depth, radius] at a depth. */
+const within=(wall:number[][])=>(depth:number)=>{
+  const i=T.MathUtils.clamp(wall.findIndex(s=>s[0]!>=depth),1,wall.length-1),[a,p]=wall[i-1]!,[b,q]=wall[i]!;
+  return p!+(q!-p!)*T.MathUtils.clamp((depth-a!)/(b!-a!),0,1);
+};
+/** A smooth curve through the same stations. */
+const smooth=(wall:number[][])=>new T.CatmullRomCurve3(wall.map(([depth,r])=>v(depth!,r!,0)),false,"centripetal")
+  .getSpacedPoints(72).map(p=>[p.x,p.y] as const);
+
 function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",seed:number){
   const spec=geometry.vessels[which==="kettle-low"?"kettle-73cm-a2":"kettle-73cm-d3"],R=spec.radius;
   const at=places[which],g=stand(parent,at);
-  // The solver encloses the bowl's volume. The drawn bowl keeps it: a short skirt, then a
-  // superellipse whose depth is found from that volume.
-  const skirt=.055,power=2.5,volume=Math.PI*R*R*spec.depth;
-  let unit=0;for(let i=0;i<4000;i++){const t=(i+.5)/4000;unit+=(1-t**power)**(2/power)/4000;}
-  const deep=(volume/(Math.PI*R*R)-skirt)/unit,profile:number[][]=[[R-.0012,-.002],[R-.0005,-skirt]];
-  for(let i=1;i<=56;i++){const t=Math.sin(i/56*Math.PI/2);profile.push([Math.max(.012,R*(1-t**power)**(1/power)),-skirt-deep*t]);}
+  // The bowl is the wall the solver's air stands in, with a smooth curve through its stations.
+  const bottom=spec.depth,inside=within(spec.wall);
+  const profile=smooth(spec.wall).map(([depth,r])=>[Math.max(r+.001,.012),-Math.max(depth,.002)]);
   const bowl=lathe(g,m.copper,profile,144);
   bowl.material=(m.copper as T.MeshPhysicalMaterial).clone();(bowl.material as T.Material).side=T.DoubleSide;
   const batter=surface(g,m.milk(seed),R,0,()=>0);
@@ -443,15 +449,15 @@ function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",se
       peg(h,m.chrome,on(R+.027,.010),on(R+.027,-.085),.0036,.0036,10);
       peg(h,m.chrome,on(R+.027,.010),on(R+.027,.020),.0062,.0062,6);
       bar(h,m.steel,on(R+.018,-.0215),on(R+.034,-.0215),.018,.007,.0015);
-      const near=(t:number)=>on(R*(1-t**power)**(1/power)+.017,-skirt-deep*t);
-      line(h,m.frame,[on(R+.027,-.085),on(R+.0205,-.13),near(.42),near(.66),near(.84),on(.112,-skirt-deep-.022),on(.05,-skirt-deep-.05)],.0048,8,8);
+      const near=(share:number)=>on(inside(share*bottom)+.018,-share*bottom);
+      line(h,m.frame,[on(R+.027,-.085),on(R+.0205,-.13),near(.50),near(.68),near(.84),on(.112,-bottom-.018),on(.05,-bottom-.046)],.0048,8,8);
     }
-    peg(h,m.steel,v(0,-skirt-deep-.075,0),v(0,-skirt-deep-.035,0),.058,.058,32);
+    peg(h,m.steel,v(0,-bottom-.075,0),v(0,-bottom-.035,0),.058,.058,32);
     lathe(h,m.frame,[[R+.022,-.082],[R+.032,-.082],[R+.032,-.094],[R+.022,-.094],[R+.022,-.082]],96);
   });
   // The frame stands on the floor whatever way the head leans.
   g.updateMatrix();
-  const ring=(a:number)=>v((R+.027)*Math.cos(a),-.088,(R+.027)*Math.sin(a)).applyMatrix4(g.matrix),spider=v(0,-skirt-deep-.06,0).applyMatrix4(g.matrix);
+  const ring=(a:number)=>v((R+.027)*Math.cos(a),-.088,(R+.027)*Math.sin(a)).applyMatrix4(g.matrix),spider=v(0,-bottom-.06,0).applyMatrix4(g.matrix);
   const base=assemble(parent,h=>{
     const x=at.at.x,z=at.at.z;
     lathe(h,m.frame,[[.205,.075],[.232,.075],[.232,.106],[.205,.106],[.205,.075]],72).position.set(x,0,z);
@@ -466,20 +472,19 @@ function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",se
     bar(h,m.rubber,v(x,.0765,z+.05),v(x,.1325,z+.355),.094,.0045,.0018);
     peg(h,m.steel,v(x,.10,z),spider,.017,.017,24);
   });
-  // The solver's standing waves live in a cylinder of the bowl's volume; each point of it is drawn at
-  // the same share of the bowl's depth and of its width there.
-  const bottom=skirt+deep,wide=(y:number)=>y<=skirt?R-.0005:R*(1-Math.min((y-skirt)/deep,1)**power)**(1/power);
-  const hollow:Hollow={radius:R,at:(across,down)=>[across*Math.max(wide(down*bottom),.01),down*bottom]};
+  const hollow:Hollow={radius:R,at:(across,down)=>[across*Math.max(inside(down*bottom),.012),down*bottom]};
   const skin=profile.map(([r,y])=>[Math.max(r!-.0016,.008),y!+.0012]).reverse();
   const air=new Section(g,hollow,[...profile,...skin,profile[0]!],bowl.material as T.Material);
   return {g,bowl,batter,hardware,base,open:opener(air,[bowl],[batter])};
 }
 
 function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",seed:number){
-  const {radius:R,depth:D}=geometry.vessels[which],g=stand(parent,places[which]);
-  const wall=.0085,foot=R*.86;
-  const shell=lathe(g,m.staves,[[foot+.0015,-D],[foot+.004,-D+.01],[R+.0015,-.05],[R+.0015,-.012],[R-.0012,-.003]],96);
-  const lining=lathe(g,m.maple,[[R-.0012,-.003],[R-wall,-.012],[R-wall,-.05],[foot-wall+.003,-D+.002],[foot+.0015,-D]],96);
+  const spec=geometry.vessels[which],{radius:R,depth:D}=spec,g=stand(parent,places[which]);
+  // Staves 12 mm thick around the wall the solver's air stands in.
+  const inside=within(spec.wall),thick=.012,foot=inside(D)+thick;
+  const outer=[[foot-.0015,-D],[foot+.001,-D+.004],[inside(.06)+thick+.0012,-.06],[R+.0015,-.018],[R+.0015,-.012],[R-.0012,-.003]];
+  const inner=[[R-.0012,-.003],[inside(0)+.002,-.0022],[inside(.004),-.0055],[inside(.05),-.05],[inside(D),-D+.002],[inside(D)+.002,-D],[foot-.0015,-D]];
+  const shell=lathe(g,m.staves,outer,96),lining=lathe(g,m.maple,inner,96);
   const batter=surface(g,m.skin(seed),R,0,()=>0);
   const hardware=assemble(g,h=>{
     lathe(h,m.collar,[[R,0],[R+.0028,-.003],[R+.0040,-.0125]]);
@@ -493,9 +498,7 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
       peg(h,m.chrome,on(foot+.0195,-D-.003),on(foot+.0195,-D-.012),.0068,.0068,6);
     }
   });
-  const within=(y:number)=>R-wall-(R-foot)*Math.max(0,(y-.05)/(D-.05));
-  const air=new Section(g,{radius:R,at:(across,down)=>[across*within(down*D),down*D]},
-    [[foot+.0015,-D],[foot+.004,-D+.01],[R+.0015,-.05],[R+.0015,-.012],[R-.0012,-.003],[R-wall,-.012],[R-wall,-.05],[foot-wall+.003,-D+.002],[foot+.0015,-D]],m.cut);
+  const air=new Section(g,{radius:R,at:(across,down)=>[across*inside(down*D),down*D]},[...outer,...inner.slice(1)],m.cut);
   return {g,shell,lining,batter,hardware,open:opener(air,[shell,lining],[batter])};
 }
 

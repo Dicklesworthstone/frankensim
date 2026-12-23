@@ -2,8 +2,9 @@ frankensim.struck-vessel.v1
 # kettle-73cm-d3.tsv with its film in 14-karat gold of the same thickness; vessel, air, stick and hand are the same.
 # key	value	unit	provenance	source
 vessel.radius	0.357	m	measured	bearing edge of Kolberg Pauke Nr. 2 with kettle B, Fleischer, Heft 1/08 (2008), Abb. 23
-vessel.depth	0.35715	m	derived	straight cylinder of the kettle's printed 143 l (Tab. I) on that radius; the bowl's own shape is not resolved
+vessel.depth	0.53	m	measured	kettle B of the same drum, Fleischer, Heft 1/08 (2008), Abb. 23
 vessel.far_end	rigid	-	simplification	copper bowl taken as rigid; the 26 mm vent is closed
+vessel.wall	0:0.357,0.007:0.356,0.053:0.346,0.101:0.338,0.149:0.329,0.197:0.319,0.244:0.311,0.292:0.3,0.34:0.283,0.388:0.264,0.437:0.224,0.481:0.171,0.515:0.096,0.53:0	m	measured	kettle B of the same drum, Fleischer, Heft 1/08 (2008), Abb. 23; taken as the inner surface
 film.thickness	2e-4	m	measured	Remo Weather King 0.2 mm film, Fleischer Sec. 6.2
 film.young	8e10	Pa	proxy	matdb gold-14k-px0314, generic yellow 14 karat alloy
 film.poisson	0.35	1	proxy	matdb gold-14k-px0314, generic yellow 14 karat alloy
@@ -22,4 +23,4 @@ pad.contact	2.24e8,2.862,1.5	N/m^a,1,s/m	derived	four times crates/fs-biomech pu
 receiver	-0.2,0.4,1.0	m	choice	the same listener as for the A2 drum, which stands 1 m further left
 floor	-0.85	m	estimate	playing height of the head
 numerics.grid	0.012	m	numerical	thirty cells across the radius
-numerics.cavity_cutoff	1500	Hz	numerical	as the measured-bowl card of descriptions/timpani
+numerics.cavity_cutoff	1400	Hz	numerical	as the measured-bowl card of descriptions/timpani
