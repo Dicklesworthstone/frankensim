@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Solve one drum reading and add its pieces at the listener.
 
-usage: render_drums.py READING.tsv OUT_DIR --solver PATH/strike_score [--scale S] [--only PIECE,...]
+usage: render_drums.py READING.tsv OUT_DIR --solver PATH/strike_score [--scale S[,PIECE=S...]] [--only PIECE,...]
                        [--probes] [--gold] [--join] [--program FILE]
 
 Runs from the repository root. Every piece is one continuous solve from rest in its own process,
 at most four at a time. The files hold pressure in Pa: OUT_DIR/PIECE.wav for each piece and
 OUT_DIR/take.wav for their plain sum. No gain, filter or envelope is applied anywhere. Every file has
 two channels, left and right, for each place the score is heard from, in the score's order.
+--scale coarsens each piece's own grid; a piece may have its own number ("3,hihat=2").
 --probes also records what the page draws in OUT_DIR/probes (the solver only reads its own state for it).
 --gold plays the same strokes on films of 14-karat gold.
 --join adds pieces already solved in OUT_DIR from this same reading, and solves nothing.
@@ -33,13 +34,15 @@ def main():
     args.add_argument("reading", type=Path)
     args.add_argument("out", type=Path)
     args.add_argument("--solver", required=True, type=Path)
-    args.add_argument("--scale", type=float, default=1.0)
+    args.add_argument("--scale", default="1")
     args.add_argument("--only")
     args.add_argument("--probes", action="store_true")
     args.add_argument("--gold", action="store_true")
     args.add_argument("--join", action="store_true")
     args.add_argument("--program", type=Path)
     args = args.parse_args()
+    common, *own = args.scale.split(",")
+    scales = {piece: float(scale) for piece, scale in (entry.split("=") for entry in own)}
     args.out.mkdir(parents=True, exist_ok=True)
     score = args.out / "score.tsv"
     played = subprocess.run([sys.executable, "-I", PLAYER, args.reading, *(["--gold"] if args.gold else [])], check=True, text=True,
@@ -56,7 +59,7 @@ def main():
 
     def solve(piece):
         extra = ["--probes", args.out / "probes"] if args.probes else []
-        done = subprocess.run([args.solver, score, piece, args.out / f"{piece}.wav", "--scale", str(args.scale), *extra],
+        done = subprocess.run([args.solver, score, piece, args.out / f"{piece}.wav", "--scale", str(scales.get(piece, float(common))), *extra],
                               text=True, capture_output=True, timeout=3300)
         (args.out / f"{piece}.log").write_text(done.stderr)
         print(f"{piece}: exit {done.returncode}: {done.stderr.strip().splitlines()[-1]}", flush=True)
@@ -76,7 +79,7 @@ def main():
     take = take.astype(np.float32)
     wavfile.write(args.out / "take.wav", 48000, take)
     record = {
-        "reading": str(args.reading), "gold": args.gold, "scale": args.scale, "seconds": len(take) / 48000, "places": places,
+        "reading": str(args.reading), "gold": args.gold, "scale": {p: scales.get(p, float(common)) for p in pieces} if own else float(common), "seconds": len(take) / 48000, "places": places,
         "peak_pa": float(np.abs(take).max()), "piece_peaks_pa": peaks,
         "samples_sha256": hashlib.sha256(take.tobytes()).hexdigest(),
         "score_sha256": hashlib.sha256(score.read_bytes()).hexdigest(),

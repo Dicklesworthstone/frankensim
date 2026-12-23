@@ -1,21 +1,22 @@
 // One solved take as the page receives it: sound per piece, and the motion of every struck
 // surface as its own shapes with their amplitudes. Everything is in SI; nothing here is animated.
 import {RINGS,SPOKES,type Piece} from "./set";
-import type {Wave} from "./air";
+import {factors,type Meridians,type Wave} from "./air";
 
 export const RATE=48000;
 /** Which part of the player struck: the score says, the page draws it. */
 export type Limb="left"|"right"|"thumb"|"foot";
 export type Stroke={t:number;piece:Piece;x:number;y:number;v:number;limb:Limb;n:number;peak_n:number;contact_ms:number;impulse_ns:number};
 export type Push={t:number;piece:Piece;n:number;ramp:number};
-type Block="shapes"|"motion"|"close"|"touch"|"slow"|"airShapes"|"airMotion"|"airClose";
+type Block="shapes"|"motion"|"close"|"touch"|"slow"|"airShapes"|"airMotion"|"airClose"|"meridian";
 type Header={
   piece:Piece;surfaces:string[];points:number;inner_m:number;radius_m:number;rank:number;pictures:number;strokes:number;
   stick_kg:number;motion_error:number;at:Record<Block,[byte:number,values:number,columns:number,order:number]>;scale:Record<Block,number[]>;
   /** One stereo file for each place the take is heard from. */
   view:string;audio:string[];peak_pa:number[];
-  /** The enclosed air: its standing waves (the first is the uniform pressure) and their loudest moment. */
-  air:{waves:Wave[];rank:number;peak_rms_pa:number};
+  /** The enclosed air: its standing waves (the first is the uniform pressure) and their loudest moment. Under a wall
+   *  that tapers or curves each wave is a table on the half section, `meridian_points` each way. */
+  air:{waves:Wave[];rank:number;peak_rms_pa:number;meridian_points?:number};
 };
 export type Meta={
   schema:string;id:string;title:string;gold:boolean;samples:number;rate:number;places:string[];full_scale_pa:number[];peak_pa:number;
@@ -55,6 +56,8 @@ export class Motion{
   private readonly crest:Float64Array;
   private readonly airShapes:Int16Array;private readonly airMotion:Int16Array;private readonly airClose:Int16Array;
   private readonly waves:Float64Array;
+  /** The waves of a wall that tapers or curves on its half section; none for a straight wall. */
+  readonly meridians?:Meridians;
   private readonly a:Float64Array;
   private readonly out:Float32Array[];
   readonly starts:number[];
@@ -67,9 +70,11 @@ export class Motion{
     this.waves=new Float64Array(head.air.waves.length);
     if(this.shapes.length!==head.rank*head.points*head.surfaces.length||this.motion.length!==head.pictures*head.rank)
       throw Error(`${head.piece}: the view data does not match its header.`);
-    // On the axis, at the struck end, a wave without nodal diameters is at its crest and every other is zero.
-    this.crest=Float64Array.from({length:head.air.rank},(_,k)=>head.air.waves.reduce(
-      (s,[m],i)=>s+(m?0:this.airShapes[k*this.waves.length+i]!*head.scale.airShapes[k]!),0));
+    if(head.air.meridian_points)this.meridians={points:head.air.meridian_points,values:part("meridian"),scale:head.scale.meridian};
+    // Every wave at the middle of the struck surface: with a nodal diameter it is zero there.
+    const middle=head.air.waves.map((wave,i)=>factors(wave,i,[0],[0],this.meridians)[0]!);
+    this.crest=Float64Array.from({length:head.air.rank},(_,k)=>middle.reduce(
+      (s,f,i)=>s+f*this.airShapes[k*this.waves.length+i]!*head.scale.airShapes[k]!,0));
     this.a=new Float64Array(head.rank);
     this.out=head.surfaces.map(()=>new Float32Array(head.points));
     this.starts=strokes.map(s=>Math.round(s.t*RATE));

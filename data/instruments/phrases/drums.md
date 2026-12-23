@@ -14,8 +14,7 @@ given an envelope after the solve.
 | The martillo | [martillo.tsv](drums/martillo.tsv) | macho and hembra |
 
 The page opened on 22 December 2026 with the martillo. Bach followed on the 23rd,
-and both pieces in 14-karat gold. The shuffle is read and has a player,
-and is still being solved.
+both pieces in 14-karat gold, and then the shuffle.
 
 ## The readings
 
@@ -61,12 +60,20 @@ every number it uses with a label.
 
 - **Speed.** The loudness of a stroke becomes a speed on the assumption that
   loudness doubles every 10 dB and that pressure is proportional to speed.
-  The loudest stick stroke arrives at 8 m/s. One professional's stick tip
-  was measured at 1.0–1.9 m/s for *piano*, 3.5–5.2 for *mezzo-forte* and
+  One professional's stick tip was measured at 1.0–1.9 m/s for *piano*, 3.5–5.2 for *mezzo-forte* and
   7.2–10 for *forte* ([Dahl
   2011](https://vbn.aau.dk/ws/files/65339564/Dahl_J_AST_review_submi.pdf)).
-  The top speeds of the pedal beater (5 m/s), the timpani stick (4 m/s) and
-  the finger (4 m/s) are estimates.
+  The top speeds of the timpani stick (4 m/s) and the finger (4 m/s) are
+  estimates.
+- **The kit's speeds.** The shuffle was solved once as a rehearsal, and the
+  level of each gesture was measured against its speed. It grows as the speed
+  to the power 1.24 for the backbeat, 1.21 for the ghost strokes, 1.25 for the
+  pedal beater and 1.0 for the hi-hat. The speeds come from those curves, so
+  that the reading's differences in loudness are heard as such. The backbeat
+  arrives at up to 5.3 m/s, the ghost strokes at 0.8 to 2.3, the stick on the
+  hi-hat at 2.2 to 7.1 and the beater at 1.4 to 2.5. The recording was limited
+  when it was mixed: its ghost strokes lie only 8 dB under the backbeat. Here
+  they lie 16 dB under it, which is a choice.
 - **Which hand.** Every stroke names its limb, and the page draws the player
   from it. The timpanist's hands are planned ahead over the whole piece: the
   plan avoids repeating a hand quickly, crossing the hands and moving more

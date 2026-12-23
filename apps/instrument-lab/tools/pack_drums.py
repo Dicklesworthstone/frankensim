@@ -19,6 +19,9 @@ how many values it holds, how many columns it has and how often it was differenc
   slow     int16 [pictures, 7]      1 kHz: largest inner contact force, mean cavity pressure, roots of five energies
   airShapes, airMotion, airClose     the same three for the enclosed air: the pressure amplitudes [Pa] of the
                                      standing waves listed under `air`, the first of which is the uniform pressure
+  meridian                           only for a wall that tapers or curves: every wave on its half section, point by
+                                     point from the axis to the wall and from the struck end down; a wave's second
+                                     number is then its column here
 """
 import argparse
 import gzip
@@ -102,7 +105,8 @@ def pack(piece, folder, strokes, out):
                 row = where.get(start + i)
                 if row is not None:
                     close[n, i] = amplitude[row]
-        return close.reshape(-1, amplitude.shape[1])
+        # A cymbal encloses no air: a table of no columns has no rows to infer.
+        return close.reshape(len(starts) * close_frames, amplitude.shape[1])
 
     close = close_up(amplitude)
     # The enclosed air: its uniform pressure, then the standing waves the solver kept.
@@ -112,9 +116,18 @@ def pack(piece, folder, strokes, out):
     if air:
         stored = np.fromfile(probes / f"{piece}.air.f32", "<f4").reshape(len(frames), len(waves) - 1)
         pressure = np.column_stack([pressure, stored])
-    # Mean square of each wave over the volume: J_m has zero slope at the wall.
-    square = np.asarray([(1 if m == 0 else .5) * (1 if p == 0 else .5) * (jv(m, a) ** 2 * (1 - (m / a) ** 2) if a else 1)
-                         for m, p, _, a, _ in waves])
+    drawn_waves = []
+    if air and "meridians" in air:
+        # The solver scales each of these to a mean square of one; both partners of an angle share one section.
+        square, columns = np.ones(len(waves)), {}
+        for n, wave in enumerate(waves[1:]):
+            wave[1] = columns.setdefault((wave[0], wave[4]), len(columns))
+            if wave[1] == len(drawn_waves):
+                drawn_waves.append(air["meridians"][n])
+    else:
+        # Mean square of each wave over the volume: J_m has zero slope at the wall.
+        square = np.asarray([(1 if m == 0 else .5) * (1 if p == 0 else .5) * (jv(m, a) ** 2 * (1 - (m / a) ** 2) if a else 1)
+                             for m, p, _, a, _ in waves])
     air_basis, air_amplitude, air_left = shapes_of(pressure, square, AIR_RANK)
     air_motion, air_close = air_amplitude[[where[picture * i] for i in range(pictures)]], close_up(air_amplitude)
     air_peak = float(np.sqrt((pressure ** 2 @ square).max()))
@@ -134,9 +147,12 @@ def pack(piece, folder, strokes, out):
     slow = np.column_stack([blocks[:, :, 2].max(1), blocks[:, :, 3].mean(1), energy])
     where_at, scales, blob = {}, {}, b""
     # At 48 kHz a motion is smooth enough for third differences, at 1 kHz only for first ones.
-    for name, array, axis, times in (("shapes", basis, 1, 1), ("motion", motion, 0, 1), ("close", close, 0, 3),
-                                     ("touch", touch.reshape(-1, 2), 0, 3), ("slow", slow, 0, 1),
-                                     ("airShapes", air_basis, 1, 1), ("airMotion", air_motion, 0, 1), ("airClose", air_close, 0, 3)):
+    tables = [("shapes", basis, 1, 1), ("motion", motion, 0, 1), ("close", close, 0, 3),
+              ("touch", touch.reshape(-1, 2), 0, 3), ("slow", slow, 0, 1),
+              ("airShapes", air_basis, 1, 1), ("airMotion", air_motion, 0, 1), ("airClose", air_close, 0, 3)]
+    if drawn_waves:
+        tables.append(("meridian", np.asarray(drawn_waves).T, 0, 1))
+    for name, array, axis, times in tables:
         data, scale = quantize(array, axis)
         where_at[name] = [len(blob), data.size, data.shape[1], times]
         scales[name] = [float(f"{s:.7g}") for s in scale]
@@ -147,7 +163,8 @@ def pack(piece, folder, strokes, out):
     return {"piece": drawn, "surfaces": [head["surfaces"][i] for i in order], "points": points, "inner_m": inner,
             "radius_m": head["radius_m"], "rank": int(basis.shape[0]), "pictures": pictures, "strokes": len(starts),
             "stick_kg": head["stick_kg"], "motion_error": round(left, 5), "at": where_at, "scale": scales,
-            "air": {"waves": waves, "rank": int(air_basis.shape[0]), "error": round(air_left, 5), "peak_rms_pa": float(f"{air_peak:.5g}")},
+            "air": {"waves": waves, "rank": int(air_basis.shape[0]), "error": round(air_left, 5), "peak_rms_pa": float(f"{air_peak:.5g}"),
+                    **({"meridian_points": air["meridian_points"]} if drawn_waves else {})},
             "view": f"{drawn}.bin", "view_sha256": hashlib.sha256(blob).hexdigest()}
 
 

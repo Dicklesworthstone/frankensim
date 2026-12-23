@@ -1,11 +1,16 @@
-// The air inside a vessel, on a cut through its axis. The solver holds it as a list of standing waves
-// of a cylinder with the vessel's volume, the first of which is the uniform pressure; a take stores
-// the amplitude of each wave, and this file adds them up. Nothing here is animated.
+// The air inside a vessel, on a cut through its axis. The solver holds it as a list of standing waves,
+// the first of which is the uniform pressure: of a cylinder, which have a formula, or of a wall that
+// tapers or curves, which the take brings as tables. A take stores the amplitude of each wave, and this
+// file adds them up. Nothing here is animated.
 import * as T from "three";
 import {group,mesh,tau} from "../steinwayCraft";
 
-/** One standing wave: J_m(alpha r / R) {cos, sin}(m a) cos(p pi z / L), and its frequency [Hz]. */
+/** One standing wave: J_m(alpha r / R) {cos, sin}(m a) cos(p pi z / L), and its frequency [Hz]. With
+ *  tables, `p` is instead the wave's column in them. */
 export type Wave=[m:number,p:number,sine:number,alpha:number,hz:number];
+/** Waves on the half section of a wall that is not straight: rows from the struck end down, in each the
+ *  points from the axis to the wall, and at every point one value for each wave. */
+export type Meridians={points:number;values:Int16Array;scale:number[]};
 /** The drawn hollow: the inner radius and the depth of the wall at a share of the way in and down. */
 export type Hollow={radius:number;at(across:number,down:number):[r:number,depth:number]};
 
@@ -16,6 +21,27 @@ export function bessel(m:number,x:number){
   let s=0;
   for(let i=0;i<n;i++){const t=tau*(i+.5)/n;s+=Math.cos(m*t-x*Math.sin(t));}
   return s/n;
+}
+
+/** The `index`th wave without its angle, at shares `across` of the way to the wall and `down` of the depth. */
+export function factors([m,p,,alpha]:Wave,index:number,across:number[],down:number[],tables?:Meridians){
+  const out=new Float32Array(across.length*down.length).fill(1);
+  if(tables){
+    if(!index)return out;
+    const {points:n,values,scale}=tables,columns=scale.length;
+    const cell=(share:number):[number,number]=>{const x=share*(n-1),i=Math.min(Math.floor(x),n-2);return[i,x-i];};
+    down.forEach((d,j)=>{
+      const [row,v]=cell(d);
+      across.forEach((a,i)=>{
+        const [col,u]=cell(a),at=(r:number,c:number)=>values[(r*n+c)*columns+p]!;
+        out[j*across.length+i]=scale[p]!*((1-v)*((1-u)*at(row,col)+u*at(row,col+1))+v*((1-u)*at(row+1,col)+u*at(row+1,col+1)));
+      });
+    });
+    return out;
+  }
+  const wide=across.map(a=>bessel(m,alpha*a));
+  down.forEach((d,j)=>{const f=Math.cos(p*Math.PI*d);wide.forEach((w,i)=>out[j*across.length+i]=w*f);});
+  return out;
 }
 
 const high=new T.Color(0xff8a2a),low=new T.Color(0x27b8d8),rest=new T.Color(0xf4efe4);
@@ -52,18 +78,12 @@ export class Section{
     this.group.visible=false;
   }
   /** Take the list of waves of a take. The factors are worked out once. */
-  hold(waves:Wave[]){
+  hold(waves:Wave[],tables?:Meridians){
     if(waves===this.waves)return;
     this.waves=waves;
-    const row=ACROSS+1,size=row*(DOWN+1);
-    this.table=new Float32Array(waves.length*size);
-    waves.forEach(([m,p,,alpha],w)=>{
-      const across=Float64Array.from({length:row},(_,i)=>bessel(m,alpha*i/ACROSS));
-      for(let j=0;j<=DOWN;j++){
-        const down=Math.cos(p*Math.PI*j/DOWN);
-        for(let i=0;i<row;i++)this.table[w*size+j*row+i]=across[i]!*down;
-      }
-    });
+    const shares=(n:number)=>Array.from({length:n+1},(_,i)=>i/n),across=shares(ACROSS),down=shares(DOWN);
+    this.table=new Float32Array(waves.length*across.length*down.length);
+    waves.forEach((wave,w)=>this.table.set(factors(wave,w,across,down,tables),w*across.length*down.length));
   }
   /** Turn the cut towards an eye given in the vessel's own frame, in the steps a film's spokes allow.
    *  Returns the spoke in the middle of the half that stays. */

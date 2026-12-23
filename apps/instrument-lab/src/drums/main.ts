@@ -52,6 +52,8 @@ function lessonFor(v:View,p:Piece,gold=false){
     if(/^bongo/.test(p))return "The shell is open below. As the skin sinks it pushes air out of the lower mouth, so the two ends sound against each other and partly cancel. That is why a small open drum can sing on its lowest note.";
     if(/^kettle/.test(p))return "The bowl is closed. A shape that pushes the whole skin down has to squeeze the air, and it dies quickly. A shape that sinks on one side while the other rises only moves the air across, and it carries the note.";
   }
+  if(v==="energy"&&/^(hihat|crash|ride|splash)$/.test(p))return "Bronze loses little inside itself, so a free cymbal rings on. How fast it fades by itself is an estimate put into the solve, heat and sound together. What empties a hi-hat at once is the foot: the pressed edges rub and knock the motion out of each other.";
+  if(v==="spectrum"&&!/^(kettle|bongo)/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The kick holds the bottom and the tom sings one note above it. The snare’s wires and the cymbals have no note: they spread each stroke over thousands of weak partials, far up to the right.";
   return views[v][3].replace("The stick","The "+tool(p));
 }
 const symbols:Record<View,string>={
@@ -239,7 +241,9 @@ function readout(sample:number){
     plotted=readingPlot(mo,3,"J",sample,1.2);
     const e=(k:number)=>mo.reading(2+k,sample);
     write("plotName","Energy in the surfaces");write("plotValue",unit(e(1),"J"));
-    facts([["Moving",unit(e(0),"J")],["Radiated so far",unit(e(2),"J")],["Turned to heat in it",unit(e(3),"J")],...e(4)>0?[["Other damping",unit(e(4),"J")] as [string,string]]:[]]);
+    // Only the losses the solver books for this surface: a cymbal's own fading is one estimate, not booked by kind.
+    const kept:[string,number][]=[["Radiated so far",e(2)],["Turned to heat in it",e(3)],["Other damping",e(4)]];
+    facts([["Moving",unit(e(0),"J")],...kept.filter(([,x])=>x>0).map(([k,x]):[string,string]=>[k,unit(x,"J")])]);
   }else{
     plotted=strikePlot(mo,s,sample);
     const t=tool(s.piece);
@@ -287,7 +291,7 @@ function dress(set:DrumSet,eye:Camera){
     if(view==="air"&&p===piece){
       // White is the room's own pressure; the colours end at twice the loudest moment's mean square root.
       const {air}=set.vessels[p]!;
-      air.hold(m.head.air.waves);air.paint(m.air(sample),2*m.head.air.peak_rms_pa);
+      air.hold(m.head.air.waves,m.meridians);air.paint(m.air(sample),2*m.head.air.peak_rms_pa);
     }
   }
   set.openHat(.002);

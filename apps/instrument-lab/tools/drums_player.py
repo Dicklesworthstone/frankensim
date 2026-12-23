@@ -30,7 +30,6 @@ TOP_SPEED = {
     # Measured range: one professional's stick tip arrives at 1.0-1.9 (p), 3.5-5.2 (mf) and
     # 7.2-10 m/s (f). Dahl, Acoust. Sci. Tech. 32 (2011) 168, Fig. 2.
     "stick": 8.0,
-    "beater": 5.0,  # estimate: pedal beater
     "mallet": 4.0,  # estimate; the mallet was measured at 1.4 m/s (Rhaouti et al. 1999)
 }
 # The flesh of a hand stiffens as it is pressed, so a slower blow is also a longer and duller one: in the
@@ -40,7 +39,13 @@ TOP_SPEED = {
 # (power, speed at loudness 100: as loud as an open stroke on the macho at 4 m/s, itself an estimate, since
 # no measured speed of a bare hand was found). The hembra's strokes in a performance are too much alike for that:
 # "low" comes from single strokes from rest at 2.2 to 5.0 m/s, which follow their law within 0.3 dB.
-REHEARSED = {"finger": (2.92, 4.00), "muted": (2.61, 4.86), "tips": (4.39, 2.54), "thumb": (3.74, 3.05), "low": (2.90, 3.96)}
+# A wooden stick's laws are flatter: level per speed was read stroke by stroke from one solved shuffle, each voice in
+# its own band. The backbeat is a choice, 5 m/s, inside the measured mf of one professional (3.5-5.2 m/s, Dahl, above):
+# from there down to the ghosts at 1.7 m/s the solve gives the 15 dB the reading asks for. The hats lie 33 dB under the
+# backbeat even at the 4 m/s asked of them here; the recording has them louder, and its sound is strongly limited.
+REHEARSED = {"finger": (2.92, 4.00), "muted": (2.61, 4.86), "tips": (4.39, 2.54), "thumb": (3.74, 3.05), "low": (2.90, 3.96),
+             "backbeat": (1.24, 5.0), "ghost": (1.21, 7.1), "tom": (1.2, 4.6), "beater": (1.25, 3.3),
+             "hat": (1.0, 13.0), "open-hat": (1.0, 9.0)}
 
 
 def speed(kind, loudness):
@@ -229,9 +234,9 @@ def kit(rows, score):
             score.strike(t, "kick", 0.0, 0.0, speed("beater", loudness), "foot")
         elif voice == "snare":
             x, y = (0.02, 0.01) if gesture == "accent" else (0.05, -0.05)  # estimate
-            score.strike(t, drum, x + (0.03 if hand == "right" else -0.03) * fill, y, speed("stick", loudness), hand)
+            score.strike(t, drum, x + (0.03 if hand == "right" else -0.03) * fill, y, speed("backbeat" if gesture == "accent" else "ghost", loudness), hand)
         elif voice in ("high-tom", "low-tom"):
-            score.strike(t, drum, 0.04 if hand == "right" else -0.04, 0.02, speed("stick", loudness), hand)
+            score.strike(t, drum, 0.04 if hand == "right" else -0.04, 0.02, speed("tom", loudness), hand)
         elif voice == "hat":
             if gesture == "foot":
                 press(t - 0.02, "tight")
@@ -239,7 +244,8 @@ def kit(rows, score):
                 press(t - 0.035, gesture)
                 # The bow of the top cymbal; an open stroke reaches nearer the edge. Estimate.
                 r = 0.165 if gesture == "open" else 0.13
-                score.strike(t, "hihat", r * near["hihat"][0], r * near["hihat"][1], speed("stick", loudness), "right")
+                score.strike(t, "hihat", r * near["hihat"][0], r * near["hihat"][1],
+                             speed("open-hat" if gesture == "open" else "hat", loudness), "right")
         elif voice == "crash":
             score.strike(t, "crash", 0.20 * near["crash"][0], 0.20 * near["crash"][1], speed("stick", loudness), "right")
         else:

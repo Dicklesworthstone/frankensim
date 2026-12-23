@@ -105,6 +105,10 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
     const knee=hip.clone().addScaledVector(line,along).addScaledVector(guide,sqrt(Math.max(0,THIGH*THIGH-along*along)));
     knees.push(knee.clone().sub(hip));shins.push(ankle.sub(knee));
   }
+  const legs=([0,1] as const).flatMap(k=>{
+    const hip=hips.clone().add(v(k?.075:-.075,0,0)),knee=hip.clone().add(knees[k]!);
+    return [.35,.7,1].map(t=>hip.clone().lerp(knee,t)).concat([.35,.7].map(t=>knee.clone().addScaledVector(shins[k]!,t)));
+  });
   const pose={left:{shoulder:v(),elbow:v()},right:{shoulder:v(),elbow:v()}};
   const sit=seatedPlayer(root,{left:mid.clone().addScaledVector(right,-BREADTH),right:mid.clone().addScaledVector(right,BREADTH),up,
     jaw:mid.clone().add(offset(0,.112,.145)),crown:offset(0,.34,.94),look:offset(0,.94,-.34),
@@ -124,7 +128,8 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
       const to=gaze.clone().sub(mid),yaw=clamp(.32*atan2(to.x,Math.max(.25,-to.z)),-.4,.4),across=v(cos(yaw),0,sin(yaw));
       // The body never stands between the viewer and the drums; then only the forearms are left, fading out.
       camera.getWorldPosition(eye);far.copy(gaze);
-      const clear=sight(eye,far,chestAt)>.36&&eye.distanceTo(chestAt)>.62;
+      const clear=sight(eye,far,chestAt)>.36&&eye.distanceTo(chestAt)>.62&&
+        !legs.some(p=>eye.distanceTo(p)<.6&&(eye.distanceTo(p)<.24||sight(eye,far,p)<.2));
       for(const side of sides){
         const s=side==="left"?-1:1,reach=sticks.hands[side],shoulder=mid.clone().addScaledVector(across,s*BREADTH);
         const hand=hands[side],{whole,faded}=sleeves[side],sleeve=clear?whole:faded;
@@ -137,7 +142,12 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
           const arm=reachFor(wrist,joint,guide);
           hand.group.position.copy(wrist);hand.group.quaternion.copy(p.turn);
           hand.pose(p.grasp,arm.elbow.clone().sub(wrist).applyQuaternion(p.turn.clone().invert()));
-          suitSleeve(sleeve,wrist,arm.elbow,arm.shoulder,v(1,0,0).applyQuaternion(p.turn),!clear);
+          // From close by, the arm that reaches across to another drum would hide this one.
+          const crossing=!clear&&[.25,.6,1].some(t=>{
+            const at=wrist.clone().lerp(arm.elbow,t).multiplyScalar(.001);
+            return sight(eye,far,at)<.13&&eye.distanceTo(at)<eye.distanceTo(far)-.12;
+          });
+          if(!crossing)suitSleeve(sleeve,wrist,arm.elbow,arm.shoulder,v(1,0,0).applyQuaternion(p.turn),!clear);
           pose[side].shoulder.copy(arm.shoulder).multiplyScalar(.001);pose[side].elbow.copy(arm.elbow).multiplyScalar(.001);
         }else{pose[side].shoulder.copy(shoulder);pose[side].elbow.copy(shoulder).add(v(0,-.3,0));}
         whole.finish();faded.finish();
