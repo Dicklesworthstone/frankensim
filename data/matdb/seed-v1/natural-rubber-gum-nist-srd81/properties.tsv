@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	srd81	Pure gum rubber sheet, 948 to 1005 kg/m3, commercial, 21 of the 47 rows amber sheet of 35 to 45 durometer	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards (ASTM C177 where the table names a method); a straight line fitted by least squares to the rows named here	All 47 rows of the material Rubber, Pure Gum with a stated density. Converted from Btu in/(h ft2 F) and degrees Fahrenheit. They were measured from 1953 to 1982 at mean temperatures of 255 to 328 K. No row lies more than 5.8 percent above the line or 5.0 percent below it; 4 rows carry the entry 1 in the table's uncertainty column, the others none. Rubber filled with carbon black or minerals conducts more. The same table has 0.150 to 0.154 W/(m K) at 294 to 296 K for gum rubber that the Bureau mixed itself from natural rubber, zinc oxide and sulphur.
+curve	conductivity	srd81	thermal_conductivity	temperature	K	W/m/K	256:0.15587,328:0.15264	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	256	328	K

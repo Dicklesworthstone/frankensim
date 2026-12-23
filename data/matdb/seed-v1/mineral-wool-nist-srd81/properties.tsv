@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	srd81	Mineral wool and rock wool, 20 blankets and 5 loose fills, 58 to 104 kg/m3	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards (ASTM C177 where the table names a method); a straight line fitted by least squares to the rows named here	All 25 rows of the materials Mineral Wool and Rock Wool with a density of 55 to 105 kg/m3. Converted from Btu in/(h ft2 F) and degrees Fahrenheit. They were measured from 1936 to 1958 at mean temperatures of 279 to 311 K. No row lies more than 7.9 percent above the line or 9.8 percent below it; the table states no uncertainty. Only row 686 lies below 293 K, at 279 K; it is in the fit, and the card ends at 293 K. Lighter wool conducts more, up to 0.048 W/(m K) at 297 K at 35 kg/m3.
+curve	conductivity	srd81	thermal_conductivity	temperature	K	W/m/K	293:0.03671,309:0.03913	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	309	K

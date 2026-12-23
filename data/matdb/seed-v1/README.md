@@ -5054,3 +5054,41 @@ and no expansion: Argonne's equation gives 18.6e-6 per K at 300 K, NIST's curve
 ```bash
 cargo run -p xtask -- matdb-catalog --search stainless-316-316l-nasa-cr-54151 --property thermal-conductivity --at temperature=323.15
 ```
+
+## Boards, cork, mineral wool and rubber as NIST measured them
+
+Seven cards of `thermal-conductivity` alone, over temperatures at which buildings
+and packing are used. Six are straight lines through measurements in NIST's
+database SRD 81, taken with one guarded hot plate between 1933 and 1982; each
+manifest names its rows. The last is the certificate of a glass-fibre board that
+NIST sells as a reference.
+
+| Bundle | Range | W/(m K) at 20 C | Measurements | Scatter about the line |
+| --- | --- | ---: | ---: | --- |
+| [`plywood-dry-nist-srd81`](plywood-dry-nist-srd81/manifest.tsv) | 278 to 320 K | 0.109 | 9 | -3.1 to +3.7 % |
+| [`plywood-10-percent-water-nist-srd81`](plywood-10-percent-water-nist-srd81/manifest.tsv) | 278 to 294 K | 0.131 | 3 | -0.2 to +0.3 % |
+| [`corkboard-nist-srd81`](corkboard-nist-srd81/manifest.tsv) | 267 to 327 K | 0.040 | 107 | -4.5 to +4.3 % |
+| [`mineral-wool-nist-srd81`](mineral-wool-nist-srd81/manifest.tsv) | 293 to 309 K | 0.037 | 25 | -9.8 to +7.9 % |
+| [`wood-fiberboard-nist-srd81`](wood-fiberboard-nist-srd81/manifest.tsv) | 278 to 322 K | 0.051 | 110 | -11.5 to +14.7 % |
+| [`natural-rubber-gum-nist-srd81`](natural-rubber-gum-nist-srd81/manifest.tsv) | 256 to 328 K | 0.154 | 47 | -5.0 to +5.8 % |
+| [`glass-fiber-board-nist-srm1450e`](glass-fiber-board-nist-srm1450e/manifest.tsv) | 280 to 360 K, 110 to 154 kg/m3 | 0.032 at 130 kg/m3 | certified | 1 % (k = 2) |
+
+The scatter is not an uncertainty: the database states none for these rows (four
+of the rubber rows carry a 1), so the six cards say `unstated`. They describe the
+products that were tested, most of them sold before 1960. The three measurements
+of moist plywood are one sample, which is why they agree so well. In wool, cork
+and fibre the number holds all heat that crossed the board, through its air too.
+
+Compared, not used: a plywood that the laboratory of FSRI dried conducts 9 to 12
+percent less than the dry card, one tested as delivered 13 percent less than the
+moist card, and the maker of `wisa-spruce-plywood-18mm-upm001-2026` declares 0.13.
+
+Left out of SRD 81 on purpose: glass, acrylic, polyethylene and PTFE, because two
+samples of one glass (Pyrex 7740) read 0.73 W/(m K) at 6 mm and 1.1 at 25 mm. The
+table does not say why; poor contact between a hard sheet and the plates would do
+it. Gypsum board and gravel concrete were measured at one temperature only.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search nist-srd81 --property thermal-conductivity --at temperature=293.15
+cargo run -p xtask -- matdb-catalog --search srm1450e --property thermal-conductivity --at temperature=300 --at bulk-density=130 --at source-lot-srm1450e=1
+```

@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	srd81	Insulating board of wood fibre, 203 to 327 kg/m3	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards (ASTM C177 where the table names a method); a straight line fitted by least squares to the rows named here	All 110 rows of the material Fiberboard, Wood with a density of 200 to 330 kg/m3. Converted from Btu in/(h ft2 F) and degrees Fahrenheit. They were measured from 1933 to 1957 at mean temperatures of 278 to 332 K. No row lies more than 14.7 percent above the line or 11.5 percent below it; the table states no uncertainty. Denser board conducts more, about 1 percent for 10 kg/m3. 73 rows state their water, at most 3.6 percent by weight. Three rows lie near 278 K and six near 322 K; one at 332 K is in the fit, and the card ends at 322 K.
+curve	conductivity	srd81	thermal_conductivity	temperature	K	W/m/K	278:0.04988,322:0.05363	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	278	322	K

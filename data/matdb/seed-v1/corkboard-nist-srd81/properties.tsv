@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	srd81	Corkboard of 101 to 139 kg/m3	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards (ASTM C177 where the table names a method); a straight line fitted by least squares to the rows named here	All 107 rows of the material Corkboard with a density of 100 to 150 kg/m3. Converted from Btu in/(h ft2 F) and degrees Fahrenheit. They were measured from 1936 to 1957 at mean temperatures of 267 to 328 K. No row lies more than 4.3 percent above the line or 4.5 percent below it; the table states no uncertainty. Denser board conducts more: 1.3 percent for 10 kg/m3 within the group, and 0.044 W/(m K) at 296 K for one board of 215 kg/m3.
+curve	conductivity	srd81	thermal_conductivity	temperature	K	W/m/K	267:0.03768,327:0.04387	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	267	327	K

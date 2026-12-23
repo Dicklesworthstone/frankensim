@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v9
+pack_id	glass-fiber-board-nist-srm1450e
+redistribution	permitted	Work of the United States Government; numerical relation from the NIST certificate, with attribution retained
+citation	NIST, Certificate of Standard Reference Material 1450e, Thermal Conductivity - Fibrous Glass Board, 28 April 2020, pp. 1-2, https://tsapps.nist.gov/srmext/certificates/1450e.pdf
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nist-srm1450e	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature
+axis	bulk_density	bulk-density	dimensional
+axis	source_lot_srm1450e	source-lot-srm1450e	dimensional

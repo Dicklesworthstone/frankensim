@@ -1,0 +1,7 @@
+frankensim.matdb-source.v3
+observation	certificate	NIST SRM 1450e, semi-rigid board of glass fibre and phenolic binder, 25 mm, supplied by Quiet Core, Incorporated	NIST 500 mm guarded hot plate, ASTM C177, 15 pairs of specimens at five mean temperatures from 280 to 360 K, 25 K across the board	Certified: conductivity = -0.00197313 + 0.0000199227 density + 0.000107923 temperature in SI units, for 110 to 154 kg/m3 and 280 to 360 K, within 1.0 percent (k = 2) for this lot. The four corners are exact values of that plane, not measurements; the two triangles reproduce it. The certified temperature is the mean of the specimen; because the relation is straight in temperature it is also the conductivity at a point. Another maker's board is another material: 130 measurements of 1959 to 1981 on older lots of 110 to 130 kg/m3 (NIST SRD 81) lie 2.5 percent below to 8.5 percent above it, 1.1 percent above on average.
+surface2d	conductivity	certificate	thermal_conductivity	temperature	K	bulk_density	kg/m3	W/m/K	280:110:0.030436807,360:110:0.039070647,280:154:0.0313134058,360:154:0.0399472458	0:1:2,1:3:2	linear
+uncertainty	conductivity	relative	0.01	1	not-given	-
+validity	conductivity	temperature	280	360	K
+validity	conductivity	bulk_density	110	154	kg/m3
+validity	conductivity	source_lot_srm1450e	1	1	1

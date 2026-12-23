@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	srd81	Plywood kept at 79 percent relative humidity, 9.8 to 10.9 percent water by weight, two 16 mm sheets glued together, species not stated	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards (ASTM C177 where the table names a method); a straight line fitted by least squares to the rows named here	Rows 647, 649 and 652, all of sample 4. Converted from Btu in/(h ft2 F) and degrees Fahrenheit. They were measured from 1948 to 1949 at mean temperatures of 277 to 295 K. No row lies more than 0.3 percent above the line or 0.2 percent below it; the table states no uncertainty. Dry, sample 4 conducted 14 percent less (rows 620 and 621). Not an input: FSRI measured 0.113 W/(m K) at 288 K on another plywood as delivered, 13 percent less.
+curve	conductivity	srd81	thermal_conductivity	temperature	K	W/m/K	278:0.12651,294:0.13110	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	278	294	K

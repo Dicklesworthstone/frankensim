@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	srd81	Dry plywood, 18 to 38 mm thick, species not stated	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards (ASTM C177 where the table names a method); a straight line fitted by least squares to the rows named here	Rows 561, 586, 620, 621, 1253, 1254, 1255, 1256 and 1257: every plywood row with a stated density and at most 0.4 percent water by weight; row 586 states no water. Converted from Btu in/(h ft2 F) and degrees Fahrenheit. They were measured from 1948 to 1960 at mean temperatures of 278 to 320 K. No row lies more than 3.7 percent above the line or 3.1 percent below it; the table states no uncertainty. Not an input: the laboratory of FSRI measured 0.095 W/(m K) at 288 K and 0.102 at 318 K on another dried plywood, 9 to 12 percent less. Indoors plywood holds water and conducts more.
+curve	conductivity	srd81	thermal_conductivity	temperature	K	W/m/K	278:0.10613,320:0.11298	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	278	320	K
