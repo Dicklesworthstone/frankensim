@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	mahogany-honduras-brancheriau2010
+redistribution	permitted	Individual numerical facts with attribution. No article text, illustrations or tables reproduced. No reuse licence for article content is asserted.
+citation	L. Brancheriau, C. Kouchade and I. Brémaud (2010), Internal friction measurement of tropical species by various acoustic methods, Journal of Wood Science 56, 371–379, https://doi.org/10.1007/s10086-010-1111-8 Table 1, specimen 14440, and experimental methodology.
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	relative_humidity	relative_humidity	dimensional
+axis	mode_number	mode_number	dimensional

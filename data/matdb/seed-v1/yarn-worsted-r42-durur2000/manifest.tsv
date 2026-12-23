@@ -1,0 +1,11 @@
+frankensim.matdb-manifest.v3
+pack_id	yarn-worsted-r42-durur2000
+redistribution	permitted	Attributed numerical facts only. No thesis pages, text or artwork.
+citation	G. Durur (2000), Cross winding of yarn packages. PhD thesis, University of Leeds, §3.2.2, Table 3.2, p. 81. https://etheses.whiterose.ac.uk/id/eprint/4047/
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	normal_force	normal_force	dimensional
+axis	layer_count	layer_count	dimensional
+axis	intersection_count	intersection_count	dimensional
+axis	compression_rate_known	compression_rate_known	dimensional
+axis	yarn_tension_known	yarn_tension_known	dimensional

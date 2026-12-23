@@ -1,0 +1,26 @@
+frankensim.matdb-source.v1
+observation	apparatus-renner14	Renner hammer No. 14 (Bb1) with its core and felt, on a rigid titanium shank. Thickness, density, preload history, T and RH not reported for Fig. 4.	Impact on a rigid piezoelectric sensor, optical compression measurement. Launch speeds from the preset heights in Section 4, accuracy +/-0.01 m/s. Use nominal speeds only.	GRAPH-READ, fixture-only. Measured markers in Fig. 4c confirmed against 4a and 4b. Reading bounds +/-0.013 mm and +/-0.85 N (digitization.tsv). Separate instrument limits in Section 3 include force calibration 11.5 +/-0.7 N/V and a compression error under 0.06 mm near 1 mm. No combined uncertainty stated. Partial branches omit the reversal. No intrinsic stress-strain curve, full loop energy or transfer to a mallet.
+curve	loading-0p74	apparatus-renner14	hammer_loading_force_apparatus_effective	compression	mm	N	0.36825:3.7102,0.42381:6.4664,0.45397:8.2686,0.48413:10.2827,0.51111:12.4028,0.53968:14.5230,0.59206:18.2332,0.64921:20.9894	tabulated
+uncertainty	loading-0p74	unstated	-	-	-	-
+validity	loading-0p74	compression	0.36825	0.64921	mm
+validity	loading-0p74	strike_speed	0.74	0.74	m/s
+curve	unloading-0p74	apparatus-renner14	hammer_unloading_force_apparatus_effective	compression	mm	N	0.45556:1.1661,0.56508:3.0742,0.63333:5.4064,0.66984:7.8445,0.69683:12.0848	tabulated
+uncertainty	unloading-0p74	unstated	-	-	-	-
+validity	unloading-0p74	compression	0.45556	0.69683	mm
+validity	unloading-0p74	strike_speed	0.74	0.74	m/s
+curve	loading-1p00	apparatus-renner14	hammer_loading_force_apparatus_effective	compression	mm	N	0.34762:3.8163,0.40635:6.9965,0.46667:11.6608,0.52857:17.5972,0.58730:23.9576,0.64127:29.3640,0.72063:34.2403	tabulated
+uncertainty	loading-1p00	unstated	-	-	-	-
+validity	loading-1p00	compression	0.34762	0.72063	mm
+validity	loading-1p00	strike_speed	1.00	1.00	m/s
+curve	unloading-1p00	apparatus-renner14	hammer_unloading_force_apparatus_effective	compression	mm	N	0.50159:1.0601,0.62698:3.4982,0.69048:5.9364,0.73968:9.6466,0.77302:14.8410	tabulated
+uncertainty	unloading-1p00	unstated	-	-	-	-
+validity	unloading-1p00	compression	0.50159	0.77302	mm
+validity	unloading-1p00	strike_speed	1.00	1.00	m/s
+curve	loading-1p31	apparatus-renner14	hammer_loading_force_apparatus_effective	compression	mm	N	0.38730:6.7845,0.46667:13.6749,0.54762:23.6396,0.62698:34.6643,0.69683:44.0989,0.75238:50.6714,0.79524:52.6855	tabulated
+uncertainty	loading-1p31	unstated	-	-	-	-
+validity	loading-1p31	compression	0.38730	0.79524	mm
+validity	loading-1p31	strike_speed	1.31	1.31	m/s
+curve	unloading-1p31	apparatus-renner14	hammer_unloading_force_apparatus_effective	compression	mm	N	0.59206:0.9541,0.68730:3.1802,0.72540:4.9823,0.75873:7.3145,0.78889:10.2827,0.81746:13.6749,0.85873:23.1095	tabulated
+uncertainty	unloading-1p31	unstated	-	-	-	-
+validity	unloading-1p31	compression	0.59206	0.85873	mm
+validity	unloading-1p31	strike_speed	1.31	1.31	m/s

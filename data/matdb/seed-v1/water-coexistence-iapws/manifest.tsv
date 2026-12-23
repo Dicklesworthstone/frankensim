@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	water-coexistence-iapws
+redistribution	permitted	IAPWS authorizes publication with attribution on p. 1 of both releases. Selected verification values in SI units.
+citation	International Association for the Properties of Water and Steam, R10-06(2009), revised Ice Ih equation of state, Table 6 and p. 8, https://iapws.org/technical-guidance/release/Ice-2009.download and R7-97(2012), revised industrial water and steam formulation, Eq. 31 and Table 36, https://iapws.org/technical-guidance/release/IF97-Rev.download
+license	IAPWS-Publication-With-Attribution
+source	primary	properties.tsv	material-tsv-v1
+property	melting_temperature	melting_temperature	absolute-temperature
+property	boiling_temperature	boiling_temperature	absolute-temperature
+axis	pressure	pressure	pressure
+axis	temperature	temperature	absolute-temperature

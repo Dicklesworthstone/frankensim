@@ -1,0 +1,134 @@
+frankensim.matdb-source.v1
+observation	dispersion	SCHOTT BOROFLOAT 33 floated borosilicate. Temperature and heat treatment unspecified.	Nine printed dispersion lines spanning 296.7 to 852.1 nm. Excludes the extrapolated 248.3 nm point.	Optical reference model only. Treat printed wavelengths as vacuum and indices as absolute with exterior index 1. These conventions are approximations. No thermal, annealing, birefringence or common-specimen claim.
+observation	transmission	BOROFLOAT 33 reference plates. Nominal thickness. Float finish represented by smooth uncoated faces.	External transmission, plot centers at the dispersion lines. Assume normal incidence and collection of all transmitted rays. PDF SHA256 021f20d6271d3921e57373d4c5630c635261be7449584cf7c6bf30ab1146ed90.	Use page 1 UV plot for 296.7 and 365 nm, page 2 comparison plots for 435.8 through 643.8 nm, page 1 broadband plot at 852.1 nm. Linear grid from left/right extent and 0/100 percent rules. Read to 0.01 percentage point. Half stroke alone is about 0.37 percentage point vertically and 0.34, 1.22 and 5.70 nm horizontally, respectively. Differences near transparency can be smaller than line width. Experimental errors and detector response unknown.
+observation	attenuation	Effective bulk attenuation inferred only from the nominal 3.3 mm plate.	With R=((n-1)/(n+1))^2, B=(1-R)^2 and external fraction T, invert the incoherent bounce sum. a=2T/(B+sqrt(B^2+4R^2T^2)), alpha=-ln(a)/0.0033 in power nepers per metre.	Derived from plotted transmission. Carry digits for reproduction only. Unresolved weak absorption, scattering and face losses cannot be separated experimentally. Other thicknesses are independent of this inversion. At 296.7 nm extrapolation to 11 mm overpredicts transmission by about 7 percentage points. No guarantee between lines or at other thicknesses.
+scalar	line-0	dispersion	optical_spectral_wavelength_0_m	296.7	nm	constant
+uncertainty	line-0	unstated	-	-	-	-
+validity	line-0	model_smooth_uncoated	1	1	1
+validity	line-0	heat_treatment_known	0	0	1
+scalar	index-0	dispersion	optical_spectral_dielectric_eta_0	1.504	1	constant
+uncertainty	index-0	unstated	-	-	-	-
+validity	index-0	model_smooth_uncoated	1	1	1
+validity	index-0	heat_treatment_known	0	0	1
+scalar	alpha-0	attenuation	optical_spectral_absorption_per_m_0	120.020224323	m^-1	constant
+uncertainty	alpha-0	unstated	-	-	-	-
+validity	alpha-0	model_smooth_uncoated	1	1	1
+validity	alpha-0	heat_treatment_known	0	0	1
+scalar	line-1	dispersion	optical_spectral_wavelength_1_m	365	nm	constant
+uncertainty	line-1	unstated	-	-	-	-
+validity	line-1	model_smooth_uncoated	1	1	1
+validity	line-1	heat_treatment_known	0	0	1
+scalar	index-1	dispersion	optical_spectral_dielectric_eta_1	1.489	1	constant
+uncertainty	index-1	unstated	-	-	-	-
+validity	index-1	model_smooth_uncoated	1	1	1
+validity	index-1	heat_treatment_known	0	0	1
+scalar	alpha-1	attenuation	optical_spectral_absorption_per_m_1	1.660140218	m^-1	constant
+uncertainty	alpha-1	unstated	-	-	-	-
+validity	alpha-1	model_smooth_uncoated	1	1	1
+validity	alpha-1	heat_treatment_known	0	0	1
+scalar	line-2	dispersion	optical_spectral_wavelength_2_m	435.8	nm	constant
+uncertainty	line-2	unstated	-	-	-	-
+validity	line-2	model_smooth_uncoated	1	1	1
+validity	line-2	heat_treatment_known	0	0	1
+scalar	index-2	dispersion	optical_spectral_dielectric_eta_2	1.48	1	constant
+uncertainty	index-2	unstated	-	-	-	-
+validity	index-2	model_smooth_uncoated	1	1	1
+validity	index-2	heat_treatment_known	0	0	1
+scalar	alpha-2	attenuation	optical_spectral_absorption_per_m_2	0.711964462	m^-1	constant
+uncertainty	alpha-2	unstated	-	-	-	-
+validity	alpha-2	model_smooth_uncoated	1	1	1
+validity	alpha-2	heat_treatment_known	0	0	1
+scalar	line-3	dispersion	optical_spectral_wavelength_3_m	480	nm	constant
+uncertainty	line-3	unstated	-	-	-	-
+validity	line-3	model_smooth_uncoated	1	1	1
+validity	line-3	heat_treatment_known	0	0	1
+scalar	index-3	dispersion	optical_spectral_dielectric_eta_3	1.477	1	constant
+uncertainty	index-3	unstated	-	-	-	-
+validity	index-3	model_smooth_uncoated	1	1	1
+validity	index-3	heat_treatment_known	0	0	1
+scalar	alpha-3	attenuation	optical_spectral_absorption_per_m_3	0.613946205	m^-1	constant
+uncertainty	alpha-3	unstated	-	-	-	-
+validity	alpha-3	model_smooth_uncoated	1	1	1
+validity	alpha-3	heat_treatment_known	0	0	1
+scalar	line-4	dispersion	optical_spectral_wavelength_4_m	546.1	nm	constant
+uncertainty	line-4	unstated	-	-	-	-
+validity	line-4	model_smooth_uncoated	1	1	1
+validity	line-4	heat_treatment_known	0	0	1
+scalar	index-4	dispersion	optical_spectral_dielectric_eta_4	1.473	1	constant
+uncertainty	index-4	unstated	-	-	-	-
+validity	index-4	model_smooth_uncoated	1	1	1
+validity	index-4	heat_treatment_known	0	0	1
+scalar	alpha-4	attenuation	optical_spectral_absorption_per_m_4	0.526261512	m^-1	constant
+uncertainty	alpha-4	unstated	-	-	-	-
+validity	alpha-4	model_smooth_uncoated	1	1	1
+validity	alpha-4	heat_treatment_known	0	0	1
+scalar	line-5	dispersion	optical_spectral_wavelength_5_m	587.6	nm	constant
+uncertainty	line-5	unstated	-	-	-	-
+validity	line-5	model_smooth_uncoated	1	1	1
+validity	line-5	heat_treatment_known	0	0	1
+scalar	index-5	dispersion	optical_spectral_dielectric_eta_5	1.471	1	constant
+uncertainty	index-5	unstated	-	-	-	-
+validity	index-5	model_smooth_uncoated	1	1	1
+validity	index-5	heat_treatment_known	0	0	1
+scalar	alpha-5	attenuation	optical_spectral_absorption_per_m_5	0.449638725	m^-1	constant
+uncertainty	alpha-5	unstated	-	-	-	-
+validity	alpha-5	model_smooth_uncoated	1	1	1
+validity	alpha-5	heat_treatment_known	0	0	1
+scalar	line-6	dispersion	optical_spectral_wavelength_6_m	632.8	nm	constant
+uncertainty	line-6	unstated	-	-	-	-
+validity	line-6	model_smooth_uncoated	1	1	1
+validity	line-6	heat_treatment_known	0	0	1
+scalar	index-6	dispersion	optical_spectral_dielectric_eta_6	1.47	1	constant
+uncertainty	index-6	unstated	-	-	-	-
+validity	index-6	model_smooth_uncoated	1	1	1
+validity	index-6	heat_treatment_known	0	0	1
+scalar	alpha-6	attenuation	optical_spectral_absorption_per_m_6	0.264895622	m^-1	constant
+uncertainty	alpha-6	unstated	-	-	-	-
+validity	alpha-6	model_smooth_uncoated	1	1	1
+validity	alpha-6	heat_treatment_known	0	0	1
+scalar	line-7	dispersion	optical_spectral_wavelength_7_m	643.8	nm	constant
+uncertainty	line-7	unstated	-	-	-	-
+validity	line-7	model_smooth_uncoated	1	1	1
+validity	line-7	heat_treatment_known	0	0	1
+scalar	index-7	dispersion	optical_spectral_dielectric_eta_7	1.47	1	constant
+uncertainty	index-7	unstated	-	-	-	-
+validity	index-7	model_smooth_uncoated	1	1	1
+validity	index-7	heat_treatment_known	0	0	1
+scalar	alpha-7	attenuation	optical_spectral_absorption_per_m_7	0.29742059	m^-1	constant
+uncertainty	alpha-7	unstated	-	-	-	-
+validity	alpha-7	model_smooth_uncoated	1	1	1
+validity	alpha-7	heat_treatment_known	0	0	1
+scalar	line-8	dispersion	optical_spectral_wavelength_8_m	852.1	nm	constant
+uncertainty	line-8	unstated	-	-	-	-
+validity	line-8	model_smooth_uncoated	1	1	1
+validity	line-8	heat_treatment_known	0	0	1
+scalar	index-8	dispersion	optical_spectral_dielectric_eta_8	1.465	1	constant
+uncertainty	index-8	unstated	-	-	-	-
+validity	index-8	model_smooth_uncoated	1	1	1
+validity	index-8	heat_treatment_known	0	0	1
+scalar	alpha-8	attenuation	optical_spectral_absorption_per_m_8	0.836859993	m^-1	constant
+uncertainty	alpha-8	unstated	-	-	-	-
+validity	alpha-8	model_smooth_uncoated	1	1	1
+validity	alpha-8	heat_treatment_known	0	0	1
+scalar	calibration	attenuation	optical_inversion_thickness	3.3	mm	constant
+uncertainty	calibration	unstated	-	-	-	-
+validity	calibration	model_smooth_uncoated	1	1	1
+validity	calibration	heat_treatment_known	0	0	1
+curve	plate-1p1	transmission	normal_external_transmittance	wavelength	nm	%	296.7:78.70,365:92.13,435.8:92.37,480:92.50,546.1:92.64,587.6:92.67,632.8:92.70,643.8:92.70,852.1:93.29	tabulated
+uncertainty	plate-1p1	unstated	-	-	-	-
+validity	plate-1p1	reference_thickness	1.1	1.1	mm
+validity	plate-1p1	model_smooth_uncoated	1	1	1
+validity	plate-1p1	heat_treatment_known	0	0	1
+validity	plate-1p1	wavelength	296.7	852.1	nm
+curve	plate-3p3	transmission	normal_external_transmittance	wavelength	nm	%	296.7:62.00,365:92.06,435.8:92.56,480:92.66,546.1:92.78,587.6:92.85,632.8:92.93,643.8:92.92,852.1:92.87	tabulated
+uncertainty	plate-3p3	unstated	-	-	-	-
+validity	plate-3p3	reference_thickness	3.3	3.3	mm
+validity	plate-3p3	model_smooth_uncoated	1	1	1
+validity	plate-3p3	heat_treatment_known	0	0	1
+validity	plate-3p3	wavelength	296.7	852.1	nm
+curve	plate-11	transmission	normal_external_transmittance	wavelength	nm	%	296.7:17.41,365:91.14	tabulated
+uncertainty	plate-11	unstated	-	-	-	-
+validity	plate-11	reference_thickness	11	11	mm
+validity	plate-11	model_smooth_uncoated	1	1	1
+validity	plate-11	heat_treatment_known	0	0	1
+validity	plate-11	wavelength	296.7	365	nm

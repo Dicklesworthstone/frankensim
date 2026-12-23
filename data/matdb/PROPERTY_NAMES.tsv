@@ -37,4 +37,10 @@ poisson_ratio	[0,0,0,0,0,0]	Negative transverse over axial strain under uniaxial
 tensile_strength	[-1,1,-2,0,0,0]	Ultimate tensile stress (Pa).	ultimate_tensile_strength
 molar_mass	[0,1,0,0,0,-1]	Mass per amount of substance (kg/mol).
 heat_of_combustion	[2,0,-2,0,0,0]	Heat released per unit mass on complete combustion (J/kg).
-water_vapor_diffusion_resistance_factor	[0,0,0,0,0,0]	Vapour diffusion resistance relative to still air (dimensionless).	water_vapour_diffusion_resistance_factor,vapor_resistance,vapour_resistance
+water_vapor_diffusion_resistance_factor	[0,0,0,0,0,0]	Vapour diffusion resistance relative to still air (dimensionless).	water_vapour_diffusion_resistance_factor
+water_vapor_permeability	[0,0,1,0,0,0]	Water vapour mass flux per vapour pressure gradient in the material (kg/(m s Pa)).	water_vapour_permeability
+water_vapor_permeance	[-1,0,1,0,0,0]	Water vapour mass flux through a stated thickness per vapour pressure difference (kg/(m^2 s Pa)).	water_vapour_permeance
+moisture_content_by_volume	[-3,1,0,0,0,0]	Water mass per bulk volume of material (kg/m^3). Its equilibrium curve against relative humidity at fixed temperature is the sorption isotherm.
+moisture_content_by_dry_mass	[0,0,0,0,0,0]	Water mass divided by dry material mass (kg/kg).
+moisture_diffusivity	[2,0,-1,0,0,0]	Liquid water mass flux per negative gradient of moisture_content_by_volume (m^2/s).
+water_absorption_coefficient_squared	[-4,2,-1,0,0,0]	Square of the capillary water uptake per area per square root of time (kg^2/(m^4 s)). Square the SI coefficient before storing it.

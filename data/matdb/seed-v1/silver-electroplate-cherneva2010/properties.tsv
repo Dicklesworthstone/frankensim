@@ -1,0 +1,14 @@
+frankensim.matdb-source.v1
+observation	layer	Ag electrodeposit on the CuZn36 substrate. Gravimetric coating thickness. The 25 deg C bath temperature is not a test temperature.	Table 2 and layer parameter set at the reported 1.6% quadratic error. Vickers indentation and finite element fit. E and Poisson ratio equal the bulk starting inputs. They were not independently measured.	Uncertainty unstated. The fit residual is not a parameter error bar. No density, loss, second face, bond or instrument claim.
+scalar	h	layer	ply_thickness	0.02	mm	constant
+uncertainty	h	unstated	-	-	-	-
+validity	h	test_temperature_known	0	0	1
+scalar	E	layer	young_modulus	80	GPa	constant
+uncertainty	E	unstated	-	-	-	-
+validity	E	test_temperature_known	0	0	1
+scalar	nu	layer	poisson_ratio	0.36	1	constant
+uncertainty	nu	unstated	-	-	-	-
+validity	nu	test_temperature_known	0	0	1
+scalar	yield	layer	yield_strength	0.2	GPa	constant
+uncertainty	yield	unstated	-	-	-	-
+validity	yield	test_temperature_known	0	0	1

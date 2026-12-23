@@ -1,0 +1,75 @@
+frankensim.matdb-source.v1
+observation	fig36-a	Norway spruce (Picea abies). Fig. 36, chart_series 1 = filled symbols A. Squares axial, triangles radial. The first axial points disagree with Table 21. Do not join to those moduli or equate symbols with verified stocks.	Magnetically excited flexural resonances of strips, 150 mm axial or 100 mm radial by 25 mm by 3-4 mm. Conditioned three weeks at 22 C, 50% RH. Axes T and RH denote conditioning only. Eq. 8 delta = pi times the 3 dB bandwidth divided by resonance frequency. No moisture or shear correction.	Marker centers read from PDF p.91. Map (1103,4276.67)..(4261,5994.67) to 0..5000 Hz and 0.01..0.10. Source error bars are separate from read uncertainty. Reading allowance ±6 Hz and ±0.0002 in delta covers three PDF plot units and rounding. Table 20 measurement error estimates (axial/radial) 13.3/2.4% are separate. No combined uncertainty or interpolation. Fixture only.
+scalar	fig36-a-l1	fig36-a	logarithmic_decrement_longitudinal	0.02320	1	constant
+uncertainty	fig36-a-l1	unstated	-	-	-	-
+validity	fig36-a-l1	T	295.15	295.15	K
+validity	fig36-a-l1	relative_humidity	50	50	%
+validity	fig36-a-l1	frequency	736	736	Hz
+validity	fig36-a-l1	chart_series	1	1	1
+scalar	fig36-a-l2	fig36-a	logarithmic_decrement_longitudinal	0.03075	1	constant
+uncertainty	fig36-a-l2	unstated	-	-	-	-
+validity	fig36-a-l2	T	295.15	295.15	K
+validity	fig36-a-l2	relative_humidity	50	50	%
+validity	fig36-a-l2	frequency	2016	2016	Hz
+validity	fig36-a-l2	chart_series	1	1	1
+scalar	fig36-a-l3	fig36-a	logarithmic_decrement_longitudinal	0.03892	1	constant
+uncertainty	fig36-a-l3	unstated	-	-	-	-
+validity	fig36-a-l3	T	295.15	295.15	K
+validity	fig36-a-l3	relative_humidity	50	50	%
+validity	fig36-a-l3	frequency	3874	3874	Hz
+validity	fig36-a-l3	chart_series	1	1	1
+scalar	fig36-a-r1	fig36-a	logarithmic_decrement_radial	0.08041	1	constant
+uncertainty	fig36-a-r1	unstated	-	-	-	-
+validity	fig36-a-r1	T	295.15	295.15	K
+validity	fig36-a-r1	relative_humidity	50	50	%
+validity	fig36-a-r1	frequency	256	256	Hz
+validity	fig36-a-r1	chart_series	1	1	1
+scalar	fig36-a-r2	fig36-a	logarithmic_decrement_radial	0.08648	1	constant
+uncertainty	fig36-a-r2	unstated	-	-	-	-
+validity	fig36-a-r2	T	295.15	295.15	K
+validity	fig36-a-r2	relative_humidity	50	50	%
+validity	fig36-a-r2	frequency	706	706	Hz
+validity	fig36-a-r2	chart_series	1	1	1
+scalar	fig36-a-r3	fig36-a	logarithmic_decrement_radial	0.08554	1	constant
+uncertainty	fig36-a-r3	unstated	-	-	-	-
+validity	fig36-a-r3	T	295.15	295.15	K
+validity	fig36-a-r3	relative_humidity	50	50	%
+validity	fig36-a-r3	frequency	1368	1368	Hz
+validity	fig36-a-r3	chart_series	1	1	1
+observation	fig36-b	Norway spruce (Picea abies). Fig. 36, chart_series 2 = open symbols B. Squares axial, triangles radial. The first axial points disagree with Table 21. Do not join to those moduli or equate symbols with verified stocks.	Magnetically excited flexural resonances of strips, 150 mm axial or 100 mm radial by 25 mm by 3-4 mm. Conditioned three weeks at 22 C, 50% RH. Axes T and RH denote conditioning only. Eq. 8 delta = pi times the 3 dB bandwidth divided by resonance frequency. No moisture or shear correction.	Marker centers read from PDF p.91. Map (1103,4276.67)..(4261,5994.67) to 0..5000 Hz and 0.01..0.10. Source error bars are separate from read uncertainty. Reading allowance ±6 Hz and ±0.0002 in delta covers three PDF plot units and rounding. Table 20 measurement error estimates (axial/radial) 13.3/2.4% are separate. No combined uncertainty or interpolation. Fixture only.
+scalar	fig36-b-l1	fig36-b	logarithmic_decrement_longitudinal	0.02226	1	constant
+uncertainty	fig36-b-l1	unstated	-	-	-	-
+validity	fig36-b-l1	T	295.15	295.15	K
+validity	fig36-b-l1	relative_humidity	50	50	%
+validity	fig36-b-l1	frequency	955	955	Hz
+validity	fig36-b-l1	chart_series	2	2	1
+scalar	fig36-b-l2	fig36-b	logarithmic_decrement_longitudinal	0.02687	1	constant
+uncertainty	fig36-b-l2	unstated	-	-	-	-
+validity	fig36-b-l2	T	295.15	295.15	K
+validity	fig36-b-l2	relative_humidity	50	50	%
+validity	fig36-b-l2	frequency	2608	2608	Hz
+validity	fig36-b-l2	chart_series	2	2	1
+scalar	fig36-b-l3	fig36-b	logarithmic_decrement_longitudinal	0.04447	1	constant
+uncertainty	fig36-b-l3	unstated	-	-	-	-
+validity	fig36-b-l3	T	295.15	295.15	K
+validity	fig36-b-l3	relative_humidity	50	50	%
+validity	fig36-b-l3	frequency	4979	4979	Hz
+validity	fig36-b-l3	chart_series	2	2	1
+scalar	fig36-b-r1	fig36-b	logarithmic_decrement_radial	0.05841	1	constant
+uncertainty	fig36-b-r1	unstated	-	-	-	-
+validity	fig36-b-r1	T	295.15	295.15	K
+validity	fig36-b-r1	relative_humidity	50	50	%
+validity	fig36-b-r1	frequency	595	595	Hz
+validity	fig36-b-r1	chart_series	2	2	1
+scalar	fig36-b-r2	fig36-b	logarithmic_decrement_radial	0.06406	1	constant
+uncertainty	fig36-b-r2	unstated	-	-	-	-
+validity	fig36-b-r2	T	295.15	295.15	K
+validity	fig36-b-r2	relative_humidity	50	50	%
+validity	fig36-b-r2	frequency	1533	1533	Hz
+validity	fig36-b-r2	chart_series	2	2	1
+scalar	fig36-b-r3	fig36-b	logarithmic_decrement_radial	0.06574	1	constant
+uncertainty	fig36-b-r3	unstated	-	-	-	-
+validity	fig36-b-r3	T	295.15	295.15	K
+validity	fig36-b-r3	relative_humidity	50	50	%
+validity	fig36-b-r3	frequency	2780	2780	Hz
+validity	fig36-b-r3	chart_series	2	2	1

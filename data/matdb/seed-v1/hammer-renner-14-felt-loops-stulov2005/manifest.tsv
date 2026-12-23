@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	hammer-renner-14-felt-loops-stulov2005
+redistribution	permitted	Numerical facts with attribution only. The source is an author copy. No article text, table layout or figure reproduced. Graph-read apparatus fixture, excluded from instrument acceptance.
+citation	A. Stulov (2005), Experimental and computational studies of piano hammers, Acta Acustica united with Acustica 91, 1086-1097, Sections 2-4, Fig. 4(a-c), author PDF pp. 9-11, https://www.ioc.ee/~stulov/actaa2005.pdf (sha256 d6dc902d44184abaa7e88e6212937ef710fcfd61c4db21e1a02c374ae1a47ecb)
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	compression	compression	dimensional
+axis	strike_speed	strike_speed	dimensional

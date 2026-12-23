@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	fig8	Aluminum 2024-T3 with clear anodizing. Film thickness, preparation details, pressure, coupon temperature and angles unspecified. Separate specimen from the 300 K mechanical data.	Reported laboratory reflectance fraction at the source wavelengths. The optical path and angular convention are unknown. No hemispherical, BRDF, emissivity, n or k inference.	Fig. 8 blue curve. Embedded image 1800 x 1000, pixel centers x = 225 + 1395 (nm − 350) / 2150 and y = 766.8 − 616 R. Median row of the solid blue pixels (31,119,180) at the nearest column. Reading allowance 0.015 in R and 2 nm, separate from unstated experimental uncertainty. Piecewise linear between selected points is a rendering approximation. No accuracy claim for unsampled features.
+curve	anodized	fig8	spectral_reflectance	wavelength	m	1	380e-9:0.210,400e-9:0.271,450e-9:0.406,500e-9:0.496,550e-9:0.552,600e-9:0.593,700e-9:0.660,780e-9:0.673,850e-9:0.683,900e-9:0.732,1000e-9:0.787,1300e-9:0.844,1800e-9:0.850,1920e-9:0.802,2000e-9:0.828,2450e-9:0.820	linear
+uncertainty	anodized	unstated	-	-	-	-
+validity	anodized	wavelength	380e-9	2450e-9	m
+validity	anodized	clear_anodized	1	1	1
+validity	anodized	temperature_known	0	0	1
+validity	anodized	measurement_geometry_known	0	0	1

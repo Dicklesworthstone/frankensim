@@ -1,0 +1,27 @@
+frankensim.matdb-source.v1
+observation	ebony-physical	African ebony (Diospyros crassiflora Hiern.) heartwood from a classical guitar maker. Bars 190 L x 28 R x 6.5 T mm.	Table 1, n = 20. Conditioned to constant mass at 20 deg C and 65% RH. EMC relative to oven drying at 80 deg C.	Mean density CV 5%, mean EMC 10.5% with CV 6%. Moisture is the group mean for this conditioning state, not an individually matched reading.
+observation	ebony-static	Diospyros crassiflora heartwood, 190 L x 28 R x 6.5 T mm.	Table 2, n = 30. Longitudinal static bending at 20 deg C and 65% RH.	Bending modulus CV 17%. Sample scatter gives no uncertainty bound on the mean.
+observation	ebony-modal	Diospyros crassiflora heartwood, 190 L x 28 R x 6.5 T mm.	Table 2, n = 20. Free-free impact test at 20 deg C and 65% RH. First bending mode for longitudinal E' and Q^-1, first torsion mode for G'_LR. Q^-1 is the resonance width divided by peak frequency.	Sample CVs for E', Q^-1 and G'_LR are 15%, 17% and 10%. Frequency in Hz and uncertainty of the means are unstated. Neither shear damping nor a spectrum is reported.
+scalar	density	ebony-physical	density	1140	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	T	293.15	293.15	K
+validity	density	moisture_content	10.5	10.5	%
+scalar	bending	ebony-static	young_modulus_longitudinal_bending	19500	MPa	constant
+uncertainty	bending	unstated	-	-	-	-
+validity	bending	T	293.15	293.15	K
+validity	bending	moisture_content	10.5	10.5	%
+scalar	dynamic-l	ebony-modal	dynamic_young_modulus_longitudinal	20800	MPa	constant
+uncertainty	dynamic-l	unstated	-	-	-	-
+validity	dynamic-l	T	293.15	293.15	K
+validity	dynamic-l	moisture_content	10.5	10.5	%
+validity	dynamic-l	mode_number	1	1	1
+scalar	shear-lr	ebony-modal	dynamic_shear_modulus_lr	1650	MPa	constant
+uncertainty	shear-lr	unstated	-	-	-	-
+validity	shear-lr	T	293.15	293.15	K
+validity	shear-lr	moisture_content	10.5	10.5	%
+validity	shear-lr	mode_number	1	1	1
+scalar	loss-l	ebony-modal	loss_factor_longitudinal	0.0098	1	constant
+uncertainty	loss-l	unstated	-	-	-	-
+validity	loss-l	T	293.15	293.15	K
+validity	loss-l	moisture_content	10.5	10.5	%
+validity	loss-l	mode_number	1	1	1

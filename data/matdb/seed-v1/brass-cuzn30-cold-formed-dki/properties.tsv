@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+observation	grade	CuZn30, CW505L. 69–71% copper by mass, balance zinc subject to impurity limits.	Grade reference density at 20 deg C from §3.1. No separate density by temper.	Uncertainty unstated. No assignment to a bell or tube by colour, finish or manufacturing method.
+observation	temper	Cold-formed CuZn30. Amount of cold work, orientation and prior heat treatment unstated.	§3.9 printed endpoints at 20 deg C.	The interval across material states is neither a distribution nor a confidence interval. No scalar modulus, extrapolation, Poisson ratio or loss.
+scalar	rho	grade	density	8550	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	T	293.15	293.15	K
+scalar	low	temper	young_modulus_printed_range_low	99	GPa	constant
+uncertainty	low	unstated	-	-	-	-
+validity	low	T	293.15	293.15	K
+scalar	high	temper	young_modulus_printed_range_high	115	GPa	constant
+uncertainty	high	unstated	-	-	-	-
+validity	high	T	293.15	293.15	K

@@ -1,0 +1,50 @@
+frankensim.matdb-source.v1
+observation	liu-strip	Vulcanized, extruded translucent silicone rubber strip from Care Measurement and Control Test System (Tianjin), 50 x 5 x 2 mm. Shore about 65, scale unspecified. Formulation and cure schedule unstated.	Gabo Eplexor 500 N. Mechanical preconditioning, 0.8% prestrain and sinusoidal strain amplitude 0.2%. Unshifted, small-strain measurements only. No assigned fixture mode, impact law, shear conversion or transfer to a mallet.	GRAPH-READ. Centres of the pentagon, plus, cross and dash markers at 10, 20, 25 and 35 deg C. Common grid in log10(Hz), -7/8 to 14/8 by 1/8 and the stated 70 Hz endpoint. Plot reading bounds +/-0.005 decade, +/-0.02 MPa for E', +/-0.006 MPa for E'' and +/-0.0003 for tan(delta) include marker and tick rounding. Experimental uncertainty unstated.
+curve	fig5a-10c	liu-strip	dma_storage_modulus	frequency	Hz	MPa	0.13335:8.48,0.17783:8.55,0.23714:8.68,0.31623:8.83,0.4217:8.99,0.56234:9.09,0.74989:9.25,1:9.34,1.3335:9.47,1.7783:9.61,2.3714:9.77,3.1623:9.93,4.217:10.08,5.6234:10.22,7.4989:10.39,10:10.61,13.335:10.80,17.783:11.03,23.714:11.19,31.623:11.47,42.17:11.71,56.234:11.80,70:11.92	tabulated
+uncertainty	fig5a-10c	unstated	-	-	-	-
+validity	fig5a-10c	T	283.15	283.15	K
+validity	fig5a-10c	frequency	0.13335	70	Hz
+curve	fig6a-10c	liu-strip	dma_loss_modulus	frequency	Hz	MPa	0.13335:1.304,0.17783:1.281,0.23714:1.267,0.31623:1.293,0.4217:1.339,0.56234:1.366,0.74989:1.378,1:1.431,1.3335:1.474,1.7783:1.490,2.3714:1.566,3.1623:1.585,4.217:1.647,5.6234:1.665,7.4989:1.743,10:1.743,13.335:1.787,17.783:1.898,23.714:1.944,31.623:2.064,42.17:2.087,56.234:2.197,70:2.185	tabulated
+uncertainty	fig6a-10c	unstated	-	-	-	-
+validity	fig6a-10c	T	283.15	283.15	K
+validity	fig6a-10c	frequency	0.13335	70	Hz
+curve	fig7a-10c	liu-strip	dma_loss_tangent	frequency	Hz	1	0.13335:0.1534,0.17783:0.1498,0.23714:0.1458,0.31623:0.1465,0.4217:0.1489,0.56234:0.1502,0.74989:0.1489,1:0.1529,1.3335:0.1555,1.7783:0.1549,2.3714:0.1603,3.1623:0.1596,4.217:0.1634,5.6234:0.1629,7.4989:0.1676,10:0.1642,13.335:0.1652,17.783:0.1719,23.714:0.1736,31.623:0.1799,42.17:0.1781,56.234:0.1863,70:0.1833	tabulated
+uncertainty	fig7a-10c	unstated	-	-	-	-
+validity	fig7a-10c	T	283.15	283.15	K
+validity	fig7a-10c	frequency	0.13335	70	Hz
+curve	fig5a-20c	liu-strip	dma_storage_modulus	frequency	Hz	MPa	0.13335:7.86,0.17783:7.92,0.23714:8.08,0.31623:8.20,0.4217:8.33,0.56234:8.45,0.74989:8.57,1:8.65,1.3335:8.82,1.7783:8.91,2.3714:9.02,3.1623:9.12,4.217:9.29,5.6234:9.44,7.4989:9.57,10:9.79,13.335:9.92,17.783:10.05,23.714:10.21,31.623:10.47,42.17:10.70,56.234:10.75,70:10.89	tabulated
+uncertainty	fig5a-20c	unstated	-	-	-	-
+validity	fig5a-20c	T	293.15	293.15	K
+validity	fig5a-20c	frequency	0.13335	70	Hz
+curve	fig6a-20c	liu-strip	dma_loss_modulus	frequency	Hz	MPa	0.13335:1.117,0.17783:1.108,0.23714:1.117,0.31623:1.127,0.4217:1.182,0.56234:1.184,0.74989:1.168,1:1.221,1.3335:1.253,1.7783:1.274,2.3714:1.350,3.1623:1.336,4.217:1.403,5.6234:1.412,7.4989:1.439,10:1.515,13.335:1.548,17.783:1.628,23.714:1.663,31.623:1.686,42.17:1.833,56.234:1.755,70:1.819	tabulated
+uncertainty	fig6a-20c	unstated	-	-	-	-
+validity	fig6a-20c	T	293.15	293.15	K
+validity	fig6a-20c	frequency	0.13335	70	Hz
+curve	fig7a-20c	liu-strip	dma_loss_tangent	frequency	Hz	1	0.13335:0.1420,0.17783:0.1398,0.23714:0.1380,0.31623:0.1371,0.4217:0.1417,0.56234:0.1401,0.74989:0.1362,1:0.1411,1.3335:0.1422,1.7783:0.1430,2.3714:0.1496,3.1623:0.1464,4.217:0.1510,5.6234:0.1494,7.4989:0.1504,10:0.1548,13.335:0.1561,17.783:0.1620,23.714:0.1628,31.623:0.1610,42.17:0.1712,56.234:0.1631,70:0.1670	tabulated
+uncertainty	fig7a-20c	unstated	-	-	-	-
+validity	fig7a-20c	T	293.15	293.15	K
+validity	fig7a-20c	frequency	0.13335	70	Hz
+curve	fig5a-25c	liu-strip	dma_storage_modulus	frequency	Hz	MPa	0.13335:7.57,0.17783:7.67,0.23714:7.82,0.31623:7.96,0.4217:8.05,0.56234:8.17,0.74989:8.27,1:8.31,1.3335:8.45,1.7783:8.57,2.3714:8.63,3.1623:8.76,4.217:8.91,5.6234:9.04,7.4989:9.12,10:9.30,13.335:9.47,17.783:9.68,23.714:9.82,31.623:9.95,42.17:10.17,56.234:10.27,70:10.43	tabulated
+uncertainty	fig5a-25c	unstated	-	-	-	-
+validity	fig5a-25c	T	298.15	298.15	K
+validity	fig5a-25c	frequency	0.13335	70	Hz
+curve	fig6a-25c	liu-strip	dma_loss_modulus	frequency	Hz	MPa	0.13335:1.058,0.17783:1.060,0.23714:1.055,0.31623:1.098,0.4217:1.082,0.56234:1.099,0.74989:1.131,1:1.183,1.3335:1.192,1.7783:1.237,2.3714:1.263,3.1623:1.318,4.217:1.313,5.6234:1.347,7.4989:1.391,10:1.453,13.335:1.528,17.783:1.582,23.714:1.601,31.623:1.574,42.17:1.754,56.234:1.746,70:1.780	tabulated
+uncertainty	fig6a-25c	unstated	-	-	-	-
+validity	fig6a-25c	T	298.15	298.15	K
+validity	fig6a-25c	frequency	0.13335	70	Hz
+curve	fig7a-25c	liu-strip	dma_loss_tangent	frequency	Hz	1	0.13335:0.1395,0.17783:0.1380,0.23714:0.1349,0.31623:0.1378,0.4217:0.1343,0.56234:0.1343,0.74989:0.1365,1:0.1421,1.3335:0.1411,1.7783:0.1443,2.3714:0.1462,3.1623:0.1503,4.217:0.1472,5.6234:0.1488,7.4989:0.1523,10:0.1561,13.335:0.1613,17.783:0.1633,23.714:0.1628,31.623:0.1582,42.17:0.1724,56.234:0.1697,70:0.1706	tabulated
+uncertainty	fig7a-25c	unstated	-	-	-	-
+validity	fig7a-25c	T	298.15	298.15	K
+validity	fig7a-25c	frequency	0.13335	70	Hz
+curve	fig5a-35c	liu-strip	dma_storage_modulus	frequency	Hz	MPa	0.13335:7.47,0.17783:7.45,0.23714:7.55,0.31623:7.66,0.4217:7.75,0.56234:7.87,0.74989:7.99,1:8.08,1.3335:8.15,1.7783:8.29,2.3714:8.41,3.1623:8.44,4.217:8.59,5.6234:8.72,7.4989:8.86,10:8.98,13.335:9.10,17.783:9.26,23.714:9.46,31.623:9.66,42.17:9.75,56.234:9.89,70:10.01	tabulated
+uncertainty	fig5a-35c	unstated	-	-	-	-
+validity	fig5a-35c	T	308.15	308.15	K
+validity	fig5a-35c	frequency	0.13335	70	Hz
+curve	fig6a-35c	liu-strip	dma_loss_modulus	frequency	Hz	MPa	0.13335:1.021,0.17783:0.963,0.23714:1.069,0.31623:1.005,0.4217:1.028,0.56234:1.037,0.74989:1.030,1:1.097,1.3335:1.106,1.7783:1.117,2.3714:1.168,3.1623:1.179,4.217:1.239,5.6234:1.253,7.4989:1.265,10:1.318,13.335:1.320,17.783:1.350,23.714:1.412,31.623:1.437,42.17:1.414,56.234:1.541,70:1.582	tabulated
+uncertainty	fig6a-35c	unstated	-	-	-	-
+validity	fig6a-35c	T	308.15	308.15	K
+validity	fig6a-35c	frequency	0.13335	70	Hz
+curve	fig7a-35c	liu-strip	dma_loss_tangent	frequency	Hz	1	0.13335:0.1366,0.17783:0.1292,0.23714:0.1416,0.31623:0.1308,0.4217:0.1325,0.56234:0.1316,0.74989:0.1285,1:0.1359,1.3335:0.1354,1.7783:0.1347,2.3714:0.1388,3.1623:0.1398,4.217:0.1441,5.6234:0.1435,7.4989:0.1426,10:0.1468,13.335:0.1449,17.783:0.1456,23.714:0.1491,31.623:0.1487,42.17:0.1448,56.234:0.1557,70:0.1579	tabulated
+uncertainty	fig7a-35c	unstated	-	-	-	-
+validity	fig7a-35c	T	308.15	308.15	K
+validity	fig7a-35c	frequency	0.13335	70	Hz

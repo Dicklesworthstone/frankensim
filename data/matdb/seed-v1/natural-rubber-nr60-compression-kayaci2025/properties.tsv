@@ -1,0 +1,27 @@
+frankensim.matdb-source.v1
+observation	nr60	NR60, carbon-black-filled natural rubber. Cylinder diameter 30.13 mm, height 15.11 mm. Cured at 150 C for 8 min.	Lightly oiled platens, 10 N compressive preload, three conditioning cycles. Fourth quasi-static cycle. Positive magnitudes of true stress, logarithmic strain and prescribed rate.	GRAPH-READ. At steps of 0.05 strain, use stroke centres bracketing the column, including across blue dashes. Plot reading bounds +/-0.006 strain and +/-0.06 MPa include an axis pixel. Experimental uncertainty unstated. Partial branches only. No rate or temperature extrapolation, impact or DMA claim.
+curve	loading-fig6	nr60	loading_true_compressive_stress	true_compression_strain	1	MPa	0.05:0.335,0.10:0.593,0.15:0.825,0.20:1.045,0.25:1.243,0.30:1.442,0.35:1.635,0.40:1.829,0.45:2.033,0.50:2.266,0.55:2.546,0.60:2.900	tabulated
+uncertainty	loading-fig6	unstated	-	-	-	-
+validity	loading-fig6	true_compression_strain	0.05	0.60	1
+validity	loading-fig6	compression_rate	0.0553	0.0553	s^-1
+curve	unloading-fig6	nr60	unloading_true_compressive_stress	true_compression_strain	1	MPa	0.05:0.152,0.10:0.335,0.15:0.497,0.20:0.647,0.25:0.788,0.30:0.935,0.35:1.104,0.40:1.309,0.45:1.521,0.50:1.730,0.55:1.974,0.60:2.361	tabulated
+uncertainty	unloading-fig6	unstated	-	-	-	-
+validity	unloading-fig6	true_compression_strain	0.05	0.60	1
+validity	unloading-fig6	compression_rate	0.0553	0.0553	s^-1
+curve	loading-fig7	nr60	loading_true_compressive_stress	true_compression_strain	1	MPa	0.05:0.336,0.10:0.593,0.15:0.823,0.20:1.037,0.25:1.242,0.30:1.435,0.35:1.621,0.40:1.814,0.45:2.008,0.50:2.240,0.55:2.519,0.60:2.870	tabulated
+uncertainty	loading-fig7	unstated	-	-	-	-
+validity	loading-fig7	true_compression_strain	0.05	0.60	1
+validity	loading-fig7	compression_rate	0.0221	0.0221	s^-1
+curve	unloading-fig7	nr60	unloading_true_compressive_stress	true_compression_strain	1	MPa	0.05:0.161,0.10:0.344,0.15:0.512,0.20:0.665,0.25:0.811,0.30:0.955,0.35:1.118,0.40:1.312,0.45:1.520,0.50:1.721,0.55:1.969,0.60:2.375	tabulated
+uncertainty	unloading-fig7	unstated	-	-	-	-
+validity	unloading-fig7	true_compression_strain	0.05	0.60	1
+validity	unloading-fig7	compression_rate	0.0221	0.0221	s^-1
+observation	nr60-hold	NR60 disc after cyclic tests, held at fixed logarithmic compression for 3600 s.	Reaction force divided by its initial value for each hold. Fig. 13 left, dashed orange at 20% and dotted red at 30%.	GRAPH-READ at stroke centres every 250 s to 3500 s, bracketing across gaps. Readability +/-40 s and +/-0.003 in load ratio. Final ratio derived from the 1000 s reading plus 2600 s times Table 7 rate per Eq. 2. Experimental uncertainty unstated.
+curve	hold-20	nr60-hold	normalized_compressive_load	hold_time	s	1	250:0.9136,500:0.9059,750:0.9005,1000:0.8971,1250:0.8951,1500:0.8937,1750:0.8920,2000:0.8904,2250:0.8886,2500:0.8872,2750:0.8856,3000:0.8845,3250:0.8834,3500:0.8822,3600:0.8818	tabulated
+uncertainty	hold-20	unstated	-	-	-	-
+validity	hold-20	hold_time	250	3600	s
+validity	hold-20	true_compression_strain	0.2	0.2	1
+curve	hold-30	nr60-hold	normalized_compressive_load	hold_time	s	1	250:0.9095,500:0.9003,750:0.8962,1000:0.8937,1250:0.8912,1500:0.8891,1750:0.8875,2000:0.8861,2250:0.8847,2500:0.8835,2750:0.8821,3000:0.8810,3250:0.8795,3500:0.8782,3600:0.8776	tabulated
+uncertainty	hold-30	unstated	-	-	-	-
+validity	hold-30	hold_time	250	3600	s
+validity	hold-30	true_compression_strain	0.3	0.3	1

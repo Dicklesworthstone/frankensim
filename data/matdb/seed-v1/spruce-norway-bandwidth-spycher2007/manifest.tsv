@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	spruce-norway-bandwidth-spycher2007
+redistribution	permitted	Numerical facts and derived summaries with attribution only. No thesis text, figures or page images.
+citation	M. Spycher (2007), The application of wood decay fungi to improve the acoustic properties of resonance wood for violins. Doctoral thesis, Universität Freiburg, §§2-1.1, 2-1.2.1 and 3-2.1.2, Eq. 8 and Fig. 36. https://freidok.uni-freiburg.de/data/4657
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	relative_humidity	relative_humidity	dimensional
+axis	frequency	frequency	cyclic-frequency
+axis	chart_series	chart_series	dimensional

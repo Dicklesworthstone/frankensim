@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	natural-rubber-nr50-compression-kayaci2025
+redistribution	permitted	Adapted numerical readings, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Converted positive magnitudes on the graph into tables. No image included.
+citation	S. Kayacı and N. Kaya (2025), Experimental and Constitutive Modelling of Viscoelastic Responses in Carbon Black-Filled Natural Rubber Under Cyclic and Relaxation Loading, Polymers 17(23), 3091, https://doi.org/10.3390/polym17233091. Tables 1, 2 and 4. Figs. 4 and 5 (p. 8), right panels, cycle 4. Fig. 12 (p. 11), left panel, and Table 7 via Eq. 2 for compression holds.
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+axis	true_compression_strain	true_compression_strain	dimensional
+axis	compression_rate	compression_rate	dimensional
+axis	hold_time	hold_time	dimensional

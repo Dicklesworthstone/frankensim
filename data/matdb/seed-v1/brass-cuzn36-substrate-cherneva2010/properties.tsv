@@ -1,0 +1,14 @@
+frankensim.matdb-source.v1
+observation	substrate	CuZn36 brass substrate of the Ag indentation specimen. Temper and test temperature unstated.	Sheet thickness in specimen preparation. Substrate model inputs in Table 1 from earlier tensile work cited by the authors.	Uncertainty unstated. No density, loss, instrument assignment or transfer to CuZn30.
+scalar	h	substrate	ply_thickness	0.5	mm	constant
+uncertainty	h	unstated	-	-	-	-
+validity	h	test_temperature_known	0	0	1
+scalar	E	substrate	young_modulus	122	GPa	constant
+uncertainty	E	unstated	-	-	-	-
+validity	E	test_temperature_known	0	0	1
+scalar	nu	substrate	poisson_ratio	0.36	1	constant
+uncertainty	nu	unstated	-	-	-	-
+validity	nu	test_temperature_known	0	0	1
+scalar	yield	substrate	yield_strength	0.244	GPa	constant
+uncertainty	yield	unstated	-	-	-	-
+validity	yield	test_temperature_known	0	0	1

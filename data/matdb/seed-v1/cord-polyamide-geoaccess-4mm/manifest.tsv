@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v3
+pack_id	cord-polyamide-geoaccess-4mm
+redistribution	permitted	Selected numerical facts with attribution. No manufacturer table, image or catalogue text reproduced.
+citation	Gleistein GeoAccess accessory cord, metric technical data, 4 mm row and elongation specification above the table. https://gleistein.com/en/applications/arborist/single-product/geoaccess-reepschnur/
+license	Published-Manufacturer-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	linear_break_load_fraction	linear_break_load_fraction	dimensional

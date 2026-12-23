@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	spruce-norway-vybris-hu2020
+redistribution	permitted	Selected numerical facts with attribution. No table, graphic or paper text reproduced.
+citation	Hu H.-T., Arnould O., Carlier C., Camp G., Lotte S., Langbour P. and Brémaud I. (2020), Vibrational measurement of shear modulus and damping of wood, GDR Sciences du bois, Grenoble, C07, Table 1. Norway spruce (Picea abies). https://gdr-sciences-du-bois.hub.inrae.fr/content/download/7472/73874?version=1
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	relative_humidity	relative_humidity	dimensional
+axis	frequency	frequency	cyclic-frequency

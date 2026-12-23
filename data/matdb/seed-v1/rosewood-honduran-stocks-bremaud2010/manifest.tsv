@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v3
+pack_id	rosewood-honduran-stocks-bremaud2010
+redistribution	permitted	Selected numerical facts with attribution. The publisher lists CC BY-ND 3.0 for the proceedings. No figure, article text or distribution of an adapted figure.
+citation	I. Brémaud, P. Cabrolier, K. Minato, J. Gérard and B. Thibaut, Vibrational properties of tropical woods with historical uses in musical instruments, in J. Gril (ed.), Wood Science for Conservation of Cultural Heritage – Braga 2008, Firenze University Press (2010), pp. 17–23. §§2.1–2.2, 4.2, Fig. 3(b). https://hal.science/hal-00808403 https://doi.org/10.36253/978-88-6453-165-6
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	stock_marker	stock_marker	dimensional

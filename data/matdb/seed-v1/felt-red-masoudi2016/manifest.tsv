@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	felt-red-masoudi2016
+redistribution	permitted	Attributed numerical facts only. No article text, figures or page images.
+citation	R. Masoudi and J. McPhee (2016), A novel micromechanical model of nonlinear compression hysteresis in compliant interfaces of multibody systems, §3.1 and Fig. 7, citing W. Stamm (2004). https://doi.org/10.1007/s11044-015-9483-6
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	fiber_volume_fraction	fiber_volume_fraction	dimensional
+axis	compression_rate_known	compression_rate_known	dimensional

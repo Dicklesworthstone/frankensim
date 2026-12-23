@@ -12,7 +12,7 @@ property	compressive_individual	individual-block-compressive-strength-requiremen
 property	dry_conductivity	declared-dry-thermal-conductivity	thermal-conductivity
 property	design_conductivity	design-thermal-conductivity	thermal-conductivity
 property	moisture_movement	maximum-declared-moisture-movement	dimensional
-property	vapor_resistance	water-vapor-diffusion-resistance-factor	dimensional
+property	water_vapor_diffusion_resistance_factor	water-vapor-diffusion-resistance-factor	dimensional
 axis	grade	source-grade-hh-celcon-solar-bba-2026	dimensional
 axis	temperature_known	source-temperature-known	dimensional
 axis	cure_age_known	source-cure-age-known	dimensional

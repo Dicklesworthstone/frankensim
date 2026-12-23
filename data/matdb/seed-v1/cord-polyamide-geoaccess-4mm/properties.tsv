@@ -1,0 +1,14 @@
+frankensim.matdb-source.v1
+observation	braid	GeoAccess tightly braided polyamide cord. Nominal diameter 4 mm, mass 1.00 kg per 100 m.	Linear break load per EN ISO 2307. The maker gives a line-wide extension of 7.60% at 10% of breaking load. No specimen trace, conditioning or rate given.	Uncertainty unstated. One catalogue point permits a secant only. No modulus for the fibres, cyclic loss, installed tension or instrument assignment.
+scalar	diameter	braid	nominal_diameter	4	mm	constant
+uncertainty	diameter	unstated	-	-	-	-
+validity	diameter	linear_break_load_fraction	0.1	0.1	1
+scalar	mu	braid	linear_density	0.01	kg/m	constant
+uncertainty	mu	unstated	-	-	-	-
+validity	mu	linear_break_load_fraction	0.1	0.1	1
+scalar	load	braid	linear_break_load	4000	N	constant
+uncertainty	load	unstated	-	-	-	-
+validity	load	linear_break_load_fraction	0.1	0.1	1
+scalar	strain	braid	axial_strain	0.076	1	constant
+uncertainty	strain	unstated	-	-	-	-
+validity	strain	linear_break_load_fraction	0.1	0.1	1

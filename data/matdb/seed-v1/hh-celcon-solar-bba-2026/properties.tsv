@@ -90,7 +90,7 @@ validity	moisture-movement-maximum	cure_age_known	0	0	1
 validity	moisture-movement-maximum	matched	0	0	1
 validity	moisture-movement-maximum	temperature_known	0	0	1
 validity	moisture-movement-maximum	moisture_endpoints_known	0	0	1
-scalar	vapor-resistance-1	moisture	vapor_resistance	5	1	constant
+scalar	vapor-resistance-1	moisture	water_vapor_diffusion_resistance_factor	5	1	constant
 uncertainty	vapor-resistance-1	unstated	-	-	-	-
 validity	vapor-resistance-1	grade	1	1	1
 validity	vapor-resistance-1	cure_age_known	0	0	1
@@ -98,7 +98,7 @@ validity	vapor-resistance-1	matched	0	0	1
 validity	vapor-resistance-1	temperature_known	0	0	1
 validity	vapor-resistance-1	moisture_known	0	0	1
 validity	vapor-resistance-1	vapor_flow	1	1	1
-scalar	vapor-resistance--1	moisture	vapor_resistance	10	1	constant
+scalar	vapor-resistance--1	moisture	water_vapor_diffusion_resistance_factor	10	1	constant
 uncertainty	vapor-resistance--1	unstated	-	-	-	-
 validity	vapor-resistance--1	grade	1	1	1
 validity	vapor-resistance--1	cure_age_known	0	0	1

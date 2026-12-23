@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	ebony-african-sprossmann2017
+redistribution	permitted	© 2017 The Authors. CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Adapted the ebony means and sample coefficients of variation from Tables 1 and 2. Converted moduli to MPa and Q^-1 to a fraction.
+citation	R. Sproßmann, M. Zauer and A. Wagenführ (2017), Characterization of acoustic and mechanical properties of common tropical woods used in classical guitars, Results in Physics 7, 1737–1742. https://doi.org/10.1016/j.rinp.2017.05.006 pp. 1738–1740, Eqs. 1–5 and Tables 1–2.
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	moisture_content	moisture_content	dimensional
+axis	mode_number	mode_number	dimensional

@@ -1,0 +1,85 @@
+frankensim.matdb-source.v1
+observation	merhar2025-a-rh20	Picea abies, group A, 10 untreated 200 x 20 x 20 mm bars along the grain at 22 C and 20% RH, 7.2% equilibrium moisture content	Free flexure in the LR and LT planes. E_L and G in each plane estimated jointly from the first three modes.	Tables 1-3. Sample standard deviations for E_L-R, E_L-T, G_LR and G_LT are 2264, 2508, 108 and 54 MPa and for density 34 kg/m^3. These describe specimen scatter. No uncertainty band for a mean is stated.
+scalar	el-lr-rh20	merhar2025-a-rh20	dynamic_young_modulus_longitudinal_lr_plane	18532	MPa	constant
+uncertainty	el-lr-rh20	unstated	-	-	-	-
+validity	el-lr-rh20	T	295.15	295.15	K
+validity	el-lr-rh20	moisture_content	7.2	7.2	%
+scalar	el-lt-rh20	merhar2025-a-rh20	dynamic_young_modulus_longitudinal_lt_plane	18069	MPa	constant
+uncertainty	el-lt-rh20	unstated	-	-	-	-
+validity	el-lt-rh20	T	295.15	295.15	K
+validity	el-lt-rh20	moisture_content	7.2	7.2	%
+scalar	g-lr-rh20	merhar2025-a-rh20	shear_modulus_lr	736	MPa	constant
+uncertainty	g-lr-rh20	unstated	-	-	-	-
+validity	g-lr-rh20	T	295.15	295.15	K
+validity	g-lr-rh20	moisture_content	7.2	7.2	%
+scalar	g-lt-rh20	merhar2025-a-rh20	shear_modulus_lt	798	MPa	constant
+uncertainty	g-lt-rh20	unstated	-	-	-	-
+validity	g-lt-rh20	T	295.15	295.15	K
+validity	g-lt-rh20	moisture_content	7.2	7.2	%
+scalar	density-rh20	merhar2025-a-rh20	density	479	kg/m^3	constant
+uncertainty	density-rh20	unstated	-	-	-	-
+validity	density-rh20	T	295.15	295.15	K
+validity	density-rh20	moisture_content	7.2	7.2	%
+observation	merhar2025-a-rh44	Picea abies, group A, 10 untreated 200 x 20 x 20 mm bars along the grain at 22 C and 44% RH, 9.9% equilibrium moisture content	Free flexure in the LR and LT planes. E_L and G in each plane estimated jointly from the first three modes.	Tables 1-3. Sample standard deviations for E_L-R, E_L-T, G_LR and G_LT are 2733, 2480, 94 and 48 MPa and for density 36 kg/m^3. These describe specimen scatter. No uncertainty band for a mean is stated.
+scalar	el-lr-rh44	merhar2025-a-rh44	dynamic_young_modulus_longitudinal_lr_plane	17003	MPa	constant
+uncertainty	el-lr-rh44	unstated	-	-	-	-
+validity	el-lr-rh44	T	295.15	295.15	K
+validity	el-lr-rh44	moisture_content	9.9	9.9	%
+scalar	el-lt-rh44	merhar2025-a-rh44	dynamic_young_modulus_longitudinal_lt_plane	17419	MPa	constant
+uncertainty	el-lt-rh44	unstated	-	-	-	-
+validity	el-lt-rh44	T	295.15	295.15	K
+validity	el-lt-rh44	moisture_content	9.9	9.9	%
+scalar	g-lr-rh44	merhar2025-a-rh44	shear_modulus_lr	760	MPa	constant
+uncertainty	g-lr-rh44	unstated	-	-	-	-
+validity	g-lr-rh44	T	295.15	295.15	K
+validity	g-lr-rh44	moisture_content	9.9	9.9	%
+scalar	g-lt-rh44	merhar2025-a-rh44	shear_modulus_lt	750	MPa	constant
+uncertainty	g-lt-rh44	unstated	-	-	-	-
+validity	g-lt-rh44	T	295.15	295.15	K
+validity	g-lt-rh44	moisture_content	9.9	9.9	%
+scalar	density-rh44	merhar2025-a-rh44	density	475	kg/m^3	constant
+uncertainty	density-rh44	unstated	-	-	-	-
+validity	density-rh44	T	295.15	295.15	K
+validity	density-rh44	moisture_content	9.9	9.9	%
+observation	merhar2025-a-rh76	Picea abies, group A, 10 untreated 200 x 20 x 20 mm bars along the grain at 22 C and 76% RH, 13.3% equilibrium moisture content	Free flexure in the LR and LT planes. E_L and G in each plane estimated jointly from the first three modes.	Tables 1-3. Sample standard deviations for E_L-R, E_L-T, G_LR and G_LT are 3023, 1928, 176 and 39 MPa and for density 31 kg/m^3. These describe specimen scatter. No uncertainty band for a mean is stated.
+scalar	el-lr-rh76	merhar2025-a-rh76	dynamic_young_modulus_longitudinal_lr_plane	17583	MPa	constant
+uncertainty	el-lr-rh76	unstated	-	-	-	-
+validity	el-lr-rh76	T	295.15	295.15	K
+validity	el-lr-rh76	moisture_content	13.3	13.3	%
+scalar	el-lt-rh76	merhar2025-a-rh76	dynamic_young_modulus_longitudinal_lt_plane	17478	MPa	constant
+uncertainty	el-lt-rh76	unstated	-	-	-	-
+validity	el-lt-rh76	T	295.15	295.15	K
+validity	el-lt-rh76	moisture_content	13.3	13.3	%
+scalar	g-lr-rh76	merhar2025-a-rh76	shear_modulus_lr	786	MPa	constant
+uncertainty	g-lr-rh76	unstated	-	-	-	-
+validity	g-lr-rh76	T	295.15	295.15	K
+validity	g-lr-rh76	moisture_content	13.3	13.3	%
+scalar	g-lt-rh76	merhar2025-a-rh76	shear_modulus_lt	648	MPa	constant
+uncertainty	g-lt-rh76	unstated	-	-	-	-
+validity	g-lt-rh76	T	295.15	295.15	K
+validity	g-lt-rh76	moisture_content	13.3	13.3	%
+scalar	density-rh76	merhar2025-a-rh76	density	478	kg/m^3	constant
+uncertainty	density-rh76	unstated	-	-	-	-
+validity	density-rh76	T	295.15	295.15	K
+validity	density-rh76	moisture_content	13.3	13.3	%
+observation	merhar2025-a-rh88	Picea abies, group A, 10 untreated 200 x 20 x 20 mm bars along the grain at 22 C and 88% RH, 19.1% equilibrium moisture content	Free flexure in the LR and LT planes. E_L and G in each plane estimated jointly from the first three modes.	Tables 1-3. Sample standard deviations for E_L-R, E_L-T, G_LR and G_LT are 659, 2268, 47 and 35 MPa and for density 34 kg/m^3. These describe specimen scatter. No uncertainty band for a mean is stated.
+scalar	el-lr-rh88	merhar2025-a-rh88	dynamic_young_modulus_longitudinal_lr_plane	18737	MPa	constant
+uncertainty	el-lr-rh88	unstated	-	-	-	-
+validity	el-lr-rh88	T	295.15	295.15	K
+validity	el-lr-rh88	moisture_content	19.1	19.1	%
+scalar	el-lt-rh88	merhar2025-a-rh88	dynamic_young_modulus_longitudinal_lt_plane	16286	MPa	constant
+uncertainty	el-lt-rh88	unstated	-	-	-	-
+validity	el-lt-rh88	T	295.15	295.15	K
+validity	el-lt-rh88	moisture_content	19.1	19.1	%
+scalar	g-lr-rh88	merhar2025-a-rh88	shear_modulus_lr	634	MPa	constant
+uncertainty	g-lr-rh88	unstated	-	-	-	-
+validity	g-lr-rh88	T	295.15	295.15	K
+validity	g-lr-rh88	moisture_content	19.1	19.1	%
+scalar	g-lt-rh88	merhar2025-a-rh88	shear_modulus_lt	629	MPa	constant
+uncertainty	g-lt-rh88	unstated	-	-	-	-
+validity	g-lt-rh88	T	295.15	295.15	K
+validity	g-lt-rh88	moisture_content	19.1	19.1	%
+scalar	density-rh88	merhar2025-a-rh88	density	493	kg/m^3	constant
+uncertainty	density-rh88	unstated	-	-	-	-
+validity	density-rh88	T	295.15	295.15	K
+validity	density-rh88	moisture_content	19.1	19.1	%

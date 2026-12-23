@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v3
+pack_id	brass-cuzn30-annealed-dki
+redistribution	permitted	Selected numerical facts with attribution. No table, graphic or article text reproduced.
+citation	Deutsches Kupferinstitut, Werkstoff-Datenblatt CuZn30, CW505L (2.0265), §§2, 3.1 and 3.9, pp. 2 and 4. https://kupfer.de/wp-content/uploads/2019/11/CuZn30-1.pdf Annealed (geglüht).
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature

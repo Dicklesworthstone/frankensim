@@ -1,0 +1,11 @@
+frankensim.matdb-source.v1
+observation	khaya-t5	Steam treatment at 123 deg C for 60 min and 1.2 kgf/cm2 without subsequent oven treatment. Khaya ivorensis from Seropédica, Brazil. Nominal dimensions 180 L x 25 R x 5 T mm.	Equilibrated at 20 deg C and 65% RH. First free-free transverse mode of the longitudinal bar. Tables 3–6 give mean moisture, frequency, density and logarithmic decrement per cycle. The measurement is time-domain decay per cycle. No frequency-domain loss tangent was reported for this bar.	Group SDs are 0.41 percentage points of moisture, 27.9 Hz and 4.8e-3 in decrement. Density SD and uncertainty of means unstated. No stiffness claim given the scaling of Table 5 and nominal dimensions in Eq. 4. No loss at other frequencies or after other treatments.
+scalar	rho	khaya-t5	density	733	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	T	293.15	293.15	K
+validity	rho	moisture_content	10.3	10.3	%
+scalar	ld	khaya-t5	logarithmic_decrement_longitudinal	0.0275	1	constant
+uncertainty	ld	unstated	-	-	-	-
+validity	ld	T	293.15	293.15	K
+validity	ld	moisture_content	10.3	10.3	%
+validity	ld	frequency	457.8	457.8	Hz

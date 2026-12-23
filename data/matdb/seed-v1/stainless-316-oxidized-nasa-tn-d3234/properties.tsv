@@ -1,0 +1,21 @@
+frankensim.matdb-source.v1
+observation	disc11	AISI 316 stainless disc from bar, 0.94 in diameter by 0.05 in. Specimen 11, grit 325 (average roughness 22–25 microinch). Oxidized in air for one hour at 1400 F. No common heat or thermomechanical state with the engineering reference.	Hohlraum irradiation and near-normal observation. Sample holder cooling water 80 ±5 F, distinct from coupon temperature. Oxidation temperature is preparation only. No pressure dependence, angular extension or bulk complex index inferred.	Table III, 1400 F, 1 h, grit 325, percent to fraction. Overall measurement error estimated below ±0.02 in reflectance, repeatability ±0.01, no confidence level. Printed resolution 0.01. Linear interpolation in the rendering model only.
+curve	oxide-325	disc11	spectral_reflectance	wavelength	m	1	2000e-9:0.270,3000e-9:0.300,4000e-9:0.330,5000e-9:0.400,6000e-9:0.430,7000e-9:0.470,8000e-9:0.490,9000e-9:0.480,10000e-9:0.530,11000e-9:0.600,12000e-9:0.650,13000e-9:0.690,14000e-9:0.680,15000e-9:0.600	linear
+uncertainty	oxide-325	unstated	-	-	-	-
+validity	oxide-325	wavelength	2000e-9	15000e-9	m
+validity	oxide-325	sandblast_grit	325	325	1
+validity	oxide-325	oxidation_temperature	1033.15	1033.15	K
+validity	oxide-325	oxidation_time	3600	3600	s
+validity	oxide-325	coolant_temperature	299.81666666666666	299.81666666666666	K
+validity	oxide-325	temperature_known	0	0	1
+validity	oxide-325	near_normal_view	1	1	1
+observation	disc12	AISI 316 stainless disc from bar, 0.94 in diameter by 0.05 in. Specimen 12, grit 80 (average roughness 60–62 microinch). Oxidized in air for one hour at 1400 F. No common heat or thermomechanical state with the engineering reference.	Hohlraum irradiation and near-normal observation. Sample holder cooling water 80 ±5 F, distinct from coupon temperature. Oxidation temperature is preparation only. No pressure dependence, angular extension or bulk complex index inferred.	Table III, 1400 F, 1 h, grit 80, percent to fraction. Overall measurement error estimated below ±0.02 in reflectance, repeatability ±0.01, no confidence level. Printed resolution 0.01. Linear interpolation in the rendering model only.
+curve	oxide-80	disc12	spectral_reflectance	wavelength	m	1	2000e-9:0.240,3000e-9:0.250,4000e-9:0.270,5000e-9:0.310,6000e-9:0.350,7000e-9:0.400,8000e-9:0.410,9000e-9:0.390,10000e-9:0.340,11000e-9:0.430,12000e-9:0.470,13000e-9:0.510,14000e-9:0.520,15000e-9:0.490	linear
+uncertainty	oxide-80	unstated	-	-	-	-
+validity	oxide-80	wavelength	2000e-9	15000e-9	m
+validity	oxide-80	sandblast_grit	80	80	1
+validity	oxide-80	oxidation_temperature	1033.15	1033.15	K
+validity	oxide-80	oxidation_time	3600	3600	s
+validity	oxide-80	coolant_temperature	299.81666666666666	299.81666666666666	K
+validity	oxide-80	temperature_known	0	0	1
+validity	oxide-80	near_normal_view	1	1	1

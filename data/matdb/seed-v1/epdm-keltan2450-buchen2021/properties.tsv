@@ -1,0 +1,88 @@
+frankensim.matdb-source.v1
+observation	spectrum	Pore-free EPDM, phr per Table 1. Keltan 2450 100, Corax N550 75, ZnO 3, stearic acid 1, Rhenogran S-80 2, CBS-80 1, TBzTD-70 2, GENITRON ACR 0. Cure, density and hardness unspecified.	DIN 53504 tensile specimens, dimensions, temperature and preconditioning unspecified. First stretch 1.10 at about 1 mm/s, then steps of 0.05 with 600 s holds. The modeled rate in Fig. 11 is separate.	Table 3 fit to the first hold. Eq. 35 normalizes by equilibrium. Uniaxial reference scale from Table 2 first plateau, E∞ = 1 MPa / 0.10. Ej = gj E∞. This is a secant approximation for incremental use. No foam, subsequent-step superposition, transient validation, density or interface transfer.
+scalar	prony-branch-count	spectrum	prony_branch_count	4	1	constant
+uncertainty	prony-branch-count	unstated	-	-	-	-
+validity	prony-branch-count	temperature_known	0	0	1
+validity	prony-branch-count	pore_free	1	1	1
+validity	prony-branch-count	test_speed	0.001	0.001	m/s
+validity	prony-branch-count	source_tensile_strain	0.1	0.1	1
+validity	prony-branch-count	relaxation_time	0	600	s
+scalar	prony-equilibrium-modulus	spectrum	prony_equilibrium_modulus	10	MPa	constant
+uncertainty	prony-equilibrium-modulus	unstated	-	-	-	-
+validity	prony-equilibrium-modulus	temperature_known	0	0	1
+validity	prony-equilibrium-modulus	pore_free	1	1	1
+validity	prony-equilibrium-modulus	test_speed	0.001	0.001	m/s
+validity	prony-equilibrium-modulus	source_tensile_strain	0.1	0.1	1
+validity	prony-equilibrium-modulus	relaxation_time	0	600	s
+scalar	prony-modulus-1	spectrum	prony_modulus_1	0.8	MPa	constant
+uncertainty	prony-modulus-1	unstated	-	-	-	-
+validity	prony-modulus-1	temperature_known	0	0	1
+validity	prony-modulus-1	pore_free	1	1	1
+validity	prony-modulus-1	test_speed	0.001	0.001	m/s
+validity	prony-modulus-1	source_tensile_strain	0.1	0.1	1
+validity	prony-modulus-1	relaxation_time	0	600	s
+scalar	prony-relaxation-time-1	spectrum	prony_relaxation_time_1	2.09	s	constant
+uncertainty	prony-relaxation-time-1	unstated	-	-	-	-
+validity	prony-relaxation-time-1	temperature_known	0	0	1
+validity	prony-relaxation-time-1	pore_free	1	1	1
+validity	prony-relaxation-time-1	test_speed	0.001	0.001	m/s
+validity	prony-relaxation-time-1	source_tensile_strain	0.1	0.1	1
+validity	prony-relaxation-time-1	relaxation_time	0	600	s
+scalar	prony-modulus-2	spectrum	prony_modulus_2	0.8	MPa	constant
+uncertainty	prony-modulus-2	unstated	-	-	-	-
+validity	prony-modulus-2	temperature_known	0	0	1
+validity	prony-modulus-2	pore_free	1	1	1
+validity	prony-modulus-2	test_speed	0.001	0.001	m/s
+validity	prony-modulus-2	source_tensile_strain	0.1	0.1	1
+validity	prony-modulus-2	relaxation_time	0	600	s
+scalar	prony-relaxation-time-2	spectrum	prony_relaxation_time_2	13.03	s	constant
+uncertainty	prony-relaxation-time-2	unstated	-	-	-	-
+validity	prony-relaxation-time-2	temperature_known	0	0	1
+validity	prony-relaxation-time-2	pore_free	1	1	1
+validity	prony-relaxation-time-2	test_speed	0.001	0.001	m/s
+validity	prony-relaxation-time-2	source_tensile_strain	0.1	0.1	1
+validity	prony-relaxation-time-2	relaxation_time	0	600	s
+scalar	prony-modulus-3	spectrum	prony_modulus_3	0.6	MPa	constant
+uncertainty	prony-modulus-3	unstated	-	-	-	-
+validity	prony-modulus-3	temperature_known	0	0	1
+validity	prony-modulus-3	pore_free	1	1	1
+validity	prony-modulus-3	test_speed	0.001	0.001	m/s
+validity	prony-modulus-3	source_tensile_strain	0.1	0.1	1
+validity	prony-modulus-3	relaxation_time	0	600	s
+scalar	prony-relaxation-time-3	spectrum	prony_relaxation_time_3	117.8	s	constant
+uncertainty	prony-relaxation-time-3	unstated	-	-	-	-
+validity	prony-relaxation-time-3	temperature_known	0	0	1
+validity	prony-relaxation-time-3	pore_free	1	1	1
+validity	prony-relaxation-time-3	test_speed	0.001	0.001	m/s
+validity	prony-relaxation-time-3	source_tensile_strain	0.1	0.1	1
+validity	prony-relaxation-time-3	relaxation_time	0	600	s
+scalar	prony-modulus-4	spectrum	prony_modulus_4	0.2	MPa	constant
+uncertainty	prony-modulus-4	unstated	-	-	-	-
+validity	prony-modulus-4	temperature_known	0	0	1
+validity	prony-modulus-4	pore_free	1	1	1
+validity	prony-modulus-4	test_speed	0.001	0.001	m/s
+validity	prony-modulus-4	source_tensile_strain	0.1	0.1	1
+validity	prony-modulus-4	relaxation_time	0	600	s
+scalar	prony-relaxation-time-4	spectrum	prony_relaxation_time_4	349.87	s	constant
+uncertainty	prony-relaxation-time-4	unstated	-	-	-	-
+validity	prony-relaxation-time-4	temperature_known	0	0	1
+validity	prony-relaxation-time-4	pore_free	1	1	1
+validity	prony-relaxation-time-4	test_speed	0.001	0.001	m/s
+validity	prony-relaxation-time-4	source_tensile_strain	0.1	0.1	1
+validity	prony-relaxation-time-4	relaxation_time	0	600	s
+observation	plateau	Pore-free EPDM, phr per Table 1. Keltan 2450 100, Corax N550 75, ZnO 3, stearic acid 1, Rhenogran S-80 2, CBS-80 1, TBzTD-70 2, GENITRON ACR 0. Cure, density and hardness unspecified.	DIN 53504 tensile specimens, dimensions, temperature and preconditioning unspecified. First stretch 1.10 at about 1 mm/s, then steps of 0.05 with 600 s holds. The modeled rate in Fig. 11 is separate.	Table 2. Nominal stress on the original area at the end of each hold. No intermediate loading or unloading curve.
+curve	plateau-stress	plateau	equilibrium_nominal_tension	source_tensile_strain	1	MPa	0.1:1,0.15:1.34,0.2:1.64,0.25:1.93,0.3:2.2,0.35:2.48,0.4:2.76	tabulated
+uncertainty	plateau-stress	unstated	-	-	-	-
+validity	plateau-stress	temperature_known	0	0	1
+validity	plateau-stress	pore_free	1	1	1
+validity	plateau-stress	test_speed	0.001	0.001	m/s
+validity	plateau-stress	source_tensile_strain	0.1	0.4	1
+validity	plateau-stress	relaxation_time	600	600	s
+observation	fig10	Pore-free EPDM, phr per Table 1. Keltan 2450 100, Corax N550 75, ZnO 3, stearic acid 1, Rhenogran S-80 2, CBS-80 1, TBzTD-70 2, GENITRON ACR 0. Cure, density and hardness unspecified.	DIN 53504 tensile specimens, dimensions, temperature and preconditioning unspecified. First stretch 1.10 at about 1 mm/s, then steps of 0.05 with 600 s holds. The modeled rate in Fig. 11 is separate.	Fig. 10 first hold, selected open markers at P(t)/P∞. PDF p. 14 at 2310 px height, crop origin (466,755), frame x = 100.5..786.5 for 0.1..1000 s logarithmic, y = 61.5..595.5 for 1.25..1.00. Last point at protocol end 600 s. Reading allowance ±3% time, ±0.0015 ordinate. These points contributed to the source fit.
+curve	first-hold	fig10	measured_stress_over_equilibrium	relaxation_time	s	1	0.101:1.231,0.322:1.2282,0.543:1.2193,0.967:1.2053,1.62:1.1852,2.97:1.1589,5.14:1.1332,10.2:1.1074,17:1.0897,39.1:1.0602,105:1.0407,169:1.0232,270:1.0124,438:1.0115,600:1	tabulated
+uncertainty	first-hold	unstated	-	-	-	-
+validity	first-hold	temperature_known	0	0	1
+validity	first-hold	pore_free	1	1	1
+validity	first-hold	test_speed	0.001	0.001	m/s
+validity	first-hold	source_tensile_strain	0.1	0.1	1
+validity	first-hold	relaxation_time	0.101	600	s

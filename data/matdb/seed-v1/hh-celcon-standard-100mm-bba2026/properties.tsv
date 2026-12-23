@@ -64,14 +64,14 @@ validity	k-below-ground	nominal_thickness	0.1	0.1	m
 validity	k-below-ground	source_dry_reference	0	0	1
 validity	k-below-ground	source_thermal_condition	3	3	1
 validity	k-below-ground	source_conductivity_temperature_known	0	0	1
-scalar	vapour-into	moisture	vapour_resistance	5	1	constant
+scalar	vapour-into	moisture	water_vapor_diffusion_resistance_factor	5	1	constant
 uncertainty	vapour-into	unstated	-	-	-	-
 validity	vapour-into	source_grade_celcon_standard_bba2026	1	1	1
 validity	vapour-into	nominal_thickness	0.1	0.1	m
 validity	vapour-into	source_test_temperature_known	0	0	1
 validity	vapour-into	source_test_moisture_known	0	0	1
 validity	vapour-into	vapour_diffusion_into_block	1	1	1
-scalar	vapour-out	moisture	vapour_resistance	10	1	constant
+scalar	vapour-out	moisture	water_vapor_diffusion_resistance_factor	10	1	constant
 uncertainty	vapour-out	unstated	-	-	-	-
 validity	vapour-out	source_grade_celcon_standard_bba2026	1	1	1
 validity	vapour-out	nominal_thickness	0.1	0.1	m

@@ -1184,10 +1184,14 @@ cargo run -p xtask -- matdb-catalog --search ensinger \
   --property thermal-conductivity --property specific-heat-capacity
 cargo run -p xtask -- matdb-catalog --pack g10cr-nist-cryogenic
 cargo run -p xtask -- matdb-catalog --pack smartply-strongdeck-osb4-30mm-reference
+cargo run -p xtask -- matdb-catalog --search polyolefin --basis licensed
 ```
 
 The list is deterministic TSV with source ID, internal pack ID, family, claim
-count, canonical property names, manifest path, compilation status and diagnostic.
+count, canonical property names, manifest path, compilation status, diagnostic and
+the basis on which the numbers may be published. That last column comes from
+[`../SOURCES.tsv`](../SOURCES.tsv), which names the licence where there is one;
+`--basis` keeps the sources with a given basis.
 `--pack` selects the exact **source directory name**: internal pack IDs can be
 shared by independent sources, including argon species and thermochemical packs.
 Material/interface inspection includes coherent-SI values, curve knots, surface
@@ -4890,6 +4894,187 @@ interface physics families:
 |---|---|---|---|---|
 | `sandeep-2020-glass-rubber-air-impact-interface/` | Smooth glass sphere (3, 4 mm) / Rubber block (air) | `1.74..2.43` | 3 mm: `0.43, 0.43, 0.43`; 4 mm: `0.46, 0.45, 0.45` | `n=10` trials/point; 2 mm `*`-cited rows excluded |
 | `sandeep-2020-glass-granite-air-impact-interface/` | Smooth glass sphere (3, 4 mm) / Granite block (air) | `1.74..2.43` | 3 mm: `0.95, 0.95, 0.95`; 4 mm: `0.97, 0.97, 0.97` | `n=10` trials/point; 2 mm `*`-cited rows excluded |
+
+## Norway spruce stiffness and moisture
+
+[Merhar et al. (2025)](spruce-norway-stiffness-moisture-merhar2025/manifest.tsv)
+give density and dynamic moduli for untreated spruce at 22 °C and four equilibrium
+moisture contents (7.2, 9.9, 13.3 and 19.1 percent). Match those points to the
+[bar damping measurements](spruce-norway-loss-frequency-moisture-merhar2025/manifest.tsv)
+by moisture and bending plane. Each plane has its own estimate of longitudinal
+stiffness and its own shear modulus from the first three modes together. The
+groups contain different specimens, so interpolation between moisture levels
+and changes with temperature are outside the data.
+
+## White spruce flexure at three temperatures
+
+[Beuthe et al. (2025)](https://doi.org/10.1007/s00107-025-02228-w) tested two
+groups of white spruce before [hydrolytic aging](spruce-white-dma-hydro-baseline-beuthe2025/manifest.tsv)
+and [freeze-thaw cycling](spruce-white-dma-freeze-baseline-beuthe2025/manifest.tsv).
+Choose the group and query the storage modulus, loss modulus and loss tangent
+together at 1 Hz and 283.15, 298.15 or 308.15 K. The loss tangent is the mean
+of individual ratios. Each observation records the sample standard deviations.
+The data leave the bending plane and moisture at test time unspecified. The
+temperature ramp gives no audio-band law or shift for other spruce species.
+
+## Renner No. 14 hammer measurements
+
+[Stulov’s three strikes](hammer-renner-14-felt-loops-stulov2005/manifest.tsv)
+give force against hammer compression at launch speeds of 0.74, 1.00 and
+1.31 m/s. Query measured loading and unloading points separately. The
+[extraction record](hammer-renner-14-felt-loops-stulov2005/digitization.tsv)
+links each point to the force and compression time histories. The points
+omit the reversal and cover the assembled hammer on its test rig. They
+cannot determine the total energy lost or the stress in a felt coupon.
+
+## African ebony fretboard stock
+
+[Sproßmann et al. (2017)](https://doi.org/10.1016/j.rinp.2017.05.006)
+tested [African ebony](ebony-african-sprossmann2017/manifest.tsv) at
+293.15 K and 65% relative humidity. At the mean moisture content of
+10.5%, use `mode_number = 1` for longitudinal dynamic stiffness, LR
+shear stiffness and flexural loss. The first two come from bending
+and torsion respectively. The article gives no mean frequency in Hz.
+The 20 dynamic specimens averaged 20.8 GPa in bending. The static
+bending mean of 19.5 GPa comes from a group of 30.
+
+## Brass bell materials and finishes
+
+The [Deutsches Kupferinstitut CuZn30 sheet](https://kupfer.de/wp-content/uploads/2019/11/CuZn30-1.pdf#page=4)
+lists two conditions of CW505L, 69–71% copper by mass. Both use the
+grade density of 8550 kg/m³ at 293.15 K. The sheet gives no Poisson ratio
+or damping for either condition.
+
+| Material state | Query at `T` | What the data support |
+| --- | --- | --- |
+| [Annealed](brass-cuzn30-annealed-dki/manifest.tsv) | 293.15–373.15 K | `young_modulus` follows the first straight segment in §3.9, from 115 to 112 GPa. At 308.15 K the interpolated estimate is 114.44 GPa. |
+| [Cold formed](brass-cuzn30-cold-formed-dki/manifest.tsv) | 293.15 K only | `young_modulus_printed_range_low` and `young_modulus_printed_range_high` are 99 and 115 GPa. The amount of cold work is unknown. |
+
+The instrument descriptions do not establish CW505L or a temper for any
+recorded bell. The current maker specifications identify the following parts.
+
+* [Bach 180S37](https://connselmer.com/instruments/trumpets/bach-stradivarius-trumpet-in-bb-180s37) has a hand-hammered
+  yellow brass No. 37 bell and silver plating. Its No. 25 mouthpipe has no
+  specified alloy on that page. [Iowa's trumpet](https://theremin.music.uiowa.edu/MISBbtrumpet.html)
+  dates to 1987. The plating thickness is unknown.
+* [Conn 88H](https://connselmer.com/instruments/trombones/conn-symphony-tenor-trombone-in-bb-88h-with-f-attachment) has a rose brass bell and
+  outer slide, with clear lacquer. The 88H supplied the example bore.
+  [Iowa's trombone](https://theremin.music.uiowa.edu/MIStenortrombone.html) has no stated model.
+* [Miraphone 86 CC](https://www.miraphone.de/musd/cc-tuba-86-bell-45-cm-5-valves-1-6.html) has a lacquered yellow
+  brass body and a nickel silver leadpipe and bell wreath. Its bore and
+  bell diameters agree with the authored tuba. [Iowa names a Mirafone
+  1865U](https://theremin.music.uiowa.edu/MIStuba.html), whose construction is unconfirmed.
+* The horn uses a Schmid bore and a profile from [a Kruspe double
+  horn](https://www.metmuseum.org/art/collection/search/503607).
+  The museum lists brass and nickel silver for the instrument without
+  assigning either to the bell. [Iowa's horn](https://theremin.music.uiowa.edu/MISFrenchhorn.html)
+  has no stated model.
+
+Treat the finish as a separate layer. None of these sources gives the
+thickness and properties needed to add its mass and stiffness to the wall.
+
+## Honduran rosewood for tuned bars
+
+[Brémaud et al., Fig. 3(b)](https://hal.science/hal-00808403) plot a
+diamond for each stock of *Dalbergia stevensonii*. The [three selected
+points](rosewood-honduran-stocks-bremaud2010/manifest.tsv) pair the storage modulus
+along the grain divided by specific gravity with the corresponding loss
+tangent. Use the dimensionless `stock_marker` to select one pair.
+
+| Marker in the pack | Position in the figure | E′ / specific gravity | tan δ |
+| ---: | --- | ---: | ---: |
+| 1 | Upper left diamond | 17.54 GPa | 0.00475 |
+| 2 | Diamond below it | 17.64 GPa | 0.00414 |
+| 3 | Lower right diamond | 24.28 GPa | 0.00312 |
+
+The first two stiffness readings overlap within the ±0.12 GPa reading
+allowance. Their loss tangents differ by more than the combined reading
+allowance of 0.00012. Experimental uncertainties are unknown. Neither
+plot identifies stocks across panels. The pack supplies no density,
+absolute modulus, frequency, temperature or moisture content for a stock.
+
+## Mahogany bar damping
+
+[Laudares et al. (2023)](https://doi.org/10.1590/1517-7076-RMAT-2023-0035)
+measured separate groups of African mahogany (*Khaya ivorensis*) at 293.15 K.
+Query `logarithmic_decrement_longitudinal` at the moisture content and first flexural
+frequency of the same group.
+
+| Preparation | Moisture | Frequency | Logarithmic decrement per cycle |
+| --- | ---: | ---: | ---: |
+| [Untreated](mahogany-african-untreated-laudares2023/manifest.tsv) | 11.0% | 426.7 Hz | 0.0312 |
+| [Steam at 123 °C](mahogany-african-steam123-laudares2023/manifest.tsv) | 10.3% | 457.8 Hz | 0.0275 |
+
+For weak damping, a consumer can estimate the loss factor by dividing
+the decrement by π. Neither pack reports a measured loss tangent.
+The two observations do not establish a frequency curve. With the nominal dimensions and the
+untreated mean frequency, Equation 4 gives a specific dynamic modulus
+of 7.24 × 10⁶ m²/s². The scale of the 11.2 in Table 5 is unclear, so
+neither pack supplies a modulus.
+
+For [bigleaf mahogany](mahogany-honduras-brancheriau2010/manifest.tsv)
+(*Swietenia macrophylla*), [Brancheriau et al. (2010)](https://doi.org/10.1007/s10086-010-1111-8)
+report a first-mode flexural loss of 0.0064 for specimen 14440. Use
+`T = 293.15 K`, `relative_humidity = 65 %` and `mode_number = 1`.
+The paper gives frequency and moisture averages across 54 species.
+The specimen's own frequency and moisture content remain unknown.
+
+## Chokla wool felt under stepped pressure
+
+The [CH00 sheet](felt-wool-chokla-shakyawar2007/manifest.tsv) is handmade
+from pure Chokla wool. [Patni et al. (2006), Fig. 4](https://nopr.niscpr.res.in/handle/123456789/24590)
+gives the mass per area in g/m². The g/cm² heading in the follow-up paper
+is inconsistent with that figure. At 828 g/m² and 4.58 mm nominal thickness,
+the implied bulk density is 180.8 kg/m³. The `density` claim instead records
+the first bar of Fig. 4, about 186 kg/m³ with a reading allowance of
+±3 kg/m³. The difference exceeds that allowance. Neither paper gives an
+experimental uncertainty that would explain the difference.
+
+[Shakyawar et al. (2007), §2.2 and Table 2](https://nopr.niscpr.res.in/handle/123456789/335)
+report a 20.1% reduction from the preloaded thickness and a 46% ratio of
+recovery area to loading area. Query these two fractions at
+`preload_pressure = 1725.9704 Pa`, `peak_pressure = 82768.126 Pa` and
+`hold_time = 30 s` per loading step. The article gives neither the
+intermediate thickness readings nor a force law for impact.
+
+## Natural rubber in compression
+
+The [NR50](natural-rubber-nr50-compression-kayaci2025/manifest.tsv) and
+[NR60](natural-rubber-nr60-compression-kayaci2025/manifest.tsv) cylinders
+in [Kayacı and Kaya (2025)](https://doi.org/10.3390/polym17233091)
+were compressed between lightly oiled platens. Figures 4–7 show the
+fourth cycle at nominal rates of 0.0221 and 0.0553 s⁻¹. Use positive
+magnitudes for logarithmic strain, true stress and rate. The points cover
+0.05 to 0.60 strain at intervals of 0.05. Each branch and rate has its
+own readings. For NR50 in particular, the faster curve need not be above
+the slower one at a given strain.
+
+For a cross-check, convert the left panels’ displacement to logarithmic
+strain and divide load by the current area using constant volume and
+the dimensions in Table 2. The resulting stresses agree with the right
+panels within 0.01 MPa. The partial curves omit the reversal. They do not
+establish the total cycle loss, a dynamic loss tangent, or the compound
+inside a recorded mallet.
+
+For a fixed logarithmic compression of 0.2 or 0.3, query
+`normalized_compressive_load` by `true_compression_strain` and `hold_time`
+in seconds. Each ratio uses the initial load of that hold. The left panels
+of Figures 12 and 13 give the readings from 250 to 3500 s. The one-hour
+values use the 1000 s reading plus 2600 s times the rate in Table 7, as
+defined in Equation 2. Neither the first 250 s nor intermediate strains
+are resolved.
+
+## Silicone rubber under cyclic strain
+
+The [silicone strip](silicone-rubber-strip-dma-liu2023/manifest.tsv) from
+[Liu et al. (2023)](https://doi.org/10.3390/polym15143005) supplies
+`dma_storage_modulus`, `dma_loss_modulus` and `dma_loss_tangent` at
+23 frequencies and four temperatures. Query `T` in kelvin and `frequency`
+in Hz. At 293.15 K and 1 Hz the readings are 8.65 MPa, 1.221 MPa and 0.1411.
+The three figures give independent readings, so their ratio agrees to
+plot precision. Only the measured points are available. The 0.2% oscillation
+about 0.8% prestrain gives no impact law or damping for the NR50 and NR60
+cylinders.
 
 ## Silicon for chips and heat spreaders
 

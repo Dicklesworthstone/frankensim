@@ -1,0 +1,20 @@
+frankensim.matdb-source.v1
+observation	idiophones	Honduran rosewood (Dalbergia stevensonii). Three selected stock means for idiophone woods. The dimensionless stock_marker is a local label for a white diamond in Fig. 3(b).	GRAPH-READ. Each marker pairs the longitudinal storage modulus divided by specific gravity (GPa) and the loss tangent along the grain. In the HAL PDF panel (703 x 616 pixels), x=108..688 spans 10..30 GPa and y=9..534 spans 0.010..0.002. Centres from upper left: 1=(327,354), 2=(330,394), 3=(522,460).	Reading allowances +/-0.12 GPa and +/-0.00006 for roughly three pixels plus rounding. Experimental uncertainty unstated. The authors combine measurements and literature. Individual frequencies, moisture, conditioning and sample counts are unknown. No matching to the separate gravity plot, no correction for extractives and no identification with any measured instrument.
+scalar	stiffness-1	idiophones	specific_storage_modulus_along_fibre_per_specific_gravity_apparent	17.54	GPa	constant
+uncertainty	stiffness-1	unstated	-	-	-	-
+validity	stiffness-1	stock_marker	1	1	1
+scalar	loss-1	idiophones	loss_factor_longitudinal	0.00475	1	constant
+uncertainty	loss-1	unstated	-	-	-	-
+validity	loss-1	stock_marker	1	1	1
+scalar	stiffness-2	idiophones	specific_storage_modulus_along_fibre_per_specific_gravity_apparent	17.64	GPa	constant
+uncertainty	stiffness-2	unstated	-	-	-	-
+validity	stiffness-2	stock_marker	2	2	1
+scalar	loss-2	idiophones	loss_factor_longitudinal	0.00414	1	constant
+uncertainty	loss-2	unstated	-	-	-	-
+validity	loss-2	stock_marker	2	2	1
+scalar	stiffness-3	idiophones	specific_storage_modulus_along_fibre_per_specific_gravity_apparent	24.28	GPa	constant
+uncertainty	stiffness-3	unstated	-	-	-	-
+validity	stiffness-3	stock_marker	3	3	1
+scalar	loss-3	idiophones	loss_factor_longitudinal	0.00312	1	constant
+uncertainty	loss-3	unstated	-	-	-	-
+validity	loss-3	stock_marker	3	3	1

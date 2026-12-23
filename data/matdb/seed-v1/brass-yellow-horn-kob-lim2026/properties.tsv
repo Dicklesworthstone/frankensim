@@ -1,0 +1,85 @@
+frankensim.matdb-source.v1
+observation	polished	Alexander 103 yellow brass, polished bell. Treatment 1.	Bell thickness range 455–515 µm. Table 1 model inputs.	Grade, standard temper, temperature and frequency band unstated. Fixture only.
+scalar	p-rho	polished	density	8500	kg/m3	constant
+uncertainty	p-rho	unstated	-	-	-	-
+validity	p-rho	bell_treatment	1	1	1
+validity	p-rho	test_temperature_known	0	0	1
+scalar	p-e	polished	young_modulus	100	GPa	constant
+uncertainty	p-e	unstated	-	-	-	-
+validity	p-e	bell_treatment	1	1	1
+validity	p-e	test_temperature_known	0	0	1
+scalar	p-g	polished	shear_modulus	37	GPa	constant
+uncertainty	p-g	unstated	-	-	-	-
+validity	p-g	bell_treatment	1	1	1
+validity	p-g	test_temperature_known	0	0	1
+scalar	p-nu	polished	poisson_ratio	0.34	1	constant
+uncertainty	p-nu	unstated	-	-	-	-
+validity	p-nu	bell_treatment	1	1	1
+validity	p-nu	test_temperature_known	0	0	1
+scalar	p-eta	polished	loss_factor	0.0008	1	constant
+uncertainty	p-eta	unstated	-	-	-	-
+validity	p-eta	bell_treatment	1	1	1
+validity	p-eta	test_temperature_known	0	0	1
+observation	lacquered	Alexander 103 yellow brass under polyurethane lacquer. Treatment 2.	Complete bell thickness range 490–500 µm. Table 1 first values of each pair.	No substrate or coating thickness separately. Grade, standard temper, temperature and frequency band unstated. Excludes the p. 949 damping multiplier. Fixture only.
+scalar	l-rho	lacquered	density	8500	kg/m3	constant
+uncertainty	l-rho	unstated	-	-	-	-
+validity	l-rho	bell_treatment	2	2	1
+validity	l-rho	test_temperature_known	0	0	1
+scalar	l-e	lacquered	young_modulus	100	GPa	constant
+uncertainty	l-e	unstated	-	-	-	-
+validity	l-e	bell_treatment	2	2	1
+validity	l-e	test_temperature_known	0	0	1
+scalar	l-g	lacquered	shear_modulus	37	GPa	constant
+uncertainty	l-g	unstated	-	-	-	-
+validity	l-g	bell_treatment	2	2	1
+validity	l-g	test_temperature_known	0	0	1
+scalar	l-nu	lacquered	poisson_ratio	0.34	1	constant
+uncertainty	l-nu	unstated	-	-	-	-
+validity	l-nu	bell_treatment	2	2	1
+validity	l-nu	test_temperature_known	0	0	1
+scalar	l-eta	lacquered	loss_factor	0.003	1	constant
+uncertainty	l-eta	unstated	-	-	-	-
+validity	l-eta	bell_treatment	2	2	1
+validity	l-eta	test_temperature_known	0	0	1
+observation	hardened	Alexander 103 yellow brass, hardened bell. Treatment 3.	Bell thickness range 425–480 µm. Table 1 model inputs.	Hardening schedule, grade, standard temper, temperature and frequency band unstated. Fixture only.
+scalar	h-rho	hardened	density	8500	kg/m3	constant
+uncertainty	h-rho	unstated	-	-	-	-
+validity	h-rho	bell_treatment	3	3	1
+validity	h-rho	test_temperature_known	0	0	1
+scalar	h-e	hardened	young_modulus	100	GPa	constant
+uncertainty	h-e	unstated	-	-	-	-
+validity	h-e	bell_treatment	3	3	1
+validity	h-e	test_temperature_known	0	0	1
+scalar	h-g	hardened	shear_modulus	37	GPa	constant
+uncertainty	h-g	unstated	-	-	-	-
+validity	h-g	bell_treatment	3	3	1
+validity	h-g	test_temperature_known	0	0	1
+scalar	h-nu	hardened	poisson_ratio	0.34	1	constant
+uncertainty	h-nu	unstated	-	-	-	-
+validity	h-nu	bell_treatment	3	3	1
+validity	h-nu	test_temperature_known	0	0	1
+scalar	h-eta	hardened	loss_factor	0.0005	1	constant
+uncertainty	h-eta	unstated	-	-	-	-
+validity	h-eta	bell_treatment	3	3	1
+validity	h-eta	test_temperature_known	0	0	1
+observation	hammered	Alexander 103 yellow brass, hammered column. Treatment 4.	Bell thickness range 360–460 µm. Table 1 model inputs.	The text also calls this bell soldered. No isolation of the manufacturing effects. Grade, standard temper, temperature and frequency band unstated. Fixture only.
+scalar	m-rho	hammered	density	8500	kg/m3	constant
+uncertainty	m-rho	unstated	-	-	-	-
+validity	m-rho	bell_treatment	4	4	1
+validity	m-rho	test_temperature_known	0	0	1
+scalar	m-e	hammered	young_modulus	100	GPa	constant
+uncertainty	m-e	unstated	-	-	-	-
+validity	m-e	bell_treatment	4	4	1
+validity	m-e	test_temperature_known	0	0	1
+scalar	m-g	hammered	shear_modulus	37	GPa	constant
+uncertainty	m-g	unstated	-	-	-	-
+validity	m-g	bell_treatment	4	4	1
+validity	m-g	test_temperature_known	0	0	1
+scalar	m-nu	hammered	poisson_ratio	0.34	1	constant
+uncertainty	m-nu	unstated	-	-	-	-
+validity	m-nu	bell_treatment	4	4	1
+validity	m-nu	test_temperature_known	0	0	1
+scalar	m-eta	hammered	loss_factor	0.0015	1	constant
+uncertainty	m-eta	unstated	-	-	-	-
+validity	m-eta	bell_treatment	4	4	1
+validity	m-eta	test_temperature_known	0	0	1

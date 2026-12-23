@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	felt-wool-chokla-shakyawar2007
+redistribution	permitted	Selected numerical facts with attribution. The NIScPR repository reserves rights to the publications. No article text, figures or tables reproduced.
+citation	P. C. Patni, D. B. Shakyawar and N. P. Gupta, Indian J Fibre Text Res 31 (2006), 553–558, https://nopr.niscpr.res.in/handle/123456789/24590 Part I §3.3.2, Fig. 4. D. B. Shakyawar, P. C. Patni and N. P. Gupta, Indian J Fibre Text Res 32 (2007), 301–305, https://nopr.niscpr.res.in/handle/123456789/335 Part II §2.2, Tables 1–2, sample CH00.
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	preload_pressure	preload_pressure	pressure
+axis	peak_pressure	peak_pressure	pressure
+axis	hold_time	hold_time	dimensional

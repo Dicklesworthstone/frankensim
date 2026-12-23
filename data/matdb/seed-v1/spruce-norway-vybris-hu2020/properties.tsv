@@ -1,0 +1,26 @@
+frankensim.matdb-source.v1
+observation	vybris	Norway spruce (Picea abies). Eight specimens, nominal 150 x 12.5 x 1.75 mm (L x R x T), conditioned for over three weeks at 20 ± 2 deg C and 65 ± 5% RH. Moisture content unreported.	Table 1. First bending mode along L. Torsion over 80 mm for LT shear, loss from half-power bandwidth. Frequency coordinates are group means in Hz. Loss entries divided by 100.	Sample SD in SI units except moduli in GPa. Density 20 kg/m3. Bending frequency, E_L and loss: 13.53, 0.49, 0.0003. Torsion frequency, G_LT and loss: 2.88, 0.14, 0.0014. No uncertainty on the means, extrapolation in frequency or full tensor.
+scalar	rho	vybris	density	450	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	T	293.15	293.15	K
+validity	rho	relative_humidity	65	65	%
+scalar	bending	vybris	dynamic_young_modulus_longitudinal	9.17	GPa	constant
+uncertainty	bending	unstated	-	-	-	-
+validity	bending	T	293.15	293.15	K
+validity	bending	relative_humidity	65	65	%
+validity	bending	frequency	352.09	352.09	Hz
+scalar	loss-l	vybris	loss_factor_longitudinal	0.0085	1	constant
+uncertainty	loss-l	unstated	-	-	-	-
+validity	loss-l	T	293.15	293.15	K
+validity	loss-l	relative_humidity	65	65	%
+validity	loss-l	frequency	352.09	352.09	Hz
+scalar	torsion	vybris	shear_modulus_lt	1.12	GPa	constant
+uncertainty	torsion	unstated	-	-	-	-
+validity	torsion	T	293.15	293.15	K
+validity	torsion	relative_humidity	65	65	%
+validity	torsion	frequency	51.54	51.54	Hz
+scalar	loss-lt	vybris	loss_factor_shear_lt	0.0139	1	constant
+uncertainty	loss-lt	unstated	-	-	-	-
+validity	loss-lt	T	293.15	293.15	K
+validity	loss-lt	relative_humidity	65	65	%
+validity	loss-lt	frequency	51.54	51.54	Hz

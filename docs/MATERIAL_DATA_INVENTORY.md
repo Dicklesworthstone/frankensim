@@ -135,6 +135,17 @@ Snapshot: **2026-09-10 UTC**, refreshed after the warm NASA 316 thermal table an
 
 Focused consumer evidence now includes actual source compilation, storage, material resolution and steady conduction for NIST 304/316/6061 and IAPWS liquid water. The water check covers 20–25 °C and 60–65 °C at exactly 0.1 MPa, retains liquid-phase receipts and refuses unsupported states. These manufactured temperature/flux and energy-balance checks exercise the declared interpolants; they do not establish experimental accuracy, flowing-water behavior, transient heat or phase changes. The executable cases are in [matdb_pack_cli.rs](../xtask/tests/matdb_pack_cli.rs).
 
+The [IAPWS phase-boundary pack](../data/matdb/seed-v1/water-coexistence-iapws/manifest.tsv)
+keeps the ice reference at 101325 Pa separate from the three IF97 boiling
+points at 0.1, 1 and 10 MPa. The [Ice Ih release, Table 6](https://iapws.org/technical-guidance/release/Ice-2009.download)
+and [IF97 release, Table 36](https://iapws.org/technical-guidance/release/IF97-Rev.download)
+provide numerical checks. The physical models evaluate the original equations.
+Run `cargo run -p fs-material --example water_freeze_thaw -- --steam-heat-j 75000`
+to heat the thawed liquid, inspect vapor mass and expansion work, and condense
+it again. Each transfer requires a common liquid state at unchanged pressure.
+The 100 kPa check compares the two saturation endpoints to
+[NISTIR 5078, Table 2](https://www.nist.gov/document/nistir5078-tab2pdf).
+
 The IAPWS water bundle now also supplies instantaneous isobaric volumetric
 expansion from SR6-08 Eq. (2) and Tables 1–3. All six property outputs use the
 canonical material names, so the original liquid transport resolver consumes
@@ -234,6 +245,39 @@ For the prescribed conductance model, their 100 s temperature rises were
 deterministic replay and unsupported-context checks passed. This verifies the
 frozen reference calculation, not experimental glass behavior.
 
+The [BOROFLOAT 33 optical card](../data/matdb/seed-v1/schott-borofloat33-optics-2021/manifest.tsv)
+uses nine wavelengths from 296.7 to 852.1 nm. Choose
+`model_smooth_uncoated=1` and `heat_treatment_known=0` when resolving the
+spectral dielectric. The absorption estimate removes both face reflections
+and repeated internal reflections from the [SCHOTT transmission
+curves](https://media.schott.com/api/public/content/cda43a92330145c9b34db0373098ec32?v=87d55030%26download%3Dtrue) for 3.3 mm glass. The
+1.1 and 11 mm curves are separate checks. At 296.7 nm the model predicts
+24.6% through 11 mm against 17.4% on the graph. Use the measured thickness
+for ultraviolet work. The optical card leaves temperature and heat treatment
+unspecified and supplies no fracture or thermal data.
+
+The [Hongda open-cell seat foam](../data/matdb/seed-v1/hongda-pu65-deng2025-compression/manifest.tsv)
+has 38 pairs of loading and return readings from [Deng et al., Fig. 2](https://doi.org/10.3390/ma18153526).
+Select the 65 kg/m³ cube and the §2.2 conditioning history. Use
+`ResolvedCompressionReference` with `test-speed` at 0.002 m/s and explicit
+piecewise linear interpolation of `compressive-stress` over `compressive-strain`.
+For the 80 mm cube, loading from 2 to 58 mm takes 28 s and 3.733 J.
+The last supported strain is 0.725. The traces merge before the stated 0.75
+target. The return branch records that cycle after the two-second pause.
+It supplies no unloading law, thermal or acoustic properties, relaxation
+curve or transfer to the separate small-signal Prony fit.
+
+The [float-glass bending card](../data/matdb/seed-v1/glass-float-flexure-veer2008/manifest.tsv)
+holds 163 ordered failures from [Veer et al., ECF17](https://www.gruppofrattura.it/ocs/index.php/esis/ECF17/paper/download/6527/3146).
+At 1 mm/min, 1000 × 100 × 10 mm ground and polished beams were tested flat
+or standing. Use `thermal_treatment` 0, 1 or 2 for annealed, heat strengthened
+or fully tempered material and `beam_standing` 0 or 1. At 80 MPa the standing
+samples give 30 of 30, 21–24 of 29 and 3–4 of 32 failures respectively.
+The ranges reflect plot reading alone. The fully tempered flat series averages
+157.24 MPa in Fig. 6 against 154.4 MPa in Table 1. The card retains the
+plotted values. Duration, prior flaws and individual prestress remain unknown.
+These observations carry no design strength or crack-propagation parameters.
+
 The dry-air source now resolves through the real compiler and reopened store
 into the existing gas model and cylinder acoustic-loss calculation. Four
 temperature/pressure states match independent source-equation/property and
@@ -267,6 +311,18 @@ cross-source engineering approximation with pressure and product form unknown;
 this evidence does not establish a controlled same-temperature substitution,
 measured acoustic accuracy, or a finite heating trajectory. The eight-case
 `scripts/e2e/material_sources.sh --run` remote run passed on 2026-09-09 UTC.
+
+For optical observation the two grades have separate surface specimens.
+The [clear-anodized 2024-T3](../data/matdb/seed-v1/aluminum-2024-t3-anodized-elowitz2022/manifest.tsv)
+uses [Elowitz's blue curve in Fig. 8](https://arxiv.org/abs/2211.02120v1),
+380–2450 nm. The measurement angles are unspecified.
+The [oxidized AISI 316](../data/matdb/seed-v1/stainless-316-oxidized-nasa-tn-d3234/manifest.tsv)
+uses [NASA TN D-3234, Table III](https://ntrs.nasa.gov/citations/19660006502)
+at 2–15 µm with near-normal viewing. After one hour of oxidation at 1400 °F
+the 325 and 80 grit surfaces have integrated reflectance of 6.485 and
+5.015 µm over that band. `SpectralReflectance::from_material_state` uses the
+selected curve directly. Coupon temperatures remain unknown. These data
+provide no angular scattering law or common-condition optical comparison.
 
 The copper and EC-H19 aluminum resistivity curves also pass compilation,
 persistent storage/reopen, discovery and the source-resolved uniform conductor
@@ -310,6 +366,18 @@ passed remotely. These are numerical checks of typical engineering inputs and
 frozen coefficients. The supplier's inconsistent printed Prandtl row remains
 unresolved; this does not establish source-wide thermophysical consistency,
 experimental accuracy, hydraulic-grade qualification or aged-oil behavior.
+
+Three fitted relaxation references use `material_viscoelastic_reference`.
+The [S5 Permair laminate](../data/matdb/seed-v1/leather-permair-s5-milasiene2003/manifest.tsv)
+uses an explicit six-second tensile ramp before the hold. The
+[Smooth-Sil 950](../data/matdb/seed-v1/smooth-sil-950-malatsi2025/manifest.tsv)
+and [solid filled EPDM](../data/matdb/seed-v1/epdm-keltan2450-buchen2021/manifest.tsv)
+report the remaining fraction after an ideal step. The source fits used
+50% and 10% extension respectively. Only their normalized time response
+is checked against the fitted observations. Small incremental force and
+recovery calculations use the stated tangent or secant approximation.
+The silicone has a reported density of 1250 kg/m³. The solid EPDM's density
+is absent. Neither fit supplies friction or a temperature sweep.
 
 Ensinger TECAFINE PE300 natural now contributes four 2017 product-sheet
 comparison facts for named heat-stabilized natural PE-HD stock shapes: density,
@@ -384,6 +452,25 @@ and boundary after 100 s, HDPE warms by 0.1987695321955 K and PVC by
 0.08591798266622 K. The retained log is
 `/tmp/greenosprey-p01-hdpe-pvc-heat.log`. This is numerical verification of a
 declared reference model, not measured temperature coverage or product qualification.
+
+### Heat flow through the same 5 mm slab
+
+The three grades share a steady conduction calculation. Two layers of the
+same material (2 mm and 3 mm) have a 0.01 m² face, insulated sides and
+ideal contact. The series resistance uses the conductivity resolved from
+each card. The independent check is the Fourier conductance `k A / L`.
+
+| Grade | Reference temperature | Conductivity (W/(m·K)) | Conductance (W/K) |
+| --- | ---: | ---: | ---: |
+| [Iplex rigid PVC-U](../examples/material-discovery/iplex-pvc-reference.json) | 25 °C | 0.138 | 0.276 |
+| [MCAM Proteus homopolymer PP Natural](../examples/material-discovery/proteus-pp-conductivity.json) | 23 °C | 0.220 | 0.440 |
+| [Röchling Polystone G natural HDPE](../examples/material-discovery/polystone-g-reference.json) | 25 °C | 0.400 | 0.800 |
+
+PVC-U and HDPE use the frozen reference assumptions above. The PP card
+gives conductivity only at 23 °C and lacks heat capacity. The comparison
+therefore holds geometry fixed and reports each grade at its own reference
+state. `g1_g3_polymer_reference_comparison_reaches_heat` checks all three
+conductances to 10⁻¹⁰ W/K and limits the 100 s transient to PVC-U and HDPE.
 
 ## Size and populated records
 

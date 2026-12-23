@@ -1,0 +1,50 @@
+frankensim.matdb-source.v1
+observation	fig3	Commercial rolled C2600-H sheet, nominal Cu 70, Zn 30 mass percent. Heating pass, before recrystallization. No assignment to a bell, rolling direction or other temper.	45 by 10 by 0.25 mm strip hung on wires at bending nodes in circulating nitrogen. Electrostatic excitation and noncontact pickup, thermocouple beside the strip. Resonance about 0.8–1 kHz, no individual frequencies printed. Internal friction is the measured inverse Q from free decay, including background. Relative squared frequency change is (f² − f₀²)/f₀², without correcting dimensions or converting to Young's modulus.	Fig. 3 p. 230. First eight filled pairs. In the 983 by 690 graphic, x = 138..816 spans 273..873 K. y = 25..590 spans +5 to −25 percent at left and log10 inverse Q = −1 to −3 at right. Read centers (x, left y, right y) = (174,118,502), (185,125,482), (197,131,478), (208,137,482), (219,143,488), (230,148,478), (242,156,482), (254,163,468). Three pixels plus rounding give read allowances ±3.2 K, ±0.0017 fractional change and ±3% inverse Q. Retain the first point's small graphical offset from zero. Experimental uncertainty unstated. No interpolation or extension to the cooling pass.
+scalar	df2-305	fig3	relative_squared_frequency_change	0.0006	1	constant
+uncertainty	df2-305	unstated	-	-	-	-
+validity	df2-305	T	305	305	K
+scalar	qi-305	fig3	internal_friction	0.00205	1	constant
+uncertainty	qi-305	unstated	-	-	-	-
+validity	qi-305	T	305	305	K
+scalar	df2-315	fig3	relative_squared_frequency_change	-0.0031	1	constant
+uncertainty	df2-315	unstated	-	-	-	-
+validity	df2-315	T	315	315	K
+scalar	qi-315	fig3	internal_friction	0.00241	1	constant
+uncertainty	qi-315	unstated	-	-	-	-
+validity	qi-315	T	315	315	K
+scalar	df2-325	fig3	relative_squared_frequency_change	-0.0063	1	constant
+uncertainty	df2-325	unstated	-	-	-	-
+validity	df2-325	T	325	325	K
+scalar	qi-325	fig3	internal_friction	0.00249	1	constant
+uncertainty	qi-325	unstated	-	-	-	-
+validity	qi-325	T	325	325	K
+scalar	df2-335	fig3	relative_squared_frequency_change	-0.0095	1	constant
+uncertainty	df2-335	unstated	-	-	-	-
+validity	df2-335	T	335	335	K
+scalar	qi-335	fig3	internal_friction	0.00241	1	constant
+uncertainty	qi-335	unstated	-	-	-	-
+validity	qi-335	T	335	335	K
+scalar	df2-345	fig3	relative_squared_frequency_change	-0.0127	1	constant
+uncertainty	df2-345	unstated	-	-	-	-
+validity	df2-345	T	345	345	K
+scalar	qi-345	fig3	internal_friction	0.00230	1	constant
+uncertainty	qi-345	unstated	-	-	-	-
+validity	qi-345	T	345	345	K
+scalar	df2-354	fig3	relative_squared_frequency_change	-0.0153	1	constant
+uncertainty	df2-354	unstated	-	-	-	-
+validity	df2-354	T	354	354	K
+scalar	qi-354	fig3	internal_friction	0.00249	1	constant
+uncertainty	qi-354	unstated	-	-	-	-
+validity	qi-354	T	354	354	K
+scalar	df2-365	fig3	relative_squared_frequency_change	-0.0196	1	constant
+uncertainty	df2-365	unstated	-	-	-	-
+validity	df2-365	T	365	365	K
+scalar	qi-365	fig3	internal_friction	0.00241	1	constant
+uncertainty	qi-365	unstated	-	-	-	-
+validity	qi-365	T	365	365	K
+scalar	df2-376	fig3	relative_squared_frequency_change	-0.0233	1	constant
+uncertainty	df2-376	unstated	-	-	-	-
+validity	df2-376	T	376	376	K
+scalar	qi-376	fig3	internal_friction	0.00270	1	constant
+uncertainty	qi-376	unstated	-	-	-	-
+validity	qi-376	T	376	376	K

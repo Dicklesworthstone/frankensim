@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	stainless-316-oxidized-nasa-tn-d3234
+redistribution	permitted	Attributed numerical facts only. No source pages or figures.
+citation	T. Mimura, E. Anagnostou and P. E. Colarusso (1966), NASA TN D-3234, pp. 5–8, Table I(b) and Table III. https://ntrs.nasa.gov/citations/19660006502
+license	US-Government-Work-NASA-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1
+axis	wavelength	wavelength	dimensional
+axis	sandblast_grit	sandblast_grit	dimensional
+axis	oxidation_temperature	oxidation_temperature	absolute-temperature
+axis	oxidation_time	oxidation_time	dimensional
+axis	coolant_temperature	coolant_temperature	absolute-temperature
+axis	temperature_known	temperature_known	dimensional
+axis	near_normal_view	near_normal_view	dimensional

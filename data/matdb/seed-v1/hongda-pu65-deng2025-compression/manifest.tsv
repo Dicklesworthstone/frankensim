@@ -1,0 +1,20 @@
+frankensim.matdb-manifest.v3
+pack_id	hongda-pu65-deng2025-compression
+redistribution	permitted	CC BY 4.0. Adapted numerical readings from Fig. 2, converted to SI, sampled and rounded. No source image retained.
+citation	J. Deng et al., A Comprehensive Method with Verification for Characterizing the Visco-Hyperelastic Material Model of Polyurethane Foam of Passenger Car Seats, Materials 18, 3526 (2025), Table 1, Sections 2.1–2.2 and Fig. 2. https://doi.org/10.3390/ma18153526 https://creativecommons.org/licenses/by/4.0/
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	compressive_stress	compressive-stress	dimensional
+property	return_compressive_stress	return-compressive-stress	dimensional
+axis	source_sample_hongda_pu65_deng2025	source-sample-hongda-pu65-deng2025	dimensional
+axis	source_original_height	source-original-height	dimensional
+axis	source_original_area	source-original-area	dimensional
+axis	source_density	source-density	dimensional
+axis	source_open_cell	source-open-cell	dimensional
+axis	source_preconditioning_section2_2	source-preconditioning-section2-2	dimensional
+axis	source_test_temperature_known	source-test-temperature-known	dimensional
+axis	source_moisture_condition_known	source-moisture-condition-known	dimensional
+axis	source_pressure_known	source-pressure-known	dimensional
+axis	test_speed	test-speed	dimensional
+axis	compressive_strain	compressive-strain	dimensional

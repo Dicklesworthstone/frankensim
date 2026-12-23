@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	spruce-white-dma-hydro-baseline-beuthe2025
+redistribution	permitted	© Crown 2025. CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Adapted from the hydrolytic aging group at 0 months. Only the baseline means and sample deviations are retained. Temperatures converted to kelvin.
+citation	Beuthe C.A., Foruzanmehr M.R., Riahinezhad M., Esmizadeh E., Collins P. and Lopez-Carreon I. (2025), Effects of hydrolytic and freeze-thaw aging on the performance of spruce wood, Eur. J. Wood Prod. 83, 76. https://doi.org/10.1007/s00107-025-02228-w, sections 2.1-2.3.1, Table 6 and Electronic Supplementary Material Tables 1-2. Article PDF sha256 15d1e074845debf55fcbc1c9d3f63486f858e062af7f857e77ed7f34cb1eba9a. Supplement sha256 4f19b88a50ec31e0ac6fc9bba42a325cf1e150b0b0bbe6dac0974ef4701ea56d.
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	frequency	frequency	cyclic-frequency

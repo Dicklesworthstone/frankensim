@@ -1,0 +1,32 @@
+frankensim.matdb-source.v1
+observation	fig37	Sycamore (Acer pseudoplatanus). Fig. 37, captioned B. Triangles axial, squares radial. The first cluster means are closer to A than B in Table 22. Do not assign either stock or join to those moduli.	Magnetically excited flexural resonances of strips, 150 mm axial or 100 mm radial by 25 mm by 3-4 mm. Conditioned three weeks at 22 C, 50% RH. Axes T and RH denote conditioning only. Eq. 8 delta = pi times the 3 dB bandwidth divided by resonance frequency. No moisture or shear correction.	Means of plotted centers on PDF p.92, counted once per filled path including overlaps. Map (1113,4594.67)..(3822,6222.67) to 300..3000 Hz and 0.02..0.10. Split at 800 and 1800 Hz. Axial n=30/30/30, radial n=30/29/29. Sample SD of delta 0.00441/0.00471/0.00528 axial, 0.00356/0.00217/0.00439 radial. These are plotted clusters, not individual resonances. Reading allowance ±6 Hz and ±0.0002 in delta covers three PDF plot units and rounding. Table 20 measurement error estimates (axial/radial) 6.5/2.5% are separate. No combined uncertainty or interpolation. Fixture only.
+scalar	fig37-l1	fig37	logarithmic_decrement_longitudinal	0.03621	1	constant
+uncertainty	fig37-l1	unstated	-	-	-	-
+validity	fig37-l1	T	295.15	295.15	K
+validity	fig37-l1	relative_humidity	50	50	%
+validity	fig37-l1	frequency	473	473	Hz
+scalar	fig37-l2	fig37	logarithmic_decrement_longitudinal	0.04176	1	constant
+uncertainty	fig37-l2	unstated	-	-	-	-
+validity	fig37-l2	T	295.15	295.15	K
+validity	fig37-l2	relative_humidity	50	50	%
+validity	fig37-l2	frequency	1310	1310	Hz
+scalar	fig37-l3	fig37	logarithmic_decrement_longitudinal	0.04393	1	constant
+uncertainty	fig37-l3	unstated	-	-	-	-
+validity	fig37-l3	T	295.15	295.15	K
+validity	fig37-l3	relative_humidity	50	50	%
+validity	fig37-l3	frequency	2555	2555	Hz
+scalar	fig37-r1	fig37	logarithmic_decrement_radial	0.07429	1	constant
+uncertainty	fig37-r1	unstated	-	-	-	-
+validity	fig37-r1	T	295.15	295.15	K
+validity	fig37-r1	relative_humidity	50	50	%
+validity	fig37-r1	frequency	402	402	Hz
+scalar	fig37-r2	fig37	logarithmic_decrement_radial	0.07972	1	constant
+uncertainty	fig37-r2	unstated	-	-	-	-
+validity	fig37-r2	T	295.15	295.15	K
+validity	fig37-r2	relative_humidity	50	50	%
+validity	fig37-r2	frequency	1113	1113	Hz
+scalar	fig37-r3	fig37	logarithmic_decrement_radial	0.08609	1	constant
+uncertainty	fig37-r3	unstated	-	-	-	-
+validity	fig37-r3	T	295.15	295.15	K
+validity	fig37-r3	relative_humidity	50	50	%
+validity	fig37-r3	frequency	2171	2171	Hz

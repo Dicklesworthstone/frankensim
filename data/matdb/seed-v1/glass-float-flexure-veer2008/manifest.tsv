@@ -1,0 +1,18 @@
+frankensim.matdb-manifest.v3
+pack_id	glass-float-flexure-veer2008
+redistribution	permitted	Derived numerical readings with attribution only. No figures, text or page images.
+citation	F. A. Veer, P. C. Louter, T. Romein, H. van Ginkel and A. C. Riemslag (2008), Bending strength of annealed, heat strengthened and fully tempered float glass, ECF17, Brno, pp. 2326-2330, Table 1 and Figs. 2-8. https://www.gruppofrattura.it/ocs/index.php/esis/ECF17/paper/download/6527/3146 (PDF SHA-256 f16c0e9929233c94d1868da97222966a81931031c1bf5186598ffda828621c7b).
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	beam_length	beam_length	dimensional
+axis	beam_width	beam_width	dimensional
+axis	beam_thickness	beam_thickness	dimensional
+axis	crosshead_speed	crosshead_speed	dimensional
+axis	ground_polished	ground_polished	dimensional
+axis	damage_history_known	damage_history_known	dimensional
+axis	load_duration_known	load_duration_known	dimensional
+axis	specimen_prestress_known	specimen_prestress_known	dimensional
+axis	censored_count	censored_count	dimensional
+axis	thermal_treatment	thermal_treatment	dimensional
+axis	beam_standing	beam_standing	dimensional
+axis	failure_rank	failure_rank	dimensional

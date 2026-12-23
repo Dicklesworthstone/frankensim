@@ -32,7 +32,7 @@ validity	modulus	source_product_fermacell_powerpanel_h2o	1	1	1
 validity	modulus	nominal_thickness	0.0125	0.0125	m
 validity	modulus	source_temperature_known	0	0	1
 validity	modulus	source_moisture_condition_known	0	0	1
-scalar	vapor-resistance	board	water_vapor_resistance	56	1	constant
+scalar	vapor-resistance	board	water_vapor_diffusion_resistance_factor	56	1	constant
 uncertainty	vapor-resistance	unstated	-	-	-	-
 validity	vapor-resistance	source_product_fermacell_powerpanel_h2o	1	1	1
 validity	vapor-resistance	nominal_thickness	0.0125	0.0125	m

@@ -1,0 +1,40 @@
+frankensim.matdb-source.v1
+observation	beuthe-hydro-10c	White spruce (Picea glauca), hydrolytic aging group at 0 months, 25 x 10 x 1.8 mm specimens	Three-point bending DMA at 1 Hz, heating 5 K/min, 10 deg C. Moisture at the measurement and bending plane are unspecified.	ESM Table 1. Sample standard deviations for storage modulus, loss modulus and tan delta are 1213.55 MPa, 61.14 MPa and 0.0048. No error bounds on the means. Use the reported mean tan delta independently of the ratio of the means.
+scalar	storage-10c	beuthe-hydro-10c	flexural_storage_modulus	4762.70	MPa	constant
+uncertainty	storage-10c	unstated	-	-	-	-
+validity	storage-10c	T	283.15	283.15	K
+validity	storage-10c	frequency	1	1	Hz
+scalar	loss-10c	beuthe-hydro-10c	flexural_loss_modulus	205.25	MPa	constant
+uncertainty	loss-10c	unstated	-	-	-	-
+validity	loss-10c	T	283.15	283.15	K
+validity	loss-10c	frequency	1	1	Hz
+scalar	tan-delta-10c	beuthe-hydro-10c	flexural_loss_tangent	0.043	1	constant
+uncertainty	tan-delta-10c	unstated	-	-	-	-
+validity	tan-delta-10c	T	283.15	283.15	K
+validity	tan-delta-10c	frequency	1	1	Hz
+observation	beuthe-hydro-25c	White spruce (Picea glauca), hydrolytic aging group at 0 months, 25 x 10 x 1.8 mm specimens	Three-point bending DMA at 1 Hz, heating 5 K/min, 25 deg C. Moisture at the measurement and bending plane are unspecified.	Table 6. Sample standard deviations for storage modulus, loss modulus and tan delta are 1176.64 MPa, 64.42 MPa and 0.0052. No error bounds on the means. Use the reported mean tan delta independently of the ratio of the means.
+scalar	storage-25c	beuthe-hydro-25c	flexural_storage_modulus	4591.20	MPa	constant
+uncertainty	storage-25c	unstated	-	-	-	-
+validity	storage-25c	T	298.15	298.15	K
+validity	storage-25c	frequency	1	1	Hz
+scalar	loss-25c	beuthe-hydro-25c	flexural_loss_modulus	208.35	MPa	constant
+uncertainty	loss-25c	unstated	-	-	-	-
+validity	loss-25c	T	298.15	298.15	K
+validity	loss-25c	frequency	1	1	Hz
+scalar	tan-delta-25c	beuthe-hydro-25c	flexural_loss_tangent	0.045	1	constant
+uncertainty	tan-delta-25c	unstated	-	-	-	-
+validity	tan-delta-25c	T	298.15	298.15	K
+validity	tan-delta-25c	frequency	1	1	Hz
+observation	beuthe-hydro-35c	White spruce (Picea glauca), hydrolytic aging group at 0 months, 25 x 10 x 1.8 mm specimens	Three-point bending DMA at 1 Hz, heating 5 K/min, 35 deg C. Moisture at the measurement and bending plane are unspecified.	ESM Table 2. Sample standard deviations for storage modulus, loss modulus and tan delta are 1157.42 MPa, 64.80 MPa and 0.0049. No error bounds on the means. Use the reported mean tan delta independently of the ratio of the means.
+scalar	storage-35c	beuthe-hydro-35c	flexural_storage_modulus	4468.00	MPa	constant
+uncertainty	storage-35c	unstated	-	-	-	-
+validity	storage-35c	T	308.15	308.15	K
+validity	storage-35c	frequency	1	1	Hz
+scalar	loss-35c	beuthe-hydro-35c	flexural_loss_modulus	209.99	MPa	constant
+uncertainty	loss-35c	unstated	-	-	-	-
+validity	loss-35c	T	308.15	308.15	K
+validity	loss-35c	frequency	1	1	Hz
+scalar	tan-delta-35c	beuthe-hydro-35c	flexural_loss_tangent	0.047	1	constant
+uncertainty	tan-delta-35c	unstated	-	-	-	-
+validity	tan-delta-35c	T	308.15	308.15	K
+validity	tan-delta-35c	frequency	1	1	Hz

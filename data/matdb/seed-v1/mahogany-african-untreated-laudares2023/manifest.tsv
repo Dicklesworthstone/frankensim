@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	mahogany-african-untreated-laudares2023
+redistribution	permitted	Laudares et al. (2023), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Selected means and standard deviations from Tables 1 and 3–6. Converted the logarithmic decrement from thousandths to a fraction.
+citation	F. A. L. Laudares, A. M. do Nascimento, R. N. Oliveira, R. R. dos Santos and F. D. G. Moura (2023), Evaluation of the acoustic properties of African mahogany (Khaya ivorensis) subjected to heat treatment in an oven and autoclave, Matéria 28(1), https://doi.org/10.1590/1517-7076-RMAT-2023-0035 §§2.1–2.4 and T1 in Tables 1 and 3–6.
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	moisture_content	moisture_content	dimensional
+axis	frequency	frequency	cyclic-frequency

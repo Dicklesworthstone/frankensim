@@ -1,0 +1,23 @@
+frankensim.matdb-manifest.v3
+pack_id	epdm-keltan2450-buchen2021
+redistribution	permitted	Adapted numerical data, chart readings and derived increments. Attribution retained under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+citation	S. Buchen, N. H. Kröger, T. Reppel and K. Weinberg (2021), Time-dependent modeling and experimental characterization of foamed EPDM rubber. Continuum Mechanics and Thermodynamics, Tables 1–3, Eq. 35, Fig. 10. https://doi.org/10.1007/s00161-021-01004-4
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	prony_branch_count	prony-branch-count	dimensional
+property	prony_equilibrium_modulus	prony-equilibrium-modulus	dimensional
+property	prony_modulus_1	prony-modulus-1	dimensional
+property	prony_relaxation_time_1	prony-relaxation-time-1	dimensional
+property	prony_modulus_2	prony-modulus-2	dimensional
+property	prony_relaxation_time_2	prony-relaxation-time-2	dimensional
+property	prony_modulus_3	prony-modulus-3	dimensional
+property	prony_relaxation_time_3	prony-relaxation-time-3	dimensional
+property	prony_modulus_4	prony-modulus-4	dimensional
+property	prony_relaxation_time_4	prony-relaxation-time-4	dimensional
+property	equilibrium_nominal_tension	equilibrium-nominal-tension	dimensional
+property	measured_stress_over_equilibrium	measured-stress-over-equilibrium	dimensional
+axis	temperature_known	temperature-known	dimensional
+axis	pore_free	pore-free	dimensional
+axis	test_speed	test-speed	dimensional
+axis	source_tensile_strain	source-tensile-strain	dimensional
+axis	relaxation_time	relaxation-time	dimensional

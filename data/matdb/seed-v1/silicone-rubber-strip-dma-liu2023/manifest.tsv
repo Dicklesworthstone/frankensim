@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	silicone-rubber-strip-dma-liu2023
+redistribution	permitted	© 2023 Liu, Zhu, Lin and Zhang. CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Adapted by reading the vector markers for four temperatures on the unshifted sweeps and converting temperature to kelvin.
+citation	Xiu Liu, Dingxiang Zhu, Jianguo Lin and Yongjun Zhang (2023), Temperature and Frequency Dependence of the Dynamic Viscoelastic Properties of Silicone Rubber, Polymers 15, 3005. https://doi.org/10.3390/polym15143005 §3 and Figs. 5a, 6a and 7a, pp. 8–9.
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	frequency	frequency	cyclic-frequency

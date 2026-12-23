@@ -1,0 +1,11 @@
+frankensim.matdb-source.v1
+observation	khaya-t1	Untreated control. Khaya ivorensis from Seropédica, Brazil. Nominal dimensions 180 L x 25 R x 5 T mm.	Equilibrated at 20 deg C and 65% RH. First free-free transverse mode of the longitudinal bar. Tables 3–6 give mean moisture, frequency, density and logarithmic decrement per cycle. The measurement is time-domain decay per cycle. No frequency-domain loss tangent was reported for this bar.	Group SDs are 0.28 percentage points of moisture, 35.5 Hz and 4.1e-3 in decrement. Density SD and uncertainty of means unstated. No stiffness claim given the scaling of Table 5 and nominal dimensions in Eq. 4. No loss at other frequencies or after other treatments.
+scalar	rho	khaya-t1	density	767	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	T	293.15	293.15	K
+validity	rho	moisture_content	11	11	%
+scalar	ld	khaya-t1	logarithmic_decrement_longitudinal	0.0312	1	constant
+uncertainty	ld	unstated	-	-	-	-
+validity	ld	T	293.15	293.15	K
+validity	ld	moisture_content	11	11	%
+validity	ld	frequency	426.7	426.7	Hz

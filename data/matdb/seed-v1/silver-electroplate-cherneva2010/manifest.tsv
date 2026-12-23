@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v3
+pack_id	silver-electroplate-cherneva2010
+redistribution	permitted	Selected numerical facts with attribution. No table, graphic or article text reproduced.
+citation	S. Cherneva, R. Iankov and D. Stoychev (2010), Characterisation of mechanical properties of electrochemically deposited thin silver layers, Trans. IMF 88(4). https://doi.org/10.1179/002029610X12700307482736 Coating preparation, Table 2 and fit beside Fig. 6.
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	test_temperature_known	test_temperature_known	dimensional

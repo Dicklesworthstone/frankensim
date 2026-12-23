@@ -11,7 +11,7 @@
 #   not-established      no licence, and the manifest says so. The owner lets the bundle stay in the public repository.
 #                        That is permission to publish it here. It is not a licence for anyone who copies it.
 # decided_by and date: who said so, and when that was read or decided. "-" means the manifest gives no date.
-# The citation is in the bundle's manifest.
+# The citation is in the bundle's manifest. `cargo run -p xtask -- matdb-catalog --pack <source_id>` prints both.
 source_id	kind	basis	licence	link	decided_by	date	note
 3m-2216-gray-cured-2024	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 3m-dp420-black-cured	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -126,6 +126,9 @@ brass-c26000-nist-cryogenic	government	permission	NIST public information	https:
 brass-c36000-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 brass-c46400-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 brass-cartridge-c26000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+brass-cuzn30-annealed-dki	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	numerical entries from the Deutsches Kupferinstitut CW505L data sheet
+brass-cuzn30-cold-formed-dki	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	numerical entries from the Deutsches Kupferinstitut CW505L data sheet
+brass-cuzn36-substrate-cherneva2010	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Cherneva et al. (2010), Table 1 and CuZn36 substrate description
 brass-muntz-c28000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 brass-yellow-half-hard-damping-nasa-tn-d1467	government	public-domain	-	https://ntrs.nasa.gov/citations/19630001113	NASA, in the report's NTRS record	-	work of the United States government
 breath-woodwind-exhaled-coltman1966-nederveen1969	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
@@ -232,6 +235,7 @@ copper-solid-janaf-mining	government	not-established	-	-	the owner let it stay p
 copper-solid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 copper-solid-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 copper-sulfate-pentahydrate-ixom-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+cord-polyamide-geoaccess-4mm	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Gleistein GeoAccess metric technical data for the 4 mm polyamide braid
 corkboard-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-23	numbers with their citation; a NIST database whose pages carry a US government copyright line; the straight line through the rows is this repository's
 cotronics-resbond940-zircon-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 cottonwood-eastern-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -261,6 +265,7 @@ douglas-fir-coast-fpl-gtr282	government	public-domain	-	-	the importer, in the m
 dowfrost-pg50-40-60c	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 dowsil-732-seven-day-cure	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 dowtherm-sr1-eg50-40-60c	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+ebony-african-sprossmann2017	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	Sproßmann et al. (2017), Tables 1 and 2, ebony specimens
 egger-p5-particleboard-18mm-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 egger-p5-particleboard-22mm-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 elmet-et95-as-sintered	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -294,6 +299,7 @@ evonik-rohacell-31-igf-2022	manufacturer or trade body	not-established	-	-	the o
 evonik-rohacell-51-igf-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 evonik-rohacell-71-igf-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 face-g-cdtrf-g-2023-v1	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
+felt-wool-chokla-shakyawar2007	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	selected numbers from two publications. NIScPR reserves rights to the articles
 fermacell-gypsum-fibreboard-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 fermacell-powerpanel-h2o-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 finsa-fibrapan-bio-18mm-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -390,6 +396,7 @@ gypsum-selenite-solid-nbs1989-thermochemistry	government	permission	NIST data st
 gypsum-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 halite-nacl-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 hammer-felt-abel-stulov2005	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+hammer-renner-14-felt-loops-stulov2005	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	measured marker coordinates with reading bounds and attribution, for fixtures only
 hdpe-dr720-abbasgholi2022	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 head-film-pet-mylar-dupont-matsuzawa1959	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 helium	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	NASA, in the report's NTRS record	-	work of the United States government
@@ -507,6 +514,9 @@ magnetite-handbook-mineralogy-reference	handbook	not-established	-	-	the owner l
 magnetite-solid-janaf-mining	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture; NIST Standard Reference Data is under US government copyright
 mahle-wo2019072721-ptfe-nickel-sic-coated-bore-interface	patent	public-domain	-	-	the importer, in the manifest	-	German patent document, section 5(2) of the German copyright act
 mahogany-african-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+mahogany-african-steam123-laudares2023	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	the publisher's Crossref record
+mahogany-african-untreated-laudares2023	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	the publisher's Crossref record
+mahogany-honduras-brancheriau2010	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	individual measurements from a journal article. No reuse licence for article content
 mahogany-honduras-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 malachite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 malachite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
@@ -517,6 +527,7 @@ maple-bridge-aubert-merhar2020	journal or thesis	licensed	CC BY 4.0	https://crea
 maple-red-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 maple-sugar-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 maple-sugar-loss-ono1996	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+maple-sycamore-bandwidth-spycher2007	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Spycher (Freiburg, 2007), Fig. 37, sycamore cluster means. Directional damping fixture only.
 maple-sycamore-bremaud2012	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 maple-sycamore-danihelova2022	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 maple-sycamore-lammlein2020-plates	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
@@ -526,6 +537,7 @@ maple-sycamore-loss-moisture-rate-bremaudgril2021	journal or thesis	facts-with-c
 maple-sycamore-sonderegger2013	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 maple-sycamore-spycher2008	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 maple-sycamore-wavy-loss-alkadri2018	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+maple-sycamore-wavy-vybris-hu2020	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Hu et al., GDR Sciences du bois 2020 poster C07, Table 1, wavy sycamore group statistics
 maple-unstated-species-loss-carlier2018	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 mcam-proteus-homopolymer-pp-natural-2023	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 medite-mr-mdf-18mm-mr-ds-en13	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -572,6 +584,8 @@ nasa-uam-cooltherm-ep2000-180c-cure	government	permission	NASA: public use permi
 nasa-uam-mw16c-polyimide-magnet-wire	government	permission	NASA: public use permitted	https://ntrs.nasa.gov	NASA	-	a contractor's report; as its NTRS record states
 nasa-uam-nomex-410-slot-liner	government	permission	NASA: public use permitted	https://ntrs.nasa.gov	NASA	-	a contractor's report; as its NTRS record states
 natural-rubber-gum-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-23	numbers with their citation; a NIST database whose pages carry a US government copyright line; the straight line through the rows is this repository's
+natural-rubber-nr50-compression-kayaci2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	adapted fourth-cycle compression and one-hour hold readings, Polymers 17 (2025) 3091
+natural-rubber-nr60-compression-kayaci2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	adapted fourth-cycle compression and one-hour hold readings, Polymers 17 (2025) 3091
 neon	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	NASA, in the report's NTRS record	-	work of the United States government
 neon-nasa9-mcbride2002	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	NASA, in the report's NTRS record	-	work of the United States government
 neon-transport-kestin1984	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
@@ -697,6 +711,7 @@ rosewood-brazilian-barros2019	journal or thesis	licensed	CC BY 4.0	https://creat
 rosewood-brazilian-bremaud2012	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 rosewood-brazilian-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 rosewood-honduran-plates-danihelova-app2015	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+rosewood-honduran-stocks-bremaud2010	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	three numerical pairs only. Firenze University Press lists CC BY-ND 3.0 for the proceedings. No figure reproduced
 rosewood-indian-bremaud2012	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 rosewood-indian-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 rosewood-indian-sprossmann2017	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -727,7 +742,9 @@ silicon-high-purity-thermal-reference	government	facts-with-citation	-	https://s
 silicon-nist-thermal-expansion-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 silicon-nitride-sn240o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-nitride-sn241o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+silicone-rubber-strip-dma-liu2023	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	Liu et al. (2023), vector marker readings of the unshifted sweeps in Figures 5a, 6a and 7a
 silver-drawn-hard-uts-nbs-c101	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+silver-electroplate-cherneva2010	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Cherneva et al. (2010), Table 2 and indentation fit of the Ag film
 silver-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 silver-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 silver-pure-smith-fickett-nist1995	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -771,6 +788,7 @@ sphalerite-handbook-mineralogy	handbook	not-established	-	-	the owner let it sta
 sphalerite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 spruce-engelmann-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 spruce-engelmann-loss-bremaud2012jasa	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+spruce-norway-bandwidth-spycher2007	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Spycher (Freiburg, 2007), Fig. 36, Norway spruce series A and B. Directional damping fixture only.
 spruce-norway-danihelova2022	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 spruce-norway-loss-bremaud2012	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 spruce-norway-loss-frequency-moisture-merhar2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the importer, in the manifest	-	as the manifest states it; the publisher registered no licence with Crossref
@@ -780,7 +798,9 @@ spruce-norway-loss-obataya2020	journal or thesis	facts-with-citation	-	-	the imp
 spruce-norway-loss-viala2020	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 spruce-norway-loss-yano1990	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 spruce-norway-merhar2025-shell	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record
+spruce-norway-stiffness-moisture-merhar2025	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	group A measurements from Tables 1-3, with attribution and no article text or figures
 spruce-norway-viala2020-quarters	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+spruce-norway-vybris-hu2020	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Hu et al., GDR Sciences du bois 2020 poster C07, Table 1, Norway spruce group statistics
 spruce-sitka-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 spruce-sitka-loss-bremaud2012	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 spruce-sitka-loss-moisture-qiu2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -791,6 +811,8 @@ spruce-sitka-loss-ono1996	journal or thesis	facts-with-citation	-	-	the importer
 spruce-sitka-loss-qiu2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 spruce-unstated-species-loss-carlier2018	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 spruce-unstated-species-loss-lammlein2020	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+spruce-white-dma-freeze-baseline-beuthe2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	Beuthe et al. (2025), Table 8 and supplement Tables 5-6, 0 cycles
+spruce-white-dma-hydro-baseline-beuthe2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	Beuthe et al. (2025), Table 6 and supplement Tables 1-2, 0 months
 stainless-14016-thyssenkrupp-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 stainless-14401-thyssenkrupp-2017	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 stainless-14404-thyssenkrupp-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture

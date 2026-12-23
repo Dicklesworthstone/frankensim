@@ -10,7 +10,7 @@ property	internal_bond	internal-bond-strength-declared-board-mean	dimensional
 property	surface_soundness	surface-soundness-declared-board-mean	dimensional
 property	thickness_swelling	thickness-swelling-24h-declared-board-mean	dimensional
 property	thermal_conductivity	thermal-conductivity	thermal-conductivity
-property	vapour_resistance	water-vapour-diffusion-resistance-factor	dimensional
+property	water_vapor_diffusion_resistance_factor	water-vapour-diffusion-resistance-factor	dimensional
 axis	source_product_egger_p5_rec225_2026	source-product-egger-p5-rec225-2026	dimensional
 axis	nominal_thickness	nominal-thickness	dimensional
 axis	source_temperature_known	source-temperature-known	dimensional

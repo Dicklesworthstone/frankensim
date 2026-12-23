@@ -1,0 +1,21 @@
+frankensim.matdb-source.v1
+observation	swietenia-14440	Swietenia macrophylla King specimen 14440. Longitudinal bar 350 L x 20 R x 8 T mm equilibrated at 20 deg C and 65% RH.	Table 1. Fundamental flexural loss is the half-power bandwidth divided by peak frequency under forced-released bending on silk. The other two ratios are temporal decay rate divided by fundamental frequency for separate free bending and longitudinal compression measurements on nylon.	Per-specimen moisture, frequencies, stiffness and uncertainties unstated. Neither the batch mean moisture nor the batch mean frequencies identify this specimen. No transfer to Khaya or other bending modes.
+scalar	rho	swietenia-14440	density	631	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	T	293.15	293.15	K
+validity	rho	relative_humidity	65	65	%
+scalar	bandwidth	swietenia-14440	loss_factor_longitudinal	0.0064	1	constant
+uncertainty	bandwidth	unstated	-	-	-	-
+validity	bandwidth	T	293.15	293.15	K
+validity	bandwidth	relative_humidity	65	65	%
+validity	bandwidth	mode_number	1	1	1
+scalar	flex	swietenia-14440	decay_rate_over_frequency_flexure	0.021	1	constant
+uncertainty	flex	unstated	-	-	-	-
+validity	flex	T	293.15	293.15	K
+validity	flex	relative_humidity	65	65	%
+validity	flex	mode_number	1	1	1
+scalar	axial	swietenia-14440	decay_rate_over_frequency_compression	0.019	1	constant
+uncertainty	axial	unstated	-	-	-	-
+validity	axial	T	293.15	293.15	K
+validity	axial	relative_humidity	65	65	%
+validity	axial	mode_number	1	1	1

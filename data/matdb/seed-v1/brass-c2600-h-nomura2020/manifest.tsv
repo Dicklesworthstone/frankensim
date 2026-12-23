@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v3
+pack_id	brass-c2600-h-nomura2020
+redistribution	permitted	Numerical readings and derived quantities with attribution only. No article text, graphics or image data.
+citation	K. Nomura (2020), Temperature Dependence of Elastic Modulus and Internal Friction of Commercial Copper and Copper Alloys with Resonance Method. Journal of Japan Institute of Copper 59(1), 228–232, sections 2–3.1, Table 1 and Figure 3. https://doi.org/10.34562/jic.59.1_228
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature

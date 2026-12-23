@@ -1,0 +1,85 @@
+frankensim.matdb-source.v1
+observation	spectrum	Smooth-Sil 950 silicone, Shore A 50. One batch, two-part mix, degassed twice, cast in aluminum. Cure schedule unspecified.	Three ISO 37 type 1A dumbbells. Width 5 mm, marked gauge 20 mm, thickness unspecified. Precycled above target. Room temperature, 50 mm/min to nominal 50% tension. Force sampled at 1 Hz.	Table 1 and Eqs. 2–3. Adopt the fitted rubber constants as instantaneous for an incompressible small-increment reference, E0 = 6(C10+C01). C20 has zero tangent contribution at zero strain. Ej = E0 gj, E∞ = E0 (1 − sum gj). This stiffness convention is an assumption. The normalized relaxation is independent of that scale. No absolute 50% step force, dynamic validation or friction.
+scalar	prony-branch-count	spectrum	prony_branch_count	2	1	constant
+uncertainty	prony-branch-count	unstated	-	-	-	-
+validity	prony-branch-count	temperature_known	0	0	1
+validity	prony-branch-count	preconditioned	1	1	1
+validity	prony-branch-count	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	prony-branch-count	source_tensile_strain	0.5	0.5	1
+validity	prony-branch-count	relaxation_time	0	3600	s
+scalar	prony-equilibrium-modulus	spectrum	prony_equilibrium_modulus	1.83221088	MPa	constant
+uncertainty	prony-equilibrium-modulus	unstated	-	-	-	-
+validity	prony-equilibrium-modulus	temperature_known	0	0	1
+validity	prony-equilibrium-modulus	preconditioned	1	1	1
+validity	prony-equilibrium-modulus	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	prony-equilibrium-modulus	source_tensile_strain	0.5	0.5	1
+validity	prony-equilibrium-modulus	relaxation_time	0	3600	s
+scalar	prony-modulus-1	spectrum	prony_modulus_1	0.3062256	MPa	constant
+uncertainty	prony-modulus-1	unstated	-	-	-	-
+validity	prony-modulus-1	temperature_known	0	0	1
+validity	prony-modulus-1	preconditioned	1	1	1
+validity	prony-modulus-1	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	prony-modulus-1	source_tensile_strain	0.5	0.5	1
+validity	prony-modulus-1	relaxation_time	0	3600	s
+scalar	prony-relaxation-time-1	spectrum	prony_relaxation_time_1	89.271	s	constant
+uncertainty	prony-relaxation-time-1	unstated	-	-	-	-
+validity	prony-relaxation-time-1	temperature_known	0	0	1
+validity	prony-relaxation-time-1	preconditioned	1	1	1
+validity	prony-relaxation-time-1	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	prony-relaxation-time-1	source_tensile_strain	0.5	0.5	1
+validity	prony-relaxation-time-1	relaxation_time	0	3600	s
+scalar	prony-modulus-2	spectrum	prony_modulus_2	0.19916352	MPa	constant
+uncertainty	prony-modulus-2	unstated	-	-	-	-
+validity	prony-modulus-2	temperature_known	0	0	1
+validity	prony-modulus-2	preconditioned	1	1	1
+validity	prony-modulus-2	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	prony-modulus-2	source_tensile_strain	0.5	0.5	1
+validity	prony-modulus-2	relaxation_time	0	3600	s
+scalar	prony-relaxation-time-2	spectrum	prony_relaxation_time_2	1365	s	constant
+uncertainty	prony-relaxation-time-2	unstated	-	-	-	-
+validity	prony-relaxation-time-2	temperature_known	0	0	1
+validity	prony-relaxation-time-2	preconditioned	1	1	1
+validity	prony-relaxation-time-2	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	prony-relaxation-time-2	source_tensile_strain	0.5	0.5	1
+validity	prony-relaxation-time-2	relaxation_time	0	3600	s
+observation	bulk	Smooth-Sil 950 silicone, Shore A 50. One batch, two-part mix, degassed twice, cast in aluminum. Cure schedule unspecified.	Table 1 density and fitted indentation inputs. Test block 40 by 40 by 120 mm. Final cycle of repeated indentation, 5 mm/min.	C10, C01 and C20 retain the three-term Mooney-Rivlin convention of Eq. 2. Bulk modulus as listed. No identification of temperature, thermal response or long-time versus instantaneous convention.
+scalar	density	bulk	density	1250	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature_known	0	0	1
+scalar	mooney-rivlin-c10	bulk	mooney_rivlin_c10	0.3757	MPa	constant
+uncertainty	mooney-rivlin-c10	unstated	-	-	-	-
+validity	mooney-rivlin-c10	temperature_known	0	0	1
+scalar	mooney-rivlin-c01	bulk	mooney_rivlin_c01	0.0139	MPa	constant
+uncertainty	mooney-rivlin-c01	unstated	-	-	-	-
+validity	mooney-rivlin-c01	temperature_known	0	0	1
+scalar	mooney-rivlin-c20	bulk	mooney_rivlin_c20	0.0867	MPa	constant
+uncertainty	mooney-rivlin-c20	unstated	-	-	-	-
+validity	mooney-rivlin-c20	temperature_known	0	0	1
+scalar	bulk-modulus	bulk	bulk_modulus	3858.2	MPa	constant
+uncertainty	bulk-modulus	unstated	-	-	-	-
+validity	bulk-modulus	temperature_known	0	0	1
+observation	fig7	Smooth-Sil 950 silicone, Shore A 50. One batch, two-part mix, degassed twice, cast in aluminum. Cure schedule unspecified.	Three ISO 37 type 1A dumbbells. Width 5 mm, marked gauge 20 mm, thickness unspecified. Precycled above target. Room temperature, 50 mm/min to nominal 50% tension. Force sampled at 1 Hz.	Fig. 7. Stress divided by initial stress for three tests. Read solid blue, green, purple curves by median center within ±2 columns at x = 116 + 649 t/3600, y = 114 + 1940 (1 − ratio) in a 2550 px high PDF p. 5 render cropped at (113,161). Reading allowance ±0.003 and ±15 s. Published model used these tests. No independent validation.
+curve	test-1	fig7	measured_stress_retention	relaxation_time	s	1	1000:0.8361,1800:0.8178,2400:0.8111,3000:0.8052,3500:0.8021	tabulated
+uncertainty	test-1	unstated	-	-	-	-
+validity	test-1	temperature_known	0	0	1
+validity	test-1	preconditioned	1	1	1
+validity	test-1	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	test-1	source_tensile_strain	0.5	0.5	1
+validity	test-1	relaxation_time	1000	3500	s
+validity	test-1	test_number	1	1	1
+curve	test-2	fig7	measured_stress_retention	relaxation_time	s	1	1000:0.834,1800:0.8206,2400:0.8129,3000:0.8077,3500:0.8041	tabulated
+uncertainty	test-2	unstated	-	-	-	-
+validity	test-2	temperature_known	0	0	1
+validity	test-2	preconditioned	1	1	1
+validity	test-2	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	test-2	source_tensile_strain	0.5	0.5	1
+validity	test-2	relaxation_time	1000	3500	s
+validity	test-2	test_number	2	2	1
+curve	test-3	fig7	measured_stress_retention	relaxation_time	s	1	1000:0.8302,1800:0.8108,2400:0.8036,3000:0.7969,3500:0.793	tabulated
+uncertainty	test-3	unstated	-	-	-	-
+validity	test-3	temperature_known	0	0	1
+validity	test-3	preconditioned	1	1	1
+validity	test-3	test_speed	0.0008333333333333334	0.0008333333333333334	m/s
+validity	test-3	source_tensile_strain	0.5	0.5	1
+validity	test-3	relaxation_time	1000	3500	s
+validity	test-3	test_number	3	3	1

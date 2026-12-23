@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	smooth-sil-950-malatsi2025
+redistribution	permitted	Adapted numerical data, chart readings and derived increments. Attribution retained under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+citation	K. D. Malatsi and G. Venter (2025), Characterising Silicone Rubber: Indentation and Dynamic Modelling. R & D Journal 41, 31–39, Eqs. 2–3, Table 1, Figs. 5 and 7. https://doi.org/10.69694/2309-8988/2025/v41a4
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	prony_branch_count	prony-branch-count	dimensional
+property	prony_equilibrium_modulus	prony-equilibrium-modulus	dimensional
+property	prony_modulus_1	prony-modulus-1	dimensional
+property	prony_relaxation_time_1	prony-relaxation-time-1	dimensional
+property	prony_modulus_2	prony-modulus-2	dimensional
+property	prony_relaxation_time_2	prony-relaxation-time-2	dimensional
+property	density	density	dimensional
+property	mooney_rivlin_c10	mooney-rivlin-c10	dimensional
+property	mooney_rivlin_c01	mooney-rivlin-c01	dimensional
+property	mooney_rivlin_c20	mooney-rivlin-c20	dimensional
+property	bulk_modulus	bulk-modulus	dimensional
+property	measured_stress_retention	measured-stress-retention	dimensional
+axis	temperature_known	temperature-known	dimensional
+axis	preconditioned	preconditioned	dimensional
+axis	test_speed	test-speed	dimensional
+axis	source_tensile_strain	source-tensile-strain	dimensional
+axis	relaxation_time	relaxation-time	dimensional
+axis	test_number	test-number	dimensional

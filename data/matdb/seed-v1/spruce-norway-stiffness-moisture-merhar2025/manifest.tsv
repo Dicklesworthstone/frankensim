@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	spruce-norway-stiffness-moisture-merhar2025
+redistribution	permitted	Scientific measurements with attribution. Only the numerical facts are retained. No article prose, table layout or images are reproduced.
+citation	Merhar M., Đukić I., Kržišnik D., Gornik Bučar D. (2025), Thermal Treatment, Moisture Content, and Vibration Direction’s Effect on Dynamic Properties of Spruce Wood (Picea abies) for Musical Instruments, BioResources 20(4), 9857-9876, doi:10.15376/biores.20.4.9857-9876, Tables 1-3, untreated group A. https://bioresources.cnr.ncsu.edu/wp-content/uploads/2025/09/BioRes_20_4_9857_Merhar_DKB_Thermal_Moisture_Spruce_Music_24839.pdf (sha256 28eca75783236eb72bbbd93dfe4d77530fb97dada2fd3df8d30d6ac71f39d6e6)
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	moisture_content	moisture_content	dimensional

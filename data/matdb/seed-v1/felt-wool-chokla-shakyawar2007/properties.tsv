@@ -1,0 +1,20 @@
+frankensim.matdb-source.v1
+observation	sheet	Handmade 100% Chokla sheep wool felt, CH00 and MW00 control.	Part II Table 1 gives thickness and mass per area. Part I §3.3.2 and Fig. 4 establish g/m2 despite the conflicting g/cm2 heading in Part II.	Unstated uncertainty. No claim that the nominal thickness is the gauge reading under preload.
+observation	bulk-plot	Handmade Chokla sheep wool felt CH00.	GRAPH-READ. Part I Fig. 4 bottom panel, first bar. Front edge about 0.6 divisions above 0.18 g/cm3.	Plot reading bound +/-0.003 g/cm3 for stroke width, perspective and ticks. Experimental uncertainty unstated. The nominal sheet properties in Part II imply 180.8 kg/m3, below this reading. No pooling.
+observation	gauge	CH00 in a Shirley thickness gauge.	Part II §2.2 and Table 2. Load steps of 17.6, 52.8, 211, 422, 633 and 844 gf/cm2, with 30 s per loading step, then stepwise unloading. Use 98.0665 Pa per gf/cm2. Compression is thickness lost between the first and last loading readings divided by the first. Resiliency is the ratio of areas under the recovery and compression curves.	Temperature, humidity, rates, contact area, previous cycles and uncertainty unstated. No individual branch points or impact law. Neither ratio is a dynamic loss factor.
+scalar	thickness	sheet	nominal_thickness	4.58	mm	constant
+uncertainty	thickness	unstated	-	-	-	-
+scalar	area	sheet	areal_density	0.828	kg/m2	constant
+uncertainty	area	unstated	-	-	-	-
+scalar	bulk	bulk-plot	density	186	kg/m3	constant
+uncertainty	bulk	unstated	-	-	-	-
+scalar	peak	gauge	compression_fraction_at_peak	0.201	1	constant
+uncertainty	peak	unstated	-	-	-	-
+validity	peak	preload_pressure	1725.9704	1725.9704	Pa
+validity	peak	peak_pressure	82768.126	82768.126	Pa
+validity	peak	hold_time	30	30	s
+scalar	ratio	gauge	compression_recovery_area_ratio	0.460	1	constant
+uncertainty	ratio	unstated	-	-	-	-
+validity	ratio	preload_pressure	1725.9704	1725.9704	Pa
+validity	ratio	peak_pressure	82768.126	82768.126	Pa
+validity	ratio	hold_time	30	30	s

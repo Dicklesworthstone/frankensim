@@ -1,0 +1,21 @@
+frankensim.matdb-source.v1
+observation	normal	Ordinary water, ice Ih side of the ice/liquid boundary at 101325 Pa absolute.	IAPWS R10-06(2009), Table 6 center column, evaluated at the printed melting point on ITS-90. Negative h and u retain the source datum.	Numerical verification values. The 2 microkelvin estimate applies only to the normal melting temperature. No confidence level or uncertainty propagation to the other values.
+scalar	tm	normal	melting_temperature	273.152519	K	constant
+uncertainty	tm	absolute	0.000002	K	not-given	-
+validity	tm	pressure	101325	101325	Pa
+scalar	hi	normal	ice_specific_enthalpy	-333354.873637	J/kg	constant
+uncertainty	hi	unstated	-	-	-	-
+validity	hi	pressure	101325	101325	Pa
+validity	hi	temperature	273.152519	273.152519	K
+scalar	ui	normal	ice_specific_internal_energy	-333465.403393	J/kg	constant
+uncertainty	ui	unstated	-	-	-	-
+validity	ui	pressure	101325	101325	Pa
+validity	ui	temperature	273.152519	273.152519	K
+scalar	rho	normal	ice_density	916.721463419	kg/m^3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	pressure	101325	101325	Pa
+validity	rho	temperature	273.152519	273.152519	K
+observation	if97	Ordinary water, saturated liquid/vapor boundary at three absolute pressures.	IAPWS R7-97(2012), Region 4, Eq. 31 and Table 36. Converted MPa to Pa.	Numerical check points only. No interpolation or transfer to wet air, freezing or critical conditions.
+curve	ts	if97	boiling_temperature	pressure	Pa	K	100000:372.755919,1000000:453.035632,10000000:584.149488	tabulated
+uncertainty	ts	unstated	-	-	-	-
+validity	ts	pressure	100000	10000000	Pa

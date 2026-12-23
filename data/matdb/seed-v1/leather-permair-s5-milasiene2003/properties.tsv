@@ -1,0 +1,107 @@
+frankensim.matdb-source.v1
+observation	fit	S5 Permair, split leather laminated to a microporous polyurethane film. Tensile stress on original section. Gauge length 50 mm, width 10 mm. Finished thickness, cutting direction, preload and water content unstated. No mass or force inference.	At least 48 h conditioning at 20 ± 2 °C, 65 ± 5% RH. FP-10/1, 100 ± 10 mm/min to 20% engineering strain, then hold. Axes carry the nominal protocol. No time-temperature or speed shifting. Hold time starts at the end of the ramp.	Published generalized Maxwell fit at this endpoint only. Table 3 D0 and five time constants from §3, Fig. 5 S5 filled series. Vector plot y = 579.80..669.68 for 0..120 MPa. Read y = 648.08, 591.68, 584.36, 582.44, 582.68 in increasing time order. Allow ±0.2 MPa for 0.12 plot unit and rounding. No uncertainty estimate for the fit. The fixed relaxation times and fit do not establish a unique spectrum.
+observation	means	Same S5 laminate and tensile protocol. Ten specimens, reported means.	Fig. 4b filled markers, held time in seconds. Values are comparison points excluded from the coefficient reader. The authors fitted this experiment, so this comparison tests reproduction only.	PDF p.5, y = 333.50..440.78 for 0..12 MPa. Read y = 407.06, 404.06, 400.28, 397.28, 395.06, 392.06, 389.78, 387.56, 385.28, 383.06, 381.56, 380.06. Plot allowance ±0.10 MPa covers one 0.78 unit step and rounding. No specimen scatter inferred. PDF sha256 9041a3d9561262c279e822818be6484c556387b32e71d576203af0ac7d3b01c9.
+scalar	prony-branch-count	fit	prony_branch_count	5	1	constant
+uncertainty	prony-branch-count	unstated	-	-	-	-
+validity	prony-branch-count	T	293.15	293.15	K
+validity	prony-branch-count	relative_humidity	65	65	%
+validity	prony-branch-count	source_original_length	0.05	0.05	m
+validity	prony-branch-count	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-branch-count	source_tensile_strain	0.2	0.2	1
+validity	prony-branch-count	hold_time	1	5000	s
+scalar	prony-equilibrium-modulus	fit	prony_equilibrium_modulus	25.63	MPa	constant
+uncertainty	prony-equilibrium-modulus	unstated	-	-	-	-
+validity	prony-equilibrium-modulus	T	293.15	293.15	K
+validity	prony-equilibrium-modulus	relative_humidity	65	65	%
+validity	prony-equilibrium-modulus	source_original_length	0.05	0.05	m
+validity	prony-equilibrium-modulus	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-equilibrium-modulus	source_tensile_strain	0.2	0.2	1
+validity	prony-equilibrium-modulus	hold_time	1	5000	s
+scalar	prony-modulus-1	fit	prony_modulus_1	91.16	MPa	constant
+uncertainty	prony-modulus-1	unstated	-	-	-	-
+validity	prony-modulus-1	T	293.15	293.15	K
+validity	prony-modulus-1	relative_humidity	65	65	%
+validity	prony-modulus-1	source_original_length	0.05	0.05	m
+validity	prony-modulus-1	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-modulus-1	source_tensile_strain	0.2	0.2	1
+validity	prony-modulus-1	hold_time	1	5000	s
+scalar	prony-relaxation-time-1	fit	prony_relaxation_time_1	0.2	s	constant
+uncertainty	prony-relaxation-time-1	unstated	-	-	-	-
+validity	prony-relaxation-time-1	T	293.15	293.15	K
+validity	prony-relaxation-time-1	relative_humidity	65	65	%
+validity	prony-relaxation-time-1	source_original_length	0.05	0.05	m
+validity	prony-relaxation-time-1	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-relaxation-time-1	source_tensile_strain	0.2	0.2	1
+validity	prony-relaxation-time-1	hold_time	1	5000	s
+scalar	prony-modulus-2	fit	prony_modulus_2	15.86	MPa	constant
+uncertainty	prony-modulus-2	unstated	-	-	-	-
+validity	prony-modulus-2	T	293.15	293.15	K
+validity	prony-modulus-2	relative_humidity	65	65	%
+validity	prony-modulus-2	source_original_length	0.05	0.05	m
+validity	prony-modulus-2	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-modulus-2	source_tensile_strain	0.2	0.2	1
+validity	prony-modulus-2	hold_time	1	5000	s
+scalar	prony-relaxation-time-2	fit	prony_relaxation_time_2	2	s	constant
+uncertainty	prony-relaxation-time-2	unstated	-	-	-	-
+validity	prony-relaxation-time-2	T	293.15	293.15	K
+validity	prony-relaxation-time-2	relative_humidity	65	65	%
+validity	prony-relaxation-time-2	source_original_length	0.05	0.05	m
+validity	prony-relaxation-time-2	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-relaxation-time-2	source_tensile_strain	0.2	0.2	1
+validity	prony-relaxation-time-2	hold_time	1	5000	s
+scalar	prony-modulus-3	fit	prony_modulus_3	6.09	MPa	constant
+uncertainty	prony-modulus-3	unstated	-	-	-	-
+validity	prony-modulus-3	T	293.15	293.15	K
+validity	prony-modulus-3	relative_humidity	65	65	%
+validity	prony-modulus-3	source_original_length	0.05	0.05	m
+validity	prony-modulus-3	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-modulus-3	source_tensile_strain	0.2	0.2	1
+validity	prony-modulus-3	hold_time	1	5000	s
+scalar	prony-relaxation-time-3	fit	prony_relaxation_time_3	20	s	constant
+uncertainty	prony-relaxation-time-3	unstated	-	-	-	-
+validity	prony-relaxation-time-3	T	293.15	293.15	K
+validity	prony-relaxation-time-3	relative_humidity	65	65	%
+validity	prony-relaxation-time-3	source_original_length	0.05	0.05	m
+validity	prony-relaxation-time-3	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-relaxation-time-3	source_tensile_strain	0.2	0.2	1
+validity	prony-relaxation-time-3	hold_time	1	5000	s
+scalar	prony-modulus-4	fit	prony_modulus_4	3.52	MPa	constant
+uncertainty	prony-modulus-4	unstated	-	-	-	-
+validity	prony-modulus-4	T	293.15	293.15	K
+validity	prony-modulus-4	relative_humidity	65	65	%
+validity	prony-modulus-4	source_original_length	0.05	0.05	m
+validity	prony-modulus-4	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-modulus-4	source_tensile_strain	0.2	0.2	1
+validity	prony-modulus-4	hold_time	1	5000	s
+scalar	prony-relaxation-time-4	fit	prony_relaxation_time_4	200	s	constant
+uncertainty	prony-relaxation-time-4	unstated	-	-	-	-
+validity	prony-relaxation-time-4	T	293.15	293.15	K
+validity	prony-relaxation-time-4	relative_humidity	65	65	%
+validity	prony-relaxation-time-4	source_original_length	0.05	0.05	m
+validity	prony-relaxation-time-4	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-relaxation-time-4	source_tensile_strain	0.2	0.2	1
+validity	prony-relaxation-time-4	hold_time	1	5000	s
+scalar	prony-modulus-5	fit	prony_modulus_5	3.85	MPa	constant
+uncertainty	prony-modulus-5	unstated	-	-	-	-
+validity	prony-modulus-5	T	293.15	293.15	K
+validity	prony-modulus-5	relative_humidity	65	65	%
+validity	prony-modulus-5	source_original_length	0.05	0.05	m
+validity	prony-modulus-5	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-modulus-5	source_tensile_strain	0.2	0.2	1
+validity	prony-modulus-5	hold_time	1	5000	s
+scalar	prony-relaxation-time-5	fit	prony_relaxation_time_5	2000	s	constant
+uncertainty	prony-relaxation-time-5	unstated	-	-	-	-
+validity	prony-relaxation-time-5	T	293.15	293.15	K
+validity	prony-relaxation-time-5	relative_humidity	65	65	%
+validity	prony-relaxation-time-5	source_original_length	0.05	0.05	m
+validity	prony-relaxation-time-5	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	prony-relaxation-time-5	source_tensile_strain	0.2	0.2	1
+validity	prony-relaxation-time-5	hold_time	1	5000	s
+curve	measured	means	measured_tensile_stress	hold_time	s	MPa	1:8.228,2:7.893,5:7.47,10:7.134,20:6.886,50:6.55,100:6.295,200:6.047,500:5.792,1000:5.544,2000:5.376,5000:5.208	tabulated
+uncertainty	measured	unstated	-	-	-	-
+validity	measured	T	293.15	293.15	K
+validity	measured	relative_humidity	65	65	%
+validity	measured	source_original_length	0.05	0.05	m
+validity	measured	test_speed	0.0016666666666666668	0.0016666666666666668	m/s
+validity	measured	source_tensile_strain	0.2	0.2	1
+validity	measured	hold_time	1	5000	s

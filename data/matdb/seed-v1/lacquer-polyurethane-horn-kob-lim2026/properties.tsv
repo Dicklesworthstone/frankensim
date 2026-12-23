@@ -1,0 +1,22 @@
+frankensim.matdb-source.v1
+observation	pu	Polyurethane lacquer on the Alexander 103 lacquered bell. Treatment 2.	Table 1 second values of each pair.	Model inputs only. Film thickness, coverage, cure, temperature and frequency band unstated. The bell thickness is for the assembly. Excludes the p. 949 damping multiplier.
+scalar	rho	pu	density	1200	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	bell_treatment	2	2	1
+validity	rho	test_temperature_known	0	0	1
+scalar	e	pu	young_modulus	2	GPa	constant
+uncertainty	e	unstated	-	-	-	-
+validity	e	bell_treatment	2	2	1
+validity	e	test_temperature_known	0	0	1
+scalar	g	pu	shear_modulus	0.7	GPa	constant
+uncertainty	g	unstated	-	-	-	-
+validity	g	bell_treatment	2	2	1
+validity	g	test_temperature_known	0	0	1
+scalar	nu	pu	poisson_ratio	0.4	1	constant
+uncertainty	nu	unstated	-	-	-	-
+validity	nu	bell_treatment	2	2	1
+validity	nu	test_temperature_known	0	0	1
+scalar	eta	pu	loss_factor	0.04	1	constant
+uncertainty	eta	unstated	-	-	-	-
+validity	eta	bell_treatment	2	2	1
+validity	eta	test_temperature_known	0	0	1

@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	lacquer-polyurethane-horn-kob-lim2026
+redistribution	permitted	Selected numerical facts with attribution. No paper text, figures or table layout.
+citation	M. Kob and S. Lim, Radiation of horns: influence of bell treatment on players and timbre, DAGA 2026, Dresden, pp. 947–950. Table 1 p. 948 and simulation discussion p. 949. https://doi.org/10.71568/daga2026.687
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	bell_treatment	bell_treatment	dimensional
+axis	test_temperature_known	test_temperature_known	dimensional

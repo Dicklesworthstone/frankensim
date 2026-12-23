@@ -1,0 +1,9 @@
+frankensim.matdb-source.v1
+observation	grade	CuZn30, CW505L. 69–71% copper by mass, balance zinc subject to impurity limits.	Grade reference density at 20 deg C from §3.1. No separate density by temper.	Uncertainty unstated. No assignment to a bell or tube by colour, finish or manufacturing method.
+observation	temper	Annealed CuZn30. Annealing schedule and grain size unstated.	§3.9 first straight segment of the annealed curve between two tabulated values. 1 kN/mm² = 1 GPa.	Uncertainty unstated. Interior values are linear estimates. No Poisson ratio or loss. This does not cover subsequent cold forming.
+scalar	rho	grade	density	8550	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	T	293.15	293.15	K
+curve	E	temper	young_modulus	T	K	GPa	293.15:115,373.15:112	linear
+uncertainty	E	unstated	-	-	-	-
+validity	E	T	293.15	373.15	K

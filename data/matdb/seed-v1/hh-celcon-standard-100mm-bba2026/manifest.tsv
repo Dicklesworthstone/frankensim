@@ -10,7 +10,7 @@ property	dry_density_upper	dry-density-range-upper-bound	dimensional
 property	compression_mean_requirement	compressive-strength-mean-requirement	dimensional
 property	compression_individual_requirement	compressive-strength-individual-minimum-requirement	dimensional
 property	conductivity	thermal-conductivity	thermal-conductivity
-property	vapour_resistance	water-vapour-diffusion-resistance-factor	dimensional
+property	water_vapor_diffusion_resistance_factor	water-vapour-diffusion-resistance-factor	dimensional
 property	moisture_movement_maximum	moisture-movement-maximum	dimensional
 axis	source_grade_celcon_standard_bba2026	source-grade-celcon-standard-bba2026	dimensional
 axis	nominal_thickness	nominal-thickness	dimensional

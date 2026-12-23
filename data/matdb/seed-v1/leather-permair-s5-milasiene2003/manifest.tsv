@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	leather-permair-s5-milasiene2003
+redistribution	permitted	Attributed numerical facts, with fitted coefficients distinguished from reported observations. No text or images from the article. The journal permits educational and noncommercial use of the article with attribution.
+citation	D. Milašienė, V. Jankauskaitė and R. Arcišauskaitė (2003), Prediction of Stress Relaxation in Laminated Leather Layers, Materials Science (Medžiagotyra) 9(1), 73–80, Eq. 1, Tables 1 and 3, Figs. 4b and 5, sample S5. https://doi.org/10.5755/j02.ms.26680
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+property	prony_branch_count	prony-branch-count	dimensional
+property	prony_equilibrium_modulus	prony-equilibrium-modulus	dimensional
+property	prony_modulus_1	prony-modulus-1	dimensional
+property	prony_relaxation_time_1	prony-relaxation-time-1	dimensional
+property	prony_modulus_2	prony-modulus-2	dimensional
+property	prony_relaxation_time_2	prony-relaxation-time-2	dimensional
+property	prony_modulus_3	prony-modulus-3	dimensional
+property	prony_relaxation_time_3	prony-relaxation-time-3	dimensional
+property	prony_modulus_4	prony-modulus-4	dimensional
+property	prony_relaxation_time_4	prony-relaxation-time-4	dimensional
+property	prony_modulus_5	prony-modulus-5	dimensional
+property	prony_relaxation_time_5	prony-relaxation-time-5	dimensional
+axis	T	T	absolute-temperature
+axis	relative_humidity	relative-humidity	dimensional
+axis	source_original_length	source-original-length	dimensional
+axis	test_speed	test-speed	dimensional
+axis	source_tensile_strain	source-tensile-strain	dimensional
+axis	hold_time	hold-time	dimensional

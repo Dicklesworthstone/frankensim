@@ -1,0 +1,19 @@
+frankensim.matdb-manifest.v3
+pack_id	schott-borofloat33-optics-2021
+redistribution	permitted	Selected attributed numerical facts and our calculations only. No SCHOTT document, figures, layout or text. No general redistribution licence is asserted.
+citation	SCHOTT Technical Glass Solutions GmbH, BOROFLOAT 33 Optical Properties (2021). Dispersion and transmittance plots, pp. 1–2. https://media.schott.com/api/public/content/cda43a92330145c9b34db0373098ec32?v=87d55030%26download%3Dtrue
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	primary	properties.tsv	material-tsv-v1
+axis	reference_thickness	reference_thickness	dimensional
+axis	model_smooth_uncoated	model_smooth_uncoated	dimensional
+axis	heat_treatment_known	heat_treatment_known	dimensional
+axis	wavelength	wavelength	dimensional
+property	optical_spectral_absorption_per_m_0	optical_spectral_absorption_per_m_0	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_1	optical_spectral_absorption_per_m_1	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_2	optical_spectral_absorption_per_m_2	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_3	optical_spectral_absorption_per_m_3	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_4	optical_spectral_absorption_per_m_4	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_5	optical_spectral_absorption_per_m_5	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_6	optical_spectral_absorption_per_m_6	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_7	optical_spectral_absorption_per_m_7	attenuation-power-np-per-m
+property	optical_spectral_absorption_per_m_8	optical_spectral_absorption_per_m_8	attenuation-power-np-per-m

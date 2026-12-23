@@ -1,0 +1,40 @@
+frankensim.matdb-source.v1
+observation	fig2	Changchun Hongda flexible polyurethane seat foam, open cells, TDI and polyether, expanded using CO2. Original 80 mm cube. Mean of six runs. Table 1 density. Room conditions unavailable.	Full-face preloading and release at 120 mm/min to 60 mm and back, 300 s rest, approach at 30 mm/min to 4.5 ± 0.5 N, reset, compress at 120 mm/min toward 75%, wait 2 s before return. Speed coordinate describes loading only. Both stresses and strains are nominal. Instrument force accuracy ±0.5% is separate.	Fig. 2 p. 4, 1508 px wide, joined PDF raster strips. Map (134.5,790.5) to (1484.5,16.5) onto 0..0.8 and 0..40000 Pa. Nearest column center of each red trace rounded to 10 Pa. Reading allowance ±500 Pa covers line thickness and sampling, without experimental scatter. Omit contact origin and merged turn near 73%. Return observations include hysteresis for this cycle only. No continuous unloading, relaxation, temperature, sound or densification extrapolation law.
+scalar	rho	fig2	density	65	kg/m^3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	source_sample_hongda_pu65_deng2025	1	1	1
+validity	rho	source_original_height	0.08	0.08	m
+validity	rho	source_original_area	0.0064	0.0064	m^2
+validity	rho	source_density	65	65	kg/m^3
+validity	rho	source_open_cell	1	1	1
+validity	rho	source_preconditioning_section2_2	1	1	1
+validity	rho	source_test_temperature_known	0	0	1
+validity	rho	source_moisture_condition_known	0	0	1
+validity	rho	source_pressure_known	0	0	1
+validity	rho	test_speed	0.002	0.002	m/s
+curve	loading	fig2	compressive_stress	compressive_strain	1	Pa	0.025:1760,0.04:2580,0.06:3540,0.08:4210,0.1:4680,0.12:5040,0.14:5350,0.16:5660,0.18:5920,0.2:6230,0.22:6490,0.24:6740,0.26:7030,0.28:7310,0.3:7600,0.32:7910,0.34:8220,0.36:8500,0.38:8840,0.4:9220,0.42:9590,0.44:10000,0.46:10470,0.48:10980,0.5:11470,0.52:12070,0.54:12790,0.56:13570,0.58:14440,0.6:15480,0.62:16690,0.64:18140,0.66:19870,0.68:21990,0.7:24600,0.71:26150,0.72:27880,0.725:28730	tabulated
+uncertainty	loading	absolute	500	Pa	not-given	-
+validity	loading	compressive_strain	0.025	0.725	1
+validity	loading	source_sample_hongda_pu65_deng2025	1	1	1
+validity	loading	source_original_height	0.08	0.08	m
+validity	loading	source_original_area	0.0064	0.0064	m^2
+validity	loading	source_density	65	65	kg/m^3
+validity	loading	source_open_cell	1	1	1
+validity	loading	source_preconditioning_section2_2	1	1	1
+validity	loading	source_test_temperature_known	0	0	1
+validity	loading	source_moisture_condition_known	0	0	1
+validity	loading	source_pressure_known	0	0	1
+validity	loading	test_speed	0.002	0.002	m/s
+curve	return	fig2	return_compressive_stress	compressive_strain	1	Pa	0.025:800,0.04:1400,0.06:2220,0.08:2870,0.1:3360,0.12:3750,0.14:4060,0.16:4320,0.18:4570,0.2:4830,0.22:5090,0.24:5300,0.26:5560,0.28:5810,0.3:6050,0.32:6330,0.34:6590,0.36:6850,0.38:7160,0.4:7440,0.42:7780,0.44:8170,0.46:8550,0.48:8970,0.5:9430,0.52:9950,0.54:10540,0.56:11240,0.58:11990,0.6:12890,0.62:14010,0.64:15350,0.66:16950,0.68:19150,0.7:22120,0.71:24080,0.72:26460,0.725:27830	tabulated
+uncertainty	return	absolute	500	Pa	not-given	-
+validity	return	compressive_strain	0.025	0.725	1
+validity	return	source_sample_hongda_pu65_deng2025	1	1	1
+validity	return	source_original_height	0.08	0.08	m
+validity	return	source_original_area	0.0064	0.0064	m^2
+validity	return	source_density	65	65	kg/m^3
+validity	return	source_open_cell	1	1	1
+validity	return	source_preconditioning_section2_2	1	1	1
+validity	return	source_test_temperature_known	0	0	1
+validity	return	source_moisture_condition_known	0	0	1
+validity	return	source_pressure_known	0	0	1
+validity	return	test_speed	0.002	0.002	m/s

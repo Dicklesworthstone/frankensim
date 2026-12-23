@@ -52,7 +52,7 @@ validity	conductivity	nominal_thickness	0.018	0.018	m
 validity	conductivity	source_temperature_known	0	0	1
 validity	conductivity	source_moisture_condition_known	0	0	1
 validity	conductivity	source_bulk_density_reference	600	600	kg/m3
-scalar	vapour-wet	thermal	vapour_resistance	15	1	constant
+scalar	vapour-wet	thermal	water_vapor_diffusion_resistance_factor	15	1	constant
 uncertainty	vapour-wet	unstated	-	-	-	-
 validity	vapour-wet	source_product_egger_p5_rec225_2026	1	1	1
 validity	vapour-wet	nominal_thickness	0.018	0.018	m
@@ -60,7 +60,7 @@ validity	vapour-wet	source_temperature_known	0	0	1
 validity	vapour-wet	source_moisture_condition_known	0	0	1
 validity	vapour-wet	source_bulk_density_reference	600	600	kg/m3
 validity	vapour-wet	source_vapour_condition_wet	1	1	1
-scalar	vapour-dry	thermal	vapour_resistance	50	1	constant
+scalar	vapour-dry	thermal	water_vapor_diffusion_resistance_factor	50	1	constant
 uncertainty	vapour-dry	unstated	-	-	-	-
 validity	vapour-dry	source_product_egger_p5_rec225_2026	1	1	1
 validity	vapour-dry	nominal_thickness	0.018	0.018	m

@@ -9,7 +9,7 @@ property	thermal_conductivity	thermal-conductivity	thermal-conductivity
 property	specific_heat	specific-heat	dimensional
 property	flexural_strength_minimum	flexural-strength-minimum	dimensional
 property	source_elastic_modulus	source-elastic-modulus	dimensional
-property	water_vapor_resistance	water-vapor-diffusion-resistance-factor	dimensional
+property	water_vapor_diffusion_resistance_factor	water-vapor-diffusion-resistance-factor	dimensional
 axis	source_product_fermacell_powerpanel_h2o	source-product-fermacell-powerpanel-h2o	dimensional
 axis	nominal_thickness	nominal-thickness	dimensional
 axis	source_temperature_known	source-temperature-known	dimensional

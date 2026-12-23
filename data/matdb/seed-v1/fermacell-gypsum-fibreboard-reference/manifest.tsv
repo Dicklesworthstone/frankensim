@@ -9,7 +9,7 @@ property	density_tolerance	density-declared-tolerance	dimensional
 property	thermal_conductivity	thermal-conductivity	thermal-conductivity
 property	specific_heat	specific-heat	dimensional
 property	thermal_expansion	thermal-expansion	dimensional
-property	water_vapor_resistance	water-vapor-diffusion-resistance-factor	dimensional
+property	water_vapor_diffusion_resistance_factor	water-vapor-diffusion-resistance-factor	dimensional
 axis	source_product_fermacell_gypsum_standard	source-product-fermacell-gypsum-standard	dimensional
 axis	source_temperature_known	source-temperature-known	dimensional
 axis	source_moisture_condition_known	source-moisture-condition-known	dimensional

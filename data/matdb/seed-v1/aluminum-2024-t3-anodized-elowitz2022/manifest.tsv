@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-2024-t3-anodized-elowitz2022
+redistribution	permitted	Attributed numerical facts only. No source pages or figures.
+citation	A. Siraj, A. Loeb, A. Moro-Martín, M. Elowitz et al., Physical Considerations for an Intercept Mission to a 1I/’Oumuamua-like Interstellar Object (2022), Fig. 8, p. 11, laboratory spectra credited to Mark Elowitz. https://arxiv.org/abs/2211.02120v1
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	wavelength	wavelength	dimensional
+axis	clear_anodized	clear_anodized	dimensional
+axis	temperature_known	temperature_known	dimensional
+axis	measurement_geometry_known	measurement_geometry_known	dimensional

@@ -1,0 +1,65 @@
+frankensim.matdb-source.v1
+observation	t32	R42/2 tex worsted yarn, equally spaced at 90 degrees between adjacent layers under a low unspecified tension. Fiber composition and conditioning unspecified.	Total compressed height of the stack between flat metal faces with equal numbers of intersections on each side of the load plate. Total normal force from the load column including the 130.5 g plate, using 9.80665 m/s². The rounded per-point load is not the plate load.	Table 3.2, thickness printed to 0.01 mm. Seven missing six-layer cells omitted. No rate, unloading path, uncompressed thickness, contact area or single-yarn modulus inferred. This experiment does not represent a wound package or a mallet head.
+curve	n8-l2	t32	compressed_stack_thickness	normal_force	N	mm	1.279767825:0.31,1.524934075:0.30,1.770100325:0.29,2.260432825:0.28,2.750765325:0.27,3.241097825:0.26,3.731430325:0.26,4.221762825:0.25,4.712095325:0.25,5.202427825:0.24,5.692760325:0.24	tabulated
+uncertainty	n8-l2	unstated	-	-	-	-
+validity	n8-l2	normal_force	1.279767825	5.692760325	N
+validity	n8-l2	layer_count	2	2	1
+validity	n8-l2	intersection_count	8	8	1
+validity	n8-l2	compression_rate_known	0	0	1
+validity	n8-l2	yarn_tension_known	0	0	1
+curve	n8-l3	t32	compressed_stack_thickness	normal_force	N	mm	1.279767825:0.45,1.524934075:0.42,1.770100325:0.40,2.260432825:0.37,2.750765325:0.34,3.241097825:0.33,3.731430325:0.31,4.221762825:0.30,4.712095325:0.30,5.202427825:0.29,5.692760325:0.28	tabulated
+uncertainty	n8-l3	unstated	-	-	-	-
+validity	n8-l3	normal_force	1.279767825	5.692760325	N
+validity	n8-l3	layer_count	3	3	1
+validity	n8-l3	intersection_count	8	8	1
+validity	n8-l3	compression_rate_known	0	0	1
+validity	n8-l3	yarn_tension_known	0	0	1
+curve	n8-l6	t32	compressed_stack_thickness	normal_force	N	mm	1.524934075:0.86,1.770100325:0.82,2.260432825:0.72,2.750765325:0.66,3.241097825:0.60,3.731430325:0.57,4.221762825:0.54,4.712095325:0.52,5.202427825:0.50,5.692760325:0.49	tabulated
+uncertainty	n8-l6	unstated	-	-	-	-
+validity	n8-l6	normal_force	1.524934075	5.692760325	N
+validity	n8-l6	layer_count	6	6	1
+validity	n8-l6	intersection_count	8	8	1
+validity	n8-l6	compression_rate_known	0	0	1
+validity	n8-l6	yarn_tension_known	0	0	1
+curve	n18-l2	t32	compressed_stack_thickness	normal_force	N	mm	1.279767825:0.34,1.524934075:0.33,1.770100325:0.32,2.260432825:0.31,2.750765325:0.30,3.241097825:0.29,3.731430325:0.28,4.221762825:0.28,4.712095325:0.27,5.202427825:0.27,5.692760325:0.26	tabulated
+uncertainty	n18-l2	unstated	-	-	-	-
+validity	n18-l2	normal_force	1.279767825	5.692760325	N
+validity	n18-l2	layer_count	2	2	1
+validity	n18-l2	intersection_count	18	18	1
+validity	n18-l2	compression_rate_known	0	0	1
+validity	n18-l2	yarn_tension_known	0	0	1
+curve	n18-l3	t32	compressed_stack_thickness	normal_force	N	mm	1.279767825:0.50,1.524934075:0.48,1.770100325:0.45,2.260432825:0.42,2.750765325:0.39,3.241097825:0.37,3.731430325:0.35,4.221762825:0.33,4.712095325:0.33,5.202427825:0.32,5.692760325:0.32	tabulated
+uncertainty	n18-l3	unstated	-	-	-	-
+validity	n18-l3	normal_force	1.279767825	5.692760325	N
+validity	n18-l3	layer_count	3	3	1
+validity	n18-l3	intersection_count	18	18	1
+validity	n18-l3	compression_rate_known	0	0	1
+validity	n18-l3	yarn_tension_known	0	0	1
+curve	n18-l6	t32	compressed_stack_thickness	normal_force	N	mm	2.260432825:0.92,2.750765325:0.92,3.241097825:0.85,3.731430325:0.80,4.221762825:0.76,4.712095325:0.73,5.202427825:0.70,5.692760325:0.68	tabulated
+uncertainty	n18-l6	unstated	-	-	-	-
+validity	n18-l6	normal_force	2.260432825	5.692760325	N
+validity	n18-l6	layer_count	6	6	1
+validity	n18-l6	intersection_count	18	18	1
+validity	n18-l6	compression_rate_known	0	0	1
+validity	n18-l6	yarn_tension_known	0	0	1
+curve	n32-l2	t32	compressed_stack_thickness	normal_force	N	mm	1.279767825:0.39,1.524934075:0.38,1.770100325:0.37,2.260432825:0.35,2.750765325:0.34,3.241097825:0.33,3.731430325:0.32,4.221762825:0.31,4.712095325:0.30,5.202427825:0.29,5.692760325:0.29	tabulated
+uncertainty	n32-l2	unstated	-	-	-	-
+validity	n32-l2	normal_force	1.279767825	5.692760325	N
+validity	n32-l2	layer_count	2	2	1
+validity	n32-l2	intersection_count	32	32	1
+validity	n32-l2	compression_rate_known	0	0	1
+validity	n32-l2	yarn_tension_known	0	0	1
+curve	n32-l3	t32	compressed_stack_thickness	normal_force	N	mm	1.279767825:0.52,1.524934075:0.50,1.770100325:0.47,2.260432825:0.44,2.750765325:0.41,3.241097825:0.38,3.731430325:0.37,4.221762825:0.36,4.712095325:0.35,5.202427825:0.34,5.692760325:0.33	tabulated
+uncertainty	n32-l3	unstated	-	-	-	-
+validity	n32-l3	normal_force	1.279767825	5.692760325	N
+validity	n32-l3	layer_count	3	3	1
+validity	n32-l3	intersection_count	32	32	1
+validity	n32-l3	compression_rate_known	0	0	1
+validity	n32-l3	yarn_tension_known	0	0	1
+curve	n32-l6	t32	compressed_stack_thickness	normal_force	N	mm	2.260432825:0.96,2.750765325:0.93,3.241097825:0.85,3.731430325:0.81,4.221762825:0.77,4.712095325:0.74,5.202427825:0.71,5.692760325:0.69	tabulated
+uncertainty	n32-l6	unstated	-	-	-	-
+validity	n32-l6	normal_force	2.260432825	5.692760325	N
+validity	n32-l6	layer_count	6	6	1
+validity	n32-l6	intersection_count	32	32	1
+validity	n32-l6	compression_rate_known	0	0	1
+validity	n32-l6	yarn_tension_known	0	0	1

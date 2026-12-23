@@ -1,0 +1,91 @@
+frankensim.matdb-source.v1
+observation	fig2-lying	Float glass from a single sheet, annealed (thermal_treatment=0), lying flat (beam_standing=0). Machine cut, ground and polished. One layer of PET foil. No individual flaw history, age or temperature reported.	Four-point bending, Zwick Z100, 1 mm/min crosshead travel, 1 mm PTFE bearing pads. Span and time to failure unavailable. SCALP on a standing subset only, mean -4.5 MPa (CV 37%, about 5 MPa instrument accuracy). No residual correction or individual attribution.	Fig. 2, diamonds, ordered by plotting position (rank - 0.5)/24. All 24 specimens in Table 1 represented as failures, no runouts shown. Original 560 px raster, x = 277.297 ln(stress/MPa) -671.500 from ticks. Adjacent reversed centers within one pixel pooled at their mean. Relative range 1.5% covers four pixels and 0.01 MPa rounding only. No experimental uncertainty estimate, population fit or design allowable.
+curve	fig2-lying	fig2-lying	four_point_flexural_failure_stress	failure_rank	1	MPa	1:25.72,2:28.15,3:30.59,4:31.14,5:31.94,6:35.97,7:36.63,8:37.70,9:38.39,10:38.66,11:39.94,12:40.81,13:41.41,14:41.71,15:42.62,16:46.47,17:47.32,18:47.66,19:47.83,20:53.68,21:54.27,22:54.46,23:55.86,24:58.33	tabulated
+uncertainty	fig2-lying	relative	0.015	1	not-given	-
+validity	fig2-lying	beam_length	1000	1000	mm
+validity	fig2-lying	beam_width	100	100	mm
+validity	fig2-lying	beam_thickness	10	10	mm
+validity	fig2-lying	crosshead_speed	0.000016666666666666667	0.000016666666666666667	m/s
+validity	fig2-lying	ground_polished	1	1	1
+validity	fig2-lying	damage_history_known	0	0	1
+validity	fig2-lying	load_duration_known	0	0	1
+validity	fig2-lying	specimen_prestress_known	0	0	1
+validity	fig2-lying	censored_count	0	0	1
+validity	fig2-lying	thermal_treatment	0	0	1
+validity	fig2-lying	beam_standing	0	0	1
+validity	fig2-lying	failure_rank	1	24	1
+observation	fig2-standing	Float glass from a single sheet, annealed (thermal_treatment=0), standing with five lateral supports (beam_standing=1). Machine cut, ground and polished. One layer of PET foil. No individual flaw history, age or temperature reported.	Four-point bending, Zwick Z100, 1 mm/min crosshead travel, 1 mm PTFE bearing pads. Span and time to failure unavailable. SCALP on a standing subset only, mean -4.5 MPa (CV 37%, about 5 MPa instrument accuracy). No residual correction or individual attribution.	Fig. 2, pluses, ordered by plotting position (rank - 0.5)/30. All 30 specimens in Table 1 represented as failures, no runouts shown. Original 560 px raster, x = 277.297 ln(stress/MPa) -671.500 from ticks. Adjacent reversed centers within one pixel pooled at their mean. Relative range 1.5% covers four pixels and 0.01 MPa rounding only. No experimental uncertainty estimate, population fit or design allowable.
+curve	fig2-standing	fig2-standing	four_point_flexural_failure_stress	failure_rank	1	MPa	1:21.17,2:21.40,3:21.87,4:22.59,5:23.00,6:23.17,7:23.68,8:23.93,9:24.11,10:24.19,11:24.63,12:24.72,13:24.90,14:24.90,15:25.54,16:25.63,17:25.63,18:26.19,19:26.67,20:27.25,21:27.45,22:27.85,23:28.35,24:31.59,25:32.75,26:33.47,27:37.84,28:38.25,29:39.09,30:42.93	tabulated
+uncertainty	fig2-standing	relative	0.015	1	not-given	-
+validity	fig2-standing	beam_length	1000	1000	mm
+validity	fig2-standing	beam_width	100	100	mm
+validity	fig2-standing	beam_thickness	10	10	mm
+validity	fig2-standing	crosshead_speed	0.000016666666666666667	0.000016666666666666667	m/s
+validity	fig2-standing	ground_polished	1	1	1
+validity	fig2-standing	damage_history_known	0	0	1
+validity	fig2-standing	load_duration_known	0	0	1
+validity	fig2-standing	specimen_prestress_known	0	0	1
+validity	fig2-standing	censored_count	0	0	1
+validity	fig2-standing	thermal_treatment	0	0	1
+validity	fig2-standing	beam_standing	1	1	1
+validity	fig2-standing	failure_rank	1	30	1
+observation	fig4-lying	Float glass from a single sheet, heat strengthened (thermal_treatment=1), lying flat (beam_standing=0). Machine cut, ground and polished. Multiple layers of PET foil. No individual flaw history, age or temperature reported.	Four-point bending, Zwick Z100, 1 mm/min crosshead travel, 1 mm PTFE bearing pads. Span and time to failure unavailable. SCALP on a standing subset only, mean -64.3 MPa (CV 3.8%, about 5 MPa instrument accuracy). No residual correction or individual attribution.	Fig. 4, diamonds, ordered by plotting position (rank - 0.5)/23. All 23 specimens in Table 1 represented as failures, no runouts shown. Original 560 px raster, x = 286.920 ln(stress/MPa) -983.642 from ticks. Adjacent reversed centers within one pixel pooled at their mean. Relative range 1.5% covers four pixels and 0.01 MPa rounding only. No experimental uncertainty estimate, population fit or design allowable.
+curve	fig4-lying	fig4-lying	four_point_flexural_failure_stress	failure_rank	1	MPa	1:58.74,2:64.76,3:71.40,4:74.19,5:81.36,6:81.36,7:83.81,8:85.88,9:90.49,10:95.68,11:99.77,12:99.77,13:102.59,14:104.03,15:105.86,16:111.15,17:119.59,18:125.57,19:127.78,20:132.77,21:148.95,22:154.78,23:167.11	tabulated
+uncertainty	fig4-lying	relative	0.015	1	not-given	-
+validity	fig4-lying	beam_length	1000	1000	mm
+validity	fig4-lying	beam_width	100	100	mm
+validity	fig4-lying	beam_thickness	10	10	mm
+validity	fig4-lying	crosshead_speed	0.000016666666666666667	0.000016666666666666667	m/s
+validity	fig4-lying	ground_polished	1	1	1
+validity	fig4-lying	damage_history_known	0	0	1
+validity	fig4-lying	load_duration_known	0	0	1
+validity	fig4-lying	specimen_prestress_known	0	0	1
+validity	fig4-lying	censored_count	0	0	1
+validity	fig4-lying	thermal_treatment	1	1	1
+validity	fig4-lying	beam_standing	0	0	1
+validity	fig4-lying	failure_rank	1	23	1
+observation	fig4-standing	Float glass from a single sheet, heat strengthened (thermal_treatment=1), standing with five lateral supports (beam_standing=1). Machine cut, ground and polished. Multiple layers of PET foil. No individual flaw history, age or temperature reported.	Four-point bending, Zwick Z100, 1 mm/min crosshead travel, 1 mm PTFE bearing pads. Span and time to failure unavailable. SCALP on a standing subset only, mean -64.3 MPa (CV 3.8%, about 5 MPa instrument accuracy). No residual correction or individual attribution.	Fig. 4, pluses, ordered by plotting position (rank - 0.5)/29. All 29 specimens in Table 1 represented as failures, no runouts shown. Original 560 px raster, x = 286.920 ln(stress/MPa) -983.642 from ticks. Adjacent reversed centers within one pixel pooled at their mean. Relative range 1.5% covers four pixels and 0.01 MPa rounding only. No experimental uncertainty estimate, population fit or design allowable.
+curve	fig4-standing	fig4-standing	four_point_flexural_failure_stress	failure_rank	1	MPa	1:54.78,2:56.13,3:57.12,4:57.32,5:57.32,6:57.72,7:59.35,8:59.56,9:63.42,10:64.31,11:66.13,12:68.95,13:69.43,14:70.16,15:72.90,16:73.93,17:74.70,18:74.70,19:75.75,20:76.02,21:78.17,22:79.54,23:79.54,24:80.10,25:82.08,26:83.81,27:85.88,28:91.76,29:95.68	tabulated
+uncertainty	fig4-standing	relative	0.015	1	not-given	-
+validity	fig4-standing	beam_length	1000	1000	mm
+validity	fig4-standing	beam_width	100	100	mm
+validity	fig4-standing	beam_thickness	10	10	mm
+validity	fig4-standing	crosshead_speed	0.000016666666666666667	0.000016666666666666667	m/s
+validity	fig4-standing	ground_polished	1	1	1
+validity	fig4-standing	damage_history_known	0	0	1
+validity	fig4-standing	load_duration_known	0	0	1
+validity	fig4-standing	specimen_prestress_known	0	0	1
+validity	fig4-standing	censored_count	0	0	1
+validity	fig4-standing	thermal_treatment	1	1	1
+validity	fig4-standing	beam_standing	1	1	1
+validity	fig4-standing	failure_rank	1	29	1
+observation	fig6-lying	Float glass from a single sheet, fully tempered (thermal_treatment=2), lying flat (beam_standing=0). Machine cut, ground and polished. Multiple layers of PET foil. No individual flaw history, age or temperature reported.	Four-point bending, Zwick Z100, 1 mm/min crosshead travel, 1 mm PTFE bearing pads. Span and time to failure unavailable. SCALP on a standing subset only, mean -100.6 MPa (CV 12.9%, about 5 MPa instrument accuracy). No residual correction or individual attribution.	Fig. 6, diamonds, ordered by plotting position (rank - 0.5)/25. All 25 specimens in Table 1 represented as failures, no runouts shown. Original 560 px raster, x = 328.522 ln(stress/MPa) -1265.624 from ticks. Adjacent reversed centers within one pixel pooled at their mean. Relative range 1.5% covers four pixels and 0.01 MPa rounding only. No experimental uncertainty estimate, population fit or design allowable. Plot mean 157.24 MPa disagrees with 154.4 MPa in Table 1. Unadjusted graph readings.
+curve	fig6-lying	fig6-lying	four_point_flexural_failure_stress	failure_rank	1	MPa	1:95.75,2:107.49,3:119.94,4:131.01,5:133.42,6:135.05,7:138.81,8:145.29,9:146.77,10:146.77,11:146.77,12:147.07,13:147.52,14:153.01,15:156.30,16:166.11,17:172.29,18:182.55,19:184.23,20:186.48,21:191.37,22:191.37,23:196.39,24:204.62,25:204.62	tabulated
+uncertainty	fig6-lying	relative	0.015	1	not-given	-
+validity	fig6-lying	beam_length	1000	1000	mm
+validity	fig6-lying	beam_width	100	100	mm
+validity	fig6-lying	beam_thickness	10	10	mm
+validity	fig6-lying	crosshead_speed	0.000016666666666666667	0.000016666666666666667	m/s
+validity	fig6-lying	ground_polished	1	1	1
+validity	fig6-lying	damage_history_known	0	0	1
+validity	fig6-lying	load_duration_known	0	0	1
+validity	fig6-lying	specimen_prestress_known	0	0	1
+validity	fig6-lying	censored_count	0	0	1
+validity	fig6-lying	thermal_treatment	2	2	1
+validity	fig6-lying	beam_standing	0	0	1
+validity	fig6-lying	failure_rank	1	25	1
+observation	fig6-standing	Float glass from a single sheet, fully tempered (thermal_treatment=2), standing with five lateral supports (beam_standing=1). Machine cut, ground and polished. Multiple layers of PET foil. No individual flaw history, age or temperature reported.	Four-point bending, Zwick Z100, 1 mm/min crosshead travel, 1 mm PTFE bearing pads. Span and time to failure unavailable. SCALP on a standing subset only, mean -100.6 MPa (CV 12.9%, about 5 MPa instrument accuracy). No residual correction or individual attribution.	Fig. 6, pluses, ordered by plotting position (rank - 0.5)/32. All 32 specimens in Table 1 represented as failures, no runouts shown. Original 560 px raster, x = 328.522 ln(stress/MPa) -1265.624 from ticks. Adjacent reversed centers within one pixel pooled at their mean. Relative range 1.5% covers four pixels and 0.01 MPa rounding only. No experimental uncertainty estimate, population fit or design allowable.
+curve	fig6-standing	fig6-standing	four_point_flexural_failure_stress	failure_rank	1	MPa	1:72.58,2:74.60,3:76.67,4:80.50,5:85.03,6:88.46,7:88.73,8:89.00,9:89.82,10:90.92,11:92.31,12:92.59,13:93.73,14:95.17,15:96.33,16:96.63,17:97.22,18:99.61,19:99.61,20:100.22,21:102.69,22:103.32,23:103.63,24:106.19,25:106.51,26:107.49,27:109.47,28:110.47,29:111.83,30:122.15,31:125.16,32:127.85	tabulated
+uncertainty	fig6-standing	relative	0.015	1	not-given	-
+validity	fig6-standing	beam_length	1000	1000	mm
+validity	fig6-standing	beam_width	100	100	mm
+validity	fig6-standing	beam_thickness	10	10	mm
+validity	fig6-standing	crosshead_speed	0.000016666666666666667	0.000016666666666666667	m/s
+validity	fig6-standing	ground_polished	1	1	1
+validity	fig6-standing	damage_history_known	0	0	1
+validity	fig6-standing	load_duration_known	0	0	1
+validity	fig6-standing	specimen_prestress_known	0	0	1
+validity	fig6-standing	censored_count	0	0	1
+validity	fig6-standing	thermal_treatment	2	2	1
+validity	fig6-standing	beam_standing	1	1	1
+validity	fig6-standing	failure_rank	1	32	1

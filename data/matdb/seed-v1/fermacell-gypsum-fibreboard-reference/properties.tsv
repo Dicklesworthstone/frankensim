@@ -25,7 +25,7 @@ uncertainty	expansion	unstated	-	-	-	-
 validity	expansion	source_product_fermacell_gypsum_standard	1	1	1
 validity	expansion	source_temperature_known	0	0	1
 validity	expansion	source_moisture_condition_known	0	0	1
-scalar	vapor-resistance	board	water_vapor_resistance	13	1	constant
+scalar	vapor-resistance	board	water_vapor_diffusion_resistance_factor	13	1	constant
 uncertainty	vapor-resistance	unstated	-	-	-	-
 validity	vapor-resistance	source_product_fermacell_gypsum_standard	1	1	1
 validity	vapor-resistance	source_temperature_known	0	0	1

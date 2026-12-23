@@ -1,0 +1,49 @@
+frankensim.figure-extraction.v1
+source_url	https://www.ioc.ee/~stulov/actaa2005.pdf
+source_sha256	d6dc902d44184abaa7e88e6212937ef710fcfd61c4db21e1a02c374ae1a47ecb
+source_pages	10 (one-based author PDF), Fig. 4(a) F(t), (b) u(t) and (c) F(u)
+authority	fixture-only. Reading bounds describe the plot, not sensor precision or specimen scatter.
+method	Read embedded images in order on page 10 with pdfimages. Zero-based pixel centres from top left, red channel < 128. Match filled measured symbols by binary erosion with each panel (c) isolated 8-connected template. Require every template pixel, allowing extra ink outside. Bullets 9x9 (69 pixels), triangles 11x10 (60), diamonds 13x13 (85). Anchor at floor(width/2), floor(height/2) from template top left. Discard bullet hits within four pixels in both axes of a diamond in (c).
+calibration	Frame (c) x=86..653 maps to 0..0.9 mm, y=581..15 to 0..60 N. Time in (a) x=86..653 and (b) x=91..657 maps to 0..2.5 ms. Compression in (b) y=581..15 maps to 0..0.9 mm. Force in (a) uses the (c) scale.
+read_rule	Use (c) markers with x>295 and y<=572 matching exactly one same-symbol pair in (a,b). Compare panel coordinates in (c) pixels, with tolerances 1.25 in time and force and 2.5 in compression. Order by time. From peak force backwards select loading points. From the last point backwards to just after maximum compression select unloading. Keep the first point of each scan then points more than 16 pixels from the last retained point on both axes. Store each branch in increasing compression.
+bound_rule	Eight pixels per axis cover marker radius (at most 6), anchor rounding and frame location. Rounded outward including decimal transcription to 0.013 mm and 0.85 N. Time columns check marker correspondence only.
+claim	compression_mm	force_N	c_x	c_y	a_time_x	a_force_y	b_time_x	b_compression_y
+loading-0p74	0.36825	3.7102	318	546	216	546	220	350
+loading-0p74	0.42381	6.4664	353	520	236	520	240	314
+loading-0p74	0.45397	8.2686	372	503	246	503	250	296
+loading-0p74	0.48413	10.2827	391	484	256	484	260	277
+loading-0p74	0.51111	12.4028	408	464	266	464	270	259
+loading-0p74	0.53968	14.5230	426	444	276	444	280	241
+loading-0p74	0.59206	18.2332	459	409	296	409	300	209
+loading-0p74	0.64921	20.9894	495	383	326	383	330	173
+unloading-0p74	0.45556	1.1661	373	570	565	570	569	294
+unloading-0p74	0.56508	3.0742	442	552	515	552	519	226
+unloading-0p74	0.63333	5.4064	485	530	475	530	479	183
+unloading-0p74	0.66984	7.8445	508	507	445	507	449	160
+unloading-0p74	0.69683	12.0848	525	467	405	467	409	142
+loading-1p00	0.34762	3.8163	305	545	176	545	180	361
+loading-1p00	0.40635	6.9965	342	515	191	515	195	325
+loading-1p00	0.46667	11.6608	380	471	206	471	210	287
+loading-1p00	0.52857	17.5972	419	415	221	415	225	248
+loading-1p00	0.58730	23.9576	456	355	236	355	240	211
+loading-1p00	0.64127	29.3640	490	304	251	304	255	177
+loading-1p00	0.72063	34.2403	540	258	281	258	285	127
+unloading-1p00	0.50159	1.0601	402	571	505	571	509	264
+unloading-1p00	0.62698	3.4982	481	548	460	548	464	185
+unloading-1p00	0.69048	5.9364	521	525	430	525	434	145
+unloading-1p00	0.73968	9.6466	552	490	400	490	404	115
+unloading-1p00	0.77302	14.8410	573	441	370	441	374	94
+loading-1p31	0.38730	6.7845	330	517	161	517	165	338
+loading-1p31	0.46667	13.6749	380	452	176	452	180	287
+loading-1p31	0.54762	23.6396	431	358	191	358	195	236
+loading-1p31	0.62698	34.6643	481	254	206	254	210	186
+loading-1p31	0.69683	44.0989	525	165	221	165	225	143
+loading-1p31	0.75238	50.6714	560	103	236	103	240	107
+loading-1p31	0.79524	52.6855	587	84	251	84	255	80
+unloading-1p31	0.59206	0.9541	459	572	445	572	449	208
+unloading-1p31	0.68730	3.1802	519	551	415	551	419	148
+unloading-1p31	0.72540	4.9823	543	534	400	534	404	124
+unloading-1p31	0.75873	7.3145	564	512	385	512	389	103
+unloading-1p31	0.78889	10.2827	583	484	370	484	374	84
+unloading-1p31	0.81746	13.6749	601	452	355	452	360	66
+unloading-1p31	0.85873	23.1095	627	363	326	363	330	41
