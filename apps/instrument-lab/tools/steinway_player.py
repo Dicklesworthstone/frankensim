@@ -143,7 +143,7 @@ class Reading:
             v, voice = bass, "bass"
         elif max(pitches) - min(pitches) >= 12 and abs(key - (min(pitches) if n.hand == "L" else max(pitches))) == 12:
             v, voice = (.79 * (bass if n.hand == "L" else lead)), "octave"
-        elif n.hand == "L" and n.bar in (13, 14, 21, 35, 68, 98, 110, 111, 112, 123, 131, 142, 178):
+        elif n.hand == "L" and n.bar in (13, 14, 21, 35, 60, 68, 98, 110, 111, 112, 123, 131, 142, 170, 178):
             v, voice = .94 * bass, "reply"
         else:
             v, voice = inner, "inner"
