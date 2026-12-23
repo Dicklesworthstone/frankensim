@@ -74,7 +74,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   scene.add(new T.HemisphereLight(0xe9eefc,0x3a2c22,.42));
   key.castShadow=true;key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{left:-330,right:330,bottom:-330,top:330,near:300,far:2600});
-  key.shadow.bias=-.0001;key.shadow.normalBias=.35;key.shadow.radius=2.4;
+  key.shadow.bias=-.0001;key.shadow.normalBias=.35;key.shadow.radius=6;
   const webgl=key.shadow,webgpu=key.shadow.clone();
 
   let fast:T.WebGLRenderer|undefined,native:GPURenderer|undefined,gpu:GPURenderer|undefined,pending:Promise<void>|undefined;
@@ -135,7 +135,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
       player:{at:v(105,-40,0),r:330,wide:400,yaw:.72,pitch:.06},
       face:{at:mouth().add(v(4,4,0)),r:62,yaw:.35,pitch:.12},
       hands:{at:v(238,40,0),r:150,yaw:2.65,pitch:.42},
-      whole:{at:v(l.rim/2+6,28,0),r:112,wide:286,yaw:-.36,pitch:.16},
+      whole:{at:v(l.rim/2+6,28,0),r:112,wide:304,yaw:-.36,pitch:.16},
       valves:{at:v(262,46,-4),r:116,yaw:-.62,pitch:.24},
       bell:{at:v(l.rim-72,55,-17),r:98,yaw:.92,pitch:.12},
       cup:{at:v(22,m.y,m.z),r:34,yaw:-2.05,pitch:.26},

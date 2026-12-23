@@ -91,12 +91,25 @@ One run of 80.6 s starts from rest and takes 192,000 steps a second. It holds:
 
 The note list `trumpet-voluntary.tsv` has 173 notes, read by eye and ear from the recording. Its columns are the onset in seconds, the
 note in concert pitch, how it begins (T tongued, S slurred, R trilled with one embouchure), when it stops, its strength in decibels
-against the player's normal breath, changes of strength inside a long note, and how far a note opens under its later strength. The times
-are measured on the recording. The church and the organ blur them by some hundredths of a second.
+against the player's normal breath, changes of strength inside a long note, how far a note opens under its later strength, and what
+practice settled for its start.
 
-The three strengths are the player's gestures, read from harmonics 3 to 10 of the recording. Each note is compared only with itself or with
-other notes of the same name, so the recording's tone and tuning do not enter. How many decibels a trumpet gains for one decibel more
-breath was measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each reading into breath.
+The times are measured on the recording, where the church and the organ blur them. So each time is read in the same way on the recording
+and on solved takes in the solved church, whose true times are known, and only the difference corrects the list.
+
+The strengths are the player's gestures. Long notes are read from harmonics 3 to 10 of the recording. Short ones are read a second time
+between 4 and 12 kHz, where the organ lies about 8 dB under the trumpet. Each note is compared only with itself or with other notes of
+the same name, so the recording's tone and tuning do not enter. How many decibels a trumpet gains for one decibel more breath was
+measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each reading into breath. A church flattens a swell. The
+solved church does this to a level note by 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off the
+readings.
+
+The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
+settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
+the lips behind the tongue (`aim`), another gap between them there (`near`, a part of the note's usual gap), and a release that comes
+sooner or later before the sound (`early`, seconds). Every setting is tried with six courses of the player's unsteadiness. The one kept
+speaks soonest, on its own pitch from the first buzz and no louder than the note it opens. This is judged on the solved flow at the bell
+and the solved lips. The recording takes no part in it.
 
 | What | Value | Kind |
 |---|---|---|
@@ -107,6 +120,10 @@ breath was measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5)
 | Breath as the tongue lets go | 35 % above the note's own, gone after 0.04 s | chosen on the model alone; without it the high F speaks 75 ms late |
 | Opening of a held note | grows to full strength in 0.16 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note |
 | Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension by 1.2 % and their opening at rest by 35 % | the rate is read from the recording's long notes. The two movements were chosen so that the note is loudest when it is lowest, as in the recording |
+| Lean at the start of a held note | 3 % more breath, strongest 0.17 s after the onset | read from the recording, one value for all notes over 0.45 s |
+| Breath in a trill | one breath through the whole trill, stronger and weaker over several notes. The valves alone change the note | rule; the breathing muscles do not follow ten notes a second |
+| Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
+| Unsteadiness | the breath wanders by 4 % (standard deviation) about what is asked for, between 0.5 and 4 times a second. So does the tension of the lips, and the player's ear takes three quarters of that out of the pitch. The jaw wanders by 16 % of its vibrato | choice. Healthy adults holding a constant force wander by 1.9 ± 0.5 %, usually below 5 % (Dideriksen and others, 2012, PMC3378401), nearly all of it below 4 to 5 Hz (Tracy, 2007, PMC2148254). No measurement of a trumpeter was found |
 | Tongue against the ridge | as hard as the breath behind it needs | rule |
 | Stroke of a piston | 16.5 mm | from the drawn geometry |
 | Spring under a piston | 2.2 N at rest, 40 % more when down | estimate; no measurement was found |
@@ -138,7 +155,12 @@ stand at each seat, 42, 50 and 55 cm apart from front to back. All seats share o
 
 ## What still differs from a trumpet
 
-- The trill sounds more like separate notes than one.
-- Some long notes on B♭4 are more even than in the recording. Over all long notes the swells differ by 0.9 dB (rms).
-- The strength of a note against others of its name differs from the recording by 1.2 dB (rms). That reading is uncertain by about 1 dB.
-- The last listener comparison was made with an earlier take. This take has been compared with the recording by measurement only.
+Two AI models that can hear compared this take with the recording, eight seconds at a time. No person has judged it yet. The models name
+these differences:
+
+- The trill sounds more like separate notes than one. The trumpeter leans on some of its notes and nearly swallows others, and carries
+  the turn into the next note. Here the notes are more equal and the parts more separate.
+- Long notes change their strength and colour less than the trumpeter's. The swells differ from those read in the recording by 0.65 dB
+  (rms, 27 notes).
+- Quick repeated notes are less crisp, above all low ones.
+- Some high notes are thin, and some low ones are as round as a flugelhorn's.

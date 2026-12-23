@@ -82,6 +82,7 @@ aside{display:flex;flex-direction:column;gap:14px;width:316px;flex-shrink:0;padd
 .controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}
 #play{display:grid;place-items:center;width:56px;height:56px;padding:0;border:0;border-radius:50%;background:var(--wine);color:#fff6e6;flex-shrink:0}
 #play:hover{background:#852737}
+body main .performance-cover button{background:var(--wine);color:#fff6e6}
 #play svg{fill:currentColor}
 #clock{min-width:98px;font:16px var(--mono)}
 #clock span{color:var(--dim)}

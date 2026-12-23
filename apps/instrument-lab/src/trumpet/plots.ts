@@ -33,6 +33,8 @@ export function shade(p:number,scale:number):[number,number,number]{
 const css=(q:readonly number[],alpha=1)=>`rgba(${round(q[0]!)},${round(q[1]!)},${round(q[2]!)},${alpha})`;
 export const kpa=(p:number)=>(p<0?"−":"")+(abs(p)/1000).toFixed(abs(p)<9950?2:1)+" kPa";
 const NAMES=["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
+/** The frequency of a written note, such as B♭4, at A4 = 440 Hz. */
+export const written=(name:string)=>440*2**((NAMES.indexOf(name.slice(0,-1))+12*Number(name.slice(-1))-57)/12);
 /** Nearest note of equal temperament at A4 = 440 Hz, and how far off it is. */
 export function pitchName(hz:number){
   const m=69+12*Math.log2(hz/440),n=round(m);

@@ -331,11 +331,13 @@ function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Pages,q:plot.Li
   else plot.traces(c,{x:16,y:h-low+8,w:w-32,h:low-24},s.slice(0,2),span*v.period/48);
 }
 function aside(p:Pages,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
-  const hz=RATE/v.period,n=plot.pitchName(hz);
-  put("noteName",sounding?n.name:"Rest");
-  // Lips that are starting or running down have no pitch to compare with a written one.
-  const now=cursor/RATE,edge=note?Math.min(.06,.3*(note[1]-note[0])):0,steady=note&&now>note[0]+edge&&now<note[1]-edge;
-  put("noteHz",sounding&&steady?`${hz.toFixed(1)} Hz  ${n.cents>=0?"+":"−"}${Math.abs(n.cents)} cents`:"");
+  // The name is the written note's, and the cents say how far the lips are from it.
+  const hz=RATE/v.period,now=cursor/RATE,last=note??p.take.score.filter(m=>now>=m[0]).at(-1);
+  const name=last?last[2].replace("'","").replace("b","♭"):plot.pitchName(hz).name,cents=Math.round(1200*Math.log2(hz/plot.written(name)));
+  // Lips that are starting, running down or in the middle of a trill have no pitch to compare.
+  const edge=note?Math.min(.06,.3*(note[1]-note[0])):0,steady=note&&note[1]-note[0]>.12&&now>note[0]+edge&&now<note[1]-edge;
+  put("noteName",sounding?name:"Rest");
+  put("noteHz",sounding&&steady?`${hz.toFixed(1)} Hz  ${cents>=0?"+":"−"}${Math.abs(cents)} cents`:"");
   put("gap",Math.max(0,2*q.gap).toFixed(2));put("jet",String(Math.round(q.jet*.06)||0));
   const [c,w,h]=plot.pen(sheet("detail"));plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
   const [t,tw,th]=plot.pen(sheet("trace"));plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine?strips(p,v,3):undefined)??strobed(v,playing()?performance.now()*.0007:(cursor-v.start)/v.period,3),3*v.period/48);
