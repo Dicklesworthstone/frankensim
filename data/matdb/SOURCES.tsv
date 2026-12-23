@@ -775,6 +775,7 @@ stainless-17-4ph-h1025-bar-mil-hdbk-5j	government	public-domain	-	-	the importer
 stainless-301-annealed-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 stainless-301-full-hard-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 stainless-304-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+stainless-304-nist-nasa-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 stainless-304a-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
 stainless-304l-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 stainless-310-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
@@ -790,6 +791,7 @@ steel-a500-grade-c-hss-sti-2021	manufacturer or trade body	not-established	-	-	t
 steel-a572-grade50-millplate-ssab-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-a572-grade50-rate-murray2020	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-a992-web-rate-murray2020	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+steel-mild-carbon-structural-a36-nist-ncstar-1-3	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 steel-music-wire-heptonstall-ligo-p1400229	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 steel-music-wire-min-strength-qq-w-470b	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 steel-music-wire-string-heptonstall-ligo-p1400229	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known

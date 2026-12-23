@@ -1,0 +1,12 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-mild-carbon-structural-a36-nist-ncstar-1-3
+redistribution	permitted	Work of the United States Government; retain the report and equation numbers
+citation	S. W. Banovic, C. N. McCowan, W. E. Luecke, Physical Properties of Structural Steels, NIST NCSTAR 1-3E, September 2005, Eqs. 7-2, 7-5 and 7-15, Table 4-6; https://nvlpubs.nist.gov/nistpubs/Legacy/NCSTAR/ncstar1-3e.pdf; and W. E. Luecke et al., Mechanical Properties of Structural Steels, NIST NCSTAR 1-3D, September 2005, Eqs. 2-2 and 2-3; https://nvlpubs.nist.gov/nistpubs/Legacy/NCSTAR/ncstar1-3d.pdf
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nist-ncstar-1-3	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	linear_thermal_expansion_coefficient	linear-thermal-expansion-coefficient	dimensional
+property	young_modulus	young-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature

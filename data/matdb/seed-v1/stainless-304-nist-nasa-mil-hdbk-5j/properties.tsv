@@ -1,0 +1,20 @@
+frankensim.matdb-source.v1
+observation	nist	304 stainless steel, UNS S30400	NIST cryogenic property page, conductivity equation, up to 300 K	The same values as in the bundle stainless-304-nist-cryogenic, rounded. NIST: the equation is within 2 percent of the data it was fitted to.
+observation	nasa	304 stainless steel, annealed	NASA CR-71699 (1966), Table I-19, recommended values from 400 K	The same values as in the bundle stainless-304a-nasa-cr-71699. The compilation states no uncertainty.
+observation	joined	304 stainless steel	Straight line between the last NIST value (300 K) and the first NASA value (400 K), drawn here	Neither source has a value between 300 and 400 K; both ends rise at a like rate. NASA's table for the related 347 steel rises from 14.8 to 16.5 W/(m K) over the same span. Another government report, ANL-75-55 (1975), recommends a straight line for 304L that is 15 percent lower at 300 K, 14 at 400 K and 5 at 900 K.
+observation	sheet	AISI 301 sheet and strip, annealed; the table's footnotes extend the properties to annealed 304 (AMS 5513)	MIL-HDBK-5J Table 2.7.1.0(b), room temperature	Typical values, rounded by the handbook: 29.0e6 psi, 11.2e6 psi, 0.27, 0.286 lb/in3. The table names no temperature; 294 K stands for its room temperature.
+curve	conductivity	nist,nasa,joined	thermal_conductivity	temperature	K	W/m/K	200:12.63,225:13.31,250:13.98,275:14.65,293:15.12,300:15.31,400:17,450:17.7,500:18.4,600:19.8,700:21.2,800:22.5,900:23.9	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	200	900	K
+scalar	young-modulus	sheet	young_modulus	199.9	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	shear-modulus	sheet	shear_modulus	77.2	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.27	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K
+scalar	density	sheet	density	7916	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K

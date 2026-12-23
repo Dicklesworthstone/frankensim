@@ -4963,3 +4963,28 @@ fitted to the 1998 edition of the handbook agrees within 0.4 percent from 293 to
 K. Many data sheets state 167 W/(m K), which the handbook's curve reaches at 415
 K only. The handbook states no uncertainty. The curve does not say what a part
 conducts after so long a time at heat that it lost the T6 temper.
+
+## Mild steel and stainless 304 at the temperatures of ordinary parts
+
+[Structural steel](steel-mild-carbon-structural-a36-nist-ncstar-1-3/manifest.tsv) is for a part
+of which nobody knows more than "mild steel" or "A36". The conductivity comes
+from the equation of NIST NCSTAR 1-3E, with the mean composition that NIST
+measured on three A 36 gusset plates: 50.2 W/(m K) at 300 K, 30.3 at 973 K. NIST
+says that A 36 has no single value and cannot be given to better than 20
+percent, and the card carries that as its uncertainty. By the same equation the
+eleven kinds of A 36 piece in that report reach from 42 to 58 at 300 K. Heat
+capacity and expansion are those of iron, as NIST recommends, to 3 percent.
+Young's modulus and Poisson's ratio come from NCSTAR 1-3D. The card has no
+density and no strength.
+
+[Stainless 304](stainless-304-nist-nasa-mil-hdbk-5j/manifest.tsv) joins two
+bundles of this folder that end where parts are used: NIST's curve up to 300 K
+and NASA's table from 400 K. Between them the card draws a straight line, 16.2
+W/(m K) at 350 K, and says so. ANL-75-55 recommends values for 304L that are 15
+percent lower at 300 K and 14 percent at 400 K. Moduli and density are the
+handbook's for annealed 301 sheet, which it extends to 304.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search steel-mild-carbon-structural-a36-nist-ncstar-1-3 --property thermal-conductivity --at temperature=323.15
+cargo run -p xtask -- matdb-catalog --search stainless-304-nist-nasa-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
+```

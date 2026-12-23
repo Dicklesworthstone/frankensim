@@ -1,0 +1,20 @@
+frankensim.matdb-source.v1
+observation	conductivity	Structural steel that meets ASTM A 36; mean composition of three gusset plates: 0.23 C, 0.77 Mn, 0.02 P, 0.03 S, 0.11 Si, 0.09 Cu, 0.04 Ni, 0.07 Cr, in percent by mass	NIST NCSTAR 1-3E, Eq. 7-15 (from the composition and the resistivity of iron), evaluated here with the composition in Table 4-6	Computed from an equation, not measured on this steel. NIST: there is no single value for A 36, and it cannot be stated to better than 20 percent. The equation gives 42 to 58 W/(m K) at 300 K for the eleven kinds of A 36 piece in Table 4-6; this composition gives 50, near their middle. The error of the equation itself against six measured steels is usually less than 10 percent. No validity above 725 C.
+observation	iron-heat-capacity	Iron, taken for structural steel	NIST NCSTAR 1-3E, Eq. 7-2, a fit to Wallace, Sidles and Danielson (1960), 0 to 650 C	NIST: 2 percent uncertainty of the measurement on iron; its use for structural steel makes an error of no more than 3 percent.
+observation	iron-expansion	Iron, recommended by NIST for all structural steels	NIST NCSTAR 1-3E, Eq. 7-5, a fit to Touloukian et al. (1977), 300 to 900 K	The coefficient at a temperature, not a mean from room temperature. NIST: 3 percent uncertainty of the change in length from 300 to 900 K.
+observation	elastic	Three specimens of World Trade Center perimeter-column steel; Poisson's ratio from the literature on iron and mild steel	NIST NCSTAR 1-3D, Eq. 2-2 for Young's modulus (0 to 600 C) and Eq. 2-3 for Poisson's ratio (0 to 725 C)	These column steels are stronger than A 36; NIST gives the expressions for structural steel in general. No uncertainty is stated.
+curve	conductivity	conductivity	thermal_conductivity	temperature	K	W/m/K	273.15:49.9,300:50.2,350:50.0,400:49.1,450:47.8,500:46.2,550:44.4,600:42.6,650:40.8,700:39.0,750:37.3,800:35.6,850:33.9,900:32.4,950:30.9,973:30.3	linear
+uncertainty	conductivity	relative	0.2	1	not-given	-
+validity	conductivity	temperature	273.15	973	K
+curve	heat-capacity	iron-heat-capacity	specific_heat_capacity	temperature	K	J/kg/K	273.15:415,300:435,350:467,400:494,450:516,500:536,550:554,600:573,650:593,700:615,750:642,800:674,850:713,900:761,923:786	linear
+uncertainty	heat-capacity	relative	0.03	1	not-given	-
+validity	heat-capacity	temperature	273.15	923	K
+curve	expansion	iron-expansion	linear_thermal_expansion_coefficient	temperature	K	K^-1	300:12.10e-6,350:12.72e-6,400:13.29e-6,450:13.81e-6,500:14.29e-6,550:14.71e-6,600:15.09e-6,650:15.42e-6,700:15.71e-6,750:15.94e-6,800:16.13e-6,850:16.27e-6,900:16.37e-6	linear
+uncertainty	expansion	relative	0.03	1	not-given	-
+validity	expansion	temperature	300	900	K
+curve	young-modulus	elastic	young_modulus	temperature	K	GPa	273.15:206.0,300:204.8,350:202.4,400:199.8,450:196.9,500:193.6,550:189.9,600:185.8,650:181.2,700:176.0,750:170.3,800:163.8,850:156.7,873:153.2	linear
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	273.15	873	K
+curve	poisson-ratio	elastic	poisson_ratio	temperature	K	1	273.15:0.2874,300:0.2881,350:0.2894,400:0.2908,450:0.2922,500:0.2936,550:0.2950,600:0.2964,650:0.2979,700:0.2994,750:0.3012,800:0.3032,850:0.3056,900:0.3086,950:0.3122,998:0.3165	linear
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	273.15	998	K

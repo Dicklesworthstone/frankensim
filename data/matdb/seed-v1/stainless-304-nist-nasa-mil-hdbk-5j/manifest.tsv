@@ -1,0 +1,12 @@
+frankensim.matdb-manifest.v3
+pack_id	stainless-304-nist-nasa-mil-hdbk-5j
+redistribution	permitted	Work of the United States Government; retain the names of NIST, NASA and the handbook, with table numbers
+citation	NIST, Material Properties: 304 Stainless (UNS S30400), https://trc.nist.gov/cryogenics/materials/304Stainless/304Stainless_rev.htm; Y. S. Touloukian, ed., Recommended Values of the Thermophysical Properties of Eight Alloys, Major Constituents and Their Oxides, NASA CR-71699, 1966, Table I-19, https://ntrs.nasa.gov/citations/19660014513; MIL-HDBK-5J, 31 January 2003, Table 2.7.1.0(b), https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nist-nasa-dod-304	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	density	density	dimensional
+axis	temperature	temperature	absolute-temperature
