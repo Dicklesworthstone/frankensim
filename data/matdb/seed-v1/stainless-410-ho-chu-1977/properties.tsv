@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	recommended	AISI 410 stainless steel, oil-quenched	Recommended values of a critical evaluation of published measurements, Table 8, p. 34	The conductivity of 410 itself was measured only below room temperature; above it the values come from foreign steels of similar composition, and beyond 1000 K, where the card ends, there were none. The resistivity above room temperature comes from such steels too. Heat treatment changes this steel; the authors count that into the 12 percent. Straight lines between the temperatures of the table.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:25.78,273:26.06,293:26.26,300:26.33,350:26.71,400:26.99,500:27.31,600:27.46,700:27.5,800:27.3,900:26.63,1000:26.04	linear
+uncertainty	conductivity	relative	0.12	1	not-given	-
+validity	conductivity	temperature	250	1000	K
+curve	resistivity	recommended	electrical_resistivity	temperature	K	Ohm*m	250:5.380e-7,273:5.590e-7,293:5.770e-7,300:5.830e-7,350:6.280e-7,400:6.730e-7,500:7.630e-7,600:8.500e-7,700:9.320e-7,800:10.040e-7,900:10.640e-7,1000:11.110e-7	linear
+uncertainty	resistivity	relative	0.12	1	not-given	-
+validity	resistivity	temperature	250	1000	K

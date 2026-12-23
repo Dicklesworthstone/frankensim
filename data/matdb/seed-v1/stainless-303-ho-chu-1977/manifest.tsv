@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	stainless-303-ho-chu-1977
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Ho, C. Y. and Chu, T. K. (1977), Electrical Resistivity and Thermal Conductivity of Nine Selected AISI Stainless Steels, CINDAS Report 45, Purdue University, Table 1, p. 11, DTIC ADA129160, read from https://archive.org/details/DTIC_ADA129160
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	ho-chu-1977	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	electrical_resistivity	electrical-resistivity	dimensional
+axis	temperature	temperature	absolute-temperature

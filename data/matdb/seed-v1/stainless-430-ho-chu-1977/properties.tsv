@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	recommended	AISI 430 stainless steel, air-cooled, annealed	Recommended values of a critical evaluation of published measurements, Table 9, p. 37	The authors state 7 percent below 1200 K. Above room temperature the conductivity rests on two sets of measurements of 430, the resistivity on foreign steels of similar composition. The printed conductivity at 700 K, 23.10, breaks the run of its neighbours and looks like a misprint of 23.30; the card leaves it out. Straight lines between the temperatures of the table.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:21.42,273:21.68,293:21.82,300:21.86,350:22.11,400:22.32,500:22.66,600:22.98,800:23.62,900:23.93,1000:24.47,1100:25.25	linear
+uncertainty	conductivity	relative	0.07	1	not-given	-
+validity	conductivity	temperature	250	1100	K
+curve	resistivity	recommended	electrical_resistivity	temperature	K	Ohm*m	250:5.660e-7,273:5.870e-7,293:6.060e-7,300:6.110e-7,350:6.530e-7,400:6.940e-7,500:7.790e-7,600:8.680e-7,700:9.540e-7,800:10.340e-7,900:11.070e-7,1000:11.580e-7,1100:11.790e-7	linear
+uncertainty	resistivity	relative	0.07	1	not-given	-
+validity	resistivity	temperature	250	1100	K

@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	recommended	AISI 321 stainless steel, quench-annealed	Recommended values of a critical evaluation of published measurements, Table 6, p. 27	The conductivity of 321 itself was measured only below 159 K; from room temperature up the authors derived it from other austenitic steels, foreign ones of similar composition among them. The resistivity rests likewise on steels of similar composition. The card starts at 250 K because the printed conductivity at 200 K, 11.96, falls about 2 percent below the run of its neighbours. Straight lines between the temperatures of the table.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:13.23,273:13.66,293:14.03,300:14.16,350:15.03,400:15.86,500:17.47,600:19.01,700:20.53,800:22.02,900:23.44,1000:24.78,1100:26.1,1200:27.37,1300:28.61,1400:29.88,1500:31.13	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	250	1500	K
+curve	resistivity	recommended	electrical_resistivity	temperature	K	Ohm*m	250:7.110e-7,273:7.300e-7,293:7.460e-7,300:7.520e-7,350:7.900e-7,400:8.270e-7,500:8.930e-7,600:9.540e-7,700:10.090e-7,800:10.600e-7,900:11.030e-7,1000:11.390e-7,1100:11.710e-7,1200:12.000e-7,1300:12.270e-7,1400:12.530e-7,1500:12.780e-7	linear
+uncertainty	resistivity	relative	0.05	1	not-given	-
+validity	resistivity	temperature	250	1500	K

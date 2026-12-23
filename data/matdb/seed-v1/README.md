@@ -5331,3 +5331,36 @@ where the evaluation has 93.7.
 ```bash
 cargo run -p xtask -- matdb-catalog --search pure-ho-1972 --property thermal-conductivity --at temperature=300
 ```
+
+## Stainless steels 303, 304, 321, 347, 410 and 430
+
+Six cards of `thermal-conductivity` and `electrical-resistivity`, each the
+recommended curves of Ho and Chu, CINDAS Report 45 (1977), with the accuracy
+they state for both.
+
+| Bundle | Condition | Range | W/(m K) at 300 K | Stated |
+| --- | --- | --- | ---: | ---: |
+| [`stainless-303-ho-chu-1977`](stainless-303-ho-chu-1977/manifest.tsv) | quench-annealed | 250 to 1500 K | 14.89 | 5 % |
+| [`stainless-304-304l-ho-chu-1977`](stainless-304-304l-ho-chu-1977/manifest.tsv) | quench-annealed | 250 to 1500 K | 14.89 | 5 % |
+| [`stainless-321-ho-chu-1977`](stainless-321-ho-chu-1977/manifest.tsv) | quench-annealed | 250 to 1500 K | 14.16 | 5 % |
+| [`stainless-347-ho-chu-1977`](stainless-347-ho-chu-1977/manifest.tsv) | quench-annealed | 250 to 1500 K | 14.16 | 5 % |
+| [`stainless-410-ho-chu-1977`](stainless-410-ho-chu-1977/manifest.tsv) | oil-quenched | 250 to 1000 K | 26.33 | 12 % |
+| [`stainless-430-ho-chu-1977`](stainless-430-ho-chu-1977/manifest.tsv) | air-cooled, annealed | 250 to 1100 K | 21.86 | 7 % |
+
+Only part of this was measured on the grade itself. 303 has the values of 304,
+and 347 those of 321; the conductivity of 321 and 410 was measured only in the
+cold, and their curves from room temperature up come from steels of similar
+composition. The report's 317 rests on no measurement at all and has no card.
+
+The curve for 304 also holds for 304L. The card `stainless-304-nist-nasa-mil-hdbk-5j`,
+which states no accuracy, lies within 3 percent of it from 250 to 900 K.
+
+For 430 there is an independent check: a bar measured by the National Bureau of
+Standards in 1956 ([Report 4751](https://nvlpubs.nist.gov/nistpubs/Legacy/RPT/nbsreport4751.pdf)),
+which the evaluation does not cite, conducts up to 5 percent more than the card
+between 0 and 700 °C. The producer's 25 W/(m K) in
+`stainless-14016-thyssenkrupp-reference` is 15 percent more at 20 °C.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search ho-chu-1977 --property thermal-conductivity --at temperature=323.15
+```

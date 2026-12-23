@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	recommended	AISI 303 stainless steel, quench-annealed	Recommended values of a critical evaluation of published measurements, Table 1, p. 11	The authors found 303 not significantly different from 304 in either property and give both the same values. Straight lines between the temperatures of the table.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:13.9,273:14.39,293:14.76,300:14.89,350:15.79,400:16.61,500:18.28,600:19.77,700:21.21,800:22.59,900:23.99,1000:25.33,1100:26.58,1200:27.81,1300:29.18,1400:30.34,1500:31.55	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	250	1500	K
+curve	resistivity	recommended	electrical_resistivity	temperature	K	Ohm*m	250:6.750e-7,273:6.960e-7,293:7.130e-7,300:7.190e-7,350:7.600e-7,400:7.980e-7,500:8.680e-7,600:9.330e-7,700:9.920e-7,800:10.430e-7,900:10.860e-7,1000:11.250e-7,1100:11.580e-7,1200:11.870e-7,1300:12.140e-7,1400:12.400e-7,1500:12.640e-7	linear
+uncertainty	resistivity	relative	0.05	1	not-given	-
+validity	resistivity	temperature	250	1500	K

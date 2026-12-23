@@ -819,6 +819,8 @@ stainless-14404-thyssenkrupp-reference	manufacturer or trade body	not-establishe
 stainless-17-4ph-h1025-bar-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 stainless-301-annealed-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 stainless-301-full-hard-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+stainless-303-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
+stainless-304-304l-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
 stainless-304-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 stainless-304-nist-nasa-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 stainless-304a-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
@@ -828,7 +830,11 @@ stainless-316-20c-engineering-reference	government	not-established	-	-	the owner
 stainless-316-316l-nasa-cr-54151	government	facts-with-citation	-	https://ntrs.nasa.gov/citations/19650024830	the importer, in the manifest	2026-12-23	numbers with their citation; the conductivity comes from a NASA contractor's report (NTRS: public use permitted), heat capacity and density from a report of Argonne National Laboratory
 stainless-316-nasa-tp216435	government	public-domain	-	https://ntrs.nasa.gov/citations/20100029805	NASA, in the report's NTRS record	-	work of the United States government
 stainless-316-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+stainless-321-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
+stainless-347-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
 stainless-347-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
+stainless-410-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
+stainless-430-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
 stannite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-1018-onlinemetals-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-4130-sheet-normalized-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
