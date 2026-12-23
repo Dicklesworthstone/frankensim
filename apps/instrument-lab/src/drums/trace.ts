@@ -15,7 +15,7 @@ type Header={
   piece:Piece;surfaces:string[];points:number;inner_m:number;radius_m:number;rank:number;pictures:number;strokes:number;
   stick_kg:number;motion_error:number;at:Record<Block,[byte:number,values:number,columns:number,order:number]>;scale:Record<Block,number[]>;
   /** One stereo file for each place the take is heard from. */
-  view:string;audio:string[];peak_pa:number[];
+  view:string;view_sha256:string;audio:string[];audio_sha256:string[];peak_pa:number[];
   /** The enclosed air: its standing waves (the first is the uniform pressure) and their loudest moment. Under a wall
    *  that tapers or curves each wave is a table on the half section, `meridian_points` each way. */
   air:{waves:Wave[];rank:number;peak_rms_pa:number;meridian_points?:number};
@@ -30,6 +30,16 @@ export const clamp=(x:number,a:number,b:number)=>Math.max(a,Math.min(b,x));
 async function get(url:string){
   const r=await fetch(url);
   if(!r.ok)throw Error(`Could not load ${url.split("/").pop()} (${r.status}).`);
+  return r;
+}
+
+// A different performance of the same length can have the same clock
+// and mesh. Check the packer's digest before playing or drawing it.
+async function part(base:string,file:string,digest:string){
+  if(!/^[a-f0-9]{64}$/.test(digest))throw Error(`Missing take digest for ${file}.`);
+  const hash=btoa(digest.match(/../g)!.map(b=>String.fromCharCode(parseInt(b,16))).join(""));
+  const r=await fetch(base+file,{integrity:"sha256-"+hash}).catch(()=>null);
+  if(!r?.ok)throw Error(`Could not load the matching ${file} for this take. Try again.`);
   return r;
 }
 
@@ -211,7 +221,7 @@ export async function load(base:string,context:BaseAudioContext,place:number,pro
   let done=0;
   const step=()=>{if(done<2*meta.pieces.length)progress(++done,2*meta.pieces.length);};
   const sound=async(head:Header,k:number):Promise<[Piece,AudioBuffer]>=>{
-    const b=await context.decodeAudioData(await (await get(base+head.audio[k]!)).arrayBuffer());
+    const b=await context.decodeAudioData(await (await part(base,head.audio[k]!,head.audio_sha256[k]!)).arrayBuffer());
     if(b.sampleRate!==RATE||b.length!==meta.samples)throw Error(`${head.piece}: sound and motion have different clocks.`);
     step();return[head.piece,b];
   };
@@ -219,12 +229,14 @@ export async function load(base:string,context:BaseAudioContext,place:number,pro
     let wait=heard.get(k);
     if(!wait){
       wait=Promise.all(meta.pieces.map(head=>sound(head,k))).then(list=>new Map(list));
-      heard.set(k,wait);wait.catch(()=>heard.delete(k));
+      // Each stereo seat can cost tens of MB of PCM. Playback retains
+      // its current buffers while the requested seat is being decoded.
+      heard.clear();heard.set(k,wait);wait.catch(()=>{if(heard.get(k)===wait)heard.delete(k);});
     }
     return wait;
   };
   await Promise.all([hear(Math.min(place,meta.places.length-1)),...meta.pieces.map(async head=>{
-    const packed=(await get(base+head.view)).body!.pipeThrough(new DecompressionStream("gzip"));
+    const packed=(await part(base,head.view,head.view_sha256)).body!.pipeThrough(new DecompressionStream("gzip"));
     const data=decode(new Uint8Array(await new Response(packed).arrayBuffer()),head.at);
     motions.set(head.piece,new Motion(head,data,meta,meta.strokes.filter(s=>s.piece===head.piece)));step();
   })]);

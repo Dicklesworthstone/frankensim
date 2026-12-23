@@ -75,7 +75,7 @@ export function score(t:Transport,sample:number,chosen?:Stroke){
 }
 
 type Series={value:(i:number)=>number;color:string;label:string};
-function graph(id:string,count:number,series:Series[],unitName:string,at:number,labels:[string,string],zero=true,say=(x:number)=>unit(x,unitName)){
+export function graph(id:string,count:number,series:Series[],unitName:string,at:number,labels:[string,string],zero=true,say=(x:number)=>unit(x,unitName)){
   const {c,w,h}=surface(id);
   let lo=zero?0:Infinity,hi=zero?0:-Infinity;
   const values=series.map(s=>Float64Array.from({length:count},(_,i)=>s.value(i)));

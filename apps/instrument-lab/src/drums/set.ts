@@ -5,6 +5,7 @@ import * as T from "three";
 import {assemble,bar,drawing,group,line,material,mesh,peg,tau,up,v} from "../steinwayCraft";
 import geometry from "./geometry.json";
 import {Section,type Hollow} from "./air";
+import {packedNormals} from "../packedNormals";
 
 export type Piece="kick"|"snare"|"tom-12"|"tom-14"|"hihat"|"splash"|"crash"|"ride"|"kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
 type Place={at:T.Vector3;normal:T.Vector3};
@@ -25,6 +26,8 @@ export type Surface={
   colour(field:ArrayLike<number>|null,scale:number):void;
   /** Height of the surface at rest, `r` metres from its centre, in the mesh's own frame. */
   height(r:number):number;
+  /** Interpolate the displacement at a bearing in solver coordinates. */
+  lift(x:number,y:number):number;
   /** Draw only the half centred on one spoke, or the whole again. */
   cut(spoke:number|null):void;
 };
@@ -52,11 +55,24 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
   if(!inner){flat[count-1]=rest(0);p.setXYZ(count-1,0,flat[count-1]!,0);uv.setXY(count-1,.5,.5);}
   const g=new T.BufferGeometry();
   g.setIndex(cells);g.setAttribute("position",p);g.setAttribute("uv",uv);g.setAttribute("color",c);
-  g.computeVertexNormals();
+  const updateNormals=packedNormals(g);
+  updateNormals();
   g.boundingSphere=new T.Sphere(v(),radius*1.2);
   const m=mesh(parent,g,mat),index=g.getIndex()!,whole=Uint32Array.from(cells);
   let still=true,shown:number|null=null;
   return {mesh:m,radius,inner,height:rest,
+    lift(x,y){
+      if(still)return 0;
+      const f=(Math.atan2(y,x)/tau+1)*SPOKES,i=Math.floor(f),s=f-i;
+      const h=(j:number,k:number)=>{
+        const n=j<0?count-1:j*SPOKES+k%SPOKES;
+        return p.getY(n)-flat[n]!;
+      };
+      const ring=(j:number)=>h(j,i)*(1-s)+h(j,i+1)*s;
+      const r=T.MathUtils.clamp((Math.hypot(x,y)-inner)/(radius-inner)*(inner?RINGS-1:RINGS)-(inner?0:1),inner?0:-1,RINGS-1);
+      const a=Math.floor(r);
+      return T.MathUtils.lerp(ring(a),ring(Math.min(a+1,RINGS-1)),r-a);
+    },
     cut(spoke){
       if(spoke===shown)return;
       shown=spoke;
@@ -74,7 +90,7 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
       if(!field&&still)return;
       still=!field;
       for(let i=0;i<count;i++)p.setY(i,flat[i]!+(field?gain*(field[i]??0):0));
-      p.needsUpdate=true;g.computeVertexNormals();
+      p.needsUpdate=true;updateNormals();
     },
     colour(field,scale){
       const tint=new T.Color();
@@ -528,11 +544,9 @@ export function buildSet(parent:T.Object3D){
     peg(h,m.steel,v(at.x,at.y-.055,at.z),v(at.x,at.y-rims[1]-.012,at.z),.019,.021,24);
     peg(h,m.felt,v(at.x,at.y-rims[1]-.011,at.z),v(at.x,at.y-rims[1]-.003,at.z),.018,.018,22);
     bar(h,m.frame,v(at.x,.011,at.z+.05),v(at.x,.011,at.z+.36),.072,.007,.002);
-    bar(h,m.steel,v(at.x,.082,at.z+.045),v(at.x,.034,at.z+.285),.080,.007,.002);
-    bar(h,m.rubber,v(at.x,.0855,at.z+.062),v(at.x,.0412,at.z+.275),.058,.003,.001);
-    bar(h,m.steel,v(at.x,.022,at.z+.292),v(at.x,.022,at.z+.362),.080,.014,.003);
+    bar(h,m.steel,v(at.x,.024,at.z+.292),v(at.x,.024,at.z+.362),.080,.020,.003);
+    bar(h,m.rubber,v(at.x,.037,at.z+.292),v(at.x,.037,at.z+.360),.078,.006,.002);
     peg(h,m.chrome,v(at.x-.043,.027,at.z+.288),v(at.x+.043,.027,at.z+.288),.0048,.0048,14);
-    peg(h,m.steel,v(at.x,.082,at.z+.045),v(at.x,.128,at.z+.012),.0032,.0032,8);
     for(const q of [-1,1])peg(h,m.chrome,v(at.x+q*.037,.012,at.z+.30),v(at.x+q*.020,.112,at.z+.004),.0036,.0036,8);
     // Tom arm, spurs and the snare's basket.
     const kick=places.kick.at,R=geometry.drums.kick.radius,tom=places["tom-12"];
@@ -549,6 +563,9 @@ export function buildSet(parent:T.Object3D){
     held(h,m,places.splash);
     bar(h,m.chrome,hold.clone().add(v(0,.026,.003)),hold.clone().add(v(0,-.03,.003)),.04,.012,.003);
     for(const s of [-1,1])peg(h,m.chrome,v(kick.x+s*.205,.17,kick.z-.33),v(kick.x+s*.335,.008,kick.z-.45),.0062,.0045,14);
+  });
+  // The shell and all three legs step out of the kick pedal close-up together.
+  const floorLegs=assemble(g,h=>{
     for(let i=0;i<3;i++){
       // The floor tom stands on three legs clear of its shell.
       const a=.9+tau*i/3,c1=Math.cos(a),s1=Math.sin(a),t=places["tom-14"].at,r=geometry.drums["tom-14"].radius+.02;
@@ -557,6 +574,8 @@ export function buildSet(parent:T.Object3D){
       peg(h,m.rubber,v(t.x+(r+.012)*c1,.0225,t.z+(r+.012)*s1),v(t.x+(r+.012)*c1,.0012,t.z+(r+.012)*s1),.0115,.0145,16);
       bar(h,m.chrome,v(t.x+(r-.021)*c1,.36,t.z+(r-.021)*s1),lug,.03,.05,.004);
     }
+  });
+  assemble(g,h=>{
     const s=places.snare,d=geometry.drums.snare,centre=s.at.clone().addScaledVector(s.normal,-d.depth-.045);
     tripod(h,m,centre.x,centre.z,.25,.235,.27);
     peg(h,m.chrome,v(centre.x,.32,centre.z),centre.clone().add(v(0,-.012,0)),.0095,.0095,20);
@@ -584,6 +603,19 @@ export function buildSet(parent:T.Object3D){
   const clutch=group(top.g);
   peg(clutch,m.felt,v(0,.002,0),v(0,.0095,0),.0155,.0155,20);peg(clutch,m.chrome,v(0,.0097,0),v(0,.042,0),.0082,.0082,18);
   const pedal=kickPedal(g,m);
+  const hatBoard=group(g),hat=places.hihat.at;
+  hatBoard.position.set(hat.x,.034,hat.z+.285);
+  bar(hatBoard,m.steel,v(),v(0,0,-.245),.080,.007,.002);
+  bar(hatBoard,m.rubber,v(0,.0055,-.010),v(0,.0055,-.227),.058,.003,.001);
+  const pull=peg(g,m.steel,v(),up,.0032,.0032,10);
+  const footOnHat=(travel:number)=>{
+    hatBoard.rotation.x=Math.asin(Math.sin(.247)-travel/.182);
+    const toe=v(0,0,-.245).applyQuaternion(hatBoard.quaternion).add(hatBoard.position);
+    const link=v(hat.x,.128,hat.z+.012).sub(toe);
+    pull.position.copy(toe).addScaledVector(link,.5);pull.scale.y=link.length();
+    pull.quaternion.setFromUnitVectors(up,link.normalize());
+  };
+  footOnHat(0);
   const throne=assemble(g,h=>{
     // The drummer sits on the front half of the seat.
     const x=geometry.players.kit[0]!-.03,z=geometry.players.kit[2]!+.09;
@@ -596,31 +628,48 @@ export function buildSet(parent:T.Object3D){
   for(const [name,face] of Object.entries(faces))face.mesh.userData.piece=name;
   const vessels:Partial<Record<Piece,ReturnType<typeof opener>>>={kick:drums.kick.open,snare:drums.snare.open,"tom-12":drums["tom-12"].open,"tom-14":drums["tom-14"].open,
     "kettle-low":kettles["kettle-low"].open,"kettle-high":kettles["kettle-high"].open,"bongo-macho":bongos["bongo-macho"].open,"bongo-hembra":bongos["bongo-hembra"].open};
-  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,pedal,throne,rod,openHat,faces};
+  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,floorLegs,pedal,throne,rod,openHat,footOnHat,hatBoard,faces};
 }
 export type DrumSet=ReturnType<typeof buildSet>;
 
 function kickPedal(parent:T.Object3D,m:Finishes){
-  const at=places.kick.at,R=geometry.drums.kick.radius,g=group(parent),axle=v(at.x,.235,at.z+.115);
-  g.position.set(0,0,0);
-  assemble(g,h=>{
-    for(const s of [-1,1])peg(h,m.steel,v(at.x+s*.062,.018,axle.z+.01),v(at.x+s*.055,.247,axle.z),.0075,.0065,16);
-    peg(h,m.chrome,v(at.x-.06,axle.y,axle.z),v(at.x+.06,axle.y,axle.z),.0052,.0052,16);
-    bar(h,m.frame,v(at.x,.010,at.z+.03),v(at.x,.010,at.z+.44),.105,.007,.002);
-    peg(h,m.steel,v(at.x+.074,.055,axle.z+.01),v(at.x+.074,.20,axle.z),.0095,.0095,18);
+  const at=places.kick.at,g=group(parent),reach=.125,felt=.024;
+  const bracket=group(g),frame=group(g),arm=group(frame);
+  const axle=v(at.x,at.y-reach,at.z+felt);
+  bracket.position.set(at.x,.015,axle.z);
+  bar(g,m.frame,v(at.x,.010,axle.z),v(at.x,.010,at.z+.478),.105,.007,.002);
+  assemble(bracket,h=>{
+    for(const s of [-1,1])peg(h,m.steel,v(s*.062,0,.01),v(s*.055,.12,0),.0075,.0065,16);
+  });
+  assemble(frame,h=>{
+    peg(h,m.chrome,v(-.066,0,0),v(.066,0,0),.0052,.0052,16);
+    for(const sign of [-1,1])peg(h,m.steel,v(sign*.048,0,0),v(sign*.066,0,0),.012,.012,20);
+    peg(h,m.steel,v(-.017,0,0),v(.017,0,0),.022,.022,32);
   });
   const board=group(g);board.position.set(at.x,.032,at.z+.42);
+  bar(g,m.steel,v(at.x,.024,at.z+.425),v(at.x,.024,at.z+.478),.086,.021,.003);
+  bar(g,m.rubber,v(at.x,.0365,at.z+.425),v(at.x,.0365,at.z+.476),.084,.004,.001);
+  peg(g,m.chrome,v(at.x-.047,.032,at.z+.42),v(at.x+.047,.032,at.z+.42),.004,.004,16);
   bar(board,m.steel,v(0,0,0),v(0,0,-.265),.085,.007,.002);
   bar(board,m.rubber,v(0,.0052,-.02),v(0,.0052,-.245),.06,.003,.001);
-  const arm=group(g);arm.position.copy(axle);
-  const reach=at.y-axle.y+.0;
-  peg(arm,m.chrome,v(0,-.02,0),v(0,.17+reach,0),.0036,.0036,12);
-  // The felt's axis lies along the stroke when the beater meets the film.
-  peg(arm,m.felt,v(0,.17+reach,-.024),v(0,.17+reach,.026),.0225,.0225,28);
-  peg(arm,m.steel,v(0,.17+reach,.026),v(0,.17+reach,.031),.012,.012,18);
-  const swing=(angle:number)=>{arm.rotation.x=angle;board.rotation.x=.29-.32*(1-angle/.8)*.5;};
-  swing(.6);
-  void R;
+  const strap=bar(g,m.rubber,v(),v(0,0,1),.018,.003,.0008);
+  peg(arm,m.chrome,v(0,-.02,0),v(0,reach,0),.0036,.0036,12);
+  peg(arm,m.felt,v(0,reach,-felt),v(0,reach,.026),.0225,.0225,28);
+  peg(arm,m.steel,v(0,reach,.026),v(0,reach,.031),.012,.012,18);
+  // Invert the normal travel of the outer felt face. The shaft is
+  // vertical at contact, at the actual height played on this head.
+  const swing=(height:number,point=at)=>{
+    axle.y=point.y-reach;
+    bracket.scale.y=(axle.y-bracket.position.y)/.12;
+    frame.position.copy(axle);arm.position.x=point.x-at.x;
+    arm.rotation.x=Math.asin(T.MathUtils.clamp((height-felt)/Math.hypot(reach,felt),-.45,.96))+Math.atan2(felt,reach);
+    board.rotation.x=Math.asin(.13+T.MathUtils.clamp(height,-.03,.145)/(.182*4));
+    const toe=v(0,0,-.265).applyQuaternion(board.quaternion).add(board.position);
+    const link=axle.clone().add(v(0,.012,.018)).sub(toe);
+    strap.position.copy(toe).addScaledVector(link,.5);strap.scale.z=link.length();
+    strap.quaternion.setFromUnitVectors(v(0,0,1),link.normalize());
+  };
+  swing(.108);
   return {g,arm,board,swing};
 }
 

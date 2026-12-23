@@ -8,9 +8,10 @@ import {ankleContour,dorsalContours,metatarsalRays,toeAxis,toeDorsum} from "./an
 import {skinMaps} from "./anatomy/hand.js";
 import {oxford} from "./steinwayOxford";
 import {baseY,LEVER,PEDAL_AXIS,PEDAL_X,pedalAngle,pedalProfile} from "./steinwayCabinet";
-import {clamp,type Frame} from "./steinwayTrace";
+import type {Frame} from "./steinwayTrace";
 import type {Layer} from "./steinwayAnatomy";
 
+const {clamp}=T.MathUtils;
 const reach=.182,heel=baseY+.032;
 const rise=PEDAL_AXIS.y+.011+.011-heel;
 const rear=PEDAL_AXIS.z+LEVER+reach;
@@ -475,15 +476,12 @@ function lowerLeg(parent:T.Group,knee:T.Vector3){
   return {leg,outfit,pose};
 }
 
-export function pedalFoot(parent:T.Group,m:Finishes){
-  const leg=group(parent),foot=group(leg);
-  foot.position.set(PEDAL_X,heel,rear);
-  const knee=v(.129,-.256,.077);
-  const shin=lowerLeg(leg,knee);
-  const shoe=group(foot),compress=oxford(shoe,m,1);
+/** Foot and lower leg in a common parent frame. The caller places the
+ * heel and shin and supplies layer compressions [m] and cable loads [N]. */
+export function pedalAnatomy(leg:T.Group,foot:T.Group,shin:T.Group){
   const {skeleton,soft,bone,joint,toes,paths}=footBones(foot);
-  const bare=surface(foot,shin.leg,toes);
-  const calf=assemble(shin.leg,g=>{
+  const bare=surface(foot,shin,toes);
+  const calf=assemble(shin,g=>{
     for(const s of [-1,1]){
       const tibia=s<0;
       const profile=tibia?[
@@ -505,6 +503,63 @@ export function pedalFoot(parent:T.Group,m:Finishes){
       }
     }
   });
+  const tendonLayer=group(leg);
+  const muscle=material(0xc55038),extensor=material(0x409e9b),pad=material(0xe39941);
+  const achilles=loft(tendonLayer,muscle,33,28),tibialis=loft(tendonLayer,extensor,33,28);
+  const longTendons=paths.map(path=>({...path,tube:loft(tendonLayer,path.mat,33,14)}));
+  const pulp=bead(tendonLayer,pad,v(),.024,.004,.022,32);
+  const skin=bead(tendonLayer,material(0xd18b70),v(),.023,.001,.019,32);
+  const toWorld=(p:T.Vector3)=>p.applyQuaternion(foot.quaternion).add(foot.position);
+  const fromShin=(p:T.Vector3)=>p.clone().applyMatrix4(shin.matrix);
+  function tendon(tube:ReturnType<typeof loft>,points:T.Vector3[],profile:number[]){
+    const path=new T.CatmullRomCurve3(points);
+    for(let i=0;i<=32;i++){
+      const dir=path.getTangent(i/32);
+      const z=dir.clone().cross(lateral).normalize(),x=z.clone().cross(dir);
+      const j=Math.min(7,Math.floor(i/4));
+      const width=T.MathUtils.lerp(profile[j]!,profile[j+1]!,i/4-j);
+      tube.ring(i,path.getPoint(i/32),x,z,width,width*.76);
+    }
+    tube.finish();
+  }
+  function show(l:Layer,barefoot:boolean,depth:number,skinM:number,pulpM:number,flexorN:number,extensorN:number){
+    skeleton.visible=calf.visible=l!=="skin";
+    soft.visible=tendonLayer.visible=l==="tendons";
+    bare(l==="skin"&&barefoot,depth,flexorN/(flexorN+45));
+    if(!tendonLayer.visible)return;
+    shin.updateMatrix();
+    tendon(achilles,[toWorld(achillesSeat.clone()),toWorld(heelGuide.clone()),
+      fromShin(v(0,.115,.035)),fromShin(v(0,.238,.042)),fromShin(v(0,.378,.015))],
+      [.005,.004,.0036,.005,.01,.019,.027,.023,.005]);
+    tendon(tibialis,[toWorld(dorsiflexorSeat.clone()),toWorld(v(-.026,.029,-.09)),
+      toWorld(instepGuide.clone()),fromShin(v(.004,.106,-.025)),fromShin(v(.008,.231,-.024)),
+      fromShin(v(.012,.365,-.012))],[.0026,.0028,.003,.004,.004,.009,.014,.01,.004]);
+    muscle.emissive.copy(muscle.color).multiplyScalar(flexorN/(flexorN+45));
+    extensor.emissive.copy(extensor.color).multiplyScalar(extensorN/(extensorN+45));
+    for(const {tube,seat,origin,guide} of longTendons){
+      const a=toWorld(seat.clone());
+      const b=fromShin(guide);
+      const c=fromShin(origin);
+      tendon(tube,[a,b,b.clone().lerp(c,.6),c],[.0021,.0022,.0022,.0026,.004,.007,.008,.006,.002]);
+    }
+    const phalanx=toWorld(v(0,-.021,-ball));
+    const h=.009-pulpM,d=.002-skinM;
+    pulp.position.copy(phalanx);pulp.position.y-=h/2;
+    skin.position.copy(phalanx);skin.position.y-=h+d/2;
+    pulp.scale.y=h*.5;skin.scale.y=d*.5;
+    skin.scale.z=.019+pulpM;
+    pulp.scale.z=.018+pulpM;
+  }
+  return {toes,toWorld,show};
+}
+
+export function pedalFoot(parent:T.Group,m:Finishes){
+  const leg=group(parent),foot=group(leg);
+  foot.position.set(PEDAL_X,heel,rear);
+  const knee=v(.129,-.256,.077);
+  const shin=lowerLeg(leg,knee);
+  const shoe=group(foot),compress=oxford(shoe,m,1);
+  const body=pedalAnatomy(leg,foot,shin.leg),{toes,toWorld}=body;
   // The left foot rests on the stage, or on the soft pedal in a take
   // that solves it there. Nothing drives the middle pedal.
   // Reflect the complete resting limb so the medial arch, malleoli,
@@ -542,25 +597,6 @@ export function pedalFoot(parent:T.Group,m:Finishes){
     return depth;
   }
   let restingSkin:ReturnType<typeof surface>|undefined;
-  const tendonLayer=group(leg);
-  const muscle=material(0xc55038),extensor=material(0x409e9b),pad=material(0xe39941);
-  const achilles=loft(tendonLayer,muscle,33,28),tibialis=loft(tendonLayer,extensor,33,28);
-  const longTendons=paths.map(path=>({...path,tube:loft(tendonLayer,path.mat,33,14)}));
-  const pulp=bead(tendonLayer,pad,v(),.024,.004,.022,32);
-  const skin=bead(tendonLayer,material(0xd18b70),v(),.023,.001,.019,32);
-  const toWorld=(p:T.Vector3)=>p.applyQuaternion(foot.quaternion).add(foot.position);
-  const fromShin=(p:T.Vector3)=>p.clone().applyMatrix4(shin.leg.matrix);
-  function tendon(tube:ReturnType<typeof loft>,points:T.Vector3[],profile:number[]){
-    const path=new T.CatmullRomCurve3(points);
-    for(let i=0;i<=32;i++){
-      const dir=path.getTangent(i/32);
-      const z=dir.clone().cross(lateral).normalize(),x=z.clone().cross(dir);
-      const j=Math.min(7,Math.floor(i/4));
-      const width=T.MathUtils.lerp(profile[j]!,profile[j+1]!,i/4-j);
-      tube.ring(i,path.getPoint(i/32),x,z,width,width*.76);
-    }
-    tube.finish();
-  }
   function update(f:Frame,l:Layer,show:boolean,barefoot=false){
     leg.visible=show;
     if(!show)return;
@@ -572,36 +608,11 @@ export function pedalFoot(parent:T.Group,m:Finishes){
       const u=f.left,depth=otherFoot(u);
       restingSkin?.(barefoot,depth,u?u[8]!/(u[8]!+45):0);
     }else restingSkin?.(false,0,0);
-    skeleton.visible=calf.visible=l!=="skin";
-    soft.visible=tendonLayer.visible=l==="tendons";
     foot.rotation.x=raised+plantar(u[0]!);
     shin.pose(toWorld(ankle.clone()));
     const depth=soleDisplacement(foot.rotation.x,u[0]!,u[2]!);
     if(shoe.visible)compress(depth);
-    bare(l==="skin"&&barefoot,depth,u[8]!/(u[8]!+45));
-    if(!tendonLayer.visible)return;
-    shin.leg.updateMatrix();
-    tendon(achilles,[toWorld(achillesSeat.clone()),toWorld(heelGuide.clone()),
-      fromShin(v(0,.115,.035)),fromShin(v(0,.238,.042)),fromShin(v(0,.378,.015))],
-      [.005,.004,.0036,.005,.01,.019,.027,.023,.005]);
-    tendon(tibialis,[toWorld(dorsiflexorSeat.clone()),toWorld(v(-.026,.029,-.09)),
-      toWorld(instepGuide.clone()),fromShin(v(.004,.106,-.025)),fromShin(v(.008,.231,-.024)),
-      fromShin(v(.012,.365,-.012))],[.0026,.0028,.003,.004,.004,.009,.014,.01,.004]);
-    muscle.emissive.copy(muscle.color).multiplyScalar(u[8]!/(u[8]!+45));
-    extensor.emissive.copy(extensor.color).multiplyScalar(u[9]!/(u[9]!+45));
-    for(const {tube,seat,origin,guide} of longTendons){
-      const a=toWorld(seat.clone());
-      const b=fromShin(guide);
-      const c=fromShin(origin);
-      tendon(tube,[a,b,b.clone().lerp(c,.6),c],[.0021,.0022,.0022,.0026,.004,.007,.008,.006,.002]);
-    }
-    const phalanx=toWorld(v(0,-.021,-ball));
-    const h=.009-u[6]!,d=.002-u[5]!;
-    pulp.position.copy(phalanx);pulp.position.y-=h/2;
-    skin.position.copy(phalanx);skin.position.y-=h+d/2;
-    pulp.scale.y=h*.5;skin.scale.y=d*.5;
-    skin.scale.z=.019+u[6]!;
-    pulp.scale.z=.018+u[6]!;
+    body.show(l,barefoot,depth,u[5]!,u[6]!,u[8]!,u[9]!);
   }
   function landmarks(){
     if(!leg.visible)return;

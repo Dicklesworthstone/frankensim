@@ -13,6 +13,12 @@
 #roll.tall{height:172px}
 .key span:nth-child(3):before{background:#e58f86}
 #switches input[type=range]{accent-color:var(--brass)}
+.bodyTools{display:flex;flex:1 0 100%;flex-wrap:wrap;gap:5px}
+.bodyTools button,#switches .bodyTools button{min-height:34px;padding:5px 10px;font-size:13px}
+#switches #approach{border-color:#776244;color:var(--brass)}
+#liveView{display:grid;gap:6px}
+#liveStroke{font:13px var(--mono);color:var(--brass);min-height:18px}
+#liveView button:not([aria-pressed=true]){border-color:#3c474a}
 #legend{flex-direction:column;align-items:flex-start;gap:3px}
 #legend span{display:flex;align-items:center;gap:9px}
 #legend i{display:inline-block;width:64px;height:7px;border-radius:4px;background:linear-gradient(90deg,#27b8d8,#f3efe5,#ff8a2a)}
@@ -33,7 +39,20 @@
 #desk #midi:empty{display:none}
 #tone{width:100%;height:150px;flex:none}
 #pads output{font:12px var(--mono);color:var(--brass);min-width:58px}
-body.live #views{opacity:.35;pointer-events:none}
+body.live :is(#views,#features,#recital,.mast,footer){display:none}
+#desk #bearing{font:12px/1.4 var(--mono);color:#a6e0d5;font-variant-numeric:tabular-nums}
+#technique,#technique>div,#technique label:not([hidden]){display:flex;align-items:center;gap:6px}
+#technique{padding:12px 0 14px;flex-wrap:wrap;gap:10px 20px}
+#technique>div{background:#141b1d;border:1px solid var(--rule);border-radius:11px;padding:3px}
+#technique button{padding:6px 14px;min-height:36px;font-size:14px}
+#technique #drumMidi{margin-left:auto;border-color:#776244;color:var(--brass)}
+#technique label{font-size:13px;color:var(--dim)}
+#technique output{color:var(--brass);min-width:52px;font:12px var(--mono)}
+#desk #midi{color:#a6e0d5;overflow-wrap:anywhere}
+#desk summary{cursor:pointer}
+#desk details p{margin-top:8px;line-height:1.55}
+body.live #stage,#pads button[data-key]{touch-action:none}
+body.live #perform{background:var(--brass);color:#181510}
 body.live :is(#panel>:not(#desk),#score,#legend){display:none}
 /* Over the whole screen the pads take the place of the transport. */
 html:has(body.wide){scrollbar-gutter:auto}
@@ -58,6 +77,11 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   body.live #panel{order:2;display:block}
 }
 @media(max-width:680px){
+  #technique>div{flex:1 1 100%;gap:1px}
+  #technique button{flex:1;padding-inline:6px;font-size:13px}
+  #technique #drumMidi{flex:0 0 auto;font-size:12px}
+  #technique{gap:5px 8px;padding:6px 0}
+  #technique input{width:clamp(48px,19vw,108px)}
   #features{flex-direction:column;gap:5px}
   #features button{flex:none;padding:6px 12px}
   #features button b{font-size:17px}
@@ -65,4 +89,7 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   .settings #state{grid-column:1/-1}
   #roll{height:112px}
   #pads button{min-width:0;flex:1 1 27%}
+  #pads label{flex:1 1 100%}
+  #pads input[type=range]{flex:1;min-width:58px}
+  .bodyTools button,#switches .bodyTools button{padding-inline:8px;min-height:37px}
 }

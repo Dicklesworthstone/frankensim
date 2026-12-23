@@ -18,7 +18,8 @@ type Source={
 };
 const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
-export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"cymbals"|"timpani"|"bongos";
+export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"cymbals"|"timpani"|"bongos"|
+  "hands"|"mallets"|"palms"|"left"|"right"|"fingers"|"thumb"|"foot"|"hat";
 type Shot={focus:T.Vector3;span:number;width:number;yaw:number;tilt:number;angle:number};
 const shot=(x:number,y:number,z:number,span:number,width:number,yaw:number,tilt:number,angle=30):Shot=>({focus:v(x,y,z),span,width,yaw,tilt,angle});
 const shots:Record<Framing,Shot>={
@@ -33,6 +34,15 @@ const shots:Record<Framing,Shot>={
   cymbals:shot(.08,1.05,-.45,.74,1.52,.10,.86,30),
   timpani:shot(-1.70,.52,-.02,1.06,1.82,2.70,.50,28),
   bongos:shot(1.425,.855,.02,.36,.58,2.62,.45,27),
+  hands:shot(-.18,.81,.15,.72,1.05,-.18,1.13,32),
+  mallets:shot(-1.70,.96,.30,.69,1.38,3.04,.92,32),
+  palms:shot(1.42,1.005,.093,.34,.55,-.20,1.13,32),
+  left:shot(-.26,.78,.18,.285,.37,-2.04,.84,28),
+  right:shot(-.08,.91,.12,.285,.37,2.04,.84,28),
+  thumb:shot(1.32,.997,.011,.265,.365,1.04,.87,28),
+  fingers:shot(1.47,.997,.011,.265,.365,-1.04,.87,28),
+  foot:shot(.10,.161,-.174,.41,.56,1.64,.24,30),
+  hat:shot(-.555,.135,.127,.36,.52,-1.12,.38,32),
 };
 
 // The room, shared by what is drawn and by what the metal mirrors.
@@ -168,7 +178,7 @@ function room(parent:T.Group){
 }
 
 /** `sectioned` names the vessel that is cut open towards the camera. */
-export type Look={framing:Framing;gold:boolean;zoom:number;sectioned:Piece|null};
+export type Look={framing:Framing;gold:boolean;zoom:number;sectioned:Piece|null;follow?:()=>T.Vector3|undefined};
 export type Draw=(set:DrumSet,eye:T.Camera)=>void;
 
 function release(root:T.Object3D){
@@ -271,8 +281,13 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     try{
       if(gold!==look.gold){set.gild(look.gold);gold=look.gold;}
       size();pose();
+      set.drums["tom-14"].g.visible=set.floorLegs.visible=look.framing!=="foot";
       for(const [piece,open] of Object.entries(set.vessels))open(piece===look.sectioned?camera.position:null);
       apply(set,camera);
+      // The player was placed from this very audio sample. Track the
+      // hand without clearing a visitor's orbit, pan or magnification.
+      const centre=look.follow?.();
+      if(centre){to={...to,focus:centre};pose();}
       const finish=()=>{
         if(destroyed||lost)return;
         canvas.dataset.ready=look.framing;canvas.dataset.made=gold?"gold":"";painted();busy=false;
@@ -345,7 +360,7 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   function pick(x:number,y:number){
     const b=canvas.getBoundingClientRect();
     mouse.set((x-b.left)/b.width*2-1,1-(y-b.top)/b.height*2);caster.setFromCamera(mouse,camera);
-    const hit=caster.intersectObjects(Object.values(set.faces).map(f=>f.mesh),false)[0];
+    const hit=caster.intersectObjects(Object.entries(set.faces).filter(([k])=>k!=="tom-14"||set.drums["tom-14"].g.visible).map(([,f])=>f.mesh),false)[0];
     if(!hit)return null;
     const piece=hit.object.userData.piece as Piece,p=hit.object.worldToLocal(hit.point.clone());
     return{piece,x:p.x/set.faces[piece].radius,y:-p.z/set.faces[piece].radius};

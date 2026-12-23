@@ -1,0 +1,152 @@
+// A moving hand on a tool or a plane. The same five joint chains feed the
+// continuous skin and both anatomical sections. Hand coordinates are mm.
+// The approach and tendon loads are sampled from fs-biomech. Fitting the
+// bones and laying the skin on the bearing here are rendering operations.
+import * as T from "three";
+import {handEnvelope,type Ray} from "./handEnvelope";
+import {holdShaft,openHand,opposing,pads,reaching,type Grasp} from "./graspingArm";
+import {Surface,anatomyLayer,type Layer} from "../celloHands";
+import type {DigitChain} from "../celloAnatomy";
+import type {Load} from "./impactDrive";
+
+type V=T.Vector3;
+const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const metres=(p:V)=>p.clone().multiplyScalar(.001);
+const flip=(p:V)=>v(-p.x,p.y,p.z);
+const direction=(a:V,b:V)=>b.clone().sub(a).normalize();
+
+/** Rest the long axis of the thumb beside the index rather than folding
+ * it into the palm. Hand coordinates below refer to the right hand. */
+export function looseHand(){
+  const palm=openHand(.14);
+  palm.rays[0]=opposing(v(-74,111,-28),v(.47,.05,-.88).normalize());
+  return palm;
+}
+
+/** Balance a shaft on the forefinger. The thumb runs up the shaft,
+ * its pad forward of the curled fingers, leaving the butt free to pivot. */
+export function balance(radius:number){
+  const hand=holdShaft(radius),{at,along}=hand.shaft!;
+  const press=v(along.y,-along.x,.16);
+  press.addScaledVector(along,-press.dot(along)).normalize();
+  hand.rays[0]=opposing(at.clone().addScaledVector(along,27).addScaledVector(press,-radius),press);
+  return hand;
+}
+
+/** Reach in the canonical right hand, reflecting the whole chain for
+ * the other hand. The knuckles never translate in the palm. */
+export function seatPad(left:boolean,d:number,centre:V,normal:V):Ray{
+  const target=left?flip(centre):centre,toward=left?flip(normal):normal;
+  const ray=d?reaching(d,target,toward):opposing(target.clone().addScaledVector(toward,pads[0]!),toward);
+  return left?{...ray,joints:ray.joints.map(flip) as Ray["joints"],across:flip(ray.across),normal}:ray;
+}
+
+/** Preserve a wrapped finger's bend. A fingertip under the palm may be
+ * behind the knuckle, so aiming a straight finger at it can reverse
+ * the whole joint chain. Intersect the two distal links about the old
+ * first joint, choosing the point nearest the original bend. */
+function indent(r:Ray,depth:number):Ray{
+  const [base,first,second,pad]=r.joints;
+  const a=second.distanceTo(first),b=pad.distanceTo(second);
+  const axis=pad.clone().addScaledVector(r.normal,depth).sub(first);
+  const distance=T.MathUtils.clamp(axis.length(),Math.abs(a-b)+1e-5,a+b-1e-5);
+  axis.normalize();
+  const end=first.clone().addScaledVector(axis,distance);
+  const along=(a*a-b*b+distance*distance)/(2*distance);
+  const bend=second.clone().sub(first);
+  bend.addScaledVector(axis,-bend.dot(axis)).normalize();
+  const joint=first.clone().addScaledVector(axis,along).addScaledVector(bend,Math.sqrt(Math.max(0,a*a-along*along)));
+  return{...r,joints:[base,first,joint,end]};
+}
+
+export function squeeze(grasp:Grasp,load?:Load):Grasp{
+  if(!load||!grasp.shaft)return grasp;
+  return{shaft:grasp.shaft,rays:grasp.rays.map((r,d)=>{
+    // The pad centre moves into the bearing by the solved indentation.
+    // Use the opposed thumb too. Its reaction balances the four fingers.
+    return indent(r,load.motion[d]!);
+  })};
+}
+
+/** Keep the pinch on a tool while the other three pads settle on a
+ * plane. Interpolate link rotations so the bones keep their lengths
+ * even in the middle of unfolding. The returned point is the centre
+ * of the three bearings at full extension in hand coordinates [mm]. */
+export function layFingers(hand:Grasp,left:boolean,amount:number){
+  const down=v(0,0,-1),centre=v();
+  const rays=hand.rays.map((r,d)=>{
+    if(d<2)return r;
+    const root=r.joints[0]!,reach=[0,0,62,56,42][d]!;
+    const open=seatPad(left,d,v(root.x,root.y+reach,r.pad-67),down);
+    centre.add(open.joints[3]).addScaledVector(down,open.pad);
+    if(amount>=1)return open;
+    const joints:Ray["joints"]=[root,v(),v(),v()];
+    for(let k=1;k<=3;k++){
+      const a=r.joints[k]!.clone().sub(r.joints[k-1]!);
+      const b=direction(open.joints[k-1]!,open.joints[k]!);
+      const turn=new T.Quaternion().setFromUnitVectors(a.clone().normalize(),b);
+      joints[k]!.copy(joints[k-1]!).add(a.applyQuaternion(new T.Quaternion().slerp(turn,amount)));
+    }
+    const across=r.across.clone().lerp(open.across,amount).normalize();
+    const normal=r.normal.clone().lerp(down,amount).normalize();
+    return{joints,across,normal,pad:r.pad};
+  });
+  return{grasp:{...hand,rays},centre:centre.multiplyScalar(1/3)};
+}
+
+/** Reconstruct the bones from the tuft centres, not from the patch of
+ * skin that flattens against the shaft. Convert mm to metres only here. */
+function section(s:Surface,left:boolean,grasp:Grasp,elbow:V,shoulder:V,load:Load|undefined,tendons:boolean){
+  const order=[1,2,3,4,0],links:{side:V;end:V}[]=[];
+  const digits=order.map((d):DigitChain=>{
+    const r=grasp.rays[d]!,side=r.across.clone().multiplyScalar(left?1:-1);
+    const [origin,pip,dip,end]=r.joints.map(metres) as Ray["joints"];
+    const normal=r.normal,radius=r.pad*.001;
+    const tip=end.clone().addScaledVector(normal,radius);
+    const depth=grasp.shaft?(load?.motion[d]??0)*.001:
+      .001*Math.max(0,-(grasp.solid?.distance(tip.clone().multiplyScalar(1000))??0));
+    const contact=tip.clone().addScaledVector(normal,-depth);
+    const base=direction(origin,pip),middle=direction(pip,dip),last=direction(dip,end);
+    links.push({side,end});
+    return {origin,pip,dip,tip,contact,across:r.across,normal,radius,
+      probe:{depth,pulls:load?.pulls[d]??[0,0,0,0],force:d===0?load?.support??0:0,
+        angles:[Math.asin(-base.z),base.angleTo(middle),middle.angleTo(last)],
+        yaw:Math.atan2(base.x,base.y),travel:(load?.motion[d]??0)*.001,mask:depth>0?1:0}};
+  });
+  anatomyLayer(s,{wrist:v(),saddle:digits[4]!.origin,elbow:metres(elbow),shoulder:metres(shoulder),digits},tendons,links);
+}
+
+export function strikingHand(parent:T.Group,left:boolean){
+  const group=new T.Group(),skin=new T.Group(),inside=new T.Group(),origin=v();
+  group.name=left?"Left hand":"Right hand";
+  parent.add(group);group.add(skin,inside);inside.scale.setScalar(1000);
+  const bind=handEnvelope(skin,left,pads),point=v();
+  let tissue:Surface|undefined;
+  return {group,pose(grasp:Grasp,elbow:V,shoulder:V,load:Load|undefined,layer:Layer){
+    skin.visible=layer==="skin";inside.visible=!skin.visible;
+    if(inside.visible){
+      tissue??=new Surface(inside,.61);
+      tissue.begin();section(tissue,left,grasp,elbow,shoulder,load,layer==="tendons");tissue.finish();
+      return;
+    }
+    const {shaft,solid}=grasp;
+    bind(origin,elbow,grasp.rays,positions=>{
+      if(solid)for(let i=0;i<positions.length;i+=3){
+        point.fromArray(positions,i);
+        const gap=solid.distance(point);
+        if(gap<0)point.addScaledVector(solid.out(point),-gap).toArray(positions,i);
+      }
+      if(!shaft)return;
+      // Match the compressed skin to the actual handle. Projection is
+      // radial about the shaft and never shortens a finger bone.
+      for(let i=0;i<positions.length;i+=3){
+        point.fromArray(positions,i).sub(shaft.at);
+        point.addScaledVector(shaft.along,-point.dot(shaft.along));
+        const r2=point.lengthSq();
+        if(r2>=shaft.radius**2||r2<1e-12)continue;
+        point.multiplyScalar(shaft.radius/Math.sqrt(r2)-1);
+        positions[i]=positions[i]!+point.x;positions[i+1]=positions[i+1]!+point.y;positions[i+2]=positions[i+2]!+point.z;
+      }
+    });
+  }};
+}

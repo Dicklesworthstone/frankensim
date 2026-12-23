@@ -1,11 +1,12 @@
 // The set under the visitor's hands. Each piece is solved in its own worker while it is played; all of
 // them pass through one gain, so their loudness against each other is the model's own.
-import {createLiveMix,KitLane,type KitField,type KitReady,type LiveMix} from "../live/mix";
+import {createLiveMix,KitLane,type KitField,type KitReady,type KitScoreEvent,type LiveMix} from "../live/mix";
 import {createLiveAudioContext} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
-import {LiveKitMidi} from "../live/kitMidi";
+import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {stickFactor} from "../midi/drums";
+import {driveOf,effort,fingerPair,handLoad,restPosition,secondPad,technique,type Attack,type Contact,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {names} from "./plots";
 import detail from "./liveDetail.json";
@@ -14,12 +15,12 @@ import kettleHigh from "../../../../data/instruments/descriptions/drums/kettle-7
 import macho from "../../../../data/instruments/descriptions/drums/bongo-macho.tsv?raw";
 import hembra from "../../../../data/instruments/descriptions/drums/bongo-hembra.tsv?raw";
 
-type KitVoice="kick"|"snare"|"tom-12"|"tom-14"|"hihat"|"crash"|"ride";
-type Vessel="kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
-type Voice=KitVoice|Vessel;
-export type Station="kit"|"timpani"|"bongos";
+type KitVoice=Exclude<Voice,Vessel>;
+export type {Station};
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
 const vessels:Record<Vessel,string>={"kettle-low":kettleLow,"kettle-high":kettleHigh,"bongo-macho":macho,"bongo-hembra":hembra};
+export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
+const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
 const cards:Record<KitVoice,{strandLoadPerM?:number;striker?:readonly number[]}>={
   kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{strandLoadPerM:.09},"tom-12":{},"tom-14":{},hihat:{},crash:{},ride:{},
@@ -29,7 +30,7 @@ export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:
 export const closeness=(s:Station)=>cast(s).map(p=>({piece:p as Piece,...detail.pieces[p] as Closeness}));
 const vessel=(v:Voice):v is Vessel=>v in vessels;
 /** A place to play: fractions of the radius, and the speed of a firm stroke there [m/s]. */
-export type Pad={key:string;label:string;piece:Voice;u:number;v:number;speed:number};
+export type Pad=Attack & {key:string;label:string};
 export const pads:Record<Station,Pad[]>={kit:[
   {key:"b",label:"Kick",piece:"kick",u:0,v:.02,speed:3},
   {key:"s",label:"Snare",piece:"snare",u:.18,v:.1,speed:4.5},
@@ -49,34 +50,42 @@ export const pads:Record<Station,Pad[]>={kit:[
 ],bongos:[
   {key:"j",label:"Macho, at the edge",piece:"bongo-macho",u:.85,v:0,speed:3.8},
   {key:"k",label:"Macho, inside",piece:"bongo-macho",u:.2,v:.2,speed:1.2},
+  {key:"a",label:"Thumb",...thumb},
+  {key:"s",label:"Fingertips",piece:"bongo-macho",...fingerPair},
   {key:"f",label:"Hembra, at the edge",piece:"bongo-hembra",u:.85,v:0,speed:3.8},
   {key:"d",label:"Hembra, inside",piece:"bongo-hembra",u:.2,v:.2,speed:1.2},
 ]};
 /** What the second limb does at each station: a foot on the hi-hat, or a hand resting on the heads [N]. */
 export const second:Record<Station,{label:string;force:number;held:boolean}>={
   kit:{label:"Open the hi-hat",force:0,held:false},
-  timpani:{label:"Hand on the heads",force:12,held:true},
-  bongos:{label:"Hand on the heads",force:5,held:true},
+  timpani:{label:"Hand on the heads",force:handLoad("timpani"),held:true},
+  bongos:{label:"Hand on the heads",force:handLoad("bongos"),held:true},
 };
-/** On a pair of drums, neighbouring MIDI notes play one drum each: odd notes the low one. General MIDI's bongos (60 and 61)
- *  and the notes the kettledrums are tuned to (A and D, in any octave) fall where they belong. */
-const deeper:Partial<Record<Station,Vessel>>={timpani:"kettle-low",bongos:"bongo-hembra"};
 const cast=(s:Station)=>[...new Set(pads[s].map(p=>p.piece))];
 const speeds=Object.fromEntries(Object.values(pads).flat().reverse().map(p=>[p.piece,p.speed])) as Record<Voice,number>;
 /** Frames between a command and its sound: the worker's own lead. */
 const AHEAD=1024;
 /** How long the panel names a piece whose sound had a gap. */
 const GAP_SHOWN_MS=8000;
-type Lane={lane:KitLane;ready?:KitReady;field?:Float32Array;map?:Int32Array;peak:number;skipped:number;gap:number};
+type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;
+  map?:Int32Array;travel?:Float32Array;velocity?:Float32Array;peak:number;skipped:number;gap:number};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
-export type Hit={piece:Piece;x:number;y:number;v:number;at:number};
+export type Hit={piece:Piece;x:number;y:number;v:number;at:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
+  pair?:{piece:Piece;x:number;y:number;v:number;t:number}};
 
 export class LiveSet{
   private mix?:LiveMix;
   private context?:AudioContext;
   private master?:GainNode;
-  private midi?:ReturnType<typeof listenToMidi>;
+  private midi?:{target:{set:LiveSet;text:string};ports:ReturnType<typeof listenToMidi>};
+  private readonly controllers=new Map<string,ReturnType<ReturnType<typeof technique>["input"]>>();
+  private permission=0;
+  authorized=false;
+  private timer=0;
+  private scoring=new Set<Voice>();
+  private readonly player:ReturnType<typeof technique>;
+  private readonly forces=new Map<Voice,{frame:number;span:number;from:number;to:number}>();
   private readonly lanes=new Map<Voice,Lane>();
   private closed=false;
   private pressed:number;
@@ -90,10 +99,61 @@ export class LiveSet{
   /** `air` is the pressure [atm] of the gas in and around the vessels. */
   constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly air=1){
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
+    this.player=technique(station,{
+      available:p=>!this.closed&&this.has(p),firm:p=>this.firm(p),thumb,clock:t=>this.frame(t),
+      launch:h=>this.launch(h),load:(p,n,s,f)=>this.load(p,n,s,f),show:say,
+    });
+  }
+  get panel(){return this.player.panel;}
+  get linked(){return !!this.midi;}
+  get opening(){return this.station==="kit"?1-this.loadOn("hihat")/HIHAT_CLOSED_FORCE_N:0;}
+  loadOn(p:Voice,frame=this.mix?.frame()??0){
+    const ramp=this.forces.get(p);
+    if(!ramp)return p==="hihat"?HIHAT_CLOSED_FORCE_N:0;
+    return ramp.from+(ramp.to-ramp.from)*Math.min(1,Math.max(0,(frame-ramp.frame)/ramp.span));
+  }
+  /** Permission comes from an explicit MIDI gesture. A previous grant can reconnect silently. */
+  autoConnect(){
+    if(this.midi){this.say(this.midi.target.text);return;}
+    if(typeof navigator.requestMIDIAccess!=="function"){this.say("Unavailable here. Use keys or touch.");return;}
+    const id=++this.permission;
+    void midiPermission().then(s=>{if(!this.closed&&id===this.permission&&s==="granted"&&!this.midi)this.connect();});
+  }
+  /** Keep the actual grant and hot-plug listener alive between stations.
+   * Held gestures belong to the previous instrument and end with it. */
+  inherit(previous:LiveSet){
+    if(!previous.midi)return;
+    this.midi=previous.midi;previous.midi=undefined;
+    this.midi.target.set=this;this.authorized=previous.authorized;
+  }
+  connect(){
+    if(this.closed)return;
+    ++this.permission;
+    if(this.midi){this.midi.ports.dispose();this.midi=undefined;this.authorized=false;this.say("Disconnected");this.change();return;}
+    const target={set:this as LiveSet,text:""};
+    const ports=listenToMidi((id,name)=>{
+      return {reset:()=>{
+        const s=target.set;s.controllers.get(id)?.reset();s.controllers.delete(id);s.schedule();
+      },accept:(m,t)=>{
+        const s=target.set;
+        if(s.closed)return;
+        let port=s.controllers.get(id);
+        if(!port)s.controllers.set(id,port=s.player.input(id,name));
+        port.accept(m,t);s.schedule();
+      }};
+    },(text,denied,ready)=>{
+      const s=target.set;if(s.closed)return;
+      if(ready)s.authorized=true;
+      if(denied){s.midi?.ports.dispose();s.midi=undefined;s.authorized=false;}
+      target.text=text;s.say(text);s.change();
+    });
+    this.midi={target,ports};
+    this.change();
   }
 
   /** The second limb is away from its rest: hi-hat open, or a hand on the heads. */
-  get away(){return this.station==="kit"?this.pressed<1:this.pressed>0;}
+  get away(){return this.station==="kit"?this.pressed<1:this.player.resting||this.pressed>0;}
+  get manual(){return this.pressed;}
   get prepared(){return [...this.lanes.values()].filter(l=>l.ready).length;}
   get count(){return this.voices.length;}
   has(piece:Piece){return !!this.lanes.get(piece as Voice)?.ready;}
@@ -103,85 +163,172 @@ export class LiveSet{
     const c=this.context=createLiveAudioContext();
     const out=this.master=c.createGain();out.gain.value=volume;out.connect(c.destination);
     await c.resume();
+    if(this.closed)return;
     const mix=this.mix=await createLiveMix(c,out);
     if(this.closed){mix.dispose();return;}
-    this.midi=listenToMidi(()=>{
-      const player=new LiveKitMidi({
-        // MIDI speaks of a separate snare without wires; this set keeps its wires on.
-        strike:(piece,u,v,g)=>{const p:Voice=piece==="snare-off"?"snare":piece;this.strike(p,u,v,g*speeds[p]);},
-        pedal:force=>{if(this.station==="kit")this.press(force);},
-      });
-      player.setChannel(null);
-      const low=deeper[this.station];
-      if(low)return{accept:m=>{
-        if(m.kind!=="noteon"||!m.velocity)return;
-        const p=pads[this.station].find(q=>(q.piece===low)===(m.key%2===1))!;
-        this.strike(p.piece,p.u,p.v,p.speed*stickFactor(m.velocity));
-      },reset:()=>{}};
-      return{accept:m=>{if(m.kind==="noteon"||m.kind==="noteoff"||m.kind==="cc")player.receive(m,Math.ceil(c.currentTime*c.sampleRate));},reset:()=>player.reset()};
-    },text=>this.say(text));
     await Promise.all(this.voices.map(async piece=>{
-      const lane=new KitLane(mix,piece,{aheadFrames:AHEAD,fieldHz:45,bursts:false,
+      const lane=new KitLane(mix,piece,{aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
         scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach:detail.pieces[piece].airReach??undefined},
         ...(vessel(piece)?{description:vessels[piece],...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{cards:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
-      const l:Lane={lane,peak:.05,skipped:-1,gap:-1e9};this.lanes.set(piece,l);
-      lane.onField=(f:KitField)=>{l.field=f.v;for(const x of f.v)l.peak=Math.max(l.peak,Math.abs(x));this.draw();};
+      const l:Lane={lane,pending:[],asleep:true,peak:.05,skipped:0,gap:-1e9};this.lanes.set(piece,l);
+      lane.onField=f=>{
+        // Fields can arrive ahead of the sound. Do not show the impact
+        // until the audio clock reaches it. Bound the queue in a hidden tab.
+        if(l.pending.length>=8)l.pending.shift();
+        l.pending.push(f);l.asleep=false;
+        if(f.force>0)for(let i=this.hits.length-1;i>=0;i--){
+          const hit=this.hits[i]!;
+          if(hit.piece===piece&&hit.frame<f.frame){
+            hit.peakN=Math.max(hit.peakN??0,f.force);break;
+          }
+        }
+        this.draw();
+      };
       lane.onTake=(_,pressure)=>this.heard?.(piece,pressure);
       lane.onStats=s=>{
-        if(s.asleep)l.field=undefined;
+        if(s.asleep){l.asleep=true;this.draw();}
         // What counts is sound that was lost, not how fast the solver ran while others were still being built.
-        if(l.skipped>=0&&s.skippedFrames>l.skipped){
+        if(s.skippedFrames>l.skipped){
           l.gap=performance.now();this.change();
           setTimeout(()=>{if(!this.closed)this.change();},GAP_SHOWN_MS+50);
         }
         l.skipped=s.skippedFrames;
       };
-      lane.onFailure=e=>{l.ready=undefined;l.field=undefined;this.problems.set(piece,e.message);this.change();};
+      lane.onFailure=e=>{l.ready=undefined;l.field=undefined;l.pending.length=0;l.asleep=true;
+        this.problems.set(piece,e.message);this.change();this.draw();};
       try{
         const ready=await lane.ready;
         if(this.closed)return;
         l.ready=ready;l.map=nearest(ready);
-        if(vessel(piece)?this.pressed>0:piece==="hihat"&&this.pressed!==HIHAT_CLOSED_FORCE_N)this.press(this.pressed);
+        l.travel=new Float32Array(l.map.length);l.velocity=new Float32Array(l.map.length);
+        const force=this.forces.get(piece);
+        if(force)this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
       }catch(e){if(!this.closed)this.problems.set(piece,e instanceof Error?e.message:String(e));}
       if(!this.closed)this.change();
     }));
   }
-  /** A stroke at (u, v), in fractions of the radius. */
-  strike(piece:Piece,u:number,v:number,speed:number){
-    const l=this.lanes.get(piece as Voice),r=l?.ready;
-    if(!l||!r)return false;
+  /** Resolve an event once, on the common 48 kHz clock, before sending it to any worker. */
+  private frame(stamp?:number){
+    const age=stamp?Math.min(5,Math.max(0,performance.now()-stamp)):0;
+    return Math.round((this.mix?.frame()??0)+AHEAD+256-age*48);
+  }
+  /** The shared lane owns the sample clock, including during a long
+   * render. Replace just its cancellable score, never the initial
+   * impacts, flams, pedal motion or the free decay already in flight. */
+  schedule(){
+    if(this.closed||(!this.player.rolling&&!this.scoring.size))return;
+    clearTimeout(this.timer);this.timer=0;
+    const now=this.frame(),scores=new Map<Voice,KitScoreEvent[]>();
+    for(let i=this.hits.length-1;i>=0;i--){
+      const h=this.hits[i]!;
+      if(h.repeat&&h.frame>=now)this.hits.splice(i,1);
+    }
+    this.trim();
+    for(const hit of this.player.score(now,now+48000)){
+      let list=scores.get(hit.piece);
+      if(!list)scores.set(hit.piece,list=[]);
+      this.launch(hit,list);
+    }
+    for(const piece of this.scoring)if(!scores.has(piece))this.lanes.get(piece)?.lane.stopScore();
+    for(const [piece,events] of scores)this.lanes.get(piece)?.lane.score(events);
+    this.scoring=new Set(scores.keys());
+    this.hits.sort((a,b)=>a.frame-b.frame);
+    if(this.player.rolling)this.timer=window.setTimeout(()=>this.schedule(),375);
+    this.draw();
+  }
+  strike(id:string,input:Attack,stamp?:number){
+    const ready=this.player.down(id,input,stamp);
+    this.schedule();return ready;
+  }
+  release(id:string){this.player.up(id);this.schedule();}
+  select(stroke:typeof this.player.panel.stroke){this.player.select(stroke);this.schedule();}
+  hold(on:boolean){this.player.hold(on);this.change();}
+  reset(){
+    clearTimeout(this.timer);this.timer=0;
+    this.pressed=this.station==="kit"?HIHAT_CLOSED_FORCE_N:0;
+    this.player.reset();this.midi?.ports.reset();this.schedule();
+  }
+  private trim(){
+    // Never evict a pending hit in order to store an older one.
+    const now=this.mix?.frame()??0;
+    let past=0;
+    while(past<this.hits.length&&this.hits[past]!.frame<=now)past++;
+    if(past>24)this.hits.splice(0,past-24);
+  }
+  private launch(input:Contact,score?:KitScoreEvent[]){
+    const {piece,u,v,limb,frame}=input;
+    const l=this.lanes.get(piece),r=l?.ready;
+    if(!l||!r||this.closed)return;
     // A phone call or another program can stop the sound; the next stroke brings it back.
     if(this.context?.state!=="running")void this.context?.resume().catch(()=>{});
-    const x=u*r.radius,y=v*r.radius;
-    l.lane.strike(x,y,speed,undefined,++this.takes);
-    this.hits.push({piece,x,y,v:speed,at:performance.now()});if(this.hits.length>8)this.hits.shift();
+    const kind=driveOf(piece,limb,input.twoPads),launch=prepare(kind,effort(kind,input.speed));
+    const x=u*r.radius,y=v*r.radius,speed=launch.end.speed;
+    if(!(speed>0))return;
+    const other=input.twoPads?secondPad(x,y,r.radius,frame):undefined;
+    const send=(x:number,y:number,frame:number,takeId?:number)=>{
+      if(score){
+        const event={x,y,speed,frame,takeId};
+        score.push(event);
+      }else l.lane.strike(x,y,speed,frame,takeId);
+    };
+    send(x,y,frame,other?undefined:++this.takes);
+    if(other)send(other.x,other.y,other.frame,++this.takes);
+    const at=performance.now()+(frame-this.mix!.frame())/48;
+    const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:at*.001+(other.frame-frame)/48000};
+    this.hits.push({piece,x,y,v:speed,at,frame,repeat:!!score,limb,launch,pair});
+    if(score)return;
+    // A second arrival of a flam or double can already be waiting
+    // while an earlier strike arrives from another pad.
+    this.hits.sort((a,b)=>a.frame-b.frame);this.trim();
     this.change();
-    return true;
   }
   firm(piece:Piece){return speeds[piece as Voice]??3;}
-  /** The foot's pull on the hi-hat rod, or the weight of a hand laid on every head [N]. */
-  press(force:number){
-    this.pressed=force;
-    for(const [piece,l] of this.lanes)
-      if(l.ready&&(piece==="hihat"||vessel(piece)))l.lane.pedal(force,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS);
+  /** Each force port acts only on its own rod or resting pad. */
+  private load(piece:Voice,force:number,ramp:number,frame:number){
+    if(this.closed)return;
+    this.forces.set(piece,{frame,span:Math.max(1,ramp*48000),from:this.loadOn(piece,frame),to:force});
+    const lane=this.lanes.get(piece);
+    if(lane?.ready)lane.lane.pedal(force,ramp,frame);
+    if(piece==="hihat")this.pressed=force;
     this.change();
+  }
+  press(force:number){
+    if(this.station!=="kit")this.pressed=force;
+    this.player.press(force);this.change();
   }
   toggle(){const s=second[this.station];this.press(this.away?(this.station==="kit"?HIHAT_CLOSED_FORCE_N:0):s.force);}
   set volume(v:number){this.master?.gain.setTargetAtTime(v,this.context!.currentTime,.02);}
   /** Pieces whose sound has just had gaps, because this computer solves them more slowly than they sound. */
   get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>names[p]);}
   dress(set:DrumSet){
+    const frame=this.mix?.frame()??0;
     for(const [piece,l] of this.lanes){
-      if(!l.map)continue;
-      const field=l.field,map=l.map;
-      set.faces[piece].colour(field?Float32Array.from(map,i=>field[i]!):null,2/l.peak);
+      const face=set.faces[piece],{map,travel,velocity}=l;
+      if(!map||!travel||!velocity||!l.ready){face.move(null,1);face.colour(null,1);continue;}
+      const old=l.field;
+      while(l.pending.length&&l.pending[0]!.frame<=frame)l.field=l.pending.shift();
+      const f=l.field;
+      if(!f){face.move(null,1);face.colour(null,1);continue;}
+      if(f===old)continue;
+      for(let i=0;i<map.length;i++){
+        const j=map[i]!;
+        velocity[i]=f.v[j]!;
+        travel[i]=f.displacement?.[j]??0;
+        l.peak=Math.max(l.peak,Math.abs(velocity[i]!));
+      }
+      face.move(travel,1);
+      face.colour(velocity,2/l.peak);
     }
-    if(this.station==="kit")set.openHat(this.away?.022:.002);
+    if(this.station==="kit")set.openHat(.002+.020*this.opening);
   }
-  get moving(){return performance.now()-(this.hits[this.hits.length-1]?.at??-1e9)<250||[...this.lanes.values()].some(l=>l.field);}
+  get moving(){
+    const frame=this.mix?.frame()??0;
+    return performance.now()-(this.hits.at(-1)?.at??-1e9)<600||[...this.lanes.values()].some(l=>!l.asleep||l.pending.length)
+      ||[...this.forces.values()].some(r=>frame<=r.frame+r.span);
+  }
   dispose(){
-    this.closed=true;this.midi?.dispose();
+    this.closed=true;clearTimeout(this.timer);this.midi?.ports.dispose();this.player.reset();
     for(const l of this.lanes.values())l.lane.dispose();
     this.mix?.dispose();void this.context?.close();
   }
