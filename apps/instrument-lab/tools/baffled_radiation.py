@@ -262,8 +262,6 @@ class BaffledSurface:
         return 0, h[12:]
 
     def response(self, mic, dimensions, origin, order, walls, gas, *, edge_cells=(), floor=None):
-        if edge_cells and floor is not None:
-            raise ValueError("Diffracted paths know only one floor material")
         result = np.zeros((2048, self.shapes.shape[1]))
         count = 0
 
@@ -284,8 +282,14 @@ class BaffledSurface:
                     # As for image paths, only the wall angle and air
                     # absorption use a central ray. Include both legs.
                     d = p-mid
-                    d *= 1 + np.linalg.norm(mid-self.centre)/np.linalg.norm(d)
-                    h = cavity_paths(cell[None], d[None], walls, gas)[0]
+                    if floor is None:
+                        d *= 1 + np.linalg.norm(mid-self.centre)/np.linalg.norm(d)
+                        h = cavity_paths(cell[None], d[None], walls, gas)[0]
+                    else:
+                        # The leg from the edge decides where the ray lands.
+                        # Leave out the air loss of the short leg before it.
+                        h = patched_floor_paths(cell[None], np.asarray(origin)+mid, d[None],
+                                                dimensions, walls, gas, *floor)[0]
                     yield *self.edge_ray(p), h
 
         for offset, m, h in arrivals():

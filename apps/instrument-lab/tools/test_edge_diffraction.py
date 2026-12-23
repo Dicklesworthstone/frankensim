@@ -6,6 +6,7 @@ from scipy.integrate import quad
 
 from baffled_radiation import BaffledSurface, Screen
 from edge_diffraction import diffracted
+from room_boundary import air_propagation, tabulated_wall
 
 
 class FiniteBarrier(unittest.TestCase):
@@ -50,3 +51,26 @@ class FiniteBarrier(unittest.TestCase):
             np.testing.assert_array_equal(edge[:, 0], -edge[:, 1])
             values.append(edge[:, 0].sum() + (0. if direct is None else direct[1][:, 0].sum()))
         np.testing.assert_allclose(values, values[1], atol=1.e-6)
+
+    def test_g1_patched_floor_under_a_diffracted_ray(self):
+        # A machine under a tilted guard on a workshop floor. A patch of the
+        # floor's own material changes nothing. A soft patch acts only on
+        # rays that land on it.
+        rate, size = 48000, (9., 7., 5.)
+        origin, mic = np.array([3., 3., 1.]), np.array([2.4, .3, .9])
+        guard = Screen(np.array([-.5, 0., .4]), .5, np.array([[-.5, 1.1], [.5, 1.1]]))
+        plate = BaffledSurface(np.array([[.3, 0., 0., .01, 1.]]), 1.2, 344., rate,
+                               centre=[0., 0., 0.], screen=guard)
+        gas = air_propagation(rate, 4096, .5)
+        hard, soft = [tabulated_wall(a, rate, 4096) for a in ((.03,)*6, (.6,)*6)]
+        walls = [(hard, hard)]*3
+        below = {(0, 0, -1)}
+
+        def heard(floor):
+            return plate.response(mic, size, origin, 1, walls, gas, edge_cells=below, floor=floor)[0][:, 0]
+        plain, same = heard(None), heard(((0., 9., 0., 7.), hard))
+        n = min(len(plain), len(same))
+        np.testing.assert_allclose(same[:n], plain[:n], atol=2.e-3*abs(plain).max())
+        elsewhere, under = heard(((0., 1., 0., 1.), soft)), heard(((0., 9., 0., 7.), soft))
+        np.testing.assert_allclose(elsewhere[:n], same[:n], atol=1.e-6*abs(plain).max())
+        self.assertGreater(abs(under[:n]-same[:n]).max(), .01*abs(plain).max())
