@@ -13,6 +13,10 @@ from steinway_player import (ACCOMPANY, INDIVIDUAL, REACH, SHIFT, SHIFTING, Read
                              shift_arcs)
 
 
+# Bars in which the reading has a pitch that the engraving does not.
+VARIANTS = {21, 22, 26, 38, 52, 53, 80, 83, 85, 109, 114, 140, 148, 182, 183, 186, 188}
+
+
 class Construction(unittest.TestCase):
     def test_the_core_carries_tension_even_in_the_wound_bass(self):
         # A solid circular core has (EA)^2 = 4 pi E (EI). The measured
@@ -117,6 +121,29 @@ class Opening(unittest.TestCase):
         short = line.copy()
         short[4] = replace(long_note, up=line[5].launch - 100.)
         self.assertLess(plan(short)[4]["up"], short[4].up)
+
+    def test_every_written_note_is_struck_or_held(self):
+        # The engraving's MIDI file strikes a tied note again. The pianist
+        # does not, and keeps the key down for the whole written span.
+        reading = Reading()
+        struck = {(r["id"].split(".")[0], int(r["key"])) for r in reading.reading}
+        sounding = defaultdict(list)
+        for s in reading.strokes:
+            sounding[s.key].append((s.arrival, s.up))
+        silent = set()
+        for i, n in reading.notes.items():
+            if n.bar not in reading.starts or n.length < 48 or (i, n.key) in struck:
+                continue
+            middle = reading.time(reading.starts[n.bar] + (n.tick+n.length/2)/384)
+            if not any(a <= middle <= up for a, up in sounding[n.key]):
+                silent.add(n.bar)
+        # Kissin has other notes than this engraving in these bars.
+        self.assertEqual(silent, VARIANTS)
+        # D sharp resolves to E, and bar 107 opens on the whole chord.
+        for bar, key in ((65, 64), (107, 72), (107, 76), (107, 80), (136, 80), (140, 77)):
+            self.assertTrue(any(s.bar == bar and s.key == key for s in reading.strokes), (bar, key))
+        held = next(s for s in reading.strokes if s.bar == 78 and s.key == 67 and s.arrival > 212000)
+        self.assertGreater(held.up, reading.time(reading.starts[78]+2.9))
 
     def test_no_finger_is_held_through_its_next_attack(self):
         reading = Reading()

@@ -101,7 +101,32 @@ class Reading:
                 self.chords[n.hand, n.bar, n.tick].append(int(row["key"]))
             if row["basis"] == "turn":
                 self.gestures[parent].append(at)
+        self.tied = self._ties()
         self.strokes = self._play()
+
+    def _ties(self):
+        """Ticks from each struck note to the end of the notes tied to it.
+
+        A written note without a blow of its own continues the one before
+        it on the same key. The finger stays down.
+        """
+        struck = {row["id"].split(".")[0] for row in self.reading}
+        place = {i: self.starts[n.bar]*PPQ + n.tick for i, n in self.notes.items()
+                 if n.bar in self.starts}
+        blows = {(self.notes[i].key, place[i]) for i in struck}
+        ends, tied = {}, {}
+        for i in sorted(place, key=place.get):
+            n = self.notes[i]
+            if i in struck:
+                if n.length >= PPQ/4:
+                    ends[n.key] = [i, place[i] + n.length]
+            elif n.key in ends and (n.key, place[i]) not in blows:
+                # The table shortens an unslurred note by one part in eight.
+                first, end = ends[n.key]
+                if abs(place[i] - end) <= PPQ/8:
+                    ends[n.key][1] = place[i] + n.length
+                    tied[first] = ends[n.key][1] - place[first]
+        return tied
 
     def time(self, beat):
         i = min(math.floor(beat), len(self.beats) - 2)
@@ -198,6 +223,8 @@ class Reading:
                       if n.length % 96 == 0 and event.isdigit() else None)
         if n.length <= 48:
             held = 63
+        elif event in self.tied:
+            held = self.time(q + self.tied[event] / PPQ) - at
         elif next_group:
             held = (median(next_group) - at) * touch
         else:
