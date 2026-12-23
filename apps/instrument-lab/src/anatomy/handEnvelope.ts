@@ -5,6 +5,7 @@ import * as T from "three";
 import skin from "../../../../data/anatomy/human/hand_envelope.json" with {type:"json"};
 import pigment from "../../../../data/anatomy/human/hand_reflectance.json" with {type:"json"};
 import {skinMaps} from "./hand.js";
+import {packedNormals} from "../packedNormals";
 import links from "../../../../data/anatomy/human/pressing_hand.json" with {type:"json"};
 import nails from "../../../../data/anatomy/human/fingernails.json" with {type:"json"};
 type V=T.Vector3;
@@ -333,6 +334,7 @@ export function handEnvelope(group:T.Group,left:boolean,pulp:readonly number[]){
   geom.setIndex(new T.BufferAttribute(index,1));
   const position=new T.BufferAttribute(p,3).setUsage(T.DynamicDrawUsage);
   geom.setAttribute("position",position);
+  const updateNormals=packedNormals(geom);
   geom.setAttribute("color",new T.BufferAttribute(data.colors,3));
   geom.setAttribute("uv",new T.BufferAttribute(data.uv,2));
   geom.addGroup(0,data.split,0);
@@ -417,6 +419,6 @@ export function handEnvelope(group:T.Group,left:boolean,pulp:readonly number[]){
     }
     fit(p);
     position.needsUpdate=true;
-    geom.computeVertexNormals();
+    updateNormals();
   };
 }
