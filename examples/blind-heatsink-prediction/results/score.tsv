@@ -1,0 +1,3 @@
+case	specimen	measured_K_per_W	measured_halfwidth_K_per_W	predicted_K_per_W	error_percent	error_in_measured_halfwidths	outer_lo	outer_hi	beyond_outer_K_per_W	verdict	rss_lo	rss_hi	inside_rss	outer_width_ratio
+A	RF-7	1.1260	0.0700	1.4890	32.2358	5.1854	0.5803	2.1548	0.0000	inside	0.9142	1.8198	True	3.7131
+B	PF-7	0.8320	0.0580	0.8521	2.4216	0.3474	0.4145	1.5193	0.0000	inside	0.6403	1.2698	True	3.6656

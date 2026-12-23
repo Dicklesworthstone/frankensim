@@ -1,0 +1,19 @@
+# SEALED: withheld measured results for blind29-10 spec.md
+# Source: S. Djabraian, F. Teichmann, S. Mueller, "Topology Optimization of Air-Cooled Heat Sinks: Design Strategies, Numerical Simulation, and Experimental Validation", arXiv:2612.24937v1 [cs.CE], preprint posted 2026-12-15 (December 2026); DOI 10.48550/arXiv.2612.24937
+# License: CC BY-NC-ND 4.0 (arXiv abstract page). Facts and numbers only are reused.
+# Method: measured R_hs values are NOT tabulated in the source. They were digitized from the vector drawing of Figure 9 (page 12): marker centres were read from mutool trace output, with the y-axis calibrated on grid lines at 0.8 K/W (y=14.151) and 2.8 K/W (y=155.657).
+# Calibration check: the simulated markers in the same figure reproduce the Table 3/4 fine-mesh values to within 0.0005 K/W (RF-7 1.0434 vs 1.043; PF-7 0.7596 vs 0.760; TO-2DC 2.5451 vs 2.545; TO-3DC 1.7896 vs 1.790).
+# Text cross-check (Sec. 3.3, p. 12): RF-7 measured is 8 % above simulated 1.043 (gives 1.126); PF-7 measured is 5-12 % above simulated 0.760 at 3.7 m/s and 1-5 % above simulation at its measured U (simulated-at-measured-U marker 0.809).
+# Error bars: u_R from Eq. (21), drawn symmetric; the half-widths read from the figure are listed below (source text: 5.3-7.0 % over the eight specimens).
+# Only RF-7 and PF-7 are in spec.md. The six other specimens have topology-optimized shapes that cannot be specified in words; they are listed here for completeness only.
+# Operating conditions (inputs, also in spec.md): blower at 20 % duty cycle; Q = 24.0-24.7 W in all runs (per-run values not given); one run per specimen.
+# Specimen masses (Table 2, p. 9; given in spec.md as inputs): RF-7 CAD 70.48 g / measured 64.30 g (-8.8 %); PF-7 CAD 70.35 g / measured 65.29 g (-7.2 %).
+case	specimen	in_spec	U_inlet_m_per_s	quantity	value	unit	uncertainty_halfwidth	uncertainty_unit	source_location	obtained_by
+A	RF-7	yes	3.7	R_hs_measured	1.126	K/W	0.070	K/W	Fig. 9 p.12; text Sec. 3.3 p.12	digitized (vector) + text cross-check
+B	PF-7	yes	3.3	R_hs_measured	0.832	K/W	0.058	K/W	Fig. 9 p.12; text Sec. 3.3 p.12	digitized (vector)
+-	TO-2D	no	3.7	R_hs_measured	1.330	K/W	0.078	K/W	Fig. 9 p.12	digitized (vector)
+-	TO-2DR	no	3.7	R_hs_measured	1.197	K/W	0.073	K/W	Fig. 9 p.12	digitized (vector)
+-	TO-2DC	no	3.8	R_hs_measured	2.283	K/W	0.122	K/W	Fig. 9 p.12	digitized (vector)
+-	TO-3D	no	3.3	R_hs_measured	0.943	K/W	0.062	K/W	Fig. 9 p.12	digitized (vector)
+-	TO-3DR	no	3.45	R_hs_measured	0.914	K/W	0.061	K/W	Fig. 9 p.12	digitized (vector)
+-	TO-3DC	no	3.7	R_hs_measured	1.769	K/W	0.098	K/W	Fig. 9 p.12	digitized (vector)

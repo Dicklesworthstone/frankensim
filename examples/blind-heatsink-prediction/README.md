@@ -25,6 +25,12 @@ Quantity: R = (T_base - T_in) / Q in K/W.
 - `run_all.sh`: runs everything with one binary and prints every step's output.
 - `field_stats.py`: the heated face's area-weighted mean and hottest temperature from a run's field file
   (assumption 9 places the thermocouple between the two).
+- `analyze.py`: the rule of `ASSUMPTIONS.md` as code; it reads the run log and writes `results/predictions.*`.
+- `spec.md`: the results-free specification the reader wrote, the predictor's only source.
+- `sealed/` and `hashes.txt`: what the reader sealed, the measured table and the source's identity, opened only
+  after the prediction was on main. `shasum -a 256 -c hashes.txt` here checks them and `spec.md`.
+- `score.py`: scores `results/predictions.json` against `sealed/results.tsv` by the rule of `ASSUMPTIONS.md`.
+- `results/`: the run log, the predictions and the score.
 
 ## Run
 
@@ -89,3 +95,38 @@ main without those commits gives other numbers. STL sha256: rf7 `583ce1469f3c51f
 `analyze.py` went on the bead as sha256 `0c3140f2...` before the runs returned. That copy stopped at PF-7's
 geometry term, which has no number. The copy here (`ed0a9630...`) adds one branch: such a term counts zero and
 is listed, the rule item 11 already had. Nothing else changed.
+
+## Score
+
+The sealed files were opened after 17:38:28Z on 2026-12-23, once both prediction commits (`030ed0cd2e`, the
+inputs, and `12d6df6ec1`, the numbers) were on main. `shasum -a 256 -c hashes.txt` in this folder checks the
+specification and both sealed files against the hashes the reader put on the bead before any run; all three
+match.
+
+| Case | Measured R (K/W) | Predicted R (K/W) | Error | Outer interval | Score | RSS band |
+|---|---|---|---|---|---|---|
+| A, RF-7 | 1.126 +- 0.070 | 1.489 | +32.2 % (+5.2 half-widths) | 0.580 to 2.155 | inside | 0.914 to 1.820 (inside) |
+| B, PF-7 | 0.832 +- 0.058 | 0.852 | +2.4 % (+0.3 half-widths) | 0.414 to 1.519 | inside | 0.640 to 1.270 (inside) |
+
+R(B) / R(A): measured 0.739, predicted 0.572.
+
+Scored by the rule `ASSUMPTIONS.md` fixed before the first run, the outer interval, both cases are inside;
+both are inside the RSS band too. For A that is a weak result: its interval spans a factor of 3.7, and its
+nominal value is 32 % high, 5.2 times the measurement's own uncertainty. `ASSUMPTIONS.md` named this bias
+before the run: the plate-gap card (Hausen, round duct) gives a lower coefficient than parallel plates do, "so
+R(A) is biased high", and item 5 carried it as a one-sided excursion instead of moving the nominal value. B's
+nominal value is 2.4 % high, within the measurement's uncertainty.
+
+For scale, the source's own simulation, stated beside the measurements: RF-7 1.043 K/W, PF-7 0.760 K/W at 3.7
+m/s and 0.809 K/W at its measured air speed.
+
+Also open for A, not tested: RF-7's nominal mesh has 1,298 tets, and the failed ladder left its error
+unbounded.
+
+By the bead's rules nothing is tuned on this experiment afterwards. If the model changes, this score stays and
+a new experiment is needed.
+
+Limits: the source tabulates no measured values, so the reader digitized them from a vector figure; one run
+per specimen; heat 24.0-24.7 W. The source is a preprint posted on 2026-12-15, after the training data of the
+model that made the prediction. Source: arXiv:2612.24937; `sealed/identity.txt` holds its DOI and
+`sealed/results.tsv` the full reference.
