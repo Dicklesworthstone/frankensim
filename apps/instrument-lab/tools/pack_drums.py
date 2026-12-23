@@ -199,8 +199,10 @@ def main():
     pieces, strokes, forces = [], [], []
 
     def one(piece):
-        own = [{"t": float(r[1]), "piece": DRAWN.get(piece, piece), "x": float(r[3]), "y": float(r[4]), "v": float(r[5]), "limb": r[6]}
-               for r in rows if r[0] == "strike" and r[2] == piece]
+        # A stroke with the stick across the hoop has one more number: the hoop's distance when the tip lands [m].
+        own = [{"t": float(r[1]), "piece": DRAWN.get(piece, piece), "x": float(r[3]), "y": float(r[4]), "v": float(r[5]), "limb": r[-1],
+                **({"rim": float(r[6])} if r[0] == "rim" else {})}
+               for r in rows if r[0] in ("strike", "rim") and r[2] == piece]
         entry = pack(piece, args.render, own, out)
         flacs = [out / f"{entry['piece']}-{k}.flac" for k in range(len(places))]
         pairs = [stems[piece][:, 2 * k:2 * k + 2].astype(np.float64) for k in range(len(places))]

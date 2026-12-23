@@ -2,6 +2,7 @@
 from functools import lru_cache
 
 import numpy as np
+from scipy import fft
 from scipy.optimize import brentq, least_squares
 from scipy.signal import oaconvolve
 
@@ -300,9 +301,51 @@ def patched_floor_paths(cells, start, delta, size, walls, air, area, admittance)
     return np.fft.irfft(transfer, axis=1)
 
 
+class PathTable:
+    """`patched_floor_paths` for very many images, some microseconds each.
+
+    The logarithm of every wall's reflection is tabulated once over the
+    angle of incidence. A path is then one sum and one exponential. The
+    only approximation is the nearest tabulated cosine: the error of a
+    reflection is at most y/(angles (mu+y)^2) for a wall of admittance y.
+    """
+
+    def __init__(self, size, start, walls, air, area, admittance, *, angles=1024):
+        self.size, self.start, self.area = size, start, area
+        self.air = np.asarray(air, "c8")
+        self.angles = angles
+        cosine = ((np.arange(angles)+.5)/angles)[:, None]
+
+        def table(y):
+            ratio = reflection(cosine, y)
+            with np.errstate(divide="ignore"):
+                return (np.maximum(np.log(abs(ratio)), -60)+1j*np.angle(ratio)).astype("c8")
+        floor, ceiling = walls[2]
+        self.rows = [table(y) for y in (*walls[0], *walls[1], floor, admittance, ceiling)]
+
+    def __call__(self, cells, delta):
+        distance = np.linalg.norm(delta, axis=1)
+        at = np.minimum(self.angles-1, (abs(delta)/distance[:, None]*self.angles).astype(int))
+        hits = abs(cells)
+        low = (hits+(cells < 0))//2
+        rows, points = floor_landings(self.size, self.start, delta)
+        x0, x1, y0, y1 = self.area
+        inside = (points[:, 0] >= x0) & (points[:, 0] <= x1) & (points[:, 1] >= y0) & (points[:, 1] <= y1)
+        on = np.bincount(rows[inside], minlength=len(cells))
+        if np.any(np.bincount(rows, minlength=len(cells)) != low[:, 2]):
+            raise ValueError("Path geometry and wall counts disagree")
+        high = hits-low
+        counts = (low[:, 0], high[:, 0], low[:, 1], high[:, 1], low[:, 2]-on, on, high[:, 2])
+        total = -distance.astype("f4")[:, None]*self.air
+        for table, axis, n in zip(self.rows, (0, 0, 1, 1, 2, 2, 2), counts):
+            some = np.flatnonzero(n)
+            total[some] += n[some, None].astype("f4")*table[at[some, axis]]
+        return fft.irfft(np.exp(total), axis=1)
+
+
 def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
                     radius=1., pickup=None, block=256, interleaved=False,
-                    range_gain=None, tail_limit=1.e-8):
+                    range_gain=None, tail_limit=1.e-8, paths_of=None):
     """Continue outgoing spherical pressure samples to a receiver.
 
     Each ray selects a channel of the measured or simulated pressure
@@ -314,6 +357,9 @@ def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
     Supply either a capsule pickup or a complete range_gain (including
     spherical spreading), never both. The latter keeps the reduction
     order of precomputed image weights without applying spreading twice.
+
+    `paths_of(cells, delta)` replaces `cavity_paths` where a wall is not
+    one material all over, or where the images are very many (`PathTable`).
 
     Applicable to fan enclosures, machinery noise and outdoor test sources
     in baffled chambers. One-way specular radiation, no diffraction.
@@ -340,7 +386,8 @@ def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
     response = np.zeros((count, int(delay.max())+memory+2))
     for first in range(0, len(cells), block):
         take = slice(first, first+block)
-        h = cavity_paths(cells[take], delta[take], walls, air)
+        h = (paths_of(cells[take], delta[take]) if paths_of
+             else cavity_paths(cells[take], delta[take], walls, air))
         if pickup is not None:
             h *= pickup[take, None]
         if not np.isfinite(h).all() or abs(h[:, -16:]).max() > tail_limit:

@@ -3,8 +3,8 @@ import unittest
 
 import numpy as np
 
-from room_boundary import (OCTAVES, cavity_paths, diffuse_absorption, floor_landings,
-                           patched_floor_paths, receiver_images, tabulated_wall)
+from room_boundary import (OCTAVES, PathTable, cavity_paths, diffuse_absorption, floor_landings,
+                           patched_floor_paths, pressure_trains, receiver_images, tabulated_wall)
 
 HZ, SIZE = 48000, 8192
 F = np.fft.rfftfreq(SIZE, 1/HZ)
@@ -102,6 +102,31 @@ class PatchedFloor(unittest.TestCase):
         np.testing.assert_allclose(run((0, 9, 0, 7)), cavity_paths(cells, delta, walls[:2]+[(wood, wall)], air), atol=1e-12)
         np.testing.assert_allclose(run((-2, -1, 0, 7)), plain, atol=1e-12)
         self.assertGreater(abs(run((0, 4, 0, 7))-plain).max(), .01)
+
+    def test_tabulated_reflections_return_the_exact_paths(self):
+        # A pump in a workshop: three finishes, a soft mat under the
+        # machine, 1300 images. The table rounds only the angle.
+        cells, delta = receiver_images(self.size, self.start, self.seat, 5)
+        wall = [tabulated_wall(a, HZ, SIZE) for a in (
+            (.2, .15, .1, .05, .04, .05), (.4, .3, .2, .2, .15, .1), (.4, .6, .8, .9, .9, .9))]
+        walls = [(wall[0], wall[1]), (wall[2], wall[0]), (wall[1], wall[0])]
+        air, mat = np.zeros(SIZE//2+1)+1e-4, (1., 4., 2., 5.)
+        exact = patched_floor_paths(cells, self.start, delta, self.size, walls, air, mat, wall[2])
+
+        def worst(angles):
+            table = PathTable(self.size, self.start, walls, air, mat, wall[2], angles=angles)(cells, delta)
+            return np.sqrt(((table-exact)**2).sum()/(exact**2).sum())
+        fine = worst(1024)
+        self.assertLess(fine, 2e-3)
+        self.assertGreater(worst(32), 10*fine)      # the angle is the only thing rounded
+        # The sum over all images takes either evaluator.
+        many = dict(channel=np.zeros(len(cells), int), count=1, walls=walls, air=air, rate=HZ, speed=343., tail_limit=1e-3)
+        table = PathTable(self.size, self.start, walls, air, mat, wall[2])
+        a = pressure_trains(cells, delta, paths_of=table, **many)
+        b = pressure_trains(cells, delta, paths_of=lambda c, d: patched_floor_paths(
+            c, self.start, d, self.size, walls, air, mat, wall[2]), **many)
+        self.assertLess(np.sqrt(((a-b)**2).sum()/(b**2).sum()), 2e-3)
+        self.assertGreater(abs(b-pressure_trains(cells, delta, **many)).max(), .01*abs(b).max())
 
 
 if __name__ == "__main__":
