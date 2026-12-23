@@ -1,0 +1,12 @@
+frankensim.matdb-manifest.v3
+pack_id	brass-85-15-c23000-ho-1978
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Conductivity: Ho, C. Y., Ackerman, M. W., Wu, K. Y., Oh, S. G. and Havill, T. N. (1978), Thermal conductivity of ten selected binary alloy systems, J. Phys. Chem. Ref. Data 7, 959, Table 17, https://doi.org/10.1063/1.555583, read from https://srd.nist.gov/jpcrdreprint/1.555583.pdf. Density and moduli: MIL-HDBK-698A (1 June 1971), Table XV, http://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	copper-zinc	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature

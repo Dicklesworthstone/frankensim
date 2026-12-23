@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	ho	Copper with 15 percent zinc by weight, solid solution, neither severely cold worked nor quenched	Evaluation of published measurements by CINDAS, Purdue University; Table 17, p. 1089, column k, recommended values	Printed in W/(cm K) to three digits. The authors state 10 percent below 300 K and 5 percent above; the card carries 10 throughout. From 600 K the values rest on no measurement at this composition and are left out. The authors describe pure copper-zinc alloys; the lead of a free-cutting brass is not in them.
+observation	sheet	Red brass 85 percent, alloy 230	MIL-HDBK-698A (1971), Table XV, row 230, 68 F	Printed: 0.316 lb/in3, 17e6 psi, 6.4e6 psi. Poisson's ratio is worked out from the two moduli, 17/12.8 - 1; none is given with an uncertainty.
+curve	conductivity	ho	thermal_conductivity	temperature	K	W/m/K	200:135,250:150,273:156,300:162,350:173,400:181,500:196	linear
+uncertainty	conductivity	relative	0.10	1	not-given	-
+validity	conductivity	temperature	200	500	K
+scalar	density	sheet	density	8746.8	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	sheet	young_modulus	117211	MPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	sheet	shear_modulus	44126	MPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.328	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

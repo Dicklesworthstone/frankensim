@@ -5009,3 +5009,25 @@ of these sheets depend on their thickness and are not in the cards.
 ```bash
 cargo run -p xtask -- matdb-catalog --search aluminum-7075-t6-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
 ```
+
+## Brass at the temperatures of ordinary parts
+
+Two cards with the conductivities that Ho and others recommend in J. Phys. Chem.
+Ref. Data 7, 959 (1978), Table 17, and with density, moduli and Poisson ratio
+from MIL-HDBK-698A, Table XV.
+
+| Card | At 300 K | Range | At 20 C, beside MIL-HDBK-698A |
+| --- | --- | --- | --- |
+| [70/30, cartridge brass C26000](brass-70-30-c26000-ho-1978/manifest.tsv) | 122 W/(m K) | 200 to 700 K | 120.7; the handbook 121.2 |
+| [85/15, red brass C23000](brass-85-15-c23000-ho-1978/manifest.tsv) | 162 W/(m K) | 200 to 500 K | 160.5; the handbook 159.2 |
+
+Both conductivities carry the 10 percent that the authors state. They are for
+alloys that were neither severely cold worked nor quenched, and that hold no
+lead: free-cutting brass C36000 is another alloy (`brass-c36000-cda-reference`,
+one value at 20 C). The report goes down to 4 K, the cards only to 200 K. Far
+below that, sources differ: at 77 K the report gives 62 W/(m K) for 70/30, the
+NIST curve in `brass-c26000-nist-cryogenic` 39.8.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search brass-70-30-c26000-ho-1978 --property thermal-conductivity --at temperature=323.15
+```
