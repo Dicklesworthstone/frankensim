@@ -49,7 +49,7 @@ class Stroke:
     hand: str
     key: int
     arrival: int  # intended felt contact, ms
-    velocity: float  # m/s
+    velocity: float  # m/s, as computer-monitored grands report it
     up: float  # ms
     voice: str
 
@@ -57,7 +57,7 @@ class Stroke:
     def launch(self):
         # Free flight after let-off. Rehearse this estimate against the
         # first non-zero force in LivePiano (2 mm launch clearance).
-        return self.arrival - 2 / self.velocity
+        return self.arrival - 2 / at_string(self.velocity)
 
     @property
     def travel(self):
@@ -307,6 +307,21 @@ REACH = 4.26
 def reach(speed):
     """Bring the loud end of the authored scale into the measured range."""
     return speed if speed < 2 else 2 + (speed-2) * (REACH-2) / (4.98-2)
+
+
+def at_string(speed):
+    """Hammer speed at the strings for a speed on the reported scale, m/s.
+
+    Computer-monitored grands print v = 2^((n-52)/25), a map from MIDI
+    velocity n that W. Goebl & R. Bresin chose for their data (J. Acoust.
+    Soc. Am. 114, 2273 (2003), note 11). Their figure 7a has the peak
+    levels a Boesendorfer and a Yamaha grand really made at each n. The
+    fundamental of a struck string follows the momentum of the hammer
+    within 1 dB for four measured felts, so the levels at C4 and C5 give
+    the speed. G2, left out, agrees within 1.5 dB. Their quietest note
+    lies near .35 m/s. Below it keep the last ratio.
+    """
+    return 1.10*(speed-.24) if speed > .35 else speed*1.10*(.35-.24)/.35
 
 
 CANTABILE = {*range(41, 61), *range(76, 84), *range(151, 171), *range(186, 194)}
@@ -639,7 +654,7 @@ def compile_score(out, dry=False):
     for s in reading.strokes:
         if not (.1 <= s.velocity <= 5. and 0 < s.launch < s.up <= FINAL_LIFT_MS):
             raise ValueError(f"invalid stroke {s}")
-        events.extend([(frames(s.launch), "note_on", s.key, round(s.velocity, 6)),
+        events.extend([(frames(s.launch), "note_on", s.key, round(at_string(s.velocity), 6)),
                        (frames(s.up), "note_off", s.key, 0)])
     out.mkdir(parents=True, exist_ok=True)
     with (out / "performance.csv").open("x") as f:

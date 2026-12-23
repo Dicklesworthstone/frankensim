@@ -9,8 +9,8 @@ from dataclasses import replace
 from cello_alloy import yellow_gold
 from steinway_alloy import axial_rigidities
 from steinway_fingering import SCALE, plan
-from steinway_player import (ACCOMPANY, INDIVIDUAL, REACH, SHIFT, SHIFTING, Reading, pedal_arcs, reach,
-                             shift_arcs)
+from steinway_player import (ACCOMPANY, INDIVIDUAL, REACH, SHIFT, SHIFTING, Reading, at_string,
+                             pedal_arcs, reach, shift_arcs)
 
 
 # Bars in which the reading has a pitch that the engraving does not.
@@ -76,6 +76,19 @@ class Opening(unittest.TestCase):
             part = [s.velocity for s in bar if s.hand == hand and s.voice != "song"]
             self.assertGreater(median(part)/lead, .93*share, hand)
             self.assertLess(max(part), lead, hand)
+
+    def test_reported_speeds_become_the_speeds_at_the_strings(self):
+        # The map keeps the order of all strokes and has no step at its
+        # lower end. Only quiet strokes lose much of their speed.
+        speeds = [.05 + .01*i for i in range(600)]
+        met = [at_string(v) for v in speeds]
+        self.assertTrue(all(b > a > 0 for a, b in zip(met, met[1:])))
+        self.assertAlmostEqual(at_string(.35-1e-9), at_string(.35+1e-9), places=6)
+        self.assertLess(at_string(.5)/.5, .6)
+        self.assertGreater(at_string(4.)/4., 1.)
+        # The strings are met when the reading says, however fast.
+        for s in Reading().strokes[:200]:
+            self.assertAlmostEqual(s.launch + 2/at_string(s.velocity), s.arrival, places=6)
 
     def test_the_opening_slurs_are_set_down(self):
         reading = Reading()
