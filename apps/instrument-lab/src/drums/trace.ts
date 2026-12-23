@@ -11,7 +11,7 @@ export type Push={t:number;piece:Piece;n:number;ramp:number};
 type Block="shapes"|"motion"|"close"|"touch"|"slow"|"airShapes"|"airMotion"|"airClose";
 type Header={
   piece:Piece;surfaces:string[];points:number;inner_m:number;radius_m:number;rank:number;pictures:number;strokes:number;
-  stick_kg:number;motion_error:number;at:Record<Block,[number,number]>;scale:Record<Block,number[]>;
+  stick_kg:number;motion_error:number;at:Record<Block,[byte:number,values:number,columns:number,order:number]>;scale:Record<Block,number[]>;
   /** One stereo file for each place the take is heard from. */
   view:string;audio:string[];peak_pa:number[];
   /** The enclosed air: its standing waves (the first is the uniform pressure) and their loudest moment. */
@@ -30,6 +30,25 @@ async function get(url:string){
   return r;
 }
 
+/** Undo the packer's coding: each block holds the `order`th differences down its columns, column after column, folded
+ * to unsigned, all high bytes before all low ones. The sums wrap as the differences did: every count comes back exactly. */
+function decode(coded:Uint8Array,at:Header["at"]){
+  const out=new Int16Array(coded.length/2),sums=new Int32Array(3);
+  for(const [from,values,columns,order] of Object.values(at)){
+    const rows=values/columns;
+    for(let c=0,i=from;c<columns;c++){
+      sums.fill(0);
+      for(let r=0,o=from/2+c;r<rows;r++,o+=columns,i++){
+        const folded=coded[i]!<<8|coded[i+values]!;
+        let x=(folded>>>1)^-(folded&1);
+        for(let k=0;k<order;k++)x=sums[k]=(sums[k]!+x)|0;
+        out[o]=x;
+      }
+    }
+  }
+  return out;
+}
+
 /** Everything drawn for one piece. Reading a moment allocates nothing. */
 export class Motion{
   readonly shapes:Int16Array;readonly motion:Int16Array;readonly close:Int16Array;readonly touch:Int16Array;readonly slow:Int16Array;
@@ -41,8 +60,8 @@ export class Motion{
   readonly starts:number[];
   /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
   readonly fastest:number;
-  constructor(readonly head:Header,data:ArrayBuffer,private readonly meta:Meta,readonly strokes:Stroke[]){
-    const part=(k:Block)=>new Int16Array(data,head.at[k][0],head.at[k][1]);
+  constructor(readonly head:Header,data:Int16Array,private readonly meta:Meta,readonly strokes:Stroke[]){
+    const part=(k:Block)=>data.subarray(head.at[k][0]/2,head.at[k][0]/2+head.at[k][1]);
     this.shapes=part("shapes");this.motion=part("motion");this.close=part("close");this.touch=part("touch");this.slow=part("slow");
     this.airShapes=part("airShapes");this.airMotion=part("airMotion");this.airClose=part("airClose");
     this.waves=new Float64Array(head.air.waves.length);
@@ -181,7 +200,7 @@ export type Take={meta:Meta;motions:Map<Piece,Motion>;
 /** Load a take with its sound at one place. A feature lasts at most three quarters of a minute, so nothing is paged. */
 export async function load(base:string,context:BaseAudioContext,place:number,progress:(done:number,all:number)=>void):Promise<Take>{
   const meta=await (await get(base+"take.json")).json() as Meta;
-  if(meta.schema!=="frankensim.drum-take.v1"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
+  if(meta.schema!=="frankensim.drum-take.v2"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
     throw Error("This take was made for another version of the page.");
   const motions=new Map<Piece,Motion>(),heard=new Map<number,Promise<Sounds>>();
   let done=0;
@@ -200,7 +219,8 @@ export async function load(base:string,context:BaseAudioContext,place:number,pro
     return wait;
   };
   await Promise.all([hear(Math.min(place,meta.places.length-1)),...meta.pieces.map(async head=>{
-    const data=await (await get(base+head.view)).arrayBuffer();
+    const packed=(await get(base+head.view)).body!.pipeThrough(new DecompressionStream("gzip"));
+    const data=decode(new Uint8Array(await new Response(packed).arrayBuffer()),head.at);
     motions.set(head.piece,new Motion(head,data,meta,meta.strokes.filter(s=>s.piece===head.piece)));step();
   })]);
   return{meta,motions,hear};

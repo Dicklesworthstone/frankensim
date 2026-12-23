@@ -2,7 +2,7 @@
 """Solve one drum reading and add its pieces at the listener.
 
 usage: render_drums.py READING.tsv OUT_DIR --solver PATH/strike_score [--scale S] [--only PIECE,...]
-                       [--probes] [--gold]
+                       [--probes] [--gold] [--join] [--program FILE]
 
 Runs from the repository root. Every piece is one continuous solve from rest in its own process,
 at most four at a time. The files hold pressure in Pa: OUT_DIR/PIECE.wav for each piece and
@@ -10,6 +10,8 @@ OUT_DIR/take.wav for their plain sum. No gain, filter or envelope is applied any
 two channels, left and right, for each place the score is heard from, in the score's order.
 --probes also records what the page draws in OUT_DIR/probes (the solver only reads its own state for it).
 --gold plays the same strokes on films of 14-karat gold.
+--join adds pieces already solved in OUT_DIR from this same reading, and solves nothing.
+--program names the solver's own file when --solver is a script that runs it elsewhere: the take records its hash.
 """
 import argparse
 import hashlib
@@ -35,11 +37,18 @@ def main():
     args.add_argument("--only")
     args.add_argument("--probes", action="store_true")
     args.add_argument("--gold", action="store_true")
+    args.add_argument("--join", action="store_true")
+    args.add_argument("--program", type=Path)
     args = args.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     score = args.out / "score.tsv"
-    score.write_text(subprocess.run([sys.executable, "-I", PLAYER, args.reading, *(["--gold"] if args.gold else [])], check=True, text=True,
-                                    capture_output=True).stdout)
+    played = subprocess.run([sys.executable, "-I", PLAYER, args.reading, *(["--gold"] if args.gold else [])], check=True, text=True,
+                            capture_output=True).stdout
+    if args.join:
+        if score.read_text() != played:
+            raise SystemExit("the solved pieces belong to another score; nothing was joined")
+    else:
+        score.write_text(played)
     pieces = [line.split("\t")[1] for line in score.read_text().splitlines() if line.startswith("piece\t")]
     places = next(line for line in score.read_text().splitlines() if line.startswith("# listen\t")).split("\t")[1:]
     if args.only:
@@ -55,7 +64,7 @@ def main():
 
     began = time.monotonic()
     with ThreadPoolExecutor(4) as pool:
-        if any(pool.map(solve, pieces)):
+        if not args.join and any(pool.map(solve, pieces)):
             raise SystemExit("a piece was refused; no take was written")
     take = None
     peaks = {}
@@ -71,8 +80,8 @@ def main():
         "peak_pa": float(np.abs(take).max()), "piece_peaks_pa": peaks,
         "samples_sha256": hashlib.sha256(take.tobytes()).hexdigest(),
         "score_sha256": hashlib.sha256(score.read_bytes()).hexdigest(),
-        "solver_sha256": hashlib.sha256(args.solver.read_bytes()).hexdigest(),
-        "wall_seconds": round(time.monotonic() - began, 1),
+        "solver_sha256": hashlib.sha256((args.program or args.solver).read_bytes()).hexdigest(),
+        "wall_seconds": None if args.join else round(time.monotonic() - began, 1),
     }
     (args.out / "take.json").write_text(json.dumps(record, indent=1) + "\n")
     print(json.dumps(record))

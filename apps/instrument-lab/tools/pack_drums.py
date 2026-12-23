@@ -9,7 +9,9 @@ take.json, which binds them to the take by digest. Nothing is filtered. A surfac
 (the principal components of its displacement on the polar mesh) and their amplitudes; the file
 records the error that remains.
 
-View data, little endian, offsets in take.json:
+View data, one gzip stream. Each block is a table of int16, coded without loss (`code`): differences down every
+column, once or three times over, then all high bytes before all low bytes. take.json says where each block starts,
+how many values it holds, how many columns it has and how often it was differenced:
   shapes   int16 [rank, points]     every drawn surface of the piece, one after another
   motion   int16 [pictures, rank]   1 kHz
   close    int16 [strokes, 288, rank]  48 kHz from each stroke
@@ -19,6 +21,7 @@ View data, little endian, offsets in take.json:
                                      standing waves listed under `air`, the first of which is the uniform pressure
 """
 import argparse
+import gzip
 import hashlib
 import json
 import subprocess
@@ -39,6 +42,17 @@ def quantize(x, axis):
     peak = np.abs(x).max(axis=axis, keepdims=True)
     scale = np.where(peak > 0, peak / 32767, 1.0)
     return np.rint(x / scale).astype("<i2"), scale.squeeze(axis).tolist()
+
+
+def code(table, order):
+    """A table of int16 as its `order`th differences down each column, column after column, folded so that small
+    values of either sign have a zero high byte. The differences wrap, and wrap back exactly."""
+    step = table.astype(np.int64).T
+    for _ in range(order):
+        step = np.diff(step, axis=1, prepend=0)
+    step = step.astype("<i2").astype(np.int32).ravel()
+    folded = ((step << 1) ^ (step >> 31)).astype("<u2")
+    return (folded >> 8).astype(np.uint8).tobytes() + (folded & 255).astype(np.uint8).tobytes()
 
 
 def shapes_of(field, weight, rank=RANK):
@@ -118,13 +132,15 @@ def pack(piece, folder, strokes, out):
     blocks = np.pad(blocks, ((0, pictures * picture - len(blocks)), (0, 0))).reshape(pictures, picture, 4)
     slow = np.column_stack([blocks[:, :, 2].max(1), blocks[:, :, 3].mean(1), energy])
     where_at, scales, blob = {}, {}, b""
-    for name, array, axis in (("shapes", basis, 1), ("motion", motion, 0), ("close", close, 0),
-                              ("touch", touch.reshape(-1, 2), 0), ("slow", slow, 0),
-                              ("airShapes", air_basis, 1), ("airMotion", air_motion, 0), ("airClose", air_close, 0)):
+    # At 48 kHz a motion is smooth enough for third differences, at 1 kHz only for first ones.
+    for name, array, axis, times in (("shapes", basis, 1, 1), ("motion", motion, 0, 1), ("close", close, 0, 3),
+                                     ("touch", touch.reshape(-1, 2), 0, 3), ("slow", slow, 0, 1),
+                                     ("airShapes", air_basis, 1, 1), ("airMotion", air_motion, 0, 1), ("airClose", air_close, 0, 3)):
         data, scale = quantize(array, axis)
-        where_at[name] = [len(blob), data.size]
+        where_at[name] = [len(blob), data.size, data.shape[1], times]
         scales[name] = [float(f"{s:.7g}") for s in scale]
-        blob += data.tobytes()
+        blob += code(data, times)
+    blob = gzip.compress(blob, 9, mtime=0)
     drawn = DRAWN.get(piece, piece)
     (out / f"{drawn}.bin").write_bytes(blob)
     return {"piece": drawn, "surfaces": [head["surfaces"][i] for i in order], "points": points, "inner_m": inner,
@@ -187,7 +203,7 @@ def main():
     forces.sort(key=lambda s: s["t"])
     first = np.abs(whole[:, :2]).max(1)  # the pair the take opens with
     env = np.pad(first, (0, -len(first) % 480)).reshape(-1, 480).max(1)
-    record = {"schema": "frankensim.drum-take.v1", "id": args.id, "title": args.title, "gold": args.gold, "samples": len(whole),
+    record = {"schema": "frankensim.drum-take.v2", "id": args.id, "title": args.title, "gold": args.gold, "samples": len(whole),
               "rate": RATE, "places": places, "full_scale_pa": full,"peak_pa": take["peak_pa"], "take_sha256": take["samples_sha256"],
               "score_sha256": take["score_sha256"], "solver_sha256": take["solver_sha256"], "rings": 24, "spokes": 72,
               "picture_frames": 48, "close_up_frames": 288, "touch_frames": TOUCH, "pieces": pieces, "strokes": strokes, "forces": forces,
