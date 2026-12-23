@@ -181,7 +181,10 @@ is filled automatically.
 | `rebar-a615-grade60-zhao2016-m1` | 5 | Manufacturer 1 baseline Grade 60 rebar observations at three discrete bar sizes |
 | `rebar-a615-grade60-zhao2016-m4` | 5 | Manufacturer 4 baseline cohort, keeping yield, UTS and two elongation meanings distinct |
 
-Each manifest identifies the primary source and redistribution decision.
+Each manifest identifies the primary source and redistribution decision. Its
+word `permitted` is not a licence: [SOURCES.tsv](../SOURCES.tsv) says for every
+bundle whether the source is licensed, in the public domain, used with
+permission, or has no established licence, and who decided so.
 Celcon values distinguish a dry 10 °C declaration from three service-design
 conductivities; neither supplies a local temperature law. The silicone source's
 uncured density is excluded, cure temperature is not test temperature, and
