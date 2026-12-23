@@ -25,6 +25,9 @@
 #pads .stations{flex-basis:100%;display:flex;gap:8px}
 #pads .stations button{flex-direction:row;padding:6px 14px}
 #pads label{color:var(--dim);font-size:13px;display:flex;align-items:center;gap:8px}
+#pads #tone{flex-basis:100%;width:100%;height:132px}
+#pads #tone[hidden]{display:none}
+#pads output{font:12px var(--mono);color:var(--brass);min-width:58px}
 body.live #panel,body.live #score,body.live #views,body.live #legend{opacity:.35;pointer-events:none}
 /* The picture keeps its size whatever stands beside it. */
 @media(min-width:941px){

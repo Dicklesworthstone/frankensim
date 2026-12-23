@@ -236,13 +236,13 @@ function buildPiece(name, scale, gasRecord, materials, gasSources) {
 // The native owner settles the same rod/contact state for every construction route.
 function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description) {
   if (description !== undefined) {
-    if (gasRecord !== undefined || materials !== undefined || gasSources || hihatPedal !== undefined) {
-      throw new Error('A described vessel states its own materials and pad, and uses the standard atmosphere.');
+    if (materials !== undefined || gasSources || hihatPedal !== undefined) {
+      throw new Error('A described vessel states its own materials and pad.');
     }
     if (typeof KitPiece.fromDescription !== 'function') {
       throw new Error('This kit engine needs rebuilding with described vessels.');
     }
-    return KitPiece.fromDescription(description, scale);
+    return KitPiece.fromDescription(description, scale, gasRecord);
   }
   if (hihatPedal !== undefined && (name !== 'hihat' || !hihatPedal
       || !Number.isFinite(hihatPedal.initialForceN) || hihatPedal.initialForceN < 0)) {

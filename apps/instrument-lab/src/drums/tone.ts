@@ -1,0 +1,60 @@
+// The tones of one stroke, read from its solved pressure.
+const RATE=48000;
+/** Level [dB, any reference] at each of `hz`, Hann window over everything after the blow itself. */
+export type Tone={hz:Float64Array;db:Float64Array;peaks:{hz:number;db:number}[]};
+
+export function toneOf(pressure:Float32Array,low:number,high:number,count=420):Tone{
+  // Means of `every` samples: their nulls lie on the bands that would fold back onto low..high.
+  const every=Math.max(1,Math.floor(RATE/(8*high))),rate=RATE/every;
+  const from=Math.min(1200,pressure.length>>2),n=Math.floor((pressure.length-from)/every),x=new Float64Array(n);
+  for(let i=0;i<n;i++){
+    let mean=0;for(let j=0;j<every;j++)mean+=pressure[from+i*every+j]!/every;
+    x[i]=mean*(1-Math.cos(2*Math.PI*(i+.5)/n));
+  }
+  const level=(hz:number)=>{ // one bin of the transform, by recursion
+    const w=2*Math.PI*hz/rate,c=2*Math.cos(w);let a=0,b=0;
+    for(let i=0;i<n;i++){const s=x[i]!+c*a-b;b=a;a=s;}
+    return 10*Math.log10(Math.max(1e-30,a*a+b*b-c*a*b));
+  };
+  const hz=Float64Array.from({length:count},(_,k)=>low*(high/low)**(k/(count-1))),db=hz.map(level);
+  let top=-Infinity;for(const v of db)top=Math.max(top,v);
+  const found:{hz:number;db:number}[]=[];
+  for(let k=1;k<count-1;k++){
+    if(db[k]!<db[k-1]!||db[k]!<=db[k+1]!||db[k]!<top-26)continue;
+    // Close in on the summit between the neighbours.
+    let a=hz[k-1]!,b=hz[k+1]!;
+    for(let i=0;i<14;i++){const p=a+(b-a)*.382,q=a+(b-a)*.618;if(level(p)<level(q))a=p;else b=q;}
+    found.push({hz:(a+b)/2,db:level((a+b)/2)});
+  }
+  const peaks=found.sort((a,b)=>b.db-a.db).slice(0,4).sort((a,b)=>a.hz-b.hz);
+  return{hz,db,peaks};
+}
+
+/** The stroke's spectrum over the one it is compared with, on one scale. */
+export function drawTone(canvas:HTMLCanvasElement,tone:Tone,before?:Tone){
+  const scale=Math.min(2,devicePixelRatio||1),w=canvas.clientWidth,h=canvas.clientHeight;
+  if(!w||!h)return;
+  canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
+  const p=canvas.getContext("2d")!,lo=tone.hz[0]!,hi=tone.hz[tone.hz.length-1]!;
+  p.scale(scale,scale);
+  let top=-Infinity;for(const t of before?[tone,before]:[tone])for(const v of t.db)top=Math.max(top,v);
+  const x=(hz:number)=>w*Math.log(hz/lo)/Math.log(hi/lo),y=(db:number)=>20+(h-36)*Math.min(1,(top-db)/60);
+  p.font="11px ui-monospace,monospace";p.textAlign="center";
+  for(const f of [50,100,200,500,1000,2000])if(f>lo&&f<hi){
+    p.strokeStyle="#253034";p.beginPath();p.moveTo(x(f),14);p.lineTo(x(f),h-15);p.stroke();
+    p.fillStyle="#7f8d8e";p.fillText(f<1000?`${f} Hz`:`${f/1000} kHz`,x(f),h-3);
+  }
+  const line=(t:Tone,c:string,width:number)=>{
+    p.strokeStyle=c;p.lineWidth=width;p.beginPath();
+    t.hz.forEach((f,k)=>k?p.lineTo(x(f),y(t.db[k]!)):p.moveTo(x(f),y(t.db[k]!)));p.stroke();
+  };
+  if(before)line(before,"#5c8791",1.2);
+  line(tone,"#edc06f",1.8);
+  p.fillStyle="#f3ddb0";
+  const root=tone.peaks[0]?.hz;let end=-1e9;
+  for(const q of tone.peaks){
+    const text=q.hz===root?`${q.hz.toFixed(0)} Hz`:(q.hz/root!).toFixed(2),half=p.measureText(text).width/2,at=Math.max(half,Math.min(w-half,x(q.hz)));
+    if(at-half<end)continue;
+    p.fillText(text,at,y(q.db)-6);end=at+half+6;
+  }
+}

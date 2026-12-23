@@ -60,6 +60,8 @@ const speeds=Object.fromEntries(Object.values(pads).flat().reverse().map(p=>[p.p
 /** Frames between a command and its sound: the worker's own lead. */
 const AHEAD=1024;
 type Lane={lane:KitLane;ready?:KitReady;field?:Float32Array;map?:Int32Array;peak:number;speed?:number};
+/** Pressures the vessels can be solved in, in atmospheres. */
+export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 export type Hit={piece:Piece;x:number;y:number;v:number;at:number};
 
 export class LiveSet{
@@ -74,7 +76,11 @@ export class LiveSet{
   /** The latest strokes, for the drawing. */
   readonly hits:Hit[]=[];
   readonly problems=new Map<Voice,string>();
-  constructor(readonly station:Station,private readonly change:()=>void,private readonly say:(text:string)=>void){
+  private takes=0;
+  /** The first half second of the pressure of a vessel's latest stroke [FS]. */
+  heard?:(piece:Piece,pressure:Float32Array)=>void;
+  /** `air` is the pressure [atm] of the gas in and around the vessels. */
+  constructor(readonly station:Station,private readonly change:()=>void,private readonly say:(text:string)=>void,readonly air=1){
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
   }
 
@@ -102,10 +108,11 @@ export class LiveSet{
     },text=>this.say(text));
     await Promise.all(this.voices.map(async piece=>{
       const lane=new KitLane(mix,piece,{aheadFrames:AHEAD,fieldHz:45,bursts:false,
-        ...(vessel(piece)?{description:vessels[piece].text,scales:vessels[piece].scales}:{scales:[...KIT_GRIDS.full[piece]]}),
+        ...(vessel(piece)?{description:vessels[piece].text,scales:vessels[piece].scales,...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{scales:[...KIT_GRIDS.full[piece]]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
       const l:Lane={lane,peak:.05};this.lanes.set(piece,l);
       lane.onField=(f:KitField)=>{l.field=f.v;for(const x of f.v)l.peak=Math.max(l.peak,Math.abs(x));this.change();};
+      lane.onTake=(_,pressure)=>this.heard?.(piece,pressure);
       lane.onStats=s=>{if(s.asleep)l.field=undefined;else l.speed=s.realtime;};
       lane.onFailure=e=>{l.ready=undefined;l.field=undefined;this.problems.set(piece,e.message);this.change();};
       try{
@@ -122,7 +129,7 @@ export class LiveSet{
     const l=this.lanes.get(piece as Voice),r=l?.ready;
     if(!l||!r)return false;
     const x=u*r.radius,y=v*r.radius;
-    l.lane.strike(x,y,speed);
+    if(vessel(piece as Voice))l.lane.strike(x,y,speed,undefined,++this.takes);else l.lane.strike(x,y,speed);
     this.hits.push({piece,x,y,v:speed,at:performance.now()});if(this.hits.length>8)this.hits.shift();
     this.change();
     return true;

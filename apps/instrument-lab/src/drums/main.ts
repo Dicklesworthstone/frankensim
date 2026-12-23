@@ -9,7 +9,8 @@ import {byId,choose,clock,fadePlot,fades,names,readingPlot,score,spectrum,strike
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,pads,second,stations,type Station} from "./live";
+import {LiveSet,airs,pads,second,stations,type Station} from "./live";
+import {drawTone,toneOf,type Tone} from "./tone";
 
 type View="set"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
@@ -291,13 +292,15 @@ function attend(set:DrumSet,sample:number,eye:Camera,open:number){
 
 // --- playing the set
 let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined;
+/** Each vessel's latest stroke in ordinary air, to hold the others against. */
+const ordinary=new Map<Piece,Tone>();
 const struck=new Map<string,number>();
 const viewpoint:Record<Station,Framing>={kit:"seat",timpani:"timpani",bongos:"bongos"};
 /** Sit down at one of the three stations; each solves only its own drums. */
-function perform(station:Station){
+function perform(station:Station,air=1){
   if(live)leave();
   transport?.pause();
-  const l=live=new LiveSet(station,()=>{report();preparing();},text=>write("midi",`MIDI: ${text}`));
+  const l=live=new LiveSet(station,()=>{report();preparing();},text=>write("midi",`MIDI: ${text}`),air);
   document.body.classList.add("live");pressed(button("perform"),true);
   padBar=document.createElement("div");padBar.id="pads";
   const tabs=document.createElement("div");tabs.className="stations";padBar.append(tabs);
@@ -315,11 +318,31 @@ function perform(station:Station){
   const label=document.createElement("label"),range=document.createElement("input");
   range.type="range";range.min=".25";range.max="1.8";range.step=".05";range.value=String(touch);range.oninput=()=>{touch=Number(range.value);};
   label.append("Stroke ",range);padBar.append(label);
+  if(station!=="kit")atmosphere(station,l,padBar);
   const note=document.createElement("p"),line=document.createElement("p"),midi=document.createElement("span");
   note.id="ready";midi.id="midi";line.append(midi);padBar.append(note,line);
   byId("workspace").append(padBar);
   view="set";tools();preparing();
   void l.start(1.6*(transport?.volume??.7)).then(preparing).catch(e=>{fail(e);leave();});
+}
+/** The gas in and around the vessels is the visitor's to thin or thicken. Another gas is another solve from rest. */
+function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
+  const label=document.createElement("label"),range=document.createElement("input"),out=document.createElement("output");
+  const canvas=document.createElement("canvas"),text=document.createElement("p"),say=()=>{out.textContent=`${airs[Number(range.value)]} atm`;};
+  range.type="range";range.min="0";range.max=String(airs.length-1);range.step="1";range.value=String(airs.indexOf(l.air));range.setAttribute("aria-label","Air pressure");
+  range.oninput=say;range.onchange=()=>perform(station,airs[Number(range.value)]);say();
+  label.append("Air pressure ",range,out);
+  canvas.id="tone";canvas.setAttribute("aria-label","Spectrum of the latest stroke");canvas.hidden=true;
+  text.textContent="A film carries the air it moves. Change the pressure, strike again, and watch its tones shift against each other.";
+  bar.append(label,canvas,text);
+  l.heard=(p,pressure)=>{
+    const tone=station==="timpani"?toneOf(pressure,70,700):toneOf(pressure,150,3000);
+    if(l.air===1)ordinary.set(p,tone);
+    const root=tone.peaks[0],before=l.air===1?undefined:ordinary.get(p);
+    canvas.hidden=false;drawTone(canvas,tone,before);
+    if(root)text.textContent=`${names[p]} in ${l.air} atm: ${root.hz.toFixed(0)} Hz, 1 : ${tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : ")}.`
+      +(l.air===1?" Now change the pressure and strike again.":before?" The blue line is the same drum in ordinary air.":"");
+  };
 }
 function leave(){
   live?.dispose();live=undefined;padBar?.remove();padBar=undefined;struck.clear();
