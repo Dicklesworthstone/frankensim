@@ -1,0 +1,244 @@
+{
+ "rf7": {
+  "case": "A: RF-7 plate fins, 3.7 m/s",
+  "R_K_per_W": 1.4889755351886163,
+  "outer": [
+   0.5803348241371986,
+   2.1548317715047505
+  ],
+  "rss": [
+   0.914237422379311,
+   1.8198052790105874
+  ],
+  "mesh_bounded": false,
+  "incomplete_items": [
+   "11 mesh"
+  ],
+  "T_max_K": 332.059194,
+  "T_tc_K": 331.57902607491417,
+  "face_mean_K": 331.0988581498283,
+  "R_solver_K_per_W": 1.5165924466083855,
+  "items": [
+   {
+    "item": "1 conductivity",
+    "low": 0.03773753188826489,
+    "high": 0.03773753188826489,
+    "basis": "parameters term 0.9471 K"
+   },
+   {
+    "item": "2 flow",
+    "low": 0.08156227389491422,
+    "high": 0.0947837033167449,
+    "basis": "low +0.0948, high -0.0816"
+   },
+   {
+    "item": "3 share",
+    "low": 0.1463800918617033,
+    "high": 0.23518938257469202,
+    "basis": "low +0.2352, high -0.1464"
+   },
+   {
+    "item": "4 faces",
+    "low": 0.02213337021070842,
+    "high": 0.02213337021070842,
+    "basis": "geometry term 0.5555 K"
+   },
+   {
+    "item": "5 card",
+    "low": 0.5468914615774128,
+    "high": 0.20508429809152978,
+    "basis": "model-form 5.1468 K at +-0.15, low side scaled to 0.4"
+   },
+   {
+    "item": "6 stack",
+    "low": 0.01261356525,
+    "high": 0.01261356525,
+    "basis": "0.005-0.031 K/W"
+   },
+   {
+    "item": "7 radiation",
+    "low": 0.012032125536877785,
+    "high": 0.009024094152658339,
+    "basis": "0.4-1.8 %"
+   },
+   {
+    "item": "8 edges",
+    "low": 0.02267475434297392,
+    "high": 0.022674754342973755,
+    "basis": "0-3 %"
+   },
+   {
+    "item": "9 thermocouple",
+    "low": 0.019133247367011517,
+    "high": 0.019133247367011517,
+    "basis": "face mean 331.0989 K, max 332.0592 K"
+   },
+   {
+    "item": "10 transient",
+    "low": 0.007482289121550868,
+    "high": 0.007482289121550702,
+    "basis": "0-1 %"
+   },
+   {
+    "item": "11 mesh",
+    "low": 0.0,
+    "high": 0.0,
+    "basis": "not bounded: ladder run missing"
+   }
+  ],
+  "not_added": {
+   "boundary-conditions": 2.500034,
+   "roundoff": 7.640200027055602e-07,
+   "solver-algebraic": 8.208862830276777e-05
+  },
+  "flow_m3_s": "0.006843603586514742",
+  "bypass_fraction": "0.5654545454545455",
+  "mesh": {
+   "elements": "1298",
+   "vertices": "480",
+   "energy_relative_closure": "0.000000008897140303250537"
+  },
+  "verdict": "INDETERMINATE",
+  "run_id": "d44a349bda42c270902a8d55dd414e148b82740bd39e05a459d97df4680f94df",
+  "code_version": "fs-cli 0.0.1; project workspace 1111111111111111111111111111111111111111"
+ },
+ "pf7": {
+  "case": "B: PF-7 in-line pins, 3.3 m/s",
+  "R_K_per_W": 0.8521478056887609,
+  "outer": [
+   0.4144680144857817,
+   1.5192627691948406
+  ],
+  "rss": [
+   0.6403093270799403,
+   1.269825347319793
+  ],
+  "mesh_bounded": false,
+  "incomplete_items": [
+   "4 faces",
+   "11 mesh"
+  ],
+  "T_max_K": 316.191559,
+  "T_tc_K": 315.5971990674248,
+  "face_mean_K": 315.00283913484964,
+  "R_solver_K_per_W": 0.8602545818244284,
+  "items": [
+   {
+    "item": "1 conductivity",
+    "low": 0.037302004268039014,
+    "high": 0.037302004268039014,
+    "basis": "parameters term 0.9361 K"
+   },
+   {
+    "item": "2 flow",
+    "low": 0.07387527399033356,
+    "high": 0.09192811037122539,
+    "basis": "low +0.0919, high -0.0739"
+   },
+   {
+    "item": "3 share",
+    "low": 0.16199836681539548,
+    "high": 0.39591462600391136,
+    "basis": "low +0.3959, high -0.1620"
+   },
+   {
+    "item": "4 faces",
+    "low": 0.0,
+    "high": 0.0,
+    "basis": "not bounded: geometry term no-data (vertex `declared surface offset outward` refused: the declared surface offset collapses tet 18619 below a tenth of its v)"
+   },
+   {
+    "item": "5 card",
+    "low": 0.1040620627387192,
+    "high": 0.08324965019097536,
+    "basis": "model-form 2.0892 K at +-0.2, low side scaled to 0.25"
+   },
+   {
+    "item": "6 stack",
+    "low": 0.01261356525,
+    "high": 0.01261356525,
+    "basis": "0.005-0.031 K/W"
+   },
+   {
+    "item": "7 radiation",
+    "low": 0.0068860428742526575,
+    "high": 0.005164532155689494,
+    "basis": "0.4-1.8 %"
+   },
+   {
+    "item": "8 edges",
+    "low": 0.012976870137392337,
+    "high": 0.012976870137392243,
+    "basis": "0-3 %"
+   },
+   {
+    "item": "9 thermocouple",
+    "low": 0.023683455351516502,
+    "high": 0.023683455351516502,
+    "basis": "face mean 315.0028 K, max 316.1916 K"
+   },
+   {
+    "item": "10 transient",
+    "low": 0.004282149777330475,
+    "high": 0.0042821497773303805,
+    "basis": "0-1 %"
+   },
+   {
+    "item": "11 mesh",
+    "low": 0.0,
+    "high": 0.0,
+    "basis": "not bounded: ladder run missing"
+   }
+  ],
+  "not_added": {
+   "boundary-conditions": 2.500037,
+   "roundoff": 4.414184822168525e-06,
+   "solver-algebraic": 0.002621
+  },
+  "flow_m3_s": "0.006103368669997912",
+  "bypass_fraction": "0.7299673231634084",
+  "mesh": {
+   "elements": "46008",
+   "vertices": "16322",
+   "energy_relative_closure": "0.000000008002550299357821"
+  },
+  "verdict": "INDETERMINATE",
+  "run_id": "ca56c75777e27516ed03d79c6b9955e44f7aa3929decf7925e242583ea90c0fe",
+  "code_version": "fs-cli 0.0.1; project workspace 1111111111111111111111111111111111111111"
+ },
+ "ratio_B_over_A": 0.57230477301349,
+ "runs_in_log": [
+  "pf7-flow-high",
+  "pf7-flow-low",
+  "pf7-nominal",
+  "pf7-share-high",
+  "pf7-share-low",
+  "rf7-flow-high",
+  "rf7-flow-low",
+  "rf7-nominal",
+  "rf7-share-high",
+  "rf7-share-low"
+ ],
+ "log_notes": [
+  "=== workdir /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz",
+  "=== binary /data/tmp/rch/frankensim/.rch-target-ts1-pool-9aa559a581e1827b42870599c6ccd310/release/frankensim: frankensim 0.0.1 (unknown unknown, provenance=unavailable, target=x86_64-unknown-linux-gnu, profile=release, features=cooling-design,thermal-verification, build_hash=5c4ebfb75a1489ef24f9fffafbc2c484ada0539596c502c7ab80c50fbccef114)",
+  "=== host Linux x86_64, 64 cores; parent age 1741 s; pin 'taskset -c 0-7'",
+  "583ce1469f3c51f9477134e9694163015cbb66014cd214550b74f8c9efb6e612  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/geom/rf7.stl",
+  "3c9662565198d7d8e233db4c5f3e73ad9978613815820889d59a0a16880113e5  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/geom/pf7.stl",
+  "=== card 0de61c4ab80df751b821ff8a97302992d3a94db3cc58f61801f8941e48736f0e state alsi12-cast-blind-2026/solid/investment cast, as cast rev 0",
+  "=== source-hash rf7 b843ffee4b34a760",
+  "=== source-hash pf7 e1c6df5725360788",
+  "c7d6273a7cf6ba56593416359f48375d5f16f7d41081029b7f3b5b973880db97  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/pf7-flow-high.fsim",
+  "a38fa0af93c7399739ef599943653bc5cacb0c7b5e12258c56561961d46003bf  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/pf7-flow-low.fsim",
+  "6b168a487d717fae89641ab04c396da4d17ef88c077e8fa674789455bc75ad68  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/pf7-ladder.fsim",
+  "837bc7b0e20a2a2a3fa362df21d3a2728f2a2eb00e79520a40de74d3cecca4de  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/pf7-nominal.fsim",
+  "6e0b460f091e500a44972338c45f5171465492c5705f5cacf9dad37a7193f61b  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/pf7-share-high.fsim",
+  "d7766e09d6c5988eafed397662c3c3bc4c42bbd8bd70a5332d0e8008f4f2ad03  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/pf7-share-low.fsim",
+  "923a362e806a7a016405eb367874e40ec4ecaa3efc8a6e5c31ba4934d173c635  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/rf7-flow-high.fsim",
+  "f1b11b6d72987e4223e264bff3f3e4fb3d9445d94acf98d4e1344d18daf519d4  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/rf7-flow-low.fsim",
+  "66465d6b9e351a3b50699d1813af842a109a55abcac3d232b0523975bd278fa1  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/rf7-ladder.fsim",
+  "57c7ee5b6d9096bcda1cb644ccf2aaf6e80b55586c6e62f5de7c0d0bc431b257  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/rf7-nominal.fsim",
+  "38a936392a42cba27c3979c1c66227ef771bbc3beb2809aebc248f781aaf0e59  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/rf7-share-high.fsim",
+  "bb90d7df1e3850f71904e378fec0fd7bcb4f6a524157c413deb1d490d999489c  /data/tmp/rch/frankensim/paired-626ad06306e9c9cf7987c35334a7d7b0/frankensim/.rch-tmp/blind-heatsink.9CaBbz/fsim/rf7-share-low.fsim"
+ ]
+}

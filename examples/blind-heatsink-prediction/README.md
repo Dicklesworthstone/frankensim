@@ -53,3 +53,39 @@ from a pool that merges points closer than 1e-7 mm, and the closure check runs o
 ring and the strip beside the cell block computed some points along two routes that printed differently in the
 last digit, so the importer found 72 open edges in `pf7.stl`. `rf7.stl` is byte-identical; in `pf7.stl`
 69 coordinates move by at most 1e-11 m and no volume changes.
+
+## Prediction
+
+Committed before anyone opened the sealed measured values. `analyze.py` applies the rule of `ASSUMPTIONS.md`
+to the runs in `results/run.log` and writes `results/predictions.json` and `results/predictions.md` (each
+item's low and high excursion and where it comes from).
+
+| Case | R (K/W) | Outer interval | RSS band | Items without a number |
+|---|---|---|---|---|
+| A: RF-7 plate fins, 3.7 m/s | 1.489 | 0.580 to 2.155 | 0.914 to 1.820 | 11 mesh |
+| B: PF-7 in-line pins, 3.3 m/s | 0.852 | 0.414 to 1.519 | 0.640 to 1.270 | 4 faces, 11 mesh |
+
+R(B) / R(A) = 0.572.
+
+What the intervals leave out, each counted as zero, as `ASSUMPTIONS.md` says of missing runs:
+- Mesh (item 11), both cases: neither refinement-ladder run finished. RF-7's ladder was refused at rung 2
+  (83,072 tets): the conduction solve's Krylov iteration stopped at a relative residual of 0.39 after 20,040
+  iterations (tolerance 1e-8). PF-7's ladder ran last and was stopped after 282 s, all that was left of the
+  job's hour once the build (1741 s) and the other cases had run; its own limit is 1,800 s. The nominal meshes
+  have 1,298 tets for RF-7 and 46,008 for PF-7, so RF-7's mesh error is the larger unknown.
+- Faces (item 4), case B: moving PF-7's surfaces outward by the declared offset collapses tet 18619 below a
+  tenth of its volume, so the solver gives that term no number.
+
+The engine's own verdict for both cases is INDETERMINATE: the model-form error is not measured. Not added, as
+stated in advance: the inlet temperature envelope (`boundary-conditions`, 2.50 K), which moves the inlet and
+the base together.
+
+How it ran: one release binary built by rch on a remote Linux machine (Linux x86_64, 64 cores, runs pinned to
+8 cores) from the clean source tree of commit `a7e80e8f5d`, which is this folder on top of the engine of main
+plus 16 engine commits that were still being checked for landing (listed on the bead). A binary built from a
+main without those commits gives other numbers. STL sha256: rf7 `583ce1469f3c51f9...`, pf7
+`3c9662565198d7d8...`. Energy closure of the nominal solves: 8.9e-09 (RF-7) and 8.0e-09 (PF-7), relative.
+
+`analyze.py` went on the bead as sha256 `0c3140f2...` before the runs returned. That copy stopped at PF-7's
+geometry term, which has no number. The copy here (`ed0a9630...`) adds one branch: such a term counts zero and
+is listed, the rule item 11 already had. Nothing else changed.
