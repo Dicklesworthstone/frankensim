@@ -87,11 +87,12 @@ let arrows=true,grid=false,contact=true,strikeGain=1,caption=()=>{};
 let player:Player|undefined,company=true;
 const study:Study={detail:"both",layer:"skin"};
 const focus:Record<Station,Framing>={kit:"hands",timpani:"mallets",bongos:"palms"};
-const detailName:Record<Detail,string>={both:"Both hands",left:"Left hand",right:"Right hand",foot:"Kick foot",hat:"Hi-hat foot"};
+const detailName:Record<Detail,string>={figure:"Full figure",both:"Both hands",left:"Left hand",right:"Right hand",foot:"Kick foot",hat:"Hi-hat foot"};
+const portrait:Record<Station,Framing>={kit:"drummer",timpani:"timpanist",bongos:"bongosero"};
 const featureStation=():Station=>feature.id==="martillo"?"bongos":feature.id==="bach-timpani"?"timpani":"kit";
 let liveStudy=false;
 const feet=()=>study.detail==="foot"||study.detail==="hat";
-const framingFor=(station:Station):Framing=>study.detail==="both"?focus[station]:
+const framingFor=(station:Station):Framing=>study.detail==="figure"?portrait[station]:study.detail==="both"?focus[station]:
   station==="bongos"&&study.detail==="left"?"thumb":station==="bongos"&&study.detail==="right"?"fingers":study.detail;
 const track=()=>study.detail==="left"||study.detail==="right"?sticks?.centre(study.detail):undefined;
 const cache=new Map<string,Promise<Take>>();
@@ -118,6 +119,7 @@ function current(sample:number){
 }
 
 function forDetail(){
+  if(study.detail==="figure")return take()!.meta.strokes;
   return take()!.meta.strokes.filter(s=>study.detail==="both"?s.limb!=="foot":
     study.detail==="hat"?s.piece==="hihat":study.detail==="left"?s.limb==="left"||s.limb==="thumb":s.limb===study.detail);
 }
@@ -253,7 +255,7 @@ function bodyTools(parent:HTMLElement,station:Station,playing=false){
     for(const l of ["skin","tendons","bones"] as const)
       layers.append(add(l[0]!.toUpperCase()+l.slice(1),study.layer===l,()=>{study.layer=l;}));
     parent.replaceChildren(parts);
-    if(!playing||liveStudy)parent.append(layers);
+    if((!playing||liveStudy)&&study.detail!=="figure")parent.append(layers);
   }
   refresh();
 }
@@ -286,7 +288,8 @@ function tools(){
   if(view==="player"){
     bodyTools(box,featureStation());
     write("probe",study.detail==="both"?"Hands at work":detailName[study.detail]);
-    write("lesson",study.detail==="hat"?"The left foot pulls the two cymbals together. Read the force on the rod alongside the contact between the cymbals. The ankle follows the pedal.":
+    write("lesson",study.detail==="figure"?"Watch the shoulders turn and the arms reach. Drag to see the other side. Choose a hand or foot to see its tendons and bones.":
+      study.detail==="hat"?"The left foot pulls the two cymbals together. Read the force on the rod alongside the contact between the cymbals. The ankle follows the pedal.":
       study.detail==="foot"?"The ball of the foot compresses against the pedal. A quarter of the beater’s travel is felt at the foot. The graph follows the beater until it reaches the film.":
       featureStation()==="bongos"?"The left thumb rests on the small head to shorten its ring. Two fingertips can land just 2 ms apart. The right hand answers near the rim. Watch the approach, then inspect the contact.":
       "The fingers close against the thumb and turn the shaft. The tip outruns the hand. Watch the approach, then inspect the contact to see how the stroke ends.");
@@ -314,7 +317,7 @@ function tools(){
   for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
   const mo=motion(),scale=(low:string,high:string)=>{const s=document.createElement("span");s.append(low,document.createElement("i"),high);return s;};
   const lines:(string|HTMLElement)[]=[];
-  if(view==="player")lines.push(detailName[study.detail]+" · "+study.layer);
+  if(view==="player")lines.push(study.detail==="figure"?"Full figure":detailName[study.detail]+" · "+study.layer);
   else if(view==="spectrum")lines.push("dB re 1 Pa · Hz · the left of the two points");
   else{
     if(view==="air"&&mo)lines.push(scale("Air: thinner",`denser than the room’s · ±${unit(2*mo.head.air.peak_rms_pa,"Pa")}`));
@@ -692,9 +695,9 @@ function release(by:string|number){
   if(holding.delete(by)&&!holding.size)live?.hold(false);
 }
 function paintLive(l:LiveSet){
-  const now=performance.now();
+  const now=l.soundingFrame;
   let i=l.hits.length-1;
-  while(i>=0&&l.hits[i]!.at>now)i--;
+  while(i>=0&&l.hits[i]!.frame>now)i--;
   const h=l.hits[i];
   if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${names[h.piece]} · ${h.v.toFixed(2)} m/s`
     +(h.peakN?` · ${unit(h.peakN,"N")} peak`:""));

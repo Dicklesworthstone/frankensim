@@ -1,5 +1,8 @@
 import {test} from "bun:test";
 import assert from "node:assert/strict";
+import {Quaternion,Vector3 as V} from "three";
+import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
+import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,RATE,type Meta,type Stroke} from "../src/drums/trace";
 
 // Two independent shapes. Each moves exactly one point of the surface.
@@ -32,4 +35,41 @@ test("Show peak selects the first maximum in the right strike, ignoring the posi
   const m=trace();
   assert.equal(m.peakFrame(0),201);assert.equal(m.peakForce(0),3.5);
   assert.equal(m.peakFrame(1),242);assert.equal(m.peakForce(1),3);
+});
+
+test("Leaning for a far strike keeps both arm lengths and the hip pivot",()=>{
+  const hip=new V(0,0,0),shoulder=new V(190,510,0),wrist=new V(480,290,-635);
+  const turn=leanFor(hip,shoulder,wrist,525,Math.PI/3);
+  const socket=shoulder.clone().applyQuaternion(turn);
+  assert.ok(Math.abs(socket.distanceTo(wrist)-525)<1e-8);
+  assert.ok(Math.abs(socket.distanceTo(hip)-shoulder.distanceTo(hip))<1e-8);
+  const arm=playingArm(wrist,socket,new Quaternion(),new V(430,0,80),.65);
+  assert.ok(arm.shoulder.equals(socket));
+  assert.ok(Math.abs(arm.elbow.distanceTo(wrist)-adult.forearm_fraction*adult.stature_mm)<1e-7);
+  assert.ok(Math.abs(arm.elbow.distanceTo(socket)-adult.upper_arm_fraction*adult.stature_mm)<1e-7);
+});
+
+test("Both landing pads and an opposed thumb meet the moving surface",()=>{
+  const a=new V(-16,10,-3),b=new V(2,10,-4),thumb=new V(26,-49,-.5),down=new V(0,0,-1);
+  const plane=PadPlane.through(down,a,[b,thumb],7);
+  for(const p of [a,b,thumb])assert.ok(Math.abs(plane.distance(p))<1e-9);
+  assert.ok(plane.distance(new V(0,0,4))>0);
+  const line=PadPlane.through(down,a,[b,b.clone()],7);
+  assert.ok(Math.abs(line.distance(b))<1e-9);
+  assert.equal(line.down.y,0);
+});
+
+test("Damping lays three fingers on the tilted skin while thumb and index hold the mallet",()=>{
+  const hand=balance(7),down=new V(.02,-.05,-1).normalize();
+  const {grasp}=layFingers(hand,false,1,down);
+  assert.equal(hand.shaft,grasp.shaft);
+  for(const [i,r] of grasp.rays.entries()){
+    const before=hand.rays[i]!;
+    if(i<2)assert.equal(r,before);
+    else assert.ok(Math.abs(grasp.solid!.distance(r.joints[3])-r.pad)<1e-6);
+    for(let j=1;j<4;j++){
+      const distance=(p:typeof r)=>p.joints[j]!.distanceTo(p.joints[j-1]!);
+      assert.ok(Math.abs(distance(r)-distance(before))<1e-6);
+    }
+  }
 });

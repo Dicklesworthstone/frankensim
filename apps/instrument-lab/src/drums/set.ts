@@ -4,6 +4,7 @@
 import * as T from "three";
 import {assemble,bar,drawing,group,line,material,mesh,peg,tau,up,v} from "../steinwayCraft";
 import geometry from "./geometry.json";
+import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 import {Section,type Hollow} from "./air";
 import {packedNormals} from "../packedNormals";
 
@@ -618,7 +619,8 @@ export function buildSet(parent:T.Object3D){
   footOnHat(0);
   const throne=assemble(g,h=>{
     // The drummer sits on the front half of the seat.
-    const x=geometry.players.kit[0]!-.03,z=geometry.players.kit[2]!+.09;
+    const offset=controller.posture.kitSeatOffsetMm;
+    const x=geometry.players.kit[0]!-.03+.001*offset[0]!,z=geometry.players.kit[2]!+.09+.001*offset[2]!;
     lathe(h,m.rubber,[[.004,.466],[.14,.466],[.156,.470],[.165,.479],[.170,.492],[.1705,.506],[.168,.520],[.162,.533],[.152,.543],[.138,.550],[.118,.554],[.09,.555],[.05,.553],[.004,.552]],96).position.set(x,0,z);
     tripod(h,m,x,z,.8,.25,.24);peg(h,m.chrome,v(x,.28,z),v(x,.47,z),.0127,.0127,20);
   });

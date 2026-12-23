@@ -6,7 +6,8 @@ import {mallet,stick,type DrumSet,type Piece} from "./set";
 import {RATE,clamp,type Stroke,type Take} from "./trace";
 import {padPlace,type LiveSet,type Station} from "./live";
 import {preparationMs,pressBoard,rehearse,type Launch,type Load} from "../anatomy/impactDrive";
-import {driveOf} from "./technique";
+import {driveOf,wristSeconds} from "./technique";
+import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),UP=v(0,1,0);
 export type Side="left"|"right";
@@ -19,16 +20,17 @@ export const BREADTH=.19;
 export const chest=(s:Station)=>v(...geometry.players[s] as [number,number,number]);
 
 /** Where one hand meets a surface: the point, the surface's normal, and whether the thumb is what lands. */
-export type Touch={at:T.Vector3;normal:T.Vector3;thumb:boolean;pair?:T.Vector3;lift:number};
+export type Touch={at:T.Vector3;normal:T.Vector3;thumb:boolean;pair?:T.Vector3;lift:number;pairLift:number};
 type Work={load?:Load};
+type Damper={at:T.Vector3;normal:T.Vector3;weight:number};
 /** What a hand is doing: holding a stick, given by its tip and direction, or on its way between two touches. */
 export type Reach=Work & (
-  {tool:"stick"|"mallet";tip:T.Vector3;back:T.Vector3;damper?:{at:T.Vector3;weight:number}}|
+  {tool:"stick"|"mallet";tip:T.Vector3;back:T.Vector3;damper?:Damper}|
   {tool:"hand";from:Touch;to:Touch;share:number;up:number;rest?:Touch;weight:number;support:number;spread:number});
 type Tip=Pick<Stroke,"piece"|"x"|"y"|"t"|"v">&{n?:number};
 type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;pair?:Tip;source?:Stroke};
 const smooth=(x:number)=>{const u=clamp(x,0,1);return u*u*(3-2*u);};
-const mm=.001;
+const mm=.001,posture=controller.posture;
 const command=new WeakMap<Stroke,Launch>();
 export function rehearsal(s:Stroke){
   let drive=command.get(s);
@@ -61,19 +63,32 @@ type Laid={way:T.Vector3;rise:number;share:number};
 /** The way from a tip to the butt of its stick. The arm comes from beside the body, the stick lies across the
  *  palm and points 20 degrees further inwards; the hand keeps its height and the tip rises above it before a stroke. */
 function aim(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,arc:number,length:number,laid?:Laid){
-  const s=side==="left"?-1:1,back=chest(station).add(v(s*(BREADTH+.06),0,.15)).sub(tip);
-  back.y=0;back.normalize().applyAxisAngle(UP,s*.35);
+  const s=side==="left"?-1:1,shoulder=chest(station).add(v(s*BREADTH,0,0)).sub(tip);
+  // Extend the implement in line with the arm for a far reach. A
+  // tangent aligned with the shoulder also keeps the butt beside the
+  // wrist when the stick reaches across to the far side of a cymbal.
+  const [near,far]=posture.extendArmMm as [number,number];
+  const reach=smooth((shoulder.length()*1000-near)/(far-near));
+  // Turn the forearm across the front of the chest as the right hand
+  // reaches for the hats (or the left crosses to the floor tom).
+  const [start,end]=posture.crossBodyMm as [number,number];
+  const cross=station==="kit"?smooth((s*shoulder.x*1000-start)/(end-start)):0;
+  const angle=.35+cross*T.MathUtils.degToRad(posture.crossTurnDeg);
+  const back=shoulder.clone().add(v(s*.06,0,.15)).setY(0).normalize().applyAxisAngle(UP,s*angle);
+  const toward=shoulder.normalize(),slope=clamp(toward.dot(normal),.18,.60);
+  back.lerp(toward.projectOnPlane(normal).normalize(),reach);
   if(laid)back.lerp(laid.way,laid.share);
   back.addScaledVector(normal,-back.dot(normal)).normalize();
-  const hand=laid?.052+(laid.rise*length-.052)*laid.share:.052;
+  const high=T.MathUtils.lerp(.052,length*slope,reach);
+  const hand=laid?T.MathUtils.lerp(high,laid.rise*length,laid.share):high;
   const rise=clamp((hand-arc)/length,-.88,.6);
   return back.multiplyScalar(Math.sqrt(1-rise*rise)).addScaledVector(normal,rise);
 }
 
 /** Where a hand waits at each station: the piece, a place in units of its radius, and a height [m]. */
 const rests:Record<Station,Record<Side,[Piece,number,number,number]>>={
-  kit:{left:["snare",.1,-.1,.07],right:["hihat",.45,-.45,.08]},
-  timpani:{left:["kettle-low",.1,-.70,.09],right:["kettle-high",-.1,-.70,.09]},
+  kit:{left:["snare",-.23,-.1,.07],right:["snare",.4,-.24,.10]},
+  timpani:{left:["kettle-low",.32,-.56,.09],right:["kettle-high",-.32,-.56,.09]},
   bongos:{left:["bongo-macho",-.1,.3,.03],right:["bongo-macho",.5,-.7,.05]},
 };
 
@@ -82,7 +97,7 @@ export class Sticks{
   private readonly paths:Record<Side|"foot",Blow[]>={left:[],right:[],foot:[]};
   private readonly normal=v();
   private trueScale=false;
-  private strokes:Stroke[]=[];
+  private liveTime?:number;
   /** The hands as last drawn, for the player who holds them. */
   readonly hands:Record<Side,Reach|null>={left:null,right:null};
   station:Station="kit";
@@ -95,8 +110,9 @@ export class Sticks{
   }
   take(take:Take|null){
     for(const list of Object.values(this.paths))list.length=0;
-    this.strokes=take?.meta.strokes??[];
-    for(const s of this.strokes){
+    this.liveTime=undefined;
+    const strokes=take?.meta.strokes??[];
+    for(const s of strokes){
       const path=this.paths[s.limb==="thumb"?"left":s.limb],last=path.at(-1);
       // Two pads of the same hand arrive separately. Keep both points
       // and contact times without sending the whole hand 18 mm in 2 ms.
@@ -106,9 +122,9 @@ export class Sticks{
         command.set(s,last.launch);
         continue;
       }
-      path.push({...s,launch:rehearsal(s),source:s});
+      path.push({...s,t:Math.round(s.t*RATE)/RATE,launch:rehearsal(s),source:s});
     }
-    if(this.strokes[0])this.station=stationOf(this.strokes[0].piece);
+    if(strokes[0])this.station=stationOf(strokes[0].piece);
   }
   /** Where a stroke lands, in the room, `up` metres above the surface. */
   place(s:Pick<Stroke,"piece"|"x"|"y">,up:number,out:T.Vector3){
@@ -131,7 +147,9 @@ export class Sticks{
     // for the last part of the approach, never postpone an impact.
     const gap=a&&b?b.t-a.t-end:1;
     const run=Math.max(.001,Math.min(take?preparationMs*mm:.022,.52*gap));
-    const share=a&&b?smooth((after-end)/clamp(gap-run,.001,.31)):0;
+    // Lateral travel continues during the descent. Stopping it before
+    // the swing would halve the time available to cross a fast fill.
+    const share=a&&b?smooth((after-end)/clamp(gap,.001,.31)):0;
     const drive=b&&before<=run?b:a??b!;
     const phase=drive===b?before*1000:Math.max(0,after-end)*1000;
     const load=drive.launch.at(phase);
@@ -169,13 +187,13 @@ export class Sticks{
     return{a,b,y:high,arc:high-(lead*up+(1-lead)*.28*y),load,share,spread:0};
   }
   /** Put a stick or a mallet in the room and say where it is held. */
-  private wield(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,arc:number,load?:Load,laid?:Laid,damper?:{at:T.Vector3;weight:number}){
+  private wield(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,arc:number,load?:Load,laid?:Laid,damper?:Damper){
     const kind=station==="timpani"?"mallet":"stick",tool=this.tools[side][kind];
     const back=aim(side,station,tip,normal,arc,GRIP[kind],laid);
     if(damper){
       // The shaft lies across the level palm while the outer fingers
       // touch down. It rises very slightly from butt to tip.
-      const horizontal=back.clone().setY(0).normalize().setY(-.03).normalize();
+      const horizontal=v(side==="left"?-.18:.18,-.03,1).normalize();
       back.lerp(horizontal,damper.weight).normalize();
     }
     const [end,radius]=HEAD[kind],out=normal.clone().addScaledVector(back,-normal.dot(back)).normalize();
@@ -195,7 +213,8 @@ export class Sticks{
   private touch(s:Pick<Stroke,"piece"|"x"|"y">&{pair?:Tip},thumb:boolean):Touch{
     const at=this.place(s,0,v());
     const lift=this.trueScale?this.set.faces[s.piece].lift(s.x,s.y):0;
-    return{at,normal:this.normal.clone(),thumb,lift,pair:s.pair&&this.place(s.pair,0,v())};
+    const pairLift=s.pair&&this.trueScale?this.set.faces[s.piece].lift(s.pair.x,s.pair.y):0;
+    return{at,normal:this.normal.clone(),thumb,lift,pairLift,pair:s.pair&&this.place(s.pair,0,v())};
   }
   private clear(){
     for(const side of sides){this.tools[side].stick.visible=this.tools[side].mallet.visible=false;this.hands[side]=null;}
@@ -203,10 +222,13 @@ export class Sticks{
   /** Both the hand and the sound use the launch assigned to this impact. */
   follow(live:LiveSet){
     this.take(null);this.station=live.station;this.trueScale=true;
+    // Worklet time stops if the context is interrupted. Keep the
+    // approach, second bearing and gaze on that same clock.
+    this.liveTime=live.soundingFrame/RATE;
     for(const hit of live.hits){
-      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.at/1000});
+      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE});
     }
-    this.pose(null,performance.now()/1000,live);
+    this.pose(null,this.liveTime,live);
   }
   show(take:Take|null,sample:number,trueScale=false){
     this.trueScale=trueScale;
@@ -221,29 +243,33 @@ export class Sticks{
       const h=list.length?this.height(list,t,take,wait):undefined;
       const now=h?.a??h?.b,next=h?.b??h?.a;
       const share=h?.share??0,up=h?.y??wait;
-      const free=smooth(Math.min(t-(h?.a?.t??-1),(h?.b?.t??Infinity)-t)/.09);
+      // Wait for the second pad to lift before the hand returns to rest.
+      const last=h?.a?.pair??h?.a,after=t-(last?.t??-1);
+      const free=smooth(Math.min(after-(take?take.meta.touch_frames/RATE:.004),(h?.b?.t??Infinity)-t)/wristSeconds);
       if(this.station==="bongos"){
         const skin=side==="left"?"bongo-macho":"bongo-hembra";
-        const force=take?bearing(take,skin,t):live?.loadOn(skin)??0;
-        const rest=force>0?this.touch({piece:skin,...padPlace[skin]},side==="left"):undefined;
+        const support=take?supportAt(take,skin,t):smooth(live?.handAt(skin)??0);
+        const rest=support>0?this.touch({piece:skin,...padPlace[skin]},side==="left"):undefined;
         const from=this.touch(now??idle,now?.limb==="thumb");
         this.hands[side]={tool:"hand",from,to:this.touch(next??idle,next?.limb==="thumb"),share,
-          up,load:h?.load,spread:h?.spread??0,rest,weight:free*smooth(force/2),support:smooth(force/2)};
+          up,load:h?.load,spread:h?.spread??0,rest,weight:free*support,support};
         continue;
       }
       // `wield` already seats the outer edge of the head on the contact.
       const tip=this.place(now??idle,up,v()),normal=this.normal.clone(),other=this.place(next??idle,up,v());
       // From drum to drum the hand goes over the rims, not through them.
-      const way=Math.min(tip.distanceTo(other),.4);
-      tip.lerp(other,share).y+=way*share*(1-share);
+      const way=Math.min(tip.distanceTo(other),.4),across=Math.abs(other.x-tip.x);
+      const arc=share*(1-share);
+      tip.lerp(other,share).y+=way*arc;
+      if(this.station==="kit")tip.z-=posture.crossSweep*across*arc;
       normal.lerp(this.normal,share).normalize();
       let damper;
       if(this.station==="timpani"){
         const head=side==="left"?"kettle-low":"kettle-high";
-        const force=take?bearing(take,head,t):live?.loadOn(head)??0;
-        if(force>0&&free>0){
-          const place=padPlace[head];
-          damper={at:this.place({piece:head,...place},0,v()),weight:free*smooth(force/2)};
+        const support=take?supportAt(take,head,t):smooth(live?.handAt(head)??0);
+        if(support>0&&free>0){
+          const point=this.touch({piece:head,...padPlace[head]},false);
+          damper={at:point.at.addScaledVector(point.normal,point.lift),normal:point.normal,weight:free*support};
         }
       }
       this.wield(side,this.station,tip,normal,h?.arc??.72*wait,h?.load,
@@ -269,16 +295,32 @@ export class Sticks{
   }
   /** Where the player looks: the strokes within a second of now, the nearest counting most. */
   gaze(sample:number,out:T.Vector3){
-    const t=sample/RATE,at=v();
-    let all=.15;
-    const [piece,x,y]=rests[this.station].left,r=this.set.faces[piece].radius;
-    out.copy(this.place({piece,x:x*r,y:y*r},0,at)).multiplyScalar(all);
-    for(const s of this.strokes){
+    const t=this.liveTime??sample/RATE,at=v();
+    let all=0;
+    out.set(0,0,0);
+    for(const side of sides){
+      const [piece,x,y]=rests[this.station][side],r=this.set.faces[piece].radius;
+      out.addScaledVector(this.place({piece,x:x*r,y:y*r},0,at),.075);all+=.075;
+    }
+    for(const side of sides)for(const s of this.paths[side]){
       const q=(s.t-t-.15)/1.1;
-      if(s.limb==="foot"||Math.abs(q)>=1)continue;
+      if(Math.abs(q)>=1)continue;
       const w=(1-q*q)**2;
       out.addScaledVector(this.place(s,0,at),w);all+=w;
     }
     return out.divideScalar(all);
   }
+}
+
+/** A thumb can bear down in a few ms. Its wrist must already be
+ * there. Approach before a scored onset and lift after release. */
+function supportAt(take:Take,piece:Piece,t:number){
+  if(bearing(take,piece,t)>0)return 1;
+  let distance=Infinity;
+  for(const f of take.meta.forces){
+    if(f.piece!==piece)continue;
+    if(f.t>t){if(f.n)distance=Math.min(distance,f.t-t);break;}
+    if(!f.n)distance=t-f.t-f.ramp;
+  }
+  return smooth(1-distance/wristSeconds);
 }

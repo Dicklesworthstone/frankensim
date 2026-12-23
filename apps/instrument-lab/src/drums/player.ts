@@ -3,8 +3,9 @@
 // between playing positions are kinematic.
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
-import {mirrored,reachFor,suitSleeve,type Grasp} from "../anatomy/graspingArm";
-import {PadPlane,balance,layFingers,looseHand,seatPad,squeeze,strikingHand} from "../anatomy/strikingHand";
+import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
+import {mirrored,suitSleeve,type Grasp} from "../anatomy/graspingArm";
+import {PadPlane,balance,gripRoll,layFingers,leanFor,looseHand,playingArm,seatPad,squeeze,strikingHand} from "../anatomy/strikingHand";
 import {seatedPlayer} from "../anatomy/seated";
 import {Surface,type Layer} from "../celloHands";
 import {oxford} from "../steinwayOxford";
@@ -14,11 +15,12 @@ import {BREADTH,GRIP,chest,sides,type Reach,type Side,type Sticks,type Touch} fr
 import type {Station} from "./live";
 
 type V=T.Vector3;
-export type Detail=Side|"both"|"foot"|"hat";
+export type Detail=Side|"both"|"figure"|"foot"|"hat";
 export type Study={detail:Detail;layer:Layer};
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),UP=v(0,1,0);
 const {sin,cos,sqrt,atan2,acos}=Math,{clamp,smoothstep}=T.MathUtils;
 const THIGH=.232*adult.stature_mm*.001,SHANK=.247*adult.stature_mm*.001;
+const posture=controller.posture,rollLimit=T.MathUtils.degToRad(posture.handleRollDeg);
 const both=(g:Grasp):Record<Side,Grasp>=>({right:g,left:mirrored(g)});
 // The butt end of a stick is 7.15 mm in radius where the hand holds it, a timpani stick's handle 7 mm.
 const stick=both(balance(7.15)),mallet=both(balance(7.0)),open=both(looseHand());
@@ -34,12 +36,19 @@ function turn(a:V,b:V,A:V,B:V){
 type Placed={at:V;turn:T.Quaternion;grasp:Grasp};
 
 /** The hand that holds a stick: the shaft lies in the grasp, the back of the hand is up. */
-function holding(side:Side,r:Extract<Reach,{tip:V}>):Placed{
+function holding(side:Side,r:Extract<Reach,{tip:V}>,joint:V,guide:V):Placed{
   const grasp=squeeze((r.tool==="stick"?stick:mallet)[side],r.load),shaft=grasp.shaft!;
   const q=turn(shaft.along,v(0,0,1),r.back.clone().negate(),UP);
-  const at=r.tip.clone().addScaledVector(r.back,GRIP[r.tool]).sub(shaft.at.clone().multiplyScalar(.001).applyQuaternion(q));
+  const along=r.tip.clone().addScaledVector(r.back,GRIP[r.tool]);
+  const at=along.clone().sub(shaft.at.clone().multiplyScalar(.001).applyQuaternion(q));
+  const wrist=at.clone().multiplyScalar(1000);
+  const arm=playingArm(wrist,joint,q,guide,posture.neutralWeight);
+  const roll=gripRoll(r.back,q,wrist,arm.elbow,rollLimit)*(1-(r.damper?.weight??0));
+  q.premultiply(new T.Quaternion().setFromAxisAngle(r.back,roll));
+  at.copy(along).sub(shaft.at.clone().multiplyScalar(.001).applyQuaternion(q));
   if(r.damper){
-    const {grasp:open,centre}=layFingers(grasp,side==="left",r.damper.weight);
+    const down=r.damper.normal.clone().negate().applyQuaternion(q.clone().invert());
+    const {grasp:open,centre}=layFingers(grasp,side==="left",r.damper.weight,down);
     const shift=r.damper.at.clone().sub(centre.multiplyScalar(.001).applyQuaternion(q)).sub(at).multiplyScalar(r.damper.weight);
     r.tip.add(shift);at.add(shift);
     return{at,turn:q,grasp:open};
@@ -100,8 +109,15 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
   const gap=a.grasp.rays[2]!.joints[3].clone().sub(a.grasp.rays[1]!.joints[3]);
   const lead=here.thumb?0:here.pair&&gap.dot(local(here.pair).sub(local(here.at)))<0?2:1;
   const other=lead===2?1:2;
-  const face=here.at.clone().lerp(r.rest?.at??here.at,r.weight);
-  const plane=local(face).dot(down)-1000*T.MathUtils.lerp(here.lift,r.rest?.lift??here.lift,r.weight);
+  const surface=(p:V,lift:number)=>local(p).addScaledVector(down,-1000*lift);
+  const points=[surface(here.at,here.lift)];
+  if(here.pair)points.push(surface(here.pair,here.pairLift));
+  if(r.rest&&r.support){
+    const thumb=surface(r.rest.at,r.rest.lift);
+    if(r.weight===1)points.splice(0,points.length,thumb);
+    else if(thumb.distanceTo(points[0]!)<120)points.push(thumb);
+  }
+  const solid=PadPlane.through(down,points[0]!,points.slice(1),a.grasp.rays[lead]!.pad);
   const rays=a.grasp.rays.map((ray,d)=>{
     const end=ray.joints[3].clone(),curl=r.load?.motion[d]??0;
     // During the sweep each outer joint follows its own digit. As the
@@ -120,14 +136,14 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
       const seat=local(r.rest!.at);
       end.lerp(seat.addScaledVector(down,-ray.pad-1000*r.rest!.lift),r.rest!.thumb?r.support:r.weight);
     }else if(!bearing||r.weight>0){
-      const spare=plane-end.dot(down)-ray.pad;
-      const margin=d?Math.min(10,3+3*Math.abs(d-lead)):6;
-      if(spare<margin)end.addScaledVector(down,spare-margin);
+      const spare=solid.distance(end)-ray.pad;
+      const margin=(d?Math.min(10,3+3*Math.abs(d-lead)):6)*(bearing?r.weight:1);
+      if(spare<margin)end.addScaledVector(solid.down,spare-margin);
     }
     if(end.distanceToSquared(ray.joints[3])<1e-6)return ray;
     return seatPad(left,d,end,bearing||planted?down:ray.normal);
   });
-  return{at,turn:q,grasp:{rays,solid:new PadPlane(down,plane)}};
+  return{at,turn:q,grasp:{rays,solid}};
 }
 
 /** Distance between a point's neighbourhood and the line of sight. */
@@ -136,11 +152,43 @@ function sight(eye:V,far:V,centre:V){
   return eye.clone().addScaledVector(d,t).distanceTo(centre);
 }
 
+/** Lean from the hips. Move the collar, head and both sockets together
+ * instead of borrowing extra reach from one shoulder during a fill. */
+function stance(station:Station){
+  const home=chest(station),spine=.3*adult.stature_mm*.001;
+  const hips=home.clone().addScaledVector(v(0,1,station==="kit"?-.10:-.03).normalize(),-spine);
+  if(station==="kit")hips.add(v().fromArray(posture.kitSeatOffsetMm).multiplyScalar(.001));
+  const tilt=T.MathUtils.degToRad(posture.trunkLeanDeg[station]),up=v(0,cos(tilt),-sin(tilt));
+  return {home,hips,up,mid:hips.clone().addScaledVector(up,spine)};
+}
+
+/** Turn the entire upper body about the hip, including the neck and
+ * coat. Both wrists constrain the same rigid shoulder line. */
+function lean(sticks:Sticks,hips:V,mid:V,across:V){
+  const limit=T.MathUtils.degToRad(posture.extraLeanDeg[sticks.station]),reach=.001*posture.comfortableReachMm;
+  const turn=new T.Quaternion();
+  for(const side of sides){
+    const r=sticks.hands[side];
+    if(!r)continue;
+    const s=side==="left"?-1:1;
+    const socket=mid.clone().addScaledVector(across,s*BREADTH).sub(hips).applyQuaternion(turn).add(hips);
+    let wrist:V;
+    if(r.tool==="hand"){
+      wrist=r.from.at.clone().lerp(r.to.at,r.share).add(v(s*.06,.045+.4*Math.max(0,r.up),.13));
+      if(r.rest)wrist.lerp(r.rest.at.clone().add(v(s*.09,.035,.10)),r.weight);
+    }else{
+      wrist=r.tip.clone().addScaledVector(r.back,GRIP[r.tool]+.09);
+      if(r.damper)wrist.lerp(r.damper.at.clone().add(v(-s*.09,.067,.10)),r.damper.weight);
+    }
+    turn.premultiply(leanFor(hips,socket,wrist,reach,limit));
+  }
+  return new T.Quaternion().rotateTowards(turn,limit);
+}
+
 function body(parent:T.Object3D,station:Station,set:DrumSet){
-  const root=new T.Group(),mid=chest(station),seated=station==="kit";root.name="Player";parent.add(root);
-  const up=v(0,1,seated?-.10:-.03).normalize(),right=v(1,0,0),front=up.clone().cross(right).normalize();
+  const root=new T.Group(),seated=station==="kit";root.name="Player";parent.add(root);
+  const {home,hips,up,mid}=stance(station),right=v(1,0,0),front=up.clone().cross(right).normalize();
   const offset=(x:number,y:number,z:number)=>v().addScaledVector(right,x).addScaledVector(front,y).addScaledVector(up,z);
-  const hips=mid.clone().addScaledVector(up,-.3*adult.stature_mm*.001);
 
   // Shoes first: on the two pedals, or flat on the floor.
   const shoes=sides.map((_,i)=>{const g=new T.Group();root.add(g);oxford(g,{bronze:set.m.chrome},i?1:-1);return g;}) as [T.Group,T.Group];
@@ -157,7 +205,7 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
     tread(0,v(hat.x,.041,hat.z+.285),set.hatBoard.rotation.x,.03);
   };
   if(seated)step();
-  else for(const k of [0,1] as const)tread(k,v(mid.x+(k?.12:-.12),.0006,mid.z-.02+(k?.04:-.03)),0);
+  else for(const k of [0,1] as const)tread(k,v(home.x+(k?.12:-.12),.0006,home.z-.02+(k?.04:-.03)),0);
 
   // Two links from the hip to the ankle; the knee bends forwards and a little out.
   const knees:V[]=[],shins:V[]=[];
@@ -182,8 +230,11 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
   const small=new T.Group();small.scale.setScalar(.001);root.add(small);
   const hands={left:strikingHand(small,true),right:strikingHand(small,false)};
   const cloth=()=>({whole:new Surface(small,.86,false,true,0xffffff,5200),faded:new Surface(small,.86,true,false,0xffffff,3200)}),sleeves={left:cloth(),right:cloth()};
-  const torso=root.children.filter(c=>c!==small),head=root.getObjectByName("Portrait");
-  const brow=mid.clone().add(offset(0,.05,.31)),chestAt=mid.clone().add(offset(0,.02,-.16)),far=v(),eye=v(),look=v();
+  const torso=root.children.filter(c=>c!==small);
+  const trunk=root.getObjectByName("Shoulder study")!;
+  const brow=mid.clone().add(offset(0,.05,.31)),chestAt=mid.clone().add(offset(0,.02,-.16)),eye=v(),look=v();
+  const target=seated?places.snare.at:station==="timpani"?places["kettle-low"].at.clone().lerp(places["kettle-high"].at,.5):
+    places["bongo-macho"].at.clone().lerp(places["bongo-hembra"].at,.5);
 
   const footView=new T.Group(),foot=new T.Group(),shin=new T.Group();
   root.add(footView);footView.add(foot,shin);
@@ -217,33 +268,43 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
         return;
       }
       // The upper body turns a little towards the drum in play.
-      const to=gaze.clone().sub(mid),yaw=clamp(.32*atan2(to.x,Math.max(.25,-to.z)),-.4,.4),across=v(cos(yaw),0,sin(yaw));
-      // The body never stands between the viewer and the drums; then only the forearms are left, fading out.
-      camera.getWorldPosition(eye);far.copy(gaze);
-      const clear=sight(eye,far,chestAt)>.36&&eye.distanceTo(chestAt)>.62&&
-        !legs.some(p=>eye.distanceTo(p)<.6&&(eye.distanceTo(p)<.24||sight(eye,far,p)<.2));
+      const to=gaze.clone().sub(home),yaw=clamp(.32*atan2(to.x,Math.max(.25,-to.z)),-.4,.4);
+      const across=v(cos(yaw),0,0).addScaledVector(front,-sin(yaw));
+      const rotation=lean(sticks,hips,mid,across),back=rotation.clone().invert();
+      trunk.quaternion.copy(rotation);
+      trunk.position.copy(hips).applyQuaternion(rotation).negate().add(hips);
+      const point=(p:V)=>p.clone().applyQuaternion(rotation).add(trunk.position);
+      const localPose=(p:V)=>p.sub(trunk.position).applyQuaternion(back);
+      // Decide from the fixed playing area, never the moving gaze. In
+      // a fixed view a glance across the drums cannot hide the player.
+      camera.getWorldPosition(eye);
+      const figure=study?.detail==="figure",layer=figure?"skin":study?.layer??"skin";
+      const clear=eye.distanceTo(chestAt)>.62&&eye.distanceTo(brow)>.42&&
+        (eye.z<chestAt.z||sight(eye,target,chestAt)>.36&&sight(eye,target,brow)>.24)&&
+        !legs.some(p=>eye.distanceTo(p)<.6&&(eye.distanceTo(p)<.24||sight(eye,target,p)<.2));
+      const bodyVisible=figure||clear&&(!study||study.detail==="both"&&layer==="skin");
       for(const side of sides){
-        const s=side==="left"?-1:1,reach=sticks.hands[side],shoulder=mid.clone().addScaledVector(across,s*BREADTH);
-        const hand=hands[side],{whole,faded}=sleeves[side],sleeve=clear||study?whole:faded;
+        const s=side==="left"?-1:1,reach=sticks.hands[side],shoulder=point(mid.clone().addScaledVector(across,s*BREADTH));
+        const hand=hands[side],{whole,faded}=sleeves[side],sleeve=bodyVisible?whole:faded;
         whole.begin();faded.begin();
-        hand.group.visible=!!reach&&(!study||study.detail==="both"||study.detail===side);
+        hand.group.visible=!!reach&&(figure||!study||study.detail==="both"||study.detail===side);
         if(reach&&hand.group.visible){
-          const p=reach.tool==="hand"?reaching(side,sticks.station,reach):holding(side,reach);
-          const wrist=p.at.clone().multiplyScalar(1000),joint=shoulder.clone().multiplyScalar(1000);
-          const guide=joint.clone().add(v(s*330,-420,120));
-          const arm=reachFor(wrist,joint,guide);
+          const joint=shoulder.clone().multiplyScalar(1000),guide=v().fromArray(posture.elbowGuideMm);
+          guide.x*=s;guide.add(joint);
+          const p=reach.tool==="hand"?reaching(side,sticks.station,reach):holding(side,reach,joint,guide);
+          const wrist=p.at.clone().multiplyScalar(1000);
+          const arm=playingArm(wrist,joint,p.turn,guide,posture.neutralWeight);
           hand.group.position.copy(wrist);hand.group.quaternion.copy(p.turn);
           const inverse=p.turn.clone().invert(),local=(x:V)=>x.clone().sub(wrist).applyQuaternion(inverse);
-          hand.pose(p.grasp,local(arm.elbow),local(arm.shoulder),reach.load,study?.layer??"skin");
-          if(!study||study.layer==="skin")suitSleeve(sleeve,wrist,arm.elbow,arm.shoulder,v(1,0,0).applyQuaternion(p.turn),!study&&!clear);
+          hand.pose(p.grasp,local(arm.elbow),local(arm.shoulder),reach.load,layer);
+          if(layer==="skin")suitSleeve(sleeve,wrist,arm.elbow,arm.shoulder,v(1,0,0).applyQuaternion(p.turn),!bodyVisible);
           pose[side].shoulder.copy(arm.shoulder).multiplyScalar(.001);pose[side].elbow.copy(arm.elbow).multiplyScalar(.001);
         }else{pose[side].shoulder.copy(shoulder);pose[side].elbow.copy(shoulder).add(v(0,-.3,0));}
+        localPose(pose[side].shoulder);localPose(pose[side].elbow);
         whole.finish();faded.finish();
       }
-      const bodyVisible=clear&&(!study||study.detail==="both"&&study.layer==="skin");
       for(const part of torso)part.visible=bodyVisible;
-      sit(bodyVisible?pose:undefined,look.copy(gaze));
-      if(head)head.visible=bodyVisible&&sight(eye,far,brow)>.24&&eye.distanceTo(brow)>.42;
+      sit(bodyVisible?pose:undefined,localPose(look.copy(gaze)));
     }};
 }
 

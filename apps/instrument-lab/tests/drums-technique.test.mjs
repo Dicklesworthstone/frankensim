@@ -67,6 +67,15 @@ function player(station="kit"){
   return {hits,loads,info,p,port,m:port("1")};
 }
 
+test("The outer cymbals and the low bongo have a near hand when both hands are free",()=>{
+  const kit=player();
+  kit.m(0x99,49,76);kit.m(0x99,51,76);
+  assert.deepEqual(kit.hits.map(h=>h.limb),["left","right"]);
+  const bongo=player("bongos");
+  bongo.p.down("d",{piece:"bongo-hembra",u:.2,v:.2,speed:1.2});
+  assert.equal(bongo.hits[0].limb,"right");
+});
+
 test("Every live snare velocity makes a different launch, including the quietest ghost notes",()=>{
   const {hits,m}=player();
   let last=0;
@@ -224,7 +233,10 @@ test("The three fingers free of the fulcrum change the contact patch only",()=>{
   for(const note of ["a2","d3"]){
     const raw=readFileSync(new URL(`../../../data/instruments/descriptions/drums/kettle-73cm-${note}.tsv`,import.meta.url),"utf8");
     const grip=threeFingers(raw);
-    const ordinary=(s)=>s.split("\n").filter(l=>!/^pad\.(mass|radius|contact)\t/.test(l));
+    const ordinary=(s)=>s.split("\n").filter(l=>!/^pad\.(mass|radius|contact|place)\t/.test(l));
+    const {x,y}=restPosition(raw),near=restPosition(grip);
+    assert.equal(near.x,0);
+    assert.equal(near.y,-Math.hypot(x,y));
     assert.deepEqual(ordinary(grip),ordinary(raw));
     assert.match(grip,/^pad.mass\t0.12\t/m);
     assert.match(grip,/^pad.radius\t0.02625\t/m);

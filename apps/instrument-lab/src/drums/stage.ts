@@ -20,7 +20,7 @@ const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../../fran
 
 export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"cymbals"|"timpani"|"bongos"|
   "batter"|"tom-12"|"tom-14"|"kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra"|
-  "hands"|"mallets"|"palms"|"left"|"right"|"fingers"|"thumb"|"foot"|"hat";
+  "drummer"|"timpanist"|"bongosero"|"hands"|"mallets"|"palms"|"left"|"right"|"fingers"|"thumb"|"foot"|"hat";
 type Shot={focus:T.Vector3;span:number;width:number;yaw:number;tilt:number;angle:number};
 const shot=(x:number,y:number,z:number,span:number,width:number,yaw:number,tilt:number,angle=30):Shot=>({focus:v(x,y,z),span,width,yaw,tilt,angle});
 const head=(p:Piece,span:number,yaw:number,tilt:number):Shot=>({focus:places[p].at.clone(),span,width:span*1.35,yaw,tilt,angle:28});
@@ -43,7 +43,10 @@ const shots:Record<Framing,Shot>={
   cymbals:shot(.08,1.05,-.45,.74,1.52,.10,.86,30),
   timpani:shot(-1.70,.52,-.02,1.06,1.82,2.70,.50,28),
   bongos:shot(1.425,.855,.02,.36,.58,2.62,.45,27),
-  hands:shot(-.18,.81,.15,.72,1.05,-.18,1.13,32),
+  drummer:shot(0,.625,-.06,2.13,2.29,2.36,.42,31),
+  timpanist:shot(-1.69,.82,.22,2.14,2.03,3.65,.20,32),
+  bongosero:shot(1.42,.85,.23,2.04,1.20,2.60,.17,32),
+  hands:shot(-.15,.83,.025,.92,1.16,-.12,1.30,32),
   mallets:shot(-1.70,.96,.30,.69,1.38,3.04,.92,32),
   palms:shot(1.42,1.005,.093,.34,.55,-.20,1.13,32),
   left:shot(-.26,.78,.18,.285,.37,-2.04,.84,28),

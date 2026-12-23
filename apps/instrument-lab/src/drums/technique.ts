@@ -18,11 +18,13 @@ export const driveOf=(piece:string,limb:Limb,twoPads=false):Drive=>limb==="foot"
 export const effort=(drive:Drive,speed:number)=>speed/choice.nominalFullEffort[drive];
 /** The visitor holds a mallet between thumb and index. Seat only the
  * remaining three pads on the vessel's suspension. Keep its supporting
- * hand mass, position, height, tuning and all the acoustic rows. */
+ * hand mass, radial position, height, tuning and all the acoustic rows.
+ * Approach both heads from the player's side (negative y). */
 export function threeFingers(deck:string){
-  const grip=choice.timpaniGrip;
+  const grip=choice.timpaniGrip,{x,y}=restPosition(deck);
   const changes=new Map([
     ["pad.mass",["","hand supporting the three free fingers"]],
+    ["pad.place",["0,"+(-Math.hypot(x,y)),"at the same radius on the player's side"]],
     ["pad.radius",[String(grip.padRadiusM),"three fingertips side by side"]],
     ["pad.contact",[grip.contact.join(","),"three parallel pulp contacts, player in controller.json"]],
   ]);
@@ -74,6 +76,7 @@ const field=(e?:Expression)=>e?.tremolo ? low+(high-low)*e.tremolo : undefined;
 const hat=HIHAT_CLOSED_FORCE_N;
 export const handLoad=(s:Station)=>s==="bongos"?choice.thumbForceN:choice.restForceN;
 export const holdLoad=(s:Station)=>s==="timpani"?choice.timpaniGrip.holdN:handLoad(s);
+export const wristSeconds=.001*choice.posture.wristApproachMs;
 export type Damping="both"|"left"|"right";
 const pairs={bongos:["bongo-macho","bongo-hembra"],timpani:["kettle-high","kettle-low"]} as const;
 
@@ -149,15 +152,17 @@ export function technique(station:Station,actions:Actions){
   function player(input:Attack,frame:number):Limb{
     if(input.limb)return input.limb;
     if(input.piece==="kick")return "foot";
-    const preferLeft=input.piece==="snare"||input.piece==="kettle-low"||
-      (station==="bongos"&&Math.hypot(input.u,input.v)<.5);
+    const preferLeft=input.piece==="snare"||input.piece==="kettle-low"||input.piece==="crash"||
+      (input.piece==="bongo-macho"&&Math.hypot(input.u,input.v)<.5);
     // Search both hands. Charge the remaining recovery time and the
     // cost of letting go of a resting hand. Preserve the usual sticking
     // when a hand has time to return. Simultaneous notes can use both.
     const cost=(left:boolean)=>{
       const last=left?lastLeft:lastRight;
       const rest=station==="kit"?0:pressure.get(pairs[station][left===(station==="bongos")?0:1])??0;
-      return Math.max(0,.115-(frame-last)/rate)+(left===preferLeft?0:.026)+(rest>0?.043:0);
+      const across=left?(input.piece==="ride"||input.piece==="tom-14"):(input.piece==="crash");
+      const travel=across?.026*clamp(1+(left?input.u:-input.u)+input.v,0,3):0;
+      return Math.max(0,.115-(frame-last)/rate)+(left===preferLeft?0:.026)+travel+(rest>0?.043:0);
     };
     return cost(true)<cost(false)?"left":"right";
   }

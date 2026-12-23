@@ -23,6 +23,22 @@
     "CC121": "Return the channel's controls to rest."
   },
   "nominalFullEffort": {"rod": 10, "covered": 6, "finger": 5, "pair": 5, "thumb": 4, "pedal": 4.5},
+  "posture": {
+    "basis": "Study-player choices for posing. The hip stays over the pedals or feet. The elbow favours a neutral wrist while retaining an outward guide. A circular handle allows some roll. These choices do not change the impact point or speed.",
+    "reference": "Ryu et al., Functional ranges of motion of the wrist joint, J Hand Surg Am 1991, PMID 1861019, reports ordinary task ranges. Use them for comparison only. No measurements of these performers.",
+    "trunkLeanDeg": {"kit":8,"timpani":23,"bongos":15},
+    "extraLeanDeg": {"kit":52,"timpani":37,"bongos":30},
+    "crossBodyMm": [55,550],
+    "crossTurnDeg": 30,
+    "crossSweep": 0.65,
+    "kitSeatOffsetMm": [60,0,-110],
+    "wristApproachMs": 90,
+    "extendArmMm": [960,1220],
+    "comfortableReachMm": 525,
+    "handleRollDeg": 24,
+    "neutralWeight": 0.65,
+    "elbowGuideMm": [330, -420, 120]
+  },
   "kitKeysFromC": [36,37,38,40,42,45,46,43,49,51,53,48],
   "flamLeadMs": 32,
   "graceSpeedRatio": 0.42,
@@ -35,7 +51,7 @@
   "timpaniGrip": {
     "technique": "Keep the fulcrum between thumb and index. Lay the three free fingers in the playing area. PASIC 2005, Timpani Fundamentals, Dampening.",
     "source": "https://tsmp.org/band/percussion/pdf/Timpani%20Fundamentals.pdf#page=2",
-    "assumptions": "Estimate three fingertips side by side, each 17.5 mm across, with the cantilevered hand mass and suspension of the ordinary vessel. Three copies of the same 8 mm pulp law as the four-finger contact. The default touch, its time and the firmer full pressure are player choices.",
+    "assumptions": "Estimate three fingertips side by side, each 17.5 mm across, with the cantilevered hand mass and suspension of the ordinary vessel. Three copies of the same 8 mm pulp law as the four-finger contact. Rotate the contact around the head to the near side so the hand can reach it at the original radius. The default touch, its time and the firmer full pressure are player choices.",
     "padRadiusM": 0.02625,
     "contact": [168000000, 2.862, 1.5],
     "holdN": 5,

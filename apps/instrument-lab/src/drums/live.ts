@@ -5,7 +5,7 @@ import {createLiveAudioContext} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,technique,threeFingers,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -74,7 +74,7 @@ type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];aslee
   map?:ReturnType<typeof surfaceMap>;travel?:Float32Array;velocity?:Float32Array;peak:number;missed:number;gap:number;clear?:boolean};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
-export type Hit={piece:Piece;x:number;y:number;v:number;at:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
+export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
   pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
 export class LiveSet{
@@ -91,6 +91,7 @@ export class LiveSet{
   private scoring=new Set<Voice>();
   private readonly player:ReturnType<typeof technique>;
   private readonly forces=new Map<Voice,Bearing>();
+  private readonly wrists=new Map<Voice,Bearing>();
   private readonly lanes=new Map<Voice,Lane>();
   private closed=false;
   private pressed:number;
@@ -112,7 +113,9 @@ export class LiveSet{
   get panel(){return this.player.panel;}
   get linked(){return !!this.midi;}
   get opening(){return this.station==="kit"?1-this.loadOn("hihat")/HIHAT_CLOSED_FORCE_N:0;}
-  loadOn(p:Voice,frame=this.mix?.frame()??0){
+  get soundingFrame(){return this.mix?.frame()??0;}
+  handAt(piece:Vessel){return this.wrists.get(piece)?.at(this.soundingFrame)??0;}
+  loadOn(p:Voice,frame=this.soundingFrame){
     return this.forces.get(p)?.at(frame)??(p==="hihat"?HIHAT_CLOSED_FORCE_N:0);
   }
   /** Permission comes from an explicit MIDI gesture. A previous grant can reconnect silently. */
@@ -323,9 +326,8 @@ export class LiveSet{
     };
     send(x,y,frame,other?undefined:++this.takes);
     if(other)send(other.x,other.y,other.frame,++this.takes);
-    const at=performance.now()+(frame-this.mix!.frame())/48;
-    const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:at*.001+(other.frame-frame)/48000,frame:other.frame};
-    this.hits.push({piece,x,y,v:speed,at,frame,repeat:!!score,limb,launch,pair});
+    const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
+    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair});
     if(score)return;
     // A second arrival of a flam or double can already be waiting
     // while an earlier strike arrives from another pad.
@@ -339,6 +341,17 @@ export class LiveSet{
     let path=this.forces.get(piece);
     if(!path)this.forces.set(piece,path=new Bearing(piece==="hihat"?HIHAT_CLOSED_FORCE_N:0));
     frame=path.set(force,ramp,frame,this.mix?.frame()??0);
+    // Use the available lead for the hand's approach. A change of
+    // pressure while already seated must not lift the wrist again.
+    if(vessel(piece)){
+      let wrist=this.wrists.get(piece);
+      if(!wrist)this.wrists.set(piece,wrist=new Bearing(0));
+      const down=force>0?1:0,now=this.soundingFrame;
+      if((wrist.last?.to??0)!==down){
+        const start=down?Math.max(now,frame-wristSeconds*48000):frame;
+        wrist.set(down,down?Math.min(wristSeconds,(frame-start)/48000+ramp):wristSeconds,start,now);
+      }
+    }
     const lane=this.lanes.get(piece);
     if(lane?.ready)lane.lane.pedal(force,ramp,frame);
     if(piece==="hihat")this.pressed=force;
@@ -377,8 +390,8 @@ export class LiveSet{
   }
   get moving(){
     const frame=this.mix?.frame()??0;
-    return performance.now()-(this.hits.at(-1)?.at??-1e9)<600||[...this.lanes.values()].some(l=>!l.asleep||l.pending.length)
-      ||[...this.forces.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
+    return frame-(this.hits.at(-1)?.frame??-Infinity)<.6*48000||[...this.lanes.values()].some(l=>!l.asleep||l.pending.length)
+      ||[...this.forces.values(),...this.wrists.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){
     this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();

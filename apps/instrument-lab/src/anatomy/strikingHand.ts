@@ -3,8 +3,9 @@
 // The approach and tendon loads are sampled from fs-biomech. Fitting the
 // bones and laying the skin on the bearing here are rendering operations.
 import * as T from "three";
+import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 import {handEnvelope,type Ray} from "./handEnvelope";
-import {holdShaft,openHand,opposing,pads,reaching,type Grasp} from "./graspingArm";
+import {holdShaft,openHand,opposing,pads,reachFor,reaching,type Grasp} from "./graspingArm";
 import {Surface,anatomyLayer,type Layer} from "../celloHands";
 import type {DigitChain} from "../celloAnatomy";
 import type {Load} from "./impactDrive";
@@ -15,6 +16,38 @@ const metres=(p:V)=>p.clone().multiplyScalar(.001);
 const flip=(p:V)=>v(-p.x,p.y,p.z);
 const direction=(a:V,b:V)=>b.clone().sub(a).normalize();
 
+/** Choose the swivel on the two-link arm's elbow circle. The guide is
+ * a preferred posture, in mm. The second target would put the wrist
+ * straight. Projecting their weighted mean minimizes the sum of their
+ * squared distances subject to both link lengths. */
+export function playingArm(wrist:V,shoulder:V,turn:T.Quaternion,guide:V,neutral:number){
+  const back=v(0,-adult.stature_mm*adult.forearm_fraction,0).applyQuaternion(turn);
+  return reachFor(wrist,shoulder,guide.clone().lerp(back.add(wrist),neutral));
+}
+
+/** Smallest rotation at the hip bringing the shoulder within reach
+ * of the wrist. All points and the reach use the same units. */
+export function leanFor(hip:V,shoulder:V,wrist:V,reach:number,limit:number){
+  const turn=new T.Quaternion();
+  if(shoulder.distanceToSquared(wrist)<=reach*reach)return turn;
+  const a=shoulder.clone().sub(hip),b=wrist.clone().sub(hip),axis=a.clone().cross(b);
+  if(axis.lengthSq()<1e-15)return turn;
+  const cos=(a.lengthSq()+b.lengthSq()-reach*reach)/(2*a.length()*b.length());
+  const angle=a.angleTo(b)-Math.acos(T.MathUtils.clamp(cos,-1,1));
+  return turn.setFromAxisAngle(axis.normalize(),T.MathUtils.clamp(angle,0,limit));
+}
+
+/** A round handle is free to roll in the grip. Align the long axis
+ * of the hand and forearm as seen down the shaft, within the player's
+ * pronation allowance. The bearing and the shaft stay put. */
+export function gripRoll(axis:V,turn:T.Quaternion,wrist:V,elbow:V,limit:number){
+  const hand=v(0,-1,0).applyQuaternion(turn).projectOnPlane(axis);
+  const fore=direction(wrist,elbow).projectOnPlane(axis);
+  // Fade the correction when looking straight along the forearm.
+  const angle=Math.atan2(axis.dot(hand.clone().cross(fore)),Math.max(.25,hand.dot(fore)));
+  return T.MathUtils.clamp(angle,-limit,limit);
+}
+
 /** Bearing plane in the hand's own frame. A positive gap is free air. */
 export class PadPlane{
   readonly up:V;
@@ -22,6 +55,24 @@ export class PadPlane{
   readonly offset:number;
   constructor(down:V,offset:number){
     this.down=down;this.offset=offset;this.up=down.clone().negate();
+  }
+  /** A local tangent through the measured supports under the hand.
+   * With two points use the least tilt. Ignore a redundant point
+   * closer to the existing line than a pad radius. */
+  static through(down:V,first:V,others:V[],radius:number){
+    const normal=down.clone();
+    let along:V|undefined;
+    for(const point of others){
+      const tangent=point.clone().sub(first);
+      if(along)tangent.projectOnPlane(along);
+      if(tangent.lengthSq()<radius*radius)continue;
+      normal.projectOnPlane(tangent.normalize());
+      if(along)break;
+      along=tangent;
+    }
+    if(normal.lengthSq()<1e-12)normal.copy(down);
+    normal.normalize();
+    return new PadPlane(normal,normal.dot(first));
   }
   distance(p:V){return this.offset-p.dot(this.down);}
   out(){return this.up;}
@@ -114,12 +165,16 @@ export function squeeze(grasp:Grasp,load?:Load):Grasp{
  * plane. Interpolate link rotations so the bones keep their lengths
  * even in the middle of unfolding. The returned point is the centre
  * of the three bearings at full extension in hand coordinates [mm]. */
-export function layFingers(hand:Grasp,left:boolean,amount:number){
-  const down=v(0,0,-1),centre=v();
+export function layFingers(hand:Grasp,left:boolean,amount:number,down=v(0,0,-1)){
+  const centre=v(),plane=v(0,130,-67).dot(down);
   const rays=hand.rays.map((r,d)=>{
     if(d<2)return r;
     const root=r.joints[0]!,reach=[0,0,62,56,42][d]!;
-    const open=seatPad(left,d,v(root.x,root.y+reach,r.pad-67),down);
+    // Project each centre onto the actual bearing, leaving the distal
+    // pad radius below its bone. The surface may tilt across the palm.
+    const target=v(root.x,root.y+reach,r.pad-67);
+    target.addScaledVector(down,plane-r.pad-target.dot(down));
+    const open=seatPad(left,d,target,down);
     centre.add(open.joints[3]).addScaledVector(down,open.pad);
     if(amount>=1)return open;
     const joints:Ray["joints"]=[root,v(),v(),v()];
@@ -133,7 +188,7 @@ export function layFingers(hand:Grasp,left:boolean,amount:number){
     const normal=r.normal.clone().lerp(down,amount).normalize();
     return{joints,across,normal,pad:r.pad};
   });
-  return{grasp:{...hand,rays},centre:centre.multiplyScalar(1/3)};
+  return{grasp:{...hand,rays,solid:amount===1?new PadPlane(down,plane):hand.solid},centre:centre.multiplyScalar(1/3)};
 }
 
 /** Reconstruct the bones from the tuft centres, not from the patch of
