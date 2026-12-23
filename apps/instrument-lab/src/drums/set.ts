@@ -223,25 +223,30 @@ function staves(seed:number){
   return new T.MeshPhysicalMaterial({map,roughness:.34,clearcoat:.8,clearcoatRoughness:.12});
 }
 
-export function finishes(gold=false){
+const once=<X>(make:()=>X)=>{let made:X|undefined;return ()=>made??=make();};
+/** Every part that the gold edition replaces, film, wire and bronze, also knows its look in gold. */
+export function finishes(){
+  const golden=new Map<T.Material,()=>T.Material>();
+  const either=<M extends T.Material>(plain:M,metal:()=>T.Material)=>{golden.set(plain,once(metal));return plain;};
   const chrome=new T.MeshPhysicalMaterial({color:0xf1f4f5,metalness:1,roughness:.12});
   const steel=material(0xb9c2c6,.3,.9),rubber=material(0x17181a,.82),felt=material(0x3a3d42,.96);
   const lacquer=sparkle(0x5d0d16,0xffb48a,7),maple=material(0xd2a36c,.5);
   const hoopWood=new T.MeshPhysicalMaterial({color:0x5a0c14,roughness:.28,clearcoat:1,clearcoatRoughness:.07});
   const copper=new T.MeshPhysicalMaterial({color:0xe39a68,metalness:1,roughness:.2,normalMap:beaten(61),normalScale:new T.Vector2(.13,.13)});
   const frame=material(0x24272b,.4,.65),hickory=material(0xe2bb82,.46),leather=material(0xb9895c,.74);
-  const collar=new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide});
-  const karat=new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,vertexColors:true});
-  // Rolled foil under tension is satin; a turned cymbal keeps its grooves and hammer marks in any metal.
-  const foil=karat.clone();foil.roughness=.44;
-  const film=gold?()=>foil:(n:number)=>coated(n,0xf2f0ea);
-  const cast=(n:number,brilliant:number)=>{const c=lathedBronze(n,brilliant);c.color.set(0xffcf62);return c;};
-  const clear=gold?foil:new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
-    depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04});
+  const karat=(more:T.MeshPhysicalMaterialParameters={})=>new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,...more});
+  // Rolled foil under tension is bright and very slightly uneven; a turned cymbal keeps its grooves and hammer marks in any metal.
+  const foil=once(()=>karat({color:0xf6b23c,roughness:.25,vertexColors:true,normalMap:beaten(19),normalScale:new T.Vector2(.045,.045)}));
+  // The film goes on over the edge and down the side, so its collar is of the same stuff.
+  const collar=either(new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide}),karat);
+  const film=(n:number)=>either(coated(n,0xf2f0ea),foil),skin=(n:number)=>either(hide(n),foil),milk=(n:number)=>either(milky(n),foil);
+  const bronze=(n:number,brilliant:number)=>{const plain=lathedBronze(n,brilliant);return either(plain,()=>{const c=plain.clone();c.color.set(0xffcf62);return c;});};
+  const clear=either(new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
+    depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04}),foil);
   // Walls that have been cut open are seen from both sides.
   const cut=maple.clone();cut.side=T.DoubleSide;
-  return {cut,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,
-    skin:gold?()=>foil:hide,milk:gold?()=>foil:milky,bronze:gold?cast:lathedBronze,staves:staves(23),wire:gold?karat:material(0xd3d8da,.26,.9)};
+  return {cut,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,skin,milk,bronze,
+    staves:staves(23),wire:material(0xd3d8da,.26,.9),golden,either,karat,foil};
 }
 export type Finishes=ReturnType<typeof finishes>;
 
@@ -321,10 +326,8 @@ function opener(air:Section,walls:T.Object3D[],films:Surface[]){
 }
 
 function front(m:Finishes){
-  const film=m.film(3),metal=film.metalness>.5;
   // Printed on film, etched into gold: an etched line returns less light in the metal's own colour.
-  const [ground,ring,name]=metal?["#ffffff","#8d6a35","#5c431d"]:["#f4f1e8","#7d1721","#1a1c20"];
-  const map=drawing(1024,1024,p=>{
+  const drawn=([ground,ring,name]:string[])=>drawing(1024,1024,p=>{
     p.fillStyle=ground!;p.fillRect(0,0,1024,1024);
     p.strokeStyle=ring!;p.lineWidth=16;p.beginPath();p.arc(512,512,452,0,tau);p.stroke();
     p.lineWidth=4;p.beginPath();p.arc(512,512,430,0,tau);p.stroke();
@@ -333,8 +336,8 @@ function front(m:Finishes){
     p.font="600 124px Fraunces, Georgia, serif";p.fillText("FrankenSim",0,-8);
     p.fillStyle=ring!;p.font="500 31px Inter, sans-serif";p.fillText("S O L V E D   F R O M   P H Y S I C S",0,92);
   });
-  if(metal){const etched=film.clone();etched.map=map;return etched;}
-  return new T.MeshPhysicalMaterial({map,roughness:.42,vertexColors:true,side:T.DoubleSide,clearcoat:.5,clearcoatRoughness:.16});
+  return m.either(new T.MeshPhysicalMaterial({map:drawn(["#f4f1e8","#7d1721","#1a1c20"]),roughness:.42,vertexColors:true,side:T.DoubleSide,
+    clearcoat:.5,clearcoatRoughness:.16}),()=>{const etched=m.foil().clone();etched.map=drawn(["#ffffff","#8d6a35","#5c431d"]);return etched;});
 }
 
 function snareWires(g:T.Object3D,m:Finishes,D:number){
@@ -342,7 +345,7 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
   // Each strand is a coil a millimetre or so across: a fine screw thread is enough at this scale.
   const thread=drawing(256,8,p=>{for(let i=0;i<256;i++){const s=Math.round(150+105*Math.sin(i*tau/8));p.fillStyle=`rgb(${s},${s},${s})`;p.fillRect(i,0,1,8);}});
   thread.wrapS=thread.wrapT=T.RepeatWrapping;thread.repeat.set(1,7);thread.rotation=Math.PI/2;thread.colorSpace=T.NoColorSpace;
-  const mat=(m.wire as T.MeshStandardMaterial).clone();mat.bumpMap=thread;mat.bumpScale=1.2;
+  const mat=(m.wire as T.MeshStandardMaterial).clone();mat.bumpMap=thread;mat.bumpScale=1.2;m.either(mat,()=>m.karat({bumpMap:thread,bumpScale:1.2}));
   const strands=new T.InstancedMesh(new T.CylinderGeometry(.00095,.00095,w.length,8,1),mat,w.strands);
   const lie=new T.Quaternion().setFromUnitVectors(up,v(1,0,0)),one=v(1,1,1),t=new T.Matrix4(),p=v();
   const set=(drop:ArrayLike<number>|null)=>{
@@ -496,8 +499,14 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
   return {g,shell,lining,batter,hardware,open:opener(air,[shell,lining],[batter])};
 }
 
-export function buildSet(parent:T.Object3D,gold=false){
-  const g=group(parent),m=finishes(gold);
+export function buildSet(parent:T.Object3D){
+  const g=group(parent),m=finishes();
+  /** Film, wire and bronze in 14-karat gold, or as they were. Nothing else about the set changes. */
+  const gild=(on:boolean)=>g.traverse(o=>{
+    if(!(o instanceof T.Mesh))return;
+    const plain:T.Material=o.userData.plain??o.material,metal=m.golden.get(plain);
+    if(metal){o.userData.plain=plain;o.material=on?metal():plain;}
+  });
   const drums={kick:drum(g,m,"kick",11),snare:drum(g,m,"snare",12),"tom-12":drum(g,m,"tom-12",13),"tom-14":drum(g,m,"tom-14",14)};
   const c=geometry.cymbals,hang=(at:Place)=>stand(g,at);
   const crash=cymbal(hang(places.crash),m,c.crash,31,.2),ride=cymbal(hang(places.ride),m,c.ride,32),splash=cymbal(hang(places.splash),m,c.splash,33,1);
@@ -584,7 +593,7 @@ export function buildSet(parent:T.Object3D,gold=false){
   for(const [name,face] of Object.entries(faces))face.mesh.userData.piece=name;
   const vessels:Partial<Record<Piece,ReturnType<typeof opener>>>={kick:drums.kick.open,snare:drums.snare.open,"tom-12":drums["tom-12"].open,"tom-14":drums["tom-14"].open,
     "kettle-low":kettles["kettle-low"].open,"kettle-high":kettles["kettle-high"].open,"bongo-macho":bongos["bongo-macho"].open,"bongo-hembra":bongos["bongo-hembra"].open};
-  return {g,m,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,pedal,throne,rod,openHat,faces};
+  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,pedal,throne,rod,openHat,faces};
 }
 export type DrumSet=ReturnType<typeof buildSet>;
 

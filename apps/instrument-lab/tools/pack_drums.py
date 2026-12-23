@@ -157,19 +157,26 @@ def main():
     args.add_argument("--id", required=True)
     args.add_argument("--title", required=True)
     args.add_argument("--gold", action="store_true")
+    args.add_argument("--beside", type=Path, help="the render of the other edition: both are packed on one scale")
     args = args.parse_args()
     take = json.loads((args.render / "take.json").read_text())
     rows = [line.split("\t") for line in (args.render / "score.tsv").read_text().splitlines()]
     solved = list(take["piece_peaks_pa"])
-    out = args.out / args.id
+    out = args.out / (args.id + "-gold" * args.gold)
     out.mkdir(parents=True, exist_ok=True)
     rate, whole = wavfile.read(args.render / "take.wav")
     assert rate == RATE and hashlib.sha256(whole.tobytes()).hexdigest() == take["samples_sha256"], "take.wav is not the take of take.json"
     places = next(r for r in rows if r[0] == "# listen")[1:]
     assert whole.shape[1] == 2 * len(places), "the take has another number of channels than its score has places"
-    # One gain for a place: its largest pressure sits 1 dB under full scale.
+    # One gain for a place: its largest pressure sits 1 dB under full scale. Two editions of a piece
+    # share it, so that one is as much louder than the other on the page as it is in the solve.
     stems = {p: wavfile.read(args.render / f"{p}.wav")[1] for p in solved}
-    full = [max(float(np.abs(x[:, 2 * k:2 * k + 2]).max()) for x in (whole, *stems.values())) * 10 ** (1 / 20)
+    heard = [whole, *stems.values()]
+    if args.beside:
+        other = json.loads((args.beside / "take.json").read_text())
+        assert set(other["piece_peaks_pa"]) == set(solved) and other["places"] == take["places"], "--beside holds another piece"
+        heard += [wavfile.read(args.beside / f"{p}.wav")[1] for p in ("take", *solved)]
+    full = [max(float(np.abs(x[:, 2 * k:2 * k + 2]).max()) for x in heard) * 10 ** (1 / 20)
             for k in range(len(places))]
     pieces, strokes, forces = [], [], []
 

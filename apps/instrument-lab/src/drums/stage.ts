@@ -196,7 +196,7 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   const env=surroundingLight();
   scene.environment=env;scene.environmentIntensity=.62;scene.background=new T.Color(0x0b0f14);
   const openWalls=room(surroundings);
-  let set=buildSet(world),gold=false;
+  const set=buildSet(world);let gold=false;
   const ambience=new T.HemisphereLight(0xd8e6ff,0xc98a58,.38);
   scene.add(ambience);
   const lamp=(c:number,p:number)=>{const l=new T.DirectionalLight(c,p);scene.add(l,l.target);return l;};
@@ -269,13 +269,13 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     if(destroyed||lost)return;
     if(busy){queued=true;return;}
     try{
-      if(gold!==look.gold){const next=buildSet(world,look.gold);release(set.g);set=next;gold=look.gold;}
+      if(gold!==look.gold){set.gild(look.gold);gold=look.gold;}
       size();pose();
       for(const [piece,open] of Object.entries(set.vessels))open(piece===look.sectioned?camera.position:null);
       apply(set,camera);
       const finish=()=>{
         if(destroyed||lost)return;
-        canvas.dataset.ready=look.framing;painted();busy=false;
+        canvas.dataset.ready=look.framing;canvas.dataset.made=gold?"gold":"";painted();busy=false;
         if(queued||from){queued=false;requestAnimationFrame(draw);}
       };
       if("renderAsync" in renderer){

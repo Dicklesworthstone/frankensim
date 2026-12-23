@@ -38,7 +38,12 @@ const views:Record<View,[string,string,string,string]>={
 const tool=(p:Piece)=>p==="kick"?"beater":/^bongo/.test(p)?"finger":"stick";
 const said=(p:Piece)=>names[p][0]!.toLowerCase()+names[p].slice(1);
 /** The lesson beside a view, in the terms of the drum it shows: a kettle and a bongo have no second head. */
-function lessonFor(v:View,p:Piece){
+function lessonFor(v:View,p:Piece,gold=false){
+  if(gold&&/^kettle/.test(p)){
+    if(v==="head")return "In gold the film weighs ten times as much, and the player has tuned it to the same note. The air can hardly move it now, so its shapes keep nearly the pitches of a film with no air around it, and those do not add up to one note.";
+    if(v==="spectrum")return "In plastic the two strongest partials of the low drum stand near 2 : 3, which the ear takes for one note. In gold the second one stands at 1.37 times the first. The air that pulled them into line is still there, but this film is too heavy to follow it.";
+  }
+  if(gold&&/^bongo/.test(p)&&(v==="head"||v==="spectrum"))return "Gold weighs eleven times as much as this skin and loses far less inside itself. The same finger moves it less, so each stroke is quieter, and what it starts goes on ringing under the strokes that follow.";
   if(v==="strike"){
     if(/^bongo/.test(p))return "A fingertip is soft, so it stays on the skin for several thousandths of a second. The wave it starts runs to the rim and back, and the returning wave throws the finger off. Step one sample at a time.";
     if(/^kettle/.test(p))return "A thin leather over hard wood is how the timpani of Bach’s time were struck. The leather gives only a little, so the force rises quickly and the stick itself is heard at the start of each note. Step one sample at a time.";
@@ -55,8 +60,9 @@ const symbols:Record<View,string>={
   energy:"M13 2 4 14h7l-1 8 10-13h-8Z",spectrum:"M3 13v-2m4 6V7m5 15V2m5 16V6m4 9V9"};
 const framing:Record<Piece,Framing>={kick:"kick",snare:"snare","tom-12":"toms","tom-14":"toms",hihat:"hihat",crash:"cymbals",ride:"cymbals",splash:"cymbals","kettle-low":"timpani","kettle-high":"timpani","bongo-macho":"bongos","bongo-hembra":"bongos"};
 const base:string=import.meta.env.VITE_DRUM_TAKES??`${import.meta.env.BASE_URL}data/drums/`;
-const editions:Record<string,string>={"":"Film, skin, steel and bronze","-gold":"14K gold"};
-const available=new Set<string>((import.meta.env.VITE_DRUM_EDITIONS??"").split(",").filter(Boolean));
+/** What the drums of a piece are made of. A build names the pieces that were solved in gold too. */
+const madeOf:Record<string,string>={"half-time-shuffle":"Film, steel and bronze","bach-timpani":"Plastic film",martillo:"Dry hide"};
+const golden=new Set<string>((import.meta.env.VITE_DRUM_EDITIONS??"").split(",").filter(Boolean));
 
 const button=(id:string)=>byId<HTMLButtonElement>(id),input=(id:string)=>byId<HTMLInputElement>(id),select=(id:string)=>byId<HTMLSelectElement>(id);
 const pressed=(e:HTMLElement,on:boolean)=>{const s=String(on);if(e.getAttribute("aria-pressed")!==s)e.setAttribute("aria-pressed",s);};
@@ -94,10 +100,10 @@ function report(){
 }
 
 async function open(next:Feature,metal=edition){
+  if(!golden.has(next.id+metal))metal="";
   if(live)leave();
-  const id=++rounds,key=next.id+metal,same=feature===next&&transport;
-  loading++;error="";byId("state").classList.remove("error");
-  const at=same?transport!.position():0,on=!!transport?.playing;
+  const id=++rounds,key=next.id+metal;
+  loading++;error="";byId("state").classList.remove("error");if(transport)report();
   try{
     if(!cache.has(key)){
       const p=load(`${base}${key}/`,output(),seat,(a,b)=>{if(id===rounds)write("state",`Opening the take… ${Math.round(100*a/b)} %`);});
@@ -105,7 +111,8 @@ async function open(next:Feature,metal=edition){
     }
     const loaded=await cache.get(key)!,place=Math.min(seat,loaded.meta.places.length-1),sounds=await loaded.hear(place);
     if(id!==rounds)return;
-    const old=transport;
+    // The music went on while the other edition loaded, so its place is read now, not when it was asked for.
+    const old=transport,same=feature===next&&old,at=same?old.position():0,on=!!old?.playing;
     transport=new Transport(loaded,sounds,place,report,fail);
     if(old){transport.volume=old.volume;transport.mute=old.mute;transport.rate=old.rate;}
     old?.dispose();
@@ -123,7 +130,12 @@ async function open(next:Feature,metal=edition){
   }catch(e){if(id===rounds)fail(e);}
   finally{
     loading--;
-    if(id===rounds){button("go").disabled=!transport;tools();report();}
+    if(id===rounds){
+      const both=golden.has(feature.id+"-gold");
+      select("edition").replaceChildren(new Option(madeOf[feature.id]!,""),...both?[new Option("14K gold","-gold")]:[]);
+      select("edition").value=edition;byId("metal").hidden=!both;
+      button("go").disabled=!transport;tools();report();
+    }
   }
 }
 
@@ -172,7 +184,7 @@ function tools(){
   if(!transport)return;
   for(const [k,b] of viewButtons){b.hidden=!allowed(k);pressed(b,k===view);}
   const [,label,title]=views[view],m=transport.take.meta;
-  write("section",label);write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);write("lesson",lessonFor(view,piece));
+  write("section",label);write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);write("lesson",lessonFor(view,piece,m.gold));
   const box=byId("switches");box.replaceChildren();
   const add=(name:string,fn:()=>void,on?:boolean)=>{const b=document.createElement("button");b.textContent=name;b.onclick=fn;if(on!==undefined)pressed(b,on);box.append(b);return b;};
   if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(view!=="air"||hollow(p.piece))
@@ -404,8 +416,6 @@ function wire(){
     const b=document.createElement("button");
     b.innerHTML=`<svg viewBox="0 0 24 24"><path d="${symbols[k]}"/></svg> ${views[k][0]}`;b.onclick=()=>change(k);viewButtons.set(k,b);return b;
   }));
-  const metals=["",...[...available].filter(k=>k in editions)];
-  select("edition").replaceChildren(...metals.map(k=>new Option(editions[k]!,k)));byId("metal").hidden=metals.length<2;
   select("edition").onchange=()=>void open(feature,select("edition").value);
   select("seat").onchange=()=>{seat=Number(select("seat").value);transport?.sit(seat).then(origin).catch(fail);};
   const t=()=>transport!;

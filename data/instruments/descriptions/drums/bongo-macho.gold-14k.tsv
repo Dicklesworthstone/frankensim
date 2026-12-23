@@ -1,0 +1,25 @@
+frankensim.struck-vessel.v1
+# bongo-macho.tsv with its film in 14-karat gold of the same thickness; vessel, air, stick and hand are the same.
+# key	value	unit	provenance	source
+vessel.radius	0.08763	m	measured	6.9 in head, museum record 1237, Grinnell College Musical Instrument Collection (read from a search excerpt)
+vessel.depth	0.1524	m	measured	6 in shell, the same record
+vessel.far_end	open	-	simplification	straight shell open over its whole section; the real shell narrows downwards
+film.thickness	1e-3	m	estimate	about 1 mm, the printed thickness of an LP Matador hembra hide
+film.young	8e10	Pa	proxy	matdb gold-14k-px0314, generic yellow 14 karat alloy
+film.poisson	0.35	1	proxy	matdb gold-14k-px0314, generic yellow 14 karat alloy
+film.density	13600	kg/m^3	measured	matdb gold-14k-px0314, PX 0314 data sheet
+film.tension	91170	N/m	choice	the player's tuning: the note of bongo-macho.tsv with the heavier film; 91 MPa in the film, against a yield strength of 900 MPa cold-worked (matdb gold-14k-px0314)
+film.loss_tangent	20:0.001,20000:0.001	Hz:1	assumption	matdb gold-14k-px0314: assumed internal friction, Q of 1000; not measured
+probe.mass	0.030	kg	estimate	effective mass of one struck finger
+probe.contact	5.6e7,2.862,1.5	N/m^a,1,s/m	derived	crates/fs-biomech pulp::FINGERTIP (8 mm pad) reduced to a power law, within 30 % from 1 to 5 mm; the loss is an estimate
+probe.face	0.008	m	estimate	fingertip pad
+pad.mass	0.06	kg	estimate	fingers of the resting hand
+pad.suspension	300,8	N/m,N s/m	estimate	the hand's return to its rest above the hide, near critical damping
+pad.place	-0.045,0	m	choice	half way to the rim, opposite the striking hand
+pad.radius	0.016	m	estimate	two fingertips
+pad.clearance	0.003	m	choice	rest height of the hand
+pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of the law above
+receiver	0.3,0.2,0.8	m	choice	a listener's position in front of the pair
+floor	-0.55	m	estimate	hide height of a seated player
+numerics.grid	0.004	m	numerical	twenty-two cells across the radius
+numerics.cavity_cutoff	5000	Hz	numerical	standing waves of the short column
