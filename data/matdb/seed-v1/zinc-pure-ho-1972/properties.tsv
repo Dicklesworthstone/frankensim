@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid zinc, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 416	Printed in W/(cm K) to three digits. The authors state 3 percent at moderate temperatures, 5 percent at high ones and 10 percent from 20 to 100 K; the card carries 5 and ends at the melting point. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	200:118,250:118,300:116,350:114,400:111,500:107,600:103,692.73:99.3	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	200	692.73	K

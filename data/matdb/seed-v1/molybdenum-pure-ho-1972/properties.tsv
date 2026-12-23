@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid molybdenum, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 365	Printed in W/(cm K) to three digits. The authors state 4 percent at moderate temperatures, 10 percent at low ones and 15 percent near the melting point, without saying where one ends; the card carries 10 and stops at 1500 K. Below room temperature the values are for a residual resistivity of 0.167 microohm cm, so the card starts at 0 C, printed as 273.2 K. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	273.15:139,300:138,350:136,400:134,500:130,600:126,700:122,800:118,900:115,1000:112,1100:108,1200:105,1300:103,1400:100,1500:98	linear
+uncertainty	conductivity	relative	0.1	1	not-given	-
+validity	conductivity	temperature	273.15	1500	K

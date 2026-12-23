@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	zinc-pure-ho-1972
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Ho, C. Y., Powell, R. W. and Liley, P. E. (1972), Thermal Conductivity of the Elements, J. Phys. Chem. Ref. Data 1, 279, p. 416, https://doi.org/10.1063/1.3253100, read from https://srd.nist.gov/jpcrdreprint/1.3253100.pdf
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	ho-1972	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature

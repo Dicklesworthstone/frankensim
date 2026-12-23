@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid tin, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 406	Printed in W/(cm K) to three digits. The authors state 3 percent at moderate temperatures, 5 percent at high ones and 15 percent at low ones for many crystals together; the card starts at 250 K, carries 5 and ends at the melting point. Along the c axis of one crystal tin conducts about a quarter less. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:69.6,300:66.6,350:64.2,400:62.2,500:59.6,505.118:59.5	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	250	505.118	K

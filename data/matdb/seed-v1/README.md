@@ -5116,3 +5116,33 @@ conducts less.
 ```bash
 cargo run -p xtask -- matdb-catalog --search nsrds-nbs-8 --property thermal-conductivity --at temperature=300
 ```
+
+## Pure metals
+
+Twelve cards of `thermal-conductivity` alone, each the recommended curve of Ho,
+Powell and Liley (1972) for the well-annealed metal of high purity. Where the
+authors state more than one accuracy the card carries the larger one that touches
+its range; its note has all of them.
+
+| Bundle | Range | W/(m K) at 300 K | Carried |
+| --- | --- | ---: | ---: |
+| [`silver-pure-ho-1972`](silver-pure-ho-1972/manifest.tsv) | 200 to 1000 K | 429 | 5 % |
+| [`gold-pure-ho-1972`](gold-pure-ho-1972/manifest.tsv) | 200 to 1200 K | 317 | 5 % |
+| [`tungsten-pure-ho-1972`](tungsten-pure-ho-1972/manifest.tsv) | 200 to 1500 K | 174 | 5 % |
+| [`molybdenum-pure-ho-1972`](molybdenum-pure-ho-1972/manifest.tsv) | 273 to 1500 K | 138 | 10 % |
+| [`zinc-pure-ho-1972`](zinc-pure-ho-1972/manifest.tsv) | 200 to 693 K | 116 | 5 % |
+| [`tin-pure-ho-1972`](tin-pure-ho-1972/manifest.tsv) | 250 to 505 K | 66.6 | 5 % |
+| [`lead-pure-ho-1972`](lead-pure-ho-1972/manifest.tsv) | 250 to 601 K | 35.3 | 5 % |
+| [`chromium-pure-ho-1972`](chromium-pure-ho-1972/manifest.tsv) | 200 to 1600 K | 93.7 | 10 % |
+| [`magnesium-pure-ho-1972`](magnesium-pure-ho-1972/manifest.tsv) | 250 to 700 K | 156 | 10 % |
+| [`tantalum-pure-ho-1972`](tantalum-pure-ho-1972/manifest.tsv) | 273 to 1500 K | 57.5 | 10 % |
+| [`platinum-pure-ho-1972`](platinum-pure-ho-1972/manifest.tsv) | 200 to 1200 K | 71.6 | 6 % |
+| [`niobium-pure-ho-1972`](niobium-pure-ho-1972/manifest.tsv) | 250 to 1500 K | 53.7 | 15 % |
+
+Plate, wire and castings are rarely that pure: an alloy conducts less, often far
+less. A maker's single number can differ too: `chromium-espi-reference` has 67
+where the evaluation has 93.7.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search pure-ho-1972 --property thermal-conductivity --at temperature=300
+```

@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid chromium, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 330	Printed in W/(cm K) to three digits. The authors state 3 percent from 150 to 700 K except possibly near the Neel temperature, which is close to 311 K, and 10 percent above 700 K; the card carries 10. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	200:111,250:100,300:93.7,350:92.9,400:90.9,500:86,600:80.7,700:75.6,800:71.3,900:67.8,1000:65.4,1100:63.6,1200:61.9,1300:60.4,1400:58.8,1500:57.2,1600:55.6	linear
+uncertainty	conductivity	relative	0.1	1	not-given	-
+validity	conductivity	temperature	200	1600	K

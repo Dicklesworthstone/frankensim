@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid niobium, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 371	Printed in W/(cm K) to three digits. The authors state 5 to 10 percent at moderate temperatures and 15 percent at low and high ones, without saying where one ends; the card carries 15. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:53,300:53.7,350:54.4,400:55.2,500:56.7,600:58.2,700:59.8,800:61.3,900:62.9,1000:64.4,1100:65.9,1200:67.5,1300:69,1400:70.5,1500:72.1	linear
+uncertainty	conductivity	relative	0.15	1	not-given	-
+validity	conductivity	temperature	250	1500	K

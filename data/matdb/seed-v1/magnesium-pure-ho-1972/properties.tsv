@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid magnesium, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 362	Printed in W/(cm K) to three digits. The authors state 3 percent at moderate temperatures and 10 percent at low ones and toward the melting point, without saying where one ends; the card carries 10 and stops at 700 K, the last row that is not extrapolated. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:157,300:156,350:155,400:153,500:151,600:149,700:147	linear
+uncertainty	conductivity	relative	0.1	1	not-given	-
+validity	conductivity	temperature	250	700	K

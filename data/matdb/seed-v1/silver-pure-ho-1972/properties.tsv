@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid silver, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 395	Printed in W/(cm K) to three digits. The authors state 2 percent near room temperature and 5 percent below 100 K and above 1000 K; the card carries 5. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	200:430,250:429,300:429,350:427,400:425,500:419,600:412,700:404,800:396,900:388,1000:379	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	200	1000	K

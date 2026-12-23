@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid tungsten, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 408	Printed in W/(cm K) to three digits. The authors state 3 percent from 300 to 1500 K and 5 percent from 100 to 300 K; the card carries 5. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	200:185,250:180,300:174,350:167,400:159,500:146,600:137,700:130,800:125,900:121,1000:118,1100:115,1200:112,1300:110,1400:108,1500:106	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	200	1500	K

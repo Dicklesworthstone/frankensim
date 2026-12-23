@@ -192,6 +192,7 @@ chang-2026-ss304-krytox-lvp-vacuum-interface	government	permission	NASA: public 
 chen-2022-tp316h-316h-steel-dry-impact-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 cherry-black-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 chromium-espi-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+chromium-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 cobalt-goodfellow-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 concrete-argex-wc045-moreno2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 concrete-ca25-wc045-moreno2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -370,6 +371,7 @@ glass-mat-epoxy-continuous-nist-expansion-reference	government	permission	NIST p
 glass-soda-lime-srm-1826b-nist	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 goethite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 gold-14k-px0314	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+gold-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 gold-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 gold-solid-nbs1989-thermochemistry	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 granite-jining-chen-yin-2024	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record
@@ -470,6 +472,7 @@ lead-cast-expansion-nbs-rp500	government	permission	NIST public information	http
 lead-fusion-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 lead-liquid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 lead-liquid-transport-nasa-cr144016	government	public-domain	-	https://ntrs.nasa.gov/citations/19760003214	NASA, in the report's NTRS record	-	work of the United States government
+lead-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 lead-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 lead-solid-conductivity-nbs-rp668	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 lead-solid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
@@ -499,6 +502,7 @@ magnesium-fluoride-mgf2-crystran-reference	manufacturer or trade body	not-establ
 magnesium-ion-aqueous-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 magnesium-oxide-solid-janaf-mining	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture; NIST Standard Reference Data is under US government copyright
 magnesium-oxide-solid-nist-shomate-caloric	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture; NIST Standard Reference Data is under US government copyright
+magnesium-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 magnetite-handbook-mineralogy-reference	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 magnetite-solid-janaf-mining	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture; NIST Standard Reference Data is under US government copyright
 mahle-wo2019072721-ptfe-nickel-sic-coated-bore-interface	patent	public-domain	-	-	the importer, in the manifest	-	German patent document, section 5(2) of the German copyright act
@@ -541,6 +545,7 @@ mineral-wool-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov
 mm-hbe-gl24h-100mm-2024	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 molybdenum-attl-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 molybdenum-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+molybdenum-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 molycop-sag-charge-packing-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 momentive-rtv615-100c-cure-2021	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 momentive-rtv655-100c-cure-2021	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -580,6 +585,7 @@ nickel-steel-fe5ni-nist-thermal-reference	government	permission	NIST public info
 nickel-steel-fe9ni-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 nilo-36-special-metals-2004	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 niobium-espi-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+niobium-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 nist-srm-1720-northern-continental-air	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 nist-srm-2728-auto-emission-reference-gas	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 nitrogen	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	NASA, in the report's NTRS record	-	work of the United States government
@@ -630,6 +636,7 @@ pine-slash-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest
 pine-sugar-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 platinum-heraeus-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 platinum-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+platinum-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 plexiglas-gs-clear-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 plywood-10-percent-water-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-23	numbers with their citation; a NIST database whose pages carry a US government copyright line; the straight line through the rows is this repository's
 plywood-douglas-fir-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -721,6 +728,7 @@ silicon-nist-thermal-expansion-reference	government	permission	NIST public infor
 silicon-nitride-sn240o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-nitride-sn241o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silver-drawn-hard-uts-nbs-c101	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+silver-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 silver-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 silver-pure-smith-fickett-nist1995	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 silver-pure-wrap-nist1995	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -841,6 +849,7 @@ sulfuric-acid-liquid-janaf-mining	government	not-established	-	-	the owner let i
 sweetgum-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 sylvite-kcl-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 tantalum-efinea-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+tantalum-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 teak-fpl-gtr190	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 tenorite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 tetracyanocuprate-i-ion-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
@@ -850,6 +859,7 @@ thiosulfate-ion-aqueous-nbs1989	government	permission	NIST data statement	https:
 timetal-6-4-timet-2000	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 tin-fusion-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 tin-liquid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
+tin-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 tin-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 tin-solid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 tin-white-solid-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
@@ -865,6 +875,7 @@ toray-t700s-epoxy-vf60-reference-2025	manufacturer or trade body	not-established
 torrent-2018-m19-steinmetz-inputs	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 tricyanocuprate-i-ion-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 tungsten-polished-nbs-1971	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+tungsten-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 tungsten-rod-nasa-tnd6794-1972	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 twomass-if72-standard-plos-pone0187486	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 ultrafuse-tpu95a-mk3-printed-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -941,6 +952,7 @@ zhong-2024-ss304-carbon-paper-electrical-contact-interface	journal or thesis	lic
 zinc-fusion-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 zinc-ion-aqueous-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 zinc-liquid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
+zinc-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 zinc-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 zinc-selenide-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 zinc-solid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government

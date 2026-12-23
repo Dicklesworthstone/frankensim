@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid lead, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 359	Printed in W/(cm K) to three digits. The authors state 3 percent at moderate temperatures, 5 percent at high ones and 10 percent at low ones; the card starts at 250 K, carries 5 and ends at the melting point. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	250:36,300:35.3,350:34.7,400:34,500:32.8,600:31.4,600.652:31.4	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	250	600.652	K

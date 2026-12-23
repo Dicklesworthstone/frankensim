@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid tantalum, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 399	Printed in W/(cm K) to three digits. The authors state 5 percent at moderate temperatures and 10 percent at low and high ones, without saying where one ends; the card carries 10. It starts at 0 C, printed as 273.2 K, because the rows from 123 to 250 K are marked as interpolated. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	273.15:57.4,300:57.5,350:57.6,400:57.8,500:58.2,600:58.6,700:59,800:59.4,900:59.8,1000:60.2,1100:60.6,1200:61,1300:61.4,1400:61.8,1500:62.2	linear
+uncertainty	conductivity	relative	0.1	1	not-given	-
+validity	conductivity	temperature	273.15	1500	K

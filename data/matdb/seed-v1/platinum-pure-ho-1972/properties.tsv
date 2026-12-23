@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	recommended	Solid platinum, of high purity and well annealed	Recommended values of a critical evaluation of the published measurements, p. 379	Printed in W/(cm K) to three digits. The authors state 3 percent near room temperature and 6 percent at about 100 K and at 1200 K; the card carries 6. Straight lines between the round temperatures of the table. An alloy, or a less pure metal, conducts less.
+curve	conductivity	recommended	thermal_conductivity	temperature	K	W/m/K	200:72.6,250:71.8,300:71.6,350:71.7,400:71.8,500:72.3,600:73.2,700:74.3,800:75.6,900:77.1,1000:78.7,1100:80.6,1200:82.6	linear
+uncertainty	conductivity	relative	0.06	1	not-given	-
+validity	conductivity	temperature	200	1200	K
