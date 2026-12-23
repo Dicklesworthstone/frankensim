@@ -25,6 +25,8 @@
 //                   standing air waves less far up: for `cards` in waves across the head, for `description`
 //                   in Hz. Only with one of those two; the page states what it costs in accuracy
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
+//       waitForInput keep a prepared live piece at its initial state until a strike or pedal command
+//       displacement include surface travel [m] at the same sample as each velocity field [m/s]
 //       chunk        most frames per audio message (default 128; lane.js)
 //       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
 //                    audio and fields leave this Worker that long before their time (lane.js)
@@ -60,7 +62,7 @@
 //                 text (the closed hi-hat's pedal load that never settles, for example); [] when none did
 //   {type:'burst', frame, stepMs, count, v:Float32Array}    the first milliseconds after a stroke: `count`
 //                                                          surface velocities `stepMs` apart, back to back
-//   {type:'field', frame, epoch, v:Float32Array, kinetic, force}   ~fieldHz while the piece moves; force:
+//   {type:'field', frame, epoch, v:Float32Array, displacement?, kinetic, force}   ~fieldHz while the piece moves; force:
 //                                                          the largest stick force since the last field
 //   {type:'progress', frame, epoch, busyMs} computed up to frame `frame`, about every 0.1 s; `busyMs`: the wall
 //                                           time that took since the last resync
@@ -335,9 +337,15 @@ self.onmessage = async (event) => {
       // Keep the first half-second in solver time, before the live lane can skip
       // a late delivery. A new strike replaces the unfinished take on this piece.
       let take = null;
+      // The original closed pair still moves slightly after its constructor's
+      // preload. Start that preset's clock on the first strike, just as in
+      // kit_levels, so waiting at the keyboard cannot change its initial state.
+      let waitingForStrike = !handOver && (m.waitForInput === true
+        || (m.piece === 'hihat-closed' && typeof KitPiece.withGas !== 'function'));
       const engine = {
-        idle: () => piece.asleep(),
+        idle: () => waitingForStrike || piece.asleep(),
         apply: (e) => {
+          waitingForStrike = false;
           if ('pedalForceN' in e) {
             piece.setPedalForce(e.pedalForceN, e.transitionSeconds);
             burst = null;
@@ -350,6 +358,7 @@ self.onmessage = async (event) => {
           if (fieldFrames > 0) fieldDue = 0; // show the mechanical command's first moment
         },
         render: (n) => {
+          if (waitingForStrike) return new Float32Array(n);
           let out;
           if (burst) {
             // step in short pieces so the first milliseconds can be watched in slow motion
@@ -399,14 +408,21 @@ self.onmessage = async (event) => {
             lastField = now;
             fieldNow = true;
           }
-          if (fieldNow) {
+          if (fieldNow || (m.displacement === true && !handOver && piece.asleep())) {
             const v = piece.velocity();
             const message = { type: 'field', frame: lane ? lane.frame + n : 0, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax };
-            const send = () => post(message, [v.buffer]);
+            const buffers = [v.buffer];
+            if (m.displacement === true && typeof piece.displacement === 'function') {
+              message.displacement = piece.displacement();
+              buffers.push(message.displacement.buffer);
+            }
+            const send = () => post(message, buffers);
             if (lane) lane.later(message.frame, send); else send();
             forceMax = 0;
           }
-          if (now - lastStats >= 500 && lane) {
+          // The lane stops stepping once asleep. Clear the last visible field
+          // even if the next periodic status would be several blocks away.
+          if (lane && (now - lastStats >= 500 || (!handOver && piece.asleep()))) {
             lastStats = now;
             const s = lane.stats;
             post({ type: 'stats', realtime: s.wallMs > 0 ? s.audioMs / s.wallMs : 0, renderedFrames: s.renderedFrames, skippedFrames: s.skippedFrames, lateEvents: s.lateEvents, asleep: piece.asleep() });
