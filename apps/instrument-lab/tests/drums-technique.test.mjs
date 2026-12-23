@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {Bearing,driveOf,effort,restPosition,secondPad,technique,threeFingers} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
 import {surfaceMap} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
@@ -113,6 +113,18 @@ test("Every live snare velocity makes a different launch, including the quietest
   }
   assert.equal(hits.length,127);
   assert.equal(stickFactor(1),.25);
+});
+
+test("A MIDI chord survives an audio quantum and a staggered hit keeps its delay",()=>{
+  const clock=new StrokeClock();
+  const first=clock.at(1024,100.1,100);
+  assert.equal(clock.at(1152,101.3,100),first);
+  assert.equal(clock.at(1152,101.6,101),first+48);
+  assert.equal(clock.at(1152,102.9,102.5),first+120);
+  // An interrupted context stays put while DOM time continues.
+  assert.equal(clock.at(1152,90100,90100),1152+256);
+  assert.equal(clock.at(8192,90101,90000),8192+16);
+  assert.equal(clock.at(8192,90102),8192+256);
 });
 
 test("One action at an exact frame or a pair of distinct impacts",()=>{

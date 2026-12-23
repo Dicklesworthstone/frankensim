@@ -5,7 +5,7 @@ import {createLiveAudioContext} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -88,6 +88,7 @@ export class LiveSet{
   authorized=false;
   private timer=0;
   private ahead=AHEAD;
+  private readonly clock=new StrokeClock();
   private gapTimer=0;
   private scoring=new Set<Voice>();
   private readonly player:ReturnType<typeof technique>;
@@ -251,8 +252,7 @@ export class LiveSet{
   }
   /** Resolve an event once, on the common 48 kHz clock, before sending it to any worker. */
   private frame(stamp?:number){
-    const age=stamp?Math.min(5,Math.max(0,performance.now()-stamp)):0;
-    return Math.round((this.mix?.frame()??0)+this.ahead+256-age*48);
+    return this.clock.at(this.soundingFrame+this.ahead,performance.now(),stamp);
   }
   /** The shared lane owns the sample clock, including during a long
    * render. Replace just its cancellable score, never the initial

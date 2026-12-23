@@ -71,6 +71,23 @@ type Actions={
 const clamp=(n:number,a=0,b=1)=>Math.min(b,Math.max(a,n));
 const opposite=(side:Limb)=>side==="foot"?"foot":side==="right"?"left":"right";
 const rate=48000;
+/** Convert DOM event times to one shared 48 kHz timeline. The context
+ * clock advances in quanta, even between two messages from one pad hit.
+ * Keep the offset while it fits within two quanta of the intended lead.
+ * Re-anchor after a suspension, a change of lead or a late delivery. */
+export class StrokeClock{
+  private offset=NaN;
+  at(horizon:number,now:number,stamp?:number){
+    const target=horizon+256;
+    if(!stamp||!Number.isFinite(stamp)||stamp>now)return target;
+    const tick=Math.round(stamp*rate/1000);
+    const mapped=tick+this.offset;
+    if(mapped>=horizon&&mapped<=target+256)return mapped;
+    const frame=target-Math.round(Math.min(5,now-stamp)*rate/1000);
+    this.offset=frame-tick;
+    return frame;
+  }
+}
 const [low,high]=choice.rollPerSecond as [number,number];
 const field=(e?:Expression)=>e?.tremolo ? low+(high-low)*e.tremolo : undefined;
 const hat=HIHAT_CLOSED_FORCE_N;
