@@ -36,12 +36,16 @@ FLOOR = (0, 0, -1)  # the image cell of one floor contact
 # Slats of 52 mm every 105 mm in two bays of three, 2.75 m of the 3.5 m high.
 SLATS = .052/.105*2/3*2.75/3.5
 FELT, WOOD = "draperies, medium velour", "plywood sheet on studs"
+PLASTER, TILE = "plaster on lath", "acoustic tile, suspended"
 # What lies behind the slats on the walls at -x, +x, behind the set (-z) and behind the player (+z), and the
-# ceiling. Three rooms declared before any was heard: the same drawn studio, lined more or less.
+# ceiling. Rooms declared before any was heard: the same drawn studio, lined more or less, under a hard ceiling or
+# under a hung one.
 ROOMS = {
-    "felt": ((FELT, FELT, FELT, FELT), "plaster on lath"),
-    "half": ((FELT, WOOD, FELT, WOOD), "plaster on lath"),
-    "wood": ((WOOD, WOOD, WOOD, WOOD), "plaster on lath"),
+    "felt": ((FELT, FELT, FELT, FELT), PLASTER),
+    "half": ((FELT, WOOD, FELT, WOOD), PLASTER),
+    "wood": ((WOOD, WOOD, WOOD, WOOD), PLASTER),
+    "felt-hung": ((FELT, FELT, FELT, FELT), TILE),
+    "half-hung": ((FELT, WOOD, FELT, WOOD), TILE),
 }
 
 

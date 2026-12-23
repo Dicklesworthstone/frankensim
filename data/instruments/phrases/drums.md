@@ -232,8 +232,14 @@ directions. A [separate stage](../../../apps/instrument-lab/tools/drums_room.py)
 then follows every direction from wall to wall of the room that the page
 draws, 8.4 by 6.6 m and 3.5 m high. Each wall takes away what the published
 absorption of its covering says, frequency by frequency
-([diffuse-absorption.tsv](../../acoustics/diffuse-absorption.tsv)). No
-finished sound enters the room, and no reverberation is added: every
+([diffuse-absorption.tsv](../../acoustics/diffuse-absorption.tsv)). Behind
+the wooden slats two walls have heavy cloth and two have plywood. The ceiling
+is hung with acoustic tile. By Eyring's formula and that table, sound in this
+studio falls by 60 dB in 0.27 to 0.40 seconds between 125 Hz and 4 kHz. The
+lining is a choice: five were declared, and this one was picked by listening
+beside the recording.
+
+No finished sound enters the room, and no reverberation is added: every
 reflection starts from the pressure a drum was solved to send that way. The
 place "Overheads, no room" plays the same strokes over the bare floor.
 

@@ -88,7 +88,7 @@ def main():
     args.add_argument("--join", action="store_true")
     args.add_argument("--field", action="store_true")
     args.add_argument("--program", type=Path)
-    args.add_argument("--room", default="half", choices=drums_room.ROOMS)
+    args.add_argument("--room", default="half-hung", choices=drums_room.ROOMS)
     args = args.parse_args()
     common, *own = args.scale.split(",")
     scales = {piece: float(scale) for piece, scale in (entry.split("=") for entry in own)}
