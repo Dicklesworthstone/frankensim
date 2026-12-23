@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	Ti-6Al-4V, wrought products; the figure names no condition	MIL-HDBK-5J Figure 5.4.1.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid; the width of a line is 0.05 W/(m K) and 11 J/(kg K). The handbook states no uncertainty. NIST's reference curve (bundle titanium-ti6al4v-nist-thermal-reference) ends at 300 K with 7.55 W/(m K), 3.6 percent more than this one.
+observation	expansion	Ti-6Al-4V, wrought products, no temper named	MIL-HDBK-5J Figure 5.4.1.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	sheet	Ti-6Al-4V sheet, annealed	MIL-HDBK-5J Table 5.4.1.0(b), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature. Its strengths depend on the thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	280:7.12,300:7.30,325:7.43,350:7.56,375:7.70,400:7.89,425:8.12,450:8.41,475:8.75,500:9.11,525:9.47,550:9.83,575:10.18,600:10.54,625:10.90,650:11.25,675:11.60,700:11.96,725:12.31,750:12.66,775:13.02,800:13.37	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	280	800	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	280:560,300:557,325:554,350:554,375:554,400:557,425:561,450:568,475:575,500:582,525:589,550:600,575:609,600:619,625:628,650:640,675:654,700:665,725:678,750:691,775:705,800:719	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	280	800	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:8.87e-6,350:8.96e-6,375:9.03e-6,400:9.11e-6,425:9.19e-6,450:9.27e-6,475:9.35e-6,500:9.42e-6,525:9.50e-6,550:9.57e-6,575:9.63e-6,600:9.70e-6,625:9.75e-6,650:9.81e-6,675:9.88e-6,700:9.94e-6,725:10.01e-6,750:10.06e-6,775:10.13e-6,800:10.18e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	800	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	sheet	density	4429	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	sheet	young_modulus	110.3	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	sheet	compression_modulus	113.1	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	sheet	shear_modulus	42.7	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.31	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

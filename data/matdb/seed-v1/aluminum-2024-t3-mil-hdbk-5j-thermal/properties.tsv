@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	2024 aluminum alloy; the conductivity curve is marked T3XX, T4X; the other two name no temper	MIL-HDBK-5J Figure 3.2.3.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid; the width of a line is 0.8 W/(m K) and 5 J/(kg K). The handbook states no uncertainty. The table of the same section gives 71 Btu/(h ft F) at 77 F for T4X, 122.9 W/(m K), which is the curve. A measurement on 2024-T3 during its first heating (bundle aluminum-2024-t3-first-heating-km2024) gives 121.1, 125.2 and 133.0 W/(m K) at 298, 323 and 373 K, 1.5 to 2.5 percent less. The card ends at 450 K: above it the curve climbs towards that of the annealed metal, so the temper no longer holds.
+observation	expansion	2024 aluminum alloy, no temper named	MIL-HDBK-5J Figure 3.2.3.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	sheet	2024-T3 sheet	MIL-HDBK-5J Table 3.2.3.0(b1), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature. Its strengths depend on the thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	200:101.0,225:107.4,250:113.1,275:118.4,300:123.3,325:127.9,350:132.4,375:136.7,400:141.2,425:146.8,450:156.3	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	200	450	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	200:765,225:805,250:838,275:866,300:894,325:917,350:938,375:954,400:965,425:973,450:979	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	200	450	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:22.77e-6,350:23.02e-6,375:23.26e-6,400:23.47e-6,425:23.67e-6,450:23.83e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	450	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	sheet	density	2768	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	sheet	young_modulus	72.4	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	sheet	compression_modulus	73.8	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	sheet	shear_modulus	27.6	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

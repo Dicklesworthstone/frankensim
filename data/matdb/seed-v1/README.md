@@ -4988,3 +4988,24 @@ handbook's for annealed 301 sheet, which it extends to 304.
 cargo run -p xtask -- matdb-catalog --search steel-mild-carbon-structural-a36-nist-ncstar-1-3 --property thermal-conductivity --at temperature=323.15
 cargo run -p xtask -- matdb-catalog --search stainless-304-nist-nasa-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
 ```
+
+## Aluminum 2024-T3 and 7075-T6, magnesium AZ31B and titanium Ti-6Al-4V
+
+Four more cards read from the vector drawings of MIL-HDBK-5J, with
+`thermal-conductivity`, `specific-heat-capacity` and the mean expansion from 70
+F, and with density, moduli and Poisson ratio from the table for sheet. The
+handbook states no uncertainty for any of them.
+
+| Card | At 300 K | Range | Beside other sources |
+| --- | --- | --- | --- |
+| [2024-T3](aluminum-2024-t3-mil-hdbk-5j-thermal/manifest.tsv) | 123.3 W/(m K) | 200 to 450 K | the handbook's own table gives 122.9 at 77 F; a measurement during first heating, 1.5 to 2.5 percent less |
+| [7075-T6](aluminum-7075-t6-mil-hdbk-5j/manifest.tsv) | 132.0 W/(m K) | 296 to 430 K | NASA-CR-71699, 1 to 2 percent less at 350 and 400 K |
+| [AZ31B](magnesium-az31b-mil-hdbk-5j/manifest.tsv) | 76.0 W/(m K) | 250 to 600 K | the producer Luxfer states 76.9; several suppliers state 96 |
+| [Ti-6Al-4V](titanium-ti6al4v-mil-hdbk-5j/manifest.tsv) | 7.30 W/(m K) | 280 to 800 K | NIST's reference curve, 3.6 percent more |
+
+The 7075 curve starts at 72 F, so that card refuses a part at 20 C. The strengths
+of these sheets depend on their thickness and are not in the cards.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search aluminum-7075-t6-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
+```

@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	AZ31B magnesium alloy; the conductivity curve is marked O and H24; the other two name no temper	MIL-HDBK-5J Figure 4.2.1.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid; the width of a line is 1.1 W/(m K) and 13 J/(kg K). The handbook states no uncertainty. The producer Luxfer states 76.9 W/(m K) without a temperature (bundle magnesium-az31b-luxfer-2018); the curve gives 75.7 at 298 K. Several suppliers' sheets state 96 W/(m K) without a temperature or a method (https://www.techsteel.net/alloy/az31b-h24, https://www.azom.com/article.aspx?ArticleID=8623), 27 percent more. The handbook does not say how its curve was measured.
+observation	expansion	AZ31B magnesium alloy, no temper named	MIL-HDBK-5J Figure 4.2.1.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	sheet	AZ31B sheet and plate, O and H24	MIL-HDBK-5J Table 4.2.1.0(b), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature. Its strengths depend on the thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	250:68.4,275:72.4,300:76.0,325:79.6,350:83.0,375:86.2,400:89.3,425:92.1,450:94.6,475:97.0,500:99.3,525:101.6,550:103.8,575:105.9,600:107.9	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	250	600	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	250:950,275:972,300:993,325:1014,350:1035,375:1057,400:1078,425:1099,450:1121,475:1142,500:1163,525:1184,550:1206,575:1227,600:1248	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	250	600	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:25.65e-6,350:25.94e-6,375:26.22e-6,400:26.48e-6,425:26.74e-6,450:26.99e-6,475:27.22e-6,500:27.44e-6,525:27.66e-6,550:27.86e-6,575:28.06e-6,600:28.27e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	600	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	sheet	density	1769	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	sheet	young_modulus	44.8	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	sheet	compression_modulus	44.8	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	sheet	shear_modulus	16.5	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.35	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

@@ -33,6 +33,7 @@ aluminium-en-aw-2017a-euralliage	manufacturer or trade body	facts-with-citation	
 aluminum-1100-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 aluminum-1100-polished-normal-emittance-nasa-sp31	government	public-domain	-	https://ntrs.nasa.gov/citations/19640001028	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-2024-t3-first-heating-km2024	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+aluminum-2024-t3-mil-hdbk-5j-thermal	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 aluminum-2024-t3-nasa-tn-d6448	government	public-domain	-	https://ntrs.nasa.gov/citations/19720003309	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-2024-t3-sheet-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 aluminum-2024-t4-damping-nasa-tn-d2893	government	public-domain	-	https://ntrs.nasa.gov/citations/19650021096	NASA, in the report's NTRS record	-	work of the United States government
@@ -45,6 +46,7 @@ aluminum-6061-t6-mil-hdbk-5j	government	public-domain	-	-	the importer, in the m
 aluminum-6063-t5-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 aluminum-6063-t6-hydro-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 aluminum-6082-t6-hydro-2019	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+aluminum-7075-t6-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 aluminum-7075-t6-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-buffed-normal-emittance-nasa-rp1121	government	public-domain	-	https://ntrs.nasa.gov/citations/19840015630	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-ec-h19-conductor-hb109-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
@@ -483,6 +485,7 @@ macor-corning-2012	manufacturer or trade body	not-established	-	-	the owner let 
 macor-corning-2013	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 magnesite-solid-janaf-mining	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture; NIST Standard Reference Data is under US government copyright
 magnesium-az31b-luxfer-2018	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+magnesium-az31b-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 magnesium-espi-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 magnesium-fluoride-mgf2-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 magnesium-ion-aqueous-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
@@ -841,6 +844,7 @@ tissue-density-stated-plos-pcbi1004907	journal or thesis	licensed	CC BY 4.0	http
 titanium-15-3-3-3-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 titanium-a110at-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
 titanium-pure-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
+titanium-ti6al4v-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 titanium-ti6al4v-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 titebond-original-liquid-emulsion	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 toray-t700s-carbon-fiber-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture

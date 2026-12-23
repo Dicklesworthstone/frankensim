@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	magnesium-az31b-mil-hdbk-5j
+redistribution	permitted	Work of the US Government (Department of Defense Handbook, DISTRIBUTION STATEMENT A: approved for public release, distribution unlimited); retain handbook number, revision, table and figure numbers
+citation	MIL-HDBK-5J, Metallic Materials and Elements for Aerospace Vehicle Structures, Department of Defense Handbook, 31 January 2003, Figure 4.2.1.0 Effect of temperature on the physical properties (page 4-10) and Table 4.2.1.0(b); https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	mil-hdbk-5j-az31b	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	mean_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	compression_modulus	compression-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature
