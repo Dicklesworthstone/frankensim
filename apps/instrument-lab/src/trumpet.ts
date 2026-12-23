@@ -202,7 +202,11 @@ function shaken({bell}:Take,v:Vibration,phase:number):NonNullable<Frame["bell"]>
   const sum=(of:"along"|"out")=>bell.from_rim.map((_,i)=>bell.modes.reduce((a,q,m)=>a+now[m]!*q[of][i]!,0));
   return{from:bell.from_rim,along:sum("along"),out:sum("out")};
 }
-function solidLabels(c:CanvasRenderingContext2D,w:number,p:readonly number[]){
+function fingerNames(c:CanvasRenderingContext2D,x:number,y:number){
+  c.font="12px 'Inter Variable',sans-serif";c.textBaseline="middle";c.textAlign="left";
+  FINGERS.forEach(([name,color],i)=>{c.fillStyle=color;c.fillRect(x+i*84,y-2,10,3);c.fillText(name,x+15+i*84,y);});
+}
+function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly number[]){
   if(!scene?.layout||!box("names").checked)return;
   const l=scene.layout,at=(s:number)=>l.air.place(s).at,total=bore.total;
   const state=(u:number)=>u>.98?"down":u<.02?"up":Math.round(100*u)+" %";
@@ -219,9 +223,9 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,p:readonly number[]){
   for(const [name,point,dx,dy] of list){
     const q=scene.project(point);if(!q.front)continue;
     const wide=c.measureText(name).width/2+8,x=Math.max(wide,Math.min(w-wide,q.x+dx));
-    let y=Math.max(78,Math.min(c.canvas.clientHeight-16,q.y+dy));
+    let y=Math.max(78,Math.min(h-16,q.y+dy));
     // On a narrow screen a name would cover its neighbour: it moves further out.
-    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>78&&y<c.canvas.clientHeight-16)y+=dy>0?20:-20;
+    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>78&&y<h-16)y+=dy>0?20:-20;
     placed.push({x,y,wide});
     if(dx||dy){
       // The line ends beside the name when it comes from the side.
@@ -266,25 +270,29 @@ function draw(ms:number){
   const sounding=hi-lo>.03&&(!!recent||v.peak>150),t=cursor/RATE,note=take.score.find(n=>t>=n[0]&&t<n[1]+.02);
   aside(p,d,v,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
-  const [c,w,h]=plot.pen(sheet("ink")),seat=pick("seat").value,body=inner?p.body(cursor):undefined,panel=inner&&w>=700&&(view!=="hands"||box("bones").checked)?Math.min(330,.32*w):0;
-  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,
+  const [c,w,h]=plot.pen(sheet("ink")),seat=pick("seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
+  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor?58:0,
     player:view==="player"?"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
   if(panel&&body&&limb(view)){
     const {half,rows}=bodyCourses(p,view,t);
     const shade=c.createLinearGradient(w-panel-26,0,w-panel,0);shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(w-panel-26,0,panel+26,h);
-    const low=view==="hands"?22:0;
+    const low=legend;
     plot.courses(c,{x:w-panel+18,y:14+low,w:panel-40,h:h-46-low},rows,half);
-    if(view==="hands"){
-      c.font="12px 'Inter Variable',sans-serif";c.textBaseline="middle";c.textAlign="left";
-      FINGERS.forEach(([name,color],i)=>{c.fillStyle=color;c.fillRect(w-panel+18+i*84,12,10,3);c.fillText(name,w-panel+33+i*84,14);});
-    }
+    if(view==="hands")fingerNames(c,w-panel+18,14);
+  }
+  if(floor&&body&&limb(view)){
+    // A narrow screen has room for two of the curves, under the picture.
+    const {half,rows}=bodyCourses(p,view,t),shade=c.createLinearGradient(0,h-floor-22,0,h-floor);
+    shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(0,h-floor-22,w,floor+22);
+    if(view==="hands")fingerNames(c,14,h-floor-12);
+    plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"?[0,1]:[0,2]).map(i=>rows[i]!),half);
   }
   // The title and its line stand on a dark veil where the picture behind them is light.
   const veiled=(width:number)=>{
     const veil=c.createLinearGradient(0,0,0,104);veil.addColorStop(0,"rgba(23,18,26,.94)");veil.addColorStop(.62,"rgba(23,18,26,.8)");veil.addColorStop(1,"rgba(23,18,26,0)");
     c.fillStyle=veil;c.fillRect(0,0,width,104);
   };
-  if(!flat(view)){if(view==="mouth"||view==="valves"||view==="hands"&&panel)veiled(w-panel);solidLabels(c,w-panel,down);}
+  if(!flat(view)){if(view==="mouth"||view==="valves"||view==="hands"&&panel)veiled(w-panel);solidLabels(c,w-panel,h-floor,down);}
   else if(view==="lips"){lipsView(c,w,h,p,lips,v,phase,fine);veiled(w);}
   else if(view==="wave"){const r=plot.route(take,bore,down);plot.tubeView(c,w,h,r,v,phase,compare?.vibration(cursor),box("ways").checked&&sounding?plot.bothWays(r,v,RATE/v.period):undefined);}
   else if(view==="air")plot.airView(c,w,h,v,take,lobes,bore,phase,Object.entries(SEATS).map(([id,s])=>({...s,on:id===seat})));

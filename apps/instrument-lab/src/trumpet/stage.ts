@@ -28,6 +28,8 @@ export type Frame={
   body?:Float32Array;lips?:Lips;
   /** Width in pixels at the right that a graph covers: the picture is centred in what is left. */
   covered?:number;
+  /** The same at the bottom and at the top, on a narrow screen. */
+  below?:number;above?:number;
 };
 export type Focus="player"|"hands"|"face"|"whole"|"valves"|"bell"|"cup"|"slide"|"mark"|"plate"|"mouth"|"chest"|"bones";
 
@@ -124,7 +126,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   };
 
   let head:ReturnType<typeof airway>|undefined,trunk:ReturnType<typeof lungs>|undefined,skeleton:ReturnType<typeof xray>|undefined;
-  let horn:Trumpet|undefined,who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,bent=false,shown="",posed="",covered=0;
+  let horn:Trumpet|undefined,who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,bent=false,shown="",posed="",covered=0,below=0,above=0;
   const target=v(),drift=v();
   const places=():Record<Focus,View>=>{
     const l=horn!.layout,m=mouth();
@@ -167,8 +169,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
 
   // Yaw 0 looks from the player's left, where the maker's mark is, with the bell to the left.
   const aim=()=>{
-    if(covered)camera.setViewOffset(w,h,covered/2,0,w,h);else if(camera.view)camera.clearViewOffset();
-    const p=places()[focus],r=p.r/zoom,half=camera.fov*PI/360,need=max(r/sin(half),(p.wide??p.r)/zoom/sin(Math.atan(tan(half)*(w-covered)/h))*.985);
+    if(covered||below||above)camera.setViewOffset(w,h,covered/2,(below-above)/2,w,h);else if(camera.view)camera.clearViewOffset();
+    const p=places()[focus],r=p.r/zoom,half=camera.fov*PI/360,need=max(r/sin(Math.atan(tan(half)*(h-below-above)/h)),(p.wide??p.r)/zoom/sin(Math.atan(tan(half)*(w-covered)/h))*.985);
     const d=v(sin(yaw)*cos(pitch),sin(pitch),-cos(yaw)*cos(pitch));
     camera.position.copy(target).add(drift).addScaledVector(d,need);
     camera.near=max(1,need-700);camera.far=need+1800;
@@ -224,7 +226,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     for(const [part,on] of [[head,show==="mouth"&&!!body&&!!f.lips],[trunk,show==="chest"&&!!body]] as const)if(part&&part.root.visible!==on){part.root.visible=on;dirty=true;}
     if(head?.root.visible&&head.pose(body!,f.lips!,(p,out)=>{const [r,g,b]=shade(p,16000);return out.setRGB(r/255,g/255,b/255,T.SRGBColorSpace);}))dirty=true;
     if(trunk?.root.visible&&trunk.pose(body!))dirty=true;
-    if((f.covered??0)!==covered){covered=f.covered??0;dirty=true;}
+    if((f.covered??0)!==covered||(f.below??0)!==below){covered=f.covered??0;below=f.below??0;above=f.above??0;dirty=true;}
     if(cutaway!==open){open=cutaway;horn.cut(open);dirty=true;}
     if(f.bell||bent){horn.flex(f.bell);bent=!!f.bell;dirty=true;}
     if(open&&f.field){
