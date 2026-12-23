@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	assumption	AlSi12 investment castings, as cast	predictor assumption	145 W/(m K) with a range of 120 to 170: the upper end is the filler-wire guide value; the lower end allows about 13 % porosity loss (Maxwell estimate for 8.8 % voids). Taken as constant from 273 to 373 K; the guide value is for 20 C only.
+scalar	k	assumption	thermal_conductivity	145	W/m/K	constant
+uncertainty	k	absolute	25	W/m/K	not-given	-
+validity	k	temperature	273.15	373.15	K

@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v1
+pack_id	alsi12-cast-blind-2026
+material	alsi12-cast-blind-2026	solid	investment cast, as cast
+redistribution	permitted	predictor assumption written for this prediction; no source text or table
+citation	Predictor assumption for the blind heat-sink prediction (frankensim-rc-1109-root-3gc12.29.10), 2026-12-23: the specification gives a manufacturer guide value of 150 to 170 W/(m K) at 20 C for the AlSi12 (3.2585) filler wire used as casting stock, not for the castings; the castings weigh 8.8 % less than their drawing at 2650 kg/m3, which may be porosity
+license	CC0-1.0
+source	assumption	properties.tsv	material-tsv-v1
