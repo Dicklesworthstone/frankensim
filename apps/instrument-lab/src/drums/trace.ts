@@ -73,6 +73,7 @@ export class Motion{
   private readonly a:Float64Array;
   private readonly out:Float32Array[];
   readonly starts:number[];
+  private readonly peaks:number[];
   /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
   readonly fastest:number;
   constructor(readonly head:Header,data:Int16Array,private readonly meta:Meta,readonly strokes:Stroke[]){
@@ -90,6 +91,12 @@ export class Motion{
     this.a=new Float64Array(head.rank);
     this.out=head.surfaces.map(()=>new Float32Array(head.points));
     this.starts=strokes.map(s=>Math.round(s.t*RATE));
+    this.peaks=strokes.map((_,stroke)=>{
+      const n=meta.touch_frames,base=2*stroke*n;
+      let peak=0;
+      for(let i=1;i<n;i++)if(this.touch[base+2*i]!>this.touch[base+2*peak]!)peak=i;
+      return peak;
+    });
     let most=0;
     for(let i=1;i<head.pictures;i++){
       let e=0;
@@ -139,9 +146,15 @@ export class Motion{
   }
   /** Mean amplitude over 60 ms: how a hand, a pedal or the wires hold the surface. */
   private held(k:number,sample:number){
-    const n=this.head.rank,c=Math.round(sample/this.meta.picture_frames);
+    // Slide the window continuously. A whole-picture step here would
+    // appear as a spike in the velocity of an isolated shape.
+    const n=this.head.rank,at=sample/this.meta.picture_frames,c=Math.floor(at),f=at-c;
+    const lo=Math.max(0,c-30),hi=Math.min(this.head.pictures-1,c+31);
     let s=0,w=0;
-    for(let i=Math.max(0,c-30);i<=Math.min(this.head.pictures-1,c+30);i++){s+=this.motion[i*n+k]!;w++;}
+    for(let i=lo;i<=hi;i++){
+      const weight=i===c-30?1-f:i===c+31?f:1;
+      s+=weight*this.motion[i*n+k]!;w+=weight;
+    }
     return w?s/w*this.head.scale.motion[k]!:0;
   }
   private sum(){
@@ -167,11 +180,15 @@ export class Motion{
     return this.sum();
   }
   /** Velocity [m/s] per surface, from the same amplitudes. */
-  velocity(sample:number){
+  velocity(sample:number,only=-1){
     const stroke=this.last(sample),since=stroke<0?Infinity:sample-this.starts[stroke]!;
     const step=since<this.meta.close_up_frames-2?1:this.meta.picture_frames;
-    const b=Math.min(this.meta.samples-1,sample+step/2),a=Math.max(0,b-step),before=this.last(a);
-    for(let k=0;k<this.head.rank;k++)this.a[k]=(this.amplitude(k,b,stroke)-this.amplitude(k,a,before))*RATE/(b-a);
+    const b=Math.min(this.meta.samples-1,sample+step/2),a=Math.max(0,b-step),before=this.last(a),after=this.last(b);
+    for(let k=0;k<this.head.rank;k++){
+      if(only>=0&&only!==k){this.a[k]=0;continue;}
+      const shift=only<0?0:this.held(k,b)-this.held(k,a);
+      this.a[k]=(this.amplitude(k,b,after)-this.amplitude(k,a,before)-shift)*RATE/(b-a);
+    }
     return this.sum();
   }
   /** One of the take's own shapes alone, its largest point at 1. */
@@ -196,6 +213,10 @@ export class Motion{
     const i=2*(stroke*n+Math.floor(after)),s=this.head.scale.touch;
     return{force:this.touch[i]!*s[0]!,at:this.touch[i+1]!*s[1]!};
   }
+  /** First sample attaining this strike's highest recorded tip force. */
+  peakFrame(stroke:number){return this.starts[stroke]!+this.peaks[stroke]!;}
+  /** Read the graph's exact ordinate instead of rounding an already rounded score value again. */
+  peakForce(stroke:number){return this.contact(stroke,this.peaks[stroke]!)!.force;}
   /** 1 kHz readings: 0 inner contact force [N], 1 cavity pressure [Pa], 2 to 6 energies [J], stored as their roots. */
   private slowly(i:number,column:number){const x=this.slow[i*7+column]!*this.head.scale.slow[column]!;return column<2?x:x*x;}
   reading(column:number,sample:number){return this.slowly(clamp(Math.floor(sample/this.meta.picture_frames),0,this.head.pictures-1),column);}

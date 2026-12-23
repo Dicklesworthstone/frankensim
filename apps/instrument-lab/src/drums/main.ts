@@ -2,9 +2,9 @@ import "../steinway.css";
 import "./drums.css";
 import {Transport,output} from "./transport";
 import {load,clamp,RATE,type Motion,type Stroke,type Take} from "./trace";
-import {stage,type Framing,type Stage} from "./stage";
+import {stage,type Presentation,type Framing,type Stage} from "./stage";
 import {bearing,rehearsal,Sticks} from "./sticks";
-import {preparationMs} from "../anatomy/impactDrive";
+import {preparationMs,pressBoard,type Load} from "../anatomy/impactDrive";
 import type {Detail,Player,Study} from "./player";
 import {byId,choose,clock,fadePlot,fades,graph,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
 import type {DrumSet,Piece} from "./set";
@@ -82,6 +82,7 @@ const still=window.matchMedia("(prefers-reduced-motion: reduce)");
 let transport:Transport|undefined,scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
 let feature=features[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,shape=-1,tick=0,loading=false,error="";
 let plotted:{from:number;count:number}|null=null,rounds=0,seat=0;
+let arrows=true,grid=false,contact=true,strikeGain=1,caption=()=>{};
 /** The player's body arrives after the first picture; the music does not wait for it. */
 let player:Player|undefined,company=true;
 const study:Study={detail:"both",layer:"skin"};
@@ -229,6 +230,10 @@ function shot():Framing{
   if(view==="set"||view==="spectrum")return feature.framing;
   if(view==="wires")return "wires";
   if(view==="pedal")return "hihat";
+  if(view==="strike"||view==="head"){
+    if(piece==="kick")return "batter";
+    if(piece==="tom-12"||piece==="tom-14"||piece==="kettle-low"||piece==="kettle-high"||piece==="bongo-macho"||piece==="bongo-hembra")return piece;
+  }
   return framing[piece];
 }
 
@@ -267,6 +272,16 @@ function tools(){
     list.setAttribute("aria-label","Shape of motion");list.add(new Option("All shapes together","-1"));
     for(let k=0;k<Math.min(12,mo.head.rank);k++)list.add(new Option(`Shape ${k+1} · ${(100*share[k]!).toFixed(share[k]!<.1?1:0)} %`,String(k)));
     list.value=String(shape);list.onchange=()=>{shape=Number(list.value);invalidate();};box.append(list);
+    add("Motion arrows",()=>{arrows=!arrows;tools();invalidate();},arrows);
+    add("Sampling grid",()=>{grid=!grid;tools();invalidate();},grid);
+  }
+  if(view==="strike"){
+    add("Contact force",()=>{contact=!contact;tools();invalidate();},contact);
+    add("Show peak",()=>{
+      const t=transport!,s=current(t.position());
+      if(!s)return;
+      t.pause();picked=s;contact=true;t.seek(motion()!.peakFrame(s.n));tools();invalidate();
+    });
   }
   if(view==="player"){
     bodyTools(box,featureStation());
@@ -283,9 +298,14 @@ function tools(){
     approach.id="approach";approach.hidden=study.detail==="hat";
   }else if(view!=="spectrum"){
     const l=document.createElement("label"),r=document.createElement("input"),o=document.createElement("output");
-    r.type="range";r.min="0";r.max="3";r.step=".02";r.value=String(Math.log10(gain));o.textContent=gain.toFixed(0)+"×";
-    r.oninput=()=>{gain=10**Number(r.value);o.textContent=gain.toFixed(0)+"×";invalidate();};
-    l.append("Enlarge",r,o);box.append(l);
+    const size=view==="strike"?strikeGain:gain;
+    r.type="range";r.min="0";r.max="3";r.step=".02";r.value=String(Math.log10(size));o.textContent=size.toFixed(0)+"×";
+    r.oninput=()=>{
+      const n=10**Number(r.value);
+      if(view==="strike")strikeGain=n;else gain=n;
+      o.textContent=n.toFixed(0)+"×";invalidate();
+    };
+    l.append(view==="strike"?"Enlarge head":"Enlarge",r,o);box.append(l);
     add("Show player",()=>{company=!company;tools();invalidate();},company);
   }
   byId("spectrum").hidden=view!=="spectrum";
@@ -293,11 +313,20 @@ function tools(){
   byId("hint").hidden=view==="spectrum";
   for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
   const mo=motion(),scale=(low:string,high:string)=>{const s=document.createElement("span");s.append(low,document.createElement("i"),high);return s;};
-  if(view==="player")byId("legend").textContent=detailName[study.detail]+" · "+study.layer;
-  else if(view==="spectrum")byId("legend").textContent="dB re 1 Pa · Hz · the left of the two points";
-  else byId("legend").replaceChildren(
-    ...view==="air"&&mo?[scale("Air: thinner",`denser than the room’s · ±${unit(2*mo.head.air.peak_rms_pa,"Pa")}`)]:[],
-    scale(view==="air"?"Skin: away":"away",`towards the player · ±${mo?unit(.5*mo.fastest,"m/s"):""}`));
+  const lines:(string|HTMLElement)[]=[];
+  if(view==="player")lines.push(detailName[study.detail]+" · "+study.layer);
+  else if(view==="spectrum")lines.push("dB re 1 Pa · Hz · the left of the two points");
+  else{
+    if(view==="air"&&mo)lines.push(scale("Air: thinner",`denser than the room’s · ±${unit(2*mo.head.air.peak_rms_pa,"Pa")}`));
+    lines.push(scale(view==="air"?"Skin: away":"away",`towards the player · ±${mo?unit(.5*mo.fastest,"m/s"):""}`));
+    if(view==="strike"&&contact)lines.push("Tip force · dashed line to peak");
+    if(view==="head"&&grid)lines.push("Every third ring and spoke");
+  }
+  // A device may still be rendering the previous view when a new one is selected.
+  let shown=false;
+  const show=()=>{if(!shown&&show===caption){byId("legend").replaceChildren(...lines);shown=true;}};
+  caption=show;
+  if(view==="spectrum"||!scene)caption();
 }
 
 /** Name, value and, where a graph has several lines, the colour of its line. */
@@ -308,23 +337,28 @@ function facts(rows:[string,string,string?][]){
   rows.forEach(([k,v,color=""],i)=>{const [a,b]=box.children[i]!.children as unknown as [HTMLElement,HTMLElement];a.style.color=color;if(a.textContent!==k)a.textContent=k;if(b.textContent!==v)b.textContent=v;});
 }
 
+function indentation(sole:Load):[string,string]{
+  return ["Sole compression",(sole.motion[0]!+sole.motion[1]!).toFixed(2)+" mm"];
+}
 function readout(sample:number){
   const t=transport!,s=current(sample),mo=view==="player"&&s?t.take.motions.get(s.piece):motion();
   plotted=null;
   if(!mo||!s){surface("plot");facts([]);return;}
   const f=mo.contact(s.n,sample-mo.starts[s.n]!)?.force??0;
-  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],["Peak force",unit(s.peak_n,"N")],["In contact",s.contact_ms.toFixed(2)+" ms"],["Impulse",unit(s.impulse_ns,"N s")]];
+  const peak=unit(mo.peakForce(s.n),"N");
+  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],["Peak force",peak],["In contact",s.contact_ms.toFixed(2)+" ms"],["Impulse",unit(s.impulse_ns,"N s")]];
   if(view==="strike")write("lesson",lessonFor(view,piece,t.take.meta.gold,s.rim!==undefined));
   if(s.rim!==undefined)stroke.splice(1,0,["Shaft off the hoop",(1000*Math.max(0,s.rim)).toFixed(2)+" mm"]);
   if(view==="player"){
     if(study.detail==="hat"){
       plotted=readingPlot(mo,0,"N",sample);
       write("plotName","Contact between cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
-      facts([["Foot on the rod",unit(bearing(t.take,"hihat",sample/RATE),"N")],...stroke.slice(0,3)]);
+      const sole=pressBoard(bearing(t.take,"hihat",sample/RATE));
+      facts([["Foot on the rod",unit(sole.support,"N")],indentation(sole),["Tendon pull",unit(sole.pulls[0]![0],"N")],["Between cymbals",unit(mo.reading(0,sample),"N")]]);
       return;
     }
     const drive=rehearsal(s),start=mo.starts[s.n]!,ms=(start-sample)/48,after=Math.max(0,-ms);
-    const n=preparationMs+1,end=drive.end,now=ms>0&&ms<=preparationMs?drive.at(ms):end;
+    const n=preparationMs+1,end=drive.end,now=ms>0?drive.at(ms):end;
     const what=s.limb==="foot"?"Beater":s.limb==="thumb"?"Thumb":s.limb==="left"?"Left hand":"Right hand";
     write("plotName",what+" · "+said(s.piece));
     write("plotValue",unit(now.speed,"m/s"));
@@ -335,12 +369,11 @@ function readout(sample:number){
     const force:[string,string]=s.limb==="foot"?["Foot on board",unit(now.support,"N")]:
       drive.kind==="thumb"||drive.kind==="finger"||drive.kind==="pair"?["Flexor pull",unit(now.pulls[drive.kind==="thumb"?0:drive.kind==="pair"?2:1]![0],"N")]:
       ["Thumb on shaft",unit(now.support,"N")];
-    facts([lift,force,["Speed at launch",unit(s.v,"m/s")],after>0&&after<=s.contact_ms?["On the surface",unit(f,"N")]:["Peak on the surface",unit(s.peak_n,"N")]]);
+    facts([s.limb==="foot"?indentation(now):lift,force,["Speed at launch",unit(s.v,"m/s")],after>0&&after<=s.contact_ms?["On the surface",unit(f,"N")]:["Peak on the surface",peak]]);
   }else if(view==="wires"||view==="pedal"){
     plotted=readingPlot(mo,0,"N",sample);
     write("plotName",view==="wires"?"Force of the wires on the head":"Force between the cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
-    const pushes=t.take.meta.forces.filter(p=>p.piece===piece&&p.t*RATE<=sample),now=pushes[pushes.length-1];
-    facts(view==="pedal"?[["Foot pulls with",unit(Math.abs(now?.n??0),"N")],...stroke.slice(0,3)]:stroke);
+    facts(view==="pedal"?[["Foot pulls with",unit(bearing(t.take,piece,sample/RATE),"N")],...stroke.slice(0,3)]:stroke);
   }else if(view==="air"){
     plotted=underPlot(mo,sample);
     write("plotName","Pressure just under the skin");write("plotValue",unit(mo.under(sample),"Pa"));facts(stroke);
@@ -393,15 +426,26 @@ function paint(){
 /** Put one moment of the solve on the set. */
 function dress(set:DrumSet,eye:Camera){
   const t=transport!,sample=t.position();
+  const frame:Presentation={caption};
   if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;sticks.take(t.take);known=t.take;}
   if(known!==t.take){sticks!.take(t.take);known=t.take;for(const f of Object.values(set.faces)){f.move(null,1);f.colour(null,1);}}
+  const enlarge=view==="player"?1:view==="strike"?strikeGain:gain;
   for(const [p,m] of t.take.motions){
     const one=shape>=0&&p===piece&&view==="head";
     const under=p==="hihat"?set.bottom.face:p==="kick"||p==="snare"||p==="tom-12"||p==="tom-14"?set.drums[p].reso:undefined;
-    const field=m.displacement(sample,view==="player"?1:gain,one?shape:-1);
+    const field=m.displacement(sample,enlarge,one?shape:-1);
     set.faces[p].move(field[0]!,1);if(under&&field[1])under.move(field[1],1);
-    const speed=m.velocity(sample),k=2/m.fastest;
+    const speed=m.velocity(sample,one?shape:-1),k=2/m.fastest;
     set.faces[p].colour(speed[0]!,k);if(under&&speed[1])under.colour(speed[1],k);
+    if(p===piece&&view==="head"&&(arrows||grid))frame.field={face:set.faces[p],grid,speed:arrows?speed[0]:undefined,scale:k};
+    if(p===piece&&view==="strike"&&contact){
+      const s=current(sample);
+      if(s){
+        const f=m.contact(s.n,sample-m.starts[s.n]!)?.force??0;
+        const peak=m.peakForce(s.n);
+        frame.field={face:set.faces[p],tip:{x:s.x,y:s.y,fraction:peak>0?clamp(f/peak,0,1):0}};
+      }
+    }
     if(view==="air"&&p===piece){
       // White is the room's own pressure; the colours end at twice the loudest moment's mean square root.
       const {air}=set.vessels[p]!;
@@ -409,8 +453,9 @@ function dress(set:DrumSet,eye:Camera){
     }
   }
   set.openHat(.002);
-  sticks!.show(t.take,sample,view==="player");
+  sticks!.show(t.take,sample,enlarge===1);
   attend(set,sample,eye);
+  return frame;
 }
 let known:Take|undefined;
 function attend(set:DrumSet,sample:number,eye:Camera){
@@ -504,10 +549,18 @@ function perform(station:Station,air=1){
       const option=new Option(text,key);
       target.add(option);
     }
-    target.onchange=()=>l.damp(target.value==="left"?"left":target.value==="right"?"right":"both");
+    // After a pointer choice the next A, D or O should play immediately.
+    // Keep keyboard focus for someone stepping through the list with arrows.
+    let point=false;
+    target.onpointerdown=()=>{point=true;};
+    target.onkeydown=()=>{point=false;};
+    target.onchange=()=>{
+      l.damp(target.value==="left"?"left":target.value==="right"?"right":"both");
+      if(point)target.blur();
+    };
     label.append("Damp ",target);padBar.append(label);
   }
-  pressure.append(station==="kit"?"Foot pressure ":"Hand pressure ",bear,out);padBar.append(pressure);
+  pressure.append(station==="kit"?"Foot pressure ":"Steady hand pressure ",bear,out);padBar.append(pressure);
   desk=document.createElement("div");desk.id="desk";
   const mine=document.createElement("div"),title=document.createElement("h3"),note=document.createElement("p"),midi=document.createElement("p");
   mine.className="small";mine.textContent="Your turn";title.textContent=stations[station];note.id="ready";midi.id="midi";
@@ -526,11 +579,33 @@ function perform(station:Station,air=1){
   desk.append(mine,title,note,midi,pose,played,contact,guide);
   hear(station,l);
   if(station!=="kit")atmosphere(station,l,padBar);
-  desk.append(compared(station));
+  desk.append(timing(l),compared(station));
   byId("workspace").before(techniqueBar(l));byId("workspace").after(padBar);byId("panel").append(desk);
   view="set";tools();preparing();
   void l.start(1.6*(transport?.volume??.7)).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
   if(midiWanted!==false)l.autoConnect();
+}
+/** Describe the running workers, including time lost after the samples leave them. */
+function timing(l:LiveSet){
+  const box=document.createElement("details"),title=document.createElement("summary");
+  const note=document.createElement("p"),table=document.createElement("table");
+  box.id="timing";title.textContent="Can my device keep up?";
+  note.textContent="At 1× the solver takes one second to produce a second of sound. Higher is faster. Lost sound counts audio that arrived late or was skipped since you opened this set.";
+  table.innerHTML="<tr><th>Piece<th>Solve rate<th>Lost sound</tr>";
+  const rows=l.timing().map(({piece})=>{
+    const row=table.insertRow();
+    row.insertCell().textContent=names[piece];
+    return {rate:row.insertCell(),lost:row.insertCell()};
+  });
+  const refresh=()=>l.timing().forEach(({rate,lostMs},i)=>{
+    const row=rows[i]!;
+    const speed=rate===undefined?"—":rate.toFixed(2)+"×";
+    const missed=lostMs===undefined?"—":lostMs===0?"0 ms":lostMs<.1?"<0.1 ms":lostMs.toFixed(1)+" ms";
+    if(row.rate.textContent!==speed)row.rate.textContent=speed;
+    if(row.lost.textContent!==missed)row.lost.textContent=missed;
+  });
+  box.ontoggle=()=>{l.onTiming=box.open?refresh:undefined;if(box.open)refresh();};
+  box.append(title,note,table);return box;
 }
 /** What playing in real time costs: the same stroke solved both ways, for each piece of the station. */
 function compared(station:Station){
@@ -557,11 +632,12 @@ function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
 /** The tones of the latest stroke, from its first half second. */
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
-  canvas.id="tone";canvas.setAttribute("aria-label","Spectrum of the latest stroke");
+  canvas.id="tone";canvas.hidden=true;canvas.setAttribute("aria-label","Spectrum of the latest stroke");
   text.textContent=station==="kit"?"Strike a drum. The first half second of its sound appears here, taken apart into tones."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
   desk!.append(canvas,text);
   l.heard=(p,pressure)=>{
+    canvas.hidden=false;
     if(/^(hihat|crash|ride)/.test(p)){
       drawTone(canvas,{...toneOf(pressure,200,16000,240),peaks:[]});
       text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;

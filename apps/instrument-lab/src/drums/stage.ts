@@ -2,7 +2,7 @@
 // touches the audio: changing a view or losing the graphics device cannot stop a take.
 import * as T from "three";
 import {assemble,box,grain,group,drawing,material,mesh,tau,v} from "../steinwayCraft";
-import {buildSet,places,type DrumSet,type Piece} from "./set";
+import {buildSet,places,RINGS,SPOKES,type DrumSet,type Piece,type Surface} from "./set";
 
 type Renderer=Pick<T.WebGLRenderer,"render"|"setDrawingBufferSize"|"shadowMap"|"dispose"|"toneMapping"|"toneMappingExposure">;
 type Device=Renderer&{
@@ -19,9 +19,11 @@ type Source={
 const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
 export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"cymbals"|"timpani"|"bongos"|
+  "batter"|"tom-12"|"tom-14"|"kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra"|
   "hands"|"mallets"|"palms"|"left"|"right"|"fingers"|"thumb"|"foot"|"hat";
 type Shot={focus:T.Vector3;span:number;width:number;yaw:number;tilt:number;angle:number};
 const shot=(x:number,y:number,z:number,span:number,width:number,yaw:number,tilt:number,angle=30):Shot=>({focus:v(x,y,z),span,width,yaw,tilt,angle});
+const head=(p:Piece,span:number,yaw:number,tilt:number):Shot=>({focus:places[p].at.clone(),span,width:span*1.35,yaw,tilt,angle:28});
 const shots:Record<Framing,Shot>={
   set:shot(-.28,.45,-.12,1.66,4.40,2.86,.235,27),
   kit:shot(.05,.585,-.24,1.50,2.12,2.72,.27,28),
@@ -29,6 +31,13 @@ const shots:Record<Framing,Shot>={
   snare:shot(-.17,.625,.05,.34,.52,.42,.62,26),
   wires:shot(-.17,.515,.06,.27,.46,-.62,-.62,28),
   kick:shot(.10,.26,-.52,.62,.92,2.60,.13,28),
+  batter:head("kick",.50,.73,.14),
+  "tom-12":head("tom-12",.38,.28,.72),
+  "tom-14":head("tom-14",.43,.36,.72),
+  "kettle-low":head("kettle-low",.72,2.82,.62),
+  "kettle-high":head("kettle-high",.65,3.45,.62),
+  "bongo-macho":head("bongo-macho",.22,2.86,.65),
+  "bongo-hembra":head("bongo-hembra",.26,3.42,.65),
   toms:shot(.18,.66,-.17,.76,1.02,.52,.66,28),
   hihat:shot(-.555,.84,-.05,.30,.52,.55,.22,25),
   cymbals:shot(.08,1.05,-.45,.74,1.52,.10,.86,30),
@@ -179,7 +188,81 @@ function room(parent:T.Group){
 
 /** `sectioned` names the vessel that is cut open towards the camera. */
 export type Look={framing:Framing;gold:boolean;zoom:number;sectioned:Piece|null;follow?:()=>T.Vector3|undefined};
-export type Draw=(set:DrumSet,eye:T.Camera)=>void;
+type Field={face:Surface;grid?:boolean;speed?:Float32Array;scale?:number;tip?:{x:number;y:number;fraction:number}};
+export type Presentation={caption:()=>void;field?:Field};
+type Draw=(set:DrumSet,eye:T.Camera)=>void|Presentation;
+
+/** Project the actual displayed samples, including their enlarged lift.
+ * The field and camera remain fixed until this frame has been presented. */
+function overlay(host:HTMLElement,eye:T.Camera){
+  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
+  svg.id="vectors";svg.setAttribute("aria-hidden","true");host.append(svg);
+  const path=(name:string)=>{
+    const p=document.createElementNS(ns,"path");p.setAttribute("class",name);svg.append(p);return p;
+  };
+  const grid=path("grid"),dots=path("dots"),positive=path("out"),negative=path("in"),peak=path("peak"),load=path("force");
+  const point=v(),normal=v(),world=v(),axis=v(0,1,0);
+  return(field:Field|undefined,w:number,h:number)=>{
+    svg.style.display=field?"":"none";
+    if(!field)return;
+    const {face,tip,speed}=field,{mesh,radius}=face;
+    mesh.updateWorldMatrix(true,false);
+    const position=mesh.geometry.getAttribute("position");
+    normal.copy(axis).transformDirection(mesh.matrixWorld);
+    // Do not draw through the back of a drum when the eye has orbited underneath.
+    if(world.setFromMatrixPosition(mesh.matrixWorld).sub(eye.position).dot(normal)>=0){svg.style.display="none";return;}
+    const project=(p:T.Vector3)=>{
+      world.copy(p).applyMatrix4(mesh.matrixWorld).project(eye);
+      return world.z>=-1&&world.z<=1?new T.Vector2((world.x+1)*w/2,(1-world.y)*h/2):null;
+    };
+    const xy=(a:T.Vector2)=>a.x.toFixed(1)+" "+a.y.toFixed(1);
+    const arrow=(a:T.Vector2,b:T.Vector2)=>{
+      const d=b.clone().sub(a),len=d.length();
+      if(len<1)return "";
+      const line="M"+xy(a)+"L"+xy(b);
+      if(len<4)return line;
+      d.multiplyScalar(Math.min(6,len*.45)/len);
+      const c=b.clone().sub(d),wing=new T.Vector2(d.y,-d.x).multiplyScalar(.52);
+      return line+"M"+xy(c.clone().add(wing))+"L"+xy(b)+" "+xy(c.sub(wing));
+    };
+    let net="",pins="",out="",into="",guide="",push="";
+    if(field.grid){
+      // A subset of the polar display grid. Do not join across the camera plane.
+      const line=(first:number,n:number,step:number)=>{
+        let pen=false;
+        for(let i=0;i<n+(step===1?1:0);i++){
+          const p=project(point.fromBufferAttribute(position,first+i%n*step));
+          if(p)net+=(pen?"L":"M")+xy(p);
+          pen=!!p;
+        }
+      };
+      for(let j=2;j<RINGS;j+=3)line(j*SPOKES,SPOKES,1);
+      for(let i=0;i<SPOKES;i+=3)line(i,RINGS,SPOKES);
+    }
+    if(speed){
+      const marker=(k:number)=>{
+        const a=project(point.fromBufferAttribute(position,k));
+        if(!a)return;
+        pins+="M"+xy(a)+"h.1";
+        const amplitude=T.MathUtils.clamp(speed[k]!*field.scale!,-1,1);
+        const b=project(point.addScaledVector(axis,.22*radius*amplitude));
+        if(b){if(amplitude>0)out+=arrow(a,b);else into+=arrow(a,b);}
+      };
+      if(!face.inner)marker(RINGS*SPOKES);
+      for(let j=4;j<RINGS;j+=6)for(let i=0;i<SPOKES;i+=j<10?12:j<16?6:3)marker(j*SPOKES+i);
+    }
+    if(tip){
+      const {x,y,fraction}=tip;
+      const a=project(point.set(x,face.height(Math.hypot(x,y))+face.lift(x,y),-y));
+      const b=project(point.clone().addScaledVector(axis,.55*radius));
+      const c=project(point.addScaledVector(axis,.55*radius*fraction));
+      if(a&&b)guide="M"+xy(a)+"L"+xy(b)+"m-4 0h8";
+      if(a)push="M"+xy(a)+"m-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0"+(c?arrow(c,a):"");
+    }
+    grid.setAttribute("d",net);dots.setAttribute("d",pins);positive.setAttribute("d",out);
+    negative.setAttribute("d",into);peak.setAttribute("d",guide);load.setAttribute("d",push);
+  };
+}
 
 function release(root:T.Object3D){
   const done=new Set<T.Material>();
@@ -218,7 +301,8 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   let from:Shot|null=null,to=shots.set,turned=0;
   let busy=false,queued=false,lost=false,destroyed=false,moving=0,live=false,slow=0,quality=1;
   const still=window.matchMedia("(prefers-reduced-motion: reduce)");
-  let renderer:Renderer,painted:()=>void=()=>{};
+  let renderer:Renderer;
+  const vectors=overlay(host,camera);
 
   function size(){
     w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight);
@@ -281,16 +365,18 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     try{
       if(gold!==look.gold){set.gild(look.gold);gold=look.gold;}
       size();pose();
-      set.drums["tom-14"].g.visible=set.floorLegs.visible=look.framing!=="foot";
+      set.drums["tom-14"].g.visible=set.floorLegs.visible=look.framing!=="foot"&&look.framing!=="batter";
       for(const [piece,open] of Object.entries(set.vessels))open(piece===look.sectioned?camera.position:null);
-      apply(set,camera);
+      const {framing}=look,metal=gold,presentation=apply(set,camera);
       // The player was placed from this very audio sample. Track the
       // hand without clearing a visitor's orbit, pan or magnification.
       const centre=look.follow?.();
       if(centre){to={...to,focus:centre};pose();}
       const finish=()=>{
         if(destroyed||lost)return;
-        canvas.dataset.ready=look.framing;canvas.dataset.made=gold?"gold":"";painted();busy=false;
+        if(look.framing===framing)canvas.dataset.ready=framing;
+        canvas.dataset.made=metal?"gold":"";
+        presentation?.caption();vectors(presentation?.field,w,h);busy=false;
         if(queued||from){queued=false;requestAnimationFrame(draw);}
       };
       if("renderAsync" in renderer){
@@ -376,6 +462,5 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
       }
       look={...look,...next};draw();
     },
-    onPaint(fn:()=>void){painted=fn;},
     dispose(){destroyed=true;events.abort();resize.disconnect();release(world);release(surroundings);key.shadow.dispose();env.dispose();renderer.dispose();}};
 }

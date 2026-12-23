@@ -70,7 +70,7 @@ const AHEAD=1024;
 const MAX_AHEAD=2048;
 /** How long the panel names a piece whose sound had a gap. */
 const GAP_SHOWN_MS=8000;
-type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;
+type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;rate?:number;
   map?:ReturnType<typeof surfaceMap>;travel?:Float32Array;velocity?:Float32Array;peak:number;missed:number;gap:number;clear?:boolean};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
@@ -160,6 +160,15 @@ export class LiveSet{
   get prepared(){return [...this.lanes.values()].filter(l=>l.ready).length;}
   get count(){return this.voices.length;}
   has(piece:Piece){return !!this.lanes.get(piece as Voice)?.ready;}
+  /** Per piece, cumulative time inside render() and lost samples at the mixer.
+   * A fast benchmark at startup cannot tell us what happened during a chord. */
+  onTiming?:()=>void;
+  timing(){
+    return this.voices.map(piece=>{
+      const lane=this.lanes.get(piece);
+      return {piece,rate:lane?.rate,lostMs:lane?.ready?lane.missed/48:undefined};
+    });
+  }
 
   /** Call from a gesture. Every piece plays as soon as it is built. */
   async start(volume:number){
@@ -184,6 +193,7 @@ export class LiveSet{
         l.missed=missed;
       }
       if(!lost)return;
+      this.onTiming?.();
       // Buy just the missed lead, in whole audio quanta. Do not
       // change the grid, integration clock, impact speeds or gain.
       if(this.ahead<MAX_AHEAD){
@@ -214,6 +224,7 @@ export class LiveSet{
       };
       lane.onTake=(_,pressure)=>this.heard?.(piece,pressure);
       lane.onStats=s=>{
+        if(s.renderedFrames>0&&s.realtime>0){l.rate=s.realtime;this.onTiming?.();}
         if(s.asleep){l.asleep=true;this.draw();}
       };
       lane.onFailure=e=>{l.ready=undefined;l.field=undefined;l.pending.length=0;l.asleep=true;
@@ -231,7 +242,7 @@ export class LiveSet{
           this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
         }
       }catch(e){if(!this.closed)this.problems.set(piece,e instanceof Error?e.message:String(e));}
-      if(!this.closed)this.change();
+      if(!this.closed){this.change();this.onTiming?.();}
     }));
   }
   /** Resolve an event once, on the common 48 kHz clock, before sending it to any worker. */
@@ -370,7 +381,7 @@ export class LiveSet{
       ||[...this.forces.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){
-    this.closed=true;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
+    this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
     for(const l of this.lanes.values())l.lane.dispose();
     this.mix?.dispose();void this.context?.close();
   }

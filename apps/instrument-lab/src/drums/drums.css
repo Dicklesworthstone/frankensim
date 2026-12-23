@@ -9,6 +9,15 @@
 #stems button{min-height:30px;padding:2px 11px;font-size:12.5px;border-color:#374146;border-radius:15px;color:#dbe1dd}
 #stems button[aria-pressed=false]{color:#7e8a8d;text-decoration:line-through;border-style:dashed}
 #stage canvas.playable{cursor:pointer}
+#vectors{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#vectors .grid{stroke:#173949;stroke-opacity:.43;stroke-width:.8}
+#vectors .dots{stroke:#173342;stroke-opacity:.65;stroke-width:2.6}
+#vectors .out,#vectors .in,#vectors .force{stroke-width:2;filter:drop-shadow(0 1px 1px #180f0cb3)}
+#vectors .out{stroke:#ff831d}
+#vectors .in{stroke:#0388b7}
+#vectors .peak{stroke:#362215;stroke-width:1.6;stroke-dasharray:4 4}
+#vectors .force{stroke:#ffe08e;stroke-width:3}
+body.live #vectors{visibility:hidden}
 #roll{height:128px}
 #roll.tall{height:172px}
 .key span:nth-child(3):before{background:#e58f86}
@@ -37,6 +46,9 @@
 #desk #ready{color:var(--paper);font-size:14px}
 #desk th{text-align:left;font-weight:500}
 #desk td,#desk th{padding:3px 12px 3px 0}
+#timing table{width:100%;font-variant-numeric:tabular-nums}
+#timing :is(td,th):not(:first-child){text-align:right;padding-right:0}
+#timing td{color:var(--paper)}
 #desk #midi:empty{display:none}
 #tone{width:100%;height:150px;flex:none}
 #pads output{font:12px var(--mono);color:var(--brass);min-width:58px}
