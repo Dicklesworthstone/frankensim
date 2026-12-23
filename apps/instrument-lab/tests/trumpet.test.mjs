@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import * as T from "three";
 import worker from "../cloudflare/trumpet.mjs";
-import { softNormals } from "../src/anatomy/softNormals.ts";
+import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
 
 const sha = data => createHash("sha256").update(data).digest("hex");
 const get = (path, env = {}, headers = {}) => worker.fetch(new Request("https://frankensim.org" + path, { headers }), env);
@@ -52,6 +52,22 @@ test("G1 · soft normals follow a round wall and keep the edge of its cut", () =
     assert.ok(out > Math.cos(Math.PI / 24 / 2), `${out}`); wall++;
   }
   assert.equal(wall, 24 * 6); assert.equal(lid, 24 * 6);
+});
+
+test("G1 · the quick normals of a moving surface are three.js's own", () => {
+  const g = new T.SphereGeometry(3, 40, 30), p = g.getAttribute("position"), slow = g.clone();
+  const same = () => {
+    slow.getAttribute("position").copy(p); slow.computeVertexNormals(); g.computeVertexNormals();
+    const a = g.getAttribute("normal").array, b = slow.getAttribute("normal").array;
+    return a.reduce((most, x, i) => Math.max(most, Math.abs(x - b[i])), 0);
+  };
+  quickNormals(g);
+  assert.notEqual(g.computeVertexNormals, slow.computeVertexNormals);
+  assert.ok(same() < 1e-6);
+  for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) * (1 + .4 * Math.sin(2 * p.getY(i))));
+  const before = Float32Array.from(g.getAttribute("normal").array);
+  assert.ok(same() < 1e-6);
+  assert.ok(before.some((x, i) => Math.abs(x - g.getAttribute("normal").array[i]) > .1), "the surface did not move");
 });
 
 const takes = process.env.TRUMPET_TAKES;

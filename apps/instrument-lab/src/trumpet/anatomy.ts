@@ -6,7 +6,7 @@ import human from "../../../../data/anatomy/human/hand.json" with {type:"json"};
 import type {Ray} from "../anatomy/handEnvelope";
 import {makeHandView} from "../anatomy/hand.js";
 import {jawDrop,rimSeal} from "../anatomy/rimSeal";
-import {softNormals} from "../anatomy/softNormals";
+import {quickNormals,softNormals} from "../anatomy/softNormals";
 import {chest,oralFrame} from "../windAnatomy";
 import {finishes,mouthpiece,turned,type Bore} from "./model";
 import {BODY} from "./take";
@@ -82,6 +82,7 @@ export function airway(bore:Bore){
 export function lungs(){
   const {root,poseMl}=chest(true);
   root.rotation.set(0,0,0);root.position.set(0,150,0);
+  root.traverse(o=>{if(o instanceof T.Mesh)quickNormals(o.geometry);});
   return{root,pose:(b:Float32Array)=>poseMl(b[BODY.left]!,b[BODY.right]!,b[BODY.descent]!)};
 }
 

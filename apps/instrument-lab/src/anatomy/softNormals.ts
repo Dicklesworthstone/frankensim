@@ -3,6 +3,27 @@
 // The grouping is found once, from the positions at the first call. The returned function shades the mesh again after it moved.
 import * as T from "three";
 
+/** three.js's own sum of a mesh's smooth normals, on the arrays themselves: the same numbers, several times sooner, for a surface that moves in
+ * every picture. The geometry keeps it as its `computeVertexNormals`. A geometry of another make is left as it is. */
+export function quickNormals(g:T.BufferGeometry){
+  if(!g.getAttribute("normal"))g.computeVertexNormals();
+  const position=g.getAttribute("position"),normal=g.getAttribute("normal"),index=g.index?.array;
+  const packed=(q:unknown):q is T.BufferAttribute&{array:Float32Array}=>q instanceof T.BufferAttribute&&q.array instanceof Float32Array&&q.itemSize===3;
+  if(!index||!packed(position)||!packed(normal))return;
+  g.computeVertexNormals=()=>{
+    const p=position.array,n=normal.array;n.fill(0);
+    for(let i=0;i<index.length;i+=3){
+      const a=3*index[i]!,b=3*index[i+1]!,c=3*index[i+2]!,X=p[b]!,Y=p[b+1]!,Z=p[b+2]!;
+      const x=p[c]!-X,y=p[c+1]!-Y,z=p[c+2]!-Z,u=p[a]!-X,v=p[a+1]!-Y,w=p[a+2]!-Z,q=y*w-z*v,r=z*u-x*w,s=x*v-y*u;
+      n[a]=n[a]!+q;n[a+1]=n[a+1]!+r;n[a+2]=n[a+2]!+s;n[b]=n[b]!+q;n[b+1]=n[b+1]!+r;n[b+2]=n[b+2]!+s;n[c]=n[c]!+q;n[c+1]=n[c+1]!+r;n[c+2]=n[c+2]!+s;
+    }
+    for(let i=0;i<n.length;i+=3){
+      const x=n[i]!,y=n[i+1]!,z=n[i+2]!,l=1/(Math.sqrt(x*x+y*y+z*z)||1);n[i]=x*l;n[i+1]=y*l;n[i+2]=z*l;
+    }
+    normal.needsUpdate=true;
+  };
+}
+
 export function softNormals(g:T.BufferGeometry,crease=.9){
   const position=g.getAttribute("position") as T.BufferAttribute,index=g.index,n=index?.count??position.count,corner=(i:number)=>index?index.getX(i):i;
   // Corners at the same place, 1/1000 of a unit apart at most.

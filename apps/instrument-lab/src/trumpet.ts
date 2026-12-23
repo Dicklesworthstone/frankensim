@@ -122,8 +122,9 @@ async function open(){
     audio.onloadedmetadata=()=>{
       if(mine!==edition)return;
       if(Math.abs(audio.duration-p.take.seconds)>.05){fail(Error("The sound does not fit this take"));return;}
-      ready=true;btn("play").disabled=false;audio.currentTime=cursor/RATE;
-      if(wanted){wanted=false;start();}
+      // A jump to where the sound already stands would make it load twice.
+      ready=true;btn("play").disabled=false;if(cursor)audio.currentTime=cursor/RATE;
+      if(wanted){wanted=false;start();}else foresee();
     };
     audio.onerror=()=>{if(mine===edition)fail(Error("The sound could not be loaded"));};
     audio.src=url;
@@ -269,7 +270,7 @@ function draw(ms:number){
     player:view==="player"?"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
   if(panel&&body&&limb(view)){
     const {half,rows}=bodyCourses(p,view,t);
-    c.fillStyle="rgba(23,18,26,.72)";c.fillRect(w-panel,0,panel,h);
+    const shade=c.createLinearGradient(w-panel-26,0,w-panel,0);shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(w-panel-26,0,panel+26,h);
     const low=view==="hands"?22:0;
     plot.courses(c,{x:w-panel+18,y:14+low,w:panel-40,h:h-46-low},rows,half);
     if(view==="hands"){
@@ -342,7 +343,13 @@ async function prepare(){
     if(made){made.build(bore,finish());scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
   }catch(e){console.warn("Trumpet view",e);}
   if(!scene)el("renderStatus").textContent="";
-  change(view);
+  change(view);foresee();
+}
+/** Once the page is idle and silent, build what the views of the player need. A phone builds it when it is asked for. */
+function foresee(){
+  if(!scene||!ready||matchMedia("(pointer:coarse)").matches)return;
+  const quiet=window.requestIdleCallback??((f:()=>void)=>setTimeout(f,400));
+  quiet(()=>{if(!playing())scene?.foresee();},{timeout:5000});
 }
 function wire(){
   const modal=el<HTMLDialogElement>("method");

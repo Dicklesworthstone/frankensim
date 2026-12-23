@@ -158,6 +158,13 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     dirty=true;
   }
 
+  /** Build the player and compile its materials before a view asks for them, at a moment when the page has nothing else to do. */
+  function foresee(){
+    if(!horn||who||!fast)return;
+    who=player(horn);who.root.visible=false;scene.add(who.root);
+    void fast.compileAsync(who.root,camera,scene);
+  }
+
   // Yaw 0 looks from the player's left, where the maker's mark is, with the bell to the left.
   const aim=()=>{
     if(covered)camera.setViewOffset(w,h,covered/2,0,w,h);else if(camera.view)camera.clearViewOffset();
@@ -243,7 +250,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     const root=(of==="mouth"?head:trunk)?.root;
     return root?.visible?NAMES[of].map(([name,p,dx,dy])=>[name,p.clone().applyMatrix4(root.matrixWorld),dx,dy] as [string,V,number,number]):[];
   };
-  return{build,draw,reset,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
+  return{build,draw,reset,foresee,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
     turn(){yaw+=PI;dirty=true;},view:()=>({yaw,pitch,zoom,heading:atan2(sin(yaw),cos(yaw))}),
     needsDraw:()=>!!(fast||gpu)&&!pending&&(dirty||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)};
 }

@@ -5,6 +5,7 @@
 // the two edges is an illustration of a cushion of constant thickness, not a stress solution.
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
+import {quickNormals} from "./softNormals";
 
 const {sqrt,max,min,sin,hypot,exp}=Math;
 const {smoothstep:step,lerp}=T.MathUtils;
@@ -33,7 +34,7 @@ function lip(parent:T.Group,up:1|-1,ring:Ring,finish:T.Material){
     const a=j*(ROWS+1)+k,b=a+1,c=a+ROWS+1,d=c+1;
     if(up>0)index.push(a,b,c,b,d,c);else index.push(a,c,b,b,c,d);
   }
-  const g=new T.BufferGeometry();g.setAttribute("position",pos);g.setAttribute("color",new T.BufferAttribute(rgb,3));g.setIndex(index);
+  const g=new T.BufferGeometry();g.setAttribute("position",pos);g.setAttribute("color",new T.BufferAttribute(rgb,3));g.setIndex(index);quickNormals(g);
   const mesh=new T.Mesh(g,finish);mesh.name=up>0?"Upper lip":"Lower lip";mesh.castShadow=mesh.receiveShadow=true;mesh.frustumCulled=false;parent.add(mesh);
 
   // The cut face: skin, fat, the ring muscle and the wet lining, all carried by the same outline.
