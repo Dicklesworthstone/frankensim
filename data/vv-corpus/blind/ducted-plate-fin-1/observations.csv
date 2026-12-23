@@ -1,0 +1,20 @@
+# frankensim blind observations v1
+measured_at: Advanced Cooling Technologies, Inc., Lancaster, Pennsylvania, USA; date of measurement not stated (first published in 2017)
+measured_by: M. R. Shaeri and R. W. Bonner III, Advanced Cooling Technologies, Inc.
+withheld_by: reader agent of WildBasin's session, 2026-12-23
+source: h from M. R. Shaeri, S. Sarabi, A. M. Randriambololona, A. Shadlo, "Machine learning-based optimization of air-cooled heat sinks", Thermal Science and Engineering Progress 34 (2022) 101398, doi:10.1016/j.tsep.2022.101398, accepted manuscript https://www.osti.gov/servlets/purl/2417750 (Elsevier user licence), Fig. 2(a), line "Experiment"; pressure drop is the mean of Fig. 2(b) of the same manuscript, Fig. 3(a) of M. R. Shaeri, R. W. Bonner III, "Analytical heat transfer model for laterally perforated-finned heat sinks", Int. J. Heat Mass Transfer 131 (2019) 1164-1173, doi:10.1016/j.ijheatmasstransfer.2018.11.138, accepted manuscript https://www.osti.gov/servlets/purl/1611617 (no licence text in the file), and Fig. 3 of M. R. Shaeri, R. Bonner, ASME HT2017-5076 (copyright 2017 ASME), https://www.1-act.com/wp-content/uploads/2023/05/Effect-of-Perforation-Spacing.pdf; solid-finned heat sink, 100 W; digitised by axis-calibrated line tracing and checked by a separate reading by eye (see notes.md)
+specimen_id,stratum,qoi_name,unit,observed_value,measurement_sigma
+P1,laminar,average_heat_transfer_coefficient,W/(m2 K),21.82,0.32
+P2,laminar,average_heat_transfer_coefficient,W/(m2 K),24.26,0.36
+P3,laminar,average_heat_transfer_coefficient,W/(m2 K),25.99,0.38
+P4,laminar,average_heat_transfer_coefficient,W/(m2 K),27.57,0.40
+P5,laminar,average_heat_transfer_coefficient,W/(m2 K),29.27,0.43
+P6,laminar,average_heat_transfer_coefficient,W/(m2 K),31.10,0.45
+P7,laminar,average_heat_transfer_coefficient,W/(m2 K),32.37,0.47
+P1,laminar,pressure_drop,Pa,51.9,0.40
+P2,laminar,pressure_drop,Pa,64.0,0.52
+P3,laminar,pressure_drop,Pa,74.9,0.52
+P4,laminar,pressure_drop,Pa,86.3,0.52
+P5,laminar,pressure_drop,Pa,99.2,0.52
+P6,laminar,pressure_drop,Pa,115.2,0.52
+P7,laminar,pressure_drop,Pa,127.8,0.40
