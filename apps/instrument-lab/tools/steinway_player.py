@@ -419,9 +419,15 @@ FOOT = [
     # The left hand climbs from A1 to G5. Carry its E-A-C sharp chord
     # under the treble flourish. Clear as the right hand turns back.
     (38, 0, 5.45, .84), (39, 1.45, .55, .86), (39, 2, 1.8, .85), (40, 0, 2.51, .93),
-    (65, 0, 1, .91), (65, 1, 1.95, .87), (69, 3, .97, 1), (73, 2, 1.99, .93), (75, 0, 1.81, .88),
-    (72, 1.16, .78, .7), (75, 2, .93, .84), (75, 3, .89, .75),
-    (87, 2, 1.79, .9), (89, 0, 1.75, .96), (92, 0, 1.98, 1), (93, 0, 1.88, .91),
+    (65, 0, 1, .91), (65, 1, 1.95, .87), (69, 3, .97, 1),
+    # The closing theme, here and from bar 181. Ten competition pianists on a
+    # recording piano (MAESTRO v3.0.0, controller 64) hold the pedal through
+    # it and change with the harmony. Their agreement decides where the foot
+    # stays down. The depths are ours.
+    (72, 0, 2, .86), (72, 2, 2, .86), (73, 0, 1, .86), (73, 1, 1, .86), (73, 2, 2, .93),
+    (74, 0, 6, .88), (75, 2, .93, .84), (75, 3, .89, .75),
+    (87, 2, 2, .9), (88, 0, 3, .86), (88, 3, 1, .86), (89, 0, 3, .96), (89, 3, 1, .86),
+    (92, 0, 1.98, 1), (93, 0, 1.88, .91),
     (94, 0, 1.85, .83), (94, 2, 1.91, .88),
     (95, 0, 1, .92), (95, 1, 2.43, .81), (96, 0, 1.92, .86), (96, 2, 1.61, .77),
     (97, 0, 1.46, .72), (97, 2, 1.8, .78), (98, 0, 1.56, .73), (98, 2, .76, .71),
@@ -462,7 +468,9 @@ FOOT = [
     (147, 0, 1.97, .82), (147, 2, 1.84, .86),
     (178, 1.5, 1.51, .85), (179, 0, .93, .79), (179, 1, .95, .87),
     (179, 2, .75, .82), (179, 2.75, 1.21, .98),
-    (183, 1, .97, .92), (183, 2, 1.94, .96), (185, 0, 1.93, .9),
+    # In the run catch each bass note, then clear before the next group.
+    (182, 0, 1.5, .86), (182, 2, .72, .86), (182, 3, .72, .86), (183, 0, 1, .86),
+    (183, 1, 1, .92), (183, 2, 2, .96), (184, 0, 6, .89), (185, 2, 1, .86), (185, 3, 1, .86),
     (195, 3, .94, .86), (196, 0, 1.88, .91), (196, 2, 1.94, .85),
     (197, 1, .95, .82), (198, 0, .76, .97), (198, 1, 2.94, .92),
     (199, 0, 3.78, 1), (200, 0, 3.75, .98), (201, 0, 3.83, 1),
@@ -480,13 +488,18 @@ def pedal_arcs(reading):
         (117, 0): [(0, .5, .91), (.5, 1.5, .65), (2, 1, .68), (3, 1, .83)],
         (162, 768): [(2, 1, .32), (3, .75, .77)],
         (165, 768): [(2, 1, .33), (3, .75, .31)],
+        # The printed stars leave half a beat and more empty in the closing
+        # theme. The ten pianists of FOOT's note carry the bass across.
+        (87, 0): [(0, 2, 1)],
+        (181, 0): [(0, 2, 1)],
+        (181, 768): [(2, 2, 1)],
     }
     pedal = [(int(r["bar"]), int(r["tick"]) / PPQ, int(r["length"]) / PPQ, 1.)
              for r in table("pedal") if (int(r["bar"]), int(r["tick"])) not in changes]
     for (bar, _), steps in changes.items():
         pedal.extend((bar, q, span, depth) for q, span, depth in steps)
     for first, last, depth in ((31, 33, .81), (57, 60, .83), (119, 121, .8),
-                               (167, 170, .84), (184, 184, .89)):
+                               (167, 170, .84)):
         pedal.extend((bar, q, 1.73, depth) for bar in range(first, last + 1) for q in (0, 2))
     intervals = []
     for bar, offset, length, depth in sorted(pedal + FOOT):
