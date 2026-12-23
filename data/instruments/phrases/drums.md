@@ -41,7 +41,15 @@ checked against the engraving of the Bach-Gesellschaft (1856). Only the
 timpani play here. The choir's and the orchestra's bars are heard as the
 drums ringing on. The roll in bars 5 to 8 has 12.8 strokes a second. Its
 level falls 12 dB after the first accent and rises again in the last bar,
-as measured in the band of the drum's own note.
+as measured in the band of the drum's own note. The loudness of every stroke
+was then checked against a solved take in that band, over the first 120 ms.
+Voices and strings can only add to the recording there. Where the take was
+louder than everything on the recording together, the stroke had been read too
+loud and was lowered to that level. That lowered 14 strokes, by 1.6 to 11 dB.
+Six others moved by less than 2 dB: five in bars 1 to 4, where the drums lead
+and both directions count, and the downbeat after the roll, which was raised
+because the roll had covered it. The second stroke of the piece is the
+softest: the recording hardly shows it.
 
 **The martillo** is the traditional pattern, four bars at 80 to the minute
 and eight in double time, with a two-stroke ending. Its times come from a
@@ -69,11 +77,28 @@ every number it uses with a label.
   level of each gesture was measured against its speed. It grows as the speed
   to the power 1.24 for the backbeat, 1.21 for the ghost strokes, 1.25 for the
   pedal beater and 1.0 for the hi-hat. The speeds come from those curves, so
-  that the reading's differences in loudness are heard as such. The backbeat
-  arrives at up to 5.3 m/s, the ghost strokes at 0.8 to 2.3, the stick on the
-  hi-hat at 2.2 to 7.1 and the beater at 1.4 to 2.5. The recording was limited
+  that the reading's differences in loudness are heard as such. The accents of
+  the fill arrive at up to 5 m/s, the ghost strokes at 0.8 to 2.3, the stick
+  on the hi-hat at 2.2 to 7.1 and the beater at 1.4 to 2.5. The recording was limited
   when it was mixed: its ghost strokes lie only 8 dB under the backbeat. Here
   they lie 16 dB under it, which is a choice.
+- **The backbeat is a rimshot.** Outside the fill the left stick lies across
+  the drum, so that one blow meets the head with the tip and the steel hoop
+  with the shaft. The tip arrives at about 8 m/s, inside the range measured
+  for *forte*. The stick is solved as a tapered hickory rod that flies free
+  and bends: 43 g, with bending lines at 417, 913 and 1606 Hz. The hoop
+  catches the shaft about a millimetre after the tip has landed, with a spread
+  of half a millimetre. Both are estimates, and the sound depends on them:
+  the sooner the hoop stops the stick, the less of the drum's own note is
+  left. On two real drums in a [public-domain
+  library](https://github.com/sgossner/VCSL) a rimshot is 9 dB weaker than a
+  plain stroke of the same dynamic below 400 Hz and 3 to 4 dB weaker above.
+- **What the drummer sets.** The wires are nearly slack, at 0.09 N for each
+  metre of strand. Between 0.06 and 0.25 N the solved rattle lasts from 250
+  down to 100 ms. The bass drum's beater has a felt as hard as that of a
+  piano hammer in the middle of the keyboard ([Chaigne and Askenfelt
+  1994](https://doi.org/10.1121/1.408549)). Both are choices; no measurement
+  of a drum beater's felt was found.
 - **Which hand.** Every stroke names its limb, and the page draws the player
   from it. The timpanist's hands are planned ahead over the whole piece: the
   plan avoids repeating a hand quickly, crossing the hands and moving more
@@ -112,6 +137,12 @@ every number it uses with a label.
   4 mm and 4 %, is an assumption.
 - **The foot.** The hi-hat pedal is pulled with 120 N for a tight stroke,
   25 N for a loose one and not at all for an open one. These are estimates.
+- **A finger lands flat.** The right hand's finger is a cylinder of 8 mm radius
+  that touches along 30 mm. Its stiffness is computed from the layers of a
+  [measured fingertip](../../../crates/fs-biomech). The tissue under the
+  contact must also be set moving at first touch, as water must when a blunt
+  body enters it (Campbell and Weynberg 1980). The length and the mass behind
+  the finger, 30 g, are estimates.
 - **The left hand.** Its two fingertips land 18 mm and 2 ms apart. Its thumb
   strikes the macho, then presses it with 5 N, stays under the next edge
   stroke and fingertips, and lifts before an open stroke. The resting hand
@@ -125,14 +156,25 @@ the entries.
 
 The kit uses the sourced cards of
 [descriptions/kit](../descriptions/kit/). Values in them that were
-identified from recordings of a kit are labelled there.
+identified from recordings of a kit are labelled there. Where the two hi-hat
+cymbals close on each other, their rims lose part of the blow. No measurement
+of bronze on bronze was found. The loss is borrowed from glass spheres falling
+on brass (Sandeep 2020), which rebound at 0.80 of 1.74 m/s and at 0.76 of
+2.43 m/s.
 
 The kettledrums use Fleischer's measurements of a 73 cm orchestral drum
 (Heft 1/08, 2008): head radius, volume, the 0.2 mm film and its tension at
-each pitch. The bowl is a cylinder of the same volume, taken as rigid. No
-pitch or partial is entered. Solved on a grid of 24 mm, the drum in A sounds
-at 108.8, 166.9 and 220.6 Hz, near 1 : 1.53 : 2.03. An ideal film without
-air would give 1 : 1.34 : 1.66.
+each pitch. The bowl has the measured depth and profile of the same drum
+(his Fig. 23), taken as rigid, and the air in it is solved with the standing
+waves of that shape up to 1400 Hz. No pitch or partial is entered. Solved on a
+grid of 14 mm, the drum in A sounds at 110.3, 168.1 and 222.6 Hz, near
+1 : 1.52 : 2.02. The drum in D sounds at 146.5, 223.9 and 297.4 Hz, near
+1 : 1.53 : 2.03. An ideal film without air would give 1 : 1.34 : 1.66.
+
+Both drums ring too briefly. The lowest partial of the drum in D falls by
+101 dB in a second and that of the drum in A by 38 dB. The film is treated as
+if a wide wall surrounded its rim. A bowl has no such wall, so the real film
+pushes less sound away and keeps its energy longer.
 
 In 14-karat gold the film is 9.8 times as heavy, and the player tunes it to
 the same note. The air then moves it much less. In the solved piece the drum
@@ -141,9 +183,14 @@ the plastic drum has a clear pitch because its film is light.
 
 The bongos use head and shell sizes from a museum catalogue and the
 stiffness of new parchment ([Cucos and Budrugeac
-2019](https://ijcs.ro/pub/IJCS-10-02_Cucos.pdf)). The loss in the hide is an
-estimate, because no measurement of dry hide was found, and it is the
-largest unknown of these two drums. The tension of a hand drum is its
+2019](https://ijcs.ro/pub/IJCS-10-02_Cucos.pdf)). Each shell narrows towards
+its open mouth, to 0.83 of the head's width, as a photograph of a pair shows.
+The loss in the hide is an estimate, because no measurement of dry hide was
+found. The hide also gives a little where it bends over the shell. That one
+number is fitted: with it the solved open strokes fade as fast as those of two
+public-domain bongos in the [VCSL library](https://github.com/sgossner/VCSL),
+which are other drums than the pair in the recording. The two losses are the
+largest unknowns of these drums. The tension of a hand drum is its
 player's to choose. Here both hides have the same tension, 12 kN/m. The
 smaller drum's lowest partial then lies near F4, inside the range [one maker
 advises](https://www.lpmusic.com/faq/) for it. The recording's pitches were
@@ -167,23 +214,39 @@ their pressures are added. The page scales each listening place by one gain
 for the whole performance and states the pressure that full scale stands
 for.
 
-The drums also radiate towards a rigid floor, and its reflection reaches
-the listener. For a cymbal the reflection is left out: what a cymbal sends
-down is taken to be lost in the rug and among the drums. That is a
-simplification.
+Each piece of the kit is solved in open air. Its pressure is recorded at the
+listening places, at their mirror images under the floor and in 32 distant
+directions. A [separate stage](../../../apps/instrument-lab/tools/drums_room.py)
+then follows every direction from wall to wall of the room that the page
+draws, 8.4 by 6.6 m and 3.5 m high. Each wall takes away what the published
+absorption of its covering says, frequency by frequency
+([diffuse-absorption.tsv](../../acoustics/diffuse-absorption.tsv)). No
+finished sound enters the room, and no reverberation is added: every
+reflection starts from the pressure a drum was solved to send that way. The
+place "Overheads, no room" plays the same strokes over the bare floor.
+
+Drums shake one another. The bass drum and the tom are solved first, and
+their sound at the snare drum, straight and by way of the floor, then
+presses on both of its heads while the snare is solved. The wires answer it.
 
 ## Limits
 
-- Each drum is a separate solution. The drums do not set one another
-  ringing, so a tom does not make the snare's wires buzz.
-- There is no room beyond the floor.
+- Only the snare drum hears its neighbours, the bass drum and the toms. The
+  sound arrives as a plane wave and passes through the drum's body as if it
+  were not there. The snare does not shake the others in return, and the
+  kettledrums and the bongos do not hear each other.
+- The room's walls absorb by published values for diffuse sound, and its
+  reflections are mirror-like. The drums and the player in it cast no shadow.
 - A listening point treats a head as a source in a rigid wall. That
   overstates the lowest notes of a drum whose rim has no wall around it.
 - Shells and bowls are rigid. Hoops hold a uniform tension. A head is held
   at its edge without a bending moment, so the strip that bends over the
   shell's edge adds no loss.
-- A stick or a finger is one mass with a contact law. Its shaft does not
-  bend and does not strike the rim.
+- Outside the rimshots a stick is one mass with a contact law, and so is a
+  finger. In a rimshot the stick bends, but the hoop stands still, the hand
+  exerts no force during the blow and the stick's own sound is left out. By an
+  estimate that sound lies 20 dB under the drum's up to 3.5 kHz and 5 to 9 dB
+  under it above.
 - The player is drawn after the fact. The arms, legs and head follow the
   score and the solved strokes, and no force of theirs enters the solution.
 - The grid used for the page's performances is stated with each take. A

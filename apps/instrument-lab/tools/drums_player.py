@@ -15,11 +15,13 @@ import random
 import sys
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent))
+import drums_room
+
 DESCRIPTIONS = "data/instruments/descriptions/drums"
 STAGE = Path(__file__).resolve().parents[3] / DESCRIPTIONS / "stage/places.tsv"
 # The page calls the kettledrums by their place, the descriptions by their pitch.
 PLACED = {"kettle-a2": "kettle-low", "kettle-d3": "kettle-high"}
-CYMBALS = {"hihat", "splash", "crash", "ride"}
 LEAD_S = 0.25  # choice: silence before the first stroke
 
 # Loudness doubles every 10 dB (Stevens), and pressure is taken as proportional to the striking
@@ -32,23 +34,50 @@ TOP_SPEED = {
     "stick": 8.0,
     "mallet": 4.0,  # estimate; the mallet was measured at 1.4 m/s (Rhaouti et al. 1999)
 }
-# The flesh of a hand stiffens as it is pressed, so a slower blow is also a longer and duller one: in the
-# solve, pressure grows as the speed to the power given here, not to the first. A drummer judges the blow by
-# ear. So each gesture was rehearsed on the model alone (its level at every speed of one whole performance,
-# where it stood 6 dB above what still rang), and the speeds are those that give the reading's loudness:
-# (power, speed at loudness 100: as loud as an open stroke on the macho at 4 m/s, itself an estimate, since
-# no measured speed of a bare hand was found). The hembra's strokes in a performance are too much alike for that:
-# "low" comes from single strokes from rest at 2.2 to 5.0 m/s, which follow their law within 0.3 dB.
+# The flesh of a hand stiffens as it is pressed, so a slower blow is also a longer and duller one, and no single
+# power of the speed gives its level. A drummer judges the blow by ear. So each gesture was rehearsed on the model
+# alone, one stroke at a time from rest at these speeds [m/s], and its level read there: energy from 60 Hz to 20 kHz
+# in the first 56 ms [dB]. The speed asked for is the one whose level the reading's loudness calls for; loudness 100
+# is an open stroke on the macho at 4 m/s, itself an estimate, since no measured speed of a bare hand was found.
+LADDER_SPEEDS = (0.6, 1.0, 1.6, 2.4, 3.4, 4.6)
+LADDERS = {"finger": (26.7, 38.5, 50.1, 60.7, 67.1, 71.7), "muted": (24.1, 35.3, 46.0, 55.8, 62.0, 66.4),
+           "tips": (32.6, 42.0, 53.4, 61.1, 66.6, 71.5), "thumb": (28.3, 37.5, 46.6, 56.1, 63.0, 67.8),
+           "low": (34.9, 48.4, 59.9, 68.6, 74.2, 78.3)}
+LOUDEST = ("finger", 4.0)
 # A wooden stick's laws are flatter: level per speed was read stroke by stroke from one solved shuffle, each voice in
-# its own band. The backbeat is a choice, 5 m/s, inside the measured mf of one professional (3.5-5.2 m/s, Dahl, above):
-# from there down to the ghosts at 1.7 m/s the solve gives the 15 dB the reading asks for. The hats lie 33 dB under the
-# backbeat even at the 4 m/s asked of them here; the recording has them louder, and its sound is strongly limited.
-REHEARSED = {"finger": (2.92, 4.00), "muted": (2.61, 4.86), "tips": (4.39, 2.54), "thumb": (3.74, 3.05), "low": (2.90, 3.96),
-             "backbeat": (1.24, 5.0), "ghost": (1.21, 7.1), "tom": (1.2, 4.6), "beater": (1.25, 3.3),
-             "hat": (1.0, 13.0), "open-hat": (1.0, 9.0)}
+# its own band, as (power, speed at loudness 100). The backbeat is a choice, 5 m/s, inside the measured mf of one
+# professional (3.5-5.2 m/s, Dahl, above): from there down to the ghosts at 1.7 m/s the solve gives the 15 dB the
+# reading asks for. The hats lie 33 dB under the backbeat even at the 4 m/s asked of them here; the recording has them
+# louder, and its sound is strongly limited.
+# The foot, the ghosts and the open hats were moved after the next solve by what was left between the two. The toms play
+# one fill of four strokes, of which the recording shows one clear of the other drums, 11 dB under the solve: moved half.
+REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 8.0), "ghost": (1.21, 8.6), "tom": (1.2, 2.7), "beater": (1.25, 2.46),
+             "hat": (1.0, 13.0), "open-hat": (1.0, 12.6)}
+
+
+# What a drummer sets before playing, in place of the cards' own estimates.
+SETTINGS = {
+    # The strainer is nearly slack. Between 0.06 and 0.25 N on a metre of strand the rattle lasts from 250 down to
+    # 100 ms; three public-domain snare drums (VCSL, CC0) rattle for 250 to 400 ms. A choice from that range.
+    "snare": {"strand-load": 0.09},
+    # Mass and face as on the card. Its felt is taken as hard as the hammer of a middle piano note, three strings
+    # wide: K = 3 x 4.5e9 N/m^2.5 (Chaigne and Askenfelt, J. Acoust. Soc. Am. 95 (1994) 1631), where the card
+    # has an estimate of 1e8. No measurement of a drum beater's felt was found.
+    "kick": {"striker": "0.12,1.35e10,2.5,0.3,0.03"},
+}
+
+
+def on_line(x, xs, ys):
+    """The broken line through (xs, ys), its first and last piece carried on beyond the ends."""
+    i = next((i for i in range(1, len(xs) - 1) if x < xs[i]), len(xs) - 1)
+    return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1])
 
 
 def speed(kind, loudness):
+    if kind in LADDERS:
+        rungs = [math.log(v) for v in LADDER_SPEEDS]
+        loudest = on_line(math.log(LOUDEST[1]), rungs, LADDERS[LOUDEST[0]])
+        return math.exp(on_line(loudest + 20 * SPEED_EXPONENT * math.log10(loudness / 100), LADDERS[kind], rungs))
     power, top = REHEARSED.get(kind) or (1.0, TOP_SPEED[kind])
     return top * (loudness / 100) ** (SPEED_EXPONENT / power)
 
@@ -59,7 +88,7 @@ def stage():
     assert lines[0] == ["frankensim.stage.v1"]
     point = lambda cell: [float(c) for c in cell.split(",")]
     places = {c[1]: (point(c[2]), point(c[3])) for c in lines if c[0] == "place"}
-    return (places, [(c[1], c[2], [point(c[3]), point(c[4])]) for c in lines if c[0] == "listen"],
+    return (places, [(c[1], c[2], [point(c[3]), point(c[4])], c[5]) for c in lines if c[0] == "listen"],
             {c[1]: point(c[2]) for c in lines if c[0] == "player"})
 
 
@@ -100,6 +129,16 @@ class Score:
         if then:
             self.events.append((t + then[0], "strike", piece, f"{x + then[1]:.4f}\t{y + then[2]:.4f}\t{v:.3f}\t{limb}"))
 
+    def rim(self, t, piece, towards, v, limb):
+        """A stick laid across the hoop: its tip lands 3 cm from the middle of the head on the side the arm comes from
+        while its shaft lands on the hoop, a millimetre later. How exactly a player joins the two was found measured
+        nowhere: 1 mm and its spread of half a millimetre are estimates. They decide how much of the drum's own
+        note is left in a rimshot, so no two are alike."""
+        x, y = (0.03 * c + self.scatter.gauss(0, 0.004) for c in towards)
+        v *= 1 + self.scatter.gauss(0, 0.04)
+        late = self.scatter.gauss(0.001, 0.0005)
+        self.events.append((t, "rim", piece, f"{x:.4f}\t{y:.4f}\t{v:.3f}\t{late:.5f}\t{limb}"))
+
     def force(self, t, piece, newtons, ramp):
         """Upward force on the piece's pad or rod; negative presses down."""
         self.events.append((t, "force", piece, f"{newtons:g}\t{ramp:g}"))
@@ -110,20 +149,25 @@ class Score:
         print("frankensim.strike-score.v1")
         print(f"seconds\t{end:.3f}")
         places, listeners, _ = stage()
-        listeners = [(title, pair) for owner, title, pair in listeners if owner == group]
-        print("# listen\t" + "\t".join(title for title, _ in listeners))
+        listeners = [row for owner, *row in listeners if owner == group]
+        print("# listen\t" + "\t".join(title for title, _, _ in listeners))
         cell = lambda p: ",".join(f"{c:.5f}" for c in p)
+        # The solver skips these rows; the room stage reads them.
+        for title, pair, around in listeners:
+            print(f"# ears\t{title}\t{';'.join(map(cell, pair))}\t{around}")
         for name, kind, source in self.pieces:
             if name not in used:
                 continue
             print(f"piece\t{name}\t{kind}\t{source}")
             at, facing = places[PLACED.get(name, name)]
             turn = own_frame(facing)
-            seen = [turn([a - b for a, b in zip(ear, at)]) for _, pair in listeners for ear in pair]
-            assert all(p[2] > 0.05 for p in seen), f"{name} is heard from behind its struck surface"
+            ears = [ear for _, pair, _ in listeners for ear in pair]
+            seen = [turn(p - at) for p in drums_room.points(at, ears)]
+            assert all(p[2] > 0.05 for p in seen[:len(ears)]), f"{name} is heard from behind its struck surface"
+            print(f"# stands\t{name}\t{cell(at)}")
             print(f"receiver\t{name}\t{';'.join(map(cell, seen))}")
-            if name not in CYMBALS:  # the rug is taken to swallow what a cymbal sends down
-                print(f"floor\t{name}\t{cell(turn([0, -at[1], 0]))}\t{cell(turn([0, 1, 0]))}")
+            for setting, value in SETTINGS.get(name, {}).items():
+                print(f"set\t{name}\t{setting}\t{value}")
         # A pad's ramp may begin before the first stroke, never before the clock.
         for t, kind, piece, rest in sorted(self.events):
             print(f"{kind}\t{max(t - origin, 0.0):.5f}\t{piece}\t{rest}")
@@ -211,7 +255,8 @@ def bongos(rows, score):
 
 def kit(rows, score):
     """Right foot on the kick, left foot on the hi-hat, left hand on the snare, right on the hat.
-    In a fill the hands take turns, from drum to drum, and fall a little apart on the head."""
+    In a fill the hands take turns, from drum to drum, and fall a little apart on the head. The backbeats outside it
+    are rimshots, as in the recording: the crack of its backbeat is the hoop's."""
     pedal = {"tight": -120.0, "half": -25.0, "open": 0.0}  # estimate [N]
     near = {piece: towards_player(piece, "kit") for piece in ("hihat", "crash")}
     foot = None
@@ -232,6 +277,8 @@ def kit(rows, score):
             last = t
         if voice == "kick":
             score.strike(t, "kick", 0.0, 0.0, speed("beater", loudness), "foot")
+        elif voice == "snare" and gesture == "accent" and not fill:
+            score.rim(t, drum, (-0.62, -0.79), speed("rimshot", loudness), hand)  # the way the left stick lies: estimate
         elif voice == "snare":
             x, y = (0.02, 0.01) if gesture == "accent" else (0.05, -0.05)  # estimate
             score.strike(t, drum, x + (0.03 if hand == "right" else -0.03) * fill, y, speed("backbeat" if gesture == "accent" else "ghost", loudness), hand)
