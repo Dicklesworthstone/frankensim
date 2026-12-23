@@ -24,6 +24,23 @@ class HallMemory(unittest.TestCase):
                                                hall.size, walls, gas, *floor)
                     self.assertLess(abs(path[:, -16:]).max(), 5e-8, (name, mic))
 
+    def test_the_occupied_hall_decays_as_measured(self):
+        # Wulfrank 2006, fig. 10, after refurbishment, 85 % occupied, 125 Hz
+        # to 4 kHz. Air: Hall, table 15.1, 20 C and 50 % humidity, 4mV.
+        published = np.array([1.55, 1.58, 1.55, 1.48, 1.35, 1.23])
+        air = np.array([0, 0, 0, .003, .010, .024])
+        hall = room.ROOMS["hall"]
+        x, y, z = hall.size
+        area, volume = 2*(x*y+y*z+z*x), x*y*z
+
+        def eyring(mean):
+            return .161*volume/(-area*np.log(1-mean)+air*volume)
+        self.assertLess(abs(eyring(hall.absorption())/published-1).max(), .13)
+        # The same walls on laths swallow the bass.
+        bare = 2*(x+y)*(z-hall.panelling)/area
+        lath = hall.absorption()+bare*(np.array(room.FINISHES["plaster"])-room.FINISHES["masonry"])
+        self.assertGreater(abs(eyring(lath)/published-1).max(), .25)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,7 @@ ROOMS = {
 # Diffuse absorption at 125 Hz to 4 kHz: D. E. Hall, Musical Acoustics,
 # table 15.1, as printed at hyperphysics.gsu.edu/hbase/Acoustic/revmod.html
 FINISHES = {
+    "masonry": (.03,.03,.03,.04,.05,.07),       # brick; hard plaster on it
     "plaster": (.20,.15,.10,.05,.04,.05),       # on lath
     "panelling": (.60,.30,.10,.10,.10,.10),     # plywood on studs
     "platform": (.40,.30,.20,.20,.15,.10),      # wooden floor
@@ -52,6 +53,14 @@ class Hall:
     panelling: float    # height
     seated: float       # floor and balcony area under the audience
 
+    def absorption(self):
+        """Mean absorption by area, 125 Hz to 4 kHz: hard plaster walls, a vault on laths."""
+        x, y, z = self.size
+        x0, x1, y0, y1 = self.platform
+        area = {"masonry": 2*(x+y)*(z-self.panelling), "plaster": x*y, "panelling": 2*(x+y)*self.panelling,
+                "platform": (x1-x0)*(y1-y0), "audience": self.seated}
+        return sum(np.array(FINISHES[n])*a for n, a in area.items())/sum(area.values())
+
     def surfaces(self):
         """Walls and platform of the early paths, and the walls of the late ones.
 
@@ -65,12 +74,9 @@ class Hall:
         x0, x1, y0, y1 = self.platform
         platform = (x1-x0)*(y1-y0)
         balcony = (self.seated-(x*y-platform))/(y*z)
-        side = panel_coverage(wall["plaster"], self.panelling/z, wall["panelling"])
+        side = panel_coverage(wall["masonry"], self.panelling/z, wall["panelling"])
         back = panel_coverage(side, balcony, wall["audience"])
-        area = {"plaster": 2*(x+y)*(z-self.panelling)+x*y, "panelling": 2*(x+y)*self.panelling,
-                "platform": platform, "audience": self.seated}
-        mean = sum(np.array(FINISHES[n])*a for n, a in area.items())/sum(area.values())
-        late = tabulated_wall(mean, HZ, self.WAVE)
+        late = tabulated_wall(self.absorption(), HZ, self.WAVE)
         return ([(side, back), (side, side), (wall["audience"], wall["plaster"])],
                 (self.platform, wall["platform"]), [(late, late)]*3)
 
@@ -80,8 +86,9 @@ class Hall:
 
 # Wigmore Hall's published plan and volume (22.9 x 12.3 m, 542 seats of 5.3
 # m3; Wulfrank 2006, kahle.be/articles/Wulfrank_Wigmore_Hall_2006.pdf).
-# Platform, panel height and seat area are estimates. Its published decay
-# time was not used: 1.5 s occupied at mid frequencies.
+# "Hard plaster" side walls and mahogany panels are Wulfrank's. Platform,
+# panel height, seat area and a vault on laths are estimates. The published
+# decay times (fig. 10, occupied) were not used: they check the result.
 ROOMS["hall"] = Hall((22.90,12.30,542*5.3/(22.9*12.3)), (2.05,5.05,.77), (0.,4.4,2.6,9.7), 1.8, 270.)
 # Spaced pairs. Left faces the treble from the audience.
 MICS = {
