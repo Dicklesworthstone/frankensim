@@ -1,0 +1,207 @@
+// One solved take as the page receives it: sound per piece, and the motion of every struck
+// surface as its own shapes with their amplitudes. Everything is in SI; nothing here is animated.
+import {RINGS,SPOKES,type Piece} from "./set";
+import type {Wave} from "./air";
+
+export const RATE=48000;
+/** Which part of the player struck: the score says, the page draws it. */
+export type Limb="left"|"right"|"thumb"|"foot";
+export type Stroke={t:number;piece:Piece;x:number;y:number;v:number;limb:Limb;n:number;peak_n:number;contact_ms:number;impulse_ns:number};
+export type Push={t:number;piece:Piece;n:number;ramp:number};
+type Block="shapes"|"motion"|"close"|"touch"|"slow"|"airShapes"|"airMotion"|"airClose";
+type Header={
+  piece:Piece;surfaces:string[];points:number;inner_m:number;radius_m:number;rank:number;pictures:number;strokes:number;
+  stick_kg:number;motion_error:number;at:Record<Block,[number,number]>;scale:Record<Block,number[]>;
+  /** One stereo file for each place the take is heard from. */
+  view:string;audio:string[];peak_pa:number[];
+  /** The enclosed air: its standing waves (the first is the uniform pressure) and their loudest moment. */
+  air:{waves:Wave[];rank:number;peak_rms_pa:number};
+};
+export type Meta={
+  schema:string;id:string;title:string;gold:boolean;samples:number;rate:number;places:string[];full_scale_pa:number[];peak_pa:number;
+  take_sha256:string;rings:number;spokes:number;picture_frames:number;close_up_frames:number;touch_frames:number;
+  pieces:Header[];strokes:Stroke[];forces:Push[];envelope:number[];
+};
+export const clamp=(x:number,a:number,b:number)=>Math.max(a,Math.min(b,x));
+
+async function get(url:string){
+  const r=await fetch(url);
+  if(!r.ok)throw Error(`Could not load ${url.split("/").pop()} (${r.status}).`);
+  return r;
+}
+
+/** Everything drawn for one piece. Reading a moment allocates nothing. */
+export class Motion{
+  readonly shapes:Int16Array;readonly motion:Int16Array;readonly close:Int16Array;readonly touch:Int16Array;readonly slow:Int16Array;
+  private readonly crest:Float64Array;
+  private readonly airShapes:Int16Array;private readonly airMotion:Int16Array;private readonly airClose:Int16Array;
+  private readonly waves:Float64Array;
+  private readonly a:Float64Array;
+  private readonly out:Float32Array[];
+  readonly starts:number[];
+  /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
+  readonly fastest:number;
+  constructor(readonly head:Header,data:ArrayBuffer,private readonly meta:Meta,readonly strokes:Stroke[]){
+    const part=(k:Block)=>new Int16Array(data,head.at[k][0],head.at[k][1]);
+    this.shapes=part("shapes");this.motion=part("motion");this.close=part("close");this.touch=part("touch");this.slow=part("slow");
+    this.airShapes=part("airShapes");this.airMotion=part("airMotion");this.airClose=part("airClose");
+    this.waves=new Float64Array(head.air.waves.length);
+    if(this.shapes.length!==head.rank*head.points*head.surfaces.length||this.motion.length!==head.pictures*head.rank)
+      throw Error(`${head.piece}: the view data does not match its header.`);
+    // On the axis, at the struck end, a wave without nodal diameters is at its crest and every other is zero.
+    this.crest=Float64Array.from({length:head.air.rank},(_,k)=>head.air.waves.reduce(
+      (s,[m],i)=>s+(m?0:this.airShapes[k*this.waves.length+i]!*head.scale.airShapes[k]!),0));
+    this.a=new Float64Array(head.rank);
+    this.out=head.surfaces.map(()=>new Float32Array(head.points));
+    this.starts=strokes.map(s=>Math.round(s.t*RATE));
+    let most=0;
+    for(let i=1;i<head.pictures;i++){
+      let e=0;
+      for(let k=0;k<head.rank;k++){
+        const d=(this.motion[i*head.rank+k]!-this.motion[(i-1)*head.rank+k]!)*head.scale.motion[k]!*32767*head.scale.shapes[k]!;
+        e+=d*d;
+      }
+      most=Math.max(most,e);
+    }
+    this.fastest=Math.sqrt(most)*RATE/meta.picture_frames||1;
+  }
+  /** The last stroke on this piece at or before a sample, or -1. */
+  last(sample:number){
+    let a=0,b=this.starts.length;
+    while(a<b){const m=(a+b)>>1;if(this.starts[m]!<=sample)a=m+1;else b=m;}
+    return a-1;
+  }
+  /** Amplitude of a shape at a sample: every sample just after a stroke, else between two pictures. */
+  private amplitude(k:number,sample:number,stroke:number){
+    return this.between(this.motion,this.close,this.head.scale.motion,this.head.scale.close,this.head.rank,k,sample,stroke);
+  }
+  private between(motion:Int16Array,close:Int16Array,wide:number[],near:number[],n:number,k:number,sample:number,stroke:number){
+    const since=stroke<0?Infinity:sample-this.starts[stroke]!;
+    if(since<this.meta.close_up_frames-1){
+      const i=Math.floor(since),f=since-i,o=(stroke*this.meta.close_up_frames+i)*n+k;
+      return (close[o]!*(1-f)+close[o+n]!*f)*near[k]!;
+    }
+    const at=clamp(sample/this.meta.picture_frames,0,this.head.pictures-1.001),i=Math.floor(at),f=at-i;
+    return (motion[i*n+k]!*(1-f)+motion[(i+1)*n+k]!*f)*wide[k]!;
+  }
+  /** Pressure amplitude [Pa] of every standing wave of the enclosed air at a sample. */
+  air(sample:number){
+    const {air:{rank},scale}=this.head,n=this.waves.length,stroke=this.last(sample);
+    this.waves.fill(0);
+    for(let k=0;k<rank;k++){
+      const f=this.between(this.airMotion,this.airClose,scale.airMotion,scale.airClose,rank,k,sample,stroke)*scale.airShapes[k]!;
+      if(f)for(let i=0;i<n;i++)this.waves[i]=this.waves[i]!+f*this.airShapes[k*n+i]!;
+    }
+    return this.waves;
+  }
+  /** Pressure [Pa] of the enclosed air under the middle of the struck surface. */
+  under(sample:number){
+    const {air:{rank},scale}=this.head,stroke=this.last(sample);
+    let p=0;
+    for(let k=0;k<rank;k++)p+=this.between(this.airMotion,this.airClose,scale.airMotion,scale.airClose,rank,k,sample,stroke)*this.crest[k]!;
+    return p;
+  }
+  /** Mean amplitude over 60 ms: how a hand, a pedal or the wires hold the surface. */
+  private held(k:number,sample:number){
+    const n=this.head.rank,c=Math.round(sample/this.meta.picture_frames);
+    let s=0,w=0;
+    for(let i=Math.max(0,c-30);i<=Math.min(this.head.pictures-1,c+30);i++){s+=this.motion[i*n+k]!;w++;}
+    return w?s/w*this.head.scale.motion[k]!:0;
+  }
+  private sum(){
+    const {rank,points,scale}=this.head;
+    this.out.forEach((o,s)=>{
+      o.fill(0);
+      for(let k=0;k<rank;k++){
+        const f=this.a[k]!*scale.shapes[k]!;
+        if(!f)continue;
+        const at=(k*this.out.length+s)*points;
+        for(let i=0;i<points;i++)o[i]=o[i]!+f*this.shapes[at+i]!;
+      }
+    });
+    return this.out;
+  }
+  /** Displacement [m] per surface, the vibration enlarged `gain` times about the held position. */
+  displacement(sample:number,gain=1,only=-1){
+    const stroke=this.last(sample);
+    for(let k=0;k<this.head.rank;k++){
+      const a=this.amplitude(k,sample,stroke),h=this.held(k,sample);
+      this.a[k]=only<0?h+(a-h)*gain:k===only?(a-h)*gain:0;
+    }
+    return this.sum();
+  }
+  /** Velocity [m/s] per surface, from the same amplitudes. */
+  velocity(sample:number){
+    const stroke=this.last(sample),since=stroke<0?Infinity:sample-this.starts[stroke]!;
+    const step=since<this.meta.close_up_frames-2?1:this.meta.picture_frames;
+    const b=Math.min(this.meta.samples-1,sample+step/2),a=Math.max(0,b-step),before=this.last(a);
+    for(let k=0;k<this.head.rank;k++)this.a[k]=(this.amplitude(k,b,stroke)-this.amplitude(k,a,before))*RATE/(b-a);
+    return this.sum();
+  }
+  /** One of the take's own shapes alone, its largest point at 1. */
+  shape(k:number){
+    this.a.fill(0);this.a[k]=1/(32767*this.head.scale.shapes[k]!);
+    return this.sum();
+  }
+  /** Share of the vibration each shape carries in the quarter second after a moment. */
+  shares(sample:number){
+    const n=this.head.rank,c=Math.floor(sample/this.meta.picture_frames),e=new Float64Array(n);
+    let all=0;
+    for(let i=c;i<Math.min(c+250,this.head.pictures-1);i++)for(let k=0;k<n;k++){
+      const d=(this.motion[(i+1)*n+k]!-this.motion[i*n+k]!)*this.head.scale.motion[k]!;
+      e[k]=e[k]!+d*d;all+=d*d;
+    }
+    return all?e.map(x=>x/all):e;
+  }
+  /** Stick force [N] and stick position [m, positive above the surface at rest], samples after a stroke. */
+  contact(stroke:number,after:number){
+    const n=this.meta.touch_frames;
+    if(stroke<0||after<0||after>=n)return null;
+    const i=2*(stroke*n+Math.floor(after)),s=this.head.scale.touch;
+    return{force:this.touch[i]!*s[0]!,at:this.touch[i+1]!*s[1]!};
+  }
+  /** 1 kHz readings: 0 inner contact force [N], 1 cavity pressure [Pa], 2 to 6 energies [J]. */
+  reading(column:number,sample:number){
+    const i=clamp(Math.floor(sample/this.meta.picture_frames),0,this.head.pictures-1);
+    return this.slow[i*7+column]!*this.head.scale.slow[column]!;
+  }
+  column(column:number,from:number,out:Float32Array){
+    for(let i=0;i<out.length;i++){
+      const j=from+i;
+      out[i]=j<0||j>=this.head.pictures?0:this.slow[j*7+column]!*this.head.scale.slow[column]!;
+    }
+    return out;
+  }
+}
+
+export type Sounds=Map<Piece,AudioBuffer>;
+export type Take={meta:Meta;motions:Map<Piece,Motion>;
+  /** The pieces as they are heard from one of the take's places, fetched when that place is first taken. */
+  hear(place:number):Promise<Sounds>};
+/** Load a take with its sound at one place. A feature lasts at most three quarters of a minute, so nothing is paged. */
+export async function load(base:string,context:BaseAudioContext,place:number,progress:(done:number,all:number)=>void):Promise<Take>{
+  const meta=await (await get(base+"take.json")).json() as Meta;
+  if(meta.schema!=="frankensim.drum-take.v1"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
+    throw Error("This take was made for another version of the page.");
+  const motions=new Map<Piece,Motion>(),heard=new Map<number,Promise<Sounds>>();
+  let done=0;
+  const step=()=>{if(done<2*meta.pieces.length)progress(++done,2*meta.pieces.length);};
+  const sound=async(head:Header,k:number):Promise<[Piece,AudioBuffer]>=>{
+    const b=await context.decodeAudioData(await (await get(base+head.audio[k]!)).arrayBuffer());
+    if(b.sampleRate!==RATE||b.length!==meta.samples)throw Error(`${head.piece}: sound and motion have different clocks.`);
+    step();return[head.piece,b];
+  };
+  const hear=(k:number)=>{
+    let wait=heard.get(k);
+    if(!wait){
+      wait=Promise.all(meta.pieces.map(head=>sound(head,k))).then(list=>new Map(list));
+      heard.set(k,wait);wait.catch(()=>heard.delete(k));
+    }
+    return wait;
+  };
+  await Promise.all([hear(Math.min(place,meta.places.length-1)),...meta.pieces.map(async head=>{
+    const data=await (await get(base+head.view)).arrayBuffer();
+    motions.set(head.piece,new Motion(head,data,meta,meta.strokes.filter(s=>s.piece===head.piece)));step();
+  })]);
+  return{meta,motions,hear};
+}

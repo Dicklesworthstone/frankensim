@@ -1,0 +1,573 @@
+// The drawn set, in metres: +x to the player's right, +y up, the audience towards -z.
+// Radii, depths, cymbal profiles and the places of the pieces come from geometry.json, which
+// copies the descriptions the solver reads. What is drawn stands where it was heard.
+import * as T from "three";
+import {assemble,bar,drawing,group,line,material,mesh,peg,tau,up,v} from "../steinwayCraft";
+import geometry from "./geometry.json";
+import {Section,type Hollow} from "./air";
+
+export type Piece="kick"|"snare"|"tom-12"|"tom-14"|"hihat"|"splash"|"crash"|"ride"|"kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
+type Place={at:T.Vector3;normal:T.Vector3};
+const place=(x:number,y:number,z:number,nx=0,ny=1,nz=0):Place=>({at:v(x,y,z),normal:v(nx,ny,nz).normalize()});
+
+// Centre of the struck surface and the way it faces.
+export const places=Object.fromEntries(Object.entries(geometry.places).map(([k,p])=>
+  [k,{at:v(p[0],p[1],p[2]),normal:v(p[3],p[4],p[5]).normalize()}])) as Record<Piece,Place>;
+
+// A struck surface is a polar mesh. A trace stores each shape at the same points, so a shape's
+// amplitude moves the drawn surface without interpolation: RINGS circles from the inner radius to
+// the rim, SPOKES points on each.
+export const RINGS=24,SPOKES=72;
+export type Surface={
+  mesh:T.Mesh;radius:number;inner:number;
+  /** Displacement [m, drawn] of every point, ring by ring from the inside. */
+  move(field:ArrayLike<number>|null,gain:number):void;
+  colour(field:ArrayLike<number>|null,scale:number):void;
+  /** Height of the surface at rest, `r` metres from its centre, in the mesh's own frame. */
+  height(r:number):number;
+  /** Draw only the half centred on one spoke, or the whole again. */
+  cut(spoke:number|null):void;
+};
+
+function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inner:number,rest:(r:number)=>number):Surface{
+  const count=RINGS*SPOKES+(inner?0:1);
+  const p=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
+  const c=new T.BufferAttribute(new Float32Array(count*3).fill(1),3).setUsage(T.DynamicDrawUsage);
+  const uv=new T.BufferAttribute(new Float32Array(count*2),2);
+  const flat=new Float32Array(count);
+  const cells:number[]=[],lies:number[]=[]; // the spoke each triangle starts at
+  for(let j=0;j<RINGS;j++){
+    // Finer towards a hole's edge is not needed; even steps keep the shapes easy to compare.
+    const r=inner?inner+(radius-inner)*j/(RINGS-1):radius*(j+1)/RINGS;
+    for(let i=0;i<SPOKES;i++){
+      const a=tau*i/SPOKES,k=j*SPOKES+i,n=j*SPOKES+(i+1)%SPOKES;
+      flat[k]=rest(r);
+      // The solver looks at its film from outside: its x is ours, its y points away from the player.
+      p.setXYZ(k,r*Math.cos(a),flat[k]!,-r*Math.sin(a));
+      uv.setXY(k,.5+.5*r/radius*Math.cos(a),.5-.5*r/radius*Math.sin(a));
+      if(j){cells.push(k-SPOKES,k,n-SPOKES,k,n,n-SPOKES);lies.push(i,i);}
+      else if(!inner){cells.push(count-1,k,n);lies.push(i);}
+    }
+  }
+  if(!inner){flat[count-1]=rest(0);p.setXYZ(count-1,0,flat[count-1]!,0);uv.setXY(count-1,.5,.5);}
+  const g=new T.BufferGeometry();
+  g.setIndex(cells);g.setAttribute("position",p);g.setAttribute("uv",uv);g.setAttribute("color",c);
+  g.computeVertexNormals();
+  g.boundingSphere=new T.Sphere(v(),radius*1.2);
+  const m=mesh(parent,g,mat),index=g.getIndex()!,whole=Uint32Array.from(cells);
+  let still=true,shown:number|null=null;
+  return {mesh:m,radius,inner,height:rest,
+    cut(spoke){
+      if(spoke===shown)return;
+      shown=spoke;
+      // The half that stays goes first; the rest follows undrawn, so the normals still see it.
+      let first=0,last=whole.length;
+      for(let t=0;t<whole.length;t+=3){
+        const keep=spoke===null||(lies[t/3]!-spoke+1.25*SPOKES)%SPOKES<SPOKES/2;
+        const to=keep?first:last-3;
+        for(let i=0;i<3;i++)index.setX(to+i,whole[t+i]!);
+        if(keep)first+=3;else last-=3;
+      }
+      g.setDrawRange(0,first);index.needsUpdate=true;
+    },
+    move(field,gain){
+      if(!field&&still)return;
+      still=!field;
+      for(let i=0;i<count;i++)p.setY(i,flat[i]!+(field?gain*(field[i]??0):0));
+      p.needsUpdate=true;g.computeVertexNormals();
+    },
+    colour(field,scale){
+      const tint=new T.Color();
+      for(let i=0;i<count;i++){
+        const x=field?T.MathUtils.clamp((field[i]??0)*scale,-1,1):0;
+        tint.setRGB(1,1,1).lerp(x>0?warm:cool,Math.abs(x)**.7);
+        c.setXYZ(i,tint.r,tint.g,tint.b);
+      }
+      c.needsUpdate=true;
+    }};
+}
+const warm=new T.Color(0xff8a2a),cool=new T.Color(0x27b8d8);
+
+// One seed per texture: the same drum on every visit.
+function noise(seed:number){
+  let s=seed>>>0;
+  return()=>{s=Math.imul(s^s>>>15,0x2c1b3c6d)+0x9e3779b9>>>0;return ((s^s>>>13)>>>0)/4294967296;};
+}
+
+function lathedBronze(seed:number,brilliant:number){
+  // Along v runs the radius: turning grooves; the hammer's dimples lie across them.
+  const n=1024,h=new Float32Array(n*n),r=noise(seed);
+  const groove=Float32Array.from({length:n},(_,i)=>.5*Math.sin(i*1.47)+.34*Math.sin(i*.61+1.7)+.4*(r()-.5));
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const q=Math.hypot(x-n/2,y-n/2);
+    h[y*n+x]=.95*groove[Math.floor(q*2)%n]!;
+  }
+  for(let k=0;k<1150;k++){
+    const a=r()*tau,q=(.17+.8*Math.sqrt(r()))*n/2,cx=n/2+q*Math.cos(a),cy=n/2+q*Math.sin(a),w=6+10*r()**2,deep=.5+1.1*r();
+    for(let y=Math.max(0,cy-3*w|0);y<Math.min(n,cy+3*w);y++)for(let x=Math.max(0,cx-3*w|0);x<Math.min(n,cx+3*w);x++)
+      h[y*n+x]!-=deep*Math.exp(-((x-cx)**2+(y-cy)**2)/(w*w));
+  }
+  const normal=drawing(n,n,p=>{
+    const d=p.createImageData(n,n);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const gx=h[y*n+Math.min(n-1,x+1)]!-h[y*n+Math.max(0,x-1)]!;
+      const gy=h[Math.min(n-1,y+1)*n+x]!-h[Math.max(0,y-1)*n+x]!;
+      const s=1/Math.hypot(gx*.34,gy*.34,1),k=4*(y*n+x);
+      d.data[k]=127.5-127.5*gx*.34*s;d.data[k+1]=127.5+127.5*gy*.34*s;d.data[k+2]=127.5+127.5*s;d.data[k+3]=255;
+    }
+    p.putImageData(d,0,0);
+  });
+  normal.colorSpace=T.NoColorSpace;
+  const m=new T.MeshPhysicalMaterial({color:brilliant>.5?0xe9bd72:0xd3a058,metalness:1,roughness:.30-.1*brilliant,
+    normalMap:normal,normalScale:new T.Vector2(.34,.34),side:T.DoubleSide,vertexColors:true,clearcoat:.14,clearcoatRoughness:.3});
+  return m;
+}
+
+function sparkle(base:number,flake:number,seed:number){
+  const r=noise(seed);
+  const map=drawing(1024,1024,p=>{
+    p.fillStyle="#"+base.toString(16).padStart(6,"0");p.fillRect(0,0,1024,1024);
+    const c=new T.Color(flake),d=new T.Color(base);
+    for(let i=0;i<30000;i++){
+      const t=d.clone().lerp(c,.2+.8*r()**2);
+      p.fillStyle=`#${t.getHexString()}`;
+      const s=1+2.2*r();p.fillRect(r()*1024,r()*1024,s,s);
+    }
+  });
+  map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(4,1);
+  return new T.MeshPhysicalMaterial({map,metalness:.35,roughness:.36,clearcoat:1,clearcoatRoughness:.05});
+}
+
+function coated(seed:number,tone:number){
+  const r=noise(seed);
+  const map=drawing(1024,1024,p=>{
+    p.fillStyle="#"+tone.toString(16).padStart(6,"0");p.fillRect(0,0,1024,1024);
+    // Where sticks land the coat greys first.
+    for(let i=0;i<5200;i++){
+      const a=r()*tau,q=170*Math.sqrt(-2*Math.log(1-r()*.999));
+      p.fillStyle=`rgba(72,69,62,${.012+.05*r()**3})`;
+      p.beginPath();p.arc(512+q*Math.cos(a),512+q*Math.sin(a),2+8*r(),0,tau);p.fill();
+    }
+  });
+  return new T.MeshPhysicalMaterial({map,roughness:.74,vertexColors:true,side:T.DoubleSide,sheen:.12});
+}
+
+function hide(seed:number){
+  const r=noise(seed);
+  const map=drawing(1024,1024,p=>{
+    p.fillStyle="#ecd9b4";p.fillRect(0,0,1024,1024);
+    for(let i=0;i<900;i++){
+      const s=20+130*r()**2,x=r()*1024,y=r()*1024;
+      const g=p.createRadialGradient(x,y,0,x,y,s);
+      g.addColorStop(0,r()>.45?"rgba(176,129,70,.055)":"rgba(255,246,222,.07)");g.addColorStop(1,"rgba(200,150,90,0)");
+      p.fillStyle=g;p.fillRect(x-s,y-s,2*s,2*s);
+    }
+  });
+  return new T.MeshPhysicalMaterial({map,roughness:.55,vertexColors:true,side:T.DoubleSide,clearcoat:.15,clearcoatRoughness:.5});
+}
+
+function staves(seed:number){
+  const r=noise(seed);
+  const map=drawing(1024,512,p=>{
+    for(let i=0;i<16;i++){
+      const t=new T.Color(0x8f4a22).lerp(new T.Color(0xc77d3c),r());
+      p.fillStyle=`#${t.getHexString()}`;p.fillRect(i*64,0,65,512);
+      for(let k=0;k<46;k++){
+        p.strokeStyle=`rgba(60,24,8,${.05+.16*r()})`;p.lineWidth=.6+1.5*r();
+        const x=i*64+64*r();p.beginPath();p.moveTo(x,0);p.bezierCurveTo(x+6*r()-3,170,x+8*r()-4,340,x+6*r()-3,512);p.stroke();
+      }
+      p.fillStyle="rgba(28,10,4,.6)";p.fillRect(i*64,0,1.6,512);
+    }
+  });
+  map.wrapS=T.RepeatWrapping;
+  return new T.MeshPhysicalMaterial({map,roughness:.34,clearcoat:.8,clearcoatRoughness:.12});
+}
+
+export function finishes(gold=false){
+  const chrome=new T.MeshPhysicalMaterial({color:0xf1f4f5,metalness:1,roughness:.12});
+  const steel=material(0xb9c2c6,.3,.9),rubber=material(0x17181a,.82),felt=material(0x3a3d42,.96);
+  const lacquer=sparkle(0x5d0d16,0xffb48a,7),maple=material(0xd2a36c,.5);
+  const hoopWood=new T.MeshPhysicalMaterial({color:0x5a0c14,roughness:.28,clearcoat:1,clearcoatRoughness:.07});
+  const copper=new T.MeshPhysicalMaterial({color:0xd98250,metalness:1,roughness:.22,clearcoat:.4,clearcoatRoughness:.1});
+  const frame=material(0x24272b,.4,.65),hickory=material(0xe2bb82,.46),leather=material(0xb9895c,.74);
+  const collar=new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide});
+  const karat=new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,vertexColors:true});
+  const film=gold?()=>karat:(n:number)=>coated(n,0xf2f0ea);
+  const clear=gold?karat:new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
+    depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04});
+  // Walls that have been cut open are seen from both sides.
+  const cut=maple.clone();cut.side=T.DoubleSide;
+  return {cut,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,
+    skin:gold?()=>karat:hide,bronze:gold?()=>karat:lathedBronze,staves:staves(23),wire:gold?karat:material(0xd3d8da,.26,.9)};
+}
+export type Finishes=ReturnType<typeof finishes>;
+
+function lathe(parent:T.Object3D,mat:T.Material,profile:number[][],n=96,from=0,span=tau){
+  return mesh(parent,new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r!,y!)),n,from,span),mat);
+}
+
+// Outer profiles run upwards, inner ones downwards, so that every face looks out of the solid.
+// Parts are built with the struck surface at the origin facing +y, then stood in the room.
+function stand(parent:T.Object3D,at:Place){
+  const g=group(parent);
+  g.position.copy(at.at);
+  g.quaternion.setFromUnitVectors(up,at.normal);
+  return g;
+}
+
+function drum(parent:T.Object3D,m:Finishes,which:"kick"|"snare"|"tom-12"|"tom-14",seed:number){
+  const {radius:R,depth:D}=geometry.drums[which],kick=which==="kick";
+  const g=stand(parent,places[which]),wall=kick?.0075:.0062,lugs={kick:8,snare:10,"tom-12":6,"tom-14":8}[which];
+  const outer=R-.0012;
+  // Bearing edges are turned to 45 degrees, so the films rest on a line and not on a face.
+  const shell=lathe(g,which==="snare"?m.chrome:m.lacquer,[[outer-.0035,-D+.0006],[outer,-D+.006],[outer,-.006],[outer-.0035,-.0006]],128);
+  const lining=lathe(g,m.maple,[[outer-.0035,-.0006],[outer-wall,-.007],[outer-wall,-D+.007],[outer-.0035,-D+.0006]],96);
+  const batter=surface(g,kick?m.film(seed+1):m.film(seed),R,0,()=>0);
+  const reso=surface(g,kick?front(m):m.clear,R,0,()=>-D);
+  const hardware=assemble(g,h=>{
+    for(const s of [0,1]){
+      const y=(q:number)=>s?-D-q:q;
+      if(kick){
+        lathe(h,m.collar,[[R,y(0)],[R+.002,y(-.004)],[R+.0024,y(-.017)]]);
+        lathe(h,m.hoopWood,[[R+.003,y(-.016)],[R+.017,y(-.016)],[R+.0195,y(-.012)],[R+.0195,y(.018)],[R+.017,y(.022)],[R+.0055,y(.022)],[R+.003,y(.018)],[R+.003,y(-.016)]],128);
+      }else{
+        lathe(h,m.collar,[[R,y(0)],[R+.0022,y(-.004)],[R+.0026,y(-.012)]]);
+        // A flanged hoop: the band around the film's hoop, then the lip the rim shots land on.
+        lathe(h,m.chrome,[[R+.0032,y(-.024)],[R+.0145,y(-.0235)],[R+.0145,y(-.0215)],[R+.0052,y(-.021)],[R+.0052,y(.0105)],
+          [R+.0085,y(.0128)],[R+.0088,y(.0142)],[R+.0066,y(.0146)],[R+.0034,y(.0118)],[R+.0032,y(-.024)]],128);
+      }
+    }
+    for(let i=0;i<lugs;i++){
+      const a=tau*(i+.5)/lugs,c=Math.cos(a),s=Math.sin(a),q=outer+.0135,on=(r:number,y:number)=>v(r*c,y,r*s);
+      const casing=which==="snare"?D*.36:which==="tom-14"?.045:.052;
+      const ends=which==="snare"?[[-D/2+casing/2,1],[-D/2-casing/2,-1]]:[[-.062,1],[-D+.062,-1]];
+      if(which==="snare")peg(h,m.chrome,on(q,-D/2-casing/2),on(q,-D/2+casing/2),.0062,.0062,16);
+      for(const [y,s1] of ends as [number,number][]){
+        const head=s1>0?.017:-D-.017,tip=s1>0?(kick?.024:-.018):(kick?-D-.024:-D+.018);
+        if(which!=="snare")peg(h,m.chrome,on(q,y-.5*casing*s1),on(q,y+.3*casing*s1),.0078,.0062,16);
+        for(const t of which==="snare"?[-1,1]:[-.3])peg(h,m.chrome,on(outer-.001,y+.0*t-.2*casing*s1),on(q,y-.2*casing*s1),.0046,.0046,10);
+        peg(h,m.chrome,on(q,y),on(q,tip+(kick?0:.004*s1)),.0025,.0025,8);
+        if(kick){
+          // A claw reaches over the wooden hoop and the rod draws it down.
+          bar(h,m.chrome,on(R+.0045,s1>0?.0235:-D-.0235),on(R+.024,s1>0?.0235:-D-.0235),.016,.003,.0008);
+          bar(h,m.chrome,on(R+.0222,s1>0?.0245:-D-.0245),on(R+.0222,s1>0?-.006:-D+.006),.016,.0028,.0008);
+          peg(h,m.chrome,on(q,head+.006*s1),on(q,head+.016*s1),.0046,.0046,6);
+        }else{
+          peg(h,m.chrome,on(q,tip-.001*s1),on(q,tip+.004*s1),.0058,.0058,14);
+          peg(h,m.chrome,on(q,tip+.004*s1),on(q,tip+.011*s1),.0034,.0034,4);
+        }
+      }
+    }
+    if(!kick){const a=.21;peg(h,m.chrome,v((outer-.002)*Math.cos(a),-D/2,(outer-.002)*Math.sin(a)),v((outer+.0016)*Math.cos(a),-D/2,(outer+.0016)*Math.sin(a)),.0062,.0062,20);}
+  });
+  const wires=which==="snare"?snareWires(g,m,D):undefined;
+  const air=new Section(g,straight(outer-wall,D),[[outer,-D+.006],[outer,-.006],[outer-.0035,-.0006],[outer-wall,-.007],[outer-wall,-D+.007],[outer-.0035,-D+.0006],[outer,-D+.006]],m.cut);
+  return {g,shell,lining,batter,reso,hardware,wires,open:opener(air,[shell,lining],[batter,reso])};
+}
+/** A hollow with a straight wall: the solver's cylinder as it is. */
+const straight=(radius:number,depth:number):Hollow=>({radius,at:(across,down)=>[across*radius,down*depth]});
+/** Cut a vessel open on the side of an eye given in the room, or close it. */
+function opener(air:Section,walls:T.Object3D[],films:Surface[]){
+  const eye=v();
+  return Object.assign((from:T.Vector3|null)=>{
+    const spoke=from?air.face(air.group.parent!.worldToLocal(eye.copy(from))):null;
+    air.group.visible=!!from;
+    for(const w of walls)w.visible=!from;
+    for(const f of films)f.cut(spoke);
+  },{air});
+}
+
+function front(m:Finishes){
+  const film=m.film(3);
+  if(film.metalness>.5)return film;
+  const map=drawing(1024,1024,p=>{
+    p.fillStyle="#f4f1e8";p.fillRect(0,0,1024,1024);
+    p.strokeStyle="#7d1721";p.lineWidth=16;p.beginPath();p.arc(512,512,452,0,tau);p.stroke();
+    p.lineWidth=4;p.beginPath();p.arc(512,512,430,0,tau);p.stroke();
+    p.translate(512,512);p.scale(-1,-1);
+    p.fillStyle="#1a1c20";p.textAlign="center";p.textBaseline="middle";
+    p.font="600 124px Fraunces, Georgia, serif";p.fillText("FrankenSim",0,-8);
+    p.fillStyle="#7d1721";p.font="500 31px Inter, sans-serif";p.fillText("S O L V E D   F R O M   P H Y S I C S",0,92);
+  });
+  return new T.MeshPhysicalMaterial({map,roughness:.42,vertexColors:true,side:T.DoubleSide,clearcoat:.5,clearcoatRoughness:.16});
+}
+
+function snareWires(g:T.Object3D,m:Finishes,D:number){
+  const w=geometry.drums.snare.wires,root=group(g),y=-D-.0018;
+  // Each strand is a coil a millimetre or so across: a fine screw thread is enough at this scale.
+  const thread=drawing(256,8,p=>{for(let i=0;i<256;i++){const s=Math.round(150+105*Math.sin(i*tau/8));p.fillStyle=`rgb(${s},${s},${s})`;p.fillRect(i,0,1,8);}});
+  thread.wrapS=thread.wrapT=T.RepeatWrapping;thread.repeat.set(1,7);thread.rotation=Math.PI/2;thread.colorSpace=T.NoColorSpace;
+  const mat=(m.wire as T.MeshStandardMaterial).clone();mat.bumpMap=thread;mat.bumpScale=1.2;
+  const strands=new T.InstancedMesh(new T.CylinderGeometry(.00095,.00095,w.length,8,1),mat,w.strands);
+  const lie=new T.Quaternion().setFromUnitVectors(up,v(1,0,0)),one=v(1,1,1),t=new T.Matrix4(),p=v();
+  const set=(drop:ArrayLike<number>|null)=>{
+    for(let i=0;i<w.strands;i++)
+      strands.setMatrixAt(i,t.compose(p.set(0,y-(drop?.[i]??0),(i-(w.strands-1)/2)*w.spacing),lie,one));
+    strands.instanceMatrix.needsUpdate=true;
+  };
+  set(null);strands.castShadow=true;root.add(strands);
+  assemble(root,h=>{
+    const half=w.strands*w.spacing/2+.004;
+    for(const s of [-1,1]){
+      bar(h,m.chrome,v(s*(w.length/2+.004),y-.0004,-half),v(s*(w.length/2+.004),y-.0004,half),.012,.0016,.0004);
+      bar(h,m.steel,v(s*(w.length/2+.004),y+.0002,0),v(s*(w.length/2+.012),-D+.03,0),.022,.0008,.0002);
+    }
+    // The strainer that lifts the wires away from the film.
+    const R=geometry.drums.snare.radius;
+    bar(h,m.chrome,v(-R-.012,-D+.052,0),v(-R-.012,-D+.012,0),.026,.017,.003);
+    bar(h,m.chrome,v(-R-.024,-D+.03,.008),v(-R-.026,-D+.085,.008),.009,.005,.0015);
+    bar(h,m.chrome,v(R+.011,-D+.046,0),v(R+.011,-D+.014,0),.024,.013,.003);
+  });
+  return {root,strands,set};
+}
+
+type Cymbal={radius:number;bow:number;bell:number;bellRadius:number;bowRise:number;bellRise:number};
+// The rest height and thickness the shell solver is built from.
+const rise=(c:Cymbal,r:number)=>{
+  const u=Math.max(0,1-r/c.radius);
+  return c.bowRise*(.7*u+.3*u*u)+(r<c.bellRadius?c.bellRise*.5*(1+Math.cos(Math.PI*r/c.bellRadius)):0);
+};
+const HOLE=.0065;
+
+function cymbal(parent:T.Object3D,m:Finishes,c:Cymbal,seed:number,brilliant=0,flip=1){
+  const g=group(parent);
+  // Origin at the hole, so that a stand holds it there.
+  const top=rise(c,HOLE),face=surface(g,m.bronze(seed,brilliant),c.radius,HOLE,r=>flip*(rise(c,r)-top));
+  return {g,face};
+}
+
+function tripod(h:T.Group,m:Finishes,x:number,z:number,turn:number,reach=.27,top=.34){
+  peg(h,m.chrome,v(x,.035,z),v(x,top+.06,z),.0127,.0127,24);
+  peg(h,m.chrome,v(x,top,z),v(x,top+.035,z),.017,.017,24);
+  peg(h,m.chrome,v(x,.10,z),v(x,.135,z),.017,.017,24);
+  for(let i=0;i<3;i++){
+    const a=turn+tau*i/3,c=Math.cos(a),s=Math.sin(a);
+    const foot=v(x+reach*c,.012,z+reach*s),knee=v(x+.45*reach*c,.165,z+.45*reach*s);
+    for(const o of [-1,1]){
+      const off=v(-s*.0085*o,0,c*.0085*o);
+      peg(h,m.chrome,v(x+.014*c,top+.012,z+.014*s).add(off),foot.clone().add(off),.0043,.0043,8);
+      peg(h,m.chrome,v(x+.014*c,.118,z+.014*s).add(off),knee.clone().add(off),.0036,.0036,8);
+    }
+    peg(h,m.rubber,foot.clone().add(v(-.012*c,.006,-.012*s)),foot.clone().add(v(.018*c,-.001,.018*s)),.013,.0145,14);
+  }
+}
+
+function boom(h:T.Group,m:Finishes,at:Place,x:number,z:number,turn:number){
+  const n=at.normal,under=at.at.clone().addScaledVector(n,-.012),joint=v(x,at.at.y-.17,z);
+  tripod(h,m,x,z,turn);
+  peg(h,m.chrome,v(x,.38,z),joint,.0095,.0095,20);
+  peg(h,m.chrome,v(x,.60,z),v(x,.635,z),.0148,.0148,20);
+  const knuckle=joint.clone().add(v(0,.004,0));
+  peg(h,m.steel,knuckle.clone().add(v(-.016,0,0)),knuckle.clone().add(v(.016,0,0)),.013,.013,20);
+  const back=knuckle.clone().sub(under).normalize();
+  peg(h,m.chrome,knuckle.clone().addScaledVector(back,.13),under.clone().addScaledVector(back,.02),.0062,.0062,16);
+  peg(h,m.chrome,under.clone().addScaledVector(n,-.022),at.at.clone().addScaledVector(n,.030),.0032,.0032,12);
+  peg(h,m.steel,under.clone().addScaledVector(n,-.024),under.clone().addScaledVector(n,-.008),.0105,.0105,18);
+  peg(h,m.felt,under.clone().addScaledVector(n,-.006),at.at.clone().addScaledVector(n,-.0025),.0165,.0165,20);
+  peg(h,m.felt,at.at.clone().addScaledVector(n,.0025),at.at.clone().addScaledVector(n,.011),.0165,.0165,20);
+  const nut=at.at.clone().addScaledVector(n,.0165);
+  peg(h,m.chrome,nut.clone().addScaledVector(n,-.005),nut.clone().addScaledVector(n,.006),.0065,.0065,12);
+  bar(h,m.chrome,nut.clone().add(v(-.0135,.002,0)),nut.clone().add(v(.0135,.002,0)),.003,.009,.001);
+}
+
+function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",seed:number){
+  const spec=geometry.vessels[which==="kettle-low"?"kettle-73cm-a2":"kettle-73cm-d3"],R=spec.radius;
+  const at=places[which],g=stand(parent,at);
+  // The solver encloses the bowl's volume. The drawn bowl keeps it: a short skirt, then a
+  // superellipse whose depth is found from that volume.
+  const skirt=.055,power=2.5,volume=Math.PI*R*R*spec.depth;
+  let unit=0;for(let i=0;i<4000;i++){const t=(i+.5)/4000;unit+=(1-t**power)**(2/power)/4000;}
+  const deep=(volume/(Math.PI*R*R)-skirt)/unit,profile:number[][]=[[R-.0012,-.002],[R-.0005,-skirt]];
+  for(let i=1;i<=56;i++){const t=Math.sin(i/56*Math.PI/2);profile.push([Math.max(.012,R*(1-t**power)**(1/power)),-skirt-deep*t]);}
+  const bowl=lathe(g,m.copper,profile,144);
+  bowl.material=(m.copper as T.MeshPhysicalMaterial).clone();(bowl.material as T.Material).side=T.DoubleSide;
+  const batter=surface(g,m.film(seed),R,0,()=>0);
+  const hardware=assemble(g,h=>{
+    lathe(h,m.collar,[[R,0],[R+.004,-.003],[R+.013,-.0135]]);
+    lathe(h,m.steel,[[R+.0085,-.013],[R+.021,-.013],[R+.021,-.029],[R+.0085,-.029],[R+.0085,-.013]],128);
+    for(let i=0;i<8;i++){
+      const a=tau*(i+.5)/8,c=Math.cos(a),s=Math.sin(a),on=(r:number,y:number)=>v(r*c,y,r*s);
+      peg(h,m.chrome,on(R+.027,.010),on(R+.027,-.085),.0036,.0036,10);
+      peg(h,m.chrome,on(R+.027,.010),on(R+.027,.020),.0062,.0062,6);
+      bar(h,m.steel,on(R+.018,-.0215),on(R+.034,-.0215),.018,.007,.0015);
+      const near=(t:number)=>on(R*(1-t**power)**(1/power)+.017,-skirt-deep*t);
+      line(h,m.frame,[on(R+.027,-.085),on(R+.0205,-.13),near(.42),near(.66),near(.84),on(.112,-skirt-deep-.022),on(.05,-skirt-deep-.05)],.0048,8,8);
+    }
+    peg(h,m.steel,v(0,-skirt-deep-.075,0),v(0,-skirt-deep-.035,0),.058,.058,32);
+    lathe(h,m.frame,[[R+.022,-.082],[R+.032,-.082],[R+.032,-.094],[R+.022,-.094],[R+.022,-.082]],96);
+  });
+  // The frame stands on the floor whatever way the head leans.
+  g.updateMatrix();
+  const ring=(a:number)=>v((R+.027)*Math.cos(a),-.088,(R+.027)*Math.sin(a)).applyMatrix4(g.matrix),spider=v(0,-skirt-deep-.06,0).applyMatrix4(g.matrix);
+  const base=assemble(parent,h=>{
+    const x=at.at.x,z=at.at.z;
+    lathe(h,m.frame,[[.205,.075],[.232,.075],[.232,.106],[.205,.106],[.205,.075]],72).position.set(x,0,z);
+    for(let i=0;i<3;i++){
+      const a=.52+tau*i/3,c=Math.cos(a),s=Math.sin(a);
+      line(h,m.frame,[v(x+.222*c,.09,z+.222*s),v(x+.235*c,.21,z+.235*s),v(x+.335*c,.44,z+.335*s),v(x+(R+.030)*c,.66,z+(R+.030)*s),ring(a)],.0125,12,10);
+      peg(h,m.rubber,v(x+.30*c-.013*s,.038,z+.30*s+.013*c),v(x+.30*c+.013*s,.038,z+.30*s-.013*c),.038,.038,28);
+      bar(h,m.steel,v(x+.215*c,.088,z+.215*s),v(x+.304*c,.084,z+.304*s),.034,.02,.004);
+      peg(h,m.steel,v(x+.30*c,.038,z+.30*s),v(x+.30*c,.086,z+.30*s),.009,.009,14);
+    }
+    bar(h,m.frame,v(x,.066,z+.02),v(x,.125,z+.37),.108,.016,.005);
+    bar(h,m.rubber,v(x,.0765,z+.05),v(x,.1325,z+.355),.094,.0045,.0018);
+    peg(h,m.steel,v(x,.10,z),spider,.017,.017,24);
+  });
+  // The solver's standing waves live in a cylinder of the bowl's volume; each point of it is drawn at
+  // the same share of the bowl's depth and of its width there.
+  const bottom=skirt+deep,wide=(y:number)=>y<=skirt?R-.0005:R*(1-Math.min((y-skirt)/deep,1)**power)**(1/power);
+  const hollow:Hollow={radius:R,at:(across,down)=>[across*Math.max(wide(down*bottom),.01),down*bottom]};
+  const skin=profile.map(([r,y])=>[Math.max(r!-.0016,.008),y!+.0012]).reverse();
+  const air=new Section(g,hollow,[...profile,...skin,profile[0]!],bowl.material as T.Material);
+  return {g,bowl,batter,hardware,base,open:opener(air,[bowl],[batter])};
+}
+
+function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",seed:number){
+  const {radius:R,depth:D}=geometry.vessels[which],g=stand(parent,places[which]);
+  const wall=.0085,foot=R*.86;
+  const shell=lathe(g,m.staves,[[foot+.0015,-D],[foot+.004,-D+.01],[R+.0015,-.05],[R+.0015,-.012],[R-.0012,-.003]],96);
+  const lining=lathe(g,m.maple,[[R-.0012,-.003],[R-wall,-.012],[R-wall,-.05],[foot-wall+.003,-D+.002],[foot+.0015,-D]],96);
+  const batter=surface(g,m.skin(seed),R,0,()=>0);
+  const hardware=assemble(g,h=>{
+    lathe(h,m.collar,[[R,0],[R+.0028,-.003],[R+.0040,-.0125]]);
+    lathe(h,m.chrome,[[R+.0044,-.012],[R+.0088,-.0085],[R+.0098,-.0035],[R+.0088,-.0002],[R+.0066,-.0008],[R+.0064,-.0065],[R+.0044,-.012]],96);
+    lathe(h,m.chrome,[[foot+.006,-D+.014],[foot+.010,-D+.014],[foot+.010,-D-.004],[foot+.006,-D-.004],[foot+.006,-D+.014]],96);
+    for(let i=0;i<4;i++){
+      const a=tau*(i+.5)/4,c=Math.cos(a),s=Math.sin(a),on=(r:number,y:number)=>v(r*c,y,r*s);
+      line(h,m.chrome,[on(R+.0078,.0012),on(R+.0150,-.004),on(R+.0152,-.05),on(foot+.0195,-D+.012)],.0033,8,8);
+      peg(h,m.chrome,on(foot+.0195,-D+.018),on(foot+.0195,-D-.028),.0031,.0031,8);
+      bar(h,m.chrome,on(foot+.0075,-D+.005),on(foot+.028,-D+.005),.016,.008,.002);
+      peg(h,m.chrome,on(foot+.0195,-D-.003),on(foot+.0195,-D-.012),.0068,.0068,6);
+    }
+  });
+  const within=(y:number)=>R-wall-(R-foot)*Math.max(0,(y-.05)/(D-.05));
+  const air=new Section(g,{radius:R,at:(across,down)=>[across*within(down*D),down*D]},
+    [[foot+.0015,-D],[foot+.004,-D+.01],[R+.0015,-.05],[R+.0015,-.012],[R-.0012,-.003],[R-wall,-.012],[R-wall,-.05],[foot-wall+.003,-D+.002],[foot+.0015,-D]],m.cut);
+  return {g,shell,lining,batter,hardware,open:opener(air,[shell,lining],[batter])};
+}
+
+export function buildSet(parent:T.Object3D,gold=false){
+  const g=group(parent),m=finishes(gold);
+  const drums={kick:drum(g,m,"kick",11),snare:drum(g,m,"snare",12),"tom-12":drum(g,m,"tom-12",13),"tom-14":drum(g,m,"tom-14",14)};
+  const c=geometry.cymbals,hang=(at:Place)=>stand(g,at);
+  const crash=cymbal(hang(places.crash),m,c.crash,31,.2),ride=cymbal(hang(places.ride),m,c.ride,32),splash=cymbal(hang(places.splash),m,c.splash,33,1);
+  const hats=hang(places.hihat),top=cymbal(hats,m,c["hat-top"],34),bottom=cymbal(hats,m,c["hat-bottom"],35,0,-1);
+  const kettles={"kettle-low":kettle(g,m,"kettle-low",41),"kettle-high":kettle(g,m,"kettle-high",42)};
+  const bongos={"bongo-macho":bongo(g,m,"bongo-macho",51),"bongo-hembra":bongo(g,m,"bongo-hembra",52)};
+  // The pair's rims meet when the pedal closes it: both holes sit one rise away from that plane.
+  const rims=[rise(c["hat-top"],HOLE),rise(c["hat-bottom"],HOLE)] as const;
+  const openHat=(gap:number)=>{top.g.position.y=rims[0]+gap;bottom.g.position.y=-rims[1];};
+  openHat(.022);
+  const stands=assemble(g,h=>{
+    boom(h,m,places.crash,-.60,-.66,.4);boom(h,m,places.ride,.84,-.62,1.1);boom(h,m,places.splash,.36,-.86,.2);
+    const at=places.hihat.at;
+    tripod(h,m,at.x,at.z,.62,.255);
+    peg(h,m.chrome,v(at.x,.38,at.z),v(at.x,at.y-.055,at.z),.0095,.0095,20);
+    peg(h,m.steel,v(at.x,at.y-.055,at.z),v(at.x,at.y-rims[1]-.012,at.z),.019,.021,24);
+    peg(h,m.felt,v(at.x,at.y-rims[1]-.011,at.z),v(at.x,at.y-rims[1]-.003,at.z),.018,.018,22);
+    bar(h,m.frame,v(at.x,.011,at.z+.05),v(at.x,.011,at.z+.36),.072,.007,.002);
+    bar(h,m.steel,v(at.x,.082,at.z+.045),v(at.x,.034,at.z+.285),.080,.007,.002);
+    bar(h,m.rubber,v(at.x,.0855,at.z+.062),v(at.x,.0412,at.z+.275),.058,.003,.001);
+    bar(h,m.steel,v(at.x,.022,at.z+.292),v(at.x,.022,at.z+.362),.080,.014,.003);
+    peg(h,m.chrome,v(at.x-.043,.027,at.z+.288),v(at.x+.043,.027,at.z+.288),.0048,.0048,14);
+    peg(h,m.steel,v(at.x,.082,at.z+.045),v(at.x,.128,at.z+.012),.0032,.0032,8);
+    for(const q of [-1,1])peg(h,m.chrome,v(at.x+q*.037,.012,at.z+.30),v(at.x+q*.020,.112,at.z+.004),.0036,.0036,8);
+    // Tom arm, spurs and the snare's basket.
+    const kick=places.kick.at,R=geometry.drums.kick.radius,tom=places["tom-12"];
+    const foot=v(kick.x-.02,kick.y+R-.004,kick.z-.17),knee=v(kick.x-.02,.66,kick.z-.17);
+    peg(h,m.chrome,foot,knee,.0127,.0127,24);peg(h,m.steel,v(foot.x,foot.y,foot.z),v(foot.x,foot.y+.03,foot.z),.022,.022,24);
+    const hold=tom.at.clone().addScaledVector(tom.normal,-.10).add(v(.05,0,-geometry.drums["tom-12"].radius-.004));
+    peg(h,m.steel,knee.clone().add(v(-.018,0,0)),knee.clone().add(v(.018,0,0)),.017,.017,20);
+    peg(h,m.chrome,knee,hold,.0095,.0095,18);
+    bar(h,m.chrome,hold.clone().add(v(0,.026,.003)),hold.clone().add(v(0,-.03,.003)),.04,.012,.003);
+    for(const s of [-1,1])peg(h,m.chrome,v(kick.x+s*.205,.17,kick.z-.33),v(kick.x+s*.335,.008,kick.z-.45),.0062,.0045,14);
+    for(let i=0;i<3;i++){
+      // The floor tom stands on three legs clear of its shell.
+      const a=.9+tau*i/3,c1=Math.cos(a),s1=Math.sin(a),t=places["tom-14"].at,r=geometry.drums["tom-14"].radius+.02;
+      const lug=v(t.x+r*c1,.36,t.z+r*s1);
+      peg(h,m.chrome,v(t.x+r*c1,.50,t.z+r*s1),v(t.x+(r+.012)*c1,.02,t.z+(r+.012)*s1),.0048,.0048,12);
+      peg(h,m.rubber,v(t.x+(r+.012)*c1,.0225,t.z+(r+.012)*s1),v(t.x+(r+.012)*c1,.0012,t.z+(r+.012)*s1),.0115,.0145,16);
+      bar(h,m.chrome,v(t.x+(r-.021)*c1,.36,t.z+(r-.021)*s1),lug,.03,.05,.004);
+    }
+    const s=places.snare,d=geometry.drums.snare,centre=s.at.clone().addScaledVector(s.normal,-d.depth-.045);
+    tripod(h,m,centre.x,centre.z,.25,.235,.27);
+    peg(h,m.chrome,v(centre.x,.32,centre.z),centre.clone().add(v(0,-.012,0)),.0095,.0095,20);
+    peg(h,m.steel,centre.clone().add(v(0,-.02,0)),centre.clone().add(v(0,.006,0)),.018,.018,20);
+    for(let i=0;i<3;i++){
+      const a=.95+tau*i/3,arm=v(Math.cos(a),0,Math.sin(a)).applyQuaternion(new T.Quaternion().setFromUnitVectors(up,s.normal));
+      const out=centre.clone().addScaledVector(arm,d.radius+.019);
+      peg(h,m.chrome,centre,out,.0052,.0052,12);
+      peg(h,m.chrome,out,out.clone().addScaledVector(s.normal,.058),.0048,.0048,12);
+      peg(h,m.rubber,out.clone().addScaledVector(s.normal,.004).addScaledVector(arm,-.002),out.clone().addScaledVector(s.normal,.046).addScaledVector(arm,-.002),.0084,.0084,14);
+    }
+    // The bongos' bridge and their stand.
+    const a=places["bongo-macho"],b=places["bongo-hembra"],ra=geometry.vessels["bongo-macho"].radius,rb=geometry.vessels["bongo-hembra"].radius;
+    const low=(p:Place)=>p.at.clone().addScaledVector(p.normal,-.074);
+    const left=low(a).add(v(ra-.002,0,0)),right=low(b).add(v(-rb+.002,0,0));
+    bar(h,m.hoopWood,left,right,.046,.074,.004);
+    const post=left.clone().lerp(right,.5);
+    tripod(h,m,post.x,post.z,.52,.27);
+    peg(h,m.chrome,v(post.x,.38,post.z),v(post.x,post.y-.05,post.z),.0095,.0095,20);
+    peg(h,m.steel,v(post.x,post.y-.075,post.z),v(post.x,post.y-.036,post.z),.017,.014,20);
+  });
+  const rod=group(g);
+  rod.position.copy(places.hihat.at);
+  peg(rod,m.chrome,v(0,-.30,0),v(0,.115,0),.0031,.0031,12);
+  const clutch=group(top.g);
+  peg(clutch,m.felt,v(0,.002,0),v(0,.0095,0),.0155,.0155,20);peg(clutch,m.chrome,v(0,.0097,0),v(0,.042,0),.0082,.0082,18);
+  const pedal=kickPedal(g,m);
+  const throne=assemble(g,h=>{
+    // The drummer sits on the front half of the seat.
+    const x=geometry.players.kit[0]!-.03,z=geometry.players.kit[2]!+.09;
+    lathe(h,m.rubber,[[.004,.468],[.12,.468],[.155,.475],[.17,.505],[.165,.54],[.14,.553],[.004,.555]],64).position.set(x,0,z);
+    tripod(h,m,x,z,.8,.25,.24);peg(h,m.chrome,v(x,.28,z),v(x,.47,z),.0127,.0127,20);
+  });
+  const faces:Record<Piece,Surface>={kick:drums.kick.batter,snare:drums.snare.batter,"tom-12":drums["tom-12"].batter,"tom-14":drums["tom-14"].batter,
+    hihat:top.face,splash:splash.face,crash:crash.face,ride:ride.face,"kettle-low":kettles["kettle-low"].batter,"kettle-high":kettles["kettle-high"].batter,
+    "bongo-macho":bongos["bongo-macho"].batter,"bongo-hembra":bongos["bongo-hembra"].batter};
+  for(const [name,face] of Object.entries(faces))face.mesh.userData.piece=name;
+  const vessels:Partial<Record<Piece,ReturnType<typeof opener>>>={kick:drums.kick.open,snare:drums.snare.open,"tom-12":drums["tom-12"].open,"tom-14":drums["tom-14"].open,
+    "kettle-low":kettles["kettle-low"].open,"kettle-high":kettles["kettle-high"].open,"bongo-macho":bongos["bongo-macho"].open,"bongo-hembra":bongos["bongo-hembra"].open};
+  return {g,m,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,pedal,throne,rod,openHat,faces};
+}
+export type DrumSet=ReturnType<typeof buildSet>;
+
+function kickPedal(parent:T.Object3D,m:Finishes){
+  const at=places.kick.at,R=geometry.drums.kick.radius,g=group(parent),axle=v(at.x,.235,at.z+.115);
+  g.position.set(0,0,0);
+  assemble(g,h=>{
+    for(const s of [-1,1])peg(h,m.steel,v(at.x+s*.062,.018,axle.z+.01),v(at.x+s*.055,.247,axle.z),.0075,.0065,16);
+    peg(h,m.chrome,v(at.x-.06,axle.y,axle.z),v(at.x+.06,axle.y,axle.z),.0052,.0052,16);
+    bar(h,m.frame,v(at.x,.010,at.z+.03),v(at.x,.010,at.z+.44),.105,.007,.002);
+    peg(h,m.steel,v(at.x+.074,.055,axle.z+.01),v(at.x+.074,.20,axle.z),.0095,.0095,18);
+  });
+  const board=group(g);board.position.set(at.x,.032,at.z+.42);
+  bar(board,m.steel,v(0,0,0),v(0,0,-.265),.085,.007,.002);
+  bar(board,m.rubber,v(0,.0052,-.02),v(0,.0052,-.245),.06,.003,.001);
+  const arm=group(g);arm.position.copy(axle);
+  const reach=at.y-axle.y+.0;
+  peg(arm,m.chrome,v(0,-.02,0),v(0,.17+reach,0),.0036,.0036,12);
+  // The felt's axis lies along the stroke when the beater meets the film.
+  peg(arm,m.felt,v(0,.17+reach,-.024),v(0,.17+reach,.026),.0225,.0225,28);
+  peg(arm,m.steel,v(0,.17+reach,.026),v(0,.17+reach,.031),.012,.012,18);
+  const swing=(angle:number)=>{arm.rotation.x=angle;board.rotation.x=.29-.32*(1-angle/.8)*.5;};
+  swing(.6);
+  void R;
+  return {g,arm,board,swing};
+}
+
+// A drumstick and a leather-covered timpani stick, each with the end of its head at the origin, pointing along -z.
+export function stick(parent:T.Object3D,m:Finishes){
+  const g=group(parent);
+  // 5A: 406 mm long, 14.3 mm across, a taper over the last 75 mm and an acorn tip.
+  const s:number[][]=[[.0006,0],[.0036,.0016],[.0050,.0055],[.0045,.0095],[.0033,.0125],[.0035,.016],[.0072,.092],[.00715,.398],[.0055,.4055],[.0005,.4065]];
+  lathe(g,m.hickory,s,28).rotation.x=Math.PI/2;
+  return g;
+}
+export function mallet(parent:T.Object3D,m:Finishes){
+  const g=group(parent);
+  // After the Kaufmann Barock 125: 335 mm long, with a wooden head 24.5 mm across and 8 mm high under leather.
+  lathe(g,m.leather,[[.0005,0],[.0098,.0002],[.0115,.0010],[.01225,.0026],[.01225,.0054],[.0115,.0070],[.0098,.0078],[.0058,.0081]],40).rotation.x=Math.PI/2;
+  lathe(g,m.hickory,[[.0058,.0079],[.0060,.09],[.0074,.29],[.0072,.330],[.0056,.3346],[.0005,.335]],28).rotation.x=Math.PI/2;
+  return g;
+}

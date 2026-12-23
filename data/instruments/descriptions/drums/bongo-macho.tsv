@@ -1,0 +1,25 @@
+frankensim.struck-vessel.v1
+# The smaller drum of a bongo pair: a hide over a shell that is open below.
+# key	value	unit	provenance	source
+vessel.radius	0.08763	m	measured	6.9 in head, museum record 1237, Grinnell College Musical Instrument Collection (read from a search excerpt)
+vessel.depth	0.1524	m	measured	6 in shell, the same record
+vessel.far_end	open	-	simplification	straight shell open over its whole section; the real shell narrows downwards
+film.thickness	1e-3	m	estimate	about 1 mm, the printed thickness of an LP Matador hembra hide
+film.young	2.4e9	Pa	measured	tensile storage modulus of new parchment at room temperature and 1 Hz, Cucos and Budrugeac, Int. J. Conserv. Sci. 10-2 (2019)
+film.poisson	0.35	1	estimate	no value for hide was found
+film.density	1200	kg/m^3	estimate	dry hide; no measured value was found
+film.tension	12000	N/m	choice	the player's tuning: one tension for both hides; the smaller drum's lowest partial then lies near F4, inside the D4 to C5 one maker advises for it (https://www.lpmusic.com/faq/); makers and players differ
+film.loss_tangent	20:0.04,20000:0.04	Hz:1	estimate	no measured loss of dry hide was found; the largest unknown of this card
+probe.mass	0.030	kg	estimate	effective mass of one struck finger
+probe.contact	5.6e7,2.862,1.5	N/m^a,1,s/m	derived	crates/fs-biomech pulp::FINGERTIP (8 mm pad) reduced to a power law, within 30 % from 1 to 5 mm; the loss is an estimate
+probe.face	0.008	m	estimate	fingertip pad
+pad.mass	0.06	kg	estimate	fingers of the resting hand
+pad.suspension	300,8	N/m,N s/m	estimate	the hand's return to its rest above the hide, near critical damping
+pad.place	-0.045,0	m	choice	half way to the rim, opposite the striking hand
+pad.radius	0.016	m	estimate	two fingertips
+pad.clearance	0.003	m	choice	rest height of the hand
+pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of the law above
+receiver	0.3,0.2,0.8	m	choice	a listener's position in front of the pair
+floor	-0.55	m	estimate	hide height of a seated player
+numerics.grid	0.004	m	numerical	twenty-two cells across the radius
+numerics.cavity_cutoff	5000	Hz	numerical	standing waves of the short column

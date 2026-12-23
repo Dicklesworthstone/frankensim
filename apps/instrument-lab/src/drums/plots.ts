@@ -1,0 +1,183 @@
+// Flat drawings beside the 3D view. Each reads the take; none of them keeps time or makes sound.
+import {RATE,clamp,type Limb,type Motion,type Stroke} from "./trace";
+import type {Transport} from "./transport";
+import type {Piece} from "./set";
+
+export const byId=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
+export function write(id:string,text:string){const e=byId(id);if(e.textContent!==text)e.textContent=text;}
+export const names:Record<Piece,string>={
+  kick:"Kick",snare:"Snare","tom-12":"Rack tom","tom-14":"Floor tom",hihat:"Hi-hat",splash:"Splash",crash:"Crash",ride:"Ride",
+  "kettle-low":"Kettle in A","kettle-high":"Kettle in D","bongo-macho":"Macho","bongo-hembra":"Hembra"};
+const honey="#edc28a",ice="#91d7d5",rose="#e58f86",ivory="#fff7e6",muted="#97a8ae",line="#2b373d";
+const tint:Record<Limb,string>={left:ice,right:honey,foot:rose,thumb:"#b7a6e6"};
+
+export function surface(id:string){
+  const canvas=byId<HTMLCanvasElement>(id),w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(devicePixelRatio,2),c=canvas.getContext("2d")!;
+  if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);}
+  c.setTransform(d,0,0,d,0,0);c.clearRect(0,0,w,h);c.font="11px ui-monospace,monospace";c.textAlign="left";c.textBaseline="alphabetic";
+  return {c,w,h};
+}
+export const clock=(sample:number)=>{const t=Math.floor(sample/RATE);return Math.floor(t/60)+":"+String(t%60).padStart(2,"0");};
+const rule=(c:CanvasRenderingContext2D,x:number,y:number,u:number,w:number,color:string,width=1)=>{c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(x,y);c.lineTo(u,w);c.stroke();};
+/** A quantity with a prefix the eye can read. */
+export function unit(x:number,u:string){
+  const a=Math.abs(x);
+  if(!a)return "0 "+u;
+  const [f,p]=a>=1000?[1e-3,"k"]:a>=1?[1,""]:a>=1e-3?[1e3,"m"]:[1e6,"µ"],y=x*f;
+  return (Math.abs(y)>=100?y.toFixed(0):Math.abs(y)>=10?y.toFixed(1):y.toFixed(2))+" "+p+u;
+}
+
+export function waveform(t:Transport,sample:number){
+  const {c,w,h}=surface("wave"),e=t.take.meta.envelope,at=sample/t.end*w;
+  if(t.loop){c.fillStyle="#c1974736";c.fillRect(t.loop.from/t.end*w,0,(t.loop.to-t.loop.from)/t.end*w,h);}
+  for(let x=0;x<w;x+=3){
+    let m=0;
+    for(let i=Math.floor(x/w*e.length);i<Math.max(Math.floor(x/w*e.length)+1,(x+3)/w*e.length);i++)m=Math.max(m,e[i]??0);
+    const r=Math.max(.03,Math.sqrt(m))*h*.47;
+    c.fillStyle=x<=at?honey:"#667579";c.fillRect(x,h/2-r,2,2*r);
+  }
+  rule(c,at,1,at,h-1,ivory,2);
+}
+
+let marks:{x:number;y:number;s:Stroke}[]=[];
+export function choose(e:MouseEvent){
+  let best=16,out:Stroke|undefined;
+  for(const m of marks){const d=Math.hypot(m.x-e.offsetX,m.y-e.offsetY);if(d<best){best=d;out=m.s;}}
+  return out;
+}
+/** Every stroke of the take: a row per piece, its size from the solved peak force. */
+export function score(t:Transport,sample:number,chosen?:Stroke){
+  const {c,w,h}=surface("roll"),meta=t.take.meta;
+  const rows=meta.pieces.map(p=>p.piece),gut=w<520?62:92,past=1.4*RATE,future=3.4*RATE,px=(w-gut)/(past+future),x=(s:number)=>gut+(s-sample+past)*px;
+  const y=(p:Piece)=>14+(rows.indexOf(p)+.5)*(h-20)/rows.length;
+  c.save();c.beginPath();c.rect(gut,0,w-gut,h);c.clip();
+  for(const p of rows)rule(c,gut,y(p),w,y(p),line);
+  if(t.loop){c.fillStyle="#c1974720";c.fillRect(x(t.loop.from),0,(t.loop.to-t.loop.from)*px,h);}
+  for(const f of meta.forces){
+    const a=x(f.t*RATE);
+    if(a<gut-40||a>w)continue;
+    const next=meta.forces.find(g=>g.t>f.t&&g.piece===f.piece);
+    if(f.n<0){c.fillStyle="#91d7d52e";c.fillRect(a,y(f.piece)-5,((next?next.t*RATE:t.end)-f.t*RATE)*px,10);}
+  }
+  marks=[];
+  for(const s of meta.strokes){
+    const a=x(s.t*RATE);
+    if(a<gut-10||a>w+10)continue;
+    const most=Math.max(...t.take.motions.get(s.piece)!.strokes.map(q=>q.peak_n)),r=2.5+6.5*Math.sqrt(s.peak_n/most);
+    c.globalAlpha=t.silent.has(s.piece)?.25:s.t*RATE<=sample?1:.62;
+    c.fillStyle=s===chosen?ivory:tint[s.limb];
+    c.beginPath();c.arc(a,y(s.piece),r,0,7);c.fill();marks.push({x:a,y:y(s.piece),s});
+  }
+  c.globalAlpha=1;c.restore();
+  c.fillStyle=muted;c.textBaseline="middle";
+  for(const p of rows)c.fillText(names[p],0,y(p));
+  rule(c,x(sample),6,x(sample),h,ivory);
+}
+
+type Series={value:(i:number)=>number;color:string;label:string};
+function graph(id:string,count:number,series:Series[],unitName:string,at:number,labels:[string,string],zero=true,say=(x:number)=>unit(x,unitName)){
+  const {c,w,h}=surface(id);
+  let lo=zero?0:Infinity,hi=zero?0:-Infinity;
+  const values=series.map(s=>Float64Array.from({length:count},(_,i)=>s.value(i)));
+  for(const a of values)for(const x of a){lo=Math.min(lo,x);hi=Math.max(hi,x);}
+  if(hi-lo<1e-15)hi=lo+1;
+  const top=14,bottom=h-15,y=(x:number)=>bottom-(x-lo)/(hi-lo)*(bottom-top);
+  if(zero)rule(c,0,y(0),w,y(0),line);
+  values.forEach((a,k)=>{
+    c.strokeStyle=series[k]!.color;c.lineWidth=1.6;c.beginPath();
+    a.forEach((v,i)=>{const X=i/(count-1)*w;if(i)c.lineTo(X,y(v));else c.moveTo(X,y(v));});
+    c.stroke();
+  });
+  if(at>=0&&at<=1){rule(c,at*w,top-4,at*w,bottom,ivory);}
+  c.fillStyle=muted;c.fillText(say(hi),2,10);
+  if(lo<0){c.textAlign="right";c.fillText(say(lo),w-2,10);c.textAlign="left";}
+  c.fillText(labels[0],2,h-3);c.textAlign="right";c.fillText(labels[1],w-2,h-3);c.textAlign="left";
+}
+/** The force of one stroke, sample by sample: the event every drum sound begins with. */
+export function strikePlot(m:Motion,s:Stroke,sample:number){
+  const from=-24,count=Math.round(Math.max(3,Math.min(13,s.contact_ms*1.5+1))*48),start=m.starts[s.n]!;
+  graph("plot",count,[{value:i=>m.contact(s.n,i+from)?.force??0,color:honey,label:"force"}],"N",(sample-start-from)/(count-1),[(from/48).toFixed(1)+" ms",((count+from)/48).toFixed(1)+" ms"]);
+  return{from:start+from,count};
+}
+/** A 1 kHz reading around now. */
+export function readingPlot(m:Motion,column:number|number[],unitName:string,sample:number,seconds=.4){
+  const cols=Array.isArray(column)?column:[column],n=Math.round(seconds*1000),from=Math.round(sample/48-n*.3);
+  const data=cols.map(k=>m.column(k,from,new Float32Array(n))),colors=[honey,ice,rose,"#bda5f0"];
+  graph("plot",n,data.map((d,i)=>({value:j=>d[j]!,color:colors[i]!,label:""})),unitName,.3,[(-.3*seconds*1000).toFixed(0)+" ms",(.7*seconds*1000).toFixed(0)+" ms"]);
+  return{from:from*48,count:n*48};
+}
+
+/** The air under the middle of the skin, four points to the millisecond. */
+export function underPlot(m:Motion,sample:number,seconds=.12){
+  const n=Math.round(seconds*4000),from=Math.max(0,Math.round(sample-.3*seconds*RATE)),ms=(i:number)=>((from+i*12-sample)/48).toFixed(0)+" ms";
+  graph("plot",n,[{value:i=>m.under(from+i*12),color:honey,label:""}],"Pa",(sample-from)/(n*12),[ms(0),ms(n)]);
+  return{from,count:n*12};
+}
+
+// A Hann-windowed pressure spectrum of what sounds: peak amplitudes in Pa. It feeds nothing back.
+const N=16384,re=new Float64Array(N),im=new Float64Array(N);
+const cos=Float64Array.from({length:N/2},(_,i)=>Math.cos(2*Math.PI*i/N)),sin=Float64Array.from({length:N/2},(_,i)=>-Math.sin(2*Math.PI*i/N));
+export function transform(a:Float32Array){
+  im.fill(0);
+  for(let i=0,j=0;i<N;i++){
+    re[j]=a[i]!*(.5-.5*Math.cos(2*Math.PI*i/N));
+    let b=N>>1;while(b&&(j&b)){j^=b;b>>=1;}j^=b;
+  }
+  for(let n=2;n<=N;n*=2)for(let s=0;s<N;s+=n)for(let k=0;k<n/2;k++){
+    const i=s+k,j=i+n/2,t=k*N/n,x=cos[t]!*re[j]!-sin[t]!*im[j]!,y=sin[t]!*re[j]!+cos[t]!*im[j]!;
+    re[j]=re[i]!-x;im[j]=im[i]!-y;re[i]=re[i]!+x;im[i]=im[i]!+y;
+  }
+  return Float32Array.from({length:N/2},(_,j)=>j?4*Math.hypot(re[j]!,im[j]!)/N:0);
+}
+/** Peaks of the spectrum, strongest first, with their frequencies placed between the bins. */
+export function peaks(bins:Float32Array,count=8){
+  const out:{hz:number;pa:number}[]=[];
+  for(let j=3;j<bins.length-1;j++)if(bins[j]!>bins[j-1]!&&bins[j]!>=bins[j+1]!){
+    const [a,b,c]=[bins[j-1]!,bins[j]!,bins[j+1]!].map(q=>Math.log(q+1e-12)) as [number,number,number];
+    out.push({hz:(j+.5*(a-c)/(a-2*b+c))*RATE/N,pa:bins[j]!});
+  }
+  return out.sort((a,b)=>b.pa-a.pa).slice(0,count);
+}
+/** Pressure [Pa] at the left point of the pair, of the pieces that sound now. */
+function heard(t:Transport,from:number,length:number){
+  const a=new Float32Array(length),pa=t.take.meta.full_scale_pa[t.place]!;
+  for(const [p,b] of t.sounds){
+    if(t.silent.has(p))continue;
+    const s=b.getChannelData(0);
+    for(let i=0;i<length&&from+i<s.length;i++)a[i]=a[i]!+s[from+i]!*pa;
+  }
+  return a;
+}
+export const fades=[honey,ice,rose,"#bda5f0"];
+const wide=2880,hann=Float64Array.from({length:wide},(_,i)=>.5-.5*Math.cos(2*Math.PI*(i+.5)/wide));
+/** How the strongest peaks fade: the level of each in a 60 ms window that slides on by 20 ms. */
+export function fadePlot(t:Transport,sample:number,top:{hz:number}[],seconds=.8){
+  const hop=960,count=Math.round(seconds*RATE/hop)+1,a=heard(t,Math.round(sample),wide+count*hop);
+  const levels=top.map(({hz})=>Float64Array.from({length:count},(_,n)=>{
+    let x=0,y=0;
+    for(let i=0;i<wide;i++){const v=hann[i]!*a[n*hop+i]!,q=2*Math.PI*hz*i/RATE;x+=v*Math.cos(q);y+=v*Math.sin(q);}
+    return Math.max(-90,20*Math.log10(4*Math.hypot(x,y)/wide+1e-9));
+  }));
+  graph("plot",count,levels.map((l,i)=>({value:n=>l[n]!,color:fades[i]!,label:""})),"dB",-1,["now",`+${(seconds*1000).toFixed(0)} ms`],false,x=>x.toFixed(0)+" dB");
+}
+export function spectrum(t:Transport,sample:number){
+  const a=heard(t,Math.round(sample),N);
+  const {c,w,h}=surface("spectrum"),bins=transform(a),lo=30,hi=16000,x=(f:number)=>44+(w-60)*Math.log(f/lo)/Math.log(hi/lo),y=(p:number)=>h-34-(h-100)*clamp((20*Math.log10(p+1e-9)+90)/100,0,1);
+  for(const f of [50,100,200,500,1000,2000,5000,10000]){rule(c,x(f),60,x(f),h-34,line);c.fillStyle=muted;c.textAlign="center";c.fillText(f>=1000?f/1000+"k":String(f),x(f),h-18);}
+  c.textAlign="left";
+  for(let d=-80;d<=0;d+=20){const q=y(10**(d/20));rule(c,44,q,w-16,q,line);c.fillText(String(d),8,q+4);}
+  c.strokeStyle=honey;c.lineWidth=1.5;c.beginPath();
+  for(let X=44;X<w-16;X++){
+    const f=lo*(hi/lo)**((X-44)/(w-60)),g=lo*(hi/lo)**((X-43)/(w-60));
+    let m=0;
+    for(let j=Math.floor(f*N/RATE);j<=Math.ceil(g*N/RATE);j++)m=Math.max(m,bins[j]??0);
+    if(X===44)c.moveTo(X,y(m));else c.lineTo(X,y(m));
+  }
+  c.stroke();
+  const top=peaks(bins,6).filter(p=>p.pa>0).sort((a,b)=>a.hz-b.hz);
+  c.fillStyle=ivory;c.textAlign="center";
+  let last=-99;
+  for(const p of top){const X=x(p.hz);if(X-last<46)continue;last=X;c.fillText(p.hz.toFixed(p.hz<300?1:0),X,y(p.pa)-8);}
+  c.textAlign="left";
+  return top;
+}

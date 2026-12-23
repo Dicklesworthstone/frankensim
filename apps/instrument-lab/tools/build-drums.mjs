@@ -1,0 +1,88 @@
+// node tools/build-drums.mjs FRESH_DIRECTORY KIT_ENGINE TAKES
+// KIT_ENGINE holds engine.js, engine_bg.wasm and engine_levels.json from one measured
+// build, or is "-" for a page of performances without live playing. TAKES holds one folder per performance, as tools/pack_drums.py writes them.
+// A performance without a folder is left off the page.
+import {createHash} from "node:crypto";
+import {existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
+import {dirname,join,resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {build} from "vite";
+import {shareTags} from "../cloudflare/studios.mjs";
+import {build as buildCards} from "./studios-build.mjs";
+
+const [out,engine,takes]=process.argv.slice(2);
+if(!out||!engine||!takes)throw Error("Usage: node tools/build-drums.mjs FRESH_DIRECTORY KIT_ENGINE TAKES");
+const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
+const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+const key=files=>sha(JSON.stringify([...files].map(([name,bytes])=>[name,sha(bytes)]))).slice(0,16);
+
+const live=new Map(),playable=engine!=="-";
+if(playable){
+for(const file of ["mix-worklet.js","lane.js","gas-sources.js","kit/levels.js","kit/worker.js"])
+  live.set(file,readFileSync(join(root,"public/live",file)));
+for(const file of ["engine.js","engine_bg.wasm","engine_levels.json"])
+  live.set("kit/"+file,readFileSync(join(engine,file)));
+if(JSON.parse(live.get("kit/engine_levels.json").toString()).wasmSha256!==sha(live.get("kit/engine_bg.wasm")))
+  throw Error("Measure the kit with this exact WebAssembly build first.");
+if(!live.get("kit/engine.js").toString().includes("fromDescription"))
+  throw Error("This engine cannot solve the kettledrums and bongos. Build fs-surface-live again.");
+}
+
+const works=["half-time-shuffle","bach-timpani","martillo"],editions=["","-gold"];
+const packed=new Map(),features=[],metals=[];
+for(const work of works)for(const metal of editions){
+  const id=work+metal,from=join(takes,id);
+  if(!existsSync(from))continue;
+  const meta=JSON.parse(readFileSync(join(from,"take.json"),"utf8"));
+  if(meta.id!==work||meta.gold!==!!metal)throw Error(`${id} holds the take ${meta.id}${meta.gold?" in gold":""}.`);
+  const wanted=new Set(["take.json",...meta.pieces.flatMap(p=>[p.view,...p.audio])]);
+  for(const file of readdirSync(from).filter(name=>!name.startsWith(".")).sort()){
+    if(!wanted.delete(file))throw Error(`${id} holds a file its take does not name: ${file}`);
+    packed.set(`${id}/${file}`,readFileSync(join(from,file)));
+  }
+  if(wanted.size)throw Error(`${id} lacks ${[...wanted].join(", ")}`);
+  if(metal)metals.push(id);else features.push(work);
+}
+if(!features.length)throw Error("No finished take in "+takes);
+
+mkdirSync(out);
+const card=buildCards(out,["drums"]).drums;
+function emit(file,data){
+  const dest=join(out,file);
+  mkdirSync(dirname(dest),{recursive:true});
+  writeFileSync(dest,data,{flag:"wx"});
+}
+emit(".assetsignore","**/._*\n**/.DS_Store\n._*\n.DS_Store\n/cards.json\n");
+const version=playable?key(live):"none",solved="takes/"+key(packed)+"/";
+for(const [file,bytes] of live)emit(`drums/live/${version}/${file}`,bytes);
+for(const [file,bytes] of packed)emit("drums/"+solved+file,bytes);
+const bundle=await build({
+  root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
+  plugins:[{name:"drums-card",transformIndexHtml(html){
+    if(!playable)html=html.replace("listener, take the sound apart drum by drum, and play the set.","listener and take the sound apart drum by drum.");
+    if(!card)return html;
+    // The card brings its own address and description.
+    return html.replace(/<link rel="canonical"[^>]*>\n/,"").replace(/<meta name="description"[^>]*>\n/,"")
+      .replace("</head>",shareTags("drums",card)+"\n</head>");
+  }}],
+  define:{
+    "import.meta.env.VITE_LIVE_VERSION":JSON.stringify(version),
+    "import.meta.env.VITE_DRUM_TAKES":JSON.stringify("./"+solved),
+    "import.meta.env.VITE_DRUM_FEATURES":JSON.stringify(features.join(",")),
+    "import.meta.env.VITE_DRUM_EDITIONS":JSON.stringify(metals.join(",")),
+  },
+  build:{write:false,rollupOptions:{input:join(root,"drums.html")}}
+});
+for(const item of bundle.output)
+  emit("drums/"+(item.fileName==="drums.html"?"index.html":item.fileName),
+    item.type==="chunk"?item.code:item.source);
+emit("_headers",`/drums/
+  Cache-Control: no-cache
+/drums/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/drums/live/*
+  Cache-Control: public, max-age=31536000, immutable
+/drums/takes/*
+  Cache-Control: public, max-age=31536000, immutable
+`);
+console.log("Drums",join(out,"drums"),`with ${features.concat(metals).join(", ")}; share card: ${card?"yes":"not yet"}`);

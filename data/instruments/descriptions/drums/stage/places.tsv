@@ -1,0 +1,31 @@
+frankensim.stage.v1
+# Where every piece stands and where it is heard, in metres: +x to the player's right, +y up from
+# the floor, +z from the set towards the player. All of it is a choice: an ordinary right-handed set,
+# with the kettledrums and the bongos beside it. The solver and the page both read this file.
+# place	piece	centre of the struck surface	direction it faces
+place	kick	0.10,0.250,-0.40	0,0,1
+place	snare	-0.17,0.655,0.06	0.04,1,0.09
+place	tom-12	-0.045,0.80,-0.375	0.04,0.91,0.40
+place	tom-14	0.505,0.60,0.05	-0.07,1,0.05
+place	hihat	-0.555,0.87,-0.05	0,1,0
+place	splash	0.19,1.10,-0.60	-0.03,0.93,0.33
+place	crash	-0.41,1.19,-0.52	0.12,0.94,0.27
+place	ride	0.60,0.99,-0.45	-0.17,0.93,0.27
+place	kettle-low	-2.10,0.84,0.02	0.02,1,0.05
+place	kettle-high	-1.31,0.84,-0.06	-0.02,1,0.05
+place	bongo-macho	1.31,0.93,0.02	0,1,0.06
+place	bongo-hembra	1.535,0.93,0.02	0,1,0.06
+# player	set	midpoint between the shoulders. Where a hand comes from decides which side of a head it strikes.
+# The drummer sits; the kettledrummer and the bongo player stand (an adult of 1.77 m).
+player	kit	-0.10,1.16,0.46
+player	timpani	-1.705,1.43,0.70
+player	bongos	1.42,1.43,0.50
+# listen	set	position	left point	right point. The first position of a set is the one a take opens with.
+# A receiver is a point in the air without a head or a housing. Every point lies on the struck side of
+# every surface it hears, because the receiver's law treats each surface as a source in a wall.
+listen	kit	Overheads	-0.55,1.95,0.05	0.65,1.95,0.05
+listen	kit	Player’s seat	-0.19,1.40,0.38	-0.01,1.40,0.38
+listen	timpani	In front	-2.20,1.60,-2.40	-1.20,1.60,-2.40
+listen	timpani	Player’s place	-1.795,1.65,0.62	-1.615,1.65,0.62
+listen	bongos	In front	1.10,1.50,-1.40	1.75,1.50,-1.40
+listen	bongos	Player’s place	1.33,1.65,0.42	1.51,1.65,0.42

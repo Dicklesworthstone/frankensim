@@ -48,7 +48,7 @@ function surface(g:T.Group,m:T.Material,f:(q:number,t:number)=>T.Vector3,n=112,k
   mesh(g,geo,m);
 }
 
-export function oxford(parent:T.Group,m:Finishes,side:number){
+export function oxford(parent:T.Group,m:Pick<Finishes,"bronze">,side:number){
   const leather=material(0x291b17,.34),toe=material(0x251916,.26),welt=material(0x43291e,.53);
   const sole=material(0x140f0d,.62),lace=material(0x171214,.71),thread=material(0x573c2d,.72);
   leather.side=toe.side=T.DoubleSide;

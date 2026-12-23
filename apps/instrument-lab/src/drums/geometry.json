@@ -1,0 +1,217 @@
+{
+ "places": {
+  "kick": [
+   0.1,
+   0.25,
+   -0.4,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "snare": [
+   -0.17,
+   0.655,
+   0.06,
+   0.04,
+   1.0,
+   0.09
+  ],
+  "tom-12": [
+   -0.045,
+   0.8,
+   -0.375,
+   0.04,
+   0.91,
+   0.4
+  ],
+  "tom-14": [
+   0.505,
+   0.6,
+   0.05,
+   -0.07,
+   1.0,
+   0.05
+  ],
+  "hihat": [
+   -0.555,
+   0.87,
+   -0.05,
+   0.0,
+   1.0,
+   0.0
+  ],
+  "splash": [
+   0.19,
+   1.1,
+   -0.6,
+   -0.03,
+   0.93,
+   0.33
+  ],
+  "crash": [
+   -0.41,
+   1.19,
+   -0.52,
+   0.12,
+   0.94,
+   0.27
+  ],
+  "ride": [
+   0.6,
+   0.99,
+   -0.45,
+   -0.17,
+   0.93,
+   0.27
+  ],
+  "kettle-low": [
+   -2.1,
+   0.84,
+   0.02,
+   0.02,
+   1.0,
+   0.05
+  ],
+  "kettle-high": [
+   -1.31,
+   0.84,
+   -0.06,
+   -0.02,
+   1.0,
+   0.05
+  ],
+  "bongo-macho": [
+   1.31,
+   0.93,
+   0.02,
+   0.0,
+   1.0,
+   0.06
+  ],
+  "bongo-hembra": [
+   1.535,
+   0.93,
+   0.02,
+   0.0,
+   1.0,
+   0.06
+  ]
+ },
+ "players": {
+  "kit": [
+   -0.1,
+   1.16,
+   0.46
+  ],
+  "timpani": [
+   -1.705,
+   1.43,
+   0.7
+  ],
+  "bongos": [
+   1.42,
+   1.43,
+   0.5
+  ]
+ },
+ "drums": {
+  "snare": {
+   "name": "snare 14x6",
+   "radius": 0.1703,
+   "depth": 0.1524,
+   "wires": {
+    "strands": 20,
+    "spacing": 0.004,
+    "length": 0.36
+   }
+  },
+  "kick": {
+   "name": "kick 18x18",
+   "radius": 0.221,
+   "depth": 0.4572
+  },
+  "tom-12": {
+   "name": "rack tom 12x7",
+   "radius": 0.146,
+   "depth": 0.1778
+  },
+  "tom-14": {
+   "name": "floor tom 14x14",
+   "radius": 0.1703,
+   "depth": 0.3556
+  }
+ },
+ "cymbals": {
+  "splash": {
+   "radius": 0.1016,
+   "bow": 0.00068,
+   "bell": 0.0015,
+   "bellRadius": 0.039,
+   "bowRise": 0.008,
+   "bellRise": 0.014,
+   "alloy": "bronze"
+  },
+  "crash": {
+   "radius": 0.2286,
+   "bow": 0.000892,
+   "bell": 0.001502,
+   "bellRadius": 0.075,
+   "bowRise": 0.025,
+   "bellRise": 0.015,
+   "alloy": "cusn8"
+  },
+  "ride": {
+   "radius": 0.254,
+   "bow": 0.001213,
+   "bell": 0.001668,
+   "bellRadius": 0.085,
+   "bowRise": 0.022,
+   "bellRise": 0.02,
+   "alloy": "cusn8"
+  },
+  "hat-top": {
+   "radius": 0.1778,
+   "bow": 0.001141,
+   "bell": 0.001879,
+   "bellRadius": 0.055,
+   "bowRise": 0.015,
+   "bellRise": 0.01,
+   "alloy": "bronze"
+  },
+  "hat-bottom": {
+   "radius": 0.1778,
+   "bow": 0.001413,
+   "bell": 0.001798,
+   "bellRadius": 0.055,
+   "bowRise": 0.015,
+   "bellRise": 0.01,
+   "alloy": "bronze"
+  }
+ },
+ "vessels": {
+  "bongo-hembra": {
+   "radius": 0.10541,
+   "depth": 0.1524,
+   "open": true,
+   "tension": 10100.0
+  },
+  "bongo-macho": {
+   "radius": 0.08763,
+   "depth": 0.1524,
+   "open": true,
+   "tension": 8700.0
+  },
+  "kettle-73cm-a2": {
+   "radius": 0.357,
+   "depth": 0.35715,
+   "open": false,
+   "tension": 2668.0
+  },
+  "kettle-73cm-d3": {
+   "radius": 0.357,
+   "depth": 0.35715,
+   "open": false,
+   "tension": 4873.0
+  }
+ }
+}

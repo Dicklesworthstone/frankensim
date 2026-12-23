@@ -365,8 +365,10 @@ export class KitLane implements AheadLane {
    * mass, stiffness and Hertz contact; preset T60/support/rim/wire laws remain separate declarations.
    * `hihatPedal`: settle the shared `hihat` under this force before benchmarking and playing it.
    * The same gas/material sources and cymbal motion are retained through later pedal commands.
+   * `description`: the text of a struck vessel's description file (fs_vkplate::vessel). `piece` then only
+   * names the lane, `scales` coarsen the described grid, and `pedal` presses the vessel's pad onto its film.
    */
-  constructor(mix: LiveMix, piece: string, opts: { gain?: number; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { gain?: number; description?: string; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);

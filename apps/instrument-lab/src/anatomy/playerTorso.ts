@@ -13,6 +13,9 @@ export type Seat={
   left:Vec;right:Vec;up:Vec;
   jaw:Vec;crown:Vec;look:Vec;
   bearing:{point:Vec;normal:Vec};
+  /** An upright player's coat hangs straight, is lit to its hem, and ends this far above the shoulders' level [mm, negative].
+   *  Without it the coat leans over a raised knee and is lost in the shade of an instrument. */
+  hem?:number;
 };
 type Shoulders={left:{shoulder:Vec;elbow:Vec};right:{shoulder:Vec;elbow:Vec}};
 
@@ -237,11 +240,11 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
   const p:number[]=[],c:number[]=[],faces:number[]=[],weights:number[]=[];
   const point=new V(),color=new T.Color(),relative=new V();
   const {point:contact,normal}=seat.bearing;
-  const n=normal.clone().normalize();
+  const n=normal.clone().normalize(),upright=seat.hem!==undefined,hem=seat.hem??-690;
   function vertex(x:number,y:number,z:number,tint:number,shade=1){
     // The rib cage turns under the fixed neck. Draw the material over
     // the raised clavicle up to the tangent at the support footprint.
-    const lean=Math.min(0,z)*(.12+.25*(1-step(z,-422,-39)));
+    const lean=upright?0:Math.min(0,z)*(.12+.25*(1-step(z,-422,-39)));
     point.copy(origin).addScaledVector(right,.001*(x+lean)).addScaledVector(front,.001*y).addScaledVector(up,.001*z);
     relative.copy(point).sub(contact);
     const d=relative.dot(n),r=relative.addScaledVector(n,-d).length();
@@ -249,7 +252,7 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     const excess=d+.00009+.7*r*r;
     point.addScaledVector(n,-excess*lift-Math.max(0,excess)*(1-lift)*(1-step(r,.057,.11)));
     point.toArray(p,p.length);
-    const fade=step(z,-475,-188);
+    const fade=upright?1:step(z,-475,-188);
     color.setHex(tint).multiplyScalar(shade*fade).toArray(c,c.length);
     weights.push(Math.sign(x)*step(abs(x),56,163)*step(z,-204,-36)*(1-lift));
   }
@@ -290,7 +293,7 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
   function throat(z:number){return -29*step(z,-40,130)}
   for(const side of [-1,1]){
     panel(92,64,(u,v)=>{
-      const z=lerp(-690,127,1-(1-u)**1.6),w=at(z,1),s=bib(z);
+      const z=lerp(hem,127,1-(1-u)**1.6),w=at(z,1),s=bib(z);
       const a=lerp(Math.asin(s/w),PI,v);
       const x=side*w*sin(a),y=cos(a),f=fold(x,z);
       const seam=1-.22*(1-step(abs(x),1,5));

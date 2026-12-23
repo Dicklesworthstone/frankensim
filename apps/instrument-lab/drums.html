@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101416">
+<link rel="canonical" href="https://frankensim.org/drums/">
+<meta name="description" content="A session drum kit, a pair of kettledrums and bongos, solved from their films, shells, bronze and air. Follow one stroke from the stick to the listener, take the sound apart drum by drum, and play the set.">
+<title>Drums · FrankenSim</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23101416'/%3E%3Cg fill='none' stroke='%23eac188' stroke-width='3'%3E%3Cellipse cx='20' cy='15' rx='12' ry='5'/%3E%3Cpath d='M8 15v11c0 7 24 7 24 0V15'/%3E%3C/g%3E%3C/svg%3E">
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7Z"/></symbol>
+    <symbol id="again" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 6M4 4v6h6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M4 12V9q0-3 3-3h12l-3-3m3 3-3 3m4 3v3q0 3-3 3H5l3 3m-3-3 3-3"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13 0q3 3 0 6m3-9q6 6 0 12"/></symbol>
+    <symbol id="pads" viewBox="0 0 24 24"><ellipse cx="12" cy="9" rx="8" ry="3.4"/><path d="M4 9v7c0 4.6 16 4.6 16 0V9M5 3l6 5M20 2l-6 6"/></symbol>
+  </defs>
+</svg>
+<main id="studio">
+  <header>
+    <a class="brand" href="https://frankensim.org/#studios"><svg viewBox="0 0 36 24"><path d="M1 21V3l6 4v14M12 21V7l6-4v18M23 21V3l6 4v14M4 6v8m11-8v8m11-8v8"/></svg> FrankenSim <span>All studios</span></a>
+    <button id="guide">About the model <span aria-hidden="true">↗</span></button>
+    <button id="perform"><svg><use href="#pads"/></svg> Play the drums</button>
+  </header>
+  <div class="mast">
+    <h1>Drums <em>and kettles</em></h1>
+    <div class="work"><div class="small" id="who"></div><h2 id="what"></h2></div>
+  </div>
+  <nav id="features" aria-label="Performances"></nav>
+  <div id="recital">
+    <div class="deck">
+      <div class="run">
+        <button id="restart" class="icon" title="Return to the beginning" aria-label="Return to the beginning"><svg><use href="#again"/></svg></button>
+        <button id="go" class="icon main" title="Play or pause (Space)" aria-label="Play" disabled><svg><use href="#play"/></svg></button>
+        <div class="time"><output id="time">0:00</output> <span id="duration"></span></div>
+      </div>
+      <div id="timeline"><canvas id="wave" aria-hidden="true"></canvas><input type="range" id="seek" aria-label="Position in the performance" min="0" max="1" value="0"></div>
+      <div class="tempo">
+        <button id="loop" class="icon" aria-pressed="false" title="Loop two seconds around here" aria-label="Loop two seconds around here"><svg><use href="#repeat"/></svg></button>
+        <select aria-label="Playback speed" id="speed" title="Slow motion is silent">
+          <option value="1">1×</option><option value=".25">¼×</option><option value=".04">1/25×</option><option value=".0025">1/400×</option>
+        </select>
+        <button id="mute" class="icon" title="Mute" aria-pressed="false" aria-label="Mute"><svg><use href="#sound"/></svg></button>
+        <input type="range" id="volume" min="0" max="100" value="85" aria-label="Volume">
+      </div>
+    </div>
+    <div class="settings">
+      <label id="metal">Made of <select id="edition" aria-label="Material"></select></label>
+      <label>Heard from <select id="seat" aria-label="Listening position"></select></label>
+      <div id="stems" role="group" aria-label="Which drums sound"></div>
+      <span id="state" role="status">Opening the take…</span>
+    </div>
+  </div>
+  <section class="instrument">
+    <nav aria-label="Study views" id="views"></nav>
+    <div id="workspace">
+      <div class="scene">
+        <div id="stage"><canvas aria-label="The drum set in 3D. Drag to orbit, shift-drag to pan, pinch or scroll to zoom."></canvas></div>
+        <canvas id="spectrum" hidden aria-label="Spectrum of the pressure at the microphones"></canvas>
+        <div id="loading" role="status">Setting up the drums…</div>
+        <div id="legend"></div>
+        <div class="tools">
+          <button id="minus" aria-label="Zoom out" title="Zoom out">−</button>
+          <button id="plus" aria-label="Zoom in" title="Zoom in">+</button>
+          <button id="home" aria-label="Reset camera" title="Reset camera"><svg><use href="#again"/></svg></button>
+          <button id="wide" aria-label="Enlarge view" title="Enlarge view" aria-pressed="false"><svg><use href="#expand"/></svg></button>
+        </div>
+        <div class="caption"><span id="renderer"></span><span id="hint">Drag to turn · Shift to pan</span></div>
+      </div>
+      <aside id="panel">
+        <div id="section"></div>
+        <h3 id="probe"></h3>
+        <div id="switches"></div>
+        <div id="plotHeader"><span id="plotName"></span><output id="plotValue"></output></div>
+        <canvas id="plot"></canvas>
+        <dl id="metrics"></dl>
+        <p id="lesson"></p>
+      </aside>
+    </div>
+    <div id="score">
+      <div class="readout">
+        <span class="small">Stroke</span>
+        <button class="icon" id="prev" aria-label="Previous stroke" title="Previous stroke"><svg><use href="#back"/></svg></button>
+        <output id="strike"></output>
+        <button class="icon flip" id="next" aria-label="Next stroke" title="Next stroke"><svg><use href="#back"/></svg></button>
+        <button id="inspect">Inspect impact</button><button id="lead">Hear lead-in</button>
+        <div class="fine"><button id="less" title="One sample back (left arrow)">−1</button><output id="sample" title="Audio sample number">0</output><button id="more" title="One sample forward (right arrow)">+1</button></div>
+      </div>
+      <canvas id="roll" aria-label="Every stroke of the performance. Select one to see its impact."></canvas>
+      <div class="key"><span>Left hand</span><span>Right hand</span><span>Foot</span><small>Size shows the solved peak force. Choose a stroke to stop at its impact.</small></div>
+    </div>
+  </section>
+  <footer>
+    <span id="provenance">Solved at 48 kHz</span>
+    <a id="reference" target="_blank" rel="noreferrer"></a>
+  </footer>
+  <dialog id="method">
+    <form method="dialog"><button aria-label="Close">×</button></form>
+    <div class="small">FrankenSim · Instrument Lab</div>
+    <h2>Inside the drums</h2>
+    <div id="methodText"></div>
+  </dialog>
+</main>
+<script type="module" src="./src/drums/main.ts"></script>
+</body>
+</html>

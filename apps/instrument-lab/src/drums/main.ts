@@ -1,0 +1,453 @@
+import "../steinway.css";
+import "./drums.css";
+import {Transport,output} from "./transport";
+import {load,clamp,RATE,type Motion,type Stroke,type Take} from "./trace";
+import {stage,type Framing,type Stage} from "./stage";
+import {Sticks} from "./sticks";
+import type {Player} from "./player";
+import {byId,choose,clock,fadePlot,fades,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
+import type {DrumSet,Piece} from "./set";
+import type {Camera} from "three";
+import {early,methodText} from "./words";
+import {LiveSet,pads,second,stations,type Station} from "./live";
+
+type View="set"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
+type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
+const works:Feature[]=[
+  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and rack tom, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=273s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
+  {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["",""],first:"kettle-low",framing:"timpani"},
+  {id:"martillo",who:"Bongos",title:"The martillo",about:"The traditional pattern, slow and then in double time",link:["",""],first:"bongo-macho",framing:"bongos"},
+];
+/** A build names the performances that have been solved. Without it, as in development, all are listed. */
+const solved=(import.meta.env.VITE_DRUM_FEATURES as string|undefined)?.split(",");
+const features=works.filter(f=>!solved||solved.includes(f.id)),waiting=works.filter(f=>!features.includes(f));
+/** A build without the engine has performances only. */
+const playable=import.meta.env.VITE_LIVE_VERSION!=="none";
+const views:Record<View,[string,string,string,string]>={
+  set:["Set","The whole set","One player","Every head and cymbal moves as it was solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the rest: each one is a separate solution, and pressures add."],
+  head:["Head","Stick to surface","How it moves","A struck surface moves in a few shapes at once, each with its own pitch and its own decay. Choose one to see it alone."],
+  strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],
+  wires:["Wires","Under the snare","Twenty steel coils","The wires lie against the thin lower head. When it drops away they are left behind, and when it returns they meet: that rattle is the snare."],
+  air:["Air","Inside the shell","The trapped air","The struck head pushes the air, and the air pushes the other head. Follow the pressure inside: it couples the two within a thousandth of a second."],
+  pedal:["Pedal","Foot to cymbals","A closing pair","The foot pulls the upper cymbal down onto the lower one. Pressed hard, the pair ticks. Pressed lightly, the edges chatter. Released, both ring."],
+  energy:["Energy","Where the stroke goes","Energy in the drum","The stick pays energy in at once. The surfaces then lose it to the air, to the film and at the rim."],
+  spectrum:["Spectrum","At the microphones","Inside the sound","Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. A kettledrum’s strongest partials stand near 2 : 3 : 4, and nobody tuned them that way: the air around the film did."],
+};
+/** What the player holds, and a drum's name inside a sentence. */
+const tool=(p:Piece)=>p==="kick"?"beater":/^bongo/.test(p)?"finger":"stick";
+const said=(p:Piece)=>names[p][0]!.toLowerCase()+names[p].slice(1);
+/** The lesson beside a view, in the terms of the drum it shows: a kettle and a bongo have no second head. */
+function lessonFor(v:View,p:Piece){
+  if(v==="strike"){
+    if(/^bongo/.test(p))return "A fingertip is soft, so it stays on the skin for several thousandths of a second. The wave it starts runs to the rim and back, and the returning wave throws the finger off. Step one sample at a time.";
+    if(/^kettle/.test(p))return "A thin leather over hard wood is how the timpani of Bach’s time were struck. The leather gives only a little, so the force rises quickly and the stick itself is heard at the start of each note. Step one sample at a time.";
+  }
+  if(v==="air"){
+    if(/^bongo/.test(p))return "The shell is open below. As the skin sinks it pushes air out of the lower mouth, so the two ends sound against each other and partly cancel. That is why a small open drum can sing on its lowest note.";
+    if(/^kettle/.test(p))return "The bowl is closed. A shape that pushes the whole skin down has to squeeze the air, and it dies quickly. A shape that sinks on one side while the other rises only moves the air across, and it carries the note.";
+  }
+  return views[v][3].replace("The stick","The "+tool(p));
+}
+const symbols:Record<View,string>={
+  set:"M3 12q5-3 9 0M12 8q5-3 9 0M5 14v6h6v-6M14 10v9h6v-9",head:"M3 9q9-7 18 0t-18 0m0 0v6q9 8 18 0V9",strike:"M20 3 9 13m-6 4q9-6 18 0M8 12l3 3",
+  wires:"M3 6h18M3 10h18M3 14h18M3 18h18",air:"M4 5h16v14H4ZM8 9q2 3 0 6m4-7q2 4 0 8m4-7q2 3 0 6",pedal:"M3 7q9-4 18 0M3 10q9 4 18 0M12 12v5m-5 4 11-4",
+  energy:"M13 2 4 14h7l-1 8 10-13h-8Z",spectrum:"M3 13v-2m4 6V7m5 15V2m5 16V6m4 9V9"};
+const framing:Record<Piece,Framing>={kick:"kick",snare:"snare","tom-12":"toms","tom-14":"toms",hihat:"hihat",crash:"cymbals",ride:"cymbals",splash:"cymbals","kettle-low":"timpani","kettle-high":"timpani","bongo-macho":"bongos","bongo-hembra":"bongos"};
+const base:string=import.meta.env.VITE_DRUM_TAKES??`${import.meta.env.BASE_URL}data/drums/`;
+const editions:Record<string,string>={"":"Film, skin, steel and bronze","-gold":"14K gold"};
+const available=new Set<string>((import.meta.env.VITE_DRUM_EDITIONS??"").split(",").filter(Boolean));
+
+const button=(id:string)=>byId<HTMLButtonElement>(id),input=(id:string)=>byId<HTMLInputElement>(id),select=(id:string)=>byId<HTMLSelectElement>(id);
+const pressed=(e:HTMLElement,on:boolean)=>{const s=String(on);if(e.getAttribute("aria-pressed")!==s)e.setAttribute("aria-pressed",s);};
+const still=window.matchMedia("(prefers-reduced-motion: reduce)");
+
+let transport:Transport|undefined,scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
+let feature=features[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,shape=-1,tick=0,loading=0,error="";
+let plotted:{from:number;count:number}|null=null,rounds=0,seat=0;
+/** The player's body arrives after the first picture; the music does not wait for it. */
+let player:Player|undefined,company=true;
+const cache=new Map<string,Promise<Take>>();
+const viewButtons=new Map<View,HTMLButtonElement>();
+
+function fail(e:unknown){error=e instanceof Error?e.message:String(e);byId("state").classList.add("error");write("state",error);console.error(e);}
+function invalidate(){if(!tick)tick=requestAnimationFrame(()=>{tick=0;paint();});}
+
+const take=()=>transport?.take,motion=():Motion|undefined=>take()?.motions.get(piece);
+/** The stroke being studied: the chosen one, or the latest on this piece. */
+function current(sample:number){
+  const m=motion();
+  if(!m)return undefined;
+  if(picked?.piece===piece)return picked;
+  return m.strokes[Math.max(0,m.last(sample))];
+}
+
+function report(){
+  const t=transport;
+  if(!t)return;
+  button("go").querySelector("use")!.setAttribute("href",t.playing?"#pause":"#play");
+  button("go").setAttribute("aria-label",t.playing?"Pause":"Play");
+  pressed(button("loop"),!!t.loop);pressed(button("mute"),t.mute);
+  for(const b of byId("stems").children)pressed(b as HTMLElement,!t.silent.has((b as HTMLElement).dataset.piece as Piece));
+  if(!error)write("state",loading?"Opening the take…":t.rate!==1?"Silent slow motion":t.loop?"Looping":t.playing?"Playing":"Ready");
+  invalidate();
+}
+
+async function open(next:Feature,metal=edition){
+  if(live)leave();
+  const id=++rounds,key=next.id+metal,same=feature===next&&transport;
+  loading++;error="";byId("state").classList.remove("error");
+  const at=same?transport!.position():0,on=!!transport?.playing;
+  try{
+    if(!cache.has(key)){
+      const p=load(`${base}${key}/`,output(),seat,(a,b)=>{if(id===rounds)write("state",`Opening the take… ${Math.round(100*a/b)} %`);});
+      cache.set(key,p);p.catch(()=>cache.delete(key));
+    }
+    const loaded=await cache.get(key)!,place=Math.min(seat,loaded.meta.places.length-1),sounds=await loaded.hear(place);
+    if(id!==rounds)return;
+    const old=transport;
+    transport=new Transport(loaded,sounds,place,report,fail);
+    if(old){transport.volume=old.volume;transport.mute=old.mute;transport.rate=old.rate;}
+    old?.dispose();
+    feature=next;edition=metal;picked=undefined;shape=-1;
+    if(!loaded.motions.has(piece))piece=next.first;
+    if(!allowed(view))view="set";
+    transport.seek(at);
+    input("seek").max=String(transport.end-1);
+    write("duration","/ "+clock(transport.end));write("who",next.who);write("what",next.title);
+    const m=loaded.meta;
+    select("seat").replaceChildren(...m.places.map((name,k)=>new Option(name,String(k))));select("seat").value=String(place);origin();
+    const a=byId<HTMLAnchorElement>("reference");a.hidden=!next.link[0];a.href=next.link[0]||"#";a.textContent=next.link[1];
+    byId("roll").classList.toggle("tall",m.pieces.length>3);
+    stems();if(on&&same)transport.play();
+  }catch(e){if(id===rounds)fail(e);}
+  finally{
+    loading--;
+    if(id===rounds){button("go").disabled=!transport;tools();report();}
+  }
+}
+
+function origin(){
+  const {take:{meta:m},place}=transport!;
+  write("provenance",`${m.strokes.length} strokes · ${m.pieces.length} separate solutions · 48 kHz · full scale ${m.full_scale_pa[place]!.toFixed(1)} Pa`);
+}
+
+function stems(){
+  byId("stems").replaceChildren(...transport!.take.meta.pieces.map(p=>{
+    const b=document.createElement("button");
+    b.dataset.piece=p.piece;b.textContent=names[p.piece];b.title=`Sound ${said(p.piece)} on or off. Double-click to hear it alone.`;
+    b.onclick=()=>transport!.hush(p.piece,!transport!.silent.has(p.piece));
+    b.ondblclick=()=>{
+      const t=transport!,alone=t.take.meta.pieces.every(q=>q.piece===p.piece||t.silent.has(q.piece));
+      for(const q of t.take.meta.pieces)t.hush(q.piece,!alone&&q.piece!==p.piece);
+    };
+    return b;
+  }));
+  byId("features").querySelectorAll("button").forEach((b,i)=>pressed(b,features[i]===feature));
+}
+
+function allowed(v:View){
+  const has=(p:Piece)=>!!take()?.motions.has(p);
+  if(v==="wires")return has("snare");
+  if(v==="pedal")return has("hihat");
+  if(v==="air")return !!take()?.meta.pieces.some(p=>p.piece!=="hihat"&&!/crash|ride|splash/.test(p.piece));
+  return true;
+}
+const hollow=(p:Piece)=>!/hihat|crash|ride|splash/.test(p);
+function change(v:View){
+  view=v;shape=-1;
+  if(v==="wires")piece="snare";
+  if(v==="pedal")piece="hihat";
+  if(v==="air"&&!hollow(piece))piece=take()!.meta.pieces.find(p=>hollow(p.piece))!.piece;
+  tools();invalidate();
+}
+function shot():Framing{
+  if(view==="set"||view==="spectrum")return feature.framing;
+  if(view==="wires")return "wires";
+  if(view==="pedal")return "hihat";
+  return framing[piece];
+}
+
+function tools(){
+  if(!transport)return;
+  for(const [k,b] of viewButtons){b.hidden=!allowed(k);pressed(b,k===view);}
+  const [,label,title]=views[view],m=transport.take.meta;
+  write("section",label);write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);write("lesson",lessonFor(view,piece));
+  const box=byId("switches");box.replaceChildren();
+  const add=(name:string,fn:()=>void,on?:boolean)=>{const b=document.createElement("button");b.textContent=name;b.onclick=fn;if(on!==undefined)pressed(b,on);box.append(b);return b;};
+  if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(view!=="air"||hollow(p.piece))
+    add(names[p.piece],()=>{piece=p.piece;picked=undefined;shape=-1;tools();invalidate();},piece===p.piece);
+  if(view==="head"){
+    const mo=motion()!,list=document.createElement("select"),at=current(transport.position()),share=mo.shares(at?mo.starts[at.n]!:0);
+    list.setAttribute("aria-label","Shape of motion");list.add(new Option("All shapes together","-1"));
+    for(let k=0;k<Math.min(12,mo.head.rank);k++)list.add(new Option(`Shape ${k+1} · ${(100*share[k]!).toFixed(share[k]!<.1?1:0)} %`,String(k)));
+    list.value=String(shape);list.onchange=()=>{shape=Number(list.value);invalidate();};box.append(list);
+  }
+  if(view!=="spectrum"){
+    const l=document.createElement("label"),r=document.createElement("input"),o=document.createElement("output");
+    r.type="range";r.min="0";r.max="3";r.step=".02";r.value=String(Math.log10(gain));o.textContent=gain.toFixed(0)+"×";
+    r.oninput=()=>{gain=10**Number(r.value);o.textContent=gain.toFixed(0)+"×";invalidate();};
+    l.append("Enlarge",r,o);box.append(l);
+    add("Player",()=>{company=!company;tools();invalidate();},company);
+  }
+  byId("spectrum").hidden=view!=="spectrum";
+  byId("stage").style.visibility=view==="spectrum"?"hidden":"visible";
+  byId("hint").hidden=view==="spectrum";
+  for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
+  const mo=motion(),scale=(low:string,high:string)=>{const s=document.createElement("span");s.append(low,document.createElement("i"),high);return s;};
+  if(view==="spectrum")byId("legend").textContent="dB re 1 Pa · Hz · the left of the two points";
+  else byId("legend").replaceChildren(
+    ...view==="air"&&mo?[scale("Air: thinner",`denser than the room’s · ±${unit(2*mo.head.air.peak_rms_pa,"Pa")}`)]:[],
+    scale(view==="air"?"Skin: away":"away",`towards the player · ±${mo?unit(.5*mo.fastest,"m/s"):""}`));
+}
+
+/** Name, value and, where a graph has several lines, the colour of its line. */
+function facts(rows:[string,string,string?][]){
+  const box=byId("metrics");
+  while(box.children.length>rows.length)box.lastElementChild!.remove();
+  while(box.children.length<rows.length){const d=document.createElement("div");d.append(document.createElement("dt"),document.createElement("dd"));box.append(d);}
+  rows.forEach(([k,v,color=""],i)=>{const [a,b]=box.children[i]!.children as unknown as [HTMLElement,HTMLElement];a.style.color=color;if(a.textContent!==k)a.textContent=k;if(b.textContent!==v)b.textContent=v;});
+}
+
+function readout(sample:number){
+  const t=transport!,mo=motion(),s=current(sample);
+  plotted=null;
+  if(!mo||!s){surface("plot");facts([]);return;}
+  const f=mo.contact(s.n,sample-mo.starts[s.n]!)?.force??0;
+  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],["Peak force",unit(s.peak_n,"N")],["In contact",s.contact_ms.toFixed(2)+" ms"],["Impulse",unit(s.impulse_ns,"N s")]];
+  if(view==="wires"||view==="pedal"){
+    plotted=readingPlot(mo,0,"N",sample);
+    write("plotName",view==="wires"?"Force of the wires on the head":"Force between the cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
+    const pushes=t.take.meta.forces.filter(p=>p.piece===piece&&p.t*RATE<=sample),now=pushes[pushes.length-1];
+    facts(view==="pedal"?[["Foot pulls with",unit(Math.abs(now?.n??0),"N")],...stroke.slice(0,3)]:stroke);
+  }else if(view==="air"){
+    plotted=underPlot(mo,sample);
+    write("plotName","Pressure just under the skin");write("plotValue",unit(mo.under(sample),"Pa"));facts(stroke);
+  }else if(view==="energy"){
+    plotted=readingPlot(mo,3,"J",sample,1.2);
+    const e=(k:number)=>mo.reading(2+k,sample);
+    write("plotName","Energy in the surfaces");write("plotValue",unit(e(1),"J"));
+    facts([["Moving",unit(e(0),"J")],["Radiated so far",unit(e(2),"J")],["Lost in bending",unit(e(3),"J")],["Lost by the film",unit(e(4),"J")]]);
+  }else{
+    plotted=strikePlot(mo,s,sample);
+    const t=tool(s.piece);
+    write("plotName",t[0]!.toUpperCase()+t.slice(1)+" on "+said(s.piece));write("plotValue",unit(f,"N"));facts(stroke);
+  }
+}
+
+let last=-1;
+function paint(){
+  if(live){paintLive(live);return;}
+  const t=transport;
+  if(!t)return;
+  const sample=t.position(),meta=t.take.meta;
+  write("time",clock(sample));write("sample",Math.floor(sample).toLocaleString("en-US"));
+  if(document.activeElement!==input("seek"))input("seek").value=String(Math.floor(sample));
+  waveform(t,sample);score(t,sample,picked);
+  const s=current(sample);write("strike",s?`${meta.strokes.indexOf(s)+1} / ${meta.strokes.length}`:"");
+  // Numbers a person reads change ten times a second; the drawing moves with the screen.
+  if(!t.playing||performance.now()-last>95){
+    last=performance.now();
+    if(view==="spectrum"){
+      // The four strongest peaks from the lowest up, each as a multiple of the lowest.
+      const top=spectrum(t,sample).sort((a,b)=>b.pa-a.pa).slice(0,fades.length).sort((a,b)=>a.hz-b.hz);
+      plotted=null;fadePlot(t,sample,top);
+      write("plotName","How the strongest peaks fade");write("plotValue","");
+      facts(top.map((p,i)=>[(p.hz/top[0]!.hz).toFixed(2)+" ×",p.hz.toFixed(1)+" Hz",fades[i]!]));
+    }else readout(sample);
+  }
+  scene?.frame({framing:shot(),gold:meta.gold,sectioned:view==="air"?piece:null},t.playing&&!still.matches,dress);
+  if(t.playing)invalidate();
+}
+
+/** Put one moment of the solve on the set. */
+function dress(set:DrumSet,eye:Camera){
+  const t=transport!,sample=t.position();
+  if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;sticks.take(t.take);known=t.take;}
+  if(known!==t.take){sticks!.take(t.take);known=t.take;for(const f of Object.values(set.faces)){f.move(null,1);f.colour(null,1);}}
+  for(const [p,m] of t.take.motions){
+    const one=shape>=0&&p===piece&&view==="head";
+    const under=p==="hihat"?set.bottom.face:p==="kick"||p==="snare"||p==="tom-12"||p==="tom-14"?set.drums[p].reso:undefined;
+    const field=m.displacement(sample,gain,one?shape:-1);
+    set.faces[p].move(field[0]!,1);if(under&&field[1])under.move(field[1],1);
+    const speed=m.velocity(sample),k=2/m.fastest;
+    set.faces[p].colour(speed[0]!,k);if(under&&speed[1])under.colour(speed[1],k);
+    if(view==="air"&&p===piece){
+      // White is the room's own pressure; the colours end at twice the loudest moment's mean square root.
+      const {air}=set.vessels[p]!;
+      air.hold(m.head.air.waves);air.paint(m.air(sample),2*m.head.air.peak_rms_pa);
+    }
+  }
+  set.openHat(.002);
+  sticks!.show(t.take,sample);
+  // The left foot follows the force the score asks of it.
+  const pushes=t.take.meta.forces.filter(p=>p.piece==="hihat"),i=pushes.filter(p=>p.t*RATE<=sample).length-1,now=pushes[i];
+  const free=(p?:{n:number})=>1-Math.min(1,Math.abs(p?.n??0)/120),way=now?clamp((sample/RATE-now.t)/Math.max(now.ramp,.01),0,1):1;
+  attend(set,sample,eye,free(pushes[i-1])*(1-way)+free(now)*way);
+}
+let known:Take|undefined;
+function attend(set:DrumSet,sample:number,eye:Camera,open:number){
+  if(company)player?.show(set,sticks!,sample,eye,open);else player?.hide();
+}
+
+// --- playing the set
+let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined;
+const struck=new Map<string,number>();
+const viewpoint:Record<Station,Framing>={kit:"seat",timpani:"timpani",bongos:"bongos"};
+/** Sit down at one of the three stations; each solves only its own drums. */
+function perform(station:Station){
+  if(live)leave();
+  transport?.pause();
+  const l=live=new LiveSet(station,()=>{report();preparing();},text=>write("midi",`MIDI: ${text}`));
+  document.body.classList.add("live");pressed(button("perform"),true);
+  padBar=document.createElement("div");padBar.id="pads";
+  const tabs=document.createElement("div");tabs.className="stations";padBar.append(tabs);
+  for(const s of Object.keys(stations) as Station[]){
+    const b=document.createElement("button");b.textContent=stations[s];pressed(b,s===station);
+    b.onclick=()=>{if(live?.station!==s)perform(s);};tabs.append(b);
+  }
+  const key=(label:string,k:string,fn:(e:PointerEvent)=>void)=>{
+    const b=document.createElement("button"),cap=document.createElement("kbd");
+    cap.textContent=k.toUpperCase();b.append(label,cap);b.dataset.key=k;
+    b.onpointerdown=e=>{e.preventDefault();fn(e);};padBar!.append(b);
+  };
+  for(const p of pads[station])key(p.label,p.key,e=>hit(p.key,force(e)));
+  key(second[station].label,"o",()=>rest(second[station].held||!live!.away));
+  const label=document.createElement("label"),range=document.createElement("input");
+  range.type="range";range.min=".25";range.max="1.8";range.step=".05";range.value=String(touch);range.oninput=()=>{touch=Number(range.value);};
+  label.append("Stroke ",range);padBar.append(label);
+  const note=document.createElement("p"),line=document.createElement("p"),midi=document.createElement("span");
+  note.id="ready";midi.id="midi";line.append(midi);padBar.append(note,line);
+  byId("workspace").append(padBar);
+  view="set";tools();preparing();
+  void l.start(1.6*(transport?.volume??.7)).then(preparing).catch(e=>{fail(e);leave();});
+}
+function leave(){
+  live?.dispose();live=undefined;padBar?.remove();padBar=undefined;struck.clear();
+  document.body.classList.remove("live");pressed(button("perform"),false);tools();report();
+}
+/** A pen or a finger that reports pressure strikes harder when it presses harder. */
+const force=(e:PointerEvent)=>e.pointerType!=="mouse"&&e.pressure>0?.5+e.pressure:1;
+function preparing(){
+  if(!live||!padBar)return;
+  const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;
+  write("ready",[live.prepared+live.problems.size<live.count?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.",
+    bad.length?`${bad.join(" and ")} could not start.`:"",slow.length?`This computer is too slow for: ${slow.join(", ")}.`:""].filter(Boolean).join(" "));
+  for(const b of padBar.querySelectorAll<HTMLButtonElement>("button[data-key]")){
+    const k=b.dataset.key!,p=pads[live.station].find(q=>q.key===k);
+    b.disabled=p?!live.has(p.piece):live.station==="kit"?!live.has("hihat"):!live.prepared;
+    b.classList.toggle("hit",performance.now()-(struck.get(k)??-1e9)<130||(k==="o"&&live.away));
+  }
+}
+function hit(k:string,g=1){
+  const p=live&&pads[live.station].find(q=>q.key===k);
+  if(!p||!live)return false;
+  if(live.strike(p.piece,p.u,p.v,p.speed*touch*g)){struck.set(k,performance.now());setTimeout(preparing,140);}
+  preparing();return true;
+}
+/** The second limb: `on` moves it away from its rest (hi-hat open, hand on the heads). A hand lifts with the key. */
+function rest(on:boolean){if(live&&live.away!==on){live.toggle();preparing();}}
+function paintLive(l:LiveSet){
+  scene?.frame({framing:viewpoint[l.station],gold:false,sectioned:null},l.moving&&!still.matches,(set,eye)=>{
+    if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
+    if(known){known=undefined;for(const f of Object.values(set.faces)){f.move(null,1);f.colour(null,1);}}
+    l.dress(set);sticks!.follow(l.hits,l.station);attend(set,0,eye,l.away?1:0);
+  });
+  if(l.moving)invalidate();
+}
+
+function goTo(s:Stroke,play=false,lead=0){
+  const t=transport!,m=t.take.motions.get(s.piece)!;
+  picked=play?undefined:s;piece=s.piece;
+  t.seek(Math.max(0,m.starts[s.n]!-lead));
+  if(play)t.play();
+  tools();invalidate();
+}
+function neighbour(step:number){
+  const t=transport!,list=t.take.meta.strokes,sample=t.position(),s=picked??current(sample);
+  if(t.playing)t.pause();
+  goTo(list[clamp((s?list.indexOf(s):-1)+step,0,list.length-1)]!);
+}
+function step(n:number){const t=transport!;if(t.playing)t.pause();t.seek(Math.round(t.position())+n);}
+
+function wire(){
+  byId("features").replaceChildren(...features.map(f=>{
+    const b=document.createElement("button"),h=document.createElement("b"),s=document.createElement("span");
+    h.textContent=f.title;s.textContent=f.about;b.append(h,s);b.onclick=()=>void open(f);return b;
+  }),...waiting.map(f=>{
+    const b=document.createElement("button"),h=document.createElement("b"),s=document.createElement("span");
+    h.textContent=f.title;s.textContent="Still being solved";b.append(h,s);b.disabled=true;return b;
+  }));
+  byId("views").replaceChildren(...(Object.keys(views) as View[]).map(k=>{
+    const b=document.createElement("button");
+    b.innerHTML=`<svg viewBox="0 0 24 24"><path d="${symbols[k]}"/></svg> ${views[k][0]}`;b.onclick=()=>change(k);viewButtons.set(k,b);return b;
+  }));
+  const metals=["",...[...available].filter(k=>k in editions)];
+  select("edition").replaceChildren(...metals.map(k=>new Option(editions[k]!,k)));byId("metal").hidden=metals.length<2;
+  select("edition").onchange=()=>void open(feature,select("edition").value);
+  select("seat").onchange=()=>{seat=Number(select("seat").value);transport?.sit(seat).then(origin).catch(fail);};
+  const t=()=>transport!;
+  button("go").onclick=()=>{if(live)leave();picked=undefined;if(t().playing)t().pause();else t().play();};
+  button("restart").onclick=()=>{picked=undefined;t().seek(0);};
+  input("seek").oninput=()=>{picked=undefined;t().seek(Number(input("seek").value));};
+  select("speed").onchange=()=>{t().rate=Number(select("speed").value);};
+  button("mute").onclick=()=>{t().mute=!t().mute;};
+  input("volume").oninput=()=>{t().volume=(Number(input("volume").value)/100)**1.6;};
+  button("loop").onclick=()=>{
+    if(t().loop){t().setLoop(undefined);return;}
+    const p=t().position(),from=clamp(p-RATE*.3,0,Math.max(0,t().end-2*RATE));
+    t().setLoop({from:Math.round(from),to:Math.round(Math.min(t().end,from+2*RATE))});
+  };
+  button("prev").onclick=()=>neighbour(-1);button("next").onclick=()=>neighbour(1);
+  button("less").onclick=()=>step(-1);button("more").onclick=()=>step(1);
+  button("inspect").onclick=()=>{
+    const s=current(t().position());
+    if(!s)return;
+    view="strike";select("speed").value=".0025";t().pause();t().rate=.0025;goTo(s,false,96);t().play();
+  };
+  button("lead").onclick=()=>{const s=current(t().position());if(!s)return;select("speed").value="1";t().pause();t().rate=1;goTo(s,true,RATE*.6);};
+  byId("roll").onclick=e=>{const s=choose(e);if(s){t().pause();goTo(s);}};
+  byId("plot").onclick=e=>{if(plotted){t().pause();t().seek(plotted.from+e.offsetX/byId("plot").clientWidth*plotted.count);}};
+  button("minus").onclick=()=>scene?.zoom(1.2);button("plus").onclick=()=>scene?.zoom(1/1.2);button("home").onclick=()=>scene?.reset();
+  button("wide").onclick=()=>{pressed(button("wide"),document.body.classList.toggle("wide"));invalidate();};
+  button("guide").onclick=()=>byId<HTMLDialogElement>("method").showModal();
+  byId("methodText").innerHTML=(waiting.length||!playable?early(waiting.map(f=>f.title),playable):"")+methodText;
+  button("perform").hidden=!playable;
+  button("perform").onclick=()=>{if(live)leave();else perform(feature?.id==="martillo"?"bongos":feature?.id==="bach-timpani"?"timpani":"kit");};
+  for(const type of ["pointerup","pointercancel"])addEventListener(type,()=>{if(live&&second[live.station].held)rest(false);});
+  addEventListener("keyup",e=>{if(live&&e.key.toLowerCase()==="o"&&second[live.station].held)rest(false);});
+  addEventListener("blur",()=>{if(live&&second[live.station].held)rest(false);});
+  byId("stage").addEventListener("pointerdown",e=>{
+    if(!live||!scene||e.button)return;
+    const at=scene.pick(e.clientX,e.clientY);
+    if(!at||!live.has(at.piece))return;
+    e.stopPropagation();e.preventDefault();
+    live.strike(at.piece,at.x,at.y,live.firm(at.piece)*touch*force(e));
+  },{capture:true});
+  addEventListener("keydown",e=>{
+    const el=e.target as HTMLElement;
+    if(!transport||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
+    if(live){
+      const k=e.key.toLowerCase();
+      if(e.repeat)return;
+      if(k==="o"){e.preventDefault();rest(second[live.station].held||!live.away);}
+      else if(k==="escape")leave();
+      else if(hit(k,e.shiftKey?1.5:1))e.preventDefault();
+      return;
+    }
+    if(e.code==="Space"){e.preventDefault();el.blur?.();button("go").click();}
+    else if(e.code==="ArrowLeft"||e.code==="ArrowRight"){
+      if(el instanceof HTMLInputElement&&el.id!=="seek")return;
+      e.preventDefault();const d=e.code==="ArrowLeft"?-1:1;if(e.shiftKey)neighbour(d);else step(d);
+    }else if(e.code==="Escape"&&document.body.classList.contains("wide"))button("wide").click();
+  });
+  new ResizeObserver(invalidate).observe(byId("workspace"));
+}
+
+wire();
+const asked=new URLSearchParams(location.search).get("play"),start=features.find(f=>f.id===asked)??features[0]!;
+piece=start.first;
+void open(start);
+void stage(byId("stage"),s=>write("loading",s),new URLSearchParams(location.search).has("webgl")).then(s=>{
+  scene=s;write("renderer",s.canvas.dataset.renderer??"");write("loading","");invalidate();
+  return import("./player").then(m=>{player=new m.Player();invalidate();},e=>console.error("The player's body did not load",e));
+}).catch(e=>{console.error(e);write("loading","3D could not start. The sound and the graphs are available.");});

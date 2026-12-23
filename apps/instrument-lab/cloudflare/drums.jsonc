@@ -1,0 +1,20 @@
+// node tools/build-drums.mjs dist/drums-site KIT_ENGINE TAKES
+// wrangler deploy --config cloudflare/drums.jsonc --assets OUTPUT
+{
+  "name": "frankensim-drums",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./drums.mjs",
+  "services": [{ "binding": "SITE", "service": "frankensim-site" }],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/drums-site",
+    "run_worker_first": ["/drums"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/drums*", "zone_name": "frankensim.org" }
+  ]
+}

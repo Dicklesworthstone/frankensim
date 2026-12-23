@@ -4,7 +4,7 @@
 // pressure. A supplied mixer fader requests the established listening mix.
 //
 // Main thread -> worker
-//   {type:'init', piece, port, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, handOver?, scales?, benchMs?, fieldHz?, fieldFrames?, bursts?}
+//   {type:'init', piece, port, description?, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, handOver?, scales?, benchMs?, fieldHz?, fieldFrames?, bursts?}
 //       gasRecord    shared material record: `T_K P_Pa RH`, or
 //                    `mixture T_K P_Pa mole|mass COUNT SPECIES FRACTION ...`
 //                    Held for every construction and copy.
@@ -16,6 +16,8 @@
 //                    (KitMaterialOptions in mix.ts); no browser material laws.
 //                    Drum heads need bendingLoss, a generalized-Maxwell filmLoss curve,
 //                    or filmLoss 'stated-unknown' (entered as 0, with a receipt).
+//       description the text of a struck vessel's description file; `piece` then only names the lane, and
+//                   {type:'pedal'} presses the vessel's pad
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
 //       chunk        most frames per audio message (default 128; lane.js)
 //       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
@@ -232,7 +234,16 @@ function buildPiece(name, scale, gasRecord, materials, gasSources) {
 
 // Prepare pedal load on the source-bound instrument before the benchmark copy.
 // The native owner settles the same rod/contact state for every construction route.
-function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal) {
+function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description) {
+  if (description !== undefined) {
+    if (gasRecord !== undefined || materials !== undefined || gasSources || hihatPedal !== undefined) {
+      throw new Error('A described vessel states its own materials and pad, and uses the standard atmosphere.');
+    }
+    if (typeof KitPiece.fromDescription !== 'function') {
+      throw new Error('This kit engine needs rebuilding with described vessels.');
+    }
+    return KitPiece.fromDescription(description, scale);
+  }
   if (hihatPedal !== undefined && (name !== 'hihat' || !hihatPedal
       || !Number.isFinite(hihatPedal.initialForceN) || hihatPedal.initialForceN < 0)) {
     throw new Error('Initial pedal force requires the shared hihat and a finite nonnegative force in newtons.');
@@ -257,10 +268,10 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal) {
 
 // The first of `scales` that builds, at rest; the grids before it refused, and their text goes into `refused`
 // for the page to show.
-function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refused) {
+function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refused, description) {
   for (const scale of scales) {
     try {
-      const built = makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal);
+      const built = makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, description);
       return { scale, piece: name === 'snare' ? settleSnare(built) : built };
     } catch (e) {
       refused.push({ scale, message: e && e.message ? String(e.message) : String(e) });
@@ -288,7 +299,7 @@ self.onmessage = async (event) => {
       const hihatPedal = m.hihatPedal;
       const gasSources = gasSourcePacket(gasRecord, m.gasSources);
       const refused = [];
-      const from = (scales, notes) => build(m.piece, scales, gasRecord, materials, gasSources, hihatPedal, notes);
+      const from = (scales, notes) => build(m.piece, scales, gasRecord, materials, gasSources, hihatPedal, notes, m.description);
       const pick = from(m.scales || [5], refused);
       piece = pick.piece;
       const spare = copyOf(piece);

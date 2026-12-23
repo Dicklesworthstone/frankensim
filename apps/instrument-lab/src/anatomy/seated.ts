@@ -13,10 +13,10 @@ type Vec=T.Vector3;
 
 // Round the knee in the plane of flexion. Interpolate the width
 // independently of the depth so the shin tapers below the calf.
-function trousers(parent:T.Group,hip:Vec,direction:Vec,up:Vec){
+function trousers(parent:T.Group,hip:Vec,direction:Vec,up:Vec,shin?:Vec){
   const thigh=direction.clone().normalize(),side=up.clone().cross(thigh).normalize();
   const knee=hip.clone().addScaledVector(thigh,.232*height);
-  const down=up.clone().negate(),axis=thigh.clone().cross(down).normalize();
+  const down=shin?.clone().normalize()??up.clone().negate(),axis=thigh.clone().cross(down).normalize();
   const bend=thigh.angleTo(down),radius=.085,run=radius*Math.tan(bend*.5);
   const start=knee.clone().addScaledVector(thigh,-run);
   const center=start.clone().addScaledVector(axis.clone().cross(thigh),radius);
@@ -65,19 +65,21 @@ function trousers(parent:T.Group,hip:Vec,direction:Vec,up:Vec){
   parent.add(cloth);
 }
 
-export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec]}){
+/** `shins` point from each knee to its ankle. Without them the shins hang straight down. */
+export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:[Vec,Vec]}){
   const group=new T.Group();
   parent.add(group);
   const mid=seat.left.clone().lerp(seat.right,.5);
   const half=seat.right.clone().sub(mid),right=half.clone().normalize();
   const up=seat.up.clone().normalize();
-  const hips=mid.clone().addScaledVector(up,-.3*height).addScaledVector(right,-.033);
+  const upright=seat.hem!==undefined,wide=upright?.075:.09;
+  const hips=mid.clone().addScaledVector(up,-.3*height).addScaledVector(right,upright?0:-.033);
   for(const [i,k] of seat.knees.entries()){
-    trousers(group,hips.clone().addScaledVector(right,i===0?-.09:.09),k,up);
+    trousers(group,hips.clone().addScaledVector(right,i===0?-wide:wide),k,up,seat.shins?.[i]);
   }
   // The upper body leans towards the raised knee. Let the shoulder
   // panels follow the two actual joint centres under the sleeves.
-  half.applyAxisAngle(right.clone().cross(up),.225);
+  if(!upright)half.applyAxisAngle(right.clone().cross(up),.225);
   const suit=playerTorso(group,{...seat,left:mid.clone().sub(half),right:mid.clone().add(half)});
   // A small share of the change in sight line reaches the head.
   // Pivot at the neck, with the lower attachment inside the collar.
