@@ -175,17 +175,24 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
   const tint=new T.Color();
   const field=new Float32Array(n),offset=new Float32Array(n);
   let relief=false;
+  const r=model.meta.rank;
+  // Most of several hundred shapes are too still to see. Sum the others.
+  const reach=new Float32Array(r),live=new Uint16Array(r);
+  for(let i=0;i<model.shape.length;i++)reach[i%r]=Math.max(reach[i%r]!,Math.abs(model.shape[i]!));
   function map(frame:Frame,mode:number,showMesh:boolean,gain:number,playing:boolean) {
-    const r=model.meta.rank;
     const enabled=mode!==-2;
     grid.visible=enabled&&showMesh;
     if(!enabled && panel.material===finish)return;
     panel.material=enabled?falseColor:finish;
-    let max=1e-12;
+    let max=1e-12,top=0,moving=0;
+    if(mode===-1){
+      for(let j=0;j<r;j++)top=Math.max(top,Math.abs(frame.q[j]!)*reach[j]!);
+      for(let j=0;j<r;j++)if(Math.abs(frame.q[j]!)*reach[j]!>2e-5*top)live[moving++]=j;
+    }
     for(let i=0;i<n;i++){
       let y=0;
       if(mode===-1) {
-        for(let j=0;j<r;j++)y+=model.shape[i*r+j]!*frame.q[j]!;
+        for(let h=0,row=i*r;h<moving;h++)y+=model.shape[row+live[h]!]!*frame.q[live[h]!]!;
       } else if(mode>=0)y=model.shape[i*r+mode]!;
       field[i]=y;max=Math.max(Math.abs(y),max);
     }

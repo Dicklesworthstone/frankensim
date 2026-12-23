@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from scipy import sparse
+from scipy.sparse.linalg import splu
 
 from steinway_alloy import board_mesh, wire_geometry
 from steinway_fingering import BLACK, key_x
@@ -56,8 +58,65 @@ class Packet:
             f.write(self.data)
 
 
+def sides(elem, count):
+    """Every side of a triangle mesh once, and the number of its middle in each
+    triangle (sides 01, 12, 20), counted on from the corners."""
+    ends = np.sort(np.concatenate((elem[:,:2],elem[:,1:],elem[:,[2,0]])),axis=1)
+    pairs,which = np.unique(ends,axis=0,return_inverse=True)
+    return pairs,count+which.reshape(3,-1).T
+
+
+def nodal_shapes(points, elem, weights, values):
+    """The cells to draw and every shape at their corners, from samples inside.
+
+    `values` is cells x samples x shapes, `weights` the samples' barycentric
+    coordinates, the same in every cell. Straight-sided linear cells return
+    their own nodes. Otherwise the shapes are quadratic on every cell cut in
+    four, the mesh of the upper modes (the lower ones are quadratic on the
+    whole cell and so on its quarters). Recover that field at its corners and
+    middles and keep the corners: the numbered nodes, then the middle of each
+    numbered side. Three samples a quarter leave one pattern of the whole mesh
+    free. It has a kink in the middle of every side, so ask for none there.
+    """
+    limit = np.max(abs(values))*1.e-5
+    local = np.linalg.pinv(weights)@values
+    shapes = np.zeros((len(points),values.shape[2]))
+    np.add.at(shapes, elem.ravel(),local.reshape(-1,values.shape[2]))
+    shapes /= np.bincount(elem.ravel())[:,None]
+    if np.max(abs(weights@shapes[elem]-values)) <= limit:
+        return points,elem,shapes
+    pairs,middle = sides(elem,len(points))
+    corners = np.vstack((points,points[pairs].mean(axis=1)))
+    (a,b,c),(d,e,f) = elem.T,middle.T
+    quarters = np.stack((a,d,f,d,b,e,f,e,c,d,e,f),axis=1).reshape(-1,3)
+    halves,inner = sides(quarters,len(corners))
+    six = np.column_stack((quarters,inner)).reshape(len(elem),4,6)
+    part = np.where((weights>.5).any(axis=1),weights.argmax(axis=1),3)
+    own = np.array([np.where(np.arange(3)==k,2*w-1,2*w) if k<3 else 1-2*w[[2,0,1]]
+                    for k,w in zip(part,weights)])
+    x,y,z = own.T
+    basis = np.column_stack((x*(2*x-1),y*(2*y-1),z*(2*z-1),4*x*y,4*y*z,4*z*x))
+    count,rows = len(corners)+len(halves),len(elem)*len(weights)
+    field = sparse.csr_matrix((np.tile(basis.ravel(),len(elem)),
+        (np.repeat(np.arange(rows),6),six[:,part].ravel())),(rows,count))
+    # The change of slope where the two halves of a numbered side meet.
+    mid = len(points)+np.arange(len(pairs))
+    number = halves@(len(corners),1)
+    half = len(corners)+np.searchsorted(number,pairs*len(corners)+mid[:,None])
+    kink = sparse.csr_matrix((np.tile((6.,1.,1.,-4.,-4.),len(pairs)),
+        (np.repeat(np.arange(len(pairs)),5),
+         np.column_stack((mid,pairs,half)).ravel())),(len(pairs),count))
+    flat = values.reshape(rows,-1).astype(float)
+    solve = splu((field.T@field+1.e-8*(kink.T@kink)).tocsc())
+    shapes = solve.solve(field.T@flat)
+    misfit = np.max(abs(field@shapes-flat))
+    if not misfit <= limit:
+        raise ValueError(f"shapes are neither linear nor quadratic on these cells: {misfit}")
+    return corners,quarters,shapes[:len(corners)]
+
+
 def mesh(meta, take, geometry, scale):
-    """Recover the exact P1 nodal shapes from the acoustic quadrature."""
+    """The board as the solver bent it, on the mesh it was solved on."""
     points,elem,beams,names,seat,thickness = board_mesh(geometry)
     tri = points[elem]
     samples = take.surface.reshape(len(tri),-1,4+take.r)
@@ -68,22 +127,18 @@ def mesh(meta, take, geometry, scale):
     weights = np.column_stack((samples[i,:,:2],np.ones(samples.shape[1])))@np.linalg.inv(matrix)
     if np.max(abs(weights@tri-samples[:,:,:2]))>3.e-6:
         raise ValueError("acoustic points belong to a different board")
-    local = np.linalg.pinv(weights)@samples[:,:,4:]
-    shapes = np.zeros((len(points),take.r))
-    np.add.at(shapes, elem.ravel(),local.reshape(-1,take.r))
-    shapes /= np.bincount(elem.ravel())[:,None]
-    resid = np.max(abs(weights@shapes[elem]-samples[:,:,4:]))
-    if resid > np.max(abs(shapes))*1.e-5:
-        raise ValueError(f"non P1 projection {resid}")
-    meta.add("nodes",points)
+    nodes,cells,shapes = nodal_shapes(points,elem,weights,samples[:,:,4:])
+    meta.add("nodes",nodes)
     # Display both faces about the FE midplane. Share the area-weighted
     # thickness at a corner so adjacent panels meet along the full edge.
-    area = np.abs(np.linalg.det(tri[:,1:]-tri[:,:1]))/2
+    drawn = nodes[cells]
+    area = np.abs(np.linalg.det(drawn[:,1:]-drawn[:,:1]))/2
+    thickness = np.repeat(thickness,len(cells)//len(elem))
     if not np.all((thickness>0)&(area>0)):
         raise ValueError("nonpositive plate cell")
-    weights = np.bincount(elem.ravel(),np.repeat(area,3))
-    meta.add("thickness",np.bincount(elem.ravel(),np.repeat(area*thickness,3))/weights)
-    meta.add("triangles",elem,"<u2")
+    weights = np.bincount(cells.ravel(),np.repeat(area,3))
+    meta.add("thickness",np.bincount(cells.ravel(),np.repeat(area*thickness,3))/weights)
+    meta.add("triangles",cells,"<u2")
     meta.add("beams",[[*b,names[j]] for j,b in enumerate(beams)])
     # A stepped cap puts the underside of every string on one of two
     # planes. Older, tapered equivalent beams lack a physical cap datum.
@@ -94,7 +149,9 @@ def mesh(meta, take, geometry, scale):
     q = np.max(abs(shapes),axis=0)
     meta.add("normal",q)
     meta.add("modes",take.modes[:,:2])
-    meta.add("shape",shapes,scale=q)
+    # A step of 1/127 of each shape is .4 mm where the view bends the board
+    # by 50 mm. Hundreds of shapes would double the first download otherwise.
+    meta.add("shape",np.rint(shapes*127/q),"|i1")
     strings = []
     with scale.open() as f:
         rows = csv.DictReader(line for line in f if not line.startswith("#"))
@@ -114,7 +171,7 @@ def mesh(meta, take, geometry, scale):
     # Linear density includes the helical path and changes with the metal.
     section = wire_geometry()
     meta.add("sections",[section[k] for k in range(21,109)])
-    print("FE nodes",len(points),"elements",len(tri),"P1 max residual",resid)
+    print("FE nodes",len(points),"elements",len(tri),"drawn as",len(nodes),"and",len(cells))
 
 
 def score(meta, plan, action, count):
@@ -229,11 +286,13 @@ def instrument(page, take):
     page.add("amplitude",mm)
     page.add("wire",np.rint(motion*127/mm[:,:,None]),"|i1")
     q = np.asarray(pos)
-    peak = np.maximum(np.max(abs(q),axis=0),1.e-14)
+    # One scale for every shape: they are seen as one deflected surface, and
+    # hundreds of shapes too small to see then cost little in the page.
+    peak = np.full(take.r,np.maximum(np.max(abs(q)),1.e-14))
     page.add("qMax",peak)
     page.add("q",q,scale=peak)
-    # Generalized velocity at the common frame clock. Also retain the
-    # full-rate interval RMS so beating and modal power are not aliased.
+    # Generalized speed: the full-rate RMS over each frame, so that beating
+    # and modal power are not aliased.
     # Release each page after packing it. Touching every row of the
     # long-lived mapping otherwise pins up to 10 GiB for this movement.
     lo,hi = first*STEP,min(end*STEP,len(take.velocity))
@@ -241,8 +300,9 @@ def instrument(page, take):
                   offset=lo*take.r*4,shape=(hi-lo,take.r))
     rms = np.array([np.sqrt(np.mean(b*b,axis=0)) for b in
                     (v[i:i+STEP] for i in range(0,len(v),STEP))])
-    page.add("vRms",rms)
-    page.add("dq",v[::STEP])
+    peak = np.full(take.r,np.maximum(np.max(rms),1.e-14))
+    page.add("vMax",peak)
+    page.add("vRms",rms,scale=peak)
 
 
 def emit_audio(out, name, track, count, pa):

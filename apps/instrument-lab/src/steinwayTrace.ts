@@ -79,8 +79,8 @@ export async function readModel(name:Edition) {
   const nodes=field("nodes"), modes=field("modes",2*meta.rank);
   const board=field("shape",nodes.length/2*meta.rank);
   const normal=field("normal",meta.rank);
-  const shape=new Float32Array(board.length);
-  for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%meta.rank]!/32767;
+  const shape=new Float32Array(board.length),whole=board instanceof Int8Array?127:32767;
+  for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%meta.rank]!/whole;
   return {files,meta,notes,ordered,fingers,bars,course:field("courses",88*course),sections:field("sections",88*2),nodes,
     triangles:field("triangles"),beams:field("beams"),modes,shape,envelope:field("envelope"),
     thickness:meta.fields.thickness?field("thickness",nodes.length/2):undefined};
@@ -191,7 +191,8 @@ export async function readPage(model:Model,index:number) {
   const ledger=field("ledger",19*n);
   const heights=span.fields.guides?unpack(field("guides",88*n),[.008]):undefined;
   const qs=unpack(field("q",n*m.rank),field("qMax",m.rank));
-  const speeds=field("dq",n*m.rank),rms=field("vRms",n*m.rank);
+  // Earlier pages carry the speeds unpacked.
+  const speeds=field("vRms",n*m.rank),rms=span.fields.vMax?unpack(speeds,field("vMax",m.rank)):speeds;
   const stored=field("energy",88*n);
   const wires=field("strings",24*n),amp=field("amplitude",12*n);
   const y=field("wire",12*n*m.stations);
@@ -249,11 +250,10 @@ export async function readPage(model:Model,index:number) {
     // The signed vibration plots are instantaneous stroboscopic samples.
     // Only the performer and his levers interpolate on the display clock.
     const q=qs.subarray(k*m.rank,(k+1)*m.rank);
-    const dq=speeds.subarray(k*m.rank,(k+1)*m.rank);
     const vrms=rms.subarray(k*m.rank,(k+1)*m.rank);
     return {sample:s,measured:(k+first)*m.step,palm:at(palm,8,handTime),angles:at(joint,30,handTime),key,edge,
       hammer,contacting,foot,guides:heights&&at(heights,88,t),
-      ledger:ledger.subarray(k*19,k*19+19),energy,wire,q,dq,vrms,
+      ledger:ledger.subarray(k*19,k*19+19),energy,wire,q,vrms,
       note:chosen,press:press.find(p=>p.note===chosen),blow:flight.get(chosen.id)};
   }
   return {span,frame,index,flight,press,pedalAt,ledger,at:frame};
