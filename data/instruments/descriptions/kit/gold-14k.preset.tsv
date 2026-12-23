@@ -1,0 +1,41 @@
+frankensim.instrument-preset.v1
+section	key	value	unit	provenance_class	source	notes
+meta	instrument	drum-kit-gold-14k	-	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv	Same dimensions and thickness as the kit being played. Replace both membranes of each drum, every cymbal including both hi-hat plates and the snare wires. Keep the supports, air, drum shells, implements and hands. Tuning is the player's decision.
+kick	film.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+kick	film.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+kick	film.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+kick	film.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+snare	film.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+snare	film.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+snare	film.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+snare	film.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+snare	wire.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+snare	wire.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+snare-off	film.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+snare-off	film.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+snare-off	film.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+snare-off	film.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+tom-12	film.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+tom-12	film.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+tom-12	film.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+tom-12	film.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+tom-14	film.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+tom-14	film.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+tom-14	film.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+tom-14	film.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+hihat	shell.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+hihat	shell.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+hihat	shell.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+hihat	shell.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+splash	shell.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+splash	shell.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+splash	shell.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+splash	shell.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+crash	shell.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+crash	shell.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+crash	shell.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+crash	shell.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.
+ride	shell.young	8e10	Pa	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Young modulus of generic yellow 14-karat alloy.
+ride	shell.poisson	0.35	1	borrowed-from-specimen	data/matdb/seed-v1/gold-14k-px0314/properties.tsv elastic-proxy	Poisson ratio from the same proxy.
+ride	shell.density	13600	kg/m^3	measured-with-source	data/matdb/seed-v1/gold-14k-px0314/properties.tsv px0314	PX 0314 at room temperature.
+ride	shell.loss_tangent	20:0.001,20000:0.001	Hz:1	hand-set	data/matdb/seed-v1/gold-14k-px0314/properties.tsv loss-scenario	Assumed constant internal friction, Q of 1000. No coupon measurement.

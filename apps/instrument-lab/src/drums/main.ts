@@ -49,6 +49,7 @@ function lessonFor(v:View,p:Piece,gold=false,rim=false){
   }
   if(gold&&/^bongo/.test(p)&&(v==="head"||v==="spectrum"))return "Gold weighs almost ten times as much as this plastic film, and the player tunes it to the same note. Most strokes stay on the heavy film longer and start far less of the sound above 700 Hz, so the note is darker and purer.";
   if(gold&&v==="head")return p==="hihat"?"Both cymbals are now solid 14K gold. The same pair of discs is heavier and less stiff. Watch where the moving rims meet as the foot closes them.":
+    p==="ride"||p==="crash"||p==="splash"?"The cymbal keeps its shape and thickness. Gold replaces the bronze from the bell to the rim. Compare how the waves travel across the heavier plate.":
     "Both heads have their usual thickness, but the gold weighs nearly ten times as much as the plastic film. The player tightens them to bring the note back up. Listen to how the other tones change.";
   if(gold&&v==="wires")return "The player has kept the size and number of the strands. The wire and the film it bears on are both gold. Look for the wire leaving the head between collisions.";
   if(v==="set"&&/^(kettle|bongo)/.test(p))return "Both skins move as they were solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the other alone: their pressures add.";
@@ -422,7 +423,7 @@ function paint(){
       facts(top.map((p,i)=>[(p.hz/top[0]!.hz).toFixed(2)+" ×",p.hz.toFixed(1)+" Hz",fades[i]!]));
     }else readout(sample);
   }
-  scene?.frame({framing:shot(),gold:meta.gold,sectioned:view==="air"?piece:null,follow:view==="player"?track:undefined},t.playing&&!still.matches,dress);
+  scene?.frame({framing:shot(),gold:meta.gold&&featureStation(),sectioned:view==="air"?piece:null,follow:view==="player"?track:undefined},t.playing&&!still.matches,dress);
   if(t.playing)invalidate();
 }
 

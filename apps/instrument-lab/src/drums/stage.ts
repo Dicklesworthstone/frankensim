@@ -3,6 +3,7 @@
 import * as T from "three";
 import {assemble,box,grain,group,drawing,material,mesh,tau,v} from "../steinwayCraft";
 import {buildSet,places,RINGS,SPOKES,type DrumSet,type Piece,type Surface} from "./set";
+import type {Station} from "./technique";
 
 type Renderer=Pick<T.WebGLRenderer,"render"|"setDrawingBufferSize"|"shadowMap"|"dispose"|"toneMapping"|"toneMappingExposure">;
 type Device=Renderer&{
@@ -190,7 +191,7 @@ function room(parent:T.Group){
 }
 
 /** `sectioned` names the vessel that is cut open towards the camera. */
-export type Look={framing:Framing;gold:boolean;zoom:number;sectioned:Piece|null;follow?:()=>T.Vector3|undefined};
+export type Look={framing:Framing;gold:Station|false;zoom:number;sectioned:Piece|null;follow?:()=>T.Vector3|undefined};
 type Field={face:Surface;grid?:boolean;speed?:Float32Array;scale?:number;tip?:{x:number;y:number;fraction:number}};
 export type Presentation={caption:()=>void;field?:Field};
 type Draw=(set:DrumSet,eye:T.Camera)=>void|Presentation;
@@ -292,7 +293,7 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   const env=surroundingLight();
   scene.environment=env;scene.environmentIntensity=.62;scene.background=new T.Color(0x0b0f14);
   const openWalls=room(surroundings);
-  const set=buildSet(world);let gold=false;
+  const set=buildSet(world);let gold:Look["gold"]=false;
   const ambience=new T.HemisphereLight(0xd8e6ff,0xc98a58,.38);
   scene.add(ambience);
   const lamp=(c:number,p:number)=>{const l=new T.DirectionalLight(c,p);scene.add(l,l.target);return l;};

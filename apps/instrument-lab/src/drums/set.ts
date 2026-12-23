@@ -7,6 +7,7 @@ import geometry from "./geometry.json";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 import {Section,type Hollow} from "./air";
 import {packedNormals} from "../packedNormals";
+import type {Station} from "./technique";
 
 export type Piece="kick"|"snare"|"tom-12"|"tom-14"|"hihat"|"splash"|"crash"|"ride"|"kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
 type Place={at:T.Vector3;normal:T.Vector3};
@@ -521,18 +522,22 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
 
 export function buildSet(parent:T.Object3D){
   const g=group(parent),m=finishes();
-  /** Film, wire and bronze in 14-karat gold, or as they were. Nothing else about the set changes. */
-  const gild=(on:boolean)=>g.traverse(o=>{
-    if(!(o instanceof T.Mesh))return;
-    const plain:T.Material=o.userData.plain??o.material,metal=m.golden.get(plain);
-    if(metal){o.userData.plain=plain;o.material=on?metal():plain;}
-  });
   const drums={kick:drum(g,m,"kick",11),snare:drum(g,m,"snare",12),"tom-12":drum(g,m,"tom-12",13),"tom-14":drum(g,m,"tom-14",14)};
   const c=geometry.cymbals,hang=(at:Place)=>stand(g,at);
   const crash=cymbal(hang(places.crash),m,c.crash,31,.2),ride=cymbal(hang(places.ride),m,c.ride,32),splash=cymbal(hang(places.splash),m,c.splash,33,1);
   const hats=hang(places.hihat),top=cymbal(hats,m,c["hat-top"],34),bottom=cymbal(hats,m,c["hat-bottom"],35,0,-1);
   const kettles={"kettle-low":kettle(g,m,"kettle-low",41),"kettle-high":kettle(g,m,"kettle-high",42)};
   const bongos={"bongo-macho":bongo(g,m,"bongo-macho",51),"bongo-hembra":bongo(g,m,"bongo-hembra",52)};
+  // Only the instruments of the selected performance use its material
+  // card. Keep the neighbouring sets in their ordinary finishes.
+  const stations={kit:[...Object.values(drums),crash,ride,splash,top,bottom],timpani:Object.values(kettles),bongos:Object.values(bongos)};
+  function gild(active:Station|false){
+    for(const [station,parts] of Object.entries(stations))for(const part of parts)part.g.traverse(o=>{
+      if(!(o instanceof T.Mesh))return;
+      const plain:T.Material=o.userData.plain??o.material,metal=m.golden.get(plain);
+      if(metal){o.userData.plain=plain;o.material=station===active?metal():plain;}
+    });
+  }
   // The pair's rims meet when the pedal closes it: both holes sit one rise away from that plane.
   const rims=[rise(c["hat-top"],HOLE),rise(c["hat-bottom"],HOLE)] as const;
   const openHat=(gap:number)=>{top.g.position.y=rims[0]+gap;bottom.g.position.y=-rims[1];};
