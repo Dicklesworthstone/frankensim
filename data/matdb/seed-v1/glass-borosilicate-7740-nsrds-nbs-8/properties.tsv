@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	table-14	Corning code 7740 borosilicate glass, sold as Pyrex, about 80.6 percent SiO2, 13 percent B2O3, 4.3 percent Na2O and 2.1 percent Al2O3	Recommended curve, drawn through the mean of 10 of the 12 published sets of measurements	Printed in W/(cm K). The authors state 5 percent at moderate temperatures and 10 percent below 200 K and above 700 K; the card ends at both. Compared with NIST SRD 81: 18 measurements of 1959 to 1963 on pieces 25 mm thick lie 2 percent below to 8 percent above the curve, 3 of 1980 lie 12 to 13 percent below it. Straight lines between the printed temperatures.
+curve	conductivity	table-14	thermal_conductivity	temperature	K	W/m/K	200:0.9,250:1.01,273:1.06,300:1.1,350:1.17,400:1.24,500:1.36,600:1.49,700:1.65	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	200	700	K

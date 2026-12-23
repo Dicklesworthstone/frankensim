@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	table-14	Beryllium oxide, polycrystalline, 99.5 percent pure and 98 percent dense	Recommended curve, through points that the authors worked out for this purity and density from 58 published sets	Printed in W/(cm K). The authors state 8 percent from 500 to 1000 K and 15 percent below 300 K and nothing in between; the card carries 15 throughout. Purity and density of most specimens were low. Straight lines between the printed temperatures.
+curve	conductivity	table-14	thermal_conductivity	temperature	K	W/m/K	250:334,273:302,300:272,350:228,400:196,500:146,600:111,700:87,800:70,900:57,1000:47	linear
+uncertainty	conductivity	relative	0.15	1	not-given	-
+validity	conductivity	temperature	250	1000	K

@@ -106,6 +106,7 @@ basswood-american-fpl-gtr282	government	public-domain	-	-	the importer, in the m
 bauroc-classic-aac-2020	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 bauroc-ecoterm-plus-aac-2020	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 beechwood-phenolic-crosslaminate-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+beryllia-995-nsrds-nbs-8	government	facts-with-citation	-	https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds8.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; a reference table of the National Bureau of Standards, compiled for it at Purdue University; the report carries no copyright line
 beryllium-copper-c17200-ngk-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 beryllium-copper-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 beryllium-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
@@ -350,6 +351,7 @@ fsri-vinyl-plank-unconditioned-2022	laboratory	not-established	-	-	the owner let
 fsri-wood-stud-dried-2021	laboratory	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 fsri-wood-stud-unconditioned-2021	laboratory	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 fsri-xps-board-unconditioned-2022	laboratory	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+fused-quartz-clear-nsrds-nbs-8	government	facts-with-citation	-	https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds8.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; a reference table of the National Bureau of Standards, compiled for it at Purdue University; the report carries no copyright line
 fused-silica-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 g10cr-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 galena-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -357,7 +359,9 @@ gerdau-forged-grinding-balls-high-hardness	manufacturer or trade body	not-establ
 germanium-crystran-thermal-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 gfrp-mtm45-1-6781-s2-ncamp-2013	laboratory	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 gibbsite-solid-nbs1989-thermochemistry	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
+glass-borosilicate-7740-nsrds-nbs-8	government	facts-with-citation	-	https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds8.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; a reference table of the National Bureau of Standards, compiled for it at Purdue University; the report carries no copyright line
 glass-borosilicate-duran-ntrs-19860021558	government	permission	NASA: public use permitted	https://ntrs.nasa.gov	NASA	-	a contractor's report; as its NTRS record states
+glass-ceramic-9606-nsrds-nbs-8	government	facts-with-citation	-	https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds8.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; a reference table of the National Bureau of Standards, compiled for it at Purdue University; the report carries no copyright line
 glass-fabric-polyester-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 glass-fiber-board-nist-srm1450e	government	public-domain	-	https://tsapps.nist.gov/srmext/certificates/1450e.pdf	the importer, in the manifest	-	work of the United States government
 glass-fiber-insulation-cfast	government	licensed	NIST software notice	https://www.nist.gov/open/license	NIST	-	keep the notice, say what was changed, name NIST

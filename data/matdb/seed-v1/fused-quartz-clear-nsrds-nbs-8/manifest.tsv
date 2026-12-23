@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	fused-quartz-clear-nsrds-nbs-8
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Powell, R. W., Ho, C. Y. and Liley, P. E. (1966), Thermal Conductivity of Selected Materials, NSRDS-NBS 8, National Bureau of Standards, Table 14, p. 72, and pp. 67-69, https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds8.pdf
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	nsrds-nbs-8	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature

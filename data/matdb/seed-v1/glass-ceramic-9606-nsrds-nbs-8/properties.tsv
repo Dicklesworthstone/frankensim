@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	table-14	Pyroceram brand glass-ceramic code 9606 of Corning Glass Works, microcrystalline	Recommended curve, close to two sets that Robinson and Flynn measured directly	Printed in W/(cm K). The authors state 5 percent from 200 to 1000 K, where the card ends. Straight lines between the printed temperatures.
+curve	conductivity	table-14	thermal_conductivity	temperature	K	W/m/K	200:4.74,250:4.28,273:4.13,300:3.99,350:3.79,400:3.65,500:3.45,600:3.31,700:3.19,800:3.1,900:3.03,1000:2.97	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	200	1000	K

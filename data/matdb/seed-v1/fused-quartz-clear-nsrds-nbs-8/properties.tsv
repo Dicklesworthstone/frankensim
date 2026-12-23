@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	table-14	Clear fused quartz (fused silica, quartz glass) of high purity, 99.99 percent or more	Recommended curve, drawn as the mean of 17 published sets of measurements	Printed in W/(cm K). The authors state 4 percent from 200 to 500 K, where the card ends; their table goes on to 1400 K, with 8 percent at 900 K and up to 15 percent at 1400 K. Straight lines between the printed temperatures.
+curve	conductivity	table-14	thermal_conductivity	temperature	K	W/m/K	200:1.14,250:1.28,273:1.33,300:1.38,350:1.45,400:1.51,500:1.62	linear
+uncertainty	conductivity	relative	0.04	1	not-given	-
+validity	conductivity	temperature	200	500	K

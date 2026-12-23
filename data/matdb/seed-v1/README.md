@@ -5092,3 +5092,27 @@ it. Gypsum board and gravel concrete were measured at one temperature only.
 cargo run -p xtask -- matdb-catalog --search nist-srd81 --property thermal-conductivity --at temperature=293.15
 cargo run -p xtask -- matdb-catalog --search srm1450e --property thermal-conductivity --at temperature=300 --at bulk-density=130 --at source-lot-srm1450e=1
 ```
+
+## Glass, fused quartz, glass-ceramic and beryllia
+
+Four cards of `thermal-conductivity` alone, each a recommended curve of the
+National Bureau of Standards (NSRDS-NBS 8, 1966, Table 14) with the accuracy its
+authors state.
+
+| Bundle | Range | W/(m K) at 300 K | Stated |
+| --- | --- | ---: | --- |
+| [`glass-borosilicate-7740-nsrds-nbs-8`](glass-borosilicate-7740-nsrds-nbs-8/manifest.tsv) | 200 to 700 K | 1.10 | 5 % |
+| [`fused-quartz-clear-nsrds-nbs-8`](fused-quartz-clear-nsrds-nbs-8/manifest.tsv) | 200 to 500 K | 1.38 | 4 % |
+| [`glass-ceramic-9606-nsrds-nbs-8`](glass-ceramic-9606-nsrds-nbs-8/manifest.tsv) | 200 to 1000 K | 3.99 | 5 % |
+| [`beryllia-995-nsrds-nbs-8`](beryllia-995-nsrds-nbs-8/manifest.tsv) | 250 to 1000 K | 272 | 8 % from 500 K, 15 % below 300 K; the card says 15 % |
+
+The borosilicate glass is Corning code 7740, sold as Pyrex. In NIST SRD 81, 18
+measurements of 1959 to 1963 on pieces 25 mm thick lie 2 percent below to 8
+percent above the curve, 3 of 1980 lie 12 to 13 percent below it. Window glass
+is another glass: `pilkington-float-glass-reference` has its one value, at 25 C.
+The beryllia is 99.5 percent pure and 98 percent dense; a less dense ceramic
+conducts less.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search nsrds-nbs-8 --property thermal-conductivity --at temperature=300
+```
