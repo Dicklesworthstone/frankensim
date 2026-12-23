@@ -74,7 +74,7 @@ class Hall:
         return ([(side, back), (side, side), (wall["audience"], wall["plaster"])],
                 (self.platform, wall["platform"]), [(late, late)]*3)
 
-    WAVE = 8192         # samples of wall memory; the panelling rings on
+    WAVE = 10240        # samples of wall memory; the panelling rings on
     SECONDS = 2.
 
 
