@@ -113,7 +113,7 @@ async function open(){
   btn("retry").hidden=true;say("");wanted=go;ready=false;audio.pause();
   try{
     const p=await takeOf(id);if(mine!==edition)return;
-    if(model!==id){const was=finish();model=id;if(finish()!==was)scene?.build(bore,finish());}
+    if(model!==id){const was=finish();model=id;if(finish()!==was){plot.plate(finish());el("pistons").dataset.metal=finish();scene?.build(bore,finish());}}
     el("caption").textContent=MODELS[id]!;nameCompare();
     p.want(cursor,false);refresh();progress();
     const sha=p.take.audio[seat],file=`${id}/${seat}.flac`;
@@ -141,7 +141,8 @@ function change(next:View){
   el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=two;
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
-  el("cutLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;
+  el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;
+  if(next==="trumpet")showShake();
   el("boneLabel").hidden=next!=="hands"||two;
   el("moment").hidden=!limb(next);if(limb(next))put("moment",MOMENT[next as Limbs].text);
   if(next==="hands")showBones();
@@ -160,6 +161,7 @@ const MOMENT:Record<Limbs,{text:string;find:(p:Pages,t:number)=>number|undefined
   hands:{text:"Next press",find:(p,t)=>{const all=[0,1,2].map(i=>p.bodyEdge(BODY.finger+6*i+1,.6,t)).filter(x=>x!==undefined);return all.length?Math.min(...all):undefined;}},
 };
 const showBones=()=>put("hint",box("bones").checked?"Red tendons pull a finger down and hold the valve. The blue-green ones lift the finger again.":VIEWS.hands.hint);
+const showShake=()=>put("hint",box("shake").checked?`The bell shakes with the sound inside it. Its motion is drawn ${plot.SWELL.toLocaleString("en-US")} times too large.`:VIEWS.trumpet.hint);
 const FINGERS=[["Index","#ffb15c"],["Middle","#ff7d5e"],["Ring","#c79bff"]] as const;
 /** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. */
 function bodyCourses(p:Pages,which:Limbs,t:number){
@@ -191,6 +193,12 @@ function field(take:Take,v:Vibration,phase:number):Frame["field"]{
     const u=Math.max(0,Math.min(1,(s-q[a]!.x)/(q[b]!.x-q[a]!.x)));return q[a]!.p*(1-u)+q[b]!.p*u;
   };
   return{chain:at(lists[0]!),loops:[at(lists[1]!),at(lists[2]!),at(lists[3]!)],scale:Math.max(1500,.62*v.peak)};
+}
+/** The solved motion of the bell at the solver's own places, enlarged, for the solid view. */
+function shaken({bell}:Take,v:Vibration,phase:number):NonNullable<Frame["bell"]>{
+  const now=bell.modes.map((_,m)=>v.bell(phase,m)*plot.SWELL/1000);
+  const sum=(of:"along"|"out")=>bell.from_rim.map((_,i)=>bell.modes.reduce((a,q,m)=>a+now[m]!*q[of][i]!,0));
+  return{from:bell.from_rim,along:sum("along"),out:sum("out")};
 }
 function solidLabels(c:CanvasRenderingContext2D,w:number,p:readonly number[]){
   if(!scene?.layout||!box("names").checked)return;
@@ -257,7 +265,7 @@ function draw(ms:number){
   aside(p,d,v,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
   const [c,w,h]=plot.pen(sheet("ink")),seat=pick("seat").value,body=inner?p.body(cursor):undefined,panel=inner&&w>=700&&(view!=="hands"||box("bones").checked)?Math.min(330,.32*w):0;
-  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),body,lips,covered:panel,
+  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,
     player:view==="player"?"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
   if(panel&&body&&limb(view)){
     const {half,rows}=bodyCourses(p,view,t);
@@ -346,6 +354,7 @@ function wire(){
   pick("frame").onchange=()=>{scene?.reset(pick("frame").value as Focus);refresh();};
   btn("reset").onclick=()=>{scene?.reset();refresh();};btn("turn").onclick=()=>{scene?.turn();refresh();};
   for(const id of ["cut","names","force"])box(id).onchange=refresh;
+  box("shake").onchange=()=>{showShake();refresh();};
   box("bones").onchange=()=>{showBones();scene?.reset(box("bones").checked?"bones":"hands");refresh();};
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};

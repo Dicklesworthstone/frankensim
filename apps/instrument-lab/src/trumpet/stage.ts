@@ -2,7 +2,7 @@
 // Every moving quantity comes from the solve through `Frame`; the stage itself adds only light and the room behind.
 import * as T from "three";
 import {recitalRenderer} from "../recitalRenderer";
-import {trumpet,mouth,type Bore,type Finish,type Trumpet} from "./model";
+import {trumpet,mouth,type Bore,type Finish,type Flex,type Trumpet} from "./model";
 import {airway,lungs,NAMES,xray,type Lips} from "./anatomy";
 import {player,type Player} from "./player";
 import {shade} from "./plots";
@@ -20,6 +20,8 @@ export type Frame={
   pistons:readonly[number,number,number];
   /** Bore distance (mm) to pressure, or undefined when no field is shown. */
   field?:{chain:(s:number)=>number;loops:((s:number)=>number)[];scale:number};
+  /** The bell's motion, enlarged, or undefined when the metal is drawn at rest. */
+  bell?:Flex;
   /** How much of the player is shown: the hands, the whole body, the bones of the hands, or the mouth or the chest alone. */
   player?:"none"|"hands"|"body"|"bones"|"mouth"|"chest";
   /** The player's body (`BODY` in take.ts) and the lips, needed for the last three. */
@@ -122,7 +124,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   };
 
   let head:ReturnType<typeof airway>|undefined,trunk:ReturnType<typeof lungs>|undefined,skeleton:ReturnType<typeof xray>|undefined;
-  let horn:Trumpet|undefined,who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,shown="",posed="",covered=0;
+  let horn:Trumpet|undefined,who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,bent=false,shown="",posed="",covered=0;
   const target=v(),drift=v();
   const places=():Record<Focus,View>=>{
     const l=horn!.layout,m=mouth();
@@ -217,6 +219,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     if(trunk?.root.visible&&trunk.pose(body!))dirty=true;
     if((f.covered??0)!==covered){covered=f.covered??0;dirty=true;}
     if(cutaway!==open){open=cutaway;horn.cut(open);dirty=true;}
+    if(f.bell||bent){horn.flex(f.bell);bent=!!f.bell;dirty=true;}
     if(open&&f.field){
       const {chain,loops,scale}=f.field;
       horn.paint(s=>tint(chain(s),scale,colour),loops.map(p=>(s:number)=>tint(p(s),scale,colour)));dirty=true;

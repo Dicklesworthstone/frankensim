@@ -4,7 +4,11 @@ import {DRIVE,TIP,type Bell,type Take,type Vibration} from "./take";
 
 const {PI,abs,cos,exp,hypot,log10,max,min,round,sin,sqrt}=Math,TAU=2*PI;
 export const ink={text:"#f3ead8",dim:"#b8ab97",faint:"rgba(243,234,216,.16)",hair:"rgba(243,234,216,.08)",brass:"#f0c36a",high:"#ff7d5e",low:"#62adff",
-  flow:"#ffd98f",ghost:"#a99cc4",flesh:"#c4776d",fleshDark:"#8f4a48",tooth:"#efe6d6",silver:"#cfd5de"};
+  flow:"#ffd98f",ghost:"#a99cc4",flesh:"#c4776d",fleshDark:"#8f4a48",tooth:"#efe6d6",metal:"#cfd5de"};
+/** The metal of the trumpet that is heard: its colour as a line, and across a polished round wall from edge to edge. */
+const SHEEN={silver:{line:"#cfd5de",wall:["#8d95a3","#eef1f5","#9ba3b1","#dfe3ea","#6b7280"]},gold:{line:"#f2b84b",wall:["#a8742a","#ffe6a6","#c08a34","#f9d27c","#80551c"]}};
+let sheen=SHEEN.silver;
+export function plate(metal:keyof typeof SHEEN){sheen=SHEEN[metal];ink.metal=sheen.line;}
 const SANS="'Inter Variable',sans-serif",MONO="'JetBrains Mono',monospace";
 type C=CanvasRenderingContext2D;
 
@@ -50,7 +54,7 @@ export function lipSection(c:C,bore:Bore,q:Lips,box:{x:number;y:number;w:number;
   c.beginPath();cup();c.fillStyle=css(shade(q.cup,scale));c.fill();
   // The mouthpiece's wall round the cup.
   const metal=c.createLinearGradient(0,Y(reach),0,Y(-reach));
-  metal.addColorStop(0,"#8d95a3");metal.addColorStop(.22,"#eef1f5");metal.addColorStop(.5,"#9ba3b1");metal.addColorStop(.8,"#dfe3ea");metal.addColorStop(1,"#6b7280");
+  sheen.wall.forEach((q,i)=>metal.addColorStop([0,.22,.5,.8,1][i]!,q));
   for(const s of [1,-1]){
     c.beginPath();c.moveTo(X(0),Y(s*inner(0)));
     for(let x=0;x<=right+1;x+=.25)c.lineTo(X(x),Y(s*inner(x)));
@@ -178,7 +182,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
   c.beginPath();r.path.forEach((p,i)=>i?c.lineTo(X(p.x),ty-fat(p.radius)):c.moveTo(X(p.x),ty-fat(p.radius)));
   for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),ty+fat(r.path[i]!.radius));
   c.closePath();c.fillStyle=wash;c.fill();
-  for(const s of [1,-1])line(c,ink.silver,1.6,()=>r.path.forEach((p,i)=>{const y=ty+s*fat(p.radius);if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
+  for(const s of [1,-1])line(c,ink.metal,1.6,()=>r.path.forEach((p,i)=>{const y=ty+s*fat(p.radius);if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
   for(const l of r.loops){
     line(c,ink.brass,2,()=>{c.moveTo(X(l.from),ty-tubeH/2-5);c.lineTo(X(l.to),ty-tubeH/2-5);});
     text(c,`Valve ${l.valve}`,X(.5*(l.from+l.to)),ty-tubeH/2-14,ink.brass,11,"center");
@@ -270,7 +274,7 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   // The bell in section, to scale.
   const L=bore.total,draw=(sgn:number)=>{for(let x=L-520;x<=L;x+=4){const px=x0+(x-L)/1000*k,py=y0-sgn*radiusAt(bore.chain,x)/1000*k;if(x===L-520)c.moveTo(px,py);else c.lineTo(px,py);}};
   c.beginPath();draw(1);for(let x=L;x>=L-520;x-=4)c.lineTo(x0+(x-L)/1000*k,y0+radiusAt(bore.chain,x)/1000*k);c.closePath();c.fillStyle="#241c28";c.fill();
-  for(const g of [1,-1])line(c,ink.silver,3,()=>draw(g));
+  for(const g of [1,-1])line(c,ink.metal,3,()=>draw(g));
   for(const z of seats){
     const out=z.r>reach*.97,r=min(z.r,reach*.955),x=x0+r*cos(z.angle)*k,y=y0+r*sin(z.angle)*k;
     c.beginPath();c.arc(x,y,6,0,TAU);c.fillStyle=z.on?ink.brass:"#17121acc";c.fill();line(c,ink.brass,1.6,()=>c.arc(x,y,6,0,TAU));

@@ -153,8 +153,9 @@ export class Pages{
     const n=places.length,lips=this.take.sample.fields.length,f=lips+this.take.bell.modes.length,w=3+f,c=Math.min(p.count-1,Math.floor((t-i*this.take.moving.seconds)/step));
     const h=p.head.subarray(c*w,(c+1)*w),A=c*phases*n,B=c*phases*f;
     const mix=(data:Int8Array,at:number,row:number,k:number,phase:number)=>{
-      const q=(phase-Math.floor(phase))*phases,a=Math.floor(q)%phases,b=(a+1)%phases,u=q-Math.floor(q);
-      return data[at+a*row+k]!*(1-u)+data[at+b*row+k]!*u;
+      // A smooth curve through the stored phases, which it meets exactly. A vibration has no corners between them.
+      const q=(phase-Math.floor(phase))*phases,i=Math.floor(q),u=q-i,at4=(j:number)=>data[at+(i+j+phases)%phases*row+k]!,a=at4(-1),b=at4(0),c=at4(1),d=at4(2);
+      return b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*(b-c)+d-a)));
     };
     return{start:h[0]!,period:h[1]!,peak:127*h[2]!,air:(phase,k)=>h[2]!*mix(p.air,A,n,k,phase),tip:(phase,k)=>h[3+k]!*mix(p.tip,B,f,k,phase),
       bell:(phase,k)=>h[3+lips+k]!*mix(p.tip,B,f,lips+k,phase)};
