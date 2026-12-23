@@ -16,10 +16,12 @@ import json
 import math
 from pathlib import Path
 
-from steinway_player import CANTABILE, Reading, Stroke, pedal_arcs
+from steinway_player import CANTABILE, Reading, Stroke, pedal_arcs, shift_arcs
 
 WHITE = 23.5
 BLACK = frozenset((1, 3, 6, 8, 10))
+INTENT = ("index", "key", "digit", "launch_s", "release_s", "goal_m_s", "hammer_kg", "offset_m",
+          "depth_m", "withdraw_s", "arrival_m_s")
 SCALE = Path(__file__).resolve().parents[1] / "engine-piano/data/model-d-scale-et.csv"
 SIGN = {"L": -1, "R": 1}
 
@@ -420,8 +422,7 @@ def write_plan(out):
     out.mkdir(parents=True, exist_ok=True)
     with (out / "intent.csv").open("x") as file:
         csvout = csv.writer(file, lineterminator="\n")
-        csvout.writerow(("index", "key", "digit", "launch_s", "release_s", "goal_m_s",
-                         "hammer_kg", "offset_m", "depth_m", "withdraw_s", "arrival_m_s"))
+        csvout.writerow(INTENT)
         for i, (a, s) in enumerate(zip(choices, attacks)):
             csvout.writerow((i, s.key, a["digit"], s.launch*.001, a["up"]*.001, s.velocity,
                              mass[s.key], SIGN[a["hand"]]*(a["x"]-a["centre"])*.001, a["z"]*.001,
@@ -434,6 +435,14 @@ def write_plan(out):
                 raise ValueError(f"pedal change too close at {start} ms")
             last = end
             file.write(f"{start*.001},{end*.001},{depth}\n")
+    # The left foot is a plan of its own: no strokes, one pedal.
+    (out / "left").mkdir()
+    with (out / "left/intent.csv").open("x") as file:
+        file.write(",".join(INTENT) + "\n")
+    with (out / "left/foot.csv").open("x") as file:
+        file.write("begin_s,lift_s,depth\n")
+        for start, end in shift_arcs(reading):
+            file.write(f"{start*.001},{end*.001},.93\n")
     with (out / "fingers.json").open("x") as file:
         json.dump(choices, file, separators=(",", ":"))
     print(Counter((a["hand"], a["digit"]) for a in choices))

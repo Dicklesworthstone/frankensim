@@ -63,13 +63,15 @@ class Action:
             until[key] = start
             yield i, key, start, stop
 
-    def write_guided_performance(self, out):
+    def write_guided_performance(self, out, left=None):
         """Send the actual key returns and pedal travel to the guided pads.
 
         Key dip is the reference front coordinate, including when the finger
         plays further in. The lever meets its spoon at 4.5 mm and is fully
         down at 10 mm. The 18 mm pedal has 3 mm of lost travel. Preserve the
         2 kHz observation clock and the acoustic solver's original launches.
+        `left` is the solved left foot. Past half the soft pedal's throw the
+        hammers of the next strokes meet one string fewer.
         """
         with (self.path/"performance.csv").open(newline="") as stream:
             reader = csv.reader(stream)
@@ -94,6 +96,14 @@ class Action:
             travel = np.clip((height - .003)/.015, 0., 1.)
             for n in np.flatnonzero(np.r_[True, np.diff(travel) != 0.]):
                 events.append((int(self.index[-1]["start"]) + int(n)*LIMB, "sustain", 0, travel[n]))
+        if left is not None:
+            foot = Action(left)
+            height = foot[-1][:, 2].astype(float)
+            if not np.isfinite(height).all():
+                raise ValueError("invalid soft pedal trajectory")
+            down = (height >= .009).astype(int)
+            for n in np.flatnonzero(np.diff(down, prepend=0)):
+                events.append((int(foot.index[-1]["start"]) + int(n)*LIMB, "una_corda", 0, down[n]))
         events.sort(key=lambda e: e[0])
         with Path(out).open("x", newline="") as stream:
             writer = csv.writer(stream, lineterminator="\n")
@@ -168,5 +178,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Prepare the guided key and pedal events.")
     parser.add_argument("action", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--left", type=Path, help="the solved left foot (concert_action PLAN/left LEFT)")
     args = parser.parse_args()
-    Action(args.action).write_guided_performance(args.out)
+    Action(args.action).write_guided_performance(args.out, args.left)

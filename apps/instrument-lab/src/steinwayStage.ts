@@ -65,7 +65,7 @@ function makePiano(parent:T.Group,model:Model) {
     const throughDesk=keybed&&eye!==undefined&&eye.z<-.154;
     casework.desk.visible=!mechanism&&!plate&&!above&&!throughDesk&&lens!=="strings"&&lens!=="power";
     // Switch pedals use the sustain lever's nominal throw for display.
-    casework.pedals[0]!(f.controls?.soft ? .018 : 0);
+    casework.pedals[0]!(f.left?.[2]??(f.controls?.soft ? .018 : 0));
     casework.pedals[1]!(f.controls?.middle ? .018 : 0);
     casework.pedals[2]!(f.foot[2]!);
     sound.frame.visible=!plate&&!mechanism&&!above;

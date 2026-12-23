@@ -479,6 +479,46 @@ FOOT = [
 ]
 
 
+# The left foot, as (bar, quarter) down and up. The engraving has no mark for
+# it. Eight of the ten pianists of FOOT's note use the soft pedal, and in
+# these stretches six or more of the ten hold it. Set to the nearest half beat.
+SHIFT = [
+    ((8, 3), (13, 1)), ((23, .5), (24, 1.5)), ((51, 0), (51, 2.5)),
+    ((56, 2.5), (59, 3.5)), ((70, 0), (70, 3.5)), ((76, 0), (77, 3)),
+    ((79, 3.5), (82, .5)), ((89, 3.5), (92, 1)), ((120, 3.5), (134, 3.5)),
+    ((166, 2), (170, 1)), ((180, 0), (181, 3.5)), ((186, 1), (186, 3.5)),
+    ((190, 0), (190, 2.5)),
+]
+
+
+# From rest the foot passes half the pedal's throw this many ms after it
+# starts, and coming up this many before the arc ends (concert_action, .93).
+SHIFTING = 38., 28.
+
+
+def shift_arcs(reading):
+    """Arcs of the left foot in ms. The action passes half its way between strokes."""
+    launches = sorted(s.launch for s in reading.strokes)
+
+    def between(bar, quarter):
+        beat = reading.time(reading.starts[bar] + quarter)
+        near = [(b - a, b) for a, b in pairwise(launches) if beat - 90 <= b <= beat + 60]
+        if not near:
+            return beat
+        gap, following = max(near)
+        if gap < 20:
+            raise ValueError(f"no room to move the action at bar {bar}")
+        return following - min(gap/2, 60)
+
+    last = 0.
+    for down, up in SHIFT:
+        a, b = between(*down) - SHIFTING[0], between(*up) + SHIFTING[1]
+        if a < last or b < a + 300:
+            raise ValueError(f"soft pedal out of order at bar {down[0]}")
+        last = b
+        yield a, b
+
+
 def pedal_arcs(reading):
     # Clear the fortissimo before the left hand starts singing alone.
     # For the trills take only part of the damper weight, then catch the
@@ -567,6 +607,8 @@ def compile_score(out, dry=False):
     if any(a[0] >= b[0] for a, b in pairwise(pedal)):
         raise ValueError("unordered pedal")
     events = [(frames(t), "sustain", 0, round(v, 7)) for t, v in pedal]
+    events += [(frames(t), "una_corda", 0, v) for arc in shift_arcs(reading)
+               for t, v in zip(arc, (1, 0))]
     for s in reading.strokes:
         if not (.1 <= s.velocity <= 5. and 0 < s.launch < s.up <= FINAL_LIFT_MS):
             raise ValueError(f"invalid stroke {s}")

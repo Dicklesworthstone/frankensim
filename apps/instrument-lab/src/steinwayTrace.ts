@@ -4,7 +4,7 @@ type Field = Float32Array | Int16Array | Uint16Array | Int8Array | Uint32Array;
 type Fields = Record<string, [number, number, string]>;
 type Meta = {
   samples: number; hz: number; rank: number; step: number; stations: number; frames: number;
-  limbStep: number; handStep?: number; peak: number; pa: number; page: number; kind: Edition;
+  limbStep: number; handStep?: number; peak: number; pa: number; page: number; kind: Edition; soft?: boolean;
   padScale: number[]; wristArc: number; length: number[][]; root: number[][];
   radii: number[][]; pulp: number[]; bend: number[]; planes?: [number,number];
 };
@@ -143,6 +143,7 @@ export async function readPage(model:Model,index:number) {
   const palm=unpack(field("wrist",8*handRows),[800,128,96,64]);
   const joint=unpack(field("joint",30*handRows),[Math.PI]);
   const foot=unpack(field("foot"),m.padScale);
+  const left=span.fields.left?unpack(field("left"),m.padScale):undefined;
   const limb=unpack(field("limb"),m.padScale);
   const active=field("held");
   const press:Press[]=[];
@@ -252,7 +253,7 @@ export async function readPage(model:Model,index:number) {
     const q=qs.subarray(k*m.rank,(k+1)*m.rank);
     const vrms=rms.subarray(k*m.rank,(k+1)*m.rank);
     return {sample:s,measured:(k+first)*m.step,palm:at(palm,8,handTime),angles:at(joint,30,handTime),key,edge,
-      hammer,contacting,foot,guides:heights&&at(heights,88,t),
+      hammer,contacting,foot,left:left&&padAt(left,(s-start)/m.limbStep,1),guides:heights&&at(heights,88,t),
       ledger:ledger.subarray(k*19,k*19+19),energy,wire,q,vrms,
       note:chosen,press:press.find(p=>p.note===chosen),blow:flight.get(chosen.id)};
   }

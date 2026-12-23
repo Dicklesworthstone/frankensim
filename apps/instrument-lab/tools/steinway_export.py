@@ -199,7 +199,7 @@ def score(meta, plan, action, count):
     return np.array(ticks),np.array(ids),hits
 
 
-def movement(page, action, data, ids, ticks, start, stop, dry):
+def movement(page, action, left, data, ids, ticks, start, stop, dry):
     stride = int(data["rate"])//FPS
     first, end = page.meta["first"]*stride,page.meta["end"]*stride
     page.add("wrist",data["palm"][first:end],scale=[800.,128.,96.,64.])
@@ -215,12 +215,15 @@ def movement(page, action, data, ids, ticks, start, stop, dry):
     page.add("held",timing,"<u4")
     page.add("limb",np.concatenate(traces) if traces else [],scale=PAD if traces else None,
              fmt="<i2")
-    # The foot is a continuous trace, including the rests.
-    x = np.zeros(((stop-start+LIMB-1)//LIMB,11))
-    if not dry:
-        q = action[-1][start//LIMB:start//LIMB+len(x)]
-        x[:len(q)] = q
-    page.add("foot",x,scale=PAD)
+    # Each foot is a continuous trace, including the rests.
+    for name,limb in (("foot",None if dry else action),("left",left)):
+        x = np.zeros(((stop-start+LIMB-1)//LIMB,11))
+        if limb is not None:
+            q = limb[-1][start//LIMB:start//LIMB+len(x)]
+            x[:len(q)] = q
+        elif name=="left":
+            continue
+        page.add(name,x,scale=PAD)
 
 
 def strike(page, take, ids, hits, start, stop):
@@ -323,6 +326,7 @@ def emit_audio(out, name, track, count, pa):
 def export(args):
     take = Take(args.take)
     action = Action(args.action)
+    left = Action(args.left) if args.left else None
     count = len(take.mic)
     data = dict(np.load(args.hands))
     rate = int(data["rate"])
@@ -363,7 +367,7 @@ def export(args):
                   page=PAGE,pa=args.pa,peak=peak,stations=take.stations,rank=take.r,
                   padScale=PAD.tolist(),root=ROOT.tolist(),length=LENGTH.tolist(),
                   bend=COUPLE.tolist(),pulp=PULP.tolist(),radii=RADIUS.tolist(),
-                  wristArc=ANGLE,kind=args.kind,tracks=list(tracks))
+                  wristArc=ANGLE,kind=args.kind,tracks=list(tracks),soft=left is not None)
     mesh(meta,take,args.board,args.scale)
     ticks,ids,hits = score(meta,args.plan,action,count)
     meta.add("envelope",np.maximum.reduceat(abs(take.mic) if pressure is None else abs(pressure).max(axis=1),
@@ -376,7 +380,7 @@ def export(args):
         start,stop = max(0,lo-HZ//8),min(count,hi+HZ//8)
         page = Packet(start=start,stop=stop,first=start//STEP,
                       end=min(take.frames,1+(stop+STEP-1)//STEP))
-        movement(page,action,data,ids,ticks,start,stop,args.kind=="dry")
+        movement(page,action,left,data,ids,ticks,start,stop,args.kind=="dry")
         strike(page,take,action.notes["hammer_m_s"][ids],hits,start,stop)
         instrument(page,take)
         page.write(out/f"p{i}.d274")
@@ -390,6 +394,7 @@ if __name__=="__main__":
         cli.add_argument(k,type=Path)
     cli.add_argument("--kind",choices=["grand","gold","dry"],default="grand")
     cli.add_argument("--pa",type=float,default=32.)
+    cli.add_argument("--left",type=Path,help="the solved left foot, on the soft pedal")
     cli.add_argument("--bench",type=Path)
     cli.add_argument("--row",type=Path)
     export(cli.parse_args())

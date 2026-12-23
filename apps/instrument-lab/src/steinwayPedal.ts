@@ -467,8 +467,8 @@ function lowerLeg(parent:T.Group,knee:T.Vector3){
     line(g,cloth,Array.from({length:57},(_,i)=>centre.clone().add(v(.061*Math.cos(i*Math.PI/28),
       .003*Math.sin(i*Math.PI/14),.064*Math.sin(i*Math.PI/28)))),.001,6,1);
   });
-  function pose(point:T.Vector3){
-    const dir=knee.clone().sub(point);
+  function pose(point:T.Vector3,aim=knee){
+    const dir=aim.clone().sub(point);
     leg.position.copy(point);leg.scale.y=dir.length()/.423;
     leg.quaternion.setFromUnitVectors(vertical,dir.normalize());
   }
@@ -505,16 +505,16 @@ export function pedalFoot(parent:T.Group,m:Finishes){
       }
     }
   });
-  // The left foot is at rest on the stage. No fictitious action
-  // channel drives it or the two unused pedals.
+  // The left foot rests on the stage, or on the soft pedal in a take
+  // that solves it there. Nothing drives the middle pedal.
   // Reflect the complete resting limb so the medial arch, malleoli,
   // muscle contours and toes follow the same handedness as the shoe.
   const left=group(leg),rest=group(left),otherShoe=group(rest);
   left.scale.x=-1;
   rest.position.set(.157,heel,.084);
   rest.rotation.y=-.27;
-  const contact=group(leg);
-  const heels=padShade(contact,1),soles=padShade(left,2);
+  const contact=group(leg),stage=group(left),working=group(left);
+  const heels=padShade(contact,1),soles=padShade(stage,2),planted=padShade(working,1);
   // The heel bearing is stationary, including during plantar flexion.
   heels.patch(foot.position,.032,baseY,0,0,1,-1,1,-1,1);
   heels.finish();
@@ -522,9 +522,25 @@ export function pedalFoot(parent:T.Group,m:Finishes){
   soles.patch(v(0,0,-.178).applyQuaternion(rest.quaternion).add(rest.position),
     .032,baseY,0,0,1,-1,1,-1,1);
   soles.finish();
-  oxford(otherShoe,m,1);
-  const otherShin=lowerLeg(left,v(.178,-.258,.161));
-  otherShin.pose(ankle.clone().applyQuaternion(rest.quaternion).add(rest.position));
+  planted.patch(foot.position,.032,baseY,0,0,1,-1,1,-1,1);
+  planted.finish();
+  const press=oxford(otherShoe,m,1);
+  const aside=rest.position.clone(),turned=rest.rotation.clone(),away=v(.178,-.258,.161);
+  const otherShin=lowerLeg(left,away);
+  // Mirrored coordinates: the soft pedal lies as far out as the right one.
+  function otherFoot(u:Float32Array|undefined){
+    stage.visible=!u;working.visible=!!u;
+    if(u){
+      rest.position.set(PEDAL_X,heel,rear);
+      rest.rotation.set(raised+plantar(u[0]!),0,0);
+    }else{
+      rest.position.copy(aside);rest.rotation.copy(turned);
+    }
+    otherShin.pose(ankle.clone().applyQuaternion(rest.quaternion).add(rest.position),u?knee:away);
+    const depth=u?soleDisplacement(rest.rotation.x,u[0]!,u[2]!):0;
+    if(otherShoe.visible)press(depth);
+    return depth;
+  }
   let restingSkin:ReturnType<typeof surface>|undefined;
   const tendonLayer=group(leg);
   const muscle=material(0xc55038),extensor=material(0x409e9b),pad=material(0xe39941);
@@ -552,7 +568,10 @@ export function pedalFoot(parent:T.Group,m:Finishes){
     left.visible=contact.visible=l==="skin";
     otherShoe.visible=otherShin.outfit.visible=shoe.visible=shin.outfit.visible=l==="skin"&&!barefoot;
     if(left.visible&&barefoot)restingSkin??=surface(rest,otherShin.leg,toes);
-    restingSkin?.(left.visible&&barefoot,0,0);
+    if(left.visible){
+      const u=f.left,depth=otherFoot(u);
+      restingSkin?.(barefoot,depth,u?u[8]!/(u[8]!+45):0);
+    }else restingSkin?.(false,0,0);
     skeleton.visible=calf.visible=l!=="skin";
     soft.visible=tendonLayer.visible=l==="tendons";
     foot.rotation.x=raised+plantar(u[0]!);
@@ -586,7 +605,8 @@ export function pedalFoot(parent:T.Group,m:Finishes){
   }
   function landmarks(){
     if(!leg.visible)return;
-    return {heel:toWorld(v(0,.006,.018)),ankle:toWorld(ankle.clone()),
+    return {left:working.visible&&left.visible?v(0,-.006,-ball-.04).applyQuaternion(rest.quaternion).add(rest.position).multiply(v(-1,1,1)):undefined,
+      heel:toWorld(v(0,.006,.018)),ankle:toWorld(ankle.clone()),
       ball:toWorld(v(0,-.021,-ball)),achilles:toWorld(heelGuide.clone()),
       tibialis:toWorld(instepGuide.clone()),hallux:toWorld(toes[0]!.points[1]!.clone())};
   }

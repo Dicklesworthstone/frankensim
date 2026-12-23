@@ -9,7 +9,8 @@ from dataclasses import replace
 from cello_alloy import yellow_gold
 from steinway_alloy import axial_rigidities
 from steinway_fingering import SCALE, plan
-from steinway_player import ACCOMPANY, INDIVIDUAL, REACH, Reading, pedal_arcs, reach
+from steinway_player import (ACCOMPANY, INDIVIDUAL, REACH, SHIFT, SHIFTING, Reading, pedal_arcs, reach,
+                             shift_arcs)
 
 
 class Construction(unittest.TestCase):
@@ -28,6 +29,23 @@ class Construction(unittest.TestCase):
                 ei = float(row["flexural_rigidity_nm2"])
                 self.assertAlmostEqual(steel[key]**2/(4*math.pi*e*ei), 1., places=12)
                 self.assertAlmostEqual(gold[key]/steel[key], metal.young/e, places=12)
+
+
+class LeftFoot(unittest.TestCase):
+    def test_the_action_moves_only_between_strokes(self):
+        reading = Reading()
+        launches = sorted(s.launch for s in reading.strokes)
+        arcs = list(shift_arcs(reading))
+        self.assertEqual(len(arcs), len(SHIFT))
+        for a, b in arcs:
+            for t in (a + SHIFTING[0], b - SHIFTING[1]):
+                self.assertGreater(min(abs(t - x) for x in launches), 9.)
+        # Every stroke of the quiet pages, none of the climaxes.
+        for bars, held in (((9, 122, 128, 133, 168), {True}),
+                           ((1, 29, 63, 109, 137, 173, 204), {False})):
+            for bar in bars:
+                self.assertEqual({any(a < s.launch < b for a, b in arcs)
+                                  for s in reading.strokes if s.bar == bar}, held, bar)
 
 
 class Opening(unittest.TestCase):

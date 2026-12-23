@@ -333,7 +333,8 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
       const q=f.foot;
       const series=at(320,i=>{const at=a+i*(z-a)/319;return (rec.pages.get(rec.index(at))??p).pedalAt(at);},[0,2]);
       linePlot("Foot · pedal travel",fmt(l[3]!*100,0)+"% lift",series,(s-a)/(z-a));
-      metrics(["Pedal dip",mm(q[2]!)],["Pad force",force(q[4]!)],["Achilles",force(q[8]!)],["Tibialis",force(q[9]!)]);
+      metrics(["Pedal dip",mm(q[2]!)],["Pad force",force(q[4]!)],["Achilles",force(q[8]!)],["Tibialis",force(q[9]!)],
+        ...f.left?[["Soft pedal",mm(f.left[2]!)],["Left pad",force(f.left[4]!)]] as [string,string][]:[]);
       break;
     }
     case "strings":{
@@ -426,6 +427,7 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
     }else{
       mark(foot.heel,"Heel",-83,52);
       mark(foot.ball,"Load · "+force(f.foot[4]!),-20,71,honey);
+      if(f.left&&foot.left&&f.left[4]!>0)mark(foot.left,"Soft pedal · "+force(f.left[4]!),-40,-58,honey);
     }
   }else if((d.lens==="touch"||d.lens==="hands")&&d.labels!==false){
     const n=f.note,chain=stage.digit(n.digit);
