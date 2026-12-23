@@ -32,6 +32,9 @@ type Hooks = {
   // For one breath strip shared by typing, touch and MIDI. Restore the
   // previous strip on unplug, including when no MIDI note is down.
   lastBreath?: (value?: number) => void
+  // A player with independent contacts can lift an earlier pad without
+  // disturbing the newest key. Report each after sustain and sostenuto.
+  lifted?: (note: Held, release: number) => void
   cancelZone?: boolean
 }
 
@@ -109,7 +112,10 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
         const group = controls(key)
         const pedal = Math.max(...group.map(c => c.sustain))
         if (pedal >= .5 || group.some(c => key.caught.has(c))) continue
-        if (id === before) release = key.lifted * (1 - 2 * pedal)
+        const velocity = key.lifted * (1 - 2 * pedal)
+        if (id === before) release = velocity
+        const note = held.get(id)
+        if (note) hooks.lifted?.(note, velocity)
         keys.delete(id)
         held.delete(id)
       }
@@ -155,6 +161,7 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
     })
     const port: Input = {channels, gestures, keyboard:false}
     return {
+      foot: (channel: number) => gestures.foot(channel),
       accept(message: MidiExpressionMessage, time: number) {
         if (message.kind === 'noteon') {
           if (!hooks.available()) return

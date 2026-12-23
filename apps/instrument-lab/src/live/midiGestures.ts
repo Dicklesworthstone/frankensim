@@ -94,6 +94,16 @@ export class MidiGestures {
     return Math.max(this.channels[channel]!.tremolo, this.channels[this.manager(channel)]!.tremolo);
   }
 
+  /** Channel-local CC 4. A pedal may be its own device on an unrelated
+   * channel. CC 36 supplies the fine part when the sender uses both. */
+  foot(channel: number): number {
+    return this.continuous(this.channels[channel]!, 4);
+  }
+
+  private continuous(state: Channel, cc: number): number {
+    return state.wide[cc] ? (state.msb[cc]! * 128 + state.lsb[cc]!) / 16383 : state.msb[cc]! / 127;
+  }
+
   /** General-purpose controls 5–8. As with legato, allow a foot
    * switch on the zone manager to affect each member's next attack. */
   general(channel: number, cc: 80 | 81 | 82 | 83): number {
@@ -172,10 +182,8 @@ export class MidiGestures {
       state.wide[number - 32] = true;
     }
     const pair = number < 64 ? number % 32 : -1;
-    const wide = pair >= 0 && state.wide[pair]
-      ? (state.msb[pair]! * 128 + state.lsb[pair]!) / 16383 : value / 127;
     const control = (name: "modulation" | "breath" | "expression"): void =>
-      this.emit({ kind: "control", channel, control: name, value: wide }, timeStamp);
+      this.emit({ kind: "control", channel, control: name, value: this.continuous(state, pair) }, timeStamp);
     switch (number) {
       case 1: case 33: control("modulation"); return;
       case 2: case 34: control("breath"); return;
