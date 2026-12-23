@@ -26,7 +26,8 @@
 //                   in Hz. Only with one of those two; the page states what it costs in accuracy
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
 //       waitForInput keep a prepared live piece at its initial state until a strike or pedal command
-//       displacement include surface travel [m] at the same sample as each velocity field [m/s]
+//       displacement include surface travel [m] at the same sample as each velocity field [m/s].
+//                    When waiting for input, frame zero is the prepared surface before any strike.
 //       chunk        most frames per audio message (default 128; lane.js)
 //       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
 //                    audio and fields leave this Worker that long before their time (lane.js)
@@ -342,6 +343,18 @@ self.onmessage = async (event) => {
       // kit_levels, so waiting at the keyboard cannot change its initial state.
       let waitingForStrike = !handOver && (m.waitForInput === true
         || (m.piece === 'hihat-closed' && typeof KitPiece.withGas !== 'function'));
+      function sendField(frame) {
+        const v = piece.velocity();
+        const message = { type: 'field', frame, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax };
+        const buffers = [v.buffer];
+        if (m.displacement === true && typeof piece.displacement === 'function') {
+          message.displacement = piece.displacement();
+          buffers.push(message.displacement.buffer);
+        }
+        const send = () => post(message, buffers);
+        if (lane) lane.later(frame, send); else send();
+        forceMax = 0;
+      }
       const engine = {
         idle: () => waitingForStrike || piece.asleep(),
         apply: (e) => {
@@ -409,16 +422,7 @@ self.onmessage = async (event) => {
             fieldNow = true;
           }
           if (fieldNow || (m.displacement === true && !handOver && piece.asleep())) {
-            const v = piece.velocity();
-            const message = { type: 'field', frame: lane ? lane.frame + n : 0, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax };
-            const buffers = [v.buffer];
-            if (m.displacement === true && typeof piece.displacement === 'function') {
-              message.displacement = piece.displacement();
-              buffers.push(message.displacement.buffer);
-            }
-            const send = () => post(message, buffers);
-            if (lane) lane.later(message.frame, send); else send();
-            forceMax = 0;
+            sendField(lane ? lane.frame + n : 0);
           }
           // The lane stops stepping once asleep. Clear the last visible field
           // even if the next periodic status would be several blocks away.
@@ -434,6 +438,7 @@ self.onmessage = async (event) => {
         onProgress: (frame, epoch, busyMs) => post({ type: 'progress', frame, epoch, busyMs }) });
       const xy = piece.surfaceXY();
       post({ type: 'ready', info: JSON.parse(piece.info()), gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused }, [xy.buffer]);
+      if (waitingForStrike && m.displacement === true) sendField(0);
     } else if (!piece || !lane) {
       return;
     } else if (m.type === 'strike') {

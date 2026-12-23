@@ -114,7 +114,6 @@ export class LiveSet{
   }
   get panel(){return this.player.panel;}
   get linked(){return !!this.midi;}
-  get opening(){return this.station==="kit"?1-this.loadOn("hihat")/HIHAT_CLOSED_FORCE_N:0;}
   get soundingFrame(){return this.mix?.frame()??0;}
   handAt(piece:Vessel){return this.wrists.get(piece)?.at(this.soundingFrame)??0;}
   loadOn(p:Voice,frame=this.soundingFrame){
@@ -218,7 +217,8 @@ export class LiveSet{
         // Fields can arrive ahead of the sound. Do not show the impact
         // until the audio clock reaches it. Bound the queue in a hidden tab.
         if(l.pending.length>=8)l.pending.shift();
-        l.pending.push(f);l.asleep=false;
+        l.pending.push(f);
+        if(f.frame>0)l.asleep=false; // frame zero shows the preload without waking the lane
         if(f.force>0)for(let i=this.hits.length-1;i>=0;i--){
           const hit=this.hits[i]!;
           if(hit.piece===piece&&hit.frame<f.frame){
@@ -377,7 +377,7 @@ export class LiveSet{
       while(l.pending.length&&l.pending[0]!.frame<=frame)l.field=l.pending.shift();
       const f=l.field;
       if(!map||!travel||!velocity||!l.ready||!f){
-        if(!l.clear){face.move(null,1);face.colour(null,1);l.clear=true;}
+        if(!l.clear){face.move(null,1);face.colour(null,1);if(piece==="hihat")set.seatHat();l.clear=true;}
         continue;
       }
       if(f===old)continue;
@@ -385,9 +385,9 @@ export class LiveSet{
       l.peak=Math.max(l.peak,map.sample(f.v,velocity));
       map.sample(f.displacement,travel);
       face.move(travel,1);
+      if(piece==="hihat")set.seatHat(travel,true);
       face.colour(velocity,2/l.peak);
     }
-    if(this.station==="kit")set.openHat(.002+.020*this.opening);
   }
   get moving(){
     const frame=this.mix?.frame()??0;

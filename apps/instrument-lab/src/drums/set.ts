@@ -538,10 +538,11 @@ export function buildSet(parent:T.Object3D){
       if(metal){o.userData.plain=plain;o.material=station===active?metal():plain;}
     });
   }
-  // The pair's rims meet when the pedal closes it: both holes sit one rise away from that plane.
+  // The solver's 2 mm opening is face to face. The meshes follow the
+  // midplanes, one half-thickness inside each face (kit::hihat).
   const rims=[rise(c["hat-top"],HOLE),rise(c["hat-bottom"],HOLE)] as const;
-  const openHat=(gap:number)=>{top.g.position.y=rims[0]+gap;bottom.g.position.y=-rims[1];};
-  openHat(.022);
+  const gap=.002,thickness=(c["hat-top"].bow+c["hat-bottom"].bow)/2;
+  top.g.position.y=rims[0]+gap;
   const stands=assemble(g,h=>{
     boom(h,m,places.crash,-.60,-.66,.4);boom(h,m,places.ride,.84,-.62,1.1);
     const at=places.hihat.at;
@@ -607,6 +608,21 @@ export function buildSet(parent:T.Object3D){
   rod.position.copy(places.hihat.at);
   peg(rod,m.chrome,v(0,-.30,0),v(0,.115,0),.0031,.0031,12);
   const clutch=group(top.g);
+  function seatHat(field?:Float32Array,upperOnly=false){
+    // The preload is already in the field. Move the hardware by the
+    // mean travel at the hole, without moving the shell a second time.
+    let centre=0,offset=0;
+    if(field)for(let i=0;i<SPOKES;i++){
+      centre+=field[i]!;
+      // Older live engines send only the upper surface. Draw the lower
+      // at rest or just touching its lowest rim point, without bending it.
+      if(upperOnly)offset=Math.min(offset,gap+field[(RINGS-1)*SPOKES+i]!);
+    }
+    clutch.position.y=centre/SPOKES;
+    rod.position.y=places.hihat.at.y+clutch.position.y;
+    bottom.g.position.y=-rims[1]-thickness+offset;
+  }
+  seatHat();
   peg(clutch,m.felt,v(0,.002,0),v(0,.0095,0),.0155,.0155,20);peg(clutch,m.chrome,v(0,.0097,0),v(0,.042,0),.0082,.0082,18);
   const pedal=kickPedal(g,m);
   const hatBoard=group(g),hat=places.hihat.at;
@@ -633,9 +649,15 @@ export function buildSet(parent:T.Object3D){
     hihat:top.face,splash:splash.face,crash:crash.face,ride:ride.face,"kettle-low":kettles["kettle-low"].batter,"kettle-high":kettles["kettle-high"].batter,
     "bongo-macho":bongos["bongo-macho"].batter,"bongo-hembra":bongos["bongo-hembra"].batter};
   for(const [name,face] of Object.entries(faces))face.mesh.userData.piece=name;
+  function clearSurfaces(){
+    for(const f of [...Object.values(faces),bottom.face,...Object.values(drums).map(d=>d.reso)]){
+      f.move(null,1);f.colour(null,1);
+    }
+    seatHat();
+  }
   const vessels:Partial<Record<Piece,ReturnType<typeof opener>>>={kick:drums.kick.open,snare:drums.snare.open,"tom-12":drums["tom-12"].open,"tom-14":drums["tom-14"].open,
     "kettle-low":kettles["kettle-low"].open,"kettle-high":kettles["kettle-high"].open,"bongo-macho":bongos["bongo-macho"].open,"bongo-hembra":bongos["bongo-hembra"].open};
-  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,floorLegs,pedal,throne,rod,openHat,footOnHat,hatBoard,faces};
+  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,floorLegs,pedal,throne,rod,seatHat,footOnHat,hatBoard,faces,clearSurfaces};
 }
 export type DrumSet=ReturnType<typeof buildSet>;
 

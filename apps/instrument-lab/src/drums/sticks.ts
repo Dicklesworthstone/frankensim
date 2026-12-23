@@ -255,8 +255,12 @@ export class Sticks{
           up,load:h?.load,spread:h?.spread??0,rest,weight:free*support,support};
         continue;
       }
-      // `wield` already seats the outer edge of the head on the contact.
-      const tip=this.place(now??idle,up,v()),normal=this.normal.clone(),other=this.place(next??idle,up,v());
+      // A take has an absolute tip trace. A live stroke instead lands on
+      // the displaced surface, including a hi-hat held down by the pedal.
+      const from=now??idle,to=next??idle;
+      const contact=live?1-smooth(up/wait):0;
+      const heightAt=(s:typeof from)=>up+(contact?contact*this.set.faces[s.piece].lift(s.x,s.y):0);
+      const tip=this.place(from,heightAt(from),v()),normal=this.normal.clone(),other=this.place(to,heightAt(to),v());
       // From drum to drum the hand goes over the rims, not through them.
       const way=Math.min(tip.distanceTo(other),.4),across=Math.abs(other.x-tip.x);
       const arc=share*(1-share);

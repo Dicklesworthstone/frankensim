@@ -68,6 +68,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     force() { return 0; }
     kinetic() { return 0; }
     velocity() { return new Float32Array(1); }
+    displacement() { return Float32Array.of(-this.pedal / 20000); }
   }
   if (!prepare) Object.defineProperty(Piece.prototype, "prepareHiHatPedal", { value: undefined });
   if (features.copy === false) Object.defineProperty(Piece.prototype, "copy", { value: undefined });
@@ -191,6 +192,18 @@ for (const mode of ["direct", "score", "sequence"]) {
     assert.equal(k.sample(700), 280, "same-frame pedal target precedes the next stroke");
   });
 }
+
+test("the live picture starts on the loaded rod before any clock tick or strike", async () => {
+  const k = await kit({ waitForInput: true, displacement: true });
+  const [ready, field] = k.messages;
+  assert.equal(ready.type, "ready");
+  assert.equal(field.type, "field");
+  assert.equal(field.frame, 0);
+  assert.equal(field.displacement[0], Math.fround(-.004));
+  assert.equal(field.force, 0);
+  assert.equal(k.live!.hits, 0);
+  assert.equal(k.live!.asleep(), true);
+});
 
 test("initial pedal settlement preserves custom sources and precedes the benchmark clone", async () => {
   const gas = "mixture 300 80000 mole 2 N2 0.8 CO2 0.2";

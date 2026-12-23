@@ -27,7 +27,7 @@ const features=works.filter(f=>!solved||solved.includes(f.id)),waiting=works.fil
 /** A build without the engine has performances only. */
 const playable=import.meta.env.VITE_LIVE_VERSION!=="none";
 const views:Record<View,[string,string,string,string]>={
-  set:["Set","The whole set","One player","Every head and cymbal moves as it was solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the rest: their pressures add. The snare is solved last, with the sound of the bass drum and the toms falling on it, so its wires buzz along with them."],
+  set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The snare is solved last, with the sound of the bass drum and the toms falling on it, so its wires buzz along with them."],
   player:["Player","The approach","Hands at work","Follow a hand from its lift to the instant the surface takes the load. Change layers to see how the tendons turn the bones. The graph covers the last part of the approach."],
   head:["Head","Stick to surface","How it moves","A struck surface moves in a few shapes at once, each with its own pitch and its own decay. Choose one to see it alone."],
   strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],
@@ -83,7 +83,9 @@ const still=window.matchMedia("(prefers-reduced-motion: reduce)");
 let transport:Transport|undefined,scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
 let feature=features[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,shape=-1,tick=0,loading=false,error="";
 let plotted:{from:number;count:number}|null=null,rounds=0,seat=0;
-let arrows=true,grid=false,contact=true,strikeGain=1,caption=()=>{};
+let arrows=true,grid=false,contact=true,strikeGain=1,hatGain=1,caption=()=>{};
+const studyingHat=()=>piece==="hihat"&&(view==="head"||view==="energy"||view==="strike");
+const magnification=()=>view==="player"||view==="pedal"?1:studyingHat()?hatGain:view==="strike"?strikeGain:gain;
 /** The player's body arrives after the first picture; the music does not wait for it. */
 let player:Player|undefined,company=true;
 const study:Study={detail:"both",layer:"skin"};
@@ -211,21 +213,19 @@ function stems(){
   byId("features").querySelectorAll("button").forEach((b,i)=>pressed(b,features[i]===feature));
 }
 
-function allowed(v:View){
-  const has=(p:Piece)=>!!take()?.motions.has(p);
-  if(v==="wires")return has("snare");
-  if(v==="pedal")return has("hihat");
-  if(v==="air")return !!take()?.meta.pieces.some(p=>p.piece!=="hihat"&&!/crash|ride|splash/.test(p.piece));
-  return true;
-}
 const hollow=(p:Piece)=>!/hihat|crash|ride|splash/.test(p);
+function shows(v:View,p:Piece){
+  if(v==="wires")return p==="snare";
+  if(v==="pedal")return p==="hihat";
+  return v!=="air"||hollow(p);
+}
+const allowed=(v:View)=>!!take()?.meta.pieces.some(h=>shows(v,h.piece));
 function change(v:View){
   if(!transport||live)return;
   if(v==="player"&&picked&&!forDetail().includes(picked))picked=undefined;
   view=v;shape=-1;
-  if(v==="wires")piece="snare";
-  if(v==="pedal")piece="hihat";
-  if(v==="air"&&!hollow(piece))piece=take()!.meta.pieces.find(p=>hollow(p.piece))!.piece;
+  if(!shows(v,piece))piece=take()!.meta.pieces.find(h=>shows(v,h.piece))!.piece;
+  if(v!=="player"&&picked?.piece!==piece)picked=undefined;
   tools();invalidate();
 }
 function shot():Framing{
@@ -300,16 +300,18 @@ function tools(){
       goTo(t.take.motions.get(s.piece)!.gestures[s.n]!.first,false,preparationMs*48);t.play();
     });
     approach.id="approach";approach.hidden=study.detail==="hat";
-  }else if(view!=="spectrum"){
+  }else if(view!=="spectrum"&&view!=="pedal"){
     const l=document.createElement("label"),r=document.createElement("input"),o=document.createElement("output");
-    const size=view==="strike"?strikeGain:gain;
+    const size=magnification();
     r.type="range";r.min="0";r.max="3";r.step=".02";r.value=String(Math.log10(size));o.textContent=size.toFixed(0)+"×";
     r.oninput=()=>{
       const n=10**Number(r.value);
-      if(view==="strike")strikeGain=n;else gain=n;
+      if(studyingHat())hatGain=n;else if(view==="strike")strikeGain=n;else gain=n;
       o.textContent=n.toFixed(0)+"×";invalidate();
     };
-    l.append(view==="strike"?"Enlarge head":"Enlarge",r,o);box.append(l);
+    l.append(studyingHat()?"Enlarge motion":view==="strike"?"Enlarge head":view==="set"&&featureStation()==="kit"?"Enlarge heads":"Enlarge",r,o);box.append(l);
+  }
+  if(view!=="spectrum"&&view!=="player"){
     add("Show player",()=>{company=!company;tools();invalidate();},company);
   }
   byId("spectrum").hidden=view!=="spectrum";
@@ -436,13 +438,16 @@ function dress(set:DrumSet,eye:Camera){
   const t=transport!,sample=t.position();
   const frame:Presentation={caption};
   if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;sticks.take(t.take);known=t.take;}
-  if(known!==t.take){sticks!.take(t.take);known=t.take;for(const f of Object.values(set.faces)){f.move(null,1);f.colour(null,1);}}
-  const enlarge=view==="player"?1:view==="strike"?strikeGain:gain;
+  if(known!==t.take){sticks!.take(t.take);known=t.take;set.clearSurfaces();}
+  const enlarge=magnification();
   for(const [p,m] of t.take.motions){
     const one=shape>=0&&p===piece&&view==="head";
     const under=p==="hihat"?set.bottom.face:p==="kick"||p==="snare"||p==="tom-12"||p==="tom-14"?set.drums[p].reso:undefined;
-    const field=m.displacement(sample,enlarge,one?shape:-1);
+    // The short pedal stroke is larger than the vibrations. Enlarging it
+    // with the drumheads would drive the upper plate through the lower one.
+    const field=m.displacement(sample,p==="hihat"&&!studyingHat()?1:enlarge,one?shape:-1);
     set.faces[p].move(field[0]!,1);if(under&&field[1])under.move(field[1],1);
+    if(p==="hihat")set.seatHat(field[0]);
     const speed=m.velocity(sample,one?shape:-1),k=2/m.fastest;
     set.faces[p].colour(speed[0]!,k);if(under&&speed[1])under.colour(speed[1],k);
     if(p===piece&&view==="head"&&(arrows||grid))frame.field={face:set.faces[p],grid,speed:arrows?speed[0]:undefined,scale:k};
@@ -459,12 +464,11 @@ function dress(set:DrumSet,eye:Camera){
       air.hold(m.head.air.waves,m.meridians);air.paint(m.air(sample),2*m.head.air.peak_rms_pa);
     }
   }
-  set.openHat(.002);
   sticks!.show(t.take,sample,enlarge===1);
   attend(set,sample,eye);
   return frame;
 }
-let known:Take|undefined;
+let known:Take|LiveSet|undefined;
 function attend(set:DrumSet,sample:number,eye:Camera){
   const detail=live?liveStudy:view==="player";
   if(company||detail||live)player?.show(set,sticks!,sample,eye,detail?study:undefined);else player?.hide();
@@ -574,7 +578,7 @@ function perform(station:Station,air=1){
   midi.textContent="MIDI 1.0 and MPE · all inputs";
   const guide=document.createElement("details"),summary=document.createElement("summary"),tips=document.createElement("p");
   summary.textContent="Touch, pedals and MIDI";
-  tips.textContent=(station==="kit"?"General MIDI plays the kit. Try 49 for the crash and 55 for the smaller splash. CC 4 moves the pedal. O opens or closes the hi-hat. The kick pedal strikes just above centre.":
+  tips.textContent=(station==="kit"?"General MIDI plays the kit. Try 49 for the crash and 55 for the smaller splash. CC 4 moves the pedal. O opens or closes the hi-hat. The upper cymbal follows the solve. The picture estimates the lower rim from the upper one. The kick pedal strikes just above centre.":
     (station==="bongos"?"Try 60 and 61 for the two drums. Hold A or 62 to leave the thumb on the macho, then tap S or 64 with two fingertips 2 ms apart.":"A and D play their own kettles. Neighbouring notes alternate drums.")+
     " Press harder after a strike to rest a hand on that head. Choose a drum or both under Damp. Hold O for a touch or use Hand pressure to keep the hand there."+
     (station==="timpani"?" The thumb and index keep the mallet. The other three fingers settle on the head under 5 N. Try damping A while playing D.":""))+
@@ -709,7 +713,7 @@ function paintLive(l:LiveSet){
   write("bearing",loads.map(p=>(p==="hihat"?"Pedal":names[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));
   scene?.frame({framing:liveStudy?framingFor(l.station):viewpoint[l.station],gold:false,sectioned:null,follow:liveStudy?track:undefined},l.moving&&!still.matches,(set,eye)=>{
     if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
-    if(known){known=undefined;for(const f of Object.values(set.faces)){f.move(null,1);f.colour(null,1);}}
+    if(known!==l){known=l;set.clearSurfaces();}
     l.dress(set);sticks!.follow(l);attend(set,0,eye);
   });
   if(l.moving)invalidate();
@@ -717,6 +721,10 @@ function paintLive(l:LiveSet){
 
 function goTo(s:Stroke,play=false,lead=0){
   const t=transport!,m=t.take.motions.get(s.piece)!;
+  // A score click can name a stroke outside the selected view. Inspect
+  // the actual hit instead of reading a cavity, wires or pedal it lacks.
+  if(!shows(view,s.piece))view="strike";
+  if(piece!==s.piece)shape=-1;
   picked=play?undefined:s;piece=s.piece;
   if(view==="player"&&!forDetail().includes(s))study.detail=s.limb==="foot"?"foot":s.limb==="thumb"?"left":s.limb;
   t.seek(Math.max(0,m.starts[s.n]!-lead));
@@ -724,7 +732,8 @@ function goTo(s:Stroke,play=false,lead=0){
   tools();invalidate();
 }
 function neighbour(step:number){
-  const t=transport!,list=view==="player"?forDetail():t.take.meta.strokes,sample=t.position(),s=picked??current(sample);
+  const t=transport!,sample=t.position(),s=current(sample);
+  const list=view==="player"?forDetail():t.take.meta.strokes.filter(h=>shows(view,h.piece));
   if(!list.length)return;
   if(t.playing)t.pause();
   goTo(list[clamp((s?list.indexOf(s):-1)+step,0,list.length-1)]!);

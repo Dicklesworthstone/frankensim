@@ -117,7 +117,8 @@ test("Every live snare velocity makes a different launch, including the quietest
 
 test("A MIDI chord survives an audio quantum and a staggered hit keeps its delay",()=>{
   const clock=new StrokeClock();
-  const first=clock.at(1024,100.1,100);
+  const first=clock.at(1023.9999999999999,100.1,100);
+  assert.equal(first,1275);
   assert.equal(clock.at(1152,101.3,100),first);
   assert.equal(clock.at(1152,101.6,101),first+48);
   assert.equal(clock.at(1152,102.9,102.5),first+120);
@@ -125,6 +126,7 @@ test("A MIDI chord survives an audio quantum and a staggered hit keeps its delay
   assert.equal(clock.at(1152,90100,90100),1152+256);
   assert.equal(clock.at(8192,90101,90000),8192+16);
   assert.equal(clock.at(8192,90102),8192+256);
+  assert.equal(clock.at(236543.99999999997,90103),236800);
 });
 
 test("One action at an exact frame or a pair of distinct impacts",()=>{

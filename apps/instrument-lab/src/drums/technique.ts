@@ -78,6 +78,9 @@ const rate=48000;
 export class StrokeClock{
   private offset=NaN;
   at(horizon:number,now:number,stamp?:number){
+    // AudioContext.currentTime is in seconds. Converting it back to
+    // samples can leave a boundary just below its integer frame.
+    horizon=Math.round(horizon);
     const target=horizon+256;
     if(!stamp||!Number.isFinite(stamp)||stamp>now)return target;
     const tick=Math.round(stamp*rate/1000);
