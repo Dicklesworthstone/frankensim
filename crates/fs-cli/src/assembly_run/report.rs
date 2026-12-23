@@ -1013,8 +1013,6 @@ pub(crate) struct AssemblyReportInputs<'a> {
     pub(crate) probes: &'a [EvaluatedProbe],
     pub(crate) qoi_budget: Option<(ContentHash, &'a EvaluatedQoiBudget)>,
     pub(crate) stage_receipts: &'a [(&'static str, u32, ContentHash, String)],
-    /// Interfaces whose joint card was measured between other materials.
-    pub(crate) joint_substitutes: &'a BTreeMap<String, String>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1164,13 +1162,6 @@ pub(crate) fn build_assembly_report(
                 }
             }
         }
-    }
-    for (name, why) in inp.joint_substitutes {
-        report = report.with_no_claim(NoClaimItem {
-            component: format!("interface:{name}"),
-            status: "Substitute card".to_string(),
-            statement: why.clone(),
-        });
     }
     let no_claim_stmt = if inp.qoi_budget.is_some() {
         "8-term QoI uncertainty budget evaluated; unmeasured terms remain NO-DATA and authority remains Estimate without external validation"
