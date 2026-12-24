@@ -147,6 +147,32 @@ test("a shorter cymbal time step keeps the heard attacks, grids and initial peda
     t.piece==="snare"?t:{...t,reduction:{...t.reduction,slowestClockHz:48000}})});
 });
 
+test("full-rate snare and cymbals switch independently and can compare in reverse",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
+  kit.fastCymbals=true;kit.wireLoad=.16;kit.press(12);
+  for(const piece of ["kick","snare","ride","hihat"] as const)
+    kit.hits.push({piece,frame:0,x:.04,y:0,v:2} as Hit);
+  const initial=kit.phrase().live;
+  kit.toggleRate("snare");
+  const snare=kit.phrase().live;
+  assert.deepEqual(snare.tracks,initial.tracks.map(t=>t.piece==="snare"?
+    {...t,reduction:{slowestClockHz:48000,airReach:9}}:t));
+  kit.toggleRate("cymbals");
+  const {trial,live}=kit.phrase();
+  assert.deepEqual(live.tracks.map(t=>t.reduction.slowestClockHz),[12000,48000,48000,48000]);
+  assert.deepEqual([trial!.from,trial!.to],[48000,24000]);
+  assert.deepEqual(trial!.request,snare);
+  const other=new LiveSet("kit",noop,noop,noop,1,true);
+  other.inherit(kit);other.wires(false);
+  assert.equal(other.minimumRate("snare"),48000);
+  assert.equal(other.minimumRate("ride"),48000);
+  other.toggleRate("snare");assert.equal(other.minimumRate("snare"),16000);
+  assert.equal(kit.minimumRate("snare"),48000);
+  const a={wire:.16,hz:16000},b={...a,hz:48000};
+  const prior=(next:typeof a)=>compareLoads([a],next,t=>t.wire,undefined,undefined,t=>t.hz);
+  assert.equal(prior(b),a);assert.equal(prior({...b,wire:0}),undefined);
+});
+
 test("omitting cymbal peak searches leaves every plotted bin unchanged",()=>{
   const pulse=new Float32Array(RATE/2);
   pulse[3250]=1;pulse[3276]=-.7;

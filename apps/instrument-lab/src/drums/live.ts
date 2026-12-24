@@ -50,6 +50,7 @@ const cards:Record<KitVoice,{striker?:readonly number[]}>={
 export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
 export const closeness=(s:Station)=>cast(s).map(p=>({piece:p as Piece,...detail.pieces[p] as Closeness}));
 const vessel=(v:Voice):v is Vessel=>v in vessels;
+const hatOrRide=(p:string)=>p==="hihat"||p==="ride";
 // The same spatial refinement for an isolated strike and a passage.
 // Keep the snare's wire settling and enclosed air small enough for one browser.
 const finerGrid=(p:Piece|"snare-off")=>p==="snare"||p==="snare-off"?4:vessel(p)?1.2:p.startsWith("tom-")?1.4:2;
@@ -143,6 +144,7 @@ export class LiveSet{
   private readonly wrists=new Map<Voice,Bearing>();
   private readonly lanes=new Map<Voice,Lane>();
   private coarse=false;
+  private fullRate={snare:false,cymbals:false};
   private closed=false;
   private pressed:number;
   private sweep=false;
@@ -260,6 +262,7 @@ export class LiveSet{
     if(this.station==="kit"&&previous.station==="kit"){
       this.panel.wires=previous.panel.wires;
       this.preload=previous.preload;
+      this.fullRate={...previous.fullRate};
       this.pulls=new Map(previous.pulls);
       this.press(previous.manual);
     }else if(this.station===previous.station){
@@ -364,6 +367,17 @@ export class LiveSet{
     this.coarse=on;
     this.rebuild(["hihat","ride"]);
   }
+  /** Keep the live meshes and air modes. Only these workers restart. */
+  toggleRate(group:"snare"|"cymbals"){
+    if(this.closed||this.station!=="kit")return;
+    this.fullRate[group]=!this.fullRate[group];
+    this.rebuild(group==="snare"?["snare"]:["hihat","ride"]);
+  }
+  minimumRate(piece:Voice){
+    const full=piece==="snare"?this.fullRate.snare:hatOrRide(piece)&&this.fullRate.cymbals;
+    return full?48000:detail.pieces[piece].clockHz;
+  }
+  solverRate(piece:Voice){return this.lanes.get(piece)?.ready?.info.rate??this.minimumRate(piece);}
   /** Only the visitor can trade spatial detail for speed. Keep the two
    * plates, pedal load, material, time step and common pressure gain. */
   spacing(piece:Voice){
@@ -397,11 +411,11 @@ export class LiveSet{
     const off=piece==="snare"&&!this.panel.wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
-    const {clockHz,airReach}=detail.pieces[piece];
+    const {airReach}=detail.pieces[piece];
     const name=off?"snare-off" as const:piece;
     return {piece:name,scale:this.spacing(piece),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
-      reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
+      reduction:{slowestClockHz:this.minimumRate(piece),airReach:fill==="helium"?undefined:airReach??undefined},
       ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):skins[piece],gasRecord}:
         {cards:{...cards[piece],strandLoadPerM:piece==="snare"&&!off?this.preload:undefined,
           headTensions:hasHeads(piece)&&this.pulls.has(piece)?this.tensions(piece):undefined,
@@ -439,13 +453,13 @@ export class LiveSet{
     // Every pass uses this snapshot, even if the pedal has since moved.
     // As in compareGrids, omit the live clock and air reductions on finer grids.
     const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:undefined}))};
-    // Keep the grid and 48 kHz output fixed. Halve only the integration step.
-    const cymbal=(p:string)=>p==="hihat"||p==="ride";
-    const first=Math.min(pedal,hits.find(h=>cymbal(h.piece))?.frame??Infinity);
+    // Keep the grid and 48 kHz output fixed. Compare either live setting to the other.
+    const from=this.minimumRate("hihat"),to=from===48000?24000:48000;
+    const first=Math.min(pedal,hits.find(h=>hatOrRide(h.piece))?.frame??Infinity);
     // With just a foot, the opening can precede the closure by more
     // than the entire analysis window. Measure from the final move.
-    const trial=Number.isFinite(first)?{at:(hits.length?first:last)-start,request:{...live,tracks:tracks.map(t=>
-      cymbal(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:48000}}:t)}}:undefined;
+    const trial=Number.isFinite(first)?{from,to,at:(hits.length?first:last)-start,request:{...live,tracks:tracks.map(t=>
+      hatOrRide(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:to}}:t)}}:undefined;
     return {live,finer,trial,count:hits.length};
   }
   solvePhrase(request:ReturnType<LiveSet["phrase"]>["live"|"finer"]){

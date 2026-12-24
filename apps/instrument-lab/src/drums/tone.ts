@@ -20,15 +20,15 @@ export function mismatch(a:StrokeInput,b:StrokeInput,variable:"assembly"|"pedal"
 }
 
 /** Keep two setups per material. Only one of the wire/pedal load,
- * material, batter tension or resonant tension may change in a comparison. */
+ * material, either head tension or solver rate may change in a comparison. */
 export function compareLoads<T>(past:T[],now:T,read:(t:T)=>number|undefined,gold:(t:T)=>boolean=()=>false,
-  tensions:(t:T)=>readonly [number,number]|undefined=()=>undefined){
+  tensions:(t:T)=>readonly [number,number]|undefined=()=>undefined,rate:(t:T)=>number|undefined=()=>undefined){
   const load=read(now);
   if(load===undefined)return;
   const a=tensions(now);
   const changes=(t:T)=>{
     const b=tensions(t);
-    return Number(gold(t)!==gold(now))+Number(read(t)!==load)+
+    return Number(gold(t)!==gold(now))+Number(read(t)!==load)+Number(rate(t)!==rate(now))+
       Number(a?.[0]!==b?.[0])+Number(a?.[1]!==b?.[1]);
   };
   const other=past.find(t=>changes(t)===1);

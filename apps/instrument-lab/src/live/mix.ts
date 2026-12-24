@@ -284,6 +284,8 @@ export interface KitReady {
   /** Additional contact bodies accepted by this engine and piece. */
   strikers?: string[];
   info: { piece: string; gridScale: number; radius: number; surfaceNodes: number; h: number; bodies: { name: string; nodes: number; h?: number; facing?: number }[];
+    /** Integration rate in Hz, which can exceed the requested minimum. */
+    rate?: number;
     gas?: { temperatureK: number; pressurePa: number; densityKgM3: number; soundSpeedMps: number; sourceSpecies?: number };
     materials?: KitMaterialInfo | null;
     /** A drum's head-loss receipt: preset fit, stated unknown, or remaining unknown edge loss; null for cymbals. */

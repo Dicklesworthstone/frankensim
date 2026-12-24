@@ -549,7 +549,8 @@ const volumeSetting=()=>(input("volume").valueAsNumber/100)**1.6;
 let volume=volumeSetting(),muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];load:number|undefined};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];load:number|undefined;rate:number};
+const kHz=(hz:number)=>`${hz/1000} kHz`;
 const samples=new Map<Piece,Capture[]>();
 const repeatable=new Map<Station,Hit>();
 // Compare the same piece on the same spatial grid, even after a station change.
@@ -714,13 +715,14 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   void l.start(liveLevel()).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
   if(midiWanted!==false)l.autoConnect();
 }
+const timingTitle=(station:Station)=>station==="kit"?"Solver rates and device speed":"Can my device keep up?";
 /** Describe the running workers, including time lost after the samples leave them. */
 function timing(l:LiveSet){
   const box=document.createElement("details"),title=document.createElement("summary");
   const note=document.createElement("p"),table=document.createElement("table");
-  box.id="timing";title.textContent="Can my device keep up?";
+  box.id="timing";title.textContent=timingTitle(l.station);
   note.textContent="At 1× the solver takes one second to produce a second of sound. Higher is faster. Lost sound counts audio that arrived late or was skipped since each piece started."+
-    (l.station==="kit"?" Turn on Faster cymbals to restart just the hi-hat and ride with fewer grid points. Their tone may change. Both still run at 24 kHz.":"");
+    (l.station==="kit"?" Faster cymbals uses fewer grid points on the hi-hat and ride at either rate.":"");
   table.innerHTML="<tr><th>Piece<th>Solve rate<th>Lost sound</tr>";
   const rows=l.timing().map(({piece})=>{
     const row=table.insertRow();
@@ -735,7 +737,21 @@ function timing(l:LiveSet){
     if(row.lost.textContent!==missed)row.lost.textContent=missed;
   });
   box.ontoggle=()=>{l.onTiming=box.open?refresh:undefined;if(box.open)refresh();};
-  box.append(title,note,table);
+  box.append(title);
+  if(l.station==="kit"){
+    const advice=document.createElement("p"),rates=document.createElement("div");
+    advice.textContent="The snare starts at 16 kHz, the hi-hat and ride at 24 kHz. Raise either minimum and strike again to compare on the same grid. Only those pieces restart. Turn it off if you hear gaps.";
+    rates.className="bodyTools";
+    for(const [group,name,piece] of [["snare","Snare","snare"],["cymbals","Hi-hat and ride","hihat"]] as const){
+      const b=document.createElement("button");
+      b.id=group+"48";b.textContent=name+" · 48 kHz";
+      const show=()=>pressed(b,l.minimumRate(piece)===48000);
+      b.onclick=()=>{l.toggleRate(group);show();};
+      show();rates.append(b);
+    }
+    box.append(advice,rates);
+  }
+  box.append(note,table);
   const display=document.createElement("button"),help=document.createElement("p");
   const show=()=>{
     display.hidden=help.hidden=!scene?.canSwitch;
@@ -989,7 +1005,7 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
   bar.className="bodyTools replays";status.role="status";
   const idle="Solve last strokes";action.textContent=idle;
   const compare=document.createElement("button");
-  compare.textContent="Double the cymbal rate";compare.type="button";
+  compare.type="button";
   const finer=document.createElement("button");
   finer.textContent="Solve on finer grids";finer.type="button";
   bar.append(action);box.append(title,note,bar,status);
@@ -1016,18 +1032,22 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
         if(m.type==="phrase"){
           const count=take.count?`${take.count} ${take.count===1?"strike":"strikes"}`:"Pedal only";
           if(!baseline){
-            const rate=trial?" The hi-hat and ride use 24,000 steps per second. You can double their rate alone.":"";
+            const rate=trial?` Hi-hat and ride set to ${kHz(trial.from)}. Compare ${kHz(trial.to)} on the same grids.`:"";
             stop(`${count} · live grids · 48 kHz.${rate} Finer grids also restore the full clock and air settings. Allow up to two minutes.`);
-            bar.append(listen(trial?"24 kHz solve":"live grids",m.samples));
-            if(trial){bar.append(compare);compare.onclick=()=>solve(take,m.samples);}
+            bar.append(listen(trial?kHz(trial.from)+" solve":"live grids",m.samples));
+            if(trial){
+              compare.textContent=trial.to===48000?"Double the cymbal rate":"Compare cymbals at 24 kHz";
+              bar.append(compare);compare.onclick=()=>solve(take,m.samples);
+            }
             bar.append(finer);finer.onclick=()=>solve(take,m.samples,true);
           }else{
-            const change=refine?"Finer grids, same inputs.":take.count?"Smaller steps for the hi-hat and ride.":"Twice as many steps for the hi-hat.";
+            const rates=refine?undefined:trial;
+            const change=rates?`${take.count?"Hi-hat and ride":"Hi-hat"} set to ${kHz(rates.to)}.`:"Finer grids, same inputs.";
             stop(`${count} · ${change} Both versions play at 48 kHz.`);
             const button=refine?finer:compare;
-            button.onclick=null;bar.replaceChild(listen(refine?"finer grids":"48 kHz solve",m.samples),button);
+            button.onclick=null;bar.replaceChild(listen(rates?kHz(rates.to)+" solve":"finer grids",m.samples),button);
             const at=refine&&take.count?0:trial?.at??0;
-            const bands=bandTable([[refine?"Live":"24 kHz",baseline.subarray(at)],[refine?"Finer":"48 kHz",m.samples.subarray(at)]]);
+            const bands=bandTable([[rates?kHz(rates.from):"Live",baseline.subarray(at)],[rates?kHz(rates.to):"Finer",m.samples.subarray(at)]]);
             const interval=!take.count?"250 ms from the last pedal move":refine?"first 250 ms on each grid":"250 ms from the first pedal move, hi-hat or ride strike";
             bands.caption!.textContent=`Mix · ${interval} · power above 30 Hz`;
             box.append(bands);
@@ -1091,7 +1111,8 @@ function hear(station:Station,l:LiveSet){
     // A late result is still a valid reference for its own instrument.
     const setting=l.setting(p),tension=setting===undefined?undefined:l.range.tension(setting);
     const pull=l.canTune?l.tensions(p):undefined;
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,load,setting,tension,wire,pull};
+    const rate=l.solverRate(p);
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,load,setting,tension,wire,pull,rate};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
@@ -1100,7 +1121,7 @@ function hear(station:Station,l:LiveSet){
       samples.set(p,past);
     }else{
       const key=p+":"+l.spacing(p),past=kitTrials.get(key)??[];
-      before=compareLoads(past,now,t=>t.wire??t.load,t=>t.gold,t=>t.pull);
+      before=compareLoads(past,now,t=>t.wire??t.load,t=>t.gold,t=>t.pull,t=>t.rate);
       kitTrials.set(key,past);
     }
     if(!show)return;
@@ -1119,27 +1140,30 @@ function hear(station:Station,l:LiveSet){
     const changed=pull&&before?.pull?(pull[0]!==before.pull[0]?0:pull[1]!==before.pull[1]?1:undefined):undefined;
     const dial=(pair:readonly [number,number])=>Math.round(pair[changed!])+" N/m";
     drawTone(canvas,tone,before?.tone);
-    const label=handChanged?damper(l.wholeHand):changed!==undefined?dial(pull!):alloys?material(l.gold):hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
+    const rateChange=station==="kit"&&before&&before.rate!==rate?before:undefined;
+    const label=rateChange?kHz(rate):handChanged?damper(l.wholeHand):changed!==undefined?dial(pull!):alloys?material(l.gold):hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
     const otherWires=wireLabel(before?.wire??0);
     const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
-    const other=handChanged?damper(!l.wholeHand):changed!==undefined?dial(before!.pull!):alloys?material(!l.gold):hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
+    const other=rateChange?kHz(rateChange.rate):handChanged?damper(!l.wholeHand):changed!==undefined?dial(before!.pull!):alloys?material(!l.gold):hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
     if(before)review.append(listen(other,before.pressure));
     bands.hidden=!plate&&p!=="snare";
     if(!bands.hidden)bands.replaceChildren(bandTable(before?[[label,pressure],[other,before.pressure]]:[[label,pressure]]));
+    const clockNote=rateChange?`Blue shows the same strike at ${other} on the same grid.`:"";
     if(plate){
-      const note=reason||(alloys?`Blue shows the same strike on ${other}.`:hat?(load===undefined?"The pedal moved. Try a steady load.":before?
+      const note=reason||clockNote||(alloys?`Blue shows the same strike on ${other}.`:hat?(load===undefined?"The pedal moved. Try a steady load.":before?
         `Blue shows the same strike at ${other}.`:"Change foot pressure, then strike again to compare."):
         "Strike near the edge and then near the bell. Watch the centre of the spectrum move.");
       const grid=hat||p==="ride"?(l.fastCymbals?" · faster grid":" · standard grid"):"";
-      text.textContent=`${names[p]}${grid} · ${note}`;return;
+      text.textContent=`${names[p]}${grid} · ${kHz(rate)} steps · ${note}`;return;
     }
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
-    const name=station==="kit"?(wire!==undefined?"Snare · "+wireLabel(wire):names[p])+pullLabel(pull):`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
+    const name=station==="kit"?(wire!==undefined?"Snare · "+wireLabel(wire)+" · "+kHz(rate)+" steps":names[p])+pullLabel(pull):`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
     if(reason)hint=" "+reason;
+    else if(clockNote)hint=" "+clockNote;
     else if(load===undefined)hint=" The hand pressure changed during this strike. Hold it steady to compare.";
     else if(handChanged)hint=load?` Blue shows the same strike damped with the ${other} at ${unit(load,"N")}.`:" Set a steady hand pressure, then compare the two grips.";
     else if(changed!==undefined)hint=` Blue shows the same stroke with the ${changed===0?"struck":"opposite"} head at ${other}.`;
@@ -1194,12 +1218,14 @@ function preparing(){
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>liveNames[p]),slow=live.slow;
-  const suggest=!live.fastCymbals&&(slow.includes(names.hihat)||slow.includes(names.ride));
+  const cymbals=slow.includes(names.hihat)||slow.includes(names.ride);
+  const high=cymbals&&live.minimumRate("hihat")===48000||slow.includes(names.snare)&&live.minimumRate("snare")===48000;
   const preparing=live.prepared+live.problems.size<live.count;
   write("ready",[preparing?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:
     live.prepared?"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.":"The instruments could not start.",
     bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:"",
-    suggest?"Try Faster cymbals below the kit.":slow.length&&scene?.studio?"Try WebGL 2 under “Can my device keep up?”":""].filter(Boolean).join(" "));
+    high?`Try turning off 48 kHz under “${timingTitle(live.station)}”.`:cymbals&&!live.fastCymbals?"Try Faster cymbals below the kit.":
+      slow.length&&scene?.studio?`Try WebGL 2 under “${timingTitle(live.station)}”`:""].filter(Boolean).join(" "));
   for(const b of padBar.querySelectorAll<HTMLButtonElement>("button[data-key]")){
     const k=b.dataset.key!,p=pads[live.station].find(q=>q.key===k);
     b.disabled=p?!live.has(p.piece):live.station==="kit"?!live.has("hihat"):!live.prepared;
