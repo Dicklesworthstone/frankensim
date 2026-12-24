@@ -19,7 +19,7 @@ type Source={
 };
 const [loadRenderer]=Object.values(import.meta.glob<Source>("../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
-export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"cymbals"|"timpani"|"bongos"|
+export type Framing="set"|"kit"|"seat"|"snare"|"wires"|"kick"|"toms"|"hihat"|"pedal"|"cymbals"|"timpani"|"bongos"|
   "batter"|"tom-12"|"tom-14"|"kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra"|
   "drummer"|"timpanist"|"bongosero"|"hands"|"mallets"|"palms"|"left"|"right"|"fingers"|"thumb"|"foot"|"hat";
 type Shot={focus:T.Vector3;span:number;width:number;yaw:number;tilt:number;angle:number};
@@ -42,6 +42,8 @@ const shots:Record<Framing,Shot>={
   "bongo-hembra":head("bongo-hembra",.26,3.42,.65),
   toms:shot(.18,.66,-.17,.76,1.02,.52,.66,28),
   hihat:shot(-.555,.84,-.05,.30,.52,.55,.22,25),
+  // Look through the gap at rim height so a real 2 mm opening is visible.
+  pedal:{...head("hihat",.24,.14,0),width:.44},
   cymbals:shot(.08,1.05,-.45,.74,1.52,.10,.86,30),
   timpani:shot(-1.70,.52,-.02,1.06,1.82,2.70,.50,28),
   bongos:shot(1.425,.855,.02,.36,.58,2.62,.45,27),

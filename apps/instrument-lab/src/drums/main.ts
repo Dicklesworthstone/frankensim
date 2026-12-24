@@ -232,7 +232,7 @@ function shot():Framing{
   if(view==="player")return framingFor(featureStation());
   if(view==="set"||view==="spectrum")return feature.framing;
   if(view==="wires")return "wires";
-  if(view==="pedal")return "hihat";
+  if(view==="pedal")return "pedal";
   if(view==="strike"||view==="head"){
     if(piece==="kick")return "batter";
     if(piece==="tom-12"||piece==="tom-14"||piece==="kettle-low"||piece==="kettle-high"||piece==="bongo-macho"||piece==="bongo-hembra")return piece;
@@ -794,7 +794,7 @@ function wire(){
   document.addEventListener("visibilitychange",()=>{if(document.hidden)lift();});
   addEventListener("pagehide",()=>{if(live)leave();});
   byId("stage").addEventListener("pointerdown",e=>{
-    if(!live||!scene||e.button)return;
+    if(!live||!scene||e.button||e.shiftKey)return;
     const at=scene.pick(e.clientX,e.clientY);
     if(!at||!live.has(at.piece))return;
     e.stopPropagation();e.preventDefault();
@@ -804,6 +804,10 @@ function wire(){
   addEventListener("keydown",e=>{
     const el=e.target as HTMLElement;
     if(!transport&&!live||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
+    if(e.code==="Escape"&&document.body.classList.contains("wide")){
+      if(!e.repeat)button("wide").click();
+      return;
+    }
     if(live){
       const pad=el.closest?.<HTMLButtonElement>("#pads button[data-key]");
       const activation=pad&&(e.code==="Space"||e.key==="Enter");
@@ -819,7 +823,7 @@ function wire(){
     else if(e.code==="ArrowLeft"||e.code==="ArrowRight"){
       if(el instanceof HTMLInputElement&&el.id!=="seek")return;
       e.preventDefault();const d=e.code==="ArrowLeft"?-1:1;if(e.shiftKey)neighbour(d);else step(d);
-    }else if(e.code==="Escape"&&document.body.classList.contains("wide"))button("wide").click();
+    }
   });
   new ResizeObserver(invalidate).observe(byId("workspace"));
 }
