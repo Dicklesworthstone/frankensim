@@ -312,7 +312,7 @@ function tools(){
     write("lesson",study.detail==="figure"?"Watch the shoulders turn and the arms reach. Drag to see the other side. Choose a hand or foot to see its tendons and bones.":
       study.detail==="hat"?"The left foot pulls the two cymbals together. Read the force on the rod alongside the contact between the cymbals. The ankle follows the pedal.":
       study.detail==="foot"?"The ball of the foot compresses against the pedal. A quarter of the beater’s travel is felt at the foot. The graph follows the beater until it reaches the film.":
-      featureStation()==="bongos"?"The left thumb rests on the small head to shorten its ring. Two fingertips can land just 2 ms apart. The right hand answers near the rim. Watch the approach, then inspect the contact.":
+      featureStation()==="bongos"?"The left thumb rests on the small head to shorten its ring. The fingertips land a few milliseconds apart. The right hand answers near the rim. Watch the approach, then inspect the contact.":
       "The fingers close against the thumb and turn the shaft. The tip outruns the hand. Watch the approach, then inspect the contact to see how the stroke ends.");
     const approach=add("Watch approach",()=>{
       const t=transport!,s=current(t.position());if(!s)return;
@@ -658,6 +658,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     " Shift accents a stroke. Select Roll and hold a key or pad. A flam leads with a soft grace stroke. A double uses one hand twice. CC 92 sets the roll speed, CC 68 selects doubles, sustain holds a roll, and CC 74 moves from centre to edge. Bend moves around the head. The head moves at true scale. Orange marks motion outwards, blue inwards. The peak in newtons comes from the contact solve.";
   guide.append(summary,tips);
   if(station==="kit"){const note=document.createElement("p");note.id="lowerMotion";guide.append(note);}
+  if(station==="bongos"){const note=document.createElement("p");note.id="handModels";guide.append(note);}
   const pose=document.createElement("div"),played=document.createElement("output");
   pose.id="liveView";bodyTools(pose,station,true);played.id="liveStroke";played.setAttribute("aria-live","off");
   const contact=document.createElement("output");contact.id="bearing";contact.setAttribute("aria-live","off");
@@ -980,6 +981,7 @@ function preparing(){
       :"On this engine the wires affect the sound but stay still in the picture.";
     write("lowerMotion",[hat,snare].filter(Boolean).join(" "));
   }
+  if(live.station==="bongos")write("handModels",live.handModels);
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;

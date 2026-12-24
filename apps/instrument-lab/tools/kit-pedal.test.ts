@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { pressureGain, settleSnare } from "../public/live/kit/levels.js";
+import { bongoStriker, bongoStrikers } from "../src/drums/technique.ts";
 
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
 async function kit(options: Record<string, unknown> = {}, prepare = true,
-  features: { filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number; lower?: boolean } = {}) {
+  features: { strikers?: boolean; filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number; lower?: boolean } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
   let source: unknown;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
@@ -30,6 +31,20 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
       const p = new Piece(args[0], args[1]); p.inputs = args.slice(2); return p;
     }
     static fromCards = Piece.withGas;
+    static fromDescription = Piece.withGas;
+    extra = new Map<number, number>();
+    masses: number[] = [];
+    addStriker(data: Float64Array) {
+      assert.ok(data instanceof Float64Array);
+      const handle = this.extra.size + 10 * instances.indexOf(this);
+      this.extra.set(handle, data[0]!);
+      return handle;
+    }
+    strikeBy(id: number) {
+      assert.ok(this.extra.has(id));
+      this.masses.push(this.extra.get(id)!);
+      this.strike();
+    }
     static withMaterials = Piece.withGas;
     static withGasSources = Piece.withGas;
     static withMaterialsStatedUnknownFilmLoss = Piece.withGas;
@@ -45,6 +60,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     copy() {
       const p = new Piece(this.name, this.scale);
       p.copiedFrom = this;
+      p.extra = new Map(this.extra);
       p.preload = this.preload;
       p.pedal = this.pedal; p.inputs = this.inputs; p.factory = this.factory; p.filmCurve = this.filmCurve; return p;
     }
@@ -78,6 +94,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     bodyVelocity(i: number) { return Float32Array.of(0, (i-1)*this.hits); }
     bodyDisplacement(i: number) { return Float32Array.of(0, i===2 ? -this.pedal / 40000 : i*.0001); }
   }
+  if (!features.strikers) for (const method of ["addStriker", "strikeBy"]) Object.defineProperty(Piece.prototype, method, { value: undefined });
   if (!features.lower) Object.defineProperty(Piece.prototype, "bodyXY", { value: undefined });
   if (!prepare) Object.defineProperty(Piece.prototype, "prepareHiHatPedal", { value: undefined });
   if (features.copy === false) Object.defineProperty(Piece.prototype, "copy", { value: undefined });
@@ -157,6 +174,31 @@ test("both comparison grids settle under the captured pedal load without touchin
     assert.equal(k.live!.pedal, 80);
     assert.equal(k.live!.hits, 0);
   }
+});
+
+test("the index, thumb and delayed fingertip pair use the chosen bodies on every grid", async () => {
+  const setup = { piece: "bongo-macho", description: "film", hihatPedal: undefined, strikers: bongoStrikers };
+  for (const copy of [true, false]) {
+    const k = await kit({ ...setup, waitForInput: true, aheadFrames: 8000 }, true, { strikers: true, copy });
+    assert.deepEqual([...k.messages.find(m => m.type === "ready").strikers], ["index", "tip", "thumb"]);
+    const base = { x: 0, y: 0, speed: 2 };
+    await k.send({ type: "strike", ...base, frame: 512, striker: bongoStriker("finger") });
+    await k.send({ type: "score", events: [
+      { ...base, frame: 1200, striker: bongoStriker("thumb") },
+      { ...base, frame: 2400, striker: bongoStriker("pair"), second: { x: .018, y: 0, offset: 96 } },
+    ] });
+    k.clock();
+    assert.deepEqual(k.live!.masses, [.0074, .022, .0061, .0061]);
+    await k.send({ type: "compare", ...setup, scale: 3, finer: 1.2, x: 0, y: 0, v: 2,
+      striker: "tip", pair: { x: .018, y: 0, at: 96, v: 2 } });
+    assert.equal(k.messages.at(-1).type, "trial");
+    for (const p of k.instances.slice(-2)) assert.deepEqual(p.masses, [.0061, .0061]);
+  }
+  const old = await kit(setup);
+  assert.equal(old.messages.find(m => m.type === "ready").strikers, undefined);
+  await old.send({ type: "compare", ...setup, scale: 3, finer: 1.2, x: 0, y: 0, v: 2, striker: "thumb" });
+  assert.match(old.messages.at(-1).message, /No striker named thumb/);
+  assert.ok(old.instances.at(-1)!.freed);
 });
 
 test("a running worker receives both pads before it can step past the second one", async () => {

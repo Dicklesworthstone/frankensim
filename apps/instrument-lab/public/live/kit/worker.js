@@ -48,7 +48,9 @@
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
 //   {type:'strike', x, y, speed, frame?, takeId?, second?:{x,y,offset}}   metres, m/s, offset in samples after contact
-//   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, hihatPedal?, ...}  isolated worker only
+//   strikers?       named additional contact bodies, registered once per model. Ready lists the installed names.
+//   striker?        name for this strike, including later contacts of the same gesture. Omit for the card's own probe.
+//   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, striker?, hihatPedal?, ...}  isolated worker only
 //       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
 //                    Multiple contacts of one stroke share the id and the first contact's onset.
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
@@ -99,6 +101,26 @@ const BURST_N = 32;
 let burst = null;
 
 const post = (m, t) => self.postMessage(m, t ?? []);
+
+// Handles belong to a particular construction. A coarser or finer grid
+// registers its own, as does a rebuild on an engine without copy().
+function installStrikers(p, definitions) {
+  const handles = new Map();
+  if (!definitions || (!p.addStriker && !p.strikeBy)) return handles;
+  if (typeof p.addStriker !== 'function' || typeof p.strikeBy !== 'function') {
+    throw new Error('This kit engine has incomplete support for extra strikers.');
+  }
+  for (const [name, values] of Object.entries(definitions)) {
+    handles.set(name, p.addStriker(Float64Array.from(values)));
+  }
+  return handles;
+}
+
+function strike(p, handles, name, x, y, speed) {
+  if (name === undefined) return p.strike(x, y, speed);
+  if (!handles.has(name)) throw new Error(`No striker named ${name} on this piece.`);
+  p.strikeBy(handles.get(name), x, y, speed);
+}
 
 // How fast `p` runs: one stroke, then 128-frame blocks until `benchMs` after it, at most 0.4 s of wall time.
 // The first quarter is not timed: the first touch of every buffer, and V8 still optimizing. `p` is freed.
@@ -317,13 +339,14 @@ async function compareGrids(m) {
     try {
       const samples = new Float32Array(24000);
       let peak = 0, next = 0;
-      p.strike(m.x, m.y, m.v);
+      const handles = installStrikers(p, m.strikers);
+      strike(p, handles, m.striker, m.x, m.y, m.v);
       for (let at = 0; at < samples.length;) {
         if (at >= next) {
           post({ type: 'solving', grid, at });
           next += 4800;
         }
-        if (at === m.pair?.at) p.strike(m.pair.x, m.pair.y, m.pair.v);
+        if (at === m.pair?.at) strike(p, handles, m.striker, m.pair.x, m.pair.y, m.pair.v);
         const end = m.pair?.at > at ? m.pair.at : samples.length;
         const n = Math.min(128, samples.length - at, end - at);
         samples.set(p.render(n, sensitivity), at);
@@ -364,6 +387,7 @@ self.onmessage = async (event) => {
       const from = (scales, notes) => build(m.piece, scales, gasRecord, materials, gasSources, hihatPedal, notes, m.description, m.cards, m.reduction);
       const pick = from(m.scales || [5], refused);
       piece = pick.piece;
+      let handles = installStrikers(piece, m.strikers);
       const spare = copyOf(piece);
       const handOver = m.handOver || 0;
       // a score begins from rest at every start; live strokes only need the speed, for the page to report
@@ -372,6 +396,7 @@ self.onmessage = async (event) => {
       else {
         pick.realtime = bench(piece, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112);
         piece = from([pick.scale], []).piece;
+        handles = installStrikers(piece, m.strikers);
       }
       const reference = table?.pieces?.[m.piece]?.[table.reference]?.level;
       const calibrated = Number.isFinite(reference) && reference > 0
@@ -430,11 +455,11 @@ self.onmessage = async (event) => {
             piece.setPedalForce(e.pedalForceN, e.transitionSeconds);
             if (!burst?.takeId) burst = null;
           } else {
-            piece.strike(e.x, e.y, e.speed);
+            strike(piece, handles, e.striker, e.x, e.y, e.speed);
             // Enqueue before this turn renders a block. A second message can
             // arrive a whole block late. Keep the spacing even on a late first hit.
             if (e.second) lane.event({ x: e.second.x, y: e.second.y, speed: e.speed,
-              frame: actualFrame + e.second.offset, takeId: e.takeId });
+              frame: actualFrame + e.second.offset, takeId: e.takeId, striker: e.striker });
             const continuing = take && take.id === e.takeId;
             if (handOver || !(e.takeId > 0)) take = null;
             else if (take?.id !== e.takeId) {
@@ -524,6 +549,7 @@ self.onmessage = async (event) => {
         onProgress: (frame, epoch, busyMs) => post({ type: 'progress', frame, epoch, busyMs }) });
       const xy = piece.surfaceXY();
       const ready = { type: 'ready', info, gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused };
+      if (handles.size) ready.strikers = [...handles.keys()];
       const grids = [xy.buffer];
       if (other >= 0) {
         const { h, facing } = info.bodies[other];
@@ -536,7 +562,7 @@ self.onmessage = async (event) => {
     } else if (!piece || !lane) {
       return;
     } else if (m.type === 'strike') {
-      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed, takeId: m.takeId, second: m.second });
+      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed, takeId: m.takeId, second: m.second, striker: m.striker });
     } else if (m.type === 'pedal') {
       lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, pedalForceN: m.forceN, transitionSeconds: m.transitionSeconds });
     } else if (m.type === 'sequence') {

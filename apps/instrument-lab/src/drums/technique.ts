@@ -16,6 +16,11 @@ export type Contact=Attack & {limb:Limb;frame:number};
 export const driveOf=(piece:string,limb:Limb,twoPads=false):Drive=>limb==="foot"?"pedal":limb==="thumb"?"thumb":twoPads?"pair":
   piece.startsWith("bongo")?"finger":piece.startsWith("kettle")?"covered":"rod";
 export const effort=(drive:Drive,speed:number)=>speed/choice.nominalFullEffort[drive];
+// The performance names these after the hands playing the passage.
+// A visitor can use the same contact on either hand, including in a roll.
+const {right:index,left:tip,thumb}=choice.bongoStrikers;
+export const bongoStrikers={index,tip,thumb};
+export const bongoStriker=(kind:Drive)=>kind==="finger"?"index":kind==="pair"?"tip":kind==="thumb"?"thumb":undefined;
 /** The visitor holds a mallet between thumb and index. Seat only the
  * remaining three pads on the vessel's suspension. Keep its supporting
  * hand mass, radial position, height, tuning and all the acoustic rows.

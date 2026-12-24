@@ -277,6 +277,8 @@ export interface KitMaterialInfo {
   };
 }
 export interface KitReady {
+  /** Additional contact bodies accepted by this engine and piece. */
+  strikers?: string[];
   info: { piece: string; gridScale: number; radius: number; surfaceNodes: number; h: number; bodies: { name: string; nodes: number; h?: number; facing?: number }[];
     gas?: { temperatureK: number; pressurePa: number; densityKgM3: number; soundSpeedMps: number; sourceSpecies?: number };
     materials?: KitMaterialInfo | null;
@@ -348,7 +350,7 @@ export interface LaneWorkerStats {
 
 /** A mechanical command: either a stick impact or a pedal force, never an audio envelope. */
 type SecondContact = { x: number; y: number; offset: number };
-export type KitAction = { x: number; y: number; speed: number; second?: SecondContact } | { pedalForceN: number; transitionSeconds: number };
+export type KitAction = { x: number; y: number; speed: number; second?: SecondContact; striker?: string } | { pedalForceN: number; transitionSeconds: number };
 /** A fixed-score command at an absolute frame of the music; simultaneous commands retain their order. */
 export type KitScoreEvent = { frame: number; takeId?: number } & KitAction;
 /** A key or pedal event of a fixed score (one operation per event; silent lifts a key without a strike). */
@@ -390,7 +392,7 @@ export class KitLane implements AheadLane {
    * `description`, let a coarse grid step slower than 48 kHz and follow the standing air waves less far up
    * (`airReach`: waves across the head with `cards`, Hz with a description).
    */
-  constructor(mix: LiveMix, piece: string, opts: { compiled?: WebAssembly.Module; gain?: number; description?: string; cards?: { strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean; waitForInput?: boolean; displacement?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { compiled?: WebAssembly.Module; gain?: number; description?: string; strikers?: Record<string, readonly number[]>; cards?: { strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean; waitForInput?: boolean; displacement?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);
@@ -403,8 +405,8 @@ export class KitLane implements AheadLane {
     this.ready = this.lane.ready;
     this.lane.initialize({ piece, ...opts });
   }
-  strike(x: number, y: number, speed: number, frame?: number, takeId?: number, second?: SecondContact): void {
-    this.worker.postMessage({ type: "strike", x, y, speed, frame, takeId, second });
+  strike(x: number, y: number, speed: number, frame?: number, takeId?: number, second?: SecondContact, striker?: string): void {
+    this.worker.postMessage({ type: "strike", x, y, speed, frame, takeId, second, striker });
   }
   /** Move the shared hi-hat's pull rod without adding a stick stroke or resetting its ringing. */
   pedal(forceN: number, transitionSeconds: number, frame?: number): void {

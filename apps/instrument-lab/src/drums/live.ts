@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -96,7 +96,7 @@ export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 export type Atmosphere=number|"helium";
 export type Impact={grid:KitReady;burst:KitBurst};
 export type GridStrike={samples:Float32Array;points:number;rate:number;peak:number};
-export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;
+export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;striker?:keyof typeof bongoStrikers;
   pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
 export class LiveSet{
@@ -141,6 +141,13 @@ export class LiveSet{
   get panel(){return this.player.panel;}
   get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
   get wireRows(){return this.lanes.get("snare")?.ready?.wireRows??0;}
+  get handModels(){
+    const ready=this.lanes.get("bongo-macho")?.ready??this.lanes.get("bongo-hembra")?.ready;
+    if(!ready)return "";
+    if(!ready.strikers)return "This engine uses the drum’s single contact model for every finger.";
+    const grams=(key:keyof typeof bongoStrikers)=>Number((1000*bongoStrikers[key][0]!).toFixed(1));
+    return `The striking mass is ${grams("index")} g for a flat index finger, ${grams("tip")} g per fingertip and ${grams("thumb")} g for the thumb. The fingertips press a smaller area of the head.`;
+  }
   get medium(){return this.lanes.get("kettle-low")?.ready?.info.gas??this.lanes.get("kettle-high")?.ready?.info.gas;}
   get linked(){return !!this.midi;}
   get soundingFrame(){return this.mix?.frame()??0;}
@@ -310,6 +317,7 @@ export class LiveSet{
     // live air cutoff. Retain the kettle description's full 1400 Hz.
     const {clockHz,airReach}=detail.pieces[piece];
     return {piece:off?"snare-off" as const:piece,scale:this.spacing(piece),
+      strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
       ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]})};
   }
@@ -321,7 +329,7 @@ export class LiveSet{
     const finer=vessel(piece)?1.2:piece.startsWith("tom-")?1.4:piece==="snare"?4:2;
     const w=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"compare-grids"});
     try{
-      w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,
+      w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,striker:hit.striker,
         hihatPedal:piece==="hihat"?{initialForceN:pedalN}:undefined,
         pair:pair&&{x:pair.x,y:pair.y,v:pair.v,at:pair.frame-frame}});
       return w;
@@ -463,10 +471,11 @@ export class LiveSet{
     // A score refill can replace a gesture until the first contact lands.
     // From there the worker holds the second contact on the same time axis.
     const second=other&&{x:other.x,y:other.y,offset:other.frame-frame};
-    if(score)score.push({x,y,speed,frame,takeId:frame,second});
-    else l.lane.strike(x,y,speed,frame,frame,second);
+    const striker=r.strikers?bongoStriker(kind):undefined;
+    if(score)score.push({x,y,speed,frame,takeId:frame,second,striker});
+    else l.lane.strike(x,y,speed,frame,frame,second,striker);
     const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
-    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair,command:input});
+    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair,striker,command:input});
     if(score)return;
     // A second arrival of a flam or double can already be waiting
     // while an earlier strike arrives from another pad.
