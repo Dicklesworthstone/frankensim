@@ -75,6 +75,8 @@ type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];aslee
   map?:ReturnType<typeof surfaceMap>;travel?:Float32Array;velocity?:Float32Array;peak:number;missed:number;gap:number;clear?:boolean};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
+/** Dry air at the given pressure [atm], or pure helium at one atmosphere. */
+export type Atmosphere=number|"helium";
 export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
   pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
@@ -104,8 +106,8 @@ export class LiveSet{
   private takes=0;
   /** The first half second of the pressure of a piece's latest stroke [FS]. */
   heard?:(piece:Piece,pressure:Float32Array)=>void;
-  /** `air` is the pressure [atm] of the gas in and around the vessels. */
-  constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly air=1){
+  constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1){
+    if(atmosphere==="helium"&&station!=="timpani")throw new Error("Only the kettles can run in helium at this time step.");
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
     this.player=technique(station,{
       available:p=>!this.closed&&this.has(p),firm:p=>this.firm(p),thumb,clock:t=>this.frame(t),
@@ -113,6 +115,7 @@ export class LiveSet{
     });
   }
   get panel(){return this.player.panel;}
+  get medium(){return this.lanes.get("kettle-low")?.ready?.info.gas??this.lanes.get("kettle-high")?.ready?.info.gas;}
   get linked(){return !!this.midi;}
   get soundingFrame(){return this.mix?.frame()??0;}
   handAt(piece:Vessel){return this.wrists.get(piece)?.at(this.soundingFrame)??0;}
@@ -226,11 +229,16 @@ export class LiveSet{
     this.change();this.draw();
   }
   private async prepare(mix:LiveMix,voices:Voice[]){
+    const fill=this.atmosphere;
+    const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
     await Promise.all(voices.map(async piece=>{
       const off=piece==="snare"&&!this.panel.wires;
+      // The first nonuniform cavity modes in helium lie above the 900 Hz
+      // live air cutoff. Retain the kettle description's full 1400 Hz.
+      const airReach=fill==="helium"?undefined:detail.pieces[piece].airReach??undefined;
       const lane=new KitLane(mix,off?"snare-off":piece,{aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
-        scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach:detail.pieces[piece].airReach??undefined},
-        ...(vessel(piece)?{description:vessels[piece],...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{cards:off?{}:cards[piece]}),
+        scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach},
+        ...(vessel(piece)?{description:vessels[piece],gasRecord}:{cards:off?{}:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
       const l:Lane={lane,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};this.lanes.set(piece,l);
       lane.onField=f=>{

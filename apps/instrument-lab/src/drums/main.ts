@@ -10,7 +10,7 @@ import {byId,choose,clock,fadePlot,fades,graph,names,readingPlot,score,spectrum,
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,closeness,pads,second,stations,type Station} from "./live";
+import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Station} from "./live";
 import type {Articulation} from "./technique";
 import {drawTone,toneOf,type Tone} from "./tone";
 
@@ -516,9 +516,9 @@ function techniqueBar(l:LiveSet){
 }
 
 /** Sit down at one of the three stations; each solves only its own drums. */
-function perform(station:Station,air=1){
+function perform(station:Station,fill:Atmosphere=1){
   transport?.pause();
-  const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},air);
+  const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill);
   if(live){l.inherit(live);leave();}
   live=l;
   document.body.classList.add("live");pressed(button("perform"),true);
@@ -528,7 +528,7 @@ function perform(station:Station,air=1){
   const tabs=document.createElement("div");tabs.className="stations";padBar.append(tabs);
   for(const s of Object.keys(stations) as Station[]){
     const b=document.createElement("button");b.textContent=stations[s];pressed(b,s===station);
-    b.onclick=()=>{if(live?.station!==s)perform(s);else if(live.problems.size)perform(s,live.air);};tabs.append(b);
+    b.onclick=()=>{if(live?.station!==s)perform(s);else if(live.problems.size)perform(s,live.atmosphere);};tabs.append(b);
   }
   const key=(label:string,k:string,fn:(e:PointerEvent)=>void)=>{
     const b=document.createElement("button"),cap=document.createElement("kbd");
@@ -641,8 +641,16 @@ function compared(station:Station){
 }
 /** The gas in and around the vessels is the visitor's to thin or thicken. Another gas is another solve from rest. */
 function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
+  if(station==="timpani"){
+    const change=document.createElement("button"),medium=document.createElement("p");
+    const helium=l.atmosphere==="helium";
+    change.id="helium";change.textContent=helium?"Back to air · 1 atm":"Try helium · 1 atm";
+    change.onclick=()=>perform(station,helium?1:"helium");
+    medium.id="medium";bar.append(change);desk!.append(medium);
+  }
+  if(l.atmosphere==="helium")return;
   const label=document.createElement("label"),range=document.createElement("input"),out=document.createElement("output"),say=()=>{out.textContent=`${airs[Number(range.value)]} atm`;};
-  range.type="range";range.min="0";range.max=String(airs.length-1);range.step="1";range.value=String(airs.indexOf(l.air));range.setAttribute("aria-label","Air pressure");
+  range.type="range";range.min="0";range.max=String(airs.length-1);range.step="1";range.value=String(airs.indexOf(l.atmosphere));range.setAttribute("aria-label","Air pressure");
   range.oninput=say;range.onchange=()=>perform(station,airs[Number(range.value)]);say();
   label.append("Air pressure ",range,out);bar.append(label);
 }
@@ -651,6 +659,7 @@ function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
   canvas.id="tone";canvas.hidden=true;canvas.setAttribute("aria-label","Spectrum of the latest stroke");
   text.textContent=station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
+    :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
   desk!.append(canvas,text);
   l.heard=(p,pressure)=>{
@@ -661,13 +670,16 @@ function hear(station:Station,l:LiveSet){
     }
     const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
-    if(l.air===1&&!off)ordinary.set(p,tone);
-    const root=tone.peaks[0],before=off||l.air!==1?ordinary.get(p):undefined;
+    if(l.atmosphere===1&&!off)ordinary.set(p,tone);
+    const root=tone.peaks[0],before=off||l.atmosphere!==1?ordinary.get(p):undefined;
     drawTone(canvas,tone,before);
-    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} in ${l.air} atm`;
+    const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
+    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
-    text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")
-      +(off&&before?" Blue shows your last snare stroke with the wires on.":station==="kit"?"":l.air===1?" Now change the pressure and strike again.":before?" Blue shows your last stroke in ordinary air.":"");
+    let hint="";
+    if(before)hint=off?" Blue shows your last snare stroke with the wires on.":" Blue shows your last stroke in ordinary air.";
+    else if(station!=="kit"&&l.atmosphere===1)hint=station==="timpani"?" Now try helium and strike again.":" Now change the pressure and strike again.";
+    text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")+hint;
   };
 }
 function leave(){
@@ -686,6 +698,8 @@ function preparing(){
   const bear=input("handForce"),force=live.manual;
   if(bear.valueAsNumber!==force)bear.value=String(force);
   write("handForceOut",unit(force,"N"));
+  const gas=live.medium;
+  if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;
   write("ready",[live.prepared+live.problems.size<live.count?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.",
     bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:""].filter(Boolean).join(" "));
