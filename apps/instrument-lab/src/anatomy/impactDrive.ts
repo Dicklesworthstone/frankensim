@@ -10,6 +10,8 @@ export const preparationMs=(traces.rod.at(-1)!.length-1)*traces.stepMs;
 type Four=[number,number,number,number];
 export type Load={
   travel:number;speed:number;base:number;support:number;
+  /** Index and ring speeds beside the leading middle fingertip in m/s. */
+  flankSpeed?:[number,number];
   /** Thumb through little finger. On a treadle the first two values give skin and pulp compression. */
   motion:number[];pulls:Four[];
 };
@@ -43,6 +45,7 @@ function between<D extends Drive|"hold">(kind:D,target:number,inverse:boolean){
     const c=a[j]!,d=a[j+1]??c,e=b[j]!,g=b[j+1]??e;
     const value=(k:number)=>mix(mix(c[k]!,d[k]!,t-j),mix(e[k]!,g[k]!,t-j),f);
     return{travel:value(0),speed:value(1),base:value(2),support:value(3),
+      flankSpeed:kind==="triple"?[value(29),value(30)]:undefined,
       motion:Array.from({length:5},(_,k)=>value(4+k)),
       pulls:Array.from({length:5},(_,k):Four=>{const s=9+k*4;return[value(s),value(s+1),value(s+2),value(s+3)];})};
   }

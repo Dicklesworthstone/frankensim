@@ -4,9 +4,9 @@ import * as T from "three";
 import geometry from "./geometry.json" with {type:"json"};
 import {mallet,stick,type DrumSet,type Piece} from "./set";
 import {RATE,clamp,type Stroke,type Take} from "./trace";
-import {padPlace,type LiveSet,type Station} from "./live";
+import {goldPadPlace,padPlace,type LiveSet,type Station} from "./live";
 import {pressBoard,rehearse,type Launch,type Load} from "../anatomy/impactDrive";
-import {driveOf,wristSeconds} from "./technique";
+import {driveOf,restingHand,wristSeconds} from "./technique";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),UP=v(0,1,0);
@@ -20,8 +20,9 @@ export const BREADTH=.19;
 export const chest=(s:Station)=>v(...geometry.players[s] as [number,number,number]);
 
 type Pad={at:T.Vector3;lift:number};
-/** Pads in time order. The first contact also anchors the gaze and any resting hand. */
-export type Touch=Pad&{normal:T.Vector3;thumb:boolean;pads:Pad[]};
+/** Strikes list pads in time order. A resting hand lists its fingers
+ * from index to little, with the thumb or centre as its anchor. */
+export type Touch=Pad&{normal:T.Vector3;thumb:boolean;live:boolean;pads:Pad[]};
 type Work={load?:Load};
 type Damper={at:T.Vector3;normal:T.Vector3;weight:number};
 /** What a hand is doing: holding a stick, given by its tip and direction, or on its way between two touches. */
@@ -120,9 +121,7 @@ export class Sticks{
       if(s!==first)continue;
       const fingers=second?(third?[second,third]:[second]):undefined;
       if(fingers){
-        // The shared launch uses the index and middle finger drive. The
-        // ring finger follows the third bearing when the score gives one.
-        const launch=rehearse("pair",first.v);
+        const launch=rehearse(third?"triple":"pair",first.v);
         command.set(first,launch);
         for(const pad of fingers)command.set(pad,launch);
       }
@@ -224,11 +223,12 @@ export class Sticks{
     const run=face.radius+LIP.out-r,rise=Math.atan2(LIP.up+LIP.shaft-HEAD.stick[1],run);
     return{way,rise:Math.sin(rise),share:(now.rim===undefined?0:1-share)+(next.rim===undefined?0:share)};
   }
+  private pad(p:Pick<Tip,"piece"|"x"|"y">):Pad{
+    return{at:this.place(p,0,v()),lift:this.trueScale?this.set.faces[p.piece].lift(p.x,p.y):0};
+  }
   private touch(s:Pick<Stroke,"piece"|"x"|"y">&{others?:Tip[]},thumb:boolean):Touch{
-    const pad=(p:Pick<Tip,"piece"|"x"|"y">)=>({at:this.place(p,0,v()),
-      lift:this.trueScale?this.set.faces[p.piece].lift(p.x,p.y):0});
-    const first=pad(s);
-    return{...first,normal:this.normal.clone(),thumb,pads:s.others?[first,...s.others.map(pad)]:[first]};
+    const first=this.pad(s);
+    return{...first,normal:this.normal.clone(),thumb,live:this.liveTime!==undefined,pads:s.others?[first,...s.others.map(p=>this.pad(p))]:[first]};
   }
   private clear(){
     for(const side of sides){this.tools[side].stick.visible=this.tools[side].mallet.visible=false;this.hands[side]=null;}
@@ -240,7 +240,7 @@ export class Sticks{
     // approach, second bearing and gaze on that same clock.
     this.liveTime=live.soundingFrame/RATE;
     for(const hit of live.hits){
-      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE,others:hit.pair?[hit.pair]:undefined});
+      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE});
     }
     this.pose(null,this.liveTime,live);
   }
@@ -263,7 +263,15 @@ export class Sticks{
       if(this.station==="bongos"){
         const skin=side==="left"?"bongo-macho":"bongo-hembra";
         const support=take?supportAt(take,skin,t):smooth(live?.handAt(skin)??0);
-        const rest=support>0?this.touch({piece:skin,...padPlace[skin]},side==="left"):undefined;
+        let rest:Touch|undefined;
+        if(support>0){
+          const card=(live?.handPlaces??(take?.meta.gold?goldPadPlace:padPlace))[skin];
+          const [x,y,patch]=take?.motions.get(skin)?.head.pad_m??[card.x,card.y,card.padRadius];
+          const left=side==="left";
+          const {anchor,pads}=restingHand(x,y,patch,left,this.set.faces[skin].radius);
+          rest=this.touch({piece:skin,...anchor},left);
+          if(pads.length)rest.pads=pads.map(p=>this.pad({piece:skin,...p}));
+        }
         const from=this.touch(now??idle,now?.limb==="thumb");
         this.hands[side]={tool:"hand",from,to:this.touch(next??idle,next?.limb==="thumb"),share,
           up,load:h?.load,spread:h?.spread,rest,weight:free*support,support};

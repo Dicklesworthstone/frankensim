@@ -26,6 +26,10 @@ const solved=(import.meta.env.VITE_DRUM_FEATURES as string|undefined)?.split(","
 const features=works.filter(f=>!solved||solved.includes(f.id)),waiting=works.filter(f=>!features.includes(f));
 /** A build without the engine has performances only. */
 const playable=import.meta.env.VITE_LIVE_VERSION!=="none";
+// The instrument can be served on its own, or opened without fetching a performance.
+const query=new URLSearchParams(location.search),requested=query.get("live");
+const practice=playable&&(!features.length||requested!==null);
+const initial:Station=requested==="bongos"||requested==="timpani"?requested:"kit";
 const views:Record<View,[string,string,string,string]>={
   set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The snare is solved last, with the sound of the bass drum and the toms falling on it, so its wires buzz along with them."],
   player:["Player","The approach","Hands at work","Follow a hand from its lift to the instant the surface takes the load. Change layers to see how the tendons turn the bones. The graph covers the last part of the approach."],
@@ -81,7 +85,7 @@ const pressed=(e:HTMLElement,on:boolean)=>{const s=String(on);if(e.getAttribute(
 const still=window.matchMedia("(prefers-reduced-motion: reduce)");
 
 let transport:Transport|undefined,scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
-let feature=features[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
+let feature=features[0]??works[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
 let shape:number|typeof patterns[number]=-1;
 let measured:{stroke:Stroke;order:number;hz?:number}|undefined;
 let headScale:Text|undefined;
@@ -104,7 +108,11 @@ const track=()=>study.detail==="left"||study.detail==="right"?sticks?.centre(stu
 const cache=new Map<string,Promise<Take>>();
 const viewButtons=new Map<View,HTMLButtonElement>();
 
-function fail(e:unknown){error=e instanceof Error?e.message:String(e);byId("state").classList.add("error");write("state",error);console.error(e);}
+function fail(e:unknown){
+  error=e instanceof Error?e.message:String(e);
+  const target=practice?"what":"state";
+  byId(target).classList.add("error");write(target,error);console.error(e);
+}
 function invalidate(){if(!tick)tick=requestAnimationFrame(()=>{tick=0;paint();});}
 
 const take=()=>transport?.take,motion=():Motion|undefined=>take()?.motions.get(piece);
@@ -144,6 +152,8 @@ function report(){
 async function open(next:Feature,metal=edition){
   if(!golden.has(next.id+metal))metal="";
   if(live)leave();
+  // The live station can open before the first performance has downloaded.
+  if(!transport)feature=next;
   const id=++rounds,key=next.id+metal;
   loading=true;error="";byId("state").classList.remove("error");write("state","Opening the take…");
   try{
@@ -198,7 +208,7 @@ async function open(next:Feature,metal=edition){
 
 function playbackControls(){
   for(const control of document.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>(
-    ":is(#recital,#score,#views) :is(button,input,select)"))control.disabled=!transport;
+    ":is(#recital,#score,#views) :is(button,input,select):not(#mute,#volume)"))control.disabled=!transport;
 }
 
 function origin(){
@@ -409,7 +419,7 @@ function readout(sample:number){
     plotted={from:start-preparationMs*48,count:preparationMs*48};
     const lift:[string,string]=["Travel to launch",end.travel.toFixed(1)+" mm"];
     const force:[string,string]=s.limb==="foot"?["Foot on board",unit(now.support,"N")]:
-      drive.kind==="thumb"||drive.kind==="finger"||drive.kind==="pair"?["Flexor pull",unit(now.pulls[drive.kind==="thumb"?0:drive.kind==="pair"?2:1]![0],"N")]:
+      drive.kind==="thumb"||drive.kind==="finger"||drive.kind==="pair"||drive.kind==="triple"?["Flexor pull",unit(now.pulls[drive.kind==="thumb"?0:drive.kind==="finger"?1:2]![0],"N")]:
       ["Thumb on shaft",unit(now.support,"N")];
     facts([s.limb==="foot"?indentation(now):lift,force,["Speed at launch",unit(first.v,"m/s")],
       f>0||after>0&&after<=first.contact_ms?[second?"Strongest pad force":"On the surface",unit(f,"N")]:[second?peakName:"Peak on the surface",peak]]);
@@ -437,6 +447,14 @@ function readout(sample:number){
 let last=-1;
 function paint(){
   if(live){paintLive(live);return;}
+  if(practice){
+    scene?.frame({framing:viewpoint[initial],gold:false,sectioned:null,follow:undefined},false,(set,eye)=>{
+      if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
+      if(known){known=undefined;set.clearSurfaces();}
+      sticks!.take(null);sticks!.station=initial;sticks!.show(null,0,true);attend(set,0,eye);
+    });
+    return;
+  }
   const t=transport;
   if(!t)return;
   let sample=t.position();
@@ -527,10 +545,11 @@ function attend(set:DrumSet,sample:number,eye:Camera){
 
 // --- playing the set
 let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement|undefined;
-let volume=.85,muted=false;
+const volumeSetting=()=>(input("volume").valueAsNumber/100)**1.6;
+let volume=volumeSetting(),muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];load:number|undefined};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];load:number|undefined};
 const samples=new Map<Piece,Capture[]>();
 const repeatable=new Map<Station,Hit>();
 // Compare the same piece on the same spatial grid, even after a station change.
@@ -577,13 +596,14 @@ function techniqueBar(l:LiveSet){
 /** Sit down at one of the three stations; each solves only its own drums. */
 function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&&live.gold){
   transport?.pause();
+  if(practice&&error){error="";byId("what").classList.remove("error");write("what","Choose an instrument");}
   const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill,gold);
   if(live){l.inherit(live);leave();}
   live=l;
   document.body.classList.add("live");pressed(button("perform"),true);
   if(station!=="kit"&&(liveView==="wires"||liveView==="pedal"))liveView="set";
   if(feet()&&station!=="kit")study.detail="both";
-  button("perform").textContent="Back to the music";
+  button("perform").textContent=practice?"Stop playing":"Back to the music";
   padBar=document.createElement("div");padBar.id="pads";
   const tabs=document.createElement("div");tabs.className="stations";padBar.append(tabs);
   for(const s of Object.keys(stations) as Station[]){
@@ -610,7 +630,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   label.append("Stroke ",range);padBar.append(label);
   const pressure=document.createElement("label"),bear=document.createElement("input"),out=document.createElement("output");
   const top=station==="kit"?80:second[station].force;
-  Object.assign(bear,{id:"handForce",type:"range",min:0,max:top,step:top/100,value:station==="kit"?top:0});
+  Object.assign(bear,{id:"handForce",type:"range",min:0,max:top,step:station==="bongos"?.1:top/100,value:station==="kit"?top:0});
   out.id="handForceOut";out.htmlFor.add(bear.id);bear.oninput=()=>l.press(bear.valueAsNumber);
   if(station==="kit"){
     const wires=document.createElement("button");
@@ -634,6 +654,13 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     const label=document.createElement("label"),target=document.createElement("select");
     target.id="dampHead";
     const kettles=station==="timpani";
+    if(!kettles){
+      const sweep=document.createElement("button");
+      sweep.id="bongoSweep";sweep.textContent="Three fingers";sweep.hidden=true;
+      sweep.title="Strike both bongos with three fingertips instead of one. The thumb and two-finger pads stay the same.";
+      sweep.onclick=()=>l.toggleSweep();
+      padBar.append(sweep);
+    }
     for(const [key,text] of [["both","Both drums"],["left",kettles?"Left kettle":"Macho"],["right",kettles?"Right kettle":"Hembra"]] as const){
       const option=new Option(text,key);
       target.add(option);
@@ -649,6 +676,14 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
       if(point)target.blur();
     };
     label.append("Damp ",target);padBar.append(label);
+    if(!kettles){
+      const hand=document.createElement("button");
+      hand.id="wholeHand";hand.textContent="Damp with whole hand";
+      hand.title="Rest four fingers and the edge of the palm on the head. Keep the same pressure and strike again. Both drums restart.";
+      pressed(hand,l.wholeHand);
+      hand.onclick=()=>{l.wholeHand=!l.wholeHand;pressed(hand,l.wholeHand);};
+      padBar.append(hand);
+    }
   }
   pressure.append(station==="kit"?"Foot pressure ":"Steady hand pressure ",bear,out);padBar.append(pressure);
   desk=document.createElement("div");desk.id="desk";
@@ -721,8 +756,8 @@ function timing(l:LiveSet){
 /** What playing in real time costs: the same stroke solved both ways, for each piece of the station. */
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
-  box.id="comparison";title.textContent="How close is this to the performances?";
-  text.textContent="We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
+  box.id="comparison";title.textContent="How much does the live grid change the sound?";
+  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare this strike on a finer grid”. We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -777,7 +812,7 @@ function tuningControls(l:LiveSet){
   box.id="tuning";
   if(l.station==="kit"){
     title.textContent="Adjust the snare wires";
-    note.textContent="The strainer presses each wire against the lower head. The performance uses 0.09 N/m. Each change restarts the snare. Try the same stroke twice. Near the rim, the two grids can disagree even on whether more pressure makes the sound brighter.";
+    note.textContent="The strainer presses each wire against the lower head. The starting load is 0.09 N/m. Each change restarts the snare. Try the same stroke twice. Near the rim, the two grids can disagree even on whether more pressure makes the sound brighter.";
     const label=document.createElement("label"),slider=document.createElement("input"),out=document.createElement("output");
     Object.assign(slider,{id:"wireLoad",type:"range",min:strainer.min,max:strainer.max,step:.01,value:l.wireSetting,disabled:!l.panel.wires});
     slider.setAttribute("aria-label","Load per metre of snare wire");
@@ -897,7 +932,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   l.stopGrid=()=>{if(worker)stop("Stopped.");};
   function show(hit:Hit,load:number|undefined){
     clear();box.hidden=false;
-    const {piece,pair}=hit;
+    const {piece}=hit;
     const hat=piece==="hihat",hand=l.station!=="kit",held=load??0;
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
@@ -911,7 +946,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
         load===undefined?"The pedal moved, so both pairs start open.":"Both pairs start open."):
         !hand?"Both start at rest.":keep.checked?"Both heads take the same hand pressure before the strike.":
         load===undefined?"The hand moved, so both start free.":"Both start without hand pressure.";
-      note.textContent=`${name}${medium} · ${hit.v.toFixed(2)} m/s${pair?" · two pads":""}. ${start} The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
+      note.textContent=`${name}${medium} · ${impactSpeed(hit)}. ${start} The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
     };
     keep.onchange=describe;describe();
     action.onclick=()=>{
@@ -955,22 +990,24 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
   const idle="Solve last strokes";action.textContent=idle;
   const compare=document.createElement("button");
   compare.textContent="Double the cymbal rate";compare.type="button";
+  const finer=document.createElement("button");
+  finer.textContent="Solve on finer grids";finer.type="button";
   bar.append(action);box.append(title,note,bar,status);
   let worker:Worker|undefined,timer=0;
   function stop(message:string){
     if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
-    clearTimeout(timer);action.textContent=idle;compare.disabled=false;status.textContent=message;
+    clearTimeout(timer);action.textContent=idle;finer.disabled=compare.disabled=false;status.textContent=message;
   }
   l.clearPhrase=()=>{
     if(worker||bar.childElementCount>1||status.textContent){
-      stop("");bar.replaceChildren(action);compare.onclick=null;box.replaceChildren(title,note,bar,status);
+      stop("");bar.replaceChildren(action);finer.onclick=compare.onclick=null;box.replaceChildren(title,note,bar,status);
     }
   };
-  function solve(take:ReturnType<LiveSet["phrase"]>,baseline?:Float32Array){
+  function solve(take:ReturnType<LiveSet["phrase"]>,baseline?:Float32Array,refine=false){
     try{
       const trial=take.trial;
-      worker=l.solvePhrase(baseline&&trial?trial.request:take.live);
-      action.textContent="Stop";compare.disabled=true;status.textContent="Starting…";
+      worker=l.solvePhrase(refine?take.finer:baseline&&trial?trial.request:take.live);
+      action.textContent="Stop";finer.disabled=compare.disabled=true;status.textContent="Starting…";
       timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
       worker.onerror=e=>stop(e.message||"Could not solve these strokes.");
       worker.onmessage=({data:m})=>{
@@ -978,14 +1015,19 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
         if(m.type==="error")stop(m.message);
         if(m.type==="phrase"){
           const count=`${take.count} ${take.count===1?"strike":"strikes"}`;
-          if(!trial){
-            stop(`${count} · live grids · 48 kHz`);
-            bar.append(listen(l.station,m.samples));
-          }else if(!baseline){
-            stop(`${count} · The hi-hat and ride use 24,000 steps per second. Try 48,000 on the same strokes. Allow up to two minutes.`);
-            bar.append(listen("24 kHz solve",m.samples),compare);
-            compare.onclick=()=>solve(take,m.samples);
-          }else{
+          if(!baseline){
+            const rate=trial?" The hi-hat and ride use 24,000 steps per second. You can double their rate alone.":"";
+            stop(`${count} · live grids · 48 kHz.${rate} Finer grids also restore the full clock and air settings. Allow up to two minutes.`);
+            bar.append(listen(trial?"24 kHz solve":"live grids",m.samples));
+            if(trial){bar.append(compare);compare.onclick=()=>solve(take,m.samples);}
+            bar.append(finer);finer.onclick=()=>solve(take,m.samples,true);
+          }else if(refine){
+            stop(`${count} · The finer grids use the same strikes and pressure changes. Both mixes play at 48 kHz.`);
+            finer.onclick=null;bar.replaceChild(listen("finer grids",m.samples),finer);
+            const bands=bandTable([["Live",baseline],["Finer",m.samples]]);
+            bands.caption!.textContent="Mix · first 250 ms on each grid · power above 30 Hz";
+            box.append(bands);
+          }else if(trial){
             stop(`${count} · Only the hi-hat and ride take smaller time steps. Both versions play at 48 kHz.`);
             compare.onclick=null;bar.replaceChild(listen("48 kHz solve",m.samples),compare);
             const bands=bandTable([["24 kHz",baseline.subarray(trial.at)],["48 kHz",m.samples.subarray(trial.at)]]);
@@ -1033,7 +1075,7 @@ function hear(station:Station,l:LiveSet){
     if(!hit)return;
     repeatable.set(station,hit);
     again.disabled=!l.has(hit.piece);
-    again.textContent=`${match?"Match earlier strike":"Strike again"} · ${liveNames[hit.piece]} · ${hit.v.toFixed(2)} m/s`;
+    again.textContent=`${match?"Match earlier strike":"Strike again"} · ${liveNames[hit.piece]} · ${impactSpeed(hit)}`;
     again.onclick=()=>l.again(hit);
   };
   offer(repeatable.get(station));
@@ -1051,11 +1093,12 @@ function hear(station:Station,l:LiveSet){
     // A late result is still a valid reference for its own instrument.
     const setting=l.setting(p),tension=setting===undefined?undefined:l.range.tension(setting);
     const pull=l.canTune?l.tensions(p):undefined;
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load,setting,tension,wire,pull};
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,load,setting,tension,wire,pull};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
-      before=compareHeads(past,now);
+      // A release during the take must not displace a steady reference.
+      if(load!==undefined)before=compareHeads(past,now);
       samples.set(p,past);
     }else{
       const key=p+":"+l.spacing(p),past=kitTrials.get(key)??[];
@@ -1073,15 +1116,17 @@ function hear(station:Station,l:LiveSet){
     const alloys=heads&&station==="kit";
     const material=(gold:boolean)=>gold?"14K gold":plate?"bronze":wire?"film and steel":"film";
     const tuned=before&&before.setting!==setting;
+    const handChanged=before&&before.wholeHand!==l.wholeHand;
+    const damper=(whole:boolean)=>whole?"whole hand":p==="bongo-macho"?"thumb":"two fingers";
     const changed=pull&&before?.pull?(pull[0]!==before.pull[0]?0:pull[1]!==before.pull[1]?1:undefined):undefined;
     const dial=(pair:readonly [number,number])=>Math.round(pair[changed!])+" N/m";
     drawTone(canvas,tone,before?.tone);
-    const label=changed!==undefined?dial(pull!):alloys?material(l.gold):hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
+    const label=handChanged?damper(l.wholeHand):changed!==undefined?dial(pull!):alloys?material(l.gold):hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
     const otherWires=wireLabel(before?.wire??0);
     const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
-    const other=changed!==undefined?dial(before!.pull!):alloys?material(!l.gold):hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
+    const other=handChanged?damper(!l.wholeHand):changed!==undefined?dial(before!.pull!):alloys?material(!l.gold):hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
     if(before)review.append(listen(other,before.pressure));
     bands.hidden=!plate&&p!=="snare";
     if(!bands.hidden)bands.replaceChildren(bandTable(before?[[label,pressure],[other,before.pressure]]:[[label,pressure]]));
@@ -1097,6 +1142,8 @@ function hear(station:Station,l:LiveSet){
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
     if(reason)hint=" "+reason;
+    else if(load===undefined)hint=" The hand pressure changed during this strike. Hold it steady to compare.";
+    else if(handChanged)hint=load?` Blue shows the same strike damped with the ${other} at ${unit(load,"N")}.`:" Set a steady hand pressure, then compare the two grips.";
     else if(changed!==undefined)hint=` Blue shows the same stroke with the ${changed===0?"struck":"opposite"} head at ${other}.`;
     else if(alloys)hint=` Blue shows the same stroke on ${other} at the same tension.`;
     else if(before)hint=p==="snare"?` Blue shows the same strike with ${before.wire?"wires at ":""}${otherWires}.`:tuned?
@@ -1114,6 +1161,10 @@ function leave(){
   live=undefined;l?.dispose();padBar?.remove();desk?.remove();document.getElementById("technique")?.remove();padBar=desk=undefined;struck.clear();holding.clear();
   document.body.classList.remove("live");pressed(button("perform"),false);tools();report();
   button("perform").innerHTML='<svg><use href="#sticks"/></svg> Play the drums';
+  if(practice){
+    if(document.body.classList.contains("wide"))button("wide").click();
+    invalidate();
+  }
 }
 /** A pen or a finger that reports pressure strikes harder when it presses harder. */
 const force=(e:PointerEvent)=>e.pointerType!=="mouse"&&e.pressure>0?.5+e.pressure:1;
@@ -1137,12 +1188,18 @@ function preparing(){
       :"On this engine the wires affect the sound but stay still in the picture.";
     write("lowerMotion",[hat,snare].filter(Boolean).join(" "));
   }
-  if(live.station==="bongos")write("handModels",live.handModels);
+  if(live.station==="bongos"){
+    const sweep=button("bongoSweep");
+    sweep.hidden=!live.canSpread;pressed(sweep,live.three);
+    write("handModels",live.handModels+(live.wholeHand?" The resting hand covers four fingers and the edge of the palm. Hold Damp or set steady pressure to seat it.":""));
+  }
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>liveNames[p]),slow=live.slow;
   const suggest=!live.fastCymbals&&(slow.includes(names.hihat)||slow.includes(names.ride));
-  write("ready",[live.prepared+live.problems.size<live.count?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.",
+  const preparing=live.prepared+live.problems.size<live.count;
+  write("ready",[preparing?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:
+    live.prepared?"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.":"The instruments could not start.",
     bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:"",
     suggest?"Try Faster cymbals below the kit.":slow.length&&scene?.studio?"Try WebGL 2 under “Can my device keep up?”":""].filter(Boolean).join(" "));
   for(const b of padBar.querySelectorAll<HTMLButtonElement>("button[data-key]")){
@@ -1167,9 +1224,13 @@ function release(by:string|number){
   live?.release(typeof by==="number"?pointerId(by):by);
   if(holding.delete(by)&&!holding.size)live?.hold(false);
 }
+function impactSpeed(hit:Hit){
+  if(hit.others?.length===2)return "Middle, index, ring · "+[hit,...hit.others].map(p=>p.v.toFixed(2)).join(" / ")+" m/s";
+  return hit.v.toFixed(2)+" m/s"+(hit.others?.length?" · two pads":"");
+}
 function paintLive(l:LiveSet){
   const h=l.latest,joules=h&&l.kinetic(h);
-  if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${liveNames[h.piece]} · ${h.v.toFixed(2)} m/s`
+  if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${liveNames[h.piece]} · ${impactSpeed(h)}`
     +(h.peakN?` · ${unit(h.peakN,"N")} peak`:"")+(joules===undefined?"":` · ${unit(joules,"J")} kinetic`));
   else write("liveStroke","");
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
@@ -1204,8 +1265,22 @@ function neighbour(step:number){
 }
 function step(n:number){const t=transport!;if(t.playing)t.pause();t.seek(Math.round(t.position())+n);}
 
+function instruments(){
+  document.body.classList.add("practice");
+  write("who","Play live");write("what","Choose an instrument");
+  const bar=byId("features");bar.setAttribute("aria-label","Play an instrument");
+  for(const [s,tip] of [["kit","Kick, snare, toms and four cymbals"],["timpani","Tune two kettles and damp by hand"],["bongos","Strike with fingers and thumb"]] as const){
+    const b=document.createElement("button"),name=document.createElement("b"),hint=document.createElement("span");
+    name.textContent=stations[s];hint.textContent=tip;b.append(name,hint);b.onclick=()=>perform(s);
+    bar.append(b);
+  }
+  write("provenance","This device solves each strike. The output rate is 48 kHz.");
+  if(features.length){const a=byId<HTMLAnchorElement>("reference");a.href=location.pathname;a.textContent="See the performances";}
+  byId("what").setAttribute("role","status");
+}
 function wire(){
-  byId("features").replaceChildren(...features.map(f=>{
+  if(practice)instruments();
+  else byId("features").replaceChildren(...features.map(f=>{
     const b=document.createElement("button"),h=document.createElement("b"),s=document.createElement("span");
     h.textContent=f.title;s.textContent=f.about;b.append(h,s);b.onclick=()=>void open(f);return b;
   }),...waiting.map(f=>{
@@ -1229,7 +1304,7 @@ function wire(){
     if(live)live.volume=liveLevel();
   };
   input("volume").oninput=()=>{
-    volume=(Number(input("volume").value)/100)**1.6;
+    volume=volumeSetting();
     if(transport)transport.volume=volume;
     if(live)live.volume=liveLevel();
   };
@@ -1251,13 +1326,18 @@ function wire(){
   button("minus").onclick=()=>scene?.zoom(1.2);button("plus").onclick=()=>scene?.zoom(1/1.2);button("home").onclick=()=>scene?.reset();
   button("wide").onclick=()=>{pressed(button("wide"),document.body.classList.toggle("wide"));invalidate();};
   button("guide").onclick=()=>byId<HTMLDialogElement>("method").showModal();
-  byId("methodText").innerHTML=(waiting.length||!playable?early(waiting.map(f=>f.title),playable):"")+methodText+
+  if(practice){
+    const model=document.createElement("p"),limits=document.createElement("p");
+    model.textContent="Choose where and how hard to strike. A hand or foot model supplies the launch speed. A WebAssembly solver follows the contact, the moving heads or plates and the air. The picture shows surface motion at true scale. The player’s return is illustrated.";
+    limits.textContent="The live grids and time steps can miss high frequencies. Some kit parameters were fitted to recordings. Finger masses and landing times are estimates. Open the grid comparison after a strike to see what changes on a finer grid.";
+    byId("methodText").append(model,limits);
+  }else byId("methodText").innerHTML=(waiting.length||!playable?early(waiting.map(f=>f.title),playable):"")+methodText+
     `<h4>Inside the player</h4>
     <p>The Player view traces the last ${preparationMs} ms before launch. With a stick, four fingers close against the thumb and their forces turn the shaft. A bare finger has its own flexor and extensor. At the kick pedal, the skin and fat under the ball of the foot bear against the moving board. Change layers to see these structures.</p>
     <p>In Play the drums, velocity and touch set motor effort. The surface receives the resulting speed, interpolated between movements calculated in the shared fs-biomech model. The work is prepared ahead of time so the key can sound promptly. The live display shows the end of the approach and illustrates the rebound.</p>
     <p>In a performance the score gives the launch speed. We work backwards through the same movements to find the player's effort. The recorded contact and rebound come from the surface solve. The return between strokes, gaze, clothing and position of the body are drawn. The anatomical proportions are those of the lab’s study player. Muscle commands, grip, pedal leverage and tissue properties are estimates, not measurements of the performers.</p>`;
   button("perform").hidden=!playable;
-  button("perform").onclick=()=>{if(live)leave();else perform(featureStation(),1,featureStation()!=="kit"&&!!transport?.take.meta.gold);};
+  button("perform").onclick=()=>{if(live)leave();else if(practice)perform(initial);else perform(featureStation(),1,featureStation()!=="kit"&&!!transport?.take.meta.gold);};
   byId("stage").addEventListener("lostpointercapture",e=>release(e.pointerId));
   for(const type of ["pointerup","pointercancel"] as const)addEventListener(type,e=>release(e.pointerId));
   addEventListener("keyup",e=>release(keyId(e)));
@@ -1302,10 +1382,12 @@ function wire(){
 
 wire();
 playbackControls();
-const asked=new URLSearchParams(location.search).get("play"),start=features.find(f=>f.id===asked)??features[0]!;
-piece=start.first;
-void open(start);
-void stage(byId("stage"),s=>write("loading",s),new URLSearchParams(location.search).has("webgl")).then(s=>{
+if(!practice){
+  const start=features.find(f=>f.id===query.get("play"))??features[0]!;
+  piece=start.first;
+  void open(start);
+}
+void stage(byId("stage"),s=>write("loading",s),query.has("webgl")).then(s=>{
   scene=s;write("renderer",s.canvas.dataset.renderer??"");write("loading","");invalidate();
   return import("./player").then(m=>{player=new m.Player();invalidate();},e=>console.error("The player's body did not load",e));
 }).catch(e=>{console.error(e);write("loading","3D could not start. The sound and the graphs are available.");});

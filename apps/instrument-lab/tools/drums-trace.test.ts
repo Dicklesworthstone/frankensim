@@ -7,7 +7,7 @@ import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/dru
 import {RINGS,SPOKES} from "../src/drums/set";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {brightness,transform} from "../src/drums/plots";
-import {LiveSet,type Hit} from "../src/drums/live";
+import {LiveSet,pads,type Hit} from "../src/drums/live";
 
 test("faster cymbals changes only ride and hat spacing and preserves the playing controls",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
@@ -38,11 +38,70 @@ test("kit tuning changes one head, survives snare and metal switches, and clears
   heavy.hits.push({piece:"snare",x:0,y:.02,v:3,frame:0} as Hit);
   const off=heavy.phrase().live.tracks[0]!;
   assert.equal(off.piece,"snare-off");
+  assert.deepEqual(heavy.phrase().finer.tracks[0],{...off,scale:4,reduction:undefined});
   assert.deepEqual(off.cards!.headTensions,heavy.tensions("snare"));
   assert.equal(off.cards!.solid![2],13600);
   heavy.tuneHeads("snare",100,100);
   assert.equal(heavy.phrase().live.tracks[0]!.cards!.headTensions,undefined);
   assert.deepEqual(kit.dials("snare"),[120,100]);
+});
+
+test("the resting hand displayed on either bongo matches the deck sent for replay",()=>{
+  const noop=()=>{},light=new LiveSet("bongos",noop,noop,noop);
+  light.wholeHand=true;
+  const gold=new LiveSet("bongos",noop,noop,noop,2,true);
+  gold.inherit(light);
+  for(const rig of [light,gold]){
+    assert.ok(rig.wholeHand);
+    for(const piece of ["bongo-macho","bongo-hembra"] as const)
+      rig.hits.push({piece,x:0,y:0,v:1,frame:0} as Hit);
+    for(const track of rig.phrase().live.tracks){
+      const p=rig.handPlaces[track.piece as "bongo-macho"|"bongo-hembra"];
+      assert.equal(p.padRadius,.05);
+      assert.deepEqual(/^pad\.place\t([^\t]+)/m.exec(track.description!)![1]!.split(",").map(Number),[p.x,p.y]);
+      assert.match(track.description!,/^pad.mass\t0.15\t/m);
+      assert.match(track.description!,/^pad.contact\t173000000,2.368,1.5\t/m);
+    }
+    rig.wholeHand=false;
+    assert.equal(rig.handPlaces["bongo-macho"].padRadius,.022);
+  }
+});
+
+test("bongo sweeps require both engines, survive a rebuild and repeat all three bearings as one stroke",()=>{
+  const noop=()=>{},set=new LiveSet("bongos",noop,noop,noop);
+  const piece="bongo-macho",ready={radius:.08763,strikers:["index","tip","thumb"]};
+  let now=0;
+  const lane={strike:noop,pedal:noop};
+  const lanes=new Map([[piece,{ready,lane}]]);
+  Object.assign(set,{lanes,mix:{frame:()=>now}});
+  set.toggleSweep();
+  assert.equal(set.three,false);
+  lanes.set("bongo-hembra",{ready:{...ready,radius:.10541},lane});
+  set.toggleSweep();
+  const heavy=new LiveSet("bongos",noop,noop,noop,1,true);
+  heavy.inherit(set);
+  assert.ok(heavy.three);
+  const press=(key:string)=>{
+    assert.ok(set.strike(key,pads.bongos.find(p=>p.key===key)!));
+    now+=2400;
+    set.release(key);
+    return set.latest!;
+  };
+  const h=press("j"),phrase=set.phrase();
+  assert.equal(h.striker,"tip");
+  assert.equal(phrase.count,1);
+  const events=phrase.live.tracks[0]!.events;
+  assert.deepEqual(phrase.finer.tracks[0],{...phrase.live.tracks[0],scale:1.2,reduction:undefined});
+  assert.deepEqual(events.map(e=>e.frame),[0,2,5]);
+  assert.deepEqual(events.map(e=>"speed" in e&&e.speed),[h.v,...h.launch.end.flankSpeed!]);
+  assert.equal(press("s").launch.kind,"pair");
+  assert.equal(press("a").launch.kind,"thumb");
+  assert.equal(press("d").launch.kind,"triple");
+  set.toggleSweep();
+  assert.equal(press("j").launch.kind,"finger");
+  set.again(h);now+=2400;
+  assert.equal(mismatch({hit:h,load:0},{hit:set.latest!,load:0}),"");
+  assert.equal(set.three,false);
 });
 
 test("a shorter cymbal time step keeps the heard attacks, grids and initial pedal pressure",()=>{
@@ -53,11 +112,12 @@ test("a shorter cymbal time step keeps the heard attacks, grids and initial peda
   kit.hits.push(hit("snare",100),hit("crash",210),hit("splash",280),hit("ride",950));
   assert.equal(kit.phrase().trial,undefined,"a queued ride must not offer a trial");
   kit.hits.splice(3,0,hit("hihat",495),hit("ride",800));
-  const {live,trial,count}=kit.phrase();
+  const {live,finer,trial,count}=kit.phrase();
   assert.equal(count,5);
   assert.equal(trial!.at,395);
   assert.deepEqual(live.tracks.map(t=>t.reduction.slowestClockHz),[16000,24000,48000,48000,24000]);
   assert.equal(live.tracks[1]!.hihatPedal!.initialForceN,80);
+  assert.deepEqual(finer,{...live,tracks:live.tracks.map(t=>({...t,scale:t.piece==="snare"?4:2,reduction:undefined}))});
   assert.deepEqual(trial!.request,{...live,tracks:live.tracks.map(t=>
     t.piece==="snare"?t:{...t,reduction:{...t.reduction,slowestClockHz:48000}})});
 });
@@ -81,7 +141,7 @@ test("the attack window keeps pressure power ratios, the centroid and the indepe
 });
 
 test("the pedal comparison holds the strike fixed as the foot load changes",()=>{
-  const hit={x:.15,y:0,v:2.5,limb:"right"},open={load:0,hit},closed={load:80,hit},moving={load:undefined,hit};
+  const hit={x:.15,y:0,v:2.5,limb:"right",frame:0},open={load:0,hit},closed={load:80,hit},moving={load:undefined,hit};
   const past=[open];
   assert.equal(compareLoads(past,moving,t=>t.load),undefined);
   assert.equal(compareLoads(past,closed,t=>t.load),open);

@@ -47,10 +47,10 @@
 //       benchMs      the speed is measured over this much of one stroke (default 112 ms). A piece that costs
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
-//   {type:'strike', x, y, speed, frame?, takeId?, second?:{x,y,offset}}   metres, m/s, offset in samples after contact
+//   {type:'strike', x, y, speed, frame?, takeId?, others?:[{x,y,speed,offset}]}   metres, m/s, offset in samples after contact
 //   strikers?       named additional contact bodies, registered once per model. Ready lists the installed names.
 //   striker?        name for this strike, including later contacts of the same gesture. Omit for the card's own probe.
-//   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, striker?, hihatPedal?, ...}  isolated worker only
+//   {type:'compare', piece, scale, finer, reduction, x, y, v, others?, striker?, hihatPedal?, ...}  isolated worker only
 //   {type:'phrase', tracks, frames, compiled}  isolated solve of recent kit commands, from rest
 //       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
 //                    Multiple contacts of one stroke share the id and the first contact's onset.
@@ -77,7 +77,7 @@
 //   {type:'progress', frame, epoch, busyMs} computed up to frame `frame`, about every 0.1 s; `busyMs`: the wall
 //                                           time that took since the last resync
 //   {type:'stats', realtime, renderedFrames, skippedFrames, lateEvents, asleep}
-//   {type:'take', id, samples:Float32Array}   consecutive 48 kHz samples from the current stroke
+//   {type:'take', id, samples:Float32Array, steadyForceN?}   consecutive 48 kHz samples; force omitted if it changed
 //   {type:'error', message}
 import init, { KitPiece } from './engine.js';
 import { createLane } from '../lane.js';
@@ -384,6 +384,8 @@ async function compareGrids(m) {
     try {
       const samples = new Float32Array(24000);
       const events = [...(m.hand ?? []), { frame: 0, x: m.x, y: m.y, speed: m.v, striker: m.striker }];
+      for (const pad of m.others ?? []) events.push({ frame: pad.offset, x: pad.x, y: pad.y, speed: pad.speed, striker: m.striker });
+      // Older open pages send a single follow-up as pair (comparison) or second (live).
       if (m.pair) events.push({ frame: m.pair.at, x: m.pair.x, y: m.pair.y, speed: m.pair.v, striker: m.striker });
       const peak = solveEvents(p, m.strikers, events, samples, sensitivity, grid);
       if (!Number.isFinite(peak) || !samples.every(Number.isFinite)) throw new Error('The strike did not yield a finite result.');
@@ -463,6 +465,7 @@ self.onmessage = async (event) => {
       // Keep the first half-second in solver time, before the live lane can skip
       // a late delivery. A new strike replaces the unfinished take on this piece.
       let take = null;
+      let appliedN = hihatPedal?.initialForceN ?? 0, steadyAt = 0;
       // The original closed pair still moves slightly after its constructor's
       // preload. Start that preset's clock on the first strike, just as in
       // kit_levels, so waiting at the keyboard cannot change its initial state.
@@ -509,19 +512,27 @@ self.onmessage = async (event) => {
           waitingForStrike = false;
           if ('pedalForceN' in e) {
             piece.setPedalForce(e.pedalForceN, e.transitionSeconds);
+            // Measure the load on the solver clock. A queued release can
+            // already be on the page when an earlier capture reaches it.
+            appliedN = e.pedalForceN;
+            steadyAt = actualFrame + Math.ceil(e.transitionSeconds * 48000);
+            if (take) take.steadyForceN = undefined;
             if (!burst?.takeId) burst = null;
           } else {
             strike(piece, handles, e.striker, e.x, e.y, e.speed);
             // Enqueue before this turn renders a block. A second message can
             // arrive a whole block late. Keep the spacing even on a late first hit.
-            if (e.second) lane.event({ x: e.second.x, y: e.second.y, speed: e.speed,
-              frame: actualFrame + e.second.offset, takeId: e.takeId, striker: e.striker });
+            for (const pad of e.others ?? (e.second ? [e.second] : [])) {
+              lane.event({ x: pad.x, y: pad.y, speed: pad.speed ?? e.speed,
+                frame: actualFrame + pad.offset, takeId: e.takeId, striker: e.striker });
+            }
             const continuing = take && take.id === e.takeId;
             if (handOver || !(e.takeId > 0)) take = null;
             else if (take?.id !== e.takeId) {
-              take = { id: e.takeId, at: 0, samples: take?.samples ?? new Float32Array(24000) };
+              take = { id: e.takeId, at: 0, samples: take?.samples ?? new Float32Array(24000),
+                steadyForceN: actualFrame >= steadyAt ? appliedN : undefined };
             }
-            // A second fingertip in this same take belongs on the original time axis.
+            // Every fingertip in this take belongs on the original time axis.
             if (!continuing && bursts && (fieldEvery !== Infinity || fieldFrames > 0)) {
               burst = { frames: [], since: 0, frame: actualFrame, takeId: take?.id,
                 forceN: new Float32Array(BURST_N), kineticJ: new Float64Array(BURST_N) };
@@ -569,7 +580,7 @@ self.onmessage = async (event) => {
             take.at += count;
             if (take.at === take.samples.length || piece.asleep()) {
               const samples = take.at === take.samples.length ? take.samples : take.samples.slice(0, take.at);
-              post({ type: 'take', id: take.id, samples }, [samples.buffer]);
+              post({ type: 'take', id: take.id, samples, steadyForceN: take.steadyForceN }, [samples.buffer]);
               take = null;
             }
           }
@@ -620,7 +631,8 @@ self.onmessage = async (event) => {
     } else if (!piece || !lane) {
       return;
     } else if (m.type === 'strike') {
-      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed, takeId: m.takeId, second: m.second, striker: m.striker });
+      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed,
+        takeId: m.takeId, others: m.others, second: m.second, striker: m.striker });
     } else if (m.type === 'pedal') {
       lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, pedalForceN: m.forceN, transitionSeconds: m.transitionSeconds });
     } else if (m.type === 'sequence') {

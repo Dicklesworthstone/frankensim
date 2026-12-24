@@ -22,7 +22,7 @@
     "CC120/123": "Release the held gestures on the channel or MPE zone. The struck surfaces ring freely.",
     "CC121": "Return the channel's controls to rest."
   },
-  "nominalFullEffort": {"rod": 10, "covered": 6, "finger": 5, "pair": 5, "thumb": 4, "pedal": 4.5},
+  "nominalFullEffort": {"rod": 10, "covered": 6, "finger": 5, "pair": 5, "triple": 5, "thumb": 4, "pedal": 4.5},
   "posture": {
     "basis": "Study-player choices for posing. The hip stays over the pedals or feet. The elbow favours a neutral wrist while retaining an outward guide. A circular handle allows some roll. These choices do not change the impact point or speed.",
     "reference": "Ryu et al., Functional ranges of motion of the wrist joint, J Hand Surg Am 1991, PMID 1861019, reports ordinary task ranges. Use them for comparison only. No measurements of these performers.",
@@ -66,7 +66,19 @@
     "thumb": [0.022, 2.16e7, 2.368, 1.5, 0.011, 1100, 0.010, 0.030]
   },
   "padSpacingMm": 18,
+  "bongoHand": {
+    "basis": "Optional wide damper. Estimate one third of a 0.46 kg hand (0.61% of 75 kg, de Leva, J. Biomech. 29, 1996, 1223). The 50 mm patch covers four fingers and the edge of the palm. The smaller drum's contact centre is estimated to 1 cm from the lesson still. The larger drum retains its ordinary centre.",
+    "law": "Four fingers lying flat. Use eight lengths of the 30 mm cylinder of radius 8 mm on fs-biomech fingertip pulp, with estimated loss. The player still supplies the pressure.",
+    "massKg": 0.15,
+    "machoCentreM": [-0.01, -0.035],
+    "radiusM": 0.05,
+    "posture": "Illustrated flat hand. Leave a little flexion at the knuckles. The wrist is one finger width above the film and the tips centre one finger width ahead of the contact centre.",
+    "reachFraction": 0.98,
+    "contact": [1.73e8, 2.368, 1.5]
+  },
   "padDelayMs": 2,
+  "sweepBasis": "Player estimate for three fingers held nearly level. The index and ring start this far above the middle fingertip. Their individual approach speeds set the delays, limited to the separation of a two-finger stroke even for a very light touch.",
+  "sweepHeightMm": [0.2, 0.4],
   "thumbForceN": 7,
   "restForceN": 12
 }

@@ -5,6 +5,7 @@ import {DRUM_MAP,velocityEffort,type PieceId} from "../midi/drums.ts";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat.ts";
 import type {Drive} from "../anatomy/impactDrive.ts";
 import choice from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
+import links from "../../../../data/anatomy/human/pressing_hand.json" with {type:"json"};
 
 export type Station="kit"|"timpani"|"bongos";
 export type Kettle="kettle-low"|"kettle-high";
@@ -33,7 +34,7 @@ export const effort=(drive:Drive,speed:number)=>speed/choice.nominalFullEffort[d
 // A visitor can use the same contact on either hand, including in a roll.
 const {right:index,left:tip,thumb}=choice.bongoStrikers;
 export const bongoStrikers={index,tip,thumb};
-export const bongoStriker=(kind:Drive)=>kind==="finger"?"index":kind==="pair"?"tip":kind==="thumb"?"thumb":undefined;
+export const bongoStriker=(kind:Drive)=>kind==="finger"?"index":kind==="pair"||kind==="triple"?"tip":kind==="thumb"?"thumb":undefined;
 
 /** Read the four SI inputs to ThinSolid from the part's preset. This port
  * accepts one solid for both heads and wires, and a constant loss tangent. */
@@ -59,12 +60,24 @@ export function kitSolid(preset:string,part:string){
  * Approach both heads from the player's side (negative y). */
 export function threeFingers(deck:string){
   const grip=choice.timpaniGrip,{x,y}=restPosition(deck);
-  const changes=new Map([
+  return padRows(deck,new Map([
     ["pad.mass",["","hand supporting the three free fingers"]],
     ["pad.place",["0,"+(-Math.hypot(x,y)),"at the same radius on the player's side"]],
     ["pad.radius",[String(grip.padRadiusM),"three fingertips side by side"]],
     ["pad.contact",[grip.contact.join(","),"three parallel pulp contacts, player in controller.json"]],
-  ]);
+  ]));
+}
+/** Change the resting hand independently of the striking fingers. */
+export function wholePalm(deck:string,small:boolean){
+  const hand=choice.bongoHand;
+  return padRows(deck,new Map([
+    ["pad.mass",[String(hand.massKg),hand.basis]],
+    ["pad.place",[small?hand.machoCentreM.join(","):"",hand.basis]],
+    ["pad.radius",[String(hand.radiusM),hand.basis]],
+    ["pad.contact",[hand.contact.join(","),hand.law]],
+  ]));
+}
+function padRows(deck:string,changes:Map<string,string[]>){
   const rows=deck.split("\n").map(line=>{
     const fields=line.split("\t"),key=fields[0]!,patch=changes.get(key);
     if(!patch)return line;
@@ -73,7 +86,7 @@ export function threeFingers(deck:string){
     fields[4]=patch[1]!;
     return fields.join("\t");
   });
-  if(changes.size)throw Error("The kettle is missing "+Array.from(changes.keys()).join(", "));
+  if(changes.size)throw Error("The vessel is missing "+Array.from(changes.keys()).join(", "));
   return rows.join("\n");
 }
 /** Move along the tension range given by this film's two descriptions.
@@ -98,7 +111,29 @@ export function restPosition(description:string){
   const row=(key:string)=>description.split("\n").find(line=>line.startsWith(key+"\t"))?.split("\t")[1];
   const [x,y]=row("pad.place")?.split(",").map(Number)??[],radius=Number(row("vessel.radius"));
   if(x===undefined||y===undefined||!(Math.hypot(x,y)<radius))throw Error("Resting pad is outside its head.");
-  return{x,y,u:x/radius,v:y/radius};
+  const padRadius=Number(row("pad.radius"));
+  if(!(padRadius>0&&padRadius<=radius))throw Error("Invalid resting pad radius.");
+  return{x,y,u:x/radius,v:y/radius,padRadius};
+}
+// Same knuckle offsets as graspingArm, relative to the line through the palm.
+const tips=links.slice(1).map(r=>r[7]!+choice.bongoHand.reachFraction*(r[0]!+r[1]!+r[2]!));
+const centre=tips.reduce((a,b)=>a+b)/tips.length;
+export const flatPalm={width:choice.padSpacingMm,reach:centre,skew:tips[3]!-tips[0]!};
+/** Draw the hand within the single loaded disc. These bearings do not
+ * apply additional forces. A wide patch seats all four free fingers. */
+export function restingHand(x:number,y:number,padRadius:number,left:boolean,head:number){
+  const step=choice.padSpacingMm*.001;
+  const wide=padRadius>=2*step;
+  if(left&&!wide)return{anchor:{x,y},pads:[]};
+  const count=wide?4:2;
+  const gap=Math.min(step,2*padRadius/count);
+  const point=(dx:number,dy:number)=>{
+    const a=x+dx,b=y+dy,f=Math.max(1,Math.hypot(a,b)/(.97*head));
+    return{x:a/f,y:b/f};
+  };
+  const pads=Array.from({length:count},(_,i)=>point((left?-1:1)*(i-(count-1)/2)*gap,
+    wide?gap+.001*(tips[i]!-centre):0));
+  return{anchor:left?point(0,-1.5*gap):{x,y},pads};
 }
 export const fingerPair={u:-.5,v:0,speed:1.95,limb:"left" as const,twoPads:true};
 /** The two bearing centres stay a finger's width apart even when the
@@ -109,6 +144,25 @@ export function secondPad(x:number,y:number,radius:number,frame:number){
   else if(Math.abs(y)>=Math.abs(x))y-=Math.sign(y)*step;
   else x-=Math.sign(x)*step;
   return{x,y,frame:frame+48*choice.padDelayMs};
+}
+/** Hold the middle pad at the requested point. Lay the other fingers along
+ * the tangent, turning inward at the rim to keep the full 18 mm spacing. */
+export function flankingPads(x:number,y:number,radius:number,hand:Limb,speeds:readonly [number,number]){
+  const step=choice.padSpacingMm*.001,r=Math.hypot(x,y);
+  const edge=Math.hypot(r,step)>.97*radius;
+  const dx=r<step?1:Math.abs(y)/r,dy=r<step?0:(y>0?-x:x)/r;
+  // Point from index to ring in palm order. Both hands reach forward,
+  // so at the side of a head the index is nearer the player on either hand.
+  const side=hand==="right"?1:-1;
+  const direction=dx+side*dy<0?-side:side;
+  const inset=edge?step*step/(2*r):0;
+  const reach=Math.sqrt(step*step-inset*inset);
+  return speeds.map((speed,i)=>{
+    const along=reach*direction*(i?1:-1);
+    const delayMs=Math.min(choice.padDelayMs,choice.sweepHeightMm[i]!/speed);
+    return{x:x+along*dx-(edge?inset*x/r:0),y:y+along*dy-(edge?inset*y/r:0),
+      offset:Math.round(48*delayMs),speed};
+  });
 }
 type Stroke={input:Attack;read?:()=>Expression};
 type Roll=Stroke & {frame:number;index:number;interval:number;first:Limb;fromPedal:boolean};
@@ -148,7 +202,8 @@ export class StrokeClock{
 const [low,high]=choice.rollPerSecond as [number,number];
 const field=(e?:Expression)=>e?.tremolo ? low+(high-low)*e.tremolo : undefined;
 const hat=HIHAT_CLOSED_FORCE_N;
-export const handLoad=(s:Station)=>s==="bongos"?choice.thumbForceN:choice.restForceN;
+export const steadyLimit=choice.restForceN;
+export const handLoad=(s:Station)=>s==="bongos"?choice.thumbForceN:steadyLimit;
 export const holdLoad=(s:Station)=>s==="timpani"?choice.timpaniGrip.holdN:handLoad(s);
 export const wristSeconds=.001*choice.posture.wristApproachMs;
 export type Damping="both"|"left"|"right";
@@ -331,7 +386,7 @@ export function technique(station:Station,actions:Actions){
       const enabled=panel.damping==="both"||panel.damping===side;
       next.set(p,enabled?Math.max(manual,resting?holdLoad(station):0):0);
     }
-    if(thumbs.size)next.set("bongo-macho",handLoad("bongos"));
+    if(thumbs.size)next.set("bongo-macho",Math.max(next.get("bongo-macho")??0,handLoad("bongos")));
     for(const key of held.values()){
       const force=station==="bongos"&&key.note===62?1:clamp(key.read!().pressure);
       if(!force)continue;

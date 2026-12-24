@@ -34,15 +34,17 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     static fromDescription = Piece.withGas;
     extra = new Map<number, number>();
     masses: number[] = [];
+    contacts: number[][] = [];
     addStriker(data: Float64Array) {
       assert.ok(data instanceof Float64Array);
       const handle = this.extra.size + 10 * instances.indexOf(this);
       this.extra.set(handle, data[0]!);
       return handle;
     }
-    strikeBy(id: number) {
+    strikeBy(id: number, x: number, y: number, speed: number) {
       assert.ok(this.extra.has(id));
       this.masses.push(this.extra.get(id)!);
+      this.contacts.push([x, y, speed]);
       this.strike();
     }
     static withMaterials = Piece.withGas;
@@ -277,6 +279,29 @@ test("the index, thumb and delayed fingertip pair use the chosen bodies on every
   assert.ok(old.instances.at(-1)!.freed);
 });
 
+test("a late bongo sweep keeps all three speeds and offsets on the live and comparison clocks", async () => {
+  const setup = { piece: "bongo-hembra", description: "film", hihatPedal: undefined, strikers: bongoStrikers };
+  const main = { x: 0, y: .01, speed: 2, striker: bongoStriker("triple"), others: [
+    { x: -.018, y: .01, speed: 2.1, offset: 14 }, { x: .018, y: .01, speed: 1.9, offset: 29 },
+  ] };
+  const k = await kit({ ...setup, aheadFrames: 30000, waitForInput: true, gain: undefined }, true, { strikers: true });
+  await k.send({ type: "score", events: [{ ...main, frame: 300, takeId: 300 }] });
+  await k.send({ type: "score", events: [], fromFrame: 300 });
+  await k.send({ type: "strike", ...main, frame: 1, takeId: 1 });
+  k.clock();
+  const takes = k.messages.filter(m => m.type === "take");
+  assert.deepEqual(takes.map(m => m.id), [1]);
+  await k.send({ type: "compare", ...setup, ...main, v: main.speed, scale: 2.2, finer: 1.2 });
+  assert.equal(k.messages.at(-1).type, "trial");
+  for (const { samples } of [...takes, ...k.messages.at(-1).results]) {
+    assert.deepEqual([0, 13, 14, 28, 29].map(i => samples[i]), [.5, .5, 1, 1, 1.5]);
+  }
+  for (const p of [k.live!, ...k.instances.slice(-2)]) {
+    assert.deepEqual(p.masses, Array(3).fill(bongoStrikers.tip[0]));
+    assert.deepEqual(p.contacts, [[0, .01, 2], [-.018, .01, 2.1], [.018, .01, 1.9]]);
+  }
+});
+
 test("a running worker receives both pads before it can step past the second one", async () => {
   for (const frame of [512, 1]) {
     const k = await kit({ aheadFrames: 30000, waitForInput: true, gain: undefined, hihatPedal: undefined });
@@ -299,9 +324,23 @@ test("a two-finger take includes the first 96 frames and both physical landings"
   const takes = k.messages.filter(m => m.type === "take");
   assert.equal(takes.length, 1);
   assert.equal(takes[0].id, 512);
+  assert.equal(takes[0].steadyForceN, 80);
   assert.equal(takes[0].samples.length, 24000);
   assert.notEqual(k.sample(607), k.sample(608));
   for (const i of [0, 95, 96, 23999]) assert.equal(takes[0].samples[i], k.sample(512+i));
+});
+
+test("only pressure changes overlapping the captured samples rule out a steady comparison", async () => {
+  for (const [start, release, expected] of [[703, 24704, undefined], [704, 24703, undefined], [704, 24704, 9]] as const) {
+    const k = await kit({ aheadFrames: 26000, waitForInput: true });
+    await k.send({ type: "pedal", frame: 512, forceN: 9, transitionSeconds: .004 });
+    await k.send({ type: "strike", frame: start, takeId: start, x: 0, y: 0, speed: 2 });
+    await k.send({ type: "pedal", frame: release, forceN: 0, transitionSeconds: .015 });
+    k.clock();
+    const take = k.messages.find(m => m.type === "take");
+    assert.equal(take.steadyForceN, expected);
+    assert.equal(k.live!.pedal, 0);
+  }
 });
 
 test("the impact keeps both fingers and the peak across a split quarter millisecond", async () => {

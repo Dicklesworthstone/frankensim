@@ -13,6 +13,7 @@ import {pedalAnatomy} from "../steinwayPedal";
 import {places,type DrumSet} from "./set";
 import {BREADTH,GRIP,chest,sides,type Reach,type Side,type Sticks,type Touch} from "./sticks";
 import type {Station} from "./live";
+import {flatPalm} from "./technique";
 
 type V=T.Vector3;
 export type Detail=Side|"both"|"figure"|"foot"|"hat";
@@ -63,8 +64,17 @@ function landing(side:Side,station:Station,t:Touch):Placed{
   };
   const count=t.pads.length;
   const target=t.pads.reduce((centre,p)=>centre.add(p.at),v()).multiplyScalar(1/count);
+  if(count===4){
+    // A resting palm lies nearly parallel to the film. Its fingertips
+    // follow the different lengths of the four fingers, not a straight line.
+    const {width,skew,reach}=flatPalm;
+    const line=t.pads[3]!.at.clone().sub(t.pads[0]!.at);
+    const q=turn(v(0,0,1),v(s*3*width,skew,0),t.normal,line);
+    const centre=v(0,78+reach,-width).multiplyScalar(.001).applyQuaternion(q);
+    return{at:target.sub(centre),turn:q,grasp};
+  }
   let up:V,contact:V;
-  if(t.thumb){contact=under(0);up=v(s*.42,.23,.88).normalize();}
+  if(t.thumb&&count===1){contact=under(0);up=v(s*.42,.23,.88).normalize();}
   else{
     // The plane under the first and the last fingertip, with the wrist 45 mm above it.
     const a=under(1),b=under(4),across=b.clone().sub(a).normalize();
@@ -78,15 +88,17 @@ function landing(side:Side,station:Station,t:Touch):Placed{
   const elbow=chest(station).add(v(s*(BREADTH+.10),-.28,-.04)),fore=target.clone().sub(elbow);fore.y=0;
   const q=turn(up,v(0,1,0),t.normal,fore);
   if(count>1){
-    // Use the contact line, independent of which pad landed first.
+    // Live triples give the middle, index and ring in that order.
+    // In a recorded take any one of the fingers can lead.
     const span=under(count).sub(under(1)).applyQuaternion(q).projectOnPlane(t.normal);
-    const edge=t.pads.reduce((a,b)=>a.at.distanceToSquared(target)>b.at.distanceToSquared(target)?a:b);
-    const line=edge.at.clone().sub(target).projectOnPlane(t.normal);
-    if(line.dot(span)<0)line.negate();
+    const triple=t.live&&count===3;
+    const edge=triple?t.pads[2]!:t.pads.reduce((a,b)=>a.at.distanceToSquared(target)>b.at.distanceToSquared(target)?a:b);
+    const line=edge.at.clone().sub(triple?t.pads[1]!.at:target).projectOnPlane(t.normal);
+    if(!triple&&line.dot(span)<0)line.negate();
     const angle=atan2(t.normal.dot(span.clone().cross(line)),span.dot(line));
     q.premultiply(new T.Quaternion().setFromAxisAngle(t.normal,clamp(angle,-Math.PI/4,Math.PI/4)));
     // Leave a little flexion for seating the pads and opposing the thumb.
-    contact.y-=6;
+    contact.y-=triple?12:6;
   }
   return{at:target.sub(contact.multiplyScalar(.001).applyQuaternion(q)),turn:q,grasp};
 }
@@ -115,7 +127,7 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
   const points=here.pads.map(p=>surface(p.at,p.lift));
   if(r.rest&&r.support){
     const thumb=surface(r.rest.at,r.rest.lift);
-    if(r.weight===1)points.splice(0,points.length,thumb);
+    if(r.weight===1)points.splice(0,points.length,...r.rest.pads.map(p=>surface(p.at,p.lift)));
     else if(thumb.distanceTo(points[0]!)<120)points.push(thumb);
   }
   const solid=PadPlane.through(down,points[0]!,points.slice(1),a.grasp.rays[lead]!.pad);
@@ -127,15 +139,20 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
     const bearing=order[here.thumb?d:d-1];
     if(bearing){
       const seat=bearing.point;
-      seat.addScaledVector(down,-ray.pad-1000*(r.up+(r.spread?.[bearing.i]??0)));
+      // Live travel ends on the moving film. Take traces already include
+      // its displacement at the bearing.
+      const film=here.live?here.pads[bearing.i]!.lift:0;
+      seat.addScaledVector(down,-ray.pad-1000*(film+r.up+(r.spread?.[bearing.i]??0)));
       end.lerp(seat,(1-smoothstep(lift,.002,.032))*(1-r.weight));
     }
     // The thumb can remain on the head under a fingertip stroke. Keep
     // all free pads clear of the plane, including the long middle finger.
-    const planted=r.rest&&(r.rest.thumb?d===0&&(!here.thumb||r.weight>0):d===1&&r.weight>0);
+    const thumb=d===0&&r.rest?.thumb;
+    const planted=thumb&&(!here.thumb||r.weight>0)?r.rest:
+      r.rest&&r.weight>0&&(!r.rest.thumb||r.rest.pads.length>1)&&r.rest.pads[d-1];
     if(planted){
-      const seat=local(r.rest!.at);
-      end.lerp(seat.addScaledVector(down,-ray.pad-1000*r.rest!.lift),r.rest!.thumb?r.support:r.weight);
+      const seat=surface(planted.at,planted.lift);
+      end.lerp(seat.addScaledVector(down,-ray.pad),thumb&&!here.thumb?r.support:r.weight);
     }else if(!bearing||r.weight>0){
       const spare=solid.distance(end)-ray.pad;
       const margin=(d?Math.min(10,3+3*Math.abs(d-lead)):6)*(bearing?r.weight:1);

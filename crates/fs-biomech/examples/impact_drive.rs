@@ -38,6 +38,8 @@ struct Sample {
     load: f64,           // N on the opposing support
     motion: [f64; 5],    // thumb first. Pad indentation or free curl, m
     pull: [[f64; 4]; 5], // tensile effort in N, thumb first
+    // Index and ring speeds in m/s on a three-pad approach.
+    flank_speed: [f64; 2],
 }
 
 // A sweep starts from rest on a guide in the arm plane. Recompute
@@ -109,6 +111,7 @@ fn swing(effort: f64, arm: f64, mass: f64, reflected: f64, duration: usize) -> V
                 load,
                 motion: std::array::from_fn(|d| joint(d).y),
                 pull: std::array::from_fn(|d| joint(d).tension),
+                ..Sample::default()
             });
         }
     }
@@ -117,8 +120,10 @@ fn swing(effort: f64, arm: f64, mass: f64, reflected: f64, duration: usize) -> V
 
 // Bare pad. The arm leads, followed by the wrist, then by the digits.
 // Use a local tangent at the wrist. The last 24 ms carry the finger
-// sweep, staggered by digit. The other fingers follow the working one.
-fn tap(effort: f64, lead: usize) -> Vec<Sample> {
+// sweep. The first pad defines the approach coordinate. In a three-pad
+// stroke the same command recruits three tendons, each on its own axis.
+fn tap(effort: f64, pads: &[usize]) -> Vec<Sample> {
+    let lead = pads[0];
     let (mut sweep, mut wrist) = (Sweep::default(), Pivot::default());
     let palm = Rocker {
         inertia_kg_m2: 0.0038,
@@ -133,11 +138,10 @@ fn tap(effort: f64, lead: usize) -> Vec<Sample> {
         sweep.advance(effort, 0.);
         wrist.advance(palm, if i > 20 { effort * 1.15 } else { 0. }, 0., MS);
         for (d, tip) in digits.iter_mut().enumerate() {
-            let (start, span) = if d == lead {
-                (28, 0.038)
-            } else if lead == 2 && d == 1 {
-                // Two adjacent pads. The longer digit leads by 2 ms.
-                (30, 0.038)
+            let (start, span) = if pads.contains(&d) {
+                // Only the two-pad gesture staggers tendon recruitment.
+                let delayed = pads.len() == 2 && d != lead;
+                (if delayed { 30 } else { 28 }, 0.038)
             } else {
                 (30 + d, 0.012)
             };
@@ -158,6 +162,7 @@ fn tap(effort: f64, lead: usize) -> Vec<Sample> {
         s.base = sweep.x;
         s.travel = sweep.x + y + digits[lead].x;
         s.speed = sweep.v + v + digits[lead].v;
+        s.flank_speed = [1, 3].map(|d| sweep.v + v + digits[d].v);
         if i % STEP == 0 {
             samples.push(s);
         }
@@ -193,6 +198,7 @@ fn sole(u: [f64; 4], f: Forces) -> Sample {
         load: f.patch.force,
         motion: [f.patch.skin_m, f.patch.pulp_m, 0., 0., 0.],
         pull,
+        ..Sample::default()
     }
 }
 
@@ -264,16 +270,17 @@ fn tread(effort: f64) -> Vec<Sample> {
 }
 
 type Trial = fn(f64) -> Vec<Sample>;
-const TRIALS: [(&str, Trial); 6] = [
+const TRIALS: [(&str, Trial); 7] = [
     ("rod", |e| {
         let duration = if e == 1. { LONG_SWING } else { DURATION };
         swing(e, 0.275, 0.042, 0.00730108512, duration)
     }),
     ("covered", |e| swing(e, 0.255, 0.049, 0.015, DURATION)),
-    ("finger", |e| tap(e, 1)),
-    ("pair", |e| tap(e, 2)),
-    ("thumb", |e| tap(e, 0)),
+    ("finger", |e| tap(e, &[1])),
+    ("pair", |e| tap(e, &[2, 1])),
+    ("thumb", |e| tap(e, &[0])),
     ("pedal", tread),
+    ("triple", |e| tap(e, &[2, 1, 3])),
 ];
 const EFFORT: [f64; 7] = [0., 0.08, 0.2, 0.4, 0.6, 0.8, 1.];
 
@@ -298,6 +305,11 @@ fn main() {
                 for x in s.pull.into_iter().flatten() {
                     print!(",{x:.2}");
                 }
+                if name == "triple" {
+                    for speed in s.flank_speed {
+                        print!(",{speed:.4}");
+                    }
+                }
                 println!("]");
             }
             print!("]");
@@ -305,6 +317,18 @@ fn main() {
         println!("]");
     }
     println!("}}");
+}
+
+#[test]
+fn g3_three_pads_share_the_wrist_but_recruit_separate_digits() {
+    let paired = *tap(0.8, &[2, 1]).last().unwrap();
+    let three = *tap(0.8, &[2, 1, 3]).last().unwrap();
+    let index = *tap(0.8, &[1]).last().unwrap();
+    let ring = *tap(0.8, &[3]).last().unwrap();
+    assert_eq!(three.speed, paired.speed);
+    assert_eq!(three.flank_speed, [index.speed, ring.speed]);
+    assert_ne!(three.flank_speed[0], three.flank_speed[1]);
+    assert!(three.motion[3] > paired.motion[3]);
 }
 
 #[test]

@@ -14,6 +14,8 @@ export type Push={t:number;piece:Piece;n:number;ramp:number};
 type Block="shapes"|"motion"|"close"|"touch"|"slow"|"airShapes"|"airMotion"|"airClose"|"meridian";
 type Header={
   piece:Piece;surfaces:string[];points:number;inner_m:number;radius_m:number;rank:number;pictures:number;strokes:number;
+  /** Resting contact from this take's vessel card, in metres [x, y, radius]. */
+  pad_m?:[number,number,number];
   stick_kg:number;motion_error:number;at:Record<Block,[byte:number,values:number,columns:number,order:number]>;scale:Record<Block,number[]>;
   /** One stereo file for each place the take is heard from. */
   view:string;view_sha256:string;audio:string[];audio_sha256:string[];peak_pa:number[];

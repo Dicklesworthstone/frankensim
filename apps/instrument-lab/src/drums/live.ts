@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,handLoad,hasHeads,headTensions,holdLoad,kettleRange,kitSolid,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,holdLoad,kettleRange,kitSolid,restPosition,secondPad,steadyLimit,StrokeClock,technique,threeFingers,wholePalm,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -32,7 +32,13 @@ const plasticRange=tuning(vessels),goldRange=tuning(goldVessels);
 const kettle=(p:Piece):p is Kettle=>p==="kettle-low"||p==="kettle-high";
 // A physical location stays the same when pressure or tension changes the note.
 export const liveNames={...names,"kettle-low":"Left kettle","kettle-high":"Right kettle"};
-export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
+const rests=(decks:typeof vessels)=>Object.fromEntries(Object.entries(decks).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
+export const padPlace=rests(vessels),goldPadPlace=rests(goldVessels);
+function broad(decks:typeof vessels){
+  const cards={...decks,"bongo-macho":wholePalm(decks["bongo-macho"],true),"bongo-hembra":wholePalm(decks["bongo-hembra"],false)};
+  return {cards,places:rests(cards)};
+}
+const palms=broad(vessels),goldPalms=broad(goldVessels);
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
 // Bounds rehearsed in drums_player.py. The higher end is the wire card’s own estimate.
@@ -44,6 +50,9 @@ const cards:Record<KitVoice,{striker?:readonly number[]}>={
 export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
 export const closeness=(s:Station)=>cast(s).map(p=>({piece:p as Piece,...detail.pieces[p] as Closeness}));
 const vessel=(v:Voice):v is Vessel=>v in vessels;
+// The same spatial refinement for an isolated strike and a passage.
+// Keep the snare's wire settling and enclosed air small enough for one browser.
+const finerGrid=(p:Piece|"snare-off")=>p==="snare"||p==="snare-off"?4:vessel(p)?1.2:p.startsWith("tom-")?1.4:2;
 /** A place to play: fractions of the radius, and the speed of a firm stroke there [m/s]. */
 export type Pad=Attack & {key:string;label:string};
 export const pads:Record<Station,Pad[]>={kit:[
@@ -74,8 +83,8 @@ export const pads:Record<Station,Pad[]>={kit:[
 /** What the second limb does at each station: a foot on the hi-hat, or a hand resting on the heads [N]. */
 export const second:Record<Station,{label:string;force:number;held:boolean}>={
   kit:{label:"Open the hi-hat",force:0,held:false},
-  timpani:{label:"Hand on the heads",force:handLoad("timpani"),held:true},
-  bongos:{label:"Hand on the heads",force:handLoad("bongos"),held:true},
+  timpani:{label:"Hand on the heads",force:steadyLimit,held:true},
+  bongos:{label:"Hand on the heads",force:steadyLimit,held:true},
 };
 const cast=(s:Station)=>[...new Set(pads[s].map(p=>p.piece))];
 const speeds=Object.fromEntries(Object.values(pads).flat().reverse().map(p=>[p.piece,p.speed])) as Record<Voice,number>;
@@ -106,7 +115,7 @@ export type Atmosphere=number|"helium";
 export type Impact={grid:KitReady;burst:KitBurst};
 export type GridStrike={samples:Float32Array;points:number;rate:number;peak:number};
 export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;striker?:keyof typeof bongoStrikers;
-  pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
+  others?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}[]};
 
 export class LiveSet{
   private mix?:LiveMix;
@@ -135,6 +144,8 @@ export class LiveSet{
   private coarse=false;
   private closed=false;
   private pressed:number;
+  private sweep=false;
+  private palm=false;
   private readonly voices:Voice[];
   /** The latest strokes, for the drawing. */
   readonly hits:Hit[]=[];
@@ -150,6 +161,21 @@ export class LiveSet{
     });
   }
   get panel(){return this.player.panel;}
+  get canSpread(){return this.station==="bongos"&&this.voices.every(p=>this.lanes.get(p)?.ready?.strikers?.includes("tip"));}
+  get three(){return this.sweep;}
+  get wholeHand(){return this.palm;}
+  set wholeHand(on:boolean){
+    if(this.closed||this.station!=="bongos"||this.palm===on)return;
+    this.palm=on;
+    this.rebuild(this.voices);
+  }
+  get handPlaces(){return this.palm?(this.gold?goldPalms:palms).places:this.gold?goldPadPlace:padPlace;}
+  toggleSweep(){
+    if(!this.canSpread)return;
+    this.sweep=!this.sweep;
+    this.schedule();
+    this.change();
+  }
   get canCast(){return this.gold||[...this.lanes.values()].some(l=>l.ready?.canCast);}
   get canTune(){return [...this.lanes.values()].some(l=>l.ready?.canTune);}
   private pulls=new Map<Drum,readonly [number,number]>();
@@ -190,7 +216,8 @@ export class LiveSet{
     if(!ready)return "";
     if(!ready.strikers)return "This engine uses the drum’s single contact model for every finger.";
     const grams=(key:keyof typeof bongoStrikers)=>Number((1000*bongoStrikers[key][0]!).toFixed(1));
-    return `The striking mass is ${grams("index")} g for a flat index finger, ${grams("tip")} g per fingertip and ${grams("thumb")} g for the thumb. The fingertips press a smaller area of the head.`;
+    const guide=this.canSpread?" Turn on Three fingers for J, K, D, F, direct touches and MIDI 60 or 61. The middle finger lands first, followed by the index and ring. A and S keep their own gestures.":"";
+    return `Estimated striking masses are ${grams("index")} g for a flat index finger, ${grams("tip")} g per fingertip and ${grams("thumb")} g for the thumb.${guide}`;
   }
   get medium(){return this.lanes.get("kettle-low")?.ready?.info.gas??this.lanes.get("kettle-high")?.ready?.info.gas;}
   get linked(){return !!this.midi;}
@@ -236,6 +263,8 @@ export class LiveSet{
       this.press(previous.manual);
     }else if(this.station===previous.station){
       this.tuning={...previous.tuning};
+      this.sweep=previous.sweep;
+      this.palm=previous.palm;
       this.damp(previous.panel.damping);
       if(previous.manual)this.press(previous.manual);
     }
@@ -362,6 +391,7 @@ export class LiveSet{
   }
   private assembly(piece:Voice){
     const fill=this.atmosphere;
+    const skins=this.palm?(this.gold?goldPalms:palms).cards:this.gold?goldVessels:vessels;
     const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
     const off=piece==="snare"&&!this.panel.wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz
@@ -371,7 +401,7 @@ export class LiveSet{
     return {piece:name,scale:this.spacing(piece),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
-      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:
+      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):skins[piece],gasRecord}:
         {cards:{...cards[piece],strandLoadPerM:piece==="snare"&&!off?this.preload:undefined,
           headTensions:hasHeads(piece)&&this.pulls.has(piece)?this.tensions(piece):undefined,
           solid:this.gold?kitSolid(kitGold,name):undefined}})};
@@ -390,7 +420,7 @@ export class LiveSet{
       for(const hit of hits)if(hit.piece===p){
         const add=(h:Pick<Hit,"frame"|"x"|"y"|"v">)=>events.push({frame:h.frame-start,x:h.x,y:h.y,speed:h.v,striker:hit.striker});
         add(hit);
-        if(hit.pair)add(hit.pair);
+        for(const pad of hit.others??[])add(pad);
       }
       const path=this.forces.get(p),until=Math.min(end,now+1);
       if(path)events.push(...(vessel(p)?path.hand(start,until):path.moves(start,until)));
@@ -400,15 +430,17 @@ export class LiveSet{
         hihatPedal:p==="hihat"?{initialForceN:this.loadOn(p,start)}:undefined});
     }
     const live={type:"phrase",tracks,frames:end-start,compiled:this.compiled};
-    // Both passes use the same snapshot, even if the pedal has since moved.
+    // Every pass uses this snapshot, even if the pedal has since moved.
+    // As in compareGrids, omit the live clock and air reductions on finer grids.
+    const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:undefined}))};
     // Keep the grid and 48 kHz output fixed. Halve only the integration step.
     const cymbal=(p:string)=>p==="hihat"||p==="ride";
     const first=hits.find(h=>cymbal(h.piece));
     const trial=first&&{at:first.frame-start,request:{...live,tracks:tracks.map(t=>
       cymbal(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:48000}}:t)}};
-    return {live,trial,count:hits.length};
+    return {live,finer,trial,count:hits.length};
   }
-  solvePhrase(request:ReturnType<LiveSet["phrase"]>["live"]){
+  solvePhrase(request:ReturnType<LiveSet["phrase"]>["live"|"finer"]){
     const worker=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"kit-replay"});
     try{worker.postMessage(request);return worker;}
     catch(e){worker.terminate();throw e;}
@@ -416,15 +448,14 @@ export class LiveSet{
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
   compare(hit:Hit,load:number){
-    const {piece,x,y,v,pair,frame}=hit;
-    // Keep the wire settling and cavity assembly small enough for one browser.
-    const finer=vessel(piece)?1.2:piece.startsWith("tom-")?1.4:piece==="snare"?4:2;
+    const {piece,x,y,v,others,frame}=hit;
+    const finer=finerGrid(piece);
     const w=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"compare-grids"});
     try{
       w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,striker:hit.striker,
         hihatPedal:piece==="hihat"?{initialForceN:load}:undefined,
         hand:vessel(piece)&&load>0?this.forces.get(piece)?.hand(frame,frame):undefined,
-        pair:pair&&{x:pair.x,y:pair.y,v:pair.v,at:pair.frame-frame}});
+        others:others?.map(p=>({x:p.x,y:p.y,speed:p.v,offset:p.frame-frame}))});
       return w;
     }catch(e){w.terminate();throw e;}
   }
@@ -454,15 +485,12 @@ export class LiveSet{
       };
       let first:KitBurst|undefined;
       lane.onBurst=b=>{first=b;};
-      lane.onTake=(frame,pressure)=>{
+      lane.onTake=(frame,pressure,load)=>{
         if(this.closed||this.lanes.get(piece)!==l)return;
         const impact=l.ready&&first?.takeId===frame?{grid:l.ready,burst:first}:undefined;
         first=undefined;
         const hit=this.hits.find(h=>h.piece===piece&&h.frame===frame);
         if(!hit)return;
-        // A moving pedal or damper cannot be reduced to one pressure.
-        const last=this.forces.get(piece)?.last;
-        const load=last&&last.frame+last.span>frame?undefined:this.loadOn(piece,frame);
         this.heard?.(hit,pressure,load,impact);
       };
       lane.onStats=s=>{
@@ -527,10 +555,10 @@ export class LiveSet{
     const ready=this.player.down(id,input,stamp);
     this.schedule();return ready;
   }
-  /** Reapply one resolved gesture, including any second pad. Its
+  /** Reapply one resolved gesture, including all its fingertips. Its
    * position and effort already include the player's MIDI expression. */
   again(hit:Hit){
-    this.launch({...hit.command,frame:this.frame()});
+    this.launch({...hit.command,frame:this.frame()},undefined,hit.launch.kind==="triple");
     this.draw();
   }
   release(id:string){this.player.up(id);this.schedule();}
@@ -549,27 +577,30 @@ export class LiveSet{
     while(past<this.hits.length&&this.hits[past]!.frame<=now)past++;
     if(past>24)this.hits.splice(0,past-24);
   }
-  private launch(input:Contact,score?:KitScoreEvent[]){
+  private launch(input:Contact,score?:KitScoreEvent[],three=this.three){
     const {piece,u,v,limb,frame}=input;
     const l=this.lanes.get(piece),r=l?.ready;
     if(!l||!r||this.closed)return;
     // A phone call or another program can stop the sound; the next stroke brings it back.
     if(this.context?.state!=="running")void this.context?.resume().catch(()=>{});
-    const kind=driveOf(piece,limb,input.twoPads),launch=prepare(kind,effort(kind,input.speed));
+    const drive=driveOf(piece,limb,input.twoPads);
+    const kind=drive==="finger"&&three&&r.strikers?.includes("tip")?"triple":drive;
+    const launch=prepare(kind,effort(kind,input.speed));
     const x=u*r.radius,y=v*r.radius,speed=launch.end.speed;
     if(!(speed>0))return;
     this.clearTrial?.();
     this.clearPhrase?.();
     this.stopReplay?.();
-    const other=input.twoPads?secondPad(x,y,r.radius,frame):undefined;
-    // A score refill can replace a gesture until the first contact lands.
-    // From there the worker holds the second contact on the same time axis.
-    const second=other&&{x:other.x,y:other.y,offset:other.frame-frame};
+    // Replace a score gesture as a unit until its first pad lands. The
+    // worker then schedules the others relative to the actual landing.
+    const pair=input.twoPads?secondPad(x,y,r.radius,frame):undefined;
+    const pads=pair?[{x:pair.x,y:pair.y,offset:pair.frame-frame,speed}]:
+      launch.end.flankSpeed?flankingPads(x,y,r.radius,limb,launch.end.flankSpeed):undefined;
     const striker=r.strikers?bongoStriker(kind):undefined;
-    if(score)score.push({x,y,speed,frame,takeId:frame,second,striker});
-    else l.lane.strike(x,y,speed,frame,frame,second,striker);
-    const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
-    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair,striker,command:input});
+    if(score)score.push({x,y,speed,frame,takeId:frame,others:pads,striker});
+    else l.lane.strike(x,y,speed,frame,frame,pads,striker);
+    const others=pads?.map(p=>({piece,x:p.x,y:p.y,v:p.speed,frame:frame+p.offset,t:(frame+p.offset)/48000}));
+    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,others,striker,command:input});
     if(score)return;
     // A second arrival of a flam or double can already be waiting
     // while an earlier strike arrives from another pad.

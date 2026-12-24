@@ -3,13 +3,18 @@ const RATE=48000;
 /** Level [dB, any reference] at each of `hz`, Hann window over everything after the blow itself. */
 export type Tone={hz:Float64Array;db:Float64Array;peaks:{hz:number;db:number}[]};
 
-type StrokeInput={hit:{x:number;y:number;v:number;limb:string;pair?:unknown};load:number|undefined};
+type Contact={x:number;y:number;v:number;frame:number};
+type StrokeInput={hit:Contact&{limb:string;others?:Contact[]};load:number|undefined};
 /** Compare the launched contact, not the keyboard key or MIDI note. */
 export function mismatch(a:StrokeInput,b:StrokeInput,variable:"assembly"|"pedal"="assembly"){
   if(a.load===undefined||b.load===undefined)return "The pressure moved during a stroke.";
   if(variable==="assembly"&&a.load!==b.load)return `The steady pressure changed. The earlier stroke used ${a.load.toFixed(2)} N.`;
   const p=a.hit,q=b.hit;
-  if(p.x!==q.x||p.y!==q.y||p.v!==q.v||p.limb!==q.limb||!!p.pair!==!!q.pair)
+  if(p.x!==q.x||p.y!==q.y||p.v!==q.v||p.limb!==q.limb||p.others?.length!==q.others?.length||
+    p.others?.some((r,i)=>{
+      const s=q.others![i]!;
+      return r.x!==s.x||r.y!==s.y||r.v!==s.v||r.frame-p.frame!==s.frame-q.frame;
+    }))
     return "The two strokes differed. Match the earlier strike to compare.";
   return "";
 }
@@ -33,12 +38,14 @@ export function compareLoads<T>(past:T[],now:T,read:(t:T)=>number|undefined,gold
   return other;
 }
 
-/** Compare one change at a time. For each film keep two tension settings
- * in ordinary air and two in the most recent alternative atmosphere. */
-export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium";setting?:number}>(past:T[],now:T){
+/** Compare one change at a time. Keep two tensions or resting hands
+ * per material in ordinary air and the most recent other atmosphere. */
+export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium";setting?:number;wholeHand?:boolean}>(past:T[],now:T){
   const otherGas=(t:T)=>(t.atmosphere===1)!==(now.atmosphere===1);
-  const moved=(t:T)=>t.setting!==now.setting&&t.gold===now.gold&&t.atmosphere===now.atmosphere;
-  const before=past.find(t=>t.setting!==now.setting?moved(t):t.gold!==now.gold?t.atmosphere===now.atmosphere:otherGas(t));
+  const moved=(t:T)=>t.gold===now.gold&&t.atmosphere===now.atmosphere&&
+    (t.setting!==now.setting)!==(t.wholeHand!==now.wholeHand);
+  const before=past.find(t=>t.setting!==now.setting||t.wholeHand!==now.wholeHand?moved(t):
+    t.gold!==now.gold?t.atmosphere===now.atmosphere:otherGas(t));
   const keep=past.filter(t=>t.gold!==now.gold||otherGas(t));
   const previous=past.find(moved);
   if(previous)keep.unshift(previous);

@@ -1,7 +1,7 @@
 // node tools/build-drums.mjs FRESH_DIRECTORY KIT_ENGINE TAKES
 // KIT_ENGINE holds engine.js and engine_bg.wasm from one build of crates/fs-surface-live, or is "-" for a page of
 // performances without live playing. TAKES holds one folder per performance, as tools/pack_drums.py writes them.
-// A performance without a folder is left off the page.
+// A performance without a folder is left off the page. Set TAKES to "-" for just the live instruments.
 import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
@@ -16,7 +16,8 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const key=files=>sha(JSON.stringify([...files].map(([name,bytes])=>[name,sha(bytes)]))).slice(0,16);
 
-const live=new Map(),playable=engine!=="-";
+const live=new Map(),playable=engine!=="-",liveOnly=takes==="-";
+if(liveOnly&&!playable)throw Error("A live-only page needs a kit engine.");
 if(playable){
 for(const file of ["mix-worklet.js","lane.js","gas-sources.js","kit/levels.js","kit/worker.js"])
   live.set(file,readFileSync(join(root,"public/live",file)));
@@ -28,7 +29,7 @@ for(const way of ["fromDescription","fromCards"])if(!live.get("kit/engine.js").t
 
 const works=["half-time-shuffle","bach-timpani","martillo"],editions=["","-gold"];
 const packed=new Map(),features=[],metals=[];
-for(const work of works)for(const metal of editions){
+if(!liveOnly)for(const work of works)for(const metal of editions){
   const id=work+metal,from=join(takes,id);
   if(!existsSync(from))continue;
   const meta=JSON.parse(readFileSync(join(from,"take.json"),"utf8"));
@@ -41,10 +42,10 @@ for(const work of works)for(const metal of editions){
   if(wanted.size)throw Error(`${id} lacks ${[...wanted].join(", ")}`);
   if(metal)metals.push(id);else features.push(work);
 }
-if(!features.length)throw Error("No finished take in "+takes);
+if(!liveOnly&&!features.length)throw Error("No finished take in "+takes);
 
 mkdirSync(out);
-const card=buildCards(out,["drums"]).drums;
+const card=!liveOnly&&buildCards(out,["drums"]).drums;
 function emit(file,data){
   const dest=join(out,file);
   mkdirSync(dirname(dest),{recursive:true});
@@ -57,6 +58,7 @@ for(const [file,bytes] of packed)emit("drums/"+solved+file,bytes);
 const bundle=await build({
   root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
   plugins:[{name:"drums-card",transformIndexHtml(html){
+    if(liveOnly)return html.replace(/<meta name="description"[^>]*>/,'<meta name="description" content="Play a session kit, timpani and bongos. Each strike is solved in your browser.">');
     if(!playable)html=html.replace("listener, take the sound apart drum by drum, and play the set.","listener and take the sound apart drum by drum.");
     if(!card)return html;
     // The card brings its own address and description.
@@ -83,4 +85,4 @@ emit("_headers",`/drums/
 /drums/takes/*
   Cache-Control: public, max-age=31536000, immutable
 `);
-console.log("Drums",join(out,"drums"),`with ${features.concat(metals).join(", ")}; share card: ${card?"yes":"not yet"}`);
+console.log("Drums",join(out,"drums"),liveOnly?"live instruments only":`with ${features.concat(metals).join(", ")}; share card: ${card?"yes":"not yet"}`);

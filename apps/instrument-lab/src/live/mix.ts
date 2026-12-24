@@ -353,8 +353,8 @@ export interface LaneWorkerStats {
 }
 
 /** A mechanical command: either a stick impact or a pedal force, never an audio envelope. */
-type SecondContact = { x: number; y: number; offset: number };
-export type KitAction = { x: number; y: number; speed: number; second?: SecondContact; striker?: string } | { pedalForceN: number; transitionSeconds: number };
+type LaterContact = { x: number; y: number; speed: number; offset: number };
+export type KitAction = { x: number; y: number; speed: number; others?: LaterContact[]; striker?: string } | { pedalForceN: number; transitionSeconds: number };
 /** A fixed-score command at an absolute frame of the music; simultaneous commands retain their order. */
 export type KitScoreEvent = { frame: number; takeId?: number } & KitAction;
 /** A key or pedal event of a fixed score (one operation per event; silent lifts a key without a strike). */
@@ -366,7 +366,7 @@ export class KitLane implements AheadLane {
   readonly ready: Promise<KitReady>;
   onField: ((f: KitField) => void) | null = null;
   onBurst: ((b: KitBurst) => void) | null = null;
-  onTake: ((id: number, samples: Float32Array) => void) | null = null;
+  onTake: ((id: number, samples: Float32Array, steadyForceN?: number) => void) | null = null;
   onStats: ((s: LaneWorkerStats) => void) | null = null;
   /** About every 0.1 s: computed up to `frame`, which took `busyMs` of wall time since the last resync. */
   onProgress: ((p: Progress) => void) | null = null;
@@ -401,7 +401,8 @@ export class KitLane implements AheadLane {
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);
       else if (m.type === "burst") this.onBurst?.(m as unknown as KitBurst);
-      else if (m.type === "take" && typeof m.id === "number" && m.samples instanceof Float32Array) this.onTake?.(m.id, m.samples);
+      else if (m.type === "take" && typeof m.id === "number" && m.samples instanceof Float32Array)
+        this.onTake?.(m.id, m.samples, typeof m.steadyForceN === "number" ? m.steadyForceN : undefined);
       else if (m.type === "stats") this.onStats?.(m as unknown as LaneWorkerStats);
       else if (m.type === "progress") this.onProgress?.(m as unknown as Progress);
     });
@@ -409,8 +410,8 @@ export class KitLane implements AheadLane {
     this.ready = this.lane.ready;
     this.lane.initialize({ piece, ...opts });
   }
-  strike(x: number, y: number, speed: number, frame?: number, takeId?: number, second?: SecondContact, striker?: string): void {
-    this.worker.postMessage({ type: "strike", x, y, speed, frame, takeId, second, striker });
+  strike(x: number, y: number, speed: number, frame?: number, takeId?: number, others?: LaterContact[], striker?: string): void {
+    this.worker.postMessage({ type: "strike", x, y, speed, frame, takeId, others, striker });
   }
   /** Move the shared hi-hat's pull rod without adding a stick stroke or resetting its ringing. */
   pedal(forceN: number, transitionSeconds: number, frame?: number): void {

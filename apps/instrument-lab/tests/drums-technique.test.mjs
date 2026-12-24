@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {Bearing,driveOf,effort,kettleRange,kitSolid,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,flankingPads,kettleRange,kitSolid,restingHand,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
 import {compareHeads,compareLoads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
@@ -55,6 +55,13 @@ test("The blue trace changes either the head or its atmosphere, never both",()=>
   assert.equal(past.length,4);
 });
 
+test("only the damper changes in a whole-hand comparison",()=>{
+  const a={gold:false,atmosphere:1,wholeHand:false},b={...a,wholeHand:true};
+  assert.equal(compareHeads([a],b),a);
+  for(const changed of [{gold:true},{atmosphere:2},{setting:50}])
+    assert.equal(compareHeads([a],{...b,...changed}),undefined);
+});
+
 test("retuning changes only the chosen kettle’s tension and respects the material",()=>{
   const deck=name=>readFileSync(new URL(`../../../data/instruments/descriptions/drums/kettle-73cm-${name}.tsv`,import.meta.url),"utf8");
   const rest=card=>card.split("\n").filter(row=>!row.startsWith("film.tension\t"));
@@ -81,13 +88,40 @@ test("the tension comparison keeps one gas and material fixed across repeated bl
 });
 
 test("blue requires the same contact and steady load, even for the same pad",()=>{
-  const hit={x:.01,y:-.03,v:2.5,limb:"left",pair:{frame:96}},a={hit,load:3.5};
-  assert.equal(mismatch(a,{hit:{...hit,pair:{frame:10096}},load:3.5}),"");
-  for(const delta of [{x:-.01},{y:0},{v:2.8},{limb:"thumb"},{pair:undefined}]){
+  const index={x:.028,y:-.03,v:2.6,frame:14},ring={x:-.008,y:-.03,v:2.4,frame:29};
+  const hit={x:.01,y:-.03,v:2.5,limb:"left",frame:0,others:[index,ring]},a={hit,load:3.5};
+  const later=hit.others.map(p=>({...p,frame:10000+p.frame}));
+  assert.equal(mismatch(a,{hit:{...hit,frame:10000,others:later},load:3.5}),"");
+  for(const delta of [{x:-.01},{y:0},{v:2.8},{limb:"thumb"},{others:undefined},{others:[index]},
+    {others:[{...index,x:.027},ring]},{others:[index,{...ring,v:2.5}]},{others:[index,{...ring,frame:30}]}]){
     assert.match(mismatch(a,{...a,hit:{...hit,...delta}}),/earlier strike/);
   }
   assert.match(mismatch(a,{...a,load:0}),/pressure changed/);
   assert.match(mismatch({...a,load:undefined},{...a,load:undefined}),/pressure moved/);
+});
+
+test("three fingers keep their individual speeds, palm order and spacing right up to the rim",()=>{
+  const launch=prepare("triple",effort("triple",3.8)),speeds=launch.end.flankSpeed;
+  assert.equal(new Set([launch.end.speed,...speeds]).size,3);
+  const inverse=rehearse("triple",launch.end.speed).end.flankSpeed;
+  assert.ok(speeds.every((v,i)=>Math.abs(v-inverse[i])<1e-12));
+  const offsets=v=>flankingPads(0,0,.08763,"left",v).map(p=>p.offset);
+  assert.deepEqual(offsets([1,1.2]),[10,16]);
+  assert.deepEqual(offsets([.001,.002]),[96,96]);
+  for(const radius of [.08763,.10541])for(const hand of ["left","right"]){
+    for(const [u,v] of [[0,0],[.85,0],[.76,-.32],[-.97,0],[0,.97],[0,-.97]]){
+      const x=u*radius,y=v*radius,pads=flankingPads(x,y,radius,hand,speeds);
+      assert.deepEqual(pads.map(p=>p.speed),speeds);
+      assert.deepEqual(pads.map(p=>p.offset),[2,5]);
+      for(const p of pads){
+        assert.ok(Math.hypot(p.x,p.y)<=.97*radius+1e-12);
+        assert.ok(Math.abs(Math.hypot(p.x-x,p.y-y)-.018)<1e-12);
+      }
+      const [index,ring]=pads;
+      if(u===0)assert.equal(index.x<ring.x,hand==="right");
+      else assert.ok(index.y<ring.y);
+    }
+  }
 });
 
 test("Snare coils share the nearest row and bend between the nodes, pinned one cell beyond each end",()=>{
@@ -386,6 +420,21 @@ test("Damp one drum while the other rings. A note can still place its own hand",
   }
 });
 
+test("bongo damping keeps the thumb and free fingers on the card’s loaded area",()=>{
+  assert.equal(restingHand(macho.x,macho.y,.022,true,.08763).pads.length,0);
+  assert.equal(restingHand(-.055,0,.022,false,.10541).pads.length,2);
+  for(const left of [true,false]){
+    const radius=left?.08763:.10541,x=left?-.01:-.055,y=left?-.035:0;
+    const {anchor,pads}=restingHand(x,y,.05,left,radius);
+    assert.equal(pads.length,4);
+    assert.equal(pads[0].x>pads[3].x,left);
+    for(const p of [anchor,...pads]){
+      assert.ok(Math.hypot(p.x-x,p.y-y)<.05);
+      assert.ok(Math.hypot(p.x,p.y)<radius);
+    }
+  }
+});
+
 test("The three fingers free of the fulcrum change the contact patch only",()=>{
   for(const note of ["a2","d3"]){
     const raw=readFileSync(new URL(`../../../data/instruments/descriptions/drums/kettle-73cm-${note}.tsv`,import.meta.url),"utf8");
@@ -411,6 +460,10 @@ test("An earlier thumb release lifts independently. A second contact can keep it
   p.down("a",{piece:"bongo-macho",limb:"thumb",u:-.2,v:0,speed:2});
   m(0x90,62,90);m(0x80,62,0);assert.equal(loads.at(-1).n,7);
   p.up("a");assert.equal(loads.at(-1).n,0);
+  p.press(9);loads.length=0;
+  p.down("a",{piece:"bongo-macho",limb:"thumb",u:-.2,v:0,speed:2});
+  p.up("a");
+  assert.deepEqual(loads,[],"the thumb must not lift a firmer resting hand");
 });
 
 test("A kick pedal cannot wander around the head or turn into a hand",()=>{

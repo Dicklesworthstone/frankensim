@@ -5,6 +5,9 @@
 #features button span{color:var(--dim);font-size:12px;font-weight:400}
 #features button[aria-pressed=true]{background:#2c251b;border-color:#745c3d;color:var(--paper)}
 #features button[aria-pressed=true] b{color:var(--brass)}
+body.practice :is(#recital,#views,#score,#legend),body.practice:not(.live) :is(#panel,#wide){display:none}
+body.practice:not(.live) #workspace{grid-template-columns:minmax(0,1fr)}
+body.practice #features button:hover{border-color:var(--brass)}
 #stems{display:flex;gap:5px;flex-wrap:wrap}
 #stems button{min-height:30px;padding:2px 11px;font-size:12.5px;border-color:#374146;border-radius:15px;color:#dbe1dd}
 #stems button[aria-pressed=false]{color:#7e8a8d;text-decoration:line-through;border-style:dashed}

@@ -48,8 +48,8 @@ export function impactPlot(canvas:HTMLCanvasElement,{grid,burst}:Impact,hit:Hit)
       c.beginPath();c.arc(70+scale*xy[2*i]!,72-scale*xy[2*i+1]!,.46*h*scale,0,2*Math.PI);c.fill();
     }
     c.globalAlpha=1;
-    for(const p of [hit,hit.pair]){
-      if(!p||p.frame-hit.frame>=(k+1)*stepMs*RATE/1000)continue;
+    for(const p of [hit,...hit.others??[]]){
+      if(p.frame-hit.frame>=(k+1)*stepMs*RATE/1000)continue;
       c.beginPath();c.arc(70+p.x*scale,72-p.y*scale,4,0,2*Math.PI);
       c.strokeStyle=ivory;c.lineWidth=1.5;c.stroke();
     }
