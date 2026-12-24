@@ -12,7 +12,7 @@ import type {Camera} from "three";
 import {early,methodText} from "./words";
 import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Station} from "./live";
 import type {Articulation} from "./technique";
-import {drawTone,toneOf,type Tone} from "./tone";
+import {drawTone,matchedBands,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
@@ -635,14 +635,17 @@ function timing(l:LiveSet){
 /** What playing in real time costs: the same stroke solved both ways, for each piece of the station. */
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
-  title.textContent="How close is this to the performances?";
-  text.textContent="Every stroke is solved while it sounds, on a coarser grid than the performances use. The comparison uses one stroke on each grid"+(station==="kit"?", with the snare wires on.":", in ordinary air.");
-  table.innerHTML="<tr><th>Piece<th>Same within 4 dB up to<th>Main tone</tr>";
+  box.id="comparison";title.textContent="How close is this to the performances?";
+  text.textContent="We solved one stroke for 0.4 seconds on the live grid and a finer grid"+(station==="kit"?", with the snare wires on and the hi-hat open.":", in ordinary air.")+
+    " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
+  table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
+  const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
   for(const c of closeness(station)){
-    const row=table.insertRow(),top=c.goodToHz;
+    const row=table.insertRow();
     row.insertCell().textContent=names[c.piece];
-    row.insertCell().textContent=top?(top<1000?`${Math.round(top/10)*10} Hz`:`${(top/1000).toFixed(1)} kHz`):"—";
-    row.insertCell().textContent=Math.abs(c.cents)<5?"the same":`${Math.abs(c.cents)} cents ${c.cents<0?"lower":"higher"}`;
+    row.insertCell().textContent=signed(c.levelDb,1);
+    row.insertCell().textContent=signed(c.cents);
+    row.insertCell().textContent=matchedBands(c.bandsDb);
   }
   box.append(title,text,table);
   return box;

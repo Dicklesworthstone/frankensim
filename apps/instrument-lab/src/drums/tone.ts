@@ -3,6 +3,20 @@ const RATE=48000;
 /** Level [dB, any reference] at each of `hz`, Hann window over everything after the blow itself. */
 export type Tone={hz:Float64Array;db:Float64Array;peaks:{hz:number;db:number}[]};
 
+/** Octave centres in the comparison, in Hz. A missing or outlying
+ * octave breaks the range, even if higher bands agree again. */
+export function matchedBands(bandsDb:Record<string,number>){
+  const ranges:[number,number][]=[];
+  // Integer keys enumerate in ascending order. The first pair is 63, 125.
+  for(const [centre,db] of Object.entries(bandsDb)){
+    if(Math.abs(db)>4)continue;
+    const hz=Number(centre),last=ranges.at(-1);
+    if(last&&hz<=2*last[1])last[1]=hz;
+    else ranges.push([hz,hz]);
+  }
+  return ranges.map(([a,b])=>a===b?String(a):`${a}–${b}`).join(", ")||"—";
+}
+
 export function toneOf(pressure:Float32Array,low:number,high:number,count=420):Tone{
   // Means of `every` samples: their nulls lie on the bands that would fold back onto low..high.
   const every=Math.max(1,Math.floor(RATE/(8*high))),rate=RATE/every;

@@ -4,6 +4,13 @@ import {Quaternion,Vector3 as V} from "three";
 import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,RATE,type Meta,type Stroke} from "../src/drums/trace";
+import {matchedBands} from "../src/drums/tone";
+
+test("the live comparison skips failing bass bands and preserves holes between matching octaves",()=>{
+  assert.equal(matchedBands({125:6.5,250:7.3,500:-2.1,1000:.5,2000:-1.5,4000:-5.7}),"500–2000");
+  assert.equal(matchedBands({63:-4,125:4,250:5.4,500:1,1000:2,4000:-2}),"63–125, 500–1000, 4000");
+  assert.equal(matchedBands({250:-4.1}),"—");
+});
 
 // Two independent shapes. Each moves exactly one point of the surface.
 function trace(strokes=[{n:0,t:200/RATE},{n:1,t:240/RATE}] as Stroke[],surfaces=["film"]){
