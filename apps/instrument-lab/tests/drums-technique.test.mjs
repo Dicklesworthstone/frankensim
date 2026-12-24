@@ -4,7 +4,7 @@ import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
 import {Bearing,driveOf,effort,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
-import {compareHeads} from "../src/drums/tone.ts";
+import {compareHeads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
@@ -12,14 +12,31 @@ import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDr
 test("The blue trace changes either the head or its atmosphere, never both",()=>{
   const past=[],film={gold:false,atmosphere:1},metal={gold:true,atmosphere:1};
   const light={gold:true,atmosphere:"helium"},plastic={gold:false,atmosphere:"helium"};
+  assert.equal(compareHeads([film],metal),film);
   assert.equal(compareHeads(past,film),undefined);
   assert.equal(compareHeads(past,light),undefined);
   assert.equal(compareHeads(past,plastic),light);
   assert.equal(compareHeads(past,light),plastic);
-  assert.equal(compareHeads(past,metal),film);
+  // Back to air after helium keeps the same head, even if an older
+  // recording in air on a different head is also available.
+  assert.equal(compareHeads(past,metal),light);
   assert.equal(compareHeads(past,light),metal);
   assert.equal(compareHeads(past,{gold:true,atmosphere:4}),metal);
   assert.equal(compareHeads(past,film),metal);
+  assert.equal(compareHeads(past,plastic),film);
+  assert.equal(compareHeads(past,film),plastic);
+  assert.equal(compareHeads(past,film),plastic);
+  assert.equal(past.length,4);
+});
+
+test("blue requires the same contact and steady load, even for the same pad",()=>{
+  const hit={x:.01,y:-.03,v:2.5,limb:"left",pair:{frame:96}},a={hit,load:3.5};
+  assert.equal(mismatch(a,{hit:{...hit,pair:{frame:10096}},load:3.5}),"");
+  for(const delta of [{x:-.01},{y:0},{v:2.8},{limb:"thumb"},{pair:undefined}]){
+    assert.match(mismatch(a,{...a,hit:{...hit,...delta}}),/earlier strike/);
+  }
+  assert.match(mismatch(a,{...a,load:0}),/pressure changed/);
+  assert.match(mismatch({...a,load:undefined},{...a,load:undefined}),/pressure moved/);
 });
 
 test("Snare coils share the nearest row and bend between the nodes, pinned one cell beyond each end",()=>{

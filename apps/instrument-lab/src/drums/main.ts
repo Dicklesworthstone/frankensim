@@ -12,7 +12,7 @@ import type {Camera} from "three";
 import {early,methodText} from "./words";
 import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Hit,type Impact,type Station} from "./live";
 import type {Articulation} from "./technique";
-import {compareHeads,drawTone,matchedBands,toneOf,type Tone} from "./tone";
+import {compareHeads,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
@@ -525,9 +525,9 @@ let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement
 let volume=.85,muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;load:number|undefined};
 const samples=new Map<Piece,Capture[]>();
-let wired:Capture|undefined;
+const snare=new Map<boolean,Capture>(),repeatable=new Map<Station,Hit>();
 const struck=new Map<string,number>();
 /** What holds the second limb down: the key, or the fingers and the mouse by their number. */
 const holding=new Set<string|number>();
@@ -776,11 +776,22 @@ function hear(station:Station,l:LiveSet){
     };
     return b;
   };
-  const impact=inspectImpact();
-  desk!.append(impact.box,canvas,text,review);
-  l.heard=(p,pressure,frame,snapshot)=>{
-    const latest=l.latest,show=latest?.piece===p&&latest.frame===frame;
-    if(show)impact.show(latest,snapshot);
+  const impact=inspectImpact(),again=document.createElement("button");
+  again.type="button";again.id="repeatStroke";
+  again.title="Strike the same point at the same speed using the current instrument and pressure.";
+  const offer=(hit?:Hit,match=false)=>{
+    again.hidden=!hit;
+    if(!hit)return;
+    repeatable.set(station,hit);
+    again.disabled=!l.has(hit.piece);
+    again.textContent=`${match?"Match earlier strike":"Strike again"} · ${names[hit.piece]} · ${hit.v.toFixed(2)} m/s`;
+    again.onclick=()=>l.again(hit);
+  };
+  offer(repeatable.get(station));
+  desk!.append(again,impact.box,canvas,text,review);
+  l.heard=(hit,pressure,load,snapshot)=>{
+    const p=hit.piece,show=l.latest===hit;
+    if(show){impact.show(hit,snapshot);offer(hit);}
     if(!hollow(p)){
       if(!show)return;
       canvas.hidden=false;
@@ -791,28 +802,38 @@ function hear(station:Station,l:LiveSet){
     const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
     // A late result is still a valid reference for its own instrument.
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere};
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
       before=compareHeads(past,now);
       samples.set(p,past);
-    }else if(off)before=wired;
-    else if(p==="snare")wired=now;
+    }else if(p==="snare"){
+      before=snare.get(!l.panel.wires);snare.set(l.panel.wires,now);
+    }
     if(!show)return;
+    const reason=before&&mismatch(before,now);
+    if(reason&&before){
+      if(before.load!==undefined&&before.load===load)offer(before.hit,true);
+      before=undefined;
+    }
     canvas.hidden=false;
     const root=tone.peaks[0],heads=before&&before.gold!==l.gold;
     drawTone(canvas,tone,before?.tone);
     const label=p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
-    if(before)review.append(listen(off?"wires on":heads?(before.gold?"14K gold":"plastic"):"1 atm air",before.pressure));
+    const otherWires=off?"wires on":"wires off";
+    const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
+    if(before)review.append(listen(p==="snare"?otherWires:heads?(before.gold?"14K gold":"plastic"):otherGas,before.pressure));
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
     const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
-    if(before)hint=off?" Blue shows your last snare stroke with the wires on.":heads?
-      ` Blue shows your last stroke on ${before.gold?"14K gold":"plastic"} in the same gas.`:" Blue shows your last stroke in ordinary air.";
+    if(reason)hint=" "+reason;
+    else if(before)hint=p==="snare"?` Blue shows the same strike with the ${otherWires}.`:heads?
+      ` Blue shows your last stroke on ${before.gold?"14K gold":"plastic"} in the same gas.`:
+      ` Blue shows your last stroke in ${before.atmosphere===1?"ordinary air":otherGas}.`;
     else if(station!=="kit"&&l.atmosphere===1)hint=station==="timpani"?" Now try helium and strike again.":" Now change the pressure and strike again.";
     text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")+hint;
   };
@@ -829,6 +850,8 @@ function leave(){
 const force=(e:PointerEvent)=>e.pointerType!=="mouse"&&e.pressure>0?.5+e.pressure:1;
 function preparing(){
   if(!live||!padBar)return;
+  const hit=repeatable.get(live.station);
+  if(hit)button("repeatStroke").disabled=!live.has(hit.piece);
   const connect=button("drumMidi");
   pressed(connect,live.linked);write("drumMidi",live.linked?"Disconnect MIDI":"Connect MIDI");
   const bear=input("handForce"),force=live.manual;

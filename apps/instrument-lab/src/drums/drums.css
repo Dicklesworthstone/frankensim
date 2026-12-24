@@ -56,7 +56,9 @@ body.live #vectors{visibility:hidden}
 #desk #impact summary{color:var(--brass)}
 #impact canvas{display:block;width:100%;margin:6px 0}
 #impact div{display:flex;align-items:center;gap:12px}
-#impact button{min-width:108px;font-size:13px;padding:6px;color:var(--brass);border-color:#785f3c}
+#impact button,#repeatStroke{min-width:108px;font-size:13px;padding:6px;color:var(--brass);border-color:#785f3c}
+#repeatStroke{white-space:normal;min-height:38px}
+#repeatStroke:disabled{opacity:.5}
 #impact input{min-width:0;flex:1;min-height:32px;accent-color:var(--brass)}
 #replayStrike{flex:0 0 auto}
 #replayStrike:empty{display:none}

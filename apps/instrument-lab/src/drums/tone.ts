@@ -3,12 +3,23 @@ const RATE=48000;
 /** Level [dB, any reference] at each of `hz`, Hann window over everything after the blow itself. */
 export type Tone={hz:Float64Array;db:Float64Array;peaks:{hz:number;db:number}[]};
 
+type StrokeInput={hit:{x:number;y:number;v:number;limb:string;pair?:unknown};load:number|undefined};
+/** Compare the launched contact, not the keyboard key or MIDI note. */
+export function mismatch(a:StrokeInput,b:StrokeInput){
+  if(a.load===undefined||b.load===undefined)return "The pressure moved during a stroke.";
+  if(a.load!==b.load)return `The steady pressure changed. The earlier stroke used ${a.load.toFixed(2)} N.`;
+  const p=a.hit,q=b.hit;
+  if(p.x!==q.x||p.y!==q.y||p.v!==q.v||p.limb!==q.limb||!!p.pair!==!!q.pair)
+    return "The two strokes differed. Match the earlier strike to compare.";
+  return "";
+}
+
 /** A reference for a single change of head or atmosphere. Keep at most
  * one ordinary-air stroke and one other gas per head, newest first. */
 export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium"}>(past:T[],now:T){
-  const before=past.find(t=>t.gold!==now.gold?t.atmosphere===now.atmosphere:
-    now.atmosphere!==1&&t.atmosphere===1);
-  const keep=past.filter(t=>t.gold!==now.gold||t.atmosphere===1&&now.atmosphere!==1);
+  const otherGas=(t:T)=>(t.atmosphere===1)!==(now.atmosphere===1);
+  const before=past.find(t=>t.gold!==now.gold?t.atmosphere===now.atmosphere:otherGas(t));
+  const keep=past.filter(t=>t.gold!==now.gold||otherGas(t));
   past.splice(0,past.length,now,...keep);
   return before;
 }

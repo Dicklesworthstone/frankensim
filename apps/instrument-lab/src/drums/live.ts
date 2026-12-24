@@ -95,7 +95,7 @@ export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 /** Dry air at the given pressure [atm], or pure helium at one atmosphere. */
 export type Atmosphere=number|"helium";
 export type Impact={grid:KitReady;burst:KitBurst};
-export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
+export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;
   pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
 export class LiveSet{
@@ -124,7 +124,7 @@ export class LiveSet{
   readonly hits:Hit[]=[];
   readonly problems=new Map<Voice,string>();
   /** The first half second of the pressure of a piece's latest stroke [FS]. */
-  heard?:(piece:Piece,pressure:Float32Array,frame:number,impact?:Impact)=>void;
+  heard?:(hit:Hit,pressure:Float32Array,load:number|undefined,impact?:Impact)=>void;
   constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1,readonly gold=false){
     if(gold&&station==="kit")throw new Error("The live kit has no gold assembly.");
     if(atmosphere==="helium"&&station!=="timpani")throw new Error("Only the kettles can run in helium at this time step.");
@@ -301,7 +301,12 @@ export class LiveSet{
         if(this.closed||this.lanes.get(piece)!==l)return;
         const impact=l.ready&&first?.takeId===frame?{grid:l.ready,burst:first}:undefined;
         first=undefined;
-        this.heard?.(piece,pressure,frame,impact);
+        const hit=this.hits.find(h=>h.piece===piece&&h.frame===frame);
+        if(!hit)return;
+        // A moving pedal or damper cannot be reduced to one pressure.
+        const last=this.forces.get(piece)?.last;
+        const load=last&&last.frame+last.span>frame?undefined:this.loadOn(piece,frame);
+        this.heard?.(hit,pressure,load,impact);
       };
       lane.onStats=s=>{
         if(s.renderedFrames>0&&s.realtime>0){l.rate=s.realtime;this.onTiming?.();}
@@ -373,6 +378,12 @@ export class LiveSet{
     const ready=this.player.down(id,input,stamp);
     this.schedule();return ready;
   }
+  /** Reapply one resolved gesture, including any second pad. Its
+   * position and effort already include the player's MIDI expression. */
+  again(hit:Hit){
+    this.launch({...hit.command,frame:this.frame()});
+    this.draw();
+  }
   release(id:string){this.player.up(id);this.schedule();}
   select(stroke:typeof this.player.panel.stroke){this.player.select(stroke);this.schedule();}
   hold(on:boolean){this.player.hold(on);this.change();}
@@ -410,7 +421,7 @@ export class LiveSet{
     send(x,y,frame,frame);
     if(other)send(other.x,other.y,other.frame,frame);
     const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
-    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair});
+    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair,command:input});
     if(score)return;
     // A second arrival of a flam or double can already be waiting
     // while an earlier strike arrives from another pad.
