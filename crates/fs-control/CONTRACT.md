@@ -42,7 +42,9 @@ Unsafe Rust is denied. The sampled policies use fixed-size state.
 The optional `component` feature exposes the composition-kernel adapters
 described under "Sampled speed policy on the composition kernel" and "Sample
 history, transport delay and multi-rate sampling"; it is off by default. The
-`history` module itself needs no feature.
+`history` module itself needs no feature. `synchronous-drive` includes
+`component` and adds the drive described under "Battery-fed synchronous drive
+on the composition kernel"; it brings in fs-phs.
 
 ## Conformance tests
 
@@ -188,6 +190,34 @@ or completion of the broader control-runtime/E4 beads. No feature flags apply.
 Pure tests independently cover signed quadrants/common rotation, analytic PI/tracking, exact disabled capabilities, thermal bands, latch/reset/cancellation and the thermal-to-speed composition. The native battery-synchronous fixture connects the original torque allocator and FOC controller, checking load recovery, regenerative chemical recharge, independently reconstructed energy, both shaft impulses and refused/cancelled interval retry.
 
 These are sampled command limits. They do not guarantee transient current, battery power or between-sample thermal bounds. Zero torque demand is not electrical isolation, commanded braking or hardware protection. Allocator anti-windup does not certify voltage feasibility; gain synthesis, automatic MTPA/field weakening, scheduling and closed-loop stability remain separate capabilities.
+
+## Battery-fed synchronous drive on the composition kernel (`synchronous-drive`)
+
+The optional `synchronous-drive` feature adds
+`synchronous_drive::SynchronousBatteryDrive`, one Component around owners that
+exist: fs-phs's `PreparedBatterySynchronousInverter` (battery, lead, averaged
+three-phase inverter, magnetic field, both shafts), `SpeedController` and
+`SynchronousCurrentController`. It adds no integration. Ports: `rotor` and
+`stator` take torques and return absolute speeds; eleven heat ports take
+temperatures and return each loss; `target_speed` is a signal.
+
+At the start of a control period the accepted plant state is sampled, a torque
+is asked for, turned into a current by the machine's own magnetic law and into
+three duties, which hold until the next sample. A step may be a fraction of the
+period; a step that would cross a sample is shortened. The state holds the
+plant, both controllers, the held command, the sample clock, counts of the
+samples a limit cut back, and running totals of each heat and of the work of
+the external shaft torques. It is saved as 35 words, and a restored state is
+refused if its owners would not accept it, if a total is not finite, or if a
+heat total is negative.
+
+Resistances do not depend on the port temperatures. The inverter has no ripple,
+switching heat, dead time or device limit. No gain is certified as stable.
+
+`tests/synchronous_battery_drive.rs` reproduces the hand-written loop of
+`tests/battery_synchronous_speed.rs` bit for bit over 9,000 samples, holds one
+duty over plant substeps, saves and resumes, runs the Component conformance
+check and shows the refusals.
 
 ## Sample history, transport delay and multi-rate sampling
 

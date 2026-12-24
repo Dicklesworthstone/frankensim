@@ -109,6 +109,46 @@ fn poll(cx: &Cx<'_>) -> Result<(), ControlError> {
     cx.checkpoint().map_err(|_| ControlError::Cancelled)
 }
 
+/// Whether `phase_s` is a normalized time in `[0, period_s)`.
+pub(crate) fn is_sample_phase(phase_s: Dd, period_s: f64) -> bool {
+    phase_s.hi.is_finite()
+        && phase_s.lo.is_finite()
+        && Dd::from_pair(phase_s.hi, phase_s.lo) == phase_s
+        && !phase_s.lt(Dd::ZERO)
+        && phase_s.lt(Dd::from_f64(period_s))
+}
+
+/// Time from `phase_s` to the next sample [s].
+pub(crate) fn until_sample(phase_s: Dd, period_s: f64) -> f64 {
+    (Dd::from_f64(period_s) - phase_s).to_f64()
+}
+
+/// The longest step not above `proposed_s` that does not cross a sample.
+pub(crate) fn step_within_sample(phase_s: Dd, period_s: f64, proposed_s: f64) -> f64 {
+    let remaining = until_sample(phase_s, period_s);
+    let leftover = remaining - proposed_s;
+    let resolution = 8.0 * f64::EPSILON * period_s;
+    // Honor the caller's strict ceiling without stranding a rounding-sized
+    // interval before the sample. Two resolvable shorter steps reach it
+    // instead; no extra time is integrated and no sample is taken early.
+    if leftover > 0.0 && leftover <= resolution {
+        proposed_s.min(0.5 * remaining)
+    } else {
+        proposed_s.min(remaining)
+    }
+}
+
+/// The phase after an admitted step of `dt_s`.
+pub(crate) fn phase_after(phase_s: Dd, period_s: f64, dt_s: f64) -> Dd {
+    // `until_sample` rounds the distance once. Taking that exact returned
+    // limit lands on the boundary, without a residual microstep.
+    if dt_s == until_sample(phase_s, period_s) {
+        Dd::ZERO
+    } else {
+        phase_s + Dd::from_f64(dt_s)
+    }
+}
+
 impl SampledSpeedController {
     /// Admit the original sampled law and fixed directional command capabilities.
     pub fn new(
@@ -156,11 +196,7 @@ impl SampledSpeedController {
             || !state.held_torque_nm.is_finite()
             || state.held_torque_nm > self.limits.positive_torque_limit_nm
             || state.held_torque_nm < -self.limits.negative_torque_limit_nm
-            || !phase.hi.is_finite()
-            || !phase.lo.is_finite()
-            || Dd::from_pair(phase.hi, phase.lo) != phase
-            || phase.lt(Dd::ZERO)
-            || !phase.lt(Dd::from_f64(period))
+            || !is_sample_phase(phase, period)
             || (state.samples == 0 && (phase != Dd::ZERO || state.held_torque_nm != 0.0))
         {
             return Err(invalid("invalid sampled controller state or phase"));
@@ -169,21 +205,12 @@ impl SampledSpeedController {
     }
 
     fn remaining(&self, state: &SampledSpeedState) -> f64 {
-        (Dd::from_f64(self.controller.parameters().sample_period_s) - state.phase_s).to_f64()
+        until_sample(state.phase_s, self.controller.parameters().sample_period_s)
     }
 
     fn interval(&self, state: &SampledSpeedState, proposed_s: f64) -> f64 {
-        let remaining = self.remaining(state);
-        let leftover = remaining - proposed_s;
-        let resolution = 8.0 * f64::EPSILON * self.controller.parameters().sample_period_s;
-        // Honor the caller's strict ceiling without stranding a rounding-sized
-        // interval before the sample. Two resolvable shorter steps reach it
-        // instead; no extra time is integrated and no sample is taken early.
-        if leftover > 0.0 && leftover <= resolution {
-            proposed_s.min(0.5 * remaining)
-        } else {
-            proposed_s.min(remaining)
-        }
+        let period_s = self.controller.parameters().sample_period_s;
+        step_within_sample(state.phase_s, period_s, proposed_s)
     }
 
     fn validate(
@@ -324,7 +351,6 @@ impl Component for SampledSpeedController {
         if outputs.len() != 1 {
             return Err(invalid("one torque output required"));
         }
-        let remaining = self.remaining(old);
         let interval = self.interval(old, dt_s);
         if dt_s > interval {
             return Ok(Proposal::Shorten { dt_s: interval });
@@ -343,13 +369,8 @@ impl Component for SampledSpeedController {
                     what: "accepted control sample count",
                 })?;
         }
-        // Subtraction above rounds the distance once. Taking that exact
-        // returned limit lands on the boundary, without a residual microstep.
-        next.phase_s = if dt_s == remaining {
-            Dd::ZERO
-        } else {
-            old.phase_s + Dd::from_f64(dt_s)
-        };
+        let period_s = self.controller.parameters().sample_period_s;
+        next.phase_s = phase_after(old.phase_s, period_s, dt_s);
         self.validate_state(&next)?;
         poll(cx)?;
         outputs[0] = next.held_torque_nm;

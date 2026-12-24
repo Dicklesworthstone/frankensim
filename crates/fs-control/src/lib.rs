@@ -70,6 +70,10 @@ pub mod perturb;
 #[cfg(feature = "component")]
 pub mod component;
 
+/// Battery, inverter, synchronous motor and both control loops as one Component.
+#[cfg(feature = "synchronous-drive")]
+pub mod synchronous_drive;
+
 /// A refused controller construction or sample. No proposal is published on an
 /// error, and no caller-owned state is modified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

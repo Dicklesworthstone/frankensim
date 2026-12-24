@@ -13,10 +13,14 @@ layer = "L3"
 [features]
 # Executable sampled policies on the shared composition contract.
 component = ["dep:fs-exec", "dep:fs-ports"]
+# The battery-fed synchronous motor drive with its speed and current control as
+# one Component.
+synchronous-drive = ["component", "dep:fs-phs"]
 
 [dependencies]
 fs-math = { path = "../fs-math" }
 fs-exec = { path = "../fs-exec", optional = true }
+fs-phs = { path = "../fs-phs", optional = true }
 fs-ports = { path = "../fs-ports", optional = true }
 
 [dev-dependencies]
@@ -27,6 +31,10 @@ fs-system = { path = "../fs-system" }
 [[test]]
 name = "component"
 required-features = ["component"]
+
+[[test]]
+name = "synchronous_battery_drive"
+required-features = ["synchronous-drive"]
 
 [lints]
 workspace = true

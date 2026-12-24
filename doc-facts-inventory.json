@@ -1596,6 +1596,7 @@
     "crates/fs-control/tests/drivetrain.rs",
     "crates/fs-control/tests/history.rs",
     "crates/fs-control/tests/speed.rs",
+    "crates/fs-control/tests/synchronous_battery_drive.rs",
     "crates/fs-control/tests/synchronous_current.rs",
     "crates/fs-control/tests/synchronous_drive.rs",
     "crates/fs-control/tests/thermal_derating.rs",
