@@ -48,7 +48,7 @@ export function matchedBands(bandsDb:Record<string,number>){
   return ranges.map(([a,b])=>a===b?String(a):`${a}–${b}`).join(", ")||"—";
 }
 
-export function toneOf(pressure:Float32Array,low:number,high:number,count=420,sampleRate=RATE):Tone{
+export function toneOf(pressure:Float32Array,low:number,high:number,count=420,sampleRate=RATE,findPeaks=true):Tone{
   // Means of `every` samples: their nulls lie on the bands that would fold back onto low..high.
   const every=Math.max(1,Math.floor(sampleRate/(8*high))),rate=sampleRate/every;
   const from=Math.min(Math.round(.025*sampleRate),pressure.length>>2),n=Math.floor((pressure.length-from)/every),x=new Float64Array(n);
@@ -62,6 +62,9 @@ export function toneOf(pressure:Float32Array,low:number,high:number,count=420,sa
     return 10*Math.log10(Math.max(1e-30,a*a+b*b-c*a*b));
   };
   const hz=Float64Array.from({length:count},(_,k)=>low*(high/low)**(k/(count-1))),db=hz.map(level);
+  // Cymbals show the spectrum alone. Refining every local maximum in a
+  // noisy attack would hold the audio messages up for dozens of scans.
+  if(!findPeaks)return{hz,db,peaks:[]};
   let top=-Infinity;for(const v of db)top=Math.max(top,v);
   const found:{hz:number;db:number}[]=[];
   for(let k=1;k<count-1;k++){

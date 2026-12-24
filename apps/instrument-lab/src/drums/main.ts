@@ -528,7 +528,9 @@ let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
 type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;load:number|undefined};
 const samples=new Map<Piece,Capture[]>();
 const snare=new Map<boolean,Capture>(),repeatable=new Map<Station,Hit>();
-const pedal:Capture[]=[];
+// Compare pedal loads only on the same spatial grid, including after a station change.
+const pedal:Capture[]=[],fastPedal:Capture[]=[];
+let fastCymbals=false;
 const struck=new Map<string,number>();
 /** What holds the second limb down: the key, or the fingers and the mouse by their number. */
 const holding=new Set<string|number>();
@@ -611,6 +613,12 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     const show=()=>{wires.textContent=l.panel.wires?"Snare wires on":"Snare wires off";pressed(wires,l.panel.wires);};
     wires.onclick=()=>{l.wires(!l.panel.wires);show();};
     show();padBar.append(wires);
+    const speed=document.createElement("button");
+    speed.id="fastCymbals";speed.textContent="Faster cymbals";
+    speed.title="Restart just the hi-hat and ride on a coarser grid. Their tone can change.";
+    const choose=(on:boolean)=>{l.fastCymbals=fastCymbals=on;pressed(speed,on);};
+    speed.onclick=()=>choose(!l.fastCymbals);
+    choose(fastCymbals);padBar.append(speed);
   }else{
     const label=document.createElement("label"),target=document.createElement("select");
     target.id="dampHead";
@@ -662,7 +670,8 @@ function timing(l:LiveSet){
   const box=document.createElement("details"),title=document.createElement("summary");
   const note=document.createElement("p"),table=document.createElement("table");
   box.id="timing";title.textContent="Can my device keep up?";
-  note.textContent="At 1× the solver takes one second to produce a second of sound. Higher is faster. Lost sound counts audio that arrived late or was skipped since you opened this set.";
+  note.textContent="At 1× the solver takes one second to produce a second of sound. Higher is faster. Lost sound counts audio that arrived late or was skipped since each piece started."+
+    (l.station==="kit"?" Turn on Faster cymbals to restart just the hi-hat and ride with fewer grid points. Their tone may change. Both still run at 24 kHz.":"");
   table.innerHTML="<tr><th>Piece<th>Solve rate<th>Lost sound</tr>";
   const rows=l.timing().map(({piece})=>{
     const row=table.insertRow();
@@ -677,13 +686,29 @@ function timing(l:LiveSet){
     if(row.lost.textContent!==missed)row.lost.textContent=missed;
   });
   box.ontoggle=()=>{l.onTiming=box.open?refresh:undefined;if(box.open)refresh();};
-  box.append(title,note,table);return box;
+  box.append(title,note,table);
+  const display=document.createElement("button"),help=document.createElement("p");
+  const show=()=>{
+    display.hidden=help.hidden=!scene?.canSwitch;
+    display.textContent=scene?.studio?"Use WebGL 2":"Return to Studio";
+    help.textContent=scene?.studio?"If you hear gaps above 1×, try WebGL 2. It can draw the same instruments faster.":"WebGL 2 is on. Switch back to Studio for richer lighting.";
+  };
+  display.onclick=async()=>{
+    display.disabled=true;
+    try{
+      if(!scene||!await scene.switchView()){help.textContent="Let the picture finish moving, then try again.";return;}
+      write("renderer",scene.canvas.dataset.renderer!);show();
+    }catch{help.textContent="WebGL 2 is unavailable here. Studio is still in use.";}
+    finally{display.disabled=false;}
+  };
+  box.addEventListener("toggle",show);show();box.append(help,display);
+  return box;
 }
 /** What playing in real time costs: the same stroke solved both ways, for each piece of the station. */
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How close is this to the performances?";
-  text.textContent="We solved one stroke for 0.4 seconds on the live grid and a finer grid"+(station==="kit"?", with the snare wires on and the hi-hat open.":", using plastic heads in ordinary air.")+
+  text.textContent="We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", with Faster cymbals off, the snare wires on and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -858,7 +883,9 @@ function hear(station:Station,l:LiveSet){
     const p=hit.piece,show=l.latest===hit;
     if(show){impact.show(hit,snapshot);offer(hit);trial.show(hit);}
     const plate=!hollow(p),hat=p==="hihat";
-    const tone=plate?{...toneOf(pressure,200,16000,240),peaks:[]}:
+    // Only the hi-hat and snare remember a previous strike on the kit.
+    if(!show&&station==="kit"&&!hat&&p!=="snare")return;
+    const tone=plate?toneOf(pressure,200,16000,240,RATE,false):
       station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
     // A late result is still a valid reference for its own instrument.
@@ -870,7 +897,7 @@ function hear(station:Station,l:LiveSet){
       samples.set(p,past);
     }else if(p==="snare"){
       before=snare.get(!l.panel.wires);snare.set(l.panel.wires,now);
-    }else if(hat)before=comparePedal(pedal,now);
+    }else if(hat)before=comparePedal(l.fastCymbals?fastPedal:pedal,now);
     if(!show)return;
     const reason=before&&mismatch(before,now,hat?"pedal":"assembly");
     if(reason&&before){
@@ -893,7 +920,8 @@ function hear(station:Station,l:LiveSet){
       const note=hat?reason||(load===undefined?"The pedal moved. Try a steady load.":before?
         `Blue shows the same strike at ${other}.`:"Change foot pressure, then strike again to compare."):
         "Strike near the edge and then near the bell. Watch the centre of the spectrum move.";
-      text.textContent=`${names[p]} · ${note}`;return;
+      const grid=hat||p==="ride"?(l.fastCymbals?" · faster grid":" · standard grid"):"";
+      text.textContent=`${names[p]}${grid} · ${note}`;return;
     }
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
     const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
@@ -938,8 +966,10 @@ function preparing(){
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;
+  const suggest=!live.fastCymbals&&(slow.includes(names.hihat)||slow.includes(names.ride));
   write("ready",[live.prepared+live.problems.size<live.count?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.",
-    bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:""].filter(Boolean).join(" "));
+    bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:"",
+    suggest?"Try Faster cymbals below the kit.":slow.length&&scene?.studio?"Try WebGL 2 under “Can my device keep up?”":""].filter(Boolean).join(" "));
   for(const b of padBar.querySelectorAll<HTMLButtonElement>("button[data-key]")){
     const k=b.dataset.key!,p=pads[live.station].find(q=>q.key===k);
     b.disabled=p?!live.has(p.piece):live.station==="kit"?!live.has("hihat"):!live.prepared;

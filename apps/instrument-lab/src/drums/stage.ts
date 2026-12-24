@@ -313,8 +313,9 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   let look:Look={framing:"set",gold:false,zoom:1,sectioned:null},apply:Draw=()=>{};
   let from:Shot|null=null,to=shots.set,turned=0;
   let busy=false,queued=false,lost=false,destroyed=false,moving=0,live=false,slow=0,quality=1;
+  let presented:Promise<void>|undefined;
   const still=window.matchMedia("(prefers-reduced-motion: reduce)");
-  let renderer:Renderer;
+  let renderer:Renderer,other:{renderer:Renderer;canvas:HTMLCanvasElement}|undefined;
   const vectors=overlay(host,camera);
 
   function size(){
@@ -361,13 +362,17 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     lastWidth=lastHeight=0;renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;size();pose();
   }
   const events=new AbortController(),{signal}=events;
-  function fallback(){
+  function webgl(canvas:HTMLCanvasElement){
     const gl=new T.WebGLRenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
-    gl.toneMapping=T.AgXToneMapping;gl.toneMappingExposure=1.16;renderer=gl;
-    canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();lost=true;delete canvas.dataset.ready;status("Restoring the picture…");},{signal});
-    canvas.addEventListener("webglcontextrestored",()=>{lost=false;status("");configure();draw();},{signal});
-    canvas.dataset.renderer="WebGL 2";configure();
+    gl.toneMapping=T.AgXToneMapping;gl.toneMappingExposure=1.16;
+    canvas.addEventListener("webglcontextlost",e=>{
+      if(renderer!==gl){if(other?.renderer===gl){other=undefined;gl.dispose();}return;}
+      e.preventDefault();lost=true;delete canvas.dataset.ready;status("Restoring the picture…");
+    },{signal});
+    canvas.addEventListener("webglcontextrestored",()=>{if(renderer===gl){lost=false;status("");configure();draw();}},{signal});
+    canvas.dataset.renderer="WebGL 2";return gl;
   }
+  function fallback(){renderer=webgl(canvas);configure();}
   function report(error:unknown){
     console.error(error);status("The 3D view stopped. The sound goes on.");
     canvas.dataset.error=String(error).slice(0,140);queued=busy=false;
@@ -399,7 +404,7 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
         quality=slow>5?.76:1;
         if(device.getRenderScale()!==quality)device.setRenderScale(quality);
         const start=performance.now();
-        device.renderAsync(scene,camera).then(()=>{
+        presented=device.renderAsync(scene,camera).then(()=>{
           if(renderer!==device||lost)return;
           if(turning&&slow<=5)slow=performance.now()-start>36?slow+1:Math.max(0,slow-1);
           finish();
@@ -419,6 +424,7 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
         await device.init();configure();await device.renderAsync(scene,camera);
         canvas.dataset.renderer="FrankenThreeD · WebGPU · Studio";
         device.onDeviceLost=async info=>{
+          if(other?.renderer===device){other=undefined;device.dispose();return;}
           if(renderer!==device||destroyed||lost)return;
           lost=true;busy=queued=false;delete canvas.dataset.ready;status("Restoring the picture…");
           console.warn("Lost the drums' graphics device",info.message);
@@ -437,9 +443,12 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   const reset=()=>{azimuth=elevation=0;scale=1;pan.setScalar(0);draw();};
   const zoom=(f:number)=>{scale=T.MathUtils.clamp(scale*f,.12,2.6);draw();};
   const spread=()=>{const [a,b]=[...pointers.values()];return a&&b?Math.hypot(b.x-a.x,b.y-a.y):0;};
-  canvas.addEventListener("contextmenu",e=>e.preventDefault(),{signal});
-  canvas.addEventListener("pointerdown",e=>{canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moving=pointers.size;},{signal});
-  canvas.addEventListener("pointermove",e=>{
+  host.addEventListener("contextmenu",e=>e.preventDefault(),{signal});
+  host.addEventListener("pointerdown",e=>{
+    if(e.defaultPrevented)return; // a strike captured by the live set
+    canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moving=pointers.size;
+  },{signal});
+  host.addEventListener("pointermove",e=>{
     const a=pointers.get(e.pointerId);if(!a)return;
     const before=spread(),dx=e.clientX-a.x,dy=e.clientY-a.y;a.x=e.clientX;a.y=e.clientY;
     if(moving>1){const after=spread();if(before>6&&after>6)zoom(before/after);return;}
@@ -449,10 +458,28 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     }else{azimuth-=dx*.0062;elevation+=dy*.0055;}
     draw();
   },{signal});
-  canvas.addEventListener("lostpointercapture",e=>{pointers.delete(e.pointerId);moving=pointers.size;if(!moving)draw();},{signal});
-  canvas.addEventListener("dblclick",reset,{signal});
-  canvas.addEventListener("wheel",e=>{e.preventDefault();zoom(Math.exp(T.MathUtils.clamp(e.deltaY*(e.ctrlKey?.012:.0015),-.5,.5)));},{signal,passive:false});
+  host.addEventListener("lostpointercapture",e=>{if(pointers.delete(e.pointerId)){moving=pointers.size;if(!moving)draw();}},{signal});
+  host.addEventListener("dblclick",reset,{signal});
+  host.addEventListener("wheel",e=>{e.preventDefault();zoom(Math.exp(T.MathUtils.clamp(e.deltaY*(e.ctrlKey?.012:.0015),-.5,.5)));},{signal,passive:false});
   const resize=new ResizeObserver(()=>draw());resize.observe(canvas);
+
+  // On browsers that relay audio through the UI thread, a long Studio
+  // frame can stall the mixer. The visitor can switch just the drawing,
+  // keeping the orbit, picked surfaces, MIDI session and running solvers.
+  async function switchView(){
+    if(busy)await presented;
+    if(destroyed||lost||busy||moving)return false;
+    if(!other){
+      if(!("renderAsync" in renderer))return false;
+      const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
+      other={renderer:webgl(fresh),canvas:fresh};
+    }
+    const next=other;
+    other={renderer,canvas};
+    resize.unobserve(canvas);canvas.replaceWith(next.canvas);
+    canvas=next.canvas;renderer=next.renderer;delete canvas.dataset.ready;
+    configure();resize.observe(canvas);draw();return true;
+  }
 
   const caster=new T.Raycaster(),mouse=new T.Vector2();
   /** The struck surface under a point of the canvas, and where on it, in units of its radius. */
@@ -466,7 +493,9 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   }
   function project(p:T.Vector3){const t=p.clone().project(camera);return{x:(t.x+1)*w/2,y:(1-t.y)*h/2,z:t.z};}
   draw();
-  return{get canvas(){return canvas;},draw,reset,zoom,pick,project,
+  return{get canvas(){return canvas;},draw,reset,zoom,pick,project,switchView,
+    get studio(){return "renderAsync" in renderer;},
+    get canSwitch(){return !!other||this.studio;},
     frame(next:Partial<Look>,playing:boolean,fn?:Draw){
       live=playing;if(fn)apply=fn;
       if(next.framing&&next.framing!==look.framing){
@@ -475,5 +504,5 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
       }
       look={...look,...next};draw();
     },
-    dispose(){destroyed=true;events.abort();resize.disconnect();release(world);release(surroundings);key.shadow.dispose();env.dispose();renderer.dispose();}};
+    dispose(){destroyed=true;events.abort();resize.disconnect();release(world);release(surroundings);key.shadow.dispose();env.dispose();renderer.dispose();other?.renderer.dispose();}};
 }

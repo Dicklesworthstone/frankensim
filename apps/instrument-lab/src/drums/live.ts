@@ -120,6 +120,7 @@ export class LiveSet{
   private readonly forces=new Map<Voice,Bearing>();
   private readonly wrists=new Map<Voice,Bearing>();
   private readonly lanes=new Map<Voice,Lane>();
+  private coarse=false;
   private closed=false;
   private pressed:number;
   private readonly voices:Voice[];
@@ -257,18 +258,39 @@ export class LiveSet{
    * the snare, preserving the other instruments and the pedal load. */
   wires(on:boolean){
     if(this.closed||this.station!=="kit"||this.panel.wires===on)return;
-    this.clearTrial?.();
     this.panel.wires=on;
-    const old=this.lanes.get("snare");
-    if(!old||!this.mix)return;
-    old.lane.dispose();
-    this.lanes.delete("snare");
-    this.problems.delete("snare");
-    for(let i=this.hits.length-1;i>=0;i--)if(this.hits[i]!.piece==="snare")this.hits.splice(i,1);
-    void this.prepare(this.mix,["snare"]).catch(e=>{
-      if(!this.closed){this.problems.set("snare",String(e));this.change();}
+    this.rebuild(["snare"]);
+  }
+  get fastCymbals(){return this.coarse;}
+  set fastCymbals(on:boolean){
+    if(this.closed||this.station!=="kit"||this.coarse===on)return;
+    this.coarse=on;
+    this.rebuild(["hihat","ride"]);
+  }
+  /** Only the visitor can trade spatial detail for speed. Keep the two
+   * plates, pedal load, material, time step and common pressure gain. */
+  spacing(piece:Voice){
+    if(this.coarse&&piece==="hihat")return 6.5;
+    if(this.coarse&&piece==="ride")return 4.875;
+    return detail.pieces[piece].scale;
+  }
+  private rebuild(pieces:Voice[]){
+    this.clearTrial?.();
+    const active=pieces.filter(p=>this.lanes.has(p));
+    if(!active.length||!this.mix)return;
+    for(const piece of active){
+      this.lanes.get(piece)!.lane.dispose();
+      this.lanes.delete(piece);
+      this.scoring.delete(piece);
+      this.problems.delete(piece);
+    }
+    for(let i=this.hits.length-1;i>=0;i--)if(active.includes(this.hits[i]!.piece))this.hits.splice(i,1);
+    void this.prepare(this.mix,active).catch(e=>{
+      if(this.closed)return;
+      for(const p of active)if(!this.lanes.has(p))this.problems.set(p,String(e));
+      this.change();
     });
-    this.change();this.draw();
+    this.change();this.draw();this.onTiming?.();
   }
   private assembly(piece:Voice){
     const fill=this.atmosphere;
@@ -276,8 +298,8 @@ export class LiveSet{
     const off=piece==="snare"&&!this.panel.wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
-    const {scale,clockHz,airReach}=detail.pieces[piece];
-    return {piece:off?"snare-off" as const:piece,scale,
+    const {clockHz,airReach}=detail.pieces[piece];
+    return {piece:off?"snare-off" as const:piece,scale:this.spacing(piece),
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
       ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]})};
   }
@@ -350,7 +372,7 @@ export class LiveSet{
           this.forces.delete(piece);
           this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
         }
-        if(piece==="snare"&&this.player.rolling)this.schedule();
+        if(this.player.rolling)this.schedule();
       }catch(e){
         if(this.closed||this.lanes.get(piece)!==l)return;
         this.problems.set(piece,e instanceof Error?e.message:String(e));

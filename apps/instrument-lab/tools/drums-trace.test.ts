@@ -5,8 +5,31 @@ import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/str
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/drums/trace";
 import {RINGS,SPOKES} from "../src/drums/set";
-import {comparePedal,matchedBands,mismatch} from "../src/drums/tone";
+import {comparePedal,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {brightness,transform} from "../src/drums/plots";
+import {LiveSet} from "../src/drums/live";
+
+test("faster cymbals changes only ride and hat spacing and preserves the playing controls",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
+  const grids=()=>Object.fromEntries(kit.timing().map(({piece})=>[piece,kit.spacing(piece)]));
+  const before=grids();
+  kit.wires(false);kit.press(12);
+  kit.fastCymbals=true;
+  assert.deepEqual(grids(),{...before,hihat:6.5,ride:4.875});
+  assert.ok(kit.spacing("hihat")>before.hihat!&&kit.spacing("ride")>before.ride!);
+  kit.fastCymbals=false;
+  assert.deepEqual(grids(),before);
+  assert.equal(kit.panel.wires,false);
+  assert.equal(kit.manual,12);
+});
+
+test("omitting cymbal peak searches leaves every plotted bin unchanged",()=>{
+  const pulse=new Float32Array(RATE/2);
+  pulse[3250]=1;pulse[3276]=-.7;
+  const full=toneOf(pulse,200,16000,240);
+  assert.ok(full.peaks.length);
+  assert.deepEqual(toneOf(pulse,200,16000,240,RATE,false),{...full,peaks:[]});
+});
 
 test("the attack window keeps pressure power ratios, the centroid and the independent view transform",()=>{
   const samples=Float32Array.from({length:RATE/2},(_,i)=>i>=RATE/4?5:

@@ -60,8 +60,8 @@ body.live #vectors{visibility:hidden}
 #desk #midi:empty{display:none}
 #tone{width:100%;height:150px;flex:none}
 #desk :is(#impact,#gridTrial) summary{color:var(--brass)}
-#gridTrial>button,#gridTrial .bands,#gridTrial .replays{margin-top:8px}
-#gridTrial>button{font-size:13px;min-height:36px;color:var(--brass);border-color:#785f3c}
+:is(#gridTrial,#timing)>button,#gridTrial .bands,#gridTrial .replays{margin-top:8px}
+:is(#gridTrial,#timing)>button{font-size:13px;min-height:36px;color:var(--brass);border-color:#785f3c}
 #gridTrial p:empty{display:none}
 #impact canvas{display:block;width:100%;margin:6px 0}
 #impact div{display:flex;align-items:center;gap:12px}
