@@ -71,8 +71,12 @@ const AHEAD=1024;
 const MAX_AHEAD=2048;
 /** How long the panel names a piece whose sound had a gap. */
 const GAP_SHOWN_MS=8000;
+function picture(grid:Parameters<typeof surfaceMap>[0],inner:number,facing=1){
+  const map=surfaceMap(grid,inner,RINGS,SPOKES);
+  return {map,facing,travel:new Float32Array(map.length),velocity:new Float32Array(map.length)};
+}
 type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;rate?:number;
-  map?:ReturnType<typeof surfaceMap>;travel?:Float32Array;velocity?:Float32Array;peak:number;missed:number;gap:number;clear?:boolean};
+  upper?:ReturnType<typeof picture>;lower?:ReturnType<typeof picture>;peak:number;missed:number;gap:number;clear?:boolean};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 /** Dry air at the given pressure [atm], or pure helium at one atmosphere. */
@@ -115,6 +119,7 @@ export class LiveSet{
     });
   }
   get panel(){return this.player.panel;}
+  get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
   get medium(){return this.lanes.get("kettle-low")?.ready?.info.gas??this.lanes.get("kettle-high")?.ready?.info.gas;}
   get linked(){return !!this.midi;}
   get soundingFrame(){return this.mix?.frame()??0;}
@@ -265,10 +270,11 @@ export class LiveSet{
       try{
         const ready=await lane.ready;
         if(this.closed||this.lanes.get(piece)!==l)return;
+        const inner=/^(hihat|crash|splash|ride)/.test(piece)?.0065:0;
+        l.upper=picture(ready,inner);
+        if(ready.lower)l.lower=picture(ready.lower,inner,ready.lower.facing);
         l.ready=ready;
-        l.map=surfaceMap(ready,/^(hihat|crash|splash|ride)/.test(piece)?.0065:0,RINGS,SPOKES);
         if(this.ahead!==AHEAD)lane.ahead(this.ahead);
-        l.travel=new Float32Array(l.map.length);l.velocity=new Float32Array(l.map.length);
         const force=this.forces.get(piece)?.last;
         if(force){
           this.forces.delete(piece);
@@ -405,20 +411,33 @@ export class LiveSet{
     const frame=this.mix?.frame()??0;
     set.drums.snare.wires!.strands.visible=this.panel.wires;
     for(const [piece,l] of this.lanes){
-      const face=set.faces[piece],{map,travel,velocity}=l;
+      const face=set.faces[piece],under=set.lower[piece],{upper,lower}=l;
       const old=l.field;
       while(l.pending.length&&l.pending[0]!.frame<=frame)l.field=l.pending.shift();
       const f=l.field;
-      if(!map||!travel||!velocity||!l.ready||!f){
-        if(!l.clear){face.move(null,1);face.colour(null,1);if(piece==="hihat")set.seatHat();l.clear=true;}
+      if(!upper||!l.ready||!f){
+        if(!l.clear){
+          face.move(null,1);face.colour(null,1);under?.move(null,1);under?.colour(null,1);
+          if(piece==="hihat")set.seatHat();
+          l.clear=true;
+        }
         continue;
       }
       if(f===old)continue;
       l.clear=false;
+      const {map,travel,velocity}=upper;
       l.peak=Math.max(l.peak,map.sample(f.v,velocity));
       map.sample(f.displacement,travel);
       face.move(travel,1);
-      if(piece==="hihat")set.seatHat(travel,true);
+      if(under&&lower&&f.lower){
+        // Both meshes point towards the batter. Only the resonant head
+        // counts positive travel the other way. Match the recorded view.
+        l.peak=Math.max(l.peak,lower.map.sample(f.lower.v,lower.velocity));
+        lower.map.sample(f.lower.displacement,lower.travel);
+        under.move(lower.travel,lower.facing);
+        under.colour(lower.velocity,2*lower.facing/l.peak);
+      }
+      if(piece==="hihat")set.seatHat(travel,!f.lower);
       face.colour(velocity,2/l.peak);
     }
   }

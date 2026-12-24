@@ -277,7 +277,7 @@ export interface KitMaterialInfo {
   };
 }
 export interface KitReady {
-  info: { piece: string; gridScale: number; radius: number; surfaceNodes: number; h: number; bodies: { name: string; nodes: number }[];
+  info: { piece: string; gridScale: number; radius: number; surfaceNodes: number; h: number; bodies: { name: string; nodes: number; h?: number; facing?: number }[];
     gas?: { temperatureK: number; pressurePa: number; densityKgM3: number; soundSpeedMps: number; sourceSpecies?: number };
     materials?: KitMaterialInfo | null;
     /** A drum's head-loss receipt: preset fit, stated unknown, or remaining unknown edge loss; null for cymbals. */
@@ -286,6 +286,8 @@ export interface KitReady {
   gasRecord?: string;
   /** The shared hi-hat's prepared pedal load; absent on fixed presets. */
   hihatPedal?: { initialForceN: number };
+  /** Second head or plate. Multiply local motion by facing to use the struck face's axis. */
+  lower?: { xy: Float32Array; h: number; radius: number; facing: number };
   xy: Float32Array;
   h: number;
   radius: number;
@@ -307,6 +309,8 @@ export interface KitField {
   v: Float32Array;
   /** Signed transverse travel [m], at the same sample and nodes as v. */
   displacement?: Float32Array;
+  /** Same sample on the lower grid, along that body's normal [m/s, m]. */
+  lower?: { v: Float32Array; displacement: Float32Array };
   kinetic: number;
   force: number;
 }

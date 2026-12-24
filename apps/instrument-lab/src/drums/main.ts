@@ -93,7 +93,7 @@ const focus:Record<Station,Framing>={kit:"hands",timpani:"mallets",bongos:"palms
 const detailName:Record<Detail,string>={figure:"Full figure",both:"Both hands",left:"Left hand",right:"Right hand",foot:"Kick foot",hat:"Hi-hat foot"};
 const portrait:Record<Station,Framing>={kit:"drummer",timpani:"timpanist",bongos:"bongosero"};
 const featureStation=():Station=>feature.id==="martillo"?"bongos":feature.id==="bach-timpani"?"timpani":"kit";
-let liveStudy=false;
+let liveView:"set"|"player"|"wires"|"pedal"="set";
 const feet=()=>study.detail==="foot"||study.detail==="hat";
 const framingFor=(station:Station):Framing=>study.detail==="figure"?portrait[station]:study.detail==="both"?focus[station]:
   station==="bongos"&&study.detail==="left"?"thumb":station==="bongos"&&study.detail==="right"?"fingers":study.detail;
@@ -248,15 +248,21 @@ function bodyTools(parent:HTMLElement,station:Station,playing=false){
   function refresh(){
     const parts=document.createElement("div"),layers=document.createElement("div");
     parts.className=layers.className="bodyTools";
-    if(playing)parts.append(add("Set",!liveStudy,()=>{liveStudy=false;}));
+    if(playing){
+      parts.append(add("Set",liveView==="set",()=>{liveView="set";}));
+      if(station==="kit")parts.append(
+        add("Under the snare",liveView==="wires",()=>{liveView="wires";}),
+        add("Hi-hat rims",liveView==="pedal",()=>{liveView="pedal";}));
+    }
+    const showPlayer=!playing||liveView==="player";
     for(const d of Object.keys(detailName) as Detail[]){
       if((d==="hat"||d==="foot")&&station!=="kit")continue;
-      parts.append(add(detailName[d],(!playing||liveStudy)&&study.detail===d,()=>{study.detail=d;if(playing)liveStudy=true;}));
+      parts.append(add(detailName[d],showPlayer&&study.detail===d,()=>{study.detail=d;if(playing)liveView="player";}));
     }
     for(const l of ["skin","tendons","bones"] as const)
       layers.append(add(l[0]!.toUpperCase()+l.slice(1),study.layer===l,()=>{study.layer=l;}));
     parent.replaceChildren(parts);
-    if((!playing||liveStudy)&&study.detail!=="figure")parent.append(layers);
+    if(showPlayer&&study.detail!=="figure")parent.append(layers);
   }
   refresh();
 }
@@ -442,7 +448,7 @@ function dress(set:DrumSet,eye:Camera){
   const enlarge=magnification();
   for(const [p,m] of t.take.motions){
     const one=shape>=0&&p===piece&&view==="head";
-    const under=p==="hihat"?set.bottom.face:p==="kick"||p==="snare"||p==="tom-12"||p==="tom-14"?set.drums[p].reso:undefined;
+    const under=set.lower[p];
     // The short pedal stroke is larger than the vibrations. Enlarging it
     // with the drumheads would drive the upper plate through the lower one.
     const field=m.displacement(sample,p==="hihat"&&!studyingHat()?1:enlarge,one?shape:-1);
@@ -470,7 +476,7 @@ function dress(set:DrumSet,eye:Camera){
 }
 let known:Take|LiveSet|undefined;
 function attend(set:DrumSet,sample:number,eye:Camera){
-  const detail=live?liveStudy:view==="player";
+  const detail=live?liveView==="player":view==="player";
   if(company||detail||live)player?.show(set,sticks!,sample,eye,detail?study:undefined);else player?.hide();
 }
 
@@ -522,6 +528,7 @@ function perform(station:Station,fill:Atmosphere=1){
   if(live){l.inherit(live);leave();}
   live=l;
   document.body.classList.add("live");pressed(button("perform"),true);
+  if(station!=="kit"&&(liveView==="wires"||liveView==="pedal"))liveView="set";
   if(feet()&&station!=="kit")study.detail="both";
   button("perform").textContent="Back to the music";
   padBar=document.createElement("div");padBar.id="pads";
@@ -584,12 +591,13 @@ function perform(station:Station,fill:Atmosphere=1){
   midi.textContent="MIDI 1.0 and MPE · all inputs";
   const guide=document.createElement("details"),summary=document.createElement("summary"),tips=document.createElement("p");
   summary.textContent="Touch, pedals and MIDI";
-  tips.textContent=(station==="kit"?"General MIDI plays the kit. Try 49 for the crash and 55 for the smaller splash. CC 4 moves the pedal. O opens or closes the hi-hat. The upper cymbal follows the solve. The picture estimates the lower rim from the upper one. The kick pedal strikes just above centre.":
+  tips.textContent=(station==="kit"?"General MIDI plays the kit. Try 49 for the crash and 55 for the smaller splash. CC 4 moves the pedal. O opens or closes the hi-hat. The kick pedal strikes just above centre.":
     (station==="bongos"?"Try 60 and 61 for the two drums. Hold A or 62 to leave the thumb on the macho, then tap S or 64 with two fingertips 2 ms apart.":"A and D play their own kettles. Neighbouring notes alternate drums.")+
     " Press harder after a strike to rest a hand on that head. Choose a drum or both under Damp. Hold O for a touch or use Hand pressure to keep the hand there."+
     (station==="timpani"?" The thumb and index keep the mallet. The other three fingers settle on the head under 5 N. Try damping A while playing D.":""))+
     " Shift accents a stroke. Select Roll and hold a key or pad. A flam leads with a soft grace stroke. A double uses one hand twice. CC 92 sets the roll speed, CC 68 selects doubles, sustain holds a roll, and CC 74 moves from centre to edge. Bend moves around the head. The head moves at true scale. Orange marks motion outwards, blue inwards. The peak in newtons comes from the contact solve.";
   guide.append(summary,tips);
+  if(station==="kit"){const note=document.createElement("p");note.id="lowerMotion";guide.append(note);}
   const pose=document.createElement("div"),played=document.createElement("output");
   pose.id="liveView";bodyTools(pose,station,true);played.id="liveStroke";played.setAttribute("aria-live","off");
   const contact=document.createElement("output");contact.id="bearing";contact.setAttribute("aria-live","off");
@@ -698,6 +706,9 @@ function preparing(){
   const bear=input("handForce"),force=live.manual;
   if(bear.valueAsNumber!==force)bear.value=String(force);
   write("handForceOut",unit(force,"N"));
+  if(live.station==="kit"&&live.has("hihat"))write("lowerMotion",live.lowerHat
+    ?"Both cymbals follow the solve. Orange moves toward the player and blue moves away."
+    :"The upper cymbal follows the solve. The picture estimates the lower rim from the upper one.");
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;
@@ -735,7 +746,8 @@ function paintLive(l:LiveSet){
   else write("liveStroke","");
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
   write("bearing",loads.map(p=>(p==="hihat"?"Pedal":names[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));
-  scene?.frame({framing:liveStudy?framingFor(l.station):viewpoint[l.station],gold:false,sectioned:null,follow:liveStudy?track:undefined},l.moving&&!still.matches,(set,eye)=>{
+  const framing=liveView==="set"?viewpoint[l.station]:liveView==="player"?framingFor(l.station):liveView;
+  scene?.frame({framing,gold:false,sectioned:null,follow:liveView==="player"?track:undefined},l.moving&&!still.matches,(set,eye)=>{
     if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
     if(known!==l){known=l;set.clearSurfaces();}
     l.dress(set);sticks!.follow(l);attend(set,0,eye);

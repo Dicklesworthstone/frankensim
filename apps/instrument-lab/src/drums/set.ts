@@ -649,16 +649,18 @@ export function buildSet(parent:T.Object3D){
     hihat:top.face,splash:splash.face,crash:crash.face,ride:ride.face,"kettle-low":kettles["kettle-low"].batter,"kettle-high":kettles["kettle-high"].batter,
     "bongo-macho":bongos["bongo-macho"].batter,"bongo-hembra":bongos["bongo-hembra"].batter};
   for(const [name,face] of Object.entries(faces))face.mesh.userData.piece=name;
+  const lower:Partial<Record<Piece,Surface>>={hihat:bottom.face,kick:drums.kick.reso,snare:drums.snare.reso,
+    "tom-12":drums["tom-12"].reso,"tom-14":drums["tom-14"].reso};
   function clearSurfaces(){
     drums.snare.wires!.strands.visible=true;
-    for(const f of [...Object.values(faces),bottom.face,...Object.values(drums).map(d=>d.reso)]){
+    for(const f of [...Object.values(faces),...Object.values(lower)]){
       f.move(null,1);f.colour(null,1);
     }
     seatHat();
   }
   const vessels:Partial<Record<Piece,ReturnType<typeof opener>>>={kick:drums.kick.open,snare:drums.snare.open,"tom-12":drums["tom-12"].open,"tom-14":drums["tom-14"].open,
     "kettle-low":kettles["kettle-low"].open,"kettle-high":kettles["kettle-high"].open,"bongo-macho":bongos["bongo-macho"].open,"bongo-hembra":bongos["bongo-hembra"].open};
-  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,floorLegs,pedal,throne,rod,seatHat,footOnHat,hatBoard,faces,clearSurfaces};
+  return {g,m,gild,vessels,drums,crash,ride,splash,top,bottom,hats,kettles,bongos,stands,floorLegs,pedal,throne,rod,seatHat,footOnHat,hatBoard,faces,lower,clearSurfaces};
 }
 export type DrumSet=ReturnType<typeof buildSet>;
 

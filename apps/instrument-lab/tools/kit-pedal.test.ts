@@ -7,7 +7,7 @@ import { pressureGain, settleSnare } from "../public/live/kit/levels.js";
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
 async function kit(options: Record<string, unknown> = {}, prepare = true,
-  features: { filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number } = {}) {
+  features: { filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number; lower?: boolean } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
   const instances: Piece[] = [];
@@ -28,6 +28,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     static withGas(...args: [string, number, ...unknown[]]) {
       const p = new Piece(args[0], args[1]); p.inputs = args.slice(2); return p;
     }
+    static fromCards = Piece.withGas;
     static withMaterials = Piece.withGas;
     static withGasSources = Piece.withGas;
     static withMaterialsStatedUnknownFilmLoss = Piece.withGas;
@@ -64,12 +65,18 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     surfaceXY() { return new Float32Array([0, 0]); }
     surfaceH() { return 0.01; }
     info() { return JSON.stringify({ piece: this.name,
+      bodies: [{ name: this.name }, { name: "striker" },
+        { name: this.name === "hihat" ? "hi-hat bottom 14" : "snare 14x6 resonant", nodes: 2, h: .02, facing: this.name === "hihat" ? 1 : -1 }],
       ...(this.filmCurve ? { materials: { filmLossCurve: FILM_RECEIPT }, headLoss: FILM_RECEIPT.edgeLoss } : {}) }); }
     force() { return 0; }
     kinetic() { return 0; }
     velocity() { return new Float32Array(1); }
     displacement() { return Float32Array.of(-this.pedal / 20000); }
+    bodyXY(i: number) { assert.equal(i, 2); return Float32Array.of(0, 0, .02, 0); }
+    bodyVelocity(i: number) { assert.equal(i, 2); return Float32Array.of(0, this.hits); }
+    bodyDisplacement(i: number) { assert.equal(i, 2); return Float32Array.of(0, -this.pedal / 40000); }
   }
+  if (!features.lower) Object.defineProperty(Piece.prototype, "bodyXY", { value: undefined });
   if (!prepare) Object.defineProperty(Piece.prototype, "prepareHiHatPedal", { value: undefined });
   if (features.copy === false) Object.defineProperty(Piece.prototype, "copy", { value: undefined });
   if (features.filmCurve === false) {
@@ -194,8 +201,10 @@ for (const mode of ["direct", "score", "sequence"]) {
 }
 
 test("the live picture starts on the loaded rod before any clock tick or strike", async () => {
-  const k = await kit({ waitForInput: true, displacement: true });
+  const k = await kit({ cards: {}, waitForInput: true, displacement: true });
   const [ready, field] = k.messages;
+  assert.equal(ready.lower, undefined);
+  assert.equal(field.lower, undefined);
   assert.equal(ready.type, "ready");
   assert.equal(field.type, "field");
   assert.equal(field.frame, 0);
@@ -203,6 +212,23 @@ test("the live picture starts on the loaded rod before any clock tick or strike"
   assert.equal(field.force, 0);
   assert.equal(k.live!.hits, 0);
   assert.equal(k.live!.asleep(), true);
+});
+
+test("the lower plate keeps its own grid, preload and velocity at the upper plate's frame", async () => {
+  const options = { cards: {}, waitForInput: true, displacement: true, fieldFrames: 128 };
+  const k = await kit(options, true, { lower: true });
+  const [ready, rest] = k.messages;
+  assert.deepEqual(ready.lower.xy, Float32Array.of(0, 0, .02, 0));
+  assert.equal(ready.lower.h, .02);
+  assert.equal(ready.lower.facing, 1);
+  assert.equal(rest.frame, 0);
+  assert.deepEqual(rest.lower.displacement, Float32Array.of(0, -.002));
+  await k.send({ type: "strike", frame: 512, x: 0, y: 0, speed: 2 });
+  k.clock();
+  const moving = k.messages.find(m => m.type === "field" && m.frame > 512);
+  assert.deepEqual(moving.lower.v, Float32Array.of(0, 1));
+  const snare = await kit({ ...options, piece: "snare", hihatPedal: undefined }, true, { lower: true });
+  assert.equal(snare.messages[0].lower.facing, -1);
 });
 
 test("initial pedal settlement preserves custom sources and precedes the benchmark clone", async () => {

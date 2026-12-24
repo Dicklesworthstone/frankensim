@@ -28,6 +28,8 @@
 //       waitForInput keep a prepared live piece at its initial state until a strike or pedal command
 //       displacement include surface travel [m] at the same sample as each velocity field [m/s].
 //                    When waiting for input, frame zero is the prepared surface before any strike.
+//                    On card builds with a second head or plate, ready.lower carries its own grid
+//                    and facing. field.lower carries velocity and travel along that body's normal.
 //       chunk        most frames per audio message (default 128; lane.js)
 //       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
 //                    audio and fields leave this Worker that long before their time (lane.js)
@@ -343,6 +345,12 @@ self.onmessage = async (event) => {
       // kit_levels, so waiting at the keyboard cannot change its initial state.
       let waitingForStrike = !handOver && (m.waitForInput === true
         || (m.piece === 'hihat-closed' && typeof KitPiece.withGas !== 'function'));
+      const info = JSON.parse(piece.info());
+      // Older engines expose only the played face. A wire, striker or
+      // pull rod can also be a body, so select by the kit card's label.
+      const other = m.displacement === true && m.cards !== undefined && typeof piece.bodyXY === 'function'
+        && typeof piece.bodyVelocity === 'function' && typeof piece.bodyDisplacement === 'function'
+        ? info.bodies.findIndex(b => / resonant$|^hi-hat bottom /.test(b.name)) : -1;
       function sendField(frame) {
         const v = piece.velocity();
         const message = { type: 'field', frame, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax };
@@ -350,6 +358,11 @@ self.onmessage = async (event) => {
         if (m.displacement === true && typeof piece.displacement === 'function') {
           message.displacement = piece.displacement();
           buffers.push(message.displacement.buffer);
+          if (other >= 0) {
+            const lower = { v: piece.bodyVelocity(other), displacement: piece.bodyDisplacement(other) };
+            message.lower = lower;
+            buffers.push(lower.v.buffer, lower.displacement.buffer);
+          }
         }
         const send = () => post(message, buffers);
         if (lane) lane.later(frame, send); else send();
@@ -437,7 +450,14 @@ self.onmessage = async (event) => {
       lane = createLane(m.port, engine, { aheadFrames: m.aheadFrames || 1024, chunk: m.chunk, handOver,
         onProgress: (frame, epoch, busyMs) => post({ type: 'progress', frame, epoch, busyMs }) });
       const xy = piece.surfaceXY();
-      post({ type: 'ready', info: JSON.parse(piece.info()), gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused }, [xy.buffer]);
+      const ready = { type: 'ready', info, gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused };
+      const grids = [xy.buffer];
+      if (other >= 0) {
+        const { h, facing } = info.bodies[other];
+        ready.lower = { xy: piece.bodyXY(other), h, radius: ready.radius, facing };
+        grids.push(ready.lower.xy.buffer);
+      }
+      post(ready, grids);
       if (waitingForStrike && m.displacement === true) sendField(0);
     } else if (!piece || !lane) {
       return;
