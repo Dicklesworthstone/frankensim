@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Nylon 6 of unstated moisture	Straight line drawn in the figure from 16 to 119 C through ten marks between 25 and 110 C, read from a scan of the figure at 400 dpi by this repository	The marks lie up to 4 percent below and 2 percent above the line. No uncertainty is given, and the chapter does not say how dry the nylon was. Not inputs: the maker of basf-ultramid-b3s gives 0.33 W/(m K) at 23 C, 7 percent more; fsri-nylon-unconditioned-2021 reads 0.142 at 15 C, less than half.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	293.15:0.3117,383.15:0.2433	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293.15	383.15	K

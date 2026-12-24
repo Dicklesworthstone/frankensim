@@ -5370,7 +5370,7 @@ cargo run -p xtask -- matdb-catalog --search ho-chu-1977 --property thermal-cond
 
 ## Solid plastics and silicone rubber
 
-Seven cards of `thermal-conductivity` alone. Before them, PEEK was the only solid
+Eleven cards of `thermal-conductivity` alone. Before them, PEEK was the only solid
 plastic here with a conductivity all the way from 20 to 60 C; the curve of
 `pvc-cable-insulation-nist-sp1013-1` starts at 23 C.
 
@@ -5383,13 +5383,19 @@ plastic here with a conductivity all the way from 20 to 60 C; the curve of
 | [`ptfe-teflon-nist-srd81`](ptfe-teflon-nist-srd81/manifest.tsv) | 17 to 54 C | 0.256 | 1 % |
 | [`epoxy-828-unfilled-nist-srd81`](epoxy-828-unfilled-nist-srd81/manifest.tsv) | 24 to 55 C | 0.218 | 10 %, NIST's rule |
 | [`silicone-rubber-silastic-nist-srd81`](silicone-rubber-silastic-nist-srd81/manifest.tsv) | -2 to 54 C | 0.241 | 10 %, NIST's rule |
+| [`nylon-6-hattori-1962`](nylon-6-hattori-1962/manifest.tsv) | 20 to 110 C | 0.308 | none |
+| [`polyoxymethylene-acetal-eiermann-1965`](polyoxymethylene-acetal-eiermann-1965/manifest.tsv) | -20 to 80 C | 0.419 | none |
+| [`pet-crystalline-eiermann-hellwege-1962`](pet-crystalline-eiermann-hellwege-1962/manifest.tsv) | 2 to 75 C | 0.282 | none |
+| [`pet-amorphous-eiermann-hellwege-1962`](pet-amorphous-eiermann-hellwege-1962/manifest.tsv) | 2 to 57 C | 0.218 | none |
 
 Acrylic is the reference specimen of the National Physical Laboratory
 ([MAT 7](https://eprintspublications.npl.co.uk/4116/1/MAT7.pdf)).
-PVC, polypropylene and polyethylene were read from three scanned figures of a
+PVC, polypropylene, polyethylene, nylon 6, acetal and PET were read from six
+scanned figures of a
 [review of 1970](https://archive.org/details/nasa_techdoc_19710064722), which
 gives no uncertainty; the marks scatter by up to 1 percent about the curves on the
-cards. PTFE, epoxy and silicone rubber are single samples from NIST's database
+cards, for nylon by up to 4.
+PTFE, epoxy and silicone rubber are single samples from NIST's database
 SRD 81.
 
 A plastic's number depends on its grade. Other sources differ from these cards by
@@ -5397,10 +5403,35 @@ A plastic's number depends on its grade. Other sources differ from these cards b
 each `properties.tsv` names them. Polyethylene goes by density: the card is for
 923 kg/m3, and one of 962 kg/m3 conducts 30 percent more at 20 C.
 
-Looked at and left out: nylon 6 and polyoxymethylene in the same review, not yet
-compared with a second source; polyethylene of 962 kg/m3, whose curve ends at
-24 C; neoprene, from 0.15 to 0.41 in SRD 81; and polycarbonate, for which no
-usable curve was found.
+Looked at and left out: polyethylene of 962 kg/m3, whose curve ends at 24 C, and
+neoprene, from 0.15 to 0.41 in SRD 81.
+
+**Hard sheets in the `fsri-*` cards read low.** FSRI's heat flow meter beside the
+cards above, at 15 C:
+
+| Plastic | FSRI sheet | FSRI, W/(m K) | Cards above | Low by |
+| --- | ---: | ---: | ---: | ---: |
+| Acrylic | 8.7 mm | 0.150 | 0.187 | 20 % |
+| Rigid PVC | 3.2 mm | 0.130 | 0.159 | 18 % |
+| Polypropylene | 3.3 mm | 0.137 | 0.237 | 42 % |
+| LDPE | 3.3 mm | 0.199 | 0.354 | 44 % |
+| Nylon | 3.4 mm | 0.142 | 0.316 | 55 % |
+| PET, crystalline | 6.9 mm | 0.181 | 0.282 | 36 % |
+
+The curves of nylon and PVC start at 20 C and are carried 5 degrees further here.
+The thermal resistance that is missing is of one order in all six, 45 to 137
+cm2 K/W, as much as 0.1 to 0.35 mm of air, and in all six it is smaller at 45 C.
+That points to poor contact between the hard sheets and the plates. It is not
+proven: [FSRI's description of the method](https://materials.fsri.org/experimentalmethodology)
+names neither contact pads nor sensors on the specimen. The densities do not
+explain it: 1401 kg/m3 for FSRI's PET, 1409 here; 927 for its LDPE, 923 here.
+
+For plates of a few millimetres take the cards above. The other hard sheets read
+low as well: polycarbonate 0.167 at 23 C against the maker's 0.20
+(`covestro-makrolon-2405`), PETG 0.148 against 0.290 for a printed plate
+(`formfutura-petg-a1-plate`), high-density polyethylene 0.266 at 20 C against 0.457
+in the review. Foams and loose fills insulate so well that the same resistance
+hardly counts.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search eiermann --property thermal-conductivity --at temperature=323.15

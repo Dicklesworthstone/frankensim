@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Polyoxymethylene, 1441 kg/m3	Row of dots from -185 to 90 C, from -24 C up read from a scan of the figure at 400 dpi by this repository	A parabola through the dots, given every 20 degrees; the dots scatter by 0.2 percent about it. No uncertainty is given. Density decides: in the same figure polyoxymethylene of 1432 kg/m3 conducts 4 to 6 percent less from -20 to 20 C, where its dots end. Not inputs, both without a temperature: the maker of ensinger-tecaform-ad-natural, a homopolymer, gives 0.43 W/(m K), and of ensinger-tecaform-ah-natural, a copolymer, 0.39.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	253.15:0.432,273.15:0.4268,293.15:0.4208,313.15:0.4142,333.15:0.4069,353.15:0.3988	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	253.15	353.15	K

@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	nylon-6-hattori-1962
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Hattori, M. (1962), J. High Polymer Chem. (Japan) 19-201, 35, as plotted in Kline, D. E. and Hansen, D. (1970), Thermal Conductivity of Polymers, NASA accession 19710064722, read from https://archive.org/details/nasa_techdoc_19710064722, Figure 5-20, p. 274
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	kline-hansen-1970	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature

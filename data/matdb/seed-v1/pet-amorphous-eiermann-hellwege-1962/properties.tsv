@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Poly(ethylene terephthalate), 1337 kg/m3	Row of circles from -180 to 58 C, from 1 C up read from a scan of the figure at 400 dpi by this repository	A parabola through the circles; they scatter by 0.4 percent about it. No uncertainty is given. The chapter gives the density and explains the lower conductivity by less crystallinity; that the material is amorphous is read from its density, 1337 kg/m3. No second measurement was compared.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	275.15:0.2137,293.15:0.2176,313.15:0.2197,330.15:0.2198	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	275.15	330.15	K

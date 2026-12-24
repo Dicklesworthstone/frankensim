@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Poly(ethylene terephthalate), 1409 kg/m3, partly crystalline	Row of circles from -180 to 77 C, from 1 C up read from a scan of the figure at 400 dpi by this repository	A parabola through the circles; they scatter by 0.3 percent about it. No uncertainty is given. Not inputs: the maker of ensinger-tecapet-white gives 0.31 W/(m K) without a temperature; fsri-pet-unconditioned-2021, a sheet of 1401 kg/m3, reads 0.181 at 15 C and 0.194 at 45 C, 36 and 32 percent less.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	275.15:0.2817,293.15:0.2821,313.15:0.2832,333.15:0.285,348.15:0.2868	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	275.15	348.15	K
