@@ -51,6 +51,7 @@
 //   strikers?       named additional contact bodies, registered once per model. Ready lists the installed names.
 //   striker?        name for this strike, including later contacts of the same gesture. Omit for the card's own probe.
 //   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, striker?, hihatPedal?, ...}  isolated worker only
+//   {type:'phrase', tracks, frames, compiled}  isolated solve of recent kit commands, from rest
 //       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
 //                    Multiple contacts of one stroke share the id and the first contact's onset.
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
@@ -362,10 +363,45 @@ async function compareGrids(m) {
   post({ type: 'trial', results }, results.map(r => r.samples.buffer));
 }
 
+// One temporary worker, one kit voice in memory at a time. Preserve each
+// piece's state across hits and add pressures at their requested frames,
+// even on devices where a real-time render misses the speaker deadline.
+async function kitPhrase(m) {
+  if (!Number.isInteger(m.frames) || m.frames < 1 || m.frames > 120000) throw Error('Invalid kit replay window.');
+  await init({ module_or_path: m.compiled ?? await fetch(new URL('./engine_bg.wasm', import.meta.url)) });
+  const samples = new Float32Array(m.frames), sensitivity = pressureGain();
+  for (const track of m.tracks) {
+    const { piece: name, scale, cards, reduction, hihatPedal, events } = track;
+    post({ type: 'solving', piece: name });
+    const p = makePiece(name, scale, undefined, undefined, undefined, hihatPedal, undefined, cards, reduction);
+    try {
+      let at = 0;
+      for (const [i, e] of events.entries()) {
+        const end = events[i + 1]?.frame ?? m.frames;
+        if (!(Number.isInteger(e.frame) && e.frame >= at && end >= e.frame && end <= m.frames)) throw Error('Out-of-order kit command.');
+        at = e.frame;
+        if ('pedalForceN' in e) p.setPedalForce(e.pedalForceN, e.transitionSeconds);
+        else p.strike(e.x, e.y, e.speed);
+        while (at < end) {
+          const n = Math.min(128, end - at), block = p.render(n, sensitivity);
+          for (let j = 0; j < n; j++) samples[at++] += block[j];
+          if (p.asleep()) break;
+        }
+      }
+    } finally {
+      p.free();
+    }
+  }
+  if (!samples.every(Number.isFinite)) throw Error('The kit solve did not give finite pressures.');
+  post({ type: 'phrase', samples }, [samples.buffer]);
+}
+
 self.onmessage = async (event) => {
   const m = event.data || {};
   try {
-    if (m.type === 'compare') {
+    if (m.type === 'phrase') {
+      await kitPhrase(m);
+    } else if (m.type === 'compare') {
       await compareGrids(m);
     } else if (m.type === 'init') {
       // Monitoring faders need the original bytes to check their calibration.

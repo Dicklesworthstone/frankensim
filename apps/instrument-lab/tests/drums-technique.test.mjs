@@ -221,6 +221,18 @@ test("A roll changes hands and effort, stays on the sample clock and never repla
   m(0x91,50,0);assert.equal(p.rolling,false);
 });
 
+test("the replay cut continues an interrupted pedal ramp and excludes the next command",()=>{
+  const path=new Bearing(80,2048);
+  path.set(0,.02,1000,0);
+  path.set(70,.01,1480,1250);
+  path.set(0,.02,2000,1960);
+  const cut=new Bearing(path.at(1240));
+  const moves=path.moves(1240,2000);
+  assert.equal(moves.length,2);
+  for(const e of moves)cut.set(e.pedalForceN,e.transitionSeconds,e.frame,0);
+  for(const f of [1240,1360,1480,1720,1960,1999])assert.equal(cut.at(f-1240),path.at(f));
+});
+
 test("A new force command cannot move a hand or pedal before the sound reaches it",()=>{
   const path=new Bearing(80);
   path.set(0,.02,1000,0);

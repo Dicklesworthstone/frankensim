@@ -143,6 +143,24 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
   };
 }
 
+test("kit replay keeps the first stroke ringing under the next and sums on the shared clock", async () => {
+  const k = await kit();
+  const hit = (frame: number) => ({ frame, x: .02, y: .01, speed: 2 });
+  await k.send({ type: "phrase", frames: 666, tracks: [
+    { piece: "snare", scale: 8, cards: { strandLoadPerM: .15 }, events: [hit(0), hit(191)] },
+    { piece: "hihat", scale: 5, cards: {}, hihatPedal: { initialForceN: 40 },
+      events: [hit(60), { frame: 191, pedalForceN: 0, transitionSeconds: .03 }] },
+  ] });
+  const result = k.messages.at(-1);
+  assert.equal(result.type, "phrase");
+  assert.equal(result.samples.length, 666);
+  for (const [i, x] of result.samples.entries()) assert.equal(x, i < 60 ? .5 : i < 191 ? Math.fround(.5 + Math.fround(.7)) : 1.5);
+  const [snare, hat] = k.instances.slice(-2);
+  assert.equal(snare!.inputs[0], .15);
+  assert.deepEqual(hat!.changes, [[0, .03]]);
+  assert.ok(snare!.freed && hat!.freed && !k.live!.freed);
+});
+
 test("grid comparison starts both solves at rest with the same two contacts and receiver", async () => {
   const k = await kit();
   await k.send({ type: "compare", piece: "snare", cards: { strandLoadPerM: .09 }, scale: 8, finer: 4,

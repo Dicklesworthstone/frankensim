@@ -129,7 +129,9 @@ const pairs={bongos:["bongo-macho","bongo-hembra"],timpani:["kettle-high","kettl
 export class Bearing{
   private readonly ramps:{frame:number;span:number;from:number;to:number}[]=[];
   private readonly rest:number;
-  constructor(rest:number){this.rest=rest;}
+  private since=0;
+  private readonly remember:number;
+  constructor(rest:number,remember=1){this.rest=rest;this.remember=remember;}
   at(frame:number){
     for(let i=this.ramps.length-1;i>=0;i--){
       const r=this.ramps[i]!;
@@ -138,11 +140,26 @@ export class Bearing{
     return this.rest;
   }
   get last(){return this.ramps.at(-1);}
+  /** Commands on a fresh clock. A ramp already moving at the cut
+   * continues from at(start) for just its remaining time. */
+  moves(start:number,end:number){
+    if(start<this.since)throw Error("Too many pedal changes for this replay. Play a shorter passage.");
+    const events=[];
+    for(const [i,r] of this.ramps.entries()){
+      if(r.frame>=end)break;
+      if((this.ramps[i+1]?.frame??Infinity)<=start)continue;
+      const remaining=r.span-Math.max(0,start-r.frame);
+      if(remaining>0)events.push({frame:Math.max(0,r.frame-start),pedalForceN:r.to,transitionSeconds:remaining/rate});
+    }
+    return events;
+  }
   set(to:number,seconds:number,frame:number,heard:number){
     // Keep command order across ports even for a late timestamp.
     frame=Math.max(this.last?.frame??0,frame);
     const from=this.at(frame);
-    while(this.ramps.length>1&&this.ramps[1]!.frame<=heard)this.ramps.shift();
+    while(this.ramps.length>this.remember&&this.ramps[1]!.frame<=heard){
+      this.ramps.shift();this.since=this.ramps[0]!.frame;
+    }
     if(this.last?.frame===frame)this.ramps.pop();
     this.ramps.push({frame,span:Math.max(1,seconds*rate),from,to});
     return frame;

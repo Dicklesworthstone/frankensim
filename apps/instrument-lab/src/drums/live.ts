@@ -110,6 +110,9 @@ export class LiveSet{
   private mix?:LiveMix;
   private compiled?:WebAssembly.Module;
   clearTrial?:()=>void;
+  stopGrid?:()=>void;
+  clearPhrase?:()=>void;
+  private kitStart=0;
   private context?:AudioContext;
   private master?:GainNode;
   private monitor?:GainNode;
@@ -319,6 +322,7 @@ export class LiveSet{
   }
   private rebuild(pieces:Voice[]){
     this.clearTrial?.();
+    this.clearPhrase?.();this.stopReplay?.();this.kitStart=this.soundingFrame;
     const active=pieces.filter(p=>this.lanes.has(p));
     if(!active.length||!this.mix)return;
     for(const piece of active){
@@ -346,6 +350,31 @@ export class LiveSet{
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
       ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:piece==="snare"&&!off?{strandLoadPerM:this.preload}:cards[piece]})};
+  }
+  /** Snapshot only commands whose time has come. A change of kit
+   * assembly starts a new window. Future roll strokes may still be cancelled. */
+  phrase(){
+    const now=this.soundingFrame;
+    const heard=this.hits.filter(h=>h.frame>=this.kitStart&&h.frame<=now).slice(-24);
+    const last=heard.at(-1);
+    if(this.station!=="kit"||!last)throw Error("Play the kit first.");
+    const hits=heard.filter(h=>h.frame>=last.frame-96000);
+    const start=hits[0]!.frame,end=last.frame+24000,tracks=[];
+    for(const p of this.voices){
+      const events:KitScoreEvent[]=hits.filter(h=>h.piece===p).map(h=>({frame:h.frame-start,x:h.x,y:h.y,speed:h.v}));
+      if(p==="hihat"){
+        const moves=this.forces.get(p)?.moves(start,Math.min(end,now+1))??[];
+        events.push(...moves);events.sort((a,b)=>a.frame-b.frame);
+      }
+      if(!events.length)continue;
+      tracks.push({...this.assembly(p),events,
+        hihatPedal:p==="hihat"?{initialForceN:this.loadOn(p,start)}:undefined});
+    }
+    const worker=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"kit-replay"});
+    try{
+      worker.postMessage({type:"phrase",tracks,frames:end-start,compiled:this.compiled});
+      return {worker,count:hits.length};
+    }catch(e){worker.terminate();throw e;}
   }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
@@ -492,6 +521,7 @@ export class LiveSet{
     const x=u*r.radius,y=v*r.radius,speed=launch.end.speed;
     if(!(speed>0))return;
     this.clearTrial?.();
+    this.clearPhrase?.();
     this.stopReplay?.();
     const other=input.twoPads?secondPad(x,y,r.radius,frame):undefined;
     // A score refill can replace a gesture until the first contact lands.
@@ -513,7 +543,7 @@ export class LiveSet{
   private load(piece:Voice,force:number,ramp:number,frame:number){
     if(this.closed)return;
     let path=this.forces.get(piece);
-    if(!path)this.forces.set(piece,path=new Bearing(piece==="hihat"?HIHAT_CLOSED_FORCE_N:0));
+    if(!path)this.forces.set(piece,path=piece==="hihat"?new Bearing(HIHAT_CLOSED_FORCE_N,2048):new Bearing(0));
     frame=path.set(force,ramp,frame,this.mix?.frame()??0);
     // Use the available lead for the hand's approach. A change of
     // pressure while already seated must not lift the wrist again.
@@ -618,6 +648,7 @@ export class LiveSet{
   }
   dispose(){
     this.clearTrial?.();
+    this.clearPhrase?.();
     this.stopReplay?.();
     this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
     for(const l of this.lanes.values())l.lane.dispose();

@@ -736,7 +736,7 @@ function tuningControls(l:LiveSet){
   box.id="tuning";
   if(l.station==="kit"){
     title.textContent="Adjust the snare wires";
-    note.textContent="The strainer presses each wire against the lower head. Try the same stroke at two loads. The performance uses 0.09 N/m. The snare starts over with each change.";
+    note.textContent="The strainer presses each wire against the lower head. The performance uses 0.09 N/m. Each change restarts the snare. Try the same stroke twice. Near the rim, the two grids can disagree even on whether more pressure makes the sound brighter.";
     const label=document.createElement("label"),slider=document.createElement("input"),out=document.createElement("output");
     Object.assign(slider,{id:"wireLoad",type:"range",min:strainer.min,max:strainer.max,step:.01,value:l.wireLoad});
     slider.setAttribute("aria-label","Load per metre of snare wire");
@@ -853,6 +853,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   }
   function clear(){box.hidden=true;stop("");result.replaceChildren();}
   l.clearTrial=clear;
+  l.stopGrid=()=>{if(worker)stop("Stopped.");};
   function show(hit:Hit,load:number|undefined){
     clear();box.hidden=false;
     const {piece,pair}=hit;
@@ -872,6 +873,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
     keep.onchange=describe;describe();
     action.onclick=()=>{
       if(worker){stop("Stopped.");return;}
+      l.clearPhrase?.();
       try{worker=l.compare(hit,keep.checked?held:0);}catch(e){stop(String(e));return;}
       result.replaceChildren();action.textContent="Stop comparison";status.textContent="Starting…";
       timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
@@ -896,6 +898,44 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
     };
   }
   return {box,show};
+}
+/** A fresh solve of the player's actual kit commands, outside the live deadline. */
+function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButtonElement){
+  const box=document.createElement("details"),title=document.createElement("summary");
+  const note=document.createElement("p"),status=document.createElement("p"),bar=document.createElement("div");
+  const action=document.createElement("button");
+  box.id="kitReplay";title.textContent="Hear your last strokes together";
+  note.textContent="Hear up to 24 strikes from the last two seconds of playing on this setup. The drums start at rest, follow your timing and pedal changes, then ring for half a second. A new strike stops the calculation.";
+  bar.className="bodyTools replays";status.role="status";
+  const idle="Solve last strokes";action.textContent=idle;
+  bar.append(action);box.append(title,note,bar,status);
+  let worker:Worker|undefined,timer=0;
+  function stop(message:string){
+    if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
+    clearTimeout(timer);action.textContent=idle;status.textContent=message;
+  }
+  l.clearPhrase=()=>{
+    if(worker||bar.childElementCount>1||status.textContent){stop("");bar.replaceChildren(action);}
+  };
+  action.onclick=()=>{
+    if(worker){stop("Stopped.");return;}
+    l.clearPhrase?.();l.stopGrid?.();
+    try{
+      const take=l.phrase();
+      worker=take.worker;action.textContent="Stop";status.textContent="Starting…";
+      timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
+      worker.onerror=e=>stop(e.message||"Could not solve the kit.");
+      worker.onmessage=({data:m})=>{
+        if(m.type==="solving")status.textContent="Solving "+liveNames[m.piece==="snare-off"?"snare":m.piece as Piece]+"…";
+        if(m.type==="error")stop(m.message);
+        if(m.type==="phrase"){
+          stop(`${take.count} ${take.count===1?"strike":"strikes"} · live grids · 48 kHz`);
+          bar.append(listen("kit",m.samples));
+        }
+      };
+    }catch(e){stop(String(e));}
+  };
+  return box;
 }
 /** The tones of the latest stroke, from its first half second. */
 function hear(station:Station,l:LiveSet){
@@ -932,6 +972,7 @@ function hear(station:Station,l:LiveSet){
   offer(repeatable.get(station));
   const bands=document.createElement("div"),trial=gridTrial(l,listen);
   desk!.append(again,impact.box,canvas,text,bands,review,trial.box);
+  if(station==="kit")desk!.append(together(l,listen));
   bands.hidden=true;
   l.heard=(hit,pressure,load,snapshot)=>{
     const p=hit.piece,show=l.latest===hit;
