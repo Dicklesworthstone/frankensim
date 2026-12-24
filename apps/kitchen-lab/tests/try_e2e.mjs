@@ -519,6 +519,36 @@ try {
     assert.deepEqual(requests, [], "running uploaded files must not contact the preview server");
     console.log(`case=try-your-kitchen exemplar=${frost} whatif_ms=${changed.ms} stale_reports=0`);
   });
+  await test("replacing a slow solve offline lets the next kitchen run immediately", async (t) => {
+    const { page } = await open(t);
+    requests.length = 0;
+    await page.setOfflineMode(true);
+    const select = async (name) => {
+      await (await page.$("#request")).uploadFile(path.join(FIXTURES, `${name}.request.json`));
+      await page.waitForSelector("#run:enabled");
+      await page.click("#run");
+    };
+    await select("commissary_models_3200");
+    await page.waitForFunction(() => document.querySelector("#status").textContent === "Running…");
+    // The all-day appliance simulation is synchronous inside the worker. A
+    // revision check alone still leaves the smaller job queued behind it.
+    await select("mall_qsr_400");
+    await page.waitForSelector('body[data-kind="run"]', { timeout: 10_000 });
+    const report = await downloadText(page, "kitchen_run.json");
+    assert.equal(createHash("sha256").update(report).digest("hex"), parity.cases.mall_qsr_400.kitchen_run_sha256);
+    assert.equal(await page.$("#cancel:not([hidden])"), null);
+
+    await select("commissary_models_3200");
+    await page.waitForFunction(() => document.querySelector("#status").textContent === "Running…");
+    await page.click("#cancel");
+    await page.waitForSelector("#run:enabled");
+    assert.equal(await page.$("body[data-kind], #downloads a, #result > *, #cancel:not([hidden])"), null);
+    assert.equal(await page.$eval("#request", input => input.files[0].name), "commissary_models_3200.request.json");
+    await select("mall_qsr_400");
+    await page.waitForSelector('body[data-kind="run"]', { timeout: 10_000 });
+    assert.equal(await downloadText(page, "kitchen_run.json"), report);
+    assert.deepEqual(requests, []);
+  });
   await test("monthly bill handles zero, reset, omitted appliances and missing tariffs", async (t) => {
     const { page } = await open(t);
     requests.length = 0;
@@ -916,7 +946,7 @@ try {
     const idle = await read("#idle-options");
     assert.match(idle, /863\.691 USD/);
     assert.match(idle, /1196\.8 kWh[\s\S]*0\.667 min[\s\S]*1048\.968 USD more per year/);
-    assert.match(idle, /2265\.828 USD more per year/);
+    assert.match(idle, /fryer-twin-1 · off[\s\S]*1570\.8 kWh[\s\S]*0\.167 min[\s\S]*2349\.695 USD more per year/);
     assert.match(idle, /idle-energy-rate: outside/);
     assert.match(idle, /range-6b-1.*no idle gap/);
     delete op.tariff;
@@ -938,9 +968,16 @@ try {
     // Switching examples cannot leave the commissary's change set attached to this hood.
     await page.click("#example");
     await page.waitForSelector("#clear-changes:not([hidden])");
+    for (const kind of ["request", "changes"]) {
+      const name = `commissary_catering_3200.${kind}.json`;
+      assert.equal(await downloadText(page, name), readFileSync(path.join(FIXTURES, name), "utf8"));
+    }
     requests.length = 0;
     await page.click("#fan-example");
     await page.waitForSelector("#clear-changes[hidden]");
+    assert.equal(await page.$$eval("#example-files a", links => links.length), 1);
+    assert.equal(await downloadText(page, "mall_fan_400.request.json"),
+      readFileSync(path.join(FIXTURES, "mall_fan_400.request.json"), "utf8"));
     assert.deepEqual(requests.splice(0), [["GET", "/live/mall_fan_400.request.json"]]);
     await page.click("#run");
     await page.waitForSelector(".fan-editor");

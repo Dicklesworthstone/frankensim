@@ -56,14 +56,19 @@ steady model.
 
 ## Screen a kitchen locally
 
-Use a trusted build of `engine-run` with both `fs_kitchen_run.js` and
-`fs_kitchen_run_bg.wasm` from the same build. This is a separate engine from
-the four labs. To preview an unpublished package, run these commands from
-`apps/kitchen-lab`.
+Run `npm run try` from `apps/kitchen-lab`. A fresh checkout uses the
+[Kitchen Web package](../kitchen-web/public/wasm/kitchen-run). A Lab build in
+`public/live/wasm-pkg-run` takes precedence. If either Lab file is present or
+the Lab manifest lists the engine, both files must be present.
+Run `npm run test:run-wasm` to check the Lab manifest and compare the selected
+engine's reports with the native fixtures. The run module must stay smaller
+than the twin and below its original 1,942,402-byte download budget.
+
+To preview a different trusted build, point the server at its matching
+`fs_kitchen_run.js` and `fs_kitchen_run_bg.wasm` files.
 
 ```bash
-export KITCHEN_RUN_WASM_DIR=/absolute/path/to/package
-npm run try
+KITCHEN_RUN_WASM_DIR=/absolute/path/to/package npm run try
 ```
 
 Open the printed loopback URL. Choose **Load commissary example** and **Run**
@@ -71,6 +76,11 @@ to compare two tariff and schedule changes, or choose your own request and
 optional change set. Remove the change set to see just the base case. The
 worker reads your files in the browser. This preview serves only the panel,
 worker, engine and three example files. Restart it after changing packages.
+After loading either example, use its download links to save the original
+JSON files. Edit a copy and drop it into the corresponding input.
+**Cancel run** stops a calculation and keeps both selected files. Replacing
+a file or opening a saved report also stops the previous calculation. After
+the first load, the engine can restart even if you disconnect.
 
 To try your own rates, choose **Remove change set** and **Run**. A scheduled
 kitchen shows monthly usage and the 15-minute peak. Expand **What drove

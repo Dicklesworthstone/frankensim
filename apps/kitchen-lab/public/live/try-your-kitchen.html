@@ -27,7 +27,7 @@
   #status { color: var(--muted); }
   #status.bad { color: var(--bad); }
   a[download] { display: inline-block; margin: 0 1rem .5rem 0; }
-  #result { overflow-wrap: anywhere; }
+  #result, #example-files { overflow-wrap: anywhere; }
   #saved-report { max-width: 100%; }
   .readings { padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
   .readings li { display: flex; align-items: baseline; justify-content: space-between; gap: .8rem; border-top: 1px solid var(--line); padding: .6rem 0; }
@@ -69,6 +69,7 @@
       Compare a higher demand charge with opening two fewer days a month.</p>
     <p><button type="button" id="fan-example">Load hood example</button>
       Run a synthetic fan and compare filter resistance and exhaust temperature.</p>
+    <div id="example-files"></div>
   </section>
   <div class="drops">
     <label class="drop" id="request-drop"><strong>Request</strong><span id="request-name">kitchen-run request JSON</span><input id="request" type="file" accept=".json,application/json"></label>
@@ -76,6 +77,7 @@
   </div>
   <div class="bar">
     <button id="run" type="button" disabled>Run</button>
+    <button id="cancel" type="button" hidden>Cancel run</button>
     <button id="clear-changes" type="button" hidden>Remove change set</button>
     <label>Open saved report <input id="saved-report" type="file" accept=".json,application/json"></label>
     <span id="status" role="status" aria-live="polite">Loading the engine…</span>
@@ -145,7 +147,8 @@
   const $ = (id) => document.getElementById(id);
   // A standalone copy can read existing reports without a server or a WASM package.
   const offline = location.protocol === "file:";
-  const worker = offline ? null : new Worker(new URL("./run-worker.mjs", import.meta.url), { type: "module" });
+  let worker, engine, loadingAt;
+  const outstanding = new Set();
   const files = { request: null, changes: null };
   let ready = false;
   let revision = 0;
@@ -176,6 +179,7 @@
   }
   function clearReport() {
     reviewing = false;
+    $("cancel").hidden = true;
     fanJobs.clear();
     originalRequest = pendingBill = null;
     clearOutput($("downloads"));
@@ -188,6 +192,8 @@
     // Invalidate both pending file reads and worker replies for the old pair.
     revision++;
     clearReport();
+    stopJobs();
+    clearOutput($("example-files"));
     files[kind] = file ?? null;
     if (kind === "request" && file !== pricedFile) pricedFile = null;
     $(`${kind}-name`).textContent = file?.name ?? blank[kind];
@@ -237,6 +243,9 @@
           $(kind).files = input.files;
           take(kind, file);
         }
+        const links = $("example-files");
+        links.append("Save the example to edit on your device.", document.createElement("br"));
+        for (const [, file] of pair) download(file.name, file, file.type, links);
       } catch (error) {
         if (before === revision) status(error.message, true);
       } finally {
@@ -457,7 +466,7 @@
         priced.operation.tariff = { currency: form.elements.namedItem("currency").value, ...rates };
         pendingBill = { request: JSON.stringify(priced) };
         $("bill-status").textContent = "Calculating…";
-        worker.postMessage({ id: ++revision, request: pendingBill.request });
+        submit({ id: ++revision, request: pendingBill.request });
         return;
       }
       const patch = {};
@@ -503,7 +512,7 @@
       }
       pendingBill = { changes, currency, keep };
       $("bill-status").textContent = "Comparing…";
-      worker.postMessage({ id: ++revision, request: originalRequest, changes });
+      submit({ id: ++revision, request: originalRequest, changes });
     });
   }
 
@@ -614,9 +623,13 @@
         compare.disabled = false;
         if (data.type === "error") {
           message.classList.add("bad");
-          message.textContent = data.error.includes("Fan(NoOperatingPoint")
-            ? "No operating point on this fan curve. Check the filter resistance and the curve’s range. " + data.error
-            : data.error;
+          let hint = "";
+          if (data.error.includes("Fan(NoOperatingPoint")) {
+            hint = "No operating point on this fan curve. Check the filter resistance and the curve’s range. ";
+          } else if (data.error.endsWith(".exhaust_fan: Fan")) {
+            hint = "This engine gave no specific reason for refusing the fan. Check the inputs or use a newer package. ";
+          }
+          message.textContent = hint + data.error;
           return;
         }
         message.textContent = hasShortfall ? "Compared by current airflow shortfall." : "Shortfall unavailable. Options are unranked.";
@@ -624,7 +637,7 @@
         showOptions(JSON.parse(data.json), box);
         showWhatIf(data, box, box);
       });
-      worker.postMessage({ id: job, request: originalRequest, changes });
+      submit({ id: job, request: originalRequest, changes });
     });
   }
 
@@ -863,6 +876,7 @@
     const id = ++revision;
     clearReport();
     reviewing = true;
+    stopJobs();
     status("Reading saved report…");
     update();
     try {
@@ -913,18 +927,56 @@
     target.append(frame);
   }
 
-  worker?.addEventListener("error", () => {
+  // The synchronous WASM solve can't read a cancellation message. Keep the
+  // three trusted assets for this page's lifetime so replacing a busy worker
+  // never needs to contact the server, even when the page is now offline.
+  async function asset(file) {
+    const response = await fetch(new URL(file, import.meta.url), { mode: "same-origin" });
+    if (!response.ok) throw new Error(`Could not load ${file}.`);
+    return URL.createObjectURL(await response.blob());
+  }
+  async function startWorker() {
+    ready = false;
+    loadingAt = performance.now();
+    try {
+      engine ??= await Promise.all([asset("./run-worker.mjs"), asset("./wasm-pkg-run/fs_kitchen_run.js"),
+        asset("./wasm-pkg-run/fs_kitchen_run_bg.wasm")]);
+      const [script, binding, wasm] = engine;
+      worker = new Worker(script, { type: "module" });
+      worker.addEventListener("message", receive);
+      worker.addEventListener("error", fail);
+      worker.postMessage({ binding, wasm });
+    } catch (error) {
+      fail(error);
+    }
+  }
+  function submit(job) {
+    worker.postMessage(job);
+    outstanding.add(job.id);
+  }
+  function stopJobs() {
+    if (!outstanding.size) return;
+    outstanding.clear();
+    worker.terminate();
+    if (!reviewing) status("Restarting the engine…");
+    startWorker();
+  }
+  function fail(error) {
+    if (error.currentTarget && error.currentTarget !== worker) return;
+    outstanding.clear();
     ready = false;
     update();
     if (reviewing) return;
     clearReport();
     status("The kitchen engine is unavailable. Reload the page to retry.", true);
-  });
-  worker?.addEventListener("message", ({ data }) => {
+  }
+  function receive({ currentTarget, data }) {
+    if (currentTarget !== worker) return;
+    outstanding.delete(data.id);
     if (data.type === "ready") {
       ready = true;
-      document.body.dataset.loadMs = data.loadMs.toFixed(0);
-      if (!reviewing) status(`Ready. The engine loaded in ${data.loadMs.toFixed(0)} ms.`);
+      document.body.dataset.loadMs = (performance.now() - loadingAt).toFixed(0);
+      if (!reviewing) status(`Ready. The engine loaded in ${document.body.dataset.loadMs} ms.`);
       update();
       return;
     } else if (data.type === "failed") {
@@ -937,7 +989,9 @@
       return;
     } else if (data.id !== revision) {
       return;
-    } else if (pendingBill?.request && data.type === "result") {
+    }
+    $("cancel").hidden = true;
+    if (pendingBill?.request && data.type === "result") {
       // Adopt the newly priced file only after kitchen-run accepts it. Later
       // comparisons, manual reruns and downloads must all use these same bytes.
       const { request } = pendingBill;
@@ -1022,7 +1076,8 @@
       status(data.error, true);
       update();
     }
-  });
+  }
+  if (!offline) startWorker();
 
   const utilityLabels = new Map([
     ["service.capacity_w", "Service capacity"], ["service.demand_w", "Service demand"],
@@ -1090,20 +1145,29 @@
     showFlags(box, "Flags cleared by this option", option.flags_cleared);
   }
 
+  $("cancel").addEventListener("click", () => {
+    revision++;
+    clearReport();
+    stopJobs();
+    if (ready) status("Run cancelled.");
+    update();
+  });
   $("run").addEventListener("click", async () => {
     const id = ++revision;
     clearReport();
     $("run").disabled = true;
+    $("cancel").hidden = false;
     status("Reading files…");
     try {
       const [request, changes] = await Promise.all([files.request.text(), files.changes?.text()]);
       if (id !== revision || !ready) return;
       if (changes !== undefined && !changes.trim()) throw new Error("The change set is empty.");
       if (changes === undefined) originalRequest = request;
-      worker.postMessage({ id, request, changes });
+      submit({ id, request, changes });
       status("Running…");
     } catch (error) {
       if (id !== revision) return;
+      $("cancel").hidden = true;
       status(error.message, true);
       update();
     }

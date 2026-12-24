@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { constants, readFileSync } from "node:fs";
+import { constants, existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -147,11 +147,25 @@ function runBinaryValidate(binPath, fsimPath) {
   });
 }
 
+// A clean checkout ships kitchen-run in Kitchen Web. A local Lab build or
+// explicit preview must supply its own complete pair, even if one file is missing.
+export function kitchenRunPackage(live, engine = process.env.KITCHEN_RUN_WASM_DIR) {
+  if (engine) return path.resolve(engine);
+  const lab = path.join(live, "wasm-pkg-run");
+  const { engines } = JSON.parse(readFileSync(path.join(live, "wasm-manifest.json"), "utf8"));
+  if (Object.hasOwn(engines, "kitchen_run") ||
+      existsSync(path.join(lab, "fs_kitchen_run.js")) ||
+      existsSync(path.join(lab, "fs_kitchen_run_bg.wasm"))) {
+    return lab;
+  }
+  return path.resolve(APP_ROOT, "../kitchen-web/public/wasm/kitchen-run");
+}
+
 // The browser-only preview never needs the native API, a dist build, or access
 // to the rest of the candidate directory. Pin the JS and WASM together at startup.
-export function createKitchenRunServer(engine = process.env.KITCHEN_RUN_WASM_DIR) {
+export function createKitchenRunServer(engine) {
   const live = path.join(APP_ROOT, "public/live");
-  const pkg = engine || path.join(live, "wasm-pkg-run");
+  const pkg = kitchenRunPackage(live, engine);
   const fixtures = path.resolve(APP_ROOT, "../../crates/fs-cli/tests/kitchen_wasm_parity");
   const assets = new Map();
   function add(dir, name, prefix = "") {
@@ -287,8 +301,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const studio = process.argv.includes("--studio");
   const preview = process.argv.includes("--try");
   const port = Number(process.env.PORT ?? (preview ? 4179 : studio ? 4178 : 4177));
-  const server = preview ? createKitchenRunServer() : createNativeKitchenServer({ studio });
+  const packageDir = preview && kitchenRunPackage(path.join(APP_ROOT, "public/live"));
+  const server = preview ? createKitchenRunServer(packageDir) : createNativeKitchenServer({ studio });
   server.listen(port, "127.0.0.1", () => {
+    if (preview) console.log(`Using kitchen-run from ${packageDir}`);
     const label = preview ? "browser preview" : `${studio ? "Studio" : "Lab"} native loopback`;
     console.log(`FrankenSim Kitchen ${label} listening on http://127.0.0.1:${server.address().port}`);
   });

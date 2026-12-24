@@ -1,7 +1,7 @@
 /**
  * WASM side of the browser build's parity (bead frankensim-hzfis.17).
  *
- * Loads the built `public/live/wasm-pkg-run/fs_kitchen_run_bg.wasm` (fs-cli's kitchen modules,
+ * Loads the preview server's kitchen-run package (fs-cli's kitchen modules,
  * compiled unchanged for wasm32) in Node, runs kitchen-run and kitchen-whatif on the exemplar
  * fixtures in crates/fs-cli/tests/kitchen_wasm_parity/, and checks every output's SHA-256 against
  * parity.json, the digests crates/fs-cli/tests/kitchen_wasm_parity.rs checks the native binary's
@@ -39,18 +39,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { kitchenRunPackage } from "../tools/serve-native-kitchen.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const LIVE_PKG = path.resolve(HERE, "../public/live/wasm-pkg-run");
-// A preview build need not have the published digest.
-const PKG = process.env.KITCHEN_RUN_WASM_DIR
-  ? path.resolve(process.env.KITCHEN_RUN_WASM_DIR)
-  : LIVE_PKG;
+const LIVE = path.resolve(HERE, "../public/live");
+const LIVE_PKG = path.join(LIVE, "wasm-pkg-run");
+const PKG = kitchenRunPackage(LIVE);
 const FIXTURES = path.resolve(HERE, "../../../crates/fs-cli/tests/kitchen_wasm_parity");
-const MANIFEST = path.resolve(HERE, "../public/live/wasm-manifest.json");
+const MANIFEST = path.join(LIVE, "wasm-manifest.json");
 const EXEMPLARS = [
   "mall_qsr_400",
   "mall_fan_400",
@@ -206,7 +205,7 @@ let modPromise = null;
 function load() {
   if (!modPromise) {
     modPromise = (async () => {
-      const mod = await import(path.join(PKG, "fs_kitchen_run.js"));
+      const mod = await import(pathToFileURL(path.join(PKG, "fs_kitchen_run.js")));
       await mod.default({ module_or_path: readFileSync(path.join(PKG, "fs_kitchen_run_bg.wasm")) });
       return mod;
     })();
@@ -216,6 +215,9 @@ function load() {
 
 function publishedSize(entry, file) {
   assert.equal(entry?.wasm, file, `${file} manifest path`);
+  const binding = file.replace(/_bg\.wasm$/, ".js");
+  assert.equal(entry.js, binding, `${file} binding path`);
+  assert.ok(statSync(path.resolve(LIVE, binding)).isFile(), `${binding} must be a file`);
   const binary = readFileSync(path.resolve(path.dirname(MANIFEST), file));
   assert.equal(binary.length, entry.bytes, `${file} manifest bytes`);
   assert.equal(sha256(binary), entry.sha256, `${file} manifest sha256`);
@@ -233,13 +235,14 @@ test("kitchen-run matches the manifest when bundled and stays within its size bu
   const budget = Math.min(engines.kitchen_twin.bytes, 1_942_402);
   // Preview-only checkouts have neither a bundled binary nor a manifest entry.
   // A missing half of a published pair is always an error, even during preview.
-  if (PKG === LIVE_PKG || engines.kitchen_run || existsSync(path.join(LIVE_PKG, "fs_kitchen_run_bg.wasm"))) {
+  if (PKG === LIVE_PKG || kitchenRunPackage(LIVE, "") === LIVE_PKG) {
     const run = publishedSize(engines.kitchen_run, "./wasm-pkg-run/fs_kitchen_run_bg.wasm");
     console.log(`case=kitchen-wasm-size run_bytes=${run} twin_bytes=${engines.kitchen_twin.bytes} budget=${budget}`);
     assert.ok(run < budget, `published module ${run} bytes must be below ${budget}`);
   }
   if (PKG !== LIVE_PKG) {
     const candidate = readFileSync(path.join(PKG, "fs_kitchen_run_bg.wasm"));
+    console.log(`case=kitchen-wasm-preview run_bytes=${candidate.length} sha256=${sha256(candidate)} budget=${budget}`);
     assert.ok(candidate.length < budget, `preview module ${candidate.length} bytes must be below ${budget}`);
   }
 });
@@ -365,6 +368,8 @@ for (const name of EXEMPLARS) {
         ` physics=${physics.length ? physics.join(",") : "duty-fractions-only"}`,
     );
     assert.equal(bytes(run), want.kitchen_run_bytes, "kitchen_run.json bytes");
+    assert.equal(bytes(json), want.kitchen_whatif_bytes, "kitchen_whatif.json bytes");
+    assert.equal(bytes(html), want.report_html_bytes, "report.html bytes");
     assert.equal(got.kitchen_run_sha256, want.kitchen_run_sha256, "kitchen_run.json");
     assert.equal(got.kitchen_whatif_sha256, want.kitchen_whatif_sha256, "kitchen_whatif.json");
     assert.equal(got.report_html_sha256, want.report_html_sha256, "report.html");

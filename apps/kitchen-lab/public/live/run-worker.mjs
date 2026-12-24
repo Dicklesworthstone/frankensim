@@ -1,18 +1,18 @@
 // Runs kitchen-run and kitchen-whatif (fs-cli's kitchen modules compiled to wasm32) off the main
-// thread. The request and change set arrive as text and the reports leave as text; nothing is
-// fetched except the module itself.
-import init, { kitchenRun, kitchenWhatIf } from "./wasm-pkg-run/fs_kitchen_run.js";
-
-const started = performance.now();
-const ready = init({ module_or_path: new URL("./wasm-pkg-run/fs_kitchen_run_bg.wasm", import.meta.url) }).then(
-  () => {
-    self.postMessage({ type: "ready", loadMs: performance.now() - started });
-  },
-  (e) => {
-    self.postMessage({ type: "failed", error: String((e && e.message) || e) });
-    throw e;
-  },
-);
+// thread. The page sends the two local package URLs once, before accepting any requests.
+// A replacement worker can therefore run offline, even if the first one was busy.
+let kitchenRun, kitchenWhatIf;
+self.onmessage = async ({ data: { binding, wasm } }) => {
+  try {
+    const module = await import(binding);
+    await module.default({ module_or_path: wasm });
+    ({ kitchenRun, kitchenWhatIf } = module);
+    self.onmessage = solve;
+    self.postMessage({ type: "ready" });
+  } catch (e) {
+    self.postMessage({ type: "failed", error: String(e?.message ?? e) });
+  }
+};
 
 // Older engines accept an exhaust_fan request but silently use the rated airflow.
 // A comparison omits the base hood rows. Check the base once on that path until
@@ -56,10 +56,9 @@ function checkExhaustFans(request, report, changes) {
   observedFan = true;
 }
 
-self.onmessage = async ({ data }) => {
+function solve({ data }) {
   const { id, request, changes } = data;
   try {
-    await ready;
     const t = performance.now();
     if (changes) {
       const w = kitchenWhatIf(request, changes);
@@ -75,4 +74,4 @@ self.onmessage = async ({ data }) => {
   } catch (e) {
     self.postMessage({ type: "error", id, error: String((e && e.message) || e) });
   }
-};
+}
