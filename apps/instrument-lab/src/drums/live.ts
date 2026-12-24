@@ -115,9 +115,8 @@ export class LiveSet{
   /** The latest strokes, for the drawing. */
   readonly hits:Hit[]=[];
   readonly problems=new Map<Voice,string>();
-  private takes=0;
   /** The first half second of the pressure of a piece's latest stroke [FS]. */
-  heard?:(piece:Piece,pressure:Float32Array)=>void;
+  heard?:(piece:Piece,pressure:Float32Array,frame:number)=>void;
   constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1){
     if(atmosphere==="helium"&&station!=="timpani")throw new Error("Only the kettles can run in helium at this time step.");
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
@@ -131,6 +130,14 @@ export class LiveSet{
   get medium(){return this.lanes.get("kettle-low")?.ready?.info.gas??this.lanes.get("kettle-high")?.ready?.info.gas;}
   get linked(){return !!this.midi;}
   get soundingFrame(){return this.mix?.frame()??0;}
+  /** Future roll strokes are already queued. For a chord, the last
+   * gesture at the sounding frame owns both the readout and the plot. */
+  get latest(){
+    const now=this.soundingFrame;
+    let i=this.hits.length-1;
+    while(i>=0&&this.hits[i]!.frame>now)i--;
+    return this.hits[i];
+  }
   handAt(piece:Vessel){return this.wrists.get(piece)?.at(this.soundingFrame)??0;}
   loadOn(p:Voice,frame=this.soundingFrame){
     return this.forces.get(p)?.at(frame)??(p==="hihat"?HIHAT_CLOSED_FORCE_N:0);
@@ -271,7 +278,9 @@ export class LiveSet{
         }
         this.draw();
       };
-      lane.onTake=(_,pressure)=>this.heard?.(piece,pressure);
+      lane.onTake=(frame,pressure)=>{
+        if(!this.closed&&this.lanes.get(piece)===l)this.heard?.(piece,pressure,frame);
+      };
       lane.onStats=s=>{
         if(s.renderedFrames>0&&s.realtime>0){l.rate=s.realtime;this.onTiming?.();}
         if(s.asleep){l.asleep=true;this.draw();}
@@ -319,7 +328,7 @@ export class LiveSet{
         // tip over the boundary, even if the roll has just ended.
         const {x,y,frame}=h.pair,p=h.piece as Voice;
         const carry=scores.get(p)??[];
-        carry.push({x,y,frame,speed:h.v,takeId:++this.takes});
+        carry.push({x,y,frame,speed:h.v,takeId:h.frame});
         scores.set(p,carry);
       }
     }
@@ -374,8 +383,10 @@ export class LiveSet{
         score.push(event);
       }else l.lane.strike(x,y,speed,frame,takeId);
     };
-    send(x,y,frame,other?undefined:++this.takes);
-    if(other)send(other.x,other.y,other.frame,++this.takes);
+    // Identify the spectrum by the stroke's onset on the shared clock,
+    // even when the second pad starts the capture two milliseconds later.
+    send(x,y,frame,other?undefined:frame);
+    if(other)send(other.x,other.y,other.frame,frame);
     const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
     this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair});
     if(score)return;

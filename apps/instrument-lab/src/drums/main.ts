@@ -673,15 +673,20 @@ function hear(station:Station,l:LiveSet){
     :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
   desk!.append(canvas,text);
-  l.heard=(p,pressure)=>{
-    canvas.hidden=false;
+  l.heard=(p,pressure,frame)=>{
+    const latest=l.latest,show=latest?.piece===p&&latest.frame===frame;
     if(!hollow(p)){
+      if(!show)return;
+      canvas.hidden=false;
       drawTone(canvas,{...toneOf(pressure,200,16000,240),peaks:[]});
       text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;
     }
     const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
+    // A late result is still a valid reference for its own instrument.
     if(l.atmosphere===1&&!off)ordinary.set(p,tone);
+    if(!show)return;
+    canvas.hidden=false;
     const root=tone.peaks[0],before=off||l.atmosphere!==1?ordinary.get(p):undefined;
     drawTone(canvas,tone,before);
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
@@ -740,10 +745,7 @@ function release(by:string|number){
   if(holding.delete(by)&&!holding.size)live?.hold(false);
 }
 function paintLive(l:LiveSet){
-  const now=l.soundingFrame;
-  let i=l.hits.length-1;
-  while(i>=0&&l.hits[i]!.frame>now)i--;
-  const h=l.hits[i];
+  const h=l.latest;
   if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${names[h.piece]} · ${h.v.toFixed(2)} m/s`
     +(h.peakN?` · ${unit(h.peakN,"N")} peak`:""));
   else write("liveStroke","");
