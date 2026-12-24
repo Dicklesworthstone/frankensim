@@ -39,15 +39,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// Exercise a candidate before publishing it. The size test still checks the live manifest.
+const LIVE_PKG = path.resolve(HERE, "../public/live/wasm-pkg-run");
+// A preview build need not have the published digest.
 const PKG = process.env.KITCHEN_RUN_WASM_DIR
   ? path.resolve(process.env.KITCHEN_RUN_WASM_DIR)
-  : path.resolve(HERE, "../public/live/wasm-pkg-run");
+  : LIVE_PKG;
 const FIXTURES = path.resolve(HERE, "../../../crates/fs-cli/tests/kitchen_wasm_parity");
 const MANIFEST = path.resolve(HERE, "../public/live/wasm-manifest.json");
 const EXEMPLARS = [
@@ -213,16 +214,34 @@ function load() {
   return modPromise;
 }
 
-test("the module is no larger than the kitchen twin module the lab page loads", () => {
-  const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
-  const run = manifest.engines.kitchen_run;
-  const twin = manifest.engines.kitchen_twin;
-  const wasm = readFileSync(path.join(PKG, "fs_kitchen_run_bg.wasm"));
-  console.log(`case=kitchen-wasm-size run_bytes=${wasm.length} twin_bytes=${twin.bytes}`);
-  assert.ok(wasm.length < twin.bytes, `${wasm.length} bytes is over the ${twin.bytes}-byte budget`);
-  assert.ok(run, "wasm-manifest.json has no kitchen_run entry");
-  assert.equal(wasm.length, run.bytes, "wasm-manifest.json bytes");
-  assert.equal(createHash("sha256").update(wasm).digest("hex"), run.sha256, "wasm-manifest.json sha256");
+function publishedSize(entry, file) {
+  assert.equal(entry?.wasm, file, `${file} manifest path`);
+  const binary = readFileSync(path.resolve(path.dirname(MANIFEST), file));
+  assert.equal(binary.length, entry.bytes, `${file} manifest bytes`);
+  assert.equal(sha256(binary), entry.sha256, `${file} manifest sha256`);
+  return binary.length;
+}
+
+test("the kitchen twin matches the manifest", () => {
+  const { engines } = JSON.parse(readFileSync(MANIFEST, "utf8"));
+  publishedSize(engines.kitchen_twin, "./wasm-pkg/fs_kitchen_engine_bg.wasm");
+});
+
+test("kitchen-run matches the manifest when bundled and stays within its size budget", () => {
+  const { engines } = JSON.parse(readFileSync(MANIFEST, "utf8"));
+  // Growing the twin must not relax the original kitchen-run download budget.
+  const budget = Math.min(engines.kitchen_twin.bytes, 1_942_402);
+  // Preview-only checkouts have neither a bundled binary nor a manifest entry.
+  // A missing half of a published pair is always an error, even during preview.
+  if (PKG === LIVE_PKG || engines.kitchen_run || existsSync(path.join(LIVE_PKG, "fs_kitchen_run_bg.wasm"))) {
+    const run = publishedSize(engines.kitchen_run, "./wasm-pkg-run/fs_kitchen_run_bg.wasm");
+    console.log(`case=kitchen-wasm-size run_bytes=${run} twin_bytes=${engines.kitchen_twin.bytes} budget=${budget}`);
+    assert.ok(run < budget, `published module ${run} bytes must be below ${budget}`);
+  }
+  if (PKG !== LIVE_PKG) {
+    const candidate = readFileSync(path.join(PKG, "fs_kitchen_run_bg.wasm"));
+    assert.ok(candidate.length < budget, `preview module ${candidate.length} bytes must be below ${budget}`);
+  }
 });
 
 for (const name of EXEMPLARS) {
