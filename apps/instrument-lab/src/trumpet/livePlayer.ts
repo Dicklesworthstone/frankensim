@@ -24,60 +24,53 @@ const ms = (t: number) => t * STEP
 /** One sounding pitch: the valves of the usual fingering, and the lips' own frequency over the note's. */
 type Setting = { valves: string, lips: number, breath: number }
 
-// Lips: the tension at which the note stands nearest to equal temperament on this tube and still has
-// room on both sides before the buzz falls to the next slot (each note solved at fourteen to twenty tensions).
-// The recital's notes keep its settings, chosen by the partials of an anechoic trumpet; F4 and the notes under it
-// stand nearer the middle of their slots, for keys struck hard. Breath: of a note as strong as its neighbours,
-// times EFFORT for each hertz.
+// Lips: the tension at which the note stands nearest to equal temperament on this tube, softly and hard blown, and
+// still has room on both sides before the buzz falls to the next slot (each note solved at twelve tensions and three
+// strengths). Under B flat 3 no tension reaches it: the lowest notes stay 10 to 20 cents flat, as on many trumpets.
+// Breath: of a note as strong as its neighbours, times EFFORT for each hertz.
 const CHART: Record<number, Setting> = {
-  52: { valves: '123', lips: 1.17, breath: .97 }, 53: { valves: '13', lips: 1.17, breath: .97 }, 54: { valves: '23', lips: 1.18, breath: .97 },
-  55: { valves: '12', lips: 1.16, breath: .97 }, 56: { valves: '1', lips: 1.16, breath: .97 }, 57: { valves: '2', lips: 1.15, breath: 1 },
-  58: { valves: '', lips: 1.14, breath: 1.1 }, 59: { valves: '123', lips: .98, breath: 1.2 }, 60: { valves: '13', lips: 1, breath: 1.2 },
-  61: { valves: '23', lips: 1, breath: 1.2 }, 62: { valves: '12', lips: 1, breath: 1.2 }, 63: { valves: '1', lips: 1, breath: 1.2 },
-  64: { valves: '2', lips: 1, breath: 1.2 }, 65: { valves: '', lips: 1.02, breath: 1.228 }, 66: { valves: '23', lips: .98, breath: 1.19 },
-  67: { valves: '12', lips: .98, breath: 1.15 }, 68: { valves: '1', lips: 1.02, breath: 1.11 }, 69: { valves: '2', lips: 1.04, breath: 1.079 },
-  70: { valves: '', lips: 1.037, breath: 1.034 }, 71: { valves: '12', lips: 1.02, breath: 1.02 }, 72: { valves: '1', lips: 1.039, breath: 1.005 },
-  73: { valves: '2', lips: 1.04, breath: .97 }, 74: { valves: '', lips: 1.01, breath: .934 }, 75: { valves: '1', lips: .974, breath: .883 },
-  76: { valves: '2', lips: .979, breath: .86 }, 77: { valves: '', lips: .985, breath: .842 }, 78: { valves: '23', lips: .98, breath: .847 },
-  79: { valves: '12', lips: .97, breath: .853 }, 80: { valves: '1', lips: .98, breath: .85 }, 81: { valves: '2', lips: .98, breath: .85 },
-  82: { valves: '', lips: .98, breath: .85 },
+  52: { valves: '123', lips: 1.22, breath: 1 }, 53: { valves: '13', lips: 1.22, breath: 1 }, 54: { valves: '23', lips: 1.22, breath: 1 },
+  55: { valves: '12', lips: 1.2, breath: 1 }, 56: { valves: '1', lips: 1.18, breath: 1 }, 57: { valves: '2', lips: 1.14, breath: 1 },
+  58: { valves: '', lips: 1.08, breath: 1 }, 59: { valves: '123', lips: .97, breath: 1 }, 60: { valves: '13', lips: .98, breath: 1 },
+  61: { valves: '23', lips: .98, breath: 1 }, 62: { valves: '12', lips: 1.01, breath: 1 }, 63: { valves: '1', lips: 1.04, breath: 1 },
+  64: { valves: '2', lips: 1.04, breath: 1 }, 65: { valves: '', lips: 1.03, breath: 1 }, 66: { valves: '23', lips: 1.01, breath: 1 },
+  67: { valves: '12', lips: .99, breath: 1 }, 68: { valves: '1', lips: 1.04, breath: 1 }, 69: { valves: '2', lips: .95, breath: 1 },
+  70: { valves: '', lips: .99, breath: 1 }, 71: { valves: '12', lips: .99, breath: 1 }, 72: { valves: '1', lips: 1.03, breath: 1 },
+  73: { valves: '2', lips: 1.03, breath: 1 }, 74: { valves: '', lips: 1.03, breath: 1 }, 75: { valves: '1', lips: 1.01, breath: 1 },
+  76: { valves: '2', lips: 1, breath: 1 }, 77: { valves: '', lips: 1.01, breath: 1 }, 78: { valves: '23', lips: 1.01, breath: 1 },
+  79: { valves: '12', lips: 1.01, breath: 1 }, 80: { valves: '1', lips: 1.01, breath: 1.15 }, 81: { valves: '2', lips: 1.01, breath: 1.15 },
+  82: { valves: '', lips: 1.01, breath: 1.15 },
 }
 export const NOTES = Object.keys(CHART).map(Number)
 export const valvesOf = (note: number) => CHART[note]?.valves ?? ''
 export const hz = (note: number) => 440 * 2 ** ((note - 69) / 12)
-/** Semitones that each valve adds to the tube, and the harmonic of that tube on which a note is played. */
-const LOWER: Record<string, number> = { 1: 2, 2: 1, 3: 3 }
-const harmonic = (note: number) => Math.round(2 ** ((note - 46 + [...valvesOf(note)].reduce((s, v) => s + LOWER[v]!, 0)) / 12))
 
 // The lips' rest gap, m: closer as the pitch climbs, for all of the recital's notes by one rule.
 // Below F4 that rule would leave them too far apart to be drawn shut, and the gap grows more slowly.
-const wide = (note: number) => Math.min(1, Math.max(0, (67 - note) / 2))
+const wide = (note: number) => Math.min(1, Math.max(0, (65 - note) / 2))
 const opening = (note: number) => {
-  const rule = 6e-5 * (587.33 / hz(note)) ** 1.8, low = 1.53e-4 * (349.23 / hz(note)) ** .5
+  const rule = 4.5e-5 * (587.33 / hz(note)) ** 1.5, low = 9.8e-5 * (349.23 / hz(note)) ** .5
   return rule + (low - rule) * wide(note)
 }
 
 // The recital player's own numbers, with their sources in its notes.
-const EFFORT = 10.8             // Pa of lung pressure for each hertz of the note, Fletcher and Tarnopolsky
-const LIP = 8.15e-5             // kg, a lip at B flat 4; it falls as one over the pitch, Adachi and Sato
-// m^2, half closed, as trained players hold it (Mukai 1992). Wide open, the windpipe's own resonance near
-// 460 Hz takes the lips over: G4 on valves 1 and 2 then sounds at 464 Hz, at no resonance of the trumpet.
-const GLOTTIS = 4e-5
-const PUFF = .05, EASE = 40     // breath above the note's own as the tongue lets go, and ms until it is spent
+const EFFORT = 13               // Pa of lung pressure for each hertz of the note, Fletcher and Tarnopolsky
+const LIP = 1.7e-4              // kg, the moving part of both lips at B flat 4; it falls as one over the pitch, Adachi and Sato
+const GLOTTIS = 8e-5            // m^2, half closed, as trained players hold it (Mukai 1992)
+const PUFF = .35, EASE = 40     // breath above the note's own as the tongue lets go, and ms until it is spent
 const SPREAD = [.68, 1.27] as const   // breath of the softest and the strongest key, times the note's own
 const THIN = .12                // more of it for the softest key at the top, where less does not close the lips
 const TOUCH = 7, HOME = 16       // ms in which the tongue is told to shut, and until it is home
 const HOLD = { same: 36, other: 22 }  // ms the tongue stays up between two notes
 const VALVE = { down: 14.5, up: 20.2 }   // ms from the order until the piston is halfway
-const GLIDE = 50                 // ms the lips take from note to note in a slur
-// Where the new note is another harmonic of the tube, they go past it by these parts of it, and come back in this many ms.
-const LEAP = { up: .06, down: .12 } as const, SETTLE = 40
+const GLIDE = 50, LEAD = 8       // ms the lips take from note to note in a slur, and by which their middle comes before the pistons'
 const READY = 18                 // ms the breath needs behind the closed tongue
-const SPENT = 60                 // ms in which the breath ends a note
-// Vibrato of the jaw: the part of the lips' tension that it moves, as with the recital's player. On the solved
-// trumpet that swings the pitch by 2 to 7 cents, depending on the note.
-const SWAY = .025
-const UNSTEADY = .02, HEARD = .24, WANDER = 8  // no muscle holds a force still, Dideriksen and others
+const SPENT = 60, TURN = 15      // ms in which the breath ends a note, and in which breathing in turns to blowing
+const SLUR_AIR = .55              // part of its breath a slur keeps while the lips move: 1 of 384 slurs then misses its note, with all of it 5
+// Vibrato of the jaw: the part of the lips' tension that it moves, 2 to 3 cents of pitch for each hundredth on the solved
+// trumpet, and the breath that gives way against it, so that the sound does not brighten as the pitch climbs.
+const SWAY = .04, YIELD = 1.3
+const UNSTEADY = .02, HEARD = .24, WANDER = 3  // no muscle holds a force still, Dideriksen and others
 
 /** 0 before a, 1 after b, smooth between, as limbs start and stop. */
 function ease(t: number, a: number, b: number) {
@@ -194,16 +187,16 @@ export class LivePlayer {
     for (const h of [this.breath, this.gate, this.lips, this.gap, this.mass, this.front]) h.forget(t)
     this.note = ask.note
     if (sounding && !ask.tongued) {
-      // One breath, one buzz: the lips' glide passes its middle as the pistons do.
-      const a = t + Math.max(0, ms(hand || GLIDE / 2) - ms(GLIDE) / 2), b = a + ms(GLIDE)
+      // One breath, one buzz: the lips' glide passes its middle just before the pistons do, and stops at the new note.
+      const a = t + Math.max(0, ms(hand || GLIDE / 2) - ms(GLIDE) / 2 - ms(LEAD)), b = a + ms(GLIDE)
       for (const [h, v] of [[this.gap, gap], [this.mass, mass], [this.front, front]] as const) h.go(v, a, b)
-      const cross = harmonic(ask.note) - harmonic(before), leap = cross > 0 ? LEAP.up : cross < 0 ? -LEAP.down : 0
-      this.lips.go(lip * (1 + leap), a, b)
-      if (leap) this.lips.go(lip, b, b + ms(SETTLE))
-      this.breath.go(force, t, t + ms(24))
+      this.lips.go(lip, a, b)
+      // The player eases the air while the lips move and gives it back once they are there, so a loud slur lets go of the old note.
+      this.breath.go(force * SLUR_AIR, Math.max(t, a - ms(12)), a + ms(12))
+      this.breath.go(force, b - ms(16), b + ms(24))
       return
     }
-    const wait = this.drawing ? 50 : 0
+    const wait = this.drawing ? TURN : 0
     this.drawing = false
     const shut = t, free = this.sealed(t)
     const release = t + ms(Math.max(hand, wait + (free ? READY : before === ask.note ? HOLD.same : HOLD.other)))
@@ -226,7 +219,8 @@ export class LivePlayer {
     // The breath, not the tongue, ends a note. Then the tongue goes up and waits for the next.
     this.breath.go(0, t, t + ms(SPENT))
     this.gate.go(0, t + ms(SPENT + 2), t + ms(SPENT + 2 + TOUCH))
-    this.tell({ at: t + ms(300), rest: true })
+    // With the lungs half empty the next breath is caught at once.
+    this.tell({ at: t + ms(this.lungs < .5 ? SPENT + 30 : 300), rest: true })
   }
 
   /** Orders for the next audio frames, as rows of `ROW` numbers. A row ends where an event falls. */
@@ -249,7 +243,7 @@ export class LivePlayer {
     const beat = this.vibrato * 1.6 * grow * Math.sin(2 * Math.PI * 4.4 * (t - this.since) / RATE) + (on ? WANDER * UNSTEADY * this.still[2](t) : 0)
     const lips = this.lips.at(t) * 2 ** (this.bend / 12) * (1 + SWAY * beat + HEARD * UNSTEADY * this.still[1](t))
     const mass = this.mass.at(t)
-    const effort = this.drawing ? -2200 : this.breath.at(t) * (1 + UNSTEADY * this.still[0](t))
+    const effort = this.drawing ? -2200 : this.breath.at(t) * (1 + UNSTEADY * this.still[0](t) - YIELD * SWAY * beat)
     out.push(count, effort, this.drawing ? 0 : 1 - this.gate.at(t), 0, GLOTTIS, mass, mass * (2 * Math.PI * lips) ** 2,
       this.front.at(t), this.gap.at(t) + this.open,
       this.down.has('3') ? 1 : 0, this.down.has('2') ? 1 : 0, this.down.has('1') ? 1 : 0, 0)
