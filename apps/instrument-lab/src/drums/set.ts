@@ -338,6 +338,7 @@ const straight=(radius:number,depth:number):Hollow=>({radius,at:(across,down)=>[
 /** Cut a vessel open on the side of an eye given in the room, or close it. */
 function opener(air:Section,walls:T.Object3D[],films:Surface[]){
   const eye=v();
+  air.ends=films.map(film=>film.lift);
   return Object.assign((from:T.Vector3|null)=>{
     const spoke=from?air.face(air.group.parent!.worldToLocal(eye.copy(from))):null;
     air.group.visible=!!from;

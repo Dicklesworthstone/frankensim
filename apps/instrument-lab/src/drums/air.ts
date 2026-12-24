@@ -55,6 +55,10 @@ export class Section{
   /** Radial and axial factors of every wave at every point of half the sheet. */
   private table=new Float32Array(0);
   private turn=0;
+  /** How far the films at the struck end and at the other are drawn from rest, at a place in solver coordinates [m]. */
+  ends:((x:number,y:number)=>number)[]=[];
+  private readonly place:T.BufferAttribute;
+  private readonly still:Float32Array;
   /** `profile` runs once round the section of the wall, as [radius, height] pairs, and closes on itself. */
   constructor(parent:T.Object3D,hollow:Hollow,profile:number[][],wall:T.Material){
     this.group=group(parent);
@@ -71,7 +75,8 @@ export class Section{
     }
     const g=new T.BufferGeometry();
     this.colour=new T.BufferAttribute(new Float32Array(3*count).fill(1),3).setUsage(T.DynamicDrawUsage);
-    g.setIndex(cells);g.setAttribute("position",new T.BufferAttribute(at,3));g.setAttribute("color",this.colour);
+    this.still=at.slice();this.place=new T.BufferAttribute(at,3).setUsage(T.DynamicDrawUsage);
+    g.setIndex(cells);g.setAttribute("position",this.place);g.setAttribute("color",this.colour);
     g.computeVertexNormals();
     this.sheet=mesh(this.group,g,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}),false);
     this.sheet.castShadow=this.sheet.receiveShadow=false;
@@ -92,8 +97,21 @@ export class Section{
     this.turn=this.group.rotation.y=spoke*tau/SPOKES;
     return(spoke+SPOKES)%SPOKES;
   }
+  /** Keep the cut air between the films as they are drawn, enlarged: its ends go with them, and what lies between
+   *  in proportion to its place. Otherwise a film that rises leaves a gap above the air. */
+  private follow(){
+    const [struck,other]=this.ends,wide=2*ACROSS+1,c=Math.cos(this.turn),s=Math.sin(this.turn);
+    if(!struck)return;
+    for(let i=0;i<wide;i++){
+      const across=(j:number)=>this.still[3*(j*wide+i)+2]!,near=across(0),far=across(DOWN);
+      const up=struck(near*s,-near*c),down=other?other(far*s,-far*c):0;
+      for(let j=0;j<=DOWN;j++)this.place.setY(j*wide+i,this.still[3*(j*wide+i)+1]!+up*(1-j/DOWN)+down*j/DOWN);
+    }
+    this.place.needsUpdate=true;
+  }
   /** Excess pressure [Pa] on the cut from the amplitude of every wave; `full` is the end of the colour scale. */
   paint(amplitude:ArrayLike<number>,full:number){
+    this.follow();
     const row=ACROSS+1,wide=2*ACROSS+1,size=row*(DOWN+1),n=this.waves.length;
     // The solver's angle runs from our +x towards our -z; the half of the cut at +z here lies at this one.
     const angle=this.turn-Math.PI/2,near=new Float64Array(n),far=new Float64Array(n);
