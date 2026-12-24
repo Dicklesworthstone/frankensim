@@ -321,9 +321,12 @@ export interface KitField {
 /** The surface every `stepMs` for the first milliseconds after a stroke, `count` arrays back to back. */
 export interface KitBurst {
   frame: number;
+  takeId?: number;
   stepMs: number;
   count: number;
   v: Float32Array;
+  /** Peak striker force [N] in each step, ending at the corresponding velocity snapshot. */
+  forceN: Float32Array;
 }
 export interface LaneWorkerStats {
   realtime: number;

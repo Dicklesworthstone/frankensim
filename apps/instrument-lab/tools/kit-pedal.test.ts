@@ -140,6 +140,29 @@ test("a two-finger take includes the first 96 frames and both physical landings"
   for (const i of [0, 95, 96, 23999]) assert.equal(takes[0].samples[i], k.sample(512+i));
 });
 
+test("the impact keeps both fingers and the peak across a split quarter millisecond", async () => {
+  const k = await kit({ aheadFrames: 25000, waitForInput: true, fieldFrames: 1024, bursts: true });
+  const p = k.live!;
+  p.velocity = () => Float32Array.of(p.hits);
+  // The pedal splits the first 12-frame window after just four frames.
+  p.force = () => p.pedal === 80 ? 20 : 3;
+  for (const frame of [512, 608]) {
+    await k.send({ type: "strike", frame, takeId: 512, x: 0, y: 0, speed: 2 });
+  }
+  await k.send({ type: "pedal", frame: 516, forceN: 5, transitionSeconds: .004 });
+  k.clock();
+  const bursts = k.messages.filter(m => m.type === "burst");
+  assert.equal(bursts.length, 1);
+  const [b] = bursts;
+  assert.equal(b.takeId, 512);
+  assert.equal(b.count * b.stepMs, 8);
+  assert.equal(b.v[7], 1);
+  assert.equal(b.v[8], 2);
+  assert.equal(b.forceN[0], 20);
+  assert.equal(b.forceN[1], 3);
+  assert.equal(k.messages.find(m => m.type === "field" && m.frame > 512).force, 20);
+});
+
 test("only common-pressure lanes use shared code, monitoring still receives engine bytes", async () => {
   const options = { piece: "kick", hihatPedal: undefined, compiled: {} };
   const common = await kit({ ...options, gain: undefined });

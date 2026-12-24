@@ -66,8 +66,8 @@
 //       realtime  the measured speed at this grid (absent for a score, which needs none)
 //       refused   [{scale, message}]: each grid of the list whose build refused, with the engine's own
 //                 text (the closed hi-hat's pedal load that never settles, for example); [] when none did
-//   {type:'burst', frame, stepMs, count, v:Float32Array}    the first milliseconds after a stroke: `count`
-//                                                          surface velocities `stepMs` apart, back to back
+//   {type:'burst', frame, takeId?, stepMs, count, v:Float32Array, forceN:Float32Array}
+//       Surface velocities at the end of each interval and peak striker force during that interval.
 //   {type:'field', frame, epoch, v:Float32Array, displacement?, kinetic, force}   ~fieldHz while the piece moves; force:
 //                                                          the largest stick force since the last field
 //   {type:'progress', frame, epoch, busyMs} computed up to frame `frame`, about every 0.1 s; `busyMs`: the wall
@@ -390,14 +390,19 @@ self.onmessage = async (event) => {
           waitingForStrike = false;
           if ('pedalForceN' in e) {
             piece.setPedalForce(e.pedalForceN, e.transitionSeconds);
-            burst = null;
+            if (!burst?.takeId) burst = null;
           } else {
             piece.strike(e.x, e.y, e.speed);
+            const continuing = take && take.id === e.takeId;
             if (handOver || !(e.takeId > 0)) take = null;
             else if (take?.id !== e.takeId) {
               take = { id: e.takeId, at: 0, samples: take?.samples ?? new Float32Array(24000) };
             }
-            if (bursts && (fieldEvery !== Infinity || fieldFrames > 0)) burst = { frames: [], since: 0, frame: lane ? lane.frame : 0 };
+            // A second fingertip in this same take belongs on the original time axis.
+            if (!continuing && bursts && (fieldEvery !== Infinity || fieldFrames > 0)) {
+              burst = { frames: [], since: 0, frame: lane ? lane.frame : 0, takeId: take?.id,
+                forceN: new Float32Array(BURST_N) };
+            }
           }
           if (fieldFrames > 0) fieldDue = 0; // show the mechanical command's first moment
         },
@@ -411,6 +416,11 @@ self.onmessage = async (event) => {
             while (at < n) {
               const k = Math.min(BURST_STEP - burst.since, n - at);
               out.set(piece.render(k, gain), at);
+              // force() covers only the last render call. Both a snapshot and
+              // the ordinary field may span several calls at a lane boundary.
+              const force = piece.force(), index = burst.frames.length;
+              forceMax = Math.max(forceMax, force);
+              burst.forceN[index] = Math.max(burst.forceN[index], force);
               at += k;
               burst.since += k;
               if (burst.since === BURST_STEP) {
@@ -419,9 +429,11 @@ self.onmessage = async (event) => {
                 if (burst.frames.length >= BURST_N) {
                   const all = new Float32Array(burst.frames.length * burst.frames[0].length);
                   burst.frames.forEach((f, i) => all.set(f, i * f.length));
-                  post({ type: 'burst', frame: burst.frame, stepMs: (BURST_STEP * 1000) / 48000, count: burst.frames.length, v: all }, [all.buffer]);
+                  const { frame, takeId, forceN } = burst;
+                  post({ type: 'burst', frame, takeId, stepMs: (BURST_STEP * 1000) / 48000,
+                    count: burst.frames.length, v: all, forceN }, [all.buffer, forceN.buffer]);
                   burst = null;
-                  out.set(piece.render(n - at, gain), at);
+                  if (at < n) out.set(piece.render(n - at, gain), at);
                   break;
                 }
               }

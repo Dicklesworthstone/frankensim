@@ -2,6 +2,7 @@
 import {RATE,clamp,type Limb,type Motion,type Stroke} from "./trace";
 import type {Transport} from "./transport";
 import type {Piece} from "./set";
+import type {Hit,Impact} from "./live";
 
 export const byId=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 export function write(id:string,text:string){const e=byId(id);if(e.textContent!==text)e.textContent=text;}
@@ -25,6 +26,44 @@ export function unit(x:number,u:string){
   if(!a)return "0 "+u;
   const [f,p]=a>=1000?[1e-3,"k"]:a>=1?[1,""]:a>=1e-3?[1e3,"m"]:[1e6,"µ"],y=x*f;
   return (Math.abs(y)>=100?y.toFixed(0):Math.abs(y)>=10?y.toFixed(1):y.toFixed(2))+" "+p+u;
+}
+
+/** One scale for the whole impact. Each dot is a solved node, seen from
+ * the player's side of the struck face. Bars show peaks, not impulses. */
+export function impactPlot(canvas:HTMLCanvasElement,{grid,burst}:Impact,hit:Hit){
+  const {xy,radius,h}=grid,{count,v,forceN,stepMs}=burst,n=xy.length/2;
+  const c=canvas.getContext("2d")!,scale=65/radius,bar=158/count;
+  let top=0,peak=0;
+  for(const x of v)top=Math.max(top,Math.abs(x));
+  for(let i=1;i<count;i++)if(forceN[i]!>forceN[peak]!)peak=i;
+  const draw=(k:number)=>{
+    c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,320,144);
+    c.beginPath();c.arc(70,72,65,0,2*Math.PI);c.fillStyle="#0c1115";c.fill();c.strokeStyle=muted;c.stroke();
+    for(let i=0;i<n;i++){
+      const value=v[k*n+i]!;
+      c.fillStyle=value<0?"#64bff1":"#ffa951";
+      c.globalAlpha=.09+.91*Math.sqrt(Math.abs(value)/(top||1));
+      c.beginPath();c.arc(70+scale*xy[2*i]!,72-scale*xy[2*i+1]!,.46*h*scale,0,2*Math.PI);c.fill();
+    }
+    c.globalAlpha=1;
+    for(const p of [hit,hit.pair]){
+      if(!p||p.frame-hit.frame>=(k+1)*stepMs*RATE/1000)continue;
+      c.beginPath();c.arc(70+p.x*scale,72-p.y*scale,4,0,2*Math.PI);
+      c.strokeStyle=ivory;c.lineWidth=1.5;c.stroke();
+    }
+    const label=`${((k+1)*stepMs).toFixed(2)} ms · ${unit(forceN[k]!,"N")}`;
+    c.font="15px ui-monospace,monospace";c.fillStyle=ivory;c.fillText(label,155,22,162);
+    rule(c,155,117,313,117,muted);
+    for(let j=0;j<count;j++){
+      c.fillStyle=j===k?ivory:honey;
+      c.fillRect(155+j*bar,117,bar-1,-78*forceN[j]!/(forceN[peak]||1));
+    }
+    rule(c,155+(k+.5)*bar,32,155+(k+.5)*bar,122,ice,1.5);
+    c.font="13px ui-monospace,monospace";c.fillStyle=muted;
+    c.fillText("0",155,138);c.fillText("Force",209,138);c.fillText(`${count*stepMs} ms`,282,138);
+    return label;
+  };
+  return {peak,draw};
 }
 
 export function waveform(t:Transport,sample:number){

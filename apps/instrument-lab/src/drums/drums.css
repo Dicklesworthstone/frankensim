@@ -53,6 +53,11 @@ body.live #vectors{visibility:hidden}
 #comparison td:last-child{text-wrap:balance}
 #desk #midi:empty{display:none}
 #tone{width:100%;height:150px;flex:none}
+#desk #impact summary{color:var(--brass)}
+#impact canvas{display:block;width:100%;margin:6px 0}
+#impact div{display:flex;align-items:center;gap:12px}
+#impact button{min-width:108px;font-size:13px;padding:6px;color:var(--brass);border-color:#785f3c}
+#impact input{min-width:0;flex:1;min-height:32px;accent-color:var(--brass)}
 #replayStrike{flex:0 0 auto}
 #replayStrike:empty{display:none}
 #replayStrike button{flex:1;color:var(--brass);border-color:#785f3c;padding-inline:7px}

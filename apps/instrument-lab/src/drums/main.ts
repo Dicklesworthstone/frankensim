@@ -6,11 +6,11 @@ import {stage,type Presentation,type Framing,type Stage} from "./stage";
 import {bearing,rehearsal,Sticks} from "./sticks";
 import {preparationMs,pressBoard,type Load} from "../anatomy/impactDrive";
 import type {Detail,Player,Study} from "./player";
-import {byId,choose,clock,fadePlot,fades,graph,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
+import {byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Station} from "./live";
+import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Hit,type Impact,type Station} from "./live";
 import type {Articulation} from "./technique";
 import {compareHeads,drawTone,matchedBands,toneOf,type Tone} from "./tone";
 
@@ -677,6 +677,46 @@ function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
   range.oninput=say;range.onchange=()=>perform(station,airs[Number(range.value)]);say();
   label.append("Air pressure ",range,out);bar.append(label);
 }
+/** Use the same completed capture as Replay. The player can step through
+ * the impact without slowing the actual instrument or moving its clock. */
+function inspectImpact(){
+  const box=document.createElement("details"),title=document.createElement("summary");
+  const canvas=document.createElement("canvas"),note=document.createElement("p");
+  const bar=document.createElement("div"),play=document.createElement("button"),step=document.createElement("input");
+  box.id="impact";box.hidden=true;canvas.width=640;canvas.height=288;
+  canvas.setAttribute("aria-label","Surface velocity at each node and peak contact force by time");
+  play.type="button";step.type="range";step.min="0";step.setAttribute("aria-label","Time after the strike");
+  bar.append(play,step);box.append(title,canvas,bar,note);
+  let timer:number|undefined;
+  const pause=()=>{clearInterval(timer);timer=undefined;play.textContent="Slow motion";};
+  function show(hit:Hit,impact?:Impact){
+    pause();box.hidden=!impact;
+    if(!impact)return;
+    const {count,stepMs}=impact.burst,{draw,peak}=impactPlot(canvas,impact,hit);
+    title.textContent=`${names[hit.piece]} · the first ${count*stepMs} ms`;
+    note.textContent=`White rings mark the strikes. Orange moves out, blue moves in. Each bar shows peak force over ${stepMs} ms. Slow motion stretches time 400 times.`;
+    let fresh=true;
+    const frame=(k:number)=>{
+      step.valueAsNumber=k;
+      if(box.open)step.setAttribute("aria-valuetext",draw(k));
+    };
+    box.ontoggle=()=>{if(box.open)frame(step.valueAsNumber);else pause();};
+    step.max=String(count-1);step.oninput=()=>{pause();fresh=false;frame(step.valueAsNumber);};
+    play.onclick=()=>{
+      if(timer!==undefined){pause();return;}
+      if(fresh||step.valueAsNumber===count-1)frame(0);
+      fresh=false;
+      play.textContent="Pause";
+      timer=window.setInterval(()=>{
+        if(!box.isConnected||!box.open){pause();return;}
+        frame(step.valueAsNumber+1);
+        if(step.valueAsNumber===count-1)pause();
+      },400*stepMs);
+    };
+    frame(peak);
+  }
+  return {box,show};
+}
 /** The tones of the latest stroke, from its first half second. */
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
@@ -698,9 +738,11 @@ function hear(station:Station,l:LiveSet){
     };
     return b;
   };
-  desk!.append(canvas,text,review);
-  l.heard=(p,pressure,frame)=>{
+  const impact=inspectImpact();
+  desk!.append(impact.box,canvas,text,review);
+  l.heard=(p,pressure,frame,snapshot)=>{
     const latest=l.latest,show=latest?.piece===p&&latest.frame===frame;
+    if(show)impact.show(latest,snapshot);
     if(!hollow(p)){
       if(!show)return;
       canvas.hidden=false;

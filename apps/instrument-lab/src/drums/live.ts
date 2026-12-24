@@ -1,6 +1,6 @@
 // The set under the visitor's hands. Each piece is solved in its own worker while it is played; all of
 // them pass through one gain, so their loudness against each other is the model's own.
-import {createLiveMix,KitLane,type KitField,type KitReady,type KitScoreEvent,type LiveMix} from "../live/mix";
+import {createLiveMix,KitLane,type KitBurst,type KitField,type KitReady,type KitScoreEvent,type LiveMix} from "../live/mix";
 import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
@@ -94,6 +94,7 @@ type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];aslee
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 /** Dry air at the given pressure [atm], or pure helium at one atmosphere. */
 export type Atmosphere=number|"helium";
+export type Impact={grid:KitReady;burst:KitBurst};
 export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;
   pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
@@ -123,7 +124,7 @@ export class LiveSet{
   readonly hits:Hit[]=[];
   readonly problems=new Map<Voice,string>();
   /** The first half second of the pressure of a piece's latest stroke [FS]. */
-  heard?:(piece:Piece,pressure:Float32Array,frame:number)=>void;
+  heard?:(piece:Piece,pressure:Float32Array,frame:number,impact?:Impact)=>void;
   constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1,readonly gold=false){
     if(gold&&station==="kit")throw new Error("The live kit has no gold assembly.");
     if(atmosphere==="helium"&&station!=="timpani")throw new Error("Only the kettles can run in helium at this time step.");
@@ -275,7 +276,7 @@ export class LiveSet{
       // The first nonuniform cavity modes in helium lie above the 900 Hz
       // live air cutoff. Retain the kettle description's full 1400 Hz.
       const airReach=fill==="helium"?undefined:detail.pieces[piece].airReach??undefined;
-      const lane=new KitLane(mix,off?"snare-off":piece,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
+      const lane=new KitLane(mix,off?"snare-off":piece,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:true,
         scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach},
         ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
@@ -294,8 +295,13 @@ export class LiveSet{
         }
         this.draw();
       };
+      let first:KitBurst|undefined;
+      lane.onBurst=b=>{first=b;};
       lane.onTake=(frame,pressure)=>{
-        if(!this.closed&&this.lanes.get(piece)===l)this.heard?.(piece,pressure,frame);
+        if(this.closed||this.lanes.get(piece)!==l)return;
+        const impact=l.ready&&first?.takeId===frame?{grid:l.ready,burst:first}:undefined;
+        first=undefined;
+        this.heard?.(piece,pressure,frame,impact);
       };
       lane.onStats=s=>{
         if(s.renderedFrames>0&&s.realtime>0){l.rate=s.realtime;this.onTiming?.();}
