@@ -5,7 +5,7 @@ import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/str
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/drums/trace";
 import {RINGS,SPOKES} from "../src/drums/set";
-import {comparePedal,matchedBands,mismatch,toneOf} from "../src/drums/tone";
+import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {brightness,transform} from "../src/drums/plots";
 import {LiveSet} from "../src/drums/live";
 
@@ -44,12 +44,20 @@ test("the attack window keeps pressure power ratios, the centroid and the indepe
 test("the pedal comparison holds the strike fixed as the foot load changes",()=>{
   const hit={x:.15,y:0,v:2.5,limb:"right"},open={load:0,hit},closed={load:80,hit},moving={load:undefined,hit};
   const past=[open];
-  assert.equal(comparePedal(past,moving),undefined);
-  assert.equal(comparePedal(past,closed),open);
-  assert.equal(comparePedal(past,closed),open);
-  assert.equal(comparePedal(past,open),closed);
+  assert.equal(compareLoads(past,moving,t=>t.load),undefined);
+  assert.equal(compareLoads(past,closed,t=>t.load),open);
+  assert.equal(compareLoads(past,closed,t=>t.load),open);
+  assert.equal(compareLoads(past,open,t=>t.load),closed);
   assert.equal(mismatch(closed,open,"pedal"),"");
   assert.ok(mismatch(closed,{...open,hit:{...hit,v:1}},"pedal"));
+});
+
+test("a repeat after changing strainer load keeps the other strike, including wires off",()=>{
+  const on={load:0,wire:.09},tight={load:0,wire:.25},off={load:0,wire:0},past=[on];
+  for(const now of [tight,tight])assert.equal(compareLoads(past,now,t=>t.wire),on);
+  assert.equal(compareLoads(past,off,t=>t.wire),tight);
+  assert.equal(compareLoads(past,tight,t=>t.wire),off);
+  assert.deepEqual(past,[tight,off]);
 });
 
 test("the live comparison skips failing bass bands and preserves holes between matching octaves",()=>{

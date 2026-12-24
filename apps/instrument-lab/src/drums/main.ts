@@ -10,9 +10,9 @@ import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readi
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,closeness,liveNames,pads,second,stations,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
+import {LiveSet,airs,closeness,liveNames,pads,second,stations,strainer,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
 import type {Articulation} from "./technique";
-import {compareHeads,comparePedal,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
+import {compareHeads,compareLoads,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
@@ -530,9 +530,9 @@ let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement
 let volume=.85,muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;setting?:number;tension?:number;load:number|undefined};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wire?:number;setting?:number;tension?:number;load:number|undefined};
 const samples=new Map<Piece,Capture[]>();
-const snare=new Map<boolean,Capture>(),repeatable=new Map<Station,Hit>();
+const snare:Capture[]=[],repeatable=new Map<Station,Hit>();
 // Compare pedal loads only on the same spatial grid, including after a station change.
 const pedal:Capture[]=[],fastPedal:Capture[]=[];
 let fastCymbals=false;
@@ -616,7 +616,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     const wires=document.createElement("button");
     wires.id="snareWires";wires.title="Switch the snare between two assemblies from rest. The rest of the kit keeps playing.";
     const show=()=>{wires.textContent=l.panel.wires?"Snare wires on":"Snare wires off";pressed(wires,l.panel.wires);};
-    wires.onclick=()=>{l.wires(!l.panel.wires);show();};
+    wires.onclick=()=>{l.wires(!l.panel.wires);input("wireLoad").disabled=!l.panel.wires;show();};
     show();padBar.append(wires);
     const speed=document.createElement("button");
     speed.id="fastCymbals";speed.textContent="Faster cymbals";
@@ -663,7 +663,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   pose.id="liveView";bodyTools(pose,station,true);played.id="liveStroke";played.setAttribute("aria-live","off");
   const contact=document.createElement("output");contact.id="bearing";contact.setAttribute("aria-live","off");
   desk.append(mine,title,note,midi,pose,played,contact,guide);
-  if(station==="timpani")desk.append(tuningControls(l));
+  if(station!=="bongos")desk.append(tuningControls(l));
   hear(station,l);
   if(station!=="kit")atmosphere(station,l,padBar);
   desk.append(timing(l),compared(station));
@@ -715,7 +715,7 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How close is this to the performances?";
-  text.textContent="We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", with Faster cymbals off, the snare wires on and the hi-hat open.":", using plastic heads in ordinary air.")+
+  text.textContent="We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -729,10 +729,24 @@ function compared(station:Station){
   box.append(title,text,table);
   return box;
 }
-/** A pedal setting is a new equilibrium, not a pitch shift of ringing audio. */
+const wireLabel=(load:number)=>load?load.toFixed(2)+" N/m":"wires off";
+/** A new equilibrium for the chosen drum only. */
 function tuningControls(l:LiveSet){
   const box=document.createElement("details"),title=document.createElement("summary"),note=document.createElement("p");
-  box.id="tuning";title.textContent="Tune the kettles";
+  box.id="tuning";
+  if(l.station==="kit"){
+    title.textContent="Adjust the snare wires";
+    note.textContent="The strainer presses each wire against the lower head. Try the same stroke at two loads. The performance uses 0.09 N/m. The snare starts over with each change.";
+    const label=document.createElement("label"),slider=document.createElement("input"),out=document.createElement("output");
+    Object.assign(slider,{id:"wireLoad",type:"range",min:strainer.min,max:strainer.max,step:.01,value:l.wireLoad});
+    slider.setAttribute("aria-label","Load per metre of snare wire");
+    out.htmlFor.add(slider.id);
+    const show=()=>{out.textContent=wireLabel(slider.valueAsNumber);slider.setAttribute("aria-valuetext",out.textContent);};
+    slider.oninput=show;slider.onchange=()=>{show();l.wireLoad=slider.valueAsNumber;};
+    label.append("Wire load",slider,out);box.append(title,note,label);show();
+    return box;
+  }
+  title.textContent="Tune the kettles";
   note.textContent="Change the pull on either head, then strike again. Only that kettle starts over. The sliders run between the two tensions for this material. The graph shows the pitches that result.";
   box.append(title,note);
   for(const p of ["kettle-low","kettle-high"] as const){
@@ -846,7 +860,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
     pedal.replaceChildren(keep,` Keep the pedal at ${unit(held,"N")}`);
-    const name=piece==="snare"?"Snare, wires "+(l.panel.wires?"on":"off"):liveNames[piece];
+    const name=piece==="snare"?"Snare · "+wireLabel(l.wireLoad):liveNames[piece];
     const pull=l.setting(piece);
     const medium=l.station==="kit"?"":` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`+(pull===undefined?"":` · ${l.range.tension(pull)} N/m`);
     const describe=()=>{
@@ -927,18 +941,18 @@ function hear(station:Station,l:LiveSet){
     if(!show&&station==="kit"&&!hat&&p!=="snare")return;
     const tone=plate?toneOf(pressure,200,16000,240,RATE,false):
       station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
-    const off=p==="snare"&&!l.panel.wires;
+    const wire=p==="snare"?l.wireLoad:undefined;
     // A late result is still a valid reference for its own instrument.
     const setting=l.setting(p),tension=setting===undefined?undefined:l.range.tension(setting);
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load,setting,tension};
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load,setting,tension,wire};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
       before=compareHeads(past,now);
       samples.set(p,past);
     }else if(p==="snare"){
-      before=snare.get(!l.panel.wires);snare.set(l.panel.wires,now);
-    }else if(hat)before=comparePedal(l.fastCymbals?fastPedal:pedal,now);
+      before=compareLoads(snare,now,t=>t.wire);
+    }else if(hat)before=compareLoads(l.fastCymbals?fastPedal:pedal,now,t=>t.load);
     if(!show)return;
     const reason=before&&mismatch(before,now,hat?"pedal":"assembly");
     if(reason&&before){
@@ -949,10 +963,10 @@ function hear(station:Station,l:LiveSet){
     const root=tone.peaks[0],heads=before&&before.gold!==l.gold;
     const tuned=before&&before.setting!==setting;
     drawTone(canvas,tone,before?.tone);
-    const label=hat?(load===undefined?"moving":unit(load,"N")):p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
+    const label=hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
-    const otherWires=off?"wires on":"wires off";
+    const otherWires=wireLabel(before?.wire??0);
     const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
     const other=hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
     if(before)review.append(listen(other,before.pressure));
@@ -966,11 +980,11 @@ function hear(station:Station,l:LiveSet){
       text.textContent=`${names[p]}${grid} · ${note}`;return;
     }
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
-    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
+    const name=wire!==undefined?"Snare · "+wireLabel(wire):station==="kit"?names[p]:`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
     if(reason)hint=" "+reason;
-    else if(before)hint=p==="snare"?` Blue shows the same strike with the ${otherWires}.`:tuned?
+    else if(before)hint=p==="snare"?` Blue shows the same strike with ${before.wire?"wires at ":""}${otherWires}.`:tuned?
       ` Blue shows the same stroke at ${before.tension} N/m.`:heads?
       ` Blue shows the same stroke on ${before.gold?"14K gold":"plastic"}${before.tension===undefined?"":" at "+before.tension+" N/m"} in the same gas.`:
       ` Blue shows your last stroke in ${before.atmosphere===1?"ordinary air":otherGas}.`;

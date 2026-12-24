@@ -33,8 +33,10 @@ export const liveNames={...names,"kettle-low":"Left kettle","kettle-high":"Right
 export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
-const cards:Record<KitVoice,{strandLoadPerM?:number;striker?:readonly number[]}>={
-  kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{strandLoadPerM:.09},"tom-12":{},"tom-14":{},hihat:{},crash:{},splash:{},ride:{},
+// Bounds rehearsed in drums_player.py. The higher end is the wire card’s own estimate.
+export const strainer={min:.06,max:.25,initial:.09};
+const cards:Record<KitVoice,{striker?:readonly number[]}>={
+  kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{},"tom-12":{},"tom-14":{},hihat:{},crash:{},splash:{},ride:{},
 };
 /** Each piece's grid, clock and air for playing, with one stroke's measured distance from the full solution. */
 export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
@@ -146,6 +148,15 @@ export class LiveSet{
   get panel(){return this.player.panel;}
   get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
   get wireRows(){return this.lanes.get("snare")?.ready?.wireRows??0;}
+  private preload=strainer.initial;
+  /** Normal force along each strand, distinct from the axial tension. */
+  get wireLoad(){return this.panel.wires?this.preload:0;}
+  set wireLoad(n:number){
+    if(this.closed||this.station!=="kit"||!this.panel.wires||this.preload===n)return;
+    if(!(n>=strainer.min&&n<=strainer.max))throw Error("Wire load outside the strainer range.");
+    this.preload=n;
+    this.rebuild(["snare"]);
+  }
   private tuning:Record<Kettle,number>={"kettle-low":0,"kettle-high":100};
   get range(){return this.gold?goldRange:plasticRange;}
   setting(piece:Piece){return kettle(piece)?this.tuning[piece]:undefined;}
@@ -334,7 +345,7 @@ export class LiveSet{
     return {piece:off?"snare-off" as const:piece,scale:this.spacing(piece),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
-      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]})};
+      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:piece==="snare"&&!off?{strandLoadPerM:this.preload}:cards[piece]})};
   }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */

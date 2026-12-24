@@ -14,11 +14,12 @@ export function mismatch(a:StrokeInput,b:StrokeInput,variable:"assembly"|"pedal"
   return "";
 }
 
-/** Keep the last two distinct, steady pedal positions, even when
+/** Keep the last two distinct, steady strainer or pedal loads, even when
  * several strokes land at the same load. */
-export function comparePedal<T extends {load:number|undefined}>(past:T[],now:T){
-  if(now.load===undefined)return;
-  const other=past.find(t=>t.load!==now.load);
+export function compareLoads<T>(past:T[],now:T,read:(t:T)=>number|undefined){
+  const load=read(now);
+  if(load===undefined)return;
+  const other=past.find(t=>read(t)!==load);
   past.splice(0,past.length,now);
   if(other)past.push(other);
   return other;
