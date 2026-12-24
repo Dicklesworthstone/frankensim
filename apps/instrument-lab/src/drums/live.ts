@@ -112,7 +112,7 @@ export class LiveSet{
   clearTrial?:()=>void;
   stopGrid?:()=>void;
   clearPhrase?:()=>void;
-  private kitStart=0;
+  private replayStart=0;
   private context?:AudioContext;
   private master?:GainNode;
   private monitor?:GainNode;
@@ -322,7 +322,7 @@ export class LiveSet{
   }
   private rebuild(pieces:Voice[]){
     this.clearTrial?.();
-    this.clearPhrase?.();this.stopReplay?.();this.kitStart=this.soundingFrame;
+    this.clearPhrase?.();this.stopReplay?.();this.replayStart=this.soundingFrame;
     const active=pieces.filter(p=>this.lanes.has(p));
     if(!active.length||!this.mix)return;
     for(const piece of active){
@@ -351,22 +351,26 @@ export class LiveSet{
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
       ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:piece==="snare"&&!off?{strandLoadPerM:this.preload}:cards[piece]})};
   }
-  /** Snapshot only commands whose time has come. A change of kit
+  /** Snapshot only commands whose time has come. A change of
    * assembly starts a new window. Future roll strokes may still be cancelled. */
   phrase(){
     const now=this.soundingFrame;
-    const heard=this.hits.filter(h=>h.frame>=this.kitStart&&h.frame<=now).slice(-24);
+    const heard=this.hits.filter(h=>h.frame>=this.replayStart&&h.frame<=now).slice(-24);
     const last=heard.at(-1);
-    if(this.station!=="kit"||!last)throw Error("Play the kit first.");
+    if(!last)throw Error("Play a stroke on this setup first.");
     const hits=heard.filter(h=>h.frame>=last.frame-96000);
     const start=hits[0]!.frame,end=last.frame+24000,tracks=[];
     for(const p of this.voices){
-      const events:KitScoreEvent[]=hits.filter(h=>h.piece===p).map(h=>({frame:h.frame-start,x:h.x,y:h.y,speed:h.v}));
-      if(p==="hihat"){
-        const moves=this.forces.get(p)?.moves(start,Math.min(end,now+1))??[];
-        events.push(...moves);events.sort((a,b)=>a.frame-b.frame);
+      const events:KitScoreEvent[]=[];
+      for(const hit of hits)if(hit.piece===p){
+        const add=(h:Pick<Hit,"frame"|"x"|"y"|"v">)=>events.push({frame:h.frame-start,x:h.x,y:h.y,speed:h.v,striker:hit.striker});
+        add(hit);
+        if(hit.pair)add(hit.pair);
       }
+      const path=this.forces.get(p),until=Math.min(end,now+1);
+      if(path)events.push(...(vessel(p)?path.hand(start,until):path.moves(start,until)));
       if(!events.length)continue;
+      events.sort((a,b)=>a.frame-b.frame);
       tracks.push({...this.assembly(p),events,
         hihatPedal:p==="hihat"?{initialForceN:this.loadOn(p,start)}:undefined});
     }
@@ -378,14 +382,15 @@ export class LiveSet{
   }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
-  compare(hit:Hit,pedalN:number){
+  compare(hit:Hit,load:number){
     const {piece,x,y,v,pair,frame}=hit;
     // Keep the wire settling and cavity assembly small enough for one browser.
     const finer=vessel(piece)?1.2:piece.startsWith("tom-")?1.4:piece==="snare"?4:2;
     const w=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"compare-grids"});
     try{
       w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,striker:hit.striker,
-        hihatPedal:piece==="hihat"?{initialForceN:pedalN}:undefined,
+        hihatPedal:piece==="hihat"?{initialForceN:load}:undefined,
+        hand:vessel(piece)&&load>0?this.forces.get(piece)?.hand(frame,frame):undefined,
         pair:pair&&{x:pair.x,y:pair.y,v:pair.v,at:pair.frame-frame}});
       return w;
     }catch(e){w.terminate();throw e;}
@@ -543,7 +548,7 @@ export class LiveSet{
   private load(piece:Voice,force:number,ramp:number,frame:number){
     if(this.closed)return;
     let path=this.forces.get(piece);
-    if(!path)this.forces.set(piece,path=piece==="hihat"?new Bearing(HIHAT_CLOSED_FORCE_N,2048):new Bearing(0));
+    if(!path)this.forces.set(piece,path=new Bearing(piece==="hihat"?HIHAT_CLOSED_FORCE_N:0,2048));
     frame=path.set(force,ramp,frame,this.mix?.frame()??0);
     // Use the available lead for the hand's approach. A change of
     // pressure while already seated must not lift the wrist again.

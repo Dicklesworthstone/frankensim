@@ -233,6 +233,21 @@ test("the replay cut continues an interrupted pedal ramp and excludes the next c
   for(const f of [1240,1360,1480,1720,1960,1999])assert.equal(cut.at(f-1240),path.at(f));
 });
 
+test("a held hand and a release already moving at the first stroke survive the replay cut",()=>{
+  const path=new Bearing(0,2048);
+  path.set(7,.004,80,0);
+  path.set(0,.015,49800,49750);
+  path.set(4,.004,52600,52300);
+  const cut=new Bearing(0);
+  const events=path.hand(50000,52600);
+  assert.equal(events.length,2);
+  assert.ok(events[0].frame < -24000);
+  assert.equal(events[1].frame,-200);
+  const first=events[0].frame;
+  for(const e of events)cut.set(e.pedalForceN,e.transitionSeconds,e.frame-first,0);
+  for(const f of [26000,49800,50000,50520,52599])assert.equal(cut.at(f-50000-first),path.at(f));
+});
+
 test("A new force command cannot move a hand or pedal before the sound reaches it",()=>{
   const path=new Bearing(80);
   path.set(0,.02,1000,0);

@@ -327,6 +327,37 @@ function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refus
   throw new Error(refused.length ? refused[refused.length - 1].message : 'No grid was asked for.');
 }
 
+// Keep contacts and pressure changes on one clock. Negative times seat the
+// resting hand on the film before frame zero. Do not mix that lead-in.
+function solveEvents(p, definitions, events, samples, sensitivity, grid) {
+  const handles = installStrikers(p, definitions);
+  let peak = 0, next = 0, at = -48000;
+  for (const [i, e] of events.entries()) {
+    const end = events[i + 1]?.frame ?? samples.length;
+    if (!(Number.isInteger(e.frame) && e.frame >= at && Number.isInteger(end) && end >= e.frame && end <= samples.length)) {
+      throw Error('Out-of-order drum command.');
+    }
+    at = e.frame;
+    if ('pedalForceN' in e) p.setPedalForce(e.pedalForceN, e.transitionSeconds);
+    else strike(p, handles, e.striker, e.x, e.y, e.speed);
+    while (at < end) {
+      if (grid !== undefined && at >= next) {
+        post({ type: 'solving', grid, at });
+        next += 4800;
+      }
+      const n = Math.min(128, end - at, at < 0 ? -at : Infinity);
+      const block = p.render(n, sensitivity);
+      if (at >= 0) {
+        for (let j = 0; j < n; j++) samples[at + j] += block[j];
+        if (grid !== undefined) peak = Math.max(peak, p.force());
+      }
+      at += n;
+      if (grid === undefined && p.asleep()) break;
+    }
+  }
+  return peak;
+}
+
 // Run one isolated gesture on a private worker, without a live clock, skipped
 // samples or a monitor correction. Settle the same pedal load independently
 // on each grid, before either plate is struck. No earlier ringing is copied.
@@ -339,21 +370,9 @@ async function compareGrids(m) {
     const p = makePiece(m.piece, scale, m.gasRecord, undefined, undefined, m.hihatPedal, m.description, m.cards, reduction);
     try {
       const samples = new Float32Array(24000);
-      let peak = 0, next = 0;
-      const handles = installStrikers(p, m.strikers);
-      strike(p, handles, m.striker, m.x, m.y, m.v);
-      for (let at = 0; at < samples.length;) {
-        if (at >= next) {
-          post({ type: 'solving', grid, at });
-          next += 4800;
-        }
-        if (at === m.pair?.at) strike(p, handles, m.striker, m.pair.x, m.pair.y, m.pair.v);
-        const end = m.pair?.at > at ? m.pair.at : samples.length;
-        const n = Math.min(128, samples.length - at, end - at);
-        samples.set(p.render(n, sensitivity), at);
-        peak = Math.max(peak, p.force());
-        at += n;
-      }
+      const events = [...(m.hand ?? []), { frame: 0, x: m.x, y: m.y, speed: m.v, striker: m.striker }];
+      if (m.pair) events.push({ frame: m.pair.at, x: m.pair.x, y: m.pair.y, speed: m.pair.v, striker: m.striker });
+      const peak = solveEvents(p, m.strikers, events, samples, sensitivity, grid);
       if (!Number.isFinite(peak) || !samples.every(Number.isFinite)) throw new Error('The strike did not yield a finite result.');
       results.push({ samples, peak, points: p.surfaceXY().length / 2, rate: JSON.parse(p.info()).rate });
     } finally {
@@ -371,23 +390,11 @@ async function kitPhrase(m) {
   await init({ module_or_path: m.compiled ?? await fetch(new URL('./engine_bg.wasm', import.meta.url)) });
   const samples = new Float32Array(m.frames), sensitivity = pressureGain();
   for (const track of m.tracks) {
-    const { piece: name, scale, cards, reduction, hihatPedal, events } = track;
+    const { piece: name, scale, cards, reduction, hihatPedal, events, description, gasRecord, strikers } = track;
     post({ type: 'solving', piece: name });
-    const p = makePiece(name, scale, undefined, undefined, undefined, hihatPedal, undefined, cards, reduction);
+    const p = makePiece(name, scale, gasRecord, undefined, undefined, hihatPedal, description, cards, reduction);
     try {
-      let at = 0;
-      for (const [i, e] of events.entries()) {
-        const end = events[i + 1]?.frame ?? m.frames;
-        if (!(Number.isInteger(e.frame) && e.frame >= at && end >= e.frame && end <= m.frames)) throw Error('Out-of-order kit command.');
-        at = e.frame;
-        if ('pedalForceN' in e) p.setPedalForce(e.pedalForceN, e.transitionSeconds);
-        else p.strike(e.x, e.y, e.speed);
-        while (at < end) {
-          const n = Math.min(128, end - at), block = p.render(n, sensitivity);
-          for (let j = 0; j < n; j++) samples[at++] += block[j];
-          if (p.asleep()) break;
-        }
-      }
+      solveEvents(p, strikers, events, samples, sensitivity);
     } finally {
       p.free();
     }

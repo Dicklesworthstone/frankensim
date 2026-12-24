@@ -161,6 +161,27 @@ test("kit replay keeps the first stroke ringing under the next and sums on the s
   assert.ok(snare!.freed && hat!.freed && !k.live!.freed);
 });
 
+test("the same hand bears on a described film for replay and both comparison grids", async () => {
+  const k = await kit({}, true, { strikers: true });
+  const setup = { piece: "bongo-macho", description: "film", scale: 2.2, strikers: bongoStrikers,
+    gasRecord: "293.15 50662.5 0", reduction: { slowestClockHz: 24000 } };
+  const press = { frame: -233, pedalForceN: 7, transitionSeconds: .004 };
+  const hit = { frame: 0, x: 0, y: 0, speed: 2, striker: "tip" };
+  await k.send({ type: "phrase", frames: 500, tracks: [{ ...setup, events: [
+    press, hit, { ...hit, frame: 96, x: .018 }, { frame: 197, pedalForceN: 0, transitionSeconds: .015 },
+  ] }] });
+  const result = k.messages.at(-1);
+  assert.equal(result.type, "phrase");
+  assert.deepEqual(k.instances.at(-1)!.inputs, [setup.gasRecord, 24000, undefined]);
+  assert.deepEqual(k.instances.at(-1)!.masses, [bongoStrikers.tip[0], bongoStrikers.tip[0]]);
+  for (const [i, x] of result.samples.entries()) assert.equal(x, Math.fround((i < 96 ? 107 : i < 197 ? 207 : 200) * .005));
+  await k.send({ type: "compare", ...setup, finer: 1.2, hand: [press], ...hit, v: 2 });
+  const trial = k.messages.at(-1);
+  assert.equal(trial.type, "trial");
+  for (const { samples } of trial.results) assert.equal(samples[0], result.samples[0]);
+  assert.ok(k.instances.slice(-3).every(p => p.freed));
+});
+
 test("grid comparison starts both solves at rest with the same two contacts and receiver", async () => {
   const k = await kit();
   await k.send({ type: "compare", piece: "snare", cards: { strandLoadPerM: .09 }, scale: 8, finer: 4,

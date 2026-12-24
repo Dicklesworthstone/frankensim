@@ -857,17 +857,19 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   function show(hit:Hit,load:number|undefined){
     clear();box.hidden=false;
     const {piece,pair}=hit;
-    const hat=piece==="hihat",held=hat?load??0:0;
+    const hat=piece==="hihat",hand=l.station!=="kit",held=load??0;
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
-    pedal.replaceChildren(keep,` Keep the pedal at ${unit(held,"N")}`);
+    pedal.replaceChildren(keep,` Keep the ${hand?"hand":"pedal"} at ${unit(held,"N")}`);
     const name=piece==="snare"?"Snare · "+wireLabel(l.wireLoad):liveNames[piece];
     const pull=l.setting(piece);
     const medium=l.station==="kit"?"":` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`+(pull===undefined?"":` · ${l.range.tension(pull)} N/m`);
     const describe=()=>{
       stop("");result.replaceChildren();
-      const start=!hat?"Both start at rest without hand pressure.":keep.checked?"Both pairs settle under that load before the strike.":
-        load===undefined?"The pedal moved, so both pairs start open.":"Both pairs start open.";
+      const start=hat?(keep.checked?"Both pairs settle under that load before the strike.":
+        load===undefined?"The pedal moved, so both pairs start open.":"Both pairs start open."):
+        !hand?"Both start at rest.":keep.checked?"Both heads take the same hand pressure before the strike.":
+        load===undefined?"The hand moved, so both start free.":"Both start without hand pressure.";
       note.textContent=`${name}${medium} · ${hit.v.toFixed(2)} m/s${pair?" · two pads":""}. ${start} The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
     };
     keep.onchange=describe;describe();
@@ -899,13 +901,15 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   }
   return {box,show};
 }
-/** A fresh solve of the player's actual kit commands, outside the live deadline. */
+/** A fresh solve of the player's commands, outside the live deadline. */
 function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButtonElement){
   const box=document.createElement("details"),title=document.createElement("summary");
   const note=document.createElement("p"),status=document.createElement("p"),bar=document.createElement("div");
   const action=document.createElement("button");
   box.id="kitReplay";title.textContent="Hear your last strokes together";
-  note.textContent="Hear up to 24 strikes from the last two seconds of playing on this setup. The drums start at rest, follow your timing and pedal changes, then ring for half a second. A new strike stops the calculation.";
+  const changes=l.station==="kit"?"The drums follow your timing and pedal changes.":
+    "The heads take the last half second of hand pressure before the first strike, then follow your playing.";
+  note.textContent=`Hear up to 24 strikes from the last two seconds of playing on this setup. ${changes} Earlier ringing is left out. Listen through half a second of decay. A new strike stops the calculation.`;
   bar.className="bodyTools replays";status.role="status";
   const idle="Solve last strokes";action.textContent=idle;
   bar.append(action);box.append(title,note,bar,status);
@@ -924,13 +928,13 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
       const take=l.phrase();
       worker=take.worker;action.textContent="Stop";status.textContent="Starting…";
       timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
-      worker.onerror=e=>stop(e.message||"Could not solve the kit.");
+      worker.onerror=e=>stop(e.message||"Could not solve these strokes.");
       worker.onmessage=({data:m})=>{
         if(m.type==="solving")status.textContent="Solving "+liveNames[m.piece==="snare-off"?"snare":m.piece as Piece]+"…";
         if(m.type==="error")stop(m.message);
         if(m.type==="phrase"){
           stop(`${take.count} ${take.count===1?"strike":"strikes"} · live grids · 48 kHz`);
-          bar.append(listen("kit",m.samples));
+          bar.append(listen(l.station,m.samples));
         }
       };
     }catch(e){stop(String(e));}
@@ -972,7 +976,7 @@ function hear(station:Station,l:LiveSet){
   offer(repeatable.get(station));
   const bands=document.createElement("div"),trial=gridTrial(l,listen);
   desk!.append(again,impact.box,canvas,text,bands,review,trial.box);
-  if(station==="kit")desk!.append(together(l,listen));
+  desk!.append(together(l,listen));
   bands.hidden=true;
   l.heard=(hit,pressure,load,snapshot)=>{
     const p=hit.piece,show=l.latest===hit;

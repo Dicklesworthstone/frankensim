@@ -143,7 +143,7 @@ export class Bearing{
   /** Commands on a fresh clock. A ramp already moving at the cut
    * continues from at(start) for just its remaining time. */
   moves(start:number,end:number){
-    if(start<this.since)throw Error("Too many pedal changes for this replay. Play a shorter passage.");
+    if(start<this.since)throw Error("Too many pressure changes for this replay. Play a shorter passage.");
     const events=[];
     for(const [i,r] of this.ramps.entries()){
       if(r.frame>=end)break;
@@ -151,6 +151,16 @@ export class Bearing{
       const remaining=r.span-Math.max(0,start-r.frame);
       if(remaining>0)events.push({frame:Math.max(0,r.frame-start),pedalForceN:r.to,transitionSeconds:remaining/rate});
     }
+    return events;
+  }
+  /** A hand presses a pad on the film. Replay its last half second of
+   * motion before the first strike too. Reapply an older held load over
+   * the wrist approach, without copying any ringing from earlier hits. */
+  hand(start:number,end:number){
+    const cut=Math.max(0,start-rate/2),initial=this.at(cut);
+    const events=this.moves(cut,end);
+    if(initial>0)events.unshift({frame:-Math.round(wristSeconds*rate),pedalForceN:initial,transitionSeconds:wristSeconds});
+    for(const event of events)event.frame-=start-cut;
     return events;
   }
   set(to:number,seconds:number,frame:number,heard:number){
