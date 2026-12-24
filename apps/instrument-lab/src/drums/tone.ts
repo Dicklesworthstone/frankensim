@@ -27,10 +27,10 @@ export function matchedBands(bandsDb:Record<string,number>){
   return ranges.map(([a,b])=>a===b?String(a):`${a}–${b}`).join(", ")||"—";
 }
 
-export function toneOf(pressure:Float32Array,low:number,high:number,count=420):Tone{
+export function toneOf(pressure:Float32Array,low:number,high:number,count=420,sampleRate=RATE):Tone{
   // Means of `every` samples: their nulls lie on the bands that would fold back onto low..high.
-  const every=Math.max(1,Math.floor(RATE/(8*high))),rate=RATE/every;
-  const from=Math.min(1200,pressure.length>>2),n=Math.floor((pressure.length-from)/every),x=new Float64Array(n);
+  const every=Math.max(1,Math.floor(sampleRate/(8*high))),rate=sampleRate/every;
+  const from=Math.min(Math.round(.025*sampleRate),pressure.length>>2),n=Math.floor((pressure.length-from)/every),x=new Float64Array(n);
   for(let i=0;i<n;i++){
     let mean=0;for(let j=0;j<every;j++)mean+=pressure[from+i*every+j]!/every;
     x[i]=mean*(1-Math.cos(2*Math.PI*(i+.5)/n));

@@ -1,7 +1,7 @@
 import "../steinway.css";
 import "./drums.css";
 import {Transport,output} from "./transport";
-import {load,clamp,RATE,type Motion,type Stroke,type Take} from "./trace";
+import {load,clamp,patterns,patternPeak,RATE,type Motion,type Stroke,type Take} from "./trace";
 import {stage,type Presentation,type Framing,type Stage} from "./stage";
 import {bearing,rehearsal,Sticks} from "./sticks";
 import {preparationMs,pressBoard,type Load} from "../anatomy/impactDrive";
@@ -29,13 +29,13 @@ const playable=import.meta.env.VITE_LIVE_VERSION!=="none";
 const views:Record<View,[string,string,string,string]>={
   set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The snare is solved last, with the sound of the bass drum and the toms falling on it, so its wires buzz along with them."],
   player:["Player","The approach","Hands at work","Follow a hand from its lift to the instant the surface takes the load. Change layers to see how the tendons turn the bones. The graph covers the last part of the approach."],
-  head:["Head","Stick to surface","How it moves","A struck surface moves in a few shapes at once, each with its own pitch and its own decay. Choose one to see it alone."],
+  head:["Head","Stick to surface","How it moves","Choose one pattern to see which parts of the surface rise together. The numbered shapes are the building blocks used to store this performance."],
   strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],
   wires:["Wires","Under the snare","Twenty steel coils","Each time the lower head meets the wires, the force rises on the graph. The performance stores the motion of the head and the total force. The coils mark their resting positions."],
   air:["Air","Inside the shell","The trapped air","The struck head pushes the air, and the air pushes the other head. Follow the pressure inside: it couples the two within a thousandth of a second."],
   pedal:["Pedal","Foot to cymbals","A closing pair","The foot pulls the upper cymbal down onto the lower one. Pressed hard, the pair ticks. Pressed lightly, the edges chatter. Released, both ring."],
   energy:["Energy","Where the stroke goes","Energy in the drum","The stick pays energy in at once. The surfaces then give it to the air as sound and turn the rest into heat."],
-  spectrum:["Spectrum","At the microphones","Inside the sound","Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. A kettledrum’s strongest partials stand near 2 : 3 : 4, and nobody tuned them that way: the air around the film did."],
+  spectrum:["Spectrum","At the microphones","Inside the sound","Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. In Head view, compare the kettledrum patterns with two, four and six lobes. Their frequencies often lie near 2 : 3 : 4. Which ones reach the microphone?"],
 };
 /** What the player holds, and a drum's name inside a sentence. */
 const tool=(p:Piece)=>p==="kick"?"beater":/^bongo/.test(p)?"finger":"stick";
@@ -44,8 +44,8 @@ const said=(p:Piece)=>names[p][0]!.toLowerCase()+names[p].slice(1);
 function lessonFor(v:View,p:Piece,gold=false,rim=false){
   if(v==="strike"&&rim)return "A rimshot: the stick lies across the drum. The tip lands on the head, and about a quarter of a millisecond later the shaft lands on the steel hoop. The hoop stops the stick’s swing, the tip leaves early, and the bent stick shakes against both. That is the crack of a backbeat.";
   if(gold&&/^kettle/.test(p)){
-    if(v==="head")return "In gold the film weighs ten times as much, and the player has tuned it to the same note. The air can hardly move it now, so its shapes keep nearly the pitches of a film with no air around it, and those do not add up to one note.";
-    if(v==="spectrum")return "In plastic the two strongest partials of the low drum stand near 2 : 3, which the ear takes for one note. In gold the second one stands at 1.37 times the first. The air that pulled them into line is still there, but this film is too heavy to follow it.";
+    if(v==="head")return "Gold weighs almost ten times as much as the plastic film. The player tightens it to bring the two-lobe motion close to its old pitch. Compare the four-lobe motion on both heads.";
+    if(v==="spectrum")return "A strong motion of the head can be faint at the microphone. Opposite lobes push and pull the air at the same time. Try the other listening position, then compare the patterns in Head view.";
   }
   if(gold&&/^bongo/.test(p)&&(v==="head"||v==="spectrum"))return "Gold weighs almost ten times as much as this plastic film, and the player tunes it to the same note. Most strokes stay on the heavy film longer and start far less of the sound above 700 Hz, so the note is darker and purer.";
   if(gold&&v==="head")return p==="hihat"?"Both cymbals are now solid 14K gold. The same pair of discs is heavier and less stiff. Watch where the moving rims meet as the foot closes them.":
@@ -81,7 +81,10 @@ const pressed=(e:HTMLElement,on:boolean)=>{const s=String(on);if(e.getAttribute(
 const still=window.matchMedia("(prefers-reduced-motion: reduce)");
 
 let transport:Transport|undefined,scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
-let feature=features[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,shape=-1,tick=0,loading=false,error="";
+let feature=features[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
+let shape:number|typeof patterns[number]=-1;
+let measured:{stroke:Stroke;order:number;hz?:number}|undefined;
+let headScale:Text|undefined;
 let plotted:{from:number;count:number}|null=null,rounds=0,seat=0;
 let arrows=true,grid=false,contact=true,strikeGain=1,hatGain=1,caption=()=>{};
 const studyingHat=()=>piece==="hihat"&&(view==="head"||view==="energy"||view==="strike");
@@ -167,7 +170,9 @@ async function open(next:Feature,metal=edition){
       if(same.loop&&same.loop.to<=transport.end)transport.setLoop(same.loop);
     }
     old?.dispose();
-    feature=next;edition=metal;picked=undefined;shape=-1;
+    feature=next;edition=metal;picked=undefined;
+    if(!same)shape=-1;
+    else adaptShape(piece);
     if(feet()&&featureStation()!=="kit")study.detail="both";
     if(!loaded.motions.has(piece))piece=next.first;
     if(!allowed(view))view="set";
@@ -216,6 +221,11 @@ function stems(){
 }
 
 const hollow=(p:Piece)=>!/hihat|crash|ride|splash/.test(p);
+// Numbered storage modes belong to one recording of one drum. A
+// geometric pattern can follow the same stroke across materials or heads.
+function adaptShape(p:Piece){
+  if(typeof shape==="number"||!hollow(p))shape=-1;
+}
 function shows(v:View,p:Piece){
   if(v==="wires")return p==="snare";
   if(v==="pedal")return p==="hihat";
@@ -277,12 +287,14 @@ function tools(){
   const box=byId("switches");box.replaceChildren();
   const add=(name:string,fn:()=>void,on?:boolean)=>{const b=document.createElement("button");b.textContent=name;b.onclick=fn;if(on!==undefined)pressed(b,on);box.append(b);return b;};
   if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(view!=="air"||hollow(p.piece))
-    add(names[p.piece],()=>{piece=p.piece;picked=undefined;shape=-1;tools();invalidate();},piece===p.piece);
+    add(names[p.piece],()=>{piece=p.piece;picked=undefined;adaptShape(piece);tools();invalidate();},piece===p.piece);
   if(view==="head"){
     const mo=motion()!,list=document.createElement("select"),at=current(transport.position()),share=mo.shares(at?mo.starts[at.n]!:0);
     list.setAttribute("aria-label","Shape of motion");list.add(new Option("All shapes together","-1"));
+    if(hollow(piece))for(const p of patterns)list.add(new Option(p.name,p.name));
     for(let k=0;k<Math.min(12,mo.head.rank);k++)list.add(new Option(`Shape ${k+1} · ${(100*share[k]!).toFixed(share[k]!<.1?1:0)} %`,String(k)));
-    list.value=String(shape);list.onchange=()=>{shape=Number(list.value);invalidate();};box.append(list);
+    list.value=typeof shape==="number"?String(shape):shape.name;
+    list.onchange=()=>{shape=patterns.find(p=>p.name===list.value)??Number(list.value);invalidate();};box.append(list);
     add("Motion arrows",()=>{arrows=!arrows;tools();invalidate();},arrows);
     add("Sampling grid",()=>{grid=!grid;tools();invalidate();},grid);
   }
@@ -326,13 +338,14 @@ function tools(){
   byId("stage").style.visibility=view==="spectrum"?"hidden":"visible";
   byId("hint").hidden=view==="spectrum";
   for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
-  const mo=motion(),scale=(low:string,high:string)=>{const s=document.createElement("span");s.append(low,document.createElement("i"),high);return s;};
+  const mo=motion(),scale=(low:string,high:string|Text)=>{const s=document.createElement("span");s.append(low,document.createElement("i"),high);return s;};
   const lines:(string|HTMLElement)[]=[];
   if(view==="player")lines.push(study.detail==="figure"?"Full figure":detailName[study.detail]+" · "+study.layer);
   else if(view==="spectrum")lines.push("dB re 1 Pa · Hz · the left of the two points");
   else{
     if(view==="air"&&mo)lines.push(scale("Air: thinner",`denser than the room’s · ±${unit(2*mo.head.air.peak_rms_pa,"Pa")}`));
-    lines.push(scale(view==="air"?"Skin: away":"away",`towards the player · ±${mo?unit(.5*mo.fastest,"m/s"):""}`));
+    headScale=document.createTextNode(`towards the player · ±${mo?unit(.5*mo.fastest,"m/s"):""}`);
+    lines.push(scale(view==="air"?"Skin: away":"away",headScale));
     if(view==="strike"&&contact)lines.push("Tip force · dashed line to peak");
     if(view==="head"&&grid)lines.push("Every third ring and spoke");
   }
@@ -366,6 +379,14 @@ function readout(sample:number){
     "Two fingertips land in succession. The circles mark both landings. The arrow and graph show the larger force at each instant, measured from the first landing.":
     lessonFor(view,piece,t.take.meta.gold,s.rim!==undefined));
   if(s.rim!==undefined)stroke.splice(1,0,["Shaft off the hoop",(1000*Math.max(0,s.rim)).toFixed(2)+" mm"]);
+  if(view==="head"&&/^kettle/.test(piece)){
+    if(typeof shape==="number")write("lesson",lessonFor(view,piece,t.take.meta.gold));
+    else{
+      if(measured?.stroke!==s||measured.order!==shape.order)measured={stroke:s,order:shape.order,hz:patternPeak(mo,s,shape)};
+      stroke.unshift(["Motion peak",measured.hz?`${measured.hz.toFixed(1)} Hz`:"—"]);
+      write("lesson","The motion peak follows this pattern along the line of the strike for a quarter second after contact. Compare two and four lobes. The sound still includes the whole drum.");
+    }
+  }
   if(view==="player"){
     if(study.detail==="hat"){
       plotted=readingPlot(mo,0,"N",sample);
@@ -449,14 +470,31 @@ function dress(set:DrumSet,eye:Camera){
   if(known!==t.take){sticks!.take(t.take);known=t.take;set.clearSurfaces();}
   const enlarge=magnification();
   for(const [p,m] of t.take.motions){
-    const one=shape>=0&&p===piece&&view==="head";
+    const selected=p===piece&&view==="head"?shape:-1;
+    const one=typeof selected==="number"?selected:-1;
     const under=set.lower[p];
     // The short pedal stroke is larger than the vibrations. Enlarging it
     // with the drumheads would drive the upper plate through the lower one.
-    const field=m.displacement(sample,p==="hihat"&&!studyingHat()?1:enlarge,one?shape:-1);
+    const field=m.displacement(sample,p==="hihat"&&!studyingHat()?1:enlarge,one);
+    if(typeof selected!=="number")field.forEach(selected.isolate);
     set.faces[p].move(field[0]!,1);if(under&&field[1])under.move(field[1],1);
     if(p==="hihat")set.seatHat(field[0]);
-    const speed=m.velocity(sample,one?shape:-1),k=2/m.fastest;
+    const speed=m.velocity(sample,one);
+    let limit=m.fastest/2;
+    if(typeof selected!=="number"){
+      // The strongest blow in the whole piece can swamp a single pattern.
+      // Report the current colour and arrow scale. Travel keeps its own gain.
+      limit=0;
+      for(const face of speed){
+        selected.isolate(face);
+        for(const v of face)limit=Math.max(limit,Math.abs(v));
+      }
+    }
+    if(p===piece&&view==="head"&&headScale){
+      const text=`towards the player · ${typeof selected==="number"?"":"now "}±${unit(limit,"m/s")}`;
+      if(headScale.data!==text)headScale.data=text;
+    }
+    const k=limit?1/limit:0;
     set.faces[p].colour(speed[0]!,k);if(under&&speed[1])under.colour(speed[1],k);
     if(p===piece&&view==="head"&&(arrows||grid))frame.field={face:set.faces[p],grid,speed:arrows?speed[0]:undefined,scale:k};
     if(p===piece&&view==="strike"&&contact){
@@ -853,7 +891,7 @@ function goTo(s:Stroke,play=false,lead=0){
   // A score click can name a stroke outside the selected view. Inspect
   // the actual hit instead of reading a cavity, wires or pedal it lacks.
   if(!shows(view,s.piece))view="strike";
-  if(piece!==s.piece)shape=-1;
+  if(piece!==s.piece)adaptShape(s.piece);
   picked=play?undefined:s;piece=s.piece;
   if(view==="player"&&!forDetail().includes(s))study.detail=s.limb==="foot"?"foot":s.limb==="thumb"?"left":s.limb;
   t.seek(Math.max(0,m.starts[s.n]!-lead));

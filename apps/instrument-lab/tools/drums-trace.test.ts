@@ -3,13 +3,43 @@ import assert from "node:assert/strict";
 import {Quaternion,Vector3 as V} from "three";
 import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
 import adult from "../../../data/anatomy/human/arm.json";
-import {Motion,RATE,type Meta,type Stroke} from "../src/drums/trace";
+import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/drums/trace";
+import {RINGS,SPOKES} from "../src/drums/set";
 import {matchedBands} from "../src/drums/tone";
 
 test("the live comparison skips failing bass bands and preserves holes between matching octaves",()=>{
   assert.equal(matchedBands({125:6.5,250:7.3,500:-2.1,1000:.5,2000:-1.5,4000:-5.7}),"500–2000");
   assert.equal(matchedBands({63:-4,125:4,250:5.4,500:1,1000:2,4000:-2}),"63–125, 500–1000, 4000");
   assert.equal(matchedBands({250:-4.1}),"—");
+});
+
+test("angular patterns keep rotated lobes, radial nodes and the centre",()=>{
+  const field=new Float32Array(RINGS*SPOKES+1);
+  const part=(m:number,i:number)=>Math.cos(2*Math.PI*m*i/SPOKES-.83*m)*(Math.floor(i/SPOKES)-6);
+  for(let i=0;i<field.length-1;i++)field[i]=part(0,i)+part(1,i)+part(2,i)+part(3,i);
+  field[field.length-1]=5;
+  for(const p of patterns){
+    const out=field.slice();p.isolate(out);
+    for(let i=0;i<out.length-1;i++)assert.ok(Math.abs(out[i]!-part(p.order,i))<1e-5);
+    assert.equal(out[out.length-1],p.order?0:5);
+  }
+});
+
+test("the motion peak follows the selected pattern at the picture clock",()=>{
+  const points=RINGS*SPOKES+1,pictures=400,angle=.4;
+  const shapes=Int16Array.from({length:2*points},(_,i)=>{
+    const j=i%points,m=i<points?1:2;
+    return j===points-1?0:Math.round(10000*Math.cos(m*(2*Math.PI*j/SPOKES-angle)));
+  });
+  const motion=Int16Array.from({length:2*pictures},(_,i)=>
+    Math.round((i%2?300:2000)*Math.cos(2*Math.PI*(i%2?207:116)*Math.floor(i/2)/1200)));
+  const m={shapes,motion,meta:{picture_frames:40},head:{rank:2,points,pictures,surfaces:["film"],scale:{shapes:[1,1],motion:[1,1]}}} as Motion;
+  const hit={t:.02,x:Math.cos(angle),y:Math.sin(angle)} as Stroke;
+  for(const [i,hz] of [[1,116],[2,207]] as const){
+    assert.ok(Math.abs(patternPeak(m,hit,patterns[i]!)!-hz)<.1);
+  }
+  motion.fill(0);
+  assert.equal(patternPeak(m,hit,patterns[1]!),undefined);
 });
 
 // Two independent shapes. Each moves exactly one point of the surface.

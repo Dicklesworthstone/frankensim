@@ -2,6 +2,7 @@
 // surface as its own shapes with their amplitudes. Everything is in SI; nothing here is animated.
 import {RINGS,SPOKES,type Piece} from "./set";
 import {factors,type Meridians,type Wave} from "./air";
+import {toneOf} from "./tone";
 
 export const RATE=48000;
 /** Which part of the player struck: the score says, the page draws it. */
@@ -62,6 +63,47 @@ function decode(coded:Uint8Array,at:Header["at"]){
   return out;
 }
 
+/** One angular Fourier order on each ring. Retaining both quadratures
+ * leaves the nodal diameters free to turn. Radial motion is unrestricted. */
+export const patterns=["Concentric rings","Two lobes","Four lobes","Six lobes"].map((name,order)=>{
+  const phase=(i:number)=>order*2*Math.PI*i/SPOKES,norm=(order?2:1)/SPOKES;
+  const cos=Float64Array.from({length:SPOKES},(_,i)=>Math.cos(phase(i)));
+  const sin=Float64Array.from({length:SPOKES},(_,i)=>Math.sin(phase(i)));
+  function isolate(field:Float32Array){
+    for(let j=0;j<RINGS*SPOKES;j+=SPOKES){
+      let x=0,y=0;
+      for(let i=0;i<SPOKES;i++){x+=field[j+i]!*cos[i]!;y+=field[j+i]!*sin[i]!;}
+      for(let i=0;i<SPOKES;i++)field[j+i]=norm*(x*cos[i]!+y*sin[i]!);
+    }
+    if(order&&field.length>RINGS*SPOKES)field[RINGS*SPOKES]=0;
+  }
+  return {name,order,isolate};
+});
+type Pattern=typeof patterns[number];
+
+/** Strongest line in this pattern along the radius of the strike.
+ * Project the stored basis once instead of reconstructing 250 surfaces.
+ * The polar area element contributes the extra power of radius. */
+export function patternPeak(m:Motion,stroke:Stroke,{order}:Pattern){
+  const {rank,points,scale,surfaces,pictures}=m.head,rate=RATE/m.meta.picture_frames;
+  const first=Math.ceil(Math.round(stroke.t*RATE)/m.meta.picture_frames);
+  const n=Math.min(Math.round(.25*rate),pictures-first);
+  if(n<.1*rate)return;
+  const angle=Math.atan2(stroke.y,stroke.x),weights=new Float64Array(RINGS*SPOKES);
+  for(let j=0;j<RINGS;j++)for(let i=0;i<SPOKES;i++){
+    weights[j*SPOKES+i]=((j+1)/RINGS)**(order+1)*Math.cos(order*(2*Math.PI*i/SPOKES-angle));
+  }
+  const project=new Float64Array(rank);
+  for(let k=0;k<rank;k++){
+    let sum=0;
+    const offset=k*points*surfaces.length;
+    for(let j=0;j<weights.length;j++)sum+=weights[j]!*m.shapes[offset+j]!;
+    project[k]=sum*scale.shapes[k]!*scale.motion[k]!/weights.length;
+  }
+  const signal=Float32Array.from({length:n},(_,j)=>project.reduce((s,q,k)=>s+q*m.motion[(first+j)*rank+k]!,0));
+  return toneOf(signal,40,.4*rate,360,rate).peaks.sort((a,b)=>b.db-a.db)[0]?.hz;
+}
+
 /** Everything drawn for one piece. Reading a moment allocates nothing. */
 export class Motion{
   readonly shapes:Int16Array;readonly motion:Int16Array;readonly close:Int16Array;readonly touch:Int16Array;readonly slow:Int16Array;
@@ -80,7 +122,7 @@ export class Motion{
   private readonly peaks:number[];
   /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
   readonly fastest:number;
-  constructor(readonly head:Header,data:Int16Array,private readonly meta:Meta,readonly strokes:Stroke[]){
+  constructor(readonly head:Header,data:Int16Array,readonly meta:Meta,readonly strokes:Stroke[]){
     const part=(k:Block)=>data.subarray(head.at[k][0]/2,head.at[k][0]/2+head.at[k][1]);
     this.shapes=part("shapes");this.motion=part("motion");this.close=part("close");this.touch=part("touch");this.slow=part("slow");
     this.airShapes=part("airShapes");this.airMotion=part("airMotion");this.airClose=part("airClose");
