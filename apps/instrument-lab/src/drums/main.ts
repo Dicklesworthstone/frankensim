@@ -12,7 +12,7 @@ import type {Camera} from "three";
 import {early,methodText} from "./words";
 import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Station} from "./live";
 import type {Articulation} from "./technique";
-import {drawTone,matchedBands,toneOf,type Tone} from "./tone";
+import {compareHeads,drawTone,matchedBands,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
@@ -487,8 +487,9 @@ let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement
 let volume=.85,muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-/** The last stroke in ordinary air or with the snare wires engaged. */
-const ordinary=new Map<Piece,{tone:Tone;pressure:Float32Array}>();
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere};
+const samples=new Map<Piece,Capture[]>();
+let wired:Capture|undefined;
 const struck=new Map<string,number>();
 /** What holds the second limb down: the key, or the fingers and the mouse by their number. */
 const holding=new Set<string|number>();
@@ -528,9 +529,9 @@ function techniqueBar(l:LiveSet){
 }
 
 /** Sit down at one of the three stations; each solves only its own drums. */
-function perform(station:Station,fill:Atmosphere=1){
+function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&&live.gold){
   transport?.pause();
-  const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill);
+  const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill,gold);
   if(live){l.inherit(live);leave();}
   live=l;
   document.body.classList.add("live");pressed(button("perform"),true);
@@ -579,6 +580,7 @@ function perform(station:Station,fill:Atmosphere=1){
       const option=new Option(text,key);
       target.add(option);
     }
+    target.value=l.panel.damping;
     // After a pointer choice the next A, D or O should play immediately.
     // Keep keyboard focus for someone stepping through the list with arrows.
     let point=false;
@@ -593,7 +595,7 @@ function perform(station:Station,fill:Atmosphere=1){
   pressure.append(station==="kit"?"Foot pressure ":"Steady hand pressure ",bear,out);padBar.append(pressure);
   desk=document.createElement("div");desk.id="desk";
   const mine=document.createElement("div"),title=document.createElement("h3"),note=document.createElement("p"),midi=document.createElement("p");
-  mine.className="small";mine.textContent="Your turn";title.textContent=stations[station];note.id="ready";midi.id="midi";
+  mine.className="small";mine.textContent="Your turn";title.textContent=stations[station]+(gold?" · 14K gold heads":"");note.id="ready";midi.id="midi";
   midi.textContent="MIDI 1.0 and MPE · all inputs";
   const guide=document.createElement("details"),summary=document.createElement("summary"),tips=document.createElement("p");
   summary.textContent="Touch, pedals and MIDI";
@@ -642,7 +644,7 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How close is this to the performances?";
-  text.textContent="We solved one stroke for 0.4 seconds on the live grid and a finer grid"+(station==="kit"?", with the snare wires on and the hi-hat open.":", in ordinary air.")+
+  text.textContent="We solved one stroke for 0.4 seconds on the live grid and a finer grid"+(station==="kit"?", with the snare wires on and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -658,6 +660,10 @@ function compared(station:Station){
 }
 /** The gas in and around the vessels is the visitor's to thin or thicken. Another gas is another solve from rest. */
 function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
+  const metal=document.createElement("button");
+  metal.id="goldHeads";metal.textContent="14K gold heads";pressed(metal,l.gold);
+  metal.title="Switch both heads between plastic and 14K gold. The drums start again at rest.";
+  metal.onclick=()=>perform(station,l.atmosphere,!l.gold);bar.append(metal);
   if(station==="timpani"){
     const change=document.createElement("button"),medium=document.createElement("p");
     const helium=l.atmosphere==="helium";
@@ -675,7 +681,8 @@ function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
   canvas.id="tone";canvas.hidden=true;canvas.setAttribute("aria-label","Spectrum of the latest stroke");
-  text.textContent=station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
+  text.textContent=l.gold?"The gold heads have the same thickness as the plastic ones. They weigh nearly ten times as much and are tuned tighter. Strike the same drum on both materials to compare."
+    :station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
     :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
   const review=document.createElement("div");
@@ -704,20 +711,28 @@ function hear(station:Station,l:LiveSet){
     const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
     // A late result is still a valid reference for its own instrument.
-    if(l.atmosphere===1&&!off)ordinary.set(p,{tone,pressure});
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere};
+    let before:Capture|undefined;
+    if(station!=="kit"){
+      const past=samples.get(p)??[];
+      before=compareHeads(past,now);
+      samples.set(p,past);
+    }else if(off)before=wired;
+    else if(p==="snare")wired=now;
     if(!show)return;
     canvas.hidden=false;
-    const root=tone.peaks[0],before=off||l.atmosphere!==1?ordinary.get(p):undefined;
+    const root=tone.peaks[0],heads=before&&before.gold!==l.gold;
     drawTone(canvas,tone,before?.tone);
-    const label=p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":
+    const label=p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
-    if(before)review.append(listen(off?"wires on":"1 atm air",before.pressure));
+    if(before)review.append(listen(off?"wires on":heads?(before.gold?"14K gold":"plastic"):"1 atm air",before.pressure));
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
-    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${gas}`;
+    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
-    if(before)hint=off?" Blue shows your last snare stroke with the wires on.":" Blue shows your last stroke in ordinary air.";
+    if(before)hint=off?" Blue shows your last snare stroke with the wires on.":heads?
+      ` Blue shows your last stroke on ${before.gold?"14K gold":"plastic"} in the same gas.`:" Blue shows your last stroke in ordinary air.";
     else if(station!=="kit"&&l.atmosphere===1)hint=station==="timpani"?" Now try helium and strike again.":" Now change the pressure and strike again.";
     text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")+hint;
   };
@@ -783,7 +798,7 @@ function paintLive(l:LiveSet){
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
   write("bearing",loads.map(p=>(p==="hihat"?"Pedal":names[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));
   const framing=liveView==="set"?viewpoint[l.station]:liveView==="player"?framingFor(l.station):liveView;
-  scene?.frame({framing,gold:false,sectioned:null,follow:liveView==="player"?track:undefined},l.moving&&!still.matches,(set,eye)=>{
+  scene?.frame({framing,gold:l.gold&&l.station,sectioned:null,follow:liveView==="player"?track:undefined},l.moving&&!still.matches,(set,eye)=>{
     if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
     if(known!==l){known=l;set.clearSurfaces();}
     l.dress(set);sticks!.follow(l);attend(set,0,eye);
@@ -865,7 +880,7 @@ function wire(){
     <p>In Play the drums, velocity and touch set motor effort. The surface receives the resulting speed, interpolated between movements calculated in the shared fs-biomech model. The work is prepared ahead of time so the key can sound promptly. The live display shows the end of the approach and illustrates the rebound.</p>
     <p>In a performance the score gives the launch speed. We work backwards through the same movements to find the player's effort. The recorded contact and rebound come from the surface solve. The return between strokes, gaze, clothing and position of the body are drawn. The anatomical proportions are those of the lab’s study player. Muscle commands, grip, pedal leverage and tissue properties are estimates, not measurements of the performers.</p>`;
   button("perform").hidden=!playable;
-  button("perform").onclick=()=>{if(live)leave();else perform(feature?.id==="martillo"?"bongos":feature?.id==="bach-timpani"?"timpani":"kit");};
+  button("perform").onclick=()=>{if(live)leave();else perform(featureStation(),1,featureStation()!=="kit"&&!!transport?.take.meta.gold);};
   byId("stage").addEventListener("lostpointercapture",e=>release(e.pointerId));
   for(const type of ["pointerup","pointercancel"] as const)addEventListener(type,e=>release(e.pointerId));
   addEventListener("keyup",e=>release(keyId(e)));

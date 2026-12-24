@@ -15,11 +15,16 @@ import kettleLow from "../../../../data/instruments/descriptions/drums/kettle-73
 import kettleHigh from "../../../../data/instruments/descriptions/drums/kettle-73cm-d3.tsv?raw";
 import macho from "../../../../data/instruments/descriptions/drums/bongo-macho.tsv?raw";
 import hembra from "../../../../data/instruments/descriptions/drums/bongo-hembra.tsv?raw";
+import goldLow from "../../../../data/instruments/descriptions/drums/kettle-73cm-a2.gold-14k.tsv?raw";
+import goldHigh from "../../../../data/instruments/descriptions/drums/kettle-73cm-d3.gold-14k.tsv?raw";
+import goldMacho from "../../../../data/instruments/descriptions/drums/bongo-macho.gold-14k.tsv?raw";
+import goldHembra from "../../../../data/instruments/descriptions/drums/bongo-hembra.gold-14k.tsv?raw";
 
 type KitVoice=Exclude<Voice,Vessel>;
 export type {Station};
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
 const vessels:Record<Vessel,string>={"kettle-low":threeFingers(kettleLow),"kettle-high":threeFingers(kettleHigh),"bongo-macho":macho,"bongo-hembra":hembra};
+const goldVessels:Record<Vessel,string>={"kettle-low":threeFingers(goldLow),"kettle-high":threeFingers(goldHigh),"bongo-macho":goldMacho,"bongo-hembra":goldHembra};
 export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
@@ -119,7 +124,8 @@ export class LiveSet{
   readonly problems=new Map<Voice,string>();
   /** The first half second of the pressure of a piece's latest stroke [FS]. */
   heard?:(piece:Piece,pressure:Float32Array,frame:number)=>void;
-  constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1){
+  constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1,readonly gold=false){
+    if(gold&&station==="kit")throw new Error("The live kit has no gold assembly.");
     if(atmosphere==="helium"&&station!=="timpani")throw new Error("Only the kettles can run in helium at this time step.");
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
     this.player=technique(station,{
@@ -155,6 +161,12 @@ export class LiveSet{
   /** Keep the actual grant and hot-plug listener alive between stations.
    * Held gestures belong to the previous instrument and end with it. */
   inherit(previous:LiveSet){
+    // Rebuilding the same drums changes the head or gas, not the hand
+    // pressure chosen on the panel. Keys and fingers still release.
+    if(this.station===previous.station&&this.station!=="kit"){
+      this.damp(previous.panel.damping);
+      if(previous.manual)this.press(previous.manual);
+    }
     if(!previous.midi)return;
     this.midi=previous.midi;previous.midi=undefined;
     this.midi.target.set=this;this.authorized=previous.authorized;
@@ -265,7 +277,7 @@ export class LiveSet{
       const airReach=fill==="helium"?undefined:detail.pieces[piece].airReach??undefined;
       const lane=new KitLane(mix,off?"snare-off":piece,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
         scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach},
-        ...(vessel(piece)?{description:vessels[piece],gasRecord}:{cards:off?{}:cards[piece]}),
+        ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
       const l:Lane={lane,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};this.lanes.set(piece,l);
       lane.onField=f=>{

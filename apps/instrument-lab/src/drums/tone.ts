@@ -3,6 +3,16 @@ const RATE=48000;
 /** Level [dB, any reference] at each of `hz`, Hann window over everything after the blow itself. */
 export type Tone={hz:Float64Array;db:Float64Array;peaks:{hz:number;db:number}[]};
 
+/** A reference for a single change of head or atmosphere. Keep at most
+ * one ordinary-air stroke and one other gas per head, newest first. */
+export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium"}>(past:T[],now:T){
+  const before=past.find(t=>t.gold!==now.gold?t.atmosphere===now.atmosphere:
+    now.atmosphere!==1&&t.atmosphere===1);
+  const keep=past.filter(t=>t.gold!==now.gold||t.atmosphere===1&&now.atmosphere!==1);
+  past.splice(0,past.length,now,...keep);
+  return before;
+}
+
 /** Octave centres in the comparison, in Hz. A missing or outlying
  * octave breaks the range, even if higher bands agree again. */
 export function matchedBands(bandsDb:Record<string,number>){

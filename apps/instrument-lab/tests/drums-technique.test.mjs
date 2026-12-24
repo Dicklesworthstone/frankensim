@@ -4,9 +4,23 @@ import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
 import {Bearing,driveOf,effort,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
+import {compareHeads} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
+
+test("The blue trace changes either the head or its atmosphere, never both",()=>{
+  const past=[],film={gold:false,atmosphere:1},metal={gold:true,atmosphere:1};
+  const light={gold:true,atmosphere:"helium"},plastic={gold:false,atmosphere:"helium"};
+  assert.equal(compareHeads(past,film),undefined);
+  assert.equal(compareHeads(past,light),undefined);
+  assert.equal(compareHeads(past,plastic),light);
+  assert.equal(compareHeads(past,light),plastic);
+  assert.equal(compareHeads(past,metal),film);
+  assert.equal(compareHeads(past,light),metal);
+  assert.equal(compareHeads(past,{gold:true,atmosphere:4}),metal);
+  assert.equal(compareHeads(past,film),metal);
+});
 
 test("Snare coils share the nearest row and bend between the nodes, pinned one cell beyond each end",()=>{
   const h=.02,bend=Float32Array.of(1,4,-2);
