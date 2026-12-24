@@ -7,7 +7,7 @@ import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/dru
 import {RINGS,SPOKES} from "../src/drums/set";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {brightness,transform} from "../src/drums/plots";
-import {LiveSet} from "../src/drums/live";
+import {LiveSet,type Hit} from "../src/drums/live";
 
 test("faster cymbals changes only ride and hat spacing and preserves the playing controls",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
@@ -21,6 +21,23 @@ test("faster cymbals changes only ride and hat spacing and preserves the playing
   assert.deepEqual(grids(),before);
   assert.equal(kit.panel.wires,false);
   assert.equal(kit.manual,12);
+});
+
+test("a shorter cymbal time step keeps the heard attacks, grids and initial pedal pressure",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
+  kit.fastCymbals=true;
+  Object.defineProperty(kit,"soundingFrame",{value:900});
+  const hit=(piece:Hit["piece"],frame:number)=>({piece,frame,x:.04,y:0,v:2} as Hit);
+  kit.hits.push(hit("snare",100),hit("crash",210),hit("splash",280),hit("ride",950));
+  assert.equal(kit.phrase().trial,undefined,"a queued ride must not offer a trial");
+  kit.hits.splice(3,0,hit("hihat",495),hit("ride",800));
+  const {live,trial,count}=kit.phrase();
+  assert.equal(count,5);
+  assert.equal(trial!.at,395);
+  assert.deepEqual(live.tracks.map(t=>t.reduction.slowestClockHz),[16000,24000,48000,48000,24000]);
+  assert.equal(live.tracks[1]!.hihatPedal!.initialForceN,80);
+  assert.deepEqual(trial!.request,{...live,tracks:live.tracks.map(t=>
+    t.piece==="snare"?t:{...t,reduction:{...t.reduction,slowestClockHz:48000}})});
 });
 
 test("omitting cymbal peak searches leaves every plotted bin unchanged",()=>{

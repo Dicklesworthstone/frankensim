@@ -918,32 +918,53 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
   note.textContent=`Hear up to 24 strikes from the last two seconds of playing on this setup. ${changes} Earlier ringing is left out. Listen through half a second of decay. A new strike stops the calculation.`;
   bar.className="bodyTools replays";status.role="status";
   const idle="Solve last strokes";action.textContent=idle;
+  const compare=document.createElement("button");
+  compare.textContent="Double the cymbal rate";compare.type="button";
   bar.append(action);box.append(title,note,bar,status);
   let worker:Worker|undefined,timer=0;
   function stop(message:string){
     if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
-    clearTimeout(timer);action.textContent=idle;status.textContent=message;
+    clearTimeout(timer);action.textContent=idle;compare.disabled=false;status.textContent=message;
   }
   l.clearPhrase=()=>{
-    if(worker||bar.childElementCount>1||status.textContent){stop("");bar.replaceChildren(action);}
+    if(worker||bar.childElementCount>1||status.textContent){
+      stop("");bar.replaceChildren(action);compare.onclick=null;box.replaceChildren(title,note,bar,status);
+    }
   };
-  action.onclick=()=>{
-    if(worker){stop("Stopped.");return;}
-    l.clearPhrase?.();l.stopGrid?.();
+  function solve(take:ReturnType<LiveSet["phrase"]>,baseline?:Float32Array){
     try{
-      const take=l.phrase();
-      worker=take.worker;action.textContent="Stop";status.textContent="Starting…";
+      const trial=take.trial;
+      worker=l.solvePhrase(baseline&&trial?trial.request:take.live);
+      action.textContent="Stop";compare.disabled=true;status.textContent="Starting…";
       timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
       worker.onerror=e=>stop(e.message||"Could not solve these strokes.");
       worker.onmessage=({data:m})=>{
         if(m.type==="solving")status.textContent="Solving "+liveNames[m.piece==="snare-off"?"snare":m.piece as Piece]+"…";
         if(m.type==="error")stop(m.message);
         if(m.type==="phrase"){
-          stop(`${take.count} ${take.count===1?"strike":"strikes"} · live grids · 48 kHz`);
-          bar.append(listen(l.station,m.samples));
+          const count=`${take.count} ${take.count===1?"strike":"strikes"}`;
+          if(!trial){
+            stop(`${count} · live grids · 48 kHz`);
+            bar.append(listen(l.station,m.samples));
+          }else if(!baseline){
+            stop(`${count} · The hi-hat and ride use 24,000 steps per second. Try 48,000 on the same strokes. Allow up to two minutes.`);
+            bar.append(listen("24 kHz solve",m.samples),compare);
+            compare.onclick=()=>solve(take,m.samples);
+          }else{
+            stop(`${count} · Only the hi-hat and ride take smaller time steps. Both versions play at 48 kHz.`);
+            compare.onclick=null;bar.replaceChild(listen("48 kHz solve",m.samples),compare);
+            const bands=bandTable([["24 kHz",baseline.subarray(trial.at)],["48 kHz",m.samples.subarray(trial.at)]]);
+            bands.caption!.textContent="Mix · 250 ms from the first hi-hat or ride stroke · power above 30 Hz";
+            box.append(bands);
+          }
         }
       };
     }catch(e){stop(String(e));}
+  }
+  action.onclick=()=>{
+    if(worker){stop("Stopped.");return;}
+    l.clearPhrase?.();l.stopGrid?.();
+    try{solve(l.phrase());}catch(e){stop(String(e));}
   };
   return box;
 }

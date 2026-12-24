@@ -383,11 +383,19 @@ export class LiveSet{
       tracks.push({...this.assembly(p),events,
         hihatPedal:p==="hihat"?{initialForceN:this.loadOn(p,start)}:undefined});
     }
+    const live={type:"phrase",tracks,frames:end-start,compiled:this.compiled};
+    // Both passes use the same snapshot, even if the pedal has since moved.
+    // Keep the grid and 48 kHz output fixed. Halve only the integration step.
+    const cymbal=(p:string)=>p==="hihat"||p==="ride";
+    const first=hits.find(h=>cymbal(h.piece));
+    const trial=first&&{at:first.frame-start,request:{...live,tracks:tracks.map(t=>
+      cymbal(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:48000}}:t)}};
+    return {live,trial,count:hits.length};
+  }
+  solvePhrase(request:ReturnType<LiveSet["phrase"]>["live"]){
     const worker=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"kit-replay"});
-    try{
-      worker.postMessage({type:"phrase",tracks,frames:end-start,compiled:this.compiled});
-      return {worker,count:hits.length};
-    }catch(e){worker.terminate();throw e;}
+    try{worker.postMessage(request);return worker;}
+    catch(e){worker.terminate();throw e;}
   }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
