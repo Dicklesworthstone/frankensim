@@ -559,10 +559,12 @@ def schedule(soaked=False, *, phrased=False):
         cursor += 0.32
         for i, row in enumerate(rows):
             midi, bar = int(row["midi"]), int(row["bar"])
-            # Park drops four answers into the bass. Keep the source
+            # Park drops three answers into the bass. Keep the source
             # edition intact. The new register changes the fingering,
-            # lip, wind and approach from the preceding note.
-            if phrased and (j, float(row["start"])) in ((2, 42.25), (2, 44.25), (4, 25), (4, 99.5)):
+            # lip, wind and approach from the preceding note. The low F
+            # heard under the F5 of Bourrée bar 13 is the room, still
+            # ringing with the note that opened the bar.
+            if phrased and (j, float(row["start"])) in ((2, 42.25), (2, 44.25), (4, 99.5)):
                 midi -= 12
             if phrased and j == 2 and float(row["start"]) == 43.5:
                 # Park keeps the first G sharp up with the two high Cs.
@@ -1688,11 +1690,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 if 0 < end - clock <= 0.080 * RATE:
                     tongue = 0.32
             if phrased and (j, b) == (3, 8) and lead_in < clock and t < resolution:
-                # Hold the lower octave vent open through D–E. Switching
-                # to the half-hole on each D briefly interrupts the upper
-                # register. Only the two lower keys alternate in the trill.
-                if m == 74:
-                    pads = (1 << 2) | (1 << 18) | (7 << 20)
+                # D keeps its half-hole and E its octave key. With the
+                # octave key held through both, D is this oboe's D sharp.
                 blend = max(0, min(1, (clock - lead_in - 0.05 * RATE) / (0.25 * RATE),
                                     (resolution - clock) / (0.10 * RATE)))
                 sec = clock / RATE
@@ -1769,8 +1768,10 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     # Slur A down to D. Close the low B pad and leave
                     # the F vent up until the other keys have travelled.
                     # Settle the jaw and breath together on the long tube.
+                    # The arched reed of the intake player jumps an octave
+                    # with that vent up: there all fingers fall together.
                     pads &= ~(1 << 21)
-                    if clock < t:
+                    if clock < t and not intake:
                         pads |= 1 << 15
                     carry = ease((0.12 - (clock - t) / RATE) / 0.09)
                     pressure += (6860 - pressure) * carry
