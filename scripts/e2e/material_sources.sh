@@ -168,6 +168,8 @@ run() {
   return 1
 }
 
+# A misplaced suite flag must not silently launch the full pack suite.
+if (( $# > 1 )); then usage; exit 2; fi
 case "${1:---check}" in
   --list) list_cases ;;
   --check) check ;;
