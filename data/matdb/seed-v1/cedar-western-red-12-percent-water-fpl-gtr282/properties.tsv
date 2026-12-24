@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	handbook	Western red cedar at 12 percent moisture content (water by mass of the ovendry wood), specific gravity 0.33 in that table	Table 4-7, p. 4-16, computed from equation 4-17, p. 4-13, at 24 C; its change with temperature from p. 4-14	Only for heat across the grain, as through a board; along the grain wood conducts 1.5 to 2.8 times as much (p. 4-13). k = G (0.1941 + 0.004064 x) + 0.01864 with x = 12, 0.0988 W/(m K) at 24 C, printed as 0.10. The handbook says that conductivity rises by about 2 to 3 percent per 10 C; this card takes 2.5 and keeps to 0 to 50 C, a range chosen by this repository. The table warns that actual conductivities may vary by as much as 20 percent and that its specific gravities are not species averages.
+curve	conductivity	handbook	thermal_conductivity	temperature	K	W/m/K	273.15:0.09286,323.15:0.10521	linear
+uncertainty	conductivity	relative	0.2	1	not-given	-
+validity	conductivity	temperature	273.15	323.15	K

@@ -5436,3 +5436,35 @@ hardly counts.
 ```bash
 cargo run -p xtask -- matdb-catalog --search eiermann --property thermal-conductivity --at temperature=323.15
 ```
+
+## Wood across the grain
+
+Seven cards of `thermal-conductivity` alone, for heat through a board of wood at 12
+percent moisture content (water by mass of the dry wood). The older `*-fpl-gtr282` cards hold the same quantity as
+`thermal-conductivity-transverse` at 24 C only, which a slab cannot use.
+
+| Bundle | Wood | 0 to 50 C, W/(m K) | At 24 C |
+| --- | --- | ---: | ---: |
+| [`cedar-western-red-12-percent-water-fpl-gtr282`](cedar-western-red-12-percent-water-fpl-gtr282/manifest.tsv) | Western red cedar | 0.093 to 0.105 | 0.099 |
+| [`douglas-fir-12-percent-water-fpl-gtr282`](douglas-fir-12-percent-water-fpl-gtr282/manifest.tsv) | Douglas fir, coast | 0.134 to 0.152 | 0.143 |
+| [`maple-sugar-12-percent-water-fpl-gtr282`](maple-sugar-12-percent-water-fpl-gtr282/manifest.tsv) | Sugar maple | 0.168 to 0.191 | 0.179 |
+| [`oak-northern-red-12-percent-water-fpl-gtr282`](oak-northern-red-12-percent-water-fpl-gtr282/manifest.tsv) | Northern red oak | 0.166 to 0.188 | 0.177 |
+| [`pine-eastern-white-12-percent-water-fpl-gtr282`](pine-eastern-white-12-percent-water-fpl-gtr282/manifest.tsv) | Eastern white pine | 0.102 to 0.116 | 0.109 |
+| [`pine-loblolly-southern-12-percent-water-fpl-gtr282`](pine-loblolly-southern-12-percent-water-fpl-gtr282/manifest.tsv) | Loblolly pine, a southern pine | 0.141 to 0.160 | 0.150 |
+| [`spruce-white-12-percent-water-fpl-gtr282`](spruce-white-12-percent-water-fpl-gtr282/manifest.tsv) | White spruce | 0.102 to 0.116 | 0.109 |
+
+They come from Table 4-7 and equation 4-17 of the
+[Wood Handbook of 2021](https://research.fs.usda.gov/download/treesearch/62243.pdf), which
+says that actual wood may differ by as much as 20 percent; the cards state that
+uncertainty. The handbook gives 2 to 3 percent more per 10 C; the cards take 2.5.
+Ovendry wood conducts 16 to 18 percent less, and along the grain wood conducts 1.5 to
+2.8 times as much. Two woods that NIST measured (SRD 81, white pine of 346 kg/m3 and
+mahogany of 499) lie within 2 percent of the same equation for dry wood; they rise by
+1.6 percent per 10 C.
+
+The older cards take their specific gravity from chapter 5, not from this table, so
+their numbers lie 2 to 5 percent below these.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search 12-percent-water --property thermal-conductivity --at temperature=293.15
+```
