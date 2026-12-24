@@ -59,20 +59,23 @@ body.live #vectors{visibility:hidden}
 #comparison td:last-child{text-wrap:balance}
 #desk #midi:empty{display:none}
 #tone{width:100%;height:150px;flex:none}
-#desk #impact summary{color:var(--brass)}
+#desk :is(#impact,#gridTrial) summary{color:var(--brass)}
+#gridTrial>button,#gridTrial .bands,#gridTrial .replays{margin-top:8px}
+#gridTrial>button{font-size:13px;min-height:36px;color:var(--brass);border-color:#785f3c}
+#gridTrial p:empty{display:none}
 #impact canvas{display:block;width:100%;margin:6px 0}
 #impact div{display:flex;align-items:center;gap:12px}
 #impact button,#repeatStroke{min-width:108px;font-size:13px;padding:6px;color:var(--brass);border-color:#785f3c}
 #repeatStroke{white-space:normal;min-height:38px}
 #repeatStroke:disabled{opacity:.5}
 #impact input{min-width:0;flex:1;min-height:32px;accent-color:var(--brass)}
-#replayStrike{flex:0 0 auto}
-#replayStrike:empty{display:none}
-#replayStrike button{flex:1;color:var(--brass);border-color:#785f3c;padding-inline:7px}
-#replayStrike button+button{color:#9adbea;border-color:#476b76}
-#replayStrike button::before{content:"";border:5px solid transparent;border-right:0;border-left:8px solid currentColor}
-#replayStrike button:hover,#replayStrike button[aria-pressed=true]{background:#273337;border-color:currentColor}
-#replayStrike button[aria-pressed=true]::before{border:0;width:9px;height:10px;background:linear-gradient(90deg,currentColor 25%,transparent 25% 38%,currentColor 38% 62%,transparent 62% 75%,currentColor 75%)}
+.replays{flex:0 0 auto}
+.replays:empty{display:none}
+.replays button{flex:1;color:var(--brass);border-color:#785f3c;padding-inline:7px}
+.replays button+button{color:#9adbea;border-color:#476b76}
+.replays button::before{content:"";border:5px solid transparent;border-right:0;border-left:8px solid currentColor}
+.replays button:hover,.replays button[aria-pressed=true]{background:#273337;border-color:currentColor}
+.replays button[aria-pressed=true]::before{border:0;width:9px;height:10px;background:linear-gradient(90deg,currentColor 25%,transparent 25% 38%,currentColor 38% 62%,transparent 62% 75%,currentColor 75%)}
 #pads output{font:12px var(--mono);color:var(--brass);min-width:58px}
 body.live :is(#views,#features,#recital,.mast,footer){display:none}
 #desk #bearing{font:12px/1.4 var(--mono);color:#a6e0d5;font-variant-numeric:tabular-nums}

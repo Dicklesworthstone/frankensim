@@ -95,11 +95,14 @@ export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 /** Dry air at the given pressure [atm], or pure helium at one atmosphere. */
 export type Atmosphere=number|"helium";
 export type Impact={grid:KitReady;burst:KitBurst};
+export type GridStrike={samples:Float32Array;points:number;rate:number;peak:number};
 export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;
   pair?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}};
 
 export class LiveSet{
   private mix?:LiveMix;
+  private compiled?:WebAssembly.Module;
+  clearTrial?:()=>void;
   private context?:AudioContext;
   private master?:GainNode;
   private monitor?:GainNode;
@@ -254,6 +257,7 @@ export class LiveSet{
    * the snare, preserving the other instruments and the pedal load. */
   wires(on:boolean){
     if(this.closed||this.station!=="kit"||this.panel.wires===on)return;
+    this.clearTrial?.();
     this.panel.wires=on;
     const old=this.lanes.get("snare");
     if(!old||!this.mix)return;
@@ -266,19 +270,38 @@ export class LiveSet{
     });
     this.change();this.draw();
   }
+  private assembly(piece:Voice){
+    const fill=this.atmosphere;
+    const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
+    const off=piece==="snare"&&!this.panel.wires;
+    // The first nonuniform cavity modes in helium lie above the 900 Hz
+    // live air cutoff. Retain the kettle description's full 1400 Hz.
+    const {scale,clockHz,airReach}=detail.pieces[piece];
+    return {piece:off?"snare-off" as const:piece,scale,
+      reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
+      ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]})};
+  }
+  /** The page owns this short-lived worker so it can interrupt even a
+   * synchronous grid build. The live workers keep their instrument states. */
+  compare(hit:Hit){
+    const {piece,x,y,v,pair,frame}=hit;
+    // Keep the wire settling and cavity assembly small enough for one browser.
+    const finer=vessel(piece)?1.2:piece.startsWith("tom-")?1.4:piece==="snare"?4:2;
+    const w=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"compare-grids"});
+    try{
+      w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,
+        pair:pair&&{x:pair.x,y:pair.y,v:pair.v,at:pair.frame-frame}});
+      return w;
+    }catch(e){w.terminate();throw e;}
+  }
   private async prepare(mix:LiveMix,voices:Voice[]){
     const compiled=await engine;
     if(this.closed)return;
-    const fill=this.atmosphere;
-    const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
+    this.compiled=compiled;
     await Promise.all(voices.map(async piece=>{
-      const off=piece==="snare"&&!this.panel.wires;
-      // The first nonuniform cavity modes in helium lie above the 900 Hz
-      // live air cutoff. Retain the kettle description's full 1400 Hz.
-      const airReach=fill==="helium"?undefined:detail.pieces[piece].airReach??undefined;
-      const lane=new KitLane(mix,off?"snare-off":piece,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:true,
-        scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach},
-        ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]}),
+      const {piece:name,scale,...setup}=this.assembly(piece);
+      const lane=new KitLane(mix,name,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:true,
+        scales:[scale],...setup,
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
       const l:Lane={lane,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};this.lanes.set(piece,l);
       lane.onField=f=>{
@@ -350,14 +373,6 @@ export class LiveSet{
       const h=this.hits[i]!;
       if(!h.repeat)continue;
       if(h.frame>=now)this.hits.splice(i,1);
-      else if(h.pair&&h.pair.frame>=now){
-        // A refill bisecting a two-finger stroke must carry the second
-        // tip over the boundary, even if the roll has just ended.
-        const {x,y,frame}=h.pair,p=h.piece as Voice;
-        const carry=scores.get(p)??[];
-        carry.push({x,y,frame,speed:h.v,takeId:h.frame});
-        scores.set(p,carry);
-      }
     }
     this.trim();
     for(const hit of this.player.score(now,now+48000)){
@@ -409,17 +424,14 @@ export class LiveSet{
     const kind=driveOf(piece,limb,input.twoPads),launch=prepare(kind,effort(kind,input.speed));
     const x=u*r.radius,y=v*r.radius,speed=launch.end.speed;
     if(!(speed>0))return;
+    this.clearTrial?.();
     this.stopReplay?.();
     const other=input.twoPads?secondPad(x,y,r.radius,frame):undefined;
-    const send=(x:number,y:number,frame:number,takeId?:number)=>{
-      if(score){
-        const event={x,y,speed,frame,takeId};
-        score.push(event);
-      }else l.lane.strike(x,y,speed,frame,takeId);
-    };
-    // Both fingertips belong to the same capture, starting with the first touch.
-    send(x,y,frame,frame);
-    if(other)send(other.x,other.y,other.frame,frame);
+    // A score refill can replace a gesture until the first contact lands.
+    // From there the worker holds the second contact on the same time axis.
+    const second=other&&{x:other.x,y:other.y,offset:other.frame-frame};
+    if(score)score.push({x,y,speed,frame,takeId:frame,second});
+    else l.lane.strike(x,y,speed,frame,frame,second);
     const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
     this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair,command:input});
     if(score)return;
@@ -537,6 +549,7 @@ export class LiveSet{
       ||[...this.forces.values(),...this.wrists.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){
+    this.clearTrial?.();
     this.stopReplay?.();
     this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
     for(const l of this.lanes.values())l.lane.dispose();

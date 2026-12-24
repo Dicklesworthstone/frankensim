@@ -65,7 +65,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     radius() { return 0.2; }
     surfaceXY() { return new Float32Array([0, 0]); }
     surfaceH() { return 0.01; }
-    info() { return JSON.stringify({ piece: this.name,
+    info() { return JSON.stringify({ piece: this.name, rate: 48000,
       bodies: [{ name: this.name }, { name: "striker" },
         { name: this.name === "hihat" ? "hi-hat bottom 14" : "snare 14x6 resonant", nodes: 2, h: .02, facing: this.name === "hihat" ? 1 : -1 },
         ...(this.name === "snare" ? [{ name: "wire -1" }, { name: "wire 0" }] : [])],
@@ -125,6 +125,39 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     },
   };
 }
+
+test("grid comparison starts both solves at rest with the same two contacts and receiver", async () => {
+  const k = await kit();
+  await k.send({ type: "compare", piece: "snare", cards: { strandLoadPerM: .09 }, scale: 8, finer: 4,
+    reduction: { slowestClockHz: 16000, airReach: 9 }, x: .04, y: 0, v: 2, pair: { at: 96, x: .06, y: 0, v: 2 } });
+  const [live, fine] = k.instances.slice(-2);
+  assert.deepEqual(live!.inputs, [.09, undefined, 16000, 9]);
+  assert.deepEqual(fine!.inputs, [.09, undefined, undefined, undefined]);
+  assert.deepEqual([live!.scale, fine!.scale], [8, 4]);
+  assert.ok(live!.freed && fine!.freed && !k.live!.freed);
+  const result = k.messages.at(-1);
+  assert.equal(result.type, "trial");
+  assert.equal(result.results.length, 2);
+  for (const { samples } of result.results) {
+    assert.equal(samples.length, 24000);
+    assert.equal(samples[95], .5);
+    assert.equal(samples[96], 1);
+    assert.equal(samples[23999], 1);
+  }
+});
+
+test("a running worker receives both pads before it can step past the second one", async () => {
+  for (const frame of [512, 1]) {
+    const k = await kit({ aheadFrames: 30000, waitForInput: true, gain: undefined, hihatPedal: undefined });
+    if (frame === 512) k.clock(); // live clock, enough horizon to render immediately
+    await k.send({ type: "strike", frame, takeId: frame, x: 0, y: 0, speed: 2, second: { x: .018, y: 0, offset: 96 } });
+    k.clock(); // frame 1 was already late when the clock opened
+    const take = k.messages.find(m => m.type === "take");
+    assert.equal(take.id, frame);
+    assert.equal(take.samples[95], .5);
+    assert.equal(take.samples[96], 1);
+  }
+});
 
 test("a two-finger take includes the first 96 frames and both physical landings", async () => {
   const k = await kit({ aheadFrames: 25000, waitForInput: true });

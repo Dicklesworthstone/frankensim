@@ -5,7 +5,8 @@
 // stay sample-aligned. The clock comes from the mixer's ticks, each advanced by the time it
 // waited in this Worker's queue, so a busy Worker still knows when it is late (it then steps
 // ahead and counts skippedFrames and lateEvents). Events (a stroke, a key) carry the frame they
-// act on; an event without one acts on the next rendered sample. A sequence repeats a list of
+// act on. The engine receives the actual landing frame as the second argument to apply,
+// so a linked contact can follow it even after a delay. A sequence repeats a list of
 // events every `loopFrames`, starting at `startFrame`.
 //
 // While the engine reports itself idle (a silent drum is not stepped) nothing is rendered and
@@ -240,7 +241,7 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
           hole = resume > next;
           while (queue.length && queue[0].frame !== undefined && queue[0].frame < resume) {
             stats.lateEvents += 1;
-            engine.apply(queue.shift());
+            engine.apply(queue.shift(), resume);
           }
           next = resume;
         }
@@ -259,7 +260,7 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
         while (queue.length && (queue[0].frame === undefined || queue[0].frame <= next)) {
           const e = queue.shift();
           if (e.frame !== undefined && e.frame < next) stats.lateEvents += 1;
-          engine.apply(e);
+          engine.apply(e, next);
         }
         let n = BLOCK;
         if (queue.length && queue[0].frame !== undefined) n = Math.max(1, Math.min(n, Math.round(queue[0].frame) - next));

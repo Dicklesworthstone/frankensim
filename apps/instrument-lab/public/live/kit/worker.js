@@ -47,7 +47,8 @@
 //       benchMs      the speed is measured over this much of one stroke (default 112 ms). A piece that costs
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
-//   {type:'strike', x, y, speed, frame?, takeId?}   x, y metres from the centre, speed m/s
+//   {type:'strike', x, y, speed, frame?, takeId?, second?:{x,y,offset}}   metres, m/s, offset in samples after contact
+//   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, ...}  isolated worker only
 //       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
 //                    Multiple contacts of one stroke share the id and the first contact's onset.
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
@@ -303,10 +304,46 @@ function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refus
   throw new Error(refused.length ? refused[refused.length - 1].message : 'No grid was asked for.');
 }
 
+// Run one isolated gesture on a private worker, without a live clock, skipped
+// samples or a monitor correction. Both instruments start unloaded, at rest.
+async function compareGrids(m) {
+  await init({ module_or_path: m.compiled ?? await fetch(new URL('./engine_bg.wasm', import.meta.url)) });
+  const results = [], sensitivity = pressureGain();
+  for (const [scale, reduction] of [[m.scale, m.reduction], [m.finer, {}]]) {
+    const grid = results.length;
+    post({ type: 'building', grid });
+    const p = makePiece(m.piece, scale, m.gasRecord, undefined, undefined, undefined, m.description, m.cards, reduction);
+    try {
+      const samples = new Float32Array(24000);
+      let peak = 0, next = 0;
+      p.strike(m.x, m.y, m.v);
+      for (let at = 0; at < samples.length;) {
+        if (at >= next) {
+          post({ type: 'solving', grid, at });
+          next += 4800;
+        }
+        if (at === m.pair?.at) p.strike(m.pair.x, m.pair.y, m.pair.v);
+        const end = m.pair?.at > at ? m.pair.at : samples.length;
+        const n = Math.min(128, samples.length - at, end - at);
+        samples.set(p.render(n, sensitivity), at);
+        peak = Math.max(peak, p.force());
+        at += n;
+      }
+      if (!Number.isFinite(peak) || !samples.every(Number.isFinite)) throw new Error('The strike did not yield a finite result.');
+      results.push({ samples, peak, points: p.surfaceXY().length / 2, rate: JSON.parse(p.info()).rate });
+    } finally {
+      p.free();
+    }
+  }
+  post({ type: 'trial', results }, results.map(r => r.samples.buffer));
+}
+
 self.onmessage = async (event) => {
   const m = event.data || {};
   try {
-    if (m.type === 'init') {
+    if (m.type === 'compare') {
+      await compareGrids(m);
+    } else if (m.type === 'init') {
       // Monitoring faders need the original bytes to check their calibration.
       const wasm = m.gain === undefined && m.compiled ? m.compiled : await fetch(new URL('./engine_bg.wasm', import.meta.url));
       gain = pressureGain(m.gain);
@@ -386,13 +423,17 @@ self.onmessage = async (event) => {
       }
       const engine = {
         idle: () => waitingForStrike || piece.asleep(),
-        apply: (e) => {
+        apply: (e, actualFrame) => {
           waitingForStrike = false;
           if ('pedalForceN' in e) {
             piece.setPedalForce(e.pedalForceN, e.transitionSeconds);
             if (!burst?.takeId) burst = null;
           } else {
             piece.strike(e.x, e.y, e.speed);
+            // Enqueue before this turn renders a block. A second message can
+            // arrive a whole block late. Keep the spacing even on a late first hit.
+            if (e.second) lane.event({ x: e.second.x, y: e.second.y, speed: e.speed,
+              frame: actualFrame + e.second.offset, takeId: e.takeId });
             const continuing = take && take.id === e.takeId;
             if (handOver || !(e.takeId > 0)) take = null;
             else if (take?.id !== e.takeId) {
@@ -400,7 +441,7 @@ self.onmessage = async (event) => {
             }
             // A second fingertip in this same take belongs on the original time axis.
             if (!continuing && bursts && (fieldEvery !== Infinity || fieldFrames > 0)) {
-              burst = { frames: [], since: 0, frame: lane ? lane.frame : 0, takeId: take?.id,
+              burst = { frames: [], since: 0, frame: actualFrame, takeId: take?.id,
                 forceN: new Float32Array(BURST_N) };
             }
           }
@@ -493,7 +534,7 @@ self.onmessage = async (event) => {
     } else if (!piece || !lane) {
       return;
     } else if (m.type === 'strike') {
-      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed, takeId: m.takeId });
+      lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, x: m.x, y: m.y, speed: m.speed, takeId: m.takeId, second: m.second });
     } else if (m.type === 'pedal') {
       lane.event({ frame: Number.isFinite(m.frame) ? m.frame : undefined, pedalForceN: m.forceN, transitionSeconds: m.transitionSeconds });
     } else if (m.type === 'sequence') {

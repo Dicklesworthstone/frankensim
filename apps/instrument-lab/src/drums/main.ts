@@ -10,7 +10,7 @@ import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readi
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Hit,type Impact,type Station} from "./live";
+import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
 import type {Articulation} from "./technique";
 import {compareHeads,comparePedal,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
@@ -771,6 +771,53 @@ function bandTable(rows:[string,Float32Array][]){
   }
   return table;
 }
+/** Repeat just this impact on two grids. No earlier ringing, foot or hand load. */
+function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButtonElement){
+  const box=document.createElement("details"),title=document.createElement("summary"),note=document.createElement("p");
+  const action=document.createElement("button"),status=document.createElement("p"),result=document.createElement("div");
+  box.id="gridTrial";box.hidden=true;title.textContent="Compare this strike on a finer grid";
+  status.role="status";action.type="button";
+  box.append(title,note,action,status,result);
+  let worker:Worker|undefined,timer=0;
+  function stop(message:string){
+    if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
+    clearTimeout(timer);status.textContent=message;action.textContent="Solve both grids";
+  }
+  function clear(){box.hidden=true;stop("");result.replaceChildren();}
+  l.clearTrial=clear;
+  function show(hit:Hit){
+    clear();box.hidden=false;
+    const {piece,pair}=hit;
+    const name=piece==="snare"?"Snare, wires "+(l.panel.wires?"on":"off"):piece==="hihat"?"Open hi-hat":names[piece];
+    const medium=l.station==="kit"?"":` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`;
+    note.textContent=`${name}${medium} · ${hit.v.toFixed(2)} m/s${pair?" · two pads":""}. Both start at rest with no hand or pedal pressure. The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
+    action.onclick=()=>{
+      if(worker){stop("Stopped.");return;}
+      try{worker=l.compare(hit);}catch(e){stop(String(e));return;}
+      result.replaceChildren();action.textContent="Stop comparison";status.textContent="Starting…";
+      timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
+      worker.onerror=e=>stop(e.message||"Could not start the comparison.");
+      worker.onmessage=({data:m})=>{
+        const grid=m.grid?"finer grid":"live grid";
+        if(m.type==="building")status.textContent=`Preparing the ${grid}…`;
+        if(m.type==="solving")status.textContent=`Solving the ${grid} · ${Math.round(m.at/240)}%`;
+        if(m.type==="error")stop(m.message);
+        if(m.type!=="trial")return;
+        const [a,b]=m.results as [GridStrike,GridStrike];
+        const summary=(g:GridStrike)=>`${g.points} points · ${g.rate/1000} kHz · ${g.peak.toFixed(1)} N peak`;
+        const energy=(g:GridStrike)=>g.samples.reduce((sum,x)=>sum+x*x,0);
+        const delta=10*Math.log10(energy(b)/energy(a));
+        stop(Number.isFinite(delta)?`Finer grid · ${delta>0?"+":""}${delta.toFixed(1)} dB over the first half second at the same gain.`:"No level ratio for a silent stroke.");
+        const sizes=document.createElement("p"),buttons=document.createElement("div");
+        sizes.append(`Live · ${summary(a)}`,document.createElement("br"),`Finer · ${summary(b)}`);
+        buttons.className="bodyTools replays";
+        buttons.append(listen("live grid",a.samples),listen("finer grid",b.samples));
+        result.append(sizes,bandTable([["Live",a.samples],["Finer",b.samples]]),buttons);
+      };
+    };
+  }
+  return {box,show};
+}
 /** The tones of the latest stroke, from its first half second. */
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
@@ -780,11 +827,11 @@ function hear(station:Station,l:LiveSet){
     :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
   const review=document.createElement("div");
-  review.className="bodyTools";review.id="replayStrike";
+  review.className="bodyTools replays";review.id="replayStrike";
   const listen=(label:string,pressure:Float32Array)=>{
     const b=document.createElement("button");b.type="button";
     b.textContent=`Replay ${label} · ${(pressure.length/RATE).toFixed(2)} s`;
-    b.title="Hear the captured stroke at the current volume, including any samples missed in live play.";
+    b.title="Hear the entire solved stroke at the current volume.";
     pressed(b,false);
     b.onclick=()=>{
       l.replay(pressure,()=>pressed(b,false));
@@ -804,12 +851,12 @@ function hear(station:Station,l:LiveSet){
     again.onclick=()=>l.again(hit);
   };
   offer(repeatable.get(station));
-  const bands=document.createElement("div");
-  desk!.append(again,impact.box,canvas,text,bands,review);
+  const bands=document.createElement("div"),trial=gridTrial(l,listen);
+  desk!.append(again,impact.box,canvas,text,bands,review,trial.box);
   bands.hidden=true;
   l.heard=(hit,pressure,load,snapshot)=>{
     const p=hit.piece,show=l.latest===hit;
-    if(show){impact.show(hit,snapshot);offer(hit);}
+    if(show){impact.show(hit,snapshot);offer(hit);trial.show(hit);}
     const plate=!hollow(p),hat=p==="hihat";
     const tone=plate?{...toneOf(pressure,200,16000,240),peaks:[]}:
       station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);

@@ -345,7 +345,8 @@ export interface LaneWorkerStats {
 }
 
 /** A mechanical command: either a stick impact or a pedal force, never an audio envelope. */
-export type KitAction = { x: number; y: number; speed: number } | { pedalForceN: number; transitionSeconds: number };
+type SecondContact = { x: number; y: number; offset: number };
+export type KitAction = { x: number; y: number; speed: number; second?: SecondContact } | { pedalForceN: number; transitionSeconds: number };
 /** A fixed-score command at an absolute frame of the music; simultaneous commands retain their order. */
 export type KitScoreEvent = { frame: number; takeId?: number } & KitAction;
 /** A key or pedal event of a fixed score (one operation per event; silent lifts a key without a strike). */
@@ -400,8 +401,8 @@ export class KitLane implements AheadLane {
     this.ready = this.lane.ready;
     this.lane.initialize({ piece, ...opts });
   }
-  strike(x: number, y: number, speed: number, frame?: number, takeId?: number): void {
-    this.worker.postMessage({ type: "strike", x, y, speed, frame, takeId });
+  strike(x: number, y: number, speed: number, frame?: number, takeId?: number, second?: SecondContact): void {
+    this.worker.postMessage({ type: "strike", x, y, speed, frame, takeId, second });
   }
   /** Move the shared hi-hat's pull rod without adding a stick stroke or resetting its ringing. */
   pedal(forceN: number, transitionSeconds: number, frame?: number): void {
