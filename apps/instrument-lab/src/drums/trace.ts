@@ -116,9 +116,9 @@ export class Motion{
   private readonly out:Float32Array[];
   private readonly struckFirst:Float32Array[];
   readonly starts:number[];
-  /** Two fingers can share one approach and one force trace. Both landing
-   * samples remain addressable for the score and the surface close-up. */
-  readonly gestures:{first:Stroke;second?:Stroke}[];
+  /** Fingers can share one approach and one force trace. Keep each
+   * landing sample addressable for the score and the surface close-up. */
+  readonly gestures:{first:Stroke;second?:Stroke;third?:Stroke}[];
   private readonly peaks:number[];
   /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
   readonly fastest:number;
@@ -142,11 +142,22 @@ export class Motion{
       ?[this.out[1]!,this.out[0]!]:this.out;
     this.starts=strokes.map(s=>Math.round(s.t*RATE));
     this.gestures=strokes.map(first=>({first}));
-    if(/^bongo/.test(head.piece))for(let i=1;i<strokes.length;i++){
-      const first=strokes[i-1]!,second=strokes[i]!,delay=this.starts[i]!-this.starts[i-1]!;
-      if(first.limb!==second.limb||delay<0||delay>=Math.min(.006*RATE,meta.touch_frames))continue;
-      this.gestures[i-1]=this.gestures[i]={first,second};
-      i++;
+    // The fingers of a single stroke can land in any order. Measure the
+    // whole group from the first arrival so adjacent strokes cannot chain.
+    if(/^bongo/.test(head.piece))for(let i=0;i<strokes.length;i++){
+      const first=strokes[i]!;
+      if(first.limb!=="left"&&first.limb!=="right")continue;
+      const follows=(j:number)=>strokes[j]?.limb===first.limb&&this.starts[j]!>=this.starts[i]!&&
+        this.starts[j]!-this.starts[i]!<Math.min(.006*RATE,meta.touch_frames);
+      if(!follows(i+1))continue;
+      const second=strokes[i+1]!;
+      if(follows(i+2)){
+        this.gestures[i]=this.gestures[i+1]=this.gestures[i+2]={first,second,third:strokes[i+2]!};
+        i+=2;
+      }else{
+        this.gestures[i]=this.gestures[i+1]={first,second};
+        i++;
+      }
     }
     this.peaks=strokes.map((_,stroke)=>{
       const n=meta.touch_frames,base=2*stroke*n;
@@ -275,12 +286,12 @@ export class Motion{
   peakFrame(stroke:number){return this.starts[stroke]!+this.peaks[stroke]!;}
   /** Read the graph's exact ordinate instead of rounding an already rounded score value again. */
   peakForce(stroke:number){return this.contact(stroke,this.peaks[stroke]!)!.force;}
-  /** The two 15 ms recordings overlap. Read the whole gesture from the
-   * first landing, even when the second finger is selected in the score. */
+  /** Overlapping 15 ms recordings share one maximum-force channel.
+   * Follow it from the first landing whichever finger is selected. */
   impact(stroke:number,sample:number){
-    const {first,second}=this.gestures[stroke]!,start=this.starts[first.n]!;
+    const gesture=this.gestures[stroke]!,{first}=gesture,start=this.starts[first.n]!;
     const force=this.contact(first.n,sample-start)?.force??0;
-    return{first,second,start,force,peak:this.peakForce(first.n),peakFrame:this.peakFrame(first.n)};
+    return{...gesture,start,force,peak:this.peakForce(first.n),peakFrame:this.peakFrame(first.n)};
   }
   /** 1 kHz readings: 0 inner contact force [N], 1 cavity pressure [Pa], 2 to 6 energies [J], stored as their roots. */
   private slowly(i:number,column:number){const x=this.slow[i*7+column]!*this.head.scale.slow[column]!;return column<2?x:x*x;}

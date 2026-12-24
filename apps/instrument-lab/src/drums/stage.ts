@@ -195,7 +195,7 @@ function room(parent:T.Group){
 
 /** `sectioned` names the vessel that is cut open towards the camera. */
 export type Look={framing:Framing;gold:Station|false;zoom:number;sectioned:Piece|null;follow?:()=>T.Vector3|undefined};
-type Field={face:Surface;grid?:boolean;speed?:Float32Array;scale?:number;tip?:{x:number;y:number;second?:{x:number;y:number};fraction:number}};
+type Field={face:Surface;grid?:boolean;speed?:Float32Array;scale?:number;tip?:{points:{x:number;y:number}[];fraction:number}};
 export type Presentation={caption:()=>void;field?:Field};
 type Draw=(set:DrumSet,eye:T.Camera)=>void|Presentation;
 
@@ -259,14 +259,16 @@ function overlay(host:HTMLElement,eye:T.Camera){
       for(let j=4;j<RINGS;j+=6)for(let i=0;i<SPOKES;i+=j<10?12:j<16?6:3)marker(j*SPOKES+i);
     }
     if(tip){
-      const {x,y,second,fraction}=tip;
+      const {points,fraction}=tip;
+      let x=0,y=0;
       const pad=(u:number,v:number)=>point.set(u,face.height(Math.hypot(u,v))+face.lift(u,v),-v);
-      for(const p of second?[tip,second]:[tip]){
+      for(const p of points){
+        x+=p.x;y+=p.y;
         const mark=project(pad(p.x,p.y));
         if(mark)push+="M"+xy(mark)+"m-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0";
       }
-      // The solver gives one maximum. Neither site is its sole source.
-      const a=project(second?pad((x+second.x)/2,(y+second.y)/2):pad(x,y));
+      // One maximum across the pads, drawn over their centre.
+      const a=project(pad(x/points.length,y/points.length));
       const b=project(point.clone().addScaledVector(axis,.55*radius));
       const c=project(point.addScaledVector(axis,.55*radius*fraction));
       if(a&&b)guide="M"+xy(a)+"L"+xy(b)+"m-4 0h8";

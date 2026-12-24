@@ -371,12 +371,16 @@ function readout(sample:number){
   const t=transport!,s=current(sample),mo=view==="player"&&s?t.take.motions.get(s.piece):motion();
   plotted=null;
   if(!mo||!s){surface("plot");facts([]);return;}
-  const hit=mo.impact(s.n,sample),{first,second,start,force:f}=hit,peak=unit(hit.peak,"N");
-  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],[second?"Peak at either pad":"Peak force",peak],
+  const hit=mo.impact(s.n,sample),{first,second,third,start,force:f}=hit,peak=unit(hit.peak,"N");
+  const peakName=third?"Peak at any pad":second?"Peak at either pad":"Peak force";
+  const delay=(p:Stroke)=>((mo.starts[p.n]!-start)*1000/RATE).toFixed(2);
+  const stroke:[string,string][]=[["Arrives at",s.v.toFixed(2)+" m/s"],[peakName,peak],
     [second?"Contact span":"In contact",first.contact_ms.toFixed(2)+" ms"],
-    second?["Between pads",((mo.starts[second.n]!-start)/48).toFixed(2)+" ms"]:["Impulse",unit(first.impulse_ns,"N s")]];
+    second&&third?["After first pad",delay(second)+" / "+delay(third)+" ms"]:
+    second?["Between pads",delay(second)+" ms"]:["Impulse",unit(first.impulse_ns,"N s")]];
   if(view==="strike")write("lesson",second?
-    "Two fingertips land in succession. The circles mark both landings. The arrow and graph show the larger force at each instant, measured from the first landing.":
+    (third?"Three fingertips land in one sweep.":"Two fingertips land in succession.")+
+    " The circles mark each landing. From the first contact, the arrow and graph show the strongest pad force at each instant.":
     lessonFor(view,piece,t.take.meta.gold,s.rim!==undefined));
   if(s.rim!==undefined)stroke.splice(1,0,["Shaft off the hoop",(1000*Math.max(0,s.rim)).toFixed(2)+" mm"]);
   if(view==="head"&&/^kettle/.test(piece)){
@@ -408,7 +412,7 @@ function readout(sample:number){
       drive.kind==="thumb"||drive.kind==="finger"||drive.kind==="pair"?["Flexor pull",unit(now.pulls[drive.kind==="thumb"?0:drive.kind==="pair"?2:1]![0],"N")]:
       ["Thumb on shaft",unit(now.support,"N")];
     facts([s.limb==="foot"?indentation(now):lift,force,["Speed at launch",unit(first.v,"m/s")],
-      f>0||after>0&&after<=first.contact_ms?[second?"Larger pad force":"On the surface",unit(f,"N")]:[second?"Peak at either pad":"Peak on the surface",peak]]);
+      f>0||after>0&&after<=first.contact_ms?[second?"Strongest pad force":"On the surface",unit(f,"N")]:[second?peakName:"Peak on the surface",peak]]);
   }else if(view==="wires"||view==="pedal"){
     plotted=readingPlot(mo,0,"N",sample);
     write("plotName",view==="wires"?"Force of the wires on the head":"Force between the cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
@@ -425,7 +429,7 @@ function readout(sample:number){
     facts([["Moving",unit(e(0),"J")],...kept.filter(([,x])=>x>0).map(([k,x]):[string,string]=>[k,unit(x,"J")])]);
   }else{
     plotted=strikePlot(mo,first,sample);
-    const t=second?"two fingers":s.limb==="thumb"?"thumb":tool(s.piece);
+    const t=third?"three fingers":second?"two fingers":s.limb==="thumb"?"thumb":tool(s.piece);
     write("plotName",t[0]!.toUpperCase()+t.slice(1)+" on "+said(s.piece));write("plotValue",unit(f,"N"));facts(stroke);
   }
 }
@@ -500,8 +504,9 @@ function dress(set:DrumSet,eye:Camera){
     if(p===piece&&view==="strike"&&contact){
       const s=current(sample);
       if(s){
-        const {first,second,force,peak}=m.impact(s.n,sample);
-        frame.field={face:set.faces[p],tip:{x:first.x,y:first.y,second,fraction:peak>0?clamp(force/peak,0,1):0}};
+        const {first,second,third,force,peak}=m.impact(s.n,sample);
+        const points=second?(third?[first,second,third]:[first,second]):[first];
+        frame.field={face:set.faces[p],tip:{points,fraction:peak>0?clamp(force/peak,0,1):0}};
       }
     }
     if(view==="air"&&p===piece){

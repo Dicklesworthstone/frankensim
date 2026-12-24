@@ -140,6 +140,17 @@ test("Staggered fingertips share a force graph and peak but keep both landing sa
   assert.equal(trace([first,{...second,t:240/RATE}]).impact(1,240).start,240);
 });
 
+test("Three fingers make one gesture even if the middle one arrives first",()=>{
+  const first={n:0,t:200/RATE,limb:"left",piece:"bongo-macho",x:-.047} as Stroke;
+  const second={...first,n:1,t:202/RATE,x:-.029},third={...first,n:2,t:203/RATE,x:-.065};
+  const m=trace([first,second,third]);
+  assert.deepEqual(m.impact(2,201),{first,second,third,start:200,force:3.5,peak:3.5,peakFrame:201});
+  assert.equal(m.gestures[0],m.gestures[2]);
+  assert.equal(m.last(202),1);assert.equal(m.last(203),2);
+  assert.equal(trace([first,second,{...third,t:204/RATE}]).impact(2,204).start,204);
+  assert.equal(trace([first,second,{...third,limb:"thumb"}]).impact(2,203).start,203);
+});
+
 test("Leaning for a far strike keeps both arm lengths and the hip pivot",()=>{
   const hip=new V(0,0,0),shoulder=new V(190,510,0),wrist=new V(480,290,-635);
   const turn=leanFor(hip,shoulder,wrist,525,Math.PI/3);

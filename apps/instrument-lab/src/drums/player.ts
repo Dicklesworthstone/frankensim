@@ -61,6 +61,8 @@ function landing(side:Side,station:Station,t:Touch):Placed{
     const r=grasp.rays[d]!;
     return r.joints[3].clone().addScaledVector(r.normal,r.pad);
   };
+  const count=t.pads.length;
+  const target=t.pads.reduce((centre,p)=>centre.add(p.at),v()).multiplyScalar(1/count);
   let up:V,contact:V;
   if(t.thumb){contact=under(0);up=v(s*.42,.23,.88).normalize();}
   else{
@@ -69,23 +71,23 @@ function landing(side:Side,station:Station,t:Touch):Placed{
     const u=v(0,0,1).addScaledVector(across,-across.z).normalize(),w=u.clone().cross(across).normalize();
     const p=-a.dot(u),q=-a.dot(w),turned=atan2(q,p),open=acos(clamp(45/sqrt(p*p+q*q),-1,1)),phi=turned-Math.sign(turned)*open;
     up=u.multiplyScalar(cos(phi)).addScaledVector(w,sin(phi));
-    contact=t.pair?under(1).add(under(2)).multiplyScalar(.5):under(1);
+    contact=under(1);
+    for(let d=2;d<=count;d++)contact.add(under(d));
+    contact.multiplyScalar(1/count);
   }
-  const elbow=chest(station).add(v(s*(BREADTH+.10),-.28,-.04)),fore=t.at.clone().sub(elbow);fore.y=0;
+  const elbow=chest(station).add(v(s*(BREADTH+.10),-.28,-.04)),fore=target.clone().sub(elbow);fore.y=0;
   const q=turn(up,v(0,1,0),t.normal,fore);
-  if(t.pair){
-    // Orient the palm across the two contacts. Merely reaching from
-    // the neutral wrist makes the long fingers scissor when the line
-    // of contact points runs along the forearm. Either pad can lead.
-    const span=under(2).sub(under(1)).applyQuaternion(q).projectOnPlane(t.normal);
-    const line=t.pair.clone().sub(t.at).projectOnPlane(t.normal);
+  if(count>1){
+    // Use the contact line, independent of which pad landed first.
+    const span=under(count).sub(under(1)).applyQuaternion(q).projectOnPlane(t.normal);
+    const edge=t.pads.reduce((a,b)=>a.at.distanceToSquared(target)>b.at.distanceToSquared(target)?a:b);
+    const line=edge.at.clone().sub(target).projectOnPlane(t.normal);
     if(line.dot(span)<0)line.negate();
     const angle=atan2(t.normal.dot(span.clone().cross(line)),span.dot(line));
     q.premultiply(new T.Quaternion().setFromAxisAngle(t.normal,clamp(angle,-Math.PI/4,Math.PI/4)));
-    // Leave a little flexion for seating both pads and opposing the thumb.
+    // Leave a little flexion for seating the pads and opposing the thumb.
     contact.y-=6;
   }
-  const target=t.pair?t.at.clone().lerp(t.pair,.5):t.at.clone();
   return{at:target.sub(contact.multiplyScalar(.001).applyQuaternion(q)),turn:q,grasp};
 }
 /** On its way between two strokes a bare hand lifts from the wrist. */
@@ -104,14 +106,13 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
   const here=r.share<.5?r.from:r.to,left=side==="left";
   const inverse=q.clone().invert(),down=normal.clone().negate().applyQuaternion(inverse);
   const local=(p:V)=>p.clone().sub(at).multiplyScalar(1000).applyQuaternion(inverse);
-  // A pair may run across the head or towards the player. Assign the
-  // two contacts in the palm frame, keeping the index on the thumb side.
-  const gap=a.grasp.rays[2]!.joints[3].clone().sub(a.grasp.rays[1]!.joints[3]);
-  const lead=here.thumb?0:here.pair&&gap.dot(local(here.pair).sub(local(here.at)))<0?2:1;
-  const other=lead===2?1:2;
+  // Assign positions in palm order and retain the timing of each site.
+  const gap=a.grasp.rays[here.pads.length]!.joints[3].clone().sub(a.grasp.rays[1]!.joints[3]);
+  const order=here.pads.map((pad,i)=>({i,point:local(pad.at)}));
+  order.sort((l,r)=>gap.dot(l.point)-gap.dot(r.point));
+  const lead=here.thumb?0:1+order.findIndex(p=>p.i===0);
   const surface=(p:V,lift:number)=>local(p).addScaledVector(down,-1000*lift);
-  const points=[surface(here.at,here.lift)];
-  if(here.pair)points.push(surface(here.pair,here.pairLift));
+  const points=here.pads.map(p=>surface(p.at,p.lift));
   if(r.rest&&r.support){
     const thumb=surface(r.rest.at,r.rest.lift);
     if(r.weight===1)points.splice(0,points.length,thumb);
@@ -123,10 +124,10 @@ function reaching(side:Side,station:Station,r:Extract<Reach,{tool:"hand"}>):Plac
     // During the sweep each outer joint follows its own digit. As the
     // pad seats, constrain its centre to one radius above the bearing.
     if(d!==lead)end.addScaledVector(down,curl*(1-r.weight));
-    const bearing=d===lead?here.at:d===other?here.pair:undefined;
+    const bearing=order[here.thumb?d:d-1];
     if(bearing){
-      const seat=local(bearing);
-      seat.addScaledVector(down,-ray.pad-1000*(r.up+(d===lead?0:r.spread)));
+      const seat=bearing.point;
+      seat.addScaledVector(down,-ray.pad-1000*(r.up+(r.spread?.[bearing.i]??0)));
       end.lerp(seat,(1-smoothstep(lift,.002,.032))*(1-r.weight));
     }
     // The thumb can remain on the head under a fingertip stroke. Keep

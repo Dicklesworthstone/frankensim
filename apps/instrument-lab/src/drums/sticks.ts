@@ -19,16 +19,17 @@ export const BREADTH=.19;
 /** Midpoint between the shoulders of the player at a station, from the stage file. */
 export const chest=(s:Station)=>v(...geometry.players[s] as [number,number,number]);
 
-/** Where one hand meets a surface: the point, the surface's normal, and whether the thumb is what lands. */
-export type Touch={at:T.Vector3;normal:T.Vector3;thumb:boolean;pair?:T.Vector3;lift:number;pairLift:number};
+type Pad={at:T.Vector3;lift:number};
+/** Pads in time order. The first contact also anchors the gaze and any resting hand. */
+export type Touch=Pad&{normal:T.Vector3;thumb:boolean;pads:Pad[]};
 type Work={load?:Load};
 type Damper={at:T.Vector3;normal:T.Vector3;weight:number};
 /** What a hand is doing: holding a stick, given by its tip and direction, or on its way between two touches. */
 export type Reach=Work & (
   {tool:"stick"|"mallet";tip:T.Vector3;back:T.Vector3;damper?:Damper}|
-  {tool:"hand";from:Touch;to:Touch;share:number;up:number;rest?:Touch;weight:number;support:number;spread:number});
+  {tool:"hand";from:Touch;to:Touch;share:number;up:number;rest?:Touch;weight:number;support:number;spread?:number[]});
 type Tip=Pick<Stroke,"piece"|"x"|"y"|"t"|"v">&{n?:number};
-type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;pair?:Tip};
+type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;others?:Tip[]};
 const smooth=(x:number)=>{const u=clamp(x,0,1);return u*u*(3-2*u);};
 const mm=.001,posture=controller.posture;
 const command=new WeakMap<Stroke,Launch>();
@@ -114,15 +115,19 @@ export class Sticks{
     const strokes=take?.meta.strokes??[];
     for(const s of strokes){
       const path=this.paths[s.limb==="thumb"?"left":s.limb];
-      const m=take!.motions.get(s.piece)!,{first,second}=m.gestures[s.n]!;
-      // Two pads of the same hand arrive separately. Keep both points
-      // and contact times without sending the whole hand 18 mm in 2 ms.
+      const m=take!.motions.get(s.piece)!,{first,second,third}=m.gestures[s.n]!;
+      // One hand sweep. Each finger keeps its own arrival time and place.
       if(s!==first)continue;
-      if(second){
+      const fingers=second?(third?[second,third]:[second]):undefined;
+      if(fingers){
+        // The shared launch uses the index and middle finger drive. The
+        // ring finger follows the third bearing when the score gives one.
         const launch=rehearse("pair",first.v);
-        command.set(first,launch);command.set(second,launch);
+        command.set(first,launch);
+        for(const pad of fingers)command.set(pad,launch);
       }
-      path.push({...s,t:m.starts[s.n]!/RATE,launch:rehearsal(s),pair:second&&{...second,t:m.starts[second.n]!/RATE}});
+      path.push({...s,t:m.starts[s.n]!/RATE,launch:rehearsal(s),
+        others:fingers?.map(p=>({...p,t:m.starts[p.n]!/RATE}))});
     }
     if(strokes[0])this.station=stationOf(strokes[0].piece);
   }
@@ -142,7 +147,8 @@ export class Sticks{
     const before=b?b.t-t:Infinity,after=a?t-a.t:Infinity;
     const mo=a&&take?.motions.get(a.piece),last=(take?.meta.touch_frames??1)-1;
     const trace=(s:Tip,frame:number)=>s.n===undefined?undefined:mo?.contact(s.n,frame)?.at;
-    const end=take?last/RATE:.004;
+    const final=a?.others?.at(-1)??a;
+    const end=(take?last/RATE:.004)+(a&&final?final.t-a.t:0);
     // A live key supplies no advance notice. Use the worker's lead
     // for the last part of the approach, never postpone an impact.
     const gap=a&&b?b.t-a.t-end:1;
@@ -154,29 +160,37 @@ export class Sticks{
     const phase=drive===b?before*1000:Math.max(0,after-end)*1000;
     const load=drive.launch.at(phase);
     if(a&&after<=end){
-      const frame=Math.round(after*RATE),pair=a.pair;
-      // The trace switches to the newest tip. Keep the first at its
-      // last known depth and join the second on release. Only that
-      // short, unobserved part of the first pad's return is inferred.
-      const delay=pair?Math.round((pair.t-a.t)*RATE):0;
-      const y=trace(a,frame)??0;
-      if(!pair||delay<=0)return{a,b,y,arc:y,load,share:0,spread:0};
-      if(frame<delay)return{a,b,y,arc:y,load,share:0,spread:(delay-frame)*pair.v/RATE-y};
-      const start=trace(a,delay-1)??0,other=trace(pair,frame-delay)??0;
-      const first=start+(other-start)*smooth((frame-delay)/Math.max(delay,1));
-      return{a,b,y:first,arc:first,load,share:0,spread:other-first};
+      const frame=Math.round(after*RATE);
+      if(!a.others){const y=trace(a,frame)??0;return{a,b,y,arc:y,load,share:0};}
+      // The trace follows the latest tip. Each earlier pad leaves its
+      // last known depth smoothly to follow the next pad on release.
+      const fingers=[a,...a.others],delays=fingers.map(p=>Math.round((p.t-a.t)*RATE));
+      const heights:number[]=[];
+      for(let j=fingers.length-1;j>=0;j--){
+        const p=fingers[j]!,elapsed=frame-delays[j]!;
+        const next=delays[j+1];
+        if(elapsed<0)heights[j]=-elapsed*p.v/RATE;
+        else if(next===undefined||frame<next)heights[j]=trace(p,elapsed)??0;
+        else{
+          const span=next-delays[j]!,other=heights[j+1]!;
+          const start=span>0?trace(p,span-1)??0:other;
+          heights[j]=start+(other-start)*smooth((frame-next)/Math.max(span,1));
+        }
+      }
+      const y=heights[0]!;
+      return{a,b,y,arc:y,load,share:0,spread:heights.map(z=>z-y)};
     }
     const path=b&&(before<=run?load:b.launch.at(run*1000));
     const lift=b&&path?(b.launch.end.travel-path.travel)*mm:rest;
     const up=b&&path?(b.launch.end.base-path.base)*mm:.28*rest;
     if(b&&before<=run){
-      const spread=b.pair?(b.pair.t-b.t)*b.pair.v*smooth(1-before/run):0;
+      const spread=b.others?[0,...b.others.map(p=>(p.t-b.t)*p.v*smooth(1-before/run))]:undefined;
       return{a,b,y:lift,arc:lift-up,load,share,spread};
     }
     // Leave at the sampled velocity. Use the final valid trace
     // sample, never the first one past the end of the recording.
-    const y0=a?trace(a,last)??0:rest;
-    const slope=a&&mo?(y0-(trace(a,Math.max(0,last-24))??y0))*RATE/24:a?.v??0;
+    const y0=final?trace(final,last)??0:rest;
+    const slope=final&&mo?(y0-(trace(final,Math.max(0,last-24))??y0))*RATE/24:final?.v??0;
     const returning=after-end,until=before-run;
     const idle=gap-run>.26||!a||!b;
     const duration=idle?.14:Math.max(mm,gap-run),u=clamp(returning/duration,0,1);
@@ -184,7 +198,7 @@ export class Sticks{
     const y=y0+(peak-y0)*smooth(u)+clamp(slope,-1,6)*duration*u*(1-u)**2;
     const lead=idle?1-smooth(until/.12):smooth(u);
     const high=y+(idle?lead*(lift-rest):0);
-    return{a,b,y:high,arc:high-(lead*up+(1-lead)*.28*y),load,share,spread:0};
+    return{a,b,y:high,arc:high-(lead*up+(1-lead)*.28*y),load,share};
   }
   /** Put a stick or a mallet in the room and say where it is held. */
   private wield(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,arc:number,load?:Load,laid?:Laid,damper?:Damper){
@@ -210,11 +224,11 @@ export class Sticks{
     const run=face.radius+LIP.out-r,rise=Math.atan2(LIP.up+LIP.shaft-HEAD.stick[1],run);
     return{way,rise:Math.sin(rise),share:(now.rim===undefined?0:1-share)+(next.rim===undefined?0:share)};
   }
-  private touch(s:Pick<Stroke,"piece"|"x"|"y">&{pair?:Tip},thumb:boolean):Touch{
-    const at=this.place(s,0,v());
-    const lift=this.trueScale?this.set.faces[s.piece].lift(s.x,s.y):0;
-    const pairLift=s.pair&&this.trueScale?this.set.faces[s.piece].lift(s.pair.x,s.pair.y):0;
-    return{at,normal:this.normal.clone(),thumb,lift,pairLift,pair:s.pair&&this.place(s.pair,0,v())};
+  private touch(s:Pick<Stroke,"piece"|"x"|"y">&{others?:Tip[]},thumb:boolean):Touch{
+    const pad=(p:Pick<Tip,"piece"|"x"|"y">)=>({at:this.place(p,0,v()),
+      lift:this.trueScale?this.set.faces[p.piece].lift(p.x,p.y):0});
+    const first=pad(s);
+    return{...first,normal:this.normal.clone(),thumb,pads:s.others?[first,...s.others.map(pad)]:[first]};
   }
   private clear(){
     for(const side of sides){this.tools[side].stick.visible=this.tools[side].mallet.visible=false;this.hands[side]=null;}
@@ -226,7 +240,7 @@ export class Sticks{
     // approach, second bearing and gaze on that same clock.
     this.liveTime=live.soundingFrame/RATE;
     for(const hit of live.hits){
-      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE});
+      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE,others:hit.pair?[hit.pair]:undefined});
     }
     this.pose(null,this.liveTime,live);
   }
@@ -243,8 +257,8 @@ export class Sticks{
       const h=list.length?this.height(list,t,take,wait):undefined;
       const now=h?.a??h?.b,next=h?.b??h?.a;
       const share=h?.share??0,up=h?.y??wait;
-      // Wait for the second pad to lift before the hand returns to rest.
-      const last=h?.a?.pair??h?.a,after=t-(last?.t??-1);
+      // Wait for the last pad to lift before the hand returns to rest.
+      const last=h?.a?.others?.at(-1)??h?.a,after=t-(last?.t??-1);
       const free=smooth(Math.min(after-(take?take.meta.touch_frames/RATE:.004),(h?.b?.t??Infinity)-t)/wristSeconds);
       if(this.station==="bongos"){
         const skin=side==="left"?"bongo-macho":"bongo-hembra";
@@ -252,7 +266,7 @@ export class Sticks{
         const rest=support>0?this.touch({piece:skin,...padPlace[skin]},side==="left"):undefined;
         const from=this.touch(now??idle,now?.limb==="thumb");
         this.hands[side]={tool:"hand",from,to:this.touch(next??idle,next?.limb==="thumb"),share,
-          up,load:h?.load,spread:h?.spread??0,rest,weight:free*support,support};
+          up,load:h?.load,spread:h?.spread,rest,weight:free*support,support};
         continue;
       }
       // A take has an absolute tip trace. A live stroke instead lands on
