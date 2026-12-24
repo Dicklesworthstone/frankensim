@@ -23,6 +23,28 @@ test("faster cymbals changes only ride and hat spacing and preserves the playing
   assert.equal(kit.manual,12);
 });
 
+test("kit tuning changes one head, survives snare and metal switches, and clears at the original settings",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
+  for(const [p,b,n,d] of [["kick",375.5,253,358],["snare",1646,2080,1330],
+    ["tom-12",1530,950,1270],["tom-14",478,175,330]] as const)
+    assert.deepEqual(kit.tensions(p),[b,b*n/d]);
+  kit.tuneHeads("snare",120,100);kit.wires(false);
+  assert.throws(()=>kit.tuneHeads("snare",99,NaN),/tensions/);
+  const heavy=new LiveSet("kit",noop,noop,noop,1,true);
+  heavy.inherit(kit);
+  assert.deepEqual(heavy.tensions("snare"),[1646*1.2,1646*2080/1330]);
+  assert.deepEqual(heavy.dials("tom-12"),[100,100]);
+  assert.equal(heavy.tensions("ride"),undefined);
+  heavy.hits.push({piece:"snare",x:0,y:.02,v:3,frame:0} as Hit);
+  const off=heavy.phrase().live.tracks[0]!;
+  assert.equal(off.piece,"snare-off");
+  assert.deepEqual(off.cards!.headTensions,heavy.tensions("snare"));
+  assert.equal(off.cards!.solid![2],13600);
+  heavy.tuneHeads("snare",100,100);
+  assert.equal(heavy.phrase().live.tracks[0]!.cards!.headTensions,undefined);
+  assert.deepEqual(kit.dials("snare"),[120,100]);
+});
+
 test("a shorter cymbal time step keeps the heard attacks, grids and initial pedal pressure",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
   kit.fastCymbals=true;

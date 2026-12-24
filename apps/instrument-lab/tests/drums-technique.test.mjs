@@ -28,6 +28,13 @@ test("kit comparisons change only one of load and metal",()=>{
   assert.equal(add(shut),ordinary);
 });
 
+test("a tuning comparison holds the other head, strainer and material fixed",()=>{
+  const a={gold:false,wire:.09,pair:[1600,2200]},b={...a,pair:[1600,2500]};
+  const read=t=>compareLoads([a],t,n=>n.wire,n=>n.gold,n=>n.pair);
+  assert.equal(read(b),a);
+  for(const changed of [{gold:true},{wire:0},{pair:[1100,2500]}])assert.equal(read({...b,...changed}),undefined);
+});
+
 test("The blue trace changes either the head or its atmosphere, never both",()=>{
   const past=[],film={gold:false,atmosphere:1},metal={gold:true,atmosphere:1};
   const light={gold:true,atmosphere:"helium"},plastic={gold:false,atmosphere:"helium"};

@@ -14,14 +14,21 @@ export function mismatch(a:StrokeInput,b:StrokeInput,variable:"assembly"|"pedal"
   return "";
 }
 
-/** Keep two steady loads per material. Compare one change at a time,
- * preferring the most recent eligible strike. */
-export function compareLoads<T>(past:T[],now:T,read:(t:T)=>number|undefined,gold:(t:T)=>boolean=()=>false){
+/** Keep two setups per material. Only one of the wire/pedal load,
+ * material, batter tension or resonant tension may change in a comparison. */
+export function compareLoads<T>(past:T[],now:T,read:(t:T)=>number|undefined,gold:(t:T)=>boolean=()=>false,
+  tensions:(t:T)=>readonly [number,number]|undefined=()=>undefined){
   const load=read(now);
   if(load===undefined)return;
+  const a=tensions(now);
+  const changes=(t:T)=>{
+    const b=tensions(t);
+    return Number(gold(t)!==gold(now))+Number(read(t)!==load)+
+      Number(a?.[0]!==b?.[0])+Number(a?.[1]!==b?.[1]);
+  };
+  const other=past.find(t=>changes(t)===1);
   const same=(t:T)=>gold(t)===gold(now);
-  const other=past.find(t=>same(t)?read(t)!==load:read(t)===load);
-  const previous=past.find(t=>same(t)&&read(t)!==load);
+  const previous=past.find(t=>same(t)&&changes(t)===1);
   past.splice(0,past.length,now,...past.filter(t=>!same(t)||t===previous));
   return other;
 }

@@ -40,14 +40,15 @@ body.live #vectors{visibility:hidden}
 #pads .stations{flex-basis:100%;display:flex;gap:8px}
 #pads .stations button{flex-direction:row;padding:6px 14px}
 #pads label{color:var(--dim);font-size:13px;display:flex;align-items:center;gap:8px}
-#dampHead{min-height:38px;max-width:100%;font:inherit;color:var(--paper);background:#151c1e;border:1px solid #3c474a;border-radius:6px;padding:6px 9px}
+:is(#dampHead,#tuneDrum){min-height:38px;max-width:100%;font:inherit;color:var(--paper);background:#151c1e;border:1px solid #3c474a;border-radius:6px;padding:6px 9px}
 #desk{display:flex;flex-direction:column;gap:10px}
 #desk p,#desk td,#desk th,#desk summary{font-size:13px;color:var(--dim)}
 #desk #ready{color:var(--paper);font-size:14px}
-#tuning summary{color:var(--brass)}
-#tuning label{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px 8px;font-size:13px;margin-top:8px}
-#tuning output{font:12px var(--mono);color:var(--brass)}
-#tuning input{grid-row:2;grid-column:1/-1;width:100%;min-width:0;margin:0;accent-color:var(--brass)}
+#kitTuning :is(button,select){font-size:13px;margin:8px 5px 0 0}
+:is(#tuning,#kitTuning) summary{color:var(--brass)}
+:is(#tuning,#kitTuning) label{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px 8px;font-size:13px;margin-top:8px}
+:is(#tuning,#kitTuning) output{font:12px var(--mono);color:var(--brass)}
+:is(#tuning,#kitTuning) input{grid-row:2;grid-column:1/-1;width:100%;min-width:0;margin:0;accent-color:var(--brass)}
 #desk th{text-align:left;font-weight:500}
 #desk td,#desk th{padding:3px 12px 3px 0}
 #desk .bands{width:100%;font-variant-numeric:tabular-nums}

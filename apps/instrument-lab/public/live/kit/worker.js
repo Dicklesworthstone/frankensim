@@ -18,9 +18,9 @@
 //                    or filmLoss 'stated-unknown' (entered as 0, with a receipt).
 //       description the text of a struck vessel's description file; `piece` then only names the lane, and
 //                   {type:'pedal'} presses the vessel's pad
-//       cards       {strandLoadPerM?, striker?}: build `piece` from the drum kit's own specimen cards, as a
-//                   performance is solved, with that wire load [N/m] and that striker (mass [kg], K, alpha,
-//                   mu, patch radius [m]); without it the engine's built-in piece is played
+//       cards       Build from the kit's own cards. Optional strandLoadPerM [N/m], striker [kg, K, alpha,
+//                   mu, patch radius in m], headTensions [batter, resonant in N/m] and solid [Pa, Poisson
+//                   ratio, kg/m³, loss tangent]. Without cards the engine's built-in piece is played.
 //       reduction   {slowestClockHz?, airReach?}: a coarse grid may step at 12, 16 or 24 kHz and follow the
 //                   standing air waves less far up: for `cards` in waves across the head, for `description`
 //                   in Hz. Only with one of those two; the page states what it costs in accuracy
@@ -292,12 +292,13 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
   if (cards !== undefined && typeof KitPiece.fromCards !== 'function') {
     throw new Error('This kit engine needs rebuilding with the kit\'s own cards.');
   }
-  // wasm-bindgen used to expose six arguments. JS would silently discard
-  // the material on those engines. Fail before building the ordinary kit.
+  // Older wasm-bindgen constructors silently ignore extra arguments.
+  if (cards?.headTensions && !canTune()) throw new Error('This kit engine cannot tune the heads.');
   if (cards?.solid && !canCast()) throw new Error('This kit engine cannot change the solid.');
   const built = cards !== undefined
     ? KitPiece.fromCards(name, scale, cards.strandLoadPerM, cards.striker && Float64Array.from(cards.striker),
-      reduction.slowestClockHz, reduction.airReach, ...(cards.solid ? [undefined, Float64Array.from(cards.solid)] : []))
+      reduction.slowestClockHz, reduction.airReach, ...(cards.headTensions || cards.solid
+        ? [cards.headTensions && Float64Array.from(cards.headTensions), cards.solid && Float64Array.from(cards.solid)] : []))
     : buildPiece(name, scale, gasRecord, materials, gasSources);
   try {
     if (name === 'hihat' && typeof built.setPedalForce !== 'function') {
@@ -314,6 +315,10 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
     built.free();
     throw e;
   }
+}
+
+function canTune() {
+  return typeof KitPiece.fromCards === 'function' && KitPiece.fromCards.length >= 7;
 }
 
 function canCast() {
@@ -601,6 +606,7 @@ self.onmessage = async (event) => {
       const xy = piece.surfaceXY();
       const ready = { type: 'ready', info, gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused };
       if (handles.size) ready.strikers = [...handles.keys()];
+      if (m.cards && canTune()) ready.canTune = true;
       if (m.cards && canCast()) ready.canCast = true;
       const grids = [xy.buffer];
       if (other >= 0) {

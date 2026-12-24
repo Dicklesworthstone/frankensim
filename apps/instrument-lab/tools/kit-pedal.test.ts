@@ -162,6 +162,24 @@ test("the plate pair retains the new solid through pedal preparation, a fresh gr
   }
 });
 
+test("both snare tensions reach each grid and joint replay alongside the strainer", async () => {
+  const cards = { headTensions: [1450, 2112], strandLoadPerM: .16 };
+  const drum = { piece: "snare", scale: 8, hihatPedal: undefined, cards };
+  const old = await kit(drum, true, { expectReady: false });
+  assert.match(old.messages.at(-1).message, /cannot tune/);
+  assert.equal(old.instances.length, 0);
+  const k = await kit(drum, true, { solid: true });
+  assert.equal(k.messages.find(m => m.type === "ready").canTune, true);
+  await k.send({ type: "compare", ...drum, finer: 4, x: .01, y: 0, v: 1 });
+  await k.send({ type: "phrase", frames: 128, tracks: [{ ...drum, events: [{ frame: 0, x: .01, y: 0, speed: 1 }] }] });
+  assert.equal(k.messages.at(-1).type, "phrase");
+  for (const p of [k.live!, ...k.instances.slice(-3)]) {
+    assert.equal(p.inputs[0], .16);
+    assert.deepEqual(p.inputs[4], Float64Array.from(cards.headTensions));
+    assert.equal(p.inputs[5], undefined);
+  }
+});
+
 test("kit replay keeps the first stroke ringing under the next and sums on the shared clock", async () => {
   const k = await kit();
   const hit = (frame: number) => ({ frame, x: .02, y: .01, speed: 2 });

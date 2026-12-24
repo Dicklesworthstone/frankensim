@@ -10,6 +10,18 @@ export type Station="kit"|"timpani"|"bongos";
 export type Kettle="kettle-low"|"kettle-high";
 export type Vessel=Kettle|"bongo-macho"|"bongo-hembra";
 export type Voice=Exclude<PieceId,"snare-off">|"splash"|Vessel;
+const specs={kick:"kick 18x18",snare:"snare 14x6","tom-12":"rack tom 12x7","tom-14":"floor tom 14x14"};
+export type Drum=keyof typeof specs;
+export const hasHeads=(piece:Voice):piece is Drum=>Object.hasOwn(specs,piece);
+/** kit_card.rs stores the resonant head as a ratio of the batter tension.
+ * The two sliders then vary those reference tensions independently. */
+export function headTensions(preset:string,piece:Drum,percent:readonly [number,number]){
+  const card=preset.split("\n").find(line=>line.startsWith("card_drum\t"+specs[piece]+"\t"));
+  const [batter=NaN,n=NaN,d=NaN]=card?.split("\t")[2]?.split(",").map(Number)??[];
+  if(![batter,n,d].every(x=>Number.isFinite(x)&&x>0)||!percent.every(x=>x>=50&&x<=200))
+    throw Error(`Invalid head tensions for ${specs[piece]}.`);
+  return [batter*(percent[0]/100),batter*n/d*(percent[1]/100)] as const;
+}
 export type Limb="left"|"right"|"thumb"|"foot";
 export type Attack={piece:Voice;u:number;v:number;speed:number;limb?:Limb;twoPads?:boolean};
 export type Articulation="single"|"flam"|"double"|"roll";
