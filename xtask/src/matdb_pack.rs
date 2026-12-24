@@ -21,7 +21,8 @@
 //! validity, frame, and joint records. Interface-tsv-v1 uses that same claim
 //! grammar plus exactly one `surface_a`, `surface_b`, and `context` record.
 //! Every numeric token has a separate explicit unit field; confidence and
-//! correlation use the exact basis 1.
+//! correlation use the exact basis 1. An uncertainty whose source gives no
+//! confidence level writes `not-given`, `-` in the two confidence fields.
 //! Manifest v2 additionally admits explicit `property <source> <target>
 //! <kind|dimensional>` and `axis <source> <target>` records. These map names
 //! without changing the source grammar. Quantity kinds apply to values;
@@ -513,15 +514,21 @@ enum RawUncertaintyKind {
     Absolute {
         number: String,
         unit: String,
-        confidence: String,
-        confidence_unit: String,
+        confidence: Option<RawConfidence>,
     },
     Relative {
         number: String,
         unit: String,
-        confidence: String,
-        confidence_unit: String,
+        confidence: Option<RawConfidence>,
     },
+}
+
+/// A stated confidence level; a source that gives none is written
+/// `not-given`, `-`.
+#[derive(Debug)]
+struct RawConfidence {
+    number: String,
+    unit: String,
 }
 
 #[derive(Debug)]
@@ -2341,14 +2348,12 @@ fn parse_source(
                     "absolute" => RawUncertaintyKind::Absolute {
                         number: require_number_token(fields[3], "absolute uncertainty", &subject)?,
                         unit: require_unit(fields[4], "uncertainty unit", &subject)?,
-                        confidence: require_number_token(fields[5], "confidence", &subject)?,
-                        confidence_unit: require_unit(fields[6], "confidence unit", &subject)?,
+                        confidence: read_confidence(fields[5], fields[6], &subject)?,
                     },
                     "relative" => RawUncertaintyKind::Relative {
                         number: require_number_token(fields[3], "relative uncertainty", &subject)?,
                         unit: require_unit(fields[4], "uncertainty unit", &subject)?,
-                        confidence: require_number_token(fields[5], "confidence", &subject)?,
-                        confidence_unit: require_unit(fields[6], "confidence unit", &subject)?,
+                        confidence: read_confidence(fields[5], fields[6], &subject)?,
                     },
                     _ => {
                         return Err(CompileError::new(
@@ -3153,6 +3158,20 @@ fn parse_source_f64(raw: &str, field: &str, subject: &str) -> Result<f64, Compil
         ));
     }
     Ok(value)
+}
+
+fn read_confidence(
+    number: &str,
+    unit: &str,
+    subject: &str,
+) -> Result<Option<RawConfidence>, CompileError> {
+    if (number, unit) == ("not-given", "-") {
+        return Ok(None);
+    }
+    Ok(Some(RawConfidence {
+        number: require_number_token(number, "confidence", subject)?,
+        unit: require_unit(unit, "confidence unit", subject)?,
+    }))
 }
 
 fn parse_confidence(raw: &str, unit: &str, subject: &str) -> Result<f64, CompileError> {
@@ -5623,7 +5642,6 @@ fn compile_uncertainty(
             number,
             unit,
             confidence,
-            confidence_unit,
         } => {
             let quantity = if matches!(kind, Some(QuantityKind::Frequency(_))) {
                 parse_declared_quantity(number, unit, kind, &subject)?
@@ -5637,19 +5655,22 @@ fn compile_uncertainty(
                     "absolute uncertainty dimensions disagree with the claim value",
                 ));
             }
-            Ok((
-                UncertaintyModel::HalfWidth {
+            let model = match confidence {
+                Some(level) => UncertaintyModel::HalfWidth {
                     half_width: quantity.value,
-                    confidence: parse_confidence(confidence, confidence_unit, &subject)?,
+                    confidence: parse_confidence(&level.number, &level.unit, &subject)?,
                 },
-                Some(quantity),
-            ))
+                None => UncertaintyModel::Range {
+                    half_width: quantity.value,
+                    relative: false,
+                },
+            };
+            Ok((model, Some(quantity)))
         }
         RawUncertaintyKind::Relative {
             number,
             unit,
             confidence,
-            confidence_unit,
         } => {
             let quantity = parse_linear_quantity(number, unit, &subject)?;
             if quantity.dims != Dims::NONE {
@@ -5659,13 +5680,17 @@ fn compile_uncertainty(
                     "relative uncertainty must use an explicit dimensionless unit",
                 ));
             }
-            Ok((
-                UncertaintyModel::RelativeHalfWidth {
+            let model = match confidence {
+                Some(level) => UncertaintyModel::RelativeHalfWidth {
                     fraction: quantity.value,
-                    confidence: parse_confidence(confidence, confidence_unit, &subject)?,
+                    confidence: parse_confidence(&level.number, &level.unit, &subject)?,
                 },
-                Some(quantity),
-            ))
+                None => UncertaintyModel::Range {
+                    half_width: quantity.value,
+                    relative: true,
+                },
+            };
+            Ok((model, Some(quantity)))
         }
     }
 }
@@ -8563,6 +8588,37 @@ mod tests {
         let error = compile_manifest(&manifest_path).expect_err("confidence has no receipt target");
 
         assert_eq!(error.code, "invalid_confidence_unit");
+    }
+
+    #[test]
+    fn an_uncertainty_without_a_confidence_level_is_kept_as_a_range() {
+        let ranged = SOURCE
+            .replacen(
+                "absolute\t0.005\tg/cm3\t0.95\t1",
+                "absolute\t0.005\tg/cm3\tnot-given\t-",
+                1,
+            )
+            .replacen("relative\t2\t%\t0.95\t1", "relative\t2\t%\tnot-given\t-", 1);
+        let (manifest_path, _) = write_fixture(&manifest(MATERIAL_PROFILE, true), &ranged);
+        let compiled = compile_manifest(&manifest_path).expect("ranges compile");
+        let pack = NormalizedPack::from_bytes(&compiled.bytes).expect("ranges decode");
+        for (property, expected, relative) in
+            [("density", 5.0, false), ("young_modulus", 0.02, true)]
+        {
+            let UncertaintyModel::Range {
+                half_width,
+                relative: stored,
+            } = pack.claims().claims_for(property)[0].1.uncertainty
+            else {
+                panic!("{property} lost its range")
+            };
+            assert!((half_width - expected).abs() < 1.0e-12, "{property}");
+            assert_eq!(stored, relative, "{property}");
+        }
+
+        let half_given = ranged.replacen("not-given\t-", "not-given\t1", 1);
+        let (manifest_path, _) = write_fixture(&manifest(MATERIAL_PROFILE, true), &half_given);
+        assert!(compile_manifest(&manifest_path).is_err());
     }
 
     #[test]

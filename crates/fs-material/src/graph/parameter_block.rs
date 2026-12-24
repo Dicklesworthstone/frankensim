@@ -51,20 +51,12 @@ pub struct ResolvedParameter {
 impl ResolvedParameter {
     /// Convert a stated [`UncertaintyModel`] into a canonical symmetric SI
     /// `(half_width_si, confidence)` pair, or return `None` when the claim's
-    /// uncertainty is [`UncertaintyModel::Unstated`].
+    /// uncertainty is [`UncertaintyModel::Unstated`] or gives no confidence.
     #[must_use]
     pub fn uncertainty_half_width_si(&self) -> Option<(f64, f64)> {
-        match self.uncertainty {
-            UncertaintyModel::Unstated => None,
-            UncertaintyModel::HalfWidth {
-                half_width,
-                confidence,
-            } => Some((half_width, confidence)),
-            UncertaintyModel::RelativeHalfWidth {
-                fraction,
-                confidence,
-            } => Some((fraction * self.value_si.abs(), confidence)),
-        }
+        self.uncertainty
+            .half_width_at(self.value_si)
+            .zip(self.uncertainty.confidence())
     }
 }
 

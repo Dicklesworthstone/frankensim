@@ -161,10 +161,16 @@ impl PcbConductivityDatum {
 
         let (lower, upper, complete) = match sample.uncertainty {
             UncertaintyModel::Unstated => (sample.value, sample.value, false),
-            UncertaintyModel::HalfWidth { half_width, .. } => {
-                (sample.value - half_width, sample.value + half_width, true)
-            }
-            UncertaintyModel::RelativeHalfWidth { fraction, .. } => (
+            UncertaintyModel::HalfWidth { half_width, .. }
+            | UncertaintyModel::Range {
+                half_width,
+                relative: false,
+            } => (sample.value - half_width, sample.value + half_width, true),
+            UncertaintyModel::RelativeHalfWidth { fraction, .. }
+            | UncertaintyModel::Range {
+                half_width: fraction,
+                relative: true,
+            } => (
                 sample.value * (1.0 - fraction),
                 sample.value * (1.0 + fraction),
                 true,

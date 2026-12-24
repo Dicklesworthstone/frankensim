@@ -373,18 +373,11 @@ impl SurfaceEmissivity {
         Ok(())
     }
 
-    fn half_width(&self) -> Option<(f64, f64)> {
-        match self.uncertainty {
-            UncertaintyModel::Unstated => None,
-            UncertaintyModel::HalfWidth {
-                half_width,
-                confidence,
-            } => Some((half_width, confidence)),
-            UncertaintyModel::RelativeHalfWidth {
-                fraction,
-                confidence,
-            } => Some((fraction * self.value.abs(), confidence)),
-        }
+    /// Half-width of the value, with its confidence where the source gives one.
+    fn half_width(&self) -> Option<(f64, Option<f64>)> {
+        self.uncertainty
+            .half_width_at(self.value)
+            .map(|half_width| (half_width, self.uncertainty.confidence()))
     }
 }
 
@@ -509,10 +502,7 @@ impl LinearizedSurfaceRadiation {
             self.emissivity
                 .half_width()
                 .map_or((None, None), |(half_width, confidence)| {
-                    (
-                        Some(h_rad * half_width / self.emissivity.value),
-                        Some(confidence),
-                    )
+                    (Some(h_rad * half_width / self.emissivity.value), confidence)
                 });
         Ok(LinearizedRadiationPoint {
             boundary: ThermalBc::robin(h_rad, self.ambient_temperature_k)?,

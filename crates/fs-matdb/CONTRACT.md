@@ -199,7 +199,12 @@ It applies no balance correction, extrapolation, standby or cycling model.
   Tensor component keys reuse these same response payloads and evaluator.
 - `UncertaintyModel` — `Unstated` (admitted AND marked; PR-4 never lets
   it launder into a certified band), absolute `HalfWidth`, or
-  `RelativeHalfWidth`, each with confidence strictly in (0, 1).
+  `RelativeHalfWidth`, each with confidence strictly in (0, 1), or `Range`, an
+  absolute or relative half-width whose source gives no confidence level. A
+  range answers with a numerical band and no statistical certificate, cannot
+  anchor a joint band, and never stands for a standard deviation. In a source
+  row it is written `absolute` or `relative` with `not-given`, `-` in the two
+  confidence fields. `half_width_at(value)` and `confidence()` read every form.
 - `InterpolationPolicy` — `LinearInside`, `ConstantWithinValidity`, or
   `TabulatedOnly`. Extrapolation is never implicit.
 - `PropertyClaim` — key + value + `fs_evidence::ValidityDomain` (THE

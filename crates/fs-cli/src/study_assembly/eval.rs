@@ -6,9 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fs_blake3::ContentHash;
 use fs_evidence::uncertainty::RequirementRelation;
 use fs_fsim::codec::{AdmittedAssembly, AssemblyRequirement, ProbeStat};
-use fs_matdb::{
-    ClaimId, ClaimSet, MaterialCard, NormalizedMaterialCardPack, PropertyValue, UncertaintyModel,
-};
+use fs_matdb::{ClaimId, ClaimSet, MaterialCard, NormalizedMaterialCardPack, PropertyValue};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::Scenario;
 use fs_scenario::assembly::draft::{
@@ -1516,12 +1514,8 @@ pub(super) fn discover_card_uncertainties_from_assembly(
                 continue;
             };
             let nom = ps.value;
-            let hw = match claim.uncertainty {
-                UncertaintyModel::HalfWidth { half_width, .. } if half_width > 0.0 => half_width,
-                UncertaintyModel::RelativeHalfWidth { fraction, .. } if fraction > 0.0 => {
-                    nom.abs() * fraction
-                }
-                _ => continue,
+            let Some(hw) = claim.uncertainty.half_width_at(nom) else {
+                continue;
             };
             if hw.is_finite() && hw > 0.0 {
                 let unit = fs_fsim::dims_to_unit(ps.dims).unwrap_or("1").to_owned();

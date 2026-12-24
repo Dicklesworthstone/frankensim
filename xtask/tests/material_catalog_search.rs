@@ -25,6 +25,21 @@ fn success(args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// The catalog skips a source it cannot read and says so. Only a source whose
+/// profile has no compiler yet may be skipped.
+#[test]
+fn every_shipped_source_can_be_read() {
+    let output = run(&[]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let skipped: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("catalog source refused"))
+        .filter(|line| !line.contains("[unsupported_source_profile]"))
+        .collect();
+    assert!(skipped.is_empty(), "{skipped:#?}");
+}
+
 #[test]
 fn catalog_search_and_required_properties_use_compiled_source_contents() {
     let result = success(&[

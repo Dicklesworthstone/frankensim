@@ -967,9 +967,48 @@ pub enum UncertaintyModel {
         /// Confidence level, strictly inside `(0, 1)`.
         confidence: f64,
     },
+    /// Symmetric half-width whose source gives no confidence level, as in a
+    /// printed "2.12 +- 0.01". It reads as a range. No confidence or standard
+    /// deviation follows from it.
+    Range {
+        /// Half-width (finite, `>= 0`): a fraction of the value when
+        /// `relative`, otherwise in the value's SI units.
+        half_width: f64,
+        /// Whether `half_width` is a fraction of the value.
+        relative: bool,
+    },
 }
 
 impl UncertaintyModel {
+    /// Half-width about `value` in its own units, or `None` when the source
+    /// states no uncertainty.
+    #[must_use]
+    pub fn half_width_at(&self, value: f64) -> Option<f64> {
+        match *self {
+            UncertaintyModel::Unstated => None,
+            UncertaintyModel::HalfWidth { half_width, .. }
+            | UncertaintyModel::Range {
+                half_width,
+                relative: false,
+            } => Some(half_width),
+            UncertaintyModel::RelativeHalfWidth { fraction, .. }
+            | UncertaintyModel::Range {
+                half_width: fraction,
+                relative: true,
+            } => Some(fraction * value.abs()),
+        }
+    }
+
+    /// Confidence level of the half-width, where the source gives one.
+    #[must_use]
+    pub const fn confidence(&self) -> Option<f64> {
+        match *self {
+            UncertaintyModel::HalfWidth { confidence, .. }
+            | UncertaintyModel::RelativeHalfWidth { confidence, .. } => Some(confidence),
+            UncertaintyModel::Unstated | UncertaintyModel::Range { .. } => None,
+        }
+    }
+
     fn validate(&self) -> Result<(), MatDbError> {
         match *self {
             UncertaintyModel::Unstated => Ok(()),
@@ -994,6 +1033,15 @@ impl UncertaintyModel {
                     });
                 }
                 validate_confidence(confidence)
+            }
+            UncertaintyModel::Range { half_width, .. } => {
+                if half_width.is_finite() && half_width >= 0.0 {
+                    Ok(())
+                } else {
+                    Err(MatDbError::InvalidUncertainty {
+                        reason: "range half-width must be finite and non-negative",
+                    })
+                }
             }
         }
     }
@@ -1139,6 +1187,17 @@ impl PropertyClaim {
                 push(b"relative-half-width");
                 push(&fraction.to_bits().to_le_bytes());
                 push(&confidence.to_bits().to_le_bytes());
+            }
+            UncertaintyModel::Range {
+                half_width,
+                relative,
+            } => {
+                push(if relative {
+                    b"relative-range".as_slice()
+                } else {
+                    b"range".as_slice()
+                });
+                push(&half_width.to_bits().to_le_bytes());
             }
         }
         push(match self.interpolation {

@@ -1413,6 +1413,23 @@ fn shear_film_third_body_qoi_budget_handles_unstated_and_stated_viscosity() {
         ),
         "{s}"
     );
+    // A source that prints "2.0 +- 0.5" without a confidence level still
+    // decides: the range moves the answer, in step with its width, and the
+    // report names what the source left out.
+    let term = |half_width| {
+        let budget = run_with(UncertaintyModel::Range {
+            half_width,
+            relative: false,
+        });
+        assert!(
+            budget.contains("dynamic_viscosity (the source does not say how sure)"),
+            "{budget}"
+        );
+        json_term_val(&budget, "parameters")
+    };
+    let (narrow, wide) = (term(0.25), term(0.5));
+    assert!(narrow > 0.0 && wide > 1.5 * narrow, "{narrow} {wide}");
+    assert_eq!(wide.to_bits(), json_term_val(&s, "parameters").to_bits());
 }
 
 #[test]

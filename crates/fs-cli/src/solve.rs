@@ -3598,6 +3598,18 @@ fn uncertainty_json(
                  \"confidence\":{confidence}}}"
             )
         }
+        fs_matdb::UncertaintyModel::Range {
+            half_width,
+            relative,
+        } => {
+            let half_width = canonical_f64(half_width).ok_or_else(|| {
+                material_nonfinite(stage, format!("{context} carries a non-finite value"))
+            })?;
+            format!(
+                "{{\"kind\":\"range\",\"half_width\":{half_width},\"relative\":{relative},\
+                 \"confidence\":null}}"
+            )
+        }
     })
 }
 

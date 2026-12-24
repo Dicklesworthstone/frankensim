@@ -396,17 +396,19 @@ fn audit_cards(rec: &LoweringReceipt, cards: &CardStore) -> Result<Vec<UClaim>, 
                     .ok_or_else(|| format!("missing claim `{prop}` in card store"))?;
                 (c, false)
             };
-        match cl.uncertainty {
-            UncertaintyModel::Unstated => {
+        match cl.uncertainty.half_width_at(1.0) {
+            None => {
                 unstated.insert(prop.clone());
             }
-            UncertaintyModel::HalfWidth { half_width: x, .. }
-            | UncertaintyModel::RelativeHalfWidth { fraction: x, .. }
-                if x > 0.0 =>
-            {
-                out.push((*h, is_iface, cid, prop.clone()));
+            Some(half_width) if half_width > 0.0 => {
+                let name = if cl.uncertainty.confidence().is_some() {
+                    prop.clone()
+                } else {
+                    format!("{prop} (the source does not say how sure)")
+                };
+                out.push((*h, is_iface, cid, name));
             }
-            _ => {}
+            Some(_) => {}
         }
     }
     if total == 0 {
@@ -454,11 +456,7 @@ impl AxisPerturb {
 
 fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<ClaimSet, String> {
     let shift = |v: f64, u: &UncertaintyModel, s: f64| -> Result<f64, String> {
-        let hw = match *u {
-            UncertaintyModel::HalfWidth { half_width, .. } => half_width,
-            UncertaintyModel::RelativeHalfWidth { fraction, .. } => v.abs() * fraction,
-            UncertaintyModel::Unstated => return Err("unstated uncertainty".into()),
-        };
+        let hw = u.half_width_at(v).ok_or("unstated uncertainty")?;
         let y = v + s * hw;
         y.is_finite()
             .then_some(y)

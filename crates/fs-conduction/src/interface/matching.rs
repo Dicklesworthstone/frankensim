@@ -310,6 +310,9 @@ impl InterfaceResistance {
                 half_width: fraction * value.abs(),
                 confidence,
             },
+            // This budget combines terms at a confidence level. A range has
+            // none, so its term stays unbounded here.
+            UncertaintyModel::Range { .. } => ResistanceUncertainty::Unstated,
         };
         ThermalResistanceTerm::new(
             name,

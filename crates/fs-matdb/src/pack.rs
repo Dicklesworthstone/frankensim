@@ -1047,6 +1047,9 @@ fn validate_claim_set(claims: &ClaimSet) -> Result<(), PackError> {
                 portable(fraction, "claim.uncertainty.fraction")?;
                 portable(confidence, "claim.uncertainty.confidence")?;
             }
+            UncertaintyModel::Range { half_width, .. } => {
+                portable(half_width, "claim.uncertainty.half_width")?;
+            }
         }
         if claim.observations.len() > MAX_OBSERVATIONS_PER_CLAIM {
             return Err(limit(
@@ -1757,8 +1760,12 @@ fn normalization_target_dims(
                     "normalization.target",
                     "Unstated uncertainty has no numeric field to normalize",
                 )),
-                UncertaintyModel::HalfWidth { .. } => Ok(Some(claim.value.dims())),
-                UncertaintyModel::RelativeHalfWidth { .. } => Ok(Some(Dims::NONE)),
+                UncertaintyModel::HalfWidth { .. }
+                | UncertaintyModel::Range {
+                    relative: false, ..
+                } => Ok(Some(claim.value.dims())),
+                UncertaintyModel::RelativeHalfWidth { .. }
+                | UncertaintyModel::Range { relative: true, .. } => Ok(Some(Dims::NONE)),
             }
         }
         NormalizationTarget::ValidityBound { claim, axis, .. } => {
@@ -2344,6 +2351,13 @@ fn encode_claim(writer: &mut Writer, claim: &PropertyClaim, version: u32) {
             writer.f64(fraction);
             writer.f64(confidence);
         }
+        UncertaintyModel::Range {
+            half_width,
+            relative,
+        } => {
+            writer.u8(if relative { 4 } else { 3 });
+            writer.f64(half_width);
+        }
     }
     writer.u8(match claim.interpolation {
         InterpolationPolicy::LinearInside => 0,
@@ -2540,6 +2554,10 @@ fn decode_claim(reader: &mut Reader<'_>, version: u32) -> Result<PropertyClaim, 
         2 => UncertaintyModel::RelativeHalfWidth {
             fraction: reader.f64()?,
             confidence: reader.f64()?,
+        },
+        tag @ (3 | 4) => UncertaintyModel::Range {
+            half_width: reader.f64()?,
+            relative: tag == 4,
         },
         tag => return Err(reader.malformed(format!("unknown uncertainty tag {tag}"))),
     };
@@ -2892,10 +2910,11 @@ impl NormalizedPack {
         if scalar_index_of.iter().any(Option::is_none) {
             return unknown(CorrelationUnknownReason::NonScalarMember);
         }
-        // No-laundering: an Unstated marginal cannot anchor a joint band.
+        // No-laundering: a marginal without a confidence level cannot anchor
+        // a joint band.
         if members
             .iter()
-            .any(|answer| answer.evidence.value.uncertainty == UncertaintyModel::Unstated)
+            .any(|answer| answer.evidence.value.uncertainty.confidence().is_none())
         {
             return unknown(CorrelationUnknownReason::UnstatedMarginal);
         }

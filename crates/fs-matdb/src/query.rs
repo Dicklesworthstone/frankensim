@@ -1488,40 +1488,28 @@ fn select_candidates<'p, 'c>(
 /// Honest slice mapping. Numerical: the stated band as an ESTIMATE around
 /// the value (never Exact/Enclosure — a datum is not interval-certified
 /// numerics), or an explicit no-claim for Unstated uncertainty.
-/// Statistical: the stated half-width.
+/// Statistical: the stated half-width, where the source gives its confidence.
 fn honest_certificates(
     uncertainty: &UncertaintyModel,
     value: f64,
 ) -> (NumericalCertificate, StatisticalCertificate) {
-    match *uncertainty {
-        UncertaintyModel::Unstated => (
+    let Some(half_width) = uncertainty.half_width_at(value) else {
+        return (
             NumericalCertificate::no_claim(),
             StatisticalCertificate::None,
-        ),
-        UncertaintyModel::HalfWidth {
-            half_width,
-            confidence,
-        } => (
-            NumericalCertificate::estimate(value - half_width, value + half_width),
-            StatisticalCertificate::HalfWidth {
-                half_width,
-                confidence,
-            },
-        ),
-        UncertaintyModel::RelativeHalfWidth {
-            fraction,
-            confidence,
-        } => {
-            let half_width = fraction * value.abs();
-            (
-                NumericalCertificate::estimate(value - half_width, value + half_width),
+        );
+    };
+    (
+        NumericalCertificate::estimate(value - half_width, value + half_width),
+        uncertainty
+            .confidence()
+            .map_or(StatisticalCertificate::None, |confidence| {
                 StatisticalCertificate::HalfWidth {
                     half_width,
                     confidence,
-                },
-            )
-        }
-    }
+                }
+            }),
+    )
 }
 
 impl ClaimSet {

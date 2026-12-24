@@ -350,6 +350,13 @@ fn render_uncertainty(uncertainty: &UncertaintyModel) -> String {
             fraction,
             confidence,
         } => format!("±{fraction} (relative) @ confidence {confidence}"),
+        UncertaintyModel::Range {
+            half_width,
+            relative,
+        } => format!(
+            "±{half_width}{} (the source gives no confidence level)",
+            if *relative { " (relative)" } else { "" }
+        ),
     }
 }
 

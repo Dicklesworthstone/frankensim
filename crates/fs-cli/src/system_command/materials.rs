@@ -646,6 +646,13 @@ fn uncertainty_json(uncertainty: &UncertaintyModel) -> String {
             num(fraction),
             num(confidence),
         ),
+        UncertaintyModel::Range {
+            half_width,
+            relative,
+        } => format!(
+            "{{\"kind\":\"range\",\"half_width\":{},\"relative\":{relative},\"confidence\":null}}",
+            num(half_width),
+        ),
     }
 }
 

@@ -655,6 +655,77 @@ fn normalized_pack_round_trips_exact_bytes_and_semantics() {
 }
 
 #[test]
+fn g0_a_range_without_confidence_answers_as_a_band_and_never_a_sigma() {
+    use fs_evidence::StatisticalCertificate;
+    use fs_matdb::{QueryPoint, SelectionPolicy};
+
+    let dims = Dims([-3, 1, 0, 0, 0, 0]);
+    let build = |half_width, relative| {
+        let mut claims = ClaimSet::new();
+        let observation = claims
+            .register_observation(ObservationDataset {
+                specimen: "synthetic range fixture".to_string(),
+                method: "authored codec roundtrip case".to_string(),
+                artifact: hash_domain(SOURCE_DOMAIN, b"synthetic observation: 800"),
+                caveats: "synthetic fixture; no physical measurement".to_string(),
+                provenance: provenance(),
+            })
+            .unwrap();
+        claims
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new("density", dims),
+                value: PropertyValue::Scalar { value: 800.0, dims },
+                validity: ValidityDomain::unconstrained(),
+                uncertainty: UncertaintyModel::Range {
+                    half_width,
+                    relative,
+                },
+                interpolation: InterpolationPolicy::ConstantWithinValidity,
+                observations: vec![observation],
+                provenance: provenance(),
+            })
+            .map(|_| claims)
+    };
+    for (half_width, relative) in [(8.0, false), (0.01, true)] {
+        let pack = NormalizedPack::new(
+            "range",
+            "test",
+            hash_domain(SOURCE_DOMAIN, b"range"),
+            "test data",
+            build(half_width, relative).unwrap(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let decoded = NormalizedPack::from_bytes(&pack.to_bytes()).unwrap();
+        assert_eq!(decoded, pack);
+        let answer = decoded
+            .claims()
+            .query(
+                "density",
+                &QueryPoint::new(),
+                SelectionPolicy::SingleClaimOnly,
+            )
+            .unwrap();
+        let evidence = &answer.evidence;
+        assert_eq!(
+            (evidence.numerical.lo, evidence.numerical.hi),
+            (792.0, 808.0)
+        );
+        assert_eq!(evidence.statistical, StatisticalCertificate::None);
+        assert_eq!(evidence.value.uncertainty.half_width_at(800.0), Some(8.0));
+        assert_eq!(evidence.value.uncertainty.confidence(), None);
+    }
+    // The same number read as a fraction is a different claim.
+    let id = |relative| {
+        let claims = build(0.01, relative).unwrap();
+        claims.claims_for("density")[0].0
+    };
+    assert_ne!(id(false), id(true));
+    assert!(build(-1.0, false).is_err() && build(f64::NAN, true).is_err());
+}
+
+#[test]
 fn g3_typed_pack_preserves_quantity_identity_and_refuses_version_reinterpretation() {
     use fs_matdb::{MATDB_TYPED_PACK_SCHEMA_VERSION, MatDbError, QueryPoint, SelectionPolicy};
     use fs_qty::{
