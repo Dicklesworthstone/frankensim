@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,handLoad,holdLoad,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,handLoad,holdLoad,kettleRange,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -25,6 +25,11 @@ export type {Station};
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
 const vessels:Record<Vessel,string>={"kettle-low":threeFingers(kettleLow),"kettle-high":threeFingers(kettleHigh),"bongo-macho":macho,"bongo-hembra":hembra};
 const goldVessels:Record<Vessel,string>={"kettle-low":threeFingers(goldLow),"kettle-high":threeFingers(goldHigh),"bongo-macho":goldMacho,"bongo-hembra":goldHembra};
+const tuning=(decks:typeof vessels)=>kettleRange(decks["kettle-low"],decks["kettle-high"]);
+const plasticRange=tuning(vessels),goldRange=tuning(goldVessels);
+const kettle=(p:Piece):p is Kettle=>p==="kettle-low"||p==="kettle-high";
+// A physical location stays the same when pressure or tension changes the note.
+export const liveNames={...names,"kettle-low":"Left kettle","kettle-high":"Right kettle"};
 export const padPlace=Object.fromEntries(Object.entries(vessels).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
@@ -50,10 +55,10 @@ export const pads:Record<Station,Pad[]>={kit:[
   {key:"r",label:"Ride",piece:"ride",u:.6,v:0,speed:2.5},
   {key:"e",label:"Ride bell",piece:"ride",u:.12,v:0,speed:3},
 ],timpani:[
-  {key:"a",label:"Kettle in A",piece:"kettle-low",u:.12,v:-.71,speed:1.6},
-  {key:"d",label:"Kettle in D",piece:"kettle-high",u:.12,v:-.71,speed:1.6},
-  {key:"s",label:"A, in the middle",piece:"kettle-low",u:0,v:0,speed:1.6},
-  {key:"f",label:"D, in the middle",piece:"kettle-high",u:0,v:0,speed:1.6},
+  {key:"a",label:"Left kettle",piece:"kettle-low",u:.12,v:-.71,speed:1.6},
+  {key:"d",label:"Right kettle",piece:"kettle-high",u:.12,v:-.71,speed:1.6},
+  {key:"s",label:"Left, in the middle",piece:"kettle-low",u:0,v:0,speed:1.6},
+  {key:"f",label:"Right, in the middle",piece:"kettle-high",u:0,v:0,speed:1.6},
 ],bongos:[
   {key:"j",label:"Macho, at the edge",piece:"bongo-macho",u:.85,v:0,speed:3.8},
   {key:"k",label:"Macho, inside",piece:"bongo-macho",u:.2,v:.2,speed:1.2},
@@ -141,6 +146,15 @@ export class LiveSet{
   get panel(){return this.player.panel;}
   get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
   get wireRows(){return this.lanes.get("snare")?.ready?.wireRows??0;}
+  private tuning:Record<Kettle,number>={"kettle-low":0,"kettle-high":100};
+  get range(){return this.gold?goldRange:plasticRange;}
+  setting(piece:Piece){return kettle(piece)?this.tuning[piece]:undefined;}
+  tune(piece:Kettle,percent:number){
+    if(this.closed||this.station!=="timpani"||this.tuning[piece]===percent)return;
+    this.range.tension(percent);
+    this.tuning[piece]=percent;
+    this.rebuild([piece]);
+  }
   get handModels(){
     const ready=this.lanes.get("bongo-macho")?.ready??this.lanes.get("bongo-hembra")?.ready;
     if(!ready)return "";
@@ -186,6 +200,7 @@ export class LiveSet{
     // Rebuilding the same drums changes the head or gas, not the hand
     // pressure chosen on the panel. Keys and fingers still release.
     if(this.station===previous.station&&this.station!=="kit"){
+      this.tuning={...previous.tuning};
       this.damp(previous.panel.damping);
       if(previous.manual)this.press(previous.manual);
     }
@@ -319,7 +334,7 @@ export class LiveSet{
     return {piece:off?"snare-off" as const:piece,scale:this.spacing(piece),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
-      ...(vessel(piece)?{description:(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]})};
+      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:off?{}:cards[piece]})};
   }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
@@ -548,7 +563,7 @@ export class LiveSet{
     if(c.state!=="running")void c.resume().catch(stop);
   }
   /** Pieces whose sound has just had gaps, because this computer solves them more slowly than they sound. */
-  get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>names[p]);}
+  get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>liveNames[p]);}
   dress(set:DrumSet){
     const frame=this.mix?.frame()??0;
     set.drums.snare.wires!.strands.visible=this.panel.wires;

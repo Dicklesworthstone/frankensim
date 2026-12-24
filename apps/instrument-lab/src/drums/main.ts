@@ -10,7 +10,7 @@ import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readi
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
+import {LiveSet,airs,closeness,liveNames,pads,second,stations,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
 import type {Articulation} from "./technique";
 import {compareHeads,comparePedal,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
@@ -530,7 +530,7 @@ let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement
 let volume=.85,muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;load:number|undefined};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;setting?:number;tension?:number;load:number|undefined};
 const samples=new Map<Piece,Capture[]>();
 const snare=new Map<boolean,Capture>(),repeatable=new Map<Station,Hit>();
 // Compare pedal loads only on the same spatial grid, including after a station change.
@@ -628,7 +628,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     const label=document.createElement("label"),target=document.createElement("select");
     target.id="dampHead";
     const kettles=station==="timpani";
-    for(const [key,text] of [["both","Both drums"],["left",kettles?"Kettle in A":"Macho"],["right",kettles?"Kettle in D":"Hembra"]] as const){
+    for(const [key,text] of [["both","Both drums"],["left",kettles?"Left kettle":"Macho"],["right",kettles?"Right kettle":"Hembra"]] as const){
       const option=new Option(text,key);
       target.add(option);
     }
@@ -663,6 +663,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   pose.id="liveView";bodyTools(pose,station,true);played.id="liveStroke";played.setAttribute("aria-live","off");
   const contact=document.createElement("output");contact.id="bearing";contact.setAttribute("aria-live","off");
   desk.append(mine,title,note,midi,pose,played,contact,guide);
+  if(station==="timpani")desk.append(tuningControls(l));
   hear(station,l);
   if(station!=="kit")atmosphere(station,l,padBar);
   desk.append(timing(l),compared(station));
@@ -681,7 +682,7 @@ function timing(l:LiveSet){
   table.innerHTML="<tr><th>Piece<th>Solve rate<th>Lost sound</tr>";
   const rows=l.timing().map(({piece})=>{
     const row=table.insertRow();
-    row.insertCell().textContent=names[piece];
+    row.insertCell().textContent=liveNames[piece];
     return {rate:row.insertCell(),lost:row.insertCell()};
   });
   const refresh=()=>l.timing().forEach(({rate,lostMs},i)=>{
@@ -728,6 +729,26 @@ function compared(station:Station){
   box.append(title,text,table);
   return box;
 }
+/** A pedal setting is a new equilibrium, not a pitch shift of ringing audio. */
+function tuningControls(l:LiveSet){
+  const box=document.createElement("details"),title=document.createElement("summary"),note=document.createElement("p");
+  box.id="tuning";title.textContent="Tune the kettles";
+  note.textContent="Change the pull on either head, then strike again. Only that kettle starts over. The sliders run between the two tensions for this material. The graph shows the pitches that result.";
+  box.append(title,note);
+  for(const p of ["kettle-low","kettle-high"] as const){
+    const label=document.createElement("label"),slider=document.createElement("input"),out=document.createElement("output");
+    Object.assign(slider,{id:"tune-"+p,type:"range",min:0,max:100,step:1,value:l.setting(p)});
+    slider.setAttribute("aria-label",liveNames[p]+" tension");
+    out.htmlFor.add(slider.id);
+    const show=()=>{
+      out.textContent=l.range.tension(slider.valueAsNumber)+" N/m";
+      slider.setAttribute("aria-valuetext",out.textContent);
+    };
+    slider.oninput=show;slider.onchange=()=>{show();l.tune(p,slider.valueAsNumber);};
+    label.append(liveNames[p],slider,out);box.append(label);show();
+  }
+  return box;
+}
 /** The gas in and around the vessels is the visitor's to thin or thicken. Another gas is another solve from rest. */
 function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
   const metal=document.createElement("button");
@@ -763,7 +784,7 @@ function inspectImpact(){
     pause();box.hidden=!impact;
     if(!impact)return;
     const {count,stepMs}=impact.burst,{draw,peak}=impactPlot(canvas,impact,hit);
-    title.textContent=`${names[hit.piece]} · the first ${count*stepMs} ms`;
+    title.textContent=`${liveNames[hit.piece]} · the first ${count*stepMs} ms`;
     note.textContent=`White rings mark the strikes. Orange moves out, blue moves in. Each bar shows peak force over ${stepMs} ms. The line tracks the struck instrument’s kinetic energy at each interval’s end, excluding the striker. Slow motion stretches time 400 times.`;
     let fresh=true;
     const frame=(k:number)=>{
@@ -825,8 +846,9 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
     pedal.replaceChildren(keep,` Keep the pedal at ${unit(held,"N")}`);
-    const name=piece==="snare"?"Snare, wires "+(l.panel.wires?"on":"off"):names[piece];
-    const medium=l.station==="kit"?"":` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`;
+    const name=piece==="snare"?"Snare, wires "+(l.panel.wires?"on":"off"):liveNames[piece];
+    const pull=l.setting(piece);
+    const medium=l.station==="kit"?"":` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`+(pull===undefined?"":` · ${l.range.tension(pull)} N/m`);
     const describe=()=>{
       stop("");result.replaceChildren();
       const start=!hat?"Both start at rest without hand pressure.":keep.checked?"Both pairs settle under that load before the strike.":
@@ -890,7 +912,7 @@ function hear(station:Station,l:LiveSet){
     if(!hit)return;
     repeatable.set(station,hit);
     again.disabled=!l.has(hit.piece);
-    again.textContent=`${match?"Match earlier strike":"Strike again"} · ${names[hit.piece]} · ${hit.v.toFixed(2)} m/s`;
+    again.textContent=`${match?"Match earlier strike":"Strike again"} · ${liveNames[hit.piece]} · ${hit.v.toFixed(2)} m/s`;
     again.onclick=()=>l.again(hit);
   };
   offer(repeatable.get(station));
@@ -907,7 +929,8 @@ function hear(station:Station,l:LiveSet){
       station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
     // A late result is still a valid reference for its own instrument.
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load};
+    const setting=l.setting(p),tension=setting===undefined?undefined:l.range.tension(setting);
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load,setting,tension};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
@@ -924,13 +947,14 @@ function hear(station:Station,l:LiveSet){
     }
     canvas.hidden=false;
     const root=tone.peaks[0],heads=before&&before.gold!==l.gold;
+    const tuned=before&&before.setting!==setting;
     drawTone(canvas,tone,before?.tone);
-    const label=hat?(load===undefined?"moving":unit(load,"N")):p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":heads?(l.gold?"14K gold":"plastic"):
+    const label=hat?(load===undefined?"moving":unit(load,"N")):p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
     const otherWires=off?"wires on":"wires off";
     const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
-    const other=hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:heads?(before?.gold?"14K gold":"plastic"):otherGas;
+    const other=hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
     if(before)review.append(listen(other,before.pressure));
     bands.hidden=!plate&&p!=="snare";
     if(!bands.hidden)bands.replaceChildren(bandTable(before?[[label,pressure],[other,before.pressure]]:[[label,pressure]]));
@@ -942,12 +966,13 @@ function hear(station:Station,l:LiveSet){
       text.textContent=`${names[p]}${grid} · ${note}`;return;
     }
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
-    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
+    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
     if(reason)hint=" "+reason;
-    else if(before)hint=p==="snare"?` Blue shows the same strike with the ${otherWires}.`:heads?
-      ` Blue shows your last stroke on ${before.gold?"14K gold":"plastic"} in the same gas.`:
+    else if(before)hint=p==="snare"?` Blue shows the same strike with the ${otherWires}.`:tuned?
+      ` Blue shows the same stroke at ${before.tension} N/m.`:heads?
+      ` Blue shows the same stroke on ${before.gold?"14K gold":"plastic"}${before.tension===undefined?"":" at "+before.tension+" N/m"} in the same gas.`:
       ` Blue shows your last stroke in ${before.atmosphere===1?"ordinary air":otherGas}.`;
     else if(station!=="kit"&&l.atmosphere===1)hint=station==="timpani"?" Now try helium and strike again.":" Now change the pressure and strike again.";
     text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")+hint;
@@ -984,7 +1009,7 @@ function preparing(){
   if(live.station==="bongos")write("handModels",live.handModels);
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
-  const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;
+  const bad=[...live.problems.keys()].map(p=>liveNames[p]),slow=live.slow;
   const suggest=!live.fastCymbals&&(slow.includes(names.hihat)||slow.includes(names.ride));
   write("ready",[live.prepared+live.problems.size<live.count?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.",
     bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:"",
@@ -1013,11 +1038,11 @@ function release(by:string|number){
 }
 function paintLive(l:LiveSet){
   const h=l.latest,joules=h&&l.kinetic(h);
-  if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${names[h.piece]} · ${h.v.toFixed(2)} m/s`
+  if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${liveNames[h.piece]} · ${h.v.toFixed(2)} m/s`
     +(h.peakN?` · ${unit(h.peakN,"N")} peak`:"")+(joules===undefined?"":` · ${unit(joules,"J")} kinetic`));
   else write("liveStroke","");
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
-  write("bearing",loads.map(p=>(p==="hihat"?"Pedal":names[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));
+  write("bearing",loads.map(p=>(p==="hihat"?"Pedal":liveNames[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));
   const framing=liveView==="set"?viewpoint[l.station]:liveView==="player"?framingFor(l.station):liveView;
   scene?.frame({framing,gold:l.gold&&l.station,sectioned:null,follow:liveView==="player"?track:undefined},l.moving&&!still.matches,(set,eye)=>{
     if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}

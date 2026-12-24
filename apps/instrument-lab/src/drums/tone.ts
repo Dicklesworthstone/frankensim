@@ -24,12 +24,15 @@ export function comparePedal<T extends {load:number|undefined}>(past:T[],now:T){
   return other;
 }
 
-/** A reference for a single change of head or atmosphere. Keep at most
- * one ordinary-air stroke and one other gas per head, newest first. */
-export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium"}>(past:T[],now:T){
+/** Compare one change at a time. For each film keep two tension settings
+ * in ordinary air and two in the most recent alternative atmosphere. */
+export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium";setting?:number}>(past:T[],now:T){
   const otherGas=(t:T)=>(t.atmosphere===1)!==(now.atmosphere===1);
-  const before=past.find(t=>t.gold!==now.gold?t.atmosphere===now.atmosphere:otherGas(t));
+  const moved=(t:T)=>t.setting!==now.setting&&t.gold===now.gold&&t.atmosphere===now.atmosphere;
+  const before=past.find(t=>t.setting!==now.setting?moved(t):t.gold!==now.gold?t.atmosphere===now.atmosphere:otherGas(t));
   const keep=past.filter(t=>t.gold!==now.gold||otherGas(t));
+  const previous=past.find(moved);
+  if(previous)keep.unshift(previous);
   past.splice(0,past.length,now,...keep);
   return before;
 }

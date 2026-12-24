@@ -7,7 +7,8 @@ import type {Drive} from "../anatomy/impactDrive.ts";
 import choice from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 
 export type Station="kit"|"timpani"|"bongos";
-export type Vessel="kettle-low"|"kettle-high"|"bongo-macho"|"bongo-hembra";
+export type Kettle="kettle-low"|"kettle-high";
+export type Vessel=Kettle|"bongo-macho"|"bongo-hembra";
 export type Voice=Exclude<PieceId,"snare-off">|"splash"|Vessel;
 export type Limb="left"|"right"|"thumb"|"foot";
 export type Attack={piece:Voice;u:number;v:number;speed:number;limb?:Limb;twoPads?:boolean};
@@ -43,6 +44,23 @@ export function threeFingers(deck:string){
   });
   if(changes.size)throw Error("The kettle is missing "+Array.from(changes.keys()).join(", "));
   return rows.join("\n");
+}
+/** Move along the tension range given by this film's two descriptions.
+ * The scale is linear in N/m. The pitch comes from the pressure trace. */
+export function kettleRange(low:string,high:string){
+  const row=/^film\.tension\t([^\t]+)\tN\/m\t.*$/m;
+  const lo=Number(low.match(row)?.[1]),hi=Number(high.match(row)?.[1]);
+  if(!(lo>0&&hi>lo&&Number.isFinite(hi)))throw Error("Missing or reversed kettle tension range.");
+  const tension=(percent:number)=>{
+    if(!(percent>=0&&percent<=100))throw Error("Tension is outside the kettle’s range.");
+    return Math.round(lo+(hi-lo)*percent/100);
+  };
+  return {tension,deck:(piece:Kettle,percent:number)=>{
+    const source=piece==="kettle-low"?low:high;
+    const n=tension(percent);
+    if(n===Number(source.match(row)![1]))return source;
+    return source.replace(row,`film.tension\t${n}\tN/m\tchoice\tvisitor’s setting between ${lo} and ${hi} N/m`);
+  }};
 }
 /** Place a lasting contact where the same solver deck seats the pad. */
 export function restPosition(description:string){

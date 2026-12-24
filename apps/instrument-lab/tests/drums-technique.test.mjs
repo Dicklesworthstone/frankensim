@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {Bearing,driveOf,effort,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,kettleRange,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
 import {compareHeads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
@@ -27,6 +27,31 @@ test("The blue trace changes either the head or its atmosphere, never both",()=>
   assert.equal(compareHeads(past,film),plastic);
   assert.equal(compareHeads(past,film),plastic);
   assert.equal(past.length,4);
+});
+
+test("retuning changes only the chosen kettle’s tension and respects the material",()=>{
+  const deck=name=>readFileSync(new URL(`../../../data/instruments/descriptions/drums/kettle-73cm-${name}.tsv`,import.meta.url),"utf8");
+  const rest=card=>card.split("\n").filter(row=>!row.startsWith("film.tension\t"));
+  for(const [suffix,lo,hi] of [["",2668,4873],[".gold-14k",12570,21990]]){
+    const left=deck("a2"+suffix),right=deck("d3"+suffix),range=kettleRange(left,right);
+    assert.equal(range.deck("kettle-low",0),left);assert.equal(range.deck("kettle-high",100),right);
+    assert.equal(range.tension(50),Math.round((lo+hi)/2));
+    assert.deepEqual(rest(range.deck("kettle-high",50)),rest(right));
+    assert.ok(range.deck("kettle-low",100).includes(`film.tension\t${hi}\tN/m\tchoice`));
+    assert.throws(()=>range.deck("kettle-high",101));
+  }
+});
+
+test("the tension comparison keeps one gas and material fixed across repeated blows",()=>{
+  const first={gold:false,atmosphere:1,setting:0},middle={...first,setting:50},past=[first];
+  assert.equal(compareHeads(past,middle),first);
+  assert.equal(compareHeads(past,middle),first);
+  const higher={...middle,setting:100,gold:true};
+  assert.equal(compareHeads(past,higher),undefined);
+  assert.equal(compareHeads(past,{...middle,setting:75,atmosphere:"helium"}),undefined);
+  // Both higher and middle differ in one control. Use the more recent blow.
+  assert.equal(compareHeads(past,{...middle,gold:true}),higher);
+  assert.equal(compareHeads([middle],{...middle,gold:true}),middle);
 });
 
 test("blue requires the same contact and steady load, even for the same pad",()=>{
