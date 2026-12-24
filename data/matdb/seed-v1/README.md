@@ -5468,3 +5468,27 @@ their numbers lie 2 to 5 percent below these.
 ```bash
 cargo run -p xtask -- matdb-catalog --search 12-percent-water --property thermal-conductivity --at temperature=293.15
 ```
+
+## Glass wool
+
+[`glass-wool-fiberglass-batt-nbs-srm1451`](glass-wool-fiberglass-batt-nbs-srm1451/manifest.tsv) is the light blanket that
+the National Bureau of Standards certified as SRM 1451
+([SP 260-103, 1985](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nbsspecialpublication260-103.pdf)),
+from -23 to 57 C and from 10 to 16 kg/m3. NBS expects its own lot within 3 percent of
+the equation. In W/(m K):
+
+| | 10 kg/m3 | 12 | 14 | 16 |
+| --- | ---: | ---: | ---: | ---: |
+| 250 K | 0.0344 | 0.0324 | 0.0311 | 0.0302 |
+| 300 K | 0.0474 | 0.0439 | 0.0414 | 0.0396 |
+| 330 K | 0.0572 | 0.0524 | 0.0491 | 0.0466 |
+
+At this density the lighter wool conducts more. Eight measurements of 1974 on other
+blankets (NIST SRD 81) lie within 5 percent of it; six on products of 1950 to
+1955 lie 8 to 14 percent below. The equation belongs to a layer of 25 mm; a thicker
+one can conduct more, because heat also passes by radiation. For the stiff board of
+110 to 154 kg/m3 take `glass-fiber-board-nist-srm1450e`.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search glass-wool --property thermal-conductivity --at temperature=297 --at bulk-density=12 --at source-lot-srm1451=1
+```

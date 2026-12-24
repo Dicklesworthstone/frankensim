@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v9
+pack_id	glass-wool-fiberglass-batt-nbs-srm1451
+redistribution	permitted	Work of the United States Government; numerical relation from the NBS report, with attribution retained
+citation	Hust, J. G. (1985), Standard Reference Materials: Glass fiberblanket SRM for thermal resistance, NBS Special Publication 260-103, pp. 6 and 13-14, https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nbsspecialpublication260-103.pdf
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nbs-sp-260-103	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature
+axis	bulk_density	bulk-density	dimensional
+axis	source_lot_srm1451	source-lot-srm1451	dimensional
