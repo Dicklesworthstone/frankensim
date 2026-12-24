@@ -167,7 +167,7 @@ function aim({input,read}:Stroke,limb:Limb,index:number,scale:number,frame:numbe
 }
 
 export function technique(station:Station,actions:Actions){
-  const panel={stroke:"single" as Articulation,rate:12,damping:"both" as Damping};
+  const panel={stroke:"single" as Articulation,rate:12,damping:"both" as Damping,wires:true};
   const rolls=new Map<string,Roll>(),held=new Map<string,Held>();
   const pressure=new Map<Voice,number>(),foot=new Map<string,number>();
   const thumbs=new Set<string>(),lifts=new Map<Voice,number>(),firstHand=new Map<string,Limb>();
@@ -286,7 +286,7 @@ export function technique(station:Station,actions:Actions){
         // A foot note moves only the lower limb, even with a roll selected.
         if(input.speed)start(id,{input,read:key.read},frame);
         const mapped=station==="kit"?kitNote(key.note):undefined;
-        const label=mapped?.piece==="snare-off"?"Timbale → snare · wires on":mapped?.label??input.piece;
+        const label=mapped?.piece==="snare-off"?"Timbale → snare · wires "+(panel.wires?"on":"off"):mapped?.label??input.piece;
         actions.show(key.device+" · "+key.note+" → "+label);
       }
       // A separate pedalboard can start and finish a roll while the

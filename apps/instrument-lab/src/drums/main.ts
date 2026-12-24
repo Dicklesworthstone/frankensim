@@ -477,7 +477,7 @@ function attend(set:DrumSet,sample:number,eye:Camera){
 // --- playing the set
 let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement|undefined;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-/** Each vessel's latest stroke in ordinary air, to hold the others against. */
+/** The last stroke in ordinary air or with the snare wires engaged. */
 const ordinary=new Map<Piece,Tone>();
 const struck=new Map<string,number>();
 /** What holds the second limb down: the key, or the fingers and the mouse by their number. */
@@ -552,7 +552,13 @@ function perform(station:Station,air=1){
   const top=station==="kit"?80:second[station].force;
   Object.assign(bear,{id:"handForce",type:"range",min:0,max:top,step:top/100,value:station==="kit"?top:0});
   out.id="handForceOut";out.htmlFor.add(bear.id);bear.oninput=()=>l.press(bear.valueAsNumber);
-  if(station!=="kit"){
+  if(station==="kit"){
+    const wires=document.createElement("button");
+    wires.id="snareWires";wires.title="Switch the snare between two assemblies from rest. The rest of the kit keeps playing.";
+    const show=()=>{wires.textContent=l.panel.wires?"Snare wires on":"Snare wires off";pressed(wires,l.panel.wires);};
+    wires.onclick=()=>{l.wires(!l.panel.wires);show();};
+    show();padBar.append(wires);
+  }else{
     const label=document.createElement("label"),target=document.createElement("select");
     target.id="dampHead";
     const kettles=station==="timpani";
@@ -622,7 +628,7 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   title.textContent="How close is this to the performances?";
-  text.textContent="Every stroke is solved while it sounds, on a coarser grid than the performances use, so that it can keep up. One stroke solved both ways shows the difference.";
+  text.textContent="Every stroke is solved while it sounds, on a coarser grid than the performances use. The comparison uses one stroke on each grid"+(station==="kit"?", with the snare wires on.":", in ordinary air.");
   table.innerHTML="<tr><th>Piece<th>Same within 4 dB up to<th>Main tone</tr>";
   for(const c of closeness(station)){
     const row=table.insertRow(),top=c.goodToHz;
@@ -644,7 +650,7 @@ function atmosphere(station:Station,l:LiveSet,bar:HTMLElement){
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
   canvas.id="tone";canvas.hidden=true;canvas.setAttribute("aria-label","Spectrum of the latest stroke");
-  text.textContent=station==="kit"?"Strike a drum. The first half second of its sound appears here, taken apart into tones."
+  text.textContent=station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
   desk!.append(canvas,text);
   l.heard=(p,pressure)=>{
@@ -654,11 +660,14 @@ function hear(station:Station,l:LiveSet){
       text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;
     }
     const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
-    if(l.air===1)ordinary.set(p,tone);
-    const root=tone.peaks[0],before=l.air===1?undefined:ordinary.get(p);
+    const off=p==="snare"&&!l.panel.wires;
+    if(l.air===1&&!off)ordinary.set(p,tone);
+    const root=tone.peaks[0],before=off||l.air!==1?ordinary.get(p):undefined;
     drawTone(canvas,tone,before);
-    if(root)text.textContent=`${names[p]}${station==="kit"?"":` in ${l.air} atm`}: ${root.hz.toFixed(0)} Hz, 1 : ${tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : ")}.`
-      +(station==="kit"?"":l.air===1?" Now change the pressure and strike again.":before?" The blue line is the same drum in ordinary air.":"");
+    const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} in ${l.air} atm`;
+    const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
+    text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")
+      +(off&&before?" Blue shows your last snare stroke with the wires on.":station==="kit"?"":l.air===1?" Now change the pressure and strike again.":before?" Blue shows your last stroke in ordinary air.":"");
   };
 }
 function leave(){
@@ -709,6 +718,7 @@ function paintLive(l:LiveSet){
   const h=l.hits[i];
   if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${names[h.piece]} · ${h.v.toFixed(2)} m/s`
     +(h.peakN?` · ${unit(h.peakN,"N")} peak`:""));
+  else write("liveStroke","");
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
   write("bearing",loads.map(p=>(p==="hihat"?"Pedal":names[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));
   scene?.frame({framing:liveStudy?framingFor(l.station):viewpoint[l.station],gold:false,sectioned:null,follow:liveStudy?track:undefined},l.moving&&!still.matches,(set,eye)=>{

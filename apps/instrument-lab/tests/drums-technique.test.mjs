@@ -175,7 +175,7 @@ test("A new force command cannot move a hand or pedal before the sound reaches i
 });
 
 test("General MIDI foot and continuous position on a separate controller, including unplug",()=>{
-  const {m,hits,loads,port,info}=player();
+  const {m,hits,loads,port,info,p}=player();
   m(0x99,46,110);m(0x99,44,110);
   assert.equal(hits.length,1);assert.equal(hits[0].piece,"hihat");
   assert.deepEqual(loads.map(x=>x.n),[0,80]);
@@ -186,6 +186,9 @@ test("General MIDI foot and continuous position on a separate controller, includ
   assert.deepEqual(hits.slice(-3).map(h=>h.piece),["tom-12","ride","kick"]);
   assert.match(info.at(-3),/Bongo → rack tom/);
   m(0x99,65,80);assert.match(info.at(-1),/wires on/);
+  p.panel.wires=false;
+  m(0x99,66,80);assert.match(info.at(-1),/wires off/);
+  assert.equal(hits.at(-1).piece,"snare");
 });
 
 test("A thumb and two fingertips speak separately. Both fingertip centres stay on the head",()=>{

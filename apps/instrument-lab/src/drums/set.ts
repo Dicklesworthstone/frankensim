@@ -650,6 +650,7 @@ export function buildSet(parent:T.Object3D){
     "bongo-macho":bongos["bongo-macho"].batter,"bongo-hembra":bongos["bongo-hembra"].batter};
   for(const [name,face] of Object.entries(faces))face.mesh.userData.piece=name;
   function clearSurfaces(){
+    drums.snare.wires!.strands.visible=true;
     for(const f of [...Object.values(faces),bottom.face,...Object.values(drums).map(d=>d.reso)]){
       f.move(null,1);f.colour(null,1);
     }

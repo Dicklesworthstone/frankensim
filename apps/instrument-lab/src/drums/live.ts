@@ -186,8 +186,8 @@ export class LiveSet{
       // Count actual missing samples at the speaker end, including
       // packets the worker sent but that reached the mixer too late.
       let lost=0;
-      for(const [name,l] of this.lanes){
-        const stats=delivered[name];
+      for(const l of this.lanes.values()){
+        const stats=delivered[l.lane.piece];
         if(!stats||!l.ready)continue;
         const missed=stats.gapFrames+stats.lateFrames;
         if(missed>l.missed){
@@ -207,10 +207,30 @@ export class LiveSet{
       this.change();clearTimeout(this.gapTimer);
       this.gapTimer=window.setTimeout(()=>this.change(),GAP_SHOWN_MS+50);
     });
-    await Promise.all(this.voices.map(async piece=>{
-      const lane=new KitLane(mix,piece,{aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
+    await this.prepare(mix,this.voices);
+  }
+  /** The strainer selects a different physical assembly. Rebuild only
+   * the snare, preserving the other instruments and the pedal load. */
+  wires(on:boolean){
+    if(this.closed||this.station!=="kit"||this.panel.wires===on)return;
+    this.panel.wires=on;
+    const old=this.lanes.get("snare");
+    if(!old||!this.mix)return;
+    old.lane.dispose();
+    this.lanes.delete("snare");
+    this.problems.delete("snare");
+    for(let i=this.hits.length-1;i>=0;i--)if(this.hits[i]!.piece==="snare")this.hits.splice(i,1);
+    void this.prepare(this.mix,["snare"]).catch(e=>{
+      if(!this.closed){this.problems.set("snare",String(e));this.change();}
+    });
+    this.change();this.draw();
+  }
+  private async prepare(mix:LiveMix,voices:Voice[]){
+    await Promise.all(voices.map(async piece=>{
+      const off=piece==="snare"&&!this.panel.wires;
+      const lane=new KitLane(mix,off?"snare-off":piece,{aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
         scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach:detail.pieces[piece].airReach??undefined},
-        ...(vessel(piece)?{description:vessels[piece],...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{cards:cards[piece]}),
+        ...(vessel(piece)?{description:vessels[piece],...(this.air===1?{}:{gasRecord:`293.15 ${101325*this.air} 0`})}:{cards:off?{}:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
       const l:Lane={lane,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};this.lanes.set(piece,l);
       lane.onField=f=>{
@@ -236,7 +256,7 @@ export class LiveSet{
         this.problems.set(piece,e.message);this.change();this.draw();};
       try{
         const ready=await lane.ready;
-        if(this.closed)return;
+        if(this.closed||this.lanes.get(piece)!==l)return;
         l.ready=ready;
         l.map=surfaceMap(ready,/^(hihat|crash|splash|ride)/.test(piece)?.0065:0,RINGS,SPOKES);
         if(this.ahead!==AHEAD)lane.ahead(this.ahead);
@@ -246,7 +266,11 @@ export class LiveSet{
           this.forces.delete(piece);
           this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
         }
-      }catch(e){if(!this.closed)this.problems.set(piece,e instanceof Error?e.message:String(e));}
+        if(piece==="snare"&&this.player.rolling)this.schedule();
+      }catch(e){
+        if(this.closed||this.lanes.get(piece)!==l)return;
+        this.problems.set(piece,e instanceof Error?e.message:String(e));
+      }
       if(!this.closed){this.change();this.onTiming?.();}
     }));
   }
@@ -371,6 +395,7 @@ export class LiveSet{
   get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>names[p]);}
   dress(set:DrumSet){
     const frame=this.mix?.frame()??0;
+    set.drums.snare.wires!.strands.visible=this.panel.wires;
     for(const [piece,l] of this.lanes){
       const face=set.faces[piece],{map,travel,velocity}=l;
       const old=l.field;
