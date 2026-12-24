@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	polyethylene-low-density-eiermann-1962
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Eiermann, K. (1962), Kolloid-Z. Z. Polymere 180, 163, as plotted in Kline, D. E. and Hansen, D. (1970), Thermal Conductivity of Polymers, NASA accession 19710064722, read from https://archive.org/details/nasa_techdoc_19710064722, Figure 5-15, p. 271
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	kline-hansen-1970	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature

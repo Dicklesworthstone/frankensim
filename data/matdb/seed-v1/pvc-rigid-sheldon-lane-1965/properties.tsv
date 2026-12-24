@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Polyvinyl chloride without plasticizer	Seventeen marks between 16 and 100 C, read from a scan of the figure at 400 dpi by this repository	A cubic through the marks, given every 20 degrees; no mark lies more than 0.3 percent from it. The axis prints 34 to 40 times 1e-4 cal/(cm s C); the text of the chapter shows that 3.4 to 4.0 is meant. No uncertainty is given. Not inputs: Knappe found 0.167 W/(m K) from 10 to 100 C (same chapter, p. 267), 1 to 5 percent more; the maker of iplex-pvc-u-pipe-engineering-reference gives 0.138 for a pipe, 14 percent less. Plasticized PVC conducts less above 40 C.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	293.15:0.1594,313.15:0.1624,333.15:0.1644,353.15:0.1654,373.15:0.165	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293.15	373.15	K

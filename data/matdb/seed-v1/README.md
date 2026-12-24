@@ -5258,9 +5258,11 @@ NIST sells as a reference.
 | [`natural-rubber-gum-nist-srd81`](natural-rubber-gum-nist-srd81/manifest.tsv) | 256 to 328 K | 0.154 | 47 | -5.0 to +5.8 % |
 | [`glass-fiber-board-nist-srm1450e`](glass-fiber-board-nist-srm1450e/manifest.tsv) | 280 to 360 K, 110 to 154 kg/m3 | 0.032 at 130 kg/m3 | certified | 1 % (k = 2) |
 
-The scatter is not an uncertainty: the database states none for these rows (four
-of the rubber rows carry a 1), so the six cards say `unstated`. They describe the
-products that were tested, most of them sold before 1960. The three measurements
+The scatter is not an uncertainty. The table states none for these rows (four of
+the rubber rows carry a 1, for 1 percent), so the six cards say `unstated`; for
+such rows the database's field notes give 2 to 3 percent for heat insulators and
+10 percent for other materials. The cards describe the products that were tested,
+most of them sold before 1960. The three measurements
 of moist plywood are one sample, which is why they agree so well. In wool, cork
 and fibre the number holds all heat that crossed the board, through its air too.
 
@@ -5268,10 +5270,11 @@ Compared, not used: a plywood that the laboratory of FSRI dried conducts 9 to 12
 percent less than the dry card, one tested as delivered 13 percent less than the
 moist card, and the maker of `wisa-spruce-plywood-18mm-upm001-2026` declares 0.13.
 
-Left out of SRD 81 on purpose: glass, acrylic, polyethylene and PTFE, because two
+Left out of SRD 81 on purpose: glass, acrylic and polyethylene, because two
 samples of one glass (Pyrex 7740) read 0.73 W/(m K) at 6 mm and 1.1 at 25 mm. The
 table does not say why; poor contact between a hard sheet and the plates would do
-it. Gypsum board and gravel concrete were measured at one temperature only.
+it. PTFE and epoxy were measured between rubber sheets and have cards below.
+Gypsum board and gravel concrete were measured at one temperature only.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search nist-srd81 --property thermal-conductivity --at temperature=293.15
@@ -5363,4 +5366,42 @@ between 0 and 700 °C. The producer's 25 W/(m K) in
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search ho-chu-1977 --property thermal-conductivity --at temperature=323.15
+```
+
+## Solid plastics and silicone rubber
+
+Seven cards of `thermal-conductivity` alone. Before them, PEEK was the only solid
+plastic here with a conductivity all the way from 20 to 60 C; the curve of
+`pvc-cable-insulation-nist-sp1013-1` starts at 23 C.
+
+| Bundle | Range | W/(m K) at 25 C | Stated uncertainty |
+| --- | --- | ---: | --- |
+| [`acrylic-pmma-npl-mat7`](acrylic-pmma-npl-mat7/manifest.tsv) | -10 to 60 C | 0.188 | 3 % |
+| [`pvc-rigid-sheldon-lane-1965`](pvc-rigid-sheldon-lane-1965/manifest.tsv) | 20 to 100 C | 0.160 | none |
+| [`polypropylene-isotactic-eiermann-1965`](polypropylene-isotactic-eiermann-1965/manifest.tsv) | -20 to 80 C | 0.237 | none |
+| [`polyethylene-low-density-eiermann-1962`](polyethylene-low-density-eiermann-1962/manifest.tsv) | -20 to 80 C | 0.346 | none |
+| [`ptfe-teflon-nist-srd81`](ptfe-teflon-nist-srd81/manifest.tsv) | 17 to 54 C | 0.256 | 1 % |
+| [`epoxy-828-unfilled-nist-srd81`](epoxy-828-unfilled-nist-srd81/manifest.tsv) | 24 to 55 C | 0.218 | 10 %, NIST's rule |
+| [`silicone-rubber-silastic-nist-srd81`](silicone-rubber-silastic-nist-srd81/manifest.tsv) | -2 to 54 C | 0.241 | 10 %, NIST's rule |
+
+Acrylic is the reference specimen of the National Physical Laboratory
+([MAT 7](https://eprintspublications.npl.co.uk/4116/1/MAT7.pdf)).
+PVC, polypropylene and polyethylene were read from three scanned figures of a
+[review of 1970](https://archive.org/details/nasa_techdoc_19710064722), which
+gives no uncertainty; the marks scatter by up to 1 percent about the curves on the
+cards. PTFE, epoxy and silicone rubber are single samples from NIST's database
+SRD 81.
+
+A plastic's number depends on its grade. Other sources differ from these cards by
+18 percent for polypropylene, 14 for PVC pipe and about 20 for PTFE; the note in
+each `properties.tsv` names them. Polyethylene goes by density: the card is for
+923 kg/m3, and one of 962 kg/m3 conducts 30 percent more at 20 C.
+
+Looked at and left out: nylon 6 and polyoxymethylene in the same review, not yet
+compared with a second source; polyethylene of 962 kg/m3, whose curve ends at
+24 C; neoprene, from 0.15 to 0.41 in SRD 81; and polycarbonate, for which no
+usable curve was found.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search eiermann --property thermal-conductivity --at temperature=323.15
 ```

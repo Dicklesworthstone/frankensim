@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Polytetrafluoroethylene, du Pont Teflon, 6.5 mm thick, 2155 kg/m3	Steady heat flow through flat specimens between rubber sheets, 200 mm guarded hot plate of the National Bureau of Standards, ASTM C177	Rows 1583 and 1582, one sample measured on 8 and 5 February 1965, converted from Btu in/(h ft2 F) and degrees Fahrenheit. The table gives both a relative expanded uncertainty of 1 percent. Not inputs: ptfe-teflon-nist-cryogenic gives 0.273 W/(m K) at 293 K, 7 percent more; the maker of ensinger-tecaflon-ptfe-natural gives 0.20.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	290.21:0.25598,327.53:0.25387	linear
+uncertainty	conductivity	relative	0.01	1	not-given	-
+validity	conductivity	temperature	290.21	327.53	K

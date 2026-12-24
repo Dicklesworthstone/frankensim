@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Isotactic polypropylene, 911 kg/m3	Row of dots from -185 to 90 C, read from -25 C up from a scan of the figure at 400 dpi by this repository	A parabola through the dots, given every 20 degrees; the dots scatter by 0.4 percent about it. No uncertainty is given. Not an input: one sample of unstated grade in polypropylene-mtps-thermtest-26c-reference reads 0.280 W/(m K) at 26 C, 18 percent more. The chapter names other measurements that rise or fall more with temperature.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	253.15:0.2353,273.15:0.2369,293.15:0.2374,313.15:0.2369,333.15:0.2354,353.15:0.2328	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	253.15	353.15	K

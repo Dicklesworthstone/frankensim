@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Poly(methyl methacrylate), the reference specimen of the National Physical Laboratory	Guarded hot plate, Table 3, p. 39	The eight values lie on one straight line. Figure 6 of the report draws them with 3 percent uncertainty bars. Not inputs: NIST measured 3 to 5 percent less on acrylic between rubber sheets (SRD 81 rows 1319, 1320 and 1986) and 9 to 20 percent less without sheets (rows 738, 747, 762 and 822 to 824).
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	263.15:0.184036,273.15:0.18528,283.15:0.186524,293.15:0.187768,303.15:0.189012,313.15:0.190256,323.15:0.1915,333.15:0.192744	linear
+uncertainty	conductivity	relative	0.03	1	not-given	-
+validity	conductivity	temperature	263.15	333.15	K

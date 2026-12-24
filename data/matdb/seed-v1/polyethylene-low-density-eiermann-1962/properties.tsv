@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Polyethylene, 923 kg/m3	Row of dots from -185 to 89 C, read from -25 C up from a scan of the figure at 400 dpi by this repository	A parabola through the dots, given every 20 degrees; the dots scatter by 1 percent about it. No uncertainty is given. Density decides: in the same figure polyethylene of 918 kg/m3 lies 3 to 4 percent lower up to 20 C, where its curve ends, and one of 962 kg/m3, high-density polyethylene, conducts 30 percent more at 20 C.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	253.15:0.3806,273.15:0.3666,293.15:0.3504,313.15:0.3317,333.15:0.3108,353.15:0.2875	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	253.15	353.15	K

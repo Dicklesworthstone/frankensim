@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Epoxy resin, 89.3 percent Shell 828 and 10.7 percent diethanolamine by weight, 1195 kg/m3, 25 mm thick	Steady heat flow through flat specimens between rubber sheets, 200 mm guarded hot plate of the National Bureau of Standards, ASTM C177	Rows 1718 and 1553, sample 1 of Sandia Corporation measured in September 1964 and again in October 1967, converted from Btu in/(h ft2 F) and degrees Fahrenheit. The table calls the specimens warped in 1964. It gives these rows no uncertainty; its field notes give 10 percent for materials that are not heat insulators where a row says nothing. The same resin with mica conducts more: 0.32 W/(m K) at 22 C with 20 percent mica by weight and 0.68 at 19 C with 50 percent.
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	296.89:0.2179,328.15:0.21698	linear
+uncertainty	conductivity	relative	0.1	1	not-given	-
+validity	conductivity	temperature	296.89	328.15	K

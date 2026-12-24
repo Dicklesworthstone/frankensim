@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	acrylic-pmma-npl-mat7
+redistribution	permitted	Selected attributed numerical facts and original notes only; no source document, prose, figure or table layout is redistributed
+citation	Dawson, A., Rides, M. and Allen, C. (2007), NPL Report MAT 7, National Physical Laboratory, Table 3, p. 39, https://eprintspublications.npl.co.uk/4116/1/MAT7.pdf
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	npl-mat-7	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature

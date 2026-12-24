@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	measured	Commercial silicone rubber, Dow Corning Silastic, 12.5 to 13.0 mm thick, 1092 to 1141 kg/m3	Steady heat flow through flat specimens, 200 mm guarded hot plate of the National Bureau of Standards, ASTM C177	Rows 1403, 1402 and 1401, sample 3 on three days of October 1962, converted from Btu in/(h ft2 F) and degrees Fahrenheit. The table gives these rows no uncertainty; its field notes give 10 percent for materials that are not heat insulators where a row says nothing. Silicone rubbers differ widely: near room temperature the table's other commercial ones read from 0.16 to 0.40 W/(m K).
+curve	conductivity	measured	thermal_conductivity	temperature	K	W/m/K	270.86:0.24372,294.58:0.24121,327.02:0.23587	linear
+uncertainty	conductivity	relative	0.1	1	not-given	-
+validity	conductivity	temperature	270.86	327.02	K
