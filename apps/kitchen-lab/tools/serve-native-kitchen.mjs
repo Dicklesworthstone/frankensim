@@ -181,6 +181,7 @@ export function createKitchenRunServer(engine) {
   add(live, "run-worker.mjs");
   add(fixtures, "commissary_catering_3200.request.json");
   add(fixtures, "commissary_catering_3200.changes.json");
+  add(fixtures, "commissary_fried_3200.request.json");
   add(fixtures, "mall_fan_400.request.json");
   return http.createServer((req, res) => {
     if (req.method !== "GET") return res.writeHead(405, { Allow: "GET" }).end();

@@ -572,6 +572,7 @@ try {
     // Fryer: 35,200 W × 900 s × 16.4 / 105,505,585.262 J per therm × 1.35 USD per therm.
     assert.match(loads.find(r => r.includes("combi-6pan-1")), /44\.28 kWh.*7\.363 USD/);
     assert.match(loads.find(r => r.includes("fryer-twin-1")), /4\.924 therms.*6\.648 USD/);
+    assert.doesNotMatch(loads.join(" "), /Preheat [\d.]|Steam from food/, "a duty schedule has no modeled phases");
     await edit(page, "demand_per_kw_month", "");
     assert.ok(await page.$("#compare:disabled"));
     await edit(page, "demand_per_kw_month", "0");
@@ -917,6 +918,40 @@ try {
     }
     await compare([fanPatch(exhaust_fan), fanPatch(null)]);
     assert.ok(await page.$("#result iframe"), "the last merge patch removed the fan");
+    assert.deepEqual(requests, []);
+  });
+  await test("the fryer example reports the native day's energy and ungraded flows offline", async (t) => {
+    const { page } = await open(t);
+    await page.setViewport({ width: 375, height: 812 });
+    await page.click("#example");
+    await page.waitForSelector("#clear-changes:not([hidden])");
+    requests.length = 0;
+    await page.click("#fryer-example");
+    const name = "commissary_fried_3200.request.json";
+    await page.waitForSelector(`#example-files a[download="${name}"]`);
+    const example = await downloadText(page, name);
+    assert.equal(example, readFileSync(path.join(FIXTURES, name), "utf8"));
+    assert.deepEqual(requests.splice(0), [["GET", "/live/" + name]]);
+    assert.equal(await page.$eval("#changes", el => el.files.length), 0);
+    await page.setOfflineMode(true);
+    await page.click("#run");
+    await page.waitForSelector('body[data-kind="run"], #status.bad', { timeout: 480_000 });
+    assert.equal(await page.$("#status.bad"), null, await page.$eval("#status", el => el.textContent));
+    const report = await downloadText(page, "kitchen_run.json");
+    assert.equal(createHash("sha256").update(report).digest("hex"), parity.cases.commissary_fried_3200.kitchen_run_sha256);
+    const rows = async () => page.$$eval(".appliance-day", panels => {
+      for (const panel of panels) panel.open = true;
+      return panels.map(panel => panel.innerText);
+    });
+    const daily = await rows();
+    const production = daily.find(text => text.includes("Appliances · production"));
+    assert.match(production, /fryer-twin-1 × 2[\s\S]*Preheat 3\.494 kWh · Idle 20\.494 kWh · Cooking 22\.95 kWh · Standby 0 kWh/);
+    assert.match(production, /Steam from food 19\.327 kg · Oil carried out 2\.194 kg · ungraded/);
+    assert.match(production, /range-6b-1[\s\S]*Burner and pilot CO₂ 16\.337 kg · ungraded/);
+    assert.match(daily.find(text => text.includes("Appliances · closed")), /Steam from food 0 kg · Oil carried out 0 kg · ungraded/);
+    await review(page, report);
+    assert.deepEqual(await rows(), daily, "saved reports preserve the live energy breakdown");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     assert.deepEqual(requests, []);
   });
   await test("start times and idle options separate energy savings from higher demand charges", async (t) => {

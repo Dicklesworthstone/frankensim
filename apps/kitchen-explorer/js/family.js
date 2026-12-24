@@ -219,7 +219,7 @@ function sampleTable(rec) {
     h('tbody', null, rec.comparison_samples.map((s) => {
       const quantity = s.time_s == null
         ? rec.metrics.find((m) => m.name === s.metric)?.label || s.metric
-        : `Temperature at ${s.time_s} s`;
+        : ['Temperature', h('br'), `at ${s.time_s} s`];
       const digits = s.unit === 'kWh' ? 4 : 2;
       return h('tr', null,
         h('th', { scope: 'row' }, quantity, ' (', s.unit === 'pct' ? '%' : s.unit, ')'),
@@ -252,8 +252,7 @@ function renderCompareTab(doc, selectedKey, summaries) {
             chip(rec.partition, rec.partition === 'holdout' ? 'in' : 'na'),
             verdictChip(rec.verdict)
           ),
-          sampleTable(rec),
-          nullMarginBars(rec.null_baselines)
+          h('div.sample-summary', null, sampleTable(rec), nullMarginBars(rec.null_baselines))
         )),
         (doc.receipts_latest || []).length
           ? h('a.btn.small', { href: link('family', doc.id, 'grades') }, 'See individual measurements and grading limits')

@@ -411,6 +411,16 @@ svg.chart { width: 100%; height: auto; display: block; background: var(--bg-2); 
 svg.chart .grid { stroke: var(--line); stroke-width: 1; }
 svg.chart .grid.v { stroke-dasharray: 2 3; }
 svg.chart .axis { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+svg.chart.baselines { max-width: 26rem; }
+svg.chart.baselines .axis { font-size: 12px; fill: var(--ink-2); }
+.sample-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: center;
+  gap: 0.8rem;
+  margin: 0.85rem 0 1.6rem;
+}
+.sample-summary .tablewrap { margin: 0; }
 svg.chart .zero-line { stroke: var(--line-2); stroke-width: 1.2; stroke-dasharray: 4 3; }
 svg.chart .trace-sim { fill: none; stroke: var(--sim); stroke-width: 2.3; }
 svg.chart .trace-real { fill: none; stroke: var(--real); stroke-width: 2.3; }

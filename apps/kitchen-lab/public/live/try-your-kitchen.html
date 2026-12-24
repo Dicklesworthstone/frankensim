@@ -32,6 +32,7 @@
   .readings { padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
   .readings li { display: flex; align-items: baseline; justify-content: space-between; gap: .8rem; border-top: 1px solid var(--line); padding: .6rem 0; }
   .readings small { display: block; color: var(--muted); }
+  .appliance-day small { white-space: pre-line; }
   .readings strong { flex-shrink: 0; max-width: 45%; text-align: end; }
   #idle-options .readings li { flex-direction: column; gap: .3rem; }
   #idle-options .readings strong { max-width: 100%; text-align: start; }
@@ -69,6 +70,8 @@
       Compare a higher demand charge with opening two fewer days a month.</p>
     <p><button type="button" id="fan-example">Load hood example</button>
       Run a synthetic fan and compare filter resistance and exhaust temperature.</p>
+    <p><button type="button" id="fryer-example">Load fryer example</button>
+      See how much energy goes into preheating, idling and cooking. A full day can take several minutes to simulate.</p>
     <div id="example-files"></div>
   </section>
   <div class="drops">
@@ -221,9 +224,10 @@
 
   if (location.hostname === "127.0.0.1" && new URLSearchParams(location.search).has("preview")) {
     $("preview").hidden = false;
+    const exampleButtons = $("preview").querySelectorAll("button");
     async function loadExample(fixture, kinds) {
       const before = revision;
-      $("example").disabled = $("fan-example").disabled = true;
+      for (const button of exampleButtons) button.disabled = true;
       try {
         const pair = await Promise.all(kinds.map(async (kind) => {
           const name = `${fixture}.${kind}.json`;
@@ -249,11 +253,12 @@
       } catch (error) {
         if (before === revision) status(error.message, true);
       } finally {
-        $("example").disabled = $("fan-example").disabled = false;
+        for (const button of exampleButtons) button.disabled = false;
       }
     }
     $("example").addEventListener("click", () => loadExample("commissary_catering_3200", ["request", "changes"]));
     $("fan-example").addEventListener("click", () => loadExample("mall_fan_400", ["request"]));
+    $("fryer-example").addEventListener("click", () => loadExample("commissary_fried_3200", ["request"]));
   }
 
   function download(name, text, type, target = $("downloads")) {
@@ -732,6 +737,30 @@
     if (panel.childElementCount > 1) box.append(panel);
   }
 
+  // The report already totals the units on this fixture. Food and exhaust
+  // have their own evidence, separate from the heater.
+  function dailyUse(a) {
+    const meters = a.basis ? [a.basis] : [];
+    if (Number.isFinite(a.electric_kwh)) meters.push(`${a.electric_kwh} kWh`);
+    if (Number.isFinite(a.gas_therm)) meters.push(`${a.gas_therm} therms`);
+    if (Number.isFinite(a.peak_share_kw)) meters.push(`${a.peak_share_kw} kW at peak`);
+    const lines = [meters.join(" · ")];
+    const phases = [];
+    for (const label of ["Preheat", "Idle", "Cooking", "Standby"]) {
+      const value = a[label.toLowerCase() + "_kwh"];
+      if (Number.isFinite(value)) phases.push(`${label} ${value} kWh`);
+    }
+    if (phases.length) lines.push(phases.join(" · "));
+    const food = a.fry_streams;
+    const streams = [];
+    if (Number.isFinite(food?.steam_kg)) streams.push(`Steam from food ${food.steam_kg} kg`);
+    if (Number.isFinite(food?.oil_taken_kg)) streams.push(`Oil carried out ${food.oil_taken_kg} kg`);
+    if (streams.length) lines.push(streams.join(" · ") + " · " + (food.basis || "basis unavailable"));
+    const gas = a.burner_exhaust;
+    if (Number.isFinite(gas?.co2_kg)) lines.push(`Burner and pilot CO₂ ${gas.co2_kg} kg · ${gas.basis || "basis unavailable"}`);
+    return lines.join("\n");
+  }
+
   function showRun(report) {
     const box = $("result");
     const line = (tag, text) => {
@@ -776,11 +805,13 @@
       heading.textContent = `Appliances · ${day.day_type} · ${days} ${days === 1 ? "day" : "days"} per month`;
       const note = document.createElement("p");
       note.textContent = `One day of use across all units. Power is each appliance’s share of the 15-minute peak ending at ${day.peak_window_end}.`;
+      if (day.appliances.some(a => Number.isFinite(a.preheat_kwh))) {
+        note.append(" The energy by phase breaks down the daily total, including gas converted to kWh.");
+      }
       if (priced) note.append(" Energy costs exclude demand and fixed charges.");
       const rows = day.appliances.map(a => {
-        const use = [a.basis, `${a.electric_kwh} kWh`, `${a.gas_therm} therms`, `${a.peak_share_kw} kW at peak`];
         const cost = priced && Number.isFinite(a.energy_cost) ? `${a.energy_cost} ${bill.currency}` : "";
-        return [a.units > 1 ? `${a.fixture_id} × ${a.units}` : a.fixture_id, use.join(" · "), cost];
+        return [a.units > 1 ? `${a.fixture_id} × ${a.units}` : a.fixture_id, dailyUse(a), cost];
       });
       panel.append(heading, note, readingsList("Daily appliance use · " + day.day_type, rows));
       box.append(panel);

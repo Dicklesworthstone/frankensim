@@ -326,26 +326,26 @@ export function nullMarginBars(nullBaselines) {
   const rows = baselineNames.map((name) => [name.replaceAll('_', '-'), nullBaselines[name]]);
   const candComp = nullBaselines.static_nameplate.candidate_composite_error;
   const maxErr = Math.max(candComp, ...rows.map(([, r]) => r.null_composite_error)) || 1;
-  const W = 540;
-  const L = 124;
-  const R = 164;
-  const rowH = 26;
-  const H = 16 + rowH * (rows.length + 1);
-  const barW = (v) => (v / maxErr) * (W - L - R);
+  // Put the labels above the bars so a phone can show them at reading size.
+  const W = 300;
+  const pad = 9;
+  const rowH = 38;
+  const H = pad + rowH * (rows.length + 1);
+  const barW = (v) => (v / maxErr) * (W - 2 * pad);
 
   const kids = [];
   const items = [['FrankenSim', candComp, true, 'var(--sim)'], ...rows.map(([name, r]) => [name, r.null_composite_error, r.beaten, r.beaten ? 'var(--gray)' : 'var(--refusal)'])];
   const descriptions = [];
   items.forEach(([label, val, ok, fill], idx) => {
-    const y0 = 10 + idx * rowH;
+    const y0 = pad + idx * rowH;
     const value = `${fmt.num(val, 2)}×${idx > 0 ? (ok ? ' (beaten)' : ' (NOT beaten)') : ''}`;
     descriptions.push(`${label} ${value}`);
     kids.push(
-      s('text.axis', { x: L - 8, y: y0 + 15, 'text-anchor': 'end' }, label),
-      s('rect', { x: L, y: y0 + 4, width: barW(val), height: 14, rx: 3, fill }),
-      s('text.axis', { x: L + barW(val) + 6, y: y0 + 15 }, value)
+      s('text.axis', { x: pad, y: y0 + 11 }, label),
+      s('rect', { x: pad, y: y0 + 17, width: barW(val), height: 9, rx: 2, fill }),
+      s('text.axis', { x: W - pad, y: y0 + 11, 'text-anchor': 'end' }, value)
     );
   });
 
-  return s('svg.chart', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Normalized composite error, ' + descriptions.join(', ') }, kids);
+  return s('svg.chart.baselines', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Normalized composite error, ' + descriptions.join(', ') }, kids);
 }

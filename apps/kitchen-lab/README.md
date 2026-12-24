@@ -75,12 +75,17 @@ Open the printed loopback URL. Choose **Load commissary example** and **Run**
 to compare two tariff and schedule changes, or choose your own request and
 optional change set. Remove the change set to see just the base case. The
 worker reads your files in the browser. This preview serves only the panel,
-worker, engine and three example files. Restart it after changing packages.
-After loading either example, use its download links to save the original
+worker, engine and four example files. Restart it after changing packages.
+After loading an example, use its download links to save the original
 JSON files. Edit a copy and drop it into the corresponding input.
 **Cancel run** stops a calculation and keeps both selected files. Replacing
 a file or opening a saved report also stops the previous calculation. After
 the first load, the engine can restart even if you disconnect.
+
+Choose **Load fryer example** and **Run**, then expand **Appliances · production**.
+The four phases break down the day's energy for all units together, including
+gas converted to kWh. The steam, oil and burner CO₂ figures carry separate
+evidence labels. The same readings are available in saved kitchen reports.
 
 To try your own rates, choose **Remove change set** and **Run**. A scheduled
 kitchen shows monthly usage and the 15-minute peak. Expand **What drove
