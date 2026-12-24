@@ -327,6 +327,8 @@ export interface KitBurst {
   v: Float32Array;
   /** Peak striker force [N] in each step, ending at the corresponding velocity snapshot. */
   forceN: Float32Array;
+  /** Kinetic energy of the piece [J] at each snapshot. Excludes the striker. */
+  kineticJ: Float64Array;
 }
 export interface LaneWorkerStats {
   realtime: number;

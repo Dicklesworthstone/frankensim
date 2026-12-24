@@ -747,8 +747,8 @@ function inspectImpact(){
   const box=document.createElement("details"),title=document.createElement("summary");
   const canvas=document.createElement("canvas"),note=document.createElement("p");
   const bar=document.createElement("div"),play=document.createElement("button"),step=document.createElement("input");
-  box.id="impact";box.hidden=true;canvas.width=640;canvas.height=288;
-  canvas.setAttribute("aria-label","Surface velocity at each node and peak contact force by time");
+  box.id="impact";box.hidden=true;canvas.width=640;canvas.height=352;
+  canvas.setAttribute("aria-label","Surface velocity at each node, peak contact force and kinetic energy over time");
   play.type="button";step.type="range";step.min="0";step.setAttribute("aria-label","Time after the strike");
   bar.append(play,step);box.append(title,canvas,bar,note);
   let timer:number|undefined;
@@ -758,7 +758,7 @@ function inspectImpact(){
     if(!impact)return;
     const {count,stepMs}=impact.burst,{draw,peak}=impactPlot(canvas,impact,hit);
     title.textContent=`${names[hit.piece]} · the first ${count*stepMs} ms`;
-    note.textContent=`White rings mark the strikes. Orange moves out, blue moves in. Each bar shows peak force over ${stepMs} ms. Slow motion stretches time 400 times.`;
+    note.textContent=`White rings mark the strikes. Orange moves out, blue moves in. Each bar shows peak force over ${stepMs} ms. The line tracks the struck instrument’s kinetic energy at each interval’s end, excluding the striker. Slow motion stretches time 400 times.`;
     let fresh=true;
     const frame=(k:number)=>{
       step.valueAsNumber=k;
@@ -993,9 +993,9 @@ function release(by:string|number){
   if(holding.delete(by)&&!holding.size)live?.hold(false);
 }
 function paintLive(l:LiveSet){
-  const h=l.latest;
+  const h=l.latest,joules=h&&l.kinetic(h);
   if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${names[h.piece]} · ${h.v.toFixed(2)} m/s`
-    +(h.peakN?` · ${unit(h.peakN,"N")} peak`:""));
+    +(h.peakN?` · ${unit(h.peakN,"N")} peak`:"")+(joules===undefined?"":` · ${unit(joules,"J")} kinetic`));
   else write("liveStroke","");
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
   write("bearing",loads.map(p=>(p==="hihat"?"Pedal":names[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));

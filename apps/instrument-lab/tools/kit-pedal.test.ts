@@ -99,7 +99,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
   runInNewContext(`${lane}\n${worker}`, {
     self, KitPiece: Piece, init: async ({ module_or_path }: { module_or_path: unknown }) => { source = module_or_path; },
     MessageChannel: Channel, setInterval: () => 0, settleSnare, pressureGain,
-    performance: { now: () => wall }, URL, Float32Array, Uint8Array,
+    performance: { now: () => wall }, URL, Float32Array, Float64Array, Uint8Array,
     fetch: async () => ({ ok: true, clone() { return this; },
       arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ measured: true }) }),
     gasSourcePacket: (_record: unknown, sources: unknown) => sources,
@@ -179,6 +179,7 @@ test("the impact keeps both fingers and the peak across a split quarter millisec
   p.velocity = () => Float32Array.of(p.hits);
   // The pedal splits the first 12-frame window after just four frames.
   p.force = () => p.pedal === 80 ? 20 : 3;
+  p.kinetic = () => p.pedal * p.hits / 8;
   for (const frame of [512, 608]) {
     await k.send({ type: "strike", frame, takeId: 512, x: 0, y: 0, speed: 2 });
   }
@@ -193,6 +194,9 @@ test("the impact keeps both fingers and the peak across a split quarter millisec
   assert.equal(b.v[8], 2);
   assert.equal(b.forceN[0], 20);
   assert.equal(b.forceN[1], 3);
+  // Force keeps the early maximum. Energy follows the final state in
+  // each window, including the second fingertip at 2 ms.
+  assert.deepEqual(b.kineticJ, Float64Array.from({ length: 32 }, (_, i) => i < 8 ? 5/8 : 10/8));
   assert.equal(k.messages.find(m => m.type === "field" && m.frame > 512).force, 20);
 });
 

@@ -31,13 +31,15 @@ export function unit(x:number,u:string){
 /** One scale for the whole impact. Each dot is a solved node, seen from
  * the player's side of the struck face. Bars show peaks, not impulses. */
 export function impactPlot(canvas:HTMLCanvasElement,{grid,burst}:Impact,hit:Hit){
-  const {xy,radius,h}=grid,{count,v,forceN,stepMs}=burst,n=xy.length/2;
+  const {xy,radius,h}=grid,{count,v,forceN,kineticJ,stepMs}=burst,n=xy.length/2;
   const c=canvas.getContext("2d")!,scale=65/radius,bar=158/count;
+  const maxJ=Math.max(...kineticJ)||1;
+  const end=(i:number)=>155+(i+1)*bar,energy=(i:number)=>149-42*kineticJ[i]!/maxJ;
   let top=0,peak=0;
   for(const x of v)top=Math.max(top,Math.abs(x));
   for(let i=1;i<count;i++)if(forceN[i]!>forceN[peak]!)peak=i;
   const draw=(k:number)=>{
-    c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,320,144);
+    c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,320,176);
     c.beginPath();c.arc(70,72,65,0,2*Math.PI);c.fillStyle="#0c1115";c.fill();c.strokeStyle=muted;c.stroke();
     for(let i=0;i<n;i++){
       const value=v[k*n+i]!;
@@ -51,17 +53,24 @@ export function impactPlot(canvas:HTMLCanvasElement,{grid,burst}:Impact,hit:Hit)
       c.beginPath();c.arc(70+p.x*scale,72-p.y*scale,4,0,2*Math.PI);
       c.strokeStyle=ivory;c.lineWidth=1.5;c.stroke();
     }
-    const label=`${((k+1)*stepMs).toFixed(2)} ms · ${unit(forceN[k]!,"N")}`;
-    c.font="15px ui-monospace,monospace";c.fillStyle=ivory;c.fillText(label,155,22,162);
-    rule(c,155,117,313,117,muted);
+    const time=`${((k+1)*stepMs).toFixed(2)} ms`,force=`Force ${unit(forceN[k]!,"N")}`,motion=`Kinetic ${unit(kineticJ[k]!,"J")}`;
+    c.font="15px ui-monospace,monospace";c.fillStyle=ivory;
+    c.fillText(time,37,162);c.fillText(force,155,19,162);c.fillText(motion,155,96,162);
+    rule(c,155,70,313,70,muted);
     for(let j=0;j<count;j++){
       c.fillStyle=j===k?ivory:honey;
-      c.fillRect(155+j*bar,117,bar-1,-78*forceN[j]!/(forceN[peak]||1));
+      c.fillRect(155+j*bar,70,bar-1,-42*forceN[j]!/(forceN[peak]||1));
     }
-    rule(c,155+(k+.5)*bar,32,155+(k+.5)*bar,122,ice,1.5);
+    // Each sample belongs at the right edge of its force interval.
+    // The piece may already be ringing at the start of this stroke.
+    rule(c,155,149,313,149,muted);
+    for(let j=1;j<count;j++)rule(c,end(j-1),energy(j-1),end(j),energy(j),ice,1.8);
+    rule(c,end(k),25,end(k),74,ivory);
+    rule(c,end(k),104,end(k),153,ivory);
+    c.beginPath();c.arc(end(k),energy(k),3.5,0,2*Math.PI);c.fillStyle=ivory;c.fill();
     c.font="13px ui-monospace,monospace";c.fillStyle=muted;
-    c.fillText("0",155,138);c.fillText("Force",209,138);c.fillText(`${count*stepMs} ms`,282,138);
-    return label;
+    c.fillText("0",155,169);c.fillText(`${count*stepMs} ms`,282,169);
+    return `${time} · ${force} · ${motion}`;
   };
   return {peak,draw};
 }

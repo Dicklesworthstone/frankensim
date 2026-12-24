@@ -152,6 +152,16 @@ export class LiveSet{
     while(i>=0&&this.hits[i]!.frame>now)i--;
     return this.hits[i];
   }
+  /** Read the most recent field audible now. The renderer may still be
+   * finishing a frame, and the worker may already have solved the next hit. */
+  kinetic(hit:Hit){
+    const lane=this.lanes.get(hit.piece);
+    if(!lane)return;
+    const now=this.soundingFrame;
+    let field=lane.field;
+    for(const f of lane.pending){if(f.frame>now)break;field=f;}
+    if(field&&field.frame>hit.frame)return field.kinetic;
+  }
   handAt(piece:Vessel){return this.wrists.get(piece)?.at(this.soundingFrame)??0;}
   loadOn(p:Voice,frame=this.soundingFrame){
     return this.forces.get(p)?.at(frame)??(p==="hihat"?HIHAT_CLOSED_FORCE_N:0);

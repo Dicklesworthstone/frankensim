@@ -67,8 +67,8 @@
 //       realtime  the measured speed at this grid (absent for a score, which needs none)
 //       refused   [{scale, message}]: each grid of the list whose build refused, with the engine's own
 //                 text (the closed hi-hat's pedal load that never settles, for example); [] when none did
-//   {type:'burst', frame, takeId?, stepMs, count, v:Float32Array, forceN:Float32Array}
-//       Surface velocities at the end of each interval and peak striker force during that interval.
+//   {type:'burst', frame, takeId?, stepMs, count, v:Float32Array, forceN:Float32Array, kineticJ:Float64Array}
+//       Surface velocities and instrument kinetic energy at the end of each interval, peak striker force within it.
 //   {type:'field', frame, epoch, v:Float32Array, displacement?, kinetic, force}   ~fieldHz while the piece moves; force:
 //                                                          the largest stick force since the last field
 //   {type:'progress', frame, epoch, busyMs} computed up to frame `frame`, about every 0.1 s; `busyMs`: the wall
@@ -442,7 +442,7 @@ self.onmessage = async (event) => {
             // A second fingertip in this same take belongs on the original time axis.
             if (!continuing && bursts && (fieldEvery !== Infinity || fieldFrames > 0)) {
               burst = { frames: [], since: 0, frame: actualFrame, takeId: take?.id,
-                forceN: new Float32Array(BURST_N) };
+                forceN: new Float32Array(BURST_N), kineticJ: new Float64Array(BURST_N) };
             }
           }
           if (fieldFrames > 0) fieldDue = 0; // show the mechanical command's first moment
@@ -466,13 +466,14 @@ self.onmessage = async (event) => {
               burst.since += k;
               if (burst.since === BURST_STEP) {
                 burst.since = 0;
+                burst.kineticJ[index] = piece.kinetic();
                 burst.frames.push(piece.velocity());
                 if (burst.frames.length >= BURST_N) {
                   const all = new Float32Array(burst.frames.length * burst.frames[0].length);
                   burst.frames.forEach((f, i) => all.set(f, i * f.length));
-                  const { frame, takeId, forceN } = burst;
+                  const { frame, takeId, forceN, kineticJ } = burst;
                   post({ type: 'burst', frame, takeId, stepMs: (BURST_STEP * 1000) / 48000,
-                    count: burst.frames.length, v: all, forceN }, [all.buffer, forceN.buffer]);
+                    count: burst.frames.length, v: all, forceN, kineticJ }, [all.buffer, forceN.buffer, kineticJ.buffer]);
                   burst = null;
                   if (at < n) out.set(piece.render(n - at, gain), at);
                   break;
