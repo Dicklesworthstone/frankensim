@@ -299,7 +299,9 @@ is a microphone switch, with no Doppler or room feedback claim.
 Each packet starts with 128 selected microphone samples at 20 Pa full scale.
 After those come 119 acoustic probes, nine groups of five mechanical
 probes (tip and key travel in m, contact and tendon force in N, passive
-torque in N m), then 16 oral and thoracic readings. Two slots follow
+torque in N m), then 16 oral and thoracic readings. One height per key
+serves the fingertip and the air: a cup rises half the radius of its
+hole, at least 1 mm, and the chimney opens by the same lift. Two slots follow
 for intake (m³/s) and corner gap (m), zero on the live audio thread.
 The final four report lateral cheek motion (m), mean net expiratory
 flow (m³/s), recoil and pressure error (Pa). Read the optional

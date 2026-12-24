@@ -5,11 +5,11 @@
 // The effective slider-to-seat ratio is 1:1. Six direct plates,
 // left and right little fingers on the low B and C spatulas and an
 // opposed thumb pressing upwards on the normally closed register key.
-// The 1.47 mm stop is the estimated stroke in oboeMechanism.ts.
+// Each key travels as far as its cup rises over the hole (profile.rs).
 {
     use crate::keybank::Link;
     let plate = Link::default();
-    let register = Link { thumb: true, opens: true, stroke_m: Some(0.00147) };
+    let register = Link { thumb: true, opens: true };
     [
         (5, 1.00, 0.0198159, 0.0577133, plate),
         (7, 1.10, 0.0282349, 0.0524509, plate),

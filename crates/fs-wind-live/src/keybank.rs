@@ -14,7 +14,6 @@ type Posture = [f64; 5];
 pub(super) struct Link {
     pub thumb: bool,
     pub opens: bool,
-    pub stroke_m: Option<f64>,
 }
 
 type Spec = (usize, f64, f64, f64, Link);
@@ -34,10 +33,11 @@ struct Button {
 
 impl Button {
     fn new((port, scale, tau, spring, link): Spec, voice: &Voice) -> Self {
-        // Match the reconstructed cup throw used by the key mechanism.
+        // One height per key: the finger moves the cup exactly as far as the
+        // air column sees it rise. A longer throw here would leave the hole
+        // half shut to the air while the finger is already most of the way.
         // The approach gap and the moving mass are shared player estimates.
-        let cup = (0.7 * voice.geometry.holes[port].radius + 0.00065).min(0.0039);
-        let stroke = link.stroke_m.unwrap_or(cup);
+        let stroke = voice.geometry.holes[port].rise;
         let mut b = Self {
             port,
             opens: link.opens,

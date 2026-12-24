@@ -60,7 +60,25 @@ fn main() -> io::Result<()> {
         // Alternative lining on the long side walls. Authored pressure
         // reflection estimate, all other faces and positions unchanged.
         "lined" => room.wall_reflection[1] = [0.60, 0.60],
-        "recital" | "stand" | "direct" | "left" | "right" | "cross" | "balcony" => {
+        // A shoebox with the plan, height and occupied reverberation of the
+        // Wigmore Hall in London (Wulfrank & Orlowski 2006: 12.3 x 22.9 m, a
+        // vault up to 10.7 m, 542 seats of 5.3 m3, about 1.5 s). The three
+        // absorption estimates are authored to give that decay. The vault,
+        // cupola and rear balcony are not drawn.
+        "left" | "right" => {
+            room.size_m = [12.3, 22.9, 10.2];
+            room.wall_reflection = [
+                [0.86_f64.sqrt(); 2],
+                [0.86_f64.sqrt(); 2],
+                [0.45_f64.sqrt(), 0.94_f64.sqrt()],
+            ];
+            room.ir_seconds = 1.3;
+            if let Some(last) = room.damping_segments.last_mut() {
+                last.end_s = 1.3;
+            }
+            room.provenance = "published plan and decay, authored absorption: Wigmore Hall".into();
+        }
+        "recital" | "stand" | "direct" | "cross" | "balcony" => {
             // Same timber room dimensions and energy absorption estimates
             // as instrument-lab/tools/tosca_room.py. Approximate specular
             // pressure reflection by sqrt(1 - alpha) at every incidence.
@@ -80,13 +98,15 @@ fn main() -> io::Result<()> {
     }
     let p = profile::CONSERVATOIRE_WET.lower(false);
     assert_eq!(p.ports + 1, PORTS);
+    let hall = matches!(args[1].as_str(), "left" | "right");
+    let bell = if hall { [6.4, 3.4, 1.05] } else { [2.4, 2.75, 1.05] };
     let mic = MicPlacement {
         position_m: match args[1].as_str() {
             "stand" | "direct" => [2.05, 2.75, 1.25],
-            // Two independent omnis, 17 cm apart along the instrument.
-            // The listener looks towards +y, from above the keywork.
-            "left" => [1.995, 2.48, 1.35],
-            "right" => [2.165, 2.48, 1.35],
+            // Two independent omnis, 17 cm apart, for a listener who faces
+            // the player from 1.73 m beyond the bell and 1.2 m above it.
+            "left" => [7.451, 4.082, 2.25],
+            "right" => [7.349, 4.218, 2.25],
             "cross" => [2.35, 2.75, 1.55],
             "balcony" => [3.4, 3.5, 2.25],
             _ => [3.9, 2.75, 1.12],
@@ -101,9 +121,9 @@ fn main() -> io::Result<()> {
             _ if i == p.ports => [p.length, 0., 0.],
             _ => p.holes[i].centre(),
         };
-        // Horizontal bore, bell at (2.4, 2.75, 1.05) m. Individual monopoles.
+        // Horizontal bore along +x, 1.05 m above the floor. Individual monopoles.
         let source = SourcePlacement {
-            position_m: [2.4 + x - p.length, 2.75 + y, 1.05 + z],
+            position_m: [bell[0] + x - p.length, bell[1] + y, bell[2] + z],
             directivity: None,
         };
         let ir = compute_room_impulse(&room, source, mic, SAMPLE_RATE as u32, 7).unwrap();
