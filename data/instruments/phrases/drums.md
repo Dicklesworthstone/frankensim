@@ -121,9 +121,19 @@ every number it uses with a label.
   fingertips arrive at 1.6 to 4.0 m/s, the thumb at 2.7 to 4.1, the right hand
   at 3.3 to 4.5 on the high drum and 2.6 to 3.0 on the low one. The timpani
   stick needs no such curve: twice the speed gives 6 dB on the solved drum.
-- **Place.** The timpani sticks land 10 cm in from the rim on the player's
-  side, the distance used by Rhaouti, Chaigne and Joly (1999). The other
-  places are estimates.
+- **Place.** One school's rule is to strike a kettledrum [about four inches in
+  from the rim](https://sites.google.com/salineschools.org/bands/tactical-timpani-3/striking-area)
+  and to test each drum for its best spot. Another teacher gives no distance
+  and has players [find it by
+  ear](https://theinstrumentalist.com/june-2017/five-ways-to-improve-timpani-sound/).
+  This player looks for it on the solve. Single strokes were solved at six
+  places, 6 to 11 cm from the rim, and the sound of the drum's own series was
+  compared with all the rest below 1 kHz. The drum in A is clearest 8 cm in.
+  Ten centimetres in, the stick stirs a motion at 357 Hz, with one nodal line
+  and one circle, 4 dB more strongly, and that is heard as a woody knock. The
+  drum in D changes by half a decibel from 11 to 9 cm. It is struck 10 cm in,
+  the distance used by Rhaouti, Chaigne and Joly (1999). The places on the
+  other instruments are estimates.
 - **The timpani stick.** A thin leather over a wooden head, for a performance
   by an orchestra on instruments of Bach's time. The head, its size and the
   weight of the stick are those of one maker's [baroque
@@ -137,12 +147,20 @@ every number it uses with a label.
   Fig. 6, cycles 2 to 5, measured in tension), and the contact loses that
   share of a stroke at 2.5 m/s. Without a loss the stick chattered on the
   film, eleven touches in one stroke where there are now two, and each stroke
-  began with a tick at 5 to 8 kHz as strong as the drum. On a grid of 14 mm
-  that band now lies 26 dB under the drum in front of it. It is still too
-  strong: in the first 20 ms the part above 6 kHz is 14 to 22 dB under the
-  whole, and 30 to 50 dB under it in loud strokes on recorded kettledrums.
+  began with a tick at 5 to 8 kHz as strong as the drum. The dent the stick
+  makes is smaller than a cell of the grid, 14 mm. `unresolved_dimple`, in the
+  crate `fs-vkplate`, adds the give that the grid leaves out, computed from
+  the film's tension and the size of the face. With it the tick is gone: in
+  the first 20 ms the part above 6 kHz lies 52 to 62 dB under the whole. In
+  loud strokes on recorded kettledrums it lies 30 to 50 dB under it, so these
+  strokes have rather too little edge.
 - **Scatter.** No two strokes land on one spot at one speed. The spread,
-  4 mm and 4 %, is an assumption.
+  4 mm and 4 %, is an assumption. In a roll nobody aims single strokes. Ten
+  recorded rolls on five kettledrums of the
+  [VCSL library](https://github.com/sgossner/VCSL) were followed stroke by
+  stroke. The time from one to the next strays by 6.2 ms and the level by
+  2.6 dB. Five milliseconds on every stroke give the first. The level is
+  shared between 15 % in speed and 8 mm in place, an estimate.
 - **The foot.** The hi-hat pedal is pulled with 120 N for a tight stroke,
   25 N for a loose one and not at all for an open one. These are estimates.
 - **A finger lands flat.** The right hand's finger is a cylinder of 8 mm radius
@@ -186,19 +204,55 @@ The kettledrums use Fleischer's measurements of a 73 cm orchestral drum
 each pitch. The bowl has the measured depth and profile of the same drum
 (Fleischer's Fig. 23), taken as rigid, and the air in it is solved with the standing
 waves of that shape up to 1400 Hz. No pitch or partial is entered. Solved on a
-grid of 14 mm, the drum in A sounds at 110.3, 168.1 and 222.6 Hz, near
-1 : 1.52 : 2.02. The drum in D sounds at 146.5, 223.9 and 297.4 Hz, near
-1 : 1.53 : 2.03. An ideal film without air would give 1 : 1.34 : 1.66.
+grid of 14 mm, the drum in A sounds at 111.1, 168.6 and 222.9 Hz, near
+1 : 1.52 : 2.01. The drum in D sounds at 147.6, 225.0 and 298.1 Hz, near
+1 : 1.52 : 2.02. An ideal film without air would give 1 : 1.34 : 1.66.
 
-Both drums ring too briefly. The lowest partial of the drum in D falls by
-101 dB in a second and that of the drum in A by 38 dB. The film is treated as
-if a wide wall surrounded its rim. A bowl has no such wall, so the real film
-pushes less sound away and keeps its energy longer.
+A bowl has no wide wall round its rim, so low notes pass round it and the film
+loses less sound than it would in a wall. What it loses is taken from a
+boundary-element solution of a film that closes one end of a cylinder in open
+air (`revolved_head_radiation`, in the crate `fs-bem`). The film also gives a
+little at its edge. As on the bongos, that one number is fitted: with it the
+partials above the third fall about as fast as those of the recorded
+kettledrums. The three lowest partials can be compared with this very drum.
+Fleischer timed them with the same bowl and a Mylar head ([Heft 1/08, Fig.
+78](https://www.unibw.de/lrt4/veroeffentlichungen/pauke_1_08_endversion.pdf/@@download/file/Pauke_1_08_Endversion.pdf);
+read here from the printed chart). The times are those in which a partial falls
+by 60 dB:
 
-In 14-karat gold the film is 9.8 times as heavy, and the player tunes it to
-the same note. The air then moves it much less. In the solved piece the drum
-in A sounds at 108.3 and 148.6 Hz, 1 : 1.37, close to the film without air:
-the plastic drum has a clear pitch because its film is light.
+| Tuned to | Partial | Solved | Measured |
+| --- | --- | --- | --- |
+| A | lowest | 2.1 s | 3.0 s |
+| A | second | 6 s | 8.4 s |
+| A | third | 8.6 s | 5.4 s |
+| D | lowest | 0.8 s | 1.0 s |
+| D | second | 1.9 s | 2.4 s |
+| D | third | 3.3 s | 3.7 s |
+
+None of these times is an input. A higher note leaves the skin faster, so the
+lowest partial of the drum in D is gone within a second, in the solve and on
+the real drum. That pitch is at the top of this drum's range, and a player with
+more drums would give it to a smaller one.
+
+The recorded take was solved with three rows that the cards in
+`descriptions/drums` do not hold yet, because the engine that plays the drums
+live on the page does not know two of them: `vessel.stands free` (the bowl
+stands in open air), `film.edge_loss 1.5e-8` (the fitted number above, in m²/N)
+and `numerics.dent face` (the film's dent under the stick is worked out over
+the whole face of the stick). So a kettledrum played live is still in a wall
+and rings a little differently from the take.
+
+In 14-karat gold the film is 9.8 times as heavy. The player tunes it to the
+note of the plastic drum: single strokes were solved at one tension after
+another until the main notes agreed, at 13.3 kN/m for the A and 23.7 kN/m for
+the D, five times the pull on the plastic film. In the solved piece the main
+notes of the gold and the plastic drums are within two cents of each other.
+The other partials do not follow. The air moves the heavy film much less, so
+the gold drum in A sounds at 111.3, 152.4 and 191.2 Hz and the one in D at
+147.6, 202.6 and 254.2 Hz, both 1 : 1.37 : 1.72, close to the film without
+air. The plastic drum has a clear pitch because its film is light. The gold
+one also rings longer: its main note in A takes 9 seconds to fall by 60 dB,
+the plastic drum's 6.
 
 The bongos use head and shell sizes from a museum catalogue. Each shell
 narrows towards its open mouth, to 0.83 of the head's width, as a photograph
@@ -237,7 +291,7 @@ for.
 
 Each piece of the kit is solved in open air. Its pressure is recorded at the
 listening places, at their mirror images under the floor and in 32 distant
-directions. A [separate stage](../../../apps/instrument-lab/tools/drums_room.py)
+directions. So is each kettledrum. A [separate stage](../../../apps/instrument-lab/tools/drums_room.py)
 then follows every direction from wall to wall of the room that the page
 draws, 8.4 by 6.6 m and 3.5 m high. Each wall takes away what the published
 absorption of its covering says, frequency by frequency
@@ -264,15 +318,18 @@ presses on both of its heads while the snare is solved. The wires answer it.
   kettledrums and the bongos do not hear each other.
 - The room's walls absorb by published values for diffuse sound, and its
   reflections are mirror-like. The drums and the player in it cast no shadow.
-- Each head is solved as if a wide rigid wall surrounded its rim. For the
-  shuffle the sound is then turned into that of one free body with two ends
+- The sound of each head is solved as if a wide rigid wall surrounded its rim.
+  For the shuffle and the kettledrums it is then turned into that of one free
+  body with two ends
   ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low notes
-  pass round the shell, and the two heads add or cancel. The shell is replaced
+  pass round the shell, and the two heads add or cancel. A kettledrum's bowl is
+  the end that stands still. The body is replaced
   by a rigid sphere of the same surface. Against a boundary-element solution
   of three closed cylinders the lowest shapes come out within 4 dB, 1.3 dB in
-  the middle case. The kettledrums and the bongos are still heard by the
-  wall's law, which overstates their lowest notes. The heads' own motion feels
-  the air of the wall's law in every kit drum.
+  the middle case. The bongos are still heard by the
+  wall's law, which overstates their lowest notes. In the kettledrums the
+  film's motion feels the air of a free body, that of a cylinder in place of
+  the bowl; in every kit drum it still feels the air of the wall's law.
 - Shells and bowls are rigid. Hoops hold a uniform tension. A head is held
   at its edge without a bending moment, so the strip that bends over the
   shell's edge adds no loss.
