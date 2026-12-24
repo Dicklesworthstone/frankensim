@@ -391,6 +391,9 @@ INDIVIDUAL = {
     # A decisive attack lets the index land after the middle finger lifts.
     "614": 2.36,
     "1995": 1.66, "1996": 1.47, "1997": 1.41, "1998": 1.70, "1999": 2.13,
+    # The run has landed. The left thumb opens the answer alone, on the
+    # note the melody will repeat.
+    "2407": 1.60,
     "4621": 1.89, "4622": 1.66, "4623": 1.45, "4624": 1.75, "4625": 2.15,
     # Without the right hand, the left becomes the singer. The repeated
     # rocking figure changes colour when the upper note turns to A sharp.

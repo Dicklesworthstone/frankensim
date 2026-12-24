@@ -16,7 +16,7 @@ import json
 import math
 from pathlib import Path
 
-from steinway_player import CANTABILE, Reading, Stroke, pedal_arcs, shift_arcs
+from steinway_player import CANTABILE, Reading, Stroke, at_string, pedal_arcs, shift_arcs
 
 WHITE = 23.5
 BLACK = frozenset((1, 3, 6, 8, 10))
@@ -424,7 +424,9 @@ def write_plan(out):
         csvout = csv.writer(file, lineterminator="\n")
         csvout.writerow(INTENT)
         for i, (a, s) in enumerate(zip(choices, attacks)):
-            csvout.writerow((i, s.key, a["digit"], s.launch*.001, a["up"]*.001, s.velocity,
+            # The finger has to bring the hammer to its speed at the strings.
+            csvout.writerow((i, s.key, a["digit"], s.launch*.001, a["up"]*.001,
+                             at_string(s.velocity),
                              mass[s.key], SIGN[a["hand"]]*(a["x"]-a["centre"])*.001, a["z"]*.001,
                              a["withdraw"]*.001, a["approach"]))
     with (out / "foot.csv").open("x") as file:

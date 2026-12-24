@@ -11,7 +11,7 @@ import {shareTags} from "../cloudflare/studios.mjs";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const [target,...sources]=process.argv.slice(2);
 if(!target||!sources.length||sources.length>3)
-  throw Error("Usage: node tools/build-steinway.mjs OUTPUT GRAND [DRY GOLD]");
+  throw Error("Usage: node tools/build-steinway.mjs OUTPUT GRAND [DRY] [GOLD]");
 const out=resolve(target);
 mkdirSync(out);
 // Shared macOS volumes add AppleDouble metadata beside every asset.
@@ -35,12 +35,11 @@ function header(bytes){
 const editions={};
 let identity;
 for(const [i,dir] of sources.entries()){
-  const kind=["grand","dry","gold"][i];
   const files=new Set(readdirSync(dir));
   const data=readFileSync(join(dir,"model.d274"));
-  const meta=header(data);
+  const meta=header(data),kind=meta.kind;
   const notes=meta.fields.ticks[1]/5;
-  if(meta.kind!==kind||meta.hz!==48000||meta.samples!==27813600||notes!==4848||meta.page<=0)
+  if(!["grand","dry","gold"].includes(kind)||(i===0)!==(kind==="grand")||editions[kind]||meta.hz!==48000||meta.samples!==27813600||notes!==4851||meta.page<=0)
     throw Error("Expected a complete Op. 58 performance for "+kind);
   const first=8+data.readUInt32LE(4);
   const times=data.subarray(first+meta.fields.ticks[0],first+meta.fields.ticks[0]+notes*20);
