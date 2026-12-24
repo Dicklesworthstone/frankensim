@@ -6,13 +6,13 @@ import {stage,type Presentation,type Framing,type Stage} from "./stage";
 import {bearing,rehearsal,Sticks} from "./sticks";
 import {preparationMs,pressBoard,type Load} from "../anatomy/impactDrive";
 import type {Detail,Player,Study} from "./player";
-import {byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
+import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
 import {LiveSet,airs,closeness,pads,second,stations,type Atmosphere,type Hit,type Impact,type Station} from "./live";
 import type {Articulation} from "./technique";
-import {compareHeads,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
+import {compareHeads,comparePedal,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
@@ -528,6 +528,7 @@ let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
 type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;load:number|undefined};
 const samples=new Map<Piece,Capture[]>();
 const snare=new Map<boolean,Capture>(),repeatable=new Map<Station,Hit>();
+const pedal:Capture[]=[];
 const struck=new Map<string,number>();
 /** What holds the second limb down: the key, or the fingers and the mouse by their number. */
 const holding=new Set<string|number>();
@@ -755,6 +756,21 @@ function inspectImpact(){
   }
   return {box,show};
 }
+/** Pressure measured at the same receiver for both trials. */
+function bandTable(rows:[string,Float32Array][]){
+  const table=document.createElement("table");
+  table.className="bands";
+  table.innerHTML="<caption>First 250 ms · share of power above 30 Hz</caption><thead><tr><th>Stroke<th>Centre<th>&gt;1 kHz<th>&gt;4 kHz</thead>";
+  const body=table.createTBody(),percent=(x:number)=>x<.05?"<0.05%":x.toFixed(1)+"%";
+  for(const [label,pressure] of rows){
+    const b=brightness(pressure);
+    if(!b)continue;
+    const row=body.insertRow();
+    for(const value of [label,Math.round(b.centroid)+" Hz",percent(b.above1),percent(b.above4)])
+      row.insertCell().textContent=value;
+  }
+  return table;
+}
 /** The tones of the latest stroke, from its first half second. */
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
@@ -788,18 +804,15 @@ function hear(station:Station,l:LiveSet){
     again.onclick=()=>l.again(hit);
   };
   offer(repeatable.get(station));
-  desk!.append(again,impact.box,canvas,text,review);
+  const bands=document.createElement("div");
+  desk!.append(again,impact.box,canvas,text,bands,review);
+  bands.hidden=true;
   l.heard=(hit,pressure,load,snapshot)=>{
     const p=hit.piece,show=l.latest===hit;
     if(show){impact.show(hit,snapshot);offer(hit);}
-    if(!hollow(p)){
-      if(!show)return;
-      canvas.hidden=false;
-      drawTone(canvas,{...toneOf(pressure,200,16000,240),peaks:[]});
-      review.replaceChildren(listen("strike",pressure));
-      text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;
-    }
-    const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
+    const plate=!hollow(p),hat=p==="hihat";
+    const tone=plate?{...toneOf(pressure,200,16000,240),peaks:[]}:
+      station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
     // A late result is still a valid reference for its own instrument.
     const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,load};
@@ -810,22 +823,31 @@ function hear(station:Station,l:LiveSet){
       samples.set(p,past);
     }else if(p==="snare"){
       before=snare.get(!l.panel.wires);snare.set(l.panel.wires,now);
-    }
+    }else if(hat)before=comparePedal(pedal,now);
     if(!show)return;
-    const reason=before&&mismatch(before,now);
+    const reason=before&&mismatch(before,now,hat?"pedal":"assembly");
     if(reason&&before){
-      if(before.load!==undefined&&before.load===load)offer(before.hit,true);
+      if(hat||before.load!==undefined&&before.load===load)offer(before.hit,true);
       before=undefined;
     }
     canvas.hidden=false;
     const root=tone.peaks[0],heads=before&&before.gold!==l.gold;
     drawTone(canvas,tone,before?.tone);
-    const label=p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":heads?(l.gold?"14K gold":"plastic"):
+    const label=hat?(load===undefined?"moving":unit(load,"N")):p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
     const otherWires=off?"wires on":"wires off";
     const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
-    if(before)review.append(listen(p==="snare"?otherWires:heads?(before.gold?"14K gold":"plastic"):otherGas,before.pressure));
+    const other=hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:heads?(before?.gold?"14K gold":"plastic"):otherGas;
+    if(before)review.append(listen(other,before.pressure));
+    bands.hidden=!plate&&p!=="snare";
+    if(!bands.hidden)bands.replaceChildren(bandTable(before?[[label,pressure],[other,before.pressure]]:[[label,pressure]]));
+    if(plate){
+      const note=hat?reason||(load===undefined?"The pedal moved. Try a steady load.":before?
+        `Blue shows the same strike at ${other}.`:"Change foot pressure, then strike again to compare."):
+        "Strike near the edge and then near the bell. Watch the centre of the spectrum move.";
+      text.textContent=`${names[p]} · ${note}`;return;
+    }
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
     const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";

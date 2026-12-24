@@ -5,7 +5,29 @@ import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/str
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/drums/trace";
 import {RINGS,SPOKES} from "../src/drums/set";
-import {matchedBands} from "../src/drums/tone";
+import {comparePedal,matchedBands,mismatch} from "../src/drums/tone";
+import {brightness,transform} from "../src/drums/plots";
+
+test("the attack window keeps pressure power ratios, the centroid and the independent view transform",()=>{
+  const samples=Float32Array.from({length:RATE/2},(_,i)=>i>=RATE/4?5:
+    [300,2100,6000].reduce((p,hz,k)=>p+(3-k)*Math.cos(2*Math.PI*hz*i/RATE),0));
+  const original=transform(samples),b=brightness(samples)!;
+  assert.ok(Math.abs(b.centroid-(300*9+2100*4+6000)/14)<.01);
+  assert.ok(Math.abs(b.above1-500/14)<.001&&Math.abs(b.above4-100/14)<.001);
+  assert.equal(brightness(new Float32Array(RATE/4)),undefined);
+  assert.deepEqual(transform(samples),original);
+});
+
+test("the pedal comparison holds the strike fixed as the foot load changes",()=>{
+  const hit={x:.15,y:0,v:2.5,limb:"right"},open={load:0,hit},closed={load:80,hit},moving={load:undefined,hit};
+  const past=[open];
+  assert.equal(comparePedal(past,moving),undefined);
+  assert.equal(comparePedal(past,closed),open);
+  assert.equal(comparePedal(past,closed),open);
+  assert.equal(comparePedal(past,open),closed);
+  assert.equal(mismatch(closed,open,"pedal"),"");
+  assert.ok(mismatch(closed,{...open,hit:{...hit,v:1}},"pedal"));
+});
 
 test("the live comparison skips failing bass bands and preserves holes between matching octaves",()=>{
   assert.equal(matchedBands({125:6.5,250:7.3,500:-2.1,1000:.5,2000:-1.5,4000:-5.7}),"500–2000");

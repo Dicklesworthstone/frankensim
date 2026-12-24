@@ -5,13 +5,23 @@ export type Tone={hz:Float64Array;db:Float64Array;peaks:{hz:number;db:number}[]}
 
 type StrokeInput={hit:{x:number;y:number;v:number;limb:string;pair?:unknown};load:number|undefined};
 /** Compare the launched contact, not the keyboard key or MIDI note. */
-export function mismatch(a:StrokeInput,b:StrokeInput){
+export function mismatch(a:StrokeInput,b:StrokeInput,variable:"assembly"|"pedal"="assembly"){
   if(a.load===undefined||b.load===undefined)return "The pressure moved during a stroke.";
-  if(a.load!==b.load)return `The steady pressure changed. The earlier stroke used ${a.load.toFixed(2)} N.`;
+  if(variable==="assembly"&&a.load!==b.load)return `The steady pressure changed. The earlier stroke used ${a.load.toFixed(2)} N.`;
   const p=a.hit,q=b.hit;
   if(p.x!==q.x||p.y!==q.y||p.v!==q.v||p.limb!==q.limb||!!p.pair!==!!q.pair)
     return "The two strokes differed. Match the earlier strike to compare.";
   return "";
+}
+
+/** Keep the last two distinct, steady pedal positions, even when
+ * several strokes land at the same load. */
+export function comparePedal<T extends {load:number|undefined}>(past:T[],now:T){
+  if(now.load===undefined)return;
+  const other=past.find(t=>t.load!==now.load);
+  past.splice(0,past.length,now);
+  if(other)past.push(other);
+  return other;
 }
 
 /** A reference for a single change of head or atmosphere. Keep at most

@@ -154,19 +154,43 @@ export function underPlot(m:Motion,sample:number,seconds=.12){
 }
 
 // A Hann-windowed pressure spectrum of what sounds: peak amplitudes in Pa. It feeds nothing back.
-const N=16384,re=new Float64Array(N),im=new Float64Array(N);
-const cos=Float64Array.from({length:N/2},(_,i)=>Math.cos(2*Math.PI*i/N)),sin=Float64Array.from({length:N/2},(_,i)=>-Math.sin(2*Math.PI*i/N));
-export function transform(a:Float32Array){
+function workspace(N:number){
+  const cos=Float64Array.from({length:N/2},(_,i)=>Math.cos(2*Math.PI*i/N)),sin=Float64Array.from({length:N/2},(_,i)=>-Math.sin(2*Math.PI*i/N));
+  return {N,re:new Float64Array(N),im:new Float64Array(N),cos,sin};
+}
+const N=16384,view=workspace(N);
+function fourier(a:Float32Array,{N,re,im,cos,sin}:typeof view,width:number,period:number){
   im.fill(0);
   for(let i=0,j=0;i<N;i++){
-    re[j]=a[i]!*(.5-.5*Math.cos(2*Math.PI*i/N));
+    re[j]=i<width?a[i]!*(.5-.5*Math.cos(2*Math.PI*i/period)):0;
     let b=N>>1;while(b&&(j&b)){j^=b;b>>=1;}j^=b;
   }
   for(let n=2;n<=N;n*=2)for(let s=0;s<N;s+=n)for(let k=0;k<n/2;k++){
     const i=s+k,j=i+n/2,t=k*N/n,x=cos[t]!*re[j]!-sin[t]!*im[j]!,y=sin[t]!*re[j]!+cos[t]!*im[j]!;
     re[j]=re[i]!-x;im[j]=im[i]!-y;re[i]=re[i]!+x;im[i]=im[i]!+y;
   }
-  return Float32Array.from({length:N/2},(_,j)=>j?4*Math.hypot(re[j]!,im[j]!)/N:0);
+}
+export function transform(a:Float32Array){
+  fourier(a,view,N,N);
+  return Float32Array.from({length:N/2},(_,j)=>j?4*Math.hypot(view.re[j]!,view.im[j]!)/N:0);
+}
+/** Same window and bins as kitgrade.shares. The two percentages refer
+ * to power above 30 Hz. The centroid uses all bins, including DC. */
+let trial:typeof view|undefined;
+export function brightness(pressure:Float32Array){
+  const width=Math.min(pressure.length,RATE/4);
+  if(width<3)return;
+  const w=trial??=workspace(1<<17);
+  fourier(pressure,w,width,width-1);
+  let all=0,moment=0,audible=0,high=0,top=0;
+  for(let j=0;j<=w.N/2;j++){
+    const hz=j*RATE/w.N,p=w.re[j]!**2+w.im[j]!**2;
+    all+=p;moment+=hz*p;
+    if(hz>30)audible+=p;
+    if(hz>1000)high+=p;
+    if(hz>4000)top+=p;
+  }
+  if(audible>0)return {centroid:moment/all,above1:100*high/audible,above4:100*top/audible};
 }
 /** Peaks of the spectrum, strongest first, with their frequencies placed between the bins. */
 export function peaks(bins:Float32Array,count=8){

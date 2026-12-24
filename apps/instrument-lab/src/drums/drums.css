@@ -46,6 +46,12 @@ body.live #vectors{visibility:hidden}
 #desk #ready{color:var(--paper);font-size:14px}
 #desk th{text-align:left;font-weight:500}
 #desk td,#desk th{padding:3px 12px 3px 0}
+#desk .bands{width:100%;font-variant-numeric:tabular-nums}
+#desk .bands caption{text-align:left;color:var(--dim);font-size:12px;margin-bottom:4px}
+#desk .bands :is(th,td){padding:3px 0;font-size:12px}
+#desk .bands :is(th,td):not(:first-child){text-align:right}
+#desk .bands tbody tr:first-child td{color:var(--brass)}
+#desk .bands tbody tr+tr td{color:#9adbea}
 :is(#timing,#comparison) table{width:100%;font-variant-numeric:tabular-nums}
 :is(#timing,#comparison) :is(td,th):not(:first-child){text-align:right;padding-right:0}
 :is(#timing,#comparison) td{color:var(--paper)}
