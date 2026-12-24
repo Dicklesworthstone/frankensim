@@ -22,6 +22,25 @@ export const effort=(drive:Drive,speed:number)=>speed/choice.nominalFullEffort[d
 const {right:index,left:tip,thumb}=choice.bongoStrikers;
 export const bongoStrikers={index,tip,thumb};
 export const bongoStriker=(kind:Drive)=>kind==="finger"?"index":kind==="pair"?"tip":kind==="thumb"?"thumb":undefined;
+
+/** Read the four SI inputs to ThinSolid from the part's preset. This port
+ * accepts one solid for both heads and wires, and a constant loss tangent. */
+export function kitSolid(preset:string,part:string){
+  const rows=new Map<string,string>();
+  for(const row of preset.split("\n")){
+    const [section,key,value]=row.split("\t");
+    if(section===part&&key&&value)rows.set(key,value);
+  }
+  const prefix=rows.has("film.young")?"film.":"shell.";
+  const young=Number(rows.get(prefix+"young")),poisson=Number(rows.get(prefix+"poisson"));
+  const density=Number(rows.get(prefix+"density"));
+  const loss=rows.get(prefix+"loss_tangent")?.split(",").map(v=>Number(v.split(":")[1]));
+  if(!loss||!loss.every(v=>v===loss[0])||![young,poisson,density,loss[0]].every(Number.isFinite))
+    throw Error(`Missing or nonuniform solid in the ${part} preset.`);
+  if(part==="snare"&&(Number(rows.get("wire.young"))!==young||Number(rows.get("wire.density"))!==density))
+    throw Error("The wire and head require different solids.");
+  return [young,poisson,density,loss[0]!] as const;
+}
 /** The visitor holds a mallet between thumb and index. Seat only the
  * remaining three pads on the vessel's suspension. Keep its supporting
  * hand mass, radial position, height, tuning and all the acoustic rows.

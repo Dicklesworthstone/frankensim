@@ -2,12 +2,31 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {Bearing,driveOf,effort,kettleRange,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,kettleRange,kitSolid,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
-import {compareHeads,mismatch} from "../src/drums/tone.ts";
+import {compareHeads,compareLoads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
+
+test("the kit preset describes a single solid for every struck part, including both snare setups",()=>{
+  const preset=readFileSync(new URL("../../../data/instruments/descriptions/kit/gold-14k.preset.tsv",import.meta.url),"utf8");
+  for(const part of ["kick","snare","snare-off","tom-12","tom-14","hihat","crash","ride","splash"])
+    assert.deepEqual(kitSolid(preset,part),[8e10,.35,13600,.001]);
+  assert.throws(()=>kitSolid(preset.replace("wire.density\t13600","wire.density\t7850"),"snare"),/different solids/);
+  assert.throws(()=>kitSolid(preset.replace("20000:0.001","20000:0.002"),"kick"),/nonuniform/);
+});
+
+test("kit comparisons change only one of load and metal",()=>{
+  const past=[],ordinary={gold:false,load:80},open={gold:true,load:0},shut={gold:true,load:80};
+  const add=t=>compareLoads(past,t,v=>v.load,v=>v.gold);
+  assert.equal(add(ordinary),undefined);
+  assert.equal(add(open),undefined);
+  assert.equal(add(shut),open);
+  assert.equal(add(ordinary),shut);
+  assert.equal(add(ordinary),shut);
+  assert.equal(add(shut),ordinary);
+});
 
 test("The blue trace changes either the head or its atmosphere, never both",()=>{
   const past=[],film={gold:false,atmosphere:1},metal={gold:true,atmosphere:1};

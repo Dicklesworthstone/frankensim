@@ -292,8 +292,12 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
   if (cards !== undefined && typeof KitPiece.fromCards !== 'function') {
     throw new Error('This kit engine needs rebuilding with the kit\'s own cards.');
   }
+  // wasm-bindgen used to expose six arguments. JS would silently discard
+  // the material on those engines. Fail before building the ordinary kit.
+  if (cards?.solid && !canCast()) throw new Error('This kit engine cannot change the solid.');
   const built = cards !== undefined
-    ? KitPiece.fromCards(name, scale, cards.strandLoadPerM, cards.striker && Float64Array.from(cards.striker), reduction.slowestClockHz, reduction.airReach)
+    ? KitPiece.fromCards(name, scale, cards.strandLoadPerM, cards.striker && Float64Array.from(cards.striker),
+      reduction.slowestClockHz, reduction.airReach, ...(cards.solid ? [undefined, Float64Array.from(cards.solid)] : []))
     : buildPiece(name, scale, gasRecord, materials, gasSources);
   try {
     if (name === 'hihat' && typeof built.setPedalForce !== 'function') {
@@ -310,6 +314,10 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
     built.free();
     throw e;
   }
+}
+
+function canCast() {
+  return typeof KitPiece.fromCards === 'function' && KitPiece.fromCards.length >= 8;
 }
 
 // The first of `scales` that builds, at rest; the grids before it refused, and their text goes into `refused`
@@ -593,6 +601,7 @@ self.onmessage = async (event) => {
       const xy = piece.surfaceXY();
       const ready = { type: 'ready', info, gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused };
       if (handles.size) ready.strikers = [...handles.keys()];
+      if (m.cards && canCast()) ready.canCast = true;
       const grids = [xy.buffer];
       if (other >= 0) {
         const { h, facing } = info.bodies[other];

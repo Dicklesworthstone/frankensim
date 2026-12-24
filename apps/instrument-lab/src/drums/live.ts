@@ -5,12 +5,13 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,handLoad,holdLoad,kettleRange,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,handLoad,holdLoad,kettleRange,kitSolid,restPosition,secondPad,StrokeClock,technique,threeFingers,wristSeconds,type Attack,type Contact,type Damping,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
 import {names} from "./plots";
 import detail from "./liveDetail.json";
+import kitGold from "../../../../data/instruments/descriptions/kit/gold-14k.preset.tsv?raw";
 import kettleLow from "../../../../data/instruments/descriptions/drums/kettle-73cm-a2.tsv?raw";
 import kettleHigh from "../../../../data/instruments/descriptions/drums/kettle-73cm-d3.tsv?raw";
 import macho from "../../../../data/instruments/descriptions/drums/bongo-macho.tsv?raw";
@@ -140,7 +141,6 @@ export class LiveSet{
   /** The first half second of the pressure of a piece's latest stroke [FS]. */
   heard?:(hit:Hit,pressure:Float32Array,load:number|undefined,impact?:Impact)=>void;
   constructor(readonly station:Station,private readonly change:()=>void,private readonly draw:()=>void,private readonly say:(text:string)=>void,readonly atmosphere:Atmosphere=1,readonly gold=false){
-    if(gold&&station==="kit")throw new Error("The live kit has no gold assembly.");
     if(atmosphere==="helium"&&station!=="timpani")throw new Error("Only the kettles can run in helium at this time step.");
     this.voices=cast(station);this.pressed=station==="kit"?HIHAT_CLOSED_FORCE_N:0;
     this.player=technique(station,{
@@ -149,11 +149,13 @@ export class LiveSet{
     });
   }
   get panel(){return this.player.panel;}
+  get canCast(){return this.gold||[...this.lanes.values()].some(l=>l.ready?.canCast);}
   get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
   get wireRows(){return this.lanes.get("snare")?.ready?.wireRows??0;}
   private preload=strainer.initial;
   /** Normal force along each strand, distinct from the axial tension. */
   get wireLoad(){return this.panel.wires?this.preload:0;}
+  get wireSetting(){return this.preload;}
   set wireLoad(n:number){
     if(this.closed||this.station!=="kit"||!this.panel.wires||this.preload===n)return;
     if(!(n>=strainer.min&&n<=strainer.max))throw Error("Wire load outside the strainer range.");
@@ -213,7 +215,11 @@ export class LiveSet{
   inherit(previous:LiveSet){
     // Rebuilding the same drums changes the head or gas, not the hand
     // pressure chosen on the panel. Keys and fingers still release.
-    if(this.station===previous.station&&this.station!=="kit"){
+    if(this.station==="kit"&&previous.station==="kit"){
+      this.panel.wires=previous.panel.wires;
+      this.preload=previous.preload;
+      this.press(previous.manual);
+    }else if(this.station===previous.station){
       this.tuning={...previous.tuning};
       this.damp(previous.panel.damping);
       if(previous.manual)this.press(previous.manual);
@@ -346,10 +352,13 @@ export class LiveSet{
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
     const {clockHz,airReach}=detail.pieces[piece];
-    return {piece:off?"snare-off" as const:piece,scale:this.spacing(piece),
+    const name=off?"snare-off" as const:piece;
+    return {piece:name,scale:this.spacing(piece),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:clockHz,airReach:fill==="helium"?undefined:airReach??undefined},
-      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:{cards:piece==="snare"&&!off?{strandLoadPerM:this.preload}:cards[piece]})};
+      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):(this.gold?goldVessels:vessels)[piece],gasRecord}:
+        {cards:{...cards[piece],strandLoadPerM:piece==="snare"&&!off?this.preload:undefined,
+          solid:this.gold?kitSolid(kitGold,name):undefined}})};
   }
   /** Snapshot only commands whose time has come. A change of
    * assembly starts a new window. Future roll strokes may still be cancelled. */

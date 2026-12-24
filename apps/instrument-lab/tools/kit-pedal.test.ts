@@ -8,7 +8,7 @@ import { bongoStriker, bongoStrikers } from "../src/drums/technique.ts";
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
 async function kit(options: Record<string, unknown> = {}, prepare = true,
-  features: { strikers?: boolean; filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number; lower?: boolean } = {}) {
+  features: { solid?: boolean; strikers?: boolean; filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number; lower?: boolean } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
   let source: unknown;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
@@ -95,6 +95,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     bodyDisplacement(i: number) { return Float32Array.of(0, i===2 ? -this.pedal / 40000 : i*.0001); }
   }
   if (!features.strikers) for (const method of ["addStriker", "strikeBy"]) Object.defineProperty(Piece.prototype, method, { value: undefined });
+  if (features.solid) Object.defineProperty(Piece.fromCards, "length", { value: 8 });
   if (!features.lower) Object.defineProperty(Piece.prototype, "bodyXY", { value: undefined });
   if (!prepare) Object.defineProperty(Piece.prototype, "prepareHiHatPedal", { value: undefined });
   if (features.copy === false) Object.defineProperty(Piece.prototype, "copy", { value: undefined });
@@ -142,6 +143,24 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     },
   };
 }
+
+test("the plate pair retains the new solid through pedal preparation, a fresh grid and joint replay", async () => {
+  const solid = [8e10, .35, 13600, .001];
+  const plate = { piece: "hihat", scale: 5, cards: { solid }, hihatPedal: { initialForceN: 60 } };
+  const old = await kit(plate, true, { expectReady: false });
+  assert.match(old.messages.at(-1).message, /cannot change the solid/);
+  assert.equal(old.instances.length, 0);
+  const k = await kit(plate, true, { solid: true });
+  assert.equal(k.messages.find(m => m.type === "ready").canCast, true);
+  await k.send({ type: "compare", ...plate, finer: 2, x: .12, y: 0, v: 2 });
+  await k.send({ type: "phrase", frames: 128, tracks: [{ ...plate, events: [{ frame: 0, x: .12, y: 0, speed: 2 }] }] });
+  assert.equal(k.messages.at(-1).type, "phrase");
+  for (const p of [k.live!, ...k.instances.slice(-3)]) {
+    assert.equal(p.pedal, 60);
+    assert.equal(p.inputs[4], undefined);
+    assert.deepEqual(p.inputs[5], Float64Array.from(solid));
+  }
+});
 
 test("kit replay keeps the first stroke ringing under the next and sums on the shared clock", async () => {
   const k = await kit();
