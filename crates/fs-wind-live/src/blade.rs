@@ -11,7 +11,7 @@ const NETWORK: &str = include_str!(
 );
 // Avanzini & van Walstijn (2004), Table I and Eq. 18, lengths in m.
 const SPAN: f64 = 0.034 - 0.009;
-const N: usize = 200;
+pub(crate) const N: usize = 200;
 const DX: f64 = SPAN / N as f64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,7 +190,7 @@ impl Blade {
 // distributed inertial load from free tip to clamp and M/I back to the tip.
 // Common E, density and grid factors cancel in the unit-tip normalization.
 // Only the shape is used. Modal coefficients per unit area stay lip-loaded.
-fn mode(sections: &[[f64; 2]; N]) -> [f64; N + 1] {
+pub(crate) fn mode(sections: &[[f64; 2]; N]) -> [f64; N + 1] {
     let mut phi = [1.; N + 1];
     let mut bend = [0.; N];
     for _ in 0..12 {

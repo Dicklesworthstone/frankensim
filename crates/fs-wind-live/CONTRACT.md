@@ -351,6 +351,51 @@ two opposed valve gaskets, including unloading and separation. The earlier
 unloaded cover and single yielding surface remain available to reproduce
 the other performances.
 
+`slot` owns the geometry of a slot whose rims do not meet all at once.
+Across −1 ≤ u ≤ 1 the clearance is
+
+    g(u) = h + a u + (b + s h)(1/3 − u²)
+
+for mean clearance h, tilt a and bow b (m) and yield s. A tilted rim
+meets its seat from one end, a bowed one at both corners first. The bow
+carries no mean, so h keeps its meaning. A warped door seal, a cupped
+flap valve, a purse seated at its corners and a pair of curved leaves are
+instances. The opening is the mean positive part of g, its slope the
+mean of dg/dh over the open width. The contact force follows from the
+quadratic edge spring by virtual work, so it averages g₋² dg/dh. All
+integrals are exact between the roots of g. G1 checks a warped seal
+against midpoint strips, a half-shut flap against its closed form (two
+thirds of the crown) and a purse that shuts everywhere at once.
+
+`Description::arch` opts a pair of leaves into that shape. Their corners
+just touch at rest, so s = 3/2 − κ and b = κ h₀, where the lips set the
+rest clearance h₀. Lips that press the leaves together flatten the arch.
+Of a closing driven by breath, a share κ stays behind as arch. The four
+published clearances of one cast reed (Almeida, Vergez & Caussé 2007) in
+an independent orthotropic shell calculation give κ = 0.57, 0.49, 0.40
+and 0.26 for corners 0.4, 0.5, 0.6 and 0.75 times as thick as the centre.
+`CONSERVATOIRE_SOAKED` takes κ = 0.565: corners 0.06 mm under a 0.10 mm
+centre, one of the four tip templates that one maker of profiling
+machines sells. It was chosen by ear among those four. No gauge reading
+of this reed's tip stands behind it. The arch replaces the 60 µm tilt on
+that card only. `None` keeps the former slit, and a straight reed gives
+the same bytes as before.
+
+Friction in a bowed slot sees the clearance where the air is, not the
+mean: laminar loss goes with the height √(∫g³/∫g), which is h for a
+parallel slit.
+
+`Description::lips` is how much of the tip is inside the mouth, in m, for
+an easy and a firm embouchure. The lips then load the leaves with the
+mass and the drag of living skin shaken by a patch of that size
+(`fs_biomech::vibration`, Oestreicher 1951). Support interpolates between
+the two. `None` keeps the two loads that the card carried before. The
+soaked card lets 2 mm of the tip into the mouth for the easy bite and
+3.2 mm for the firm one. Its skin was measured in vivo on the thigh at
+200 to 400 Hz. Forearm skin from the same study leaves the highest notes
+barely speaking, which is why the thigh was taken. No measurement of
+lips at these frequencies was found.
+
 For a moving tongue, the solved tip load also obstructs the channel.
 Let δ be the tissue indentation from the unilateral contact spring,
 ℓ the channel length and R half the tongue width on the airway card.

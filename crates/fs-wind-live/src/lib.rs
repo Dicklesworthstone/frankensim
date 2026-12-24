@@ -32,6 +32,7 @@ mod reed;
     any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
 ))]
 mod respiratory;
+mod slot;
 #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
 pub use respiratory::Performer;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
@@ -354,7 +355,8 @@ impl Voice {
         if self.failed {
             return Err(Refusal::NonConvergent);
         }
-        let limit = if self.geometry.edge[0] > 0. { 2.5 } else { 1. };
+        let shaped = self.geometry.edge[0] > 0. || self.geometry.arch.is_some();
+        let limit = if shaped { 2.5 } else { 1. };
         if self.geometry.pinched.is_none() || !(0.0..=limit).contains(&fraction) {
             return Err(Refusal::Reed);
         }

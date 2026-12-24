@@ -45,14 +45,28 @@ fn g0_mould_and_soaked_strip_are_independent() {
     }
     let ratio = (1406.77 * 5.82 / 8.5 + 3187.32) / (1406.77 + 3187.32);
     let added = 0.5 * 3.2131e-6 * (1078. / 880. - 1.);
+    let bare = 0.5 * 3.2131e-6;
+    // Wet cane: measured loss 0.0084 along the grain, twice the card's
+    // 0.04 across the arch, shared out by stiffness.
+    let bend = 1406.77 * 5.82 / 8.5;
+    let wet = 0.5 * (0.0084 * bend + 0.08 * 3187.32) / (bend + 3187.32);
     let check = |a: &[f64], b: &[f64]| {
         assert!((b[0] / a[0] - ratio).abs() < 1e-12);
-        assert!((b[1] - a[1] - added).abs() < 1e-16);
         assert!((b[2] / a[2] - ratio).abs() < 1e-12);
-        assert!(b[3] > 0. && b[3] < a[3]);
+        // Lip mass and lip drag against the card's guesses.
+        let drag = |r: &[f64], cane: f64| 2. * (r[3] - cane) * (r[1] * r[2]).sqrt();
+        let lips = (b[1] - bare - added) / (a[1] - bare);
+        [lips, drag(b, wet) / drag(a, 0.04)]
     };
-    check(&cast.reed[2..6], &soaked.reed[2..6]);
-    check(&cast.pinched.unwrap()[1..], &soaked.pinched.unwrap()[1..]);
+    // A separate calculation in Python, on a grid a hundred times finer.
+    let easy = check(&cast.reed[2..6], &soaked.reed[2..6]);
+    let firm = check(&cast.pinched.unwrap()[1..], &soaked.pinched.unwrap()[1..]);
+    for (got, want) in easy.iter().zip([0.9390, 2.0802]) {
+        assert!((got / want - 1.).abs() < 0.02, "{easy:?}");
+    }
+    for (got, want) in firm.iter().zip([0.6408, 1.1424]) {
+        assert!((got / want - 1.).abs() < 0.02, "{firm:?}");
+    }
 }
 
 #[cfg(feature = "fine-grid")]
@@ -64,11 +78,15 @@ fn g3_soaked_reed_holds_the_lower_register() {
             tapered_reed: false,
             separated_jet: true,
             side_loss: true,
+            // As examples/partita.rs plays it: pads over the open holes
+            // and a mouth behind the reed.
+            pads: PadModel::EqualArea,
+            voicing: profile::CONSERVATOIRE_TRACT,
             ..Setup::default()
         },
         7697408,
         5400.,
-        0.000314,
+        0.00026,
     );
     let inlet: Vec<_> = tone[14400..].iter().map(|s| s.inlet).collect();
     let fundamental = peak(&inlet, 400, 480);

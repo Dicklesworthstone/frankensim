@@ -1,5 +1,6 @@
 //! Lower the same duct primitives used by fs-duct. Keep their exact breakpoints
 //! for geometry. Short measured sections do not set the audio step size.
+use fs_biomech::vibration::THIGH_SKIN;
 use std::f64::consts::PI;
 
 mod straight;
@@ -48,8 +49,36 @@ pub const CONSERVATOIRE_CAST: Description = Description {
 };
 
 /// Same shaped channel, with the axial bending and mass of soaked cane.
+///
+/// The blades are arched across the tip and touch at both corners at rest.
+/// A shallow orthotropic shell of the cast reed (Almeida et al. 2007, tip
+/// 7.1 mm wide, 2.5 mm² open) shows how the arch closes. Lips on the
+/// scrape press it flat. Breath pressure leaves a share of its closing as
+/// arch: 0.57, 0.49, 0.40 and 0.26 for corners 0.4, 0.5, 0.6 and 0.75 as
+/// thick as the centre. No gauge reading of this reed exists, so the
+/// scrape is a choice among four oboe profiling templates on sale. Their
+/// tips are 0.065, 0.045, 0.025 and -0.005 mm thinner at the sides than
+/// in the middle (Reeds 'n Stuff US 024, 033, 014 and 028,
+/// https://hodgeproductsinc.com/reed-machines-oboe-profiling-machine/).
+/// This one has corners 0.06 mm thinner than a middle of 0.10 mm. It was
+/// chosen by ear over the flatter 0.45, which sounded glassy, so the
+/// treble of this reed confirms nothing.
+///
+/// Both lips rest on the scrape. Teachers let 1.6 to 3.2 mm of the tip
+/// into the mouth (Embou-Sure, page 8, 1/16 to 1/8 inch). Here an easy embouchure
+/// lets in 2 mm and a firm one the full 3.2, an assumption of this player.
+/// The load of living skin there replaces the wet card's guesses of lip
+/// mass and lip loss. No measurement of lips was found. These are the
+/// values of a thigh, the softer of two sites in one study. With the
+/// other, a forearm, the highest notes barely speak. A second study of
+/// forearms (Kearney et al. 2015, doi:10.1088/0031-9155/60/17/6975, 18.1
+/// kPa and 2.0 Pa s up to 1 kHz) would give the easy bite the same damping
+/// within 5 % and 15 % less mass. See `Profile::rest_lips`.
 pub const CONSERVATOIRE_SOAKED: Description = Description {
     stock: Some(BladeStock::Soaked),
+    edge: [0., 1.],
+    arch: Some(0.565),
+    lips: Some([0.002, 0.0032]),
     ..CONSERVATOIRE_CAST
 };
 
@@ -149,6 +178,12 @@ pub struct Description {
     inlet_jet: bool,
     yielding_pair: bool,
     edge: [f64; 2],
+    /// Arched leaves whose corners just touch at rest: the share of a
+    /// closing by pressure that stays as arch. See slot.rs.
+    arch: Option<f64>,
+    /// How much of the tip is inside the mouth, m, for an easy and a firm
+    /// embouchure. Skin behind it replaces the card's lip mass and loss.
+    lips: Option<[f64; 2]>,
     performance: &'static str,
     lattice: Option<&'static str>,
     bore: Option<&'static str>,
@@ -162,6 +197,8 @@ pub const ORIGINAL: Description = Description {
     inlet_jet: false,
     yielding_pair: false,
     edge: [0.; 2],
+    arch: None,
+    lips: None,
     performance: CARD,
     lattice: None,
     bore: None,
@@ -297,6 +334,7 @@ impl Gas {
 pub struct Profile {
     mould: bool,
     pub(crate) edge: [f64; 2],
+    pub(crate) arch: Option<f64>,
     /// Active prefix of the fixed-capacity gesture and receiver arrays.
     pub ports: usize,
     pub(crate) recovery: Option<(f64, f64)>,
@@ -465,6 +503,7 @@ impl Description {
         let mut pair = Profile {
             mould: !self.channel.is_empty(),
             edge: [skew, loss / faces],
+            arch: self.arch,
             pieces,
             ports,
             holes: holes.try_into().unwrap(),
@@ -513,6 +552,9 @@ impl Description {
             // The beam is never used for a symmetric pair.
             blade: crate::Blade::reference(26e-6),
         };
+        if let Some(bite) = self.lips {
+            pair.rest_lips(bite);
+        }
         if let Some(card) = self.stock {
             pair.substitute_blades(card);
         }
@@ -640,6 +682,7 @@ impl Description {
         assert_eq!(gas.len(), 14);
         let mut profile = Profile {
             edge: self.edge,
+            arch: self.arch,
             ports: HOLES,
             recovery: None,
             mould: false,
@@ -706,6 +749,54 @@ impl Profile {
         // Steady resistance follows from the parabolic Poiseuille
         // solution 1 - (y/a)^2 - (z/b)^2, giving 4ν(a⁻² + b⁻²).
         Some((mean * mean / (a * b), 0.5 * (a / b + b / a)))
+    }
+
+    /// Exchange the card's lip mass and lip loss for the load that living
+    /// skin puts on a patch of that size, at the frequency the loaded blade
+    /// ends up with. The blade moves as the tapered beam behind the
+    /// derivation card: 0.06 mm at the tip, 0.48 at the heart, 0.58 at the
+    /// back of an 11 mm scrape. A heart 5.3 mm behind the tip returns that
+    /// card's 3.21 mg. A lip on the slower part of the blade weighs less.
+    fn rest_lips(&mut self, [easy, firm]: [f64; 2]) {
+        use crate::blade::{N, mode};
+        const SCRAPE: f64 = 0.011;
+        const HEART: f64 = 0.0053;
+        const LIP: f64 = 0.006;
+        // The slot closes by the motion of both blades. Each carries a lip.
+        const BARE: f64 = 0.5 * 3.2131e-6;
+        let place = |i: usize| (i as f64 + 0.5) * SCRAPE / N as f64;
+        let width = |x: f64| 0.0071 - 0.0019 * x / SCRAPE;
+        let shape = mode(&core::array::from_fn(|i| {
+            let x = place(i);
+            let thick = if x < HEART {
+                0.06 + 0.42 * x / HEART
+            } else {
+                0.48 + 0.10 * (x - HEART) / (SCRAPE - HEART)
+            };
+            [width(x) * thick, width(x) * thick.powi(3)]
+        }));
+        let load = |tip: f64, m: &mut f64, k: f64, z: &mut f64| {
+            let (mut area, mut moving) = (0., 0.);
+            for i in (0..N).filter(|&i| (tip..=tip + LIP).contains(&place(i))) {
+                let strip = width(place(i)) * SCRAPE / N as f64;
+                area += strip;
+                moving += strip * (0.5 * (shape[i] + shape[i + 1])).powi(2);
+            }
+            let share = 0.5 * moving / area;
+            let mut skin = THIGH_SKIN.patch(area, (k / *m).sqrt());
+            for _ in 0..40 {
+                *m = BARE + share * skin.mass;
+                skin = THIGH_SKIN.patch(area, (k / *m).sqrt());
+            }
+            *z = 0.5 * share * skin.resistance / (*m * k).sqrt() + 0.04;
+        };
+        let [.., m, k, z] = &mut self.reed[..6] else {
+            unreachable!()
+        };
+        load(easy, m, *k, z);
+        if let Some([.., m, k, z]) = &mut self.pinched {
+            load(firm, m, *k, z);
+        }
     }
 
     /// G3. The axial bending term scales with E longitudinal,

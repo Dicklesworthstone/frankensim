@@ -2,6 +2,7 @@
 //! The jet feeds the duct, while the moving reed removes A * velocity from it.
 use crate::bending::Beam;
 use crate::profile::{Gas, Profile};
+use crate::slot::{Opening, Rim};
 #[path = "../../fs-couple/src/bernoulli_aperture/viscous/separated_jet.rs"]
 mod separated;
 
@@ -52,6 +53,11 @@ pub(crate) struct Reed {
 
 pub(crate) struct Slit {
     bevel: f64,
+    /// Set when the leaves are arched across the slot. Their corners then
+    /// meet first. None keeps the straight edge and its exact arithmetic.
+    arched: Option<Rim>,
+    /// Share of a closing driven by pressure that stays as arch.
+    arch: f64,
     // Protrusion of a compliant pad beyond the rim and its transverse
     // sag at the ends of the slot, both in metres.
     cover: [f64; 2],
@@ -223,6 +229,13 @@ impl Reed {
             half_dt: 0.5 * dt,
             slit: Slit {
                 bevel: profile.edge[0],
+                // At rest the corners just touch: bow = 3/2 of the mean.
+                arched: profile.arch.map(|kept| Rim {
+                    tilt: profile.edge[0],
+                    bow: kept * rest,
+                    yielding: 1.5 - kept,
+                }),
+                arch: profile.arch.unwrap_or_default(),
                 cover: [0.; 2],
                 loss: profile.edge[1],
                 recovery: profile
@@ -311,17 +324,18 @@ impl Reed {
         let free = self.gap
             + (self.k * (rest - self.gap) + self.inertia * self.speed + pressure_force - tongue)
                 / stiff;
-        let (gap, contact, slope) = if self.slit.bevel > 0. || self.slit.loss > 0. {
-            self.seating(free, stiff)
-        } else {
-            let penetration = quadratic((self.seat - free).max(0.0), 1.0, self.lay / stiff);
-            let contact = self.lay * penetration * penetration;
-            (
-                free + contact / stiff,
-                contact,
-                2.0 * self.lay * penetration,
-            )
-        };
+        let (gap, contact, slope) =
+            if self.slit.bevel > 0. || self.slit.arched.is_some() || self.slit.loss > 0. {
+                self.seating(free, stiff)
+            } else {
+                let penetration = quadratic((self.seat - free).max(0.0), 1.0, self.lay / stiff);
+                let contact = self.lay * penetration * penetration;
+                (
+                    free + contact / stiff,
+                    contact,
+                    2.0 * self.lay * penetration,
+                )
+            };
         let dh = -self.face / (stiff + slope);
         let (velocity, dv) = if moving {
             ((gap - self.gap) / self.half_dt, dh / self.half_dt)
@@ -359,10 +373,18 @@ impl Reed {
         for _ in 0..12 {
             let d = self.seat - h;
             let w = 1. - chi * (h - self.gap);
-            if d <= -a || w <= 0. {
+            if w <= 0. {
                 return (free, 0., 0.);
             }
-            let (elastic, tangent) = if d >= a {
+            let (elastic, tangent) = if let Some(rim) = &self.slit.arched {
+                let [force, growth] = rim.overlap(-d);
+                if growth <= 0. {
+                    return (free, 0., 0.);
+                }
+                (self.lay * force, self.lay * growth)
+            } else if d <= -a {
+                return (free, 0., 0.);
+            } else if d >= a {
                 (self.lay * (d * d + a * a / 3.), 2. * self.lay * d)
             } else {
                 let k = self.lay * (d + a) * (d + a) / (2. * a);
@@ -396,8 +418,8 @@ impl Reed {
     }
 
     pub(crate) fn section(&self, h: f64) -> [f64; 3] {
-        let (height, fraction) = self.slit.aperture(h);
-        [height, fraction, self.slit.bevel]
+        let open = self.slit.aperture(h);
+        [open.mean, open.share, self.slit.bevel]
     }
 
     pub fn step(
@@ -409,6 +431,10 @@ impl Reed {
         fluctuation: f64,
     ) -> Option<Reading> {
         self.touch(tongue);
+        if let Some(rim) = &mut self.slit.arched {
+            // The lips press the arch flat while they set the rest opening.
+            rim.bow = self.slit.arch * rest;
+        }
         let result = if let Some(beam) = &mut self.beam {
             let (mass, drag) = self
                 .load
@@ -442,7 +468,7 @@ impl Reed {
             }
             state
         };
-        let hydraulic = self.slit.aperture(result.gap).0;
+        let hydraulic = self.slit.aperture(result.gap).mean;
         self.slit
             .tip
             .accept(hydraulic, result.jet - result.rail_flow);
@@ -585,26 +611,35 @@ impl Channel {
         ))
     }
 
-    fn flow(&self, dp: f64, fluctuation: f64, gap: f64, dh: f64) -> Option<(f64, f64)> {
+    /// `gap` carries the open height averaged over the width, which passes
+    /// the flow, and the height that sets the friction. In an arched slot
+    /// about to shut the air still crosses the tall middle.
+    fn flow(
+        &self,
+        dp: f64,
+        fluctuation: f64,
+        [gap, height]: [f64; 2],
+        [dgap, dheight]: [f64; 2],
+    ) -> Option<(f64, f64)> {
         // The same dissipative law handles reverse pressure and a sealed slit.
         if gap > 0.0 {
-            let viscous = self.channel / (gap * gap);
+            let viscous = self.channel / (height * height);
             // A short channel has fluid momentum too. Backward Euler for the
             // plug acceleration rho*L*dv/dt keeps a closing gap dissipative.
             // The fluctuating drop acts at the jet. Only the coupled
             // mouth and bore pressures act across the entire reed face.
             let drive = dp + fluctuation + self.air_mass * self.jet_speed;
             let (speed, ds) = if let Some(table) = self.entrance {
-                self.separated_speed(table, drive, gap, dh)?
+                self.separated_speed(table, drive, height, dheight)?
             } else {
                 let speed = quadratic(drive, viscous + self.air_mass, 0.5 * self.rho);
-                let ds = (1.0 + 2.0 * viscous * speed * dh / gap)
+                let ds = (1.0 + 2.0 * viscous * speed * dheight / height)
                     / (viscous + self.air_mass + self.rho * speed.abs());
                 (speed, ds)
             };
             Some((
                 self.width * gap * speed,
-                self.width * (speed * dh + gap * ds),
+                self.width * (speed * dgap + gap * ds),
             ))
         } else {
             Some((0., 0.))
@@ -613,7 +648,21 @@ impl Channel {
 }
 
 impl Slit {
-    fn aperture(&self, h: f64) -> (f64, f64) {
+    fn aperture(&self, h: f64) -> Opening {
+        if let Some(rim) = &self.arched {
+            return rim.aperture(h, self.cover);
+        }
+        let (mean, share) = self.straight(h);
+        Opening {
+            mean,
+            share,
+            slope: share,
+            height: mean,
+            growth: share,
+        }
+    }
+
+    fn straight(&self, h: f64) -> (f64, f64) {
         let a = self.bevel;
         if h <= -a {
             return (0., 0.);
@@ -682,12 +731,17 @@ impl Slit {
             if !state.gap.is_finite() {
                 return None;
             }
-            let (height, fraction) = self.aperture(state.gap);
-            let (tip, dq) = self.tip.flow(dp, fluctuation, height, dh * fraction)?;
+            let open = self.aperture(state.gap);
+            let (tip, dq) = self.tip.flow(
+                dp,
+                fluctuation,
+                [open.mean, open.height],
+                [dh * open.slope, dh * open.growth],
+            )?;
             state.jet = tip;
             slope += dq;
             if let Some(rails) = &self.rails {
-                let (q, dq) = rails.flow(dp, fluctuation, state.rail_gap, dr)?;
+                let (q, dq) = rails.flow(dp, fluctuation, [state.rail_gap; 2], [dr; 2])?;
                 state.rail_flow = q;
                 state.jet += q;
                 slope += dq;
@@ -739,7 +793,11 @@ fn g1_rounded_plunger_on_a_skew_valve_slot() {
                     sum += gap.max(0.);
                     count += f64::from(gap > 0.);
                 }
-                let (mean, tangent) = r.slit.aperture(h);
+                let Opening {
+                    mean,
+                    slope: tangent,
+                    ..
+                } = r.slit.aperture(h);
                 assert!((mean - sum / n as f64).abs() < 1e-11);
                 assert!((tangent - count / n as f64).abs() < 2. / n as f64);
             }
