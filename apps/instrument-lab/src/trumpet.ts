@@ -405,7 +405,7 @@ async function prepare(){
 function foresee(){
   if(!scene||!ready||matchMedia("(pointer:coarse)").matches)return;
   const quiet=window.requestIdleCallback??((f:()=>void)=>setTimeout(f,400));
-  quiet(()=>{if(!playing())scene?.foresee();},{timeout:5000});
+  quiet(()=>{if(!playing()&&scene?.foresee())foresee();},{timeout:5000});
 }
 function wire(){
   const modal=el<HTMLDialogElement>("method");

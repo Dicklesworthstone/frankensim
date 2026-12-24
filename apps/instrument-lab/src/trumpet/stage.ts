@@ -161,11 +161,14 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     dirty=true;
   }
 
-  /** Build the player and compile its materials before a view asks for them, at a moment when the page has nothing else to do. */
+  /** Build the player, the mouth or the chest and compile its materials before a view asks for it, one at a call, at moments when the page has nothing else to do. False once nothing is left. */
   function foresee(){
-    if(!horn||who||!fast)return;
-    who=player(horn);who.root.visible=false;scene.add(who.root);
-    void fast.compileAsync(who.root,camera,scene);
+    if(!horn||!fast)return false;
+    const next=!who?who=player(horn):!head?head=airway(horn.bore):!trunk?trunk=lungs():undefined;
+    if(!next)return false;
+    next.root.visible=false;scene.add(next.root);
+    void fast.compileAsync(next.root,camera,scene);
+    return true;
   }
 
   // Yaw 0 looks from the player's left, where the maker's mark is, with the bell to the left.
