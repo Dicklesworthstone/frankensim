@@ -294,15 +294,8 @@ def instrument(page, take):
     peak = np.full(take.r,np.maximum(np.max(abs(q)),1.e-14))
     page.add("qMax",peak)
     page.add("q",q,scale=peak)
-    # Generalized speed: the full-rate RMS over each frame, so that beating
-    # and modal power are not aliased.
-    # Release each page after packing it. Touching every row of the
-    # long-lived mapping otherwise pins up to 10 GiB for this movement.
-    lo,hi = first*STEP,min(end*STEP,len(take.velocity))
-    v = np.memmap(take.path/"velocity.f32",mode="r",dtype="<f4",
-                  offset=lo*take.r*4,shape=(hi-lo,take.r))
-    rms = np.array([np.sqrt(np.mean(b*b,axis=0)) for b in
-                    (v[i:i+STEP] for i in range(0,len(v),STEP))])
+    # Generalized speed, and from it the modal power.
+    rms = take.speeds(first,end)
     peak = np.full(take.r,np.maximum(np.max(rms),1.e-14))
     page.add("vMax",peak)
     page.add("vRms",rms,scale=peak)

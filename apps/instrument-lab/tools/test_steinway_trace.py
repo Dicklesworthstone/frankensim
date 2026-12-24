@@ -1,11 +1,12 @@
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
 
-from steinway_trace import LIMB, Action
+from steinway_trace import LIMB, STEP, Action, BoardTrace
 
 HEAD = "index,key,digit,start,launch,end\n"
 
@@ -19,6 +20,32 @@ def solved(root, travel, start=0):
     (root/"action.csv").write_text(HEAD + f"0,0,0,{start},0,{start+LIMB*len(travel)}\n")
     (root/"performance.csv").write_text("sample,event,key,value\n0,sustain,0,.4\n")
     return root
+
+
+class Motion(unittest.TestCase):
+    def take(self, root, motion, name, values):
+        root.mkdir()
+        (root/"model.json").write_text(json.dumps({"boardCoordinates": motion.shape[1]}))
+        for file, x in (("modes", np.zeros((motion.shape[1], 90))), ("mic", motion[:, 0]),
+                        ("surface", np.zeros((12, 4+motion.shape[1]))), (name, values)):
+            x.astype("<f4").tofile(root/f"{file}.f32")
+        return BoardTrace(root)
+
+    def test_frame_speeds_may_replace_the_motion(self):
+        # The last frame is a part of one.
+        motion = np.random.default_rng(1).standard_normal((3*STEP+100, 5)).astype("f4")
+        rms = np.array([np.sqrt(np.mean(np.square(motion[i:i+STEP]), axis=0))
+                        for i in range(0, len(motion), STEP)])
+        with tempfile.TemporaryDirectory() as folder:
+            full = self.take(Path(folder)/"full", motion, "velocity", motion)
+            short = self.take(Path(folder)/"short", motion, "speed", rms)
+            for first, end in ((0, 4), (1, 3), (3, 4)):
+                np.testing.assert_array_equal(full.speeds(first, end), rms[first:end])
+                np.testing.assert_array_equal(short.speeds(first, end), rms[first:end])
+            with self.assertRaisesRegex(ValueError, "frame speeds"):
+                self.take(Path(folder)/"cut", motion, "speed", rms[:-1])
+            with self.assertRaisesRegex(ValueError, "receiver"):
+                self.take(Path(folder)/"torn", motion, "velocity", motion[:-1])
 
 
 class Pedals(unittest.TestCase):

@@ -119,15 +119,37 @@ class BoardTrace:
         self.r = self.model["boardCoordinates"]
         self.modes = floats(self.path/"modes.f32", 90)
         self.surface = floats(self.path/"surface.f32", 4 + self.r)
-        self.velocity = floats(self.path/"velocity.f32", self.r)
         self.mic = floats(self.path/"mic.f32")
+        # A whole movement of modal motion takes 57 GB. The page needs its
+        # rms over each frame, which can be taken while the board is solved.
+        self.velocity = self.speed = None
+        if (self.path/"speed.f32").exists():
+            self.speed = floats(self.path/"speed.f32", self.r)
+            if len(self.speed) != (len(self.mic) + STEP - 1)//STEP:
+                raise ValueError("incomplete frame speeds")
+        else:
+            self.velocity = floats(self.path/"velocity.f32", self.r)
+            if len(self.velocity) != len(self.mic):
+                raise ValueError("incomplete receiver")
         self.guides = None
         if self.model.get("damperGuide") is not None:
             self.guides = floats(self.path/"guides.f32", 88)
             if len(self.guides) != (len(self.mic) + STEP - 1)//STEP:
                 raise ValueError("incomplete guide positions")
-        if len(self.modes) != self.r or len(self.velocity) != len(self.mic):
+        if len(self.modes) != self.r:
             raise ValueError("incomplete receiver")
+
+    def speeds(self, first, end):
+        """RMS modal velocity in each frame, so that beating is not aliased."""
+        if self.speed is not None:
+            return self.speed[first:end]
+        # Release each page after packing it. Touching every row of the
+        # long-lived mapping otherwise pins up to 10 GiB for this movement.
+        lo, hi = first*STEP, min(end*STEP, len(self.velocity))
+        v = np.memmap(self.path/"velocity.f32", mode="r", dtype="<f4",
+                      offset=lo*self.r*4, shape=(hi-lo, self.r))
+        return np.array([np.sqrt(np.mean(b*b, axis=0)) for b in
+                         (v[i:i+STEP] for i in range(0, len(v), STEP))])
 
 
 class Take(BoardTrace):
