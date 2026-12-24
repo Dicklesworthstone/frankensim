@@ -138,6 +138,15 @@ async function open(){
 
 // --- Play it yourself ---------------------------------------------------------------------------------------------------------
 const CARD:Record<string,string>={silver:"device.txt",gold:"gold.txt",linear:"device.txt"};
+/** The same trumpet's card for the engine: two steps a sample where the piece takes four, so that a block is solved well inside its
+ *  2.67 ms. Over 31 held notes of the piece that moves pitch by 0.3 cents at most, level by 0.6 dB and the partials by 0.7 dB rms.
+ *  The two records left out choose between ways of stepping that only the piece's own solver has.
+ *  The bell keeps its three lowest shapes. Brass has no more than three. Gold has seven, and over 12 held notes the four left out
+ *  move the pitch by 0.3 cents at most and the partials by 0.1 dB rms. */
+const liveCard=(text:string)=>{
+  let walls=0;
+  return text.replace(/^(?:boundary|flapstep) .*\n/gm,"").replace(/^substeps .*/m,"substeps 2").replace(/^wall .*\n/gm,line=>walls++<3?line:"");
+};
 function showMode(){
   press(btn("toPiece"),!playsLive);press(btn("toLive"),playsLive);
   el("transport").hidden=playsLive;el("live").hidden=!playsLive;
@@ -156,7 +165,7 @@ async function goLive(){
   try{
     const like=(await takeOf(id)).take,room=async(seat:string)=>new Float32Array(await bytes(`./room-${seat}.f32`,files?.[`room-${seat}.f32`]));
     const [{playLive},module,card]=await Promise.all([import("./trumpet/live"),
-      bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>new TextDecoder().decode(b))]);
+      bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>liveCard(new TextDecoder().decode(b)))]);
     if(mine!==session)return;
     const made=await playLive({bore,like,card,module,linear:id==="linear",room,seat:pick("liveSeat").value,keys:el("keys"),status:el("liveStatus"),midi:btn("midi"),midiStatus:el("midiStatus"),
       breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),report:s=>{if(mine===session){leaveLive();say(s);}}});

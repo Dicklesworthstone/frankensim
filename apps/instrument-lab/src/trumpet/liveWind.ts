@@ -53,17 +53,22 @@ let last: [number, number] = [0, 0]
 let picture: {probes: Float32Array, air: Int16Array}[] = []
 const spent: number[] = []
 
+type View<T> = new (buffer: ArrayBuffer, at: number, length: number) => T
+/** The engine's own numbers from address `at` on. Asking for an address can make the engine's memory grow, which empties every view
+ *  taken before: so the address is an argument here, and the memory is looked up last. */
+const held = <T,>(Kind: View<T>, x: Engine, at: number, length: number) => new Kind(x.memory.buffer, at, length)
+
 const failed = (e: unknown) => { engine = undefined; awake = false; worker.postMessage({failed: e instanceof Error ? e.message : String(e)}) }
 
 function solve(x: Engine, frames: number) {
   const rows = player.rows(frames), at = x.rows(rows.length)
-  new Float64Array(x.memory.buffer, at, rows.length).set(rows)
+  held(Float64Array, x, at, rows.length).set(rows)
   if (x.run(1) !== frames) throw Error('The engine refused an order.')
-  return new Float32Array(x.memory.buffer, x.frames(), frames * PROBES)
+  return held(Float32Array, x, x.frames(), frames * PROBES)
 }
 
 function block(x: Engine) {
-  const from = performance.now(), first = player.now, out = solve(x, BLOCK)
+  const from = performance.now(), first = player.now, out = solve(x, BLOCK).slice()
   spent.push(performance.now() - from)
   if (spent.length > 750) spent.shift()
   // Sound far from the bell follows the rate at which its flow changes.
@@ -71,16 +76,16 @@ function block(x: Engine) {
   let [a, b] = last
   for (let i = 0; i < BLOCK; i++) { const q = out[i * PROBES]!; sound[i] = scale * (q - a); a = b; b = q }
   last = [a, b]
-  const wide = nodes + walls, air = new Int16Array(BLOCK / SNAP * wide), noted = new Float32Array(x.memory.buffer, x.seen(), air.length)
+  const wide = nodes + walls, air = new Int16Array(BLOCK / SNAP * wide), noted = held(Float32Array, x, x.seen(), air.length)
   for (let i = 0; i < air.length; i++) air[i] = Math.max(-32767, Math.min(32767, Math.round(i % wide < nodes ? noted[i]! : 1000 * noted[i]!)))
-  picture.push({probes: out.slice(), air})
+  picture.push({probes: out, air})
   sink!.postMessage({type: 'audio', channels: [sound]}, [sound.buffer])
   sent += BLOCK
   if (picture.length * BLOCK < PICTURE) return
   const probes = new Float32Array(PICTURE * PROBES), whole = new Int16Array(PICTURE / SNAP * wide)
   picture.forEach((p, i) => { probes.set(p.probes, i * p.probes.length); whole.set(p.air, i * p.air.length) })
   picture = []
-  const body = new Float32Array(x.memory.buffer, x.body(), LIMBS).slice(), drive = new Float32Array(x.memory.buffer, x.drive(), DRIVES).slice()
+  const body = held(Float32Array, x, x.body(), LIMBS).slice(), drive = held(Float32Array, x, x.drive(), DRIVES).slice()
   const lungs = body[0]! + body[1]!
   full = Math.max(full, lungs)
   player.filled(full ? lungs / full : 1)
@@ -135,16 +140,16 @@ function frameOf(time: number) {
 function start({module, card, linear, sink: port}: Start) {
   const x = new WebAssembly.Instance(module, {}).exports as unknown as Engine
   const text = new TextEncoder().encode(card)
-  new Uint8Array(x.memory.buffer, x.text(text.length), text.length).set(text)
+  held(Uint8Array, x, x.text(text.length), text.length).set(text)
   const wrong = x.build(linear ? 1 : 0)
-  if (wrong) throw Error(new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.text(wrong), wrong)))
+  if (wrong) throw Error(new TextDecoder().decode(held(Uint8Array, x, x.text(wrong), wrong)))
   // A body at rest for a fifth of a second: the fingers settle on the buttons, the solver's code gets compiled.
   player = new LivePlayer()
   const from = performance.now()
   for (let i = 0; i < 75; i++) solve(x, BLOCK)
   const solve_ms = (performance.now() - from) / 75
-  const head = new Float64Array(x.memory.buffer, x.places(), 1)[0]!
-  const places = new Float64Array(x.memory.buffer, x.places(), 1 + 2 * head).slice(1)
+  const head = held(Float64Array, x, x.places(), 1)[0]!
+  const places = held(Float64Array, x, x.places(), 1 + 2 * head).slice(1)
   engine = x; sink = port; awake = false; queue = LEAST; spent.length = 0; last = [0, 0]; full = 0; nodes = walls = 0
   port.onmessage = ({data}: MessageEvent<Level>) => { try { level(data) } catch (e) { failed(e) } }
   worker.postMessage({ready: {places, solve_ms}})
@@ -152,7 +157,7 @@ function start({module, card, linear, sink: port}: Start) {
 
 function watch(x: Engine, wanted: {nodes: Uint32Array, walls: number}) {
   nodes = wanted.nodes.length; walls = wanted.walls; picture = []
-  new Uint32Array(x.memory.buffer, x.watch(nodes, SNAP), nodes).set(wanted.nodes)
+  held(Uint32Array, x, x.watch(nodes, SNAP), nodes).set(wanted.nodes)
 }
 
 self.onmessage = ({data}: MessageEvent<ToWind>) => {

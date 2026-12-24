@@ -32,13 +32,14 @@ export function placesOf(bore:Bore,ranges:ArrayLike<number>):{nodes:Uint32Array;
 export class LiveTake implements Source{
   revision=0;
   readonly take:Take;
-  private readonly wide:number;private readonly notes:Note[]=[];
+  private readonly wide:number;private readonly walls:number;private readonly notes:Note[]=[];
   private readonly probes=new Float32Array(FRAMES*PROBES);private readonly air:Int16Array;
   private readonly limbs=new Float32Array(PICTURES*LIMBS);private readonly drives=new Float32Array(PICTURES*DRIVES);
   /** Engine frames held: from `first` up to, not including, `end`. And the pictures of the body, each made at its last frame. */
   private first=0;end=0;private made=0;private from=0;
-  constructor(places:Take["places"],like:Take){
-    this.wide=places.length+like.bell.modes.length;this.air=new Int16Array(SNAPS*this.wide);
+  /** `walls`: how many of the bell's shapes, from the lowest up, the engine solves. The others stay at rest. */
+  constructor(places:Take["places"],like:Take,walls:number){
+    this.walls=walls;this.wide=places.length+walls;this.air=new Int16Array(SNAPS*this.wide);
     this.take={...like,id:"live",seconds:KEPT,places,reach:places.map(()=>1),score:this.notes};
   }
 
@@ -112,7 +113,7 @@ export class LiveTake implements Source{
       const x=(start+(phase-Math.floor(phase))*period+1)/SNAP-1,i=Math.floor(x),u=x-i,q=(j:number)=>air[(i+j)%SNAPS*w+k]!,a=q(-1),b=q(0),c=q(1),d=(i+3)*SNAP<=this.end?q(2):q(1);
       return b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*(b-c)+d-a)));
     };
-    return{start,period,peak,air:seen,bell:(phase,m)=>seen(phase,places+m)/1000,tip:(phase,field)=>{
+    return{start,period,peak,air:seen,bell:(phase,m)=>m<this.walls?seen(phase,places+m)/1000:0,tip:(phase,field)=>{
       const x=start+(phase-Math.floor(phase))*period,i=Math.floor(x),u=x-i,p=PROBE[field]!;return this.at(i,p)*(1-u)+this.at(Math.min(now,i+1),p)*u;
     }};
   }

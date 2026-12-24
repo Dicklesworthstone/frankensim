@@ -91,13 +91,14 @@ test("G3 · every seat the page offers is one that its address serves, for the p
 });
 
 test("G1 · six seconds of a running engine are read back sample for sample, also where the shelf begins again", () => {
-  // A valve that opens f times a second between 0 and 1, and a duct whose pressure runs through it as a sine of 1000 Pa.
+  // A valve that opens f times a second between 0 and 1, a duct whose pressure runs through it as a sine of 1000 Pa, and a bell
+  // of two shapes, of which the engine solves the first: a sine of 1 µm.
   const f = 233.08, phase = j => 2 * Math.PI * f * j / RATE, opening = j => Math.max(0, Math.sin(phase(j)));
-  const take = new LiveTake([["chain", 0], ["chain", 100], ["chain", 200]], { bell: { modes: [] } }), shelf = KEPT * RATE;
+  const take = new LiveTake([["chain", 0], ["chain", 100], ["chain", 200]], { bell: { modes: [{}, {}] } }, 1), shelf = KEPT * RATE;
   const picture = frame => ({
     frame, body: new Float32Array(LIMBS).fill(frame), drive: new Float32Array(DRIVES).fill(-frame),
     probes: Float32Array.from({ length: PICTURE * PROBES }, (_, i) => i % PROBES === 4 ? opening(frame + Math.floor(i / PROBES)) : 0),
-    air: Int16Array.from({ length: PICTURE / SNAP * 3 }, (_, i) => 1000 * Math.sin(phase(frame + SNAP * Math.floor(i / 3) + SNAP - 1) - i % 3)),
+    air: Int16Array.from({ length: PICTURE / SNAP * 4 }, (_, i) => 1000 * Math.sin(phase(frame + SNAP * Math.floor(i / 4) + SNAP - 1) - i % 4)),
   });
   let frame = 0;
   for (; frame < 1.5 * shelf; frame += PICTURE) take.add(picture(frame));
@@ -112,6 +113,8 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
     const right = 1000 * Math.sin(phase(v.start + u * v.period) - k);
     assert.ok(Math.abs(v.air(u, k) - right) < 6, `place ${k}: ${v.air(u, k)} for ${right}`);
   }
+  assert.ok(Math.abs(v.bell(.31, 0) - Math.sin(phase(v.start + .31 * v.period) - 3)) < .006, "the solved shape of the bell");
+  assert.equal(v.bell(.31, 1), 0, "a shape the engine leaves out stays at rest");
   assert.ok(Math.abs(take.controls(frame - PICTURE / 2 - 1)[0] + frame - 1.5 * PICTURE) < 1e-3, "halfway between two pictures");
   // After a pause nothing from before it may be joined to what comes.
   take.add(picture(frame + 10 * PICTURE));

@@ -216,9 +216,9 @@ export async function playLive(o:Setup){
     if(done||failed)return;
     if("failed" in data)fail(Error(data.failed));
     else if("ready" in data){
-      const {nodes,places}=placesOf(o.bore,data.ready.places);
-      take=new LiveTake(places,o.like);ready=true;
-      send({watch:{nodes,walls:o.like.bell.modes.length}},[nodes.buffer]);
+      const {nodes,places}=placesOf(o.bore,data.ready.places),walls=o.card.match(/^wall /gm)?.length??0;
+      take=new LiveTake(places,o.like,walls);ready=true;
+      send({watch:{nodes,walls}},[nodes.buffer]);
       o.status.textContent="Ready";
       catchUp();
     }

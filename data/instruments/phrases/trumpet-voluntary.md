@@ -2,9 +2,10 @@
 
 ## What this first draft is
 
-The takes on the page were computed by a study program written in Python. FrankenSim's own blocks for the same physics are written: a
-finite-amplitude wave line, a valve of two flaps, an open end. They have not been compiled, and none of them made this sound. The
-program and the blocks use the same equations and read the same device file. A take from the blocks will replace these.
+The piece on the page was computed by a study program written in Python. FrankenSim's own blocks for the same physics are a
+finite-amplitude wave line, a valve of two flaps and an open end. They run in the browser when you play the trumpet yourself, and none
+of them made the sound of the piece. The program and the blocks use the same equations and read the same device file. A take from the
+blocks will replace this one.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
 strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning.
@@ -114,15 +115,18 @@ sooner or later before the sound (`early`, seconds). Every setting is tried with
 speaks soonest, on its own pitch from the first buzz and no louder than the note it opens. This is judged on the solved flow at the bell
 and the solved lips. The recording takes no part in it.
 
-How hard a note is tongued is then read from the recording. A trumpeter strikes some notes and lets others grow, and a listener hears at
-once when every note opens alike. For each tongued note the strongest moment between 3 and 10 kHz in the first 35 ms is weighed against
-the level 45 to 85 ms later, on the recording and on the solved take in the same way. The difference sets the push of breath behind the
-tongue.
+How a tongued note comes in is then read from the recording. A trumpeter strikes some notes and lets others grow, and a listener hears
+at once when every note opens alike. Each tongued note was solved in its place with ten strokes: a push of breath between 0.4 and 1.5
+times the first setting, and between the lips a quarter, half or all of the usual gap. From 15 ms before the written start to 60 ms
+after it, four bands between 0.7 and 9 kHz are each weighed against their own later level in the same note, on the recording and on the
+solved takes in the same way. So neither the tone nor the level is fitted, only how the note comes in. The stroke that comes nearest is
+kept. From 24 to 32 s, AI models that can hear preferred the first setting with 0.6 times its push on every note, and that is played
+there.
 
 The trumpet plays the first six seconds alone. There the recording also shows, note by note, when the tongue lets go, how the breath
 swells and falls, where it stops and how the pitch moves. These readings are taken from the recording and from the solved take alike,
-the differences correct the player, and the phrase is solved again until little is left. After three such passes the starts lie within
-4 ms (rms) of the recorded ones. From the seventh second on an organ plays under the trumpet, and these finer readings are left out.
+the differences correct the player, and the phrase is solved again until little is left. Three such passes brought the starts within
+4 ms (rms) of the recorded ones. The strokes chosen above speak a little later, and with them it is 7 ms. From the seventh second on an organ plays under the trumpet, and these finer readings are left out.
 
 | What | Value | Kind |
 |---|---|---|
@@ -136,7 +140,7 @@ the differences correct the player, and the phrase is solved again until little 
 | Letting a note go | the breath begins to fall when 65 % of the note has passed, but no sooner than 0.14 s before the written end, and is gone 0.06 s after it | chosen so that the sound above 5 kHz drains as in the recording |
 | Lean at the start of a held note | 3 % more breath, strongest 0.17 s after the onset | read from the recording, one value for all notes over 0.45 s |
 | Breath in a trill | one breath through the whole trill, stronger and weaker over several notes. The valves change the note | rule; the breathing muscles do not follow ten notes a second |
-| Lips in a trill | tuned to 555 Hz for C5 and D5 alike, and leaning towards each of the two by 3 % of that | chosen among settings so that the dips at the changes and the step between the two notes come near those of the five recorded trills |
+| Lips in a trill | tuned to 555 Hz for C5 and D5 alike, and leaning towards each of the two by 3 % of that. The lean goes with the finger: it takes 30 ms, and its middle comes 10 ms before the new note | tuning and lean chosen among settings so that the dips at the changes and the step between the two notes come near those of the five recorded trills. AI models that can hear preferred this to lips that come 10 ms later |
 | Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
 | Unsteadiness | the breath wanders by 4 % (standard deviation) about what is asked for, between 0.5 and 4 times a second. So does the tension of the lips, and the player's ear takes three quarters of that out of the pitch. The jaw wanders by 16 % of its vibrato | choice. Healthy adults holding a constant force wander by 1.9 ± 0.5 %, usually below 5 % (Dideriksen and others, 2012, PMC3378401), nearly all of it below 4 to 5 Hz (Tracy, 2007, PMC2148254). No measurement of a trumpeter was found |
 | Tongue against the ridge | as hard as the breath behind it needs | rule |
@@ -190,6 +194,26 @@ nave is quieter.
 | To the side, 2.7 m | 2.7 and 2.8 s | 1.6 and 1.7 s | 1.3 s | 5.9 and 7.7 dB |
 | Third row, 4 m | 2.8 and 2.9 s | 1.6 and 1.7 s | 1.3 s | 3.6 and 3.2 dB |
 | Down the nave, 6.3 m | 2.8 and 2.9 s | 1.6 s | 1.3 and 1.35 s | 7.2 and 7.4 dB |
+
+## Playing it yourself
+
+The playable trumpet is solved while you play, by FrankenSim's blocks compiled for the browser. It has the same lips, tube, valves, bell
+and open end as the piece, in brass or in gold, and the same body: the lungs, the tongue and the valve fingers move by the same
+equations. A key says which note, a touch or a MIDI controller also says how hard. The player behind the keys knows for each of 31 notes,
+E3 to B♭5 in concert pitch, how much breath and which tension of the lips it asks for. The lips still decide what sounds.
+
+One thing is reduced. The piece takes four steps for each of its 48,000 samples a second and the playable trumpet takes two, because a
+block of 128 samples must be ready within 2.67 ms. To measure what that changes, the first 26 seconds of the piece were solved again by
+the blocks at two steps, from the same orders. Over 31 held notes the pitch moves by 0.3 cents at the most, the level by 0.2 dB in the
+middle case and 0.6 dB at the most. The partials up to 10 kHz move by 0.3 dB (rms over a note) in the middle case, 0.7 dB at the most.
+
+The gold bell has seven solved shapes under 7 kHz and the brass bell three. The playable gold bell keeps its three lowest, so that it
+runs as fast as brass. Over 12 held notes of the opening the four left out move the pitch by 0.3 cents at the most and no partial by
+more than 0.2 dB. Between brass and gold a single partial differs by up to 2.4 dB on the same notes.
+
+Before it went on the page it had to play 601 keys: every note tongued, soft and loud, every note four times in quick succession, and
+slurs of 1 to 7 semitones up and back. Two came out more than 40 cents off. Half of the notes sound within 60 ms of the key. The body needs
+that time: the lungs have to press and the tongue has to move.
 
 ## What still differs from a trumpet
 
