@@ -1,7 +1,7 @@
 import { listen } from "./listen.mjs";
 
 const path = "/trumpet";
-const media = /^\/trumpet\/listen\/([a-f0-9]{64})\/((?:silver|linear|gold)\/(?:first|third|nave)\.flac)$/;
+const media = /^\/trumpet\/listen\/([a-f0-9]{64})\/((?:silver|linear|gold)\/(?:beside|first|third|nave)\.flac)$/;
 
 export default {
   fetch(request, env) {

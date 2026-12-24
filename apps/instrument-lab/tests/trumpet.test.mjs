@@ -10,7 +10,10 @@ import * as T from "three";
 import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
 import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
+import { DRIVES, LIMBS, PICTURE, PROBES, RATE, SNAP } from "../src/trumpet/livePlayer.ts";
+import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
+import { TIP } from "../src/trumpet/take.ts";
 
 test("G1 · an engine's tone in an exhaust pipe is told apart into the wave that leaves and the one that returns", () => {
   // Any two waves, built from their own formula, in a pipe of 44 mm at 400 C; then the same pressures rounded to 15 Pa.
@@ -76,6 +79,58 @@ test("G3 · a seat is served in ranges, and only when it is the recording that t
   assert.equal((await get(path, env, { range: "bytes=0-9", "if-range": '"another take"' })).status, 200);
   assert.equal((await get(path.replace(digest, "0".repeat(64)), env)).status, 409);
   assert.equal((await get(path.replace("third", "nave"), env)).status, 404);
+});
+
+test("G3 · every seat the page offers is one that its address serves, for the piece and for playing it yourself", async () => {
+  const page = readFileSync(new URL("../trumpet.html", import.meta.url), "utf8"), sound = Uint8Array.of(1, 2, 3);
+  const env = { ASSETS: { fetch: r => new Response(sound, { status: /^\/trumpet\/\w+\/\w+\.flac$/.test(new URL(r.url).pathname) ? 200 : 404 }) } };
+  const seats = id => [...page.match(new RegExp(`<select id="${id}".*?</select>`, "s"))[0].matchAll(/value="(\w+)"/g)].map(m => m[1]);
+  assert.ok(seats("seat").length > 2); assert.deepEqual(seats("liveSeat"), seats("seat"));
+  for (const seat of seats("seat")) for (const model of ["silver", "gold", "linear"]) assert.equal((await get(`/trumpet/listen/${sha(sound)}/${model}/${seat}.flac`, env)).status, 200, `${model}/${seat}`);
+  assert.equal((await get(`/trumpet/listen/${sha(sound)}/silver/balcony.flac`, env)).status, 404);
+});
+
+test("G1 · six seconds of a running engine are read back sample for sample, also where the shelf begins again", () => {
+  // A valve that opens f times a second between 0 and 1, and a duct whose pressure runs through it as a sine of 1000 Pa.
+  const f = 233.08, phase = j => 2 * Math.PI * f * j / RATE, opening = j => Math.max(0, Math.sin(phase(j)));
+  const take = new LiveTake([["chain", 0], ["chain", 100], ["chain", 200]], { bell: { modes: [] } }), shelf = KEPT * RATE;
+  const picture = frame => ({
+    frame, body: new Float32Array(LIMBS).fill(frame), drive: new Float32Array(DRIVES).fill(-frame),
+    probes: Float32Array.from({ length: PICTURE * PROBES }, (_, i) => i % PROBES === 4 ? opening(frame + Math.floor(i / PROBES)) : 0),
+    air: Int16Array.from({ length: PICTURE / SNAP * 3 }, (_, i) => 1000 * Math.sin(phase(frame + SNAP * Math.floor(i / 3) + SNAP - 1) - i % 3)),
+  });
+  let frame = 0;
+  for (; frame < 1.5 * shelf; frame += PICTURE) take.add(picture(frame));
+  assert.equal(take.end, frame);
+  const end = Math.ceil(shelf / PICTURE) * PICTURE + 100;             // the last sample lies past the seam, the first before it
+  take.history(TIP.gap, end, 400).forEach((v, i) => assert.ok(Math.abs(v - opening(end - 399 + i)) < 1e-6, `${i}`));
+  assert.equal(take.history(TIP.gap, frame, 10), undefined, "nothing is told of what has not sounded yet");
+  assert.equal(take.history(TIP.gap, frame - shelf + 5, 10), undefined, "nor of what is gone");
+  const v = take.vibration(frame - 1);
+  assert.ok(Math.abs(RATE / v.period - f) < .02, `${RATE / v.period} Hz`);
+  for (const [k, u] of [[0, .13], [1, .5], [2, .81]]) {
+    const right = 1000 * Math.sin(phase(v.start + u * v.period) - k);
+    assert.ok(Math.abs(v.air(u, k) - right) < 6, `place ${k}: ${v.air(u, k)} for ${right}`);
+  }
+  assert.ok(Math.abs(take.controls(frame - PICTURE / 2 - 1)[0] + frame - 1.5 * PICTURE) < 1e-3, "halfway between two pictures");
+  // After a pause nothing from before it may be joined to what comes.
+  take.add(picture(frame + 10 * PICTURE));
+  assert.equal(take.history(TIP.gap, frame + 10 * PICTURE + 5, 10), undefined);
+  assert.equal(take.vibration(frame + 11 * PICTURE - 1), undefined);
+});
+
+test("G1 · the places shown reach both ends of every duct", () => {
+  const line = (from, to) => [[from, 5], [to, 5]], parts = [line(0, 689), line(691, 722), line(724, 755), line(757, 1378)], loops = [line(0, 172), line(0, 82), line(0, 266)], tract = line(-170, 0);
+  const cells = [40, 60, 6, 230, 12, 12, 210, 88, 28, 58], ranges = []; let at = 0;
+  for (const n of cells) { ranges.push(at, at + n); at += n; }
+  const { nodes, places } = placesOf({ parts, loops, tract }, ranges), drawn = [[1, tract, "tract"], ...parts.map((s, i) => [3 + i, s, "chain"]), ...[2, 1, 0].map((v, i) => [7 + i, loops[v], "loop" + (v + 1)])];
+  assert.ok(nodes.length === places.length && nodes.length <= 150, `${nodes.length} places`);
+  for (const [i, ends, name] of drawn) {
+    const own = [...nodes].map((n, k) => [n, places[k]]).filter(([n]) => n >= ranges[2 * i] && n < ranges[2 * i + 1]);
+    assert.deepEqual([own[0][0], own.at(-1)[0]], [ranges[2 * i], ranges[2 * i + 1] - 1]);
+    assert.deepEqual([own[0][1], own.at(-1)[1]], [[name, ends[0][0]], [name, ends.at(-1)[0]]]);
+    for (let k = 1; k < own.length; k++) assert.ok(own[k][0] > own[k - 1][0] && own[k][1][1] > own[k - 1][1][1]);
+  }
 });
 
 test("G1 · soft normals follow a round wall and keep the edge of its cut", () => {

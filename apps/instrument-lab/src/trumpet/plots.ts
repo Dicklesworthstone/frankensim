@@ -95,8 +95,8 @@ export function lipSection(c:C,bore:Bore,q:Lips,box:{x:number;y:number;w:number;
     for(let j=0;j<7;j++)line(c,"rgba(240,170,150,.32)",.8,()=>{const u=-.75+.25*j;c.moveTo(X(.35*e-1+u),Y(g+s*(3.3-1.9*sqrt(1-u*u))));c.lineTo(X(.35*e-1+u),Y(g+s*(3.3+1.9*sqrt(1-u*u))));});
     c.restore();
     if(arrows){
-      // Push of the pressure difference on this lip: 7 mm wide, 4 mm from edge to hinge.
-      const force=(q.mouth-q.cup)*.5*7e-3*4e-3,len=max(-46,min(46,force*170));
+      // Push of the pressure difference on this lip: as wide as the card says, 4 mm from edge to hinge.
+      const force=(q.mouth-q.cup)*.5*2e-3*bore.slit.free*4e-3,len=max(-46,min(46,force*130));
       if(abs(len)>3){
         const ax=X(e+1.9),ay=Y(g+s*2.6);
         line(c,ink.brass,2.4,()=>{c.moveTo(ax,ay);c.lineTo(ax+len,ay-s*.45*len);});
@@ -128,27 +128,28 @@ export function traces(c:C,box:{x:number;y:number;w:number;h:number},rows:Trace[
 }
 
 export type Course={name:string;unit:string;digits:number;top:number;lines:{color:string;data:Float32Array;label?:string}[]};
-/** Slow quantities of the player's body around the cursor, which stands in the middle. Each row keeps one scale for the whole piece. */
-export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Course[],half:number){
-  const each=(box.h-16)/rows.length,mid=box.x+box.w/2;
+/** Slow quantities of the player's body from `from` to `to` seconds beside the cursor. Each row keeps one scale for the whole piece. */
+export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Course[],from:number,to:number){
+  const each=(box.h-16)/rows.length,share=-from/(to-from),mid=box.x+box.w*share;
   rows.forEach((r,i)=>{
     const top=box.y+i*each+18,h=each-32,Y=(v:number)=>top+h*(1-max(-.02,min(1.03,v/r.top)));
     line(c,ink.faint,1,()=>{c.moveTo(box.x,Y(0));c.lineTo(box.x+box.w,Y(0));});
-    const main=r.lines[0]!,n=main.data.length;
+    const main=r.lines[0]!,n=main.data.length,here=round((n-1)*share);
     r.lines.forEach((q,j)=>{
       line(c,q.color,j?1.4:2,()=>q.data.forEach((v,k)=>{const x=box.x+box.w*k/(n-1);if(k)c.lineTo(x,Y(v));else c.moveTo(x,Y(v));}));
-      const now=q.data[(n-1)>>1]!;c.beginPath();c.arc(mid,Y(now),3,0,TAU);c.fillStyle=q.color;c.fill();
+      const now=q.data[here]!;c.beginPath();c.arc(mid,Y(now),3,0,TAU);c.fillStyle=q.color;c.fill();
     });
     text(c,r.name,box.x,top-10,ink.dim,11);
     let x=box.x+box.w;
     for(const q of [...r.lines].reverse()){
-      const s=(q.label?q.label+" ":"")+q.data[(n-1)>>1]!.toFixed(r.digits)+(q===r.lines.at(-1)?" "+r.unit:"");
+      const s=(q.label?q.label+" ":"")+q.data[here]!.toFixed(r.digits)+(q===r.lines.at(-1)?" "+r.unit:"");
       text(c,s,x,top-10,r.lines.length>1?q.color:ink.text,11,"right",MONO);x-=c.measureText(s).width+9;
     }
   });
   line(c,"rgba(243,234,216,.34)",1,()=>{c.moveTo(mid,box.y+16);c.lineTo(mid,box.y+box.h-16);});
-  const y=box.y+box.h-4,s=half>=1?`${half} s`:`${round(1000*half)} ms`;
-  text(c,"−"+s,box.x,y,ink.dim,10,"left",MONO);text(c,"now",mid,y,ink.dim,10,"center",MONO);text(c,"+"+s,box.x+box.w,y,ink.dim,10,"right",MONO);
+  const y=box.y+box.h-4,s=(x:number)=>x>=1?`${x} s`:`${round(1000*x)} ms`;
+  text(c,"−"+s(-from),box.x,y,ink.dim,10,"left",MONO);text(c,"now",mid,y,ink.dim,10,to?"center":"right",MONO);
+  if(to)text(c,"+"+s(to),box.x+box.w,y,ink.dim,10,"right",MONO);
 }
 
 // --- The unrolled tube --------------------------------------------------------------------------------------------------------
@@ -310,10 +311,13 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   const L=bore.total,draw=(sgn:number)=>{for(let x=L-520;x<=L;x+=4){const px=x0+(x-L)/1000*k,py=y0-sgn*radiusAt(bore.chain,x)/1000*k;if(x===L-520)c.moveTo(px,py);else c.lineTo(px,py);}};
   c.beginPath();draw(1);for(let x=L;x>=L-520;x-=4)c.lineTo(x0+(x-L)/1000*k,y0+radiusAt(bore.chain,x)/1000*k);c.closePath();c.fillStyle="#241c28";c.fill();
   for(const g of [1,-1])line(c,ink.metal,3,()=>draw(g));
-  for(const z of seats){
-    const out=z.r>reach*.97,r=min(z.r,reach*.955),x=x0+r*cos(z.angle)*k,y=y0+r*sin(z.angle)*k;
+  // A seat outside the picture stands at its edge, and those that lie nearly in line are kept apart far enough to be read.
+  let last=-1e9;
+  for(const z of [...seats].sort((a,b)=>a.angle-b.angle)){
+    const S=sin(z.angle),r=min(z.r,reach*.955,S>0?(h-46-y0)/(S*k):S<0?(y0-120)/(-S*k):reach),out=z.r>r*1.02,x=x0+r*cos(z.angle)*k,y=out&&S<.4?max(last+27,y0+r*S*k):y0+r*S*k;
+    last=y;
     c.beginPath();c.arc(x,y,6,0,TAU);c.fillStyle=z.on?ink.brass:"#17121acc";c.fill();line(c,ink.brass,1.6,()=>c.arc(x,y,6,0,TAU));
-    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(out?" →":""),x-11,y-13,ink.text,12,out?"right":"center");c.shadowBlur=0;
+    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(out?S>.4?" ↘":" →":""),x-11,y-13,ink.text,12,out?"right":"center");c.shadowBlur=0;
   }
   const ruler=.5*k;line(c,ink.text,1.5,()=>{c.moveTo(w-24-ruler,h-22);c.lineTo(w-24,h-22);});text(c,"50 cm",w-24-ruler/2,h-33,ink.text,11,"center");
   return top;

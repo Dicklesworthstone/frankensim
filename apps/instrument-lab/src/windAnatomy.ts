@@ -162,8 +162,8 @@ function dentition(part:Part,up:number){
     0xb75148,-13,13,.45);
 }
 
-function tongue(root:T.Group){
-  const f=new Part();
+function tongue(root:T.Group,fine=1){
+  const f=new Part(fine);
   // The top of the mobile blade is 5.5 mm below the ridge at rest.
   // Fan-shaped genioglossus, longitudinal muscle and the thinner mucosa.
   f.section([[-14,1],[-19,5.22],[-30,4.8],[-46,5],[-60,3],[-72,-3],[-78,-13],
@@ -179,7 +179,8 @@ function tongue(root:T.Group){
   }
   f.cord([[-14.4,1,-.69],[-19,4.93,-.69],[-31,4.55,-.65],[-47,4.7,-.65],[-62,2,-.7],
     [-75,-7.1,-.7],[-78,-22,-.8]],.56,0xf49b87,42);
-  for(let j=0;j<47;j++){
+  // The papillae stand for the rough back at a distance. Close to the cut they would be a row of beads.
+  if(fine===1)for(let j=0;j<47;j++){
     const x=-17-j*1.14;
     const y=4.37+.25*sin(j*.45)-.13*Math.max(0,-x-46)-.017*pow(Math.max(0,-x-55),2);
     f.oval(x,y,-.35,.35,.46,.40,0xe77e73);
@@ -394,7 +395,7 @@ export function oralFrame(fine=1){
   const upper=maxilla.build(root);
   const jaw=new T.Group(),lower=mandible.build(jaw);
   jaw.position.set(-104,18,0);lower.position.set(104,-18,0);root.add(jaw);
-  return {root,upper,jaw,blade:tongue(root)};
+  return {root,upper,jaw,blade:tongue(root,fine)};
 }
 
 function oralSection(g:Float32Array){

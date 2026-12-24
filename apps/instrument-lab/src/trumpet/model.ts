@@ -10,24 +10,27 @@ type V=T.Vector3;
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const {PI,sin,cos,hypot,max,min,abs}=Math;
 export type Station=[x:number,r:number];
-/** Ducts of the described device in mm: the chain from the cup to the bell, the side loops, the airway. */
-export type Bore={chain:Station[];cuts:number[];loops:[Station[],Station[],Station[]];tract:Station[];stroke:number;total:number};
+/** Ducts of the described device in mm: the chain from the cup to the bell, whole and by the parts between the valves, the side loops, the airway.
+ *  `slit` is the opening between the lips: its half width, and how far each edge closes in at the ends (0 for straight edges), going as `power` of the way there. */
+export type Bore={chain:Station[];parts:Station[][];cuts:number[];loops:[Station[],Station[],Station[]];tract:Station[];stroke:number;total:number;
+  slit:{free:number;sag:number;power:number}};
 
 /** Read the device description that also builds the solver. */
 export function readBore(text:string):Bore{
   const ducts=new Map<string,Station[]>();
-  let open:Station[]=[],order:string[]=[],stroke=16.5;
+  let open:Station[]=[],order:string[]=[],stroke=16.5,slit:Bore["slit"]={free:6,sag:.5,power:1.25};
   for(const line of text.split("\n")){
     const w=line.split("#")[0]!.trim().split(/\s+/);
     if(w[0]==="duct"){open=[];ducts.set(w[1]!,open);}
     else if(w[0]==="at")open.push([1000*Number(w[1]),1000*Number(w[2])]);
     else if(w[0]==="chain")order=w.slice(1);
     else if(w[0]==="divert")stroke=1000*Number(w[3]);
+    else if(w[0]==="flaps")slit={free:500*Number(w[1]),sag:500*Number(w[9]??0),power:Number(w[10]??2)};
   }
   // The stations of the chain count on from the cup through every duct.
-  const chain=order.flatMap(n=>ducts.get(n)!);
-  const cuts=order.slice(1).map((n,i)=>.5*(ducts.get(order[i]!)!.at(-1)![0]+ducts.get(n)![0]![0]));
-  return{chain,cuts,loops:[1,2,3].map(k=>ducts.get("loop"+k)!) as Bore["loops"],tract:ducts.get("tract")!,stroke,total:chain.at(-1)![0]};
+  const parts=order.map(n=>ducts.get(n)!),chain=parts.flat();
+  const cuts=parts.slice(1).map((next,i)=>.5*(parts[i]!.at(-1)![0]+next[0]![0]));
+  return{chain,parts,cuts,loops:[1,2,3].map(k=>ducts.get("loop"+k)!) as Bore["loops"],tract:ducts.get("tract")!,stroke,total:chain.at(-1)![0],slit};
 }
 export function radiusAt(st:Station[],x:number){
   let i=1;
@@ -263,10 +266,10 @@ export type Trumpet={
 const PIECE={length:87.5,shank:66};
 /** The mouthpiece on the x axis with its rim at 0: the turned outside, and the two faces of a cut through the axis that look towards -z. */
 export function mouthpiece(bore:Bore){
-  const {length:cup,shank}=PIECE,rimR=smoothRadius(bore.chain)(0);
-  const blank:[number,number][]=[[0,rimR+.6],[-.75,rimR+1.8],[-.9,rimR+2.9],[-.55,rimR+4.2],[.4,rimR+4.95],[2.2,rimR+5.1],[3.6,rimR+4.7],[5,rimR+3.6],[7,rimR+2.5],[11,rimR+1.1],
+  const {length:cup,shank}=PIECE,inner=smoothRadius(bore.chain),rimR=inner(0);
+  const blank:[number,number][]=[[.35,rimR+.04],[0,rimR+.6],[-.75,rimR+1.8],[-.9,rimR+2.9],[-.55,rimR+4.2],[.4,rimR+4.95],[2.2,rimR+5.1],[3.6,rimR+4.7],[5,rimR+3.6],[7,rimR+2.5],[11,rimR+1.1],
     [15,rimR-.9],[18,rimR-2.7],[20.5,rimR-3.6],[22.5,rimR-3.7],[24,rimR-3.1],[26,rimR-3.2],[29,5.1],[36,4.55],[48,4.7],[shank,5.15],[cup,4.95],[cup,radiusAt(bore.chain,cup)]];
-  const profile=new T.Shape(),cone=bore.chain.filter(([x])=>x<=cup);
+  const profile=new T.Shape(),cone=Array.from({length:2*cup+1},(_,i):Station=>[i/2,inner(i/2)]);
   blank.forEach(([x,r],i)=>i?profile.lineTo(x,r):profile.moveTo(x,r));[...cone].reverse().forEach(([x,r])=>profile.lineTo(x,r));
   const face=new T.ShapeGeometry(profile),faces=[face,face.clone().scale(1,-1,1)];
   for(const g of faces){const q=g.getAttribute("normal");for(let i=0;i<q.count;i++)q.setXYZ(i,0,0,-1);}
@@ -317,13 +320,15 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
   // --- Mouthpiece: the outside is a turned blank, the inside is the described cup, throat and backbore.
   const lead=LEAD,axis=v(1,0,0),{blank,faces}=mouthpiece(bore);
   mesh(whole,[turned(blank,v(0,lead.y,lead.z),axis,80)],m.trim,"Mouthpiece");
-  mesh(half,[turned(blank,v(0,lead.y,lead.z),axis,80,true,true)],m.trim,"Mouthpiece, cut");
-  mesh(half,faces.map(g=>g.translate(0,lead.y,lead.z)),m.section,"Mouthpiece, section");
-  const bowl=turned(bore.chain.filter(([x])=>x<30).map(([x,r])=>[x,r] as [number,number]),v(0,lead.y,lead.z),axis,80);
+  // Cut in the plane of the leadpipe and its bow, which leans to the right, so that the halves of the piece, the pipe and the bore meet.
+  const lean=(g:T.BufferGeometry)=>g.rotateX(Math.atan2(lead.z,lead.y)).translate(0,lead.y,lead.z);
+  mesh(half,[lean(turned(blank,v(),axis,80,true,true))],m.trim,"Mouthpiece, cut");
+  mesh(half,faces.map(lean),m.section,"Mouthpiece, section");
+  const bowl=turned(Array.from({length:61},(_,i):[number,number]=>[i/2,inner(i/2)]),v(0,lead.y,lead.z),axis,96);
   mesh(whole,[bowl],m.wash,"Cup");
   const receiver:[number,number][]=[[shank-1,5.5],[shank-1,7],[shank,7.4],[shank+4,7.45],[shank+5,6.9],[shank+20,6.75],[shank+21,7.25],[shank+24,7.25],[shank+25,6.7],[shank+34,6.55],[shank+36,6.2]];
   mesh(whole,[turned(receiver,v(0,lead.y,lead.z),axis,64)],m.trim,"Receiver");
-  mesh(half,[turned(receiver,v(0,lead.y,lead.z),axis,64,true,true)],m.trim,"Receiver, cut");
+  mesh(half,[lean(turned(receiver,v(),axis,64,true,true))],m.trim,"Receiver, cut");
 
   // --- Ferrules where one tube slips over another, and the end crooks of the slides.
   const A=L.slideBow,ferrules=(cutIt:boolean)=>{

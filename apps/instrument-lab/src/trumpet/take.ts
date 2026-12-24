@@ -54,7 +54,8 @@ type Moving={count:number;head:Float32Array;controls:Float32Array;air:Int8Array;
 /** Pages near the cursor, fetched once each; the farthest one goes when the shelf is full. */
 class Shelf<T>{
   private kept=new Map<number,T>();private running=new Map<number,Promise<T>>();
-  constructor(readonly size:number,readonly count:number,private make:(i:number)=>Promise<T>,private changed:()=>void){}
+  readonly size:number;readonly count:number;private make:(i:number)=>Promise<T>;private changed:()=>void;
+  constructor(size:number,count:number,make:(i:number)=>Promise<T>,changed:()=>void){this.size=size;this.count=count;this.make=make;this.changed=changed;}
   get(i:number){return this.kept.get(i);}
   want(i:number):Promise<T>|undefined{
     if(i<0||i>=this.count)return;
@@ -74,10 +75,15 @@ class Shelf<T>{
   }
 }
 
+/** What the views ask of a solved piece, and of live playing (liveTake.ts). */
+export type Source=Pick<Pages,"take"|"revision"|"want"|"wantBody"|"controls"|"vibration"|"history"|"body"|"bodyTrace"|"bodyEdge">;
+
 export class Pages{
   revision=0;
+  readonly base:string;readonly take:Take;
   private moving:Shelf<Moving>;private samples:Shelf<Int16Array[]>;
-  constructor(readonly base:string,readonly take:Take,failed:(e:unknown)=>void){
+  constructor(base:string,take:Take,failed:(e:unknown)=>void){
+    this.base=base;this.take=take;
     const changed=()=>{this.revision++;},n=take.places.length,w=4+take.sample.fields.length+take.bell.modes.length;
     this.moving=new Shelf(9,take.moving.pages.length,async i=>{
       const b=await opened(await bytes(`${base}m${i}.gz`,take.moving.pages[i]));

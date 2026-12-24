@@ -139,19 +139,40 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 
 ## The church
 
-The three seats are 2.7, 4.0 and 6.3 m from the bell in a church of 11 by 24 by 9.5 m. The bell points down the nave, and its beam is
-the field of the solved bell in open air. The size is a choice. The walls are brick, the floor carries pews with people in them, and
-the ceiling is plaster on lath. Each absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
-hyperphysics.gsu.edu/hbase/Acoustic/revmod.html).
+The four seats lie in a church of 11 by 24 by 9.5 m. The bell points down the nave, and its beam is the field of the solved bell in open
+air. Three seats look into the bell from 2.7, 4.0 and 6.3 m, and the page opens on the second of them, in the third row. The fourth lies
+45 degrees to the side, 2.7 m from the bell. A trumpet sends its high harmonics straight ahead, so a listener to the side hears a darker
+trumpet and less of each tongue stroke.
+
+The size of the church and the place of the listener are choices, made among declared rooms and places with the solved take held fixed.
+An AI model that can hear marked every passage from 0 to 100 beside the recording, one version at a time, without knowing which it was.
+The third row of this church got 65 for this take. The best seat of a larger church, 13 by 34 by 12 m, got 58 for the same take, in two
+hearings and within 1 dB of the same loudness. That seat lies to the side as well. Another solved take, at one loudness everywhere, was
+marked 10 higher there than in the larger church's front row and 9.5 higher than in its third row.
+
+The recording's own microphones may well stand beside the bell. After a note stops, its low harmonics drop by 8 dB at once and the higher
+ones by only 3 to 4 dB. And the two microphones agree on a short note's harmonics 4 and 5 with a correlation of only 0.54, where the
+front row here gives 0.85. That is why the side seat is offered too.
+
+The walls are brick, the floor carries pews with people in them, and the ceiling is plaster on lath. Each absorbs as table 15.1 of
+D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at hyperphysics.gsu.edu/hbase/Acoustic/revmod.html).
 
 None of the surfaces is flat. Piers stand 25 cm out of the walls, beams 30 cm out of the ceiling, and people sit 45 cm above the
 floor. These depths are choices. A surface of two levels returns two arrivals in the mirror direction and scatters the rest, and the
 church follows both: the mirrored paths one by one, the scattered ones as rays. For the scattered part the energy is computed, and the
 fine detail of the wave is not.
 
-In the first row the sound falls by 60 dB in 3.5 s at 125 Hz, 1.7 s at 1 kHz and 0.9 s at 4 kHz. The sound that comes straight from the
-bell is 0.5 dB weaker than everything that follows it in the first row, 3.4 dB in the third and 7.2 dB down the nave. Two microphones
-stand at each seat, 42, 50 and 55 cm apart from front to back. All seats share one gain, so the nave is quieter.
+Two microphones stand at each seat, 41 cm apart to the side and 42, 50 and 50 cm apart from front to back. The table gives the time in
+which the sound falls by 60 dB, and how much weaker the first 5 ms, straight from the bell, are than everything that follows. Two values
+are those of the two microphones. The recording falls at about 31 dB a second, which is 1.9 s for 60 dB. All seats share one gain, so the
+nave is quieter.
+
+| Seat | 125 Hz | 1 kHz | 4 kHz | Straight sound under the rest |
+|---|---|---|---|---|
+| To the side, 2.7 m | 2.7 and 2.8 s | 1.6 and 1.7 s | 1.3 s | 5.9 and 7.7 dB |
+| First row, 2.7 m | 2.8 and 3.0 s | 1.7 and 1.5 s | 1.3 s | 0.6 and 0.4 dB |
+| Third row, 4 m | 2.8 and 2.9 s | 1.6 and 1.7 s | 1.3 s | 3.6 and 3.2 dB |
+| Down the nave, 6.3 m | 2.8 and 2.9 s | 1.6 s | 1.3 and 1.35 s | 7.2 and 7.4 dB |
 
 ## What still differs from a trumpet
 

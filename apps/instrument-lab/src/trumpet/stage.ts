@@ -254,6 +254,6 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     return root?.visible?NAMES[of].map(([name,p,dx,dy])=>[name,p.clone().applyMatrix4(root.matrixWorld),dx,dy] as [string,V,number,number]):[];
   };
   return{build,draw,reset,foresee,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
-    turn(){yaw+=PI;dirty=true;},view:()=>({yaw,pitch,zoom,heading:atan2(sin(yaw),cos(yaw))}),
+    /** Round to the other side; the cup is looked into from behind on either side. */turn(){yaw=focus==="cup"?PI-yaw:yaw+PI;dirty=true;},view:()=>({yaw,pitch,zoom,heading:atan2(sin(yaw),cos(yaw))}),
     needsDraw:()=>!!(fast||gpu)&&!pending&&(dirty||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)};
 }

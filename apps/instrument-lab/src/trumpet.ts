@@ -1,7 +1,8 @@
 import "./trumpet.css";
 import {openPerformance} from "./openPerformance";
 import {readBore,type Bore} from "./trumpet/model";
-import {Pages,bytes,BODY,DRIVE,TIP,type Take,type Vibration} from "./trumpet/take";
+import {Pages,bytes,BODY,DRIVE,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
+import type {Live} from "./trumpet/live";
 import * as plot from "./trumpet/plots";
 import type {Focus,Frame,stage} from "./trumpet/stage";
 
@@ -32,7 +33,7 @@ const PHRASES:plot.Phrase[]=[
   {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.08,name:"Call again"},{at:55.12,end:61.05,name:"Running notes"},{at:61.1,end:65.68,name:"Slur up to F"},
   {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
 ];
-const SEATS:Record<string,{name:string;r:number;angle:number}>={first:{name:"First row",r:2.71,angle:.12},third:{name:"Third row",r:4.02,angle:-.09},nave:{name:"Nave",r:6.3,angle:.035}};
+const SEATS:Record<string,{name:string;r:number;angle:number}>={beside:{name:"To the side",r:2.71,angle:.78},first:{name:"First row",r:2.71,angle:.12},third:{name:"Third row",r:4.02,angle:-.09},nave:{name:"Nave",r:6.3,angle:.035}};
 const MODELS:Record<string,string>={
   silver:"Silver-plated brass, solved in air that behaves as air does.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
@@ -47,6 +48,9 @@ let model="silver",view:View="trumpet",cursor=0,shown=-1,phrase=0;
 let divisor=1,slowFrom=0,slowAt=0,loop=false,ready=false,wanted=false,edition=0,stamp=0,lastPages=-1,leadTo=-1;
 const kept=new Map<string,Pages>();
 const pages=()=>kept.get(model);
+/** Someone plays: the views read the engine that runs, not a stored take. */
+let playsLive=false,live:Live|undefined,session=0,heldAt=0,pieceAt=0;
+const source=():Source|undefined=>playsLive?live?.take:pages();
 
 const say=(s:string)=>put("notice",s);
 const fail=(e:unknown)=>{console.error(e);say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;};
@@ -110,7 +114,7 @@ function stop(){wanted=false;slowRun=false;audio.pause();showPlay();}
 /** Load what `model` and the seat ask for. The picture and the sound stay on the same instant. */
 async function open(){
   const mine=++edition,seat=pick("seat").value,id=pick("model").value,go=playing()||wanted;
-  btn("retry").hidden=true;say("");wanted=go;ready=false;audio.pause();
+  btn("retry").hidden=true;say("");wanted=go&&!playsLive;ready=false;audio.pause();
   try{
     const p=await takeOf(id);if(mine!==edition)return;
     if(model!==id){const was=finish();model=id;if(finish()!==was){plot.plate(finish());el("pistons").dataset.metal=finish();scene?.build(bore,finish());}}
@@ -132,22 +136,58 @@ async function open(){
   }catch(e){if(mine===edition)fail(e);}
 }
 
+// --- Play it yourself ---------------------------------------------------------------------------------------------------------
+const CARD:Record<string,string>={silver:"device.txt",gold:"gold.txt",linear:"device.txt"};
+function showMode(){
+  press(btn("toPiece"),!playsLive);press(btn("toLive"),playsLive);
+  el("transport").hidden=playsLive;el("live").hidden=!playsLive;
+  for(const id of ["closing","valve","hear"])el(id).hidden=playsLive;
+  change(view);
+}
+function leaveLive(){
+  if(!playsLive)return;
+  session++;live?.close();live=undefined;playsLive=false;cursor=pieceAt;showMode();
+  if(ready)audio.currentTime=cursor/RATE;
+}
+/** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
+async function goLive(){
+  const mine=++session,id=pick("model").value;
+  stop();live?.close();live=undefined;if(!playsLive)pieceAt=cursor;playsLive=true;say("");showMode();
+  try{
+    const like=(await takeOf(id)).take,room=async(seat:string)=>new Float32Array(await bytes(`./room-${seat}.f32`,files?.[`room-${seat}.f32`]));
+    const [{playLive},module,card]=await Promise.all([import("./trumpet/live"),
+      bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>new TextDecoder().decode(b))]);
+    if(mine!==session)return;
+    const made=await playLive({bore,like,card,module,linear:id==="linear",room,seat:pick("liveSeat").value,keys:el("keys"),status:el("liveStatus"),midi:btn("midi"),midiStatus:el("midiStatus"),
+      breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),report:s=>{if(mine===session){leaveLive();say(s);}}});
+    if(mine!==session){made.close();return;}
+    live=made;refresh();
+    const board=el("keys");board.scrollLeft=7*board.scrollWidth/18;
+  }catch(e){if(mine===session){leaveLive();fail(e);btn("retry").hidden=true;}}
+}
+/** Stop the picture where it is, or let it run again. */
+function hold(on:boolean){
+  if(!live?.take)return;
+  if(on){live.rest();heldAt=live.frame;live.freeze(heldAt);box("back").value="0";}else live.thaw();
+  refresh();
+}
+
 // --- Views --------------------------------------------------------------------------------------------------------------------
 const flat=(v:View)=>!VIEWS[v].solid||!scene;
 function change(next:View){
   view=next;refresh();
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))press(b,b.dataset.view===next);
   const {title,hint,solid}=VIEWS[next],two=flat(next);
-  put("lens",title);put("hint",hint);
+  put("lens",title);put("hint",playsLive&&next==="lips"?"One opening for each vibration. Hold still to step through it.":hint);
   el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=two;
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
   el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";
   if(next==="trumpet")showShake();if(next==="wave")showWays();
   el("boneLabel").hidden=next!=="hands"||two;
-  el("moment").hidden=!limb(next);if(limb(next))put("moment",MOMENT[next as Limbs].text);
+  el("moment").hidden=!limb(next)||playsLive;if(limb(next))put("moment",MOMENT[next as Limbs].text);
   if(next==="hands")showBones();
-  el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next);
+  el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next)||playsLive;
   nameCompare();if(box("compare").checked&&COMPARED.includes(next)&&bore)void takeOf(other()).then(refresh).catch(fail);
   if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":solid);}
   if(solid&&!scene)put("hint","This view needs WebGL or WebGPU. Every other view works without it.");
@@ -165,21 +205,22 @@ const showBones=()=>put("hint",box("bones").checked?"Red tendons pull a finger d
 const showShake=()=>put("hint",box("shake").checked?`The bell shakes with the sound inside it. Its motion is drawn ${plot.SWELL.toLocaleString("en-US")} times too large.`:VIEWS.trumpet.hint);
 const showWays=()=>put("hint",box("ways").checked?"The bell turns the low harmonics back, and they hold the note. The high ones leave.":VIEWS.wave.hint);
 const FINGERS=[["Index","#ffb15c"],["Middle","#ff7d5e"],["Ring","#c79bff"]] as const;
-/** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. */
-function bodyCourses(p:Pages,which:Limbs,t:number){
-  const half=which==="chest"?4:which==="mouth"?.25:.4,at=(k:number,gain=1)=>p.bodyTrace(k,t-half,t+half,241)?.map(x=>x*gain);
+/** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. While the keys play, nothing lies ahead of the cursor. */
+function bodyCourses(p:Source,which:Limbs,t:number){
+  const half=which==="chest"?4:which==="mouth"?.25:.4,from=playsLive?-2*half:-half,to=playsLive?0:half;
+  const at=(k:number,gain=1)=>p.bodyTrace(k,t+from,t+to,241)?.map(x=>x*gain);
   const one=(name:string,unit:string,digits:number,top:number,color:string,k:number,gain=1):plot.Course=>({name,unit,digits,top,lines:[{color,data:at(k,gain)??new Float32Array(241)}]});
   const each=(name:string,unit:string,digits:number,top:number,column:number):plot.Course=>({name,unit,digits,top,
     lines:FINGERS.map(([,color],i)=>({color,data:at(BODY.finger+6*i+column)??new Float32Array(241)}))});
   if(which==="chest"){
     const both=at(BODY.left,.001),other=at(BODY.right,.001);
     if(both&&other)both.forEach((x,i)=>{both[i]=x+other[i]!;});
-    return{half,rows:[{name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]} as plot.Course,
+    return{from,to,rows:[{name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]} as plot.Course,
       one("Push of the muscles","kPa",1,14,plot.ink.flesh,BODY.muscle,.001),one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),one("Air spent on the note","l/min",0,24,plot.ink.flow,BODY.out,.06)]};
   }
-  if(which==="mouth")return{half,rows:[one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),
-    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:16,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+half*(i/120-1))*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
-  return{half,rows:[each("Pistons down","mm",1,17,1),each("Pads on the buttons","N",1,17,2),each("Pull of the flexor tendons","N",0,80,3),each("Pull of the extensor tendons","N",0,40,4)]};
+  if(which==="mouth")return{from,to,rows:[one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),
+    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:16,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
+  return{from,to,rows:[each("Pistons down","mm",1,17,1),each("Pads on the buttons","N",1,17,2),each("Pull of the flexor tendons","N",0,80,3),each("Pull of the extensor tendons","N",0,40,4)]};
 }
 
 /** The three valves now, 0 up to 1 down. */
@@ -240,8 +281,11 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
 /** At full speed a vibration is far too fast for a screen, so it is shown like a stroboscope would, slower than one a second. */
 function draw(ms:number){
   requestAnimationFrame(draw);
-  const p=pages();if(!p)return;
-  if(divisor>1&&slowRun){
+  const p=source();if(!p)return;
+  if(playsLive){
+    cursor=live!.frame;
+    if(box("back").hidden===live!.frozen){box("back").hidden=!live!.frozen;press(btn("freeze"),live!.frozen);}
+  }else if(divisor>1&&slowRun){
     cursor=slowFrom+(ms-slowAt)/1000*RATE/divisor;
     const end=loop?PHRASES[phrase]!.end*RATE:total()-1;
     if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;slowRun=false;showPlay();}}
@@ -250,12 +294,12 @@ function draw(ms:number){
     if(leadTo>=0&&cursor>=leadTo){const at=leadTo;seekTo(at,true);}
     else if(loop&&cursor>=PHRASES[phrase]!.end*RATE)seekTo(PHRASES[phrase]!.at*RATE);
   }
-  const strobe=playing(),redraw=scene?.needsDraw()&&!flat(view);
+  const strobe=playsLive?live!.moving:playing(),redraw=scene?.needsDraw()&&!flat(view);
   if(!strobe&&Math.round(cursor)===shown&&lastPages===revision()&&!redraw)return;
   if(strobe&&ms-stamp<1000/60-2)return;
-  stamp=ms;lastPages=revision();progress();shown=cursor;
+  stamp=ms;lastPages=revision();if(!playsLive)progress();shown=cursor;
   const fine=!strobe;p.want(cursor,fine||view==="lips");
-  const compare=box("compare").checked&&COMPARED.includes(view)?kept.get(other()):undefined;compare?.want(cursor,false);
+  const compare=box("compare").checked&&COMPARED.includes(view)&&!playsLive?kept.get(other()):undefined;compare?.want(cursor,false);
   const d=p.controls(cursor),v=p.vibration(cursor),shell=document.querySelector<HTMLElement>(".shell")!;
   shell.ariaBusy=String(!d||!v);
   if(!d||!v)return;
@@ -274,18 +318,18 @@ function draw(ms:number){
   if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor?58:0,
     player:view==="player"?"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
   if(panel&&body&&limb(view)){
-    const {half,rows}=bodyCourses(p,view,t);
+    const {from,to,rows}=bodyCourses(p,view,t);
     const shade=c.createLinearGradient(w-panel-26,0,w-panel,0);shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(w-panel-26,0,panel+26,h);
     const low=legend;
-    plot.courses(c,{x:w-panel+18,y:14+low,w:panel-40,h:h-46-low},rows,half);
+    plot.courses(c,{x:w-panel+18,y:14+low,w:panel-40,h:h-46-low},rows,from,to);
     if(view==="hands")fingerNames(c,w-panel+18,14);
   }
   if(floor&&body&&limb(view)){
     // A narrow screen has room for two of the curves, under the picture.
-    const {half,rows}=bodyCourses(p,view,t),shade=c.createLinearGradient(0,h-floor-22,0,h-floor);
+    const {from,to,rows}=bodyCourses(p,view,t),shade=c.createLinearGradient(0,h-floor-22,0,h-floor);
     shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(0,h-floor-22,w,floor+22);
     if(view==="hands")fingerNames(c,14,h-floor-12);
-    plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"?[0,1]:[0,2]).map(i=>rows[i]!),half);
+    plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"?[0,1]:[0,2]).map(i=>rows[i]!),from,to);
   }
   // The title and its line stand on a dark veil where the picture behind them is light.
   const veiled=(width:number)=>{
@@ -299,19 +343,20 @@ function draw(ms:number){
   else if(view==="slots")plot.slotView(c,w,h,slots,slots.z[key]?key:"0",v,take,Math.sqrt(d[DRIVE.stiffness]!/d[DRIVE.mass]!)/(2*Math.PI),sounding);
   else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,compare?.vibration(cursor),NAMES[other()]);
   else if(view==="wall"){
-    const wall=(id:string,q:Pages|undefined):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name:NAMES[id]!,color:metal(id)}:undefined;};
+    const wall=(id:string,q:Source|undefined):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name:NAMES[id]!,color:metal(id)}:undefined;};
     plot.wallView(c,w,h,bore,wall(model,p)!,phase,wall(other(),compare));
   }
   else if(view==="power"){
     const past=new Float32Array(160);for(let i=0;i<160;i++){const q=cursor-(159-i)*RATE/40;past[i]=q>0?p.controls(q)?.[DRIVE.lungs]??0:0;}
     plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,d[DRIVE.lungs]!):undefined,d,past);
   }
+  if(playsLive)return;
   const [r,rw,rh]=plot.pen(sheet("roll"));
   plot.rollView(r,rw,rh,take,t,PHRASES,{line:"#d9cab0",now:"#691c2a",past:"#b98f86",next:"#a8741a",text:"#6f5c58"});
 }
-const revision=()=>[...kept.values()].reduce((a,p)=>a+p.revision,0);
+const revision=()=>playsLive?live?.take?.revision??0:[...kept.values()].reduce((a,p)=>a+p.revision,0);
 
-function strips(p:Pages,v:Vibration,span:number):plot.Trace[]|undefined{
+function strips(p:Source,v:Vibration,span:number):plot.Trace[]|undefined{
   const n=Math.max(64,Math.round(span*v.period)),gap=p.history(TIP.gap,Math.round(cursor),n),cup=p.history(TIP.cup,Math.round(cursor),n);
   if(!gap||!cup)return;
   return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:gap.map(g=>Math.max(0,2*g)),fill:true,digits:2},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:cup.map(x=>x/1000),digits:2}];
@@ -321,7 +366,7 @@ function strobed(v:Vibration,phase:number,span:number):plot.Trace[]{
   const n=180,at=(k:number,f:(x:number)=>number)=>Float32Array.from({length:n},(_,i)=>f(v.tip(phase-span*(1-i/(n-1)),k)));
   return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:at(TIP.gap,g=>Math.max(0,2*g)),fill:true,digits:2},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:at(TIP.cup,x=>x/1000),digits:2}];
 }
-function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Pages,q:plot.Lips,v:Vibration,phase:number,fine:boolean){
+function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Source,q:plot.Lips,v:Vibration,phase:number,fine:boolean){
   const wide=w>=700,side=wide?Math.min(330,.32*w):0,low=wide?0:130;
   plot.lipSection(c,bore,q,{x:0,y:0,w:w-side,h:h-low},wide?10.5:9.5,box("force").checked);
   const span=3,s:plot.Trace[]=(fine?strips(p,v,span):undefined)??strobed(v,phase,span);
@@ -330,7 +375,7 @@ function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Pages,q:plot.Li
   if(wide)plot.traces(c,{x:w-side+18,y:84,w:side-44,h:h-116},s,span*v.period/48);
   else plot.traces(c,{x:16,y:h-low+8,w:w-32,h:low-24},s.slice(0,2),span*v.period/48);
 }
-function aside(p:Pages,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
+function aside(p:Source,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
   // The name is the written note's, and the cents say how far the lips are from it.
   const hz=RATE/v.period,now=cursor/RATE,last=note??p.take.score.filter(m=>now>=m[0]).at(-1);
   const name=last?last[2].replace("'","").replace("b","♭"):plot.pitchName(hz).name,cents=Math.round(1200*Math.log2(hz/plot.written(name)));
@@ -368,7 +413,16 @@ function wire(){
   modal.onclick=e=>{if(e.target===modal)modal.close();};
   btn("retry").onclick=()=>{if(!bore)location.reload();else void open();};
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))b.onclick=()=>change(b.dataset.view as View);
-  pick("model").onchange=pick("seat").onchange=()=>void open();
+  pick("seat").onchange=()=>void open();
+  pick("model").onchange=()=>{void open();if(playsLive)void goLive();};
+  const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
+  el("modes").hidden=el("liveNote").hidden=!playable;
+  btn("toLive").onclick=()=>{if(!playsLive)void goLive();};btn("toPiece").onclick=leaveLive;
+  pick("liveSeat").onchange=()=>void live?.sit(pick("liveSeat").value);
+  btn("liveTongue").onclick=e=>live?.tongue(e.timeStamp);btn("freeze").onclick=()=>hold(!live?.frozen);
+  box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};
+  const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});};
+  btn("lower").onclick=()=>slide(-1);btn("higher").onclick=()=>slide(1);
   pick("frame").onchange=()=>{scene?.reset(pick("frame").value as Focus);refresh();};
   btn("reset").onclick=()=>{scene?.reset();refresh();};btn("turn").onclick=()=>{scene?.turn();refresh();};
   for(const id of ["cut","names","force"])box(id).onchange=refresh;
@@ -394,6 +448,15 @@ function wire(){
   btn("hear").onclick=()=>{const at=Math.round(cursor);if(divisor>1)setSpeed(1);seekTo(Math.max(0,at-1.5*RATE),true);leadTo=at+.3*RATE;start();};
   addEventListener("keydown",e=>{
     if(modal.open||e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&e.target.type!=="checkbox")return;
+    if(playsLive){
+      // The keys play (trumpet/live.ts). The arrows move a picture that is held still, by as little as the engine kept.
+      if(live?.frozen&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){
+        e.preventDefault();const b=box("back");
+        b.valueAsNumber+=(e.key==="ArrowRight"?1:-1)*(e.shiftKey?0.1:Number(b.step));live.freeze(heldAt+b.valueAsNumber*RATE);refresh();
+      }
+      if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
+      return;
+    }
     if(e.key===" "&&!(e.target instanceof HTMLButtonElement)){e.preventDefault();btn("play").click();}
     if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();step((e.key==="ArrowRight"?1:-1)*(e.shiftKey?RATE:1));}
     if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();

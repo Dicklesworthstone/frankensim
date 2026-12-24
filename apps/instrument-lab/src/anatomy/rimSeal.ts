@@ -7,11 +7,13 @@ import * as T from "three";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
 import {quickNormals} from "./softNormals";
 
-const {sqrt,max,min,sin,hypot,exp}=Math;
+const {max,min,sin,hypot,exp}=Math;
 const {smoothstep:step,lerp}=T.MathUtils;
 const bell=(x:number)=>exp(-x*x);
 /** The ring's face at x=0: free inside `inside`, bearing up to `outside`. `free` is the half width of the opening. */
-export type Ring={inside:number;outside:number;free:number;teeth:number};
+export type Ring={inside:number;outside:number;free:number;teeth:number;
+  /** Curved edges, as the solver has them: each closes in on the other by `sag` at the end of the slit, going as `power` of the distance from the middle. No sag: straight edges. */
+  sag:number;power:number};
 /** Edge of the lips: how far they stand out through the ring and half the slit between them. Lengths in mm. */
 export type LipState={out:number;gap:number;drop:number;corners:number};
 
@@ -61,9 +63,10 @@ function lip(parent:T.Group,up:1|-1,ring:Ring,finish:T.Material){
   return(q:LipState)=>{
     const {drop,corners}=q;
     for(let j=0;j<=COLS;j++){
-      const h=WIDE*(j/COLS)**1.12,open=1-min(1,h/ring.free)**2,part=h<ring.free?sqrt(open):0;
+      // Past the end of the slit the flesh is shut within half a millimetre.
+      const h=WIDE*(j/COLS)**1.12,half=max(0,q.gap-ring.sag*min(1,h/ring.free)**ring.power)*(1-step(h,ring.free,ring.free+.5));
       const outer=step(h,ring.outside,ring.outside+4)*(1-step(h,HALF-4,HALF));   // the corners open outside the ring
-      const jaw=up<0?drop:0,slit=q.gap*part-.02+corners*outer*(up>0?.16:.84);
+      const jaw=up<0?drop:0,slit=half-.02+corners*outer*(up>0?.16:.84);
       const e=q.out*(1-.75*step(h,ring.free,ring.inside))-1.1*step(h,ring.inside-1,ring.outside)-2.6*step(h,ring.outside,HALF)-.020*max(0,h-ring.outside)**2;
       const bulge=1.5+.35*q.out,thick=lerp(1,.72,step(h,ring.inside,HALF));
       const bow=up>0?1.1*bell((h-4.2)/2.6)-.35*bell(h/1.8):.45*bell((h-4.5)/4);

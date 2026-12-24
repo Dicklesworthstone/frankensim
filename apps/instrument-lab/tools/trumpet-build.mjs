@@ -15,7 +15,10 @@ const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex
 const put = (from, to) => copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
 
 const score = hash(join(notes, "trumpet-voluntary.tsv")), shared = ["device.txt", "slots.json", "lobes.json"], models = ["silver", "gold", "linear"];
-const files = Object.fromEntries([...shared, ...models.map(id => id + "/index.json")].map(name => [name, hash(join(takes, name))]));
+// What playing it yourself needs, when the packed takes come with FrankenSim's engine for the browser: the engine, the gold
+// trumpet's description and the church's answer at each seat. Without the engine the page does not offer it.
+const playable = existsSync(join(takes, "engine.wasm")) ? ["engine.wasm", "gold.txt", "room-beside.f32", "room-first.f32", "room-third.f32", "room-nave.f32"] : [];
+const files = Object.fromEntries([...shared, ...models.map(id => id + "/index.json"), ...playable].map(name => [name, hash(join(takes, name))]));
 const parts = models.flatMap(id => {
   const take = JSON.parse(readFileSync(join(takes, id, "index.json")));
   if (take.id !== id || take.scoreHash !== score) throw Error(`${id} does not play the score in the repository`);
@@ -36,5 +39,6 @@ writeFileSync(join(out, "../_headers"), "/trumpet/assets/*\n  Cache-Control: pub
 put(join(out, "trumpet.html"), join(out, "index.html"));
 for (const id of models) mkdirSync(join(out, id));
 for (const name of [...Object.keys(files), ...parts]) put(join(takes, name), join(out, name));
+if (playable.length) { mkdirSync(join(out, "live")); put(join(root, "public/live/sink-worklet.js"), join(out, "live/sink-worklet.js")); }
 put(join(notes, "trumpet-voluntary.md"), join(out, "method.md"));
 if (pictured) put(card, join(out, "trumpet.jpg"));

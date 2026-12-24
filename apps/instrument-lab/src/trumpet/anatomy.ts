@@ -23,8 +23,9 @@ export const NAMES={
 } as const;
 export type Tint=(pressure:number,out:T.Color)=>T.Color;
 
-// The lips are pressed 7.4 mm thick between the front teeth and the rim. The jaw is 3.4 mm higher than at rest.
-const TEETH=7.4,CLOSED=3.4,FREE=3.5;
+// The lips are pressed 7.4 mm thick between the front teeth and the rim. The jaw is 3.4 mm higher than at rest. The slit's
+// width and the curve of its edges are the solver's, from the card of the take (`Bore.slit`).
+const TEETH=7.4,CLOSED=3.4;
 
 /** Mouth, teeth, tongue, lips and the front of the mouthpiece in section. Breath runs towards +x; the rim is at 0. */
 export function airway(bore:Bore){
@@ -35,7 +36,7 @@ export function airway(bore:Bore){
   frame.root.traverse(o=>{if(o instanceof T.Mesh&&o!==tongue)parts.push(o);});
   for(const o of parts)softNormals(o.geometry);
   const shadeTongue=softNormals(tongue.geometry);
-  const seal=rimSeal(root,{inside:bore.chain[0]![1],outside:13.6,free:FREE,teeth:TEETH});
+  const seal=rimSeal(root,{inside:bore.chain[0]![1],outside:13.6,teeth:TEETH,...bore.slit});
   // The half of the mouthpiece on the far side of the cut.
   const metal=finishes("silver"),piece=new T.Group(),{blank,faces,cone}=mouthpiece(bore),x=v(1,0,0);
   piece.rotation.x=PI;root.add(piece);
