@@ -472,10 +472,10 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
     mark(key.crown,"Strike · "+keyName(key.key),-56,-67,honey);
     mark(key.end,"Bridge",12,69);
   }else if(d.lens==="room"){
-    const sites={hall:[1.82,.46,.53],bench:[.65,-.88,.45],row:[4.9,.855,.58],direct:[.675,1,1]} as const;
+    const sites={hall:[3.1,.45,1.35],bench:[.65,-.88,.45],row:[4.9,.855,.58],direct:[.675,1,1]} as const;
     for(const k of Object.keys(sites) as (keyof typeof sites)[]){
       const [x,y,z]=sites[k];
-      mark(near(x,y,z),{hall:"Rim",bench:"Bench",row:"Row",direct:"Direct"}[k],-29,k==="bench"?35:-52,k===mic?honey:ice);
+      mark(near(x,y,z),{hall:"Microphones",bench:"Bench",row:"Audience",direct:"Direct"}[k],-29,k==="bench"?35:-52,k===mic?honey:ice);
     }
   }
 }

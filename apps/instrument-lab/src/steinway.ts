@@ -34,7 +34,7 @@ const symbols:Partial<Record<Lens,string>>={
   live:"M2 5h20v14H2ZM7 5v14m5-14v14m5-14v14M6 5h2v7H6Zm10 0h2v7h-2Z"
 };
 const materials={grand:"Concert grand",dry:"Pedal lifted",gold:"14K gold · A220"};
-const positions={hall:"Rim",bench:"Piano bench",row:"Audience",direct:"Direct · mono"};
+const positions={row:"Audience · 4.3 m",hall:"Microphones · 2.8 m",bench:"Piano bench",direct:"Direct · mono"};
 const button=(id:string)=>byId<HTMLButtonElement>(id);
 const select=(id:string)=>byId<HTMLSelectElement>(id);
 const input=(id:string)=>byId<HTMLInputElement>(id);
@@ -515,4 +515,4 @@ options("edition",materials,(Object.keys(materials) as Edition[]).filter(k=>!!ed
 byId("comparisons").hidden=!editions.gold&&!editions.dry;
 byId("goldStudy").hidden=!editions.gold;
 byId("dryStudy").hidden=!editions.dry;
-void changeEdition("grand","hall");
+void changeEdition("grand","row");
