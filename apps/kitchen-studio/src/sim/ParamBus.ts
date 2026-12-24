@@ -3,7 +3,7 @@
  *
  * Mode P Law 3 & Law 8: Single source of truth for simulation parameters, What-If
  * scenario customizer controls (Fuel Swap, Climate/Altitude, Hood/MUA Cross-Draft,
- * Crew Headcount, Pan Depth, T-1/T-0 Walk-In Stagger), HUD sliders, replay metadata,
+ * Crew Headcount, Pan Depth, Walk-In Half Load), HUD sliders, replay metadata,
  * and inspector readouts, with explicit canonical aliases and hard bounds.
  */
 
@@ -146,7 +146,7 @@ export const STUDIO_PARAM_SPECS: readonly ParamSpec[] = [
   },
   {
     key: "walkin_stagger_mode",
-    label: "Walk-In T-1/T-0 Stagger",
+    label: "Preview half the pans",
     unit: "mode",
     min: 0,
     max: 1,

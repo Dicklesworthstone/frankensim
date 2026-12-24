@@ -12,7 +12,7 @@
  *   - Live conservation ledger bar (First-Law residual, BLAKE3 64-hex state digest, ISO 532-1 SPL)
  *   - Permanent `PreOperationalDesignScreen` + `NoRegulatoryCertification` disclaimer
  *   - Interactive Lab 1 ("Deglaze w/ 120 mL Wine"), Lab 2 (Combi & 2.45 GHz MW),
- *     Lab 3 (Walk-In PR-EOS & Carrier + Certified Surrogate toggle + bound badge),
+ *     Lab 3 (Walk-In PR-EOS & Carrier + conditional estimate status),
  *     Lab 4 (Atkins Cutting & 36"/48"/54" Aisle MBD + Knife Cut Stroke),
  *     Native `.fsim` Loopback drawer, and Hide/Show HUD (icon-only on 375 px mobile).
  */
@@ -207,7 +207,7 @@ async function run() {
           { timeout: 10_000 },
         );
 
-        // 3. Switch to Lab 3 (Walk-In PR-EOS & Carrier) and toggle Certified Surrogate Mode
+        // 3. A legacy binary must not populate the new single-load display.
         await page.click('[data-lab="cold"]');
         await page.waitForFunction(
           () => window.__KITCHEN_LAB__?.getSnapshot()?.activeLab === "cold",
@@ -216,14 +216,36 @@ async function run() {
         await page.click('[data-testid="surrogate-toggle"]');
         await page.waitForFunction(
           () =>
-            document.querySelector('[data-testid="origin-badge"]')?.textContent ===
-            "Certified Surrogate [Reduced Rung]",
+            document.querySelector('[data-testid="origin-badge"]')?.textContent?.startsWith("Walk-in estimate"),
           { timeout: 10_000 },
         );
         const boundVisible = await page.evaluate(
           () => !document.querySelector('[data-testid="ood-badge"]')?.hasAttribute("hidden"),
         );
-        assert.equal(boundVisible, true, "Certified Surrogate bound badge must be visible");
+        assert.equal(boundVisible, true, "Model width or refusal must be visible");
+        const cold = await page.evaluate(() => ({
+          walkin: window.__KITCHEN_LAB__.getSnapshot().walkin,
+          text: document.querySelector('[data-testid="ledger-bar"]').textContent,
+        }));
+        if (cold.walkin.requested) {
+          assert.match(cold.text, /No schedule or safety verdict/);
+          assert.match(cold.text, /entry|door/);
+          assert.ok(cold.text.includes(`peak ${cold.walkin.requested.peakF.toFixed(1)}°F`));
+          if (cold.walkin.portion) {
+            assert.ok(cold.text.includes(`Isolated portion · 135→70°F ${cold.walkin.portion.stage1} min`));
+          }
+        } else {
+          assert.match(cold.text, /estimate unavailable/);
+          assert.equal(cold.walkin.portion, undefined);
+        }
+        await page.click('[data-testid="surrogate-toggle"]');
+        await page.waitForFunction(() =>
+          window.__KITCHEN_LAB__.getSnapshot().origin.badge === "Core Solve [WASM]" &&
+          document.querySelector('[data-testid="kpi-2"]').textContent.endsWith("°C"),
+        );
+        const core = await page.evaluate(() => window.__KITCHEN_LAB__.getSnapshot().walkin);
+        assert.equal(core.requested, undefined);
+        assert.equal(core.portion, undefined);
 
         // 4. Switch to Lab 4 (Atkins Cutting & 36"/48"/54" Aisle MBD) and trigger knife stroke
         await page.click('[data-lab="prep"]');

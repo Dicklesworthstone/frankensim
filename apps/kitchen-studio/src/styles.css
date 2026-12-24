@@ -130,6 +130,7 @@ input {
   inset: 0 0 34px 0;
   z-index: 20;
   pointer-events: none;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -349,6 +350,7 @@ input {
 
 .timeline-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }

@@ -165,7 +165,7 @@ export function parseAndValidateScene3dManifest(rawJson: string): Scene3dManifes
 export type PhysicsOriginBadge =
   | "Core Solve [WASM]"
   | "Core Solve [Native Replay]"
-  | "Certified Surrogate [Reduced Rung]"
+  | "Page Model [Not Validated]"
   | "Kinematic Replay";
 
 export interface WasmPhysicsModuleLike {
@@ -213,9 +213,9 @@ export function resolveOriginCapability(
       detail: "Kinematic pose interpolation without coupled thermal/CFD solver.",
     };
   }
-  // Honest fallback when WASM export is unavailable: disclose exact TypeScript reduced-rung solver.
+  // Without the engine, equations written in this page advance the kitchen. Nobody compared them with a measurement.
   return {
-    badge: "Certified Surrogate [Reduced Rung]",
+    badge: "Page Model [Not Validated]",
     wasmExportVerified: false,
     detail:
       sourceKind === "wasm"

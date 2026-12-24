@@ -10,8 +10,8 @@
  *    - Verifies REAL anthropometric 29-bone SkinnedMesh staff rigs loaded (`skinnedStaffCount >= 2`)
  *    - Verifies bounded WebGL memory across Cycle 1 vs Cycle 2 (ZERO GPU leaks!)
  * 2. Toggles Fuel Swap (Gas <-> Induction), Climate & Altitude (Sea Level -> Denver 5,280 ft
- *    -> Phoenix 115 F), Pan Depth (4" -> 2") + T-1/T-0 Stagger, and out-of-hull escalation
- *    (`walkin_hot_pans = 35` -> fail-closed `ESCALATE / CORE SOLVE REQUIRED` banner!)
+ *    -> Phoenix 115 F), Pan Depth (4" -> 2") + Half Load, and out-of-hull refusal
+ *    (`walkin_hot_pans = 35`).
  * 3. Exercises Split-Screen / Diff Comparison mode across presets (`walkin_btu_wall`,
  *    `gas_vs_induction`, `sea_vs_phoenix`), verifying quantitative delta chips + single-frame step
  * 4. Verifies 0 console errors, 0 page errors, 0 px horizontal overflow, and non-blank WebGL canvas.
@@ -234,16 +234,18 @@ async function run() {
     assert.ok(phxSnap.snap.plume.ice_harvest_derate < 0.78, `Expected Phoenix ice harvest derate < 0.78, got ${phxSnap.snap.plume.ice_harvest_derate}`);
     assert.match(phxSnap.metricsText, /Transcritical/);
 
-    // Return to Sea Level for clean Walk-In T-1/T-0 check
+    // Return to sea level for the walk-in comparison.
     await page.click('[data-testid="climate-0"]');
 
-    // 4. Verify Pan Depth 4" Dump (FAIL > 41 F) -> 2" + T-1/T-0 Stagger (PASS <= 41 F) -> OOD 35-pan ESCALATE!
+    // 4. Compare isolated deep and shallow pan loads. Older engines lack the actual inputs.
     await page.click('[data-testid="pan-depth-4"]');
     let surBanner = await page.evaluate(() => ({
       status: document.querySelector('[data-testid="surrogate-banner"]')?.getAttribute("data-status"),
       text: document.querySelector('[data-testid="surrogate-banner"]')?.textContent ?? "",
     }));
-    assert.equal(surBanner.status, "fail", `Expected 25-pan 4" dump to fail > 41 F, got ${JSON.stringify(surBanner)}`);
+    const legacy = surBanner.status === "escalate";
+    assert.match(surBanner.text, legacy ? /does not report the actual load/ : /25 pans × 4″/);
+    assert.doesNotMatch(surBanner.text, /PASS|FAIL|Certified/);
 
     await page.click('[data-testid="pan-depth-2"]');
     await page.click('[data-testid="stagger-toggle"]');
@@ -251,7 +253,8 @@ async function run() {
       status: document.querySelector('[data-testid="surrogate-banner"]')?.getAttribute("data-status"),
       text: document.querySelector('[data-testid="surrogate-banner"]')?.textContent ?? "",
     }));
-    assert.equal(surBanner.status, "pass", `Expected T-1/T-0 2" schedule to pass <= 41 F, got ${JSON.stringify(surBanner)}`);
+    assert.match(surBanner.text, legacy ? /Estimate unavailable/ : /13 pans × 2″ at 160°F/);
+    assert.doesNotMatch(surBanner.text, /PASS|FAIL|Certified/);
 
     // Push out-of-hull (35 hot pans > 30) and assert fail-closed ESCALATE banner
     await page.evaluate(() => window.__KITCHEN_STUDIO__.setParam("walkin_hot_pans", 35));
@@ -260,7 +263,7 @@ async function run() {
       text: document.querySelector('[data-testid="surrogate-banner"]')?.textContent ?? "",
     }));
     assert.equal(surBanner.status, "escalate");
-    assert.match(surBanner.text, /ESCALATE \/ CORE SOLVE REQUIRED/);
+    assert.match(surBanner.text, /Estimate unavailable/);
     await page.evaluate(() => window.__KITCHEN_STUDIO__.setParam("walkin_hot_pans", 25));
 
     // Close What-If drawer cleanly, open Split-Screen Diff Comparison mode
@@ -270,15 +273,29 @@ async function run() {
       await page.click(`[data-compare-preset="${preset}"]`);
       const cmp = await page.evaluate(() => ({
         report: window.__KITCHEN_STUDIO__.getComparisonReport(),
+        body: document.querySelector('[data-testid="compare-body"]')?.textContent ?? "",
+        sides: ["baseline", "candidate"].map((key) =>
+          document.querySelector(`[data-testid="compare-${key}"]`)?.textContent ?? ""),
         deltasText: document.querySelector('[data-testid="compare-deltas"]')?.textContent ?? "",
       }));
       assert.ok(cmp.report && cmp.report.presetId === preset);
       assert.match(cmp.deltasText, /Δ Peak Walk-In/);
       assert.match(cmp.deltasText, /Δ RTU Cooling/);
       if (preset === "walkin_btu_wall") {
-        assert.equal(cmp.report.baseline.walkinPass41F, false);
-        assert.equal(cmp.report.candidate.walkinPass41F, true);
-        assert.ok(cmp.report.deltaPeakWalkinF < -4.0);
+        assert.match(cmp.body, /different amounts of food/);
+        assert.match(cmp.body, /No schedule or safety verdict/);
+        for (const [i, side] of [cmp.report.baseline, cmp.report.candidate].entries()) {
+          if (legacy) {
+            assert.match(cmp.sides[i], /does not report the actual load/);
+          } else {
+            const q = side.surrogate.wave;
+            assert.ok(cmp.sides[i].includes(`${q.hot_pans_count} pans × ${q.pan_depth_tenths_in / 10}″ at ${q.prechill_temp_decidegf / 10}°F`));
+            assert.ok(cmp.sides[i].includes(`Door ${q.door_open_min_per_hr} min/h · ${q.evap_capacity_btu_hr} Btu/h`));
+          }
+        }
+        assert.equal(cmp.report.baseline.walkinPass41F, null);
+        if (legacy) assert.equal(cmp.report.deltaPeakWalkinF, null);
+        else assert.ok(cmp.report.deltaPeakWalkinF < -4.0);
       }
       if (preset === "gas_vs_induction") {
         assert.ok(cmp.report.deltaRtuCoolingKw < -1.0);

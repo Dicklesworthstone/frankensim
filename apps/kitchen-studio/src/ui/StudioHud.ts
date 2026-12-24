@@ -234,7 +234,7 @@ export class StudioHud {
     this.originBadgeEl = document.createElement("span");
     this.originBadgeEl.className = "origin-badge origin-badge--surrogate";
     this.originBadgeEl.setAttribute("data-testid", "origin-badge");
-    this.originBadgeEl.textContent = "Certified Surrogate [Reduced Rung]";
+    this.originBadgeEl.textContent = "Page Model [Not Validated]";
     headerLine.append(title, this.originBadgeEl);
 
     const switcherRow = document.createElement("div");

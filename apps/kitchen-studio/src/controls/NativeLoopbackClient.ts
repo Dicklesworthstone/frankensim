@@ -53,7 +53,7 @@ export async function runNativeStudioLoopback(
   slug: ExemplarSlug,
   params: Readonly<Record<CanonicalParamKey, number>>,
   endpointBase = "",
-  activeOriginLabel = "Certified Surrogate [Reduced Rung]",
+  activeOriginLabel = "Page Model [Not Validated]",
 ): Promise<NativeLoopbackResponse> {
   const fsimSource = buildCanonicalWhatIfFsim(slug, params);
   const leak = findOemBrandLeak(fsimSource);

@@ -36,10 +36,8 @@ import {
   getClimateSpec,
 } from "../controls/ComparisonEngine.ts";
 import { buildCanonicalWhatIfFsim, validatedProjectHash } from "../controls/NativeLoopbackClient.ts";
-import {
-  evaluateWalkInSurrogatePack,
-  FDA_BOX_AIR_MAX_DECIDEGF,
-} from "../controls/SurrogatePackEvaluator.ts";
+import { evaluateWalkInSurrogatePack } from "../controls/SurrogatePackEvaluator.ts";
+import { buildWalkInSurrogateFromWasm } from "../sim/StudioWasmBridge.ts";
 import {
   THERMAL_MAX_C,
   THERMAL_MIN_C,
@@ -294,11 +292,11 @@ describe("Thermal IR Colormap Calibration & Origin Badge Honesty", () => {
 
   it("never claims Core Solve [WASM] unless a live callable step() export is probed", () => {
     const noMod = resolveOriginCapability(null, "wasm");
-    assert.equal(noMod.badge, "Certified Surrogate [Reduced Rung]");
+    assert.equal(noMod.badge, "Page Model [Not Validated]");
     assert.equal(noMod.wasmExportVerified, false);
 
     const emptyMod = resolveOriginCapability({}, "wasm");
-    assert.equal(emptyMod.badge, "Certified Surrogate [Reduced Rung]");
+    assert.equal(emptyMod.badge, "Page Model [Not Validated]");
     assert.equal(emptyMod.wasmExportVerified, false);
 
     const liveWasm = resolveOriginCapability({ step: () => 0 }, "wasm");
@@ -415,7 +413,33 @@ describe("KM10.9 What-If Customizer, Integer Surrogate & Split-Screen Diff Engin
     assert.ok(phxSnap.plume.upper_zone_wbgt_c > denSnap.plume.upper_zone_wbgt_c + 10.0);
   });
 
-  it("Exact-integer Walk-In surrogate flags 25-pan 4-in FAIL > 41 F, certifies T-1/T-0 2-in PASS, and escalates OOD fail-closed", () => {
+  it("keeps one load's real inputs and distinguishes observed, missing and legacy timing", () => {
+    const bus = new ParamBus();
+    const w = new Float64Array(60);
+    w.set([1, 390, 92, 171, 9800, 10, 6, 1, 1, 13], 36);
+    w.set([20, 1600, 9, 12000], 56);
+    const read = () => buildWalkInSurrogateFromWasm(w, bus.snapshot());
+    const load = read();
+    assert.equal(load.stage2_70_to_41_min, 171);
+    assert.equal(load.fda_box_air_pass, true);
+    assert.deepEqual(load.wave, {
+      hot_pans_count: 13, pan_depth_tenths_in: 20, prechill_temp_decidegf: 1600,
+      door_open_min_per_hr: 9, evap_capacity_btu_hr: 12000,
+    });
+    w[39] = -2;
+    const partial = read();
+    assert.equal(partial.decision, "partial");
+    assert.equal(partial.stage2_70_to_41_min, null);
+    assert.equal(partial.fda_box_air_pass, null);
+    assert.equal(partial.stage1_135_to_70_min, 92);
+    assert.equal(partial.peak_box_air_decidegf, 390);
+    assert.match(partial.escalate_reason!, /unfinished/);
+    assert.equal(buildWalkInSurrogateFromWasm(w.slice(0, 56), bus.snapshot()).wave, null);
+    w[36] = 0;
+    assert.equal(read().peak_box_air_decidegf, null);
+  });
+
+  it("illustrates a smaller walk-in load without inventing pre-cooling, timing or widths", () => {
     const dump25 = evaluateWalkInSurrogatePack({
       hot_pans_count: 25,
       pan_depth_tenths_in: 40,
@@ -424,32 +448,28 @@ describe("KM10.9 What-If Customizer, Integer Surrogate & Split-Screen Diff Engin
       evap_capacity_btu_hr: 12000,
       staggered_t1_t0: false,
     });
-    assert.equal(dump25.decision, "use_surrogate");
+    assert.equal(dump25.decision, "illustration");
     assert.equal(dump25.in_validity_domain, true);
-    assert.ok(
-      dump25.peak_box_air_decidegf > FDA_BOX_AIR_MAX_DECIDEGF,
-      `25-pan 4in dump must breach 41.0 F, got ${dump25.peak_box_air_decidegf / 10} F`,
-    );
-    assert.equal(dump25.fda_box_air_pass, false);
+    assert.equal(dump25.stage2_70_to_41_min, null);
+    assert.equal(dump25.fda_box_air_pass, null);
 
     const t1t0 = evaluateWalkInSurrogatePack({
       hot_pans_count: 25,
       pan_depth_tenths_in: 20,
       prechill_temp_decidegf: 1600,
-      door_open_min_per_hr: 6,
+      door_open_min_per_hr: 10,
       evap_capacity_btu_hr: 12000,
       staggered_t1_t0: true,
     });
-    assert.equal(t1t0.decision, "use_surrogate");
+    assert.equal(t1t0.decision, "illustration");
     assert.equal(t1t0.in_validity_domain, true);
-    assert.ok(
-      t1t0.peak_box_air_decidegf + t1t0.half_width_box_air_decidegf <= FDA_BOX_AIR_MAX_DECIDEGF,
-      `Certified T-1/T-0 2in schedule upper conformal bound must pass <= 41.0 F, got ${t1t0.peak_box_air_decidegf / 10} +/- ${t1t0.half_width_box_air_decidegf / 10} F`,
-    );
-    assert.equal(t1t0.fda_box_air_pass, true);
-    assert.equal(t1t0.fda_stage1_pass, true);
+    assert.deepEqual(t1t0.wave, { ...dump25.wave, hot_pans_count: 13, pan_depth_tenths_in: 20 });
+    assert.ok(t1t0.peak_box_air_decidegf! < dump25.peak_box_air_decidegf!);
+    assert.equal(t1t0.half_width_box_air_decidegf, null);
+    assert.equal(t1t0.fda_box_air_pass, null);
+    assert.equal(t1t0.fda_stage1_pass, null);
 
-    // Fail-closed out-of-domain escalation (35 hot pans > 30 certified hull limit)
+    // No estimate beyond the 30 pans of the table (35 hot pans)
     const ood = evaluateWalkInSurrogatePack({
       hot_pans_count: 35,
       pan_depth_tenths_in: 40,
@@ -505,8 +525,9 @@ describe("KM10.9 What-If Customizer, Integer Surrogate & Split-Screen Diff Engin
   it("Split-screen comparison computes quantitative deltas and generates Law V-L16 clean canonical .fsim", () => {
     const bus = new ParamBus();
     const walkinDiff = computeComparisonDiff("catering-commissary-v1", "walkin_btu_wall", bus.snapshot(), 45, 2700);
-    assert.equal(walkinDiff.baseline.walkinPass41F, false);
-    assert.equal(walkinDiff.candidate.walkinPass41F, true);
+    assert.equal(walkinDiff.baseline.walkinPass41F, null);
+    assert.equal(walkinDiff.candidate.walkinPass41F, null);
+    assert.equal(walkinDiff.baseline.params.walkin_door_duty_pct, walkinDiff.candidate.params.walkin_door_duty_pct);
     assert.ok(walkinDiff.deltaPeakWalkinF !== null && walkinDiff.deltaPeakWalkinF < -4.0);
 
     const fuelDiff = computeComparisonDiff("michelin-brigade-v1", "gas_vs_induction", bus.snapshot(), 45, 2700);

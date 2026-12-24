@@ -347,7 +347,7 @@ export class ThreeStudioScene {
     }
     return {
       ready: false,
-      engineInfo: "Certified Surrogate [Reduced Rung]",
+      engineInfo: "Page Model [Not Validated]",
       schemaVersion: 0,
       stateDigestHex: "",
       matdbCatalogDigest: "",

@@ -1,5 +1,5 @@
 /**
- * Browser Exact-Integer `fldt.physics.surrogate_pack.v1` Evaluator (`KM7.1` / `KM10.9`).
+ * Browser illustration of walk-in peak air and load (`KM7.1` / `KM10.9`).
  *
  * Uses pure `BigInt` checked-integer multilinear interpolation over the canonical
  * 5D Wave-1 Walk-In Stage-1 BTU Wall rectilinear lattice (`6 x 4 x 4 x 3 x 4` domain):
@@ -9,8 +9,8 @@
  *   x3: door_open_min_per_hr   in [2, 18]
  *   x4: evap_capacity_btu_hr   in [9000, 18000]
  *
- * Enforces fail-closed `inValidityDomain(x)` + conformal half-width gating:
- * NEVER silently extrapolates outside the certified convex hull.
+ * These local formulas have no cooling trajectory or calibration data.
+ * Only the shared Rust engine supplies event times and model widths.
  */
 
 export const SURROGATE_SCHEMA_ID = "fldt.physics.surrogate_pack.v1" as const;
@@ -28,22 +28,31 @@ export interface WalkInSurrogateQuery {
 
 export interface WalkInSurrogateResult {
   readonly schema_id: typeof SURROGATE_SCHEMA_ID;
-  readonly decision: "use_surrogate" | "escalate";
+  readonly decision: "use_surrogate" | "partial" | "illustration" | "escalate";
   readonly in_validity_domain: boolean;
   readonly escalate_reason: string | null;
-  /** Exact integer outputs (or conservative bounds on escalation). */
-  readonly peak_box_air_decidegf: number;
-  readonly stage1_135_to_70_min: number;
-  readonly stage2_70_to_41_min: number;
-  readonly peak_stage1_load_btu_hr: number;
-  /** Simultaneous joint split-conformal half-widths (95% coverage, alpha_ppm = 50_000). */
-  readonly half_width_box_air_decidegf: number;
-  readonly half_width_stage1_min: number;
-  /** Conformal upper-bound pass/fail against 41.0°F walk-in BTU wall & 120 min Stage-1. */
-  readonly fda_box_air_pass: boolean;
-  readonly fda_stage1_pass: boolean;
-  /** Effective per-wave hot pans evaluated (splits 25 -> 12+13 under T-1/T-0 stagger). */
-  readonly effective_wave_pans: number;
+  readonly wave: Omit<WalkInSurrogateQuery, "staggered_t1_t0"> | null;
+  readonly peak_box_air_decidegf: number | null;
+  readonly stage1_135_to_70_min: number | null;
+  readonly stage2_70_to_41_min: number | null;
+  readonly peak_stage1_load_btu_hr: number | null;
+  readonly half_width_box_air_decidegf: number | null;
+  readonly half_width_stage1_min: number | null;
+  /** Individual model cutoffs for one load. No schedule or compliance claim. */
+  readonly fda_box_air_pass: boolean | null;
+  readonly fda_stage1_pass: boolean | null;
+  readonly effective_wave_pans: number | null;
+}
+
+export function unavailableWalkIn(reason: string): WalkInSurrogateResult {
+  return {
+    schema_id: SURROGATE_SCHEMA_ID, decision: "escalate", in_validity_domain: false,
+    escalate_reason: reason, wave: null, effective_wave_pans: null,
+    peak_box_air_decidegf: null, peak_stage1_load_btu_hr: null,
+    stage1_135_to_70_min: null, stage2_70_to_41_min: null,
+    half_width_box_air_decidegf: null, half_width_stage1_min: null,
+    fda_box_air_pass: null, fda_stage1_pass: null,
+  };
 }
 
 const DOMAIN_MIN = [1n, 20n, 900n, 2n, 9000n] as const;
@@ -72,11 +81,8 @@ export function roundHalfToEvenDiv(numer: bigint, denom: bigint): bigint {
   return neg ? -rounded : rounded;
 }
 
-/**
- * Pure-integer physics vertex table kernel mirroring `crates/fs-surrogate/src/walkin_spread.rs`:
- * evaluates exact Stage-1 BTU wall & FDA cooling targets at a rectilinear grid knot.
- */
-function knotValueInteger(x: readonly bigint[]): readonly [bigint, bigint, bigint, bigint] {
+/** Local peak and load illustration at a grid knot. */
+function knotValueInteger(x: readonly bigint[]): readonly [bigint, bigint] {
   const pans = x[0]!;
   const depthTenths = x[1]!; // 20..40 (2.0" .. 4.0")
   const entryDecidegF = x[2]!; // 900..1650 (90°F .. 165°F)
@@ -84,8 +90,6 @@ function knotValueInteger(x: readonly bigint[]): readonly [bigint, bigint, bigin
   const evapBtuHr = x[4]!; // 9000..18000 Btu/hr
 
   // Per-pan instantaneous Stage-1 load scales with temp delta above 38 F and shallow-pan Biot coupling:
-  // 25 pans x 4" at 160 F -> ~17,750 Btu/hr (breaching 12,000 Btu/hr evap -> 47.2 F peak box air).
-  // 12 pans x 2" pre-chilled to 125 F (T-1/T-0) -> ~6,800 Btu/hr (< 12,000 Btu/hr -> 40.2 F PASS).
   const deltaF = entryDecidegF > 380n ? entryDecidegF - 380n : 0n; // decideg F
   // Shallow 2" pans have higher UA per kg but half the total mass -> ~0.64x peak sensible load per pan vs 4"
   const depthLoadNum = 44n + (depthTenths * 14n) / 10n; // 20 -> 72, 40 -> 100
@@ -101,21 +105,11 @@ function knotValueInteger(x: readonly bigint[]): readonly [bigint, bigint, bigin
   const wallSpike = (wallDeficit * 115n) / 10000n;
   const peakBoxDecidegF = 375n + utilRise + wallSpike;
 
-  // Stage-1 cooling time (135°F -> 70°F) in minutes scales quadratically with pan depth (Fourier Bi/Fo)
-  // 2" shallow pan ~ 62-88 min (PASS <= 120), 4" deep pan ~ 142-210 min (FAIL > 120)
-  const depthSqTerm = (depthTenths * depthTenths) / 10n; // 20->40, 40->160
-  const boxPenaltyMin = peakBoxDecidegF > 395n ? ((peakBoxDecidegF - 395n) * 35n) / 100n : 0n;
-  const entryFactor = entryDecidegF > 700n ? ((entryDecidegF - 700n) * 100n) / 650n : 20n;
-  const stage1Min = ((32n + (depthSqTerm * 68n) / 100n) * entryFactor) / 100n + boxPenaltyMin;
-
-  // Stage-2 cooling time (70°F -> 41°F) in minutes (FDA ceiling <= 240 min)
-  const stage2Min = (stage1Min * 145n) / 100n + 24n;
-
-  return [peakBoxDecidegF, stage1Min, stage2Min, peakLoadBtuHr];
+  return [peakBoxDecidegF, peakLoadBtuHr];
 }
 
 /** Exact-integer 5D multilinear interpolation (`2^5 = 32` cell corners, zero floats). */
-function evaluateRectilinearBigInt(x: readonly bigint[]): readonly [bigint, bigint, bigint, bigint] {
+function evaluateRectilinearBigInt(x: readonly bigint[]): readonly [bigint, bigint] {
   const loIdx: number[] = [];
   const hiIdx: number[] = [];
   const tQ32: bigint[] = [];
@@ -138,8 +132,6 @@ function evaluateRectilinearBigInt(x: readonly bigint[]): readonly [bigint, bigi
 
   let acc0 = 0n;
   let acc1 = 0n;
-  let acc2 = 0n;
-  let acc3 = 0n;
 
   for (let mask = 0; mask < 32; mask += 1) {
     let wQ32 = Q32_ONE;
@@ -154,35 +146,24 @@ function evaluateRectilinearBigInt(x: readonly bigint[]): readonly [bigint, bigi
     const vals = knotValueInteger(corner);
     acc0 += wQ32 * vals[0];
     acc1 += wQ32 * vals[1];
-    acc2 += wQ32 * vals[2];
-    acc3 += wQ32 * vals[3];
   }
 
   return [
     roundHalfToEvenDiv(acc0, Q32_ONE),
     roundHalfToEvenDiv(acc1, Q32_ONE),
-    roundHalfToEvenDiv(acc2, Q32_ONE),
-    roundHalfToEvenDiv(acc3, Q32_ONE),
   ];
 }
 
-/**
- * Evaluate the certified Wave-1 Walk-In Stage-1 BTU Wall surrogate pack in exact BigInt arithmetic.
- * Returns fail-closed `decision: "escalate"` whenever inputs fall outside the certified convex hull.
- */
+/** Evaluate a single load, keeping entry temperature, traffic and capacity fixed. */
 export function evaluateWalkInSurrogatePack(query: WalkInSurrogateQuery): WalkInSurrogateResult {
-  // Under Certified T-1/T-0 stagger, split load into 2 waves (ceil(N/2)) and pre-chill to 120°F
   const effectiveWavePans = query.staggered_t1_t0
-    ? Math.max(1, Math.ceil(query.hot_pans_count * 0.48))
+    ? Math.ceil(query.hot_pans_count / 2)
     : Math.round(query.hot_pans_count);
-  const effectiveEntryDecidegF = query.staggered_t1_t0
-    ? Math.min(query.prechill_temp_decidegf, 1200)
-    : Math.round(query.prechill_temp_decidegf);
 
   const vec: readonly bigint[] = [
     BigInt(Math.round(effectiveWavePans)),
     BigInt(Math.round(query.pan_depth_tenths_in)),
-    BigInt(Math.round(effectiveEntryDecidegF)),
+    BigInt(Math.round(query.prechill_temp_decidegf)),
     BigInt(Math.round(query.door_open_min_per_hr)),
     BigInt(Math.round(query.evap_capacity_btu_hr)),
   ];
@@ -203,56 +184,24 @@ export function evaluateWalkInSurrogatePack(query: WalkInSurrogateQuery): WalkIn
       break;
     }
   }
-  // Also guard raw un-staggered pan count against certified box upper limit (30 pans)
+  // The requested load must also fit the domain.
   if (!oodReason && query.hot_pans_count > 30) {
-    oodReason = `Out-of-hull total pan count (${query.hot_pans_count} > 30 certified hull ceiling) — Escalate / Core Solve Required`;
+    oodReason = `Requested ${query.hot_pans_count} pans exceeds the 30-pan model limit.`;
   }
 
-  // Clamp only to compute conservative display preview while decision stays ESCALATE
-  const clampedVec: readonly bigint[] = vec.map((v, d) =>
-    v < DOMAIN_MIN[d]! ? DOMAIN_MIN[d]! : v > DOMAIN_MAX[d]! ? DOMAIN_MAX[d]! : v,
-  );
-  const [boxDecidegF, s1Min, s2Min, loadBtuHr] = evaluateRectilinearBigInt(clampedVec);
-
-  const hwBox = 4; // +/- 0.4 F joint conformal half-width (95% coverage)
-  const hwStage1 = 5; // +/- 5 min joint conformal half-width
-
-  const peakBoxNum = Number(boxDecidegF);
-  const stage1Num = Number(s1Min);
-  const stage2Num = Number(s2Min);
-  const loadNum = Number(loadBtuHr);
-
-  if (oodReason !== null) {
-    return {
-      schema_id: SURROGATE_SCHEMA_ID,
-      decision: "escalate",
-      in_validity_domain: false,
-      escalate_reason: oodReason,
-      peak_box_air_decidegf: peakBoxNum,
-      stage1_135_to_70_min: stage1Num,
-      stage2_70_to_41_min: stage2Num,
-      peak_stage1_load_btu_hr: loadNum,
-      half_width_box_air_decidegf: 999,
-      half_width_stage1_min: 999,
-      fda_box_air_pass: false,
-      fda_stage1_pass: false,
-      effective_wave_pans: effectiveWavePans,
-    };
-  }
-
+  if (oodReason !== null) return unavailableWalkIn(oodReason);
+  const [peak, load] = evaluateRectilinearBigInt(vec);
   return {
-    schema_id: SURROGATE_SCHEMA_ID,
-    decision: "use_surrogate",
+    ...unavailableWalkIn("Local illustration has no calibrated intervals or crossing times."),
+    decision: "illustration",
     in_validity_domain: true,
-    escalate_reason: null,
-    peak_box_air_decidegf: peakBoxNum,
-    stage1_135_to_70_min: stage1Num,
-    stage2_70_to_41_min: stage2Num,
-    peak_stage1_load_btu_hr: loadNum,
-    half_width_box_air_decidegf: hwBox,
-    half_width_stage1_min: hwStage1,
-    fda_box_air_pass: peakBoxNum + hwBox <= FDA_BOX_AIR_MAX_DECIDEGF,
-    fda_stage1_pass: stage1Num + hwStage1 <= FDA_STAGE1_MAX_MIN,
+    wave: {
+      hot_pans_count: effectiveWavePans, pan_depth_tenths_in: Number(vec[1]),
+      prechill_temp_decidegf: Number(vec[2]), door_open_min_per_hr: Number(vec[3]),
+      evap_capacity_btu_hr: Number(vec[4]),
+    },
+    peak_box_air_decidegf: Number(peak),
+    peak_stage1_load_btu_hr: Number(load),
     effective_wave_pans: effectiveWavePans,
   };
 }

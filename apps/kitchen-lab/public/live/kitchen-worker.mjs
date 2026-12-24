@@ -195,6 +195,20 @@ function pushAllConfigsToWasm(reset) {
   wasmSim.select_lab(LAB_TO_CODE[activeLab] ?? 0);
 }
 
+// Older binaries contain only the old schedule slots. Never infer the
+// query or a completed stage from their values.
+function walkinWave(details, offset) {
+  if (!details || details.length < offset + 10) return undefined;
+  const [pans, depth, entry, door, capacity, first, second, peak, width, load] =
+    details.subarray(offset, offset + 10);
+  const stage = (v) => v >= 0 ? v : v === -1 ? "not started" : v === -2 ? "unfinished at 8h" : "unresolved";
+  return {
+    pans, depthIn: depth / 10, entryF: entry / 10, doorMinPerHour: door,
+    capacityBtuPerHour: capacity, stage1: stage(first), stage2: stage(second),
+    peakF: peak / 10, widthF: width / 10, loadBtuPerHour: load,
+  };
+}
+
 function buildWasmSnapshot() {
   const s = wasmSim.snapshot();
   const prof = wasmSim.porous_profiles();
@@ -203,20 +217,21 @@ function buildWasmSnapshot() {
   const matdbDigestHex = wasmSim.matdb_catalog_digest();
   const splitReceiptHex = wasmSim.split_receipt_hex();
 
-  const outOfDomain = s[99] > 0.5;
-  const walkinPeakAirHwF = s[96];
+  const details = activeLab === "cold" && useCertifiedSurrogate ? wasmSim.walkin_screen?.() : undefined;
+  const requested = walkinWave(details, 0);
+  const portion = walkinWave(details, 10);
 
   let origin;
   if (activeLab === "cold" && useCertifiedSurrogate) {
     origin = {
-      badge: "Certified Surrogate [Reduced Rung]",
+      badge: requested ? "Walk-in estimate" : "Walk-in estimate unavailable",
       wasmVerified: true,
       surrogateMaxBoundMin: null,
-      surrogatePeakAirHwF: outOfDomain ? null : walkinPeakAirHwF,
-      outOfDomain,
-      detail: outOfDomain
-        ? `fs-surrogate Q32 pure-i128 walk-in pack: OUT-OF-DOMAIN escalation triggered (parameters outside 5D calibration box).`
-        : `fs-surrogate Q32 pure-i128 5D walk-in pack active in WASM (joint L_inf conformal ±${walkinPeakAirHwF.toFixed(1)}°F); carrier uses live Colburn-Hougen + Gordon-Taylor ODE.`,
+      surrogatePeakAirHwF: requested?.widthF ?? null,
+      outOfDomain: !requested,
+      detail: requested
+        ? "Reference room on 24 Nov 2026. The width describes a random model query. Room recovery, scheduling and safety are unverified."
+        : "No current single-load estimate is available for these inputs and this engine.",
     };
   } else {
     origin = {
@@ -348,15 +363,8 @@ function buildWasmSnapshot() {
     evap_glide_k: s[92],
     is_supercritical_co2: s[93] > 0.5,
     fldt_stub_avg_btu_hr: s[94],
-    surrogate_peak_air_f: s[95],
-    surrogate_peak_air_hw_f: s[96],
-    surrogate_stage1_min: s[97],
-    surrogate_peak_load_btu_hr: s[98],
-    surrogate_out_of_domain: outOfDomain,
-    opt_pan_depth_in: s[100],
-    opt_t1_waves: Math.round(s[101]),
-    opt_t0_waves: Math.round(s[102]),
-    opt_peak_air_ub_f: s[103],
+    requested,
+    portion,
     pan_slice_temps_c: Array.from(prof.slice(110, 116)),
   };
 
@@ -442,11 +450,9 @@ function buildFallbackSnapshot() {
       ? {
           badge: "JS Conservation Mirror",
           wasmVerified: false,
-          surrogateMaxBoundMin: carrierSurrogate.out_of_domain ? null : carrierSurrogate.max_bound_min,
-          outOfDomain: carrierSurrogate.out_of_domain,
-          detail: carrierSurrogate.out_of_domain
-            ? `Carrier 4D fast-estimate table refused (${carrierSurrogate.refusal_reason}); answered by full JS mirror (${wasmLoadError || "WASM unavailable"}).`
-            : `Carrier 4D fast-estimate table active (worst error found: ±${carrierSurrogate.max_bound_min.toFixed(2)} min across ${carrierSurrogate.checked_points} points; ${wasmLoadError || "WASM unavailable"}).`,
+          surrogateMaxBoundMin: null,
+          outOfDomain: true,
+          detail: `Walk-in estimate unavailable (${wasmLoadError || "WASM unavailable"}). Showing the JS simulation.`,
         }
       : {
           badge: "JS Conservation Mirror",

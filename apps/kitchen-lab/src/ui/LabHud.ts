@@ -80,6 +80,8 @@ const IND_STATUS_NAMES = [
 const BOIL_REGIME_NAMES = ["Subcooled", "Nat. Conv", "Nucleate", "Transition", "Leidenfrost"];
 
 function originClass(badge: LabOriginBadge): string {
+  if (badge === "Walk-in estimate unavailable") return "origin-badge origin-badge--refused";
+  if (badge === "Walk-in estimate") return "origin-badge origin-badge--surrogate";
   if (badge === "Step refused [WASM]") return "origin-badge origin-badge--refused";
   if (badge === "Core Solve [WASM]") return "origin-badge origin-badge--wasm";
   if (badge === "Certified Surrogate [Reduced Rung]") return "origin-badge origin-badge--surrogate";
@@ -269,6 +271,7 @@ export class LabHud {
   updateSnapshot(snap: LabSnapshot): void {
     this.originBadge.className = originClass(snap.origin.badge);
     this.originBadge.textContent = snap.origin.badge;
+    this.ledgerBar.style.whiteSpace = snap.activeLab === "cold" ? "normal" : "";
     this.originBadge.title = snap.origin.detail;
 
     if (snap.fittedParams.length > 0) {
@@ -281,11 +284,11 @@ export class LabHud {
 
     if (snap.origin.outOfDomain) {
       this.oodBadge.hidden = false;
-      this.oodBadge.textContent = `OOD ESCALATE`;
+      this.oodBadge.textContent = snap.activeLab === "cold" ? "Estimate unavailable" : "OOD ESCALATE";
       this.oodBadge.title = snap.origin.detail;
     } else if (snap.origin.surrogatePeakAirHwF != null) {
       this.oodBadge.hidden = false;
-      this.oodBadge.textContent = `Q32 ±${snap.origin.surrogatePeakAirHwF.toFixed(1)}°F`;
+      this.oodBadge.textContent = `Model width ±${snap.origin.surrogatePeakAirHwF.toFixed(1)}°F`;
       this.oodBadge.title = snap.origin.detail;
     } else if (snap.origin.surrogateMaxBoundMin !== null) {
       this.oodBadge.hidden = false;
@@ -367,19 +370,27 @@ export class LabHud {
       const soggyMin = c.minutes_until_soggy ?? snap.carrierSurrogate.minutes_until_soggy;
       const cold135Min = c.minutes_until_below_135f ?? snap.carrierSurrogate.minutes_until_below_135f;
 
-      setKpi(0, "Walk-In / Peak", `${w.box_air_c.toFixed(1)}°C (pk ${w.peak_box_air_c.toFixed(1)}°C)`, w.box_excursion_41f ? "danger" : "ok");
+      setKpi(0, "Simulated air / peak", `${w.box_air_c.toFixed(1)}°C (pk ${w.peak_box_air_c.toFixed(1)}°C)`, w.box_excursion_41f ? "danger" : "ok");
       setKpi(
         1,
         w.is_supercritical_co2 ? "PR R-744 Transcrit" : "PR Cycle COP / Glide",
         `COP ${(w.cop_cooling ?? 3.0).toFixed(2)} · ΔT ${(w.evap_glide_k ?? 0).toFixed(1)}K`,
         w.is_supercritical_co2 ? "warn" : "ok",
       );
-      setKpi(
-        2,
-        "Q32 Opt vs FLDT",
-        `${(w.opt_pan_depth_in ?? 2).toFixed(0)}" × ${w.opt_t1_waves ?? 2}+${w.opt_t0_waves ?? 2}w → ${(w.opt_peak_air_ub_f ?? 39.8).toFixed(1)}°F`,
-        (w.opt_peak_air_ub_f ?? 40) <= 41 ? "ok" : "warn",
-      );
+      const requested = this.state.surrogateEnabled ? w.requested : undefined;
+      const portion = requested && w.portion;
+      if (this.state.surrogateEnabled) {
+        setKpi(
+          2,
+          "Isolated portion",
+          portion
+            ? `${portion.pans} × ${portion.depthIn}″ · peak ${portion.peakF.toFixed(1)}°F`
+            : requested ? "No portion selected" : "Estimate unavailable",
+          portion ? "" : "warn",
+        );
+      } else {
+        setKpi(2, "Simulated pan core", `${w.pan_core_c.toFixed(1)}°C`, "");
+      }
       setKpi(
         3,
         "Carrier Soggy / 135°F",
@@ -387,8 +398,17 @@ export class LabHud {
         soggyMin < 20 ? "danger" : "ok",
       );
 
-      this.ledgerBar.textContent =
-        `Gosney-Olama=${w.infiltration_w.toFixed(0)}W | Frost UA=${(w.frost_ua_factor * 100).toFixed(0)}% | FLDT Stub=${(w.fldt_stub_avg_btu_hr ?? 0).toFixed(0)} vs Q32 Pk=${(w.surrogate_peak_load_btu_hr ?? 0).toFixed(0)} BTU/h | BLAKE3:${digestShort} | ${splStr}`;
+      const interval = (v: number | string) => typeof v === "number" ? `${v} min` : v;
+      const times = (load: NonNullable<typeof requested>) =>
+        `135→70°F ${interval(load.stage1)} · 70→41°F ${interval(load.stage2)}`;
+      this.ledgerBar.textContent = requested
+        ? [
+            `Requested ${requested.pans} × ${requested.depthIn}″ · peak ${requested.peakF.toFixed(1)}°F · ${times(requested)}`,
+            portion ? `Isolated portion · ${times(portion)}` : "",
+            `${requested.entryF}°F entry · door ${requested.doorMinPerHour} min/h · ${requested.capacityBtuPerHour} Btu/h`,
+            "24 Nov 2026 reference. Width calibrated for a random load. Check pan space and room recovery. No schedule or safety verdict.",
+          ].filter(Boolean).join(" · ")
+        : `${this.state.surrogateEnabled ? "Walk-in estimate unavailable · " : ""}Infiltration ${w.infiltration_w.toFixed(0)} W · Frost UA ${(w.frost_ua_factor * 100).toFixed(0)}%`;
     } else {
       const p = snap.prep;
       setKpi(
@@ -838,7 +858,7 @@ export class LabHud {
       surBtn.className = "btn-chip";
       surBtn.setAttribute("data-testid", "surrogate-toggle");
       surBtn.setAttribute("aria-pressed", this.state.surrogateEnabled ? "true" : "false");
-      surBtn.textContent = "Certified Q32 Surrogate";
+      surBtn.textContent = "Walk-in model estimate";
       surBtn.onclick = () => {
         this.state.surrogateEnabled = !this.state.surrogateEnabled;
         surBtn.setAttribute("aria-pressed", this.state.surrogateEnabled ? "true" : "false");

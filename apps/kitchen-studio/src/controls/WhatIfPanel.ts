@@ -11,6 +11,19 @@ import {
   type ComparisonPresetId,
 } from "./ComparisonEngine.ts";
 import { buildCanonicalWhatIfFsim, runNativeStudioLoopback } from "./NativeLoopbackClient.ts";
+import { type WalkInSurrogateResult } from "./SurrogatePackEvaluator.ts";
+
+function describeWalkInLoad(sur: WalkInSurrogateResult): string {
+  const q = sur.wave;
+  if (!q) return sur.escalate_reason ?? "Estimate unavailable";
+  return [
+    `${q.hot_pans_count} pans × ${q.pan_depth_tenths_in / 10}″ at ${q.prechill_temp_decidegf / 10}°F`,
+    `Door ${q.door_open_min_per_hr} min/h · ${q.evap_capacity_btu_hr} Btu/h`,
+    sur.stage1_135_to_70_min === null ? "" : `135→70°F ${sur.stage1_135_to_70_min} min`,
+    sur.stage2_70_to_41_min === null ? "" : `70→41°F ${sur.stage2_70_to_41_min} min`,
+    sur.escalate_reason,
+  ].filter(Boolean).join(" · ");
+}
 
 /**
  * Interactive What-If Scenario Customizer & Split-Screen Diff Comparison Panel (`KM10.9`).
@@ -18,8 +31,8 @@ import { buildCanonicalWhatIfFsim, runNativeStudioLoopback } from "./NativeLoopb
  * Strictly registry-driven over `ParamBus` (Mode P Law 8 — one source of truth):
  * - Fuel Swap (`Gas` <-> `Induction`)
  * - Climate & Altitude Presets (`Sea Level 75°F`, `Denver 5,280 ft`, `Phoenix 115°F`)
- * - Hood CFM / MUA Cross-Draft, Crew Headcount, Pan Depth (`2"` vs `4"`), T-1/T-0 Stagger, Hot Pans
- * - Certified Surrogate Conformal Band + Fail-Closed `Escalate / Core Solve Required` OOD alert
+ * - Hood CFM / MUA Cross-Draft, Crew Headcount, Pan Depth (`2"` vs `4"`), Half Load, Hot Pans
+ * - Conditional walk-in estimates for one load, including unavailable cooling stages
  * - Native Loopback check (`serve-native-kitchen.mjs`)
  * - Synchronized Side-by-Side Split-Screen Comparison Mode with exact quantitative deltas.
  */
@@ -155,7 +168,7 @@ export class WhatIfPanel {
     }
     const stag = this.paramBus.get("walkin_stagger_mode") >= 0.5;
     this.staggerBtn.setAttribute("aria-pressed", stag ? "true" : "false");
-    this.staggerBtn.textContent = stag ? "T-1/T-0 Stagger: ON" : "T-1/T-0 Stagger: OFF";
+    this.staggerBtn.textContent = stag ? "Half the pans (round up)" : "All pans";
 
     for (const [key, slot] of this.sliders) {
       const v = this.paramBus.get(key);
@@ -201,25 +214,21 @@ export class WhatIfPanel {
     }
 
     const sur = snap.surrogate;
-    if (sur) {
-      if (!sur.in_validity_domain || sur.decision === "escalate") {
-        this.surrogateBannerEl.className = "surrogate-banner surrogate-banner--escalate";
-        this.surrogateBannerEl.setAttribute("data-status", "escalate");
-        this.surrogateBannerEl.textContent = `ESCALATE / CORE SOLVE REQUIRED — ${sur.escalate_reason ?? "Input outside certified convex hull"}`;
-      } else {
-        const peakF = (sur.peak_box_air_decidegf / 10).toFixed(1);
-        const bandF = (sur.half_width_box_air_decidegf / 10).toFixed(1);
-        const passLabel = sur.fda_box_air_pass ? "PASS <= 41°F" : "FAIL > 41°F BTU WALL";
-        const surPrefix = snap.origin.wasmExportVerified
-          ? `WASM Q32 i128 Conformal Band ±${bandF}°F`
-          : `Certified Surrogate [Reduced Rung + Conformal Band ±${bandF}°F]`;
-        this.surrogateBannerEl.className = sur.fda_box_air_pass
-          ? "surrogate-banner surrogate-banner--ok"
-          : "surrogate-banner surrogate-banner--warn";
-        this.surrogateBannerEl.setAttribute("data-status", sur.fda_box_air_pass ? "pass" : "fail");
-        this.surrogateBannerEl.textContent =
-          `${surPrefix}: Peak Walk-In ${peakF}°F (${passLabel}) · Stage-1 ${sur.stage1_135_to_70_min}m (±${sur.half_width_stage1_min}m) · Load ${(sur.peak_stage1_load_btu_hr / 1000).toFixed(1)}k Btu/h`;
-      }
+    if (!sur?.wave || sur.peak_box_air_decidegf === null) {
+      this.surrogateBannerEl.className = "surrogate-banner surrogate-banner--escalate";
+      this.surrogateBannerEl.setAttribute("data-status", "escalate");
+      this.surrogateBannerEl.textContent = `Estimate unavailable. ${sur?.escalate_reason ?? "No walk-in inputs."}`;
+    } else {
+      const width = sur.half_width_box_air_decidegf;
+      const peak = `${(sur.peak_box_air_decidegf / 10).toFixed(1)}°F`;
+      this.surrogateBannerEl.className = sur.decision === "partial" ? "surrogate-banner surrogate-banner--warn" : "surrogate-banner";
+      this.surrogateBannerEl.setAttribute("data-status", sur.decision);
+      this.surrogateBannerEl.textContent = [
+        width === null ? `Illustrative peak ${peak}` : `Estimated peak ${peak} ±${width / 10}°F`,
+        describeWalkInLoad(sur),
+        width === null ? "One load only." : "24 Nov 2026 reference. Band calibrated for one random load.",
+        "No schedule or safety verdict.",
+      ].join(" · ");
     }
 
     if (this.compareVisible) {
@@ -243,7 +252,7 @@ export class WhatIfPanel {
   }
 
   private buildWhatIfDom(): void {
-    // Row 1: Fuel Swap (Gas <-> Induction) + Pan Depth + T-1/T-0 Stagger
+    // Row 1: Fuel Swap (Gas <-> Induction) + Pan Depth + Half Load
     const row1 = document.createElement("div");
     row1.className = "whatif-row";
 
@@ -301,7 +310,7 @@ export class WhatIfPanel {
     this.staggerBtn.type = "button";
     this.staggerBtn.className = "btn-chip btn-chip--verdigris";
     this.staggerBtn.setAttribute("data-testid", "stagger-toggle");
-    this.staggerBtn.textContent = "T-1/T-0 Stagger: OFF";
+    this.staggerBtn.textContent = "All pans";
     this.listen(this.staggerBtn, "click", () => {
       const next = this.paramBus.get("walkin_stagger_mode") >= 0.5 ? 0 : 1;
       this.paramBus.set("walkin_stagger_mode", next);
@@ -378,11 +387,11 @@ export class WhatIfPanel {
       sliderGrid.appendChild(field);
     }
 
-    // Row 4: Certified Surrogate Conformal Band / OOD Escalation Banner + Native Loopback Action
+    // Row 4: walk-in estimate or why there is none + Native Loopback Action
     this.surrogateBannerEl = document.createElement("div");
     this.surrogateBannerEl.className = "surrogate-banner surrogate-banner--ok";
     this.surrogateBannerEl.setAttribute("data-testid", "surrogate-banner");
-    this.surrogateBannerEl.textContent = "Certified Surrogate [Reduced Rung + Conformal Band] ready.";
+    this.surrogateBannerEl.textContent = "Waiting for walk-in inputs.";
 
     const nativeRow = document.createElement("div");
     nativeRow.className = "whatif-native-row";
@@ -404,13 +413,13 @@ export class WhatIfPanel {
     this.loopbackStatusEl = document.createElement("span");
     this.loopbackStatusEl.className = "mono-readout";
     this.loopbackStatusEl.setAttribute("data-testid", "native-loopback-status");
-    this.loopbackStatusEl.textContent = "Origin: Certified Surrogate (local loopback idle)";
+    this.loopbackStatusEl.textContent = "Origin: Page Model [Not Validated] (local loopback idle)";
     this.listen(nativeBtn, "click", () => {
       const request = Symbol();
       this.validation = request;
       nativeBtn.disabled = true;
       this.loopbackStatusEl.textContent = "Checking the local validator…";
-      const activeBadge = this.lastSnapshot?.origin.badge ?? "Certified Surrogate [Reduced Rung]";
+      const activeBadge = this.lastSnapshot?.origin.badge ?? "Page Model [Not Validated]";
       void runNativeStudioLoopback(this.activeExemplar, this.paramBus.snapshot(), "", activeBadge).then((res) => {
         if (this.validation === request) this.loopbackStatusEl.textContent = res.summary;
       }).finally(() => { nativeBtn.disabled = false; });
@@ -469,13 +478,14 @@ export class WhatIfPanel {
       lbl.textContent = side.label;
       const badge = document.createElement("span");
       badge.className = "compare-badge";
-      if (side.walkinPass41F !== null) {
-        badge.classList.add(side.walkinPass41F ? "compare-badge--pass" : "compare-badge--fail");
-      } else if (side.surrogate.escalate_reason) {
-        badge.title = side.surrogate.escalate_reason;
-      }
       badge.textContent = side.badge;
       h.append(lbl, badge);
+
+      const load = document.createElement("div");
+      load.className = "climate-metrics";
+      load.textContent = "wave" in side.surrogate
+        ? describeWalkInLoad(side.surrogate)
+        : side.surrogate.escalate_reason ?? "Estimate unavailable";
 
       const grid = document.createElement("div");
       grid.className = "compare-metrics";
@@ -498,7 +508,7 @@ export class WhatIfPanel {
         cell.append(ke, ve);
         grid.appendChild(cell);
       }
-      card.append(h, grid);
+      card.append(h, load, grid);
       return card;
     };
 
@@ -523,7 +533,12 @@ export class WhatIfPanel {
     cols.className = "compare-cols";
     cols.append(mkSide(r.baseline, "compare-baseline"), mkSide(r.candidate, "compare-candidate"));
 
-    this.compareBodyEl.replaceChildren(cols, deltaStrip);
+    const scope = document.createElement("div");
+    scope.className = "surrogate-banner";
+    scope.textContent = r.presetId === "walkin_btu_wall"
+      ? `${r.title} No schedule or safety verdict.`
+      : "Each walk-in estimate covers one isolated load. No schedule or safety verdict.";
+    this.compareBodyEl.replaceChildren(scope, cols, deltaStrip);
   }
 
   dispose(): void {

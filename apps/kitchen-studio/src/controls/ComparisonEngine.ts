@@ -126,21 +126,19 @@ export const COMPARISON_PRESETS: readonly {
 }[] = [
   {
     id: "walkin_btu_wall",
-    label: "25-Pan BTU Wall vs T-1/T-0",
-    title: 'Walk-In BTU Wall: 25-Pan 4" Dump vs Certified T-1/T-0 2" Schedule',
-    baselineLabel: 'Baseline: 25-Pan 4" Unmitigated Dump',
-    candidateLabel: 'Candidate: Certified T-1/T-0 2" Schedule',
+    label: "Walk-in loads",
+    title: "These isolated loads contain different amounts of food. Room recovery is unverified.",
+    baselineLabel: "Full load",
+    candidateLabel: "Smaller load",
     baselinePatch: {
       walkin_hot_pans: 25,
       pan_depth_in: 4,
       walkin_stagger_mode: 0,
-      walkin_door_duty_pct: 15,
     },
     candidatePatch: {
       walkin_hot_pans: 25,
       pan_depth_in: 2,
       walkin_stagger_mode: 1,
-      walkin_door_duty_pct: 10,
     },
   },
   {
@@ -209,8 +207,8 @@ function evaluateSide(
       hot_pans_count: params.walkin_hot_pans,
       pan_depth_tenths_in: params.pan_depth_in * 10,
       prechill_temp_decidegf: 1600,
-      door_open_min_per_hr: Math.max(2, Math.round((params.walkin_door_duty_pct / 100) * 60)),
-      evap_capacity_btu_hr: Math.max(9000, Math.min(18000, evapBtuHr)),
+      door_open_min_per_hr: Math.round((params.walkin_door_duty_pct / 100) * 60),
+      evap_capacity_btu_hr: evapBtuHr,
       staggered_t1_t0: params.walkin_stagger_mode >= 0.5,
     });
     rtuCoolingKw = snap.plume.rtu_cooling_kw ?? snap.plume.convective_heat_kw * 0.45;
@@ -219,18 +217,16 @@ function evaluateSide(
     captureEfficiencyPct = snap.plume.capture_efficiency * 100;
   }
 
-  // Both solvers can return a clamped preview for an out-of-domain query.
-  // Comparing those boundary values can make two refused scenarios look equal.
-  const admitted = surrogate.in_validity_domain && surrogate.decision === "use_surrogate";
-  const peakWalkinF = admitted ? surrogate.peak_box_air_decidegf / 10 : null;
-  const walkinPass41F = admitted ? surrogate.fda_box_air_pass : null;
+  // A missing cooling interval can still leave a usable peak.
+  const admitted = surrogate.in_validity_domain && surrogate.decision !== "escalate";
+  const peakWalkinF = admitted && surrogate.peak_box_air_decidegf !== null
+    ? surrogate.peak_box_air_decidegf / 10 : null;
+  const walkinPass41F = surrogate.decision === "use_surrogate" ? surrogate.fda_box_air_pass : null;
   const aisleWaitSec = snap.clearance.aisle_wait_sec ?? Math.round(snap.clearance.aisle_congestion_index * 18);
 
   const badge = peakWalkinF === null
-    ? "Outside model range"
-    : walkinPass41F
-      ? `${peakWalkinF.toFixed(1)}°F PASS`
-      : `${peakWalkinF.toFixed(1)}°F FAIL`;
+    ? "Estimate unavailable"
+    : `${peakWalkinF.toFixed(1)}°F ${surrogate.decision === "illustration" ? "illustration" : "peak estimate"}`;
 
   return {
     label,

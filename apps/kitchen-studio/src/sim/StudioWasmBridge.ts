@@ -5,6 +5,7 @@ import { RUSH_TICKS, STUDIO_DT_SEC } from "./TickScheduler.ts";
 import {
   SURROGATE_SCHEMA_ID,
   type WalkInSurrogateResult,
+  unavailableWalkIn,
 } from "../controls/SurrogatePackEvaluator.ts";
 
 /**
@@ -14,14 +15,14 @@ import {
  * `/wasm-pkg/fs_kitchen_engine_bg.wasm` (the Studio build of the shared Rust
  * engine), verifies live callable `step()` export per
  * Mode P Law 8 before reporting `Core Solve [WASM]`, and provides:
- * - Zero-JSON 56-float coupled physics snapshots (`fs-gas`, `fs-em`, `fs-airflow`,
+ * - Coupled physics snapshots (`fs-gas`, `fs-em`, `fs-airflow`,
  *   `fs-multiphase`, `fs-porous`, `fs-surrogate` Q32 `i128`, `fs-eproc`, `fs-render`)
  * - Stateless What-If scenario evaluation for Split-Screen Diff Comparison
  * - Live `fs-blake3` canonical state digest
  * - Real-time 48 kHz `fs-modal` + `fs-aeroac` + `fs-psycho` WebAudio soundscape.
  */
 
-export const STUDIO_SNAPSHOT_LEN = 56;
+export const STUDIO_SNAPSHOT_LEN = 60;
 
 export const STUDIO_SNAP_IDX = {
   SIM_TIME_S: 0,
@@ -80,6 +81,10 @@ export const STUDIO_SNAP_IDX = {
   HOT_GLOW_G: 53,
   HOT_GLOW_B: 54,
   MUA_BACKDRAFT_WARNING: 55,
+  SUR_DEPTH_TENTHS_IN: 56,
+  SUR_ENTRY_DECIDEGF: 57,
+  SUR_DOOR_MIN_HR: 58,
+  SUR_EVAP_BTU_HR: 59,
 } as const;
 
 export interface StudioWasmKernelHandle {
@@ -228,43 +233,41 @@ export function buildWalkInSurrogateFromWasm(
   w: Float64Array,
   params: Readonly<Record<CanonicalParamKey, number>>,
 ): WalkInSurrogateResult {
-  const inDomain = (w[STUDIO_SNAP_IDX.SUR_IN_DOMAIN] ?? 0) >= 0.5;
-  const peakDecidegF = Math.round(w[STUDIO_SNAP_IDX.SUR_PEAK_BOX_DECIDEGF] ?? 510);
-  const stage1Min = Math.round(w[STUDIO_SNAP_IDX.SUR_STAGE1_MIN] ?? 160);
-  const stage2Min = Math.round(w[STUDIO_SNAP_IDX.SUR_STAGE2_MIN] ?? 240);
-  const peakLoadBtu = Math.round(w[STUDIO_SNAP_IDX.SUR_PEAK_LOAD_BTU_HR] ?? 18500);
-  const hwBox = Math.round(w[STUDIO_SNAP_IDX.SUR_HW_BOX_DECIDEGF] ?? 999);
-  const hwStage1 = Math.round(w[STUDIO_SNAP_IDX.SUR_HW_STAGE1_MIN] ?? 999);
-  const fdaBoxPass = (w[STUDIO_SNAP_IDX.SUR_FDA_BOX_PASS] ?? 0) >= 0.5;
-  const fdaStage1Pass = (w[STUDIO_SNAP_IDX.SUR_FDA_STAGE1_PASS] ?? 0) >= 0.5;
-  const effWavePans = Math.round(w[STUDIO_SNAP_IDX.SUR_EFFECTIVE_WAVE_PANS] ?? params.walkin_hot_pans);
-
-  let escalateReason: string | null = null;
-  if (!inDomain) {
-    const pans = Math.round(params.walkin_hot_pans ?? 25);
-    const doorMin = Math.max(2, Math.round(((params.walkin_door_duty_pct ?? 15) / 100) * 60));
-    if (pans > 30) {
-      escalateReason = `Out-of-hull total pan count (${pans} > 30 certified Q32 hull ceiling) — Escalate / Core Solve Required`;
-    } else if (doorMin > 18) {
-      escalateReason = `Out-of-hull door duty (${doorMin} min/hr > 18 min/hr certified hull) — Escalate / Core Solve Required`;
-    } else {
-      escalateReason = "Out-of-hull query outside certified 5D Q32 convex hull — Escalate / Core Solve Required";
-    }
+  const i = STUDIO_SNAP_IDX;
+  if (params.walkin_hot_pans > 30) return unavailableWalkIn("More than 30 pans exceeds model range.");
+  if (w.length < STUDIO_SNAPSHOT_LEN) {
+    return unavailableWalkIn("This engine does not report the actual load and observed crossings.");
   }
-
+  if (w[i.SUR_IN_DOMAIN] !== 1 || !w.subarray(37, 46).every(Number.isFinite) ||
+      !w.subarray(56, 60).every(Number.isFinite) || w[i.SUR_PEAK_BOX_DECIDEGF]! < 0) {
+    return unavailableWalkIn("Walk-in inputs or estimate unavailable for this pack.");
+  }
+  const first = w[i.SUR_STAGE1_MIN]!;
+  const second = w[i.SUR_STAGE2_MIN]!;
+  const complete = first >= 0 && second >= 0;
+  const effWavePans = w[i.SUR_EFFECTIVE_WAVE_PANS]!;
+  const timing = (n: number) => n === -1 ? "did not start" : n === -2 ? "unfinished at 8h" : "unresolved";
   return {
     schema_id: SURROGATE_SCHEMA_ID,
-    decision: inDomain ? "use_surrogate" : "escalate",
-    in_validity_domain: inDomain,
-    escalate_reason: escalateReason,
-    peak_box_air_decidegf: peakDecidegF,
-    stage1_135_to_70_min: stage1Min,
-    stage2_70_to_41_min: stage2Min,
-    peak_stage1_load_btu_hr: peakLoadBtu,
-    half_width_box_air_decidegf: hwBox,
-    half_width_stage1_min: hwStage1,
-    fda_box_air_pass: inDomain && fdaBoxPass,
-    fda_stage1_pass: inDomain && fdaStage1Pass,
+    decision: complete ? "use_surrogate" : "partial",
+    in_validity_domain: true,
+    escalate_reason: complete ? null : [
+      first < 0 ? `135→70°F ${timing(first)}` : "",
+      second < 0 ? `70→41°F ${timing(second)}` : "",
+    ].filter(Boolean).join(" · "),
+    wave: {
+      hot_pans_count: effWavePans, pan_depth_tenths_in: w[i.SUR_DEPTH_TENTHS_IN]!,
+      prechill_temp_decidegf: w[i.SUR_ENTRY_DECIDEGF]!, door_open_min_per_hr: w[i.SUR_DOOR_MIN_HR]!,
+      evap_capacity_btu_hr: w[i.SUR_EVAP_BTU_HR]!,
+    },
+    peak_box_air_decidegf: w[i.SUR_PEAK_BOX_DECIDEGF]!,
+    stage1_135_to_70_min: first >= 0 ? first : null,
+    stage2_70_to_41_min: second >= 0 ? second : null,
+    peak_stage1_load_btu_hr: w[i.SUR_PEAK_LOAD_BTU_HR]!,
+    half_width_box_air_decidegf: w[i.SUR_HW_BOX_DECIDEGF]!,
+    half_width_stage1_min: first >= 0 ? w[i.SUR_HW_STAGE1_MIN]! : null,
+    fda_box_air_pass: complete ? w[i.SUR_FDA_BOX_PASS] === 1 : null,
+    fda_stage1_pass: complete ? w[i.SUR_FDA_STAGE1_PASS] === 1 : null,
     effective_wave_pans: effWavePans,
   };
 }
@@ -468,7 +471,7 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
 /**
  * Load and probe the compiled 21-crate FrankenSim WASM engine from `/wasm-pkg/`.
  * Returns `null` (never throwing uncaught errors) if unavailable so the Studio
- * truthfully falls back to `Certified Surrogate [Reduced Rung]`.
+ * falls back to its own equations and shows `Page Model [Not Validated]`.
  */
 export async function loadStudioWasmAdapter(
   baseUrl?: string,

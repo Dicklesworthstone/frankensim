@@ -633,12 +633,12 @@ export class KitchenPhysicsEngine {
       airDensityKgM3 = climate.airDensityKgM3;
       iceHarvestDerate = climate.iceHarvestDerate;
 
-      const evapBtuHr = Math.max(9000, Math.min(18000, Math.round(12000 * (0.6 + 0.4 * (climate.r744Cop / 3.15)))));
+      const evapBtuHr = Math.round(12000 * (0.6 + 0.4 * (climate.r744Cop / 3.15)));
       surrogate = evaluateWalkInSurrogatePack({
         hot_pans_count: params.walkin_hot_pans ?? 25,
         pan_depth_tenths_in: (params.pan_depth_in ?? 4) * 10,
         prechill_temp_decidegf: 1600,
-        door_open_min_per_hr: Math.max(2, Math.round(doorDutyFrac * 60)),
+        door_open_min_per_hr: Math.round(doorDutyFrac * 60),
         evap_capacity_btu_hr: evapBtuHr,
         staggered_t1_t0: (params.walkin_stagger_mode ?? 0) >= 0.5,
       });

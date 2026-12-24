@@ -7,6 +7,8 @@
 export type LabId = "stove" | "oven" | "cold" | "prep";
 
 export type LabOriginBadge =
+  | "Walk-in estimate"
+  | "Walk-in estimate unavailable"
   | "Core Solve [WASM]"
   | "Step refused [WASM]"
   | "Certified Surrogate [Reduced Rung]"
@@ -114,6 +116,19 @@ export interface OvenSnapshot {
   readonly fitted_params: readonly string[];
 }
 
+interface WalkInWave {
+  readonly pans: number;
+  readonly depthIn: number;
+  readonly entryF: number;
+  readonly doorMinPerHour: number;
+  readonly capacityBtuPerHour: number;
+  readonly stage1: number | string;
+  readonly stage2: number | string;
+  readonly peakF: number;
+  readonly widthF: number;
+  readonly loadBtuPerHour: number;
+}
+
 export interface WalkInSnapshot {
   readonly time_s: number;
   readonly box_air_c: number;
@@ -132,15 +147,8 @@ export interface WalkInSnapshot {
   readonly evap_glide_k?: number;
   readonly is_supercritical_co2?: boolean;
   readonly fldt_stub_avg_btu_hr?: number;
-  readonly surrogate_peak_air_f?: number;
-  readonly surrogate_peak_air_hw_f?: number;
-  readonly surrogate_stage1_min?: number;
-  readonly surrogate_peak_load_btu_hr?: number;
-  readonly surrogate_out_of_domain?: boolean;
-  readonly opt_pan_depth_in?: number;
-  readonly opt_t1_waves?: number;
-  readonly opt_t0_waves?: number;
-  readonly opt_peak_air_ub_f?: number;
+  readonly requested?: WalkInWave;
+  readonly portion?: WalkInWave;
   readonly pan_slice_temps_c?: readonly number[];
 }
 

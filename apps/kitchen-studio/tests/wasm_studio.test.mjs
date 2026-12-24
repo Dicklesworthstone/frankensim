@@ -138,12 +138,12 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
 
     const bus = new ParamBus();
     const engine = new KitchenPhysicsEngine("fast-casual-v1", null, "surrogate");
-    assert.equal(engine.getOriginReport().badge, "Certified Surrogate [Reduced Rung]");
+    assert.equal(engine.getOriginReport().badge, "Page Model [Not Validated]");
 
     const origin = engine.attachWasmKernel(adapter);
     assert.equal(origin.badge, "Core Solve [WASM]");
     assert.equal(origin.wasmExportVerified, true);
-    assert.equal(adapter.schema_version(), 2);
+    assert.ok([2, 3].includes(adapter.schema_version()));
     assert.ok(adapter.getEngineInfo().includes("GRI-Mech 3.0"));
 
     for (const arch of KITCHEN_ARCHETYPES) {
@@ -221,9 +221,21 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
     const bus = new ParamBus();
 
     const btDiff = computeComparisonDiff("catering-commissary-v1", "walkin_btu_wall", bus.snapshot(), 45, 2700, adapter);
-    assert.equal(btDiff.baseline.walkinPass41F, false);
-    assert.equal(btDiff.candidate.walkinPass41F, true);
-    assert.ok(btDiff.deltaPeakWalkinF < -4.0);
+    assert.equal(btDiff.baseline.walkinPass41F, null);
+    if (adapter.schema_version() === 2) {
+      assert.equal(btDiff.candidate.walkinPass41F, null);
+      assert.equal(btDiff.deltaPeakWalkinF, null);
+      assert.match(btDiff.candidate.surrogate.escalate_reason, /actual load/);
+    } else {
+      const a = btDiff.baseline.surrogate;
+      const b = btDiff.candidate.surrogate;
+      assert.equal(a.decision, "partial");
+      assert.equal(a.stage2_70_to_41_min, null);
+      assert.equal(b.decision, "use_surrogate");
+      assert.deepEqual(b.wave, { ...a.wave, hot_pans_count: 13, pan_depth_tenths_in: 20 });
+      assert.equal(b.fda_box_air_pass, b.peak_box_air_decidegf + b.half_width_box_air_decidegf <= 410);
+      assert.ok(btDiff.deltaPeakWalkinF < -4.0);
+    }
 
     const fuelDiff = computeComparisonDiff("michelin-brigade-v1", "gas_vs_induction", bus.snapshot(), 45, 2700, adapter);
     assert.ok(fuelDiff.deltaRtuCoolingKw < -2.0);
