@@ -62,17 +62,17 @@ export async function render(root, route) {
     'section.hero-intro',
     null,
     h('p.eyebrow', null, 'frankensim.org/kitchen-tests/ · Public Engineering Verification'),
-    h('h1', null, 'Commercial kitchen physics, ', h('em', null, 'graded honestly'), ' against raw SI reality'),
+    h('h1', null, 'How well do ', h('em', null, 'kitchen simulations'), ' match measurements?'),
     h(
       'p.lede',
       null,
-      'Every appliance, vessel, food medium, and service shift is composed from first-principles conservation laws — never fitted answers. ',
-      'Every badge below is recomputed directly from committed kitchengrade receipts against a strict and a loose ruler (the loose one decides pass or fail, the strict one inside or mixed), three mandatory null baselines, and zero-tolerance red grader refusals.'
+      `Explore ${t.scenarios_graded || 0} graded scenarios across the ${idx.families.length} families below. `,
+      'Open a family to compare errors with simpler models, inspect measurement limits, or download its data. Ungraded families list what is still missing.'
     ),
     h(
       'div.actions',
       null,
-      h('a.btn.primary', { href: '#/exemplars' }, `3D Kitchen Exemplars (${t.exemplars_total || 5})`),
+      h('a.btn.primary', { href: '#/exemplars' }, `3D Kitchen Exemplars (${t.exemplars_total || 0})`),
       h('a.btn', { href: '#/method' }, 'How we grade (KQ0–KQ4)'),
       h('a.btn', { href: '#/shift' }, `Full-kitchen shifts (${t.shifts_total || 0})`),
       h('a.btn', { href: '#/decisions' }, 'Decisions notebook'),

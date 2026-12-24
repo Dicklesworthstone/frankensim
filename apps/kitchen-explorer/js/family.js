@@ -8,6 +8,7 @@
 // (7) timeline: Commits, beads, ASTM/ASHRAE/Datta/Atkins citations & V&V corpus rows
 
 import {
+  DATA,
   h,
   getJSON,
   fmt,
@@ -19,7 +20,7 @@ import {
   refusalBanner,
   kqLadder,
 } from './store.js';
-import { rulerBar, traceCompareChart, signedDiffChart, historyChart, nullMarginBars } from './charts.js';
+import { rulerBar, traceCompareChart, signedDiffChart, historyChart, hasBaselineComparison, nullMarginBars } from './charts.js';
 
 let currentTitle = 'Family';
 export function title() {
@@ -41,9 +42,13 @@ export async function render(root, route) {
   currentTitle = doc.title || route.id;
   const activeTab = TABS.some(([id]) => id === route.tab) ? route.tab : 'status';
   const v = doc.verdict || {};
+  const summaries = (doc.receipts_latest || []).filter((r) =>
+    r.receipt_sha256_verified && r.conservation?.passed && !(r.refusals || []).length &&
+    r.verdict !== 'refused' && hasBaselineComparison(r.null_baselines)
+  );
   const counts = {
     status: (doc.unknowns || []).length,
-    compare: (doc.comparisons || []).length,
+    compare: (doc.comparisons || []).length || summaries.length,
     grades: (doc.receipts_latest || []).length,
     history: doc.receipts_all_count || 0,
     qualification: ((doc.qualification && doc.qualification.claims) || []).length,
@@ -64,7 +69,13 @@ export async function render(root, route) {
       h('span', null, doc.section),
       chip(doc.wave, 'wave')
     ),
-    h('div.titlerow', null, h('h1', null, doc.title), badge(v.badge, v.label)),
+    h(
+      'div.titlerow',
+      null,
+      h('h1', null, doc.title),
+      badge(v.badge, v.label),
+      h('a.btn.small', { href: DATA + `families/${encodeURIComponent(doc.id)}.json`, download: true }, 'Download family data (JSON)')
+    ),
     v.hand_authored_badge_overridden
       ? h(
           'div.note.warn',
@@ -94,7 +105,7 @@ export async function render(root, route) {
   let body;
   if (activeTab === 'status') body = renderStatusTab(doc);
   else if (activeTab === 'compare') {
-    const res = renderCompareTab(doc, route.item);
+    const res = renderCompareTab(doc, route.item, summaries);
     body = res.node;
     cleanup = res.cleanup;
   } else if (activeTab === 'grades') body = renderGradesTab(doc);
@@ -192,18 +203,61 @@ function renderStatusTab(doc) {
   );
 }
 
-// ------------------------------------------------------------------ Tab 2: Lock-step Compare
-function renderCompareTab(doc, selectedKey) {
+function verdictChip(verdict) {
+  return chip(verdict, verdict === 'verified-inside' ? 'in' : verdict === 'verified-loose-only' ? 'near' : 'out');
+}
+
+// ------------------------------------------------------------------ Tab 2: Compare
+function sampleTable(rec) {
+  if (!rec.comparison_samples?.length) return empty('No matching measurement pairs are available.');
+  return h('div.tablewrap', null, h(
+    'table.samples',
+    { 'aria-label': `Measurements and simulation for ${rec.scenario_id}` },
+    h('thead', null, h('tr', null,
+      ['Quantity', 'Measured', 'Simulated'].map((label) => h('th', { scope: 'col' }, label))
+    )),
+    h('tbody', null, rec.comparison_samples.map((s) => {
+      const quantity = s.time_s == null
+        ? rec.metrics.find((m) => m.name === s.metric)?.label || s.metric
+        : `Temperature at ${s.time_s} s`;
+      const digits = s.unit === 'kWh' ? 4 : 2;
+      return h('tr', null,
+        h('th', { scope: 'row' }, quantity, ' (', s.unit === 'pct' ? '%' : s.unit, ')'),
+        h('td.num', null, fmt.num(s.measured, digits)),
+        h('td.num', null, fmt.num(s.simulated, digits))
+      );
+    }))
+  ));
+}
+
+function renderCompareTab(doc, selectedKey, summaries) {
   const comps = doc.comparisons || [];
   if (!comps.length) {
     return {
       node: h(
         'div.panel',
         null,
-        h('h2', null, 'Lock-step physical vs. simulated compare'),
-        empty(
-          'No synchronized thermocouple, IR, scale, power-meter, or 4K occupancy traces are committed for this family yet. Once Wave 1–3 measurements land, press 1 / 2 to toggle Simulation vs Measured traces in lock-step.'
-        )
+        h('h2', null, 'Measurements, simulations and baseline errors'),
+        h('p', null, summaries.some((r) => r.comparison_samples?.length)
+          ? 'Tables show the observations used for grading. Temperatures are shown only at the reported times.'
+          : 'No synchronized measurement and simulation traces are published for this family.'),
+        summaries.length
+          ? h('p', null, 'These scenario summaries show normalized composite error. Shorter bars mean less error. To beat a baseline, FrankenSim must have lower primary and composite errors. Each chart has its own scale.')
+          : empty('No complete baseline comparisons are available.'),
+        summaries.map((rec) => h(
+          'section',
+          null,
+          h('div.titlerow', null,
+            h('h3', { style: { overflowWrap: 'anywhere' } }, rec.scenario_id),
+            chip(rec.partition, rec.partition === 'holdout' ? 'in' : 'na'),
+            verdictChip(rec.verdict)
+          ),
+          sampleTable(rec),
+          nullMarginBars(rec.null_baselines)
+        )),
+        (doc.receipts_latest || []).length
+          ? h('a.btn.small', { href: link('family', doc.id, 'grades') }, 'See individual measurements and grading limits')
+          : h('a.btn.small', { href: link('family', doc.id, 'status') }, 'See limits and missing measurements')
       ),
       cleanup: null,
     };
@@ -416,7 +470,7 @@ function renderGradesTab(doc) {
         h('h3', null, rec.scenario_id),
         chip(rec.qualification_tier, 'wave'),
         chip(rec.partition, rec.partition === 'holdout' ? 'in' : 'na'),
-        chip(rec.verdict, rec.verdict === 'verified-inside' ? 'in' : rec.verdict === 'verified-loose-only' ? 'near' : 'out'),
+        verdictChip(rec.verdict),
         h('span.small.mono.muted', null, `git ${String(rec.render_git_sha || '').slice(0, 10)}`)
       ),
       isRefused

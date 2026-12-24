@@ -305,39 +305,47 @@ export function historyChart(historyGroups) {
   return s('svg.chart', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Longitudinal grading progression' }, kids);
 }
 
+const baselineNames = ['static_nameplate', 'lumped_const_h', 'fldt_stub_v0'];
+
+export function hasBaselineComparison(baselines) {
+  const candidate = baselines?.static_nameplate;
+  const error = (v) => Number.isFinite(v) && v >= 0;
+  return baselineNames.every((name) => {
+    const r = baselines?.[name];
+    return typeof r?.beaten === 'boolean' &&
+      error(r.null_primary_error) && error(r.null_composite_error) &&
+      error(r.candidate_primary_error) && error(r.candidate_composite_error) &&
+      r.candidate_primary_error === candidate.candidate_primary_error &&
+      r.candidate_composite_error === candidate.candidate_composite_error;
+  });
+}
+
 /** Three-null normalized composite error comparison bars (lower is better). */
 export function nullMarginBars(nullBaselines) {
-  if (!nullBaselines) return null;
-  const rows = [
-    ['static-nameplate', nullBaselines.static_nameplate],
-    ['lumped-const-h', nullBaselines.lumped_const_h],
-    ['fldt-stub-v0', nullBaselines.fldt_stub_v0],
-  ].filter(([, r]) => r && typeof r.null_composite_error === 'number' && Number.isFinite(r.null_composite_error));
-  if (!rows.length) return null;
-
-  const rawCand = rows[0][1].candidate_composite_error;
-  const candComp = typeof rawCand === 'number' && Number.isFinite(rawCand) ? Math.max(0, rawCand) : 0;
-  const maxErr = Math.max(candComp, ...rows.map(([, r]) => Math.max(0, r.null_composite_error)), 1e-6) * 1.15;
+  if (!hasBaselineComparison(nullBaselines)) return null;
+  const rows = baselineNames.map((name) => [name.replaceAll('_', '-'), nullBaselines[name]]);
+  const candComp = nullBaselines.static_nameplate.candidate_composite_error;
+  const maxErr = Math.max(candComp, ...rows.map(([, r]) => r.null_composite_error)) || 1;
   const W = 540;
-  const L = 135;
-  const R = 64;
+  const L = 124;
+  const R = 164;
   const rowH = 26;
   const H = 16 + rowH * (rows.length + 1);
-  const barW = (v) => {
-    const safe = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
-    return Math.max(2, ((W - L - R) * Math.min(safe, maxErr)) / maxErr);
-  };
+  const barW = (v) => (v / maxErr) * (W - L - R);
 
   const kids = [];
-  const items = [['FrankenSim candidate', candComp, true, 'var(--sim)'], ...rows.map(([name, r]) => [name, r.null_composite_error, r.beaten, r.beaten ? 'var(--gray)' : 'var(--refusal)'])];
+  const items = [['FrankenSim', candComp, true, 'var(--sim)'], ...rows.map(([name, r]) => [name, r.null_composite_error, r.beaten, r.beaten ? 'var(--gray)' : 'var(--refusal)'])];
+  const descriptions = [];
   items.forEach(([label, val, ok, fill], idx) => {
     const y0 = 10 + idx * rowH;
+    const value = `${fmt.num(val, 2)}×${idx > 0 ? (ok ? ' (beaten)' : ' (NOT beaten)') : ''}`;
+    descriptions.push(`${label} ${value}`);
     kids.push(
       s('text.axis', { x: L - 8, y: y0 + 15, 'text-anchor': 'end' }, label),
-      s('rect', { x: L, y: y0 + 4, width: barW(val || 0), height: 14, rx: 3, fill }),
-      s('text.axis', { x: L + barW(val || 0) + 6, y: y0 + 15 }, `${fmt.num(val, 2)}x${idx > 0 ? (ok ? ' (beaten)' : ' (NOT beaten)') : ''}`)
+      s('rect', { x: L, y: y0 + 4, width: barW(val), height: 14, rx: 3, fill }),
+      s('text.axis', { x: L + barW(val) + 6, y: y0 + 15 }, value)
     );
   });
 
-  return s('svg.chart', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Three mandatory null baseline error comparison' }, kids);
+  return s('svg.chart', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Normalized composite error, ' + descriptions.join(', ') }, kids);
 }

@@ -572,6 +572,52 @@ class KitchenExplorerBuildAndPublishTests(unittest.TestCase):
         # A null baseline the model fails to beat still forces off.
         self.assertEqual(judge(1.59, beats_all=False), ("failed-null-baseline", "off"))
 
+    def test_scenario_verdict_uses_each_metric_and_requires_complete_comparisons(self) -> None:
+        def grade(payload: dict[str, Any]) -> tuple[str, str]:
+            rec = builder.parse_and_recompute_receipt(seal_receipt(payload), 1, "grade.jsonl")
+            return rec["verdict"], builder.judge_family([rec], None)["badge"]
+
+        payload = make_receipt_payload("gas-ranges-and-woks", "rulers")
+        first, second = payload["metrics"]
+        first.update(strict_ruler=None, loose_ruler=None)
+        self.assertEqual(grade(payload), ("verified-loose-only", "mixed"))
+        second.update(strict_ruler=None, loose_ruler=None)
+        self.assertEqual(grade(payload), ("no-ruler", "ungraded"))
+        second.update(loose_ruler=0.2)
+        self.assertEqual(grade(payload), ("verified-loose-only", "mixed"))
+        first.update(strict_ruler=0.1)
+        self.assertEqual(grade(payload), ("outside", "mixed"))
+        payload["null_baselines"] = make_nulls(0.45, 0.52, beats_all=False)
+        self.assertEqual(grade(payload), ("outside", "off"))
+        payload["conservation"]["energy_residual_rel"] = 0.01
+        self.assertEqual(grade(payload), ("conservation-failed", "off"))
+
+        for key in ("metrics", "conservation", "null_baselines"):
+            payload = make_receipt_payload("gas-ranges-and-woks", key)
+            payload[key] = None
+            self.assertEqual(grade(payload), ("refused", "off"), key)
+        for error in (None, -1, 0.01):
+            payload = make_receipt_payload("gas-ranges-and-woks", "bad-baseline")
+            payload["null_baselines"]["fldt_stub_v0"]["candidate_composite_error"] = error
+            self.assertEqual(grade(payload), ("refused", "off"), error)
+
+    def test_compare_uses_only_matching_fryer_measurements(self) -> None:
+        reader = builder.SourceReader(REPO_ROOT, "HEAD", None)
+        path = "data/kitchens/grades/commercial-deep-fryers/receipt.jsonl"
+        cases = {r["scenario_id"]: r for r in builder.load_receipts_for_path(reader, path)}
+        preheat = cases["f1361-electric-fryer-17kw-50lb"]
+        samples = builder.comparison_samples(reader, preheat)
+        self.assertEqual([s["time_s"] for s in samples], [0.0, 385.2])
+        self.assertAlmostEqual(samples[1]["measured"], 445.3722222)
+        self.assertAlmostEqual(samples[1]["simulated"], 447.6227520)
+        idle = cases["f1361-electric-fryer-17kw-50lb-idle"]
+        energy, = builder.comparison_samples(reader, idle)
+        self.assertEqual(energy["unit"], "kWh")
+        self.assertAlmostEqual(energy["measured"], 444000 / 3600000)
+        self.assertEqual(builder.comparison_samples(reader, {**idle, "reference_sha256": "0" * 64}), [])
+        idle["metrics"][0]["candidate_error"] = 0.0
+        self.assertEqual(builder.comparison_samples(reader, idle), [])
+
     def test_build_git_mode_strictly_reads_committed_ref(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

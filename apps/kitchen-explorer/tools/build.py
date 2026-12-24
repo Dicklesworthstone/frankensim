@@ -628,29 +628,24 @@ def recompute_null_baselines(nb: Any, refusals: list[dict[str, str]]) -> dict[st
         return None
     out: dict[str, Any] = {}
     all_beaten = True
+    candidate = None
     for key in ("static_nameplate", "lumped_const_h", "fldt_stub_v0"):
         row = nb.get(key)
         if not isinstance(row, dict):
-            all_beaten = False
-            out[key] = None
-            continue
+            refusals.append({"code": "NonFiniteOrInvalidInput", "detail": f"missing or malformed baseline {key}"})
+            return None
         np_err = row.get("null_primary_error")
         cp_err = row.get("candidate_primary_error")
         nc_err = row.get("null_composite_error")
         cc_err = row.get("candidate_composite_error")
-        if not all(is_finite_number(v) for v in (np_err, cp_err, nc_err, cc_err)):
-            all_beaten = False
-            out[key] = {
-                "null_primary_error": round_opt(np_err),
-                "candidate_primary_error": round_opt(cp_err),
-                "primary_margin": None,
-                "null_composite_error": round_opt(nc_err),
-                "candidate_composite_error": round_opt(cc_err),
-                "composite_margin": None,
-                "beaten": False,
-            }
-            continue
+        if not all(is_finite_number(v) and v >= 0 for v in (np_err, cp_err, nc_err, cc_err)):
+            refusals.append({"code": "NonFiniteOrInvalidInput", "detail": f"invalid error in baseline {key}"})
+            return None
         np_f, cp_f, nc_f, cc_f = float(np_err), float(cp_err), float(nc_err), float(cc_err)
+        if candidate is not None and candidate != (cp_f, cc_f):
+            refusals.append({"code": "NonFiniteOrInvalidInput", "detail": f"inconsistent candidate errors in {key}"})
+            return None
+        candidate = (cp_f, cc_f)
         p_margin = np_f - cp_f
         c_margin = nc_f - cc_f
         # Candidate must strictly beat null on BOTH primary and composite error.
@@ -695,8 +690,15 @@ def parse_and_recompute_receipt(raw_line: str, line_no: int, path_hint: str) -> 
         refusals.append({"code": "ReceiptTamperDetected", "detail": sha_err or "receipt SHA-256 verification failed"})
 
     conservation = recompute_conservation(parsed.get("conservation"), refusals)
-    metrics = [recompute_metric(m, refusals) for m in (parsed.get("metrics") or []) if isinstance(m, dict)]
+    raw_metrics = parsed.get("metrics")
+    if not isinstance(raw_metrics, list) or not all(isinstance(m, dict) for m in raw_metrics):
+        refusals.append({"code": "NonFiniteOrInvalidInput", "detail": "malformed metric list"})
+        raw_metrics = []
+    metrics = [recompute_metric(m, refusals) for m in raw_metrics]
     null_baselines = recompute_null_baselines(parsed.get("null_baselines"), refusals)
+    # A refused run may stop before the measurements or baseline comparisons exist.
+    if not refusals and (not metrics or conservation is None or null_baselines is None):
+        refusals.append({"code": "NonFiniteOrInvalidInput", "detail": "grade requires measurements, conservation and three baselines"})
 
     # Recompute scenario-level verdict purely from raw numbers (NEVER trusting parsed["verdict"]).
     strict_in = sum(1 for m in metrics if m["inside_strict"] is True)
@@ -705,24 +707,22 @@ def parse_and_recompute_receipt(raw_line: str, line_no: int, path_hint: str) -> 
     loose_out = sum(1 for m in metrics if m["inside_loose"] is False)
     no_ruler_count = sum(1 for m in metrics if m["inside_strict"] is None and m["inside_loose"] is None)
 
-    has_red_refusal = len(refusals) > 0
-    cons_failed = conservation is not None and not conservation["passed"]
-    nulls_failed = null_baselines is not None and not null_baselines["beats_all_three"]
-
-    if has_red_refusal:
+    # Match kitchengrade's scenario verdict order, independently of the family tally.
+    results = {m["ruler_verdict"] for m in metrics}
+    if refusals:
         recomputed_verdict = "refused"
-    elif cons_failed:
+    elif not conservation["passed"]:
         recomputed_verdict = "conservation-failed"
-    elif nulls_failed:
-        recomputed_verdict = "failed-null-baseline"
-    elif (strict_in + strict_out == 0) and (loose_in + loose_out == 0):
-        recomputed_verdict = "no-ruler"
-    elif loose_out > 0 or (strict_out > 0 and loose_in + loose_out == 0):
+    elif "outside" in results:
         recomputed_verdict = "outside"
-    elif strict_out > 0:
+    elif not null_baselines["beats_all_three"]:
+        recomputed_verdict = "failed-null-baseline"
+    elif results == {"inside"}:
+        recomputed_verdict = "verified-inside"
+    elif results & {"loose-only", "inside"}:
         recomputed_verdict = "verified-loose-only"
     else:
-        recomputed_verdict = "verified-inside"
+        recomputed_verdict = "no-ruler"
 
     return {
         "schema": RECEIPT_SCHEMA,
@@ -840,6 +840,8 @@ def judge_family(latest_receipts: list[dict[str, Any]], status: dict[str, Any] |
         elif loose == "off" or strict in (None, "inside"):
             badge = loose
         else:
+            badge = "mixed"
+        if badge == "inside" and any(r["verdict"] != "verified-inside" for r in latest_receipts):
             badge = "mixed"
 
     overridden = hand_badge is not None and str(hand_badge).lower() != badge
@@ -998,6 +1000,67 @@ def latest_by_scenario(receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [by_sid[k] for k in sorted(by_sid)]
 
 
+def comparison_samples(reader: SourceReader, rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Show only the numeric pairs from a matching public grade request, never its free text."""
+    cmd = rec["command"]
+    if rec["refusals"] or len(cmd) < 3 or cmd[:2] != ["kitchengrade", "grade"]:
+        return []
+    path = str(cmd[2])
+    match = re.fullmatch(r"(data/kitchens/references/[a-z0-9-]+)/requests/([a-z0-9.-]+)\.request\.json", path)
+    if not match or match[2] != rec["scenario_id"]:
+        return []
+    req = reader.read_json(path)
+    if not isinstance(req, dict) or req.get("schema") != "frankensim-kitchen-grade-request-v1":
+        return []
+    if any(req.get(k) != rec[k] for k in ("family", "scenario_id", "render_git_sha", "qualification_tier")):
+        return []
+    for field, digest, folder in (("reference_path", "reference_sha256", ""),
+                                  ("holdout_manifest", "holdout_manifest_sha256", "manifests/")):
+        rel = str(req.get(field))
+        if not re.fullmatch(r"\.\./" + folder + r"[a-z0-9.-]+\.json", rel):
+            return []
+        source = reader.read_bytes(f"{match[1]}/{rel[3:]}")
+        if not source or hashlib.sha256(source).hexdigest() != rec[digest]:
+            return []
+
+    # Same unit conversions as kitchengrade::compute_errors_for_bundle.
+    scalars = {
+        "energy_kwh": ("energy_j", 1 / 3_600_000),
+        "production_capacity_kg_h": ("production_rate_kg_s", 3600),
+        "cooking_efficiency_pct": ("cooking_efficiency_pct", 1),
+        "capture_exhaust_cfm": ("capture_exhaust_m3_s", 60 / 0.3048**3),
+    }
+    samples = []
+    for metric in rec["metrics"]:
+        name = metric["name"]
+        if name not in scalars and name != "core_rmse_c":
+            continue
+        try:
+            ref, sim = req["reference"], req["candidate"]
+            if name == "core_rmse_c":
+                a, b = ref["core_temp_k"], sim["core_temp_k"]
+                times, measured, model = a["timestamps_s"], a["values"], b["values"]
+                if not (a["unit"] == b["unit"] == "K" and times == b["timestamps_s"] and
+                        len(times) == len(measured) == len(model) > 0 and
+                        all(is_finite_number(t) for t in times) and all(x < y for x, y in zip(times, times[1:]))):
+                    return []
+                factor = 1
+            else:
+                key, factor = scalars[name]
+                times, measured, model = [None], [ref["scalars"][key]], [sim["scalars"][key]]
+        except (KeyError, TypeError):
+            return []
+        if not all(is_finite_number(v) and v >= 0 for v in (*measured, *model)):
+            return []
+        error = math.hypot(*(x - y for x, y in zip(measured, model))) / math.sqrt(len(times)) * factor
+        if round_opt(error) != metric["candidate_error"] or metric["unit"] != METRIC_META[name][1]:
+            return []
+        for t, x, y in zip(times, measured, model):
+            samples.append({"metric": name, "time_s": t, "unit": metric["unit"],
+                            "measured": x * factor, "simulated": y * factor})
+    return samples
+
+
 def read_family_asset(reader: SourceReader, fid: str, filename: str) -> Any | None:
     for prefix in (f"data/kitchens/families/{fid}", f"data/kitchens/descriptions/{fid}", f"data/kitchens/grades/{fid}"):
         path = f"{prefix}/{filename}"
@@ -1114,6 +1177,8 @@ def build_site(
         receipt_path = f"data/kitchens/grades/{fid}/receipt.jsonl"
         receipts = load_receipts_for_path(reader, receipt_path)
         latest_recs = latest_by_scenario(receipts)
+        for rec in latest_recs:
+            rec["comparison_samples"] = comparison_samples(reader, rec)
         verdict = judge_family(latest_recs, status)
         null_margins = summarize_null_margins(latest_recs)
         fam_claims = claims_by_family.get(fid, [])

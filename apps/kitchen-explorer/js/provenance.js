@@ -1,6 +1,6 @@
 // Provenance view: parameter source tiers, calibration windows/expiries, git_sha,
 // receipt SHA-256 verification ledger, and explicit V&V corpus absence log.
-import { h, getJSON, badge, chip, link, empty } from './store.js';
+import { DATA, h, getJSON, badge, chip, link, empty } from './store.js';
 
 export function title() {
   return 'Provenance';
@@ -23,7 +23,13 @@ export async function render(root) {
         h(
           'p.lede',
           null,
-          'Every appliance family declares its anonymized Law V-L16 archetype ID, parameter source tier (measured, derived, estimated, or unverified-seed), calibration window and expiry, render commit SHA, and cryptographic receipt verification status.'
+          'Check which families have measurements, calibration dates and verified receipts. Missing entries indicate gaps in the published data.'
+        ),
+        h(
+          'div.actions',
+          null,
+          h('a.btn', { href: DATA + 'index.json', download: 'kitchen-index.json' }, 'Download family index (JSON)'),
+          h('a.btn', { href: DATA + 'provenance.json', download: 'kitchen-provenance.json' }, 'Download provenance (JSON)')
         )
       ),
       h(
