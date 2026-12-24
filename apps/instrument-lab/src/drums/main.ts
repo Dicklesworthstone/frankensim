@@ -796,13 +796,15 @@ function bandTable(rows:[string,Float32Array][]){
   }
   return table;
 }
-/** Repeat just this impact on two grids. No earlier ringing, foot or hand load. */
+/** Repeat just this impact on two grids, without earlier ringing. */
 function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButtonElement){
   const box=document.createElement("details"),title=document.createElement("summary"),note=document.createElement("p");
   const action=document.createElement("button"),status=document.createElement("p"),result=document.createElement("div");
   box.id="gridTrial";box.hidden=true;title.textContent="Compare this strike on a finer grid";
   status.role="status";action.type="button";
-  box.append(title,note,action,status,result);
+  const pedal=document.createElement("label"),keep=document.createElement("input");
+  keep.type="checkbox";
+  box.append(title,pedal,note,action,status,result);
   let worker:Worker|undefined,timer=0;
   function stop(message:string){
     if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
@@ -810,15 +812,25 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   }
   function clear(){box.hidden=true;stop("");result.replaceChildren();}
   l.clearTrial=clear;
-  function show(hit:Hit){
+  function show(hit:Hit,load:number|undefined){
     clear();box.hidden=false;
     const {piece,pair}=hit;
-    const name=piece==="snare"?"Snare, wires "+(l.panel.wires?"on":"off"):piece==="hihat"?"Open hi-hat":names[piece];
+    const hat=piece==="hihat",held=hat?load??0:0;
+    keep.checked=held>0;
+    pedal.hidden=!keep.checked;
+    pedal.replaceChildren(keep,` Keep the pedal at ${unit(held,"N")}`);
+    const name=piece==="snare"?"Snare, wires "+(l.panel.wires?"on":"off"):names[piece];
     const medium=l.station==="kit"?"":` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`;
-    note.textContent=`${name}${medium} · ${hit.v.toFixed(2)} m/s${pair?" · two pads":""}. Both start at rest with no hand or pedal pressure. The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
+    const describe=()=>{
+      stop("");result.replaceChildren();
+      const start=!hat?"Both start at rest without hand pressure.":keep.checked?"Both pairs settle under that load before the strike.":
+        load===undefined?"The pedal moved, so both pairs start open.":"Both pairs start open.";
+      note.textContent=`${name}${medium} · ${hit.v.toFixed(2)} m/s${pair?" · two pads":""}. ${start} The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
+    };
+    keep.onchange=describe;describe();
     action.onclick=()=>{
       if(worker){stop("Stopped.");return;}
-      try{worker=l.compare(hit);}catch(e){stop(String(e));return;}
+      try{worker=l.compare(hit,keep.checked?held:0);}catch(e){stop(String(e));return;}
       result.replaceChildren();action.textContent="Stop comparison";status.textContent="Starting…";
       timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
       worker.onerror=e=>stop(e.message||"Could not start the comparison.");
@@ -881,7 +893,7 @@ function hear(station:Station,l:LiveSet){
   bands.hidden=true;
   l.heard=(hit,pressure,load,snapshot)=>{
     const p=hit.piece,show=l.latest===hit;
-    if(show){impact.show(hit,snapshot);offer(hit);trial.show(hit);}
+    if(show){impact.show(hit,snapshot);offer(hit);trial.show(hit,load);}
     const plate=!hollow(p),hat=p==="hihat";
     // Only the hi-hat and snare remember a previous strike on the kit.
     if(!show&&station==="kit"&&!hat&&p!=="snare")return;

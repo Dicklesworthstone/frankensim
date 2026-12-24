@@ -146,6 +146,19 @@ test("grid comparison starts both solves at rest with the same two contacts and 
   }
 });
 
+test("both comparison grids settle under the captured pedal load without touching the live pair", async () => {
+  const k = await kit();
+  for (const initialForceN of [36, 0]) {
+    await k.send({ type: "compare", piece: "hihat", cards: {}, scale: 5, finer: 2,
+      hihatPedal: { initialForceN }, reduction: { slowestClockHz: 24000 }, x: .16, y: 0, v: 2 });
+    const result = k.messages.at(-1);
+    assert.equal(result.type, "trial");
+    for (const { samples } of result.results) assert.equal(samples[0], Math.fround((100 + initialForceN) * .005));
+    assert.equal(k.live!.pedal, 80);
+    assert.equal(k.live!.hits, 0);
+  }
+});
+
 test("a running worker receives both pads before it can step past the second one", async () => {
   for (const frame of [512, 1]) {
     const k = await kit({ aheadFrames: 30000, waitForInput: true, gain: undefined, hihatPedal: undefined });

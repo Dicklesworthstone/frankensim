@@ -48,7 +48,7 @@
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
 //   {type:'strike', x, y, speed, frame?, takeId?, second?:{x,y,offset}}   metres, m/s, offset in samples after contact
-//   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, ...}  isolated worker only
+//   {type:'compare', piece, scale, finer, reduction, x, y, v, pair?, hihatPedal?, ...}  isolated worker only
 //       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
 //                    Multiple contacts of one stroke share the id and the first contact's onset.
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
@@ -305,14 +305,15 @@ function build(name, scales, gasRecord, materials, gasSources, hihatPedal, refus
 }
 
 // Run one isolated gesture on a private worker, without a live clock, skipped
-// samples or a monitor correction. Both instruments start unloaded, at rest.
+// samples or a monitor correction. Settle the same pedal load independently
+// on each grid, before either plate is struck. No earlier ringing is copied.
 async function compareGrids(m) {
   await init({ module_or_path: m.compiled ?? await fetch(new URL('./engine_bg.wasm', import.meta.url)) });
   const results = [], sensitivity = pressureGain();
   for (const [scale, reduction] of [[m.scale, m.reduction], [m.finer, {}]]) {
     const grid = results.length;
     post({ type: 'building', grid });
-    const p = makePiece(m.piece, scale, m.gasRecord, undefined, undefined, undefined, m.description, m.cards, reduction);
+    const p = makePiece(m.piece, scale, m.gasRecord, undefined, undefined, m.hihatPedal, m.description, m.cards, reduction);
     try {
       const samples = new Float32Array(24000);
       let peak = 0, next = 0;

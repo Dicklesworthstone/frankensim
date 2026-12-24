@@ -315,13 +315,14 @@ export class LiveSet{
   }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
-  compare(hit:Hit){
+  compare(hit:Hit,pedalN:number){
     const {piece,x,y,v,pair,frame}=hit;
     // Keep the wire settling and cavity assembly small enough for one browser.
     const finer=vessel(piece)?1.2:piece.startsWith("tom-")?1.4:piece==="snare"?4:2;
     const w=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"compare-grids"});
     try{
       w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,
+        hihatPedal:piece==="hihat"?{initialForceN:pedalN}:undefined,
         pair:pair&&{x:pair.x,y:pair.y,v:pair.v,at:pair.frame-frame}});
       return w;
     }catch(e){w.terminate();throw e;}
