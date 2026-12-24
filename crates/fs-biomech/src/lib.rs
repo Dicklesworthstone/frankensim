@@ -11,3 +11,4 @@ pub mod press;
 pub mod pulp;
 pub mod respiration;
 pub mod rocker;
+pub mod vibration;

@@ -268,3 +268,32 @@ the three discrete updates. G3 checks, on a flat plate and with no music,
 that a load cycle dissipates only through the relaxing part and that a
 constant load creeps to the relaxed depth. The spring-return control in
 `flexion` uses this force. Other callers adopt it after replay checks.
+
+## Vibrating contact
+
+`vibration` is the load that soft tissue puts on a small body shaken
+against it. A massage head, a bone-conduction transducer, a stethoscope
+bell and lips on a vibrating blade all move a patch of tissue a few
+millimetres wide. At hundreds of hertz the tissue carries off shear
+waves, which the body feels as added mass and resistance.
+
+`SoftMedium` is a nearly incompressible Kelvin–Voigt solid: density
+(kg/m³), shear modulus (Pa) and shear viscosity (Pa s).
+`SoftMedium::sphere` is Oestreicher's closed form (1951,
+doi:10.1121/1.1906828) for a rigid sphere bonded inside the medium,
+without compression waves. `SoftMedium::patch` is half of that load for
+the sphere whose equator has the area of the patch. Both return a `Load`:
+force in phase with the velocity (N s/m) and with the acceleration (kg).
+A mass below zero is a net spring.
+
+`FOREARM_SKIN` and `THIGH_SKIN` are human skin measured in vivo with
+crawling shear waves at 200 to 400 Hz (Saavedra et al. 2022,
+doi:10.1109/ACCESS.2022.3166514). Use above 400 Hz extrapolates that fit.
+
+G1 tests compare the load with Stokes' drag on a slow sphere, with the
+drag and added mass of a sphere oscillating in a viscous fluid (Landau and
+Lifshitz) and with Kelvin's spring for a sphere pushed in an elastic gel.
+G0 checks that skin only takes energy from 1 to 800,000 rad/s, G3 that a
+wider patch moves more tissue. The half-space step is
+an approximation: it ignores surface waves and slip at the edge. Nothing
+here describes muscle tone, preload or a layered skin.
