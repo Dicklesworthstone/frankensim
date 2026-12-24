@@ -638,7 +638,7 @@ pub fn orient3d_sos(pa: [f64; 3], pb: [f64; 3], pc: [f64; 3], pd: [f64; 3], idx:
         if parity > 0 { sign } else { sign.flip() }
     };
     for m in 1..=3 {
-        let s = moment_coeff_sign(&q, &v, m);
+        let s = moment_coeff_filter(&q, &v, m).unwrap_or_else(|| moment_coeff_sign(&q, &v, m));
         if s != 0 {
             return apply(s);
         }
@@ -661,6 +661,47 @@ fn sort4_by_index<T: Copy>(mut rows: [(u64, T); 4]) -> ([(u64, T); 4], i32) {
         }
     }
     (rows, parity)
+}
+
+/// The sign that [`moment_coeff_sign`] gives, where plain floating point
+/// proves it; `None` where it does not, and there the exact sum decides.
+/// Almost every tie of a box-like part ends here: its points lie on a few
+/// flat faces.
+///
+/// With the differences from the last row, `e = qᵢ − q₃` and `w = vᵢ − v₃`
+/// (small integers, exact), the determinant is `det(e + κw)`, so over the
+/// cyclic `(i, j, k)`
+///
+/// `C₁ = Σ wᵢ·(eⱼ × eₖ)` and `C₂ = Σ eᵢ·(wⱼ × wₖ)`.
+///
+/// Error: a term passes at most 5 roundings (two differences, their product,
+/// the subtraction, the last product) and the sum of nine at most 8 more, so
+/// the result is within `γ₁₃` of the sum of absolute values. The bound used
+/// is `32ε` of the computed sum of absolute values, which also covers the
+/// 13 roundings in that sum. Products that underflow lose at most `2⁻¹⁰⁷⁵`
+/// each; the floor on `size` keeps that far below the bound. A value that is
+/// not finite fails the comparison.
+fn moment_coeff_filter(q: &[[f64; 3]; 4], v: &[[f64; 3]; 4], m: usize) -> Option<i32> {
+    let from_last = |rows: &[[f64; 3]; 4]| -> [[f64; 3]; 3] {
+        core::array::from_fn(|i| core::array::from_fn(|k| rows[i][k] - rows[3][k]))
+    };
+    let (e, w) = (from_last(q), from_last(v));
+    let (one, two) = match m {
+        1 => (&w, &e),
+        2 => (&e, &w),
+        _ => return None,
+    };
+    let (mut sum, mut size) = (0.0f64, 0.0f64);
+    for i in 0..3 {
+        let (a, b) = (two[(i + 1) % 3], two[(i + 2) % 3]);
+        for x in 0..3 {
+            let (y, z) = ((x + 1) % 3, (x + 2) % 3);
+            let (plus, minus) = (a[y] * b[z], a[z] * b[y]);
+            sum += one[i][x] * (plus - minus);
+            size += one[i][x].abs() * (plus.abs() + minus.abs());
+        }
+    }
+    (size > 1e-290 && sum.abs() > 32.0 * EPS * size).then(|| if sum > 0.0 { 1 } else { -1 })
 }
 
 /// The sign of the `κᵐ` coefficient of `det(qᵢ + κ·vᵢ, 1)`, computed EXACTLY.
@@ -982,6 +1023,61 @@ mod tests {
             orient3d_sos(q[1], q[0], q[2], q[3], [1, 0, 2, 3]),
             s3.flip()
         );
+    }
+
+    /// G0: wherever floating point decides a tie, it gives the exact sign; and
+    /// it does decide the ties of a finned plate.
+    #[test]
+    fn a_tie_decided_in_floating_point_has_the_exact_sign() {
+        let v: [[f64; 3]; 4] = core::array::from_fn(|j| {
+            let s = (j + 1) as f64;
+            [s, s * s, s * s * s]
+        });
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut pick = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        // Sizes of a plate with ten fins in metres, then the same so small
+        // that the products of two lie below the normal numbers.
+        let sizes = [
+            0.0, 0.0015, 0.0025, 0.005, 0.0085, 0.01, 0.017, 0.0185, 0.0255, 0.035, 0.05, 0.1,
+        ];
+        for (scale, least) in [(1.0, 5000), (-3.7, 5000), (1e-155, 0)] {
+            let (mut ties, mut decided) = (0, 0);
+            while ties < 6000 {
+                let (axis, level) = (pick(3), sizes[pick(sizes.len())]);
+                let q: [[f64; 3]; 4] = core::array::from_fn(|_| {
+                    let mut at: [f64; 3] = core::array::from_fn(|_| sizes[pick(sizes.len())]);
+                    at[axis] = level;
+                    at.map(|x| x * scale)
+                });
+                assert_eq!(orient3d(q[0], q[1], q[2], q[3]), Sign::Zero);
+                ties += 1;
+                for m in 1..=2 {
+                    if let Some(sign) = moment_coeff_filter(&q, &v, m) {
+                        assert_eq!(sign, moment_coeff_sign(&q, &v, m), "C{m} of {q:?}");
+                        decided += usize::from(m == 1);
+                    }
+                }
+            }
+            assert!(decided >= least, "scale {scale}: {decided} of {ties}");
+        }
+        // The corners of a square in this order have C₁ = 0, and only the
+        // exact sum can say so.
+        let square = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        assert_eq!(moment_coeff_sign(&square, &v, 1), 0);
+        assert_eq!(moment_coeff_filter(&square, &v, 1), None);
+        // Beyond the range of the numbers nothing is claimed.
+        let huge = square.map(|row| row.map(|x| x * 1e200));
+        assert_eq!(moment_coeff_filter(&huge, &v, 1), None);
     }
 
     #[test]

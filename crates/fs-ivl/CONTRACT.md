@@ -151,7 +151,10 @@ mechanism and is likewise absent from the production dependency graph.
   2D term-by-term; 3D as the exact sign of the leading κ-coefficient of a
   moment-curve perturbation `pᵢ + κ·(sᵢ, sᵢ², sᵢ³)` (consistent — moment-curve
   points are always in general position), antisymmetry supplied by sort-by-index
-  parity. Public predicate boundaries reject non-finite coordinates and panic
+  parity. The first two coefficients are first tried in floating point with a
+  proven error bound (13 roundings, bound 32ε); only a sum inside the bound is
+  evaluated exactly, so the sign is the exact one either way.
+  Public predicate boundaries reject non-finite coordinates and panic
   before returning a sign if their filter or exact tail leaves the finite
   certified arithmetic domain.
 
@@ -385,7 +388,10 @@ rejections. Reimplementations must pass the golden-hash case bit-for-bit.
   earlier projection cascade was NOT antisymmetric under swaps involving the
   4th point (bead wa8i V1) and has been replaced.
 - Predicate throughput: only stage-A filter rates are measured; the exact
-  tail is Vec-based and deliberately unoptimized (cold path).
+  tail is Vec-based and deliberately unoptimized (cold path). The tie-break of
+  `orient3d_sos` is not cold for box-like parts, so it has a floating-point
+  stage of its own: before that stage, about 60 % of the time of meshing a
+  plate with ten fins went there (debug build, one 15 s sample, 2026-12-23).
 - No quad-double (dd suffices for current oracles; recorded on 6ys.12).
 - No SIMD lanes: scalar everywhere v1 (correctness-over-lanes, per plan).
 - The structured EFT/interval bridge is a fixed, cheap G0 seam check. It does
