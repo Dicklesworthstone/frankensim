@@ -513,6 +513,154 @@ frankensim --json explain "$run" "$out/slabs.db" | jq -e '
          (.pmma_heat_rate - 0.38 | fabs) < 1e-12)'
 ```
 
+### Compare nylon moisture states and acetal stock
+
+At 23 °C the unreinforced injection moulding grades have two discrete
+ISO 527 tensile moduli. Each ISO 899-1 creep modulus applies only to the
+conditioned sample at 1,000 h with a strain ceiling of 0.5%.
+
+| Producer sheet | Polymer | Dry (GPa) | Conditioned (GPa) | Conditioned creep (GPa) |
+| --- | --- | ---: | ---: | ---: |
+| [Ultramid B3S](https://download.basf.com/p1/8a8081c57fd4b609017fd636717a3e69/en/ULTRAMID%253Csup%253E%25C2%25AE%253Csup%253E_B3S#page=2) | PA6 | 3.5 | 1.2 | 1.1 |
+| [Ultramid A3K](https://download.basf.com/p1/8a8082587fd4b608017fd64108ab6d3b/en/ULTRAMID%25C2%25AE_A3K#page=2) | PA66 | 3.0 | 1.1 | 0.7 |
+
+`source-moisture-condition` is a code. Use 1 for producer dry and 2 for
+conditioned. The sheets give no time since moulding or measured water
+fraction for these tests. The codes do not support interpolation, and a
+single creep reading cannot predict relaxation or service life.
+
+Keep the separate absorption measurements on their own mass basis.
+[ISO 62 §7.1](https://law.resource.org/pub/us/cfr/ibr/inc/iso/iso.0062.2008.pdf#page=12)
+normally expresses water uptake relative to the initial dry mass.
+BASF describes its method as similar to ISO 62. At 23 °C and 50% relative
+humidity the sheets give equilibrium uptake ranges of 2.6–3.4% for B3S
+and 2.5–3.1% for A3K. [Ensinger's POM-C sheet](https://www.ensinger-online.com/modules/public/sheet/createsheet.php?FILENAME=TECAFORM_AH_natural_0.PDF&FL=0&SID=1344&ZOOM=1.2)
+reports water uptake at 23 °C of 0.05% after 24 h and 0.10% after 96 h
+on discs about 50 mm across and 13 mm thick. None of these values sets
+the water content of a tensile or thermal specimen.
+
+```sh
+xtask matdb-catalog --pack basf-ultramid-b3s --property tensile-modulus \
+  --at source-grade-ultramid-b3s=1 --at temperature=296.15 \
+  --at source-pressure-known=0 --at source-moisture-condition=1
+xtask matdb-catalog --pack basf-ultramid-a3k --property tensile-creep-modulus \
+  --at source-grade-ultramid-a3k=1 --at temperature=296.15 \
+  --at source-pressure-known=0 --at source-moisture-condition=2 \
+  --at source-test-duration=3600000 --at source-strain-cap=0.005
+```
+
+The [three-slab assembly](../examples/assemblies/nylon_acetal_slabs.fsim)
+uses code 0 for both nylons because the producer gives one density, heat
+capacity and conductivity without specifying moisture. The
+[TECAFORM AH natural](../data/matdb/seed-v1/ensinger-tecaform-ah-natural/properties.tsv)
+specimens are unfilled, machined POM-C stock. Their temperature and moisture
+are unspecified, including for the 2.8 GPa tensile modulus at 1 mm/min.
+The comparison holds each conductivity fixed for the same 1 K gradient and
+geometry as the PET example. Check the three heat rates against `k A ΔT / L`.
+
+```sh
+out=$(mktemp -d)
+for grade in basf-ultramid-b3s basf-ultramid-a3k ensinger-tecaform-ah-natural
+do
+  xtask matdb-pack --manifest "data/matdb/seed-v1/$grade/manifest.tsv" \
+    --material-state "$grade" solid "$grade" 0 --out "$out/$grade.fsmcdpk"
+done
+run=$(frankensim --json run examples/assemblies/nylon_acetal_slabs.fsim "$out/slabs.db" \
+  --analysis stationary --materials "$out/basf-ultramid-b3s.fsmcdpk" \
+  --materials "$out/basf-ultramid-a3k.fsmcdpk" --materials "$out/ensinger-tecaform-ah-natural.fsmcdpk" |
+  jq -er 'select(.checker == "pass") | .run')
+frankensim --json explain "$run" "$out/slabs.db" | jq -e '
+  .probe_series.probes | map({key: .name, value: .final}) | from_entries |
+  select(.["stationary.residual_norm"] == 0 and
+         (.pa6_heat_rate - 0.66 | fabs) < 1e-12 and
+         (.pa66_heat_rate - 0.66 | fabs) < 1e-12 and
+         (.pom_heat_rate - 0.78 | fabs) < 1e-12)'
+```
+
+### Compare printed coupons in three-point bending
+
+The [PLA request](../examples/material-discovery/prusament-pla-mk3-flexure.json)
+and [PETG request](../examples/material-discovery/prusament-petg-mk3-flexure.json)
+select printed coupons from an Original Prusa i3 MK3. Both use 0.20 mm
+layers, two perimeters, no top or bottom skins and 100% rectilinear infill.
+The nozzle and bed temperatures differ by resin. Orientation 0 is horizontal
+and 1 is the producer's vertical xz build.
+
+For an illustrative simply supported beam, take a 64 mm span, 10 mm width,
+4 mm thickness and a 1 N central load. The [small-deflection formula](https://ocw.mit.edu/courses/2-001-mechanics-materials-i-fall-2006/e5a0d036c217b7c10b335ab17b56dcad_lec21.pdf#page=3)
+`δ = P L³ / (48 E I)` uses `I = b h³ / 12`. Use the selected ISO 178
+flexural modulus for this bending direction. The deflections are calculated
+from the nominal moduli, independent of the reported strength.
+
+| Printed coupon | Horizontal modulus (GPa) | Vertical xz modulus (GPa) | Horizontal δ (mm) | Vertical xz δ (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| [Prusament PLA](https://www.prusa3d.com/file/370474/prusament-pla-technical-data-sheet.pdf#page=2) | 3.1 | 3.2 | 0.03303 | 0.03200 |
+| [Prusament PETG](https://www.prusa3d.com/file/3464616/prusament-petg-technical-data-sheet.pdf#page=2) | 1.7 | 1.6 | 0.06024 | 0.06400 |
+
+The following uses the CLI's SI values and converts Pa to N/mm².
+Changing the orientation to 0.5 or the layer height to 0.30 mm leaves
+no complete candidate. The published spreads do not establish a ranking
+between orientations. Conditioning and void fraction are unknown. This
+static calculation excludes self-weight, creep and shear deformation.
+The bending data do not determine an elastic tensor, printed density or heat flow.
+
+```sh
+out=$(mktemp -d)
+for resin in pla petg
+do
+  grade="prusament-$resin-mk3-printed-2022"
+  xtask matdb-pack --manifest "data/matdb/seed-v1/$grade/manifest.tsv" \
+    --out "$out/$grade.fsmatpk"
+  for direction in 0 1
+  do
+    request=$(mktemp "$out/request.XXXXXXXX")
+    jq --arg d "$direction" '(.domain.axes[] | select(.name == "print-orientation").value) = $d' \
+      "examples/material-discovery/prusament-$resin-mk3-flexure.json" >> "$request"
+    frankensim --json discover "$request" "$out/$grade.fsmatpk" |
+      jq -e --arg d "$direction" '
+        .candidates[] | select(.status == "complete") |
+        (.properties[] | select(.name == "flexural-modulus").lower_si / 1e6) as $E |
+        {pack, direction: $d, deflection_mm: (1 * 64*64*64 / (4 * $E * 10 * 4*4*4))}'
+  done
+done
+```
+
+### Heat flow across printed plates
+
+[Baraboi, Șova and Năstase, Table 4](https://doi.org/10.3390/ma19132793)
+reports different specimens from the MK3 bending coupons. These 200 mm square
+plates were printed flat on a Bambu Lab A1 with 0.12 mm layers, 10 perimeters
+and 100% rectilinear infill at ±45°. The heat flowed normal to the layers.
+The two packs keep the effective conductivity separate from a local material
+law. Neither the void fraction nor the mean test temperature was reported.
+
+| Grade | Density (kg/m³) | Mean thickness (mm) | Drop (K) | Measured flux (W/m²) | Effective conductivity (W/(m·K)) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Bambu PLA Basic](../data/matdb/seed-v1/bambu-pla-basic-a1-plate/manifest.tsv) | 1240 | 10.19 | 10.21 | 260.4 | 0.267 ± 0.011 |
+| [Formfutura PETG ReFill](../data/matdb/seed-v1/formfutura-petg-a1-plate/manifest.tsv) | 1270 | 10.14 | 9.77 | 279.8 | 0.290 ± 0.012 |
+
+The reported half-widths use a coverage factor of 2 (approximately 95%).
+Multiplying flux by thickness in metres and dividing by the temperature
+drop gives 0.25989 and 0.29040 W/(m·K). Both fall inside the published
+intervals. The packs retain the authors' central values.
+
+```sh
+xtask matdb-catalog --pack bambu-pla-basic-a1-plate --property effective-thermal-conductivity \
+  --at source-grade-bambu-pla-basic=1 --at source-print-profile-a1-xy-cross-ply=1 \
+  --at layer-height=0.00012 --at infill-fraction=1 --at flow-ratio=0.98 \
+  --at nozzle-temperature=493.15 --at bed-temperature=338.15 --at plate-thickness=0.01019 \
+  --at source-void-fraction-known=0 --at source-test-temperature-known=0 \
+  --at source-moisture-condition-known=0 --at source-pressure-known=0 \
+  --at source-ghp-through-thickness=1 --at source-ghp-temperature-difference=10.21
+```
+
+Run `scripts/e2e/material_sources.sh --polymers --run` for the three
+focused tests. They reopen nine stored packs, check units and supported
+states (G0/G3), compare five slab heat rates and four beam deflections
+with the analytical solutions (G1), and check the two measured plate
+intervals (G2). The beam test also checks that cancellation preserves
+the last accepted displacement.
+
 ## Size and populated records
 
 Sizes are logical file-content bytes, not filesystem allocation, Git object size, remote build cache size, or compressed size. MB means 1,000,000 bytes; MiB means 1,048,576 bytes.

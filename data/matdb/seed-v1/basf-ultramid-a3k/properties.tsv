@@ -1,0 +1,35 @@
+frankensim.matdb-source.v1
+observation	moulding	Ultramid A3K uncoloured, unreinforced PA66 injection moulding grade	BASF 2026-02 p. 2, typical values at 23 °C	ISO 1183 density and DIN 52612-1 conductivity. No method specified for heat capacity. Code 0 means no moisture state reported for these values. Pressure, flow orientation, lot, additive composition and statistical uncertainty are unspecified. No transfer to reinforced or coloured variants.
+scalar	density	moulding	density	1130	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	source_grade_ultramid_a3k	1	1	1
+validity	density	temperature	296.15	296.15	K
+validity	density	source_moisture_condition	0	0	1
+validity	density	source_pressure_known	0	0	1
+scalar	conductivity	moulding	thermal_conductivity	0.33	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	source_grade_ultramid_a3k	1	1	1
+validity	conductivity	temperature	296.15	296.15	K
+validity	conductivity	source_moisture_condition	0	0	1
+validity	conductivity	source_pressure_known	0	0	1
+scalar	capacity	moulding	specific_heat_capacity	1700	J/kg/K	constant
+uncertainty	capacity	unstated	-	-	-	-
+validity	capacity	source_grade_ultramid_a3k	1	1	1
+validity	capacity	temperature	296.15	296.15	K
+validity	capacity	source_moisture_condition	0	0	1
+validity	capacity	source_pressure_known	0	0	1
+observation	tension	Ultramid A3K uncoloured, unreinforced PA66 injection moulding grade	BASF 2026-02 p. 2, ISO 527-1/-2 modulus and ISO 899-1 creep at 23 °C	Code 1 is producer dry and 2 conditioned. Neither the time after moulding nor a measured water fraction is given. The speed for yield stress does not specify the modulus speed. Flow orientation, pressure and statistical uncertainty are unstated. Creep is a separate conditioned reading at 1000 h under a reported strain ceiling of 0.5%. No dry creep value, humidity interpolation, relaxation law or isotropic stiffness tensor follows.
+curve	modulus	tension	tensile_modulus	source_moisture_condition	1	MPa	1:3000,2:1100	tabulated
+uncertainty	modulus	unstated	-	-	-	-
+validity	modulus	source_grade_ultramid_a3k	1	1	1
+validity	modulus	temperature	296.15	296.15	K
+validity	modulus	source_moisture_condition	1	2	1
+validity	modulus	source_pressure_known	0	0	1
+scalar	creep	tension	tensile_creep_modulus	700	MPa	constant
+uncertainty	creep	unstated	-	-	-	-
+validity	creep	source_grade_ultramid_a3k	1	1	1
+validity	creep	temperature	296.15	296.15	K
+validity	creep	source_moisture_condition	2	2	1
+validity	creep	source_pressure_known	0	0	1
+validity	creep	duration	3600000	3600000	s
+validity	creep	strain_cap	0.005	0.005	1

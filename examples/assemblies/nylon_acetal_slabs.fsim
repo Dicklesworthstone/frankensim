@@ -1,0 +1,36 @@
+(assembly "nylon_acetal_slabs"
+  (version 1) (units "SI") (seed 0x707)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 296.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
+  (part "pa6" :kind solid :geometry (box 0.005m 0.1m 0.1m)
+    :material "basf-ultramid-b3s"
+    :query-at (source-grade-ultramid-b3s 1 temperature 296.15K
+               source-moisture-condition 0 source-pressure-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (part "pa66" :kind solid :geometry (box 0.005m 0.1m 0.1m)
+    :material "basf-ultramid-a3k"
+    :query-at (source-grade-ultramid-a3k 1 temperature 296.15K
+               source-moisture-condition 0 source-pressure-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (part "pom" :kind solid :geometry (box 0.005m 0.1m 0.1m)
+    :material "ensinger-tecaform-ah-natural"
+    :query-at (source-grade-tecaform-ah-natural 1 source-temperature-known 0
+               source-moisture-condition-known 0 source-pressure-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "pa6_hot" :part "pa6" :port "a" :history (constant 296.65K))
+  (source "pa6_cold" :part "pa6" :port "b" :history (constant 295.65K))
+  (source "pa66_hot" :part "pa66" :port "a" :history (constant 296.65K))
+  (source "pa66_cold" :part "pa66" :port "b" :history (constant 295.65K))
+  (source "pom_hot" :part "pom" :port "a" :history (constant 296.65K))
+  (source "pom_cold" :part "pom" :port "b" :history (constant 295.65K))
+  (probe "pa6_heat_rate" :kind field-quantity :target "pa6"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "pa66_heat_rate" :kind field-quantity :target "pa66"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "pom_heat_rate" :kind field-quantity :target "pom"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+)

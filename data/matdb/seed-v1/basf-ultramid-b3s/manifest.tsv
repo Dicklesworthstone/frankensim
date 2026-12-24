@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	basf-ultramid-b3s
+redistribution	permitted	Selected numerical facts with attribution and original notes only. No licence to the producer's document, text, artwork or layout is claimed.
+citation	BASF SE, Ultramid B3S product information, September 2026, p. 2, https://download.basf.com/p1/8a8081c57fd4b609017fd636717a3e69/en/ULTRAMID%253Csup%253E%25C2%25AE%253Csup%253E_B3S#page=2 . Grade classification in BASF Ultramid (PA) product brochure, B injection moulding grades, https://download.basf.com/p1/8a8081c57fd4b609017fdf6d619b22dc/en/Ultramid%3Csup%3E%C2%AE%3Csup%3E_%28PA%29_%E2%80%92_Product_Brochure_Brochure_English.pdf . Accessed 2026-12-23.
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	basf-ultramid-b3s	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	tensile_modulus	tensile-modulus	dimensional
+property	tensile_creep_modulus	tensile-creep-modulus	dimensional
+axis	source_grade_ultramid_b3s	source-grade-ultramid-b3s	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_moisture_condition	source-moisture-condition	dimensional
+axis	source_pressure_known	source-pressure-known	dimensional
+axis	duration	source-test-duration	dimensional
+axis	strain_cap	source-strain-cap	dimensional

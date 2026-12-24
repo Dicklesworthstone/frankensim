@@ -1,0 +1,27 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    { "name": "flexural-modulus", "unit": "Pa", "kind": "dimensional" },
+    { "name": "flexural-strength", "unit": "Pa", "kind": "dimensional" }
+  ],
+  "models": [],
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      { "name": "source-grade-prusament-pla", "kind": "dimensional", "value": "1" },
+      { "name": "source-print-profile-mk3-slic3r140", "kind": "dimensional", "value": "1" },
+      { "name": "print-orientation", "kind": "dimensional", "value": "0" },
+      { "name": "layer-height", "kind": "dimensional", "value": "0.0002 m" },
+      { "name": "infill-fraction", "kind": "dimensional", "value": "1" },
+      { "name": "nozzle-temperature", "kind": "absolute-temperature", "value": "488.15 K" },
+      { "name": "bed-temperature", "kind": "absolute-temperature", "value": "333.15 K" },
+      { "name": "infill-print-speed", "kind": "dimensional", "value": "0.2 m/s" },
+      { "name": "source-test-temperature-known", "kind": "dimensional", "value": "0" },
+      { "name": "source-moisture-condition-known", "kind": "dimensional", "value": "0" },
+      { "name": "source-test-rate-known", "kind": "dimensional", "value": "0" },
+      { "name": "source-postprocessing-known", "kind": "dimensional", "value": "0" }
+    ]
+  },
+  "selection": "single-claim-only"
+}

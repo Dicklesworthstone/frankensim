@@ -1,0 +1,22 @@
+frankensim.matdb-manifest.v3
+pack_id	formfutura-petg-a1-plate
+redistribution	permitted	Selected measurements adapted to SI, with original condition notes. © 2026 the authors, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+citation	Dan-Radu Baraboi, Daniela Șova and Gabriel Năstase, Experimental Research on Heat Transfer Through 3D-Printed Plates: Implications for the Development of Smart Facades, Materials 19 (2026) 2793, sections 2.1–2.3 and 2.6, Tables 1, 2 and 4. https://doi.org/10.3390/ma19132793
+license	CC-BY-4.0
+source	formfutura-petg-a1-plate	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	conductivity	effective-thermal-conductivity	thermal-conductivity
+axis	grade	source-grade-formfutura-petg-refill	dimensional
+axis	profile	source-print-profile-a1-xy-cross-ply	dimensional
+axis	layer	layer-height	dimensional
+axis	infill	infill-fraction	dimensional
+axis	nozzle	nozzle-temperature	absolute-temperature
+axis	bed	bed-temperature	absolute-temperature
+axis	flow	flow-ratio	dimensional
+axis	thickness	plate-thickness	dimensional
+axis	void_known	source-void-fraction-known	dimensional
+axis	temp_known	source-test-temperature-known	dimensional
+axis	moisture_known	source-moisture-condition-known	dimensional
+axis	pressure_known	source-pressure-known	dimensional
+axis	normal	source-ghp-through-thickness	dimensional
+axis	drop	source-ghp-temperature-difference	temperature-difference

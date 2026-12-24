@@ -4,10 +4,10 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly REPO_ROOT
-readonly TEST_FILE="${REPO_ROOT}/xtask/tests/matdb_pack_cli.rs"
-readonly MATERIAL_SOURCE_HOST="$(uname -n)"
-readonly MATERIAL_SOURCE_GIT_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-readonly -a EXPECTED_TESTS=(
+MATERIAL_SOURCE_HOST="$(uname -n)"
+MATERIAL_SOURCE_GIT_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+readonly MATERIAL_SOURCE_HOST MATERIAL_SOURCE_GIT_HEAD
+readonly -a PACK_TESTS=(
   "g2_g3_redigitized_metal_source_bounds_reach_consumers"
   "common_material_acquisition::g1_g3_sourced_nasa9_mixture_reaches_duct_radiation_cavity"
   "common_material_acquisition::g2_g3_sourced_nasa9_species_match_janaf"
@@ -35,8 +35,22 @@ readonly -a EXPECTED_TESTS=(
   "common_material_acquisition::g1_g3_housing_polymers_source_card_slab"
 )
 
+if [[ "${1:-}" == --polymers ]]; then
+  shift
+  readonly TEST_SUITE=polymer_materials_followthrough
+  readonly -a EXPECTED_TESTS=(
+    reopened_slab_cards_keep_mechanical_and_thermal_moisture_states_separate
+    reopened_printed_coupons_drive_three_point_bending
+    reopened_printed_plates_reproduce_the_guarded_hot_plate_intervals
+  )
+else
+  readonly TEST_SUITE=matdb_pack_cli
+  readonly -a EXPECTED_TESTS=("${PACK_TESTS[@]}")
+fi
+readonly TEST_FILE="${REPO_ROOT}/xtask/tests/${TEST_SUITE}.rs"
+
 usage() {
-  printf 'usage: %s [--list|--check|--run]\n' "$0" >&2
+  printf 'usage: %s [--polymers] [--list|--check|--run]\n' "$0" >&2
 }
 
 list_cases() {
@@ -98,6 +112,13 @@ run() {
   if [[ -n "${MATDB_PACK_TEST_BIN:-}" ]]; then
     command=("$MATDB_PACK_TEST_BIN" --exact --test-threads=1 --show-output "${EXPECTED_TESTS[@]}")
     command_source="supplied-native-test-binary"
+  elif [[ "$TEST_SUITE" == polymer_materials_followthrough ]]; then
+    export RCH_REQUIRE_REMOTE=1
+    command=(timeout 3000 rch exec --require-remote --no-self-healing -- env \
+      "CARGO_TARGET_DIR=${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_test" \
+      cargo +nightly-2026-07-06 test --offline --locked -j 1 -p xtask --test "$TEST_SUITE" -- \
+      --exact --test-threads=1 --show-output "${EXPECTED_TESTS[@]}")
+    command_source="rch-required-remote-cargo"
   else
     export RCH_REQUIRE_REMOTE=1
     command=(rch exec --no-self-healing -- env \
@@ -143,6 +164,7 @@ run() {
   printf 'material source E2E failed; retained receipt: %s\n' "$output_dir" >&2
   tail -n 80 "${output_dir}/stdout.log"
   tail -n 80 "${output_dir}/stderr.log" >&2
+  if (( producer_exit != 0 )); then return "$producer_exit"; fi
   return 1
 }
 

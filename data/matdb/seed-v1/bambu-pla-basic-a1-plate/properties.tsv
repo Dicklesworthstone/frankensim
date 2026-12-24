@@ -1,0 +1,32 @@
+frankensim.matdb-source.v1
+observation	plate	Bambu Lab PLA Basic, monolithic 200 mm square plate	Baraboi et al. (2026), Table 4 measured density and steady Feutron 4110 guarded hot plate, ASTM C177	Filament dried 6 h at 45 °C before printing. Bambu Lab A1, flat XY, alternating ±45° rectilinear raster, 10 perimeters, 0.4 mm nozzle, 0.42 mm line width, outer/inner wall speeds 60/150 mm/s, travel 700 mm/s. Room near 23 °C during printing only. Finished moisture, pressure, mean test temperature and void fraction unknown. Density method and spread unspecified. Through-thickness effective conductivity includes layer interfaces. Expanded half-width with coverage factor 2 (approximately 95%, three repeats plus systematic uncertainty). At the reported 10.21 K drop the authors give 260.4 W/m². Rounded flux and mean thickness imply 0.25989 W/(m K), within the stated interval. No local, in-plane or transient law.
+scalar	density	plate	density	1240	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	grade	1	1	1
+validity	density	profile	1	1	1
+validity	density	layer	0.00012	0.00012	m
+validity	density	infill	1	1	1
+validity	density	nozzle	493.15	493.15	K
+validity	density	bed	338.15	338.15	K
+validity	density	flow	0.98	0.98	1
+validity	density	thickness	0.01019	0.01019	m
+validity	density	void_known	0	0	1
+validity	density	temp_known	0	0	1
+validity	density	moisture_known	0	0	1
+validity	density	pressure_known	0	0	1
+scalar	conductivity	plate	conductivity	0.267	W/m/K	constant
+uncertainty	conductivity	absolute	0.011	W/m/K	0.95	1
+validity	conductivity	grade	1	1	1
+validity	conductivity	profile	1	1	1
+validity	conductivity	layer	0.00012	0.00012	m
+validity	conductivity	infill	1	1	1
+validity	conductivity	nozzle	493.15	493.15	K
+validity	conductivity	bed	338.15	338.15	K
+validity	conductivity	flow	0.98	0.98	1
+validity	conductivity	thickness	0.01019	0.01019	m
+validity	conductivity	void_known	0	0	1
+validity	conductivity	temp_known	0	0	1
+validity	conductivity	moisture_known	0	0	1
+validity	conductivity	pressure_known	0	0	1
+validity	conductivity	normal	1	1	1
+validity	conductivity	drop	10.21	10.21	K
