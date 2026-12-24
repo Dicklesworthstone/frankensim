@@ -159,7 +159,9 @@ async function open(next:Feature,metal=edition){
     for(const saved of cache.keys())if(saved!==next.id&&saved!==next.id+"-gold")cache.delete(saved);
     const old=transport,same=feature===next&&old,at=same?old.position():0,on=!!old?.playing;
     transport=new Transport(loaded,sounds,place,report,fail);
-    if(old){transport.volume=old.volume;transport.mute=old.mute;transport.rate=same?old.rate:1;select("speed").value=String(transport.rate).replace(/^0\./,".");}
+    transport.volume=volume;
+    if(muted)transport.mute=true;
+    if(old){transport.rate=same?old.rate:1;select("speed").value=String(transport.rate).replace(/^0\./,".");}
     if(same){
       for(const p of same.silent)if(loaded.motions.has(p))transport.hush(p,true);
       if(same.loop&&same.loop.to<=transport.end)transport.setLoop(same.loop);
@@ -482,9 +484,11 @@ function attend(set:DrumSet,sample:number,eye:Camera){
 
 // --- playing the set
 let live:LiveSet|undefined,touch=1,padBar:HTMLElement|undefined,desk:HTMLElement|undefined;
+let volume=.85,muted=false;
+const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
 /** The last stroke in ordinary air or with the snare wires engaged. */
-const ordinary=new Map<Piece,Tone>();
+const ordinary=new Map<Piece,{tone:Tone;pressure:Float32Array}>();
 const struck=new Map<string,number>();
 /** What holds the second limb down: the key, or the fingers and the mouse by their number. */
 const holding=new Set<string|number>();
@@ -518,7 +522,9 @@ function techniqueBar(l:LiveSet){
   const connect=document.createElement("button");
   connect.id="drumMidi";connect.hidden=typeof navigator.requestMIDIAccess!=="function";
   connect.onclick=()=>{midiWanted=l.linked?false:undefined;l.connect();};
-  bar.append(options,rate,connect);return bar;
+  const sound=document.createElement("div");
+  sound.append(button("mute"),input("volume"));
+  bar.append(options,rate,sound,connect);return bar;
 }
 
 /** Sit down at one of the three stations; each solves only its own drums. */
@@ -607,7 +613,7 @@ function perform(station:Station,fill:Atmosphere=1){
   desk.append(timing(l),compared(station));
   byId("workspace").before(techniqueBar(l));byId("workspace").after(padBar);byId("panel").append(desk);
   view="set";tools();preparing();
-  void l.start(1.6*(transport?.volume??.7)).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
+  void l.start(liveLevel()).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
   if(midiWanted!==false)l.autoConnect();
 }
 /** Describe the running workers, including time lost after the samples leave them. */
@@ -672,23 +678,41 @@ function hear(station:Station,l:LiveSet){
   text.textContent=station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
     :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
     :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
-  desk!.append(canvas,text);
+  const review=document.createElement("div");
+  review.className="bodyTools";review.id="replayStrike";
+  const listen=(label:string,pressure:Float32Array)=>{
+    const b=document.createElement("button");b.type="button";
+    b.textContent=`Replay ${label} · ${(pressure.length/RATE).toFixed(2)} s`;
+    b.title="Hear the captured stroke at the current volume, including any samples missed in live play.";
+    pressed(b,false);
+    b.onclick=()=>{
+      l.replay(pressure,()=>pressed(b,false));
+      pressed(b,true);
+    };
+    return b;
+  };
+  desk!.append(canvas,text,review);
   l.heard=(p,pressure,frame)=>{
     const latest=l.latest,show=latest?.piece===p&&latest.frame===frame;
     if(!hollow(p)){
       if(!show)return;
       canvas.hidden=false;
       drawTone(canvas,{...toneOf(pressure,200,16000,240),peaks:[]});
+      review.replaceChildren(listen("strike",pressure));
       text.textContent=`${names[p]}: hundreds of tones, too close together for the ear to pick one as the pitch.`;return;
     }
     const tone=station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
     const off=p==="snare"&&!l.panel.wires;
     // A late result is still a valid reference for its own instrument.
-    if(l.atmosphere===1&&!off)ordinary.set(p,tone);
+    if(l.atmosphere===1&&!off)ordinary.set(p,{tone,pressure});
     if(!show)return;
     canvas.hidden=false;
     const root=tone.peaks[0],before=off||l.atmosphere!==1?ordinary.get(p):undefined;
-    drawTone(canvas,tone,before);
+    drawTone(canvas,tone,before?.tone);
+    const label=p==="snare"?(off?"wires off":"wires on"):station==="kit"?"strike":
+      l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
+    review.replaceChildren(listen(label,pressure));
+    if(before)review.append(listen(off?"wires on":"1 atm air",before.pressure));
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
     const name=p==="snare"?off?"Snare, wires off":"Snare, wires on":station==="kit"?names[p]:`${names[p]} · ${gas}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
@@ -701,6 +725,7 @@ function hear(station:Station,l:LiveSet){
 function leave(){
   const l=live;
   if(l&&midiWanted!==false)midiWanted=l.authorized?true:undefined;
+  document.querySelector("#recital .tempo")!.append(button("mute"),input("volume"));
   live=undefined;l?.dispose();padBar?.remove();desk?.remove();document.getElementById("technique")?.remove();padBar=desk=undefined;struck.clear();holding.clear();
   document.body.classList.remove("live");pressed(button("perform"),false);tools();report();
   button("perform").innerHTML='<svg><use href="#sticks"/></svg> Play the drums';
@@ -806,8 +831,16 @@ function wire(){
   button("restart").onclick=()=>{picked=undefined;t().seek(0);};
   input("seek").oninput=()=>{picked=undefined;t().seek(Number(input("seek").value));};
   select("speed").onchange=()=>{t().rate=Number(select("speed").value);};
-  button("mute").onclick=()=>{t().mute=!t().mute;};
-  input("volume").oninput=()=>{t().volume=(Number(input("volume").value)/100)**1.6;};
+  button("mute").onclick=()=>{
+    muted=!muted;pressed(button("mute"),muted);
+    if(transport)transport.mute=muted;
+    if(live)live.volume=liveLevel();
+  };
+  input("volume").oninput=()=>{
+    volume=(Number(input("volume").value)/100)**1.6;
+    if(transport)transport.volume=volume;
+    if(live)live.volume=liveLevel();
+  };
   button("loop").onclick=()=>{
     if(t().loop){t().setLoop(undefined);return;}
     const p=t().position(),from=clamp(p-RATE*.3,0,Math.max(0,t().end-2*RATE));

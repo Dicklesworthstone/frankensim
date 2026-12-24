@@ -126,6 +126,20 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
   };
 }
 
+test("a two-finger take includes the first 96 frames and both physical landings", async () => {
+  const k = await kit({ aheadFrames: 25000, waitForInput: true });
+  for (const frame of [512, 608]) {
+    await k.send({ type: "strike", frame, takeId: 512, x: 0, y: 0, speed: 2 });
+  }
+  k.clock();
+  const takes = k.messages.filter(m => m.type === "take");
+  assert.equal(takes.length, 1);
+  assert.equal(takes[0].id, 512);
+  assert.equal(takes[0].samples.length, 24000);
+  assert.notEqual(k.sample(607), k.sample(608));
+  for (const i of [0, 95, 96, 23999]) assert.equal(takes[0].samples[i], k.sample(512+i));
+});
+
 test("only common-pressure lanes use shared code, monitoring still receives engine bytes", async () => {
   const options = { piece: "kick", hihatPedal: undefined, compiled: {} };
   const common = await kit({ ...options, gain: undefined });

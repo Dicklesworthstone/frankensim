@@ -48,7 +48,8 @@
 //                    more once it rings than at its attack needs longer: the snare's wires touch the head
 //                    from ~85 ms after a stroke, and its steps then cost ~1.6x as much
 //   {type:'strike', x, y, speed, frame?, takeId?}   x, y metres from the centre, speed m/s
-//       takeId       a positive id to capture this live stroke until the next strike, rest or 0.5 s
+//       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
+//                    Multiple contacts of one stroke share the id and the first contact's onset.
 //   {type:'pedal', forceN, transitionSeconds, frame?} — same hi-hat rod, at an audio frame
 //   {type:'sequence', startFrame, loopFrames, events:[{offset, ...action}]}
 //   {type:'score', events:[{frame, ...action}], fromFrame?}   replace the score from this frame, or in full
@@ -392,8 +393,10 @@ self.onmessage = async (event) => {
             burst = null;
           } else {
             piece.strike(e.x, e.y, e.speed);
-            take = !handOver && e.takeId > 0
-              ? { id: e.takeId, at: 0, samples: take?.samples ?? new Float32Array(24000) } : null;
+            if (handOver || !(e.takeId > 0)) take = null;
+            else if (take?.id !== e.takeId) {
+              take = { id: e.takeId, at: 0, samples: take?.samples ?? new Float32Array(24000) };
+            }
             if (bursts && (fieldEvery !== Infinity || fieldFrames > 0)) burst = { frames: [], since: 0, frame: lane ? lane.frame : 0 };
           }
           if (fieldFrames > 0) fieldDue = 0; // show the mechanical command's first moment

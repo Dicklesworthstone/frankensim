@@ -96,6 +96,8 @@ export class LiveSet{
   private mix?:LiveMix;
   private context?:AudioContext;
   private master?:GainNode;
+  private monitor?:GainNode;
+  private stopReplay?:()=>void;
   private midi?:{target:{set:LiveSet;text:string};ports:ReturnType<typeof listenToMidi>};
   private readonly controllers=new Map<string,ReturnType<ReturnType<typeof technique>["input"]>>();
   private permission=0;
@@ -205,7 +207,8 @@ export class LiveSet{
     if(typeof WebAssembly.compileStreaming==="function")void kitEngine();
     await c.resume();
     if(this.closed)return;
-    const mix=this.mix=await createLiveMix(c,out);
+    const monitor=this.monitor=c.createGain();monitor.connect(out);
+    const mix=this.mix=await createLiveMix(c,monitor);
     if(this.closed){mix.dispose();return;}
     mix.onStats((_,delivered)=>{
       // Count actual missing samples at the speaker end, including
@@ -377,6 +380,7 @@ export class LiveSet{
     const kind=driveOf(piece,limb,input.twoPads),launch=prepare(kind,effort(kind,input.speed));
     const x=u*r.radius,y=v*r.radius,speed=launch.end.speed;
     if(!(speed>0))return;
+    this.stopReplay?.();
     const other=input.twoPads?secondPad(x,y,r.radius,frame):undefined;
     const send=(x:number,y:number,frame:number,takeId?:number)=>{
       if(score){
@@ -384,9 +388,8 @@ export class LiveSet{
         score.push(event);
       }else l.lane.strike(x,y,speed,frame,takeId);
     };
-    // Identify the spectrum by the stroke's onset on the shared clock,
-    // even when the second pad starts the capture two milliseconds later.
-    send(x,y,frame,other?undefined:frame);
+    // Both fingertips belong to the same capture, starting with the first touch.
+    send(x,y,frame,frame);
     if(other)send(other.x,other.y,other.frame,frame);
     const pair=other&&{piece,x:other.x,y:other.y,v:speed,t:other.frame/48000,frame:other.frame};
     this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,pair});
@@ -428,6 +431,39 @@ export class LiveSet{
     else this.press(this.away?0:holdLoad(this.station));
   }
   set volume(v:number){this.master?.gain.setTargetAtTime(v,this.context!.currentTime,.02);}
+  /** Replay the measured stroke in isolation. The engine keeps its clock and
+   * the live volume still applies. A new strike returns immediately to the kit. */
+  replay(samples:Float32Array,done:()=>void){
+    const c=this.context,level=this.monitor?.gain,out=this.master;
+    if(!c||!level||!out||this.closed||!samples.length){done();return;}
+    this.stopReplay?.();
+    const source=c.createBufferSource(),fade=c.createGain();
+    source.buffer=c.createBuffer(1,samples.length,48000);
+    source.buffer.getChannelData(0).set(samples);
+    source.connect(fade).connect(out);
+    const start=c.currentTime+.005,end=start+source.buffer.duration;
+    level.setTargetAtTime(0,c.currentTime,.001);
+    fade.gain.setValueAtTime(1,Math.max(start,end-.005));
+    fade.gain.linearRampToValueAtTime(0,end);
+    const finish=()=>{
+      if(this.stopReplay!==stop)return;
+      this.stopReplay=undefined;
+      level.setTargetAtTime(1,c.currentTime,.001);
+      done();
+    };
+    const stop=()=>{
+      if(this.stopReplay!==stop)return;
+      const now=c.currentTime;
+      fade.gain.cancelScheduledValues(now);
+      fade.gain.setTargetAtTime(0,now,.001);
+      source.stop(now+.005);
+      finish();
+    };
+    this.stopReplay=stop;
+    source.onended=()=>{source.disconnect();fade.disconnect();finish();};
+    source.start(start);
+    if(c.state!=="running")void c.resume().catch(stop);
+  }
   /** Pieces whose sound has just had gaps, because this computer solves them more slowly than they sound. */
   get slow(){const now=performance.now();return [...this.lanes].filter(([,l])=>l.ready&&now-l.gap<GAP_SHOWN_MS).map(([p])=>names[p]);}
   dress(set:DrumSet){
@@ -472,6 +508,7 @@ export class LiveSet{
       ||[...this.forces.values(),...this.wrists.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){
+    this.stopReplay?.();
     this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
     for(const l of this.lanes.values())l.lane.dispose();
     this.mix?.dispose();void this.context?.close();

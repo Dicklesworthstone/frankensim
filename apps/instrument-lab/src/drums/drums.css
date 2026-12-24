@@ -53,6 +53,13 @@ body.live #vectors{visibility:hidden}
 #comparison td:last-child{text-wrap:balance}
 #desk #midi:empty{display:none}
 #tone{width:100%;height:150px;flex:none}
+#replayStrike{flex:0 0 auto}
+#replayStrike:empty{display:none}
+#replayStrike button{flex:1;color:var(--brass);border-color:#785f3c;padding-inline:7px}
+#replayStrike button+button{color:#9adbea;border-color:#476b76}
+#replayStrike button::before{content:"";border:5px solid transparent;border-right:0;border-left:8px solid currentColor}
+#replayStrike button:hover,#replayStrike button[aria-pressed=true]{background:#273337;border-color:currentColor}
+#replayStrike button[aria-pressed=true]::before{border:0;width:9px;height:10px;background:linear-gradient(90deg,currentColor 25%,transparent 25% 38%,currentColor 38% 62%,transparent 62% 75%,currentColor 75%)}
 #pads output{font:12px var(--mono);color:var(--brass);min-width:58px}
 body.live :is(#views,#features,#recital,.mast,footer){display:none}
 #desk #bearing{font:12px/1.4 var(--mono);color:#a6e0d5;font-variant-numeric:tabular-nums}
@@ -60,6 +67,8 @@ body.live :is(#views,#features,#recital,.mast,footer){display:none}
 #technique{padding:12px 0 14px;flex-wrap:wrap;gap:10px 20px}
 #technique>div{background:#141b1d;border:1px solid var(--rule);border-radius:11px;padding:3px}
 #technique button{padding:6px 14px;min-height:36px;font-size:14px}
+#technique #mute{padding:0}
+#technique #volume{display:block;margin-inline:2px 10px}
 #technique #drumMidi{margin-left:auto;border-color:#776244;color:var(--brass)}
 #technique label{font-size:13px;color:var(--dim)}
 #technique output{color:var(--brass);min-width:52px;font:12px var(--mono)}
@@ -92,7 +101,10 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   body.live #panel{order:2;display:block}
 }
 @media(max-width:680px){
-  #technique>div{flex:1 1 100%;gap:1px}
+  #technique>div[role=group]{flex:1 1 100%;gap:1px}
+  #technique>div:has(#volume){flex:1 1 120px}
+  #technique #mute{flex:none}
+  #technique #volume{flex:1;min-width:48px}
   #technique button{flex:1;padding-inline:6px;font-size:13px}
   #technique #drumMidi{flex:0 0 auto;font-size:12px}
   #technique{gap:5px 8px;padding:6px 0}
