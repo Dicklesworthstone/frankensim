@@ -42,13 +42,19 @@ test("G2 · the flow at the lips and at the rim follows from the stored pressure
   const takes = process.env.TRUMPET_TAKES, take = JSON.parse(readFileSync(join(takes, "silver", "index.json"))), { phases, places, reach, step } = take, bore = readBore(readFileSync(join(takes, "device.txt"), "utf8"));
   const chain = places.map(([part, x], i) => ({ part, x, i })).filter(q => q.part === "chain"), fields = take.sample.fields.length + take.bell.modes.length, w = 4 + fields;
   const b = gunzipSync(readFileSync(join(takes, "silver", "m0.gz"))), count = b.readUInt32LE(0), air = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4), tip = air + count * phases * places.length;
-  const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2), row = Math.round(7.2 / step), head = k => b.readFloatLE(8 + 4 * (row * w + k));
-  const series = f => Array.from({ length: phases }, (_, j) => f(row * phases + j)), stored = (k, n) => harmonic(series(j => 1e-6 * head(4 + k) * b.readInt8(tip + j * fields + k)), n);
-  // 7.2 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment. The jet leaves out what the lips push themselves.
+  const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2), middle = v => v.sort((a, c) => a - c)[v.length >> 1];
+  // 6.6 to 7.5 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment. The jet leaves out what the lips push themselves.
+  // The film keeps 8 bits, so at a single moment the weak fifth harmonic scatters by up to 17 %: the whole note is judged, not one place in it.
+  const rows = []; for (let row = Math.round(6.6 / step); row <= Math.round(7.5 / step); row++) rows.push(row);
   for (let n = 1; n <= 5; n++) {
-    const p = chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)), { flow } = splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 });
-    const rim = stored(5, n), end = flow.at(-1); assert.ok(Math.hypot(end[0] - rim[0], end[1] - rim[1]) < .08 * size(rim), `harmonic ${n}`);
-    if (n === 1) assert.ok(Math.abs(size(flow[0]) / size(stored(4, 1)) - 1) < .15);
+    const off = [], jet = [];
+    for (const row of rows) {
+      const head = k => b.readFloatLE(8 + 4 * (row * w + k)), series = f => Array.from({ length: phases }, (_, j) => f(row * phases + j)), stored = k => harmonic(series(j => 1e-6 * head(4 + k) * b.readInt8(tip + j * fields + k)), n);
+      const p = chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)), { flow } = splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 });
+      const rim = stored(5), end = flow.at(-1); off.push(Math.hypot(end[0] - rim[0], end[1] - rim[1]) / size(rim)); jet.push(Math.abs(size(flow[0]) / size(stored(4)) - 1));
+    }
+    assert.ok(Math.max(...off) < .2, `harmonic ${n}, one moment: ${Math.max(...off)}`); assert.ok(middle(off) < .08, `harmonic ${n}: ${middle(off)}`);
+    if (n === 1) assert.ok(Math.max(...jet) < .15, `jet: ${Math.max(...jet)}`);
   }
 });
 

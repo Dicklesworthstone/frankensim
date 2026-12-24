@@ -108,6 +108,12 @@ measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns
 solved church does this to a level note by 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off the
 readings.
 
+How hard whole phrases are played is read last, after the seventh second. The recording's organ is laid under the solved take, and each
+note is weighed between 1.3 and 9 kHz on the recording and on the take in the same way. The middle difference over all notes and over
+the notes of one name is thrown away, so again neither tone nor tuning enters. What is left is split into the course of the phrase,
+smoothed over 1.2 s, and the single note. Each is followed only in part (0.8 to 0.9 of the one, 0.5 to 0.6 of the other), because the
+organ and the church blur the reading. After two passes 0.7 dB of breath (rms) was left in the phrases and 0.9 dB in the single notes.
+
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
 the lips behind the tongue (`aim`), another gap between them there (`near`, a part of the note's usual gap), and a release that comes
@@ -135,12 +141,12 @@ the differences correct the player, and the phrase is solved again until little 
 | Lips' own frequency against the note | 0.95 to 1.02 | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s | chosen on the model alone; without it the high F speaks 75 ms late. How much stronger or weaker it is on each tongued note is read from the recording |
-| Opening of a held note | grows to full strength in 0.16 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note |
-| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 20 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording. How far a tension bends each note (2.0 to 3.7 cents for one percent) and how much the breath follows were measured on the model alone. The church blurs a swing of pitch, so the lips swing farther than the third row hears: 2.3 times on 17 of those notes, 1.25 times in the first phrase and on all others |
-| Letting a note go | the breath begins to fall when 65 % of the note has passed, but no sooner than 0.14 s before the written end, and is gone 0.06 s after it | chosen so that the sound above 5 kHz drains as in the recording |
-| Lean at the start of a held note | 3 % more breath, strongest 0.17 s after the onset | read from the recording, one value for all notes over 0.45 s |
-| Breath in a trill | one breath through the whole trill, stronger and weaker over several notes. The valves change the note | rule; the breathing muscles do not follow ten notes a second |
-| Lips in a trill | tuned to 555 Hz for C5 and D5 alike, and leaning towards each of the two by 3 % of that. The lean goes with the finger: it takes 30 ms, and its middle comes 10 ms before the new note | tuning and lean chosen among settings so that the dips at the changes and the step between the two notes come near those of the five recorded trills. AI models that can hear preferred this to lips that come 10 ms later |
+| Opening of a held note | grows to full strength in 0.08 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note; the time is one value for all |
+| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 29 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording. How far a tension bends each note (2.0 to 3.7 cents for one percent) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than the third row hears: 1.1 to 1.8 times on the notes read after the fourth second, 1.25 times on all others |
+| Letting a note go | the breath begins to fall when 65 % of the note has passed, but no sooner than 0.14 s before the written end, or 0.08 s on a note whose swell is read. It is gone 0.06 s after the end | chosen so that a held note loses its sound above 2.5 kHz nearly as late as in the recording |
+| Lean at the start of a held note | 3.6 % more breath, strongest 0.12 s after the onset | read from the recording, one value for all notes over 0.45 s. There a held note stands 2.8 dB over its middle from 5 to 11 kHz for its first 0.2 s, and has settled after 0.4 s |
+| Breath in a trill | one breath through the whole trill, a fifth stronger than on other notes, and stronger and weaker over several notes. The valves change the note | rule; the breathing muscles do not follow ten notes a second. The fifth belongs to the heavier lips of the next row |
+| Lips in a trill | tuned to 555 Hz for C5 and D5 alike, and leaning towards each of the two by 3 % of that. The lean goes with the finger: it takes 30 ms, and its middle comes 10 ms before the new note. 1.8 times as much of the lips vibrates as on other notes, which makes a rounder sound | tuning and lean chosen among settings so that the dips at the changes and the step between the two notes come near those of the five recorded trills. AI models that can hear preferred this to lips that come 10 ms later, and the heavier lips to the usual ones |
 | Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
 | Unsteadiness | the breath wanders by 4 % (standard deviation) about what is asked for, between 0.5 and 4 times a second. So does the tension of the lips, and the player's ear takes three quarters of that out of the pitch. The jaw wanders by 16 % of its vibrato | choice. Healthy adults holding a constant force wander by 1.9 ± 0.5 %, usually below 5 % (Dideriksen and others, 2012, PMC3378401), nearly all of it below 4 to 5 Hz (Tracy, 2007, PMC2148254). No measurement of a trumpeter was found |
 | Tongue against the ridge | as hard as the breath behind it needs | rule |
@@ -217,11 +223,14 @@ that time: the lungs have to press and the tongue has to move.
 
 ## What still differs from a trumpet
 
-Two AI models that can hear compared this take with the recording, eight seconds at a time. No person has judged it yet. The models name
-these differences:
+An AI model that can hear compared this performance with the recording in three separate sessions, eight seconds at a time. No person has
+judged it yet. The model names these differences:
 
-- Held notes stay too much the same. Measured over the 29 longest, their strength, pitch and colour move about as far as the
-  trumpeter's do. But a trumpeter opens a note bright, lets it settle and shapes its end, and here the movement has less of a direction.
-- The trill sounds like two notes switched to and fro. The trumpeter carries one sound through the changes.
+- The tone keeps a hard, slightly reedy core. The trumpeter can let a note ring on and take the bite out of it.
+- Short tongued notes begin too much alike, with a hard "da". The trumpeter often gives a softer "du", and weighs the notes of one
+  figure differently.
+- The trill sounds like two notes switched to and fro. The trumpeter carries one sound through the changes, and some of its notes barely
+  speak.
+- On held notes the trumpeter's vibrato and colour develop as the note goes on. Here they change less, or too regularly.
 - Some quick low notes speak late or with a small grunt.
 - The leaps to the highest notes begin with a hard point.

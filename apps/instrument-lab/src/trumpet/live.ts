@@ -228,7 +228,8 @@ export async function playLive(o:Setup){
     else if("clock" in data){
       clock=data.clock;asleep=false;
       const {load,gaps,queue_ms}=clock;
-      o.status.textContent=`Solves ${(1/Math.max(load,.01)).toFixed(1)}× faster than it sounds${gaps?` · ${gaps} ${gaps===1?"gap":"gaps"}, now ${queue_ms.toFixed(0)} ms ahead`:""}`;
+      // Nothing is claimed before the first blocks are timed.
+      if(load>.01)o.status.textContent=`Solves ${(1/load).toFixed(1)}× faster than it sounds${gaps?` · ${gaps} ${gaps===1?"gap":"gaps"}, now ${queue_ms.toFixed(0)} ms ahead`:""}`;
     }else if("asleep" in data)asleep=true;
   };
   context.onstatechange=()=>{if(done||failed)return;if(context.state==="running")catchUp();else rest();};
