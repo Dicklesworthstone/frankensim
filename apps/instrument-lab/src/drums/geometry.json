@@ -193,7 +193,7 @@
    "radius": 0.10541,
    "depth": 0.1524,
    "open": true,
-   "tension": 91170.0,
+   "tension": 64600.0,
    "wall": [
     [
      0.0,
@@ -209,7 +209,7 @@
    "radius": 0.10541,
    "depth": 0.1524,
    "open": true,
-   "tension": 12000.0,
+   "tension": 10700.0,
    "wall": [
     [
      0.0,
@@ -225,7 +225,7 @@
    "radius": 0.08763,
    "depth": 0.1524,
    "open": true,
-   "tension": 91170.0,
+   "tension": 59400.0,
    "wall": [
     [
      0.0,
@@ -241,7 +241,7 @@
    "radius": 0.08763,
    "depth": 0.1524,
    "open": true,
-   "tension": 12000.0,
+   "tension": 10700.0,
    "wall": [
     [
      0.0,
@@ -257,7 +257,7 @@
    "radius": 0.357,
    "depth": 0.53,
    "open": false,
-   "tension": 12570.0,
+   "tension": 13320.0,
    "wall": [
     [
      0.0,
@@ -385,7 +385,7 @@
    "radius": 0.357,
    "depth": 0.53,
    "open": false,
-   "tension": 21990.0,
+   "tension": 23650.0,
    "wall": [
     [
      0.0,

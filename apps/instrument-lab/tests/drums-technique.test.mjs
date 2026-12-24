@@ -65,7 +65,7 @@ test("only the damper changes in a whole-hand comparison",()=>{
 test("retuning changes only the chosen kettle’s tension and respects the material",()=>{
   const deck=name=>readFileSync(new URL(`../../../data/instruments/descriptions/drums/kettle-73cm-${name}.tsv`,import.meta.url),"utf8");
   const rest=card=>card.split("\n").filter(row=>!row.startsWith("film.tension\t"));
-  for(const [suffix,lo,hi] of [["",2668,4873],[".gold-14k",12570,21990]]){
+  for(const [suffix,lo,hi] of [["",2668,4873],[".gold-14k",13320,23650]]){
     const left=deck("a2"+suffix),right=deck("d3"+suffix),range=kettleRange(left,right);
     assert.equal(range.deck("kettle-low",0),left);assert.equal(range.deck("kettle-high",100),right);
     assert.equal(range.tension(50),Math.round((lo+hi)/2));
