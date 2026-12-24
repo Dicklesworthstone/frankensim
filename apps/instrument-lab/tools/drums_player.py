@@ -118,22 +118,31 @@ def own_frame(facing):
     return lambda d: (along(across, d), -along(near, d), along(out, d))
 
 
+# How far a stroke strays from the place and the speed meant: standard deviations in metres and as a share.
+STRAY = (0.004, 0.04)  # assumption
+# In a roll nobody aims single strokes. Ten rolls on five kettledrums (VCSL, public domain) were followed stroke by
+# stroke in two bands, 1 to 3 kHz and 3 to 9 kHz, keeping only what both bands show: the time from stroke to stroke
+# strays by 6.2 ms (5 to 7.4), the level by 2.6 dB (1.7 to 3.5). Five milliseconds on every stroke give the first. The
+# level is shared out by estimate: 15 % in speed, the rest by where the stroke lands and how it meets the moving head.
+ROLL_STRAY = (0.008, 0.15)
+ROLL_LATE_S = 0.005
+
+
 class Score:
     def __init__(self, pieces, name):
         self.pieces, self.events = pieces, []
-        # A repeated stroke never lands twice on one spot at one speed. Assumption: 4 mm and 4 %
-        # standard deviation. Each piece has its own generator, seeded by the reading's name and the piece's, so a
+        # A repeated stroke never lands twice on one spot at one speed (STRAY). Each piece has its own generator, seeded by the reading's name and the piece's, so a
         # change to one drum's part leaves the strokes of the others as they were.
         self.scatter = random.Random(name)
         self.own = {piece: random.Random(f"{name}/{piece}") for piece, *_ in pieces}
 
-    def strike(self, t, piece, x, y, v, limb, then=None):
+    def strike(self, t, piece, x, y, v, limb, then=None, stray=STRAY):
         """One blow of one limb. `then` is a second fingertip of the same hand: seconds later, metres across,
         metres away. The solver reads no limb; the page draws the player from it."""
         own = self.own[piece]
-        x += own.gauss(0, 0.004)
-        y += own.gauss(0, 0.004)
-        v *= 1 + own.gauss(0, 0.04)
+        x += own.gauss(0, stray[0])
+        y += own.gauss(0, stray[0])
+        v *= max(1 + own.gauss(0, stray[1]), 0.5)
         self.events.append((t, "strike", piece, f"{x:.4f}\t{y:.4f}\t{v:.3f}\t{limb}"))
         if then:
             self.events.append((t + then[0], "strike", piece, f"{x + then[1]:.4f}\t{y + then[2]:.4f}\t{v:.3f}\t{limb}"))
@@ -203,15 +212,19 @@ def sticking(hits, right_drum):
 
 
 def timpani(rows, score):
-    """Two mallets, 10 cm in from the rim towards the player (measured place, Rhaouti et al. 1999),
-    8 cm apart (estimate), the hands planned ahead as a timpanist does. The drums ring on through the rests: in the
+    """Two mallets on the player's side, 8 cm apart (estimate), the hands planned ahead as a timpanist does. The drums ring on through the rests: in the
     bars where the timpani play alone no hand is heard to stop them."""
     drum = {"D": "kettle-d3", "A": "kettle-a2"}
     near = {voice: towards_player(piece, "timpani") for voice, piece in drum.items()}
+    # How far from the middle [m], on a head of 35.7 cm. Teachers name three to four inches from the rim and tell the
+    # player to look for the spot where the note is clearest. Single strokes were solved at six places, 6 to 11 cm from
+    # the rim. The drum in A has the least sound outside its own series 8 cm in. The drum in D changes by half a
+    # decibel from 11 to 9 cm and is struck where Rhaouti et al. (1999) measured, 10 cm in.
+    out = {"A": 0.277, "D": 0.257}
     hits = []
     for t, voice, gesture, loudness, extra in rows:
         if gesture == "stroke":
-            hits.append((t, voice, loudness))
+            hits.append((t, voice, loudness, STRAY))
         elif gesture == "roll":
             # Course of the roll's level in the drum's own band (120-170 Hz), read every quarter
             # second from the recording [dB below its peak], and its 12.8 strokes a second.
@@ -222,13 +235,13 @@ def timpani(rows, score):
                 place = min((at - t) / 0.25, len(course) - 1.001)
                 low = int(place)
                 level = course[low] + (course[low + 1] - course[low]) * (place - low)
-                hits.append((at, voice, loudness * 2 ** ((level + 3) / 10)))
+                hits.append((at, voice, loudness * 2 ** ((level + 3) / 10), ROLL_STRAY))
                 index += 1
-                at = t + index / 12.8 + score.scatter.gauss(0, 0.004)  # assumption: 4 ms unevenness
-    for (t, voice, loudness), hand in zip(hits, sticking(hits, "D")):
+                at = t + index / 12.8 + score.scatter.gauss(0, ROLL_LATE_S)
+    for (t, voice, loudness, stray), hand in zip(hits, sticking(hits, "D")):
         (x, y), side = near[voice], 1 if hand == "R" else -1
-        score.strike(t, drum[voice], 0.257 * x - 0.04 * side * y, 0.257 * y + 0.04 * side * x, speed("mallet", loudness),
-                     "right" if side > 0 else "left")
+        score.strike(t, drum[voice], out[voice] * x - 0.04 * side * y, out[voice] * y + 0.04 * side * x, speed("mallet", loudness),
+                     "right" if side > 0 else "left", stray=stray)
 
 
 def bongos(rows, score):

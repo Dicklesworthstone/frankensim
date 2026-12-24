@@ -42,7 +42,7 @@ RANK, AIR_RANK, TOUCH = 48, 16, 720
 
 def quantize(x, axis):
     """int16 with one scale per column of `axis`; the scale turns a stored count back into SI."""
-    peak = np.abs(x).max(axis=axis, keepdims=True)
+    peak = np.abs(x).max(axis=axis, keepdims=True, initial=0)  # a drum that only rings along has no strokes, and empty tables
     scale = np.where(peak > 0, peak / 32767, 1.0)
     return np.rint(x / scale).astype("<i2"), scale.squeeze(axis).tolist()
 
@@ -168,6 +168,16 @@ def pack(piece, folder, strokes, out):
             "view": f"{drawn}.bin", "view_sha256": hashlib.sha256(blob).hexdigest()}
 
 
+def resting_hand(rows, piece):
+    """Where the hand that lies on a described vessel's film rests in this performance, and the radius of what it covers [m]."""
+    kind, source = next(r[2:4] for r in rows if r[0] == "piece" and r[1] == piece)
+    if kind != "rig":
+        return None
+    card = dict(line.split("\t")[:2] for line in (Path(__file__).resolve().parents[3] / source).read_text().splitlines()
+                if line.startswith("pad."))
+    return [*map(float, card["pad.place"].split(",")), float(card["pad.radius"])] if "pad.place" in card else None
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("render", type=Path)
@@ -204,6 +214,8 @@ def main():
                 **({"rim": float(r[6])} if r[0] == "rim" else {})}
                for r in rows if r[0] in ("strike", "rim") and r[2] == piece]
         entry = pack(piece, args.render, own, out)
+        if pad := resting_hand(rows, piece):
+            entry["pad_m"] = pad
         flacs = [out / f"{entry['piece']}-{k}.flac" for k in range(len(places))]
         pairs = [stems[piece][:, 2 * k:2 * k + 2].astype(np.float64) for k in range(len(places))]
         for flac, pair, loudest in zip(flacs, pairs, full):
