@@ -81,7 +81,7 @@
     <button id="liveTongue">Tongue again</button>
     <button id="freeze" aria-pressed="false">Hold still</button>
     <button id="midi">Connect MIDI</button>
-    <select id="liveSeat" aria-label="Where to listen"><option value="beside">To the side, 2.7 m</option><option value="first">First row, 2.7 m</option><option value="third" selected>Third row, 4 m</option><option value="nave">Down the nave, 6.3 m</option></select>
+    <select id="liveSeat" aria-label="Where to listen"><option value="front" selected>In front, 1.9 m</option><option value="beside">To the side, 2.7 m</option><option value="third">Third row, 4 m</option><option value="nave">Down the nave, 6.3 m</option></select>
   </div>
   <input id="back" type="range" min="-4.9" max="0" step="0.0005" value="0" aria-label="Seconds back from where the picture stopped" hidden>
   <div class="board"><button id="lower" aria-label="Lower keys">‹</button><div id="keys" role="group" aria-label="Keys from E3 to B♭5"></div><button id="higher" aria-label="Higher keys">›</button></div>
@@ -94,7 +94,7 @@
     <select id="cue" aria-label="Go to a phrase"></select>
     <button id="loop" aria-pressed="false">Loop phrase</button>
     <div class="inspect"><select id="speed" aria-label="Speed"><option value="1">Full speed</option><option value="20">1/20 speed</option><option value="100">1/100 speed</option><option value="400">1/400 speed</option></select><button id="minus" aria-label="One sample back">−</button><button id="plus" aria-label="One sample on">+</button></div>
-    <select id="seat" aria-label="Where to listen"><option value="beside">To the side, 2.7 m</option><option value="first">First row, 2.7 m</option><option value="third" selected>Third row, 4 m</option><option value="nave">Down the nave, 6.3 m</option></select>
+    <select id="seat" aria-label="Where to listen"><option value="front" selected>In front, 1.9 m</option><option value="beside">To the side, 2.7 m</option><option value="third">Third row, 4 m</option><option value="nave">Down the nave, 6.3 m</option></select>
   </div>
   <div id="score"><canvas id="roll" aria-hidden="true"></canvas><input id="seek" type="range" min="0" max="3868798" value="0" aria-label="Time in the piece"></div>
   <div class="tiny"><span id="sample"></span><span id="phraseName"></span></div>

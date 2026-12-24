@@ -24,7 +24,12 @@ export function readBore(text:string):Bore{
     if(w[0]==="duct"){open=[];ducts.set(w[1]!,open);}
     else if(w[0]==="at")open.push([1000*Number(w[1]),1000*Number(w[2])]);
     else if(w[0]==="chain")order=w.slice(1);
-    else if(w[0]==="divert")stroke=1000*Number(w[3]);
+    else if(w[0]==="divert"){
+      stroke=1000*Number(w[3]);
+      // Half of the bore through the piston belongs to the way in, half to the way out.
+      const through=ducts.get(w[1]!)!,half=500*Number(w[5]??0),a=through[0]!,b=through.at(-1)!;
+      if(half){through.unshift([a[0]-half,a[1]]);through.push([b[0]+half,b[1]]);}
+    }
     else if(w[0]==="flaps")slit={free:500*Number(w[1]),sag:500*Number(w[9]??0),power:Number(w[10]??2)};
   }
   // The stations of the chain count on from the cup through every duct.

@@ -42,7 +42,9 @@ Nobody has published the whole bore of one modern B-flat trumpet with its measur
   was not measured.
 
 A valve opens two holes in the tube while its piston travels 16.5 mm. Part of the way down, the straight path and the loop both leak,
-and the solve carries that state.
+and the solve carries that state. The piston holds three passages of its own: a straight one, one into the loop and one out of it. Each
+is about 17 mm long, opens and shuts at both ends as the piston moves, and holds air that the solve carries too. The two passages of a
+loop are taken from the loop's length, so the tuning stays.
 
 ## The bell, in brass and in gold
 
@@ -58,7 +60,7 @@ weight. During the piece the pressure of the air inside pushes on each shape, an
 | The bell sliding on its braces | 590 Hz | 398 Hz |
 | Next rings | 3,640 and 6,231 Hz | 2,455 and 4,202 Hz |
 | Rim's travel on D (587 Hz), rms | 4.7 µm | 0.5 µm |
-| Rim's travel on the low F (349 Hz), rms | 1.1 µm | 2.5 µm |
+| Rim's travel on the low F (349 Hz), rms | 1.0 µm | 2.4 µm |
 | Moving mass of a piston | 45 g | 70 g |
 | Piston half way down and half way up after the finger starts | 14 and 20 ms | 16 and 25 ms |
 
@@ -84,7 +86,8 @@ One run of 80.6 s starts from rest and takes 192,000 steps a second. It holds:
 - two lips as one pair of flaps, each free to move along the breath and across it, after S. Adachi and M. Sato, J. Acoust. Soc. Am. 99,
   1200 (1996), doi:10.1121/1.414601;
 - a jet through the slit between them, with viscous drag when the slit is nearly shut and turbulent noise when it flows;
-- waves in both directions along the tube, each travelling at a speed set by its own pressure, with friction and heat loss at the walls;
+- waves in both directions along the tube, each travelling at a speed set by its own pressure, with friction and heat loss at the walls.
+  That loss grows as the square root of frequency, and the solve follows this within 1.4 % from 60 Hz to 16 kHz;
 - three valves with their loops, the elastic wall of the bell, and the load of the open air at its mouth.
 
 ## The player
@@ -119,7 +122,8 @@ and the solved lips. The recording takes no part in it.
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
 | Breath as the tongue lets go | 35 % above the note's own, gone after 0.04 s | chosen on the model alone; without it the high F speaks 75 ms late |
 | Opening of a held note | grows to full strength in 0.16 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note |
-| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension by 1.2 % and their opening at rest by 35 % | the rate is read from the recording's long notes. The two movements were chosen so that the note is loudest when it is lowest, as in the recording |
+| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 18 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording. How far a tension bends each note (2.0 to 3.7 cents for one percent) and how much the breath follows were measured on the model alone. The church blurs a swing of pitch, so the lips swing 2.3 times as far as the third row hears |
+| Letting a note go | the breath begins to fall when 65 % of the note has passed, but no sooner than 0.14 s before the written end, and is gone 0.06 s after it | chosen so that the sound above 5 kHz drains as in the recording |
 | Lean at the start of a held note | 3 % more breath, strongest 0.17 s after the onset | read from the recording, one value for all notes over 0.45 s |
 | Breath in a trill | one breath through the whole trill, stronger and weaker over several notes. The valves alone change the note | rule; the breathing muscles do not follow ten notes a second |
 | Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
@@ -140,19 +144,19 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 ## The church
 
 The four seats lie in a church of 11 by 24 by 9.5 m. The bell points down the nave, and its beam is the field of the solved bell in open
-air. Three seats look into the bell from 2.7, 4.0 and 6.3 m, and the page opens on the second of them, in the third row. The fourth lies
-45 degrees to the side, 2.7 m from the bell. A trumpet sends its high harmonics straight ahead, so a listener to the side hears a darker
-trumpet and less of each tongue stroke.
+air. The page opens on a pair of microphones in front of the player, 1.9 m from the bell and 17 to 28 degrees off its axis. The third row
+sits 4 m away and the last seat 6.3 m down the nave. The fourth lies 45 degrees to the side, 2.7 m from the bell. A trumpet sends its high
+harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The size of the church and the place of the listener are choices, made among declared rooms and places with the solved take held fixed.
-An AI model that can hear marked every passage from 0 to 100 beside the recording, one version at a time, without knowing which it was.
-The third row of this church got 65 for this take. The best seat of a larger church, 13 by 34 by 12 m, got 58 for the same take, in two
-hearings and within 1 dB of the same loudness. That seat lies to the side as well. Another solved take, at one loudness everywhere, was
-marked 10 higher there than in the larger church's front row and 9.5 higher than in its third row.
+AI models that can hear compared four places with the recording, without knowing which was which: the front pair and the third row of this
+church, and two close pairs in a larger one, 13 by 34 by 12 m. The recording's organ was laid under all of them at its own level for this
+test only, so that its gaps were filled as in the recording. Over 16 rankings the front pair came at 1.9 of 4 in the mean. The others
+came at 2.3, 2.6 and 3.3, the third row at 2.6.
 
-The recording's own microphones may well stand beside the bell. After a note stops, its low harmonics drop by 8 dB at once and the higher
-ones by only 3 to 4 dB. And the two microphones agree on a short note's harmonics 4 and 5 with a correlation of only 0.54, where the
-front row here gives 0.85. That is why the side seat is offered too.
+The recording itself points to microphones close to the bell. After a note stops, its low harmonics drop by 8 dB at once and the higher
+ones by only 3 to 4 dB. And the two microphones agree on a short note's harmonics 4 and 5 with a correlation of only 0.54, where a pair
+2.7 m in front of the bell gives 0.85 in this church.
 
 The walls are brick, the floor carries pews with people in them, and the ceiling is plaster on lath. Each absorbs as table 15.1 of
 D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at hyperphysics.gsu.edu/hbase/Acoustic/revmod.html).
@@ -162,15 +166,15 @@ floor. These depths are choices. A surface of two levels returns two arrivals in
 church follows both: the mirrored paths one by one, the scattered ones as rays. For the scattered part the energy is computed, and the
 fine detail of the wave is not.
 
-Two microphones stand at each seat, 41 cm apart to the side and 42, 50 and 50 cm apart from front to back. The table gives the time in
-which the sound falls by 60 dB, and how much weaker the first 5 ms, straight from the bell, are than everything that follows. Two values
-are those of the two microphones. The recording falls at about 31 dB a second, which is 1.9 s for 60 dB. All seats share one gain, so the
+Two microphones stand at each seat, 42 cm apart in front, 41 to the side, and 50 in the third row and down the nave. The table gives the
+time in which the sound falls by 60 dB, and how much weaker the first 5 ms, straight from the bell, are than everything that follows. Two
+values are those of the two microphones, and a minus sign means that the straight sound is the stronger. The recording falls at about 31 dB a second, which is 1.9 s for 60 dB. All seats share one gain, so the
 nave is quieter.
 
 | Seat | 125 Hz | 1 kHz | 4 kHz | Straight sound under the rest |
 |---|---|---|---|---|
+| In front, 1.9 m | 2.9 and 3.1 s | 1.6 s | 1.4 s | −1.6 and 0.6 dB |
 | To the side, 2.7 m | 2.7 and 2.8 s | 1.6 and 1.7 s | 1.3 s | 5.9 and 7.7 dB |
-| First row, 2.7 m | 2.8 and 3.0 s | 1.7 and 1.5 s | 1.3 s | 0.6 and 0.4 dB |
 | Third row, 4 m | 2.8 and 2.9 s | 1.6 and 1.7 s | 1.3 s | 3.6 and 3.2 dB |
 | Down the nave, 6.3 m | 2.8 and 2.9 s | 1.6 s | 1.3 and 1.35 s | 7.2 and 7.4 dB |
 
@@ -179,9 +183,8 @@ nave is quieter.
 Two AI models that can hear compared this take with the recording, eight seconds at a time. No person has judged it yet. The models name
 these differences:
 
-- The trill sounds more like separate notes than one. The trumpeter leans on some of its notes and nearly swallows others, and carries
-  the turn into the next note. Here the notes are more equal and the parts more separate.
-- Long notes change their strength and colour less than the trumpeter's. The swells differ from those read in the recording by 0.65 dB
-  (rms, 27 notes).
-- Quick repeated notes are less crisp, above all low ones.
-- Some high notes are thin, and some low ones are as round as a flugelhorn's.
+- Held notes stay too much the same. Measured over the 29 longest, their strength, pitch and colour move about as far as the
+  trumpeter's do. But a trumpeter opens a note bright, lets it settle and shapes its end, and here the movement has less of a direction.
+- The trill sounds like two notes switched to and fro. The trumpeter carries one sound through the changes.
+- Some quick low notes speak late or with a small grunt.
+- The leaps to the highest notes begin with a hard point.

@@ -180,14 +180,18 @@ for (const id of ["silver", "gold", "linear"]) test(`G2 · every held note of th
     if (stop - on < .2) continue;
     held++;
     const [, letter, flat, octave] = /^([A-G])(b?)(\d)/.exec(name), hz = 440 * 2 ** ((12 * (Number(octave) + 1) + step[letter] - (flat ? 1 : 0) - 69) / 12);
-    const from = Math.round((on + .4 * (stop - on)) * take.rate), n = Math.round(12 / hz * take.rate), like = lag => {
-      let s = 0; for (let j = 0; j < n; j++) s += cup[from + j] * cup[from + j + lag]; return s;
-    };
-    // The best period between a fourth below and a fourth above the note, to a part of a sample.
-    let best = 0, top = -Infinity;
-    for (let lag = Math.floor(take.rate / hz / 1.33); lag <= take.rate / hz * 1.33; lag++) { const s = like(lag); if (s > top) { top = s; best = lag; } }
-    const a = like(best - 1), c = like(best + 1), period = best + .5 * (a - c) / (a - 2 * top + c), cents = 1200 * Math.log2(take.rate / period / hz);
-    if (Math.abs(cents) > 45) off.push(`${on} s ${name} ${cents.toFixed(0)} cents`);
+    // A held note swings with the jaw, so one place in it may be a crest: five places, each over twelve vibrations.
+    const heard = [.3, .4, .5, .6, .7].map(part => {
+      const from = Math.round((on + part * (stop - on)) * take.rate), n = Math.round(12 / hz * take.rate), like = lag => {
+        let s = 0; for (let j = 0; j < n; j++) s += cup[from + j] * cup[from + j + lag]; return s;
+      };
+      // The best period between a fourth below and a fourth above the note, to a part of a sample.
+      let best = 0, top = -Infinity;
+      for (let lag = Math.floor(take.rate / hz / 1.33); lag <= take.rate / hz * 1.33; lag++) { const s = like(lag); if (s > top) { top = s; best = lag; } }
+      const a = like(best - 1), c = like(best + 1), period = best + .5 * (a - c) / (a - 2 * top + c);
+      return 1200 * Math.log2(take.rate / period / hz);
+    }).sort((a, b) => a - b);
+    if (Math.abs(heard[2]) > 45 || Math.max(-heard[0], heard[4]) > 90) off.push(`${on} s ${name} ${heard.map(c => c.toFixed(0)).join(" ")} cents`);
   }
   assert.ok(held > 60, `${held}`); assert.deepEqual(off, []);
 });
