@@ -1,4 +1,6 @@
-// A standalone embed. The output directory must be new.
+// A standalone embed. The output directory must be new. With --site it is the
+// whole of frankensim.org/oboe/ instead, with share cards and headers, for
+// cloudflare/oboe.jsonc.
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -6,16 +8,19 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSyn
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
+import { shareTags } from "../cloudflare/studios.mjs";
+import { build as buildCards } from "./studios-build.mjs";
+const site = process.argv.includes("--site"), args = process.argv.slice(2).filter((x) => x !== "--site");
 const root = fileURLToPath(new URL("../", import.meta.url));
-const pages = resolve(process.argv[2], "pages"),
-  outDir = resolve(process.argv[3]);
+const pages = resolve(args[0], "pages"),
+  outDir = resolve(args[1], site ? "oboe" : "");
 const data = JSON.parse(readFileSync(resolve(pages, "index.json"), "utf8"));
-assert(data.rate === 48000 && data.step === 4 && data.fs === 20 && data.takes.length === 2);
+assert(data.rate === 48000 && data.step === 4 && data.fs.join() === "20,20,20,20,1.5,1.5" && data.takes.length === 2);
 assert.deepEqual(data.rooms, ["stand", "recital", "club", "direct", "left", "right"]);
 assert(data.format === 2 && data.studies.length === 2);
 assert.deepEqual(data.takes.map((t) => t.gas), ["breath", "dry"]);
 const sources = new Map();
-const extra = process.argv.slice(4);
+const extra = args.slice(2);
 assert([0, 2, 3, 4].includes(extra.length), "Supply both metal cuts or neither, then optionally Cantabile and Soaked reed");
 for (const [i, path] of extra.slice(0, 2).entries()) {
   const dir = resolve(path, "pages");
@@ -92,16 +97,16 @@ if (extra[3]) {
   if (phrased) {
     take.player = trial.reading;
     phrasedNotes = trial.notes;
-    // Four bass answers, the high G sharp and the F/G exchange in the echo.
+    // Three bass answers, the high G sharp and the F/G exchange in the echo.
     const at = (dance, bar, ordinal) =>
       data.notes.findIndex(n => n[4] === dance && n[3] === bar) + ordinal - 1;
-    const bass = [[at(2, 14, 12), 64], [at(2, 15, 8), 62], [at(4, 13, 3), 65], [at(4, 50, 4), 60]];
+    const bass = [[at(2, 14, 12), 64], [at(2, 15, 8), 62], [at(4, 50, 4), 60]];
     const upper = at(2, 15, 5);
     const echo = [[at(4, 10, 2), 79], [at(4, 10, 8), 77]];
-    assert.deepEqual(bass.map(([i]) => data.notes[i][2]), [76, 74, 77, 72]);
+    assert.deepEqual(bass.map(([i]) => data.notes[i][2]), [76, 74, 72]);
     assert.deepEqual(echo.map(([i]) => data.notes[i][2]), [77, 79]);
     assert.equal(data.notes[upper][2], 68);
-    assert.deepEqual(substitutions, [bass[0], [upper, 80], bass[1], ...echo, bass[2], bass[3]]);
+    assert.deepEqual(substitutions, [bass[0], [upper, 80], bass[1], ...echo, bass[2]]);
     take.substitutions = substitutions;
   }
   take.bore = trial.geometry.bore;
@@ -110,7 +115,9 @@ if (extra[3]) {
   data.takes.push(take);
   sources.set(take, dir);
 }
-mkdirSync(outDir);
+mkdirSync(resolve(args[1]));
+const card = site ? buildCards(resolve(args[1]), ["oboe"]).oboe : undefined;
+assert(!site || card?.live, "Missing the oboe's share images or words");
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const stored = new Set();
 // Rebuilding the studio around the same performances should not duplicate
@@ -377,6 +384,11 @@ const bundle = await build({
   base: "./",
   logLevel: "warn",
   define: { __OBOE__: JSON.stringify(data) },
+  plugins: [{ name: "oboe-card", transformIndexHtml(html, { filename }) {
+    const live = filename.endsWith("oboe-live.html");
+    return card && html.replace("</head>",
+      shareTags("oboe", live ? { ...card, ...card.live } : card, live ? "oboe-live" : "") + "\n</head>");
+  } }],
   build: { outDir, emptyOutDir: false, write: false, rollupOptions: {
     input: [resolve(root, "oboe.html"), resolve(root, "oboe-live.html")],
   } },
@@ -399,6 +411,19 @@ for (const pkg of ["@fontsource-variable/inter", "@fontsource-variable/fraunces"
     resolve(root, "node_modules", pkg, "LICENSE"),
     resolve(outDir, pkg.split("/")[1] + "-LICENSE.txt"),
   );
+if (site) {
+  // Pages and scripts are named by their content. The live page's audio
+  // thread shares memory with its solver, which needs an isolated document.
+  writeFileSync(resolve(args[1], ".assetsignore"), "**/._*\n**/.DS_Store\n/cards.json\n", { flag: "wx" });
+  writeFileSync(resolve(args[1], "_headers"), `/oboe/*.bin
+  Cache-Control: public, max-age=31536000, immutable
+/oboe/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/oboe/oboe-live
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+`, { flag: "wx" });
+}
 console.error(
   outDir,
   data.seconds + " s",

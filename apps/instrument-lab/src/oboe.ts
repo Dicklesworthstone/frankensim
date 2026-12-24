@@ -1,10 +1,9 @@
 import "./oboe.css";
 // @ts-expect-error Shared post-solve autocorrelation in the Partita packer.
 import { frequency } from "../tools/oboe-pitch.mjs";
-import { createOboeStage, fingerPorts } from "./oboeStage";
-import { thumbRest } from "./oboeMechanism";
-import { oralValve } from "./anatomy/valve";
-import { contactForce } from "./windAnatomy";
+import type { createOboeStage } from "./oboeStage";
+import { fingerPorts, thumbRest } from "./oboeContacts";
+import { contactForce } from "./windContacts";
 import { createScore } from "./oboeScore";
 import { tipStudy } from "./oboeTip";
 import {
@@ -38,7 +37,7 @@ type Take = {
 };
 type Index = {
   rate: number;
-  fs: number;
+  fs: number[];
   step: number;
   seconds: number;
   notes: Note[];
@@ -152,7 +151,7 @@ let comparing = false;
 let study = false,
   gas = hasSoaked ? 5 : hasCantabile ? 4 : 0,
   trial = 0,
-  room = hasCantabile ? 0 : 4,
+  room = 4, // the hall
   seconds = recital.seconds;
 let view = "instrument",
   mode = "wave",
@@ -417,7 +416,7 @@ function audioPage(data: Float32Array, seat: number) {
       const samples = buffer.getChannelData(ch);
       for (let s = 0; s < frames / rate; s++) {
         const src = s * stride + ch * rate;
-        for (let i = 0; i < rate; i++) samples[s * rate + i] = data[src + i]! / recital.fs;
+        for (let i = 0; i < rate; i++) samples[s * rate + i] = data[src + i]! / recital.fs[seat + ch]!;
       }
     }
     buffers.set(data, buffer);
@@ -670,7 +669,8 @@ function choose(name: string, port = view === name ? pin : -1) {
   el("caption").textContent = caption;
   const field = view === "field",
     flat = field || view === "waves" || view === "player";
-  for (const k of ["camera", "renderer", "leaders"]) el(k).hidden = flat;
+  for (const k of ["camera", "renderer"]) el(k).hidden = flat;
+  el("leaders").hidden = flat || body;
   el("tags").hidden = view !== "instrument";
   el("tip").hidden = view !== "reed";
   if (view !== "instrument") el("atReed").hidden = el("atBell").hidden = true;
@@ -1249,8 +1249,9 @@ function init() {
         const entrance = notes.findIndex(([, , , bar, dance]) => dance === 2 && bar === 53);
         el("breathGuide").hidden = false;
         el("opening").onclick = listen(notes[0]!);
+        // The player tongues the first of these fourths and slurs the second.
         const leaps = notes.filter((n, i) =>
-          n[4] === 1 && n[3] === 1 && n[2] === 81 && n[5] && notes[i - 1]?.[2] === 76);
+          n[4] === 1 && n[3] === 1 && n[2] === 81 && notes[i - 1]?.[2] === 76);
         const freezePlayer = (frame: number) => () => {
           comparing = false;
           el("scale").querySelector<HTMLButtonElement>('[data-span=".2"]')!.click();
@@ -1875,8 +1876,10 @@ setInterval(() => {
   void switchWhenReady();
 }, 100);
 requestAnimationFrame(loop);
-createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore },
-  takes.some((t) => t.contacts) ? oralValve : undefined)
+Promise.all([import("./oboeStage"), import("./anatomy/valve")])
+  .then(([{ createOboeStage }, { oralValve }]) =>
+    createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore },
+      takes.some((t) => t.contacts) ? oralValve : undefined))
   .then((result) => {
     stage = result;
     paint();

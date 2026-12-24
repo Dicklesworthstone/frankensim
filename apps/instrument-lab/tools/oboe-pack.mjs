@@ -14,10 +14,12 @@ const variant = process.argv[4];
 assert(!variant || ["gold", "foil", "cantabile", "cast", "soaked"].includes(variant));
 const rate = 48000,
   step = 4,
-  fs = 20,
   width = 132,
   fields = 4 * 253 * width + 3000;
 const rooms = ["stand", "recital", "club", "direct", "left", "right"];
+// Pressure at digital full scale, Pa, one fixed number per seat. The pair in
+// the hall hears the instrument from 1.7 m, not from 20 cm above the keys.
+const fs = [20, 20, 20, 20, 1.5, 1.5];
 const secondBytes = 4 * (rate * 6 + fields);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const read = (fd, length) => {
@@ -231,7 +233,8 @@ async function pack(gas, commands, seconds, study = false) {
             }
           }
           for (const [digit, k] of fingers.entries()) {
-            const strokeM = k === 2 ? 0.00147 : Math.min(0.0039, 0.00065 + 0.35 * card.holes[k][1]);
+            // The cup rises half a hole radius, at least 1 mm (profile.rs).
+            const strokeM = Math.max(0.001, 0.25 * card.holes[k][1]);
             const travel = sensor(5 * digit + 1) / strokeM;
             const lift = Math.max(0, Math.min(1, k === 2 ? travel : 1 - travel));
             assert(Math.abs(lift - field(5 + k)) < 2e-6, "Mismatched fingertip at " + frame);
@@ -249,10 +252,10 @@ async function pack(gas, commands, seconds, study = false) {
         }
       }
       assert(error < 0.04 * energy + 1e-16, "Source / field mismatch at second " + s);
-      for (const fd of audio) {
+      for (const [room, fd] of audio.entries()) {
         const p = read(fd, rate * 4);
         assert(
-          new Float32Array(p.buffer, p.byteOffset, rate).every((x) => Math.abs(x) < fs),
+          new Float32Array(p.buffer, p.byteOffset, rate).every((x) => Math.abs(x) < fs[room]),
           "Pressure outside fixed playback range",
         );
         take.update(p);

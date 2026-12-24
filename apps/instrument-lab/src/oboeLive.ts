@@ -1,10 +1,9 @@
 import "./oboeLive.css";
 import source from "./oboeLive.worklet.js?raw";
 import wasm from "./oboeLive.wasm?url";
-import { createOboeStage, fingerPorts, type PickupGeometry } from "./oboeStage";
-import { thumbRest } from "./oboeMechanism";
-import { oralValve } from "./anatomy/valve";
-import { contactForce } from "./windAnatomy";
+import type { createOboeStage, PickupGeometry } from "./oboeStage";
+import { fingerPorts, thumbRest } from "./oboeContacts";
+import { contactForce } from "./windContacts";
 import { midiPermission } from "./live/midiInput";
 import { listenToMidi } from "./live/midiPorts";
 import { monophonicMidi, type Held } from "./live/monophonicMidi";
@@ -72,6 +71,12 @@ function fail() {
 }
 el("retry").onclick = () => location.reload();
 const route = new URL(location.href);
+function showRenderer(name: string) {
+  el("renderer").textContent = name.includes("WebGPU") ? "WebGPU · Studio" : name;
+}
+canvas.parentElement!.addEventListener("oboe-renderer", (e) => {
+  showRenderer((e as CustomEvent<string>).detail);
+});
 const ready = new Promise<{
   impulse: Float32Array; module: WebAssembly.Module | null; prime: number; ring?: SharedArrayBuffer;
 }>((resolve, reject) => {
@@ -102,14 +107,17 @@ const ready = new Promise<{
       + (direct ? "Direct audio follows the keyboard on the audio thread."
         : "Buffered audio can queue up to " + data.lookahead + " ms of playing. Direct audio responds faster.");
     status.textContent = context ? "Starting audio…" : "Ready · Press a key";
-    void createOboeStage(canvas, data.geometry, oralValve, idle)
+    void Promise.all([import("./oboeStage"), import("./anatomy/valve")])
+      .then(([{ createOboeStage }, { oralValve }]) => createOboeStage(canvas, data.geometry, oralValve, idle))
       .then((result) => {
         stage = result;
-        el("renderer").textContent = result.backend;
+        showRenderer(result.backend);
         draw();
       })
-      .catch(() => {
-        el("caption").textContent = "3D unavailable · The audio runs independently";
+      .catch((error) => {
+        showRenderer("3D unavailable");
+        el("caption").textContent = "Audio and measurements remain available.";
+        console.warn("Oboe view", error);
       });
   };
   worker.postMessage({ url, link: bridge.port1, mode: route.searchParams.get("audio") }, [bridge.port1]);
@@ -245,7 +253,7 @@ function restingPose() {
   return pose;
 }
 function draw() {
-  if (!probe || !stage) return;
+  if (!probe) return;
   if (view === "sound" && listening) {
     const tap = Number(mic.value);
     const [along, above] = listening.seats[tap]!;
@@ -259,7 +267,7 @@ function draw() {
     const message = "Bell " + ms(Math.hypot(along!, above!)) + " ms · Holes " + ms(near) + "–" + ms(far)
       + " ms\nFlow now · Amber out / blue in";
     if (el("caption").textContent !== message) el("caption").textContent = message;
-    return stage.draw(view, probe, "soaked", { tap });
+    return stage?.draw(view, probe, "soaked", { tap });
   }
   if (view === "chest") {
     const row = restingPose();
@@ -272,9 +280,9 @@ function draw() {
       : "Left " + ml(oral+10) + " · Right " + ml(oral+11) + " mL"
       + "\nDiaphragm " + (1000*row[oral+12]!).toFixed(1) + " mm · "
       + (intake > 1e-8 ? "In " + (1000*intake).toFixed(2) + " L/s" : "Limit " + (row[oral+14]!/1000).toFixed(1) + " kPa");
-    return stage.draw(view, row, "soaked", { inside: cage });
+    return stage?.draw(view, row, "soaked", { inside: cage });
   }
-  if (view !== "hands" && view !== "mouth") return stage.draw(view, probe, "soaked");
+  if (view !== "hands" && view !== "mouth") return stage?.draw(view, probe, "soaked");
   let row = probe, finger = selected;
   if (slow) {
     const index = slow.start === undefined ? position.valueAsNumber
@@ -305,7 +313,7 @@ function draw() {
     : rest ? "Rest · " + reading + "\n≈" + contactForce(rest.force) + " · " + (1000*rest.depth).toFixed(2) + " mm"
     : (pinned < 0 ? digits[finger] : "Hole " + (fingerPorts[finger]! + 1)) + " · " + reading
       + "\n" + contactForce(row[j+2]!) + " · " + (1000 * row[j + 1]!).toFixed(2) + " mm";
-  stage.draw(outside ? "lips" : view, row, "soaked", {
+  stage?.draw(outside ? "lips" : view, row, "soaked", {
     inside: inside.getAttribute("aria-pressed") === "true",
     port: fingerPorts[pinned] ?? -1, rest: !!rest,
   });

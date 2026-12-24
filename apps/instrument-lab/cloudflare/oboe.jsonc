@@ -1,0 +1,18 @@
+// From apps/instrument-lab, with the packed takes in LAB, into a new directory:
+// node tools/build-oboe.mjs LAB dist/oboe-site LAB/gold LAB/foil LAB/cantabile LAB/soaked --site
+// wrangler deploy --config cloudflare/oboe.jsonc
+{
+  "name": "frankensim-oboe",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist/oboe-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/oboe", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/oboe/*", "zone_name": "frankensim.org" }
+  ]
+}

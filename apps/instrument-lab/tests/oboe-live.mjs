@@ -179,7 +179,9 @@ try {
   // travel at the fingertip, including the middle of a partial stroke.
   const metal = new MeshStandardMaterial();
   const keys = keywork(new Group(), portLayout(voice.geometry.holes, [[0, 12], [648, 15]]), metal, metal);
-  for (const [i, mm] of [[2, 1.47], [20, 3.9], [21, 3.9]]) {
+  for (const i of [2, 20, 21]) {
+    // The solver lifts a cup by half the hole's radius, never less than 1 mm.
+    const mm = Math.max(1, 250 * voice.geometry.holes[i][1]);
     const { button, lift } = keys[i];
     const height = () => button.position.clone().applyQuaternion(button.parent.quaternion).y;
     const start = height();

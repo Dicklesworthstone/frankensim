@@ -37,7 +37,7 @@
     <button id="material" aria-pressed="false" aria-controls="atelier" title="What if the whole oboe were made of 14K gold?" hidden>14K gold oboe</button>
     <select id="room" aria-label="Microphone and room">
       <option>Over the keys</option><option>Recital hall · 1.5 m</option><option>Small club · 1.5 m</option>
-      <option>Direct · no walls</option><option selected>Stereo · recital</option>
+      <option>Direct · no walls</option><option selected>Stereo · hall, 1.7 m</option>
     </select>
   </div>
   <div id="console">
@@ -291,14 +291,14 @@
           <button id="followTrill">Follow hole 16</button>
         </div>
         <h3>One note, one breath</h3>
-        <p>Stay with the last A of the Sarabande. Watch the player roll the lip forward on each pulse of breath. The fingers stay put. Compare the lip movement above with the power entering the bore and the sound at the microphone below. Switch to Cantabile to hear the earlier gesture.</p>
+        <p>Stay with the last A of the Sarabande. Breath and jaw waver together about five times a second while the fingers stay put. Compare the breath trace above with the power entering the bore and the sound at the microphone below. Switch to Cantabile, where the lip rolls forward on each pulse.</p>
         <button id="heldA">▶ Hear the sustained A</button>
         <div id="breathGuide" hidden>
           <h3>Who holds the weight?</h3>
           <p>In Body, choose Hands and Right thumb. As the fingers press their keys, the pad of the thumb flattens against the rest. The estimate combines those key forces with the weight of a 690 g oboe held at 45° without a strap.</p>
           <h3>How do you connect two notes?</h3>
-          <p>Listen to the two leaps from E to A in the opening bar. Pause on either change to see 200 milliseconds of the player’s movements. The lip starts moving ahead of the fingers. Follow the pink tongue trace. Does it touch the reed between those notes?</p>
-          <button id="opening">▶ Hear the slurs</button>
+          <p>Listen to the two leaps from E to A in the opening bar. Pause on either change to see 200 milliseconds of the player’s movements. Follow the pink tongue trace. It touches the reed before the first A and stays away from the second, where the breath gives a little as the fingers move, then leans into the A while the lips firm up.</p>
+          <button id="opening">▶ Hear both leaps</button>
           <button id="firstSlur">Inspect first leap</button>
           <button id="secondSlur">Inspect second leap</button>
           <h3>Where can you take a breath?</h3>
@@ -378,14 +378,14 @@
       <p>Radiation projects the outlets onto the bore axis. It adds outgoing spherical pressure waves with their relative phases from the simulation. Drag the white ring or move it with the arrow keys to sample one harmonic. These calculations omit the walls. Moving the ring leaves playback alone.</p>
       <p>Inspect shows a moving pressure wave. Some places go dark twice a cycle simply because the pressure passes through zero. Choose Peak map to see which places stay quiet. Cancellation is the fraction lost when the waves add with their actual phases, compared with the sum of their individual peak pressures. Isolate one outlet for comparison. The map masks the first 45 mm around each active source.</p>
       <p>In Spectrum, read frequency across the top plot and up the lower one. On the lower plot the gold line follows playback. The white tick marks the short capture above. Select a time below to pause, then a harmonic above to see how the outlets combine at that frequency. The colours run from deep blue at −72 dB to pale gold at +6 dB relative to 1 Pa peak.</p>
-      <p>Two microphones 17 cm apart record the stereo recital. The scope and pitch estimate use the left microphone. Both microphones receive all 24 outlets, with their own distances and delays. There is no stereo widening or panning.</p>
+      <p>Two microphones 17 cm apart stand 1.7 m from the bell in a hall with the published plan, height and decay time of London’s Wigmore Hall (12.3 × 22.9 m, about 1.5 s). Its walls are plain planes here, without the vault or the balcony. The scope and pitch estimate use the left microphone. Both microphones receive all 24 outlets, with their own distances and delays. There is no stereo widening or panning.</p>
       <p>The mono spot sits 20 cm above the instrument in a timber room (8.6 × 12.7 × 5.7 m). Direct uses the same position with reflections omitted. Compare the more distant seat 1.5 m beyond the bell, then that seat in a small club (9 × 6.5 × 3.2 m). Reflections reach the microphone only.</p>
     </details>
     <details><summary>Which parts are measured, calculated or drawn?</summary>
       <p>FrankenSim advances one symmetric mode of a double reed coupled to a conical air column at 288 kHz. The 648 mm Conservatoire bore, lip loads, fingerings, articulation, cane contact and jet recovery are estimates. Exterior woodwork, lever linkages, pad travel and blade contours away from the slit illustrate that model. The cutaway spreads a paired port for clarity.</p>
       <p>The steelwork follows the calculated pad lifts. The bore shows 64 pressure taps. Gold means compression or outward flow and teal means rarefaction or inward flow. The colour and arrow scales compress large magnitudes. Playback samples motion at 60 Hz, too slowly to follow a cycle. Inspect pauses sound and repeats one 20 ms capture at 12,000 samples per second. Four such captures start every second, 100 ms into each quarter second.</p>
       <p>The staff follows the written score. Breath marks, slurs and timing describe this interpretation. Mic shows the estimated pitch for the current 20 ms of microphone sound. Pitch flags mark microphone estimates more than 150 cents from the written note, a semitone and a half. The flags use a short window 60% through each note. Resonance, echoes, ornaments and weak attacks can all mislead the detector. A dash means the period is unclear. Slower playback also lowers pitch. The readouts always use the original clock.</p>
-      <p>Every sound comes from the model at a single scale of 20 Pa full scale. Park’s recording informed the reading of the score, pulse and breaths. Its audio is absent from this player.</p>
+      <p>Every sound comes from the model at a fixed scale: 20 Pa full scale at the mono seats, 1.5 Pa in the stereo hall, never adjusted to the music. Park’s recording informed the reading of the score, pulse and breaths. Its audio is absent from this player.</p>
       <p><a href="https://www.youtube.com/watch?v=yBP2V7-Uuw8">Jihyun Park’s performance ↗</a> · <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528">Jacob Shapiro’s public-domain edition ↗</a> · <a href="https://arxiv.org/abs/physics/0607011">Almeida et al. on double reeds ↗</a></p>
     </details>
     <small id="credit"></small>

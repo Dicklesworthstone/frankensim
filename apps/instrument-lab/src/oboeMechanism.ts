@@ -7,22 +7,6 @@
  */
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import pad from "../../../data/anatomy/human/flexion_pad.json" with { type: "json" };
-
-// Quasi-static normal balance on the rest. Project the weight of a
-// 690 g wooden instrument held at 45° onto the key axis. Eight presses
-// add to that load, the opposing left thumb takes some of it. The grip
-// supplies the balancing couple. No strap or reaction at the mouth.
-export function thumbRest(row: Float32Array, offset = 0) {
-  let normal = 0.690 * 9.80665 * Math.SQRT1_2;
-  for (let i = 0; i < 9; i++) normal += (i === 8 ? -1 : 1) * row[offset + 5*i + 2]!;
-  const force = Math.max(0, normal);
-  // Fully relaxed fs_biomech::flexion pad. Invert F = k d + c d³
-  // with the triple-angle identity, including the unloaded limit.
-  const k = pad[0]!, c = pad[2]!, r = Math.sqrt(k / (3*c));
-  const depth = 2*r * Math.sinh(Math.asinh(3*force / (2*r*k)) / 3);
-  return { force, depth };
-}
 
 type Profile = [number,number][];
 type XYZ = [number,number,number];
@@ -325,7 +309,8 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
     const radial=cy*c+cz*s, tangent=cz*c-cy*s;
     const octave=i<3, finger=rings.includes(i);
     const size=octave ? 3.83 : finger ? Math.max(5.67,r+1.6) : Math.max(3.39,r+1.27);
-    const travel=octave ? 1.47 : Math.min(3.9,.7*r+.65);
+    // The solver's own rise of the cup over its hole: half a radius, at least 1 mm.
+    const travel=Math.max(1,.5*r);
     function seatPiece(m:T.Material,g:T.BufferGeometry) {
       add(fixed,m,g.translate(0,seat,0).rotateX(angle).translate(x,0,0));
     }

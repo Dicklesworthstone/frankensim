@@ -4,18 +4,13 @@
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {hands} from "./dudukHands.ts";
+import {contactForce,digitAt} from "./windContacts.ts";
+export {contactForce,digitAt};
 import adult from "../../../data/anatomy/human/airway.json" with {type:"json"};
 export { Part, chest, dentition };
 
 export type Region="grip"|"joints"|"pad"|"mouth"|"seal"|"chest"|"player"|"balance";
 export type Gesture={rig:number[][];pose:Float32Array;region:Region;hole:number;labels:boolean};
-export const digitAt=[1,2,3,5,6,7];
-// Preserve the sign of first contact in the readout. Rounding a small
-// positive reaction to zero contradicts the event the visitor just sought.
-export function contactForce(load:number){
-  if(load>0&&load<.001)return "<0.001 N";
-  return load.toFixed(load>0&&load<.1?3:2)+" N";
-}
 const {PI,sin,cos,sqrt,pow,abs,exp}=Math;
 const V=T.Vector3,clamp=T.MathUtils.clamp;
 type XYZ=[number,number,number];

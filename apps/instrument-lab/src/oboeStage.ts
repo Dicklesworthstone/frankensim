@@ -2,12 +2,13 @@
  * oscillator, or independent key schedule. Dimensions enter and leave in SI.
  * The drafting helpers work in millimetres along the specimen's +x axis. */
 import * as T from "three";
+import { film, recitalRenderer } from "./recitalRenderer";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { drilled, keywork, portLayout, thumbRest } from "./oboeMechanism";
+import { drilled, keywork, portLayout } from "./oboeMechanism";
+import { fingerPorts, thumbRest } from "./oboeContacts";
 import { drawButtons, type ButtonContact, type HandPlacement } from "./anatomy/buttonGrip.js";
 import { handEnvelope } from "./anatomy/handEnvelope";
-import { film } from "./clarinet/toscaOptics";
 import turning from "../../../data/instruments/descriptions/oboe/turned.tsv?raw";
 
 export type PickupGeometry = { soundSpeed: number; seats: number[][]; outlets: number[][] };
@@ -469,7 +470,7 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
     add(caps,leather,seat(new T.CylinderGeometry(size-.36,size-.5,.87,36).translate(0,.435,0)));
     add(caps,silver,seat(new T.LatheGeometry([[0,.7],[size-.31,.7],[size,.97],[size,1.83],[size-.35,2.23],
       [size*.6,2.61],[0,2.68]].map(([r,y])=>new T.Vector2(r,y)),36)));
-    return side*(i<3 ? 1.47 : Math.min(3.9,.7*half+.65));
+    return side*Math.max(1,.5*half); // as far as the solver lets the cup rise
   });
   // Two draws instead of 46. Only translation changes, so keep normals,
   // indices and UVs static. Always start from the seated positions.
@@ -651,7 +652,6 @@ const palms: HandPlacement[] = [
     twists:[2.5,-.12,-.12,-.02,.09]},
 ];
 
-export const fingerPorts=[5,7,10,12,14,16,21,20,2] as const;
 const restAt:XYZ=[362,0,-21.03]; // underside of the curved thumb cushion, mm
 function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   const player=new T.Group();
@@ -943,7 +943,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   return {model,keys,update,exchange,alloy:[finish,polished,satin,leaf],blankVolume,rings};
 }
 
-/** Reflection cards for the WebGL fallback. On WebGPU a panorama here
+/** Reflection cards for WebGL. On WebGPU a panorama here
  * would force native node draws and disable the cinematic jitter. */
 function softboxes() {
   const w = 768, h = 384, data = new Uint16Array(4*w*h);
@@ -958,7 +958,7 @@ function softboxes() {
       1.3*stripe(.78,.306,.14,.018)+4.1*stripe(.823,.57,.009,.19);
     const cool=5.6*stripe(.611,.595,.038,.183)+4.7*stripe(.673,.595,.007,.183)+
       2.5*stripe(.36,.31,.041,.12)+5*stripe(.958,.538,.004,.21);
-    const fill=.069+.017*(1-v)**2;
+    const fill=.125+.038*(1-v)**2;
     const k=4*(y*w+x);
     data[k]=T.DataUtils.toHalfFloat(fill+top+warm+.72*cool);
     data[k+1]=T.DataUtils.toHalfFloat(fill+top+.82*warm+.89*cool);
@@ -1010,7 +1010,9 @@ function auditorium() {
   map.minFilter=map.magFilter=T.LinearFilter;
   map.colorSpace=T.SRGBColorSpace;
   map.needsUpdate=true;
-  return new T.MeshBasicMaterial({map});
+  // This is already an exposed sRGB plate. Keep its shadow detail
+  // independent of the filmic curve on the foreground metal and wood.
+  return new T.MeshBasicMaterial({map,toneMapped:false});
 }
 
 function studio(scene: T.Scene) {
@@ -1047,8 +1049,9 @@ function studio(scene: T.Scene) {
   floor.castShadow = false;
   floor.rotation.x = -pi/2;
   floor.position.set(.324,-.039,0);
-  mesh(stage,new T.PlaneGeometry(1,1),auditorium()).name="concert";
-  return stage;
+  const plate=auditorium(),concert=mesh(stage,new T.PlaneGeometry(1,1),plate);
+  concert.name="concert";
+  return {stage,key,floor,plate,concert};
 }
 
 // Fit the projected envelope of the specimen including perspective at both
@@ -1198,12 +1201,11 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
 
 // Keep the defocused lights behind the entire specimen, even on a tight
 // orbit around the bell. Only the background follows the camera.
-function followCamera(stage:T.Group, camera:T.PerspectiveCamera, target:T.Vector3) {
-  const concert=stage.getObjectByName("concert")!;
+function followCamera(stage:T.Group, camera:T.PerspectiveCamera, target:T.Vector3, concert:T.Object3D, scratch:T.Vector3) {
   if(!concert.visible)return;
   const d=target.distanceTo(camera.position)+.86;
   const h=2*d*Math.tan(T.MathUtils.degToRad(camera.fov/2));
-  const lead=camera.getWorldDirection(new T.Vector3());
+  const lead=camera.getWorldDirection(scratch);
   concert.scale.set(h*Math.max(1.6,camera.aspect)*1.25,h*1.25,1);
   const inverse=concert.quaternion.copy(stage.quaternion).invert();
   concert.position.set(-.09*h*lead.x,-.06*h*lead.y,-d).applyQuaternion(camera.quaternion)
@@ -1258,11 +1260,13 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     throw new Error("Invalid oboe geometry");
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
-  const stage = studio(scene), {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
+  const {stage,key,floor,concert,plate} = studio(scene);
+  const {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
   // FrankenThreeD keeps prepared draws on the scene. Swapping the skin,
   // ribs and blade section on one scene made WebKit rebuild them on
   // every return and blocked audio delivery. Only the empty roots differ.
-  // There is still one instrument, one set of lights and one renderer.
+  // The live keyboard prewarms these roots. The recital can also use
+  // the low-latency view with the same geometry, controls and probe row.
   const liveViews = idle ? ["hands","mouth","lips","chest"] : [];
   const roots = new Map(liveViews.map(name=>[name,scene.clone(false)] as const));
   function sceneFor(name:string) {
@@ -1273,6 +1277,12 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
+  const label=canvas.ownerDocument.getElementById("renderer");
+  const choice=label && canvas.getContext("webgl2",{antialias:true})
+    ? recitalRenderer(canvas,label,!!(navigator.gpu && loadRenderer),cinematic) : undefined;
+  const fast="WebGL 2 · Fast", studioShadow=key.shadow, quickShadow=studioShadow.clone();
+  let gl:T.WebGLRenderer|undefined, native:Awaited<ReturnType<typeof webgpu>>|undefined;
+  let cards:ReturnType<typeof softboxes>|undefined, nextStudio:boolean|undefined;
   let resolve: ReturnType<typeof film> | undefined, density=0;
   let busy = false, pending = false, disposed = false, restoring = false, settle = 0;
   let framing = false, bound = false;
@@ -1341,6 +1351,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     const w = canvas.clientWidth || 640, h = canvas.clientHeight || 400;
     const dpr=clamp(window.devicePixelRatio,1,4);
     if (w===width && h===height && dpr===density) return;
+    const reframing=w!==width || h!==height;
     density=dpr;
     width=w;
     height=h;
@@ -1350,12 +1361,13 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       Math.sqrt((w<600 ? 1_850_000 : 2_850_000)/(w*h)),4096/Math.max(w,h));
     if (resolve) {
       const output=Math.min(dpr,scale);
-      canvas.width=Math.round(w*output);
-      canvas.height=Math.round(h*output);
+      const display=choice?.film ?? canvas;
+      if(display.width!==Math.round(w*output)) display.width=Math.round(w*output);
+      if(display.height!==Math.round(h*output)) display.height=Math.round(h*output);
     }
     renderer.setDrawingBufferSize(w,h,scale);
     camera.aspect=w/h;
-    reframe();
+    if(reframing) reframe();
   }
   function connect() {
     controls = new OrbitControls(camera,canvas);
@@ -1384,7 +1396,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   }
   let exposures=0;
   async function present(active:typeof renderer, refine=false) {
-    followCamera(stage,camera,controls.target);
+    followCamera(stage,camera,controls.target,concert,eye);
     if ("renderAsync" in active) {
       await active.renderAsync(sceneFor(view),camera);
       if (disposed || renderer!==active) return;
@@ -1401,17 +1413,29 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       canvas.dataset.samples=String(exposures);
       if (canvas.dataset.preset!=="cinematic") throw new Error("Cinematic preset unavailable");
     } else active.render(scene,camera);
+    if (choice && renderer===active && !disposed) {
+      const studio="renderAsync" in active;
+      choice.show(studio);
+      const name=studio?cinematic:fast;
+      if(backend!==name) announce(name);
+    }
   }
   let resizePending=false;
   const observer = new ResizeObserver(()=>{
     if (!restoring && !disposed) {resizePending=true;request()}
   });
+  window.addEventListener("resize",()=>{resizePending=true;request()},{signal});
   const stillPasses=12;
   function request(tail=stillPasses) {
     if (!bound || disposed || restoring) return;
     window.clearTimeout(settle);
     if (busy) {pending=true;return}
     busy=true;
+    // Only change clip space and shadow targets between submitted frames.
+    if(nextStudio!==undefined) {
+      selectRenderer(nextStudio);
+      nextStudio=undefined;
+    }
     if (resizePending) {resizePending=false;resize()}
     const target=view, active=renderer, shot=framingId;
     exchange(cut());
@@ -1441,15 +1465,35 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       if (!disposed && !restoring && renderer===active) recover(error);
     });
   }
-  function fallback(error: unknown) {
-    console.warn("Oboe renderer fallback",error);
+  function selectRenderer(studio:boolean) {
+    renderer=studio ? native!.renderer : gl!;
+    resolve=studio ? native!.resolve : undefined;
+    sceneFor("instrument");
+    scene.environment=studio ? null : cards!;
+    if(studio)plate.color.setScalar(1);
+    else plate.color.setRGB(1.7,2.1,2.55);
+    (floor.material as T.MeshLambertMaterial).emissive.set(studio?0x050708:0x141d22);
+    key.shadow=studio?studioShadow:quickShadow;
+    camera.coordinateSystem=key.shadow.camera.coordinateSystem=
+      studio?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;
+    key.shadow.camera.updateProjectionMatrix();
+    camera.updateProjectionMatrix();
+    if(!studio) {
+      delete canvas.dataset.samples;
+      canvas.dataset.preset=canvas.dataset.idle="none";
+    }
+    exposures=0;
+    density=0;
+    resizePending=true;
+  }
+  function fastView(error?: unknown) {
+    if(error!==undefined) {
+      console.warn("Oboe renderer fallback",error);
+      canvas.dataset.reason=String(error);
+    }
     observer.disconnect();
     controls?.dispose();
     renderer?.dispose();
-    resolve=undefined;
-    delete canvas.dataset.samples;
-    canvas.dataset.reason=String(error);
-    canvas.dataset.preset=canvas.dataset.idle="none";
     // A canvas which has actually hosted WebGPU cannot change context
     // type. Keep an untouched one (no WebGPU adapter) in place.
     let context=canvas.getContext("webgl2",{antialias:true});
@@ -1460,31 +1504,58 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       canvas.replaceWith(fresh);
       canvas=fresh;
     }
-    const gl=new T.WebGLRenderer({canvas,context,antialias:true});
-    renderer=gl;
-    gl.toneMapping=T.AgXToneMapping;
-    gl.toneMappingExposure=1.56;
-    // WebGL lacks the cinematic renderer's bounce light. A diffuse
-    // white card in the reflection rig keeps dark silver faces legible.
-    sceneFor("instrument");
-    scene.environment?.dispose();
-    scene.environment=softboxes();
-    scene.environmentIntensity=.67;
-    const floor=stage.getObjectByName("backdrop") as T.Mesh<T.PlaneGeometry,T.MeshLambertMaterial>;
-    floor.material.emissive.set(0x141d22);
+    gl=new T.WebGLRenderer({canvas,context,antialias:true});
+    gl.toneMapping=T.ACESFilmicToneMapping;
+    gl.toneMappingExposure=.89;
+    // Keep a dark interval between the strip reflections on polished keys.
+    cards=softboxes();
+    scene.environmentIntensity=.38;
+    selectRenderer(false);
     canvas.addEventListener("webglcontextlost",e=>{
       e.preventDefault();
+      if(renderer!==gl)return;
       restoring=true;
       announce("Restoring WebGL…");
     },{signal});
     canvas.addEventListener("webglcontextrestored",()=>{
+      if(renderer!==gl)return;
       restoring=busy=pending=false;
-      announce("WebGL 2");
+      announce(fast);
       request();
     },{signal});
     connect();
-    announce("WebGL 2");
+    announce(fast);
     observer.observe(canvas);
+  }
+  function retireStudio(error:unknown) {
+    if(disposed)return;
+    choice?.unavailable();
+    const failed=native?.renderer;
+    native=undefined;
+    canvas.dataset.reason=String(error);
+    if(failed && renderer===failed){
+      nextStudio=false;
+      restoring=busy=pending=false;
+      request();
+    }
+    failed?.dispose();
+  }
+  async function changeView(studio:boolean) {
+    if(!choice || disposed)return;
+    if(studio && !native) {
+      try {
+        const result=await webgpu(choice.film);
+        if(disposed){result.renderer.dispose();return}
+        native=result;
+        result.renderer.shadowMap.enabled=true;
+        result.renderer.shadowMap.type=T.PCFShadowMap;
+        result.renderer.onDeviceLost=info=>{
+          if(native===result) retireStudio(info.message);
+        };
+      } catch(error){retireStudio(error);return}
+    }
+    nextStudio=studio;
+    request();
   }
   function watch(gpu: WebGPU) {
     gpu.onDeviceLost=info=>{
@@ -1492,6 +1563,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     };
   }
   async function recover(error: unknown, lost=false) {
+    if(choice && native?.renderer===renderer){retireStudio(error);return}
     restoring=true;
     announce("Restoring the view…");
     try {
@@ -1508,12 +1580,12 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         resize();
         await present(next);
         announce(cinematic);
-      } else if ("renderAsync" in renderer) fallback(error);
+      } else if ("renderAsync" in renderer) fastView(error);
       else throw error;
     } catch (failure) {
       if (disposed) return;
       if ("renderAsync" in renderer && lost) {
-        try {fallback(failure)} catch {announce("3D unavailable");return}
+        try {fastView(failure)} catch {announce("3D unavailable");return}
       } else {announce("3D unavailable");return}
     }
     restoring=busy=pending=false;
@@ -1526,9 +1598,13 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     observer.disconnect();
     listeners.abort();
     controls?.dispose();
+    choice?.show(false);
     resolve=undefined;
+    if(native && renderer!==native.renderer) native.renderer.dispose();
+    if(gl && gl!==renderer) gl.dispose();
     renderer?.dispose();
-    if (renderer instanceof T.WebGLRenderer) renderer.forceContextLoss();
+    gl?.forceContextLoss();
+    (key.shadow===studioShadow ? quickShadow : studioShadow).dispose();
     exchange(0);
     const materials=new Set<T.Material>(alloy);
     stage.traverse(obj=>{
@@ -1549,13 +1625,16 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       }
       mat.dispose();
     }
-    scene.environment?.dispose();
+    cards?.dispose();
   }
   // Warm the shader pipelines behind the busy state. The resize observer
   // cannot announce a ready view until a real probe has been supplied.
   canvas.setAttribute("aria-busy","true");
   restoring=true;
-  try {
+  if (choice) {
+    fastView();
+    choice.bind(changeView);
+  } else try {
     ({renderer,resolve}=await webgpu(canvas));
     connect();
     // Prepare the contact views on the private canvas using the solver's
@@ -1572,7 +1651,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     watch(renderer);
     announce(cinematic);
   } catch (error) {
-    try {fallback(error)} catch (failure) {dispose();throw failure}
+    try {fastView(error)} catch (failure) {dispose();throw failure}
   }
   observer.observe(canvas);
   restoring=false;

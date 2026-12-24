@@ -28,6 +28,9 @@ for (const level of [0, 0.18]) {
   assert(hz && Math.abs(hz - (level ? 659 : 1318)) < 3, "Mic octave choice at " + hz);
 }
 let swap = false;
+// Faults of the sound that leave the page itself in order. The test goes on
+// to its end, then fails and names them.
+const faults = [];
 const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, "http://localhost").pathname;
   const file = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
@@ -125,7 +128,7 @@ try {
   await snap("initial");
   if (line) {
     assert.equal(await page.getAttribute(soaked ? '[data-gas="5"]' : '[data-gas="4"]', "aria-pressed"), "true");
-    assert.equal(await page.locator("#room").evaluate((select) => select.selectedIndex), 0);
+    assert.equal(await page.locator("#room").evaluate((select) => select.selectedIndex), 4);
   }
   await page.click("#tags");
   assert(await page.isHidden("#atReed"));
@@ -174,7 +177,7 @@ try {
     const expected = Float32Array.from({ length: 8 * 48000 }, (_, i) => {
       const record = i < 4 * 48000 ? opening : second;
       const sec = Math.floor(i / 48000) % 4;
-      return record.readFloatLE(4 * (sec * playedStride + i % 48000)) / 20;
+      return record.readFloatLE(4 * (sec * playedStride + 4 * 48000 + i % 48000)) / index.fs[4];
     });
     assert.deepEqual(scheduled.digest, Array.from(createHash("sha256").update(expected).digest()));
   }
@@ -182,7 +185,7 @@ try {
   assert.deepEqual(
     played,
     Array.from({ length: 2000 }, (_, i) =>
-      Math.fround(opening.readFloatLE(((line ? 0 : 4 * 48000) + i + 40000) * 4) / 20)),
+      Math.fround(opening.readFloatLE((4 * 48000 + i + 40000) * 4) / index.fs[4])),
   );
   // Allow leading silence from scheduling. Check every subsequent frame,
   // including transitions between callbacks, before the pause can enter the tap.
@@ -199,7 +202,8 @@ try {
     "Rendered samples differ from the verified page " + JSON.stringify(capture));
   let stereo = 0;
   if (line) {
-    assert(await page.evaluate(() => buffers[0].right === null));
+    // The page opens on the hall's pair of microphones.
+    assert(await page.evaluate(() => buffers[0].right !== null));
     // A slow page load can put the pause on the second four-second
     // block. Start the stereo comparison at the first frame in either case.
     await page.locator("#seek").fill("0");
@@ -223,6 +227,8 @@ try {
       assert(Math.abs(220 * d + 1.2e8 * d ** 3 - load) < 0.05, pulp);
       await page.selectOption("#grip", "8");
       await page.click('[data-body="lips"]');
+      // The lines to the oboe's own labels belong to the oboe view.
+      assert.equal(await page.isVisible("#leaders"), false);
       await page.click("#findBreath");
       // Compare with the actual chamber and mouth observations saved
       // at this attack-free frame, including a seek across page edges.
@@ -300,7 +306,7 @@ try {
     [buffers[n].samples, buffers[n].right].map((x) => Array.from(x.slice(40000, 42000))), stereo);
   for (const [i, actual] of [left, right].entries())
     assert.deepEqual(actual, Array.from({ length: 2000 }, (_, j) =>
-      Math.fround(raw.readFloatLE(((4 + i) * 48000 + j + 40000) * 4) / 20)));
+      Math.fround(raw.readFloatLE(((4 + i) * 48000 + j + 40000) * 4) / index.fs[4 + i])));
   assert.notDeepEqual(right, left);
   await page.click("#slow");
   await page.waitForSelector('#oboe[data-ready="reed"]');
@@ -396,7 +402,7 @@ try {
   const club = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), firstClub);
   assert.deepEqual(
     club,
-    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((stride + 96000 + 4000 + i) * 4) / 20)),
+    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((stride + 96000 + 4000 + i) * 4) / index.fs[2])),
   );
   await page.click("#play");
   await page.selectOption("#room", { index: 1 });
@@ -404,7 +410,7 @@ try {
   const hall = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), firstHall);
   assert.deepEqual(
     hall,
-    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((stride + 48000 + 4000 + i) * 4) / 20)),
+    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((stride + 48000 + 4000 + i) * 4) / index.fs[1])),
   );
   await page.click("#play");
   for (const channel of [3, 0]) {
@@ -414,7 +420,7 @@ try {
     assert.deepEqual(
       sample,
       Array.from({ length: 2000 }, (_, i) =>
-        Math.fround(raw.readFloatLE((stride + channel * 48000 + 4000 + i) * 4) / 20),
+        Math.fround(raw.readFloatLE((stride + channel * 48000 + 4000 + i) * 4) / index.fs[channel]),
       ),
     );
     await page.click("#play");
@@ -611,9 +617,10 @@ try {
     await inspected("gold");
     assert(await page.isVisible("#goldMethod"));
     const cards = await page.locator(".specimens small").allTextContents();
-    assert.match(cards[0], /41\.1 mL\/s\s+410 mPa/);
-    assert.match(cards[1], /106\.9 mL\/s\s+2\.07 mPa/);
-    assert.match(cards[2], /39\.8 mL\/s\s+499 mPa/);
+    // The page opens on the hall's left microphone, 1.7 m from the bell.
+    assert.match(cards[0], /41\.1 mL\/s\s+173 mPa/);
+    assert.match(cards[1], /106\.9 mL\/s\s+0\.61 mPa/);
+    assert.match(cards[2], /39\.8 mL\/s\s+210 mPa/);
     for (const [dir, cut, index] of [[foil, "foil", 3], [gold, "gold", 2]]) {
       await page.click('[data-cut="' + index + '"]');
       await inspected(cut);
@@ -628,7 +635,7 @@ try {
       for (const [key, mic] of [["samples", 4], ["right", 5]]) {
         const samples = await page.evaluate(([n, k]) => Array.from(buffers[n][k].slice(28800, 30800)), [first, key]);
         assert.deepEqual(samples, Array.from({ length: 2000 }, (_, i) =>
-          Math.fround(data.readFloatLE(4 * (mic * 48000 + 28800 + i)) / 20)));
+          Math.fround(data.readFloatLE(4 * (mic * 48000 + 28800 + i)) / recording.fs[mic])));
       }
       await page.click("#listenGold");
       await inspected(cut);
@@ -681,7 +688,7 @@ try {
       for (const [key, mic] of [["samples", 4], ["right", 5]]) {
         const played = await page.evaluate(([n, k]) => Array.from(buffers[n][k].slice(28800, 30800)), [first, key]);
         assert.deepEqual(played, Array.from({ length: 2000 }, (_, i) =>
-          Math.fround(secondReading.readFloatLE(4 * (mic * 48000 + 28800 + i)) / 20)));
+          Math.fround(secondReading.readFloatLE(4 * (mic * 48000 + 28800 + i)) / index.fs[mic])));
       }
       console.log("PASS Cantabile clock and stereo microphones");
       await page.selectOption("#room", { index: 0 });
@@ -703,10 +710,23 @@ try {
             (hann ? 0.5 - 0.5 * Math.cos(2 * Math.PI * i / length) : 1);
         });
       }
+      // The player tongues the first of the two opening fourths and slurs
+      // the second.
       const leaps = soaked && trial.notes.filter((n, i, all) =>
-        n[4] === 1 && n[3] === 1 && n[2] === 81 && n[5] && all[i - 1]?.[2] === 76);
+        n[4] === 1 && n[3] === 1 && n[2] === 81 && all[i - 1]?.[2] === 76);
       if (soaked) {
         assert.equal(trial.geometry.bore.length, 31);
+        // This player tunes to A = 445.6 Hz, 22 cents above 440.
+        const tone = midi => 445.6 * 2 ** ((midi - 69) / 12);
+        // Every odd partial of a low note lies between those of its octave.
+        // The fundamental alone won't do: the reed favours the partials
+        // above it and the hall can hide it. A low D that has jumped an
+        // octave keeps its odd partials 20 dB and more below the even ones.
+        const speaksLow = (wave, midi) => {
+          const sum = first => [0, 2, 4, 6, 8].reduce((s, k) =>
+            s + power(tone(midi) * (first + k) - 12, tone(midi) * (first + k) + 12, wave), 0);
+          return 10 * Math.log10(sum(1) / sum(2));
+        };
         // G3. Check overblown low notes, the lower branch under high A
         // and the weak B flat, Cs and held F sharps in earlier runs.
         // Locate the same attacks in either reading by dance, bar and
@@ -736,10 +756,11 @@ try {
           // octave at the start. Check the first 20–85 ms at the mic.
           for (const [bar, ordinal] of [[4, 13], [26, 9], [27, 1], [27, 9], [28, 1]]) {
             const i = writtenIndex(1, bar, ordinal);
-            assert.deepEqual([trial.notes[i - 1][2], trial.notes[i][2], trial.notes[i][5]], [69, 62, true]);
-            const onset = windowAt(i, 20, 3120);
-            assert(power(268, 330, onset) > 0.08 * power(564, 626, onset),
-              "Weak low D after A in Allemande bar " + bar + " note " + ordinal);
+            // The recording tongues the second D of bar 27 and slurs the others.
+            const slurred = !(bar === 27 && ordinal === 9);
+            assert.deepEqual([trial.notes[i - 1][2], trial.notes[i][2], trial.notes[i][5]], [69, 62, slurred]);
+            const low = speaksLow(windowAt(i, 20, 3120), 62);
+            assert(low > -12, "Octave over low D in Allemande bar " + bar + " note " + ordinal + ", " + low + " dB");
           }
           const lowSharp = windowAt(writtenIndex(4, 54, 2), 20, 3120);
           assert(power(332, 404, lowSharp) > 0.1 * power(684, 764, lowSharp), "Missing low F sharp in Bourrée turn");
@@ -788,7 +809,12 @@ try {
           assert(held[1] > 0.75 * 48000 && flick[1] < 0.15 * 48000);
           assert(next[0] - flick[0] - flick[1] > 0.55 * 48000);
           const power60 = (i, ms) => windowAt(i, ms, 2880, false).reduce((sum, x) => sum + x * x, 0);
-          assert(power60(highA, 2040) > 2 * power60(highA, 1350), "Missing last swell on high A");
+          // In the recording the note gives way around 1.0–1.5 s and
+          // swells once more at 1.6–1.9 s. One instant says little: its
+          // two microphones differ there by 9 dB.
+          const mean = (i, from, to) => windowAt(i, from, (to - from) * 48, false)
+            .reduce((s, x) => s + x * x, 0) / (to - from);
+          assert(mean(highA, 1600, 1900) > 1.4 * mean(highA, 1000, 1500), "Missing last swell on high A");
           // Compare every 10 ms across the key change with the mean
           // power 60–120 ms into the new note, at the same microphone.
           const checkSlur = (i, leadMs, minFraction, message) => {
@@ -801,6 +827,8 @@ try {
           };
           // G3. Carry the five Sarabande replies through the key change
           // and build toward the next note without sounding a B first.
+          // The recording grows by 3.6, 2.6, 6.4, 6.4 and 5.4 dB.
+          const grows = [];
           for (const [bar, ordinal] of [[1, 5], [3, 1], [5, 5], [19, 3], [35, 5]]) {
             const i = writtenIndex(3, bar, ordinal);
             assert.equal(trial.notes[i][2], 68);
@@ -808,8 +836,10 @@ try {
             const onset = windowAt(i, 0, 1440);
             assert(power(395, 460, onset) > power(470, 515, onset), "High start in Sarabande bar " + bar);
             const late = Math.floor(trial.notes[i][1] / 48) - 105;
-            assert(power60(i, late) > 2 * power60(i, 60), "No swell into the reply in Sarabande bar " + bar);
+            grows.push(10 * Math.log10(power60(i, late) / power60(i, 60)));
+            assert(grows.at(-1) > 1, "No swell into the reply in Sarabande bar " + bar);
           }
+          assert(grows.reduce((a, b) => a + b) / 5 > 2.5, "Flat replies, growth in dB " + grows);
           console.log("PASS five rising G sharps in the Sarabande");
           // G3. Check the whole first statement and answer, including
           // the change of register after F. A pitch near the centre of
@@ -824,15 +854,19 @@ try {
           const samples = windowAt(0, 0, last[0] + last[1] - lineStart, false);
           let windows = 0, worst = 0;
           for (const [i, [start, duration, midi]] of phrase.entries()) {
-            const expected = 440 * 2 ** ((midi - 69) / 12);
-            // A 20 ms window every 5 ms, starting 10 ms into the
+            const expected = tone(midi);
+            // A 20 ms window every 5 ms, starting 15 ms into the
             // attack and reaching to within 6–11 ms of the next key.
+            // Any earlier and the note before still rings: read at
+            // +20 ms, the recording's own two microphones are over 50
+            // cents off in 8 and 11 of 31 such notes.
             assert(duration >= 36 * 48);
-            for (let ms = 20; ms * 48 <= duration - 16 * 48; ms += 5) {
+            for (let ms = 25; ms * 48 <= duration - 16 * 48; ms += 5) {
               const frame = start - lineStart + ms * 48;
               const hz = frequency(samples.subarray(frame - 480, frame + 480), { liveMic: true });
               const cents = 1200 * Math.log2(hz / expected);
-              assert(hz && Math.abs(cents) < 40,
+              // Nearer to its own pitch than to the next semitone.
+              assert(hz && Math.abs(cents) < 50,
                 `Opening note ${i + 1} at +${ms} ms, expected MIDI ${midi}, heard ${hz} Hz (${Math.round(cents)} cents)`);
               worst = Math.max(worst, Math.abs(cents));
               windows++;
@@ -851,8 +885,8 @@ try {
           assert(power60(0, 40) > power60(0, 280) / 16, "First E barely speaks after tongue release");
           const firstA = windowAt(1, 40, 5760);
           const third = power(2540, 2740, firstA) / power(820, 940, firstA);
-          assert(third < 0.04, "First high A has a strong third harmonic, power ratio " + third);
-          console.log("PASS opening E swell and first A third harmonic in dB",
+          if (third >= 0.04) faults.push("First high A has a strong third harmonic, power ratio " + third.toFixed(4));
+          console.log("Opening E swell and first A third harmonic in dB",
             [swell, 10 * Math.log10(third)].map(x => x.toFixed(1)));
           // G3. The A–E returns could go quiet for 50 ms even when
           // both rising fourths passed. Check continuity and make sure
@@ -874,7 +908,8 @@ try {
           // move. The first 30 ms alone can still contain the ringing A.
           const risingA = heldF - 1;
           assert.equal(trial.notes[risingA][2], 69);
-          assert(power60(risingA, 390) > 2 * power60(risingA, 60), "Flat A after the opening G sharp");
+          // The recording grows by 3.4 and 2.1 dB at its two microphones.
+          assert(power60(risingA, 390) > 1.6 * power60(risingA, 60), "Flat A after the opening G sharp");
           assert(power60(heldF, 20) > power60(heldF, 120) / 3, "Late F after the rising A");
           const energy30 = ms => windowAt(heldF, ms, 1440, false).reduce((sum, x) => sum + x * x, 0);
           assert(energy30(-15) > energy30(120) / 5, "Tongue cut the A–F slur in Sarabande bar 2");
@@ -890,29 +925,30 @@ try {
             roll.subarray(i * 480, (i + 1) * 480).reduce((s, v) => s + v * v, 0));
           assert(Math.min(...energy) > 0.1 * energy.reduce((s, x) => s + x, 0) / energy.length,
             "The Sarabande D–E trill breaks apart");
-          for (const [ms, expected] of [[70, 587], [305, 659], [405, 587], [505, 659],
-            [595, 587], [695, 659], [855, 587]]) {
+          for (const [ms, expected] of [[70, 74], [305, 76], [405, 74], [505, 76],
+            [595, 74], [695, 76], [855, 74]]) {
             const hz = frequency(roll.subarray((ms - 50) * 48, ms * 48));
-            assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 60,
+            assert(hz && Math.abs(1200 * Math.log2(hz / tone(expected))) < 50,
               "Sarabande trill at +" + ms + " ms sounded at " + hz + " Hz");
           }
-          // G3. The staff has a single E at each turn. Check the actual
-          // order down to the short strokes, including the F-led turn.
-          for (const [bar, ordinal, starts] of [
-            [6, 2, [80, 255, 380, 475, 555, 615, 675, 738, 910]],
-            [15, 6, [85, 245, 335, 405, 462, 515, 580, 695]],
-            [36, 2, [105, 310, 460, 575, 670, 760, 840, 910, 1050]],
-          ]) {
+          // G3. The staff has a single E at each turn. Check the order
+          // of the strokes that sound, down to the short ones and
+          // including the F-led turn, whatever their clock.
+          for (const [bar, ordinal, order] of [[6, 2, "EFEFEFEFE"], [15, 6, "FEFEFEFE"], [36, 2, "EFEFEFEFE"]]) {
             const i = writtenIndex(3, bar, ordinal);
             assert.equal(trial.notes[i][2], 76);
             const sound = windowAt(i, 0, trial.notes[i][1], false);
-            const pair = bar === 15 ? [698, 659] : [659, 698];
-            for (const [j, ms] of starts.entries()) {
-              const hz = frequency(sound.subarray(ms * 48, (ms + 35) * 48));
-              const expected = pair[j % 2];
-              assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 35,
-                "Sarabande " + bar + " at +" + ms + " ms sounded at " + hz + " Hz");
+            let heard = "";
+            // An F slurred into the turn rings on in the hall for 60 ms,
+            // in the recording too. It is not a stroke of the turn.
+            const rings = trial.notes[i][5] && trial.notes[i - 1][2] === 77;
+            for (let ms = rings ? 80 : 30; (ms + 15) * 48 < sound.length; ms += 5) {
+              const hz = frequency(sound.subarray((ms - 12) * 48, (ms + 12) * 48), { liveMic: true });
+              const stroke = [["E", 76], ["F", 77]].find(([, midi]) =>
+                hz && Math.abs(1200 * Math.log2(hz / tone(midi))) < 40)?.[0];
+              if (stroke && stroke !== heard.at(-1)) heard += stroke;
             }
+            assert.equal(heard, order, "Strokes of the turn in Sarabande bar " + bar);
           }
           const release = power60(sharp + 1, 20) / power60(sharp, 180);
           assert(release > 0.01 && release < 0.4, "Sarabande A release power ratio " + release);
@@ -928,7 +964,7 @@ try {
             const i = writtenIndex(4, 10, ordinal);
             assert.equal(trial.notes[i][2], midi);
             const hz = frequency(windowAt(i, 30, 2880, false));
-            assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < 60,
+            assert(hz && Math.abs(1200 * Math.log2(hz / tone(midi))) < 50,
               "Wrong upper note in Bourrée bar 10 at " + ordinal + ", got " + hz);
           }
           // The usual pitch estimate looks well past both attacks. Listen
@@ -945,7 +981,7 @@ try {
             assert.deepEqual(trial.notes[i].slice(2), [midi, bar, 2, true]);
             checkSlur(i, 30, 1 / 25, "Broken descent in Corrente bar " + bar);
             const hz = frequency(windowAt(i, 30, 2880, false));
-            assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < 65,
+            assert(hz && Math.abs(1200 * Math.log2(hz / tone(midi))) < 50,
               "Corrente bar " + bar + " descent sounded at " + hz + " Hz");
           }
           console.log("PASS six connected Corrente descents");
@@ -970,29 +1006,34 @@ try {
           // G3. A bass attack can sound in the upper register and
           // settle before the first long window. Follow each fork
           // and the three E–G sharp answers from tongue release.
+          // The bar that opens on low F takes its third note, F, above.
           for (const [dance, bar, ordinal, midi] of [
             [2, 3, 1, 65], [2, 23, 2, 66], [2, 25, 1, 66], [2, 29, 3, 65],
             [2, 60, 4, 66], [2, 60, 6, 66], [3, 1, 5, 68], [3, 5, 5, 68],
-            [3, 35, 5, 68], [4, 13, 1, 65], [4, 13, 3, 65],
+            [3, 35, 5, 68], [4, 13, 1, 65], [4, 13, 3, 77],
           ]) {
             const i = writtenIndex(dance, bar, ordinal);
             assert.equal(trial.notes[i][2], midi);
             const sound = windowAt(i, 0, 82 * 48, false);
-            const expected = 440 * 2 ** ((midi - 69) / 12);
-            for (let ms = 20; ms <= 72; ms += 4) {
+            const expected = tone(midi);
+            // The recording's two microphones still hear the old note
+            // at 20–24 ms in 1 and 5 of these eleven.
+            for (let ms = 28; ms <= 72; ms += 4) {
               const hz = frequency(sound.subarray((ms - 10) * 48, (ms + 10) * 48), { liveMic: true });
-              assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 50,
-                `Dance ${dance} bar ${bar} note ${ordinal} +${ms} ms, expected MIDI ${midi}, heard ${hz} Hz`);
+              const cents = 1200 * Math.log2(hz / expected);
+              const words = `Dance ${dance} bar ${bar} note ${ordinal} +${ms} ms, expected MIDI ${midi}, heard ${hz} Hz`;
+              assert(hz && Math.abs(cents) < 100, words);
+              if (Math.abs(cents) >= 50) faults.push(words);
             }
           }
-          console.log("PASS eleven low-register attacks through the first 72 ms");
+          console.log("PASS eleven attacks in their register through the first 72 ms, within a semitone");
           // The repeated Cs lead to a high G sharp. The second G sharp
           // answers the low D an octave below the first.
-          for (const [ordinal, pitch, expected] of [[5, 80, 831], [8, 62, 294], [9, 68, 415]]) {
+          for (const [ordinal, pitch] of [[5, 80], [8, 62], [9, 68]]) {
             const i = writtenIndex(2, 15, ordinal);
             assert.equal(trial.notes[i][2], pitch);
             const hz = frequency(windowAt(i, 50, 2880, false));
-            assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 65,
+            assert(hz && Math.abs(1200 * Math.log2(hz / tone(pitch))) < 50,
               "Corrente bar 15, note " + ordinal + " at " + hz + " Hz");
           }
           assert.deepEqual(trial.notes.slice(d - 1, d + 1).map(n => n[2]), [69, 62]);
@@ -1001,9 +1042,8 @@ try {
           for (const [dance, bar, ordinal, ms] of [[2, 15, 8, 20], [4, 34, 3, 50], [4, 48, 4, 50]]) {
             const i = writtenIndex(dance, bar, ordinal);
             assert.equal(trial.notes[i][2], 62);
-            const attack = windowAt(i, ms, 3120);
-            assert(power(268, 330, attack) > 0.1 * power(564, 626, attack),
-              "Weak low D attack in dance " + dance + " bar " + bar);
+            const low = speaksLow(windowAt(i, ms, 3120), 62);
+            assert(low > -12, "Octave over low D in dance " + dance + " bar " + bar + ", " + low + " dB");
           }
           // The upper voice now lifts before D. Compare with the
           // sounding part of A, before the player lets the wind fall.
@@ -1023,13 +1063,13 @@ try {
           }
           // The low D faded early and C could split at its release.
           // Test the tail as well as the body of each bass answer.
-          for (const [bar, midi, hz] of [[48, 62, 294], [50, 60, 262]]) {
+          for (const [bar, midi] of [[48, 62], [50, 60]]) {
             const i = writtenIndex(4, bar, 4);
             assert.equal(trial.notes[i][2], midi);
             assert(power60(i, 220) > power60(i, 90) / 2, "Short bass in Bourrée bar " + bar);
             for (const ms of [30, 230]) {
               const pitch = frequency(windowAt(i, ms, 2400, false));
-              assert(pitch && Math.abs(1200 * Math.log2(pitch / hz)) < 65,
+              assert(pitch && Math.abs(1200 * Math.log2(pitch / tone(midi))) < 50,
                 "Bourrée bar " + bar + " bass at +" + ms + " ms sounded at " + pitch + " Hz");
             }
           }
@@ -1045,7 +1085,7 @@ try {
             [turn, 600, 69], [turn, 680, 68], [turn + 1, 120, 69],
           ]) {
             const hz = frequency(windowAt(note, ms, 1920, false));
-            assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < 60,
+            assert(hz && Math.abs(1200 * Math.log2(hz / tone(midi))) < 50,
               "Bourrée cadence at note " + note + " + " + ms + " ms sounded at " + hz + " Hz");
           }
           // This long F sharp settles before the normal pitch window
@@ -1115,9 +1155,10 @@ try {
         const ratio = power(720, 772) / power(772, 840);
         assert(ratio < 0.1, "Competing line on G4, relative power " + ratio);
         console.log("PASS sustained G4, lower band", (10 * Math.log10(ratio)).toFixed(1), "dB");
-        // G3. The first two slurred fourths used to fall to 124 and
-        // 163 mPa as the lip moved ahead of the fingers. Check 10 ms
-        // windows on both sides, including the page's first second seam.
+        // G3. The slurred fourth used to break as the lip moved ahead of
+        // the fingers. Compare the quietest 10 ms on both sides, including
+        // the page's first second seam, with the A it leads to. The first
+        // fourth has a tongue stroke between its notes.
         assert.equal(leaps.length, 2);
         const floors = leaps.map(([t]) => {
           let floor = Infinity;
@@ -1129,8 +1170,11 @@ try {
           }
           return floor;
         });
-        assert(floors.every(x => x > 0.3), "Opening E–A slur lost support");
-        console.log("PASS opening slurs, minimum 10 ms RMS in mPa", floors.map(x => Math.round(x * 1000)));
+        const slurred = leaps.findIndex(n => n[5]);
+        const landed = Math.sqrt(windowAt(trial.notes.indexOf(leaps[slurred]), 60, 2880, false)
+          .reduce((s, x) => s + x * x, 0) / 2880);
+        assert(floors[slurred] > landed / 4, "Opening E–A slur lost support");
+        console.log("PASS opening slur, quietest 10 ms", (20 * Math.log10(floors[slurred] / landed)).toFixed(1), "dB");
         // The old attack on the first low A briefly favoured an unrelated
         // 827 Hz mode. Listen 10–45 ms after the tongue releases.
         const bass = trial.notes.find(([, , m]) => m === 69);
@@ -1217,7 +1261,12 @@ try {
         assert.equal(Math.round(offset * 48000), lastA[0] % (trial.step * 48000));
         // The first soaked player got the pitch right but sounded like
         // repeated attacks. Compare consecutive 30 ms RMS values inside
-        // the held A, excluding its attack and release, against Cantabile.
+        // the held A, excluding its attack and release. A vibrato that
+        // swings 3 dB each way varies by 0.25; struck notes go past that.
+        // It used to be compared with a take that hardly had any vibrato.
+        // In the hall Park's A varies by 0.46 and 0.38 at the two
+        // microphones, this player's by 0.49 and 0.48.
+        const vibrato = 0.25;
         const rmsWindows = (samples) => {
           const rms = [];
           for (let i = 0; i < samples.length; i += 1440) {
@@ -1234,33 +1283,28 @@ try {
         };
         const held = await page.evaluate((i) =>
           Array.from(buffers[i].samples.slice(14400, 129600)), count);
-        const earlier = alt.takes[0].pages[Math.floor(460 / alt.step)];
-        const cane = gunzipSync(readFileSync(resolve(line, "pages", earlier + ".bin")));
-        const prior = Array.from({ length: 115200 }, (_, i) =>
-          cane.readFloatLE(4 * (Math.floor((14400 + i) / 48000) * stride + (14400 + i) % 48000)) / 20);
-        assert.equal(held.length, prior.length);
+        assert.equal(held.length, 115200);
         // A crescendo and diminuendo across 2.4 s raise the whole-note
         // deviation. Check *every* 270 ms (at least one 4–6 Hz breath
         // cycle) for chatter, and independently require a rise and fall.
         const cycles = (rms) => rms.slice(8).map((_, i) => variationOf(rms.slice(i, i + 9)));
-        const current = rmsWindows(held), previous = rmsWindows(prior);
-        const local = cycles(current), before = cycles(previous);
-        assert(Math.max(...local) < Math.max(...before) && Math.max(...local) < variationOf(previous)
-          && average(local) < average(before), "Excessive pulsing on sustained A4");
+        const current = rmsWindows(held), local = cycles(current);
+        assert(Math.max(...local) < vibrato, "Excessive pulsing on sustained A4, " + Math.max(...local));
         if (contacts === 67) {
           const crest = average(current.slice(14, 22));
           assert(crest > 1.25 * Math.max(average(current.slice(0, 8)), average(current.slice(-8))),
             "Missing breath arch on the final Sarabande A");
         }
-        console.log("PASS 460.3–462.7 s peak local RMS variation",
-          Math.max(...before).toFixed(3), "→", Math.max(...local).toFixed(3));
+        console.log("PASS held Sarabande A, peak local RMS variation", Math.max(...local).toFixed(3));
         if (trial.reading === "phrased") {
           // G3. The two breath oscillations made the held D in bar 4
           // sound repeatedly struck. Measure half a second of raw RMS.
+          // In the hall Park's varies by 0.16 and 0.22, this one by 0.16
+          // and 0.18.
           const d = trial.notes.findIndex(n => n[4] === 3 && n[3] === 4 && n[2] === 74);
           assert(d >= 0 && trial.notes[d][1] >= 0.61 * 48000);
           const variation = variationOf(rmsWindows(windowAt(d, 100, 17 * 1440, false)));
-          assert(variation < 0.2, "Pulsing D5 at the start of Sarabande bar 4");
+          assert(variation < vibrato, "Pulsing D5 at the start of Sarabande bar 4, " + variation);
           console.log("PASS sustained D5 RMS variation", variation.toFixed(3));
         }
         for (const id of ['[data-mode="tone"]', '[data-view="player"]', '[data-span="4"]', '[data-gas="5"]'])
@@ -1415,7 +1459,8 @@ try {
             const label = await page.textContent("#trillPitch");
             assert.equal(await page.textContent("#note"), "E5 · " + label);
             const hz = Number(label.split(" ")[1]);
-            assert(Math.abs(hz - (lift ? 698 : 659)) < 12, label);
+            // E5 and F5 at this player's A = 445.6 Hz.
+            assert(Math.abs(hz - 445.6 * 2 ** ((lift ? 8 : 7) / 12)) < 12, label);
             pitches.push(hz);
             await snap("trill-" + i);
           }
@@ -1451,7 +1496,7 @@ try {
           await page.locator("#seek").fill("525.1");
           await page.waitForFunction(() => document.querySelector("#stamp").textContent === "525.10000 s");
           assert.equal(await page.textContent("#score .written"), "C4");
-          assert.match(await page.textContent("#note"), /^C4 · Mic 26\d Hz/);
+          assert.match(await page.textContent("#note"), /^C4 · Mic 2(6\d|7[0-2]) Hz/); // 265 Hz is this player's C
           await snap("low-c");
         } else {
           for (let i = first; i <= last; i++) {
@@ -1630,7 +1675,7 @@ try {
     const before = parseFloat(await page.textContent("#stamp"));
     await page.waitForFunction(s => parseFloat(document.querySelector("#stamp").textContent) > s + 0.2, before);
     assert.equal(await page.evaluate(() => buffers[0].stop), undefined);
-    assert.match(await page.textContent("#comparison"), /^Over the keys/);
+    assert.match(await page.textContent("#comparison"), /^Stereo · hall/); // the seat the take opens on
     await route.continue();
     await page.waitForFunction(() => document.querySelector("#comparison").textContent.startsWith("Recital hall"));
     const join = await page.evaluate(() => {
@@ -1687,6 +1732,7 @@ try {
   console.log(
     "PASS microphone buffers, rendered block, page and loop clocks, microscope, 9 views, 6 scopes, vent pair, score, seek, air, narrow layout, mismatched page refused",
   );
+  assert.deepEqual(faults, [], "Faults of the sound");
 } finally {
   await browser.close();
   server.close();

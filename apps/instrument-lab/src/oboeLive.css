@@ -17,6 +17,7 @@ h1 em{font-weight:340;font-size:.64em;letter-spacing:-.04em;color:var(--mint)}
 #status{font:12px var(--mono);color:var(--muted);text-align:right}
 #status::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;border-radius:50%;background:var(--mint);box-shadow:0 0 10px #60fbe499}
 #status.warn{color:var(--gold)}
+#renderer{font:10px var(--mono);color:var(--mint)}
 #status.warn::before{background:var(--gold);box-shadow:none}
 .desk{display:grid;grid-template-columns:1fr clamp(294px,27%,346px);border:1px solid #3c4b4b;border-radius:16px;background:#192426;overflow:hidden}
 .stage{position:relative;min-width:0;min-height:clamp(320px,43vh,510px);background:radial-gradient(ellipse,#34484a,#0a1114)}
@@ -32,7 +33,7 @@ nav button{padding-inline:clamp(5px,1vw,12px)}
 .listening{display:flex;align-items:center;gap:10px;margin-top:14px}
 .listening label{margin:0}
 #mic{flex:1;min-width:0}
-.stage:has(+ .panel #paths[aria-pressed=true]) #oboe{top:46px;height:calc(100% - 94px)}
+.stage:has(+ .panel #paths[aria-pressed=true]) :is(#oboe,.recital-film){top:46px;height:calc(100% - 94px)}
 .stage:has(+ .panel #paths[aria-pressed=true]) .caption{line-height:1.4;right:12px;white-space:pre-line;font-family:var(--mono)}
 #contact{margin-right:auto;font:12px/1.4 var(--mono);color:var(--mint);white-space:pre-line;text-shadow:0 1px 2px #000}
 #timingStrip{flex:1;min-width:106px;max-width:340px;display:flex;gap:5px;align-items:center;padding:0 5px;margin:0 10px;background:#0c191bcc;border-radius:6px;color:var(--mint);font:10px/18px var(--mono)}
@@ -47,7 +48,7 @@ nav button{padding-inline:clamp(5px,1vw,12px)}
 #position{position:absolute;inset:0 -7px;width:calc(100% + 14px);height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
 #position:disabled{cursor:default}
 #replay{min-width:72px}
-.stage:has(#grip:not([hidden])) #oboe{top:48px;height:calc(100% - 96px)}
+.stage:has(#grip:not([hidden])) :is(#oboe,.recital-film){top:48px;height:calc(100% - 96px)}
 @media(max-width:1050px){
   nav button{padding-inline:6px;font-size:12px}
   #contact{font-size:11px}
@@ -60,9 +61,9 @@ nav button{padding-inline:clamp(5px,1vw,12px)}
   #timingStrip{flex:1 0 56%;max-width:none;order:-1;margin:0;font-size:9px}
   #grip:has(#digit[hidden]) #timingStrip{flex-basis:100%}
   #grip:has(#digit:not([hidden]))::after{content:"";order:-1;flex-basis:100%;height:0}
-  .stage:has(#digit:not([hidden])) #oboe{height:calc(100% - 120px)}
+  .stage:has(#digit:not([hidden])) :is(#oboe,.recital-film){height:calc(100% - 120px)}
   #inside,#replay{padding-inline:6px;min-width:52px}
-  .stage:has(#grip:not([hidden])) #oboe{top:44px;height:calc(100% - 106px)}
+  .stage:has(#grip:not([hidden])) :is(#oboe,.recital-film){top:44px;height:calc(100% - 106px)}
   .stage{min-height:250px}
 }
 button{min-height:34px;padding:6px 12px;border:1px solid #465352;border-radius:8px;background:#202d2ef0;color:inherit;font:550 13px Inter,sans-serif;cursor:pointer;touch-action:manipulation}
@@ -139,7 +140,7 @@ p{max-width:82ch}
   .actions{width:100%}
   .actions button{flex:auto}
   .stage{min-height:clamp(250px,34svh,315px)}
-  #oboe{top:38px;height:calc(100% - 53px)}
+  :is(#oboe,.recital-film){top:38px;height:calc(100% - 53px)}
   .caption{font-size:10px;left:10px;bottom:8px}
   nav{left:7px;right:49px;max-width:none;top:8px;gap:2px}
   nav button{padding-inline:3px;font-size:11px;flex:1}
@@ -183,7 +184,7 @@ dd{margin:0}
   dd{margin-bottom:8px}
 }
 @media(max-width:450px){
-  .stage:has(+ .panel #paths[aria-pressed=true]) #oboe{top:68px;height:calc(100% - 115px)}
+  .stage:has(+ .panel #paths[aria-pressed=true]) :is(#oboe,.recital-film){top:68px;height:calc(100% - 115px)}
   .stage:has(+ .panel #paths[aria-pressed=true]) .caption{font-size:10px}
   .heading{height:76px}
   h1{font-size:clamp(30px,9.6vw,40px)}
@@ -192,8 +193,8 @@ dd{margin:0}
   nav{display:grid;grid-template-columns:repeat(4,1fr);top:5px;gap:3px;right:47px}
   nav button{padding:3px;min-height:29px}
   .stage{min-height:clamp(274px,38svh,340px)}
-  #oboe{top:67px;height:calc(100% - 90px)}
-  .stage:has(#grip:not([hidden])) #oboe{top:67px;height:calc(100% - 129px)}
+  :is(#oboe,.recital-film){top:67px;height:calc(100% - 90px)}
+  .stage:has(#grip:not([hidden])) :is(#oboe,.recital-film){top:67px;height:calc(100% - 129px)}
 }
 @media(max-width:360px){
   #status{font-size:10px}
