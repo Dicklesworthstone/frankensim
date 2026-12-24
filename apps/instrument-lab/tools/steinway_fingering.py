@@ -19,6 +19,9 @@ from pathlib import Path
 from steinway_player import CANTABILE, Reading, Stroke, at_string, pedal_arcs, shift_arcs
 
 WHITE = 23.5
+# A finger that has to leave for its next grip may begin to rise this many ms
+# after the next key has started down.
+OVERLAP = 12.
 BLACK = frozenset((1, 3, 6, 8, 10))
 INTENT = ("index", "key", "digit", "launch_s", "release_s", "goal_m_s", "hammer_kg", "offset_m",
           "depth_m", "withdraw_s", "arrival_m_s")
@@ -222,13 +225,19 @@ def transition(prior, new, at):
     if prior:
         for i, up in lifts:
             old = next(f.note for f in prior.placed if f.index == i)
-            if up-old.launch < 26:
+            late = 26 - (up-old.launch)
+            if late > OVERLAP:
                 return None
+            if late > 0:
+                cost += late / 4
+                up += late
             cost += (old.up-up) / (old.up-old.launch) * 8
         dt = at - prior.at
         cost += ((centre - prior.centre) / (19 + .14 * dt))**2
         cost += .5 * sum(abs(a.digit - old.digit) for a in new for old in prior.group
                          if a.note.key == old.note.key and dt >= 180)
+        launch = {f.index: f.note.launch for f in prior.placed}
+        lifts = [(i, max(up, launch[i]+26)) for i, up in lifts]
     return PathNode(cost, centre, at, new, tuple(shape), tuple(lifts), prior)
 
 
@@ -432,7 +441,7 @@ def write_plan(out):
     with (out / "foot.csv").open("x") as file:
         file.write("begin_s,lift_s,depth\n")
         last = 0.
-        for start, end, depth in pedal_arcs(reading):
+        for start, end, depth in pedal_arcs():
             if start < last or end-start < 110:
                 raise ValueError(f"pedal change too close at {start} ms")
             last = end

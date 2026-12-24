@@ -9,12 +9,50 @@ from dataclasses import replace
 from cello_alloy import yellow_gold
 from steinway_alloy import axial_rigidities
 from steinway_fingering import SCALE, plan
-from steinway_player import (ACCOMPANY, INDIVIDUAL, REACH, SHIFT, SHIFTING, Reading, at_string,
-                             pedal_arcs, reach, shift_arcs)
+from steinway_player import (ACCOMPANY, EVEN, INDIVIDUAL, LEAPS, REACH, RETURN, SHIFT, SHIFTING,
+                             TOUCH, UNREAD, Reading, at_string, pedal_arcs, reach, shift_arcs,
+                             table, travel_time)
 
 
 # Bars in which the reading has a pitch that the engraving does not.
 VARIANTS = {21, 22, 26, 38, 52, 53, 80, 83, 85, 109, 114, 140, 148, 182, 183, 186, 188}
+
+
+class Phrased(Reading):
+    """The touch before the unevenness and the limits of a hand."""
+
+    def _scatter(self, chance):
+        pass
+
+    def _spread(self, chance):
+        pass
+
+    def _single(self):
+        pass
+
+    def _return(self):
+        pass
+
+
+class Declared(Phrased):
+    """The written touch, before the levels of the stretches."""
+
+    def _phrase(self):
+        pass
+
+
+class Free(Reading):
+    """Before the limits of a hand and a key."""
+
+    def _return(self):
+        pass
+
+
+class Uneven(Free):
+    """Without the single blows, which are chosen and not chance."""
+
+    def _single(self):
+        pass
 
 
 class Construction(unittest.TestCase):
@@ -54,21 +92,21 @@ class LeftFoot(unittest.TestCase):
 
 class Opening(unittest.TestCase):
     def test_written_let_off_speeds_survive_chord_voicing(self):
-        strokes = {s.source: s for s in Reading().strokes}
+        strokes = {s.source: s for s in Declared().strokes}
         for source, target in INDIVIDUAL.items():
             s = strokes[source]
             if s.voice in ("song", "turn"):
-                self.assertEqual(s.velocity, reach(target), source)
+                self.assertEqual(s.velocity, TOUCH*reach(target), source)
             else:
-                self.assertGreaterEqual(s.velocity, reach(target), source)
+                self.assertGreaterEqual(s.velocity, TOUCH*reach(target), source)
         # Transfer from the singing left thumb to the right-hand line.
         self.assertGreater(strokes["6"].velocity, strokes["7"].velocity)
         self.assertGreater(strokes["12"].velocity, strokes["6"].velocity)
         self.assertLess(strokes["261"].velocity, strokes["279"].velocity)
 
     def test_accompaniment_keeps_the_share_measured_on_pianists(self):
-        strokes = Reading().strokes
-        self.assertLessEqual(max(s.velocity for s in strokes), REACH)
+        self.assertLessEqual(max(s.velocity for s in Reading().strokes), REACH)
+        strokes = Declared().strokes
         # G3. Every voice of a full loud bar, on the authored scale.
         bar = [s for s in strokes if s.bar == 3]
         lead = median(s.velocity for s in bar if s.voice == "song")
@@ -90,8 +128,81 @@ class Opening(unittest.TestCase):
         for s in Reading().strokes[:200]:
             self.assertAlmostEqual(s.launch + 2/at_string(s.velocity), s.arrival, places=6)
 
+    def test_a_softer_hammer_of_the_same_grip_arrives_later(self):
+        # Goebl (2001): the melody leads by some 30 ms at the strings and
+        # by nothing at the key.
+        self.assertAlmostEqual(travel_time(.5) - travel_time(1.5), 58.4, delta=.5)
+        written = {s.source: s for s in Declared().strokes}
+        grips = defaultdict(list)
+        for s in Reading().strokes:
+            if s.voice != "turn" and "." not in s.source:
+                n = written[s.source]
+                grips[n.bar, n.arrival, n.hand].append(s)
+        first = [max(g, key=lambda s: s.velocity) for g in grips.values()]
+        gaps = [(s.arrival-f.arrival, travel_time(s.velocity)-travel_time(f.velocity))
+                for f, g in zip(first, grips.values()) for s in g if s is not f]
+        later = [real-taken for real, taken in gaps if taken > 10]
+        self.assertGreater(len(later), 25)  # enough cases for a median
+        self.assertLess(abs(median(later)), 3.)
+        # Nothing the reading has parted changes its place.
+        order = {s.source: s.arrival for s in Reading().strokes}
+        for s in written.values():
+            self.assertLess(abs(order[s.source]-s.arrival), 90 if s.voice != "turn" else 1)
+        self.assertLess(UNREAD, 20)
+
+    def test_the_hand_is_as_uneven_as_measured_and_no_more(self):
+        written = {s.source: s.velocity for s in Phrased().strokes}
+        off = defaultdict(list)
+        for s in Uneven().strokes:
+            if s.source not in LEAPS and at_string(s.velocity) > 1.05*RETURN:
+                off[s.voice].append(20*math.log10(s.velocity/written[s.source]))
+        self.assertLess(max(map(abs, off.pop("turn"))), 1e-9)
+        for voice, x in off.items():
+            centre = median(x)
+            spread = 1.4826*median(abs(d-centre) for d in x)
+            self.assertLess(abs(centre), .25, voice)
+            limit = EVEN["song"] if voice == "song" else EVEN["rest"]
+            self.assertTrue(.65*EVEN["running"] < spread < 1.15*limit, (voice, spread))
+
+    def test_every_stroke_has_a_level_within_reason(self):
+        rows = {r["id"]: (float(r["level"]), float(r["own"])) for r in table("level")}
+        self.assertEqual(set(rows), {s.source for s in Declared().strokes})
+        for source, pair in rows.items():
+            for x in pair:
+                self.assertEqual(x*2, round(x*2), source)
+            self.assertLess(max(map(abs, pair)), 12.5, source)
+        # A stroke gains or loses its own level at the string.
+        plain, own = ({s.source: at_string(s.velocity) for s in r.strokes}
+                      for r in (Uneven(), Free()))
+        checked = 0
+        for source, (_, x) in rows.items():
+            if x and min(plain[source], own[source]) > .13 and own[source] < .98*at_string(REACH):
+                self.assertAlmostEqual(20*math.log10(own[source]/plain[source]), x, places=6)
+                checked += 1
+        self.assertGreater(checked, 1000)
+
+    def test_the_right_foot_moves_once_at_a_time(self):
+        arcs = list(pedal_arcs())
+        for down, up, depth in arcs:
+            self.assertGreaterEqual(up-down, 110)
+            self.assertTrue(.2 < depth <= 1.)
+        for (_, up, _), (down, _, _) in zip(arcs, arcs[1:]):
+            self.assertGreaterEqual(down, up)
+
+    def test_no_key_is_asked_back_faster_than_it_returns(self):
+        last = {}
+        soft = 0
+        for s in Reading().strokes:
+            before = last.get(s.key)
+            if before and s.arrival-before.arrival < 1000:
+                self.assertGreater(at_string(s.velocity), RETURN-1e-9, s.source)
+                soft += at_string(s.velocity) < RETURN+1e-9
+            last[s.key] = s
+        # Without the limit the written touch asks for more than that.
+        self.assertGreater(soft, 20)
+
     def test_the_opening_slurs_are_set_down(self):
-        reading = Reading()
+        reading = Declared()
         top = defaultdict(list)
         for s in reading.strokes:
             if s.voice == "song":
@@ -107,7 +218,7 @@ class Opening(unittest.TestCase):
         # bridges it.
         chord = [s for s in reading.strokes if s.source in map(str, range(19, 26))]
         climb = next(s for s in reading.strokes if s.source == "26")
-        held, following = list(pedal_arcs(reading))[4:6]
+        held, following = list(pedal_arcs())[4:6]
         self.assertLess(chord[0].arrival, held[0])
         self.assertLess(held[1], climb.launch - 100.)
         self.assertGreater(following[0], held[1] + 100.)
@@ -121,7 +232,7 @@ class Opening(unittest.TestCase):
         self.assertEqual([g["approach"] for g in placed[1:5]], [0.] * 4)
         long_note = line[4]
         self.assertEqual((long_note.key, placed[4]["digit"]), (66, 4))
-        first, second, *_ = pedal_arcs(reading)
+        first, second, *_ = pedal_arcs()
         self.assertLess(line[3].arrival, first[1])
         self.assertLess(first[1], second[0])
         self.assertLess(second[0], placed[3]["up"])
@@ -179,7 +290,7 @@ class Opening(unittest.TestCase):
         # Time the change *during* the short finger contact. The lever
         # is still rising as the foot takes the bass from the fifth.
         self.assertTrue(any(bass.arrival < down < up < leap.arrival < end
-                            for down, end, _ in pedal_arcs(reading)))
+                            for down, end, _ in pedal_arcs()))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ import math
 from pathlib import Path
 from statistics import median
 
+import numpy as np
+
 PHRASES = Path(__file__).resolve().parents[3] / "data/instruments/phrases"
 RATE = 48_000
 SECONDS = 579.45
@@ -103,6 +105,12 @@ class Reading:
                 self.gestures[parent].append(at)
         self.tied = self._ties()
         self.strokes = self._play()
+        chance = np.random.default_rng(284)
+        self._phrase()
+        self._scatter(chance)
+        self._single()
+        self._spread(chance)
+        self._return()
 
     def _ties(self):
         """Ticks from each struck note to the end of the notes tied to it.
@@ -293,7 +301,81 @@ class Reading:
                 for s in part:
                     s.velocity = min(s.velocity*lift, max(s.velocity, .9*lead))
         for s in strokes:
-            s.velocity = reach(s.velocity)
+            s.velocity = TOUCH*reach(s.velocity)
+
+    def _phrase(self):
+        """Level of the stretches and of each hand. See op58.md, Levels."""
+        level = {r["id"]: float(r["level"]) for r in table("level")}
+        for s in self.strokes:
+            s.velocity = min(REACH, s.velocity*10**(level[s.source]/20))
+
+    def _single(self):
+        """Voicing, bass arrivals and single blows, dB at the string."""
+        own = {r["id"]: float(r["own"]) for r in table("level")}
+        for s in self.strokes:
+            met = max(.08, at_string(s.velocity))*10**(own[s.source]/20)
+            s.velocity = min(REACH, .24 + met/1.10)
+
+    def _free(self):
+        """Strokes that take part in the unevenness of a hand."""
+        return [s for s in self.strokes
+                if s.voice != "turn" and not AS_READ[0] <= s.arrival < AS_READ[1]]
+
+    def _scatter(self, chance):
+        """No two blows of a finger are quite alike. See EVEN."""
+        running = set()
+        for hand in "LR":
+            line = sorted((s for s in self.strokes if s.hand == hand), key=lambda s: s.arrival)
+            for i in range(2, len(line)-2):
+                steps = [b.arrival-a.arrival for a, b in pairwise(line[i-2:i+3])]
+                if min(steps) >= 50 and max(steps) <= 250:
+                    running.add(id(line[i]))
+        for s in self._free():
+            spread = EVEN["running" if id(s) in running else "song" if s.voice == "song" else "rest"]
+            level = float(np.clip(chance.normal(), -2.5, 2.5))*spread
+            s.velocity = min(REACH, s.velocity*10**(level/20))
+
+    def _spread(self, chance):
+        """The fingers of a hand go down together. A softer hammer arrives later.
+
+        The reading cannot part strokes closer than UNREAD. Where it
+        parts them, its order stands.
+        """
+        grips = defaultdict(list)
+        for s in self._free():
+            n = self.notes[s.source.split(".")[0]]
+            grips[n.bar, n.tick, s.hand].append(s)
+        for grip in grips.values():
+            first = max(grip, key=lambda s: s.velocity)
+            own = chance.normal(0, FINGER)
+            for s in grip:
+                if s is not first and abs(s.arrival-first.arrival) <= UNREAD:
+                    stray = np.clip(chance.normal(0, FINGER)-own, -20, 20)
+                    s.arrival = int(round(first.arrival + travel_time(s.velocity)
+                                          - travel_time(first.velocity) + stray))
+        self.strokes.sort(key=lambda s: s.arrival)
+
+    def _return(self):
+        """Ask no more of the lever and the hand than they can do in time."""
+        floor = .24 + RETURN/1.10  # on the reported scale
+        last = {}
+        for s in self.strokes:
+            before = last.get(s.key)
+            if before and s.arrival-before.arrival < 1000:
+                s.velocity = max(s.velocity, floor)
+            last[s.key] = s
+        for hand in "LR":
+            line = [s for s in self.strokes if s.hand == hand]
+            for i, s in enumerate(line):
+                near = [q for q in line[max(0, i-12):i] if 60 < s.arrival-q.arrival < 700]
+                grip = [q.key for q in near if q.arrival > near[-1].arrival-40]
+                if grip and min(abs(key-s.key) for key in grip) >= 7:
+                    s.velocity = max(s.velocity, floor)
+        for s in self.strokes:
+            if s.source in LEAPS:
+                s.velocity = min(REACH, s.velocity/TOUCH)
+            elif s.source in CROSSINGS:
+                s.velocity = max(s.velocity, floor)
 
 
 # Hammer speeds of 22 pianists on one measured concert grand, read from
@@ -307,6 +389,42 @@ REACH = 4.26
 def reach(speed):
     """Bring the loud end of the authored scale into the measured range."""
     return speed if speed < 2 else 2 + (speed-2) * (REACH-2) / (4.98-2)
+
+
+# How firmly the whole movement is touched. The authored table and the lists
+# below strike too hard. With .777 the median stroke equals the median of ten
+# recorded performances (MAESTRO v3.0.0, see op58.md), on the scale that their
+# recording pianos print. Phrases, voices and single strokes: the table level.
+TOUCH = .777
+
+# Unevenness of single blows against their neighbours, dB. The robust standard
+# deviation in the same ten performances. A fast line of single notes is evener.
+EVEN = {"song": 1.29, "rest": 1.73, "running": 1.04}
+
+# Each hammer takes its own time from the start of the press to the string, ms.
+# Power law through the seven means of figure 4 of Goebl (2001). FINGER is the
+# scatter left over in the ten performances, ms.
+TRAVEL = 85.8, -.562
+FINGER, UNREAD = 5.7, 12
+
+# The crescendo in repeated chords, ms. Heard twice against the plain reading,
+# the unevenness lost twice.
+AS_READ = 364_700, 373_500
+
+# m/s at the string for a key struck again within a second, and for a hand that
+# has just jumped a fifth or more. concert_action refuses some softer returns
+# (seven of 272, at .42 and below) because the lever has not settled.
+RETURN = .47
+# These end a leap at the speed of the table. A softer press takes longer than
+# the arm leaves it.
+LEAPS = {"290", "305", "2759", "2762"}
+# A thumb that comes straight from another key (twice), a low G after a tenth.
+CROSSINGS = {"1858", "2149", "4483"}
+
+
+def travel_time(speed):
+    """From the start of the press to the string, ms, for a reported speed."""
+    return TRAVEL[0]*speed**TRAVEL[1]
 
 
 def at_string(speed):
@@ -426,106 +544,14 @@ RELEASE = {
     "1996": 228015, "1997": 228205, "1998": 228637, "1999": 229072, "2000": 229459,
     "2037": 235570, "4620": 541021, "4621": 541297, "4622": 541497, "4623": 541690,
     "4624": 542129, "4625": 542553, "4626": 542941,
+    # Let F sharp go in time for the jack to reset before the same key
+    # speaks again (rehearsed on the key action).
+    "4195": 483003,
 }
 
 
-# In addition to the printed pedal. Tuples hold bar, start in quarters,
-# duration in quarters and pedal height. The dry gaps are intentional.
-FOOT = [
-    (0, 0, .93, .91), (1, 0, 2, .86), (1, 2, 1, .93), (1, 3, 1, .93),
-    (2, 0, 1.13, 1), (2, 1.5, .49, .75), (2, 2.5, 1.5, .84),
-    (3, 0, 2, 1), (3, 2, 1.43, .95), (3, 3.5, .5, .81),
-    (4, 0, 2.19, 1), (4, 3, .92, .89),
-    (5, 0, 2, .83), (5, 2, 1, .88), (5, 3, 1, .9), (6, 0, 1.13, 1),
-    (6, 2, .69, .84), (6, 3, .77, .87), (7, 0, 1.82, 1), (7, 2, 1.31, .95),
-    (8, 0, 1.64, .91), (8, 2, .62, 1), (8, 3, 1, .81),
-    (9, 0, 2, .81), (9, 2, 1, .72), (9, 3, .91, .84), (10, 0, 1.09, .88),
-    (11, 0, 1.71, .95), (11, 2, 1.33, .84), (12, 0, 1.71, .86),
-    # The C and C sharp octaves ring under the second beat. The hands
-    # leave them together to play a tenth lower. Clear before the answers.
-    (13, 0, 2.38, .87), (14, 0, 2.39, .86),
-    (17, 0, 1.57, .9), (17, 2, 1.62, .91), (18, 0, 1.56, .87), (18, 2, 1.68, .93),
-    (19, 0, 1.02, 1), (19, 2, 1.42, .82), (20, 0, 1.48, .82), (21, 3, .89, .88),
-    (22, 3, .88, .95),
-    # Leave the chromatic runs light. Support the long right-hand
-    # notes in separate breaths. Keep F4 until the G bass arrives.
-    (23, 0, 1.82, .86), (23, 2, .96, .67), (23, 3, .96, .67),
-    (24, 0, 1.89, .66), (24, 2, 1.29, .67), (24, 3.37, .63, .71),
-    (25, 0, 1.86, .89), (25, 2, 1.89, .92), (26, 0, 1.87, .79), (26, 2, 1.93, .89),
-    (27, 0, 1.94, .96), (27, 2, 1.92, .96),
-    (28, 0, 1.98, .91), (28, 2, .95, .84), (28, 3, .92, .82), (29, 0, 1, .99),
-    # Both low E flats have to outlive the little finger. Renew under
-    # the next pair of thirds and under the E flat an octave higher.
-    (29, 1, 2, .84), (30, 0, 1, .72), (30, 1, 1, .87),
-    # Catch the second low A across the bar line while the left hand
-    # moves up to G sharp and A. Renew under the rocking figure.
-    (34, 0, 1.8, .81), (34, 2, 3.78, .91), (35, 2, 1.88, .79),
-    (36, 0, 1.9, .73), (36, 2, 1.84, .76), (37, 0, 1.87, .83), (37, 2, 2, .86),
-    # The left hand climbs from A1 to G5. Carry its E-A-C sharp chord
-    # under the treble flourish. Clear as the right hand turns back.
-    (38, 0, 5.45, .84), (39, 1.45, .55, .86), (39, 2, 1.8, .85), (40, 0, 2.51, .93),
-    (65, 0, 1, .91), (65, 1, 1.95, .87), (69, 3, .97, 1),
-    # The closing theme, here and from bar 181. Ten competition pianists on a
-    # recording piano (MAESTRO v3.0.0, controller 64) hold the pedal through
-    # it and change with the harmony. Their agreement decides where the foot
-    # stays down. The depths are ours.
-    (72, 0, 2, .86), (72, 2, 2, .86), (73, 0, 1, .86), (73, 1, 1, .86), (73, 2, 2, .93),
-    (74, 0, 6, .88), (75, 2, .93, .84), (75, 3, .89, .75),
-    (87, 2, 2, .9), (88, 0, 3, .86), (88, 3, 1, .86), (89, 0, 3, .96), (89, 3, 1, .86),
-    (92, 0, 1.98, 1), (93, 0, 1.88, .91),
-    (94, 0, 1.85, .83), (94, 2, 1.91, .88),
-    (95, 0, 1, .92), (95, 1, 2.43, .81), (96, 0, 1.92, .86), (96, 2, 1.61, .77),
-    (97, 0, 1.46, .72), (97, 2, 1.8, .78), (98, 0, 1.56, .73), (98, 2, .76, .71),
-    (98, 3, 1.46, .8), (99, 1.5, .78, .75), (99, 2.5, 1.22, .78),
-    (100, 0, 2, .86), (100, 2, .95, .83), (100, 3, .89, .83),
-    (101, 0, .92, .91), (101, 1, 1.29, .8), (101, 2.5, 1.34, .66),
-    (102, 0, .85, .93), (102, 1, 1.47, .7), (102, 2.5, 1.36, .73),
-    # Keep the two entries of the inner voice. Take the final low C on
-    # the last sixteenth of 104 and hold through 105, with the E and B flat.
-    (103, 1, 2.58, .82), (104, 0, 1.83, .89), (104, 3.75, 4.25, .91),
-    # The two great sweeps start on C and B flat. Change with each
-    # moving bass octave and let the upper chord ring over the descent.
-    (106, 0, 2.8, .96), (106, 3, .92, .81),
-    (107, 0, 2, .86), (107, 2, 1.86, .79),
-    (108, 0, 2, .94), (108, 2, 1.81, .8),
-    (109, 0, 2, .86), (109, 2, 1.86, .79),
-    (110, 0, .93, .94), (110, 1, 1.17, .75), (110, 2.5, 1.33, .8),
-    (111, 0, .89, .85), (111, 1, .91, .81), (111, 2, 1.47, .73),
-    (112, 0, 1.47, .82), (112, 1.5, 1.17, .76), (112, 3, .88, .76),
-    (113, 0, 1.68, .83), (113, 2, 1.67, .91),
-    (114, 0, 1.41, .81), (114, 1.5, .95, .74), (114, 2.5, 1.32, .76),
-    (115, 0, 1.56, .9), (115, 2, 1.83, .82), (116, 0, 1.42, .91), (116, 2, 1.61, .91),
-    (118, 0, 1.73, .85), (118, 2, 1.83, .8),
-    (123, 1/3, .62, .75), (123, 1, .83, .74), (124, 1, .67, .71),
-    (125, 2, 1.78, .78), (126, 0, 1.83, .92), (126, 2, 1.87, .97),
-    (127, 0, 1.85, .88), (127, 2, 1.61, .77), (128, 0, 1.68, .72),
-    (128, 2, .91, .75), (130, 1, .85, .77), (130, 2, 1.62, .81),
-    (131, 1/3, .64, .78), (131, 1, .92, .77), (132, 1, .62, .74),
-    (133, 1.5, 1.36, .72), (133, 3, .91, .71),
-    (134, 0, 1.62, .84), (134, 2, 1.56, .75), (135, 0, 1.67, .87), (135, 2, 1.82, .79),
-    (136, 1/3, 1, .76), (136, 4/3, 1, .81), (136, 7/3, 1, .78), (136, 10/3, 2/3, .86),
-    (137, 0, 1.59, .92), (137, 2, 1, .84), (137, 3, .9, .8),
-    (138, 0, 1.51, .87), (138, 2, 1, .86), (138, 3, .92, .79),
-    (140, 1, 1.66, .78), (140, 3, .94, .79), (141, 0, 1, .76), (141, 1, 1.76, .77),
-    (142, 0, 1.62, .91), (142, 2, 1.48, .84), (143, 0, 1.59, .89), (143, 2, .96, .83),
-    (143, 3, .97, .88), (144, 0, 1.92, .87), (144, 2, 1.96, .91),
-    (145, 0, 1.9, .88), (145, 2, 2, .9), (146, 0, 1.98, .82), (146, 2, 1.86, .79),
-    (147, 0, 1.97, .82), (147, 2, 1.84, .86),
-    (178, 1.5, 1.51, .85), (179, 0, .93, .79), (179, 1, .95, .87),
-    (179, 2, .75, .82), (179, 2.75, 1.21, .98),
-    # In the run catch each bass note, then clear before the next group.
-    (182, 0, 1.5, .86), (182, 2, .72, .86), (182, 3, .72, .86), (183, 0, 1, .86),
-    (183, 1, 1, .92), (183, 2, 2, .96), (184, 0, 6, .89), (185, 2, 1, .86), (185, 3, 1, .86),
-    (195, 3, .94, .86), (196, 0, 1.88, .91), (196, 2, 1.94, .85),
-    (197, 1, .95, .82), (198, 0, .76, .97), (198, 1, 2.94, .92),
-    (199, 0, 3.78, 1), (200, 0, 3.75, .98), (201, 0, 3.83, 1),
-    (202, 0, .94, 1), (202, 2, .86, .91), (202, 3, .85, .95),
-    (203, 0, .96, 1), (203, 2, 1.8, 1), (204, 0, 4, 1),
-]
-
-
 # The left foot, as (bar, quarter) down and up. The engraving has no mark for
-# it. Eight of the ten pianists of FOOT's note use the soft pedal, and in
+# it. Eight of the ten pianists in op58.md use the soft pedal, and in
 # these stretches six or more of the ten hold it. Set to the nearest half beat.
 SHIFT = [
     ((8, 3), (13, 1)), ((23, .5), (24, 1.5)), ((51, 0), (51, 2.5)),
@@ -564,82 +590,14 @@ def shift_arcs(reading):
         yield a, b
 
 
-def pedal_arcs(reading):
-    # Clear the fortissimo before the left hand starts singing alone.
-    # For the trills take only part of the damper weight, then catch the
-    # answering notes with a deeper foot. Entries replace printed spans.
-    changes = {
-        (55, 768): [(2, 1, .305), (3, .75, .84)],
-        (117, 0): [(0, .5, .91), (.5, 1.5, .65), (2, 1, .68), (3, 1, .83)],
-        (162, 768): [(2, 1, .32), (3, .75, .77)],
-        (165, 768): [(2, 1, .33), (3, .75, .31)],
-        # The printed stars leave half a beat and more empty in the closing
-        # theme. The ten pianists of FOOT's note carry the bass across.
-        (87, 0): [(0, 2, 1)],
-        (181, 0): [(0, 2, 1)],
-        (181, 768): [(2, 2, 1)],
-    }
-    pedal = [(int(r["bar"]), int(r["tick"]) / PPQ, int(r["length"]) / PPQ, 1.)
-             for r in table("pedal") if (int(r["bar"]), int(r["tick"])) not in changes]
-    for (bar, _), steps in changes.items():
-        pedal.extend((bar, q, span, depth) for q, span, depth in steps)
-    for first, last, depth in ((31, 33, .81), (57, 60, .83), (119, 121, .8),
-                               (167, 170, .84)):
-        pedal.extend((bar, q, 1.73, depth) for bar in range(first, last + 1) for q in (0, 2))
-    intervals = []
-    for bar, offset, length, depth in sorted(pedal + FOOT):
-        start = reading.starts[bar] + offset
-        if intervals and start < intervals[-1][1] - 1e-8:
-            raise ValueError(f"overlapping pedal gestures at bar {bar}")
-        intervals.append((start, start + length, depth))
-    # Delayed changes carry across the next bass attack. Short gaps in
-    # the notation here ask for a change of harmony. Longer gaps, and
-    # the breaks at the ends of phrases, are genuine lifts.
-    for i in range(len(intervals)-1):
-        start,end,depth = intervals[i]
-        following = intervals[i+1][0]
-        # At the two octave calls the printed stars leave a half beat
-        # empty. Let the broken bass carry across the high answers,
-        # then clear on each new bass instead of damping in the rests.
-        # The chord on the second downbeat is a quarter with a rest after
-        # it. Lift there. The room holds it until the climb begins.
-        carry = (start < reading.starts[5] and start != reading.starts[2]
-                 or reading.starts[61] <= start < reading.starts[65]
-                 or reading.starts[171] <= start < reading.starts[175])
-        if 0 < following-end <= (.51 if carry else .25):
-            intervals[i] = start,following,depth
-    # Turn the foot at the thumb's B, while the finger still carries it.
-    # This lets G, F sharp and D clear without damping the B at the
-    # downbeat. Keep the same 14 ms between ankle gestures as below.
-    pickup = next(s.arrival for s in reading.strokes if s.source == "3")
-    # At the leap in bar 30 the little finger has to leave almost
-    # immediately. Clear *into* the Eb, so the returning key passes
-    # the damper to the foot before the thumb takes the high Bb.
-    leap = reading.starts[30] + 1
-    bass = next(s.arrival for s in reading.strokes if s.source == "699")
-    for i, (start, end, depth) in enumerate(intervals):
-        # Change while the new harmony is held with the fingers. The
-        # dampers reach the strings between lifts, even on a quick change.
-        onset = reading.time(start)
-        # In the maestoso, clear the old chord just *after* the fingers
-        # have struck the new one. Time includes the return of the lever.
-        follow = i+1 < len(intervals) and intervals[i+1][0] == end
-        change = i and intervals[i-1][1] == start
-        down = onset + (76 if change else -22)
-        stop = reading.time(end) + (62 if follow else 0)
-        if start == reading.starts[0]:
-            stop = pickup + 2
-        elif start == reading.starts[1]:
-            down = pickup + 16
-        if end == leap:
-            stop = bass
-        if start == leap:
-            down = bass + 14
-        yield down, stop, depth
+def pedal_arcs():
+    """Down and up in ms and the depth of each press of the right foot."""
+    for row in table("foot"):
+        yield float(row["down"]), float(row["up"]), float(row["depth"])
 
 
-def pedal_moves(reading):
-    for down, stop, depth in pedal_arcs(reading):
+def pedal_moves():
+    for down, stop, depth in pedal_arcs():
         for j in range(1, 13):
             yield down + 5*j, depth * (.5 - .5 * math.cos(math.pi * j/12))
         for j in range(1, 11):
@@ -648,7 +606,7 @@ def pedal_moves(reading):
 
 def compile_score(out, dry=False):
     reading = Reading()
-    pedal = [] if dry else list(pedal_moves(reading))
+    pedal = [] if dry else list(pedal_moves())
     if any(a[0] >= b[0] for a, b in pairwise(pedal)):
         raise ValueError("unordered pedal")
     events = [(frames(t), "sustain", 0, round(v, 7)) for t, v in pedal]
