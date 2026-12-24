@@ -380,7 +380,7 @@ export class KitLane implements AheadLane {
    * `description`, let a coarse grid step slower than 48 kHz and follow the standing air waves less far up
    * (`airReach`: waves across the head with `cards`, Hz with a description).
    */
-  constructor(mix: LiveMix, piece: string, opts: { gain?: number; description?: string; cards?: { strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean; waitForInput?: boolean; displacement?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { compiled?: WebAssembly.Module; gain?: number; description?: string; cards?: { strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean; waitForInput?: boolean; displacement?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);

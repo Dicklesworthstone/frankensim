@@ -1,7 +1,7 @@
 // The set under the visitor's hands. Each piece is solved in its own worker while it is played; all of
 // them pass through one gain, so their loudness against each other is the model's own.
 import {createLiveMix,KitLane,type KitField,type KitReady,type KitScoreEvent,type LiveMix} from "../live/mix";
-import {createLiveAudioContext} from "../live/liveAudio";
+import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
@@ -71,6 +71,14 @@ const AHEAD=1024;
 const MAX_AHEAD=2048;
 /** How long the panel names a piece whose sound had a gap. */
 const GAP_SHOWN_MS=8000;
+// Share the compiled code across stations and rebuilds. Each worker still
+// instantiates its own memory and solves its own piece from rest.
+let engine:Promise<WebAssembly.Module|undefined>|undefined;
+function kitEngine(){
+  return engine??=WebAssembly.compileStreaming(fetch(`${LIVE_BASE_URL}/kit/engine_bg.wasm`))
+    .then(module=>structuredClone(module))
+    .catch(()=>{engine=undefined;return undefined;}); // worker fetch on older hosts or a wrong MIME type
+}
 function picture(grid:Parameters<typeof surfaceMap>[0],inner:number,facing=1){
   const map=surfaceMap(grid,inner,RINGS,SPOKES);
   return {map,facing,travel:new Float32Array(map.length),velocity:new Float32Array(map.length)};
@@ -186,6 +194,7 @@ export class LiveSet{
   async start(volume:number){
     const c=this.context=createLiveAudioContext();
     const out=this.master=c.createGain();out.gain.value=volume;out.connect(c.destination);
+    if(typeof WebAssembly.compileStreaming==="function")void kitEngine();
     await c.resume();
     if(this.closed)return;
     const mix=this.mix=await createLiveMix(c,out);
@@ -234,6 +243,8 @@ export class LiveSet{
     this.change();this.draw();
   }
   private async prepare(mix:LiveMix,voices:Voice[]){
+    const compiled=await engine;
+    if(this.closed)return;
     const fill=this.atmosphere;
     const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
     await Promise.all(voices.map(async piece=>{
@@ -241,7 +252,7 @@ export class LiveSet{
       // The first nonuniform cavity modes in helium lie above the 900 Hz
       // live air cutoff. Retain the kettle description's full 1400 Hz.
       const airReach=fill==="helium"?undefined:detail.pieces[piece].airReach??undefined;
-      const lane=new KitLane(mix,off?"snare-off":piece,{aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
+      const lane=new KitLane(mix,off?"snare-off":piece,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:false,
         scales:[detail.pieces[piece].scale],reduction:{slowestClockHz:detail.pieces[piece].clockHz,airReach},
         ...(vessel(piece)?{description:vessels[piece],gasRecord}:{cards:off?{}:cards[piece]}),
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});

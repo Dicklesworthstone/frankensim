@@ -9,6 +9,7 @@ import { pressureGain, settleSnare } from "../public/live/kit/levels.js";
 async function kit(options: Record<string, unknown> = {}, prepare = true,
   features: { filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number; lower?: boolean } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
+  let source: unknown;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
   const instances: Piece[] = [];
   class Piece {
@@ -95,7 +96,8 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     .replace(/^import .*;\n/gm, "")
     .replaceAll("import.meta.url", '"https://example.invalid/live/kit/worker.js"');
   runInNewContext(`${lane}\n${worker}`, {
-    self, KitPiece: Piece, init: async () => {}, MessageChannel: Channel, setInterval: () => 0, settleSnare, pressureGain,
+    self, KitPiece: Piece, init: async ({ module_or_path }: { module_or_path: unknown }) => { source = module_or_path; },
+    MessageChannel: Channel, setInterval: () => 0, settleSnare, pressureGain,
     performance: { now: () => wall }, URL, Float32Array, Uint8Array,
     fetch: async () => ({ ok: true, clone() { return this; },
       arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ measured: true }) }),
@@ -109,7 +111,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
   if (features.expectReady ?? prepare) assert.ok(messages.some(m => m.type === "ready"), JSON.stringify(messages));
   benchmarking = false;
   const live = instances.find(p => !p.freed);
-  return { send, messages, instances, live, corrections,
+  return { send, messages, instances, live, corrections, source,
     clock() {
       port.onmessage({ data: { type: "clock", frame: 0, sampleRate: 48000 } });
       let turns = 0;
@@ -122,6 +124,15 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     },
   };
 }
+
+test("only common-pressure lanes use shared code, monitoring still receives engine bytes", async () => {
+  const options = { piece: "kick", hihatPedal: undefined, compiled: {} };
+  const common = await kit({ ...options, gain: undefined });
+  assert.equal(common.source, options.compiled);
+  const monitor = await kit(options);
+  assert.notEqual(monitor.source, options.compiled);
+  assert.equal(typeof (monitor.source as Response).arrayBuffer, "function");
+});
 
 test("the snare settles before joining the mix and wakes on its first scheduled hit", async () => {
   const options = { piece: "snare", hihatPedal: undefined };

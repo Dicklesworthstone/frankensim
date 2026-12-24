@@ -26,6 +26,7 @@
 //                   in Hz. Only with one of those two; the page states what it costs in accuracy
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
 //       waitForInput keep a prepared live piece at its initial state until a strike or pedal command
+//       compiled    shared WebAssembly.Module for common-pressure lanes. Each worker instantiates it separately.
 //       displacement include surface travel [m] at the same sample as each velocity field [m/s].
 //                    When waiting for input, frame zero is the prepared surface before any strike.
 //                    On card builds with a second head or plate, ready.lower carries its own grid
@@ -304,7 +305,8 @@ self.onmessage = async (event) => {
   const m = event.data || {};
   try {
     if (m.type === 'init') {
-      const wasm = await fetch(new URL('./engine_bg.wasm', import.meta.url));
+      // Monitoring faders need the original bytes to check their calibration.
+      const wasm = m.gain === undefined && m.compiled ? m.compiled : await fetch(new URL('./engine_bg.wasm', import.meta.url));
       gain = pressureGain(m.gain);
       const mixed = m.gain !== undefined && m.piece !== 'hihat'
         && m.materials === undefined && m.gasSources === undefined;
