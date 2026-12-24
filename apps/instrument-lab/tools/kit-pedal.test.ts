@@ -67,15 +67,16 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     surfaceH() { return 0.01; }
     info() { return JSON.stringify({ piece: this.name,
       bodies: [{ name: this.name }, { name: "striker" },
-        { name: this.name === "hihat" ? "hi-hat bottom 14" : "snare 14x6 resonant", nodes: 2, h: .02, facing: this.name === "hihat" ? 1 : -1 }],
+        { name: this.name === "hihat" ? "hi-hat bottom 14" : "snare 14x6 resonant", nodes: 2, h: .02, facing: this.name === "hihat" ? 1 : -1 },
+        ...(this.name === "snare" ? [{ name: "wire -1" }, { name: "wire 0" }] : [])],
       ...(this.filmCurve ? { materials: { filmLossCurve: FILM_RECEIPT }, headLoss: FILM_RECEIPT.edgeLoss } : {}) }); }
     force() { return 0; }
     kinetic() { return 0; }
     velocity() { return new Float32Array(1); }
     displacement() { return Float32Array.of(-this.pedal / 20000); }
     bodyXY(i: number) { assert.equal(i, 2); return Float32Array.of(0, 0, .02, 0); }
-    bodyVelocity(i: number) { assert.equal(i, 2); return Float32Array.of(0, this.hits); }
-    bodyDisplacement(i: number) { assert.equal(i, 2); return Float32Array.of(0, -this.pedal / 40000); }
+    bodyVelocity(i: number) { return Float32Array.of(0, (i-1)*this.hits); }
+    bodyDisplacement(i: number) { return Float32Array.of(0, i===2 ? -this.pedal / 40000 : i*.0001); }
   }
   if (!features.lower) Object.defineProperty(Piece.prototype, "bodyXY", { value: undefined });
   if (!prepare) Object.defineProperty(Piece.prototype, "prepareHiHatPedal", { value: undefined });
@@ -232,6 +233,7 @@ test("the lower plate keeps its own grid, preload and velocity at the upper plat
   assert.deepEqual(ready.lower.xy, Float32Array.of(0, 0, .02, 0));
   assert.equal(ready.lower.h, .02);
   assert.equal(ready.lower.facing, 1);
+  assert.equal(rest.wires, undefined);
   assert.equal(rest.frame, 0);
   assert.deepEqual(rest.lower.displacement, Float32Array.of(0, -.002));
   await k.send({ type: "strike", frame: 512, x: 0, y: 0, speed: 2 });
@@ -240,6 +242,14 @@ test("the lower plate keeps its own grid, preload and velocity at the upper plat
   assert.deepEqual(moving.lower.v, Float32Array.of(0, 1));
   const snare = await kit({ ...options, piece: "snare", hihatPedal: undefined }, true, { lower: true });
   assert.equal(snare.messages[0].lower.facing, -1);
+  assert.equal(snare.messages[0].wireRows, 2);
+  assert.deepEqual(snare.messages[1].wires[-1].displacement, Float32Array.of(0, .0003));
+  await snare.send({ type:"strike", frame:512, x:0, y:0, speed:2 });
+  snare.clock();
+  const struck = snare.messages.find(m => m.type === "field" && m.frame > 512);
+  assert.deepEqual(struck.wires[0].v, Float32Array.of(0, 3));
+  assert.deepEqual(struck.wires[-1].v, Float32Array.of(0, 2));
+  assert.deepEqual(struck.lower.v, Float32Array.of(0, 1));
 });
 
 test("initial pedal settlement preserves custom sources and precedes the benchmark clone", async () => {

@@ -288,6 +288,8 @@ export interface KitReady {
   hihatPedal?: { initialForceN: number };
   /** Second head or plate. Multiply local motion by facing to use the struck face's axis. */
   lower?: { xy: Float32Array; h: number; radius: number; facing: number };
+  /** Number of distinct wire rows resolved on the lower head. */
+  wireRows?: number;
   xy: Float32Array;
   h: number;
   radius: number;
@@ -311,6 +313,8 @@ export interface KitField {
   displacement?: Float32Array;
   /** Same sample on the lower grid, along that body's normal [m/s, m]. */
   lower?: { v: Float32Array; displacement: Float32Array };
+  /** Signed row number on the lower grid. Positive motion points out below the head. */
+  wires?: Record<number, { v: Float32Array; displacement: Float32Array }>;
   kinetic: number;
   force: number;
 }

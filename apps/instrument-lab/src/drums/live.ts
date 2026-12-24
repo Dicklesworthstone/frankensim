@@ -127,6 +127,7 @@ export class LiveSet{
   }
   get panel(){return this.player.panel;}
   get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
+  get wireRows(){return this.lanes.get("snare")?.ready?.wireRows??0;}
   get medium(){return this.lanes.get("kettle-low")?.ready?.info.gas??this.lanes.get("kettle-high")?.ready?.info.gas;}
   get linked(){return !!this.midi;}
   get soundingFrame(){return this.mix?.frame()??0;}
@@ -440,6 +441,7 @@ export class LiveSet{
       if(!upper||!l.ready||!f){
         if(!l.clear){
           face.move(null,1);face.colour(null,1);under?.move(null,1);under?.colour(null,1);
+          if(piece==="snare")set.drums.snare.wires!.set();
           if(piece==="hihat")set.seatHat();
           l.clear=true;
         }
@@ -459,6 +461,7 @@ export class LiveSet{
         under.move(lower.travel,lower.facing);
         under.colour(lower.velocity,2*lower.facing/l.peak);
       }
+      if(piece==="snare")set.drums.snare.wires!.set(f.wires,l.ready.lower?.h,2/l.peak);
       if(piece==="hihat")set.seatHat(travel,!f.lower);
       face.colour(velocity,2/l.peak);
     }

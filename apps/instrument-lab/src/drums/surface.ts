@@ -3,6 +3,17 @@
 // weights. Geometry only. The sound still comes from the full live field.
 type Grid={xy:Float32Array;h:number;radius:number};
 
+/** fs-vkplate's Wires::rows rounds half cells away from zero on both sides. */
+export function wireRow(y:number,h:number){
+  return Math.sign(y)*Math.round(Math.abs(y)/h);
+}
+
+/** The middle node is at x=0. The supports one cell beyond the string's nodes are fixed. */
+export function alongWire(field:Float32Array,x:number,h:number){
+  const u=x/h+(field.length-1)/2,i=Math.floor(u),t=u-i;
+  return (field[i]??0)*(1-t)+(field[i+1]??0)*t;
+}
+
 export function surfaceMap({xy,h,radius}:Grid,inner:number,rings:number,spokes:number){
   const length=rings*spokes+(inner?0:1);
   const nodes=new Uint32Array(length*4),weights=new Float64Array(length*4);

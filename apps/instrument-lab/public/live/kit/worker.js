@@ -31,6 +31,7 @@
 //                    When waiting for input, frame zero is the prepared surface before any strike.
 //                    On card builds with a second head or plate, ready.lower carries its own grid
 //                    and facing. field.lower carries velocity and travel along that body's normal.
+//                    On a wired snare, field.wires carries each resolved string row at the same instant.
 //       chunk        most frames per audio message (default 128; lane.js)
 //       handOver     frames: play a score that is computed ahead, at any speed, and is never skipped;
 //                    audio and fields leave this Worker that long before their time (lane.js)
@@ -353,6 +354,10 @@ self.onmessage = async (event) => {
       const other = m.displacement === true && m.cards !== undefined && typeof piece.bodyXY === 'function'
         && typeof piece.bodyVelocity === 'function' && typeof piece.bodyDisplacement === 'function'
         ? info.bodies.findIndex(b => / resonant$|^hi-hat bottom /.test(b.name)) : -1;
+      const wires = other < 0 ? [] : info.bodies.flatMap(({ name }, i) => {
+        const row = /^wire (-?\d+)$/.exec(name);
+        return row ? [[Number(row[1]), i]] : [];
+      });
       function sendField(frame) {
         const v = piece.velocity();
         const message = { type: 'field', frame, epoch: lane ? lane.epoch : 0, v, kinetic: piece.kinetic(), force: forceMax };
@@ -364,6 +369,14 @@ self.onmessage = async (event) => {
             const lower = { v: piece.bodyVelocity(other), displacement: piece.bodyDisplacement(other) };
             message.lower = lower;
             buffers.push(lower.v.buffer, lower.displacement.buffer);
+            if (wires.length) {
+              message.wires = {};
+              for (const [row, i] of wires) {
+                const v = piece.bodyVelocity(i), displacement = piece.bodyDisplacement(i);
+                message.wires[row] = { v, displacement };
+                buffers.push(v.buffer, displacement.buffer);
+              }
+            }
           }
         }
         const send = () => post(message, buffers);
@@ -457,6 +470,7 @@ self.onmessage = async (event) => {
       if (other >= 0) {
         const { h, facing } = info.bodies[other];
         ready.lower = { xy: piece.bodyXY(other), h, radius: ready.radius, facing };
+        if (wires.length) ready.wireRows = wires.length;
         grids.push(ready.lower.xy.buffer);
       }
       post(ready, grids);

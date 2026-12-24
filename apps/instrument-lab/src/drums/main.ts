@@ -31,7 +31,7 @@ const views:Record<View,[string,string,string,string]>={
   player:["Player","The approach","Hands at work","Follow a hand from its lift to the instant the surface takes the load. Change layers to see how the tendons turn the bones. The graph covers the last part of the approach."],
   head:["Head","Stick to surface","How it moves","A struck surface moves in a few shapes at once, each with its own pitch and its own decay. Choose one to see it alone."],
   strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],
-  wires:["Wires","Under the snare","Twenty steel coils","The wires lie against the thin lower head. When it drops away they are left behind, and when it returns they meet: that rattle is the snare."],
+  wires:["Wires","Under the snare","Twenty steel coils","Each time the lower head meets the wires, the force rises on the graph. The performance stores the motion of the head and the total force. The coils mark their resting positions."],
   air:["Air","Inside the shell","The trapped air","The struck head pushes the air, and the air pushes the other head. Follow the pressure inside: it couples the two within a thousandth of a second."],
   pedal:["Pedal","Foot to cymbals","A closing pair","The foot pulls the upper cymbal down onto the lower one. Pressed hard, the pair ticks. Pressed lightly, the edges chatter. Released, both ring."],
   energy:["Energy","Where the stroke goes","Energy in the drum","The stick pays energy in at once. The surfaces then give it to the air as sound and turn the rest into heat."],
@@ -51,7 +51,7 @@ function lessonFor(v:View,p:Piece,gold=false,rim=false){
   if(gold&&v==="head")return p==="hihat"?"Both cymbals are now solid 14K gold. The same pair of discs is heavier and less stiff. Watch where the moving rims meet as the foot closes them.":
     p==="ride"||p==="crash"||p==="splash"?"The cymbal keeps its shape and thickness. Gold replaces the bronze from the bell to the rim. Compare how the waves travel across the heavier plate.":
     "Both heads have their usual thickness, but the gold weighs nearly ten times as much as the plastic film. The player tightens them to bring the note back up. Listen to how the other tones change.";
-  if(gold&&v==="wires")return "The player has kept the size and number of the strands. The wire and the film it bears on are both gold. Look for the wire leaving the head between collisions.";
+  if(gold&&v==="wires")return "The wire and the film it bears on are both gold. The graph shows the total force between them. The coils mark their resting positions.";
   if(v==="set"&&/^(kettle|bongo)/.test(p))return "Both skins move as they were solved, enlarged so that the eye can follow. Orange moves towards the player, blue away. Silence a drum above to hear the other alone: their pressures add.";
   if(v==="strike"){
     if(/^bongo/.test(p))return "A finger is soft, so it stays on the skin for several thousandths of a second. The wave it starts runs to the rim and back, and the returning wave throws the finger off. Step one sample at a time.";
@@ -714,9 +714,15 @@ function preparing(){
   const bear=input("handForce"),force=live.manual;
   if(bear.valueAsNumber!==force)bear.value=String(force);
   write("handForceOut",unit(force,"N"));
-  if(live.station==="kit"&&live.has("hihat"))write("lowerMotion",live.lowerHat
-    ?"Both cymbals follow the solve. Orange moves toward the player and blue moves away."
-    :"The upper cymbal follows the solve. The picture estimates the lower rim from the upper one.");
+  if(live.station==="kit"){
+    const hat=!live.has("hihat")?"":live.lowerHat?"Both cymbals follow the solve. Orange moves toward the player and blue moves away."
+      :"The upper cymbal follows the solve. The picture estimates the lower rim from the upper one.";
+    const rows=live.wireRows;
+    const snare=!live.has("snare")||!live.panel.wires?"":rows
+      ?`The snare’s 20 wires share ${rows} ${rows===1?"row":"rows"} of motion on the lower head’s grid.`
+      :"On this engine the wires affect the sound but stay still in the picture.";
+    write("lowerMotion",[hat,snare].filter(Boolean).join(" "));
+  }
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>names[p]),slow=live.slow;

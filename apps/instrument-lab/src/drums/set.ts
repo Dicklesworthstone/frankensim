@@ -2,6 +2,9 @@
 // Radii, depths, cymbal profiles and the places of the pieces come from geometry.json, which
 // copies the descriptions the solver reads. What is drawn stands where it was heard.
 import * as T from "three";
+import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import type {KitField} from "../live/mix";
+import {alongWire,wireRow} from "./surface";
 import {assemble,bar,drawing,group,line,material,mesh,peg,tau,up,v} from "../steinwayCraft";
 import geometry from "./geometry.json";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
@@ -364,14 +367,38 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
   const thread=drawing(256,8,p=>{for(let i=0;i<256;i++){const s=Math.round(150+105*Math.sin(i*tau/8));p.fillStyle=`rgb(${s},${s},${s})`;p.fillRect(i,0,1,8);}});
   thread.wrapS=thread.wrapT=T.RepeatWrapping;thread.repeat.set(1,7);thread.rotation=Math.PI/2;thread.colorSpace=T.NoColorSpace;
   const mat=(m.wire as T.MeshStandardMaterial).clone();mat.bumpMap=thread;mat.bumpScale=1.2;m.either(mat,()=>m.karat({bumpMap:thread,bumpScale:1.2}));
-  const strands=new T.InstancedMesh(new T.CylinderGeometry(.00095,.00095,w.length,8,1),mat,w.strands);
-  const lie=new T.Quaternion().setFromUnitVectors(up,v(1,0,0)),one=v(1,1,1),t=new T.Matrix4(),p=v();
-  const set=(drop:ArrayLike<number>|null)=>{
-    for(let i=0;i<w.strands;i++)
-      strands.setMatrixAt(i,t.compose(p.set(0,y-(drop?.[i]??0),(i-(w.strands-1)/2)*w.spacing),lie,one));
-    strands.instanceMatrix.needsUpdate=true;
+  // A single mesh keeps the coils joined along each string as it flexes.
+  const steps=2*RINGS,sides=8,offset=(i:number)=>(i-(w.strands-1)/2)*w.spacing;
+  const coil=new T.CylinderGeometry(.00095,.00095,w.length,sides,steps,true).rotateZ(-Math.PI/2);
+  const geo=mergeGeometries(Array.from({length:w.strands},(_,i)=>coil.clone().translate(0,y,-offset(i))));
+  const pos=geo.getAttribute("position") as T.BufferAttribute,flat=pos.clone();
+  const color=new T.BufferAttribute(new Float32Array(pos.count*3).fill(1),3),tint=new T.Color();
+  pos.setUsage(T.DynamicDrawUsage);
+  geo.setAttribute("color",color.setUsage(T.DynamicDrawUsage));mat.vertexColors=true;
+  const updateNormals=packedNormals(geo);updateNormals();
+  const strands=new T.Mesh(geo,mat);
+  strands.castShadow=true;root.add(strands);
+  let still=true;
+  const set=(rows?:KitField["wires"],h=1,scale=1)=>{
+    if(!rows&&still)return;
+    still=!rows;
+    for(let i=0;i<w.strands;i++){
+      const row=rows?.[wireRow(offset(i),h)];
+      for(let j=0;j<=steps;j++){
+        const a=(i*(steps+1)+j)*(sides+1),x=flat.getX(a);
+        // The end rings stay on the two bars. Positive travel points down.
+        const moving=j>0&&j<steps&&row;
+        const drop=moving?alongWire(row.displacement,x,h):0;
+        const speed=moving?T.MathUtils.clamp(-scale*alongWire(row.v,x,h),-1,1):0;
+        tint.setRGB(1,1,1).lerp(speed>0?warm:cool,Math.abs(speed)**.7);
+        for(let k=a;k<=a+sides;k++){
+          pos.setY(k,flat.getY(k)-drop);
+          color.setXYZ(k,tint.r,tint.g,tint.b);
+        }
+      }
+    }
+    pos.needsUpdate=true;color.needsUpdate=true;updateNormals();
   };
-  set(null);strands.castShadow=true;root.add(strands);
   assemble(root,h=>{
     const half=w.strands*w.spacing/2+.004;
     for(const s of [-1,1]){
@@ -653,6 +680,7 @@ export function buildSet(parent:T.Object3D){
     "tom-12":drums["tom-12"].reso,"tom-14":drums["tom-14"].reso};
   function clearSurfaces(){
     drums.snare.wires!.strands.visible=true;
+    drums.snare.wires!.set();
     for(const f of [...Object.values(faces),...Object.values(lower)]){
       f.move(null,1);f.colour(null,1);
     }

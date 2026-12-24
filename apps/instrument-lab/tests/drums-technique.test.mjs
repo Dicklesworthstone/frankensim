@@ -4,9 +4,15 @@ import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
 import {Bearing,driveOf,effort,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
-import {surfaceMap} from "../src/drums/surface.ts";
+import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
+
+test("Snare coils share the nearest row and bend between the nodes, pinned one cell beyond each end",()=>{
+  const h=.02,bend=Float32Array.of(1,4,-2);
+  assert.deepEqual([-.01,.002,.01,.012].map(y=>wireRow(y,h)),[-1,0,1,1]);
+  assert.deepEqual([-.04,-.01,0,.01,.04].map(x=>alongWire(bend,x,h)),[0,2.5,4,1,0]);
+});
 
 test("Live probes resolve a sloping field and distinguish a held rim from a free edge",()=>{
   const xy=[],plane=[];
