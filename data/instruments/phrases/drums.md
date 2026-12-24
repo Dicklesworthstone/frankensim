@@ -75,30 +75,39 @@ every number it uses with a label.
   estimates.
 - **The kit's speeds.** The shuffle was solved once as a rehearsal, and the
   level of each gesture was measured against its speed. It grows as the speed
-  to the power 1.24 for the backbeat, 1.21 for the ghost strokes, 1.25 for the
-  pedal beater and 1.0 for the hi-hat. The speeds come from those curves, so
-  that the reading's differences in loudness are heard as such. The accents of
-  the fill arrive at up to 5 m/s, the ghost strokes at 0.8 to 2.3, the stick
-  on the hi-hat at 2.2 to 7.1 and the beater at 1.4 to 2.5. The recording was limited
-  when it was mixed: its ghost strokes lie only 8 dB under the backbeat. Here
-  they lie 16 dB under it, which is a choice.
-- **The backbeat is a rimshot.** Outside the fill the left stick lies across
-  the drum, so that one blow meets the head with the tip and the steel hoop
-  with the shaft. The tip arrives at about 8 m/s, inside the range measured
-  for *forte*. The stick is solved as a tapered hickory rod that flies free
-  and bends: 43 g, with bending lines at 417, 913 and 1606 Hz. The hoop
-  catches the shaft about a millimetre after the tip has landed, with a spread
-  of half a millimetre. Both are estimates, and the sound depends on them:
-  the sooner the hoop stops the stick, the less of the drum's own note is
-  left. On two real drums in a [public-domain
-  library](https://github.com/sgossner/VCSL) a rimshot is 9 dB weaker than a
-  plain stroke of the same dynamic below 400 Hz and 3 to 4 dB weaker above.
+  to the power 1.24 for the backbeat, 1.0 for the ghost strokes, 1.25 for the
+  pedal beater and 0.9 for the closed hi-hat. The speeds come from those
+  curves, so that the reading's differences in loudness are heard as such. The
+  accents arrive at 1.8 to 5.2 m/s, the ghost strokes at 0.25 to 4.1, the four
+  strokes on the tom at 2.9 to 4.0, the stick on the closed hi-hat at 1.4 to
+  4.7, on the open one at up to 9.9, and the beater at 1.1 to 2.1. No stick is
+  asked for more than the 10 m/s measured for *forte*; the unevenness of 4 %
+  comes on top.
+- **Why the hi-hat is played gently.** Two cymbals held together by 120 N
+  part under a stroke above about 6 m/s and ring on. So the closed hi-hat's
+  speeds were set by whole strokes, 110 ms of each, and not by their first
+  instant.
+- **Quiet strokes.** The loudness of every ghost stroke and of every stroke
+  on the hi-hat is measured on the recording: the sound of the first 45 ms,
+  less what rang before it, against the median backbeat. The ghosts are read
+  between 150 Hz and 5 kHz and the hi-hat between 3 and 12 kHz, where each
+  stands clear of the others. The ghosts lie 3 to 26 dB under the backbeat.
+- **The backbeat is a plain stroke.** On the recording it is a rimshot: the
+  stick lies across the drum, and one blow meets the head with the tip and
+  the steel hoop with the shaft. The solver has that stroke. Its stick is a
+  tapered hickory rod that flies free and bends: 43 g, with bending lines at
+  417, 913 and 1606 Hz. But its hoop stands still, and a real one rings.
+  Beside the recording the solved rimshot was heard as a hollow knock, so the
+  backbeat here lands on the head alone, 3 cm from the middle.
 - **What the drummer sets.** The wires are nearly slack, at 0.09 N for each
   metre of strand. Between 0.06 and 0.25 N the solved rattle lasts from 250
   down to 100 ms. The bass drum's beater has a felt as hard as that of a
   piano hammer in the middle of the keyboard ([Chaigne and Askenfelt
   1994](https://doi.org/10.1121/1.408549)). Both are choices; no measurement
   of a drum beater's felt was found.
+- **The beater.** The axle of a pedal stands about 20 cm above the floor and
+  its beater is about as long. On a bass drum of 18 inches it therefore lands
+  above the middle of the head: 7 cm, an estimate.
 - **Which hand.** Every stroke names its limb, and the page draws the player
   from it. The timpanist's hands are planned ahead over the whole piece: the
   plan avoids repeating a hand quickly, crossing the hands and moving more
@@ -175,7 +184,7 @@ on brass (Sandeep 2020), which rebound at 0.80 of 1.74 m/s and at 0.76 of
 The kettledrums use Fleischer's measurements of a 73 cm orchestral drum
 (Heft 1/08, 2008): head radius, volume, the 0.2 mm film and its tension at
 each pitch. The bowl has the measured depth and profile of the same drum
-(his Fig. 23), taken as rigid, and the air in it is solved with the standing
+(Fleischer's Fig. 23), taken as rigid, and the air in it is solved with the standing
 waves of that shape up to 1400 Hz. No pitch or partial is entered. Solved on a
 grid of 14 mm, the drum in A sounds at 110.3, 168.1 and 222.6 Hz, near
 1 : 1.52 : 2.02. The drum in D sounds at 146.5, 223.9 and 297.4 Hz, near
@@ -255,8 +264,15 @@ presses on both of its heads while the snare is solved. The wires answer it.
   kettledrums and the bongos do not hear each other.
 - The room's walls absorb by published values for diffuse sound, and its
   reflections are mirror-like. The drums and the player in it cast no shadow.
-- A listening point treats a head as a source in a rigid wall. That
-  overstates the lowest notes of a drum whose rim has no wall around it.
+- Each head is solved as if a wide rigid wall surrounded its rim. For the
+  shuffle the sound is then turned into that of one free body with two ends
+  ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low notes
+  pass round the shell, and the two heads add or cancel. The shell is replaced
+  by a rigid sphere of the same surface. Against a boundary-element solution
+  of three closed cylinders the lowest shapes come out within 4 dB, 1.3 dB in
+  the middle case. The kettledrums and the bongos are still heard by the
+  wall's law, which overstates their lowest notes. The heads' own motion feels
+  the air of the wall's law in every kit drum.
 - Shells and bowls are rigid. Hoops hold a uniform tension. A head is held
   at its edge without a bending moment, so the strip that bends over the
   shell's edge adds no loss.

@@ -4,7 +4,9 @@ A piece is solved in free air at three kinds of points: the listener's, their mi
 floor, and a ring of distant points all around the piece. No recording and no finished sound enters the
 room: every wall image receives the pressure the piece sent in that image's own direction.
 
-- The straight path is the solved pressure itself.
+- A drum is solved as if each of its ends sat in an infinite wall. free_body.py turns that into the pressure of one
+  body in free space at all these points. A cymbal has no such ends and is taken as solved.
+- The straight path is that pressure itself.
 - The floor's echo is the pressure solved at the mirror point, times the reflection of the rug or the
   planks where the ray lands.
 - Every other image, up to the time the room has fallen by 60 dB, takes the nearest of the distant
@@ -17,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from free_body import TwoEnds
 from room_boundary import (PathTable, air_propagation, panel_coverage, patched_floor_paths, pressure_trains,
                            receive_pressure, receiver_images, tabulated_wall)
 
@@ -134,13 +137,16 @@ def network(room, at, ear):
     return echo, images
 
 
-def observe(solved, at, ears, rooms):
-    """Pressure at every ear [Pa] from the pressures solved at `points(at, ears)`. A room of None is open air."""
+def observe(solved, at, ears, rooms, body=None):
+    """Pressure at every ear [Pa] from the pressures solved at `points(at, ears)`. A room of None is open air.
+    `body` is the radius, the depth and the first end's outward normal of a drum."""
     count = len(ears)
     if solved.shape[1] != 2*count+RAYS:
         raise ValueError("the piece was solved at other points")
     # One point at a time: a minute of a piece at every point is a gigabyte.
-    point = lambda k: np.array(solved[:, k], float)
+    where = points(at, ears)-np.asarray(at, float)
+    change = TwoEnds(*body, C).correction(solved[:, 2*count:], RATE, rays(), FAR) if body else lambda place: 0
+    point = lambda k: np.array(solved[:, k], float)+change(where[k])
     heard = np.zeros((len(solved), count), np.float32)
     for k, (ear, room) in enumerate(zip(ears, rooms, strict=True)):
         echo, images = network(room, tuple(at), tuple(ear))

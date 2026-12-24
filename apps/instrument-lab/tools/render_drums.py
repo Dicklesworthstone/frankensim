@@ -38,6 +38,23 @@ import drums_room
 # listens: they rattle at a fraction of the motion a head needs to be heard. Its own answer never reaches the others.
 HEARS = {"snare": ("kick", "tom-12", "tom-14")}
 PLAYER = Path(__file__).with_name("drums_player.py")
+CYMBALS = "hihat", "splash", "crash", "ride"
+
+
+def body(piece, kind, source):
+    """Radius [m], depth [m] and the struck end's outward normal of a drum; None for a cymbal, which has no ends.
+    A kit piece's size is the one its solver was built with, as fs-bem's table of that drum states it."""
+    root = Path(__file__).resolve().parents[3]
+    table = root / f"crates/fs-vkplate/data/closed-body/{source}.tsv"
+    if kind == "rig":
+        rows = {c[0]: c for c in (line.split("\t") for line in (root / source).read_text().splitlines())}
+        size = float(rows["vessel.radius"][1]), float(rows["vessel.depth"][1])
+    elif table.exists():
+        size = tuple(float(v) for v in next(line for line in table.read_text().splitlines() if line.startswith("drum\t")).split("\t")[1:3])
+    else:
+        assert source in CYMBALS, f"{source} is neither a cymbal nor a drum of known size"
+        return None
+    return *size, drums_player.stage()[0][drums_player.PLACED.get(piece, piece)][1]
 
 
 def hear(job):
@@ -46,12 +63,13 @@ def hear(job):
     rows = [line.split("\t") for line in (out / "score.tsv").read_text().splitlines()]
     point = lambda cell: [float(c) for c in cell.split(",")]
     at = next(point(r[2]) for r in rows if r[0] == "# stands" and r[1] == piece)
+    shell = next(body(*r[1:4]) for r in rows if r[0] == "piece" and r[1] == piece)
     places = [(list(map(point, r[2].split(";"))), r[3]) for r in rows if r[0] == "# ears"]
     rate, solved = wavfile.read(out / f"{piece}.field.wav", mmap=True)
     assert rate == drums_room.RATE and solved.dtype == np.float32
     solved = solved[:, :2 * sum(len(pair) for pair, _ in places) + drums_room.RAYS]  # further points were for other drums
     heard = drums_room.observe(solved, at, [ear for pair, _ in places for ear in pair],
-                               [None if around == "open" else room for pair, around in places for _ in pair])
+                               [None if around == "open" else room for pair, around in places for _ in pair], shell)
     wavfile.write(out / f"{piece}.wav", rate, heard)
 
 

@@ -81,8 +81,8 @@ def pack(piece, folder, strokes, out):
     field = np.fromfile(probes / f"{piece}.field.f32", "<f4").reshape(len(frames), count, points)
     # Stored along the axis of the drum: positive towards the player on every surface.
     field = field * np.asarray(head["facing"], np.float32)[None, :, None]
-    # Surfaces are stored struck side first.
-    order = np.argsort(head["facing"])[::-1]
+    # Surfaces are stored struck side first; those that face the same way, as two cymbals do, keep the solver's order.
+    order = np.argsort(-np.asarray(head["facing"], float), kind="stable")
     field = field[:, order].reshape(len(frames), count * points)
     radius = np.asarray([inner + (head["radius_m"] - inner) * j / (rings - 1) if inner else head["radius_m"] * (j + 1) / rings
                          for j in range(rings)])

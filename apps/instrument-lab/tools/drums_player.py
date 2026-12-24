@@ -47,14 +47,18 @@ LADDERS = {"finger": (29.8, 38.9, 49.1, 59.5, 65.9, 70.4), "muted": (25, 34.4, 4
 LOUDEST = ("finger", 4.0)
 # A wooden stick's laws are flatter: level per speed was read stroke by stroke from one solved shuffle, each voice in
 # its own band, as (power, speed at loudness 100). The backbeat is a choice, 5 m/s, inside the measured mf of one
-# professional (3.5-5.2 m/s, Dahl, above): from there down to the ghosts at 1.7 m/s the solve gives the 15 dB the
-# reading asks for. The hats lie 33 dB under the backbeat even at the 4 m/s asked of them here; the recording has them
-# louder, and its sound is strongly limited.
-# The foot, the ghosts and the open hats were moved after the next solve by what was left between the two; the foot once
-# more by the 1.3 dB that the lowest shape loses where the beater lands, 7 cm above the middle. So were the
-# toms, twice: their four strokes, from 70 to 250 Hz and against the backbeat, now ask for 7 to 8 m/s at loudness 100.
-REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 8.0), "ghost": (1.21, 8.6), "tom": (1.2, 5.5), "beater": (1.25, 2.77),
-             "hat": (1.0, 13.0), "open-hat": (1.0, 12.6)}
+# professional (3.5-5.2 m/s, Dahl, above). The ghosts and the hats were read again from a solve heard as free bodies in
+# the room, in the bands the reading was measured in (150 Hz to 5 kHz and 3 to 12 kHz, against the backbeat). Loudness
+# 100 on a hat would be one as loud as the backbeat, far beyond any arm: the reading asks for 16 to 43.
+# The foot was moved after the next solve by what was left between the two, and once more by the 1.3 dB that the lowest
+# shape loses where the beater lands, 7 cm above the middle. The toms, once heard as free bodies, lay 2.4 dB under what
+# the reading asks for between 60 Hz and 5 kHz, and were moved by that. The closed hat was read once more over whole
+# strokes, 110 ms instead of the first 45: struck at 6 m/s its rims part and it rings on, and the loudest strokes
+# carried 4 dB more than the recording's. Its solved level goes with the 0.94th power of the speed, the recording's with
+# the 1.07th of the reading's loudness.
+REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 8.0), "ghost": (0.97, 5.7), "tom": (1.2, 7.0), "beater": (1.25, 2.77),
+             "hat": (1.46, 11.9), "open-hat": (0.8, 85.0)}
+FASTEST_STICK = 10.0  # m/s; the upper end of forte in the same measurement
 
 
 # What a drummer sets before playing, in place of the cards' own estimates.
@@ -81,7 +85,7 @@ def speed(kind, loudness):
         loudest = on_line(math.log(LOUDEST[1]), rungs, LADDERS[LOUDEST[0]])
         return math.exp(on_line(loudest + 20 * SPEED_EXPONENT * math.log10(loudness / 100), LADDERS[kind], rungs))
     power, top = REHEARSED.get(kind) or (1.0, TOP_SPEED[kind])
-    return top * (loudness / 100) ** (SPEED_EXPONENT / power)
+    return min(top * (loudness / 100) ** (SPEED_EXPONENT / power), FASTEST_STICK)
 
 
 def stage():
