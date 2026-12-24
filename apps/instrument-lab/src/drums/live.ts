@@ -124,6 +124,7 @@ export class LiveSet{
   stopGrid?:()=>void;
   clearPhrase?:()=>void;
   private replayStart=0;
+  private restoredPedal=-1;
   private context?:AudioContext;
   private master?:GainNode;
   private monitor?:GainNode;
@@ -411,10 +412,15 @@ export class LiveSet{
   phrase(){
     const now=this.soundingFrame;
     const heard=this.hits.filter(h=>h.frame>=this.replayStart&&h.frame<=now).slice(-24);
-    const last=heard.at(-1);
-    if(!last)throw Error("Play a stroke on this setup first.");
-    const hits=heard.filter(h=>h.frame>=last.frame-96000);
-    const start=hits[0]!.frame,end=last.frame+24000,tracks=[];
+    // Closing the plates can be the last sound or the whole passage.
+    // Restoring a held pedal on a new grid is not a new foot gesture.
+    const foot=this.forces.get("hihat")?.changes(Math.max(this.replayStart,this.restoredPedal+1),now)??[];
+    const last=Math.max(heard.at(-1)?.frame??-1,foot.at(-1)??-1);
+    if(last<0)throw Error(this.station==="kit"?"Strike a drum or move the hi-hat pedal first.":"Play a stroke on this setup first.");
+    const hits=heard.filter(h=>h.frame>=last-96000);
+    const cut=hits.length===24?hits[0]!.frame:last-96000;
+    const pedal=foot.find(f=>f>=cut)??Infinity;
+    const start=Math.min(hits[0]?.frame??Infinity,pedal),end=last+24000,tracks=[];
     for(const p of this.voices){
       const events:KitScoreEvent[]=[];
       for(const hit of hits)if(hit.piece===p){
@@ -435,9 +441,11 @@ export class LiveSet{
     const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:undefined}))};
     // Keep the grid and 48 kHz output fixed. Halve only the integration step.
     const cymbal=(p:string)=>p==="hihat"||p==="ride";
-    const first=hits.find(h=>cymbal(h.piece));
-    const trial=first&&{at:first.frame-start,request:{...live,tracks:tracks.map(t=>
-      cymbal(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:48000}}:t)}};
+    const first=Math.min(pedal,hits.find(h=>cymbal(h.piece))?.frame??Infinity);
+    // With just a foot, the opening can precede the closure by more
+    // than the entire analysis window. Measure from the final move.
+    const trial=Number.isFinite(first)?{at:(hits.length?first:last)-start,request:{...live,tracks:tracks.map(t=>
+      cymbal(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:48000}}:t)}}:undefined;
     return {live,finer,trial,count:hits.length};
   }
   solvePhrase(request:ReturnType<LiveSet["phrase"]>["live"|"finer"]){
@@ -510,7 +518,9 @@ export class LiveSet{
         const force=this.forces.get(piece)?.last;
         if(force){
           this.forces.delete(piece);
-          this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,this.frame());
+          const frame=this.frame();
+          this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,frame);
+          if(piece==="hihat")this.restoredPedal=frame;
         }
         if(this.player.rolling)this.schedule();
       }catch(e){

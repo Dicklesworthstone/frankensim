@@ -104,6 +104,31 @@ test("bongo sweeps require both engines, survive a rebuild and repeat all three 
   assert.equal(set.three,false);
 });
 
+test("a foot alone can close the hi-hat, even after the last stick's replay would have ended",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
+  let now=0;
+  Object.assign(kit,{mix:{frame:()=>now}});
+  kit.press(0);
+  assert.throws(()=>kit.phrase(),/pedal/);
+  now=33850;kit.press(80);
+  assert.equal(kit.phrase().live.frames,24000,"ignore the queued closure");
+  now=43850;
+  const {live,finer,trial,count}=kit.phrase(),hat=live.tracks[0]!;
+  assert.equal(count,0);
+  assert.equal(live.tracks.length,1);
+  assert.equal(live.frames,33850+24000);
+  assert.equal(hat.hihatPedal!.initialForceN,80);
+  assert.deepEqual(hat.events.map(e=>[e.frame,"pedalForceN" in e&&e.pedalForceN]),[[0,0],[33850,80]]);
+  assert.equal(trial!.at,33850,"measure the closing motion");
+  assert.deepEqual(trial!.request.tracks[0]!.events,hat.events);
+  assert.deepEqual(finer.tracks[0]!.events,hat.events);
+  kit.hits.push({piece:"snare",frame:2550,x:0,y:0,v:3} as Hit);
+  assert.deepEqual(kit.phrase().live.tracks.find(t=>t.piece==="hihat"),hat);
+  now=140000;kit.press(0);now+=8000;
+  assert.equal(kit.phrase().count,0);
+  assert.equal(kit.phrase().live.frames,24000);
+});
+
 test("a shorter cymbal time step keeps the heard attacks, grids and initial pedal pressure",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
   kit.fastCymbals=true;

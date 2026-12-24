@@ -226,6 +226,10 @@ export class Bearing{
     return this.rest;
   }
   get last(){return this.ramps.at(-1);}
+  /** Starts of changes already heard. An unchanged control is silent. */
+  changes(start:number,now:number){
+    return this.ramps.filter(r=>r.frame>=start&&r.frame<=now&&r.from!==r.to).map(r=>r.frame);
+  }
   /** Commands on a fresh clock. A ramp already moving at the cut
    * continues from at(start) for just its remaining time. */
   moves(start:number,end:number){

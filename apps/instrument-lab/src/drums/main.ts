@@ -983,7 +983,7 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
   const note=document.createElement("p"),status=document.createElement("p"),bar=document.createElement("div");
   const action=document.createElement("button");
   box.id="kitReplay";title.textContent="Hear your last strokes together";
-  const changes=l.station==="kit"?"The drums follow your timing and pedal changes.":
+  const changes=l.station==="kit"?"The hi-hat follows your foot, even when you play just the pedal.":
     "The heads take the last half second of hand pressure before the first strike, then follow your playing.";
   note.textContent=`Hear up to 24 strikes from the last two seconds of playing on this setup. ${changes} Earlier ringing is left out. Listen through half a second of decay. A new strike stops the calculation.`;
   bar.className="bodyTools replays";status.role="status";
@@ -1014,24 +1014,22 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
         if(m.type==="solving")status.textContent="Solving "+liveNames[m.piece==="snare-off"?"snare":m.piece as Piece]+"…";
         if(m.type==="error")stop(m.message);
         if(m.type==="phrase"){
-          const count=`${take.count} ${take.count===1?"strike":"strikes"}`;
+          const count=take.count?`${take.count} ${take.count===1?"strike":"strikes"}`:"Pedal only";
           if(!baseline){
             const rate=trial?" The hi-hat and ride use 24,000 steps per second. You can double their rate alone.":"";
             stop(`${count} · live grids · 48 kHz.${rate} Finer grids also restore the full clock and air settings. Allow up to two minutes.`);
             bar.append(listen(trial?"24 kHz solve":"live grids",m.samples));
             if(trial){bar.append(compare);compare.onclick=()=>solve(take,m.samples);}
             bar.append(finer);finer.onclick=()=>solve(take,m.samples,true);
-          }else if(refine){
-            stop(`${count} · The finer grids use the same strikes and pressure changes. Both mixes play at 48 kHz.`);
-            finer.onclick=null;bar.replaceChild(listen("finer grids",m.samples),finer);
-            const bands=bandTable([["Live",baseline],["Finer",m.samples]]);
-            bands.caption!.textContent="Mix · first 250 ms on each grid · power above 30 Hz";
-            box.append(bands);
-          }else if(trial){
-            stop(`${count} · Only the hi-hat and ride take smaller time steps. Both versions play at 48 kHz.`);
-            compare.onclick=null;bar.replaceChild(listen("48 kHz solve",m.samples),compare);
-            const bands=bandTable([["24 kHz",baseline.subarray(trial.at)],["48 kHz",m.samples.subarray(trial.at)]]);
-            bands.caption!.textContent="Mix · 250 ms from the first hi-hat or ride stroke · power above 30 Hz";
+          }else{
+            const change=refine?"Finer grids, same inputs.":take.count?"Smaller steps for the hi-hat and ride.":"Twice as many steps for the hi-hat.";
+            stop(`${count} · ${change} Both versions play at 48 kHz.`);
+            const button=refine?finer:compare;
+            button.onclick=null;bar.replaceChild(listen(refine?"finer grids":"48 kHz solve",m.samples),button);
+            const at=refine&&take.count?0:trial?.at??0;
+            const bands=bandTable([[refine?"Live":"24 kHz",baseline.subarray(at)],[refine?"Finer":"48 kHz",m.samples.subarray(at)]]);
+            const interval=!take.count?"250 ms from the last pedal move":refine?"first 250 ms on each grid":"250 ms from the first pedal move, hi-hat or ride strike";
+            bands.caption!.textContent=`Mix · ${interval} · power above 30 Hz`;
             box.append(bands);
           }
         }
