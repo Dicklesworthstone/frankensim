@@ -243,7 +243,7 @@ export function oralValve(parent:T.Group, surface:Surface) {
           const r=Math.abs(z)-15;
           const part=Math.abs(r)<width/2 ? opening*2/Math.PI*Math.sqrt(1-(2*r/width)**2) : 0;
           return Math.max(surface(x+offset,z),part);
-        });
+        },.52); // both lips are drawn in over the teeth to cushion the blades
         // Recessed inner cheek seen through either open corner.
         const lining=new T.Mesh(new T.SphereGeometry(1,32,16),
           new T.MeshStandardMaterial({color:0x39161b,roughness:.7}));

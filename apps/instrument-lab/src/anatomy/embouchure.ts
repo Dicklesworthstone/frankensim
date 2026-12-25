@@ -57,7 +57,9 @@ function complexion(){
 
 // A single surface from the wet margin, out through the lip roll,
 // to the cheek and mandible. Shared coordinates at both commissures.
-export function lowerFace(seat:Surface){
+// `rolled` is the share of the red lip that a player turns in over the
+// teeth: less of it shows and the roll is flatter.
+export function lowerFace(seat:Surface,rolled=0){
   const root=new T.Group()
   const skin=new T.MeshPhysicalMaterial({...complexion(),vertexColors:true,roughness:.51,
     ior:1.4,thickness:.016,attenuationDistance:.0023,attenuationColor:new T.Color(0xa84020)})
@@ -90,9 +92,9 @@ export function lowerFace(seat:Surface){
       const r=abs(z),lip=1-smooth(r,13,27),mid=bell(z/20)
       const corner=bell((r-24)/5)*bell(h/3)
       const bow=1.56*bell((r-4)/3.4)-.32*bell(z/3)
-      const height=(up>0?7.9+bow:9.8-.48*bell(z/3.2))*(1-smooth(r,6,27))
+      const height=(up>0?7.9+bow*(1-.6*rolled):9.8-.48*bell(z/3.2))*(1-smooth(r,6,27))*(1-rolled)
       const red=lip*(1-smooth(h,height*.9,height*1.07+.1))
-      const roll=bell(h/(up>0?4.9+.24*bow:5.6)-.785)
+      const roll=bell(h/(up>0?4.9+.24*bow:5.6)-.785)*(1-.28*rolled)
       const fold=bell((r-16-.34*(21-up*h))/2.5)*bell((up*h-10)/13)
       const ridges=sin(2.21*z+.42*sin(h*.7)+1.6*sin(z*1.16))*.5+sin(z*3.1-h*.33)*.25
       const tone=skinTone.clone().lerp(blush,.47*bell((r-36)/18)*bell((up*h-15)/21))
@@ -117,7 +119,7 @@ export function lowerFace(seat:Surface){
         tone.lerp(shadow,smooth(nostril,.075,.54))
       }else{
         const chin=bell(z/22)*bell((h-34)/12)
-        x+=away*front*(7.95*chin-2.9*mid*bell((h-16)/4.4))
+        x+=away*front*(7.95*chin*(1-.3*rolled)-2.9*mid*bell((h-16)/4.4)*(1-.6*rolled))
         // Carry the jaw into the neck along the whole circumference.
         // At glancing angles a flat crop leaves a ledge under the chin.
         const drop=4.6*bell((abs(angle)-.64)/.38)-4.8*bell((abs(angle)-1.54)/.42)
