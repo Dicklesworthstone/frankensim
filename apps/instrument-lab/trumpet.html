@@ -32,7 +32,7 @@
 <div class="heading">
   <h1>Trumpet</h1>
   <button class="go" id="begin" disabled aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
-  <div class="piece"><h2>Trumpet Voluntary</h2><p>Jeremiah Clarke, about 1700. The trumpet part, solved from breath to church. <button class="text" id="draft">First draft</button></p></div>
+  <div class="piece"><h2>Trumpet Voluntary</h2><p>Jeremiah Clarke, about 1700. The trumpet part, solved from breath to church. <button class="text" id="draft">Still a draft</button></p></div>
   <div class="choose"><label for="model">What is solved</label>
     <select id="model"><option value="silver">Silver-plated brass</option><option value="gold">Solid 14-karat gold</option><option value="linear">Same player, air that cannot steepen</option></select></div>
 </div>
@@ -114,8 +114,8 @@
 <p>The sound changes by very little. On the D, where the two differ most, the brass takes about 1 dB from some of the high harmonics. On most notes the difference stays under half a decibel.</p>
 <h3>The player</h3>
 <p>Muscles turn the finger bones until the pads press the pistons home. The tongue closes the way out of the mouth and the lungs push behind it. <strong>Lungs</strong>, <strong>Mouth</strong> and <strong>Hands</strong> show that body at the moment you hear.</p>
-<h3 id="draftNote">What this first draft is</h3>
-<p>A study program written in Python computed the piece. FrankenSim’s own blocks for the lips, the tube and the bell follow the same equations. They run in your browser when you play the trumpet yourself, and a take from them will replace this one.</p>
+<h3 id="draftNote">Where this draft stands</h3>
+<p>FrankenSim’s own blocks for the lips, the tube and the bell computed the piece. Your browser runs the same program when you play the trumpet yourself.</p>
 <p>It does not yet pass for a recording of a trumpet. The trill sounds more like separate notes than one.</p>
 <div id="liveNote" hidden><h3>Play it yourself</h3>
 <p>The same lips, tube, bell and body run while you play, in two steps for each sample of sound where the piece takes four. On held notes of the piece that shifts the pitch by 0.3 cents at most, and the tone by less than 1 dB. In gold, the bell keeps the three lowest of its seven solved shapes, which moves no partial by more than 0.2 dB. The hiss of the air between the lips is left out, because it would nearly double the work. On held notes it adds 0.5 dB above 8 kHz at most. Keys, touch or a MIDI controller say which note, how hard to blow and when to use the tongue. Lungs, tongue and fingers need their time for that, so a note begins about 50 ms after the key. A key held while the next one goes down is a slur. The space bar uses the tongue again.</p>

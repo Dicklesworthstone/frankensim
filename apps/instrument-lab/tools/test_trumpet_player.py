@@ -44,7 +44,7 @@ class Orders(unittest.TestCase):
             middle = (n["on"] + n["stop"]) / 2
             down = "".join(str(v) for v in (1, 2, 3) if [p for a, p in wanted[v] if a <= middle][-1:] == [True])
             self.assertEqual(down, player.CHART[n["name"]][0], n["on"])
-            self.assertLess(self.at(n["on"] + 0.012, 1), 0.02, n["on"])
+            self.assertLess(self.at(n["on"] + 0.020, 1), 0.02, n["on"])
             self.assertGreater(self.at(n["on"], 0), 1500, n["on"])
 
     def test_heavier_pistons_are_sent_off_earlier_and_nothing_else_changes(self):
@@ -70,6 +70,25 @@ class Orders(unittest.TestCase):
             if m["tongued"]:
                 between = (self.t >= n["stop"] - 0.02) & (self.t <= m["release"])
                 self.assertGreater(self.courses[between, 1].max(), 0.98, m["on"])
+
+    def test_the_tongue_is_asked_to_move_as_fast_as_players_tongues_do(self):
+        # The gap over it is 5.5 mm when it is down. Horn players' tongue tips cover some 15 mm in 60 ms,
+        # 25 cm/s (Iltis and others 2015). In the middle of an eased stroke the speed is 1.88 times its mean.
+        # In the opening call and in the verse the player strikes harder, with a tip that crosses in 12 ms.
+        speed = np.abs(np.diff(self.courses[:, 1])) * 5.5e-3 / np.diff(self.t)
+        now = self.t[:-1]
+        harder = []
+        for a, b in (player.OPENING, player.VERSE):
+            struck = [n for n in self.timed if a <= n["on"] < b]
+            harder.append((now > struck[0]["release"] - 0.01) & (now < struck[-1]["stop"] + 0.1))
+        self.assertLess(speed[~(harder[0] | harder[1])].max(), 1.88 * 0.25)
+        for part in harder:
+            self.assertGreater(speed[part].max(), 1.88 * 0.35)
+            self.assertLess(speed[part].max(), 1.88 * 0.46)
+        plain = [n for n in self.timed if n["tongued"] and player.stroke(n) is player.PLAIN]
+        opens = [self.at(n["release"] + 0.012, 1) for n in plain]
+        self.assertGreater(len(opens), 75)
+        np.testing.assert_allclose(opens, 0.5, atol=0.05)
 
     def test_a_shake_keeps_one_embouchure_and_one_breath(self):
         lips = np.sqrt(self.courses[:, 5] / self.courses[:, 4]) / (2 * np.pi)

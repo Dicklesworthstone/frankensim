@@ -1,11 +1,10 @@
 # Trumpet · Trumpet Voluntary
 
-## What this first draft is
+## Where this draft stands
 
-The piece on the page was computed by a study program written in Python. FrankenSim's own blocks for the same physics are a
-finite-amplitude wave line, a valve of two flaps and an open end. They run in the browser when you play the trumpet yourself, and none
-of them made the sound of the piece. The program and the blocks use the same equations and read the same device file. A take from the
-blocks will replace this one.
+FrankenSim's own blocks computed the piece on the page: a finite-amplitude wave line, a valve of two flaps, an open end, and the body
+that plays them. They are compiled into one program. A server ran it for the piece, and the browser runs the same file when you play the
+trumpet yourself.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
 strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning.
@@ -136,7 +135,7 @@ the differences correct the player, and the phrase is solved again until little 
 
 | What | Value | Kind |
 |---|---|---|
-| Lung pressure | 13 Pa for each hertz of the note, 1.4 times that on the low F; 16.1 kPa at the most | choice; N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The low F is set so that the level climbs with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
+| Lung pressure | 13 Pa for each hertz of the note, 1.4 times that on the low F; 16.2 kPa at the most | choice; N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The low F is set so that the level climbs with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
 | Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency | choice; the rule is Adachi and Sato's, the mass is larger |
 | Lips' own frequency against the note | 0.95 to 1.02 | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
@@ -150,13 +149,15 @@ the differences correct the player, and the phrase is solved again until little 
 | Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
 | Unsteadiness | the breath wanders by 4 % (standard deviation) about what is asked for, between 0.5 and 4 times a second. So does the tension of the lips, and the player's ear takes three quarters of that out of the pitch. The jaw wanders by 16 % of its vibrato | choice. Healthy adults holding a constant force wander by 1.9 ± 0.5 %, usually below 5 % (Dideriksen and others, 2012, PMC3378401), nearly all of it below 4 to 5 Hz (Tracy, 2007, PMC2148254). No measurement of a trumpeter was found |
 | Tongue against the ridge | as hard as the breath behind it needs | rule |
+| Stroke of the tongue | lets go in 24 ms and shuts in 22 ms. The gap over it opens to 5.5 mm, so the tip moves at about 25 cm/s | measured on players: in MRI films the tongue tips of accomplished horn players cover some 15 mm in about 60 ms (Iltis and others, 2015, *Quant. Imaging Med. Surg.*, article 6069). In speech a "t" lets go at 10 to 16 cm/s at the most (Isaieva and others, 2020, PMC8321019) |
+| Harder stroke, in the opening call (to 7.2 s) and the lyrical verse (40.5 to 50.6 s) | shuts and lets go in 12 ms, which is 46 cm/s. In the verse it takes 20 ms to let go, except on the high G. It lets go 4.5 ms later than the list says, because the list's times belong to the slower stroke | choice, faster than the films above show. With the slower stroke all through, four AI models that can hear each put these two passages behind a version whose tongue let go in 2 ms. With this one they were not of one mind about any of the nine passages |
 | Stroke of a piston | 16.5 mm | from the drawn geometry |
 | Spring under a piston | 2.2 N at rest, 40 % more when down | estimate; no measurement was found |
 | Moving mass of a piston | 45 g | estimate from the drawn parts |
 | Drag of a piston | 0.5 N s/m | estimate for light oil in a 15 µm gap |
 | Finger bones, tendons and pads | `data/anatomy/human/` | the lab's shared adult, sources there |
 | Rise and fall of a finger's muscles | 10 and 16 ms | the values of the lab's shared key player |
-| Greatest pressure of the breathing muscles | 22.8 kPa | from L. F. Black and R. E. Hyatt (1969), quoted from memory and still to be checked |
+| Greatest pressure of the breathing muscles | 22.8 kPa | measured on trumpet players: 234.6 ± 53.9 cm of water, which is 23.0 kPa, when they breathe out as hard as they can (J. A. Fiz and others, 1993, *Chest* 104, pages 1203 to 1204; read from the abstract). The player asks for 16.2 kPa at the most |
 
 The body acts before the solve. Muscles turn the fingers, the tongue and the jaw, and their motion sets the valves and the opening
 over the tongue. The lungs spend the air that the solved jet uses. No push of the solved lips on the player's jaw is returned. The
@@ -166,10 +167,13 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 lungs are to press, and where the tongue, the lips and the fingers are to go. `tools/trumpet-solve.mjs` beside it hands the orders to
 FrankenSim's compiled engine, whose own body carries them out. The trumpet itself is `data/instruments/descriptions/trumpet/recital.txt`,
 or `recital-gold.txt`, and `recital-film.json` lists the places whose pressure the page draws. The whole piece takes 234 s that way on one
-core of a server. Set beside the take on the page, every stroke of a valve (162) and every release of the tongue (121) comes within 1 ms.
-At the bell 147 held notes agree within 0.12 dB in level, 0.4 cents in pitch and 0.18 dB in their partials. The starts agree less well,
-because the tongue lets go 0.2 ms later: in steps of 10 ms the level of the first 60 ms differs by 0.6 dB in the middle case, and by more
-than 4 dB on one note in ten.
+core of a server.
+
+A second program, written in Python from the same equations, checks the first. It was given the same list of notes, with a tongue that
+let go in 2 ms. Every stroke of a valve (162) and every release of the tongue (121) came within 1 ms. At the bell 147 held notes agreed
+within 0.12 dB in level, 0.4 cents in pitch and 0.18 dB in their partials. The starts agreed less well, because one of the tongues let go
+0.2 ms later: in steps of 10 ms the level of the first 60 ms differed by 0.6 dB in the middle case, and by more than 4 dB on one note in
+ten.
 
 ## The church
 
@@ -193,6 +197,9 @@ comparison took nine passages of eight seconds and four listeners. The first row
 | 2.5 m, 35 degrees, the player 1.8 m from the side wall, without the platform | 17 of 36 |
 | 1.4 m, 60 degrees, in a church of 11 by 24 by 9.5 m | 12 of 36 |
 | 1.8 m, 21 degrees | 13 of 36 |
+| 3.0 m, straight ahead, a carpet on the platform | 19 of 36, then 16 and 10 of 36 with two other takes |
+| 3.0 m, straight ahead, bare boards | 16 of 36 |
+| 4.0 m, 50 degrees | 0 of 36 |
 
 No place was put nearer than the first row in more than one test, so the page opens there. The first row did better on the fanfares and
 the close seat on the long notes. The times, strengths and tongue strokes in the
@@ -220,17 +227,18 @@ is quieter.
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| Close by, 1.8 m | 3.0 and 2.9 s | 2.2 and 2.3 s | 1.4 and 1.8 s | −4.2 and −1.0 dB |
-| To the side, 2.6 m | 3.1 and 3.0 s | 2.3 and 2.4 s | 1.8 and 2.1 s | −1.0 and 0.8 dB |
-| First row, 4 m | 3.1 s | 2.4 s | 1.5 s | −2.4 dB |
-| Third row, 7 m | 2.8 and 3.0 s | 2.5 and 2.4 s | 1.7 s | 1.4 and 1.5 dB |
+| Close by, 1.8 m | 3.0 and 3.2 s | 2.3 s | 2.1 and 2.0 s | −4.2 and −0.9 dB |
+| To the side, 2.6 m | 3.2 and 3.0 s | 2.5 and 2.3 s | 1.9 s | −0.9 and 0.8 dB |
+| First row, 4 m | 2.7 and 3.1 s | 2.4 and 2.5 s | 2.0 and 1.9 s | −2.4 and −2.3 dB |
+| Third row, 7 m | 3.0 s | 2.5 and 2.4 s | 2.0 and 1.9 s | 1.4 and 1.5 dB |
 
 ## Playing it yourself
 
 The playable trumpet is solved while you play, by FrankenSim's blocks compiled for the browser. It has the same lips, tube, valves, bell
 and open end as the piece, in brass or in gold, and the same body: the lungs, the tongue and the valve fingers move by the same
 equations. A key says which note, a touch or a MIDI controller also says how hard. The player behind the keys knows for each of 31 notes,
-E3 to B♭5 in concert pitch, how much breath and which tension of the lips it asks for. The lips still decide what sounds.
+E3 to B♭5 in concert pitch, how much breath and which tension of the lips it asks for. The lips still decide what sounds. Its tongue is
+quicker than in the piece, 2 ms to let go and 7 to shut: a player starts the stroke before the beat, and a key gives no warning.
 
 Two things are reduced. The piece takes four steps for each of its 48,000 samples a second and the playable trumpet takes two, because a
 block of 128 samples must be ready within 2.67 ms. To measure what that changes, the first 26 seconds of the piece were solved again by

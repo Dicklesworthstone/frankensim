@@ -64,7 +64,7 @@ const GLOTTIS = 8e-5            // m^2, half closed, as trained players hold it 
 const PUFF = .35, EASE = 40     // breath above the note's own as the tongue lets go, and ms until it is spent
 const SPREAD = [.68, 1.27] as const   // breath of the softest and the strongest key, times the note's own
 const THIN = .12                // more of it for the softest key at the top, where less does not close the lips
-const TOUCH = 7, HOME = 16       // ms in which the tongue is told to shut, and until it is home
+const TOUCH = 7, HOME = 16       // ms in which the tongue is told to shut, and until it is home: quicker than the recital's, which starts its strokes before the beat
 const HOLD = { same: 36, other: 22 }  // ms the tongue stays up between two notes
 const VALVE = { down: 14.5, up: 20.2 }   // ms from the order until the piston is halfway
 const GLIDE = 50, LEAD = 8       // ms the lips take from note to note in a slur, and by which their middle comes before the pistons'

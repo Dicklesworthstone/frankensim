@@ -85,19 +85,28 @@ LONG, LAST_BREATH = 3.0, 1.1
 # --- Tongue -----------------------------------------------------------------
 # s between the tongue's release and the sound: a player times the sound.
 AHEAD = {
-    "F4": 0.020, "A4": 0.011, "Bb4": 0.016, "Bb4'": 0.015, "C5": 0.010,
-    "D5": 0.010, "D5'": 0.010, "Eb5": 0.018, "E5": 0.020, "F5": 0.020, "G5": 0.022,
+    "F4": 0.027, "A4": 0.018, "Bb4": 0.023, "Bb4'": 0.022, "C5": 0.017,
+    "D5": 0.017, "D5'": 0.017, "Eb5": 0.025, "E5": 0.027, "F5": 0.027, "G5": 0.029,
 }
 SPEAK = 0.024
 # s the tongue stays up before a note 0, 1 or more harmonics away, so that the
 # tube forgets the last one.
 HUSH = (0.012, 0.040, 0.060)
-# s from the order until the tongue holds the breath back, and until it
-# touches, which is enough where the breath goes on.
-SEAL, TOUCH = 0.016, 0.008
-SHUT = 0.007               # s in which it is told to shut
-TAH, DAH = 0.002, 0.010    # and to let go; the softer one in the lyrical verse
-VERSE = (40.5, 50.6)
+# A stroke, in s: how long it is told to take to shut and to let go; from the
+# order until it seals the breath in, and until it touches, which is enough where
+# the breath goes on; how long before a note's end it starts up, and at the
+# latest before the next release, more before the same note again; and how much
+# later than the list says it lets go.
+# The tip moves 5.5 mm. In MRI films the tips of accomplished horn players move
+# at about 25 cm/s, some 15 mm in 60 ms (Iltis and others 2015), and in speech a
+# "t" lets go at 10 to 16 cm/s (Isaieva and others 2020).
+PLAIN = dict(shut=0.022, go=0.024, seal=0.031, touch=0.023, up=0.0195, same=0.051, other=0.037, late=0.0)
+# With it the opening call and the lyrical verse were put behind the same notes
+# struck harder. There the tip takes 12 ms, 46 cm/s, which is faster than those
+# films show: a choice made by listening. In the verse it lets go more softly.
+CALL = dict(shut=0.012, go=0.012, seal=0.021, touch=0.013, up=0.0145, same=0.041, other=0.027, late=0.0045)
+OPENING, VERSE = (0.0, 7.2), (40.5, 50.6)
+DAH = 0.020
 
 # --- Lips -------------------------------------------------------------------
 GLOTTIS = 8e-5             # m^2, half closed, as trained players hold it (Mukai 1992)
@@ -243,11 +252,21 @@ def unwritten(course, t, notes):
     return course - through()
 
 
+def stroke(n):
+    """How the tongue moves at a note."""
+    if OPENING[0] <= n["on"] < OPENING[1]:
+        return CALL
+    if VERSE[0] <= n["on"] < VERSE[1]:
+        return CALL if CHART[n["name"]][1] > 7 else dict(CALL, go=DAH)
+    return PLAIN
+
+
 def timed(notes):
     """Copies of the notes with the moments at which the tongue lets go."""
     notes = [dict(n, tongued=n["how"] == "T") for n in notes]
     for n in notes:
-        n["release"] = n["on"] - n.get("early", AHEAD[n["name"]])
+        late = stroke(n)["late"] if n["tongued"] else 0.0
+        n["release"] = n["on"] - (n.get("early", AHEAD[n["name"]]) - late)
     for n, m in zip(notes, notes[1:]):
         # The recording's gaps are read through the echo, which fills the
         # shortest. The tongue is up at least so long before a new harmonic.
@@ -322,26 +341,25 @@ def breath_and_tongue(t, notes):
         lo = max(n["release"] - 0.070, sealed) if n["tongued"] else n["on"] - 0.012
         rise = max(0.014, min(0.055, n["release"] - 0.002 - lo)) if n["tongued"] else 0.024
         breath += (n["force"] * shaped(t, n) - breath) * ease(t, lo, lo + rise)
-        shut = None
+        shut, tongue = None, stroke(n)
         if n["room"] > BREATH_ENDS:
             gone = min(GONE_S, 0.4 * (m["release"] - n["stop"] if m else 9.0))
             fall = min(LET_READ_S if n["swell"] else LET_S, LET * (n["stop"] - n["on"]))
             keep = 0.0 if n["room"] > 0.45 else 0.18
             breath *= 1 - (1 - keep) * ease(t, n["stop"] - max(fall, 0.8 * gone), n["stop"] + gone)
             shut = n["stop"] + gone + 0.002
-            sealed = shut + SEAL
+            sealed = shut + tongue["seal"]
         elif m and m["tongued"]:
             # It touches, and the tube rings on for a moment. The same note again
             # needs a longer touch: nothing else tells the two apart.
-            touch = 0.036 if m["name"] == n["name"] else 0.022
-            shut = min(max(n["stop"] - 0.012, n["on"] + 0.030), m["release"] - touch)
-            sealed = shut + TOUCH
+            touch = tongue["same" if m["name"] == n["name"] else "other"]
+            shut = min(max(n["stop"] - tongue["up"], n["on"] + 0.030), m["release"] - touch)
+            sealed = shut + tongue["touch"]
         if n["tongued"]:
-            soft = DAH if VERSE[0] < n["on"] < VERSE[1] and CHART[n["name"]][1] < 8 else TAH
             lowered = np.maximum(
-                lowered * (t < n["release"]), ease(t, n["release"], n["release"] + soft))
+                lowered * (t < n["release"]), ease(t, n["release"], n["release"] + tongue["go"]))
         if shut is not None and (m is None or m["tongued"]):
-            lowered = np.where(t >= shut, 1 - ease(t, shut, shut + SHUT), lowered)
+            lowered = np.where(t >= shut, 1 - ease(t, shut, shut + tongue["shut"]), lowered)
         if n["room"] > BREATHE:
             begin = n["stop"] + min(0.040, 0.4 * n["room"]) + 0.02
             rests.append((begin, m["release"] if m else t[-1] + 1))
