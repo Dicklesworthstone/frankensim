@@ -108,10 +108,12 @@ export function score(t:Transport,sample:number,chosen?:Stroke){
     if(f.n<0){c.fillStyle="#91d7d52e";c.fillRect(a,y(f.piece)-5,((next?next.t*RATE:t.end)-f.t*RATE)*px,10);}
   }
   marks=[];
+  const hardest=new Map<Piece,number>();
+  for(const s of meta.strokes)hardest.set(s.piece,Math.max(hardest.get(s.piece)??0,s.peak_n));
   for(const s of meta.strokes){
     const a=x(s.t*RATE);
     if(a<gut-10||a>w+10)continue;
-    const most=Math.max(...t.take.motions.get(s.piece)!.strokes.map(q=>q.peak_n)),r=2.5+6.5*Math.sqrt(s.peak_n/most);
+    const r=2.5+6.5*Math.sqrt(s.peak_n/hardest.get(s.piece)!);
     c.globalAlpha=t.silent.has(s.piece)?.25:s.t*RATE<=sample?1:.62;
     c.fillStyle=s===chosen?ivory:tint[s.limb];
     c.beginPath();c.arc(a,y(s.piece),r,0,7);c.fill();marks.push({x:a,y:y(s.piece),s});

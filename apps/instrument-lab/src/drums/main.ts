@@ -84,7 +84,11 @@ const button=(id:string)=>byId<HTMLButtonElement>(id),input=(id:string)=>byId<HT
 const pressed=(e:HTMLElement,on:boolean)=>{const s=String(on);if(e.getAttribute("aria-pressed")!==s)e.setAttribute("aria-pressed",s);};
 const still=window.matchMedia("(prefers-reduced-motion: reduce)");
 
-let transport:Transport|undefined,scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
+let transport:Transport|undefined;
+/** The first take as sound alone, until its motion has arrived too. Only Play, mute and the volume know of it. */
+let ahead:Transport|undefined,drawnAtRest:unknown,share=0;
+const heard=()=>transport??ahead;
+let scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
 let feature=features[0]??works[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
 let shape:number|typeof patterns[number]=-1;
 let measured:{stroke:Stroke;order:number;hz?:number}|undefined;
@@ -138,42 +142,58 @@ function forDetail(){
     study.detail==="hat"?s.piece==="hihat":study.detail==="left"?s.limb==="left"||s.limb==="thumb":s.limb===study.detail);
 }
 
+const offer=(pause:boolean)=>{
+  button("go").querySelector("use")!.setAttribute("href",pause?"#pause":"#play");
+  button("go").setAttribute("aria-label",pause?"Pause":"Play");
+};
+const opening=()=>(ahead?ahead.playing?"Playing · picture":"Ready to play · picture":"Opening the take…")+(share?` ${share} %`:"");
 function report(){
-  const t=transport;
+  const t=heard();
   if(!t)return;
-  button("go").querySelector("use")!.setAttribute("href",t.playing?"#pause":"#play");
-  button("go").setAttribute("aria-label",t.playing?"Pause":"Play");
+  offer(t.playing);
   pressed(button("loop"),!!t.loop);pressed(button("mute"),t.mute);
   for(const b of byId("stems").children)pressed(b as HTMLElement,!t.silent.has((b as HTMLElement).dataset.piece as Piece));
-  if(!error)write("state",loading?"Opening the take…":t.rate!==1?"Silent slow motion":t.loop?"Looping":t.playing?"Playing":"Ready");
+  if(!error)write("state",loading?opening():t.rate!==1?"Silent slow motion":t.loop?"Looping":t.playing?"Playing":"Ready");
   invalidate();
 }
 
+/** Settles when the first performance's files are all on their way, or after a third of a second without word of them. */
+let asked=()=>{};
+const underway=new Promise<void>(done=>{asked=done;setTimeout(done,practice?0:330);});
 async function open(next:Feature,metal=edition){
   if(!golden.has(next.id+metal))metal="";
   if(live)leave();
   // The live station can open before the first performance has downloaded.
-  if(!transport)feature=next;
+  if(!transport){
+    if(ahead&&loading&&next===feature)return;
+    ahead?.dispose();ahead=undefined;feature=next;playbackControls();offer(false);
+  }
   const id=++rounds,key=next.id+metal;
-  loading=true;error="";byId("state").classList.remove("error");write("state","Opening the take…");
+  loading=true;error="";share=0;byId("state").classList.remove("error");write("state",opening());
   try{
     if(!cache.has(key)){
-      const p=load(`${base}${key}/`,output(),seat,(a,b)=>{if(id===rounds&&loading&&!error)write("state",`Opening the take… ${Math.round(100*a/b)} %`);});
-      cache.set(key,p);p.catch(()=>{if(cache.get(key)===p)cache.delete(key);});
+      const p=load(`${base}${key}/`,output,seat,(a,b)=>{if(id===rounds&&loading&&!error){share=Math.round(100*a/b);write("state",opening());}},asked);
+      cache.set(key,p);p.then(t=>t.moves).catch(()=>{asked();if(cache.get(key)===p)cache.delete(key);});
     }
     const loaded=await cache.get(key)!,place=Math.min(seat,loaded.meta.places.length-1),sounds=await loaded.hear(place);
     if(id!==rounds)return;
     if(loaded.meta.id!==next.id||loaded.meta.gold!==!!metal){
       cache.delete(key);throw Error("The downloaded take belongs to a different performance or material.");
     }
+    const seated=()=>{const t=new Transport(loaded,sounds,place,report,fail);t.volume=volume;if(muted)t.mute=true;return t;};
+    if(!transport){
+      // Nothing plays yet, so nothing has to go on: the sound can start, and the picture joins it wherever it is by then.
+      ahead=seated();introduce(next,ahead);playbackControls();report();
+    }
+    await loaded.moves;
+    if(id!==rounds)return;
     // The music went on while the other edition loaded, so its place is read now, not when it was asked for.
     // Retain the two editions at this station for comparison. An hour
     // of changing stations should not pin every stem and every probe.
     for(const saved of cache.keys())if(saved!==next.id&&saved!==next.id+"-gold")cache.delete(saved);
     const old=transport,same=feature===next&&old,at=same?old.position():0,on=!!old?.playing;
-    transport=new Transport(loaded,sounds,place,report,fail);
-    transport.volume=volume;
-    if(muted)transport.mute=true;
+    const early=ahead;
+    transport=early??seated();ahead=undefined;
     if(old){transport.rate=same?old.rate:1;select("speed").value=String(transport.rate).replace(/^0\./,".");}
     if(same){
       for(const p of same.silent)if(loaded.motions.has(p))transport.hush(p,true);
@@ -186,14 +206,8 @@ async function open(next:Feature,metal=edition){
     if(feet()&&featureStation()!=="kit")study.detail="both";
     if(!loaded.motions.has(piece))piece=next.first;
     if(!allowed(view))view="set";
-    transport.seek(at);
-    input("seek").max=String(transport.end-1);
-    write("duration","/ "+clock(transport.end));write("who",next.who);write("what",next.title);
-    const m=loaded.meta;
-    select("seat").replaceChildren(...m.places.map((name,k)=>new Option(name,String(k))));select("seat").value=String(place);origin();
-    const a=byId<HTMLAnchorElement>("reference");a.hidden=!next.link[0];a.href=next.link[0]||"#";a.textContent=next.link[1];
-    byId("roll").classList.toggle("tall",m.pieces.length>3);
-    stems();if(on&&same)transport.play();
+    if(!early)transport.seek(at);
+    introduce(next,transport);stems();if(on&&same)transport.play();
   }catch(e){if(id===rounds)fail(e);}
   finally{
     if(id===rounds){
@@ -206,13 +220,22 @@ async function open(next:Feature,metal=edition){
   }
 }
 
-function playbackControls(){
-  for(const control of document.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>(
-    ":is(#recital,#score,#views) :is(button,input,select):not(#mute,#volume)"))control.disabled=!transport;
+/** What the page says about a performance. The take's header is enough for it, so it stands there with the first sound. */
+function introduce(f:Feature,t:Transport){
+  input("seek").max=String(t.end-1);
+  write("duration","/ "+clock(t.end));write("who",f.who);write("what",f.title);
+  const m=t.take.meta;
+  select("seat").replaceChildren(...m.places.map((name,k)=>new Option(name,String(k))));select("seat").value=String(t.place);origin(t);
+  const a=byId<HTMLAnchorElement>("reference");a.hidden=!f.link[0];a.href=f.link[0]||"#";a.textContent=f.link[1];
+  byId("roll").classList.toggle("tall",m.pieces.length>3);
 }
 
-function origin(){
-  const {take:{meta:m},place}=transport!;
+function playbackControls(){
+  for(const control of document.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>(
+    ":is(#recital,#score,#views) :is(button,input,select):not(#mute,#volume)"))control.disabled=!(control.id==="go"?heard():transport);
+}
+
+function origin({take:{meta:m},place}:Transport){
   write("provenance",`${m.strokes.length} strokes · ${m.pieces.length} separate solutions · 48 kHz · full scale ${m.full_scale_pa[place]!.toFixed(1)} Pa`);
 }
 
@@ -455,19 +478,32 @@ function readout(sample:number){
   }
 }
 
+/** The set with nobody playing yet: the tools wait in the hands. */
+const atRest=(station:Station)=>(set:DrumSet,eye:Camera)=>{
+  if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
+  if(known){known=undefined;set.clearSurfaces();}
+  sticks!.take(null);sticks!.station=station;sticks!.show(null,0,true);attend(set,0,eye);
+};
+/** The first take while its motion is still on the way: the clock, the wave and the score follow the sound. */
+function overture(t:Transport){
+  const sample=t.position(),there=player??scene;
+  write("time",clock(sample));input("seek").value=String(Math.floor(sample));
+  waveform(t,sample);score(t,sample);
+  if(!t.playing||drawnAtRest!==there){
+    drawnAtRest=there;
+    scene?.frame({framing:feature.framing,gold:t.take.meta.gold&&featureStation(),sectioned:null,follow:undefined},false,atRest(featureStation()));
+  }
+  if(t.playing)invalidate();
+}
 let last=-1;
 function paint(){
   if(live){paintLive(live);return;}
   if(practice){
-    scene?.frame({framing:viewpoint[initial],gold:false,sectioned:null,follow:undefined},false,(set,eye)=>{
-      if(sticksFor!==set){sticks=new Sticks(set);sticksFor=set;}
-      if(known){known=undefined;set.clearSurfaces();}
-      sticks!.take(null);sticks!.station=initial;sticks!.show(null,0,true);attend(set,0,eye);
-    });
+    scene?.frame({framing:viewpoint[initial],gold:false,sectioned:null,follow:undefined},false,atRest(initial));
     return;
   }
   const t=transport;
-  if(!t)return;
+  if(!t){if(ahead)overture(ahead);return;}
   let sample=t.position();
   const meta=t.take.meta;
   // A magnified stroke stops at a meaningful sample. A second press on
@@ -607,7 +643,7 @@ function techniqueBar(l:LiveSet){
 
 /** Sit down at one of the three stations; each solves only its own drums. */
 function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&&live.gold){
-  transport?.pause();
+  heard()?.pause();
   if(practice&&error){error="";byId("what").classList.remove("error");write("what","Choose an instrument");}
   const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill,gold);
   if(live){l.inherit(live);leave();}
@@ -1337,20 +1373,20 @@ function wire(){
     b.innerHTML=`<svg viewBox="0 0 24 24"><path d="${symbols[k]}"/></svg> ${views[k][0]}`;b.onclick=()=>change(k);viewButtons.set(k,b);return b;
   }));
   select("edition").onchange=()=>void open(feature,select("edition").value);
-  select("seat").onchange=()=>{seat=Number(select("seat").value);transport?.sit(seat).then(origin).catch(fail);};
+  select("seat").onchange=()=>{seat=Number(select("seat").value);const t=transport;t?.sit(seat).then(()=>{if(t===transport)origin(t);}).catch(fail);};
   const t=()=>transport!;
-  button("go").onclick=()=>{if(live)leave();picked=undefined;if(t().playing)t().pause();else t().play();};
+  button("go").onclick=()=>{if(live)leave();picked=undefined;const h=heard();if(h?.playing)h.pause();else h?.play();};
   button("restart").onclick=()=>{picked=undefined;t().seek(0);};
   input("seek").oninput=()=>{picked=undefined;t().seek(Number(input("seek").value));};
   select("speed").onchange=()=>{t().rate=Number(select("speed").value);};
   button("mute").onclick=()=>{
     muted=!muted;pressed(button("mute"),muted);
-    if(transport)transport.mute=muted;
+    const h=heard();if(h)h.mute=muted;
     if(live)live.volume=liveLevel();
   };
   input("volume").oninput=()=>{
     volume=volumeSetting();
-    if(transport)transport.volume=volume;
+    const h=heard();if(h)h.volume=volume;
     if(live)live.volume=liveLevel();
   };
   button("loop").onclick=()=>{
@@ -1366,7 +1402,7 @@ function wire(){
     view="strike";select("speed").value=".0025";t().pause();t().rate=.0025;goTo(s,false,96);t().play();
   };
   button("lead").onclick=()=>{const s=current(t().position());if(!s)return;select("speed").value="1";t().pause();t().rate=1;goTo(s,true,RATE*.6);};
-  byId("roll").onclick=e=>{const s=choose(e);if(s){t().pause();goTo(s);}};
+  byId("roll").onclick=e=>{const s=transport&&choose(e);if(s){t().pause();goTo(s);}};
   byId("plot").onclick=e=>{if(plotted){t().pause();t().seek(plotted.from+e.offsetX/byId("plot").clientWidth*plotted.count);}};
   button("minus").onclick=()=>scene?.zoom(1.2);button("plus").onclick=()=>scene?.zoom(1/1.2);button("home").onclick=()=>scene?.reset();
   button("wide").onclick=()=>{pressed(button("wide"),document.body.classList.toggle("wide"));invalidate();};
@@ -1400,7 +1436,7 @@ function wire(){
   },{capture:true});
   addEventListener("keydown",e=>{
     const el=e.target as HTMLElement;
-    if(!transport&&!live||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
+    if(!heard()&&!live||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
     if(e.code==="Escape"&&document.body.classList.contains("wide")){
       if(!e.repeat)button("wide").click();
       return;
@@ -1417,7 +1453,7 @@ function wire(){
       return;
     }
     if(e.code==="Space"){e.preventDefault();el.blur?.();button("go").click();}
-    else if(e.code==="ArrowLeft"||e.code==="ArrowRight"){
+    else if(transport&&(e.code==="ArrowLeft"||e.code==="ArrowRight")){
       if(el instanceof HTMLInputElement&&el.id!=="seek")return;
       e.preventDefault();const d=e.code==="ArrowLeft"?-1:1;if(e.shiftKey)neighbour(d);else step(d);
     }
@@ -1432,7 +1468,7 @@ if(!practice){
   piece=start.first;
   void open(start);
 }
-void stage(byId("stage"),s=>write("loading",s),query.has("webgl")).then(s=>{
+void stage(byId("stage"),s=>write("loading",s),query.has("webgl"),underway).then(s=>{
   scene=s;write("renderer",s.canvas.dataset.renderer??"");write("loading","");invalidate();
   return import("./player").then(m=>{player=new m.Player();invalidate();},e=>console.error("The player's body did not load",e));
 }).catch(e=>{console.error(e);write("loading","3D could not start. The sound and the graphs are available.");});

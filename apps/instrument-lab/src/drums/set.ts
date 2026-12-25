@@ -109,20 +109,24 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
 }
 const warm=new T.Color(0xff8a2a),cool=new T.Color(0x27b8d8);
 
+const once=<X>(make:()=>X)=>{let made:X|undefined;return ()=>made??=make();};
 // One seed per texture: the same drum on every visit.
 function noise(seed:number){
   let s=seed>>>0;
   return()=>{s=Math.imul(s^s>>>15,0x2c1b3c6d)+0x9e3779b9>>>0;return ((s^s>>>13)>>>0)/4294967296;};
 }
 
+/** Which half-pixel ring round the middle of a square texture each of its pixels lies on. */
+const rings=once(()=>{
+  const n=1024,ring=new Uint16Array(n*n);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)ring[y*n+x]=Math.floor(Math.hypot(x-n/2,y-n/2)*2)%n;
+  return ring;
+});
 function lathedBronze(seed:number,brilliant:number){
   // Along v runs the radius: turning grooves; the hammer's dimples lie across them.
-  const n=1024,h=new Float32Array(n*n),r=noise(seed);
+  const n=1024,h=new Float32Array(n*n),r=noise(seed),ring=rings();
   const groove=Float32Array.from({length:n},(_,i)=>.5*Math.sin(i*1.47)+.34*Math.sin(i*.61+1.7)+.4*(r()-.5));
-  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-    const q=Math.hypot(x-n/2,y-n/2);
-    h[y*n+x]=.95*groove[Math.floor(q*2)%n]!;
-  }
+  for(let i=0;i<h.length;i++)h[i]=.95*groove[ring[i]!]!;
   for(let k=0;k<1150;k++){
     const a=r()*tau,q=(.17+.8*Math.sqrt(r()))*n/2,cx=n/2+q*Math.cos(a),cy=n/2+q*Math.sin(a),w=6+10*r()**2,deep=.5+1.1*r();
     for(let y=Math.max(0,cy-3*w|0);y<Math.min(n,cy+3*w);y++)for(let x=Math.max(0,cx-3*w|0);x<Math.min(n,cx+3*w);x++)
@@ -133,7 +137,7 @@ function lathedBronze(seed:number,brilliant:number){
     for(let y=0;y<n;y++)for(let x=0;x<n;x++){
       const gx=h[y*n+Math.min(n-1,x+1)]!-h[y*n+Math.max(0,x-1)]!;
       const gy=h[Math.min(n-1,y+1)*n+x]!-h[Math.max(0,y-1)*n+x]!;
-      const s=1/Math.hypot(gx*.34,gy*.34,1),k=4*(y*n+x);
+      const s=1/Math.sqrt((gx*.34)**2+(gy*.34)**2+1),k=4*(y*n+x);
       d.data[k]=127.5-127.5*gx*.34*s;d.data[k+1]=127.5+127.5*gy*.34*s;d.data[k+2]=127.5+127.5*s;d.data[k+3]=255;
     }
     p.putImageData(d,0,0);
@@ -244,7 +248,6 @@ function staves(seed:number){
   return new T.MeshPhysicalMaterial({map,roughness:.34,clearcoat:.8,clearcoatRoughness:.12});
 }
 
-const once=<X>(make:()=>X)=>{let made:X|undefined;return ()=>made??=make();};
 /** Every part that the gold edition replaces, film, wire and bronze, also knows its look in gold. */
 export function finishes(){
   const golden=new Map<T.Material,()=>T.Material>();

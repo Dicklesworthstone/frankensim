@@ -309,18 +309,27 @@ export class Motion{
 
 export type Sounds=Map<Piece,AudioBuffer>;
 export type Take={meta:Meta;motions:Map<Piece,Motion>;
+  /** Settles when `motions` is complete. The sound can be played before that. */
+  moves:Promise<unknown>;
   /** The pieces as they are heard from one of the take's places, fetched when that place is first taken. */
   hear(place:number):Promise<Sounds>};
-/** Load a take with its sound at one place. A feature lasts at most three quarters of a minute, so nothing is paged. */
-export async function load(base:string,context:BaseAudioContext,place:number,progress:(done:number,all:number)=>void):Promise<Take>{
+/** Load a take with its sound at one place. A feature lasts at most three quarters of a minute, so nothing is paged.
+ * The sound's files come first, and the take is returned once they are decoded; `moves` tells when the motion is there too.
+ * `output` is asked for when the first sound has arrived: opening the device can hold the page for a second, which the other
+ * files spend on their way. `asked` is called once the sound's files have been requested. */
+export async function load(base:string,output:()=>BaseAudioContext,place:number,progress:(done:number,all:number)=>void,asked=()=>{}):Promise<Take>{
   const meta=await (await get(base+"take.json")).json() as Meta;
   if(meta.schema!=="frankensim.drum-take.v3"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
     throw Error("This take was made for another version of the page.");
   const motions=new Map<Piece,Motion>(),heard=new Map<number,Promise<Sounds>>();
   let done=0;
   const step=()=>{if(done<2*meta.pieces.length)progress(++done,2*meta.pieces.length);};
+  const bytes:Promise<unknown>[]=[];
   const sound=async(head:Header,k:number):Promise<[Piece,AudioBuffer]>=>{
-    const b=await context.decodeAudioData(await (await part(base,head.audio[k]!,head.audio_sha256[k]!)).arrayBuffer());
+    const coming=part(base,head.audio[k]!,head.audio_sha256[k]!).then(r=>r.arrayBuffer());
+    if(!motions.size)bytes.push(coming);
+    const packed=await coming;
+    const b=await output().decodeAudioData(packed);
     if(b.sampleRate!==RATE||b.length!==meta.samples)throw Error(`${head.piece}: sound and motion have different clocks.`);
     step();return[head.piece,b];
   };
@@ -334,10 +343,15 @@ export async function load(base:string,context:BaseAudioContext,place:number,pro
     }
     return wait;
   };
-  await Promise.all([hear(Math.min(place,meta.places.length-1)),...meta.pieces.map(async head=>{
+  const sounds=hear(Math.min(place,meta.places.length-1));
+  // On a slow line the two would share it, and Play would wait for bytes that nobody hears.
+  const moves=Promise.all(bytes).then(()=>Promise.all(meta.pieces.map(async head=>{
     const packed=(await part(base,head.view,head.view_sha256)).body!.pipeThrough(new DecompressionStream("gzip"));
     const data=decode(new Uint8Array(await new Response(packed).arrayBuffer()),head.at);
     motions.set(head.piece,new Motion(head,data,meta,meta.strokes.filter(s=>s.piece===head.piece)));step();
-  })]);
-  return{meta,motions,hear};
+  })));
+  moves.catch(()=>{}); // told to whoever waits for it
+  asked();
+  await sounds;
+  return{meta,motions,moves,hear};
 }

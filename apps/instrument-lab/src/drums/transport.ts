@@ -115,13 +115,11 @@ export class Transport{
     this.playing=true;this.wall=performance.now();
     if(this.speed===1){
       const c=output();
-      // Hold the drawn position until the context really runs.
-      this.began=Infinity;this.from=this.at;
-      c.resume().then(()=>{
-        if(id!==this.epoch)return;
-        this.began=c.currentTime+.03;
-        this.launch(this.began,this.from);
-      }).catch(e=>{if(id===this.epoch){this.halt();this.fail(e);this.change();}});
+      // The context's clock stands still until the device runs, and the drawn position with it. Scheduled now, the sound
+      // does not have to wait for the page, which may be busy building its picture.
+      this.from=this.at;this.began=c.currentTime+.03;
+      this.launch(this.began,this.from);
+      c.resume().catch(e=>{if(id===this.epoch){this.halt();this.fail(e);this.change();}});
     }else this.timer=window.setInterval(()=>{if(!this.loop&&this.position()>=this.end-2)this.finish();},60);
     this.change();
   }

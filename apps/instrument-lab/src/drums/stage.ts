@@ -77,6 +77,11 @@ function surroundingLight(){
     [-.35,-.42,.20,.30,.020,.010,.011],[.55,-.30,.09,.42,.012,.012,.014],[1.25,-.38,.24,.26,.034,.014,.014],
     [2.25,-.26,.13,.38,.010,.011,.014],[-1.05,-.24,.07,.50,.014,.014,.016],[-1.75,-.40,.22,.24,.030,.013,.013],[-2.75,-.30,.12,.40,.010,.010,.012]];
   const inside=(q:number)=>Math.exp(-(q**8)),{w:rw,d:rd,h:rh,centre}=hall,height=.62;
+  // Each patch is a factor along the azimuth times one along the elevation, so its edge is worked out once a column and once a row.
+  const patches=(list:typeof lamps)=>list.map(([c,l,q,t,...lit])=>({lit,
+    across:Float64Array.from({length:w},(_,x)=>{const az=(x/w-.5)*tau;return inside(Math.atan2(Math.sin(az-c),Math.cos(az-c))/q);}),
+    up:Float64Array.from({length:h},(_,y)=>inside(((y/h-.5)*Math.PI-l)/t))}));
+  const dark=patches(bodies),bright=patches(lamps);
   for(let y=0;y<h;y++){
     const el=(y/h-.5)*Math.PI,dy=Math.sin(el),flat=Math.cos(el);
     for(let x=0;x<w;x++){
@@ -106,12 +111,12 @@ function surroundingLight(){
         if(slat){const f=.55+.6*up/3;r=.115*f;g=.060*f;b=.034*f;}
         if(Math.abs(up-3.18)<.05&&Math.abs((along/2.52)%1)<.44){r=8;g=5.9;b=3.7;}
       }
-      for(const [c,l,q,t,...lit] of bodies){
-        const k=inside(Math.atan2(Math.sin(az-c),Math.cos(az-c))/q)*inside((el-l)/t);
+      for(const {lit,across,up} of dark){
+        const k=across[x]!*up[y]!;
         r+=(lit[0]!-r)*k;g+=(lit[1]!-g)*k;b+=(lit[2]!-b)*k;
       }
-      for(const [c,l,q,t,...lit] of lamps){
-        const k=inside(Math.atan2(Math.sin(az-c),Math.cos(az-c))/q)*inside((el-l)/t);
+      for(const {lit,across,up} of bright){
+        const k=across[x]!*up[y]!;
         r+=lit[0]!*k;g+=lit[1]!*k;b+=lit[2]!*k;
       }
       const i=4*(x+w*y);
@@ -295,10 +300,14 @@ function release(root:T.Object3D){
 }
 
 export type Stage=Awaited<ReturnType<typeof stage>>;
-export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL=false){
+/** `clear` settles once the page has asked for its other files. Building the scene holds the page, so it waits for that. */
+export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL=false,clear?:Promise<unknown>){
   let canvas=host.querySelector("canvas")!;
   const gpu=(navigator as Navigator&{gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const adapter=!preferWebGL&&loadRenderer&&gpu?.requestAdapter?.().catch(()=>null);
+  const library=adapter&&adapter.then(found=>found?Promise.all([loadRenderer!(),import("three/webgpu")]):null);
+  library&&library.catch(()=>{}); // told below, where the page falls back
+  await clear;
   const scene=new T.Scene(),world=group(scene),surroundings=group(scene);
   const camera=new T.PerspectiveCamera(30,1,.01,30);
   const env=surroundingLight();
@@ -415,9 +424,9 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     }catch(error){report(error);}
   }
   const first=await adapter;
-  if(loadRenderer&&first){
+  if(library&&first){
     try{
-      const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
+      const [{createWebGPURendererClass},three]=(await library)!;
       const WebGPU=createWebGPURendererClass(three,{visualPreset:"studio",forwardStudio:true,visualStaging:"none",autoIbl:"none",
         maxDraws:512,firstAdapter:{gpu,adapter:first}});
       const init=async()=>{

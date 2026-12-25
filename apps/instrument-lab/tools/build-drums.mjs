@@ -3,7 +3,7 @@
 // performances without live playing. TAKES holds one folder per performance, as tools/pack_drums.py writes them.
 // A performance without a folder is left off the page. Set TAKES to "-" for just the live instruments.
 import {createHash} from "node:crypto";
-import {existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
+import {constants,copyFileSync,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {build} from "vite";
@@ -46,15 +46,17 @@ if(!liveOnly&&!features.length)throw Error("No finished take in "+takes);
 
 mkdirSync(out);
 const card=!liveOnly&&buildCards(out,["drums"]).drums;
-function emit(file,data){
+function place(file,put){
   const dest=join(out,file);
-  mkdirSync(dirname(dest),{recursive:true});
-  writeFileSync(dest,data,{flag:"wx"});
+  mkdirSync(dirname(dest),{recursive:true});put(dest);
 }
+const emit=(file,data)=>place(file,dest=>writeFileSync(dest,data,{flag:"wx"}));
+// The takes are 100 MB. On a disk that can share blocks between files, a build adds nothing for them.
+const share=(file,from)=>place(file,dest=>copyFileSync(from,dest,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE));
 emit(".assetsignore","**/._*\n**/.DS_Store\n._*\n.DS_Store\n/cards.json\n");
 const version=playable?key(live):"none",solved="takes/"+key(packed)+"/";
 for(const [file,bytes] of live)emit(`drums/live/${version}/${file}`,bytes);
-for(const [file,bytes] of packed)emit("drums/"+solved+file,bytes);
+for(const file of packed.keys())share("drums/"+solved+file,join(takes,file));
 const bundle=await build({
   root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
   plugins:[{name:"drums-card",transformIndexHtml(html){
