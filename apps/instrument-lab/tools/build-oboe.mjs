@@ -55,11 +55,13 @@ let phrasedNotes;
 if (extra[3]) {
   const dir = resolve(extra[3], "pages");
   const trial = JSON.parse(readFileSync(resolve(dir, "index.json")));
-  for (const field of ["format", "seconds", "rate", "fs", "rooms", "step", "dances", "score"])
-    assert.deepEqual(trial[field], data[field], "Mismatched reed study " + field);
   // The original soaked player redistributes one breath. The phrased
-  // player keeps the first and last attacks of each dance aligned.
+  // player may take the four dances at a pace of its own.
   const phrased = trial.reading === "phrased";
+  for (const field of ["format", "rate", "fs", "rooms", "step", "score", ...(phrased ? [] : ["seconds", "dances"])])
+    assert.deepEqual(trial[field], data[field], "Mismatched reed study " + field);
+  assert.deepEqual(trial.dances.map(d => d[0]), data.dances.map(d => d[0]));
+  assert(Number.isSafeInteger(trial.seconds) && trial.dances[0][1] === 0);
   assert.equal(trial.notes.length, data.notes.length);
   const timing = [];
   const substitutions = [];
@@ -72,8 +74,10 @@ if (extra[3]) {
     if (phrased) {
       const previous = trial.notes[i - 1];
       assert(Number.isSafeInteger(n[0]) && Number.isSafeInteger(n[1]) && n[1] > 0);
-      if (previous?.[4] !== n[4]) assert.equal(n[0], original[0]);
-      if (trial.notes[i + 1]?.[4] !== n[4]) assert.deepEqual(n.slice(0, 2), original.slice(0, 2));
+      // A dance starts after the one before it has ended and before its first note.
+      const opening = trial.dances[n[4] - 1][1];
+      if (previous?.[4] !== n[4]) assert(opening <= n[0] && opening >= (previous ? previous[0] + previous[1] : 0));
+      assert(n[0] + n[1] <= trial.seconds * data.rate);
       const gap = n[0] - (previous ? previous[0] + previous[1] : 0);
       assert(gap === 0 || (gap >= 6000 && !n[5]), "Overlap or incomplete breath at note " + i);
       if (n[0] !== original[0] || n[1] !== original[1]) timing.push([i, n[0], n[1]]);
@@ -112,6 +116,10 @@ if (extra[3]) {
   take.bore = trial.geometry.bore;
   take.joined = trial.notes.map((n) => n[5]);
   if (timing.length) take.timing = timing;
+  if (trial.seconds !== data.seconds || JSON.stringify(trial.dances) !== JSON.stringify(data.dances)) {
+    take.seconds = trial.seconds;
+    take.dances = trial.dances;
+  }
   data.takes.push(take);
   sources.set(take, dir);
 }
@@ -234,6 +242,28 @@ function contactWindows(raw, seconds, start, row, words, strokes) {
       strokes.set(quarter, [quarter, touch, peak, null]);
   }
 }
+// A bookmark on the page follows one key through a 20 ms window. Which change
+// of note falls inside a window depends on the player's pace, so look for it in
+// the take: the window of that dance in which the pad travels farthest.
+function keyMoments(raw, seconds, start, row, take, notes, found) {
+  for (const [name, hole, dance, sign] of [["opening", 6, 2, 1], ["closing", 3, 4, -1]]) {
+    for (let q = 0; q < 4 * seconds; q++) {
+      const first = Math.floor(q / 4) * row + 6 * mic + 4 * (132 * (253 * (q % 4) + 6) + 4 + hole);
+      const lift = j => raw.readFloatLE(first + 4 * 132 * j);
+      const travel = sign * (lift(239) - lift(0));
+      if (travel < 0.5 || travel <= (found[name] ?? 0)) continue;
+      let half = 0;
+      while (sign * (lift(half) - 0.5) < 0) half++;
+      const at = (start + q / 4 + 0.1) * data.rate, when = at + 4 * half;
+      // The change of note that this key belongs to starts within 30 ms.
+      const i = notes.findIndex((n, k) => k && n[4] === dance && notes[k - 1][4] === dance &&
+        Math.abs(n[0] - when) < 1440);
+      if (i < 0) continue;
+      found[name] = travel;
+      (take.cues ??= {})[name] = { at, from: notes[i - 1][2], to: notes[i][2] };
+    }
+  }
+}
 // Two performances can share a score and still use different venting
 // and articulation. Only teach gestures present in this command archive.
 function lessonCues(notes, take) {
@@ -261,16 +291,18 @@ function lessonCues(notes, take) {
     const open = mask & 6; // Bits 1 and 2 are holes 2 and 3.
     if (tongue > 0) onset ??= at;
     else if (onset !== undefined) {
-      if (high && open === 6 && onset <= high[0] && at > high[0]) release = at;
+      // The reed needs a moment to speak, so the tongue may leave it up to
+      // 40 ms before the note begins.
+      const stroke = at - onset, starts = (time) => at <= time && time - at <= 40 * ms;
+      if (high && open === 6 && onset <= high[0] && (at > high[0] || starts(high[0]))) release = at;
       // The muscular player starts moving the tongue before contact. Its
       // command can straddle a field sample even if the contact misses it.
-      const lead = take.contacts ? 10 * ms : 0;
-      if (at - onset === 5 * ms + lead && at <= sharp && sharp - onset <= 30 * ms &&
-          (lead || at < Math.ceil(onset / tick) * tick)) {
-        cues.sharpTouch = (onset + at) / 2;
-        cues.sharpMs = (at - onset) / ms;
+      if (starts(sharp) && stroke <= 30 * ms && (take.contacts || at < Math.ceil(onset / tick) * tick)) {
+        cues.sharpTouch = Math.round((onset + at) / 2);
+        cues.sharpMs = Math.round(stroke / ms);
       }
-      if (at === low && at - onset === 125 * ms + lead) cues.windReturn = at - 55 * ms;
+      // The page shows 200 ms: the approach, the seal and the release.
+      if (starts(low) && stroke >= 100 * ms && stroke <= 140 * ms) cues.windReturn = at - 55 * ms;
       onset = undefined;
     }
     // Last field tick strictly before the closing command, including
@@ -326,13 +358,13 @@ for (const take of [...data.takes, ...data.studies]) {
   for (const series of take.pitches)
     assert.equal(series.length, data.studies.includes(take) ? 200 : data.notes.length);
   const dir = sources.get(take) ?? pages;
-  const duration = data.studies.includes(take) ? 4 : data.seconds;
+  const duration = data.studies.includes(take) ? 4 : take.seconds ?? data.seconds;
   if (take.contacts !== undefined) {
     assert(take.contacts === 67 || take.contacts === (take.breaths ? 63 : 61));
     assert.equal(take.player, "phrased");
   }
   const row = stride + (take.contacts ?? 0) * 4 * 253 * 4;
-  const strokes = new Map(take.strokes?.map(s => [s[0], s]));
+  const strokes = new Map(take.strokes?.map(s => [s[0], s])), travels = {};
   assert.equal(take.pages.length, Math.ceil(duration / data.step));
   take.commands = player(dir, take, duration);
   let motion;
@@ -351,6 +383,7 @@ for (const take of [...data.takes, ...data.studies]) {
     const seconds = Math.min(data.step, duration - index * data.step);
     assert.equal(raw.length, seconds * row);
     if (take.contacts) contactWindows(raw, seconds, index * data.step, row, take.contacts, strokes);
+    if (take.player === "phrased") keyMoments(raw, seconds, index * data.step, row, take, phrasedNotes, travels);
     if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.gas, raw);
     if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take), motion);
     return [stream(raw, seconds, mic * 6, row - mic * 6, 2, row),

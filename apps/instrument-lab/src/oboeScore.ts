@@ -469,7 +469,7 @@ export function createScore(host: HTMLElement, notes: readonly Note[], seek: (se
     e.preventDefault();
     jump(index);
   };
-  new ResizeObserver(()=>draw(seconds)).observe(canvas);
+  new ResizeObserver(()=>{requestAnimationFrame(()=>draw(seconds))}).observe(canvas);
   draw(0);
   return {draw, follow};
 }

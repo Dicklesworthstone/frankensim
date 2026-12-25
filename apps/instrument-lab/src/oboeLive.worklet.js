@@ -32,44 +32,60 @@ const phrase = [
   [7, 85, 0.935, 0.91], [9, 315, 0.959, 0.901],
 ];
 
-// Player's fingerings from low C to high C, rehearsed for a wet reed.
-// Open keys (bit zero is hole 1), Pa, unloaded µm, lip travel, optional
-// shaded key and stroke. Pressure and lip opening move together.
+// The hand from low C to high C on the soaked reed: open keys (bit zero is
+// hole 1), the breath of a middling effort in Pa, then the range the key was
+// rehearsed over: breath, unloaded slit in µm and lip support. Most rows are
+// the ones that play the Bach (instruments/descriptions/oboe/embouchure.json).
+// The lowest five were tried again from every other key, because the long
+// tube starts an octave up when it is hurried.
 const fingers = [
-  // Low C with the B pad down, the bell vent open and hole 21 shaded.
-  // The weaker attack on three open vents can start two separate modes.
-  [5242880, 7100, 402, 0.055, 20, 0.965],
-  // Keep the right little finger down under C sharp. A fully open
-  // lower joint leaves the note very sharp at a strong dynamic.
-  [6815744, 5400, 301, 0, 19, 0.74],
-  [7602176, 5500, 311, 0, 18, 0.59],
-  [7733248, 5511, 311, 0.03, 17, 0.54],
-  [7667712, 6380, 377, 0, 16, 0.65],
-  [7634944, 4910, 282, 0],
-  // Fork through F while holding its vent part way. This keeps the
-  // lower mode sounding even on a soft D or a very strong descent.
-  [7708672, 5710, 315, 0.18, 15, 0.32],
-  [7688192, 6440, 375, 0.02, 12, 0.86],
-  [7694336, 6400, 343, 0],
-  [7627776, 6250, 335, 0.07],
-  [7697664, 5800, 317, 0],
-  [7697536, 5600, 328, 0],
-  [7697600, 5500, 300, 0],
-  [7699904, 6600, 271, 0.42],
-  [7602208, 5790, 330, 0],
-  [8126468, 6466, 265, 0],
-  [7667716, 7140, 379, 0.06],
-  // Roll the lower vent part way open from E. This leaves the octave
-  // key down across E–F and takes less travel on the way back to E.
-  [7667716, 8060, 304, 0.63, 18, 0.28],
-  [7438340, 8970, 330, 0.76],
-  [7696388, 8550, 397, 0.43],
-  [7698436, 8750, 352, 0.43],
-  [7697409, 8930, 352, 0.43],
-  [7698441, 10300, 320, 0.51, 3, 0.71],
-  [7693441, 9644, 366, 0.76],
-  [7699649, 9300, 310, 0.71],
+  [7340032, 8800, [8300, 8800, 9944], [414, 430, 473], [0.1, 0.1, 0.1]],
+  [6815744, 7700, [7400, 8000, 8500], [410.4, 437, 458.8], [0, 0, 0]],
+  [7602176, 6400, [6000, 6800, 7400, 8600, 9800], [341.5, 359.5, 389.5, 443.4, 497.3], [0, 0, 0, 0, 0]],
+  [7733248, 7200, [4200, 5200, 6400, 7800, 9200], [220, 272.4, 335.2, 408.6, 481.9], [0.08, 0.08, 0.08, 0.08, 0.08]],
+  [7667712, 8000, [5600, 6400, 7500, 9300], [271.7, 311.4, 360.5, 444.1], [0.1, 0.1, 0.1, 0.1]],
+  [7634944, 7280, [6600, 6900, 7800, 8800, 9800], [348, 359.6, 400.2, 446.6, 496.5], [0, 0, 0, 0, 0]],
+  [7708672, 7320, [6600, 7800, 8800, 9800], [312, 358.8, 400.4, 445.1], [0.28, 0.28, 0.28, 0.28]],
+  [7696384, 7000, [2700, 3902, 5640, 6781, 9800], [124.2, 190.3, 289, 354.9, 531.7], [0.05, 0.05, 0.05, 0.05, 0.05]],
+  [7698432, 7000, [2700, 3902, 5640, 6781, 9800], [139.1, 210.6, 311, 374.2, 531.5], [0.05, 0.05, 0.05, 0.05, 0.05]],
+  [7631872, 6250, [2700, 3902, 5640, 6781, 9800], [132.2, 200.4, 287.3, 336.8, 443.5], [0.023, 0.023, 0.023, 0.023, 0.023]],
+  [7697664, 5850, [2700, 3902, 5640, 6781, 9800], [130.8, 189.9, 270.2, 319.7, 440.7], [0.01, 0.017, 0.024, 0.028, 0.035]],
+  [7697536, 5850, [2700, 3902, 5640, 6781, 9800], [129.8, 192.3, 280.1, 335.9, 476.6], [0.06, 0.06, 0.06, 0.06, 0.06]],
+  [7692480, 5850, [2700, 4000, 5200, 6500, 9600], [129.6, 182, 231.4, 289.2, 427.2], [0.12, 0.15, 0.17, 0.17, 0.17]],
+  [7699904, 6860, [3000, 4749, 5975, 7517, 11900], [108, 170.8, 209.4, 252.3, 348.2], [0.499, 0.529, 0.498, 0.437, 0.224]],
+  [7602208, 6580, [2700, 4125, 6302, 7789, 11900], [134.2, 191, 304.2, 400.6, 756.1], [0, 0.024, 0.034, 0.029, 0]],
+  [8126468, 6580, [2700, 4125, 6302, 7789, 11900], [80, 132.5, 203.8, 245.8, 338.5], [0.28, 0.28, 0.28, 0.28, 0.28]],
+  [8192004, 6580, [2700, 4125, 6302, 7789, 11900], [117.1, 185.6, 285.7, 350.5, 516.1], [0.06, 0.06, 0.06, 0.06, 0.06]],
+  [7405572, 6860, [3000, 4749, 5975, 7517, 11900], [101.8, 134.9, 158, 187.4, 273.4], [0.34, 0.607, 0.691, 0.741, 0.739]],
+  [7438340, 6860, [3000, 4749, 5975, 7517, 11900], [86.8, 139.2, 173.8, 214.8, 318.8], [0.753, 0.804, 0.802, 0.782, 0.687]],
+  [7696388, 6860, [3000, 4749, 5975, 7517, 11900], [102.6, 169.1, 213.5, 266.6, 402.3], [0.317, 0.334, 0.33, 0.319, 0.274]],
+  [7698434, 6860, [3000, 4749, 5975, 7517, 11900], [100.5, 165.5, 209, 261, 394.2], [0.412, 0.422, 0.416, 0.404, 0.36]],
+  [7697409, 6860, [3000, 4749, 5975, 7517, 11900], [94.1, 157.4, 199.4, 249.1, 372.7], [0.416, 0.448, 0.449, 0.439, 0.388]],
+  [7698441, 8610, [5292, 6223, 7318, 10119, 11900], [151.5, 182.5, 215.8, 286.1, 320.7], [0.459, 0.464, 0.465, 0.454, 0.442]],
+  [7693441, 8060, [4500, 6223, 7318, 8605, 11900], [145, 191.6, 220.6, 254.3, 339.5], [0.737, 0.729, 0.719, 0.704, 0.661]],
+  [7699649, 8060, [4500, 6223, 7318, 8605, 11900], [127.2, 180.9, 212.8, 248.1, 328.4], [0.709, 0.718, 0.711, 0.696, 0.643]],
 ];
+// e^x for x <= 0 from products alone, so that every browser plays the same samples.
+const fade = (x) => {
+  let y = Math.max(0, 1 + x / 1024);
+  for (let i = 0; i < 10; i++) y *= y;
+  return y;
+};
+// Slurs whose keys must not all move together, by 25 x old key + new key: ms by
+// which the opening keys follow the closing ones, and the wait of the octave keys.
+const order = {
+  134: [6, 0], 161: [-3, 0], 211: [-6, 0], 227: [-6, 0], 231: [3, 0], 241: [3, 10], 281: [6, 0],
+  290: [3, 10], 291: [-6, 18], 306: [3, 0], 316: [-6, 18], 340: [3, 10], 341: [-6, 18],
+  359: [6, 0], 361: [-3, 0], 367: [0, 10], 368: [6, 10], 369: [6, 0], 386: [-3, -10],
+  388: [3, -10], 412: [-3, -10], 413: [0, -10], 438: [0, -10], 439: [3, -10], 440: [-6, 0],
+  446: [0, 10], 471: [0, 10], 473: [3, 10], 489: [6, 0], 490: [-3, 0], 497: [0, -10],
+  499: [0, -10], 523: [-3, 0], 541: [3, 10], 542: [0, 18], 543: [-3, 0], 547: [6, 0], 571: [-3, 0],
+  594: [0, 18], 595: [0, 18], 619: [0, 18],
+};
+// Slit of the five lowest notes as they start, against that of the held note:
+// closer at first, giving way as the reed answers. E flat asks for firmer lips
+// too. Low E coming from another note needs an open slit and slack lips.
+const START = [-0.25, -0.1, -0.05, -0.15, -0.1];
 
 function ease(x) {
   const u = Math.max(0, Math.min(1, x));
@@ -123,6 +139,7 @@ export function instrument(api) {
     load = 0,
     touch = 0,
     contactSpan = 0,
+    was = 0,
     tail = 0,
     clock = 0,
     remaining = 0,
@@ -223,59 +240,26 @@ export function instrument(api) {
     }
     if (!fingers[event.key]) throw Error("Outside playable range");
     const repeat = held && key === event.key;
-    stroke = event.legato && held && !repeat ? "slur" : articulation;
+    // Overlapped keys slur. In the natural style the tongue helps across the registers and in drops to the longest tubes.
+    const near = articulation === "natural" && !event.tongue && key < 13 === event.key < 13
+      && !(event.key < 7 && key >= event.key + 2);
+    stroke = held && !repeat && (event.legato || near) ? "slur" : articulation;
     if (started && quiet && !api.oboe_breath(Math.min(4 * rate, quiet)))
       throw Error("Cannot restore breath between phrases");
     started = true;
     quiet = 0;
-    const crossing = key < 13 !== event.key < 13;
+    // From silence the tongue seals the reed while the breath builds. Within a phrase it is
+    // the tip alone, long enough for the fingers to move under it.
     const tap = !held || event.tongue || repeat;
-    // Allow the right hand to finish its longer closures on the way
-    // down. G to E needs the same help as a wider descent to E.
-    const down = held && (event.key < 7 && key >= event.key + 2 || event.key === 13 && key >= 21);
-    touch = stroke === "detached" && held ? attack + 12 : tap ? attack
-      : stroke === "slur" ? 0 : down ? attack + 3
-      : crossing || stroke === "portato" ? Math.max(3, attack - 1) : 0;
-    // On the forked F sharp the two spring returns are still moving
-    // on a quick attack. Keep the tongue seated until the fingers clear.
-    if (!held && event.key === 6) touch += 5;
-    // The low C extension also needs time for the pads to close,
-    // even when the performer strikes hard. Leave slurs untouched.
-    if (event.key === 0 && touch > 0) touch = Math.max(touch, 5);
-    // From silence use the full seat. The portato brush only has a
-    // column of moving air to interrupt after the first note.
-    load = held && stroke === "portato" ? 0.38 + 0.14 * strength : 0.64 + 0.08 * strength;
-    if (held && event.key === 3 && stroke === "natural") touch = Math.max(touch, 12);
-    if (held && !repeat && event.key === 13 && stroke === "natural") {
-      touch = 6;
-      load = 0.20;
-    }
-    // The long column must re-form before the fork closes on a drop
-    // to A. Stay seated about 11 ms longer. A held A needs no new fork.
-    if (held && key >= 14 && event.key === 9 && stroke === "natural") touch += 4;
-    // On repeated strokes the key is already seated and the tongue
-    // only has its resting clearance to cross. A lighter, shorter
-    // touch keeps the column moving between the two syllables.
-    if (repeat) {
-      // A long seal lets the forked A sag or the long column jump
-      // register. Keep air under the half-open vents in particular.
-      const shaded = key >= 1 && key <= 3;
-      const light = stroke === "portato", separate = stroke === "detached";
-      touch = key <= 9 ? 4 : Math.max(4, attack);
-      if (key === 6) {
-        load = separate ? 0.118 : light ? 0.092 : 0.106;
-      } else if (shaded) {
-        if (separate || light) load = (separate ? 0.105 : 0.09) + 0.045 * strength;
-        else {
-          touch = Math.max(4, attack);
-          load *= 0.077 + 0.18 * strength * strength;
-        }
-      } else if (separate) {
-        touch += key <= 9 ? 1 : 7;
-        load = key <= 9 ? 0.143 : 0.235 + 0.065 * strength;
-      } else if (light) load = 0.105 + 0.043 * strength;
-      else load *= key === 4 ? 0.194 : 0.225;
-    }
+    touch = stroke === "slur" && !tap ? 0 : !held ? attack + 3
+      : stroke === "detached" ? (event.key < 7 ? 17 : 13) : stroke === "portato" ? 6 : 9;
+    if (event.key === 0 && touch) touch = Math.max(touch, 9);
+    // Up to F sharp 4 the tongue stays longer, and from E flat 4 it presses harder: in fast
+    // repeated notes the long tube still rang when it left, and the reed answered with the octave.
+    load = !held ? 0.5 + 0.2 * strength
+      : stroke === "detached" ? (event.key > 2 && event.key < 7 ? 0.45 : 0.36)
+      : stroke === "portato" ? 0.19 : 0.272;
+    if (held && !repeat) was = fingers[key][0];
     contactSpan = touch;
     if (!held) wind = 0;
     // The tongue can start a new stroke while the fingers stay seated.
@@ -303,272 +287,87 @@ export function instrument(api) {
     remaining = block;
     dirty = true;
   }
+  // Breath, slit and lips of one key at an effort, along the range computed for it.
+  function reach(k, effort) {
+    // Below the softest breath computed for the key the note would stop: the player goes there only to end it.
+    const [, middle, P, G, U] = fingers[k], p = Math.max(middle * effort, P[0] * Math.min(1, effort / 0.35));
+    let i = 1;
+    while (i < P.length - 1 && P[i] < p) i++;
+    const u = Math.max(0, Math.min(1, (p - P[i - 1]) / (P[i] - P[i - 1])));
+    return [p, G[i - 1] + u * (G[i] - G[i - 1]), U[i - 1] + u * (U[i] - U[i - 1])];
+  }
   function command() {
-    let [mask, p, opening, lip, h = 23, lift = 0] = fingers[key];
-    const slur = stroke === "slur";
-    // Unfork both quiet Gs in the reply. The open vent speaks on
-    // less wind, leaving room for the next F to grow.
-    if (score > 0 && key === 7) {
-      mask = 7696384;
-      h = 23;
-      p = 5610;
-      opening = 312;
-      lip = 0.028;
-    }
-    // On a long descent to C, let the left little finger follow the
-    // right. Keep the low B vent free through the attack. Closing both
-    // extensions together can leave the column on its second mode.
-    if (slur && from >= 4 && key === 0 && age < 47) mask |= 1 << 21;
-    if (slur && from >= 4 && key === 0 && age < 24) {
-      const x = Math.min(1, (24 - age) / 10);
-      const a = x * x * (3 - 2 * x);
-      if (age < 8) mask |= 1 << 15;
-      lip -= 0.05 * a;
-      opening *= 1 + 0.04 * a;
-    }
-    // Carry the wind on a descent. The low extensions need travel
-    // time on the right pinky. Let the F vent stand open during the
-    // stroke, then release the low B lever after the ring finger lands.
-    if (slur && from >= 7 && key >= 1 && key <= 3 && age < 86) {
-      const start = Math.min(1, (86 - age) / 48);
-      const w = start * start * (3 - 2 * start);
-      if (key === 1) {
-        p += (6450 - p) * w;
-        opening += (360 - opening) * w;
-      } else {
-        if (age < 38) mask &= ~(1 << 21);
-        p += ((key === 2 ? 6600 : 6760) - p) * w;
-        opening += ((key === 2 ? 361 : 379) - opening) * w;
-        lift += ((key === 2 ? 1 : 0.9) - lift) * w;
-      }
-      const time = key === 3 ? 9 : 13;
-      if (age < time) {
-        mask |= 1 << 15;
-        if (key === 1) lift = 0.95;
-      }
-      const u = Math.max(0, Math.min(1, (time + 7 - age) / 7));
-      const startAir = u * u * (3 - 2 * u);
-      p *= 1 + (key === 1 ? 0.05 : 0.03) * startAir;
-      opening *= 1 + (key === 1 ? 0.03 : 0.015) * startAir;
-    }
-    if (slur && key === 3 && from >= 14 && age < 31) {
-      // As the octave vent closes, let the lower blade drop away
-      // from the lip. Keep the tongue clear through the descent.
-      if (age < 25) mask |= 1 << 21;
-      const u = Math.min(1, (31 - age) / 12);
-      const w = u * u * (3 - 2 * u);
-      opening *= 1 + 0.09 * w;
-      lip -= 0.06 * w;
-    }
-    // The tongue stays clear on these octave drops. Roll the lip
-    // across the reed while the octave key springs back.
-    if (slur && from >= 14 && age < 17) {
-      const u = Math.min(1, (17 - age) / 7);
-      const w = u * u * (3 - 2 * u);
-      if (key === 8) opening *= 1 + 0.16 * w;
-      if (key === 9) {
-        p *= 1 - 0.06 * w;
-        opening *= 1 + 0.02 * w;
-        lip -= 0.05 * w;
-      }
-      if (key >= 4 && key <= 6) {
-        p *= 1 + 0.03 * w;
-        opening *= 1 - 0.055 * w;
-        lip += 0.05 * w;
-      }
-    }
-    if (slur && key === 13 && from >= 20 && age < 21) {
-      const w = Math.min(1, (21 - age) / 10);
-      lip -= 0.26 * w;
-      opening *= 1 + 0.11 * w;
-      p *= 1 - 0.24 * w;
-    }
-    if (slur && key === 13 && age < 23) {
-      const x = Math.min(1, (23 - age) / 11);
-      const a = x * x * (3 - 2 * x);
-      opening *= 1 + 0.11 * a;
-      lip -= 0.19 * a;
-      p *= 1 - 0.01 * a;
-    }
-    if (key === 6 && age > 12)
-      opening *= 1 - 0.05 * Math.min(1, (age - 12) / 20);
-    if (key === 6 && age < 40) {
-      // A slurred descent can leave the long air column vibrating
-      // on its second mode. Let the F vent open while the pads seat
-      // and roll the lip back before closing down to a partial lift.
-      const x = Math.min(1, (40 - age) / 12);
-      const w = x * x * (3 - 2 * x);
-      if (slur && from >= 7) {
-        opening *= 1 + 0.08 * w;
-        lip = Math.max(0, lip - 0.14 * w);
-        lift += (1 - lift) * w;
-      } else if (stroke === "portato") lift += (1 - lift) * w;
-    }
-    // Let the right ring finger lift clear before half-holing E4.
-    // Asking for the partial stroke from rest tends to overblow the entry.
-    if (key === 4 && age < 14) h = 23;
-    // Let the low C spring finish its travel before shading the vent.
-    // The partial opening at release can launch the second register.
-    if (key === 0 && age < 24) h = 23;
-    // Let the right index spring return freely on the way to G and
-    // A-flat. Seating it on the first stroke can start the upper mode.
-    if (key === 7 && age < 14) {
-      mask = 7696384;
-      h = 23;
-    }
-    if (key === 8 && age < 24) mask = 7698432;
-    if (key === 9 && from < 0) {
-      if (age < 15) mask = 7699456;
-      const w = ease((32 - age) / 15);
-      p *= 1 + 0.055 * w;
-      opening *= 1 - 0.025 * w;
-      lip -= 0.06 * w;
-    }
-    const repeat = from === key;
-    const rolling = key >= 4 && key !== 6 && key !== 13;
-    const drop = key === 9 && from >= 14 && stroke === "natural";
-    const lower = (key === 4 || key === 5) && from >= 0 && stroke === "natural";
-    if (held && from >= 0 && !repeat && rolling && !drop && !lower && beat < 12) {
-      // The fingers lead a change of embouchure. Carry the previous
-      // breath and jaw setting under them. Leave expression, including
-      // a cut to zero pressure, on the controller's own sample clock.
-      const ms = (beat + 1) * block * 1000 / rate;
-      const previous = fingers[from];
-      p += (previous[1] - p) * (1 - ease(ms / (slur ? 31 : 26)));
-      opening += (previous[2] - opening) * (1 - ease(ms / 30));
-      lip += (previous[3] - lip) * (1 - ease(ms / 26));
-    }
-    // The thumb can anticipate the octave vent in a known slur. A
-    // live player gets only the follow-through after pressing E.
-    if (score === 2 && left < 9 && slur) {
-      const lead = ease((9 - left) / 9);
-      if (left < 3) mask |= 1 << 2;
-      p *= 1 + 0.15 * lead;
-      opening *= 1 + 0.09 * lead;
-    }
-    if (held && key === 16 && from === 12 && slur) {
-      const roll = ease((20 - beat) / 15);
-      p *= 1 + 0.19 * roll;
-      opening *= 1 - 0.10 * roll;
-    }
-    if (score === phrase.length) {
-      const end = ease((age - 135) / 180);
-      p *= 1 - 0.127 * end;
-      opening *= 1 - 0.043 * end;
-    }
-    // Ease the breath for a connected ending. A detached stroke uses
-    // the tongue against the moving tips while pressure is still high.
-    const stopping = decay - tail;
-    // End a connected tone on the breath. After a tongue stop, relax
-    // the muscle over 32 ms while keeping the tip near the blades.
-    // Jumping directly to the resting posture lets the compressed
-    // blades spring apart and pumps another pulse through the bore.
-    const stop = stroke === "detached" || stroke === "portato";
-    const cutoff = stroke === "detached" ? 0 : Math.round(0.55 * (release - 8));
-    const brush = from >= 0 && !stop && rolling && !slur;
-    let press = load;
-    if (touch > 0 && (brush || repeat)) {
-      const taper = ease(Math.min(beat + 1, touch) / 2.7);
-      press *= taper * (repeat ? 1 : drop ? 0.72 : lower ? 0.60 : 0.38);
-    }
-    const tongue = held ? (touch > 0 ? press : 0)
-      : !stop || stopping < cutoff ? 0 : 0.68 * (1 - ease((stopping - release + 1) / 12));
-    const depth = vibrato * Math.min(1, Math.max(0, (wind - 48) / 100));
-    // Continue the player's breath pulse across fingers, as in the
-    // Partita. The slower jaw motion follows the pressure change.
-    const seconds = clock / rate;
-    const phase = 2 * Math.PI * (5.1 * seconds + 0.22 * Math.sin(3 * seconds));
-    const pulse = depth * Math.sin(phase);
+    const now = fingers[key][0];
+    let mask = now;
+    const ms = (beat + 0.5) * block * 1000 / rate, slur = stroke === "slur";
+    const seconds = clock / rate, depth = vibrato * Math.min(1, Math.max(0, (wind - 48) / 100));
+    const phase = 2 * Math.PI * (5.1 * seconds + 0.22 * Math.sin(3 * seconds)), pulse = depth * Math.sin(phase);
     let phraseAir = 1;
     if (score > 0) {
-      const [, span, from, to] = phrase[score - 1];
-      const u = 1 - left / span;
-      phraseAir = from + (to - from) * u * u * (3 - 2 * u);
-      if (score === phrase.length) phraseAir += 0.079 * ease(u / 0.43) * ease((0.92 - u) / 0.48);
+      const [, span, a, b] = phrase[score - 1], u = 1 - left / span;
+      phraseAir = a + (b - a) * u * u * (3 - 2 * u);
+      if (score === phrase.length) phraseAir *= 1 - 0.13 * ease((age - 135) / 180);
     }
-
-    const effort = breath * phraseAir + (score > 0 ? 0.07 : 0.057) * pulse * Math.min(1, 4 * breath);
-    // Keep the upper vents clear for the first 80 ms on a tongued
-    // descent to A. Relax the grip as the right hand takes the fork.
-    if (held && drop && beat < 41) {
-      if (beat < 30) mask = 7699456;
-      const hold = ease((41 - beat) / 24);
-      p *= 1 + 0.02 * hold;
-      opening *= 1 - 0.035 * hold;
-      lip += 0.095 * hold;
-    }
-    // Seat E and F on a fresh breath impulse as the pads land.
-    // Without this a light touch can leave the octave ringing.
-    if (held && (lower || (repeat && (key === 4 || key === 5))) && beat < 43) {
-      const push = ease((43 - beat) / 21) * Math.max(0.35, Math.min(1, (1.075 - effort) / 0.16));
-      p *= 1 + 0.093 * push;
-      opening *= 1 + 0.067 * push;
-    }
-    if (key === 4 && from < 0 && age < 40) {
-      // Gather the blades slightly on a quiet E while the pad travels.
-      const gather = Math.min(1, (40 - age) / 20) * Math.min(1, Math.max(0, (1 - effort) * 9));
-      opening *= 1 - 0.04 * gather;
-      p *= 1 + 0.02 * gather;
-    }
-    if (key === 7 && effort < 1) opening *= 1 - 0.025 * Math.min(1, (1 - effort) * 7);
-    if (key === 0) {
-      // A quiet repeat needs the narrower slit too. Release the jaw
-      // gradually while the tongue returns to its resting clearance.
-      if (repeat && beat < 40)
-        opening *= 1 - 0.033 * ease((40 - beat) / 24) * ease((1.01 - effort) / 0.08);
-      // Start the long column against a slightly narrower slit. Move
-      // the lip contact in as the reed starts to speak. A forceful
-      // breath needs less help from the jaw to close the blades.
-      const push = Math.max(0, Math.min(1, (breath - 0.94) / 0.13));
-      opening *= 1 - (0.055 - 0.035 * push) *
-        Math.max(0, Math.min(1, (28 - age) / 18));
-      lip -= 0.04 * (1 - push) * Math.max(0, Math.min(1, (48 - age) / 32));
-    }
-    if (key === 6) {
-      // On a re-attack leave the fork still. Yield at the jaw through
-      // the release instead of starting the longer finger motion again.
-      if (repeat && beat < 42) {
-        const yieldLip = ease((42 - beat) / 24);
-        p *= 1 + 0.031 * yieldLip;
-        opening *= 1 + 0.058 * yieldLip;
+    const effort = breath * phraseAir + 0.057 * pulse * Math.min(1, 4 * breath);
+    let [p, opening, lip] = reach(key, effort);
+    if (held && from >= 0 && from !== key) {
+      // The chest and lips take over from the note before. Down to a low note the jaw goes first.
+      const old = reach(from, effort), low = key < from && key <= 6;
+      p += (old[0] - p) * (1 - ease(ms / 28));
+      opening += (old[1] - opening) * (1 - ease(ms / (low ? 12 : 22)));
+      lip += (old[2] - lip) * (1 - ease(ms / (low ? 12 : 22)));
+      if (slur) {
+        // Practised order: keys that open, keys that close and the octave keys, in ms.
+        const [spread, octave] = order[from * 25 + key] ?? [0, 0], moved = now ^ was;
+        const at = [moved & now & ~7 ? spread : 1e3, moved & was & ~7 ? -spread : 1e3, moved & 7 ? octave : 1e3];
+        const first = Math.min(...at);
+        mask = was;
+        at.forEach((t, i) => {
+          if (ms < t - first) return;
+          if (i === 0) mask |= moved & now & ~7;
+          else if (i === 1) mask &= ~(moved & was & ~7);
+          else mask ^= moved & 7;
+        });
+        // The breath gives a little as the fingers move.
+        p *= 1 - 0.12 * fade(-0.5 * ((ms - 8) / (ms < 8 ? 8 : 13)) ** 2);
       }
-      opening -= 60 * Math.max(0, 1 - Math.max(0.8, effort));
     }
-    const target = p * effort;
+    // The reed is held a little closer behind the tongue, except on low notes.
+    if (!slur) opening *= 1 - 0.11 * Math.min(1, Math.max(0, (key - 6) / 6)) * (touch > 0 ? 1 : fade(-(beat - contactSpan) * block / rate / 0.06));
+    // The long tube starts in its second mode unless the lips set the reed for it first.
+    if (key <= 4 && (from !== key || key === 0)) {
+      const settle = 1 - ease((beat - (slur ? 0 : contactSpan)) / 30);
+      // A soft low C from the tongue needs the open slit, a full one the closed.
+      const set = key || slur ? 1 : Math.min(1, Math.max(0, (effort - 0.7) / 0.15));
+      const slack = key === 4 && from >= 0;
+      opening *= 1 + (slack ? 0.1 : START[key] * set) * settle;
+      if (slack || key === 3) lip = Math.max(0, lip + (slack ? -0.1 : 0.1) * settle);
+    }
+    // Falls from the second octave. To G and A flat the chest pushes on while the octave
+    // key shuts. To C sharp breath and lips ease until the left hand is off the keys.
+    if (slur && from >= 16 && (key === 7 || key === 8)) {
+      const w = 1 - ease((beat - 4) / 12);
+      lip += 0.1 * w;
+      p *= 1 + 0.12 * w;
+    }
+    if (slur && from >= 20 && key === 13) {
+      const w = 1 - ease((beat - 20) / 12);
+      lip = Math.max(0, lip - 0.15 * w);
+      p *= 1 - 0.12 * w;
+    }
+    const stopping = decay - tail, stop = stroke === "detached" || stroke === "portato";
+    const cutoff = stroke === "detached" ? 0 : Math.round(0.55 * (release - 8));
+    const tongue = held ? (touch > 0 ? load * ease((beat + 1) / 2.7) : 0)
+      : !stop || stopping < cutoff ? 0 : 0.68 * (1 - ease((stopping - release + 1) / 12));
     nextPressure = pressure;
     if (held) {
-      // On the first note give the tip time to seat before building
-      // pressure behind it. Keep the air moving on a rearticulation.
-      if (wind >= 2) nextPressure += (target - pressure) * remaining /
-        (remaining + block * Math.max(0, 4 - Math.min(wind, age)));
+      // On the first note the tip seats before pressure builds behind it.
+      if (wind >= 2) nextPressure += (p - pressure) * remaining / (remaining + block * Math.max(0, 4 - Math.min(wind, age)));
     } else if (stopping >= (stroke === "detached" ? 3 : 0))
       nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
-    if (held && repeat && beat < 43) {
-      // Lighten the breath as the tip lands, then follow through.
-      // Pressure alone is requested. Contact and flow set the break.
-      const after = beat + 0.5 - contactSpan;
-      const settle = ease((beat + 0.5) / 4) * ease(1 - after / 8);
-      const liftOff = ease(after / 7) * ease((28 - after) / 19);
-      const swing = (key >= 1 && key <= 4) || key === 6 ? 0.025
-        : stroke === "portato" ? 0.035 : stroke === "detached" && key > 9 ? 0.085 : 0.06;
-      nextPressure *= 1 + swing * (0.38 * liftOff - settle);
-    }
-    // On the forked A a moving lip readily excites the next bore mode.
-    // Keep support steady and pulse the breath on that fingering.
-    const support = key === 9 ? lip : Math.max(0, lip + 0.028 * depth * Math.sin(phase - 0.35) + 0.03 * colour);
-    // Limit jaw travel on the bottom C and forked A. Release the air
-    // without closing the rest opening as the breath controller reaches zero.
-    const jaw = key === 0 ? 0.006 * (travel - colour) : key === 9 ? 0.004 * (colour - travel)
-      : -0.018 * travel - 0.009 * colour;
-    // Keep the static pressure-to-gap ratio on low C and G. A wider
-    // opening on quiet C can let the third partial sound on its own.
-    const slope = key === 0 || key === 7 || (key === 3 && effort > 1)
-      || (key === 9 && effort < 1) ? 1 : 0.85;
-    // Open the upper B-flat vent a little more as the air increases.
-    if (key === 22) lift += Math.max(0, effort - 1);
-    if (key === 2) lift = Math.min(1, lift + 0.88 * Math.max(0, effort - 1));
-    const gap = 1 + slope * (Math.max(0.8, effort) - 1) + jaw;
-    if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, h, lift, remaining))
+    const support = Math.max(0, lip + 0.028 * depth * Math.sin(phase - 0.35) + 0.03 * colour);
+    const gap = 1 - 0.018 * travel - 0.009 * colour;
+    if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, 23, 0, remaining))
       throw Error("Air column refused this gesture");
     dirty = false;
   }
@@ -634,14 +433,14 @@ export function instrument(api) {
       const pending = events.slice();
       const state = [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
         travel, colour, pressure, age, beat, wind, load, touch, tail, clock, remaining, nextPressure,
-        dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan];
+        dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan, was];
       return () => {
         new Uint8Array(api.memory.buffer).set(memory);
         events.length = 0;
         events.push(...pending);
         [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
           travel, colour, pressure, age, beat, wind, load, touch, tail, clock, remaining, nextPressure,
-          dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan] = state;
+          dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan, was] = state;
       };
     },
     get active() {

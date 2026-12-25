@@ -27,13 +27,18 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
+// A key that travels inside one 20 ms window, and the notes on either side.
+type Moment = { at: number; from: number; to: number };
 type Take = {
   contacts?: number;
   breaths?: number[];
   strokes?: [quarter: number, touch: number | null, peak: number, lift: number | null][];
   gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][];
   tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][];
-  cues?: { ventBefore?: number; sharpTouch?: number; sharpMs?: number; windReturn?: number; trill?: number[] };
+  cues?: { ventBefore?: number; sharpTouch?: number; sharpMs?: number; windReturn?: number; trill?: number[];
+    opening?: Moment; closing?: Moment };
+  // A player who takes the piece at another pace ends at another second.
+  seconds?: number; dances?: [string, number][];
 };
 type Index = {
   rate: number;
@@ -63,13 +68,17 @@ if (host && new URLSearchParams(location.search).has("embed")) {
   });
   window.addEventListener("pagehide", () => outer.removeEventListener("resize", sizeStage));
   new ResizeObserver(() => {
-    host.style.height = Math.ceil(main.getBoundingClientRect().height) + "px";
+    requestAnimationFrame(() => {
+      host.style.height = Math.ceil(main.getBoundingClientRect().height) + "px";
+    });
   }).observe(main);
 }
 
 declare const __OBOE__: Index;
 const recital = __OBOE__;
-const { step, dances, takes, studies, geometry } = recital;
+const { step, takes, studies, geometry } = recital;
+const lengthOf = (source: Take) => studies.includes(source) ? 4 : source.seconds ?? recital.seconds;
+const dancesOf = (index: number) => takes[index]?.dances ?? recital.dances;
 const play = el<HTMLButtonElement>("play"),
   seek = el<HTMLInputElement>("seek");
 const venue = el<HTMLSelectElement>("room"),
@@ -152,7 +161,7 @@ let study = false,
   gas = hasSoaked ? 5 : hasCantabile ? 4 : 0,
   trial = 0,
   room = 4, // the hall
-  seconds = recital.seconds;
+  seconds = lengthOf(takes[gas]!);
 let view = "instrument",
   mode = "wave",
   pin = -1,
@@ -185,7 +194,7 @@ const running = () => playing || waiting;
 const cache = new Map<string, Promise<Float32Array>>();
 let display: Float32Array | undefined,
   onPage = -1;
-const pageAt = (t: number) => Math.min(Math.floor(t / step), Math.ceil(seconds / step) - 1);
+const pageAt = (t: number, length = seconds) => Math.min(Math.floor(t / step), Math.ceil(length / step) - 1);
 // Preserve the original clock for the three identical-input material
 // studies. A player's timing applies to the roll, staff and note seeks.
 const schedules = takes.map(({ timing, substitutions }) => {
@@ -207,14 +216,29 @@ const ventButtons = buttons("vent-frame");
 let ventFrames: number[] = [];
 const trillSteps = el("trillSteps"), trillButtons = buttons("trill-step");
 const trillFrames = takes[5]?.cues?.trill ?? [];
-const barSchedules = schedules.map((notes) => notes
+const barSchedules = schedules.map((notes, index) => notes
   .filter((n, i) => !i || n[3] !== notes[i - 1]![3] || n[4] !== notes[i - 1]![4])
   .map((n, i, starts) => {
-    const [name, time] = dances[n[4] - 1]!;
+    const [name, time] = dancesOf(index)[n[4] - 1]!;
     const first = starts[i - 1]?.[4] !== n[4];
     return { start: (first ? time : n[0]) / rate, label: n[3] ? "Bar " + n[3] : "Pickup", name };
   }));
 let bars = barSchedules[gas]!;
+// Two players reach the same note at different seconds. Find the same
+// moment of the music on the other clock: the attack of every note and the
+// start of every dance are shared, and time runs evenly between them.
+const attacks = schedules.map((notes, index) => [
+  ...notes.flatMap((n, i) => n[4] === notes[i - 1]?.[4] ? [n[0]] : [dancesOf(index)[n[4] - 1]![1], n[0]]),
+  lengthOf(takes[index]!) * rate,
+]);
+function align(at: number, from: number, to: number) {
+  if (schedules[from] === schedules[to] && lengthOf(takes[from]!) === lengthOf(takes[to]!)) return at;
+  const a = attacks[from]!, b = attacks[to]!, frame = at * rate;
+  let i = 0;
+  while (i + 2 < a.length && a[i + 1]! <= frame) i++;
+  const share = Math.max(0, Math.min(1, (frame - a[i]!) / (a[i + 1]! - a[i]!)));
+  return Math.min(Math.round(b[i]! + share * (b[i + 1]! - b[i]!)), lengthOf(takes[to]!) * rate) / rate;
+}
 function barIndex(time: number, schedule = bars) {
   let i = 0;
   while (i + 1 < schedule.length && schedule[i + 1]!.start <= time + 0.000001) i++;
@@ -324,7 +348,7 @@ function load(page: number, source = take(), seat = room) {
   const hash = hashes[0]! + hashes[seat + 1]!;
   if (!cache.has(hash)) {
     if (cache.size >= 6) cache.delete(cache.keys().next().value!);
-    const request = fetchPage(hashes, Math.min(step, seconds - page * step), seat, source.contacts)
+    const request = fetchPage(hashes, Math.min(step, lengthOf(source) - page * step), seat, source.contacts)
       .catch((e) => {
         if (cache.get(hash) === request) cache.delete(hash);
         throw e;
@@ -735,6 +759,7 @@ function timeline(t: number, micLabel: string) {
   const left = Number(seek.min),
     x = (s: number) => ((s - left) * w) / span;
   let label = "Rest";
+  const dances = dancesOf(gas);
   if (study) {
     c.fillStyle = "#ffc37425";
     c.fillRect(x(1.1), 0, w / 4, h);
@@ -1054,6 +1079,7 @@ function loop() {
   }
   requestAnimationFrame(loop);
 }
+const passageTimes: (() => void)[] = [];
 function selectTake(newStudy: boolean, index: number) {
   study = newStudy;
   if (study) trial = index;
@@ -1062,10 +1088,11 @@ function selectTake(newStudy: boolean, index: number) {
     notes = schedules[gas]!;
     bars = barSchedules[gas]!;
     score.follow(notes);
+    for (const show of passageTimes) show();
   }
   el("bodyTab").hidden = !take().contacts;
   if (anatomy(view) && !take().contacts) choose("instrument");
-  seconds = study ? 4 : recital.seconds;
+  seconds = lengthOf(take());
   el("total").textContent = study ? "4 s" : stamp(seconds);
   for (const k of ["dances", "score", "gas", "focus", "bars"]) el(k).hidden = study;
   el("studies").hidden = el("trial").hidden = !study;
@@ -1107,7 +1134,7 @@ function changeListening(choice: Choice) {
   if (!playing) {
     room = choice.seat;
     comparing = choice.gold;
-    void alternate(study, choice.index, at, waiting, "keep");
+    void alternate(study, choice.index, study ? at : align(at, gas, choice.index), waiting, "keep");
     return;
   }
   notice.textContent = warning;
@@ -1127,7 +1154,7 @@ function splicePoint() {
   const current = queue.find(q => q.when <= when && q.until > when);
   if (!current) return;
   const at = Math.round((current.at + (when - current.when) * current.speed) * rate) / rate;
-  if (at < current.end) return { when, at, page: pageAt(at) };
+  if (at < current.end) return { when, at };
 }
 async function switchWhenReady() {
   const choice = requestedChoice;
@@ -1136,25 +1163,29 @@ async function switchWhenReady() {
   if (!point) return;
   preparingChoice = choice;
   const { index, seat } = choice;
-  const source = (study ? studies : takes)[index]!;
+  const source = (study ? studies : takes)[index]!, length = lengthOf(source);
+  const meet = (at: number) => study ? at : align(at, gas, index);
+  const page = pageAt(meet(point.at), length);
   try {
-    const data = await load(point.page, source, seat);
+    const data = await load(page, source, seat);
     if (requestedChoice !== choice) return;
     audioPage(data, seat);
     // A slow connection can cross pages, including a loop back to the
     // preceding bar. Recompute from the audio clock, never the seek slider.
     const cut = splicePoint();
-    if (!cut || cut.page !== point.page) return;
-    const { at, when, page } = cut;
+    if (!cut) return;
+    const { when } = cut, at = meet(cut.at);
+    if (pageAt(at, length) !== page) return;
     const schedule = study ? bars : barSchedules[index]!;
     const bar = barIndex(at, schedule);
     const from = study ? 0 : schedule[bar]!.start;
-    const to = repeatBar && !study ? schedule[bar + 1]?.start ?? seconds : seconds;
+    const to = repeatBar && !study ? schedule[bar + 1]?.start ?? length : length;
+    if (at >= to) return;
     // Near an edge verify the continuation too. Recheck the clock next tick
     // if that download took us past the planned start.
     const edge = Math.min(to, (page + 1) * step);
-    const next = edge < to ? edge : repeatBar ? from : seconds;
-    const following = edge - at < 1 && next < seconds ? await load(pageAt(next), source, seat) : undefined;
+    const next = edge < to ? edge : repeatBar ? from : length;
+    const following = edge - at < 1 && next < length ? await load(pageAt(next, length), source, seat) : undefined;
     if (requestedChoice !== choice) return;
     if (following) audioPage(following, seat);
     if (context!.currentTime + 0.02 >= when) return;
@@ -1162,7 +1193,7 @@ async function switchWhenReady() {
     enqueue(data, page, at, seat, to, when);
     // The first segment may last only a few samples. Put its successor
     // on the audio clock now, before the next prefetch timer can fire.
-    if (following) enqueue(following, pageAt(next), next, seat, to);
+    if (following) enqueue(following, pageAt(next, length), next, seat, to);
     token++;
     fetching = false;
     requestedChoice = undefined;
@@ -1230,7 +1261,8 @@ function init() {
     buttons("phrase").forEach((b) => {
       b.onclick = () => {
         comparing = false;
-        playPassage(dances[2]![1] / rate, "reed", "tone", Number(b.dataset.phrase));
+        const player = Number(b.dataset.phrase);
+        playPassage(dancesOf(player)[2]![1] / rate, "reed", "tone", player);
       };
     });
     el<HTMLSelectElement>("nativeTake").add(new Option("Wet cane · Cantabile"));
@@ -1574,6 +1606,8 @@ function init() {
       freeze(slowFrame + (e.key === "ArrowRight" ? 1 : -1));
     }
   };
+  // Seconds here are on the clock of the first take.
+  const { dances } = recital;
   const passages: [string, string, number, number, string, string, string, Landmark][] = [
     [
       "I",
@@ -1675,9 +1709,11 @@ function init() {
     row.append(movement, heading, description, actions);
     const listen = document.createElement("button"),
       reference = document.createElement("a");
-    listen.textContent = "▶ " + stamp(at);
+    const show = () => { listen.textContent = "▶ " + stamp(align(at, 0, gas)); };
+    passageTimes.push(show);
+    show();
     listen.setAttribute("aria-label", "Play " + title);
-    listen.onclick = () => playPassage(at, camera, scopeName);
+    listen.onclick = () => playPassage(align(at, 0, gas), camera, scopeName);
     reference.href = "https://www.youtube.com/watch?v=yBP2V7-Uuw8&t=" + source + "s";
     reference.textContent = "Park " + stamp(source) + " ↗";
     reference.setAttribute("aria-label", "Open Park’s performance of " + title);
@@ -1698,11 +1734,13 @@ function init() {
         zoomScore(true);
         // Follow the sampled key travel in this performance. A 20 ms
         // observation from the other player's clock can show a seated pad.
-        const moment = takes[gas]?.player !== "phrased" ? mark
-          : mark.hole === 6 ? { ...mark, at: 189.6 }
-          : mark.hole === 3 ? { ...mark, at: 472.85,
-              prompt: "Watch hole 3 shut on the descent from E to C. Does the microphone fall silent as soon as the vent closes?" }
-          : mark;
+        const { opening, closing } = takes[gas]?.cues ?? {};
+        const moment = { ...mark, at: align(mark.at, 0, gas) };
+        if (mark.hole === 6 && opening) moment.at = opening.at / rate;
+        if (mark.hole === 3 && closing) {
+          moment.at = closing.at / rate;
+          moment.prompt = `Watch hole 3 shut on the way from ${pitchName(closing.from)} to ${pitchName(closing.to)}. Does the microphone fall silent as soon as the vent closes?`;
+        }
         alternate(false, gas, moment.at, false, moment);
         el("choices").scrollIntoView({ block: "start" });
       };
@@ -1710,13 +1748,13 @@ function init() {
     }
     el("passages").append(row);
   }
-  dances.forEach(([name, frame], i) => {
+  dances.forEach(([name], i) => {
     const b = document.createElement("button");
     b.dataset.dance = String(i);
     const number = document.createElement("i");
     number.textContent = ["I", "II", "III", "IV"][i]!;
     b.append(number, name);
-    b.onclick = () => void start(frame / rate, running());
+    b.onclick = () => void start(dancesOf(gas)[i]![1] / rate, running());
     el("dances").append(b);
   });
   buttons("view").forEach((b) => (b.onclick = () => choose(b.dataset.view!)));

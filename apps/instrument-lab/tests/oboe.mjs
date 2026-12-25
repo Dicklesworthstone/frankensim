@@ -693,8 +693,6 @@ try {
       console.log("PASS Cantabile clock and stereo microphones");
       await page.selectOption("#room", { index: 0 });
       await page.waitForFunction(() => !document.querySelector("#load").textContent);
-      const start = index.dances[2][1] / 48000;
-      const phrasePage = Math.floor(start / index.step);
       const pairs = [[index, 0, folder], [alt, 4, line]];
       function windowAt(note, delayMs, length, hann = true) {
         let pageId, raw;
@@ -852,11 +850,22 @@ try {
           const last = phrase.at(-1);
           const lineStart = phrase[0][0];
           const samples = windowAt(0, 0, last[0] + last[1] - lineStart, false);
-          let windows = 0, worst = 0;
-          for (const [i, [start, duration, midi]] of phrase.entries()) {
+          let windows = 0, worst = 0, played = 0, seated = true;
+          // Once the tongue is back on the reed only the hall sounds.
+          const strokes = [];
+          for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
+            .toString().trimEnd().split("\n")) {
+            const [frames, , , , tongue] = line.split(" ").map(Number);
+            if (tongue && !seated) strokes.push(played);
+            seated = tongue > 0;
+            played += frames;
+          }
+          for (const [i, [start, written, midi]] of phrase.entries()) {
             const expected = tone(midi);
+            const duration = Math.min(written, strokes.find((at) => at > start + 25 * 48) - start);
             // A 20 ms window every 5 ms, starting 15 ms into the
-            // attack and reaching to within 6–11 ms of the next key.
+            // attack and reaching to within 6–11 ms of the next key
+            // or the next touch of the tongue.
             // Any earlier and the note before still rings: read at
             // +20 ms, the recording's own two microphones are over 50
             // cents off in 8 and 11 of 31 such notes.
@@ -875,10 +884,12 @@ try {
           console.log("PASS opening intonation", windows, "windows, worst", worst.toFixed(1), "cents");
           // G3. The first E should speak softly and grow before the leap.
           // Compare the two slurred As at the same age, well before G sharp.
+          // The answer is the softer one. By how much the recording leaves
+          // open: its two microphones give -7.6 and +1.6 dB.
           const swell = 10 * Math.log10(power60(0, 280) / power60(0, 90));
           const response = 10 * Math.log10(power60(9, 90) / power60(1, 90));
           assert(swell > 5 && swell < 15, "First E growth was " + swell + " dB");
-          assert(response < -3 && response > -10, "Opening A response was " + response + " dB");
+          assert(response < -1 && response > -10, "Opening A response was " + response + " dB");
           // G3. A late first E can pass the swell check. Listen 40–100 ms
           // into E, then compare the third harmonic of the slurred A to
           // its fundamental over 40–160 ms, before the quieter answer.
@@ -996,7 +1007,7 @@ try {
             assert(hz > 338 && hz < 362, "Corrente F landed at " + hz + " Hz");
             const gap = e[0] - f[0] - f[1];
             if (bar === 34) {
-              assert(gap > 0.35 * 48000 && gap < 0.4 * 48000);
+              assert(gap > 0.35 * 48000 && gap < 0.42 * 48000);
               assert(power60(i, 320) > power60(i, 60) / 4, "Low F faded before the breath");
               assert.equal(await page.textContent("#breathGap"), Math.round(gap / 48) + " ms");
             } else assert.equal(gap, 0);
@@ -1194,21 +1205,28 @@ try {
         pairs.push([trial, 5, soaked]);
       }
       for (const [take, id, dir] of pairs) {
+        // Each player may reach the Sarabande at a second of its own.
+        const opening = take.dances[2][1], start = opening / 48000;
+        const phrasePage = Math.floor(start / index.step);
+        // 852 ms after the attack: 309.80 s on the first take's clock.
+        const late = opening + 40918 - phrasePage * index.step * 48000;
+        assert(late + 7200 <= index.step * 48000);
         const n = await page.evaluate(() => buffers.length);
         await page.click('[data-phrase="' + id + '"]');
         await page.waitForFunction((i) => buffers.length > i, n);
-        const [offset, pcm] = await page.evaluate((i) => [
+        const [offset, pcm] = await page.evaluate(([i, a]) => [
           buffers[i].args[1],
-          Array.from(buffers[i].samples.slice(86400, 93600)),
-        ], n);
+          Array.from(buffers[i].samples.slice(a, a + 7200)),
+        ], [n, late]);
         assert.equal(offset, start - phrasePage * index.step);
         assert.equal(await page.getAttribute('[data-mode="tone"]', "aria-pressed"), "true");
         const hash = take.takes[0].pages[phrasePage];
         const phrase = gunzipSync(readFileSync(resolve(dir, "pages", hash + ".bin")));
-        // G3. Late in the same A (309.80–309.95 s), over the keys.
+        // G3. Late in the same A, over the keys.
         // The low component should survive even as the pressure recedes.
         assert.deepEqual(pcm, Array.from({ length: 7200 }, (_, i) =>
-          Math.fround(phrase.readFloatLE(4 * ((take === trial ? playedStride : stride) + 38400 + i)) / 20)));
+          Math.fround(phrase.readFloatLE(4 * ((take === trial ? playedStride : stride) *
+            Math.floor((late + i) / 48000) + (late + i) % 48000)) / 20)));
         const windowed = pcm.map((v, i) => v * (1 - Math.cos(2 * Math.PI * i / (pcm.length - 1))) / 2);
         const band = (lo, hi) => {
           let power = 0;
@@ -1235,7 +1253,7 @@ try {
         await page.click('[data-view="bore"]');
         await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="bore"]');
         await snap("soaked");
-        const at = await page.textContent("#stamp");
+        const at = await page.textContent("#stamp"), bar = await page.inputValue("#bar");
         await page.click("#material");
         await page.waitForSelector('#oboe[data-variant="gold"][data-ready="bore"]');
         assert.equal(await page.textContent("#leaveGold"), "Return to Soaked reed");
@@ -1247,11 +1265,15 @@ try {
         assert(await page.isHidden("#atelier"));
         await page.click('[data-gas="4"]');
         await page.waitForSelector('#oboe[data-variant="cantabile"][data-ready="bore"]');
+        // Each performance has a clock of its own. The place in the music is what stays.
+        const cantabileAt = await page.textContent("#stamp");
+        assert.equal(await page.inputValue("#bar"), bar);
         await page.click("#material");
         await page.waitForSelector('#oboe[data-variant="gold"][data-ready="bore"]');
         await page.click("#material");
         await page.waitForSelector('#oboe[data-variant="cantabile"][data-ready="bore"]');
-        assert.equal(await page.textContent("#stamp"), at);
+        assert.equal(await page.textContent("#stamp"), cantabileAt);
+        assert.equal(await page.inputValue("#bar"), bar);
         console.log("PASS return from 14K keeps the player and score frame");
         const lastA = trial.notes.filter(([, , m, , dance]) => m === 69 && dance === 3).at(-1);
         const count = await page.evaluate(() => buffers.length);
@@ -1359,11 +1381,27 @@ try {
           // that full seal can still pass air around the central contact.
           await page.click("#windReturn");
           const pickup = trial.notes.find(n => n[4] === 2 && n[3] === 35)[0];
+          // Find the strokes in the player's own commands. The tongue may
+          // leave the reed up to 40 ms before the note that it starts.
+          const strokes = [];
+          let elapsed = 0, seated;
+          for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
+            .toString().trimEnd().split("\n")) {
+            const [frames, , , , tongue] = line.split(" ").map(Number);
+            if (tongue > 0) seated ??= elapsed;
+            else if (seated !== undefined) {
+              strokes.push([seated, elapsed]);
+              seated = undefined;
+            }
+            elapsed += frames;
+          }
+          const strokeInto = start => strokes.findLast(([, off]) => off <= start && start - off <= 40 * 48);
+          const freed = strokeInto(pickup)[1];
           await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
-            (Math.floor((pickup - 55 * 48) / 800) / 60).toFixed(5) + " s");
+            (Math.floor((freed - 55 * 48) / 800) / 60).toFixed(5) + " s");
           assert.equal(await page.evaluate(() => document.activeElement.id), "player");
           assert.equal(await page.getAttribute('[data-gas="5"]', "aria-pressed"), "true");
-          assert(Math.abs(Number(await page.inputValue("#seek")) - (pickup / 48000 - 0.055)) <= 0.0005);
+          assert(Math.abs(Number(await page.inputValue("#seek")) - (freed / 48000 - 0.055)) <= 0.0005);
           assert.equal(await page.textContent("#score .written"), "Breath");
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
           assert.equal(await page.getAttribute('[data-span=".2"]', "aria-pressed"), "true");
@@ -1384,16 +1422,20 @@ try {
           const gSharp = trial.notes.find(n => n[4] === 3 && n[3] === 1 && n[2] === 68)[0];
           await page.waitForFunction(() => document.activeElement.id === "player"
             && document.querySelector("#score .written").textContent === "E5");
-          assert.equal(await page.textContent("#sharpMs"), contacts ? "15" : "5");
-          assert(Math.abs(Number(await page.inputValue("#seek")) - (gSharp / 48000 - (contacts ? 0.0225 : 0.0175))) <= 0.0005);
+          const [touched, left] = strokeInto(gSharp);
+          assert(left - touched <= 30 * 48);
+          assert.equal(await page.textContent("#sharpMs"), String(Math.round((left - touched) / 48)));
+          assert(Math.abs(Number(await page.inputValue("#seek")) - (touched + left) / 96000) <= 0.0005);
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
           assert(await page.locator("#player").evaluate(e => e.getBoundingClientRect().bottom <= innerHeight + 1));
           await snap("sharp-touch");
-          // 8,286,961 / 48000 * 48000 lands just shy of the A5.
+          // On the first clock 8,286,961 / 48000 * 48000 lands just shy of the A5.
           // A paused bar seek must agree with the written score.
           await page.selectOption("#bar", { label: "Bar 47" });
-          await page.waitForFunction(() => document.querySelector("#score .written").textContent === "A5"
-            && document.querySelector("#stamp").textContent === "172.63333 s");
+          const fieldStamp = frame => (Math.floor(frame / 800) / 60).toFixed(5);
+          const barA = trial.notes.find(n => n[4] === 1 && n[3] === 47)[0];
+          await page.waitForFunction(t => document.querySelector("#score .written").textContent === "A5"
+            && document.querySelector("#stamp").textContent === t, fieldStamp(barA) + " s");
           assert.match(await page.textContent("#note"), /^A5 · Mic /);
           // Switch through the player faster than the next camera can draw.
           await page.click('[data-view="reed"]');
@@ -1406,12 +1448,20 @@ try {
           const vent = page.locator("#ventSteps button");
           const highA = trial.notes.findIndex(n => n[4] === 1 && n[3] === 47 && n[2] === 93);
           const levels = [];
-          // The player taking air at the corners releases the tongue
-          // 70 ms into A6 and starts closing the vent at 94 ms. Keep
-          // the earlier player's 160/230 ms comparison reproducible.
-          const ventTimes = contacts === 63 || contacts === 67
-            ? ["175.41667", "175.43333", "175.53333"]
-            : ["175.55000", "175.56667", "175.66667"];
+          // Find in the player's own commands where the vent starts to close
+          // during A6. The steps are the last field sample before it, the
+          // next one and one 100 ms later.
+          let commanded = 0, closing, wasOpen = false;
+          for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
+            .toString().trimEnd().split("\n")) {
+            const [frames, pads, , , tongue] = line.split(" ").map(Number);
+            const open = (pads & 2) !== 0;
+            if (wasOpen && !open && !tongue && commanded > trial.notes[highA][0] &&
+                commanded < trial.notes[highA + 1][0]) closing ??= commanded;
+            wasOpen = open;
+            commanded += frames;
+          }
+          const ventTimes = [-1, 0, 6].map(i => fieldStamp((Math.ceil(closing / 800) + i) * 800));
           for (const [i, time] of ventTimes.entries()) {
             if (i) await vent.nth(i).click();
             await page.waitForFunction(t => document.querySelector("#stamp").textContent === t + " s", time);
@@ -1485,16 +1535,23 @@ try {
           // A low C needs its own ledger line and pitch comparator.
           // Check that the roll and staff agree after a long seek.
           await page.click("#focus");
-          await page.waitForFunction(() => Number(document.querySelector("#seek").max) === 557);
+          await page.waitForFunction(s => Number(document.querySelector("#seek").max) === s, trial.seconds);
           // The time label follows the most recent 60 Hz field sample.
-          for (const [at, name, stamp] of [["477.47", "G5", "477.46667 s"], ["478.25", "F5", "478.25000 s"]]) {
+          const inside = (dance, bar, ordinal) => {
+            const [start, length] = trial.notes[trial.notes.findIndex(n => n[4] === dance && n[3] === bar) + ordinal - 1];
+            const at = Math.round((start + length / 2) / 480) / 100;
+            return [String(at), (Math.floor(at * 60 + 1e-6) / 60).toFixed(5) + " s"];
+          };
+          for (const [ordinal, name] of [[2, "G5"], [8, "F5"]]) {
+            const [at, stamp] = inside(4, 10, ordinal);
             await page.locator("#seek").fill(at);
             await page.waitForFunction(t => document.querySelector("#stamp").textContent === t, stamp);
             assert.equal(await page.textContent("#score .written"), name);
             assert((await page.textContent("#note")).startsWith(name + " · Mic "));
           }
-          await page.locator("#seek").fill("525.1");
-          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "525.10000 s");
+          const [lowC, lowStamp] = inside(4, 50, 4);
+          await page.locator("#seek").fill(lowC);
+          await page.waitForFunction(t => document.querySelector("#stamp").textContent === t, lowStamp);
           assert.equal(await page.textContent("#score .written"), "C4");
           assert.match(await page.textContent("#note"), /^C4 · Mic 2(6\d|7[0-2]) Hz/); // 265 Hz is this player's C
           await snap("low-c");
@@ -1546,7 +1603,7 @@ try {
           assert.equal(Math.round(offset * 48000), clock.notes[first][0] % (4 * 48000));
           levels.push(energy);
           await page.click("#focus");
-          await page.waitForFunction(() => Number(document.querySelector("#seek").max) === 557);
+          await page.waitForFunction(s => Number(document.querySelector("#seek").max) === s, clock.seconds);
           // Pick a 50 ms tick inside the probe so both the 1 ms slider
           // and the 60 Hz field readout can name the exact same instant.
           const time = Math.round((probe / 48000 + 0.035) * 20) / 20;
@@ -1591,12 +1648,13 @@ try {
         }
         console.log("PASS both opening slurs, command cursor and sampled response clocks");
         if (trial.reading === "phrased") {
-          for (const [i, at, hole] of [[2, 189.6, 6], [4, 472.85, 3]]) {
-            await bookmarks.nth(i).click();
-            await page.waitForFunction(t => {
-              const now = parseFloat(document.querySelector("#stamp").textContent);
-              return now >= t && now < t + 0.02;
-            }, at);
+          for (const [dance, hole] of [[2, 6], [4, 3]]) {
+            await bookmarks.nth(dance).click();
+            await page.waitForSelector("#questionBar");
+            await page.waitForFunction(() => !document.querySelector("#load").textContent);
+            const at = 48000 * parseFloat(await page.textContent("#stamp"));
+            assert(trial.notes.some((n, i) => i && n[4] === dance && trial.notes[i - 1][4] === dance &&
+              Math.abs(n[0] - at) < 2400), "No change of note where hole " + hole + " moves");
             const label = await page.textContent("#portLabel");
             assert(label.startsWith("Hole " + hole + " · "));
             assert.match(label, /4[89]%|5[01]%/);

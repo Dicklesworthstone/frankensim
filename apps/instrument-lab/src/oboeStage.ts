@@ -1421,9 +1421,10 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     }
   }
   let resizePending=false;
-  const observer = new ResizeObserver(()=>{
+  // The next frame, not this one: resizing inside the notice changes the layout it reports.
+  const observer = new ResizeObserver(()=>{requestAnimationFrame(()=>{
     if (!restoring && !disposed) {resizePending=true;request()}
-  });
+  })});
   window.addEventListener("resize",()=>{resizePending=true;request()},{signal});
   const stillPasses=12;
   function request(tail=stillPasses) {

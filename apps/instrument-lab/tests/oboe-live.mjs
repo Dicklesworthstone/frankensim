@@ -260,7 +260,7 @@ try {
   await page.keyboard.up("n");
   await page.waitForFunction(text => document.querySelector("#contact").textContent.startsWith(text), full);
   await page.click('[data-view="hands"]');
-  for (const [key, digit, port] of [["z", "6", 22], ["z", "7", 21], ["e", "8", 3]]) {
+  for (const [key, digit, port] of [["z", "4", 15], ["z", "5", 17], ["e", "8", 3]]) {
     await page.selectOption("#digit", digit);
     await page.keyboard.down(key);
     await page.waitForFunction((hole) => {
@@ -467,8 +467,9 @@ try {
         const r = row.subarray(128);
         const force = (i) => r[119 + 5 * i + 2];
         if (key === 0) {
-          assert(force(6) > 0 && force(7) > 0 && force(8) === 0);
-          assert(r[5+21] === 0 && r[5+20] > 0 && r[5+20] < 1 && r[5+2] === 0);
+          // Every hole shut down to the bell, whose three vents stand open.
+          for (let i = 0; i < 6; i++) assert(force(i) > 0);
+          for (let i = 0; i < 23; i++) assert.equal(r[5 + i], Number(i > 19));
         } else {
           assert(force(6) === 0 && force(7) === 0 && force(8) > 0);
           assert(r[5+21] === 1 && r[5+20] === 1 && r[5+2] === 1);
