@@ -24,6 +24,8 @@ body.live #vectors{visibility:hidden}
 #roll{height:128px}
 #roll.tall{height:172px}
 .key span:nth-child(3):before{background:#e58f86}
+.key{flex-wrap:wrap;row-gap:3px}
+.key span[style]:before{background:var(--dot)}
 #switches input[type=range]{accent-color:var(--brass)}
 .bodyTools{display:flex;flex:1 0 100%;flex-wrap:wrap;gap:5px}
 .bodyTools button,#switches .bodyTools button{min-height:34px;padding:5px 10px;font-size:13px}
@@ -140,6 +142,8 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   #features button b{font-size:17px}
   .settings #stems{grid-column:1/-1}
   .settings #state{grid-column:1/-1}
+  /* Beside the buttons a scale has to wrap. Along the foot of the picture each one fits on a line. */
+  .scene:has(#spectrum[hidden]) #legend{top:auto;bottom:34px;min-height:0;max-width:calc(100% - 18px)}
   #roll{height:112px}
   #pads button{min-width:0;flex:1 1 27%}
   #pads label{flex:1 1 100%}

@@ -10,7 +10,7 @@ export const names:Record<Piece,string>={
   kick:"Kick",snare:"Snare","tom-12":"Rack tom","tom-14":"Floor tom",hihat:"Hi-hat",splash:"Splash",crash:"Crash",ride:"Ride",
   "kettle-low":"Kettle in A","kettle-high":"Kettle in D","bongo-macho":"Macho","bongo-hembra":"Hembra"};
 const honey="#edc28a",ice="#91d7d5",rose="#e58f86",ivory="#fff7e6",muted="#97a8ae",line="#2b373d";
-const tint:Record<Limb,string>={left:ice,right:honey,foot:rose,thumb:"#b7a6e6"};
+export const tint:Record<Limb,string>={left:ice,right:honey,foot:rose,thumb:"#b7a6e6"};
 
 export function surface(id:string){
   const canvas=byId<HTMLCanvasElement>(id),w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(devicePixelRatio,2),c=canvas.getContext("2d")!;
@@ -96,7 +96,7 @@ export function choose(e:MouseEvent){
 /** Every stroke of the take: a row per piece, its size from the solved peak force. */
 export function score(t:Transport,sample:number,chosen?:Stroke){
   const {c,w,h}=surface("roll"),meta=t.take.meta;
-  const rows=meta.pieces.map(p=>p.piece),gut=w<520?62:92,past=1.4*RATE,future=3.4*RATE,px=(w-gut)/(past+future),x=(s:number)=>gut+(s-sample+past)*px;
+  const rows=meta.pieces.map(p=>p.piece),gut=Math.max(w<520?62:92,14+Math.max(...rows.map(p=>c.measureText(names[p]).width))),past=1.4*RATE,future=3.4*RATE,px=(w-gut)/(past+future),x=(s:number)=>gut+(s-sample+past)*px;
   const y=(p:Piece)=>14+(rows.indexOf(p)+.5)*(h-20)/rows.length;
   c.save();c.beginPath();c.rect(gut,0,w-gut,h);c.clip();
   for(const p of rows)rule(c,gut,y(p),w,y(p),line);
@@ -130,7 +130,8 @@ export function graph(id:string,count:number,series:Series[],unitName:string,at:
   let lo=zero?0:Infinity,hi=zero?0:-Infinity;
   const values=series.map(s=>Float64Array.from({length:count},(_,i)=>s.value(i)));
   for(const a of values)for(const x of a){lo=Math.min(lo,x);hi=Math.max(hi,x);}
-  if(hi-lo<1e-15)hi=lo+1;
+  const silent=hi-lo<1e-15; // a line at rest has no scale to name
+  if(silent)hi=lo+1;
   const top=14,bottom=h-15,y=(x:number)=>bottom-(x-lo)/(hi-lo)*(bottom-top);
   if(zero)rule(c,0,y(0),w,y(0),line);
   values.forEach((a,k)=>{
@@ -139,7 +140,7 @@ export function graph(id:string,count:number,series:Series[],unitName:string,at:
     c.stroke();
   });
   if(at>=0&&at<=1){rule(c,at*w,top-4,at*w,bottom,ivory);}
-  c.fillStyle=muted;c.fillText(say(hi),2,10);
+  c.fillStyle=muted;if(!silent)c.fillText(say(hi),2,10);
   if(lo<0){c.textAlign="right";c.fillText(say(lo),w-2,10);c.textAlign="left";}
   c.fillText(labels[0],2,h-3);c.textAlign="right";c.fillText(labels[1],w-2,h-3);c.textAlign="left";
 }

@@ -6,7 +6,7 @@ import {stage,type Presentation,type Framing,type Stage} from "./stage";
 import {bearing,rehearsal,Sticks} from "./sticks";
 import {preparationMs,pressBoard,type Load} from "../anatomy/impactDrive";
 import type {Detail,Player,Study} from "./player";
-import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readingPlot,score,spectrum,strikePlot,surface,underPlot,unit,waveform,write} from "./plots";
+import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readingPlot,score,spectrum,strikePlot,surface,tint,underPlot,unit,waveform,write} from "./plots";
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
@@ -18,7 +18,7 @@ type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectru
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
 const works:Feature[]=[
   {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and rack tom, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=273s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
-  {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["https://www.youtube.com/watch?v=7dtiCWAkaQA&t=36s","Hear the full orchestra ↗"],first:"kettle-low",framing:"timpani"},
+  {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["https://www.youtube.com/watch?v=7dtiCWAkaQA&t=36s","Hear the full orchestra ↗"],first:"kettle-high",framing:"timpani"},
   {id:"martillo",who:"Bongos",title:"The martillo",about:"The traditional pattern, slow and then in double time",link:["https://www.youtube.com/watch?v=ciUPB6K5mfI&t=169s","Hear the martillo ↗"],first:"bongo-macho",framing:"bongos"},
 ];
 /** A build names the performances that have been solved. Without it, as in development, all are listed. */
@@ -90,7 +90,7 @@ let transport:Transport|undefined;
 let ahead:Transport|undefined,drawnAtRest:unknown,share=0;
 const heard=()=>transport??ahead;
 let scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
-let feature=features[0]??works[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
+let feature=features[0]??works[0]!,edition="",view:View="set",piece:Piece="snare",chosen=false,picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
 let shape:number|typeof patterns[number]=-1;
 let measured:{stroke:Stroke;order:number;hz?:number}|undefined;
 let headScale:Text|undefined,airScale:Text|undefined,scalesWritten=0;
@@ -213,7 +213,7 @@ async function open(next:Feature,metal=edition){
     if(!same)shape=-1;
     else adaptShape(piece);
     if(feet()&&featureStation()!=="kit")study.detail="both";
-    if(!loaded.motions.has(piece))piece=next.first;
+    if(!loaded.motions.has(piece)){piece=next.first;chosen=false;}
     if(!allowed(view))view="set";
     if(!early)transport.seek(at);
     introduce(next,transport);stems();if(on&&same)transport.play();
@@ -237,6 +237,14 @@ function introduce(f:Feature,t:Transport){
   select("seat").replaceChildren(...m.places.map((name,k)=>new Option(name,String(k))));select("seat").value=String(t.place);origin(t);
   const a=byId<HTMLAnchorElement>("reference");a.hidden=!f.link[0];a.href=f.link[0]||"#";a.textContent=f.link[1];
   byId("roll").classList.toggle("tall",m.pieces.length>3);
+  // The key under the strokes names what this piece has: who strikes, and what the pale bar stands for.
+  const entry=(text:string,color:string)=>{const s=document.createElement("span");s.textContent=text;s.style.setProperty("--dot",color);return s;};
+  const entries=(["left","right","thumb","foot"] as const).filter(l=>m.strokes.some(s=>s.limb===l))
+    .map(l=>entry({left:"Left hand",right:"Right hand",thumb:"Left thumb",foot:"Foot"}[l],tint[l]));
+  if(m.forces.some(p=>p.n<0))entries.push(entry(m.pieces.some(p=>p.piece==="hihat")?"Hi-hat pedal down":"Left hand resting","#416063"));
+  const key=document.querySelector("#score .key")!;
+  for(const s of key.querySelectorAll("span"))s.remove();
+  key.prepend(...entries);
 }
 
 function playbackControls(){
@@ -282,6 +290,12 @@ function change(v:View){
   if(v==="player"&&picked&&!forDetail().includes(picked))picked=undefined;
   view=v;shape=-1;
   if(!shows(v,piece))piece=take()!.meta.pieces.find(h=>shows(v,h.piece))!.piece;
+  // A drum still waiting for its first stroke has nothing to show. Unless the visitor asked for it, open on the one struck last.
+  const sample=transport.position();
+  if(!chosen&&motion()!.last(sample)<0){
+    const heard=take()!.meta.strokes.filter(s=>s.t*RATE<=sample&&shows(v,s.piece)).at(-1);
+    if(heard)piece=heard.piece;
+  }
   if(v!=="player"&&picked?.piece!==piece)picked=undefined;
   tools();invalidate();
 }
@@ -335,7 +349,7 @@ function tools(){
   const box=byId("switches");box.replaceChildren();
   const add=(name:string,fn:()=>void,on?:boolean)=>{const b=document.createElement("button");b.textContent=name;b.onclick=fn;if(on!==undefined)pressed(b,on);box.append(b);return b;};
   if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(shows(view,p.piece))
-    add(names[p.piece],()=>{piece=p.piece;picked=undefined;adaptShape(piece);tools();invalidate();},piece===p.piece);
+    add(names[p.piece],()=>{piece=p.piece;chosen=true;picked=undefined;adaptShape(piece);tools();invalidate();},piece===p.piece);
   if(view==="head"){
     const mo=motion()!,list=document.createElement("select"),at=current(transport.position()),share=mo.shares(at?mo.starts[at.n]!:0);
     list.setAttribute("aria-label","Shape of motion");list.add(new Option("All shapes together","-1"));
@@ -1341,7 +1355,7 @@ function goTo(s:Stroke,play=false,lead=0){
   // the actual hit instead of reading a cavity, wires or pedal it lacks.
   if(!shows(view,s.piece))view="strike";
   if(piece!==s.piece)adaptShape(s.piece);
-  picked=play?undefined:s;piece=s.piece;
+  picked=play?undefined:s;piece=s.piece;chosen=true;
   if(view==="player"&&!forDetail().includes(s))study.detail=s.limb==="foot"?"foot":s.limb==="thumb"?"left":s.limb;
   t.seek(Math.max(0,m.starts[s.n]!-lead));
   if(play)t.play();
