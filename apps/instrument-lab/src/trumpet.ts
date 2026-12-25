@@ -264,7 +264,7 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
   const state=(u:number)=>u>.98?"down":u<.02?"up":Math.round(100*u)+" %";
   const list:[string,ReturnType<typeof at>,number,number][]=view==="valves"?
     [0,1,2].map(i=>[`${["First","Second","Third"][i]}: ${state(p[i]!)}`,at(bore.cuts[2-i]!).clone().setY(114-bore.stroke*p[i]!),0,-30-2*bore.stroke*p[i]!]):
-    view==="trumpet"&&pick("frame").value==="whole"?[["Mouthpiece",at(8),0,-46],["Leadpipe",at(108),0,-46],["Tuning slide",at(l.slideBow+66),0,46],["Valves",at(bore.cuts[1]!).clone().setY(118),0,-32],["Bell",at(total-52),0,-86]]:view==="mouth"||view==="chest"?scene.names(view):[];
+    view==="trumpet"&&pick("frame").value==="whole"?[["Mouthpiece",at(8),0,-46],["Leadpipe",at(108),0,-46],["Tuning slide",at(l.slideBow+66),0,46],["Valves",at(bore.cuts[1]!).clone().setY(114-bore.stroke*p[1]!),0,-32],["Bell",at(total-52),0,-86]]:view==="mouth"||view==="chest"?scene.names(view):[];
   c.font="12px 'Inter Variable',sans-serif";c.textAlign="center";c.textBaseline="middle";
   // Three valves stand 25 mm apart: their names are spread sideways, in the order the eye meets them.
   if(view==="valves"){
