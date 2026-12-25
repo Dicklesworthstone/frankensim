@@ -39,12 +39,26 @@ TOP_SPEED = {
 # alone, one stroke at a time from rest at these speeds [m/s], and its level read there, at the player's own ears:
 # energy from 60 Hz to 20 kHz in the first 56 ms [dB]. The speed asked for is the one whose level the reading's
 # loudness calls for. Loudness 100 is an open stroke on the macho at 4 m/s, itself an estimate, since no measured
-# speed of a bare hand was found.
-LADDER_SPEEDS = (0.6, 1.0, 1.6, 2.4, 3.4, 4.6)
-LADDERS = {"finger": (29.8, 38.9, 49.1, 59.5, 65.9, 70.4), "muted": (25, 34.4, 45, 55.4, 61.3, 66.2),
-           "tips": (29, 37.5, 51.8, 60.4, 65.4, 69.1), "thumb": (24.5, 33.4, 42.2, 53.5, 61, 66.1),
-           "low": (32.9, 43.8, 55.3, 64.6, 70.6, 74.9)}
+# speed of a bare hand was found. A gesture that lands on a skin still ringing, with the other hand near it, does not
+# sound as it does alone. So the rows of the left hand's fingertips and thumb were read once more, in a solve of the
+# whole piece: a straight line through its strokes, 50 and 31 dB for ten times the speed. Alone they had come out 5 and
+# 9 dB louder than the reading asks for; the other three rows had come out within 2 dB of it.
+LADDER_SPEEDS = (0.8, 1.3, 2.1, 3.3, 5.0, 7.5)
+LADDERS = {"finger": (39.4, 46.9, 55.4, 63.2, 69.2, 75.4), "muted": (37.3, 44.8, 52.2, 58.7, 64.6, 71.1),
+           "tips": (29.5, 40.0, 50.4, 60.3, 69.3, 78.1), "thumb": (45.9, 52.4, 58.8, 64.8, 70.4, 75.8),
+           "low": (43.7, 51.9, 60.7, 67.9, 74.2, 80.1)}
 LOUDEST = ("finger", 4.0)
+# These rows were read with a heavier finger landing at 0.86 of the radius on both heads. Since then the hands have changed
+# (BONGO_HANDS, REACH) and the heads lose more at the rim. So the first 12.6 s were solved again as a whole, and each
+# gesture's speed was multiplied by what brings its median stroke to the level that the reading gives.
+READ_AGAIN = {"finger": 0.65, "low": 0.614, "muted": 0.7403, "tips": 0.762, "thumb": 0.828}
+# How far from the middle the pads of the right hand's fingers land, in radii of the head. Method books say that the outer
+# part of the finger strikes the edge of the drum, and no more. Both numbers are FITTED. On the small head single strokes
+# were solved at 0.70, 0.80, 0.84 and 0.88. At 0.84 the last link of the finger lies on the head up to its joint at the
+# rim, 1.4 cm in, and the notes at 733 and 1104 Hz stand under the lowest one nearly as on the reading's recording. The
+# large head was matched on other drums: single open strokes at six places against six recorded ones of a public-domain
+# pair (VCSL, CC0, BongoL_Hit), in four bands from 420 Hz to 6 kHz over the first 100 ms: 5.3 cm in from the rim.
+REACH = {"high": 0.84, "low": 0.50}
 # A wooden stick's laws are flatter: level per speed was read stroke by stroke from one solved shuffle, each voice in
 # its own band, as (power, speed at loudness 100). The backbeat is a choice, 5 m/s, inside the measured mf of one
 # professional (3.5-5.2 m/s, Dahl, above). The ghosts and the hats were read again from a solve heard as free bodies in
@@ -73,6 +87,25 @@ SETTINGS = {
 }
 
 
+# What strikes a bongo, hand by hand, in place of the card's one finger: mass [kg], the flesh's law F = K d^alpha
+# (1 + mu d') and its patch's radius [m], then the density, radius and length of the flesh that is set moving at first
+# touch, and for a pad that is round along its length too the angle [rad] at which it comes down and that radius [m]
+# (without them its underside is straight and lands level). A finger is a chain of links on hinges, so the point that
+# lands does not carry its links' whole mass: a blow across a free chain meets the inverse of the chain's compliance
+# there. For three uniform links with the lengths and
+# masses of data/anatomy/human/hand.json that is 1.8 g at the pad of the index finger if its last link ended at the pad,
+# and 4.0 g if the link goes on for 8 mm; 1.6 to 3.9 g for the next two fingers, 2.4 to 4.6 g for the thumb. How far the
+# link goes on is not in that record, so the middle case is taken, 4 mm. No joint is held stiff, which is an assumption.
+# The fingers land on their pads, the thumb on its side. The flesh is that of crates/fs-biomech (pulp::FINGERTIP, and
+# pulp::FINGER for the thumb's side).
+# The right hand's fingers land stretched and pressed together, so their undersides count as straight (estimate). The left
+# hand is loose, and each of its pads lands on its own curve: 0.030 m along the fingertips and 0.070 m along the side of
+# the thumb, between the 23 to 38 mm and 60 to 74 mm measured on the hand surface of data/anatomy/human/hand_envelope.json.
+BONGO_HANDS = {"right": "0.0027,5.6e7,2.862,1.5,0.006,1100,0.008,0.012",
+               "left": "0.0027,5.6e7,2.862,1.5,0.006,1100,0.008,0.012,0,0.030",
+               "thumb": "0.0034,2.16e7,2.368,1.5,0.011,1100,0.010,0.03,0,0.070"}
+
+
 def on_line(x, xs, ys):
     """The broken line through (xs, ys), its first and last piece carried on beyond the ends."""
     i = next((i for i in range(1, len(xs) - 1) if x < xs[i]), len(xs) - 1)
@@ -83,7 +116,7 @@ def speed(kind, loudness):
     if kind in LADDERS:
         rungs = [math.log(v) for v in LADDER_SPEEDS]
         loudest = on_line(math.log(LOUDEST[1]), rungs, LADDERS[LOUDEST[0]])
-        return math.exp(on_line(loudest + 20 * SPEED_EXPONENT * math.log10(loudness / 100), LADDERS[kind], rungs))
+        return READ_AGAIN[kind] * math.exp(on_line(loudest + 20 * SPEED_EXPONENT * math.log10(loudness / 100), LADDERS[kind], rungs))
     power, top = REHEARSED.get(kind) or (1.0, TOP_SPEED[kind])
     return min(top * (loudness / 100) ** (SPEED_EXPONENT / power), FASTEST_STICK)
 
@@ -136,16 +169,26 @@ class Score:
         self.scatter = random.Random(name)
         self.own = {piece: random.Random(f"{name}/{piece}") for piece, *_ in pieces}
 
-    def strike(self, t, piece, x, y, v, limb, then=None, stray=STRAY):
-        """One blow of one limb. `then` is a second fingertip of the same hand: seconds later, metres across,
-        metres away. The solver reads no limb; the page draws the player from it."""
+    def strike(self, t, piece, x, y, v, limb, beside=(), uneven=0.002, stray=(STRAY[0], STRAY[0]), unsteady=STRAY[1]):
+        """One blow of one limb. `beside` are further fingertips of the same hand, metres across and away from the
+        first. Fingers of one hand never land quite together: each tip lies a little above or below the others, `uneven`
+        metres standard deviation, and so lands late or early by that over its speed; and it is 6 % faster or slower than
+        the hand (both estimates). A head's lowest note is one push of all of them: spread over a third of its period
+        they take most of it away, and three equal blows a third of a millisecond apart cancel each other at 1 kHz,
+        where a slap is loudest. The solver takes what strikes from the limb (`body` rows) and the page draws the player
+        from it. `stray` is how far the blow lands from where
+        it was aimed, towards or away from the middle of the surface and across that [m], `unsteady` how far its speed
+        strays, as a share (standard deviations)."""
         own = self.own[piece]
-        x += own.gauss(0, stray[0])
-        y += own.gauss(0, stray[0])
-        v *= max(1 + own.gauss(0, stray[1]), 0.5)
-        self.events.append((t, "strike", piece, f"{x:.4f}\t{y:.4f}\t{v:.3f}\t{limb}"))
-        if then:
-            self.events.append((t + then[0], "strike", piece, f"{x + then[1]:.4f}\t{y + then[2]:.4f}\t{v:.3f}\t{limb}"))
+        size = math.hypot(x, y)
+        ux, uy = (x / size, y / size) if stray[0] != stray[1] else (1.0, 0.0)
+        out, across = own.gauss(0, stray[0]), own.gauss(0, stray[1])
+        x, y = x + out * ux - across * uy, y + out * uy + across * ux
+        v *= max(1 + own.gauss(0, unsteady), 0.5)
+        late = (lambda: max(-2.1, min(2.1, own.gauss(0, 1))) * uneven / v) if beside else (lambda: 0.0)
+        for across, away in ((0.0, 0.0), *beside):
+            u = v * (1 + own.gauss(0, 0.06)) if beside else v
+            self.events.append((t + late(), "strike", piece, f"{x + across:.4f}\t{y + away:.4f}\t{u:.3f}\t{limb}"))
 
     def rim(self, t, piece, towards, v, limb):
         """A stick laid across the hoop: its tip lands 3 cm from the middle of the head on the side the arm comes from
@@ -187,6 +230,10 @@ class Score:
             print(f"receiver\t{name}\t{';'.join(map(cell, seen))}")
             for setting, value in SETTINGS.get(name, {}).items():
                 print(f"set\t{name}\t{setting}\t{value}")
+            limbs = {rest.split("\t")[3] for _, kind, piece, rest in self.events if kind == "strike" and piece == name}
+            for limb, body in (BONGO_HANDS.items() if kind == "rig" and name.startswith("bongo") else ()):
+                if limb in limbs:
+                    print(f"body\t{name}\t{limb}\t{body}")
         # A pad's ramp may begin before the first stroke, never before the clock.
         for t, kind, piece, rest in sorted(self.events):
             print(f"{kind}\t{max(t - origin, 0.0):.5f}\t{piece}\t{rest}")
@@ -241,17 +288,21 @@ def timpani(rows, score):
     for (t, voice, loudness, stray), hand in zip(hits, sticking(hits, "D")):
         (x, y), side = near[voice], 1 if hand == "R" else -1
         score.strike(t, drum[voice], out[voice] * x - 0.04 * side * y, out[voice] * y + 0.04 * side * x, speed("mallet", loudness),
-                     "right" if side > 0 else "left", stray=stray)
+                     "right" if side > 0 else "left", stray=(stray[0], stray[0]), unsteady=stray[1])
 
 
 def bongos(rows, score):
-    """Right hand: the index finger near the edge, on the side its arm comes from. Left hand: the thumb by the player's side
-    of the rim and two fingertips left of the middle, a finger's width apart and 2 ms after one another. The thumb
-    strikes, stays on the head under the next edge stroke and fingertips, and lifts before an open stroke. That is the
+    """Right hand: index, middle and ring finger, held together as in the lesson's still picture, side by side along the
+    edge on the side its arm comes from, as far in as REACH says; together means in one plane to 0.4 mm (estimate). The
+    hand rests on the rim, which sets how far in the fingertips reach: to 1 mm, against 4 mm along the rim (estimates).
+    Left hand: the thumb by the player's side of the rim and three fingertips (index, middle, ring) left of the middle, a
+    finger's width apart and, not being held together, in one plane only to 2 mm (estimate). It rocks between the two
+    without leaving the drum, so each comes down within 2 mm of its place (estimate). The thumb strikes, stays on the
+    head under the next edge stroke and fingertips, and lifts before an open stroke. That is the
     martillo's technique; the left hand's places are read, within about 1 cm, from the still picture of the lesson the
-    recording belongs to. The thumb presses with 7 N: a relaxed forearm and hand weigh 9.3 N at the palm (body of
-    75 kg, de Leva, J. Biomech. 29 (1996) 1223) and the player carries part of that (estimate). The 2 ms are an
-    estimate too."""
+    recording belongs to. The hand behind the thumb then lies on the head with 9 N: a relaxed forearm and hand weigh
+    9.3 N at the palm (body of 75 kg, de Leva, J. Biomech. 29 (1996) 1223), not always the same: 1 N standard deviation
+    (estimate)."""
     drum = {"high": "bongo-macho", "low": "bongo-hembra"}
     radius = {"high": 0.0876, "low": 0.1054}
     thumb_down = False
@@ -259,23 +310,25 @@ def bongos(rows, score):
     def press(t, down):
         nonlocal thumb_down
         if down != thumb_down:
-            score.force(t, "bongo-macho", -7.0 if down else 0.0, 0.004 if down else 0.015)
+            score.force(t, "bongo-macho", -9.0 + max(-2.5, min(2.5, score.own["bongo-macho"].gauss(0, 1.0))) if down else 0.0,
+                        0.004 if down else 0.015)
             thumb_down = down
 
     for index, (t, voice, gesture, loudness, _) in enumerate(rows):
-        edge = radius[voice]
+        edge, reach = radius[voice], REACH[voice] * radius[voice]
         ax, ay = (0.57, -0.82) if voice == "high" else (0.17, -0.985)  # estimate: from the right arm
+        together = dict(beside=((-0.018 * ay, 0.018 * ax), (0.018 * ay, -0.018 * ax)), uneven=0.0004, stray=(0.001, 0.004))
         if gesture == "muted":
             if index == 0:
                 press(t - 0.2, True)
-            score.strike(t, drum[voice], 0.86 * edge * ax, 0.86 * edge * ay, speed("muted", loudness), "right")
+            score.strike(t, drum[voice], reach * ax, reach * ay, speed("muted", loudness), "right", **together)
         elif gesture == "open":
             press(t - 0.06, False)
-            score.strike(t, drum[voice], 0.80 * edge * ax, 0.80 * edge * ay, speed("finger" if voice == "high" else "low", loudness), "right")
+            score.strike(t, drum[voice], reach * ax, reach * ay, speed("finger" if voice == "high" else "low", loudness), "right", **together)
         elif gesture == "finger":
-            score.strike(t, drum[voice], -0.50 * edge, 0.0, speed("tips", loudness), "left", then=(0.002, -0.018, 0.0))
+            score.strike(t, drum[voice], -0.50 * edge, 0.0, speed("tips", loudness), "left", beside=((0.018, 0.0), (-0.018, 0.0)), stray=(0.002, 0.002))
         elif gesture == "thumb":
-            score.strike(t, drum[voice], -0.015, -0.063, speed("thumb", loudness), "thumb")
+            score.strike(t, drum[voice], -0.015, -0.063, speed("thumb", loudness), "thumb", stray=(0.002, 0.002))
             press(t - 0.008, True)  # the hand arrives on the head behind the blow
 
 

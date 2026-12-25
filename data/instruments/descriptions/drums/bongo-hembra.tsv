@@ -11,17 +11,17 @@ film.poisson	0.38	1	measured	the same data sheet
 film.density	1390	kg/m^3	measured	the same data sheet
 film.tension	10700	N/m	choice	the player's tuning: one tension for both heads; the smaller drum's lowest partial then lies near F4, inside the D4 to C5 one maker advises for it (https://www.lpmusic.com/faq/); makers and players differ
 film.loss_tangent	20:0.0158,40:0.0165,80:0.0182,160:0.0196,315:0.0213,630:0.0239,1250:0.0266,2500:0.0292,5000:0.0317,10000:0.0343,20000:0.0372	Hz:1	derived	PET film card, loss-tangent-tensile-20c (Hitachi High-Tech DMA brief 9)
-film.edge_loss	0.8e-8	m^2/N	fitted	the head's give at its edge, chosen so that the solved open strokes fade as fast as those of two public-domain bongos (VCSL, CC0, BongoH_Hit1 and BongoL_Hit1; what their heads are made of is not stated): 113 and 105 dB/s at 500-900 and 900-1500 Hz on the small one there, about 105 and 110 here; 79 and 100 on the large one, about 108 and 93 here
+film.edge_loss	2.0e-8	m^2/N	fitted	the head's give at its edge, chosen so that the solved open strokes fade as fast as those of two public-domain bongos (VCSL, CC0: BongoH_Hit and BongoL_Hit, six strokes each; what their heads are made of is not stated)
 probe.mass	0.030	kg	estimate	the fingers that land on the head, held together as the player of the reference recording holds them (its picture). One finger of 27 g has a moment of inertia of 7.2e-5 kg m^2 about its knuckle (data/anatomy/human/flexion.json; 7.07e-5 is used for a 32 g finger by Jindrich et al., J. Biomech. 36 (2003) 497), so it weighs 11 g where it lands, 80 mm from there. Two or three side by side weigh 22 to 34 g
 probe.contact	2.16e7,2.368,1.5	N/m^a,1,s/m	derived	a finger that lands flat: a cylinder of 8 mm radius and 30 mm length on the tissue layers of crates/fs-biomech pulp::FINGERTIP, as a power law; the loss is an estimate
 probe.entry	1100,0.008,0.03	kg/m^3,m,m	derived	the same finger's tissue set moving at first touch (Campbell and Weynberg 1980, blunt_entry.rs): density of soft tissue, the finger's radius and the length that lands
 probe.face	0.011	m	estimate	a disc of the patch's area, 30 by 13 mm
-pad.mass	0.06	kg	estimate	fingers of the resting hand
+pad.mass	0.15	kg	estimate	the four fingers and the edge of the palm that lie on the head: a third of a hand of 0.46 kg (0.61 % of 75 kg, de Leva, J. Biomech. 29 (1996) 1223)
 pad.suspension	300,8	N/m,N s/m	estimate	the hand's return to its rest above the head, near critical damping
 pad.place	-0.055,0	m	choice	half way to the rim, opposite the striking hand
-pad.radius	0.022	m	estimate	two fingers lying flat
+pad.radius	0.05	m	estimate	a disc of the area under four fingers lying side by side and the edge of the palm, as the still picture of the reference recording's lesson shows the left hand across the smaller head
 pad.clearance	0.003	m	choice	rest height of the hand
-pad.contact	1.12e8,2.862,1.5	N/m^a,1,s/m	derived	two fingertips of crates/fs-biomech pulp::FINGERTIP (8 mm pad) as a power law, within 30 % from 1 to 5 mm; the loss is an estimate
+pad.contact	1.73e8,2.368,1.5	N/m^a,1,s/m	derived	four fingers lying flat, 60 mm of each: eight times the cylinder of 8 mm radius and 30 mm length on the tissue layers of crates/fs-biomech pulp::FINGERTIP, as a power law; the loss is an estimate
 receiver	0.1,0.2,0.8	m	choice	the same listener as for the smaller drum, 0.2 m to the side
 floor	-0.55	m	estimate	height of the heads before a seated player
 numerics.grid	0.0048	m	numerical	twenty-two cells across the radius

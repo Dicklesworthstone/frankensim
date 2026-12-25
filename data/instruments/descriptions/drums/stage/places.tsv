@@ -36,3 +36,4 @@ listen	bongos	Player’s place	1.33,1.65,0.42	1.51,1.65,0.42	room
 listen	kit	Overheads, no room	-0.55,1.95,0.05	0.65,1.95,0.05	open
 listen	timpani	In front, no room	-2.20,1.60,-2.40	-1.20,1.60,-2.40	open
 listen	bongos	In front, no room	1.10,1.50,-1.40	1.75,1.50,-1.40	open
+listen	bongos	Close above	1.26,1.25,-0.15	1.585,1.25,-0.15	room

@@ -54,7 +54,8 @@ softest: the recording hardly shows it.
 **The martillo** is the traditional pattern, four bars at 80 to the minute
 and eight in double time, with a two-stroke ending. Its times come from a
 [lesson by World Drum Club](https://www.youtube.com/watch?v=ciUPB6K5mfI).
-The loudness of each stroke is measured there too: the sound of its first
+A metronome ticks there on every beat, 80.0 to the minute. Its ticks carry no
+drum tone and are not in the reading. The loudness of each stroke is measured there too: the sound of its first
 60 ms, less what still rang before it, against the median open stroke on the
 high drum. The fingertips of the left hand lie 5 dB under that stroke, the
 muted edge strokes 5.5 dB and the thumb 8 dB, and they differ from stroke to
@@ -116,11 +117,13 @@ every number it uses with a label.
 - **Two hands on the bongos.** Flesh stiffens as it is pressed, so a slow blow
   is also a long and dull one, and loudness does not follow speed by one rule.
   Each of the five gestures was therefore played on the solved drums alone, at
-  six speeds from 0.6 to 4.6 m/s, and its level was read at the player's ears.
-  The speed of a stroke is the one that gives the loudness in the reading. The
-  fingertips arrive at 1.6 to 4.0 m/s, the thumb at 2.7 to 4.1, the right hand
-  at 3.3 to 4.5 on the high drum and 2.6 to 3.0 on the low one. The timpani
-  stick needs no such curve: twice the speed gives 6 dB on the solved drum.
+  six speeds, and its level was read at the player's ears. The first half of
+  the piece was then solved as a whole, and each gesture's speed was corrected
+  by what its middle stroke was still off. The speed of a stroke is the one
+  that gives the loudness in the reading. The fingertips arrive at 1.6 to
+  3.6 m/s, the thumb at 1.2 to 2.2, the right hand at 2.0 to 3.5 on the high
+  drum and 1.5 to 2.0 on the low one. The timpani stick needs no such curve:
+  twice the speed gives 6 dB on the solved drum.
 - **Place.** One school's rule is to strike a kettledrum [about four inches in
   from the rim](https://sites.google.com/salineschools.org/bands/tactical-timpani-3/striking-area)
   and to test each drum for its best spot. Another teacher gives no distance
@@ -163,28 +166,41 @@ every number it uses with a label.
   shared between 15 % in speed and 8 mm in place, an estimate.
 - **The foot.** The hi-hat pedal is pulled with 120 N for a tight stroke,
   25 N for a loose one and not at all for an open one. These are estimates.
-- **A finger lands flat.** The right hand's finger is a cylinder of 8 mm radius
-  that touches along 30 mm. Its stiffness is computed from the layers of a
+- **Fingers.** The right hand lands with three fingers side by side, 18 mm
+  apart. Each pad is a cylinder of 8 mm radius that touches along 24 mm. Its
+  stiffness is computed from the layers of a
   [measured fingertip](../../../crates/fs-biomech). The tissue under the
   contact must also be set moving at first touch, as water must when a blunt
-  body enters it (Campbell and Weynberg 1980). The player of the recorded
-  lesson holds the fingers together, so two or three arrive as one. A finger
-  of [flexion.json](../../anatomy/human/flexion.json) has a moment of inertia
-  of 7.2e-5 kg m² about its knuckle, close to the value that Jindrich and
-  others used ([2003](https://stacks.cdc.gov/view/cdc/214532)). It weighs 11 g
-  where it lands, 80 mm from the knuckle, and two or three weigh 22 to 34 g.
-  The hand is given 30 g, an estimate, and so are the thumb and the
-  fingertips.
+  body enters it (Campbell and Weynberg 1980). A finger is a chain of links on
+  hinges, so the pad that lands does not carry the weight of the whole finger.
+  From the lengths and masses of a [measured hand](../../anatomy/human/hand.json)
+  the moving share is 2.7 g for a finger and 3.4 g for the thumb, the middle
+  case of a range.
+- **Curved pads.** The right hand's fingers are stretched and pressed together,
+  so their undersides count as straight, an estimate. The left hand is loose,
+  and its pads are round along their length too. The radii are 30 mm for a
+  fingertip and 70 mm for the side of the thumb. On a public-domain
+  [hand surface](../../anatomy/human/hand_envelope.json) they measure 23 to 38
+  and 60 to 74 mm. A round pad meets the head a little at a time, which makes
+  the light strokes of the left hand softer than those of the right.
+- **Where the fingers land.** The still picture of the lesson shows the hand
+  and not where the pads touch. Method books say that the outer part of the
+  finger strikes the edge of the drum. Both distances are fitted. On the large
+  drum, open strokes were solved at six places and compared with six recorded
+  strokes on another drum of that size (VCSL, `BongoL_Hit`): the nearest lies
+  5.3 cm in from the edge. On the small drum four places were solved. At
+  1.4 cm in, where the last link of the finger lies on the head up to its joint
+  at the rim, the upper notes stand nearest to those of the recorded lesson.
 - **The left hand.** The thumb lies at the player's side of the high drum's
-  rim, and the two fingertips land left of its middle, 18 mm and 2 ms apart.
-  These places are read, within about 1 cm, from the still picture of the
-  lesson that the recording belongs to. The thumb strikes, then presses with
-  7 N, stays under the next edge stroke and fingertips, and lifts before an
-  open stroke. A relaxed forearm and hand weigh 9.3 N at the palm of a player
-  of 75 kg ([de Leva 1996](https://doi.org/10.1016/0021-9290(95)00178-6)); the
-  player is taken to carry part of that. The resting hand is a sprung mass
-  with the measured softness of a fingertip. Its force and the 2 ms are
-  estimates.
+  rim, and three fingertips land left of its middle, 18 mm apart. These places
+  are read, within about 1 cm, from the still picture of the lesson that the
+  recording belongs to. The thumb strikes and stays under the next edge stroke
+  and fingertips, and lifts before an open stroke. The hand behind it, four
+  fingers and the edge of the palm, then rests on the head with about 9 N. A
+  relaxed forearm and hand weigh 9.3 N at the palm of a player of 75 kg
+  ([de Leva 1996](https://doi.org/10.1016/0021-9290(95)00178-6)). The resting
+  hand is a sprung mass of 0.15 kg with the measured softness of a fingertip.
+  Its weight on the head and its size are estimates.
 
 The timpanist does not damp the drums with a hand. A player would, between
 the entries.
@@ -263,20 +279,35 @@ Tri-Center](https://www.prestomusic.com/instruments-accessories/products/8812469
 It is solved as one film of 0.61 mm with the measured stiffness, weight and
 loss of polyester, and without the patch at its centre. The film also gives a
 little at its edge. That one number is fitted: with it the solved open strokes
-fade about as fast as those of two public-domain bongos in the [VCSL
-library](https://github.com/sgossner/VCSL), which are other drums than the
-pair in the recording. The tension of a hand drum is its player's to choose.
-Here both heads have the same tension, 10.7 kN/m. The smaller drum's lowest
-partial then lies at 342 Hz, near F4 and inside the range [one maker
+fade about as fast as those of twelve recorded strokes on two public-domain
+bongos in the [VCSL library](https://github.com/sgossner/VCSL), which are other
+drums than the pair in the recording. The four screws pull each head a little
+unevenly, as on a drum tuned by ear. The pulls are drawn at random, with a
+spread estimated from [a measured
+tom](http://www.robtoulson.rt60.co.uk/rt_docs/RS2010_PRandRT_ClearingThe%20Drumhead.pdf).
+The tension of a hand drum is its player's to choose. Here both heads have the
+same tension, 10.7 kN/m. The smaller drum's lowest partial then lies at 342 Hz,
+near F4 and inside the range [one maker
 advises](https://www.lpmusic.com/faq/) for it. The recording's pitches were
 not copied.
 
+The recorded take was solved with two rows that the cards do not hold yet,
+because the engine that plays the drums live on the page does not know them:
+`vessel.stands free` (the head feels the air of a drum that stands free) and
+`film.pulls` (the uneven screws). A bongo played live is still in a wall, and
+its screws pull evenly.
+
 The shell of a bongo is open below. Head and mouth radiate into one room, so
 below the resonance of the air column they work against each other and lose
-less sound than either would alone.
-`paired_radiation`, in the crate `fs-vkplate`,
-solves that pair for any two compact openings. Its tests use prescribed
-flows with an exact answer and a vented loudspeaker.
+less sound than either would alone. `paired_radiation`, in the crate
+`fs-vkplate`, solves that pair for any two compact openings. Its tests use
+prescribed flows with an exact answer and a vented loudspeaker.
+
+The air also sways from side to side through the open mouth, and that motion
+leaves the shell too. `opening_waves` loads each such shape with the open air,
+by four numbers fitted to a boundary-element solution of a thin can that is
+open at one end. Without it these waves would ring between the head and a lid
+that is not there, and an open stroke would keep a thin, string-like tail.
 
 ## Where the drums stand and where they are heard
 
@@ -319,17 +350,16 @@ presses on both of its heads while the snare is solved. The wires answer it.
 - The room's walls absorb by published values for diffuse sound, and its
   reflections are mirror-like. The drums and the player in it cast no shadow.
 - The sound of each head is solved as if a wide rigid wall surrounded its rim.
-  For the shuffle and the kettledrums it is then turned into that of one free
-  body with two ends
+  For all three features it is then turned into that of one free body with two
+  ends
   ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low notes
   pass round the shell, and the two heads add or cancel. A kettledrum's bowl is
-  the end that stands still. The body is replaced
-  by a rigid sphere of the same surface. Against a boundary-element solution
-  of three closed cylinders the lowest shapes come out within 4 dB, 1.3 dB in
-  the middle case. The bongos are still heard by the
-  wall's law, which overstates their lowest notes. In the kettledrums the
-  film's motion feels the air of a free body, that of a cylinder in place of
-  the bowl; in every kit drum it still feels the air of the wall's law.
+  an end that stands still, a bongo's open mouth one that moves with its air.
+  The body is replaced by a rigid sphere of the same surface. Against a
+  boundary-element solution of three closed cylinders the lowest shapes come
+  out within 4 dB, 1.3 dB in the middle case. In the kettledrums and the bongos
+  the film's motion feels the air of a free body, that of a cylinder in place
+  of the bowl; in every kit drum it still feels the air of the wall's law.
 - Shells and bowls are rigid. Hoops hold a uniform tension. A head is held
   at its edge without a bending moment, so the strip that bends over the
   shell's edge adds no loss.
