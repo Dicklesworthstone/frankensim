@@ -145,8 +145,8 @@ the differences correct the player, and the phrase is solved again until little 
 | Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 29 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording. How far a tension bends each note (2.0 to 3.7 cents for one percent) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note, until the front pair heard the swing that the recording has |
 | Letting a note go | the breath begins to fall when 60 % of the note has passed, but no sooner than 0.22 s before the written end, or 0.16 s on a note whose swell is read. It is gone 0.06 s after the end | chosen so that a held note loses its sound above 2.5 kHz nearly as late as in the recording |
 | Lean at the start of a held note | 3.6 % more breath, strongest 0.12 s after the onset | read from the recording, one value for all notes over 0.45 s. There a held note stands 2.8 dB over its middle from 5 to 11 kHz for its first 0.2 s, and has settled after 0.4 s |
-| Breath in a trill | one breath through the whole trill, half again as strong as on other notes, and stronger and weaker over several notes. The valves change the note | rule; the breathing muscles do not follow ten notes a second. The extra half belongs to the closer lips of the next row |
-| Lips in a trill | tuned to 563 Hz for C5 and D5 alike, and leaning towards each of the two by 6 % of that. The lean goes with the finger: it takes 30 ms, and its middle comes 10 ms before the new note. At rest the lips stand less than half as far apart as on other notes (0.45 times) and reach a third as far into the cup, and 1.3 times as much of them vibrates | chosen among settings so that the lower note of a trill does not stand out over the upper one between 1.3 and 7 kHz, as it does not in the five recorded trills. AI models that can hear put this setting first of four in the mean of 18 rankings, inside passages of eight seconds that hold trills (mean place 2.06; the others 2.56 to 2.72) |
+| Breath in a trill | one breath through the whole trill, a fifth stronger than on other notes, and stronger and weaker over several notes. The valves change the note | rule; the breathing muscles do not follow ten notes a second. The extra fifth belongs to the closer lips of the next row |
+| Lips in a trill | tuned to 563 Hz for C5 and D5 alike, and leaning towards each of the two by 4.5 % of that. The lean goes with the finger: it takes 30 ms, and its middle comes 10 ms before the new note. At rest the lips stand less than half as far apart as on other notes (0.45 times), and 1.3 times as much of them vibrates | chosen among settings by what the solve does after each change of note: both notes keep their high harmonics, and about 22 ms after the change each vibration is like the one before it again. In five passages that each hold one of the piece's trills, AI models that can hear put this setting nearer to the recording than the best of the others in 16 of 20 judgements |
 | Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
 | Unsteadiness | the breath wanders by 4 % (standard deviation) about what is asked for, between 0.5 and 4 times a second. So does the tension of the lips, and the player's ear takes three quarters of that out of the pitch. The jaw wanders by 16 % of its vibrato | choice. Healthy adults holding a constant force wander by 1.9 ± 0.5 %, usually below 5 % (Dideriksen and others, 2012, PMC3378401), nearly all of it below 4 to 5 Hz (Tracy, 2007, PMC2148254). No measurement of a trumpeter was found |
 | Tongue against the ridge | as hard as the breath behind it needs | rule |
@@ -167,21 +167,31 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 The four seats lie in a church of 13 by 34 by 12 m. The player stands on a bare wooden platform that reaches 4 m past the
 bell. The bell is 6 m from the wall behind the player, 1.5 m above the platform, and points down the nave, a little towards the floor. Its beam is the field of the solved bell in
 open air. The page opens in the first row, where the platform ends, 4 m in front of the bell. A closer pair of microphones stands 1.8 m
-from the bell, 16 and 28 degrees off its axis, and the third row is at 7 m. The fourth seat lies 45 degrees to the side, 2.6 m from the
+from the bell, 29 and 42 degrees off its axis, and the third row is at 7 m. The fourth seat lies 45 degrees to the side, 2.6 m from the
 bell. A trumpet sends its high harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The size of the church and the place of the listener are choices, made among declared rooms and places with the solved take held fixed.
 AI models that can hear chose between two of them at a time by their nearness to the recording, without knowing which was which. The
-recording's organ was laid under both at its own level for that test only, so that the gaps were filled as in the recording. The front
-pair in this church, with the player described above, was put nearer in 49 of 72 judgements than the third row of a church of 11 by 24
-by 9.5 m, with pews up to the player's feet and a player set for that place. The times, strengths and tongue strokes in the note list
-were read in the third row of the smaller church, and the vibrato was read again at the front pair.
+recording's organ was laid under both at its own level for that test only, so that the gaps were filled as in the recording. Each
+comparison took nine passages of eight seconds and four listeners. The first row of this church was the measure:
 
-The first row was then put nearer than the front pair in 23 of 36 judgements. In one of the nine passages, the repeated notes after
-56 s, all four judgements went to the front pair, where quick notes stand further apart.
+| Place set against the first row | Put nearer to the recording than the first row |
+|---|---|
+| 1.8 m from the bell, 36 degrees off its axis (the page's close seat) | 25 of 36, then 14 and 18 of 36 with two other takes |
+| the same place, without the platform under the player | 11 of 36 |
+| 1.8 m, 50 degrees, without the platform | 20 of 36 |
+| 1.8 m, 50 degrees | 5 of 36 |
+| 2.5 m, 35 degrees, the player 1.8 m from the side wall, without the platform | 17 of 36 |
+| 1.4 m, 60 degrees, in a church of 11 by 24 by 9.5 m | 12 of 36 |
+| 1.8 m, 21 degrees | 13 of 36 |
 
-The recording itself points to microphones close to the bell. Between 1.3 and 4 kHz a note there has fallen by 11.6 dB 45 ms after it
-stops, and by 14.3 dB after 75 ms. The front pair gives 12.2 and 13.2 dB, the first row 8.4 and 8.8.
+No place was put nearer than the first row in more than one test, so the page opens there. The first row did better on the fanfares and
+the close seat on the long notes. The times, strengths and tongue strokes in the
+note list were read in the third row of the smaller church, the vibrato at the place of the table's last line.
+
+The recording itself points to microphones close to the bell and beside it. A tenth of a second after a note stops, it has fallen by 7.0,
+10.5, 6.5 and 5.7 dB in the octaves around 600 Hz and 1.2, 2.4 and 4.8 kHz. The close seat gives 4.7, 8.0, 7.4 and 5.9 dB, the first row
+2.3, 5.6, 7.0 and 9.0.
 
 The walls are brick, the floor in front of the platform carries pews with people in them, and the ceiling is plaster on lath. Each
 absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
@@ -193,7 +203,7 @@ floor. These depths are choices. A surface of two levels returns two arrivals in
 church follows both: the mirrored paths one by one, the scattered ones as rays. For the scattered part the energy is computed, and the
 fine detail of the wave is not.
 
-Two microphones stand at each seat, 42 cm apart in front, 41 to the side, 50 in the first row and 60 in the third. The table gives the
+Two microphones stand at each seat, 42 cm apart close by, 41 to the side, 50 in the first row and 60 in the third. The table gives the
 time in which the sound falls by 60 dB, and how much weaker the first 5 ms are than everything that follows. They hold the straight
 sound from the bell and the platform's first echo. Two values are those of the two microphones, and a minus sign means that the first
 5 ms are the stronger. The recording falls at about 31 dB a second, which is 1.9 s for 60 dB. All seats share one gain, so the third row
@@ -201,7 +211,7 @@ is quieter.
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| In front, 1.8 m | 3.1 and 3.0 s | 2.1 and 2.2 s | 1.1 and 1.3 s | −7.9 and −5.5 dB |
+| Close by, 1.8 m | 3.0 and 2.9 s | 2.2 and 2.3 s | 1.4 and 1.8 s | −4.2 and −1.0 dB |
 | To the side, 2.6 m | 3.1 and 3.0 s | 2.3 and 2.4 s | 1.8 and 2.1 s | −1.0 and 0.8 dB |
 | First row, 4 m | 3.1 s | 2.4 s | 1.5 s | −2.4 dB |
 | Third row, 7 m | 2.8 and 3.0 s | 2.5 and 2.4 s | 1.7 s | 1.4 and 1.5 dB |
@@ -228,14 +238,14 @@ that time: the lungs have to press and the tongue has to move.
 
 ## What still differs from a trumpet
 
-An AI model that can hear compared this performance with the recording in three separate sessions, eight seconds at a time. No person has
-judged it yet. The model names these differences:
+An AI model that can hear compared this performance with the recording, eight seconds at a time. No person has judged it yet. The model
+names these differences, the most audible first:
 
-- The tone keeps a hard, slightly reedy core. The trumpeter can let a note ring on and take the bite out of it.
-- Short tongued notes begin too much alike, with a hard "da". The trumpeter often gives a softer "du", and weighs the notes of one
-  figure differently.
-- The trill sounds like two notes switched to and fro. The trumpeter carries one sound through the changes, and some of its notes barely
-  speak.
-- On held notes the trumpeter's vibrato and colour develop as the note goes on. Here they change less, or too regularly.
-- Some quick low notes speak late or with a small grunt.
-- The leaps to the highest notes begin with a hard point.
+- Notes arrive square and fully formed. Each of the trumpeter's strong notes opens with a short flare of brass and then settles.
+- The trill sounds like a string of separate notes. The trumpeter rolls through it on one stream of air, and the turn at its end
+  springs out of it. Here the turn seems to begin again.
+- Held notes keep one colour and one strength. The trumpeter's grow, shimmer unevenly and ease away.
+- The tone is thinner and plainer than the recorded trumpet's, most of all on the first calls and the last note.
+- In the first row the echo seems to belong to another place than the horn.
+- Notes end too much alike.
+- In quick runs some low notes speak late, and a leap upward can squeak.

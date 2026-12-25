@@ -33,7 +33,7 @@ const PHRASES:plot.Phrase[]=[
   {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.08,name:"Call again"},{at:55.12,end:61.05,name:"Running notes"},{at:61.1,end:65.68,name:"Slur up to F"},
   {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
 ];
-const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"In front",r:1.81,angle:.35},beside:{name:"To the side",r:2.62,angle:.78},first:{name:"First row",r:4.02,angle:0},third:{name:"Third row",r:7.03,angle:-.016}};
+const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.80,angle:.625},beside:{name:"To the side",r:2.62,angle:.78},first:{name:"First row",r:4.02,angle:0},third:{name:"Third row",r:7.03,angle:-.016}};
 const MODELS:Record<string,string>={
   silver:"Silver-plated brass, solved in air that behaves as air does.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
