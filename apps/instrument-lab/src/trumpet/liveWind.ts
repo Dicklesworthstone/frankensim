@@ -4,6 +4,7 @@
 //
 // The engine's own frames are the clock. A key takes effect a fixed time after it was pressed, the
 // length of the queue, whatever block is being solved: two keys 11 ms apart are heard 11 ms apart.
+import {RingWriter} from '../live/ring'
 import {LivePlayer, BLOCK, DRIVES, FULL_SCALE_PA, LIMBS, PICTURE, PROBES, RATE, SNAP, STILL, type Ask} from './livePlayer'
 
 type Engine = {
@@ -16,7 +17,7 @@ type Engine = {
 export type Gesture =
   | {press: Ask} | {release: true} | {strength: number} | {bend: number} | {vibrato: number} | {open: number}
 /** `linear`: air in which every pressure travels at one speed. */
-type Start = {module: WebAssembly.Module, card: string, linear: boolean, sink: MessagePort}
+type Start = {module: WebAssembly.Module, card: string, linear: boolean, sink: MessagePort | SharedArrayBuffer}
 export type ToWind =
   | {start: Start}
   /** Places in the tube to look at, by the engine's numbers, and how many ways its wall moves. */
@@ -38,12 +39,15 @@ export type FromWind =
 /** One picture, from engine frame `frame` on. `air` holds the watched places in Pa and then the wall in nm, every `SNAP` frames. */
 export type Seen = {frame: number, probes: Float32Array, air: Int16Array, body: Float32Array, drive: Float32Array}
 
-const LEAST = 3 * BLOCK, MOST = 32 * BLOCK
+// 19 ms, because a Worker of Firefox is now and then held up for 10. A browser that has no use for them gives them back after a phrase.
+const FIRST = 7 * BLOCK, MOST = 32 * BLOCK
 const worker = self as unknown as {postMessage(data: FromWind, transfer?: Transferable[]): void}
 
-let engine: Engine | undefined, sink: MessagePort | undefined, nodes = 0, walls = 0
+// Where the sound goes: into memory shared with the sound thread, or to it by messages where a page may not share memory.
+let engine: Engine | undefined, ring: RingWriter | undefined, sink: MessagePort | undefined, nodes = 0, walls = 0
 let player = new LivePlayer()
-let queue = LEAST           // frames kept ready; one more block after every gap, never fewer again
+let queue = FIRST           // frames kept ready: one more block after every gap, fewer again when a phrase left some over
+let spare = MOST            // fewest frames that were still waiting in shared memory in this epoch
 let sent = 0                // frames given to the sink in this epoch
 let before = 0              // engine frames of earlier epochs
 let received = 0            // the sink's count when this epoch began
@@ -79,7 +83,11 @@ function block(x: Engine) {
   const wide = nodes + walls, air = new Int16Array(BLOCK / SNAP * wide), noted = held(Float32Array, x, x.seen(), air.length)
   for (let i = 0; i < air.length; i++) air[i] = Math.max(-32767, Math.min(32767, Math.round(i % wide < nodes ? noted[i]! : 1000 * noted[i]!)))
   picture.push({probes: out, air})
-  if (awake) { sink!.postMessage({type: 'audio', channels: [sound]}, [sound.buffer]); sent += BLOCK }
+  if (awake) {
+    if (ring) ring.write(sound)
+    else sink!.postMessage({type: 'audio', channels: [sound]}, [sound.buffer])
+    sent += BLOCK
+  }
   if (picture.length * BLOCK < PICTURE) return
   const probes = new Float32Array(PICTURE * PROBES), whole = new Int16Array(PICTURE / SNAP * wide)
   picture.forEach((p, i) => { probes.set(p.probes, i * p.probes.length); whole.set(p.air, i * p.air.length) })
@@ -102,10 +110,14 @@ function fill(waiting: number) {
 /** Begin again with a key pressed at `time`. Until the sink says where it is, the first frame is taken to sound after a full queue. */
 function wake(time: number) {
   if (!engine || awake) return
-  awake = true; epoch++; gaps = 0
+  // Give up half of what was never needed beyond two blocks. Reports by message come too late to tell.
+  if (ring && spare < MOST) queue -= BLOCK * Math.max(0, Math.floor(spare / (2 * BLOCK)) - 1)
+  awake = true; epoch++; gaps = 0; spare = MOST
   before = player.now; sent = 0; picture = []
   playing = {frame: before, at: Math.round(time * RATE) + queue + 2 * BLOCK}
-  sink!.postMessage({type: 'flush', epoch, primeFrames: queue})
+  // The key itself is still on its way when its strength wakes the engine: the first turn comes after it.
+  if (ring) { ring.hold(); setTimeout(turn) }
+  else sink!.postMessage({type: 'flush', epoch, primeFrames: queue})
   tellTime(playing)
 }
 
@@ -119,9 +131,25 @@ type Level = {type: string, epoch: number, queuedFrames: number, receivedFrames:
 function level(l: Level) {
   if (l.type !== 'level' || !awake || l.epoch !== epoch) return
   if (!sent) received = l.receivedFrames
-  if (l.playedFrames) playing = {frame: before + l.playedFrames, at: l.currentFrame + BLOCK}
-  if (l.underruns > gaps) { gaps = l.underruns; queue = Math.min(MOST, queue + BLOCK) }
-  fill(l.queuedFrames + sent - (l.receivedFrames - received))
+  heard(l.queuedFrames + sent - (l.receivedFrames - received), l.playedFrames, l.currentFrame + BLOCK, l.underruns)
+}
+
+function turn() {
+  if (!ring || !awake) return
+  try {
+    const {waiting, played, at, late} = ring.look()
+    if (played) spare = Math.min(spare, waiting)
+    heard(waiting, played, at, late)
+    // A block's wake-up may itself be late, so 4 ms are the longest rest.
+    if (awake) { ring.play(); void ring.next(4).then(turn) } else ring.drain()
+  } catch (e) { failed(e) }
+}
+
+/** How the sound gets on: frames not played yet, frames played in this epoch, the context's frame after them, blocks that came too late. */
+function heard(waiting: number, played: number, at: number, late: number) {
+  if (played) playing = {frame: before + played, at}
+  if (late > gaps) { gaps = late; queue = Math.min(MOST, queue + BLOCK) }
+  fill(waiting)
   if (playing && player.now % (32 * BLOCK) < BLOCK) tellTime(playing)
   // Nothing sounds and nothing is planned: let the processor rest until the next key.
   if (player.idle && player.now - before > RATE && Math.abs(last[0] - last[1]) < 1e-3) {
@@ -136,7 +164,7 @@ function frameOf(time: number) {
   return playing.frame + Math.round(time * RATE) - playing.at + queue + 2 * BLOCK
 }
 
-function start({module, card, linear, sink: port}: Start) {
+function start({module, card, linear, sink: to}: Start) {
   const x = new WebAssembly.Instance(module, {}).exports as unknown as Engine
   const text = new TextEncoder().encode(card)
   held(Uint8Array, x, x.text(text.length), text.length).set(text)
@@ -149,8 +177,11 @@ function start({module, card, linear, sink: port}: Start) {
   const solve_ms = (performance.now() - from) / 75
   const head = held(Float64Array, x, x.places(), 1)[0]!
   const places = held(Float64Array, x, x.places(), 1 + 2 * head).slice(1)
-  engine = x; sink = port; awake = false; queue = LEAST; spent.length = 0; last = [0, 0]; full = 0; nodes = walls = 0
-  port.onmessage = ({data}: MessageEvent<Level>) => { try { level(data) } catch (e) { failed(e) } }
+  engine = x; awake = false; queue = FIRST; spent.length = 0; last = [0, 0]; full = 0; nodes = walls = 0
+  if (to instanceof MessagePort) {
+    sink = to
+    to.onmessage = ({data}: MessageEvent<Level>) => { try { level(data) } catch (e) { failed(e) } }
+  } else ring = new RingWriter(to)
   worker.postMessage({ready: {places, solve_ms}})
 }
 

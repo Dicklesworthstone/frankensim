@@ -1,6 +1,7 @@
 // Play it yourself. Keys, mouse, touch and MIDI become gestures for the live trumpeter, whose Worker (liveWind.ts) runs
 // FrankenSim's engine. The bell's sound goes through the measured answer of the same church as the recital's.
-import {createLiveAudioContext,createLiveSink,type LiveSink} from "../live/liveAudio";
+import {createLiveAudioContext,createLiveSink} from "../live/liveAudio";
+import {createRingSink,mayShare} from "../live/ringSink";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
 import {monophonicMidi,type Held} from "../live/monophonicMidi";
@@ -41,7 +42,7 @@ export async function playLive(o:Setup){
   const context=createLiveAudioContext(),worker=new Worker(new URL("./liveWind.ts",import.meta.url),{type:"module"});
   const send=(data:ToWind,transfer:Transferable[]=[])=>worker.postMessage(data,transfer);
   const held=new Map<string,Held>(),lights=new Map<number,HTMLButtonElement>();
-  let take:LiveTake|undefined,sink:LiveSink|undefined,ready=false,done=false,failed=false,asleep=true;
+  let take:LiveTake|undefined,sink:{dispose():void}|undefined,ready=false,done=false,failed=false,asleep=true;
   let clock={frame:0,time:0,load:0,slowest_ms:0,queue_ms:0,gaps:0},sounding=-1,lit=-1,frozen=-1;
   let pending:{key:Held;until:number;up:boolean}|undefined;
   const told={strength:-1,bend:0,vibrato:0,open:0};
@@ -250,11 +251,13 @@ export async function playLive(o:Setup){
 
   try{
     void context.resume();
-    const made=createLiveSink(context,{channels:1,destination:inlet as AudioNode,levelEveryQuanta:2});
-    await Promise.all([sit(o.seat),made.then(s=>{sink=s;})]);
-    if(done||!sink)throw Error("Closed");
-    const port=sink.createProducerPort();
-    send({start:{module:o.module,card:o.card,linear:o.linear,sink:port}},[port]);
+    const engine={module:o.module,card:o.card,linear:o.linear};
+    let start=()=>{};
+    const made=mayShare()?createRingSink(context,inlet).then(s=>{sink=s;start=()=>send({start:{...engine,sink:s.memory}});}):
+      createLiveSink(context,{channels:1,destination:inlet,levelEveryQuanta:2}).then(s=>{sink=s;start=()=>{const port=s.createProducerPort();send({start:{...engine,sink:port}},[port]);};});
+    await Promise.all([sit(o.seat),made]);
+    if(done)throw Error("Closed");
+    start();
   }catch(e){fail(e);throw e;}
 
   return{

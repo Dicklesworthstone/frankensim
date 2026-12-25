@@ -35,7 +35,8 @@ await build({ root, configFile: false, base: "./", publicDir: false,
   plugins: [{ name: "share-card", transformIndexHtml: html => pictured ? html : html.replace(/^<meta (?:property="og|name="twitter):image.*\n/gm, "") }],
   build: { outDir: out, target: "es2022", rollupOptions: { input: join(root, "trumpet.html") } } });
 // The scripts carry their digests in their names, so a browser may keep them.
-writeFileSync(join(out, "../_headers"), "/trumpet/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n", { flag: "wx" });
+// With the other two the page may share memory between its threads (src/live/ring.ts).
+writeFileSync(join(out, "../_headers"), "/trumpet/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n/trumpet/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n", { flag: "wx" });
 put(join(out, "trumpet.html"), join(out, "index.html"));
 for (const id of models) mkdirSync(join(out, id));
 for (const name of [...Object.keys(files), ...parts]) put(join(takes, name), join(out, name));

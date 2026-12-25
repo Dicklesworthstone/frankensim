@@ -5,15 +5,81 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Worker as Thread } from "node:worker_threads";
 import { gunzipSync } from "node:zlib";
 import * as T from "three";
 import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
+import { RingReader, RingWriter, closeRing, ringMemory } from "../src/live/ring.ts";
 import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
 import { DRIVES, LIMBS, LivePlayer, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
 import { BODY, TIP } from "../src/trumpet/take.ts";
+
+test("G0 · the sound thread plays every frame that an engine wrote into shared memory, once and in order", () => {
+  const memory = ringMemory(), head = new Int32Array(memory, 0, 8), out = new Float32Array(128);
+  // The counts pass 2^31 on the way, as they do after half a day.
+  head[1] = head[4] = 2 ** 31 - 700;
+  const ring = new RingWriter(memory), sink = new RingReader(memory);
+  let wrote = 0, heard = 0, frame = 5000;
+  const write = n => ring.write(Float32Array.from({ length: n }, () => ++wrote));
+  const pull = n => {
+    const o = out.subarray(0, n), waiting = Math.min(n, wrote - heard);
+    assert.equal(sink.pull(o, frame), true); frame += n;
+    for (let i = 0; i < n; i++) assert.equal(o[i], i < waiting ? ++heard : 0);
+  };
+  ring.hold(); write(384);
+  assert.ok(sink.pull(out, frame) && out.every(x => x === 0) && ring.look().played === 0, "nothing sounds before play"); frame += 128;
+  ring.play();
+  for (let i = 0; i < 400; i++) { write([128, 83, 1, 172][i % 4]); pull([128, 128, 83, 45][i % 4]); }
+  assert.deepEqual(ring.look(), { waiting: wrote - heard, played: heard, at: frame, late: 0 });
+  assert.ok(head[1] < 0);
+  while (heard < wrote) pull(128);
+  const { late } = ring.look(); pull(128); pull(128);
+  assert.equal(ring.look().late, late + 2, "a block without sound is counted");
+  ring.drain(); pull(128); assert.equal(ring.look().late, late + 2, "silence after the end is not");
+  ring.hold(); assert.deepEqual([ring.look().played, ring.look().late], [0, 0]);
+  closeRing(memory); assert.equal(sink.pull(out, frame), false);
+});
+
+test("G4 · an engine slower than its sound still hears of a key let go", async () => {
+  const memory = ringMemory(), ring = new RingWriter(memory), sink = new RingReader(memory), out = new Float32Array(128);
+  let told = false;
+  ring.play(); ring.look();
+  // The sound goes on by a block while the engine solves, so there is no block to wait for any more.
+  sink.pull(out, 0);
+  setImmediate(() => { told = true; });
+  await ring.next(30);
+  assert.ok(told);
+});
+
+test("G4 · two threads: what the engine reads of the sound belongs together, and no frame is lost", async () => {
+  const memory = ringMemory(), ring = new RingWriter(memory), blocks = 40_000, name = i => 1 + i % 1e6;
+  // While nothing waits the context's frame stands still here, so that frames played and context frames differ by none or by one block.
+  const reader = new Thread(`import(process.argv[2]).then(({ RingReader }) => {
+    const { parentPort, workerData } = require("node:worker_threads"), sink = new RingReader(workerData.memory), out = new Float32Array(128);
+    let heard = 0, wrong = 0, frame = 0;
+    while (heard < workerData.frames) {
+      sink.pull(out, frame);
+      let n = 0;
+      while (n < 128 && out[n]) if (out[n++] !== 1 + heard++ % 1e6) wrong++;
+      if (n) frame += 128;
+    }
+    parentPort.postMessage({ wrong, heard });
+  })`, { eval: true, argv: [new URL("../src/live/ring.ts", import.meta.url).href], workerData: { memory, frames: blocks * 128 } });
+  const done = new Promise((yes, no) => { reader.once("message", yes); reader.once("error", no); });
+  ring.play();
+  let n = 0, torn = 0;
+  for (const end = Date.now() + 20_000; n < blocks && Date.now() < end;) {
+    const { waiting, played, at } = ring.look();
+    if (played && at - played !== 0 && at - played !== 128 || waiting < 0 || waiting > 4096) torn++;
+    if (waiting < 4096) { ring.write(Float32Array.from({ length: 128 }, (_, i) => name(n * 128 + i))); n++; }
+  }
+  if (n < blocks) await reader.terminate();
+  assert.equal(n, blocks, "the threads were too slow to tell");
+  assert.deepEqual({ torn, ...await done }, { torn: 0, wrong: 0, heard: blocks * 128 });
+});
 
 test("G1 · an engine's tone in an exhaust pipe is told apart into the wave that leaves and the one that returns", () => {
   // Any two waves, built from their own formula, in a pipe of 44 mm at 400 C; then the same pressures rounded to 15 Pa.
