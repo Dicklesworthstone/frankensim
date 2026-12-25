@@ -46,7 +46,7 @@ export async function playLive(o:Setup){
   const told={strength:-1,bend:0,vibrato:0,open:0};
   // One room at a time. A new seat fades in while the old one rings out.
   const inlet=context.createGain();
-  let room:{answer:ConvolverNode;out:GainNode}|undefined;
+  let room:{answer:ConvolverNode;out:GainNode}|undefined,seats=0;
 
   function fail(error:unknown){
     if(done||failed)return;
@@ -55,7 +55,7 @@ export async function playLive(o:Setup){
     o.report((error instanceof Error?error.message:String(error))+". Choose Play it yourself to try again.");
   }
   async function sit(seat:string){
-    const both=await o.room(seat);if(done)return;
+    const mine=++seats,both=await o.room(seat);if(done||mine!==seats)return;
     const n=both.length/2,buffer=context.createBuffer(2,n,RATE);
     buffer.copyToChannel(both.subarray(0,n),0);buffer.copyToChannel(both.subarray(n),1);
     const answer=new ConvolverNode(context,{disableNormalization:true,buffer}),out=context.createGain(),now=context.currentTime;
@@ -183,7 +183,7 @@ export async function playLive(o:Setup){
     b.onpointerup=e=>lift("p"+e.pointerId,e.timeStamp);
     b.onpointercancel=b.onlostpointercapture=e=>lift("p"+e.pointerId);
     // A screen reader or a switch presses without a pointer: a short note.
-    b.onclick=e=>{if(e.detail===0&&!held.has("focus")){press("access",note);setTimeout(()=>lift("access"),350);}};
+    b.onclick=e=>{if(e.detail===0&&!held.has("focus")){const id="a"+e.timeStamp;press(id,note);setTimeout(()=>lift(id),350);}};
     o.keys.append(b);lights.set(note,b);
   });
   o.keys.style.setProperty("--whites",String(whites));

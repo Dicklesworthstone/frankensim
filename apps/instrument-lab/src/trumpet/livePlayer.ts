@@ -66,6 +66,7 @@ const VALVE = { down: 14.5, up: 20.2 }   // ms from the order until the piston i
 const GLIDE = 50, LEAD = 8       // ms the lips take from note to note in a slur, and by which their middle comes before the pistons'
 const READY = 18                 // ms the breath needs behind the closed tongue
 const SPENT = 60, TURN = 15      // ms in which the breath ends a note, and in which breathing in turns to blowing
+const TAP = 5                    // ms from the tongue's release until the breath may end the shortest note
 const SLUR_AIR = .55              // part of its breath a slur keeps while the lips move: 1 of 384 slurs then misses its note, with all of it 5
 // Vibrato of the jaw: the part of the lips' tension that it moves, 2 to 3 cents of pitch for each hundredth on the solved
 // trumpet, and the breath that gives way against it, so that the sound does not brighten as the pitch climbs.
@@ -148,8 +149,8 @@ export class LivePlayer {
   /** How full the engine's lungs are, 0 to 1. The player breathes when no key is down. */
   filled(part: number) { this.lungs = part }
 
-  /** Nothing sounding, nothing planned. */
-  get idle() { return this.note < 0 && !this.events.length && this.now - this.ended > ms(400) }
+  /** Nothing sounding, nothing planned, and no breath half drawn. */
+  get idle() { return this.note < 0 && !this.events.length && !this.drawing && this.now - this.ended > ms(400) }
 
   private blow(note: number) {
     const loud = SPREAD[1], soft = SPREAD[0] + THIN * Math.min(1, Math.max(0, (note - 74) / 5))
@@ -186,7 +187,8 @@ export class LivePlayer {
     const force = this.blow(ask.note)
     for (const h of [this.breath, this.gate, this.lips, this.gap, this.mass, this.front]) h.forget(t)
     this.note = ask.note
-    if (sounding && !ask.tongued) {
+    // While the tongue still holds the breath back there is no buzz to slur from: the newer key takes over the start.
+    if (sounding && !ask.tongued && t > this.since) {
       // One breath, one buzz: the lips' glide passes its middle just before the pistons do, and stops at the new note.
       const a = t + Math.max(0, ms(hand || GLIDE / 2) - ms(GLIDE) / 2 - ms(LEAD)), b = a + ms(GLIDE)
       for (const [h, v] of [[this.gap, gap], [this.mass, mass], [this.front, front]] as const) h.go(v, a, b)
@@ -214,6 +216,8 @@ export class LivePlayer {
 
   private end(t: number) {
     if (this.note < 0) return
+    // A key let go before the tongue is still sounds: the stroke it began is carried through.
+    t = Math.max(t, this.since + ms(TAP))
     this.note = -1; this.ended = t
     for (const h of [this.breath, this.gate]) h.forget(t)
     // The breath, not the tongue, ends a note. Then the tongue goes up and waits for the next.

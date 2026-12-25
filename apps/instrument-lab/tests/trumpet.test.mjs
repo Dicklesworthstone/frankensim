@@ -10,7 +10,7 @@ import * as T from "three";
 import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
 import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
-import { DRIVES, LIMBS, PICTURE, PROBES, RATE, SNAP } from "../src/trumpet/livePlayer.ts";
+import { DRIVES, LIMBS, LivePlayer, PICTURE, PROBES, RATE, ROW, SNAP } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
 import { TIP } from "../src/trumpet/take.ts";
@@ -131,6 +131,26 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
   take.add(picture(frame + 10 * PICTURE));
   assert.equal(take.history(TIP.gap, frame + 10 * PICTURE + 5, 10), undefined);
   assert.equal(take.vibration(frame + 11 * PICTURE - 1), undefined);
+});
+
+test("G3 · however close two keys fall, the newer one is blown, and no tap is lost", () => {
+  // The body's orders alone: 48 frames to a row, breath in Pa, tongue 0 open to 1 shut, then the pistons 3, 2, 1.
+  const at = t => 9600 + Math.round(48 * t), press = (note, tongued) => ({ press: { note, strength: .6, tongued } });
+  const play = (events, ms) => {
+    const player = new LivePlayer(); player.rows(9600);
+    for (const [t, e] of events) player.tell({ at: at(t), ...e });
+    const flat = player.rows(48 * ms), rows = []; for (let i = 0; i < flat.length; i += ROW) rows.push(flat.slice(i, i + ROW));
+    return { rows, player, blown: rows.reduce((s, [n, breath, tongue]) => s + (breath > 1000 && tongue < .5 ? n / 48 : 0), 0) };
+  };
+  for (const tongued of [false, true]) for (const before of [[], [[-150, press(67, true)]]]) for (let gap = 0; gap <= 80; gap += 1) {
+    const { rows, blown } = play([...before.map(([t, e]) => [t + 150, e]), [150, press(70, tongued)], [150 + gap, press(76, tongued)]], 700), last = rows.at(-1);
+    assert.ok(last[1] > 4000 && last[2] < .01, `a key ${gap} ms later, ${tongued ? "tongued" : "slurred"}: breath ${last[1]}, tongue ${last[2]}`);
+    assert.deepEqual(last.slice(9, 12), [0, 1, 0], "the newer key's valves"); assert.ok(blown > 350, `${blown} ms`);
+  }
+  for (let tap = 0; tap <= 40; tap += 1) assert.ok(play([[5, press(70, true)], [5 + tap, { release: true }]], 300).blown > 15, `a tap of ${tap} ms is silent`);
+  // With empty lungs the player is awake until they are full again.
+  const { player } = play([[5, press(70, true)], [400, { release: true }]], 500); player.filled(.6);
+  player.rows(48000); assert.equal(player.idle, false); player.filled(.99); player.rows(4800); assert.equal(player.idle, true);
 });
 
 test("G1 · the places shown reach both ends of every duct", () => {

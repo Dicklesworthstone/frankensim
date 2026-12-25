@@ -167,10 +167,12 @@ async function goLive(){
     const [{playLive},module,card]=await Promise.all([import("./trumpet/live"),
       bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>liveCard(new TextDecoder().decode(b)))]);
     if(mine!==session)return;
-    const made=await playLive({bore,like,card,module,linear:id==="linear",room,seat:pick("liveSeat").value,keys:el("keys"),status:el("liveStatus"),midi:btn("midi"),midiStatus:el("midiStatus"),
+    const seat=pick("liveSeat").value,made=await playLive({bore,like,card,module,linear:id==="linear",room,seat,keys:el("keys"),status:el("liveStatus"),midi:btn("midi"),midiStatus:el("midiStatus"),
       breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),report:s=>{if(mine===session){leaveLive();say(s);}}});
     if(mine!==session){made.close();return;}
     live=made;refresh();
+    // Another seat may have been chosen while the engine opened.
+    if(pick("liveSeat").value!==seat)void made.sit(pick("liveSeat").value);
     const board=el("keys");board.scrollLeft=7*board.scrollWidth/18;
   }catch(e){if(mine===session){leaveLive();fail(e);btn("retry").hidden=true;}}
 }
@@ -323,7 +325,7 @@ function draw(ms:number){
   const sounding=hi-lo>.03&&(!!recent||v.peak>150),t=cursor/RATE,note=take.score.find(n=>t>=n[0]&&t<n[1]+.02);
   aside(p,d,v,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
-  const [c,w,h]=plot.pen(sheet("ink")),seat=pick("seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
+  const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
   if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor?58:0,
     player:view==="player"?"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
   if(panel&&body&&limb(view)){
@@ -428,7 +430,7 @@ function wire(){
   const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
   el("modes").hidden=el("liveNote").hidden=!playable;
   btn("toLive").onclick=()=>{if(!playsLive)void goLive();};btn("toPiece").onclick=leaveLive;
-  pick("liveSeat").onchange=()=>void live?.sit(pick("liveSeat").value);
+  pick("liveSeat").onchange=()=>{void live?.sit(pick("liveSeat").value);refresh();};
   btn("liveTongue").onclick=e=>live?.tongue(e.timeStamp);btn("freeze").onclick=()=>hold(!live?.frozen);
   box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};
   const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});};

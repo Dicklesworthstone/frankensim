@@ -311,13 +311,13 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   const L=bore.total,draw=(sgn:number)=>{for(let x=L-520;x<=L;x+=4){const px=x0+(x-L)/1000*k,py=y0-sgn*radiusAt(bore.chain,x)/1000*k;if(x===L-520)c.moveTo(px,py);else c.lineTo(px,py);}};
   c.beginPath();draw(1);for(let x=L;x>=L-520;x-=4)c.lineTo(x0+(x-L)/1000*k,y0+radiusAt(bore.chain,x)/1000*k);c.closePath();c.fillStyle="#241c28";c.fill();
   for(const g of [1,-1])line(c,ink.metal,3,()=>draw(g));
-  // A seat outside the picture stands at its edge, and those that lie nearly in line are kept apart far enough to be read.
-  let last=-1e9;
+  // A seat outside the picture stands at its edge, and those that lie nearly in line are kept apart far enough to be read. Of two at the lower edge the nearer one has its name on the right.
+  let last=-1e9,below=0;
   for(const z of [...seats].sort((a,b)=>a.angle-b.angle)){
     const S=sin(z.angle),r=min(z.r,reach*.955,S>0?(h-46-y0)/(S*k):S<0?(y0-120)/(-S*k):reach),out=z.r>r*1.02,x=x0+r*cos(z.angle)*k,y=out&&S<.4?max(last+27,y0+r*S*k):y0+r*S*k;
     last=y;
     c.beginPath();c.arc(x,y,6,0,TAU);c.fillStyle=z.on?ink.brass:"#17121acc";c.fill();line(c,ink.brass,1.6,()=>c.arc(x,y,6,0,TAU));
-    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(out?S>.4?" ↘":" →":""),x-11,y-13,ink.text,12,out?"right":"center");c.shadowBlur=0;
+    c.shadowColor="#120d15";c.shadowBlur=5;const beside=out&&S>.4&&!below++;text(c,z.name+(out?S>.4?" ↘":" →":""),beside?x+11:x-11,y-13,ink.text,12,beside?"left":out?"right":"center");c.shadowBlur=0;
   }
   const ruler=.5*k;line(c,ink.text,1.5,()=>{c.moveTo(w-24-ruler,h-22);c.lineTo(w-24,h-22);});text(c,"50 cm",w-24-ruler/2,h-33,ink.text,11,"center");
   return top;
