@@ -67,7 +67,7 @@ function lessonFor(v:View,p:Piece,gold=false,rim=false){
   }
   if(v==="energy"&&/^(hihat|crash|ride|splash)$/.test(p))return "Bronze loses little inside itself, so a free cymbal rings on. How fast it fades by itself is an estimate put into the solve, heat and sound together. What empties a hi-hat at once is the foot: the pressed edges rub and knock the motion out of each other.";
   if(v==="spectrum"&&!/^(kettle|bongo)/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The kick holds the bottom and the tom sings one note above it. The snare’s wires and the cymbals have no note: they spread each stroke over thousands of weak partials, far up to the right.";
-  return views[v][3].replace("The stick","The "+tool(p));
+  return views[v][3].replace(/\bstick\b/g,tool(p));
 }
 const symbols:Record<View,string>={
   player:"M4 12V7a1.5 1.5 0 0 1 3 0v5-8a1.5 1.5 0 0 1 3 0v8-9a1.5 1.5 0 0 1 3 0v9-7a1.5 1.5 0 0 1 3 0v9l2-3q3-2 3 1l-4 7q-1 3-7 3t-6-6Z",
@@ -236,7 +236,10 @@ const hollow=(p:Piece)=>!/hihat|crash|ride|splash/.test(p);
 function adaptShape(p:Piece){
   if(typeof shape==="number"||!hollow(p))shape=-1;
 }
+/** A drum can ring in a take without a stroke of its own. */
+const hasStroke=(p:Piece)=>!!take()?.meta.strokes.some(s=>s.piece===p);
 function shows(v:View,p:Piece){
+  if(v==="strike"&&!hasStroke(p))return false;
   if(v==="wires")return p==="snare";
   if(v==="pedal")return p==="hihat";
   return v!=="air"||hollow(p);
@@ -293,10 +296,12 @@ function tools(){
   if(!transport)return;
   for(const [k,b] of viewButtons){b.hidden=!allowed(k);b.disabled=!!live;pressed(b,k===view);}
   const [,label,title]=views[view],m=transport.take.meta;
-  write("section",label);write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);write("lesson",lessonFor(view,piece,m.gold));
+  write("section",label);write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);
+  write("lesson",hasStroke(piece)||view!=="head"&&view!=="air"&&view!=="energy"?lessonFor(view,piece,m.gold):
+    "Nobody strikes this drum here. It rings because the others shake the air around it.");
   const box=byId("switches");box.replaceChildren();
   const add=(name:string,fn:()=>void,on?:boolean)=>{const b=document.createElement("button");b.textContent=name;b.onclick=fn;if(on!==undefined)pressed(b,on);box.append(b);return b;};
-  if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(view!=="air"||hollow(p.piece))
+  if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(shows(view,p.piece))
     add(names[p.piece],()=>{piece=p.piece;picked=undefined;adaptShape(piece);tools();invalidate();},piece===p.piece);
   if(view==="head"){
     const mo=motion()!,list=document.createElement("select"),at=current(transport.position()),share=mo.shares(at?mo.starts[at.n]!:0);
@@ -377,10 +382,23 @@ function facts(rows:[string,string,string?][]){
 function indentation(sole:Load):[string,string]{
   return ["Sole compression",(sole.motion[0]!+sole.motion[1]!).toFixed(2)+" mm"];
 }
+function airPlot(mo:Motion,sample:number,stroke:[string,string][]=[]){
+  plotted=underPlot(mo,sample);
+  write("plotName","Pressure just under the skin");write("plotValue",unit(mo.under(sample),"Pa"));facts(stroke);
+}
+function energyPlot(mo:Motion,sample:number){
+  plotted=readingPlot(mo,3,"J",sample,1.2);
+  const e=(k:number)=>mo.reading(2+k,sample);
+  write("plotName","Energy in the surfaces");write("plotValue",unit(e(1),"J"));
+  // Only the losses the solver books for this surface: a cymbal's own fading is one estimate, not booked by kind.
+  const kept:[string,number][]=[["Radiated so far",e(2)],["Turned to heat in it",e(3)],["Other damping",e(4)]];
+  facts([["Moving",unit(e(0),"J")],...kept.filter(([,x])=>x>0).map(([k,x]):[string,string]=>[k,unit(x,"J")])]);
+}
 function readout(sample:number){
   const t=transport!,s=current(sample),mo=view==="player"&&s?t.take.motions.get(s.piece):motion();
   plotted=null;
-  if(!mo||!s){surface("plot");facts([]);return;}
+  if(!mo||!s&&(view==="player"||hasStroke(piece))){surface("plot");facts([]);return;}
+  if(!s){if(view==="air")airPlot(mo,sample);else energyPlot(mo,sample);return;}
   const hit=mo.impact(s.n,sample),{first,second,third,start,force:f}=hit,peak=unit(hit.peak,"N");
   const peakName=third?"Peak at any pad":second?"Peak at either pad":"Peak force";
   const delay=(p:Stroke)=>((mo.starts[p.n]!-start)*1000/RATE).toFixed(2);
@@ -428,16 +446,9 @@ function readout(sample:number){
     write("plotName",view==="wires"?"Force of the wires on the head":"Force between the cymbals");write("plotValue",unit(mo.reading(0,sample),"N"));
     facts(view==="pedal"?[["Foot pulls with",unit(bearing(t.take,piece,sample/RATE),"N")],...stroke.slice(0,3)]:stroke);
   }else if(view==="air"){
-    plotted=underPlot(mo,sample);
-    write("plotName","Pressure just under the skin");write("plotValue",unit(mo.under(sample),"Pa"));facts(stroke);
-  }else if(view==="energy"){
-    plotted=readingPlot(mo,3,"J",sample,1.2);
-    const e=(k:number)=>mo.reading(2+k,sample);
-    write("plotName","Energy in the surfaces");write("plotValue",unit(e(1),"J"));
-    // Only the losses the solver books for this surface: a cymbal's own fading is one estimate, not booked by kind.
-    const kept:[string,number][]=[["Radiated so far",e(2)],["Turned to heat in it",e(3)],["Other damping",e(4)]];
-    facts([["Moving",unit(e(0),"J")],...kept.filter(([,x])=>x>0).map(([k,x]):[string,string]=>[k,unit(x,"J")])]);
-  }else{
+    airPlot(mo,sample,stroke);
+  }else if(view==="energy")energyPlot(mo,sample);
+  else{
     plotted=strikePlot(mo,first,sample);
     const t=third?"three fingers":second?"two fingers":s.limb==="thumb"?"thumb":tool(s.piece);
     write("plotName",t[0]!.toUpperCase()+t.slice(1)+" on "+said(s.piece));write("plotValue",unit(f,"N"));facts(stroke);
