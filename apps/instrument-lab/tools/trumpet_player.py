@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The declared trumpeter: a list of notes becomes orders to a body.
 
-    trumpet_player.py NOTES.tsv ORDERS.f64 [--seconds 80.6]
+    trumpet_player.py NOTES.tsv ORDERS.f64 [--seconds 80.6] [--metal gold]
 
 NOTES is data/instruments/phrases/trumpet-voluntary.tsv, whose columns the note
 beside it explains. ORDERS receives rows of 13 little-endian doubles for
@@ -121,10 +121,11 @@ SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, 1.2, 1.3
 ONE_BREATH = 0.06          # s over which the breath of a shake is one
 
 # --- Fingers ----------------------------------------------------------------
-# s from the order to the middle of a piston's travel, down and up: what
-# `Body::lag_s` gives for the finger and spring of this instrument. A player's
-# hand knows it and starts that much earlier.
-LAG = (0.0145, 0.02025)
+# s from the order to the middle of a piston's travel, down and up, by the metal
+# of the pistons: the finger of fs-biomech rehearsed on the `button` record of
+# recital.txt and of recital-gold.txt. A player's hand knows its instrument and
+# starts that much earlier.
+LAG = {"brass": (0.0145, 0.02025), "gold": (0.01625, 0.02475)}
 SPREAD = 0.001             # s by which the way down is ordered before the way up
 
 # --- Unsteadiness and vibrato -----------------------------------------------
@@ -401,16 +402,16 @@ def lips(t, notes):
     return courses
 
 
-def strokes(notes):
+def strokes(notes, metal):
     """(s, piston, down) for each order to a finger: in the gap before the
     note, if there is one, and as much earlier as the finger is slow."""
-    orders, down = [], set()
+    orders, down, (falls, rises) = [], set(), LAG[metal]
     for n in notes:
         need = set(CHART[n["name"]][0])
         lead = 0.0 if n["how"] == "S" else min(0.060, max(0.004, 0.6 * n["gap"]))
         for v in sorted(need ^ down):
             press = v in need
-            early = LAG[0] + SPREAD if press else LAG[1] - SPREAD
+            early = falls + SPREAD if press else rises - SPREAD
             orders.append((n["on"] - lead - early, int(v), press))
         down = need
     return orders
@@ -439,7 +440,7 @@ def vibrato(t, notes):
     return beat
 
 
-def play(notes, seconds):
+def play(notes, seconds, metal="brass"):
     """What the player asks for: times each millisecond, the courses of all
     orders but the fingers', and the fingers' strokes."""
     t = np.arange(int(round(seconds * 1000)) + 1) / 1000
@@ -470,7 +471,7 @@ def play(notes, seconds):
         (1 - np.clip(lowered, 0, 1)) * (1 - down), nose, np.full_like(t, GLOTTIS),
         mass, mass * (2 * np.pi * pitch) ** 2, reach, gap,
     ], 1)
-    return t, courses, strokes(notes)
+    return t, courses, strokes(notes, metal)
 
 
 def rows(courses, orders):
@@ -500,8 +501,9 @@ def main():
     parser.add_argument("notes", type=Path)
     parser.add_argument("orders", type=Path)
     parser.add_argument("--seconds", type=float, default=80.6)
+    parser.add_argument("--metal", choices=LAG, default="brass")
     args = parser.parse_args()
-    _, courses, fingers = play(read(args.notes), args.seconds)
+    _, courses, fingers = play(read(args.notes), args.seconds, args.metal)
     table = rows(courses, fingers)
     with args.orders.open("xb") as file:
         file.write(table.astype("<f8").tobytes())

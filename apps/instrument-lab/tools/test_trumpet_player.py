@@ -39,13 +39,22 @@ class Orders(unittest.TestCase):
     def test_each_note_finds_its_fingers_down_and_its_tongue_lowered(self):
         wanted = {1: [], 2: [], 3: []}
         for at, piston, press in self.strokes:
-            wanted[piston].append((at + player.LAG[0 if press else 1], press))
+            wanted[piston].append((at + player.LAG["brass"][0 if press else 1], press))
         for n in self.timed:
             middle = (n["on"] + n["stop"]) / 2
             down = "".join(str(v) for v in (1, 2, 3) if [p for a, p in wanted[v] if a <= middle][-1:] == [True])
             self.assertEqual(down, player.CHART[n["name"]][0], n["on"])
             self.assertLess(self.at(n["on"] + 0.012, 1), 0.02, n["on"])
             self.assertGreater(self.at(n["on"], 0), 1500, n["on"])
+
+    def test_heavier_pistons_are_sent_off_earlier_and_nothing_else_changes(self):
+        _, courses, strokes = player.play(self.notes, SECONDS, "gold")
+        np.testing.assert_array_equal(courses, self.courses)
+        self.assertEqual([s[1:] for s in strokes], [s[1:] for s in self.strokes])
+        for (gold, _, press), (brass, _, _) in zip(strokes, self.strokes):
+            slow, quick = (player.LAG[metal][0 if press else 1] for metal in ("gold", "brass"))
+            self.assertGreater(slow, quick)
+            self.assertAlmostEqual(gold + slow, brass + quick, places=12)
 
     def test_no_breath_is_drawn_while_a_note_sounds(self):
         drawing = self.courses[:, 0] < 0
