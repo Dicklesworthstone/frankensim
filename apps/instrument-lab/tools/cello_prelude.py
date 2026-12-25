@@ -14,7 +14,7 @@ import cello_shell as shell
 from elastic_alloy import axial_load, fibre_section
 from enclosed_fluid import cylinder_impedance
 from modal_response import cube_directions, oriented_images, specular_receivers
-from occupied_room import WIGMORE, port_response
+from occupied_room import WORCESTER, port_response
 from room_boundary import diffuse_wall, paths
 from cello_alloy import composed_gold as yellow_gold, shielded_effusivity
 
@@ -202,9 +202,16 @@ PHRASING = np.array([
 
 
 # Alternate readings in the reference performance. Keep the source
-# edition intact. Keys are measure and sixteenth offset, before fingering.
-READINGS = {(29,0):46, (32,10):44, (32,12):48, (32,14):41,
-            (35,2):58, (35,4):56, (35,6):52}
+# edition intact. Keys are measure, sixteenth offset and the printed pitch.
+READINGS = {(29,0,36):46, (32,10,48):44, (32,12,53):48, (32,14,44):41,
+            (35,2,56):58, (35,4,53):56, (35,6,48):52, (59,0,44):45}
+
+# How long the bow stays on the lower pair of a chord before it crosses to the
+# upper notes, in ms, read from the same performance: the two moments where
+# the partials of the upper note rise and those of the lower one fall.
+ROLLS = {(59,0):990, (60,0):700, (60,8):380, (61,0):480, (80,0):840, (91,0):1200}
+# The low B flat under the last trill is struck and left. The trill goes on alone.
+STRUCK = {(81,8,46):680}
 
 
 # An alternate reading, transcribed by ear from Ma (see bwv1010.md).
@@ -233,17 +240,21 @@ OPENING = (
 # bar to the last. For each of the eight: hair speed against the phrase,
 # the share of it reached by the first pull, where in the note the draw is
 # fastest, the share left at the change, and the length of that first pull
-# in string periods. The low note opens slowly and grows, the leap to the
-# top speaks sooner, and the notes between keep moving.
+# in string periods. A thick string takes longest to speak, so the bow draws
+# the low note over half its speed within seven periods. The leap to the top
+# opens out, and the notes between keep moving. Where in a note the draw is
+# fastest follows the recording's loudness inside that note, averaged over
+# the 35 louder and the 35 softer bars.
 FIGURE = np.array([
     # A statement. The bass takes over the sound of the note before it and
     # relaxes, the top note opens out, the notes between keep the bow
     # moving, and the last broadens into the next bar.
-    [( .62, .36, .44, .72, 13.), (1.06, .40, .56, .92, 13.), (1.00, .84, .30, .96, 10.), ( .96, .80, .60, .98, 10.),
-     (1.02, .84, .45, .98, 10.), ( .98, .84, .35, .96, 10.), (1.03, .84, .55, .97, 10.), (1.16, .70, .62, .96, 10.)],
-    # Its answer. Lighter consonants and hardly any swell.
-    [( .60, .42, .40, .72, 13.), (1.01, .48, .46, .91, 14.), ( .96, .88, .20, .97, 11.), ( .94, .86, .55, .98, 11.),
-     ( .99, .86, .50, .98, 11.), ( .95, .88, .25, .94, 11.), (1.00, .86, .55, .96, 11.), (1.14, .74, .60, .96, 11.)],
+    [( .62, .55, .62, .86,  7.), ( .99, .62, .45, .90, 13.), (1.00, .84, .30, .96, 10.), ( .96, .80, .60, .98, 10.),
+     (1.04, .92, .30, .86, 10.), ( .98, .84, .35, .96, 10.), (1.03, .84, .55, .97, 10.), (1.16, .70, .62, .96, 10.)],
+    # Its answer. Lighter consonants, and the bow gathers speed through most
+    # of each note into the next.
+    [( .60, .62, .75, .90,  7.), (1.04, .62, .75, .96, 14.), (1.09, .70, .85, .99, 11.), (1.01, .76, .82, .97, 11.),
+     ( .99, .86, .50, .98, 11.), (1.06, .68, .82, .97, 11.), (1.00, .86, .55, .96, 11.), (1.17, .74, .75, .94, 11.)],
 ])
 # The movement opens from silence, so its first bass is drawn out of nothing.
 FIRST = (.70, .20, .52, .74, 12.)
@@ -294,6 +305,17 @@ def clock():
     rows = (line.split("\t") for line in CLOCK.read_text().splitlines() if not line.startswith("#"))
     return {int(bar): {int(pos): int(t) for pos, t in (x.split(":") for x in begins.split())}
             for bar, begins in rows}
+
+
+# The last chord. In the recording the bow draws the bass pair for 1.2 s,
+# swells into the crossing, sinks at once on the upper pair, swells again and
+# leaves the string 2.8 s into the bar. The two stopped notes fall steadily for
+# another 1.9 s and then drop by 15 dB in .4 s, where the hand lets go.
+# Times in ms from the start of the bar. Leave the hall time to fall silent.
+LIFT, HELD = 2800, 1900
+CLOSING = (200, 260, 1000, 1250, 1450, 1620, 2050, 2250, 2420, 2530, 2720, 2800), \
+          (1.6, 1.15, 1.15, 1.5, 1.25, .7, .7, 1., 1., 1.33, 2.1, 2.1)
+AFTER = 1450, 2600                    # ms from the last bar line to the end, exercise and recital
 
 
 def score(bars=91, *, recital=False):
@@ -375,7 +397,7 @@ def score(bars=91, *, recital=False):
         chords = {}
         for part in events.split():
             pos, length, pitch = map(int, part.split(":"))
-            pitch = READINGS.get((bar,pos),pitch)
+            pitch = READINGS.get((bar,pos,pitch),pitch)
             chords.setdefault(pos, []).append((pitch, length))
         # Across the recurring eight-note figures, carry the treble
         # descent in groups of three, two and two. Retake for any
@@ -400,21 +422,17 @@ def score(bars=91, *, recital=False):
                 # the lower strings with the bow, leave them free to ring.
                 bass = rank >= len(chord)-2
                 roll = 210 if bar == 91 else 320 if len(chord) == 4 else 125 if len(chord) == 3 else 0
-                if recital and bar == 91:
-                    roll = 350
-                elif recital and len(chord) == 4 and bar in (59, 60):
-                    # Give the two bass notes time under the hair before
-                    # rolling to the treble. Take less time on the echo.
-                    roll = 510 if bar == 59 else 390
-                elif recital and len(chord) == 3:
-                    # Sustain the lower pair while the middle voice
-                    # holds and the outer finger changes strings.
-                    roll = 185
+                if recital:
+                    roll = ROLLS.get((bar,pos),roll)
                 start = grid[pos] + (0 if bass else roll)
                 if bar == 91:
                     # Fermata. Sustain the upper pair through the third beat.
                     length = 12
                 end = grid[pos+length] if rank < 2 else grid[pos]+roll
+                if recital and bar == 91 and rank < 2:
+                    end = grid[pos]+LIFT
+                if recital:
+                    end = min(end, start+STRUCK.get((bar,pos,pitch),end-start))
                 trill = bar in (61, 81) and pos == 8 and length == 6
                 upper = 0
                 if recital and (trill or bar == 90 and pos == 0):
@@ -429,7 +447,7 @@ def score(bars=91, *, recital=False):
                     edges = [start, end]
                 for i, (a, b) in enumerate(zip(edges, edges[1:])):
                     notes.append([a, b, wire, pitch+(i+upper)%2, bar])
-    return sorted(notes), strokes, round(t+1450)
+    return sorted(notes), strokes, round(t+AFTER[recital])
 
 
 def transfers(notes, strokes):
@@ -471,7 +489,12 @@ def finger_release(notes, j, duration, wires, tuning=OPEN):
 
 
 def landing(notes, start):
-    """Time to lay the hair on the string before a pull: two periods."""
+    """Time to lay the hair on the string before a pull: two periods.
+
+    None where the bow turns on a string it is still drawing.
+    """
+    if {i for a, _, i, *_ in notes if a == start} <= {i for _, b, i, *_ in notes if b == start}:
+        return 0
     pitch = min(m for a, _, _, m, _ in notes if a == start)
     return int(np.clip(2000/(440*2**((pitch-69)/12)), 10, 24))
 
@@ -504,15 +527,15 @@ def fingertip_losses(wires, tuning):
 EVENING, FURTHEST = .6, 1.7
 
 
-def voicing(response, wires, tuning=OPEN, stops=32):
+def voicing(responses, wires, tuning=OPEN, stops=32):
     """Level (dB, A-weighted) of one even bow stroke at each stop of each string.
 
-    response holds the pressure at a listener per unit force on each notch.
+    responses holds, for each ear, the pressure per unit force on each notch.
     The string is an ideal one that lets go once a period, at one hair speed
     and one contact point, so only the instrument and the hall differ.
     """
     size = 1 << 18
-    lines = np.fft.rfft(np.asarray(response[:4], float), size, axis=1)
+    ears = [np.fft.rfft(np.asarray(r[:4], float), size, axis=1) for r in responses]
     hz = np.fft.rfftfreq(size, 1/RATE)
     square = hz**2
     ear = (12194**2*square**2/((square+20.6**2)*np.sqrt((square+107.7**2)*(square+737.9**2))
@@ -524,9 +547,9 @@ def voicing(response, wires, tuning=OPEN, stops=32):
             tones = open_hz*np.arange(1, int(6000/open_hz))
             force = np.sqrt(tension*density)/(BOW/length*2**(k/12))/(tones/open_hz)
             # A rocking fingertip and an ear both hear a few cycles around the tone.
-            heard = sum((abs(np.interp(tones*bend, hz, lines[i].real)
-                             + 1j*np.interp(tones*bend, hz, lines[i].imag))**2)
-                        for bend in (.99, 1., 1.01))/3
+            heard = sum((abs(np.interp(tones*bend, hz, at[i].real)
+                             + 1j*np.interp(tones*bend, hz, at[i].imag))**2)
+                        for bend in (.99, 1., 1.01) for at in ears)/3/len(ears)
             level[i, k] = 10*np.log10((force**2*heard*np.interp(tones, hz, ear)).sum())
     return level
 
@@ -564,7 +587,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
     sign = 1
     ease = lambda u: .5-.5*np.cos(np.pi*np.clip(u, 0, 1))
     bars = [next(n[0] for n in notes if n[4] == bar)
-            for bar in range(1, notes[-1][4]+1)] + [duration-1450]
+            for bar in range(1, notes[-1][4]+1)] + [duration-AFTER[recital]]
     marking = np.interp(np.arange(duration+1), bars, np.arange(1, len(bars)+1))
     phrasing = RECITAL_PHRASING if recital else PHRASING
     bow_speed = np.interp(marking, phrasing[0], phrasing[2])
@@ -606,6 +629,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
     resistance = impedance*wires[:, 0]/wires[:, 6]
     evening = np.ones(duration+1) if answer is None else even_bow(notes, duration, answer, tuning)
     releases = set()
+    slowing = {}    # how long before its end each stroke begins to slow
     for start, stop in zip(strokes, strokes[1:]+[duration]):
         end = min(stop, max(b for a, b, *_ in notes if start <= a < stop))
         releases.add(end)
@@ -646,7 +670,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             # arm to accelerate through the upper pair before lifting.
             pulse = bow_speed[start:end]*(.62+.8*ease((265-u)/140)+1.6*ease(u/(end-start))**3)
             if recital:
-                pulse = bow_speed[start:end]*(.7+1.1*ease((380-u)/120)+1.5*ease(u/(end-start))**3)
+                pulse = bow_speed[start:end]*np.interp(u, *CLOSING)
         if recital:
             # Shape the draw *within* the planned length of hair.
             bar = int(marking[start])
@@ -684,6 +708,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             # Come to rest before the hair lands for the next bow. On the
             # way to another string it lifts while the hair still moves.
             rest = end-start-(landing(notes, end) if end in strokes else 0)
+            slowing[end] = end-start-rest+fall
             leave = ease((rest-u)/fall)
             arc = np.minimum(1., u/pull)*leave
         pulse = pulse*evening[start:end]
@@ -750,7 +775,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             if bar == 91:
                 # Keep the closing chord fingered while both pairs decay.
                 # Relax all four fingers together, without snapping to the nut.
-                off = notes[-1][1]
+                off = notes[-1][1]+HELD*recital
                 control[off:, i, 1] *= 1-.96*ease(np.arange(duration+1-off)/340)
             elif next_use > b+225:
                 lift = max(b+55, finger_release(notes, j, duration, wires, tuning))
@@ -779,6 +804,10 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             # Off the string while still drawing, or down through the turn.
             lift = landing(notes, b) if b in strokes else 0
             lift, release = (lift+14., 14.) if crossing else (lift, 5.)
+            if crossing and b in slowing:
+                # Leave a string while it is still drawn at speed. A string
+                # dragged to a halt sticks and stops ringing.
+                lift = min(max(lift, slowing[b]), .3*(b-a))
         control[a:b, i, 3] = normal*loading*ease((b-a-u-lift)/release)
         if recital and a in strokes:
             # Lay the hair on the string at rest just before the pull.
@@ -839,37 +868,50 @@ def chamber_microphones(model, forces):
     yield from specular_receivers(model, forces, probes, cube_directions(1), RATE)
 
 
-# The seat on Wigmore Hall's platform, 2.15 m in front of the wall and a
-# little off the centre line, and three single cardioids 2.4 m from the
-# bridge, .95 m above it. Axes: stage wall to audience, across, up.
-SEAT = (2.15, 5.75, .88)
-REACH, RISE = 2.2, .95
+# A recording session in an empty hall. Axes: stage wall to audience, across, up.
+HALL = WORCESTER
+# Where the cellist sits. Direct sound and echoes cancel in bands a few hertz
+# wide, elsewhere at every seat, and can swallow one written note. Of 126 places
+# on the stage this one gives back the first four partials of all the notes most
+# evenly, each weighted by the time the score holds it. Bridge height .88 m.
+SEAT = (1.60, HALL.size[1]/2+.50, .88)
+# Omnidirectional capsules 2.4 m from the bridge and .95 m above it: one
+# straight ahead, one 45 degrees to either side, and the main pair, half a
+# metre apart about the first.
+REACH, RISE, PAIR = 2.2, .95, .5
+SIDES = -np.pi/4, 0., np.pi/4
+EARS = PAIR/2, -PAIR/2
+OMNIDIRECTIONAL = 1.
 # Displacements in the hall times FRAME are the shell's own.
 FRAME = np.array([[0.,-1.,0.], [-1.,0.,0.], [0.,0.,1.]])
 
 
-def recital_offset(angle):
-    return [REACH*np.cos(angle), -REACH*np.sin(angle), RISE]
+def recital_offset(angle, aside=0.):
+    return [REACH*np.cos(angle), aside-REACH*np.sin(angle), RISE]
 
 
 def recital_card():
     """For the page: across from the shell's low x, depth from the stage wall, height."""
-    (depth, across, height), (x, y, z) = WIGMORE.size, SEAT
-    x0, x1, y0, y1 = WIGMORE.platform
+    (depth, across, height), (x, y, z) = HALL.size, SEAT
+    x0, x1, y0, y1 = HALL.platform
     return dict(size=[across, depth, height], source=[across-y, x, z],
-                platform=[across-y1, across-y0, x0, x1], panelling=WIGMORE.panelling,
-                microphones=[[-d[1], d[0], d[2]] for d in map(recital_offset, (-np.pi/4, 0., np.pi/4))])
+                platform=[across-y1, across-y0, x0, x1], panelling=HALL.panelling,
+                microphones=[[-d[1], d[0], d[2]] for d in map(recital_offset, SIDES)],
+                pair=[[-d[1], d[0], d[2]] for d in (recital_offset(0., a) for a in EARS)])
 
 
-def recital_kernel(model, angle):
-    return port_response(model, WIGMORE, SEAT, recital_offset(angle), FRAME)
+def recital_kernel(model, angle, aside=0.):
+    return port_response(model, HALL, SEAT, recital_offset(angle, aside), FRAME, pressure=OMNIDIRECTIONAL)
 
 
 def microphones(model, forces):
-    """Three cardioids in the hall. Drive the entire field from notch forces."""
-    for angle in (-np.pi/4, 0., np.pi/4):
-        print("Recital receiver", np.rad2deg(angle), "degrees", flush=True)
-        yield shell.response(forces, recital_kernel(model, angle))
+    """Five capsules in the hall: left, centre, right, then the main pair.
+
+    Drive the entire field from notch forces.
+    """
+    for angle, aside in [(a, 0.) for a in SIDES]+[(0., a) for a in EARS]:
+        print("Recital receiver", np.rad2deg(angle), "degrees,", aside, "m aside", flush=True)
+        yield shell.response(forces, recital_kernel(model, angle, aside))
 
 
 def compand(traces, scales):
@@ -922,14 +964,15 @@ def export(args, notes, strokes, bow, wires, model, *, written=None, fingering=N
         error = np.linalg.norm(v-raw[:, i+11])/np.linalg.norm(v)
         if not error < 1e-5:
             raise ValueError(f"Velocity mismatch at notch {i}: {error}")
-    # The centre mic has its own acoustic path. Preserve one gain for
-    # all three channels and exactly the same time origin in both files.
-    left, centre, right = microphones(model, forces)
-    scale = max(np.max(abs(x)) for x in (left, centre, right))/.85
+    # Every capsule has its own acoustic path. Preserve one gain for
+    # all of them and exactly the same time origin in every file.
+    left, centre, right, *pair = microphones(model, forces)
+    scale = max(np.max(abs(x)) for x in (left, centre, right, *pair))/.85
     assert np.isfinite(scale) and scale > 0
     # WebKit can retain encoder padding on mono MP3 while trimming the
     # stereo file. Give the centre path an exact sample count with FLAC.
     for name, channels, codec, extension in (
+        ("pair", np.column_stack(pair), ["-c:a", "libmp3lame", "-b:a", "256k"], ".mp3"),
         ("prelude", np.column_stack((left, right)), ["-c:a", "libmp3lame", "-b:a", "256k"], ".mp3"),
         ("centre", centre, ["-c:a", "flac"], ".flac"),
     ):
@@ -960,7 +1003,7 @@ def export(args, notes, strokes, bow, wires, model, *, written=None, fingering=N
                   tuning=GOLD_OPEN if args.gold else OPEN, modes=len(body), room=recital_card(),
                   material="gold-14k-px0314" if args.gold else "wood",
                   audio={name: hashlib.sha256((args.output/name).read_bytes()).hexdigest()
-                         for name in ("cello-prelude.mp3","cello-centre.flac")},
+                         for name in ("cello-pair.mp3","cello-prelude.mp3","cello-centre.flac")},
                   nut=slots[list(VIEW)].tolist(),
                   transfers=[b for b,_,_ in transfers(notes, strokes)],
                   bowDistance=BOW, scalePa=scale)
@@ -1101,8 +1144,9 @@ def run(args):
     if performer:
         import cello_player
         notes,strokes,fingering=cello_player.reaches(written,strokes,wires,tuning)
-    # The player knows how loud this instrument answers at every stop.
-    heard = recital_kernel(model, 0.) if args.recital else None
+    # The player knows how loud this instrument answers at every stop,
+    # as the main pair hears it.
+    heard = [recital_kernel(model, 0., a) for a in EARS] if args.recital else None
     control, bow = gestures(notes, strokes, duration, wires, tuning, recital=args.recital,
                             answer=None if heard is None else voicing(heard, wires, tuning))
     if args.shared_bow and args.recital:

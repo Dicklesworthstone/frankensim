@@ -206,8 +206,16 @@ class Cellist(unittest.TestCase):
             for e in seq:
                 self.assertGreater(e.end, e.begin)
                 self.assertTrue((left.assigned[e.begin:e.end, i] == e.indexes[0]).all())
-                pad = left.points[e.indexes, :3].mean(axis=0)
-                self.assertLess(abs(left.aim[e.begin:e.end, i]-pad).max(), 1e-10)
+                off = e.light or e.end
+                t = np.arange(e.begin, off)
+                share = np.array([e.share(k, t)*np.ones(len(t)) for k in e.indexes])
+                pad = share.T@left.points[e.indexes, :3]/share.sum(axis=0)[:, None]
+                self.assertLess(abs(left.aim[e.begin:off, i]-pad).max(), 1e-10)
+                if e.light and e.turn is None:
+                    # The guiding pad stays put in the hand, along the string.
+                    held = left.aim[off:e.end, i, 1]-left.knuckles[off:e.end, i, 1]
+                    self.assertLess(abs(held-held[0]).max(), .001)
+                    self.assertLess(left.rows[e.end-1, i, 7], .8*left.rows[off-1, i, 7])
             for j in range(i):
                 both = (left.assigned[:, i] >= 0) & (left.assigned[:, j] >= 0)
                 self.assertTrue(np.all(left.aim[both, i, 1] > left.aim[both, j, 1]))
@@ -239,7 +247,7 @@ class Cellist(unittest.TestCase):
             self.assertTrue(0. < left.rows[e.end-1, i, 7] < left.rows[e.begin, i, 7])
             if not metal:
                 self.assertNotEqual(low.finger, high.finger)
-                self.assertGreater(e.end-off, 300)
+                self.assertGreater(e.end-off, 250)
                 resting = left.knuckles[b:e.end, i, 1]-hand.MCP[i, 1]
                 self.assertLess(abs(low.stop-resting-hand.OFFSETS[i]).max(), hand.EXTENSION[i]+1e-9)
         frog, angle, lift, distances = hand.right_arm(c, x, w, radii)

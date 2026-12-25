@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from elastic_attachment import section_directions, supported_patches, transverse_ports, wave_supports
-from perforated_shell import interior, join, openings, project
+from perforated_shell import fastening_loss, interior, join, openings, project
 
 
 class VentedCase(unittest.TestCase):
@@ -76,6 +76,31 @@ class VentedCase(unittest.TestCase):
         joint = np.c_[ports, neck/area[1]]
         np.testing.assert_allclose(joint.T @ np.diag(w**2) @ joint, stiffness, rtol=1e-12)
         np.testing.assert_allclose(flux.sum(0) @ joint, area, atol=1e-15)
+
+    def test_g1_bolted_cabinet_loses_one_share_a_second(self):
+        # Three panels of a bolted switch cabinet share one cushion of air
+        # with the plug in its vent. The panels sit in joints of .8, 2 and
+        # 3.2 N s/m, 4 1/s for each kilogram. Compare the rate of each mode
+        # with the poles of the undamped-basis-free first-order system.
+        mass = np.array([.2, .5, .8, .003])
+        resistance = np.array([.8, 2., 3.2, 0.])
+        area = np.array([.12, .2, .16, .01])
+        stiffness = np.diag([9e4, 1.1e6, 6e6, 0.])+1.4e5/.09*np.outer(area, area)
+        scale = 1/np.sqrt(mass)
+        eigen, u = np.linalg.eigh(stiffness*np.outer(scale, scale))
+        rate = fastening_loss(4., u[-1])
+        zero, one = np.zeros((4, 4)), np.eye(4)
+        poles = np.linalg.eigvals(np.block([[zero, one], [-stiffness/mass[:, None], -np.diag(resistance/mass)]]))
+        poles = poles[poles.imag > 0]
+        poles = poles[np.argsort(poles.imag)]
+        np.testing.assert_allclose(poles.imag, np.sqrt(eigen), rtol=1e-4)
+        np.testing.assert_allclose(-2*poles.real, rate, rtol=2e-3)
+        # The plug's own resonance keeps ringing, the panels all lose 4 1/s.
+        self.assertLess(rate.min(), 1.)
+        self.assertGreater(np.sort(rate)[1], 3.)
+        for wrong in (-1., np.nan, np.inf):
+            with self.assertRaises(ValueError):
+                fastening_loss(wrong, u[-1])
 
     def test_g1_overlapping_slices_recover_one_compliance(self):
         # Independently diagonalize overlapping surveys of the same

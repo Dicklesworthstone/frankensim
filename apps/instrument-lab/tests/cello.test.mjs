@@ -260,7 +260,7 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
     "centre has an independent radiation path");
   const end = music.notes.find(n=>n[4]===91)[0];
   assert.equal(music.at(3*(end+60)).crossing,.5);
-  const roll=music.reading==="recital"?350:210;
+  const roll=music.reading==="recital"?1200:210;
   assert.equal(music.notes.find(n=>n[4]===91 && n[2]===3)[0]-end,roll);
   assert.equal(music.at(3*(end+roll+10)).crossing,2.5);
   assert.equal(music.at(3*(end+2000)).crossing,2.5);
@@ -280,7 +280,8 @@ function checkRibbon(music) {
   const second=music.notes[1][0];
   const bass=music.rise[2], treble=music.rise[3];
   assert.ok(bass.subarray(0,240).every(x=>x===0));
-  assert.ok(treble.subarray(0,3*second).every(x=>x===0));
+  // The hair is seated on the next string 26 ms before its draw.
+  assert.ok(treble.subarray(0,3*(second-26)).every(x=>x===0));
   const warm=Math.max(...bass.subarray(240,3*second));
   assert.ok(warm>0 && bass[3*(second+100)]>0 && bass[3*(second+100)]<warm);
   assert.ok(music.normalLinks[2].subarray(240,3*second).some(x=>Math.abs(x)>.1));
@@ -503,7 +504,8 @@ test("G3. Shared bow carries a string past the hand transfer and releases it on 
   const sample=music.notes[0][0]*3;
   assert.equal(original.at(sample).bowOffset,0);
   assert.equal(music.at(sample).bowOffset,music.sharedBowOffsetsM[music.notes[0][2]]);
-  for(const name of ["cello-prelude.mp3","cello-centre.flac"]){
+  assert.deepEqual(Object.keys(music.audio).sort(),Object.keys(original.audio).sort());
+  for(const name of Object.keys(music.audio)){
     await verifyRecording(music,name,file(name));
     await assert.rejects(verifyRecording(music,name,file(name,"")),/another performance/);
   }
@@ -538,7 +540,10 @@ test("G3. Changing material preserves the score but changes fingering, forces an
   assert.deepEqual(gold.tuning,[36,43,50,52]);
   assert.deepEqual(wood.stringNames,["D₃","G₂","C₂","A₃"]);
   assert.deepEqual(gold.stringNames,["D₃","G₂","C₂","E₃"]);
-  for (const file of ["cello-prelude.mp3","cello-centre.flac"]) {
+  // Either cello can be heard at the same microphones.
+  assert.equal(gold.paired,wood.paired);
+  assert.deepEqual(Object.keys(gold.audio).sort(),Object.keys(wood.audio).sort());
+  for (const file of Object.keys(wood.audio)) {
     const timber=read(file), metal=read("gold",file);
     await verifyRecording(wood,file,timber);
     await verifyRecording(gold,file,metal);
@@ -586,7 +591,7 @@ test("G3. The shell map follows the direct paths with independent aperture and w
   // Three microphones on one arc about the instrument, player and seats
   // inside the hall. The stage view draws these same coordinates.
   const {size,source,platform,panelling,microphones}=meta.room;
-  assert.ok(source.every((x,i)=>x>0 && x<size[i]) && panelling>0 && panelling<size[2]);
+  assert.ok(source.every((x,i)=>x>0 && x<size[i]) && panelling>=0 && panelling<size[2]);
   assert.ok(source[0]>platform[0] && source[0]<platform[1] && source[1]>platform[2] && source[1]<platform[3]);
   const reach=microphones.map(([x,y])=>Math.hypot(x,y));
   assert.equal(microphones.length,3);

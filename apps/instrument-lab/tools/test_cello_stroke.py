@@ -38,15 +38,18 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual([n[3] for n in bars[1]], [n[3] for n in bars[2]])
         self.assertGreater(bars[1][0][1]-bars[1][0][0], 2*(bars[2][0][1]-bars[2][0][0]))
         self.assertTrue(all(n[0] in strokes for n in bars[1]))
-        self.assertEqual({n[0]-bars[91][0][0] for n in bars[91]}, {0,350})
+        self.assertEqual({n[0]-bars[91][0][0] for n in bars[91]}, {0,1200})
         self.assertEqual([n[3] for n in bars[61][-25:]], [55, 54]*12+[55])
         self.assertEqual([n[3] for n in bars[90][:14]], [62, 63]*6+[62, 58])
         self.assertIn(bars[90][12][0], strokes)
-        # The lower B-flat continues under every D/E-flat alternation.
+        # The low B flat is struck with the first trilled note and left; the trill goes on alone.
         bass, = [n for n in bars[81] if n[2] == 1]
         top = [n for n in bars[81] if n[2] == 2 and n[0] >= bass[0]]
         self.assertEqual([n[3] for n in top], [50, 51]*7)
-        self.assertEqual((top[0][0],top[-1][1]),tuple(bass[:2]))
+        self.assertEqual((top[0][0],top[0][0]+680),tuple(bass[:2]))
+        self.assertGreater(top[-1][1]-bass[1], 2000)
+        # The first chord of bar 59 stands on D and A natural, a fifth under one finger.
+        self.assertEqual(sorted(n[3] for n in bars[59] if n[0] == bars[59][0][0]), [38, 45])
         for bar, delay in ((61, 610), (81, 245)):
             end = max(n[1] for n in bars[bar])
             self.assertEqual(bars[bar+1][0][0]-end, delay)

@@ -68,7 +68,7 @@ for(const folder of ["","gold","shared"].filter(f=>f!=="gold" || existsSync(reso
     edges=emit("edges",gzipSync(bytes));
     assets["./"+prefix+"cello-edges.bin"]=emit("cello-edges",bytes);
   }
-  for(const name of ["cello-prelude.mp3","cello-centre.flac","cello-modes.bin","cello-power.bin",
+  for(const name of [...(header.audio?.["cello-pair.mp3"] ? ["cello-pair.mp3"] : []),"cello-prelude.mp3","cello-centre.flac","cello-modes.bin","cello-power.bin",
       ...(folder==="gold" ? ["cello-bridge.bin"] : folder==="shared" ? ["cello-contacts.bin"] : [])])
     asset(prefix+name,resolve(dir,name));
   assets["./"+prefix+"cello-prelude.bin"]=emit("cello-prelude",take);

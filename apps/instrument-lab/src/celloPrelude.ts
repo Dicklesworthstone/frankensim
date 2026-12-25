@@ -3,13 +3,13 @@ import type { Hall } from "./hallStage";
 // Read the compact performance export from tools/cello_prelude.py.
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
-type Recording = "cello-prelude.mp3" | "cello-centre.flac";
+export type Recording = "cello-pair.mp3" | "cello-prelude.mp3" | "cello-centre.flac";
 type Header = {
   player?:string; playedStrings?:number[]; fingering?:number[];
   edges?:string; reading?:"recital"; bearing?:[number,number][];
   room?:Hall;
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
-  audio?:Record<Recording,string>;
+  audio?:Partial<Record<Recording,string>>;
   sharedBowOffsetsM?:number[]; sharedBowRollM?:number[];
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
   nut?:[number,number,number][];
@@ -242,7 +242,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     };
   }
   return {
-    ...h, played, ribbon, nut:ribbon ? h.nut : undefined,
+    ...h, played, ribbon, paired:!!h.audio?.["cello-pair.mp3"], nut:ribbon ? h.nut : undefined,
     stringNames:order.map(i=>name(tuning[i]!)),
     // A stopping pad can span a fifth. CEL1 masks use native order.
     padStrings:(mask:number)=>tuning.filter((_,i)=>mask & (1<<i)).map(name).join(" + "),

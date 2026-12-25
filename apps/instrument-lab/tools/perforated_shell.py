@@ -117,11 +117,14 @@ def interior(ring, lower_skin, upper_skin, step, partitions=(), order=5):
     return points, np.outer((back-top)*weights, w/2).ravel()
 
 
+MOST_MODES = 4096  # a bound on memory, not on physics
+
+
 def basis(path, source):
     """Read the native shell export and bind its modal rows to the exact mesh."""
     with path.open("rb") as f:
         magic, size, n, vertices = struct.unpack("<8sQQQ", f.read(32))
-        if magic != b"FSHELL01" or size != len(source) or f.read(size) != source or not 1 <= n <= 1024:
+        if magic != b"FSHELL01" or size != len(source) or f.read(size) != source or not 1 <= n <= MOST_MODES:
             raise ValueError("The supplied shell and exported geometry disagree")
         wet = np.fromfile(f, "<f8", (n+1)*(n+3)).reshape(n+1, n+3)
         if vertices != sum(len(n) for _,n,_,_ in geometry(source)) or not np.all(np.diff(wet[:, 0]) > 0):
@@ -171,7 +174,7 @@ def join(bands):
         spring = np.r_[spring, g[skip:-1]]
     if area is None:
         raise ValueError("At least one spectral band is required")
-    if len(dry) > 1024:
+    if len(dry) > MOST_MODES:
         raise ValueError("Too many shell modes")
     spring = np.r_[spring, isolated]
     eigen, rotation = np.linalg.eigh(np.diag(np.r_[dry, 0.])+np.outer(spring, spring))
@@ -229,7 +232,7 @@ def mobile_sections(nodes, tri, dry, areal_mass):
 
 
 def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_at,
-            fixtures=None, elements=None, cutoff=None, upper_hz=None, fluid=AIR):
+            fixtures=None, elements=None, cutoff=None, upper_hz=None, fastening=0., fluid=AIR):
     """Reduce a shell, optional frame and fluid to one mass-normalized system.
 
     parts yields (label, position and director, triangles, exterior flag).
@@ -238,13 +241,17 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
     a passive receiver. fixtures supplies attachments and normal supports.
     Optional fixtures.areal_mass maps each label to kg/m² (scalar or
     one value per triangle) for a free shell carrying the attachments.
+    upper_hz limits the modes kept with a frame. By default they reach as
+    far as the host's own basis, since no part is resolved above it.
+    fastening is the energy the assembled structure loses per second in its
+    joints and mountings [1/s], see fastening_loss.
     cutoff in rad/m selects the resolved interior end correction. The
     exported compression spring already carries the unresolved end mass.
     """
     n = len(wet)-1
     if wet.shape != (n+1, n+3) or not (volume > 0 and depth >= 0):
         raise ValueError("Invalid modal basis or cavity")
-    if fixtures is not None and not (elements and upper_hz and upper_hz > 0):
+    if fixtures is not None and not (elements and (upper_hz is None or upper_hz > 0)):
         raise ValueError("The frame needs an element integrator and a reduction band")
     # Complete a free host before adding the frame. The six columns
     # carry no stiffness, damping or plug flow. They participate in
@@ -321,11 +328,13 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
     omega, solid, ports = omega[keep], solid[keep], ports[keep]
     flux, neck = np.vstack(flux)[:, keep], neck[keep]
     cavity, supports = None, []
+    opening = np.linalg.norm(neck)
     if fixtures is not None or matched:
         uniform = uniform_compression(omega, neck)
         if fixtures is not None:
             momentum = inertia @ rotation[keep].T if loading is not None else None
-            omega, solid, transform = frame.reduce(elements, omega, solid, upper_hz, momentum=momentum)
+            band = omega.max()/(2*np.pi) if upper_hz is None else upper_hz
+            omega, solid, transform = frame.reduce(elements, omega, solid, band, momentum=momentum)
             ports, flux, neck = transform.T @ ports, flux @ transform, neck @ transform
             supports = list(fixtures.supports(xyz, flux))
         else:
@@ -333,6 +342,7 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
         wall_shape = np.vstack((np.ones(len(xyz)), shapes))
         mass, shear = wall_forms(xyz, np.vstack(walls), wall_shape)
         cavity = uniform @ transform, original/volume, mass, shear, depth, throats
+    solid = solid+fastening_loss(fastening, neck/opening)
     omega, solid, ports, flux, neck = couple_air(
         omega, solid, ports, flux, neck, acoustic, shapes, volume, supports, cavity,
         resolved, fluid=fluid)
@@ -355,6 +365,20 @@ def exterior(xyz, parts, vents, normal, poles, clearance, *, fluid=AIR):
     if normals.shape != xyz.shape:
         raise ValueError("Mismatched exterior coverage")
     return Exterior.from_interior(xyz, normals, poles-origin, fluid.speed, clearance), skin
+
+
+def fastening_loss(rate, plug):
+    """Energy each mode loses per second [1/s] in the fastenings of a built-up structure.
+
+    Rayleigh's mass-proportional term. Joints, clamps and mountings take one
+    share of the kinetic energy per second at every frequency, beside the loss
+    factors of the materials. `plug` is the air plug's part in each mode of
+    unit mass. That part has no fastening. Terms between modes are omitted,
+    as in the diagonal time step.
+    """
+    if not (np.isfinite(rate) and rate >= 0):
+        raise ValueError("The rate of loss must be finite and not negative")
+    return rate*(1-np.square(plug))
 
 
 def load_exterior(surface, skin, w, loss, ports, xyz, flux, neck, *, matched,

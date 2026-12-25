@@ -275,6 +275,7 @@ class Press:
     indexes: list
     last: int | None  # Last sounding note, or None for a damping touch.
     turn: dict | None = None  # Earliest and latest bearing on each side of a fifth.
+    light: int | None = None  # From here on the pad only touches, and rides with the hand.
 
     def share(self,j,t):
         if self.turn is None:
@@ -474,6 +475,7 @@ def resonance(notes,stops,presses,palm,*,reach=STANDARD,yields=()):
     a lower note is due on its string, the hand moves beyond its extension,
     another pad has to pass it, or the harmony of the bar is over. It also
     comes up before any time in `yields`, where the hand could not span.
+    A finger across two strings pivots on the one that nobody needs.
     """
     if not reach.ring:
         return
@@ -491,11 +493,10 @@ def resonance(notes,stops,presses,palm,*,reach=STANDARD,yields=()):
             limit=min([limit,*(t-70 for t in yields if t>=finish)])
             if q+1<len(row):
                 limit=min(limit,row[q+1].begin-50)
-            for (a,*_),z in zip(notes[event.last+1:],stops[event.last+1:]):
-                if a>=limit:
-                    break
-                if any(z.wire==pad.wire and z.stop<pad.stop for pad in pads):
-                    limit=min(limit,a-8)
+            wanted={j:next((a-8 for (a,*_),z in zip(notes[event.last+1:],stops[event.last+1:])
+                            if z.wire==stops[j].wire and z.stop<stops[j].stop),len(palm))
+                    for j in event.indexes}
+            limit=min(limit,max(wanted.values()))
             for pad in pads:
                 stretch=abs(pad.stop-palm[finish:max(finish,limit)]-reach.offsets[i])
                 far=np.flatnonzero(stretch>reach.extension[i])
@@ -509,6 +510,59 @@ def resonance(notes,stops,presses,palm,*,reach=STANDARD,yields=()):
                             limit=min(limit,z.begin-50)
             if limit>=finish+40:
                 event.end=limit
+                if event.turn is None and min(wanted.values())<limit:
+                    event.turn={j:(-9999,t if t<limit else 1<<30) for j,t in wanted.items()}
+
+
+RIDE = 85  # ms of light touch as a finger leaves a string, as in the opening leaps
+
+
+def guide(notes,stops,presses,palm,*,yields=()):
+    """Leave a moving string through a light touch.
+
+    Lifting straight off the board lets the open string ring out. The
+    pressure goes first. The pad keeps its place in the hand, so on a
+    shift it rides along the string as a guide until its finger is wanted,
+    the string is played again or another pad has to come by.
+    """
+    for i,row in enumerate(presses):
+        for q,event in enumerate(row):
+            if (event.last is None or event.turn is not None
+                    or notes[event.last][1]<event.end or opening_leap(notes,event.last)):
+                continue
+            off=event.end
+            limit=min(off+RIDE,len(palm))
+            if q+1<len(row):
+                limit=min(limit,row[q+1].begin-50)
+            limit=min([limit,*(t-70 for t in yields if t>=off-70)])
+            wanted={j:next((a-8 for (a,*_),z in zip(notes,stops)
+                            if a>=off-30 and z.wire==stops[j].wire),len(palm))
+                    for j in event.indexes}
+            for k,others in enumerate(presses):
+                for z in others:
+                    t=np.arange(max(off,z.begin-4),min(limit,z.end,len(palm)-24)+24)
+                    if k==i or not len(t):
+                        continue
+                    # Fingers keep their order. One pad rides with the
+                    # hand, the other may still be planted or landing.
+                    mine=stops[event.last].stop+palm[t]-palm[off]
+                    other=stops[z.indexes[0]].stop+(0. if z.light is None else
+                                                    palm[np.maximum(t,z.light)]-palm[z.light])
+                    gap=(other-mine)*np.sign(k-i)
+                    crowded=np.flatnonzero(gap<min(.011,gap[0] if z.begin<=off else .011))
+                    if len(crowded):
+                        limit=min(limit,z.begin-50 if z.begin>off else int(t[crowded[0]])-24)
+                    elif z.begin>off:
+                        # The next stop takes the string over as it lands.
+                        for j in event.indexes:
+                            if any(stops[x].wire==stops[j].wire for x in z.indexes):
+                                wanted[j]=min(wanted[j],z.begin)
+            limit=min(limit,max(wanted.values()))
+            # Less than this would not take the pressure off.
+            if limit>=off+20:
+                event.light,event.end=off,limit
+                if min(wanted.values())<limit:
+                    event.turn={j:(-9999,t if t<limit else 1<<30) for j,t in wanted.items()}
 
 
 def seat_force(tension, action, stop, length):
@@ -535,6 +589,15 @@ def damp_strings(notes,stops,presses,wrist,tuning,*,reach=STANDARD,touches=(),pr
         if not (0 <= begin < end <= len(wrist) and 0 <= wire < 4 and 1 <= digit <= 4):
             raise ValueError("Damping touch outside the score or hand")
         row=presses[digit-1]
+        for e in row:
+            # A finger that only lets its string ring on makes room.
+            if e.last is None:
+                continue
+            stay=max(notes[j][1] for j in e.indexes) if e.light is None else e.light
+            if stay+125<=begin:
+                e.end=min(e.end,begin-125)
+                if e.end==e.light:
+                    e.light=None
         # Leave room for the approach and release of both gestures.
         if any(e.end+125>begin and e.begin-125<end for e in row):
             raise ValueError(f"Finger {digit} is busy at {begin} ms")
@@ -678,6 +741,7 @@ def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
     presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach)
     if prelude:
         resonance(notes,stops,presses,wrist,reach=reach,yields=yields)
+        guide(notes,stops,presses,wrist,yields=yields)
     damping=damp_strings(notes,stops,presses,wrist,tuning,reach=reach,touches=touches,
                          prelude=prelude)
     targets=[*stops,*damping]
@@ -735,14 +799,26 @@ def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
             arrive=max(0,begin-4)
             next_time=sequence[q+1].begin if q+1<len(sequence) else count+4
             leave=min(count,end+24,next_time-4)
-            if event.turn is not None:
+            station=s.stop
+            if event.turn is not None or event.light is not None:
                 t=np.arange(arrive,leave)
-                share=np.array([event.share(k,t) for k in event.indexes])
-                pad=share.T@points[event.indexes,:3]/share.sum(axis=0)[:,None]
-                load=sum(weight*seat_force(wires[targets[k].wire,1],points[k,3],targets[k].stop,
-                                           wires[targets[k].wire,0])
-                         for k,weight in zip(event.indexes,share))
-                tension=load/seat_force(1.,action,s.stop,length)
+                share=np.array([event.share(k,t)*np.ones(len(t)) for k in event.indexes])
+                at=points[event.indexes][:,None]
+                station=np.full(len(t),s.stop)
+                if event.light is not None:
+                    # The string runs on under a pad that moves with the palm.
+                    station+=wrist[t]-wrist[np.minimum(t,event.light)]
+                    far=[np.r_[placement(wires,radii,targets[k].wire,
+                                         targets[k].stop+station[-1]-s.stop)] for k in event.indexes]
+                    moved=(station-s.stop)/(station[-1]-s.stop or 1.)
+                    at=at+moved[:,None]*(np.array(far)-points[event.indexes])[:,None]
+                weight=share/share.sum(axis=0)
+                pad=(weight[:,:,None]*at[:,:,:3]).sum(axis=0)
+                action=np.broadcast_to(at[0,:,3],len(t))
+                load=sum(part*seat_force(wires[targets[k].wire,1],here[:,3],
+                                         targets[k].stop+station-s.stop,wires[targets[k].wire,0])
+                         for k,part,here in zip(event.indexes,share,at))
+                tension=load/seat_force(1.,action,station,length)
                 load=load[begin-arrive:end-arrive]
             # A lifted finger approaches the new station from its
             # former stop or, over a longer rest, from a curved hover.
@@ -760,8 +836,8 @@ def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
             aim[leave:off,i]=final+(aim[leave:off,i]-final)*t
             last=leave
             assigned[arrive:leave,i]=j
-            rows[arrive:leave,i,3:7]=[action,0.,s.stop,length-s.stop]
-            rows[arrive:leave,i,4]=tension
+            for column,value in enumerate((action,tension,station,length-station),3):
+                rows[arrive:leave,i,column]=value
             command=rows[begin:end,i,7]
             if event.last is None:
                 # A light touch takes only part of the string reaction.
@@ -775,6 +851,9 @@ def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
                     # straight off the board lets the open C ring out.
                     width=min(85,end-begin)
                     command[-width:]+=(.42*load-command[-1])*ease(2*np.arange(width)/width)
+                elif event.light is not None:
+                    t=np.arange(event.light-begin,len(command))
+                    command[t]+=(.42*load[t]-command[t])*ease(2*(t-t[0])/RIDE)
                 elif notes[event.last][1]<end<count:
                     taper=min(130,end-notes[event.last][1])
                     command[-taper:]*=1.-ease(np.arange(taper)/taper)
@@ -896,9 +975,7 @@ def string_ends(control,notes,stops,left,motion,wires,losses,*,roll=None,
             times=times[event.share(j,times)>0.]
             if not len(times):
                 continue
-        _,_,_,action,tension,l,r,_=left.rows[times[0],i]
-        if event.turn is not None:
-            tension=left.rows[times,i,4]
+        _,_,_,action,tension,l,r,_=left.rows[times,i].T
         load=seat_force(tension,action,l,l+r)
         bearing=np.minimum(1.,motion[times,i,4]/load)*event.share(j,times)
         behind[times,k]=ratio[times,k]
@@ -910,7 +987,9 @@ def string_ends(control,notes,stops,left,motion,wires,losses,*,roll=None,
             if not np.all((reflection>=0.)&(reflection<=1.)):
                 raise ValueError("Loaded return outside the supported fixed-end range")
         front[times,k]=reflection*bearing
-        ratio[times,k]=1.-(pad.stop+roll[times])/length[k]
+        # A light pad rides with the hand. One that stays has moved by zero.
+        moved=l-stops[event.indexes[0]].stop
+        ratio[times,k]=1.-(pad.stop+moved+roll[times])/length[k]
         owner[times,k]=j
         reflect[times,k]=front[times,k]
     # A single-return reader uses the dominant ray. An optional two-
@@ -1039,8 +1118,8 @@ def coordinate(notes,control,bow,left,*,prelude=True):
                 leaps.append(event)
             for j in set([*event.indexes,event.last]):
                 a,b,k,_,_=notes[j]
-                if event.end < b-9:
-                    off=event.end
+                off=event.end if event.light is None else event.light
+                if off < b-9:
                     start=max(a,off-52)
                     # A slur carries the old string beyond the written
                     # change. Include the rest of that contact in the

@@ -1,5 +1,6 @@
 """Rooms known by plan and finishes, heard from machinery with no strings or keys."""
 import unittest
+from dataclasses import replace
 
 import numpy as np
 
@@ -14,6 +15,9 @@ MASS, HZ, LOSS, AREA = 3.2, 900., 260., .011
 CASING = (np.array([[2*np.pi*HZ, LOSS, 1/np.sqrt(MASS)]]), np.zeros((1, 3)),
           np.array([[AREA/np.sqrt(MASS)]]), np.zeros(1))
 AT, OFFSET = (1.7, 2.9, 1.3), (1.9, .7, .4)
+# One place in a room scatters by a tenth and more, so add the energy at several.
+PLACES = ((1.9, .7, .4), (-1., -.6, .3), (.2, -1., -.1), (2.8, -1.4, .9),
+          (.9, 1.3, -.4), (4.1, .5, .2), (3.2, 1.8, 1.4), (5.3, -1.1, -.2))
 
 
 def eyring(room, mean):
@@ -28,6 +32,7 @@ class Plant(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.kernel = rooms.port_response(CASING, PLANT, AT, OFFSET, np.eye(3), order=4)
+        cls.cardioid = [rooms.port_response(CASING, PLANT, AT, place, np.eye(3), order=2)[0] for place in PLACES]
 
     def test_first_sound_is_the_free_field_of_the_casing(self):
         # Force on a mass and spring, volume acceleration of the skin,
@@ -52,14 +57,11 @@ class Plant(unittest.TestCase):
         self.assertGreater(np.linalg.norm(heard-1.1*exact), .05*np.linalg.norm(exact))
 
     def test_decay_follows_the_volume_and_the_finishes(self):
-        # Backward integral of the kilohertz octave from 60 ms on. One place
-        # in a room scatters by a tenth, so add the energy at several.
+        # Backward integral of the kilohertz octave from 60 ms on.
         f = np.fft.rfftfreq(1 << 17, 1/RATE)
         energy = 0.
-        for place in ((1.9, .7, .4), (-1., -.6, .3), (.2, -1., -.1), (2.8, -1.4, .9),
-                      (.9, 1.3, -.4), (4.1, .5, .2), (3.2, 1.8, 1.4), (5.3, -1.1, -.2)):
-            kernel = rooms.port_response(CASING, PLANT, AT, place, np.eye(3), order=2)
-            spectrum = np.fft.rfft(kernel[0], 1 << 17)
+        for kernel in self.cardioid:
+            spectrum = np.fft.rfft(kernel, 1 << 17)
             spectrum[(f < 1000/2**.5) | (f > 1000*2**.5)] = 0
             energy = energy+np.fft.irfft(spectrum)[:int(.42*RATE)]**2
         left = np.cumsum(energy[::-1])[::-1]
@@ -75,12 +77,26 @@ class Plant(unittest.TestCase):
         empty = rooms.Room(PLANT.size, PLANT.platform, PLANT.panelling, 0.)
         self.assertGreater(eyring(PLANT, empty.absorption())[3], 1.5*measured)
 
+    def test_an_omnidirectional_capsule_hears_three_times_the_room(self):
+        # Sound from everywhere: the mean of ((1+cos)/2)^2 over a sphere is
+        # 1/3. On the axis both capsules hear the same.
+        near = PLACES[0]
+        whole = [rooms.port_response(CASING, PLANT, AT, place, np.eye(3), order=2, pressure=1.)[0] for place in PLACES]
+        until = int((np.hypot(np.hypot(*near[:2]), 2*AT[2]+near[2])-.05)/AIR.speed*RATE)
+        self.assertGreater(abs(whole[0][:until]).max(), 0)
+        np.testing.assert_allclose(whole[0][:until], self.cardioid[0][:until], rtol=0, atol=1e-6*abs(whole[0]).max())
+        room = [sum(np.sum(h[int(.06*RATE):]**2) for h in heard) for heard in (whole, self.cardioid)]
+        self.assertAlmostEqual(room[0]/room[1], 3., delta=.45)
+
     def test_mean_absorption_by_hand(self):
         x, y, z = PLANT.size
         areas = 2*(x+y)*(z-1.1), x*y, 2*(x+y)*1.1, 3*3.9, 60.
-        by_hand = sum(a*rooms.FINISHES[k][2] for a, k in
-                      zip(areas, ("masonry", "plaster", "panelling", "platform", "audience")))/sum(areas)
-        self.assertAlmostEqual(PLANT.absorption()[2], by_hand)
+        mean = sum(a*rooms.FINISHES[k][2] for a, k in
+                   zip(areas, ("masonry", "plaster", "panelling", "platform", "audience")))/sum(areas)
+        # Benches on the gallery add area to the six walls, so more hits.
+        hits = sum(areas)/(2*(x*y+y*z+z*x))
+        self.assertGreater(hits, 1.05)
+        self.assertAlmostEqual(PLANT.absorption()[2], 1-(1-mean)**hits)
 
 
 class PublishedHall(unittest.TestCase):
@@ -94,6 +110,25 @@ class PublishedHall(unittest.TestCase):
         bare = 2*(x+y)*(z-hall.panelling)/(2*(x*y+y*z+z*x))
         lath = hall.absorption()+bare*(np.array(rooms.FINISHES["plaster"])-rooms.FINISHES["masonry"])
         self.assertGreater(abs(eyring(hall, lath)/published-1).max(), .25)
+
+    def test_empty_and_full_decay_of_a_plastered_hall_with_cushions(self):
+        # Mechanics Hall, Worcester: "just over 2 seconds" empty and 1.6 s with
+        # a full audience, single numbers for the middle of the range. There
+        # "low frequencies reverberate a bit longer".
+        hall = rooms.WORCESTER
+        bands = eyring(hall, hall.absorption())
+        empty = bands[2:5].mean()
+        full = eyring(hall, replace(hall, seats="audience").absorption())[2:5].mean()
+        self.assertLess(abs(empty/2.1-1), .13)
+        self.assertLess(abs(full/1.6-1), .13)
+        self.assertGreater(bands[0]/empty, 1.05)
+        self.assertLess(bands[0]/empty, 1.4)
+        # Empty seats taken for people would lose the difference, and a bare
+        # box of brick without gallery and cove would boom.
+        self.assertGreater(empty/full, 1.2)
+        bare = replace(hall, gallery=0., cove=0.)
+        booming = eyring(bare, bare.absorption())
+        self.assertGreater(booming[0]/booming[2:5].mean(), 1.5)
 
 
 if __name__ == "__main__":

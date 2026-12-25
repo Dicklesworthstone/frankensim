@@ -32,11 +32,20 @@ class ShellMesh:
     clearance: float
     contacts: np.ndarray | None = None  # (string, bridge/nut, XYZ) in metres
     cavity_limit: float = CAVITY_LIMIT  # rad/m, also used for plug mass matching
-    upper_hz: float = 5000.  # supported range of the chosen structural basis
+    upper_hz: float | None = 5000.  # band kept with a frame. None: as far as the shell's basis
+    fastening: float = 0.  # energy lost per second in joints and mountings [1/s]
 
+
+# Fitted, not measured on this cello: the loss factors of one measured cello
+# from 60 to 450 Hz (Euphonics 9.4, fig. 5, muted strings taken off) less those
+# of this body's wood, air and sound, as one rate. Those bands ask for 19, 11
+# and 46 /s. Check on data left out of the fit: with it the body's loss factor
+# at 400 Hz is .025. Bissinger (JASA 124, 1764, 2008) finds .024 on 17 violins.
+FASTENING = 19.
 
 DEFAULT = ShellMesh(TABLE, SHELL/"top-plate-fhole-conductance-outline-r24.tsv",
-                    25, (.10, .16), .007, .04, .036)
+                    25, (.10, .16), .007, .04, .036, upper_hz=None,
+                    fastening=FASTENING)
 
 
 def vent_layout(top, mesh):
@@ -287,7 +296,9 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
 
     return enclosure.project(wet, vectors, parts, vent_layout(top, mesh), rule,
                              volume=volume, depth=depth, ports_at=ports_at, fixtures=fixtures,
-                             elements=elements, upper_hz=mesh.upper_hz, cutoff=mesh.cavity_limit if matched else None)
+                             elements=elements, upper_hz=mesh.upper_hz, cutoff=mesh.cavity_limit if matched else None,
+                             # One piece of cast gold has no glued joints.
+                             fastening=0. if metal is not None else mesh.fastening)
 
 
 def exterior(xyz, mesh=DEFAULT):

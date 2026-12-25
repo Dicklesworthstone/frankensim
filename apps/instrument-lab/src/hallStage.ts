@@ -8,6 +8,7 @@ export type Hall = {
   platform:[x0:number,x1:number,z0:number,z1:number];
   panelling:number;
   microphones?:[x:number,z:number,y:number][];
+  pair?:[x:number,z:number,y:number][];
 };
 
 const {PI,sin,floor,round}=Math;
@@ -35,14 +36,44 @@ function pool(c:CanvasRenderingContext2D,x:number,y:number,w:number,h:number,col
   c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore();
 }
 
-/** One bay of wall: framed mahogany to the height of the panelling, hard
- * plaster above it, a shaded lamp in the middle. */
+/** One bay of wall with a shaded lamp in the middle: hard plaster, and framed
+ * mahogany below it to the height of the panelling, if there is any. */
 function bay(width:number,height:number,dado:number){
   const px=400,[board,c]=canvas(round(width*px),round(Math.min(height,5.1)*px));
-  const w=board.width,h=board.height,foot=h,cap=h-dado*px;
+  const w=board.width,h=board.height,cap=h-(dado||.2)*px,lamp=(dado ? cap-.52*px : h-2.32*px);
   const plaster=c.createLinearGradient(0,0,0,cap);
   plaster.addColorStop(0,"#14100d");plaster.addColorStop(.55,"#2a211a");plaster.addColorStop(1,"#3a2d22");
   c.fillStyle=plaster;c.fillRect(0,0,w,cap);
+  if(dado)panels(c,w,h,cap,px,width);else paint(c,w,h,cap,px);
+  pool(c,w/2,lamp-.1*px,.62*px,1.5*px,"#ffb56a4d");
+  pool(c,w/2,lamp+.5*px,.8*px,1.1*px,"#ff9a4a33");
+  pool(c,w/2,lamp,.2*px,.36*px,"#ffd08a88");
+  c.fillStyle="#8c6338";c.fillRect(w/2-.035*px,lamp-.13*px,.07*px,.26*px);
+  c.fillStyle="#ffe9bd";c.fillRect(w/2-.024*px,lamp-.11*px,.048*px,.2*px);
+  // Distant walls lie outside the plane of focus.
+  c.filter="blur(3px)";c.drawImage(board,0,0);
+  return board;
+}
+
+/** Flat colour on plaster: a paler field inside two painted lines, and a low skirting. */
+function paint(c:CanvasRenderingContext2D,w:number,h:number,cap:number,px:number){
+  for(let i=0;i<260;i++){
+    // A trowelled wall is never one even colour.
+    const r=(.08+.3*random())*px;
+    pool(c,random()*w,random()*cap,r,r*(.6+random()),i%2 ? "#0c090812" : "#c9a57a0d");
+  }
+  const side=.2*px,top=.3*px,field=c.createLinearGradient(0,top,0,cap);
+  field.addColorStop(0,"#2b241d");field.addColorStop(.6,"#4a3b2c");field.addColorStop(1,"#54422f");
+  c.globalAlpha=.72;c.fillStyle=field;c.fillRect(side,top,w-2*side,cap-top-.24*px);c.globalAlpha=1;
+  for(const [inset,line,colour] of [[0,.018,"#8a693f"],[.055,.006,"#b48c57"]] as const){
+    c.strokeStyle=colour;c.lineWidth=line*px;
+    c.strokeRect(side+inset*px,top+inset*px,w-2*(side+inset*px),cap-top-(.24+2*inset)*px);
+  }
+  c.fillStyle="#1d120b";c.fillRect(0,cap,w,h-cap);
+  c.fillStyle="#5a3f29";c.fillRect(0,cap,w,3);
+}
+
+function panels(c:CanvasRenderingContext2D,w:number,foot:number,cap:number,px:number,width:number){
   c.fillStyle="#2a1810";c.fillRect(0,cap,w,foot-cap);
   for(let i=0;i<900;i++){
     // Long, faint ribbons of figure in the wood.
@@ -67,20 +98,12 @@ function bay(width:number,height:number,dado:number){
   c.fillStyle="#a5774f";c.fillRect(0,cap-.012*px,w,2);
   c.fillStyle="#170907";c.fillRect(0,foot-.15*px,w,.15*px);
   c.fillStyle="#4b2f1f";c.fillRect(0,foot-.15*px,w,3);
-  const lamp=cap-.52*px;
-  pool(c,w/2,lamp-.1*px,.62*px,1.5*px,"#ffb56a4d");
-  pool(c,w/2,lamp+.5*px,.8*px,1.1*px,"#ff9a4a33");
-  pool(c,w/2,lamp,.2*px,.36*px,"#ffd08a88");
-  c.fillStyle="#8c6338";c.fillRect(w/2-.035*px,lamp-.13*px,.07*px,.26*px);
-  c.fillStyle="#ffe9bd";c.fillRect(w/2-.024*px,lamp-.11*px,.048*px,.2*px);
-  // Distant walls lie outside the plane of focus.
-  c.filter="blur(3px)";c.drawImage(board,0,0);
-  return board;
 }
 
 /** Narrow boards across the platform, with the player's own pool of light. */
 function boards(width:number,depth:number,u:number,v:number){
-  const px=290,[board,c]=canvas(round(width*px),round(depth*px)),w=board.width,h=board.height;
+  // 4,096 texels is the widest picture every phone accepts.
+  const px=Math.min(290,floor(4096/width)),[board,c]=canvas(round(width*px),round(depth*px)),w=board.width,h=board.height;
   const rows=round(depth/.085),step=h/rows;
   for(let j=0;j<rows;j++){
     let left=-((j*.618)%1)*2.2*px;

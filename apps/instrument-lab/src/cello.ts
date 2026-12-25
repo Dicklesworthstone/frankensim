@@ -6,7 +6,7 @@ import { readPlayer, type Gesture } from "./celloPlayer";
 import type { Layer } from "./celloHands";
 import { hairScope } from "./celloHair";
 import { assets } from "./celloAssets";
-import { decodePrelude, readContacts, scoreStrip, verifyRecording } from "./celloPrelude";
+import { decodePrelude, readContacts, scoreStrip, verifyRecording, type Recording } from "./celloPrelude";
 import { readAir, readModes, readPower, secondMoment, type Air, type PlateModes } from "./celloAcoustics";
 import { frequencyAt, spectralView } from "./celloSpectrum";
 
@@ -164,23 +164,27 @@ async function start() {
     }
     return task;
   }
-  // A paused comparison needs the mechanics immediately, but neither
-  // recording. Hold the verified blobs once, including across mic changes.
-  const recordings=new Map<Edition,{stereo:Blob;centre:Blob}>();
-  const loading=new Map<Edition,Promise<void>>();
-  function loadRecordings(key:Edition) {
-    if(recordings.has(key))return Promise.resolve();
-    const running=loading.get(key);
+  // Microphones 0, 1 and 2 are single capsules, heard with both ears. The
+  // pair feeds one capsule to each ear and stands either side of number 1.
+  const pairOfMics=3;
+  let listener=2, wanted=2;
+  const recordingOf=(mic:number):Recording=>mic===pairOfMics ? "cello-pair.mp3" :
+    mic===1 ? "cello-centre.flac" : "cello-prelude.mp3";
+  // A paused comparison needs the mechanics immediately, but no recording.
+  // Fetch each one when it is first wanted and hold the verified bytes once.
+  const recordings=new Map<string,Blob>();
+  const loading=new Map<string,Promise<void>>();
+  const recorded=(key:Edition,mic=listener)=>recordings.get(key+"/"+recordingOf(mic));
+  function loadRecording(key:Edition,mic=listener) {
+    const file=recordingOf(mic), id=key+"/"+file;
+    if(recordings.has(id))return Promise.resolve();
+    const running=loading.get(id);
     if(running)return running;
-    const path=takePath(key);
-    const task=Promise.all([loadPerformance(key),load(path+"cello-prelude.mp3"),
-      load(path+"cello-centre.flac")]).then(async ([[,owner],stereo,centre])=>{
-      await Promise.all([verifyRecording(owner,"cello-prelude.mp3",stereo),
-        verifyRecording(owner,"cello-centre.flac",centre)]);
-      recordings.set(key,{stereo:new Blob([stereo],{type:"audio/mpeg"}),
-        centre:new Blob([centre],{type:"audio/flac"})});
-    }).finally(()=>loading.delete(key));
-    loading.set(key,task);
+    const task=Promise.all([loadPerformance(key),load(takePath(key)+file)]).then(async ([[,owner],bytes])=>{
+      await verifyRecording(owner,file,bytes);
+      recordings.set(id,new Blob([bytes],{type:file.endsWith(".flac") ? "audio/flac" : "audio/mpeg"}));
+    }).finally(()=>loading.delete(id));
+    loading.set(id,task);
     return task;
   }
   const bridges=new Map<boolean,Promise<ArrayBuffer>>();
@@ -202,7 +206,15 @@ async function start() {
   el("materials").hidden=!prelude?.material;
   const score = prelude && scoreStrip(prelude.notes, jump);
   el("score").hidden = el("follow").hidden = !music;
-  let listener = 2;
+  if(prelude?.paired){
+    // Start with the pair, where the take has one.
+    listener=wanted=pairOfMics;
+    for(const button of document.querySelectorAll<HTMLButtonElement>("[data-listener]")){
+      const mic=Number(button.dataset.listener);
+      if(mic===pairOfMics)button.hidden=false;
+      pressed(button,mic===pairOfMics);
+    }
+  }
   const gains: GainNode[] = [];
   const visual=document.querySelector<HTMLElement>(".visual")!;
   const wide=el("wide");
@@ -451,7 +463,7 @@ async function start() {
   let follow = music;
   el("follow").onclick = () => { follow = true; paint(); };
   function level(i:number) {
-    return listener===i ? prelude?.micGain ?? 1 : 0;
+    return (listener===pairOfMics ? i>=pairOfMics : listener===i) ? prelude?.micGain ?? 1 : 0;
   }
   const lessons:Record<string,string>={
     power:"Amber flows into the body. Blue returns to the string. Each plot shows the last 144 ms on a shared scale. Pause and try 1 ms to catch reversals.",
@@ -655,7 +667,8 @@ async function start() {
     const rows=heat ? (quantity.value==="near" ? heat.bridgeRise : heat.rise) : velocity ? velocity.velocities : forces;
     el("reaction").textContent = heat ? signed(rows[string]![at]!,1)+" °C" : velocity
       ? signed(rows[string]![at]!*1000,2)+" mm/s" : signed(force,4) + " N";
-    const signal = positions[listener]!;
+    const mic=listener===pairOfMics ? 1 : listener;
+    const signal = positions[mic]!;
     el("pressure").textContent = signed(signal[sample]! * 1000,2) + " mPa";
     pull(take.traction,bowPeak,at);
     if (heat) thermal(rows[string]!,temperaturePeak!,at,true);
@@ -693,7 +706,7 @@ async function start() {
         else if(looping)void probesFor(raw,section(edition,0));
         preloadComparison();
       }
-      if(lens==="spectrum" && currentSection===part.url)chart?.draw(index,listener,band);
+      if(lens==="spectrum" && currentSection===part.url)chart?.draw(index,mic,band);
     }
     const average=(lens==="whole" || (lens==="bridge" && stress)) && source;
     const flow=lens==="power" ? power?.(sample,Number(windowMs.value)) : undefined;
@@ -781,6 +794,7 @@ async function start() {
   }
   function run() {
     if (!context || (!buffer && !music)) return;
+    if (music && !recorded(edition)) { void readyAudio(edition); return; }
     airTime=undefined;
     // A material switch can reuse the graph with a different Pa per code.
     gains.forEach((gain,i)=>{
@@ -797,23 +811,26 @@ async function start() {
       // A single media clock follows the selected, hash-verified recording.
       // The browser streams from the compressed blob. Never materialize 279 s
       // of three-channel PCM, or a second copy during a material swap.
-      const mono=listener===1;
       if(!player){
         player=new Audio();
         stream=context.createMediaElementSource(player);
         streamSplit=context.createChannelSplitter(2);
-        streamSplit.connect(gains[0]!,0);
-        streamSplit.connect(gains[2]!,1);
       }
-      const key=edition+"/"+String(mono);
+      const key=edition+"/"+recordingOf(listener);
       if(player.dataset.track!==key){
         const old=player.src;
-        const tracks=recordings.get(edition)!;
-        player.src=URL.createObjectURL(mono ? tracks.centre : tracks.stereo);
+        player.src=URL.createObjectURL(recorded(edition)!);
         if(old)URL.revokeObjectURL(old);
         player.dataset.track=key;
         stream!.disconnect();
-        stream!.connect(mono ? gains[1]! : streamSplit!);
+        streamSplit!.disconnect();
+        if(listener===1)stream!.connect(gains[1]!);
+        else {
+          const [first,second]=listener===pairOfMics ? [pairOfMics,pairOfMics+1] : [0,2];
+          stream!.connect(streamSplit!);
+          streamSplit!.connect(gains[first]!,0);
+          streamSplit!.connect(gains[second]!,1);
+        }
       }
       source=player;
       player.onended=ended;
@@ -849,21 +866,28 @@ async function start() {
     tick();
   }
   function readyAudio(key:Edition) {
-    if(!music || recordings.has(key))return;
+    const mic=listener;
+    const ready=()=>{
+      play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false;
+      buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
+    };
+    if(!music)return;
+    if(recorded(key)){
+      // Another microphone's recording may still be on its way.
+      if(key===edition && !source)ready();
+      return;
+    }
     play.disabled=leadIn.disabled=guide.disabled=replay.disabled=true;
     buttonLabel(play,"Loading");
-    return loadRecordings(key).catch(()=>{
-      if(key===edition)status.textContent="Could not load audio. Press Play to retry.";
+    return loadRecording(key).catch(()=>{
+      if(key===edition && mic===listener)status.textContent="Could not load audio. Press Play to retry.";
     }).finally(()=>{
-      if(key===edition){
-        play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false;
-        buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
-      }
+      if(key===edition && recordingOf(mic)===recordingOf(listener))ready();
     });
   }
   play.onclick = async () => {
     if (source) { pause(); paint(); return; }
-    if(music && !recordings.has(edition)){void readyAudio(edition);return;}
+    if(music && !recorded(edition)){void readyAudio(edition);return;}
     if (scanning) pause();
     try {
       const ticket = ++request;
@@ -873,7 +897,7 @@ async function start() {
       const resumeAudio=context.resume();
       if (!gains.length) {
         if(!music)buffer = context.createBuffer(positions.length,take.count,take.rate);
-        // A single gain for all three microphones preserves level differences.
+        // A single gain for all microphones preserves level differences.
         const scale = .8 / pressurePeak;
         dry=context.createGain();
         wet=context.createGain();
@@ -885,11 +909,19 @@ async function start() {
         wet.gain.value=solo ? 1 : 0;
         dry.connect(context.destination);
         filter.connect(wet).connect(context.destination);
+        const ears=context.createChannelMerger(2);
+        ears.connect(dry);
+        ears.connect(filter);
         for (let i=0; i<positions.length; i++) {
           if (!music) buffer!.getChannelData(i).set(positions[i]!.map(p=>p*scale));
           const gain = context.createGain();
-          gain.connect(dry);
-          gain.connect(filter);
+          gain.connect(ears,0,0);
+          gain.connect(ears,0,1);
+          gains.push(gain);
+        }
+        for (const ear of music ? [0,1] : []) {
+          const gain = context.createGain();
+          gain.connect(ears,0,ear);
           gains.push(gain);
         }
       }
@@ -898,7 +930,7 @@ async function start() {
       preview.hidden=true;
       status.textContent = hint;
       run();
-      if(preload && goldAvailable && prelude?.material)void loadRecordings(otherMaterial()).catch(()=>{});
+      if(preload && goldAvailable && prelude?.material)void loadRecording(otherMaterial()).catch(()=>{});
       await resumeAudio;
     } catch (error) {
       console.error(error);
@@ -921,7 +953,7 @@ async function start() {
       // Keep the current take intact until all requested views can switch together.
       const [[bytes,next,probe,actor],bridge]=await Promise.all([
         loadPerformance(key),bridgeFor(key),scene.catch(()=>undefined),
-        playing ? loadRecordings(key) : undefined]);
+        playing ? loadRecording(key) : undefined]);
       // The score strip and 3D geometry survive a switch. Refuse a take
       // that would put their stops or probe positions on the wrong wire.
       // The metals differ in thickness, never in length.
@@ -974,6 +1006,32 @@ async function start() {
       if(focused && document.activeElement===document.body) button.focus({preventScroll:true});
       if(playing && ticket===request) run(); else paint();
     }
+  }
+  // The music goes on through the old microphone until the new one's
+  // recording is here. The last microphone pressed wins.
+  async function listen(mic:number){
+    wanted=mic;
+    while(music && source && !recorded(edition,mic)){
+      try { await loadRecording(edition,mic); }
+      catch(error){
+        console.error(error);
+        if(wanted!==mic)return;
+        wanted=listener;
+        for(const button of document.querySelectorAll<HTMLButtonElement>("[data-listener]"))
+          pressed(button,Number(button.dataset.listener)===listener);
+        status.textContent="Could not load this microphone. Press it again to retry.";
+        return;
+      }
+      if(wanted!==mic)return;
+    }
+    const changeTrack=!!source && music && recordingOf(listener)!==recordingOf(mic);
+    if(changeTrack)pause();
+    listener=mic;
+    for (const [i,gain] of gains.entries())
+      gain.gain.setTargetAtTime(level(i),gain.context.currentTime,.004);
+    if(changeTrack)run();
+    else if(!source)void readyAudio(edition);
+    paint();
   }
   function selectedCrossing(requireEdge=false){
     if(!contacts?.crossings.length)return;
@@ -1096,12 +1154,7 @@ async function start() {
       for (const item of choices) pressed(item,item.dataset[group] === button.dataset[group]);
       if (group === "view") changeLens(button.dataset.view!);
       else if (group === "listener") {
-        const changeTrack=!!source && music && (listener===1)!==(Number(button.dataset.listener)===1);
-        if(changeTrack)pause();
-        listener = Number(button.dataset.listener);
-        for (const [i,gain] of gains.entries())
-          gain.gain.setTargetAtTime(level(i),gain.context.currentTime,.004);
-        if(changeTrack)run();
+        void listen(Number(button.dataset.listener));
       }
       else { follow = false; string = Number(button.dataset.string); }
       paint();
