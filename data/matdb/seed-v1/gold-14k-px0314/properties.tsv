@@ -1,6 +1,7 @@
 frankensim.matdb-source.v1
 observation	px0314	Au585 Ag205 (Cu+Zn)210 by mass per thousand	PX Précinox 0314 physical properties and mechanical properties, cold-worked 75 percent	Room temperature assumed. Wire strength uses the cold-worked row, not the inconsistent hardened row.
 observation	elastic-proxy	Generic yellow 14 karat alloy	FabDigit 14K-Y property summary	Isotropic engineering proxy. Not measured on PX0314.
+observation	elastic-composition	PX0314 by its printed composition, Cu+Zn taken as copper	Hill average of the bulk and shear moduli of Au, Ag and Cu by volume	Estimate, not measured on PX0314. The same average gives 85.1, 86.9, 87.1 and 87.6 GPa for four cast Au-Ag-Cu-Pd alloys measured at 82.7, 88, 96.5 and 103.4 GPa.
 observation	thermal-proxy	Generic yellow 14 karat alloy	FabDigit 14K-Y thermal properties	Room temperature proxy. Not measured on PX0314.
 observation	loss-scenario	Assembled alloy parts	Assumed linear internal friction, Q of 1000	Exploratory, unmeasured. Independent of pitch and listening data.
 scalar	density	px0314	density	13600	kg/m^3	constant
@@ -18,6 +19,12 @@ validity	young	T	293.15	293.15	K
 scalar	nu	elastic-proxy	poisson_ratio	0.35	1	constant
 uncertainty	nu	unstated	-	-	-	-
 validity	nu	T	293.15	293.15	K
+scalar	young-composition	elastic-composition	young_modulus_from_composition	93000000000	Pa	constant
+uncertainty	young-composition	unstated	-	-	-	-
+validity	young-composition	T	293.15	293.15	K
+scalar	nu-composition	elastic-composition	poisson_ratio_from_composition	0.39	1	constant
+uncertainty	nu-composition	unstated	-	-	-	-
+validity	nu-composition	T	293.15	293.15	K
 scalar	conductivity	thermal-proxy	thermal_conductivity	75	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	T	293.15	293.15	K

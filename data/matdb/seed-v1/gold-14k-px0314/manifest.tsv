@@ -1,6 +1,6 @@
 frankensim.matdb-manifest.v1
 pack_id	gold-14k-px0314
 redistribution	permitted	Numerical facts with attribution and explicitly identified engineering assumptions. No source document reproduced.
-citation	PX Précinox SA 0314 yellow Au585, density and 75 percent cold-worked strength https://pxgroup.com/sites/default/files/0314.pdf and generic 14K-Y elastic and thermal estimates https://www.fabdigit.com/materials/precious-metal-14k/y/
+citation	PX Précinox SA 0314 yellow Au585, density and 75 percent cold-worked strength https://pxgroup.com/sites/default/files/0314.pdf and generic 14K-Y elastic and thermal estimates https://www.fabdigit.com/materials/precious-metal-14k/y/. Stiffness from composition: element moduli https://en.wikipedia.org/wiki/Elastic_properties_of_the_elements_(data_page), measured alloys https://pocketdentistry.com/precious-metals-in-dentistry/ and https://www.ivoclar.com/en_us/products/alloys/minigold
 license	Published-Scientific-Facts-Attribution-Retained
 source	primary	properties.tsv	material-tsv-v1

@@ -44,9 +44,10 @@ class Reach:
     change: float = .16       # time to reuse a finger elsewhere, s
     stagger: bool = False     # lift one pad as the next approaches
     sustain_pair: bool = False  # keep a flat finger across a restrike
+    ring: int = 0             # leave a pad down after its note, at most, ms
 
 
-STANDARD = Reach(OFFSETS, EXTENSION, CENTRES)
+STANDARD = Reach(OFFSETS, EXTENSION, CENTRES, ring=1500)
 
 
 def phrases(notes):
@@ -147,6 +148,10 @@ def fingering(notes, strokes, wires, tuning, *, on_string=None, reach=STANDARD):
                               (d[:,ix,None]!=distance[None,:,jx]))
                     repeat = (digits[None,:,jx]==f[:,ix,None]) & (f[:,ix,None]!=0) & moving
                     step[repeat] += 1.4 + (.14/elapsed)**2
+                    if reach.ring:
+                        # One finger on both sides of a leap has to let
+                        # the lower string go before the bow gets there.
+                        step[repeat & (abs(w[:,ix,None]-ids[None,:,jx])>=2)] += 4.
                     # A common station across a fifth can use one
                     # finger. Do not cross two fingers to get there.
                     separation=digits[None,:,jx]-f[:,ix,None]
@@ -175,7 +180,7 @@ def fingering(notes, strokes, wires, tuning, *, on_string=None, reach=STANDARD):
                         for other,h in enumerate(old):
                             if h in group and h!=i:
                                 across_board[f[:,ix]==f[:,other]]=False
-                    step[pair & across_board & (pitch_space<.035*abs(separation))]+=3.
+                    step[pair & across_board & (pitch_space<.030*abs(separation))]+=3.
                     if elapsed < reach.change:
                         across=(abs(w[:,ix,None]-ids[None,:,jx])<=2)&(abs(interval)<reach.fifth)
                         step[repeat&~across] = np.inf
@@ -454,6 +459,58 @@ def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD):
     return held
 
 
+class Overstretch(ValueError):
+    """The pressed fingers have no common palm position at this time, ms."""
+    def __init__(self,time):
+        super().__init__(f"No common lateral reach at {time} ms")
+        self.time=time
+
+
+def resonance(notes,stops,presses,palm,*,reach=STANDARD,yields=()):
+    """Leave each finger down while nothing else needs it.
+
+    A string keeps most of its motion when the bow moves on, and loses it
+    as soon as the pad comes up. So a pad stays until its finger is wanted,
+    a lower note is due on its string, the hand moves beyond its extension,
+    another pad has to pass it, or the harmony of the bar is over. It also
+    comes up before any time in `yields`, where the hand could not span.
+    """
+    if not reach.ring:
+        return
+    for i,row in enumerate(presses):
+        for q,event in enumerate(row):
+            if event.last is None:
+                continue
+            pads={stops[j] for j in {*event.indexes,event.last}}
+            finish=max(notes[j][1] for j in {*event.indexes,event.last})
+            if event.end<finish-9:
+                continue
+            bar=notes[event.last][4]
+            limit=min(finish+reach.ring,
+                      next((a-8 for a,_,_,_,b in notes[event.last+1:] if b>bar),finish))
+            limit=min([limit,*(t-70 for t in yields if t>=finish)])
+            if q+1<len(row):
+                limit=min(limit,row[q+1].begin-50)
+            for (a,*_),z in zip(notes[event.last+1:],stops[event.last+1:]):
+                if a>=limit:
+                    break
+                if any(z.wire==pad.wire and z.stop<pad.stop for pad in pads):
+                    limit=min(limit,a-8)
+            for pad in pads:
+                stretch=abs(pad.stop-palm[finish:max(finish,limit)]-reach.offsets[i])
+                far=np.flatnonzero(stretch>reach.extension[i])
+                if len(far):
+                    limit=min(limit,finish+int(far[0])-24)
+                for k,others in enumerate(presses):
+                    for z in others:
+                        if k==i or z.last is None or z.begin<=event.begin or z.begin-50>=limit:
+                            continue
+                        if any((stops[j].stop-pad.stop)*np.sign(k-i)<.011 for j in z.indexes):
+                            limit=min(limit,z.begin-50)
+            if limit>=finish+40:
+                event.end=limit
+
+
 def seat_force(tension, action, stop, length):
     return tension*action*(1./np.hypot(stop,action)+1./np.hypot(length-stop,action))
 
@@ -567,7 +624,7 @@ def lateral_position(knuckles,aim,rows,assigned,desired):
                           np.maximum.accumulate((bound-lead)[::-1])[::-1]+lead)
     low,high=floor(low),-floor(-high)
     if (low>high).any():
-        raise ValueError(f"No common lateral reach at {np.argmax(low-high)} ms")
+        raise Overstretch(int(np.argmax(low-high)))
     path=np.clip(desired,low,high)
     for _ in range(3):
         path=np.clip(uniform_filter1d(path,17,mode="nearest"),low,high)
@@ -601,12 +658,26 @@ def fan(knuckles,aim,mobility):
     aim[:,:,1]=np.where(free,knuckles[:,:,1]+span*np.sin(direction),aim[:,:,1])
 
 
-def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
-            reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=()):
+def prepare(*args,**options):
+    """Place the hand. Where resting fingers overstretch it, let them go."""
+    yields=[]
+    while True:
+        try:
+            return place(*args,**options,yields=yields)
+        except Overstretch as strain:
+            if any(abs(strain.time-t)<30 for t in yields):
+                raise
+            yields.append(strain.time)
+
+
+def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
+          reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=(),yields=()):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
     wrist,release=shifts(notes,stops,duration,crossings,prelude=prelude)
     presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach)
+    if prelude:
+        resonance(notes,stops,presses,wrist,reach=reach,yields=yields)
     damping=damp_strings(notes,stops,presses,wrist,tuning,reach=reach,touches=touches,
                          prelude=prelude)
     targets=[*stops,*damping]
@@ -779,7 +850,9 @@ def vibrato(notes,stops,left,motion):
     edges=np.flatnonzero(np.diff(np.r_[False,onset>=0,False]))
     for start,end in edges.reshape(-1,2):
         t=np.arange(start,end)
-        window=ease((t-start)/110)*ease((end-t)/65)
+        # The note speaks first. The hand starts to roll as it blooms.
+        wait=min(150.,.3*(end-start))
+        window=ease((t-start-wait)/170)*ease((end-t)/65)
         rate=5.5+.4*np.cos(onset[start]/530)
         roll[start:end]=.0032*window*np.sin(2*np.pi*rate*t/1000)
     return roll
@@ -910,7 +983,7 @@ def distribute_bow(strokes,control,bow):
     deliberate rearticulation. Never reset the stick between notes.
     """
     # Keep the index clear of the C string even on a low down-bow.
-    grid=np.arange(8,103)*.005
+    grid=np.arange(8,109)*.005
     start=grid[:,None]
     move=grid-start
     direction=move>0.
@@ -931,7 +1004,7 @@ def distribute_bow(strokes,control,bow):
                 peak=np.maximum(peak,load[t]*(arm-u*move))
         peak*=scale
         # Player preferences, not a force or pressure on the string.
-        score=10.*(1.-scale)**2+.14*(peak/.62)**2+3.*np.maximum(peak-.76,0.)**2
+        score=24.*(1.-scale)**2+.14*(peak/.62)**2+3.*np.maximum(peak-.76,0.)**2
         score[(scale<.36)|(scale>1.24)]=np.inf
         cost=np.stack([np.where(direction==i,score,np.inf) for i in range(2)])
         parent=np.argmin(total[None,:,:]+.52*np.eye(2)[:,:,None],axis=1)
@@ -1013,13 +1086,19 @@ def coordinate(notes,control,bow,left,*,prelude=True):
         skip=min(abs(notes[i][2]-notes[j][2]) for i in old for j in new)
         if skip>=2:
             # Swing the bow across the skipped string while clear of
-            # the crown. The hand at the tip has further to travel.
+            # the crown. The hand at the tip has further to travel. The
+            # arm is already turning while the old string sounds, so only
+            # the middle of its smooth path is silent.
             radius=max(.21,.61-bow[a]+.04)
-            gap=int(np.ceil(1000*np.sqrt(6*.18*radius*(skip-1)/39)))
+            whole=np.sqrt(5.77*.18*radius*skip/39)
+            clear=np.interp((skip-1)/skip,[0.,.5,2/3],[0.,.281,.382])
+            seated=np.flatnonzero(control[:a,notes[new[0]][2],3]==0.)[-1]+1
+            # The hair also has to stop and turn around in the air.
+            gap=max(int(np.ceil(1000*whole*clear)),14)+a-seated
             for i in old:
                 t,b,k,_,_=notes[i]
                 off=a-min(int(.65*(a-t)),gap)
-                control[t:a,k,3]*=ease((off-elapsed[t:a])/45)
+                control[t:a,k,3]*=ease((off-elapsed[t:a])/18)
     bow[:]=soften(bow,13)
     for event in leaps:
         j=event.last
@@ -1036,14 +1115,14 @@ def coordinate(notes,control,bow,left,*,prelude=True):
         # as the weight comes off. These are phrasing choices for the
         # four opening strokes. Preserve both ends of the bow travel.
         width=min(.55*(off-a),146)
-        coast=.74
+        coast=1.
         slow=1.+(coast-1.)*ease((elapsed[a:b]-off+width)/width)
         travel=np.diff(bow[a:b+1])*slow
         scale=(bow[b]-bow[a])/travel.sum()
         bow[a+1:b]=bow[a]+scale*np.cumsum(travel[:-1])
         load*=scale*slow**1.2
         # Let the higher string take the hair before leaning into it.
-        entry=.8
+        entry=1.
         control[b:end,treble,3]*=1.+(entry-1.)*ease((b+200-elapsed[b:end])/110)
     control[:,:,2]=np.gradient(bow,.001)[:,None]
 
@@ -1332,11 +1411,15 @@ class Performance:
             codes.astype("<i2").tofile(out)
 
 
-def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses,*,tuning=None,
+def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,*,tuning=None,
          grip_rehearsal=False):
     left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes)
-    motion=simulate(solver,folder,"stopping",LINKS,left.rows)
-    _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,finger_losses)
+    # The pad's own load decides how much of each returning wave it keeps.
+    fingers=simulate(solver,folder,"stopping",LINKS,left.rows,
+                     line_impedance=np.sqrt(wires[:,1]*wires[:,2]))
+    motion=fingers[:,:,:12]
+    _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,np.zeros(len(wires)),
+                              pad_loss=fingers[:,:,12:])
     with (folder/"returns.f64").open("xb") as stream:
         np.stack(paths,axis=-1).astype("<f8").tofile(stream)
     distribute_bow(strokes,control,bow)

@@ -16,7 +16,7 @@ from scipy.io import wavfile
 from baffled_radiation import compact_disk
 from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, reaction, spacing
 import cello_shell as shell
-from cello_alloy import yellow_gold
+from cello_alloy import composed_gold as yellow_gold
 from cello_prelude import compand
 from modal_response import port_power, sampled_velocity
 from radiating_surface import normal_modes, patch_fluxes
@@ -69,11 +69,17 @@ def stroke_field(hits, dest):
 
 def plate_motion(dest, take, forces, model):
     """Low-order normal velocities from the same shell modes and eight loads."""
-    body, _, flux, *_ = model
+    body, xyz, flux, *_ = model
     ids = np.argsort(body[:, 0])[:16]
     pieces = {"top": [], "back": []}
-    parts = patch_fluxes(shell.geometry(shell.TABLE.read_bytes()), flux)
-    for name, nodes, tri, patch in parts:
+    mesh = list(shell.geometry(shell.TABLE.read_bytes()))
+    # The flux rows carry no names. Two tables of nearly equal length would
+    # pair every later plate with its neighbour's motion.
+    origin = np.vstack([nodes[:, :3]-xyz[rows] for _, nodes, _, rows
+                        in patch_fluxes(mesh, np.arange(len(xyz)))])
+    if np.ptp(origin, axis=0).max() > 1e-6:
+        raise ValueError("The body was solved on another mesh")
+    for name, nodes, tri, patch in patch_fluxes(mesh, flux):
         plate = name.split("-")[0]
         if plate in pieces:
             pieces[plate].append((nodes, tri, patch[:, ids]))

@@ -1,3 +1,5 @@
+import type { Hall } from "./hallStage";
+
 // Read the compact performance export from tools/cello_prelude.py.
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
@@ -5,12 +7,11 @@ type Recording = "cello-prelude.mp3" | "cello-centre.flac";
 type Header = {
   player?:string; playedStrings?:number[]; fingering?:number[];
   edges?:string; reading?:"recital"; bearing?:[number,number][];
-  room?:{size:[number,number,number];source:[number,number,number]};
+  room?:Hall;
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
   audio?:Record<Recording,string>;
   sharedBowOffsetsM?:number[]; sharedBowRollM?:number[];
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
-  weight:{string:number; distance:number; mass:number};
   nut?:[number,number,number][];
   spans:[number,number,number][];
 };
@@ -94,9 +95,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
       h.spans.length !== 4 || !h.spans.every(([length,r,station])=>
         length>0 && r>0 && station>0 && station<1) || h.notes.at(-1)?.[4] !== 91 ||
       (ribbon && (h.nut?.length !== 4 || !Array.isArray(h.transfers) ||
-        !h.nut.every(row=>row.length===3 && row.every(Number.isFinite)))) ||
-      !(h.weight?.mass > 0 && h.weight.distance > 0 && h.weight.distance < .116 &&
-        h.weight.string === order[1]))
+        !h.nut.every(row=>row.length===3 && row.every(Number.isFinite)))))
     throw new Error("Incomplete Prelude");
   // Only the microphone overview needs the entire performance. Keep the
   // mechanical probes in their original signed bytes and expand a moving

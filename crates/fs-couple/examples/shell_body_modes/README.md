@@ -67,6 +67,10 @@ Tools next to this file (Python; run with `uv run --python 3.12 --with triangle 
   along each traced ring; no CT of the cello exists) and the raster on the grid `crates/fs-bem/examples/fhole_conductance.rs`
   reads; `cello_specimen.py ... fhole_walls= fhole_conductance=` carries the walls and that example's conductance into the
   specimen for `neck=bem`. `check_cello_shell.py WORK_DIR` reproduces the cello directory byte for byte from them.
+- `seat_traced_plate.py BASE.tsv OUTLINE.tsv OUT.tsv --depths ... --density ... --notches ...` puts a traced, tapered plate
+  where a table has a flat stand-in, and stands each foot on a rigid footprint of its own depth. The ties, the drives and
+  the other parts stay as they were.
+- `solve_tied_shell.py solve TABLE OUT.bin WORK_DIR --card NAME=PACK ... --gas RHO C` solves such a table: see "Two solvers".
 - `check_shell_assembly.py TABLE name=kg/m3 ...` prints per component the facet-against-director alignment,
   triangle quality and mass, every tie's gap (about 1e-9 m when the generator is right) and the cavity volume, and
   refuses (as the owner's code does) a component that is not edge-connected, a vertex with several fans, or neighbouring
@@ -108,6 +112,24 @@ in `body-mode-preregistration.tsv`).
 The owner's code refuses, before any frequency: neighbouring facets or a facet and its director more than about 26 degrees apart (the post is a 16-gon),
 a component that is not one edge-connected body with one fan at every vertex, a node that is a slave in one tie and a master in another, a node twice in one tie
 (rings are cut into two chains) and a table of 72 components (63 and 61 were accepted; the exact bound is not stated here, and the scaled variants are merged to fit).
+
+## Two solvers
+
+The native solver gives every part one thickness. `solve_tied_shell.py` also reads a table's `nodal_thickness_mm_PART` row
+and is a separate implementation of the same laws in numpy, so each checks the other. On
+`cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bem.tsv`, which both accept, all 764 air-coupled modes up to
+4,939 Hz agree within 4 parts per million in frequency and 0.33 percent in loss rate (median 5e-8 and 3e-6). It counts the
+modes of every window by the inertia at the window's edges and stops if one is missing.
+
+```bash
+MKL_THREADING_LAYER=TBB OMP_NUM_THREADS=3 uv run --python 3.12 --with numpy --with scipy --with pypardiso python \
+  crates/fs-couple/examples/shell_body_modes/solve_tied_shell.py solve \
+  data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bridge-bem.tsv body.bin body-work \
+  --card spruce=violin-spruce-norway-viala2020-shell --card maple=violin-maple-sycamore-sonderegger2013-shell-laemmlein \
+  --gas 1.2041 343.2045
+```
+
+It takes about eight minutes on six cores (x86-64; pypardiso needs MKL).
 
 ## Independent check of the shell and tie machinery (no specimen data)
 

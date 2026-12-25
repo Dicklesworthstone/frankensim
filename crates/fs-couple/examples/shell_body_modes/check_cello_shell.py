@@ -9,11 +9,13 @@
      f-holes' declared walls (cello_fhole_walls.py on that specimen gives top-plate-fhole-walls-outline-r24.tsv again, and the
      solver's raster the conductance run read) and their computed conductance, and neck=bem gives
      shell-assembly-h12.5-outline-r24-bem.tsv (x86-64 Linux);
+  T24 seat_traced_plate.py seats the traced bridge of bridge-outline.tsv on N24's bem table and gives
+     shell-assembly-h12.5-outline-r24-bridge-bem.tsv, the body of the recital (x86-64 Linux);
   E  cello_shell_card.py with the directory's assemble-shell output leaves cello-shell-D3.material-strings unchanged
      (its body and cavity records are the table's);
   A  gen_violin_shell_assembly.py with no cello option still gives il Cannone's shell-assembly-h6.tsv.
 The two tables reproduce only on the architecture that made them: with the same numpy 2.5.4 and triangle 20250106 the
-triangulation differs between x86-64 Linux and arm64 macOS. The cello tables were made on x86-64 Linux, so B, B24 and N24's table run there;
+triangulation differs between x86-64 Linux and arm64 macOS. The cello tables were made on x86-64 Linux, so B, B24, N24's tables and T24 run there;
 il Cannone's h6 table was made on arm64 macOS, so A runs there; elsewhere each is reported as skipped. C and E run anywhere.
 assemble-shell needs the material_strings binary; its output for the D assembly is kept as assemble-shell-D.txt and is
 used here only as E's input.
@@ -31,6 +33,9 @@ DATA = ROOT / "data/instruments/geometry/cello-castelbarco-1697-shell"
 CELLO_FLAGS = ["12.5", "neck=ellipse", "foot_band_mm=8", "fanfix=move", "crossing_snap_mm=2.5", "bridge_dp_mm=0.5", "rib_layers=6", "instrument=cello"]
 LIVE_FLAGS = [f if f != "rib_layers=6" else "rib_layers=24" for f in CELLO_FLAGS]
 BEM_FLAGS = [f if f != "neck=ellipse" else "neck=bem" for f in LIVE_FLAGS]
+# depths at the crown, over the arch and at the soles [mm]; density of the plates' maple [kg/m3]; string notches x y [mm]
+TRACED_BRIDGE = ["--depths", "2.6", "8", "11", "--density", "665.1", "--notches",
+                 "-23.5", "-111.25", "-7.833", "-112.75", "7.833", "-112", "23.5", "-107.5"]
 # the raster crates/fs-bem/examples/fhole_conductance.rs read for top-plate-fhole-conductance-outline-r24.tsv (cello_fhole_walls.py's solver grid)
 SOLVER_RASTER_MD5 = "1baa279f3fe34d5c89686ac0445f34ac"
 WORK = Path(sys.argv[1])
@@ -94,8 +99,12 @@ if LINUX_X86:
     same("N24 table", WORK / "shell-assembly-h12.5-outline-r24.tsv", DATA / "shell-assembly-h12.5-outline-r24.tsv")
     run(HERE / "gen_violin_shell_assembly.py", WORK / "outline-specimen", WORK / "shell-assembly-h12.5-outline-r24-bem.tsv", *BEM_FLAGS)
     same("N24 bem table", WORK / "shell-assembly-h12.5-outline-r24-bem.tsv", DATA / "shell-assembly-h12.5-outline-r24-bem.tsv")
+    # T24: the traced bridge on that body
+    run(HERE / "seat_traced_plate.py", WORK / "shell-assembly-h12.5-outline-r24-bem.tsv", DATA / "bridge-outline.tsv",
+        WORK / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv", *TRACED_BRIDGE)
+    same("T24 table", WORK / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv", DATA / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv")
 else:
-    print("SKIP N24 tables: made on x86-64 Linux, this is %s %s" % MACHINE)
+    print("SKIP N24 and T24 tables: made on x86-64 Linux, this is %s %s" % MACHINE)
 # E: the D3 card's table-derived records
 run(HERE / "cello_shell_card.py", DATA / "cello-shell-D3.material-strings", DATA / "assemble-shell-D.txt", WORK / "cello-shell-D3.material-strings")
 same("E card", WORK / "cello-shell-D3.material-strings", DATA / "cello-shell-D3.material-strings")

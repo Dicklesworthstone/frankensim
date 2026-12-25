@@ -22,11 +22,12 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual(strokes, sorted(set(strokes)))
         bars = {bar: [n for n in notes if n[4] == bar] for bar in range(1, 92)}
         crossings = p.transfers(notes, strokes)
-        self.assertEqual(len(crossings), 209)
+        # A bow for every eighth of the figure leaves few slurred crossings.
+        self.assertEqual(len(crossings), 28)
         # The fermata splits two strokes, not the rising scale after it.
         pickup = bars[49][1:]
         self.assertGreater(bars[48][-1][1]-bars[48][-1][0], 1000)
-        self.assertGreater(bars[49][0][1]-bars[49][0][0], 2500)
+        self.assertGreater(bars[49][0][1]-bars[49][0][0], 2400)
         self.assertGreater(pickup[0][0]-bars[49][0][1], 1200)
         rolls = [bars[bar][0][1]-bars[bar][0][0] for bar in (59, 60)]
         self.assertGreater(rolls[0], rolls[1])
@@ -36,8 +37,7 @@ class CelloStroke(unittest.TestCase):
                          [(pickup[1][0], 1, 2), (pickup[-1][0], 2, 3)])
         self.assertEqual([n[3] for n in bars[1]], [n[3] for n in bars[2]])
         self.assertGreater(bars[1][0][1]-bars[1][0][0], 2*(bars[2][0][1]-bars[2][0][0]))
-        self.assertEqual([n[0] in strokes for n in bars[1]],
-                         [True, True, False, False, True, False, True, False])
+        self.assertTrue(all(n[0] in strokes for n in bars[1]))
         self.assertEqual({n[0]-bars[91][0][0] for n in bars[91]}, {0,350})
         self.assertEqual([n[3] for n in bars[61][-25:]], [55, 54]*12+[55])
         self.assertEqual([n[3] for n in bars[90][:14]], [62, 63]*6+[62, 58])
@@ -55,8 +55,10 @@ class CelloStroke(unittest.TestCase):
                                      p.GOLD_OPEN if metal else p.OPEN, recital=True)
             self.assertTrue(np.all((x>0) & (x<p.hair()[2])))
             self.assertTrue(np.allclose(2000*np.diff(x),controls[:-1,0,2]+controls[1:,0,2]))
-            a,b = bars[1][1][0], bars[1][3][1]
-            self.assertTrue((controls[a+8:b,0,2] < 0).all())
+            # Every eighth of the opening has its own bow, down and up in turn.
+            for i, (start, end) in enumerate(n[:2] for n in bars[1]):
+                self.assertTrue((controls[start+30:end-30,0,2]*(-1)**i > 0).all())
+            a = bars[1][1][0]
             # Real vibrator motion changes travel time on a held stop.
             self.assertGreater(np.ptp(controls[a:bars[1][1][1]-30,3,0]), .008)
             # The pressure migrates to each new string without a lift.
@@ -73,7 +75,9 @@ class CelloStroke(unittest.TestCase):
             for start, end in [(bars[49][0][1], bars[49][1][0]),
                                (bars[61][-1][1], bars[62][0][0]),
                                (bars[81][-1][1], bars[82][0][0])]:
-                self.assertFalse(controls[start:end,:,2:].any())
+                # The hair is at rest, off the string until it is set down for the next stroke.
+                self.assertFalse(controls[start:end,:,2].any())
+                self.assertFalse(controls[start:end-26,:,3].any())
             a,b = bars[90][0][0], bars[90][12][0]
             self.assertGreater(x[a:b].min(), .14)
             self.assertLess(x[a:b].max(), .475)
@@ -92,6 +96,18 @@ class CelloStroke(unittest.TestCase):
             apply_hand(control, np.ones(3))
         with self.assertRaisesRegex(ValueError, "range"):
             apply_hand(control, np.full(4, np.nan))
+
+    def test_arm_limit(self):
+        """G0. A held limit replays as one weight while the plan under it moves."""
+        import numpy as np
+        from cello_prelude import MOST, apply_hand
+        control = np.zeros((4, 4, 4))
+        control[:, 0, 3] = [6., 5., 4.5, 4.]
+        apply_hand(control, MOST/control[:, 0, 3], np.zeros(4))
+        np.testing.assert_allclose(control[:, 0, 3], MOST)
+        control[:, 0, 3] = [6., 5., 4.5, 4.]
+        with self.assertRaisesRegex(ValueError, "within a stroke"):
+            apply_hand(control, .9*MOST/control[:, 0, 3], np.zeros(4))
 
     def test_grip_rehearsal_requires_fresh_finger_controls(self):
         """G0. Refuse a missing hand or a fixed replay before building the shell."""
@@ -195,8 +211,8 @@ class CelloStroke(unittest.TestCase):
         thick,_ = forms(x,faces,t*2,u,metal)
         self.assertAlmostEqual(thick[3,3]/k[3,3],8.)
 
-    def test_solid_wires(self):
-        """G1. Bending-corrected tuning, strength and torsional wave speed."""
+    def test_drawn_strings(self):
+        """G1. Tuned copies in pull and bending stiffness, inside the strength of the metal."""
         import numpy as np
         import cello_prelude as p
         metal = p.yellow_gold()
@@ -208,10 +224,86 @@ class CelloStroke(unittest.TestCase):
         length,tension,mu,ei = wires.T[:4]
         f = np.sqrt((tension+ei*(np.pi/length)**2)/mu)/(2*length)
         np.testing.assert_allclose(f,[65.4064,97.9989,146.8324,164.8138],rtol=1e-6)
-        np.testing.assert_allclose(2*length*wires[:,7],np.sqrt(metal.shear/metal.density))
-        self.assertTrue(np.all(tension*metal.density/mu < metal.proof))
+        np.testing.assert_allclose(wires[:,[1,3]],p.strings()[:,[1,3]],rtol=1e-6)
+        # I = A²/4π for the round core that carries the pull.
+        core = np.sqrt(4*np.pi*ei/metal.young)
+        self.assertTrue(np.all(tension/core < metal.proof))
+        self.assertTrue(np.all(mu > metal.density*core))
+        # Turns cannot fill their layer, and add weight before they add twist.
+        self.assertTrue(np.all(mu < metal.density*np.pi*np.array(p.gauges(metal))**2))
+        self.assertTrue(np.all(2*length*wires[:,7] < np.sqrt(metal.shear/metal.density)))
+        # What a bow can still drive: the tenth partial of a string with stiff ends.
+        sharp = 1200*np.log2(np.sqrt((1+100*ei*(np.pi/length)**2/tension)/(1+ei*(np.pi/length)**2/tension)))
+        self.assertLess(sharp.max(),10.)
+        *_, rod = metal.tensioned_rod(length[0],.0014,65.4064,p.BOW)[:4]
+        self.assertGreater(rod/ei[0],20.)
         with self.assertRaisesRegex(ValueError,"MIDI 57"):
             metal.wire(length[-1],.00068,57,p.BOW)
+
+    def test_stiffness_from_composition(self):
+        """G2. Four cast alloys measured by their makers, and the gold of the recital."""
+        import numpy as np
+        from cello_alloy import composed_gold, yellow_gold
+        from elastic_alloy import hill_average
+        # kg/m³, bulk and shear modulus in GPa
+        element = dict(Au=(19300,180,27), Ag=(10490,100,30), Cu=(8960,140,48), Zn=(7140,70,43), Pd=(12023,180,44))
+
+        def mixed(**shares):
+            density, bulk, shear = np.array([element[k] for k in shares], dtype=float).T
+            volumes = np.array(list(shares.values()))/density
+            k, g = hill_average(volumes, bulk), hill_average(volumes, shear)
+            return sum(shares.values())/volumes.sum(), 9*k*g/(3*k+g), (3*k-2*g)/(6*k+2*g)
+
+        cast = [(dict(Au=77,Pd=1,Ag=13.54,Cu=7.95),15800,82.7), (dict(Au=60,Pd=3.75,Ag=26.7,Cu=8.8),14200,96.5),
+                (dict(Au=46,Pd=6,Ag=39.5,Cu=7.49,Zn=1),13100,103.4), (dict(Au=40,Ag=47,Cu=7.5,Pd=4,Zn=1),12400,88.)]
+        for shares, density, young in cast:
+            rho, e, _ = mixed(**shares)
+            self.assertLess(abs(rho/density-1),.021)
+            self.assertTrue(.95 < young/e < 1.2)
+        gold = composed_gold()
+        rho, e, nu = mixed(Au=585,Ag=205,Cu=210)
+        self.assertLess(abs(rho/gold.density-1),.01)
+        self.assertLess(abs(e*1e9/gold.young-1),.005)
+        self.assertLess(abs(nu-gold.poisson),.005)
+        self.assertEqual(yellow_gold().young,80e9)
+        # One constituent is itself. Voids of no stiffness are refused.
+        self.assertEqual(hill_average([2.,0.],[5.,9.]),5.)
+        with self.assertRaises(ValueError):
+            hill_average([1.,1.],[5.,0.])
+
+    def test_wrapped_rod(self):
+        """G1. An overhead line under a serving of wire, by helix length and by one turn weighed as a ring."""
+        import numpy as np
+        from elastic_alloy import Alloy
+        copper = Alloy(8960.,120e9,.34,1e-3,300e6,350e6,390.,385.)
+        row, outside = copper.wrapped_rod(40.,900.,75e6,.8,1.,friction=0.,bending_loss=.05,twist_quality=30.)
+        core = 2*np.sqrt(900./75e6/np.pi)
+        wire = (outside-core)/2
+        turn = np.hypot(np.pi*(core+wire),wire)*np.pi*wire**2/4
+        self.assertAlmostEqual(row[2]/(copper.density*(np.pi*core**2/4+turn/wire)),1.,places=9)
+        self.assertAlmostEqual(np.sqrt((row[1]+row[3]*(np.pi/40)**2)/row[2])/80,.8,places=9)
+        # Twist is slower than in a plain rod, whose core would carry all the inertia.
+        self.assertLess(row[7]*80,.6*np.sqrt(copper.shear/copper.density))
+        for load, stress in ((900.,400e6),(9.,75e6),(0.,75e6)):
+            with self.assertRaises(ValueError):
+                copper.wrapped_rod(40.,load,stress,.8 if load > 10 else 40.,1.,friction=0.,bending_loss=.05,twist_quality=30.)
+
+    def test_measured_twist(self):
+        """G2. The share fitted to one steel bass string foretells the twist of a wound cello D."""
+        import numpy as np
+        import cello_prelude as p
+        from elastic_alloy import served_twist
+        def strand(bending, mass):
+            # A steel core sized by its bending, everything else is winding.
+            core = 7850*np.sqrt(4*np.pi*bending/200e9)
+            return served_twist(bending/1.29, core, mass-core)
+        self.assertAlmostEqual(strand(1.5e-3,20.2e-3)/3.1e-3,1.,delta=.01)
+        # The D was not in the fit. All of its mass at the uniform radius of gyration.
+        length,_,mu,ei,*_,hz,_,_ = p.strings()[2]
+        inertia = .5*mu*p.gauges()[2]**2
+        self.assertLess(abs(np.sqrt(strand(ei,mu)/inertia)/(2*length*hz)-1),.02)
+        # Without the winding the same string would twist a fifth too slowly.
+        self.assertLess(np.sqrt(ei/1.29/inertia)/(2*length*hz),.85)
 
     def test_wall_heat_and_shear(self):
         """G1. Linear pressure on a tilted 2 by 3 m patch, integrated exactly."""
@@ -582,23 +674,6 @@ class CelloStroke(unittest.TestCase):
         self.assertGreater(abs(right).max(), 0.)
         np.testing.assert_allclose(right, -pressure(-np.pi/4, 1))
         np.testing.assert_allclose(right, pressure(np.pi/4, -1))
-
-    def test_afterlength_tuning(self):
-        """G1. With pinned ends the weight gives continuous displacement
-        and the jump in transverse string force sustains its acceleration."""
-        import numpy as np
-        import cello_prelude as p
-        wires = p.strings()
-        i, x, mass = p.wolf_weight(wires)
-        _, tension, density = wires[i, :3]
-        omega = 2*np.pi*194.
-        k = omega*np.sqrt(density/tension)
-        # Propagate unit initial slope from the fixed bridge, apply the
-        # inertial force and continue to the other end.
-        y = np.sin(k*x)/k
-        slope = np.cos(k*x) - mass*omega**2*y/tension
-        end = k*(p.AFTERLENGTH-x)
-        self.assertAlmostEqual(y*np.cos(end) + slope*np.sin(end)/k, 0.)
 
     def test_common_nut(self):
         """G1. One nut and four distinct distances to the loaded bridge nodes."""

@@ -9,9 +9,20 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import eigh
+from scipy.optimize import brentq
 from elastic_section import axial_load, circular_rigidity, circular_section, distributed_mass
 
 MATDB = Path(__file__).resolve().parents[3]/"data/matdb/seed-v1"
+# What each kilogram of a close winding adds to a strand's twist stiffness, as a share of what
+# each kilogram of its core gives. Fitted to one string: Bavu, Smith and Wolfe (arXiv
+# physics/0505059) measured a steel bass string in three steel windings, 1.5 mN m² in bending
+# and 3.1 mN m² in twist. The mass is read as 20.2 g/m, where the paper prints 2020.
+SERVING = .226
+
+
+def served_twist(core, core_mass, serving_mass):
+    """Small-motion twist stiffness of a core under close windings that grip each other."""
+    return core*(1+SERVING*serving_mass/core_mass)
 
 
 def pinned_frequencies(length, load, bending, line_mass, count):
@@ -130,6 +141,36 @@ class Alloy:
         return [length, tension, mu, ei, 0., self.loss, distance,
                 twist/(2*length), .5*mu*twist, 1/self.loss]
 
+    def wrapped_rod(self, length, load, stress, frequency_hz, distance, *, friction, bending_loss, twist_quality):
+        """A core at a chosen stress under one close layer of round wire of the same metal.
+
+        A weighted overhead line, a hoist rope under its serving, a bass
+        string. The core alone carries the load and resists bending. The wire
+        adds mass and, by the grip between its turns, a measured share of
+        twist stiffness (served_twist). The turns rub. That loss is the
+        caller's, from a measured strand. Returns the row of tensioned_rod and
+        the outside diameter in m.
+        """
+        if not (load > 0 and 0 < stress < min(self.proof, self.ultimate)):
+            raise ValueError("Expected a positive load and a core below its proof stress")
+        area = load/stress
+        radius = np.sqrt(area/np.pi)
+        rigidity = circular_rigidity(radius, self.young)
+        mu = distributed_mass(length, load, rigidity, 2*length*frequency_hz)
+        spare = mu-self.density*area
+        if spare <= 0:
+            raise ValueError("The core alone is too heavy for this load and frequency")
+        # One turn advances by one wire diameter d on a helix of radius r + d/2.
+        def layer(d):
+            return self.density*np.pi*d/4*np.hypot(2*np.pi*(radius+d/2), d)
+        wire = brentq(lambda d: layer(d)-spare, 0., np.sqrt(spare/self.density))
+        outside = radius+wire
+        inertia = .5*self.density*area*radius**2+spare*((radius+wire/2)**2+.75*(wire/2)**2)
+        core = self.shear*np.pi*radius**4/2
+        twist = np.sqrt(served_twist(core, self.density*area, spare)/inertia)
+        return ([length, load, mu, rigidity, friction, bending_loss, distance,
+                 twist/(2*length), inertia*twist/outside**2, twist_quality], 2*outside)
+
 
 def properties(pack, root=MATDB):
     path = root/pack/"properties.tsv"
@@ -141,6 +182,20 @@ def properties(pack, root=MATDB):
             raise ValueError(f"Invalid {key} in {path}")
         return value
     return get
+
+
+def hill_average(volumes, moduli):
+    """Midway between equal strain and equal stress in a solid of several grains.
+
+    A casting alloy, a rock or a filled polymer. The two limits bound every
+    isotropic mixture whose grains keep their own moduli.
+    """
+    v, m = np.asarray(volumes, dtype=float), np.asarray(moduli, dtype=float)
+    if not (v.shape == m.shape and v.ndim == 1 and np.isfinite([v, m]).all()
+            and (v >= 0).all() and v.sum() > 0 and (m > 0).all()):
+        raise ValueError("Expected a volume and a positive modulus for each constituent")
+    v = v/v.sum()
+    return (v @ m + 1/(v @ (1/m)))/2
 
 
 def yellow_gold(material=Alloy):
@@ -214,17 +269,25 @@ def forms(xyz, faces, thickness, displacement, metal):
     return stiffness,mass
 
 
+TAPER = "nodal_thickness_mm_"
+
+
 def substitute(wet, vectors, geometry, source, metal):
     """Recompute the generalized eigenproblem, retaining one physical air spring."""
     size = len(wet)-1
-    thickness = {r[1]:float(r[3]) for r in map(str.split,source.decode().splitlines())
-                 if r and r[0]=="component"}
+    rows = [r for r in map(str.split,source.decode().splitlines()) if r]
+    thickness = {r[1]:float(r[3]) for r in rows if r[0]=="component"}
+    # A carved or tapered part lists its depth at every node.
+    tapered = {r[1].removeprefix(TAPER):np.array(r[2:],float)/1000 for r in rows
+               if r[0]=="meta" and r[1].startswith(TAPER)}
     plates = {}
     offset = 0
     for name, nodes, tri, _ in geometry:
         end = offset+3*size*len(nodes)
         u = vectors[offset:end].reshape(size,len(nodes),3).transpose(1,2,0)
-        plates.setdefault(name.split("-")[0],[]).append((nodes[:,:3],tri,u,thickness[name]))
+        depth = (tapered[name][tri].mean(axis=1) if name in tapered
+                 else np.full(len(tri),thickness[name]))
+        plates.setdefault(name.split("-")[0],[]).append((nodes[:,:3],tri,u,depth))
         offset = end
     k,m = np.zeros((2,size,size))
     for group in plates.values():
@@ -233,7 +296,7 @@ def substitute(wet, vectors, geometry, source, metal):
             faces.append(tri+sum(map(len,parts)))
             parts.append(points)
             motion.append(u)
-            depth.append(np.full(len(tri),t))
+            depth.append(t)
         points,index,ids = np.unique(np.vstack(parts),axis=0,return_index=True,return_inverse=True)
         triangles = ids.ravel()[np.vstack(faces)]
         dk,dm = forms(points,triangles,np.concatenate(depth),np.vstack(motion)[index],metal)

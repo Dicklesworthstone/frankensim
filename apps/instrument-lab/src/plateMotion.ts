@@ -68,6 +68,7 @@ export type PlateModes = {
 // even where either mode by itself has a large antinode.
 export function plateVelocity(m:PlateModes,time:number,rms:boolean,solo:number,out:Float32Array){
   const n=m.hz.length;
+  if(out.length*n!==m.shapes.length)throw new RangeError("The mode shapes belong to another mesh");
   const frames=rms ? Math.max(1,Math.min(m.count,Math.round(m.rate*.024))) : 1;
   const start=Math.max(0,Math.min(m.count-frames,Math.round(time*m.rate)-Math.floor(frames/2)));
   const q=new Float64Array(frames*n);

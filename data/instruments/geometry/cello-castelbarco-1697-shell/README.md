@@ -74,6 +74,18 @@ ASSUMPTION. `specimen.tsv` gives the identity and the source ids of
   `shell-assembly-h12.5-outline-r24.tsv`, whose neck is the equivalent-ellipse estimate of 107.13 mm, only in its
   `neck` meta row and its `cavity` row (neck radius 55.37 mm in place of 58.60 mm, length 4.411 mm). The body
   profiles `assemble-shell` writes from the two tables are the same; only the cavity record differs.
+- **`bridge-outline.tsv`**: the outline of a real cello bridge with its cut-outs, traced from the published
+  drawing of the bridge that Zhang, Woodhouse and Stoppani measured
+  (["Motion of the cello bridge"](https://euphonics.org/wp-content/uploads/2022/03/Ailin_IC_cellobridge.pdf),
+  J. Acoust. Soc. Am. 140, 2636, 2016). Derived coordinates only, in millimetres; no image is kept.
+- **`shell-assembly-h12.5-outline-r24-bridge-bem.tsv`**: the body of the recital. It is
+  `shell-assembly-h12.5-outline-r24-bem.tsv` with that bridge in place of the one mapped from the violin, seated by
+  `seat_traced_plate.py`: 2,850 nodes and 5,144 triangles, 2.6 mm deep at the crown, 8 mm over the arch and 11 mm at
+  the soles (makers' figures: [Wood Sound Studio](https://woodsoundstudio.com/images/setup-charts/makers-measurements-p2.pdf),
+  [Kirmser](https://archive.violinbridges.co.uk/wp-content/uploads/2015/06/bridgefitting.pdf)), 15.3 g. Each sole
+  stands on a rigid footprint of its own depth; before, the bridge stood on a line and the top could bend under it.
+  The depth at every node is in the `nodal_thickness_mm_bridge` row. The ties, the drives and the other parts are
+  unchanged.
 - **`cello-{C,G,D,A}.assembly`**: the `assemble-shell` options, one bridge per
   string. Their comments name the table by its earlier file name,
   `cello-h12.5-s8-v5.tsv`.
@@ -260,6 +272,10 @@ any architecture, and the tables `shell-assembly-h12.5-outline-r24.tsv` (md5 ace
 open-sound-hole mode is at 82.87 Hz where the live pages' body has 82.12 Hz, its in-vacuo modes 1 to 100 lie
 1.3 percent lower (median), and its highest purely bridge mode below 1 kHz is at 785 Hz (779 Hz): a body with
 no strings, so these are checks against measured cellos, not matches.
+
+Check T24 reproduces `shell-assembly-h12.5-outline-r24-bridge-bem.tsv` (md5 7334c47f72111d2d60449a635a2384cb) from the
+bem table and `bridge-outline.tsv`, also on Linux x86-64. Its modes come from
+`crates/fs-couple/examples/shell_body_modes/solve_tied_shell.py`, because the native solver takes one thickness per part.
 
 ## Render the D3
 

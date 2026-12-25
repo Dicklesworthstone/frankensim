@@ -76,7 +76,7 @@ export function bridgePixels(points:T.Vector3[],faces:number[],width:number,heig
 
 // Both skins share the same in-plane solve. Keep a sparse set of actual
 // nodes so a change of viewpoint never reselects or reorients an arrow.
-export function bridgeVectors(mesh:T.Mesh,points:T.Vector3[],thickness:number) {
+export function bridgeVectors(mesh:T.Mesh,points:T.Vector3[],thickness:(node:number)=>number) {
   const nodes:number[]=[];
   points.forEach((p,i)=>{
     if(nodes.every(j=>points[j]!.distanceToSquared(p)>.013**2))nodes.push(i);
@@ -102,7 +102,7 @@ export function bridgeVectors(mesh:T.Mesh,points:T.Vector3[],thickness:number) {
     let k=0;
     for(const side of [-1,1])for(const i of nodes){
       const p=points[i]!,dx=offset[2*i]!,dz=-offset[2*i+1]!;
-      const x=p.x+dx*flex,z=p.z+dz*flex,y=p.y+side*(thickness/2+.00012);
+      const x=p.x+dx*flex,z=p.z+dz*flex,y=p.y+side*(thickness(i)/2+.00012);
       const length=Math.hypot(dx,dz),nx=dx/(length||1),nz=dz/(length||1);
       const l=length*scale,head=Math.min(l*.45,.0023),r=head*.14;
       // Reverse winding on the near skin. A double-sided glyph on the

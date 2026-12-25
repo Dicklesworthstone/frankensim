@@ -32,7 +32,7 @@ export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:numb
   const {sizes,hz,rate,count}=meta;
   const nodes=sizes[0]+sizes[1];
   if(view.getUint32(0)!==0x504c5631 || start%4 || sizes.length!==2 ||
-    sizes[0]!==3143 || sizes[1]!==3112 || hz.length!==16 ||
+    sizes[0]!==3156 || sizes[1]!==3112 || hz.length!==16 ||
     !hz.every((f:number)=>f>0 && f<rate/2) || rate!==1500 || count!==Math.ceil(seconds*rate-1e-6) ||
     buffer.byteLength!==start+hz.length*(count+nodes*4))throw new Error("Invalid plate motion");
   const shapes=new Float32Array(buffer,start,nodes*hz.length);

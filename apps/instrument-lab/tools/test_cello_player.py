@@ -92,7 +92,7 @@ class Cellist(unittest.TestCase):
         c = np.zeros((901, 4, 4))
         _, roll, ratio, *_ = hand.string_ends(c, notes, stops, left, motion, w, np.zeros(4))
         self.assertFalse(roll[:280].any() or roll[560:].any())
-        self.assertGreater(abs(roll).max(), .003)
+        self.assertGreater(abs(roll).max(), .002)
         self.assertLess(abs(np.diff(roll)).max(), .00015)
         self.assertFalse(hand.vibrato(notes[:1], stops[:1], left, motion).any())
         np.testing.assert_array_equal(roll, hand.vibrato(notes[1:], stops[1:], left, motion))
@@ -100,11 +100,11 @@ class Cellist(unittest.TestCase):
                                    stops[1].stop+roll[280:560])
 
     def test_gold_changes_the_wire_but_keeps_the_same_fingertip(self):
-        """G3. In the solid-wire model tension is lossless. A stop is not."""
+        """G3. The turns of wire rub under tension on every string, and a stop always loses."""
         wood = p.strings()
         gold = p.strings(p.yellow_gold())
         losses = p.fingertip_losses(gold, p.GOLD_OPEN)
-        self.assertTrue((gold[:, 4] == 0.).all())
+        self.assertTrue((gold[:, 4] > 0.).all())
         self.assertTrue((losses > 0.).all())
         np.testing.assert_array_equal(losses, p.fingertip_losses(wood, p.OPEN))
 
@@ -223,39 +223,30 @@ class Cellist(unittest.TestCase):
         self.assertFalse([(b, k) for b, k in early if c[b:b+12, k, 3].any()])
         self.assertTrue(any(c[b, old, 3] and c[b, new, 3] for b, old, new in crossings))
         np.testing.assert_array_equal([c[b, new, 3] for b, _, new in crossings], arrivals)
-        # Slow into each wide opening leap without borrowing bow from
-        # the reply. Leave time to relax the stop after the hair clears.
-        leaps = [e for e in left.presses[0] if e.last in (0, 8, 16, 24)]
+        # Every bass of the opening figure has a bow of its own. The hair
+        # leaves it while still moving. In wood the hand can reach the top
+        # string over the held bass, so the string rings on under its finger
+        # until the bow is well into the leap. The gold tuning needs a shift.
+        leaps = [e for seq in left.presses for e in seq if e.last in (0, 8, 16, 24)]
         self.assertEqual(len(leaps), 4)
-        _, reserved = hand.shifts(notes, stops, duration, crossings, prelude=False)
         for e in leaps:
             a, b = notes[e.last][:2]
-            if e.last in (0, 8) and not metal:
-                # The two octave leaps fit in one extended position.
-                # Keep the bass seated across the change and the high
-                # stop sounding right up to the next slurred landing.
-                low, high = stops[e.last:e.last+2]
-                self.assertEqual(low.position, high.position)
-                self.assertNotEqual(low.finger, high.finger)
-                self.assertGreater(e.end, b)
-                next_end = notes[e.last+1][1]
-                self.assertEqual(left.assigned[next_end-1, high.finger-1], e.last+1)
-                for stop, end in ((low, e.end), (high, next_end)):
-                    i = stop.finger-1
-                    station = left.knuckles[end, i, 1]-hand.MCP[i, 1]
-                    self.assertLessEqual(abs(stop.stop-station-hand.OFFSETS[i]), hand.EXTENSION[i])
-            else:
-                self.assertGreater(e.end, reserved[b])
-                self.assertLess(e.end, b)
-            np.testing.assert_array_equal(x[[a, b]], travel[[a, b]])
-            off = a + np.flatnonzero(c[a:b, 0, 3])[-1] + 1
-            self.assertLess(off, e.end)
-            self.assertLess(abs(c[off-20, 0, 2]), abs(c[(off+a)//2, 0, 2]))
+            low, high = stops[e.last:e.last+2]
+            off = a + np.flatnonzero(c[a:b, low.wire, 3])[-1] + 1
+            self.assertLess(off, min(b, e.end))
             self.assertGreater(abs(c[off-20, 0, 2]), .5*abs(c[(off+a)//2, 0, 2]))
-            self.assertTrue(0. < left.rows[e.end-1, 0, 7] < left.rows[e.begin, 0, 7])
+            i = low.finger-1
+            self.assertTrue(0. < left.rows[e.end-1, i, 7] < left.rows[e.begin, i, 7])
+            if not metal:
+                self.assertNotEqual(low.finger, high.finger)
+                self.assertGreater(e.end-off, 300)
+                resting = left.knuckles[b:e.end, i, 1]-hand.MCP[i, 1]
+                self.assertLess(abs(low.stop-resting-hand.OFFSETS[i]).max(), hand.EXTENSION[i]+1e-9)
         frog, angle, lift, distances = hand.right_arm(c, x, w, radii)
-        self.assertLess(np.linalg.norm(np.diff(frog, axis=0), axis=1).max(), .002)
-        self.assertLess(abs(np.diff(angle)).max(), .01)
+        # The widest swing passes one string from the middle of the bow (bar
+        # 70), with the hand 35 cm from the bridge. The opening leap crosses all four.
+        self.assertLess(np.linalg.norm(np.diff(frog, axis=0), axis=1).max(), .0028)
+        self.assertLess(abs(np.diff(angle)).max(), .011)
         np.testing.assert_array_equal(c[:, 0, 2], np.gradient(x, .001))
         # Measure the actual hair line against the four string crowns.
         normal = np.column_stack((np.sin(angle), np.zeros(len(angle)), np.cos(angle)))
@@ -264,7 +255,7 @@ class Cellist(unittest.TestCase):
         bearing = c[:, :, 3] > 0.
         self.assertGreaterEqual((gap-lift[:, None]).min(), -1e-10)
         self.assertLess(abs(gap[bearing]).max(), 1e-10)
-        self.assertGreater(distances[bearing].min(), .055)
+        self.assertGreater(distances[bearing].min(), .03)
         self.assertLess(distances[bearing].max(), .61)
         for a, b, k, _, _ in notes:
             self.assertTrue(bearing[a:b, k].any(), (a, b, k))

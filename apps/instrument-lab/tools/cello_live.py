@@ -27,15 +27,11 @@ def assembly(wires, body, metal=None):
         tension/2, hair["cello_bow_hair_count_estimate"]/2, hair["young_modulus_dynamic"],
         hair["kelvin_voigt_young_viscosity_pw98_model"], quality, modes,
     ]
-    string, position, weight = p.wolf_weight(p.strings())
-    if metal:
-        weight *= metal.density/8500.
     losses = p.fingertip_losses(wires, p.GOLD_OPEN if metal else p.OPEN)
     rows = []
     for i, (wire, offset) in enumerate(zip(wires, p.bow_stations(wires), strict=True)):
         reflection = np.exp(-np.pi*wire[4])
-        sleeve = (position, weight) if string == i else (0., 0.)
-        rows.append([*wire[:4], 0., 0., *wire[6:], offset, p.AFTERLENGTH, *sleeve,
+        rows.append([*wire[:4], 0., 0., *wire[6:], offset, p.AFTERLENGTH, 0., 0.,
                      reflection, reflection, reflection*np.exp(-2*np.pi*losses[i]),
                      DESCRIPTION["return"]["spreading"]])
     if body.ndim != 2 or body.shape[1] != 10 or not np.isfinite(body).all():
@@ -76,7 +72,7 @@ def export(target, wires, body, receivers, metal=None):
             omitted = max(omitted, float(np.max(rest/total)))
             h[:, :keep].astype("<f4").tofile(file)
     nut, bridge = p.shell.setup()
-    radii = [c["diameter_"+tag]/2 for _, tag, c in p.string_cards()]
+    radii = p.gauges(metal)
     geometry = dict(tuning=p.GOLD_OPEN if metal else p.OPEN, nut=nut.tolist(),
                     bridge=bridge.tolist(), radii=radii, modes=len(body), samples=keep,
                     scalePa=receiver["pascal_per_full_scale"], rate=p.RATE,

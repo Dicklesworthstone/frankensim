@@ -390,7 +390,6 @@ async function start() {
       }
       crossing.append(late,other);
     }
-    el("sleeve-mass").textContent=(1000*prelude.weight.mass).toFixed(2);
     for (const button of strings) {
       const i=Number(button.dataset.string);
       button.textContent=prelude.stringNames[i]!;
@@ -916,15 +915,18 @@ async function start() {
         playing ? loadRecordings(key) : undefined]);
       // The score strip and 3D geometry survive a switch. Refuse a take
       // that would put their stops or probe positions on the wrong wire.
+      // The metals differ in thickness, never in length.
+      const wires=prelude.spans;
       if (!next.material || next.count!==take.count || next.bowDistance!==prelude.bowDistance ||
-          next.weight.distance!==prelude.weight.distance || !!actor!==!!performer ||
-          JSON.stringify(next.spans)!==JSON.stringify(prelude.spans) ||
+          !!actor!==!!performer ||
+          next.spans.some(([length,,station],i)=>
+            length!==wires[i]![0] || station!==wires[i]![2]) ||
           JSON.stringify(next.nut)!==JSON.stringify(prelude.nut) ||
           JSON.stringify(next.notes)!==JSON.stringify(prelude.notes))
         throw new Error("Mismatched Prelude geometry or score");
       const part=airView() ? section(key,airFrame()) : undefined;
       const probes=part ? await probesFor(bytes,part) : undefined;
-      if((edition==="gold")!==(key==="gold"))stage?.material(key==="gold",bridge);
+      if((edition==="gold")!==(key==="gold"))stage?.material(key==="gold",bridge,next.spans);
       edition=key;
       performer=actor;
       contacts=probe;
@@ -1016,7 +1018,7 @@ async function start() {
   // reading, all three instruments and any duration of the fermata.
   const passages = new Map<number,[string,string]>([
     [1, ["whole","The bow leaps from the lowest string to the highest. Watch the C string keep ringing after the bow leaves it."]],
-    [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the room."]],
+    [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the hall."]],
     [61, ["spectrum","Follow the bright bands as the fingers alternate F♯ and G. The higher bands make the pitch change easier to see."]],
     [81, ["power","Follow the G and D notches. One finger holds B♭ while another taps E♭ and lifts to let the open D ring."]],
     [90, ["whole","Watch the stopped notes descend from high D. Each jump to another string changes the angle of the bow."]],

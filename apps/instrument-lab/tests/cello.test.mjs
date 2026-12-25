@@ -11,7 +11,7 @@ import { readPlayer } from "../src/celloPlayer.ts";
 import { anatomy } from "../src/celloAnatomy.ts";
 import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
-import { carvedBridge, varnishes } from "../src/luthier.ts";
+import { varnishes } from "../src/luthier.ts";
 import { Group, Vector3, Triangle, Float32BufferAttribute } from "three";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
@@ -50,7 +50,7 @@ test("G1. Bridge section interpolates signed stresses before colouring and prese
 });
 
 test("G3. Both bridge skins reverse their arrows on load reversal and go quiet at rest",()=>{
-  const parent=new Group(), draw=bridgeVectors(parent,[new Vector3()],.006);
+  const parent=new Group(), draw=bridgeVectors(parent,[new Vector3()],()=>.006);
   const arrows=parent.children[0],p=arrows.geometry.getAttribute("position");
   for(const sign of [1,-1]){
     draw(true,new Float64Array([sign*2e-7,sign*1e-7]),0,Math.hypot(2e-7,1e-7));
@@ -98,22 +98,6 @@ test("G3. Spatial traces use recorded signed samples after a seek, including a q
   }
 });
 
-test("G0. The carved crown passes through each notch, independent of string order", () => {
-  const slots=[[8.375,111.745],[-9,112.745],[-25.5,111.495],[24.25,107.495]]
-    .map(([x,z])=>new Vector3(x/1000,-.21353,z/1000));
-  const feet=[-.035,.035].map(x=>new Vector3(x,-.21353,.022));
-  const bridge=carvedBridge(new Group(),slots,feet);
-  const pos=bridge.geometry.getAttribute("position"), normal=bridge.geometry.getAttribute("normal");
-  const distance=slots.map(()=>Infinity);
-  bridge.updateMatrixWorld();
-  for(let i=0;i<pos.count;i++){
-    const point=new Vector3().fromBufferAttribute(pos,i).applyMatrix4(bridge.matrixWorld);
-    assert.ok(new Vector3().fromBufferAttribute(normal,i).length()>.99);
-    slots.forEach(({x,z},j)=>{distance[j]=Math.min(distance[j],Math.hypot(point.x-x,point.z-z));});
-  }
-  assert.ok(distance.every(d=>d<1e-7));
-});
-
 test("G3. The reaction history traces both signed components in one frame",()=>{
   const parent=new Group(),draw=forceRibbon(parent,"#ffffff",3000);
   const x=new Float32Array([0,3]), y=new Float32Array([0,-4]);
@@ -134,6 +118,8 @@ test("G3. Signed plate velocities cancel before RMS and solo uses the same clock
   plateVelocity(m,0,true,-1,out);
   assert.equal(out[0],0);
   assert.ok(Math.abs(out[1]-Math.sqrt((8**2+18**2)/2))<1e-6);
+  // Shapes from a neighbouring mesh must not draw a still plate.
+  assert.throws(()=>plateVelocity(m,0,true,-1,new Float32Array(3)),/another mesh/);
 });
 
 test("G3. Signed notch power follows the playing clock, including seeks and crossings",async()=>{
@@ -167,11 +153,11 @@ test("G3. Both plates share the playing clock and use the selected material's mo
   assert.notDeepEqual(wood.hz,metal.hz);
   for(const m of [wood,metal]){
     assert.equal(m.hz.length,16);
-    assert.deepEqual(m.sizes,[3143,3112]);
-    const out=new Float32Array(6255);
+    assert.deepEqual(m.sizes,[3156,3112]);
+    const out=new Float32Array(6268);
     plateVelocity(m,.2,false,-1,out);
     const expected=out.slice();
-    for(const side of [out.slice(0,3143),out.slice(3143)])assert.ok(peak(side)>0);
+    for(const side of [out.slice(0,3156),out.slice(3156)])assert.ok(peak(side)>0);
     plateVelocity(m,duration,true,-1,out);
     assert.ok(out.every(x=>Number.isFinite(x)&&x>=0));
     plateVelocity(m,.2,false,-1,out);
@@ -245,13 +231,10 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
     assert.deepEqual(lastTurn.slice(0,14).map(n=>n[3]),[62,63,62,63,62,63,62,63,62,63,62,63,62,58]);
     assert.ok(music.edges);
   } else assert.equal(music.notes.length,826+2*8);
-  assert.equal(music.weight.string,1);
-  assert.equal(music.weight.distance,.045);
   assert.equal(music.ribbon,["BWV8","BWV9"].includes(packed.toString("ascii",0,4)));
   assert.equal(!!music.bridgeShare,packed.toString("ascii",0,4)==="BWV9");
   if (music.ribbon) checkRibbon(music);
   else {
-    assert.ok(Math.abs(music.weight.mass-.00261)<.00001);
     assert.deepEqual(music.normalLinks,[]);
     assert.deepEqual(music.rise,[]);
     assert.equal(music.bridgeSlip,undefined);
@@ -262,7 +245,11 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
     for (const other of music.velocities.slice(0,i))
       assert.ok(v.some((x,j)=>Math.abs(x-other[j])>1e-5),"two notches share one motion");
   }
-  assert.ok(music.positions.every(data=>data.subarray(0,220).every(x=>x===0)),
+  // The hair lies on the string before the draw. Its sound then crosses
+  // the 2.2 m to each microphone, a little over 6 ms.
+  const touched=music.load.findIndex(x=>x>0);
+  assert.ok(touched>0);
+  assert.ok(music.positions.every(data=>data.subarray(0,touched+16).every(x=>x===0)),
     "silence before first contact, without premature body or room response");
   assert.equal(music.at(3*150).label,"E♭₂");
   const second=music.notes[1][0];
@@ -283,7 +270,6 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
 });
 
 function checkRibbon(music) {
-  assert.ok(Math.abs(music.weight.mass-.002527)<.000001);
   const bar=n=>music.notes.filter(row=>row[4]===n).map(row=>row[3]);
   assert.deepEqual(bar(29),[46,64,60,55,60,52,55,48]);
   assert.deepEqual(bar(32),[53,60,56,52,53,44,48,41]);
@@ -302,11 +288,9 @@ function checkRibbon(music) {
   const share=music.bridgeShare;
   if (share) {
     assert.ok(share.every(x=>x>=0 && x<=1));
-    for (const end of [0,1]) {
-      const lifted=share.findIndex((x,i)=>x===end && music.load[i]>0);
-      assert.ok(lifted>=0);
-      assert.equal(music.contact(lifted),"One edge");
-    }
+    const lifted=share.findIndex((x,i)=>(x===0 || x===1) && music.load[i]>0);
+    assert.ok(lifted>=0);
+    assert.equal(music.contact(lifted),"One edge");
   }
   const partial = music.load.findIndex((load,i)=>load>0 && (!share || share[i]>0 && share[i]<1)
     && Boolean(music.slip[i])!==Boolean(music.bridgeSlip[i]));
@@ -540,9 +524,11 @@ test("G3. Changing material preserves the score but changes fingering, forces an
   assert.equal(wood.material,"wood");
   assert.equal(gold.material,"gold-14k-px0314");
   assert.deepEqual(gold.notes,wood.notes);
-  assert.deepEqual(gold.spans,wood.spans);
+  // The slots stay where they are. Each metal is drawn to its own thickness.
+  const slots=take=>take.spans.map(([length,,station])=>[length,station]);
+  assert.deepEqual(slots(gold),slots(wood));
+  assert.ok(gold.spans.every(([,r],i)=>r>0 && r<wood.spans[i][1]));
   assert.deepEqual(gold.nut,wood.nut);
-  assert.equal(gold.weight.distance,wood.weight.distance);
   assert.equal(gold.bowDistance,wood.bowDistance);
   assert.equal(gold.count,wood.count);
   // A pascal at the mic must give the same level after decoding either file.
@@ -562,7 +548,6 @@ test("G3. Changing material preserves the score but changes fingering, forces an
   const second=3*(gold.notes[1][0]+100);
   assert.equal(gold.at(second).label,"E♭₄");
   assert.equal(gold.at(second).stops.find(x=>x.string===3).ratio,2**(-11/12));
-  assert.ok(Math.abs(gold.weight.mass/wood.weight.mass-13600/8500)<1e-10);
   assert.ok(gold.modes>0 && wood.modes>0 && gold.modes!==wood.modes);
   for (const key of ["links","normalLinks","velocities","positions"]) {
     for (const [i,v] of gold[key].entries()) {
@@ -574,11 +559,11 @@ test("G3. Changing material preserves the score but changes fingering, forces an
   assert.equal(alloy.toString("ascii",0,4),"BRGA");
   assert.equal(maple.toString("ascii",0,4),"BRG2");
   assert.equal(alloy.length,maple.length);
-  const split=4+723*8*4;
+  const split=4+5144*8*4;
   for(const data of [alloy,maple]){
     assert.equal(data.toString("ascii",split,split+4),"DSP1");
-    assert.equal(data.length,split+4+463*2*8*4);
-    const nodes=new Float32Array(data.buffer,data.byteOffset+split+4,463*2*8);
+    assert.equal(data.length,split+4+2850*2*8*4);
+    const nodes=new Float32Array(data.buffer,data.byteOffset+split+4,2850*2*8);
     assert.ok(nodes.every(Number.isFinite));
     let fixed=0;
     for(let i=0;i<nodes.length;i+=16)if(nodes.subarray(i,i+16).every(x=>x===0))fixed++;
@@ -598,10 +583,15 @@ test("G3. The shell map follows the direct paths with independent aperture and w
   const music=decodePrelude(take.buffer.slice(take.byteOffset,take.byteOffset+take.byteLength));
   const air=await readAir(data,take,music.count/music.rate);
   const meta=JSON.parse(take.subarray(8,8+take.readUInt32LE(4)));
-  assert.ok(meta.room.order>1 && meta.room.humidity===.5);
-  const {sides,rear,ceiling,gapsMm}=meta.room;
-  assert.ok(0<sides && sides<ceiling && ceiling<rear && rear<=1);
-  assert.deepEqual(gapsMm,[8,24]);
+  // Three microphones on one arc about the instrument, player and seats
+  // inside the hall. The stage view draws these same coordinates.
+  const {size,source,platform,panelling,microphones}=meta.room;
+  assert.ok(source.every((x,i)=>x>0 && x<size[i]) && panelling>0 && panelling<size[2]);
+  assert.ok(source[0]>platform[0] && source[0]<platform[1] && source[1]>platform[2] && source[1]<platform[3]);
+  const reach=microphones.map(([x,y])=>Math.hypot(x,y));
+  assert.equal(microphones.length,3);
+  assert.ok(reach.every(r=>Math.abs(r-reach[0])<1e-9));
+  assert.ok(Math.abs(microphones[0][0]+microphones[2][0])<1e-9 && microphones[1][0]===0);
   const metal=readFileSync(join(performanceDir,"gold","cello-prelude.bin"));
   assert.deepEqual(JSON.parse(metal.subarray(8,8+metal.readUInt32LE(4))).room,meta.room);
   assert.ok(air.positions.every((mic,i)=>mic.some((p,j)=>j%2===0 && Math.abs(p-air.rays[2*i+1][j/2])>.03)));

@@ -16,7 +16,7 @@ from enclosed_fluid import (AIR, CAVITY_LIMIT, bore_loss, couple_air, standing_w
                             uniform_compression, wall_forms, wall_loss)
 from elastic_alloy import substitute
 
-TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bem.tsv"
+TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv"
 BLOCKS = ((1,.185,.090),(-1,.551,.085))
 AIR_VISCOSITY = AIR.viscosity
 

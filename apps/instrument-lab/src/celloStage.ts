@@ -1,7 +1,7 @@
 import * as T from "three";
 import {film,recitalRenderer,sample,stillSamples} from "./recitalRenderer";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bem.tsv?raw";
+import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bridge-bem.tsv?raw";
 import assembly from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/cello-quartet.assembly?raw";
 import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
@@ -10,7 +10,9 @@ import { anatomy, type Posture } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
-import { bowModel, carvedBridge, plate, recitalStage, varnishes } from "./luthier";
+import { bowModel, bridgeMap, plate, varnishes } from "./luthier";
+import { hallStage, type Hall } from "./hallStage";
+import { meshedPlate } from "./meshedPlate";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   gesture?:Gesture;
@@ -23,7 +25,7 @@ export type Inspection = {
   moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
-  room?:{size:[number,number,number];source:[number,number,number]};
+  room?:Hall;
   material?:string;
   bowDistance?:number;
   ribbon?:boolean;
@@ -32,14 +34,20 @@ type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
 };
 
 const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z);
-type Part = { name: string; thickness: number; vertices: T.Vector3[]; normals: T.Vector3[]; faces: number[] };
+type Part = { name: string; thickness: number; taper?: number[]; vertices: T.Vector3[]; normals: T.Vector3[]; faces: number[] };
+const thicknessAt = (p: Part) => (node: number) => p.taper?.[node] ?? p.thickness;
 
 // Use the same midsurfaces, holes and projected bridge landmarks as assemble-shell.
 // The rotation from specimen XYZ to screen coordinates is (X, Z, -Y).
 function parts(): Part[] {
   const result: Part[] = [];
+  // One thickness per node, for a part that is not a uniform sheet.
+  const tapers = new Map<string, number[]>();
+  const taper = "nodal_thickness_mm_";
   for (const row of shell.split("\n")) {
     const [kind, a, b, c, d, e, f] = row.split("\t");
+    if (kind === "meta" && a!.startsWith(taper))
+      tapers.set(a!.slice(taper.length), b!.trim().split(" ").map(t => Number(t) / 1000));
     if (kind === "component")
       result.push({ name: a!, thickness: Number(c), vertices: [], normals: [], faces: [] });
     const part = result.at(-1)!;
@@ -48,6 +56,11 @@ function parts(): Part[] {
       part.normals.push(v(Number(d), Number(f), -Number(e)).normalize());
     }
     if (kind === "tri") part.faces.push(Number(a), Number(b), Number(c));
+  }
+  for (const part of result) {
+    part.taper = tapers.get(part.name);
+    if (part.taper && part.taper.length !== part.vertices.length)
+      throw new Error(part.name + " has a thickness for " + part.taper.length + " of " + part.vertices.length + " nodes");
   }
   return result;
 }
@@ -70,8 +83,9 @@ function surface(p: Part, nodeIds?:number[]) {
     const n = p.vertices.length;
     p.vertices.forEach((pt, i) => {
       const normal=p.name==="bridge" ? v(0,1,0) : p.normals[i]!;
-      pt.clone().addScaledVector(normal,p.thickness/2).toArray(positions,3*i);
-      vertex(pt.clone().addScaledVector(normal,-p.thickness/2));
+      const half=thicknessAt(p)(i)/2;
+      pt.clone().addScaledVector(normal,half).toArray(positions,3*i);
+      vertex(pt.clone().addScaledVector(normal,-half));
     });
     const edges = new Map<number, [number, number]>();
     for (let k = 0; k < p.faces.length; k += 3) {
@@ -337,7 +351,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   positions.setUsage(T.DynamicDrawUsage);
   const flex=document.getElementById("flex")!;
   const vectors=document.getElementById("motion-vectors")!;
-  const movement=bridgeVectors(bridgeMesh,bridge.vertices,bridge.thickness);
+  const movement=bridgeVectors(bridgeMesh,bridge.vertices,thicknessAt(bridge));
   const tailAssembly=new T.Group();
   parent.add(tailAssembly);
   const deflection=document.getElementById("deflection")!;
@@ -529,7 +543,11 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     return bridge.vertices.reduce((best, pt) => d(pt) < d(best) ? pt : best);
   });
 
-  const carving=carvedBridge(parent,notches,feet);
+  // The maple is the solved mesh, with its own thickness at every node
+  // and a softened edge. The stress map colours the same triangles.
+  const carving=mesh(parent,meshedPlate(bridge.vertices,bridge.faces,thicknessAt(bridge),
+    {round:.0004,texture:(x,depth,z)=>[.5+(x+.48*depth)/.112,(z+.52*depth)/.13]}),
+    new T.MeshStandardMaterial({map:bridgeMap(),roughness:.62}));
   bridgeMesh.visible=false;
   // Draw the two block footprints up to the measured rib outline.
   if (stroke.bowDistance) {
@@ -555,6 +573,8 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   // The Prelude exports the four slots in shell coordinates. The
   // separate open-D experiment keeps its original unequal lengths.
   const nuts: T.Vector3[] = [];
+  // Each metal is drawn to its own thickness. The slots stay where they are.
+  const gauges=stroke.spans.map(([,r])=>r);
   const tails: T.Vector3[] = [];
   const wires=notches.map((b,i) => {
     const [length,r,station] = stroke.spans[i]!;
@@ -817,7 +837,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   function applyFinish(isGold:boolean) {
     for(const part of surfaces) part.mesh.material=isGold ? part.alloy : part.original;
   }
-  function material(isGold:boolean,bytes:ArrayBuffer) {
+  function material(isGold:boolean,bytes:ArrayBuffer,spans=stroke.spans) {
     const data=new DataView(bytes);
     const split=4+count*8*4;
     const tag=isGold ? 0x42524741 : 0x42524732; // BRGA or BRG2
@@ -834,6 +854,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     }
     project(basis,4);
     project(motion,split+4);
+    spans.forEach(([,r],i)=>{ gauges[i]=r; });
     applyFinish(isGold);
   }
   if(stress)material(stroke.material==="gold-14k-px0314",stress);
@@ -962,7 +983,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     wires.forEach(({pieces,after,metal,r},i)=>{
       // Keep a subpixel string from breaking up, then return to the
       // physical radius as the camera approaches the bridge.
-      const scale=Math.max(1,.62*pixel/r);
+      const scale=Math.max(gauges[i]!,.62*pixel)/r;
       after.scale.x=after.scale.z=scale;
       for(const span of pieces)span.scale.x=span.scale.z=scale;
       metal.emissiveIntensity=levels ? 1.6*Math.min(1,levels[i]!/1.5) : 0;
@@ -1102,7 +1123,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const label=document.getElementById("renderer")!,studioLabel="FrankenThreeD · WebGPU · Studio";
   const choice=recitalRenderer(canvas,label,!!(webGPU&&loadRenderer),studioLabel);
   const {scene,cello,studio,polished,key}=celloStudio(stroke.material==="gold-14k-px0314");
-  const room=stroke.room ? recitalStage(stroke.room) : undefined;
+  const room=stroke.room ? hallStage(stroke.room) : undefined;
   if(room)scene.add(room);
   const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
@@ -1140,7 +1161,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   // The focus plane passes through the selected landmark. Use a flat
   // projection only for the metric polar slice and receiver positions.
   const focus=1.65;
-  const lensCamera=new T.PerspectiveCamera(35,1,.08,23);
+  const lensCamera=new T.PerspectiveCamera(35,1,.08,30);
   const fieldCamera=new T.OrthographicCamera(-1,1,1,-1,.08,6);
   let camera:Lens=lensCamera;
   const target = new T.Vector3();
@@ -1547,8 +1568,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         await task;
       }
     },
-    material(isGold:boolean,bytes:ArrayBuffer) {
-      material(isGold,bytes);
+    material(isGold:boolean,bytes:ArrayBuffer,spans?:Instrument["spans"]) {
+      material(isGold,bytes,spans);
       scene.environment=isGold ? polished : studio;
       mapped=false;
       fieldCamera.layers.disable(1);
