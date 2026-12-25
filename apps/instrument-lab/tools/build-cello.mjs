@@ -4,7 +4,7 @@ import { build } from "vite";
 import { shareTags } from "../cloudflare/studios.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 const root = fileURLToPath(new URL("../",import.meta.url));
@@ -36,7 +36,8 @@ function asset(path,file){
 for(const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin","cello-performance/cello-air-stroke.bin"])
   asset(name,resolve(root,"src",name));
 let score;
-for(const folder of ["","gold","shared"]){
+// Without a gold take the page links to the gold studio at ./gold/.
+for(const folder of ["","gold","shared"].filter(f=>f!=="gold" || existsSync(resolve(performanceDir,f)))){
   const dir=resolve(performanceDir,folder);
   const prefix="cello-performance/"+(folder ? folder+"/" : "");
   const source=readFileSync(resolve(dir,"cello-air-prelude.bin"));

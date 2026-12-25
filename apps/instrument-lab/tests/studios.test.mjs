@@ -6,6 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import worker,{shareTags} from "../cloudflare/studios.mjs";
 import drumKit from "../cloudflare/drum-kit.mjs";
+import cello from "../cloudflare/cello.mjs";
 import {build} from "../tools/studios-build.mjs";
 
 const site="https://frankensim.org";
@@ -25,6 +26,20 @@ test("the drum kit owns its directory and redirects only old page URLs",async()=
     ["/drum-kits","site"],["/instrument-tests/drum-kit/assets/old.js","explorer"],["/instrument-tests/drum-kits","explorer"]])
     assert.equal(await (await kit(path)).text(),owner);
   assert.equal((await drumKit.fetch(new Request("https://example.com/drum-kit/"),env)).status,404);
+});
+
+test("the cello keeps its playable page and its gold studio apart from older recitals",async()=>{
+  const held={fetch:async request=>/old\.bin$/.test(request.url) ? new Response("",{status:404}) : new Response("assets")};
+  const at=path=>cello.fetch(new Request(site+path),{ASSETS:held,STUDIOS:bind("studios")});
+  for(const page of ["/cello/gold","/cello/play"]){
+    const response=await at(page+"?gold=1");
+    assert.equal(response.status,308);
+    assert.equal(response.headers.get("location"),site+page+"/?gold=1");
+  }
+  for(const [path,owner] of [["/cello/gold/?gold=1","assets"],["/cello/gold/assets/gone.bin","assets"],
+    ["/cello/play/","assets"],["/cello/assets/pressure-gold-studio.bin","assets"],
+    ["/cello/assets/pressure-old.bin","studios"],["/cello/golden/","studios"]])
+    assert.equal(await (await at(path)).text(),owner);
 });
 
 test("every old studio page opens the instrument's own address and keeps its query",async()=>{

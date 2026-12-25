@@ -1,5 +1,6 @@
 // Build the recital in dist/cello-site/cello and the playable page in cello/play.
-// Keep both in one upload. STUDIOS serves previous recital asset URLs.
+// cello/gold holds the gold studio, copied from the public address. An upload
+// replaces everything, so it needs all three. STUDIOS serves older recital files.
 {
   "name": "frankensim-cello",
   "compatibility_date": "2026-10-01",

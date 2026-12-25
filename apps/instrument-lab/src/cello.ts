@@ -56,6 +56,13 @@ let edition:Edition=music && params.has("gold") ? "gold" :
   music && params.get("bow")==="shared" ? "shared" : "wood";
 const otherMaterial=()=>edition==="gold" ? "wood" : "gold";
 const takePath=(key:Edition)=>"./cello-performance/"+(key==="wood" ? "" : key+"/");
+// A build without a gold take opens the gold studio beside this page.
+const goldAvailable=!!assets[takePath("gold")+"cello-bridge.bin"];
+const visitGold=()=>location.assign("./gold/?gold=1");
+if(edition==="gold" && !goldAvailable){
+  edition="wood";
+  visitGold();
+}
 const bridgePath=(metal:boolean)=>metal ? takePath("gold")+"cello-bridge.bin" : "./cello-bridge.bin";
 // The standalone Explorer build publishes time-local sections. Development
 // and older Lab builds can still open the original single-file exports.
@@ -402,9 +409,11 @@ async function start() {
       ? "Au585 · Top string tuned to E₃ and stopped higher. Same mic gain as wood."
       : contacts ? "One ribbon loads both strings until the departing string lets go."
       : "Same passage and mic gain for each comparison.";
-    el("material-action").textContent=gold ? "Return to wood" : "Try a 14K gold cello";
+    el("material-action").textContent=gold ? "Return to wood" : goldAvailable ? "Try a 14K gold cello" : "Visit the 14K gold cello";
     materialButton.title=gold ? "Return to the wooden cello" : "What if the entire cello were made out of gold?";
-    pressed(materialButton,gold);
+    if(goldAvailable)pressed(materialButton,gold); else materialButton.removeAttribute("aria-pressed");
+    el("gold-here").hidden=!goldAvailable;
+    el("gold-next-door").hidden=goldAvailable;
     document.documentElement.dataset.material=gold ? "gold" : "wood";
   }
   describeMaterial();
@@ -493,7 +502,7 @@ async function start() {
   }
   let currentSection="",requested="",ahead="";
   function preloadComparison(){
-    if(!preload)return;
+    if(!preload || !goldAvailable)return;
     const key=otherMaterial(), part=section(key,airFrame());
     void takes.get(key)?.then(([bytes])=>{
       if(key!==edition && part.url===section(key,airFrame()).url)void probesFor(bytes,part);
@@ -889,7 +898,7 @@ async function start() {
       preview.hidden=true;
       status.textContent = hint;
       run();
-      if(preload && prelude?.material)void loadRecordings(otherMaterial()).catch(()=>{});
+      if(preload && goldAvailable && prelude?.material)void loadRecordings(otherMaterial()).catch(()=>{});
       await resumeAudio;
     } catch (error) {
       console.error(error);
@@ -897,7 +906,7 @@ async function start() {
       status.textContent = "Playback unavailable. Check browser audio permissions or drag through the waveform.";
     } finally { play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false; materialButton.disabled=bowButton.disabled=!prelude?.material; }
   };
-  materialButton.onclick=()=>switchTake(otherMaterial(),materialButton);
+  materialButton.onclick=()=>goldAvailable ? switchTake(otherMaterial(),materialButton) : visitGold();
   bowButton.onclick=()=>switchTake(contacts ? "wood" : "shared",bowButton);
   async function switchTake(key:Edition,button:HTMLButtonElement){
     if(!prelude || button.disabled) return;
@@ -1123,7 +1132,7 @@ async function start() {
   materialButton.disabled=bowButton.disabled=!prelude?.material;
   status.textContent = hint;
   const audible=Promise.resolve(readyAudio(edition));
-  if(prelude?.material){
+  if(prelude?.material && goldAvailable){
     const warm=()=>{const other=otherMaterial();void Promise.all([loadPerformance(other),bridgeFor(other)]).catch(()=>{});};
     materialButton.addEventListener("pointerenter",warm,{once:true});
     materialButton.addEventListener("focus",warm,{once:true});

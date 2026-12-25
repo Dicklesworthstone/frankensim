@@ -1,22 +1,21 @@
-// Matched files, including /cello/play/, are served directly by Assets.
-// Preserve the recital's URLs, including ranges and old content hashes.
+// Matched files are served directly by Assets: the recital in /cello/, the
+// playable cello in /cello/play/ and the gold studio in /cello/gold/, which is
+// the recital published here until 25 December 2026. Pages opened before then
+// still ask for its files under /cello/assets/. Older ones are at STUDIOS.
 export default {
   async fetch(request,env){
-    const {pathname}=new URL(request.url);
-    if(pathname==="/cello/play" || pathname.startsWith("/cello/play/"))
+    const url=new URL(request.url);
+    // Without the slash the studio's relative files would be looked up here.
+    if(url.pathname==="/cello/gold" || url.pathname==="/cello/play"){
+      url.pathname+="/";
+      return Response.redirect(url,308);
+    }
+    if(url.pathname.startsWith("/cello/play/") || url.pathname.startsWith("/cello/gold/"))
       return env.ASSETS.fetch(request);
-    const response=await env.STUDIOS.fetch(request);
-    if(pathname!=="/cello/" || request.method!=="GET" || !response.ok ||
-        !response.headers.get("content-type")?.startsWith("text/html"))return response;
-    // Older pages have a lab label here. Stop inserting once the
-    // recital supplies its own link.
-    let linked=false;
-    return new HTMLRewriter()
-      .on('header a[href="/cello/play/"]',{element(){linked=true;}})
-      .on("header > span",{element(el){
-        if(linked)return;
-        linked=true;
-        el.replace('<a style="font-size:16px;color:#ffbf72;margin-left:auto" href="/cello/play/">Play live · MIDI ↗</a>',{html:true});
-      }}).transform(response);
+    if(url.pathname.startsWith("/cello/assets/")){
+      const kept=await env.ASSETS.fetch(new Request(new URL(url.pathname.replace("/cello/","/cello/gold/"),url),request));
+      if(kept.status!==404)return kept;
+    }
+    return env.STUDIOS.fetch(request);
   }
 };
