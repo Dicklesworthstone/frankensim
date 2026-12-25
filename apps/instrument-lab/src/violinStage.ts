@@ -208,8 +208,8 @@ function batch(group:T.Group,movable:T.Mesh[]=[]){
 }
 
 type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source"|"graduation">&{hand?:HandStudy};
-async function finishPlate(maple:boolean){
-  const pass=varnishRows(maple);
+async function finishPlates(){
+  const pass=varnishRows();
   let start=performance.now();
   for(;;){
     const next=pass.next();
@@ -226,7 +226,7 @@ async function violin(m:Meta|Setup){
   const structure=new T.Group();group.add(structure);
   const map=new T.Group(), stick=new T.Group(), wires=new T.Group();
   group.add(front,back,fittings,map,wires,stick);
-  const parts=scan(),spruce=await finishPlate(false),maple=await finishPlate(true);
+  const parts=scan(),[spruce,maple]=await finishPlates();
   spruce.color.setHex(0xecdbcb);spruce.clearcoatRoughness=.46;
   // Use the luthier's bevels at violin scale. The input and output
   // midsurface coordinates coincide after this uniform unit conversion.

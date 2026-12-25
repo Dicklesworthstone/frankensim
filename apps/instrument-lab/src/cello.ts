@@ -1,4 +1,5 @@
 import "./cello.css";
+import "./recitalRenderer.css"; // Keep the lazy stage free of stylesheet round trips.
 import { openPerformance, saveTransfer } from "./openPerformance";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { readPlayer, type Gesture } from "./celloPlayer";

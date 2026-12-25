@@ -92,18 +92,20 @@ export function recitalStage(room:{size:[number,number,number];source:[number,nu
 
 // Optical finish only. The growth rings and the split maple figure share
 // book-matched coordinates across both halves, including on the recurve.
-export function varnish(maple=false) {
-  const pass=varnishRows(maple);
+export function varnishes() {
+  const pass=varnishRows();
   let next=pass.next();
   while(!next.done)next=pass.next();
   return next.value;
 }
 
-// Let a touch instrument service the transport between batches. Splitting
-// rows preserves the grain, pore sequence and the six full-size maps.
-export function* varnishRows(maple=false) {
+// Both plates start with the same seed. Draw the pores and wear once,
+// and share the roughness texture. Each finish retains its own colour
+// and relief. Yield between rows so touch controls stay responsive.
+export function* varnishRows() {
   const w=1536, h=1024;
   const dye=new Uint8Array(w*h*4), grain=new Uint8Array(dye.length), relief=new Uint8Array(dye.length);
+  const back=new Uint8Array(dye.length),figure=new Uint8Array(dye.length);
   let state=9217;
   const random=()=>((state=Math.imul(state,1664525)+1013904223>>>0)/4294967296-.5);
   // Uneven latewood spacing, mirrored across the centre seam. Integrate
@@ -116,16 +118,20 @@ export function* varnishRows(maple=false) {
     if(i<w/2)rings[w/2+i]=phase;
   }
   const pores=rings.map(()=>random());
+  const bend=new Float64Array(w/2+1),wave=new Float64Array(w/2+1),curl=new Float64Array(w/2+1);
   for(let j=0;j<h;j++){
     if(j&&j%32===0)yield;
     const drift=.82*sin(j*.013)+.27*cos(j*.049), ripple=sin(j*.021);
     const fold=j*.32+.93*sin(j*.107)+1.5*sin(j*.043);
+    for(let x=0;x<=w/2;x++){
+      const s=bend[x]=sin(.016*x+.012*j), t=wave[x]=sin(.009*x-.005*j);
+      curl[x]=sin(fold+.022*x+2*s+1.4*t+.37*sin(.093*x+.07*j));
+    }
     for(let i=0;i<w;i++){
       const x=abs(i-w/2), y=j-425, k=4*(j*w+i);
-      const s=sin(.016*x+.012*j), t=sin(.009*x-.005*j);
+      const s=bend[x]!, t=wave[x]!, flame=curl[x]!;
       const ring=rings[i]!+drift+.45*s+.21*t+random()*.13;
-      const band=(.5+.5*cos(ring))**5;
-      const flame=sin(fold+.022*x+2*s+1.4*t+.37*sin(.093*x+.07*j));
+      const c=.5+.5*cos(ring),square=c*c,band=square*square*c;
       // Long broken islands of amber ground beneath a red-brown glaze.
       // The growth rings match across the joint. Wear and polish do not.
       const stain=.50+.23*sin(i*.016+.017*y+1.8*s)+.12*cos(.032*j-.018*i+2*t)
@@ -133,39 +139,48 @@ export function* varnishRows(maple=false) {
       const worn=smoothstep(stain,.08,1);
       const fibre=pores[Math.floor(i+drift+2)%w]!;
       const amber=worn**1.7, pore=fibre*.89+random();
-      const value=1+(maple ? .23*flame-.046*band : -.28*band+.027*flame)
-        +.10*pore+.047*sin(.34*ring+.005*j);
+      const fleck=.047*sin(.34*ring+.005*j);
+      const spruce=1+(-.28*band+.027*flame)+.10*pore+fleck;
+      const maple=1+(.23*flame-.046*band)+.10*pore+fleck;
       // Pigment is deeper on the ribs. Flecks of the amber ground show
       // through the darker red glaze where the finish is thinner.
-      dye[k]=Math.min(255,((maple?99:109)+98*amber)*value);
-      dye[k+1]=((maple?30:32)+86*amber)*value;
-      dye[k+2]=(7+29*amber)*value;
-      dye[k+3]=255;
+      dye[k]=Math.min(255,(109+98*amber)*spruce);
+      dye[k+1]=(32+86*amber)*spruce;
+      dye[k+2]=(7+29*amber)*spruce;
+      back[k]=Math.min(255,(99+98*amber)*maple);
+      back[k+1]=(30+86*amber)*maple;
+      back[k+2]=(7+29*amber)*maple;
+      dye[k+3]=back[k+3]=255;
       grain[k]=255;
       grain[k+1]=Math.round(101+75*worn+29*band+25*pore);
       grain[k+2]=0;
       grain[k+3]=255;
       // Faint corrugation of the softer earlywood beneath the finish.
       // Mirror the cross-grain derivative at the centre joint.
-      relief[k]=128+Math.sign(i-w/2)*(16*sin(ring)*band+1.5*s+5*pore);
-      relief[k+1]=128+(maple?13*flame:2*t)+3*pore;
-      relief[k+2]=255;
-      relief[k+3]=255;
+      figure[k]=relief[k]=128+Math.sign(i-w/2)*(16*sin(ring)*band+1.5*s+5*pore);
+      relief[k+1]=128+2*t+3*pore;
+      figure[k+1]=128+13*flame+3*pore;
+      relief[k+2]=relief[k+3]=figure[k+2]=figure[k+3]=255;
     }
   }
-  const map=new T.DataTexture(dye,w,h), roughnessMap=new T.DataTexture(grain,w,h);
-  const normalMap=new T.DataTexture(relief,w,h);
-  map.colorSpace=T.SRGBColorSpace;
-  for(const texture of [map,roughnessMap,normalMap]){
+  function textureFor(bytes:Uint8Array){
+    const texture=new T.DataTexture(bytes,w,h);
     texture.generateMipmaps=true;
     texture.minFilter=T.LinearMipmapLinearFilter;
     texture.magFilter=T.LinearFilter;
     texture.anisotropy=16;
     texture.needsUpdate=true;
+    return texture;
   }
-  return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.52,.52),
-    roughness:.68,clearcoat:.89,clearcoatRoughness:.34,clearcoatRoughnessMap:roughnessMap,
-    clearcoatNormalMap:normalMap,clearcoatNormalScale:new T.Vector2(.11,.11),ior:1.5,side:T.DoubleSide});
+  const roughnessMap=textureFor(grain);
+  function finish(colour:Uint8Array,height:Uint8Array){
+    const map=textureFor(colour),normalMap=textureFor(height);
+    map.colorSpace=T.SRGBColorSpace;
+    return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.52,.52),
+      roughness:.68,clearcoat:.89,clearcoatRoughness:.34,clearcoatRoughnessMap:roughnessMap,
+      clearcoatNormalMap:normalMap,clearcoatNormalScale:new T.Vector2(.11,.11),ior:1.5,side:T.DoubleSide});
+  }
+  return [finish(dye,relief),finish(back,figure)] as const;
 }
 
 function model(group:T.Group,g:T.BufferGeometry,m:T.Material) {

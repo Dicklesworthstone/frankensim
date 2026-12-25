@@ -1,6 +1,7 @@
 import * as T from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { celloStudio, loadRenderer, makeCello, type Cinematic, type Renderer } from "./celloStage";
+import { celloFilm, celloStudio, celloWebGL, loadRenderer, makeCello, type Cinematic } from "./celloStage";
+import { recitalRenderer, stillSamples } from "./recitalRenderer";
 import type { Gesture } from "./celloPlayer";
 import { anatomy } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
@@ -19,8 +20,10 @@ export type Assembly = {
 const order=[2,1,0,3];
 export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  const adapter=loadRenderer && gpu?.requestAdapter?.().catch(()=>null);
-  const {scene,cello,studio,polished}=celloStudio(false);
+  const label=document.getElementById("renderer")!,notice=document.getElementById("picture")!;
+  const filmName="FrankenThreeD · WebGPU",choice=recitalRenderer(canvas,label,!!(gpu&&loadRenderer),filmName);
+  const {scene,cello,studio,polished,key}=celloStudio(false);
+  const glShadow=key.shadow,filmShadow=glShadow.clone();
   const spans=order.map((i):[number,number,number]=>{
     const {length,tail}=body.wires[i]!;
     return [length+tail,body.radii[i]!,length/(length+tail)];
@@ -32,9 +35,10 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     weight:{string:1,distance:g.sleeve,mass:g.mass},
   });
   const camera=new T.PerspectiveCamera(34,1,.02,12);
-  let orbit=new OrbitControls(camera,canvas);
+  const orbit=new OrbitControls(camera,canvas);
   const focus=1.65;
-  let renderer:Renderer;
+  let fast:T.WebGLRenderer|undefined,native:Cinematic|undefined,renderer:T.WebGLRenderer|Cinematic;
+  let live=false,settle=0,widthPx=1,heightPx=1;
   let frame=0, lens="body", busy=true, queued=false, resized=true;
   const shares=[0,0,0,0];
   const mount=liveHands(body), drawHands=seatedHands(cello);
@@ -43,51 +47,72 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   let layer:Layer="skin", thumb=false;
   const landmark=new T.Vector3();
   view(lens);
-  const first=await adapter;
-  if(loadRenderer && first) {
-    try {
-      const [{ createWebGPURendererClass }, three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
-      const GPU=createWebGPURendererClass(three,{
-        firstAdapter:{gpu,adapter:first},maxDraws:512,
-        visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",agxLook:"punchy",
-        idleRefine:true,idleMaxSamples:16,
-        dof:{focusDistance:focus,fStop:16,focalLengthMm:50,maxCocPx:2},
-      });
-      const device=new GPU({canvas,alpha:true,antialias:true});
-      await device.init();
-      renderer=device;
-      await draw();
-      canvas.dataset.renderer="FrankenThreeD · WebGPU";
-    } catch (error) {
-      console.warn("Using WebGL 2 after WebGPU initialization failed",error);
-      // A canvas that acquired a GPU context can't also host WebGL.
-      orbit.dispose();
-      const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
-      canvas.replaceWith(fresh);
-      canvas=fresh;
-      orbit=new OrbitControls(camera,canvas);
-      view(lens);
-      resized=true;
-      await fallback();
-    }
-  } else await fallback();
-  async function fallback() {
-    const gl=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
-    gl.toneMapping=T.AgXToneMapping;
-    gl.toneMappingExposure=1.1;
-    renderer=gl;
-    await draw();
-    canvas.dataset.renderer="WebGL 2";
+  function warn(message:string){
+    notice.textContent=message;
+    notice.hidden=false;
   }
-  async function draw(){
+  function recover(error:unknown){
+    const failed=native;
+    native=undefined;
+    choice.unavailable();
+    if(fast){
+      renderer=fast;
+      resized=true;
+      schedule();
+    }else warn("3D unavailable. You can still play.");
+    failed?.dispose();
+    console.warn("Cello WebGPU unavailable",error);
+  }
+  async function cinematic(){
+    if(native)return native;
+    const device=native=await celloFilm(choice.film,gpu,focus,16,50);
+    device.onDeviceLost=info=>{if(native===device)recover(info.message);};
+    return device;
+  }
+  try{renderer=fast=celloWebGL(canvas);}
+  catch(error){
+    if(!gpu||!loadRenderer)throw error;
+    renderer=await cinematic();
+  }
+  if(fast){
+    canvas.addEventListener("webglcontextlost",e=>{
+      e.preventDefault();
+      if(renderer===fast)warn("Restoring the 3D view…");
+    });
+    canvas.addEventListener("webglcontextrestored",()=>{
+      if(renderer===fast){resized=true;schedule();}
+    });
+    choice.bind(async studio=>{
+      try{
+        renderer=studio?await cinematic():fast!;
+        resized=true;
+        schedule();
+      }catch(error){recover(error);}
+    });
+  }
+  await draw();
+  async function draw(pass=0){
+    const target=renderer;
+    if(!fast&&!native)return;
+    if(target===fast&&fast.getContext().isContextLost()){
+      warn("Restoring the 3D view…");
+      return;
+    }
     if(resized){
       const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight);
-      renderer.shadowMap.enabled=true;
-      renderer.shadowMap.type=T.PCFShadowMap;
+      widthPx=w;heightPx=h;
+      // Each API owns its shadow target and depth convention. Change the
+      // camera and light together, after the preceding frame completes.
+      key.shadow=target===fast?glShadow:filmShadow;
+      camera.coordinateSystem=key.shadow.camera.coordinateSystem=
+        target===fast?T.WebGLCoordinateSystem:T.WebGPUCoordinateSystem;
+      key.shadow.camera.updateProjectionMatrix();
+      target.shadowMap.enabled=true;
+      target.shadowMap.type=T.PCFShadowMap;
       // Thin strings and the tendons need subpixel coverage on a
       // standard display. Bound the render targets as in the recital.
       const ratio=Math.min(Math.max(2,Math.min(3,devicePixelRatio)),Math.sqrt(2850000/(w*h)));
-      renderer.setDrawingBufferSize(w,h,ratio);
+      target.setDrawingBufferSize(w,h,ratio);
       const hand=lens==="fingers" || lens==="grip";
       // Reserve the view selector's height even on a short phone screen.
       const whole=Math.max(1.55,1.26*h/Math.max(1,h-72));
@@ -104,31 +129,53 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       move(pending);
       pending=undefined;
     }
-    drawHands(lens==="bridge" || lens==="open" ? undefined : pose,
-      lens==="body" ? "skin" : layer);
-    const span=2*camera.position.distanceTo(orbit.target)*Math.tan(camera.fov*Math.PI/360);
-    model.strings(span/Math.max(1,canvas.clientHeight));
-    if("renderAsync" in renderer)await (renderer as Cinematic).renderAsync(scene,camera);
-    else renderer.render(scene,camera);
+    if(!pass){
+      drawHands(lens==="bridge" || lens==="open" ? undefined : pose,
+        lens==="body" ? "skin" : layer);
+      const span=2*camera.position.distanceTo(orbit.target)*Math.tan(camera.fov*Math.PI/360);
+      model.strings(span/heightPx);
+    }
+    if("expose" in target){
+      const moving=live;
+      await target.expose(scene,camera,pass);
+      if(target===renderer)target.present(widthPx,heightPx,pass,moving);
+    }
+    else target.render(scene,camera);
+    if(target!==renderer)return;
+    choice.show(target!==fast);
+    const name=target===fast?"WebGL 2 · Fast":filmName;
+    if(label.textContent!==name)label.textContent=canvas.dataset.renderer=name;
+    notice.hidden=true;
   }
-  // While a GPU frame is in flight, retain only the latest pose. Resizing
-  // also waits for that frame before replacing any of its render targets.
-  function schedule(){
+  // Coalesce new packets during a draw. Only spend extra film samples
+  // on the settled instrument, never between the player's live packets.
+  let exposure=0;
+  function schedule(next=0){
+    window.clearTimeout(settle);
+    if(next&&document.hidden)return;
     if(busy){queued=true;return;}
+    // A live packet may arrive after a still was scheduled but before
+    // its animation callback. New input always starts a fresh picture.
+    exposure=next;
     if(!frame) frame=requestAnimationFrame(async()=>{
       frame=0;
       busy=true;
       queued=false;
-      try{await draw();}
+      const target=renderer,pass=exposure;
+      try{await draw(pass);}
       catch(error){
-        console.error("Cello view stopped",error);
-        const notice=document.getElementById("picture")!;
-        notice.textContent="3D stopped. Reload to restore the view.";
-        notice.hidden=false;
+        if(target===native)recover(error);
+        else if(target===renderer){
+          console.error("Cello view stopped",error);
+          warn("3D unavailable. You can still play.");
+        }
         return;
+      }finally{
+        busy=false;
+        if(queued)schedule();
       }
-      busy=false;
-      if(queued)schedule();
+      if(!queued&&!live&&pass+1<stillSamples&&target===native&&!document.hidden)
+        settle=window.setTimeout(()=>schedule(pass+1),pass?24:150);
     });
   }
   function subject(){
@@ -163,7 +210,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   new ResizeObserver(()=>{resized=true;schedule();}).observe(canvas);
   orbit.minDistance=.4;
   orbit.maxDistance=5;
-  orbit.addEventListener("change",schedule);
+  orbit.addEventListener("change",()=>schedule());
   canvas.addEventListener("keydown",e=>{
     if(e.key==="Home"){e.preventDefault();view(lens,thumb);}
     if(!e.key.startsWith("Arrow"))return;
@@ -194,10 +241,12 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     }
   }
   function update(p?:Float32Array){
+    if(!p&&!live)return;
+    live=!!p;
     pending=p??idle;
     schedule();
   }
-  return {view,update,layer(mode:Layer){layer=mode;schedule();},renderer:canvas.dataset.renderer!,finish(gold:boolean){
+  return {view,update,layer(mode:Layer){layer=mode;schedule();},finish(gold:boolean){
     scene.environment=gold ? polished : studio;
     model.finish(gold);
     schedule();

@@ -13,6 +13,20 @@ const between=(a:V,b:V,t:number)=>a.clone().lerp(b,t);
 const offset=(a:V,d:V,t:number)=>a.clone().addScaledVector(d,t);
 const cross=(a:V,b:V)=>new V().crossVectors(a,b).normalize();
 const pi=Math.PI;
+// Share the angular samples of each cross section. A thumb's seam
+// rotates with the posture, so cache only the zero-phase sections.
+const circles=new Map<number,Float64Array>();
+function circle(sides:number,phase:number){
+  const known=phase===0&&circles.get(sides);
+  if(known)return known;
+  const pairs=new Float64Array(2*sides);
+  for(let j=0;j<sides;j++){
+    const t=phase+2*pi*j/sides;
+    pairs[2*j]=Math.cos(t);pairs[2*j+1]=Math.sin(t);
+  }
+  if(phase===0)circles.set(sides,pairs);
+  return pairs;
+}
 const colors=new Map<number,T.Color>();
 function pigment(hex:number){
   let c=colors.get(hex);
@@ -54,6 +68,7 @@ export class Surface {
       color,roughness,vertexColors:true,side:T.DoubleSide,transparent:fade,alphaTest:fade ? .01 : 0
     }));
     this.mesh=mesh;
+    mesh.visible=false; // No triangles until the first finished pose.
     mesh.frustumCulled=false;
     mesh.castShadow=castShadow;
     mesh.receiveShadow=true;
@@ -138,19 +153,21 @@ export class Surface {
     const start=this.vertices,c=pigment(color);
     if(start+rings.length*sides>this.capacity ||
        this.count+6*(rings.length-1)*sides>this.indices.length)throw new RangeError("Hand surface budget");
-    const {point,n,u,v}=this;
+    const {point,n,u,v}=this,section=circle(sides,phase);
+    const skin=press&&color===SKIN;
+    const contact=press&&!press.cane?press.contact.dot(press.normal):0;
     for(let i=0;i<rings.length;i++){
       const [p,w,h=w,shade=1,opacity=1]=rings[i]!;
       n.subVectors(rings[Math.min(i+1,rings.length-1)]![0],rings[Math.max(0,i-1)]![0]).normalize();
       u.copy(side).addScaledVector(n,-side.dot(n)).normalize();
       v.crossVectors(n,u);
+      const edge=skin?Math.max(0,1-Math.abs(i-5)/3)+Math.max(0,1-Math.abs(i-13)/3):0;
       for(let j=0;j<sides;j++){
-        const t=phase+2*pi*j/sides,co=Math.cos(t),si=Math.sin(t);
+        const co=section[2*j]!,si=section[2*j+1]!;
         point.copy(p).addScaledVector(u,w*co).addScaledVector(v,h*si);
         let light=shade;
         let flush=0;
-        if(press && color===SKIN){
-          const edge=Math.max(0,1-Math.abs(i-5)/3)+Math.max(0,1-Math.abs(i-13)/3);
+        if(skin){
           const inner=Math.max(0,-si),outer=Math.max(0,si);
           // The pad is fuller on the palm side. Dorsally the two
           // heads flank the extensor hood and redden over the joint.
@@ -177,7 +194,7 @@ export class Surface {
         }else if(press && (color===FAT || i>=rings.length-8)){
           // A very shallow groove across the compressed pulp, bulging
           // sideways as the skin tightens over the underlying fat.
-          const z=point.dot(press.normal)-press.contact.dot(press.normal);
+          const z=point.dot(press.normal)-contact;
           const patch=Math.max(0,Math.min(1,(z+.005)/.005));
           point.addScaledVector(u,.28*press.probe.depth*patch*co);
           if(z>-.001)point.addScaledVector(press.normal,
@@ -1026,6 +1043,9 @@ export function hands(parent:T.Group,name="Cellist",castSleeveShadow=true,clothC
                       surface?:(group:T.Group)=>(pose:Posture)=>void,studyUp?:V){
   const group=new T.Group();
   group.name=name;
+  // The renderer may inspect the scene before a posture is available.
+  // In particular the shared skin is still missing its vertex buffers.
+  group.visible=false;
   parent.add(group);
   const tissue=new Surface(group,.61);
   const nacre=new Surface(group,.34);

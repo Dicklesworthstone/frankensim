@@ -11,7 +11,7 @@ import { readPlayer } from "../src/celloPlayer.ts";
 import { anatomy } from "../src/celloAnatomy.ts";
 import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
-import { carvedBridge } from "../src/luthier.ts";
+import { carvedBridge, varnishes } from "../src/luthier.ts";
 import { Group, Vector3, Triangle, Float32BufferAttribute } from "three";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
@@ -21,6 +21,18 @@ const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset 
 // Run a second native take with its matching air probes, without swapping Lab assets.
 const performanceDir=process.env.CELLO_PERFORMANCE_DIR ??
   fileURLToPath(new URL("../src/cello-performance/",import.meta.url));
+
+test("Spruce and maple share the wear pattern but keep distinct pigment and relief",()=>{
+  const [front,back]=varnishes();
+  assert.ok(front.roughnessMap && front.roughnessMap===back.roughnessMap);
+  assert.equal(front.clearcoatRoughnessMap,back.roughnessMap);
+  for(const field of ["map","normalMap"]){
+    const a=front[field].image.data,b=back[field].image.data;
+    assert.equal(a.length,1536*1024*4);
+    assert.equal(b.length,a.length);
+    assert.notEqual(Buffer.compare(a,b),0);
+  }
+});
 
 test("G1. Bridge section interpolates signed stresses before colouring and preserves apertures",()=>{
   const points=[new Vector3(-1,0,0),new Vector3(1,0,0),new Vector3(0,0,2)];
@@ -312,6 +324,8 @@ function checkRibbon(music) {
 
 test("G3. The solved fingers follow their own take through seeks, shifts and double stops",async t=>{
   const scene=new Group(),draw=seatedHands(scene);
+  // A renderer can inspect the concert stage before a player page arrives.
+  scene.traverseVisible(node=>assert.ok(!node.isMesh,"unposed hand in the draw list"));
   const skin=scene.getObjectByName("Hand surface").children[0];
   const triangle=new Triangle(),point=new Vector3();
   function surfaceGap(contact){

@@ -1,4 +1,5 @@
 import * as T from "three";
+import {film,recitalRenderer,sample,stillSamples} from "./recitalRenderer";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bem.tsv?raw";
 import assembly from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/cello-quartet.assembly?raw";
@@ -9,7 +10,7 @@ import { anatomy, type Posture } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
-import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier";
+import { bowModel, carvedBridge, plate, recitalStage, varnishes } from "./luthier";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   gesture?:Gesture;
@@ -105,34 +106,50 @@ function flat(g: T.BufferGeometry) {
 export function studioLights(metal:boolean) {
   const width=1024, height=512;
   const data=new Uint16Array(width*height*4);
-  function panes(u:number,v:number) {
-    if(Math.abs(u)>=1 || Math.abs(v)>=1)return 0;
-    const mullion=Math.min(Math.abs(u),Math.abs(Math.abs(u)-.5));
-    const transom=Math.abs(Math.abs(v)-.47);
-    const frame=T.MathUtils.smoothstep(mullion,.018,.037)*T.MathUtils.smoothstep(transom,.013,.03);
-    return frame*(1+.48*v)*(.9+.1*Math.cos(6*u));
+  const phi=Float64Array.from({length:width},(_,x)=>((x+.5)/width-.5)*Math.PI*2);
+  const lat=Float64Array.from({length:height},(_,y)=>((y+.5)/height-.5)*Math.PI);
+  const reflection=phi.map(a=>.14+.43*(.5+.5*Math.cos(a-2.6))**4);
+  function box(u:number,v:number,w:number,h:number){
+    const az=phi.map(a=>Math.exp(-(((a-u)/w)**8)));
+    const el=lat.map(b=>Math.exp(-(((b-v)/h)**8)));
+    return (x:number,y:number)=>az[x]!*el[y]!;
   }
-  for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
-    const phi=((x+.5)/width-.5)*Math.PI*2, lat=((y+.5)/height-.5)*Math.PI;
-    const box=(u:number,v:number,w:number,h:number)=>
-      Math.exp(-(((phi-u)/w)**8+((lat-v)/h)**8));
-    const window=(centre:number,w:number,h:number)=>{
-      const d=phi-centre, distance=Math.cos(d);
-      return distance>0 ? panes(Math.tan(d)/w,(Math.tan(lat)/distance-.37)/h) : 0;
+  // A planar window is not separable. Precompute which columns face
+  // the glass, but project every transom at the actual ray distance.
+  function window(centre:number,w:number,h:number){
+    const distances=phi.map(a=>Math.cos(a-centre)),shade=new Float64Array(width);
+    const frames=phi.map((a,x)=>{
+      const u=Math.tan(a-centre)/w;
+      if(distances[x]!<=0||Math.abs(u)>=1)return 0;
+      shade[x]=.9+.1*Math.cos(6*u);
+      return T.MathUtils.smoothstep(Math.min(Math.abs(u),Math.abs(Math.abs(u)-.5)),.018,.037);
+    });
+    return (x:number,rise:number)=>{
+      if(!frames[x])return 0;
+      const v=(rise/distances[x]!-.37)/h;
+      if(Math.abs(v)>=1)return 0;
+      return frames[x]!*T.MathUtils.smoothstep(Math.abs(Math.abs(v)-.47),.013,.03)*(1+.48*v)*shade[x]!;
     };
-    const floor=Math.max(0,-Math.sin(lat));
-    const bounce=floor*(.14+.43*(.5+.5*Math.cos(phi-2.6))**4);
-    const warm=bounce+6.2*window(2.97,.26,1.04)
-      +1.8*box(1.55,1.12,1.2,.092)+1.1*box(1.8,-.71,.84,.12)
-      +(metal ? 5.8 : 7.2)*window(2.52,.072,.55)+3.8*box(2.68,.24,.021,.82);
-    const cool=4.1*window(.19,.29,1.3)+3.8*window(-.69,.33,.48)
-      +1.8*box(.88,.27,.042,.82)+(metal ? .66 : 3.4)*box(1.98,.43,.024,.74);
-    const fill=.005+.025*Math.max(0,Math.sin(lat));
-    const k=4*(y*width+x);
-    data[k]=T.DataUtils.toHalfFloat(fill+warm+.42*cool);
-    data[k+1]=T.DataUtils.toHalfFloat(fill+.8*warm+.76*cool-.23*bounce);
-    data[k+2]=T.DataUtils.toHalfFloat(fill+.53*warm+cool-.32*bounce);
-    data[k+3]=T.DataUtils.toHalfFloat(1);
+  }
+  const left=window(2.97,.26,1.04),edge=window(2.52,.072,.55);
+  const right=window(.19,.29,1.3),sky=window(-.69,.33,.48);
+  const high=box(1.55,1.12,1.2,.092),low=box(1.8,-.71,.84,.12),rim=box(2.68,.24,.021,.82);
+  const strip=box(.88,.27,.042,.82),rail=box(1.98,.43,.024,.74);
+  const one=T.DataUtils.toHalfFloat(1);
+  for(let y=0;y<height;y++){
+    const rise=Math.tan(lat[y]!),up=Math.sin(lat[y]!);
+    const floor=Math.max(0,-up),fill=.005+.025*Math.max(0,up);
+    for(let x=0;x<width;x++){
+      const bounce=floor*reflection[x]!;
+      const warm=bounce+6.2*left(x,rise)+1.8*high(x,y)+1.1*low(x,y)
+        +(metal?5.8:7.2)*edge(x,rise)+3.8*rim(x,y);
+      const cool=4.1*right(x,rise)+3.8*sky(x,rise)+1.8*strip(x,y)+(metal?.66:3.4)*rail(x,y);
+      const k=4*(y*width+x);
+      data[k]=T.DataUtils.toHalfFloat(fill+warm+.42*cool);
+      data[k+1]=T.DataUtils.toHalfFloat(fill+.8*warm+.76*cool-.23*bounce);
+      data[k+2]=T.DataUtils.toHalfFloat(fill+.53*warm+cool-.32*bounce);
+      data[k+3]=one;
+    }
   }
   const env=new T.DataTexture(data,width,height,T.RGBAFormat,T.HalfFloatType);
   env.mapping=T.EquirectangularReflectionMapping;
@@ -300,8 +317,7 @@ function fittings(parent:T.Group,materials:T.Material[]) {
 }
 
 export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuffer) {
-  const wood = varnish();
-  const figured = varnish(true);
+  const [wood,figured] = varnishes();
   const finish = (color: number, metalness = .06) => new T.MeshStandardMaterial({
     color, roughness: .4, metalness, side: T.DoubleSide,
   });
@@ -991,7 +1007,10 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
 // The Explorer build requires the sibling renderer. An isolated Lab checkout
 // and devices without WebGPU can still use the same scene through WebGL2.
 export type Renderer = Pick<T.WebGLRenderer, "render" | "setDrawingBufferSize" | "shadowMap" | "dispose">;
-export type Cinematic = Renderer & {
+type Lens=T.PerspectiveCamera|T.OrthographicCamera;
+export type Cinematic = Awaited<ReturnType<typeof celloFilm>>;
+type Studio = Renderer & Pick<T.WebGLRenderer,"toneMapping"|"toneMappingExposure"> & {
+  backend:{device:GPUDevice};
   onDeviceLost:(info:{message:string})=>void;
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
   compileAsync(s:T.Scene,c:T.Camera):Promise<void>;
@@ -999,14 +1018,58 @@ export type Cinematic = Renderer & {
 };
 type F3D = {
   createWebGPURendererClass(three: typeof import("three/webgpu"), options:{
-    visualPreset:"cinematic"; visualStaging:"none"; autoIbl:"none"; agxLook:"punchy";
+    visualPreset:"studio"; visualStaging:"none"; autoIbl:"none"; forwardStudio:true; skinScattering:true;
     maxDraws:number; firstAdapter:{gpu:unknown;adapter:unknown};
-    idleRefine:boolean; idleMaxSamples:number;
     dof:{focusDistance:number; fStop:number; focalLengthMm:number; maxCocPx:number};
-  }): new (opts: T.WebGLRendererParameters) => Cinematic;
+  }): new (opts: T.WebGLRendererParameters) => Studio;
 };
 const [loadRenderer] = Object.values(import.meta.glob<F3D>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 export { loadRenderer };
+
+export function celloWebGL(canvas:HTMLCanvasElement){
+  const gl=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:"high-performance"});
+  gl.toneMapping=T.AgXToneMapping;
+  gl.toneMappingExposure=1.1;
+  return gl;
+}
+
+// Both players own their studio lights and reflection cards. An automatic
+// floor or sky would cover the cavity and the recital's air slice.
+export async function celloFilm(display:HTMLCanvasElement,api:{requestAdapter():Promise<unknown>}|undefined,
+                                focusDistance:number,fStop:number,focalLengthMm:number){
+  const adapter=await api?.requestAdapter();
+  if(!adapter||!loadRenderer)throw Error("No WebGPU adapter");
+  const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
+  const GPU=createWebGPURendererClass(three,{
+    firstAdapter:{gpu:api,adapter},maxDraws:512,
+    visualPreset:"studio",visualStaging:"none",autoIbl:"none",forwardStudio:true,skinScattering:true,
+    dof:{focusDistance,fStop,focalLengthMm,maxCocPx:2},
+  });
+  const canvas=document.createElement("canvas");
+  const gpu=new GPU({canvas,alpha:true,antialias:true});
+  gpu.toneMapping=T.AgXToneMapping;
+  gpu.toneMappingExposure=1.1;
+  try{await gpu.init();}
+  catch(error){gpu.dispose();throw error;}
+  let resolve:ReturnType<typeof film>|undefined;
+  return Object.assign(gpu,{
+    expose(scene:T.Scene,camera:Lens,pass:number){
+      if(pass)sample(camera,canvas.width,canvas.height,pass);
+      // Native capture happens at the call. Picking, projected pressure
+      // and finger labels must always see the unshifted camera.
+      try{return gpu.renderAsync(scene,camera);}
+      finally{if(pass)camera.updateProjectionMatrix();}
+    },
+    present(w:number,h:number,pass:number,live:boolean){
+      const width=Math.min(canvas.width,Math.round(w*devicePixelRatio));
+      const height=Math.min(canvas.height,Math.round(h*devicePixelRatio));
+      if(display.width!==width)display.width=width;
+      if(display.height!==height)display.height=height;
+      resolve??=film(gpu.backend.device,canvas,display);
+      resolve(live?"single":pass?"refine":"fresh");
+    }
+  });
+}
 
 export function celloStudio(gold:boolean) {
   const scene = new T.Scene(), cello = new T.Group();
@@ -1035,10 +1098,9 @@ export function celloStudio(gold:boolean) {
 }
 
 export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, stress:ArrayBuffer) {
-  // WebKit can expose navigator.gpu without a usable adapter. Ask while
-  // constructing the model and pass that very adapter to FrankenThreeD.
   const webGPU=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  const adapter=loadRenderer && webGPU?.requestAdapter?.().catch(()=>null);
+  const label=document.getElementById("renderer")!,studioLabel="FrankenThreeD · WebGPU · Studio";
+  const choice=recitalRenderer(canvas,label,!!(webGPU&&loadRenderer),studioLabel);
   const {scene,cello,studio,polished,key}=celloStudio(stroke.material==="gold-14k-px0314");
   const room=stroke.room ? recitalStage(stroke.room) : undefined;
   if(room)scene.add(room);
@@ -1080,7 +1142,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const focus=1.65;
   const lensCamera=new T.PerspectiveCamera(35,1,.08,23);
   const fieldCamera=new T.OrthographicCamera(-1,1,1,-1,.08,6);
-  let camera:T.Camera=lensCamera;
+  let camera:Lens=lensCamera;
   const target = new T.Vector3();
   const layer=document.querySelector<HTMLCanvasElement>("#forces")!;
   const vectors=forcePlate(layer,lensCamera);
@@ -1090,21 +1152,27 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const moment=document.getElementById("torque")!, pair=document.getElementById("feet")!;
   let azimuth = .32, elevation = .08, span = 1.62, height = span;
   let renderer: Renderer;
+  let fast:T.WebGLRenderer|undefined,native:Cinematic|undefined;
+  const glShadow=key.shadow,studioShadow=glShadow.clone();
+  let rendering:Promise<void>|undefined;
   let contextLost=false;
   let lastWidth=0,lastHeight=0;
   function configure() {
     lastWidth=lastHeight=0;
+    key.shadow=renderer===fast?glShadow:studioShadow;
+    for(const view of [lensCamera,fieldCamera,key.shadow.camera]){
+      view.coordinateSystem=renderer===fast?T.WebGLCoordinateSystem:T.WebGPUCoordinateSystem;
+      view.updateProjectionMatrix();
+    }
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFShadowMap;
     layout();
   }
   function webgl() {
-    const fallback=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
-    fallback.toneMapping=T.AgXToneMapping;
-    fallback.toneMappingExposure=1.1;
-    renderer=fallback;
+    renderer=fast=celloWebGL(canvas);
     canvas.addEventListener("webglcontextlost",event=>{
       event.preventDefault();
+      if(renderer!==fast)return;
       contextLost=true;
       delete canvas.dataset.ready;
       document.getElementById("scene-error")!.textContent="Restoring the 3D view…";
@@ -1112,77 +1180,41 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     // Three restores its GL resources first. Resubmit the current probes
     // even if playback is paused and no new frame would otherwise arrive.
     canvas.addEventListener("webglcontextrestored",()=>{
+      if(renderer!==fast)return;
       contextLost=false;
       document.getElementById("scene-error")!.textContent="";
       resize();
     });
     configure();
-    canvas.dataset.renderer = "WebGL 2";
   }
-  const first=await adapter;
-  if (loadRenderer && first) {
-    try {
-      const [{ createWebGPURendererClass }, three] = await Promise.all([loadRenderer(), import("three/webgpu")]);
-      // Own the studio reflection cards and backdrop. Automatic ground
-      // or sky would obscure the air slice and the open cavity.
-      const GPU = createWebGPURendererClass(three,{
-        // Each pipeline reserves uniform storage for its full draw capacity.
-        // Bound this by the actual scene, including the hidden pressure grid,
-        // instead of the 16,384 draws per pipeline of an arbitrary import.
-        firstAdapter:{gpu:webGPU,adapter:first},
-        maxDraws:512,
-        visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
-        agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
-        dof:{focusDistance:focus,fStop:13,focalLengthMm:55,maxCocPx:2},
-      });
-      const gpu = new GPU({canvas, alpha: true, antialias: true});
-      renderer = gpu;
-      await gpu.init();
-      configure();
-      pose();
-      await gpu.renderAsync(scene,camera);
-      canvas.dataset.renderer = "FrankenThreeD · WebGPU · Cinematic";
-      // After an OS graphics reset the old renderer can no longer submit.
-      // Keep the scene, camera and playhead. Recreate only the device and
-      // targets, using the same preset and the original canvas.
-      const observe=(active:Cinematic)=>{
-        active.onDeviceLost=async info=>{
-          if(renderer!==active || contextLost)return;
-          contextLost=true;
-          busy=queued=false;
-          revision++;
-          delete canvas.dataset.ready;
-          const message=document.getElementById("scene-error")!;
-          message.textContent="Restoring the 3D view…";
-          console.warn("Lost the cello graphics device",info.message);
-          try {
-            active.dispose();
-            const next=new GPU({canvas,alpha:true,antialias:true});
-            renderer=next;
-            await next.init();
-            configure();
-            observe(next);
-            contextLost=false;
-            message.textContent="";
-            draw();
-          } catch(error) {
-            console.error(error);
-            message.textContent="Could not restore the 3D view. Reload the studio to retry.";
-          }
-        };
-      };
-      observe(gpu);
-    } catch (error) {
-      console.warn("FrankenThreeD could not initialize the cello",error);
-      renderer!?.dispose();
-      // A canvas that acquired a WebGPU context cannot also host WebGL.
-      const fresh = canvas.cloneNode(false) as HTMLCanvasElement;
-      canvas.replaceWith(fresh);
-      canvas = fresh;
-      webgl();
-    }
-  } else webgl();
-  document.getElementById("renderer")!.textContent = canvas.dataset.renderer!;
+  async function cinematic(){
+    const gpu=native=await celloFilm(choice.film,webGPU,focus,13,55);
+    gpu.onDeviceLost=info=>{if(native===gpu)recover(info.message);};
+    return gpu;
+  }
+  function recover(error:unknown){
+    console.warn("Cello Cinematic unavailable",error);
+    choice.unavailable();
+    const old=native;native=undefined;
+    if(fast){
+      renderer=fast;busy=queued=contextLost=false;
+      configure();draw();
+    }else document.getElementById("scene-error")!.textContent="3D unavailable. The audio and force traces are still active.";
+    old?.dispose();
+  }
+  try{webgl();}
+  catch(error){
+    if(!webGPU||!loadRenderer)throw error;
+    renderer=await cinematic();configure();
+  }
+  if(fast)choice.bind(async studio=>{
+    try{
+      if(!studio)await rendering;
+      renderer=studio?native??await cinematic():fast!;
+      queued=contextLost=false;
+      revision++;lateFrames=0;configure();draw();
+    }catch(error){recover(error);}
+  });
   function pose() {
     camera.position.copy(target).add(v(Math.sin(azimuth)*Math.cos(elevation),
       Math.sin(elevation), Math.cos(azimuth)*Math.cos(elevation)).multiplyScalar(focus));
@@ -1220,25 +1252,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       for(const [part,original] of restore)part.material=original;
     }
   }
-  const stillSamples=16;
-  function draw(remaining=stillSamples) {
-    window.clearTimeout(settle);
-    if (lens==="spectrum" || contextLost) return;
-    if (busy) { queued=true; return; }
-    const active=lens, submitted=revision;
-    const hasMap=mapped;
-    const done=()=>{
-      if (submitted===revision && active===lens && (active!=="air" || hasMap)) {
-        canvas.dataset.ready=active;
-        canvas.removeAttribute("aria-busy");
-      }
-      busy=false;
-      if (queued) { queued=false; draw(); }
-      // Give cinematic temporal AA a few samples after a jump or camera
-      // cut. New input cancels the tail. Never poll a stationary scene.
-      else if (remaining && active===lens && !inspection?.live && "renderAsync" in renderer)
-        settle=window.setTimeout(()=>draw(remaining-1),remaining===stillSamples ? 120 : 16);
-    };
+  function preparePose(){
     pose();
     if(room)room.visible=(lens==="whole" || lens==="player") && camera.position.y>-(stroke.room!.source[2])+.02;
     musician(lens==="whole" || lens==="player" ? player : undefined,lens==="player" ? playerLayer : "skin");
@@ -1255,31 +1269,53 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     history(lens==="whole" ? signal : undefined,pixel);
     strings(pixel,heat || lens==="power" ? undefined : signal?.levels);
     vectors(lens,signal,contact,stroke.bowDistance ? bowPlane() : 0,notches,axes,feet,load,heat,lever);
+  }
+  function draw(pass=0) {
+    window.clearTimeout(settle);
+    if(pass&&document.hidden)return;
+    if (lens==="spectrum" || contextLost || (choice.returning&&renderer!==fast)) return;
+    if (busy) { queued=true; return; }
+    const active=lens, submitted=revision,live=!!inspection?.live;
+    const hasMap=mapped;
+    const done=()=>{
+      if (submitted===revision && active===lens && (active!=="air" || hasMap)) {
+        choice.show(renderer!==fast);
+        const name=renderer===fast?"WebGL 2 · Fast":studioLabel;
+        if(canvas.dataset.renderer!==name)canvas.dataset.renderer=label.textContent=name;
+        canvas.dataset.ready=active;
+        canvas.removeAttribute("aria-busy");
+      }
+      busy=false;
+      if(choice.returning&&renderer!==fast)return;
+      if (queued) { queued=false; draw(); }
+      else if (pass+1<stillSamples && submitted===revision && !live && renderer===native && !document.hidden)
+        settle=window.setTimeout(()=>draw(pass+1),pass?24:120);
+    };
+    // Reproject the frozen geometry. Rebuilding hands and fields here
+    // would upload the same mesh again on every exposure.
+    if(!pass)preparePose();
     if ("renderAsync" in renderer) {
       busy=true;
       const gpu=renderer as Cinematic;
-      // Preserve the output canvas and overlay resolution. Let cinematic
-      // temporal reconstruction help during sustained playback backlog,
-      // restoring native resolution as soon as the listener pauses.
-      const live=inspection?.live;
+      // Preserve overlay resolution if the moving image needs fewer pixels.
       if(!live)lateFrames=0;
       const scale=lateFrames>=6 ? .8 : 1;
       if(gpu.getRenderScale()!==scale)gpu.setRenderScale(scale);
       const started=performance.now();
-      const submit=()=>gpu.renderAsync(scene,camera);
-      (camera===fieldCamera ? polarPass(submit) : submit()).then(()=>{
+      const submit=()=>gpu.expose(scene,camera,pass);
+      rendering=(camera===fieldCamera ? polarPass(submit) : submit()).then(()=>{
         if(renderer!==gpu || contextLost)return;
         const elapsed=performance.now()-started;
         if(live && lateFrames<6)lateFrames=queued && elapsed>40 ? lateFrames+1 : 0;
-        if(elapsed>100)remaining=Math.min(remaining,1);
+        if(submitted===revision && !choice.returning)gpu.present(lastWidth,lastHeight,pass,live);
         done();
-      },error=>{
+      }).catch(error=>{
         if(renderer!==gpu || contextLost)return;
         busy=false; queued=false;
-        console.error(error);
-        document.getElementById("scene-error")!.textContent="The renderer stopped. Reload the studio to retry.";
+        recover(error);
       });
     } else { renderer.render(scene,camera); done(); }
+    if(pass)return;
     if (lens==="air") map.project(camera,canvas);
     // Follow the same solved pad as the load panel, including a
     // middle-phalanx bearing on the stick rather than the fingertip.

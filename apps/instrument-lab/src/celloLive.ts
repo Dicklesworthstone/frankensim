@@ -3,7 +3,7 @@ import { listenToMidi } from "./live/midiPorts.ts";
 import { midiPermission } from "./live/midiInput.ts";
 import { CelloKeys, reach, type Request, type Bow } from "./celloLiveKeys";
 import { instruments, connect, opening } from "./celloLiveAudio";
-import { liveStage } from "./celloLiveStage";
+import type { liveStage } from "./celloLiveStage";
 import type { Layer } from "./celloHands";
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -463,6 +463,9 @@ function idle(tail=0){
   refresh();
 }
 function refresh(){
+  // Queue the pose on the same animation tick as the meters. The audio
+  // thread may deliver several packets before that tick. Show the latest.
+  stage?.update(probes);
   if(drawing)return;
   drawing=requestAnimationFrame(()=>{
     drawing=0;
@@ -491,21 +494,19 @@ function refresh(){
     $("draw").textContent=(p?.[1]??0).toFixed(3)+" m/s";
     fingers();
     spectrum();
-    stage?.update(p);
   });
 }
 
 buildBoard();
 loadMeters();
 window.addEventListener("resize",refresh);
-liveStage(model,instruments.wood).then(next=>{
+import("./celloLiveStage").then(({liveStage})=>liveStage(model,instruments.wood)).then(next=>{
   stage=next;
   next.finish(body===instruments.gold);
   next.view(view,thumb);
   next.layer(layer);
   next.update(probes);
   $("picture").hidden=true;
-  $("renderer").textContent=next.renderer;
 }).catch(err=>{
   $("picture").textContent="3D unavailable. You can still play.";
   console.warn("Cello view",err);
