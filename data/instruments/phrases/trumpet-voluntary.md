@@ -166,8 +166,8 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 
 The four seats lie in a church of 13 by 34 by 12 m. The player stands on a bare wooden platform that reaches 4 m past the
 bell. The bell is 6 m from the wall behind the player, 1.5 m above the platform, and points down the nave, a little towards the floor. Its beam is the field of the solved bell in
-open air. The page opens at a pair of microphones in front of the player, 1.8 m from the bell and 16 and 28 degrees off its axis. The
-first row sits where the platform ends, 4 m away, and the third row at 7 m. The fourth seat lies 45 degrees to the side, 2.6 m from the
+open air. The page opens in the first row, where the platform ends, 4 m in front of the bell. A closer pair of microphones stands 1.8 m
+from the bell, 16 and 28 degrees off its axis, and the third row is at 7 m. The fourth seat lies 45 degrees to the side, 2.6 m from the
 bell. A trumpet sends its high harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The size of the church and the place of the listener are choices, made among declared rooms and places with the solved take held fixed.
@@ -176,6 +176,9 @@ recording's organ was laid under both at its own level for that test only, so th
 pair in this church, with the player described above, was put nearer in 49 of 72 judgements than the third row of a church of 11 by 24
 by 9.5 m, with pews up to the player's feet and a player set for that place. The times, strengths and tongue strokes in the note list
 were read in the third row of the smaller church, and the vibrato was read again at the front pair.
+
+The first row was then put nearer than the front pair in 23 of 36 judgements. In one of the nine passages, the repeated notes after
+56 s, all four judgements went to the front pair, where quick notes stand further apart.
 
 The recording itself points to microphones close to the bell. Between 1.3 and 4 kHz a note there has fallen by 11.6 dB 45 ms after it
 stops, and by 14.3 dB after 75 ms. The front pair gives 12.2 and 13.2 dB, the first row 8.4 and 8.8.
