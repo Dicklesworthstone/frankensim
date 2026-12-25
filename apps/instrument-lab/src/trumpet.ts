@@ -151,7 +151,7 @@ const liveCard=(text:string)=>{
 };
 function showMode(){
   press(btn("toPiece"),!playsLive);press(btn("toLive"),playsLive);
-  el("transport").hidden=playsLive;el("live").hidden=!playsLive;
+  el("transport").hidden=playsLive;el("live").hidden=!playsLive;document.querySelector("main")!.classList.toggle("live",playsLive);
   for(const id of ["closing","valve","hear"])el(id).hidden=playsLive;
   change(view);
 }
@@ -161,8 +161,13 @@ function leaveLive(){
   if(ready)audio.currentTime=cursor/RATE;
 }
 const glide=():ScrollBehavior=>matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth";
-/** In a low window the keys open below its edge. */
-const bring=(id:"live"|"transport")=>el(id).scrollIntoView({block:"nearest",behavior:glide()});
+/** To the foot of the window, so that they are in sight with as much of the picture above them as there is room for. The page has just
+ *  become shorter or longer, and a browser may still put its own scroll right a frame later: so once now and once after that. Not a
+ *  glide, which such a correction stops halfway. */
+const bring=(id:"live"|"keys"|"transport")=>{
+  const show=()=>el(id).scrollIntoView({block:"end"});
+  show();requestAnimationFrame(()=>requestAnimationFrame(show));
+};
 /** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
 async function goLive(){
   const mine=++session,id=pick("model").value;
@@ -283,7 +288,7 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
     const top=x-wide<side?below:20;
     let y=Math.max(top,Math.min(h-16,q.y+dy));
     // On a narrow screen a name would cover its neighbour: it moves further out.
-    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>top&&y<h-16)y+=dy>0?20:-20;
+    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>top&&y<h-16)y=dy>0?y+20:Math.max(top,y-20);
     placed.push({x,y,wide});
     if(dx||dy){
       // The line ends beside the name when it comes from the side.
@@ -365,7 +370,9 @@ function draw(ms:number){
   }
   else if(view==="power"){
     const past=new Float32Array(160);for(let i=0;i<160;i++){const q=cursor-(159-i)*RATE/40;past[i]=q>0?p.controls(q)?.[DRIVE.lungs]??0:0;}
-    plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,d[DRIVE.lungs]!):undefined,d,past);
+    // The lungs at the time of the vibration that is counted, which lies up to 40 ms before the cursor: on a falling breath that is a lot.
+    const then=p.controls(v.start+v.period/2)?.[DRIVE.lungs]??d[DRIVE.lungs]!;
+    plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,then):undefined,d,past);
   }
   if(playsLive)return;
   const [r,rw,rh]=plot.pen(sheet("roll"));
@@ -376,12 +383,12 @@ const revision=()=>playsLive?live?.take?.revision??0:[...kept.values()].reduce((
 function strips(p:Source,v:Vibration,span:number):plot.Trace[]|undefined{
   const n=Math.max(64,Math.round(span*v.period)),gap=p.history(TIP.gap,Math.round(cursor),n),cup=p.history(TIP.cup,Math.round(cursor),n);
   if(!gap||!cup)return;
-  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:gap.map(g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.1]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:cup.map(x=>x/1000),digits:2,rest:[-.1,.1]}];
+  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:gap.map(g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.4]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:cup.map(x=>x/1000),digits:2,rest:[-.1,.1]}];
 }
 /** The same two traces from the stored vibration, for full speed. */
 function strobed(v:Vibration,phase:number,span:number):plot.Trace[]{
   const n=180,at=(k:number,f:(x:number)=>number)=>Float32Array.from({length:n},(_,i)=>f(v.tip(phase-span*(1-i/(n-1)),k)));
-  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:at(TIP.gap,g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.1]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:at(TIP.cup,x=>x/1000),digits:2,rest:[-.1,.1]}];
+  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:at(TIP.gap,g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.4]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:at(TIP.cup,x=>x/1000),digits:2,rest:[-.1,.1]}];
 }
 function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Source,q:plot.Lips,v:Vibration,phase:number,fine:boolean){
   const wide=w>=700,side=wide?Math.min(330,.32*w):0,low=wide?0:130;
@@ -435,7 +442,7 @@ function wire(){
   pick("model").onchange=()=>{void open();if(playsLive)void goLive();};
   const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
   el("modes").hidden=el("liveNote").hidden=!playable;
-  btn("toLive").onclick=()=>{if(!playsLive){void goLive();bring("live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
+  btn("toLive").onclick=()=>{if(!playsLive){void goLive();bring(matchMedia("(max-width:760px)").matches?"keys":"live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
   pick("liveSeat").onchange=()=>{void live?.sit(pick("liveSeat").value);refresh();};
   btn("liveTongue").onclick=e=>live?.tongue(e.timeStamp);btn("freeze").onclick=()=>hold(!live?.frozen);
   box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};

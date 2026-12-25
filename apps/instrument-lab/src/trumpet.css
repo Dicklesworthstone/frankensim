@@ -119,7 +119,7 @@ body main .performance-cover button{background:var(--wine);color:#fff6e6}
 #keys button[aria-pressed=true]{background:var(--wine);border-color:var(--wine);color:#fff6e6}#keys button[aria-pressed=true] small{color:#ffe9cf}
 #keys button:focus-visible{z-index:2;outline-offset:-3px}#keys button[aria-pressed=true]:focus-visible{outline-color:#ffe9cf}
 #live .tiny{min-height:18px}
-#live,#transport{scroll-margin:12px}
+#live,#transport,#keys{scroll-margin:12px}
 footer{display:flex;justify-content:space-between;gap:20px;padding:14px 2px 0;font-size:13px;color:var(--dim)}
 footer a{white-space:nowrap}
 dialog{width:min(640px,94vw);max-height:84dvh;overflow:auto;padding:32px 36px;border:0;border-radius:6px;background:var(--card);color:var(--ink);line-height:1.6;box-shadow:0 30px 90px #2a0a1088}
@@ -143,6 +143,18 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
   .now,.jump{grid-column:1/-1}
   .readings{grid-column:1;order:3}.pistons{order:4;grid-column:2}
   main.large aside{display:none}
+  /* With the keys in hand the picture stands right above them. Only the note and the valves lie between, in a row of fixed height. */
+  main.live:not(.large) nav{order:-2}
+  /* One line in every view, so that the keys do not move when the view changes. */
+  main.live:not(.large) .rail{order:-1;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;border-top:0;border-bottom:1px solid var(--stage-rule)}
+  main.live:not(.large) .rail>*{flex:none}
+  main.live:not(.large) #expand{position:sticky;right:0;background:var(--stage);box-shadow:-8px 0 8px var(--stage),17px 0 0 var(--stage)}
+  main.live:not(.large) #scene{flex:none;min-height:0;height:clamp(300px,100svh - 475px,460px)}
+  main.live:not(.large) aside{display:flex;flex-direction:row;align-items:center;gap:24px;height:86px;padding:0 18px;overflow:hidden}
+  main.live:not(.large) aside>:is(#detail,.readings,#trace){display:none}
+  main.live:not(.large) #hint{display:none}
+  main.live:not(.large) .now{flex:0 1 260px}
+  main.live:not(.large) .pistons{flex:1}
 }
 @media (max-width:760px){
   .heading{flex-wrap:wrap;gap:12px 20px;margin:18px 0 16px}
@@ -156,12 +168,15 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
   .modes button{flex:1}
   #midi{margin-left:0}
   /* Eight white keys at a time; the arrows move by an octave. */
-  .board{flex-wrap:wrap}
+  .board{flex-wrap:wrap;margin-top:0}
+  /* The keys come first, right under the picture, and what shapes the notes after them. */
+  main.live:not(.large) #live{display:flex;flex-direction:column}
+  #back{order:-2}.board{order:-1}
   #lower,#higher{display:block;flex:1;min-height:44px}
   #keys{--white:calc(100%/8);order:1;flex:0 0 100%;overflow-x:hidden}
   #score{height:66px}
   main.large :is(#cue,#loop,.inspect,#seat){display:none}
   footer{flex-direction:column;gap:6px}
 }
-@media (max-width:460px){aside{grid-template-columns:1fr}.readings,.pistons{grid-column:1}}
+@media (max-width:460px){aside{grid-template-columns:1fr}.readings,.pistons{grid-column:1}main.live:not(.large) .now{flex:1}main.live:not(.large) .pistons{flex:none}main.live:not(.large) #lock{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

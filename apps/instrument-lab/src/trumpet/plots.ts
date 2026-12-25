@@ -11,6 +11,8 @@ const SHEEN={silver:{line:"#cfd5de",wall:["#8d95a3","#eef1f5","#9ba3b1","#dfe3ea
 let sheen=SHEEN.silver;
 export function plate(metal:keyof typeof SHEEN){sheen=SHEEN[metal];ink.metal=sheen.line;}
 const SANS="'Inter Variable',sans-serif",MONO="'JetBrains Mono',monospace";
+/** Below this height, CSS px, a picture stands above the keys of the playable trumpet, and its plots keep small margins. */
+const SHORT=360;
 type C=CanvasRenderingContext2D;
 
 export function pen(canvas:HTMLCanvasElement):[C,number,number]{
@@ -197,8 +199,8 @@ export function bothWays(r:ReturnType<typeof route>,v:Vibration,hz:number){
 /** Pressure along the whole tube, with the range it covers during one vibration, and its course in time at three places. With `ways`
  *  the two waves stand in the place of the range, and what the bell sends back in the place of the courses. */
 export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibration,phase:number,ghost?:Vibration,ways?:ReturnType<typeof bothWays>){
-  const narrow=w<640,m={l:narrow?18:34,r:narrow?16:34,t:92},small=narrow?96:min(150,.27*h),W=w-m.l-m.r;
-  const X=(x:number)=>m.l+W*x/r.length,tubeH=min(narrow?46:78,.17*h),ty=m.t+tubeH/2;
+  const narrow=w<640,low=h<SHORT,m={l:narrow?18:34,r:narrow?16:34,t:low?58:92},small=low?80:narrow?96:min(150,.27*h),W=w-m.l-m.r;
+  const X=(x:number)=>m.l+W*x/r.length,tubeH=low?34:min(narrow?46:78,.17*h),ty=m.t+tubeH/2;
   // Tube: radius drawn eight tenths of the strip at the rim. Colour is the pressure now.
   const fat=(radius:number)=>max(3.2,tubeH/2*sqrt(radius/61.5));
   // One scale for the tube alone: the breath behind the lips is several times stronger.
@@ -217,7 +219,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
   });
   text(c,"Lips",m.l,ty+tubeH/2+12,ink.dim,11);text(c,`Bell rim, ${(r.length/1000).toFixed(2)} m`,w-m.r,ty+tubeH/2+12,ink.dim,11,"right");
   // Pressure against distance.
-  const top=ty+tubeH/2+(narrow?26:34),bottom=h-small-(narrow?44:58),H=max(60,bottom-top),y0=top+H/2,Y=(p:number)=>y0-H/2*max(-1.05,min(1.05,p/scale));
+  const top=ty+tubeH/2+(low?24:narrow?26:34),bottom=h-small-(low?ways?44:28:narrow?44:58),H=max(48,bottom-top),y0=top+H/2,Y=(p:number)=>y0-H/2*max(-1.05,min(1.05,p/scale));
   for(const u of [1,.5,0,-.5,-1])line(c,u?ink.hair:ink.faint,1,()=>{c.moveTo(m.l,Y(u*scale));c.lineTo(w-m.r,Y(u*scale));});
   if(!ways){c.beginPath();r.path.forEach((p,i)=>i?c.lineTo(X(p.x),Y(hi[i]!)):c.moveTo(X(p.x),Y(hi[i]!)));for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),Y(lo[i]!));c.closePath();c.fillStyle="rgba(240,195,106,.11)";c.fill();}
   else for(const [q,color] of [[ways.back,ink.low],[ways.out,ink.brass]] as const)line(c,color,1.8,()=>r.path.forEach((p,i)=>{const y=Y(q(i,phase));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
@@ -238,7 +240,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
     });
     return;
   }
-  if(!narrow)text(c,"Shaded: everywhere the pressure goes in one vibration",m.l,Y(-scale)+12,ink.dim,11);
+  if(!narrow&&!low)text(c,"Shaded: everywhere the pressure goes in one vibration",m.l,Y(-scale)+12,ink.dim,11);
   // The same vibration in time, at the cup, after the valves and at the bell.
   const spots=[["In the cup",4],["After the valves",.45*r.length],["Bell throat",r.length-130]] as const,gapX=narrow?14:30,sw=(W-2*gapX)/3,sy=h-small-14;
   spots.forEach(([name,x],i)=>{
@@ -344,7 +346,7 @@ export function peaks(s:Slots,key:string){
 const ladder=(key:string)=>116.541*2**(-[...key].reduce((a,k)=>a+[0,2,1,3][Number(k)]!,0)/12);
 export const rungOf=(hz:number,key:string)=>max(1,round(hz/ladder(key)));
 export function slotView(c:C,w:number,h:number,s:Slots,key:string,v:Vibration|undefined,take:Take,own:number,sounding:boolean){
-  const m={l:w<640?16:86,r:w<640?16:36,t:112,b:66},top=1500,Z=s.z[key]!,most=150;
+  const m={l:w<640?16:86,r:w<640?16:36,t:h<SHORT?74:112,b:66},top=1500,Z=s.z[key]!,most=150;
   if(w>=640){text(c,"Rung",m.l-18,h-m.b+33,ink.dim,11,"right");text(c,"Cents off",m.l-18,h-m.b+48,ink.dim,11,"right");}
   const X=(f:number)=>m.l+(w-m.l-m.r)*(f-60)/(top-60),Y=(z:number)=>h-m.b-(h-m.b-m.t)*z/most;
   for(const f of [200,400,600,800,1000,1200,1400]){line(c,ink.hair,1,()=>{c.moveTo(X(f),m.t);c.lineTo(X(f),h-m.b);});text(c,f+(f===1400?" Hz":""),X(f),h-m.b+16,ink.dim,11,"center");}
@@ -383,7 +385,7 @@ function levels(v:Vibration,take:Take,field:number,l?:Lobes){
   return out;
 }
 export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,ghost?:Vibration,versus=""){
-  const m={l:w<640?34:58,r:w<640?14:40,t:118,b:52},rows=[levels(v,take,TIP.cup),levels(v,take,TIP.bell,l)],f0=take.rate/v.period,n=rows[0]!.length;
+  const m={l:w<640?34:58,r:w<640?14:40,t:h<SHORT?64:118,b:52},rows=[levels(v,take,TIP.cup),levels(v,take,TIP.bell,l)],f0=take.rate/v.period,n=rows[0]!.length;
   const X=(k:number)=>m.l+(w-m.l-m.r)*(k+.5)/n,Y=(d:number)=>m.t+(h-m.b-m.t)*max(0,min(1,-d/60)),db=(r:number[])=>{const top=max(...r,1e-30);return r.map(x=>20*log10(max(x,1e-30)/top));};
   for(const d of [0,-20,-40,-60]){line(c,ink.hair,1,()=>{c.moveTo(m.l,Y(d));c.lineTo(w-m.r,Y(d));});text(c,d?`−${-d}`:"0 dB",m.l-8,Y(d),ink.dim,10,"right",MONO);}
   const sets=[{d:db(rows[0]!),color:ink.low,name:"In the cup"},{d:db(rows[1]!),color:ink.high,name:"In front of the bell"}];
@@ -414,9 +416,9 @@ function fineBell(bore:Bore,bell:Bell){
 const rimAt=(q:Wall,phase:number)=>q.take.bell.modes.reduce((a,_,m)=>a+q.v.bell(phase,m),0);
 /** The solved motion of the bell: its section, the rim in time, and the rim's motion at each harmonic beside the metal's own rings. */
 export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,ghost?:Wall){
-  const narrow=w<700,low=narrow?.34*h:.3*h,side=narrow?0:min(330,.3*w),bell=q.take.bell,L=bore.total,reach=bell.from_rim[0]!;
+  const narrow=w<700,short=h<SHORT,low=(narrow?.34:short?.42:.3)*h,side=narrow?0:min(330,.3*w),bell=q.take.bell,L=bore.total,reach=bell.from_rim[0]!;
   // Section, to scale, with the motion enlarged.
-  const m={l:narrow?20:40,r:narrow?34:54,t:112},W=w-side-m.l-m.r,H=h-low-m.t-18,k=min(W/(reach+14),H/134),x1=m.l+W,y0=m.t+H/2,big=SWELL/1000*k;
+  const m={l:narrow?20:40,r:narrow?34:54,t:short?44:112},W=w-side-m.l-m.r,H=h-low-m.t-18,k=min(W/(reach+14),H/134),x1=m.l+W,y0=m.t+H/2,big=SWELL/1000*k;
   const {from,radius,modes}=fineBell(bore,bell),shape=(p:number)=>{
     const a=modes.map((_,j)=>q.v.bell(p,j));
     return radius.map((r,i)=>{let along=0,out=0;modes.forEach((e,j)=>{along+=a[j]!*e.along[i]!;out+=a[j]!*e.out[i]!;});return[x1-from[i]!*k+along*big,r*k+out*big] as const;});
@@ -434,7 +436,7 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,gho
   const peak=(g:Wall)=>{let a=0;for(let j=0;j<24;j++)a=max(a,abs(rimAt(g,j/24)));return a;},mine=peak(q),theirs=ghost?peak(ghost):0;
   text(c,`Motion drawn ${SWELL.toLocaleString("en-US")} times too large`,m.l,h-low-(narrow?28:8),ink.dim,11);
   // The rim over two vibrations.
-  const box=narrow?undefined:{x:w-side+18,y:m.t+26,w:side-44,h:min(170,H-100)},most=max(1,mine,theirs)*1.08;
+  const box=narrow?undefined:{x:w-side+18,y:m.t+26,w:side-44,h:min(170,H-(short?60:100))},most=max(1,mine,theirs)*1.08;
   if(box){
     const N=160,mid=box.y+box.h/2,X=(u:number)=>box.x+box.w*u,Y=(a:number)=>mid-box.h/2*a/most,course=(g:Wall)=>()=>{for(let j=0;j<=N;j++){const y=Y(rimAt(g,phase+2*(j/N-1)));if(j)c.lineTo(X(j/N),y);else c.moveTo(X(0),y);}};
     text(c,"Rim, in and out",box.x,box.y-14,ink.text,12);text(c,`±${mine.toFixed(mine<1?2:1)} µm`,box.x+box.w,box.y-14,ink.text,12,"right",MONO);
@@ -476,20 +478,22 @@ export function budget(v:Vibration,take:Take,l:Lobes,lungs:number){
   const sound=radiated(v,take,l);
   return{flow,breath:lungs*flow,mouth:lip,tube:max(0,tube),sound};
 }
-const watts=(p:number)=>p>=1?`${p.toFixed(2)} W`:p>=1e-3?`${(1000*p).toFixed(p>=.01?0:1)} mW`:`${(1e6*p).toFixed(0)} µW`;
+/** Two digits, because the pressures stored with a finished take are rounded to about half a percent. */
+const two=(x:number)=>x>=99.5?String(Number(x.toPrecision(2))):x.toPrecision(2);
+const watts=(p:number)=>p>=1?`${two(p)} W`:p>=1e-3?`${two(1000*p)} mW`:`${two(1e6*p)} µW`;
 export function powerView(c:C,w:number,h:number,b:ReturnType<typeof budget>|undefined,drive:Float32Array,past:Float32Array){
-  const narrow=w<640,m={l:narrow?16:44,r:narrow?16:44,t:112};
+  const narrow=w<640,m={l:narrow?16:44,r:narrow?16:44,t:h>=SHORT?112:narrow?46:56},y1=h-26,H=min(78,h*.2);
   if(b&&b.breath>1e-3){
     const names=["Breath from the lungs","Reaches the lips","Goes into the tube","Leaves as sound"],values=[b.breath,b.mouth,b.tube,b.sound],colors=[ink.low,ink.flesh,ink.brass,ink.high];
-    const each=min(58,(h-m.t-150)/4),W=w-m.l-m.r;
+    const each=min(58,(y1-H-24-m.t)/4),bar=max(3,each-27),W=w-m.l-m.r;
     values.forEach((p,i)=>{
-      const y=m.t+i*each,len=max(1.5,W*p/b.breath);
-      c.fillStyle=ink.hair;c.fillRect(m.l,y+17,W,each-27);c.fillStyle=colors[i]!;c.fillRect(m.l,y+17,len,each-27);
-      text(c,names[i]!,m.l,y+7,ink.text,12);text(c,`${watts(p)}  ·  ${p/b.breath>=.0995?(100*p/b.breath).toFixed(0):(100*p/b.breath).toFixed(2)} %`,w-m.r,y+7,ink.text,12,"right",MONO);
+      const y=m.t+i*each,len=max(1.5,min(W,W*p/b.breath));
+      c.fillStyle=ink.hair;c.fillRect(m.l,y+17,W,bar);c.fillStyle=colors[i]!;c.fillRect(m.l,y+17,len,bar);
+      text(c,names[i]!,m.l,y+7,ink.text,12);text(c,`${watts(p)}  ·  ${two(100*p/b.breath)} %`,w-m.r,y+7,ink.text,12,"right",MONO);
     });
   }else text(c,"No breath is moving",m.l,m.t+20,ink.dim,13);
   // Lung pressure over the last seconds.
-  const y1=h-26,H=min(78,h*.2),most=max(4000,...past);
+  const most=max(4000,...past);
   line(c,ink.faint,1,()=>{c.moveTo(m.l,y1);c.lineTo(w-m.r,y1);});
   c.beginPath();c.moveTo(m.l,y1);past.forEach((p,i)=>c.lineTo(m.l+(w-m.l-m.r)*i/(past.length-1),y1-H*max(0,p)/most));c.lineTo(w-m.r,y1);c.closePath();c.fillStyle="rgba(98,173,255,.25)";c.fill();
   line(c,ink.low,1.8,()=>past.forEach((p,i)=>{const x=m.l+(w-m.l-m.r)*i/(past.length-1),y=y1-H*max(0,p)/most;if(i)c.lineTo(x,y);else c.moveTo(x,y);}));
