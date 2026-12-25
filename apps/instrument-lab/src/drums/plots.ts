@@ -203,14 +203,31 @@ export function brightness(pressure:Float32Array){
   }
   if(audible>0)return {centroid:moment/all,above1:100*high/audible,above4:100*top/audible};
 }
-/** Peaks of the spectrum, strongest first, with their frequencies placed between the bins. */
+/** Partials of the spectrum from 30 Hz up, strongest first, with their frequencies placed between the bins.
+ * The level falls by at least 6 dB on the way from a partial to any stronger one: what falls less is its shoulder.
+ * They lie a sixth of an octave apart or more. The room breaks the broad line of a short stroke into closer ones. */
 export function peaks(bins:Float32Array,count=8){
-  const out:{hz:number;pa:number}[]=[];
-  for(let j=3;j<bins.length-1;j++)if(bins[j]!>bins[j-1]!&&bins[j]!>=bins[j+1]!){
+  const out:{hz:number;pa:number}[]=[],tops:number[]=[];
+  for(let j=Math.ceil(30*N/RATE);j<bins.length-1;j++)if(bins[j]!>bins[j-1]!&&bins[j]!>=bins[j+1]!)tops.push(j);
+  tops.sort((a,b)=>bins[b]!-bins[a]!);
+  const apart=(j:number,way:number)=>{
+    let low=bins[j]!;
+    for(let i=j+way;i>0&&i<bins.length&&bins[i]!<=bins[j]!;i+=way){low=Math.min(low,bins[i]!);if(low<=bins[j]!/2)return true;}
+    return false;
+  };
+  for(const j of tops){
+    if(out.length===count)break;
+    if(out.some(q=>Math.abs(Math.log2(j*RATE/N/q.hz))<1/6)||!apart(j,-1)||!apart(j,1))continue;
     const [a,b,c]=[bins[j-1]!,bins[j]!,bins[j+1]!].map(q=>Math.log(q+1e-12)) as [number,number,number];
     out.push({hz:(j+.5*(a-c)/(a-2*b+c))*RATE/N,pa:bins[j]!});
   }
-  return out.sort((a,b)=>b.pa-a.pa).slice(0,count);
+  return out;
+}
+/** Level [dB re 1 Pa] at any frequency: the bins, and a smooth curve through the four nearest between two of them. */
+export function between(bins:Float32Array,hz:number){
+  const at=hz*N/RATE,j=Math.floor(at),u=at-j,db=(i:number)=>20*Math.log10((bins[i]??0)+1e-9);
+  const [a,b,c,d]=[db(j-1),db(j),db(j+1),db(j+2)] as [number,number,number,number];
+  return b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*(b-c)+d-a)));
 }
 /** Pressure [Pa] at the left point of the pair, of the pieces that sound now. */
 function heard(t:Transport,from:number,length:number){
@@ -236,22 +253,31 @@ export function fadePlot(t:Transport,sample:number,top:{hz:number}[],seconds=.8)
 }
 export function spectrum(t:Transport,sample:number){
   const a=heard(t,Math.round(sample),N);
-  const {c,w,h}=surface("spectrum"),bins=transform(a),lo=30,hi=16000,x=(f:number)=>44+(w-60)*Math.log(f/lo)/Math.log(hi/lo),y=(p:number)=>h-34-(h-100)*clamp((20*Math.log10(p+1e-9)+90)/100,0,1);
+  const {c,w,h}=surface("spectrum"),bins=transform(a),lo=30,hi=16000,x=(f:number)=>44+(w-60)*Math.log(f/lo)/Math.log(hi/lo),y=(db:number)=>h-34-(h-100)*clamp((db+90)/100,0,1);
   for(const f of [50,100,200,500,1000,2000,5000,10000]){rule(c,x(f),60,x(f),h-34,line);c.fillStyle=muted;c.textAlign="center";c.fillText(f>=1000?f/1000+"k":String(f),x(f),h-18);}
   c.textAlign="left";
-  for(let d=-80;d<=0;d+=20){const q=y(10**(d/20));rule(c,44,q,w-16,q,line);c.fillText(String(d),8,q+4);}
+  for(let d=-80;d<=0;d+=20){const q=y(d);rule(c,44,q,w-16,q,line);c.fillText(String(d),8,q+4);}
   c.strokeStyle=honey;c.lineWidth=1.5;c.beginPath();
+  const curve:number[]=[];
   for(let X=44;X<w-16;X++){
+    // Where several bins share a pixel, it shows the strongest.
     const f=lo*(hi/lo)**((X-44)/(w-60)),g=lo*(hi/lo)**((X-43)/(w-60));
-    let m=0;
-    for(let j=Math.floor(f*N/RATE);j<=Math.ceil(g*N/RATE);j++)m=Math.max(m,bins[j]??0);
-    if(X===44)c.moveTo(X,y(m));else c.lineTo(X,y(m));
+    let m=between(bins,f);
+    for(let j=Math.ceil(f*N/RATE);j<g*N/RATE;j++)m=Math.max(m,20*Math.log10((bins[j]??0)+1e-9));
+    curve[X]=y(m);
+    if(X===44)c.moveTo(X,curve[X]!);else c.lineTo(X,curve[X]!);
   }
   c.stroke();
-  const top=peaks(bins,6).filter(p=>p.pa>0).sort((a,b)=>a.hz-b.hz);
-  c.fillStyle=ivory;c.textAlign="center";
-  let last=-99;
-  for(const p of top){const X=x(p.hz);if(X-last<46)continue;last=X;c.fillText(p.hz.toFixed(p.hz<300?1:0),X,y(p.pa)-8);}
+  const top=peaks(bins,6).filter(p=>p.pa>0),faded=top.slice(0,fades.length).sort((a,b)=>a.hz-b.hz),placed:[number,number][]=[];
+  c.textAlign="center";
+  // The strongest partial takes its place first. A number stands clear of the curve under its whole width,
+  // in the colour of the line that shows how it fades.
+  for(const p of top){
+    const text=p.hz.toFixed(p.hz<300?1:0),X=x(p.hz),half=c.measureText(text).width/2+2;
+    if(placed.some(([q,r])=>Math.abs(q-X)<half+r))continue;placed.push([X,half]);
+    let Y=h;for(let i=Math.round(X-half);i<=X+half;i++)Y=Math.min(Y,curve[i]??h);
+    c.fillStyle=fades[faded.indexOf(p)]??ivory;c.fillText(text,X,Y-8);
+  }
   c.textAlign="left";
   return top;
 }

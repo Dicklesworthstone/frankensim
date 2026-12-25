@@ -39,7 +39,7 @@ const views:Record<View,[string,string,string,string]>={
   air:["Air","Inside the shell","The trapped air","The struck head pushes the air, and the air pushes the other head. Follow the pressure inside: it couples the two within a thousandth of a second."],
   pedal:["Pedal","Foot to cymbals","A closing pair","The foot pulls the upper cymbal down onto the lower one. Pressed hard, the pair ticks. Pressed lightly, the edges chatter. Released, both ring."],
   energy:["Energy","Where the stroke goes","Energy in the drum","The stick pays energy in at once. The surfaces then give it to the air as sound and turn the rest into heat."],
-  spectrum:["Spectrum","At the microphones","Inside the sound","Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. In Head view, compare the kettledrum patterns with two, four and six lobes. Their frequencies often lie near 2 : 3 : 4. Which ones reach the microphone?"],
+  spectrum:["Spectrum","At the microphones","Inside the sound","Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. A kettledrum sings in patterns of two, four and six lobes, with frequencies near 2 : 3 : 4. The first stroke, on the kettle in D, shows them: the figures above begin with 1, about 1.5 and about 2. Head view shows each pattern alone."],
 };
 /** What the player holds, and a drum's name inside a sentence. */
 const tool=(p:Piece)=>p==="kick"?"beater":/^bongo/.test(p)?"finger":"stick";
@@ -66,7 +66,8 @@ function lessonFor(v:View,p:Piece,gold=false,rim=false){
     if(/^kettle/.test(p))return "The bowl is closed. A shape that pushes the whole skin down has to squeeze the air, and it dies quickly. A shape that sinks on one side while the other rises only moves the air across, and it carries the note.";
   }
   if(v==="energy"&&/^(hihat|crash|ride|splash)$/.test(p))return "Bronze loses little inside itself, so a free cymbal rings on. How fast it fades by itself is an estimate put into the solve, heat and sound together. What empties a hi-hat at once is the foot: the pressed edges rub and knock the motion out of each other.";
-  if(v==="spectrum"&&!/^(kettle|bongo)/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The kick holds the bottom and the tom sings one note above it. The snare’s wires and the cymbals have no note: they spread each stroke over thousands of weak partials, far up to the right.";
+  if(v==="spectrum"&&/^bongo/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The open note of the large drum is almost a pure tone: one peak near 300 Hz, with all others far below it. The small drum often sounds its octave just as loudly, near 730 Hz.";
+  if(v==="spectrum"&&!/^kettle/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The kick holds the bottom and the tom sings one note above it. The snare’s wires and the cymbals have no note: they spread each stroke over thousands of weak partials, far up to the right.";
   return views[v][3].replace(/\bstick\b/g,tool(p));
 }
 const symbols:Record<View,string>={
@@ -327,7 +328,8 @@ function tools(){
   if(!transport)return;
   for(const [k,b] of viewButtons){b.hidden=!allowed(k);b.disabled=!!live;pressed(b,k===view);}
   const [,label,title]=views[view],m=transport.take.meta;
-  write("section",label);write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);
+  // A bongo is met by a finger, the bass drum by its beater.
+  write("section",label.replace("Stick",tool(piece).replace(/^./,a=>a.toUpperCase())));write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);
   write("lesson",hasStroke(piece)||view!=="head"&&view!=="air"&&view!=="energy"?lessonFor(view,piece,m.gold):
     "Nobody strikes this drum here. It rings because the others shake the air around it.");
   const box=byId("switches");box.replaceChildren();

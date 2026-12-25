@@ -7,7 +7,7 @@ import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "
 import {RINGS,SPOKES,type DrumSet} from "../src/drums/set";
 import {Sticks} from "../src/drums/sticks";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
-import {brightness,transform} from "../src/drums/plots";
+import {between,brightness,peaks,transform} from "../src/drums/plots";
 import {LiveSet,padPlace,pads,type Hit} from "../src/drums/live";
 
 test("faster cymbals changes only ride and hat spacing and preserves the playing controls",()=>{
@@ -275,6 +275,23 @@ test("The struck hi-hat is the top shell whichever probe was packed first",()=>{
     assert.deepEqual(m.displacement(200).map(s=>s[0]),i?[9,1]:[1,9]);
     assert.equal(m.velocity(241)[0]![0],(i?2:-4)*RATE);
     assert.ok(m.shape(i)[0]![0]!>0);
+  }
+});
+
+test("the spectrum names separate partials, the strongest first, and not the shoulders of one line",()=>{
+  // Three tones, and beside the loudest two more 3 % away and 12 dB down, as a room leaves them.
+  const tones=[[200,.1],[300,.4],[1000,1],[1030,.25],[970,.25]] as const;
+  const bins=transform(Float32Array.from({length:16384},(_,i)=>tones.reduce((sum,[hz,pa],k)=>sum+pa*Math.sin(2*Math.PI*hz*i/RATE+k),0)));
+  const found=peaks(bins,4).filter(p=>p.pa>.01);
+  assert.deepEqual(found.map(p=>Math.round(p.hz)),[1000,300,200]);
+  for(const [i,pa] of [1,.4,.1].entries())assert.ok(Math.abs(20*Math.log10(found[i]!.pa/pa))<1.5,`${found[i]!.hz} Hz reads ${found[i]!.pa} Pa`);
+  // Two humps a third of an octave apart are one line when the dip between them is 3 dB, and two when it is 9 dB.
+  for(const [dip,lines] of [[.7,1],[.3,2]] as const){
+    const humps=new Float32Array(8192).fill(1e-4);
+    for(let j=60;j<=120;j++)humps[j]=j<=80?.5+.5*(j-60)/20:j<=90?1-(1-dip)*(j-80)/10:j<=100?dip+(.9-dip)*(j-90)/10:.9*(1-(j-100)/21);
+    assert.equal(peaks(humps,4).filter(p=>p.pa>.01).length,lines);
+    // The drawn curve passes through the bins.
+    for(const j of [61,80,90,100])assert.ok(Math.abs(between(humps,j*RATE/16384)-20*Math.log10(humps[j]!+1e-9))<1e-6);
   }
 });
 

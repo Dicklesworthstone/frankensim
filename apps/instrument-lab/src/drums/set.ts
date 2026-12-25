@@ -427,7 +427,8 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
     const half=w.strands*w.spacing/2+.004;
     for(const s of [-1,1]){
       bar(h,m.chrome,v(s*(w.length/2+.004),y-.0004,-half),v(s*(w.length/2+.004),y-.0004,half),.012,.0016,.0004);
-      bar(h,m.steel,v(s*(w.length/2+.004),y+.0002,0),v(s*(w.length/2+.012),-D+.03,0),.022,.0008,.0002);
+      // A woven strap ties the wires to the strainer. Bare metal here would flash like a mirror.
+      bar(h,m.rubber,v(s*(w.length/2+.004),y+.0002,0),v(s*(w.length/2+.012),-D+.03,0),.022,.0008,.0002);
     }
     // The strainer that lifts the wires away from the film.
     const R=geometry.drums.snare.radius;
