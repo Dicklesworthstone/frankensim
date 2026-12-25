@@ -289,13 +289,24 @@ export function finishes(){
     depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04}),foil);
   // Walls that have been cut open are seen from both sides.
   const cut=maple.clone();cut.side=T.DoubleSide;
-  return {cut,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,skin,milk,bronze,
+  const lined=maple.clone();lined.vertexColors=true;
+  return {cut,lined,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,skin,milk,bronze,
     staves:staves(23),wire:material(0xd3d8da,.26,.9),golden,either,karat,foil};
 }
 export type Finishes=ReturnType<typeof finishes>;
 
 function lathe(parent:T.Object3D,mat:T.Material,profile:number[][],n=96,from=0,span=tau){
   return mesh(parent,new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r!,y!)),n,from,span),mat);
+}
+
+/** Shade the inside of a round shell by the light that reaches it: all of it at its lower end, open or under a clear
+ *  film, and a part through the film above. Without this a hollow drum looks like a flat board from below. */
+function daylight(lining:T.Mesh,radius:number,depth:number,through=.25){
+  const at=lining.geometry.getAttribute("position"),shade=new Float32Array(3*at.count);
+  // How much of what a wall sees is the open end of its tube, at a distance z along it.
+  const sees=(z:number)=>{const q=Math.max(0,z)/(2*radius);return(q*q+.5)/Math.sqrt(q*q+1)-q;};
+  for(let i=0;i<at.count;i++){const down=-at.getY(i);shade.fill(Math.min(1,.16+1.68*(sees(depth-down)+through*sees(down))),3*i,3*i+3);}
+  lining.geometry.setAttribute("color",new T.BufferAttribute(shade,3));
 }
 
 // Outer profiles run upwards, inner ones downwards, so that every face looks out of the solid.
@@ -313,7 +324,8 @@ function drum(parent:T.Object3D,m:Finishes,which:"kick"|"snare"|"tom-12"|"tom-14
   const outer=R-.0012;
   // Bearing edges are turned to 45 degrees, so the films rest on a line and not on a face.
   const shell=lathe(g,which==="snare"?m.chrome:m.lacquer,[[outer-.0035,-D+.0006],[outer,-D+.006],[outer,-.006],[outer-.0035,-.0006]],128);
-  const lining=lathe(g,m.maple,[[outer-.0035,-.0006],[outer-wall,-.007],[outer-wall,-D+.007],[outer-.0035,-D+.0006]],96);
+  const lining=lathe(g,m.lined,[[outer-.0035,-.0006],...Array.from({length:15},(_,i)=>[outer-wall,-.007-(D-.014)*i/14]),[outer-.0035,-D+.0006]],96);
+  daylight(lining,R,D);
   const batter=surface(g,kick?m.film(seed+1):m.film(seed),R,0,()=>0);
   const reso=surface(g,kick?front(m):m.clear,R,0,()=>-D);
   const hardware=assemble(g,h=>{
@@ -512,12 +524,14 @@ function tripod(h:T.Group,m:Finishes,x:number,z:number,turn:number,reach=.27,top
   peg(h,m.chrome,v(x,.10,z),v(x,.135,z),.017,.017,24);
   for(let i=0;i<3;i++){
     const a=turn+tau*i/3,c=Math.cos(a),s=Math.sin(a);
-    const foot=v(x+reach*c,.012,z+reach*s),knee=v(x+.45*reach*c,.165,z+.45*reach*s);
+    const foot=v(x+reach*c,.012,z+reach*s),knee=v(x+.014*c,top+.012,z+.014*s).lerp(foot,.52);
     for(const o of [-1,1]){
       const off=v(-s*.0085*o,0,c*.0085*o);
       peg(h,m.chrome,v(x+.014*c,top+.012,z+.014*s).add(off),foot.clone().add(off),.0043,.0043,8);
       peg(h,m.chrome,v(x+.014*c,.118,z+.014*s).add(off),knee.clone().add(off),.0036,.0036,8);
     }
+    // One rivet joins each pair of braces to its leg.
+    peg(h,m.steel,knee.clone().add(v(.0145*s,0,-.0145*c)),knee.clone().add(v(-.0145*s,0,.0145*c)),.0044,.0044,12);
     peg(h,m.rubber,foot.clone().add(v(-.012*c,.006,-.012*s)),foot.clone().add(v(.018*c,-.001,.018*s)),.013,.0145,14);
   }
 }
@@ -589,7 +603,10 @@ function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",se
       peg(h,m.rubber,v(x+.30*c-.013*s,.038,z+.30*s+.013*c),v(x+.30*c+.013*s,.038,z+.30*s-.013*c),.038,.038,28);
       bar(h,m.steel,v(x+.215*c,.088,z+.215*s),v(x+.304*c,.084,z+.304*s),.034,.02,.004);
       peg(h,m.steel,v(x+.30*c,.038,z+.30*s),v(x+.30*c,.086,z+.30*s),.009,.009,14);
+      bar(h,m.frame,v(x+.02*c,.0895,z+.02*s),v(x+.213*c,.0895,z+.213*s),.026,.015,.004);
     }
+    // Three spokes hold a boss in the ring. The rod that pulls the head down, and the pedal's heel, sit on it.
+    peg(h,m.frame,v(x,.066,z),v(x,.112,z),.040,.036,32);
     bar(h,m.frame,v(x,.066,z+.02),v(x,.125,z+.37),.108,.016,.005);
     bar(h,m.rubber,v(x,.0765,z+.05),v(x,.1325,z+.355),.094,.0045,.0018);
     peg(h,m.steel,v(x,.10,z),spider,.017,.017,24);
@@ -605,8 +622,9 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
   // Staves 12 mm thick around the wall the solver's air stands in.
   const inside=within(spec.wall),thick=.012,foot=inside(D)+thick;
   const outer=[[foot-.0015,-D],[foot+.001,-D+.004],[inside(.06)+thick+.0012,-.06],[R+.0015,-.018],[R+.0015,-.012],[R-.0012,-.003]];
-  const inner=[[R-.0012,-.003],[inside(0)+.002,-.0022],[inside(.004),-.0055],[inside(.05),-.05],[inside(D),-D+.002],[inside(D)+.002,-D],[foot-.0015,-D]];
-  const shell=lathe(g,m.staves,outer,96),lining=lathe(g,m.maple,inner,96);
+  const inner=[[R-.0012,-.003],[inside(0)+.002,-.0022],...Array.from({length:15},(_,i)=>{const q=.0055+(D-.0075)*i/14;return[inside(q),-q];}),[inside(D)+.002,-D],[foot-.0015,-D]];
+  const shell=lathe(g,m.staves,outer,96),lining=lathe(g,m.lined,inner,96);
+  daylight(lining,R,D);
   const batter=surface(g,m.film(seed),R,0,()=>0);
   const hardware=assemble(g,h=>{
     lathe(h,m.collar,[[R,0],[R+.0028,-.003],[R+.0040,-.0125]]);
