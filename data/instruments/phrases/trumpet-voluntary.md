@@ -164,11 +164,12 @@ force of the mouthpiece on the lips is not computed, and the page shows none.
 
 `apps/instrument-lab/tools/trumpet_player.py` holds this player. It turns the list of notes into orders, one row a millisecond: what the
 lungs are to press, and where the tongue, the lips and the fingers are to go. `tools/trumpet-solve.mjs` beside it hands the orders to
-FrankenSim's compiled engine, whose own body carries them out. The card is the page's `device.txt` with one record added, `turbulence 1`,
-the seed of the jet's noise. The whole piece takes 234 s that way on one core of a server. Set beside the take on the page, every stroke
-of a valve (162) and every release of the tongue (121) comes within 1 ms. At the bell 147 held notes agree within 0.12 dB in level, 0.4
-cents in pitch and 0.18 dB in their partials. The starts agree less well, because the tongue lets go 0.2 ms later: in steps of 10 ms the
-level of the first 60 ms differs by 0.6 dB in the middle case, and by more than 4 dB on one note in ten.
+FrankenSim's compiled engine, whose own body carries them out. The trumpet itself is `data/instruments/descriptions/trumpet/recital.txt`,
+or `recital-gold.txt`, and `recital-film.json` lists the places whose pressure the page draws. The whole piece takes 234 s that way on one
+core of a server. Set beside the take on the page, every stroke of a valve (162) and every release of the tongue (121) comes within 1 ms.
+At the bell 147 held notes agree within 0.12 dB in level, 0.4 cents in pitch and 0.18 dB in their partials. The starts agree less well,
+because the tongue lets go 0.2 ms later: in steps of 10 ms the level of the first 60 ms differs by 0.6 dB in the middle case, and by more
+than 4 dB on one note in ten.
 
 ## The church
 

@@ -212,6 +212,22 @@ test("G1 · the quick normals of a moving surface are three.js's own", () => {
 });
 
 const takes = process.env.TRUMPET_TAKES;
+/** A card's records, without remarks and without the three that only one of its two solvers knows. */
+const records = text => text.split("\n").map(line => line.split("#")[0].trim()).filter(line => line && !/^(boundary|flapstep|turbulence) /.test(line));
+const card = metal => records(readFileSync(new URL(`../../../data/instruments/descriptions/trumpet/recital${metal}.txt`, import.meta.url), "utf8"));
+
+test("G3 · gold changes the bell's shapes and the pistons, and nothing else of the trumpet", () => {
+  const metal = line => /^(wall|button) /.test(line), rest = lines => lines.filter(line => !metal(line)), brass = card(""), gold = card("-gold");
+  assert.deepEqual(rest(gold), rest(brass)); assert.ok(rest(brass).length > 100);
+  // One shape after the other, the heavier and softer metal rings lower, by the root of stiffness over density as far as it moves alike.
+  const rings = lines => lines.filter(line => line.startsWith("wall ")).map(line => +line.split(" ")[1]), root = Math.sqrt(80 / 13600 / (110 / 8525));
+  rings(brass).forEach((hz, i) => assert.ok(Math.abs(rings(gold)[i] / hz / root - 1) < .005, `${hz} Hz in brass, ${rings(gold)[i]} Hz in gold`));
+});
+
+test("G3 · the page shows and plays the trumpet that the repository describes", { skip: !takes }, () => {
+  for (const [name, metal] of [["device", ""], ["gold", "-gold"]]) assert.deepEqual(records(readFileSync(join(takes, `${name}.txt`), "utf8")), card(metal));
+});
+
 for (const id of ["silver", "gold", "linear"]) test(`G2 · every held note of the ${id} take sounds on its written pitch`, { skip: !takes }, () => {
   // The player sets the lips' own frequency up to 5 % off the note. The tube decides what sounds.
   const take = JSON.parse(readFileSync(join(takes, id, "index.json"))), { seconds, pages, fields, scale } = take.sample, size = seconds * take.rate;
