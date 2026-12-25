@@ -152,7 +152,7 @@ export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Cours
     text(c,r.name,box.x,top-10,ink.dim,11);
     let x=box.x+box.w;
     for(const q of [...r.lines].reverse()){
-      const s=(q.label?q.label+" ":"")+q.data[here]!.toFixed(r.digits)+(q===r.lines.at(-1)?" "+r.unit:"");
+      const s=(q.label?q.label+" ":"")+fixed(q.data[here]!,r.digits)+(q===r.lines.at(-1)?" "+r.unit:"");
       text(c,s,x,top-10,r.lines.length>1?q.color:ink.text,11,"right",MONO);x-=c.measureText(s).width+9;
     }
   });

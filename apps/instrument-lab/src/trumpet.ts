@@ -1,7 +1,7 @@
 import "./trumpet.css";
 import {openPerformance} from "./openPerformance";
 import {readBore,type Bore} from "./trumpet/model";
-import {Pages,bytes,BODY,DRIVE,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
+import {Outdated,Pages,bytes,BODY,DRIVE,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
 import type {Live} from "./trumpet/live";
 import * as plot from "./trumpet/plots";
 import type {Focus,Frame,stage} from "./trumpet/stage";
@@ -53,7 +53,12 @@ let playsLive=false,live:Live|undefined,session=0,heldAt=0,pieceAt=0;
 const source=():Source|undefined=>playsLive?live?.take:pages();
 
 const say=(s:string)=>put("notice",s);
-const fail=(e:unknown)=>{console.error(e);say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;};
+let outdated=false;
+const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;};
+/** A page of the take is late. It is asked for again by itself, and the notice goes when one arrives. */
+const LATE="Part of the picture has not arrived yet. The page keeps asking for it.";
+const late=(e:unknown)=>{if(e instanceof Outdated)fail(e);else{console.warn(e);if(!el("notice").textContent)say(LATE);}};
+const came=()=>{if(el("notice").textContent===LATE)say("");};
 const refresh=()=>{shown=-1;};
 /** The take a view is compared with. The metal of the bell is compared with the other metal, everything else with the other air. */
 const other=()=>model!=="silver"?"silver":view==="wall"?"gold":"linear";
@@ -67,7 +72,7 @@ async function takeOf(id:string):Promise<Pages>{
   const have=kept.get(id);if(have)return have;
   const take=await load<Take>(id+"/index.json");
   if(take.id!==id||take.rate!==RATE||take.sample.fields.length!==6||!take.score.length)throw Error("This take does not fit the page");
-  const p=new Pages(`./${id}/`,take,fail);kept.set(id,p);return p;
+  const p=new Pages(`./${id}/`,take,late,came);kept.set(id,p);return p;
 }
 
 // --- Time ---------------------------------------------------------------------------------------------------------------------
@@ -452,7 +457,7 @@ function wire(){
   const modal=el<HTMLDialogElement>("method");
   btn("about").onclick=()=>{modal.showModal();modal.scrollTop=0;};btn("draft").onclick=()=>{modal.showModal();el("draftNote").scrollIntoView();};btn("close").onclick=()=>modal.close();
   modal.onclick=e=>{if(e.target===modal)modal.close();};
-  btn("retry").onclick=()=>{if(!bore)location.reload();else void open();};
+  btn("retry").onclick=()=>{if(!bore||outdated)location.reload();else void open();};
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))b.onclick=()=>change(b.dataset.view as View);
   pick("seat").onchange=()=>void open();
   pick("model").onchange=()=>{void open();if(playsLive)void goLive();};

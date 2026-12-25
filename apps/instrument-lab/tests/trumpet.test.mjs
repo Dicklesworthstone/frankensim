@@ -15,7 +15,7 @@ import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
 import { DRIVES, LIMBS, LivePlayer, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
-import { BODY, TIP } from "../src/trumpet/take.ts";
+import { BODY, Outdated, Pages, TIP } from "../src/trumpet/take.ts";
 
 test("G0 · the sound thread plays every frame that an engine wrote into shared memory, once and in order", () => {
   const memory = ringMemory(), head = new Int32Array(memory, 0, 8), out = new Float32Array(128);
@@ -207,6 +207,28 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
   assert.deepEqual([...take.body(take.end - 1)], [...Array(BODY.finger).keys(), ...[2, 1, 0].flatMap(k => [0, 1, 2, 3, 4, 5].map(j => BODY.finger + 6 * k + j))]);
   assert.equal(take.history(TIP.gap, frame + 10 * PICTURE + 5, 10), undefined);
   assert.equal(take.vibration(frame + 11 * PICTURE - 1), undefined);
+});
+
+test("G4 · a page that does not come is asked for again after a rest, not with every picture, and is there once it comes", async t => {
+  // One page of one vibration at one place, from a server that is away at first. Its first control is 7 Pa.
+  const page = new Uint8Array(8 + 4 * 5 + 4 * 11 + 2 + 2), limbs = new Uint8Array(4), sha = b => createHash("sha256").update(b).digest("hex");
+  new Uint32Array(page.buffer, 0, 2).set([1, 1]); new Float32Array(page.buffer, 28, 1)[0] = 7;
+  let away = true, now = 5000, came = 0; const asked = [], failed = [];
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async url => { asked.push(url); if (away) throw new TypeError("Failed to fetch"); return new Response(url.includes("body") ? limbs : page); });
+  const take = right => ({ rate: RATE, places: [["chain", 0]], reach: [1], step: .04, phases: 2, bell: { modes: [] }, sample: { seconds: 1, fields: [["mouth", "Pa"]], scale: [1], pages: [] },
+    moving: { seconds: 4, control: .004, pages: [right ? sha(page) : sha(limbs)] }, body: { step: .004, columns: [["left", "l"]], scale: [1], page: sha(limbs) } });
+  const pages = new Pages("./silver/", take(true), e => failed.push(e), () => came++);
+  const pictures = async count => { for (let i = 0; i < count; i++) { pages.want(0, false); pages.wantBody(); await new Promise(setImmediate); now += 16; } };
+  await pictures(100);
+  assert.deepEqual(asked, ["./silver/m0.gz", "./silver/body.gz"]); assert.equal(failed.length, 2);
+  await pictures(50);
+  assert.equal(asked.length, 4, "after two seconds once more"); assert.equal(pages.controls(0), undefined); assert.equal(came, 0);
+  away = false; await pictures(130); await new Promise(done => setTimeout(done, 20));
+  assert.equal(asked.length, 6); assert.equal(came, 2); assert.equal(pages.controls(0)[0], 7); assert.equal(pages.body(0)[0], 0); assert.equal(pages.revision, 2);
+  // Bytes of another build are refused, and the page can tell that from a lost connection.
+  const other = new Pages("./silver/", take(false), e => failed.push(e)); other.want(0, false); await new Promise(done => setTimeout(done, 20));
+  assert.ok(failed.at(-1) instanceof Outdated); assert.ok(!(failed[0] instanceof Outdated)); assert.equal(other.controls(0), undefined);
 });
 
 test("G3 · however close two keys fall, the newer one is blown, and no tap is lost", () => {

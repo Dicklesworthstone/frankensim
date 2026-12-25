@@ -33,13 +33,15 @@ export type Vibration={
   bell(phase:number,mode:number):number;
 };
 
+/** The server holds another build than the page that runs. Only opening the page again helps. */
+export class Outdated extends Error{}
 export async function bytes(url:string,sha?:string,signal?:AbortSignal):Promise<ArrayBuffer>{
-  const r=await fetch(url,{signal});
+  const r=await fetch(url,{signal}).catch(e=>{throw signal?.aborted?e:Error("No connection to the server",{cause:e});});
   if(!r.ok)throw Error("Missing "+url);
   const b=await r.arrayBuffer();
   if(sha){
     const got=[...new Uint8Array(await crypto.subtle.digest("SHA-256",b))].map(x=>x.toString(16).padStart(2,"0")).join("");
-    if(got!==sha)throw Error("A file does not belong to this take: "+url);
+    if(got!==sha)throw new Outdated("The page has changed since it was opened",{cause:url});
   }
   return b;
 }
@@ -51,9 +53,11 @@ async function opened(b:ArrayBuffer):Promise<ArrayBuffer>{
 }
 
 type Moving={count:number;head:Float32Array;controls:Float32Array;air:Int8Array;tip:Int8Array};
+/** ms until a page that did not come is asked for again. The views ask with every picture. */
+const REST=2000;
 /** Pages near the cursor, fetched once each; the farthest one goes when the shelf is full. */
 class Shelf<T>{
-  private kept=new Map<number,T>();private running=new Map<number,Promise<T>>();
+  private kept=new Map<number,T>();private running=new Map<number,Promise<T>>();private rests=new Map<number,number>();
   readonly size:number;readonly count:number;private make:(i:number)=>Promise<T>;private changed:()=>void;
   constructor(size:number,count:number,make:(i:number)=>Promise<T>,changed:()=>void){this.size=size;this.count=count;this.make=make;this.changed=changed;}
   get(i:number){return this.kept.get(i);}
@@ -62,13 +66,14 @@ class Shelf<T>{
     const have=this.kept.get(i);if(have)return Promise.resolve(have);
     let p=this.running.get(i);
     if(!p){
+      if(performance.now()<(this.rests.get(i)??0))return;
       p=this.make(i).then(x=>{
-        this.kept.set(i,x);
+        this.kept.set(i,x);this.rests.delete(i);
         if(this.kept.size>this.size){
           const far=[...this.kept.keys()].sort((a,b)=>Math.abs(b-i)-Math.abs(a-i))[0]!;this.kept.delete(far);
         }
         this.changed();return x;
-      }).finally(()=>this.running.delete(i));
+      }).catch(e=>{this.rests.set(i,performance.now()+REST);throw e;}).finally(()=>this.running.delete(i));
       this.running.set(i,p);
     }
     return p;
@@ -82,9 +87,10 @@ export class Pages{
   revision=0;
   readonly base:string;readonly take:Take;
   private moving:Shelf<Moving>;private samples:Shelf<Int16Array[]>;
-  constructor(base:string,take:Take,failed:(e:unknown)=>void){
+  /** `failed` hears of a page that did not come, `came` of every page that did. */
+  constructor(base:string,take:Take,failed:(e:unknown)=>void,came=()=>{}){
     this.base=base;this.take=take;
-    const changed=()=>{this.revision++;},n=take.places.length,w=4+take.sample.fields.length+take.bell.modes.length;
+    const changed=()=>{this.revision++;came();},n=take.places.length,w=4+take.sample.fields.length+take.bell.modes.length;
     this.moving=new Shelf(9,take.moving.pages.length,async i=>{
       const b=await opened(await bytes(`${base}m${i}.gz`,take.moving.pages[i]));
       const [count,turns]=new Uint32Array(b,0,2) as unknown as [number,number];
@@ -103,19 +109,19 @@ export class Pages{
         return q;
       });
     },changed);
-    this.fail=e=>failed(e);
+    this.fail=failed;this.came=changed;
   }
-  private fail:(e:unknown)=>void;
-  private limbs?:Int16Array[];private asked=false;
+  private fail:(e:unknown)=>void;private came:()=>void;
+  private limbs?:Int16Array[];private asked=false;private rests=0;
   /** Fetch the player's body, one page for the whole piece. */
   wantBody(){
-    if(this.asked)return;this.asked=true;
+    if(this.asked||performance.now()<this.rests)return;this.asked=true;
     const {page,columns}=this.take.body;
     void bytes(`${this.base}body.gz`,page).then(opened).then(b=>{
       const n=b.byteLength/2/columns.length;
       this.limbs=columns.map((_,k)=>{const q=new Int16Array(b,2*k*n,n);for(let j=1;j<n;j++)q[j]=q[j]!+q[j-1]!;return q;});
-      this.revision++;
-    }).catch(e=>{this.asked=false;this.fail(e);});
+      this.came();
+    }).catch(e=>{this.asked=false;this.rests=performance.now()+REST;this.fail(e);});
   }
   /** The player's body at a frame, joined linearly. */
   body(frame:number,out=new Float32Array(this.take.body.columns.length)){
