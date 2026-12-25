@@ -81,8 +81,12 @@ export class LiveTake implements Source{
   /** One column of the body from `from` to `to` seconds. Outside what is kept it holds its first and last value. */
   bodyTrace(k:number,from:number,to:number,count=240){
     if(this.made<=this.from)return;
-    const row=new Float32Array(LIMBS);
-    return Float32Array.from({length:count},(_,i)=>this.body((from+(to-from)*i/(count-1))*RATE,row)![k]!);
+    const last=this.made-1,out=new Float32Array(count);
+    for(let i=0;i<count;i++){
+      const x=Math.max(this.from,Math.min(last,last-(this.end-1-(from+(to-from)*i/(count-1))*RATE)/PICTURE)),a=Math.floor(x),b=Math.min(last,a+1),u=x-a;
+      out[i]=this.limbs[a%PICTURES*LIMBS+k]!*(1-u)+this.limbs[b%PICTURES*LIMBS+k]!*u;
+    }
+    return out;
   }
   bodyEdge():number|undefined{return;}
 

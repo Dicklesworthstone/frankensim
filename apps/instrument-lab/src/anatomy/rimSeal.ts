@@ -7,7 +7,7 @@ import * as T from "three";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
 import {quickNormals} from "./softNormals";
 
-const {max,min,sin,hypot,exp}=Math;
+const {max,min,sin,exp}=Math;
 const {smoothstep:step,lerp}=T.MathUtils;
 const bell=(x:number)=>exp(-x*x);
 /** The ring's face at x=0: free inside `inside`, bearing up to `outside`. `free` is the half width of the opening. */
@@ -71,23 +71,26 @@ function lip(parent:T.Group,up:1|-1,ring:Ring,finish:T.Material){
       const bulge=1.5+.35*q.out,thick=lerp(1,.72,step(h,ring.inside,HALF));
       const bow=up>0?1.1*bell((h-4.2)/2.6)-.35*bell(h/1.8):.45*bell((h-4.5)/4);
       const knots:[number,number][]=[[back,top],[back-.05,14],[back+.05,7.4+bow],[back+.7,3.9],[e-2.7,1.55+slit],[e-1.35,.42+slit],[e-.45,.02+slit],[e+.25,.10+slit],[e+.95,.95+slit],[NaN,3.1+slit],[NaN,top]];
+      const cheek=.0125*max(0,h-12)**2,ridge=up>0?7.5*bell(h/9):3.2*bell(h/16),groove=up>0?0:1.5*bell(h/15);
       const surface=(y:number)=>{
-        const far=hypot(y,h),flat=face(far,ring,bulge);
-        const nose=up>0?7.5*bell(h/9)*step(y,17,27):3.2*bell(h/16)*bell((y-24)/7)-1.5*bell(h/15)*bell((y-17.5)/2.6);
-        return flat+nose*step(far,ring.outside,ring.outside+5)-.0125*max(0,h-12)**2;
+        const far=Math.sqrt(y*y+h*h),flat=face(far,ring,bulge);
+        if(far<=ring.outside)return flat-cheek;   // nose and chin begin outside the ring
+        const nose=up>0?ridge*step(y,17,27):ridge*bell((y-24)/7)-groove*bell((y-17.5)/2.6);
+        return flat+nose*step(far,ring.outside,ring.outside+5)-cheek;
       };
+      // The skin where the red of the lip ends, and 3 mm further.
+      const y9=knots[9]![1],s9=surface(y9),x9=max(s9,e+1.15),x10=surface(y9+3);
       for(let k=0;k<=ROWS;k++){
         const t=share[k]!;let i=0;while(i<KNOTS.length-2&&KNOTS[i+1]!<t)i++;
         const u=(t-KNOTS[i]!)/(KNOTS[i+1]!-KNOTS[i]!);
         let x:number,y:number;
-        const y9=knots[9]![1],x9=max(surface(y9),e+1.15);
         if(i<9){
-          const at=(n:number):[number,number]=>n===9?[x9,y9]:n===10?[surface(y9+3),y9+3]:knots[max(0,n)]!;
+          const at=(n:number):[number,number]=>n===9?[x9,y9]:n===10?[x10,y9+3]:knots[max(0,n)]!;
           const [a,b,c,d]=[at(i-1),at(i),at(i+1),at(i+2)];
           const spline=(p0:number,p1:number,p2:number,p3:number)=>p1+.5*u*(p2-p0+u*(2*p0-5*p1+4*p2-p3+u*(3*(p1-p2)+p3-p0)));
           x=spline(a[0],b[0],c[0],d[0]);y=spline(a[1],b[1],c[1],d[1]);
         }else{
-          y=y9+(top-y9)*u;x=surface(y);const join=1-step(u,0,.12);x+=(x9-surface(y9))*join;
+          y=y9+(top-y9)*u;x=surface(y);const join=1-step(u,0,.12);x+=(x9-s9)*join;
         }
         // The lower lip goes down with the jaw; its free edge follows only where the corners have let go.
         const fall=jaw*(step(y,3,16)+(1-step(y,3,16))*outer*.6);
