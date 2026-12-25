@@ -107,6 +107,12 @@ measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns
 solved church does this to a level note by 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off the
 readings.
 
+A note of 50 to 120 ms ends before the church has filled, so ten quick notes of the opening call, from F4 to D5, are blown harder than
+that reading says, by 0.2 to 3.8 dB. Each gets what its loudest 12 ms lacked below 2.5 kHz beside the recording's, both weighed against
+the held notes around them, as the mean of two places 4 m from the bell. About half of it reaches the listener: the two weakest, an F4
+and a B♭4 of 50 ms, stood 2.6 and 2.9 dB too low in the first row and now stand 1.3 and 1.6 dB too low. With 1.8 times as much they come
+within 1 dB, and AI models that can hear then called the fast notes heavy.
+
 How hard whole phrases are played is read last, after the seventh second. The recording's organ is laid under the solved take, and each
 note is weighed between 1.3 and 9 kHz on the recording and on the take in the same way. The middle difference over all notes and over
 the notes of one name is thrown away, so again neither tone nor tuning enters. What is left is split into the course of the phrase,
@@ -178,17 +184,19 @@ ten.
 ## The church
 
 The four seats lie in a church of 13 by 34 by 12 m. The player stands on a bare wooden platform that reaches 4 m past the
-bell. The bell is 6 m from the wall behind the player, 1.5 m above the platform, and points down the nave, a little towards the floor. Its beam is the field of the solved bell in
-open air. The page opens in the first row, where the platform ends, 4 m in front of the bell. A closer pair of microphones stands 1.8 m
-from the bell, 29 and 42 degrees off its axis, and the third row is at 7 m. The fourth seat lies 45 degrees to the side, 2.6 m from the
-bell. A trumpet sends its high harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
+bell. The bell is 6 m from the wall behind the player, 1.5 m above the platform, and points down the nave, 8 degrees towards the floor.
+Its beam is the field of the solved bell in open air. The page opens in the first row, just past the end of the platform: two microphones
+4.2 m in front of the bell and 2 m above the boards, 15 degrees off its axis. A closer pair stands 1.8 m from the bell, 29 and 42 degrees
+off its axis, and the third row is at 7 m. The fourth seat lies 45 degrees to the side, 2.6 m from the bell. A trumpet sends its high
+harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The size of the church and the place of the listener are choices, made among declared rooms and places with the solved take held fixed.
 AI models that can hear chose between two of them at a time by their nearness to the recording, without knowing which was which. The
 recording's organ was laid under both at its own level for that test only, so that the gaps were filled as in the recording. Each
-comparison took nine passages of eight seconds and four listeners. The first row of this church was the measure:
+comparison took nine passages of eight seconds and four listeners. A place 4.0 m straight ahead of the bell and 1.5 m above the boards
+was the measure. The other places are as high as that one where no height is given:
 
-| Place set against the first row | Put nearer to the recording than the first row |
+| Place set against the measure | Put nearer to the recording than the measure |
 |---|---|
 | 1.8 m from the bell, 36 degrees off its axis (the page's close seat) | 25 of 36, then 14 and 18 of 36 with two other takes |
 | the same place, without the platform under the player | 11 of 36 |
@@ -200,14 +208,18 @@ comparison took nine passages of eight seconds and four listeners. The first row
 | 3.0 m, straight ahead, a carpet on the platform | 19 of 36, then 16 and 10 of 36 with two other takes |
 | 3.0 m, straight ahead, bare boards | 16 of 36 |
 | 4.0 m, 50 degrees | 0 of 36 |
+| 3.8 m, 0.35 m aside, 1.35 m high | 18 of 36 |
+| 4.8 m, 0.35 m aside, 1.65 m high | 5 of 36 |
+| 4.2 m, 2.0 m high (the page's first row) | 25 of 36, then 29 of 36 with the quick notes of the opening call blown harder |
 
-No place was put nearer than the first row in more than one test, so the page opens there. The first row did better on the fanfares and
-the close seat on the long notes. The times, strengths and tongue strokes in the
-note list were read in the third row of the smaller church, the vibrato at the place of the table's last line.
+Only the last was put nearer in more than one test, so the page opens there. The floor's echo colours each place in its own way, and
+where it strengthens one of a trill's two notes and weakens the other, the listeners called the trill a string of honks. The times,
+strengths and tongue strokes in the note list were read in the third row of the smaller church, the vibrato 1.8 m from the bell and 21
+degrees off its axis.
 
 The recording itself points to microphones close to the bell and beside it. A tenth of a second after a note stops, it has fallen by 7.0,
-10.5, 6.5 and 5.7 dB in the octaves around 600 Hz and 1.2, 2.4 and 4.8 kHz. The close seat gives 4.7, 8.0, 7.4 and 5.9 dB, the first row
-2.3, 5.6, 7.0 and 9.0.
+10.5, 6.5 and 5.7 dB in the octaves around 600 Hz and 1.2, 2.4 and 4.8 kHz. The close seat gives 5.1, 8.0, 7.6 and 5.5 dB, the first row
+2.9, 5.8, 6.7 and 6.9.
 
 The walls are brick, the floor in front of the platform carries pews with people in them, and the ceiling is plaster on lath. Each
 absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
@@ -229,7 +241,7 @@ is quieter.
 |---|---|---|---|---|
 | Close by, 1.8 m | 3.0 and 3.2 s | 2.3 s | 2.1 and 2.0 s | −4.2 and −0.9 dB |
 | To the side, 2.6 m | 3.2 and 3.0 s | 2.5 and 2.3 s | 1.9 s | −0.9 and 0.8 dB |
-| First row, 4 m | 2.7 and 3.1 s | 2.4 and 2.5 s | 2.0 and 1.9 s | −2.4 and −2.3 dB |
+| First row, 4.2 m | 3.0 and 3.2 s | 2.4 and 2.5 s | 2.0 and 1.9 s | −1.0 and −0.8 dB |
 | Third row, 7 m | 3.0 s | 2.5 and 2.4 s | 2.0 and 1.9 s | 1.4 and 1.5 dB |
 
 ## Playing it yourself
