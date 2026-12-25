@@ -323,7 +323,8 @@ share one geometry. A listening place is a pair of points, one for each
 channel. All the pieces of a performance are heard at the same pairs, and
 their pressures are added. The page scales each listening place by one gain
 for the whole performance and states the pressure that full scale stands
-for.
+for. The sets that can be played have one gain each: full scale stands for
+125 Pa on the kit and for 25 Pa on the kettles and the bongos.
 
 Each piece of the kit is solved in open air. Its pressure is recorded at the
 listening places, at their mirror images under the floor and in 32 distant

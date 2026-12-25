@@ -11,7 +11,7 @@ import {brightness,byId,choose,clock,fadePlot,fades,graph,impactPlot,names,readi
 import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
-import {LiveSet,airs,closeness,liveNames,pads,second,stations,strainer,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
+import {LiveSet,airs,closeness,levels,liveNames,pads,second,stations,strainer,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
 import type {Articulation,Drum} from "./technique";
 import {compareHeads,compareLoads,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
@@ -787,7 +787,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   tips.textContent=(station==="kit"?"General MIDI plays the kit. Try 49 for the crash and 55 for the smaller splash. CC 4 moves the pedal. O opens or closes the hi-hat. The kick pedal strikes just above centre.":
     (station==="bongos"?"Try 60 and 61 for the two drums. Hold A or 62 to leave the thumb on the macho, then tap S or 64 with two fingertips 2 ms apart.":"A and D play their own kettles. Neighbouring notes alternate drums.")+
     " Press harder after a strike to rest a hand on that head. Choose a drum or both under Damp. Hold O for a touch or use Hand pressure to keep the hand there."+
-    (station==="timpani"?" The thumb and index keep the mallet. The other three fingers settle on the head under 5 N. Try damping A while playing D.":""))+
+    (station==="timpani"?" The thumb and index keep the mallet. The other three fingers settle on the head under 5 N. Try damping A while playing D.":"")+` This set plays ${levels[station]} times louder than the drum kit, all its drums alike.`)+
     " Shift accents a stroke. Select Roll and hold a key or pad. A flam leads with a soft grace stroke. A double uses one hand twice. CC 92 sets the roll speed, CC 68 selects doubles, sustain holds a roll, and CC 74 moves from centre to edge. Bend moves around the head. The head moves at true scale. Orange marks motion outwards, blue inwards. The peak in newtons comes from the contact solve.";
   guide.append(summary,tips);
   if(station==="kit"){const note=document.createElement("p");note.id="lowerMotion";guide.append(note);}

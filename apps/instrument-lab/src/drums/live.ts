@@ -1,5 +1,5 @@
 // The set under the visitor's hands. Each piece is solved in its own worker while it is played; all of
-// them pass through one gain, so their loudness against each other is the model's own.
+// them pass through one gain per set, so their loudness against each other is the model's own.
 import {createLiveMix,KitLane,type KitBurst,type KitField,type KitReady,type KitScoreEvent,type LiveMix} from "../live/mix";
 import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
@@ -25,6 +25,9 @@ import goldHembra from "../../../../data/instruments/descriptions/drums/bongo-he
 type KitVoice=Exclude<Voice,Vessel>;
 export type {Station};
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
+/** Times the kit's listening level. A firm kettle or bongo stroke peaks at 2 to 5 Pa, a kick at 21 Pa. At one level
+ * for all, the two quiet sets sat 30 dB below full scale. Their hardest single strokes now stay below half of it. */
+export const levels:Record<Station,number>={kit:1,timpani:5,bongos:5};
 const vessels:Record<Vessel,string>={"kettle-low":threeFingers(kettleLow),"kettle-high":threeFingers(kettleHigh),"bongo-macho":macho,"bongo-hembra":hembra};
 const goldVessels:Record<Vessel,string>={"kettle-low":threeFingers(goldLow),"kettle-high":threeFingers(goldHigh),"bongo-macho":goldMacho,"bongo-hembra":goldHembra};
 const tuning=(decks:typeof vessels)=>kettleRange(decks["kettle-low"],decks["kettle-high"]);
@@ -321,7 +324,7 @@ export class LiveSet{
   /** Call from a gesture. Every piece plays as soon as it is built. */
   async start(volume:number){
     const c=this.context=createLiveAudioContext();
-    const out=this.master=c.createGain();out.gain.value=volume;out.connect(c.destination);
+    const out=this.master=c.createGain();out.gain.value=volume*levels[this.station];out.connect(c.destination);
     if(typeof WebAssembly.compileStreaming==="function")void kitEngine();
     await c.resume();
     if(this.closed)return;
@@ -697,7 +700,7 @@ export class LiveSet{
     if(this.station==="kit")this.press(this.away?HIHAT_CLOSED_FORCE_N:0);
     else this.press(this.away?0:holdLoad(this.station));
   }
-  set volume(v:number){this.master?.gain.setTargetAtTime(v,this.context!.currentTime,.02);}
+  set volume(v:number){this.master?.gain.setTargetAtTime(v*levels[this.station],this.context!.currentTime,.02);}
   /** Replay the measured stroke in isolation. The engine keeps its clock and
    * the live volume still applies. A new strike returns immediately to the kit. */
   replay(samples:Float32Array,done:()=>void){
