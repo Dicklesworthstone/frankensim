@@ -6,7 +6,7 @@ import {mallet,stick,type DrumSet,type Piece} from "./set";
 import {RATE,clamp,type Stroke,type Take} from "./trace";
 import {goldPadPlace,padPlace,type LiveSet,type Station} from "./live";
 import {pressBoard,rehearse,type Launch,type Load} from "../anatomy/impactDrive";
-import {driveOf,restingHand,wristSeconds} from "./technique";
+import {driveOf,restingHand,wristSeconds,type Vessel} from "./technique";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),UP=v(0,1,0);
@@ -250,6 +250,12 @@ export class Sticks{
   }
   private pose(take:Take|null,t:number,live?:LiveSet){
     this.clear();
+    // A performance can seat its pad elsewhere than the visitor's hand.
+    const seat=(piece:Vessel)=>{
+      const saved=take?.motions.get(piece)?.head.pad_m;
+      if(saved)return {x:saved[0],y:saved[1],padRadius:saved[2]};
+      return (live?.handPlaces??(take?.meta.gold?goldPadPlace:padPlace))[piece];
+    };
     for(const side of sides){
       const list=this.paths[side];
       const [piece,x,y,wait]=rests[this.station][side],r=this.set.faces[piece].radius;
@@ -265,10 +271,9 @@ export class Sticks{
         const support=take?supportAt(take,skin,t):smooth(live?.handAt(skin)??0);
         let rest:Touch|undefined;
         if(support>0){
-          const card=(live?.handPlaces??(take?.meta.gold?goldPadPlace:padPlace))[skin];
-          const [x,y,patch]=take?.motions.get(skin)?.head.pad_m??[card.x,card.y,card.padRadius];
+          const {x,y,padRadius}=seat(skin);
           const left=side==="left";
-          const {anchor,pads}=restingHand(x,y,patch,left,this.set.faces[skin].radius);
+          const {anchor,pads}=restingHand(x,y,padRadius,left,this.set.faces[skin].radius);
           rest=this.touch({piece:skin,...anchor},left);
           if(pads.length)rest.pads=pads.map(p=>this.pad({piece:skin,...p}));
         }
@@ -294,7 +299,7 @@ export class Sticks{
         const head=side==="left"?"kettle-low":"kettle-high";
         const support=take?supportAt(take,head,t):smooth(live?.handAt(head)??0);
         if(support>0&&free>0){
-          const point=this.touch({piece:head,...padPlace[head]},false);
+          const point=this.touch({piece:head,...seat(head)},false);
           damper={at:point.at.addScaledVector(point.normal,point.lift),normal:point.normal,weight:free*support};
         }
       }

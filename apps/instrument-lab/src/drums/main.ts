@@ -773,7 +773,7 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How much does the live grid change the sound?";
-  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare this strike on a finer grid”. We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
+  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -929,19 +929,21 @@ function bandTable(rows:[string,Float32Array][]){
   }
   return table;
 }
-/** Repeat just this impact on two grids, without earlier ringing. */
+/** Repeat one impact from rest, without earlier ringing or live playback gaps. */
 function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButtonElement){
   const box=document.createElement("details"),title=document.createElement("summary"),note=document.createElement("p");
   const action=document.createElement("button"),status=document.createElement("p"),result=document.createElement("div");
-  box.id="gridTrial";box.hidden=true;title.textContent="Compare this strike on a finer grid";
+  box.id="gridTrial";box.hidden=true;title.textContent="Compare the same strike";
   status.role="status";action.type="button";
   const pedal=document.createElement("label"),keep=document.createElement("input");
   keep.type="checkbox";
-  box.append(title,pedal,note,action,status,result);
-  let worker:Worker|undefined,timer=0;
+  const choice=document.createElement("select");
+  choice.setAttribute("aria-label","What to compare");
+  box.append(title,choice,pedal,note,action,status,result);
+  let worker:Worker|undefined,timer=0,preferred="";
   function stop(message:string){
     if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
-    clearTimeout(timer);status.textContent=message;action.textContent="Solve both grids";
+    clearTimeout(timer);status.textContent=message;action.textContent="Solve both";
   }
   function clear(){box.hidden=true;stop("");result.replaceChildren();}
   l.clearTrial=clear;
@@ -949,6 +951,11 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   function show(hit:Hit,load:number|undefined){
     clear();box.hidden=false;
     const {piece}=hit;
+    const options=l.trials(piece);
+    choice.replaceChildren(...options.map(o=>new Option(o.title,o.mode)));
+    if(options.some(o=>o.mode===preferred))choice.value=preferred;
+    choice.hidden=options.length===1;
+    const selected=()=>options[choice.selectedIndex]!;
     const hat=piece==="hihat",hand=l.station!=="kit",held=load??0;
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
@@ -962,32 +969,35 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
         load===undefined?"The pedal moved, so both pairs start open.":"Both pairs start open."):
         !hand?"Both start at rest.":keep.checked?"Both heads take the same hand pressure before the strike.":
         load===undefined?"The hand moved, so both start free.":"Both start without hand pressure.";
-      note.textContent=`${name}${medium} · ${impactSpeed(hit)}. ${start} The finer grid also uses the full clock and air settings. Allow up to two minutes. A new stroke stops the test.`;
+      note.textContent=`${name}${medium} · ${impactSpeed(hit)}. ${start} ${selected().note} Allow up to two minutes. A new stroke stops the test.`;
     };
+    choice.onchange=()=>{preferred=choice.value;describe();};
     keep.onchange=describe;describe();
     action.onclick=()=>{
       if(worker){stop("Stopped.");return;}
       l.clearPhrase?.();
-      try{worker=l.compare(hit,keep.checked?held:0);}catch(e){stop(String(e));return;}
+      const trial=selected();
+      try{worker=l.compare(hit,keep.checked?held:0,trial);}catch(e){stop(String(e));return;}
       result.replaceChildren();action.textContent="Stop comparison";status.textContent="Starting…";
       timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
       worker.onerror=e=>stop(e.message||"Could not start the comparison.");
       worker.onmessage=({data:m})=>{
-        const grid=m.grid?"finer grid":"live grid";
-        if(m.type==="building")status.textContent=`Preparing the ${grid}…`;
-        if(m.type==="solving")status.textContent=`Solving the ${grid} · ${Math.round(m.at/240)}%`;
+        const label=trial.labels[m.grid];
+        if(m.type==="building")status.textContent=`Preparing · ${label}…`;
+        if(m.type==="solving")status.textContent=`Solving · ${label} · ${Math.round(m.at/240)}%`;
         if(m.type==="error")stop(m.message);
         if(m.type!=="trial")return;
         const [a,b]=m.results as [GridStrike,GridStrike];
+        const [first,other]=trial.mode==="clock"?[kHz(a.rate),kHz(b.rate)]:trial.labels;
         const summary=(g:GridStrike)=>`${g.points} points · ${g.rate/1000} kHz · ${g.peak.toFixed(1)} N peak`;
         const energy=(g:GridStrike)=>g.samples.reduce((sum,x)=>sum+x*x,0);
-        const delta=10*Math.log10(energy(b)/energy(a));
-        stop(Number.isFinite(delta)?`Finer grid · ${delta>0?"+":""}${delta.toFixed(1)} dB over the first half second at the same gain.`:"No level ratio for a silent stroke.");
+        const delta=Math.round(100*Math.log10(energy(b)/energy(a)))/10+0; // + 0: never "-0.0"
+        stop(Number.isFinite(delta)?`${other} vs ${first} · ${delta>0?"+":""}${delta.toFixed(1)} dB over the first half second at the same gain.`:"No level ratio for a silent stroke.");
         const sizes=document.createElement("p"),buttons=document.createElement("div");
-        sizes.append(`Live · ${summary(a)}`,document.createElement("br"),`Finer · ${summary(b)}`);
+        sizes.append(`${first} · ${summary(a)}`,document.createElement("br"),`${other} · ${summary(b)}`);
         buttons.className="bodyTools replays";
-        buttons.append(listen("live grid",a.samples),listen("finer grid",b.samples));
-        result.append(sizes,bandTable([["Live",a.samples],["Finer",b.samples]]),buttons);
+        buttons.append(listen(first,a.samples),listen(other,b.samples));
+        result.append(sizes,bandTable([[first,a.samples],[other,b.samples]]),buttons);
       };
     };
   }

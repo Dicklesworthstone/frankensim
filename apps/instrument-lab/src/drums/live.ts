@@ -404,11 +404,11 @@ export class LiveSet{
     });
     this.change();this.draw();this.onTiming?.();
   }
-  private assembly(piece:Voice){
+  private assembly(piece:Voice,wires=this.panel.wires){
     const fill=this.atmosphere;
     const skins=this.palm?(this.gold?goldPalms:palms).cards:this.gold?goldVessels:vessels;
     const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
-    const off=piece==="snare"&&!this.panel.wires;
+    const off=piece==="snare"&&!wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
     const {airReach}=detail.pieces[piece];
@@ -467,14 +467,48 @@ export class LiveSet{
     try{worker.postMessage(request);return worker;}
     catch(e){worker.terminate();throw e;}
   }
+  /** Each pair repeats the same contact from rest. Keep the two live
+   * reductions independent when isolating space, time or cavity modes. */
+  trials(piece:Voice){
+    const live=this.assembly(piece),finer=finerGrid(piece);
+    const fullClock={...live,reduction:{...live.reduction,slowestClockHz:48000}};
+    // Enclosed air can need a faster clock than the one asked for. That piece cannot step slower, so compare it at twice its own.
+    const asked=this.minimumRate(piece),now=this.solverRate(piece),bound=now>asked;
+    const even=bound?2*now:48000;
+    const steady={...live,reduction:{...live.reduction,slowestClockHz:even}};
+    const full={...live,reduction:{slowestClockHz:even,airReach:undefined}};
+    const options:{mode:string;title:string;labels:[string,string];note:string;first:typeof live;alternate?:typeof live}[]=[];
+    const {clockHz}=detail.pieces[piece];
+    if(live.reduction.airReach!==undefined||asked<48000)
+      options.push({mode:"full",title:"Live vs finer grid",labels:["Live","Finer"],first:live,
+        note:"The finer grid also restores the full clock and air settings."});
+    options.push({mode:"grid",title:"Grid spacing only",labels:["Current","Finer"],first:fullClock,
+      alternate:{...fullClock,scale:finer},note:"Both grids use the finer grid’s time step and the same air settings."});
+    if(clockHz<48000){
+      const to=bound?even:asked===48000?clockHz:48000;
+      options.push({mode:"clock",title:"Time step only",labels:["Current","Other"],first:live,
+        alternate:{...live,reduction:{...live.reduction,slowestClockHz:to}},
+        note:`Compare the current clock with a ${to/1000} kHz minimum on the same grid. The solver can step faster for stability.`});
+    }
+    if(live.reduction.airReach!==undefined)
+      options.push({mode:"air",title:"Enclosed air only",labels:["Reduced","Full"],first:steady,alternate:full,
+        note:"Include more standing waves inside the drum. Both runs use the current grid and the same time step."});
+    if(piece==="snare"){
+      const load=this.wireSetting.toFixed(2)+" N/m";
+      options.push({mode:"wires",title:"Snare wires on and off",labels:this.panel.wires?[load,"Wires off"]:["Wires off",load],
+        first:live,alternate:this.assembly(piece,!this.panel.wires),
+        note:"Keep the heads, grid and time step fixed. The live strainer stays where you set it."});
+    }
+    return options;
+  }
   /** The page owns this short-lived worker so it can interrupt even a
    * synchronous grid build. The live workers keep their instrument states. */
-  compare(hit:Hit,load:number){
+  compare(hit:Hit,load:number,trial:ReturnType<LiveSet["trials"]>[number]){
     const {piece,x,y,v,others,frame}=hit;
     const finer=finerGrid(piece);
     const w=new Worker(`${LIVE_BASE_URL}/kit/worker.js`,{type:"module",name:"compare-grids"});
     try{
-      w.postMessage({type:"compare",...this.assembly(piece),compiled:this.compiled,finer,x,y,v,striker:hit.striker,
+      w.postMessage({type:"compare",...trial.first,mode:trial.mode,alternate:trial.alternate,compiled:this.compiled,finer,x,y,v,striker:hit.striker,
         hihatPedal:piece==="hihat"?{initialForceN:load}:undefined,
         hand:vessel(piece)&&load>0?this.forces.get(piece)?.hand(frame,frame):undefined,
         others:others?.map(p=>({x:p.x,y:p.y,speed:p.v,offset:p.frame-frame}))});

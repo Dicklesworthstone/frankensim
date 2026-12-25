@@ -50,7 +50,8 @@
 //   {type:'strike', x, y, speed, frame?, takeId?, others?:[{x,y,speed,offset}]}   metres, m/s, offset in samples after contact
 //   strikers?       named additional contact bodies, registered once per model. Ready lists the installed names.
 //   striker?        name for this strike, including later contacts of the same gesture. Omit for the card's own probe.
-//   {type:'compare', piece, scale, finer, reduction, x, y, v, others?, striker?, hihatPedal?, ...}  isolated worker only
+//   {type:'compare', piece, scale, finer, reduction, x, y, v, others?, striker?, hihatPedal?, mode?, alternate?, ...}
+//       alternate   second assembly only. The isolated worker shares the strike, hand and pedal across both.
 //   {type:'phrase', tracks, frames, compiled}  isolated solve of recent kit commands, from rest
 //       takeId       a positive id to capture a live stroke until a different stroke, rest or 0.5 s.
 //                    Multiple contacts of one stroke share the id and the first contact's onset.
@@ -377,11 +378,24 @@ function solveEvents(p, definitions, events, samples, sensitivity, grid) {
 async function compareGrids(m) {
   await init({ module_or_path: m.compiled ?? await fetch(new URL('./engine_bg.wasm', import.meta.url)) });
   const results = [], sensitivity = pressureGain();
-  for (const [scale, reduction] of [[m.scale, m.reduction], [m.finer, {}]]) {
-    const grid = results.length;
+  // Let the finer surface choose a stable step first, then use it on
+  // the original grid. Keep presentation order independent of solve order.
+  const spatial = m.mode === 'grid';
+  const alternate = m.alternate ?? { ...m, scale: m.finer, reduction: {} };
+  for (const grid of spatial ? [1, 0] : [0, 1]) {
     post({ type: 'building', grid });
-    const p = makePiece(m.piece, scale, m.gasRecord, undefined, undefined, m.hihatPedal, m.description, m.cards, reduction);
+    const spec = grid ? alternate : m;
+    const reduction = spatial && !grid ? { ...spec.reduction, slowestClockHz: results[1].rate } : spec.reduction;
+    const p = makePiece(spec.piece, spec.scale, spec.gasRecord, undefined, undefined, m.hihatPedal, spec.description, spec.cards, reduction);
     try {
+      const { rate } = JSON.parse(p.info());
+      const points = p.surfaceXY().length / 2, other = results[1 - grid];
+      if (other && m.mode && m.mode !== 'full') {
+        if (m.mode === 'clock' && rate === other.rate) throw Error(`Both solves need ${rate / 1000} kHz. The step did not change.`);
+        if (m.mode !== 'clock' && rate !== other.rate) throw Error('The solver needed different time steps. This would change two settings.');
+        if (spatial && points === other.points) throw Error('Both grids have the same number of points.');
+        if (!spatial && points !== other.points) throw Error('The grid changed too.');
+      }
       const samples = new Float32Array(24000);
       const events = [...(m.hand ?? []), { frame: 0, x: m.x, y: m.y, speed: m.v, striker: m.striker }];
       for (const pad of m.others ?? []) events.push({ frame: pad.offset, x: pad.x, y: pad.y, speed: pad.speed, striker: m.striker });
@@ -389,7 +403,7 @@ async function compareGrids(m) {
       if (m.pair) events.push({ frame: m.pair.at, x: m.pair.x, y: m.pair.y, speed: m.pair.v, striker: m.striker });
       const peak = solveEvents(p, m.strikers, events, samples, sensitivity, grid);
       if (!Number.isFinite(peak) || !samples.every(Number.isFinite)) throw new Error('The strike did not yield a finite result.');
-      results.push({ samples, peak, points: p.surfaceXY().length / 2, rate: JSON.parse(p.info()).rate });
+      results[grid] = { samples, peak, points, rate };
     } finally {
       p.free();
     }
