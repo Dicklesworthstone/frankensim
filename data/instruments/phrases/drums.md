@@ -346,6 +346,44 @@ Drums shake one another. The bass drum and the tom are solved first, and
 their sound at the snare drum, straight and by way of the floor, then
 presses on both of its heads while the snare is solved. The wires answer it.
 
+## Playing them live
+
+"Play the drums" solves every stroke as it is played, with the same equations
+and descriptions as the performances but on coarser grids, so that a browser
+keeps up. "Compare the same strike" then solves the last stroke twice from
+rest and changes one thing: the grid, the time step, the air inside the drum,
+the snare wires, or everything at once. Both results can be heard at one
+gain. A bongo's enclosed air sets that drum's time step, so its comparisons
+run at twice its own clock.
+
+One stroke on each piece, half a second, measured with that panel on 25
+December 2026. The level is the finer solution's against the live one, at the
+place where the live drums are heard:
+
+| Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
+| --- | --- | --- | --- | --- | --- | --- |
+| Kick | 293, 12 kHz | 1893, 48 kHz | −0.1 dB | −0.1 dB | 0.0 dB | 0.0 dB |
+| Snare | 113, 16 kHz | 465, 96 kHz | +0.9 dB | +0.7 dB | 0.0 dB | +0.3 dB |
+| Rack tom | 473, 12 kHz | 2129, 48 kHz | 0.0 dB | +0.1 dB | 0.0 dB | −0.1 dB |
+| Floor tom | 577, 12 kHz | 2617, 48 kHz | +0.2 dB | +0.4 dB | 0.0 dB | −0.2 dB |
+| Hi-hat | 136, 24 kHz | 828, 96 kHz | +1.0 dB | −1.3 dB | +1.4 dB | |
+| Crash | 128 | 1136, 96 kHz | | +2.1 dB | | |
+| Ride | 260, 24 kHz | 1312, 96 kHz | +9.8 dB | +8.5 dB | +0.6 dB | |
+| Splash | 136 | 400, 144 kHz | | +0.2 dB | | |
+| Left kettle | 697, 12 kHz | 1933, 48 kHz | −0.9 dB | −0.9 dB | +0.1 dB | −0.1 dB |
+| Right kettle | 697, 12 kHz | 1933, 48 kHz | −0.7 dB | −0.5 dB | 0.0 dB | −0.4 dB |
+| Macho | 221, 48 kHz | 1049, 144 kHz | −0.6 dB | −0.7 dB | 0.0 dB | +0.1 dB |
+| Hembra | 261, 48 kHz | 1049, 96 kHz | +0.3 dB | +0.3 dB | 0.0 dB | 0.0 dB |
+
+The drums keep their level on the live grid. The ride does not: its short
+waves above about 3 kHz need a finer grid than a browser can follow, and a
+ride played live is far darker and quieter for it. The hi-hat's agreement is
+partly luck, because its grid and its time step err in opposite directions.
+Level says nothing about pitch or colour. The page's table "How much does the
+live grid change the sound?" gives both, by octave, from
+[liveDetail.json](../../../apps/instrument-lab/src/drums/liveDetail.json),
+which an earlier build of the solver measured.
+
 ## Limits
 
 - Only the snare drum hears its neighbours, the bass drum and the toms. The

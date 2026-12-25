@@ -726,7 +726,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   void l.start(liveLevel()).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
   if(midiWanted!==false)l.autoConnect();
 }
-const timingTitle=(station:Station)=>station==="kit"?"Solver rates and device speed":"Can my device keep up?";
+const timingTitle=(station:Station)=>station==="kit"?"Solver rates and device speed":"Can this device keep up?";
 /** Describe the running workers, including time lost after the samples leave them. */
 function timing(l:LiveSet){
   const box=document.createElement("details"),title=document.createElement("summary");
@@ -784,8 +784,8 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How much does the live grid change the sound?";
-  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. We solved one stroke for 0.4 seconds on the standard live grid and a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
-    " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. We omit bands more than 40 dB below the loudest.";
+  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. One stroke was solved for 0.4 seconds on the standard live grid and on a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
+    " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. Bands more than 40 dB below the loudest are left out.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
   for(const c of closeness(station)){
@@ -1380,7 +1380,7 @@ function wire(){
     `<h4>Inside the player</h4>
     <p>The Player view traces the last ${preparationMs} ms before launch. With a stick, four fingers close against the thumb and their forces turn the shaft. A bare finger has its own flexor and extensor. At the kick pedal, the skin and fat under the ball of the foot bear against the moving board. Change layers to see these structures.</p>
     <p>In Play the drums, velocity and touch set motor effort. The surface receives the resulting speed, interpolated between movements calculated in the shared fs-biomech model. The work is prepared ahead of time so the key can sound promptly. The live display shows the end of the approach and illustrates the rebound.</p>
-    <p>In a performance the score gives the launch speed. We work backwards through the same movements to find the player's effort. The recorded contact and rebound come from the surface solve. The return between strokes, gaze, clothing and position of the body are drawn. The anatomical proportions are those of the lab’s study player. Muscle commands, grip, pedal leverage and tissue properties are estimates, not measurements of the performers.</p>`;
+    <p>In a performance the score gives the launch speed. The player's effort is worked out backwards through the same movements. The recorded contact and rebound come from the surface solve. The return between strokes, gaze, clothing and position of the body are drawn. The anatomical proportions are those of the lab’s study player. Muscle commands, grip, pedal leverage and tissue properties are estimates, not measurements of the performers.</p>`;
   button("perform").hidden=!playable;
   button("perform").onclick=()=>{if(live)leave();else if(practice)perform(initial);else perform(featureStation(),1,featureStation()!=="kit"&&!!transport?.take.meta.gold);};
   byId("stage").addEventListener("lostpointercapture",e=>release(e.pointerId));
