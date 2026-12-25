@@ -201,6 +201,11 @@ every number it uses with a label.
   ([de Leva 1996](https://doi.org/10.1016/0021-9290(95)00178-6)). The resting
   hand is a sprung mass of 0.15 kg with the measured softness of a fingertip.
   Its weight on the head and its size are estimates.
+- **The hand comes back gently.** It touches the skin 50 ms before the thumb
+  strikes, with 1.2 N, and leans on it within 30 ms behind the thumb. Both times
+  are estimates. A hand that drops onto the skin with its whole weight makes a
+  thud of its own, nearly as loud as the thumb's stroke, and the soft touches
+  between the accents then sound like more accents.
 
 The timpanist does not damp the drums with a hand. A player would, between
 the entries.

@@ -302,7 +302,10 @@ def bongos(rows, score):
     martillo's technique; the left hand's places are read, within about 1 cm, from the still picture of the lesson the
     recording belongs to. The hand behind the thumb then lies on the head with 9 N: a relaxed forearm and hand weigh
     9.3 N at the palm (body of 75 kg, de Leva, J. Biomech. 29 (1996) 1223), not always the same: 1 N standard deviation
-    (estimate)."""
+    (estimate). It comes back lightly, 50 ms before the thumb, with just more than the 0.9 N that hold it down to the skin
+    against its own rest height (`pad.suspension` times `pad.clearance` of the card), and puts its weight on behind the
+    thumb within 30 ms (both times are estimates). Dropped onto the skin with its whole weight it would be a stroke of
+    its own, nearly as loud as the thumb's."""
     drum = {"high": "bongo-macho", "low": "bongo-hembra"}
     radius = {"high": 0.0876, "low": 0.1054}
     thumb_down = False
@@ -310,8 +313,10 @@ def bongos(rows, score):
     def press(t, down):
         nonlocal thumb_down
         if down != thumb_down:
+            if down:
+                score.force(t - 0.05, "bongo-macho", -1.2, 0.02)
             score.force(t, "bongo-macho", -9.0 + max(-2.5, min(2.5, score.own["bongo-macho"].gauss(0, 1.0))) if down else 0.0,
-                        0.004 if down else 0.015)
+                        0.03 if down else 0.015)
             thumb_down = down
 
     for index, (t, voice, gesture, loudness, _) in enumerate(rows):
