@@ -55,6 +55,43 @@ function smooth(x:number){
   return a*a*(3-2*a);
 }
 
+/** Shoulder joints of the seated player at rest, the left one's side. The
+ * chest in front of them bears on the upper back where the solver holds it. */
+export const SHOULDERS={x:.187,y:.215,z:-.25};
+
+// Ease of the seated left arm. Each term is one when that joint is turned by
+// its own comfortable range: the wrist sideways, the wrist in flexion, and the
+// upper arm raised from hanging. The ranges are estimates [rad].
+const EASE={sideways:.36,flexion:.44,raised:.8};
+// Swing the elbow on its circle to the least effort. Search the outboard side
+// only, evenly first and then by a parabola, so the arm follows the hand
+// without a jump.
+function relaxed(wrist:V,centre:V,direction:V,radius:number,back:V,across:V){
+  const side=across.clone().addScaledVector(back,-across.dot(back)).normalize();
+  const palm=new V().crossVectors(back,side);
+  const out=new V(1,-.35,0);
+  out.addScaledVector(direction,-out.dot(direction)).normalize();
+  const up=new V().crossVectors(direction,out),pole=new V(),fore=new V(),upper=new V();
+  const n=16,span=1.45;
+  function turn(a:number){return pole.copy(out).multiplyScalar(Math.cos(a)).addScaledVector(up,Math.sin(a))}
+  function effort(a:number){
+    turn(a);
+    fore.copy(centre).addScaledVector(pole,radius).sub(wrist).normalize();
+    // From the elbow back along the shoulder line: only its height counts.
+    upper.copy(pole).multiplyScalar(radius).addScaledVector(direction,upperRun).normalize();
+    const raised=Math.acos(Math.max(-1,Math.min(1,-upper.y)));
+    return (Math.asin(fore.dot(side))/EASE.sideways)**2+(Math.asin(fore.dot(palm))/EASE.flexion)**2
+      +(raised/EASE.raised)**2;
+  }
+  const upperRun=Math.sqrt(Math.max(0,.302**2-radius*radius));
+  const cost=Array.from({length:n+1},(_,i)=>effort(span*(2*i/n-1)));
+  let best=1;
+  for(let i=1;i<n;i++)if(cost[i]!<cost[best]!)best=i;
+  const [a,b,c]=[cost[best-1]!,cost[best]!,cost[best+1]!];
+  const shift=Math.max(-1,Math.min(1,.5*(a-c)/Math.max(1e-9,a-2*b+c)));
+  return turn(span*(2*(best+shift)/n-1)).clone();
+}
+
 // The shoulders are prescribed in the seated player's frame. Allow a
 // little protraction before a long reach. Select the outboard branch
 // of the elbow circle continuously, never stretch a forearm to fit.
@@ -64,7 +101,7 @@ function arm(wrist:V,left:boolean,back:V,across:V,mount?:Mount){
   const upper=mount?.upper??.302, lower=mount?.lower??.255, side=left ? 1 : -1;
   const seat=mount?.arm(wrist,left);
   const lean=left ? 0 : smooth((-wrist.x-.255)/.26);
-  const shoulder=seat?.shoulder??new V(.187*side-.062*lean,.215-.036*lean,-.304+.066*lean);
+  const shoulder=seat?.shoulder??new V(SHOULDERS.x*side-.062*lean,SHOULDERS.y-.036*lean,SHOULDERS.z+.066*lean);
   const direction=unit(shoulder,wrist);
   const reach=wrist.distanceTo(shoulder);
   const slack=Math.max(0,reach-(upper+lower-.046));
@@ -78,6 +115,10 @@ function arm(wrist:V,left:boolean,back:V,across:V,mount?:Mount){
   const u=(upper**2-lower**2+d*d)/(2*d);
   const radius=Math.sqrt(upper*upper-u*u);
   const elbow=shoulder.clone().addScaledVector(direction,u);
+  if(left&&!mount){
+    elbow.addScaledVector(relaxed(wrist,elbow,direction,radius,back,across),radius);
+    return {wrist,elbow,shoulder};
+  }
   // The elbow can swivel around the shoulder–wrist line without
   // changing either bone length. Minimise the transverse part of
   // wrist deviation along that circle, staying on the chosen branch.

@@ -74,8 +74,10 @@ export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:
   const up=seat.up.clone().normalize();
   const upright=seat.hem!==undefined,wide=upright?.075:.09;
   const hips=mid.clone().addScaledVector(up,-.3*height).addScaledVector(right,upright?0:-.033);
+  const legs=new T.Group();
+  group.add(legs);
   for(const [i,k] of seat.knees.entries()){
-    trousers(group,hips.clone().addScaledVector(right,i===0?-wide:wide),k,up,seat.shins?.[i]);
+    trousers(legs,hips.clone().addScaledVector(right,i===0?-wide:wide),k,up,seat.shins?.[i]);
   }
   // The upper body leans towards the raised knee. Let the shoulder
   // panels follow the two actual joint centres under the sleeves.
@@ -86,9 +88,11 @@ export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:
   const head=group.getObjectByName("Portrait");
   const pivot=mid.clone().addScaledVector(up,.14).addScaledVector(right,-.05);
   const rest=seat.look.clone().normalize(),line=new T.Vector3(),straight=new T.Quaternion();
-  return (pose?:Parameters<typeof suit>[0],focus?:Vec)=>{
+  // Under the skin only the shoulder girdle, ribs and neck are drawn.
+  return (pose?:Parameters<typeof suit>[0],focus?:Vec,layer:Parameters<typeof suit>[1]="skin")=>{
     group.visible=!!pose;
-    if(pose)suit(pose);
+    legs.visible=layer==="skin";
+    if(pose)suit(pose,layer);
     if(head&&focus){
       line.subVectors(focus,pivot).normalize();
       head.quaternion.setFromUnitVectors(rest,line).slerp(straight,.59);

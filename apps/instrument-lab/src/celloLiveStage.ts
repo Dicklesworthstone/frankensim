@@ -6,6 +6,7 @@ import type { Gesture } from "./celloPlayer";
 import { anatomy } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
 import { liveHands } from "./celloLiveHands";
+import { cellist, STAND, UPRIGHT } from "./celloSeat";
 
 export type Assembly = {
   tuning:number[]; rate:number; modes:number; samples:number; scalePa:number; hair:number;
@@ -32,7 +33,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   const model=makeCello(cello,{
     rate:body.rate,spans,ribbon:true,nut:order.map(i=>body.nut[i]!),
     bowDistance:.059,bowStation:spans[0]![2]-.059/spans[0]![0],
-    weight:{string:1,distance:g.sleeve,mass:g.mass},
+    weight:{string:1,distance:g.sleeve,mass:g.mass},stand:STAND,
   });
   const camera=new T.PerspectiveCamera(34,1,.02,12);
   const orbit=new OrbitControls(camera,canvas);
@@ -41,7 +42,11 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   let live=false,settle=0,widthPx=1,heightPx=1;
   let frame=0, lens="body", busy=true, queued=false, resized=true;
   const shares=[0,0,0,0];
-  const mount=liveHands(body), drawHands=seatedHands(cello);
+  const mount=liveHands(body);
+  // Whole arms run into the coat or the shoulder girdle. Close to a hand
+  // from behind, the arms are drawn alone.
+  const dressed=seatedHands(cello,undefined,{fullSleeve:true},UPRIGHT), bare=seatedHands(cello);
+  const sitter=cellist(cello,-STAND);
   const idle=Float32Array.from(body.idle);
   let pending:Float32Array|undefined=idle, gesture=mount(idle), pose=anatomy(gesture);
   let layer:Layer="skin", thumb=false;
@@ -130,8 +135,12 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       pending=undefined;
     }
     if(!pass){
-      drawHands(lens==="bridge" || lens==="open" ? undefined : pose,
-        lens==="body" ? "skin" : layer);
+      const player=lens==="bridge" || lens==="open" ? undefined : pose;
+      const mode=lens==="body" ? "skin" : layer;
+      const clear=!thumb && (mode!=="skin" || camera.position.z>orbit.target.z-.4);
+      dressed(clear ? player : undefined,mode);
+      bare(clear ? undefined : player,mode);
+      sitter(clear ? player : undefined,mode);
       const span=2*camera.position.distanceTo(orbit.target)*Math.tan(camera.fov*Math.PI/360);
       model.strings(span/heightPx);
     }

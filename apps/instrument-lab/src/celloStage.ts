@@ -8,6 +8,7 @@ import type { PerformanceFrame } from "./celloPrelude";
 import type { Digit, Gesture } from "./celloPlayer";
 import { anatomy, type Posture } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
+import { cellist, STAND, UPRIGHT } from "./celloSeat";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
 import { bowModel, bridgeMap, plate, varnishes } from "./luthier";
@@ -26,6 +27,8 @@ export type Inspection = {
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
   room?:Hall;
+  /** Height of the origin above the floor when no hall is named. */
+  stand?:number;
   material?:string;
   bowDistance?:number;
   ribbon?:boolean;
@@ -747,7 +750,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   rod(parent, v(0,-.547,-.059), v(0,-.581,-.059), .015,.01,black);
   rod(parent, v(0,-.56,-.059), v(0,-.563,-.059), .014,.014,brass);
   rod(parent, v(0,-.579,-.059), v(0,-.583,-.059), .009,.007,silver);
-  const floorY=-(stroke.room?.source[2]??.681);
+  const floorY=-(stroke.room?.source[2]??stroke.stand??.681);
   rod(parent, v(0,-.581,-.059), v(0,floorY+.011,-.059), .004,.004,silver);
   rod(parent, v(0,floorY+.015,-.059), v(0,floorY,-.059), .007,.008,black);
   // The strings have independent, emissive metal clones. The tailpiece
@@ -1127,7 +1130,17 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   if(room)scene.add(room);
   const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
-  const musician=seatedHands(cello);
+  // Whole sleeves run into the coat, and whole arms into the shoulder girdle.
+  // Close to a hand from behind the arms are drawn alone.
+  const dressed=seatedHands(cello,undefined,{fullSleeve:true},UPRIGHT), bare=seatedHands(cello);
+  const sitter=cellist(cello,-(stroke.room?.source[2]??STAND));
+  function musician(p:Posture|undefined,layer:Layer){
+    // Clothes would hide the hands from behind. Bones and tendons do not.
+    const clear=!followThumb && (layer!=="skin" || camera.position.z>target.z-.4);
+    dressed(clear ? p : undefined,layer);
+    bare(clear ? undefined : p,layer);
+    sitter(clear ? p : undefined,layer);
+  }
   let playerLayer:Layer="skin", playerView="both", followThumb=false;
   let player:Posture|undefined;
   const focusHand=new T.Vector3();
@@ -1142,7 +1155,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         .addScaledVector(p.up,-.019).add(v(-.016,0,0));
     }
     if(playerView==="grip")return p.frog.clone().addScaledVector(p.out,.031).add(v(0,.031,0));
-    return v(-.082,.069,0.);
+    return v(-.025,.112,0.);
   }
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
@@ -1379,7 +1392,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     roll=room && lens==="whole" ? 0 : portrait ? T.MathUtils.lerp(.23,.83,T.MathUtils.smoothstep(aspect,.75,1.4))
       : body ? T.MathUtils.lerp(.18,.59,T.MathUtils.smoothstep(aspect,.7,1.38)) : 0;
     height = lens==="air" ? Math.max(span,2.66/aspect)/zoom : portrait && room ?
-      Math.max(1.78,1.03/aspect)/zoom : portrait ?
+      Math.max(1.93,1.08/aspect)/zoom : portrait ?
       Math.max(1.42*Math.cos(roll)+.145, (1.4*Math.sin(roll)+.29)/aspect)/zoom :
       span*Math.max(1,.8/aspect)/zoom;
     if(lens==="air"){
@@ -1480,7 +1493,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       azimuth=.15;
       return;
     }
-    target.set(0,detail ? .365 : body ? -.206 : room ? -.127 : -.058,detail ? -.055 : body ? .049 : -.039);
+    target.set(0,detail ? .365 : body ? -.206 : room ? -.163 : -.058,detail ? -.055 : body ? .049 : -.039);
     span=detail ? .704 : body ? .855 : 1.46;
     elevation=detail ? .045 : body ? -.32 : room ? .12 : -.23;
     azimuth=detail ? 1.12 : body ? .395 : room ? .326 : .49;
@@ -1506,7 +1519,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       else if(followThumb){span=.156; elevation=.1; azimuth=-3.24;}
       else if(playerView==="fingers"){span=.205; elevation=.18; azimuth=-1.28;}
       else if(playerView==="grip"){span=.226; elevation=.35; azimuth=1.18;}
-      else {span=.926; elevation=.065; azimuth=.13;}
+      else {span=1.13; elevation=.10; azimuth=-.30;}
     }
     else if (lens==="power") { target.set(0,-.206,.095); span=.223; elevation=-.88; azimuth=.19; }
     else if (lens==="bridge") { target.set(0,-.19,.070); span=.29; elevation=-.86; azimuth=-.34; }
