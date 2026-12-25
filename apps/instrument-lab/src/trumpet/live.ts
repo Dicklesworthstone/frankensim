@@ -8,6 +8,7 @@ import {NOTES,RATE,valvesOf} from "./livePlayer";
 import {KEPT,LiveTake,placesOf} from "./liveTake";
 import type {FromWind,Gesture,ToWind} from "./liveWind";
 import type {Bore} from "./model";
+import {listed} from "./plots";
 import type {Take} from "./take";
 
 export type Setup={
@@ -169,10 +170,10 @@ export async function playLive(o:Setup){
   o.keys.replaceChildren();
   let whites=0;
   NOTES.forEach((note,i)=>{
-    const b=document.createElement("button"),black=isBlack(note),down=[...valvesOf(note)].sort().join(" and ");
+    const b=document.createElement("button"),black=isBlack(note),down=[...valvesOf(note)].sort();
     b.type="button";b.className=black?"black":"white";b.style.setProperty("--at",String(whites));if(!black)whites++;
     b.innerHTML=`<span></span><small></small>`;b.firstElementChild!.textContent=black?"":nameOf(note);b.lastElementChild!.textContent=cap(CODES[i]!);
-    b.setAttribute("aria-pressed","false");b.setAttribute("aria-label",`${nameOf(note)}, ${down?`valve${down.length>1?"s":""} ${down}`:"no valve"}`);
+    b.setAttribute("aria-pressed","false");b.setAttribute("aria-label",`${nameOf(note)}, ${down.length?`valve${down.length>1?"s":""} ${listed(down)}`:"no valve"}`);
     b.dataset.note=String(note);
     b.onpointerdown=e=>{if(e.button)return;e.preventDefault();b.setPointerCapture(e.pointerId);press("p"+e.pointerId,note,e.timeStamp);};
     b.onpointermove=e=>{

@@ -161,7 +161,7 @@ function leaveLive(){
 /** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
 async function goLive(){
   const mine=++session,id=pick("model").value;
-  stop();live?.close();live=undefined;if(!playsLive)pieceAt=cursor;playsLive=true;say("");showMode();
+  stop();live?.close();live=undefined;if(!playsLive)pieceAt=cursor;playsLive=true;say("");put("liveStatus","Opening the engine…");showMode();
   try{
     const like=(await takeOf(id)).take,room=async(seat:string)=>new Float32Array(await bytes(`./room-${seat}.f32`,files?.[`room-${seat}.f32`]));
     const [{playLive},module,card]=await Promise.all([import("./trumpet/live"),
@@ -174,7 +174,7 @@ async function goLive(){
     // Another seat may have been chosen while the engine opened.
     if(pick("liveSeat").value!==seat)void made.sit(pick("liveSeat").value);
     const board=el("keys");board.scrollLeft=7*board.scrollWidth/18;
-  }catch(e){if(mine===session){leaveLive();fail(e);btn("retry").hidden=true;}}
+  }catch(e){if(mine===session){leaveLive();console.error(e);say(`The playable trumpet did not open (${e instanceof Error?e.message:e}). "Play it yourself" tries again.`);}}
 }
 /** Stop the picture where it is, or let it run again. */
 function hold(on:boolean){
@@ -323,7 +323,7 @@ function draw(ms:number){
   const recent=fine?p.history(TIP.gap,Math.round(cursor),720):undefined,swing=recent??Float32Array.from({length:24},(_,i)=>v.tip(i/24,TIP.gap));
   let hi=-9,lo=9;for(const g of swing){hi=Math.max(hi,g);lo=Math.min(lo,g);}
   const sounding=hi-lo>.03&&(!!recent||v.peak>150),t=cursor/RATE,note=take.score.find(n=>t>=n[0]&&t<n[1]+.02);
-  aside(p,d,v,lips,down,key,sounding,fine,note);
+  aside(p,d,v,phase,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
   const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
   if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor?58:0,
@@ -370,23 +370,23 @@ const revision=()=>playsLive?live?.take?.revision??0:[...kept.values()].reduce((
 function strips(p:Source,v:Vibration,span:number):plot.Trace[]|undefined{
   const n=Math.max(64,Math.round(span*v.period)),gap=p.history(TIP.gap,Math.round(cursor),n),cup=p.history(TIP.cup,Math.round(cursor),n);
   if(!gap||!cup)return;
-  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:gap.map(g=>Math.max(0,2*g)),fill:true,digits:2},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:cup.map(x=>x/1000),digits:2}];
+  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:gap.map(g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.1]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:cup.map(x=>x/1000),digits:2,rest:[-.1,.1]}];
 }
 /** The same two traces from the stored vibration, for full speed. */
 function strobed(v:Vibration,phase:number,span:number):plot.Trace[]{
   const n=180,at=(k:number,f:(x:number)=>number)=>Float32Array.from({length:n},(_,i)=>f(v.tip(phase-span*(1-i/(n-1)),k)));
-  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:at(TIP.gap,g=>Math.max(0,2*g)),fill:true,digits:2},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:at(TIP.cup,x=>x/1000),digits:2}];
+  return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:at(TIP.gap,g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.1]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:at(TIP.cup,x=>x/1000),digits:2,rest:[-.1,.1]}];
 }
 function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Source,q:plot.Lips,v:Vibration,phase:number,fine:boolean){
   const wide=w>=700,side=wide?Math.min(330,.32*w):0,low=wide?0:130;
   plot.lipSection(c,bore,q,{x:0,y:0,w:w-side,h:h-low},wide?10.5:9.5,box("force").checked);
   const span=3,s:plot.Trace[]=(fine?strips(p,v,span):undefined)??strobed(v,phase,span);
   const jet=fine?p.history(TIP.jet,Math.round(cursor),Math.max(64,Math.round(span*v.period))):undefined;
-  s.push({name:"Air through the lips",unit:"l/min",color:plot.ink.flow,data:(jet??Float32Array.from({length:180},(_,i)=>v.tip(phase-span*(1-i/179),TIP.jet))).map(x=>x*.06),digits:0});
+  s.push({name:"Air through the lips",unit:"l/min",color:plot.ink.flow,data:(jet??Float32Array.from({length:180},(_,i)=>v.tip(phase-span*(1-i/179),TIP.jet))).map(x=>x*.06),digits:0,rest:[0,2]});
   if(wide)plot.traces(c,{x:w-side+18,y:84,w:side-44,h:h-116},s,span*v.period/48);
   else plot.traces(c,{x:16,y:h-low+8,w:w-32,h:low-24},s.slice(0,2),span*v.period/48);
 }
-function aside(p:Source,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
+function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
   // The name is the written note's, and the cents say how far the lips are from it.
   const hz=RATE/v.period,now=cursor/RATE,last=note??p.take.score.filter(m=>now>=m[0]).at(-1);
   const name=last?last[2].replace("'","").replace("b","♭"):plot.pitchName(hz).name,cents=Math.round(1200*Math.log2(hz/plot.written(name)));
@@ -397,11 +397,11 @@ function aside(p:Source,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key
   put("gap",Math.max(0,2*q.gap).toFixed(2));put("jet",String(Math.round(q.jet*.06)||0));
   // A filled window hides this panel on a narrow screen; a sheet without a size has nothing to draw on.
   const shown=sheet("detail").clientWidth>0,[c,w,h]=plot.pen(sheet("detail"));if(shown)plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
-  const [t,tw,th]=plot.pen(sheet("trace"));if(shown)plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine?strips(p,v,3):undefined)??strobed(v,playing()?performance.now()*.0007:(cursor-v.start)/v.period,3),3*v.period/48);
+  const [t,tw,th]=plot.pen(sheet("trace"));if(shown)plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine||!sounding?strips(p,v,3):undefined)??strobed(v,phase,3),3*v.period/48);
   [...el("pistons").querySelectorAll("b")].forEach((b,i)=>{b.style.transform=`translateY(${(20*down[i]!).toFixed(2)}px)`;});
   if(!sounding){put("lock",note?"The tongue holds the breath back.":"The lips are at rest.");return;}
   const tube=slots.z[key]?key:"0",rung=plot.rungOf(plot.peaks(slots,tube).reduce((a,x)=>Math.abs(Math.log(x.hz/hz))<Math.abs(Math.log(a.hz/hz))?x:a).hz,tube);
-  put("lock",`The lips sound the ${ORDINAL[rung]??`${rung}th`} resonance ${key==="0"?"of the open tube":"with valve"+(key.length>1?"s ":" ")+[...key].join(" and ")+" down"}.`);
+  put("lock",`The lips sound the ${ORDINAL[rung]??`${rung}th`} resonance ${key==="0"?"of the open tube":"with valve"+(key.length>1?"s ":" ")+plot.listed([...key])+" down"}.`);
 }
 
 // --- Start --------------------------------------------------------------------------------------------------------------------

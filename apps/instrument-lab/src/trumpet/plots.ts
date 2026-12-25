@@ -109,12 +109,16 @@ export function lipSection(c:C,bore:Bore,q:Lips,box:{x:number;y:number;w:number;
   return{X,Y,k};
 }
 
-export type Trace={name:string;unit:string;color:string;data:Float32Array;fill?:boolean;digits:number};
+/** `rest`: values that its scale always holds, so that what is left at rest is not drawn as large as a note. */
+export type Trace={name:string;unit:string;color:string;data:Float32Array;fill?:boolean;digits:number;rest:readonly[number,number]};
+/** A number that rounds to nothing has no sign. */
+const fixed=(v:number,digits:number)=>v.toFixed(digits).replace(/^-(?=0(\.0*)?$)/,"");
+export const listed=(names:string[])=>[names.slice(0,-1).join(", "),names.at(-1)].filter(Boolean).join(" and ");
 /** Small multiples over the same stretch of time, the cursor at the right-hand end. */
 export function traces(c:C,box:{x:number;y:number;w:number;h:number},rows:Trace[],ms:number){
   const each=box.h/rows.length;
   rows.forEach((r,i)=>{
-    const top=box.y+i*each+15,h=each-22;let hi=1e-9,lo=0;
+    const top=box.y+i*each+15,h=each-22;let [lo,hi]=r.rest;
     for(const v of r.data){if(v>hi)hi=v;if(v<lo)lo=v;}
     const Y=(v:number)=>top+h*(1-(v-lo)/(hi-lo)),X=(j:number)=>box.x+box.w*j/(r.data.length-1);
     line(c,ink.faint,1,()=>{c.moveTo(box.x,Y(0));c.lineTo(box.x+box.w,Y(0));});
@@ -122,7 +126,7 @@ export function traces(c:C,box:{x:number;y:number;w:number;h:number},rows:Trace[
     if(r.fill){c.beginPath();path();c.lineTo(box.x+box.w,Y(0));c.lineTo(box.x,Y(0));c.closePath();c.globalAlpha=.22;c.fillStyle=r.color;c.fill();c.globalAlpha=1;}
     line(c,r.color,1.8,path);
     const now=r.data.at(-1)!;c.beginPath();c.arc(box.x+box.w,Y(now),3.2,0,TAU);c.fillStyle=ink.text;c.fill();
-    text(c,r.name,box.x,top-8,ink.dim,11);text(c,`${now.toFixed(r.digits)} ${r.unit}`,box.x+box.w,top-8,ink.text,11,"right",MONO);
+    text(c,r.name,box.x,top-8,ink.dim,11);text(c,`${fixed(now,r.digits)} ${r.unit}`,box.x+box.w,top-8,ink.text,11,"right",MONO);
   });
   text(c,`${ms.toFixed(1)} ms`,box.x,box.y+box.h+4,ink.dim,10,"left",MONO);
 }
