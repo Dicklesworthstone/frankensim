@@ -249,6 +249,9 @@ Before it went on the page it had to play 601 keys: every note tongued, soft and
 slurs of 1 to 7 semitones up and back. Two came out more than 40 cents off. Half of the notes sound within 60 ms of the key. The body needs
 that time: the lungs have to press and the tongue has to move.
 
+The breath runs out too. A C5 held at medium strength sounds for more than 33 and less than 36 seconds on one filling of the lungs, 4
+litres. Then the lips stop, and the player breathes in when the key is let go.
+
 ## What still differs from a trumpet
 
 An AI model that can hear compared this performance with the recording, eight seconds at a time. No person has judged it yet. The model

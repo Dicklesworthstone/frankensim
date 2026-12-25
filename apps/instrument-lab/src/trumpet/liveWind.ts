@@ -5,7 +5,7 @@
 // The engine's own frames are the clock. A key takes effect a fixed time after it was pressed, the
 // length of the queue, whatever block is being solved: two keys 11 ms apart are heard 11 ms apart.
 import {RingWriter} from '../live/ring'
-import {LivePlayer, BLOCK, DRIVES, FULL_SCALE_PA, LIMBS, PICTURE, PROBES, RATE, SNAP, STILL, type Ask} from './livePlayer'
+import {LivePlayer, BLOCK, DRIVES, FULL_SCALE_PA, LIMBS, PAST, PICTURE, PROBES, RATE, SNAP, STILL, type Ask} from './livePlayer'
 
 type Engine = {
   memory: WebAssembly.Memory
@@ -50,6 +50,7 @@ let queue = FIRST           // frames kept ready: one more block after every gap
 let spare = MOST            // fewest frames that were still waiting in shared memory in this epoch
 let sent = 0                // frames given to the sink in this epoch
 let before = 0              // engine frames of earlier epochs
+let busy = 0, resting = false   // the last engine frame at which the player did something, and whether that is a second ago
 let received = 0            // the sink's count when this epoch began
 let epoch = 0, awake = false, gaps = 0, full = 0
 let playing: {frame: number, at: number} | undefined   // engine frame `frame` leaves the sink at context frame `at`
@@ -110,10 +111,8 @@ function fill(waiting: number) {
 /** Begin again with a key pressed at `time`. Until the sink says where it is, the first frame is taken to sound after a full queue. */
 function wake(time: number) {
   if (!engine || awake) return
-  // Give up half of what was never needed beyond two blocks. Reports by message come too late to tell.
-  if (ring && spare < MOST) queue -= BLOCK * Math.max(0, Math.floor(spare / (2 * BLOCK)) - 1)
   awake = true; epoch++; gaps = 0; spare = MOST
-  before = player.now; sent = 0; picture = []
+  before = busy = player.now; resting = false; sent = 0
   playing = {frame: before, at: Math.round(time * RATE) + queue + 2 * BLOCK}
   // The key itself is still on its way when its strength wakes the engine: the first turn comes after it.
   if (ring) { ring.hold(); setTimeout(turn) }
@@ -151,8 +150,15 @@ function heard(waiting: number, played: number, at: number, late: number) {
   if (late > gaps) { gaps = late; queue = Math.min(MOST, queue + BLOCK) }
   fill(waiting)
   if (playing && player.now % (32 * BLOCK) < BLOCK) tellTime(playing)
-  // Nothing sounds and nothing is planned: let the processor rest until the next key.
-  if (player.idle && player.now - before > RATE && Math.abs(last[0] - last[1]) < 1e-3) {
+  // Nothing has sounded for as long as the slow curves show, and nothing is planned: let the processor rest until the next key. Its first
+  // picture then follows the last one, and what the curves show before it is a rest that was as long as they say.
+  if (!player.idle) { busy = player.now; resting = false }
+  else if (!resting && player.now - busy > RATE) {
+    resting = true
+    // Give up half of what the phrase never needed beyond two blocks. Reports by message come too late to tell.
+    if (ring && spare < MOST) queue -= BLOCK * Math.max(0, Math.floor(spare / (2 * BLOCK)) - 1)
+    spare = MOST
+  } else if (player.now - busy > PAST * RATE && Math.abs(last[0] - last[1]) < 1e-3) {
     awake = false
     worker.postMessage({asleep: true})
   }

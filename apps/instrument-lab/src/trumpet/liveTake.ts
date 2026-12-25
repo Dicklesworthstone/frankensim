@@ -1,13 +1,14 @@
 // The last seconds of live playing, kept so that the views read them exactly as they read a solved take (take.ts).
 // Every number here came out of the running engine (liveWind.ts). Between two of them the curves are joined smoothly.
 import type {Bore} from "./model";
-import {PICTURE,PROBES,RATE,SNAP,DRIVES,LIMBS} from "./livePlayer.ts";
+import {PAST,PICTURE,PROBES,RATE,SNAP,DRIVES,LIMBS} from "./livePlayer.ts";
 import type {Seen} from "./liveWind";
 import {BODY,TIP,type Note,type Source,type Take,type Vibration} from "./take.ts";
 
 /** Seconds that stay, a whole number of pictures. */
 export const KEPT=6;
-const FRAMES=RATE*KEPT,SNAPS=FRAMES/SNAP,PICTURES=Math.ceil(FRAMES/PICTURE)+2;
+// Slow curves of the body reach `PAST` seconds back from any frame that stays.
+const FRAMES=RATE*KEPT,SNAPS=FRAMES/SNAP,PICTURES=Math.ceil((FRAMES+PAST*RATE)/PICTURE)+2;
 /** Lips slower than this are at rest: a vibration of the lowest note is 292 frames long. */
 const SLOWEST=420;
 /** Where the engine keeps what `TIP` names. */

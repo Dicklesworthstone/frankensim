@@ -12,7 +12,7 @@ import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
 import { RingReader, RingWriter, closeRing, ringMemory } from "../src/live/ring.ts";
 import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
-import { DRIVES, LIMBS, LivePlayer, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
+import { DRIVES, LIMBS, LivePlayer, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
 import { BODY, TIP } from "../src/trumpet/take.ts";
@@ -201,6 +201,7 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
   assert.ok(Math.abs(v.bell(.31, 0) - Math.sin(phase(v.start + .31 * v.period) - 3)) < .006, "the solved shape of the bell");
   assert.equal(v.bell(.31, 1), 0, "a shape the engine leaves out stays at rest");
   assert.ok(Math.abs(take.controls(frame - PICTURE / 2 - 1)[0] + frame - 1.5 * PICTURE) < 1e-3, "halfway between two pictures");
+  assert.equal(take.body(frame - 1 - PAST * RATE)[0], frame - PICTURE - PAST * RATE, "the body's slow curves reach further back");
   // After a pause nothing from before it may be joined to what comes. The engine's first piston is the third valve, whose finger is the last.
   take.add({ ...picture(frame + 10 * PICTURE), body: Float32Array.from({ length: LIMBS }, (_, i) => i) });
   assert.deepEqual([...take.body(take.end - 1)], [...Array(BODY.finger).keys(), ...[2, 1, 0].flatMap(k => [0, 1, 2, 3, 4, 5].map(j => BODY.finger + 6 * k + j))]);

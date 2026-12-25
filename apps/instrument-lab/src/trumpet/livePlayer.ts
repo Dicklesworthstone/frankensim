@@ -13,6 +13,8 @@ export const PICTURE = 2 * BLOCK
 export const SNAP = 4
 /** Frames of the player at rest that are shown before the first key: as many as a view needs to see that nothing vibrates. */
 export const STILL = 7 * PICTURE
+/** Seconds of the body's slow curves that a view shows before now. The engine works on until a rest is as long. */
+export const PAST = 8
 /** What a picture holds besides: the controls as the body delivered them, and the body. */
 export const DRIVES = 11, LIMBS = 11 + 6 * 3
 /** Pa at full scale, as in the recital. */

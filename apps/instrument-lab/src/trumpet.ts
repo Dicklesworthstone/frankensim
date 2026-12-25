@@ -168,6 +168,15 @@ const bring=(id:"live"|"keys"|"transport")=>{
   const show=()=>el(id).scrollIntoView({block:"end"});
   show();requestAnimationFrame(()=>requestAnimationFrame(show));
 };
+/** The computer's keys that are down. One can go down while the engine is still on its way, or stay down while another trumpet is
+ *  chosen: it sounds as soon as that one is ready, if it is still held then. */
+const keysDown=new Set<string>();
+addEventListener("keydown",e=>{
+  if(e.key==="Meta"||e.key==="Escape")keysDown.clear();
+  else if(!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey)keysDown.add(e.code);
+},{capture:true});
+addEventListener("keyup",e=>keysDown.delete(e.code),{capture:true});
+addEventListener("blur",()=>keysDown.clear());
 /** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
 async function goLive(){
   const mine=++session,id=pick("model").value;
@@ -178,7 +187,7 @@ async function goLive(){
       bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>liveCard(new TextDecoder().decode(b)))]);
     if(mine!==session)return;
     const seat=pick("liveSeat").value,made=await playLive({bore,like,card,module,linear:id==="linear",room,seat,keys:el("keys"),status:el("liveStatus"),midi:btn("midi"),midiStatus:el("midiStatus"),
-      breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),report:s=>{if(mine===session){leaveLive();say(s);}}});
+      breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),keysDown,report:s=>{if(mine===session){leaveLive();say(s);}}});
     if(mine!==session){made.close();return;}
     live=made;refresh();
     // Another seat may have been chosen while the engine opened.
@@ -236,8 +245,11 @@ function bodyCourses(p:Source,which:Limbs,t:number){
   if(which==="chest"){
     const both=at(BODY.left,.001),other=at(BODY.right,.001);
     if(both&&other)both.forEach((x,i)=>{both[i]=x+other[i]!;});
+    // What goes out is the rate at which the lungs empty, in litres a minute: 12 at most in a note, 270 for a breath let go in a rest. The lips chop the flow itself up at the pitch of the note,
+    // and a picture taken now and then would catch it at any point of that.
+    const gone=both?.map((_,i)=>{const k=Math.max(1,i);return Math.max(0,both[k-1]!-both[k]!)*240/(to-from)*60;});
     return{from,to,rows:[{name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]} as plot.Course,
-      one("Push of the muscles","kPa",1,14,plot.ink.flesh,BODY.muscle,.001),one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),one("Air spent on the note","l/min",0,24,plot.ink.flow,BODY.out,.06)]};
+      {...one("Push of the muscles","kPa",1,14,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),{name:"Air going out",unit:"l/min",digits:0,top:14,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]}]};
   }
   if(which==="mouth")return{from,to,rows:[one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),
     {name:"Pressure in the lungs",unit:"kPa",digits:1,top:16,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
@@ -412,7 +424,11 @@ function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down
   const shown=sheet("detail").clientWidth>0,[c,w,h]=plot.pen(sheet("detail"));if(shown)plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
   const [t,tw,th]=plot.pen(sheet("trace"));if(shown)plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine||!sounding?strips(p,v,3):undefined)??strobed(v,phase,3),3*v.period/48);
   [...el("pistons").querySelectorAll("b")].forEach((b,i)=>{b.style.transform=`translateY(${(20*down[i]!).toFixed(2)}px)`;});
-  if(!sounding){put("lock",note?"The tongue holds the breath back.":"The lips are at rest.");return;}
+  if(!sounding){
+    const chest=playsLive?p.body(cursor):undefined,air=chest?(chest[BODY.left]!+chest[BODY.right]!)/1000:Infinity;
+    put("lock",!note?"The lips are at rest.":q.tongue<.1?"The tongue holds the breath back.":air<.3?"The lungs are empty. The player breathes in when you let go of the key.":"The lips are not swinging.");
+    return;
+  }
   const tube=slots.z[key]?key:"0",rung=plot.rungOf(plot.peaks(slots,tube).reduce((a,x)=>Math.abs(Math.log(x.hz/hz))<Math.abs(Math.log(a.hz/hz))?x:a).hz,tube);
   put("lock",`The lips sound the ${ORDINAL[rung]??`${rung}th`} resonance ${key==="0"?"of the open tube":"with valve"+(key.length>1?"s ":" ")+plot.listed([...key])+" down"}.`);
 }

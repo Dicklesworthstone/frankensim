@@ -25,6 +25,8 @@ export type Setup={
   keys:HTMLElement;status:HTMLElement;midi:HTMLButtonElement;midiStatus:HTMLElement;
   breath:HTMLInputElement;vibrato:HTMLInputElement;start:HTMLSelectElement;
   report:(message:string)=>void;
+  /** Codes of the computer's keys that are down already. They sound as soon as the engine does. */
+  keysDown:ReadonlySet<string>;
 };
 export type Live=Awaited<ReturnType<typeof playLive>>;
 
@@ -242,6 +244,7 @@ export async function playLive(o:Setup){
   };
   context.onstatechange=()=>{if(done||failed)return;if(context.state==="running")catchUp();else rest();};
   o.status.textContent="Opening the engine…";
+  for(const code of o.keysDown){const i=CODES.indexOf(code);if(i>=0)press("k"+code,NOTES[i]!);}
 
   function close(keepKeys=false){
     done=!keepKeys;held.clear();light(-1);

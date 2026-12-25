@@ -133,16 +133,20 @@ export function traces(c:C,box:{x:number;y:number;w:number;h:number},rows:Trace[
   text(c,`${ms.toFixed(1)} ms`,box.x,box.y+box.h+4,ink.dim,10,"left",MONO);
 }
 
-export type Course={name:string;unit:string;digits:number;top:number;lines:{color:string;data:Float32Array;label?:string}[]};
+/** `low`: the foot of the scale, where a quantity can be negative. */
+export type Course={name:string;unit:string;digits:number;top:number;low?:number;lines:{color:string;data:Float32Array;label?:string}[]};
 /** Slow quantities of the player's body from `from` to `to` seconds beside the cursor. Each row keeps one scale for the whole piece. */
 export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Course[],from:number,to:number){
   const each=(box.h-16)/rows.length,share=-from/(to-from),mid=box.x+box.w*share;
   rows.forEach((r,i)=>{
-    const top=box.y+i*each+18,h=each-32,Y=(v:number)=>top+h*(1-max(-.02,min(1.03,v/r.top)));
+    const top=box.y+i*each+18,h=each-32,low=r.low??0,free=(v:number)=>top+h*(1-(v-low)/(r.top-low)),Y=(v:number)=>max(top-.03*h,min(top+1.02*h,free(v)));
     line(c,ink.faint,1,()=>{c.moveTo(box.x,Y(0));c.lineTo(box.x+box.w,Y(0));});
     const main=r.lines[0]!,n=main.data.length,here=round((n-1)*share);
-    r.lines.forEach((q,j)=>{
-      line(c,q.color,j?1.4:2,()=>q.data.forEach((v,k)=>{const x=box.x+box.w*k/(n-1);if(k)c.lineTo(x,Y(v));else c.moveTo(x,Y(v));}));
+    // A curve that leaves the scale runs out of its box. Held at the edge it would look like a value.
+    c.save();c.beginPath();c.rect(box.x-2,top-.03*h,box.w+4,1.03*h+2);c.clip();
+    for(const [j,q] of r.lines.entries())line(c,q.color,j?1.4:2,()=>q.data.forEach((v,k)=>{const x=box.x+box.w*k/(n-1);if(k)c.lineTo(x,free(v));else c.moveTo(x,free(v));}));
+    c.restore();
+    r.lines.forEach(q=>{
       const now=q.data[here]!;c.beginPath();c.arc(mid,Y(now),3,0,TAU);c.fillStyle=q.color;c.fill();
     });
     text(c,r.name,box.x,top-10,ink.dim,11);
