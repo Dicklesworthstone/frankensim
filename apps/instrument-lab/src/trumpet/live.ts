@@ -197,7 +197,8 @@ export async function playLive(o:Setup){
     if(busy(e))return;
     if(e.key==="Escape"){rest();return;}
     if(push&&focused&&o.keys.contains(focused)){e.preventDefault();if(!e.repeat)press("focus",Number(focused.dataset.note),e.timeStamp);return;}
-    if(e.target instanceof HTMLSelectElement)return;
+    // A menu that was just used keeps the focus. Space and the arrows stay its own, and the note keys play.
+    if(e.target instanceof HTMLSelectElement&&!CODES.includes(e.code))return;
     if(e.key===" "&&!(e.target instanceof HTMLButtonElement)&&!(e.target instanceof HTMLInputElement&&e.target.type==="checkbox")){
       e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)tongue(e.timeStamp);return;
     }
