@@ -81,9 +81,42 @@ class CelloStroke(unittest.TestCase):
                 # The hair is at rest, off the string until it is set down for the next stroke.
                 self.assertFalse(controls[start:end,:,2].any())
                 self.assertFalse(controls[start:end-26,:,3].any())
-            a,b = bars[90][0][0], bars[90][12][0]
-            self.assertGreater(x[a:b].min(), .14)
-            self.assertLess(x[a:b].max(), .475)
+            # A long stroke keeps a hand's breadth of hair in reserve, where it stiffens.
+            for start, end in zip(strokes, strokes[1:]):
+                if end-start > p.LONG:
+                    self.assertGreater(x[end], p.HAIR[0]+p.RESERVE-.002)
+                    self.assertLess(x[end], p.HAIR[1]-p.RESERVE+.002)
+            # The marks reach the arm: the whispered bars take a third of the loud ones' hair speed.
+            loud, soft = (np.median([speed[a:b].max() for a, b in zip(strokes, strokes[1:])
+                                     if bars[bar][0][0] <= a < bars[bar+1][0][0]]) for bar in (84, 63))
+            self.assertLess(soft, loud/3)
+
+    def test_hair_plan(self):
+        """G1. Strokes that fit keep their lengths; the ones before a long note give way to it."""
+        import numpy as np
+        import cello_prelude as p
+        lengths = np.array([.1, .1, .08, .12, .1])
+        places = p.hair_plan(lengths, [400]*5)
+        np.testing.assert_allclose(abs(np.diff(places)), lengths, atol=.0011)
+        np.testing.assert_array_equal(np.sign(np.diff(places)), [1, -1, 1, -1, 1])
+        # From the middle of the bow no way is left for a long note, .42 m of
+        # hair. The greedy player drew what was left: .205 m, or 6 dB softer.
+        lengths = np.array([.1, .1, .1, .1, .42])
+        durations = np.array([400, 400, 400, 400, 2200])
+        places = p.hair_plan(lengths, durations)
+        self.assertGreater(abs(places[-1]-places[-2]), .37)        # within 1.1 dB of the length it asks for
+        self.assertGreaterEqual(places.min(), p.HAIR[0]-1e-9)
+        self.assertLessEqual(places.max(), p.HAIR[1]+1e-9)
+        self.assertLessEqual(places[-1], p.HAIR[1]-p.RESERVE+1e-9)
+        # No other plan that alternates is cheaper: try a coarse grid by hand.
+        change = lambda x: (durations/1000*(20*np.log10(np.maximum(abs(np.diff(x)), 1e-9)/lengths))**2).sum()
+        rng = np.random.default_rng(7)
+        turns = np.sign(np.diff(places))
+        for _ in range(2000):
+            other = np.clip(places+np.r_[0, rng.normal(0, .02, 5)], *p.HAIR)
+            other[-1] = np.clip(other[-1], p.HAIR[0]+p.RESERVE, p.HAIR[1]-p.RESERVE)
+            if (np.sign(np.diff(other)) == turns).all():
+                self.assertGreater(change(other), change(places)-.05)
 
     def test_fixed_hand(self):
         """G3. Both strings share one multiplier across the entire crossing."""

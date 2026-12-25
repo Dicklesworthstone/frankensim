@@ -280,8 +280,9 @@ function checkRibbon(music) {
   const second=music.notes[1][0];
   const bass=music.rise[2], treble=music.rise[3];
   assert.ok(bass.subarray(0,240).every(x=>x===0));
-  // The hair is seated on the next string 26 ms before its draw.
-  assert.ok(treble.subarray(0,3*(second-26)).every(x=>x===0));
+  // The bow rolls onto the next string while the old draw still moves. The middle of
+  // that 24 ms passage leads the turn by at most 30 ms, so the hair touches 43 ms before it.
+  assert.ok(treble.subarray(0,3*(second-43)).every(x=>x===0));
   const warm=Math.max(...bass.subarray(240,3*second));
   assert.ok(warm>0 && bass[3*(second+100)]>0 && bass[3*(second+100)]<warm);
   assert.ok(music.normalLinks[2].subarray(240,3*second).some(x=>Math.abs(x)>.1));
