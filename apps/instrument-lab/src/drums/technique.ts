@@ -68,8 +68,8 @@ export function threeFingers(deck:string){
   ]));
 }
 /** Change the resting hand independently of the striking fingers. */
-export function wholePalm(deck:string,small:boolean){
-  const hand=choice.bongoHand;
+export function fingersOnly(deck:string,small:boolean){
+  const hand=choice.bongoFingers;
   return padRows(deck,new Map([
     ["pad.mass",[String(hand.massKg),hand.basis]],
     ["pad.place",[small?hand.machoCentreM.join(","):"",hand.basis]],

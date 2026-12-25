@@ -67,14 +67,16 @@
   },
   "padSpacingMm": 18,
   "bongoHand": {
-    "basis": "Optional wide damper. Estimate one third of a 0.46 kg hand (0.61% of 75 kg, de Leva, J. Biomech. 29, 1996, 1223). The 50 mm patch covers four fingers and the edge of the palm. The smaller drum's contact centre is estimated to 1 cm from the lesson still. The larger drum retains its ordinary centre.",
-    "law": "Four fingers lying flat. Use eight lengths of the 30 mm cylinder of radius 8 mm on fs-biomech fingertip pulp, with estimated loss. The player still supplies the pressure.",
-    "massKg": 0.15,
-    "machoCentreM": [-0.01, -0.035],
-    "radiusM": 0.05,
     "posture": "Illustrated flat hand. Leave a little flexion at the knuckles. The wrist is one finger width above the film and the tips centre one finger width ahead of the contact centre.",
-    "reachFraction": 0.98,
-    "contact": [1.73e8, 2.368, 1.5]
+    "reachFraction": 0.98
+  },
+  "bongoFingers": {
+    "basis": "Optional small damper, in place of the whole resting hand of the drum's own description. On the smaller drum the left thumb and the edge of the palm behind it, by the player's side of the rim, read to about 1 cm from the lesson still. On the larger drum two fingers lying flat at the hand's ordinary place. The mass is an estimate.",
+    "law": "Two fingertips of fs-biomech pulp FINGERTIP (8 mm pad) as a power law, within 30 % from 1 to 5 mm, with estimated loss. The player still supplies the pressure.",
+    "massKg": 0.06,
+    "machoCentreM": [-0.015, -0.063],
+    "radiusM": 0.022,
+    "contact": [1.12e8, 2.862, 1.5]
   },
   "padDelayMs": 2,
   "sweepBasis": "Player estimate for three fingers held nearly level. The index and ring start this far above the middle fingertip. Their individual approach speeds set the delays, limited to the separation of a two-finger stroke even for a very light touch.",

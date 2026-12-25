@@ -1,13 +1,14 @@
 import {test} from "bun:test";
 import assert from "node:assert/strict";
-import {Quaternion,Vector3 as V} from "three";
+import {Group,MeshBasicMaterial,Quaternion,Vector3 as V} from "three";
 import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
 import adult from "../../../data/anatomy/human/arm.json";
-import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke} from "../src/drums/trace";
-import {RINGS,SPOKES} from "../src/drums/set";
+import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "../src/drums/trace";
+import {RINGS,SPOKES,type DrumSet} from "../src/drums/set";
+import {Sticks} from "../src/drums/sticks";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {brightness,transform} from "../src/drums/plots";
-import {LiveSet,pads,type Hit} from "../src/drums/live";
+import {LiveSet,padPlace,pads,type Hit} from "../src/drums/live";
 
 test("faster cymbals changes only ride and hat spacing and preserves the playing controls",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
@@ -48,7 +49,6 @@ test("kit tuning changes one head, survives snare and metal switches, and clears
 
 test("the resting hand displayed on either bongo matches the deck sent for replay",()=>{
   const noop=()=>{},light=new LiveSet("bongos",noop,noop,noop);
-  light.wholeHand=true;
   const gold=new LiveSet("bongos",noop,noop,noop,2,true);
   gold.inherit(light);
   for(const rig of [light,gold]){
@@ -60,10 +60,18 @@ test("the resting hand displayed on either bongo matches the deck sent for repla
       assert.equal(p.padRadius,.05);
       assert.deepEqual(/^pad\.place\t([^\t]+)/m.exec(track.description!)![1]!.split(",").map(Number),[p.x,p.y]);
       assert.match(track.description!,/^pad.mass\t0.15\t/m);
-      assert.match(track.description!,/^pad.contact\t173000000,2.368,1.5\t/m);
+      assert.match(track.description!,/^pad.contact\t1.73e8,2.368,1.5\t/m);
     }
+    const whole=new Map(rig.phrase().live.tracks.map(t=>[t.piece,t.description!]));
     rig.wholeHand=false;
     assert.equal(rig.handPlaces["bongo-macho"].padRadius,.022);
+    // The button has to change what is solved, and nothing but the hand.
+    const other=(deck:string)=>deck.split("\n").filter(row=>!/^pad\.(mass|place|radius|contact)\t/.test(row));
+    for(const {piece,description} of rig.phrase().live.tracks){
+      assert.match(description!,/^pad.mass\t0.06\t/m);
+      assert.match(description!,/^pad.radius\t0.022\t/m);
+      assert.deepEqual(other(description!),other(whole.get(piece)!));
+    }
   }
 });
 
@@ -329,6 +337,25 @@ test("Both landing pads and an opposed thumb meet the moving surface",()=>{
   const line=PadPlane.through(down,a,[b,b.clone()],7);
   assert.ok(Math.abs(line.distance(b))<1e-9);
   assert.equal(line.down.y,0);
+});
+
+test("a kettle damper follows the packed contact on its moving film, falling back for older takes",()=>{
+  const noop=()=>{},m=new MeshBasicMaterial(),face={radius:.365,mesh:new Group(),height:()=>0,lift:(x:number)=>x*.01};
+  const hands=new Sticks({g:new Group(),m:{hickory:m,leather:m},faces:{snare:face,"kettle-low":face,"kettle-high":face},
+    pedal:{swing:noop},footOnHat:noop} as unknown as DrumSet);
+  const piece="kettle-low",head={pad_m:[.21,-.15,.035]} as Meta["pieces"][number];
+  const take={motions:new Map([[piece,{head}]]),meta:{touch_frames:4,forces:[{piece,t:0,n:5,ramp:.1}]}} as unknown as Take;
+  hands.station="timpani";
+  const contact=()=>{
+    hands.show(take,RATE,true);
+    const hand=hands.hands.left;
+    assert.ok(hand?.tool==="mallet"&&hand.damper);
+    return hand.damper.at;
+  };
+  assert.ok(contact().distanceTo(new V(.21,.0021,.15))<1e-10);
+  head.pad_m=undefined;
+  const {x,y}=padPlace[piece];
+  assert.ok(contact().distanceTo(new V(x,x*.01,-y))<1e-10);
 });
 
 test("Damping lays three fingers on the tilted skin while thumb and index hold the mallet",()=>{

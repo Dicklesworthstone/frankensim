@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,holdLoad,kettleRange,kitSolid,restPosition,secondPad,steadyLimit,StrokeClock,technique,threeFingers,wholePalm,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,holdLoad,kettleRange,kitSolid,restPosition,secondPad,steadyLimit,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -34,11 +34,12 @@ const kettle=(p:Piece):p is Kettle=>p==="kettle-low"||p==="kettle-high";
 export const liveNames={...names,"kettle-low":"Left kettle","kettle-high":"Right kettle"};
 const rests=(decks:typeof vessels)=>Object.fromEntries(Object.entries(decks).map(([piece,deck])=>[piece,restPosition(deck)])) as Record<Vessel,ReturnType<typeof restPosition>>;
 export const padPlace=rests(vessels),goldPadPlace=rests(goldVessels);
-function broad(decks:typeof vessels){
-  const cards={...decks,"bongo-macho":wholePalm(decks["bongo-macho"],true),"bongo-hembra":wholePalm(decks["bongo-hembra"],false)};
+/** The cards rest the whole hand on a bongo. A visitor can compare it with a thumb, or with two fingers. */
+function lighter(decks:typeof vessels){
+  const cards={...decks,"bongo-macho":fingersOnly(decks["bongo-macho"],true),"bongo-hembra":fingersOnly(decks["bongo-hembra"],false)};
   return {cards,places:rests(cards)};
 }
-const palms=broad(vessels),goldPalms=broad(goldVessels);
+const fingers=lighter(vessels),goldFingers=lighter(goldVessels);
 const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
 /** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
 // Bounds rehearsed in drums_player.py. The higher end is the wire card’s own estimate.
@@ -148,7 +149,7 @@ export class LiveSet{
   private closed=false;
   private pressed:number;
   private sweep=false;
-  private palm=false;
+  private palm=true;
   private readonly voices:Voice[];
   /** The latest strokes, for the drawing. */
   readonly hits:Hit[]=[];
@@ -172,7 +173,7 @@ export class LiveSet{
     this.palm=on;
     this.rebuild(this.voices);
   }
-  get handPlaces(){return this.palm?(this.gold?goldPalms:palms).places:this.gold?goldPadPlace:padPlace;}
+  get handPlaces(){return this.palm?this.gold?goldPadPlace:padPlace:(this.gold?goldFingers:fingers).places;}
   toggleSweep(){
     if(!this.canSpread)return;
     this.sweep=!this.sweep;
@@ -406,7 +407,7 @@ export class LiveSet{
   }
   private assembly(piece:Voice,wires=this.panel.wires){
     const fill=this.atmosphere;
-    const skins=this.palm?(this.gold?goldPalms:palms).cards:this.gold?goldVessels:vessels;
+    const skins=this.palm?this.gold?goldVessels:vessels:(this.gold?goldFingers:fingers).cards;
     const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
     const off=piece==="snare"&&!wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz

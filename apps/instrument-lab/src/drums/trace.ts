@@ -122,7 +122,7 @@ export class Motion{
    * landing sample addressable for the score and the surface close-up. */
   readonly gestures:{first:Stroke;second?:Stroke;third?:Stroke}[];
   private readonly peaks:number[];
-  /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece. */
+  /** Largest surface speed between two pictures of the take [m/s]: one colour scale per piece, for the whole set. */
   readonly fastest:number;
   constructor(readonly head:Header,data:Int16Array,readonly meta:Meta,readonly strokes:Stroke[]){
     const part=(k:Block)=>data.subarray(head.at[k][0]/2,head.at[k][0]/2+head.at[k][1]);
@@ -168,21 +168,56 @@ export class Motion{
       return peak;
     });
     let most=0;
-    for(let i=1;i<head.pictures;i++){
-      let e=0;
-      for(let k=0;k<head.rank;k++){
-        const d=(this.motion[i*head.rank+k]!-this.motion[(i-1)*head.rank+k]!)*head.scale.motion[k]!*32767*head.scale.shapes[k]!;
-        e+=d*d;
-      }
-      most=Math.max(most,e);
-    }
-    this.fastest=Math.sqrt(most)*RATE/meta.picture_frames||1;
+    for(let i=1;i<head.pictures;i++)most=Math.max(most,this.speedAt(i));
+    this.fastest=most||1;
   }
   /** The last stroke on this piece at or before a sample, or -1. */
   last(sample:number){
     let a=0,b=this.starts.length;
     while(a<b){const m=(a+b)>>1;if(this.starts[m]!<=sample)a=m+1;else b=m;}
     return a-1;
+  }
+  /** At every picture, twice the mean square root of the pressure inside and half the largest surface speed [Pa, m/s]. */
+  private levels?:{air:Float32Array;speed:Float32Array};
+  private readonly loudest=new Map<number,[air:number,speed:number]>();
+  /** Where the colours of a view of this drum end [Pa, m/s]. They follow the sound as it dies, but at half its rate in
+   *  decibels: half way between the loudest moment since the stroke and the loudest near this one. A pattern can be read
+   *  long after the blow, and a stroke still flares and fades. */
+  ends(sample:number):[air:number,speed:number]{
+    const {pictures,air:{rank},scale}=this.head,wide=this.meta.picture_frames;
+    // The stored shapes are orthonormal: the sum of their squares is the mean square over the volume.
+    this.levels??={speed:Float32Array.from({length:pictures},(_,i)=>i?this.speedAt(i)/2:0),air:Float32Array.from({length:pictures},(_,i)=>{
+      let e=0;
+      for(let k=0;k<rank;k++)e+=(this.airMotion[i*rank+k]!*scale.airMotion[k]!)**2;
+      return 2*Math.sqrt(e);
+    })};
+    const {air,speed}=this.levels,stroke=this.last(sample);
+    const from=stroke<0?0:Math.floor(this.starts[stroke]!/wide),until=stroke<0?pictures:Math.min(pictures,Math.ceil((this.starts[stroke+1]??Infinity)/wide));
+    let most=this.loudest.get(stroke);
+    if(!most){
+      most=[0,0];
+      for(let i=from;i<until;i++){most[0]=Math.max(most[0],air[i]!);most[1]=Math.max(most[1],speed[i]!);}
+      this.loudest.set(stroke,most);
+    }
+    // 20 ms each way, less and less towards both ends, and never into the next stroke.
+    const at=sample/wide,reach=20;
+    let nowAir=0,nowSpeed=0;
+    for(let i=Math.max(0,Math.ceil(at-reach));i<Math.min(until,at+reach);i++){
+      const weight=Math.cos(Math.PI/2*(i-at)/reach);
+      nowAir=Math.max(nowAir,weight*air[i]!);nowSpeed=Math.max(nowSpeed,weight*speed[i]!);
+    }
+    // 60 dB under the loudest moment nothing is left to see but the steps in which the motion is stored.
+    return[Math.sqrt(most[0]*Math.max(nowAir,most[0]/1000)),Math.sqrt(most[1]*Math.max(nowSpeed,most[1]/1000))];
+  }
+  /** Largest surface speed between a picture and the one before it [m/s]. */
+  private speedAt(i:number){
+    const {rank,scale}=this.head;
+    let e=0;
+    for(let k=0;k<rank;k++){
+      const d=(this.motion[i*rank+k]!-this.motion[(i-1)*rank+k]!)*scale.motion[k]!*32767*scale.shapes[k]!;
+      e+=d*d;
+    }
+    return Math.sqrt(e)*RATE/this.meta.picture_frames;
   }
   /** Amplitude of a shape at a sample: every sample just after a stroke, else between two pictures. */
   private amplitude(k:number,sample:number,stroke:number){

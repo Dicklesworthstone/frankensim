@@ -92,7 +92,15 @@ let scene:Stage|undefined,sticks:Sticks|undefined,sticksFor:DrumSet|undefined;
 let feature=features[0]??works[0]!,edition="",view:View="set",piece:Piece="snare",picked:Stroke|undefined,gain=60,tick=0,loading=false,error="";
 let shape:number|typeof patterns[number]=-1;
 let measured:{stroke:Stroke;order:number;hz?:number}|undefined;
-let headScale:Text|undefined;
+let headScale:Text|undefined,airScale:Text|undefined,scalesWritten=0;
+/** A view of one drum has colours that follow its sound, and the legend says where they end now. In the set, where the
+ * drums are compared with each other, a scale holds for the whole piece. */
+const oneDrum=()=>view!=="set"&&view!=="player";
+function writeScales(mo:Motion,sample:number,skin?:number){
+  const [air,speed]=mo.ends(sample);
+  if(headScale)headScale.data="towards the player · "+(oneDrum()?"now ±"+unit(skin??speed,"m/s"):"±"+unit(mo.fastest/2,"m/s"));
+  if(airScale)airScale.data=`denser than the room’s · now ±${unit(air,"Pa")}`;
+}
 let plotted:{from:number;count:number}|null=null,rounds=0,seat=0;
 let arrows=true,grid=false,contact=true,strikeGain=1,hatGain=1,caption=()=>{};
 const studyingHat=()=>piece==="hihat"&&(view==="head"||view==="energy"||view==="strike");
@@ -381,8 +389,9 @@ function tools(){
   if(view==="player")lines.push(study.detail==="figure"?"Full figure":detailName[study.detail]+" · "+study.layer);
   else if(view==="spectrum")lines.push("dB re 1 Pa · Hz · the left of the two points");
   else{
-    if(view==="air"&&mo)lines.push(scale("Air: thinner",`denser than the room’s · ±${unit(2*mo.head.air.peak_rms_pa,"Pa")}`));
-    headScale=document.createTextNode(`towards the player · ±${mo?unit(.5*mo.fastest,"m/s"):""}`);
+    headScale=document.createTextNode("towards the player");airScale=view==="air"&&mo?document.createTextNode(""):undefined;
+    if(airScale)lines.push(scale("Air: thinner",airScale));
+    if(mo&&transport)writeScales(mo,transport.position());
     lines.push(scale(view==="air"?"Skin: away":"away",headScale));
     if(view==="strike"&&contact)lines.push("Tip force · dashed line to peak");
     if(view==="head"&&grid)lines.push("Every third ring and spoke");
@@ -549,7 +558,8 @@ function dress(set:DrumSet,eye:Camera){
     set.faces[p].move(field[0]!,1);if(under&&field[1])under.move(field[1],1);
     if(p==="hihat")set.seatHat(field[0]);
     const speed=m.velocity(sample,one);
-    let limit=m.fastest/2;
+    const near=p===piece&&oneDrum();
+    let limit=near?m.ends(sample)[1]:m.fastest/2;
     if(typeof selected!=="number"){
       // The strongest blow in the whole piece can swamp a single pattern.
       // Report the current colour and arrow scale. Travel keeps its own gain.
@@ -559,10 +569,8 @@ function dress(set:DrumSet,eye:Camera){
         for(const v of face)limit=Math.max(limit,Math.abs(v));
       }
     }
-    if(p===piece&&view==="head"&&headScale){
-      const text=`towards the player · ${typeof selected==="number"?"":"now "}±${unit(limit,"m/s")}`;
-      if(headScale.data!==text)headScale.data=text;
-    }
+    // Ten times a second, like the other numbers.
+    if(near&&(!t.playing||performance.now()-scalesWritten>95)){scalesWritten=performance.now();writeScales(m,sample,limit);}
     const k=limit?1/limit:0;
     set.faces[p].colour(speed[0]!,k);if(under&&speed[1])under.colour(speed[1],k);
     if(p===piece&&view==="head"&&(arrows||grid))frame.field={face:set.faces[p],grid,speed:arrows?speed[0]:undefined,scale:k};
@@ -575,9 +583,9 @@ function dress(set:DrumSet,eye:Camera){
       }
     }
     if(view==="air"&&p===piece){
-      // White is the room's own pressure; the colours end at twice the loudest moment's mean square root.
+      // White is the room's own pressure.
       const {air}=set.vessels[p]!;
-      air.hold(m.head.air.waves,m.meridians);air.paint(m.air(sample),2*m.head.air.peak_rms_pa);
+      air.hold(m.head.air.waves,m.meridians);air.paint(m.air(sample),m.ends(sample)[0]);
     }
   }
   sticks!.show(t.take,sample,enlarge===1);
@@ -727,7 +735,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     if(!kettles){
       const hand=document.createElement("button");
       hand.id="wholeHand";hand.textContent="Damp with whole hand";
-      hand.title="Rest four fingers and the edge of the palm on the head. Keep the same pressure and strike again. Both drums restart.";
+      hand.title="Four fingers and the edge of the palm rest on the head. Switch it off to leave only the thumb on the small drum and two fingers on the large one, keep the same pressure and strike again. Both drums restart.";
       pressed(hand,l.wholeHand);
       hand.onclick=()=>{l.wholeHand=!l.wholeHand;pressed(hand,l.wholeHand);};
       padBar.append(hand);
@@ -1270,7 +1278,7 @@ function preparing(){
   if(live.station==="bongos"){
     const sweep=button("bongoSweep");
     sweep.hidden=!live.canSpread;pressed(sweep,live.three);
-    write("handModels",live.handModels+(live.wholeHand?" The resting hand covers four fingers and the edge of the palm. Hold Damp or set steady pressure to seat it.":""));
+    write("handModels",live.handModels+(live.wholeHand?" The resting hand covers four fingers and the edge of the palm.":" The thumb rests on the small drum, two fingers on the large one.")+" Hold Damp or set steady pressure to seat the hand.");
   }
   const gas=live.medium;
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
