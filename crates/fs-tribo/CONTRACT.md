@@ -3744,6 +3744,27 @@ dynamics, axial end leakage, or non-Newtonian shear thinning.
 - Release no-mock E2 gate: `crates/fs-tribo/tests/tribology_dry_e2.rs` and
   `tests/e2e/new_domains/contributions/tgbj/e2.toml` (`case_id = e2.tribology_dry`).
 
+## Releases of a driven stick-slip contact (`release_history`)
+
+- `releases` and `chatter` read the force history of a firm support at the end
+  of a taut line (belt, cable, slender shaft) along which a dry contact is
+  dragged. One clean release per period lowers that force by
+  `2 Z v / station`, with `Z` the characteristic impedance [kg/s], `v` the
+  speed [m/s] and `station` the distance from contact to support as a share of
+  the length. Neither the load nor the friction law enters.
+- `Chatter::wait` is the time in seconds until four clean periods in a row;
+  `Chatter::lost` the seconds spent on second releases and on periods without
+  any. `Chatter::cost` ranks starts: `lost + wait/4`.
+- The shares .275 (no release), .45 (second release) and .13 of a period
+  (distance between two releases) are thresholds of the reading, chosen, not
+  measured. They decide which start is called clean. They change no force.
+- Deterministic and pure. Histories shorter than six periods are not judged
+  and return zero.
+- Tests: a brake pad on a taut cable (exact kinematic fall, either sign of the
+  support, chatter that stops at a known period, sliding without release).
+- No claim: it does not say why a contact chatters, and a support that yields
+  by more than a small share of the line's own motion is outside it.
+
 ## Lubrication Ladder: Reynolds Films, Elrod–Adams Cavitation, Mixed/Stribeck, Hamrock–Dowson EHL, and Surface Damage (`lubrication`, `frankensim-ext-tribo-lubrication-e1ob`)
 
 - `ResolvedLubricantState::from_matdb` resolves temperature/pressure-bound

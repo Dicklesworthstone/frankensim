@@ -44,6 +44,10 @@ pub struct Cable {
     pub tension_n: f64,
     pub kg_per_m: f64,
     pub bending_rigidity_nm2: f64,
+    /// Shares of the stretching and the bending energy that the material
+    /// loses per radian of a cycle.
+    pub tension_loss_factor: f64,
+    pub bending_loss_factor: f64,
     pub distance_to_support_m: f64,
     pub torsional_wave_speed_m_s: f64,
     pub torsional_impedance_referred_to_surface_ns_m: f64,
@@ -230,8 +234,8 @@ impl Assembly {
                 line.tension_n,
                 line.kg_per_m,
                 line.bending_rigidity_nm2,
-                0.,
-                0.,
+                line.tension_loss_factor,
+                line.bending_loss_factor,
                 line.distance_to_support_m,
                 line.torsional_wave_speed_m_s / (2. * line.length_m),
                 line.torsional_impedance_referred_to_surface_ns_m,
@@ -311,8 +315,8 @@ impl Assembly {
                 || row[1] <= 0.
                 || row[2] <= 0.
                 || row[3] < 0.
-                || row[4] != 0.
-                || row[5] != 0.
+                || row[4] < 0.
+                || row[5] < 0.
                 || row[6] <= 0.
                 || (row[7..10] != [0.; 3] && row[7..10].iter().any(|&x| x <= 0.))
                 || wire.offset.abs() >= if player { 0.055 } else { strip.length }

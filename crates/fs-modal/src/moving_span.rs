@@ -303,6 +303,11 @@ impl MovingSpan {
         }
     }
 
+    /// Whether the ends ride on a body of their own instead of fixed points.
+    pub fn is_carried(&self) -> bool {
+        self.carrier.is_some()
+    }
+
     pub fn lever_arm(&self, fraction: f64) -> f64 {
         (fraction - 0.5) * self.length
     }
@@ -1301,6 +1306,39 @@ mod tests {
             }
         }
         assert!(lifted_mid);
+    }
+
+    /// A cable held down on a soft roller by a constant force. Between fixed
+    /// anchors the cable keeps the share k_cable / (k_cable + k_roller) of
+    /// the force for itself. Carried by a free frame it can keep none.
+    #[test]
+    fn g2_a_free_carrier_passes_the_whole_load_to_a_yielding_support() {
+        let (rate, length, mass, tension) = (48_000., 0.8, 0.02, 60.);
+        let (at, stiffness, damping, drive) = (0.35, 900., 6., 4.);
+        let cable = tension / (length * at * (1. - at));
+        let settle = |mut span: MovingSpan| {
+            // The roller is a spring and a damper, stepped at the midpoint.
+            let mut sunk = 0.;
+            let mobility = 1. / (damping + stiffness / (2. * rate));
+            let mut last = 0.;
+            for _ in 0..96_000 {
+                let free = -stiffness * sunk * mobility;
+                last = span.press(at, drive, free, mobility);
+                sunk += (free + mobility * last) / rate;
+            }
+            (last, sunk)
+        };
+        let (held, _) = settle(MovingSpan::new(rate, length, mass, tension, 0., 12., 48));
+        let share = stiffness / (stiffness + cable);
+        assert!((held / drive - share).abs() < 0.01, "{held} {share}");
+        let frame = BalancedCarrier::free_body(0.08, 0.004);
+        let (carried, sunk) = settle(MovingSpan::new_balanced(
+            rate, length, mass, tension, 0., 12., 48, frame, 1,
+        ));
+        // The frame still swings on the lightly damped cable after two
+        // seconds, by a few parts in ten thousand of the load.
+        assert!((carried / drive - 1.).abs() < 1e-3, "{carried}");
+        assert!((sunk * stiffness / drive - 1.).abs() < 1e-3, "{sunk}");
     }
 
     #[test]

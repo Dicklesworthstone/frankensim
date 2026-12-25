@@ -19,6 +19,7 @@ pub struct RockingGuide {
     pivot: Pivot,
     bend: Option<Flexure>,
     previous_m: f64,
+    far_origin: bool,
 }
 
 /// Effective mass distribution of a shaft pivoting in a grip. All
@@ -230,7 +231,10 @@ impl Throw {
         // the main impact. Only an ascending carrier can be caught.
         self.returned |= self.touched
             && self.guide.speed_rad_s() > 0.
-            && self.guide.height(self.arm, ports[self.station][0].fraction) > 0.
+            && self
+                .guide
+                .height(self.arm, self.guide.share(ports[self.station][0].fraction))
+                > 0.
             && force == 0.;
         let mut reactions = [[0.; 4]; 2];
         reactions[0][self.station] = loads[0];
@@ -266,7 +270,24 @@ impl RockingGuide {
             },
             bend: None,
             previous_m: 0.,
+            far_origin: false,
         })
+    }
+
+    /// Hold the carrier at the other end of the strips. Their stations
+    /// are then counted from its free end.
+    pub fn held_at_far_end(mut self) -> Self {
+        self.far_origin = true;
+        self
+    }
+
+    /// Share of the strip between the grip's end and a station.
+    fn share(&self, station: f64) -> f64 {
+        if self.far_origin {
+            1. - station
+        } else {
+            station
+        }
     }
 
     /// Install a flexing shaft at rest. Its resting shape includes
@@ -313,10 +334,10 @@ impl RockingGuide {
         if !arm_m.is_normal() || arm_m <= 0. || !applied_nm.is_finite() {
             return None;
         }
-        let fraction = contacts[0].fraction;
-        if self.bend.is_some() && fraction != contacts[1].fraction {
+        if self.bend.is_some() && contacts[0].fraction != contacts[1].fraction {
             return None;
         }
+        let fraction = self.share(contacts[0].fraction);
         let height = self.height(arm_m, fraction);
         let rising = (height - self.previous_m) * RATE;
         let mut loads = [0.; 2];

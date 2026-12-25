@@ -404,7 +404,17 @@ lines have their own masks. Admission checks the full transit and the
 shortest leg at the limits of travel. A stiff span that cannot fit 24
 flexural stages uses 12 if the remaining delay is causal. The sleeve
 leg similarly uses four or two. This preserves the low-frequency cubic
-phase approximation. No accuracy claim extends to all harmonics. A
+phase approximation. No accuracy claim extends to all harmonics.
+
+Coefficients four and five of a lane are the loss factors of its tension
+and its bending energy. When either is positive the long return applies
+`fs_vfit::waveguide::hysteretic` with 24 pairs, one filter per transverse
+plane, for the whole round trip to the present stop. The way to the stop
+and back must then exceed 27 steps at 96 kHz. The loss of the lowest
+mode stays in the return factors of the ends. Two zeros keep the earlier
+arithmetic bit for bit. The live Castelbarco states both factors, Il
+Cannone neither. G1 rings an open line and compares the decay of its
+partials with the law. A
 zero triple of torsional frequency, impedance and quality omits twist.
 Partly specified triples are invalid.
 
@@ -432,7 +442,11 @@ dependent attenuation on the long torsion return. Both live materials
 use it. A constant Q gives amplitude exp(−d |ω|/(2 Q)) over d samples,
 with ω in radians per sample. The symmetric approximation spends
 16 samples of the flight time at 96 kHz, preserving the open fundamental.
-G1 checks sinusoidal propagation on a rotating shaft. Short spans retain
+A long or slow shaft spreads the loss over more samples and takes 31, once
+16 would leave over a tenth of the series unresolved. Admission checks
+that no weight is negative and that they sum to at most one at 33 trips
+over the whole range. G1 checks sinusoidal propagation on a rotating shaft
+and the partials of a 4.7 m drive shaft. Short spans retain
 scalar loss. No broadband dispersion or moving-end passivity is claimed.
 Default callers retain fixed-end twist and the original scalar loss.
 
@@ -465,16 +479,21 @@ the next draw in proportion to achievable speed below 0.40 m/s, keeping
 at least 15 mm for release. G1 checks the handle's force balance.
 G3 checks repeated separation with the stop still seated on each body.
 
-After a handle-origin grasp, while idle, `suspension(inertia, lift,
-response, mass, midspan_n_m, quality)` installs a carrier. Units are
-kg m² about the thumb, m of ready clearance, s of return time, kg
+After a grasp, while idle, `suspension(inertia, lift,
+response, mass, midspan_n_m, quality)` installs a carrier. The grasp's
+station may count from the handle or from the free end. The pivot, the
+arm's reach and the two moving strips follow the end that is held, so a
+strip described from either end lands and rebounds alike (G3 in
+`tests/rebound.rs`). Units are kg m² about the thumb, m of ready clearance, s of return time, kg
 including the web, N/m at the centre of a simply supported shaft and
 dimensionless held Q. The study combines measurements on different
 bows with choices of posture and damping documented in the live card.
 It predicts neither the properties of a historical bow nor those of a
 particular player's grip.
 
-The violin worklet places `clearance` (m, −1 outside a throw),
+The Castelbarco worklet appends `clearance`, `inclination`, `tip_flex`
+and `crossing_m` at offsets 152–155. The violin worklet places
+`clearance` (m, −1 outside a throw),
 `inclination` (rad), `tip_flex` (m) and `crossing_m` (m from the
 frog) at offsets 80–83. Its two-second trace is followed by up to
 120 pairs of clearance and summed bearing reaction, sampled at the

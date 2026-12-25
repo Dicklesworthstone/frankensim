@@ -6,9 +6,13 @@ mod assembly;
 mod cycle_loss;
 use assembly::{Assembly, CAPACITY};
 pub use assembly::{Band, Cable, Invalid, Pivot};
+#[path = "../../fs-vfit/src/waveguide/causal_transit.rs"]
+pub mod causal_transit;
 #[path = "../../fs-vfit/src/waveguide/flexural.rs"]
 pub mod flexural;
 mod grip;
+#[path = "../../fs-vfit/src/waveguide/hysteretic.rs"]
+pub mod hysteretic;
 #[path = "../../fs-vfit/src/impedance.rs"]
 pub mod impedance;
 #[path = "../../fs-modal/src/moving_span.rs"]
@@ -817,7 +821,7 @@ pub extern "C" fn suspension(
         let Some(v) = engine.as_mut().filter(|v| !v.active) else {
             return false;
         };
-        let Some(hand) = v.grip.as_mut().filter(|h| h.from_handle) else {
+        let Some(hand) = v.grip.as_mut() else {
             return false;
         };
         if !(0.001..=0.05).contains(&inertia)
@@ -837,11 +841,14 @@ pub extern "C" fn suspension(
             midspan_n_m,
             quality,
         };
-        let Some(guide) =
+        let Some(mut guide) =
             rebound::RockingGuide::new(inertia, 0., 0.).and_then(|g| g.flexible(carrier))
         else {
             return false;
         };
+        if !hand.from_handle {
+            guide = guide.held_at_far_end();
+        }
         hand.suspension = Some(rebound::Suspension {
             guide,
             lift,
@@ -878,7 +885,7 @@ pub extern "C" fn inclination() -> f64 {
 pub extern "C" fn tip_flex() -> f64 {
     read_flight(0., |f, _| f.deflection())
 }
-/// Distance along the strip to the moving support, in m.
+/// Distance along the strip from the handle to the moving support, in m.
 #[unsafe(no_mangle)]
 pub extern "C" fn crossing_m() -> f64 {
     read_flight(0., |f, c| f.arm + c.thumb)

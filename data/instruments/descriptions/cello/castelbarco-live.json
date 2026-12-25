@@ -9,6 +9,14 @@
     "clearance_slope": 0.014, "max_normal_load_n": 6.0,
     "rest": "After 600 ms without a key or pedal, let the four fingers settle lightly, each seeking 0.25 N over 120 ms. These are player choices. Keep solving for six seconds from lift and let the two receivers ring out."
   },
+  "bow": {
+    "source": "Stick diameters of a fine cello bow measured by Woolhouse, distance from the head and diameter in mm, read from Gough 2011, figure 6 (https://knutsacoustics.com/files/gough-taper,-jasa-camber-and-flexibility.pdf). Gough's modulus. Density and handheld damping from Guettler, sections 4.1 and 4.2 (https://knutsacoustics.com/files/some-bow-properties-cism.pdf). The recital's 80 g and balance point stand. Whatever the stick and the hair leave of the first moment sits in the head.",
+    "check": "The same integrals on Woolhouse's violin stick give 793 N/m between supports 50 mm from its ends, where Askenfelt measured 770, and 0.0052 kg m² about the thumb for 60 g balanced at 190 mm, where Guettler prints 0.0053. Held at the end of the thumb leather and pushed 50 mm from the head, this cello stick gives 95 N/m. A player who measured pernambuco cello sticks that way found 133 to 160 (https://maestronet.com/forum/index.php?/topic/176582-cello-bow-questions/).",
+    "diameters_mm": [[0, 6.27], [25, 6.65], [76, 7.11], [140, 7.62], [229, 8.07], [305, 8.46], [406, 8.84], [508, 9.14], [610, 9.40], [730, 9.40]],
+    "thumb_from_head_m": 0.645, "young_modulus_pa": 2.2e10, "density_kg_m3": 985, "held_q": 8,
+    "spiccato": "Two player choices, how high the hand holds the hair ready and how soon it is back there. The bow should land once and leave. On all four strings, open and a major third up, it does so from 1.5 to 5 mm at 36 ms. From 1.5 mm at 28 ms it lands three or four times.",
+    "lift_m": 0.0025, "return_s": 0.036
+  },
   "midi": {
     "calibration": "All mappings below are uncalibrated player requests. No controller modifies receiver samples.",
     "note": "Choose an open string or a stop up to 13 semitones from the nut. Prefer the highest available string. On the retuned metal instrument take D3 on G and climb D through C4 to keep a pad on the upper wires up to the heel. Prefer a free string in chords. The score and fingerboard override these choices.",
@@ -27,12 +35,12 @@
     "combination": "One bow averages simultaneous draw, station and vibrato requests. Each string retains its own relative load, bounded between 0.5 and 1.5."
   },
   "return": {
-    "assumption": "One cycle of tension loss per return plus the recital finger loss at a stop. The three-point smoothing weight is borrowed from the live violin in place of distributed air and bending losses.",
-    "spreading": 0.13,
-    "torsion": "Assume the given twist Q holds across frequencies. Resolve loss per cycle on the long path to the nut or finger. The short leg uses the open torsional fundamental. The wound and synthetic strings retain their clamped supports.",
+    "assumption": "One cycle of tension loss per return for the fundamental, plus the recital finger loss at a stop. Partials above it lose what the string card's two loss factors take on the way from the bridge to the stop and back. The air's drag on the string is left out.",
+    "spreading": 0.0,
+    "torsion": "Assume the given twist Q holds across frequencies. Resolve loss per cycle on the long path to the nut or finger. The short leg uses the open torsional fundamental. The wooden cello's strings retain their clamped supports.",
     "gold_guide": {
-      "assumption": "Solid wire rolls in a circular groove. Assume a groove radius 1.25 times the wire radius. Normal force is tension times the norm of the sum of unit vectors from the notch toward the nut and toward the tail slot. Linear lateral stiffness is that force divided by the radial clearance. Tail slots follow the 3D assembly at 0.68 of notch x and 0.073 - 6 x squared metres in height. Fixed rotation at the tail. No local slip, sleeve rotation or groove wear.",
-      "stiffness_n_m": [531723.96394038, 964979.39915454, 1477007.12016104, 1511173.67974696]
+      "assumption": "The outer turns of a wound string roll in a circular groove. Assume a groove radius 1.25 times the string's. Normal force is tension times the norm of the sum of unit vectors from the notch toward the nut and toward the tail slot. Linear lateral stiffness is that force divided by the radial clearance. Tail slots follow the 3D assembly at 0.68 of notch x and 0.073 - 6 x squared metres in height. Fixed rotation at the tail. No local slip, sleeve rotation or groove wear. `grooves` in cello_live.py computes the stiffness for the gold strings of the card.",
+      "groove_radius_ratio": 1.25
     }
   },
   "articulation": {
@@ -40,7 +48,7 @@
     "tremolo": "Brake and build over three nominal arm response times each side of each change. Repeated short draws alternate under one held finger. A change of pitch can carry the arm phase. The applied grip, speed and reversal times depend on the loaded hand."
   },
   "receiver": {
-    "assumption": "Two of the recital cardioids, one metre away at -45 and +45 degrees. Fixed conversion to digital amplitude for both materials.",
-    "pascal_per_full_scale": 4.0, "wood_seconds": 1.5, "gold_seconds": 6.0
+    "assumption": "The main pair of the recital: two omnidirectional microphones half a metre apart, 2.4 m from the bridge, in the recital's hall. One feeds each ear. Fixed conversion to digital amplitude for both materials.",
+    "pascal_per_full_scale": 2.0, "wood_seconds": 3.0, "gold_seconds": 6.0
   }
 }

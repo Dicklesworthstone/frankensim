@@ -7,7 +7,7 @@
 //! propagation within the feedback loop, before the next friction solve.
 //! No dispersion from internal friction or frequency-dependent Q is claimed.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_2_PI, PI, TAU};
 
 #[derive(Clone)]
 pub(crate) struct CycleLoss<const N: usize> {
@@ -24,21 +24,16 @@ impl<const N: usize> CycleLoss<N> {
     /// The reference period is the open round trip in samples. The
     /// shortest possible flight must also cover interpolation lookahead.
     pub(crate) fn new(period: f64, q: f64, shortest: f64) -> Option<Self> {
-        // Truncation leaves nonnegative side weights. Their sum cannot
-        // exceed 1 - h0 for the infinite series. Bound that sum at the
-        // longest trip to guarantee a nonnegative centre at every stop.
-        let b = PI * (0.5 * period / q);
         if N == 0
             || N >= 32
-            || !b.is_normal()
+            || !(period / q).is_normal()
             || q <= 0.
             || !q.is_finite()
             || !(N as f64 + 2. ..=period).contains(&shortest)
-            || -(-b).exp_m1() / b < -(-PI / q).exp_m1()
         {
             return None;
         }
-        Some(Self {
+        let mut law = Self {
             q,
             period,
             launch: [0.; 64],
@@ -46,7 +41,22 @@ impl<const N: usize> CycleLoss<N> {
             cosine: std::array::from_fn(|i| ((i + 1) as f64 * TAU / period).cos()),
             side: [0.; N],
             centre: 1.,
-        })
+        };
+        // The side weights are nonnegative. With a nonnegative centre and
+        // a sum of at most one, no partial gains energy at any stop. The
+        // weights vary slowly with the trip, so 33 trips cover the range.
+        for i in 0..=32 {
+            law.prepare(shortest + (period - shortest) * f64::from(i) / 32., 1.);
+            if !(law.centre >= 0. && law.centre + 2. * law.side.iter().sum::<f64>() <= 1.) {
+                return None;
+            }
+        }
+        Some(law)
+    }
+
+    /// Share of the infinite series that N pairs leave to the centre.
+    fn remainder(period: f64, q: f64) -> f64 {
+        1. - FRAC_2_PI * ((N as f64 + 1.) / (0.5 * period / q)).atan()
     }
 
     /// The caller's line still includes scalar reference transmission.
@@ -78,9 +88,85 @@ impl<const N: usize> CycleLoss<N> {
     }
 }
 
+/// Short filter for most shafts. A long or slow one spreads each launch
+/// over more samples. It takes the wide filter once the short one would
+/// leave over a tenth of the series in its centre.
+#[derive(Clone)]
+pub(crate) enum ShaftLoss {
+    Short(CycleLoss<16>),
+    Wide(CycleLoss<31>),
+}
+
+impl ShaftLoss {
+    pub(crate) fn new(period: f64, q: f64, shortest: f64) -> Option<Self> {
+        if CycleLoss::<16>::remainder(period, q) > 0.1 {
+            CycleLoss::new(period, q, shortest).map(Self::Wide)
+        } else {
+            CycleLoss::new(period, q, shortest).map(Self::Short)
+        }
+    }
+
+    /// Samples from a launch to the centre of its filtered image.
+    pub(crate) fn radius(&self) -> usize {
+        match self {
+            Self::Short(_) => 16,
+            Self::Wide(_) => 31,
+        }
+    }
+
+    pub(crate) fn prepare(&mut self, samples: f64, transmission: f64) {
+        match self {
+            Self::Short(law) => law.prepare(samples, transmission),
+            Self::Wide(law) => law.prepare(samples, transmission),
+        }
+    }
+
+    pub(crate) fn transmit(&mut self, y: f64) -> f64 {
+        match self {
+            Self::Short(law) => law.transmit(y),
+            Self::Wide(law) => law.transmit(y),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_long_drive_shaft_keeps_its_loss_per_cycle() {
+        // 4.7 m steel shaft, 3,215 m/s. Held at both ends it twists at
+        // 342 Hz. Sixteen pairs would leave its low partials with too
+        // little loss.
+        let period = 96_000. / 342.;
+        let q = 34.;
+        assert!(matches!(
+            ShaftLoss::new(2. * 1.6 * 96_000. / 2400., q, 32.),
+            Some(ShaftLoss::Short(_))
+        ));
+        let mut wide = ShaftLoss::new(period, q, 0.32 * period).unwrap();
+        assert_eq!(wide.radius(), 31);
+        let mut short = ShaftLoss::Short(CycleLoss::new(period, q, 0.32 * period).unwrap());
+        let gain = (-PI / q).exp();
+        let mut worst = [0f64; 2];
+        for (law, worst) in [&mut wide, &mut short].into_iter().zip(&mut worst) {
+            law.prepare(period, gain);
+            let (mut image, r) = ([0.; 64], law.radius());
+            for (t, y) in image.iter_mut().enumerate() {
+                *y = gain * law.transmit(if t == 0 { 1. } else { 0. });
+                assert!(*y >= 0.);
+            }
+            assert!(image.iter().sum::<f64>() <= 1.);
+            for n in 1..60 {
+                let w = f64::from(n) * TAU / period;
+                let got: f64 = (0..64)
+                    .map(|t| image[t] * ((t as f64 - r as f64) * w).cos())
+                    .sum();
+                *worst = worst.max((got - (-0.5 * w * period / q).exp()).abs());
+            }
+        }
+        assert!(worst[0] < 0.045 && worst[1] > 0.12, "{worst:?}");
+    }
 
     #[test]
     fn g1_rotating_shaft_amplitude_and_transit() {

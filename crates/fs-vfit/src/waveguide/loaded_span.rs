@@ -6,14 +6,17 @@
 
 use super::causal_transit::{Fluid, HISTORY, Medium};
 use crate::waveguide::WaveguideError;
-use std::{cell::OnceCell, f64::consts::PI, rc::Rc, sync::Arc};
+use std::{
+    f64::consts::PI,
+    sync::{Arc, OnceLock},
+};
 
 const GRID: f64 = 8.;
 
 #[derive(Default)]
 struct Responses {
-    fixed: OnceCell<Vec<f64>>,
-    moving: OnceCell<Vec<OnceCell<Vec<f64>>>>,
+    fixed: OnceLock<Vec<f64>>,
+    moving: OnceLock<Vec<OnceLock<Vec<f64>>>>,
 }
 
 /// At zero rigidity the loss input describes attenuation per reference
@@ -28,7 +31,7 @@ pub struct LoadedSpan {
     fluid: Arc<Fluid>,
     nominal: f64,
     rate: f64,
-    responses: Rc<Responses>,
+    responses: Arc<Responses>,
     attenuation: f64,
 }
 
@@ -65,7 +68,7 @@ impl LoadedSpan {
             nominal: time,
             rate,
             fluid: Arc::new([(0., 0.); HISTORY / 2]),
-            responses: Rc::default(),
+            responses: Arc::default(),
             medium: Medium {
                 bend,
                 tension_loss: eta,
@@ -115,7 +118,7 @@ impl LoadedSpan {
             return Err(WaveguideError("invalid fluid or already prepared span"));
         }
         self.fluid = fluid;
-        self.responses = Rc::default();
+        self.responses = Arc::default();
         Ok(())
     }
 
@@ -129,7 +132,7 @@ impl LoadedSpan {
         }
         self.nominal *= 0.5;
         self.attenuation = self.attenuation.sqrt();
-        self.responses = Rc::default();
+        self.responses = Arc::default();
         Ok(self.clone())
     }
 
@@ -156,7 +159,7 @@ impl LoadedSpan {
                 .medium
                 .short_span(self.nominal, &self.fluid, self.rate)
                 .map_err(WaveguideError)?;
-            if !Rc::ptr_eq(&self.responses, &reverse.responses) {
+            if !Arc::ptr_eq(&self.responses, &reverse.responses) {
                 reverse.responses.fixed.set(h.clone()).unwrap();
             }
             self.responses.fixed.set(h).unwrap();
@@ -213,7 +216,7 @@ impl LoadedSpan {
         let grid = self
             .responses
             .moving
-            .get_or_init(|| vec![OnceCell::new(); (self.nominal * GRID).ceil() as usize + 2]);
+            .get_or_init(|| vec![OnceLock::new(); (self.nominal * GRID).ceil() as usize + 2]);
         let value = |index: usize| {
             convolve(grid[index].get_or_init(|| {
                 self.medium

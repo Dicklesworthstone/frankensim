@@ -20,6 +20,8 @@ fs-math = { path = "../crates/fs-math" }
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 //! Follow those offsets with `--incline` to turn the hand through the
 //! differential settlement of a loaded pair before leaving the plane.
+//! `--rehearse-starts FILE` tries every start of a draw under other loads,
+//! each from the state that all the draws before it have left behind.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
 pub mod causal_transit;
 #[path = "../crates/fs-sliding-spans/src/cycle_loss.rs"]
@@ -49,6 +51,8 @@ pub mod section;
 pub mod short_span;
 #[path = "../crates/fs-tribo/src/rosin_thermal/finite_memory.rs"]
 pub mod finite_memory;
+#[path = "../crates/fs-tribo/src/release_history.rs"]
+pub mod release_history;
 #[path = "../crates/fs-modal/src/wave_ports.rs"]
 pub mod wave_ports;
 #[cfg(test)]
@@ -61,7 +65,7 @@ use finite_memory::{
 use guide_span::GuideSpan;
 use impedance::TranslatingMount;
 use loaded_span::LoadedSpan as Path;
-use moving_span::{Contact, MovingSpan, SharedFollower};
+use moving_span::{BalancedCarrier, Contact, MovingSpan, SharedFollower};
 use std::{
     env,
     f64::consts::PI,
@@ -746,6 +750,12 @@ impl Wire {
             // Only the prescribed hand drive follows the tilt weights.
             let inner = self.inner.incoming(waves);
             let hand = ribbon_load(drive);
+            if drive == 0. && spans[0].is_carried() {
+                // Lifted by the hand, which brings the body to rest.
+                spans.iter_mut().for_each(MovingSpan::clear);
+                self.scatter(waves, [0.; 2]);
+                return [0.; 2];
+            }
             let loads = std::array::from_fn(|i| {
                 spans[i].press(
                     position / self.hair_length,
@@ -999,7 +1009,7 @@ impl Terminal {
 struct Supports {
     bridge: Body,
     terminal: Option<Terminal>,
-    fingers: Option<std::rc::Rc<[[Returns; 4]]>>,
+    fingers: Option<std::sync::Arc<[[Returns; 4]]>>,
     frame: usize,
 }
 
@@ -1059,7 +1069,7 @@ fn main() -> io::Result<()> {
     let mut read = || values.next().expect("truncated controls");
     let count = read() as usize;
     let n = read() as usize;
-    assert!((1..=1_200_000).contains(&count) && (1..=1025).contains(&n));
+    assert!((1..=1_200_000).contains(&count) && (1..=2049).contains(&n));
     let extra_start = 8 * (6 + 40 + (2 + PORTS) * n + (count + 1) * 17);
     let standard = extra_start + 8 * (2 + 4 * HISTORY);
     // After fluid loading, solid wires can supply four shielded surface
@@ -1161,6 +1171,22 @@ fn main() -> io::Result<()> {
     } else {
         None
     };
+    // The span between two points fixed in space keeps part of the hand's
+    // load whenever the line below it sags. Carried by a free body, all of
+    // it has to reach the line. Mass and inertia are those of the body, and
+    // the hand that holds it resists its motion, so that it does not bounce.
+    let carrier = if args.next_if(|a| a == "--carrier").is_some() {
+        let hold: [f64; 4] =
+            std::array::from_fn(|_| args.next().and_then(|v| v.parse().ok()).unwrap_or(-1.));
+        if !hold.iter().all(|v| v.is_finite() && *v >= 0.) || hold[0] == 0. || hold[1] == 0. {
+            return Err(io::Error::other(
+                "invalid carrier: kg, kg m², N s/m, N m s/rad",
+            ));
+        }
+        Some(hold)
+    } else {
+        None
+    };
     let fingers = if args.next_if(|arg| arg == "--fingers").is_some() {
         let file = File::open(args.next().expect("finger contact file"))?;
         if file.metadata()?.len() != ((count + 1) * 4 * 4 * 8) as u64 {
@@ -1212,15 +1238,33 @@ fn main() -> io::Result<()> {
         assert!(tension > 0. && (1.0..=256.).contains(&n) && n.fract() == 0.);
         // Unbonded fibres share mass, tension and bending rigidity in
         // proportion to the number of hairs. No parallel-axis term.
-        let normal = MovingSpan::new(
-            RATE,
-            hair[2],
-            mass / count,
-            tension / count,
-            ei / count,
-            qt,
-            n as usize,
-        );
+        let normal = match carrier {
+            // Each strip rides on its share of the one body.
+            Some([body, inertia, drag, twist]) => MovingSpan::new_balanced(
+                RATE,
+                hair[2],
+                mass / count,
+                tension / count,
+                ei / count,
+                qt,
+                n as usize,
+                BalancedCarrier {
+                    c_y: drag / count,
+                    c_theta: twist / count,
+                    ..BalancedCarrier::free_body(body / count, inertia / count)
+                },
+                1,
+            ),
+            None => MovingSpan::new(
+                RATE,
+                hair[2],
+                mass / count,
+                tension / count,
+                ei / count,
+                qt,
+                n as usize,
+            ),
+        };
         let axial = MovingSpan::new(RATE, hair[2], ribbon[1] / 2., hair[0] / 2., 0., qa, 8);
         if count == 2. {
             for wire in &strings[4..] {
@@ -1336,6 +1380,12 @@ fn main() -> io::Result<()> {
                     .ok_or_else(|| io::Error::other("missing grip data"))?,
             )
         };
+        if option == "--rehearse-starts" {
+            let plan = Starts::read(input()?, &controls)?;
+            assert!(args.next().is_none());
+            practise(&controls, strings.to_vec(), body, shared, &plan, &mut out)?;
+            return out.flush();
+        }
         let (loads, grasp) = match option.as_str() {
             "--rehearse" => (None, None),
             "--rehearse-recovery" if body.fingers.is_some() => {
@@ -1367,6 +1417,7 @@ fn main() -> io::Result<()> {
         &mut body,
         shared.as_mut(),
         Some(&mut out),
+        None,
         contacts.as_mut(),
     )?
     .0;
@@ -1568,6 +1619,7 @@ fn rehearse(
                 bow.as_mut(),
                 None,
                 None,
+                None,
             )?;
             attempts += 1;
             // Still stop at the first acceptable stroke. If none passes,
@@ -1609,6 +1661,210 @@ fn rehearse(
     Ok(())
 }
 
+// One draw of the plan: where its load is laid on, and what it sounds.
+struct Start {
+    lay: usize,
+    parts: Vec<Part>,
+}
+
+// Rows of the controls through which the drive holds one line at one
+// length. The first part of a draw has to catch. Later parts only have to
+// keep going when the line is stopped at another length.
+struct Part {
+    begin: usize,
+    end: usize,
+    wire: usize,
+    line: release_history::Line,
+}
+
+impl Part {
+    fn mark(&self, rows: &[Gesture], forces: &[[f64; 4]], at: usize) -> release_history::Chatter {
+        let last = self.end.min(at + rows.len() - 1);
+        let held = (self.begin..last)
+            .rev()
+            .find(|&t| rows[t - at].1[self.wire][3] > 0.)
+            .unwrap_or(self.begin);
+        let span = (self.begin - at) * BLOCK..(held + 1 - at) * BLOCK;
+        let force: Vec<f64> = forces[span.clone()].iter().map(|f| f[self.wire]).collect();
+        let speed: Vec<f64> = span
+            .map(|q| {
+                let [a, b] = [0, 1].map(|n| rows[q / BLOCK + n].1[self.wire][2]);
+                a + (b - a) * (q % BLOCK) as f64 / BLOCK as f64
+            })
+            .collect();
+        release_history::chatter(&force, &speed, self.line, RATE)
+    }
+}
+
+// Loads to try, in order of preference: over the plan while the contact
+// catches, and over the plan for the draw. `catching` fades between them.
+struct Starts {
+    good: f64,
+    most: f64,
+    tries: Vec<[f64; 2]>,
+    starts: Vec<Start>,
+    catching: Vec<f64>,
+}
+
+impl Starts {
+    fn read(mut input: impl Read, controls: &[Gesture]) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes)?;
+        let data: Vec<f64> = bytes
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        let bad = || io::Error::other("invalid list of starts");
+        let [count, tries, good, most] = *data.first_chunk().ok_or_else(bad)?;
+        let (n, k) = (count as usize, tries as usize);
+        let sound = data.iter().all(|x| x.is_finite() && *x >= 0.) && k > 0 && most > 0.;
+        if !sound || data.len() != 4 + 2 * k + 7 * n + controls.len() {
+            return Err(bad());
+        }
+        let (tries, rest) = data[4..].split_at(2 * k);
+        let (rows, catching) = rest.split_at(7 * n);
+        // Rows that share their first number are parts of the same draw.
+        let mut starts: Vec<Start> = Vec::new();
+        for r in rows.chunks_exact(7) {
+            let part = Part {
+                begin: r[1] as usize,
+                end: r[2] as usize,
+                wire: r[3] as usize,
+                line: release_history::Line {
+                    hz: r[4],
+                    station: r[5],
+                    impedance: r[6],
+                },
+            };
+            let lay = r[0] as usize;
+            if lay == 0
+                || lay > part.begin
+                || part.begin >= part.end
+                || part.end >= controls.len()
+                || part.wire > 3
+            {
+                return Err(bad());
+            }
+            match starts.last_mut() {
+                Some(draw) if draw.lay == lay => draw.parts.push(part),
+                _ => starts.push(Start {
+                    lay,
+                    parts: vec![part],
+                }),
+            }
+        }
+        // Between two draws the state is taken: each needs a row of its own.
+        if !starts.windows(2).all(|p| {
+            p[0].lay + 1 < p[1].lay && p[0].parts.iter().all(|part| part.begin < p[1].lay)
+        }) {
+            return Err(bad());
+        }
+        Ok(Self {
+            good,
+            most,
+            tries: tries.chunks_exact(2).map(|t| [t[0], t[1]]).collect(),
+            starts,
+            catching: catching.to_vec(),
+        })
+    }
+}
+
+// Whether a dry contact catches depends on what still travels along the
+// line, so a load that was good after a short run-up can fail in place.
+// Here every try begins from the complete state after all draws before it.
+// The first load in order of preference that catches is kept, or the best.
+// Writes the four loads of every row. Playing them again from rest gives
+// the same history to the last bit. Only the support force is judged.
+fn practise(
+    controls: &[Gesture],
+    strings: Vec<Wire>,
+    body: Supports,
+    shared: Option<SharedBow>,
+    plan: &Starts,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    type State = (Vec<Wire>, Supports, Option<SharedBow>);
+    const HANDS: usize = 7;
+    fn advance(state: &mut State, rows: &[Gesture]) -> io::Result<Vec<[f64; 4]>> {
+        let mut forces = Vec::with_capacity(rows.len() * BLOCK);
+        let (strings, body, shared) = state;
+        play(rows, 1., strings, body, shared.as_mut(), None, Some(&mut forces), None)?;
+        Ok(forces)
+    }
+    let mut state = (strings, body, shared);
+    let mut rows = controls.to_vec();
+    let mut at = 0;
+    for (index, start) in plan.starts.iter().enumerate() {
+        if start.lay > at + 1 {
+            advance(&mut state, &rows[at..start.lay])?;
+            at = start.lay - 1;
+        }
+        let stop = plan
+            .starts
+            .get(index + 1)
+            .map_or(controls.len() - 1, |next| next.lay - 1);
+        let attempt = |k: usize| -> io::Result<_> {
+            let [catch, draw] = plan.tries[k];
+            let mut part = rows[at..=stop].to_vec();
+            for (t, (_, row)) in part.iter_mut().enumerate().skip(1) {
+                let share = draw * ((catch / draw - 1.) * plan.catching[at + t] + 1.);
+                let whole = row.iter().map(|c| c[3]).sum::<f64>().max(1e-9);
+                for c in row {
+                    c[3] *= share.min(plan.most / whole);
+                }
+            }
+            let mut trial = state.clone();
+            let forces = advance(&mut trial, &part)?;
+            let marks: Vec<_> = start
+                .parts
+                .iter()
+                .map(|p| p.mark(&part, &forces, at))
+                .collect();
+            // A later part that carries on loses a few periods at the change.
+            let later: f64 = marks[1..]
+                .iter()
+                .map(|m| (m.lost - plan.good).max(0.))
+                .sum();
+            let cost = marks[0].cost() + later;
+            Ok((k, cost, marks[0], trial, part))
+        };
+        let mut best = attempt(0)?;
+        let (first, planned) = (best.1, best.2);
+        let mut next = 1;
+        while best.1 >= plan.good && next < plan.tries.len() {
+            let batch = next..(next + HANDS).min(plan.tries.len());
+            next = batch.end;
+            let results = std::thread::scope(|scope| {
+                let hands: Vec<_> = batch.map(|k| scope.spawn(move || attempt(k))).collect();
+                hands
+                    .into_iter()
+                    .map(|h| h.join().expect("a try stopped"))
+                    .collect::<io::Result<Vec<_>>>()
+            })?;
+            for result in results {
+                // In order, so that the choice never depends on the threads.
+                if best.1 >= plan.good && result.1 < best.1 {
+                    best = result;
+                }
+            }
+        }
+        let (k, cost, mark, trial, part) = best;
+        eprintln!(
+            "start {index} try {k} wait {:.6} lost {:.6} first {:.6} {:.6} cost {cost:.6} {first:.6}",
+            mark.wait, mark.lost, planned.wait, planned.lost
+        );
+        state = trial;
+        rows[at + 1..=stop].copy_from_slice(&part[1..]);
+        at = stop;
+    }
+    for (_, row) in &rows {
+        for wire in row {
+            out.write_all(&wire[3].to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
 struct ContactHistory {
     loads: BufWriter<File>,
     edges: Option<BufWriter<File>>,
@@ -1634,6 +1890,7 @@ fn play(
     body: &mut Supports,
     mut shared: Option<&mut SharedBow>,
     mut out: Option<&mut BufWriter<File>>,
+    mut support: Option<&mut Vec<[f64; 4]>>,
     mut contacts: Option<&mut ContactHistory>,
 ) -> io::Result<(f64, f64, f64)> {
     let split =
@@ -1834,6 +2091,9 @@ fn play(
             }
             if let Some(edges) = contacts.as_mut().and_then(|c| c.edges.as_mut()) {
                 edges.write_all(&[tag])?;
+            }
+            if let Some(forces) = support.as_mut() {
+                forces.push(std::array::from_fn(|k| row[3 + k]));
             }
             if let Some(writer) = out.as_mut() {
                 for &x in &row[..28 + usize::from(split)] {

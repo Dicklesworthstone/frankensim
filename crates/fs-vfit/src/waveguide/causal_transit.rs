@@ -16,12 +16,34 @@ pub struct Medium {
 }
 
 impl Medium {
+    // sqrt(1 + 4 EIμ (ω/T)²), one in the flexible limit.
+    fn stiffening(self, w: f64) -> f64 {
+        (1. + 4. * self.bend * w * w).sqrt()
+    }
+
+    /// Time the energy of a wave at `w` rad/s takes over a span that the
+    /// tension-only wave crosses in `seconds`. Bending makes it faster.
+    pub fn crossing(self, seconds: f64, w: f64) -> f64 {
+        let factor = self.stiffening(w);
+        seconds * ((1. + factor) / 2.).sqrt() / factor
+    }
+
+    /// Amplitude loss in nepers over that span from the material alone.
+    /// Loss factors η_T and η_B make both terms of μω² = Tk² + EI k⁴
+    /// complex. To first order δk = -iω/(2 Q c_group) with
+    /// 1/Q = (T k² η_T + EI k⁴ η_B)/(μω²), so a wave dies at the rate
+    /// ω/2Q in time, for as long as its energy is under way.
+    pub fn attenuation(self, seconds: f64, w: f64) -> f64 {
+        let ratio = 2. / (1. + self.stiffening(w));
+        let inv_q = ratio * self.tension_loss + (1. - ratio) * self.bending_loss;
+        0.5 * w * inv_q * self.crossing(seconds, w)
+    }
+
     // Exact travelling roots of μω² = Tk² + EI k⁴. Store EIμ/T² in bend.
     // Mansour, Woodhouse & Scavone (2016) Part 1, Eqs. 2, 6 and 7.
     pub fn propagation(self, seconds: f64, w: f64) -> (f64, f64) {
-        let ratio = 2. / (1. + (1. + 4. * self.bend * w * w).sqrt());
-        let inv_q = ratio * self.tension_loss + (1. - ratio) * self.bending_loss;
-        let gain = (-0.5 * seconds * w * inv_q).exp();
+        let ratio = 2. / (1. + self.stiffening(w));
+        let gain = (-self.attenuation(seconds, w)).exp();
         let (s, c) = (-w * seconds * ratio.sqrt()).sin_cos();
         (gain * c, gain * s)
     }
@@ -37,8 +59,7 @@ impl Medium {
             // Perturb the propagating root by the fluid's distributed
             // mechanical impedance Zf. With exp(iwt-ikx), delta k is
             // -i Zf/(2 mu c_group). The imaginary load delays the wave.
-            let factor = (1. + 4. * self.bend * w * w).sqrt();
-            let time = samples / rate * ((1. + factor) / 2.).sqrt() / factor;
+            let time = self.crossing(samples / rate, w);
             let (drag, inertia) = fluid[j];
             let (s, c) = (-inertia * time).sin_cos();
             let attenuation = (-drag * time).exp();
@@ -290,6 +311,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn g1_lossy_belt_matches_the_complex_travelling_root() {
+        // A steel-cored conveyor belt between rollers. Give both elastic
+        // terms a complex modulus and solve the quadratic in k² itself:
+        // 2 EI* k² = -T* + sqrt(T*² + 4 EI* μ ω²), then k, in (re, im).
+        let (mu, tension, ei, length) = (6.5_f64, 9000., 480., 7.3);
+        let (stretch, bend) = (0.004, 0.03);
+        let belt = Medium {
+            bend: ei * mu / (tension * tension),
+            tension_loss: stretch,
+            bending_loss: bend,
+        };
+        let root = |(x, y): (f64, f64)| {
+            let r = x.hypot(y);
+            (((r + x) / 2.).sqrt(), ((r - x) / 2.).sqrt().copysign(y))
+        };
+        let seconds = length * (mu / tension).sqrt();
+        let mut furthest = 0_f64;
+        for hz in [0.7, 4., 11., 29., 60.] {
+            let w = 2. * PI * hz;
+            let load = 4. * ei * mu * w * w;
+            let (u, v) = root((
+                tension * tension * (1. - stretch * stretch) + load,
+                2. * tension * tension * stretch + load * bend,
+            ));
+            let (u, v) = (u - tension, v - tension * stretch);
+            let scale = 2. * ei * (1. + bend * bend);
+            let (k, loss) = root(((u + v * bend) / scale, (v - u * bend) / scale));
+            assert!(loss <= 0.);
+            let nepers = belt.attenuation(seconds, w);
+            assert!((nepers / (-loss * length) - 1.).abs() < 1e-3, "{hz} Hz");
+            let (x, y) = belt.propagation(seconds, w);
+            assert!((x.hypot(y).ln() + nepers).abs() < 1e-12);
+            // The realized phase is that of the lossless root.
+            let (s, c) = (-k * length).sin_cos();
+            assert!((x * c + y * s) / x.hypot(y) > 1. - 1e-4);
+            // Charging the loss for the time of the slower tension wave
+            // is wrong as soon as bending carries part of the load.
+            furthest = furthest.max(seconds / belt.crossing(seconds, w));
+        }
+        assert!(furthest > 1.5);
     }
 
     #[test]

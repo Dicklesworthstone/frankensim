@@ -1,7 +1,10 @@
 use super::{
     Invalid, RATE,
     assembly::{Strip, Supports, Wire},
+    causal_transit::Medium,
+    cycle_loss::ShaftLoss,
     flexural::{FlexuralTransit as Bend, Flexure},
+    hysteretic::HystereticTransit,
     impedance::TranslatingMount,
     moving_span::Contact,
     rosin::{Law, Rosin},
@@ -257,15 +260,28 @@ impl<const N: usize, const M: usize> Dispersion<N, M> {
 
 type StopPath = Dispersion<24, 12>;
 
+// The nearest stop, as a fraction of the open length.
+const NEAREST: f64 = 0.45;
+// Pairs in the kernel of the material's loss. The wave it returns left
+// that many steps ago, so the way to the stop and back must be longer.
+const PAIRS: usize = 24;
+type Material = HystereticTransit<PAIRS>;
+
+fn lossy(wire: &Wire) -> bool {
+    wire.propagation[4] > 0. || wire.propagation[5] > 0.
+}
+
 fn stop_path(wire: &Wire, strip: Strip, support: Supports, bend: Flexure) -> Option<StopPath> {
     let [length, tension, mu, _, _, _, at, ..] = wire.propagation;
     let span = if support.board > 0. {
-        0.45 * length - 0.042 * support.station_scale()
+        NEAREST * length - 0.042 * support.station_scale()
     } else {
         length - at
     };
     let delay = 2. * (span - strip.edge()) * RATE * (mu / tension).sqrt();
-    StopPath::resolve(delay, bend, 2.)
+    // The two flanking taps of the return read one step to each side.
+    let least = if lossy(wire) { PAIRS as f64 + 3. } else { 2. };
+    StopPath::resolve(delay, bend, least)
 }
 
 // A masked circular-buffer index cannot distinguish a physical transit
@@ -280,7 +296,12 @@ pub(super) fn resolved(wire: &Wire, strip: Strip, support: Supports) -> bool {
     // Each crossing must fit in the line after accounting for flexure.
     let (near, far, shortest, twist_near) = if support.board > 0. {
         let scale = support.station_scale();
-        (0.018 * scale, 0.042 * scale, 0.45 * length, 0.020 * scale)
+        (
+            0.018 * scale,
+            0.042 * scale,
+            NEAREST * length,
+            0.020 * scale,
+        )
     } else {
         (at, at, length, at)
     };
@@ -340,6 +361,7 @@ impl Wrist {
 // The two transverse polarizations share the geometry and material.
 struct Plane {
     spreading: f64,
+    material: Option<Box<Material>>,
     to_bridge: Bend<1>,
     from_bridge: Bend<1>,
     finger: StopPath,
@@ -360,11 +382,26 @@ impl Plane {
         let row = &wire.propagation;
         let distance = wire.after - wire.station;
         let leg = Leg::new(distance * period / (2. * row[0]), bend)?;
+        // Lump the loss of the whole round trip between bridge and stop
+        // into the part beyond the contact.
+        let material = lossy(wire)
+            .then(|| {
+                let medium = Medium {
+                    bend: row[3] * row[2] / (row[1] * row[1]),
+                    tension_loss: row[4],
+                    bending_loss: row[5],
+                };
+                Material::new(medium, RATE, [NEAREST * period, period])
+                    .map(Box::new)
+                    .map_err(|_| Invalid::Singular)
+            })
+            .transpose()?;
         let sleeve = (wire.mass > 0.)
             .then(|| Sleeve::new(wire, period, bend))
             .transpose()?;
         Ok(Self {
             spreading: wire.spreading,
+            material,
             to_bridge: Bend::new(),
             from_bridge: Bend::new(),
             finger: stop_path(wire, strip, support, bend).ok_or(Invalid::Singular)?,
@@ -431,7 +468,12 @@ impl Plane {
         self.leg.outward.write(head, tail);
         self.lines[0].write(head, left);
         self.lines[1].write(head, bridge - incident.0);
-        self.reflected.write(head, right);
+        if let Some(material) = &mut self.material {
+            self.reflected
+                .write(head + HISTORY - PAIRS, material.transmit(right));
+        } else {
+            self.reflected.write(head, right);
+        }
         true
     }
 }
@@ -473,9 +515,6 @@ struct Rear {
 fn termination(line: f64, load: f64) -> f64 {
     (load - line) / (load + line)
 }
-
-const RADIUS: usize = 16;
-type CycleLoss = super::cycle_loss::CycleLoss<RADIUS>;
 
 #[path = "rolling.rs"]
 mod rolling;
@@ -536,7 +575,7 @@ pub struct StringState {
     rosin: [Rosin; 2],
     twist: [Line; 2],
     roll: Option<Box<RollingGuide>>,
-    pub(super) cycles: Option<CycleLoss>,
+    pub(super) cycles: Option<ShaftLoss>,
     pub ratio: f64,
     pub speed: f64,
     pub pressure: f64,
@@ -660,7 +699,7 @@ impl StringState {
         Ok(string)
     }
 
-    pub fn cycle_loss(&self, board: f64) -> Result<Option<CycleLoss>, Invalid> {
+    pub(super) fn cycle_loss(&self, board: f64) -> Result<Option<ShaftLoss>, Invalid> {
         if self.twist_period == 0. {
             return Ok(None);
         }
@@ -669,7 +708,7 @@ impl StringState {
         } else {
             1. - self.beta - self.offset
         };
-        let mut law = CycleLoss::new(
+        let mut law = ShaftLoss::new(
             self.twist_period,
             self.wire.propagation[9],
             shortest * self.twist_period,
@@ -697,6 +736,9 @@ impl StringState {
 
     fn update_transit(&mut self) -> Option<()> {
         let short = (self.beta - self.offset) * self.period * 0.5;
+        for material in self.planes.iter_mut().filter_map(|p| p.material.as_mut()) {
+            material.prepare(self.ratio * self.period);
+        }
         let [side, normal] = &mut self.planes;
         self.near_tap = Tap::new(side.to_bridge.tune(short, self.bend).ok()?);
         side.finger.tune(
@@ -1153,7 +1195,10 @@ impl StringState {
             .scatter(spin, force.map(|f| f * self.torsion));
         self.twist[0].write(head, spin_out[0]);
         if let Some(cycles) = &mut self.cycles {
-            self.twist[1].write(head + HISTORY - RADIUS, cycles.transmit(spin_out[1]));
+            self.twist[1].write(
+                head + HISTORY - cycles.radius(),
+                cycles.transmit(spin_out[1]),
+            );
         } else {
             self.twist[1].write(head, spin_out[1]);
         }

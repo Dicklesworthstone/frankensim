@@ -213,7 +213,13 @@ impl Arm {
         station: Option<f64>,
     ) -> Option<f64> {
         // Planar shoulder to wrist, with the grip 85 mm beyond the wrist.
-        let reach = STUDY_ARM.reach(self.position - 0.195, 0.287, 1.90, 0.42)?;
+        // The arm reaches for the handle, whichever end it holds.
+        let from_handle = if self.toward_handle > 0. {
+            2. * self.centre - self.position
+        } else {
+            self.position
+        };
+        let reach = STUDY_ARM.reach(from_handle - 0.195, 0.287, 1.90, 0.42)?;
         [self.shoulder, self.elbow, self.wrist] = reach.angles;
         let max_speed = reach.speed_limit.min(0.8);
         if self.reverse && self.attack != Attack::Ordinary {

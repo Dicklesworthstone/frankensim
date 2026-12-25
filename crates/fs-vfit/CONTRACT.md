@@ -783,6 +783,17 @@ losses, moving-boundary work and high-frequency convergence.
 on a sampled grid. Its finite impulse includes distributed drag and added
 mass. The short-path projection enforces a causal support and DC value.
 The sampled passivity check provides no continuous-band certificate.
+Its material law gives the tension and the bending term of the wave
+equation a loss factor each. A wave dies at the rate ω/2Q for as long as
+its energy is under way, so the time is that of the group and not of the
+tension-only wave. G1 solves the complex quadratic of a steel-cored
+conveyor belt independently and agrees to 0.1%.
+`waveguide::hysteretic` applies the same attenuation in real time with a
+short symmetric kernel, one table for all lengths between two ends. A
+moving end changes the length of waves already under way. G1 compares it
+with the law on a hoist rope of changing length. G0 checks that a static
+load passes unchanged and that no frequency gains. A loss linear in frequency below
+about 1/N rad per step is not resolved by N pairs.
 `waveguide::loaded_span` keeps the directional wave history and caches
 these transfers for changing distances. G1 checks the steady transmitted
 velocity between two guide rollers with distributed drag. G3 checks

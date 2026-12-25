@@ -54,6 +54,53 @@ fn drop_and_rebound_over_a_fixed_roller() {
 }
 
 #[test]
+fn g3_a_squeegee_held_at_either_end_lands_alike() {
+    // Two rubber webs on a sprung blade, dropped off centre on a rail.
+    // Count their stations from the grip, then from the free end.
+    let (length, arm) = (0.42, 0.13);
+    let land = |far: bool| {
+        let inertia = 0.0031;
+        let mut blade = RockingGuide::new(inertia, 0.004 / arm, 0.)
+            .unwrap()
+            .flexible(Carrier {
+                mass: 0.062,
+                balance_arm: 0.17,
+                web_mass: 0.002,
+                length,
+                overhang: 0.01,
+                midspan_n_m: 900.,
+                quality: 6.,
+            })
+            .unwrap();
+        if far {
+            blade = blade.held_at_far_end();
+        }
+        let mut webs =
+            std::array::from_fn(|_| MovingSpan::new(RATE, length, 0.001, 24., 0., 90., 48));
+        let from_grip = (arm + 0.01) / length;
+        let port = Contact {
+            fraction: if far { 1. - from_grip } else { from_grip },
+            drive: 0.,
+            free: 0.,
+            mobility: 0.,
+        };
+        (0..9600)
+            .map(|_| {
+                let [a, b] = blade.advance(&mut webs, [port; 2], arm, 0.06).unwrap();
+                (a + b, blade.tip_m(), blade.speed_rad_s())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (near, far) = (land(false), land(true));
+    let peak = near.iter().fold(0_f64, |m, p| m.max(p.0));
+    assert!(peak > 0.5, "{peak} N: the blade never landed");
+    for (a, b) in near.iter().zip(&far) {
+        assert!((a.0 - b.0).abs() < 1e-7 * peak);
+        assert!((a.1 - b.1).abs() < 1e-10 && (a.2 - b.2).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn free_carrier_bends_without_an_external_roller_impulse() {
     // 30 g uniform shaft, 1 g of web, 5 g at the head, 15 g at
     // the handle. Take moments directly about the hinge.

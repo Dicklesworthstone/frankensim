@@ -22,6 +22,8 @@ const LINE: Cable = Cable {
     tension_n: 100.,
     kg_per_m: 0.0016,
     bending_rigidity_nm2: 2e-5,
+    tension_loss_factor: 0.,
+    bending_loss_factor: 0.,
     distance_to_support_m: 0.14,
     torsional_wave_speed_m_s: 2400.,
     torsional_impedance_referred_to_surface_ns_m: 1.5,
@@ -95,4 +97,88 @@ fn g3_moving_belt_drives_the_frame_only_through_contact() {
     assert_eq!(run(&mut rig, 0.), (0., 0.));
     rig.reset().unwrap();
     assert_eq!(run(&mut rig, 1.), response);
+}
+
+#[test]
+fn g1_released_guide_wire_rings_down_at_its_materials_rate() {
+    // Drag the belt along a wire stiffer in bending, lift it, and follow
+    // single partials in the force on the frame. The wire's ends and the
+    // frame take the same share from two wires that differ in nothing but
+    // their material. What is left is ω/2Q, with
+    // 1/Q = (T k² η_T + EI k⁴ η_B)/(μω²). No decay rate is an input.
+    const HOP: usize = 7200;
+    let (stretch, bend) = (0.0006, 0.09);
+    let wire = |loss: [f64; 2]| Cable {
+        bending_rigidity_nm2: 2e-4,
+        tension_loss_factor: loss[0],
+        bending_loss_factor: loss[1],
+        spreading: 0.,
+        ..LINE
+    };
+    let ring = |cable: Cable| {
+        let pivot = Pivot {
+            length_m: 0.16,
+            volume_m3: 2.1e-5,
+            density_kg_m3: 2700.,
+        };
+        let modes = [[850., 15., 0.4, 0., 0., 0., 0., 0., 0., 0.]];
+        let mut rig = SpanNetwork::new(BAND, pivot, &[cable], &modes, Layer::reference()).unwrap();
+        for i in 0..1800 {
+            let x = 0.18 + 0.25 * i as f64 / RATE;
+            rig.advance(x, 0.25, &[1.5]).unwrap();
+        }
+        (0..960 + 3 * HOP)
+            .map(|_| rig.advance(0.19, 0., &[0.]).unwrap().force_n[0])
+            .collect::<Vec<_>>()
+    };
+    // Amplitude of a partial in one Hann window.
+    let level = |force: &[f64], hz: f64| {
+        let (mut re, mut im) = (0., 0.);
+        for (i, f) in force.iter().enumerate() {
+            let window = (PI * i as f64 / force.len() as f64).sin().powi(2);
+            let (s, c) = (2. * PI * hz * i as f64 / RATE).sin_cos();
+            re += window * f * c;
+            im += window * f * s;
+        }
+        re.hypot(im)
+    };
+    let plain = ring(wire([0.; 2]));
+    let heavy = ring(wire([stretch, bend]));
+    let (tension, mu, ei) = (LINE.tension_n, LINE.kg_per_m, 2e-4);
+    for n in [5., 9., 14.] {
+        // The ends move a little. Look for the partial near n half waves.
+        let k0 = n * PI / LINE.length_m;
+        let guess = ((tension * k0 * k0 + ei * k0.powi(4)) / mu).sqrt() / (2. * PI);
+        let late = 960 + HOP..960 + 3 * HOP;
+        let hz = (-60..=60)
+            .map(|j| guess * (1. + j as f64 * 2e-4 * 9. / n))
+            .max_by(|a, b| {
+                level(&heavy[late.clone()], *a).total_cmp(&level(&heavy[late.clone()], *b))
+            })
+            .unwrap();
+        let w = 2. * PI * hz;
+        let k2 = ((tension * tension + 4. * ei * mu * w * w).sqrt() - tension) / (2. * ei);
+        let share = (tension * k2 * stretch + ei * k2 * k2 * bend) / (mu * w * w);
+        let rate = |force: &[f64]| {
+            let early = level(&force[960..960 + 2 * HOP], hz);
+            (early / level(&force[late.clone()], hz)).ln() * RATE / HOP as f64
+        };
+        let extra = rate(&heavy) - rate(&plain);
+        let expected = 0.5 * w * share;
+        // A kernel of 24 pairs is itself 0.6 percent under the law at the
+        // fifth partial, 8.8 percent over it at the ninth and 1.4 percent
+        // under it at the fourteenth.
+        assert!(
+            (extra / expected - 1.).abs() < 0.1,
+            "partial {n}: {extra} against {expected} per second"
+        );
+    }
+    let active = wire([-1e-4, 0.]);
+    let pivot = Pivot {
+        length_m: 0.16,
+        volume_m3: 2.1e-5,
+        density_kg_m3: 2700.,
+    };
+    let modes = [[850., 15., 0.4, 0., 0., 0., 0., 0., 0., 0.]];
+    assert!(SpanNetwork::new(BAND, pivot, &[active], &modes, Layer::reference()).is_err());
 }

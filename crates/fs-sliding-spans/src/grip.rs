@@ -312,8 +312,9 @@ impl Grip {
     }
 
     pub fn track(&mut self, position: f64) {
-        if let Some(f) = &mut self.flight {
-            f.arm = self.arm[f.station] + position;
+        if let Some(station) = self.flight.as_ref().map(|f| f.station) {
+            let arm = self.bearing(station, position);
+            self.flight.as_mut().expect("in flight").arm = arm;
         }
     }
 
