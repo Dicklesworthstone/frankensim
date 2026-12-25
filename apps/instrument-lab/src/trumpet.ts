@@ -477,6 +477,8 @@ function wire(){
 }
 async function main(){
   wire();change("trumpet");
+  // A plot on a canvas does not wait for a font, so it is drawn again with it.
+  void document.fonts.load("12px 'Inter Variable'","♭♯").then(refresh);
   await openPerformance("Trumpet Voluntary","Two simulated lips, 1.38 m of tube and a church. Watch one vibration at a four-hundredth of its speed.","12");
   const [device,s,l]=await Promise.all([bytes("./device.txt",files?.["device.txt"]),load<plot.Slots>("slots.json"),load<plot.Lobes>("lobes.json")]);
   bore=readBore(new TextDecoder().decode(device));slots=s;lobes=l;

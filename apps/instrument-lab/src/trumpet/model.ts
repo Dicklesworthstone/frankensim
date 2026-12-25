@@ -220,11 +220,11 @@ function engraving(){
   const c=document.createElement("canvas");c.width=2048;c.height=1024;
   const g=c.getContext("2d")!;
   g.fillStyle="#8080ff";g.fillRect(0,0,2048,1024);
-  // A height field first; its slopes become the normal map.
+  // First how deep the metal is cut, white where it was removed. The slopes become the normal map.
   const h=document.createElement("canvas");h.width=2048;h.height=1024;
   const q=h.getContext("2d")!;
-  q.fillStyle="#fff";q.fillRect(0,0,2048,1024);
-  q.strokeStyle=q.fillStyle="#000";q.textAlign="center";q.textBaseline="middle";
+  q.fillStyle="#000";q.fillRect(0,0,2048,1024);
+  q.strokeStyle=q.fillStyle="#fff";q.textAlign="center";q.textBaseline="middle";
   q.font="italic 700 250px Georgia, serif";q.fillText("FrankenSim",1024,470);
   q.font="600 74px Georgia, serif";q.fillText("S O L V E D   F R O M   P H Y S I C S",1024,690);
   q.lineWidth=9;
@@ -236,15 +236,16 @@ function engraving(){
     for(let i=0;i<=60;i++){const t=i/60;q.lineTo(1024+s*(70+610*t),248-40*sin(5.2*PI*t)*(1-t));}
     q.stroke();
   }
-  const d=q.getImageData(0,0,2048,1024).data,out=g.getImageData(0,0,2048,1024),a=(x:number,y:number)=>d[4*(min(1023,max(0,y))*2048+min(2047,max(0,x)))]!/255;
+  const d=q.getImageData(0,0,2048,1024).data,out=g.getImageData(0,0,2048,1024),a=(x:number,y:number)=>1-d[4*(min(1023,max(0,y))*2048+min(2047,max(0,x)))]!/255;
   for(let y=0;y<1024;y++)for(let x=0;x<2048;x++){
     const dx=a(x+2,y)-a(x-2,y),dy=a(x,y+2)-a(x,y-2),k=4*(y*2048+x);
     out.data[k]=128-88*dx;out.data[k+1]=128+88*dy;out.data[k+2]=255;out.data[k+3]=a(x,y)<.995||abs(dx)+abs(dy)>.004?255:0;
   }
   g.putImageData(out,0,0);
-  // The strokes themselves are the mask: white where metal was removed, soft at the edge.
+  // The strokes themselves are the mask. Four copies a little apart make its edge soft, because Safari's canvas has no filters.
   const k=document.createElement("canvas");k.width=2048;k.height=1024;
-  const m=k.getContext("2d")!;m.filter="invert(1) blur(1.2px)";m.drawImage(h,0,0);
+  const m=k.getContext("2d")!;m.fillRect(0,0,2048,1024);m.globalCompositeOperation="lighter";m.globalAlpha=.25;
+  for(const x of [-1.2,1.2])for(const y of [-1.2,1.2])m.drawImage(h,x,y);
   const normal=new T.CanvasTexture(c),alpha=new T.CanvasTexture(k);
   for(const t of [normal,alpha]){t.anisotropy=8;t.generateMipmaps=true;t.minFilter=T.LinearMipmapLinearFilter;}
   return{normal,alpha};

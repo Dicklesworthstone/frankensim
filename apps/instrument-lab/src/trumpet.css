@@ -1,6 +1,9 @@
 @import "@fontsource-variable/fraunces";
 @import "@fontsource-variable/inter";
 @import "@fontsource/jetbrains-mono/latin-400.css";
+/* Flat, natural and sharp from DejaVu Sans: neither typeface has them, and Safari sets its own substitute too wide. */
+@font-face{font-family:"Fraunces Variable";src:url("./trumpet/accidentals.woff") format("woff");font-weight:100 900;unicode-range:U+266D-266F}
+@font-face{font-family:"Inter Variable";src:url("./trumpet/accidentals.woff") format("woff");font-weight:100 900;unicode-range:U+266D-266F}
 /* A printed programme round a dark stage. */
 :root{color-scheme:light;--page:#f4ecdc;--card:#fbf6ea;--ink:#2a1a1c;--dim:#6f5c58;--rule:#d9cab0;--wine:#691c2a;--wine-soft:#691c2a14;--brass:#a8741a;
   --stage:#17121a;--stage-ink:#f3ead8;--stage-dim:#b8ab97;--stage-rule:#f3ead822;--glow:#f0c36a;
