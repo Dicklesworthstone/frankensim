@@ -184,7 +184,8 @@ async function open(next:Feature,metal=edition){
       const p=load(`${base}${key}/`,output,seat,(a,b)=>{if(id===rounds&&loading&&!error){share=Math.round(100*a/b);write("state",opening());}},asked);
       cache.set(key,p);p.then(t=>t.moves).catch(()=>{asked();if(cache.get(key)===p)cache.delete(key);});
     }
-    const loaded=await cache.get(key)!,place=Math.min(seat,loaded.meta.places.length-1),sounds=await loaded.hear(place);
+    const loaded=await cache.get(key)!,wanted=()=>Math.min(seat,loaded.meta.places.length-1);
+    let place=wanted(),sounds=await loaded.hear(place);
     if(id!==rounds)return;
     if(loaded.meta.id!==next.id||loaded.meta.gold!==!!metal){
       cache.delete(key);throw Error("The downloaded take belongs to a different performance or material.");
@@ -195,6 +196,8 @@ async function open(next:Feature,metal=edition){
       ahead=seated();introduce(next,ahead);playbackControls();report();
     }
     await loaded.moves;
+    // Another place may have been taken meanwhile, in the edition that still plays.
+    while(place!==wanted()){place=wanted();sounds=await loaded.hear(place);}
     if(id!==rounds)return;
     // The music went on while the other edition loaded, so its place is read now, not when it was asked for.
     // Retain the two editions at this station for comparison. An hour

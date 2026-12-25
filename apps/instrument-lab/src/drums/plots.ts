@@ -24,7 +24,8 @@ const rule=(c:CanvasRenderingContext2D,x:number,y:number,u:number,w:number,color
 export function unit(x:number,u:string){
   const a=Math.abs(x);
   if(!a)return "0 "+u;
-  const [f,p]=a>=1000?[1e-3,"k"]:a>=1?[1,""]:a>=1e-3?[1e3,"m"]:[1e6,"µ"],y=x*f;
+  const [f,p]=a>=1000?[1e-3,"k"]:a>=1?[1,""]:a>=1e-3?[1e3,"m"]:a>=1e-6?[1e6,"µ"]:[1e9,"n"],y=x*f;
+  if(Math.abs(y)<.005)return "0 "+u;
   return (Math.abs(y)>=100?y.toFixed(0):Math.abs(y)>=10?y.toFixed(1):y.toFixed(2))+" "+p+u;
 }
 
