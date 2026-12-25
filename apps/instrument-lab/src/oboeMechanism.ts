@@ -225,8 +225,8 @@ const axles=[
   {start:450,end:547, h:10.8,z:14.4,left:[478,523],right:[483,514]},
   {start:559,end:606, h:11.3,z:16.5,left:[],right:[]},
 ];
-const bearing=[-1,1,-1,1,1,-1,-1,-1,1,-1,-1,-1,-1,1,-1,1,-1,-1,-1,1,-1,1,1];
-const rings=[5,7,10,12,14,16,18];
+const bearing=[-1,1,-1,1,1,-1,-1,-1,1,-1,-1,-1,-1,1,-1,1,-1,1,-1,1,-1,1,1];
+const rings=[5,7,10,12,14,16];
 
 export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.Material) {
   const fixed:Batch=new Map();
@@ -294,7 +294,7 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
   const touches=new Map<number,XYZ>([
     [0,[158,9,-20]],[1,[165,-9,15]],[2,[171,-17,-1]],[3,[195,14,21]],
     [6,[223,13,-21]],[9,[247,14,-23]],[11,[256,17,-19]],[13,[326,16,21]],
-    [15,[300,16,21]],[17,[421,15,-21]],[19,[417,14,25]],[20,[399,18,21]],
+    [15,[300,16,21]],[17,[424,15,20]],[18,[402,17,24]],[20,[388,19,20]],
     [21,[273,18,-21]],[22,[317,19,28]],
   ]);
   const keys=ports.map(({x,r,angle,seat,body,chimney},i)=>{
@@ -338,7 +338,7 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
       [1.8,size-.12],[1.94,size-.39],[1.99,size-.6],[1.93,size-.76],
       [2.02,size-.94],[2.23,size*.46],[2.31,size*.21],[2.32,0]],64));
     if(finger) {
-      const well=i===5 ? 1.6 : i===18 ? 2.6 : i===14 ? .87 : 1.21;
+      const well=i===5 ? 1.6 : i===14 ? .87 : 1.21;
       carried(silver,turn([[1.99,well],[1.99,size-.76],[2.32,size-.23],[2.65,size-.36],
         [2.95,size-.76],[3.08,size-1.28],[3.09,size-2.25],[2.81,well+.41],[2.74,well],[2,well]],64));
       carried(black,turn([[2.28,0],[2.28,well+.15],[2.56,well],[2.54,0]]));
@@ -366,10 +366,10 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
       // Follow the face of the spatula through the actual sleeve arc.
       // The thumb meets the underside, the little fingers the top face.
       button.position.set(u-lead,v+(ty<0 ? -1.25 : 1.25),w);
-      // On the three solved indirect keys the finger and pad have
-      // equal throws, but different moment arms. A shared rotation
-      // would more than double the little fingers' displacement.
-      const coupled=i===2||i===20||i===21;
+      // On the three solved indirect keys, and on the low C, the finger
+      // and pad have equal throws, but different moment arms. A shared
+      // rotation would more than double the little fingers' displacement.
+      const coupled=i===2||i===18||i===20||i===21;
       const carrier=coupled?new T.Group():pivot;
       const lever:Batch=coupled?new Map():moving;
       carrier.add(button);

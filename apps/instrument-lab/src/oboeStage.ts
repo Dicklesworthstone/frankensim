@@ -653,23 +653,49 @@ const palms: HandPlacement[] = [
 ];
 
 const restAt:XYZ=[362,0,-21.03]; // underside of the curved thumb cushion, mm
+const hover=.0003; // gap under a waiting little finger, m
 function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   const player=new T.Group();
   player.rotation.x=-pi/2;
   model.add(player);
   let paint:ReturnType<typeof drawButtons> | undefined;
-  return (row:Float32Array|undefined, cut:boolean)=>{
-    player.visible=!!row;
-    if(!row) return;
-    paint??=drawButtons(player,palms,handEnvelope);
-    const contacts=fingerPorts.map((hole,i):ButtonContact=>{
+  const place=(hole:number)=>{
       const key=keys[hole]!, pin=key.button, pivot=pin.parent!;
       // Include the actual lateral arc of the rotating cup as well as
       // its radial travel. A fingertip can leave the crown completely.
       const p=pin.position.clone().applyQuaternion(pivot.quaternion).add(pivot.position);
-      const j=5*i;
       const tilt=pivot.rotation.x+(pin===key.pin?key.angle:0);
-      return {at:[p.x,-p.z,p.y],tilt,advance:row[j]!,stroke:row[j+1]!,force:row[j+2]!,
+      return {at:[p.x,-p.z,p.y] as XYZ,tilt};
+  };
+  // The solver moves the pads of the G sharp, E flat and low C keys without
+  // a finger force. The little finger that owns such a key rides it while
+  // it is away from rest, and shows no load of its own there. The C sharp
+  // hole opens with the solved low key beside the C.
+  function littleFinger(i:number,row:Float32Array,sample:Float32Array):ButtonContact {
+    const j=5*i, solved={...place(fingerPorts[i]!),advance:row[j]!,stroke:row[j+1]!,
+      force:row[j+2]!,tension:row[j+3]!,resistance:row[j+4]!};
+    if(solved.force>0) return solved;
+    const lift=(hole:number)=>sample[pads+hole]!;
+    const travels:[number,number][]=i===6 ? [[11,lift(11)]] :
+      [[17,lift(17)],[20,lift(19)],[18,1-lift(18)]];
+    let [hole,travel]=travels[0]!;
+    for(const [k,t] of travels) if(t>travel) [hole,travel]=[k,t];
+    // Home is the solved key on the left, the low C on the right.
+    const home=i===6 ? solved : {...place(18),advance:-hover,stroke:0,force:0,tension:0,resistance:0};
+    const s=Math.min(1,Math.max(0,travel)*4);
+    if(s===0) return home;
+    const key=place(hole), gap=(home.stroke-home.advance)*(1-s);
+    return {at:key.at.map((x,k)=>mix(home.at[k]!,x,s)) as XYZ,tilt:mix(home.tilt,key.tilt,s),
+      advance:-gap,stroke:0,force:0,tension:0,resistance:0};
+  }
+  return (row:Float32Array|undefined, cut:boolean, sample:Float32Array)=>{
+    player.visible=!!row;
+    if(!row) return;
+    paint??=drawButtons(player,palms,handEnvelope);
+    const contacts=fingerPorts.map((hole,i):ButtonContact=>{
+      if(i===6 || i===7) return littleFinger(i,row,sample);
+      const j=5*i;
+      return {...place(hole),advance:row[j]!,stroke:row[j+1]!,force:row[j+2]!,
         tension:row[j+3]!,resistance:row[j+4]!};
     });
     const { force, depth }=thumbRest(row);
@@ -935,7 +961,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
       if (ports.visible) plumes[i]!(sample[flows+i]!);
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
-    playKeys(view==="hands" ? contacts : undefined,anatomy);
+    playKeys(view==="hands" ? contacts : undefined,anatomy,sample);
     showPlayer?.(view,contacts,anatomy);
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
