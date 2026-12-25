@@ -424,10 +424,19 @@ build; the lanes refuse without one rather than pretending.
 Facts an agent needs before its first local build on the shared Mac; each
 number is from a real run on that box (41 sessions, load average 160–860):
 
-- **The shell exports a global `CARGO_TARGET_DIR`** (`/Volumes/USB_NVME/cargo-target`)
-  shared by every repository and agent. One lock serialises everyone; waits of
-  10+ minutes behind another agent's build were observed twice in one evening.
-  For local verification use a private target: `CARGO_TARGET_DIR=/Volumes/USB_NVME/rch-targets/<agent>-<crate> cargo ltest -p <crate> ...`.
+- **Send ordinary builds and tests to a worker.** Use `cargo test -p <crate>`,
+  not `cargo ltest`. Build locally only what a worker cannot do: a native Mac
+  binary, an Apple target, or a crate that `rch diagnose -- <cmd>` shows it
+  refuses.
+- **Never build locally into `./target`.** It is on the internal disk. The shell
+  no longer exports `CARGO_TARGET_DIR`, and `/Volumes/USB_NVME` is only an empty,
+  root-owned folder there. On 2026-12-25 local builds had grown `./target` to
+  121 GB, with 20 GB left on the disk that every agent's databases share. Before
+  a local build run `df -h /System/Volumes/Data "$BUILD_SSD"`: the workspace rule
+  (`~/projects/AGENTS.md`) is at least 100 GB free on the internal disk after
+  the job, and one heavy local build at a time. Then use a private target on the
+  build SSD: `CARGO_TARGET_DIR="${RCH_TARGET_BASE:?build SSD not mounted}/<agent>-<crate>" cargo ltest -p <crate> ...`.
+  The `:?` stops the command instead of falling back to the internal disk.
   Cost: a cold private target rebuilt fs-cli's cone in ~20 minutes (asupersync
   alone 19 minutes under load); afterwards fs-cli rebuilt in 4 m 29 s after a
   fs-mesh edit and 1 m 08 s after a solve.rs edit; a native `xtask` built in
@@ -435,7 +444,7 @@ number is from a real run on that box (41 sessions, load average 160–860):
 - **`cargo build|check|test|clippy` are hooked to the rch offload** (the hook
   fires even through an absolute cargo path or `sh -c`). The local aliases
   `cargo lcheck`, `cargo ltest`, `cargo lbuild`, `cargo lclippy` run the real
-  cargo locally. Root-workspace offload is refused on this host (`hz3` alias);
+  cargo locally, even with `RCH_REQUIRE_REMOTE=1` (checked 2026-12-25). Root-workspace offload is refused on this host (`hz3` alias);
   crate-scoped offload works. An rch client that dies with exit 144 was killed
   by the local supervisor; the remote job survives — check the worker before
   rerunning.
